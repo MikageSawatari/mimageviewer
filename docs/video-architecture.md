@@ -233,11 +233,15 @@ mIV Remote の音声は headless player が開いた stream index で始まり�
     ├─ 成功: HW decoder (D3D11VA) + GPU blit が使える
     └─ 失敗: 動画は SW decode + CPU upload に fallback (decoder 内部で完結)
 
-[動画フルスクリーン open]
-  native-video-window-pump が NativeWindowHost / presenter/HUD HWND を hidden 生成
-  bounded AttachTarget → native-video-render が opaque target lease に DComp visual tree + swap chain を attach
-  bounded TargetReady → pump が新 HWND を publish
-  decoder thread → video_tx → native-video-render が pull → 自前 swap chain に present
+[全 placement の初回 native open (§1.916 a1 / a2)]
+  Open 送信 ┬ native-video-window-pump: NativeWindowHost / presenter/HUD HWND を hidden 生成
+            └ native-video-render: D3D11 device/context + surface 無しの overlay GPU epoch を準備
+  bounded AttachTarget → 作成済み D3D11 を使い DComp visual tree + swap chain を attach
+  初期 overlay → source / frame owner 作成 → initial_prime (run_started から最大 750ms)
+    decoder thread → video_tx → 通常と共有の受信・選択 → hidden presenter に 1 枚 present
+  TargetReady → TargetCommit → pump が従来の可視性で公開 → Published 待ち成功
+  prime 成功時: 保留した提示完了を 1 回公開 (App / engine / 時計への通知はここ)
+  TargetRetire → 公開後の診断 → 通常ループ (prime 未成功ならここで最初の提示)
 ```
 
 ### Native presenter の表示解像度 scaling
@@ -2595,6 +2599,54 @@ silent drop せず session quarantine にする。placement switch は hidden st
 の state/overlay/frame prime 後の `TargetReady(epoch)` で初めて publish する。失敗時は
 `TargetFailed(epoch)` が staging だけを破棄し、旧 host/core と committed placement を保持する。
 
+初回 open も hidden のまま frame を prime してから公開する (§1.916 a2、実装 2026-12-06)。
+`NativeInitialPublishDecision` が、prime 成功、音声のみ、既存の映像終端信号、期限到達の順で公開を決める。
+終端は `video_decoded_eos(current_seek_serial)` / `decode_failed()` / decoder channel の切断を、
+未提示 queue と channel がともに空であることと組み合わせて判断する。新しい decoder 信号は作らない。
+`NATIVE_INITIAL_PRIME_LIMIT` は既存の `run_started` (render core 作成後) から 750ms。
+壊れた・遅い動画でも準備中 / エラーの overlay と本物の HWND の入力経路を無限には遅らせないための上限である。
+公開前は既存の App の黒い起動カバーが覆うため、上限までの待ちは見た目を悪くしない。
+これは GPU 呼び出し自体のタイムアウトではなく、追加するフレーム待ちの上限で、cancel は最大 10ms 間隔で確認する。
+音声のみは待たず、初期 hidden (トレイ内) でも同じ prime を使い、pump の可視性の選択は変えない。
+
+簡素化の検討: ループ内に公開待ちの状態を加える案より、ループ外の prime を採用した。
+command / window event の処理開始は従来どおり公開後であり、新しい割り込みの組み合わせを作らない。
+`sync_native_source_seek_serial` / `receive_native_visible_frames` / `select_native_frame_candidate` を通常ループと共有し、
+seek serial、stale / late 処分、記憶した再生位置の seek と first-frame の選択規則を複製しない。
+prime は placement prime と同じ `present` を pacing 待ちなしで 1 回呼び、frame と copy fence は
+`NativeFrameOutputContext` に引き継ぐ。ループは未提示 queue の次の frame から続く。
+
+prime 時は GPU の所有だけを更新する。`NativePresentCompletion` は成功した present の outcome・開始時刻・GPU 呼び出しの
+所要時間・late-drop 数を保持する消費型の受領情報で、`Published` 成功後に 1 回 `publish` する。
+通常 present の Ok アームも同じ手順を使う。公開前の cancel / エラーではこれを消費せず、準備完了を通知しない。
+次の副作用をすべて公開後に行う (提示の計測値は prime 時の値を保持):
+
+- startup timeline の成功確定、present の wall / PTS 記録、drift / offset / underrun 診断、present 統計・HUD の perf sample・summary / fullscreen_present の出力。
+- `last_displayed_pts_bits` / `displayed_frame_seq`、`first_presented_out`、engine の `FirstFrameReady` と既存の満杯時の保留、seek override / fallback anchor の更新。
+- source の初回提示で navigation preview の clear を 40ms 後へ予約、output の `first present probe` を 1 回記録 (記録する開始時刻は prime の開始)。
+
+再生状態の通知は `publish_native_frame_readiness` を hidden hold とも共有する。hidden hold は既存どおり
+GPU present / timeline 成功 / first present probe を行わず、初回の navigation preview を即時 clear する。
+GPU frame / fence 所有の更新だけは prime 時に済ませ、公開後に同じ frame を再び commit / count しない。
+
+App の契約の照合 (App は変更しない): `VideoPlayer::native_presenter_pending` は公開前も true のままなので、
+`native_video_presenter_pending_for_fs` と `render_fullscreen_viewport_with_outcome` の `startup_cover` が
+HWND=0 の間に早く外れることはない。`ensure_native_video_front` は公開済みの HWND を得てから
+`native_video_front_synced_hwnd` を記録する。fast swap の Ready と `poll_video` の HUD 再生状態も公開前には進まない。
+engine の `FirstFrameReady` と fallback anchor の更新も公開後なので、prime の段階で音声 / 時計を進めない。
+
+初回 open の a1 は `Open` 直後に `NativeRenderPreparation` を render thread で作り、attach 待ちと窓の生成に
+D3D11 device/context と overlay の wgpu epoch 作成を重ねる。placement 切り替えと既存テストの
+`NativeRenderCore::new(config)` は従来どおり自分で D3D11 を作る。config の呼び出し元は増やさない。
+overlay は同じ DX12 / HighPerformance の選択を surface 無しで行い、後から surface を支える healthy epoch なら再利用する。
+非対応なら従来の compatible_surface 付き adapter 作成へ進む。選択と作成は同じ epochs の lock 内で行い、重複作成を防ぐ。
+正確な surface format は caps が決まるまで不明なので、egui_wgpu renderer の前倒しは行わない。
+`render core created in` の総時間は attach 後の core 作成だけで、`pre_attach_d3d11` / `pre_attach_overlay_epoch` は
+その外で窓作成に重ねた準備時間、`attach_wait_after_prepare` はその後に残った attach 待ち (すべて ms)。
+pump の create ログと合わせて重なりを読む。前倒し時間を core 総時間の内訳として足さない。
+まれな失敗は既定どおりログ + 既存の故障通知で割り切り、新しい回復処理は作らない。
+準備失敗は同じ GPU エラー文を Err で返し、従来の render-thread wrapper → `render_fault` が pump を終了させる。
+
 native overlay から UI thread へ戻るコマンドの App 側 dispatch は
 `src/app/native_video.rs` に分離している。`VideoPlayer` / `NativeVideoOutput` は
 event channel で App に通知し、App 側がシーク、ブックマーク、ピン、VST3 操作、
@@ -3581,10 +3633,11 @@ A/V offset を比較。修正前は累積 −20s 級、修正後は ±数十 ms 
 
 ### perf-log イベント一覧
 
-#### native 動画の初回提示 timeline (§1.916、計装のみ)
+#### native 動画の初回提示 timeline (§1.916)
 
 `run_native_video_output` の既存 `run_started` (render core 初期化と `render initialized` ログより後)
-から最初のフレーム提示成功までを `native_startup_timeline` が output ごとに集計する。
+から最初のフレームが公開済みの presenter に載るまでを `native_startup_timeline` が output ごとに集計する。
+初回 prime 成功時の終端は `Published` 待ち成功後で、GPU の提示自体はそれ以前の `initial_prime` に含まれる。
 通常ログの **`[native-video] startup timeline {JSON}`** と
 `cat="native_presenter", kind="startup_timeline"` を各1回出す。音声のみの shell は対象外。
 `result` は型から得る `first_present` / `timeout` / `stopped`。5秒以上提示できなければ
@@ -3598,12 +3651,13 @@ checkpoint で、停止していた段を `reason` に残す。別 thread によ
 
 | 項目 / 段 (`stage_ms` 内、ms) | 計るもの |
 | --- | --- |
-| `elapsed_ms` | `run_started` から出力対象となる成功・期限超過・終了まで。成功時は Present が戻った後 |
+| `elapsed_ms` | `run_started` から成功・期限超過・終了まで。初回 prime の成功時は Published 待ち成功後、未 prime なら公開後の最初の Present が戻った後 |
 | `vst3_setup`, `video_grade`, `panorama_pose`, `video_zoom` | ループ前の各 setter 呼び出し |
 | `overlay_setup` | audio-only / checked / fallback filename の初期設定 |
 | `initial_overlay` | tile または preparing overlay の最初の描画と HUD region 公開 |
+| `initial_prime` | hidden のままの受信・候補選択・最初の提示とフレーム待ち。上限は run_started から 750ms。成功 metrics はこの段の Present から取得 |
 | `pump_target_ready`, `pump_target_commit`, `wait_window_published`, `pump_target_retire` | pump への各要求送信と、窓が公開されるまでの既存の待ち |
-| `source_setup` | source とループ用ローカル状態の初期化。test-script 時は inventory 公開も含む |
+| `source_setup` | prime より前の source / frame owner / 通知用状態の初期化と、公開後の残りのループ状態・test-script inventory 公開の累計 |
 | `initial_vram_trace`, `adapter_identity` | 初期 VRAM 診断、Anime4K adapter identity 照会と結果送信 |
 | `loop_prelude` | 最初を含む各ループ前半の seek-strip / measurement / lifecycle / probe 処理 |
 | `commands` | render command の drain と実行 (既存の placement / visibility の待ちも含む) |
@@ -3624,16 +3678,38 @@ hidden drain は最初の取り出し時点を受信として記録する。
 その成功を集計の終端にする。helper 経由の `first_present_call_ms` は helper 入口の時刻。
 `present_metrics` は成功した提示の既存 metrics のうち `keyed_mutex_acquire_ms`, `open_shared_ms`,
 `fence_wait_ms`, `copy_call_ms`, `copy_ms`, `present_waitable_ms`, `present_call_ms`, `present_ms`。
-段の時間に含まれる内訳なので加算しない (提示成功がなければ null)。
+段の時間に含まれる内訳なので加算しない (提示成功がなければ null)。初回 prime の metrics は受領情報に保持し、
+Published 後の終端で出す。したがって `initial_prime` と `wait_window_published` が両方残る。
 
-既存 `startup probe` はその時点の queue / clock、`first present probe` は通常候補の提示開始時刻を
-引き続き記録する。timeline の `elapsed_ms` は完了側なので、両者の差には提示処理時間が含まれる。
+既存 `startup probe` はその時点の queue / clock、`first present probe` は prime または通常候補の提示開始時刻を
+記録する (出力は公開後)。timeline の `elapsed_ms` は利用者への公開完了側なので、prime 時は両者の差に提示処理と窓公開待ちが含まれる。
 窓作成・render core 初期化など `run_started` より前は既存の window / render initialized ログと
-突き合わせる。pump / detached / viewport / main cloak / fullscreen backdrop の挙動は変更しない。
+突き合わせる。pump / detached / viewport / main cloak / fullscreen backdrop のコードは変更しない。
+初回の TargetReady は bounded prime の後へ移す。`initial_vram_trace` は従来どおり公開後で、prime 成功時は timeline の終端より後になる。
 コンパイル・テスト・独立レビュー・実機確認は未実施。
 
 窓公開待ち内の期限確認について、5秒直前の未出力・5秒到達時の段の保持と時間集計・
 一度だけの出力権の消費を検査する単体テストを追加。この修正のコンパイル・テスト・独立レビュー・実機確認は未実施。
+
+§1.916 a1 / a2 の追加テスト (GPU / HWND を作らない、未実行):
+
+- `native_initial_publish_conditions_prioritize_prime_audio_and_terminal_before_deadline`
+- `native_initial_prime_keeps_frame_and_defers_readiness_until_publication_once`
+- `native_initial_prime_abandoned_before_publication_sends_no_readiness`
+- `native_initial_prime_audio_deadline_terminal_and_cancel_do_not_submit`
+- `native_initial_selection_uses_shared_serial_late_drop_and_resume_rules`
+- `native_initial_receive_observes_decoder_disconnect_after_queued_frames`
+- `native_initial_terminal_signals_wait_for_channel_and_source_queue_drain`
+- `surface_free_epoch_is_reused_only_when_the_later_surface_is_supported`
+- `initial_prime_and_publish_wait_remain_separate_until_visible_completion_once`
+
+設計担当の関連 nextest filter:
+`-E 'test(/native_initial_startup_tests|native_startup_timeline::tests|native_presenter::overlay_gpu::tests|frame_selection::tests|frame_presentation_|visible_video_loop|paused_visible_loop|cvd_transport_tests|native_presenter_visibility_honors_hidden_startup_state|hidden_presenter_drains_decoder_channel/)'`。
+frame 継承・公開前破棄のテストは実際の prime 手順を呼び、GPU submit だけを CPU frame / fence を返す関数に置き換える。
+実際の受信・選択・所有・再生通知 helper を検査し、音声のみ・期限・終端・cancel の早期終了では submit が呼ばれないことも検査する。
+GPU metrics・初回 probe・preview clear を含む `NativePresentCompletion::publish` 全体の実行、DComp の表示瞬間、
+GPU 初期化の重なりと効果、トレイ / 各 placement の実動作は設計担当の検証と実機確認が必要。
+この実装のコンパイル・テスト・整形検査・独立レビュー・実機確認は未実施 (2026-12-06)。
 
 #### `cat = "video"`
 

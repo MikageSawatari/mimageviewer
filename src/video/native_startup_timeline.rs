@@ -26,6 +26,7 @@ stages! {
     VideoZoom => "video_zoom",
     OverlaySetup => "overlay_setup",
     InitialOverlay => "initial_overlay",
+    InitialPrime => "initial_prime",
     PumpReady => "pump_target_ready",
     PumpCommit => "pump_target_commit",
     WindowPublished => "wait_window_published",
@@ -255,17 +256,27 @@ impl NativeStartupTimeline {
     }
 
     pub(super) fn presented(&mut self, outcome: &NativePresentOutcome) {
-        if self.pending.is_some() {
-            let now = Instant::now();
-            let result = if now.saturating_duration_since(self.pending.as_ref().unwrap().started)
-                >= Duration::from_secs(5)
-            {
-                StartupResult::Timeout
-            } else {
-                StartupResult::FirstPresent
-            };
-            self.finish(result, now, Some(outcome));
+        if self.pending.is_none() {
+            return;
         }
+        let now = Instant::now();
+        if let Some((measurement, result)) = self.take_presented_at(now) {
+            measurement.emit(result, now, Some(outcome));
+        }
+    }
+
+    // The caller supplies the visibility boundary: a hidden initial prime calls
+    // presented only after Published, while keeping its original GPU metrics.
+    fn take_presented_at(&mut self, now: Instant) -> Option<(Measurement, StartupResult)> {
+        let mut measurement = self.pending.take()?;
+        let result = if now.saturating_duration_since(measurement.started) >= Duration::from_secs(5)
+        {
+            StartupResult::Timeout
+        } else {
+            StartupResult::FirstPresent
+        };
+        measurement.settle(now);
+        Some((measurement, result))
     }
 
     fn finish(
@@ -299,6 +310,53 @@ impl Drop for NativeStartupTimeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_prime_and_publish_wait_remain_separate_until_visible_completion_once() {
+        let started = Instant::now();
+        let mut timeline = NativeStartupTimeline::new(started, true);
+        let measurement = timeline.pending.as_mut().unwrap();
+        measurement.settle(started + Duration::from_millis(10));
+        measurement.stage = StartupStage::InitialPrime;
+        measurement.mark(
+            StartupMilestone::FirstPresentCall,
+            started + Duration::from_millis(30),
+        );
+        measurement.settle(started + Duration::from_millis(50));
+        measurement.stage = StartupStage::PumpReady;
+        measurement.settle(started + Duration::from_millis(55));
+        measurement.stage = StartupStage::PumpCommit;
+        measurement.settle(started + Duration::from_millis(60));
+        measurement.stage = StartupStage::WindowPublished;
+        assert!(timeline.pending.is_some());
+        let (measurement, result) = timeline
+            .take_presented_at(started + Duration::from_millis(160))
+            .unwrap();
+        assert_eq!(result.label(), "first_present");
+        assert_eq!(measurement.stage.label(), "wait_window_published");
+        assert_eq!(StartupStage::InitialPrime.label(), "initial_prime");
+        assert_eq!(
+            measurement.durations[StartupStage::InitialPrime as usize],
+            Duration::from_millis(40)
+        );
+        assert_eq!(
+            measurement.durations[StartupStage::WindowPublished as usize],
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            measurement.durations.iter().copied().sum::<Duration>(),
+            Duration::from_millis(160)
+        );
+        assert_eq!(
+            measurement.milestones[StartupMilestone::FirstPresentCall as usize],
+            Some(Duration::from_millis(30))
+        );
+        assert!(
+            timeline
+                .take_presented_at(started + Duration::from_millis(170))
+                .is_none()
+        );
+    }
 
     #[test]
     fn checkpoint_preserves_publish_stage_and_reports_timeout_once_at_five_seconds() {

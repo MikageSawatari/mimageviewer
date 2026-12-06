@@ -216,6 +216,8 @@
 ### 1.916 一覧から 4K の動画を全画面で開いたとき、画面全体が約 0.4 秒真っ黒になる — §1.111 のサブ PC 確認から (2026-11-27)
 
 - 状態: **v5.15.0 に入れる (利用者決定 2026-12-06)。直し方は (a) の a2・a1 を入れ、(b) は設計書の下書きまで (利用者決定 2026-12-06、統括経由)。ブランチ black-916 で実装中**。以前の状態: **v5.10.0 では計測の追加だけを出荷 (2026-12-01 公開)。原因の修正は未定、収録版未定**。 以前の状態: **原因の一部を特定、計装を追加 (ブランチ video-gpu-5100、c2d46362f・b5b02308e)。直し方は未決 (統括の判断待ち)、v5.10.0 で直すかも未決**。 以前の状態: **v5.10.0 に収録予定 (利用者決定 2026-11-29)、未調査**。
+- 実装 2026-12-06 (担当: 実装担当 Codex、ブランチ `black-916`): a2 は hidden prime 後に公開し、最初の提示の通知は Published 成功後に通常提示と共有の手順で 1 回実行。上限は run_started から 750ms。a1 は D3D11 と surface 無しの overlay GPU epoch を Open 直後に準備する。App / detached / pump は未変更。
+  コンパイル・テスト・整形検査・レビュー・実機確認は未実施。順序・通知の一覧・関連テストの引継ぎは [video-architecture.md](video-architecture.md) の native presenter と初回提示 timeline の節。
 - 調査 2026-12-06 (担当: black-916、master 37432d8d8 のコード読みと、サブ PC の既存記録 `v5100-916\results\` / `v590b\results\` のログ・perf。新しい実行時の観測なし。全文は共有メモ black-916-investigation.md):
   - 黒は 1 か所の不具合ではなく、起動の各段の合計を黒い窓 2 枚で覆う設計の結果。1 枚目は egui の全画面 viewport の「起動カバー」(`show_native_video_black_backdrop`、main は cloak し grid を描かない)、2 枚目は表示後〜最初の提示までの presenter (`run_native_video_output` は、最初のフレームが来ない動画でも準備中の overlay と入力の経路を出すため、最初のフレームより前に窓を公開する)。
   - run2 の内訳: `VideoPlayer::open` 48ms (UI で同期) → pump の `CreateWindowEx` 91ms → render core の作成 232ms (D3D11 device 44 / overlay の wgpu device 78 + renderer 61 / swapchain+DComp 31) → 初期 composition 64ms → `ShowWindow(SW_SHOW)` 146ms → publish まで 62ms → (初期 VRAM 診断 263ms、--perf-log のときだけ) → 最初の提示 52ms。--perf-log なしの見込みは cloak → 最初の提示 約 0.70 秒。

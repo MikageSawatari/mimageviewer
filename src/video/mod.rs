@@ -5921,6 +5921,955 @@ fn publish_native_display_color_failure(slot: &Mutex<Option<String>>, error: Str
     slot.get_or_insert(error);
 }
 
+/// Bound only the initial frame wait. Broken/slow videos must still expose
+/// their preparing/error overlay and real HWND input path. Before publication
+/// the App's black startup cover already fills the screen, so waiting up to
+/// this deadline does not worsen the visible startup surface.
+#[cfg(any(windows, test))]
+const NATIVE_INITIAL_PRIME_LIMIT: std::time::Duration = std::time::Duration::from_millis(750);
+
+#[cfg(windows)]
+const NAVIGATION_PREVIEW_CLEAR_DELAY: std::time::Duration = std::time::Duration::from_millis(40);
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum NativeInitialPublishDecision {
+    Wait,
+    Primed,
+    AudioOnly,
+    VideoEnded,
+    Deadline,
+}
+
+#[cfg(any(windows, test))]
+fn native_initial_publish_decision(
+    primed: bool,
+    audio_only: bool,
+    video_ended: bool,
+    elapsed: std::time::Duration,
+) -> NativeInitialPublishDecision {
+    if primed {
+        NativeInitialPublishDecision::Primed
+    } else if audio_only {
+        NativeInitialPublishDecision::AudioOnly
+    } else if video_ended {
+        NativeInitialPublishDecision::VideoEnded
+    } else if elapsed >= NATIVE_INITIAL_PRIME_LIMIT {
+        NativeInitialPublishDecision::Deadline
+    } else {
+        NativeInitialPublishDecision::Wait
+    }
+}
+
+#[cfg(windows)]
+fn sync_native_source_seek_serial(source: &mut PresenterSourceState) {
+    let clock_serial = source.clock.current_seek_serial();
+    if clock_serial != source.last_seen_serial {
+        native_drain_unpresented_queue(&mut source.queue);
+        source.last_seen_serial = clock_serial;
+        source.first_frame_event_last_epoch = None;
+        source.pending_first_frame_event = None;
+        source.last_present_source_pts = None;
+    }
+}
+
+/// Return whether the decoder channel is disconnected, after draining all
+/// available frames up to the ordinary visible pacing queue cap.
+#[cfg(windows)]
+fn receive_native_visible_frames(
+    source: &mut PresenterSourceState,
+    startup_timeline: &mut native_startup_timeline::NativeStartupTimeline,
+) -> bool {
+    use native_startup_timeline::StartupMilestone;
+
+    let clock_serial = source.clock.current_seek_serial();
+    // Visible playback remains display-paced. Stop draining when source.queue reaches
+    // `MAX_NATIVE_SOURCE_QUEUE`: this bounds shared GPU-frame ownership and lets the
+    // decoder's existing full-channel policy provide back-pressure.
+    while source.queue.len() < MAX_NATIVE_SOURCE_QUEUE {
+        let frame = match source.video_rx.try_recv() {
+            Ok(frame) => frame,
+            Err(crossbeam_channel::TryRecvError::Empty) => return false,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => return true,
+        };
+        startup_timeline.mark(StartupMilestone::FirstReceive);
+        if frame.seek_serial < clock_serial {
+            native_reset_unpresented_frame(frame);
+            continue;
+        }
+        if frame.seek_serial > source.last_seen_serial {
+            native_drain_unpresented_queue(&mut source.queue);
+            source.last_seen_serial = frame.seek_serial;
+            source.first_frame_event_last_epoch = None;
+            source.pending_first_frame_event = None;
+            source.last_present_source_pts = None;
+        }
+        source.queue.push_back(frame);
+    }
+    false
+}
+
+#[cfg(windows)]
+fn select_native_frame_candidate(
+    source: &mut PresenterSourceState,
+    presenter_hidden: bool,
+    waiting_for_first_frame: bool,
+    startup_timeline: &mut native_startup_timeline::NativeStartupTimeline,
+) -> (Option<VideoFrame>, u32, f64) {
+    use native_startup_timeline::StartupMilestone;
+
+    let now = source.clock.now_secs();
+    let candidates: Vec<frame_selection::FrameCandidate> = source
+        .queue
+        .iter()
+        .map(|f| frame_selection::FrameCandidate {
+            pts_secs: f.pts_secs,
+            seek_serial: f.seek_serial,
+        })
+        .collect();
+    let selection = if presenter_hidden {
+        frame_selection::FrameSelection {
+            actions: if candidates.is_empty() {
+                Vec::new()
+            } else {
+                debug_assert_eq!(candidates.len(), 1);
+                vec![frame_selection::PopAction::Display]
+            },
+        }
+    } else {
+        frame_selection::select_frame_for_present(
+            &candidates,
+            now,
+            source.clock.current_seek_serial(),
+            source.last_seen_serial,
+            waiting_for_first_frame,
+            source.clock.is_seeking(),
+            clock::DISPLAY_LEAD_TOLERANCE_SECS,
+        )
+    };
+    drop(candidates);
+    let mut latest_renderable: Option<VideoFrame> = None;
+    let mut late_drop_delta = 0u32;
+    for action in &selection.actions {
+        let frame = source
+            .queue
+            .pop_front()
+            .expect("frame_selection::select_frame_for_present promised this many frames");
+        match action {
+            frame_selection::PopAction::DiscardStale => {
+                native_reset_unpresented_frame(frame);
+            }
+            frame_selection::PopAction::LateDrop => {
+                let late_ms = ((now - frame.pts_secs) * 1000.0).max(0.0);
+                source
+                    .present_stats
+                    .record_late_drop(frame.pts_secs, late_ms, source.queue.len());
+                late_drop_delta = late_drop_delta.saturating_add(1);
+                native_reset_unpresented_frame(frame);
+            }
+            frame_selection::PopAction::Display => {
+                startup_timeline.mark(StartupMilestone::FirstCandidate);
+                debug_assert!(
+                    latest_renderable.is_none(),
+                    "FrameSelection invariant: at most one Display per tick"
+                );
+                latest_renderable = Some(frame);
+            }
+        }
+    }
+    (latest_renderable, late_drop_delta, now)
+}
+
+#[cfg(test)]
+mod native_initial_startup_tests {
+    use super::*;
+    use std::time::Duration;
+    #[cfg(windows)]
+    use std::time::Instant;
+
+    #[test]
+    fn native_initial_publish_conditions_prioritize_prime_audio_and_terminal_before_deadline() {
+        use NativeInitialPublishDecision::*;
+
+        for elapsed in [
+            Duration::ZERO,
+            NATIVE_INITIAL_PRIME_LIMIT,
+            Duration::from_secs(1),
+        ] {
+            for audio_only in [false, true] {
+                for video_ended in [false, true] {
+                    assert_eq!(
+                        native_initial_publish_decision(true, audio_only, video_ended, elapsed),
+                        Primed
+                    );
+                }
+                assert_eq!(
+                    native_initial_publish_decision(false, true, audio_only, elapsed),
+                    AudioOnly
+                );
+            }
+            assert_eq!(
+                native_initial_publish_decision(false, false, true, elapsed),
+                VideoEnded
+            );
+        }
+        assert_eq!(
+            native_initial_publish_decision(
+                false,
+                false,
+                false,
+                NATIVE_INITIAL_PRIME_LIMIT - Duration::from_nanos(1),
+            ),
+            Wait
+        );
+        assert_eq!(
+            native_initial_publish_decision(false, false, false, NATIVE_INITIAL_PRIME_LIMIT),
+            Deadline
+        );
+        assert_eq!(
+            native_initial_publish_decision(false, false, false, Duration::from_millis(751)),
+            Deadline
+        );
+    }
+
+    #[cfg(windows)]
+    fn source_fixture() -> (
+        PresenterSourceState,
+        crossbeam_channel::Sender<VideoFrame>,
+        crossbeam_channel::Receiver<EngineEvent>,
+    ) {
+        let (video_tx, video_rx) = crossbeam_channel::bounded(16);
+        let (event_tx, event_rx) = crossbeam_channel::bounded(16);
+        let source = PresenterSourceState::new(SwitchSourcePayload {
+            video_rx,
+            clock: Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0)))),
+            engine_event_tx: EngineEventSender::new(event_tx, Arc::new(VideoUiWake::default())),
+            displayed_frame_seq: Arc::new(AtomicU64::new(0)),
+            last_displayed_pts_bits: Arc::new(AtomicU64::new(f64::NAN.to_bits())),
+            frame_step_active: Arc::new(AtomicBool::new(false)),
+            duration_secs_bits: Arc::new(AtomicU64::new(30.0_f64.to_bits())),
+            dynamic: Arc::new(decoder::VideoDynamicState::default()),
+            audio_diagnostics: Arc::new(audio_diagnostics::AudioDiagnostics::new(Instant::now())),
+            source_epoch: 0,
+            fallback_file_name: "startup-test.mp4".to_string(),
+            show_preparing_overlay: false,
+        });
+        (source, video_tx, event_rx)
+    }
+
+    #[cfg(windows)]
+    fn frame(serial: u64, pts: f64) -> VideoFrame {
+        VideoFrame {
+            width: 1,
+            height: 1,
+            data: VideoFrameData::Cpu(vec![0; 4]),
+            sar_num: 1,
+            sar_den: 1,
+            pts_secs: pts,
+            seek_serial: serial,
+            orientation: display_metadata::VideoOrientation::IDENTITY,
+        }
+    }
+
+    #[cfg(windows)]
+    fn prime_outcome() -> native_presenter::NativePresentOutcome {
+        native_presenter::NativePresentOutcome {
+            path: "test",
+            shared_handle: 0,
+            shared_cache_hit: false,
+            shared_texture_gen: 0,
+            fence_value: 0,
+            copy_fence_value: 7,
+            surface_width: 1,
+            surface_height: 1,
+            geometry_changed: false,
+            surface_swapped: false,
+            commit_sync_ms: 0.0,
+            wait_ms: 0.0,
+            wait_timed_out: false,
+            fence_wait_ms: 0.0,
+            open_shared_ms: 0.0,
+            keyed_mutex_ms: 0.0,
+            keyed_mutex_cast_ms: 0.0,
+            keyed_mutex_acquire_ms: 0.0,
+            copy_call_ms: 0.0,
+            copy_ms: 0.0,
+            present_waitable_ms: 0.0,
+            present_call_ms: 0.0,
+            present_ms: 0.0,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_prime_keeps_frame_and_defers_readiness_until_publication_once() {
+        let (mut source, tx, events) = source_fixture();
+        source.clock.request_seek(12.0);
+        sync_native_source_seek_serial(&mut source);
+        let serial = source.clock.current_seek_serial();
+        tx.send(frame(serial - 1, 0.0)).unwrap();
+        tx.send(frame(serial, 12.0)).unwrap();
+        tx.send(frame(serial, 12.5)).unwrap();
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        let mut frames = NativeFrameOutputContext::new();
+        let mut submitted = Vec::new();
+        let completion = prime_initial_native_frame(
+            &mut source,
+            &mut frames,
+            &mut timeline,
+            &AtomicBool::new(false),
+            false,
+            Instant::now(),
+            |frame| {
+                submitted.push(frame.pts_secs);
+                Ok((prime_outcome(), Some(0)))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(submitted, vec![12.0]);
+        assert_eq!(completion.outcome.copy_fence_value, 7);
+        assert_eq!(frames.frame().unwrap().pts_secs, 12.0);
+        assert!(matches!(
+            frames.presentation,
+            FramePresentationState::Visible { fence: 7, .. }
+        ));
+        let first = AtomicBool::new(false);
+        assert!(!first.load(Ordering::Acquire));
+        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 0);
+        assert!(f64::from_bits(source.last_displayed_pts_bits.load(Ordering::Acquire)).is_nan());
+        assert!(events.is_empty());
+        assert!(source.clock.is_seeking());
+        assert_eq!(source.queue.front().unwrap().pts_secs, 12.5);
+
+        let shown = frames.frame().unwrap();
+        assert!(publish_native_frame_readiness(
+            &mut source,
+            shown.seek_serial,
+            shown.pts_secs,
+            &first,
+        ));
+        drop(completion);
+        assert!(first.load(Ordering::Acquire));
+        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 1);
+        assert_eq!(
+            f64::from_bits(source.last_displayed_pts_bits.load(Ordering::Acquire)),
+            12.0
+        );
+        assert!(!source.clock.is_seeking());
+        assert!(matches!(
+            events.try_recv(),
+            Ok(EngineEvent::Decoder(engine::state::DecoderEvent::FirstFrameReady { epoch, pts }))
+                if epoch == serial && pts == 12.0
+        ));
+        assert!(events.is_empty());
+        let (candidate, drops, _) =
+            select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        assert!(candidate.is_none());
+        assert_eq!(drops, 0);
+        assert_eq!(source.queue.front().unwrap().pts_secs, 12.5);
+        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 1);
+        assert_eq!(frames.frame().unwrap().pts_secs, 12.0);
+        assert!(events.is_empty());
+        source.clock.set_paused_position(12.5);
+        let (candidate, drops, _) =
+            select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        let frame = candidate.unwrap();
+        assert_eq!(frame.pts_secs, 12.5);
+        assert_eq!(drops, 0);
+        assert!(!publish_native_frame_readiness(
+            &mut source,
+            frame.seek_serial,
+            frame.pts_secs,
+            &first,
+        ));
+        frames.commit_presented(frame, 8);
+        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 2);
+        assert_eq!(frames.frame().unwrap().pts_secs, 12.5);
+        assert_eq!(frames.retire_len(), 1);
+        assert!(events.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_prime_abandoned_before_publication_sends_no_readiness() {
+        let (mut source, tx, events) = source_fixture();
+        tx.send(frame(0, 1.0)).unwrap();
+        let mut frames = NativeFrameOutputContext::new();
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        let completion = prime_initial_native_frame(
+            &mut source,
+            &mut frames,
+            &mut timeline,
+            &AtomicBool::new(false),
+            false,
+            Instant::now(),
+            |_| Ok((prime_outcome(), Some(0))),
+        )
+        .unwrap();
+        assert!(completion.is_some());
+        // Cancel/error before Published discards the actual prime receipt.
+        drop(completion);
+        drop(frames);
+        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 0);
+        assert!(f64::from_bits(source.last_displayed_pts_bits.load(Ordering::Acquire)).is_nan());
+        assert!(source.first_frame_event_last_epoch.is_none());
+        assert!(events.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_prime_audio_deadline_terminal_and_cancel_do_not_submit() {
+        for reason in ["audio", "deadline", "terminal", "cancel"] {
+            let (mut source, _tx, events) = source_fixture();
+            let mut frames = NativeFrameOutputContext::new();
+            let mut timeline =
+                native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+            if reason == "terminal" {
+                source.clock.note_video_decoded_eos(0);
+            }
+            let started = if reason == "deadline" {
+                Instant::now() - NATIVE_INITIAL_PRIME_LIMIT
+            } else {
+                Instant::now()
+            };
+            let result = prime_initial_native_frame(
+                &mut source,
+                &mut frames,
+                &mut timeline,
+                &AtomicBool::new(reason == "cancel"),
+                reason == "audio",
+                started,
+                |_| panic!("early publication/cancel must not submit a frame"),
+            );
+            if reason == "cancel" {
+                assert!(result.is_err());
+            } else {
+                assert!(result.unwrap().is_none());
+            }
+            assert!(frames.frame().is_none());
+            assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 0);
+            assert!(events.is_empty());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_selection_uses_shared_serial_late_drop_and_resume_rules() {
+        let (mut source, tx, _events) = source_fixture();
+        source.clock.request_seek(20.0);
+        sync_native_source_seek_serial(&mut source);
+        let serial = source.clock.current_seek_serial();
+        tx.send(frame(serial - 1, 0.0)).unwrap();
+        tx.send(frame(serial, 20.5)).unwrap();
+        tx.send(frame(serial, 21.0)).unwrap();
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        receive_native_visible_frames(&mut source, &mut timeline);
+        let (candidate, drops, _) =
+            select_native_frame_candidate(&mut source, false, true, &mut timeline);
+        assert_eq!(candidate.unwrap().pts_secs, 20.5);
+        assert_eq!(drops, 0);
+        assert_eq!(source.queue.len(), 1);
+        source.clock.set_paused_position(22.0);
+        source.clock.clear_seek_target_override(serial);
+        let (candidate, drops, _) =
+            select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        assert_eq!(candidate.unwrap().pts_secs, 21.0);
+        assert_eq!(drops, 0);
+        source.queue.push_back(frame(serial, 21.1));
+        source.queue.push_back(frame(serial, 21.2));
+        let (candidate, drops, _) =
+            select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        assert_eq!(candidate.unwrap().pts_secs, 21.2);
+        assert_eq!(drops, 1);
+        assert!(source.queue.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_terminal_signals_wait_for_channel_and_source_queue_drain() {
+        let (mut source, tx, _events) = source_fixture();
+        assert!(!native_initial_video_ended(&source, false));
+        source.clock.note_video_decoded_eos(0);
+        assert!(native_initial_video_ended(&source, false));
+        tx.send(frame(0, 0.0)).unwrap();
+        assert!(!native_initial_video_ended(&source, false));
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        receive_native_visible_frames(&mut source, &mut timeline);
+        assert!(!native_initial_video_ended(&source, false));
+        let (candidate, _, _) =
+            select_native_frame_candidate(&mut source, false, true, &mut timeline);
+        assert!(candidate.is_some());
+        assert!(native_initial_video_ended(&source, false));
+        source.clock.request_seek(1.0);
+        assert!(!native_initial_video_ended(&source, false));
+        source.clock.set_decode_failed(true);
+        assert!(native_initial_video_ended(&source, false));
+        source.clock.set_decode_failed(false);
+        assert!(native_initial_video_ended(&source, true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_receive_observes_decoder_disconnect_after_queued_frames() {
+        let (mut source, tx, _events) = source_fixture();
+        tx.send(frame(0, 0.0)).unwrap();
+        drop(tx);
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        assert!(receive_native_visible_frames(&mut source, &mut timeline));
+        assert_eq!(source.queue.len(), 1);
+        // Disconnection must not bypass the last available frame.
+        let (candidate, _, _) =
+            select_native_frame_candidate(&mut source, false, true, &mut timeline);
+        assert!(candidate.is_some());
+    }
+}
+
+/// The only transport-facing publication for a newly displayed/held frame.
+/// Initial prime calls this only after Published, through its consumed receipt.
+#[cfg(windows)]
+fn publish_native_frame_readiness(
+    source: &mut PresenterSourceState,
+    serial: u64,
+    pts: f64,
+    first_presented_out: &AtomicBool,
+) -> bool {
+    source
+        .last_displayed_pts_bits
+        .store(pts.to_bits(), Ordering::Release);
+    source.displayed_frame_seq.fetch_add(1, Ordering::Release);
+    let first_present_for_source = !first_presented_out.swap(true, Ordering::AcqRel);
+    let should_emit_first_frame_ready = source.first_frame_event_last_epoch != Some(serial);
+    if should_emit_first_frame_ready {
+        if try_send_native_first_frame_ready(&source.engine_event_tx, serial, pts) {
+            source.first_frame_event_last_epoch = Some(serial);
+            source.pending_first_frame_event = None;
+        } else {
+            source.pending_first_frame_event = Some((serial, pts));
+        }
+    }
+    let now_for_clear = source.clock.now_secs();
+    let frame_step_active = source.frame_step_active.load(Ordering::Acquire);
+    if source.clock.is_seeking()
+        && clock::pts_clears_seek_override(pts, now_for_clear)
+        && (frame_step_active || !source.clock.is_playing())
+    {
+        source.clock.set_paused_position(pts);
+        source.clock.clear_seek_target_override(serial);
+    } else if clock::pts_clears_seek_override(pts, now_for_clear)
+        && !frame_step_active
+        && !source.clock.is_audio_active()
+    {
+        source.clock.set_fallback_anchor(pts);
+        source.clock.clear_seek_target_override(serial);
+    }
+    first_present_for_source
+}
+
+/// A successful submission awaiting its transport-facing publication. The
+/// frame/fence owner is already in NativeFrameOutputContext. Initial open
+/// consumes this receipt after Published; normal playback consumes it at once.
+#[cfg(windows)]
+struct NativePresentCompletion {
+    outcome: native_presenter::NativePresentOutcome,
+    started: std::time::Instant,
+    total_ms: f64,
+    late_drop_delta: u32,
+}
+
+#[cfg(windows)]
+impl NativePresentCompletion {
+    fn new(
+        outcome: native_presenter::NativePresentOutcome,
+        started: std::time::Instant,
+        late_drop_delta: u32,
+    ) -> Self {
+        Self {
+            outcome,
+            started,
+            total_ms: started.elapsed().as_secs_f64() * 1000.0,
+            late_drop_delta,
+        }
+    }
+
+    /// Consume the successful GPU submission exactly once. An initial hidden
+    /// prime retains this receipt until Published; dropping it on cancel/error
+    /// never publishes readiness or advances the transport clock.
+    #[allow(clippy::too_many_arguments)]
+    fn publish(
+        self,
+        frame: &VideoFrame,
+        source: &mut PresenterSourceState,
+        presenter: &mut native_presenter::NativeRenderCore,
+        startup_timeline: &mut native_startup_timeline::NativeStartupTimeline,
+        first_presented_out: &AtomicBool,
+        pending_navigation_preview_clear_at: &mut Option<std::time::Instant>,
+        first_present_probe_logged: &mut bool,
+        last_summary_log: &mut std::time::Instant,
+        last_present_log: &mut std::time::Instant,
+        run_started: std::time::Instant,
+        trace_every_present: bool,
+        sync_interval: u32,
+        retire_len: usize,
+    ) {
+        use std::time::{Duration, Instant};
+
+        let Self {
+            outcome,
+            started: present_t0,
+            total_ms,
+            late_drop_delta,
+        } = self;
+        let pts = frame.pts_secs;
+        let serial = frame.seek_serial;
+        startup_timeline.presented(&outcome);
+        let late_ms = ((source.clock.now_secs() - pts) * 1000.0).max(0.0);
+        let source_delta_ms = source
+            .last_present_source_pts
+            .map(|last| (pts - last) * 1000.0)
+            .unwrap_or(0.0);
+        let interval_ms = source
+            .last_present_wall
+            .map(|last| present_t0.saturating_duration_since(last).as_secs_f64() * 1000.0)
+            .unwrap_or(0.0);
+        source.last_present_wall = Some(present_t0);
+        source.last_present_source_pts = Some(pts);
+        // ── A/V drift instrumentation ──
+        // 2 つのメトリクスを書く:
+        //   (1) av_drift_ms = video_pts − master_clock (= video pacing health。
+        //       通常 ≈ 0、video frame が clock に追従できていれば値は小さい)
+        //   (2) av_offset_ms = video_pts − audio_audible_pts (= **ユーザー体感の
+        //       音映像差**。Norm clear で audio が clock から乖離すると、こちらだけ
+        //       数秒級に飛ぶ。今回の調査で発見した経路を直接値で見るため)
+        // late_ms は max(0,...) で正方向に clamp 済みなので drift とは別物。
+        let now_for_drift = source.clock.now_secs();
+        let av_drift_ms = ((pts - now_for_drift) * 1000.0) as f32;
+        source
+            .audio_diagnostics
+            .av_drift_ms_bits
+            .store((av_drift_ms as f64).to_bits(), Ordering::Release);
+
+        // av_offset_ms: audio inactive (動画 only / 音声起動失敗) または
+        // seek / buffer clear 直後の offset 未確定時は None。
+        let av_offset_ms_opt = source
+            .audio_diagnostics
+            .load_audio_audible_pts()
+            .map(|aud| ((pts - aud) * 1000.0) as f32);
+        source.audio_diagnostics.av_offset_ms_bits.store(
+            match av_offset_ms_opt {
+                Some(v) => (v as f64).to_bits(),
+                None => f64::NAN.to_bits(),
+            },
+            Ordering::Release,
+        );
+        let audio_lead_ms = source.audio_diagnostics.load_audio_lead_ms();
+        let audio_active = source.clock.is_audio_active();
+
+        if crate::perf::is_enabled() {
+            let log_now = Instant::now();
+            // 「big」判定は av_offset (= 体感ズレ) を主とする。audio inactive
+            // なら旧 av_drift_ms にフォールバックするが、seek / buffer clear
+            // 直後の offset 未確定中は edge 判定を出さない。
+            let cur_big_value = match av_offset_ms_opt {
+                Some(v) => v.abs(),
+                None if !audio_active => av_drift_ms.abs(),
+                None => 0.0,
+            };
+            let big = cur_big_value > 30.0;
+            let big_edge = big && !source.last_av_drift_was_big;
+            source.last_av_drift_was_big = big;
+            let regular =
+                log_now.duration_since(source.last_drift_log_at) >= Duration::from_secs(1);
+            let big_emit_ok = big_edge
+                && log_now.duration_since(source.last_big_drift_emit_at)
+                    >= Duration::from_millis(100);
+            if regular || big_emit_ok {
+                let av_offset_for_log = av_offset_ms_opt
+                    .map(|v| serde_json::Value::from(v as f64))
+                    .unwrap_or(serde_json::Value::Null);
+                crate::perf::event(
+                    "video",
+                    "av_drift",
+                    None,
+                    0,
+                    &[
+                        ("video_pts", serde_json::Value::from(pts)),
+                        ("now_secs", serde_json::Value::from(now_for_drift)),
+                        ("drift_ms", serde_json::Value::from(av_drift_ms as f64)),
+                        ("av_offset_ms", av_offset_for_log),
+                        (
+                            "audio_lead_ms",
+                            serde_json::Value::from(audio_lead_ms as f64),
+                        ),
+                        ("audio_active", serde_json::Value::from(audio_active)),
+                        ("big_edge", serde_json::Value::from(big_edge)),
+                    ],
+                );
+                if regular {
+                    source.last_drift_log_at = log_now;
+                }
+                if big_emit_ok {
+                    source.last_big_drift_emit_at = log_now;
+                }
+            }
+        }
+        let underrun_active = source.audio_diagnostics.load_underrun_active();
+
+        source
+            .present_stats
+            .record_present(&outcome, late_ms, total_ms, interval_ms);
+        let diag_view = crate::video::audio_diagnostics::OverlayDiagnostics {
+            av_drift_ms,
+            av_offset_ms: av_offset_ms_opt,
+            audio_active,
+            audio_lead_ms,
+            audio_underrun_active: underrun_active,
+        };
+        presenter.push_overlay_perf_sample(
+            crate::video::native_presenter::NativeOverlayPerfSample {
+                arrival: present_t0,
+                interval_ms: interval_ms as f32,
+                total_ms: total_ms as f32,
+                copy_ms: outcome.copy_ms as f32,
+                present_waitable_ms: outcome.present_waitable_ms as f32,
+                present_call_ms: outcome.present_call_ms as f32,
+                late_ms: late_ms as f32,
+                late_drop_delta,
+                source_delta_ms: source_delta_ms as f32,
+                playback_speed: source.clock.playback_speed() as f32,
+                av_drift_ms,
+                av_offset_ms: av_offset_ms_opt.unwrap_or(f32::NAN),
+                audio_active,
+                audio_lead_ms,
+                audio_underrun_active: underrun_active,
+            },
+            source
+                .present_stats
+                .overlay_snapshot(run_started.elapsed(), diag_view),
+        );
+        if last_summary_log.elapsed() >= Duration::from_secs(1) {
+            source.present_stats.emit_summary(run_started.elapsed());
+            *last_summary_log = Instant::now();
+        }
+        let first_present_for_source =
+            publish_native_frame_readiness(source, serial, pts, first_presented_out);
+        // Keep the deferred-navigation preview covering the old source until
+        // the first frame from the new source has actually reached the
+        // presenter and has had a short compositor window to latch.
+        // Clearing it at SwitchSource time or immediately after Present can
+        // expose the previous source for one compositor pass.
+        if first_present_for_source {
+            *pending_navigation_preview_clear_at =
+                Some(Instant::now() + NAVIGATION_PREVIEW_CLEAR_DELAY);
+        }
+        if !*first_present_probe_logged {
+            *first_present_probe_logged = true;
+            crate::logger::log(format!(
+                "[native-video] first present probe: pts={:.3} serial={} elapsed_ms={:.1}",
+                pts,
+                serial,
+                present_t0.duration_since(run_started).as_secs_f64() * 1000.0
+            ));
+        }
+        if crate::perf::is_enabled() {
+            // geometry 変更 (= swap chain 差し替え) の present は毎回出す。
+            // 左上ずれ / 別フレーム混入はこのタイミングで起きるため、推測でなく
+            // ログで切り分けられるようにする (Codex 助言)。
+            if trace_every_present
+                || outcome.geometry_changed
+                || total_ms > 4.0
+                || last_present_log.elapsed() > Duration::from_secs(1)
+            {
+                *last_present_log = Instant::now();
+                crate::perf::event(
+                    "native_presenter",
+                    "fullscreen_present",
+                    None,
+                    0,
+                    &[
+                        ("pts", serde_json::Value::from(pts)),
+                        (
+                            "source_epoch",
+                            serde_json::Value::from(source.source_epoch as i64),
+                        ),
+                        ("seek_serial", serde_json::Value::from(serial as i64)),
+                        ("frame_width", serde_json::Value::from(frame.width as i64)),
+                        ("frame_height", serde_json::Value::from(frame.height as i64)),
+                        (
+                            "surface_width",
+                            serde_json::Value::from(outcome.surface_width as i64),
+                        ),
+                        (
+                            "surface_height",
+                            serde_json::Value::from(outcome.surface_height as i64),
+                        ),
+                        (
+                            "shared_texture_gen",
+                            serde_json::Value::from(outcome.shared_texture_gen),
+                        ),
+                        ("fence_value", serde_json::Value::from(outcome.fence_value)),
+                        (
+                            "geometry_changed",
+                            serde_json::Value::from(outcome.geometry_changed),
+                        ),
+                        (
+                            "surface_swapped",
+                            serde_json::Value::from(outcome.surface_swapped),
+                        ),
+                        (
+                            "commit_sync_ms",
+                            serde_json::Value::from(outcome.commit_sync_ms),
+                        ),
+                        (
+                            "retire_queue_len",
+                            serde_json::Value::from(retire_len as i64),
+                        ),
+                        (
+                            "queue_len",
+                            serde_json::Value::from(source.queue.len() as i64),
+                        ),
+                        ("path", serde_json::Value::from(outcome.path)),
+                        (
+                            "shared_handle",
+                            serde_json::Value::from(outcome.shared_handle),
+                        ),
+                        (
+                            "shared_cache_hit",
+                            serde_json::Value::from(outcome.shared_cache_hit),
+                        ),
+                        ("wait_ms", serde_json::Value::from(outcome.wait_ms)),
+                        (
+                            "fence_wait_ms",
+                            serde_json::Value::from(outcome.fence_wait_ms),
+                        ),
+                        (
+                            "open_shared_ms",
+                            serde_json::Value::from(outcome.open_shared_ms),
+                        ),
+                        (
+                            "keyed_mutex_ms",
+                            serde_json::Value::from(outcome.keyed_mutex_ms),
+                        ),
+                        (
+                            "keyed_mutex_cast_ms",
+                            serde_json::Value::from(outcome.keyed_mutex_cast_ms),
+                        ),
+                        (
+                            "keyed_mutex_acquire_ms",
+                            serde_json::Value::from(outcome.keyed_mutex_acquire_ms),
+                        ),
+                        (
+                            "copy_call_ms",
+                            serde_json::Value::from(outcome.copy_call_ms),
+                        ),
+                        ("copy_ms", serde_json::Value::from(outcome.copy_ms)),
+                        (
+                            "present_waitable_ms",
+                            serde_json::Value::from(outcome.present_waitable_ms),
+                        ),
+                        (
+                            "present_call_ms",
+                            serde_json::Value::from(outcome.present_call_ms),
+                        ),
+                        ("present_ms", serde_json::Value::from(outcome.present_ms)),
+                        (
+                            "sync_interval",
+                            serde_json::Value::from(sync_interval as i64),
+                        ),
+                        ("total_ms", serde_json::Value::from(total_ms)),
+                        ("source_delta_ms", serde_json::Value::from(source_delta_ms)),
+                    ],
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn native_initial_video_ended(source: &PresenterSourceState, disconnected: bool) -> bool {
+    (source
+        .clock
+        .video_decoded_eos(source.clock.current_seek_serial())
+        || source.clock.decode_failed()
+        || disconnected)
+        && source.queue.is_empty()
+        && source.video_rx.is_empty()
+}
+
+/// Initial open keeps command/input processing after publication. Only the
+/// GPU submit boundary is injected for CPU-only ownership/readiness tests.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn prime_initial_native_frame(
+    source: &mut PresenterSourceState,
+    frame_output: &mut NativeFrameOutputContext,
+    startup_timeline: &mut native_startup_timeline::NativeStartupTimeline,
+    cancel: &AtomicBool,
+    audio_only: bool,
+    run_started: std::time::Instant,
+    mut submit: impl FnMut(
+        &VideoFrame,
+    ) -> Result<(native_presenter::NativePresentOutcome, Option<u64>), String>,
+) -> Result<Option<NativePresentCompletion>, String> {
+    use native_startup_timeline::StartupMilestone;
+    use std::time::{Duration, Instant};
+
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err("native window publish cancelled".to_string());
+        }
+        if native_initial_publish_decision(false, audio_only, false, run_started.elapsed())
+            != NativeInitialPublishDecision::Wait
+        {
+            return Ok(None);
+        }
+        sync_native_source_seek_serial(source);
+        let disconnected = receive_native_visible_frames(source, startup_timeline);
+        let waiting_for_first_frame =
+            source.first_frame_event_last_epoch != Some(source.last_seen_serial);
+        let (frame, late_drop_delta, _) =
+            select_native_frame_candidate(source, false, waiting_for_first_frame, startup_timeline);
+        let completion = if let Some(frame) = frame {
+            startup_timeline.mark(StartupMilestone::FirstPresentCall);
+            let started = Instant::now();
+            let (outcome, completed_fence) = match submit(&frame) {
+                Ok(submitted) => submitted,
+                Err(error) => {
+                    native_reset_unpresented_frame(frame);
+                    return Err(format!("[native-video] present failed: {error}"));
+                }
+            };
+            let completion = NativePresentCompletion::new(outcome, started, late_drop_delta);
+            frame_output.commit_presented(frame, completion.outcome.copy_fence_value);
+            frame_output.retire_completed(completed_fence);
+            Some(completion)
+        } else {
+            None
+        };
+        // Decoded EOS is published after the final enqueue. A disconnected
+        // channel also covers decoder errors already visible to this consumer.
+        let video_ended = native_initial_video_ended(source, disconnected);
+        if native_initial_publish_decision(
+            completion.is_some(),
+            audio_only,
+            video_ended,
+            run_started.elapsed(),
+        ) != NativeInitialPublishDecision::Wait
+        {
+            return Ok(completion);
+        }
+        std::thread::sleep(
+            Duration::from_millis(10)
+                .min(NATIVE_INITIAL_PRIME_LIMIT.saturating_sub(run_started.elapsed())),
+        );
+    }
+}
+
 #[cfg(windows)]
 fn run_native_video_output(
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
@@ -5962,10 +6911,16 @@ fn run_native_video_output(
         activate_on_show: config.activate_on_show,
         initially_visible: config.initial_visibility.is_visible(),
     })?;
+    let egui_overlay = native_video_env_flag_enabled("MIV_NATIVE_VIDEO_EGUI_OVERLAY", true);
+    let preparation = native_presenter::NativeRenderPreparation::new(egui_overlay)?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("native window attach cancelled".to_string());
+    }
+    let attach_started = Instant::now();
     let initial_attach =
         wait_for_native_window_attach(&window_pump, cur_window_request, cur_generation, &cancel)?;
     let (new_presenter, topology, startup_window_intents) =
-        crate::video::native_presenter::NativeRenderCore::new(
+        crate::video::native_presenter::NativeRenderCore::new_with_preparation(
             crate::video::native_presenter::NativeRenderConfig {
                 targets: initial_attach.targets,
                 width: initial_attach.width,
@@ -5974,7 +6929,7 @@ fn run_native_video_output(
                 initial_observation: initial_attach.observation,
                 editor_ui_snapshot: config.editor_ui_snapshot.clone(),
                 test_overlay: std::env::var_os("MIV_NATIVE_VIDEO_TEST_OVERLAY").is_some(),
-                egui_overlay: native_video_env_flag_enabled("MIV_NATIVE_VIDEO_EGUI_OVERLAY", true),
+                egui_overlay,
                 cursor_hide_delay_secs: config.cursor_hide_delay_secs,
                 ui_scale: config.ui_scale,
                 text_contrast: config.text_contrast,
@@ -5995,6 +6950,8 @@ fn run_native_video_output(
                 health: Arc::clone(&health),
                 window_epoch: cur_generation,
             },
+            Some(preparation),
+            attach_started.elapsed().as_secs_f64() * 1000.0,
         )?;
     let mut presenter = new_presenter;
     if cancel.load(Ordering::Acquire) {
@@ -6141,12 +7098,9 @@ fn run_native_video_output(
             }
         }
     }
-    // Publish the native window as soon as the overlay can draw its center status.
-    // Broken/unsupported videos may never produce a first frame, so waiting until
-    // first-present leaves the user on the egui fallback surface with the native
-    // video input/HUD path inactive. Showing the presenter early gives the
-    // preparing/error overlay a real HWND and keeps wheel/hover/Esc routing
-    // consistent with normal video playback.
+    // Prepare the status overlay before the bounded hidden prime. Audio-only,
+    // exhausted and slow/broken sources still publish a usable input/HUD path;
+    // a successful prime publishes readiness only after the pump shows the HWND.
     if !config.initial_tile_overlay {
         match presenter.tick_overlay_video_state(
             clock.now_secs(),
@@ -6168,6 +7122,43 @@ fn run_native_video_output(
             }
         }
     }
+    startup_timeline.enter(StartupStage::SourceSetup);
+    let mut source = PresenterSourceState::new(SwitchSourcePayload {
+        video_rx,
+        clock,
+        engine_event_tx,
+        displayed_frame_seq,
+        last_displayed_pts_bits,
+        frame_step_active,
+        duration_secs_bits,
+        dynamic,
+        audio_diagnostics,
+        source_epoch: 0,
+        fallback_file_name: cur_fallback_file_name.clone(),
+        show_preparing_overlay: config.initial_tile_overlay,
+    });
+    let mut last_summary_log = Instant::now();
+    let mut last_present_log = Instant::now();
+    let mut first_present_probe_logged = false;
+    let trace_every_present = std::env::var_os("MIV_NATIVE_VIDEO_PRESENT_TRACE").is_some();
+    let mut pending_navigation_preview_clear_at: Option<Instant> = None;
+    // The current frame and disposal-only retire queue have one output-local
+    // owner. `source.queue` remains an unpresented pacing queue and is never a
+    // placement/grade fallback.
+    let mut frame_output = NativeFrameOutputContext::new();
+    startup_timeline.enter(StartupStage::InitialPrime);
+    let initial_completion = prime_initial_native_frame(
+        &mut source,
+        &mut frame_output,
+        &mut startup_timeline,
+        &cancel,
+        config.audio_only,
+        run_started,
+        |frame| {
+            let outcome = presenter.present(frame, config.sync_interval)?;
+            Ok((outcome, presenter.copy_fence_completed_value()))
+        },
+    )?;
     startup_timeline.enter(StartupStage::PumpReady);
     window_pump.target_ready(
         cur_window_request,
@@ -6185,6 +7176,29 @@ fn run_native_video_output(
         &cancel,
         Some(&mut startup_timeline),
     )?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("native window publish cancelled".to_string());
+    }
+    if let Some(completion) = initial_completion {
+        let frame = frame_output
+            .frame()
+            .expect("successful initial prime owns its current frame");
+        completion.publish(
+            frame,
+            &mut source,
+            &mut presenter,
+            &mut startup_timeline,
+            &first_presented_out,
+            &mut pending_navigation_preview_clear_at,
+            &mut first_present_probe_logged,
+            &mut last_summary_log,
+            &mut last_present_log,
+            run_started,
+            trace_every_present,
+            config.sync_interval,
+            frame_output.retire_len(),
+        );
+    }
     startup_timeline.enter(StartupStage::PumpRetire);
     window_pump.target_retire(cur_window_request, cur_generation, None)?;
     // 音声のみ native シェル (Inc 6 ②-1): 映像 first frame が永久に来ないので、window を
@@ -6196,20 +7210,6 @@ fn run_native_video_output(
     }
 
     startup_timeline.enter(StartupStage::SourceSetup);
-    let mut source = PresenterSourceState::new(SwitchSourcePayload {
-        video_rx,
-        clock,
-        engine_event_tx,
-        displayed_frame_seq,
-        last_displayed_pts_bits,
-        frame_step_active,
-        duration_secs_bits,
-        dynamic,
-        audio_diagnostics,
-        source_epoch: 0,
-        fallback_file_name: cur_fallback_file_name.clone(),
-        show_preparing_overlay: config.initial_tile_overlay,
-    });
     #[cfg(feature = "test-script")]
     let ui_smoke_render_publisher = native_ui_smoke::NativeUiSmokeRenderPublisher::new(
         ui_smoke_output_id,
@@ -6226,8 +7226,6 @@ fn run_native_video_output(
         cur_presenter_hwnd,
     )?;
     health.record_source_generation(source.source_epoch);
-    let mut last_summary_log = Instant::now();
-    let mut last_present_log = Instant::now();
     let mut last_overlay_tick = Instant::now();
     let mut published_overlay_input_routing =
         crate::video::native_presenter::NativeOverlayInputRouting::default();
@@ -6247,17 +7245,9 @@ fn run_native_video_output(
         .checked_sub(Duration::from_millis(250))
         .unwrap_or(run_started);
     let mut startup_probe_count = 0_u32;
-    let mut first_present_probe_logged = false;
     let mut native_events = Vec::new();
     let mut native_event_envelopes = Vec::new();
     let mouse_seek_trace_enabled = crate::mouse_seek_debug::is_enabled();
-    let trace_every_present = std::env::var_os("MIV_NATIVE_VIDEO_PRESENT_TRACE").is_some();
-    let mut pending_navigation_preview_clear_at: Option<Instant> = None;
-    const NAVIGATION_PREVIEW_CLEAR_DELAY: Duration = Duration::from_millis(40);
-    // The current frame and disposal-only retire queue have one output-local
-    // owner. `source.queue` remains an unpresented pacing queue and is never a
-    // placement/grade fallback.
-    let mut frame_output = NativeFrameOutputContext::new();
     // Inc 7 hidden presenter (動画→音声モード): pump が公開する可視状態を consume policy の
     // 唯一の正本にする。source swap はこの output-lifetime state を交換しない。
     let mut hidden_frame_scratch = Vec::with_capacity(MAX_NATIVE_SOURCE_QUEUE.saturating_mul(2));
@@ -8703,14 +9693,8 @@ fn run_native_video_output(
         }
 
         startup_timeline.enter(StartupStage::Receive);
+        sync_native_source_seek_serial(&mut source);
         let clock_serial = source.clock.current_seek_serial();
-        if clock_serial != source.last_seen_serial {
-            native_drain_unpresented_queue(&mut source.queue);
-            source.last_seen_serial = clock_serial;
-            source.first_frame_event_last_epoch = None;
-            source.pending_first_frame_event = None;
-            source.last_present_source_pts = None;
-        }
         let mut latest_hidden_frame: Option<VideoFrame> = None;
         if presenter_hidden {
             // A hidden presenter has no display pacing consumer. Applying the visible queue cap
@@ -8743,27 +9727,7 @@ fn run_native_video_output(
                 }
             }
         } else {
-            // Visible playback remains display-paced. Stop draining when source.queue reaches
-            // `MAX_NATIVE_SOURCE_QUEUE`: this bounds shared GPU-frame ownership and lets the
-            // decoder's existing full-channel policy provide back-pressure.
-            while source.queue.len() < MAX_NATIVE_SOURCE_QUEUE {
-                let Ok(frame) = source.video_rx.try_recv() else {
-                    break;
-                };
-                startup_timeline.mark(StartupMilestone::FirstReceive);
-                if frame.seek_serial < clock_serial {
-                    native_reset_unpresented_frame(frame);
-                    continue;
-                }
-                if frame.seek_serial > source.last_seen_serial {
-                    native_drain_unpresented_queue(&mut source.queue);
-                    source.last_seen_serial = frame.seek_serial;
-                    source.first_frame_event_last_epoch = None;
-                    source.pending_first_frame_event = None;
-                    source.last_present_source_pts = None;
-                }
-                source.queue.push_back(frame);
-            }
+            receive_native_visible_frames(&mut source, &mut startup_timeline);
         }
         if let Some(frame) = latest_hidden_frame {
             debug_assert!(presenter_hidden);
@@ -8853,67 +9817,12 @@ fn run_native_video_output(
         }
 
         startup_timeline.enter(StartupStage::Select);
-        let now = source.clock.now_secs();
-        let candidates: Vec<frame_selection::FrameCandidate> = source
-            .queue
-            .iter()
-            .map(|f| frame_selection::FrameCandidate {
-                pts_secs: f.pts_secs,
-                seek_serial: f.seek_serial,
-            })
-            .collect();
-        let selection = if presenter_hidden {
-            frame_selection::FrameSelection {
-                actions: if candidates.is_empty() {
-                    Vec::new()
-                } else {
-                    debug_assert_eq!(candidates.len(), 1);
-                    vec![frame_selection::PopAction::Display]
-                },
-            }
-        } else {
-            frame_selection::select_frame_for_present(
-                &candidates,
-                now,
-                source.clock.current_seek_serial(),
-                source.last_seen_serial,
-                waiting_for_first_frame,
-                source.clock.is_seeking(),
-                clock::DISPLAY_LEAD_TOLERANCE_SECS,
-            )
-        };
-        drop(candidates);
-        let mut latest_renderable: Option<VideoFrame> = None;
-        let mut late_drop_delta = 0u32;
-        for action in &selection.actions {
-            let frame = source
-                .queue
-                .pop_front()
-                .expect("frame_selection::select_frame_for_present promised this many frames");
-            match action {
-                frame_selection::PopAction::DiscardStale => {
-                    native_reset_unpresented_frame(frame);
-                }
-                frame_selection::PopAction::LateDrop => {
-                    let late_ms = ((now - frame.pts_secs) * 1000.0).max(0.0);
-                    source.present_stats.record_late_drop(
-                        frame.pts_secs,
-                        late_ms,
-                        source.queue.len(),
-                    );
-                    late_drop_delta = late_drop_delta.saturating_add(1);
-                    native_reset_unpresented_frame(frame);
-                }
-                frame_selection::PopAction::Display => {
-                    startup_timeline.mark(StartupMilestone::FirstCandidate);
-                    debug_assert!(
-                        latest_renderable.is_none(),
-                        "FrameSelection invariant: at most one Display per tick"
-                    );
-                    latest_renderable = Some(frame);
-                }
-            }
-        }
+        let (latest_renderable, late_drop_delta, now) = select_native_frame_candidate(
+            &mut source,
+            presenter_hidden,
+            waiting_for_first_frame,
+            &mut startup_timeline,
+        );
 
         // A decoded frame naturally applies a settled resize through present().
         // Otherwise, re-present the one typed Visible frame exactly once.
@@ -8963,48 +9872,19 @@ fn run_native_video_output(
                 // (last_displayed_pts_bits / displayed_frame_seq / first_presented /
                 // FirstFrameReady / seek override clear) は続ける。でないと音声モード中に
                 // seek すると engine が映像 FirstFrameReady 待ちで Buffering 固着する。
-                // ここは下の通常 present の Ok アームの該当部分と一致させること。
-                source
-                    .last_displayed_pts_bits
-                    .store(pts.to_bits(), Ordering::Release);
-                source.displayed_frame_seq.fetch_add(1, Ordering::Release);
+                // 通常 present / 初回公開と同じ transport 通知 helper を使う。
                 let first_hidden_present_for_source =
-                    !first_presented_out.swap(true, Ordering::AcqRel);
+                    publish_native_frame_readiness(&mut source, serial, pts, &first_presented_out);
                 // Inc 7 (音声モード連続再生 EOF): source-swap 直後は navigation preview
                 // (「プレビュー未保存 - 再生準備中...」+ 最小 HUD) が被さっている。通常 present の
                 // Ok アームは初フレーム present 時にこれの clear を予約するが、hidden 中は present を
                 // 通らないので clear されず、exit で presenter を表示した瞬間に stale な preview が
                 // 見える (実機 FB 2026-07-04: ×ボタンだけ + 「再生準備中」)。hidden では window が
                 // 隠れていて旧 source を一瞬晒す compositor pass の心配が無いので、新 source の初
-                // hold フレームで即クリアする (通常 present 経路はバイト等価: この分岐に入らない)。
+                // hold フレームで即クリアする (通常 present 経路の clear 予約はそのまま)。
                 if first_hidden_present_for_source {
                     pending_navigation_preview_clear_at = None;
                     presenter.set_overlay_navigation_preview(None);
-                }
-                let should_emit_first_frame_ready =
-                    source.first_frame_event_last_epoch != Some(serial);
-                if should_emit_first_frame_ready {
-                    if try_send_native_first_frame_ready(&source.engine_event_tx, serial, pts) {
-                        source.first_frame_event_last_epoch = Some(serial);
-                        source.pending_first_frame_event = None;
-                    } else {
-                        source.pending_first_frame_event = Some((serial, pts));
-                    }
-                }
-                let now_for_clear = source.clock.now_secs();
-                let frame_step_active = source.frame_step_active.load(Ordering::Acquire);
-                if source.clock.is_seeking()
-                    && clock::pts_clears_seek_override(pts, now_for_clear)
-                    && (frame_step_active || !source.clock.is_playing())
-                {
-                    source.clock.set_paused_position(pts);
-                    source.clock.clear_seek_target_override(serial);
-                } else if clock::pts_clears_seek_override(pts, now_for_clear)
-                    && !frame_step_active
-                    && !source.clock.is_audio_active()
-                {
-                    source.clock.set_fallback_anchor(pts);
-                    source.clock.clear_seek_target_override(serial);
                 }
                 // 最新フレームを typed Hidden state が 1 枚だけ所有する。
                 presenter.diagnostic_hidden_hold(&frame, source.source_epoch);
@@ -9030,302 +9910,27 @@ fn run_native_video_output(
             };
             match present_result {
                 Ok(outcome) => {
-                    let total_ms = present_t0.elapsed().as_secs_f64() * 1000.0;
-                    startup_timeline.presented(&outcome);
-                    let late_ms = ((source.clock.now_secs() - pts) * 1000.0).max(0.0);
-                    let source_delta_ms = source
-                        .last_present_source_pts
-                        .map(|last| (pts - last) * 1000.0)
-                        .unwrap_or(0.0);
-                    let interval_ms = source
-                        .last_present_wall
-                        .map(|last| {
-                            present_t0.saturating_duration_since(last).as_secs_f64() * 1000.0
-                        })
-                        .unwrap_or(0.0);
-                    source.last_present_wall = Some(present_t0);
-                    source.last_present_source_pts = Some(pts);
-                    source
-                        .last_displayed_pts_bits
-                        .store(pts.to_bits(), Ordering::Release);
-
-                    // ── A/V drift instrumentation ──
-                    // 2 つのメトリクスを書く:
-                    //   (1) av_drift_ms = video_pts − master_clock (= video pacing health。
-                    //       通常 ≈ 0、video frame が clock に追従できていれば値は小さい)
-                    //   (2) av_offset_ms = video_pts − audio_audible_pts (= **ユーザー体感の
-                    //       音映像差**。Norm clear で audio が clock から乖離すると、こちらだけ
-                    //       数秒級に飛ぶ。今回の調査で発見した経路を直接値で見るため)
-                    // late_ms は max(0,...) で正方向に clamp 済みなので drift とは別物。
-                    let now_for_drift = source.clock.now_secs();
-                    let av_drift_ms = ((pts - now_for_drift) * 1000.0) as f32;
-                    source
-                        .audio_diagnostics
-                        .av_drift_ms_bits
-                        .store((av_drift_ms as f64).to_bits(), Ordering::Release);
-
-                    // av_offset_ms: audio inactive (動画 only / 音声起動失敗) または
-                    // seek / buffer clear 直後の offset 未確定時は None。
-                    let av_offset_ms_opt = source
-                        .audio_diagnostics
-                        .load_audio_audible_pts()
-                        .map(|aud| ((pts - aud) * 1000.0) as f32);
-                    source.audio_diagnostics.av_offset_ms_bits.store(
-                        match av_offset_ms_opt {
-                            Some(v) => (v as f64).to_bits(),
-                            None => f64::NAN.to_bits(),
-                        },
-                        Ordering::Release,
+                    let completion =
+                        NativePresentCompletion::new(outcome, present_t0, late_drop_delta);
+                    let copy_fence_value = completion.outcome.copy_fence_value;
+                    completion.publish(
+                        &frame,
+                        &mut source,
+                        &mut presenter,
+                        &mut startup_timeline,
+                        &first_presented_out,
+                        &mut pending_navigation_preview_clear_at,
+                        &mut first_present_probe_logged,
+                        &mut last_summary_log,
+                        &mut last_present_log,
+                        run_started,
+                        trace_every_present,
+                        config.sync_interval,
+                        frame_output.retire_len(),
                     );
-                    let audio_lead_ms = source.audio_diagnostics.load_audio_lead_ms();
-                    let audio_active = source.clock.is_audio_active();
-
-                    if crate::perf::is_enabled() {
-                        let log_now = Instant::now();
-                        // 「big」判定は av_offset (= 体感ズレ) を主とする。audio inactive
-                        // なら旧 av_drift_ms にフォールバックするが、seek / buffer clear
-                        // 直後の offset 未確定中は edge 判定を出さない。
-                        let cur_big_value = match av_offset_ms_opt {
-                            Some(v) => v.abs(),
-                            None if !audio_active => av_drift_ms.abs(),
-                            None => 0.0,
-                        };
-                        let big = cur_big_value > 30.0;
-                        let big_edge = big && !source.last_av_drift_was_big;
-                        source.last_av_drift_was_big = big;
-                        let regular = log_now.duration_since(source.last_drift_log_at)
-                            >= Duration::from_secs(1);
-                        let big_emit_ok = big_edge
-                            && log_now.duration_since(source.last_big_drift_emit_at)
-                                >= Duration::from_millis(100);
-                        if regular || big_emit_ok {
-                            let av_offset_for_log = av_offset_ms_opt
-                                .map(|v| serde_json::Value::from(v as f64))
-                                .unwrap_or(serde_json::Value::Null);
-                            crate::perf::event(
-                                "video",
-                                "av_drift",
-                                None,
-                                0,
-                                &[
-                                    ("video_pts", serde_json::Value::from(pts)),
-                                    ("now_secs", serde_json::Value::from(now_for_drift)),
-                                    ("drift_ms", serde_json::Value::from(av_drift_ms as f64)),
-                                    ("av_offset_ms", av_offset_for_log),
-                                    (
-                                        "audio_lead_ms",
-                                        serde_json::Value::from(audio_lead_ms as f64),
-                                    ),
-                                    ("audio_active", serde_json::Value::from(audio_active)),
-                                    ("big_edge", serde_json::Value::from(big_edge)),
-                                ],
-                            );
-                            if regular {
-                                source.last_drift_log_at = log_now;
-                            }
-                            if big_emit_ok {
-                                source.last_big_drift_emit_at = log_now;
-                            }
-                        }
-                    }
-                    let underrun_active = source.audio_diagnostics.load_underrun_active();
-
-                    source
-                        .present_stats
-                        .record_present(&outcome, late_ms, total_ms, interval_ms);
-                    let diag_view = crate::video::audio_diagnostics::OverlayDiagnostics {
-                        av_drift_ms,
-                        av_offset_ms: av_offset_ms_opt,
-                        audio_active,
-                        audio_lead_ms,
-                        audio_underrun_active: underrun_active,
-                    };
-                    presenter.push_overlay_perf_sample(
-                        crate::video::native_presenter::NativeOverlayPerfSample {
-                            arrival: present_t0,
-                            interval_ms: interval_ms as f32,
-                            total_ms: total_ms as f32,
-                            copy_ms: outcome.copy_ms as f32,
-                            present_waitable_ms: outcome.present_waitable_ms as f32,
-                            present_call_ms: outcome.present_call_ms as f32,
-                            late_ms: late_ms as f32,
-                            late_drop_delta,
-                            source_delta_ms: source_delta_ms as f32,
-                            playback_speed: source.clock.playback_speed() as f32,
-                            av_drift_ms,
-                            av_offset_ms: av_offset_ms_opt.unwrap_or(f32::NAN),
-                            audio_active,
-                            audio_lead_ms,
-                            audio_underrun_active: underrun_active,
-                        },
-                        source
-                            .present_stats
-                            .overlay_snapshot(run_started.elapsed(), diag_view),
-                    );
-                    if last_summary_log.elapsed() >= Duration::from_secs(1) {
-                        source.present_stats.emit_summary(run_started.elapsed());
-                        last_summary_log = Instant::now();
-                    }
-                    source.displayed_frame_seq.fetch_add(1, Ordering::Release);
-                    let first_present_for_source =
-                        !first_presented_out.swap(true, Ordering::AcqRel);
-                    // Keep the deferred-navigation preview covering the old source until
-                    // the first frame from the new source has actually reached the
-                    // presenter and has had a short compositor window to latch.
-                    // Clearing it at SwitchSource time or immediately after Present can
-                    // expose the previous source for one compositor pass.
-                    if first_present_for_source {
-                        pending_navigation_preview_clear_at =
-                            Some(Instant::now() + NAVIGATION_PREVIEW_CLEAR_DELAY);
-                    }
-                    if !first_present_probe_logged {
-                        first_present_probe_logged = true;
-                        crate::logger::log(format!(
-                            "[native-video] first present probe: pts={:.3} serial={} elapsed_ms={:.1}",
-                            pts,
-                            serial,
-                            present_t0.duration_since(run_started).as_secs_f64() * 1000.0
-                        ));
-                    }
-                    let should_emit_first_frame_ready =
-                        source.first_frame_event_last_epoch != Some(serial);
-                    if should_emit_first_frame_ready {
-                        if try_send_native_first_frame_ready(&source.engine_event_tx, serial, pts) {
-                            source.first_frame_event_last_epoch = Some(serial);
-                            source.pending_first_frame_event = None;
-                        } else {
-                            source.pending_first_frame_event = Some((serial, pts));
-                        }
-                    }
-                    let now_for_clear = source.clock.now_secs();
-                    let frame_step_active = source.frame_step_active.load(Ordering::Acquire);
-                    if source.clock.is_seeking()
-                        && clock::pts_clears_seek_override(pts, now_for_clear)
-                        && (frame_step_active || !source.clock.is_playing())
-                    {
-                        source.clock.set_paused_position(pts);
-                        source.clock.clear_seek_target_override(serial);
-                    } else if clock::pts_clears_seek_override(pts, now_for_clear)
-                        && !frame_step_active
-                        && !source.clock.is_audio_active()
-                    {
-                        source.clock.set_fallback_anchor(pts);
-                        source.clock.clear_seek_target_override(serial);
-                    }
-                    if crate::perf::is_enabled() {
-                        // geometry 変更 (= swap chain 差し替え) の present は毎回出す。
-                        // 左上ずれ / 別フレーム混入はこのタイミングで起きるため、推測でなく
-                        // ログで切り分けられるようにする (Codex 助言)。
-                        if trace_every_present
-                            || outcome.geometry_changed
-                            || total_ms > 4.0
-                            || last_present_log.elapsed() > Duration::from_secs(1)
-                        {
-                            last_present_log = Instant::now();
-                            crate::perf::event(
-                                "native_presenter",
-                                "fullscreen_present",
-                                None,
-                                0,
-                                &[
-                                    ("pts", serde_json::Value::from(pts)),
-                                    (
-                                        "source_epoch",
-                                        serde_json::Value::from(source.source_epoch as i64),
-                                    ),
-                                    ("seek_serial", serde_json::Value::from(serial as i64)),
-                                    ("frame_width", serde_json::Value::from(frame.width as i64)),
-                                    ("frame_height", serde_json::Value::from(frame.height as i64)),
-                                    (
-                                        "surface_width",
-                                        serde_json::Value::from(outcome.surface_width as i64),
-                                    ),
-                                    (
-                                        "surface_height",
-                                        serde_json::Value::from(outcome.surface_height as i64),
-                                    ),
-                                    (
-                                        "shared_texture_gen",
-                                        serde_json::Value::from(outcome.shared_texture_gen),
-                                    ),
-                                    ("fence_value", serde_json::Value::from(outcome.fence_value)),
-                                    (
-                                        "geometry_changed",
-                                        serde_json::Value::from(outcome.geometry_changed),
-                                    ),
-                                    (
-                                        "surface_swapped",
-                                        serde_json::Value::from(outcome.surface_swapped),
-                                    ),
-                                    (
-                                        "commit_sync_ms",
-                                        serde_json::Value::from(outcome.commit_sync_ms),
-                                    ),
-                                    (
-                                        "retire_queue_len",
-                                        serde_json::Value::from(frame_output.retire_len() as i64),
-                                    ),
-                                    (
-                                        "queue_len",
-                                        serde_json::Value::from(source.queue.len() as i64),
-                                    ),
-                                    ("path", serde_json::Value::from(outcome.path)),
-                                    (
-                                        "shared_handle",
-                                        serde_json::Value::from(outcome.shared_handle),
-                                    ),
-                                    (
-                                        "shared_cache_hit",
-                                        serde_json::Value::from(outcome.shared_cache_hit),
-                                    ),
-                                    ("wait_ms", serde_json::Value::from(outcome.wait_ms)),
-                                    (
-                                        "fence_wait_ms",
-                                        serde_json::Value::from(outcome.fence_wait_ms),
-                                    ),
-                                    (
-                                        "open_shared_ms",
-                                        serde_json::Value::from(outcome.open_shared_ms),
-                                    ),
-                                    (
-                                        "keyed_mutex_ms",
-                                        serde_json::Value::from(outcome.keyed_mutex_ms),
-                                    ),
-                                    (
-                                        "keyed_mutex_cast_ms",
-                                        serde_json::Value::from(outcome.keyed_mutex_cast_ms),
-                                    ),
-                                    (
-                                        "keyed_mutex_acquire_ms",
-                                        serde_json::Value::from(outcome.keyed_mutex_acquire_ms),
-                                    ),
-                                    (
-                                        "copy_call_ms",
-                                        serde_json::Value::from(outcome.copy_call_ms),
-                                    ),
-                                    ("copy_ms", serde_json::Value::from(outcome.copy_ms)),
-                                    (
-                                        "present_waitable_ms",
-                                        serde_json::Value::from(outcome.present_waitable_ms),
-                                    ),
-                                    (
-                                        "present_call_ms",
-                                        serde_json::Value::from(outcome.present_call_ms),
-                                    ),
-                                    ("present_ms", serde_json::Value::from(outcome.present_ms)),
-                                    (
-                                        "sync_interval",
-                                        serde_json::Value::from(config.sync_interval as i64),
-                                    ),
-                                    ("total_ms", serde_json::Value::from(total_ms)),
-                                    ("source_delta_ms", serde_json::Value::from(source_delta_ms)),
-                                ],
-                            );
-                        }
-                    }
                     // The displayed frame becomes the sole reusable Visible frame.
                     // Its predecessor moves to the disposal-only retire queue.
-                    frame_output.commit_presented(frame, outcome.copy_fence_value);
+                    frame_output.commit_presented(frame, copy_fence_value);
                     frame_output.retire_completed(presenter.copy_fence_completed_value());
                 }
                 Err(err) => {
