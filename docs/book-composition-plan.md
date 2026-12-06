@@ -707,6 +707,32 @@ File証拠がなく既存warm probeでも種類を確定できないPDFはPdfSou
 新しいUI同期I/O、wait/retry/sleep、pending状態、detached述語・viewport変更はない。
 実行での確認は設計担当が行う。cargo・製品起動・commitは未実施。
 
+43f2c37ccの関連テスト失敗への対応（2026-12-07、未取り込み・実行未確認）:
+設計担当の実行報告は2157件中2149成功・8失敗。既存1件は製品の受付順の退行(a)、
+新規7件はfixtureの前提不足(b)とコードで切り分けた。今回の修正後はcargoを実行していない。
+
+| 失敗テスト | 判定・原因と変更（コード読み） |
+| --- | --- |
+| `section1940_fullscreen_visibility_change_refuses_pinned_books_like_dispatcher` | (a)。失敗433は後半の旧dispatcher比較。EPUBの固定PdfPageはArchive keyだけを所有し、一時snapshot_internal_navがfalseへ戻った分類完了時には本体Fs keyがscope外。r4のclassified受付でscope/current-owner拒否をvisibilityより前へ動かしたためFileTypeExcludedの通知が失われた。master c2ee3c3d7は逆順。A:33135で既存visibility拒否をscope/ownerより前へ戻す。既存テストの期待は変更しない |
+| `smart_pdf_grid_enter_and_double_click_keep_row_file_proof_418` | (b)。最初のdouble-clickで、test-only `snapshot_grid_cell_input_for_test` はcellを登録するだけで終了していた。本番と既存handler_harnessは登録後にbackground dispatcherを呼ぶ。ui_main.rs:20397のtest helperを同じ手順へ揃える。Smart行/状態は既に公開済みで、新しい待ちは足さない |
+| `smart_pdf_named_folder_grid_and_reload_keep_directory_proof_418` | (b)。同じdispatcher呼び忘れ。Folder preflight、採用後のDirectory、reloadのFolder期待を維持する |
+| `extension_named_directory_proof_wins_on_document_open_418` | (b)。A:34689の通常main Directory走査は種類がDirectoryと確定済みでもClassifyingを返す。PDF source分類とは別のDirectNavigation scanであり、Loaded期待が誤り。Classifying、DirectNavigationContinuationのSome(Directory)、PDF分類ownerなし、採用後の通常画像一覧を併せて検査する。File/None両入力のDirectory優先を維持 |
+| `extension_named_folder_grid_enter_and_double_click_remain_directory_418` | (b)。同じdispatcher呼び忘れで一度も移動を開始していない。current_folder一致・Directory・画像行の期待は変更しない |
+| `legacy_pdf_password_retry_keeps_enumerated_file_proof_418` | (b)。warm行のhydration完了前にverifierの結果をpollしていた。A:46365のpollはsidecar_restore_activeなら返り、Legacy要求をまだ作らない。既存finish_page_identity_preparation_for_testで採用完了を確認してから同じPasswordRequiredを消費する。要求を手作りせず、Legacy・retryの即時列挙/分類なしの期待を維持 |
+| `non_main_required_pdf_page_keeps_file_proof_418` | (b)。空の別contextに対して「既存readerの継続」を要求した。ui_fullscreen.rs:15563のsupersedeは表示ページ/holdoverが無ければ拒否し、loaderへ到達しない。既存required_virtual_leaf_stages_before_filesystem_preflight同様にImage行とfullscreen_idxを持つfixtureへ修正。predicate/viewportは変更しない |
+| `pdf_grid_enter_and_double_click_keep_row_file_proof_418` | (b)。同じdispatcher呼び忘れ。native pending・分類なし・偽poolの実enqueue/完了の期待を維持 |
+
+製品修正は共通classified受付の拒否順だけで、File/Directory、owner/stage/intentを変更しない。
+pre_scanのDirectoryを先に正規化し、未知plain PDFは種類判定前に拡張子だけで拒否しない。
+未知PDFのscope/owner検査とwarm probeの順序は現状を維持し、新しい同期I/Oを追加しない。
+既存の純粋なvisibility判定を1回保持し、種類確定済みの拒否をmaster同様にscopeより先へ返す。
+追加回帰 `excluded_unknown_pdf_classifies_directory_before_file_refusal_418` は、pdf除外中でも
+rawの実directory.pdfはworkerでDirectoryを確定して開き、対照の実file.pdfは種類確定後にFileTypeExcludedとなることを検査する。
+
+入力fixtureは既存5passの押下/離し・時刻を変えず、同じpassで登録したcell streamをdispatchする。
+pass出力のtextures_delta.clearも維持する。新しいwait/retry/sleepや製品用pending/guardを足さない。
+実行での確認は設計担当が行う。今回cargo・製品起動・commitは未実施。
+
 残した拡張子判定の棚卸し（`is_open_as_container` / `is_virtual_folder` /
 `is_paged_document_path` と書庫拡張子判定を再検索）:
 - `PhysicalSourceKind::PathOnly` とsnapshotのPathOnly分岐、Remoteのtest-only `spread_payload` は

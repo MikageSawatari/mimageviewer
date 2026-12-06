@@ -33123,6 +33123,23 @@ impl App {
         if self.document_open_modal_admission_blocked() {
             return FolderOpenOutcome::Ignored;
         }
+        let classified_kind = if pre_scan.is_some() {
+            Some(OpenPathKind::Directory)
+        } else {
+            classified_kind
+        };
+        // Keep the dispatcher's visibility refusal ahead of scope/current-owner
+        // refusal, including a classified EPUB completion after a temporary scope
+        // authorization ended. An unknown PDF must still classify first: its
+        // suffix alone cannot exclude a real directory.
+        let refusal = self.physical_open_file_type_refusal(&path, classified_kind);
+        if !Self::plain_pdf_needs_source_classification(&path, classified_kind)
+            && let Some(reason) = refusal
+        {
+            span.outcome(CloseNavOutcome::VisibilityRefused);
+            self.show_open_admission_refusal(reason);
+            return FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason));
+        }
         if !self.snapshot_scope_allows_open(&path, &owner) {
             span.outcome(CloseNavOutcome::SnapshotRefused);
             self.reject_snapshot_out_of_scope_open();
@@ -33131,12 +33148,7 @@ impl App {
         if !self.open_request_owner_is_current(&path, &owner) {
             return FolderOpenOutcome::Ignored;
         }
-        let classified_kind = if pre_scan.is_some() {
-            Some(OpenPathKind::Directory)
-        } else if self
-            .physical_open_file_type_refusal(&path, classified_kind)
-            .is_some()
-        {
+        let classified_kind = if refusal.is_some() {
             classified_kind
         } else {
             self.prepare_pdf_open_source_kind(&path, classified_kind)
@@ -33155,11 +33167,6 @@ impl App {
             );
         }
 
-        if let Some(reason) = self.physical_open_file_type_refusal(&path, classified_kind) {
-            span.outcome(CloseNavOutcome::VisibilityRefused);
-            self.show_open_admission_refusal(reason);
-            return FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason));
-        }
         let navigation = {
             let _span = CloseNavSpan::new(CloseNavStage::CaptureNavigation);
             navigation.or_else(|| {

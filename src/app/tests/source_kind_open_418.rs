@@ -125,8 +125,15 @@ fn non_main_required_pdf_page_keeps_file_proof_418() {
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
     let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
     app.settings.follow_document_reading_direction = true;
+    let incumbent = app.tmp.path().join("shown.png");
+    image::RgbImage::new(8, 16).save(&incumbent).unwrap();
     app.build_active_context_for_test(Some(24180), DetachedSource::Book, |context| {
         context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+        context.install_new_items(vec![GridItem::Image(incumbent)], vec![None]);
+        context.finish_page_identity_preparation_for_test();
+        // Required navigation continues an existing reader, as in
+        // required_virtual_leaf_stages_before_filesystem_preflight.
+        context.fullscreen_idx = Some(0);
     });
     app.with_active_viewer_context(|reader| {
         reader.open_required_fullscreen_location(
@@ -250,6 +257,10 @@ fn legacy_pdf_password_retry_keeps_enumerated_file_proof_418() {
         PdfOpenPhase::CommittedVerification { .. }
     ));
     assert!(app.pdf_enumerate_pending.as_deref().unwrap().4.is_none());
+    // Warm rows must finish their normal adoption before the verifier can be
+    // consumed. poll_pdf_enumerate deliberately defers while hydration owns them.
+    app.finish_page_identity_preparation_for_test();
+    assert!(!app.sidecar_restore_active());
     pool.take()
         .fail(crate::pdf_loader::PdfReadError::PasswordRequired);
     let result = app
@@ -367,7 +378,16 @@ fn extension_named_directory_proof_wins_on_document_open_418() {
                     StartupListIntent::ExplicitList,
                 )
             };
-            assert_eq!(outcome, FolderOpenOutcome::Loaded);
+            // Classifying here is the ordinary directory-scan continuation, not
+            // a PDF source-kind probe. Verify the typed owner as well as adoption.
+            assert_eq!(outcome, FolderOpenOutcome::Classifying);
+            assert!(app.direct_navigation_scan_pending());
+            let pending = app.folder_pane_open_pending.as_ref().unwrap();
+            let FolderOpenScanPurpose::DirectNavigation(call) = &pending.purpose else {
+                panic!("expected the ordinary directory scan");
+            };
+            assert_eq!(call.path, folder);
+            assert_eq!(call.classified_kind, Some(OpenPathKind::Directory));
             assert!(app.top_level_grid_view.open_path_classification().is_none());
             assert!(app.pdf_enumerate_pending.is_none());
             app.finish_physical_navigation_for_test();
@@ -383,4 +403,53 @@ fn extension_named_directory_proof_wins_on_document_open_418() {
             );
         }
     }
+}
+
+#[test]
+fn excluded_unknown_pdf_classifies_directory_before_file_refusal_418() {
+    let mut app = phase_c_support::setup_app();
+    app.settings.auto_fullscreen_image_folders = false;
+    app.settings.follow_document_reading_direction = true;
+    app.settings
+        .file_type_visibility
+        .excluded_extensions
+        .insert("pdf".into());
+    let folder = app.tmp.path().join("directory.pdf");
+    std::fs::create_dir(&folder).unwrap();
+    image::RgbImage::new(8, 16)
+        .save(folder.join("page.png"))
+        .unwrap();
+    assert_eq!(
+        app.load_folder_or_convert_archive(folder.clone()),
+        FolderOpenOutcome::Classifying
+    );
+    assert!(app.top_level_grid_view.open_path_classification().is_some());
+    app.finish_physical_navigation_for_test();
+    assert_eq!(app.current_folder.as_ref(), Some(&folder));
+    assert_eq!(
+        app.current_physical_source_kind(),
+        PhysicalSourceKind::Directory
+    );
+    assert!(
+        !app.feedback_toasts_for_test
+            .iter()
+            .any(|(message, _)| message == OpenAdmissionRefusal::FileTypeExcluded.message())
+    );
+
+    let file = app.tmp.path().join("file.pdf");
+    std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+    let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&file);
+    assert_eq!(
+        app.load_folder_or_convert_archive(file),
+        FolderOpenOutcome::Classifying
+    );
+    assert!(app.top_level_grid_view.open_path_classification().is_some());
+    app.settle_open_path_classification_for_test();
+    assert!(
+        app.feedback_toasts_for_test
+            .iter()
+            .any(|(message, _)| message == OpenAdmissionRefusal::FileTypeExcluded.message())
+    );
+    assert_eq!(app.current_folder.as_ref(), Some(&folder));
+    assert!(app.pdf_enumerate_pending.is_none());
 }

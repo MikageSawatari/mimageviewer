@@ -827,6 +827,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - 対応 2026-12-07 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 144860221の独立レビューREVISEの2件を確認。Smart reloadの早期return前に採用済みDocumentのFileを抽出し、通常/SmartのPdfFile行も保持する。Directoryを優先し、新しい同期I/Oは足さない。
   全loader・分類・Smart navigation・None受付のproducerを再検索し、固定PdfFile/PdfPage・非main required・Smart DFS/root prepareの同型も修正。変換書庫/公開ZIPのFileとstartup resolver種別も伝播し、全callsiteの証拠/未知理由の表をbook-composition-plan §3.1へ差し替える。既存EPUB/変換書庫の形式分類・owner/stage/intentは維持。
   回帰: `pdf_grid_enter_and_double_click_keep_row_file_proof_418`、`smart_document_reload_keeps_adopted_file_proof_418`、Smart grid/Directory/DFS・固定PDF・別context requiredの計8件。実行での確認は設計担当が行う。cargo・製品起動・commitは未実施。
+- 対応 2026-12-07 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 設計担当報告43f2c37ccの2157件中8失敗を切り分け。既存§1.940はr4の共通classified受付の拒否順の退行。種類確定後のFileTypeExcludedをscope/current-ownerより先へ戻し、未知PDFの分類とDirectory優先は維持する。
+  新規7件はfixture不足。test-only grid helperへ登録後の共通dispatcherを接続し、warmの採用完了・requiredの表示中readerを整える。DirectoryのClassifyingは通常走査と確認し、typed Directory continuationと採用後の期待もassertする。既存テストの期待は変更しない。
+  追加回帰: `excluded_unknown_pdf_classifies_directory_before_file_refusal_418`。各8件の根拠をbook-composition-plan §3.1へ記録。新しい同期I/O・待ち時間/retry/sleep・detached述語/viewport変更はない。実行での確認は設計担当が行う。cargo・製品起動・commitは未実施。
 - 原因 (修正前のコード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子
