@@ -726,7 +726,8 @@ pub fn settings_books_root(settings: &crate::settings::Settings) -> PathBuf {
 }
 
 /// Whether an output directory is the bookshelf root or one of its descendants.
-/// Compare lexical components only: no filesystem access or junction resolution.
+/// Lexically absolutize both paths with `std::path::absolute` before comparing
+/// components (no disk I/O or junction resolution; §24.12).
 pub(crate) fn is_bookshelf_destination(directory: &Path, root: &Path) -> bool {
     use std::path::Component;
 
@@ -751,16 +752,15 @@ pub(crate) fn is_bookshelf_destination(directory: &Path, root: &Path) -> bool {
     if directory.as_os_str().is_empty() || root.as_os_str().is_empty() {
         return false;
     }
-    let directory_parts = components(directory);
-    let root_parts = components(root);
-    // A relative root reduced to "." contains relative children, but not "../...".
-    if root_parts.is_empty() {
-        return !directory.has_root()
-            && !matches!(
-                directory_parts.first(),
-                Some(Component::Prefix(_) | Component::ParentDir)
-            );
-    }
+    let Ok(directory) = std::path::absolute(directory) else {
+        return false;
+    };
+    let Ok(root) = std::path::absolute(root) else {
+        return false;
+    };
+    // Preserve parent folding on platforms where `absolute` retains `..`.
+    let directory_parts = components(&directory);
+    let root_parts = components(&root);
     directory_parts.len() >= root_parts.len()
         && directory_parts.iter().zip(&root_parts).all(|(a, b)| {
             a.as_os_str().to_string_lossy().to_lowercase()
@@ -3260,6 +3260,49 @@ mod tests {
         assert!(!is_bookshelf_destination(
             Path::new(r"\\server\share2\Books\book"),
             Path::new(r"\\server\share\Books")
+        ));
+    }
+
+    #[test]
+    fn bookshelf_destination_resolves_mixed_relative_and_absolute_paths() {
+        let cwd = std::env::current_dir().unwrap();
+        let absolute_root = cwd.join("Books");
+        let relative_destination = Path::new("Books").join("book");
+        assert!(is_bookshelf_destination(
+            &relative_destination,
+            &absolute_root
+        ));
+        assert!(is_bookshelf_destination(
+            &absolute_root.join("book"),
+            Path::new("Books")
+        ));
+        let outside = Path::new("Other").join("book");
+        assert!(!is_bookshelf_destination(&outside, &absolute_root));
+        assert!(!is_bookshelf_destination(
+            &cwd.join(outside),
+            Path::new("Books")
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bookshelf_destination_normalizes_unc_separator_spellings() {
+        let root = Path::new(r"\\server\share\Books");
+        assert!(is_bookshelf_destination(
+            Path::new("//server/share/Books/book"),
+            root
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new("//server/share/Other"),
+            root
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new("//server/other/Books"),
+            root
+        ));
+        assert!(is_bookshelf_destination(
+            Path::new(r"\\SERVER\SHARE\Books\book"),
+            Path::new("//server/share/Books")
         ));
     }
 
