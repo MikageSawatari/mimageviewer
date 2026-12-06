@@ -2059,16 +2059,22 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
     if let Some(search_by_name) = search_by_name_submenu(input) {
         push_group(&mut nodes, [search_by_name]);
     }
-    if input.surface == ContextMenuSurface::Grid
+    let mut name_part = if input.surface == ContextMenuSurface::Grid
         && !input.is_folder_context
         && let Some(availability) = input.use_name_part
     {
-        nodes.push(MenuNode::Item {
+        Some(MenuNode::Item {
             command: MenuCommand::UseNamePart,
             label: ContextMenuItemId::UseNamePart.label().into(),
             enabled: availability.is_ok(),
             disabled_reason: availability.err().map(str::to_owned),
-        });
+        })
+    } else {
+        None
+    };
+    if !input.layout.has_explicit_order(ContextMenuParentId::Root) {
+        // Without a saved order, show the entry directly below name search.
+        nodes.extend(name_part.take());
     }
 
     if input.kind.supports_page_edits() {
@@ -2284,6 +2290,9 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
         );
     }
 
+    // Its catalog ID is appended too. As with CreateMusicVideo above, a saved
+    // order needs an appended slot so no old item crosses a fixed dynamic group.
+    nodes.extend(name_part);
     apply_context_menu_layout(nodes, ContextMenuParentId::Root, &input.layout)
 }
 
@@ -3281,6 +3290,91 @@ mod tests {
                 .state(id),
             ContextMenuPreviewItemState::Hidden
         );
+    }
+
+    #[test]
+    fn use_name_part_legacy_saved_orders_preserve_existing_items_and_fixed_dynamic_groups() {
+        let id = ContextMenuItemId::UseNamePart;
+        let old: Vec<_> = ContextMenuLayoutSettings::canonical_order(ContextMenuParentId::Root)
+            .into_iter()
+            .filter(|item| *item != id)
+            .collect();
+        let mut reversed = old.clone();
+        reversed.reverse();
+        let mut trash_first = old.clone();
+        trash_first.retain(|item| *item != ContextMenuItemId::MoveToRecycleBin);
+        trash_first.insert(0, ContextMenuItemId::MoveToRecycleBin);
+        for order in [old.clone(), reversed, trash_first] {
+            for hide_old in [false, true] {
+                let mut layout = ContextMenuLayoutSettings::default();
+                layout.set_order(ContextMenuParentId::Root, &order);
+                // Keep a genuinely old saved list; do not resolve and re-save the new ID.
+                assert!(
+                    !layout.order[0]
+                        .items
+                        .iter()
+                        .any(|name| name == id.stable_name())
+                );
+                layout.set_visible(ContextMenuItemId::CopyFileName, !hide_old);
+                layout.set_visible(ContextMenuItemId::ResetPageEdits, !hide_old);
+                let mut case = ContextMenuPreviewScenario::GridImageWithDynamicApps.input(layout);
+                assert!(!case.external_tools.is_empty() && !case.associated_apps.is_empty());
+                case.use_name_part = None;
+                let before = build_context_menu(&case);
+                if order == old && !hide_old {
+                    let search = before
+                        .iter()
+                        .position(|node| {
+                            !matches!(node, MenuNode::Separator)
+                                && menu_node_layout_id(node)
+                                    == LayoutUnitId::Configurable(ContextMenuItemId::SearchByName)
+                        })
+                        .unwrap();
+                    for fixed in [
+                        ContextMenuFixedSlotId::ExternalTools,
+                        ContextMenuFixedSlotId::OpenWithSubmenu,
+                    ] {
+                        let position = before
+                            .iter()
+                            .position(|node| {
+                                !matches!(node, MenuNode::Separator)
+                                    && menu_node_layout_id(node) == LayoutUnitId::Fixed(fixed)
+                            })
+                            .unwrap();
+                        assert!(position < search, "legacy name search follows {fixed:?}");
+                    }
+                }
+                for show_new in [true, false] {
+                    case.use_name_part = Some(Ok(()));
+                    case.layout.set_visible(id, show_new);
+                    let after = build_context_menu(&case);
+                    assert_eq!(
+                        command_state(&after, MenuCommand::UseNamePart).is_some(),
+                        show_new
+                    );
+                    let without_new = normalize_menu(
+                        after
+                            .into_iter()
+                            .filter(|node| {
+                                !matches!(
+                                    node,
+                                    MenuNode::Item {
+                                        command: MenuCommand::UseNamePart,
+                                        ..
+                                    }
+                                )
+                            })
+                            .collect(),
+                    );
+                    // Compare the entire tree: static order, dynamic-slot positions,
+                    // association children, separators, availability and reasons.
+                    assert_eq!(
+                        without_new, before,
+                        "order={order:?}, hide_old={hide_old}, show_new={show_new}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

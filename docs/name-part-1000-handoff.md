@@ -4,6 +4,8 @@
 実装差分・テスト定義・文書更新を作成済み。Rust のコンパイル・自動テストと実機の検収は未完了。
 利用者指示に従い cargo の build / test / check / clippy、製品 exe 起動、commit・ブランチ操作は行っていない。
 
+以下は初回実装の記録。commit `24c127034` 後の修正と runner 用 filter は末尾の「追補」を参照。
+
 ## 変更ファイルと要点
 
 | ファイル | 要点 |
@@ -130,3 +132,60 @@ PNGは定義だけで、`tests/snapshots/name_part_dialog_small_screen.png` は�
   実Windows／実IME／nativeメニューの実行時確認。禁止されたcargo実行や製品exe起動で代替確認はしていない。
 - テスト定義が満たす範囲と、runnerが実行して成功した証拠は区別する。設定・DB・通常プロファイルを変更する試験は行っていない。
 - commit・ブランチ操作・pushは行っていない。
+
+## 追補: 24c127034 後のコンパイルエラー・保存済みメニュー配置の修正
+
+利用者から共有 runner の lib テストのビルドで E0609 が出たとの報告、および独立レビュー P2 の指摘を受けた。
+この追補の修正後のビルド・テストと再レビューは未実施で、成功・ACCEPT の結果は記録しない。
+
+### 変更と根拠
+
+- `src/ui_dialogs/name_part/tests.rs:88`: 存在しない `RawInput.modifiers` への代入を削除。
+  `Event::ModifiersChanged(modifiers)` をキー列の前に置き、既存の press/release の `Event::Key.modifiers` も保持する。
+  `src/app/tests/edit_history_1681.rs:19`、`src/ui_dialogs/mangajanai_addon/tests.rs:431` と同じ入力方法。
+  `vendor/egui/src/data/input/raw_input.rs:18` の構造体とイベントの定義を確認した。
+  `rg`（複数行を含む検索）で `src/`・`tests/`・`crates/` を調べ、同じ直接代入は当該1箇所だけだった。
+- `src/context_menu_model.rs:2062`・`:2295`: 保存済み Root 順がある場合は新しい `UseNamePart` スロットを末尾に置く。
+  保存順がない場合は従来の設計どおり「名前で検索」の直下へ置く。共通の並べ替え・非表示処理は変更しない。
+  根拠は `resolved_order`（同 `:371`、未保存の新IDはcanonicalの位置へ残す）と、
+  `CreateMusicVideo` の ID／スロットの末尾追加規則（同 `:2283`、既存回帰 `:2755`）。
+  途中に新スロットを足すと `apply_context_menu_layout` の静的項目の詰め直し（同 `:1626`）で
+  固定枠の前後に入る既存項目が変わることを、作成側で解消した。既存の挿入規則に沿う修正で、新しい移行処理や保存データは加えない。
+- `src/context_menu_model.rs:3296`: 旧 Root 保存順・逆順・ごみ箱を先頭にした順と、既存項目の表示／非表示を組み合わせた回帰を追加。
+  `GridImageWithDynamicApps` の新項目が存在しない列を基準に、新項目を表示／非表示にした列から当該項目だけ除いた
+  **メニューの木全体**を比較する。旧項目の順序・固定枠に対する位置・区切り・関連付けの子項目・可否が変わらないことを検査する。
+- `docs/name-part-1000-plan.md` §8: 既定位置と保存済み Root 順での配置を補足。本書も更新。
+
+### テストの完全名と runner filter
+
+追加:
+
+```text
+context_menu_model::tests::use_name_part_legacy_saved_orders_preserve_existing_items_and_fixed_dynamic_groups
+```
+
+修正したキー入力 helper を使う既存テストは、本書の初回一覧の
+`ui_dialogs::name_part::tests::` の17件すべて。名前の変更はない。
+修飾キーの入力確認で特に重要な完全名は次の3件。
+
+```text
+ui_dialogs::name_part::tests::name_part_rebound_grid_key_opens_the_same_captured_dialog
+ui_dialogs::name_part::tests::name_part_rebound_key_respects_text_ime_modal_pane_and_grid_entry_ownership
+ui_dialogs::name_part::tests::name_part_immediate_arrows_after_open_and_word_click_keep_field_focus_and_apply
+```
+
+共有 runner 用（本セッションでは実行しない）:
+
+```powershell
+cargo nextest run -p mimageviewer --lib --no-fail-fast --no-tests fail -E 'test(ui_dialogs::name_part::) | test(context_menu_model::tests::) | test(ui_dialogs::context_menu::search_by_name_menu_tests::)'
+cargo nextest run -p mimageviewer --test integration --no-fail-fast --no-tests fail -E 'test(=ui_snapshot::name_part_dialog_small_screen)'
+```
+
+今回の追加で初回からの追加定義は lib 29件、integration 1件。
+新項目の既定位置・見た目は変えないため PNG 定義は変更していない。
+作業開始時から `tests/snapshots/name_part_dialog_small_screen.png` が未追跡で存在した。生成・比較結果は未確認で、ファイルは変更していない。
+
+### 今回の検証範囲
+
+`cargo fmt`（引数なし）と `git diff --check` は成功。Rust の build / test / check / clippy、
+製品 exe 起動、commit・ブランチ操作は行っていない。修正後のコンパイル・テスト実行と独立した再レビューは共有 runner／統括へ引き継ぐ。

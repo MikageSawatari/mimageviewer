@@ -88,6 +88,9 @@ fn cursor_range(h: &Harness<'_, State>) -> (usize, usize) {
 fn key(h: &mut Harness<'_, State>, key: egui::Key, modifiers: egui::Modifiers) {
     h.input_mut()
         .events
+        .push(egui::Event::ModifiersChanged(modifiers));
+    h.input_mut()
+        .events
         .extend([true, false].map(|pressed| egui::Event::Key {
             key,
             physical_key: Some(key),
@@ -95,7 +98,6 @@ fn key(h: &mut Harness<'_, State>, key: egui::Key, modifiers: egui::Modifiers) {
             repeat: false,
             modifiers,
         }));
-    h.input_mut().modifiers = modifiers;
     h.step();
 }
 
