@@ -4,7 +4,7 @@ use std::sync::mpsc;
 
 fn fixture_job(dir: &Path, name: &str) -> VideoUpscaleJob {
     ffmpeg::init().unwrap();
-    let fixture_dir = if name == "valid-variable-timing-mpeg2.ts" {
+    let fixture_dir = if name == "valid-variable-timing-mpeg2.ts" || name.starts_with("mjpeg-") {
         "testdata/video-upscale"
     } else {
         "testdata/mpeg-keyframe-seek"
@@ -24,6 +24,410 @@ fn fixture_job(dir: &Path, name: &str) -> VideoUpscaleJob {
     job.sidecar_path = derived_sidecar_path_for(&source);
     job.options.quality = VideoUpscaleQuality::Q5;
     job
+}
+
+const DAMAGED_MJPEG_FRAMES: [usize; 7] = [7, 11, 12, 13, 19, 20, 29];
+
+fn mjpeg_expected_frames(clean: &Path) -> Vec<ffmpeg::frame::Video> {
+    let mut frames = full_decode(clean);
+    assert_eq!(frames.len(), 30);
+    for index in DAMAGED_MJPEG_FRAMES {
+        frames[index] = reference_video_frame(&frames[index - 1]).unwrap();
+    }
+    frames
+}
+
+#[test]
+fn mjpeg_replacement_is_limited_to_builtin_progressive_after_first_frame() {
+    use ffmpeg::ffi::AVCodecID::*;
+    assert!(is_builtin_mjpeg_decoder(AV_CODEC_ID_MJPEG, b"mjpeg"));
+    for (id, name) in [
+        (AV_CODEC_ID_H264, b"h264".as_slice()),
+        (AV_CODEC_ID_MPEG2VIDEO, b"mpeg2video".as_slice()),
+        (AV_CODEC_ID_MJPEGB, b"mjpegb".as_slice()),
+        (AV_CODEC_ID_MJPEG, b"mjpeg_cuvid".as_slice()),
+    ] {
+        assert!(!is_builtin_mjpeg_decoder(id, name));
+    }
+    for layout in [
+        MjpegFrameLayout::Unclassified {
+            container_height: 480,
+        },
+        MjpegFrameLayout::Progressive,
+        MjpegFrameLayout::NotEligible,
+    ] {
+        for previous in [false, true] {
+            assert_eq!(
+                can_replace_mjpeg_packet(layout, previous, ffmpeg::Error::InvalidData),
+                layout == MjpegFrameLayout::Progressive && previous
+            );
+        }
+    }
+    assert!(!can_replace_mjpeg_packet(
+        MjpegFrameLayout::Progressive,
+        true,
+        ffmpeg::Error::Eof
+    ));
+    assert!(!can_replace_mjpeg_packet(
+        MjpegFrameLayout::Progressive,
+        true,
+        ffmpeg::Error::Other {
+            errno: FFMPEG_EAGAIN
+        }
+    ));
+}
+
+fn jpeg_sof_header(marker: u8, height: u16) -> Vec<u8> {
+    let [high, low] = height.to_be_bytes();
+    vec![
+        0xff, 0xd8, 0xff, marker, 0, 11, 8, high, low, 2, 128, 1, 1, 0x11, 0,
+    ]
+}
+
+#[test]
+fn mjpeg_sof_height_classifies_progressive_half_height_and_unknown() {
+    for marker in [0xc0, 0xc1, 0xc2, 0xc3, 0xf7] {
+        for (height, expected) in [
+            (480, MjpegFrameLayout::Progressive),
+            (360, MjpegFrameLayout::Progressive),
+            (359, MjpegFrameLayout::NotEligible),
+            (240, MjpegFrameLayout::NotEligible),
+            (0, MjpegFrameLayout::NotEligible),
+        ] {
+            let packet = jpeg_sof_header(marker, height);
+            assert_eq!(jpeg_first_sof_height(&packet), Some(height));
+            let mut layout = MjpegFrameLayout::new(true, 480);
+            layout.observe_packet(&packet);
+            assert_eq!(layout, expected);
+        }
+    }
+    for (builtin, height) in [(false, 480), (true, 0), (true, -1)] {
+        let mut layout = MjpegFrameLayout::new(builtin, height);
+        layout.observe_packet(&jpeg_sof_header(0xc0, 480));
+        assert_eq!(layout, MjpegFrameLayout::NotEligible);
+    }
+    let mut layout = MjpegFrameLayout::new(true, i32::MAX);
+    layout.observe_packet(&jpeg_sof_header(0xc0, u16::MAX));
+    assert_eq!(layout, MjpegFrameLayout::NotEligible);
+}
+
+#[test]
+fn mjpeg_sof_reader_skips_app_payload_and_stops_before_entropy() {
+    let fake = jpeg_sof_header(0xc0, 240);
+    let actual = jpeg_sof_header(0xc0, 480);
+    let mut packet = vec![0xff, 0xd8, 0xff, 0xe1];
+    packet.extend_from_slice(&u16::try_from(fake.len() + 2).unwrap().to_be_bytes());
+    packet.extend_from_slice(&fake);
+    packet.extend_from_slice(&actual[2..]);
+    assert_eq!(jpeg_first_sof_height(&packet), Some(480));
+    let mut entropy = vec![0xff, 0xd8, 0xff, 0xda, 0, 2];
+    entropy.extend_from_slice(&actual[2..]);
+    assert_eq!(jpeg_first_sof_height(&entropy), None);
+    let mut fill = actual.clone();
+    fill.insert(2, 0xff);
+    assert_eq!(jpeg_first_sof_height(&fill), Some(480));
+}
+
+#[test]
+fn mjpeg_sof_missing_truncated_or_malformed_header_disables_replacement() {
+    let packet = jpeg_sof_header(0xc0, 480);
+    for length in 0..packet.len() {
+        assert_eq!(
+            jpeg_first_sof_height(&packet[..length]),
+            None,
+            "length={length}"
+        );
+        let mut layout = MjpegFrameLayout::new(true, 480);
+        layout.observe_packet(&packet[..length]);
+        assert_eq!(layout, MjpegFrameLayout::NotEligible);
+    }
+    for invalid in [
+        vec![0xff, 0xd8, 0xff, 0xd9],
+        vec![0xff, 0xd8, 0xff, 0xe1, 0, 1],
+        vec![0xff, 0xd8, 0xff, 0x00],
+    ] {
+        assert_eq!(jpeg_first_sof_height(&invalid), None);
+    }
+    let mut no_components = packet;
+    no_components[11] = 0;
+    assert_eq!(jpeg_first_sof_height(&no_components), None);
+}
+
+#[test]
+fn mjpeg_sof_layout_decision_is_not_replaced_by_later_fields_or_packets() {
+    for (first, expected) in [
+        (jpeg_sof_header(0xc0, 480), MjpegFrameLayout::Progressive),
+        (jpeg_sof_header(0xc0, 240), MjpegFrameLayout::NotEligible),
+        (vec![], MjpegFrameLayout::NotEligible),
+    ] {
+        let mut layout = MjpegFrameLayout::new(true, 480);
+        layout.observe_packet(&first);
+        for later in [jpeg_sof_header(0xc0, 240), jpeg_sof_header(0xc0, 480)] {
+            layout.observe_packet(&later);
+            assert_eq!(layout, expected);
+        }
+    }
+    let mut packet = jpeg_sof_header(0xc0, 240);
+    packet.extend_from_slice(&jpeg_sof_header(0xc0, 480));
+    assert_eq!(jpeg_first_sof_height(&packet), Some(240));
+}
+
+#[test]
+fn mjpeg_two_field_frames_decode_at_container_height_without_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = fixture_job(dir.path(), "mjpeg-interlaced-clean.avi");
+    let mut source = SequentialVideoInput::open(&job.source_path).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut frames = 0;
+    while let Some(frame) = source.next_frame(&cancel).unwrap() {
+        assert_eq!((frame.width(), frame.height()), (640, 480));
+        assert_ne!(
+            frame.data(0)[0],
+            frame.data(0)[frame.stride(0)],
+            "both fields must be decoded into alternate lines"
+        );
+        assert_eq!(source.mjpeg_layout, MjpegFrameLayout::NotEligible);
+        assert!(source.previous_frame.is_none());
+        frames += 1;
+    }
+    assert_eq!(frames, 6);
+    assert_eq!(source.replaced_frames, 0);
+}
+
+#[test]
+fn mjpeg_second_field_invalid_data_fails_without_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = fixture_job(dir.path(), "mjpeg-interlaced-damaged.avi");
+    let mut source = SequentialVideoInput::open(&job.source_path).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    for _ in 0..2 {
+        let frame = source.next_frame(&cancel).unwrap().unwrap();
+        assert_eq!(frame.height(), 480);
+    }
+    let error = source
+        .next_frame(&cancel)
+        .err()
+        .expect("second field must fail instead of being filled");
+    assert!(
+        error.contains("動画パケットのデコード投入に失敗しました"),
+        "{error}"
+    );
+    assert_eq!(source.mjpeg_layout, MjpegFrameLayout::NotEligible);
+    assert_eq!(source.replaced_frames, 0);
+}
+
+#[test]
+fn mjpeg_damaged_packets_repeat_previous_pixels_and_keep_packet_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let clean = fixture_job(dir.path(), "mjpeg-clean.avi");
+    let damaged = fixture_job(dir.path(), "mjpeg-damaged.avi");
+    let expected = mjpeg_expected_frames(&clean.source_path);
+    let mut source = SequentialVideoInput::open(&damaged.source_path).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut actual = Vec::new();
+    while let Some(frame) = source.next_frame(&cancel).unwrap() {
+        actual.push(frame_sha256(&frame).unwrap());
+    }
+    let mut input = ffmpeg::format::input(&damaged.source_path).unwrap();
+    let packets = input
+        .packets()
+        .filter(|packet| {
+            packet.as_ref().unwrap().0.parameters().medium() == ffmpeg::media::Type::Video
+        })
+        .count();
+    assert_eq!(packets, 30);
+    assert_eq!(
+        actual,
+        expected
+            .iter()
+            .map(|frame| frame_sha256(frame).unwrap())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(source.replaced_frames, 7);
+    for index in DAMAGED_MJPEG_FRAMES {
+        assert_eq!(actual[index], actual[index - 1]);
+    }
+}
+
+#[test]
+fn mjpeg_frame_reference_keeps_buffer_without_copying_pixels() {
+    ffmpeg::init().unwrap();
+    let frame = synthetic_frame(3);
+    let reference = reference_video_frame(&frame).unwrap();
+    unsafe {
+        assert_eq!((*frame.as_ptr()).data[0], (*reference.as_ptr()).data[0]);
+    }
+    let hash = frame_sha256(&frame).unwrap();
+    drop(frame);
+    assert_eq!(frame_sha256(&reference).unwrap(), hash);
+}
+
+#[test]
+fn mjpeg_first_damaged_packet_still_fails_with_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = fixture_job(dir.path(), "mjpeg-clean.avi");
+    let mut bytes = fs::read(&job.source_path).unwrap();
+    let offset = bytes
+        .windows(10)
+        .position(|bytes| &bytes[..4] == b"00dc" && bytes[8..10] == [0xff, 0xd8])
+        .unwrap()
+        + 8;
+    bytes[offset..offset + 600].fill(0);
+    fs::write(&job.source_path, bytes).unwrap();
+    let mut source = SequentialVideoInput::open(&job.source_path).unwrap();
+    let error = source
+        .next_frame(&Arc::new(AtomicBool::new(false)))
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("動画パケットのデコード投入に失敗しました"),
+        "{error}"
+    );
+    assert_eq!(source.replaced_frames, 0);
+}
+
+fn packet_time_extent(path: &Path, medium: ffmpeg::media::Type) -> (f64, f64) {
+    let mut input = ffmpeg::format::input(path).unwrap();
+    let mut times = Vec::new();
+    for packet in input.packets() {
+        let (stream, packet) = packet.unwrap();
+        if stream.parameters().medium() != medium {
+            continue;
+        }
+        let tb = stream.time_base();
+        let scale = tb.numerator() as f64 / tb.denominator() as f64;
+        let pts = packet.pts().expect("fixture packet PTS") as f64 * scale;
+        times.push((pts, packet.duration() as f64 * scale));
+    }
+    times.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(times.len() > 1);
+    let begin = times[0].0;
+    // Packet duration=0 means unspecified, not a zero-length video frame.
+    // For CFR video use the measured PTS cadence in that case. Audio durations
+    // must remain present, and assert_output separately checks every video PTS.
+    let cadence = (times.last().unwrap().0 - begin) / (times.len() - 1) as f64;
+    let end = times
+        .iter()
+        .map(|&(pts, duration)| {
+            let duration = if duration > 0.0 {
+                duration
+            } else {
+                assert_eq!(medium, ffmpeg::media::Type::Video);
+                cadence
+            };
+            assert!(duration > 0.0);
+            pts + duration
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    (begin, end)
+}
+
+fn assert_mjpeg_audio_video_duration(job: &VideoUpscaleJob) {
+    let output = final_part_path_for(&job.source_path);
+    let before_video = packet_time_extent(&job.source_path, ffmpeg::media::Type::Video);
+    let before_audio = packet_time_extent(&job.source_path, ffmpeg::media::Type::Audio);
+    let after_video = packet_time_extent(&output, ffmpeg::media::Type::Video);
+    let after_audio = packet_time_extent(&output, ffmpeg::media::Type::Audio);
+    for (before, after) in [(before_video, after_video), (before_audio, after_audio)] {
+        assert!(((after.1 - after.0) - (before.1 - before.0)).abs() <= 0.002);
+    }
+    assert!(((after_video.0 - after_audio.0) - (before_video.0 - before_audio.0)).abs() <= 0.002);
+    assert!(((after_video.1 - after_audio.1) - (before_video.1 - before_audio.1)).abs() <= 0.002);
+}
+
+#[test]
+fn mjpeg_damaged_roundtrip_resume_hashes_timing_and_notice_counts() {
+    let started = Instant::now();
+    let dir = tempfile::tempdir().unwrap();
+    let clean = fixture_job(dir.path(), "mjpeg-clean.avi");
+    let mut job = fixture_job(dir.path(), "mjpeg-damaged.avi");
+    job.options.scale = VideoUpscaleScale::X4;
+    let expected: Vec<_> = mjpeg_expected_frames(&clean.source_path)
+        .iter()
+        .map(|frame| image_hash(&rgba_image(frame)))
+        .collect();
+    let observed = RefCell::new(Vec::new());
+    let upscale = |image: &DynamicImage, cancel: &Arc<AtomicBool>| {
+        observed.borrow_mut().push(image_hash(image));
+        nearest_upscale(image, cancel)
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let notices = RefCell::new(Vec::new());
+    run_with(&job, 10, &upscale, &cancel, &notices).unwrap();
+    assert_eq!(*observed.borrow(), expected);
+    assert_eq!(
+        &*notices.borrow(),
+        &["読めないフレームが 7 枚あったため、直前のフレームで補いました"]
+    );
+    assert_output(&job, 30, None);
+    assert_mjpeg_audio_video_duration(&job);
+    let output_hashes: Vec<_> = full_decode(&final_part_path_for(&job.source_path))
+        .iter()
+        .map(|frame| frame_sha256(frame).unwrap())
+        .collect();
+
+    // A second run actually stops on the first frame after the committed segment.
+    fs::remove_dir_all(work_dir_for(&job.source_path)).unwrap();
+    observed.borrow_mut().clear();
+    notices.borrow_mut().clear();
+    let stop = |image: &DynamicImage, cancel: &Arc<AtomicBool>| {
+        if observed.borrow().len() == 10 {
+            return Err("fixture boundary stop".into());
+        }
+        observed.borrow_mut().push(image_hash(image));
+        nearest_upscale(image, cancel)
+    };
+    assert!(
+        run_with(&job, 10, &stop, &cancel, &notices)
+            .err()
+            .unwrap()
+            .contains("fixture boundary stop")
+    );
+    assert_eq!(&*observed.borrow(), &expected[..10]);
+    assert_eq!(
+        &*notices.borrow(),
+        &["読めないフレームが 1 枚あったため、直前のフレームで補いました"]
+    );
+    let manifest = JobManifest::load(&manifest_path_for(&job.source_path)).unwrap();
+    assert_eq!(
+        manifest
+            .reusable_segments(&work_dir_for(&job.source_path))
+            .unwrap()
+            .frames,
+        10
+    );
+    observed.borrow_mut().clear();
+    notices.borrow_mut().clear();
+    run_with(&job, 10, &upscale, &cancel, &notices).unwrap();
+    assert_eq!(&*observed.borrow(), &expected[10..]);
+    assert_eq!(
+        &*notices.borrow(),
+        &["読めないフレームが 7 枚あったため、直前のフレームで補いました"]
+    );
+    let resumed_hashes: Vec<_> = full_decode(&final_part_path_for(&job.source_path))
+        .iter()
+        .map(|frame| frame_sha256(frame).unwrap())
+        .collect();
+    assert_eq!(resumed_hashes, output_hashes);
+    assert_output(&job, 30, None);
+    assert_mjpeg_audio_video_duration(&job);
+    notices.borrow_mut().clear();
+    run_with(
+        &job,
+        10,
+        &|_, _| panic!("complete retry invoked AI"),
+        &cancel,
+        &notices,
+    )
+    .unwrap();
+    assert!(
+        notices.borrow().is_empty(),
+        "complete EOF reuse must not decode or notify again"
+    );
+    eprintln!(
+        "upscale damaged MJPEG: {:.2}s",
+        started.elapsed().as_secs_f64()
+    );
 }
 
 /// Independent full demux/send/drain loop, using the same decoder setup but
@@ -1681,7 +2085,7 @@ fn sequential_legacy_manifest_changed_settings_restarts_with_current_settings() 
 }
 
 #[test]
-fn sequential_legacy_manifest_stale_source_fails_and_preserves_data() {
+fn sequential_legacy_manifest_stale_source_or_foreign_owner_preserves_data() {
     for strategy in LEGACY_STRATEGIES {
         let temp = tempfile::tempdir().unwrap();
         let original_job = leave_v5_12_work_dir(temp.path(), strategy);
@@ -1714,7 +2118,7 @@ fn sequential_legacy_manifest_stale_source_fails_and_preserves_data() {
                         job.output_path = derived_video_path_for(&job.source_path);
                         job.sidecar_path = derived_sidecar_path_for(&job.source_path);
                         assert_eq!(work_dir_for(&job.source_path), work_dir);
-                        "stale source: file name changed"
+                        "同じ名前の別の動画"
                     }
                 };
                 if settings_changed {
