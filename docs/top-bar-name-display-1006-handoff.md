@@ -1,6 +1,6 @@
 # §1.1006 実装・共有 runner 引き継ぎ
 
-2026-12-06。正本は [設計 r2](top-bar-name-display-1006-plan.md)。この記録は実装と未実施の検証対象だけを扱う。
+2026-12-06 実装、2026-12-07 追補。正本は [設計 r2](top-bar-name-display-1006-plan.md)。この記録は実装と未実施の検証対象だけを扱う。
 
 ## 変更ファイル
 
@@ -9,13 +9,15 @@
 | `src/settings.rs` | `TopBarNameDisplay` の 3 候補・Unknown、既定値、sanitize、手書き default、永続化の回帰 |
 | `src/settings_transfer.rs` | 転送分類、非既定 fixture、未知値拒否、書き出しキー数 188 → 189 |
 | `src/settings_transfer/stage1.rs` | 3 候補と表示名、行数 247 → 248 |
-| `src/ui_dialogs/preferences/pages.rs` | ComboBox、対象と passive の例外の説明 |
+| `src/ui_dialogs/preferences/pages.rs` | ComboBox、対象と passive の例外の説明。追補でラベル先行の折り返し行・幅指定・選択文の省略へ変更 |
 | `src/ui_dialogs/preferences/search_index.rs` | 検索 anchor とキーワード、検索回帰 |
-| `src/ui_dialogs/preferences.rs` | 共通 snapshot fixture、環境設定の実 OK / Cancel・保存・バー描画の回帰 |
+| `src/ui_dialogs/preferences.rs` | 共通 snapshot fixture、環境設定の実 OK / Cancel・保存・本番描画入口までの回帰。追補で狭幅の配置回帰を追加 |
 | `src/lib.rs` | integration snapshot fixture の再公開 |
 | `src/ui_fullscreen/draw_icons.rs` | item / 論理 source から full / short を一度に作る純関数 |
-| `src/ui_fullscreen.rs` | frame / 相方の運搬、pass 開始時の選択、単ページ hover、passive hover、既存 fixture の追加フィールド・引数 |
-| `src/ui_fullscreen/top_bar_name_tests.rs` | 文字列・面別選択・F11 境界・描画 / hover / 狭幅・passive の回帰 |
+| `src/ui_fullscreen.rs` | frame / 相方の運搬、pass 開始時の選択、単ページ hover、passive hover、既存 fixture の追加フィールド・引数。追補でテスト専用の描画・選択入口を撤去 |
+| `src/ui_fullscreen/top_bar_name_tests.rs` | 文字列・面別選択・F11 境界・描画 / hover / 狭幅・passive の回帰。追補で本番の ROOT / immediate child を動かす入力・描画 fixture を共有 |
+| `src/ui_fullscreen/depth_panel_tests.rs` | 追補: `draw_bar` の `show_full_path=true` 引数を追従。既存の期待は維持 |
+| `src/ui_fullscreen/depth_slideshow_tests.rs` | 追補: `assert_panorama_hover_bar_hides_playback` の同引数を追従。既存の期待は維持 |
 | `src/app.rs` | passive snapshot の 3 builder・Clone・deferred view で full を運搬 |
 | `src/app/tests.rs` | snapshot の回帰、既存 snapshot literal のフィールド追従 |
 | `src/app/viewer_context_registry.rs` | 共有テスト用 snapshot fixture のフィールド追従 |
@@ -30,6 +32,12 @@
 ## runner の選択
 
 実装担当は cargo のビルド・check・clippy・テストを一切実行していない。
+2026-12-07 の追補は、まず次の lib filter を使う（引数追従した既存の深度 HUD fixture を含む）。
+
+```text
+-E 'test(/top_bar_name|depth_panel_tests::|depth_slideshow_tests::/)'
+```
+
 関連 lib の入口は次の filter。共有 fixture に触れた既存テストも含め、初回はこの範囲を使う。
 
 ```text
@@ -42,7 +50,9 @@
 -E 'test(/ui_snapshot::top_bar_name_display_preferences_/)'
 ```
 
-新規 PNG は未生成。共有 runner で `UPDATE_SNAPSHOTS=1` により生成し、明暗・長い選択肢・狭幅の説明の折り返しを目視した後、更新指定なしで比較する。
+共有 runner が新規 PNG 2 枚を生成したとの統括の報告があり、2026-12-07 の着手時に未コミットの 2 ファイルを確認した。
+統括が狭幅画像でラベルの縦崩れを観測したため renderer を修正した。実装担当は PNG を編集・削除していない。
+共有 runner で両方を `UPDATE_SNAPSHOTS=1` により作り直し、明暗・長い選択肢・狭幅の折り返しを目視した後、更新指定なしで比較する。
 既存の閲覧表示ページ全体を描く fixture についても、今回の行追加による差分を確認する。
 interactive 実機検証・検証バイナリは今回の実装担当の実行範囲に含めていない。
 
@@ -53,6 +63,7 @@ settings::tests::top_bar_name_display_defaults_unknown_and_json_roundtrip
 settings::tests::top_bar_name_display_db_missing_unknown_and_roundtrip
 settings_transfer::tests::top_bar_name_display_transfer_and_stage1_choices_validate_all_modes
 ui_dialogs::preferences::tests::top_bar_name_display_preferences_ok_updates_bar_cancel_preserves_and_db_roundtrips
+ui_dialogs::preferences::tests::top_bar_name_display_preferences_narrow_rows_keep_label_and_combo_single_line
 ui_dialogs::preferences::search_index::tests::top_bar_name_display_search_reaches_its_anchor
 ui_fullscreen::top_bar_name_tests::top_bar_name_policy_covers_all_modes_and_surfaces
 ui_fullscreen::top_bar_name_tests::top_bar_name_logical_paths_cover_nested_zip_epub_japanese_and_media
@@ -132,11 +143,69 @@ app::tests::still_window_mode_key_tests::deferred_placement_event_rejects_defaul
 `ui_fullscreen::specified_scale_consumer_tests::fit_popup_frame_with_input`、
 `ui_fullscreen::overlay_navigation_tests::frame`。追加フィールドまたは `show_full_path=true` の引数だけに追従し、既存の期待は維持した。
 
+## 2026-12-07 の通しテスト・引数監査・狭幅の追補
+
+設計 r2 と製品の表示選択の位置は変えない。今回の変更ファイルは `src/ui_fullscreen.rs`、
+`src/ui_fullscreen/top_bar_name_tests.rs`、`src/ui_fullscreen/depth_panel_tests.rs`、
+`src/ui_fullscreen/depth_slideshow_tests.rs`、`src/ui_dialogs/preferences.rs`、
+`src/ui_dialogs/preferences/pages.rs` とこの引き継ぎ文書。
+
+通しテストが通る本番経路は次のとおり。
+
+```text
+環境設定の実 UI 編集 → OK / Cancel（破棄して閉じる）
+  → App::render_fullscreen_viewport
+  → App::render_fullscreen_viewport_with_outcome
+  → pass 開始時の embedded / top_bar_name_shows_full_path
+  → 実際の ROOT または show_viewport_immediate の child pass
+  → App::draw_fs_hover_bar（本番呼び出しの show_full_path）
+  → App::draw_fs_top_bar_page_infos → 出力された上部バーの Text shape
+```
+
+`draw_top_bar_name_for_test` は撤去した。共有 fixture `TopBarNameViewer` は入力の配送と paint の採取だけを行い、
+表示選択を計算しない。環境設定の回帰は、初期 full → ファイル名のみを編集して OK → short を検査し、
+その後 full への編集を Cancel → short を維持することを、同じ App と本番描画入口で検査する。
+DB の保存・items generation 維持も引き続き検査する。
+
+F11 の回帰も同じ本番入口を使い、実際の `egui::Event::Key(F11)` を表示中の viewport に配送する。
+`handle_fs_key_input` / `handle_fs_key_input_with_operation` が実効 `FsToggleWindowMode` を受け、
+`toggle_egui_viewer_window_mode_for_input` → `toggle_still_window_mode` で切り替える。
+ウィンドウ → 全画面は受付 pass が short・次が full、全画面 → ウィンドウは受付 pass が full・次が short。
+切替後の presentation と embedded の値も検査する。テスト側が先取りした表示 bool や直接の toggle 呼び出しは使わない。
+egui の immediate renderer は専用テスト thread だけに置き、ROOT / child は headless な pass で、実製品の窓を開かない。
+`max_passes=1` は受付 pass と次の宛先 pass の出力を別々に観測するための fixture 条件で、製品設定は変えない。
+
+既存の引数だけ追従したテストの完全名（共有 helper の利用者）は次のとおり。期待は変えていない。
+
+```text
+ui_fullscreen::depth_panel_tests::depth_panel_bar_presence_active_geometry_and_pointer_requests
+ui_fullscreen::depth_panel_tests::depth_panel_bar_and_keys_share_saved_toggle_and_close_preserves_preference
+ui_fullscreen::depth_panel_tests::depth_panel_hidden_next_frame_routes_old_body_to_mouse_follow_and_ctrl_focus
+ui_fullscreen::depth_panel_tests::depth_panel_bar_snapshot_visible_and_hidden
+ui_fullscreen::depth_slideshow_tests::gpu_tests::depth_slideshow_hud_exposes_play_but_keeps_overflow_hidden
+```
+
+`rg` で `src`・`tests`・`crates` の Rust ファイルを横断し、呼び出しと構造体リテラルをすべて列挙した。
+ソース上の引数の数も確認し、`draw_fs_hover_bar` の本番 1 + テスト 5 の呼び出しすべてが 73 引数、
+`draw_fs_top_bar_page_infos` が 8、`compute_top_bar_location_text` が 3 であることを照合した。
+frame state 9 / page info 5 / snapshot 29 / deferred view 2 の計 45 リテラルは新しい文字列フィールドを持つ。
+これは静的な照合で、コンパイル・実行による確認ではない。
+
+狭幅 renderer は既存のサムネイル名設定・GPU 設定の行と同じく `horizontal_wrapped` 内で先に label を置き、
+`from_id_salt` + `labelled_by` で ComboBox と結ぶ。幅は本文幅以下の 260pt、選択文は Truncate とし、
+収まらない行はコントロールを次の行へ折り返す。新しい配置回帰は 3 値 × 2 幅で label / combo の高さを
+通常の 1 行 ComboBox と比較し、左右の収まり・非重複を検査する。
+
+snapshot の 300pt は、通常の環境設定の最小ウィンドウより狭い stress 条件である。
+`PREFERENCES_MIN_WIDTH=624`、左ツリー 180pt・間隔 8pt なので、右領域は margin / scrollbar 前で 436pt。
+実本文はさらに Window margin と常設 scrollbar の分だけ狭くなる。追加回帰のもう一方は、この 436pt に
+製品の Window frame と scrollbar を適用して最小窓の本文を模す。300pt の定義はそのまま維持する。
+
 ## 設計との差・判断・別件
 
 - 振る舞いは設計 r2（作業中の追補を含む）に従う。PDF / EPUB の短い表示は `Page N`、読込中は full、passive の表示はファイル名のまま。
 - folder が空または leaf と無関係な一覧の full は、item のフルパスになる。既存の basename だけの表示から変わる意図した修正。
-- 描画行を共通 helper へ切り出し、製品と同じ paint / hover を headless 回帰で使う。環境設定の回帰用の接続だけは cfg(test)。
+- 描画行の共通 helper は純粋な paint / hover の回帰に使う。環境設定の通し回帰と F11 境界の回帰は、追補により本番の描画入口全体を通す。
 - `apply_detached_viewer_borderless_target` は pass 中に applied 値を書き換えるが、既存の interlude がその pass のバー描画前に return する。新しい状態・装飾手順は追加していない。
 - §1.344 の `resolved_still_chrome()` は引き続き上部バー直前で解くため、F11 受付フレームで描画先と食い違い得る。今回は未修正。
 - `docs/top-bar-name-display-1006-plan.md`、`docs/next-release-backlog.md`、`docs/name-part-1000-plan.md` に作業中の別セッションの変更を確認した。実装担当はこれらを編集・復元していない。

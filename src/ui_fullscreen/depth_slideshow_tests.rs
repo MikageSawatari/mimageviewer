@@ -514,6 +514,7 @@ mod gpu_tests {
                     &Keymap::default(),
                     full_rect,
                     &[],
+                    true,
                     &mut false,
                     &mut FsPageNavRequest::default(),
                     crate::settings::FsSidePanelMode::Hover,

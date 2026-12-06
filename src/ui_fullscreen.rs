@@ -59328,21 +59328,6 @@ impl App {
         );
     }
 
-    #[cfg(test)]
-    pub(crate) fn draw_top_bar_name_for_test(&self, ui: &mut egui::Ui, idx: usize, embedded: bool) {
-        let page = self.cached_top_bar_page_info(idx, FsDisplayStage::Final);
-        Self::draw_fs_top_bar_page_infos(
-            ui,
-            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, TOP_BAR_HEIGHT)),
-            700.0,
-            &[page],
-            self.top_bar_name_shows_full_path(embedded),
-            false,
-            None,
-            &mut FsPageNavRequest::default(),
-        );
-    }
-
     fn draw_fs_top_bar_page_infos(
         ui: &mut egui::Ui,
         bar_rect: egui::Rect,
@@ -109374,4 +109359,4 @@ mod operation_script_media_tests;
 mod operation_script_event_tests;
 
 #[cfg(test)]
-mod top_bar_name_tests;
+pub(crate) mod top_bar_name_tests;

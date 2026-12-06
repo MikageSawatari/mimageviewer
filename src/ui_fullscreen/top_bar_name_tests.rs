@@ -3,6 +3,170 @@ use crate::settings::TopBarNameDisplay;
 use crate::ui_helpers::ViewerChromeSurface;
 use std::path::{Path, PathBuf};
 
+/// Headless transport for the production viewer entry, including its immediate child viewport.
+/// Use on a dedicated test thread: egui's immediate renderer is thread-local.
+#[cfg(windows)]
+pub(crate) struct TopBarNameViewer {
+    ctx: egui::Context,
+    child_events: std::rc::Rc<std::cell::RefCell<Vec<egui::Event>>>,
+    child_paint: std::rc::Rc<std::cell::RefCell<Option<(egui::ViewportId, Vec<String>)>>>,
+    time: std::rc::Rc<std::cell::Cell<f64>>,
+}
+
+#[cfg(windows)]
+impl TopBarNameViewer {
+    pub(crate) const FULL: &str = "C:/photos/image.png";
+    pub(crate) const SHORT: &str = "image.png";
+
+    pub(crate) fn new() -> Self {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        crate::key_input::install_operation_input_plugin(&ctx);
+        page_turn::install(&ctx);
+        install_fs_navigator_input_tracking(&ctx);
+        // One production pass per frame makes the acceptance pass observable separately
+        // from the next destination's pass, rather than retaining only a discarded pass.
+        ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+        ctx.set_embed_viewports(false);
+        let child_events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let child_paint = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let time = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let events = child_events.clone();
+        let paint = child_paint.clone();
+        let child_time = time.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut child| {
+            crate::key_input::set_test_frame_for_viewport(child.ids.this, vec![]);
+            let mut input = Self::input(child.ids.this, child_time.get(), events.take());
+            input.viewports.entry(child.ids.this).or_default().parent = Some(child.ids.parent);
+            let output = crate::test_ui::headless_paint_output(ctx.run_ui(input, |ui| {
+                (child.viewport_ui_cb)(ui);
+            }));
+            *paint.borrow_mut() = Some((child.ids.this, Self::bar_text(&output)));
+            output.drop_without_applying_deltas();
+        });
+        Self {
+            ctx,
+            child_events,
+            child_paint,
+            time,
+        }
+    }
+
+    pub(crate) fn seed(&self, app: &mut App, in_window: bool) {
+        app.items = vec![GridItem::Image(PathBuf::from(Self::FULL))];
+        app.visible_indices = vec![0];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.current_folder = None;
+        app.fullscreen_idx = Some(0);
+        app.selected = Some(0);
+        app.spread_mode = SpreadMode::Single;
+        app.reading_flow = ReadingFlow::Paged;
+        app.fs_prev_focused = true;
+        app.viewer_presentation = if in_window {
+            ViewerPresentation::MainWindow
+        } else {
+            ViewerPresentation::Fullscreen
+        };
+        app.native_video_in_window_active = in_window;
+        app.settings.video_in_window_mode = in_window;
+        app.settings.fullscreen_top_bar_locked = true;
+        app.settings.page_turn_animation_enabled = false;
+        app.settings.fullscreen_navigator_visible = false;
+        app.settings.still_seek_strip_visible = false;
+        app.settings.prefetch_back = 0;
+        app.settings.prefetch_forward = 0;
+        app.settings.ai_upscale_prefetch_back = 0;
+        app.settings.ai_upscale_prefetch_forward = 0;
+        app.rotation_cache
+            .insert(0, crate::rotation_db::Rotation::None);
+        crate::app::source_texture_test_support::seed(app, &self.ctx, 0);
+        app.record_page_dims_for_spread(0, (400, 600));
+    }
+
+    fn input(viewport: egui::ViewportId, time: f64, events: Vec<egui::Event>) -> egui::RawInput {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let mut input = egui::RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(rect),
+            time: Some(time),
+            focused: true,
+            events: std::iter::once(egui::Event::ModifiersChanged(egui::Modifiers::NONE))
+                .chain(events)
+                .collect(),
+            ..Default::default()
+        };
+        input.viewports.entry(viewport).or_default().focused = Some(true);
+        input
+    }
+
+    fn bar_text(output: &egui::FullOutput) -> Vec<String> {
+        fn collect(shape: &egui::Shape, lines: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, lines)),
+                egui::Shape::Text(text) if (0.0..TOP_BAR_HEIGHT).contains(&text.pos.y) => {
+                    lines.push(text.galley.text().to_owned());
+                }
+                _ => {}
+            }
+        }
+        let mut lines = Vec::new();
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut lines);
+        }
+        lines
+    }
+
+    pub(crate) fn frame(&self, app: &mut App, events: Vec<egui::Event>) -> Vec<String> {
+        app.frame_counter += 1;
+        self.time.set(app.frame_counter as f64 / 60.0);
+        *self.child_paint.borrow_mut() = None;
+        // Route events only. The display choice is exclusively the production pass's local.
+        let embedded = app.fullscreen_embedded_still_active();
+        let expected_child = app.fullscreen_viewport_id();
+        let root_events = if embedded {
+            events
+        } else {
+            *self.child_events.borrow_mut() = events;
+            vec![]
+        };
+        crate::key_input::set_test_frame_for_viewport(egui::ViewportId::ROOT, vec![]);
+        let output = crate::test_ui::headless_paint_output(self.ctx.run_ui(
+            Self::input(egui::ViewportId::ROOT, self.time.get(), root_events),
+            |ui| app.render_fullscreen_viewport(ui),
+        ));
+        let lines = if embedded {
+            assert!(
+                self.child_paint.borrow().is_none(),
+                "embedded pass must paint ROOT"
+            );
+            Self::bar_text(&output)
+        } else {
+            let (viewport, lines) = self
+                .child_paint
+                .borrow_mut()
+                .take()
+                .expect("production viewer must paint its immediate child");
+            assert_eq!(viewport, expected_child);
+            lines
+        };
+        output.drop_without_applying_deltas();
+        assert_eq!(app.fullscreen_idx, Some(0));
+        lines
+    }
+
+    pub(crate) fn assert_name(lines: &[String], expected: &str, unexpected: &str) {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "missing {expected:?}: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line == unexpected),
+            "unexpected {unexpected:?}: {lines:?}"
+        );
+    }
+}
+
 fn page(full: &str, short: &str) -> FsTopBarPageInfo {
     FsTopBarPageInfo {
         location_display: full.into(),
@@ -222,37 +386,51 @@ fn top_bar_name_hover_stays_left_of_buttons_at_narrow_widths() {
 #[cfg(windows)]
 #[test]
 fn top_bar_name_f11_keeps_pass_selection_until_next_pass_in_both_directions() {
-    let mut app = crate::app::setup_app_for_test();
-    app.settings.top_bar_name_display = TopBarNameDisplay::FileNameInWindow;
-    app.items = vec![GridItem::Image(PathBuf::from("C:/photos/image.png"))];
-    app.fullscreen_idx = Some(0);
-    let pages = [page("C:/photos/image.png", "image.png")];
-    let ctx = egui::Context::default();
-    for embedded in [true, false] {
-        app.viewer_presentation = if embedded {
-            ViewerPresentation::MainWindow
-        } else {
-            ViewerPresentation::Fullscreen
-        };
-        app.settings.video_in_window_mode = embedded;
-        app.native_video_in_window_active = embedded;
-        assert_eq!(app.fullscreen_embedded_still_active(), embedded);
-        let show_full_path =
-            app.top_bar_name_shows_full_path(app.fullscreen_embedded_still_active());
-        assert_eq!(show_full_path, !embedded);
-        app.toggle_still_window_mode();
-        let lines = paint_rows(&ctx, &pages, show_full_path, None, 0.0, 700.0).0;
-        assert!(lines.contains(if embedded {
-            &pages[0].location_name
-        } else {
-            &pages[0].location_display
-        }));
-        assert_eq!(app.fullscreen_embedded_still_active(), !embedded);
-        assert_eq!(
-            app.top_bar_name_shows_full_path(app.fullscreen_embedded_still_active()),
-            embedded
-        );
-    }
+    std::thread::spawn(|| {
+        let _input = crate::key_input::lock_test_input();
+        for in_window in [true, false] {
+            let mut app = crate::app::setup_app_for_test();
+            let viewer = TopBarNameViewer::new();
+            viewer.seed(&mut app, in_window);
+            app.settings.top_bar_name_display = TopBarNameDisplay::FileNameInWindow;
+            let (before, after) = if in_window {
+                (TopBarNameViewer::SHORT, TopBarNameViewer::FULL)
+            } else {
+                (TopBarNameViewer::FULL, TopBarNameViewer::SHORT)
+            };
+            let lines = viewer.frame(&mut app, vec![]);
+            TopBarNameViewer::assert_name(&lines, before, after);
+            let f11 = [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::F11,
+                    physical_key: Some(egui::Key::F11),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect();
+            let acceptance = viewer.frame(&mut app, f11);
+            assert_eq!(
+                app.fullscreen_embedded_still_active(),
+                !in_window,
+                "actual F11 must switch the destination"
+            );
+            assert_eq!(
+                app.viewer_presentation,
+                if in_window {
+                    ViewerPresentation::Fullscreen
+                } else {
+                    ViewerPresentation::MainWindow
+                }
+            );
+            TopBarNameViewer::assert_name(&acceptance, before, after);
+            let next = viewer.frame(&mut app, vec![]);
+            TopBarNameViewer::assert_name(&next, after, before);
+        }
+    })
+    .join()
+    .unwrap();
 }
 
 #[cfg(windows)]

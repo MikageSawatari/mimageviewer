@@ -11664,13 +11664,21 @@ pub(super) fn draw_top_bar_name_display_setting(
     ui: &mut egui::Ui,
     value: &mut crate::settings::TopBarNameDisplay,
 ) {
-    egui::ComboBox::from_label("上部バーの名前表示")
-        .selected_text(value.label())
-        .show_ui(ui, |ui| {
-            for &mode in crate::settings::TopBarNameDisplay::all() {
-                ui.selectable_value(value, mode, mode.label());
-            }
-        });
+    let combo_width = ui.available_width().min(260.0);
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label("上部バーの名前表示");
+        egui::ComboBox::from_id_salt("top_bar_name_display")
+            .selected_text(value.label())
+            .width(combo_width)
+            .wrap_mode(egui::TextWrapMode::Truncate)
+            .show_ui(ui, |ui| {
+                for &mode in crate::settings::TopBarNameDisplay::all() {
+                    ui.selectable_value(value, mode, mode.label());
+                }
+            })
+            .response
+            .labelled_by(label.id);
+    });
     ui.small("画像・本の上部バーに適用します。");
     ui.small("どの設定でも、名前にマウスを重ねるとフルパスを表示します。");
     ui.small("固定・切り離し後の窓は、ファイル名の表示のままです。");
