@@ -1125,7 +1125,7 @@ master 取り込み後の lib 全件で、閉じたときのカーソル移動�
 - 回帰は本体の描画経路への pointer 入力で、タイトルドラッグ・右下リサイズ・本文高の追従・固定footer、
   1093×614 の UI 倍率100%/200%相当で各phaseの操作と標準×の矩形・clip・hover・clickを検査する。
   既存のモーダル/キー/ホイール検査は維持し、初表示の層、背面操作バーのクリック、Runningの×の取消と画面保持も検査する。
-  追加した検査は `export::window_tests` の `flipbook_export_window_` 5件と、
+  追加した検査は `export::window_tests` の `flipbook_export_window_` 6件と、
   `flipbook_export_running_window_close_cancels_and_keeps_the_modal`、
   `flipbook_export_window_context_popup_stays_above_window_and_accepts_selection`。
 - この変更の cargo ビルド・テストと実機確認は実装担当では未実施 (利用者指示)。
@@ -1138,3 +1138,12 @@ master 取り込み後の lib 全件で、閉じたときのカーソル移動�
   テスト時だけ親カーソルから実割当高を別に採取する。既存の `flipbook_export_scroll_layout` はそのまま残す。
   自然高との一致、直後の操作行の位置、長文時の予算利用、同じ Window の長文→短文で再び縮むことを検査する。
   設計担当による `CharIndex` の型修正は保持した。今回の検査修正後のテストは実装担当では未実行で、PNG は更新しない。
+- 本文予算が64pt未満になる場合の修正 (2026-12-07、独立レビューの P2 を設計担当が確認):
+  `ScrollArea::begin` は既定の `min_scrolled_height = 64` で `max_height` 後の内側高を引き上げるため、
+  長いエラーを出して窓を縮めると、実測した footer のための残り高さを本文が超える。
+  本文へ `min_scrolled_height(0.0)` を指定し、計算した予算を最低高で上書きしないようにした。
+  `flipbook_export_window_resize_with_long_error_respects_sub_64pt_body_budget` で1093×614・200%相当、
+  長い保存先を含むエラー、実pointerによる幅360pt付近と高さの縮小を組み合わせる。
+  実際に本文予算が64pt未満になったこと、実割当高が予算以下、固定操作とタイトル×の矩形・clip・hover・
+  クリック結果を検査する。予算は ScrollArea に渡す前の値をテスト時だけ別に採取する。
+  この追加修正のビルド・テスト・PNG 更新は実装担当では行っていない。

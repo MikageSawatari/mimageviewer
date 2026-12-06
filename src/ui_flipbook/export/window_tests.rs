@@ -110,6 +110,13 @@ fn allocated_body_height(harness: &Harness<'_, Fixture>) -> f32 {
         .expect("actual body allocation after auto_shrink")
 }
 
+fn body_height_budget(harness: &Harness<'_, Fixture>) -> f32 {
+    harness
+        .ctx
+        .data(|data| data.get_temp(egui::Id::unique("flipbook_export_body_height_budget")))
+        .expect("body budget before ScrollArea's minimum-height constraint")
+}
+
 fn assert_natural_body_and_footer(harness: &Harness<'_, Fixture>) {
     let body = body(harness);
     let allocated = allocated_body_height(harness);
@@ -328,6 +335,63 @@ fn flipbook_export_window_narrow_wrapped_error_reduces_body_and_keeps_controls_v
         assert_control(&with_error, label);
     }
     click_control(&mut with_error, "書き出す", Action::Save);
+}
+
+#[test]
+fn flipbook_export_window_resize_with_long_error_respects_sub_64pt_body_budget() {
+    const ERROR: &str = "保存先に書き込めませんでした。\n保存先:\n\\\\server\\share\\保存用フォルダ\\画像の書き出し先\\長いファイル名_flipbook.mp4\nフォルダのアクセス権を確認してください。\n空き容量を確認してください。\n別のファイル名か保存先を選んでください。";
+    let mut harness = harness(
+        TestView::Settings(Some(ERROR)),
+        egui::vec2(1093.0, 614.0) / 2.0,
+    );
+    let before = window(&harness);
+    // Real resize input combines the wrapped error with a narrow Window.
+    drag(
+        &mut harness,
+        before.right_bottom(),
+        before.right_bottom() + egui::vec2(360.0 - before.width(), 0.0),
+    );
+    let narrow = window(&harness);
+    assert!(narrow.width() < before.width() - 80.0);
+    assert!((narrow.width() - 360.0).abs() <= 2.0, "{narrow:?}");
+    let error = harness
+        .get_by_label(&format!("書き出せませんでした: {ERROR}"))
+        .rect();
+    assert!(
+        error.height() > 80.0,
+        "fixture must have a tall error: {error:?}"
+    );
+    // Size the remaining body to 32pt using measured layout, respecting the
+    // Window's own minimum. The test must really reach the old 64pt boundary.
+    let target_height =
+        (narrow.height() - body_height_budget(&harness) + 32.0).clamp(200.0, narrow.height());
+    drag(
+        &mut harness,
+        narrow.right_bottom(),
+        narrow.right_bottom() + egui::vec2(0.0, target_height - narrow.height()),
+    );
+    let budget = body_height_budget(&harness);
+    let allocated = allocated_body_height(&harness);
+    let tolerance = 1.0 / harness.ctx.pixels_per_point();
+    assert!(budget > 0.0 && budget < 64.0, "budget={budget}");
+    assert!(
+        allocated <= budget + tolerance,
+        "body exceeded footer's remaining budget: allocated={allocated}, budget={budget}"
+    );
+    body(&harness).assert_height(
+        HeightExpectation::Scrolls,
+        harness.ctx.content_rect(),
+        harness.ctx.pixels_per_point(),
+    );
+    for (label, expected) in [
+        ("書き出す", Action::Save),
+        ("キャンセル", Action::Close),
+        ("Close window", Action::Close),
+    ] {
+        // Checks the full rect against viewport and clip, actual hover, and
+        // press/release delivery through the production Window renderer.
+        click_control(&mut harness, label, expected);
+    }
 }
 
 #[test]

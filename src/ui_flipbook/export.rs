@@ -400,6 +400,9 @@ fn draw_view(
                 let _body = egui::ScrollArea::vertical()
                     .id_salt("flipbook_export_body")
                     .max_height(body_height)
+                    // The fixed footer owns the rest of the Window. Do not let
+                    // ScrollArea's default 64pt minimum exceed this budget.
+                    .min_scrolled_height(0.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| match phase {
                         View::Settings { .. } => {
@@ -529,6 +532,10 @@ fn draw_view(
                         data.insert_temp(
                             egui::Id::unique("flipbook_export_body_allocated_height"),
                             allocated_height,
+                        );
+                        data.insert_temp(
+                            egui::Id::unique("flipbook_export_body_height_budget"),
+                            body_height,
                         );
                     });
                 }
