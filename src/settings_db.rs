@@ -286,6 +286,11 @@ pub(crate) fn log_diag(msg: &str) {
 /// 直列化を担い、`with_db` 経由でアクセスする。
 pub struct SettingsDb {
     inner: Mutex<Inner>,
+    /// Short-locked in-memory live permission state (never held across SQLite I/O).
+    /// Published synchronously on the UI thread when AI integration permissions change so
+    /// MCP requests observe the new permission and revocation epoch before persistence
+    /// commits on the background worker.
+    live_agent_permission: Mutex<Option<(PermissionSnapshot, u64)>>,
 }
 
 // Allocate distinct permission epochs across reopened DB handles as well as commits.
@@ -719,6 +724,7 @@ impl SettingsDb {
                 last_saved_vst3_chain: None,
                 last_saved_vst3_slots: None,
             }),
+            live_agent_permission: Mutex::new(None),
         })
     }
 
@@ -1063,9 +1069,74 @@ impl SettingsDb {
     /// the admitted epoch before returning data, even when the level is ReadOnly
     /// again after an intervening disable. Unrelated settings saves keep the epoch.
     pub fn load_agent_permission(&self) -> Result<(PermissionSnapshot, u64), SettingsDbError> {
+        {
+            let live = self
+                .live_agent_permission
+                .lock()
+                .map_err(|_| SettingsDbError::Poisoned)?;
+            if let Some(current) = *live {
+                return Ok(current);
+            }
+        }
         let inner = self.inner.lock().map_err(|_| SettingsDbError::Poisoned)?;
         let snapshot = read_agent_permission(&inner.conn)?;
         Ok((snapshot, inner.agent_permission_epoch))
+    }
+
+    /// Publish a new live permission snapshot in memory without touching SQLite or
+    /// locking `inner`. Advances the permission epoch whenever the snapshot changes.
+    pub(crate) fn publish_live_agent_permission(&self, snapshot: PermissionSnapshot) -> u64 {
+        let mut live = self
+            .live_agent_permission
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some((current, epoch)) = *live
+            && current == snapshot
+        {
+            return epoch;
+        }
+        let epoch = next_agent_permission_epoch();
+        *live = Some((snapshot, epoch));
+        epoch
+    }
+
+    /// Worker-only agent permission write; updates only the 9 permission keys in
+    /// one transaction without overwriting unrelated settings.
+    pub(crate) fn save_agent_permission(
+        &self,
+        snapshot: PermissionSnapshot,
+    ) -> Result<(), SettingsDbError> {
+        let mut inner = self.inner.lock().map_err(|_| SettingsDbError::Poisoned)?;
+        if !existing_bootstrap_marker_present(&inner.conn)?
+            || !singleton_endpoint_marker_present(&inner.conn)?
+        {
+            return Err(SettingsDbError::SaveSuppressed);
+        }
+        read_singleton_endpoint_settings(&inner.conn)?;
+        let db_changed = read_agent_permission(&inner.conn)? != snapshot;
+        let tx = inner.conn.transaction()?;
+        write_agent_permission_kv(&tx, snapshot)?;
+        tx.commit()?;
+        let mut live = self
+            .live_agent_permission
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match *live {
+            Some((live_snapshot, live_epoch)) if live_snapshot == snapshot => {
+                inner.agent_permission_epoch = live_epoch;
+                *live = None;
+            }
+            Some(_) => {
+                // A newer live permission is already active in memory; keep the live
+                // overlay intact until the worker persists that newer snapshot.
+            }
+            None => {
+                if db_changed {
+                    inner.agent_permission_epoch = next_agent_permission_epoch();
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Remote の集約系 worker が現在の共有並び順だけを読む。
@@ -1121,18 +1192,8 @@ impl SettingsDb {
             }
             read_singleton_endpoint_settings(&inner.conn)?;
         }
-        let agent_permission_changed = read_agent_permission(&inner.conn)?
-            != PermissionSnapshot {
-                level: settings.agent_level,
-                thumbnails: settings.agent_show_thumbnails,
-                gps: settings.agent_show_gps,
-                sidecars: settings.agent_show_sidecars,
-                ai_captions: settings.agent_show_ai_captions,
-                auto_tags: settings.agent_show_auto_tags,
-                transcripts: settings.agent_show_transcripts,
-                current_view: settings.agent_show_current_view,
-                settings: settings.agent_allow_settings,
-            };
+        let new_agent_permission = agent_permission_from_settings(settings);
+        let agent_permission_changed = read_agent_permission(&inner.conn)? != new_agent_permission;
 
         // 1. 事前の差分判定 (transaction 外)。共有 `Arc` の同一性で見るので O(行数)。
         let chain_changed = inner
@@ -1256,8 +1317,26 @@ impl SettingsDb {
         tx.commit()?;
 
         // 4. commit 成功してから「直近保存した中身」を更新する。
-        if agent_permission_changed {
-            inner.agent_permission_epoch = next_agent_permission_epoch();
+        {
+            let mut live = self
+                .live_agent_permission
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            match *live {
+                Some((live_snapshot, live_epoch)) if live_snapshot == new_agent_permission => {
+                    inner.agent_permission_epoch = live_epoch;
+                    *live = None;
+                }
+                Some(_) => {
+                    inner.agent_permission_epoch = next_agent_permission_epoch();
+                    *live = None;
+                }
+                None => {
+                    if agent_permission_changed {
+                        inner.agent_permission_epoch = next_agent_permission_epoch();
+                    }
+                }
+            }
         }
         // clone は `Arc` の参照カウント加算だけで、state chunk は複製されない。
         if chain_changed {
@@ -1431,6 +1510,7 @@ impl SettingsDb {
                 last_saved_vst3_chain: None,
                 last_saved_vst3_slots: None,
             }),
+            live_agent_permission: Mutex::new(None),
         })
     }
 }
@@ -3453,6 +3533,65 @@ fn apply_remote_listing_setting(
     Ok(())
 }
 
+fn agent_permission_from_settings(settings: &Settings) -> PermissionSnapshot {
+    PermissionSnapshot {
+        level: settings.agent_level,
+        thumbnails: settings.agent_show_thumbnails,
+        gps: settings.agent_show_gps,
+        sidecars: settings.agent_show_sidecars,
+        ai_captions: settings.agent_show_ai_captions,
+        auto_tags: settings.agent_show_auto_tags,
+        transcripts: settings.agent_show_transcripts,
+        current_view: settings.agent_show_current_view,
+        settings: settings.agent_allow_settings,
+    }
+}
+
+fn write_agent_permission_kv(
+    tx: &rusqlite::Transaction<'_>,
+    snapshot: PermissionSnapshot,
+) -> Result<(), SettingsDbError> {
+    for (key, value) in [
+        ("agent_level", serde_json::to_string(&snapshot.level)?),
+        (
+            "agent_show_thumbnails",
+            serde_json::to_string(&snapshot.thumbnails)?,
+        ),
+        ("agent_show_gps", serde_json::to_string(&snapshot.gps)?),
+        (
+            "agent_show_sidecars",
+            serde_json::to_string(&snapshot.sidecars)?,
+        ),
+        (
+            "agent_show_ai_captions",
+            serde_json::to_string(&snapshot.ai_captions)?,
+        ),
+        (
+            "agent_show_auto_tags",
+            serde_json::to_string(&snapshot.auto_tags)?,
+        ),
+        (
+            "agent_show_transcripts",
+            serde_json::to_string(&snapshot.transcripts)?,
+        ),
+        (
+            "agent_show_current_view",
+            serde_json::to_string(&snapshot.current_view)?,
+        ),
+        (
+            "agent_allow_settings",
+            serde_json::to_string(&snapshot.settings)?,
+        ),
+    ] {
+        tx.execute(
+            "INSERT INTO settings_kv(key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+    }
+    Ok(())
+}
+
 fn read_agent_permission(conn: &Connection) -> Result<PermissionSnapshot, SettingsDbError> {
     Ok(PermissionSnapshot {
         level: read_settings_kv_typed(conn, "agent_level", AgentLevel::default)?,
@@ -4644,6 +4783,22 @@ pub(crate) fn set_global_db(data_dir: &Path, db: Option<Arc<SettingsDb>>) {
     set_save_suppressed(suppress);
 }
 
+/// Publish a new live AI integration permission snapshot into the active global
+/// `SettingsDb` without blocking on SQLite I/O or triggering a lazy DB boot.
+pub(crate) fn publish_live_agent_permission(snapshot: PermissionSnapshot) {
+    let db_arc: Option<Arc<SettingsDb>> = {
+        let guard = GLOBAL_DB.lock().unwrap_or_else(|p| p.into_inner());
+        let current_dir = crate::data_dir::get();
+        match guard.as_ref() {
+            Some((dir, arc)) if dir == &current_dir => Some(Arc::clone(arc)),
+            _ => None,
+        }
+    };
+    if let Some(db) = db_arc {
+        db.publish_live_agent_permission(snapshot);
+    }
+}
+
 /// グローバル `SettingsDb` ハンドルを使って closure を実行する。
 ///
 /// **Phase 2 以降**: `boot_settings_db` が予め global を populate しているので、
@@ -5197,6 +5352,65 @@ mod tests {
         settings.agent_show_transcripts = true;
         assert!(db.save_full(&settings).is_err());
         assert_eq!(db.load_agent_permission().unwrap(), admitted);
+    }
+
+    #[test]
+    fn live_agent_permission_and_partial_save_preserve_epoch_and_unrelated_settings() {
+        let dir = TempDir::new().unwrap();
+        let db = SettingsDb::create_new(dir.path()).unwrap();
+        let initial = Settings {
+            grid_cols: 7,
+            agent_level: AgentLevel::ReadOnly,
+            ..Settings::default()
+        };
+        db.save_full(&initial).unwrap();
+        let before = db.load_agent_permission().unwrap();
+
+        let next = PermissionSnapshot {
+            level: AgentLevel::Organize,
+            thumbnails: true,
+            gps: true,
+            sidecars: true,
+            ai_captions: true,
+            auto_tags: true,
+            transcripts: true,
+            current_view: true,
+            settings: true,
+        };
+        let live_epoch = db.publish_live_agent_permission(next);
+        assert_ne!(live_epoch, before.1);
+        // Live permission takes effect in memory immediately before SQLite write.
+        assert_eq!(db.load_agent_permission().unwrap(), (next, live_epoch));
+        assert_eq!(
+            db.load_into_settings().unwrap().agent_level,
+            AgentLevel::ReadOnly
+        );
+
+        // Persisting the same snapshot settles SQLite without advancing epoch again,
+        // and preserves unrelated settings.
+        db.save_agent_permission(next).unwrap();
+        assert_eq!(db.load_agent_permission().unwrap(), (next, live_epoch));
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.grid_cols, 7);
+        assert_eq!(agent_permission_from_settings(&loaded), next);
+
+        // Publishing a newer snapshot while an older snapshot commits must not
+        // clobber the live overlay.
+        let newer = PermissionSnapshot {
+            level: AgentLevel::Disabled,
+            ..next
+        };
+        let newer_epoch = db.publish_live_agent_permission(newer);
+        assert_ne!(newer_epoch, live_epoch);
+        db.save_agent_permission(next).unwrap();
+        assert_eq!(db.load_agent_permission().unwrap(), (newer, newer_epoch));
+
+        // Round-trip back to the DB value still preserves the newly published epoch.
+        let roundtrip_epoch = db.publish_live_agent_permission(next);
+        assert_ne!(roundtrip_epoch, live_epoch);
+        assert_ne!(roundtrip_epoch, newer_epoch);
+        db.save_agent_permission(next).unwrap();
+        assert_eq!(db.load_agent_permission().unwrap(), (next, roundtrip_epoch));
     }
 
     #[test]

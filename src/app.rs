@@ -17865,6 +17865,8 @@ pub struct App {
     pub(crate) show_preferences: bool,
     pub(crate) agent_integration_dialog:
         Option<Box<crate::ui_dialogs::agent_integration::AgentIntegrationState>>,
+    pub(crate) agent_permission_saver:
+        Option<Box<crate::ui_dialogs::agent_integration::AgentPermissionSaver>>,
     pub(crate) diagnostics_export: crate::diagnostics::ExportOwner,
     previous_run_notice: previous_run_notice::PreviousRunNotice,
     diagnostic_checkpoint: Option<CheckpointPublisher>,
@@ -20835,6 +20837,7 @@ pub struct App {
 impl Drop for App {
     fn drop(&mut self) {
         self.container_rating_state = Default::default();
+        self.agent_permission_saver.take();
         self.retire_depth_export_for_exit();
         #[cfg(windows)]
         self.stop_caption_job_for_exit();
@@ -22051,6 +22054,7 @@ impl App {
             rename_migration_data_dir_override: None,
             show_preferences: false,
             agent_integration_dialog: None,
+            agent_permission_saver: None,
             diagnostics_export: crate::diagnostics::ExportOwner::Idle,
             previous_run_notice: previous_run_notice::PreviousRunNotice::default(),
             diagnostic_checkpoint: None,
@@ -108069,6 +108073,7 @@ impl eframe::App for App {
         self.cut_clipboard.poll();
         self.poll_clipboard_capture(ctx);
         self.poll_browser_integration(ctx);
+        self.poll_agent_permission_saver();
         self.poll_vlm_setup(ctx);
         self.poll_depth_setup(ctx);
         self.poll_manga_setup(ctx);
