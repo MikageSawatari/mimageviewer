@@ -1110,9 +1110,13 @@ fn ui_flipbook(
         || pointer.is_some_and(|p| bar_rect.contains(p));
     let input_blocked = popup_at_start || ctx.memory(|memory| memory.focused().is_some());
     // Remove repeat-only deliveries before focused buttons or popup widgets
-    // can act on them. Navigation keys intentionally keep their repeat behavior.
-    if !export_modal_at_start && !crate::ime_focus::ime_input_active(ctx) {
+    // can act on them. Export text fields retain editing repeats, while Escape
+    // must not dismiss settings after the same held press cancelled a job.
+    if !crate::ime_focus::ime_input_active(ctx) {
         for key in [egui::Key::Space, egui::Key::Enter, egui::Key::Escape] {
+            if export_modal_at_start && key != egui::Key::Escape {
+                continue;
+            }
             if local_key_pressed(ctx, key, true) && !local_key_pressed(ctx, key, false) {
                 crate::keyboard_input::claim_local_key(ctx, key, true);
             }

@@ -463,6 +463,72 @@ fn flipbook_export_cancel_then_success_uses_skipped_summary_for_notice_and_finis
     }
 }
 
+#[test]
+fn flipbook_export_held_escape_repeats_keep_settings_after_cancellation() {
+    let _input = crate::key_input::lock_test_input();
+    #[cfg(windows)]
+    let deliveries = [(true, false), (false, true), (true, true)];
+    #[cfg(not(windows))]
+    let deliveries = [(true, false)];
+    for (egui_delivery, native_delivery) in deliveries {
+        let mut harness = harness();
+        let (events, cancel) = install_controlled_job(&mut harness, false);
+        harness.run_steps(2);
+        let escape = |repeat| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        if egui_delivery {
+            harness.input_mut().events = vec![escape(false)];
+        }
+        #[cfg(windows)]
+        if native_delivery {
+            native_key_with_modifiers_and_repeat(egui::Key::Escape, egui::Modifiers::NONE, false);
+        }
+        #[cfg(not(windows))]
+        let _ = native_delivery;
+        harness.step();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(matches!(
+            operation(&harness).phase,
+            Phase::Running { stopping: true, .. }
+        ));
+        events.send(DepthExportEvent::Cancelled).unwrap();
+        operation_mut(&mut harness).poll().unwrap();
+        harness.step();
+        assert!(matches!(operation(&harness).phase, Phase::Settings { .. }));
+        for _ in 0..3 {
+            if egui_delivery {
+                harness.input_mut().events = vec![escape(true)];
+            }
+            #[cfg(windows)]
+            if native_delivery {
+                native_key_with_modifiers_and_repeat(
+                    egui::Key::Escape,
+                    egui::Modifiers::NONE,
+                    true,
+                );
+            }
+            harness.step();
+            assert!(matches!(operation(&harness).phase, Phase::Settings { .. }));
+            assert!(harness.state().closes.iter().all(Option::is_none));
+            assert!(
+                !harness
+                    .ctx
+                    .input(|input| input.key_pressed(egui::Key::Escape))
+            );
+            #[cfg(windows)]
+            assert!(!crate::key_input::pressed_key_down(
+                egui::ViewportId::ROOT,
+                |edge| edge.virtual_key == 0x1b
+            ));
+        }
+    }
+}
+
 #[cfg(windows)]
 fn native_key(key: egui::Key) {
     native_key_with_modifiers(key, egui::Modifiers::NONE);
@@ -470,6 +536,11 @@ fn native_key(key: egui::Key) {
 
 #[cfg(windows)]
 fn native_key_with_modifiers(key: egui::Key, modifiers: egui::Modifiers) {
+    native_key_with_modifiers_and_repeat(key, modifiers, false);
+}
+
+#[cfg(windows)]
+fn native_key_with_modifiers_and_repeat(key: egui::Key, modifiers: egui::Modifiers, repeat: bool) {
     let virtual_key = crate::keymap::KeyName::from_egui(key).unwrap().to_vk();
     let edge = |extended| crate::key_input::KeyEdge {
         operation_id: crate::key_input::KeyOperationId::unassigned(),
@@ -479,7 +550,7 @@ fn native_key_with_modifiers(key: egui::Key, modifiers: egui::Modifiers) {
         scan_code: 0,
         extended,
         pressed: true,
-        repeat: false,
+        repeat,
         ctrl: modifiers.ctrl,
         shift: modifiers.shift,
         alt: modifiers.alt,
