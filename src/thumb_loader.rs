@@ -3868,7 +3868,7 @@ fn process_epub_cover_request(
             cover: CoverIdentity::Unrotatable,
             converted_source_binding: None,
             image: pixels.image,
-            origin: ThumbLoadOrigin::FinalCache,
+            origin: pixels.origin,
             from_edit_preview: false,
             edit_preview_adjustment: None,
             source_coverage: crate::source_coverage::SourceCoverage::FullSource,
