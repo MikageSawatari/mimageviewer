@@ -23795,6 +23795,19 @@ impl App {
         self.effective_folder().map(AutoAspectListingKey::Path)
     }
 
+    /// Item replacement may bypass the aspect reset. Retire only a displaced listing identity;
+    /// the decision state and input origin still belong to their existing lifecycle owners.
+    fn retire_auto_aspect_listing_key_if_changed(&mut self) {
+        let key = self.auto_aspect_listing_key();
+        let same_listing = key
+            .as_ref()
+            .zip(self.auto_aspect.listing_key.as_ref())
+            .is_some_and(|(current, previous)| previous.same_listing(current));
+        if !same_listing {
+            self.auto_aspect.listing_key = None;
+        }
+    }
+
     fn auto_aspect_cache_target(&self) -> Option<AutoAspectCacheTarget> {
         if let Some(session) = self.top_level_grid_view.collection_session() {
             if matches!(
@@ -31195,6 +31208,9 @@ impl App {
         self.items_are_drive_list = true;
         self.top_level_grid_view
             .replace_surface(top_level_grid_view::TopLevelGridSurface::DriveList);
+        // The preceding install can still see the departing Collection root session.
+        // Publish the drive surface before retiring that identity; this route has no reset.
+        self.retire_auto_aspect_listing_key_if_changed();
 
         for idx in 0..self.items.len() {
             let has_pin = match &self.items[idx] {
@@ -48539,6 +48555,7 @@ impl App {
         image_metas: Vec<Option<(i64, i64)>>,
         refresh_container_metadata: bool,
     ) {
+        self.retire_auto_aspect_listing_key_if_changed();
         self.end_page_edit_tools_before_items_adoption("install_new_items", &items);
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
         self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
