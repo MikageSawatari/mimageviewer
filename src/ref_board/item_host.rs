@@ -330,6 +330,7 @@ impl NativeItemHost {
             width: frame.window.rect.width as u32,
             height: frame.window.rect.height as u32,
             dpi: frame.dpi,
+            grips: frame.grips,
         };
         device.draw(&mut native.surface, scene)
     }
@@ -605,7 +606,11 @@ impl Target for Presentation<'_> {
             0 => 96,
             dpi => dpi,
         };
-        self.host.model.frame(item, native.applied, dpi)
+        let grips = self
+            .driver
+            .map(|driver| driver.grip_metrics(dpi))
+            .unwrap_or_else(|| super::geometry::GripMetrics::assumed(dpi));
+        self.host.model.frame(item, native.applied, dpi, grips)
     }
     fn apply(&mut self, op: WindowOp) -> WinResult<()> {
         if matches!(&op, WindowOp::Create { .. })

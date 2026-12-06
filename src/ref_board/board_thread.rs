@@ -97,6 +97,9 @@ pub(crate) struct HostFailure {
 /// Stateless OS queries. Every survey obtains a fresh monitor list; fakes never
 /// touch a desktop and can model a display disappearing between observations.
 pub(crate) trait ScreenSource {
+    fn grip_metrics(&mut self, dpi: u32) -> super::geometry::GripMetrics {
+        super::geometry::GripMetrics::assumed(dpi)
+    }
     fn monitors(&mut self) -> Result<Vec<Monitor>, String>;
     fn cursor_monitor(&mut self) -> Result<Monitor, String>;
     fn monitor_for(&mut self, window: super::geometry::WindowGeometry) -> Result<Monitor, String> {

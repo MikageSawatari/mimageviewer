@@ -523,6 +523,10 @@ pub(crate) enum Event {
         origin: Origin,
         monitors: Vec<(ItemId, Monitor)>,
     },
+    GripMetricsResolved {
+        dpi: u32,
+        metrics: geometry::GripMetrics,
+    },
     Command(Command),
     /// Applied immediately, including inside a native menu's modal loop.
     ChangesStopped,
@@ -812,6 +816,7 @@ pub(crate) struct BoardState {
     rendering: RenderRecovery,
     shown: Vec<ShownItem>,
     topmost: std::collections::HashMap<WorkspaceId, bool>,
+    grips: std::collections::HashMap<u32, geometry::GripMetrics>,
     capture_serial: u64,
     memo_serial: u64,
     right_menu_press: RightMenuPress,
@@ -863,6 +868,7 @@ impl BoardState {
             rendering: RenderRecovery::Fresh,
             shown: Vec::new(),
             topmost: std::collections::HashMap::new(),
+            grips: std::collections::HashMap::new(),
             capture_serial: 0,
             memo_serial: 0,
             right_menu_press: RightMenuPress::Idle,
@@ -1144,6 +1150,13 @@ impl BoardState {
         self.edits_available() && self.gesture == Gesture::Idle
     }
 
+    pub fn grip_metrics(&self, dpi: u32) -> geometry::GripMetrics {
+        self.grips
+            .get(&dpi)
+            .copied()
+            .unwrap_or_else(|| geometry::GripMetrics::assumed(dpi))
+    }
+
     pub fn pointer_presentation(&self) -> (Option<ItemId>, Option<EdgeHint>) {
         if self.run != RunState::Running
             || !self.edits_available()
@@ -1158,8 +1171,11 @@ impl BoardState {
                 let Some(shown) = self.pointer.item.and_then(|id| self.item(id)) else {
                     return (None, None);
                 };
-                let hit =
-                    geometry::hit_test(shown.window.rect, self.pointer.point, shown.monitor.dpi);
+                let hit = geometry::hit_test(
+                    shown.window.rect,
+                    self.pointer.point,
+                    self.grip_metrics(shown.monitor.dpi),
+                );
                 if hit == geometry::Hit::Outside {
                     return (None, None);
                 };
@@ -1472,6 +1488,10 @@ impl BoardState {
         {
             return;
         }
+        if let Event::GripMetricsResolved { dpi, metrics } = event {
+            self.grips.insert(dpi, metrics);
+            return;
+        }
         if let Event::MonitorsResolved { origin, monitors } = event {
             if self.origin() == Some(origin) {
                 for (item, monitor) in monitors {
@@ -1683,6 +1703,7 @@ impl BoardState {
             Event::WithNoticeSource { .. } => unreachable!(),
             Event::PasteFinished(_) => unreachable!(),
             Event::MonitorsResolved { .. } => unreachable!(),
+            Event::GripMetricsResolved { .. } => unreachable!(),
             Event::RenderingFailed(_) => unreachable!(),
             Event::ChangesStopped => unreachable!(),
             Event::Command(command) => self.command(command, effects),

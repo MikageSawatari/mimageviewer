@@ -40,6 +40,7 @@ pub(crate) struct Frame {
     pub border: bool,
     pub window: WindowGeometry,
     pub dpi: u32,
+    pub grips: super::geometry::GripMetrics,
     pub status: MaterialStatus,
 }
 pub(crate) trait Target {

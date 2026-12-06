@@ -7,7 +7,10 @@ use windows::{
             EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
             MONITORINFOEXW, MonitorFromPoint, MonitorFromRect,
         },
-        UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        UI::{
+            HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI},
+            WindowsAndMessaging::{SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME},
+        },
     },
     core::BOOL,
 };
@@ -67,6 +70,20 @@ unsafe extern "system" fn enumerate(handle: HMONITOR, _: HDC, _: *mut RECT, data
 }
 
 impl ScreenSource for NativeScreens {
+    fn grip_metrics(&mut self, dpi: u32) -> super::super::super::geometry::GripMetrics {
+        use super::super::super::geometry::GripMetrics;
+        let (x, y, padding) = unsafe {
+            (
+                GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi),
+                GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi),
+                GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi),
+            )
+        };
+        GripMetrics::from_system(dpi, x, y, padding).unwrap_or_else(|| {
+            crate::logger::log(format!("[RefBoard] resize metrics unavailable: dpi={dpi} frame={x},{y} padding={padding}; using expected Windows frame"));
+            GripMetrics::assumed(dpi)
+        })
+    }
     fn monitor_for(
         &mut self,
         window: super::super::super::geometry::WindowGeometry,

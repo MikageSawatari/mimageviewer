@@ -66,7 +66,44 @@ pub(crate) struct ItemWindowGeometry {
     pub window: WindowGeometry,
 }
 
-/// Physical hit regions. Border thickness is six logical pixels, inclusive.
+/// Physical inside-edge widths, acquired by the native ScreenSource for a DPI.
+/// The reducer owns the resolved values; drawing reads that same projection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GripMetrics {
+    pub x: f64,
+    pub y: f64,
+    pub corner: f64,
+}
+
+impl GripMetrics {
+    pub fn from_system(dpi: u32, frame_x: i32, frame_y: i32, padding: i32) -> Option<Self> {
+        if dpi == 0 || frame_x <= 0 || frame_y <= 0 || padding < 0 {
+            return None;
+        }
+        Some(Self {
+            x: f64::from(frame_x.checked_add(padding)?),
+            y: f64::from(frame_y.checked_add(padding)?),
+            corner: 16.0 * f64::from(dpi) / 96.0,
+        })
+    }
+
+    /// Expected Windows resize frame (4 + 4 at 96 DPI). Used before a survey,
+    /// by headless sources, and explicitly after a logged native query failure.
+    pub fn assumed(dpi: u32) -> Self {
+        let unit = f64::from(dpi.max(1)) / 96.0;
+        Self {
+            x: 8.0 * unit,
+            y: 8.0 * unit,
+            corner: 16.0 * unit,
+        }
+    }
+
+    pub fn widths(self, rect: Rect) -> (f64, f64) {
+        (self.x.min(rect.width / 2.0), self.y.min(rect.height / 2.0))
+    }
+}
+
+/// Physical hit regions, entirely inside the image window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Hit {
     Outside,
@@ -80,7 +117,7 @@ pub(crate) enum Hit {
     },
 }
 
-pub(crate) fn hit_test(rect: Rect, point: Point, dpi: u32) -> Hit {
+pub(crate) fn hit_test(rect: Rect, point: Point, metrics: GripMetrics) -> Hit {
     if !rect.is_valid()
         || !point.x.is_finite()
         || !point.y.is_finite()
@@ -91,11 +128,31 @@ pub(crate) fn hit_test(rect: Rect, point: Point, dpi: u32) -> Hit {
     {
         return Hit::Outside;
     }
-    let border = 6.0 * f64::from(dpi.max(1)) / 96.0;
-    let left = point.x - rect.x <= border.min(rect.width / 2.0);
-    let right = !left && rect.x + rect.width - point.x <= border.min(rect.width / 2.0);
-    let top = point.y - rect.y <= border.min(rect.height / 2.0);
-    let bottom = !top && rect.y + rect.height - point.y <= border.min(rect.height / 2.0);
+    let (width, height) = metrics.widths(rect);
+    // At the half-size cap leave the exact centre available for moving.
+    let near = |distance: f64, band: f64, extent: f64| {
+        distance <= band && (band < extent / 2.0 || distance < extent / 2.0)
+    };
+    let x = point.x - rect.x;
+    let y = point.y - rect.y;
+    let mut left = near(x, width, rect.width);
+    let mut right = !left && near(rect.width - x, width, rect.width);
+    let mut top = near(y, height, rect.height);
+    let mut bottom = !top && near(rect.height - y, height, rect.height);
+    // L-shaped corners: length along each edge, never a 16x16 interior square.
+    let cx = metrics.corner.min(rect.width / 2.0);
+    let cy = metrics.corner.min(rect.height / 2.0);
+    if top || bottom {
+        left |= near(x, cx, rect.width);
+        right |= !left && near(rect.width - x, cx, rect.width);
+    }
+    if left || right {
+        // Only an original vertical edge can extend a corner along y.
+        if near(x, width, rect.width) || near(rect.width - x, width, rect.width) {
+            top |= near(y, cy, rect.height);
+            bottom |= !top && near(rect.height - y, cy, rect.height);
+        }
+    }
     if left || right || top || bottom {
         Hit::Edge {
             left,
@@ -792,6 +849,152 @@ pub(crate) fn dpi_changed(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn grip_metrics_use_os_widths_and_sixteen_logical_pixel_inside_corners() {
+        let rect = Rect {
+            x: -200.0,
+            y: 100.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        for (dpi, fx, fy, pad) in [(96, 4, 5, 4), (144, 6, 8, 6)] {
+            let metrics = GripMetrics::from_system(dpi, fx, fy, pad).unwrap();
+            let point = |x, y| Point {
+                x: rect.x + x,
+                y: rect.y + y,
+            };
+            let left = Hit::Edge {
+                left: true,
+                right: false,
+                top: false,
+                bottom: false,
+            };
+            let top = Hit::Edge {
+                left: false,
+                right: false,
+                top: true,
+                bottom: false,
+            };
+            let corner = Hit::Edge {
+                left: true,
+                right: false,
+                top: true,
+                bottom: false,
+            };
+            assert_eq!(hit_test(rect, point(metrics.x, 80.0), metrics), left);
+            assert_eq!(
+                hit_test(rect, point(metrics.x + 0.01, 80.0), metrics),
+                Hit::Inside
+            );
+            assert_eq!(hit_test(rect, point(80.0, metrics.y), metrics), top);
+            assert_eq!(
+                hit_test(rect, point(80.0, metrics.y + 0.01), metrics),
+                Hit::Inside
+            );
+            assert_eq!(
+                hit_test(rect, point(metrics.corner, metrics.y), metrics),
+                corner
+            );
+            assert_eq!(
+                hit_test(rect, point(metrics.corner + 0.01, metrics.y), metrics),
+                top
+            );
+            assert_eq!(
+                hit_test(rect, point(metrics.x, metrics.corner), metrics),
+                corner
+            );
+            assert_eq!(
+                hit_test(rect, point(metrics.x, metrics.corner + 0.01), metrics),
+                left
+            );
+            assert_eq!(
+                hit_test(rect, point(metrics.x + 0.01, metrics.y + 0.01), metrics),
+                Hit::Inside
+            );
+            // Mirror every point into each of the other corners/edges.
+            for (x, y) in [
+                (rect.width - metrics.corner, metrics.y),
+                (metrics.x, rect.height - metrics.corner),
+                (rect.width - metrics.x, rect.height - metrics.corner),
+            ] {
+                assert!(matches!(
+                    hit_test(rect, point(x, y), metrics),
+                    Hit::Edge {
+                        left: true,
+                        top: true,
+                        ..
+                    } | Hit::Edge {
+                        right: true,
+                        top: true,
+                        ..
+                    } | Hit::Edge {
+                        left: true,
+                        bottom: true,
+                        ..
+                    } | Hit::Edge {
+                        right: true,
+                        bottom: true,
+                        ..
+                    }
+                ));
+            }
+            assert_eq!(hit_test(rect, point(-0.01, 80.0), metrics), Hit::Outside);
+        }
+    }
+
+    #[test]
+    fn grip_metrics_cap_small_items_and_preserve_the_move_centre() {
+        for dpi in [96, 144] {
+            let metrics = GripMetrics::assumed(dpi);
+            for (width, height) in [(1.0, 1.0), (8.0, 6.0), (20.0, 12.0)] {
+                let rect = Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width,
+                    height,
+                };
+                let (x, y) = metrics.widths(rect);
+                assert!(x <= width / 2.0 && y <= height / 2.0);
+                assert_eq!(
+                    hit_test(
+                        rect,
+                        Point {
+                            x: width / 2.0,
+                            y: height / 2.0
+                        },
+                        metrics
+                    ),
+                    Hit::Inside
+                );
+                assert!(matches!(
+                    hit_test(rect, Point { x: 0.0, y: 0.0 }, metrics),
+                    Hit::Edge {
+                        left: true,
+                        top: true,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn grip_metrics_missing_or_invalid_system_values_use_expected_windows_frame() {
+        for dpi in [96, 144] {
+            for (x, y, pad) in [(0, 4, 4), (4, 0, 4), (4, 4, -1), (i32::MAX, 4, 4)] {
+                let metrics = GripMetrics::from_system(dpi, x, y, pad)
+                    .unwrap_or_else(|| GripMetrics::assumed(dpi));
+                assert_eq!(metrics.x, 8.0 * f64::from(dpi) / 96.0);
+                assert_eq!(metrics.y, metrics.x);
+                assert_eq!(metrics.corner, 16.0 * f64::from(dpi) / 96.0);
+            }
+            assert!(
+                GripMetrics::from_system(dpi, 4, 4, 0).is_some(),
+                "zero padding is valid"
+            );
+        }
+        assert!(GripMetrics::from_system(0, 4, 4, 4).is_none());
+    }
+    #[test]
     fn ctrl_edge_crop_uses_unclamped_delta_while_editor_positions_stay_clamped() {
         for rotation in [
             Rotation90::Deg0,
@@ -1114,7 +1317,11 @@ mod tests {
     fn hit_edges_use_inclusive_logical_pixels_and_resize_keeps_the_opposite_corner() {
         let before = window();
         assert_eq!(
-            hit_test(before.rect, Point { x: 109.0, y: 250.0 }, 144),
+            hit_test(
+                before.rect,
+                Point { x: 112.0, y: 250.0 },
+                GripMetrics::assumed(144)
+            ),
             Hit::Edge {
                 left: true,
                 right: false,
@@ -1126,15 +1333,19 @@ mod tests {
             hit_test(
                 before.rect,
                 Point {
-                    x: 109.01,
+                    x: 112.01,
                     y: 250.0
                 },
-                144
+                GripMetrics::assumed(144)
             ),
             Hit::Inside
         );
         assert_eq!(
-            hit_test(before.rect, Point { x: 99.99, y: 250.0 }, 144),
+            hit_test(
+                before.rect,
+                Point { x: 99.99, y: 250.0 },
+                GripMetrics::assumed(144)
+            ),
             Hit::Outside
         );
         let after = resize_from(

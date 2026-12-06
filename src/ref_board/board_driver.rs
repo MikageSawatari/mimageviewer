@@ -555,11 +555,34 @@ impl Driver {
     /// Call only for window events synchronously caused by a host operation.
     /// User input stays in the FIFO; EDIT callbacks must use post_event.
     pub fn window_event(self: &Rc<Self>, event: Event) {
+        if let Event::DpiChanged { monitor, .. } = &event {
+            let resolved = self.resolve_grip_metrics(monitor.dpi);
+            if self.executing.get() {
+                self.effect_results.borrow_mut().push_back(resolved);
+            } else {
+                self.service.enqueue(Input::Event(resolved));
+            }
+        }
         if self.executing.get() {
             self.effect_results.borrow_mut().push_back(event);
         } else {
             self.dispatch_event(event);
         }
+    }
+    pub fn grip_metrics(&self, dpi: u32) -> super::super::geometry::GripMetrics {
+        self.engine
+            .borrow()
+            .state
+            .as_ref()
+            .map(|state| state.grip_metrics(dpi))
+            .unwrap_or_else(|| super::super::geometry::GripMetrics::assumed(dpi))
+    }
+
+    fn resolve_grip_metrics(&self, dpi: u32) -> Event {
+        // Native calls never span a reducer borrow. Publish ahead of the DPI
+        // or monitor result; all input and drawing consume the adopted value.
+        let metrics = self.screens.borrow_mut().grip_metrics(dpi);
+        Event::GripMetricsResolved { dpi, metrics }
     }
     pub fn cursor_for(&self, item: ItemId, point: super::super::geometry::Point) -> CursorKind {
         if self.panicked.get() || self.executing.get() {
@@ -1379,10 +1402,17 @@ impl Driver {
         }
         let windows = self.host.borrow().current_windows();
         let mut monitors = Vec::with_capacity(windows.len());
-        let mut screens = self.screens.borrow_mut();
+        let mut resolved_dpis = std::collections::HashSet::new();
         for window in windows {
-            match screens.monitor_for(window.window) {
-                Ok(monitor) => monitors.push((window.item, monitor)),
+            let monitor = self.screens.borrow_mut().monitor_for(window.window);
+            match monitor {
+                Ok(monitor) => {
+                    if resolved_dpis.insert(monitor.dpi) {
+                        let resolved = self.resolve_grip_metrics(monitor.dpi);
+                        self.effect_results.borrow_mut().push_back(resolved);
+                    }
+                    monitors.push((window.item, monitor));
+                }
                 Err(error) => {
                     crate::logger::log(format!("[RefBoard] current item monitor: {error}"))
                 }

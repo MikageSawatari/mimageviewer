@@ -1,0 +1,251 @@
+//! OS metric seam -> production driver/reducer -> real drawing batch projection.
+use super::*;
+use crate::ref_board::{geometry::GripMetrics, item_input, render_plan};
+
+struct GripScreens {
+    dpi: Rc<Cell<u32>>,
+}
+fn measured(dpi: u32) -> GripMetrics {
+    // Deliberately not the assumed Windows widths, and x != y.
+    GripMetrics::from_system(
+        dpi,
+        7 * dpi as i32 / 96,
+        5 * dpi as i32 / 96,
+        4 * dpi as i32 / 96,
+    )
+    .unwrap()
+}
+impl ScreenSource for GripScreens {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        Ok(vec![Monitor {
+            dpi: self.dpi.get(),
+            ..primary()
+        }])
+    }
+    fn cursor_monitor(&mut self) -> Result<Monitor, String> {
+        Ok(self.monitors()?.remove(0))
+    }
+    fn grip_metrics(&mut self, dpi: u32) -> GripMetrics {
+        measured(dpi)
+    }
+}
+fn fixture(dpi: u32) -> (Fixture, Rc<Cell<u32>>) {
+    let current_dpi = Rc::new(Cell::new(dpi));
+    let f = Fixture::with_placement_and_screens(
+        Placement {
+            x: 100,
+            y: 100,
+            scale: 2.0,
+            monitor_device: primary().device,
+            monitor_work_rect: primary().work_rect,
+            dpi,
+        },
+        Box::new(GripScreens {
+            dpi: current_dpi.clone(),
+        }),
+    );
+    (f, current_dpi)
+}
+fn last_frame(f: &Fixture) -> Frame {
+    f.trace
+        .draw_events
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|event| {
+            if let DrawEvent::Draw(frame) = event {
+                Some(frame.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap()
+}
+
+#[test]
+fn resolved_os_grips_drive_cursors_hints_ctrl_crop_and_c_editor_handles() {
+    for dpi in [96, 144] {
+        let (f, _) = fixture(dpi);
+        let metrics = measured(dpi);
+        let rect = f.shown().window.rect;
+        assert_eq!(f.driver.grip_metrics(dpi), metrics);
+        assert_eq!(last_frame(&f).grips, metrics);
+        let corner = Point {
+            x: rect.x + metrics.corner,
+            y: rect.y + 1.0,
+        };
+        assert_eq!(
+            f.driver.cursor_for(f.item, corner),
+            CursorKind::DiagonalDown
+        );
+        assert_eq!(
+            f.driver.cursor_for(
+                f.item,
+                Point {
+                    x: corner.x + 0.01,
+                    ..corner
+                }
+            ),
+            CursorKind::Vertical
+        );
+        translated_pointer(&f, item_input::LEFT_DOWN, corner, false);
+        f.settle();
+        assert!(matches!(
+            f.gesture(),
+            Gesture::Resizing(
+                Drag {
+                    hit: geometry::Hit::Edge {
+                        left: true,
+                        top: true,
+                        ..
+                    },
+                    ..
+                },
+                ResizeKind::Normal
+            )
+        ));
+        translated_pointer(&f, item_input::LEFT_UP, corner, false);
+        f.settle();
+        let edge = Point {
+            x: rect.x + metrics.x,
+            y: rect.y + rect.height / 2.0,
+        };
+        assert_eq!(f.driver.cursor_for(f.item, edge), CursorKind::Horizontal);
+        assert_eq!(
+            f.driver.cursor_for(
+                f.item,
+                Point {
+                    x: edge.x + 0.01,
+                    ..edge
+                }
+            ),
+            CursorKind::Move
+        );
+        translated_pointer(&f, item_input::MOUSE_MOVE, edge, false);
+        assert!(
+            f.driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .pointer_presentation()
+                .1
+                .is_some()
+        );
+        translated_pointer(&f, item_input::LEFT_DOWN, edge, true);
+        f.settle();
+        assert!(matches!(
+            f.gesture(),
+            Gesture::Resizing(_, ResizeKind::Crop { .. })
+        ));
+        f.key(ItemKey::Escape, false);
+        f.settle();
+
+        // C editing uses the same physical test before mapping into source axes.
+        for rotation in [Rotation90::Deg0, Rotation90::Deg90] {
+            f.command(Command::SetView {
+                item: f.item,
+                view: ItemView {
+                    rotation,
+                    ..Default::default()
+                },
+            });
+            f.settle();
+            f.command(Command::StartCrop(f.item));
+            f.settle();
+            let Gesture::Cropping { edit, .. } = f.gesture() else {
+                panic!("crop editor")
+            };
+            let frame = geometry::crop_frame(&edit.session, edit.crop).unwrap();
+            let point = Point {
+                x: frame.x + metrics.x,
+                y: frame.y + frame.height / 2.0,
+            };
+            assert_eq!(f.driver.cursor_for(f.item, point), CursorKind::Horizontal);
+            assert_eq!(last_frame(&f).grips, metrics);
+            let handles = render_plan::crop_handles(frame, last_frame(&f).grips);
+            assert_eq!(handles[0].width, metrics.x.min(frame.width / 2.0));
+            assert_eq!(handles[0].height, metrics.y.min(frame.height / 2.0));
+            translated_pointer(&f, item_input::LEFT_DOWN, point, false);
+            f.settle();
+            let Gesture::Cropping {
+                drag: Some(drag), ..
+            } = f.gesture()
+            else {
+                panic!("crop drag")
+            };
+            assert_eq!(
+                drag.hit,
+                geometry::source_hit(
+                    &edit.session.original_view,
+                    geometry::Hit::Edge {
+                        left: true,
+                        right: false,
+                        top: false,
+                        bottom: false
+                    }
+                )
+            );
+            f.key(ItemKey::Escape, false);
+            f.settle();
+        }
+    }
+}
+
+#[test]
+fn dpi_result_adopts_new_os_grips_before_the_resized_frame_is_drawn() {
+    for synchronous in [false, true] {
+        let (f, current_dpi) = fixture(96);
+        let mut monitor = primary();
+        monitor.dpi = 144;
+        let mut suggested = f.shown().window.rect;
+        suggested.width *= 1.5;
+        suggested.height *= 1.5;
+        // Synchronous native result seam; force the normal host SetWindow path.
+        let item = f.item;
+        let notify = move |driver: &Rc<Driver>| {
+            current_dpi.set(144);
+            driver.window_event(Event::DpiChanged {
+                item,
+                suggested,
+                monitor,
+            });
+        };
+        if synchronous {
+            f.inject(Trigger::Window, notify);
+            f.command(Command::StartCrop(f.item));
+        } else {
+            notify(&f.driver);
+        }
+        f.settle();
+        assert_eq!(f.shown().monitor.dpi, 144);
+        assert_eq!(f.driver.grip_metrics(144), measured(144));
+        assert_eq!(last_frame(&f).dpi, 144);
+        assert_eq!(last_frame(&f).grips, measured(144));
+        let rect = f.shown().window.rect;
+        let point = Point {
+            x: rect.x + measured(144).x,
+            y: rect.y + rect.height / 2.0,
+        };
+        assert_eq!(f.driver.cursor_for(f.item, point), CursorKind::Horizontal);
+    }
+}
+
+#[test]
+fn headless_source_without_os_metrics_uses_the_same_expected_frame_for_input_and_drawing() {
+    let f = Fixture::new();
+    let rect = f.shown().window.rect;
+    let point = Point {
+        x: rect.x + 8.0,
+        y: rect.y + rect.height / 2.0,
+    };
+    assert_eq!(f.driver.cursor_for(f.item, point), CursorKind::Horizontal);
+    assert_eq!(last_frame(&f).grips, GripMetrics::assumed(96));
+    translated_pointer(&f, item_input::LEFT_DOWN, point, false);
+    f.settle();
+    assert!(matches!(
+        f.gesture(),
+        Gesture::Resizing(_, ResizeKind::Normal)
+    ));
+}

@@ -1,6 +1,8 @@
 //! P2b-0 contracts exercised through the production driver with no native UI.
 #[path = "board_draw_contract_tests.rs"]
 mod drawing;
+#[path = "board_grip_contract_tests.rs"]
+mod grips;
 #[path = "board_history_contract_tests.rs"]
 mod histories;
 #[path = "board_memo_contract_tests.rs"]
@@ -392,7 +394,11 @@ fn menu_hover_reconciliation_follows_reset_crop_and_its_synchronous_window_resul
             y: 120.0,
         };
         assert_eq!(
-            geometry::hit_test(before.window.rect, point, 96),
+            geometry::hit_test(
+                before.window.rect,
+                point,
+                geometry::GripMetrics::assumed(96)
+            ),
             geometry::Hit::Outside,
         );
         let samples = Rc::new(RefCell::new(Vec::new()));
@@ -400,7 +406,11 @@ fn menu_hover_reconciliation_follows_reset_crop_and_its_synchronous_window_resul
         *fixture.trace.pointer_probe.borrow_mut() = Some(Box::new(move |driver| {
             let windows = driver.host.borrow().current_windows();
             let item = windows.iter().find_map(|window| {
-                (geometry::hit_test(window.window.rect, point, 96) != geometry::Hit::Outside)
+                (geometry::hit_test(
+                    window.window.rect,
+                    point,
+                    geometry::GripMetrics::assumed(96),
+                ) != geometry::Hit::Outside)
                     .then_some(window.item)
             });
             recorded.borrow_mut().push(windows);
@@ -738,8 +748,15 @@ impl Target for RecordingPresentation<'_> {
     }
     fn frame(&self, item: ItemId) -> Option<Frame> {
         let window = *self.host.3.get(&item)?;
-        let dpi = Screens.monitor_for(window).unwrap().dpi;
-        self.host.1.frame(item, window, dpi)
+        let dpi = self
+            .driver
+            .map(|driver| driver.monitor_for(window).unwrap().dpi)
+            .unwrap_or_else(|| Screens.monitor_for(window).unwrap().dpi);
+        let grips = self
+            .driver
+            .map(|driver| driver.grip_metrics(dpi))
+            .unwrap_or_else(|| geometry::GripMetrics::assumed(dpi));
+        self.host.1.frame(item, window, dpi, grips)
     }
     fn apply(&mut self, op: WindowOp) -> Result<(), RenderFailure> {
         match &op {
@@ -5750,8 +5767,8 @@ fn cursor_boundaries_are_dpi_scaled_and_queries_do_not_mutate_the_reducer() {
         fixture.driver.cursor_for(
             item,
             Point {
-                x: 1309.0,
-                y: 120.0
+                x: 1312.0,
+                y: 130.0
             }
         ),
         CursorKind::Horizontal
@@ -5760,8 +5777,8 @@ fn cursor_boundaries_are_dpi_scaled_and_queries_do_not_mutate_the_reducer() {
         fixture.driver.cursor_for(
             item,
             Point {
-                x: 1309.01,
-                y: 120.0
+                x: 1312.01,
+                y: 130.0
             }
         ),
         CursorKind::Move

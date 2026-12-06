@@ -173,13 +173,19 @@ impl BoardState {
                 return CursorKind::Arrow;
             }
             return geometry::crop_frame(&edit.session, edit.crop)
-                .map(|rect| cursor(geometry::hit_test(rect, point, shown.monitor.dpi)))
+                .map(|rect| {
+                    cursor(geometry::hit_test(
+                        rect,
+                        point,
+                        self.grip_metrics(shown.monitor.dpi),
+                    ))
+                })
                 .unwrap_or_default();
         }
         cursor(geometry::hit_test(
             shown.window.rect,
             point,
-            shown.monitor.dpi,
+            self.grip_metrics(shown.monitor.dpi),
         ))
     }
     pub(super) fn item(&self, id: ItemId) -> Option<&ShownItem> {
@@ -248,7 +254,8 @@ impl BoardState {
             if button == PointerButton::Left
                 && double_click
                 && frame.is_some_and(|frame| {
-                    geometry::hit_test(frame, point, edit.monitor.dpi) != geometry::Hit::Outside
+                    geometry::hit_test(frame, point, self.grip_metrics(edit.monitor.dpi))
+                        != geometry::Hit::Outside
                 })
             {
                 self.command(Command::ConfirmCrop, effects);
@@ -257,27 +264,25 @@ impl BoardState {
             if button != PointerButton::Left {
                 return;
             }
-            if geometry::hit_test(edit.session.editor.rect, point, edit.monitor.dpi)
-                == geometry::Hit::Outside
+            if geometry::hit_test(
+                edit.session.editor.rect,
+                point,
+                self.grip_metrics(edit.monitor.dpi),
+            ) == geometry::Hit::Outside
             {
                 return;
             }
             let source =
                 geometry::source_point(edit.session.editor, &edit.session.original_view, point);
-            let sx = f64::from(edit.session.size.width) * edit.session.editor.scale;
-            let sy = f64::from(edit.session.size.height) * edit.session.editor.scale;
-            let hit = geometry::hit_test(
-                Rect {
-                    x: edit.crop.left * sx,
-                    y: edit.crop.top * sy,
-                    width: (edit.crop.right - edit.crop.left) * sx,
-                    height: (edit.crop.bottom - edit.crop.top) * sy,
-                },
-                Point {
-                    x: source.x * sx,
-                    y: source.y * sy,
-                },
-                edit.monitor.dpi,
+            // Hit the same physical frame as cursor/handles, then invert the
+            // selected edges. In particular, anisotropic OS widths rotate too.
+            let hit = geometry::source_hit(
+                &edit.session.original_view,
+                frame
+                    .map(|rect| {
+                        geometry::hit_test(rect, point, self.grip_metrics(edit.monitor.dpi))
+                    })
+                    .unwrap_or(geometry::Hit::Outside),
             );
             let token = self.next_capture();
             self.pointer = PointerObservation {
@@ -301,7 +306,11 @@ impl BoardState {
         let Some(shown) = self.item(item).cloned() else {
             return;
         };
-        let hit = geometry::hit_test(shown.window.rect, point, shown.monitor.dpi);
+        let hit = geometry::hit_test(
+            shown.window.rect,
+            point,
+            self.grip_metrics(shown.monitor.dpi),
+        );
         if hit == geometry::Hit::Outside {
             return;
         }

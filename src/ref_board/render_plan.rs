@@ -159,7 +159,11 @@ pub(crate) enum CropOverlayOp {
 }
 
 impl RenderPlan {
-    pub fn crop_overlay(&self, dpi: u32) -> Vec<CropOverlayOp> {
+    pub fn crop_overlay(
+        &self,
+        dpi: u32,
+        grips: super::geometry::GripMetrics,
+    ) -> Vec<CropOverlayOp> {
         let Some(frame) = self.frame else {
             return Vec::new();
         };
@@ -183,13 +187,13 @@ impl RenderPlan {
             ink: CropOverlayInk::Foreground,
             width: unit.min(outline_width),
         });
-        for handle in crop_handles(frame, dpi) {
+        for handle in crop_handles(frame, grips) {
             ops.push(CropOverlayOp::Fill {
                 rect: handle,
                 ink: CropOverlayInk::Outline,
             });
             ops.push(CropOverlayOp::Fill {
-                rect: inset(handle, unit.min(handle.width / 3.0)),
+                rect: inset(handle, unit.min(handle.width.min(handle.height) / 3.0)),
                 ink: CropOverlayInk::Foreground,
             });
         }
@@ -242,18 +246,16 @@ pub(crate) fn border_overlay(
 }
 
 /// Clockwise from the top-left corner, alternating corners and edge midpoints.
-/// Handles stay INSIDE the crop's six-logical-pixel hit region. Centering them
+/// Handles use the same OS edge widths as hit testing and stay INSIDE. Centering them
 /// across the crop boundary would draw controls in the new-crop input region.
-fn crop_handles(frame: Rect, dpi: u32) -> [Rect; 8] {
-    let side = (6.0 * f64::from(dpi.max(1)) / 96.0)
-        .min(frame.width / 2.0)
-        .min(frame.height / 2.0);
+pub(crate) fn crop_handles(frame: Rect, grips: super::geometry::GripMetrics) -> [Rect; 8] {
+    let (width, height) = grips.widths(frame);
     let left = frame.x;
-    let middle_x = frame.x + (frame.width - side) / 2.0;
-    let right = frame.x + frame.width - side;
+    let middle_x = frame.x + (frame.width - width) / 2.0;
+    let right = frame.x + frame.width - width;
     let top = frame.y;
-    let middle_y = frame.y + (frame.height - side) / 2.0;
-    let bottom = frame.y + frame.height - side;
+    let middle_y = frame.y + (frame.height - height) / 2.0;
+    let bottom = frame.y + frame.height - height;
     [
         (left, top),
         (middle_x, top),
@@ -267,8 +269,8 @@ fn crop_handles(frame: Rect, dpi: u32) -> [Rect; 8] {
     .map(|(x, y)| Rect {
         x,
         y,
-        width: side,
-        height: side,
+        width,
+        height,
     })
 }
 
@@ -393,6 +395,48 @@ pub(crate) fn render_plan(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn crop_handles_use_resolved_anisotropic_grips_inside_the_same_hit_regions() {
+        use crate::ref_board::geometry::GripMetrics;
+        for (dpi, fx, fy, pad) in [(96, 6, 4, 4), (144, 9, 6, 6)] {
+            let metrics = GripMetrics::from_system(dpi, fx, fy, pad).unwrap();
+            for (width, height) in [(200, 100), (8, 6), (1, 1)] {
+                let plan = render_plan(
+                    &ItemView::default(),
+                    Some(NormRect::default()),
+                    width,
+                    height,
+                )
+                .unwrap();
+                let frame = plan.frame.unwrap();
+                let handles = crop_handles(frame, metrics);
+                let expected = metrics.widths(frame);
+                for handle in handles {
+                    assert_eq!((handle.width, handle.height), expected);
+                    assert!(handle.x >= frame.x && handle.y >= frame.y);
+                    assert!(handle.x + handle.width <= frame.x + frame.width);
+                    assert!(handle.y + handle.height <= frame.y + frame.height);
+                    let point = Point {
+                        x: handle.x + handle.width / 2.0,
+                        y: handle.y + handle.height / 2.0,
+                    };
+                    assert!(matches!(hit_test(frame, point, metrics), Hit::Edge { .. }));
+                }
+                let ops = plan.crop_overlay(dpi, metrics);
+                let outlines: Vec<_> = ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        CropOverlayOp::Fill {
+                            rect,
+                            ink: CropOverlayInk::Outline,
+                        } => Some(*rect),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(outlines, handles);
+            }
+        }
+    }
     use super::*;
     use crate::ref_board::geometry::{
         Hit, ImageSize, WindowGeometry, hit_test, source_point, transformed_bounds, window_geometry,
@@ -434,7 +478,11 @@ mod tests {
             assert_eq!(plan, before);
             assert_eq!(plan.source, view.crop);
             assert!(
-                plan.frame.is_none() && plan.shade.is_empty() && plan.crop_overlay(dpi).is_empty()
+                plan.frame.is_none()
+                    && plan.shade.is_empty()
+                    && plan
+                        .crop_overlay(dpi, crate::ref_board::geometry::GripMetrics::assumed(dpi))
+                        .is_empty()
             );
             assert!(border_overlay(800, 400, dpi, false).is_empty());
         }
@@ -454,7 +502,7 @@ mod tests {
             600,
         )
         .unwrap();
-        let ops = plan.crop_overlay(96);
+        let ops = plan.crop_overlay(96, crate::ref_board::geometry::GripMetrics::assumed(96));
         assert_eq!(ops.len(), 4 + 2 + 8 * 2);
         assert_eq!(
             &ops[..4],
@@ -492,13 +540,13 @@ mod tests {
         // Explicit screen positions, independent of the implementation helper.
         for (pair, (x, y)) in ops[6..].chunks_exact(2).zip([
             (100.0, 150.0),
-            (347.0, 150.0),
-            (594.0, 150.0),
-            (594.0, 334.5),
-            (594.0, 519.0),
-            (347.0, 519.0),
-            (100.0, 519.0),
-            (100.0, 334.5),
+            (346.0, 150.0),
+            (592.0, 150.0),
+            (592.0, 333.5),
+            (592.0, 517.0),
+            (346.0, 517.0),
+            (100.0, 517.0),
+            (100.0, 333.5),
         ]) {
             assert_eq!(
                 pair[0],
@@ -506,8 +554,8 @@ mod tests {
                     rect: Rect {
                         x,
                         y,
-                        width: 6.0,
-                        height: 6.0
+                        width: 8.0,
+                        height: 8.0
                     },
                     ink: CropOverlayInk::Outline,
                 }
@@ -518,8 +566,8 @@ mod tests {
                     rect: Rect {
                         x: x + 1.0,
                         y: y + 1.0,
-                        width: 4.0,
-                        height: 4.0
+                        width: 6.0,
+                        height: 6.0
                     },
                     ink: CropOverlayInk::Foreground,
                 }
@@ -528,7 +576,7 @@ mod tests {
         assert!(
             render_plan(&ItemView::default(), None, 800, 600)
                 .unwrap()
-                .crop_overlay(96)
+                .crop_overlay(96, crate::ref_board::geometry::GripMetrics::assumed(96))
                 .is_empty()
         );
     }
@@ -567,9 +615,11 @@ mod tests {
                 let plan = render_plan(&view, Some(crop), 800, 600).unwrap();
                 let frame = plan.frame.unwrap();
                 for dpi in [96, 144, 192, 288] {
-                    let side = 6.0 * f64::from(dpi) / 96.0;
+                    let side = 8.0 * f64::from(dpi) / 96.0;
                     for (handle, (left, right, top, bottom)) in
-                        crop_handles(frame, dpi).into_iter().zip(expected_edges)
+                        crop_handles(frame, crate::ref_board::geometry::GripMetrics::assumed(dpi))
+                            .into_iter()
+                            .zip(expected_edges)
                     {
                         assert_eq!((handle.width, handle.height), (side, side));
                         if left {
@@ -607,7 +657,11 @@ mod tests {
                             },
                         ] {
                             assert_eq!(
-                                hit_test(frame, point, dpi),
+                                hit_test(
+                                    frame,
+                                    point,
+                                    crate::ref_board::geometry::GripMetrics::assumed(dpi)
+                                ),
                                 Hit::Edge {
                                     left,
                                     right,
@@ -653,7 +707,9 @@ mod tests {
                         dx: 0.0,
                         dy: 0.0,
                     });
-                    for op in plan.crop_overlay(dpi) {
+                    for op in plan
+                        .crop_overlay(dpi, crate::ref_board::geometry::GripMetrics::assumed(dpi))
+                    {
                         let (rect, ink, stroke_width) = match op {
                             CropOverlayOp::Fill { rect, ink } => (rect, ink, 0.0),
                             CropOverlayOp::Stroke { rect, ink, width } => (rect, ink, width),
@@ -716,7 +772,7 @@ mod tests {
         )
         .unwrap();
         assert!(plan.frame.unwrap().is_valid());
-        for op in plan.crop_overlay(96) {
+        for op in plan.crop_overlay(96, crate::ref_board::geometry::GripMetrics::assumed(96)) {
             let rect = match op {
                 CropOverlayOp::Fill { rect, .. } | CropOverlayOp::Stroke { rect, .. } => rect,
             };

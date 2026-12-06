@@ -43,6 +43,7 @@ pub(crate) struct RenderScene<'a> {
     pub width: u32,
     pub height: u32,
     pub dpi: u32,
+    pub grips: super::geometry::GripMetrics,
 }
 
 /// Each item owns only its presentation target, not a duplicate image bitmap.
@@ -291,6 +292,7 @@ impl Device {
                     scene.width,
                     scene.height,
                     scene.dpi,
+                    scene.grips,
                     scene.border,
                     surface_plan,
                     offset,
@@ -396,6 +398,7 @@ impl Device {
         width: u32,
         height: u32,
         dpi: u32,
+        grips: super::geometry::GripMetrics,
         border: bool,
         surface_plan: SurfacePlan,
         offset: POINT,
@@ -495,7 +498,7 @@ impl Device {
                     );
                 }
             }
-            for op in plan.crop_overlay(dpi).into_iter().chain(
+            for op in plan.crop_overlay(dpi, grips).into_iter().chain(
                 crate::ref_board::render_plan::border_overlay(width, height, dpi, border),
             ) {
                 let brush = |ink| match ink {

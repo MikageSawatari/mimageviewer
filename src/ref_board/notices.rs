@@ -187,6 +187,7 @@ impl NoticeSource {
             | Event::PointerObserved(_)
             | Event::RenderingFailed(_)
             | Event::MonitorsResolved { .. }
+            | Event::GripMetricsResolved { .. }
             | Event::ChangesStopped
             | Event::Loaded { .. }
             | Event::WorkspaceCreated { .. }

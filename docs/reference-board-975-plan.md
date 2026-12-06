@@ -402,6 +402,8 @@ hover は reducer の対象 ItemId + 座標の観測一つから導き、native 
 メニュー終了・capture 終了・取消の後、窓操作と同期通知が終わった時点で一度ポインターを再照合する。
 hint は非有効化・クリック透過の GDI 別窓とし、表示の待ち時間はない。通知とは状態を共有せず、「ヒント → 通知」の順に置き直す。
 二重枠は preview を使わず、旧・新の枠対象だけを再描画する。変化のない Move で付箋を再描画しない。
+端・ヒント・切り抜きのつまみは、DPIごとのOSのサイズ変更枠＋余白を共用する。角は辺の帯の内側で各辺に沿って16論理pxまで取り、
+画像の外へ判定を広げない。小さい付箋では半分までに抑える (§14.22)。
 
 ## 9. 入力 (keymap)
 
@@ -1651,7 +1653,7 @@ view を載せると遅延した回転などを上書きするため停止・報
 | `src/ref_board/board_state.rs`・新設 `board_item_menu.rs` | 上記の追加意図、純粋な `BoardState::item_menu_entries`。不透明度とボード一覧は submenu、編集中/見るだけ/変更停止の表示条件と各選択の対応 |
 | `src/ref_board/hotkey_runtime.rs` | `MenuAction` が Command / Disabled / Submenu / Separator を分ける。menu_command は選択可能な leaf を再帰的に検索。ホットキーメニューの既存 id は維持 |
 | `src/ref_board/board_driver.rs`・`board_native.rs` | MenuOwner に応じて一覧と位置を選び、同じ DriverMenu → NativeMenu → TrackPopupMenu + MenuMessageFilter を使う。Driver::menu_owner は値の写しだけを返し、engine/host の借用を modal loop へ持ち込まない。submenu の寿命は成功時だけ親 HMENU へ移譲 |
-| `src/ref_board/render_plan.rs`・`item_render.rs` | `RenderPlan::crop_overlay(dpi)` → CropOverlayOp を実描画と記録テストで共用。暗幕・二色の枠・辺/角8つのつまみ。6 logical px の hit 領域の内側へ描き、小範囲では縮小。RenderScene.dpi は GetDpiForWindow から渡す |
+| `src/ref_board/render_plan.rs`・`item_render.rs` | `RenderPlan::crop_overlay(dpi, grips)` → CropOverlayOp を実描画と記録テストで共用。暗幕・二色の枠・辺/角8つのつまみ。OSのサイズ変更枠＋余白のhit領域の内側へ描き、小範囲では縮小 (§14.22で固定6 logical pxを置換)。RenderScene.dpi は GetDpiForWindow から渡す |
 | `src/ref_board/store_worker.rs` | 既存 CopyItem の decode→source crop→source 軸の反転→時計回り回転→予約 seq の writer を継続使用。private な clipboard sink 注入で同じ actor を検査。opacity は画素へ適用しない |
 | `board_state_tests.rs`・`board_contract_tests.rs`・各層内 tests | 新意図の採用時 merge/gate/配置不変、項目メニューの再入と deferred rotation 後の ResetCrop/SetOpacity、最新 topmost/copy、入力変換、描画操作列、実 worker の画素と seq |
 | `docs/keymap-spec.md` | 「固定入力 / KeyAction 対象外の整理」に付箋内の固定入力と専用 HWND / Gesture 所有の理由を追記 |
@@ -2544,6 +2546,8 @@ service はその標本が false なら製品 logger に記録して要求を取
 
 [指示書](brief-fusen-975-ctrl-crop-hover.md) 全文を読み、§7 の 1〜9 を優先して実装した。新たな前提矛盾は見つかっていない。
 detached の述語・viewport・寿命管理には変更なし。初回実装時点では独立レビュー・ビルド・テスト・実機確認は未実施 (受領後の対応は本節末尾)。
+
+端・角の固定6 logical pxの判定は、§14.22でDPIごとのOS枠幅と辺に沿う16 logical pxの角へ変更した。hint・C編集・Ctrl編集・つまみは同じ値を使う。
 
 - `src/ref_board/board_state.rs`・`board_input.rs`: `Gesture::Resizing(Drag, ResizeKind)`。
   切り抜きの種類だけ original / baseline crop を持ち、DPI で baseline のみ再基準化する。
@@ -3695,6 +3699,47 @@ nextest filter: `test(/ref_board::item_flash::/) | test(/ref_board::board_thread
 fake時刻による次の描画での終端、mode保持、itemと一緒の資源解放、光の失敗を画像失敗にしないことを検査する。
 実DComp API/animation・白/暗背景での見え方・混在DPIの太さ・opacityとの合成・GPU費用は実機未確認。
 追加のCargo feature・アプリUI文字列はない。引数なしcargo fmtと静的確認のみ行い、ビルド・テスト・製品起動・コミットはしない。
+
+### 14.22 つかみ幅 (2026-12-06)
+
+利用者がOS相当のつかみ幅への変更を選択した。既存の固定6 logical pxの辺・6×6の角を確認し、
+窓の形・配置・入力の受付・保存の規則は維持して、内側の判定だけを変更した。
+
+- `geometry.rs`: `GripMetrics`を値として受けるhit_test。辺はOS値のx/y、角は辺の帯の内側で各辺に沿う16 logical px。
+  辺幅・角の長さは各寸法の半分まで。半分に達する小さい付箋でも正確な中心は移動に残す。
+- `board_screens.rs`・`board_thread.rs`: ScreenSource::grip_metrics(dpi)。nativeはGetSystemMetricsForDpiの
+  SM_CXSIZEFRAME / SM_CYSIZEFRAMEそれぞれにSM_CXPADDEDBORDERを足す。失敗・不正値は製品loggerに一行残し、
+  96 DPIで8px (通常の4+4) 相当へ明示的に置換する。6pxへの退行を避け、OS既定相当の操作幅を保つため。
+  padding=0は有効。native-free sourceや取得前の値も同じ想定値を使う。
+- `board_driver.rs`・`board_state.rs`: 生成後・画面構成の照合でDPIごとに取得し、GripMetricsResolvedとしてreducerへ返す。
+  WM_DPICHANGEDでも同期結果/FIFOのそれぞれでDPI結果より先に採用する。値の所有者はBoardStateのDPI表一つ。
+- `board_input.rs`: カーソル・C編集・Ctrl編集・hintのhit_testへ同じ表の値を渡す。
+  C編集は描画された物理枠でhitした辺をsource_hitで元画像軸へ戻す。source_pointのclampは変更しない。
+- `draw_batch.rs`・`item_window.rs`・`item_host.rs`・`item_render.rs`・`render_plan.rs`:
+  描画束のFrameへ同じ採用済みの値を渡し、つまみはx/yの幅を保った内側の矩形として描く。小さい枠でも内側の線がはみ出さない。
+  `notices.rs`は新しい観測結果をBackgroundに分類するだけ。Cargo feature・UI文字列・メモのコードの変更はない。
+
+画像の外へ判定を広げる案は「窓の形=画像の形」が崩れるため不採用。
+**メモの上の枠は見送り (2026-12-06、利用者決定)。** 利用者の要望は「メモの右下でリサイズしようとしても反応がなく気づきづらいので、メモの上でも画像の枠を出す」だった。表示中のメモはクリック透過 (§9.4、`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`) で、メモ窓はマウスの移動を受け取れない。出すにはメモのクリック透過をやめる (メモの上のクリックが背後のアプリへ通らなくなり、メモ上のクリックの動作も新たに決める必要がある) か、全体のマウスフック・定期的な位置確認で観測するしかなく、後者は費用に見合わない。§14.23 の常時の枠 (既定オン) が画像の縁に引かれ、画像とメモの境目とリサイズできる右下の角が常に見えるので、利用者は「見送る」を選んだ。メモはクリック透過のまま変えない。
+
+追加テスト (native-free、本番Driver・入力変換・描画束を含む):
+
+```text
+ref_board::geometry::tests::grip_metrics_use_os_widths_and_sixteen_logical_pixel_inside_corners
+ref_board::geometry::tests::grip_metrics_cap_small_items_and_preserve_the_move_centre
+ref_board::geometry::tests::grip_metrics_missing_or_invalid_system_values_use_expected_windows_frame
+ref_board::render_plan::tests::crop_handles_use_resolved_anisotropic_grips_inside_the_same_hit_regions
+ref_board::board_thread::driver::contracts::grips::resolved_os_grips_drive_cursors_hints_ctrl_crop_and_c_editor_handles
+ref_board::board_thread::driver::contracts::grips::dpi_result_adopts_new_os_grips_before_the_resized_frame_is_drawn
+ref_board::board_thread::driver::contracts::grips::headless_source_without_os_metrics_uses_the_same_expected_frame_for_input_and_drawing
+```
+
+既存geometryの境界とrender_planのつまみ位置・寸法の期待も新しい幅へ更新した。
+`ref_board::board_thread::driver::contracts::cursor_boundaries_are_dpi_scaled_and_queries_do_not_mutate_the_reducer`も、
+144 DPIの辺の境界を9pxから12pxへ変更し、縦座標は新しい角の24px範囲を避けた中央で検査する。
+nextest filter: `test(/ref_board::geometry::/) | test(/ref_board::render_plan::/) | test(/ref_board::board_thread::driver::contracts::/)`。
+引数なしcargo fmtと型・呼出し・cfg・Win32 importの静的確認のみ。ビルド・テスト・コミットは行わない。
+実OSの設定値、混在DPIの操作感、つまみの見え方は実機未確認。
 
 ## 15. 実装前のスパイク (未確認事項)
 
