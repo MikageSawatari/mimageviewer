@@ -43,6 +43,98 @@ fn standard_fixture(dpi: u32, scale: f64, crop: NormRect) -> Fixture {
 }
 
 #[test]
+fn capped_c_editor_far_handle_starts_resize_only_right_or_bottom() {
+    for (dpi, extent) in [(96, 18), (144, 36)] {
+        for right in [true, false] {
+            let f = standard_fixture(
+                dpi,
+                f64::from(extent) / 20.0,
+                NormRect {
+                    right: 0.25,
+                    bottom: 0.5,
+                    ..Default::default()
+                },
+            );
+            f.command(Command::StartCrop(f.item));
+            f.settle();
+            let Gesture::Cropping { edit, .. } = f.gesture() else {
+                panic!("crop editor")
+            };
+            let frame = geometry::crop_frame(&edit.session, edit.crop).unwrap();
+            assert_eq!(
+                (frame.width, frame.height),
+                (f64::from(extent), f64::from(extent))
+            );
+            let handle =
+                render_plan::crop_handles(frame, last_frame(&f).grips)[if right { 3 } else { 5 }];
+            let point = Point {
+                x: if right {
+                    handle.x.ceil()
+                } else {
+                    (handle.x + handle.width / 2.0).floor()
+                },
+                y: if right {
+                    (handle.y + handle.height / 2.0).floor()
+                } else {
+                    handle.y.ceil()
+                },
+            };
+            if extent == 18 {
+                assert_eq!(
+                    (point.x - frame.x, point.y - frame.y),
+                    if right { (12.0, 9.0) } else { (9.0, 12.0) }
+                );
+            }
+            assert_eq!(
+                f.driver.cursor_for(f.item, point),
+                if right {
+                    CursorKind::Horizontal
+                } else {
+                    CursorKind::Vertical
+                }
+            );
+            translated_pointer(&f, item_input::LEFT_DOWN, point, false);
+            f.settle();
+            let Gesture::Cropping {
+                drag: Some(drag), ..
+            } = f.gesture()
+            else {
+                panic!("crop drag")
+            };
+            assert_eq!(
+                drag.hit,
+                geometry::Hit::Edge {
+                    left: false,
+                    right,
+                    top: false,
+                    bottom: !right
+                }
+            );
+            let moved = Point {
+                x: point.x + if right { 1.0 } else { 0.0 },
+                y: point.y + if right { 0.0 } else { 1.0 },
+            };
+            translated_pointer(&f, item_input::MOUSE_MOVE, moved, false);
+            let Gesture::Cropping { edit: changed, .. } = f.gesture() else {
+                panic!("crop editor")
+            };
+            assert_eq!(changed.crop.left, edit.crop.left);
+            assert_eq!(changed.crop.top, edit.crop.top);
+            if right {
+                assert!(changed.crop.right > edit.crop.right);
+                assert_eq!(changed.crop.bottom, edit.crop.bottom);
+            } else {
+                assert!(changed.crop.bottom > edit.crop.bottom);
+                assert_eq!(changed.crop.right, edit.crop.right);
+            }
+            translated_pointer(&f, item_input::LEFT_UP, moved, false);
+            f.key(ItemKey::Escape, false);
+            f.settle();
+        }
+    }
+}
+
+#[test]
 fn small_items_start_moving_from_integer_pixels_at_96_and_144_dpi() {
     for (dpi, extent) in [(96, 17), (144, 25)] {
         let f = standard_fixture(

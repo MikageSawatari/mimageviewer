@@ -3745,8 +3745,8 @@ nextest filter: `test(/ref_board::geometry::/) | test(/ref_board::render_plan::/
 
 17×17 (96 DPI) / 25×25 (144 DPI)で整数座標の移動領域がなくなる指摘と、幅30の上辺中央つまみが角になる指摘をコードで確認した。
 `geometry.rs`のGripLayout / GripAxisへ辺幅・中央つまみの位置・角の制限を集約し、hit_testとcrop_handlesが同じ計算結果を使う。
-辺幅の上限を寸法の3分の1とし、中央領域と3つのつまみの並びを確保する。上限に達した帯の境界は中央側へ割り当て、
-角の延長は中央つまみの閉区間に入らないようにする。C編集の位置clamp、OS値の取得・DPI表・入力受付は変更しない。
+辺幅の上限を寸法の3分の1とし、中央領域と3つのつまみの並びを確保する。接する区間は左/上側の終端を中央へ、
+中央の終端を右/下側へ割り当てる半開区間で共有する (再確認で訂正、下記)。C編集の位置clamp、OS値の取得・DPI表・入力受付は変更しない。
 `item_host.rs`は親モジュールを誤って参照していたGripMetricsを、crate::ref_board::geometryから明示importする。
 
 追加テスト:
@@ -3763,6 +3763,34 @@ ref_board::board_thread::driver::contracts::grips::narrow_c_editor_handle_intege
 および各C編集つまみのDown/Upとdrag.hitまで検査する。型・可視性・呼出しを静的確認し、cargoは引数なしfmtのみ。
 nextest filter: `test(/ref_board::geometry::/) | test(/ref_board::render_plan::/) | test(/ref_board::board_thread::driver::contracts::grips::/)`。
 ビルド・テスト・実機確認・コミットは未実施。
+
+#### 再確認: 側ごとの境界と記録hostの照会
+
+39abf6ed5の関連548件中4件の失敗と、右/下のつまみ開始点が抜ける指摘をコードで確認した。
+
+- cancel_gesture_requeries_current_monitor_after_restoring_move_and_resize / capture_lost_requeries_current_monitor_after_restoring_move_and_resize /
+  escape_crop_cancel_requeries_current_monitor_without_savingの3件は記録hostの不具合。
+  前回のRecordingPresentation::frameへのdriver.monitor_for追加が描画ごとの余分な照会になっていた。
+  本番Presentation::frameはGetDpiForWindowを使い、ScreenSourceを照会しない。記録hostは採用済みShownItem.monitor.dpiを読む形にし、
+  取消後の照会1回という期待は維持する。つかみ幅の取得側へ追加のモニター照会やキャッシュは足さない。
+- crop_handles_use_resolved_anisotropic_grips_inside_the_same_hit_regionsの失敗とP2は判定の不具合。
+  GripAxisが左/上と右/下を同じdistance < middleで判定していたため、接する右/下側の開始点が抜けていた。
+  GripIntervalのnear / middle / farの半開区間をGripLayout内で確定し、crop_handlesもその始点・長さで描く。
+  右/下はfar.startを含め、角の延長もmiddle.endからとする。左/上はmiddle.startを含めない。
+  寸法に端数があっても区間が重ならないようにし、描く座標と同じ平行移動済みの端点でhitを比較する。
+  既存のつまみ内整数画素の正確な辺フラグという期待は維持し、18×18も追加する。
+
+追加テスト:
+
+```text
+ref_board::geometry::tests::grip_layout_assigns_touching_boundaries_to_middle_then_far
+ref_board::board_thread::driver::contracts::grips::capped_c_editor_far_handle_starts_resize_only_right_or_bottom
+ref_board::board_thread::driver::contracts::redraw_uses_adopted_runtime_dpi_without_another_monitor_query
+```
+
+本番Driverでは18×18 / 96 DPIの(12,9)・(9,12)、36×36 / 144 DPIの右/下つまみ始点から、
+入力変換→Down→Moveで正確なdrag.hitと対象の辺だけのcrop変化を検査する。取消の3件は期待を変更せず再実行対象。
+nextest filter: `test(/ref_board::/)`。cargoは引数なしfmtのみ。ビルド・テスト・実機確認・コミットは未実施。
 
 ## 15. 実装前のスパイク (未確認事項)
 

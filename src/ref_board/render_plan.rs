@@ -250,28 +250,21 @@ pub(crate) fn border_overlay(
 /// across the crop boundary would draw controls in the new-crop input region.
 pub(crate) fn crop_handles(frame: Rect, grips: super::geometry::GripMetrics) -> [Rect; 8] {
     let layout = grips.layout(frame);
-    let (width, height) = (layout.x.edge, layout.y.edge);
-    let left = frame.x;
-    let middle_x = frame.x + layout.x.middle;
-    let right = frame.x + frame.width - width;
-    let top = frame.y;
-    let middle_y = frame.y + layout.y.middle;
-    let bottom = frame.y + frame.height - height;
     [
-        (left, top),
-        (middle_x, top),
-        (right, top),
-        (right, middle_y),
-        (right, bottom),
-        (middle_x, bottom),
-        (left, bottom),
-        (left, middle_y),
+        (0, 0),
+        (1, 0),
+        (2, 0),
+        (2, 1),
+        (2, 2),
+        (1, 2),
+        (0, 2),
+        (0, 1),
     ]
     .map(|(x, y)| Rect {
-        x,
-        y,
-        width,
-        height,
+        x: frame.x + layout.x.handles[x].start,
+        y: frame.y + layout.y.handles[y].start,
+        width: layout.x.handles[x].length(),
+        height: layout.y.handles[y].length(),
     })
 }
 
@@ -406,6 +399,7 @@ mod tests {
                 (30, 40),
                 (45, 60),
                 (17, 17),
+                (18, 18),
                 (25, 25),
                 (8, 6),
                 (1, 1),
@@ -420,8 +414,18 @@ mod tests {
                 let frame = plan.frame.unwrap();
                 let handles = crop_handles(frame, metrics);
                 let layout = metrics.layout(frame);
-                let expected = (layout.x.edge, layout.y.edge);
                 for (index, handle) in handles.into_iter().enumerate() {
+                    let (x, y) = [
+                        (0, 0),
+                        (1, 0),
+                        (2, 0),
+                        (2, 1),
+                        (2, 2),
+                        (1, 2),
+                        (0, 2),
+                        (0, 1),
+                    ][index];
+                    let expected = (layout.x.handles[x].length(), layout.y.handles[y].length());
                     assert_eq!((handle.width, handle.height), expected);
                     assert!(handle.x >= frame.x && handle.y >= frame.y);
                     assert!(handle.x + handle.width <= frame.x + frame.width);

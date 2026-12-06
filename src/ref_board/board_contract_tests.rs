@@ -750,7 +750,18 @@ impl Target for RecordingPresentation<'_> {
         let window = *self.host.3.get(&item)?;
         let dpi = self
             .driver
-            .map(|driver| driver.monitor_for(window).unwrap().dpi)
+            .and_then(|driver| {
+                // Native presentation reads GetDpiForWindow, not ScreenSource.
+                // Use the adopted runtime fact here without adding monitor
+                // surveys to a drawing-only operation in the recording host.
+                driver.engine.borrow().state.as_ref().and_then(|state| {
+                    state
+                        .shown_items()
+                        .iter()
+                        .find(|shown| shown.id == item)
+                        .map(|shown| shown.monitor.dpi)
+                })
+            })
             .unwrap_or_else(|| Screens.monitor_for(window).unwrap().dpi);
         let grips = self
             .driver
@@ -4267,6 +4278,68 @@ struct MutableScreens {
     monitors: Rc<RefCell<Vec<Monitor>>>,
     queries: Rc<RefCell<Vec<geometry::WindowGeometry>>>,
 }
+
+#[test]
+fn redraw_uses_adopted_runtime_dpi_without_another_monitor_query() {
+    let monitors = Rc::new(RefCell::new(vec![Monitor {
+        dpi: 144,
+        ..primary()
+    }]));
+    let queries = Rc::new(RefCell::new(Vec::new()));
+    let f = Fixture::with_placement_and_screens(
+        Placement {
+            x: 100,
+            y: 100,
+            scale: 1.0,
+            dpi: 96,
+            monitor_device: primary().device,
+            monitor_work_rect: primary().work_rect,
+        },
+        Box::new(MutableScreens {
+            monitors,
+            queries: queries.clone(),
+        }),
+    );
+    assert_eq!(f.shown().monitor.dpi, 144);
+    queries.borrow_mut().clear();
+    f.trace.draw_events.borrow_mut().clear();
+    let rect = f.shown().window.rect;
+    translated_pointer(
+        &f,
+        crate::ref_board::item_input::MOUSE_MOVE,
+        Point {
+            x: rect.x + rect.width / 2.0,
+            y: rect.y + rect.height / 2.0,
+        },
+        false,
+    );
+    f.command(Command::SetOpacity {
+        item: f.item,
+        opacity: 0.5,
+    });
+    f.settle();
+    let frames: Vec<_> = f
+        .trace
+        .draw_events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            DrawEvent::Draw(frame) => Some(frame.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!frames.is_empty());
+    assert!(
+        frames
+            .iter()
+            .all(|frame| frame.dpi == 144 && frame.grips == geometry::GripMetrics::assumed(144))
+    );
+    assert!(
+        queries.borrow().is_empty(),
+        "drawing must not add ScreenSource surveys"
+    );
+}
+
 impl ScreenSource for MutableScreens {
     fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
         Ok(self.monitors.borrow().clone())

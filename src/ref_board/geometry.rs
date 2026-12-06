@@ -117,28 +117,64 @@ pub(crate) struct GripLayout {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GripAxis {
-    pub edge: f64,
-    pub middle: f64,
+    /// Painted near / middle / far intervals, all half-open. Touching ends
+    /// belong to the interval on their right (bottom for the y axis).
+    pub handles: [GripInterval; 3],
+    extent: f64,
     corner: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GripInterval {
+    pub start: f64,
+    pub end: f64,
+}
+
+impl GripInterval {
+    pub fn length(self) -> f64 {
+        self.end - self.start
+    }
 }
 
 impl GripAxis {
     fn new(extent: f64, edge: f64, corner: f64) -> Self {
         let edge = edge.min(extent / 3.0);
+        let middle = (extent - edge) / 2.0;
+        let far = extent - edge;
         Self {
-            edge,
-            middle: (extent - edge) / 2.0,
+            handles: [
+                GripInterval {
+                    start: 0.0,
+                    end: edge.min(middle),
+                },
+                GripInterval {
+                    start: middle,
+                    end: (middle + edge).min(far),
+                },
+                GripInterval {
+                    start: far,
+                    end: extent,
+                },
+            ],
+            extent,
             corner,
         }
     }
-    fn near_edge(self, distance: f64) -> bool {
-        // Normal OS widths are inclusive. At the small-size cap the shared
-        // boundary belongs to the central region/middle handle instead.
-        distance <= self.edge && distance < self.middle
+    fn near_edge(self, point: f64, origin: f64) -> bool {
+        // Keep the inclusive OS boundary where there is a gap, but never
+        // assign the middle handle's start to the near side.
+        point <= origin + self.handles[0].end && point < origin + self.handles[1].start
     }
-    fn near_corner(self, distance: f64) -> bool {
-        // Reserve the entire (closed) middle handle interval for a single edge.
-        distance <= self.corner && distance < self.middle
+    fn far_edge(self, point: f64, origin: f64) -> bool {
+        // In particular include the painted start at the one-third cap.
+        point >= origin + self.handles[2].start
+    }
+    fn near_corner(self, point: f64, origin: f64) -> bool {
+        point <= origin + self.corner && point < origin + self.handles[1].start
+    }
+    fn far_corner(self, point: f64, origin: f64) -> bool {
+        // The middle handle excludes its end, so that end belongs to far.
+        point >= origin + (self.extent - self.corner) && point >= origin + self.handles[1].end
     }
 }
 
@@ -168,22 +204,22 @@ pub(crate) fn hit_test(rect: Rect, point: Point, metrics: GripMetrics) -> Hit {
         return Hit::Outside;
     }
     let layout = metrics.layout(rect);
-    let x = point.x - rect.x;
-    let y = point.y - rect.y;
-    let mut left = layout.x.near_edge(x);
-    let mut right = !left && layout.x.near_edge(rect.width - x);
-    let mut top = layout.y.near_edge(y);
-    let mut bottom = !top && layout.y.near_edge(rect.height - y);
+    // Compare the same translated endpoints that crop_handles paints. Do not
+    // subtract the origin and introduce a different rounding at shared ends.
+    let mut left = layout.x.near_edge(point.x, rect.x);
+    let mut right = !left && layout.x.far_edge(point.x, rect.x);
+    let mut top = layout.y.near_edge(point.y, rect.y);
+    let mut bottom = !top && layout.y.far_edge(point.y, rect.y);
     // L-shaped corners: length along each edge, never a 16x16 interior square.
     if top || bottom {
-        left |= layout.x.near_corner(x);
-        right |= !left && layout.x.near_corner(rect.width - x);
+        left |= layout.x.near_corner(point.x, rect.x);
+        right |= !left && layout.x.far_corner(point.x, rect.x);
     }
     if left || right {
         // Only an original vertical edge can extend a corner along y.
-        if layout.x.near_edge(x) || layout.x.near_edge(rect.width - x) {
-            top |= layout.y.near_corner(y);
-            bottom |= !top && layout.y.near_corner(rect.height - y);
+        if layout.x.near_edge(point.x, rect.x) || layout.x.far_edge(point.x, rect.x) {
+            top |= layout.y.near_corner(point.y, rect.y);
+            bottom |= !top && layout.y.far_corner(point.y, rect.y);
         }
     }
     if left || right || top || bottom {
@@ -882,6 +918,72 @@ pub(crate) fn dpi_changed(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn grip_layout_assigns_touching_boundaries_to_middle_then_far() {
+        let edge = |left, right, top, bottom| Hit::Edge {
+            left,
+            right,
+            top,
+            bottom,
+        };
+        for (dpi, extent) in [(96, 18.0), (144, 36.0)] {
+            let rect = Rect {
+                x: -100.0,
+                y: 200.0,
+                width: extent,
+                height: extent,
+            };
+            let metrics = GripMetrics::assumed(dpi);
+            let unit = extent / 18.0;
+            for (x, y, expected) in [
+                (6.0, 9.0, Hit::Inside),
+                (9.0, 6.0, Hit::Inside),
+                (12.0, 9.0, edge(false, true, false, false)),
+                (9.0, 12.0, edge(false, false, false, true)),
+                (6.0, 3.0, edge(false, false, true, false)),
+                (11.0, 3.0, edge(false, false, true, false)),
+                (12.0, 3.0, edge(false, true, true, false)),
+                (3.0, 6.0, edge(true, false, false, false)),
+                (3.0, 11.0, edge(true, false, false, false)),
+                (3.0, 12.0, edge(true, false, false, true)),
+            ] {
+                assert_eq!(
+                    hit_test(
+                        rect,
+                        Point {
+                            x: rect.x + x * unit,
+                            y: rect.y + y * unit
+                        },
+                        metrics
+                    ),
+                    expected
+                );
+            }
+            let axis = metrics.layout(rect).x;
+            assert_eq!(axis.handles[0].end, axis.handles[1].start);
+            assert_eq!(axis.handles[1].end, axis.handles[2].start);
+        }
+        // The reported anisotropic case: the right corner's first pixel is 20.
+        let rect = Rect {
+            x: 100.0,
+            y: -100.0,
+            width: 30.0,
+            height: 40.0,
+        };
+        let metrics = GripMetrics::from_system(96, 6, 4, 4).unwrap();
+        assert_eq!(
+            hit_test(
+                rect,
+                Point {
+                    x: 120.0,
+                    y: -100.0
+                },
+                metrics
+            ),
+            edge(false, true, true, false)
+        );
+    }
+
+    #[test]
     fn small_grip_layout_reserves_integer_move_pixels_between_edge_bands() {
         for (dpi, extent) in [(96, 17), (144, 25)] {
             let rect = Rect {
@@ -1012,7 +1114,7 @@ mod tests {
                     height,
                 };
                 let layout = metrics.layout(rect);
-                let (x, y) = (layout.x.edge, layout.y.edge);
+                let (x, y) = (layout.x.handles[0].length(), layout.y.handles[0].length());
                 assert!(x <= width / 2.0 && y <= height / 2.0);
                 assert_eq!(
                     hit_test(
