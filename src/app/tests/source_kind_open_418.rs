@@ -1,0 +1,236 @@
+use super::*;
+
+fn assert_epub_pending(app: &App, path: &Path) {
+    assert!(app.top_level_grid_view.open_path_classification().is_none());
+    let pending = app
+        .pdf_enumerate_pending
+        .as_deref()
+        .expect("native enumeration");
+    assert_eq!(pending.0, path);
+    assert!(matches!(pending.5, PdfOpenPhase::ColdCandidate { .. }));
+}
+
+#[test]
+fn detached_epub_descriptor_initial_and_continue_keep_file_proof_418() {
+    for follow in [false, true] {
+        for page_row in [false, true] {
+            let mut app = phase_c_support::setup_app();
+            app.settings.follow_document_reading_direction = follow;
+            app.settings.detached_viewer_open_images_in_window = true;
+            let epub = app.tmp.path().join("descriptor.epub");
+            std::fs::write(
+                &epub,
+                b"EPUB enumeration remains pending in this route test",
+            )
+            .unwrap();
+            let item = if page_row {
+                book_materialization::document_page_item(&epub, 0)
+            } else {
+                GridItem::PdfFile(epub.clone())
+            };
+            app.install_new_items(vec![item], vec![None]);
+            let main_rows = app.items.clone();
+            let main_generation = app.items_generation;
+            let DetachedBuild::Built(descriptor) = app.detached_grid_descriptor(0, true) else {
+                panic!("typed file/page row must produce a descriptor");
+            };
+            let ctx = egui::Context::default();
+            assert!(
+                app.start_active_detached_book_context_from_descriptor_with_restore(
+                    descriptor.clone(),
+                    &ctx,
+                    None,
+                    None,
+                )
+            );
+            let window_id = app
+                .active_detached_window_id()
+                .expect("initial build committed");
+            let reader_id = app.active_viewer_context_id().unwrap();
+            app.with_active_viewer_context(|reader| assert_epub_pending(reader, &epub))
+                .unwrap();
+            assert!(
+                app.with_active_viewer_context(|reader| {
+                    reader.continue_active_detached_book_context_from_descriptor(descriptor.clone())
+                })
+                .unwrap()
+            );
+            assert_eq!(app.active_viewer_context_id(), Some(reader_id));
+            assert_eq!(app.active_detached_window_id(), Some(window_id));
+            assert_ne!(
+                app.detached_window_state(window_id),
+                Some(DetachedWindowState::Closing)
+            );
+            app.with_active_viewer_context(|reader| assert_epub_pending(reader, &epub))
+                .unwrap();
+            assert_eq!(app.items, main_rows);
+            assert_eq!(app.items_generation, main_generation);
+        }
+    }
+}
+
+#[test]
+fn legacy_pdf_password_retry_keeps_enumerated_file_proof_418() {
+    let mut app = phase_c_support::setup_app();
+    let pdf = app.tmp.path().join("legacy.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+    let stamp = std::fs::metadata(&pdf).unwrap();
+    app.get_or_open_catalog(pdf.parent().unwrap())
+        .unwrap()
+        .set_pdf_meta(
+            "legacy.pdf",
+            crate::ui_helpers::mtime_secs(&stamp),
+            stamp.len() as i64,
+            2,
+            false,
+        )
+        .unwrap();
+    app.settings.follow_document_reading_direction = false;
+    assert_eq!(
+        app.load_pdf_as_folder_owned(
+            pdf.clone(),
+            OpenRequestOwner::Navigation,
+            StartupListIntent::ExplicitList,
+        ),
+        FolderOpenOutcome::Loaded
+    );
+    assert!(matches!(
+        app.pdf_enumerate_pending.as_deref().unwrap().5,
+        PdfOpenPhase::CommittedVerification { .. }
+    ));
+    assert!(app.pdf_enumerate_pending.as_deref().unwrap().4.is_none());
+    pool.take()
+        .fail(crate::pdf_loader::PdfReadError::PasswordRequired);
+    let result = app
+        .pdf_enumerate_pending
+        .as_deref()
+        .unwrap()
+        .2
+        .rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
+        crate::pdf_loader::completed_enumerate_result_handle(
+            &pdf,
+            result.map_err(|error| std::io::Error::new(error.kind(), error)),
+        );
+    app.poll_pdf_enumerate();
+    assert!(matches!(
+        app.pdf_password_request
+            .as_ref()
+            .map(|request| &request.owner),
+        Some(PdfPasswordRequestOwner::Legacy(_))
+    ));
+    app.settings.follow_document_reading_direction = true;
+    assert!(
+        app.spread_db
+            .as_ref()
+            .unwrap()
+            .get_state_with_fallback(&pdf, None)
+            .needs_document_direction(true)
+    );
+    assert!(app.retry_pdf_password_dialog_request("secret".into(), false));
+    assert!(app.pdf_password_request.is_none());
+    assert!(app.top_level_grid_view.open_path_classification().is_none());
+    let pending = app
+        .pdf_enumerate_pending
+        .as_deref()
+        .expect("retry must enumerate immediately");
+    assert_eq!(pending.0, pdf);
+    assert_eq!(pending.1.as_deref(), Some("secret"));
+    pool.take().complete(2);
+}
+
+#[test]
+fn non_main_first_epub_fallback_keeps_existing_file_stat_proof_418() {
+    for follow in [false, true] {
+        let mut app = phase_c_support::setup_app();
+        let epub = app.tmp.path().join("first.epub");
+        std::fs::write(
+            &epub,
+            b"EPUB enumeration remains pending in this route test",
+        )
+        .unwrap();
+        let parent = app.tmp.path().to_path_buf();
+        app.settings.follow_document_reading_direction = follow;
+        let main_rows = app.items.clone();
+        let main_generation = app.items_generation;
+        let reader =
+            app.build_active_context_for_test(Some(14180), DetachedSource::Book, |context| {
+                context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+                context.current_folder = Some(parent);
+                context.install_new_items(vec![GridItem::PdfFile(epub.clone())], vec![None]);
+                context.rebuild_visible_indices();
+            });
+        app.with_active_viewer_context(|context| {
+            assert!(!context.main_folder_history_available());
+            assert_eq!(context.find_fullscreen_nav_target_filtered(false), None);
+            assert_epub_pending(context, &epub);
+        })
+        .unwrap();
+        assert_eq!(app.active_viewer_context_id(), Some(reader));
+        assert_eq!(app.items, main_rows);
+        assert_eq!(app.items_generation, main_generation);
+    }
+}
+
+#[test]
+fn extension_named_directory_proof_wins_on_document_open_418() {
+    for name in ["same.epub", "same.pdf"] {
+        let mut app = phase_c_support::setup_app();
+        app.settings.auto_fullscreen_image_folders = false;
+        app.settings.follow_document_reading_direction = true;
+        let folder = app.tmp.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let image = folder.join("page.png");
+        image::RgbImage::new(8, 16).save(&image).unwrap();
+        app.install_new_items(vec![GridItem::Folder(folder.clone())], vec![None]);
+        app.rebuild_visible_indices();
+        assert!(matches!(
+            app.detached_grid_descriptor(0, true),
+            DetachedBuild::NotApplicable
+        ));
+        assert_eq!(app.find_fullscreen_nav_target_filtered(false), None);
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+        assert!(app.pdf_enumerate_pending.is_none());
+        app.load_folder(folder.clone());
+        app.finish_physical_navigation_for_test();
+        assert_eq!(
+            app.current_physical_source_kind(),
+            PhysicalSourceKind::Directory
+        );
+        for file_proof in [false, true] {
+            let outcome = if file_proof {
+                // A descriptor/retry may carry an older File observation. The adopted
+                // Directory for this same path must still win at the shared admission.
+                app.load_pdf_as_folder_owned_with_source_kind(
+                    folder.clone(),
+                    OpenRequestOwner::Navigation,
+                    StartupListIntent::ExplicitList,
+                    Some(OpenPathKind::File),
+                )
+            } else {
+                app.load_pdf_as_folder_owned(
+                    folder.clone(),
+                    OpenRequestOwner::Navigation,
+                    StartupListIntent::ExplicitList,
+                )
+            };
+            assert_eq!(outcome, FolderOpenOutcome::Loaded);
+            assert!(app.top_level_grid_view.open_path_classification().is_none());
+            assert!(app.pdf_enumerate_pending.is_none());
+            app.finish_physical_navigation_for_test();
+            assert_eq!(app.current_folder.as_ref(), Some(&folder));
+            assert_eq!(app.items, [GridItem::Image(image.clone())]);
+            assert_eq!(
+                app.current_physical_source_kind(),
+                PhysicalSourceKind::Directory
+            );
+            assert_eq!(
+                app.projection_recipe,
+                book_materialization::ProjectionRecipe::OrdinaryList
+            );
+        }
+    }
+}

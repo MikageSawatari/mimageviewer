@@ -463,7 +463,8 @@ r4前 `98fc1e905` の低位PDF入口はplaceholder不可でも直ちにenumerate
 これは実在Fileでも起こり、初動を遅らせ得るリリース済み挙動の退行である。実測時間や追加操作は未確認。
 cache missだけでは起こらず、startup resolver/physical-historyが渡すFileや、r6の変換PDF再開は追加分類不要。
 直接の未知パス入口、Smartの未知Pdf source、legacy password再開、型付きPdf descriptorから
-Fileを渡さず再開する経路を棚卸しした。descriptor再開はdetached経路の変更禁止に触れるため変更しない。
+Fileを渡さず再開する経路を棚卸しした。この時点ではdescriptor再開を変更せず保留した。
+後記の利用者指示による既知File伝播では、凍結ルールに従い変更範囲と合意状況を記録する。
 
 今回3fixtureを直しても、この未解決条件は解消しない。テストだけの問題として完了扱いにしない。
 既知Fileの追加伝播は既存のproducer証拠を持つ入口だけに適用でき、未知パスをFileと推測する方法は不可。
@@ -472,6 +473,75 @@ Fileはそのまま列挙、Directoryは型付き結果として通常走査へ�
 失敗・別contextの所有を揃える設計変更が必要。UIで新しい同期metadataを足す案は採用しない。
 利用者の「避けられない場合は直さず報告」に従い、今回製品コードは変更せず設計担当へ報告する。
 cargo・ビルド・テスト・製品起動・commitは未実施。旧revisionとの比較もコード読みだけである。
+
+マージ後の回帰追補（2026-12-06、HEAD `5e19f9005`、設計担当報告830件中828成功・2失敗）:
+master単独での実行は今回行っておらず、比較は `c2ee3c3d7` とマージ結果のコード読みである。
+- `auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons` は(c)のfixture境界。
+  作成済みFileでもraw EPUBを低位PDF入口へ渡すと種類証拠が無く分類へ入り、native pendingがまだ無い。
+  reset原因を失ったのではない。native段階を検査する元テストのopen/refreshには、
+  作成したFileの証拠をprepared-pages APIへ渡し、Navigation/Reload・履歴・初回確定の期待はすべて維持する。
+  この変更だけでraw経路の製品不具合を隠さないよう、新規
+  `auto_aspect_classified_document_keeps_open_and_refresh_reasons_418` はraw EPUBの分類を通して、
+  native pendingとadoptionの原因がNavigation/Reloadのまま届くことを検査する。
+  通常のEPUB dispatcherはr4前から分類を使い、今回その受付規則は変えない。
+- `spread1430_unknown_document_direction_reopens_only_after_binding_removal` は製品の統合不足(a)。
+  masterの `resolve_optional` は正しく再読込を要求していたが、
+  `reload_current_physical_list_with_intent` が採用済みDocumentのFile証拠を汎用受付へ渡さず、
+  方向追従ON・保存binding/directionなしで余分な分類へ入っていた。これは未知パスに限った残課題と分ける。
+  同じ受付本体のprivate delegateへ種類を渡す形にし、Document keyと対象pathが一致し、かつ
+  `current_physical_source_kind` がContainerFileの場合だけSome(File)を渡す。
+  Directoryの証拠は優先する。正規化・modal/snapshot/visibility・claim・alias・Reload intentは既存どおり。
+  EPUB/書庫の既存 `path_needs_open_classification` 分岐も変更しない。未知パスをFileと推測しない。
+  既存テストは即時pending・方向取得の期待を維持し、「分類ownerなし」とReload原因を追加assertする。
+
+見開きの復元入力、`resolve_optional` の再読込決定、detached述語・viewportは変更しない。
+追加の同期I/O、待ち時間、retry、pending fieldもない。今回の差分で既知PDFのreloadは従来の列挙へ直接進む。
+File証拠を持たない初回PDF等の追加分類という別の残課題を、これで解消したとは扱わない。
+テストの変更を製品修正前に記述したが、cargo禁止のため実行でのred/green確認はしていない。
+今回のcargo・ビルド・テスト・製品起動・commitは未実施。実行での確認は設計担当が行う。
+
+既知Fileの継続入口の追補（2026-12-07、利用者指示による実装、未取り込み・実行未確認）:
+前回の調査で、了承済み条件（未知PDF・方向追従ON・保存した方向なし）の外にも、
+Fileの証拠を落として分類へ戻す3経路を確認した。EPUBへの新しい同期statを加えず、
+既存producerの証拠を `OpenPathKind` で受付へ渡す。
+- 別ウィンドウ: PdfFile/PdfPageから作る `ViewerContextDescriptor::Pdf` はFileの証拠を持つ。
+  `load_detached_book_descriptor` のPDF枝から種類付きowned受付へFileを渡す。
+  初回構築・再開は同じleafを通り、Loadedを要求する既存のcommit/abort判定は維持する。
+  方向追従OFF/ONともEPUBを種類不明へ戻さない。変更範囲と合意の状況はdetached-rework-plan §11に記録する。
+- Legacyパスワード再試行: 通常のLegacy要求は `poll_pdf_enumerate` のPDF専用
+  PasswordRequired枝で生成され、列挙済みFileである。再試行にFileを渡す。
+  前回調査の「warm EPUBからこのLegacy要求が生まれる」という説明は訂正する。
+  この枝は `is_pdf_extension`（pdfのみ）で限定される。Collectionの要求は既存専用consumerを維持する。
+- 非main/履歴抑制時の先頭containerフォールバック: `load_folder_nav_target_with_search_origin`
+  FullFeature枝の既存 `path.is_file()` の成功を一度だけ評価して型で渡す。
+  falseだけではDirectoryと断定せず、pre_scan・同contextのFolder行・採用済みDirectoryを優先する。
+  mainの通常経路は下位のphysical preflight gateを既に通るため、追加往復が増えた入口とは扱わない。
+
+種類付きowned受付は既存のmodal/owner/snapshot/restore処理へ委譲する。新しいpending、
+症状guard、retry、待機、viewport経路、detached述語を追加・変更しない。
+同じcontext/pathに走査済みDirectoryがあれば、古いdescriptor/retryのFileより優先する。
+`auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons` のfixtureコメントも、
+この3入口に実際のFile証拠があることと、未知raw経路の別テストを区別する説明に更新する。
+File伝播の製品入口を次の新規回帰で検査し、既存のauto-aspectの期待は弱めない。
+- `detached_epub_descriptor_initial_and_continue_keep_file_proof_418`:
+  PdfFile/PdfPage由来・方向追従OFF/ONで初回/再開がLoadedまで進み、Abort/Closingや分類にならず、mainの行/generationを保持。
+- `legacy_pdf_password_retry_keeps_enumerated_file_proof_418`:
+  実PDFのwarm検証のPasswordRequiredからLegacy要求を作り、方向取得が必要な再試行で即時列挙・分類なし。
+- `non_main_first_epub_fallback_keeps_existing_file_stat_proof_418`:
+  非mainの先頭EPUBを選ぶ製品入口から、方向追従OFF/ONとも即時列挙・分類なし・main保持。
+- `extension_named_directory_proof_wins_on_document_open_418`:
+  同名の実epub/pdfフォルダはdescriptor/先頭containerの対象外。走査済みDirectoryはNone/古いFileに優先し、通常画像一覧へ入る。
+
+低位PDF入口とproducerを再検索した。startupのresolver、物理履歴/preflight、
+Collectionのprepared pages、EPUB変換公開後のrestore、Smartの保存PDF供給、採用済みDocumentのreloadは
+既にFileまたは完了ページを渡す。Direct/Collection/physical-historyのパスワード継続も既存ownerの証拠を維持する。
+Remoteは別のworkerで実体種別を分け、このAppの低位PDF入口は呼ばない。
+通常のアドレス/履歴/お気に入り等のraw EPUBは従来からの分類経路を維持する。
+detached DFSのNativeZipPdf landingは `is_dir() == false` と形式候補の結果であり、
+肯定的なFile証拠ではないため、Fileとはみなさない。これを「追加往復なし」とは断定しない。
+File証拠のないraw PDF/EPUBは従来の分類規則に残す。未知の種類を推測でFileへ変えない。
+テストは製品修正前に記述した。cargo禁止のためred/greenの実行確認はしていない。
+実行での確認と設計受入れは設計担当が行う。cargo・製品起動・commitは未実施。
 
 残した拡張子判定の棚卸し（`is_open_as_container` / `is_virtual_folder` /
 `is_paged_document_path` と書庫拡張子判定を再検索）:

@@ -1002,6 +1002,20 @@ fn spread1430_unknown_document_direction_reopens_only_after_binding_removal() {
             }
         ));
         assert_eq!(app.pdf_enumerate_pending.is_some(), removed);
+        // An already adopted Document is File evidence. Removing the binding must
+        // reach normal PDF enumeration immediately, without a classification roundtrip.
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+        if removed {
+            assert!(matches!(
+                app.pdf_enumerate_pending
+                    .as_deref()
+                    .map(|pending| &pending.5),
+                Some(PdfOpenPhase::ColdCandidate {
+                    auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
+                    ..
+                })
+            ));
+        }
     }
     // Observe the existing worker completion, so the scoped backend outlives the request.
     let pending = app.pdf_enumerate_pending.take().unwrap();

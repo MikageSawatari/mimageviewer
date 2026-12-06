@@ -818,6 +818,12 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - 対応 2026-12-06 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 設計担当報告384180545の689件中3失敗は、方向追従OFFで実在しないPDFを渡すfixture。実在File・偽poolへ直し、即時Loadedと分類ownerなし、stale Smart/Collectionのpending/添付/履歴の期待を維持する。製品コードは変更しない。
   対象: `epub_d10_off_pdf_open_policy_skips_spread_lookup`、`epub_published_stale_smart_owner_does_not_reopen_current_view`、`epub_published_stale_collection_reopen_preserves_other_pending_attachments`。実行での確認は設計担当が行う。
   残課題: File証拠なし・方向追従ON・保存済み方向なしの実PDFは、r4で列挙前の分類往復が増える退行を確認（コード読み、時間未測定）。既知File伝播だけでは未知パスを解消できない。既存PDF workerへ種類確定を統合する構造案と所有境界をbook-composition-plan §3.1へ記録し、利用者指示に従い修正せず報告する。今回の3fixture修正で完了扱いにしない。
+- 対応 2026-12-06 (担当: 確認セッション、fix-418-extension-folders、未取り込み): 設計担当報告5e19f9005の830件中2失敗を切り分け。auto-aspectのnative段階fixtureへ作成済みFile証拠を渡し、raw分類を通るNavigation/Reload回帰も追加する。元の原因・履歴・初回確定期待は維持。
+  §1.430は採用済みDocumentのFile証拠をreload入口が落とす統合不足。対象key一致・ContainerFileの場合だけ汎用受付へ種類を渡し、masterのresolve_optional/復元入力・受付/claim/alias・Reload・Directory優先を保つ。既存の即時pending・方向取得期待は維持し、分類なしもassertする。
+  テスト: `auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons`、`auto_aspect_classified_document_keeps_open_and_refresh_reasons_418`、`spread1430_unknown_document_direction_reopens_only_after_binding_removal`。未知パスの残課題とは分ける。今回cargo・製品起動・commitは未実施。実行での確認は設計担当が行う。
+- 対応 2026-12-07 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 了承済みの未知PDF分類の条件外に、別ウィンドウEPUB descriptor・Legacy PDFパスワード再試行・非main/履歴抑制時の先頭containerでFile証拠を落とす退行を確認。型付き行/列挙結果/既存is_file成功を受付へ伝播し、Directoryを優先する。
+  新しい同期I/O・Classifying受入れ・guard/retry・detached述語/viewport変更はない。変更範囲と合意状況をdetached-rework-plan §11、入口棚卸しとLegacyはPDF専用という調査訂正をbook-composition-plan §3.1へ記録。
+  回帰: `detached_epub_descriptor_initial_and_continue_keep_file_proof_418`、`legacy_pdf_password_retry_keeps_enumerated_file_proof_418`、`non_main_first_epub_fallback_keeps_existing_file_stat_proof_418`、`extension_named_directory_proof_wins_on_document_open_418`。実行での確認は設計担当が行う。cargo・製品起動・commitは未実施。
 - 原因 (修正前のコード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子

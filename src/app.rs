@@ -30136,12 +30136,27 @@ impl App {
         } else {
             DirectoryScanRoute::MainWorker
         };
-        let outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned_at_scan_route(
+        // Reload retains the accepted document's File proof. A directory observation
+        // takes precedence over recipe evidence, and aliases must match the actual target.
+        let source_kind = match &self.projection_recipe {
+            book_materialization::ProjectionRecipe::Book(
+                book_materialization::BookScope::Document(path),
+            ) if self.current_physical_source_kind() == PhysicalSourceKind::ContainerFile
+                && crate::folder_tree::path_eq(path, &folder) =>
+            {
+                Some(OpenPathKind::File)
+            }
+            _ => None,
+        };
+        let outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation_and_source_kind(
             folder,
             false,
             owner,
             restore_intent,
+            MainListRequestStage::Admission,
             scan_route,
+            None,
+            source_kind,
         );
         if matches!(
             outcome,
@@ -32630,7 +32645,17 @@ impl App {
             }
             FolderNavRoute::FullFeature(path) => path,
         };
-        if path.is_file() && crate::folder_tree::is_convertible_archive_path(&path) {
+        // Reuse this route's existing stat; a false result alone proves no type.
+        let is_file = path.is_file();
+        let source_kind = if pre_scan.is_some() {
+            Some(OpenPathKind::Directory)
+        } else {
+            is_file.then_some(OpenPathKind::File)
+        };
+        let source_kind = self.prefer_scanned_directory_kind(&path, source_kind);
+        if source_kind == Some(OpenPathKind::File)
+            && crate::folder_tree::is_convertible_archive_path(&path)
+        {
             self.load_folder_or_convert_archive_with_auto_fullscreen_owned_at_stage(
                 path,
                 false,
@@ -32644,7 +32669,7 @@ impl App {
                 pre_scan,
                 OpenRequestOwner::Navigation,
                 None,
-                None,
+                source_kind,
                 restore_intent.clone(),
                 None,
                 MainListRequestStage::Continuation,
@@ -32704,6 +32729,26 @@ impl App {
         self.items.iter().any(|item| {
             matches!(item, GridItem::Folder(folder) if crate::folder_tree::path_eq(folder, path))
         })
+    }
+
+    // Existing directory evidence belongs to this context and logical path. It must
+    // win over an older file descriptor/retry without issuing another filesystem probe.
+    fn prefer_scanned_directory_kind(
+        &self,
+        path: &Path,
+        kind: Option<OpenPathKind>,
+    ) -> Option<OpenPathKind> {
+        if self.visible_grid_item_is_folder(path)
+            || (self
+                .current_folder
+                .as_deref()
+                .is_some_and(|current| crate::folder_tree::path_eq(current, path))
+                && self.current_physical_source_kind() == PhysicalSourceKind::Directory)
+        {
+            Some(OpenPathKind::Directory)
+        } else {
+            kind
+        }
     }
 
     pub(crate) fn load_folder_or_convert_archive_with_auto_fullscreen_owned(
@@ -32792,6 +32837,22 @@ impl App {
         scan_route: DirectoryScanRoute,
         navigation: Option<MainListNavigation>,
     ) -> FolderOpenOutcome {
+        self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation_and_source_kind(
+            path, auto_fullscreen, owner, restore_intent, stage, scan_route, navigation, None,
+        )
+    }
+
+    fn load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation_and_source_kind(
+        &mut self,
+        path: PathBuf,
+        auto_fullscreen: bool,
+        owner: OpenRequestOwner,
+        restore_intent: StartupListIntent,
+        stage: MainListRequestStage,
+        scan_route: DirectoryScanRoute,
+        navigation: Option<MainListNavigation>,
+        source_kind: Option<OpenPathKind>,
+    ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::OpenAdmission);
         let path = {
             let _span = CloseNavSpan::new(CloseNavStage::NormalizePath);
@@ -32854,7 +32915,7 @@ impl App {
             path,
             auto_fullscreen,
             owner,
-            None,
+            source_kind,
             None,
             restore_intent.clone(),
             navigation,
@@ -44937,9 +44998,20 @@ impl App {
 
         restore_intent: crate::app::StartupListIntent,
     ) -> FolderOpenOutcome {
+        self.load_pdf_as_folder_owned_with_source_kind(pdf_path, owner, restore_intent, None)
+    }
+
+    fn load_pdf_as_folder_owned_with_source_kind(
+        &mut self,
+        pdf_path: PathBuf,
+        owner: OpenRequestOwner,
+        restore_intent: StartupListIntent,
+        source_kind: Option<OpenPathKind>,
+    ) -> FolderOpenOutcome {
         if self.document_open_modal_admission_blocked() {
             return FolderOpenOutcome::Ignored;
         }
+        let source_kind = self.prefer_scanned_directory_kind(&pdf_path, source_kind);
         self.load_pdf_as_folder_with_prepared_pages(
             pdf_path,
             None,
@@ -44947,7 +45019,7 @@ impl App {
             None,
             None,
             restore_intent.clone(),
-            None,
+            source_kind,
         )
     }
 
@@ -46698,10 +46770,12 @@ impl App {
         self.pdf_current_password = Some(password.clone());
         self.pdf_password_pending_save = save.then(|| (request.path.to_path_buf(), password));
         self.resume_fs_navigation_sequence_after_password();
-        match self.load_pdf_as_folder_owned(
+        // A Legacy prompt was produced by enumeration of this file.
+        match self.load_pdf_as_folder_owned_with_source_kind(
             request.path.to_path_buf(),
             OpenRequestOwner::Navigation,
             restore_intent,
+            Some(OpenPathKind::File),
         ) {
             FolderOpenOutcome::Loaded
             | FolderOpenOutcome::Classifying
@@ -72728,11 +72802,15 @@ impl App {
                 );
                 FolderOpenOutcome::Loaded
             }
-            ViewerContextDescriptor::Pdf { path, .. } => self.load_pdf_as_folder_owned(
-                (*path).clone(),
-                OpenRequestOwner::Navigation,
-                crate::app::StartupListIntent::ExplicitList,
-            ),
+            // PdfFile/PdfPage descriptors already carry a file classification. Keep it
+            // through the normal admission; the builder still requires Loaded unchanged.
+            ViewerContextDescriptor::Pdf { path, .. } => self
+                .load_pdf_as_folder_owned_with_source_kind(
+                    (*path).clone(),
+                    OpenRequestOwner::Navigation,
+                    crate::app::StartupListIntent::ExplicitList,
+                    Some(OpenPathKind::File),
+                ),
             ViewerContextDescriptor::BookFolder { path } => {
                 self.start_detached_folder_open(path);
                 FolderOpenOutcome::Loaded

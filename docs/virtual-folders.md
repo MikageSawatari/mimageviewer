@@ -124,6 +124,18 @@ EPUBのPDF保存完了は `supply_smart_saved_epub_pdf` にFileの証拠を渡�
 属性取得でDirectory/Otherと判明した場合はその結果を優先し、未知パスにはFileを推測で与えない。
 変換PDFの読み込み先と元EPUBの論理ownerを分ける既存の契約・失敗通知は維持する。
 
+採用済みDocumentの再読込（2026-12-06、未取り込み・実行未確認）:
+metadata import等が通常の再読込を要求したとき、Document keyと実対象が一致し、採用済み種類が
+ContainerFileなら、既知Fileを汎用受付へ引き継ぐ。方向取得が必要なPDFでも不要な分類往復を追加しない。
+Directory優先・既存の受付/claim/alias/Reload intent・EPUB/書庫の分類規則を維持する。
+masterの `current_spread_restore_inputs` / `resolve_optional` は変更しない。
+
+既知Fileの再試行・別窓・先頭container（2026-12-07、未取り込み・実行未確認）:
+PdfFile/PdfPage由来の別窓descriptor、列挙済みLegacy PDFのパスワード再試行、
+先頭containerフォールバックの既存is_file成功を型付き受付へ渡す。同context/pathのDirectory証拠は優先する。
+EPUBへの新しい同期statは加えない。別窓の初回/再開は既存のLoaded要求を保ち、
+Classifyingを受け入れてAbortを隠す変更はしない。凍結中の変更範囲と合意状況はdetached-rework-plan §11。
+
 独立レビューP2への追補（2026-12-05、未取り込み・実行未確認）:
 固定一覧の子で解除する物理一覧資格、通常の閲覧終了とtray格納時の帰路も
 `current_physical_source_kind` で採用済み種類を共有する。本扱いOFFの実フォルダは

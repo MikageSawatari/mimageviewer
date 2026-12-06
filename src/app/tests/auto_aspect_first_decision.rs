@@ -923,7 +923,22 @@ fn auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons() {
         app.auto_aspect.generation_started_at = Some(old_started);
         let input = Instant::now();
         app.last_input_at = Some(input);
-        app.load_pdf_as_folder(path.clone());
+        // This native-stage fixture supplies File just as production descriptors,
+        // enumerated password retries and the existing fallback stat now do. Their
+        // admission is covered in source_kind_open_418. An unproven raw path still
+        // classifies; its reason handoff has separate coverage below.
+        assert_eq!(
+            app.load_pdf_as_folder_with_prepared_pages(
+                path.clone(),
+                None,
+                OpenRequestOwner::Navigation,
+                None,
+                None,
+                StartupListIntent::ExplicitList,
+                Some(OpenPathKind::File),
+            ),
+            FolderOpenOutcome::Loaded
+        );
         assert!(matches!(
             app.pdf_enumerate_pending
                 .as_deref()
@@ -964,7 +979,15 @@ fn auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons() {
         app.last_input_at = Some(Instant::now());
         let refresh = app.current_list_refresh_intent();
         assert_eq!(
-            app.load_pdf_as_folder_owned(path.clone(), OpenRequestOwner::Navigation, refresh),
+            app.load_pdf_as_folder_with_prepared_pages(
+                path.clone(),
+                None,
+                OpenRequestOwner::Navigation,
+                None,
+                None,
+                refresh,
+                Some(OpenPathKind::File),
+            ),
             FolderOpenOutcome::Loaded
         );
         assert!(matches!(
@@ -1000,6 +1023,60 @@ fn auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons() {
         app.maybe_apply_auto_aspect(false);
         assert_eq!(app.auto_aspect.current, None);
         assert!(app.auto_aspect.streak.is_none());
+    }
+}
+
+#[test]
+fn auto_aspect_classified_document_keeps_open_and_refresh_reasons_418() {
+    let mut app = fixture(1);
+    let path = app.tmp.path().join("classified-aspect.epub");
+    std::fs::write(&path, b"enumeration result is injected below").unwrap();
+    for (refresh, cause) in [
+        (false, AutoAspectResetCause::Navigation),
+        (true, AutoAspectResetCause::Reload),
+    ] {
+        let intent = if refresh {
+            app.current_list_refresh_intent()
+        } else {
+            StartupListIntent::ExplicitList
+        };
+        assert_eq!(
+            app.load_pdf_as_folder_owned(path.clone(), OpenRequestOwner::Navigation, intent),
+            FolderOpenOutcome::Classifying
+        );
+        assert!(app.pdf_enumerate_pending.is_none());
+        app.settle_open_path_classification_for_test();
+        let pending = app.pdf_enumerate_pending.as_deref_mut().unwrap();
+        assert!(matches!(&pending.5,
+            PdfOpenPhase::ColdCandidate { auto_aspect_reset_cause, .. }
+                if *auto_aspect_reset_cause == cause));
+        assert_eq!(
+            pending
+                .4
+                .as_ref()
+                .unwrap()
+                .adoption
+                .as_ref()
+                .unwrap()
+                .navigation
+                .auto_aspect_reset_cause,
+            cause
+        );
+        pending.2 = crate::pdf_loader::completed_enumerate_result_handle(
+            &path,
+            Ok(crate::pdf_loader::PdfEnumerateResult {
+                pages: vec![crate::pdf_loader::PdfPageEntry {
+                    page_num: 0,
+                    mtime: 1,
+                    file_size: 2,
+                }],
+                direction: None,
+                stamp: None,
+            }),
+        );
+        app.poll_pdf_enumerate();
+        app.finish_page_identity_preparation_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&path));
     }
 }
 

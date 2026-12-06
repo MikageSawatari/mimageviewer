@@ -1175,6 +1175,9 @@ mod browser870;
 #[path = "tests/plain_folder_spread.rs"]
 pub(crate) mod plain_folder_spread;
 mod resident_edit_material;
+#[cfg(windows)]
+#[path = "tests/source_kind_open_418.rs"]
+mod source_kind_open_418;
 
 #[path = "tests/tag_applied_at.rs"]
 mod tag_applied_at;

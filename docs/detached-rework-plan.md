@@ -1458,6 +1458,25 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-07: PDF/EPUB descriptorのFile証拠を読み込み受付へ渡す (§1.418)
+
+- 原因: PdfFile/PdfPageに由来する `ViewerContextDescriptor::Pdf` が、低位読み込みで種類不明へ戻っていた。
+  EPUBは方向追従OFF/ONともClassifyingとなり、初回構築のAbortまたは再開の終了に入る。
+  これは未知PDFについて伝えた追加分類の条件外の退行である（コード読み、実行未確認）。
+- 触れた範囲: `src/app.rs::load_detached_book_descriptor` のPdf枝から
+  `load_pdf_as_folder_owned_with_source_kind` へFileを渡す。初回構築と再開が共有するleafのみを接続し、
+  同context/pathのFolder行・採用済みDirectoryがあればそちらを優先する。
+  型付きproducerの証拠をconsumerへ運ぶ構造的修正であり、Classifyingの受入れ・guard・retryを足さない。
+- 既存のLoaded判定、commit/Abort/終了、detached述語、viewportの生成・配送・寿命、
+  placement、context切替の経路は変更しない。EPUBへの同期stat、pending/状態の追加もない。
+- 合意の状況: 利用者が上記の証拠伝播を明示指示。独立設計レビュー担当（Sol / xhigh）は
+  構造的修正であることに合意した。設計担当の合意・受入れは設計担当側で行う。
+  本記録は設計担当とレビュー担当の合意が両方成立済みという記録ではない。
+- 回帰: `detached_epub_descriptor_initial_and_continue_keep_file_proof_418`。
+  PdfFile/PdfPage由来・方向追従OFF/ONで初回と再開のLoaded、分類なし・Abort/Closingなし、
+  mainの行/generation保持を製品入口から検査する。eguiのpassは回さない。
+- 検証: cargo・製品起動・commitは利用者指示により未実施。実行確認と最終受入れは設計担当へ引き継ぐ。
+
 ### 2026-12-05: 紙めくりの演出中に ROOT に届いたキーを ROOT の pass の中で処理する (§1.897)
 
 - 正本: [設計 r10 と実装記録](page-turn-root-keys-897-plan.md)。共有 Context の clone を ROOT の入力の代わりに子 pass へ渡しており、
