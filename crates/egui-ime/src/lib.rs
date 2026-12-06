@@ -519,10 +519,15 @@ fn lock_singleline_arrows(ctx: &egui::Context, id: egui::Id) {
 /// focus in the previous pass and cannot lock a release-time acquisition yet.
 /// Keep the viewport focus contract and cursor state without a settling pass.
 pub fn request_singleline_focus(response: &egui::Response) {
-    let ctx = &response.ctx;
+    request_singleline_focus_id(&response.ctx, response.id);
+}
+
+/// Reserve focus and text-input ownership before the editor is drawn next pass.
+/// The same contract is used for release-time activation of a compound field.
+pub fn request_singleline_focus_id(ctx: &egui::Context, id: egui::Id) {
     ctx.memory_mut(|memory| {
         memory.request_focus_with_filter(
-            response.id,
+            id,
             egui::EventFilter {
                 horizontal_arrows: true,
                 vertical_arrows: true,
@@ -530,7 +535,7 @@ pub fn request_singleline_focus(response: &egui::Response) {
             },
         );
     });
-    remember_text_focus(ctx, response.id, TextInputDiagnosticKeyPolicy::Standard);
+    remember_text_focus(ctx, id, TextInputDiagnosticKeyPolicy::Standard);
 }
 
 pub fn show_singleline<'text>(

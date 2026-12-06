@@ -17163,6 +17163,9 @@ pub struct App {
     pub(crate) cvd_sim: crate::cvd_sim::CvdSimState,
     pub(crate) remote_session_ui: Box<crate::remote_ipc::ui::RemoteSessionUiState>,
     pub(crate) address: String,
+    pub(crate) address_breadcrumb_edit:
+        Option<crate::ui_main::address_breadcrumb::AddressBreadcrumbEdit>,
+    pub(crate) breadcrumb_listings: Option<crate::ui_main::address_breadcrumb::BreadcrumbListings>,
     pub(crate) current_folder: Option<PathBuf>,
     /// The mounted visible EPUB owns its lease until this viewer context changes source.
     pub(crate) display_epub_source: Option<crate::pdf_loader::LeasedEpubPath>,
@@ -21826,6 +21829,8 @@ impl App {
         let audio_plugin_migration = crate::effetune::startup::StartupMigration::default();
         let mut app = Self {
             address: String::new(),
+            address_breadcrumb_edit: None,
+            breadcrumb_listings: None,
             current_folder: None,
             display_epub_source: None,
             fullscreen_epub_source: None,
@@ -26129,7 +26134,8 @@ impl App {
                     );
                 }
             }
-            crate::ui_main::AddressBarNav::AddressEnterPhysical(path) => {
+            crate::ui_main::AddressBarNav::AddressEnterPhysical(path)
+            | crate::ui_main::AddressBarNav::Breadcrumb(path) => {
                 self.dispatch_address_input_with_scan_route(
                     crate::ui_main::LocationJumpTarget::Physical(path),
                     DirectoryScanRoute::MainWorker,
@@ -108634,6 +108640,10 @@ impl eframe::App for App {
         self.poll_image_folder_zip(ctx);
         self.poll_depth_export();
         let main_chrome_drawn = self.update_frame(ui, frame);
+        crate::ui_main::address_breadcrumb::cleanup(
+            &mut self.breadcrumb_listings,
+            ctx.cumulative_pass_nr(),
+        );
         let main_drop_geometry = self.capture_main_drop_geometry(ctx);
         self.finish_folder_pane_presentation(ctx, main_chrome_drawn);
         self.render_update_after_frame(ctx);

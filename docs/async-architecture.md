@@ -1194,6 +1194,18 @@ Job を終了する。従来の `wait` の満了時終了契約は維持する�
 一時失敗は保存せずログと画像なし終端。表紙なしタイルはキャッシュ削除後の開き直しで再抽出する。
 詳細は [設計](epub-cover-thumbnail-794-plan.md)。コンパイル・テストは共有 runner で確認待ち。
 
+## 場所の階層ボタンの候補列挙（§1.999）
+
+`ui_main/address_breadcrumb.rs` の `BreadcrumbListings` は main の場所欄に開いている
+メニューの鎖だけを所有する。各 dir の要求を短命 `breadcrumb-scan` thread に渡し、
+`folder_tree::sorted_nav_candidates_listing` が Ctrl ナビと共通の候補判定・同名整理・
+ソートに、一覧と同じ隠し項目の規則を適用する。UI は `try_recv` と表示だけを行う。
+ROOT の `update_frame` 後の共通末尾で、今 pass に描かなかった dir を取消・破棄し、
+全画面やモーダルなど場所欄を描かない pass では owner 全体を破棄する。終了時も join
+しない。結果は次回の開き直しへ持ち越さず、設定は最初のメニューを開いた時点で捕捉する。
+計装は `nav/breadcrumb_list` と `nav/breadcrumb_open`。実装・検証の区別は
+[設計書](breadcrumb-999-plan.md) と [引き継ぎ](breadcrumb-999-handoff.md) に記録する。
+
 ## 1. ワーカー一覧
 
 ### フォルダツリーの再照合（§1.686）

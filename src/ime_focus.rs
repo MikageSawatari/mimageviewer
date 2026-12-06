@@ -521,6 +521,13 @@ pub(crate) fn request_singleline_focus(response: &egui::Response) {
     observe_helper_widget(&response.ctx, response.id);
 }
 
+/// Register the same text-input contract when activation precedes editor layout.
+pub(crate) fn request_singleline_focus_id(ctx: &egui::Context, id: egui::Id) {
+    begin_pass_diagnostics(ctx);
+    egui_ime::request_singleline_focus_id(ctx, id);
+    observe_helper_widget(ctx, id);
+}
+
 /// Transfer the already-admitted pending owner to the helper's actual focus.
 pub(crate) fn activate_reserved_focus(ui: &egui::Ui, id: egui::Id) -> bool {
     begin_pass_diagnostics(ui.ctx());

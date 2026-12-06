@@ -1,0 +1,663 @@
+//! §1.999: address activation and editing through real, windowless App frames.
+#![cfg(windows)]
+
+use super::phase_c_support::{AppTestEnv, setup_app};
+use super::*;
+use crate::ime_focus::typing_probe as probe;
+use crate::ui_main::AddressBarNav;
+
+fn address_id() -> egui::Id {
+    egui::Id::unique("folder_address_input")
+}
+
+fn activation_id() -> egui::Id {
+    egui::Id::unique("folder_address_breadcrumb_input")
+}
+
+fn key_pair(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    [true, false]
+        .into_iter()
+        .map(|pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+        .collect()
+}
+
+fn pointer(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn click(pos: egui::Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        pointer(pos, button, true),
+        pointer(pos, button, false),
+    ]
+}
+
+struct Frames {
+    env: AppTestEnv,
+    backend: eframe::HeadlessEpiIntegration,
+    ctx: egui::Context,
+    _observations: probe::Session,
+}
+
+impl Frames {
+    fn new() -> Self {
+        let mut env = setup_app();
+        env.initialized = true;
+        env.indexer_init = IndexerInit::Unavailable;
+        env.settings.update_check_enabled = false;
+        env.settings.minimize_to_tray_on_close = false;
+        env.settings.show_toolbar_search_local = false;
+        env.settings.show_toolbar_search_container = false;
+        env.settings.show_toolbar_search_metadata = false;
+        env.settings.show_toolbar_search_everything = false;
+        env.last_main_focused = true;
+        let display = crate::auto_tags::AutoTagDisplaySettings::new(
+            crate::auto_tags::AutoTagReadPolicy::from_settings(&env.settings),
+            Arc::new(crate::tag_dictionary::TagDictionary::bundled(0)),
+            env.settings.auto_tag_name_mode,
+        );
+        env.auto_tag_dictionary = Some(Box::new(crate::auto_tags::AutoTagDisplayStartup::Ready {
+            display,
+            warning: None,
+        }));
+        let folder = env.tmp.path().join("breadcrumb-pages");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["first.png", "second.png", "third.png"] {
+            image::RgbImage::new(2, 2).save(folder.join(name)).unwrap();
+        }
+        env.load_folder_and_finish_for_test(folder);
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        crate::ime_focus::install_ime_input_policy(&ctx);
+        crate::egui_focus_policy::install_tab_shortcut_focus_policy(&ctx);
+        ctx.enable_accesskit();
+        let mut frames = Self {
+            env,
+            backend: eframe::HeadlessEpiIntegration::new(ctx.clone()),
+            ctx,
+            _observations: probe::Session::new(),
+        };
+        // Settle first-pass toolbar measurement before observing input transitions.
+        for _ in 0..3 {
+            frames.tick(Vec::new());
+        }
+        assert!(frames.rect(activation_id()).is_some());
+        assert!(frames.rect(address_id()).is_none());
+        frames
+    }
+
+    fn tick(&mut self, events: Vec<egui::Event>) {
+        probe::begin_frame();
+        let modifiers = events
+            .iter()
+            .find_map(|event| match event {
+                egui::Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or(egui::Modifiers::NONE);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            )),
+            focused: true,
+            events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                .chain(events)
+                .collect(),
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .focused = Some(true);
+        self.backend
+            .update(&mut self.env.app, raw)
+            .drop_without_applying_deltas();
+    }
+
+    fn rect(&self, id: egui::Id) -> Option<egui::Rect> {
+        self.ctx.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(_, widgets)| widgets.iter())
+                .find(|widget| widget.id == id)
+                .map(|widget| widget.rect)
+        })
+    }
+
+    fn assert_focus_contract(&self) {
+        assert!(self.env.address_breadcrumb_edit.is_some());
+        assert_eq!(
+            self.ctx.memory(|memory| memory.focused()),
+            Some(address_id())
+        );
+        assert_eq!(egui_ime::focused_text_input(&self.ctx), Some(address_id()));
+    }
+
+    fn assert_all_selected(&self) {
+        let range = egui::TextEdit::load_state(&self.ctx, address_id())
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap()
+            .as_sorted_char_range();
+        assert_eq!(range.start.0, 0);
+        assert_eq!(range.end.0, self.env.address.chars().count());
+    }
+
+    fn activate(&mut self, button: egui::PointerButton) {
+        let pos = self.rect(activation_id()).unwrap().center();
+        self.tick(click(pos, button));
+        // Release pass keeps the region; focus and selection precede TextEdit's draw.
+        assert!(self.rect(activation_id()).is_some());
+        assert!(self.rect(address_id()).is_none());
+        self.assert_focus_contract();
+        self.assert_all_selected();
+    }
+}
+
+#[test]
+fn click_prepares_selection_then_first_text_frame_replaces_full_path() {
+    let mut h = Frames::new();
+    let selected = h.env.selected;
+    h.activate(egui::PointerButton::Primary);
+    h.tick(vec![egui::Event::Text("replacement".into())]);
+    h.assert_focus_contract();
+    assert!(h.rect(address_id()).is_some());
+    assert_eq!(h.env.address, "replacement");
+    assert_eq!(h.env.selected, selected);
+    assert!(h.env.checked.is_empty());
+    assert!(h.env.fullscreen_idx.is_none());
+    assert!(probe::take_actions().is_empty());
+}
+
+#[test]
+fn first_paste_frame_replaces_path_and_does_not_paste_into_grid() {
+    for with_ctrl_v in [false, true] {
+        let mut h = Frames::new();
+        let selected = h.env.selected;
+        let generation = h.env.items_generation;
+        h.activate(egui::PointerButton::Primary);
+        let mut events = if with_ctrl_v {
+            key_pair(
+                egui::Key::V,
+                egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+            )
+        } else {
+            Vec::new()
+        };
+        events.push(egui::Event::Paste("pasted path".into()));
+        h.tick(events);
+        h.assert_focus_contract();
+        assert_eq!(h.env.address, "pasted path");
+        assert_eq!(h.env.items_generation, generation);
+        assert_eq!(h.env.selected, selected);
+        assert!(h.env.checked.is_empty());
+        assert!(probe::take_actions().is_empty());
+    }
+}
+
+#[test]
+fn first_arrow_frame_keeps_text_focus_and_grid_selection() {
+    for key in [
+        egui::Key::ArrowDown,
+        egui::Key::ArrowLeft,
+        egui::Key::ArrowRight,
+    ] {
+        let mut h = Frames::new();
+        let selected = h.env.selected;
+        h.activate(egui::PointerButton::Primary);
+        h.tick(key_pair(key, egui::Modifiers::NONE));
+        h.assert_focus_contract();
+        assert_eq!(h.env.selected, selected, "{key:?}");
+        assert!(h.env.checked.is_empty());
+        assert!(probe::take_actions().is_empty());
+    }
+}
+
+#[test]
+fn press_and_release_in_separate_frames_enters_only_after_release() {
+    let mut h = Frames::new();
+    let pos = h.rect(activation_id()).unwrap().center();
+    h.tick(vec![
+        egui::Event::PointerMoved(pos),
+        pointer(pos, egui::PointerButton::Primary, true),
+    ]);
+    assert!(h.env.address_breadcrumb_edit.is_none());
+    assert_ne!(h.ctx.memory(|memory| memory.focused()), Some(address_id()));
+    h.tick(vec![pointer(pos, egui::PointerButton::Primary, false)]);
+    h.assert_focus_contract();
+    assert!(h.rect(address_id()).is_none());
+    h.tick(Vec::new());
+    h.assert_focus_contract();
+    h.assert_all_selected();
+    assert!(h.rect(address_id()).is_some());
+}
+
+#[test]
+fn escape_restores_original_address_and_breadcrumb_buttons() {
+    let mut h = Frames::new();
+    let original = h.env.address.clone();
+    h.activate(egui::PointerButton::Primary);
+    h.tick(vec![egui::Event::Text("discard me".into())]);
+    h.tick(key_pair(egui::Key::Escape, egui::Modifiers::NONE));
+    assert!(h.env.address_breadcrumb_edit.is_none());
+    assert_eq!(h.env.address, original);
+    h.tick(Vec::new());
+    assert!(h.rect(activation_id()).is_some());
+    assert!(h.rect(address_id()).is_none());
+}
+
+#[test]
+fn outside_click_restores_original_address_after_focus_loss() {
+    let mut h = Frames::new();
+    let original = h.env.address.clone();
+    h.activate(egui::PointerButton::Primary);
+    h.tick(vec![egui::Event::Text("discard me".into())]);
+    h.tick(click(
+        egui::pos2(1580.0, 870.0),
+        egui::PointerButton::Primary,
+    ));
+    assert!(h.env.address_breadcrumb_edit.is_none());
+    assert_eq!(h.env.address, original);
+}
+
+#[test]
+fn secondary_activation_enters_edit_without_opening_popup() {
+    let mut h = Frames::new();
+    h.activate(egui::PointerButton::Secondary);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    h.tick(Vec::new());
+    h.assert_focus_contract();
+    h.assert_all_selected();
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+}
+
+#[test]
+fn text_context_menu_and_its_escape_keep_address_editing() {
+    let mut h = Frames::new();
+    h.activate(egui::PointerButton::Primary);
+    h.tick(vec![egui::Event::Text("keep editing".into())]);
+    let pos = h.rect(address_id()).unwrap().center();
+    h.tick(click(pos, egui::PointerButton::Secondary));
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    assert!(h.env.address_breadcrumb_edit.is_some());
+    // Popup ownership must keep editing alive even if text no longer owns focus.
+    h.ctx
+        .memory_mut(|memory| memory.surrender_focus(address_id()));
+    h.tick(Vec::new());
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    assert!(h.env.address_breadcrumb_edit.is_some());
+    h.tick(key_pair(egui::Key::Escape, egui::Modifiers::NONE));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(h.env.address_breadcrumb_edit.is_some());
+    assert_eq!(h.env.address, "keep editing");
+}
+
+#[test]
+fn accessibility_click_activates_edit_but_tab_does_not() {
+    let mut h = Frames::new();
+    let selected = h.env.selected;
+    let focused = h.ctx.memory(|memory| memory.focused());
+    h.tick(key_pair(egui::Key::Tab, egui::Modifiers::NONE));
+    assert!(h.env.address_breadcrumb_edit.is_none());
+    assert!(h.rect(address_id()).is_none());
+    assert_eq!(h.env.selected, selected);
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), focused);
+    h.tick(vec![egui::Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_node: activation_id().accesskit_id(),
+            target_tree: egui::accesskit::TreeId::ROOT,
+            data: None,
+        },
+    )]);
+    h.assert_focus_contract();
+    h.tick(Vec::new());
+    h.assert_focus_contract();
+    h.assert_all_selected();
+    assert!(h.rect(address_id()).is_some());
+}
+
+#[test]
+fn finish_edit_preserves_new_folder_and_same_folder_generation_adoption() {
+    for change_folder in [false, true] {
+        let mut app = setup_app();
+        let original = app.tmp.path().join("original");
+        std::fs::create_dir(&original).unwrap();
+        app.load_folder_and_finish_for_test(original.clone());
+        app.begin_address_breadcrumb_edit(&egui::Context::default());
+        if change_folder {
+            let target = app.tmp.path().join("new-folder");
+            std::fs::create_dir(&target).unwrap();
+            app.load_folder_and_finish_for_test(target);
+        } else {
+            app.install_new_items(Vec::new(), Vec::new());
+            app.address = "same folder adopted a new list".into();
+            assert_eq!(app.effective_folder(), Some(original));
+        }
+        let adopted_address = app.address.clone();
+        app.finish_address_breadcrumb_edit();
+        assert!(app.address_breadcrumb_edit.is_none());
+        assert_eq!(app.address, adopted_address);
+    }
+}
+
+#[test]
+fn zip_list_adoption_keeps_new_address_when_edit_finishes() {
+    let mut app = setup_app();
+    let archive = app.tmp.path().join("archive.zip");
+    let tree = Arc::new(crate::zip_tree::ZipTree::build(
+        archive.clone(),
+        vec![crate::zip_loader::ZipImageEntry {
+            entry_name: "chapter/page.png".into(),
+            uncompressed_size: 0,
+            mtime: 0,
+            container_ancestry: Vec::new(),
+        }],
+    ));
+    app.current_folder = Some(archive.clone());
+    app.address = archive.to_string_lossy().into_owned();
+    app.zip_nav = Some(crate::zip_tree::ZipNavState::new(tree));
+    app.begin_address_breadcrumb_edit(&egui::Context::default());
+    let generation = app.items_generation;
+    let folder = app.effective_folder();
+    // Both ZIP adoption producers install their list before updating its address.
+    app.install_new_items(Vec::new(), Vec::new());
+    app.zip_nav.as_mut().unwrap().enter("chapter/");
+    app.update_zip_nav_address();
+    assert_ne!(app.items_generation, generation);
+    assert_eq!(app.effective_folder(), folder);
+    let adopted = app.address.clone();
+    assert!(adopted.contains(" > chapter"));
+    app.finish_address_breadcrumb_edit();
+    assert_eq!(app.address, adopted);
+}
+
+#[test]
+fn breadcrumb_dispatch_uses_address_enter_worker_route_at_both_dispatchers() {
+    for immediate in [false, true] {
+        for breadcrumb in [false, true] {
+            let mut app = setup_app();
+            app.active_quick_folder_slot = None;
+            let origin = app.tmp.path().join("origin");
+            let target = app.tmp.path().join("target");
+            std::fs::create_dir(&origin).unwrap();
+            std::fs::create_dir(&target).unwrap();
+            image::RgbImage::new(2, 2)
+                .save(target.join("page.png"))
+                .unwrap();
+            app.load_folder_and_finish_for_test(origin.clone());
+            let before = folder_scan::caller_scan_count_for_test();
+            let navigation = if breadcrumb {
+                AddressBarNav::Breadcrumb(target.clone())
+            } else {
+                AddressBarNav::AddressEnterPhysical(target.clone())
+            };
+            if immediate {
+                app.dispatch_main_input_nav_immediate(navigation, false);
+            } else {
+                app.post_render_main_navigation(
+                    &egui::Context::default(),
+                    update_phases::MainFrameNavigation {
+                        address_nav: Some(navigation),
+                        ..Default::default()
+                    },
+                );
+            }
+            assert_eq!(folder_scan::caller_scan_count_for_test(), before);
+            assert_eq!(app.current_folder.as_ref(), Some(&origin));
+            assert!(app.direct_navigation_scan_pending());
+            app.finish_direct_navigation_scan_for_test();
+            assert_eq!(app.current_folder.as_ref(), Some(&target));
+            assert_eq!(app.address, target.to_string_lossy());
+            assert_eq!(app.folder_nav_back_stack.len(), 1);
+            assert!(
+                app.items
+                    .iter()
+                    .any(|item| matches!(item, GridItem::Image(_)))
+            );
+            assert_eq!(folder_scan::caller_scan_count_for_test(), before);
+        }
+    }
+}
+
+#[test]
+fn enter_submits_edited_path_through_worker_without_opening_grid_image() {
+    let mut h = Frames::new();
+    let target = h.env.tmp.path().join("typed-target");
+    std::fs::create_dir(&target).unwrap();
+    h.activate(egui::PointerButton::Primary);
+    h.tick(vec![egui::Event::Paste(
+        target.to_string_lossy().into_owned(),
+    )]);
+    h.tick(key_pair(egui::Key::Enter, egui::Modifiers::NONE));
+    assert!(h.env.address_breadcrumb_edit.is_none());
+    assert!(h.env.fullscreen_idx.is_none());
+    h.env.finish_direct_navigation_scan_for_test();
+    assert_eq!(h.env.current_folder.as_ref(), Some(&target));
+    assert_eq!(h.env.address, target.to_string_lossy());
+}
+
+#[test]
+fn explanatory_address_keeps_existing_text_input_operation() {
+    let mut h = Frames::new();
+    h.env.address = "search result description".into();
+    h.tick(Vec::new());
+    assert!(h.rect(activation_id()).is_none());
+    let pos = h.rect(address_id()).unwrap().center();
+    h.tick(click(pos, egui::PointerButton::Primary));
+    h.tick(key_pair(
+        egui::Key::A,
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+    ));
+    h.tick(vec![egui::Event::Text("fallback edit".into())]);
+    assert_eq!(h.env.address, "fallback edit");
+    assert!(h.env.address_breadcrumb_edit.is_none());
+    assert!(h.env.checked.is_empty());
+}
+
+#[test]
+fn absent_effective_folder_and_drive_list_keep_existing_editor() {
+    for drive_list in [false, true] {
+        let mut h = Frames::new();
+        if drive_list {
+            h.env.items_are_drive_list = true;
+        } else {
+            h.env.current_folder = None;
+        }
+        assert!(h.env.effective_folder().is_none());
+        h.tick(Vec::new());
+        assert!(h.rect(activation_id()).is_none());
+        assert!(h.rect(address_id()).is_some());
+        assert!(h.env.address_breadcrumb_edit.is_none());
+    }
+}
+
+#[test]
+fn adopted_directory_kind_wins_over_zip_suffix_and_conversion_uses_source_kind() {
+    let mut app = setup_app();
+    let folder = app.tmp.path().join("photos.zip");
+    std::fs::create_dir(&folder).unwrap();
+    app.load_folder(folder.clone());
+    app.settle_open_path_classification_for_test();
+    app.finish_direct_navigation_scan_for_test();
+    app.finish_page_identity_preparation_for_test();
+    assert_eq!(app.effective_folder(), Some(folder));
+    assert!(app.address_breadcrumb_last_is_folder());
+    let source = app.tmp.path().join("book.7z");
+    app.archive_source_override = Some(source.clone());
+    assert_eq!(app.effective_folder(), Some(source));
+    assert!(!app.address_breadcrumb_last_is_folder());
+}
+
+#[test]
+fn drag_activation_waits_for_release_then_selects_full_path() {
+    let mut h = Frames::new();
+    let rect = h.rect(activation_id()).unwrap();
+    let start = rect.center() - egui::vec2(10.0, 0.0);
+    let end = rect.center() + egui::vec2(10.0, 0.0);
+    h.tick(vec![
+        egui::Event::PointerMoved(start),
+        pointer(start, egui::PointerButton::Primary, true),
+    ]);
+    h.tick(vec![egui::Event::PointerMoved(end)]);
+    assert!(h.env.address_breadcrumb_edit.is_none());
+    h.tick(vec![pointer(end, egui::PointerButton::Primary, false)]);
+    h.assert_focus_contract();
+    h.tick(Vec::new());
+    h.assert_all_selected();
+    h.assert_focus_contract();
+}
+
+#[test]
+fn omitted_address_pass_loses_focus_and_finishes_edit_on_return() {
+    let mut h = Frames::new();
+    let original = h.env.address.clone();
+    h.activate(egui::PointerButton::Primary);
+    h.tick(vec![egui::Event::Text("abandoned draft".into())]);
+    h.env.settings.show_toolbar_folder = false;
+    h.tick(Vec::new());
+    assert!(h.rect(address_id()).is_none());
+    assert!(h.rect(activation_id()).is_none());
+    assert!(h.env.address_breadcrumb_edit.is_some());
+    assert_ne!(h.ctx.memory(|memory| memory.focused()), Some(address_id()));
+    h.env.settings.show_toolbar_folder = true;
+    h.tick(Vec::new());
+    assert!(h.env.address_breadcrumb_edit.is_none());
+    assert_eq!(h.env.address, original);
+    h.tick(Vec::new());
+    assert!(h.rect(activation_id()).is_some());
+}
+
+#[test]
+fn global_local_search_and_snapshot_exclude_breadcrumbs_even_for_matching_path() {
+    for mode in ["global", "favorite", "tags", "local", "snapshot"] {
+        let mut h = Frames::new();
+        match mode {
+            "global" => h.env.global_search.active = true,
+            "favorite" => h.env.favsearch.active = true,
+            "tags" => h.env.tag_view.active = true,
+            "local" => h.env.show_search_bar = true,
+            "snapshot" => {
+                h.env
+                    .activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+                h.env.finish_page_identity_preparation_for_test();
+                assert!(h.env.is_snapshot_active());
+            }
+            _ => unreachable!(),
+        }
+        h.env.address = h
+            .env
+            .effective_folder()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        h.tick(Vec::new());
+        assert!(h.rect(activation_id()).is_none(), "{mode}");
+        assert!(h.rect(address_id()).is_some(), "{mode}");
+        assert!(h.env.address_breadcrumb_edit.is_none(), "{mode}");
+    }
+}
+
+#[test]
+fn empty_document_listing_keeps_final_segment_without_submenu() {
+    let mut app = setup_app();
+    let document = app.tmp.path().join("empty.pdf");
+    app.current_folder = Some(document.clone());
+    app.current_folder_signature = None;
+    app.current_folder_last_mtime = None;
+    app.install_new_items(Vec::new(), Vec::new());
+    app.projection_recipe = book_materialization::ProjectionRecipe::Book(
+        book_materialization::BookScope::Document(document),
+    );
+    assert!(app.items.is_empty());
+    assert!(!app.address_breadcrumb_last_is_folder());
+}
+
+#[test]
+fn early_mounted_zip_pending_is_a_leaf_without_changing_display_conditions() {
+    let mut app = setup_app();
+    let zip_path = app.tmp.path().join("loading.zip");
+    let (_tx, rx) = mpsc::channel();
+    app.current_folder = Some(zip_path.clone());
+    app.address = zip_path.to_string_lossy().into_owned();
+    app.items.clear();
+    app.zip_nav = None;
+    app.current_folder_last_mtime = None;
+    app.current_folder_signature = None;
+    app.projection_recipe = book_materialization::ProjectionRecipe::OrdinaryList;
+    app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+        auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
+        zip_path,
+        presentation: ZipEnumerationPresentation::Existing(StartupListIntent::ExplicitList),
+        input_seq: 0,
+        cancel: Arc::new(AtomicBool::new(false)),
+        rx,
+    }));
+    assert_eq!(
+        app.address,
+        app.effective_folder().unwrap().to_string_lossy()
+    );
+    assert!(!app.address_breadcrumb_last_is_folder());
+    app.current_folder = Some(app.tmp.path().join("unrelated"));
+    assert!(
+        app.address_breadcrumb_last_is_folder(),
+        "a pending sibling must not classify this folder"
+    );
+}
+
+#[test]
+fn breadcrumb_history_opens_without_edit_or_focus_reservation_and_navigates_recent() {
+    let mut h = Frames::new();
+    h.env.active_quick_folder_slot = None;
+    let target = h.env.tmp.path().join("recent-target");
+    std::fs::create_dir(&target).unwrap();
+    h.env.recent_folders = vec![target.clone()];
+    h.env.settings.show_address_bar_history_menu = true;
+    h.tick(Vec::new());
+    let selected = h.env.selected;
+    let arrow = crate::ui_history_field::arrow_rect_for_test(&h.ctx, address_id());
+    h.tick(click(arrow.center(), egui::PointerButton::Primary));
+    h.tick(Vec::new());
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    assert!(h.env.address_breadcrumb_edit.is_none());
+    assert!(h.env.pending_text_input_focus.get().is_none());
+    assert!(h.rect(activation_id()).is_some());
+    assert!(h.rect(address_id()).is_none());
+    h.tick(key_pair(egui::Key::ArrowDown, egui::Modifiers::NONE));
+    assert_eq!(h.env.selected, selected);
+    h.tick(key_pair(egui::Key::Enter, egui::Modifiers::NONE));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(h.env.address_breadcrumb_edit.is_none());
+    h.env.settle_open_path_classification_for_test();
+    h.env.finish_direct_navigation_scan_for_test();
+    h.env.finish_page_identity_preparation_for_test();
+    assert_eq!(h.env.effective_folder(), Some(target));
+}
+
+#[test]
+fn breadcrumb_input_band_padding_activates_the_editor_contract() {
+    let mut h = Frames::new();
+    let rect = h.rect(activation_id()).unwrap();
+    let pos = egui::pos2(rect.center().x, rect.top() - 1.0);
+    h.tick(click(pos, egui::PointerButton::Primary));
+    h.assert_focus_contract();
+    h.tick(Vec::new());
+    h.assert_focus_contract();
+    h.assert_all_selected();
+}

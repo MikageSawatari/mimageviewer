@@ -32,12 +32,15 @@ const PINNED_SEARCH_OPENING_FRAME: u64 = 2;
 // Measured temporary [0,0,0,0], pinned [0,0,1,1].
 const EVERYTHING_TEMPORARY_OPENING_FRAME: u64 = 0;
 const EVERYTHING_PINNED_OPENING_FRAME: u64 = 1;
-// Ctrl+T [0,0,0,1]; address/history [0,0,2,2]; tag suggestions [0,1,0,1];
+// Ctrl+T [0,0,0,1]; tag suggestions [0,1,0,1];
 // collection creation and both smart-folder rule editors [0,1,2,2].
-// Clicked entries move the pointer in frame 1 and press in frame 2. Readiness
-// precedes release/path clearing; those input operations are checked separately.
+// Clicked entries move the pointer in frame 1 and press in frame 2. Dialog
+// readiness precedes release; address activation follows the contract below.
+// Path clearing is checked separately from opening readiness.
 const TAG_VIEW_OPENING_FRAME: u64 = 1;
-const ADDRESS_OPENING_FRAME: u64 = 2;
+// §1.999: address activation receives release in frame 3; the full-path
+// TextEdit is first drawn in frame 4. Its focus/selection are prepared on release.
+const ADDRESS_OPENING_FRAME: u64 = 4;
 const TAG_SUGGESTIONS_OPENING_FRAME: u64 = 1;
 const DIALOG_OPENING_FRAME: u64 = 2;
 const MEASUREMENT_LAST_FRAME: u64 = 9;
@@ -111,6 +114,10 @@ trait Adapter {
     /// Search entries promise focus themselves; ordinary dialog/address fields are clicked.
     fn opens_focused(&self) -> bool {
         true
+    }
+    /// Some clicked entries draw an activation region before their TextEdit.
+    fn activation_id(&self) -> Option<egui::Id> {
+        None
     }
     fn opening_frame(&self) -> u64;
     fn opening_button(&self) -> Option<&'static str> {
@@ -275,13 +282,27 @@ impl<A: Adapter> Harness<A> {
             )]);
         }
         if !harness.adapter.opens_focused() {
-            let center = probe::fields()
+            let field_rect = probe::fields()
                 .iter()
                 .rev()
                 .find(|field| field.id == harness.id)
-                .expect("current field response")
-                .rect
-                .center();
+                .map(|field| field.rect);
+            let rect = field_rect.or_else(|| {
+                let activation = harness.adapter.activation_id()?;
+                harness.ctx.viewport(|viewport| {
+                    viewport
+                        .prev_pass
+                        .widgets
+                        .layers()
+                        .flat_map(|(_, widgets)| widgets.iter())
+                        .find(|widget| widget.id == activation)
+                        .map(|widget| {
+                            assert!(widget.enabled && widget.visible);
+                            widget.rect
+                        })
+                })
+            });
+            let center = rect.expect("current field or activation response").center();
             setup_events.push(vec![egui::Event::PointerMoved(center)]);
             setup_events.push(vec![pointer(center, true)]);
             setup_events.push(vec![pointer(center, false)]);

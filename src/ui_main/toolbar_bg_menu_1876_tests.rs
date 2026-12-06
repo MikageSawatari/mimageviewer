@@ -11,6 +11,7 @@ struct State {
     app: AppTestEnvForTest,
     central: egui::Rect,
     toolbar_passes: usize,
+    breadcrumb_input_minimum: f32,
 }
 
 fn harness(width: f32) -> Harness<'static, State> {
@@ -46,6 +47,11 @@ fn harness(width: f32) -> Harness<'static, State> {
             |root, state: &mut State| {
                 crate::test_ui::full_viewport_ui(root, |root| {
                     let ctx = root.ctx().clone();
+                    // render_toolbar saves this normal Ui style as folder_style
+                    // before applying its compact toolbar-only style.
+                    state.breadcrumb_input_minimum = address_breadcrumb::minimum_width(root, true)
+                        + crate::ui_history_field::reserved_width(root)
+                        + root.spacing().item_spacing.x;
                     state.app.note_main_chrome_pointer_block_transition(&ctx);
                     state.app.render_toolbar(root);
                     state.toolbar_passes += 1;
@@ -60,6 +66,7 @@ fn harness(width: f32) -> Harness<'static, State> {
                 app,
                 central: egui::Rect::NOTHING,
                 toolbar_passes: 0,
+                breadcrumb_input_minimum: 0.0,
             },
         )
 }
@@ -175,6 +182,256 @@ fn address_rect(harness: &Harness<'_, State>) -> egui::Rect {
         .find(|widget| widget.id == id)
         .unwrap()
         .rect
+}
+
+fn breadcrumb_harness() -> Harness<'static, State> {
+    let mut harness = address_band_harness(1576.0, true);
+    {
+        let app = &mut harness.state_mut().app;
+        let folder = app.tmp.path().join("section1999-address");
+        std::fs::create_dir_all(&folder).unwrap();
+        app.load_folder_and_finish_for_test(folder);
+        app.finish_page_identity_preparation_for_test();
+    }
+    harness.run();
+    assert!(
+        harness
+            .query_by_role(egui::accesskit::Role::TextInput)
+            .is_none()
+    );
+    harness.get_by_label("場所を入力");
+    harness
+}
+
+fn enter_address_input(harness: &mut Harness<'_, State>) {
+    if harness
+        .query_by_role(egui::accesskit::Role::TextInput)
+        .is_none()
+    {
+        harness.get_by_label("場所を入力").click();
+        harness.run();
+    }
+    harness.get_by_role(egui::accesskit::Role::TextInput);
+}
+
+fn breadcrumb_geometry_harness(zoom: f32) -> Harness<'static, State> {
+    let mut harness = harness(1400.0);
+    {
+        let app = &mut harness.state_mut().app;
+        for &section in TS::default_order() {
+            set_toolbar_section_visible(&mut app.settings, section, section == TS::Folder);
+        }
+        app.settings.toolbar_section_order = vec![TS::Folder];
+        app.settings.toolbar_section_new_row.clear();
+        app.settings.show_address_bar_history_nav = true;
+        app.settings.show_address_bar_quick_folders = true;
+        app.settings.show_toolbar_parent_button = true;
+        app.settings.show_toolbar_physical_parent_button = true;
+        app.settings.show_toolbar_prev_folder = true;
+        app.settings.show_toolbar_next_folder = true;
+        app.settings.show_address_bar_history_menu = true;
+        app.settings.show_address_bar_favorite_button = true;
+        app.settings.show_address_bar_folder_pin = false;
+        app.settings.show_address_bar_stack_toggle = false;
+        app.settings.auto_fullscreen_image_folders = false;
+        let folder = app
+            .tmp
+            .path()
+            .join("pictures/2026/summer/selected")
+            .join("現在の場所の長い名前".repeat(10));
+        std::fs::create_dir_all(&folder).unwrap();
+        app.load_folder_and_finish_for_test(folder);
+        app.finish_page_identity_preparation_for_test();
+        app.active_quick_folder_slot = None;
+        app.recent_folders = vec![app.tmp.path().to_path_buf()];
+    }
+    harness.ctx.set_zoom_factor(zoom);
+    harness
+}
+
+fn breadcrumb_geometry_at(
+    harness: &mut Harness<'_, State>,
+    width: f32,
+    zoom: f32,
+    check_hits: bool,
+) -> crate::ui_toolbar_layout::FolderTailLayout {
+    use crate::ui_toolbar_layout::FolderTailLayout;
+    // kittest, like egui-winit, delivers screen_rect in zoomed logical points.
+    harness.set_size(egui::vec2(width, 614.0 / zoom));
+    harness.run_steps(3);
+    let viewport = harness.ctx.content_rect();
+    assert!((viewport.width() - width).abs() < 0.5);
+    assert!((viewport.height() * zoom - 614.0).abs() < 0.5);
+    let folder = harness
+        .state()
+        .app
+        .toolbar_section_anchors
+        .iter()
+        .find(|(section, _)| *section == TS::Folder)
+        .unwrap()
+        .1;
+    let input = harness.get_by_label("場所を入力").rect();
+    let history = harness.get_by_label("入力履歴").rect();
+    let overflow = harness.get_by_label("…").rect();
+    let name = harness
+        .state()
+        .app
+        .current_folder
+        .as_ref()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let current = harness.get_by_label(&name).rect();
+    let left = harness.get_by_label("場所▼").rect();
+    let right = harness.get_by_label("♡").rect();
+    let tolerance = 1.0 / harness.ctx.pixels_per_point();
+    for (label, rect) in [
+        ("input", input),
+        ("history", history),
+        ("overflow", overflow),
+        ("current", current),
+    ] {
+        assert!(
+            folder.expand(tolerance).contains_rect(rect),
+            "{label} escaped address bar: width={width}, zoom={zoom}, folder={folder:?}, rect={rect:?}"
+        );
+        assert!(
+            viewport.expand(tolerance).contains_rect(rect),
+            "{label} escaped viewport: width={width}, zoom={zoom}, rect={rect:?}"
+        );
+    }
+    assert!(
+        input.width() >= 48.0 - tolerance,
+        "input minimum: {input:?}"
+    );
+    assert!(
+        current.width() >= 32.0 - tolerance,
+        "current minimum: {current:?}"
+    );
+    assert!(history.width() >= crate::ui_history_field::SUFFIX_WIDTH - tolerance);
+    assert!(
+        input.right() <= history.left() + tolerance,
+        "{input:?} {history:?}"
+    );
+    assert!(input.y_range().intersects(history.y_range()));
+    if check_hits {
+        for label in ["場所を入力", "入力履歴", "…", name.as_str()] {
+            let (id, rect) = {
+                let node = harness.get_by_label(label);
+                let id = unsafe {
+                    egui::Id::from_high_entropy_bits(
+                        (u128::from(node.accesskit_node().id()) >> 64) as u64,
+                    )
+                };
+                (id, node.rect())
+            };
+            harness.hover_at(rect.center());
+            harness.run_steps(1);
+            let response = harness.ctx.read_response(id).unwrap();
+            assert!(
+                response.contains_pointer(),
+                "{label}: width={width}, zoom={zoom}"
+            );
+            assert!(
+                response.interact_rect.expand(tolerance).contains_rect(rect),
+                "{label} clipped: {rect:?} / {:?}",
+                response.interact_rect
+            );
+        }
+    }
+    if input.y_range().intersects(right.y_range()) {
+        if input.y_range().intersects(left.y_range()) {
+            FolderTailLayout::Inline
+        } else {
+            assert!(left.bottom() <= input.top() + tolerance);
+            FolderTailLayout::NewRow
+        }
+    } else {
+        assert!(left.bottom() <= input.top() + tolerance);
+        assert!(input.bottom() <= right.top() + tolerance);
+        FolderTailLayout::SeparateRows
+    }
+}
+
+#[test]
+fn section1999_breadcrumb_compound_history_fits_small_viewport_and_layout_boundaries() {
+    use crate::ui_toolbar_layout::FolderTailLayout;
+    for zoom in [1.0, 2.0] {
+        let mut harness = breadcrumb_geometry_harness(zoom);
+        breadcrumb_geometry_at(&mut harness, 1093.0 / zoom, zoom, true);
+        let input_minimum = harness.state().breadcrumb_input_minimum;
+        let wide = (input_minimum * 10.0).max(1400.0).ceil() as i32;
+        assert_eq!(
+            breadcrumb_geometry_at(&mut harness, wide as f32, zoom, false),
+            FolderTailLayout::Inline,
+        );
+        let folder = harness
+            .state()
+            .app
+            .toolbar_section_anchors
+            .iter()
+            .find(|(section, _)| *section == TS::Folder)
+            .unwrap()
+            .1;
+        let history = harness.get_by_label("入力履歴").rect();
+        // Read both reservations from the actual fully-inline compound field.
+        // Start halfway through the right-control reservation: the standalone
+        // input minimum fits, whereas input + right controls cannot fit.
+        let outer_margin = harness.ctx.content_rect().width() - folder.width();
+        let right_reservation = folder.right() - history.right();
+        assert!(right_reservation > 2.0);
+        let start = (input_minimum + outer_margin + right_reservation * 0.5).ceil() as i32;
+        assert!(start as f32 - outer_margin >= input_minimum);
+        assert!(start as f32 - outer_margin < input_minimum + right_reservation);
+        let mut previous = (
+            start,
+            breadcrumb_geometry_at(&mut harness, start as f32, zoom, false),
+        );
+        assert_eq!(previous.1, FolderTailLayout::SeparateRows);
+        let mut modes = vec![previous.1];
+        let mut boundaries = 0;
+        // Locate real production layout transitions without hardcoding font
+        // widths. Refine each changing interval to the two adjacent 1pt widths.
+        for width in ((start + 32)..wide)
+            .step_by(32)
+            .chain(std::iter::once(wide))
+        {
+            let mode = breadcrumb_geometry_at(&mut harness, width as f32, zoom, false);
+            modes.push(mode);
+            if mode != previous.1 {
+                let (mut low, mut high) = (previous.0, width);
+                while high - low > 1 {
+                    let middle = (low + high) / 2;
+                    if breadcrumb_geometry_at(&mut harness, middle as f32, zoom, false)
+                        == previous.1
+                    {
+                        low = middle;
+                    } else {
+                        high = middle;
+                    }
+                }
+                let before = breadcrumb_geometry_at(&mut harness, low as f32, zoom, true);
+                let after = breadcrumb_geometry_at(&mut harness, high as f32, zoom, true);
+                assert_ne!(before, after);
+                modes.extend([before, after]);
+                boundaries += 1;
+            }
+            previous = (width, mode);
+        }
+        assert!(
+            boundaries >= 2,
+            "production must exercise both tail transitions"
+        );
+        for mode in [
+            FolderTailLayout::Inline,
+            FolderTailLayout::NewRow,
+            FolderTailLayout::SeparateRows,
+        ] {
+            assert!(modes.contains(&mode), "missing {mode:?} at zoom={zoom}");
+        }
+    }
 }
 
 fn primary_click(harness: &mut Harness<'_, State>, pos: egui::Pos2) {
@@ -575,6 +832,7 @@ fn section1876_row_two_address_context_menu_selects_text() {
         app.address = text.to_string();
     }
     harness.run();
+    enter_address_input(&mut harness);
     let field = harness.get_by_role(egui::accesskit::Role::TextInput);
     let first = harness
         .get_by_role_and_label(egui::accesskit::Role::Label, "ソート:")
@@ -592,6 +850,47 @@ fn section1876_row_two_address_context_menu_selects_text() {
         egui::text::CCursorRange::select_all_str(text)
     );
     assert!(harness.ctx.memory(|memory| memory.has_focus(id)));
+    assert_eq!(harness.state().app.address, text);
+    assert_no_background_menu(&harness);
+}
+
+#[test]
+fn section1999_breadcrumb_segment_and_arrow_secondary_click_block_background_menu() {
+    for label in ["section1999-address", "子の場所: section1999-address"] {
+        let mut harness = breadcrumb_harness();
+        harness.get_by_label(label).click_secondary();
+        harness.run();
+        assert_no_background_menu(&harness);
+        assert!(harness.state().app.address_breadcrumb_edit.is_none());
+        assert!(
+            !harness
+                .ctx
+                .memory(|memory| { memory.has_focus(egui::Id::unique("folder_address_input")) })
+        );
+        assert!(harness.query_by_label("すべて選択").is_none());
+    }
+}
+
+#[test]
+fn section1999_breadcrumb_input_context_menu_selects_full_path() {
+    let mut harness = breadcrumb_harness();
+    let text = harness.state().app.address.clone();
+    enter_address_input(&mut harness);
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .click_secondary();
+    harness.run();
+    assert_no_background_menu(&harness);
+    harness.get_by_label("すべて選択").click();
+    harness.run();
+    let id = egui::Id::unique("folder_address_input");
+    let state = egui::TextEdit::load_state(&harness.ctx, id).unwrap();
+    assert_eq!(
+        state.cursor.char_range().unwrap(),
+        egui::text::CCursorRange::select_all_str(&text)
+    );
+    assert!(harness.ctx.memory(|memory| memory.has_focus(id)));
+    assert!(harness.state().app.address_breadcrumb_edit.is_some());
     assert_eq!(harness.state().app.address, text);
     assert_no_background_menu(&harness);
 }

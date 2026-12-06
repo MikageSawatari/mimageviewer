@@ -3023,6 +3023,8 @@ pub use ui_dialogs::preferences::{
     draw_fullscreen_fit_cycle_settings, draw_fullscreen_specified_scale_live_settings,
     draw_fullscreen_specified_scale_settings,
 };
+#[doc(hidden)]
+pub use ui_main::address_breadcrumb::draw_snapshot_fixture as draw_address_breadcrumb_snapshot_fixture;
 pub use ui_main::draw_file_type_visibility_status_snapshot_fixture;
 
 pub(crate) mod archive_visibility;

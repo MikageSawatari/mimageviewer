@@ -1,6 +1,7 @@
 # §1.999 場所の階層ボタン (パンくず) の設計
 
 - 状態: 設計 r5 (2026-12-07)。利用者判断 Q1〜Q3 はすべて決定 (§8)。Sol の設計レビュー r1 (ACCEPT WITH CHANGES、P2 7 件・P3 1 件) と確認レビュー r2 (ACCEPT WITH CHANGES、P2 4 件: 編集開始の手順・初回フォーカスの矢印保護・キーの持ち主・メニューの ↑↓ の競合) と r3 確認 (ACCEPT WITH CHANGES、P2 1 件: 文字入力のフォーカス契約の登録) を反映済み。
+- 実装: 2026-12-07 に反映。実装担当の自己確認の指摘を修正済み、正式の独立レビュー・コンパイル・テスト・PNG生成はこれから。実装記録は §11、全ファイル・テスト名・実行 filter は [引き継ぎ](breadcrumb-999-handoff.md)。
 - 要件の正本: [next-release-backlog.md §1.999](next-release-backlog.md)。ZipPla は操作仕様の参考だけで、コードは使わない (§9)。
 - 関係する文書: [ui-responsiveness.md §4](ui-responsiveness.md#4-新機能追加時のチェックリスト)、[virtual-folders.md](virtual-folders.md)、[ui-sync-853-plan.md](ui-sync-853-plan.md) (直接移動の worker)、[folder-tree-children-indicator-plan.md](folder-tree-children-indicator-plan.md) (左ツリーの子フォルダ列挙)。
 
@@ -171,3 +172,15 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 
 - 2026-12-05: 5ch 新スレ >>14 の要望をバックログに記録。2026-12-06 に v5.15.0 へ入れると利用者が決定。
 - 2026-12-06: 本書 r1 (推奨案の前提)。同日、Q1・Q2 の利用者決定と ZipPla の調査を反映して r2。2026-12-07 に Q3 の決定を反映し、Sol の設計レビュー r1 を反映して r3、確認レビュー r2 を反映して r4 (編集開始は同じ描画での差し替えをやめ、クリックの次の描画から入力欄にする)。
+
+## 11. 実装記録（2026-12-07、共有 runner 確認待ち）
+
+- 設定・DB は追加していない。`address_breadcrumb_edit` と `breadcrumb_listings` は main の一時状態だけ。編集開始は release pass に全文選択を store し、id 版 IME helper で focus filter と文字入力契約を同時登録する。TextEdit は次 pass から描く。
+- 最終階層の種別は既存の ZIP nav・変換元 override・EPUB lease・採用済みの directory scan/mtime・PDF rows/Document projection から導出する。拡張子や追加 syscall では判定しない。
+- **コード上の前提の補足**: native ZIP の列挙開始は `zip_nav` を外し（`src/app.rs:42884`）、一覧を空にし、`current_folder` と `address` を ZIP 自身のパスへ先行更新する（同 `42936`、`42941`）。したがって §2.2 の「読み込み中は説明文字列で自然に除外」はこの経路には当てはまらない。表示の4条件は変更せず、既存 `zip_enumerate_pending.zip_path` と `current_folder` が一致する場合も仮想末端と判定する。新しい状態・待機中の操作制限は加えない。対応テストは `early_mounted_zip_pending_is_a_leaf_without_changing_display_conditions`。
+- `update_zip_nav_address` の実呼出しは初回 ZIP 採用（`src/app.rs:43641`）と階層の再構築（同 `44115`）の2箇所。前者は `install_loading_items_inner`、後者は `install_new_items` を通り、共通の `install_new_items_inner` 内で世代が進む（同 `49003`）。そのため同 helper に別の編集終了処理は追加しない。世代を進めた ZIP 採用と編集終了の重なりをテストにした。
+- `AddressBarNav::Breadcrumb` は2つの dispatch owner で Enter の Physical/MainWorker と同じ処理へ接続し、同 owner 内の context/grid sibling match も追従させた。背景 primary click が場所欄の上下余白を入力扱いにする既存 §1.748 の経路も、パンくずの入力域だけを同じ編集開始へ渡す。
+- TextEdit の suffix と不可分だった履歴 ▼ には、階層表示を保ったまま開ける `ui_history_field::show_button` を追加。選択は既存 `RecentFolder`、上下は端で停止、Enter は選択、文字入力の予約は作らない。入力欄表示の既存 suffix と予約経路は維持する。
+- 非同期列挙は `folder_tree` の Ctrl ナビと候補判定・同名整理・ソートを共有する。隠し除外と read_dir の Err はパンくず側だけに適用し、Ctrl ナビの既存規則は変えない。ROOT の共通末尾で描かなかった dir の取消・破棄を行う。
+- 実装担当が作業中に別コンテキストで行った自己確認 (正式の独立レビューではない) で、P2 2件 (履歴付き横間隔の予約漏れ、ZIP early-mount の末端誤判定) と履歴 helper の接続を直した。これはビルド・テスト・実機での確認を意味しない。
+- §7 の単体・列挙・実入力・メニュー・幅・回帰のテストと snapshot 定義を追加。`cargo fmt` と UI グリフ検査は実施。利用者の指定により cargo のビルド・テスト・check・clippy、製品 exe の起動、commit・ブランチ操作は実施していない。PNG 生成と実行結果は共有 runner に引き継ぐ。

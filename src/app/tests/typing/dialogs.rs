@@ -21,7 +21,7 @@ impl Adapter for Field {
     }
     fn open(&self, app: &mut App, _ctx: &egui::Context) {
         match self {
-            Self::Address => {} // The normal folder bar is already drawn; click its field.
+            Self::Address => {} // The folder bar is already drawn; click its input region.
             Self::TagApply { .. } => {
                 app.move_grid_cursor(Some(0), GridCursorIntent::ExplicitKeep);
                 app.open_tag_apply_dialog();
@@ -76,6 +76,9 @@ impl Adapter for Field {
     }
     fn opens_focused(&self) -> bool {
         false
+    }
+    fn activation_id(&self) -> Option<egui::Id> {
+        matches!(self, Self::Address).then(|| egui::Id::unique("folder_address_breadcrumb_input"))
     }
     fn opening_frame(&self) -> u64 {
         match self {

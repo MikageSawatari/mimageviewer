@@ -106,6 +106,11 @@ PNG は実装担当では生成・更新していない。設計担当の共有 
 
 # UI スナップショットテスト運用方針
 
+§1.999 は `tests/ui_snapshot.rs` の `folder_address_breadcrumb_light`（560×100）の1枚を追加する。
+製品と同じ階層ボタン・矢印・入力域の renderer に固定の実フォルダパスを渡し、App・実ファイル・worker は使わない。
+PNG の生成・目視・更新指定なしの比較は未実施で、設計担当の共有 runner へ引き継ぐ。
+入力切り替えとメニューの操作、小画面での幅とクリック到達性は別の headless 回帰で検査する。
+
 §1.1000 は integration の `ui_snapshot::name_part_dialog_small_screen` に
 `name_part_dialog_small_screen.png` (1093×614、Light) の1枚を定義する。
 製品と同じ読み取り専用欄・語ボタン・選択表示・操作行を純粋 renderer で描く。

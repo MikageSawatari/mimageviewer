@@ -1484,7 +1484,8 @@ impl App {
                     crate::ui_main::AddressBarNav::WorkerFavorite(path) => {
                         self.dispatch_favorite_navigation_with_navigation(path, &mut navigation)
                     }
-                    crate::ui_main::AddressBarNav::AddressEnterPhysical(path) => {
+                    crate::ui_main::AddressBarNav::AddressEnterPhysical(path)
+                    | crate::ui_main::AddressBarNav::Breadcrumb(path) => {
                         self.dispatch_address_input_with_scan_route(
                             crate::ui_main::LocationJumpTarget::Physical(path),
                             DirectoryScanRoute::MainWorker,
@@ -1606,7 +1607,8 @@ impl App {
                                     path,
                                     &mut navigation,
                                 ),
-                            crate::ui_main::AddressBarNav::AddressEnterPhysical(path) => {
+                            crate::ui_main::AddressBarNav::AddressEnterPhysical(path)
+                            | crate::ui_main::AddressBarNav::Breadcrumb(path) => {
                                 self.dispatch_address_input_with_scan_route(
                                     crate::ui_main::LocationJumpTarget::Physical(path),
                                     DirectoryScanRoute::MainWorker,
@@ -1827,7 +1829,8 @@ impl App {
                     Some(crate::ui_main::AddressBarNav::WorkerFavorite(path)) => {
                         self.dispatch_favorite_navigation_with_navigation(path, &mut navigation)
                     }
-                    Some(crate::ui_main::AddressBarNav::AddressEnterPhysical(path)) => {
+                    Some(crate::ui_main::AddressBarNav::AddressEnterPhysical(path))
+                    | Some(crate::ui_main::AddressBarNav::Breadcrumb(path)) => {
                         self.dispatch_address_input_with_scan_route(
                             crate::ui_main::LocationJumpTarget::Physical(path),
                             DirectoryScanRoute::MainWorker,
