@@ -23775,6 +23775,26 @@ impl App {
         Some(path)
     }
 
+    /// Identity of the listing being installed, including an empty Collection root.
+    /// Read the same logical owners as the aspect cache, without its cache-eligibility gates.
+    fn auto_aspect_listing_key(&self) -> Option<crate::auto_aspect::AutoAspectListingKey> {
+        use crate::auto_aspect::AutoAspectListingKey;
+        if let Some(session) = self.top_level_grid_view.collection_session()
+            && matches!(
+                session.position,
+                top_level_grid_view::CollectionGridPosition::Root
+            )
+        {
+            let top_level_grid_view::TopLevelGridSurface::Collection(identity) =
+                self.top_level_grid_view.surface()
+            else {
+                return None;
+            };
+            return Some(AutoAspectListingKey::CollectionRoot(identity.collection_id));
+        }
+        self.effective_folder().map(AutoAspectListingKey::Path)
+    }
+
     fn auto_aspect_cache_target(&self) -> Option<AutoAspectCacheTarget> {
         if let Some(session) = self.top_level_grid_view.collection_session() {
             if matches!(
@@ -24033,12 +24053,23 @@ impl App {
 
     /// Restore the saved initial ratio without building thumbnail requests or
     /// inspecting cache entries. Ordinary listings collect samples on arrival.
+    /// Compare with the decision owner's saved identity, not a provisional current_folder.
     pub(crate) fn reset_auto_aspect_with_seed(
         &mut self,
         aspect_seed: Option<crate::auto_aspect_cache::AutoAspectCacheEntry>,
     ) {
+        let key = self.auto_aspect_listing_key();
+        let same_listing = key
+            .as_ref()
+            .zip(self.auto_aspect.listing_key.as_ref())
+            .is_some_and(|(new, previous)| previous.same_listing(new));
+        let previous_started_at = self.auto_aspect.generation_started_at;
         let generation = self.items_generation;
         self.auto_aspect.reset_for_new_generation(generation);
+        if same_listing {
+            self.auto_aspect.generation_started_at = previous_started_at;
+        }
+        self.auto_aspect.listing_key = key;
 
         // Auto モードでなければ seed する意味はない (samples は使われない)
         if !self.settings.thumb_aspect_auto {
@@ -24190,9 +24221,9 @@ impl App {
     /// 6 段ゲート:
     /// 1. Auto モード ON
     /// 2. 切替上限 (`switches_done < 2`)
-    /// 3. 世代開始より後の入力の idle (`last_input_at + 500ms` 経過)。開始時刻なしは全入力対象
+    /// 3. 一覧への移動より後の入力の idle (`last_input_at + 500ms` 経過)。開始時刻なしは全入力対象
     /// 4. サンプル下限到達 (`min_samples_for`)
-    /// 5. 初回未確定は全件の判定材料が揃えば即決、それ以外は `200ms` または `+4 サンプル`。
+    /// 5. 初回未確定は全サムネイルが終端なら即決、それ以外は `200ms` または `+4 サンプル`。
     ///    確定後・キャッシュ復元後は `750ms` または `+8 サンプル` の連勝継続
     /// 6. cooldown (`last_switch_at + 2 秒` 経過)
     ///
@@ -24211,7 +24242,7 @@ impl App {
         }
         let now = std::time::Instant::now();
 
-        // Gate 3: 世代開始より後の入力だけ idle 500ms を待つ。reset 前は全入力対象。
+        // Gate 3: 一覧への移動より後の入力だけ idle 500ms を待つ。起点不明は全入力対象。
         // immediate=true (seed / 「自動」クリック直後) はパス。
         const INPUT_IDLE_GUARD: std::time::Duration = std::time::Duration::from_millis(500);
         if !immediate
@@ -24313,16 +24344,15 @@ impl App {
             return;
         };
 
-        // Gate 5: 初回未確定は全件到着 / 終端なら即決、それ以外は 200ms / +4。
+        // Gate 5: 初回未確定は全サムネイルが終端なら即決、それ以外は 200ms / +4。
+        // 分母と samples の数え方が一致しない一覧もあるため、件数だけでは即決しない。
         // 確定後 (キャッシュ復元含む) は 750ms / +8。immediate は連勝を待たない。
         let cur_samples = samples.len();
         let first_undecided =
             self.auto_aspect.current.is_none() && self.auto_aspect.switches_done == 0;
         let rule = if immediate {
             "immediate"
-        } else if first_undecided
-            && (cur_samples >= eligible_total || self.auto_aspect_thumbnails_terminal())
-        {
+        } else if first_undecided && self.auto_aspect_thumbnails_terminal() {
             "all_ready"
         } else {
             let (streak_duration, streak_samples_delta) =

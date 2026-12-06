@@ -23,6 +23,7 @@
 
 use crate::settings::ThumbAspect;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const FIRST_DECISION_STREAK_DURATION: Duration = Duration::from_millis(200);
@@ -42,16 +43,36 @@ pub fn streak_requirements(first_undecided: bool) -> (Duration, usize) {
     }
 }
 
+/// 判定状態が属する一覧。待ち画面が先に current_folder を変えても、この値は残る。
+#[derive(Debug, Clone)]
+pub enum AutoAspectListingKey {
+    Path(PathBuf),
+    CollectionRoot(crate::collection_store::CollectionId),
+}
+
+impl AutoAspectListingKey {
+    pub fn same_listing(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Path(left), Self::Path(right)) => crate::folder_tree::path_eq(left, right),
+            (Self::CollectionRoot(left), Self::CollectionRoot(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
 /// サムネイル比率の自動選択のランタイム状態。
 ///
 /// App 構造体に 1 つ保持し、フォルダ切替で `reset_for_new_generation()` を呼ぶ。
 /// 行動 (sample 取り込み・切替判定・cooldown 管理) は `App` の impl 側で行う。
 #[derive(Debug, Clone)]
 pub struct AutoAspectState {
-    /// このフォルダの items 世代。世代が変わったら全リセット。
+    /// この一覧の items 世代。サンプルと判定状態を世代ごとにリセットする。
     pub items_generation: u64,
-    /// 世代を reset した時刻。入力ゲートはこれより後の入力だけを数える。
-    /// None は reset 前の保守側の状態で、全入力を数える。
+    /// この判定状態が最後に reset された一覧。park / restore 時も丸ごと運ぶ。
+    pub listing_key: Option<AutoAspectListingKey>,
+    /// 新しい一覧へ移った時刻。同じ一覧の再読み込みでは引き継ぐ。
+    /// 入力ゲートはこれより後の入力だけを数える。
+    /// None は移動の起点が不明な保守側の状態で、全入力を数える。
     pub generation_started_at: Option<Instant>,
     /// 集計済みサンプル: idx -> ratio (h/w)。重複追加防止のため idx キー。
     pub samples: HashMap<usize, f32>,
@@ -75,6 +96,7 @@ impl Default for AutoAspectState {
     fn default() -> Self {
         Self {
             items_generation: 0,
+            listing_key: None,
             generation_started_at: None,
             samples: HashMap::new(),
             current: None,
@@ -87,9 +109,10 @@ impl Default for AutoAspectState {
 }
 
 impl AutoAspectState {
-    /// 新しいフォルダに移ったときの全リセット。
+    /// 判定を全リセット。同じ一覧かの照合と入力起点の引き継ぎは App が行う。
     pub fn reset_for_new_generation(&mut self, generation: u64) {
         self.items_generation = generation;
+        self.listing_key = None;
         self.generation_started_at = Some(Instant::now());
         self.samples.clear();
         self.current = None;
@@ -252,6 +275,26 @@ pub fn decide_auto_aspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_aspect_listing_key_compares_paths_with_folder_identity() {
+        let original = AutoAspectListingKey::Path("C:\\Books\\Shelf".into());
+        let equivalent = AutoAspectListingKey::Path("c:/books/SHELF".into());
+        let other = AutoAspectListingKey::Path("D:/Books/Shelf".into());
+        assert!(original.same_listing(&equivalent));
+        assert!(!original.same_listing(&other));
+    }
+
+    #[test]
+    fn auto_aspect_listing_key_keeps_collection_roots_distinct_from_paths() {
+        let id = crate::collection_store::CollectionId::new();
+        let root = AutoAspectListingKey::CollectionRoot(id);
+        assert!(root.same_listing(&AutoAspectListingKey::CollectionRoot(id)));
+        assert!(!root.same_listing(&AutoAspectListingKey::CollectionRoot(
+            crate::collection_store::CollectionId::new()
+        )));
+        assert!(!root.same_listing(&AutoAspectListingKey::Path(id.to_string().into())));
+    }
 
     fn approx_eq(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
@@ -460,6 +503,7 @@ mod tests {
     #[test]
     fn auto_state_reset_for_new_generation_clears_everything() {
         let mut s = AutoAspectState::default();
+        assert!(s.listing_key.is_none());
         assert_eq!(s.generation_started_at, None);
         let old_started = Instant::now() - Duration::from_secs(3);
         s.generation_started_at = Some(old_started);
@@ -471,9 +515,11 @@ mod tests {
         s.last_switch_at = Some(Instant::now());
         s.streak = Some((ThumbAspect::Square, Instant::now(), 3));
 
+        s.listing_key = Some(AutoAspectListingKey::Path("C:/old-listing".into()));
         s.reset_for_new_generation(42);
 
         assert_eq!(s.items_generation, 42);
+        assert!(s.listing_key.is_none());
         assert!(s.generation_started_at.unwrap() > old_started);
         assert!(s.samples.is_empty());
         assert_eq!(s.current, None);
@@ -489,6 +535,8 @@ mod tests {
         s.items_generation = 7;
         let started = Instant::now() - Duration::from_secs(3);
         s.generation_started_at = Some(started);
+        let key = AutoAspectListingKey::Path("C:/same-listing".into());
+        s.listing_key = Some(key.clone());
         s.samples.insert(0, 1.5);
         s.samples.insert(1, 1.5);
         s.current = Some(ThumbAspect::Portrait2x3);
@@ -502,6 +550,7 @@ mod tests {
         // samples / items_generation は活きる
         assert_eq!(s.items_generation, 7);
         assert_eq!(s.generation_started_at, Some(started));
+        assert!(s.listing_key.as_ref().unwrap().same_listing(&key));
         assert_eq!(s.samples.len(), 2);
         // 決定状態だけリセット
         assert_eq!(s.current, None);

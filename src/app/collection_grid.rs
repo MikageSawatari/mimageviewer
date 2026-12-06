@@ -4398,6 +4398,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn collection_auto_aspect_reload_preserves_origin_and_other_collection_renews_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("page.png");
+        std::fs::write(&image, b"image").unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        app.settings.thumb_aspect_auto = true;
+        let snapshot =
+            collection_with_sources(&client, &[(image.clone(), CollectionResolvedKind::Image)]);
+        app.open_collection_grid(snapshot.collection_id(), None);
+        let opened_at = app.auto_aspect.generation_started_at;
+        assert!(opened_at.is_some());
+        assert!(matches!(app.auto_aspect.listing_key.as_ref(),
+            Some(crate::auto_aspect::AutoAspectListingKey::CollectionRoot(id)) if *id == snapshot.collection_id()));
+        wait_for_grid(&mut app, snapshot.collection_id());
+        assert_eq!(
+            app.auto_aspect.generation_started_at, opened_at,
+            "arrival must retain the origin established by the empty root install"
+        );
+
+        let old_start = Instant::now() - Duration::from_secs(2);
+        app.auto_aspect.generation_started_at = Some(old_start);
+        app.last_input_at = Some(Instant::now());
+        let ctx = egui::Context::default();
+        app.reload_top_level_grid(&ctx);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        assert_eq!(app.auto_aspect.generation_started_at, Some(old_start));
+
+        app.invalidate_current_collection_grid_sources(&[
+            crate::delete_worker::DeleteSourceScope::Exact(image),
+        ]);
+        assert_eq!(
+            app.top_level_grid_view
+                .collection_session()
+                .unwrap()
+                .installed_items_generation,
+            None
+        );
+        wait_for_grid(&mut app, snapshot.collection_id());
+        assert_eq!(app.auto_aspect.generation_started_at, Some(old_start));
+
+        let other = recv(
+            client
+                .create_collection("Other aspect listing".into())
+                .unwrap(),
+        );
+        let input = Instant::now();
+        app.last_input_at = Some(input);
+        app.open_collection_grid(other.collection_id(), None);
+        let other_opened_at = app.auto_aspect.generation_started_at;
+        assert!(other_opened_at.unwrap() >= input);
+        assert!(matches!(app.auto_aspect.listing_key.as_ref(),
+            Some(crate::auto_aspect::AutoAspectListingKey::CollectionRoot(id)) if *id == other.collection_id()));
+        wait_for_grid(&mut app, other.collection_id());
+        assert_eq!(app.auto_aspect.generation_started_at, other_opened_at);
+        app.shutdown_collection_runtime_for_exit();
+    }
+
     /// §1.851 follow-up: the File menu "最新の情報に更新" (`reload_top_level_grid`) on the
     /// collection root reclassifies sources in both directions, even though the actor revision
     /// does not change, and the "remove all missing" count follows it.

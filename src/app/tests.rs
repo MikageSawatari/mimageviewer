@@ -54383,6 +54383,8 @@ mod favorite_adjustment_defaults_tests {
         let mut app = setup_app();
         let now = std::time::Instant::now();
         app.auto_aspect.items_generation = 42;
+        let listing_key = crate::auto_aspect::AutoAspectListingKey::Path("C:/main-listing".into());
+        app.auto_aspect.listing_key = Some(listing_key.clone());
         app.auto_aspect.generation_started_at = Some(now - Duration::from_secs(3));
         app.auto_aspect
             .samples
@@ -54395,11 +54397,22 @@ mod favorite_adjustment_defaults_tests {
 
         let original = app.stash_mounted_and_start_fresh("test_auto_aspect_context");
         app.auto_aspect.current = Some(ThumbAspect::Square);
+        app.auto_aspect.listing_key = Some(crate::auto_aspect::AutoAspectListingKey::Path(
+            "C:/other-listing".into(),
+        ));
         app.auto_aspect.samples.clear();
         app.auto_aspect.switches_done = 2;
 
         app.with_viewer_context(original, |mounted| {
             assert_eq!(mounted.auto_aspect.items_generation, 42);
+            assert!(
+                mounted
+                    .auto_aspect
+                    .listing_key
+                    .as_ref()
+                    .unwrap()
+                    .same_listing(&listing_key)
+            );
             assert_eq!(
                 mounted.auto_aspect.generation_started_at,
                 Some(now - Duration::from_secs(3))
@@ -91443,6 +91456,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.set_detached_window_binding_for_test(Some(window_id));
         app.begin_active_detached_session(window_id, DetachedSource::Video);
         app.auto_aspect.items_generation = 77;
+        let listing_key = crate::auto_aspect::AutoAspectListingKey::Path("C:/main-listing".into());
+        app.auto_aspect.listing_key = Some(listing_key.clone());
         app.auto_aspect.generation_started_at = Some(now - Duration::from_secs(3));
         app.auto_aspect.samples.insert(0, 1.5);
         app.auto_aspect.current = Some(ThumbAspect::Portrait3x4);
@@ -91455,6 +91470,13 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         assert_eq!(app.fullscreen_idx, None);
         assert_eq!(app.auto_aspect.items_generation, 77);
+        assert!(
+            app.auto_aspect
+                .listing_key
+                .as_ref()
+                .unwrap()
+                .same_listing(&listing_key)
+        );
         assert_eq!(
             app.auto_aspect.generation_started_at,
             Some(now - Duration::from_secs(3))
@@ -105736,6 +105758,11 @@ mod smart_folder_transition_tests {
         let saved_aspect = ThumbAspect::Portrait2x3;
         let saved_offset = 900.0;
         let saved_switch_at = std::time::Instant::now();
+        let saved_listing_key = app
+            .auto_aspect
+            .listing_key
+            .clone()
+            .expect("installed Smart root identity");
         app.auto_aspect.items_generation = app.items_generation;
         app.auto_aspect.generation_started_at = Some(saved_switch_at - Duration::from_secs(3));
         app.auto_aspect
@@ -105783,6 +105810,13 @@ mod smart_folder_transition_tests {
         assert_eq!(app.auto_aspect.cached_sample_gate, Some(7));
         assert_eq!(app.auto_aspect.switches_done, 1);
         assert_eq!(app.auto_aspect.last_switch_at, Some(saved_switch_at));
+        assert!(
+            app.auto_aspect
+                .listing_key
+                .as_ref()
+                .unwrap()
+                .same_listing(&saved_listing_key)
+        );
         assert_eq!(
             app.auto_aspect.generation_started_at,
             Some(saved_switch_at - Duration::from_secs(3))
