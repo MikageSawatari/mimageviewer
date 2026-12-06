@@ -9707,6 +9707,18 @@ impl NativeRenderCore {
         t0.elapsed().as_secs_f64() * 1000.0
     }
 
+    /// Finalize an accepted initial command batch without rendering or waiting.
+    /// Reconcile the right reservation first; otherwise bars/strip may still
+    /// have changed the layout, so commit that transform once here.
+    pub(crate) fn prepare_initial_visual_layout(&mut self) -> Result<(), String> {
+        let previous = self.video_info_panel_reserved;
+        self.reconcile_info_panel_reservation()?;
+        if previous == self.video_info_panel_reserved {
+            self.update_video_visual_transform(self.width, self.height)?;
+        }
+        Ok(())
+    }
+
     /// `win_w` / `win_h` は明示引数。`self.width` / `self.height` を直接読まないのは、
     /// `resize()` が `self.width` を**末尾で**更新するため (= 呼び出し時点では 1 resize
     /// 前の値)。stale なサイズで transform を計算すると最大化/復元/ドラッグの追従が

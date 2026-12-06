@@ -184,6 +184,11 @@ impl NativeStartupTimeline {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn is_pending_for_test(&self) -> bool {
+        self.pending.is_some()
+    }
+
     // No Instant::now(), allocations or logging once the report has been emitted.
     pub(super) fn enter(&mut self, stage: StartupStage) {
         let Some(measurement) = self.pending.as_mut() else {

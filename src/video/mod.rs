@@ -6201,6 +6201,84 @@ mod native_initial_startup_tests {
     }
 
     #[cfg(windows)]
+    #[derive(Default)]
+    struct PublicationSink {
+        samples: usize,
+        probes: Vec<(f64, u64)>,
+    }
+
+    #[cfg(windows)]
+    impl NativePresentPublicationSink for PublicationSink {
+        fn push_overlay_perf_sample(
+            &mut self,
+            _sample: native_presenter::NativeOverlayPerfSample,
+            _snapshot: native_presenter::NativeOverlayPerfSnapshot,
+        ) {
+            self.samples += 1;
+        }
+        fn first_present_probe(&mut self, pts: f64, serial: u64, _elapsed_ms: f64) {
+            self.probes.push((pts, serial));
+        }
+    }
+
+    #[cfg(windows)]
+    struct Publication {
+        sink: PublicationSink,
+        first: AtomicBool,
+        preview_clear: Option<Instant>,
+        probe_logged: bool,
+        summary_at: Instant,
+        present_at: Instant,
+        started: Instant,
+    }
+
+    #[cfg(windows)]
+    impl Publication {
+        fn new() -> Self {
+            let started = Instant::now();
+            Self {
+                sink: PublicationSink::default(),
+                first: AtomicBool::new(false),
+                preview_clear: None,
+                probe_logged: false,
+                summary_at: started,
+                present_at: started,
+                started,
+            }
+        }
+        fn publish(
+            &mut self,
+            completion: NativePresentCompletion,
+            source: &mut PresenterSourceState,
+            frames: &NativeFrameOutputContext,
+            timeline: &mut native_startup_timeline::NativeStartupTimeline,
+        ) {
+            completion.publish(
+                frames.frame().unwrap(),
+                source,
+                &mut self.sink,
+                timeline,
+                &self.first,
+                &mut self.preview_clear,
+                &mut self.probe_logged,
+                &mut self.summary_at,
+                &mut self.present_at,
+                self.started,
+                false,
+                1,
+                frames.retire_len(),
+            );
+        }
+        fn assert_unpublished(&self) {
+            assert!(!self.first.load(Ordering::Acquire));
+            assert_eq!(self.sink.samples, 0);
+            assert!(self.sink.probes.is_empty());
+            assert!(!self.probe_logged);
+            assert!(self.preview_clear.is_none());
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn native_initial_prime_keeps_frame_and_defers_readiness_until_publication_once() {
         let (mut source, tx, events) = source_fixture();
@@ -6210,8 +6288,9 @@ mod native_initial_startup_tests {
         tx.send(frame(serial - 1, 0.0)).unwrap();
         tx.send(frame(serial, 12.0)).unwrap();
         tx.send(frame(serial, 12.5)).unwrap();
+        let mut publication = Publication::new();
         let mut timeline =
-            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+            native_startup_timeline::NativeStartupTimeline::new(publication.started, true);
         let mut frames = NativeFrameOutputContext::new();
         let mut submitted = Vec::new();
         let completion = prime_initial_native_frame(
@@ -6220,8 +6299,8 @@ mod native_initial_startup_tests {
             &mut timeline,
             &AtomicBool::new(false),
             false,
-            Instant::now(),
-            |frame| {
+            publication.started,
+            |_, _, frame| {
                 submitted.push(frame.pts_secs);
                 Ok((prime_outcome(), Some(0)))
             },
@@ -6235,23 +6314,24 @@ mod native_initial_startup_tests {
             frames.presentation,
             FramePresentationState::Visible { fence: 7, .. }
         ));
-        let first = AtomicBool::new(false);
-        assert!(!first.load(Ordering::Acquire));
+        publication.assert_unpublished();
+        assert!(timeline.is_pending_for_test());
         assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 0);
         assert!(f64::from_bits(source.last_displayed_pts_bits.load(Ordering::Acquire)).is_nan());
         assert!(events.is_empty());
         assert!(source.clock.is_seeking());
         assert_eq!(source.queue.front().unwrap().pts_secs, 12.5);
 
-        let shown = frames.frame().unwrap();
-        assert!(publish_native_frame_readiness(
-            &mut source,
-            shown.seek_serial,
-            shown.pts_secs,
-            &first,
-        ));
-        drop(completion);
-        assert!(first.load(Ordering::Acquire));
+        publication.publish(completion, &mut source, &frames, &mut timeline);
+        assert!(publication.first.load(Ordering::Acquire));
+        assert_eq!(publication.sink.samples, 1);
+        assert_eq!(publication.sink.probes, vec![(12.0, serial)]);
+        assert!(publication.probe_logged);
+        let preview_clear = publication.preview_clear.unwrap();
+        assert!(source.last_present_wall.is_some());
+        assert_eq!(source.last_present_source_pts, Some(12.0));
+        assert_eq!(source.present_stats.presented, 1);
+        assert!(!timeline.is_pending_for_test());
         assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 1);
         assert_eq!(
             f64::from_bits(source.last_displayed_pts_bits.load(Ordering::Acquire)),
@@ -6278,13 +6358,14 @@ mod native_initial_startup_tests {
         let frame = candidate.unwrap();
         assert_eq!(frame.pts_secs, 12.5);
         assert_eq!(drops, 0);
-        assert!(!publish_native_frame_readiness(
-            &mut source,
-            frame.seek_serial,
-            frame.pts_secs,
-            &first,
-        ));
+        let mut outcome = prime_outcome();
+        outcome.copy_fence_value = 8;
+        let completion = NativePresentCompletion::new(outcome, Instant::now(), drops);
         frames.commit_presented(frame, 8);
+        publication.publish(completion, &mut source, &frames, &mut timeline);
+        assert_eq!(publication.sink.samples, 2);
+        assert_eq!(publication.sink.probes.len(), 1);
+        assert_eq!(publication.preview_clear, Some(preview_clear));
         assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 2);
         assert_eq!(frames.frame().unwrap().pts_secs, 12.5);
         assert_eq!(frames.retire_len(), 1);
@@ -6294,29 +6375,127 @@ mod native_initial_startup_tests {
     #[cfg(windows)]
     #[test]
     fn native_initial_prime_abandoned_before_publication_sends_no_readiness() {
+        struct FrameLease {
+            frames: NativeFrameOutputContext,
+            detached: Arc<AtomicBool>,
+            in_use: Arc<AtomicBool>,
+            order: Arc<Mutex<Vec<&'static str>>>,
+        }
+        impl Drop for FrameLease {
+            fn drop(&mut self) {
+                let event = if self.detached.load(Ordering::Acquire) {
+                    "frame_release"
+                } else {
+                    "frame_release_before_detach"
+                };
+                self.order.lock().unwrap().push(event);
+                self.in_use.store(false, Ordering::Release);
+            }
+        }
         let (mut source, tx, events) = source_fixture();
         tx.send(frame(0, 1.0)).unwrap();
-        let mut frames = NativeFrameOutputContext::new();
+        let detached = Arc::new(AtomicBool::new(false));
+        let in_use = Arc::new(AtomicBool::new(true));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut lease = FrameLease {
+            frames: NativeFrameOutputContext::new(),
+            detached: Arc::clone(&detached),
+            in_use: Arc::clone(&in_use),
+            order: Arc::clone(&order),
+        };
+        let publication = Publication::new();
         let mut timeline =
-            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+            native_startup_timeline::NativeStartupTimeline::new(publication.started, true);
+        let cancel = AtomicBool::new(false);
+        let completion = prime_initial_native_frame(
+            &mut source,
+            &mut lease.frames,
+            &mut timeline,
+            &cancel,
+            false,
+            publication.started,
+            |_, _, _| Ok((prime_outcome(), None)),
+        )
+        .unwrap();
+        assert!(completion.is_some());
+        assert!(matches!(
+            lease.frames.presentation,
+            FramePresentationState::Visible { fence: 7, .. }
+        ));
+        // Fence 7 has not completed. Cancel the fake Published wait, then use
+        // the production result boundary before dropping the frame owner.
+        cancel.store(true, Ordering::Release);
+        let result: Result<(), String> = if cancel.load(Ordering::Acquire) {
+            Err("native window publish cancelled".to_string())
+        } else {
+            unreachable!()
+        };
+        drop(completion);
+        let result = finish_native_initial_startup((), result, |_| {
+            assert!(in_use.load(Ordering::Acquire));
+            assert_eq!(lease.frames.frame().unwrap().pts_secs, 1.0);
+            order.lock().unwrap().push("detach");
+            detached.store(true, Ordering::Release);
+        });
+        assert!(result.is_err());
+        assert!(in_use.load(Ordering::Acquire));
+        drop(lease);
+        assert!(!in_use.load(Ordering::Acquire));
+        assert_eq!(*order.lock().unwrap(), vec!["detach", "frame_release"]);
+        publication.assert_unpublished();
+        assert!(timeline.is_pending_for_test());
+        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 0);
+        assert!(f64::from_bits(source.last_displayed_pts_bits.load(Ordering::Acquire)).is_nan());
+        assert!(source.first_frame_event_last_epoch.is_none());
+        assert!(events.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_prime_discards_failed_candidate_then_publishes_second_once() {
+        let (mut source, tx, events) = source_fixture();
+        tx.send(frame(0, 1.0)).unwrap();
+        tx.send(frame(0, 2.0)).unwrap();
+        let mut frames = NativeFrameOutputContext::new();
+        let mut publication = Publication::new();
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(publication.started, true);
+        let mut attempts = Vec::new();
         let completion = prime_initial_native_frame(
             &mut source,
             &mut frames,
             &mut timeline,
             &AtomicBool::new(false),
             false,
-            Instant::now(),
-            |_| Ok((prime_outcome(), Some(0))),
+            publication.started,
+            |_, _, frame| {
+                attempts.push(frame.pts_secs);
+                if attempts.len() == 1 {
+                    Err("injected first-frame failure".to_string())
+                } else {
+                    Ok((prime_outcome(), None))
+                }
+            },
         )
+        .unwrap()
         .unwrap();
-        assert!(completion.is_some());
-        // Cancel/error before Published discards the actual prime receipt.
-        drop(completion);
-        drop(frames);
-        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 0);
-        assert!(f64::from_bits(source.last_displayed_pts_bits.load(Ordering::Acquire)).is_nan());
-        assert!(source.first_frame_event_last_epoch.is_none());
+        assert_eq!(attempts, vec![1.0, 2.0]);
+        assert_eq!(frames.frame().unwrap().pts_secs, 2.0);
+        assert!(source.queue.is_empty());
+        publication.assert_unpublished();
         assert!(events.is_empty());
+        publication.publish(completion, &mut source, &frames, &mut timeline);
+        assert_eq!(publication.sink.samples, 1);
+        assert_eq!(publication.sink.probes, vec![(2.0, 0)]);
+        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 1);
+        assert_eq!(source.present_stats.presented, 1);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(EngineEvent::Decoder(engine::state::DecoderEvent::FirstFrameReady { epoch: 0, pts }))
+                if pts == 2.0
+        ));
+        assert!(!timeline.is_pending_for_test());
     }
 
     #[cfg(windows)]
@@ -6342,7 +6521,7 @@ mod native_initial_startup_tests {
                 &AtomicBool::new(reason == "cancel"),
                 reason == "audio",
                 started,
-                |_| panic!("early publication/cancel must not submit a frame"),
+                |_, _, _| panic!("early publication/cancel must not submit a frame"),
             );
             if reason == "cancel" {
                 assert!(result.is_err());
@@ -6471,6 +6650,383 @@ fn publish_native_frame_readiness(
     first_present_for_source
 }
 
+/// Additional GPU setters for the shared initial/normal visual-command router.
+#[cfg(windows)]
+trait NativeFrameVisualCommandPresenter:
+    NativeFrameRefreshPresenter + NativeDisplayColorCommandPresenter
+{
+    fn set_overlay_metadata(&mut self, metadata: Option<native_presenter::NativeOverlayMetadata>);
+    fn set_overlay_vst3_panel(&mut self, panel: Option<native_presenter::NativeOverlayVst3Panel>);
+    fn set_overlay_tile_overlay(
+        &mut self,
+        overlay: Option<native_presenter::NativeOverlayTileOverlay>,
+    );
+    fn prepare_initial_visual_layout(&mut self) -> Result<(), String>;
+    fn set_video_geometry(
+        &mut self,
+        num: u32,
+        den: u32,
+        orientation: display_metadata::VideoOrientation,
+    ) -> Result<(), String>;
+    fn set_video_compact(&mut self, compact: bool) -> Result<(), String>;
+    fn set_overlay_chrome_snapshot(&mut self, snapshot: NativeChromeSnapshot)
+    -> Result<(), String>;
+    fn set_overlay_seek_strip(
+        &mut self,
+        strip: Option<native_presenter::NativeOverlaySeekStrip>,
+        availability: seek_strip::SeekStripMaterialAvailability,
+    ) -> Result<bool, String>;
+    fn set_overlay_video_anime4k_state(
+        &mut self,
+        budget: anime4k_policy::VideoAnime4kBudgetPreset,
+        status: native_presenter::NativeVideoAnime4kStatus,
+    );
+}
+
+#[cfg(windows)]
+impl NativeFrameVisualCommandPresenter for native_presenter::NativeRenderCore {
+    fn set_overlay_metadata(&mut self, metadata: Option<native_presenter::NativeOverlayMetadata>) {
+        native_presenter::NativeRenderCore::set_overlay_metadata(self, metadata);
+    }
+    fn set_overlay_vst3_panel(&mut self, panel: Option<native_presenter::NativeOverlayVst3Panel>) {
+        native_presenter::NativeRenderCore::set_overlay_vst3_panel(self, panel);
+    }
+    fn set_overlay_tile_overlay(
+        &mut self,
+        overlay: Option<native_presenter::NativeOverlayTileOverlay>,
+    ) {
+        native_presenter::NativeRenderCore::set_overlay_tile_overlay(self, overlay);
+    }
+    fn prepare_initial_visual_layout(&mut self) -> Result<(), String> {
+        native_presenter::NativeRenderCore::prepare_initial_visual_layout(self)
+    }
+    fn set_video_geometry(
+        &mut self,
+        num: u32,
+        den: u32,
+        orientation: display_metadata::VideoOrientation,
+    ) -> Result<(), String> {
+        native_presenter::NativeRenderCore::set_video_geometry(self, num, den, orientation)
+    }
+    fn set_video_compact(&mut self, compact: bool) -> Result<(), String> {
+        native_presenter::NativeRenderCore::set_video_compact(self, compact)
+    }
+    fn set_overlay_chrome_snapshot(
+        &mut self,
+        snapshot: NativeChromeSnapshot,
+    ) -> Result<(), String> {
+        native_presenter::NativeRenderCore::set_overlay_chrome_snapshot(self, snapshot)
+    }
+    fn set_overlay_seek_strip(
+        &mut self,
+        strip: Option<native_presenter::NativeOverlaySeekStrip>,
+        availability: seek_strip::SeekStripMaterialAvailability,
+    ) -> Result<bool, String> {
+        native_presenter::NativeRenderCore::set_overlay_seek_strip(self, strip, availability)
+    }
+    fn set_overlay_video_anime4k_state(
+        &mut self,
+        budget: anime4k_policy::VideoAnime4kBudgetPreset,
+        status: native_presenter::NativeVideoAnime4kStatus,
+    ) {
+        native_presenter::NativeRenderCore::set_overlay_video_anime4k_state(self, budget, status);
+    }
+}
+
+/// Borrow the existing reconstruction snapshots; do not create another owner.
+#[cfg(windows)]
+struct NativeFrameVisualCommandState<'a> {
+    grade: &'a mut crate::creative_lut::VideoGradeSnapshot,
+    pose: &'a mut Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
+    zoom: &'a mut Option<zoom_view::VideoZoomState>,
+    canvas: &'a mut [u8; 3],
+    display_color: &'a mut Option<NativeDisplayColorSnapshot>,
+    geometry: &'a mut Option<(u32, u32, display_metadata::VideoOrientation)>,
+    chrome: &'a mut NativeChromePolicy,
+    compact: &'a mut Option<bool>,
+    anime4k_status: &'a mut native_presenter::NativeVideoAnime4kStatus,
+    strip: &'a mut Option<native_presenter::NativeOverlaySeekStrip>,
+    strip_availability: &'a mut seek_strip::SeekStripMaterialAvailability,
+    scale_due: &'a mut bool,
+}
+
+#[cfg(windows)]
+fn native_initial_frame_visual_command(command: &NativeVideoOutputCommand) -> bool {
+    matches!(
+        command,
+        NativeVideoOutputCommand::SetVideoGrade { .. }
+            | NativeVideoOutputCommand::SetPanoramaPose { .. }
+            | NativeVideoOutputCommand::SetVideoZoomState { .. }
+            | NativeVideoOutputCommand::SetVideoCanvasColor { .. }
+            | NativeVideoOutputCommand::SetDisplayColorTransform { .. }
+            | NativeVideoOutputCommand::SetAnime4kState { .. }
+            | NativeVideoOutputCommand::RequestVideoScaleSettings { .. }
+            | NativeVideoOutputCommand::SetChromeSnapshot { .. }
+            | NativeVideoOutputCommand::SetVideoCompact { .. }
+            | NativeVideoOutputCommand::SetVideoGeometry { .. }
+            | NativeVideoOutputCommand::SetMetadata { .. }
+            | NativeVideoOutputCommand::SetVst3Panel { .. }
+            | NativeVideoOutputCommand::SetTileOverlay { .. }
+            | NativeVideoOutputCommand::SetSeekStrip { .. }
+    )
+}
+
+/// Stop at the first ordered command, including on later prime attempts.
+/// Nonvisual latest values keep their original order for the normal loop.
+#[cfg(windows)]
+fn take_native_initial_visual_commands(
+    receiver: &NativeCommandReceiver,
+    pending: &mut std::collections::VecDeque<NativeVideoOutputCommand>,
+) -> Vec<NativeVideoOutputCommand> {
+    if pending
+        .iter()
+        .any(|command| native_command_latest_slot(command).is_none())
+    {
+        return Vec::new();
+    }
+    let mut commands = receiver.drain().into_iter();
+    let mut visual = Vec::new();
+    while let Some(command) = commands.next() {
+        if native_command_latest_slot(&command).is_none() {
+            pending.push_back(command);
+            pending.extend(commands);
+            break;
+        }
+        if native_initial_frame_visual_command(&command) {
+            visual.push(command);
+        } else {
+            pending.push_back(command);
+        }
+    }
+    visual
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn handle_native_frame_visual_state_command(
+    command: NativeVideoOutputCommand,
+    presenter: &mut impl NativeFrameVisualCommandPresenter,
+    source: &mut PresenterSourceState,
+    frame_output: &mut NativeFrameOutputContext,
+    sync_interval: u32,
+    state: &mut NativeFrameVisualCommandState<'_>,
+    display_color_failure: &Mutex<Option<String>>,
+    ui_event_tx: &NativeOutputEventSender,
+) {
+    match command {
+        command @ (NativeVideoOutputCommand::SetVideoGrade { .. }
+        | NativeVideoOutputCommand::SetPanoramaPose { .. }
+        | NativeVideoOutputCommand::SetVideoZoomState { .. }
+        | NativeVideoOutputCommand::SetVideoCanvasColor { .. }) => {
+            frame_refresh::handle_native_frame_visual_command(
+                command,
+                presenter,
+                source,
+                frame_output,
+                sync_interval,
+                state.grade,
+                state.pose,
+                state.zoom,
+                state.canvas,
+                state.scale_due,
+            );
+        }
+        command @ NativeVideoOutputCommand::SetDisplayColorTransform { .. } => {
+            match handle_native_display_color_command(
+                command,
+                state.display_color,
+                presenter,
+                frame_output,
+                sync_interval,
+            ) {
+                Ok(handled) => debug_assert!(handled),
+                Err(error) => {
+                    crate::logger::log(format!(
+                        "[native-video] display color update failed: {error}"
+                    ));
+                    publish_native_display_color_failure(display_color_failure, error);
+                    ui_event_tx.wake_ui();
+                }
+            }
+        }
+        NativeVideoOutputCommand::SetAnime4kState { budget, status } => {
+            *state.anime4k_status = status.clone();
+            presenter.set_overlay_video_anime4k_state(budget, status);
+        }
+        NativeVideoOutputCommand::RequestVideoScaleSettings {
+            identity,
+            filter,
+            smoothing_percent,
+            anime4k_variant,
+            origin,
+        } => {
+            let request = VideoScaleSettingsRequest {
+                identity,
+                filter,
+                smoothing_percent: crate::settings::sanitize_downscale_smoothing_percent(
+                    smoothing_percent,
+                ),
+                anime4k_variant,
+                origin,
+            };
+            *state.scale_due |= handle_video_scale_request_command(presenter, source, request);
+        }
+        NativeVideoOutputCommand::SetChromeSnapshot {
+            snapshot,
+            source_epoch,
+        } => {
+            if source_epoch != source.source_epoch {
+                return;
+            }
+            *state.chrome = snapshot.policy;
+            if let Err(err) = presenter.set_overlay_chrome_snapshot(snapshot) {
+                crate::logger::log(format!("[native-video] set chrome transform failed: {err}"));
+            } else if source
+                .video_scale_state
+                .invalidate_preparation_and_keep_desired()
+            {
+                presenter.discard_prepared_video_scale_settings();
+                *state.scale_due = true;
+            }
+        }
+        NativeVideoOutputCommand::SetVideoCompact { compact } => {
+            *state.compact = Some(compact);
+            if let Err(err) = presenter.set_video_compact(compact) {
+                crate::logger::log(format!(
+                    "[native-video] set compact transform failed: {err}"
+                ));
+            } else if source
+                .video_scale_state
+                .invalidate_preparation_and_keep_desired()
+            {
+                presenter.discard_prepared_video_scale_settings();
+                *state.scale_due = true;
+            }
+        }
+        NativeVideoOutputCommand::SetVideoGeometry {
+            num,
+            den,
+            orientation,
+        } => {
+            *state.geometry = Some((num, den, orientation));
+            if let Err(err) = presenter.set_video_geometry(num, den, orientation) {
+                crate::logger::log(format!("[native-video] set display geometry failed: {err}"));
+            } else if source
+                .video_scale_state
+                .invalidate_preparation_and_keep_desired()
+            {
+                presenter.discard_prepared_video_scale_settings();
+                *state.scale_due = true;
+            }
+        }
+        NativeVideoOutputCommand::SetSeekStrip {
+            seek_strip,
+            material_availability,
+        } => {
+            *state.strip = seek_strip.clone();
+            *state.strip_availability = material_availability;
+            match presenter.set_overlay_seek_strip(seek_strip, material_availability) {
+                Ok(true) => {
+                    if source
+                        .video_scale_state
+                        .invalidate_preparation_and_keep_desired()
+                    {
+                        presenter.discard_prepared_video_scale_settings();
+                        *state.scale_due = true;
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => crate::logger::log(format!(
+                    "[native-video] set seek-strip transform failed: {err}"
+                )),
+            }
+        }
+        NativeVideoOutputCommand::SetMetadata { metadata } => {
+            presenter.set_overlay_metadata(metadata);
+        }
+        NativeVideoOutputCommand::SetVst3Panel { panel } => {
+            presenter.set_overlay_vst3_panel(panel);
+        }
+        NativeVideoOutputCommand::SetTileOverlay { tile_overlay } => {
+            presenter.set_overlay_tile_overlay(tile_overlay);
+        }
+        _ => unreachable!("only initial-frame visual commands are routed here"),
+    }
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn prepare_native_initial_frame_visuals(
+    receiver: &NativeCommandReceiver,
+    pending: &mut std::collections::VecDeque<NativeVideoOutputCommand>,
+    presenter: &mut impl NativeFrameVisualCommandPresenter,
+    source: &mut PresenterSourceState,
+    frames: &mut NativeFrameOutputContext,
+    sync_interval: u32,
+    mut state: NativeFrameVisualCommandState<'_>,
+    display_color_failure: &Mutex<Option<String>>,
+    ui_event_tx: &NativeOutputEventSender,
+) -> Result<(), String> {
+    let commands = take_native_initial_visual_commands(receiver, pending);
+    if !commands.is_empty() {
+        let reconcile_layout = commands.iter().any(|command| {
+            matches!(
+                command,
+                NativeVideoOutputCommand::SetMetadata { .. }
+                    | NativeVideoOutputCommand::SetVst3Panel { .. }
+                    | NativeVideoOutputCommand::SetTileOverlay { .. }
+                    | NativeVideoOutputCommand::SetSeekStrip { .. }
+            )
+        });
+        for command in commands {
+            handle_native_frame_visual_state_command(
+                command,
+                presenter,
+                source,
+                frames,
+                sync_interval,
+                &mut state,
+                display_color_failure,
+                ui_event_tx,
+            );
+        }
+        if reconcile_layout {
+            presenter.prepare_initial_visual_layout()?;
+        }
+    }
+    Ok(())
+}
+
+/// GPU/UI sinks used by the shared publication procedure. Tests substitute
+/// these destinations; source statistics, clock, engine and timeline stay real.
+#[cfg(windows)]
+trait NativePresentPublicationSink {
+    fn push_overlay_perf_sample(
+        &mut self,
+        sample: native_presenter::NativeOverlayPerfSample,
+        snapshot: native_presenter::NativeOverlayPerfSnapshot,
+    );
+    fn first_present_probe(&mut self, pts: f64, serial: u64, elapsed_ms: f64);
+}
+
+#[cfg(windows)]
+impl NativePresentPublicationSink for native_presenter::NativeRenderCore {
+    fn push_overlay_perf_sample(
+        &mut self,
+        sample: native_presenter::NativeOverlayPerfSample,
+        snapshot: native_presenter::NativeOverlayPerfSnapshot,
+    ) {
+        native_presenter::NativeRenderCore::push_overlay_perf_sample(self, sample, snapshot);
+    }
+
+    fn first_present_probe(&mut self, pts: f64, serial: u64, elapsed_ms: f64) {
+        crate::logger::log(format!(
+            "[native-video] first present probe: pts={:.3} serial={} elapsed_ms={:.1}",
+            pts, serial, elapsed_ms
+        ));
+    }
+}
+
 /// A successful submission awaiting its transport-facing publication. The
 /// frame/fence owner is already in NativeFrameOutputContext. Initial open
 /// consumes this receipt after Published; normal playback consumes it at once.
@@ -6505,7 +7061,7 @@ impl NativePresentCompletion {
         self,
         frame: &VideoFrame,
         source: &mut PresenterSourceState,
-        presenter: &mut native_presenter::NativeRenderCore,
+        presenter: &mut impl NativePresentPublicationSink,
         startup_timeline: &mut native_startup_timeline::NativeStartupTimeline,
         first_presented_out: &AtomicBool,
         pending_navigation_preview_clear_at: &mut Option<std::time::Instant>,
@@ -6669,12 +7225,11 @@ impl NativePresentCompletion {
         }
         if !*first_present_probe_logged {
             *first_present_probe_logged = true;
-            crate::logger::log(format!(
-                "[native-video] first present probe: pts={:.3} serial={} elapsed_ms={:.1}",
+            presenter.first_present_probe(
                 pts,
                 serial,
-                present_t0.duration_since(run_started).as_secs_f64() * 1000.0
-            ));
+                present_t0.duration_since(run_started).as_secs_f64() * 1000.0,
+            );
         }
         if crate::perf::is_enabled() {
             // geometry 変更 (= swap chain 差し替え) の present は毎回出す。
@@ -6801,8 +7356,31 @@ fn native_initial_video_ended(source: &PresenterSourceState, disconnected: bool)
         && source.video_rx.is_empty()
 }
 
-/// Initial open keeps command/input processing after publication. Only the
-/// GPU submit boundary is injected for CPU-only ownership/readiness tests.
+#[cfg(windows)]
+fn discard_failed_native_present(frame: VideoFrame, error: &str) {
+    crate::logger::log(format!("[native-video] present failed: {error}"));
+    native_reset_unpresented_frame(frame);
+}
+
+/// Every fallible initial-open step after prime returns through this boundary.
+/// On failure the core is detached while the caller still owns all copy leases.
+#[cfg(windows)]
+fn finish_native_initial_startup<P, T>(
+    presenter: P,
+    result: Result<T, String>,
+    detach: impl FnOnce(P),
+) -> Result<(P, T), String> {
+    match result {
+        Ok(value) => Ok((presenter, value)),
+        Err(error) => {
+            detach(presenter);
+            Err(error)
+        }
+    }
+}
+
+/// Initial open defers ordered commands and input until publication. The
+/// prepare/submit boundary is injected for CPU-only ownership/readiness tests.
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn prime_initial_native_frame(
@@ -6813,6 +7391,8 @@ fn prime_initial_native_frame(
     audio_only: bool,
     run_started: std::time::Instant,
     mut submit: impl FnMut(
+        &mut PresenterSourceState,
+        &mut NativeFrameOutputContext,
         &VideoFrame,
     ) -> Result<(native_presenter::NativePresentOutcome, Option<u64>), String>,
 ) -> Result<Option<NativePresentCompletion>, String> {
@@ -6837,17 +7417,19 @@ fn prime_initial_native_frame(
         let completion = if let Some(frame) = frame {
             startup_timeline.mark(StartupMilestone::FirstPresentCall);
             let started = Instant::now();
-            let (outcome, completed_fence) = match submit(&frame) {
-                Ok(submitted) => submitted,
-                Err(error) => {
-                    native_reset_unpresented_frame(frame);
-                    return Err(format!("[native-video] present failed: {error}"));
+            match submit(source, frame_output, &frame) {
+                Ok((outcome, completed_fence)) => {
+                    let completion =
+                        NativePresentCompletion::new(outcome, started, late_drop_delta);
+                    frame_output.commit_presented(frame, completion.outcome.copy_fence_value);
+                    frame_output.retire_completed(completed_fence);
+                    Some(completion)
                 }
-            };
-            let completion = NativePresentCompletion::new(outcome, started, late_drop_delta);
-            frame_output.commit_presented(frame, completion.outcome.copy_fence_value);
-            frame_output.retire_completed(completed_fence);
-            Some(completion)
+                Err(error) => {
+                    discard_failed_native_present(frame, &error);
+                    None
+                }
+            }
         } else {
             None
         };
@@ -7146,85 +7728,147 @@ fn run_native_video_output(
     // owner. `source.queue` remains an unpresented pacing queue and is never a
     // placement/grade fallback.
     let mut frame_output = NativeFrameOutputContext::new();
-    startup_timeline.enter(StartupStage::InitialPrime);
-    let initial_completion = prime_initial_native_frame(
-        &mut source,
-        &mut frame_output,
-        &mut startup_timeline,
-        &cancel,
-        config.audio_only,
-        run_started,
-        |frame| {
-            let outcome = presenter.present(frame, config.sync_interval)?;
-            Ok((outcome, presenter.copy_fence_completed_value()))
-        },
-    )?;
-    startup_timeline.enter(StartupStage::PumpReady);
-    window_pump.target_ready(
-        cur_window_request,
-        cur_generation,
-        topology,
-        startup_window_intents,
-    )?;
-    startup_timeline.enter(StartupStage::PumpCommit);
-    window_pump.target_commit(cur_window_request, cur_generation, None)?;
-    startup_timeline.enter(StartupStage::WindowPublished);
-    wait_for_native_window_published(
-        &window_pump,
-        cur_window_request,
-        cur_generation,
-        &cancel,
-        Some(&mut startup_timeline),
-    )?;
-    if cancel.load(Ordering::Acquire) {
-        return Err("native window publish cancelled".to_string());
-    }
-    if let Some(completion) = initial_completion {
-        let frame = frame_output
-            .frame()
-            .expect("successful initial prime owns its current frame");
-        completion.publish(
-            frame,
+    let mut deferred_transition_commands = std::collections::VecDeque::new();
+    let mut desired_scale_apply_due = false;
+    let initial_setup = (|| -> Result<_, String> {
+        startup_timeline.enter(StartupStage::InitialPrime);
+        let initial_completion = prime_initial_native_frame(
             &mut source,
-            &mut presenter,
+            &mut frame_output,
             &mut startup_timeline,
-            &first_presented_out,
-            &mut pending_navigation_preview_clear_at,
-            &mut first_present_probe_logged,
-            &mut last_summary_log,
-            &mut last_present_log,
+            &cancel,
+            config.audio_only,
             run_started,
-            trace_every_present,
-            config.sync_interval,
-            frame_output.retire_len(),
-        );
-    }
-    startup_timeline.enter(StartupStage::PumpRetire);
-    window_pump.target_retire(cur_window_request, cur_generation, None)?;
-    // 音声のみ native シェル (Inc 6 ②-1): 映像 first frame が永久に来ないので、window を
-    // publish できた時点で presenter を「表示準備完了」とみなす。これをしないと
-    // `native_presenter_pending()` (= `!first_presented`) が永久に true のままになり、
-    // UI 側が「準備中」表示で固着する。動画経路 (audio_only=false) には触れない。
-    if config.audio_only {
-        first_presented_out.store(true, Ordering::Release);
-    }
+            |source, frame_output, frame| {
+                prepare_native_initial_frame_visuals(
+                    &command_rx,
+                    &mut deferred_transition_commands,
+                    &mut presenter,
+                    source,
+                    frame_output,
+                    config.sync_interval,
+                    NativeFrameVisualCommandState {
+                        grade: &mut cur_video_grade,
+                        pose: &mut cur_panorama_pose,
+                        zoom: &mut cur_video_zoom_state,
+                        canvas: &mut cur_video_canvas_color,
+                        display_color: &mut cur_display_color_transform,
+                        geometry: &mut cur_video_geometry,
+                        chrome: &mut cur_chrome_policy,
+                        compact: &mut cur_video_compact,
+                        anime4k_status: &mut cur_anime4k_status,
+                        strip: &mut cur_seek_strip,
+                        strip_availability: &mut cur_seek_strip_material_availability,
+                        scale_due: &mut desired_scale_apply_due,
+                    },
+                    &display_color_failure,
+                    &ui_event_tx,
+                )?;
+                let outcome = match present_desired_video_scale_for_frame(
+                    &mut presenter,
+                    &mut source.video_scale_state,
+                    frame,
+                    source.source_epoch,
+                    config.sync_interval,
+                ) {
+                    DesiredVideoScalePresent::Presented { request, outcome } => {
+                        finish_video_scale_commit(
+                            &presenter,
+                            &ui_event_tx,
+                            source.source_epoch,
+                            request,
+                            &mut cur_scale_filter,
+                            &mut cur_downscale_smoothing_percent,
+                            &mut cur_anime4k_variant,
+                        );
+                        outcome
+                    }
+                    DesiredVideoScalePresent::None | DesiredVideoScalePresent::Rejected => {
+                        presenter.present(frame, config.sync_interval)?
+                    }
+                };
+                Ok((outcome, presenter.copy_fence_completed_value()))
+            },
+        )?;
+        startup_timeline.enter(StartupStage::PumpReady);
+        window_pump.target_ready(
+            cur_window_request,
+            cur_generation,
+            topology,
+            startup_window_intents,
+        )?;
+        startup_timeline.enter(StartupStage::PumpCommit);
+        window_pump.target_commit(cur_window_request, cur_generation, None)?;
+        startup_timeline.enter(StartupStage::WindowPublished);
+        wait_for_native_window_published(
+            &window_pump,
+            cur_window_request,
+            cur_generation,
+            &cancel,
+            Some(&mut startup_timeline),
+        )?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("native window publish cancelled".to_string());
+        }
+        if let Some(completion) = initial_completion {
+            let frame = frame_output
+                .frame()
+                .expect("successful initial prime owns its current frame");
+            completion.publish(
+                frame,
+                &mut source,
+                &mut presenter,
+                &mut startup_timeline,
+                &first_presented_out,
+                &mut pending_navigation_preview_clear_at,
+                &mut first_present_probe_logged,
+                &mut last_summary_log,
+                &mut last_present_log,
+                run_started,
+                trace_every_present,
+                config.sync_interval,
+                frame_output.retire_len(),
+            );
+        }
+        startup_timeline.enter(StartupStage::PumpRetire);
+        window_pump.target_retire(cur_window_request, cur_generation, None)?;
+        // 音声のみ native シェル (Inc 6 ②-1): 映像 first frame が永久に来ないので、window を
+        // publish できた時点で presenter を「表示準備完了」とみなす。これをしないと
+        // `native_presenter_pending()` (= `!first_presented`) が永久に true のままになり、
+        // UI 側が「準備中」表示で固着する。動画経路 (audio_only=false) には触れない。
+        if config.audio_only {
+            first_presented_out.store(true, Ordering::Release);
+        }
 
-    startup_timeline.enter(StartupStage::SourceSetup);
+        startup_timeline.enter(StartupStage::SourceSetup);
+        #[cfg(feature = "test-script")]
+        let ui_smoke_render_publisher = native_ui_smoke::NativeUiSmokeRenderPublisher::new(
+            ui_smoke_output_id,
+            &requested_source_epoch,
+        );
+        #[cfg(feature = "test-script")]
+        let _ = publish_ui_smoke_inventory(
+            &ui_smoke_render_publisher,
+            &presenter,
+            source.source_epoch,
+            cur_generation,
+            cur_placement,
+            cur_owner_hwnd,
+            cur_presenter_hwnd,
+        )?;
+        #[cfg(feature = "test-script")]
+        return Ok(ui_smoke_render_publisher);
+        #[cfg(not(feature = "test-script"))]
+        Ok(())
+    })();
+    let (mut presenter, initial_setup) =
+        finish_native_initial_startup(presenter, initial_setup, |presenter| {
+            presenter.detach();
+        })?;
     #[cfg(feature = "test-script")]
-    let ui_smoke_render_publisher = native_ui_smoke::NativeUiSmokeRenderPublisher::new(
-        ui_smoke_output_id,
-        &requested_source_epoch,
-    );
-    #[cfg(feature = "test-script")]
-    let _ = publish_ui_smoke_inventory(
-        &ui_smoke_render_publisher,
-        &presenter,
-        source.source_epoch,
-        cur_generation,
-        cur_placement,
-        cur_owner_hwnd,
-        cur_presenter_hwnd,
-    )?;
+    let ui_smoke_render_publisher = initial_setup;
+    #[cfg(not(feature = "test-script"))]
+    let () = initial_setup;
     health.record_source_generation(source.source_epoch);
     let mut last_overlay_tick = Instant::now();
     let mut published_overlay_input_routing =
@@ -7251,7 +7895,6 @@ fn run_native_video_output(
     // Inc 7 hidden presenter (動画→音声モード): pump が公開する可視状態を consume policy の
     // 唯一の正本にする。source swap はこの output-lifetime state を交換しない。
     let mut hidden_frame_scratch = Vec::with_capacity(MAX_NATIVE_SOURCE_QUEUE.saturating_mul(2));
-    let mut deferred_transition_commands = std::collections::VecDeque::new();
     startup_timeline.enter(StartupStage::VramTrace);
     emit_native_vram_trace(
         "native_presenter_started",
@@ -7538,37 +8181,40 @@ fn run_native_video_output(
                 command @ (NativeVideoOutputCommand::SetVideoGrade { .. }
                 | NativeVideoOutputCommand::SetPanoramaPose { .. }
                 | NativeVideoOutputCommand::SetVideoZoomState { .. }
-                | NativeVideoOutputCommand::SetVideoCanvasColor { .. }) => {
-                    frame_refresh::handle_native_frame_visual_command(
+                | NativeVideoOutputCommand::SetVideoCanvasColor { .. }
+                | NativeVideoOutputCommand::SetDisplayColorTransform { .. }
+                | NativeVideoOutputCommand::SetAnime4kState { .. }
+                | NativeVideoOutputCommand::RequestVideoScaleSettings { .. }
+                | NativeVideoOutputCommand::SetChromeSnapshot { .. }
+                | NativeVideoOutputCommand::SetVideoCompact { .. }
+                | NativeVideoOutputCommand::SetVideoGeometry { .. }
+                | NativeVideoOutputCommand::SetMetadata { .. }
+                | NativeVideoOutputCommand::SetVst3Panel { .. }
+                | NativeVideoOutputCommand::SetTileOverlay { .. }
+                | NativeVideoOutputCommand::SetSeekStrip { .. }) => {
+                    handle_native_frame_visual_state_command(
                         command,
                         &mut presenter,
                         &mut source,
                         &mut frame_output,
                         config.sync_interval,
-                        &mut cur_video_grade,
-                        &mut cur_panorama_pose,
-                        &mut cur_video_zoom_state,
-                        &mut cur_video_canvas_color,
-                        &mut desired_scale_apply_due,
+                        &mut NativeFrameVisualCommandState {
+                            grade: &mut cur_video_grade,
+                            pose: &mut cur_panorama_pose,
+                            zoom: &mut cur_video_zoom_state,
+                            canvas: &mut cur_video_canvas_color,
+                            display_color: &mut cur_display_color_transform,
+                            geometry: &mut cur_video_geometry,
+                            chrome: &mut cur_chrome_policy,
+                            compact: &mut cur_video_compact,
+                            anime4k_status: &mut cur_anime4k_status,
+                            strip: &mut cur_seek_strip,
+                            strip_availability: &mut cur_seek_strip_material_availability,
+                            scale_due: &mut desired_scale_apply_due,
+                        },
+                        &display_color_failure,
+                        &ui_event_tx,
                     );
-                }
-                command @ NativeVideoOutputCommand::SetDisplayColorTransform { .. } => {
-                    match handle_native_display_color_command(
-                        command,
-                        &mut cur_display_color_transform,
-                        &mut presenter,
-                        &mut frame_output,
-                        config.sync_interval,
-                    ) {
-                        Ok(handled) => debug_assert!(handled),
-                        Err(error) => {
-                            crate::logger::log(format!(
-                                "[native-video] display color update failed: {error}"
-                            ));
-                            publish_native_display_color_failure(&display_color_failure, error);
-                            ui_event_tx.wake_ui();
-                        }
-                    }
                 }
                 NativeVideoOutputCommand::StartAnime4kMeasurement => {
                     anime4k_measurement = None;
@@ -7584,52 +8230,6 @@ fn run_native_video_output(
                                 NativeVideoOutputEvent::Anime4kMeasurementCompleted(Err(error)),
                             );
                         }
-                    }
-                }
-                NativeVideoOutputCommand::SetAnime4kState { budget, status } => {
-                    cur_anime4k_status = status.clone();
-                    presenter.set_overlay_video_anime4k_state(budget, status);
-                }
-                NativeVideoOutputCommand::RequestVideoScaleSettings {
-                    identity,
-                    filter,
-                    smoothing_percent,
-                    anime4k_variant,
-                    origin,
-                } => {
-                    let request = VideoScaleSettingsRequest {
-                        identity,
-                        filter,
-                        smoothing_percent: crate::settings::sanitize_downscale_smoothing_percent(
-                            smoothing_percent,
-                        ),
-                        anime4k_variant,
-                        origin,
-                    };
-                    desired_scale_apply_due |=
-                        handle_video_scale_request_command(&mut presenter, &mut source, request);
-                }
-                NativeVideoOutputCommand::SetMetadata { metadata } => {
-                    presenter.set_overlay_metadata(metadata);
-                }
-                NativeVideoOutputCommand::SetChromeSnapshot {
-                    snapshot,
-                    source_epoch,
-                } => {
-                    if source_epoch != source.source_epoch {
-                        continue;
-                    }
-                    cur_chrome_policy = snapshot.policy;
-                    if let Err(err) = presenter.set_overlay_chrome_snapshot(snapshot) {
-                        crate::logger::log(format!(
-                            "[native-video] set chrome transform failed: {err}"
-                        ));
-                    } else if source
-                        .video_scale_state
-                        .invalidate_preparation_and_keep_desired()
-                    {
-                        presenter.discard_prepared_video_scale_settings();
-                        desired_scale_apply_due = true;
                     }
                 }
                 NativeVideoOutputCommand::ResetSidePanelSession => {
@@ -7663,41 +8263,6 @@ fn run_native_video_output(
                     cur_checked = checked;
                     presenter.set_overlay_checked(checked);
                 }
-                NativeVideoOutputCommand::SetVideoCompact { compact } => {
-                    cur_video_compact = Some(compact);
-                    if let Err(err) = presenter.set_video_compact(compact) {
-                        crate::logger::log(format!(
-                            "[native-video] set compact transform failed: {err}"
-                        ));
-                    } else if source
-                        .video_scale_state
-                        .invalidate_preparation_and_keep_desired()
-                    {
-                        presenter.discard_prepared_video_scale_settings();
-                        desired_scale_apply_due = true;
-                    }
-                }
-                NativeVideoOutputCommand::SetVideoGeometry {
-                    num,
-                    den,
-                    orientation,
-                } => {
-                    cur_video_geometry = Some((num, den, orientation));
-                    if let Err(err) = presenter.set_video_geometry(num, den, orientation) {
-                        crate::logger::log(format!(
-                            "[native-video] set display geometry failed: {err}"
-                        ));
-                    } else if source
-                        .video_scale_state
-                        .invalidate_preparation_and_keep_desired()
-                    {
-                        presenter.discard_prepared_video_scale_settings();
-                        desired_scale_apply_due = true;
-                    }
-                }
-                NativeVideoOutputCommand::SetVst3Panel { panel } => {
-                    presenter.set_overlay_vst3_panel(panel);
-                }
                 NativeVideoOutputCommand::SetPlaybackStatus {
                     first_frame_presented,
                     error,
@@ -7728,31 +8293,6 @@ fn run_native_video_output(
                     linger,
                 } => {
                     presenter.show_overlay_toast(text, centered, kind, linger);
-                }
-                NativeVideoOutputCommand::SetTileOverlay { tile_overlay } => {
-                    presenter.set_overlay_tile_overlay(tile_overlay);
-                }
-                NativeVideoOutputCommand::SetSeekStrip {
-                    seek_strip,
-                    material_availability,
-                } => {
-                    cur_seek_strip = seek_strip.clone();
-                    cur_seek_strip_material_availability = material_availability;
-                    match presenter.set_overlay_seek_strip(seek_strip, material_availability) {
-                        Ok(true) => {
-                            if source
-                                .video_scale_state
-                                .invalidate_preparation_and_keep_desired()
-                            {
-                                presenter.discard_prepared_video_scale_settings();
-                                desired_scale_apply_due = true;
-                            }
-                        }
-                        Ok(false) => {}
-                        Err(err) => crate::logger::log(format!(
-                            "[native-video] set seek-strip transform failed: {err}"
-                        )),
-                    }
                 }
                 NativeVideoOutputCommand::SetRingPickerOverlay { overlay } => {
                     presenter.set_overlay_ring_picker(overlay);
@@ -9934,8 +10474,7 @@ fn run_native_video_output(
                     frame_output.retire_completed(presenter.copy_fence_completed_value());
                 }
                 Err(err) => {
-                    crate::logger::log(format!("[native-video] present failed: {err}"));
-                    native_reset_unpresented_frame(frame);
+                    discard_failed_native_present(frame, &err);
                     startup_timeline.enter(StartupStage::WaitPresentFailure);
                     std::thread::sleep(Duration::from_millis(16));
                 }

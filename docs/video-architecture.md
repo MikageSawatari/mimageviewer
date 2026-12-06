@@ -2610,13 +2610,38 @@ silent drop せず session quarantine にする。placement switch は hidden st
 音声のみは待たず、初期 hidden (トレイ内) でも同じ prime を使い、pump の可視性の選択は変えない。
 
 簡素化の検討: ループ内に公開待ちの状態を加える案より、ループ外の prime を採用した。
-command / window event の処理開始は従来どおり公開後であり、新しい割り込みの組み合わせを作らない。
+window event と順序を持つ command の処理は公開後に保つ。初回の映像に影響する latest-value の command だけは
+各 prime の submit 前に受け取り、通常ループと同じ `handle_native_frame_visual_state_command` へ渡す (2026-12-07 レビュー対応)。
+同 helper は既存の frame-refresh / display-color handler と geometry 等の処理を集約し、`cur_*` の再構築用 snapshot も同時に更新する。
 `sync_native_source_seek_serial` / `receive_native_visible_frames` / `select_native_frame_candidate` を通常ループと共有し、
 seek serial、stale / late 処分、記憶した再生位置の seek と first-frame の選択規則を複製しない。
-prime は placement prime と同じ `present` を pacing 待ちなしで 1 回呼び、frame と copy fence は
-`NativeFrameOutputContext` に引き継ぐ。ループは未提示 queue の次の frame から続く。
+prime は pacing 待ちなしで提示し、成功した frame と copy fence を `NativeFrameOutputContext` に引き継ぐ。
+提示失敗は通常ループと共有の `discard_failed_native_present` でログと当該 frame の破棄だけを行い、期限内で次の候補へ進む。
+同じ frame の再試行や専用の回復は行わない。ループは未提示 queue の次の frame から続く。
 
-prime 時は GPU の所有だけを更新する。`NativePresentCompletion` は成功した present の outcome・開始時刻・GPU 呼び出しの
+先読み対象は次の 14 command。いずれも `native_command_latest_slot` が Some のもので、動画の画素・変換・余白・描画領域・縮小設定に影響する。
+
+- `SetVideoGrade`, `SetPanoramaPose`, `SetVideoZoomState`, `SetVideoCanvasColor`, `SetDisplayColorTransform`, `SetVideoGeometry`。
+- `SetChromeSnapshot`, `SetVideoCompact`, `SetSeekStrip` (バー・固定領域・strip が動画の配置を変える)。
+- `RequestVideoScaleSettings`, `SetAnime4kState` (後者は表示用 status だけでなく render core の Anime4K budget を変える)。
+- `SetMetadata`, `SetVst3Panel`, `SetTileOverlay` (右パネルの予約可否、tile 表示に伴う通常 seek bar の高さが変わる)。
+
+`prepare_native_initial_frame_visuals` は通常と共有の handler を呼ぶ。metadata / VST panel / tile / strip が batch にある場合は、
+setter をすべて適用してから core の `prepare_initial_visual_layout` で既存の予約領域照合と transform commit を 1 回行う。
+overlay の描き直し・入力処理・待ちは加えない。予約の答えが変わった場合は照合側が commit するため、重ねて commit しない。
+
+その他の latest-value は HUD の内容・操作状態・前面化の要求であり、初回の映像変換の先読み対象にせず、元の順で通常ループへ渡す。
+受信 batch の先頭から調べ、`native_command_latest_slot == None` の command (source / placement / visibility 等) に到達したら、
+その command と残りを元の順で `deferred_transition_commands` に残す。次の prime 試行でも、その queue に順序付き command が残る間は先読みしない。
+通常ループはこの queue を先に `pending_commands` へ移し、新しい受信分を後ろへ足す。新しい barrier 用 bool や別の順序 owner は持たない。
+scale の要求は既存の desired-scale present / commit helper を通し、先に受け付けた設定で最初の frame を描く。
+
+prime から公開後の test-script inventory 作成までの fallible な処理は一つの Result にまとめ、
+`finish_native_initial_startup` を通して戻す。失敗時は同 helper が core を消費して `detach` してから Err を返し、
+呼び出し元が保持していた `NativeFrameOutputContext` を後で解放する。fence 未完の共有 pool lease が core より先に返ることを防ぎ、
+ローカル変数の宣言順には頼らない。公開済みの通常終了と同じ detach → frame 解放の順にそろえる。
+
+prime の提示成功時は GPU の所有だけを更新する。`NativePresentCompletion` は成功した present の outcome・開始時刻・GPU 呼び出しの
 所要時間・late-drop 数を保持する消費型の受領情報で、`Published` 成功後に 1 回 `publish` する。
 通常 present の Ok アームも同じ手順を使う。公開前の cancel / エラーではこれを消費せず、準備完了を通知しない。
 次の副作用をすべて公開後に行う (提示の計測値は prime 時の値を保持):
@@ -3673,6 +3698,7 @@ checkpoint で、停止していた段を `reason` に残す。別 thread によ
 `reason` は出力時の段名。`first_loop_ms` / `first_receive_ms` / `first_candidate_ms` /
 `first_present_call_ms` はそれぞれ最初のループ開始、受信、Display 候補選択、提示呼び出し開始の
 起点からの時刻 (未到達は null)。scale 設定要求時は prepare / present helper 入口を提示呼び出し開始とする。
+初回 prime も prepare / submit helper の入口であり、先読みした表示 command の適用時間を含む。native outcome の GPU metrics は提示自体の値を保つ。
 hidden drain は最初の取り出し時点を受信として記録する。
 保持フレームの show / scale 適用や placement prime が通常候補より先に提示した場合も、
 その成功を集計の終端にする。helper 経由の `first_present_call_ms` は helper 入口の時刻。
@@ -3703,13 +3729,23 @@ Published 後の終端で出す。したがって `initial_prime` と `wait_wind
 - `surface_free_epoch_is_reused_only_when_the_later_surface_is_supported`
 - `initial_prime_and_publish_wait_remain_separate_until_visible_completion_once`
 
+2026-12-07 の REVISE 対応で追加・強化した回帰 (未実行):
+
+- 強化 `native_initial_prime_abandoned_before_publication_sends_no_readiness`: 実 prime 成功・fence 未完・公開前 cancel の後、実際の startup Result 境界を通す。CPU の pool lease witness で detach → frame 解放を検査。
+- 追加 `native_initial_prime_discards_failed_candidate_then_publishes_second_once`: 1 枚目の失敗を捨て、2 枚目を prime して実際の publish を 1 回実行。
+- 強化 `native_initial_prime_keeps_frame_and_defers_readiness_until_publication_once`: 本番の publish と偽の通知先で副作用・現在 frame の継承・次 frame で初回通知を繰り返さないことを検査。
+- 追加 `native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_submit`: 実 command bus / 共有 preparation / handler で非既定 pose・回転 / SAR・canvas・compact・display-color と、metadata / VST / tile の最終レイアウト確定を submit 前に反映。
+- 追加 `native_initial_prime_ordered_barrier_preserves_deferred_order_across_attempts`: 順序付き command の後の表示状態を 2 回目の prime 試行でも先読みせず、見え方に影響しない latest-value と suffix の順を保つ。
+
 設計担当の関連 nextest filter:
-`-E 'test(/native_initial_startup_tests|native_startup_timeline::tests|native_presenter::overlay_gpu::tests|frame_selection::tests|frame_presentation_|visible_video_loop|paused_visible_loop|cvd_transport_tests|native_presenter_visibility_honors_hidden_startup_state|hidden_presenter_drains_decoder_channel/)'`。
+`-E 'test(/native_initial_|frame_refresh_tests|native_startup_timeline::tests|native_presenter::overlay_gpu::tests|frame_selection::tests|frame_presentation_|paused_visible_loop|cvd_transport_tests|native_presenter_visibility_honors_hidden_startup_state|hidden_presenter_drains_decoder_channel/)'`。
 frame 継承・公開前破棄のテストは実際の prime 手順を呼び、GPU submit だけを CPU frame / fence を返す関数に置き換える。
 実際の受信・選択・所有・再生通知 helper を検査し、音声のみ・期限・終端・cancel の早期終了では submit が呼ばれないことも検査する。
-GPU metrics・初回 probe・preview clear を含む `NativePresentCompletion::publish` 全体の実行、DComp の表示瞬間、
-GPU 初期化の重なりと効果、トレイ / 各 placement の実動作は設計担当の検証と実機確認が必要。
-この実装のコンパイル・テスト・整形検査・独立レビュー・実機確認は未実施 (2026-12-06)。
+公開通知のテストは `NativePresentCompletion::publish` 自体を呼び、`NativePresentPublicationSink` の perf sample / probe の通知先だけを差し替える。
+source 統計・表示 PTS / 連番・first-presented・engine event・seek / clock・timeline・preview clear は実際の手順を通し、公開前 0、公開後 1 回、cancel 時 0 を検査する。
+DComp の表示瞬間、GPU 初期化の重なりと効果、トレイ / 各 placement の実動作は設計担当の検証と実機確認が必要。
+元の実装を cargo fmt した 2907c7633 は設計担当が core の cargo check 成功を報告。独立レビューは REVISE。
+上記の 2026-12-07 修正差分のコンパイル・テスト・整形検査・再レビュー・実機確認は未実施。
 
 #### `cat = "video"`
 

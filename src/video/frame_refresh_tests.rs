@@ -10,6 +10,10 @@ struct FakePresenter {
     resize_due: bool,
     fail_present: bool,
     canvas: [u8; 3],
+    pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
+    geometry: Option<(u32, u32, display_metadata::VideoOrientation)>,
+    layout_commands: Vec<&'static str>,
+    layout_prepared: usize,
     prepared: Option<VideoScaleRequestIdentity>,
     prepared_presents: usize,
 }
@@ -100,8 +104,9 @@ impl NativeFrameRefreshPresenter for FakePresenter {
     }
     fn set_panorama_pose(
         &mut self,
-        _panorama_pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
+        panorama_pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
     ) -> Result<(), String> {
+        self.pose = panorama_pose;
         Ok(())
     }
     fn set_video_zoom_state(
@@ -155,6 +160,56 @@ impl NativeFrameRefreshPresenter for FakePresenter {
         _centered: bool,
         _kind: crate::feedback::FeedbackKind,
         _linger: Option<crate::feedback::ResolvedFeedbackTiming>,
+    ) {
+    }
+}
+
+impl NativeFrameVisualCommandPresenter for FakePresenter {
+    fn set_overlay_metadata(&mut self, _metadata: Option<native_presenter::NativeOverlayMetadata>) {
+        self.layout_commands.push("metadata");
+    }
+    fn set_overlay_vst3_panel(&mut self, _panel: Option<native_presenter::NativeOverlayVst3Panel>) {
+        self.layout_commands.push("vst3_panel");
+    }
+    fn set_overlay_tile_overlay(
+        &mut self,
+        _overlay: Option<native_presenter::NativeOverlayTileOverlay>,
+    ) {
+        self.layout_commands.push("tile_overlay");
+    }
+    fn prepare_initial_visual_layout(&mut self) -> Result<(), String> {
+        self.layout_prepared += 1;
+        Ok(())
+    }
+    fn set_video_geometry(
+        &mut self,
+        num: u32,
+        den: u32,
+        orientation: display_metadata::VideoOrientation,
+    ) -> Result<(), String> {
+        self.geometry = Some((num, den, orientation));
+        Ok(())
+    }
+    fn set_video_compact(&mut self, _compact: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_overlay_chrome_snapshot(
+        &mut self,
+        _snapshot: NativeChromeSnapshot,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_overlay_seek_strip(
+        &mut self,
+        _strip: Option<native_presenter::NativeOverlaySeekStrip>,
+        _availability: seek_strip::SeekStripMaterialAvailability,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn set_overlay_video_anime4k_state(
+        &mut self,
+        _budget: anime4k_policy::VideoAnime4kBudgetPreset,
+        _status: native_presenter::NativeVideoAnime4kStatus,
     ) {
     }
 }
@@ -615,4 +670,213 @@ fn native_frame_refresh_retirement_stays_bounded_without_completed_fence() {
     assert_eq!(output.retire_len(), 4);
     output.retire_completed(Some(32));
     assert_eq!(output.retire_len(), 0);
+}
+
+#[test]
+fn native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_submit() {
+    let mut h = Harness::new();
+    h.output = NativeFrameOutputContext::new();
+    h.source.queue.push_back(frame(6.0));
+    let pose = Some((
+        crate::panorama::PanoPose::new(0.25, 0.1, 1.0, Default::default()),
+        crate::panorama::PanoUvTransform::IDENTITY,
+    ));
+    let orientation = display_metadata::VideoOrientation::new(90, false);
+    let geometry = Some((4, 3, orientation));
+    let (tx, rx) = native_command_bus(16, Arc::new(AtomicBool::new(false)));
+    tx.send(NativeVideoOutputCommand::SetPanoramaPose {
+        panorama_pose: pose,
+    })
+    .unwrap();
+    tx.send(NativeVideoOutputCommand::SetVideoGeometry {
+        num: 4,
+        den: 3,
+        orientation,
+    })
+    .unwrap();
+    tx.send(NativeVideoOutputCommand::SetVideoCanvasColor { color: [4, 5, 6] })
+        .unwrap();
+    tx.send(NativeVideoOutputCommand::SetVideoCompact { compact: true })
+        .unwrap();
+    let display_color = Some(cvd_snapshot(crate::cvd_sim::CvdSimKind::Tritan, 40));
+    tx.send(NativeVideoOutputCommand::SetDisplayColorTransform {
+        snapshot: display_color.clone(),
+    })
+    .unwrap();
+    tx.send(NativeVideoOutputCommand::SetMetadata { metadata: None })
+        .unwrap();
+    tx.send(NativeVideoOutputCommand::SetVst3Panel { panel: None })
+        .unwrap();
+    tx.send(NativeVideoOutputCommand::SetTileOverlay { tile_overlay: None })
+        .unwrap();
+    let mut pending = std::collections::VecDeque::new();
+    let mut cur_geometry = None;
+    let mut chrome = NativeChromePolicy::default();
+    let mut compact = None;
+    let mut status = native_presenter::NativeVideoAnime4kStatus::Waiting;
+    let mut strip = None;
+    let mut availability = seek_strip::SeekStripMaterialAvailability::Unknown;
+    let failure = Mutex::new(None);
+    let mut timeline =
+        native_startup_timeline::NativeStartupTimeline::new(std::time::Instant::now(), false);
+    let result = prime_initial_native_frame(
+        &mut h.source,
+        &mut h.output,
+        &mut timeline,
+        &AtomicBool::new(false),
+        false,
+        std::time::Instant::now(),
+        |source, frames, frame| {
+            prepare_native_initial_frame_visuals(
+                &rx,
+                &mut pending,
+                &mut h.presenter,
+                source,
+                frames,
+                1,
+                NativeFrameVisualCommandState {
+                    grade: &mut h.grade,
+                    pose: &mut h.pose,
+                    zoom: &mut h.zoom,
+                    canvas: &mut h.canvas,
+                    display_color: &mut h.display_color,
+                    geometry: &mut cur_geometry,
+                    chrome: &mut chrome,
+                    compact: &mut compact,
+                    anime4k_status: &mut status,
+                    strip: &mut strip,
+                    strip_availability: &mut availability,
+                    scale_due: &mut h.scale_due,
+                },
+                &failure,
+                &h.event_tx,
+            )?;
+            assert_eq!(h.presenter.pose, pose);
+            assert_eq!(h.presenter.geometry, geometry);
+            assert_eq!(h.presenter.canvas, [4, 5, 6]);
+            assert_eq!(h.pose, pose);
+            assert_eq!(cur_geometry, geometry);
+            assert_eq!(compact, Some(true));
+            assert_eq!(h.presenter.layout_prepared, 1);
+            assert_eq!(
+                h.presenter.layout_commands,
+                vec!["metadata", "vst3_panel", "tile_overlay"]
+            );
+            assert_eq!(
+                h.presenter.display_color_updates,
+                vec![display_color.clone()]
+            );
+            assert_eq!(h.display_color, display_color);
+            let outcome = h.presenter.present(frame, 1)?;
+            Ok((outcome, h.presenter.completed))
+        },
+    )
+    .unwrap();
+    assert!(result.is_some());
+    assert_eq!(h.presenter.presents, vec![(6.0, 10)]);
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn native_initial_prime_ordered_barrier_preserves_deferred_order_across_attempts() {
+    let mut h = Harness::new();
+    h.output = NativeFrameOutputContext::new();
+    h.source.queue.extend([frame(6.0), frame(7.0)]);
+    let pose = Some((
+        crate::panorama::PanoPose::new(0.5, 0.0, 1.0, Default::default()),
+        crate::panorama::PanoUvTransform::IDENTITY,
+    ));
+    let (tx, rx) = native_command_bus(16, Arc::new(AtomicBool::new(false)));
+    tx.send(NativeVideoOutputCommand::SetChecked { checked: true })
+        .unwrap();
+    tx.send(NativeVideoOutputCommand::SetPanoramaPose {
+        panorama_pose: pose,
+    })
+    .unwrap();
+    tx.send(NativeVideoOutputCommand::SetWindowVisible { visible: false })
+        .unwrap();
+    tx.send(NativeVideoOutputCommand::SetVideoGeometry {
+        num: 2,
+        den: 1,
+        orientation: display_metadata::VideoOrientation::new(180, false),
+    })
+    .unwrap();
+    let mut pending = std::collections::VecDeque::new();
+    let mut geometry = None;
+    let mut chrome = NativeChromePolicy::default();
+    let mut compact = None;
+    let mut status = native_presenter::NativeVideoAnime4kStatus::Waiting;
+    let mut strip = None;
+    let mut availability = seek_strip::SeekStripMaterialAvailability::Unknown;
+    let failure = Mutex::new(None);
+    let mut timeline =
+        native_startup_timeline::NativeStartupTimeline::new(std::time::Instant::now(), false);
+    let mut attempts = 0;
+    let result = prime_initial_native_frame(
+        &mut h.source,
+        &mut h.output,
+        &mut timeline,
+        &AtomicBool::new(false),
+        false,
+        std::time::Instant::now(),
+        |source, frames, frame| {
+            prepare_native_initial_frame_visuals(
+                &rx,
+                &mut pending,
+                &mut h.presenter,
+                source,
+                frames,
+                1,
+                NativeFrameVisualCommandState {
+                    grade: &mut h.grade,
+                    pose: &mut h.pose,
+                    zoom: &mut h.zoom,
+                    canvas: &mut h.canvas,
+                    display_color: &mut h.display_color,
+                    geometry: &mut geometry,
+                    chrome: &mut chrome,
+                    compact: &mut compact,
+                    anime4k_status: &mut status,
+                    strip: &mut strip,
+                    strip_availability: &mut availability,
+                    scale_due: &mut h.scale_due,
+                },
+                &failure,
+                &h.event_tx,
+            )?;
+            attempts += 1;
+            assert_eq!(h.presenter.pose, pose);
+            assert!(h.presenter.geometry.is_none());
+            assert!(geometry.is_none());
+            if attempts == 1 {
+                tx.send(NativeVideoOutputCommand::SetVideoCanvasColor { color: [9; 3] })
+                    .unwrap();
+                return Err("first candidate fails".to_string());
+            }
+            assert_eq!(h.presenter.canvas, [0; 3]);
+            let outcome = h.presenter.present(frame, 1)?;
+            Ok((outcome, h.presenter.completed))
+        },
+    )
+    .unwrap();
+    assert!(result.is_some());
+    assert_eq!(attempts, 2);
+    pending.extend(rx.drain());
+    assert!(matches!(
+        pending.pop_front(),
+        Some(NativeVideoOutputCommand::SetChecked { checked: true })
+    ));
+    assert!(matches!(
+        pending.pop_front(),
+        Some(NativeVideoOutputCommand::SetWindowVisible { visible: false })
+    ));
+    assert!(matches!(
+        pending.pop_front(),
+        Some(NativeVideoOutputCommand::SetVideoGeometry { num: 2, .. })
+    ));
+    assert!(matches!(
+        pending.pop_front(),
+        Some(NativeVideoOutputCommand::SetVideoCanvasColor { color }) if color == [9; 3]
+    ));
+    assert!(pending.is_empty());
 }
