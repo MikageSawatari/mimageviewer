@@ -353,7 +353,9 @@ impl App {
     }
 
     pub(crate) fn enter_erase_mode(&mut self, fs_idx: usize) {
-        if !self.fullscreen_edit_mode_entry_allowed(fs_idx) {
+        if !self.page_edit_tool_entry_allowed(crate::app::PageEditTool::Erase)
+            || !self.fullscreen_edit_mode_entry_allowed(fs_idx)
+        {
             return;
         }
         // 見開きから入った場合は読む順の最初のページへピボット。Single 起動 / 片側のみのページ
@@ -773,7 +775,7 @@ impl App {
         // 旧版は ESC でマスクを DB に保存するだけで inpaint を実行しなかったため、
         // 画像には反映されていないのに次回開くとマスクは残っている、という分かりにくい
         // 状態になっていた。明示破棄したい場合はマスク自体を削除してから抜ける。
-        let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let esc = crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
         if esc {
             if self.erase_tool == EraseTool::Polygon && !self.erase_lasso_points.is_empty() {
                 self.erase_lasso_points.clear();

@@ -124,6 +124,7 @@
 | [next-version-background-color-plan.md](next-version-background-color-plan.md) | 画像・本の余白色と透過画像内背景を分離する設計、回転・別窓・連結の描画契約 |
 | [tray-residency-cpu-spin-investigation.md](tray-residency-cpu-spin-investigation.md) | v2.10.0 のトレイ格納後 main-thread CPU spin の計装結果、producer / consumer、eframe scheduler 根本修正 |
 | [virtual-folders.md](virtual-folders.md) | ZIP/PDF 関連を触るとき。**通常画像との分岐チェックリスト** |
+| [epub-cover-thumbnail-794-plan.md](epub-cover-thumbnail-794-plan.md) | **§1.794 設計中**。未変換の EPUB の本のタイルに、変換 worker の `cover` モードで選んだ表紙画像を出す (変換済みは今までどおり PDF の先頭ページ)。表紙の選び方・音声ジャケットのカタログ行の流用・規模の見積もり |
 | [container-type-icon-plan.md](container-type-icon-plan.md) | §1.697 一覧のフォルダ・書庫・PDF を代表画像ではなく種類アイコンで表示する設定。対象の種類と一覧、要求を省く範囲と省かない利用者、描画の状態置き換え、OFF 時は現在の一覧の NoArt を Pending へ戻す |
 | [folder-representative-plan.md](folder-representative-plan.md) | §1.275/§1.276 のフォルダ自動代表。候補順、ZIP/PDF の既存 cache 再利用、catalog revision と選定 proof、pin key の互換性 |
 | [folder-representative-idle-archive-plan.md](folder-representative-idle-archive-plan.md) | **§1.398 設計案・独立レビュー前・未実装**。表示周辺の ZIP/PDF idle 作成、優先・取消・context 所有、確定否定の永続化と再探索、移行・回帰・性能検証 |
@@ -231,7 +232,7 @@
 | [single-export-thumbnail-plan.md](single-export-thumbnail-plan.md) | §1.888 1 枚の書き出しの EXIF IFD1 除去、PNG Raw profile の共通処理、残る縮小画像の警告。export-888 で実装済み・master 未統合・実機未確認。設計・実装の独立レビュー ACCEPT。44dcac70f は共有 runner の lib (`save_with_metadata::` / `export_batch::tests::` / `ui_dialogs::export_batch::tests::` / `export_dialog::`) 139 件と `export_integration` 23 件が成功 |
 | [batch-export-plan.md](batch-export-plan.md) | **§1.362 段 A〜C のコード・回帰テスト追加、段 C のコンパイル・自動検証未実行**。グリッド選択の一括エクスポート (Ctrl+E) の出力選択・文字/画像の透かし・ロゴ確認と上書き保護、保存形式のプリセット。プリセットは設定一式の値を保存・呼び出し・削除し、設定の持ち運びから除外する |
 | [image-combine-plan.md](image-combine-plan.md) | §1.904 画像の結合。配置・ラベル・描画、専用worker・ダイアログ・一覧入口・設定とプリセット・保存通知。stage Cはcombine.dbへの構成保存・索引・やり直し・置き換え |
-| [flipbook-995-plan.md](flipbook-995-plan.md) | §1.995 パラパラ再生。選択した 2〜1000 枚の画像・ZIP 内画像・PDF ページ・スタックメンバーを全コマ準備して再生する。時刻による位置計算、止めた画像の保持、GPU 予算・worker・固定入力・アプリ全体のモーダルの設計 |
+| [flipbook-995-plan.md](flipbook-995-plan.md) | §1.995 パラパラ再生。選択した 2〜1000 枚の画像・ZIP 内画像・PDF ページ・スタックメンバーを全コマ準備して再生する。時刻による位置計算、止めた画像の保持、GPU 予算・worker・固定入力・アプリ全体のモーダル。§22 は MP4 / GIF 書き出し。§23 は AI 拡大の切り替え、既存の準備での作り直し・コマ除外後の位置・活動 lease・AI 書き出し・予想の残り時間 |
 | [sns-split-export-plan.md](sns-split-export-plan.md) | **P1〜P6 実装済み (2026-09-01)**。1 枚の絵を X / Instagram のカルーセル投稿用に 2〜20 枚へ切り分けて書き出す。`CropSettings` / `export_crop.db` には保存しない**一度きりのモード**として分離し、グループ矩形の操作だけを既存の `CropRect` と共有する。比率固定リサイズは反対辺 / 反対角を固定する共通挙動。**X の隙間を実測** (PC ブラウザ 1.588% / iOS アプリ 1.869% / モバイル Web 2.652%、隙間の絶対値は環境ごとに違う) し、枠幅比 **1.7% 固定**を採用。投稿先は X (3:4 / 1.7%) と Instagram (4:5 / 0%) の 2 択のみ。書き出しはパネルボタンから `ExportEntry` に crop を足し、既存の 1 スナップショット→N ファイル経路へ載せる。2x2 グリッドと縦並びは非対象 |
 | [clipboard-edited-copy-plan.md](clipboard-edited-copy-plan.md) | **§1.261 実装済み・レビュー前 (2026-10-28)**。右クリック「編集を反映した画像をコピー」。Ctrl+E と同じ source + 編集 snapshot の worker 合成を、焼き込み段の設定 (`bake_stage_clipboard`) まで通して CF_DIB へ置く。既存の「画像をクリップボードにコピー」は残す。job は 1 本、mIV 世代と OS のクリップボード世代で後のコピーを上書きしない |
 

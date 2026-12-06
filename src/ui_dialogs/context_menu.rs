@@ -943,6 +943,10 @@ impl crate::app::App {
         action: crate::keymap::KeyAction,
     ) -> bool {
         self.dispatch_copy_key_action_with(ctx, action, |app, ctx, command, target| {
+            #[cfg(test)]
+            if crate::ui_fullscreen::root_key_effect_probe::record(format!("copy:{command:?}")) {
+                return;
+            }
             let _ = app.dispatch_native_grid_context_command(ctx, command, target);
         })
     }
@@ -1368,6 +1372,19 @@ impl crate::app::App {
         folder_command_target: Option<PathBuf>,
         surface: ContextMenuSurface,
     ) -> NativeGridContextMenuOutcome {
+        #[cfg(all(test, windows))]
+        if surface == ContextMenuSurface::Fullscreen
+            && let Some(result) =
+                crate::app::native_video_context_menu_tests::intercept_native_fullscreen_menu(
+                    idx, pos,
+                )
+        {
+            return NativeGridContextMenuOutcome::Consumed {
+                nav: None,
+                close_fullscreen: result.close,
+                script_slot: result.script_slot,
+            };
+        }
         let Some(hwnd) = self.main_hwnd else {
             return NativeGridContextMenuOutcome::Fallback;
         };

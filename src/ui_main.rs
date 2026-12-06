@@ -23,7 +23,7 @@ use crate::settings::{
     DetailsColumnId, DetailsColumnWidth, DetailsRowStyle, DetailsSelectionBarMode,
     DetailsSizeDisplayMode, DetailsSortKey, FacetCalendarDate, FacetDatePreset,
     FacetDurationPreset, FacetEditFlag, FacetItemKind, FacetSizePreset, FacetSizeUnit,
-    FacetSizeValue, FacetTagMode, GridClickSelectionMode, GridViewMode,
+    FacetSizeValue, FacetTagMode, FacetTagSort, GridClickSelectionMode, GridViewMode,
 };
 use crate::tag_view::{TagViewMenuChoice, tag_view_menu_sections};
 
@@ -1044,6 +1044,33 @@ fn show_checked_selection_overlay(
                 });
         });
     clear_clicked
+}
+
+struct AddressBarOutput {
+    navigation: Option<AddressBarNav>,
+    input_band: Option<(egui::Response, egui::Rect)>,
+}
+
+/// Extend only vertically, using the completed input row and section geometry.
+/// Only the first/last row inherits the section's outer padding when wrapped.
+fn address_input_band_rect(
+    input: egui::Rect,
+    row: egui::Rect,
+    controls: egui::Rect,
+    section: egui::Rect,
+) -> egui::Rect {
+    egui::Rect::from_x_y_ranges(
+        input.x_range(),
+        (if row.top() <= controls.top() {
+            section.top()
+        } else {
+            row.top()
+        })..=(if row.bottom() >= controls.bottom() {
+            section.bottom()
+        } else {
+            row.bottom()
+        }),
+    )
 }
 
 /// 📌 ボタン描画用の状態スナップショット。`render_address_bar` 入口で 1 度算出する。
@@ -2354,7 +2381,9 @@ fn show_ai_facet_choices<R>(
     choice_count: usize,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    if choice_count <= AI_FACET_MENU_VISIBLE_ROWS {
+    let natural_height = ai_facet_choice_body_height(ui, choice_count);
+    let max_height = menu_scroll_body_max_height(ui);
+    if choice_count <= AI_FACET_MENU_VISIBLE_ROWS && natural_height <= max_height {
         return ui
             .scope(|ui| {
                 ui.set_width(AI_FACET_MENU_WIDTH);
@@ -2363,22 +2392,34 @@ fn show_ai_facet_choices<R>(
             .inner;
     }
 
-    let body_height = ai_facet_choice_body_height(ui, choice_count);
+    let body_height = natural_height.min(max_height);
     ui.allocate_ui_with_layout(
         egui::vec2(AI_FACET_MENU_WIDTH, body_height),
         egui::Layout::top_down(egui::Align::LEFT),
         |ui| {
             ui.set_min_height(body_height);
             ui.set_width(AI_FACET_MENU_WIDTH);
-            egui::ScrollArea::vertical()
+            let output = egui::ScrollArea::vertical()
                 .scroll_source(egui::scroll_area::ScrollSource {
                     drag: egui::scroll_area::DragScroll::Always,
                     ..Default::default()
                 })
                 .max_height(body_height)
+                .min_scrolled_height(0.0)
                 .auto_shrink([false, false])
-                .show(ui, add_contents)
-                .inner
+                .show(ui, add_contents);
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("ai_facet_choice_scroll_layout"),
+                    (
+                        output.inner_rect,
+                        output.content_size,
+                        output.state.clamped_offset(),
+                    ),
+                )
+            });
+            output.inner
         },
     )
     .inner
@@ -2392,13 +2433,22 @@ fn facet_choice_body_height(ui: &egui::Ui, choice_count: usize) -> f32 {
     row_h * rows + gaps + spacing.item_spacing.y * 2.0 + 4.0
 }
 
+/// Input is already in tag-key order; stable count sorting preserves that order for ties.
+fn sort_facet_tag_choices<T>(choices: &mut [T], sort: FacetTagSort, count: impl Fn(&T) -> usize) {
+    if sort == FacetTagSort::Count {
+        choices.sort_by_key(|choice| std::cmp::Reverse(count(choice)));
+    }
+}
+
 fn show_virtualized_facet_choice_rows(
     ui: &mut egui::Ui,
     width: f32,
     choice_count: usize,
     mut add_row: impl FnMut(&mut egui::Ui, usize),
 ) {
-    if choice_count <= FACET_CHOICE_MENU_VISIBLE_ROWS {
+    let natural_height = facet_choice_body_height(ui, choice_count);
+    let max_height = menu_scroll_body_max_height(ui);
+    if choice_count <= FACET_CHOICE_MENU_VISIBLE_ROWS && natural_height <= max_height {
         ui.scope(|ui| {
             ui.set_width(width);
             for idx in 0..choice_count {
@@ -2411,7 +2461,7 @@ fn show_virtualized_facet_choice_rows(
     let spacing = ui.spacing();
     // show_rows adds item_spacing itself; the drawing allocates only row_h.
     let row_h = spacing.interact_size.y.max(22.0);
-    let body_height = facet_choice_body_height(ui, choice_count);
+    let body_height = natural_height.min(max_height);
     ui.allocate_ui_with_layout(
         egui::vec2(width, body_height),
         egui::Layout::top_down(egui::Align::LEFT),
@@ -2424,6 +2474,7 @@ fn show_virtualized_facet_choice_rows(
                     ..Default::default()
                 })
                 .max_height(body_height)
+                .min_scrolled_height(0.0)
                 .auto_shrink([false, false])
                 .show_rows(ui, row_h, choice_count, |ui, row_range| {
                     ui.set_width(width);
@@ -2653,7 +2704,7 @@ mod sticky_settings_menu_header_tests {
 }
 
 // Area repositions a popup inside content_rect, but does not constrain its content.
-// Leave the column menu's placement slack around the anchor. total_margin includes
+// Leave placement slack around the anchor. total_margin includes
 // menu padding, outer margin and stroke; the cursor includes all preceding row gaps.
 fn menu_scroll_body_max_height(ui: &egui::Ui) -> f32 {
     let frame_height = ui
@@ -12291,7 +12342,7 @@ impl App {
         if let Some(id) = smart_folder_open {
             let refresh =
                 self.items_are_smart_folder_view && self.current_smart_folder_id == Some(id);
-            self.open_smart_folder_staged(id, refresh);
+            self.open_smart_folder_from_navigation(id, refresh);
         }
 
         (fav_nav, sort_changed)
@@ -13686,6 +13737,7 @@ impl App {
         let current_toolbar_drive_key = self.current_toolbar_drive_key();
         let mut toolbar_drive_action = None;
         let mut toolbar_address_nav = None;
+        let mut address_input_band = None;
         let mut toolbar_smart_folder_open: Option<uuid::Uuid> = None;
         let mut toolbar_sort_changed = false;
         let mut toolbar_sort_reload_requested = false;
@@ -14846,7 +14898,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     ui.set_style(folder_style.clone());
                     let response = self.render_address_bar(ui, toolbar_new_row.contains(&section), &last_section_anchors);
                     ui.set_style(toolbar_style);
-                    toolbar_address_nav = response.inner;
+                    toolbar_address_nav = response.inner.navigation;
+                    address_input_band = response.inner.input_band;
                     current_section_anchors.push((section, response.response.rect));
                 }
                 TS::Unknown => {}
@@ -14875,6 +14928,16 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             });
             // テスト等から参照する、今 pass のツールバー本体の矩形。
             self.toolbar_content_rect = Some(scope_resp.response.rect);
+            // §1.748: only a primary click owned by the background may focus the
+            // address band's vertical padding. Child controls keep their hits.
+            if scope_resp.response.clicked_by(egui::PointerButton::Primary)
+                && let Some((field, band)) = address_input_band.as_ref()
+                && field.enabled()
+                && scope_resp.response.interact_pointer_pos().is_some_and(|pos| band.contains(pos))
+            {
+                crate::ime_focus::request_singleline_focus(field);
+                self.address_has_focus = field.has_focus();
+            }
             // 全行の空白でセクション表示メニューを開く。「既定に戻す」は出さない。
             show_sticky_context_menu(&scope_resp.response, |ui| {
                 self.draw_toolbar_visibility_menu(ui, false, true);
@@ -15002,7 +15065,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if let Some(id) = toolbar_smart_folder_open {
             let refresh =
                 self.items_are_smart_folder_view && self.current_smart_folder_id == Some(id);
-            self.open_smart_folder_staged(id, refresh);
+            self.open_smart_folder_from_navigation(id, refresh);
         }
 
         // (旧) VST3 プラグイン管理ボタンの click handler はツールバーボタン削除に伴い撤去。
@@ -17181,7 +17244,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     }
                     let auto_context = self.auto_tag_read_context();
                     let query_key = crate::tags_db::normalize_tag_key(&self.facet_tag_search_query);
-                    let auto_choices = auto_counts
+                    let mut auto_choices = auto_counts
                         .into_iter()
                         .filter_map(|(tag, count)| {
                             facet_auto_tag_choice(tag, count, &query_key, auto_context.as_ref())
@@ -17308,12 +17371,32 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             &mut self.facet_tag_search_query,
                         );
                     });
+                    let mut sort = self.settings.facet_tag_sort;
+                    ui.horizontal(|ui| {
+                        ui.label("並び:");
+                        ui.selectable_value(
+                            &mut sort,
+                            FacetTagSort::Name,
+                            FacetTagSort::Name.label(),
+                        );
+                        ui.selectable_value(
+                            &mut sort,
+                            FacetTagSort::Count,
+                            FacetTagSort::Count.label(),
+                        );
+                    });
+                    if sort != self.settings.facet_tag_sort {
+                        self.settings.facet_tag_sort = sort;
+                        self.settings.save();
+                    }
                     ui.separator();
                     if choices.is_empty() && auto_choices.is_empty() {
                         ui.label("タグ候補なし");
                     } else {
                         let choice_count = choices.len() + auto_choices.len();
-                        let choices = choices.into_iter().collect::<Vec<_>>();
+                        let mut choices = choices.into_iter().collect::<Vec<_>>();
+                        sort_facet_tag_choices(&mut choices, sort, |(_, (_, count))| *count);
+                        sort_facet_tag_choices(&mut auto_choices, sort, |(_, _, count)| *count);
                         show_virtualized_facet_choice_rows(
                             ui,
                             TAG_FACET_MENU_WIDTH,
@@ -18381,7 +18464,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         ui: &mut egui::Ui,
         new_row: bool,
         last_anchors: &[(crate::settings::ToolbarSectionId, egui::Rect)],
-    ) -> egui::InnerResponse<Option<AddressBarNav>> {
+    ) -> egui::InnerResponse<AddressBarOutput> {
         let ctx = &ui.ctx().clone();
 
         let enter_pressed = self.dialog_enter_pressed(ctx);
@@ -18624,6 +18707,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 former_toolbar_frame.fill,
             );
         }
+        let mut input_response = None;
+        let mut input_row = egui::Rect::NOTHING;
+        let mut controls_rect = egui::Rect::NOTHING;
         let result = crate::ui_toolbar_layout::flexible_section(
             ui,
             minimum_width,
@@ -18640,7 +18726,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 let mut subfolder_expansion_button_clicked = false;
                 // 検索中の ⬆ ボタン (検索仮想階層を 1 段ドリルアップ) を closure 後に適用。
                 let mut search_drill_up = false;
-                crate::ui_toolbar_layout::folder_controls(ui, compact, |ui| {
+                let controls = crate::ui_toolbar_layout::folder_controls(ui, compact, |ui| {
                     // 左端のラベルを右クリックすると、フォルダバーの設定メニューを開く
                     // (他のツールバーセクションと操作を揃える。実機フィードバック 2026-06-20)。
                     let folder_label_response = ui
@@ -19324,6 +19410,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                 crate::ui_helpers::singleline_text_edit_context_menu(ui, &mut output, &mut self.address);
                                             }
                                             let resp = output.response.response;
+                                            input_response = Some(resp.clone());
                                             if let Some(index) = picked {
                                                 self.finish_text_input_submit(ctx, resp.id);
                                                 if let Some(path) =
@@ -19390,11 +19477,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                             }
                                         },
                                     );
+                                    // The RTL tail owns this actual row, including
+                                    // taller neighboring controls, even in compact layouts.
+                                    input_row = ui.cursor();
                                 }
                             }
                         },
                     );
                 });
+                controls_rect = controls.response.rect;
                 ui.add_space(3.0);
                 // pin ボタンクリックは closure 抜けてから処理する (App ミュータブル借用が必要)
                 match pin_click {
@@ -19460,7 +19551,21 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if let Some(request) = open_preferences {
             self.open_preferences_request(request);
         }
-        result
+        egui::InnerResponse {
+            inner: AddressBarOutput {
+                navigation: result.inner,
+                input_band: input_response.map(|field| {
+                    let band = address_input_band_rect(
+                        field.rect,
+                        input_row,
+                        controls_rect,
+                        result.response.rect,
+                    );
+                    (field, band)
+                }),
+            },
+            response: result.response,
+        }
     }
 
     // ── 検索バー ─────────────────────────────────────────────────────
@@ -25623,6 +25728,333 @@ mod content_category_facet_tests {
 #[cfg(test)]
 mod facet_filter_bar_tests {
     use super::*;
+
+    #[test]
+    fn facet_tag_sort_name_preserves_input_order() {
+        let mut choices = [("z", 0), ("a", 9), ("b", 3)];
+        let original = choices;
+        sort_facet_tag_choices(&mut choices, FacetTagSort::Name, |_| {
+            panic!("name order must not inspect counts")
+        });
+        assert_eq!(choices, original);
+    }
+
+    #[test]
+    fn facet_tag_sort_count_descending_places_zero_candidates_last() {
+        let mut choices = [("a", 0), ("b", 2), ("c", 7), ("d", 0), ("e", 1)];
+        sort_facet_tag_choices(&mut choices, FacetTagSort::Count, |(_, count)| *count);
+        assert_eq!(choices, [("c", 7), ("b", 2), ("e", 1), ("a", 0), ("d", 0)]);
+    }
+
+    #[test]
+    fn facet_tag_sort_count_preserves_input_order_for_ties() {
+        // Display names need not have the same order as the input's normalized tag keys.
+        let mut choices = [("z", 2), ("a", 2), ("y", 3), ("b", 3)];
+        sort_facet_tag_choices(&mut choices, FacetTagSort::Count, |(_, count)| *count);
+        assert_eq!(choices, [("y", 3), ("b", 3), ("z", 2), ("a", 2)]);
+    }
+
+    #[test]
+    fn facet_tag_sort_count_keeps_manual_and_ai_groups_separate() {
+        let mut manual = [("a", 1), ("b", 4)];
+        let mut auto = [("ai_a", 3), ("ai_b", 9)];
+        sort_facet_tag_choices(&mut manual, FacetTagSort::Count, |(_, count)| *count);
+        sort_facet_tag_choices(&mut auto, FacetTagSort::Count, |(_, count)| *count);
+        assert_eq!(
+            manual.into_iter().chain(auto).collect::<Vec<_>>(),
+            [("b", 4), ("a", 1), ("ai_b", 9), ("ai_a", 3)]
+        );
+    }
+
+    #[test]
+    fn facet_tag_sort_menu_changes_order_without_refiltering() {
+        use egui_kittest::kittest::Queryable;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let mut app = setup_app_for_test();
+        app.settings.facet_filter = Default::default();
+        app.settings.facet_filter.tags.insert("alpha".into());
+        app.settings.facet_filter.auto_tags.insert("zz_ai".into());
+        app.settings.facet_tag_sort = FacetTagSort::Name;
+        app.settings.tags.clear();
+        app.facet_tag_search_query.clear();
+        app.facet_tag_counts_cache = Some((
+            BTreeMap::from([("alpha".into(), 1), ("beta".into(), 3), ("gamma".into(), 3)]),
+            0,
+        ));
+        let before_filter = app.settings.facet_filter.clone();
+        let before_visible = app.visible_indices.clone();
+        let before_counts = app.facet_tag_counts_cache.clone();
+        let app = Rc::new(RefCell::new(app));
+        let draw_app = Rc::clone(&app);
+        let changed = Rc::new(Cell::new(false));
+        let draw_changed = Rc::clone(&changed);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, 600.0))
+            .build_ui(move |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    // The bar uses this return value to decide whether to refilter.
+                    let changed = draw_app.borrow_mut().draw_facet_tag_menu(ui);
+                    draw_changed.set(draw_changed.get() || changed);
+                });
+            });
+        harness.run();
+        harness.get_by_label("タグ (2)").click();
+        harness.run();
+
+        let painted_rows = |shapes: &[egui::epaint::ClippedShape]| {
+            let mut text = String::new();
+            for shape in shapes {
+                collect_shape_text(&shape.shape, &mut text);
+            }
+            text.lines()
+                .filter(|line| {
+                    (line.starts_with('#') || line.starts_with("AI #")) && line.ends_with(')')
+                })
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let name_order = ["#alpha (1)", "#beta (3)", "#gamma (3)", "AI #zz_ai (0)"];
+        assert_eq!(painted_rows(&harness.output().shapes), name_order);
+        for (sort, expected) in [
+            (
+                FacetTagSort::Count,
+                ["#beta (3)", "#gamma (3)", "#alpha (1)", "AI #zz_ai (0)"],
+            ),
+            (FacetTagSort::Name, name_order),
+        ] {
+            harness.get_by_label(sort.label()).click();
+            harness.run();
+            assert_eq!(app.borrow().settings.facet_tag_sort, sort);
+            assert_eq!(painted_rows(&harness.output().shapes), expected);
+            assert!(!changed.get(), "display order must not trigger refiltering");
+            let app = app.borrow();
+            assert_eq!(app.settings.facet_filter, before_filter);
+            assert_eq!(app.visible_indices, before_visible);
+            assert_eq!(app.facet_tag_counts_cache, before_counts);
+        }
+    }
+
+    fn facet_choice_scroll_layout(
+        ctx: &egui::Context,
+        key: &'static str,
+    ) -> Option<crate::test_ui::scroll_layout::ScrollLayout> {
+        ctx.data(|data| {
+            data.get_temp::<(egui::Rect, egui::Vec2, egui::Vec2)>(egui::Id::unique(key))
+        })
+        .map(
+            |(inner, content, offset)| crate::test_ui::scroll_layout::ScrollLayout {
+                inner,
+                content,
+                offset,
+            },
+        )
+    }
+
+    fn painted_facet_choice_rect(
+        shapes: &[egui::epaint::ClippedShape],
+        label: &str,
+    ) -> Option<egui::Rect> {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|shape| find(&shape.shape, label))
+    }
+
+    fn assert_facet_tag_menu_height(height: f32, choice_count: usize, scrolls: bool) {
+        use crate::test_ui::scroll_layout::HeightExpectation;
+        use egui_kittest::kittest::Queryable;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let mut app = setup_app_for_test();
+        app.settings.facet_filter = Default::default();
+        app.settings.facet_tag_sort = FacetTagSort::Name;
+        app.settings.tags.clear();
+        app.facet_tag_search_query.clear();
+        app.facet_tag_counts_cache = Some((
+            (0..choice_count)
+                .map(|idx| (format!("tag-{idx:02}"), 1))
+                .collect(),
+            0,
+        ));
+        let app = Rc::new(RefCell::new(app));
+        let wheel_remaining = Rc::new(Cell::new(false));
+        let draw_wheel_remaining = Rc::clone(&wheel_remaining);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, height))
+            .build_ui(move |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    assert!(!app.borrow_mut().draw_facet_tag_menu(ui));
+                    draw_wheel_remaining.set(ui.input(|input| {
+                        input.smooth_scroll_delta != egui::Vec2::ZERO
+                            || input
+                                .events
+                                .iter()
+                                .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                    }));
+                });
+            });
+        harness.run();
+        harness.get_by_label("タグ").click();
+        harness.run();
+        let viewport = harness.ctx.content_rect();
+        let pixels_per_point = harness.ctx.pixels_per_point();
+        let tolerance = 1.0 / pixels_per_point;
+        let before = facet_choice_scroll_layout(&harness.ctx, "facet_choice_scroll_layout");
+        if !scrolls {
+            assert!(
+                before.is_none(),
+                "a fitting short list must not create a ScrollArea"
+            );
+            for idx in 0..choice_count {
+                let rect = painted_facet_choice_rect(
+                    &harness.output().shapes,
+                    &format!("#tag-{idx:02} (1)"),
+                )
+                .expect("all short-list candidates must be painted");
+                assert!(viewport.expand(tolerance).contains_rect(rect), "{rect:?}");
+            }
+            return;
+        }
+        let before = before.expect("overflowing candidates must create a ScrollArea");
+        before.assert_height(HeightExpectation::Scrolls, viewport, pixels_per_point);
+        let sort_header = harness.get_by_label("並び:").rect();
+        assert!(sort_header.bottom() <= before.inner.top() + tolerance);
+        let last_label = format!("#tag-{:02} (1)", choice_count - 1);
+        assert!(
+            painted_facet_choice_rect(&harness.output().shapes, &last_label)
+                .is_none_or(|rect| !before.inner.expand(tolerance).contains_rect(rect))
+        );
+
+        harness.hover_at(before.inner.center());
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -4000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.step();
+        assert!(
+            !wheel_remaining.get(),
+            "popup wheel must not reach the grid"
+        );
+        // Advance wheel smoothing and delayed tooltip passes before checking geometry.
+        harness.run_steps(8);
+        let after = facet_choice_scroll_layout(&harness.ctx, "facet_choice_scroll_layout").unwrap();
+        after.assert_height(HeightExpectation::Scrolls, viewport, pixels_per_point);
+        after.assert_scrolled_to_end(before, pixels_per_point);
+        let last = painted_facet_choice_rect(&harness.output().shapes, &last_label)
+            .expect("last candidate must be painted after scrolling");
+        assert!(
+            after.inner.expand(tolerance).contains_rect(last),
+            "last candidate clipped: {last:?}"
+        );
+        assert_eq!(harness.get_by_label("並び:").rect(), sort_header);
+    }
+
+    #[test]
+    fn facet_tag_menu_short_window_scrolls_to_last_candidate() {
+        for count in [10, 26] {
+            assert_facet_tag_menu_height(360.0, count, true);
+        }
+    }
+
+    #[test]
+    fn facet_tag_menu_tall_window_keeps_short_list_unscrolled() {
+        for count in [10, FACET_CHOICE_MENU_VISIBLE_ROWS] {
+            assert_facet_tag_menu_height(900.0, count, false);
+        }
+    }
+
+    fn assert_ai_facet_menu_height(height: f32, choice_count: usize, scrolls: bool) {
+        use crate::test_ui::scroll_layout::HeightExpectation;
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, height))
+            .build_ui(move |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    let (response, _) = egui::containers::menu::MenuButton::new("AIモデル")
+                        .config(sticky_facet_menu_config())
+                        .ui(ui, |ui| {
+                            prepare_ai_facet_menu_popup(ui);
+                            ui.label("すべて");
+                            ui.separator();
+                            show_ai_facet_choices(ui, choice_count, |ui| {
+                                for idx in 0..choice_count {
+                                    ui.checkbox(&mut false, format!("model-{idx:02}"));
+                                }
+                            });
+                        });
+                    suppress_menu_button_wheel_passthrough(ui.ctx(), &response);
+                });
+            });
+        harness.run();
+        harness.get_by_label("AIモデル").click();
+        harness.run();
+        let viewport = harness.ctx.content_rect();
+        let pixels_per_point = harness.ctx.pixels_per_point();
+        let tolerance = 1.0 / pixels_per_point;
+        let before = facet_choice_scroll_layout(&harness.ctx, "ai_facet_choice_scroll_layout");
+        if !scrolls {
+            assert!(
+                before.is_none(),
+                "a fitting AI list must not create a ScrollArea"
+            );
+            for idx in 0..choice_count {
+                let rect = harness.get_by_label(&format!("model-{idx:02}")).rect();
+                assert!(viewport.expand(tolerance).contains_rect(rect), "{rect:?}");
+            }
+            return;
+        }
+        let before = before.expect("overflowing AI candidates must create a ScrollArea");
+        before.assert_height(HeightExpectation::Scrolls, viewport, pixels_per_point);
+        harness.hover_at(before.inner.center());
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -4000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        // Wheel smoothing needs more passes than the default idle-settle budget.
+        harness.run_steps(8);
+        let after =
+            facet_choice_scroll_layout(&harness.ctx, "ai_facet_choice_scroll_layout").unwrap();
+        after.assert_height(HeightExpectation::Scrolls, viewport, pixels_per_point);
+        after.assert_scrolled_to_end(before, pixels_per_point);
+        let last = harness
+            .get_by_label(&format!("model-{:02}", choice_count - 1))
+            .rect();
+        assert!(
+            after.inner.expand(tolerance).contains_rect(last),
+            "last AI candidate clipped: {last:?}"
+        );
+    }
+
+    #[test]
+    fn ai_facet_menu_short_window_scrolls_to_last_candidate() {
+        for (height, count) in [(120.0, 10), (180.0, 10), (180.0, 20)] {
+            assert_ai_facet_menu_height(height, count, true);
+        }
+    }
+
+    #[test]
+    fn ai_facet_menu_tall_window_keeps_short_list_unscrolled() {
+        assert_ai_facet_menu_height(900.0, 10, false);
+    }
 
     #[test]
     fn auto_tag_facet_choices_match_both_languages_in_every_name_mode() {

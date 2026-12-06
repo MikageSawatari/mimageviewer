@@ -6170,7 +6170,8 @@ impl App {
                 "gamepad_smart_folder_nav",
                 Some(&format!("definition_id={definition_id}")),
             );
-            self.open_smart_folder_staged(definition_id, false);
+            let cause = self.smart_folder_selection_auto_aspect_reset_cause(definition_id);
+            self.open_smart_folder_staged_with_cause(definition_id, false, cause);
             ctx.request_repaint();
         }
         None
@@ -8915,7 +8916,7 @@ impl App {
         {
             match &action {
                 RingActionId::ImageToggleMetadata => {
-                    self.toggle_depth_panel();
+                    self.toggle_depth_panel(ctx);
                     ctx.request_repaint();
                     return None;
                 }
@@ -12113,6 +12114,111 @@ mod tests {
         GAMEPAD_LIST_VISIBLE_ROWS, GamepadListPickerHeading,
         draw_gamepad_list_picker_overlay_layout, draw_gamepad_ring_picker_overlay_layout,
     };
+
+    #[test]
+    fn auto_aspect_gamepad_start_accept_keeps_same_root_guard_and_other_root_navigation() {
+        use crate::gamepad::PadButton;
+        use crate::ring_shortcut::GamepadFavoritePickerTab;
+        use crate::settings::{SmartFolderDefinition, SmartFolderRule, ThumbAspect};
+        use std::time::{Duration, Instant};
+
+        fn settle(app: &mut crate::app::App, ctx: &egui::Context, id: uuid::Uuid) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                app.poll_sidecar_restore(ctx);
+                app.poll_smart_folder(ctx);
+                if !app.smart_folder_busy() && !app.sidecar_restore_active() {
+                    assert!(app.items_are_smart_folder_view);
+                    assert_eq!(app.current_smart_folder_id, Some(id));
+                    assert_eq!(app.items.len(), 1);
+                    return;
+                }
+                assert!(Instant::now() < deadline, "Smart root did not settle");
+                std::thread::yield_now();
+            }
+        }
+
+        fn press(app: &mut crate::app::App, ctx: &egui::Context, button: PadButton) {
+            // Real button dispatch, excluding only the native foreground/device polling gate.
+            assert!(
+                app.dispatch_gamepad_button(
+                    ctx,
+                    super::PadAction {
+                        operation_id: super::PadOperationId::unassigned(),
+                        button,
+                        kind: super::PadActionKind::Press,
+                    }
+                )
+                .is_none()
+            );
+        }
+
+        for other_definition in [false, true] {
+            let mut env = crate::app::setup_app_for_test();
+            env.settings.thumb_aspect_auto = true;
+            env.auto_aspect_cache_db = None;
+            let mut definitions = Vec::new();
+            for index in 0..2 {
+                let source = env.tmp.path().join(format!("smart-pad-{index}"));
+                std::fs::create_dir(&source).unwrap();
+                image::RgbImage::new(2, 3)
+                    .save(source.join("page.png"))
+                    .unwrap();
+                let mut definition = SmartFolderDefinition::new(format!("Pad {index}"));
+                definition
+                    .rules
+                    .push(SmartFolderRule::new(source, true, Default::default()));
+                definitions.push(definition);
+            }
+            let first = definitions[0].id;
+            let target = definitions[usize::from(other_definition)].id;
+            env.settings.smart_folders = definitions;
+            let ctx = egui::Context::default();
+            env.open_smart_folder_from_navigation(first, false);
+            settle(&mut env, &ctx, first);
+            let started = Instant::now() - Duration::from_secs(2);
+            env.auto_aspect.generation_started_at = Some(started);
+            env.last_input_at = Some(Instant::now());
+            let generation = env.items_generation;
+
+            press(&mut env, &ctx, PadButton::Start);
+            let picker = env.gamepad_favorite_picker.as_ref().unwrap();
+            assert_eq!(picker.tab, GamepadFavoritePickerTab::SmartFolders);
+            assert_eq!(picker.smart_folders.selected, 0);
+            if other_definition {
+                press(&mut env, &ctx, PadButton::DPadDown);
+            }
+            let accept_input = Instant::now();
+            press(&mut env, &ctx, PadButton::South);
+            assert!(env.gamepad_favorite_picker.is_none());
+            assert!(env.last_input_at.unwrap() >= accept_input);
+            settle(&mut env, &ctx, target);
+            assert_ne!(env.items_generation, generation);
+            assert_eq!(env.auto_aspect.items_generation, env.items_generation);
+            if other_definition {
+                assert!(env.auto_aspect.generation_started_at.unwrap() >= accept_input);
+            } else {
+                assert_eq!(env.auto_aspect.generation_started_at, Some(started));
+                // Keep the accepted input young independently of worker duration.
+                env.last_input_at = Some(Instant::now());
+            }
+            env.auto_aspect.reset_decision_only();
+            env.auto_aspect.samples.clear();
+            env.auto_aspect.samples.insert(0, 1.5);
+            env.thumbnails
+                .fill(crate::grid_item::ThumbnailState::Failed);
+            env.maybe_apply_auto_aspect(false);
+            if other_definition {
+                assert_eq!(env.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+            } else {
+                assert_eq!(env.auto_aspect.current, None);
+                assert!(env.auto_aspect.streak.is_none());
+                env.last_input_at = Some(Instant::now() - Duration::from_millis(510));
+                env.maybe_apply_auto_aspect(false);
+                assert_eq!(env.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+            }
+        }
+    }
 
     #[test]
     fn location_jump_key_ring_and_gamepad_picker_transport_targets_during_search() {

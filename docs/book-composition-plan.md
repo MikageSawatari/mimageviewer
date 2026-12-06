@@ -333,6 +333,27 @@ facet/検索欄でさらに減った列やRemoteの件数/bytes制限による�
 再現は `physical_extension_named_directories_use_folder_scope_418` と
 `extension_named_directory_defaults_match_plain_folder_418`。実行での確認は設計担当が行う。
 
+マージ追補（2026-12-06、master `c2ee3c3d7`、競合解消済み・未取り込み）:
+利用者決定で§1.418はv5.15.0へ取り込む。今回の作業はブランチへのmasterマージの競合解消で、
+masterへ取り込んだ記録ではない。ビルド・テスト・commitは設計担当が行う。
+- §1.1004の `AutoAspectResetCause` はmasterのmatchを保持し、PDF proofを受ける
+  `start_open_path_classification_owned_at_stage_with_pdf_proof` の中で要求から一度決め、
+  `MainListNavigation` へ渡す。通常wrapperとPDF専用入口の両方が同じ決定を通る。
+- 一覧採用はscan signatureから `PhysicalSourceKind::from_directory_scan` を求め、
+  `page_order_locked_for_items` の第4引数に渡す。その結果 `spread_book_locked` を
+  masterの `SpreadBookClassification` と見開き既定値で共有し、recipeにも同じ物理種類を渡す。
+- container hydration/importの復元はmasterの `current_spread_restore_inputs` /
+  `SpreadRestoreDefaults::resolve_optional` とdocument方向追従をそのまま使う。
+  ブランチの旧 `physical_folder_defaults` 計算へ戻さない。実フォルダの種別は採用済みの
+  `PhysicalDirectory` と分類情報から復元へ届くので、この旧計算内のDirectory引数は不要になる。
+- master追加のclassificationフィールドを持つ `PhysicalDirectory` について、現在種類resolverと
+  Stack回帰の旧key-only patternを `{ key, .. }` に合わせる。masterの分類情報は捨てない。
+- master新規のauto-aspect回帰が呼ぶPDF prepared-pages APIにも、fixtureで作成済みのFile証拠を渡す。APIの引数だけを合わせ、Reload原因・pending・履歴の期待は変更しない。
+- 両親のplain_folder_spread回帰を併存させる。全9個のpage_order呼び出し（製品2・テスト7）を静的照合し、
+  新規採用側はscan由来、現在一覧側は採用済み種類、実フォルダ回帰はDirectory、path-only fixtureはPathOnlyを維持する。
+§1.897のROOT入力と§1.988のAI許可保存を含むmaster側の処理は変更しない。
+今回のcargo・製品起動・commitは未実施であり、マージ後の実行確認は設計担当が行う。
+
 入口と利用先の棚卸し: 通常open・ツリー・履歴・検索/Collection/Smartの物理子・更新/並べ替えの
 directory scanは共通installへ入る。Stackも走査signatureを引き継ぎ、同sourceの集約/flat投影では
 既存の `SpreadPresentationSource` を行と一緒に保持する（`swap_stack_view_items`）。見開き既定と一覧/パッドの
@@ -855,6 +876,11 @@ UIでSQLiteを読む、現在mountの本から推測する、列生成で全本�
 連結のスクロールは明示navを経由しないため、可視候補からの要求とpaint境界を§6.2で具体化する。
 サムネ/通常prefetchは従来どおりで、画像取得とfullscreen提示の許可を同一視しない。
 飛ばしたページを「読んだ」と記録せず、保存通知で既存表示を回収するlive refreshはしない。
+
+§1.831 (2026-12-05、fix-831-deferred-slice、未取り込み): 確認待ちの手動 Split / slice 付き Wrap は、待ちなしと同じ側へ着地する。
+FullscreenNavigation / ContinuousSeek の typed route が `Option<PageSlice>` を所有し、許可需要・内部再照合・再開まで運ぶ。
+同期と再開の側の確定は受理済み target に対する共通 helper に集約し、Hidden で別 source へ移るときは側を消去する。
+置換・取消・世代 / context の退役は既存 OpenIntent の寿命に従う。実装・未実行テストの記録は [スクロールとページ送りの設計 §11](fullscreen-scroll-page-turn-plan.md#11-実装記録)。
 
 保存で現在anchorがHiddenになる**全更新対象Book context** (editor元窓、同一本の兄弟、parked/退避Bookの
 後の復帰を含む) は同じ着地規則を使う (Q5決定)。結果列はQ16で保存時更新の対象外。

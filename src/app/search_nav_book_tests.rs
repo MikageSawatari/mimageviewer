@@ -2,7 +2,9 @@
 #![cfg(windows)]
 
 use super::*;
-use crate::collection_store::{CollectionId, CollectionStoreRuntime};
+use crate::collection_store::{
+    CollectionId, CollectionSnapshot, CollectionStoreClient, CollectionStoreRuntime,
+};
 use crate::ring_shortcut::{RingActionId, RingShortcutContext};
 use crate::ui_main::AddressBarNav;
 use egui_kittest::kittest::Queryable;
@@ -245,16 +247,12 @@ fn search_nav_book_cold_collection_catalog_reenters_the_shared_prepared_open() {
     for kind in 0..4 {
         let mut app = fixture(Some(kind));
         let origin = app.tmp.path().join("pre-search");
-        // Starting the runtime leaves its first catalog read outstanding. The
-        // actual saved-group request owns that wait, then hands off preparation.
+        // Leave Ready queued for App, but publish the fixture write first so
+        // App's later subscription cannot mistake the empty catalog for current.
+        // The saved-group request still owns the cold catalog read/preparation.
         let runtime = initialized_collection_runtime(app.tmp.path().join("cold-collections.db"));
         let client = runtime.client();
-        let created = client
-            .create_collection("Cold target".into())
-            .unwrap()
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
+        let created = create_published_collection(&client, "Cold target".into());
         let target = Target::Collection(created.collection_id());
         app.install_collection_runtime(runtime);
         let before = source_state(&app);
@@ -470,12 +468,8 @@ fn configure_target(app: &mut AppTestEnvForTest, action: KeyAction) -> Target {
         app.settings.active_book_name = "Book02".into();
         app.request_book_list_refresh();
         let ctx = egui::Context::default();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while app.book_op_pending.is_some() || app.book_shelf.snapshot.is_none() {
-            assert!(Instant::now() < deadline, "book management list");
-            app.poll_book_op_pending(&ctx);
-            std::thread::yield_now();
-        }
+        app.wait_for_book_list_for_test(&ctx);
+        assert!(app.book_shelf.snapshot.is_some(), "book management list");
         let index = action.book_slot_number().unwrap_or_else(|| {
             if matches!(action, KeyAction::GridOpenActiveBook) {
                 2
@@ -491,12 +485,7 @@ fn configure_target(app: &mut AppTestEnvForTest, action: KeyAction) -> Target {
         let runtime = initialized_collection_runtime(app.tmp.path().join("collections.db"));
         let client = runtime.client();
         for index in 1..=count {
-            client
-                .create_collection(format!("Collection{index:02}"))
-                .unwrap()
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .unwrap();
+            create_published_collection(&client, format!("Collection{index:02}"));
         }
         app.install_collection_runtime(runtime);
         let ctx = egui::Context::default();
@@ -523,6 +512,34 @@ fn configure_target(app: &mut AppTestEnvForTest, action: KeyAction) -> Target {
             }
         });
         Target::Collection(ids[index - 1])
+    }
+}
+
+fn create_published_collection(client: &CollectionStoreClient, name: String) -> CollectionSnapshot {
+    // A mutation reply precedes revision publication. Subscribe before writing
+    // and observe the returned catalog revision before handing the fixture to App.
+    // This private watch never consumes the runtime's Ready event or App's watch.
+    let watch = client.subscribe().unwrap();
+    let created = client
+        .create_collection(name)
+        .unwrap()
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let wake = watch.wake_receiver();
+    loop {
+        if let Some(notice) = watch.take_latest()
+            && notice.catalog_revision >= created.catalog_revision
+        {
+            return created;
+        }
+        assert!(
+            wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .is_ok(),
+            "collection fixture revision {} was not published",
+            created.catalog_revision
+        );
     }
 }
 

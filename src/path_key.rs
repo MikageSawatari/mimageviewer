@@ -69,6 +69,89 @@ pub fn eq_keep_drive(a: &Path, b: &Path) -> bool {
     normalize_keep_drive(a) == normalize_keep_drive(b)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListingPathComparison {
+    Same,
+    Different,
+    /// At least one path is noncanonical or its namespace cannot map to ordinary drive/UNC.
+    Unknown,
+}
+
+/// Compare selection spellings without I/O. Drive and UNC verbatim prefixes alias ordinary
+/// paths. Only canonical absolute drive/UNC spellings can be Same or Different; other
+/// spellings/namespaces are Unknown and must retain the input guard. Do not rewrite components.
+/// Junctions, symlinks, subst and 8.3 aliases are not resolved: that needs filesystem I/O.
+pub(crate) fn compare_listing_paths(a: &Path, b: &Path) -> ListingPathComparison {
+    fn drive_absolute(spelling: &str) -> bool {
+        let bytes = spelling.as_bytes();
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/'
+    }
+
+    fn spelling(path: &Path) -> Option<String> {
+        let normalized = normalize_keep_drive(path);
+        if let Some(rest) = normalized.strip_prefix("//?/") {
+            if let Some(unc) = rest.strip_prefix("unc/") {
+                let mut components = unc.split('/');
+                let server = components.next()?;
+                let share = components.next()?;
+                if [server, share]
+                    .iter()
+                    .any(|component| matches!(*component, "" | "." | ".." | "?"))
+                {
+                    return None;
+                }
+                Some(format!("//{unc}"))
+            } else {
+                drive_absolute(rest).then(|| rest.to_owned())
+            }
+        } else if normalized.starts_with("//./") || matches!(normalized.as_str(), "//?" | "//.") {
+            None
+        } else {
+            Some(normalized)
+        }
+    }
+
+    /// A drive root or UNC server/share followed by nonempty, singly separated components.
+    /// Permit one trailing separator; reject dot components and Win32-trimmed suffixes.
+    fn canonical(spelling: &str) -> bool {
+        fn component(value: &str) -> bool {
+            !value.is_empty()
+                && !matches!(value, "." | "..")
+                && !value.ends_with('.')
+                && !value.ends_with(' ')
+        }
+
+        if drive_absolute(spelling) {
+            let tail = &spelling[3..];
+            tail.is_empty()
+                || tail
+                    .strip_suffix('/')
+                    .unwrap_or(tail)
+                    .split('/')
+                    .all(component)
+        } else if let Some(unc) = spelling.strip_prefix("//") {
+            let mut components = unc.strip_suffix('/').unwrap_or(unc).split('/');
+            components.next().is_some_and(component)
+                && components.next().is_some_and(component)
+                && components.all(component)
+        } else {
+            false
+        }
+    }
+
+    let (Some(left), Some(right)) = (spelling(a), spelling(b)) else {
+        return ListingPathComparison::Unknown;
+    };
+    if !canonical(&left) || !canonical(&right) {
+        return ListingPathComparison::Unknown;
+    }
+    if left.strip_suffix('/').unwrap_or(&left) == right.strip_suffix('/').unwrap_or(&right) {
+        ListingPathComparison::Same
+    } else {
+        ListingPathComparison::Different
+    }
+}
+
 /// Compare synthetic-location bases without interpreting verbatim dot components.
 /// Keep drive-relative `C:` distinct from rooted `C:\` while ignoring trailing separators.
 pub(crate) fn eq_synthetic_path_base(a: &Path, b: &Path) -> bool {
@@ -307,6 +390,195 @@ mod tests {
     // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
     // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn auto_aspect_listing_path_comparison_preserves_drive_and_share_roots() {
+        for (left, right) in [
+            (r"C:\pics\", r"c:/PICS"),
+            (r"C:\", "c:/"),
+            (r"\\server\share\", "//SERVER/SHARE"),
+            (r"\\server\share\pics\", "//SERVER/SHARE/pics"),
+            (r"\\?\C:\pics\", r"\\?\C:\pics"),
+            (r"\\?\UNC\server\share\", r"\\?\UNC\server\share"),
+        ] {
+            let left = Path::new(left);
+            let right = Path::new(right);
+            assert_eq!(
+                compare_listing_paths(left, right),
+                ListingPathComparison::Same
+            );
+            assert_eq!(
+                compare_listing_paths(right, left),
+                ListingPathComparison::Same
+            );
+        }
+        for (left, right) in [
+            (r"C:\", r"D:\"),
+            (r"\\server\share\", r"\\server\other\"),
+            (r"\\server\share\", r"\\other\share\"),
+        ] {
+            assert_eq!(
+                compare_listing_paths(Path::new(left), Path::new(right)),
+                ListingPathComparison::Different
+            );
+        }
+        // Existing DB/path equality keeps its original, stricter spelling policy.
+        assert!(!eq_keep_drive(
+            Path::new(r"C:\pics\"),
+            Path::new(r"C:\pics")
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn auto_aspect_listing_path_comparison_maps_drive_and_unc_verbatim_spellings() {
+        for (ordinary, verbatim) in [
+            (r"C:\pics", r"\\?\C:\pics"),
+            (r"C:\pics", "//?/c:/PICS/"),
+            (r"C:\", r"\\?\C:\"),
+            (r"\\server\share\pics", r"\\?\UNC\server\share\pics"),
+            (r"\\server\share\pics", "//?/uNc/SERVER/SHARE/pics"),
+            (r"\\server\share\", r"\\?\UNC\server\share\"),
+        ] {
+            for (ordinary_trailing, verbatim_trailing) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let ordinary = if ordinary_trailing && !ordinary.ends_with(['\\', '/']) {
+                    format!("{ordinary}\\")
+                } else {
+                    ordinary.to_owned()
+                };
+                let verbatim = if verbatim_trailing && !verbatim.ends_with(['\\', '/']) {
+                    format!("{verbatim}\\")
+                } else {
+                    verbatim.to_owned()
+                };
+                assert_eq!(
+                    compare_listing_paths(Path::new(&ordinary), Path::new(&verbatim)),
+                    ListingPathComparison::Same
+                );
+                assert_eq!(
+                    compare_listing_paths(Path::new(&verbatim), Path::new(&ordinary)),
+                    ListingPathComparison::Same
+                );
+            }
+        }
+        for (left, right) in [
+            (r"\\?\D:\pics", r"C:\pics"),
+            (r"\\?\UNC\server\other\pics", r"\\server\share\pics"),
+        ] {
+            assert_eq!(
+                compare_listing_paths(Path::new(left), Path::new(right)),
+                ListingPathComparison::Different
+            );
+            assert_eq!(
+                compare_listing_paths(Path::new(right), Path::new(left)),
+                ListingPathComparison::Different
+            );
+        }
+        // Namespace aliasing is only for selection reasons, never synthetic identity or DB keys.
+        assert!(!eq_synthetic_path_base(
+            Path::new(r"\\?\C:\pics"),
+            Path::new(r"C:\pics")
+        ));
+        assert!(!eq_keep_drive(
+            Path::new(r"\\?\C:\pics"),
+            Path::new(r"C:\pics")
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn auto_aspect_listing_path_comparison_rejects_noncanonical_components_without_rewriting() {
+        for spelling in [
+            r"C:\pics\.",
+            r"C:\pics\..\pics",
+            r"C:\\pics",
+            r"C:\pics\\child",
+            r"C:\pics\\",
+            r"C:\pics.",
+            r"C:\pics ",
+            r"C:\pics.\child",
+            r"C:\pics \child",
+            r"C:\\",
+            r"C:",
+            r"\pics",
+            r"pics",
+            r"\\server",
+            r"\\?\C:\pics\.",
+            r"\\?\C:\pics\..\",
+            r"\\?\C:\pics.\",
+            r"\\?\C:\pics ",
+            r"\\?\C:\\pics",
+            r"\\?\C:\pics\\",
+            r"\\?\C:\\",
+            r"\\server\share\\pics",
+            r"\\server\share\\",
+            r"\\server.\share\pics",
+            r"\\server\share.\pics",
+            r"\\server\share \pics",
+            r"\\?\UNC\server\share\pics\.",
+            r"\\?\UNC\server\share\..\pics",
+            r"\\?\UNC\server\share\pics ",
+            r"\\?\UNC\server\share\\",
+        ] {
+            let path = Path::new(spelling);
+            let ordinary = Path::new(r"C:\pics");
+            assert_eq!(
+                compare_listing_paths(path, ordinary),
+                ListingPathComparison::Unknown,
+                "{spelling}"
+            );
+            assert_eq!(
+                compare_listing_paths(ordinary, path),
+                ListingPathComparison::Unknown,
+                "{spelling}"
+            );
+            assert_eq!(
+                compare_listing_paths(path, path),
+                ListingPathComparison::Unknown,
+                "{spelling}"
+            );
+        }
+        // A drive-relative spelling is unknown, rather than an alias for an absolute root.
+        assert_eq!(
+            compare_listing_paths(Path::new(r"C:"), Path::new(r"C:\")),
+            ListingPathComparison::Unknown
+        );
+        assert_eq!(
+            compare_listing_paths(Path::new(r"\\?\C:\"), Path::new(r"C:")),
+            ListingPathComparison::Unknown
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn auto_aspect_listing_path_comparison_reports_unsupported_namespaces_as_unknown() {
+        for path in [
+            r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\pics",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\pics",
+            r"\\.\C:\pics",
+            r"\\.\pipe\viewer",
+            r"\\?\UNC\server",
+            r"\\?\C:pics",
+        ] {
+            let path = Path::new(path);
+            let ordinary = Path::new(r"C:\pics");
+            assert_eq!(
+                compare_listing_paths(path, ordinary),
+                ListingPathComparison::Unknown
+            );
+            assert_eq!(
+                compare_listing_paths(ordinary, path),
+                ListingPathComparison::Unknown
+            );
+            assert_eq!(
+                compare_listing_paths(path, path),
+                ListingPathComparison::Unknown
+            );
+        }
+    }
 
     #[cfg(windows)]
     #[test]

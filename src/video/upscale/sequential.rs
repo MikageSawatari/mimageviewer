@@ -330,7 +330,23 @@ pub(super) fn run_segmented_video_only(
         return Err("unsupported segment manifest schema".to_owned());
     }
     if loaded {
-        validate_manifest_matches_job(&manifest, job).map_err(ManifestMismatch::task_detail)?;
+        match validate_manifest_matches_job(&manifest, job) {
+            Err(ManifestMismatch::SettingsMismatch(detail))
+                if manifest
+                    .plan
+                    .as_ref()
+                    .is_none_or(|plan| plan.strategy != SegmentPlanStrategy::SequentialDecode) =>
+            {
+                // Legacy data is discarded anyway (§9.5); failing here blocked
+                // the promised restart. Leave the reset/notice to ensure_plan.
+                crate::logger::log(format!(
+                    "[VideoUpscale] restarting legacy manifest with current settings: {detail}"
+                ));
+                manifest = create_initial_manifest(job)?;
+            }
+            Err(error) => return Err(error.task_detail()),
+            Ok(()) => {}
+        }
     }
     ensure_plan(
         job,

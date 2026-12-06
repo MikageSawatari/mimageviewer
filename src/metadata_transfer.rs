@@ -174,6 +174,8 @@ pub struct ImportSummary {
 pub struct ImportCommittedChanges {
     pub store_mutations: crate::rename_key_migration::StoreMutationEffects,
     pub rotation_keys: BTreeSet<String>,
+    /// Actual spread-row additions/replacements/removals, published after commit.
+    pub spread_keys: BTreeSet<String>,
     /// Physical items whose caption was changed or removed, published after commit.
     pub auto_tags: usize,
     pub ai_captions: usize,
@@ -1084,6 +1086,7 @@ where
     let mut batch_transcript_changes = 0usize;
     let mut batch_store_mutations = crate::rename_key_migration::StoreMutationEffects::default();
     let mut batch_rotation_keys = BTreeSet::new();
+    let mut batch_spread_keys = BTreeSet::new();
     let mut batch_spread_shift_changes = SpreadShiftFamilyChanges::default();
     let mut batch_composition_changes = CompositionFamilyChanges::default();
     let mut batch_started = batch_now();
@@ -1237,6 +1240,7 @@ where
                             batch_transcript_changes += usize::from(outcome.transcript_changed);
                             batch_store_mutations.merge(outcome.store_mutations);
                             batch_rotation_keys.extend(outcome.rotation_keys);
+                            batch_spread_keys.extend(outcome.spread_keys);
                         }
                         Err(error) => {
                             conn.execute_batch(
@@ -1306,6 +1310,7 @@ where
                     .committed
                     .rotation_keys
                     .append(&mut batch_rotation_keys);
+                summary.committed.spread_keys.append(&mut batch_spread_keys);
                 summary.committed.video_pins = summary
                     .committed
                     .video_pins
@@ -1389,6 +1394,7 @@ where
             .committed
             .rotation_keys
             .append(&mut batch_rotation_keys);
+        summary.committed.spread_keys.append(&mut batch_spread_keys);
         summary.applied_entries = summary.applied_entries.saturating_add(batch_applied);
         summary.committed.video_pins = summary
             .committed
@@ -5715,6 +5721,7 @@ struct ApplyEntryOutcome {
     transcript_changed: bool,
     store_mutations: crate::rename_key_migration::StoreMutationEffects,
     rotation_keys: BTreeSet<String>,
+    spread_keys: BTreeSet<String>,
 }
 
 fn validate_ai_caption(caption: &PortableAiCaption) -> Result<(), TransferError> {
@@ -6155,6 +6162,12 @@ fn apply_entry(
     }
     if sections.container_state && supports_container {
         let include_nested = entry.kind == PortableEntryKind::File;
+        let previous_spreads = read_spread_family(
+            tx,
+            &container_source_key,
+            container_cache_key.as_deref(),
+            include_nested,
+        )?;
         delete_container_key_family(
             tx,
             "spread.spreads",
@@ -6211,6 +6224,17 @@ fn apply_entry(
                 true,
                 &container.state,
             )?;
+        }
+        let current_spreads = read_spread_family(
+            tx,
+            &container_source_key,
+            container_cache_key.as_deref(),
+            include_nested,
+        )?;
+        for key in previous_spreads.keys().chain(current_spreads.keys()) {
+            if previous_spreads.get(key) != current_spreads.get(key) {
+                outcome.spread_keys.insert(key.clone());
+            }
         }
     }
     if sections.spread_shift
@@ -6659,6 +6683,30 @@ fn delete_container_family_except(
         ))
         .map_err(db_error)?;
     Ok(())
+}
+
+fn read_spread_family(
+    tx: &Connection,
+    source_key: &str,
+    cache_key: Option<&str>,
+    include_nested: bool,
+) -> Result<std::collections::BTreeMap<String, (i32, i32, i32)>, TransferError> {
+    // Match the exact source/cache family that delete_container_key_family replaces.
+    let mut statement = tx
+        .prepare_cached(
+            "SELECT path, mode, flow, direction FROM spread.spreads
+         WHERE path = ?1 OR (?3 AND path >= ?1 || '/' AND path < ?1 || '0')
+            OR path = ?2 OR (?3 AND path >= ?2 || '/' AND path < ?2 || '0')",
+        )
+        .map_err(db_error)?;
+    statement
+        .query_map(
+            params![source_key, cache_key.unwrap_or(source_key), include_nested],
+            |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?))),
+        )
+        .map_err(db_error)?
+        .collect::<Result<_, _>>()
+        .map_err(db_error)
 }
 
 fn delete_container_key_family(
@@ -10789,6 +10837,15 @@ mod tests {
         copy_sidecar_bundle(&source, &destination);
         let imported = import_at(&destination_data, &destination, &cancel, no_progress).unwrap();
         assert_eq!(imported.failed_entries, 0);
+        assert_eq!(
+            imported.committed.spread_keys,
+            BTreeSet::from([
+                destination_source_key.clone(),
+                join_container_key(&destination_source_key, "vol01"),
+                destination_cache_key.clone(),
+                join_container_key(&destination_cache_key, "vol01"),
+            ])
+        );
         assert_eq!(imported.skipped_kind_mismatch, 0);
         assert_eq!(imported.committed.spread_shift_additions, 1);
         assert_eq!(imported.committed.composition_additions, 2);
@@ -14570,5 +14627,81 @@ mod tests {
             let parsed: PortableFolderThumbPin = serde_json::from_value(serde_json::json!({"source_kind":"image", "source_rel":"a.jpg", "source_entry":null,"source_page":null,"cover_crop":malformed})).unwrap();
             assert!(crate::folder_thumb_pins::CoverCrop::new(parsed.cover_crop.unwrap()).is_err());
         }
+    }
+
+    #[test]
+    fn spread1430_import_reports_only_actual_spread_row_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("destination");
+        let source_data = temp.path().join("source-data");
+        let destination_data = temp.path().join("destination-data");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(source.join("book.zip"), b"same book").unwrap();
+        fs::write(destination.join("book.zip"), b"same book").unwrap();
+        init_data_dir(&source_data);
+        init_data_dir(&destination_data);
+        let source_key = crate::path_key::normalize(&source.join("book.zip"));
+        let destination_key = crate::path_key::normalize(&destination.join("book.zip"));
+        let nested = join_container_key(&destination_key, "removed");
+        let source_db = Connection::open(source_data.join("spread.db")).unwrap();
+        let destination_db = Connection::open(destination_data.join("spread.db")).unwrap();
+        source_db
+            .execute(
+                "INSERT INTO spreads(path,mode,flow,direction) VALUES (?1,2,1,1)",
+                [&source_key],
+            )
+            .unwrap();
+        destination_db
+            .execute(
+                "INSERT INTO spreads(path,mode,flow,direction) VALUES (?1,2,1,1),(?2,3,0,0)",
+                params![destination_key, nested],
+            )
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        export_at(&source_data, &source, false, &cancel, no_progress).unwrap();
+        copy_sidecar_bundle(&source, &destination);
+        let removed_nested =
+            import_at(&destination_data, &destination, &cancel, no_progress).unwrap();
+        assert_eq!(removed_nested.failed_entries, 0);
+        assert_eq!(
+            removed_nested.committed.spread_keys,
+            BTreeSet::from([nested])
+        );
+        let unchanged = import_at(&destination_data, &destination, &cancel, no_progress).unwrap();
+        assert!(unchanged.committed.spread_keys.is_empty());
+        destination_db
+            .execute(
+                "UPDATE spreads SET mode=4 WHERE path=?1",
+                [&destination_key],
+            )
+            .unwrap();
+        let replaced = import_at(&destination_data, &destination, &cancel, no_progress).unwrap();
+        assert_eq!(
+            replaced.committed.spread_keys,
+            BTreeSet::from([destination_key.clone()])
+        );
+        source_db.execute("DELETE FROM spreads", []).unwrap();
+        source_db
+            .execute(
+                "INSERT INTO final_cover_spreads(path,preference) VALUES (?1,2)",
+                [&source_key],
+            )
+            .unwrap();
+        export_at(&source_data, &source, false, &cancel, no_progress).unwrap();
+        // copy_sidecar_bundle creates a fresh destination with create_dir. Replace
+        // only this TempDir-owned transfer bundle before copying the new export;
+        // keep the imported DB intact so the removal notification is still tested.
+        fs::remove_dir_all(destination.join(SIDECAR_FILENAME)).unwrap();
+        copy_sidecar_bundle(&source, &destination);
+        let removed = import_at(&destination_data, &destination, &cancel, no_progress).unwrap();
+        assert_eq!(
+            removed.committed.spread_keys,
+            BTreeSet::from([destination_key])
+        );
+        let preference_only =
+            import_at(&destination_data, &destination, &cancel, no_progress).unwrap();
+        assert!(preference_only.committed.spread_keys.is_empty());
     }
 }

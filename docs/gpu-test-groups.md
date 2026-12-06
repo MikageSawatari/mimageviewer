@@ -235,6 +235,26 @@ group の上限、全体並列数、retry・timeout・priority は変更しな�
 も、同一 pass の中ボタン短押しが実ビューアの割当操作へ届くかを `RootDepthViewer::new` で検査するため登録する。
 短押し状態だけを検査する `app::gamepad_input::positionless_release_tests` の追加2件は device を作らず、登録しない。
 
+### §1.1002 のパネル表示テスト（2026-12-06、修正後の実行待ち）
+
+混在 module のため完全名の equality / 固定 regex で次の新規4件だけを追加する。
+
+- `app::depth_view_tests::depth_panel_toggle_clears_stale_bounds_on_hide_and_show_and_ignores_non_depth`: Windows の `install_pages` → `renderer`。
+- `ui_fullscreen::depth_panel_tests::depth_panel_bar_and_keys_share_saved_toggle_and_close_preserves_preference`: `RootDepthViewer::new` → `install_pages` → `renderer`。
+- `ui_fullscreen::depth_panel_tests::depth_panel_hidden_next_frame_routes_old_body_to_mouse_follow_and_ctrl_focus`: `RootDepthViewer::{new,linked}` → `install_pages` → `renderer`。
+- `ui_fullscreen::depth_panel_tests::depth_panel_bar_snapshot_visible_and_hidden`: `snapshot` → 共通 `LazyRenderer` → 実 device。
+
+既存 inventory の改名2件も追従する（いずれも `app::depth_view_tests`、`install_pages` を使う）。
+
+- `depth_collapsed_preference_survives_d_exit_and_reentry` → `depth_panel_preferences_survive_d_exit_and_reentry_without_startup_toast`
+- `depth_panel_hide_toast_uses_first_chord_once_and_show_is_silent_through_key_and_ring` → `depth_panel_hide_toast_uses_all_chords_and_bar_hint_once_and_show_is_silent_through_key_and_ring`
+
+`depth_panel_bar_presence_active_geometry_and_pointer_requests` は Context の CPU 描画・入力だけで render / snapshot を呼ばず、
+`depth_panel_hidden_defaults_for_old_json_and_roundtrips_independently` は設定 JSON だけなので登録しない。
+`gpu.max-threads = 2`、全体並列数・retry・timeout・priority は変更しない。
+スナップショットの builder は既存 lib テストと同じ `build_ui` / `full_viewport_ui` に修正した。
+今回の確認はソースと設定の静的照合のみ。cargo のビルド・テスト・list / show-config は設計担当の共有 runner へ引き継ぐ。
+
 ### 共通の登録形式
 
 正本は [.config/nextest.toml](../.config/nextest.toml)。`gpu_tests` と実device小moduleはprefix、

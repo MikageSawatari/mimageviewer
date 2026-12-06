@@ -877,7 +877,13 @@ fn folder_pane_reclick_does_not_replace_same_location_explicit_entry() {
         ..
     } = reclick_fixture();
     let owner = OpenRequestOwner::Navigation;
-    let navigation = app.capture_physical_open_navigation(&owner, &a).unwrap();
+    let navigation = app
+        .capture_physical_open_navigation(
+            &owner,
+            &a,
+            crate::auto_aspect::AutoAspectResetCause::Reload,
+        )
+        .unwrap();
     assert!(matches!(
         navigation.history,
         MainHistoryOperation::SameLocation

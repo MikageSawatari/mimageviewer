@@ -104,6 +104,11 @@ PDFのwarm placeholder/collection/smart-folder preflightも同じ取得要否を
 一緒に保持する由来を使う。走査前のパスだけの入口は `PathOnly` として従来の判定を保ち、
 UIから新しい同期ファイル照会は行わない。
 
+masterマージ時の接続（§1.418、2026-12-06、master c2ee3c3d7、未取り込み）:
+走査済み種類で算出した `spread_book_locked` をmasterの `SpreadBookClassification` と既定値で共有する。
+保存済みcontainerの復元は `current_spread_restore_inputs` / `resolve_optional` が採用済み分類と
+document方向を使うmasterの構造を保ち、旧import専用の計算へ戻さない。追加の属性照会は行わない。
+
 PDF読み込み入口の追補（§1.418、2026-12-05、未取り込み・実行未確認）:
 rawの `a.pdf` を文書と推測して列挙しない。走査済みDirectoryを優先し、未分類PDFは
 既存warm-cache metadataの結果を `OpenPathKind` / `PdfFileOpenProof` として形式分岐まで保持する。
@@ -307,9 +312,12 @@ Windows の隣接 PDF 公開は開いた一時ファイルのハンドルで改�
 変換中の進捗と取消はダイアログが所有し、公開または既存世代の採用後は元 EPUB パスを開き直す。
 元ファイルが変換中に変わった場合は再試行を提示する。変換器の制限時間は 600 秒。
 開いた本の `PdfPage` と履歴・保存キーは元 EPUB の論理パスを保持する。一覧タイルの
-`PdfFile` も同じ論理パスを使い、未変換時はアイコンと EPUB バッジ、変換済みなら第 1 ページを表示する。
+`PdfFile` も同じ論理パスを使い、未変換時は内部の表紙画像と EPUB バッジ (表紙が決まらなければアイコン)、変換済みなら第 1 ページを表示する。
 Remote でも同じ本・ページの論理パスと世代スタンプを使う。変換済みの表紙とページは本体の PDF
-読み取り経路で生成し、未変換のタイルは EPUB の目印を出す。Remote から変換は開始しない。
+読み取り経路で生成し、未変換の本の表紙だけは desktop と共通の `epub_cover_thumbnail` で WebP にする。表紙なしは従来の未変換応答。Remote から変換は開始しない。
+未変換の抽出画像は `audioart:<親hash>:epub1:<basename>` に元 EPUB の FILETIME/サイズで保存する。
+PDF の派生行・親行・メモリの PDF 鍵には保存しない。本自身の効かなくなったピンは自動の抽出へ戻すが、
+記録は消さず、フォルダのピンから抽出はしない。詳細は [表紙設計](epub-cover-thumbnail-794-plan.md)。
 `pdf_loader::resolve_read_target` は論理パスを変換世代の PDF パスへ解決する。EPUB の初回解決は背景スレッドで行い、
 PDFium の open admission・worker 文書キャッシュ・列挙合流にはその実ファイルのパスを渡す。
 EPUB の世代を返す `ReadTarget` は本ごとの読取リースを持ち、列挙・描画・サムネイルや派生データの処理が終わるまで削除を拒否する。

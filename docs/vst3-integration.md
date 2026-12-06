@@ -43,7 +43,8 @@ editor has focus, fullscreen keyboard shortcuts must stay inactive so the plugin
 can receive keys. If the user clicks the fullscreen video/image area, mIV
 reclaims focus for that native fullscreen window with `SetForegroundWindow` /
 `SetActiveWindow` / `SetFocus` and also sends `ViewportCommand::Focus`. While
-the VST GUI workspace is visible, fullscreen background clicks are treated as
+at least one VST editor window is actually visible (and not minimized), fullscreen
+background clicks are treated as
 focus-restoration clicks and suppressed until the primary button is released.
 Playback control in that mode should use keyboard commands such as `Enter`,
 which avoids accidentally toggling play/pause when the user's intent is to move
@@ -64,6 +65,34 @@ rate-limited. Plain fullscreen clicks where `GetForegroundWindow()` already
 matches the fullscreen HWND must not call `SetForegroundWindow`/`SetFocus`,
 because repeated no-op focus calls can briefly stall the Windows input queue and
 show up as simultaneous audio/video hitches.
+
+### §1.901 実際の編集画面の可視性 (2026-12-05、未取り込み・実行未確認)
+
+`ui_fullscreen.rs` と `app/native_video.rs` の背景クリックは、保存された一斉表示トグル
+`settings.vst3_gui_visible` ではなく `DspBridge::has_visible_editor()` を読む。保存値は次の表示操作の既定として維持する。
+既存 `EditorUiSnapshot` に全 slot の登録 container HWND→bridge PID を追加する。従来の `hwnds` / `hwnd_pids`
+(表示要求中の editor の allowlist) は変えない。全登録集合も同じ inner lock 下で捕捉し、revision・候補の再照合後に一括公開する。
+新規 attach は `ensure_slot_gui_attached_inner` が各 HWND を slot に保存した直後に公開する。
+一括表示の完了まで待たないため、後続 slot の GUI サイズ問い合わせ/attach が未完了でも、表示済みの窓を読める。
+公開時は既存の同期 IPC guard と inner lock を解放済みで、既存と同じ inner → 解放 → Win32 照会 → inner → snapshot write の順序を守る。
+初回 attach は一括/個別表示と音響調整の既存 worker 上で処理し、入力側の処理量・lock 順序・IPC は増やさない。
+追加分は新規 attach ごとの候補コピー/再照合と短い Arc 差し替え 1 回で、既存 HWND の表示切替や HUD raise hook は増やさない。snapshot write lock 下で Win32 照会や IPC は行わない。
+入力側は短い read lock で Arc を clone した後、lock 外で `IsWindow`・PID 一致・`IsWindowVisible`・非最小化を照会する。
+slot の表示要求を実際の可視性と見なさないため、非同期 show/hide の適用待ちや × の通知回収前も OS の状態を使う。
+同期 IPC・ファイル I/O・DSP inner lock の取得・待機・新しい可視フラグは足さない。既存の通知と登録 HWND で足りるため C++ / protocol の変更は不要。
+
+入口と寿命の棚卸し:
+- 個別表示/非表示 (管理パネル・native HUD)、一括表示/非表示 (共有操作・全画面のパネル)、チェーンの復元は既存 DspBridge 経路で登録を更新する。
+- × (`GuiUserHidden` / `pump_gui_signals`)、全画面終了、slot 削除、無効化/bridge 障害は既存の refresh / 空 snapshot 公開を使う。隠して保持中の HWND も登録には残す。
+- `attach_slot_gui_hidden` と `set_gui_hwnd` も登録更新へ接続する。Remote の時計なし配信は `remote_ipc/ui.rs::remote_clockless_audio_processing` でローカルと同じ `self.dsp_bridge` を共有するため、そのユーザー VST の実際の窓も同じ判定対象になる。音響調整はユーザー VST と別 DspBridge を持つので、この判定へ混ぜない。
+- 静止画と native 動画の背景入力だけが今回の consumer。キー・ゲームパッド・Remote の明示的なページ送り/再生操作には背景クリックの抑止を加えない。
+- viewer context が変わっても同じユーザー VST chain の実際の窓を読む。detached の述語・viewport 経路や既存 foreground 判定は変更しない。
+
+単純化: 一括表示トグルを各 close 時に書き戻す方法は保存値の意味を変え、非同期の表示待ちも表せないため採らない。
+既存 snapshot の窓登録と OS の可視状態を使い、別の pending / rollback / 再試行の状態を持たない。
+`vst_visible_901_*` は両実ハンドラの保存値 true / false × 実可視 0 / 1、窓なし、OS hide / destroy、PID 不一致、複数窓・別 chain と登録削除を検査する。
+`vst_visible_901_show_all_publishes_first_editor_before_later_attach_finishes` は実際の一括表示/attach 経路を通し、後続 slot の問い合わせと attach をそれぞれ保留した間も最初の窓が登録済み・可視で、照会後に lock が残らないことを検査する (fixture からの snapshot 公開なし)。
+既存 §1.899 / §1.906 の F2 fixture も空 region・非 activation の editor 窓で実可視を明示する。ビルド・テスト・実機は設計担当へ引き継ぐ。
 
 ## HUD overlay HWND と VST 前後関係 (v0.9.0+ 後期、CP1-8)
 
@@ -141,7 +170,7 @@ HUD HWND は `set_hud_hwnd` で別系統に登録し、**`current_gui_owner_hwnd
 
 **editor UI snapshot の更新タイミングと公開順序**:
 
-`EditorUiSnapshot` は可視 editor HWND の集合、HWND→bridge PID 対応、稼働中 bridge PID の
+`EditorUiSnapshot` は全登録 editor HWND→bridge PID 対応、可視 editor HWND の集合とその PID 対応、稼働中 bridge PID の
 集合を一つの不変値に持つ。共有先は `Arc<RwLock<Arc<EditorUiSnapshot>>>`。slot add / show /
 hide / user_hidden / remove / bridge disconnect / 一括 visibility 変更で
 `refresh_editor_hwnds_snapshot()` が再構築する。editor 集合には `gui_visible == true` かつ

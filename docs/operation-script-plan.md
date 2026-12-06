@@ -93,9 +93,9 @@ mIV の外の状態の読み取り。スクリプトにできるのは「状態�
 - **egui で描く動画・音楽の表示のキーは、画像の全画面のキー処理の中で処理される**。`handle_video_input`
   (`ui_fullscreen.rs:60437`) の呼び出し元は `handle_fs_key_input_with_operation` の中 (`36459`) だけで、
   音楽の表示のキーも同じ関数の中 (`36463` 以降)。結果も同じ `FsKeyAction`。独立した入口ではない (r6)。
-- 画像の全画面のキー処理 `handle_fs_key_input_with_operation` は 3 か所から呼ばれる: `render_fs_body` の
-  ROOT から転送されたキー (`ui_fullscreen.rs:28888`)、通常のキー (`29377`)、`render_fs_body` の外の ROOT 側の
-  予備経路 `handle_fullscreen_root_key_input` (`34844`、呼び出しは `update_phases.rs:2403`)。予備経路は
+- 画像の全画面のキー処理 `handle_fs_key_input_with_operation` は、`render_fs_body` の通常のキーと、
+  ROOT の `handle_fullscreen_root_key_input_staged` から呼ばれる (§1.897)。演出中の ROOT の終了キーは描画前の A、
+  残りは描画後の D で処理する。子 pass の ROOT 転送は撤去した。ROOT 経路は
   返った `FsKeyAction` を、`render_fs_body` の後処理と同じ移動の dispatcher
   `handle_fs_navigation_with_list_order_operation` へ渡し、`Rebased` では番号を取り直すだけで描画の準備は
   次の描画に任せる (`ui_fullscreen.rs:34926`〜`34975`)。ページ一覧の中のキーは別の処理 (`29134`) で、
@@ -414,10 +414,10 @@ CLAUDE.md「Detached viewer リワーク中のルール」と `detached-rework-p
   有効になる (`ui_fullscreen.rs:31067`)。egui の `viewport_id()` は今の viewport の stack から決まる
   (`vendor/egui/src/context.rs:752`) ので、`ctx` を取っておいて後で使うことはできない。そこで:
   - 一覧: ROOT の pass で、一覧のキー処理の前
-  - 画像の表示と egui で描く動画・音楽の表示: 実際の描画処理 `render_fs_body` の、ROOT から転送されたキーの
-    処理 (`ui_fullscreen.rs:28888`)・ページ一覧の処理 (`29134`)・通常のキーの処理 (`29377`) の**どれよりも前**の
-    1 か所 (レビュー r3 P2-1)。所有者は、ウィンドウ内の静止画表示 (ROOT に直接描く) では ROOT、それ以外では
-    全画面の子 viewport。転送されたキーで起きた変化は、ほかの入口と同じく次のフレームで検出される。
+  - 画像の表示と egui で描く動画・音楽の表示: 実際の描画処理 `render_fs_body` の、ページ一覧と通常のキー処理の
+    **どちらよりも前**の 1 か所。所有者は、ウィンドウ内の静止画表示 (ROOT に直接描く) では ROOT、それ以外では
+    全画面の子 viewport。§1.897 で ROOT 転送の分岐は撤去した。ROOT の A はこの検出より前、D は後に実行される。
+    A の専用の終了キーは、演出の無い ROOT 経路と同じく検出より前に処理する。D の変化は次の検出に入る。
     ROOT 側の予備経路 (`handle_fullscreen_root_key_input`) は `render_fs_body` より前の ROOT の pass で
     キーを処理するので、その変化は同じフレームの検出で出ることがある。キーからの変化はいつ検出されても
     よい (下の「基準の更新」) ので、順序の保証は要らない
@@ -1139,23 +1139,29 @@ VK と動画リングにも consumer が無い。共通のコピー実行関数�
 [backlog-on-hold.md](backlog-on-hold.md) §1.896、紙めくりの演出の間の ROOT のキーは §1.897 (2026-11-25)。
 native 動画の右クリックメニューからのスクリプトの実行は、§1.896 の結果 (サブ PC での実機の確認から) を待って決める。実行時の観測は無く、コードとテストの読みによる。
 
+**§1.896 の表示経路の追補 (2026-12-05、`fix-896-native-video-menu`、未取り込み・実行未確認)**。
+利用者判断に従い、メイン native 動画も共有の `present_fs_context_menu_for_frame` からメニューを表示する。
+以下の「表示する経路が見当たらない」は段3時点の記録で、表示経路だけを別件で修正した。
+共通モデルとスロット返却は保持し、main native 分岐ではスロットを収集・実行しない。
+スロット実行を含めるかは引き続きサブ PC の実機確認後の判断を待つ。
+`native_video_menu_896_script_slot_execution_remains_deferred` を追加 (設計担当が 43b74d34a で関連テストとともに実行し成功、2026-12-05)。
+
 - **native 動画の右クリックメニュー**: メインウィンドウの native 動画の全画面では、`render_fullscreen_viewport` の
   native backdrop の分岐が、唯一の `show_fs_context_menu` の呼び出しより前に戻る。長押しで `fs_context_menu_idx` を
   立てる経路 (`native_video.rs` の `maybe_open_native_video_secondary_long_press_menu` ほか) はあるが、表示する経路が
   コード上見当たらない。本機能は native 動画のメニューのための新しい表示・実行の経路を作らない。共通のメニューの
   モデルのスクリプトの行と、選んだ後にスロットを返す処理は置いておき、既存のメニューの表示の経路が直ったときに
   そのまま出る形にする。native 動画のスクリプトは、キー・Browser キー・XButton・中ボタン・リング・ジェスチャーから使える。
-- **ROOT から転送されたキーの分岐** (`render_fs_body` の `root.context.viewport_id() != ctx.viewport_id()`、§1.341 で
-  入った分岐): egui の `Context` の clone は同じ状態を共有し、子 viewport の描画中は どちらの `viewport_id()` も子を
-  返すので、この比較は真にならない (段 3 の作業中に、この分岐を通す前提のテストが落ちて確かめた。そのテストは削除した)。
-  ROOT から転送するのは、紙めくりの演出の間 (`page_turn_barrier_active()`) だけ (`fullscreen_root_input_for_frame`)。
-  - **演出の無い通常時**: ROOT にフォーカスがあるときの全画面のキーは、描画の前の ROOT 側の予備経路
-    (`handle_fullscreen_root_key_input`、段 2a で配線済み) が処理する。段 3 のテスト
-    `operation_script_media_root_fallback_runs_script_and_postprocessing_for_unfocused_child` が、子の全画面が
-    フォーカスを持たず ROOT が持つ状態で、実際の `fullscreen_root_input_for_frame` から実行と既存の後処理までを通す。
-  - **紙めくりの演出の間**: ROOT のキーは予備経路を通らず転送の要求になり、上の理由で処理されない。キーの通常の
-    操作も同じで、スクリプト固有ではない。本機能はこの分岐を直さず、既存の転送の問題として別件に残す (統括へ報告)。
-    2b でこの分岐に置いたスロットの収集は残す (分岐が働くようになったときに、ほかの入口と同じく所有 pass の末尾へ返る)。
+- **ROOT から転送されたキーの分岐 (§1.897、2026-12-05 実装・未検証)**: 共有 Context の clone は子 pass では子を指すため、
+  旧 `root.context.viewport_id() != ctx.viewport_id()` は真にならず、演出中の ROOT キーを処理できなかった。
+  [§1.897 の設計](page-turn-root-keys-897-plan.md) に従い、転送自体と生成元の無くなった `FsScriptEntry::ForwardedKey` を撤去した。
+  演出の無い通常時は従来の `Full`、演出中は描画前の専用終了キー (A) と描画後の `AfterViewer` (D) を ROOT の pass で処理する。
+  D のスクリプトは通常の ROOT 経路と同じ `run_fullscreen_script_slot_for_action` と finisher を通る。全画面の pass が終了・移動を
+  受け付けたフレームでは D 自体を行わず、スクリプトも実行しない。残りの押下の排出は update の D の位置の直後の 1 か所。
+  回帰 `operation_script_media_same_context_root_keys_run_script_after_viewer_pass` を、ROOT にフォーカス、子に無し、native edge と
+  egui event をともに入れる共有 Context の形で追加した。通常時の `operation_script_media_root_fallback_runs_script_and_postprocessing_for_unfocused_child`
+  の期待は維持した。f673f0830 の独立実装レビューは AGREE / REVISE。3716aa76a の関連 nextest では既存回帰は成功したが、上記の新規 R2 は継続が登録されず失敗した (2026-12-06、設計担当の実行)。
+  設計担当の判断 2026-12-06 に従って master 77afaff59 の子フォーカスの経路を照合し、navigation_operation=None と共有 barrier の非キー fact の要求によって、子でも移動が消える既存問題とコードで確認した。R2 は両経路のスクリプト評価が各 1 回、後処理と移動結果が一致する比較へ変更した。移動消失は §1.897 の範囲外で、master の §1.1003 (275b9a7c9) として起票済み。製品は修正せず、比較回帰を含む 08eda063a の関連 1851 件は設計担当の実行で成功。実装再レビューは構造的合意 AGREE、判定 ACCEPT WITH CHANGES (08eda063a)。その後の a14730ce0 の関連 378 件中 377 件は成功、追加 R23(d) だけ owner ID の観測で失敗し、観測修正後の 3645554d8 は通常側を通過後、演出側の fixture で失敗。2ea13de17 は Offered の直後に Started を要求した fixture で失敗し、受付 / 描画の境界の修正後は未実行 (正本 §10.10・§10.11・§10.12) ([根拠 §10.7](page-turn-root-keys-897-plan.md#107-r2-の-root--子フォーカスの比較と-master-の既存問題-2026-12-06)、追補 §10.9)。
 
 採らなかった代案:
 

@@ -1410,6 +1410,22 @@ impl FacetTagMode {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FacetTagSort {
+    #[default]
+    Name,
+    Count,
+}
+
+impl FacetTagSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "名前順",
+            Self::Count => "数の多い順",
+        }
+    }
+}
+
 #[derive(
     serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
 )]
@@ -5471,6 +5487,9 @@ pub struct Settings {
     /// タグ検索結果だけに適用する並び順。通常一覧とは独立して保存する。
     #[serde(default)]
     pub tag_view_sort: crate::tag_view::TagViewSort,
+    /// 絞り込みバーのタグ候補の並び順。絞り込み条件とは独立して保存する。
+    #[serde(default)]
+    pub facet_tag_sort: FacetTagSort,
     #[serde(default)]
     pub rating_sort_unrated_position: crate::rating_sort::RatingSortUnratedPosition,
     /// サブフォルダ展開ビューでフォルダ境界を優先するか。
@@ -5637,6 +5656,9 @@ pub struct Settings {
     /// 形式表示を名前の直上に置き、ファイル名に全幅を使う。
     #[serde(default)]
     pub thumb_name_prioritize_width: bool,
+    /// Show filenames below image thumbnails, including images inside archives.
+    #[serde(default)]
+    pub thumb_show_image_names: bool,
     /// Keep a small typed mark after the representative thumbnail loads (§1.677).
     #[serde(default = "default_thumb_show_type_icon")]
     pub thumb_show_type_icon: bool,
@@ -5923,6 +5945,8 @@ pub struct Settings {
     pub(crate) flipbook_mode: crate::flipbook::model::FlipbookMode,
     #[serde(default)]
     pub(crate) flipbook_order: crate::flipbook::model::FlipbookOrder,
+    #[serde(default)]
+    pub(crate) flipbook_export_options: Option<crate::flipbook::export_model::ExportOptions>,
 
     // ── クリップボード取り込み ──────────────────────────────────
     /// 起動中の画像コピーを自動保存する。既定 OFF。
@@ -8800,6 +8824,7 @@ impl Default for Settings {
             sort_order: SortOrder::default(),
             rating_view_sort: crate::rating_view::RatingViewSort::default(),
             tag_view_sort: crate::tag_view::TagViewSort::default(),
+            facet_tag_sort: FacetTagSort::default(),
             rating_sort_unrated_position: Default::default(),
             subfolder_expansion_order: SubfolderExpansionOrder::default(),
             subfolder_expansion_max_depth: default_subfolder_expansion_max_depth(),
@@ -8839,6 +8864,7 @@ impl Default for Settings {
             thumb_name_font_scale_percent: default_thumb_name_font_scale_percent(),
             thumb_name_max_lines: default_thumb_name_max_lines(),
             thumb_name_prioritize_width: false,
+            thumb_show_image_names: false,
             thumb_show_type_icon: default_thumb_show_type_icon(),
             thumb_container_icon_kinds: crate::grid_item::ContainerIconKinds::NONE,
             thumb_cover_auto_crop: false,
@@ -8874,6 +8900,7 @@ impl Default for Settings {
             flipbook_fps: default_flipbook_fps(),
             flipbook_mode: crate::flipbook::model::FlipbookMode::default(),
             flipbook_order: crate::flipbook::model::FlipbookOrder::default(),
+            flipbook_export_options: None,
             slideshow_continuous_wait_secs: default_slideshow_continuous_wait_secs(),
             slideshow_continuous_scroll_secs: default_slideshow_continuous_scroll_secs(),
             slideshow_continuous_scroll_percent: default_slideshow_continuous_scroll_percent(),
@@ -9364,6 +9391,41 @@ pub(crate) fn save_browser_integration_worker(
     .map_err(|e| e.to_string())?;
     // SAVE_GENERATION certifies a *full* Settings save. A two-key write must not
     // make existing deferred writers mistake unrelated dirty fields for saved.
+    Ok(())
+}
+
+/// Worker-only partial save for AI integration permissions.
+/// Serializes with full `Settings::save` via `SETTINGS_WRITE_GATE`, retains the
+/// ordinary first-user-save backup and save-suppression policy, and skips writing
+/// if `should_skip()` reports that a newer change or shutdown superseded it.
+pub(crate) fn save_agent_permission_worker(
+    snapshot: PermissionSnapshot,
+    should_skip: impl Fn() -> bool,
+) -> Result<(), String> {
+    let _write = SETTINGS_WRITE_GATE
+        .lock()
+        .map_err(|_| "設定の書き込みを開始できません。")?;
+    if should_skip() {
+        return Ok(());
+    }
+    if MAIN_UNREADABLE_THIS_SESSION.load(Ordering::Relaxed) || crate::settings_db::save_suppressed()
+    {
+        return Err("設定の保存が抑止されています。".into());
+    }
+    let data_dir = crate::data_dir::get();
+    let rotate = !BACKUP_DONE_THIS_SESSION.swap(true, Ordering::Relaxed);
+    crate::settings_db::with_db_result(|db| {
+        if rotate && let Err(error) = db.rotate_backups(&data_dir) {
+            settings_diag_log(&format!(
+                "settings: rotate_backups failed (continuing with agent permission save): {error}"
+            ));
+        }
+        db.save_agent_permission(snapshot)
+    })
+    .map_err(|e| e.to_string())?;
+    // SAVE_GENERATION certifies a *full* Settings save. A partial agent permission
+    // write must not make existing deferred writers mistake unrelated dirty fields
+    // for saved.
     Ok(())
 }
 
@@ -11823,6 +11885,7 @@ impl Settings {
         self.sort_order = src.sort_order;
         self.rating_view_sort = src.rating_view_sort;
         self.tag_view_sort = src.tag_view_sort;
+        self.facet_tag_sort = src.facet_tag_sort;
         self.subfolder_expansion_order = src.subfolder_expansion_order;
         self.subfolder_expansion_max_depth = src.subfolder_expansion_max_depth;
         self.subfolder_expansion_filter_kinds = src.subfolder_expansion_filter_kinds.clone();
@@ -12402,6 +12465,51 @@ mod tests {
         crate::settings_db::set_save_suppressed(false);
         reset_backup_state_for_test();
     }
+
+    #[test]
+    fn agent988_permission_partial_worker_keeps_full_save_stamp_first_backup_and_skips_stale() {
+        let guard = crate::settings_db::DataDirOverrideGuard::new();
+        reset_backup_state_for_test();
+        let db =
+            std::sync::Arc::new(crate::settings_db::SettingsDb::create_new(guard.path()).unwrap());
+        let initial = Settings::default();
+        db.save_full(&initial).unwrap();
+        crate::settings_db::set_global_db(guard.path(), Some(db.clone()));
+
+        let before = save_generation();
+        let skipped = PermissionSnapshot {
+            level: AgentLevel::Organize,
+            thumbnails: true,
+            ..PermissionSnapshot::default()
+        };
+        save_agent_permission_worker(skipped, || true).unwrap();
+        assert_eq!(save_generation(), before);
+        assert_eq!(
+            db.load_into_settings().unwrap().agent_level,
+            AgentLevel::Disabled
+        );
+        assert!(!guard.path().join("settings.db.bak1").exists());
+
+        let updated = PermissionSnapshot {
+            level: AgentLevel::ReadAndOpen,
+            thumbnails: true,
+            sidecars: true,
+            ..PermissionSnapshot::default()
+        };
+        save_agent_permission_worker(updated, || false).unwrap();
+        assert_eq!(save_generation(), before);
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.agent_level, AgentLevel::ReadAndOpen);
+        assert!(loaded.agent_show_thumbnails);
+        assert!(loaded.agent_show_sidecars);
+        assert!(guard.path().join("settings.db.bak1").exists());
+
+        crate::settings_db::set_save_suppressed(true);
+        assert!(save_agent_permission_worker(PermissionSnapshot::default(), || false).is_err());
+        assert_eq!(save_generation(), before);
+        crate::settings_db::set_save_suppressed(false);
+        reset_backup_state_for_test();
+    }
     #[test]
     fn physical_parent_button_defaults_off_and_survives_settings_roundtrip() {
         assert!(!Settings::default().show_toolbar_physical_parent_button);
@@ -12595,6 +12703,7 @@ mod tests {
             assert_eq!(defaults.thumb_name_font_scale_percent, 100);
             assert_eq!(defaults.thumb_name_max_lines, 1);
             assert!(!defaults.thumb_name_prioritize_width);
+            assert!(!defaults.thumb_show_image_names);
         }
         for percent in THUMB_NAME_FONT_SCALE_PERCENT_OPTIONS {
             for lines in THUMB_NAME_MAX_LINES_MIN..=THUMB_NAME_MAX_LINES_MAX {
@@ -12602,6 +12711,7 @@ mod tests {
                     thumb_name_font_scale_percent: percent,
                     thumb_name_max_lines: lines,
                     thumb_name_prioritize_width: true,
+                    thumb_show_image_names: true,
                     ..Settings::default()
                 };
                 let restored: Settings =
@@ -12609,6 +12719,7 @@ mod tests {
                 assert_eq!(restored.thumb_name_font_scale_percent, percent);
                 assert_eq!(restored.thumb_name_max_lines, lines);
                 assert!(restored.thumb_name_prioritize_width);
+                assert!(restored.thumb_show_image_names);
             }
         }
         for (percent, lines, expected_percent, expected_lines) in [
@@ -12643,7 +12754,7 @@ mod tests {
         db.save_full(&Settings::default()).unwrap();
         let conn = rusqlite::Connection::open(temp.path().join("settings.db")).unwrap();
         conn.execute(
-            "DELETE FROM settings_kv WHERE key IN ('thumb_name_font_scale_percent', 'thumb_name_max_lines', 'thumb_name_prioritize_width')",
+            "DELETE FROM settings_kv WHERE key IN ('thumb_name_font_scale_percent', 'thumb_name_max_lines', 'thumb_name_prioritize_width', 'thumb_show_image_names')",
             [],
         )
         .unwrap();
@@ -12651,6 +12762,7 @@ mod tests {
         assert_eq!(missing.thumb_name_font_scale_percent, 100);
         assert_eq!(missing.thumb_name_max_lines, 1);
         assert!(!missing.thumb_name_prioritize_width);
+        assert!(!missing.thumb_show_image_names);
         for (percent, lines, expected_percent, expected_lines) in
             [(0, 0, 100, 1), (201, 5, 200, 4), (175, 3, 175, 3)]
         {
@@ -12675,11 +12787,16 @@ mod tests {
         for value in [true, false] {
             let settings = Settings {
                 thumb_name_prioritize_width: value,
+                thumb_show_image_names: value,
                 ..Settings::default()
             };
             db.save_full(&settings).unwrap();
             assert_eq!(
                 db.load_into_settings().unwrap().thumb_name_prioritize_width,
+                value
+            );
+            assert_eq!(
+                db.load_into_settings().unwrap().thumb_show_image_names,
                 value
             );
         }
@@ -13290,6 +13407,37 @@ mod tests {
                 live.thumbnail_source_discovery_snapshot().tag_view_sort,
                 sort
             );
+        }
+    }
+
+    #[test]
+    fn facet_tag_sort_defaults_roundtrips_and_survives_preferences_merge() {
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.facet_tag_sort, FacetTagSort::Name);
+        assert_eq!(Settings::default().facet_tag_sort, FacetTagSort::Name);
+
+        for sort in [FacetTagSort::Name, FacetTagSort::Count] {
+            let mut live = Settings {
+                facet_tag_sort: sort,
+                ..Settings::default()
+            };
+            live.facet_filter.tags.insert("selected".into());
+            let restored: Settings =
+                serde_json::from_value(serde_json::to_value(&live).unwrap()).unwrap();
+            assert_eq!(restored.facet_tag_sort, sort);
+            assert_eq!(restored.facet_filter, live.facet_filter);
+
+            let mut draft = Settings {
+                facet_tag_sort: if sort == FacetTagSort::Name {
+                    FacetTagSort::Count
+                } else {
+                    FacetTagSort::Name
+                },
+                ..Settings::default()
+            };
+            draft.overwrite_non_preferences_from(&mut live);
+            assert_eq!(draft.facet_tag_sort, sort);
+            assert_eq!(draft.facet_filter, live.facet_filter);
         }
     }
 
@@ -22105,6 +22253,37 @@ mod tests {
             assert_eq!(missing.tag_view_sort, TagViewSort::PathOrder);
             assert_eq!(missing.sort_order, SortOrder::DateDesc);
         }
+        #[test]
+        fn facet_tag_sort_db_roundtrip_and_missing_key_defaults_to_name() {
+            let env = setup_backup_env();
+            let _initial = Settings::load();
+            for sort in [FacetTagSort::Name, FacetTagSort::Count] {
+                let settings = Settings {
+                    facet_tag_sort: sort,
+                    ..Settings::default()
+                };
+                settings.save();
+                reset_backup_state_for_test();
+                assert_eq!(Settings::load().facet_tag_sort, sort);
+
+                let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+                let raw: String = conn
+                    .query_row(
+                        "SELECT value FROM settings_kv WHERE key='facet_tag_sort'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(serde_json::from_str::<FacetTagSort>(&raw).unwrap(), sort);
+            }
+            let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+            conn.execute("DELETE FROM settings_kv WHERE key='facet_tag_sort'", [])
+                .unwrap();
+            drop(conn);
+            reset_backup_state_for_test();
+            assert_eq!(Settings::load().facet_tag_sort, FacetTagSort::Name);
+        }
+
         fn db_bak_path(env: &BackupTestEnv, n: usize) -> PathBuf {
             let _ = env;
             crate::data_dir::get().join(format!("settings.db.bak{n}"))

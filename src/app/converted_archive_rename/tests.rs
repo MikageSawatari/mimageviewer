@@ -821,6 +821,7 @@ fn section1886_handler_migration_finishes_during_enumeration_before_first_edit_r
     app.page_edit_snapshot = None;
     let (tx, rx) = mpsc::channel();
     app.zip_enumerate_pending = Some(Box::new(crate::app::ZipEnumeratePending {
+        auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
         zip_path: new_cache.clone(),
         input_seq: 1,
         cancel: Arc::new(AtomicBool::new(false)),

@@ -263,23 +263,19 @@ fn plain_folder_spread_import_refresh_limits_opt_in_and_preserves_sibling_contex
         viewer.set_detached_window_binding_for_test(Some(sibling_window));
     });
     let folder = make_folder(app.tmp.path(), "refresh");
-    // The three legacy cases must keep 8b9205743^'s RtlCover/Horizontal/Ltr calculation,
-    // even though initial open resolves the embedded Rtl direction differently.
+    // Sections 1.872/1.430 intentionally replace the legacy import-only calculation:
+    // missing rows must resolve exactly like normal open, including embedded direction.
     for (enabled, book, expected) in [
-        (
-            false,
-            false,
-            (Mode::LtrCover, Flow::Horizontal, Direction::Ltr),
-        ),
+        (false, false, (Mode::Single, Flow::Paged, Direction::Ltr)),
         (
             false,
             true,
-            (Mode::LtrCover, Flow::Horizontal, Direction::Ltr),
+            (Mode::RtlCover, Flow::Horizontal, Direction::Rtl),
         ),
         (
             true,
             true,
-            (Mode::LtrCover, Flow::Horizontal, Direction::Ltr),
+            (Mode::RtlCover, Flow::Horizontal, Direction::Rtl),
         ),
         (true, false, (Mode::RtlCover, Flow::Paged, Direction::Rtl)),
     ] {
@@ -287,19 +283,14 @@ fn plain_folder_spread_import_refresh_limits_opt_in_and_preserves_sibling_contex
         app.load_folder_and_finish_for_test(folder.clone());
         app.finish_page_identity_preparation_for_test();
         let initial = reading(&app);
-        if enabled && !book {
-            assert_eq!(
-                initial, expected,
-                "opt-in plain folder must match normal open"
-            );
-        }
+        assert_eq!(initial, expected, "import must match normal open");
         for flow in [None, Some(Flow::Vertical)] {
             let result = metadata_import_refresh::ContextResult {
                 container_state: Some(metadata_import_refresh::ContainerStateResult {
-                    spread: crate::spread_db::StoredSpreadState {
+                    spread: Some(crate::spread_db::StoredSpreadState {
                         flow,
                         ..Default::default()
-                    },
+                    }),
                     final_cover_spread_preference: Default::default(),
                     singleton_spread_endpoint_preferences: Default::default(),
                     page_alone_preferences: Default::default(),
@@ -546,4 +537,510 @@ fn known_pdf_file_cache_miss_preserves_type_and_directory_override_418() {
             );
         }
     }
+}
+
+#[test]
+fn spread1872_off_plain_folder_choice_equal_to_global_default_survives_reopen() {
+    let mut app = phase_c_support::setup_app();
+    configure(&mut app, false, false);
+    app.settings.default_spread_mode = Mode::LtrCover;
+    app.settings.default_reading_flow = Flow::Paged;
+    app.settings.default_reading_direction = Direction::Ltr;
+    let folder = make_folder(app.tmp.path(), "spread1872");
+    app.load_folder_and_finish_for_test(folder.clone());
+    app.finish_page_identity_preparation_for_test();
+    assert_eq!(reading(&app), (Mode::Single, Flow::Paged, Direction::Ltr));
+    let ctx = egui::Context::default();
+    assert!(app.apply_fullscreen_spread_mode(&ctx, 0, Mode::LtrCover));
+    assert_eq!(app.spread_mode, Mode::LtrCover);
+    let row = app
+        .spread_db
+        .as_ref()
+        .unwrap()
+        .get_state_with_fallback(&folder, None);
+    app.load_folder_and_finish_for_test(folder.clone());
+    app.finish_page_identity_preparation_for_test();
+    assert_eq!(
+        app.spread_mode,
+        Mode::LtrCover,
+        "reopen lost the explicit choice; stored row after choosing = {row:?}"
+    );
+}
+
+#[test]
+fn spread1872_on_plain_folder_flow_and_direction_survive_reopen() {
+    let mut app = phase_c_support::setup_app();
+    for (mode, flow, direction) in [
+        (Mode::LtrCover, Flow::Horizontal, Direction::Ltr),
+        (Mode::Single, Flow::Paged, Direction::Rtl),
+        (Mode::Single, Flow::Vertical, Direction::Ltr),
+    ] {
+        configure(&mut app, true, false);
+        app.settings.default_spread_mode = mode;
+        app.settings.default_reading_flow = flow;
+        app.settings.default_reading_direction = direction;
+        let folder = make_folder(app.tmp.path(), &format!("spread1872-{mode:?}-{flow:?}"));
+        app.load_folder_and_finish_for_test(folder.clone());
+        app.finish_page_identity_preparation_for_test();
+        app.persist_spread_presentation(mode, flow, direction)
+            .unwrap();
+        app.load_folder_and_finish_for_test(folder);
+        app.finish_page_identity_preparation_for_test();
+        assert_eq!(reading(&app), (mode, flow, direction));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn spread1430_off_plain_folder_import_restores_missing_and_saved_rows_like_open() {
+    let mut app = phase_c_support::setup_app();
+    configure(&mut app, false, false);
+    let folder = make_folder(app.tmp.path(), "spread1430");
+    for saved in [None, Some((Mode::SplitRtl, Flow::Vertical, Direction::Rtl))] {
+        if let Some((mode, flow, direction)) = saved {
+            app.spread_db
+                .as_ref()
+                .unwrap()
+                .set_presentation_state(
+                    &folder,
+                    mode,
+                    flow,
+                    direction,
+                    (Mode::Single, Flow::Paged, Direction::Ltr),
+                )
+                .unwrap();
+        }
+        app.load_folder_and_finish_for_test(folder.clone());
+        app.finish_page_identity_preparation_for_test();
+        let opened = reading(&app);
+        let stored = app
+            .spread_db
+            .as_ref()
+            .unwrap()
+            .get_state_with_fallback(&folder, None);
+        // Exercise the changed-row hydration boundary with missing and explicit rows.
+        // Unchanged/out-of-scope rows skip hydration (covered separately below).
+        let result = metadata_import_refresh::ContextResult {
+            container_state: Some(metadata_import_refresh::ContainerStateResult {
+                spread: Some(stored),
+                final_cover_spread_preference: Default::default(),
+                singleton_spread_endpoint_preferences: Default::default(),
+                page_alone_preferences: Default::default(),
+                view_trim: crate::view_trim_db::ViewTrimBookLoad::Missing,
+            }),
+            ..metadata_context_result(app.viewer_context_main(), app.items_generation, 0)
+        };
+        assert!(app.apply_current_metadata_import_terminal_result(
+            result,
+            crate::metadata_transfer::ImportChangedSections {
+                container_state: true,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(reading(&app), opened, "saved={saved:?}");
+        assert_eq!(
+            opened,
+            saved.unwrap_or((Mode::Single, Flow::Paged, Direction::Ltr))
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn spread1430_plain_folder_without_passive_observation_uses_adopted_source() {
+    let mut app = phase_c_support::setup_app();
+    configure(&mut app, true, false);
+    let folder = make_folder(app.tmp.path(), "spread1430-reader");
+    app.load_folder_and_finish_for_test(folder.clone());
+    app.finish_page_identity_preparation_for_test();
+    let expected = reading(&app);
+    // Independent readers retain the listing provenance but do not own passive watches.
+    app.folder_observation = None;
+    let result = metadata_import_refresh::ContextResult {
+        container_state: Some(metadata_import_refresh::ContainerStateResult {
+            spread: Some(Default::default()),
+            final_cover_spread_preference: Default::default(),
+            singleton_spread_endpoint_preferences: Default::default(),
+            page_alone_preferences: Default::default(),
+            view_trim: crate::view_trim_db::ViewTrimBookLoad::Missing,
+        }),
+        ..metadata_context_result(app.viewer_context_main(), app.items_generation, 0)
+    };
+    assert!(app.apply_current_metadata_import_terminal_result(
+        result,
+        crate::metadata_transfer::ImportChangedSections {
+            container_state: true,
+            ..Default::default()
+        },
+    ));
+    assert_eq!(reading(&app), expected);
+}
+
+#[cfg(windows)]
+#[test]
+fn spread1430_document_import_and_spread1872_save_use_open_direction() {
+    for extension in ["pdf", "epub"] {
+        // Nonempty start_loading_items begins page-identity hydration even with
+        // sidecars disabled (sidecar_restore::begin_sidecar_restore_with_search_index).
+        // prepare_visible_install rejects a second open while that owner is active.
+        // Isolate the document fixtures instead of saving the previous PDF's key
+        // after a rejected EPUB open; no added polling, sleep, or timeout is needed.
+        let mut app = phase_c_support::setup_app();
+        configure(&mut app, false, true);
+        app.settings.default_spread_mode = Mode::LtrCover;
+        app.settings.default_reading_flow = Flow::Paged;
+        app.settings.follow_document_reading_direction = true;
+        let key = app.tmp.path().join(format!("spread1430.{extension}"));
+        app.start_loading_items(
+            key.clone(),
+            vec![GridItem::PdfPage {
+                pdf_path: key.clone(),
+                page_num: 0,
+                content_type: None,
+            }],
+            vec![None],
+            Default::default(),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            app.current_folder.as_ref(),
+            Some(&key),
+            "{extension} was not adopted"
+        );
+        assert_eq!(app.spread_container_key().as_ref(), Some(&key));
+        let defaults = SpreadRestoreDefaults::for_book(&app.settings);
+        app.apply_spread_for_key_with_document_direction(
+            &key,
+            None,
+            defaults,
+            Some(crate::pdf_loader::PdfReadingDirection::R2L),
+        )
+        .unwrap();
+        let expected = reading(&app);
+        assert_eq!(expected, (Mode::RtlCover, Flow::Paged, Direction::Rtl));
+        let result = metadata_import_refresh::ContextResult {
+            container_state: Some(metadata_import_refresh::ContainerStateResult {
+                spread: Some(Default::default()),
+                final_cover_spread_preference: Default::default(),
+                singleton_spread_endpoint_preferences: Default::default(),
+                page_alone_preferences: Default::default(),
+                view_trim: crate::view_trim_db::ViewTrimBookLoad::Missing,
+            }),
+            ..metadata_context_result(app.viewer_context_main(), app.items_generation, 0)
+        };
+        assert!(app.apply_current_metadata_import_terminal_result(
+            result,
+            crate::metadata_transfer::ImportChangedSections {
+                container_state: true,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(reading(&app), expected);
+        assert_eq!(
+            app.current_spread_row_free_defaults(),
+            Some((Mode::RtlCover, Flow::Paged, Direction::Rtl)),
+            "the row-free default must follow the {extension} document direction"
+        );
+        assert_eq!(
+            app.persist_spread_presentation(Mode::LtrCover, Flow::Paged, Direction::Ltr)
+                .unwrap(),
+            crate::ui_fullscreen::SpreadPresentationPersistence::Saved
+        );
+        let stored = app
+            .spread_db
+            .as_ref()
+            .unwrap()
+            .get_state_with_fallback(&key, None);
+        assert_eq!(
+            stored.mode,
+            Some(Mode::LtrCover),
+            "explicit {extension} binding must be stored"
+        );
+        assert_eq!(stored.flow, Some(Flow::Paged));
+        assert_eq!(stored.direction, Some(Direction::Ltr));
+        app.apply_spread_for_key_with_document_direction(
+            &key,
+            None,
+            defaults,
+            Some(crate::pdf_loader::PdfReadingDirection::R2L),
+        )
+        .unwrap();
+        assert_eq!(
+            reading(&app),
+            (Mode::LtrCover, Flow::Paged, Direction::Ltr),
+            "stored {extension} binding must override document direction"
+        );
+    }
+}
+
+#[test]
+fn spread1872_policy_change_invalidates_classification_before_save() {
+    let mut app = phase_c_support::setup_app();
+    for book in [false, true] {
+        configure(&mut app, false, book);
+        let folder = make_folder(app.tmp.path(), &format!("spread1872-policy-{book}"));
+        app.load_folder_and_finish_for_test(folder.clone());
+        app.finish_page_identity_preparation_for_test();
+        app.settings.auto_fullscreen_image_folders = !book;
+        app.settings.auto_fullscreen_zip_pdf = true;
+        assert_eq!(app.current_spread_row_free_defaults(), None);
+        let choice = if book {
+            (Mode::RtlCover, Flow::Horizontal, Direction::Rtl)
+        } else {
+            (Mode::Single, Flow::Paged, Direction::Ltr)
+        };
+        app.persist_spread_presentation(choice.0, choice.1, choice.2)
+            .unwrap();
+        assert!(
+            app.spread_db
+                .as_ref()
+                .unwrap()
+                .get_state_with_fallback(&folder, None)
+                .mode
+                .is_some()
+        );
+        app.load_folder_and_finish_for_test(folder);
+        app.finish_page_identity_preparation_for_test();
+        assert_eq!(reading(&app), choice);
+    }
+}
+
+#[test]
+fn spread1872_unknown_document_direction_keeps_explicit_choice_without_probe() {
+    let mut app = phase_c_support::setup_app();
+    configure(&mut app, false, true);
+    app.settings.default_spread_mode = Mode::LtrCover;
+    app.settings.default_reading_flow = Flow::Paged;
+    app.settings.follow_document_reading_direction = true;
+    let key = app.tmp.path().join("spread1872-unknown.pdf");
+    app.start_loading_items(
+        key.clone(),
+        vec![book_materialization::document_page_item(&key, 0)],
+        vec![None],
+        Default::default(),
+        Vec::new(),
+        None,
+    );
+    let probe = crate::pdf_loader::RemoteResolveTestCounter::for_path(&key);
+    assert_eq!(app.current_spread_row_free_defaults(), None);
+    app.persist_spread_presentation(Mode::LtrCover, Flow::Paged, Direction::Ltr)
+        .unwrap();
+    assert_eq!(probe.take(), 0, "saving must not resolve or open the PDF");
+    assert_eq!(
+        app.spread_db
+            .as_ref()
+            .unwrap()
+            .get_state_with_fallback(&key, None)
+            .mode,
+        Some(Mode::LtrCover)
+    );
+    let defaults = SpreadRestoreDefaults::for_book(&app.settings);
+    app.apply_spread_for_key_with_document_direction(
+        &key,
+        None,
+        defaults,
+        Some(crate::pdf_loader::PdfReadingDirection::R2L),
+    )
+    .unwrap();
+    assert_eq!(reading(&app), (Mode::LtrCover, Flow::Paged, Direction::Ltr));
+}
+
+#[test]
+fn spread1872_nested_archive_save_compares_with_inherited_row() {
+    let mut app = phase_c_support::setup_app();
+    configure(&mut app, false, true);
+    app.settings.default_reading_direction = Direction::Rtl;
+    let root = app.tmp.path().join("spread1872.zip");
+    let tree = std::sync::Arc::new(crate::zip_tree::ZipTree::build(
+        root.clone(),
+        vec![crate::zip_loader::ZipImageEntry {
+            entry_name: "chapter/001.jpg".into(),
+            uncompressed_size: 0,
+            mtime: 0,
+            container_ancestry: Vec::new(),
+        }],
+    ));
+    let mut nav = crate::zip_tree::ZipNavState::new(tree);
+    nav.enter("chapter/");
+    app.current_folder = Some(root.clone());
+    app.zip_nav = Some(nav);
+    app.spread_db
+        .as_ref()
+        .unwrap()
+        .set_presentation_state(
+            &root,
+            Mode::Single,
+            Flow::Paged,
+            Direction::Ltr,
+            (Mode::RtlCover, Flow::Horizontal, Direction::Rtl),
+        )
+        .unwrap();
+    let choice = (Mode::RtlCover, Flow::Horizontal, Direction::Rtl);
+    app.persist_spread_presentation(choice.0, choice.1, choice.2)
+        .unwrap();
+    let key = app.spread_container_key_with_fallback().unwrap();
+    let defaults = SpreadRestoreDefaults::for_book(&app.settings);
+    app.apply_spread_for_key_with_fallback(&key.exact, key.fallback.as_deref(), defaults)
+        .unwrap();
+    assert_eq!(reading(&app), choice);
+}
+
+#[test]
+fn spread1872_known_document_fact_survives_same_book_reprojection() {
+    let mut app = phase_c_support::setup_app();
+    let key = app.tmp.path().join("spread1872-projection.pdf");
+    app.settings.follow_document_reading_direction = true;
+    app.start_loading_items(
+        key.clone(),
+        vec![book_materialization::document_page_item(&key, 0)],
+        vec![None],
+        Default::default(),
+        Vec::new(),
+        None,
+    );
+    let defaults = SpreadRestoreDefaults::for_book(&app.settings);
+    app.apply_spread_for_key_with_document_direction(
+        &key,
+        None,
+        defaults,
+        Some(crate::pdf_loader::PdfReadingDirection::R2L),
+    )
+    .unwrap();
+    let source = app.spread_presentation_source.clone();
+    let items = app.items.clone();
+    let metas = app.image_metas.clone();
+    let identities = app.page_identity_index.clone();
+    app.install_prepared_aggregate_items(
+        book_materialization::ProjectionRecipe::Book(book_materialization::BookScope::Document(
+            key,
+        )),
+        items,
+        metas,
+        identities,
+    );
+    assert_eq!(app.spread_presentation_source, source);
+    assert!(app.current_spread_row_free_defaults().is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn spread1430_unchanged_row_preserves_live_presentation() {
+    let mut app = phase_c_support::setup_app();
+    configure(&mut app, false, false);
+    let folder = make_folder(app.tmp.path(), "spread1430-unchanged");
+    app.load_folder_and_finish_for_test(folder);
+    app.spread_mode = Mode::SplitRtl;
+    app.reading_flow = Flow::Vertical;
+    app.reading_direction = Direction::Rtl;
+    let result = metadata_import_refresh::ContextResult {
+        container_state: Some(metadata_import_refresh::ContainerStateResult {
+            spread: None, // The writer found no actual change to this container's row.
+            final_cover_spread_preference: Default::default(),
+            singleton_spread_endpoint_preferences: Default::default(),
+            page_alone_preferences: Default::default(),
+            view_trim: crate::view_trim_db::ViewTrimBookLoad::Missing,
+        }),
+        ..metadata_context_result(app.viewer_context_main(), app.items_generation, 0)
+    };
+    assert!(app.apply_current_metadata_import_terminal_result(
+        result,
+        crate::metadata_transfer::ImportChangedSections {
+            container_state: true,
+            ..Default::default()
+        }
+    ));
+    assert_eq!(
+        reading(&app),
+        (Mode::SplitRtl, Flow::Vertical, Direction::Rtl)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn spread1430_unknown_document_direction_reopens_only_after_binding_removal() {
+    let mut app = phase_c_support::setup_app();
+    let key = app.tmp.path().join("spread1430-reopen.pdf");
+    std::fs::write(&key, b"fake PDF for test backend").unwrap();
+    let _backend = crate::pdf_loader::RemotePdfTestBackend::for_path(&key);
+    app.settings.follow_document_reading_direction = true;
+    app.settings.default_spread_mode = Mode::LtrCover;
+    app.start_loading_items(
+        key.clone(),
+        vec![book_materialization::document_page_item(&key, 0)],
+        vec![None],
+        Default::default(),
+        Vec::new(),
+        None,
+    );
+    for spread in [
+        Some(crate::spread_db::StoredSpreadState {
+            mode: Some(Mode::SplitRtl),
+            flow: Some(Flow::Paged),
+            direction: Some(Direction::Rtl),
+            ..Default::default()
+        }),
+        None,
+        Some(Default::default()),
+    ] {
+        let removed = spread == Some(Default::default());
+        let result = metadata_import_refresh::ContextResult {
+            container_state: Some(metadata_import_refresh::ContainerStateResult {
+                spread,
+                final_cover_spread_preference: Default::default(),
+                singleton_spread_endpoint_preferences: Default::default(),
+                page_alone_preferences: Default::default(),
+                view_trim: crate::view_trim_db::ViewTrimBookLoad::Missing,
+            }),
+            ..metadata_context_result(app.viewer_context_main(), app.items_generation, 0)
+        };
+        assert!(app.apply_current_metadata_import_terminal_result(
+            result,
+            crate::metadata_transfer::ImportChangedSections {
+                container_state: true,
+                ..Default::default()
+            }
+        ));
+        assert_eq!(app.pdf_enumerate_pending.is_some(), removed);
+    }
+    // Observe the existing worker completion, so the scoped backend outlives the request.
+    let pending = app.pdf_enumerate_pending.take().unwrap();
+    let _result = pending
+        .2
+        .rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("normal reopen must finish through its existing enumeration worker");
+    assert_eq!(_backend.direction_requests(), vec![true]);
+}
+
+#[test]
+fn spread1872_item_removal_invalidates_classification_before_save() {
+    let mut app = phase_c_support::setup_app();
+    configure(&mut app, false, true);
+    let folder = make_folder(app.tmp.path(), "spread1872-removal");
+    let clip = folder.join("clip.mp4");
+    std::fs::write(&clip, b"video").unwrap();
+    app.start_loading_items(
+        folder.clone(),
+        vec![
+            GridItem::Image(folder.join("001.jpg")),
+            GridItem::Video(clip.clone()),
+        ],
+        vec![None, None],
+        Default::default(),
+        Vec::new(),
+        None,
+    );
+    assert_eq!(
+        app.current_spread_row_free_defaults(),
+        Some((Mode::Single, Flow::Paged, Direction::Ltr))
+    );
+    std::fs::remove_file(clip).unwrap();
+    app.remove_items_batch(&[1]);
+    assert_eq!(app.current_spread_row_free_defaults(), None);
+    app.persist_spread_presentation(Mode::Single, Flow::Paged, Direction::Ltr)
+        .unwrap();
+    app.load_folder_and_finish_for_test(folder);
+    app.finish_page_identity_preparation_for_test();
+    assert_eq!(reading(&app), (Mode::Single, Flow::Paged, Direction::Ltr));
 }

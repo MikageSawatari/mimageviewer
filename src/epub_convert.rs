@@ -9,8 +9,9 @@ use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -254,15 +255,30 @@ pub struct WorkerSpec {
 #[derive(Clone)]
 pub enum WorkerOperation {
     Inspect,
+    Cover,
     Convert { report: PathBuf },
+}
+
+impl WorkerSpec {
+    /// Derived from the operation so native and fake spawners share one policy.
+    pub fn process_memory_limit(&self) -> Option<usize> {
+        match &self.operation {
+            WorkerOperation::Cover => Some(COVER_PROCESS_MEMORY_LIMIT),
+            WorkerOperation::Inspect | WorkerOperation::Convert { .. } => None,
+        }
+    }
 }
 
 #[cfg(any(windows, test))]
 fn worker_arguments(spec: &WorkerSpec) -> Vec<OsString> {
     let mut args = match &spec.operation {
-        WorkerOperation::Inspect => vec![
+        WorkerOperation::Inspect | WorkerOperation::Cover => vec![
             spec.executable.as_os_str().to_os_string(),
-            OsString::from("inspect"),
+            OsString::from(if matches!(&spec.operation, WorkerOperation::Cover) {
+                "cover"
+            } else {
+                "inspect"
+            }),
             spec.input.as_os_str().to_os_string(),
         ],
         WorkerOperation::Convert { report } => vec![
@@ -319,6 +335,21 @@ pub trait WorkerChild: Send {
     fn take_stdout(&mut self) -> io::Result<Box<dyn Read + Send>>;
     fn take_stderr(&mut self) -> io::Result<Box<dyn Read + Send>>;
     fn wait(&mut self, cancel: &CancelToken, timeout: Duration) -> Result<i32, EpubConvertError>;
+    /// An elapsed slice leaves the process and its Job alive. Cancellation kills
+    /// the Job before returning `Cancelled`, as with `wait`.
+    fn wait_slice(
+        &mut self,
+        cancel: &CancelToken,
+        slice: Duration,
+    ) -> Result<SliceWait, EpubConvertError>;
+    fn kill(&mut self) -> io::Result<()>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SliceWait {
+    Exited(i32),
+    Cancelled,
+    Elapsed,
 }
 
 pub trait WorkerSpawner: Send + Sync {
@@ -453,6 +484,210 @@ pub fn inspect_at<S: WorkerSpawner>(
         spine_count: inspected.spine.len(),
         sibling_pdf_exists: source.with_extension("pdf").exists(),
     })
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EpubCoverRule {
+    CoverImage,
+    MetaCover,
+    FirstPage,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EpubCoverAbsence {
+    NoCandidate,
+    Drm,
+    Invalid,
+    TooLarge,
+    TooManyEntries,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct EpubCover {
+    pub rule: EpubCoverRule,
+    pub member: String,
+    pub media_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum EpubCoverResult {
+    Found(EpubCover),
+    None(EpubCoverAbsence),
+}
+
+const COVER_RESPONSE_LIMIT: u64 = 32 * 1024 * 1024;
+const COVER_IMAGE_LIMIT: usize = 16 * 1024 * 1024;
+const COVER_PROCESS_MEMORY_LIMIT: usize = 512 * 1024 * 1024;
+const COVER_WAIT_SLICE: Duration = Duration::from_millis(100);
+
+/// Runs only on a worker thread. `should_cancel` includes visibility cancellation,
+/// which has no native event and must be checked between non-destructive waits.
+pub fn extract_cover_at(
+    source: &Path,
+    should_cancel: impl Fn() -> bool,
+    timeout: Duration,
+) -> Result<EpubCoverResult, EpubConvertError> {
+    extract_cover_with_spawner(source, should_cancel, timeout, &NativeSpawner)
+}
+
+fn extract_cover_with_spawner<S: WorkerSpawner>(
+    source: &Path,
+    should_cancel: impl Fn() -> bool,
+    timeout: Duration,
+    spawner: &S,
+) -> Result<EpubCoverResult, EpubConvertError> {
+    let started = Instant::now();
+    let result = (|| {
+        if should_cancel() {
+            return Err(EpubConvertError::Cancelled);
+        }
+        if timeout.is_zero() {
+            return Err(EpubConvertError::Timeout);
+        }
+        let cancel = CancelToken::new()?;
+        let spec = WorkerSpec {
+            operation: WorkerOperation::Cover,
+            executable: worker_executable()?,
+            input: source.to_owned(),
+            output: PathBuf::new(),
+            source_stem: None,
+            work_dir: PathBuf::new(),
+            user_data_dir: PathBuf::new(),
+            timeout_secs: timeout.as_secs().min(u32::MAX as u64) as u32,
+            environment: worker_environment(),
+            #[cfg(test)]
+            native_test_args: None,
+        };
+        // Preparing the environment can take time; do not launch an obsolete request.
+        if should_cancel() {
+            return Err(EpubConvertError::Cancelled);
+        }
+        let mut child = spawner.spawn(&spec)?;
+        let stdout = child.take_stdout()?;
+        let stderr = child.take_stderr()?;
+        let output_thread = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            BufReader::new(stdout)
+                .take(COVER_RESPONSE_LIMIT + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > COVER_RESPONSE_LIMIT {
+                return Err(EpubConvertError::Protocol);
+            }
+            Ok::<_, EpubConvertError>(bytes)
+        });
+        let stderr_thread = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = BufReader::new(stderr)
+                .take(64 * 1024)
+                .read_to_end(&mut bytes);
+        });
+        let waited = (|| loop {
+            if should_cancel() {
+                let _ = child.kill();
+                return Err(EpubConvertError::Cancelled);
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                let _ = child.kill();
+                return Err(EpubConvertError::Timeout);
+            }
+            match child.wait_slice(&cancel, remaining.min(COVER_WAIT_SLICE))? {
+                SliceWait::Exited(code) => return Ok(code),
+                SliceWait::Cancelled => return Err(EpubConvertError::Cancelled),
+                SliceWait::Elapsed => {}
+            }
+        })();
+        // Job ownership also closes descendants before joining pipe readers.
+        drop(child);
+        let output = output_thread.join().map_err(|_| EpubConvertError::Protocol);
+        let _ = stderr_thread.join();
+        let code = waited?;
+        if should_cancel() {
+            return Err(EpubConvertError::Cancelled);
+        }
+        if code != 0 {
+            return Err(EpubConvertError::RenderFailed);
+        }
+        parse_cover_response(&output??)
+    })();
+    let (outcome, bytes) = match &result {
+        Ok(EpubCoverResult::Found(cover)) => (format!("found/{:?}", cover.rule), cover.bytes.len()),
+        Ok(EpubCoverResult::None(reason)) => (format!("none/{reason:?}"), 0),
+        Err(EpubConvertError::Cancelled) => ("cancelled".into(), 0),
+        Err(EpubConvertError::Timeout) => ("timeout".into(), 0),
+        Err(EpubConvertError::Protocol) => ("protocol".into(), 0),
+        Err(EpubConvertError::RenderFailed) => ("worker_exit".into(), 0),
+        Err(_) => ("io".into(), 0),
+    };
+    crate::perf::event(
+        "epub_cover",
+        "extract",
+        None,
+        0,
+        &[
+            (
+                "ms",
+                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+            ),
+            ("result", serde_json::json!(outcome)),
+            ("bytes", serde_json::json!(bytes)),
+        ],
+    );
+    result
+}
+
+fn parse_cover_response(output: &[u8]) -> Result<EpubCoverResult, EpubConvertError> {
+    #[derive(Deserialize)]
+    #[serde(tag = "status", rename_all = "snake_case")]
+    enum Response {
+        Found {
+            rule: EpubCoverRule,
+            member: String,
+            media_type: String,
+            width: u32,
+            height: u32,
+            bytes_base64: String,
+        },
+        None {
+            reason: EpubCoverAbsence,
+        },
+    }
+    let response = serde_json::from_slice(output).map_err(|_| EpubConvertError::Protocol)?;
+    match response {
+        Response::None { reason } => Ok(EpubCoverResult::None(reason)),
+        Response::Found {
+            rule,
+            member,
+            media_type,
+            width,
+            height,
+            bytes_base64,
+        } => {
+            // Bound the decoded allocation independently of the JSON receive cap.
+            if bytes_base64.len() > COVER_IMAGE_LIMIT.div_ceil(3) * 4 {
+                return Err(EpubConvertError::Protocol);
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(bytes_base64)
+                .map_err(|_| EpubConvertError::Protocol)?;
+            if bytes.len() > COVER_IMAGE_LIMIT || bytes.is_empty() || width == 0 || height == 0 {
+                return Err(EpubConvertError::Protocol);
+            }
+            Ok(EpubCoverResult::Found(EpubCover {
+                rule,
+                member,
+                media_type,
+                width,
+                height,
+                bytes,
+            }))
+        }
+    }
 }
 
 pub fn convert(
@@ -1169,6 +1404,23 @@ mod windows_process {
             cancel: &CancelToken,
             timeout: Duration,
         ) -> Result<i32, EpubConvertError> {
+            match self.wait_slice(cancel, timeout)? {
+                SliceWait::Exited(code) => Ok(code),
+                SliceWait::Cancelled => Err(EpubConvertError::Cancelled),
+                SliceWait::Elapsed => {
+                    let _ = self.kill();
+                    Err(EpubConvertError::Timeout)
+                }
+            }
+        }
+        fn kill(&mut self) -> io::Result<()> {
+            self.0.kill_handle().kill()
+        }
+        fn wait_slice(
+            &mut self,
+            cancel: &CancelToken,
+            slice: Duration,
+        ) -> Result<SliceWait, EpubConvertError> {
             let handles = [
                 HANDLE(self.0.process_handle().as_raw_handle()),
                 HANDLE(cancel.inner.event.as_raw_handle()),
@@ -1177,18 +1429,19 @@ mod windows_process {
                 WaitForMultipleObjects(
                     &handles,
                     false,
-                    timeout.as_millis().min(u32::MAX as u128) as u32,
+                    slice.as_millis().min((u32::MAX - 1) as u128) as u32,
                 )
             };
             if waited == WAIT_OBJECT_0 {
-                return Ok(self.0.exit_code()?);
+                return Ok(SliceWait::Exited(self.0.exit_code()?));
             }
-            let _ = self.0.kill_handle().kill();
             if waited.0 == WAIT_OBJECT_0.0 + 1 {
-                Err(EpubConvertError::Cancelled)
+                let _ = self.kill();
+                Ok(SliceWait::Cancelled)
             } else if waited == WAIT_TIMEOUT {
-                Err(EpubConvertError::Timeout)
+                Ok(SliceWait::Elapsed)
             } else {
+                let _ = self.kill();
                 Err(EpubConvertError::Io(io::Error::other(
                     "WaitForMultipleObjects failed",
                 )))
@@ -1211,11 +1464,14 @@ mod windows_process {
         } else {
             args
         };
-        let child = crate::job_process::spawn(
+        let child = crate::job_process::spawn_limited(
             &spec.executable,
             &args[1..],
             &spec.environment,
             crate::job_process::StdinMode::Null,
+            crate::job_process::JobLimits {
+                process_memory: spec.process_memory_limit(),
+            },
         )?;
         Ok(Box::new(NativeChild(child)))
     }
@@ -1318,6 +1574,7 @@ mod tests {
     }
     impl WorkerSpawner for FakeSpawner {
         fn spawn(&self, spec: &WorkerSpec) -> Result<Box<dyn WorkerChild>, EpubConvertError> {
+            assert_eq!(spec.process_memory_limit(), None);
             let WorkerOperation::Convert { report } = &spec.operation else {
                 panic!("fake converter expected a convert request")
             };
@@ -1405,6 +1662,21 @@ mod tests {
                 Ok(self.code)
             }
         }
+        fn wait_slice(
+            &mut self,
+            cancel: &CancelToken,
+            slice: Duration,
+        ) -> Result<SliceWait, EpubConvertError> {
+            match self.wait(cancel, slice) {
+                Ok(code) => Ok(SliceWait::Exited(code)),
+                Err(EpubConvertError::Cancelled) => Ok(SliceWait::Cancelled),
+                Err(error) => Err(error),
+            }
+        }
+        fn kill(&mut self) -> io::Result<()> {
+            self.killed.store(true, Ordering::Release);
+            Ok(())
+        }
     }
 
     struct InspectSpawner {
@@ -1412,9 +1684,488 @@ mod tests {
         stdout: Vec<u8>,
     }
 
+    struct CoverSpawner {
+        stdout: Vec<u8>,
+        code: i32,
+        slices: usize,
+        killed: Arc<AtomicBool>,
+        waits: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl CoverSpawner {
+        fn new(stdout: Vec<u8>) -> Self {
+            Self {
+                stdout,
+                code: 0,
+                slices: 0,
+                killed: Arc::new(AtomicBool::new(false)),
+                waits: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }
+        }
+
+        fn extract(&self) -> Result<EpubCoverResult, EpubConvertError> {
+            extract_cover_with_spawner(
+                Path::new("book.epub"),
+                || false,
+                Duration::from_secs(2),
+                self,
+            )
+        }
+    }
+
+    impl WorkerSpawner for CoverSpawner {
+        fn spawn(&self, spec: &WorkerSpec) -> Result<Box<dyn WorkerChild>, EpubConvertError> {
+            assert!(matches!(&spec.operation, WorkerOperation::Cover));
+            assert_eq!(spec.process_memory_limit(), Some(512 * 1024 * 1024));
+            assert_eq!(
+                worker_arguments(spec),
+                vec![
+                    spec.executable.clone().into_os_string(),
+                    "cover".into(),
+                    "book.epub".into()
+                ]
+            );
+            assert!(spec.output.as_os_str().is_empty());
+            assert!(spec.work_dir.as_os_str().is_empty());
+            assert!(spec.user_data_dir.as_os_str().is_empty());
+            assert!(spec.environment.iter().all(|(key, _)| {
+                !key.to_string_lossy()
+                    .to_ascii_uppercase()
+                    .starts_with("WEBVIEW2_")
+            }));
+            Ok(Box::new(CoverChild {
+                stdout: Some(self.stdout.clone()),
+                code: self.code,
+                remaining_slices: self.slices,
+                killed: Arc::clone(&self.killed),
+                waits: Arc::clone(&self.waits),
+            }))
+        }
+    }
+
+    struct CoverChild {
+        stdout: Option<Vec<u8>>,
+        code: i32,
+        remaining_slices: usize,
+        killed: Arc<AtomicBool>,
+        waits: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl WorkerChild for CoverChild {
+        fn take_stdout(&mut self) -> io::Result<Box<dyn Read + Send>> {
+            Ok(Box::new(Cursor::new(self.stdout.take().unwrap())))
+        }
+        fn take_stderr(&mut self) -> io::Result<Box<dyn Read + Send>> {
+            Ok(Box::new(Cursor::new(Vec::<u8>::new())))
+        }
+        fn wait(
+            &mut self,
+            cancel: &CancelToken,
+            timeout: Duration,
+        ) -> Result<i32, EpubConvertError> {
+            match self.wait_slice(cancel, timeout)? {
+                SliceWait::Exited(code) => Ok(code),
+                SliceWait::Cancelled => Err(EpubConvertError::Cancelled),
+                SliceWait::Elapsed => {
+                    self.kill()?;
+                    Err(EpubConvertError::Timeout)
+                }
+            }
+        }
+        fn wait_slice(
+            &mut self,
+            cancel: &CancelToken,
+            slice: Duration,
+        ) -> Result<SliceWait, EpubConvertError> {
+            self.waits.fetch_add(1, Ordering::AcqRel);
+            if cancel.is_cancelled() {
+                self.kill()?;
+                return Ok(SliceWait::Cancelled);
+            }
+            if self.remaining_slices > 0 {
+                self.remaining_slices -= 1;
+                std::thread::sleep(slice);
+                Ok(SliceWait::Elapsed)
+            } else {
+                Ok(SliceWait::Exited(self.code))
+            }
+        }
+        fn kill(&mut self) -> io::Result<()> {
+            self.killed.store(true, Ordering::Release);
+            Ok(())
+        }
+    }
+
+    fn cover_found_json() -> Vec<u8> {
+        br#"{"status":"found","rule":"cover_image","member":"OPS/cover.png","media_type":"image/png","width":640,"height":960,"bytes_base64":"aW1hZ2U="}"#.to_vec()
+    }
+
+    #[test]
+    fn epub_extract_cover_found_decodes_payload_and_keeps_metadata() {
+        let found = CoverSpawner::new(cover_found_json()).extract().unwrap();
+        assert_eq!(
+            found,
+            EpubCoverResult::Found(EpubCover {
+                rule: EpubCoverRule::CoverImage,
+                member: "OPS/cover.png".into(),
+                media_type: "image/png".into(),
+                width: 640,
+                height: 960,
+                bytes: b"image".to_vec(),
+            })
+        );
+    }
+
+    #[test]
+    fn epub_extract_cover_none_reasons_are_successful_typed_results() {
+        for (reason, expected) in [
+            ("no_candidate", EpubCoverAbsence::NoCandidate),
+            ("drm", EpubCoverAbsence::Drm),
+            ("invalid", EpubCoverAbsence::Invalid),
+            ("too_large", EpubCoverAbsence::TooLarge),
+            ("too_many_entries", EpubCoverAbsence::TooManyEntries),
+        ] {
+            let json = format!(r#"{{"status":"none","reason":"{reason}"}}"#);
+            assert_eq!(
+                CoverSpawner::new(json.into_bytes()).extract().unwrap(),
+                EpubCoverResult::None(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn epub_extract_cover_nonzero_exit_is_transient_failure_even_for_none_json() {
+        for code in [2, 3, 5, 6] {
+            let mut fake = CoverSpawner::new(br#"{"status":"none","reason":"drm"}"#.to_vec());
+            fake.code = code;
+            assert!(matches!(
+                fake.extract(),
+                Err(EpubConvertError::RenderFailed)
+            ));
+        }
+    }
+
+    #[test]
+    fn epub_extract_cover_invalid_json_and_unknown_results_are_protocol_errors() {
+        for json in [
+            "{",
+            r#"{"status":"none","reason":"unknown"}"#,
+            r#"{"status":"unknown"}"#,
+        ] {
+            assert!(matches!(
+                CoverSpawner::new(json.as_bytes().to_vec()).extract(),
+                Err(EpubConvertError::Protocol)
+            ));
+        }
+    }
+
+    #[test]
+    fn epub_extract_cover_invalid_base64_is_protocol_error() {
+        let json = String::from_utf8(cover_found_json())
+            .unwrap()
+            .replace("aW1hZ2U=", "!!bad!!");
+        assert!(matches!(
+            CoverSpawner::new(json.into_bytes()).extract(),
+            Err(EpubConvertError::Protocol)
+        ));
+    }
+
+    #[test]
+    fn epub_extract_cover_receive_limit_rejects_even_valid_json_with_extra_whitespace() {
+        let mut json = br#"{"status":"none","reason":"no_candidate"}"#.to_vec();
+        json.resize(COVER_RESPONSE_LIMIT as usize + 1, b' ');
+        assert!(matches!(
+            CoverSpawner::new(json).extract(),
+            Err(EpubConvertError::Protocol)
+        ));
+    }
+
+    #[test]
+    fn epub_extract_cover_decoded_payload_limit_is_independent_of_receive_limit() {
+        let bytes =
+            base64::engine::general_purpose::STANDARD.encode(vec![0u8; COVER_IMAGE_LIMIT + 1]);
+        let json = String::from_utf8(cover_found_json())
+            .unwrap()
+            .replace("aW1hZ2U=", &bytes);
+        assert!((json.len() as u64) < COVER_RESPONSE_LIMIT);
+        assert!(matches!(
+            CoverSpawner::new(json.into_bytes()).extract(),
+            Err(EpubConvertError::Protocol)
+        ));
+    }
+
+    #[test]
+    fn epub_extract_cover_cancelled_before_launch_does_not_spawn() {
+        assert!(matches!(
+            extract_cover_with_spawner(
+                Path::new("book.epub"),
+                || true,
+                Duration::from_secs(1),
+                &NoSpawner
+            ),
+            Err(EpubConvertError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn epub_extract_cover_cancelled_after_setup_does_not_spawn() {
+        let checks = std::cell::Cell::new(0);
+        let result = extract_cover_with_spawner(
+            Path::new("book.epub"),
+            || {
+                checks.set(checks.get() + 1);
+                checks.get() > 1
+            },
+            Duration::from_secs(1),
+            &NoSpawner,
+        );
+        assert!(matches!(result, Err(EpubConvertError::Cancelled)));
+        assert_eq!(checks.get(), 2);
+    }
+
+    #[test]
+    fn epub_extract_cover_visibility_cancel_during_wait_kills_child() {
+        let mut fake = CoverSpawner::new(cover_found_json());
+        fake.slices = 20;
+        let result = extract_cover_with_spawner(
+            Path::new("book.epub"),
+            || fake.waits.load(Ordering::Acquire) > 0,
+            Duration::from_secs(2),
+            &fake,
+        );
+        assert!(matches!(result, Err(EpubConvertError::Cancelled)));
+        assert!(fake.killed.load(Ordering::Acquire));
+        assert_eq!(fake.waits.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn epub_extract_cover_more_than_one_slice_completes_without_kill() {
+        let mut fake = CoverSpawner::new(cover_found_json());
+        fake.slices = 2;
+        let started = Instant::now();
+        assert!(matches!(fake.extract(), Ok(EpubCoverResult::Found(_))));
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        assert!(!fake.killed.load(Ordering::Acquire));
+        assert_eq!(fake.waits.load(Ordering::Acquire), 3);
+    }
+
+    #[test]
+    fn epub_extract_cover_overall_deadline_kills_child() {
+        let mut fake = CoverSpawner::new(cover_found_json());
+        fake.slices = 20;
+        let result = extract_cover_with_spawner(
+            Path::new("book.epub"),
+            || false,
+            Duration::from_millis(125),
+            &fake,
+        );
+        assert!(matches!(result, Err(EpubConvertError::Timeout)));
+        assert!(fake.killed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn epub_extract_cover_zero_deadline_does_not_spawn() {
+        assert!(matches!(
+            extract_cover_with_spawner(
+                Path::new("book.epub"),
+                || false,
+                Duration::ZERO,
+                &NoSpawner
+            ),
+            Err(EpubConvertError::Timeout)
+        ));
+    }
+
+    #[test]
+    fn epub_extract_cover_spawn_failure_is_transient_error() {
+        struct FailingSpawner;
+        impl WorkerSpawner for FailingSpawner {
+            fn spawn(&self, _: &WorkerSpec) -> Result<Box<dyn WorkerChild>, EpubConvertError> {
+                Err(io::Error::new(io::ErrorKind::NotFound, "missing worker").into())
+            }
+        }
+        assert!(matches!(
+            extract_cover_with_spawner(
+                Path::new("book.epub"),
+                || false,
+                Duration::from_secs(1),
+                &FailingSpawner
+            ),
+            Err(EpubConvertError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn epub_fake_spawn_specs_limit_memory_only_for_cover() {
+        // Each fake asserts the limit on the real request it receives. This
+        // exercises request creation as well as the operation-derived policy.
+        assert!(CoverSpawner::new(cover_found_json()).extract().is_ok());
+        assert!(matches!(
+            inspect_at(
+                Path::new("book.epub"),
+                &CancelToken::new().unwrap(),
+                2,
+                &InspectSpawner {
+                    code: 2,
+                    stdout: Vec::new()
+                },
+            ),
+            Err(EpubConvertError::Drm)
+        ));
+        assert!(run(FakeMode::Success).0.is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn epub_extract_cover_native_memory_limit_excess_is_transient_failure() {
+        struct MemoryHungryCover;
+        impl WorkerSpawner for MemoryHungryCover {
+            fn spawn(&self, spec: &WorkerSpec) -> Result<Box<dyn WorkerChild>, EpubConvertError> {
+                assert!(matches!(&spec.operation, WorkerOperation::Cover));
+                assert_eq!(spec.process_memory_limit(), Some(512 * 1024 * 1024));
+                let mut spec = spec.clone();
+                spec.executable = std::env::var_os("SystemRoot")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+                    .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+                // Allocation exceeds the Job's committed-memory limit. Windows
+                // may terminate the child or reject allocation; allocation
+                // failure is translated to a nonzero script exit for this test.
+                // No product executable or real profile is used.
+                spec.native_test_args = Some(vec![
+                    "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(),
+                    "$ErrorActionPreference='Stop'; try { $bytes = [byte[]]::new(768 * 1024 * 1024); exit 0 } catch { exit 23 }".into(),
+                ]);
+                NativeSpawner.spawn(&spec)
+            }
+        }
+        assert!(matches!(
+            extract_cover_with_spawner(
+                Path::new("book.epub"),
+                || false,
+                Duration::from_secs(10),
+                &MemoryHungryCover,
+            ),
+            Err(EpubConvertError::RenderFailed)
+        ));
+    }
+
+    #[cfg(windows)]
+    fn native_sleeping_cover_child() -> Box<dyn WorkerChild> {
+        let executable = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        NativeSpawner
+            .spawn(&WorkerSpec {
+                operation: WorkerOperation::Cover,
+                executable,
+                input: "book.epub".into(),
+                output: PathBuf::new(),
+                source_stem: None,
+                work_dir: PathBuf::new(),
+                user_data_dir: PathBuf::new(),
+                timeout_secs: 1,
+                environment: worker_environment(),
+                native_test_args: Some(vec![
+                    "-NoProfile".into(),
+                    "-NonInteractive".into(),
+                    "-Command".into(),
+                    "Start-Sleep -Seconds 30".into(),
+                ]),
+            })
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn epub_extract_cover_native_slice_elapsed_preserves_child_and_legacy_wait_timeout_kills() {
+        let mut child = native_sleeping_cover_child();
+        let cancel = CancelToken::new().unwrap();
+        assert_eq!(
+            child
+                .wait_slice(&cancel, Duration::from_millis(20))
+                .unwrap(),
+            SliceWait::Elapsed
+        );
+        assert_eq!(
+            child
+                .wait_slice(&cancel, Duration::from_millis(20))
+                .unwrap(),
+            SliceWait::Elapsed
+        );
+        assert!(matches!(
+            child.wait(&cancel, Duration::from_millis(20)),
+            Err(EpubConvertError::Timeout)
+        ));
+        assert!(matches!(
+            child.wait_slice(&cancel, Duration::from_secs(3)).unwrap(),
+            SliceWait::Exited(_)
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn epub_extract_cover_native_slice_cancel_terminates_job() {
+        let mut child = native_sleeping_cover_child();
+        let cancel = CancelToken::new().unwrap();
+        cancel.cancel();
+        assert_eq!(
+            child.wait_slice(&cancel, Duration::from_secs(1)).unwrap(),
+            SliceWait::Cancelled
+        );
+        let uncancelled = CancelToken::new().unwrap();
+        assert!(matches!(
+            child
+                .wait_slice(&uncancelled, Duration::from_secs(3))
+                .unwrap(),
+            SliceWait::Exited(_)
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn epub_extract_cover_real_worker_round_trip_when_available() {
+        // Same opt-in boundary as other native worker integration tests: do not
+        // download or extract a worker. CI/dev supplies MIV_EPUB_PDF_WORKER.
+        let worker = worker_executable().unwrap();
+        if !worker.is_file() {
+            eprintln!("skip-hint: EPUB PDF worker exe not found; set MIV_EPUB_PDF_WORKER");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("cover.epub");
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(64, 128)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        let mut archive = zip::ZipWriter::new(File::create(&source).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in [
+            ("mimetype", b"application/epub+zip".as_slice()),
+            ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>"#.as_slice()),
+            ("OPS/content.opf", br#"<package><metadata/><manifest><item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/></manifest><spine><itemref idref="cover"/></spine></package>"#.as_slice()),
+            ("OPS/cover.png", png.as_slice()),
+        ] {
+            archive.start_file(name, options).unwrap();
+            archive.write_all(bytes).unwrap();
+        }
+        archive.finish().unwrap();
+        let result = extract_cover_at(&source, || false, Duration::from_secs(10)).unwrap();
+        let EpubCoverResult::Found(cover) = result else {
+            panic!("expected found cover: {result:?}");
+        };
+        assert_eq!(cover.rule, EpubCoverRule::CoverImage);
+        assert_eq!(cover.member, "OPS/cover.png");
+        assert_eq!((cover.width, cover.height), (64, 128));
+        assert_eq!(cover.bytes, png);
+    }
+
     impl WorkerSpawner for InspectSpawner {
         fn spawn(&self, spec: &WorkerSpec) -> Result<Box<dyn WorkerChild>, EpubConvertError> {
             assert!(matches!(&spec.operation, WorkerOperation::Inspect));
+            assert_eq!(spec.process_memory_limit(), None);
             assert!(
                 !worker_arguments(spec)
                     .iter()
@@ -2476,6 +3227,25 @@ mod tests {
             cancel: &CancelToken,
             timeout: Duration,
         ) -> Result<i32, EpubConvertError> {
+            match self.wait_slice(cancel, timeout)? {
+                SliceWait::Exited(code) => Ok(code),
+                SliceWait::Cancelled => Err(EpubConvertError::Cancelled),
+                SliceWait::Elapsed => {
+                    let _ = self.kill();
+                    Err(EpubConvertError::Timeout)
+                }
+            }
+        }
+        fn kill(&mut self) -> io::Result<()> {
+            self.0.kill()?;
+            self.0.wait()?;
+            Ok(())
+        }
+        fn wait_slice(
+            &mut self,
+            cancel: &CancelToken,
+            slice: Duration,
+        ) -> Result<SliceWait, EpubConvertError> {
             use std::os::windows::io::AsRawHandle as _;
             use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
             use windows::Win32::System::Threading::WaitForMultipleObjects;
@@ -2483,18 +3253,23 @@ mod tests {
                 HANDLE(self.0.as_raw_handle()),
                 HANDLE(cancel.inner.event.as_raw_handle()),
             ];
-            let waited =
-                unsafe { WaitForMultipleObjects(&handles, false, timeout.as_millis() as u32) };
+            let waited = unsafe {
+                WaitForMultipleObjects(
+                    &handles,
+                    false,
+                    slice.as_millis().min((u32::MAX - 1) as u128) as u32,
+                )
+            };
             if waited == WAIT_OBJECT_0 {
-                return Ok(self.0.wait()?.code().unwrap_or(-1));
+                return Ok(SliceWait::Exited(self.0.wait()?.code().unwrap_or(-1)));
             }
-            let _ = self.0.kill();
-            let _ = self.0.wait();
             if waited.0 == WAIT_OBJECT_0.0 + 1 {
-                Err(EpubConvertError::Cancelled)
+                let _ = self.kill();
+                Ok(SliceWait::Cancelled)
             } else if waited == WAIT_TIMEOUT {
-                Err(EpubConvertError::Timeout)
+                Ok(SliceWait::Elapsed)
             } else {
+                let _ = self.kill();
                 Err(EpubConvertError::Io(io::Error::other("fake wait failed")))
             }
         }

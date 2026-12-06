@@ -2398,9 +2398,11 @@ impl App {
             self.show_open_admission_refusal(reason);
             return false;
         }
-        let Some(mut navigation) =
-            self.capture_physical_open_navigation(&super::OpenRequestOwner::Navigation, &path)
-        else {
+        let Some(mut navigation) = self.capture_physical_open_navigation(
+            &super::OpenRequestOwner::Navigation,
+            &path,
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
+        ) else {
             return false;
         };
         navigation.source_proof = super::MainListSourceProof::Snapshot(proof);
@@ -2608,6 +2610,7 @@ impl App {
                     .capture_physical_open_navigation(
                         &super::OpenRequestOwner::Navigation,
                         &pdf_path,
+                        crate::auto_aspect::AutoAspectResetCause::Navigation,
                     )
                     .map(|mut navigation| {
                         navigation.source_proof = super::MainListSourceProof::Snapshot(proof);
@@ -7175,7 +7178,12 @@ mod tests {
         assert_eq!(
             source,
             SpreadPresentationSource::PhysicalDirectory {
-                key: folder.clone()
+                key: folder.clone(),
+                classification: crate::app::SpreadBookClassification::new(
+                    app.page_order_locked_for_current_view(),
+                    &app.settings,
+                    app.items_generation,
+                ),
             }
         );
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
@@ -7196,7 +7204,14 @@ mod tests {
         app.finish_page_identity_preparation_for_test();
         assert_eq!(
             app.spread_presentation_source,
-            SpreadPresentationSource::Other
+            SpreadPresentationSource::PhysicalListing {
+                key: pdf.clone(),
+                classification: crate::app::SpreadBookClassification::new(
+                    true,
+                    &app.settings,
+                    app.items_generation
+                ),
+            }
         );
         assert_eq!(
             app.persist_spread_presentation(

@@ -553,7 +553,34 @@ impl SpreadDb {
         direction: ReadingDirection,
         defaults: (SpreadMode, ReadingFlow, ReadingDirection),
     ) -> Result<(), rusqlite::Error> {
-        persist_explicit_spread(&mut self.conn, path, fallback, mode, direction, defaults)
+        self.set_mode_and_direction_with_optional_defaults(
+            path,
+            fallback,
+            mode,
+            direction,
+            defaults.1,
+            Some(defaults),
+        )
+    }
+
+    pub(crate) fn set_mode_and_direction_with_optional_defaults(
+        &mut self,
+        path: &Path,
+        fallback: Option<&Path>,
+        mode: SpreadMode,
+        direction: ReadingDirection,
+        default_flow: ReadingFlow,
+        defaults: Option<(SpreadMode, ReadingFlow, ReadingDirection)>,
+    ) -> Result<(), rusqlite::Error> {
+        persist_explicit_spread(
+            &mut self.conn,
+            path,
+            fallback,
+            mode,
+            direction,
+            default_flow,
+            defaults,
+        )
     }
 
     /// Exact scope only. Neither binding columns nor adjacent preference rows are written.
@@ -663,10 +690,10 @@ impl SpreadDb {
         mode: SpreadMode,
         flow: ReadingFlow,
         direction: ReadingDirection,
-        defaults: (SpreadMode, ReadingFlow, ReadingDirection),
+        defaults: impl Into<Option<(SpreadMode, ReadingFlow, ReadingDirection)>>,
     ) -> Result<(), rusqlite::Error> {
         let key = normalize_path(path);
-        if (mode, flow, direction) == defaults {
+        if Some((mode, flow, direction)) == defaults.into() {
             self.conn
                 .execute("DELETE FROM spreads WHERE path = ?1", [&key])?;
         } else {
@@ -796,7 +823,8 @@ fn persist_explicit_spread(
     fallback: Option<&Path>,
     mode: SpreadMode,
     direction: ReadingDirection,
-    defaults: (SpreadMode, ReadingFlow, ReadingDirection),
+    default_flow: ReadingFlow,
+    defaults: Option<(SpreadMode, ReadingFlow, ReadingDirection)>,
 ) -> Result<(), rusqlite::Error> {
     let key = normalize_path(path);
     let fallback = fallback.map(normalize_path);
@@ -808,7 +836,7 @@ fn persist_explicit_spread(
             None => None,
         },
     }
-    .unwrap_or(defaults.1);
+    .unwrap_or(default_flow);
     persist_explicit_spread_row(
         &transaction,
         &key,
@@ -852,10 +880,10 @@ fn persist_explicit_spread_row(
     mode: SpreadMode,
     flow: ReadingFlow,
     direction: ReadingDirection,
-    defaults: (SpreadMode, ReadingFlow, ReadingDirection),
+    defaults: Option<(SpreadMode, ReadingFlow, ReadingDirection)>,
     delete_if_defaults: bool,
 ) -> Result<(), rusqlite::Error> {
-    if delete_if_defaults && (mode, flow, direction) == defaults {
+    if delete_if_defaults && Some((mode, flow, direction)) == defaults {
         transaction.execute("DELETE FROM spreads WHERE path = ?1", [key])?;
     } else {
         transaction.execute(

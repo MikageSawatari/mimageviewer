@@ -102,7 +102,32 @@ impl VideoOnlyMp4Writer {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self, cancel: &AtomicBool) -> Result<(), ExportError> {
+    pub(crate) fn finish(self, cancel: &AtomicBool) -> Result<(), ExportError> {
+        let (partial, destination, replace_existing) = self.finish_encoding(cancel)?;
+        partial.commit(&destination, replace_existing, cancel)
+    }
+
+    pub(crate) fn finish_unique(
+        self,
+        directory: &Path,
+        stem: &str,
+        extension: &str,
+        cancel: &AtomicBool,
+    ) -> Result<PathBuf, ExportError> {
+        let (partial, _, _) = self.finish_encoding(cancel)?;
+        partial.commit_unique(directory, stem, extension, cancel)
+    }
+
+    /// `false` means a competing output exists and the completed MP4 was skipped.
+    pub(crate) fn finish_skip(self, cancel: &AtomicBool) -> Result<bool, ExportError> {
+        let (partial, destination, _) = self.finish_encoding(cancel)?;
+        partial.commit_skip(&destination, cancel)
+    }
+
+    fn finish_encoding(
+        mut self,
+        cancel: &AtomicBool,
+    ) -> Result<(PartialOutput, PathBuf, bool), ExportError> {
         check_cancel(cancel)?;
         if self.frames == 0 {
             return Err(ExportError::InvalidRequest(
@@ -116,8 +141,7 @@ impl VideoOnlyMp4Writer {
             self.muxer.write_video(packet)?;
         }
         self.muxer.finish()?;
-        self.partial
-            .commit(&self.destination, self.replace_existing, cancel)
+        Ok((self.partial, self.destination, self.replace_existing))
     }
 }
 

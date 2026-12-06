@@ -2080,6 +2080,74 @@ mod tests {
     }
 
     #[test]
+    fn legacy_done_segments_are_not_reusable_or_recovered_as_completed_publish() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let (job, _) = matched_job_and_manifest(&temp);
+        populate_work_dir_with_reusable_done_segment(&job);
+        let decode = test_decode_compatibility();
+        assert!(work_dir_has_reusable_segments_for(&job, &decode));
+        let work_dir = work_dir_for(&job.source_path);
+        let path = manifest_path_for(&job.source_path);
+        let valid = JobManifest::load(&path).unwrap();
+        let segment_path = work_dir.join(&valid.segments[0].path);
+        let segment_bytes = fs::read(&segment_path).unwrap();
+        for strategy in [
+            Some(SegmentPlanStrategy::SourceKeyframeSnap),
+            Some(SegmentPlanStrategy::TimeBased),
+            Some(SegmentPlanStrategy::FrameBased),
+            None,
+        ] {
+            let mut legacy = valid.clone();
+            if let Some(strategy) = strategy {
+                let plan = legacy.plan.as_mut().unwrap();
+                plan.strategy = strategy;
+                plan.state = SegmentPlanState::Complete;
+                plan.decode = None;
+                plan.frames_per_segment = None;
+                plan.output_fps = None;
+                // v5.12.0 completion required a non-empty plan matching the Done entries.
+                plan.segments = legacy
+                    .segments
+                    .iter()
+                    .map(|segment| super::super::manifest::PlannedSegment {
+                        index: segment.index,
+                        target_start_frame: segment.output_frame_start,
+                        target_end_frame_exclusive: segment.output_frame_start
+                            + segment.output_frame_count,
+                        target_start_pts: segment.source_start_pts,
+                        target_end_pts: segment.source_last_pts,
+                        seek_start_frame: segment.output_frame_start,
+                        seek_start_pts: segment.source_start_pts,
+                    })
+                    .collect();
+                assert!(!plan.segments.is_empty());
+            } else {
+                legacy.plan = None;
+            }
+            for segment in &mut legacy.segments {
+                assert_eq!(segment.state, SegmentState::Done);
+                segment.first_frame_sha256 = None;
+                segment.eof = None;
+            }
+            legacy.save_atomic(&path).unwrap();
+            let manifest_bytes = fs::read(&path).unwrap();
+            fs::write(&job.output_path, b"valuable orphan video").unwrap();
+            assert!(!job.sidecar_path.exists());
+            assert!(
+                !work_dir_has_reusable_segments_for(&job, &decode),
+                "{strategy:?}"
+            );
+            recover_interrupted_publish(&job, &decode);
+            assert_eq!(
+                fs::read(&job.output_path).unwrap(),
+                b"valuable orphan video"
+            );
+            assert_eq!(fs::read(&path).unwrap(), manifest_bytes);
+            assert_eq!(fs::read(&segment_path).unwrap(), segment_bytes);
+        }
+    }
+
+    #[test]
     fn recover_clears_first_time_orphan_video_when_work_dir_has_reusable_segments() {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, _) = matched_job_and_manifest(&temp);

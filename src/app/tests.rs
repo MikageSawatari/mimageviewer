@@ -3,6 +3,33 @@ use super::presentation_transition::{DetachedHostLease, DetachedTargetLease, Pre
 use super::*;
 use crate::ui_dialogs::context_menu::DeleteTarget;
 
+/// Establish startup book-I/O readiness before tests require a single acquire poll.
+/// Observe the same conditions as the acquire barrier without driving UI polls or
+/// admitting extra writer commands. Only the test thread waits here.
+pub(crate) fn wait_startup_book_io_settled_for_test(app: &App) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let watermarks = app
+            .book_resume_writer
+            .as_ref()
+            .map(|writer| writer.watermarks());
+        let resume_ready =
+            watermarks.is_none_or(|watermarks| watermarks.admitted == watermarks.completed_through);
+        let shift_ready = app
+            .spread_shift_service
+            .as_ref()
+            .is_none_or(|service| service.is_ready() && !service.is_busy());
+        if resume_ready && shift_ready {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "startup book I/O did not settle: resume={watermarks:?}, spread_shift_ready={shift_ready}"
+        );
+        std::thread::yield_now();
+    }
+}
+
 impl App {
     pub(crate) fn refresh_keyboard_owner_for_flipbook_test(
         &self,
@@ -77,6 +104,7 @@ pub(super) fn backend_window_for_test(
 }
 mod ai_runtime_fixture;
 mod app_data_dir_template;
+mod auto_aspect_first_decision;
 mod auto_aspect_s1;
 mod book_close_s1;
 mod close_nav_801;
@@ -4374,7 +4402,11 @@ fn test_script_does_not_count_stale_preflight_navigation() {
     let folder = app.tmp.path().join("count-stale-navigation");
     std::fs::create_dir(&folder).unwrap();
     let navigation = app
-        .capture_physical_open_navigation(&OpenRequestOwner::Navigation, &folder)
+        .capture_physical_open_navigation(
+            &OpenRequestOwner::Navigation,
+            &folder,
+            crate::auto_aspect::AutoAspectResetCause::Reload,
+        )
         .unwrap();
     app.quick_folder_switch_sequence = app.quick_folder_switch_sequence.wrapping_add(1);
     let before = app.test_script_folder_load_requests;
@@ -6192,6 +6224,7 @@ fn epub_enumeration_failure_preserves_history_and_transfers_owner_to_conversion(
             adoption: None,
         }),
         super::PdfOpenPhase::ColdCandidate {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             retained_source: None,
 
             restore_intent: crate::app::StartupListIntent::ExplicitList,
@@ -13975,6 +14008,7 @@ fn remote_video_opening_accepts_paused_metadata_player_with_clock_seek_pending()
 
     let handle = crate::remote_ipc::session::SessionHandle::new();
     app.set_remote_session_handle(handle.clone());
+    wait_startup_book_io_settled_for_test(&app);
     handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
         client_id: "phone".to_owned(),
         peer: mimageviewer_ipc::SessionPeerInfo {
@@ -14118,6 +14152,7 @@ fn remote_video_stream_keeps_remote_dialog_without_entering_fullscreen() {
     let original_presentation = app.viewer_presentation;
     let handle = crate::remote_ipc::session::SessionHandle::new();
     app.set_remote_session_handle(handle.clone());
+    wait_startup_book_io_settled_for_test(&app);
     handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
         client_id: "phone".to_owned(),
         peer: mimageviewer_ipc::SessionPeerInfo {
@@ -17343,6 +17378,7 @@ mod startup_open_path_resolve_tests {
                     let (tx, rx) = std::sync::mpsc::channel();
                     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+                        auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                         zip_path: app.tmp.path().join("park-target.zip"),
                         input_seq: app.input_seq,
                         cancel: std::sync::Arc::clone(&cancel),
@@ -17778,6 +17814,7 @@ mod startup_open_path_resolve_tests {
                 Some(super::PdfOpenPhase::ColdCandidate {
                     retained_source: Some(_),
                     restore_intent: crate::app::StartupListIntent::ExplicitList,
+                    ..
                 })
             ));
             assert_eq!(app.items, rows);
@@ -22255,6 +22292,14 @@ mod phase_c_key_tests {
             None,
         );
         assert!(req.epub_pin_fallback.is_some());
+        let _unconverted = crate::pdf_loader::fail_epub_for_test(
+            &req.path,
+            crate::pdf_loader::PdfReadError::NotConverted,
+        );
+        assert!(matches!(
+            crate::thumb_loader::prepare_load_request_stamp(&req),
+            Err(crate::thumb_loader::PrepareRequestError::NotConverted)
+        ));
         let (tx, rx) = std::sync::mpsc::channel();
         crate::thumb_loader::process_load_request(
             &mut req.clone(),
@@ -22557,7 +22602,7 @@ mod folder_pane_open_nav_tests {
             precise_stamps: Default::default(),
             reconcile: None,
             auxiliary_media: Default::default(),
-            complete_audio_inventory: None,
+            complete_embedded_art_inventory: None,
             folders: Vec::new(),
             all_media: Vec::new(),
             omitted: Default::default(),
@@ -26644,7 +26689,7 @@ mod phase_c_folder_nav_history_tests {
                 auxiliary_media: Default::default(),
                 folders: Vec::new(),
                 all_media: Vec::new(),
-                complete_audio_inventory: None,
+                complete_embedded_art_inventory: None,
                 omitted: Default::default(),
             };
             for item in items {
@@ -29098,6 +29143,7 @@ mod phase_c_folder_nav_history_tests {
             Some(super::top_level_grid_view::TopLevelGridRestore::Rating(
                 crate::app::tests::rating_root_for_test(3),
             )),
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
         );
         assert!(!app.items_are_rating_view);
         app.enter_rating_view(3);
@@ -44000,6 +44046,245 @@ mod favorite_adjustment_defaults_tests {
         }
     }
 
+    fn section1915_edit_key_pair(app: &mut App, ctx: &egui::Context, keys: [egui::Key; 2]) {
+        ctx.begin_pass(egui::RawInput {
+            events: std::iter::once(egui::Event::ModifiersChanged(egui::Modifiers::CTRL))
+                .chain(keys.into_iter().map(|key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::CTRL,
+                }))
+                .collect(),
+            ..Default::default()
+        });
+        app.keyboard_owner_for_pass(ctx);
+        let _ = app.handle_fs_key_input(ctx, 0, false);
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+        output.drop_without_applying_deltas();
+    }
+
+    fn section1915_finish_materialize_worker(app: &mut App, ctx: &egui::Context) {
+        // Wait on the real worker once, then exercise normal completion adoption. Unlike
+        // section1458_finish_conceal_entry, successful adoption must NOT enter conceal mode.
+        let pending = app.local_adjust_pending.get_mut(&0).expect("entry worker");
+        assert!(pending.ready.is_none());
+        let result = pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("entry worker must complete");
+        assert!(matches!(&result, EditMaterializeResult::Ready { .. }));
+        pending.ready = Some(result);
+        app.poll_local_adjust_render(ctx);
+        assert!(!app.local_adjust_pending.contains_key(&0));
+    }
+
+    #[test]
+    fn section1915_same_pass_local_adjust_and_conceal_are_exclusive() {
+        let _input_guard = crate::key_input::lock_test_input();
+        for keys in [[egui::Key::G, egui::Key::M], [egui::Key::M, egui::Key::G]] {
+            let ctx = egui::Context::default();
+            let mut app = section1458_spread_app(&ctx, crate::settings::SpreadMode::Single, 1);
+            section1915_edit_key_pair(&mut app, &ctx, keys);
+            assert!(app.local_adjust_mode);
+            // Before the fix Ctrl+M starts an entry worker later in this same pass.
+            if app.local_adjust_pending.contains_key(&0) {
+                section1915_finish_materialize_worker(&mut app, &ctx);
+            }
+            assert!(app.local_adjust_mode);
+            assert!(!app.conceal_mode, "Ctrl+M must not overlap Ctrl+G");
+        }
+    }
+
+    #[test]
+    fn section1915_same_pass_local_adjust_and_text_are_exclusive() {
+        let _input_guard = crate::key_input::lock_test_input();
+        for keys in [[egui::Key::G, egui::Key::T], [egui::Key::T, egui::Key::G]] {
+            let ctx = egui::Context::default();
+            let mut app = section1458_spread_app(&ctx, crate::settings::SpreadMode::Single, 1);
+            section1915_edit_key_pair(&mut app, &ctx, keys);
+            assert!(app.local_adjust_mode);
+            assert!(!app.text_mode, "Ctrl+T must not overlap Ctrl+G");
+        }
+    }
+
+    #[test]
+    fn section1915_conceal_completion_rejects_another_active_tool() {
+        let ctx = egui::Context::default();
+        let mut app = section1458_spread_app(&ctx, crate::settings::SpreadMode::Single, 1);
+        app.enter_conceal_mode(&ctx, 0);
+        assert!(!app.conceal_mode);
+        assert!(app.local_adjust_pending.contains_key(&0));
+        app.local_adjust_mode = true;
+        section1915_finish_materialize_worker(&mut app, &ctx);
+        assert!(app.local_adjust_mode);
+        assert!(!app.conceal_mode, "completion must recheck the active tool");
+        assert!(!app.conceal_base_cache.contains_key(&0));
+    }
+
+    #[test]
+    fn section1915_all_edit_entries_reject_a_different_active_tool() {
+        let tools = [
+            PageEditTool::Erase,
+            PageEditTool::LocalAdjustment,
+            PageEditTool::Conceal,
+            PageEditTool::Crop,
+            PageEditTool::Text,
+            PageEditTool::SnsSplit,
+        ];
+        for owner in tools {
+            for entering in tools {
+                let ctx = egui::Context::default();
+                let mut app = section1458_spread_app(&ctx, crate::settings::SpreadMode::Single, 1);
+                match owner {
+                    PageEditTool::Erase => app.erase_mode = true,
+                    PageEditTool::LocalAdjustment => app.local_adjust_mode = true,
+                    PageEditTool::Conceal => app.conceal_mode = true,
+                    PageEditTool::Crop => app.export_crop_mode = true,
+                    PageEditTool::Text => app.text_mode = true,
+                    PageEditTool::SnsSplit => {
+                        app.sns_split = Some(crate::sns_split::SnsSplitLayout::centered_max(
+                            crate::sns_split::SnsTarget::X,
+                            2,
+                            [4, 6],
+                        ));
+                    }
+                }
+                assert_eq!(app.active_page_edit_tool(), Some(owner));
+                assert_eq!(
+                    app.page_edit_tool_entry_allowed(entering),
+                    owner == entering
+                );
+                if owner == entering {
+                    continue;
+                }
+                match entering {
+                    PageEditTool::Erase => app.enter_erase_mode(0),
+                    PageEditTool::LocalAdjustment => app.enter_local_adjust_mode(&ctx),
+                    PageEditTool::Conceal => app.enter_conceal_mode(&ctx, 0),
+                    PageEditTool::Crop => app.enter_export_crop_mode(0),
+                    PageEditTool::Text => app.enter_text_mode(0),
+                    PageEditTool::SnsSplit => assert!(app.enter_sns_split_mode(0).is_err()),
+                }
+                assert_eq!(
+                    [
+                        app.erase_mode,
+                        app.local_adjust_mode,
+                        app.conceal_mode,
+                        app.export_crop_mode,
+                        app.text_mode,
+                        app.sns_split.is_some(),
+                    ],
+                    tools.map(|tool| tool == owner),
+                    "{owner:?} -> {entering:?}"
+                );
+                assert!(app.local_adjust_pending.is_empty());
+                assert!(app.fs_pending.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn section1915_local_materialize_continuations_recheck_conceal_admission() {
+        for rendered in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = section1458_spread_app(&ctx, crate::settings::SpreadMode::Single, 1);
+            let request = EditMaterializeRequest {
+                items_generation: app.items_generation,
+                input_seq: app.input_seq,
+                kind: EditMaterializeKind::Local {
+                    key: app.current_local_adjust_key(0),
+                    continuation: LocalMaterializeContinuation::EnterConceal {
+                        requested_fs_idx: 0,
+                    },
+                },
+            };
+            let payload = if rendered {
+                EditMaterializePayload::LocalReady {
+                    layers: Arc::new(vec![local_adjust_core::LocalAdjustmentLayer::new(
+                        "section1915",
+                        local_adjust_core::LocalMask::Full,
+                        local_adjust_core::LocalEffect::None,
+                    )]),
+                    image: egui::ColorImage::filled([4, 6], egui::Color32::WHITE),
+                }
+            } else {
+                EditMaterializePayload::LocalInactive {
+                    layers: Arc::new(Vec::new()),
+                }
+            };
+            app.local_adjust_mode = true;
+            assert!(app.apply_edit_materialize_result(
+                &ctx,
+                0,
+                EditMaterializeResult::Ready { request, payload },
+                request,
+            ));
+            assert!(app.local_adjust_mode);
+            assert!(!app.conceal_mode);
+            assert!(
+                app.local_adjust_pending.is_empty(),
+                "a completed local stage must not start conceal entry (rendered={rendered})"
+            );
+        }
+    }
+
+    #[test]
+    fn section1915_original_material_resume_rechecks_tool_and_allows_same_tool() {
+        for entry in [
+            OriginalMaterialEntry::Erase {
+                requested_fs_idx: 0,
+            },
+            OriginalMaterialEntry::Conceal {
+                requested_fs_idx: 0,
+            },
+            OriginalMaterialEntry::LocalAdjustment {
+                requested_fs_idx: 0,
+            },
+            OriginalMaterialEntry::AutoCrop,
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = section1458_spread_app(&ctx, crate::settings::SpreadMode::Single, 1);
+            app.local_adjust_mode = true;
+            app.local_adjust_show_source = true;
+            app.resume_original_material_entry(&ctx, 0, entry);
+            assert!(app.local_adjust_mode);
+            assert!(!app.erase_mode);
+            assert!(!app.conceal_mode);
+            assert!(!app.export_crop_mode);
+            assert!(app.local_adjust_pending.is_empty());
+            assert_eq!(
+                app.local_adjust_show_source,
+                !matches!(entry, OriginalMaterialEntry::LocalAdjustment { .. }),
+                "only the owning tool may resume entry: {entry:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn section1915_same_tool_spread_page_switch_still_reenters() {
+        for text in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = section1458_spread_app(&ctx, crate::settings::SpreadMode::Ltr, 2);
+            if text {
+                app.enter_text_mode(0);
+                app.switch_text_target_in_spread(1);
+                assert!(app.text_mode);
+                assert!(app.text_spread_ctx.is_some());
+            } else {
+                app.enter_erase_mode(0);
+                app.switch_erase_target_in_spread(&ctx, 1);
+                assert!(app.erase_mode);
+                assert!(app.erase_spread_ctx.is_some());
+            }
+            assert_eq!(app.fullscreen_idx, Some(1));
+            assert_eq!(app.spread_mode, crate::settings::SpreadMode::Single);
+            assert_eq!(app.page_edit_spread_pair(), Some((0, 1)));
+        }
+    }
+
     #[test]
     fn section1458_adjust_target_resets_on_open_mode_shift_and_direction() {
         use crate::settings::{ReadingDirection, SpreadMode};
@@ -51644,6 +51929,7 @@ mod favorite_adjustment_defaults_tests {
             prepared,
             VisibleInstallAuthority::Ordinary,
             ZipEnumerationPresentation::Existing(StartupListIntent::ExplicitList),
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
         );
         assert!(app.pending_rating_view_zipdir_open.is_none());
         app.finish_page_identity_preparation_for_test();
@@ -54156,6 +54442,7 @@ mod favorite_adjustment_defaults_tests {
         let mut app = setup_app();
         let now = std::time::Instant::now();
         app.auto_aspect.items_generation = 42;
+        app.auto_aspect.generation_started_at = Some(now - Duration::from_secs(3));
         app.auto_aspect
             .samples
             .insert(3, ThumbAspect::Portrait3x4.height_ratio());
@@ -54172,6 +54459,10 @@ mod favorite_adjustment_defaults_tests {
 
         app.with_viewer_context(original, |mounted| {
             assert_eq!(mounted.auto_aspect.items_generation, 42);
+            assert_eq!(
+                mounted.auto_aspect.generation_started_at,
+                Some(now - Duration::from_secs(3))
+            );
             assert_eq!(mounted.auto_aspect.current, Some(ThumbAspect::Portrait3x4));
             assert_eq!(mounted.auto_aspect.cached_sample_gate, Some(9));
             assert_eq!(mounted.auto_aspect.switches_done, 1);
@@ -77392,6 +77683,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             ));
             pending.cancel.store(true, Ordering::Relaxed);
             mounted.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 zip_path: backing_archive.to_path_buf(),
                 input_seq: pending.input_seq,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -80397,6 +80689,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         install_detached_transition_gap_for_test(&mut app, window_id, |bundle| {
             bundle.current_folder = Some(PathBuf::from(r"C:\books\second.zip"));
             bundle.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 zip_path: PathBuf::from(r"C:\books\second.zip"),
                 input_seq: 0,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -81109,6 +81402,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81332,6 +81626,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.items = vec![GridItem::Image(app.tmp.path().join("page.jpg"))];
         app.fullscreen_idx = Some(0);
         app.pending_auto_fs_open = true;
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81428,6 +81723,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 assert!(!cancel.load(Ordering::Acquire));
                 let handle = crate::remote_ipc::session::SessionHandle::new();
                 app.set_remote_session_handle(handle.clone());
+                wait_startup_book_io_settled_for_test(&app);
                 handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
                     client_id: "phone".to_owned(),
                     peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81464,6 +81760,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81505,6 +81802,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81543,6 +81841,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 let handle = crate::remote_ipc::session::SessionHandle::new();
                 app.set_remote_session_handle(handle.clone());
                 let lease = app.local_ai_activity_lease();
+                wait_startup_book_io_settled_for_test(&app);
                 handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
                     client_id: "phone".to_owned(),
                     peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81627,6 +81926,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         std::fs::create_dir(&accepted).unwrap();
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81716,6 +82016,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.set_remote_session_handle(handle.clone());
             let lease = app.local_ai_activity_lease();
             send_activation_open_path(&app, target.clone());
+            wait_startup_book_io_settled_for_test(&app);
             handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
                 client_id: "phone".to_owned(),
                 peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81815,6 +82116,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             }));
             let handle = crate::remote_ipc::session::SessionHandle::new();
             app.set_remote_session_handle(handle.clone());
+            wait_startup_book_io_settled_for_test(&app);
             handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
                 client_id: "phone".to_owned(),
                 peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81955,6 +82257,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
 
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -82190,6 +82493,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -91200,6 +91504,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.set_detached_window_binding_for_test(Some(window_id));
         app.begin_active_detached_session(window_id, DetachedSource::Video);
         app.auto_aspect.items_generation = 77;
+        app.auto_aspect.generation_started_at = Some(now - Duration::from_secs(3));
         app.auto_aspect.samples.insert(0, 1.5);
         app.auto_aspect.current = Some(ThumbAspect::Portrait3x4);
         app.auto_aspect.cached_sample_gate = Some(12);
@@ -91211,6 +91516,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         assert_eq!(app.fullscreen_idx, None);
         assert_eq!(app.auto_aspect.items_generation, 77);
+        assert_eq!(
+            app.auto_aspect.generation_started_at,
+            Some(now - Duration::from_secs(3))
+        );
         assert_eq!(app.auto_aspect.current, Some(ThumbAspect::Portrait3x4));
         assert_eq!(app.auto_aspect.cached_sample_gate, Some(12));
         assert_eq!(app.auto_aspect.switches_done, 1);
@@ -91558,6 +91867,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             crate::app::ZipEnumerationPresentation::Existing(
                 crate::app::StartupListIntent::ExplicitList,
             ),
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
         );
 
         app.finish_page_identity_preparation_for_test();
@@ -102676,6 +102986,7 @@ mod smart_folder_transition_tests {
             Box::new(OpenRequestOwner::Navigation),
             None,
             super::PdfOpenPhase::ColdCandidate {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 retained_source: None,
 
                 restore_intent: crate::app::StartupListIntent::ExplicitList,
@@ -102799,6 +103110,7 @@ mod smart_folder_transition_tests {
         .unwrap();
         let old_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             zip_path: zip_path.clone(),
             input_seq: 1,
             cancel: std::sync::Arc::clone(&old_cancel),
@@ -102857,6 +103169,7 @@ mod smart_folder_transition_tests {
         .unwrap();
         let old_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             zip_path: old_path,
             input_seq: 1,
             cancel: std::sync::Arc::clone(&old_cancel),
@@ -102915,6 +103228,7 @@ mod smart_folder_transition_tests {
             Box::new(OpenRequestOwner::Navigation),
             None,
             super::PdfOpenPhase::ColdCandidate {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 retained_source: None,
 
                 restore_intent: crate::app::StartupListIntent::ExplicitList,
@@ -102928,6 +103242,7 @@ mod smart_folder_transition_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Err("old ZIP failed".to_owned())).unwrap();
         app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             zip_path: old_zip,
             input_seq: 1,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -105489,6 +105804,7 @@ mod smart_folder_transition_tests {
         let saved_offset = 900.0;
         let saved_switch_at = std::time::Instant::now();
         app.auto_aspect.items_generation = app.items_generation;
+        app.auto_aspect.generation_started_at = Some(saved_switch_at - Duration::from_secs(3));
         app.auto_aspect
             .samples
             .insert(selected, saved_aspect.height_ratio());
@@ -105534,6 +105850,10 @@ mod smart_folder_transition_tests {
         assert_eq!(app.auto_aspect.cached_sample_gate, Some(7));
         assert_eq!(app.auto_aspect.switches_done, 1);
         assert_eq!(app.auto_aspect.last_switch_at, Some(saved_switch_at));
+        assert_eq!(
+            app.auto_aspect.generation_started_at,
+            Some(saved_switch_at - Duration::from_secs(3))
+        );
         assert_eq!(
             app.auto_aspect.streak,
             Some((saved_aspect, saved_switch_at, 1))
@@ -117283,6 +117603,7 @@ fn front_popup_presentation_open_keeps_page_owner_until_the_display_target_chang
 
 mod collection_return;
 mod edit_history_1681;
+mod fixed_escape_1723;
 
 #[cfg(all(test, windows))]
 mod section1732_folder_selection_tests {

@@ -1,4 +1,4 @@
-//! §1.906: lifetime at the production suppression boundary (no native windows).
+//! §1.906: production suppression with headless input and empty-region editors.
 use super::*;
 use FullscreenPrimarySuppression::{Idle, PointerStream, ReleasedThisPass, TouchStream};
 use FullscreenPrimarySuppressionDecision::{Allow, Preserve, Suppress};
@@ -13,7 +13,7 @@ pub(super) fn page_canvas() -> Canvas {
 
 fn f2(canvas: &mut Canvas, enabled: bool) {
     canvas.app.settings.vst3_enabled = true;
-    canvas.app.settings.vst3_gui_visible = enabled;
+    canvas.set_vst_editor_visible(enabled);
     // F1 uses wall-clock time, independently of Canvas.time.
     canvas.app.fs_focus_regained_at = None;
 }

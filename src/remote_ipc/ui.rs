@@ -2765,7 +2765,21 @@ impl crate::app::App {
             )));
             return;
         }
-        let response = if let Some(progress) = pending.reading_progress() {
+        let response = if let RemoteWriteRequest::SetSpread {
+            address,
+            spread_mode,
+            reading_direction,
+        } = pending.request()
+        {
+            self.persist_remote_spread(
+                address,
+                *spread_mode,
+                *reading_direction,
+                pending.spread_defaults().filter(|defaults| {
+                    self.remote_spread_row_free_defaults(address) == Some(*defaults)
+                }),
+            )
+        } else if let Some(progress) = pending.reading_progress() {
             let RemoteWriteRequest::RecordReadingProgress {
                 address,
                 context_address,
@@ -2907,7 +2921,12 @@ impl crate::app::App {
                 address,
                 spread_mode,
                 reading_direction,
-            } => self.persist_remote_spread(address, *spread_mode, *reading_direction),
+            } => self.persist_remote_spread(
+                address,
+                *spread_mode,
+                *reading_direction,
+                self.remote_spread_row_free_defaults(address),
+            ),
             RemoteWriteRequest::SetFinalCoverSpreadPreference {
                 address,
                 preference,
@@ -3132,11 +3151,34 @@ impl crate::app::App {
         );
     }
 
+    fn remote_spread_row_free_defaults(
+        &self,
+        address: &mimageviewer_ipc::RemoteAddress,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        let document = std::path::Path::new(&address.path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("epub"));
+        crate::app::SpreadRestoreDefaults::for_book(&self.settings).resolve_row_free(
+            self.settings.follow_document_reading_direction,
+            if document { None } else { Some(None) },
+        )
+    }
+
     fn persist_remote_spread(
         &mut self,
         address: &mimageviewer_ipc::RemoteAddress,
         spread_mode: RemoteSpreadMode,
         reading_direction: RemoteReadingDirection,
+        defaults: Option<(
+            crate::settings::SpreadMode,
+            crate::settings::ReadingFlow,
+            crate::settings::ReadingDirection,
+        )>,
     ) -> RemoteWriteResponse {
         let key = match remote_spread_key(address) {
             Ok(key) => key,
@@ -3144,11 +3186,9 @@ impl crate::app::App {
         };
         let mode = core_spread_mode(spread_mode);
         let direction = core_reading_direction(mode, reading_direction);
-        let defaults = (
-            self.settings.default_spread_mode,
-            self.settings.default_reading_flow,
-            self.settings.default_reading_direction,
-        );
+        // Keep the released flow inheritance when classification is not known.
+        // Deletion is separately allowed only by a proved row-free default.
+        let default_flow = self.settings.default_reading_flow;
         if self.spread_db.is_ok() && !self.admit_book_append_followup_mutation() {
             return write_error(RemoteWriteErrorCode::Busy, "本への追加を取り消しています");
         }
@@ -3159,11 +3199,12 @@ impl crate::app::App {
             );
         };
         let started = std::time::Instant::now();
-        match db.set_mode_and_direction(
+        match db.set_mode_and_direction_with_optional_defaults(
             &key.exact,
             key.fallback.as_deref(),
             mode,
             direction,
+            default_flow,
             defaults,
         ) {
             Ok(()) => {
@@ -6429,6 +6470,7 @@ mod tests {
         let revision = app.book_append_undo_revision;
         let handle = SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        crate::app::tests::wait_startup_book_io_settled_for_test(&app);
         let acquired = handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "append-acquire-first".into(),
             peer: mimageviewer_ipc::SessionPeerInfo {

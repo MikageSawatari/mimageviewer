@@ -463,7 +463,7 @@ pub struct VideoPlayer {
     decode: DecodeHandles,
     /// Owns the selected decoder output consumer lifecycle as one typed state.
     video_output: VideoOutputState,
-    /// 保持目的に加え、Remote streaming session が audio tap controller を取得する。
+    /// ローカル音声出力の stream・buffer・pump の寿命を所有する。
     audio: Option<audio::AudioOutput>,
     #[cfg(windows)]
     dsp_handoff: Mutex<LocalDspAcquisition>,

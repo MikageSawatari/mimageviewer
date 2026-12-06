@@ -2333,6 +2333,16 @@ impl App {
         &mut self,
         intent: &SmartTransitionIntent,
     ) -> Option<super::MainListNavigation> {
+        // Direct/Return also describe in-place reprepare. Only the request owner may
+        // opt into Navigation; history and a retained open origin do not supply that reason.
+        self.capture_smart_list_navigation_with_cause(intent, super::AutoAspectResetCause::Reload)
+    }
+
+    fn capture_smart_list_navigation_with_cause(
+        &mut self,
+        intent: &SmartTransitionIntent,
+        cause: super::AutoAspectResetCause,
+    ) -> Option<super::MainListNavigation> {
         let history = match intent {
             SmartTransitionIntent::Direct { .. } | SmartTransitionIntent::FolderNav(_) => {
                 super::MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation)
@@ -2343,10 +2353,12 @@ impl App {
             }
             SmartTransitionIntent::History => return None,
         };
-        let mut navigation = self.capture_main_list_navigation(
-            history.clone(),
-            super::MainListSourceProof::Surface(self.smart_folder_source_lease()?),
-        );
+        let mut navigation = self
+            .capture_main_list_navigation(
+                history.clone(),
+                super::MainListSourceProof::Surface(self.smart_folder_source_lease()?),
+            )
+            .with_auto_aspect_reset_cause(cause);
         // Opening another Smart definition exits Search, rather than drilling within its
         // transparent overlay. Keep the original explicit Direct operation until adoption.
         if matches!(intent, SmartTransitionIntent::Direct { .. }) {
@@ -2767,6 +2779,7 @@ impl App {
                     ),
                     super::MainListSourceProof::Surface(source_lease),
                 )
+                .with_auto_aspect_reset_cause(restore_intent.auto_aspect_reset_cause())
             }),
             intent: SmartTransitionIntent::Direct { origin: None },
             target: SmartFolderTransitionTarget::Child {
@@ -3414,10 +3427,12 @@ impl App {
         let Some(lease) = self.smart_folder_source_lease() else {
             return false;
         };
-        let mut navigation = self.capture_main_list_navigation(
-            super::MainHistoryOperation::Replay(Box::new(plan)),
-            super::MainListSourceProof::Surface(lease),
-        );
+        let mut navigation = self
+            .capture_main_list_navigation(
+                super::MainHistoryOperation::Replay(Box::new(plan)),
+                super::MainListSourceProof::Surface(lease),
+            )
+            .with_auto_aspect_navigation();
         navigation.destination = super::MainListRestoreDestination::Entry(candidate);
         self.begin_smart_history_navigation_request(state, navigation)
     }
@@ -3504,9 +3519,10 @@ impl App {
             .return_origin()
             .map(|origin| origin.route.clone())
             .unwrap_or_else(|| self.facet_navigation.route().clone());
-        let Some(mut navigation) =
-            self.capture_smart_list_navigation(&SmartTransitionIntent::Return { anchor: None })
-        else {
+        let Some(mut navigation) = self.capture_smart_list_navigation_with_cause(
+            &SmartTransitionIntent::Return { anchor: None },
+            super::AutoAspectResetCause::Navigation,
+        ) else {
             return false;
         };
         navigation.destination = super::MainListRestoreDestination::Origin(Box::new(
@@ -3726,7 +3742,7 @@ impl App {
         self.adopt_main_list_navigation(
             adoption,
             super::MainListContextBoundaryPlan::None,
-            |app, _boundary| {
+            |app, boundary| {
                 app.install_adopted_smart_transition_root(
                     request_id,
                     prepared,
@@ -3734,6 +3750,7 @@ impl App {
                     anchor,
                     prior_origin,
                     local_search,
+                    boundary,
                 );
                 None
             },
@@ -3748,6 +3765,7 @@ impl App {
         anchor: Option<PathBuf>,
         prior_origin: Option<super::top_level_grid_view::TopLevelGridOrigin>,
         local_search: Option<super::LocalSearchReplay>,
+        boundary: super::MainListInstallBoundary,
     ) {
         let definition_id = prepared.snapshot.definition.id;
         // All fallible work is complete. This is the first point at which the prior viewer may
@@ -3785,7 +3803,7 @@ impl App {
         );
         self.top_level_grid_view.replace_return_origin(prior_origin);
         self.smart_folder_local_search_reapply = local_search;
-        self.install_current_prepared_smart_folder(prepared);
+        self.install_current_prepared_smart_folder_with_boundary(prepared, boundary);
         if let Some(session) = self.top_level_grid_view.smart_folder_session_mut() {
             session.adopted_request_id = Some(request_id);
         }
@@ -8266,16 +8284,76 @@ impl App {
         self.open_smart_folder_staged(definition_id, refresh);
     }
 
-    /// Start a user-selected root open while retaining the currently visible owner. The scan,
-    /// confirmation, and prepare run in the transition; only RootReady may replace the grid.
+    /// Legacy fixtures without a reason use the conservative Reload default.
+    #[cfg(test)]
     pub(crate) fn open_smart_folder_staged(&mut self, definition_id: uuid::Uuid, refresh: bool) {
-        let _ = self.begin_smart_folder_staged(definition_id, refresh);
+        self.open_smart_folder_staged_with_cause(
+            definition_id,
+            refresh,
+            super::AutoAspectResetCause::Reload,
+        );
     }
 
+    /// Selection owners distinguish reselecting the visible root from entering it from a child,
+    /// another surface, or another definition. The scan's refresh flag is independent.
+    pub(super) fn smart_folder_selection_auto_aspect_reset_cause(
+        &self,
+        definition_id: uuid::Uuid,
+    ) -> super::AutoAspectResetCause {
+        if self
+            .top_level_grid_view
+            .smart_folder()
+            .is_some_and(|state| {
+                state.definition_id == definition_id
+                    && matches!(
+                        state.position,
+                        super::top_level_grid_view::SmartFolderPosition::Root
+                    )
+            })
+        {
+            super::AutoAspectResetCause::Reload
+        } else {
+            super::AutoAspectResetCause::Navigation
+        }
+    }
+
+    /// A user selection keeps scan refresh and history separate from the reset reason.
+    pub(crate) fn open_smart_folder_from_navigation(
+        &mut self,
+        definition_id: uuid::Uuid,
+        refresh: bool,
+    ) {
+        let cause = self.smart_folder_selection_auto_aspect_reset_cause(definition_id);
+        self.open_smart_folder_staged_with_cause(definition_id, refresh, cause);
+    }
+
+    pub(crate) fn open_smart_folder_staged_with_cause(
+        &mut self,
+        definition_id: uuid::Uuid,
+        refresh: bool,
+        cause: super::AutoAspectResetCause,
+    ) {
+        let _ = self.begin_smart_folder_staged_with_cause(definition_id, refresh, cause);
+    }
+
+    #[cfg(test)]
     pub(crate) fn begin_smart_folder_staged(
         &mut self,
         definition_id: uuid::Uuid,
         refresh: bool,
+    ) -> Option<u64> {
+        self.begin_smart_folder_staged_with_cause(
+            definition_id,
+            refresh,
+            super::AutoAspectResetCause::Reload,
+        )
+    }
+
+    pub(crate) fn begin_smart_folder_staged_with_cause(
+        &mut self,
+        definition_id: uuid::Uuid,
+        refresh: bool,
+        cause: super::AutoAspectResetCause,
     ) -> Option<u64> {
         self.open_smart_folder_staged_with_intent(
             definition_id,
@@ -8283,6 +8361,7 @@ impl App {
             SmartTransitionIntent::Direct {
                 origin: self.capture_top_level_origin().map(Box::new),
             },
+            cause,
         )
     }
 
@@ -8291,6 +8370,7 @@ impl App {
             definition_id,
             true,
             SmartTransitionIntent::Refresh,
+            super::AutoAspectResetCause::Reload,
         )
     }
 
@@ -8299,6 +8379,7 @@ impl App {
         definition_id: uuid::Uuid,
         refresh: bool,
         intent: SmartTransitionIntent,
+        cause: super::AutoAspectResetCause,
     ) -> Option<u64> {
         if matches!(&intent, SmartTransitionIntent::Direct { .. })
             && self.document_open_modal_admission_blocked()
@@ -8320,6 +8401,7 @@ impl App {
             self.open_smart_folder_manager(Some(definition_id));
             return None;
         }
+        let navigation = self.capture_smart_list_navigation_with_cause(&intent, cause);
         match self.begin_smart_folder_transition_root(
             definition.clone(),
             refresh,
@@ -8327,7 +8409,7 @@ impl App {
             SmartFolderTransitionTarget::Root(
                 super::top_level_grid_view::SmartFolderViewState::root(definition_id, Vec::new()),
             ),
-            None,
+            navigation,
         ) {
             Ok(request_id) => {
                 self.show_feedback_toast(format!(
@@ -9251,8 +9333,27 @@ impl App {
         self.address = segments.join(" > ");
     }
 
+    #[cfg(test)]
     pub(crate) fn restore_smart_folder_for_synthetic_path(&mut self, path: &Path) -> bool {
-        self.restore_smart_folder_for_synthetic_path_with_navigation(path, None)
+        self.restore_smart_folder_for_synthetic_path_with_cause(
+            path,
+            super::AutoAspectResetCause::Reload,
+        )
+    }
+
+    pub(crate) fn restore_smart_folder_for_synthetic_path_with_cause(
+        &mut self,
+        path: &Path,
+        cause: super::AutoAspectResetCause,
+    ) -> bool {
+        if smart_folder_id_from_synthetic_path(path).is_none() {
+            return false;
+        }
+        let navigation = self.capture_smart_list_navigation_with_cause(
+            &SmartTransitionIntent::Direct { origin: None },
+            cause,
+        );
+        self.restore_smart_folder_for_synthetic_path_with_navigation(path, navigation)
     }
 
     pub(super) fn restore_smart_folder_for_synthetic_path_with_navigation(
@@ -9803,8 +9904,8 @@ impl App {
         self.adopt_main_list_navigation(
             adoption,
             super::MainListContextBoundaryPlan::None,
-            |app, _boundary| {
-                app.install_current_prepared_smart_folder(prepared);
+            |app, boundary| {
+                app.install_current_prepared_smart_folder_with_boundary(prepared, boundary);
                 None
             },
         )
@@ -9813,6 +9914,17 @@ impl App {
     /// Freshness was checked by the prepare owner before adoption. No worker or
     /// other UI event can interleave this install with that admission boundary.
     fn install_current_prepared_smart_folder(&mut self, prepared: PreparedSmartFolder) {
+        self.install_current_prepared_smart_folder_with_boundary(
+            prepared,
+            super::MainListInstallBoundary::UseInstallerBoundary,
+        );
+    }
+
+    fn install_current_prepared_smart_folder_with_boundary(
+        &mut self,
+        prepared: PreparedSmartFolder,
+        boundary: super::MainListInstallBoundary,
+    ) {
         if self.items_are_smart_folder_view && self.show_search_bar {
             self.smart_folder_local_search_reapply = self.capture_local_search_replay();
         }
@@ -9876,13 +9988,14 @@ impl App {
         self.video_thumb_overrides.clear();
         self.video_thumb_overrides
             .extend(snapshot.video_thumb_overrides.clone());
-        self.start_loading_subfolder_items(
+        self.start_loading_subfolder_items_with_boundary(
             super::book_materialization::ExtractedSurface::SmartFolder,
             synthetic_path,
             items,
             image_metas,
             video_items,
             metadata,
+            boundary,
         );
         self.items_are_subfolder_expansion_view = false;
         self.items_are_smart_folder_view = true;

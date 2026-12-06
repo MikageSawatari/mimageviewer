@@ -94,7 +94,7 @@ fn draw_observed(
 fn capture(ctx: &egui::Context, app: &mut App, anchor: usize) -> Arc<PaintedUnit> {
     app.fullscreen_idx = Some(anchor);
     frame(ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         draw_observed(app, ui, ctx);
     });
     let PresentationState::Flat(unit) = &app.page_turn_presentation.state else {
@@ -347,7 +347,7 @@ fn navigate(
     take_test_events();
     let operation = ViewerOperationId::Slideshow(next_operation_batch());
     frame(ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         app.page_turn_external_operation(ctx, operation, OperationPhase::Press, "cover-regression");
         app.handle_fs_navigation_with_operation(
             ctx,
@@ -414,7 +414,7 @@ fn navigate(
     };
     if let Some(tracker) = tracker {
         frame(ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let sources = draw_observed(app, ui, ctx);
             let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
                 panic!("canonical finish");
@@ -484,7 +484,7 @@ fn navigate(
         }
     }
     frame(ctx, |_, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
     });
 }
 
@@ -814,7 +814,7 @@ fn page_turn_endpoint_override_keeps_saved_global_and_book_values_and_other_read
                                     expected
                                 );
                                 frame(&ctx, |ui, ctx| {
-                                    app.begin_page_turn_viewer_frame(ctx, false, None);
+                                    app.begin_page_turn_viewer_frame(ctx, false);
                                     draw_observed(&mut app, ui, ctx);
                                     assert_eq!(
                                         actual_side(
@@ -894,7 +894,7 @@ fn page_turn_cover_cancel_to_off_repaints_saved_center_before_completing() {
         capture(&ctx, &mut app, 1);
         let operation = ViewerOperationId::Slideshow(next_operation_batch());
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             app.page_turn_external_operation(
                 ctx,
                 operation,
@@ -972,7 +972,7 @@ fn page_turn_cover_cancel_to_off_repaints_saved_center_before_completing() {
             SingletonSpreadPlacement::Center
         );
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let sources = draw_observed(&mut app, ui, ctx);
             let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
                 panic!("new-setting canonical flat");
@@ -1012,7 +1012,7 @@ fn page_turn_cover_cancel_to_off_repaints_saved_center_before_completing() {
         app.page_turn_leases.account(&mut accountant);
         assert_eq!(accountant.finish().total_bytes(), incoming.retained_bytes());
         frame(&ctx, |_, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
         });
         assert!(!app.page_turn_completion_active());
         assert_eq!(
@@ -1036,7 +1036,7 @@ fn page_turn_cover_setting_change_retires_old_flat_evidence_and_commits_continua
                 capture(&ctx, &mut app, 1);
                 let turn = ViewerOperationId::Slideshow(next_operation_batch());
                 frame(&ctx, |ui, ctx| {
-                    app.begin_page_turn_viewer_frame(ctx, false, None);
+                    app.begin_page_turn_viewer_frame(ctx, false);
                     app.page_turn_external_operation(
                         ctx,
                         turn,
@@ -1066,7 +1066,7 @@ fn page_turn_cover_setting_change_retires_old_flat_evidence_and_commits_continua
                 let mut old_receipt = None;
                 let mut old_evidence = None;
                 frame(&ctx, |ui, ctx| {
-                    app.begin_page_turn_viewer_frame(ctx, false, None);
+                    app.begin_page_turn_viewer_frame(ctx, false);
                     app.page_turn_external_operation(
                         ctx,
                         continuation,
@@ -1137,7 +1137,7 @@ fn page_turn_cover_setting_change_retires_old_flat_evidence_and_commits_continua
                 assert!(!Arc::ptr_eq(&old, new));
                 assert!(app.pending_fs_page_turn_ready.is_none());
                 frame(&ctx, |ui, ctx| {
-                    app.begin_page_turn_viewer_frame(ctx, false, None);
+                    app.begin_page_turn_viewer_frame(ctx, false);
                     assert_eq!(app.fullscreen_idx, Some(0));
                     assert!(!app.commit_page_turn_continuation(ctx));
                     let sources = draw_observed(&mut app, ui, ctx);
@@ -1160,7 +1160,7 @@ fn page_turn_cover_setting_change_retires_old_flat_evidence_and_commits_continua
                     );
                 });
                 frame(&ctx, |_, ctx| {
-                    app.begin_page_turn_viewer_frame(ctx, false, None);
+                    app.begin_page_turn_viewer_frame(ctx, false);
                     assert_eq!(app.fullscreen_idx, Some(1));
                     assert!(
                         !app.commit_page_turn_continuation(ctx),

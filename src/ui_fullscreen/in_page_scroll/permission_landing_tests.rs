@@ -141,6 +141,7 @@ fn permission_navigation_explicit_and_inner_open_resume_with_the_exact_landing()
                         BookTargetPurpose::Explicit
                     },
                     Some(landing),
+                    None,
                 );
             }
             assert_eq!(app.fullscreen_idx, Some(0));
@@ -170,6 +171,7 @@ fn permission_replacement_and_generation_retirement_discard_the_old_landing() {
         FsPageLoadContract::Sequential,
         BookTargetPurpose::Next,
         Some(FsPageLanding::End),
+        None,
     ));
     assert_eq!(pending(&app).landing, Some(FsPageLanding::End));
     assert!(app.defer_book_composition_navigation_open(
@@ -187,6 +189,7 @@ fn permission_replacement_and_generation_retirement_discard_the_old_landing() {
         FsPageLoadContract::Sequential,
         BookTargetPurpose::Next,
         Some(FsPageLanding::Start),
+        None,
     ));
     app.items_generation += 1;
     app.bind_book_presentation_demand();

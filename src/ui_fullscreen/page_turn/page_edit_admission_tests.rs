@@ -61,7 +61,7 @@ fn page_edit_admission_completing_navigation_blocks_tools_until_flat_lands() {
     });
     clock.set(origin + Duration::from_millis(100));
     frame(&ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         app.fs_zoom = 3.0;
         app.set_fs_pan_from_input(3.0, egui::vec2(-300.0, 0.0));
         assert!(!draw(&mut app, ui, ctx).curl);
@@ -96,7 +96,7 @@ fn page_edit_admission_completing_navigation_blocks_tools_until_flat_lands() {
     });
     for _ in 0..6 {
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             draw(&mut app, ui, ctx);
         });
         if app.fullscreen_idx == Some(0) && !app.page_turn_barrier_active() {

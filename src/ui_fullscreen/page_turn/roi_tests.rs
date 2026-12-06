@@ -146,7 +146,7 @@ fn warm_unit(app: &mut App, ctx: &egui::Context, gpu: &egui_wgpu::RenderState, a
     // the application. This is preparation, not an animation-specific wait.
     for _ in 0..2 {
         gpu_frame(ctx, gpu, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             draw_observed(app, ui, ctx);
         });
     }
@@ -205,7 +205,7 @@ fn page_turn_actual_native_roi_roundoff_starts_and_completes_ltr_rtl_forward_bac
             take_test_events();
             let operation = ViewerOperationId::Slideshow(next_operation_batch());
             gpu_frame(&ctx, &gpu, |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
                 app.page_turn_external_operation(
                     ctx,
                     operation,
@@ -264,7 +264,7 @@ fn page_turn_actual_native_roi_roundoff_starts_and_completes_ltr_rtl_forward_bac
                 _ => panic!("started native turn"),
             };
             gpu_frame(&ctx, &gpu, |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
                 let sources = draw_observed(&mut app, ui, ctx);
                 let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
                     panic!("canonical flat")
@@ -286,7 +286,7 @@ fn page_turn_actual_native_roi_roundoff_starts_and_completes_ltr_rtl_forward_bac
             }
             assert!(!events.iter().any(|(f, k, _)| f.operation_id == operation && matches!(*k, "skip" | "cancel")), "{events:?}");
             gpu_frame(&ctx, &gpu, |_, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
             });
         }
         // Submit an actually prepared partial native output through the same
@@ -334,7 +334,7 @@ fn page_turn_actual_native_roi_roundoff_starts_and_completes_ltr_rtl_forward_bac
         take_test_events();
         let operation = ViewerOperationId::Slideshow(next_operation_batch());
         gpu_frame(&ctx, &gpu, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             app.page_turn_external_operation(
                 ctx,
                 operation,

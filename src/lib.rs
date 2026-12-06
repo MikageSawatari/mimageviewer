@@ -144,6 +144,8 @@ pub use app::draw_collection_placeholder_snapshot_fixture;
 pub use app::draw_container_type_icon_snapshot_fixture;
 pub use app::draw_thumbnail_filename_width_snapshot_fixture;
 #[doc(hidden)]
+pub use app::draw_thumbnail_image_names_snapshot_fixture;
+#[doc(hidden)]
 pub use app::draw_thumbnail_name_style_snapshot_fixture;
 #[doc(hidden)]
 pub use app::draw_video_thumbnail_indicator_snapshot_fixture;
@@ -196,6 +198,8 @@ pub mod book_resume_key;
 pub(crate) mod book_scope;
 pub mod bookmark_browser;
 pub mod books;
+pub(crate) mod embedded_picture;
+pub(crate) mod epub_cover_thumbnail;
 pub use ui_main::draw_book_manager_snapshot_fixture;
 pub mod cache_maintenance;
 pub mod canonical_image_loader;
@@ -290,7 +294,10 @@ pub mod folder_cell_background;
 pub mod image_combine;
 mod ui_flipbook;
 #[doc(hidden)]
-pub use ui_flipbook::draw_flipbook_snapshot_fixture;
+pub use ui_flipbook::{
+    draw_flipbook_ai_snapshot_fixture, draw_flipbook_export_snapshot_fixture,
+    draw_flipbook_snapshot_fixture,
+};
 mod image_folder_zip;
 mod image_folder_zip_job;
 mod image_folder_zip_metadata;

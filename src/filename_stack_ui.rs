@@ -2151,7 +2151,11 @@ impl crate::app::App {
                 } else {
                     self.subfolder_expansion_roots.clone()
                 };
-                self.start_subfolder_expansion_scan_roots(root, roots);
+                self.start_subfolder_expansion_scan_roots_with_cause(
+                    root,
+                    roots,
+                    crate::auto_aspect::AutoAspectResetCause::Reload,
+                );
             }
             return;
         }
@@ -2594,7 +2598,7 @@ mod tests {
         assert_eq!(app.current_folder.as_ref(), Some(&folder));
         let source = app.spread_presentation_source.clone();
         assert!(
-            matches!(&source, crate::app::SpreadPresentationSource::PhysicalDirectory { key } if key == &folder)
+            matches!(&source, crate::app::SpreadPresentationSource::PhysicalDirectory { key, .. } if key == &folder)
         );
         for item in [
             GridItem::Stack {

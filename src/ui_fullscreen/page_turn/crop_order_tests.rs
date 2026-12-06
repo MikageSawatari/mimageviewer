@@ -35,7 +35,7 @@ fn render(ctx: &egui::Context, app: &mut App, navigation: bool) -> egui::FullOut
         .focused = Some(true);
     let output = crate::test_ui::headless_paint_output(ctx.run_ui(input, |ui| {
         if std::mem::take(&mut navigate) {
-            app.begin_page_turn_viewer_frame(ctx, true, None);
+            app.begin_page_turn_viewer_frame(ctx, true);
             let operation = ViewerOperationId::Slideshow(next_operation_batch());
             app.page_turn_external_operation(
                 ctx,

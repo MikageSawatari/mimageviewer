@@ -428,7 +428,7 @@ fn operation_script_owner_all_entries_defer_until_tail_and_dispatch_navigation_o
     let _serial = crate::key_input::lock_test_input();
     for entry in [
         FsScriptEntry::Key,
-        FsScriptEntry::ForwardedKey,
+        // §1.897: ROOT scripts run in ROOT's D, outside the child owner tail.
         FsScriptEntry::Pointer,
         FsScriptEntry::ContextMenu,
     ] {

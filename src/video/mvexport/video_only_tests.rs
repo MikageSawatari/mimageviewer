@@ -191,3 +191,98 @@ fn shared_partial_output_keeps_animation_extension_and_publishes_only_on_commit(
         assert_eq!(std::fs::read(&path).unwrap(), b"finished");
     }
 }
+
+#[test]
+fn shared_partial_unique_preserves_existing_files_and_uses_first_free_number() {
+    for occupied in [1, 2] {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("animation.gif");
+        std::fs::write(&destination, b"original").unwrap();
+        if occupied == 2 {
+            std::fs::write(directory.path().join("animation_1.gif"), b"first").unwrap();
+        }
+        let partial = PartialOutput::new(&destination).unwrap();
+        std::fs::write(partial.path(), b"completed").unwrap();
+        let published = partial
+            .commit_unique(
+                directory.path(),
+                "animation",
+                "gif",
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(
+            published,
+            directory.path().join(format!("animation_{occupied}.gif"))
+        );
+        assert_eq!(std::fs::read(published).unwrap(), b"completed");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"original");
+        if occupied == 2 {
+            assert_eq!(
+                std::fs::read(directory.path().join("animation_1.gif")).unwrap(),
+                b"first"
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(directory.path()).unwrap().count(),
+            occupied + 1
+        );
+    }
+}
+
+#[test]
+fn shared_partial_unique_cancel_removes_temporary_without_publishing() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("animation.gif");
+    let partial = PartialOutput::new(&destination).unwrap();
+    std::fs::write(partial.path(), b"completed").unwrap();
+    assert_eq!(
+        partial.commit_unique(directory.path(), "animation", "gif", &AtomicBool::new(true)),
+        Err(ExportError::Cancelled)
+    );
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn shared_partial_skip_handles_publication_race_and_publishes_when_free() {
+    for competing_file in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("animation.gif");
+        let partial = PartialOutput::new(&destination).unwrap();
+        std::fs::write(partial.path(), b"completed").unwrap();
+        // The destination appears after encoding began, before publication.
+        if competing_file {
+            std::fs::write(&destination, b"competitor").unwrap();
+        }
+        assert_eq!(
+            partial
+                .commit_skip(&destination, &AtomicBool::new(false))
+                .unwrap(),
+            !competing_file
+        );
+        assert_eq!(
+            std::fs::read(&destination).unwrap(),
+            if competing_file {
+                b"competitor".as_slice()
+            } else {
+                b"completed".as_slice()
+            }
+        );
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn shared_partial_skip_cancel_preserves_destination_and_cleans_temporary() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("animation.gif");
+    std::fs::write(&destination, b"original").unwrap();
+    let partial = PartialOutput::new(&destination).unwrap();
+    std::fs::write(partial.path(), b"completed").unwrap();
+    assert_eq!(
+        partial.commit_skip(&destination, &AtomicBool::new(true)),
+        Err(ExportError::Cancelled)
+    );
+    assert_eq!(std::fs::read(&destination).unwrap(), b"original");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+}

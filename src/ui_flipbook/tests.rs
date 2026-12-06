@@ -61,6 +61,9 @@ fn loading_session(
         },
         completed: 0,
         failed: 0,
+        purpose: PreparePurpose::Open,
+        pass: vec![PassSlot::Pending; count],
+        started: now,
     };
     (session, tx, cancel)
 }
@@ -68,6 +71,7 @@ fn loading_session(
 fn ready(index: usize, color: egui::Color32) -> worker::Event {
     worker::Event::FrameReady {
         index,
+        source_size: [1, 1],
         image: egui::ColorImage::filled([1, 1], color),
     }
 }
@@ -554,6 +558,8 @@ fn flipbook_smart_folder_departed_checked_row_is_excluded_from_count_and_materia
 #[test]
 fn flipbook_open_captures_list_order_settings_and_application_modal_lifetime() {
     let mut app = images(3);
+    let books_root = app.tmp.path().join("Books");
+    app.settings.book_root = Some(books_root.clone());
     app.settings.flipbook_fps = 13;
     app.settings.flipbook_mode = FlipbookMode::PingPong;
     app.settings.flipbook_order = FlipbookOrder::Reverse;
@@ -562,6 +568,7 @@ fn flipbook_open_captures_list_order_settings_and_application_modal_lifetime() {
     assert!(!app.document_open_modal_admission_blocked());
     app.open_flipbook(&ctx, Some(2), false);
     let state = &app.flipbook.as_ref().unwrap().0;
+    assert_eq!(state.books_root, books_root);
     assert_eq!(state.fps, 12);
     assert_eq!(state.mode, FlipbookMode::PingPong);
     assert_eq!(state.order, FlipbookOrder::Reverse);
@@ -575,7 +582,7 @@ fn flipbook_open_captures_list_order_settings_and_application_modal_lifetime() {
     );
     let cancel = match &state.preparation {
         Preparation::Loading { worker, .. } => worker.cancel.clone(),
-        Preparation::Ready => panic!("open must begin preparation"),
+        _ => panic!("open must begin preparation"),
     };
     assert!(app.common_modal_dialog_open());
     assert!(app.document_open_modal_admission_blocked());
@@ -632,6 +639,235 @@ fn flipbook_user_close_uses_presented_frame_and_preserves_checks() {
     assert!(app.flipbook.is_none());
     assert_eq!(app.flipbook_textures().count(), 0);
     let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+}
+
+#[test]
+fn flipbook_export_job_is_cancelled_by_every_session_close_reason() {
+    use crate::depth_export::DepthExportJob;
+    for reason in [
+        FlipbookCloseReason::UserClose,
+        FlipbookCloseReason::OpenInViewer,
+        FlipbookCloseReason::PrepareFailed,
+        FlipbookCloseReason::RemoteAcquired,
+        FlipbookCloseReason::AppExit,
+    ] {
+        let mut app = images(3);
+        write_grid_images(&app);
+        let ctx = context();
+        let mut session = ready_session_for_test(&ctx, 3, Instant::now());
+        set_presented(&mut session, 1);
+        export::open(&mut session, Instant::now());
+        let (job, _events, cancel) = DepthExportJob::controlled_for_test();
+        session.export.as_mut().unwrap().phase = export::Phase::Running {
+            job,
+            completed: 0,
+            total: 480,
+            stopping: false,
+            started: Instant::now(),
+        };
+        app.flipbook = Some(FlipbookSession(Box::new(session)));
+        app.close_flipbook(reason);
+        assert!(cancel.load(Ordering::Relaxed), "{reason:?}");
+        assert!(app.flipbook.is_none());
+        let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+    }
+}
+
+#[test]
+fn flipbook_export_preferences_survive_session_close_in_settings_owner() {
+    let mut app = images(3);
+    let ctx = context();
+    let session = ready_session_for_test(&ctx, 3, Instant::now());
+    let options = app
+        .settings
+        .flipbook_export_options
+        .get_or_insert_with(Default::default);
+    options.format = crate::flipbook::export_model::ExportFormat::Gif;
+    options.gif_long_edge = 640;
+    let expected = options.clone();
+    app.flipbook = Some(FlipbookSession(Box::new(session)));
+    app.close_flipbook(FlipbookCloseReason::UserClose);
+    assert_eq!(
+        app.settings.flipbook_export_options.as_ref(),
+        Some(&expected)
+    );
+    let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+}
+
+#[test]
+fn flipbook_export_ui_changes_persist_through_tray_without_closing_session() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use rusqlite::OptionalExtension;
+    let app = Box::new(setup_app_for_test());
+    let database = app.tmp.path().join("settings.db");
+    let read_value = || -> Option<String> {
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .query_row(
+                "SELECT value FROM settings_kv WHERE key = 'flipbook_export_options'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap()
+    };
+    let before = read_value();
+    let mut h = crate::test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            crate::ime_focus::install_ime_input_policy(ctx);
+        })
+        .build_ui_state(
+            |ui, app: &mut Box<AppTestEnvForTest>| {
+                if app.flipbook.is_none() {
+                    let now = Instant::now();
+                    let mut state = ready_session_for_test(ui.ctx(), 3, now);
+                    export::open(&mut state, now);
+                    app.flipbook = Some(FlipbookSession(Box::new(state)));
+                }
+                app.draw_flipbook(ui.ctx());
+            },
+            app,
+        );
+    h.run_steps(4);
+    let format = h
+        .state()
+        .settings
+        .flipbook_export_options
+        .as_ref()
+        .unwrap()
+        .format;
+    h.ctx
+        .memory_mut(|memory| memory.request_focus(export::template_field_id(format)));
+    h.input_mut().events = vec![
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: Some(egui::Key::A),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+        },
+        egui::Event::Text("saved_<filename>".into()),
+    ];
+    h.run_steps(2);
+    let expected = h
+        .state()
+        .settings
+        .flipbook_export_options
+        .as_ref()
+        .unwrap()
+        .clone();
+    assert_eq!(expected.template(), "saved_<filename>");
+    assert_eq!(
+        read_value(),
+        before,
+        "editing does not synchronously save settings"
+    );
+    assert!(h.state().flipbook.is_some());
+    h.state_mut()
+        .persist_window_state_and_flush(crate::app::PersistScope::ProcessKeepsRunning);
+    assert!(
+        h.state().flipbook.is_some(),
+        "tray persistence keeps the session"
+    );
+    let stored: Option<crate::flipbook::export_model::ExportOptions> =
+        serde_json::from_str(&read_value().unwrap()).unwrap();
+    assert_eq!(stored.as_ref(), Some(&expected));
+    h.state_mut().close_flipbook(FlipbookCloseReason::UserClose);
+    h.run_steps(3); // Opens a new session from the same Settings owner.
+    assert_eq!(
+        h.state().settings.flipbook_export_options.as_ref(),
+        Some(&expected)
+    );
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名")
+            .accesskit_node()
+            .value(),
+        Some("saved_<filename>".to_owned())
+    );
+}
+
+#[test]
+fn flipbook_export_options_have_one_settings_owner_without_dialog_save_io() {
+    let session = include_str!("../ui_flipbook.rs")
+        .split("struct Session {")
+        .nth(1)
+        .unwrap()
+        .split("\n}")
+        .next()
+        .unwrap();
+    assert!(!session.contains("export_options:"));
+    assert!(!include_str!("../app.rs").contains("pub(crate) flipbook_export_options:"));
+    assert!(!include_str!("export.rs").contains("settings.save("));
+}
+
+#[test]
+fn flipbook_export_failed_first_preparation_retains_new_first_naming_metadata() {
+    use crate::flipbook::export_model::{ExportDestination, FrameExportMetadata};
+    let ctx = egui::Context::default();
+    let now = Instant::now();
+    let (mut state, events, _) = loading_session(&ctx, 3, now);
+    let specs = Arc::make_mut(&mut state.specs);
+    specs[1].export = FrameExportMetadata {
+        visible_source_path: "survivors/new_first.png".into(),
+        filename: "new_first".into(),
+        dirname: "survivors".into(),
+        source_ext: "png".into(),
+    };
+    events
+        .send(worker::Event::FrameFailed {
+            index: 0,
+            message: "missing first frame".into(),
+        })
+        .unwrap();
+    events.send(ready(1, egui::Color32::WHITE)).unwrap();
+    events.send(ready(2, egui::Color32::WHITE)).unwrap();
+    output_frame(&ctx, |ctx| {
+        assert!(!state.poll(ctx, now).fatal);
+    });
+    assert_eq!(state.frames.len(), 2);
+    assert_eq!(state.specs[0].export.filename, "new_first");
+    assert_eq!(
+        ExportDestination::default().directory(&state.specs[0].export),
+        PathBuf::from("survivors")
+    );
+    assert_eq!(
+        state.specs[0].export.preview_stem("<filename>_flipbook"),
+        "new_first_flipbook"
+    );
+    export::open(&mut state, now);
+    assert!(state.export.is_some());
+}
+
+#[test]
+fn flipbook_frame_ready_keeps_original_dimensions_and_pdf_identity_for_export() {
+    let ctx = egui::Context::default();
+    let now = Instant::now();
+    let (mut session, tx, _cancel) = loading_session(&ctx, 2, now);
+    Arc::make_mut(&mut session.specs)[0].source = CompositeSource::PdfPage {
+        pdf_path: "source.pdf".into(),
+        page_num: 0,
+        password: None,
+    };
+    for index in 0..2 {
+        tx.send(worker::Event::FrameReady {
+            index,
+            image: egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+            source_size: [3000, 2000],
+        })
+        .unwrap();
+    }
+    output_frame(&ctx, |ctx| {
+        session.poll(ctx, now);
+    });
+    assert_eq!(
+        session.frames[0].as_ref().unwrap().source_size,
+        [3000, 2000]
+    );
+    assert_eq!(session.frames[0].as_ref().unwrap().texture.size(), [1, 1]);
+    assert!(session.frames[0].as_ref().unwrap().is_pdf);
+    assert!(!session.frames[1].as_ref().unwrap().is_pdf);
 }
 
 #[test]
@@ -987,7 +1223,15 @@ fn flipbook_poll_defers_ready_after_the_current_output_has_selected_its_loading_
         if passes == 1 {
             assert!(!session.poll(ctx, now).fatal);
             ctx.request_discard("flipbook ready adoption regression");
-            ui_flipbook(ctx, &mut session, now, [0; 3], 0, 1);
+            ui_flipbook(
+                ctx,
+                &mut session,
+                now,
+                [0; 3],
+                0,
+                1,
+                &mut Default::default(),
+            );
             assert!(session.presentation.pending_present.is_none());
             tx.send(ready(2, egui::Color32::BLUE)).unwrap();
             tx.send(ready(1, egui::Color32::GREEN)).unwrap();
@@ -999,7 +1243,15 @@ fn flipbook_poll_defers_ready_after_the_current_output_has_selected_its_loading_
         ));
         assert_eq!(session.presentation.plan.unwrap().frame_index, 0);
         if passes > 1 {
-            ui_flipbook(ctx, &mut session, now, [0; 3], 0, 1);
+            ui_flipbook(
+                ctx,
+                &mut session,
+                now,
+                [0; 3],
+                0,
+                1,
+                &mut Default::default(),
+            );
             assert_eq!(session.presentation.pending_present.unwrap().frame_index, 0);
         }
     });

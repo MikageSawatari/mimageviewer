@@ -358,7 +358,7 @@ fn d3_permission_direct_landing_adopts_before_its_first_lookup() {
         contract: FsPageLoadContract::Sequential,
         landing: None,
         purpose: BookTargetPurpose::Next,
-        route: BookTargetRoute::FullscreenNavigation,
+        route: BookTargetRoute::FullscreenNavigation { slice: None },
         navigation_origin: Vec::new(),
     };
     app.book_composition_permission.open = OpenPermission::Resuming {
@@ -1411,7 +1411,7 @@ fn navigation_open_waits_for_atomic_unit_then_requalifies_same_unit_survivor() {
             contract: FsPageLoadContract::Sequential,
             landing: None,
             purpose: BookTargetPurpose::Next,
-            route: BookTargetRoute::FullscreenNavigation,
+            route: BookTargetRoute::FullscreenNavigation { slice: None },
             navigation_origin: Vec::new(),
         },
         candidates,
@@ -1587,8 +1587,9 @@ fn assert_overview_select_permission_completion(hidden: bool) {
         assert_eq!(intent.purpose, BookTargetPurpose::Explicit);
         assert_eq!(intent.contract, FsPageLoadContract::LatestSeek);
         assert!(match flow {
-            ReadingFlow::Paged => matches!(intent.route, BookTargetRoute::FullscreenNavigation),
-            _ => matches!(intent.route, BookTargetRoute::ContinuousSeek),
+            ReadingFlow::Paged =>
+                matches!(intent.route, BookTargetRoute::FullscreenNavigation { .. }),
+            _ => matches!(intent.route, BookTargetRoute::ContinuousSeek { .. }),
         });
         assert_eq!(candidates.len(), 1);
         let OpenCandidateState::Checking(receiver) = &candidates[0].state else {
@@ -1842,7 +1843,7 @@ fn hidden_navigation_keeps_captured_identity_until_projection_order_is_ready() {
             contract: FsPageLoadContract::Sequential,
             landing: None,
             purpose: BookTargetPurpose::Next,
-            route: BookTargetRoute::FullscreenNavigation,
+            route: BookTargetRoute::FullscreenNavigation { slice: None },
             navigation_origin: Vec::new(),
         },
         candidates,

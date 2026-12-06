@@ -195,6 +195,11 @@ tap 側の詰まりが PC 側の音を絶対に途切れさせない、が不変
 
 #### 増分 3 実装記録 (audio tap、2026-08-01)
 
+**§1.996 で撤去 (2026-12-05)**: 以下は旧実時間経路の実装記録。時計なし経路への移行後は
+接続者が無いため、`AudioOutput` の controller・lease・command channel と pump の tap 分岐、
+tap 専用テストをまとめて撤去した。`ProcessedChunk` とローカル再生の処理順、mute・clock は維持する。
+現行の配信音声は独立した `ClocklessAudioProcessor` から AAC へ渡す。
+
 - `AudioOutput` が `AudioTapController` を所有し、将来の streaming session が bounded
   receiver と owner-id 付き `AudioTapLease` を所有する。古い lease の Drop は新 owner を
   detach しない。増分 3 では接続者を置かない

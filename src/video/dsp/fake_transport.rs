@@ -51,6 +51,20 @@ impl FakeHostEvents {
 }
 
 impl Bridge {
+    /// Bind in-process editor HWNDs to this fake host without changing the
+    /// default zero-PID transport used by existing tests.
+    pub(crate) fn fake_host_with_process_id_for_test(
+        pid: u32,
+    ) -> (
+        Arc<Self>,
+        std::sync::mpsc::Receiver<serde_json::Value>,
+        FakeHostEvents,
+    ) {
+        let (mut host, commands, events) = Self::fake_host_for_test();
+        Arc::get_mut(&mut host).unwrap().fake_process_id = Some(pid);
+        (host, commands, events)
+    }
+
     pub(crate) fn fake_host_for_test() -> (
         Arc<Self>,
         std::sync::mpsc::Receiver<serde_json::Value>,
@@ -83,6 +97,7 @@ impl Bridge {
                 child: None,
                 stdin: Mutex::new(None),
                 fake_commands: Some(commands),
+                fake_process_id: None,
                 fake_command_threads: Mutex::new(Vec::new()),
                 event_rx,
                 sync_call_mutex: Mutex::new(()),

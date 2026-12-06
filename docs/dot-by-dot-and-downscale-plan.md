@@ -1,4 +1,4 @@
-﻿# 100%原寸のドットバイドット化と縮小リサンプルの改善 (v2.11.0)
+# 100%原寸のドットバイドット化と縮小リサンプルの改善 (v2.11.0)
 
 **ステータス: 段階1〜4 は実装・レビュー・実機検収済み。段階5 は実装と自動テストを完了し、最終レビュー・実機検収待ち。実装 = Codex Sol / レビュー・検収 = ClaudeCode。**
 
@@ -433,6 +433,10 @@ C-2 は size_vec2() から独立できるが、CallbackTrait 側で同じ geomet
 #### 問いC — RTX 4090 実測
 
 開発専用 gpu_lanczos_spike を追加し、mImageViewer 本体を起動せず DX12 で測定した。
+
+後記 (§1.996): Lanczos は製品へ統合済みで製品側にも計測テストがあるため、試作の計測 bin と Cargo 登録を撤去した。
+以下の実測記録は維持する。spike の lib module は内部テスト 4 件が使うため残し、製品も使う `gpu_lanczos_spike.wgsl` も維持した。
+
 実装は vertical → horizontal の separable 2 pass。縮小時の support は各軸で 3/scale、
 すなわち最大タップ数を約 6/scale へ引き伸ばす。中間 texture は Rgba16Float とし、
 負のローブを pass 間の Rgba8 clamp で失わない。最終出力だけ register_native_texture が要求する
