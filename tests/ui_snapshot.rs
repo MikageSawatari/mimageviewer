@@ -29,6 +29,22 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn name_part_dialog_small_screen() {
+    let mut h = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui(|ui| mimageviewer::draw_name_part_snapshot_fixture(ui.ctx()));
+    h.run_steps(6);
+    for label in ["Everything で探す", "アイテム検索で探す", "この場所で絞り込む", "コピー", "タグに使う", "閉じる", "Close window"] {
+        assert!(h.ctx.content_rect().contains_rect(h.get_by_label(label).rect()));
+    }
+    h.snapshot("name_part_dialog_small_screen");
+}
+
+#[test]
 fn flipbook_paused_controls_small_screen() {
     flipbook_snapshot("flipbook_paused_controls_small_screen", false);
 }

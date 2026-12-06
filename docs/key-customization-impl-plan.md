@@ -85,6 +85,15 @@ Grid / Press、既定キーなし。メイン窓の一覧のカーソル位置�
 [キー仕様](keymap-spec.md#一覧の項目の名前で検索1690)、所有と待機の規則は
 [設計 M1〜M6](search-from-item-plan.md#m1-範囲-利用者決定-2026-11-11) を参照。
 
+§1.1000: `GridUseNamePart`（ini 名も同じ）は Grid / Press、既定未割り当て。
+表示名は「名前の一部を使う」。カーソル位置の1項目を対象に、右クリックの「名前の一部を使う…」と
+共通の入口から開く。「名前で検索」と同じ入口判定を通し、既存の入力所有・IME・対象制限を維持する。
+名前は編集できず、最初は全文を選択する。任意範囲・語ボタンで選んだ文字を検索3種への入力・コピー・
+既存タグダイアログへの入力に使う。検索実行とタグの作成・付与は利用者の確定まで行わない。
+ダイアログの Esc は無変更で閉じ、Enter は操作を実行しない。欄の文字選択・コピーと合わせて
+モーダル内の局所入力なので keymap 対象外。リング・マウス・パッド用の新規操作は追加しない。
+詳細は [キー仕様](keymap-spec.md#名前の一部を使う11000)、[設計 §3](name-part-1000-plan.md#3-設計)。
+
 §1.733（2026-11-11）: 本・コレクションの番号1〜20と前/次の44操作をリング・ジェスチャ・
 ゲームパッド X リングへ追加し、マウス3ボタンは一覧だけに追加する。
 `OpenCollection1..20` / `CollectionPrev・Next` / `OpenBook1..20` / `BookPrev・Next` を
@@ -866,6 +875,7 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
 
 - GridSearchNameEverything / GridSearchNameMetadata / GridSearchNameLocal は既定なしのPress（§1.690）。
   既存の検索欄へ名前を入れるだけで、検索を始めない。
+- GridUseNamePart は Grid / Press、既定なし（§1.1000）。読み取り専用の名前から文字を選ぶダイアログを開く。
 - GridCursorRight/Left/Up/Down `矢印` (P)(予約候補) / GridOpenSelected `Enter` (P) / GridOpenExternalPlayer `Shift+Enter` (P) /
   GridParentFolder `Backspace` (P) / GridToggleCheck `Space` (P)
 - GridTreeFolderPrev/Next `Ctrl+↑/↓` (P) / GridSiblingFolderPrev/Next `Ctrl+PageUp/Down` (P)

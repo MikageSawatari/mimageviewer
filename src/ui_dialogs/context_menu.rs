@@ -1666,24 +1666,31 @@ impl crate::app::App {
             rating: self.items_are_rating_view,
             reading_history: self.items_are_reading_history_view,
         };
-        let search_by_name = (target.surface == ContextMenuSurface::Grid
+        let item_search_name = (target.surface == ContextMenuSurface::Grid
             && !target.is_folder_context)
             .then(|| self.grid_item_search_name(ctx, &target.item))
-            .flatten()
-            .map(|query| {
-                let availability = |kind| {
-                    if query.is_empty() {
-                        Err("名前が空のため検索できません")
-                    } else {
-                        self.search_with_text_menu_availability(kind)
-                    }
-                };
-                crate::context_menu_model::SearchByNameAvailability {
-                    everything: availability(crate::ui_pinned_search::PinnedSearchKind::Everything),
-                    metadata: availability(crate::ui_pinned_search::PinnedSearchKind::Metadata),
-                    local: availability(crate::ui_pinned_search::PinnedSearchKind::Local),
+            .flatten();
+        let use_name_part = item_search_name.as_ref().map(|name| {
+            if name.is_empty() {
+                Err("名前が空のため使えません")
+            } else {
+                Ok(())
+            }
+        });
+        let search_by_name = item_search_name.map(|query| {
+            let availability = |kind| {
+                if query.is_empty() {
+                    Err("名前が空のため検索できません")
+                } else {
+                    self.search_with_text_menu_availability(kind)
                 }
-            });
+            };
+            crate::context_menu_model::SearchByNameAvailability {
+                everything: availability(crate::ui_pinned_search::PinnedSearchKind::Everything),
+                metadata: availability(crate::ui_pinned_search::PinnedSearchKind::Metadata),
+                local: availability(crate::ui_pinned_search::PinnedSearchKind::Local),
+            }
+        });
         let combine_target_count = if target.surface == ContextMenuSurface::Grid {
             self.context_menu_idx
                 .filter(|owner| {
@@ -1712,6 +1719,7 @@ impl crate::app::App {
         };
         let input = ContextMenuInput {
             search_by_name,
+            use_name_part,
             kind: ContextMenuItemKind::from_grid_item(&target.item),
             surface: target.surface,
             plane_view_copy: self.fs_exclusive_view.is_plane_view(),
@@ -2082,6 +2090,20 @@ impl crate::app::App {
         }
         match command {
             MenuCommand::ScriptSlot(_) => unreachable!("script slots are dispatched above"),
+            MenuCommand::UseNamePart => {
+                if target.surface == ContextMenuSurface::Grid
+                    && !target.is_folder_context
+                    && let Some(index) = target.item_index
+                    && let Some(name) = self.grid_item_search_name(ctx, &target.item)
+                    && !name.is_empty()
+                {
+                    // Resolve the target while its menu owner is still current,
+                    // then retire that owner before opening the modal dialog.
+                    self.context_menu_idx = None;
+                    self.open_name_part_dialog(ctx, index);
+                }
+                None
+            }
             MenuCommand::SearchByNameEverything
             | MenuCommand::SearchByNameMetadata
             | MenuCommand::SearchByNameLocal => {
@@ -8497,6 +8519,79 @@ mod search_by_name_menu_tests {
     }
 
     #[test]
+    fn use_name_part_native_menu_retires_owner_before_opening_the_dialog() {
+        let mut app = fixture(false);
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let target = target(&app, false, ContextMenuSurface::Grid);
+        assert!(app.common_modal_dialog_open());
+        assert_eq!(
+            command_state(
+                &app.context_menu_nodes(&ctx, &target, false),
+                &MenuCommand::UseNamePart
+            ),
+            Some((true, None))
+        );
+        app.dispatch_native_context_menu_result(
+            &ctx,
+            NativeContextMenuResult::MivCommand(MenuCommand::UseNamePart),
+            &target,
+        );
+        assert!(app.context_menu_idx.is_none());
+        assert!(app.name_part_dialog.is_some());
+        assert!(app.common_modal_dialog_open());
+        assert!(!app.show_search_bar);
+        assert!(!app.global_search.active);
+        assert!(!app.show_tag_apply);
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn use_name_part_egui_menu_click_retires_owner_and_opens_the_dialog() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut app = fixture(false);
+        app.selected = Some(0);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1100.0, 1100.0))
+            .build_ui_state(
+                |ui, app: &mut AppTestEnvForTest| {
+                    if app.context_menu_idx.is_some() {
+                        let _ = app.show_context_menu(ui.ctx());
+                    }
+                },
+                app,
+            );
+        harness.run_steps(4);
+        harness.get_by_label("名前の一部を使う…").click();
+        harness.run_steps(3);
+        assert!(harness.state().context_menu_idx.is_none());
+        assert!(harness.state().name_part_dialog.is_some());
+        assert!(!harness.state().show_search_bar);
+        assert!(!harness.state().global_search.active);
+    }
+
+    #[test]
+    fn use_name_part_empty_name_is_disabled_and_does_not_open_a_dialog() {
+        let mut app = fixture(false);
+        app.items[0] = GridItem::Image(PathBuf::new());
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let target = target(&app, false, ContextMenuSurface::Grid);
+        assert_eq!(
+            command_state(
+                &app.context_menu_nodes(&ctx, &target, false),
+                &MenuCommand::UseNamePart
+            ),
+            Some((false, Some("名前が空のため使えません")))
+        );
+        app.dispatch_native_grid_context_command(&ctx, MenuCommand::UseNamePart, &target);
+        assert!(app.name_part_dialog.is_none());
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
     fn search_name_native_menu_enables_three_targets_and_retires_its_owner_before_opening() {
         for pinned in [false, true] {
             for (command, kind, _) in destinations() {
@@ -8700,6 +8795,16 @@ mod search_by_name_menu_tests {
             app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
             let target = target(&app, false, ContextMenuSurface::Grid);
             let nodes = app.context_menu_nodes(&ctx, &target, false);
+            assert_eq!(
+                command_state(&nodes, &MenuCommand::UseNamePart).is_some(),
+                included,
+                "{:?}",
+                target.item
+            );
+            if !included {
+                app.dispatch_native_grid_context_command(&ctx, MenuCommand::UseNamePart, &target);
+                assert!(app.name_part_dialog.is_none());
+            }
             for (command, _, _) in destinations() {
                 assert_eq!(
                     command_state(&nodes, &command).is_some(),
@@ -8733,6 +8838,12 @@ mod search_by_name_menu_tests {
                 },
             );
             let nodes = app.context_menu_nodes(&ctx, &target, false);
+            assert!(
+                command_state(&nodes, &MenuCommand::UseNamePart).is_none(),
+                "exclusion={exclusion}"
+            );
+            app.dispatch_native_grid_context_command(&ctx, MenuCommand::UseNamePart, &target);
+            assert!(app.name_part_dialog.is_none());
             for (command, _, _) in destinations() {
                 assert!(
                     command_state(&nodes, &command).is_none(),

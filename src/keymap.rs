@@ -1719,6 +1719,7 @@ pub enum KeyAction {
     GridSearchNameEverything,
     GridSearchNameMetadata,
     GridSearchNameLocal,
+    GridUseNamePart,
     GridCopyImage,
     GridCopyEditedImage,
     GridOrganizeFiles,
@@ -2441,6 +2442,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridSearchNameEverything,
     KeyAction::GridSearchNameMetadata,
     KeyAction::GridSearchNameLocal,
+    KeyAction::GridUseNamePart,
     KeyAction::GridCopyImage,
     KeyAction::GridCopyEditedImage,
     KeyAction::GridOrganizeFiles,
@@ -4869,6 +4871,7 @@ impl KeyAction {
             GridSearchNameEverything => "GridSearchNameEverything",
             GridSearchNameMetadata => "GridSearchNameMetadata",
             GridSearchNameLocal => "GridSearchNameLocal",
+            GridUseNamePart => "GridUseNamePart",
             GridCopyImage => "GridCopyImage",
             GridCopyEditedImage => "GridCopyEditedImage",
             GridOrganizeFiles => "GridOrganizeFiles",
@@ -5748,6 +5751,7 @@ impl KeyAction {
             GridSearchNameEverything => "名前で検索: Everything で探す",
             GridSearchNameMetadata => "名前で検索: アイテム検索で探す",
             GridSearchNameLocal => "名前で検索: この場所で絞り込む",
+            GridUseNamePart => "名前の一部を使う",
             GridCopyImage => "画像をクリップボードにコピー",
             GridCopyEditedImage => "編集を反映した画像をコピー",
             GridOrganizeFiles => "選択中またはチェック済みの実ファイル/実フォルダの整理先を選ぶ",
@@ -6428,6 +6432,7 @@ impl KeyAction {
             | GridSearchNameEverything
             | GridSearchNameMetadata
             | GridSearchNameLocal
+            | GridUseNamePart
             | GridCopyImage
             | GridCopyEditedImage
             | GridOrganizeFiles
@@ -7092,6 +7097,7 @@ impl KeyAction {
             | GridSearchNameEverything
             | GridSearchNameMetadata
             | GridSearchNameLocal
+            | GridUseNamePart
             | GridCopyImage
             | GridCopyEditedImage
             | GridOrganizeFiles
@@ -7787,6 +7793,7 @@ impl KeyAction {
             GridSearchNameEverything => ChordList::EMPTY,
             GridSearchNameMetadata => ChordList::EMPTY,
             GridSearchNameLocal => ChordList::EMPTY,
+            GridUseNamePart => ChordList::EMPTY,
             GridCopyImage => ChordList::EMPTY,
             GridCopyEditedImage => ChordList::EMPTY,
             GridToggleCheck => ChordList::one(Chord::key(Space)),
@@ -13294,21 +13301,24 @@ mod tests {
             KeyAction::GridSearchNameEverything,
             KeyAction::GridSearchNameMetadata,
             KeyAction::GridSearchNameLocal,
+            KeyAction::GridUseNamePart,
             KeyAction::GridEnterFolderManualOrder,
         ];
         let keymap = Keymap::from_ini_str(
-            "[Grid]\nGridSearchNameEverything = F16\nGridSearchNameMetadata = F17\nGridSearchNameLocal = F18\nGridEnterFolderManualOrder = F19\n",
+            "[Grid]\nGridSearchNameEverything = F16\nGridSearchNameMetadata = F17\nGridSearchNameLocal = F18\nGridUseNamePart = F20\nGridEnterFolderManualOrder = F19\n",
         );
         assert!(keymap.warnings().is_empty(), "{:?}", keymap.warnings());
         let settings = KeymapSettings::from_keymap(&keymap);
         let settings: KeymapSettings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         let restored = Keymap::from_settings(&settings);
-        for (action, key) in
-            actions
-                .into_iter()
-                .zip([KeyName::F16, KeyName::F17, KeyName::F18, KeyName::F19])
-        {
+        for (action, key) in actions.into_iter().zip([
+            KeyName::F16,
+            KeyName::F17,
+            KeyName::F18,
+            KeyName::F20,
+            KeyName::F19,
+        ]) {
             assert_eq!(
                 KeyAction::all()
                     .iter()
@@ -13345,7 +13355,7 @@ mod tests {
             )));
         }
         let disabled = Keymap::from_ini_str(
-            "[Grid]\nGridSearchNameEverything = none\nGridSearchNameMetadata = none\nGridSearchNameLocal = none\nGridEnterFolderManualOrder = none\n",
+            "[Grid]\nGridSearchNameEverything = none\nGridSearchNameMetadata = none\nGridSearchNameLocal = none\nGridUseNamePart = none\nGridEnterFolderManualOrder = none\n",
         );
         assert!(disabled.warnings().is_empty());
         for action in actions {

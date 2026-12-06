@@ -106,6 +106,14 @@ PNG は実装担当では生成・更新していない。設計担当の共有 
 
 # UI スナップショットテスト運用方針
 
+§1.1000 は integration の `ui_snapshot::name_part_dialog_small_screen` に
+`name_part_dialog_small_screen.png` (1093×614、Light) の1枚を定義する。
+製品と同じ読み取り専用欄・語ボタン・選択表示・操作行を純粋 renderer で描く。
+PNG の生成・目視・通常比較は未実施で、共有 runner へ引き継ぐ。
+長い日本語名・長い語・多数の語の100%/200%の全固定部の矩形と実クリック、
+語のスクロール末尾への到達は lib の `ui_dialogs::name_part::layout_tests::` が検査する。
+App の選択保持と検索・コピー・タグへの受け渡しは別の headless 実入力テストで扱う。
+
 §1.956 段階1は lib の `ui_dialogs::metadata_cleanup::watched_tests::gpu_tests::metadata_cleanup_missing_folder_snapshots`
 に `metadata_cleanup_missing_folders_light` / `metadata_cleanup_missing_folders_dark` (520×350) の2枚を定義する。
 製品と共通のフォルダ一覧 renderer に3フォルダ・40行と長い日本語パスを渡し、折りたたみを開いて描く。

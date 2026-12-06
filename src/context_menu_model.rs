@@ -94,6 +94,7 @@ pub enum ContextMenuItemId {
     SearchByNameEverything,
     SearchByNameMetadata,
     SearchByNameLocal,
+    UseNamePart,
 }
 
 impl ContextMenuItemId {
@@ -144,6 +145,7 @@ impl ContextMenuItemId {
         Self::SearchByNameEverything,
         Self::SearchByNameMetadata,
         Self::SearchByNameLocal,
+        Self::UseNamePart,
     ];
 
     pub const fn stable_name(self) -> &'static str {
@@ -194,6 +196,7 @@ impl ContextMenuItemId {
             Self::SearchByNameEverything => "SearchByNameEverything",
             Self::SearchByNameMetadata => "SearchByNameMetadata",
             Self::SearchByNameLocal => "SearchByNameLocal",
+            Self::UseNamePart => "UseNamePart",
         }
     }
 
@@ -262,6 +265,7 @@ impl ContextMenuItemId {
             Self::SearchByNameEverything => "Everything で探す",
             Self::SearchByNameMetadata => "アイテム検索で探す",
             Self::SearchByNameLocal => "この場所で絞り込む",
+            Self::UseNamePart => "名前の一部を使う…",
         }
     }
 
@@ -312,6 +316,7 @@ impl ContextMenuItemId {
             MenuCommand::SearchByNameEverything => Self::SearchByNameEverything,
             MenuCommand::SearchByNameMetadata => Self::SearchByNameMetadata,
             MenuCommand::SearchByNameLocal => Self::SearchByNameLocal,
+            MenuCommand::UseNamePart => Self::UseNamePart,
             MenuCommand::EditBookComposition
             | MenuCommand::SpecifyCoverCrop
             | MenuCommand::ConvertEpubToPdf
@@ -688,6 +693,17 @@ impl ContextMenuPreviewScenario {
                 CollectionMissingRemovalAvailability::NotOffered
             },
             collection_jump: None,
+            use_name_part: (surface == ContextMenuSurface::Grid
+                && !is_folder_context
+                && !has_checked
+                && !reading_history
+                && !matches!(
+                    kind,
+                    ContextMenuItemKind::PdfPage
+                        | ContextMenuItemKind::Stack
+                        | ContextMenuItemKind::CollectionPlaceholder
+                ))
+            .then_some(Ok(())),
             search_by_name: (surface == ContextMenuSurface::Grid
                 && !is_folder_context
                 && !has_checked
@@ -1001,6 +1017,7 @@ pub enum MenuCommand {
     SearchByNameEverything,
     SearchByNameMetadata,
     SearchByNameLocal,
+    UseNamePart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1173,6 +1190,8 @@ pub struct ContextMenuInput {
     pub collection_jump: Option<ContextMenuActionState>,
     /// Shared App entry predicate admits the item; each destination keeps its own reason.
     pub search_by_name: Option<SearchByNameAvailability>,
+    /// Same item entry predicate as name search; empty names retain their reason.
+    pub use_name_part: Option<Result<(), &'static str>>,
     pub view: ContextMenuViewFlags,
     pub pin: Option<ContextMenuActionState>,
     pub external_tools: Vec<ExternalToolMenuEntry>,
@@ -2039,6 +2058,17 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
     push_group(&mut nodes, copy_group);
     if let Some(search_by_name) = search_by_name_submenu(input) {
         push_group(&mut nodes, [search_by_name]);
+    }
+    if input.surface == ContextMenuSurface::Grid
+        && !input.is_folder_context
+        && let Some(availability) = input.use_name_part
+    {
+        nodes.push(MenuNode::Item {
+            command: MenuCommand::UseNamePart,
+            label: ContextMenuItemId::UseNamePart.label().into(),
+            enabled: availability.is_ok(),
+            disabled_reason: availability.err().map(str::to_owned),
+        });
     }
 
     if input.kind.supports_page_edits() {
@@ -2926,6 +2956,7 @@ mod tests {
             collection_missing_removal: CollectionMissingRemovalAvailability::NotOffered,
             collection_jump: None,
             search_by_name: None,
+            use_name_part: None,
             view: ContextMenuViewFlags::default(),
             pin: None,
             external_tools: Vec::new(),
@@ -3185,6 +3216,90 @@ mod tests {
             everything: Ok(()),
             metadata: Ok(()),
             local: Ok(()),
+        }
+    }
+
+    #[test]
+    fn use_name_part_preserves_admission_and_empty_name_reason() {
+        let mut case = input(ContextMenuItemKind::Image, ContextMenuSurface::Grid);
+        assert!(command_state(&build_context_menu(&case), MenuCommand::UseNamePart).is_none());
+        case.use_name_part = Some(Ok(()));
+        assert_eq!(
+            command_state(&build_context_menu(&case), MenuCommand::UseNamePart),
+            Some(("名前の一部を使う…".into(), true, None))
+        );
+        case.use_name_part = Some(Err("名前が空のため使えません"));
+        assert_eq!(
+            command_state(&build_context_menu(&case), MenuCommand::UseNamePart),
+            Some((
+                "名前の一部を使う…".into(),
+                false,
+                Some("名前が空のため使えません".into())
+            ))
+        );
+        for exclusion in 0..3 {
+            case.has_checked = exclusion == 0;
+            case.is_folder_context = exclusion == 1;
+            case.surface = if exclusion == 2 {
+                ContextMenuSurface::Fullscreen
+            } else {
+                ContextMenuSurface::Grid
+            };
+            assert!(command_state(&build_context_menu(&case), MenuCommand::UseNamePart).is_none());
+        }
+    }
+
+    #[test]
+    fn use_name_part_has_stable_root_id_and_independent_layout() {
+        let id = ContextMenuItemId::UseNamePart;
+        assert_eq!(ContextMenuItemId::ALL.last(), Some(&id));
+        assert_eq!(
+            ContextMenuItemId::parse_stable_name("UseNamePart"),
+            Some(id)
+        );
+        assert_eq!(id.parent(), ContextMenuParentId::Root);
+        let mut case =
+            ContextMenuPreviewScenario::GridImage.input(ContextMenuLayoutSettings::default());
+        let ids = root_layout_ids(&build_context_menu(&case));
+        let search_position = ids
+            .iter()
+            .position(|id| *id == ContextMenuItemId::SearchByName)
+            .unwrap();
+        assert_eq!(ids[search_position + 1], id);
+        case.layout
+            .set_visible(ContextMenuItemId::SearchByName, false);
+        assert!(command_state(&build_context_menu(&case), MenuCommand::UseNamePart).is_some());
+        let mut order = case.layout.resolved_order(ContextMenuParentId::Root);
+        order.retain(|candidate| *candidate != id);
+        order.insert(0, id);
+        case.layout.set_order(ContextMenuParentId::Root, &order);
+        assert_eq!(root_layout_ids(&build_context_menu(&case))[0], id);
+        case.layout.set_visible(id, false);
+        assert!(command_state(&build_context_menu(&case), MenuCommand::UseNamePart).is_none());
+        assert_eq!(
+            context_menu_layout_preview(ContextMenuPreviewScenario::GridImage, &case.layout)
+                .state(id),
+            ContextMenuPreviewItemState::Hidden
+        );
+    }
+
+    #[test]
+    fn use_name_part_preview_offers_only_supported_single_grid_items() {
+        for scenario in ContextMenuPreviewScenario::ALL {
+            let expected = matches!(
+                scenario,
+                ContextMenuPreviewScenario::GridImage
+                    | ContextMenuPreviewScenario::GridImageWithDynamicApps
+                    | ContextMenuPreviewScenario::GridSearchImage
+                    | ContextMenuPreviewScenario::GridCollectionItem
+                    | ContextMenuPreviewScenario::GridAudio
+            );
+            let case = scenario.input(ContextMenuLayoutSettings::default());
+            assert_eq!(
+                command_state(&build_context_menu(&case), MenuCommand::UseNamePart).is_some(),
+                expected,
+                "{scenario:?}"
+            );
         }
     }
 
