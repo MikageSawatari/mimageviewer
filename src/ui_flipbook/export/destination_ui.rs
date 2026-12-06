@@ -4,11 +4,15 @@ use crate::flipbook::export_model::{ExportDestination, FlipbookOverwrite, FrameE
 pub(super) fn validation_error(
     options: &ExportOptions,
     source: &FrameExportMetadata,
+    books_root: &std::path::Path,
 ) -> Option<&'static str> {
+    let directory = options.destination.directory(source);
     if options.template.trim().is_empty() {
         Some("ファイル名を入力してください")
-    } else if options.destination.directory(source).as_os_str().is_empty() {
+    } else if directory.as_os_str().is_empty() {
         Some("保存先フォルダを指定してください")
+    } else if crate::books::is_bookshelf_destination(&directory, books_root) {
+        Some("本棚の中には書き出せません。「フォルダ」で本棚の外の保存先を選んでください")
     } else {
         None
     }

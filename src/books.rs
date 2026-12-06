@@ -725,6 +725,49 @@ pub fn settings_books_root(settings: &crate::settings::Settings) -> PathBuf {
         .unwrap_or_else(default_books_root)
 }
 
+/// Whether an output directory is the bookshelf root or one of its descendants.
+/// Compare lexical components only: no filesystem access or junction resolution.
+pub(crate) fn is_bookshelf_destination(directory: &Path, root: &Path) -> bool {
+    use std::path::Component;
+
+    fn components(path: &Path) -> Vec<Component<'_>> {
+        let mut parts = Vec::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if matches!(parts.last(), Some(Component::Normal(_))) {
+                        parts.pop();
+                    } else if !path.has_root() {
+                        parts.push(part);
+                    }
+                }
+                _ => parts.push(part),
+            }
+        }
+        parts
+    }
+
+    if directory.as_os_str().is_empty() || root.as_os_str().is_empty() {
+        return false;
+    }
+    let directory_parts = components(directory);
+    let root_parts = components(root);
+    // A relative root reduced to "." contains relative children, but not "../...".
+    if root_parts.is_empty() {
+        return !directory.has_root()
+            && !matches!(
+                directory_parts.first(),
+                Some(Component::Prefix(_) | Component::ParentDir)
+            );
+    }
+    directory_parts.len() >= root_parts.len()
+        && directory_parts.iter().zip(&root_parts).all(|(a, b)| {
+            a.as_os_str().to_string_lossy().to_lowercase()
+                == b.as_os_str().to_string_lossy().to_lowercase()
+        })
+}
+
 pub fn normalize_book_name(input: &str) -> String {
     sanitize_filename(input, DEFAULT_BOOK_NAME)
 }
@@ -3151,6 +3194,75 @@ fn sanitize_filename(input: &str, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bookshelf_destination_compares_lexical_components_without_io() {
+        let root = Path::new("workspace/Books");
+        for directory in [
+            "workspace/Books",
+            "workspace/Books/book",
+            "workspace/Books/book/not-created-yet",
+            "workspace/./BOOKS/book/../book/pages",
+            "workspace/other/../books",
+            "workspace/Books/book/..",
+        ] {
+            assert!(
+                is_bookshelf_destination(Path::new(directory), root),
+                "{directory}"
+            );
+        }
+        for directory in [
+            "workspace/exports",
+            "workspace/Books2",
+            "workspace/Books2/book",
+            "workspace/Books/../exports",
+            "workspace/Books/book/../../exports",
+            "workspace",
+            "",
+        ] {
+            assert!(
+                !is_bookshelf_destination(Path::new(directory), root),
+                "{directory}"
+            );
+        }
+        assert!(is_bookshelf_destination(
+            Path::new("workspace/books/book"),
+            Path::new("workspace/other/../Books/.")
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new("exports"),
+            Path::new("")
+        ));
+        assert!(is_bookshelf_destination(
+            Path::new("book/pages"),
+            Path::new(".")
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new("../exports"),
+            Path::new(".")
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bookshelf_destination_preserves_drive_and_unc_root_components() {
+        assert!(is_bookshelf_destination(
+            Path::new(r"c:\WORKSPACE\Books\book\..\book\pages"),
+            Path::new(r"C:\workspace\books")
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new(r"D:\workspace\Books\book"),
+            Path::new(r"C:\workspace\Books")
+        ));
+        assert!(is_bookshelf_destination(
+            Path::new(r"\\server\share\Books\book"),
+            Path::new(r"\\SERVER\SHARE\books")
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new(r"\\server\share2\Books\book"),
+            Path::new(r"\\server\share\Books")
+        ));
+    }
+
     #[test]
     fn mangajanai_size_limit_book_prediction_uses_snapshot_admission() {
         use crate::ai::upscale::AiProcessSizeLimit;

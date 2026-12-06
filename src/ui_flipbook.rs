@@ -121,6 +121,8 @@ enum Preparation {
 
 struct Session {
     specs: Arc<[FlipbookFrameSpec]>,
+    // アプリ全体のモーダルなので、開いている間は本棚の保存先が変わらず、開始時の値で足りる。
+    books_root: std::path::PathBuf,
     frames: Vec<Option<FlipbookFrame>>,
     preparation: Preparation,
     variant: FrameVariant,
@@ -420,6 +422,7 @@ impl App {
         self.flipbook = Some(FlipbookSession(Box::new(Session {
             frames: (0..specs.len()).map(|_| None).collect(),
             specs,
+            books_root: self.settings.books_root_path(),
             preparation: Preparation::Loading {
                 worker: connection,
                 completed: 0,
@@ -1654,6 +1657,7 @@ mod ai_tests;
 #[cfg(test)]
 fn ready_session_for_test(ctx: &egui::Context, n: usize, now: Instant) -> Session {
     Session {
+        books_root: "shelf/Books".into(),
         specs: (0..n)
             .map(|index| FlipbookFrameSpec {
                 source: CompositeSource::File {
@@ -1749,6 +1753,7 @@ fn draw_flipbook_snapshot(ctx: &egui::Context, preparing: bool, ai: bool) {
     }
     let mut state = Session {
         specs: specs.into(),
+        books_root: "books".into(),
         frames: (0..40)
             .map(|_| {
                 Some(FlipbookFrame {
