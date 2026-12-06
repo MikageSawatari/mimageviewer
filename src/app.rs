@@ -45064,6 +45064,7 @@ impl App {
             .set_history_navigation_transition(Some(next));
     }
 
+    #[cfg(test)]
     pub(crate) fn load_pdf_as_folder_owned(
         &mut self,
         pdf_path: PathBuf,
@@ -45953,6 +45954,19 @@ impl App {
         true
     }
 
+    fn finish_required_fullscreen_open_failed(
+        &mut self,
+        warning: Option<&str>,
+        _reason: &'static str,
+    ) {
+        self.finish_visible_container_fs_nav_failed();
+        if let Some(warning) = warning {
+            self.show_feedback_warning(warning.to_string());
+        }
+        #[cfg(windows)]
+        self.terminate_active_detached_open_before_viewport(_reason);
+    }
+
     fn handle_deferred_fs_open_outcome(&mut self, outcome: DeferredFsOpenOutcome) {
         match outcome {
             DeferredFsOpenOutcome::Opened | DeferredFsOpenOutcome::WaitingComposition => {}
@@ -45993,18 +46007,14 @@ impl App {
                 }
             }
             DeferredFsOpenOutcome::RequiredTargetMissing => {
-                self.finish_visible_container_fs_nav_failed();
-                self.show_feedback_warning("移動先の画像が見つかりません".to_string());
-                #[cfg(windows)]
-                self.terminate_active_detached_open_before_viewport(
+                self.finish_required_fullscreen_open_failed(
+                    Some("移動先の画像が見つかりません"),
                     "deferred_open_required_target_missing",
                 );
             }
             DeferredFsOpenOutcome::RequiredTargetHidden => {
-                self.finish_visible_container_fs_nav_failed();
-                self.show_feedback_warning("このページは本の構成で非表示になっています".into());
-                #[cfg(windows)]
-                self.terminate_active_detached_open_before_viewport(
+                self.finish_required_fullscreen_open_failed(
+                    Some("このページは本の構成で非表示になっています"),
                     "deferred_open_required_target_hidden",
                 );
             }

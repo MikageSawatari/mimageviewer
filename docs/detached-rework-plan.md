@@ -1512,6 +1512,32 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   AGREE と合わせ、CLAUDE.md の detached 凍結規則の双方の合意がそろった。ブランチ側の関連 nextest 2390 件成功 (3a9b56642)。
   実行時の挙動は未確認。
 
+### 2026-12-07追補2: Required 全画面の場所読み込みで、受付結果に従って確定と終端を分ける (§1.418 取り込み後の警告修正)
+
+- 経緯: §1.418 を master に取り込んだ後、pre-push の warning gate が 3 件で止まった。その 1 件が
+  `src/app/snapshot_ops.rs::open_required_fullscreen_from_location_load` の通常経路の unused_must_use。§1.418 で呼び先が
+  bool の `load_folder_with_scan_owned` から `FolderOpenOutcome` (#[must_use]) を返す関数へ替わった。旧コードは bool を捨てて
+  無条件に `finish_required_fullscreen_load` を呼んでいた (コード読み)。この経路は非 main (別窓) の context でも通る。
+- 触れた範囲: 同関数で outcome を網羅的に match する。Loaded / Classifying では従来どおり finish する。
+  ConversionDialogOpened / Ignored / Refused では finish せず、RequiredTargetMissing / Hidden と同じ終端で終える
+  (ナビゲーション所有者の失敗終了 → 任意の通知 → `#[cfg(windows)] terminate_active_detached_open_before_viewport`)。
+  その 3 か所の共通部分は `src/app.rs::finish_required_fullscreen_open_failed` に切り出し、順序・既存の文言・reason は変えていない。
+  今回の reason は `required_location_open_not_accepted`。Refused は受付側の通知だけにし、Ignored / ConversionDialogOpened は
+  兄弟経路と同じ「画像の場所を開けません」を出す。
+- 旧挙動との関係: 非 accepted のとき、旧コードは古い items で Required target を探し、RequiredTargetMissing で同じ終端に
+  入っていた (detached open の終端もその中で呼ばれていた)。今回は終端関数への入り方を受付結果から直接決める。
+  Refused の二重通知だけがなくなる。
+- 変えないもの: detached の述語、viewport の生成・配送・寿命、placement、context 切替、Abort/終了条件、
+  `terminate_active_detached_open_before_viewport` 自体。bool / Option / pending、guard・retry、同期 I/O は追加していない。
+- 既知の穴 (既存、§1.418 由来ではない): 非 main の EPUB / 変換書庫が Classifying になると、分類完了の再入に Required target が
+  渡らないまま即時の finish が走る。`Classifying` は §1.418 以前 (d820c8b16^1) から存在し、旧 bool も true だった。
+  独立レビューも §1.418 によってこの経路の Classifying 入力は増えていないと判断した。今回は挙動を保ってコメントに残し、別件とする。
+- 回帰: `required_fullscreen_refusal_does_not_finish_or_leave_reopen_418` (Refused で finish・再開予約・所有者が残らず、
+  通知は 1 回、表示済みの別窓は Closing にならず、次のナビゲーションを開始できる) と
+  `required_fullscreen_ignored_modal_reports_and_ends_navigation_418` (モーダルによる Ignored で通知 1 回・所有者の終端・
+  Preparing の open が Closing)。
+- 合意: 設計担当 (ClaudeCode Opus 5.5、本セッション) と独立レビュー (GPT-6.1 Sol / xhigh、r1 で P2 を指摘し REVISE、bbd09053e の r2 で ACCEPT) の双方が、2026-12-07 に「これは症状パッチではなく構造的修正である」に合意した (r1・r2 とも AGREE)。#[must_use] の契約どおり受付結果で後続の確定と終端を分け、既存の失敗終端を共有するもので、detached の状態・遷移・終了判定を増やしていない。実行時の挙動は未確認。
+
 ### 2026-12-05: 紙めくりの演出中に ROOT に届いたキーを ROOT の pass の中で処理する (§1.897)
 
 - 正本: [設計 r10 と実装記録](page-turn-root-keys-897-plan.md)。共有 Context の clone を ROOT の入力の代わりに子 pass へ渡しており、
