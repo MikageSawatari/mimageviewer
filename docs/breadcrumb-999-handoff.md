@@ -1,7 +1,56 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
 2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `ui-requests-5150`。
-正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の共有 runner（HEAD `e75f96a10`）は関連 lib 605件中603件成功・2件失敗、egui-ime 36件と snapshot 5件成功、warning gate 失敗と利用者から報告を受領した。以下の round 4 修正後のコンパイル・テスト・warning gate は確認待ち。
+正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は HEAD `fe8fb3505`（master `499b58229` を merge 済み）の共通 keymap gate 回帰修正。以下のソース修正後のコンパイル・テストは共有 runner の確認待ち。
+
+## 追補: 一律の popup keymap gate の回帰修正（HEAD fe8fb3505）
+
+### 受領した結果と原因
+
+設計担当から、§1.999 を merge した master の lib full run で下記3件が失敗したとの報告を受領。`App::shortcuts_blocked_by_text_input` の popup 項だけを外す実験では3件は失敗のまま、場所欄の2件も失敗。一方、共通 `keymap_owner_blocks_shortcuts` の popup 項だけを外した実験では3件と場所欄関連129件が成功したと報告されている。実験はすでに戻されており、この作業で実行した結果ではない。
+
+- `app::gamepad_input::overview_viewer_chrome_tests::overview_real_viewer_popup_lifecycle_keeps_seek_keys_then_retires_in_own_pass`
+- `ui_fullscreen::front_popup_input_tests::rotation_menu_preserves_rotation_shortcuts_and_source_seek_keeps_early_return`
+- `ui_fullscreen::page_turn::input_regression_tests::root_897::page_turn_root_897_popup_blocks_navigation_but_allows_non_navigation`
+
+原因は e75f96a10 で `src/keyboard_input.rs::keymap_owner_blocks_shortcuts` に加えた `popup_owns_keyboard(ctx) ||`。同 helper は全 surface の keymap consumer が使うので、閲覧側が許可する R/L (`FsRotateCw` / `FsRotateCcw`)、Period (`FsZoomIn`)、O (`FsPageOverviewToggle`) まで popup の存在だけで拒否していた。閲覧側には `fs_navigation_front_menu_presented` によるナビゲーション制限（`src/ui_fullscreen.rs:39243`）と、seek-strip の `FsKeyPrefixOwner::SeekStripPopup` による early return（同 `36220`・`38329` 付近）がすでにある。これらを共通 helper で上書きしてはいけない。
+
+### 元の保護対象と修正判断
+
+- 対象は **ROOT の一覧画面**で pointer から開く、階層表示の履歴 ▼・候補・「…」の各メニュー。行が未フォーカスのうちに、描画前の一覧 handler が raw ↓ を受けて選択を動かすことを防ぐ必要があった。Enter は `GridOpenSelected` として背面の項目を開く可能性も調べ、未選択の履歴 Enter の回帰を置いていた。
+- 実際の両経路は `App::handle_keyboard` 内の同じ入口の後ろにある。`shortcuts_blocked_by_text_input` による return（`src/app.rs:63598`）の後で raw 矢印を採取（同 `63823` 付近）し、`GridOpenSelected` を `pressed_action` で判定する（同 `63867`）。`render_main_bars` より先に動く handler（`src/app/update_phases.rs:2579` 付近）をこの入口で止めれば両方を保護でき、共通 keymap helper の popup 拒否は重複だった。
+- **製品修正は共通 helper の popup 項の削除だけ**。既存の pending history focus と cached KeyboardOwner / missing-owner fail-closed は維持。App 側は動作を変えず、一覧操作の入口であることをコメントに明記した。新しい owner・popup ID 登録・状態・並列の popup policy は追加しない。ROOT だけに限定する方法でも埋め込み閲覧を壊すため、その方法は採らない。
+- 既存の `retained_popup_blocks_keymap_before_it_requests_widget_focus` は広すぎる契約を固定していたので、`popup_presence_preserves_cached_keymap_owner_rules` へ変更。Main / Fullscreen と非テキスト FocusedUi の組合せで、popup を開いても共通 helper の判断が owner の規則から変わらないことを検査。ROOT の埋め込み閲覧も対象。場所欄の保護は実 App のテストが担う。
+- `breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus` は元の ↓ の期待を維持し、3種類のメニューを実際に開いて、行のフォーカスがない状態で `GridOpenSelected` を F24 に割り当て直して押す検査を追加。キー割当の反映、action probe に一致がないこと、popup が残ること、一覧選択・世代・場所が不変で閲覧を開かないことを検査する。F24 はメニューの Enter/矢印処理で消費されないため、一覧入力の入口で保護する契約を直接検査できる。既存の通常 Enter による履歴移動／未選択時の閉鎖の期待も維持。
+
+### 他の呼出し元の確認
+
+§1.999 で popup 判定を加えた製品側の共通入口は App と keymap の2箇所。App helper の既存 consumer も確認した。
+
+- `handle_keyboard` / `grid_clipboard_requests` は一覧のキーボード・クリップボード操作。
+- `gamepad_dispatch_allowed` は viewer-target 分岐が先に return し、この helper は grid-target 分岐だけで使う。
+- `notify_detached_viewer_editing_grid_key_input` は背面一覧の入力拒否通知、`reject_busy_image_combine_shortcut` は ROOT の一覧に限定した結合操作の再入場拒否。閲覧の回転・ズーム等の consumer ではない。
+- `popup_owns_keyboard` 自体や既存 Undo の permit は変更しない。IME helper の取得・復帰は受理済みの viewport/widget に限定され、一律の popup keymap policy を増やしていない。今回、閲覧・detached の述語や viewport 配送経路は変更しない。
+
+### 変更ファイル・確認・runner filter
+
+- `src/keyboard_input.rs`: 重複 gate の除去と unit test の契約修正。
+- `src/app.rs`: 既存の一覧入力 gate のコメントだけを明確化。
+- `src/app/tests/address_breadcrumb_tests.rs`: 既存の実入力テストに remapped GridOpenSelected の非発火を追加。
+- `docs/keymap-spec.md` / `docs/breadcrumb-999-plan.md` / 本書: 共通 helper と surface owner の責務、根拠、検証の引き継ぎを更新。以前の追補にある「App と keymap の両入口で popup を拒否」は当時の実装記録であり、現在の規則はこの追補のとおり。
+
+変更したテストの完全名:
+
+- `keyboard_input::tests::popup_presence_preserves_cached_keymap_owner_rules`（旧名 `retained_popup_blocks_keymap_before_it_requests_widget_focus`）
+- `app::tests::address_breadcrumb_tests::breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus`
+
+runner は最初に下記を確認し、その後、共通 keymap helper の変更として `scripts/test-lib-full.ps1` の lib full gate を確認する。既受領の実験結果は根拠に使うが、今回の追加検査を含む成功結果には数えない。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(app::gamepad_input::overview_viewer_chrome_tests::) | test(ui_fullscreen::front_popup_input_tests::) | test(ui_fullscreen::page_turn::input_regression_tests::root_897::) | test(keyboard_input::) | test(app::tests::address_breadcrumb_tests::) | test(ui_main::address_breadcrumb::tests::) | test(ui_history_field::) | test(app::pinned_search::history_tests::) | test(ui_main::section207_tests::)'
+```
+
+製品の見た目・UI 文言・グリフ・永続データは変更なし。対象ファイルを cargo を介さず `rustfmt --edition 2024` で整形し、`git diff --check` は成功。vendor の Popup / Memory の公開 API と既存の keymap 設定・action probe の使い方を照合した。cargo・製品 exe・commit・ブランチ操作は実行していない。修正後の実行成否は共有 runner に引き継ぐ。
 
 ## 追補: fix round 4（HEAD e75f96a10）
 

@@ -788,9 +788,9 @@ pub(crate) fn cache_keyboard_owner(ctx: &egui::Context, owner: KeyboardOwner) {
 }
 
 pub(crate) fn keymap_owner_blocks_shortcuts(ctx: &egui::Context) -> bool {
-    // A pointer-opened menu may not focus a row yet. It still owns shortcuts
-    // before its contents draw; widget-local menu keys bypass this app gate.
-    if popup_owns_keyboard(ctx) || crate::ui_history_field::owns_pending_focus(ctx) {
+    // Popup policy belongs to each surface's input handler. In particular,
+    // viewer popups can block navigation while retaining rotation/zoom keys.
+    if crate::ui_history_field::owns_pending_focus(ctx) {
         return true;
     }
     cached_keyboard_owner(ctx)
@@ -841,10 +841,16 @@ mod tests {
     }
 
     #[test]
-    fn retained_popup_blocks_keymap_before_it_requests_widget_focus() {
+    fn popup_presence_preserves_cached_keymap_owner_rules() {
         let ctx = egui::Context::default();
-        for focused_ui in [false, true] {
+        for (surface, focused_ui) in [
+            (ShortcutSurface::Main, false),
+            (ShortcutSurface::Main, true),
+            (ShortcutSurface::Fullscreen, false),
+            (ShortcutSurface::Fullscreen, true),
+        ] {
             ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert!(keymap_owner_blocks_shortcuts(ui.ctx()), "missing pass owner stays fail-closed");
                 let owner = if focused_ui {
                     KeyboardOwner::FocusedUi {
                         viewport: egui::ViewportId::ROOT,
@@ -852,19 +858,16 @@ mod tests {
                     }
                 } else {
                     KeyboardOwner::ApplicationShortcut {
-                        scope: scope(ShortcutSurface::Main),
+                        scope: scope(surface),
                     }
                 };
                 cache_keyboard_owner(ui.ctx(), owner);
                 let baseline = keymap_owner_blocks_shortcuts(ui.ctx());
                 assert_eq!(baseline, owner.blocks_legacy_keymap_shortcuts());
-                assert!(
-                    !owner.blocks_legacy_main_shortcuts(),
-                    "non-text controls keep their ordinary grid route"
-                );
                 egui::Popup::open_id(ui.ctx(), egui::Id::unique("retained-menu"));
                 assert!(popup_owns_keyboard(ui.ctx()));
-                assert!(keymap_owner_blocks_shortcuts(ui.ctx()));
+                assert_eq!(keymap_owner_blocks_shortcuts(ui.ctx()), baseline,
+                    "{surface:?}: the caller owns popup policy, including an embedded viewer in ROOT");
                 egui::Popup::close_all(ui.ctx());
                 assert_eq!(keymap_owner_blocks_shortcuts(ui.ctx()), baseline);
             })

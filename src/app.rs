@@ -68204,7 +68204,8 @@ impl App {
         self.keyboard_owner_for_pass(ctx)
             .blocks_legacy_main_shortcuts()
             || crate::ui_history_field::owns_pending_focus(ctx)
-            // Main raw navigation runs before popup widgets can consume keys.
+            // Grid raw keys and Grid keymap actions run before popup widgets.
+            // Keep this at the grid entry; viewer handlers own their popup rules.
             || crate::keyboard_input::popup_owns_keyboard(ctx)
     }
 

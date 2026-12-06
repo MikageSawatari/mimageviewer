@@ -815,6 +815,13 @@ fn breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus() {
             }
         }
         h.env.load_folder_and_finish_for_test(folder.clone());
+        h.env.keymap = crate::keymap::Keymap::from_ini_str("[Grid]\nGridOpenSelected = F24\n");
+        assert_eq!(
+            h.env
+                .keymap
+                .effective_chords(crate::keymap::KeyAction::GridOpenSelected),
+            vec![crate::keymap::Chord::key(crate::keymap::KeyName::F24)]
+        );
         h.env.active_quick_folder_slot = None;
         h.env.recent_folders = vec![h.env.tmp.path().to_path_buf()];
         h.env.settings.show_address_bar_history_menu = true;
@@ -836,6 +843,32 @@ fn breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus() {
         assert!(egui::Popup::is_any_open(&h.ctx), "{menu}");
         let selected = h.env.selected;
         let generation = h.env.items_generation;
+        // A pointer-opened popup can be present without a focused row. Exercise
+        // that state explicitly, so FocusedUi cannot mask the grid-entry gate.
+        h.ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        assert!(
+            h.ctx.memory(|memory| memory.focused()).is_none(),
+            "{menu}: test the grid entry before menu rows request focus"
+        );
+        // F24 has no widget-local menu meaning. Only the App grid-entry gate
+        // keeps this remapped keymap action out of the underlying grid.
+        h.tick(key_pair(egui::Key::F24, egui::Modifiers::NONE));
+        assert!(
+            probe::take_actions().is_empty(),
+            "{menu}: no grid keymap action may match behind the popup"
+        );
+        assert!(egui::Popup::is_any_open(&h.ctx), "{menu}");
+        assert_eq!(h.env.selected, selected, "{menu}");
+        assert_eq!(h.env.items_generation, generation, "{menu}");
+        assert_eq!(h.env.current_folder, Some(folder.clone()), "{menu}");
+        assert!(
+            h.env.fullscreen_idx.is_none(),
+            "{menu}: remapped GridOpenSelected must be blocked"
+        );
         h.tick(key_pair(egui::Key::ArrowDown, egui::Modifiers::NONE));
         assert_eq!(
             h.env.selected, selected,

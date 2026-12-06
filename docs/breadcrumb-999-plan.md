@@ -178,6 +178,8 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 
 ## 11. 実装記録（2026-12-07、共有 runner 再確認待ち）
 
+- 共通 keymap gate の回帰修正（HEAD `fe8fb3505`）: e75f96a10 で加えた一律の popup 拒否を `keymap_owner_blocks_shortcuts` から除去。場所欄メニューの raw ↓ と `GridOpenSelected` はどちらも `App::handle_keyboard` の既存 popup 拒否より後なので、その一覧入力 owner だけで保護できる。ROOT の埋め込み閲覧もあるため viewport ID だけの例外は加えず、閲覧側の既存のナビゲーション制限・seek-strip early return を維持した。unit test を実契約へ修正し、場所欄の履歴・候補・祖先メニューには F24 へ割り当て直した GridOpenSelected の非発火も追加検査。製品側の他の popup gate 呼出しも一覧操作の境界にあることを確認した。今回の修正後の実行結果は未確認。過去の記録にある App と共通 keymap の両方での popup 拒否は、この修正で App の一覧入力入口だけへ戻す。詳細・filter は [引き継ぎ](breadcrumb-999-handoff.md) を参照。
+
 - fix round 4: HEAD `e75f96a10` の共有 runner は関連 lib 605件中603件成功・2件失敗、egui-ime 36件と snapshot 5件成功、warning gate 失敗。再帰した子メニューが親 ScrollArea より先に wheel を消費する不具合を、最上位 popup 描画後に消費する形へ修正。「…」の仮想行だけを420幅へ拡幅してクリック中心を clip 外へ出していた不具合を、候補メニューと同じ viewport 制約付き幅の外側適用へ修正した。入力到達と行の包含を検査して元のテスト期待を維持。不要な NodeT import 3箇所も除去。今回の修正後の実行結果は未確認。詳細は [引き継ぎ](breadcrumb-999-handoff.md) の round 4 追補を参照。
 
 - HEAD `8fdc2fc9f` の共有 runner 結果を利用者から受領。コンパイル、egui-ime 33件、統合 snapshot は成功。関連 lib 366件のうち15件が失敗し、snapshot PNG の見た目は利用者が確認済み。今回の修正後のコンパイル・テストは未実行。原因・完全なテスト名・filter は [引き継ぎの runner 失敗追補](breadcrumb-999-handoff.md) に記録。
