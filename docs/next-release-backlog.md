@@ -64,7 +64,7 @@
 
 ### 1.1004 サムネイル比率「自動」で、フォルダ移動後に比率が切り替わるまで約 1 秒待たされる — 利用者の観測 (2026-12-06)
 
-- 状態: **着手 (2026-12-06)、v5.14.0 は締め切りまでに独立レビューの ACCEPT が出た場合のみ**。設計の正本は [auto-thumb-aspect-plan.md](auto-thumb-aspect-plan.md)。
+- 状態: **実装済み (ブランチ `auto-aspect-1004`、HEAD ccf5e819c、独立レビュー ACCEPT、関連テスト 2,087 件成功)。v5.14.0 には入れず、公開後に統括が master へ取り込む (v5.15.0)** (2026-12-06)。以前の状態: 着手 (2026-12-06)、v5.14.0 は締め切りまでに独立レビューの ACCEPT が出た場合のみ。設計の正本は [auto-thumb-aspect-plan.md](auto-thumb-aspect-plan.md)。
 - 方針 (利用者決定、案2): 移動操作そのものを入力 idle ゲート (500ms) から外し、初回の未確定で全件の判定材料が揃ったら連勝待ちを省く。揃っていなければ連勝を 200ms / +4 に短縮。確定後の 750ms / +8・cooldown・切替上限・移動後の入力ガードは維持。
 
 ### 1.1003 紙めくりの演出中に操作スクリプトでページを移動すると、移動が消える (共有の barrier がスクリプトの移動から継続を作れない) — §1.897 の実装の調査から (2026-12-06)
@@ -73,16 +73,9 @@
 - 見立て (コード): `merge_script_action` がスクリプトの移動の `navigation_operation` を `None` にする (`src/ui_fullscreen.rs` 21158 付近)。`page_turn/barrier.rs` の `page_turn_defer_navigation_intent` は operation が None のとき非キーの fact (pointer / pad / slideshow) だけを探すので (267 付近)、キーから起動したスクリプトでは継続の command を作れない。それでも受理扱いで戻るので (`ui_fullscreen.rs` 48217 付近)、idx も継続も更新されずに移動が消える。
 - 次: スクリプトの移動に barrier が使える識別子を与えるか、barrier の受付の規則を変えるかを設計する (detached の凍結の決まりに注意)。§1.897 の R2 (`operation_script_media_same_context_root_keys_run_script_after_viewer_pass`) は、子フォーカスと ROOT の結果の一致だけを確かめている。
 
-### 1.1002 3D 写真の設定パネルを上部バーから表示切替し、表示状態を記憶する — 新スレ >>17・19 (2026-12-05)
-
-- 状態: **実装差分作成、共有 runner での検証・独立レビュー待ち、収録版未定** (利用者 2026-12-05)。[新スレ >>17](https://egg.5ch.io/test/read.cgi/software/1796204217/17) の、I / Tab 以外にマウスでパネルを出し入れする入口と、前回非表示なら隠したまま 3D を開始したい要望。[>>19](https://egg.5ch.io/test/read.cgi/software/1796204217/19) で、上部バーの表示切替ボタンと表示状態の記憶を検討すると返信済み。
-- 方針 (利用者との UI 検討): **3D 表示中だけ、上部バーの既存の「3D」ボタン付近に設定パネルの表示 / 非表示を切り替えるボタンを設ける**。隠す・再表示を同じ入口で行い、表示中は押された状態にする。パネル内には同じボタンを重複して追加しない。パネルを表すアイコンと「3D 設定パネルを表示 / 隠す」等のツールチップで、3D 効果自体の ON/OFF と区別する。
-- 状態の記憶: パネルを表示するかを保存し、次回の 3D 開始時にも反映する。既存の折りたたみ状態とは別に保持する。既定 / 旧設定で値がない場合は現状の表示を維持する。I / Tab で切り替えた状態とボタンの状態・保存先をそろえ、3D 自体を開始した状態までは保存しない。
-- 維持するもの: パネルの × と D は 3D 写真の終了、見出しの三角は折りたたみ。パネルを隠しても 3D の表示・動き・設定は変えず、隠れたパネルの古い範囲が画像の操作を妨げないこと。各表示形態での上部バーからの復帰、保存と再起動後の復元、折りたたみとの組み合わせを確認する。[3D 写真の設計](depth-parallax-plan.md) §8、`src/ui_depth_parallax.rs`、`src/app/depth_view.rs::toggle_depth_panel`、`DepthParallaxSettings` / `DepthViewState` を参照。製品コードとテスト・文書の差分を `depth-panel-1002` に作成。cargo のビルド・テストと UI スナップショット生成・実機確認は未実施。引継ぎは [設計 §17.20](depth-parallax-plan.md) を参照。
-
 ### 1.984 動画アップスケールの旧版の途中データと今回の設定が違うと、作り直す前に失敗する — 旧スレ >>994、新スレ >>16・18 (2026-12-05 再掲)
 
-- 状態: **追加調査済み、利用者は修正を進める方針を了承、報告者が同じ条件かは確認待ち** (2026-12-05)。旧件は v5.13.0 で修正・出荷したが、[新スレ >>16](https://egg.5ch.io/test/read.cgi/software/1796204217/16) で「前は最後、今回はすぐ」同じ表示になったと再報告されたため、残りを元の番号で再掲する。再報告の調査・調査用テストは `b022d8bb0` (ブランチ `claude/upscale-drift-984b-c7a9ad`) にあり、master へは未取り込み。[調査メモ](video-upscale-plan-drift-994.md) の追補 §11 は同ブランチにある。
+- 状態: **修正 A (古い形式の途中データで設定が違うと作り直す) は v5.14.0 で出荷 (2026-12-06)。別の動画の「失敗: I/O」(新スレ >>23、MJPEG・VGA・29.99fps) は調査済み (ブランチ `claude/upscale-drift-984b-c7a9ad` の 75082459b、設計書 §11.10、master 未取り込み)。最有力は「デコードできないフレームが 1 枚でもあるとアップスケール全体が止まる」(開発側の合成 MJPEG のテストで再現、報告者の動画では未確認)。報告者には失敗の行の詳しい文言を 5ch で質問済み (2026-12-06、利用者が投稿)。直すなら v5.15.0。** 以前の状態: 追加調査済み、利用者は修正を進める方針を了承、報告者が同じ条件かは確認待ち (2026-12-05)。旧件は v5.13.0 で修正・出荷したが、[新スレ >>16](https://egg.5ch.io/test/read.cgi/software/1796204217/16) で「前は最後、今回はすぐ」同じ表示になったと再報告されたため、残りを元の番号で再掲する。再報告の調査・調査用テストは `b022d8bb0` (ブランチ `claude/upscale-drift-984b-c7a9ad`) にあり、master へは未取り込み。[調査メモ](video-upscale-plan-drift-994.md) の追補 §11 は同ブランチにある。
 - 分かったこと (開発セッションのコード読み・調査用テスト): v5.13.0 のこの表示は、復号前に `validate_manifest_matches_job` が前回の途中データと今回の倍率・品質等を照合する経路から出る。旧方式のデータは最初から作り直す設計なのに、その判定より先に設定の照合が走る。旧版の途中データを残したまま設定を変えて登録し直すと、作り直しに進めず、再試行でも同じ失敗になる。登録画面は毎回 4x / 3 標準で開くため、設定を意図せず変える可能性もあるが、報告者がこの条件だったとは断定しない。
 - 調査の証拠: 開発担当は合成 MPEG-2 TS の調査用テストで、旧版の途中データが同じ設定なら最初から処理して成功し、設定を変えると AI を呼ぶ前に失敗することを確認した。関連する既存 2 件と合わせ 5 件成功との報告。製品の実機再現ではない。
 - 修正方針: 旧方式の途中データは、設定が違う場合も失敗にせず作り直して最初から処理する。設計の独立レビューは ACCEPT WITH CHANGES、指摘は反映済み (開発担当報告)。現方式の途中データと設定が違う場合の拒否まで外さない。旧版の失敗表示が残っているだけのケースや、報告者の環境での原因確定とは分ける。実装・テスト・実装レビューと収録判断は開発セッションで進める。
@@ -111,33 +104,6 @@
 - ZipPla の調査 (公開派生版 ZipPlaFork、commit `07955f5267e2fb92d6fc6e40fde2507d8fb07b3b`、コード確認のみ): `ZipPlaAddressBar.cs` はパスを階層のボタンと矢印に分け、矢印のクリック時にその場所の子フォルダを列挙してメニュー表示する。階層名やメニュー項目のクリックで移動でき、下位のメニューは開くときに作る。[パスのボタン](https://github.com/himamon/ZipPlaFork/blob/07955f5267e2fb92d6fc6e40fde2507d8fb07b3b/source/ZipPla/ZipPlaAddressBar.cs#L502)、[メニュー](https://github.com/himamon/ZipPlaFork/blob/07955f5267e2fb92d6fc6e40fde2507d8fb07b3b/source/ZipPla/ZipPlaAddressBar.cs#L1413)。コードは転用せず、操作仕様を参考に独立実装する (AGPL の公開派生版)。
 - 確認・残り: UI スレッドでフォルダ列挙を行わず、ネットワーク上の場所・権限不足・消失したフォルダでも画面を止めない。長いパス、ドライブ直下、UNC、ZIP 内・検索結果等の表示と移動対象は着手時に整理する。mIV 側の変更規模は未見積もり。製品コードの変更・実機確認は未実施。
 
-### 1.998 サムネイル下部に画像のファイル名を常時表示するオプションを追加する — 新スレ >>11 (2026-12-05)
-
-- 状態: **実装済み (ブランチ thumbname-998)、独立レビュー ACCEPT (2 回目、gpt-6.1-sol xhigh)、関連テスト成功、実機未確認** (2026-12-05)。収録版未定。既存の表示を維持するため、オプションは既定 OFF。
-- 要望: [新スレ >>11](https://egg.5ch.io/test/read.cgi/software/1796204217/11)。フォルダや ZIP の名前は出るが PNG の名前は出ず、選択時のツールチップではなく、各サムネイルの下部に常にファイル名を出したい。利用者は、現状は設定で変えられず、表示できるオプションの追加を検討すると返信する方針。
-- 設計・実装: 環境設定のサムネイルに「画像のファイル名を表示する」 (`thumb_show_image_names`) を追加。ON では `Image` の拡張子付きファイル名と `ZipImage` の basename (書庫内フォルダ部分なし) を既存の名前プレートへ渡す。既定 / serde・settings_kv 欠落 / OFF は false。未リリースの新設定なので移行は不要。設定検索・保存・設定転送 (MCP の get_settings / set_settings を含む)・マニュアルも追従。
-- 対象外: `PdfPage` はファイル名がなく名称が合成のページ番号なので別機能とする。`Stack` は画像ファイルではなく prefix の集約で、既存の枚数バッジを維持する。`SearchContainer`・`CollectionPlaceholder` と、フォルダ・書庫・動画・音声等の既存の名前表示、Remote Web UI は変えない。
-- 導出点: `ThumbnailNameStyle::from_settings` で `include_image_names` にまとめ、通常一覧・ブックマーク一覧・チェック／切り取り変更時の同一セル再配置へ同じ値を渡す。設定の導出を一か所にし、描画と配置の再計算の食い違いを防ぐ。layout は item 種類やこのフラグを見ず、既存の文字サイズ・最大行数・幅優先・衝突回避を使う。表示専用で再読込・キャッシュ再構築は不要。
-- 検証引継ぎ: 既定・欠落・往復、全 variant の ON/OFF、狭いセルの 150% / 最大3行 / 幅優先とバッジ・チェック・種類アイコン・前回位置帯の非交差、描画と hit 矩形の共有、環境設定の OK / Cancel / DB 保存、検索・転送のテストを追加。`thumbnail_image_names_dark` の fixture・integration 定義・PNG を追加 (設計担当が生成・目視)。独立レビュー 1 回目の [P2] (ブックマーク一覧の中央タイトルと画像名の重なり) は、画像名のセルだけ常に中央タイトルを避ける `filename_avoids_bookmark_title` で対応 (Codex P2 対応)。関連テスト (設定・設定転送・overlay layout・grid_paint・環境設定・検索の lib 228 件、関連スナップショット 41 件) は共有 runner で成功。実装担当は指示により cargo・製品起動を一切行っていない。既存の名前 fixture は OFF を維持。
-
-### 1.794 未変換の EPUB から表紙サムネイルを作る — 旧スレ >>785、新スレ >>7・10 で用途確認、保留を解除 (2026-11-15、2026-12-05 更新)
-
-- 状態: **実装済み (ブランチ `epub-cover-794`、独立実装レビュー第 5 回で ACCEPT、関連テスト成功、master 未取り込み)。実機確認は未実施、収録版は利用者が決める** (2026-12-06)。 以前の状態: **設計済み ([設計書](epub-cover-thumbnail-794-plan.md)、独立設計レビュー第 3 回で ACCEPT)** (2026-12-05)。 以前の状態: **未着手、用途確認済み、実装を検討する方針で通常バックログへ移動、収録版未定** (利用者 2026-12-05)。新スレ >>10 の回答で、PDF への変換前でも表紙等で本を見分けたい用途と確認できた。報告者の追加の返答待ちではない。
-- 要望: [新スレ >>7](https://egg.5ch.io/test/read.cgi/software/1796204217/7) で、フォルダの 4 枚表示へのお礼に続けて「EPUB のサムネイルを PDF 変換ではなく画像抽出で作れないか」。[>>9](https://egg.5ch.io/test/read.cgi/software/1796204217/9) で「PDF へ変換する前でも、表紙などを使って一覧で本を見分けたい用途か」と確認し、[>>10](https://egg.5ch.io/test/read.cgi/software/1796204217/10) で「そのとおりです」と回答。利用者はその用途で実装を検討すると返信する方針。
-- 範囲: **EPUB 1 冊の表紙等の画像 1 枚をサムネイルに使う想定**。フォルダの 4 枚表示とは別の要望で、EPUB の最初の 4 ページを出すことまでは決まっていない。本文の閲覧を PDF 経由から直接読む仕組みへ変える作業でもない。
-- 今の作り: EPUB は本体では PDF 系の本として扱い、未変換ならアイコン、変換済みなら既定で PDF の先頭ページを使う。`src/thumb_loader.rs::pdf_derived_stamp` などは `pdf_loader::resolve_read_target` で変換世代を解決する。未変換の EPUB から表紙を作る既存設定はない。[EPUB の組み込み設計](epub-pdf-integration-plan.md) も参照。
-- 検討する形: サムネイルのために本全体を PDF へ変換せず、EPUB 内の表紙指定や先頭ページに使われる画像を調べ、適切な 1 枚を抽出する。ZIP 内で単に最初に見つかった画像を採るのではなく、表紙指定・読書順・装飾画像との区別を考慮する。使える画像がない本の表示も決める。
-- 設計時の注意: EPUB の表紙画像の指定は任意で、変換後の先頭ページと同じとは限らない。変換済み PDF と抽出画像の優先順、変換前後での表示の変化、既存の手動代表画像 / 切り抜きとの整合を整理する。手動指定を意図せず上書きしない。抽出画像と変換 PDF の世代 / キャッシュを取り違えず、元 EPUB の更新や変換状態の変化で必要な分だけ更新する。
-- 負荷 / 安全性: ZIP / OPF / 画像の読取は worker で行い、UI スレッドで展開しない。危険なパス・過大な展開や画像・外部リソースの取得を避ける。表紙候補が無かった結果も元ファイルの状態と合わせて保存し、一覧を出すたびに全体を探索し直さない。採用方式・負荷・各種 EPUB での実機確認は未検証。
-- 以前の経緯: [旧スレ >>785](https://egg.5ch.io/test/read.cgi/software/1782419551/785) (2026-11-15) の時点では採否未定とし、一括 PDF 変換を案内した。今回は用途が確認できたためその保留を解除する。元 EPUB を保持したまま別 PDF を作る一括変換の既存機能は変更しない。
-
-### 1.997 操作のスクリプトで、表紙なしの見開きでは page.is_last / is_first が常に () になり、既定の雛形 next_or_next_book がエラーになる — 5ch の報告から (2026-12-05)
-
-- 状態: **master 取り込み済み (2026-12-05 夜、利用者「取り込む」)**。実装 Codex (gpt-6.1-sol high)、独立レビュー 3 回 (Sol xhigh、最終 ACCEPT)、関連範囲 1,056 件成功 (86e3c0d14)。サブ PC の Claude が実機で確認: 表紙なし見開き・横長の分割・縦の連結読み (末尾までスクロールした状態を含む) で、最後の次の 1 回で次のフォルダへ移り、エラーなし (キット `C:\home\mimageviewer-subpc\script997`)。5ch への返信は利用者が投稿する。
-- 定義 (利用者の方針「想定される使い方で意図が再現できるように」から統括が決定): `is_last` = 同じ本の中で、手動で進めて新しく見られるものが無い。ページ単位は手動 `FsPageNext` の行き先 (スライドショー中も手動の混在一覧、nav 外は Delta の行き先)、連結読みは最後の単位が現在 または 末尾までスクロール済み (最後の描画の O(1) の記録から読む)。ページ送り・スライドショーの挙動は変えていない。
-- 同時に直したもの: 連結読み × 分割で後半表示中に描画側が前半と取り違え、毎フレーム再アンカーしていた既存の不具合。手動の見開き送りの単位探索を既存の逆引き索引へ (結果は同値とレビューで確認)。雛形・マニュアルの例の `()` 確認、公開スクリプト全部を未取得値で評価するテスト。経緯は [operation-script-plan.md §21](operation-script-plan.md)。
-- 原因 (コード読み、実機の観測は報告者のみ): `resident_final_unit_composition_from_snapshot` が `cache.complete_page_permutation?` を必要な設定 (`spread_composition_requires_complete`) かどうかに関係なく要求する。表紙なし見開きの既定では証明が作られず、常に None → `()`。雛形 (`assets/operation_scripts.default.rhai`) は `()` を確かめていない。v5.9.0 から。
-
 ### 1.996 Rust の warning を整理する (must_use の無視・未使用コード・clippy の書き方の指摘) — v5.13.0 の push の出力から、利用者判断 (2026-12-04)
 
 - 状態: **段1・段2 は master へ取り込み (ce5983fa6、2026-12-05、統括。master be020ceed の本体 lib 全件 23,397 件成功)。ブランチ `warnings-996` で完了 (ac17e5d08・e32eb78a2・44a7347bc、独立レビューはどちらも ACCEPT、本体 lib 全件は e32eb78a2 で 23,246 件成功、残る 2 件は nextest の gpu グループの追従漏れで 44a7347bc で解消)。master への取り込みは統括。再発防止の検査と後続の整理はブランチ `warn-gate-996` で実装済み (pre-push の警告増加の検査、dev-tools の bin、疑い 2 件の整理、lib 全件の前の非テストの check)、独立レビュー ACCEPT・関連テスト成功 (2026-12-06)、master への取り込み待ち。段3 は v5.14.0 の公開と付箋ボード (§1.975) の master 取り込みの後に行う。v5.14.0 で進める (利用者 2026-12-04「バックログに積んで、次のv5.14.0で進められれば」)**。
@@ -157,57 +123,11 @@
   - 続きの実装 (2026-12-05、`warn-gate-996`、共有 runner 検証待ち): pre-push の rustc warning 増加検査と合成 fixture テスト、dev-tools の bin 3 本の現行 API 追従、旧 Lanczos spike bin の撤去、未使用の `CacheMaintPending.cancel` と旧 AudioTap 一式の撤去。spike の lib module は内部テスト 4 件が使うため保持し、製品使用の WGSL も維持した。warning 基準はコメントだけを用意し、設計担当が実ビルドの `python scripts/check_rust_warnings.py --update` で生成する。コンパイル・Rust テストは実装担当では実行しない。
 - 注意: 大きな機械的変更になるので、master 取り込みの前後で関連ブランチとの衝突を確かめる。共有の土台 (App 全体) を変えるので、本体 lib 全件の対象にする。
 
-### 1.995 選んだ複数の静止画を、パラパラ漫画のように動画として再生する — 利用者要望 (2026-12-04)
-
-- 状態: **実装済み、master へ取り込み (e96f041c9、lib 全件で出た 3 件の修正は be020ceed、2026-12-05、統括)。master be020ceed の本体 lib 全件 23,397 件成功。利用者の実機確認は未、v5.14.0**。設計は `docs/flipbook-995-plan.md` (設計・実装とも独立レビュー ACCEPT、関連テスト成功)。サブ PC の確認 (観測者: サブ PC の Claude、2026-12-05、e1520dbf4) で、依頼の手順 2-1〜2-16 がすべて期待どおりだった (止めた番号が動かない、速さの 16 個が全部見える、Enter で止めた画像を開く、閉じた後のカーソル)。そこで見つかった、位置のスライダーが 1 コマ遅れる不具合はブランチで修正済み (修正後の実機確認はまだ)。リストが操作ボタンに重なる・再生中も左上に名前が出るのは設計どおり (記録のみ)。 以前の状態: **起票のみ、未着手、v5.14.0 で進める** (利用者 2026-12-04)。
-- 要望 (利用者): 一覧で複数の画像を選び、その画像をパラパラ漫画のように続けて再生したい。動画の動きを連番の静止画で保存しているものがあり、それを動かして見たい。切り替えの時間やループの有無などを指定できるようにしたい。
-- 追加の用途 (利用者、2026-12-04): SNS でよく見る「ルーレット動画」(画像を高速に切り替え、一時停止したときの画像で占うもの) にも使えそう。設計時に、再生中に止めたときの 1 枚をはっきり見せる・止めたときの画像を選び直さない、といった振る舞いも検討する。
-- 今ある近い機能 (統括のコード読み、2026-12-04): スライドショーは間隔 0.5〜30 秒 (`src/settings.rs` の `slideshow_interval_secs`、既定 3 秒) で、動画のコマ送りの速さ (毎秒 10〜30 枚程度) には届かない。選んだ画像を使う機能には「画像を結合」がある。アニメーション画像 (GIF・APNG・WebP) の再生の仕組みもあるので、設計時に流用できるかを確かめる。
-- 設計時に決めること: 指定の単位 (1 枚の時間 / 毎秒の枚数)、ループ・往復・1 回だけ、再生する順 (選んだ順・一覧の並び順)、ZIP・PDF のページも対象にするか、大きさの違う画像の並べ方、先読みとメモリ・GPU アップロードの上限 (UI スレッドで同期デコードしない、`fs_upload_backlog` の制限との関係)、補正・AI アップスケールをかけるか、キー操作 (`KeyAction`)、GIF・動画として書き出すかは別に検討。
-
-### 1.993 「画像をコピー」が透明を失う (クリップボードへ 24 bit の CF_DIB だけを書く) — §1.975 のサブ PC 確認から (2026-12-04)
-
-- 状態: **master に取り込み済み (2026-12-04、fb50d2910、v5.14.0)。サブ PC で確認済み (clip993、2026-12-04 22:25、サブ PC の Claude: 透明のある画像は PNG→CF_DIB→mIV の印の順で置かれ、PNG の画素の透明度は元と一致。一覧への Ctrl+V で保存した PNG もクリップボードの PNG とバイト単位で一致。不透明な画像では PNG を置かない)**。記録は `C:\home\mimageviewer-subpc\clip993esults\`。補足 (記録のみ、未調査): 貼り付けた画像の一覧のサムネイルでは透明の部分が黒く見えた。ログに `cut_clipboard: clipboard read pending retry: OleGetClipboard failed (0x800401D0)` が 2 行あり、サブ PC の Claude の Set-Clipboard と重なった時刻。 以前の状態: **v5.14.0 に入れる (利用者決定 2026-12-04)**。§1.975 より前からの既存の挙動。
-- 観測: サブ PC の Claude が付箋ボードの確認 (fusen975-p2) で、透過のある画像を mIV の「画像をコピー」でコピーして付箋ボードに貼り付けたところ、透明の部分が黒く埋まった。クリップボードの形式は DIB / Bitmap / Format17 / mImageViewer Clipboard Origin v1。
-- 原因 (コード): `src/ui_dialogs/context_menu.rs` の `set_image_to_clipboard` は RGBA を 24 bit の CF_DIB にして書くだけで、透明の情報をクリップボードに残さない。貼り付ける側 (付箋ボード・クリップボード取り込み) は PNG > CF_DIBV5 > CF_DIB の順に読むので、PNG があれば透明を保てる。
-- 改善の案: コピーのときに PNG 形式 (登録形式 "PNG") も一緒に書く。既存のコピーの挙動 (ほかのアプリでの貼り付け結果) が変わり得るので、出荷済みの機能の変更として扱う。
-- 対応 (2026-12-04、ブランチ `small-fixes-5140` の `b2ded7410`、独立レビュー Codex Sol xhigh で ACCEPT、関連テスト成功、master 取り込み待ち): 透過のある画像 (alpha < 255 の画素がある) だけ、登録形式 PNG も PNG → CF_DIB → origin marker の順に置く。不透明な画像は今までと同じ形式。CF_DIB は 24 bit のまま、CF_DIBV5 は書かない。「編集を反映した画像をコピー」は変えない。設計は [clipboard-edited-copy-plan.md](clipboard-edited-copy-plan.md) §13。実機での貼り付け結果は未確認。
-- 残り (範囲外、レビューの指摘): 本への貼り付け (`src/books.rs` の取り込み) はもとから DIB を先に読むので、PNG があっても透過を保たない。今回の退行ではない。
-
-### 1.992 MCP の add_tags で空白入りのタグ名を拒否したとき、どの名前かと置き換え方がエラーに出ない — §1.957 のサブ PC 確認から (2026-12-04)
-
-- 状態: **v5.14.0 に入れる (利用者決定 2026-12-04)**。 以前の状態: **未着手、対象の版は未定** (2026-12-04)。§1.957 より前からの挙動。
-- 観測: サブ PC の Claude が MCP の確認で `artist:Alpha Band` を add_tags に渡したところ、bad_request「タグ名は空白を含まない 1～64 文字で指定してください」で呼び出しごと拒否された。AI は 1 回の拒否のあと自分で `_` に置き換えて付け終えた (実用上は誘導できている)。
-- 改善の案: エラー文言 (`src/agent_ipc/metadata_write.rs` 87 行付近) に、拒否したタグ名と「空白は `_` などに置き換える」を足す。10 個まとめて付けたときに、どれが悪いかが分かるようにする。タグ名の規則 (空白なし) 自体は変えない (検索・`#tag` の表記・Remote にまたがるため)。
-- 対応 (2026-12-04、ブランチ `small-fixes-5140` の `070202fa9`、独立レビュー ACCEPT、関連テスト成功、master 取り込み待ち): 不正なタグを全部、番号・名前・理由付きで 1 つのエラーにまとめる。空白入りは `_` へ置き換えた例を添える。規則と schema は不変。
-
-### 1.991 PDF の見開きを拡大すると、相方のページだけ高解像度で描き直されない — §1.944 のサブ PC2 確認から (2026-12-04)
-
-- 状態: **master に取り込み済み (`96ba3eb81`、2026-12-04)、v5.14.0 に入る**。見開きの相方のページにも同じ倍率の描き直しを出す (2D の拡大と魚眼)。独立レビュー ACCEPT、関連テスト 1,576 件成功。サブ PC の確認 (観測者: サブ PC の Claude、2026-12-04) で、通常の拡大・魚眼・画像だけの PDF とも左右がそろって描き直された (ログ)。左右の文字の鮮明さに差は見えなかった (目で見た印象)。画像だけの PDF で途中の描き直しの完了が記録されないのは、連続ホイールで次の要求に置き換えられる既存の規則どおりで、単ページでも同じ (担当がログとコードで判定)。範囲外: 見開きの Z ズームの描き直しは無いまま (既知の制限、`docs/display-pipeline.md`)。設計は `docs/pdf-spread-rerender-991-plan.md`。 以前の状態: **v5.14.0 に入れる (利用者決定 2026-12-04)**、**未着手、対象の版は未定** (2026-12-04)。§1.944 で入った退行ではなく、見開きの導入時からの既存の制限。
-- 観測: サブ PC2 の確認 (master `d930ea807`、C6) の perf ログを §1.944 の担当が読んだところ、見開きの PDF で魚眼に入って大きく寄ったとき、描き直されたのは左ページ (1597 → 1813 px) だけで、右ページは 1188 px のままだった。粗さが目で分かるかは未確認。
-- 原因 (コード): 拡大時の PDF の描き直し `maybe_rerender_pdf` (`src/ui_fullscreen.rs`) が、表示中のページ (`fullscreen_idx`) 1 件だけを対象にしている。2D の見開きを普通に拡大したときも同じ経路。
-- 直すなら: 見開きの相方のページにも同じ倍率の描き直しを出す。先に利用者に実物で粗さが見えるか確かめてもらう。
-
-### 1.989 マニュアルの図 `fig-ai-tag-preferences.webp` に §1.951 のモデルの目安の行が入っていない — §1.957 の作業から (2026-12-04)
-
-- 状態: **v5.14.0 に入れる (利用者決定 2026-12-04)**。 以前の状態: **未着手** (2026-12-04)。
-- §1.957 のセッションが図を作り直したところ、§1.951 段 2 で足したモデルの目安の行が加わって絵が変わった。§1.957 のブランチでは元に戻した。
-  次に AI タグ付けの環境設定の図を撮り直すとき、または v5.13.0 の公開前に作り直す。
-- 対応 (2026-12-04、ブランチ `small-fixes-5140` の `834a0ac4b`、独立レビュー ACCEPT、master 取り込み待ち): 図を作り直して目視し、確認表 ([ai-tag-manual-figures-964.md](ai-tag-manual-figures-964.md)) と alt を更新。ほかの 4 枚は変化なし。
-
 ### 1.988 AI 連携の許可の保存を UI スレッドで同期に行っている — §1.957 の独立レビュー (P2) から (2026-12-04)
 
 - 状態: **未着手、対象の版は未定** (2026-12-04)。
 - AI 連携 (MCP) の許可の保存は、もとからすべて UI スレッドで同期に書き込んでいる。§1.957 で足した許可も同じ経路に乗っただけで、§1.957 が原因ではない。
 - 直すには許可の保存全体を worker 側へ移す必要がある ([docs/ui-responsiveness.md](ui-responsiveness.md) §4)。体感の遅れは未計測。
-
-### 1.987 動画のテスト `real_demux_seek_failure_retires_selection_base` が負荷の高いときだけ落ちる — master の lib 全件から (2026-12-04)
-
-- 状態: **v5.14.0 に入れる (利用者決定 2026-12-04)**。 以前の状態: **未着手、原因は未確定** (2026-12-04)。
-- 観測: master `0f3f5ed22` の lib 全件 (run-heavy、ほかのセッションのビルドと並行) で 23,044 件中この 1 件だけ失敗。`src/video/mod.rs` のこのテストの最後の `player.clock.take_seek_request().unwrap()` が `None` で panic した。同じ commit でこのテストだけを 10 回流すと、記録の残った 8 回はすべて成功 (統括の実行、落ちた回なし)。
-- 推測 (未確認): `selection_player_with_demux_at_eof()` が本物の demux スレッドを動かしているので、`select_audio_track(1)` が出した seek 要求を、テストが取る前に demux スレッドが取ってしまう競合ではないか。直すときは待ちを足して隠さず、要求の受け取り手をテストが握る形にするか、要求が出たことを別の観測点で確かめる。
-- 製品の挙動の不具合かどうかは未確定。対象の版は未定。
-- 対応 (2026-12-04、ブランチ `small-fixes-5140` の `99a0b7abb`、独立レビュー ACCEPT、関連テスト成功、master 取り込み待ち): 推測どおり、EOF 後の demux の待ちループが seek 要求を取り込める競合だった (コード読み。負荷時の失敗の再現はしていない)。`#[cfg(test)]` の seam で失敗した seek の後の要求の受け取り手をテストへ移した。待ちは足していない。製品の不具合ではない。経緯と同型テストの棚卸しは [demux-seek-test-987.md](demux-seek-test-987.md)。
 
 ### 1.975 画像をフレームレスの窓でデスクトップの好きな場所に置き、ワークスペースとして保存・切り替える (資料ボード) — 利用者要望 (2026-12-02)
 
@@ -258,13 +178,6 @@
 - 検証: 成功・空書庫・画像なし・未キャッシュ・取消、同じ idle/再訪での無駄な反復、追加・削除・代表固定変更後の再探索、操作再開時の応答性と複数窓の分離。既存 catalog/proof の無効化を再利用し、深い階層の変更を親 mtime だけで検知できるとは扱わない。
 - 関連: [folder-representative-plan.md](folder-representative-plan.md)、[thumbnail-request-lifecycle-plan.md](thumbnail-request-lifecycle-plan.md)。規模 / 優先度: Medium / P3。
 
-### 1.938 直下に画像とフォルダが混ざる書庫 (ZIP など) を本として開くと、直下の画像だけが本になり、フォルダの中へ一覧から届かない — §1.936 の確認から (2026-11-29)
-
-- 状態: **実装 (Codex) 済み・実装の独立レビュー ACCEPT・関連テストと本体 lib 全件成功 (2026-12-05)。サブ PC の確認は期待どおり (観測者: サブ PC の Claude、2026-12-05。M1 の「ページを開く」の注意の文字は写真に写らず、1.2 秒で消える既存の表示時間による可能性。設計書 §8)。**master へ取り込み (8ffa6df92、2026-12-05、統括)。master 上の関連テスト 868 件成功**。仕様決定 = 案 A (利用者決定 2026-12-04)。開き方は変えず、「一覧を開く」を複数ウィンドウでも使えるようにし、書庫の中のフォルダにも出す。通知は出さない。設計は [mixed-archive-list-open-938-plan.md](mixed-archive-list-open-938-plan.md)、ブランチ mixed-archive-938**。 以前の状態: **v5.14.0 に入れる (利用者決定 2026-12-04)。仕様の検討が長引いたら延期する (利用者)**。 以前の状態: **v5.13.0 以降に延期 (利用者 2026-12-03、v5.12.0 は §1.976・§1.977 を優先して出すため)**。 以前の状態: **v5.12.0 に延期 (利用者 2026-12-02。v5.11.0 は §1.946・§1.948 を中心に 12-03 に早めに出すため)**。 以前の状態: **次の版 (v5.10.0 の次) に入れる (利用者決定 2026-12-01)。仕様の検討から**。 以前の状態: **後日対応、仕様の検討から (利用者決定 2026-11-29)**。当面は現状維持。v5.10.0 には入れない。
-- 観測 (サブ PC の Claude、公開済み v5.9.0 ポータブル、2026-11-29、記録は `C:\home\mimageviewer-subpc\zipmulti\results\notes.md`): 直下に `cover.png` と `A/` `B/` がある ZIP を、複数ウィンドウで一覧から開くと、別窓に `cover.png` だけが 1/1 で開き、`A` `B` の中は見られない。フル機能モードでも同じく 1/1 で開く (§1.936 の担当の確認)。
-- 原因の位置づけ (コードから): リリース済みの分類の規則どおり。直下にページがある階層は「本」として扱い、子のフォルダは一覧に出さない (§1.675 S3 の `book_candidate` = `!node.images.is_empty()`)。§1.936 の修正は「直下にページが無い書庫」だけを変え、この場合は変えていない。設計は [archive-root-list-fallback-936-plan.md](archive-root-list-fallback-936-plan.md) §7。
-- 検討すること: 直下の画像とフォルダが混ざる書庫の見せ方。例として利用者が挙げた案は、直下の画像を 1 つの本とみなし、子のフォルダと並べて書庫の中の一覧に出すこと。表紙だけが直下にある本 (今の 1/1 で困らない形) との区別、複数ウィンドウとフル機能の両方の入口、Ctrl+↑↓ の本またぎ、続きから・★固定の所属先への影響も見る。
-
 ### 1.930 mIV Sound の Click Remover が、78 回転盤の大きなプチプチを取り逃す — §1.922 のデモの検証から (2026-11-28)
 
 - 状態: **次の版の後に回す (mIV Sound の項目、利用者決定 2026-12-01「すでにそこそこボリュームがありそうなので、mIV Sound は次に」)**。 以前の状態: **未着手、収録版未定**。幅 0.2〜2 ms で周りより 15〜30 dB 大きいプチプチが、感度・長さを変えても取れない (製品外で同じ wasm を使って再現、観測者: §1.843 の担当)。雑音の床が高い録音で、検出の閾値が上がっている可能性。場所は mIV Sound のフォーク (`G:\home\miv-sound` の external/effetune の dsp/plugins/restoration の click_remover)。再現の材料は `G:\home\mimageviewer-demo922` の clips\A_clip と tools\render\render-chain.mjs (製品外の描画スクリプト)。上流の EffeTune と同じ挙動なら上流への報告も候補。
@@ -307,25 +220,6 @@
 - 見立て (未検証): §1.111 で観測した、動画の窓を作る間のメインの cloak (`main cloak=true` から `window shown` まで) と同じ区間の可能性がある。ただし、真っ黒になったのが画面全体だったことと、cloak の区間との突き合わせはしていない。
 - 次にすること: 録画に対応するログ (`[native-video]` の window created-hidden / shown、`main cloak` の時刻) と突き合わせ、黒い区間が何の区間かを決める。detached viewer リワーク中の領域なので、症状パッチ (待ち・追加の repaint) を入れない ([detached-rework-plan.md](detached-rework-plan.md) §2)。着手は §1.111 (キー入力所有権の整理待ち) と同じ判断になる見込み。
 
-### 1.915 同じ入力のまとまりに Ctrl+G と Ctrl+M が入ると、補正レイヤーと隠蔽加工のモードが両方立ち得る — §1.914 の設計から (2026-11-26)
-
-- 状態: **対応済み・未取り込み、ビルド・テスト未実行、実機では未観測、収録版未定**。出典: §1.914 の設計担当の報告 (独立設計レビュー R4 の指摘)。
-- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-915-edit-mode-exclusion、未取り込み): `handle_fs_key_input_with_operation` の Ctrl+M / Ctrl+T の開始条件と `complete_conceal_mode_entry` / `EnterConceal` の継続に他ツールの排他が無かった。
-  既存フラグを読む `active_page_edit_tool` / `page_edit_tool_entry_allowed` に判断を集約し、キー・補正パネル・各ツールの入口・非同期完了 (`resume_original_material_entry` を含む) で自分以外を拒否する。同じツールでの見開きページ切替は許可し、保存する状態・detached の述語・viewport 経路は変えない。
-  回帰テスト: `section1915_same_pass_local_adjust_and_conceal_are_exclusive`、`section1915_same_pass_local_adjust_and_text_are_exclusive`、`section1915_conceal_completion_rejects_another_active_tool`。
-  関連テスト: `section1915_all_edit_entries_reject_a_different_active_tool`、`section1915_local_materialize_continuations_recheck_conceal_admission`、`section1915_original_material_resume_rechecks_tool_and_allows_same_tool`、`section1915_same_tool_spread_page_switch_still_reenters`。実行での確認は設計担当が行う。
-- 中身 (修正前): `ui_fullscreen.rs` の隠蔽加工の開始条件に `!local_adjust_mode` が無いため、同じフレームの入力に Ctrl+G (補正レイヤー) と Ctrl+M (隠蔽加工) が両方あると、両方のモードが立ち得た。編集モード自体の enum 化も検討し、今回は context bundle の交換を保って判断だけを共通化した (上記の対応と `local-adjustment-layer-v1.1.0-plan.md` を参照)。
-
-### 1.901 VST の編集画面を出している間は、全画面のクリックがすべてフォーカス復帰の扱いになり、従来のクリック送りが効かない可能性 — §1.899 の設計から (2026-11-25)
-
-- 状態: **修正済み・未取り込み (ブランチ fix-901-vst-visible-click、2026-12-05)**。以前の状態: 未着手・未確認 (コード読み、実行時の観測なし)、収録版未定。dblclick-899 の担当の報告 (設計書 fullscreen-double-click-close-plan.md §12.7 (b)): クリック時に VST の編集画面が表示中だと、F2 の止め (押したフレームでハンドラごと早期 return) に毎回入るため、従来モードでもクリック送りが効かない見込み。
-- 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (d) 相談。主張はコードと合う: `ui_fullscreen.rs` の focus_restore_click は `previous_foreign_foreground || vst_gui_visible` で、VST の項は前面の窓に関係なく設定値 (`vst3_enabled && vst3_gui_visible`) だけで決まる。ただしこれは出荷済みの意図した設計 (c0ab12e19、`docs/vst3-integration.md` 45-50 行「VST GUI 表示中は背景クリックをフォーカス復帰として抑止」)。追加の気付き (推測): `vst3_gui_visible` は実際に窓が見えているかではなく一斉表示トグルの保存値で、全画面を閉じると false に戻るが、各編集画面を × で閉じた後・動画から静止画への移動では戻らないので、編集画面が無いのにクリック送りが止まり得る。直すなら、設定値でなく DspBridge の実際に見えている slot で判定する案が最小。出荷済みの操作が変わり、detached と共有のハンドラなので相談。
-- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-901-vst-visible-click、未取り込み): `ui_fullscreen.rs` の `focus_restore_click` と `app/native_video.rs` の背景クリックが保存値 `vst3_gui_visible` を実際の表示と取り違えていた。案 B に従い両方を `DspBridge::has_visible_editor` へ接続。
-  `video/dsp/mod.rs` の既存 snapshot に全登録 editor HWND→PID を同じ revision で載せ、lock 外の OS 可視・非最小化・生存/PID 照合で判定する。保存トグル・foreground 判定・detached 述語/viewport・C++ は変更しない。
-  回帰: `vst_visible_901_still_click_uses_actual_editor_visibility` / `vst_visible_901_native_click_uses_actual_editor_visibility` と編集画面なし・登録の寿命の検査。cargo ビルド・テストは未実施。実行での確認は設計担当が行う。
-  追補 2026-12-05: 一括表示の後続 attach 待ちで先に見えた窓の公開が遅れる指摘を確認し、各 HWND の登録直後へ公開を追加。回帰 `vst_visible_901_show_all_publishes_first_editor_before_later_attach_finishes` を追加。Remote が同じユーザー VST bridge を共有する記述も訂正。cargo・実機は未実施。
-- 次: 設計担当が `vst_visible_901`・既存の F2/クリック回帰を実行し、実機で編集画面の 0 個 / 1 個以上と、個別に閉じた後・非表示・動画から静止画への移動を確認する。編集画面が見えている間のクリック抑止は維持する。
-
 ### 1.897 紙めくりの演出中に ROOT にフォーカスがあると、全画面のキーが処理されない可能性 (§1.341 の転送の分岐が子 viewport の描画中は常に偽) — §1.363 段 3 の作業から (2026-11-25)
 
 - 状態: **未着手・未確認 (コード読みとテストでの判断、実行時の観測なし)、収録版未定**。script-363 の担当の報告: §1.341 の、ROOT から転送されたキーの分岐 (`viewport_id` の比較) は、egui の Context の clone が同じ状態を共有するため子 viewport の描画中は常に偽になる。転送が起きるのは紙めくりの演出の間だけなので、その間に ROOT にフォーカスがあると、スクリプトに限らず通常のキーも処理されない可能性。この分岐を通る前提のテストが段 3 の作業中に実際に落ちた。詳細は共有メモ script-363-impl.md の末尾。
@@ -333,31 +227,11 @@
 - 判断 2026-12-05 (利用者、統括経由): **Q5 で直す**。演出中も ROOT のキーは ROOT の pass の中で処理する (全画面を描く前に終了キー、描いた後に残りのキー。全画面の結果は戻り値で受ける)。ROOT で処理したキーの結果が 1 フレーム遅れて描かれることは了承済み。案 A (ROOT のキーを値として運び、全画面の pass で処理する) の、キー入力の共通部品への変更は行わない。設計は docs/page-turn-root-keys-897-plan.md (ブランチ fix-897-root-keys-as-values)。
 - 次: 紙めくりの演出中のキーの取りこぼしを、実機の記録かテストで確かめてから直し方を決める (detached の凍結の決まりに注意)。
 
-### 1.896 メインウィンドウの native 動画の全画面で、長押しの右クリックメニューが出ない可能性 — §1.363 段 3 の作業から (2026-11-25)
-
-- 状態: **修正済み・未取り込み (ブランチ fix-896-native-video-menu、2026-12-05)。自動検証は済み (設計担当が 43b74d34a で nextest の関連 69 件を実行し全件成功)。サブ PC の実機確認は未実施 (owner HWND・座標・前面表示・メニューの取消)** (2026-12-05、ブランチ `fix-896-native-video-menu`)。利用者判断に従い、メインの native 動画の長押しと短押し=メニューの表示経路を追加。detached の述語・viewport 経路と §1.363 のスロット実行の保留は維持。
-- 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (a) コードで確定 + (c) 実機確認が要る。メインウィンドウの native 動画は、唯一のメニュー表示の呼び出し `show_fs_context_menu` (`ui_fullscreen.rs` 31801 行付近) より前に return する (29254-29278 行、`native_video_backdrop_target_for_fs && !detached`)。`fs_context_menu_idx` を立てる経路 (`native_video.rs` 16638 行付近、短押しを右クリックメニューにした場合 46342 行付近) はあるが表示に届かず、立った状態が残って次の左クリック・右押しが消費される (推論)。マニュアル (`manual/fullscreen.html` 107 行) は長押しでメニューが出ると書いている。直し方: メニュー表示を関数に切り出し、native backdrop の分岐 (メイン専用、detached の述語は変えない) からも呼ぶ。メニューが presenter の上に出るかは実機確認が要る。§1.363 のスクリプト実行との順番があるので、着手は相談。
-- 対応 2026-12-05 (担当: 確認セッション、ブランチ `fix-896-native-video-menu`、未取り込み): 原因は `src/ui_fullscreen.rs::render_fullscreen_viewport_with_root_input` のメイン native backdrop 早期 return が `show_fs_context_menu` に届かないこと。
-  `present_fs_context_menu_for_frame` に表示と結果の処理を集約し、既存描画末尾とメイン専用分岐から呼ぶ。native 完了時の要求解除は既存 consumer を共用し、長押しの離し時の受付と detached の経路を維持。
-  回帰テスト: `native_video_menu_896_long_press_release_is_presented_once_and_retires_request` / `native_video_menu_896_short_tap_is_presented_once_and_retires_request` ほか同 prefix 計6件 (表示回数・要求解除・次の左クリック・detached・閉じる・スロット保留)。実行での確認は設計担当が行う。
-- 次: 設計担当の自動検証後、サブ PC で長押しと短押し=メニュー、owner 窓・座標・presenter の上への表示、メニューを閉じた後の左クリックを確認する。§1.363 の native 動画のメニューからのスロット実行は引き続き保留。
-
 ### 1.892 mIV Remote で見開きの設定を変えた直後、☰ が 1 回目で開かないことがある — v5.8.0 のサブ PC 確認から (2026-11-25)
 
 - 状態: **未着手・原因未確認、収録版未定 (以前からの挙動の見込み)**。観測: サブ PC 担当 (2026-11-25、master 14a448b3a、§1.746 手順 6 の確認中、Claude アプリ内のブラウザでマウス操作): 「見開き 右→左 / 左→右」→「1ページ表示」の直後、☰ が 1 回目のクリックで開かないことが 2 回あった。
 - §1.746 との関係 (small-bugs-746 の担当のコード読み): §1.746 が Remote 側で変えたのは向きの判定 `inputAdvancesRightToLeft` に読む方向を渡す 7 か所だけで、☰ の処理 (`createMenuButton` → `TOGGLE_MENU` → `commandMenu.toggle()`) は使っていない。以前からの挙動と判断。
 - 次: 見開きの設定を選んだメニューが閉じる処理と ☰ の toggle が同じクリックで打ち消し合っていないか、remote-web-log.jsonl と app.js で確かめる。
-
-### 1.891 表紙の自動切り出しの境目が、背の側へ数 px (高さの約 1/85) 寄って、切り出した表紙の端に背が細く残る — §1.787 のサブ PC 確認から (2026-11-25)
-
-- 状態: **修正済み・未取り込み (ブランチ fix-891-cover-crop-center、2026-12-05)**。以前の状態: 作業ブランチで対応、未取り込み・実行未確認、収録版未定 (既存の判定の精度、§1.787 の変更とは無関係)。観測: サブ PC 担当 (2026-11-25、master 14a448b3a、§1.787 の確認で生成した表紙) が「切り出し済みの右端に細い暗い線が残る」と記録。
-- 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (d) 相談。`cover_auto_crop.rs` の `panel_edges` は列 i の強さを前後 3 列 (7 列) の色差で数えるので、境目 1 本に対し 7 列が同点になり、同点は右端を取る → 境目 + 3 列 (分析の 256 px 高で元画像の約 6 px)。サブ PC の記録 (6 px はみ出す) と一致する。左右どちらの境目も右へずれる (右綴じなら背が残り、左綴じなら表紙の端が削れる、推論)。直し方の候補は同点の連続区間の中央を取る形。出荷済みの切り出し結果が変わるので相談。
-- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-891-cover-crop-center、未取り込み): 原因は `src/cover_auto_crop.rs::panel_edges` が 7 列窓で同じ support の連続区間を作り、右端を優先していたこと。
-  同じ support の連続区間を 1 候補にまとめ中央を採る (偶数長は左の中央列)。離れた区間の強さ優先・同点時の右優先は保つ。既存テスト 2 件の旧位置の期待値も理由を添えて更新。
-  追加テスト: `panel_edges_centers_single_sharp_boundary_on_either_side`、`panel_edges_centers_two_boundaries_without_changing_spine_width`、`panel_edges_even_plateau_rounds_to_left_center`、`panel_edges_keeps_rightmost_disjoint_tied_plateau`、`panel_edges_keeps_stronger_plateau_ahead_of_rightmost`。
-  実行での確認は設計担当が行う。詳細は [表紙の設計 §33](cover-crop-plan.md#33-境目の同点区間の中央を採る-1891)。
-- 原因 (cover-crop-787 の担当のコード読みと評価テスト): 生成した 3 冊とも切り出しの右端が 364 px、表表紙の本当の右端は 358 px で、幅 36 px の背へ 6 px はみ出す (重なりの率 0.98 で評価上は「正しい」)。`src/cover_auto_crop.rs` の `panel_edges` は境目の列ごとに前後 3 列の色差を数えるので同じ強さの列が並び、同点は右の列を先に取る。分析画像は高さ 256 なので 3 列 = 元画像の 6 px だけ右へ寄る。右綴じで表表紙が左にある表紙では、その分だけ背が残り得る。
-- 次: 利用者の中央を採る判断 (2026-12-05、統括経由) に沿った差分を設計担当が確認し、追加した境目の位置・偶数長の丸め・区間の優先順のテストと既存の表紙判定のテストを実行する。製品での実行時の確認と master への取り込みは未実施。
 
 ### 1.887 全件を部品にしている一覧が 4 か所残っている (類似画像の結果・重なる本・本のブックマーク・音楽のジャンプ一覧) — §1.867 の調査から (2026-11-24)
 
@@ -378,16 +252,6 @@
 - 拡張は状態の言葉の説明を title に任せ、バッジは `...` / `OK` / `!` の短い印だけにしている (0.2.1)。Edge で title が出ないと、`!` の理由が利用者に分からない。
 - 次: Edge で `chrome.action.setTitle` の表示がどうなるか (ツールバーに固定しているか、Edge の版) を確かめる。出ないのが Edge の仕様なら、`!` のときに読める別の入口 (ポップアップ・オプションのページなど) を検討する。
 
-### 1.872 「通常フォルダにも既定のページ構成を使う」が OFF のとき、ふつうのフォルダで全体の既定と同じ見開きを選ぶと保存行が消え、開き直すと単ページに戻る (推測) — §1.870 の設計から (2026-11-23)
-
-- 状態: **修正済み・未取り込み (ブランチ fix-872-430-spread-persist、2026-12-05)。設計担当が c7eca887d で nextest の関連 270 件を実行し全件成功**。当初の状態: **未着手・未確認 (コード読みだけ)、収録版未定**。§1.870 の設計 (browser-818 の担当、ブランチ browser-870-single-page の `docs/browser-view-single-page-plan.md`) の途中で見つけた別件。
-- 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (a) + (d) 相談。テストで再現: 調査ブランチ triage-1205 (a1b4a8ca6) の `triage1872_off_plain_folder_choice_equal_to_global_default_survives_reopen` が、OFF の通常フォルダで全体の既定と同じ LtrCover を選ぶと保存行が空 (StoredSpreadState の全項目 None) になり、開き直すと Single になって落ちる (確認セッションが 2026-12-05 に実行)。推測どおり: 保存 (`persist_spread_presentation`、`spread_db.rs` 660 行の DELETE) は全体の既定と比べ、読み込み (app.rs 47025 行付近) は `SpreadRestoreDefaults::for_physical_folder` (OFF の通常フォルダ = 単ページ・ページ送り・Ltr) を使う。ON でも連結方式・縦書き・方向で同型、Remote の保存も同型。§1.430 と連動していて、保存の比較だけ直すと OFF で明示した単ページの行が消え、取り込み後に §1.430 の計算で見開きへ変わる。2 件を同時に、読み込みと保存が同じ既定を使う形に揃える必要がある。選んだ構成が残るようになる (見え方が変わる) ので相談。
-- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-872-430-spread-persist、未取り込み): `ui_fullscreen.rs::persist_spread_presentation` と `remote_ipc/ui.rs::persist_remote_spread` の全体既定との比較を、`SpreadRestoreDefaults` による行なしの復元の証明へ変更。Some の一致だけ削除、分類・文書方向が不明の None は明示行を残す（保存のための追加走査・PDF open はしない）。
-  採用済み source と分類の設定入力、既知方向を使用。書庫内 fallback と同文書再投影も対応し、Remote 固有の既定・flow 継承を維持。DB の列・保存値の意味は不変。設計・残る保守的な None の範囲は display-pipeline.md §2.1.2。
-  テスト: `spread1872_off_plain_folder_choice_equal_to_global_default_survives_reopen`、`spread1872_on_plain_folder_flow_and_direction_survive_reopen`、`spread1872_unknown_document_direction_keeps_explicit_choice_without_probe`、`spread1872_policy_change_invalidates_classification_before_save`, `spread1872_item_removal_invalidates_classification_before_save`、`spread1872_nested_archive_save_compares_with_inherited_row`、`spread1872_known_document_fact_survives_same_book_reprojection`、`remote_spread1872_persistence_compares_with_directory_open_defaults`。実行での確認は設計担当が行う。
-- 推測の筋道: 「通常フォルダにも既定」が OFF のとき、ふつうのフォルダの読み込みの既定は単ページ (`NON_BOOK`)。一方、保存の「既定と同じなら行を消す」判定は全体の既定 (例 Ltr) と比べる。全体の既定と同じ Ltr を選ぶと行が消え、再読み込みで単ページに戻る。
-- 進め方: まずテストで確かめる。直すなら、読み込みと保存が同じ既定を使うように揃える (§1.870 で保存先の根の下に入れる判定と同じ形)。
-
 ### 1.871 別ウィンドウがあると宛先なしの通知が窓ごとに 2 つ出る / native の通知が文字数に関係なく約 2 秒で消える — §1.843 のサブ PC 確認から (2026-11-23)
 
 - 状態: **後半 (native の通知の時間) は v5.7.0 で出荷 (49cd154c4)。残りは前半 (窓ごとに 2 つ出る件) で、未着手、収録版未定。後半はサブ PC で確認 OK (2026-11-24、master 1d0433e84、観測はサブ PC 担当の Claude。長い通知が約 4.2〜4.9 秒見える。結果 v570c\results-871)**。既存の通知の仕組みで、§1.843 の変更が原因ではない見込み。
@@ -406,12 +270,6 @@
 - 統括の確認: `scripts/release_check_analysis.py` の判定に同じログを上限 505 ms で通すと known-startup-first-frame になる (上限以外の条件は満たしている)。合否の読み替えには使っていない。
 - 進め方の候補: (a) 起動の overlay の間に検索の準備を待つ時間がサブ PC (RDP、描画の間隔 32 ms 前後) で長い理由を perf の内訳で調べる。(b) 上限をサブ PC の記録から決め直すなら、利用者の了承 (2026-10-11 の決定の見直し) が要る。上限だけを上げて黙らせない。
 
-### 1.865 コレクションを冷えた状態から開き直すテストが、全件の並列実行のときだけ 30 秒の待ちで落ちることがある — v5.6.0 の公開前の全件から (2026-11-23)
-
-- 状態: **対応 2026-12-05 (ブランチ fix-865-cold-collection-fixture、未取り込み)。原因: actor が Create の返事を改訂の公開より先に送り、テストの組み立てが返事 = 公開済みと仮定していた**。`app::search_nav_book_tests::search_nav_book_cold_collection_catalog_reenters_the_shared_prepared_open` が「saved-group target not adopted」で落ちる。通知は「コレクション 1 は未登録です」、現在地は検索結果のまま。
-- 観測: 2026-11-23 の test-script 版の lib 全件 (master b00613feb、20,050 件中この 1 件だけ失敗) と、2026-11-18 の §1.778 の焦点テスト (786 件中この 1 件、docs/cover-crop-plan.md の該当節)。どちらも、同じソースで単独に流すと通った (11-23 は統括が test-script 版で 5 回とも成功、11-18 は実装担当が 1 回成功)。既定 feature の全件 (11-23 の master d3858cfc1、19,890 件) では通っている。 2026-11-30 にも、test-script 版の lib 全件 (master e106359ef、22,504 件中この 1 件だけ、同じ「saved-group target not adopted」と通知) で落ちた。同じソースの既定版の全件 (22,342 件) は全成功、test-script 版で単独に 5 回流すと 5 回とも成功 (統括)。
-- 原因と対応 (2026-12-05、コードで確認): Create の返事の後で actor が catalog を読み、revision hub の latest を更新する。公開前に App が Ready (作成前の空の一覧) を消費して subscribe すると、watch の latest も作成前であるため、空の一覧を最新と判断して未登録になる。fixture の共通 helper は作成前に private watch を購読し、返事の `catalog_revision` 以上の通知を上限 5 秒の wake 待ちで観測してから App に渡す。Ready のイベントは消費せず、App 自身が初回の読み込みを担う意図を保つ。冷えた一覧のテストと同じファイルの `configure_target` に適用。製品の actor の順序、既存の settle の期限は変更しない。ビルド・テストは利用者指定により未実施、設計担当が別途検証する。独立レビューは未実施。
-
 ### 1.854 テストの組み立てで edit_preview_repaint_ctx が未設定のため、本番と違う経路を通る箇所がある — §1.828 の調査から (2026-11-22)
 
 - 状態: **未着手、収録版未定 (テストの共通基盤)**。§1.828 の NG-1 (速いダブルクリックで今のフォルダの枝が開閉しない) は、テストの組み立てで `edit_preview_repaint_ctx` を設定していないため、サイドカー復元の開始時のその場での入力の除去が働かず、テストでは再現しなかった (tree-reclick-828 の担当の調べ)。この値は再描画の要求などほかの処理でも使われ、本番では常に設定されている。未設定のままだと本番と違う経路を通る箇所がほかにもあり得る。組み立ての既定で設定する形を検討し、影響するテストを洗い出す。
@@ -419,12 +277,6 @@
 ### 1.852 ui-smoke・page-turn-smoke も MainWindowHandle で mIV の窓を前面化している — ReleaseChecks の修正から (2026-11-22)
 
 - 状態: **未着手、収録版未定 (試験側、製品は変わらない)**。ReleaseChecks では、runner が `Process.MainWindowHandle` で mIV の root を選び、winit の内部の窓 (Winit Thread Event Target、見えていて持ち主なし) を取り違えていた。mIV が test-script から知らせる root の HWND を使うよう直した (relcheck-subpc の `3f60030ce`、master 取り込み 67f3c0435)。`scripts/ui-smoke.ps1` (1916 行付近) と `scripts/page-turn-smoke.ps1` (174 行付近) に同じ書き方が残っている。同じ形で直す。
-
-### 1.847 リモートの取得のテスト 2 件が、混んでいると 1 回の処理で完了せず落ちる — v5.5.1 の配布ビルドから (2026-11-22)
-
-- 状態: 対応 2026-12-05 (ブランチ fix-847-remote-acquire-startup-read、未取り込み)。原因: App 作成時に読書位置の全件読み込み (BookResumeWriter::read_all) が書き込み担当へ入り、Remote 取得の barrier はその完了を待つ。テストは 1 回の poll で完了を前提にしていた。動画開始のテスト 2 件も同じ前提で要求を送り、取得中に消費・拒否されると後続の poll では再送されないため、取得前の起動時 I/O 完了待ちを追加した (コードで確認、今回差分のビルド・テストは未実行)。観測 (統括、v5.5.1 の build-dist の test-full、aa6f06685): `app::tests::still_window_mode_key_tests::remote_acquire_cancels_archive_open_before_direct_or_converted_completion` と `remote_acquire_cancels_main_epub_modal_before_published_completion` が、取得を始めた直後の 1 回の poll の後で `AcquiringRemote` (期待は `RemoteActive`) になり落ちた。同じソースの lib 全件 2 本 (既定・test-script) では通っている。
-- 追加の観測 (2026-11-26、deps-903 の担当、ブランチ deps-903 の lib 全件): 同じ群の `remote_acquire_retires_startup_resolves_and_rejects_new_activations` と `remote_session_acquire_closes_mounted_active_and_parked_live_media_at_position` が `AcquiringRemote` のまま落ちた (20,784 件中 2 件)。同じ群 14 件の単独実行は 3 回とも成功、直前の master の全件も成功。
-- 推論 (コードから、未確認): 取得の完了 (`src/remote_ipc/ui.rs` の acquire barrier) は、本の位置の書き込み担当 (`spread_shift_service` の `is_ready()`・`book_resume_writer` の watermark) などの準備を待つ。テストはそれが 1 回目の poll までに終わる前提。製品は次のフレームで完了する。`docs/egui-0.37-stage1a-verification.md` に同型の `remote_acquire_retires_startup_resolves_and_rejects_new_activations` の記録がある。直し方は、テストが barrier の待ち対象の準備完了を観測してから取得する形 (回数や時間の待ちにしない)。
 
 ### 1.848 タグ・レーティングの一覧の並べ替えでも、待ちの間のキーが前の順で効く — §1.838 の設計レビューから (2026-11-22)
 
@@ -460,29 +312,6 @@
 ### 1.833 Ctrl+S / Ctrl+T の欄に入ると IME がオンに戻っていることがある — §1.832 前のサブPC確認から (2026-11-21)
 
 - 状態: **未調査、収録版未定 (v5.5.0 の対象外)**。サブPC担当が、Ctrl+S / Ctrl+T の入力確認 (2026-11-21、v5.4.0・修正前・修正後の 3 版) の手順外で観測した。3 版とも同じで、v5.4.0 から既にある。サブPC担当は、IME の開閉を窓へのメッセージで切り替えた試験の操作のせいかもしれないと書いている。利用者の通常操作で起きるかは未確認。記録: `C:\home\mimageviewer-subpc\favsearch-typing\results\notes.md` (リポジトリ外)。
-
-### 1.831 本の構成の確認で保留された Split / slice 付きの Wrap が、再開すると slice を失う — §1.823〜1.826 の作業から (2026-11-20)
-
-- 状態: **修正済み・未取り込み (ブランチ fix-831-deferred-slice、2026-12-05)**。以前の状態: 未着手・原因未確認、収録版未定。scroll-823 (§1.823〜1.826) の作業中に、範囲外の既存の問題として報告された。通常のページ送りでも同じ形で起きるとのこと (scroll-823 の報告、コードからの見立てで実機未確認)。
-- 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。同期の Split / Wrap (`ui_fullscreen.rs` の FsPageNav::Split・Wrap の処理) は着地の後に slice を設定するが、確認待ちの保持者 (`book_composition_permission.rs` の OpenIntent と BookTargetRoute::FullscreenNavigation) は slice を持たず、再開 (`complete_book_navigation_target_with_landing`) も slice を設定しない。open の受理が Full に戻し、`reconcile_fullscreen_page_slice` が先頭の側を選ぶので、前のページの後半へ戻る送りが前半に入る (推論、設計書 `fullscreen-scroll-page-turn-plan.md` §4.4.1 の 7 と一致)。Slideshow とページめくりのバリアは slice を保持している。直し方は FullscreenNavigation に slice を持たせ、着地後の slice の確定を 1 か所にまとめる形。確認待ちを挟んだ送りの入る側が変わる (待たない送りと同じになる) ので相談。テストの骨子は `src/app/tests/manual_nav_wrap_book.rs` の helper で作れる。
-- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-831-deferred-slice、未取り込み): 原因は `book_composition_permission.rs::BookTargetRoute` の FullscreenNavigation / ContinuousSeek が slice を持たず、`resume_qualified_book_target` が側を復元しないこと (コード読み)。
-  両経路へ `Option<PageSlice>` を載せ、同期 Split / Wrap と再開の着地を `ui_fullscreen.rs::finish_book_navigation_slice` に集約。Hidden の読み飛ばし・要求の置換・取消・世代変更は既存 owner と一緒に slice を破棄する。
-  テストは `manual_nav_split_previous_keeps_last_slice_after_checking_and_without_wait`、`manual_nav_wrap_keeps_slice_after_checking_and_without_wait` ほか、連結読み・置換・取消・古い許可の再照合 (設計書 §11 末尾に列挙)。
-  実行での確認は設計担当が行う。
-- 内容: 本の構成の表示許可の確認 (book composition permission) で保留になった送りのうち、Split (ページの分割) や slice 付きの Wrap (端で次の本 / ページへ回り込む送り) は、許可が下りて再開するときに slice (表示中のページの片側) の情報を落とす。
-- 経路 (scroll-823 がブランチ scroll-823-826 の 4645c54fb のコードを読んで確かめたもの、実機未確認): 別画像への `FsPageNav::Split(step)` は、`src/ui_fullscreen.rs` の `handle_fs_navigation_with_render_perf` で `land_still_page_navigation_target[_with_landing]` によって `step.source_idx` へ入る。左右の側は、入場の直後に `if self.fullscreen_idx == Some(step.source_idx) { self.set_fullscreen_page_slice_for_display_unit(step.slice) }` で決める (master も同じ形)。
-- 本の構成の確認 (`src/app/book_composition_permission.rs`) で入場が保留されると、その場では `fullscreen_idx` が変わらないので側は設定されない。保留の保持者 `OpenIntent` は idx・世代・開き方などを持つが slice を持たないので、再開 (`resume_qualified_book_target`) は idx だけで開き、側を失う (例: 前のページの後半へ戻る送りが前半に入る)。slice 付きの `FsPageNav::Wrap` も同じ。
-- 直し方の候補: 保持者に「解決済みの表示先 (idx + slice)」を持たせ、再開で同じく側を確定する。出荷済みの送りの挙動を変えるので §1.824 とは別の項目にした (ブランチの設計書 `docs/fullscreen-scroll-page-turn-plan.md` §4.4.1 の 7、r2 P1)。§1.824 の着地は、実際に入った表示単位に付く。
-
-### 1.820 表紙の判定中に保存済みの行から出したタイルが、読み取り元が決まった後も高画質での作り直しの対象から外れたまま — §1.803 の調査から (2026-11-19)
-
-- 状態: **対応した (2026-12-05、未取り込み・実行未確認)**。以前の状態: **未着手・コード読みのみ・未確認** (実機での観測は無い)。§1.803 の実装担当が調査中に見つけた既存の不具合 (担当の報告、番号は 2026-11-19 に統括が付けた)。
-- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-820-idle-upgrade-after-cover、未取り込み): `make_load_request` の Pending → CacheOnly を `enqueue_idle_upgrades` が対象外と記憶し、一致する Loaded を残す確定経路では失効しなかった。
-  `src/app/converted_archive_sources.rs::reconcile_converted_archive_bindings` で、利用可能な読み取り元を公開した key に項目の書庫 key または素材の binding が依存する印だけを解除し、texture を残して次の idle 判定へ戻す。
-  テスト: `converted_sources_direct_resolution_restores_idle_upgrade`、`converted_sources_cached_resolution_restores_idle_upgrade`、`converted_sources_legacy_resolution_restores_idle_upgrade`、`converted_sources_publication_invalidates_only_dependent_idle_upgrade_memos`。実行での確認は設計担当が行う。
-- 追補 2026-12-05 (独立レビュー r1 P2 への対応、未取り込み・実行未確認): `Unavailable` の公開でも印を外すと、要求生成が `None` を返して印を再登録せず、idle のたびに評価される。解除を `load_path()` がある公開 key に限定し、利用不可の間は印を維持する。回帰テスト `converted_sources_unavailable_preserves_idle_upgrade_memo_until_cached_resolution` は binding の有無それぞれで Pending → Unavailable → CachedZip を検査する。実行での確認は設計担当が行う。
-- 内容: 直接読む RAR などで表紙の読み取り元を判定している間に、保存済みの行から出したタイルは、読み取り元が決まった後も idle upgrade (高画質での作り直し) の対象に戻らない。目に見える影響は「そのタイルが粗いまま残る」ことと推定 (未確認)。
-- 着手時: `docs/cover-crop-plan.md` §31 と §1.803 の変更 (66a462628) を読む。
 
 ### 1.814 全件テスト (test-full) で負荷や実機のキー状態により不安定になるテスト — v5.4.0 向けの取り込み後の全件から (2026-11-18)
 
@@ -659,20 +488,6 @@ skip sample / pre-skip が適用された音声サンプルと frame PTS の関�
 - (b) 左パネル下部 (1456 幅換算で x 121〜241、y 762〜781) の白い長方形が、広げた「加工内容を選択」の窓の上に白いまま描かれる。窓のほかの部分では後ろのパネルの文字がうっすら透ける程度。何の部品かは未確認 (スクリーンショット `04-wide.jpg` / `04z-wide-whitebar.jpg`)。
 - 規模 / 優先度: 調査次第 / P3。v5.0.0 対象外 (利用者判断)。原因調査を Codex で始めた直後に止めた。途中まで書かれた再現テストの案 (未完成・未実行) は `%APPDATA%\Claude\side-session-notes\local_4575b201-294a-40ef-8568-4df4550009f4\1728-partial-repro.patch` に退避した。
 
-### 1.748 Esc で一覧に戻った直後、アドレス欄の 1 回目のクリックが効かないことがある (2026-11-09)
-
-- 状態: **修正済み・未取り込み (ブランチ fix-748-address-band-click、2026-12-05)**。以前の状態: 未調査。§1.726 の実機確認 (依頼 25・27・27c、サブ PC 担当の観測、画面操作ツール) で複数回。効かなかったクリックの後の Enter・Ctrl+A が一覧に効いた。普通のマウスで起きるかは未確認。
-- 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (d) 相談 (一部 (c))。TextEdit は当たり判定の rect にそのまま枠を描くので、見た目と当たり判定のずれは 1 物理 px 未満の丸めだけ。利用者の 11-26 の記録 (y=196.0、欄の上端 196.875 の 0.9pt 上) は、§1.876 (v5.7.0) でツールバー全体がクリックの背景になり欄の 5pt 以内への吸い寄せが効かなくなった挙動で説明できる (利用者が 11-23 に案 A として選択、`docs/toolbar-bg-menu-876-plan.md` §3)。全画面を閉じる経路に一覧へフォーカスを戻す処理は無く、Esc との関係はコードからは見当たらない。サブ PC の 11-09・11-17 の観測は §1.876 より前で、この原因では説明できず、クリック位置の記録が無いので決められない。案 0 直さない / 案 1 アドレス欄の帯のクリックで欄へフォーカス / 案 2 §1.876 の案 B。
-- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-748-address-band-click、未取り込み): `src/ui_main.rs::render_toolbar` の `Sense::CLICK` 背景が欄のすぐ外を受け、TextEdit にフォーカスが入らない。
-  利用者の案 1 に従い、`address_input_band_rect` が描画済みの欄の横幅・入力行・セクションの矩形から帯を作り、背景の左クリックだけを `crate::ime_focus` helper の明示フォーカス要求へ渡す。カーソル位置・選択は保持し、左右の隙間・右クリック・長押し・他の部品は変えない。
-  テスト: `section1748_address_band_primary_click_focuses_field_above_and_below`、`section1748_address_band_does_not_extend_into_neighbor_gaps`、`section1748_address_band_secondary_click_keeps_background_menu`。
-  併せて `section1748_address_band_long_touch_keeps_background_menu_without_focus`、`section1748_address_band_geometry_excludes_other_wrapped_rows`、`section1748_post_layout_focus_request_records_contract_and_locks_arrows` を追加。cargo のビルド・テストは未実施。実行での確認は設計担当が行う。
-- 再対応 2026-12-05 (担当: 確認セッション、ブランチ fix-748-address-band-click、未取り込み): 独立レビュー REVISE の P2 をコードで確認。`crates/egui-ime/src/lib.rs::request_singleline_focus` の release 後の要求では `Memory::set_focus_lock_filter` の前 pass 条件を満たさない。vendored egui の `Memory::request_focus_with_filter` でフォーカスと初期 filter を同時に設定し、長押しのフォーカスを変える press 時点への移動は採らない。
-  `section1748_post_layout_focus_request_records_contract_and_locks_arrows` の空 pass を削除して左隣の部品を置き、直後の ← と end_pass 後のフォーカスを検査。`section1748_address_band_next_pass_left_arrow_keeps_focus` と `section1748_focus_request_with_filter_locks_the_next_input_pass` も追加。待ち・retry は追加しない。cargo・テスト・実機確認と再レビューは未実施。実行での確認は設計担当が行う。
-- 追加の観測 (2026-11-17、サブ PC 担当、依頼 67 の手順外、`C:\miv-subpc\results-67\notes.md`、画面操作ツール): 全画面を Esc で閉じた 1.5〜2 秒後の最初のクリックで、2 回とも入力位置が入らなかった。1 回目は続く Enter で一覧の選択中の画像が全画面でもう一度開いた。2 回目は Ctrl+A で一覧の 4 件がすべて選ばれ、Ctrl+V は一覧への貼り付けとして扱われた (ログに `cut_clipboard: clipboard read pending retry` と `verb=paste`。フォルダの中身は変わっていない)。「選択解除」の後のクリックでは入力が入った。依頼 65 の「最初のアドレス入力が欄に入らなかった」も同じ形と見られる (設計担当の推測、未確認)。誤操作でファイルの貼り付けが走り得るので、優先度を上げるかは利用者の判断。
-- 利用者の実機の記録 (2026-11-26、master 292c851f4 の build-dev、MIV_FOCUS_DEBUG、本物のマウス。利用者の言葉「ちゃんとクリックが反映され、Ctrl+Aはすべてファイルパスの選択になりました」): 全画面 → Esc → アドレス欄をクリック → Ctrl+A を 6 回。ログでは 6 回ともアドレス欄のクリックのフレームで focus_end がアドレス欄 (Esc の約 0.5〜3 秒後)。ただし 1 回目は、最初のクリックが y=196.0 で、アドレス欄の当たり判定の上端 (y=196.875) より 0.9px 上のツールバーに当たり、アドレス欄にフォーカスが入らなかった。続く 2 回目のクリック (y=198.7) で入った。統括の読み (未確認): Esc 直後の時間とは関係なく、アドレス欄の見た目の上端と当たり判定の上端がずれている可能性。サブ PC の観測も同じ形だったかは、当時のクリック位置の記録が無く分からない。直すなら、見た目の枠と当たり判定を突き合わせるところから。
-- 規模 / 優先度: 調査次第 / P3。
-
 ### 1.758 全画面で同じキーの押下が 1 フレームに 2 回届くと、ページ送りが 1 回分になることがある (2026-11-10)
 
 - 状態: **未調査・観測 1 回**。サブ PC 担当が依頼 30 (§1.754 の PDF 確認、`C:\miv-subpc\results-30\`) の手順外で観測。PDFium の更新とは無関係と見ている (設計担当の推測、未確認)。
@@ -680,28 +495,6 @@ skip sample / pre-skip が適用された音声サンプルと frame PTS の関�
 - 疑い: 同じフレームの 2 回目の押下が数えられていない (egui の `key_pressed` は 1 フレームで真偽 1 つ。`keymap::consume_action_press_count` で回数を数える経路は一部の操作だけ)。ただし拡大中の → はページ内の移動を先に行うことがあるので、回数の違いがその移動から来ている可能性もある。押下が 1 フレームに重なるのは、描画が重いときや入力が速いときで、通常の操作でも起こり得る。
 - 次の一手: 全画面のページ送り・拡大中の → の経路が押下回数を数えているかをコードで確かめ、同じフレームに 2 回押す handler-level のテストで再現を見る。数えていなければ、他の操作と同じく回数で処理する。
 - 規模 / 優先度: 調査次第 / P3。
-
-### 1.749 ページめくり演出を取り消した着地で、画面外のページも「見えた」と診断ログに記録される (2026-11-09)
-
-- 状態: **対応済み・実行確認待ち (未取り込み)**。§1.726 の独立再レビュー (GPT-6.1 Sol / xhigh) の P3。診断だけで、操作には影響しない。
-- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-749-cancel-visible-mask、未取り込み): 原因は `src/ui_fullscreen/page_turn.rs` の canonical completion event が全ページの bit を渡し、`SubmissionPlugin::output_hook` が面積 0 も可視と記録していたこと。採用 receipt の面積 > 0 と event mask の積から可視 mask を求め、取消後の `fully_visible` はその提出で全ページが見えた場合だけにした。正常完走の通知・操作の完了条件は維持。
-  テスト: `canceled_spread_visibility_uses_adopted_canonical_page_areas`、`canonical_finish_preserves_completion_with_offscreen_spread_page` を追加し、`completion_placement_tests` のナビゲーション再開 2 件にも診断の assertion を追加。
-  実行での確認は設計担当が行う。cargo のビルド・テストは未実行。解析器は正しい可視 receipt をそのまま集計できるため変更なし。
-- 内容: §1.726 で canonical flat の完了を画面外ページ (可視面積 0) でも認めるようにした結果、演出開始直後に拡大・パンで片側を画面外へ出して取り消すと、まだ見えていないページにも `first_visible` (`visible_area=0`) と `fully_visible` が出る。直すなら可視性イベントの mask を receipt の実面積から求め、全ページが見えていない取消着地では `fully_visible` を出さない ([計画 §9.7](fullscreen-page-start-position-plan.md))。
-- 規模 / 優先度: Small / P3。
-
-### 1.723 Undo を Shift+Esc に割り当てると、固定の Esc と Undo が同じ押下を二重に使う (2026-11-07)
-
-- 状態: **修正済み・未取り込み (ブランチ fix-723-shift-esc-claim、2026-12-05)。設計担当が 12b51de54 で nextest の関連 20 件を実行し全件成功**。§1.681 の独立レビューで判明 (コード読み。実機では未確認)。既定のキー割り当てでは起きない。
-- 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。固定 Esc は `consume_fullscreen_raw_key` → egui の `consume_key` (論理一致で Shift / Alt を無視) で egui のイベントだけを消費し、Win32 KeySlot の押下は残る。後段の `handle_meta_undo_keys` → `consume_owned_chord` が native の押下を完全一致で照合して Undo が成立し、その後 esc で閉じる (推論)。キー割り当ての衝突検査 (`keymap.rs`) は完全一致なので Shift+Esc を警告しない。FsBackToList など、固定 Esc より後で消費する Action も同型。案 A (今の挙動を保つ): egui 側を消費したら同じ viewport の native の押下も同じ論理条件で claim し、直接 `consume_key(NONE, Escape)` している箇所をまとめ、衝突の警告を論理一致に広げる (入力の部品は detached の viewport と共有、キー設定の警告表示が増える)。案 B (完全一致): Shift+Esc / Alt+Esc で閉じる出荷済みの挙動が無くなる。相談。
-- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-723-shift-esc-claim、未取り込み): `src/keyboard_input.rs::consume_fullscreen_raw_key` が egui だけを消費し、`src/keymap.rs::consume_owned_chord` が残った native 押下を再利用する原因に対し、`consume_fixed_escape(ctx, viewport)` で同じ viewport の押下も claim。Shift / Alt だけを無視し、Ctrl / Command は対象外。固定 Esc の直接消費8か所と予約警告・予約表示を同条件へ統一。
-  テスト: `section1723_modified_escape_closes_without_undo_in_fullscreen_handler`、`section1723_ctrl_z_undo_and_plain_escape_close_stay_separate`、`section1723_ctrl_escape_remains_assignable_in_fullscreen_handler`、`section1723_fixed_escape_does_not_also_dispatch_back_to_list`。
-  共有部品 / 警告: `section1723_fullscreen_escape_claim_is_logical_and_viewport_local`、`section1723_fixed_escape_claim_requires_egui_consumption`、`section1723_reserved_escape_warnings_and_screen_labels_use_logical_modifiers`。cargo のビルド・テストは未実行。実行での確認は設計担当が行う。
-- 原因 (コード、親 `edfc660f7` でも成立): フルスクリーンの固定 Esc は `consume_key(NONE, Escape)` の論理一致で Shift+Esc の egui イベントも消費するが、
-  native の KeySlot は残す。同じ handler の後段でメタ Undo が残った native 押下を取り、その後に閉じる操作も適用されるため、1 回の押下で Undo と閉じるが両方動く。
-  フォーカスの無い ApplicationShortcut で旧来から起きる。§1.681 で非テキスト FocusedUi にも Undo を通したため、その範囲にも広がった。
-- 直し方の案: 固定操作が取得した押下を、同じ viewport の native 側でも claim する (固定キーの消費を keymap の `consume_owned_chord` と同じく egui / native の両方にする)。
-  固定キー全般に関わるので、範囲を確かめてから設計する。規模 / 優先度: Small〜Medium / P3。
 
 ### 1.797 sidecar 復元・メタ情報の取り込みの全体 snapshot が、読み取り後の在メモリの更新を古い内容で上書きし得る (2026-11-16)
 
@@ -855,13 +648,6 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - 修正時: main/activeの配送と下位ZIPの退避・昇格を含めて所有境界を調査し、どの入力でどの本と窓を保持するか先に決める。[CLAUDE.md「Detached viewer リワーク中のルール」](../CLAUDE.md#detached-viewer-リワーク中のルール) と [detached計画 §2](detached-rework-plan.md#2-憲法-全ステージ共通の不変条件禁止事項-️-最重要) に従い、構造的修正の合意と§11の記録を行う。症状guardや新しいpendingで吸収しない。
 - 検証: 同じmain/active contextと本でEnter/double-click/gamepadを比較し、park先・窓の保持・本のowner・一覧記録・履歴を確認する。拡張子付き実Folderは型と物理実体に基づく採択仕様を直接検査する。§1.480の回帰には、ゲームパッドの拡張子付き実Folderの受付が従来のままである検査を追加する。
 
-### 1.667 ReleaseChecks の起動直後 frame 1→2 の判定が、ログ時刻の 1ms 丸めで成り立たないことがある (2026-10-31)
-
-- 状態: **対応 2026-12-05 (ブランチ fix-1667-startup-gap-precision、未取り込み)** (v4.10.1 の ReleaseChecks で判明。製品の不具合ではなく判定スクリプトの不具合)。
-- 内容: `scripts/release_check_analysis.py` の `startup_first_frame_gap` は、起動時の初期化 (`startup/indexer_manager_new`) の完了が frame 1 の update 終了より 1ms 以上後であることを、既知の起動直後の間隔の条件にしている。perf event の `t` は 1ms 単位に丸められるので、完了が update 終了の直後 (1ms 未満) だと順序を示せず、同じ形の間隔が `unexplained` で FAIL になる。証跡: run `release-checks-20261031-014232-5895a34d/perf-cached` で frame 1→2 が 112ms、update 終了 0.8235728、`indexer_manager_new` の `t`=0.824 (`ms`=3.46)。同じ run の perf-uncached は 120ms で既知と判定された (完了 0.811、update 終了 0.8076)。
-- 直し方: `indexer_manager_new` に初期化直後の丸めない完了時刻 `end_t` を載せ、`end_t > update終了` で判定する。`end_t` のない旧ログは従来の `t > update終了 + 0.001` を維持する。非数値の `end_t` と `end_t > t + 0.0005` (1ms丸めの上限) の矛盾は既知と判定しないが、`t` は後続で採時するため、worker の中断による出力の遅れは許容する。margin を広げて通すだけにはしない。
-- 関連: [release-check-automation-plan.md](release-check-automation-plan.md)、`scripts/test_release_check_analysis.py`。規模: Small。
-
 ### 1.487 旧二指touchの第二指のMoveが、新しく始めたmouse dragへ混ざる — >>661の統合確認から (2026-10-30)
 
 - 状態: **未着手・>>661から分離（設計担当判断 2026-10-30）**。touchとmouseを同時に使う操作の既存不具合と、同frameの複数所属release混在に対する許容範囲。通常の一覧移動で旧bounds・速度・captureを持ち越す>>661とは分けて扱う。
@@ -896,22 +682,6 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - 内容: 縦 / 横連結では、連結方向の位置を `fs_vertical_scroll` が持つが、どのズーム入力も `fs_pan` だけを拡縮する (`apply_touch_zoom_factor_about_pivot` / `apply_wheel_zoom`)。そのため、現在ページの中心から進んだ位置でズームすると、画面の中央 (キー) やマウス位置 (ホイール) にあった内容が連結方向へずれる。独立レビューの例: 縦連結で現在ページの中心から 200pt 進んだ状態で 1.25 倍にすると、中央の内容が 50pt 動く。
 - 進め方: 連結読みのズームの基準点を、連結方向のスクロール位置も含めて保つ処理を 1 か所に作り、キー・ホイール・ピンチ・ゲームパッドで共用する (`fs_zoom_owner` と同じく入力ごとに書かない)。ページ間の間隔・ページごとの fit を含めた座標の換算を確かめる。
 - 関連: §1.470、`src/ui_fullscreen.rs` の連結読みスクロール (`fs_vertical_scroll`)、[display-pipeline.md](display-pipeline.md)。規模 / 優先度: Small〜Medium / P3。
-
-### 1.630 開いておいた環境設定の OK と mIV Remote の接続が同じ frame に重なると、全体設定の変更が Remote session の境界をまたがない — §1.216 の独立設計レビューで判明 (2026-10-28)
-
-- 状態: **対応 2026-12-05 (ブランチ fix-630-prefs-remote-admission、未取り込み)**。コード上の競合経路で、実機での発生は未確認。
-- 内容: Remote は本体と排他で使い、本体側の設定変更は Remote の取得 (session の切り替わり) をまたぐ前提で、
-  画素を変える全体設定 (末尾に表紙を添える、§1.216 の「自動余白カットを標準で有効にする」など) を
-  generation に入れていない ([web-remote-plan.md](web-remote-plan.md) §12.16)。修正前は Remote の取得完了
-  (`service_remote_session_requests`) と環境設定の描画が Remote の modal 登録より前に処理され、
-  環境設定の OK と確定 (`apply_preferences_dialog`) に Remote の受付確認がなかった。
-  同じ frame に重なると、取得後に設定が確定し得た。
-- 影響: その session で取得済みのページは旧設定の画素のまま端末の cache に残る。データは失われず、次の session で直る。
-- 原因と修正: logic での取得完了後、初回の Remote modal が入力を止める前に環境設定の OK が通っていた。
-  環境設定と MCP は共通の `admit_global_settings_commit` で Local のときだけ 1 回受け付け、環境設定の拒否時は下書きを残す。
-  UI は受付つきの `apply_preferences_dialog`、MCP は先頭の受付後に確認なしの `commit_preferences_dialog` を呼び、既存の下書き消費 assertion を維持する。
-- 受付後の BeginAcquire: IPC スレッドから AcquiringRemote が始まっても、受付から確定と `finish_acquire` は同じ UI スレッドなので、確定は RemoteActive より前に終わる。2 回目の受付確認は行わない。
-- 回帰: Local の OK と取得の両順序・取得中の拒否・MCP の受付後に BeginAcquire が入った場合の確定と下書き消費を headless テストに追加。Rust のビルド・テスト、実機確認は未実施。
 
 ### 1.640 一覧で未表示のページを焼き込むと、旧形式の切り取りと PDF ページの注釈の基準寸法が表示時とずれることがある — §1.261 の設計レビューで判明 (2026-10-28)
 
@@ -956,37 +726,6 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
   負荷をかけて再現させる手段を先に作る (§1.447・§1.449 と共通化できるか)。待ちや再試行を足して隠さない。
 - 規模 / 優先度: 調査後に見積り / P3 (リリース前の全件確認の手戻りになる)。
 
-### 1.449 リモート取得と初回表示のテストが、全件実行の高負荷時だけ落ちる — §1.445 の全件テストで観測 (2026-10-26)
-
-- 状態: 対応 2026-12-05 (ブランチ fix-847-remote-acquire-startup-read、未取り込み)。原因: App 作成時に読書位置の全件読み込み (BookResumeWriter::read_all) が書き込み担当へ入り、Remote 取得の barrier はその完了を待つ。テストは 1 回の poll で完了を前提にしていた。同じ前提の assert がある。3 秒の待ちは残る。
-- 観測 (ClaudeCode): 2026-10-26、`gpuslider-1445` (v4.8.2 + §1.445) の `test-lib-full.ps1` で
-  `app::tests::still_window_mode_key_tests::remote_acquire_before_initial_display_opens_startup_path_after_local_return` が 1 回失敗。
-  同時に別の作業ツリーで Codex がビルドしていて負荷が高かった。単独で 3 回流すと 3 回とも通った。同じ実行で §1.447 のページめくりのテストも落ちた。
-  ログは `G:\home\mimageviewer-gpuslider\target\c1445\lib.log` (作業ツリーを撤去する前に必要なら写す)。
-- 調べること: 失敗時の assert の内容、時刻や待ち時間に依存する箇所。負荷をかけて再現させる手段を先に作る。待ちや再試行を足して隠さない。
-- 規模 / 優先度: 調査後に見積り / P3。
-
-### 1.447 ページめくりの描画テストが、全件実行の高負荷時だけ落ちる — master の全件テストで観測 (2026-10-26)
-
-- 状態: **テストの時計を固定する修正済み・実行未確認**。確認 2026-12-05 (担当: 確認セッション)、コードから:
-  `src/ui_fullscreen/page_turn/{draw_submit_tests,permission_service_regression_tests}.rs` の `start_at = Instant::now() - duration.mul_f32(progress)` は、`page_turn.rs::presentation_now` で描くまでの実時間も進捗へ加算する。既定 200ms の p=0.75 は 50ms の遅れで完了に達し、途中の描画を検査する前提が崩れる。
-  該当 2 箇所で既存 `clock_tests::TestClock` を使い、受理から途中の描画までの now と start_at の基準を一致させた。完了用の duration + 1ms は遅延でも完了条件を保つため対象外とし、その前に固定時計を解除する。製品挙動・待機期限は変更せず、実行・レビューによる確認は未実施。
-- 観測 (ClaudeCode): 2026-10-26、master (`7dfc52b2f` 時点) の `test-lib-full.ps1` で
-  `ui_fullscreen::page_turn::draw_submit_tests::page_turn_mainwindow_submits_visible_vacant_leaf_both_directions` が 1 回失敗
-  (`draw_submit_tests.rs:462`「old9 must remain visible outside the growing black leaf」、p=0.75)。
-  同じ日の `-Features test-script` の全件では通り、単独で 5 回流すと 5 回とも通った。
-  失敗時の描画には、単独実行では出ない画面中央の暗い矩形 (fill 18,18,18,230 と文字) と右下の小さな表示が混ざり、
-  黒い裏面の mesh が old9 の矩形 (73..638) をほぼ覆っていた。ログは `target/merge-482/lib.log`。
-- 見立て (未検証): テストは準備完了を `Instant` の期限つきループで待ってから `time` を進めて描くが、負荷で別の表示 (準備中など) が
-  割り込み、めくりの状態が単独時と変わった可能性がある。製品側でも同じ割り込みで vacant 面の描き方が変わるなら製品の不具合。
-- 調べること: 失敗時の中央の表示が何か (どの描き手か)、そのフレームの page_turn の状態。負荷をかけて再現させる手段
-  (並列度を上げる・CPU 負荷を足す) を先に作る。待ちや再試行を足して隠さない。
-- 規模 / 優先度: 調査後に見積り / P3。
-- 追加の観測 (2026-10-28〜29): deps-update-1460 の全件 (421 行、p=0.25 で曲面 mesh 0) と、pageturn-1461-1457 の関連テスト群・単独 (462 行、p=0.75) でも落ちた。どちらもこのテストに触れていない変更の上で、単独の再実行では成功することもある。
-- 追加の観測 (2026-10-31、§1.664): `f856f4f2f`基点のEverything close差分の初回全libで、同じ`page_turn_mainwindow_submits_visible_vacant_leaf_both_directions`が421行・p=0.25の曲面数0／期待1で失敗。製品差分復元後の単独3回は3成功（5.57／5.71／5.66秒、`target/1664-paper-single-{1,2,3}.log`）。続く最終全lib（15,194成功／1失敗／67 skipped）でも同じ421行・p=0.25の失敗を観測（`target/test-lib-full/runs/20261031T055543346Z-1edaa0ae/stderr.log`）。既存観測と整合するが、負荷が原因と確定したものではない。描画コード・テストの期待値・待機時間は変更していない。
-- 追加の観測 (2026-10-31、ClaudeCode): `release-4.10.2` (v4.10.1 + §1.664 + mimalloc 3.5.3) の全件で、ページめくりの 4 件 (landscape_tests 2 件・merge_master_tests 2 件、どれも「提示が ineligible_view で skip」「ordinary flat receipt に届かない」) が続けて失敗し、単独・モジュール単位では通った。mimalloc の影響を切り分けるため `ui_fullscreen::page_turn::` モジュール (159 件) を同じ worktree で 5 回ずつ流した: v4.10.1 (`57e572874`) は 5 回中 2 回失敗 (4 件・2 件、cover_tests・draw_submit_tests・landscape_tests)、v4.10.1 + mimalloc 3.5.3 (`bf942bc19`) は 5 回中 1 回失敗 (1 件、input_regression_tests)。不安定さは mimalloc 更新前からあり、落ちるテストは回ごとに違う。どれもページの提示・描画の待ちに関わるテストで、全件実行に限らずモジュール単位の並列でも起きる。
-- 追加の観測 (2026-12-01、統括): v5.10.0 公開後に script-screen-939 と nightly-s1a-exit-evidence を取り込んだ master `f28817858` の lib 全件で、通常版は 22,370 件すべて成功、test-script 版は 22,554 件中 1 件だけ失敗した。失敗したのは同じ `page_turn_mainwindow_submits_visible_vacant_leaf_both_directions` で、432 行の「turning page must contract before/after the edge-on pose」。単独と `page_turn::draw_submit_tests` の範囲で流し直すと、どちらも成功した。取り込んだ 2 つのブランチは、このテストのファイルを変えていない (記録は `target/test-lib-full/runs/20261201T044623638Z-08f1a373/junit.xml`)。
-
 ### 1.446 ffmpeg-sys のビルドスクリプトが、ときどきアクセス違反 (0xc0000005) で落ちる — v4.8.1・v4.8.2 のリリース作業で観測 (2026-10-26)
 
 - 状態: **未着手**。開発環境の問題で、製品の動きには関係しない。
@@ -1003,18 +742,6 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - 根拠 (コード読みのみ。実機・perf ログでは未確認): `make_load_request_with_visibility` → `apply_folder_thumb_pin` (`src/app.rs` 99031・99367 行付近、`8f4fdf02c` 時点) が、要求の生成時に cascade 解決の `fs::metadata`・ピン DB の照会・`VideoPinDb::lookup` (動画ピンの WebP を 1 件ずつ取得、99492 行付近) を UI スレッドで行う。要求は保持範囲・要求中判定で絞られるので一度に全件ではないが、UNC 上のピンでは止まり得る。
 - 直し方の方向: ピンの解決結果を worker 側 (一覧の準備、または thumbnail worker) で求めて要求に渡し、UI スレッドからは参照だけにする。`docs/ui-responsiveness.md` §4 のチェックリストを通し、区間に `perf::event` を入れて実測してから判断する。
 - 規模 / 優先度: Medium / P3。
-
-### 1.430 本でない通常フォルダが、メタ情報の取り込み後に既定のページ構成へ変わり得る — §1.425 の独立レビューで判明 (2026-10-25)
-
-- 状態: **修正済み・未取り込み (ブランチ fix-872-430-spread-persist、2026-12-05)。設計担当が c7eca887d で nextest の関連 270 件を実行し全件成功**。当初の状態: **未着手・起票 (2026-10-25)**。§1.425 では直さず、取り込み後の経路は「通常フォルダにも既定のページ構成を使う」が ON の通常フォルダだけを新しい解決に通した (OFF と本は従来の計算のまま)。
-- 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (a) + (d) 相談。`apply_current_metadata_import_terminal_result` (app.rs 53300 行付近) の container 分岐は、ON の通常フォルダ (`folder_observation` あり) だけ `for_physical_folder` を使い、ほかは全体の既定を全体の方向へ向け直した値。worker は行が無くても既定の状態を返し、`container_state` は書き出しの既定で true なので、開いているフォルダが取り込み対象外でも再計算が走る。既存テスト `plain_folder_spread_import_refresh_limits_opt_in_and_preserves_sibling_context` が今の食い違いを期待値として固定している。変わる組み合わせ: OFF の通常フォルダ、本扱いで全体の構成の向きと方向設定が食い違う場合、follow ON の PDF/EPUB で文書の方向が違う場合。context に既定を持たせる案は viewer context の切り替え対象になり detached 凍結にかかる。§1.872 と一緒に相談。
-- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-872-430-spread-persist、未取り込み): `app.rs::apply_current_metadata_import_terminal_result` の独自の既定計算を通常 open と同じ解決へ変更。`metadata_transfer` が commit 済みの spread 行の実変更キーだけを通知し、取り込み対象外・同値の行では表示を変えない。
-  exact/fallback と source/cache 両 family を照合し、変更後の行を分類・方向の証明不足で解決できないときだけ既存の通常 reload を使う。非 main も既存 source の分類を使い、detached の述語・viewport と registry は不変。既存 import テストは通常 open と一致する期待へ変更（旧計算の不整合を固定していたため。理由はコメントにも記載）。
-  テスト: `spread1430_off_plain_folder_import_restores_missing_and_saved_rows_like_open`、`spread1430_plain_folder_without_passive_observation_uses_adopted_source`、`spread1430_document_import_and_spread1872_save_use_open_direction`、`spread1430_unchanged_row_preserves_live_presentation`、`spread1430_unknown_document_direction_reopens_only_after_binding_removal`、`spread1430_import_reports_only_actual_spread_row_changes`。実行での確認は設計担当が行う。
-- 根拠 (コード読みのみ。実機では未確認): `App::apply_current_metadata_import_terminal_result` (`src/app.rs`、§1.425 前の HEAD `94017f82e` で 48144 行付近) は、spread の保存行が無くても worker が container state を返すと (`src/app/metadata_import_refresh.rs` 565 行付近)、`settings.default_spread_mode` / `default_reading_flow` / `default_reading_direction` をそのまま既定にする。通常 open は本でないフォルダを `SpreadRestoreDefaults::NON_BOOK` (単ページ・ページ単位・左→右) で開くため、設定 OFF の通常フォルダでも、トリムなどの取り込みの後に既定の見開き・連結方式へ変わり得る。本扱いのフォルダでも、方向の解決が通常 open (`resolve_reading`) と取り込み後 (`resolve_mode` + 既定方向) で違い、例えば既定 `RtlCover`・方向 `Ltr` では通常 open が `RtlCover`、取り込み後が `LtrCover` になり得る (§1.425 の独立コードレビューの指摘)。
-- 直し方の方向: 取り込み後の既定を、通常 open と同じ `SpreadRestoreDefaults::for_physical_folder` の解決に揃える。リリース済みの挙動の変更なので、変わる組み合わせ (OFF の通常フォルダ、本扱いのフォルダの方向) を一覧にして利用者に確認してから行う。
-- 検証: 保存行なしの通常フォルダ (OFF/ON)・本扱いのフォルダ・ZIP/PDF で、通常 open の直後と取り込み後の構成・連結方式・方向が一致すること。兄弟 context が変わらないこと。
-- 規模 / 優先度: Small / P3。
 
 ### 1.423 画像を WIC が開いている最中にごみ箱へ送ると、削除が一時的に失敗し得る — テスト基盤の作業中のコード調査 (2026-10-23)
 
@@ -2633,15 +2360,6 @@ snapshotの今回不足分は同一exeの45/45で補完できたが、本項目�
 - 負荷・キャッシュ: 通常 ZIP の内部フォルダは、画像を解凍せずエントリ名から求める。明示的な directory entry の無い `folder/page.jpg` も扱う。ただし目次の読み込みは必要で、多数エントリや NAS では無負荷にならない。再帰的な画像展開・代表サムネ生成・ネスト書庫の事前 materialize はツリー表示のために開始しない。取得は必要な枝だけに限定し、多数展開時の並行数・取消・非表示時の寿命を設計する。結果は「フォルダなし」も含めて再利用し、ZIP の変更時は失効する。取得失敗・パスワード待ち・取消を「フォルダなし」として保存しない。
 - 設計する境界: 実フォルダ・ZIP 本体・ZIP 内部の階層を型と論理 source / prefix で区別し、開く・現在地追従・並べ替え・更新・折りたたみ・キー操作を既存の ZIP ナビゲーションへ接続する。実フォルダ用の読み取りや貼り付け・ドロップ等へ ZIP 内部の仮想パスを渡さない。RAR・PDF・EPUB・ZIP 内 ZIP の展開まで暗黙に広げず、対象形式と深さは設計時に確定する。安全なパス処理と既存の読書位置・編集内容の identity を維持する。
 - 確認候補: 画像だけの ZIP、単一/複数/暗黙の内部フォルダ、大量エントリ、遅い保存先、更新・削除・失敗、展開の取消・開き直し。現時点で速度・動作の実測や受入テストは行っていない。関連: [ツリー再照合](folder-tree-refresh-plan.md)、[ツリー D&D](folder-tree-dnd-plan.md)、[ネスト ZIP](nested-zip-tree-plan.md)、[仮想フォルダ](virtual-folders.md)。
-
-### 1.941 左ツリーで、子フォルダがある場所と無い場所を見分けられるようにする — 5ch >>932 (2026-11-29)
-
-- 状態: **ブランチ `tree-941` で実装済み、サブ PC で確認済み、master へ取り込み (8f2d5ec77、2026-12-05、統括)。master 上の関連テスト 320 件と画像比較 4 件成功**。サブ PC の Claude (版 712b978e6) が依頼の手順 2〜8 を期待どおりと報告。→ キーの手順は、対象が現在地だったため一覧の監視による再確認で → の前に ▶ が出ており、→ 自体は実機で切り分けられていない (テストで確認済み)。ログは読めない `C:\Recovery` の確認失敗 1 行だけ (▶ のまま、再試行なし)。詳細は設計書 §10 末尾。 以前の状態: **ブランチ `tree-941` で実装済み、master 未取り込み、実機未確認 (2026-12-05)**。設計 [folder-tree-children-indicator-plan.md](folder-tree-children-indicator-plan.md) (設計レビュー r5 ACCEPT)。画面に見えている閉じた行の直下だけを worker が確かめ (上限 20,000 項目、同時 2 本)、子フォルダが無いと分かった行は矢印欄を空白にする。確かめる前・読めない・上限超えは ▶ のまま。外部での追加・削除は監視せず、移動・展開・親の開き直し・名前の再クリックで確かめ直す。実装レビュー r2 ACCEPT、関連テスト (folder_pane 320 件・スナップショット 2 件) 成功。サブ PC 確認キットは `C:\home\mimageviewer-subpc\tree941\`。 以前の状態: **v5.14.0 に入れる (利用者決定 2026-12-04)**。 以前の状態: **v5.13.0 以降に延期 (利用者 2026-12-03、v5.12.0 は §1.976・§1.977 を優先して出すため)**。 以前の状態: **v5.12.0 に延期 (利用者 2026-12-02。v5.11.0 は §1.946・§1.948 を中心に 12-03 に早めに出すため)**。 以前の状態: **次の版 (v5.10.0 の次) に入れる (利用者決定 2026-12-01)**。 以前の状態: **改善案の設計・検討タスク、未着手、収録版未定**。利用者は、子フォルダの有無を区別する方向で検討したい意向 (2026-11-29)。ZIP の遅延展開 (§1.942) とは別項目。実装時期は約束せず、今回の起票を実装着手・完了とは扱わない。
-- 要望: [>>932](https://egg.5ch.io/test/read.cgi/software/1782419551/932) は、フォルダの下にフォルダがあるか分かる表示を求め、緑アイコンの下の数字や ViX のツリーの + 表示を例示した。目的は「開く前に子フォルダの有無を見分けること」と読むが、左ツリーだけの話か、サムネイル一覧にも印・件数が欲しいかは未確認。まず左ツリーを検討し、一覧の件数バッジは確約しない。
-- 現状 (master と v5.9.0 のコード確認、製品の起動なし): `src/folder_pane.rs::push_visible_rows` は `has_children_or_unknown = true` 固定で、`src/ui_folder_pane.rs::draw_folder_pane_row` は子フォルダが無い場合も開閉状態に応じた矢印を出す。取得済みの空の枝にも矢印を残す意図があり、外部で子が追加された後に再展開して見つける回帰テストもある。単にフラグを false に変えれば終わる表示漏れとは扱わない。
-- 検討する動作: 子フォルダが「ある・ない・未確認」を区別し、確認済みの葉は展開矢印を出さない等の表示にする。展開前から判断するための確認が必要な場合は、表示対象の直下だけを非同期に調べ、全ドライブ・全子孫を再帰走査しない。既存の列挙結果を再利用し、多数の行で無制限に I/O を増やさない。有無が目的なら正確な件数の全集計は要求しない。隠し項目設定に従い、読み取り失敗・取消は「ない」と区別する。
-- 更新・操作: 矢印を消した枝にも後で外部から子フォルダを追加できる。既存の再表示・一覧受理通知・明示更新などと整合する再確認の入口を設計し、子が増えても永遠に開けない表示にしない。UI 描画中の同期 FS 照会や全ツリーの常時監視は追加しない。空の枝の開閉・ダブルクリック・キーボード移動・現在位置の追従・スクロール保持の既存動作を確認し、既存の空枝テストも新しい不変条件に合わせる。
-- 確認候補: 子あり/子なし/未確認、隠しフォルダ、列挙失敗、外部での追加・削除、更新・再表示、大量行・遅い保存先。関連: [ツリー再照合](folder-tree-refresh-plan.md)、[ツリーソート](folder-tree-sort-plan.md)。
 
 ### 1.318 起動時の索引走査を HDD ごとに 1 本ずつ順に回す (D2) — 実測から保留 (2026-10-03)
 
