@@ -680,7 +680,7 @@ impl App {
             .and_then(|workers| {
                 crate::flipbook::export_worker::start(workers, ctx.clone(), request)
             });
-        if let Some(error) = op.accept_start_result(result, plan.total_frames(), started) {
+        if let Some(error) = op.accept_start_result(result, plan.steps, started) {
             crate::logger::log(format!("[FlipbookExport] {error}"));
             self.show_feedback_error(format!("書き出せませんでした: {error}"));
         }

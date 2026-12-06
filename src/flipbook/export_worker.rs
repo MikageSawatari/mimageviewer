@@ -366,7 +366,7 @@ fn encode_with_workers(
     if overwrite == FlipbookOverwrite::Skip && output.exists() {
         return Ok((output.to_owned(), true));
     }
-    let total = plan.total_frames();
+    let total = plan.steps;
     progress(0, total);
     match plan.format {
         ExportFormat::Mp4 => {
@@ -381,14 +381,12 @@ fn encode_with_workers(
                     replace_existing: true,
                 },
             )?;
-            let mut completed = 0;
-            ordered_decode(plan.steps, workers, cancel, load, |_, rgba| {
+            ordered_decode(plan.steps, workers, cancel, load, |step, rgba| {
                 for _ in 0..plan.copies {
                     check_cancel(cancel)?;
                     writer.write_rgba(rgba.as_raw(), cancel)?;
-                    completed += 1;
-                    progress(completed, total);
                 }
+                progress(step + 1, total);
                 Ok(())
             })?;
             before_publish();
@@ -896,6 +894,38 @@ mod tests {
                 );
                 owner.shutdown_and_join();
             }
+        }
+    }
+
+    #[test]
+    fn flipbook_export_mp4_and_gif_progress_counts_steps() {
+        for (format, fps) in [(ExportFormat::Mp4, 12), (ExportFormat::Gif, 40)] {
+            let directory = tempfile::tempdir().unwrap();
+            let output = directory
+                .path()
+                .join(format!("flipbook.{}", format.extension()));
+            let plan = plan(format, fps);
+            if format == ExportFormat::Mp4 {
+                assert!(plan.copies >= 2, "exercise repeated output frames per step");
+                assert_eq!(plan.out_fps, 24);
+            }
+            let progress = Mutex::new(Vec::new());
+            encode(
+                &output,
+                &plan,
+                &AtomicBool::new(false),
+                |step, _| Ok(pixels(plan.size, step)),
+                &|completed, total| progress.lock().unwrap().push((completed, total)),
+            )
+            .unwrap();
+            assert_eq!(
+                progress.into_inner().unwrap(),
+                (0..=plan.steps)
+                    .map(|completed| (completed, plan.steps))
+                    .collect::<Vec<_>>(),
+                "{} progress must count each completed step once",
+                format.label()
+            );
         }
     }
 
