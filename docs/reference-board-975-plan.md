@@ -3656,8 +3656,8 @@ nextest filter: `test(/ref_board::board_thread::driver::contracts::captures::/)`
 | 所有 | ItemSurface が item_flash::Flash を一つ所有。Off / Armed / Running の描画専用寿命。最初のReadyの通常描画が成功してから一度だけ開始し、Loadingでは待つ。Failed/OverBudgetは印を消費して終わる。本文・入力・hit test・保存・Z・モードに使わない |
 | 光 | Deviceで共有する暗色と固定アクセント色 (金色) の1×1 surfaceを各一つだけ持つ。最大8本の辺visualへ伸ばし、合計4 logical pxをDPIで物理pxへ変換する。外側1/4が暗線、内側3/4がアクセント。小さな窓では内側へ収まるよう細くする。付箋全体サイズの透明surfaceを追加しない |
 | 座標/opacity | 既存root visualの子へ付ける。親のSurfacePlanの拡大を相殺する座標で細線を置き、device上限で縮小したsurfaceでも物理的な太さを保つ。既存item opacity effectの下なので、画像と光を一緒に利用者の不透明度へ従わせ、重なりへ別々のalphaを掛けない |
-| 時間 | CreateAnimation / AddCubic / Endで最初の0.15秒はopacity 1、次の0.8秒で滑らかに0へ落とし、最終値は0。既存draw_batchのCommit一回へ同梱する。board側のtimer・毎フレーム描画・追加Commitはない |
-| 終端 | 次にそのitemが描かれたとき、開始から950ms以上、または窓/割当surfaceの寸法・倍率が変われば取り外す。終端後は再開しない。描画がなければopacity 0のvisualが残ってよい。隠す・切替・削除・Close/stop/cleanup・描画reset/device lostではitemとともに捨てる |
+| 時間 | CreateAnimation / AddCubic / Endで最初の0.4秒はopacity 1、次の1.2秒で滑らかに0へ落とし (試用で当初の0.15秒+0.8秒は短いとされ、2026-12-06に延長)、最終値は0。既存draw_batchのCommit一回へ同梱する。board側のtimer・毎フレーム描画・追加Commitはない |
+| 終端 | 次にそのitemが描かれたとき、開始から1600ms以上、または窓/割当surfaceの寸法・倍率が変われば取り外す。終端後は再開しない。描画がなければopacity 0のvisualが残ってよい。隠す・切替・削除・Close/stop/cleanup・描画reset/device lostではitemとともに捨てる |
 | 失敗 | 光の作成・animation・取り外しの失敗は製品loggerへ一行、印を消費し光なしで継続。HostFailureや描画再生成へ変換しない。作成はitemの子へ付ける直前まで局所所有とし、失敗時に部分的な枠を見せない。小surfaceもBeginDraw/EndDrawを対にする。通常画像/Commitの失敗方針は既存のまま |
 | perf | ref_board / item_flash。光の作成を一件ずつ、既存Spanのmsにelapsed_usとstripsを付ける。無効時は計測用時計・extrasを作らない。光の描画完了後の通常Commitを別に増やさない |
 

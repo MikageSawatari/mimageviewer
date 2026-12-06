@@ -6,9 +6,11 @@ use super::{
 };
 use std::time::Duration;
 
-pub(crate) const HOLD_SECONDS: f64 = 0.15;
-pub(crate) const FADE_SECONDS: f64 = 0.8;
-pub(crate) const DURATION: Duration = Duration::from_millis(950);
+// 2026-12-06 trial feedback: 0.15 s hold + 0.8 s fade (0.95 s) was too short to notice.
+// DURATION must equal HOLD_SECONDS + FADE_SECONDS (checked by a unit test).
+pub(crate) const HOLD_SECONDS: f64 = 0.4;
+pub(crate) const FADE_SECONDS: f64 = 1.2;
+pub(crate) const DURATION: Duration = Duration::from_millis(1600);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shape {
@@ -216,6 +218,11 @@ mod tests {
             self.removed += 1;
             Ok(())
         }
+    }
+    #[test]
+    fn duration_is_hold_plus_fade() {
+        let total = HOLD_SECONDS + FADE_SECONDS;
+        assert!((DURATION.as_secs_f64() - total).abs() < 1e-9, "{total}");
     }
     #[test]
     fn surface_size_change_ends_flash_even_when_client_size_is_unchanged() {
