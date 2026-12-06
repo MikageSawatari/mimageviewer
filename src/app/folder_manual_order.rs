@@ -961,8 +961,9 @@ mod tests {
                 app.finish_page_identity_preparation_for_test();
                 // An unread prepared scan needs no actor request only when the index
                 // proves absence; a completed Read is always reused, including Read(None).
-                // The shared classifier also reads suffix directories once, although
-                // their legacy page-order lock prevents applying manual order.
+                // The suffix route checks that the classification worker also reads
+                // the record once and applies its saved order: since section 1.418,
+                // the scanned Directory is authoritative over its suffix.
                 let expected_reads = usize::from(route != "prepared-unread" || recorded);
                 assert_eq!(
                     handle.read_request_count_for_test(),
@@ -986,11 +987,7 @@ mod tests {
                 );
                 assert_eq!(
                     keys(&app),
-                    if recorded && route != "suffix" {
-                        vec![b, a]
-                    } else {
-                        vec![a, b]
-                    },
+                    if recorded { vec![b, a] } else { vec![a, b] },
                     "route={route}, recorded={recorded}"
                 );
                 assert!(
