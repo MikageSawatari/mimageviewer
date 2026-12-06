@@ -161,6 +161,12 @@ fn aspect_route_source(env: &AppTestEnvForTest) -> PathBuf {
     root
 }
 
+fn with_trailing_separator(path: &Path) -> PathBuf {
+    let mut spelling = path.as_os_str().to_os_string();
+    spelling.push(std::path::MAIN_SEPARATOR_STR);
+    PathBuf::from(spelling)
+}
+
 fn complete_aspect_route_samples(app: &mut App) {
     // Route adoption is already complete. Control sample arrival independently of cache seeding,
     // without changing the generation or its input origin under test.
@@ -398,55 +404,76 @@ fn auto_aspect_bookmark_history_and_rating_menu_reselection_keep_input_origin() 
 #[test]
 fn auto_aspect_favorite_reselection_keeps_guard_but_another_folder_is_navigation() {
     for input in 0..5 {
-        let mut env = fixture(1);
-        env.settings.auto_fullscreen_image_folders = false;
-        let first = aspect_route_source(&env);
-        let second = env.tmp.path().join("another-favorite");
-        std::fs::create_dir(&second).unwrap();
-        image::RgbImage::new(2, 3)
-            .save(second.join("page.png"))
-            .unwrap();
-        env.load_folder_and_finish_for_test(first.clone());
-        env.finish_page_identity_preparation_for_test();
-        let select = |app: &mut App, path: PathBuf| {
-            if input == 0 {
-                app.dispatch_main_input_nav_immediate(
-                    crate::ui_main::AddressBarNav::WorkerFavorite(path),
-                    false,
-                );
+        for (favorite_trailing, displayed_trailing) in
+            [(false, false), (true, false), (false, true)]
+        {
+            let mut env = fixture(1);
+            env.settings.auto_fullscreen_image_folders = false;
+            let first = aspect_route_source(&env);
+            let second = env.tmp.path().join("another-favorite");
+            std::fs::create_dir(&second).unwrap();
+            image::RgbImage::new(2, 3)
+                .save(second.join("page.png"))
+                .unwrap();
+            let displayed_first = if displayed_trailing {
+                with_trailing_separator(&first)
             } else {
-                let mut frame = crate::app::update_phases::MainFrameNavigation::default();
-                match input {
-                    1 => frame.fav_nav = Some(crate::ui_main::LocationJumpTarget::Physical(path)),
-                    2 => frame.toolbar_fav_nav = Some(path),
-                    3 => {
-                        frame.gamepad_nav =
-                            Some(crate::ui_main::AddressBarNav::WorkerFavorite(path))
+                first.clone()
+            };
+            let favorite_first = if favorite_trailing {
+                with_trailing_separator(&first)
+            } else {
+                first
+            };
+            env.load_folder_and_finish_for_test(displayed_first.clone());
+            env.finish_page_identity_preparation_for_test();
+            assert_eq!(
+                env.effective_folder().unwrap().as_os_str(),
+                displayed_first.as_os_str(),
+                "exercise the displayed spelling, including its trailing separator"
+            );
+            let select = |app: &mut App, path: PathBuf| {
+                if input == 0 {
+                    app.dispatch_main_input_nav_immediate(
+                        crate::ui_main::AddressBarNav::WorkerFavorite(path),
+                        false,
+                    );
+                } else {
+                    let mut frame = crate::app::update_phases::MainFrameNavigation::default();
+                    match input {
+                        1 => {
+                            frame.fav_nav = Some(crate::ui_main::LocationJumpTarget::Physical(path))
+                        }
+                        2 => frame.toolbar_fav_nav = Some(path),
+                        3 => {
+                            frame.gamepad_nav =
+                                Some(crate::ui_main::AddressBarNav::WorkerFavorite(path))
+                        }
+                        _ => {
+                            frame.keyboard_nav =
+                                Some(crate::ui_main::AddressBarNav::WorkerFavorite(path))
+                        }
                     }
-                    _ => {
-                        frame.keyboard_nav =
-                            Some(crate::ui_main::AddressBarNav::WorkerFavorite(path))
-                    }
+                    app.post_render_main_navigation(&egui::Context::default(), frame);
                 }
-                app.post_render_main_navigation(&egui::Context::default(), frame);
-            }
-            app.finish_direct_navigation_scan_for_test();
-            app.finish_page_identity_preparation_for_test();
-        };
-        let started = Instant::now() - Duration::from_secs(2);
-        env.auto_aspect.generation_started_at = Some(started);
-        env.last_input_at = Some(Instant::now());
-        let generation = env.items_generation;
-        select(&mut env, first);
-        assert_aspect_reload_guard(&mut env, started, generation);
+                app.finish_direct_navigation_scan_for_test();
+                app.finish_page_identity_preparation_for_test();
+            };
+            let started = Instant::now() - Duration::from_secs(2);
+            env.auto_aspect.generation_started_at = Some(started);
+            env.last_input_at = Some(Instant::now());
+            let generation = env.items_generation;
+            select(&mut env, favorite_first);
+            assert_aspect_reload_guard(&mut env, started, generation);
 
-        let input = Instant::now();
-        env.last_input_at = Some(input);
-        select(&mut env, second);
-        assert!(env.auto_aspect.generation_started_at.unwrap() >= input);
-        complete_aspect_route_samples(&mut env);
-        env.maybe_apply_auto_aspect(false);
-        assert_eq!(env.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+            let input = Instant::now();
+            env.last_input_at = Some(input);
+            select(&mut env, second);
+            assert!(env.auto_aspect.generation_started_at.unwrap() >= input);
+            complete_aspect_route_samples(&mut env);
+            env.maybe_apply_auto_aspect(false);
+            assert_eq!(env.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+        }
     }
 }
 
@@ -984,6 +1011,82 @@ fn auto_aspect_quick_folder_switch_is_navigation_despite_same_location_history()
         Some(started),
         "same slot and same physical list are Reload"
     );
+}
+
+#[test]
+fn auto_aspect_quick_folder_reselection_ignores_either_trailing_separator() {
+    for (selected_trailing, displayed_trailing) in [(true, false), (false, true)] {
+        let mut env = fixture(1);
+        env.settings.auto_fullscreen_image_folders = false;
+        let root = aspect_route_source(&env);
+        let displayed = if displayed_trailing {
+            with_trailing_separator(&root)
+        } else {
+            root.clone()
+        };
+        let selected = if selected_trailing {
+            with_trailing_separator(&root)
+        } else {
+            root
+        };
+        env.load_folder_and_finish_for_test(displayed.clone());
+        assert_eq!(
+            env.effective_folder().unwrap().as_os_str(),
+            displayed.as_os_str()
+        );
+        env.set_quick_folder_slot_target(QuickFolderSlotId::A, selected.clone());
+        env.active_quick_folder_slot = Some(QuickFolderSlotId::A);
+        let started = Instant::now() - Duration::from_secs(2);
+        env.auto_aspect.generation_started_at = Some(started);
+        env.last_input_at = Some(Instant::now());
+        let generation = env.items_generation;
+        assert!(env.start_quick_folder_slot_switch(QuickFolderSlotId::A, selected));
+        super::phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut env);
+        assert_aspect_reload_guard(&mut env, started, generation);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn auto_aspect_favorite_and_quick_folder_root_reselection_request_reload() {
+    // Only build the request: never enumerate a real drive/share or invoke its Shell handler.
+    for (left, right) in [
+        (r"C:\", "c:/"),
+        (r"C:\\", r"C:\"),
+        (r"\\server\share\", "//SERVER/SHARE"),
+        (r"\\?\UNC\server\share\", r"\\?\UNC\server\share"),
+    ] {
+        for (displayed, selected) in [(left, right), (right, left)] {
+            let mut env = fixture(1);
+            env.current_folder = Some(PathBuf::from(displayed));
+            env.active_quick_folder_slot = Some(QuickFolderSlotId::A);
+            let mut navigation = None;
+            let selected = PathBuf::from(selected);
+            let accepted = env
+                .dispatch_favorite_navigation_with_navigation(selected.clone(), &mut navigation)
+                .unwrap();
+            assert_eq!(
+                accepted.as_os_str(),
+                selected.as_os_str(),
+                "keep the saved/input spelling"
+            );
+            assert_eq!(
+                navigation.unwrap().auto_aspect_reset_cause,
+                AutoAspectResetCause::Reload
+            );
+            assert_eq!(
+                env.physical_request_auto_aspect_reset_cause(
+                    &PhysicalHistoryIntent::QuickFolder {
+                        slot: QuickFolderSlotId::A,
+                        expected_remembered: None
+                    },
+                    &selected,
+                    &StartupListIntent::ExplicitList,
+                ),
+                AutoAspectResetCause::Reload
+            );
+        }
+    }
 }
 
 #[test]

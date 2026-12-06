@@ -116,9 +116,9 @@ impl App {
                 .zip_nav
                 .as_ref()
                 .is_none_or(|nav| nav.current().is_empty())
-            && self
-                .effective_folder()
-                .is_some_and(|current| crate::folder_tree::path_eq(&current, &path));
+            && self.effective_folder().is_some_and(|current| {
+                crate::path_key::eq_keep_drive_ignoring_trailing_separators(&current, &path)
+            });
         let cause = if same_list {
             super::AutoAspectResetCause::Reload
         } else {

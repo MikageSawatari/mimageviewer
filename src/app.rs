@@ -38716,9 +38716,9 @@ impl App {
                     self.top_level_grid_view.surface(),
                     top_level_grid_view::TopLevelGridSurface::Folder
                 )
-                && self
-                    .effective_folder()
-                    .is_some_and(|current| crate::folder_tree::path_eq(&current, path))
+                && self.effective_folder().is_some_and(|current| {
+                    crate::path_key::eq_keep_drive_ignoring_trailing_separators(&current, path)
+                })
                 && self.rating_view_nav_stack.is_empty()
                 && self.top_level_grid_view.collection_session().is_none();
             if same_target {

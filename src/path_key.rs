@@ -69,12 +69,19 @@ pub fn eq_keep_drive(a: &Path, b: &Path) -> bool {
     normalize_keep_drive(a) == normalize_keep_drive(b)
 }
 
-/// Compare synthetic-location bases without interpreting verbatim dot components.
-/// Keep drive-relative `C:` distinct from rooted `C:\` while ignoring trailing separators.
-pub(crate) fn eq_synthetic_path_base(a: &Path, b: &Path) -> bool {
+/// Compare listing-selection spellings, ignoring trailing separators as well as case and
+/// separator direction. Keep drive-relative `C:` distinct from rooted `C:\` and retain
+/// UNC prefixes; do not resolve dot components, namespace aliases or filesystem links.
+pub(crate) fn eq_keep_drive_ignoring_trailing_separators(a: &Path, b: &Path) -> bool {
     a.has_root() == b.has_root()
         && normalize_keep_drive(a).trim_end_matches('/')
             == normalize_keep_drive(b).trim_end_matches('/')
+}
+
+/// Compare synthetic-location bases without interpreting verbatim dot components.
+/// Keep drive-relative `C:` distinct from rooted `C:\` while ignoring trailing separators.
+pub(crate) fn eq_synthetic_path_base(a: &Path, b: &Path) -> bool {
+    eq_keep_drive_ignoring_trailing_separators(a, b)
 }
 
 /// Standardize an accepted physical path without I/O or changing its identity.
@@ -307,6 +314,43 @@ mod tests {
     // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
     // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn auto_aspect_listing_path_comparison_preserves_drive_and_share_roots() {
+        for (left, right) in [
+            (r"C:\pics\", r"c:/PICS"),
+            (r"C:\", "c:/"),
+            (r"C:\\", r"C:\"),
+            (r"\\server\share\", "//SERVER/SHARE"),
+            (r"\\server\share\pics\", "//SERVER/SHARE/pics"),
+            (r"\\?\C:\pics\", r"\\?\C:\pics"),
+            (r"\\?\UNC\server\share\", r"\\?\UNC\server\share"),
+        ] {
+            let left = Path::new(left);
+            let right = Path::new(right);
+            assert!(eq_keep_drive_ignoring_trailing_separators(left, right));
+            assert!(eq_keep_drive_ignoring_trailing_separators(right, left));
+        }
+        for (left, right) in [
+            (r"C:", r"C:\"),
+            (r"C:\", r"D:\"),
+            (r"\\server\share\", r"\\server\other\"),
+            (r"\\server\share\", r"\\other\share\"),
+            (r"\\?\C:\pics\..\", r"\\?\C:\"),
+            (r"\\?\C:\pics\.\", r"\\?\C:\pics"),
+        ] {
+            assert!(!eq_keep_drive_ignoring_trailing_separators(
+                Path::new(left),
+                Path::new(right)
+            ));
+        }
+        // Existing DB/path equality keeps its original, stricter spelling policy.
+        assert!(!eq_keep_drive(
+            Path::new(r"C:\pics\"),
+            Path::new(r"C:\pics")
+        ));
+    }
 
     #[cfg(windows)]
     #[test]
