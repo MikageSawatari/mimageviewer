@@ -361,7 +361,9 @@ catalog seed より前に `auto_aspect.current` をこの値で初期化し、�
   `AutoAspectResetCause { Reload, Navigation }` を受け取る。
   - `Reload` (既定): reset 前の開始時刻をそのまま引き継ぐ (`None` は `None` のまま)。ファイル監視による内容の更新、
     最新の情報に更新、閲覧履歴・ブックマーク一覧の更新、Collection の空一覧 install 後の到着・再構築・削除通知、
-    Smart Folder / サブフォルダ展開の更新、warm PDF / EPUB の検証後の作り直しはこれ。再読み込みの直前までスクロールしていれば、
+    Smart Folder / サブフォルダ展開の更新と、設定変更 (重複表示・隠しファイル・Susie など)・並べ直し・ファイル名スタックの解除による
+    再走査、warm PDF / EPUB の検証後の作り直しはこれ。新規開始と更新が同じ走査の入口を共用する経路 (サブフォルダ展開・Smart Folder) では、
+    入口の中で理由を決めず、呼び出し側から受け取る (理由が無いときは `Reload`)。再読み込みの直前までスクロールしていれば、
     その入力は今までどおりガードに数える。
   - `Navigation`: 開始時刻を reset の時刻にし、移動を起こした操作 (それより前の入力) を数えない。
   - 理由は、移動か更新かを知っている**要求の作成側**が明示し、要求と一緒に一方向に運ぶ。`MainListNavigation` は常に `Reload` で作られ
