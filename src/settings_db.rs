@@ -294,8 +294,13 @@ pub struct SettingsDb {
     /// and after successful `save_full` commits, and read exclusively by
     /// `load_agent_permission` so authorization checks never fall back to SQLite.
     live_agent_permission: Mutex<(PermissionSnapshot, u64)>,
-    #[cfg(test)]
-    before_load_agent_permission_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+/// Test-only RAII guard holding `SettingsDb::inner` so cross-module tests can
+/// verify in-memory permission reads never wait on SQLite I/O.
+#[cfg(test)]
+pub(crate) struct InnerLockGuardForTest<'a> {
+    _guard: std::sync::MutexGuard<'a, Inner>,
 }
 
 // Allocate distinct permission epochs across reopened DB handles as well as commits.
@@ -733,8 +738,6 @@ impl SettingsDb {
                 last_saved_vst3_slots: None,
             }),
             live_agent_permission: Mutex::new((initial_permission, next_agent_permission_epoch())),
-            #[cfg(test)]
-            before_load_agent_permission_hook: Mutex::new(None),
         })
     }
 
@@ -1081,17 +1084,6 @@ impl SettingsDb {
     /// ReadOnly again after an intervening disable. Unrelated settings saves keep
     /// the epoch.
     pub fn load_agent_permission(&self) -> Result<(PermissionSnapshot, u64), SettingsDbError> {
-        #[cfg(test)]
-        {
-            let hook = self
-                .before_load_agent_permission_hook
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
-            if let Some(hook) = hook {
-                hook();
-            }
-        }
         let live = self
             .live_agent_permission
             .lock()
@@ -1099,15 +1091,13 @@ impl SettingsDb {
         Ok(*live)
     }
 
+    /// Test helper: acquire the SQLite `inner` mutex directly so cross-module
+    /// tests can verify in-memory permission reads never wait on SQLite I/O.
     #[cfg(test)]
-    pub(crate) fn set_before_load_agent_permission_hook_for_test(
-        &self,
-        hook: Option<Arc<dyn Fn() + Send + Sync>>,
-    ) {
-        *self
-            .before_load_agent_permission_hook
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = hook;
+    pub(crate) fn lock_inner_for_test(&self) -> InnerLockGuardForTest<'_> {
+        InnerLockGuardForTest {
+            _guard: self.inner.lock().unwrap(),
+        }
     }
 
     /// Publish a new live permission snapshot in memory without touching SQLite or
@@ -1506,7 +1496,6 @@ impl SettingsDb {
                 last_saved_vst3_slots: None,
             }),
             live_agent_permission: Mutex::new((initial_permission, next_agent_permission_epoch())),
-            before_load_agent_permission_hook: Mutex::new(None),
         })
     }
 }
@@ -4918,6 +4907,18 @@ pub(crate) fn take_global_db_for_mutation(
     Ok(())
 }
 
+/// Test helper: clone the active global `SettingsDb` handle for the current
+/// test `data_dir` without acquiring a settings-family lease.
+#[cfg(test)]
+pub(crate) fn global_db_for_test() -> Arc<SettingsDb> {
+    let guard = GLOBAL_DB.lock().unwrap();
+    let current_dir = crate::data_dir::get();
+    match guard.as_ref() {
+        Some((dir, arc)) if dir == &current_dir => Arc::clone(arc),
+        _ => panic!("global SettingsDb is not initialized for current test data_dir"),
+    }
+}
+
 /// テスト用: グローバル DB ハンドルをクリアする。
 ///
 /// `data_dir::set_test_override` で dir を切り替えた直後に呼ぶと、次の
@@ -5416,8 +5417,7 @@ mod tests {
     }
 
     #[test]
-    fn load_agent_permission_observes_concurrent_shrink_without_sqlite_fallback() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+    fn load_agent_permission_completes_without_sqlite_inner_lock_after_reopen_and_saves() {
         use std::sync::mpsc;
         use std::time::Duration;
 
@@ -5433,62 +5433,151 @@ mod tests {
             db.save_full(&initial).unwrap();
         }
 
-        // Reopen so the handle starts purely from the on-disk DB (the state where
-        // the old live=None -> release -> inner.lock() race window existed).
+        // Reopen without calling `publish_live_agent_permission()`.
+        // Under the old design (HEAD^), `live_agent_permission` stayed `None` after
+        // `open`, `save_full`, and `save_agent_permission`, so holding `inner`
+        // caused `load_agent_permission()` to block and time out at every stage below.
+        let db = Arc::new(SettingsDb::open(dir.path()).unwrap());
+        let load_while_inner_locked = |stage: &str| -> (PermissionSnapshot, u64) {
+            let inner_guard = db.inner.lock().unwrap();
+            let reader_db = Arc::clone(&db);
+            let (tx, rx) = mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                let _ = tx.send(reader_db.load_agent_permission());
+            });
+            let result = rx.recv_timeout(Duration::from_secs(2));
+            // Release `inner` before joining/asserting so a regression never hangs.
+            drop(inner_guard);
+            reader.join().unwrap();
+            result
+                .unwrap_or_else(|_| {
+                    panic!("load_agent_permission must not wait on SQLite inner lock ({stage})")
+                })
+                .unwrap()
+        };
+
+        // 1. Immediately after reopen, before any publish.
+        let admitted = load_while_inner_locked("immediately after reopen without publish");
+        assert_eq!(admitted.0.level, AgentLevel::ReadOnly);
+        assert!(admitted.0.thumbnails && admitted.0.sidecars);
+
+        // 2. After `save_full` commits to SQLite.
+        let updated = Settings {
+            agent_show_sidecars: false,
+            ..initial
+        };
+        db.save_full(&updated).unwrap();
+        let after_save_full = load_while_inner_locked("after save_full");
+        assert_eq!(after_save_full.0.level, AgentLevel::ReadOnly);
+        assert!(after_save_full.0.thumbnails && !after_save_full.0.sidecars);
+        assert_ne!(after_save_full.1, admitted.1);
+
+        // 3. After `publish_live_agent_permission` + `save_agent_permission`.
+        let shrunk = PermissionSnapshot {
+            thumbnails: false,
+            ..after_save_full.0
+        };
+        let shrunk_epoch = db.publish_live_agent_permission(shrunk);
+        assert_ne!(shrunk_epoch, after_save_full.1);
+        db.save_agent_permission(shrunk).unwrap();
+        let after_partial_save = load_while_inner_locked("after save_agent_permission");
+        assert_eq!(after_partial_save, (shrunk, shrunk_epoch));
+    }
+
+    #[test]
+    fn load_agent_permission_observes_concurrent_shrink_without_sqlite_fallback() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = TempDir::new().unwrap();
+        let initial = Settings {
+            agent_level: AgentLevel::ReadOnly,
+            agent_show_thumbnails: true,
+            agent_show_sidecars: true,
+            ..Settings::default()
+        };
+        {
+            let db = SettingsDb::create_new(dir.path()).unwrap();
+            db.save_full(&initial).unwrap();
+        }
+
+        // Reopen so the handle starts purely from the on-disk DB with zero prior
+        // `publish_live_agent_permission()` calls (the state where HEAD^ had
+        // `live_agent_permission == None`).
+        //
+        // No hook is placed inside `load_agent_permission()`: in the single-owner
+        // design there is no gap between checking `live` and reading SQLite (a hook
+        // before locking `live` would also observe `Some(shrunk)` in HEAD^, while a
+        // hook after reading `*live` would run after the snapshot was already copied).
+        // Instead, holding `inner` directly exposes HEAD^'s exact race:
+        //   1. `reader_before` sees `live == None`, releases `live`, and stalls on `inner`.
+        //   2. `publish_live_agent_permission(shrunk)` completes without locking `inner`.
+        //   3. Releasing `inner` lets `reader_before` read the stale pre-shrink SQLite row.
+        // Under the single-owner design, `reader_before` completes immediately before
+        // the shrink without touching `inner`, and `reader_after` immediately observes
+        // `(shrunk, shrunk_epoch)` while `inner` is still held and SQLite is unchanged.
         let db = Arc::new(SettingsDb::open(dir.path()).unwrap());
         let admitted = db.load_agent_permission().unwrap();
         assert_eq!(admitted.0.level, AgentLevel::ReadOnly);
         assert!(admitted.0.thumbnails && admitted.0.sidecars);
 
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let entered_tx = Mutex::new(entered_tx);
-        let release_rx = Mutex::new(release_rx);
-        let pause_once = AtomicBool::new(true);
-        db.set_before_load_agent_permission_hook_for_test(Some(Arc::new(move || {
-            if pause_once.swap(false, Ordering::AcqRel) {
-                let _ = entered_tx.lock().unwrap().send(());
-                let _ = release_rx
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(5));
-            }
-        })));
-
-        let reader_db = Arc::clone(&db);
-        let (result_tx, result_rx) = mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            let _ = result_tx.send(reader_db.load_agent_permission());
-        });
-
-        // Wait until the reader is paused inside load_agent_permission().
-        entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("reader should pause inside load_agent_permission");
-        db.set_before_load_agent_permission_hook_for_test(None);
-
-        // Shrink permission in memory while persistence has not written SQLite yet.
         let shrunk = PermissionSnapshot {
             thumbnails: false,
             sidecars: false,
             ..admitted.0
         };
-        let shrunk_epoch = db.publish_live_agent_permission(shrunk);
+
+        let inner_guard = db.inner.lock().unwrap();
+
+        let pre_db = Arc::clone(&db);
+        let (pre_tx, pre_rx) = mpsc::channel();
+        let reader_before = std::thread::spawn(move || {
+            let _ = pre_tx.send(pre_db.load_agent_permission());
+        });
+        let pre_result = pre_rx.recv_timeout(Duration::from_secs(2));
+
+        // Shrink permission in memory while `inner` is still held and SQLite has
+        // not been written yet.
+        let pub_db = Arc::clone(&db);
+        let (pub_tx, pub_rx) = mpsc::channel();
+        let publisher = std::thread::spawn(move || {
+            let _ = pub_tx.send(pub_db.publish_live_agent_permission(shrunk));
+        });
+        let shrunk_epoch_result = pub_rx.recv_timeout(Duration::from_secs(2));
+
+        let post_db = Arc::clone(&db);
+        let (post_tx, post_rx) = mpsc::channel();
+        let reader_after = std::thread::spawn(move || {
+            let _ = post_tx.send(post_db.load_agent_permission());
+        });
+        let post_result = post_rx.recv_timeout(Duration::from_secs(2));
+
+        // Release `inner` before joining and asserting so a regression never hangs.
+        drop(inner_guard);
+        reader_before.join().unwrap();
+        publisher.join().unwrap();
+        reader_after.join().unwrap();
+
+        let shrunk_epoch = shrunk_epoch_result
+            .expect("publish_live_agent_permission must not wait on SQLite inner lock");
         assert_ne!(shrunk_epoch, admitted.1);
 
-        // Hold `inner` while releasing the reader to prove authorization reads do not
-        // fall back to SQLite or wait on `inner`, and never return the pre-shrink grant.
-        let inner_guard = db.inner.lock().unwrap();
-        release_tx.send(()).unwrap();
-        let observed = result_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("load_agent_permission must not wait on SQLite inner lock")
+        let pre_observed = pre_result
+            .unwrap_or_else(|_| {
+                let late = pre_rx.try_recv().ok();
+                panic!(
+                    "load_agent_permission stalled on SQLite inner lock across shrink \
+                     (HEAD^ live==None race; late return after inner release: {late:?})"
+                );
+            })
             .unwrap();
-        drop(inner_guard);
-        reader.join().unwrap();
+        assert_eq!(pre_observed, admitted);
 
-        assert_eq!(observed, (shrunk, shrunk_epoch));
-        assert_ne!(observed, admitted);
+        let post_observed = post_result
+            .expect("load_agent_permission after shrink must not wait on SQLite inner lock")
+            .unwrap();
+        assert_eq!(post_observed, (shrunk, shrunk_epoch));
+        assert_ne!(post_observed, admitted);
 
         // SQLite still holds the pre-shrink values until the worker persists them,
         // and persisting does not advance epoch a second time or roll it back.
