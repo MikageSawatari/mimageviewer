@@ -1,7 +1,37 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
 2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `ui-requests-5150`。
-正本 [設計 r5](breadcrumb-999-plan.md) に沿った実装を反映した。commit `144307c3b` の共有 runner コンパイルで egui API の不整合を検出し、下記の修正を反映した。修正後のコンパイル・テストは共有 runner の再確認待ち。
+正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。commit `144307c3b` の共有 runner コンパイルで検出した egui API 不整合の修正に続き、独立実装レビュー r1 の P2 2件を修正した。修正後のコンパイル・テスト・再レビューは確認待ち。
+
+## 追補: 独立実装レビュー r1 の P2 2件への対応
+
+利用者から渡された `999-impl-review-r1.md`（Sol / xhigh、総合判定 ACCEPT WITH CHANGES）を全文確認した。以下は指摘への実装修正と実装者のソース照合であり、修正後の独立レビュー結果ではない。
+
+- **P2: フォールバック入力の編集中に TextEdit が消える。** `src/ui_main.rs` の表示判定を、開始経路によらない実フォーカスと既存 IME 復帰契約も見る形へ修正。文字列が現在のパスに一致しても入力欄を描き続ける。右クリックメニューの所有中とメニューだけを閉じる Esc も入力欄を維持し、Esc 後はフォーカスを戻す。フォールバック入力に復帰用の編集状態は作らず、従来どおり Esc／フォーカス喪失で入力文字列を戻さない。入力域から始める `address_breadcrumb_edit` の場所・世代による復帰規則は維持。
+- **P2: 「…」の上下キーが仮想行の可視端を越えられない。** `src/ui_main/address_breadcrumb.rs` の `MenuScrollState` / `MenuRowNavigation` に、候補メニューと祖先メニューの ScrollArea 設定・可視端判定・キー消費・`move_focus(None)`・次 pass のフォーカス／offset を共通化。実 clip と overscan を区別し、候補メニューの Ready 採用時の一回だけの reveal も維持。「…」の状態は実 popup ID と結び付けた Context の一時データだけに持ち、閉鎖・開き直しでは捨てる。列挙や App の新しい状態は追加していない。
+- `docs/breadcrumb-999-plan.md` は r6 とし、§2.1・§2.2 の入力維持／復帰規則、§2.4 の祖先メニューと共通のキー処理を更新。`docs/keymap-spec.md` の部品内固定入力にも祖先メニューを明記。
+
+追加テストの完全名（すべて実行待ち）:
+
+- `app::tests::address_breadcrumb_tests::fallback_matching_current_path_keeps_editor_for_more_text`
+- `app::tests::address_breadcrumb_tests::fallback_matching_current_path_enter_reaches_worker_navigation`
+- `app::tests::address_breadcrumb_tests::fallback_matching_path_context_menu_escape_keeps_editor`
+- `app::tests::address_breadcrumb_tests::fallback_matching_path_keeps_editor_for_helper_focus_recovery`
+- `app::tests::address_breadcrumb_tests::fallback_matching_path_returns_to_breadcrumbs_after_focus_ends`
+- `ui_main::address_breadcrumb::tests::breadcrumb_overflow_keyboard_crosses_visible_edges_and_reopens_at_start`
+
+入力テストは、非一致の入力欄を実クリックし、現在のパスまで1文字ずつ入力して、一致した後の pass に追加入力／Enter を配送する。メニュー Esc・復帰契約・通常の Esc／フォーカス喪失も検査。「…」のテストは80階層のうち実可視端から ↓12回・↑8回を連続入力し、各移動後のフォーカス ID と実表示域への矩形包含、Enter の選択、再オープン時の先頭表示、列挙要求が無いことを確認する。既存の候補メニューの可視端・Ready reveal・wheel 後の位置保持のテストも、同じ共通処理へ追従した。
+
+egui API は vendor の公開定義を確認した。新たに使う `Ui::next_auto_id` は `vendor/egui/src/ui.rs:934`、popup ID／開閉照合は `vendor/egui/src/containers/popup.rs:722`・`736`、`ScrollAreaOutput` の module 公開は `vendor/egui/src/containers/mod.rs:17`、`Memory::has_focus` は `vendor/egui/src/memory/mod.rs:905`、IME 復帰契約は `crates/egui-ime/src/lib.rs:409`。共通処理の `show_rows`・`clamped_offset`・`move_focus` は既存の公開 API を再利用し、private API や非推奨 `Id::new` は使わない。警告基準ファイルは変更しない。
+
+この追補では `cargo fmt`（引数なし）と `git diff --check` は成功。cargo のビルド・テスト・check・clippy、warning gate、製品 exe、commit は実行していない。コンパイル・テスト・修正後の独立レビューは共有 runner／統括側へ引き継ぐ。
+
+今回の runner filter（後述の広い関連範囲も引き続き有効）:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(ui_main::address_breadcrumb::tests::) | test(app::tests::address_breadcrumb_tests::) | test(ui_main::toolbar_bg_menu_1876_tests::) | test(ui_main::section207_tests::) | test(app::pinned_search::history_tests::) | test(app::tests::typing::)'
+cargo nextest run -p mimageviewer --test integration -E 'test(ui_snapshot::folder_address_breadcrumb_light)'
+```
 
 ## 追補: 共有 runner のコンパイルエラーへの対応
 
@@ -60,7 +90,7 @@ snapshot は PNG 生成・確認が未実施なら、後述の `UPDATE_SNAPSHOTS
 - native ZIP の列挙開始は `zip_nav` を外し（`src/app.rs:42884`）、`current_folder` と `address` を ZIP のパスへ先行更新する（同 `42936`、`42941`）。設計の「読み込み中は説明文字列で自然に除外」という前提には、この経路だけ例外があった。既存 `zip_enumerate_pending.zip_path` と `current_folder` が一致する場合も仮想末端と判定することで、表示条件を足さず、拡張子・syscall・新しい状態・操作制限を使わず補完した。
 - `update_zip_nav_address` の実呼出し2箇所（`src/app.rs:43641`、`44115`）は、初回採用の `install_loading_items_inner` または階層再構築の `install_new_items` を通り、共通の `install_new_items_inner` で世代が進む（同 `49003`）。同 helper 自体への編集リセットは不要。実採用と同じ順序の重なりテストを置いた。
 - 履歴 ▼ は旧 TextEdit suffix と不可分だったため、階層表示専用の popup 描画入口を追加。入力の予約を作らず、旧 TextEdit の履歴経路は維持した。
-- 実装担当が作業中に別コンテキストで行った自己確認 (正式の独立レビューではない) で、P2 2件 (履歴付き横間隔の予約漏れ、ZIP 待機中の末端誤判定) と履歴 helper・入力域の上下余白の接続を直した。正式の独立レビュー (実装者とは別の Sol / xhigh) はこの後に統括側で行う。ビルド・テスト・実機確認の結果ではない。
+- 初回実装中の別コンテキストの自己確認 (正式の独立レビューではない) で、履歴付き横間隔の予約漏れ、ZIP 待機中の末端誤判定、履歴 helper・入力域の上下余白の接続を直した。その後、統括から正式の独立実装レビュー r1 (Sol / xhigh、ACCEPT WITH CHANGES) を受領し、今回の P2 2件への対応を上の追補に記録した。修正後の独立レビュー結果は未受領。いずれもビルド・テスト・実機確認の結果ではない。
 
 ## 実施済み・未確認
 

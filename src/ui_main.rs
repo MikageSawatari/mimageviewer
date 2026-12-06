@@ -18574,6 +18574,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let local_search_active =
             self.show_search_bar || self.search_filter.is_some() || self.search_pending.is_some();
         let breadcrumb_segments = if self.address_breadcrumb_edit.is_none()
+            && !ctx.memory(|memory| memory.has_focus(address_id))
+            && crate::ime_focus::recovering_text_input(ctx) != Some(address_id)
+            && !egui::Popup::is_id_open(ctx, address_id.with("popup"))
+            && !edit_menu_owned_escape
             && !search_active
             && !local_search_active
             && !snapshot_active
@@ -19630,20 +19634,17 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                     }
                                                 }
                                             }
-                                            if self.address_breadcrumb_edit.is_some() {
-                                                if edit_menu_escape {
-                                                    crate::ime_focus::request_singleline_focus(
-                                                        &resp,
-                                                    );
-                                                    self.address_has_focus = true;
-                                                } else if !resp.context_menu_opened()
-                                                    && (escape_pressed || !resp.has_focus())
-                                                {
-                                                    self.finish_address_breadcrumb_edit();
-                                                    self.finish_text_input_submit(ctx, resp.id);
-                                                    self.address_has_focus = false;
-                                                    ctx.request_repaint();
-                                                }
+                                            if edit_menu_escape {
+                                                crate::ime_focus::request_singleline_focus(&resp);
+                                                self.address_has_focus = true;
+                                            } else if self.address_breadcrumb_edit.is_some()
+                                                && !resp.context_menu_opened()
+                                                && (escape_pressed || !resp.has_focus())
+                                            {
+                                                self.finish_address_breadcrumb_edit();
+                                                self.finish_text_input_submit(ctx, resp.id);
+                                                self.address_has_focus = false;
+                                                ctx.request_repaint();
                                             }
                                         },
                                     );

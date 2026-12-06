@@ -159,6 +159,45 @@ impl Frames {
         assert_eq!(range.end.0, self.env.address.chars().count());
     }
 
+    fn assert_fallback_editor(&self) {
+        assert!(self.env.address_breadcrumb_edit.is_none());
+        assert!(self.rect(address_id()).is_some());
+        assert!(self.rect(activation_id()).is_none());
+        assert_eq!(
+            self.ctx.memory(|memory| memory.focused()),
+            Some(address_id())
+        );
+        assert_eq!(egui_ime::focused_text_input(&self.ctx), Some(address_id()));
+    }
+
+    fn type_current_path_in_fallback_editor(&mut self) -> String {
+        let current = self
+            .env
+            .effective_folder()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        self.env.address = "unresolved address draft".into();
+        self.tick(Vec::new());
+        let pos = self.rect(address_id()).unwrap().center();
+        self.tick(click(pos, egui::PointerButton::Primary));
+        self.tick(key_pair(
+            egui::Key::A,
+            egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+        ));
+        let mut typed = String::new();
+        for ch in current.chars() {
+            typed.push(ch);
+            self.tick(vec![egui::Event::Text(ch.to_string())]);
+            assert_eq!(self.env.address, typed);
+            self.assert_fallback_editor();
+        }
+        // The next pass used to replace this focused editor with breadcrumbs.
+        self.tick(Vec::new());
+        self.assert_fallback_editor();
+        current
+    }
+
     fn activate(&mut self, button: egui::PointerButton) {
         let pos = self.rect(activation_id()).unwrap().center();
         self.tick(click(pos, button));
@@ -469,6 +508,98 @@ fn explanatory_address_keeps_existing_text_input_operation() {
     assert_eq!(h.env.address, "fallback edit");
     assert!(h.env.address_breadcrumb_edit.is_none());
     assert!(h.env.checked.is_empty());
+}
+
+#[test]
+fn fallback_matching_current_path_keeps_editor_for_more_text() {
+    let mut h = Frames::new();
+    let selected = h.env.selected;
+    let generation = h.env.items_generation;
+    let current = h.type_current_path_in_fallback_editor();
+    h.tick(vec![egui::Event::Text("_draft".into())]);
+    h.assert_fallback_editor();
+    assert_eq!(h.env.address, format!("{current}_draft"));
+    assert_eq!(h.env.selected, selected);
+    assert_eq!(h.env.items_generation, generation);
+    assert!(h.env.fullscreen_idx.is_none());
+    h.tick(key_pair(egui::Key::Escape, egui::Modifiers::NONE));
+    assert_eq!(
+        h.env.address,
+        format!("{current}_draft"),
+        "fallback edits have no breadcrumb entry to restore"
+    );
+}
+
+#[test]
+fn fallback_matching_current_path_enter_reaches_worker_navigation() {
+    let mut h = Frames::new();
+    let current = h.type_current_path_in_fallback_editor();
+    let before = folder_scan::caller_scan_count_for_test();
+    h.tick(key_pair(egui::Key::Enter, egui::Modifiers::NONE));
+    assert!(h.env.direct_navigation_scan_pending());
+    assert_eq!(folder_scan::caller_scan_count_for_test(), before);
+    assert!(h.env.fullscreen_idx.is_none());
+    h.env.finish_direct_navigation_scan_for_test();
+    assert_eq!(h.env.effective_folder().unwrap().to_string_lossy(), current);
+    assert!(h.env.address_breadcrumb_edit.is_none());
+}
+
+#[test]
+fn fallback_matching_path_context_menu_escape_keeps_editor() {
+    let mut h = Frames::new();
+    let current = h.type_current_path_in_fallback_editor();
+    let pos = h.rect(address_id()).unwrap().center();
+    h.tick(click(pos, egui::PointerButton::Secondary));
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.ctx
+        .memory_mut(|memory| memory.surrender_focus(address_id()));
+    h.tick(Vec::new());
+    assert!(h.rect(address_id()).is_some());
+    assert!(h.rect(activation_id()).is_none());
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.tick(key_pair(egui::Key::Escape, egui::Modifiers::NONE));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    h.tick(key_pair(
+        egui::Key::A,
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+    ));
+    h.tick(vec![egui::Event::Text(format!("{current}_after_menu"))]);
+    h.assert_fallback_editor();
+    assert_eq!(h.env.address, format!("{current}_after_menu"));
+}
+
+#[test]
+fn fallback_matching_path_keeps_editor_for_helper_focus_recovery() {
+    let mut h = Frames::new();
+    let current = h.type_current_path_in_fallback_editor();
+    let selected = h.env.selected;
+    h.ctx
+        .memory_mut(|memory| memory.surrender_focus(address_id()));
+    h.tick(key_pair(egui::Key::ArrowLeft, egui::Modifiers::NONE));
+    h.assert_fallback_editor();
+    assert_eq!(h.env.address, current);
+    assert_eq!(h.env.selected, selected);
+}
+
+#[test]
+fn fallback_matching_path_returns_to_breadcrumbs_after_focus_ends() {
+    for escape in [false, true] {
+        let mut h = Frames::new();
+        let current = h.type_current_path_in_fallback_editor();
+        if escape {
+            h.tick(key_pair(egui::Key::Escape, egui::Modifiers::NONE));
+        } else {
+            h.tick(click(
+                egui::pos2(1590.0, 890.0),
+                egui::PointerButton::Primary,
+            ));
+        }
+        h.tick(Vec::new());
+        assert_eq!(h.env.address, current);
+        assert!(h.env.address_breadcrumb_edit.is_none());
+        assert!(h.rect(address_id()).is_none());
+        assert!(h.rect(activation_id()).is_some());
+    }
 }
 
 #[test]

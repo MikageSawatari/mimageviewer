@@ -1,7 +1,8 @@
 # §1.999 場所の階層ボタン (パンくず) の設計
 
-- 状態: 設計 r5 (2026-12-07)。利用者判断 Q1〜Q3 はすべて決定 (§8)。Sol の設計レビュー r1 (ACCEPT WITH CHANGES、P2 7 件・P3 1 件) と確認レビュー r2 (ACCEPT WITH CHANGES、P2 4 件: 編集開始の手順・初回フォーカスの矢印保護・キーの持ち主・メニューの ↑↓ の競合) と r3 確認 (ACCEPT WITH CHANGES、P2 1 件: 文字入力のフォーカス契約の登録) を反映済み。
-- 実装: 2026-12-07 に反映。実装担当の自己確認の指摘を修正済み、正式の独立レビュー・コンパイル・テスト・PNG生成はこれから。実装記録は §11、全ファイル・テスト名・実行 filter は [引き継ぎ](breadcrumb-999-handoff.md)。
+- 状態: 設計 r6 (2026-12-07)。利用者判断 Q1〜Q3 はすべて決定 (§8)。Sol の設計レビュー r1 (ACCEPT WITH CHANGES、P2 7 件・P3 1 件) と確認レビュー r2 (ACCEPT WITH CHANGES、P2 4 件: 編集開始の手順・初回フォーカスの矢印保護・キーの持ち主・メニューの ↑↓ の競合) と r3 確認 (ACCEPT WITH CHANGES、P2 1 件: 文字入力のフォーカス契約の登録) を r5 までに反映済み。
+- r6 は独立実装レビュー r1 の P2 2件と利用者の修正方針を反映し、フォールバック入力のフォーカス保持と「…」の仮想行のキー移動を明確化した。
+- 実装: 2026-12-07 に反映。独立実装レビュー r1 は ACCEPT WITH CHANGES。指摘2件の修正を反映し、再レビュー・共有 runner のコンパイル／テスト／PNG確認待ち。実装記録は §11、全ファイル・テスト名・実行 filter は [引き継ぎ](breadcrumb-999-handoff.md)。
 - 要件の正本: [next-release-backlog.md §1.999](next-release-backlog.md)。ZipPla は操作仕様の参考だけで、コードは使わない (§9)。
 - 関係する文書: [ui-responsiveness.md §4](ui-responsiveness.md#4-新機能追加時のチェックリスト)、[virtual-folders.md](virtual-folders.md)、[ui-sync-853-plan.md](ui-sync-853-plan.md) (直接移動の worker)、[folder-tree-children-indicator-plan.md](folder-tree-children-indicator-plan.md) (左ツリーの子フォルダ列挙)。
 
@@ -29,7 +30,8 @@
 - 編集は Enter (今の確定処理)・Esc・フォーカスを失う、のどれかで終わる。Esc とフォーカス喪失では、編集に入ったときの一覧がまだ今の一覧 (`effective_folder()` と `items_generation` の両方が入ったときと同じ) なら `App::address` を入る前の文字列に戻す。どちらかが変わっていれば、移動・一覧の採用側が書いた文字列をそのまま残す (r1 レビュー P2-2: ZIP の非同期列挙の採用は `effective_folder()` を変えずに `update_zip_nav_address` で場所欄を書き換えるので、場所だけでは区別できない)。実装時に、場所欄を書き換える一覧の採用 (`update_zip_nav_address` を含む) が `items_generation` を進めることをコードで確かめ、進めない経路があれば、その採用の時点で編集を終える (戻さない) 形にする。ZIP の採用と編集が重なるテストを置く。
 - 入力欄の右クリックメニュー (`singleline_text_edit_context_menu`) が開いている間は、フォーカスが欄から離れても編集を終えない。メニューだけを閉じる Esc でも編集を終えない (coding-conventions の popup の Esc の規則)。
 - 編集の状態は場所欄の描画の中だけで読む。場所欄が描かれない間 (全画面・モーダル等) に `Some` が残っても害はなく、次に場所欄を描いた描画でフォーカスが無く、メニューも開いていなければ、フォーカス喪失として終える。
-- 編集中の状態は `App::address_breadcrumb_edit: Option<AddressBreadcrumbEdit>` の 1 つだけ。`AddressBreadcrumbEdit { entry_address: String, entry_folder: Option<PathBuf>, entry_items_generation: u64 }`。表示は「`Some` か、§2.2 を満たさないなら入力欄」で毎フレーム導出し、bool を別に持たない。
+- 編集中の状態は `App::address_breadcrumb_edit: Option<AddressBreadcrumbEdit>` の 1 つだけ。`AddressBreadcrumbEdit { entry_address: String, entry_folder: Option<PathBuf>, entry_items_generation: u64 }`。表示は同状態と実フォーカス・既存 IME 復帰契約・入力欄の右クリックメニューの所有から §2.2 に従って毎フレーム導出し、bool を別に持たない。
+- 説明・未確定パスなどのフォールバック入力からの編集も、入力欄にフォーカスがある間は文字列が今の場所と一致しても入力欄を保つ。右クリックメニュー中と、それだけを閉じる Esc でも保ち、Esc 後は入力欄のフォーカスを戻す。フォールバック編集に復帰用の `address_breadcrumb_edit` は作らず、Esc／フォーカス喪失で文字列を開始前へ戻さない（従来の入力欄の規則を維持）。前記の場所・世代に基づく戻しは、入力域から編集に入り開始時の文字列を保存してある場合にだけ適用する。
 - 今の使い方との違い (利用者は承知の上で決定): これまでは欄のどこをクリックしてもカーソルが置かれたが、階層ボタンの表示では、左側の階層名のクリックはその場所への移動、矢印のクリックはメニューになる。入力に入るのは入力域のクリックだけ。
 
 入力に入る経路の扱い:
@@ -49,7 +51,7 @@
 
 次をすべて満たすときだけ階層ボタンを出す。満たさなければ入力欄を出す (説明の文字列を今どおり見せる)。
 
-1. `address_breadcrumb_edit` が `None`
+1. `address_breadcrumb_edit` が `None` で、入力欄の id にフォーカスがない。既存 IME helper の次 pass 限りの復帰契約が入力欄を所有するとき、右クリックメニューが開いているとき、そのメニューだけを閉じる Esc の pass も入力欄を保つ。どの経路で入力欄の編集を始めたかには依存しない。
 2. `effective_folder()` が `Some(path)`
 3. `App::address` が `path.to_string_lossy()` と一致する (場所欄が「今の場所のパスそのもの」を表示しているときだけ、そのパスを階層に分けて描く)
 4. 検索中でない (`render_address_bar` の既存の `search_active` / `local_search_active`)、スナップショットでない
@@ -73,6 +75,7 @@
 - 各ボタンの幅を測り、入力域の最低幅を引いた残りに、右端 (今の場所) から左へ詰めて入る分だけ出す。入らない先頭側の階層は 1 つの「…」ボタンにまとめ、押すとそれらの階層を上から並べたメニューを出す (選ぶとその場所へ移動)。ZipPla は先頭側を隠すだけだが、mIV では隠した階層にも届くようにする。
 - 今の場所だけでも入らないときは、その表示名を省略記号付きで縮め、hover で全文を出す。
 - 各階層のボタンの hover はその階層のフルパス。
+- 「…」のメニューも §2.5 と同じ `show_rows` の仮想化と可視端のキー移動を使う。スクロール要求・次行フォーカス・`move_focus(None)` を共通化する。状態は実際の popup が開いている間だけ Context の一時データに保持し、閉鎖／再オープン時は捨てる。列挙 owner や App の新しい状態は作らない。
 
 ### 2.5 矢印のメニューとサブメニュー (Q2、利用者決定)
 
@@ -174,6 +177,8 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 - 2026-12-06: 本書 r1 (推奨案の前提)。同日、Q1・Q2 の利用者決定と ZipPla の調査を反映して r2。2026-12-07 に Q3 の決定を反映し、Sol の設計レビュー r1 を反映して r3、確認レビュー r2 を反映して r4 (編集開始は同じ描画での差し替えをやめ、クリックの次の描画から入力欄にする)。
 
 ## 11. 実装記録（2026-12-07、共有 runner 確認待ち）
+
+- 独立実装レビュー r1（Sol / xhigh、ACCEPT WITH CHANGES）を利用者から受領。P2 2件に対応し、フォールバック入力も実フォーカス・既存復帰契約・メニュー所有で維持するよう §2.1／§2.2 を修正。「…」と候補メニューの仮想行のキー処理を共通化した。App の状態や永続データは増やさず、祖先メニューのスクロール状態は実 popup の寿命にだけ束縛する。実入力の追加6テストと runner filter は [引き継ぎ](breadcrumb-999-handoff.md) の r1 追補を参照。修正後の独立レビュー・コンパイル・テストの結果は未受領。
 
 - 設定・DB は追加していない。`address_breadcrumb_edit` と `breadcrumb_listings` は main の一時状態だけ。編集開始は release pass に全文選択を store し、id 版 IME helper で focus filter と文字入力契約を同時登録する。TextEdit は次 pass から描く。
 - 最終階層の種別は既存の ZIP nav・変換元 override・EPUB lease・採用済みの directory scan/mtime・PDF rows/Document projection から導出する。拡張子や追加 syscall では判定しない。
