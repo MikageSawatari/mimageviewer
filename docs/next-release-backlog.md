@@ -795,7 +795,7 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.418 名前に拡張子を含む実フォルダを、本の分類が書庫 / 文書として扱う — §1.417 のコードレビューで発見 (2026-10-23)
 
-- 状態: **修正済み・master との競合解消済み (master c2ee3c3d7、未取り込み)**。利用者決定で v5.15.0 に master へ取り込む。今回のマージ後のビルド・テストは設計担当が行う。
+- 状態: **修正済み・master との競合解消済み (master c2ee3c3d7、未取り込み)**。利用者決定で v5.15.0 に master へ取り込む。3a9b56642 で関連 nextest 2390 件すべて成功 (設計担当が実行)。競合解消と追加修正 (File 証拠の伝播・拒否順の復元) の独立レビュー (Sol / xhigh) は ACCEPT、detached の経路は構造的修正に合意 (AGREE)。実機での観測なし。
 - 競合解消 2026-12-06 (担当: 確認セッション、fix-418-extension-folders、未取り込み): master c2ee3c3d7 の auto-aspect reset cause・見開きの採用済み分類・container復元の resolve_optional 構造を保ち、走査で確定した PhysicalSourceKind を渡す。§1.897・§1.988 の master 側を保持する。
   両側の plain_folder_spread 回帰を残し、全 page_order_locked_for_items 呼び出しと自動マージ部分を静的照合。今回 cargo・製品起動・commit は未実施。実行での確認は設計担当が行う。
 - 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。`ProjectionRecipe::for_physical` (`book_materialization.rs`) と `physical_page_order_locked` (app.rs) は拡張子だけで判定し、ディレクトリかどうかを見ない。§1.849 の 77773f47a で走査済みのディレクトリを分けたが、bb8fbfe2d で「§1.418 の先送りを維持」として取り消され、`book_preferred_loaded_extension_named_folders_do_not_write_or_record_undo` が今の挙動を固定している。直し方は採用時の走査済みの種類 (`folder_signature.is_some()`) を型で渡す形 (新しいファイル照会は不要)。直すと実フォルダ `x.zip` 等の見開きの既定・並べ替え・本を優先する評価・Remote の判定が変わるので相談。
