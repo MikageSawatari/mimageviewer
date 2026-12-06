@@ -6351,7 +6351,7 @@ mod tests {
             navigation_reuses_exact_presentation_without_full_prepare_and_pin_mutation_invalidates_it();
             external_page_write_prevents_retained_collection_navigation_reuse();
             external_edit_during_preflight_restarts_navigation_instead_of_ending_it();
-            physical_child_carries_reusable_thumbnail_payload_back_to_root();
+            auto_aspect_physical_child_carries_reusable_thumbnail_payload_back_to_root();
             navigation_root_reuses_only_when_thumbnail_sources_are_identical();
         });
     }

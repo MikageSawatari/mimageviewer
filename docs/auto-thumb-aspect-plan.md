@@ -357,15 +357,38 @@ catalog seed より前に `auto_aspect.current` をこの値で初期化し、�
   **それより後の入力だけ**を数える。移動後にスクロール・キー・クリックをすれば、今までどおり 500ms 保留する。
   reset を通っていない状態 (`None`) は全入力を数える。park / restore / bundle 移動では他の判定状態と一緒に運び、
   復元時に新しい時刻へ付け替えない (復元後は全入力を数える保守側)。
-  **同じ一覧の再読み込み** (ファイル監視による内容の更新、最新の情報に更新、Collection の空一覧 install 後の到着や再構築) は
-  移動ではないので、reset 前の開始時刻を引き継ぐ。再読み込みの直前までスクロールしていれば、その入力は今までどおりガードに数える。
-  「同じ一覧か」は判定状態の持ち主が決める: `AutoAspectState::listing_key` に前回 reset した一覧の識別子 (フォルダ・書庫のパス、
-  または Collection root の ID) を覚え、reset のたびに `App::auto_aspect_listing_key()` (前回値キャッシュの対象と同じ情報源) と比べる。
-  呼び出し元から「移動か再読み込みか」を渡す案は、ZIP / PDF の待ち画面が列挙の完了前に `current_folder` を書庫のパスへ
-  書き換えるため「移動前と移動後のパスの比較」が書庫を開く移動を再読み込みと誤り、判断も呼び出し元ごとに散らばるので採らなかった
-  (検収で判明)。
-  ドライブ一覧のように reset を通らずに一覧を差し替える経路があるため、一覧の差し替えの共通の入口 `install_new_items_inner` で、
-  その時点の一覧が `listing_key` と違えば `listing_key` を外す (A → ドライブ一覧 → A の再訪を再読み込みと誤らない、独立レビュー 2 回目の P2)。
+- **開始時刻を新しくするのは「利用者が別の一覧へ移った」reset だけ**。reset は typed な理由
+  `AutoAspectResetCause { Reload, Navigation }` を受け取る。
+  - `Reload` (既定): reset 前の開始時刻をそのまま引き継ぐ (`None` は `None` のまま)。ファイル監視による内容の更新、
+    最新の情報に更新、閲覧履歴・ブックマーク一覧の更新、Collection の空一覧 install 後の到着・再構築・削除通知、
+    Smart Folder / サブフォルダ展開の更新、warm PDF / EPUB の検証後の作り直しはこれ。再読み込みの直前までスクロールしていれば、
+    その入力は今までどおりガードに数える。
+  - `Navigation`: 開始時刻を reset の時刻にし、移動を起こした操作 (それより前の入力) を数えない。
+  - 理由は、移動か更新かを知っている**要求の作成側**が明示し、要求と一緒に一方向に運ぶ。`MainListNavigation` は常に `Reload` で作られ
+    (`capture_main_list_navigation`)、移動の要求だけが `with_auto_aspect_navigation()` で指定する。採用口
+    `adopt_main_list_navigation_with_completion` は履歴の種類を見ずに、受け取った理由を install の境界 (`MainListInstallBoundary`) と
+    `SidecarLoadContinuation` へ渡すだけにする。ZIP の列挙待ち (`ZipEnumeratePending`) と PDF / EPUB の未採用要求
+    (`PdfOpenPhase::ColdCandidate`) は理由を pending に持ち、完了時の採用へ渡す。書庫・フォルダの open は、既存の typed な意図
+    (`StartupListIntent` の明示の入口 = `enters_folder_list` と同じ分類、`FolderOpenScanPurpose`) から理由を取る。
+  - **付け漏れは従来どおりの側に倒れる**: 理由を指定し忘れた移動は `Reload` になり、移動の操作に 500ms ガードが残る (高速化が効かない
+    だけで、§1 の要件は弱めない)。逆に `Navigation` を誤って付けると操作直後の入力がガードから外れるので、付けるのは移動だと
+    要求の作成側が知っている経路だけにする。
+  - 二段階で採用する経路では、`Navigation` は最初の採用だけに使う。warm PDF / EPUB は列挙完了前に先行採用し、
+    `PdfOpenPhase::CommittedVerification` でページ数が違えば同じ文書を作り直すが、この作り直しは `Reload`。Collection の空一覧 → 到着も同じ。
+  - `Navigation` にしている入口: グリッドからのフォルダ・書庫 (ZIP / PDF / EPUB) を開く操作、フォルダツリー、場所メニュー・アドレスへのジャンプ、
+    ドライブ移動、履歴の戻る・進む、兄弟フォルダ移動・親へ戻る、クイックフォルダの別スロット・別一覧への切り替え、ブックマーク・閲覧履歴の
+    入口と行を開く操作、Collection を開く・別の本へ移る・検索から出る、★一覧 / Collection の明示の open、Smart Folder への移動、
+    サブフォルダ展開の開始・復帰、★固定の範囲から本・文書を開く操作、起動時の初期一覧の採用。
+  - `Reload` のまま (従来どおり 500ms が残る) と決めた移動: Ctrl+G の検索ビュー内の掘り下げ・再投影 (`global_search_ui.rs`) と、
+    検索中の保存グループの入口 (`saved_group_actions.rs`)。どちらも同じ内容の再適用と同じ経路を通り、要求の時点で区別できないので保守側に置く。
+    ドライブ一覧・ZIP 内の階層の差し替え・★固定の行の直接復元のように、そもそも判定状態を reset しない経路は変えない (理由を付けるためだけの
+    reset は足さない)。
+  - 経緯: 当初は呼び出し元で「移動前と移動後のパス」を比べたが、ZIP / PDF の待ち画面が列挙の完了前に `current_folder` を書庫のパスへ
+    書き換えるので、書庫を開く移動を再読み込みと誤った (検収で判明)。次に判定状態の側に一覧の識別子を覚えて reset のたびに比べたが、
+    識別子が実際の一覧とずれる経路 (ドライブ一覧・★固定の復帰・Collection の子 → root・Ctrl+G の結果一覧) が独立レビューのたびに見つかった。
+    どちらも「移動か更新か」を見えている状態から推測していたので、推測をやめ、要求の作成側が明示する形にした (統括の決定)。
+    履歴の種類 (`MainHistoryOperation`) から決める案も、閲覧履歴・ブックマークの更新が `Restore`、クイックフォルダの移動が `SameLocation` に
+    なるので採らなかった (設計確認の独立レビュー)。
 - **初回の未確定** (`current.is_none() && switches_done == 0`) だけ連勝を短くする。
   - 全件の判定材料が揃った (全サムネイルが終端 = `auto_aspect_thumbnails_terminal()`) なら連勝を待たない。
     以後サンプルが増えないので、待っても判定は変わらない。当初は `samples >= eligible_total` でも揃ったとみなす案だったが、
@@ -402,8 +425,11 @@ catalog seed より前に `auto_aspect.current` をこの値で初期化し、�
 - 上の 2 点は独立レビュー (2 回目) で、許容事項として受け入れられた。
 
 **状態の組み合わせを減らす検討**: 新しい状態は `generation_started_at` 1 つだけで、既存の世代リセットの時点に記録する
-(確定の時点を既存の reset に揃える)。移動の入口ごとに「この入力は移動用」と印を付ける案は、入口が多く
-(グリッド・ツリー・アドレスバー・ドライブ・履歴・ゲームパッド・全画面からの移動) 漏れやすいので採らなかった。
+(確定の時点を既存の reset に揃える)。移動の理由は App に「保留中の理由」として置かず、既存の要求 (`MainListNavigation`・
+install の境界・sidecar の continuation・書庫の列挙待ち) に載せて一方向に運ぶので、割り込み・取り消し・遅着の扱いは既存の要求の世代管理に
+乗る (消費済みの印などの新しい状態は足していない)。入力の側に「この入力は移動用」と印を付ける案は、入力の入口が多く
+(グリッド・ツリー・アドレスバー・ドライブ・履歴・ゲームパッド・全画面からの移動) 漏れると不変条件を破る側に倒れるので採らなかった
+(要求の側の理由は、漏れても従来どおりの側に倒れる)。
 連勝の要件は「初回の未確定か」だけで分け、キャッシュ復元・確定後・2 回目の切替は既存の 1 系統に残した。
 まれな失敗はこの変更に関係しない (永続データの変更なし)。
 
@@ -460,11 +486,8 @@ pub struct AutoAspectState {
     pub streak: Option<(ThumbAspect, Instant, usize)>,
 
     /// 新しい一覧へ移った時刻。入力ゲートはこれより後の入力だけを数える (§4.7)。
-    /// 同じ一覧の再読み込みでは引き継ぐ。
+    /// `AutoAspectResetCause::Navigation` の reset でだけ更新し、`Reload` では引き継ぐ。
     pub generation_started_at: Option<Instant>,
-
-    /// 前回 reset した一覧の識別子。同じ一覧の再読み込みかの判定に使う (§4.7)。
-    pub listing_key: Option<AutoAspectListingKey>,
 }
 ```
 
@@ -849,9 +872,12 @@ helper メソッド (例: `record_aspect_sample`, `maybe_apply_auto_aspect`) を
 - §1.1004 (`src/app/tests/auto_aspect_first_decision.rs`): 移動前の入力は無視して全件到着で初回すぐ確定 /
   移動後の入力では 500ms 保留を維持 / 非終端の初回は 200ms・+4 / 確定後は 750ms・+8 と cooldown・上限を維持 /
   キャッシュ復元は初回扱いにしない / 全サムネイルが終端なら初回は連勝を待たない / reset 前の状態は全入力を数える /
-  同じ一覧の再読み込みは開始時刻を引き継ぎ、別の一覧への移動は更新する / ZIP の待ち画面で `current_folder` が先に変わっても
-  列挙完了時の reset は新しい一覧として扱う (実際の ZIP 列挙を通す) / 表示除外のある Collection で samples が分母を超えても
-  終端でないサムネイルがあれば連勝を待つ。Collection の再構築と別 Collection は `collection_grid` のテストで固定する
+  理由を指定しない reset (`Reload`) は開始時刻を引き継ぎ (`None` も保持)、`Navigation` だけが更新する / 採用口を通る移動は
+  移動前の入力を数えない / ブックマークの `Restore` 経路の更新はガードを残す / クイックフォルダの移動は `SameLocation` でも `Navigation` /
+  ZIP / PDF / EPUB を開く実経路は列挙完了時の reset まで理由を運び、明示の `Reload` も運ぶ / ZIP の列挙待ちの取り消し・遅着が
+  後続の `Reload` に流れない / warm PDF の検証後の作り直しは開始時刻とガードを残す / ドライブ一覧を挟んだ移動も `Navigation` /
+  表示除外のある Collection で samples が分母を超えても終端でないサムネイルがあれば連勝を待つ。Collection の初回採用
+  (`Navigation`) と到着・再構築 (`Reload`) は `collection_grid` のテストで固定する
 - `fixup_scroll_for_aspect_change` を呼ぶと `scroll_offset_y` が比例補正される
 
 ### 9.3 UI スナップショット (限定的に)

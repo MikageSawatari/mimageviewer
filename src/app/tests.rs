@@ -29101,6 +29101,7 @@ mod phase_c_folder_nav_history_tests {
             Some(super::top_level_grid_view::TopLevelGridRestore::Rating(
                 crate::app::tests::rating_root_for_test(3),
             )),
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
         );
         assert!(!app.items_are_rating_view);
         app.enter_rating_view(3);
