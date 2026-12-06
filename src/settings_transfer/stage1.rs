@@ -385,6 +385,16 @@ impl Stage1Value for FsSidePanelMode {
         ])
     }
 }
+impl Stage1Value for TopBarNameDisplay {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::all()
+                .iter()
+                .map(|&value| (value, value.label().into()))
+                .collect(),
+        )
+    }
+}
 impl Stage1Value for FullscreenFitMode {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(vec![
@@ -1175,9 +1185,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 188); // §1.995 adds three flipbook display preferences; §1.998 adds the thumbnail image-name preference.
+        assert_eq!(export.len(), 189); // §1.1006 adds the top-bar name display preference.
         assert_eq!(STAGE1_MARKED_ANCHORS.len(), 66);
-        assert_eq!(rows.len(), 247); // Flipbook settings live in its own modal, not Preferences; §1.998 adds one row.
+        assert_eq!(rows.len(), 248); // §1.1006 adds one Preferences row.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }

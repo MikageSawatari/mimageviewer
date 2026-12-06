@@ -85,6 +85,14 @@ pub fn draw_notification_duration_snapshot_fixture(
 }
 
 #[doc(hidden)]
+pub fn draw_top_bar_name_display_snapshot_fixture(
+    ui: &mut egui::Ui,
+    mut value: crate::settings::TopBarNameDisplay,
+) {
+    pages::draw_top_bar_name_display_setting(ui, &mut value);
+}
+
+#[doc(hidden)]
 pub fn draw_app_icon_color_settings_snapshot_fixture(
     ui: &mut egui::Ui,
     mut selected: crate::settings::AppIconColor,
@@ -8906,6 +8914,160 @@ mod tests {
     }
 
     #[test]
+    fn top_bar_name_display_preferences_narrow_rows_keep_label_and_combo_single_line() {
+        use egui_kittest::kittest::Queryable;
+        // The first width is the intentionally narrower snapshot stress case. The
+        // second mirrors the minimum Window's pane, margins and solid scrollbar.
+        for width in [300.0, PREFERENCES_MIN_WIDTH - 180.0 - 8.0] {
+            for &mode in crate::settings::TopBarNameDisplay::all() {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(width, 220.0))
+                    .build_ui_state(|root_ui, value| {
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            egui::CentralPanel::default()
+                                .frame(egui::Frame::window(root_ui.style()))
+                                .show(root_ui, |ui| {
+                                    ui.spacing_mut().scroll = pref_panel_scroll_style();
+                                    egui::ScrollArea::vertical()
+                                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            pages::draw_top_bar_name_display_setting(ui, value);
+                                            ui.separator();
+                                            let reference = egui::ComboBox::from_id_salt("top_bar_single_line_reference")
+                                                .selected_text("標準")
+                                                .show_ui(ui, |_| {});
+                                            crate::ui_helpers::set_accessibility_label(&reference.response, "1 行のコンボの高さの基準");
+                                        });
+                                });
+                        });
+                    }, mode);
+                harness.run_steps(3);
+                let label = harness
+                    .get_by_role_and_label(egui::accesskit::Role::Label, "上部バーの名前表示")
+                    .rect();
+                let combo = harness
+                    .get_by_role_and_label(egui::accesskit::Role::ComboBox, "上部バーの名前表示")
+                    .rect();
+                let reference = harness
+                    .get_by_role_and_label(
+                        egui::accesskit::Role::ComboBox,
+                        "1 行のコンボの高さの基準",
+                    )
+                    .rect();
+                assert!(
+                    label.height() <= reference.height() + 1.0,
+                    "width={width} mode={mode:?} label={label:?} reference={reference:?}"
+                );
+                assert!(
+                    (combo.height() - reference.height()).abs() <= 1.0,
+                    "width={width} mode={mode:?} combo={combo:?} reference={reference:?}"
+                );
+                assert!(label.left() >= 0.0 && label.right() <= width, "{label:?}");
+                assert!(combo.left() >= 0.0 && combo.right() <= width, "{combo:?}");
+                assert!(!label.intersects(combo), "label={label:?} combo={combo:?}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn top_bar_name_display_preferences_ok_updates_bar_cancel_preserves_and_db_roundtrips() {
+        // Keep the headless immediate renderer local to a disposable test thread.
+        std::thread::spawn(|| {
+            use crate::settings::TopBarNameDisplay;
+            use crate::ui_fullscreen::top_bar_name_tests::TopBarNameViewer;
+            use egui_kittest::kittest::Queryable;
+            let _input = crate::key_input::lock_test_input();
+            let viewer = TopBarNameViewer::new();
+            let mut app = crate::app::setup_app_for_test();
+            viewer.seed(&mut app, true);
+            let initial = viewer.frame(&mut app, vec![]);
+            TopBarNameViewer::assert_name(
+                &initial,
+                TopBarNameViewer::FULL,
+                TopBarNameViewer::SHORT,
+            );
+            let generation = app.items_generation;
+            let mut harness =
+                preferences_view_harness_from_app(PreferencesPage::SpreadMode, false, app);
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "上部バーの名前表示")
+                .click();
+            harness.run_steps(3);
+            harness.get_by_label("ファイル名のみ").click();
+            harness.run_steps(3);
+            assert_eq!(
+                harness.state().settings.top_bar_name_display,
+                TopBarNameDisplay::FullPath
+            );
+            harness.get_by_label("  OK  ").click();
+            harness.run_steps(3);
+            assert!(!harness.state().show_preferences);
+            assert_eq!(
+                harness.state().settings.top_bar_name_display,
+                TopBarNameDisplay::FileNameOnly
+            );
+            let committed = viewer.frame(harness.state_mut(), vec![]);
+            TopBarNameViewer::assert_name(
+                &committed,
+                TopBarNameViewer::SHORT,
+                TopBarNameViewer::FULL,
+            );
+            let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+            assert_eq!(
+                db.load_into_settings().unwrap().top_bar_name_display,
+                TopBarNameDisplay::FileNameOnly
+            );
+            harness
+                .state_mut()
+                .open_preferences_page(PreferencesPage::SpreadMode);
+            harness.run_steps(3);
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "上部バーの名前表示")
+                .click();
+            harness.run_steps(3);
+            // Cancel an edit that would visibly change this window's bar if applied.
+            harness.get_by_label("フルパス").click();
+            harness.run_steps(3);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .top_bar_name_display,
+                TopBarNameDisplay::FullPath
+            );
+            harness.get_by_label("キャンセル").click();
+            harness.run_steps(3);
+            harness.get_by_label("破棄して閉じる").click();
+            harness.run_steps(3);
+            assert!(!harness.state().show_preferences);
+            assert_eq!(
+                harness.state().settings.top_bar_name_display,
+                TopBarNameDisplay::FileNameOnly
+            );
+            let cancelled = viewer.frame(harness.state_mut(), vec![]);
+            TopBarNameViewer::assert_name(
+                &cancelled,
+                TopBarNameViewer::SHORT,
+                TopBarNameViewer::FULL,
+            );
+            assert_eq!(
+                db.load_into_settings().unwrap().top_bar_name_display,
+                TopBarNameDisplay::FileNameOnly
+            );
+            assert_eq!(harness.state().items_generation, generation);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn thumb_name_preferences_combobox_ok_save_reload_and_cancel() {
         use egui_kittest::kittest::Queryable;
 
@@ -10944,6 +11106,14 @@ mod tests {
                 ..crate::external_tool::ExternalTool::defaults_for_viewing()
             })
             .collect();
+        preferences_view_harness_from_app(page, measure_combo, app)
+    }
+
+    fn preferences_view_harness_from_app(
+        page: PreferencesPage,
+        measure_combo: bool,
+        mut app: crate::app::AppTestEnvForTest,
+    ) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
         app.open_preferences_page(page);
         let mut harness = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)

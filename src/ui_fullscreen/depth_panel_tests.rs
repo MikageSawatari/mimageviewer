@@ -18,6 +18,7 @@ fn draw_bar(
         keymap,
         full_rect,
         &[],
+        true,
         &mut false,
         page_nav,
         crate::settings::FsSidePanelMode::Hover,

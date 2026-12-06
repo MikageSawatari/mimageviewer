@@ -20065,6 +20065,7 @@ struct FsFrameState {
     /// 変換済みアーカイブ閲覧中は `archive_source_override` を用いて元の
     /// RAR/7z/LZH のパスを表示する (キャッシュ ZIP のパスは見せない)。
     location_display: String,
+    location_name: String,
     image_dims: Option<(u32, u32)>,
     image_file_size: Option<u64>,
     /// 原寸が GPU テクスチャ上限 (MAX_TEXTURE_DIM=8192) を超えていて、
@@ -20089,6 +20090,7 @@ impl FsFrameState {
             tex: None,
             thumb_tex: None,
             location_display: String::new(),
+            location_name: String::new(),
             image_dims: None,
             image_file_size: None,
             image_downscaled: false,
@@ -20694,9 +20696,16 @@ fn settling_spread_uses_color_faithful_renditions(
         && ((!left_ready && left_requires_final) || (!right_ready && right_requires_final))
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct TopBarLocationText {
+    pub(crate) full: String,
+    pub(crate) short: String,
+}
+
 #[derive(Clone)]
 struct FsTopBarPageInfo {
     location_display: String,
+    location_name: String,
     image_dims: Option<(u32, u32)>,
     image_file_size: Option<u64>,
     image_downscaled: bool,
@@ -20731,6 +20740,7 @@ impl FsFrameState {
     fn top_bar_page_info(&self) -> FsTopBarPageInfo {
         FsTopBarPageInfo {
             location_display: self.location_display.clone(),
+            location_name: self.location_name.clone(),
             image_dims: self.image_dims,
             image_file_size: self.image_file_size,
             image_downscaled: self.image_downscaled,
@@ -25434,20 +25444,43 @@ impl App {
             bar_rect.min + egui::vec2(12.0, 0.0),
             egui::pos2(next_x - 8.0, bar_rect.max.y),
         );
+        Self::draw_detached_image_location(
+            ui,
+            text_rect,
+            &window.location_display,
+            &window.location_full_path,
+            window.image_dims,
+        );
+    }
+
+    #[cfg(windows)]
+    fn draw_detached_image_location(
+        ui: &mut egui::Ui,
+        text_rect: egui::Rect,
+        short: &str,
+        full: &str,
+        image_dims: Option<(u32, u32)>,
+    ) {
         if text_rect.width() > 24.0 {
             let painter = ui.painter().with_clip_rect(text_rect);
-            let display_text = if let Some((w, h)) = window.image_dims {
-                format!("{}  {}×{}", window.location_display, w, h)
-            } else {
-                window.location_display.clone()
+            let with_dims = |name: &str| match image_dims {
+                Some((w, h)) => format!("{name}  {w}×{h}"),
+                None => name.to_owned(),
             };
             painter.text(
                 egui::pos2(text_rect.left(), text_rect.center().y),
                 egui::Align2::LEFT_CENTER,
-                display_text,
+                with_dims(short),
                 egui::FontId::proportional(13.0),
                 egui::Color32::from_rgb(168, 174, 184),
             );
+            let _ = ui
+                .interact(
+                    text_rect,
+                    ui.scope_id().with("detached_image_location"),
+                    egui::Sense::hover(),
+                )
+                .hover_tip_dark(with_dims(full));
         }
     }
 
@@ -29432,6 +29465,8 @@ impl App {
         #[cfg(not(windows))]
         let embedded = false;
 
+        let show_full_path = self.top_bar_name_shows_full_path(embedded);
+
         let mut frame_snapshot: Option<(usize, bool)> = None;
         let mut frame_path_changed = false;
         let mut frame_exited = false;
@@ -31689,6 +31724,7 @@ impl App {
                                 &self.keymap,
                                 full_rect,
                                 &top_bar_page_infos,
+                                show_full_path,
                                 &mut close_fs,
                                 &mut page_nav,
                                 self.settings.fullscreen_side_panel_mode,
@@ -32684,16 +32720,33 @@ impl App {
         }
     }
 
-    /// 上部ホバーバー・読込中プレースホルダ共通で使う、`idx` 位置の表示用パス文字列。
-    /// 通常は `<folder>\<filename>`、ZIP/PDF 内は `<archive> > <entry>` / `<pdf> > Page N`。
+    /// Name text shared by the top bar, passive snapshots and loading labels.
+    pub(crate) fn top_bar_location_text(&self, idx: usize) -> TopBarLocationText {
+        compute_top_bar_location_text(
+            self.items.get(idx),
+            self.current_folder.as_deref(),
+            self.archive_source_override.as_deref(),
+        )
+    }
+
     fn location_display_for(&self, idx: usize) -> String {
-        let item = self.items.get(idx);
-        let filename = item.map(|i| i.name().to_string()).unwrap_or_default();
-        let base_folder = self
-            .effective_folder()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        compute_location_display(item, &base_folder, &filename)
+        self.top_bar_location_text(idx).full
+    }
+
+    /// Resolve at the same boundary that selects this pass's drawing destination.
+    pub(crate) fn top_bar_name_shows_full_path(&self, embedded: bool) -> bool {
+        use crate::ui_helpers::ViewerChromeSurface;
+        let surface = if embedded {
+            ViewerChromeSurface::MainEmbedded
+        } else {
+            match self.viewer_chrome_surface() {
+                surface @ ViewerChromeSurface::Detached { .. } => surface,
+                _ => ViewerChromeSurface::Fullscreen,
+            }
+        };
+        self.settings
+            .top_bar_name_display
+            .shows_full_path(surface.is_f11_fullscreen())
     }
 
     /// 見開きの各ページ用: 読込中ブランチが走りそうなときだけパスを計算する。
@@ -34165,7 +34218,10 @@ impl App {
             self.fs_thumbnail_resource_for_display(fs_idx).ok()
         };
 
-        let mut location_display = self.location_display_for(fs_idx);
+        let TopBarLocationText {
+            full: mut location_display,
+            short: mut location_name,
+        } = self.top_bar_location_text(fs_idx);
         // 動画の場合は decode 経路 (HW/SW) と GPU パスを末尾に追記。
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             if let Some(info) = player.info() {
@@ -34177,7 +34233,9 @@ impl App {
                         tags.push("GPU".into());
                     }
                 }
-                location_display = format!("{}  [{}]", location_display, tags.join("/"));
+                let suffix = format!("  [{}]", tags.join("/"));
+                location_display.push_str(&suffix);
+                location_name.push_str(&suffix);
             }
         }
         // image_dims は常に元画像のサイズを表示する（AI アップスケール後のサイズではない）。
@@ -34262,6 +34320,7 @@ impl App {
         #[cfg(windows)]
         if vst3_waiting_for_video {
             location_display = self.vst3_startup_progress_text();
+            location_name = location_display.clone();
         }
 
         let pdf_content_type = match self.items.get(fs_idx) {
@@ -34276,6 +34335,7 @@ impl App {
             tex,
             thumb_tex,
             location_display,
+            location_name,
             image_dims,
             image_file_size,
             image_downscaled,
@@ -34677,8 +34737,10 @@ impl App {
                 }
             }
         };
+        let location = self.top_bar_location_text(idx);
         let mut info = FsTopBarPageInfo {
-            location_display: self.location_display_for(idx),
+            location_display: location.full,
+            location_name: location.short,
             image_dims,
             image_file_size: self
                 .image_metas
@@ -57959,6 +58021,7 @@ impl App {
         keymap: &Keymap,
         full_rect: egui::Rect,
         page_infos: &[FsTopBarPageInfo],
+        show_full_path: bool,
         close_fs: &mut bool,
         page_nav: &mut FsPageNavRequest,
         side_panel_mode: crate::settings::FsSidePanelMode,
@@ -59253,6 +59316,28 @@ impl App {
         }
 
         // ── 左側: フォルダ + ファイル名 (または archive > entry) ──
+        Self::draw_fs_top_bar_page_infos(
+            ui,
+            bar_rect,
+            next_x,
+            page_infos,
+            show_full_path,
+            is_video,
+            video_meta,
+            page_nav,
+        );
+    }
+
+    fn draw_fs_top_bar_page_infos(
+        ui: &mut egui::Ui,
+        bar_rect: egui::Rect,
+        next_x: f32,
+        page_infos: &[FsTopBarPageInfo],
+        show_full_path: bool,
+        is_video: bool,
+        video_meta: Option<(f64, i64)>,
+        page_nav: &mut FsPageNavRequest,
+    ) {
         // 右側のボタン / 情報テキストと衝突しないように幅制限して右端を切る。
         // Phase 6: 動画モードでは AI アップスケール / PDF 情報を渡さず、
         // 動画専用の info text に切り替える。
@@ -59297,9 +59382,14 @@ impl App {
             let info_right = next_x - 12.0;
             let path_right = (info_right - info_w - 12.0).max(path_left + 40.0);
             let path_width = (path_right - path_left).max(40.0);
-            if !page.location_display.is_empty() {
+            let name = if show_full_path {
+                &page.location_display
+            } else {
+                &page.location_name
+            };
+            if !name.is_empty() {
                 let mut job = egui::text::LayoutJob::single_section(
-                    page.location_display.clone(),
+                    name.clone(),
                     egui::TextFormat {
                         font_id: egui::FontId::proportional(path_font_size),
                         color: ui.visuals().weak_text_color(),
@@ -59341,7 +59431,7 @@ impl App {
                     );
                 }
             }
-            if two_rows {
+            if info_right > path_left {
                 let row_rect = egui::Rect::from_min_max(
                     egui::pos2(path_left, row_y - 10.0),
                     egui::pos2(info_right, row_y + 10.0),
@@ -68671,6 +68761,7 @@ mod tests {
             id: 1,
             display: crate::gpu_lanczos::FullscreenPaintResource::direct(texture).into(),
             location_display: String::new(),
+            location_full_path: String::new(),
             image_dims: Some((8, 6)),
             rotation: crate::rotation_db::Rotation::Cw90,
             free_rotation: 0.0,
@@ -72252,6 +72343,7 @@ mod tests {
                                 &keymap,
                                 full_rect,
                                 &[],
+                                true,
                                 &mut close,
                                 &mut page_nav,
                                 crate::settings::FsSidePanelMode::Hover,
@@ -72491,6 +72583,7 @@ mod tests {
                                 &keymap,
                                 full_rect,
                                 &[],
+                                true,
                                 &mut close,
                                 &mut page_nav,
                                 crate::settings::FsSidePanelMode::Hover,
@@ -82626,6 +82719,7 @@ mod tests {
             tex: None,
             thumb_tex: None,
             location_display: String::new(),
+            location_name: String::new(),
             image_dims: None,
             image_file_size: None,
             image_downscaled: false,
@@ -84196,6 +84290,7 @@ mod tests {
             tex: None,
             thumb_tex: None,
             location_display: String::new(),
+            location_name: String::new(),
             image_dims: None,
             image_file_size: None,
             image_downscaled: false,
@@ -84251,6 +84346,7 @@ mod tests {
             tex: None,
             thumb_tex: None,
             location_display: String::new(),
+            location_name: String::new(),
             image_dims: None,
             image_file_size: None,
             image_downscaled: false,
@@ -85808,6 +85904,7 @@ mod tests {
             tex: None,
             thumb_tex: None,
             location_display: String::new(),
+            location_name: String::new(),
             image_dims: None,
             image_file_size: None,
             image_downscaled: false,
@@ -87271,6 +87368,7 @@ mod tests {
             tex: None,
             thumb_tex: None,
             location_display: String::new(),
+            location_name: String::new(),
             image_dims: None,
             image_file_size: None,
             image_downscaled: false,
@@ -87526,6 +87624,7 @@ mod tests {
             tex: None,
             thumb_tex: None,
             location_display: String::new(),
+            location_name: String::new(),
             image_dims: None,
             image_file_size: None,
             image_downscaled: false,
@@ -99960,91 +100059,92 @@ mod tests {
 
     #[test]
     fn location_display_regular_image_joins_folder_and_filename() {
-        let out = compute_location_display(
+        let out = compute_top_bar_location_text(
             Some(&GridItem::Image(PathBuf::from(r"C:\photos\2024\img.jpg"))),
-            r"C:\photos\2024",
-            "img.jpg",
+            None,
+            None,
         );
-        assert_eq!(out, r"C:\photos\2024\img.jpg");
+        assert_eq!(out.full, r"C:\photos\2024\img.jpg");
+        assert_eq!(out.short, "img.jpg");
     }
 
     #[test]
     fn location_display_regular_image_handles_trailing_separator() {
-        // ドライブルート直下 "C:\" のような末尾 '\' ケース
-        let out = compute_location_display(
+        let out = compute_top_bar_location_text(
             Some(&GridItem::Image(PathBuf::from(r"C:\img.jpg"))),
-            r"C:\",
-            "img.jpg",
+            Some(std::path::Path::new(r"C:\")),
+            None,
         );
-        assert_eq!(out, r"C:\img.jpg");
+        assert_eq!(out.full, r"C:\img.jpg");
+        assert_eq!(out.short, "img.jpg");
     }
 
     #[test]
     fn location_display_zip_image_uses_arrow_separator() {
-        let out = compute_location_display(
+        let out = compute_top_bar_location_text(
             Some(&GridItem::ZipImage {
                 zip_path: PathBuf::from(r"C:\archives\book.zip"),
-                entry_name: "ch01/page01.jpg".to_string(),
+                entry_name: "ch01/page01.jpg".into(),
             }),
-            r"C:\archives\book.zip",
-            "page01.jpg",
+            None,
+            None,
         );
-        assert_eq!(out, r"C:\archives\book.zip > ch01/page01.jpg");
+        assert_eq!(out.full, r"C:\archives\book.zip > ch01/page01.jpg");
+        assert_eq!(out.short, "page01.jpg");
     }
 
     #[test]
     fn location_display_pdf_page_shows_page_number() {
-        let out = compute_location_display(
+        let out = compute_top_bar_location_text(
             Some(&GridItem::PdfPage {
                 pdf_path: PathBuf::from(r"C:\docs\manual.pdf"),
-                page_num: 4, // 0-indexed なので表示は "Page 5"
+                page_num: 4,
                 content_type: None,
             }),
-            r"C:\docs\manual.pdf",
-            "Page 5",
+            None,
+            None,
         );
-        assert_eq!(out, r"C:\docs\manual.pdf > Page 5");
+        assert_eq!(out.full, r"C:\docs\manual.pdf > Page 5");
+        assert_eq!(out.short, "Page 5");
     }
 
-    /// 変換済み RAR/7z/LZH を閲覧中は `effective_folder()` が元アーカイブのパスを
-    /// 返す想定。`base_folder` にその値が渡ってくるので、キャッシュ ZIP のパス
-    /// ではなく元 RAR/7z/LZH が表示される。
     #[test]
     fn location_display_uses_override_path_for_converted_archives() {
-        let out = compute_location_display(
+        let out = compute_top_bar_location_text(
             Some(&GridItem::ZipImage {
-                // zip_path はキャッシュ ZIP 側 (UI 表示には使わない)
                 zip_path: PathBuf::from(r"C:\AppData\cache\abc\book.zip"),
-                entry_name: "page01.jpg".to_string(),
+                entry_name: "page01.jpg".into(),
             }),
-            // base_folder は effective_folder() → 元 LZH
-            r"C:\downloads\book.lzh",
-            "page01.jpg",
+            Some(std::path::Path::new(r"C:\AppData\cache\abc\book.zip")),
+            Some(std::path::Path::new(r"C:\downloads\book.lzh")),
         );
-        assert_eq!(out, r"C:\downloads\book.lzh > page01.jpg");
+        assert_eq!(out.full, r"C:\downloads\book.lzh > page01.jpg");
+        assert_eq!(out.short, "page01.jpg");
     }
 
     #[test]
-    fn location_display_empty_base_falls_back_to_filename() {
-        let out = compute_location_display(
-            Some(&GridItem::Image(PathBuf::from("img.jpg"))),
-            "",
-            "img.jpg",
+    fn location_display_empty_base_keeps_item_full_path() {
+        let out = compute_top_bar_location_text(
+            Some(&GridItem::Image(PathBuf::from(r"C:\collection\img.jpg"))),
+            None,
+            None,
         );
-        assert_eq!(out, "img.jpg");
+        assert_eq!(out.full, r"C:\collection\img.jpg");
+        assert_eq!(out.short, "img.jpg");
     }
 
     #[test]
-    fn location_display_empty_base_zip_falls_back_to_entry() {
-        let out = compute_location_display(
+    fn location_display_empty_base_zip_keeps_archive_and_entry() {
+        let out = compute_top_bar_location_text(
             Some(&GridItem::ZipImage {
-                zip_path: PathBuf::from("book.zip"),
-                entry_name: "page01.jpg".to_string(),
+                zip_path: PathBuf::from(r"C:\collection\book.zip"),
+                entry_name: "page01.jpg".into(),
             }),
-            "",
-            "page01.jpg",
+            None,
+            None,
         );
-        assert_eq!(out, "page01.jpg");
+        assert_eq!(out.full, r"C:\collection\book.zip > page01.jpg");
+        assert_eq!(out.short, "page01.jpg");
     }
 
     // ── build_info_text: ダウンスケール警告 ─────────────────────────
@@ -100155,6 +100255,7 @@ mod tests {
         let pages = [
             FsTopBarPageInfo {
                 location_display: "left.png".to_string(),
+                location_name: "left.png".to_string(),
                 image_dims: Some((640, 480)),
                 image_file_size: Some(100),
                 image_downscaled: false,
@@ -100174,6 +100275,7 @@ mod tests {
             },
             FsTopBarPageInfo {
                 location_display: "right.png".to_string(),
+                location_name: "right.png".to_string(),
                 image_dims: Some((800, 600)),
                 image_file_size: Some(200),
                 image_downscaled: false,
@@ -101257,6 +101359,7 @@ mod specified_scale_consumer_tests {
                     tex: Some(source_material.clone()),
                     thumb_tex: None,
                     location_display: String::new(),
+                    location_name: String::new(),
                     image_dims: None,
                     image_file_size: None,
                     image_downscaled: false,
@@ -102202,6 +102305,7 @@ mod specified_scale_consumer_tests {
                             &keymap,
                             full_rect,
                             &[],
+                            true,
                             &mut close,
                             &mut page_nav,
                             crate::settings::FsSidePanelMode::Hover,
@@ -109303,3 +109407,6 @@ mod operation_script_media_tests;
 
 #[cfg(test)]
 mod operation_script_event_tests;
+
+#[cfg(test)]
+pub(crate) mod top_bar_name_tests;
