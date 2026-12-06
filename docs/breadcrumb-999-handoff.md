@@ -1,7 +1,39 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
 2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `ui-requests-5150`。
-正本 [設計 r5](breadcrumb-999-plan.md) に沿った実装を反映した。コンパイル・テストは未実施で、共有 runner の確認待ち。
+正本 [設計 r5](breadcrumb-999-plan.md) に沿った実装を反映した。commit `144307c3b` の共有 runner コンパイルで egui API の不整合を検出し、下記の修正を反映した。修正後のコンパイル・テストは共有 runner の再確認待ち。
+
+## 追補: 共有 runner のコンパイルエラーへの対応
+
+利用者から提示された `999-compile-errors.txt`（lib 製品コード2件、lib test計7件）を確認し、`src/ui_main/address_breadcrumb.rs` を修正した。
+
+| 指摘 | 修正と参照した実定義 |
+| --- | --- |
+| private な `State::offset` の直接参照3箇所 | `clamped_offset().y` に変更。`vendor/egui/src/containers/scroll_area.rs:142` の公開 accessor を使用。`offset()` 自体も同 `167` で非推奨なので使用しない。メニューの境界内 offset を記録し、次行スクロールの基準にする。 |
+| 存在しない `InputState::raw_scroll_delta` | `smooth_scroll_delta` と `events` の `MouseWheel` 残存を検査。`src/wheel_input.rs:246` の `consume_popup_wheel_input` と同じ対象に揃え、同 helper が保持する `raw.events` は未消費の判定に使わない。 |
+| `Event::MouseWheel` の必須フィールド不足 | `phase: TouchPhase::Move` と `source: MouseWheelSource::Unknown` を追加。`vendor/egui/src/data/input/event.rs:199` と既存 `ui_history_field` の wheel テストに合わせた。 |
+| private な `Memory::focus_direction()` | 後続 pass を進めた後の `Memory::focused()` と期待行の ID の一致に変更。公開定義は `vendor/egui/src/memory/mod.rs:910`。既存の `Response::has_focus()`・実表示域への包含・上下の連続移動の検査も維持。 |
+| 存在しない `Context::run` | 公開の `run_ui`（`vendor/egui/src/context.rs:1077`）を使用。callback の root Ui を `CentralPanel::show` に渡す。 |
+| 非推奨の `Id::new` | 局所的な ScrollArea の salt は `IdSalt::new`、描画と観測で共有するテストのキーは `Id::unique` に変更。根拠は `vendor/egui/src/id_salt.rs:43`、`vendor/egui/src/id.rs:91`。 |
+
+元コミットで変更した Rust 18ファイルの追加範囲を、製品・テストともに再確認した。`git show` / `git diff` から使用する egui 型・メソッド・フィールドを抽出し、`rg` で vendor の公開定義・非推奨属性と照合した。Context / Memory / Response、ScrollArea / popup / menu、TextEdit / cursor / focus filter、InputState / Event / RawInput、viewport / widget geometry / AccessKit の入口を対象にした。Harness の `run`・`run_steps`・入力操作は egui_kittest 0.37.0 の手元のソースと既存テストを確認し、Context の API と区別した。今回の追加範囲および新規 Rust 2モジュールに、上記の問題パターンは残っていない。追加呼出しの非推奨属性の照合では、`.id(...)` は公開の TextEdit builder と AccessKit node の API であり、非推奨の Ui / UiBuilder の同名メソッドではないことも確認した。
+
+この追補は実装中のソース照合であり、独立レビューではない。コンパイル・テスト・clippy・warning gate は実行しておらず、警告基準ファイルも変更していない。`cargo fmt` と `git diff --check` は成功。コンパイルの成否と warning gate の結果は共有 runner の再確認待ち。
+
+この修正に直接対応する既存テストの完全名は次の3件。新しいテストは追加していない。
+
+- `ui_main::address_breadcrumb::tests::breadcrumb_menu_adoption_reveals_current_once_then_preserves_user_scroll`
+- `ui_main::address_breadcrumb::tests::breadcrumb_menu_keyboard_repeatedly_moves_past_virtualized_edges`
+- `ui_main::address_breadcrumb::tests::breadcrumb_minimum_width_keeps_actual_controls_and_edit_region_inside_bar`
+
+最初の再確認は次の filter。後述の広い関連範囲の filter も引き続き有効。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(ui_main::address_breadcrumb::tests::) | test(app::tests::address_breadcrumb_tests::) | test(ui_main::toolbar_bg_menu_1876_tests::) | test(ui_history_field::breadcrumb_button_tests::) | test(wheel_input::tests::)'
+cargo nextest run -p mimageviewer --test integration -E 'test(ui_snapshot::folder_address_breadcrumb_light)'
+```
+
+snapshot は PNG 生成・確認が未実施なら、後述の `UPDATE_SNAPSHOTS` 手順が必要。
 
 ## 変更ファイルと要点
 
@@ -33,7 +65,7 @@
 ## 実施済み・未確認
 
 - 実施済み: `cargo fmt`（引数なし）、`git diff --check`、`python scripts/check_ui_glyphs.py`（危険なグリフ0件）。
-- 利用者の明示指示により、cargo の build・test・check・clippy は実行していない。コンパイルとすべてのテストの成否は未確認。
+- 利用者の明示指示により、実装側では cargo の build・test・check・clippy は実行していない。初回共有 runner のコンパイル失敗への修正は上の追補に記録。修正後のコンパイルとすべてのテストの成否は再確認待ち。
 - snapshot の PNG 生成・比較・目視確認は共有 runner に依頼する。
 - 製品 exe は起動していない。検証バイナリも、ビルド禁止の指示に従い未作成。実機の IME・マウス・ネットワーク先の応答性は未確認。
 - commit・ブランチ操作はしていない。既存 ignored の coalesced-input 2件は ignored のまま、期待は維持。

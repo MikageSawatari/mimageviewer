@@ -386,7 +386,7 @@ fn draw_directory(
         }
         BreadcrumbListingState::Ready(ready) => {
             ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-            let scroll_id = egui::Id::new(("breadcrumb_scroll", dir));
+            let scroll_id = egui::IdSalt::new(("breadcrumb_scroll", dir));
             let mut area = egui::ScrollArea::vertical()
                 .id_salt(scroll_id)
                 .max_height(ui.ctx().content_rect().height() * 0.6)
@@ -434,7 +434,7 @@ fn draw_directory(
                             #[cfg(test)]
                             ui.ctx().data_mut(|data| {
                                 data.insert_temp(
-                                    egui::Id::new(("breadcrumb_test_row", &entry.path)),
+                                    egui::Id::unique(("breadcrumb_test_row", &entry.path)),
                                     (response.id, response.rect),
                                 )
                             });
@@ -508,16 +508,20 @@ fn draw_directory(
             #[cfg(test)]
             ui.ctx().data_mut(|data| {
                 data.insert_temp(
-                    egui::Id::new(("breadcrumb_test_scroll", dir)),
-                    (output.state.offset.y, output.inner_rect, drawn_rows),
+                    egui::Id::unique(("breadcrumb_test_scroll", dir)),
+                    (
+                        output.state.clamped_offset().y,
+                        output.inner_rect,
+                        drawn_rows,
+                    ),
                 )
             });
             if let Some((target, key)) = pending_step {
                 ready.pending_focus_row = Some(target);
                 ready.scroll_offset = Some(if key == Key::ArrowDown {
-                    output.state.offset.y + row_stride
+                    output.state.clamped_offset().y + row_stride
                 } else {
-                    (output.state.offset.y - row_stride).max(0.0)
+                    (output.state.clamped_offset().y - row_stride).max(0.0)
                 });
             }
         }
@@ -839,8 +843,7 @@ mod tests {
                         fixture.picked.push(path);
                     }
                     fixture.wheel_after = ui.input(|input| {
-                        input.raw_scroll_delta != egui::Vec2::ZERO
-                            || input.smooth_scroll_delta != egui::Vec2::ZERO
+                        input.smooth_scroll_delta != egui::Vec2::ZERO
                             || input
                                 .events
                                 .iter()
@@ -894,7 +897,7 @@ mod tests {
         let (id, _) = h
             .ctx
             .data(|data| {
-                data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::new((
+                data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
                     "breadcrumb_test_row",
                     &child,
                 )))
@@ -918,7 +921,7 @@ mod tests {
         let (id, _) = h
             .ctx
             .data(|data| {
-                data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::new((
+                data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
                     "breadcrumb_test_row",
                     &child,
                 )))
@@ -983,7 +986,10 @@ mod tests {
     fn menu_scroll(h: &Harness<'_, MenuFixture>) -> (f32, egui::Rect, std::ops::Range<usize>) {
         h.ctx
             .data(|data| {
-                data.get_temp(egui::Id::new(("breadcrumb_test_scroll", Path::new("root"))))
+                data.get_temp(egui::Id::unique((
+                    "breadcrumb_test_scroll",
+                    Path::new("root"),
+                )))
             })
             .unwrap()
     }
@@ -1007,6 +1013,8 @@ mod tests {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, 60.0),
             modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
         });
         h.step();
         h.run_steps(3);
@@ -1032,7 +1040,7 @@ mod tests {
             let (id, _) = h
                 .ctx
                 .data(|data| {
-                    data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::new((
+                    data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
                         "breadcrumb_test_row",
                         &path,
                     )))
@@ -1064,10 +1072,9 @@ mod tests {
                 "focused row {row} must be fully visible: response={:?}, inner_rect={inner_rect:?}",
                 response.rect
             );
-            assert_eq!(
-                h.ctx.memory(|memory| memory.focus_direction()),
-                egui::FocusDirection::None
-            );
+            // Called after the key pass and settling passes: validate the
+            // final public focus owner, including deferred direction movement.
+            assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(response.id));
         }
 
         // show_rows includes an overscan row below the viewport. Start at the
@@ -1149,7 +1156,7 @@ mod tests {
         let ctx = egui::Context::default();
         for last_is_real_folder in [false, true] {
             for extra_width in [0.0, 1.0, 24.0, 180.0] {
-                ctx.run(
+                ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -1157,8 +1164,8 @@ mod tests {
                         )),
                         ..Default::default()
                     },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                    |root_ui| {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
                             let width = minimum_width(ui, last_is_real_folder) + extra_width;
                             ui.set_width(width);
                             let bar = ui.available_rect_before_wrap();
