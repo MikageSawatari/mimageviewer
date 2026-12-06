@@ -3275,7 +3275,7 @@ UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hot
 | 9.3 画素・所有 | PreparationControl の一枠を RasterResource とし、Clipboard の読取/bytes と Capture の読取/Desktop を型で分ける。確定した material は Weak Desktop・output・物理 rect・履歴 metadata のみ。要求 ID が一致する終端だけが資源を解放する。取得 worker は別の単一 permit・Weak BoardReply・現在性 token。論理取消では permit を解放せず、worker の終了で解放する |
 | メニューの一時画像 | prefetch は配置依頼ではなく、取得結果 → native メニューのローカル Arc として保持する。Clipboard が処理中でもメニューの事前取得は行うが、Capture の選択は受付表で無効。取り込みを選んだ場合だけ adapter の要求 ID 付き seed を経て共有資源枠へ移す。それ以外はメニュー終了で最後の参照を落とし、worker/FIFO/deferred に置かない。seed は採用・拒否・取消・cleanup で解放する |
 | 9.3 DXGI | adapter ごとに D3D11 device、output ごとに duplication を作り、worker 内だけで取得・解放する。DuplicateOutput 後、出力ごとの一つの 1000ms の期限内で AcquireNextFrame を呼ぶ。各待機は残り時間以下・最大250ms。全体の世代に加え、直接取り込みは capture_is_current(request)、メニューは当該 MenuSession の寿命を、列挙・各待機の前後・読出し・出力間・完了で共通の判定から確認する。LastPresentTime != 0 の frame だけを読み、0 は texture を読まず ReleaseFrame して次を待つ。WAIT_TIMEOUT も期限内だけ継続し、期限切れ・他のエラーは取得失敗。期限延長・duplication の再作成はしない。BGRA8 UNORM 以外は拒否し、別方式へ切り替えない。RowPitch・rotation・負座標は純粋関数で検査。取得前後の output rect/rotation を照合し、取得後の WM_DISPLAYCHANGE でも選択/事前取得中のメニューを取り消す |
-| 9.3 重ね窓 | モニター全面の物理 rect は rcWork と別の CaptureRect。GDI の静止 DIB を一度作り、暗い全面と明るい選択領域を描く。native は物理座標の Down/Move/Up/Cancel/構成変更/失敗を post するだけで、WndProc 内で drive しない。CaptureSelect の開始効果で通知とヒントを実際に隠し、選択中の新しい通知も表示しない。受付済み Added/Raised が topmost の画像・メモを作る場合も、既存の WM_WINDOWPOSCHANGED の置き直し境界で選択中の Capture overlay を最上位へ戻す (focus は変更しない)。論理終了は即時。押下を所有する native 入力窓は共通の Draining 寿命へ移し、対応 UP を処理してから破棄する (第2回の対応参照) |
+| 9.3 重ね窓 | モニター全面の物理 rect は rcWork と別の CaptureRect。GDI の静止 DIB を一度作り、旧・新選択の暗部/画像/1px白枠が変わる領域だけを無効化する。初回を含む描画は rcPaint サイズの一時メモリ DC/bitmap で完成させ、窓 DC へ最後に一度だけ転送する。native は物理座標の Down/Move/Up/Cancel/構成変更/失敗を post するだけで、WndProc 内で drive しない。CaptureSelect の開始効果で通知とヒントを実際に隠し、選択中の新しい通知も表示しない。受付済み Added/Raised が topmost の画像・メモを作る場合も、既存の WM_WINDOWPOSCHANGED の置き直し境界で選択中の Capture overlay を最上位へ戻す (focus は変更しない)。論理終了は即時。押下を所有する native 入力窓は共通の Draining 寿命へ移し、対応 UP を処理してから破棄する (第2回の対応参照) |
 | 9.3 確定・配置 | 開始モニターの半開 rect 内で選択を clamp。Esc・右ボタンの解放・ゼロ面積は取消。左右 DOWN では確定/取消による窓の破棄を行わず、UP を overlay が処理してから post する。確定後、prepare worker で選択部分だけ BGRA→RGBA とし、PNG を経由しない。Driver が対象の現モニター情報を収集し、ExactRect は初期縮小/clamp を通さず物理位置を保つ。8192 超は従来の store 縮小と等方 scale を用い、他辺の丸め誤差を許す |
 | D との接続 | CaptureUp の採用効果を adapter が受けた時点で設定・地方時・Kind::Capture を固定する。prepare の現在 token 下で展開成功を採用し、元 RGBA の Arc を store と履歴で共有する。deliver → 保存 → ACK の順は D のまま。キャンセルした選択・メニューの未使用画像は履歴にならない |
 | 失敗 | 取得・overlay 作成/描画・prepare の失敗は製品 logger と既存 PreparationFailed 通知を一度出して終端。取消と失効は無通知。新しい再試行・遅延・board/App の待機・方式の fallback は加えない。失効した native callback の失敗も新しい要求へ通知しない。取得返信も既存の NoticeSource を運び、Tools の取得失敗は MainWindow、ホットキー/選択画面の失敗は Board へ通知する |
@@ -3295,7 +3295,7 @@ UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hot
 
 - 取得する各辺は最大 32768、全出力の CPU BGRA 合計は **256 MiB**。
 - 追加作業域は **256 MiB**。GPU staging は一出力ずつ作り、論理寸法を事前検査する。driver の RowPitch は Map 後に判明するため、Mapped slice を作る前に pitch×height が 256 MiB 以下か検査する。GPU driver 自体の内部確保量をこの値で保証するものではない。
-- overlay の静止 DIB の合計は最大 **256 MiB**。暗色の全画素コピーを作らない。選択の確定では overlay を先に破棄する。
+- overlay の静止 DIB の合計は最大 **256 MiB**。暗色の全画素コピーを常駐させない。各 paint の合成バッファは rcPaint の幅×高さだけ一時確保し、paint 終了・失敗で解放する (初回は一モニター全面になり得るが、モニターごとの2枚目は保持しない)。CPU Desktop の256 MiB上限は変えない。選択の確定では overlay を先に破棄する。
 - 切出し RGBA は最大 **256 MiB**、store の縮小画素は最大 **256 MiB**。元 RGBA は履歴と store で同じ Arc。Capture 自身の保有 raster は prepare/store/history の重なりで最大 **768 MiB** (Desktop + 選択 RGBA + 縮小)。PNG の最大 384 KiB 行 buffer + 64 KiB chunk + DEFLATE 作業域は §14.19 と同じ。
 - メニュー事前取得は Clipboard と共存できるため、D の上限に CPU Desktop と一出力の staging が加わり得る。通常の表示 cache・DB・decoder/FIR/WebP・GPU driver 内部領域を含むプロセス全体のピークではない。実測は未実施。
 
@@ -3524,6 +3524,50 @@ ref_board::board_thread::driver::contracts::captures::menu_key_hide_and_switch_c
 にも、新しいメニュー内で旧要求の現在性が復活しない検査を追加した。
 nextest filter: `test(/ref_board::capture_read::/) | test(/ref_board::capture_frame_wait::/) | test(/ref_board::board_thread::driver::contracts::captures::/) | test(/ref_board::board_thread::driver::tests::/)`。
 引数なし cargo fmt と静的確認のみ実施し、ビルド・テスト・実 DXGI・コミットは行わない。
+
+#### 選択画面のちらつき (2026-12-06)
+
+利用者の試用 `a53cbdc9a` で、複数モニターの範囲選択中に画面下部が黒くなるちらつきが報告された。
+コード上も、毎変更で全モニター全面を無効化し、窓 DC へ黒塗り→全面暗転→選択画像→白枠を
+直接書く経路だった。途中の黒い状態が DWM の合成に入るという設計担当の見立てと整合する。
+合成途中を実機で観測したものではなく、今回も再現・改善の実測は未実施。
+
+- 純粋関数 `capture_overlay_paint::selection_damage` は、旧・新の選択を各モニターへ投影し、
+  暗部・画像・内側1px白枠の見た目の分類が変わる部分を重ならない矩形へまとめる。
+  選択/枠の境界だけを分割する固定規模の計算で、全画素を走査しない。
+  両方とも交わらないモニター・同じ投影は無効化しない。背景消去も要求しない。
+- `PaintPlan` の同じ操作列を本番 GDI とテストで使う。`PAINTSTRUCT.rcPaint` (clientとの共通部分) と
+  同じサイズの一時互換 bitmap/DC で黒塗り・暗転・選択・白枠を合成し、最後の一回の BitBlt のみ窓 DC に送る。
+  初回全面描画も同じ経路。部分描画の source 座標は rcPaint の原点を足し、枠は元の選択矩形を保って
+  バッファ DC で clip する (先に枠矩形を切ると無効化境界へ偽の白線ができるため)。
+- 常駐する静止 DIB は従来どおり一枚/モニター。一時バッファは paint の局所所有とし、作成途中・描画失敗も
+  既存 Bitmap の RAII で選択解除・DeleteObject・DeleteDC する。合成途中の失敗では窓 DC に転送しない。
+  失敗は従来どおり製品 logger + Failed の post とし、遅延・タイマー・追加 repaint・待機・fallback は足さない。
+  WM_ERASEBKGND、入力・reducer・取得・付箋の配置と枠は変更していない。
+- DPI/座標の読み合わせ: board の窓作成前にスレッドを PMv2 にし、取得した全面物理 rect の x/y/width/height を
+  CreateWindowExW と SetWindowPos にそのまま使っている。今回に関係する座標の不整合は見つからなかった。
+  3840×2160・縦2160×3840・1920×1200 と負の原点で、描画計画が物理寸法を保持するテストを追加した。
+  同期処理表の「13. 範囲の取り込み」の静止 DIB を一度準備して使い回す説明とは矛盾しないため、その行は維持する。
+
+変更ファイル: `capture_overlay.rs`、新規 `capture_overlay_paint.rs`、`mod.rs`、本節。
+追加テスト (未実行。native の3件も画面へ窓を出さず、メモリ DC だけで本番 compose を検査):
+
+```text
+ref_board::capture_overlay_paint::tests::damage_covers_appearance_growth_shrink_move_and_removal_without_unchanged_pixels
+ref_board::capture_overlay_paint::tests::damage_skips_untouched_monitors_and_handles_negative_origins_and_clipped_edges
+ref_board::capture_overlay_paint::tests::damage_includes_old_frame_becoming_interior_and_one_pixel_selection_edges
+ref_board::capture_overlay_paint::tests::paint_composes_offscreen_and_presents_once_for_initial_and_partial_paints
+ref_board::capture_overlay_paint::tests::partial_paint_uses_source_offset_and_original_outline_without_a_false_clip_border
+ref_board::capture_overlay_paint::tests::physical_landscape_portrait_monitor_sizes_and_partial_buffer_sizes_are_preserved
+ref_board::capture_overlay::tests::buffered_paint_preserves_outside_pixels_and_samples_nonzero_damage_origin
+ref_board::capture_overlay::tests::partial_buffer_paint_does_not_turn_the_damage_boundary_into_a_selection_frame
+ref_board::capture_overlay::tests::composition_failure_does_not_publish_a_partially_drawn_buffer
+```
+
+nextest filter: `test(/ref_board::capture_overlay_paint::/) | test(/ref_board::capture_overlay::/)`。
+引数なし cargo fmt とソース/差分の静的確認のみ実施する。ビルド・テスト・製品起動・コミットは行わない。
+未確認: 実機の混在 DPI/複数モニターでのちらつきの改善、GDI の描画・メモリ/時間の実測。
+追加の UI 文言と Cargo feature はない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

@@ -58,6 +58,8 @@ mod capture_frame_wait;
 mod capture_input;
 #[cfg(windows)]
 mod capture_overlay;
+#[cfg(any(windows, test))]
+mod capture_overlay_paint;
 pub(crate) mod capture_pixels;
 mod capture_read;
 pub(crate) mod capture_state;

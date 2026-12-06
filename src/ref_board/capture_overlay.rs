@@ -3,6 +3,7 @@
 //! or destroy this host inline from a window procedure.
 use super::{
     capture_input::{self, InputLifetime},
+    capture_overlay_paint::{PaintOp, PaintPlan, PixelRect, Target, selection_damage},
     capture_pixels::{CapturePoint, CaptureRect, Desktop, Output},
 };
 use std::{
@@ -39,13 +40,36 @@ fn last_error(operation: &str) -> String {
     format!("{operation}: GetLastError={}", unsafe { GetLastError().0 })
 }
 
-/// One static, top-down bitmap per monitor. No second darkened pixel copy.
+/// A selected GDI bitmap and its DC. Static top-down DIBs are owned per monitor;
+/// compatible paint buffers exist only for rcPaint and are dropped after paint.
 struct Bitmap {
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
 }
 impl Bitmap {
+    fn compatible(reference: HDC, width: i32, height: i32) -> Result<Self, String> {
+        // PaintPlan excludes empty rectangles before allocating either object.
+        let mut bitmap = Self {
+            dc: unsafe { CreateCompatibleDC(Some(reference)) },
+            bitmap: HBITMAP::default(),
+            previous: HGDIOBJ::default(),
+        };
+        if bitmap.dc.0.is_null() {
+            return Err(last_error("CreateCompatibleDC capture paint"));
+        }
+        bitmap.bitmap = unsafe { CreateCompatibleBitmap(reference, width, height) };
+        if bitmap.bitmap.0.is_null() {
+            return Err(last_error("CreateCompatibleBitmap capture paint"));
+        }
+        let previous = unsafe { SelectObject(bitmap.dc, bitmap.bitmap.into()) };
+        if previous.0.is_null() || previous.0 as isize == -1 {
+            return Err(last_error("SelectObject capture paint buffer"));
+        }
+        bitmap.previous = previous;
+        Ok(bitmap)
+    }
+
     fn new(output: &Output) -> Result<Self, String> {
         // Desktop::validate has already checked the whole batch before any
         // native allocation. The sum of these DIBs is at most 256 MiB.
@@ -281,10 +305,19 @@ impl CaptureOverlay {
     /// Projection only. The reducer already chose/clamped this physical rect.
     pub fn set_selection(&self, selection: Option<CaptureRect>) {
         for window in &self.windows {
-            unsafe {
+            let (rect, previous) = unsafe {
                 let state = &*window.state.0;
-                if state.selection.replace(selection) != selection {
-                    let _ = InvalidateRect(Some(window.hwnd), None, false);
+                (state.rect, state.selection.replace(selection))
+            };
+            for damage in selection_damage(rect, previous, selection) {
+                if !unsafe { InvalidateRect(Some(window.hwnd), Some(&native_rect(damage)), false) }
+                    .as_bool()
+                {
+                    let error = last_error("InvalidateRect capture selection");
+                    crate::logger::log(format!("[RefBoard] {error}"));
+                    let callback = unsafe { (&(*window.state.0).callback).clone() };
+                    callback(CaptureOverlayEvent::Failed(error));
+                    break;
                 }
             }
         }
@@ -331,73 +364,126 @@ impl Drop for Paint {
     }
 }
 
+fn native_rect(rect: PixelRect) -> RECT {
+    RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
+
 fn paint(hwnd: HWND, state: &State) -> Result<(), String> {
     let paint = Paint::begin(hwnd);
     if paint.dc.0.is_null() {
         return Err(last_error("BeginPaint capture"));
     }
-    let rect = state.rect;
-    let client = RECT {
-        left: 0,
-        top: 0,
-        right: rect.width as i32,
-        bottom: rect.height as i32,
+    let damage = paint.info.rcPaint;
+    let Some(plan) = PaintPlan::new(
+        state.rect,
+        state.selection.get(),
+        PixelRect {
+            left: damage.left,
+            top: damage.top,
+            right: damage.right,
+            bottom: damage.bottom,
+        },
+    ) else {
+        return Ok(());
     };
-    unsafe {
-        if FillRect(paint.dc, &client, HBRUSH(GetStockObject(BLACK_BRUSH).0)) == 0 {
-            return Err(last_error("FillRect capture"));
-        }
-        // Constant alpha ignores desktop alpha. The only permanent pixel copy
-        // is the prepared DIB; each paint darkens it over a black destination.
-        if !GdiAlphaBlend(
-            paint.dc,
-            0,
-            0,
-            client.right,
-            client.bottom,
-            state.bitmap.dc,
-            0,
-            0,
-            client.right,
-            client.bottom,
-            BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 150,
-                AlphaFormat: 0,
-            },
-        )
-        .as_bool()
-        {
-            return Err(last_error("GdiAlphaBlend capture"));
-        }
-        if let Some(selected) = state
-            .selection
-            .get()
-            .and_then(|selection| rect.intersection(selection))
-        {
-            let x = (i64::from(selected.x) - i64::from(rect.x)) as i32;
-            let y = (i64::from(selected.y) - i64::from(rect.y)) as i32;
-            BitBlt(
-                paint.dc,
-                x,
-                y,
-                selected.width as i32,
-                selected.height as i32,
-                Some(state.bitmap.dc),
-                x,
-                y,
-                SRCCOPY,
-            )
-            .map_err(|e| api("BitBlt capture selection", e))?;
-            let outline = RECT {
-                left: x,
-                top: y,
-                right: x + selected.width as i32,
-                bottom: y + selected.height as i32,
-            };
-            if FrameRect(paint.dc, &outline, HBRUSH(GetStockObject(WHITE_BRUSH).0)) == 0 {
-                return Err(last_error("FrameRect capture selection"));
+    compose(paint.dc, &state.bitmap, &plan)
+}
+
+/// Shared by WM_PAINT and memory-DC tests. The destination is only written by
+/// the final Present operation after all buffer composition has succeeded.
+fn compose(destination_dc: HDC, original: &Bitmap, plan: &PaintPlan) -> Result<(), String> {
+    // Only one transient rcPaint-sized bitmap. No intermediate black/dark/frame
+    // writes reach the redirected window surface, including the initial paint.
+    let buffer = Bitmap::compatible(destination_dc, plan.area.width(), plan.area.height())?;
+    for operation in plan.operations() {
+        let destination = match operation.target() {
+            Target::Buffer => buffer.dc,
+            Target::Window => destination_dc,
+        };
+        unsafe {
+            match operation {
+                PaintOp::Clear => {
+                    if FillRect(
+                        destination,
+                        &native_rect(plan.buffer_rect()),
+                        HBRUSH(GetStockObject(BLACK_BRUSH).0),
+                    ) == 0
+                    {
+                        return Err(last_error("FillRect capture paint buffer"));
+                    }
+                }
+                PaintOp::Darken { source } => {
+                    // Constant alpha ignores desktop alpha. Sample the original
+                    // static DIB at the physical rcPaint origin, without scaling.
+                    if !GdiAlphaBlend(
+                        destination,
+                        0,
+                        0,
+                        source.width(),
+                        source.height(),
+                        original.dc,
+                        source.left,
+                        source.top,
+                        source.width(),
+                        source.height(),
+                        BLENDFUNCTION {
+                            BlendOp: AC_SRC_OVER as u8,
+                            BlendFlags: 0,
+                            SourceConstantAlpha: 150,
+                            AlphaFormat: 0,
+                        },
+                    )
+                    .as_bool()
+                    {
+                        return Err(last_error("GdiAlphaBlend capture paint buffer"));
+                    }
+                }
+                PaintOp::Selection {
+                    source,
+                    destination: rect,
+                } => {
+                    BitBlt(
+                        destination,
+                        rect.left,
+                        rect.top,
+                        rect.width(),
+                        rect.height(),
+                        Some(original.dc),
+                        source.left,
+                        source.top,
+                        SRCCOPY,
+                    )
+                    .map_err(|e| api("BitBlt capture selection buffer", e))?;
+                }
+                PaintOp::Outline { rect } => {
+                    if FrameRect(
+                        destination,
+                        &native_rect(rect),
+                        HBRUSH(GetStockObject(WHITE_BRUSH).0),
+                    ) == 0
+                    {
+                        return Err(last_error("FrameRect capture selection buffer"));
+                    }
+                }
+                PaintOp::Present { destination: rect } => {
+                    BitBlt(
+                        destination,
+                        rect.left,
+                        rect.top,
+                        rect.width(),
+                        rect.height(),
+                        Some(buffer.dc),
+                        0,
+                        0,
+                        SRCCOPY,
+                    )
+                    .map_err(|e| api("BitBlt capture completed paint", e))?;
+                }
             }
         }
     }
@@ -543,6 +629,115 @@ unsafe extern "system" fn window_proc(
                 }));
             }
             LRESULT(0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn output(background: bool) -> Output {
+        Output {
+            rect: CaptureRect {
+                x: -20,
+                y: -30,
+                width: 12,
+                height: 12,
+            },
+            bgra: (0..12u8)
+                .flat_map(|y| {
+                    (0..12u8).flat_map(move |x| {
+                        if background {
+                            [13, 17, 23, 255]
+                        } else {
+                            [20 + x, 40 + y, 60 + x + y, 255]
+                        }
+                    })
+                })
+                .collect(),
+        }
+    }
+    fn selected_plan(paint: PixelRect) -> PaintPlan {
+        PaintPlan::new(
+            output(false).rect,
+            Some(CaptureRect {
+                x: -18,
+                y: -28,
+                width: 8,
+                height: 8,
+            }),
+            paint,
+        )
+        .unwrap()
+    }
+    fn color(bitmap: &Bitmap, x: i32, y: i32) -> u32 {
+        let value = unsafe { GetPixel(bitmap.dc, x, y) }.0;
+        assert_ne!(value, u32::MAX, "GetPixel failed");
+        value
+    }
+
+    #[test]
+    fn buffered_paint_preserves_outside_pixels_and_samples_nonzero_damage_origin() {
+        let original = Bitmap::new(&output(false)).unwrap();
+        let destination = Bitmap::new(&output(true)).unwrap();
+        let plan = selected_plan(PixelRect {
+            left: 1,
+            top: 1,
+            right: 6,
+            bottom: 6,
+        });
+        compose(destination.dc, &original, &plan).unwrap();
+        assert_eq!(color(&destination, 7, 7), 23 | (17 << 8) | (13 << 16));
+        assert_eq!(color(&destination, 4, 4), color(&original, 4, 4));
+        assert_eq!(color(&destination, 2, 3), 0x00ff_ffff);
+        let dark = color(&destination, 1, 1);
+        let source = color(&original, 1, 1);
+        for shift in [0, 8, 16] {
+            let actual = ((dark >> shift) & 255) as i32;
+            let expected = (((source >> shift) & 255) * 150 / 255) as i32;
+            assert!((actual - expected).abs() <= 1);
+        }
+    }
+
+    #[test]
+    fn partial_buffer_paint_does_not_turn_the_damage_boundary_into_a_selection_frame() {
+        let original = Bitmap::new(&output(false)).unwrap();
+        let destination = Bitmap::new(&output(true)).unwrap();
+        let plan = selected_plan(PixelRect {
+            left: 4,
+            top: 4,
+            right: 7,
+            bottom: 7,
+        });
+        compose(destination.dc, &original, &plan).unwrap();
+        for y in 4..7 {
+            for x in 4..7 {
+                assert_eq!(color(&destination, x, y), color(&original, x, y));
+            }
+        }
+        assert_eq!(color(&destination, 3, 4), 23 | (17 << 8) | (13 << 16));
+    }
+
+    #[test]
+    fn composition_failure_does_not_publish_a_partially_drawn_buffer() {
+        let invalid_source = Bitmap {
+            dc: HDC::default(),
+            bitmap: HBITMAP::default(),
+            previous: HGDIOBJ::default(),
+        };
+        let destination = Bitmap::new(&output(true)).unwrap();
+        let plan = selected_plan(PixelRect {
+            left: 1,
+            top: 1,
+            right: 6,
+            bottom: 6,
+        });
+        assert!(compose(destination.dc, &invalid_source, &plan).is_err());
+        for y in 0..12 {
+            for x in 0..12 {
+                assert_eq!(color(&destination, x, y), 23 | (17 << 8) | (13 << 16));
+            }
         }
     }
 }
