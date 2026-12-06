@@ -45064,6 +45064,7 @@ impl App {
             .set_history_navigation_transition(Some(next));
     }
 
+    #[cfg(test)]
     pub(crate) fn load_pdf_as_folder_owned(
         &mut self,
         pdf_path: PathBuf,

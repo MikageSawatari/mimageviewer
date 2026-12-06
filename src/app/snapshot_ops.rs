@@ -2722,7 +2722,7 @@ impl App {
     ///
     /// `load_folder_with_scan` の snapshot guard を bypass するため、`snapshot_internal_nav`
     /// を true にしてから呼ぶ。flag は呼び出し後に false に戻す (= scope guard pattern)。
-    pub(crate) fn snapshot_load_and_open(
+    fn snapshot_load_and_open(
         &mut self,
         folder_path: std::path::PathBuf,
         resume_slideshow: bool,
@@ -3141,7 +3141,7 @@ impl App {
             }
             _ => None, // A filesystem leaf authorizes its parent, not a PDF file.
         };
-        self.load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation_with_root_grid_authority(
+        let outcome = self.load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation_with_root_grid_authority(
             folder_path,
             None,
             crate::app::OpenRequestOwner::Navigation,
@@ -3153,7 +3153,18 @@ impl App {
             source_kind,
         );
         self.snapshot_internal_nav = false;
-        self.finish_required_fullscreen_load(target, history_trigger);
+        match outcome {
+            super::FolderOpenOutcome::Loaded
+            // Keep legacy behavior: non-main EPUB/convertible archives lose the
+            // Required target on classification re-entry (known gap).
+            | super::FolderOpenOutcome::Classifying => {
+                self.finish_required_fullscreen_load(target, history_trigger);
+            }
+            // Do not finish: refusals are already reported; ignored requests may be silent.
+            super::FolderOpenOutcome::ConversionDialogOpened
+            | super::FolderOpenOutcome::Ignored
+            | super::FolderOpenOutcome::Refused(_) => {}
+        }
     }
 
     pub(crate) fn open_required_fullscreen_from_completed_scan(
@@ -5497,6 +5508,63 @@ mod tests {
             assert_eq!(app.items, old_items);
             assert_eq!(app.fullscreen_idx, Some(0));
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn required_fullscreen_refusal_does_not_finish_or_leave_reopen_418() {
+        use crate::app::{DetachedSource, HistoryTrigger, ViewerNavigationScope};
+        use crate::snapshot::SnapshotTarget;
+
+        let mut app = test_app_with_items(Vec::new());
+        let incumbent = app.tmp.path().join("shown.png");
+        image::RgbImage::new(8, 16).save(&incumbent).unwrap();
+        let epub = app.tmp.path().join("required.epub");
+        std::fs::write(&epub, b"book").unwrap();
+        let deleting = crate::pdf_loader::acquire_epub_delete_coverage(&epub).unwrap();
+        app.build_active_context_for_test(Some(34180), DetachedSource::Book, |context| {
+            context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+            context.install_new_items(vec![GridItem::Image(incumbent)], vec![None]);
+            context.finish_page_identity_preparation_for_test();
+            context.fullscreen_idx = Some(0);
+        });
+        app.with_active_viewer_context(|reader| {
+            assert!(!reader.main_folder_history_available());
+            let old_items = reader.items.clone();
+            reader.feedback_toasts_for_test.clear();
+
+            reader.open_required_fullscreen_location(
+                &egui::Context::default(),
+                epub.clone(),
+                SnapshotTarget::PdfPage {
+                    pdf_path: epub.clone(),
+                    page_num: 0,
+                },
+                HistoryTrigger::UserChosen,
+            );
+
+            assert!(!reader.snapshot_internal_nav);
+            assert_eq!(reader.items, old_items);
+            assert!(reader.fullscreen_idx.is_none());
+            assert!(reader.fs_nav_after_pdf_enumerate.is_none());
+            assert!(reader.pdf_enumerate_pending.is_none());
+            assert!(reader.zip_enumerate_pending.is_none());
+            assert!(
+                reader
+                    .top_level_grid_view
+                    .open_path_classification()
+                    .is_none()
+            );
+            // An unconditional finish would also report the required page missing in old_items.
+            assert_eq!(reader.feedback_toasts_for_test.len(), 1);
+            assert!(
+                reader.feedback_toasts_for_test[0]
+                    .0
+                    .contains("EPUB の削除処理")
+            );
+        })
+        .unwrap();
+        drop(deleting);
     }
 
     #[test]
