@@ -2,6 +2,54 @@ use super::*;
 use crate::ref_board::hotkey::Hotkey;
 use egui_kittest::kittest::{NodeT, Queryable};
 
+#[test]
+fn permanent_border_draft_cancel_ok_worker_save_and_live_driver_redraw() {
+    let mut harness = settings_harness();
+    assert!(harness.state().settings.ref_board_border_enabled);
+    assert!(harness.state().settings.save_checked());
+    let (service, pump) = crate::ref_board::board_thread::driver::border_fixture_for_test();
+    harness.state_mut().ref_board_service = service;
+    let jobs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let queued = jobs.clone();
+    harness.state_mut().ref_board_settings_writer =
+        std::rc::Rc::new(move |job, _| queued.borrow_mut().push(job));
+    for cancel in [true, false] {
+        harness.state_mut().open_ref_board_settings();
+        harness.run_steps(2);
+        harness.get_by_label("付箋に枠を表示する").scroll_to_me();
+        harness.run_steps(8);
+        harness.get_by_label("付箋に枠を表示する").click();
+        harness.run_steps(2);
+        assert!(
+            !harness
+                .state()
+                .ref_board_settings
+                .as_ref()
+                .unwrap()
+                .border_enabled
+        );
+        assert!(harness.state().settings.ref_board_border_enabled);
+        assert!(pump().is_empty(), "draft edits do not redraw live items");
+        harness
+            .get_by_label(if cancel { "キャンセル" } else { "  OK  " })
+            .click();
+        harness.run_steps(2);
+        if cancel {
+            assert!(harness.state().settings.ref_board_border_enabled);
+            assert!(jobs.borrow().is_empty());
+            assert!(pump().is_empty());
+        }
+    }
+    assert!(!harness.state().settings.ref_board_border_enabled);
+    let frames = pump();
+    assert_eq!(frames.len(), 1);
+    assert!(!frames[0].permanent_border);
+    assert_eq!(jobs.borrow().len(), 1);
+    assert!(jobs.borrow_mut().pop().unwrap().run().unwrap());
+    let saved = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert!(!saved.ref_board_border_enabled);
+}
+
 fn settings_harness() -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
     let mut app = crate::app::setup_app_for_test();
     // The execution adapter is replaced, not the production commit/job path.

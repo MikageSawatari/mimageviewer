@@ -159,6 +159,24 @@ pub(crate) enum CropOverlayOp {
 }
 
 impl RenderPlan {
+    /// Native and recording renderers share the complete overlay order.
+    /// The flash remains a DComp child above this surface, unchanged.
+    pub fn overlays(
+        &self,
+        width: u32,
+        height: u32,
+        dpi: u32,
+        grips: super::geometry::GripMetrics,
+        permanent: bool,
+        hover: bool,
+    ) -> Vec<CropOverlayOp> {
+        permanent_border_overlay(width, height, dpi, permanent && self.frame.is_none())
+            .into_iter()
+            .chain(self.crop_overlay(dpi, grips))
+            .chain(border_overlay(width, height, dpi, hover))
+            .collect()
+    }
+
     pub fn crop_overlay(
         &self,
         dpi: u32,
@@ -211,6 +229,39 @@ fn inset(rect: Rect, amount: f64) -> Rect {
 }
 
 /// Independent client border: no full-image preview, shading or handles.
+pub(crate) fn permanent_border_overlay(
+    width: u32,
+    height: u32,
+    dpi: u32,
+    visible: bool,
+) -> Vec<CropOverlayOp> {
+    if !visible || width == 0 || height == 0 {
+        return Vec::new();
+    }
+    // Two distinct inset strokes: dark outside, light inside, one logical
+    // pixel each. Limit their total to half the short axis in tiny clients.
+    let line = (f64::from(dpi.max(1)) / 96.0).min(f64::from(width.min(height)) / 4.0);
+    let client = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: width.into(),
+        height: height.into(),
+    };
+    vec![
+        CropOverlayOp::Stroke {
+            rect: inset(client, line / 2.0),
+            ink: CropOverlayInk::Outline,
+            width: line,
+        },
+        CropOverlayOp::Stroke {
+            rect: inset(client, 1.5 * line),
+            ink: CropOverlayInk::Foreground,
+            width: line,
+        },
+    ]
+}
+
+/// Existing hover border; independent of the permanent border preference.
 pub(crate) fn border_overlay(
     width: u32,
     height: u32,
@@ -389,6 +440,68 @@ pub(crate) fn render_plan(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn permanent_border_is_two_inside_lines_scaled_for_dpi_and_tiny_clients() {
+        for dpi in [96, 144, 192] {
+            for (width, height) in [(800, 400), (1, 1), (1, 20), (3, 2)] {
+                let ops = permanent_border_overlay(width, height, dpi, true);
+                assert_eq!(ops.len(), 2);
+                let line = (f64::from(dpi) / 96.0).min(f64::from(width.min(height)) / 4.0);
+                for (op, ink, inset_by) in [
+                    (ops[0], CropOverlayInk::Outline, line / 2.0),
+                    (ops[1], CropOverlayInk::Foreground, 1.5 * line),
+                ] {
+                    let CropOverlayOp::Stroke {
+                        rect,
+                        ink: actual,
+                        width: actual_width,
+                    } = op
+                    else {
+                        panic!("stroke")
+                    };
+                    assert_eq!(actual, ink);
+                    assert_eq!(actual_width, line);
+                    assert_eq!(rect.x, inset_by);
+                    assert_eq!(rect.y, inset_by);
+                    assert!(rect.is_valid());
+                    assert!(rect.x - line / 2.0 >= 0.0 && rect.y - line / 2.0 >= 0.0);
+                    assert!(rect.x + rect.width + line / 2.0 <= f64::from(width));
+                    assert!(rect.y + rect.height + line / 2.0 <= f64::from(height));
+                }
+                assert!(permanent_border_overlay(width, height, dpi, false).is_empty());
+            }
+        }
+        assert!(permanent_border_overlay(0, 10, 96, true).is_empty());
+        assert!(permanent_border_overlay(10, 0, 96, true).is_empty());
+    }
+
+    #[test]
+    fn permanent_border_precedes_hover_and_is_suppressed_only_by_c_preview() {
+        let view = ItemView {
+            opacity: 0.4,
+            ..Default::default()
+        };
+        let grips = crate::ref_board::geometry::GripMetrics::assumed(96);
+        let plan = render_plan(&view, None, 800, 400).unwrap();
+        let permanent = permanent_border_overlay(800, 400, 96, true);
+        let hover = border_overlay(800, 400, 96, true);
+        assert_eq!(
+            plan.overlays(800, 400, 96, grips, true, true),
+            [permanent.clone(), hover.clone()].concat()
+        );
+        assert_eq!(plan.overlays(800, 400, 96, grips, false, true), hover);
+        assert_eq!(plan.overlays(800, 400, 96, grips, true, false), permanent);
+        assert_eq!(plan.opacity, 0.4);
+        let preview = render_plan(&view, Some(NormRect::default()), 800, 400).unwrap();
+        assert_eq!(
+            preview.overlays(800, 400, 96, grips, true, true),
+            preview.overlays(800, 400, 96, grips, false, true)
+        );
+        assert_eq!(
+            preview.overlays(800, 400, 96, grips, true, false),
+            preview.crop_overlay(96, grips)
+        );
+    }
     #[test]
     fn crop_handles_use_resolved_anisotropic_grips_inside_the_same_hit_regions() {
         use crate::ref_board::geometry::GripMetrics;

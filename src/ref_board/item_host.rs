@@ -326,6 +326,7 @@ impl NativeItemHost {
             view: &frame.view,
             preview: frame.preview,
             border: frame.border,
+            permanent_border: frame.permanent_border,
             status: frame.status,
             width: frame.window.rect.width as u32,
             height: frame.window.rect.height as u32,
@@ -511,6 +512,11 @@ impl NativeItemHost {
     }
 }
 impl ItemWindowHost for NativeItemHost {
+    fn redraw_items(&mut self) {
+        for item in self.windows.keys() {
+            self.dirty.mark(*item);
+        }
+    }
     fn has_pending_draws(&self) -> bool {
         self.dirty.is_dirty()
     }
@@ -610,7 +616,10 @@ impl Target for Presentation<'_> {
             .driver
             .map(|driver| driver.grip_metrics(dpi))
             .unwrap_or_else(|| GripMetrics::assumed(dpi));
-        self.host.model.frame(item, native.applied, dpi, grips)
+        let permanent = self.driver.is_none_or(|driver| driver.permanent_border());
+        self.host
+            .model
+            .frame(item, native.applied, dpi, grips, permanent)
     }
     fn apply(&mut self, op: WindowOp) -> WinResult<()> {
         if matches!(&op, WindowOp::Create { .. })

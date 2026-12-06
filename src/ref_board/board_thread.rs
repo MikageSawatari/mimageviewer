@@ -46,6 +46,7 @@ pub(crate) trait ItemWindowHost {
     }
     fn flush_draws(&mut self, _driver: &std::rc::Rc<driver::Driver>) {}
     fn discard_draws(&mut self) {}
+    fn redraw_items(&mut self) {}
     fn effect(&mut self, effect: &Effect);
     fn take_failure(&mut self) -> Option<HostFailure> {
         None
@@ -247,6 +248,7 @@ pub(super) enum Action {
     Notice(SourcedNotice),
     Effect(Effect),
     Hotkeys(Hotkeys),
+    RedrawItems,
     Store(Request, StoreReply),
     Loaded(WorkspaceId, Ticket, Vec<ItemRow>),
     Result(Event),
@@ -586,6 +588,10 @@ impl Engine {
     fn command(&mut self, command: ServiceCommand, source: NoticeSource) {
         let command = match command {
             ServiceCommand::ApplyHistory(_) => return, // service owns the acceptance metadata
+            ServiceCommand::ApplyBorder(_) => {
+                self.actions.push_back(Action::RedrawItems);
+                return;
+            }
             ServiceCommand::EnsureStarted => return,
             ServiceCommand::CaptureRegion => Command::CaptureRegion,
             ServiceCommand::Show => Command::Show,

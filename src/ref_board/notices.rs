@@ -61,9 +61,11 @@ impl NoticeSource {
         match input {
             Input::WithNoticeSource { source, .. } => *source,
             Input::Service(ServiceCommand::Place { request, .. }) => Self::placement(request),
-            Input::Service(ServiceCommand::ApplyHotkeys(_) | ServiceCommand::ApplyHistory(_)) => {
-                Self::Background
-            }
+            Input::Service(
+                ServiceCommand::ApplyHotkeys(_)
+                | ServiceCommand::ApplyHistory(_)
+                | ServiceCommand::ApplyBorder(_),
+            ) => Self::Background,
             Input::Service(_) => Self::MainWindow,
             Input::Event(event) => Self::event(event),
             Input::Prepared(result) => Self::placement(&result.placement.request),

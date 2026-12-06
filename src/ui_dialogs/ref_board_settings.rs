@@ -274,6 +274,7 @@ impl crate::app::App {
                     .max_height(height)
                     .show(ui, |ui| {
                         child_owns_keys = draw_settings(ui, &mut draft.hotkeys, &snapshot);
+                        draw_appearance(ui, draft);
                         draw_history(
                             ui,
                             draft,
@@ -386,6 +387,11 @@ fn draw_settings(
     child_owns_keys
 }
 
+fn draw_appearance(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    ui.separator();
+    ui.checkbox(&mut draft.border_enabled, "付箋に枠を表示する");
+}
+
 fn registration_text(status: RegistrationStatus) -> Option<String> {
     Some(match status {
         RegistrationStatus::Disabled => return None,
@@ -404,6 +410,10 @@ pub fn draw_ref_board_hotkeys_snapshot_fixture(ui: &mut egui::Ui) {
         ui,
         &mut RefBoardHotkeys::default(),
         &RefBoardSnapshot::default(),
+    );
+    draw_appearance(
+        ui,
+        &mut SettingsDraft::from_settings(&crate::settings::Settings::default()),
     );
     draw_history(
         ui,
@@ -426,6 +436,10 @@ pub fn draw_ref_board_hotkeys_registration_result_snapshot_fixture(ui: &mut egui
         ..Default::default()
     };
     draw_settings(ui, &mut keys, &snapshot);
+    draw_appearance(
+        ui,
+        &mut SettingsDraft::from_settings(&crate::settings::Settings::default()),
+    );
     draw_history(
         ui,
         &mut SettingsDraft::from_settings(&crate::settings::Settings::default()),

@@ -38,6 +38,7 @@ pub(crate) struct Frame {
     pub view: ItemView,
     pub preview: Option<NormRect>,
     pub border: bool,
+    pub permanent_border: bool,
     pub window: WindowGeometry,
     pub dpi: u32,
     pub grips: super::geometry::GripMetrics,

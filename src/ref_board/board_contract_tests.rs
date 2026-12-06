@@ -25,6 +25,87 @@ use std::{
     time::Duration,
 };
 
+pub(super) fn border_fixture_for_test() -> (RefBoardService, impl Fn() -> Vec<Frame>) {
+    let f = Fixture::new();
+    f.trace.draw_events.borrow_mut().clear();
+    let service = f.driver.service.clone();
+    (service, move || {
+        f.settle();
+        let events = std::mem::take(&mut *f.trace.draw_events.borrow_mut());
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                DrawEvent::Draw(frame) => Some(frame),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn permanent_border_changes_redraw_each_item_once_without_mutating_the_reducer() {
+    let f = Fixture::new();
+    f.command(Command::Duplicate(f.item));
+    f.settle();
+    f.command(Command::SetMode(OperationMode::ViewOnly));
+    f.settle();
+    let before = f.driver.engine.borrow().state.clone();
+    let saved = f.saved();
+    f.trace.draw_events.borrow_mut().clear();
+    assert!(f.driver.service.send(ServiceCommand::ApplyBorder(false)));
+    assert!(f.driver.service.send(ServiceCommand::ApplyBorder(false)));
+    f.driver.drive();
+    assert_eq!(f.driver.engine.borrow().state, before);
+    assert_eq!(f.saved(), saved);
+    let events = f.trace.draw_events.borrow();
+    let frames: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            DrawEvent::Draw(frame) => Some(frame),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(frames.len(), 2);
+    assert_ne!(frames[0].item, frames[1].item);
+    assert!(frames.iter().all(|frame| !frame.permanent_border));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, DrawEvent::Commit))
+            .count(),
+        1
+    );
+    drop(events);
+    f.command(Command::Hide);
+    f.trace.draw_events.borrow_mut().clear();
+    assert!(f.driver.service.send(ServiceCommand::ApplyBorder(true)));
+    f.driver.drive();
+    assert!(f.trace.draw_events.borrow().is_empty());
+    f.command(Command::Show);
+    f.settle();
+    assert!(
+        f.trace
+            .draw_events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event,DrawEvent::Draw(frame) if frame.permanent_border))
+    );
+    f.command(Command::SetMode(OperationMode::Movable));
+    f.key(ItemKey::C, false);
+    f.settle();
+    let cropping = f.driver.engine.borrow().state.clone();
+    assert!(matches!(f.gesture(), Gesture::Cropping { .. }));
+    assert!(f.driver.service.send(ServiceCommand::ApplyBorder(false)));
+    f.driver.drive();
+    assert_eq!(
+        f.driver.engine.borrow().state,
+        cropping,
+        "presentation changes preserve crop editing"
+    );
+    f.key(ItemKey::Escape, false);
+    f.settle();
+}
+
 type EffectCallback = Box<dyn FnOnce(&Rc<Driver>)>;
 
 fn translated_pointer(fixture: &Fixture, message: u32, point: Point, ctrl: bool) {
@@ -767,7 +848,13 @@ impl Target for RecordingPresentation<'_> {
             .driver
             .map(|driver| driver.grip_metrics(dpi))
             .unwrap_or_else(|| geometry::GripMetrics::assumed(dpi));
-        self.host.1.frame(item, window, dpi, grips)
+        self.host.1.frame(
+            item,
+            window,
+            dpi,
+            grips,
+            self.driver.is_none_or(|driver| driver.permanent_border()),
+        )
     }
     fn apply(&mut self, op: WindowOp) -> Result<(), RenderFailure> {
         match &op {
@@ -1021,6 +1108,11 @@ impl Host {
     }
 }
 impl ItemWindowHost for Host {
+    fn redraw_items(&mut self) {
+        for item in self.3.keys() {
+            self.2.mark(*item);
+        }
+    }
     fn begin_memo(
         &mut self,
         edit: crate::ref_board::memo::Edit,

@@ -2992,6 +2992,10 @@ impl App {
                     .history(),
             ));
         self.ref_board_service
+            .send(crate::ref_board::service::ServiceCommand::ApplyBorder(
+                self.settings.ref_board_border_enabled,
+            ));
+        self.ref_board_service
             .send(crate::ref_board::service::ServiceCommand::ApplyHotkeys(
                 self.settings.ref_board_hotkeys.resolved(),
             ));

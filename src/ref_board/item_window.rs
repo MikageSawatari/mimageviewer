@@ -104,6 +104,7 @@ impl WindowModel {
         applied: WindowGeometry,
         dpi: u32,
         grips: super::geometry::GripMetrics,
+        permanent_border: bool,
     ) -> Option<super::draw_batch::Frame> {
         let current = self.items.get(&id)?;
         Some(super::draw_batch::Frame {
@@ -116,6 +117,7 @@ impl WindowModel {
             window: applied,
             dpi,
             grips,
+            permanent_border,
             status: self.status(current.shown.image_hash),
         })
     }

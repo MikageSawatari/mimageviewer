@@ -173,6 +173,9 @@ pub(crate) struct Driver {
 }
 
 impl Driver {
+    pub fn permanent_border(&self) -> bool {
+        self.service.border_enabled()
+    }
     pub fn new(
         service: RefBoardService,
         receiver: mpsc::Receiver<Input>,
@@ -905,6 +908,7 @@ impl Driver {
             Action::Effect(Effect::DrawCapture(rect)) => self.platform.draw_capture(rect),
             Action::Effect(Effect::EndCapture) => self.platform.end_capture(),
             Action::FlushDrawing => self.host.borrow_mut().flush_draws(self),
+            Action::RedrawItems => self.host.borrow_mut().redraw_items(),
             Action::Effect(Effect::BeginMemoEdit { edit, text }) => {
                 let window = self
                     .host
@@ -1666,3 +1670,11 @@ mod tests;
 #[cfg(test)]
 #[path = "board_contract_tests.rs"]
 mod contracts;
+
+#[cfg(test)]
+pub(crate) fn border_fixture_for_test() -> (
+    RefBoardService,
+    impl Fn() -> Vec<super::super::draw_batch::Frame>,
+) {
+    contracts::border_fixture_for_test()
+}

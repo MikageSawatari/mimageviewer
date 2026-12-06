@@ -570,6 +570,7 @@ preferences_policy! {
         music_nav_resume: ResumeMode => ("移動時の音声の位置復元", |_, _| true, plain, plain);
         ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys => ("付箋ボードのホットキー", |v, _| v.is_valid(), plain, plain);
         ref_board_history_enabled: bool => ("付箋画像の履歴を保存する", |_, _| true, plain, plain);
+        ref_board_border_enabled: bool => ("付箋に枠を表示する", |_, _| true, plain, plain);
     }
     prefs_export {
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -1424,6 +1425,40 @@ mod tests {
 
     fn document(items: Value) -> String {
         json!({"format": FORMAT, "format_version": 1, "preferences": items}).to_string()
+    }
+
+    #[test]
+    fn board_border_exports_imports_and_is_validated_for_mcp() {
+        let source = Settings {
+            ref_board_border_enabled: false,
+            ..Default::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        let mut destination = Settings::default();
+        assert!(
+            parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination)
+                .issues
+                .is_empty()
+        );
+        assert!(!destination.ref_board_border_enabled);
+        let values = json!({"ref_board_border_enabled": true});
+        assert!(
+            stage1_validate(&destination, values.as_object().unwrap())
+                .unwrap()
+                .ref_board_border_enabled
+        );
+        let rows = capture_stage1(&source, false, false);
+        assert!(rows.iter().any(|row| row.key == "ref_board_border_enabled"));
+        for invalid in [json!("false"), json!(1), Value::Null] {
+            let values = json!({"ref_board_border_enabled":invalid});
+            let report = parse_preferences(&document(values.clone()))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(report.accepted_count, 0);
+            assert!(stage1_validate(&destination, values.as_object().unwrap()).is_err());
+        }
     }
 
     #[test]
@@ -3285,13 +3320,13 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 550); // §1.975 D adds the history switch and local directory.
+        assert_eq!(entries.len(), 551); // §1.975 adds the image border preference.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            188 // D adds the history switch; its directory remains local.
+            189 // The image border switch is transferable; the history directory remains local.
         );
         assert_eq!(
             entries
@@ -3372,7 +3407,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 186); // §1.873 adds the folder thumbnail layout export; §1.970 adds the application icon color; §1.975 adds the board hotkeys and the image-history switch.
+        assert_eq!(wire.len(), 187); // §1.873 adds the folder thumbnail layout export; §1.970 adds the application icon color; §1.975 adds the board hotkeys and the image-history switch and the note border switch.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);

@@ -45,6 +45,7 @@ pub(crate) enum ServiceCommand {
     },
     ApplyHotkeys(Hotkeys),
     ApplyHistory(super::image_history::Config),
+    ApplyBorder(bool),
     Place {
         request: PlaceRequest,
         material: PlacementMaterial,
@@ -313,6 +314,8 @@ pub(super) struct Shared {
     sender: mpsc::Sender<Input>,
     pub hwnd: AtomicIsize,
     main_visible: AtomicBool,
+    // Single presentation value. Frames read it; it is not reducer state.
+    border_enabled: AtomicBool,
     notification_duration: Mutex<NotificationDuration>,
     snapshot: Mutex<Arc<RefBoardSnapshot>>,
     notices: mpsc::Sender<SourcedNotice>,
@@ -413,6 +416,7 @@ impl RefBoardService {
             sender,
             hwnd: AtomicIsize::new(0),
             main_visible: AtomicBool::new(false),
+            border_enabled: AtomicBool::new(true),
             notification_duration: Mutex::new(NotificationDuration::default()),
             snapshot: Mutex::new(Arc::new(RefBoardSnapshot::default())),
             notices,
@@ -442,10 +446,18 @@ impl RefBoardService {
     pub fn inert_with_hotkeys(keys: Hotkeys) -> Self {
         Self::new(None, keys, None, StartMode::Inert)
     }
-    pub fn inert_with_preferences(keys: Hotkeys, history: super::image_history::Config) -> Self {
+    pub fn inert_with_preferences(
+        keys: Hotkeys,
+        history: super::image_history::Config,
+        border: bool,
+    ) -> Self {
         let service = Self::inert_with_hotkeys(keys);
         service.0.admission.lock().unwrap().history = history;
+        service.0.border_enabled.store(border, Ordering::Release);
         service
+    }
+    pub(crate) fn border_enabled(&self) -> bool {
+        self.0.border_enabled.load(Ordering::Acquire)
     }
     pub(super) fn history_request(&self) -> Option<super::image_history::Request> {
         self.history_request_kind(super::image_history::Kind::Paste)
@@ -554,6 +566,16 @@ impl RefBoardService {
             admission.history = history.clone();
             // History alone never starts a Dormant board, even when enabled.
             return true;
+        }
+        if let ServiceCommand::ApplyBorder(enabled) = &command {
+            let previous = self.0.border_enabled.swap(*enabled, Ordering::AcqRel);
+            if previous == *enabled || matches!(admission.lifecycle, Lifecycle::Dormant(_)) {
+                return true;
+            }
+            // Drawing only. Never start Dormant, cancel a gesture, or persist z/placement.
+            let accepted = self.send_input(Input::Service(command).with_notice_source(source));
+            self.wake();
+            return accepted;
         }
         if let ServiceCommand::ApplyHotkeys(keys) = &command {
             if admission.hotkeys == *keys {
@@ -905,6 +927,55 @@ pub(super) fn test_channel(store: StoreClient) -> (RefBoardService, mpsc::Receiv
 #[cfg(test)]
 mod tests {
     #[test]
+    fn border_updates_keep_dormant_board_unstarted_and_initial_value_is_retained() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let mut store = Store::open_at(&path).unwrap();
+        let workspace = store.create_workspace("hidden").unwrap().id;
+        store
+            .set_display_state(DisplayState::Hidden(workspace))
+            .unwrap();
+        drop(store);
+        let mut owner = RefBoardProcessOwner::with_store_history(
+            StoreWorker::start_at(path),
+            none(),
+            None,
+            StartMode::Headless,
+            NotificationDuration::Standard,
+            super::super::image_history::Config::Disabled,
+            false,
+        );
+        let service = owner.client();
+        let (reply, result) = mpsc::channel();
+        service
+            .0
+            .store
+            .as_ref()
+            .unwrap()
+            .send(Request::LoadSummary, reply, Box::new(|| {}))
+            .unwrap();
+        result
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert!(!service.border_enabled());
+        for enabled in [true, false, false] {
+            assert!(service.send(ServiceCommand::ApplyBorder(enabled)));
+            assert_eq!(service.border_enabled(), enabled);
+            assert!(!service.started_for_test());
+        }
+        let admission = service.0.admission.lock().unwrap();
+        let Lifecycle::Dormant(receiver) = &admission.lifecycle else {
+            panic!("Dormant")
+        };
+        assert!(
+            receiver.try_recv().is_err(),
+            "no queued redraw for a dormant board"
+        );
+        drop(admission);
+        owner.shutdown_and_join();
+    }
+    #[test]
     fn history_preferences_are_installed_before_start_and_never_start_a_hidden_dormant_board() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join(DB_NAME);
@@ -922,6 +993,7 @@ mod tests {
             StartMode::Headless,
             NotificationDuration::Standard,
             history.clone(),
+            true,
         );
         let service = owner.client();
         let (tx, rx) = mpsc::channel();
@@ -1362,6 +1434,7 @@ impl RefBoardProcessOwner {
     pub fn start(
         keys: Hotkeys,
         history: super::image_history::Config,
+        border: bool,
         raw: Option<crate::raw::RawDecodeContext>,
         notification_duration: NotificationDuration,
     ) -> Self {
@@ -1372,6 +1445,7 @@ impl RefBoardProcessOwner {
             StartMode::Native,
             notification_duration,
             history,
+            border,
         )
     }
 
@@ -1389,6 +1463,7 @@ impl RefBoardProcessOwner {
             mode,
             notification_duration,
             super::image_history::Config::Disabled,
+            true,
         )
     }
     fn with_store_history(
@@ -1398,11 +1473,13 @@ impl RefBoardProcessOwner {
         mode: StartMode,
         notification_duration: NotificationDuration,
         history: super::image_history::Config,
+        border: bool,
     ) -> Self {
         match store {
             Ok(store) => {
                 let service = RefBoardService::new(Some(store.client()), keys, raw, mode);
                 service.0.admission.lock().unwrap().history = history;
+                service.0.border_enabled.store(border, Ordering::Release);
                 // Set before the startup read's callback can create the board.
                 service.set_notification_duration(notification_duration);
                 let (reply, result) = mpsc::channel();

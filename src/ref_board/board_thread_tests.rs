@@ -99,6 +99,8 @@ impl Harness {
                 | Action::PrepareCapture { .. } => unreachable!(),
                 Action::WithNoticeSource(..) => unreachable!(),
                 Action::Notice(_) => {}
+                // This engine harness has no native host or drawing surface.
+                Action::RedrawItems => {}
                 Action::RefreshWindows { notify } => self.refresh_windows(notify),
                 Action::Effect(effect)
                     if execute_store_effect_from(&self.service, &effect, source) => {}

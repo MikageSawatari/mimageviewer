@@ -1276,9 +1276,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 186); // D: history switch is portable; its path is local.
+        assert_eq!(export.len(), 187); // D: history switch is portable; its path is local. §14.23 adds the note border switch.
         assert_eq!(STAGE1_MARKED_ANCHORS.len(), 67);
-        assert_eq!(rows.len(), 246); // D: switch and standalone board directory.
+        assert_eq!(rows.len(), 247); // D: switch and standalone board directory. §14.23 adds the note border switch.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }

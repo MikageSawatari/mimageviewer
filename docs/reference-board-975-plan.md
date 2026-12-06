@@ -72,7 +72,7 @@ OS の挙動に関する記述は Microsoft の文書からの推論であり、
 | 用語 | 意味 |
 | --- | --- |
 | 付箋ボード | この機能全体の名前。メニューは「ツール → 付箋ボード」 |
-| 付箋 | 1 枚の画像 (またはその切り抜き) を表示する、フレームレスの窓 1 つ。一覧・全画面の「付箋にする」で作る |
+| 付箋 | 1 枚の画像 (またはその切り抜き) を表示する窓 1 つ。OS標準のタイトルバーは付けず、画像の内側に枠を既定表示する (設定で消せる、§14.23)。一覧・全画面の「付箋にする」で作る |
 | ボード | 名前の付いた付箋の集まり (他アプリの「グループ」「ワークスペース」に当たる)。付箋の位置・大きさ・切り抜き・回転・不透明度を含む。「ボードを切り替え」で入れ替える |
 | 表示中のボード | 今デスクトップに出ているボード。**同時に出すのは 1 つだけ** (§5.2) |
 | 動かせる / 見るだけ | 付箋ボード全体の操作の状態。「動かせる」は移動・切り抜きができる。「見るだけ」はクリックが下の窓へ通り抜け、付箋は操作を受けず前面にもならない (§8) |
@@ -83,7 +83,7 @@ OS の挙動に関する記述は Microsoft の文書からの推論であり、
 
 ### 段階 B1 (最初に出す範囲)
 
-- 付箋: フレームレス・常に手前 (ボードごとの設定)・移動・拡大縮小・回転 (90 度単位)・反転・不透明度・切り抜き (非破壊)・複製・ボードから外す。
+- 付箋: 画像内側の枠 (既定オン、設定で消せる)・常に手前 (ボードごとの設定)・移動・拡大縮小・回転 (90 度単位)・反転・不透明度・切り抜き (非破壊)・複製・ボードから外す。
 - 取り込み: mIV の一覧・全画面から「付箋にする」(既存の「編集を反映した画像をコピー」と同じ画像)、付箋へのファイルのドロップ、付箋での Ctrl+V。
 - ボード: 作成・名前の変更・削除・切り替え・表示のオン/オフ・「動かせる」/「見るだけ」の切り替え。
   入口はメインの「ツール」メニューの「付箋ボード」と、付箋の右クリックメニュー。
@@ -221,7 +221,7 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 
 ### 5.5 描画 (スパイク S1 で決める)
 
-付箋に必要なのは、画像の一部 (切り抜き) を回転・反転して窓の大きさへ拡大縮小し、不透明度を掛けて表示することだけ。
+付箋は画像の一部 (切り抜き) を回転・反転して窓の大きさへ拡大縮小し、画像内側の枠と合わせて不透明度を掛けて表示する (§14.23)。
 
 | 方式 | 長所 | 短所 |
 | --- | --- | --- |
@@ -3262,7 +3262,7 @@ ref_board::service::tests::history_preferences_are_installed_before_start_and_ne
 known_folders::tests::board_history_locations_require_enabled_and_resolved_destination_and_never_change_remote
 ui_dialogs::ref_board_settings::tests::history_folder_ui_distinguishes_unresolved_default_from_nonexistent_explicit_folder_without_creating_it
 ui_dialogs::ref_board_settings::tests::history_preferences_cancel_and_ok_apply_all_fields_without_starting_board_and_queue_partial_save
-settings::tests::board_preferences_partial_save_orders_all_three_fields_and_rolls_back_together_on_failure
+settings::tests::board_preferences_partial_save_orders_all_fields_and_rolls_back_together_on_failure
 settings_transfer::stage1::tests::board_history_mcp_updates_use_the_common_preferences_merge_and_keep_path_local_to_transfer
 ```
 
@@ -3792,6 +3792,51 @@ ref_board::board_thread::driver::contracts::redraw_uses_adopted_runtime_dpi_with
 入力変換→Down→Moveで正確なdrag.hitと対象の辺だけのcrop変化を検査する。取消の3件は期待を変更せず再実行対象。
 nextest filter: `test(/ref_board::/)`。cargoは引数なしfmtのみ。ビルド・テスト・実機確認・コミットは未実施。
 
+### 14.23 付箋の枠 (2026-12-06、要件変更)
+
+白い背景の切り抜き画像では付箋を識別しにくいという試用結果を受け、利用者が「既定は枠あり・設定で消せる」を選択した。
+当初のボーダーレスは要件変更とし、画像内側の描画だけで実現する。比較表の他製品・当初の要望の引用は履歴として変更しない。
+前提確認では既存の描画op、dirty→一回の束、設定の部分保存へ接続でき、矛盾は見つからなかった。
+
+- `render_plan.rs`のpermanent_border_overlayは暗い外線＋明るい内線を各1 logical px、既存の黒/白の不透明brushで描く。
+  合計は短辺の半分以下に抑え、極小でも外へ出ない。RenderPlan::overlaysで常時枠→crop overlay→既存hoverの順を一本化する。
+  Cのpreview中だけ常時枠を省く。Ctrl切り抜き・移動・リサイズ中は描く。flashは既存の子visualのままで、その上に重なる。
+  画像のsurfaceに描くので同じopacity effectが掛かる。メモのGDI窓には描かない。
+- `service.rs`のborder_enabled AtomicBoolが生きた表示値の唯一の所有者。初期値をstartup summaryより前に設定する。
+  ApplyBorderはDormantを起動せず、同値では何もしない。稼働中はRedrawItemsで存在するitemをdirtyにするだけ。
+  Frameはその表示値のsnapshotを読む。reducerのstate、gesture、入力、Z、保存された配置/view/memoは変更しない。
+- Settings.ref_board_border_enabledは既定true。未リリース機能なので移行は追加せず、欠落時のserde既定値で扱う。
+  RefBoardPreferencesのdraft・install・同じworkerの部分保存トランザクションへ含め、write gate / revision / full save generationを維持する。
+  共通のinstall_preferences_settingsからApplyHistoryと並んで送るので、設定の復元・取り込み・MCPも同じ適用経路。
+  転送分類とMCPの列に追加し、総数551・転送対象189へ更新した。
+- 設定画面に「付箋に枠を表示する」を追加。既存のスクロール領域と固定OK/取消を使う。
+  公開マニュアルの導入・設定の説明、settings.htmlの入口、製品カードの「枠のない」を現仕様へ更新する。
+
+外側の枠や影は「窓の形=画像の形」が崩れるので不採用。メモを含む付箋全体の枠は、別窓にまたがる描画と高さ・開閉・編集の組み合わせが増えるので不採用。
+追加のtimer・worker・GPU資源・再試行はない。既存の光・つかみ幅・メモのhover・取り込みの処理には変更を加えない。
+
+追加・変更テスト:
+
+```text
+ref_board::render_plan::tests::permanent_border_is_two_inside_lines_scaled_for_dpi_and_tiny_clients
+ref_board::render_plan::tests::permanent_border_precedes_hover_and_is_suppressed_only_by_c_preview
+ref_board::board_thread::driver::contracts::permanent_border_changes_redraw_each_item_once_without_mutating_the_reducer
+ref_board::service::tests::border_updates_keep_dormant_board_unstarted_and_initial_value_is_retained
+ui_dialogs::ref_board_settings::tests::permanent_border_draft_cancel_ok_worker_save_and_live_driver_redraw
+settings::tests::board_border_defaults_on_when_absent_and_round_trips
+settings::tests::board_preferences_partial_save_orders_all_fields_and_rolls_back_together_on_failure
+settings_transfer::tests::board_border_exports_imports_and_is_validated_for_mcp
+settings_transfer::tests::all_settings_fields_are_classified
+```
+
+UIのテストは下書き・取消では描画も保存もなく、OK後は本番Driver/executeと実draw_batchで1枚につき1回の再描画を確認する。
+捕捉した本物の部分保存jobを実行し、settings DBから再読出しする。複数itemの束・見るだけ・Hidden→Show・C編集の保持もDriverで検査する。
+nextest filter: `test(/ref_board::/) | test(/ui_dialogs::ref_board_settings::/) | test(/settings::tests::board_/) | test(/settings_transfer::/)`。
+設定snapshotはref_board_hotkeys_preferences_light / dark / registration_result_lightの3枚が変わる。PNG生成・更新は設計担当が行う。
+Cargo feature追加なし。glyph検査は危険文字0、site-card検査は59件・上限超過0。
+引数なしcargo fmtと静的確認のみ。ビルド・テスト・実機確認・コミットは未実施。
+実機では混在DPIの太さ、白/黒/透明画像での見え方、opacity・hover・flashとの合成を確認する必要がある。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |
@@ -3863,7 +3908,7 @@ nextest filter: `test(/ref_board::/)`。cargoは引数なしfmtのみ。ビル�
 | # | 質問 | 選択肢 (推奨が先) | 影響する節 |
 | --- | --- | --- | --- |
 | Q1 | 機能の名前 | 「資料ボード」/ 「ピン留め」/ ほかの名前 | 全体・UI 文言 |
-| Q2 | 窓の型 | **1 画像 = 1 枠なしの窓** (Snipaste・PixPin 型) / 1 窓の中に複数の画像を並べるキャンバス型 (PureRef 型) を B1 から | §3・§4・§7 |
+| Q2 | 窓の型 | **1 画像 = 1 窓、画像内側の枠は既定オン** (§14.23で要件変更) / 1 窓の中に複数の画像を並べるキャンバス型 (PureRef 型) を B1 から | §3・§4・§7 |
 | Q3 | 資料ボードに置く画像 | **置いた時点の複製を mIV の中に保存** (元ファイルを移動・削除しても残る。ZIP・PDF・補正の結果もそのまま。その分ディスクを使う) / 元ファイルを参照する (容量は増えないが、移動・削除・改名で表示できなくなる。ZIP・PDF・補正の結果は扱いが複雑になる) | §5.2-3・§6・§14 |
 | Q4 | 資料窓を出したまま mIV の窓を閉じたとき (トレイ常駐が OFF の場合) | **mIV と一緒に資料窓も閉じ、次に mIV を起動したときに戻す** (今の「閉じる」の挙動を変えない) / 資料窓が出ている間は、閉じてもトレイへ格納する / mIV を閉じても資料窓だけ残す (別プロセスになり、作りと更新の手順が重くなる) | §5.1・§10 |
 | Q5 | 起動時に前回の表示を戻すか | **常に戻す (設定なし)** / 設定で選べるようにする / 戻さない | §10 |

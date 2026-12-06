@@ -21078,6 +21078,7 @@ impl App {
         let ref_board_hotkeys_for_service = settings.ref_board_hotkeys.resolved();
         let ref_board_history_for_service =
             crate::ref_board::preferences::RefBoardPreferences::from_settings(&settings).history();
+        let ref_board_border_for_service = settings.ref_board_border_enabled;
         // ポータブル配布物の VST3 bridge host が欠けている場合は
         // VST3 を強制 OFF にする。設定 DB に true が残っていても (例: 通常版の設定を流用)
         // ここで落とすことで、bridge 起動・動画 VST 経路・設定 UI のすべてが OFF に揃う。
@@ -22718,6 +22719,7 @@ impl App {
             ref_board_service: crate::ref_board::service::RefBoardService::inert_with_preferences(
                 ref_board_hotkeys_for_service,
                 ref_board_history_for_service,
+                ref_board_border_for_service,
             ),
             ref_board_manager: Default::default(),
             ref_board_settings: None,

@@ -1128,6 +1128,10 @@ impl SettingsDb {
                 serde_json::to_string(&preferences.history_enabled)?,
             ),
             (
+                "ref_board_border_enabled",
+                serde_json::to_string(&preferences.border_enabled)?,
+            ),
+            (
                 "ref_board_history_dir",
                 serde_json::to_string(&preferences.history_dir)?,
             ),
