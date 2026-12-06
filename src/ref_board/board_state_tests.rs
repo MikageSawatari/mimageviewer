@@ -2122,7 +2122,8 @@ fn multiple_placements_keep_every_request_and_ready_reply_creates_each_window() 
                 workspace: A,
                 item: ItemId(11),
                 mode: OperationMode::Movable,
-                topmost: true
+                topmost: true,
+                flash: true,
             }
         ]
     );
@@ -2138,7 +2139,8 @@ fn multiple_placements_keep_every_request_and_ready_reply_creates_each_window() 
                 workspace: A,
                 item: ItemId(12),
                 mode: OperationMode::Movable,
-                topmost: true
+                topmost: true,
+                flash: true,
             }
         ]
     );

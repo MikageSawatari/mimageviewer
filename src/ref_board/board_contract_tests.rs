@@ -541,6 +541,12 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    flashes: RefCell<
+        std::collections::HashMap<ItemId, crate::ref_board::item_flash::Flash<RecordedFlash>>,
+    >,
+    flash_events: Rc<RefCell<Vec<FlashEvent>>>,
+    flash_now: Cell<Duration>,
+    flash_error: Cell<bool>,
     capture_test: Cell<bool>,
     capture_feedback_hidden: Cell<bool>,
     capture_jobs: RefCell<Vec<crate::ref_board::capture_read::ReadJob>>,
@@ -621,6 +627,63 @@ enum DrawEvent {
     Window(WindowOp),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum FlashEvent {
+    Started(ItemId, crate::ref_board::item_flash::Plan),
+    Removed(ItemId),
+    Dropped(ItemId),
+    Failed(ItemId),
+}
+struct RecordedFlash {
+    item: ItemId,
+    events: Rc<RefCell<Vec<FlashEvent>>>,
+}
+impl Drop for RecordedFlash {
+    fn drop(&mut self) {
+        self.events
+            .borrow_mut()
+            .push(FlashEvent::Dropped(self.item));
+    }
+}
+struct RecordingFlash<'a> {
+    item: ItemId,
+    trace: &'a Trace,
+}
+impl crate::ref_board::item_flash::Backend for RecordingFlash<'_> {
+    type Visual = RecordedFlash;
+    type Error = String;
+    fn create(
+        &mut self,
+        plan: &crate::ref_board::item_flash::Plan,
+    ) -> Result<RecordedFlash, String> {
+        let _timing =
+            crate::ref_board::board_perf::Span::new(crate::ref_board::board_perf::Kind::ItemFlash);
+        if self.trace.flash_error.replace(false) {
+            self.trace
+                .flash_events
+                .borrow_mut()
+                .push(FlashEvent::Failed(self.item));
+            return Err("injected flash creation/animation failure".into());
+        }
+        self.trace
+            .flash_events
+            .borrow_mut()
+            .push(FlashEvent::Started(self.item, plan.clone()));
+        Ok(RecordedFlash {
+            item: self.item,
+            events: self.trace.flash_events.clone(),
+        })
+    }
+    fn remove(&mut self, visual: RecordedFlash) -> Result<(), String> {
+        self.trace
+            .flash_events
+            .borrow_mut()
+            .push(FlashEvent::Removed(self.item));
+        drop(visual);
+        Ok(())
+    }
+}
+
 struct Host(
     Rc<Trace>,
     WindowModel,
@@ -631,6 +694,7 @@ impl Host {
     fn present(&mut self, effect: &Effect, driver: Option<&Rc<Driver>>) {
         if matches!(effect, Effect::CloseAllItems | Effect::ResetRenderer) {
             self.0.memo_edit.set(None);
+            self.0.flashes.borrow_mut().clear();
             self.2.clear();
         }
         let ops = self.1.effect(effect);
@@ -740,10 +804,24 @@ impl Target for RecordingPresentation<'_> {
                 self.record_pair(*item, crate::ref_board::window_order::PairAfter::NormalBand)
             }
             WindowOp::Focus(item) => self.record_pair(*item, self.host.1.front_band().into()),
-            WindowOp::Create { item, window, .. } | WindowOp::SetWindow { item, window } => {
+            WindowOp::Create {
+                item,
+                window,
+                flash,
+                ..
+            } => {
+                self.host
+                    .0
+                    .flashes
+                    .borrow_mut()
+                    .insert(*item, crate::ref_board::item_flash::Flash::new(*flash));
+                self.host.3.insert(*item, draw_batch::physical(*window));
+            }
+            WindowOp::SetWindow { item, window } => {
                 self.host.3.insert(*item, draw_batch::physical(*window));
             }
             WindowOp::Destroy(item) => {
+                self.host.0.flashes.borrow_mut().remove(item);
                 self.host.3.remove(item);
                 self.host.0.memo_layouts.borrow_mut().remove(item);
             }
@@ -757,6 +835,21 @@ impl Target for RecordingPresentation<'_> {
         Ok(())
     }
     fn draw(&mut self, frame: Frame) -> Result<(), RenderFailure> {
+        let flash_frame = (
+            frame.item,
+            frame.status,
+            frame.dpi,
+            crate::ref_board::item_flash::Shape {
+                width: frame.window.rect.width as u32,
+                height: frame.window.rect.height as u32,
+                surface: crate::ref_board::render_plan::SurfacePlan::new(
+                    frame.window.rect.width as u32,
+                    frame.window.rect.height as u32,
+                    16384,
+                )
+                .unwrap(),
+            },
+        );
         if frame.memo.is_empty() {
             self.host.0.memo_layouts.borrow_mut().remove(&frame.item);
         }
@@ -806,6 +899,22 @@ impl Target for RecordingPresentation<'_> {
         }
         if let Some(error) = self.host.0.draw_errors.borrow_mut().pop_front() {
             return Err(error);
+        }
+        let (item, status, dpi, shape) = flash_frame;
+        if let Some(flash) = self.host.0.flashes.borrow_mut().get_mut(&item) {
+            let mut backend = RecordingFlash {
+                item,
+                trace: &self.host.0,
+            };
+            if let Err(error) = flash.draw(
+                status,
+                shape,
+                dpi,
+                || self.host.0.flash_now.get(),
+                &mut backend,
+            ) {
+                crate::logger::log(format!("[RefBoard] item flash: {error}"));
+            }
         }
         Ok(())
     }

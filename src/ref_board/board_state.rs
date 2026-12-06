@@ -662,6 +662,7 @@ pub(crate) enum Effect {
         item: ItemId,
         mode: OperationMode,
         topmost: bool,
+        flash: bool,
     },
     SaveDisplay(SavedDisplayState),
     ApplyMode(OperationMode),
@@ -1734,6 +1735,12 @@ impl BoardState {
                             item: item.id,
                             mode: self.mode,
                             topmost: self.is_topmost(placement.workspace),
+                            flash: match placement.request.source {
+                                PlaceSource::Capture
+                                | PlaceSource::Paste
+                                | PlaceSource::Drop
+                                | PlaceSource::Main => true,
+                            },
                         });
                         if let Some(shown) = ShownItem::from_row(&item) {
                             self.shown.push(shown);
@@ -1770,6 +1777,7 @@ impl BoardState {
                         item: item.id,
                         mode: self.mode,
                         topmost: self.is_topmost(origin.workspace),
+                        flash: false,
                     });
                     self.shown.push(item);
                 }

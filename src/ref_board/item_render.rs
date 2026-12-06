@@ -2,6 +2,7 @@
 //! host's single rebuild/terminal-failure policy; this layer never retries.
 use super::board_perf::{Kind, measure};
 use std::collections::HashMap;
+use std::time::Instant;
 
 use windows::{
     Win32::{
@@ -25,6 +26,7 @@ use super::{
     display_materials::MaterialStatus,
     display_pixels::DisplayPixels,
     geometry::{Point, Rect},
+    item_flash::{self, Flash},
     model::{ImageHash, ItemView, NormRect},
     render_plan::{
         CropOverlayInk, CropOverlayOp, RenderPlan, SurfacePlan, SurfaceSetupOp, Transform,
@@ -52,6 +54,12 @@ pub(crate) struct ItemSurface {
     /// Allocated drawing size, independent of the native client dimensions.
     width: u32,
     height: u32,
+    flash: Flash<IDCompositionVisual>,
+}
+
+struct FlashSurfaces {
+    dark: IDCompositionSurface,
+    accent: IDCompositionSurface,
 }
 
 pub(crate) struct Device {
@@ -64,6 +72,8 @@ pub(crate) struct Device {
     outline: ID2D1SolidColorBrush,
     shade: ID2D1SolidColorBrush,
     bitmaps: HashMap<ImageHash, ID2D1Bitmap1>,
+    flash_surfaces: Option<FlashSurfaces>,
+    clock_origin: Instant,
 }
 
 pub(crate) fn is_device_lost(error: &windows::core::Error) -> bool {
@@ -152,6 +162,8 @@ impl Device {
                 outline,
                 shade,
                 bitmaps: HashMap::new(),
+                flash_surfaces: None,
+                clock_origin: Instant::now(),
             })
         }
     }
@@ -160,7 +172,13 @@ impl Device {
         unsafe { self.context.GetMaximumBitmapSize() }
     }
 
-    pub fn create_surface(&self, hwnd: HWND, width: u32, height: u32) -> Result<ItemSurface> {
+    pub fn create_surface(
+        &self,
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+        flash: bool,
+    ) -> Result<ItemSurface> {
         if hwnd.is_invalid() || width == 0 || height == 0 {
             return Err(E_INVALIDARG.into());
         }
@@ -181,6 +199,7 @@ impl Device {
                 surface,
                 width: plan.width,
                 height: plan.height,
+                flash: Flash::new(flash),
             })
         }
     }
@@ -291,13 +310,82 @@ impl Device {
             // One opacity covers the composed image, editor and placeholder.
             // Applying it separately to overlapping primitives changes alpha.
             item.opacity.SetOpacity2(plan.opacity)?;
-            Ok(())
         }
+        let clock_origin = self.clock_origin;
+        let mut backend = NativeFlash {
+            device: self,
+            root: &item.visual,
+        };
+        if let Err(error) = item.flash.draw(
+            scene.status,
+            item_flash::Shape {
+                width: scene.width,
+                height: scene.height,
+                surface: surface_plan,
+            },
+            scene.dpi,
+            || clock_origin.elapsed(),
+            &mut backend,
+        ) {
+            // Flash errors are cosmetic and one-shot, never HostFailure/rebuild.
+            crate::logger::log(format!("[RefBoard] item flash: {error}"));
+        }
+        Ok(())
     }
 
     /// Commit only after every dirty item's EndDraw and visual updates finish.
     pub fn commit(&self) -> Result<()> {
         measure(Kind::Commit, || unsafe { self.composition.Commit() })
+    }
+
+    fn flash_surface(&self, color: D2D1_COLOR_F) -> Result<IDCompositionSurface> {
+        let surface = self
+            .new_surface(SurfacePlan::new(1, 1, self.maximum_bitmap_size()).ok_or(E_INVALIDARG)?)?;
+        unsafe {
+            let mut offset = POINT::default();
+            let dxgi: IDXGISurface =
+                measure(Kind::BeginDraw, || surface.BeginDraw(None, &mut offset))?;
+            let drawn = (|| -> Result<()> {
+                let target = self.context.CreateBitmapFromDxgiSurface(
+                    &dxgi,
+                    Some(&bitmap_properties(
+                        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    )),
+                )?;
+                self.context.SetTarget(&target);
+                measure(Kind::BeginDraw, || self.context.BeginDraw());
+                self.context.SetTransform(&native_transform(
+                    Transform {
+                        m11: 1.0,
+                        m12: 0.0,
+                        m21: 0.0,
+                        m22: 1.0,
+                        dx: 0.0,
+                        dy: 0.0,
+                    },
+                    POINT::default(),
+                ));
+                // Clear the full one-pixel allocation at its atlas offset.
+                self.context.PushAxisAlignedClip(
+                    &D2D_RECT_F {
+                        left: offset.x as f32,
+                        top: offset.y as f32,
+                        right: offset.x as f32 + 1.0,
+                        bottom: offset.y as f32 + 1.0,
+                    },
+                    D2D1_ANTIALIAS_MODE_ALIASED,
+                );
+                self.context.Clear(Some(&color));
+                self.context.PopAxisAlignedClip();
+                let result = measure(Kind::D2dEndDraw, || self.context.EndDraw(None, None));
+                self.context.SetTarget(None::<&ID2D1Image>);
+                result
+            })();
+            let ended = measure(Kind::DcompEndDraw, || surface.EndDraw());
+            drawn?;
+            ended?;
+        }
+        Ok(surface)
     }
 
     unsafe fn draw_commands(
@@ -431,6 +519,91 @@ impl Device {
             }
             self.context.PopAxisAlignedClip();
         }
+    }
+}
+
+struct NativeFlash<'a> {
+    device: &'a mut Device,
+    root: &'a IDCompositionVisual,
+}
+impl item_flash::Backend for NativeFlash<'_> {
+    type Visual = IDCompositionVisual;
+    type Error = windows::core::Error;
+    fn create(&mut self, plan: &item_flash::Plan) -> Result<Self::Visual> {
+        let started = super::board_perf::enabled().then(Instant::now);
+        let timing = super::board_perf::Span::new(Kind::ItemFlash);
+        let result = (|| -> Result<IDCompositionVisual> {
+            unsafe {
+                if self.device.flash_surfaces.is_none() {
+                    let dark = self.device.flash_surface(D2D1_COLOR_F {
+                        r: 0.04,
+                        g: 0.04,
+                        b: 0.04,
+                        a: 1.0,
+                    })?;
+                    let accent = self.device.flash_surface(D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 0.65,
+                        b: 0.12,
+                        a: 1.0,
+                    })?;
+                    self.device.flash_surfaces = Some(FlashSurfaces { dark, accent });
+                }
+                let surfaces = self.device.flash_surfaces.as_ref().ok_or(E_UNEXPECTED)?;
+                let composition = &self.device.composition;
+                let visual = composition.CreateVisual()?;
+                let opacity = composition.CreateEffectGroup()?;
+                let animation = composition.CreateAnimation()?;
+                animation.AddCubic(0.0, 1.0, 0.0, 0.0, 0.0)?;
+                let fade = item_flash::FADE_SECONDS as f32;
+                animation.AddCubic(
+                    item_flash::HOLD_SECONDS,
+                    1.0,
+                    0.0,
+                    -3.0 / (fade * fade),
+                    2.0 / (fade * fade * fade),
+                )?;
+                animation.End(item_flash::DURATION.as_secs_f64(), 0.0)?;
+                opacity.SetOpacity(&animation)?;
+                visual.SetEffect(&opacity)?;
+                for strip in &plan.strips {
+                    let edge = composition.CreateVisual()?;
+                    edge.SetContent(match strip.ink {
+                        item_flash::Ink::Dark => &surfaces.dark,
+                        item_flash::Ink::Accent => &surfaces.accent,
+                    })?;
+                    // The image root scales its bounded surface back to client
+                    // pixels. Counter-scale these physical strips in the same way.
+                    edge.SetTransform2(&native_transform(
+                        strip.transform(plan.shape.surface),
+                        POINT::default(),
+                    ))?;
+                    visual.AddVisual(&edge, true, None::<&IDCompositionVisual>)?;
+                }
+                // Inside the existing item opacity group: the entire image/flash
+                // respects the user's opacity, without separately blending overlap.
+                // Attach last, so a creation/animation error exposes no partial rim.
+                self.root
+                    .AddVisual(&visual, true, None::<&IDCompositionVisual>)?;
+                Ok(visual)
+            }
+        })();
+        timing.finish(|| {
+            vec![
+                (
+                    "elapsed_us",
+                    started
+                        .map(|start| start.elapsed().as_micros() as u64)
+                        .unwrap_or_default()
+                        .into(),
+                ),
+                ("strips", plan.strips.len().into()),
+            ]
+        });
+        result
+    }
+    fn remove(&mut self, visual: Self::Visual) -> Result<()> {
+        unsafe { self.root.RemoveVisual(&visual) }
     }
 }
 

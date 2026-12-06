@@ -1,6 +1,390 @@
 //! Production Driver + WindowModel + the same draw_batch used by NativeItemHost.
 use super::*;
 
+fn added_for_flash(fixture: &Fixture, source: PlaceSource, defer_decode: bool) -> ItemRow {
+    fixture.settle();
+    let placement = fixture.saved().placement;
+    let mut store = Store::open_at(&fixture.temp.path().join(DB_NAME)).unwrap();
+    let AddItemResult::Added(row) = store
+        .add_rgba_item(
+            fixture.workspace,
+            image::RgbaImage::from_pixel(90, 50, image::Rgba([201, 43, 77, 255])),
+            "flash".into(),
+            &NewItem {
+                placement,
+                ..Default::default()
+            },
+            1_000_000,
+        )
+        .unwrap()
+    else {
+        panic!("add refused");
+    };
+    fixture.trace.deferred_decodes.set(defer_decode);
+    adopt_flash_added(fixture, source, &row);
+    row
+}
+fn adopt_flash_added(fixture: &Fixture, source: PlaceSource, row: &ItemRow) {
+    let origin = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .origin()
+        .unwrap();
+    fixture.driver.accept(Input::Store(
+        StoreReply::Added(AcceptedPlacement {
+            workspace: fixture.workspace,
+            request: PlaceRequest {
+                id: fixture.driver.service.next_request_id(),
+                source,
+                origin: Some(origin),
+                position: match source {
+                    PlaceSource::Main => PlacePosition::CursorMonitor(primary()),
+                    PlaceSource::Drop | PlaceSource::Paste => PlacePosition::Drop {
+                        point: Point { x: 100.0, y: 100.0 },
+                        monitor: primary(),
+                    },
+                    PlaceSource::Capture => PlacePosition::Capture {
+                        rect: Rect {
+                            x: 100.0,
+                            y: 100.0,
+                            width: 90.0,
+                            height: 50.0,
+                        },
+                        monitor: primary(),
+                    },
+                },
+            },
+        }),
+        Ok(Response::Added(AddItemResult::Added(row.clone()))),
+    ));
+    fixture.driver.drive();
+    fixture.settle();
+}
+fn finish_flash_material(fixture: &Fixture, row: &ItemRow) {
+    let (key, limit) = fixture
+        .trace
+        .decode_requests
+        .borrow()
+        .iter()
+        .copied()
+        .find(|(key, _)| key.hash == row.image_hash)
+        .unwrap();
+    fixture.driver.submit_display(key, limit);
+    fixture.settle();
+}
+fn flash_starts(fixture: &Fixture) -> Vec<ItemId> {
+    fixture
+        .trace
+        .flash_events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            FlashEvent::Started(item, _) => Some(*item),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn new_added_sources_flash_once_in_the_first_ready_batch_after_loading() {
+    for source in [
+        PlaceSource::Capture,
+        PlaceSource::Paste,
+        PlaceSource::Drop,
+        PlaceSource::Main,
+    ] {
+        let perf = crate::ref_board::board_perf::TestSession::new();
+        let fixture = Fixture::new();
+        let row = added_for_flash(&fixture, source, true);
+        assert!(fixture.trace.draw_events.borrow().iter().any(|event|
+            matches!(event,DrawEvent::Window(WindowOp::Create { item,flash:true,.. }) if *item==row.id)));
+        assert_eq!(
+            frames(&fixture).last().unwrap().status,
+            MaterialStatus::Loading
+        );
+        assert!(flash_starts(&fixture).is_empty());
+        fixture.trace.flash_now.set(Duration::from_secs(10));
+        clear(&fixture);
+        finish_flash_material(&fixture, &row);
+        assert_eq!(frames(&fixture).len(), 1);
+        assert_eq!(frames(&fixture)[0].status, MaterialStatus::Ready);
+        assert_eq!(flash_starts(&fixture), [row.id]);
+        assert_eq!(
+            commits(&fixture),
+            1,
+            "flash uses the existing ready draw commit"
+        );
+        assert!(!fixture.driver.host.borrow().has_pending_draws());
+        fixture.trace.flash_now.set(Duration::from_millis(10_400));
+        fixture.command(Command::SetOpacity {
+            item: row.id,
+            opacity: 0.5,
+        });
+        assert_eq!(flash_starts(&fixture), [row.id]);
+        assert!(
+            !fixture
+                .trace
+                .flash_events
+                .borrow()
+                .contains(&FlashEvent::Removed(row.id))
+        );
+        assert_eq!(
+            perf.events()
+                .iter()
+                .filter(|(kind, _)| *kind == "item_flash")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn already_ready_shared_material_flashes_in_the_creation_draw_before_show() {
+    let fixture = Fixture::new();
+    let saved = fixture.saved();
+    let AddItemResult::Added(row) = Store::open_at(&fixture.temp.path().join(DB_NAME))
+        .unwrap()
+        .add_rgba_item(
+            fixture.workspace,
+            image::RgbaImage::from_pixel(80, 40, image::Rgba([10, 20, 30, 255])),
+            "cached flash".into(),
+            &NewItem {
+                placement: saved.placement,
+                ..Default::default()
+            },
+            1_000_000,
+        )
+        .unwrap()
+    else {
+        panic!("add refused");
+    };
+    assert_eq!(row.image_hash, saved.image_hash);
+    clear(&fixture);
+    adopt_flash_added(&fixture, PlaceSource::Main, &row);
+    assert_eq!(frames(&fixture)[0].status, MaterialStatus::Ready);
+    assert_eq!(flash_starts(&fixture), [row.id]);
+    assert_eq!(commits(&fixture), 1);
+    let events = fixture.trace.draw_events.borrow();
+    let commit = events
+        .iter()
+        .position(|event| matches!(event, DrawEvent::Commit))
+        .unwrap();
+    let show = events
+        .iter()
+        .position(|event| matches!(event,DrawEvent::Window(WindowOp::Show(item)) if *item==row.id))
+        .unwrap();
+    assert!(commit < show);
+}
+
+#[test]
+fn restore_switch_show_duplicate_and_device_recreation_never_arm_flash() {
+    let fixture = Fixture::new();
+    fixture.command(Command::Duplicate(fixture.item));
+    fixture.settle();
+    fixture.command(Command::Hide);
+    fixture.command(Command::Show);
+    fixture.settle();
+    fixture.command(Command::Switch(fixture.other));
+    fixture.settle();
+    fixture.command(Command::Switch(fixture.workspace));
+    fixture.settle();
+    fixture
+        .driver
+        .dispatch_event(Event::RenderingFailed(RenderFailure::DeviceLost));
+    fixture.settle();
+    fixture.settle();
+    let marks: Vec<_> = fixture
+        .trace
+        .draw_events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            DrawEvent::Window(WindowOp::Create { flash, .. }) => Some(*flash),
+            _ => None,
+        })
+        .collect();
+    assert!(marks.len() >= 6);
+    assert!(marks.iter().all(|mark| !mark));
+    assert!(flash_starts(&fixture).is_empty());
+}
+
+#[test]
+fn flash_expires_only_on_the_next_draw_and_mode_changes_do_not_touch_it() {
+    let fixture = Fixture::new();
+    let row = added_for_flash(&fixture, PlaceSource::Main, false);
+    assert_eq!(flash_starts(&fixture), [row.id]);
+    clear(&fixture);
+    fixture.command(Command::SetMode(OperationMode::ViewOnly));
+    fixture
+        .trace
+        .flash_now
+        .set(crate::ref_board::item_flash::DURATION);
+    fixture.driver.drive();
+    assert!(
+        frames(&fixture).is_empty(),
+        "no timer/per-frame drawing during the fade"
+    );
+    assert!(
+        !fixture
+            .trace
+            .flash_events
+            .borrow()
+            .contains(&FlashEvent::Removed(row.id))
+    );
+    fixture.command(Command::SetMode(OperationMode::Movable));
+    assert!(frames(&fixture).is_empty());
+    fixture.command(Command::SetOpacity {
+        item: row.id,
+        opacity: 0.5,
+    });
+    assert!(
+        fixture
+            .trace
+            .flash_events
+            .borrow()
+            .contains(&FlashEvent::Removed(row.id))
+    );
+    assert!(
+        fixture
+            .trace
+            .flash_events
+            .borrow()
+            .contains(&FlashEvent::Dropped(row.id))
+    );
+    fixture.command(Command::SetOpacity {
+        item: row.id,
+        opacity: 0.6,
+    });
+    assert_eq!(flash_starts(&fixture), [row.id]);
+}
+
+#[test]
+fn changing_item_dimensions_removes_a_running_flash_without_restarting() {
+    let fixture = Fixture::new();
+    let row = added_for_flash(&fixture, PlaceSource::Main, false);
+    fixture.trace.flash_now.set(Duration::from_millis(100));
+    fixture.command(Command::SetView {
+        item: row.id,
+        view: ItemView {
+            rotation: Rotation90::Deg90,
+            ..row.view
+        },
+    });
+    assert!(
+        fixture
+            .trace
+            .flash_events
+            .borrow()
+            .contains(&FlashEvent::Removed(row.id))
+    );
+    fixture.command(Command::SetOpacity {
+        item: row.id,
+        opacity: 0.5,
+    });
+    assert_eq!(flash_starts(&fixture), [row.id]);
+}
+
+#[test]
+fn hide_switch_delete_shutdown_cleanup_and_render_reset_drop_flash_with_the_item() {
+    for exit in 0..7 {
+        let fixture = Fixture::new();
+        let row = added_for_flash(&fixture, PlaceSource::Main, false);
+        assert_eq!(flash_starts(&fixture), [row.id]);
+        match exit {
+            0 => fixture.command(Command::Hide),
+            1 => fixture.command(Command::Switch(fixture.other)),
+            2 => fixture.command(Command::RemoveItem(row.id)),
+            3 => fixture.command(Command::Shutdown),
+            4 => fixture.driver.cleanup(),
+            5 => fixture
+                .driver
+                .dispatch_event(Event::RenderingFailed(RenderFailure::Unavailable)),
+            _ => fixture
+                .driver
+                .dispatch_event(Event::RenderingFailed(RenderFailure::DeviceLost)),
+        }
+        fixture.settle();
+        fixture.settle();
+        assert_eq!(flash_starts(&fixture), [row.id]);
+        assert_eq!(
+            fixture
+                .trace
+                .flash_events
+                .borrow()
+                .iter()
+                .filter(|event| **event == FlashEvent::Dropped(row.id))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn flash_creation_or_animation_failure_is_cosmetic_one_shot_and_image_still_commits() {
+    let fixture = Fixture::new();
+    let row = added_for_flash(&fixture, PlaceSource::Main, true);
+    clear(&fixture);
+    fixture.trace.flash_error.set(true);
+    finish_flash_material(&fixture, &row);
+    assert_eq!(
+        frames(&fixture).last().unwrap().status,
+        MaterialStatus::Ready
+    );
+    assert_eq!(commits(&fixture), 1);
+    assert!(flash_starts(&fixture).is_empty());
+    fixture.command(Command::SetOpacity {
+        item: row.id,
+        opacity: 0.5,
+    });
+    assert_eq!(commits(&fixture), 2);
+    assert_eq!(
+        fixture.trace.flash_events.borrow().as_slice(),
+        [FlashEvent::Failed(row.id)]
+    );
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .changes(),
+        ChangeState::Writable
+    );
+    assert!(fixture.trace.failure.borrow().is_none());
+    assert!(!fixture.driver.has_panicked());
+}
+
+#[test]
+fn failed_display_material_does_not_start_a_creation_flash() {
+    let fixture = Fixture::new();
+    let row = added_for_flash(&fixture, PlaceSource::Main, true);
+    let key = fixture
+        .trace
+        .decode_requests
+        .borrow()
+        .iter()
+        .find(|(key, _)| key.hash == row.image_hash)
+        .unwrap()
+        .0;
+    fixture.driver.accept(Input::Display {
+        key,
+        result: Err(WorkerError::Store(StoreError::Image("injected".into()))),
+    });
+    fixture.driver.drive();
+    assert_eq!(
+        frames(&fixture).last().unwrap().status,
+        MaterialStatus::Failed
+    );
+    assert!(flash_starts(&fixture).is_empty());
+    assert!(fixture.trace.failure.borrow().is_none());
+}
+
 fn frames(fixture: &Fixture) -> Vec<Frame> {
     fixture
         .trace

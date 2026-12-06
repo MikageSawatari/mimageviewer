@@ -40,6 +40,7 @@ pub(crate) enum WindowOp {
         item: ItemId,
         window: WindowGeometry,
         style: WindowStyle,
+        flash: bool,
     },
     Show(ItemId),
     Focus(ItemId),
@@ -151,7 +152,13 @@ impl WindowModel {
             })
             .collect()
     }
-    fn create(&mut self, ids: &[ItemId], mode: OperationMode, topmost: bool) -> Vec<WindowOp> {
+    fn create(
+        &mut self,
+        ids: &[ItemId],
+        mode: OperationMode,
+        topmost: bool,
+        flash: bool,
+    ) -> Vec<WindowOp> {
         self.mode = mode;
         self.topmost = topmost;
         let ids: Vec<_> = self
@@ -170,6 +177,7 @@ impl WindowModel {
                     item,
                     window: shown.window,
                     style: WindowStyle { mode, topmost },
+                    flash,
                 });
                 self.items.insert(
                     item,
@@ -293,13 +301,14 @@ impl WindowModel {
                 mode,
                 topmost,
                 ..
-            } => self.create(items, *mode, *topmost),
+            } => self.create(items, *mode, *topmost, false),
             Effect::CreateItemWindow {
                 item,
                 mode,
                 topmost,
+                flash,
                 ..
-            } => self.create(&[*item], *mode, *topmost),
+            } => self.create(&[*item], *mode, *topmost, *flash),
             Effect::CloseAllItems => {
                 self.editor = None;
                 let mut ops: Vec<_> = self
@@ -677,6 +686,7 @@ mod tests {
                 item,
                 mode: OperationMode::Movable,
                 topmost: false,
+                flash: false,
             });
             assert!(matches!(ops[0], WindowOp::Create { item: id, .. } if id == item));
             assert_eq!(

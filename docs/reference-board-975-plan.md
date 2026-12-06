@@ -3638,6 +3638,64 @@ ref_board::board_thread::driver::contracts::captures::bottom_edge_one_pixel_capt
 nextest filter: `test(/ref_board::board_thread::driver::contracts::captures::/)`。
 引数なし cargo fmt と静的確認のみ。ビルド・テスト・実機確認・コミットは未実施。
 
+### 14.21 新しい付箋の光 (2026-12-06)
+
+利用者の「白い背景では取り込み後の付箋が分かりづらい」という報告を受け、対象を取り込みだけでなく
+新規の Main / Drop / Paste / Capture すべてとした。前提確認では「見るだけ」はsurfaceを保持する既存経路だったため、
+設計担当が次のとおり訂正した。他の契約は既存のAdded・描画束・DCompの所有に接続できた。
+
+**見るだけへの ApplyMode → Style では光に何もしない。surfaceとvisualを保持し、通常どおり消えていく。**
+
+| 境界 | 実装 |
+| --- | --- |
+| 作成印 | Event::Added / AddResult::Added から表示済みReadyの宛先へ作る既存経路だけで Effect::CreateItemWindow の flash を立てる。WindowModel が WindowOp::Create へ運ぶ。Duplicateはfalse、CreateWindowsは常にfalse。復元・再表示・切替・device再作成で再開しない。BoardStateのフィールドは増やさない |
+| 所有 | ItemSurface が item_flash::Flash を一つ所有。Off / Armed / Running の描画専用寿命。最初のReadyの通常描画が成功してから一度だけ開始し、Loadingでは待つ。Failed/OverBudgetは印を消費して終わる。本文・入力・hit test・保存・Z・モードに使わない |
+| 光 | Deviceで共有する暗色と固定アクセント色 (金色) の1×1 surfaceを各一つだけ持つ。最大8本の辺visualへ伸ばし、合計4 logical pxをDPIで物理pxへ変換する。外側1/4が暗線、内側3/4がアクセント。小さな窓では内側へ収まるよう細くする。付箋全体サイズの透明surfaceを追加しない |
+| 座標/opacity | 既存root visualの子へ付ける。親のSurfacePlanの拡大を相殺する座標で細線を置き、device上限で縮小したsurfaceでも物理的な太さを保つ。既存item opacity effectの下なので、画像と光を一緒に利用者の不透明度へ従わせ、重なりへ別々のalphaを掛けない |
+| 時間 | CreateAnimation / AddCubic / Endで最初の0.15秒はopacity 1、次の0.8秒で滑らかに0へ落とし、最終値は0。既存draw_batchのCommit一回へ同梱する。board側のtimer・毎フレーム描画・追加Commitはない |
+| 終端 | 次にそのitemが描かれたとき、開始から950ms以上、または窓/割当surfaceの寸法・倍率が変われば取り外す。終端後は再開しない。描画がなければopacity 0のvisualが残ってよい。隠す・切替・削除・Close/stop/cleanup・描画reset/device lostではitemとともに捨てる |
+| 失敗 | 光の作成・animation・取り外しの失敗は製品loggerへ一行、印を消費し光なしで継続。HostFailureや描画再生成へ変換しない。作成はitemの子へ付ける直前まで局所所有とし、失敗時に部分的な枠を見せない。小surfaceもBeginDraw/EndDrawを対にする。通常画像/Commitの失敗方針は既存のまま |
+| perf | ref_board / item_flash。光の作成を一件ずつ、既存Spanのmsにelapsed_usとstripsを付ける。無効時は計測用時計・extrasを作らない。光の描画完了後の通常Commitを別に増やさない |
+
+時間変化をアプリのtimerで毎フレーム描く案は、boardのCPUと他の付箋の描画へ影響するため採らない。
+付箋ごとの光をreducerへ持つ案は、入力・モード・隠す/切替等との状態の組み合わせが増えるため採らない。
+待機中の光のためのboard CPUはほぼ0 (別の理由でitemを描くときだけ寿命を確認)。合成側の追加は細いvisual最大8本と親、
+animation/effectの固定個数。GPUの追加画素領域は共有の1×1 surface二つだけで、4K全面の常駐コピーは作らない。
+COM/visual・driver/atlasの割当オーバーヘッドは別で、実機のGPUメモリ使用量は未測定。
+
+変更ファイル:
+
+- 新規 `src/ref_board/item_flash.rs`: 共通の寿命と二色の辺配置。
+- `board_state.rs` / `item_window.rs`: Addedの作成印のみ。既存の窓の作成順・表示・Z・スタイルの操作列は維持。
+- `item_host.rs` / `item_render.rs`: 印の受渡し、item/deviceの所有とDCompの実行。
+- `board_perf.rs` / `mod.rs`: kindとモジュール。
+- `board_contract_tests.rs` / `board_draw_contract_tests.rs`: 記録hostで同じFlash寿命を実行し、fake時計とvisual所有ガードを検査。
+- `board_state_tests.rs` / `item_window.rs`の既存テスト: 作成印の期待を明示。
+- 本節、`htdocs/mimageviewer/manual/ref-board.html`: 対象の4つの置き方で枠が短く光る説明。
+
+追加テスト (未実行):
+
+```text
+ref_board::item_flash::tests::thin_two_colour_strips_stay_inside_small_large_and_downscaled_windows
+ref_board::item_flash::tests::bounded_surface_counter_transform_keeps_flash_thickness_in_client_pixels
+ref_board::item_flash::tests::surface_size_change_ends_flash_even_when_client_size_is_unchanged
+ref_board::item_flash::tests::failed_or_overbudget_material_consumes_the_arm_without_clock_or_visual_work
+ref_board::board_thread::driver::contracts::drawing::new_added_sources_flash_once_in_the_first_ready_batch_after_loading
+ref_board::board_thread::driver::contracts::drawing::already_ready_shared_material_flashes_in_the_creation_draw_before_show
+ref_board::board_thread::driver::contracts::drawing::restore_switch_show_duplicate_and_device_recreation_never_arm_flash
+ref_board::board_thread::driver::contracts::drawing::flash_expires_only_on_the_next_draw_and_mode_changes_do_not_touch_it
+ref_board::board_thread::driver::contracts::drawing::changing_item_dimensions_removes_a_running_flash_without_restarting
+ref_board::board_thread::driver::contracts::drawing::hide_switch_delete_shutdown_cleanup_and_render_reset_drop_flash_with_the_item
+ref_board::board_thread::driver::contracts::drawing::flash_creation_or_animation_failure_is_cosmetic_one_shot_and_image_still_commits
+ref_board::board_thread::driver::contracts::drawing::failed_display_material_does_not_start_a_creation_flash
+```
+
+nextest filter: `test(/ref_board::item_flash::/) | test(/ref_board::board_thread::driver::contracts::drawing::/) | test(/ref_board::item_window::/) | test(/ref_board::board_state::tests::/) | test(/ref_board::board_perf::/)`。
+本番Driverとdraw_batchを通し、最初のReadyの束で一度だけ作成・一回のCommit、failed material、復元/再作成の除外、
+fake時刻による次の描画での終端、mode保持、itemと一緒の資源解放、光の失敗を画像失敗にしないことを検査する。
+実DComp API/animation・白/暗背景での見え方・混在DPIの太さ・opacityとの合成・GPU費用は実機未確認。
+追加のCargo feature・アプリUI文字列はない。引数なしcargo fmtと静的確認のみ行い、ビルド・テスト・製品起動・コミットはしない。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |

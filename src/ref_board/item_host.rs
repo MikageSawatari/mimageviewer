@@ -342,6 +342,7 @@ impl NativeItemHost {
                 item,
                 window,
                 style,
+                flash,
             } => {
                 register_item_class()?;
                 if self.device.is_none() {
@@ -385,6 +386,7 @@ impl NativeItemHost {
                     hwnd,
                     applied.rect.width as u32,
                     applied.rect.height as u32,
+                    flash,
                 )?;
                 self.windows.insert(
                     item,
