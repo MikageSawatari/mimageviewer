@@ -1535,7 +1535,10 @@ impl App {
                         None
                     }
                     crate::ui_main::AddressBarNav::ReadingHistory(entrance) => {
-                        self.enter_reading_history_with_entrance(entrance);
+                        self.enter_reading_history_with_entrance_for_cause(
+                            entrance,
+                            crate::auto_aspect::AutoAspectResetCause::Navigation,
+                        );
                         None
                     }
                     crate::ui_main::AddressBarNav::ReadingHistoryRootExit => {
@@ -1543,7 +1546,9 @@ impl App {
                         None
                     }
                     crate::ui_main::AddressBarNav::Bookmarks => {
-                        self.enter_bookmark_view();
+                        self.enter_bookmark_view_for_cause(
+                            crate::auto_aspect::AutoAspectResetCause::Navigation,
+                        );
                         None
                     }
                     crate::ui_main::AddressBarNav::RatingViewBack => {
@@ -1650,7 +1655,10 @@ impl App {
                                 None
                             }
                             crate::ui_main::AddressBarNav::ReadingHistory(entrance) => {
-                                self.enter_reading_history_with_entrance(entrance);
+                                self.enter_reading_history_with_entrance_for_cause(
+                                    entrance,
+                                    crate::auto_aspect::AutoAspectResetCause::Navigation,
+                                );
                                 None
                             }
                             crate::ui_main::AddressBarNav::ReadingHistoryRootExit => {
@@ -1658,7 +1666,9 @@ impl App {
                                 None
                             }
                             crate::ui_main::AddressBarNav::Bookmarks => {
-                                self.enter_bookmark_view();
+                                self.enter_bookmark_view_for_cause(
+                                    crate::auto_aspect::AutoAspectResetCause::Navigation,
+                                );
                                 None
                             }
                             crate::ui_main::AddressBarNav::RatingViewBack => {
@@ -1864,7 +1874,10 @@ impl App {
                         None
                     }
                     Some(crate::ui_main::AddressBarNav::ReadingHistory(entrance)) => {
-                        self.enter_reading_history_with_entrance(entrance);
+                        self.enter_reading_history_with_entrance_for_cause(
+                            entrance,
+                            crate::auto_aspect::AutoAspectResetCause::Navigation,
+                        );
                         None
                     }
                     Some(crate::ui_main::AddressBarNav::ReadingHistoryRootExit) => {
@@ -1872,7 +1885,9 @@ impl App {
                         None
                     }
                     Some(crate::ui_main::AddressBarNav::Bookmarks) => {
-                        self.enter_bookmark_view();
+                        self.enter_bookmark_view_for_cause(
+                            crate::auto_aspect::AutoAspectResetCause::Navigation,
+                        );
                         None
                     }
                     Some(crate::ui_main::AddressBarNav::RatingViewBack) => {
@@ -1905,7 +1920,11 @@ impl App {
             if let Some(p) = navigate {
                 if dispatches_fullscreen_close {
                     if navigation.is_none() {
-                        navigation = self.capture_physical_open_navigation(&navigate_owner, &p);
+                        navigation = self.capture_physical_open_navigation(
+                            &navigate_owner,
+                            &p,
+                            crate::auto_aspect::AutoAspectResetCause::Navigation,
+                        );
                     }
                     if let Some(navigation) = navigation.as_mut() {
                         navigation.set_close_return_presentation(

@@ -2254,10 +2254,19 @@ impl App {
             }
             SmartTransitionIntent::History => return None,
         };
-        let mut navigation = self.capture_main_list_navigation(
-            history.clone(),
-            super::MainListSourceProof::Surface(self.smart_folder_source_lease()?),
-        );
+        let mut navigation = self
+            .capture_main_list_navigation(
+                history.clone(),
+                super::MainListSourceProof::Surface(self.smart_folder_source_lease()?),
+            )
+            .with_auto_aspect_reset_cause(match intent {
+                SmartTransitionIntent::Refresh | SmartTransitionIntent::History => {
+                    super::AutoAspectResetCause::Reload
+                }
+                SmartTransitionIntent::Direct { .. }
+                | SmartTransitionIntent::Return { .. }
+                | SmartTransitionIntent::FolderNav(_) => super::AutoAspectResetCause::Navigation,
+            });
         // Opening another Smart definition exits Search, rather than drilling within its
         // transparent overlay. Keep the original explicit Direct operation until adoption.
         if matches!(intent, SmartTransitionIntent::Direct { .. }) {
@@ -2652,6 +2661,7 @@ impl App {
                     ),
                     super::MainListSourceProof::Surface(source_lease),
                 )
+                .with_auto_aspect_navigation()
             }),
             intent: SmartTransitionIntent::Direct { origin: None },
             target: SmartFolderTransitionTarget::Child {
@@ -3287,10 +3297,12 @@ impl App {
         let Some(lease) = self.smart_folder_source_lease() else {
             return false;
         };
-        let mut navigation = self.capture_main_list_navigation(
-            super::MainHistoryOperation::Replay(Box::new(plan)),
-            super::MainListSourceProof::Surface(lease),
-        );
+        let mut navigation = self
+            .capture_main_list_navigation(
+                super::MainHistoryOperation::Replay(Box::new(plan)),
+                super::MainListSourceProof::Surface(lease),
+            )
+            .with_auto_aspect_navigation();
         navigation.destination = super::MainListRestoreDestination::Entry(candidate);
         self.begin_smart_history_navigation_request(state, navigation)
     }

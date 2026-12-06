@@ -1711,6 +1711,7 @@ impl App {
                 super::MainHistoryOperation::Restore { route: None },
                 proof,
             )
+            .with_auto_aspect_navigation()
         });
         let request = CollectionNavigationRequest {
             origin,

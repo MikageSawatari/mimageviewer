@@ -2260,10 +2260,14 @@ impl App {
         }
         self.retire_replaced_main_list_requests(None);
         let origin = self.collection_open_return_origin(collection_id, false);
-        let nav = self.capture_main_list_navigation(
-            super::MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
-            self.copied_destination_source_proof(),
-        );
+        let nav = self
+            .capture_main_list_navigation(
+                super::MainHistoryOperation::Direct(
+                    crate::app::DirectNavigationPurpose::Navigation,
+                ),
+                self.copied_destination_source_proof(),
+            )
+            .with_auto_aspect_navigation();
         self.adopt_direct_collection_shell(collection_id, None, origin, nav, false);
     }
 
@@ -2284,14 +2288,16 @@ impl App {
     }
 
     fn start_search_collection_navigation(&mut self, collection_id: CollectionId) {
-        let navigation = self.capture_main_list_navigation(
-            super::MainHistoryOperation::Direct(
-                super::DirectNavigationPurpose::ExitTemporaryView {
-                    selection: crate::ui_dialogs::context_menu::JumpToFolderSelection::None,
-                },
-            ),
-            self.copied_destination_source_proof(),
-        );
+        let navigation = self
+            .capture_main_list_navigation(
+                super::MainHistoryOperation::Direct(
+                    super::DirectNavigationPurpose::ExitTemporaryView {
+                        selection: crate::ui_dialogs::context_menu::JumpToFolderSelection::None,
+                    },
+                ),
+                self.copied_destination_source_proof(),
+            )
+            .with_auto_aspect_navigation();
         self.open_collection_grid_with_search_navigation(collection_id, navigation);
     }
 

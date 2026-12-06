@@ -2393,9 +2393,11 @@ impl App {
             self.show_open_admission_refusal(reason);
             return false;
         }
-        let Some(mut navigation) =
-            self.capture_physical_open_navigation(&super::OpenRequestOwner::Navigation, &path)
-        else {
+        let Some(mut navigation) = self.capture_physical_open_navigation(
+            &super::OpenRequestOwner::Navigation,
+            &path,
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
+        ) else {
             return false;
         };
         navigation.source_proof = super::MainListSourceProof::Snapshot(proof);
@@ -2603,6 +2605,7 @@ impl App {
                     .capture_physical_open_navigation(
                         &super::OpenRequestOwner::Navigation,
                         &pdf_path,
+                        crate::auto_aspect::AutoAspectResetCause::Navigation,
                     )
                     .map(|mut navigation| {
                         navigation.source_proof = super::MainListSourceProof::Snapshot(proof);

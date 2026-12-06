@@ -313,8 +313,9 @@ impl App {
             || MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
             |plan| MainHistoryOperation::Replay(Box::new(plan)),
         );
-        let navigation =
-            self.capture_main_list_navigation(history, self.copied_destination_source_proof());
+        let navigation = self
+            .capture_main_list_navigation(history, self.copied_destination_source_proof())
+            .with_auto_aspect_navigation();
         self.dispatch_main_list_restore_destination(
             MainListRestoreDestination::Origin(Box::new(origin)),
             navigation,

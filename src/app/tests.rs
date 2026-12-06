@@ -4384,7 +4384,11 @@ fn test_script_does_not_count_stale_preflight_navigation() {
     let folder = app.tmp.path().join("count-stale-navigation");
     std::fs::create_dir(&folder).unwrap();
     let navigation = app
-        .capture_physical_open_navigation(&OpenRequestOwner::Navigation, &folder)
+        .capture_physical_open_navigation(
+            &OpenRequestOwner::Navigation,
+            &folder,
+            crate::auto_aspect::AutoAspectResetCause::Reload,
+        )
         .unwrap();
     app.quick_folder_switch_sequence = app.quick_folder_switch_sequence.wrapping_add(1);
     let before = app.test_script_folder_load_requests;

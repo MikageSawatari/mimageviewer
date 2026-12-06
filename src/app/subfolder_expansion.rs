@@ -1877,6 +1877,7 @@ impl App {
             SubfolderInstallPurpose::New,
             HashSet::new(),
             self.copied_destination_source_proof(),
+            super::AutoAspectResetCause::Navigation,
         );
         self.retire_replaced_main_list_requests_with_startup_intent(
             Some(super::MainListRequestOwner::Subfolder),
@@ -1897,11 +1898,14 @@ impl App {
         purpose: SubfolderInstallPurpose,
         removed_paths: HashSet<String>,
         proof: MainListSourceProof,
+        cause: super::AutoAspectResetCause,
     ) -> Option<SubfolderExpansionAdoption> {
         self.main_folder_history_available()
             .then(|| SubfolderExpansionAdoption {
                 purpose,
-                navigation: self.capture_main_list_navigation(history, proof),
+                navigation: self
+                    .capture_main_list_navigation(history, proof)
+                    .with_auto_aspect_reset_cause(cause),
                 removed_paths,
             })
     }
@@ -2255,6 +2259,7 @@ impl App {
             SubfolderInstallPurpose::New,
             self.subfolder_expansion_removed_paths.clone(),
             MainListSourceProof::Row,
+            super::AutoAspectResetCause::Reload,
         );
         self.start_subfolder_expansion_prepare_owned(
             snapshot,
@@ -2556,6 +2561,7 @@ impl App {
                 } else {
                     self.copied_destination_source_proof()
                 },
+                super::AutoAspectResetCause::Navigation,
             );
             if let Some(snapshot) = state.snapshot {
                 self.start_subfolder_expansion_prepare_owned(snapshot, false, None, owned);
@@ -2584,6 +2590,7 @@ impl App {
                 SubfolderInstallPurpose::Return,
                 self.subfolder_expansion_removed_paths.clone(),
                 MainListSourceProof::Row,
+                super::AutoAspectResetCause::Navigation,
             );
             self.start_subfolder_expansion_prepare_owned(snapshot, false, None, owned);
             return true;
@@ -2603,6 +2610,7 @@ impl App {
                 SubfolderInstallPurpose::Return,
                 self.subfolder_expansion_removed_paths.clone(),
                 self.copied_destination_source_proof(),
+                super::AutoAspectResetCause::Navigation,
             );
             self.start_subfolder_expansion_scan_roots_owned(root, roots, navigation);
             return true;

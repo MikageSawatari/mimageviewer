@@ -50,13 +50,20 @@ fn finish_all_thumbnails(app: &mut App) {
         .fill(loaded_thumbnail(&egui::Context::default()));
 }
 
-fn install_adopted_listing(app: &mut App, folder: &Path, history: MainHistoryOperation) {
+fn install_adopted_listing(
+    app: &mut App,
+    folder: &Path,
+    history: MainHistoryOperation,
+    cause: AutoAspectResetCause,
+) {
     let rows: Vec<_> = (0..10)
         .map(|idx| GridItem::Image(folder.join(format!("{idx}.png"))))
         .collect();
     let token = app.prepare_visible_install(folder, &rows, None).unwrap();
     let proof = app.copied_destination_source_proof();
-    let navigation = app.capture_main_list_navigation(history, proof);
+    let navigation = app
+        .capture_main_list_navigation(history, proof)
+        .with_auto_aspect_reset_cause(cause);
     let destination = app.main_list_requested_destination(
         &navigation,
         FolderNavHistoryTarget::Path(folder.to_path_buf()),
@@ -95,6 +102,7 @@ fn navigate_to_listing(app: &mut App, folder: &Path) {
         app,
         folder,
         MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
+        AutoAspectResetCause::Navigation,
     );
 }
 
@@ -207,7 +215,12 @@ fn auto_aspect_adopted_navigation_excludes_input_but_same_location_reload_keeps_
     let old_start = Instant::now() - Duration::from_secs(2);
     app.auto_aspect.generation_started_at = Some(old_start);
     app.last_input_at = Some(Instant::now());
-    install_adopted_listing(&mut app, &first, MainHistoryOperation::SameLocation);
+    install_adopted_listing(
+        &mut app,
+        &first,
+        MainHistoryOperation::SameLocation,
+        AutoAspectResetCause::Reload,
+    );
     assert_eq!(app.auto_aspect.generation_started_at, Some(old_start));
     // Hydration may take time; exercise the input gate with a fresh recent input.
     app.last_input_at = Some(Instant::now());
@@ -398,6 +411,22 @@ fn auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons() {
                 ..
             })
         ));
+        let pending = app.pdf_enumerate_pending.as_deref().unwrap();
+        assert!(
+            matches!(
+                pending
+                    .4
+                    .as_ref()
+                    .unwrap()
+                    .adoption
+                    .as_ref()
+                    .unwrap()
+                    .navigation
+                    .history,
+                MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation)
+            ),
+            "refresh keeps the original history operation while carrying Reload"
+        );
         complete(&mut app);
         assert_eq!(app.auto_aspect.generation_started_at, Some(old_started));
         app.last_input_at = Some(Instant::now());
@@ -407,6 +436,321 @@ fn auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons() {
         assert_eq!(app.auto_aspect.current, None);
         assert!(app.auto_aspect.streak.is_none());
     }
+}
+
+#[test]
+fn auto_aspect_native_pending_preserves_explicit_reload_with_direct_history() {
+    for extension in ["zip", "pdf"] {
+        let mut app = fixture(1);
+        let parent = app.tmp.path().to_path_buf();
+        app.current_folder = Some(parent.clone());
+        let path = parent.join(format!("owned-reload.{extension}"));
+        let started = Instant::now() - Duration::from_secs(2);
+        app.auto_aspect.generation_started_at = Some(started);
+        app.last_input_at = Some(Instant::now());
+        let navigation = app.capture_main_list_navigation(
+            MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
+            MainListSourceProof::Row,
+        );
+        assert_eq!(
+            navigation.auto_aspect_reset_cause,
+            AutoAspectResetCause::Reload
+        );
+        if extension == "zip" {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            zip.start_file("page.png", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, b"fixture").unwrap();
+            zip.finish().unwrap();
+            // Exercise the classified/claimed handoff with the original request's reason.
+            assert!(app.claim_open_request_owner_with_startup_intent(
+                &path,
+                &OpenRequestOwner::Navigation,
+                true,
+                MainListRequestStage::Admission,
+            ));
+            assert_eq!(
+                app.load_folder_with_scan_claimed_with_search_origin_with_root_grid_authority(
+                    path,
+                    None,
+                    OpenRequestOwner::Navigation,
+                    VisibleInstallAuthority::Ordinary,
+                    None,
+                    Some(OpenPathKind::File),
+                    StartupListIntent::ExplicitList,
+                    Some(navigation),
+                    MainListRequestStage::Admission,
+                    None,
+                    None,
+                    DirectoryScanRoute::MainWorker,
+                    None,
+                ),
+                FolderOpenOutcome::Loaded
+            );
+            assert_eq!(
+                app.zip_enumerate_pending
+                    .as_ref()
+                    .unwrap()
+                    .auto_aspect_reset_cause,
+                AutoAspectResetCause::Reload
+            );
+            settle_zip(&mut app);
+        } else {
+            std::fs::write(&path, b"enumeration injected below").unwrap();
+            assert_eq!(
+                app.load_pdf_as_folder_with_prepared_pages(
+                    path.clone(),
+                    None,
+                    OpenRequestOwner::Navigation,
+                    None,
+                    Some(navigation),
+                    StartupListIntent::ExplicitList,
+                ),
+                FolderOpenOutcome::Loaded
+            );
+            assert!(matches!(
+                app.pdf_enumerate_pending
+                    .as_deref()
+                    .map(|pending| &pending.5),
+                Some(PdfOpenPhase::ColdCandidate {
+                    auto_aspect_reset_cause: AutoAspectResetCause::Reload,
+                    ..
+                })
+            ));
+            app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
+                crate::pdf_loader::completed_enumerate_result_handle(
+                    &path,
+                    Ok(crate::pdf_loader::PdfEnumerateResult {
+                        pages: vec![crate::pdf_loader::PdfPageEntry {
+                            page_num: 0,
+                            mtime: 1,
+                            file_size: 2,
+                        }],
+                        direction: None,
+                        stamp: None,
+                    }),
+                );
+            app.poll_pdf_enumerate();
+            app.finish_page_identity_preparation_for_test();
+        }
+        assert_eq!(app.auto_aspect.generation_started_at, Some(started));
+        app.last_input_at = Some(Instant::now());
+        finish_all_thumbnails(&mut app);
+        add_samples(&mut app, 0..1, 1.5);
+        app.maybe_apply_auto_aspect(false);
+        assert_eq!(app.auto_aspect.current, None);
+        assert!(app.auto_aspect.streak.is_none());
+    }
+}
+
+#[test]
+fn auto_aspect_bookmark_restore_refresh_keeps_post_adoption_input_guard() {
+    let mut app = fixture(10);
+    app.open_bookmark_browser();
+    app.finish_page_identity_preparation_for_test();
+    let started = Instant::now() - Duration::from_secs(2);
+    app.auto_aspect.generation_started_at = Some(started);
+    app.last_input_at = Some(Instant::now());
+    // The actual File-menu refresh goes through Restore, not SameLocation.
+    app.reload_top_level_grid(&egui::Context::default());
+    app.finish_page_identity_preparation_for_test();
+    assert_eq!(app.auto_aspect.generation_started_at, Some(started));
+    // Supply completed rows independently of the asynchronous bookmark DB fixture.
+    app.items = (0..10)
+        .map(|idx| GridItem::Image(app.tmp.path().join(format!("{idx}.png"))))
+        .collect();
+    app.image_metas = vec![Some((1, 2)); 10];
+    app.thumbnails = vec![ThumbnailState::Pending; 10];
+    app.last_input_at = Some(Instant::now());
+    finish_all_thumbnails(&mut app);
+    add_samples(&mut app, 0..10, 1.5);
+    app.maybe_apply_auto_aspect(false);
+    assert_eq!(app.auto_aspect.current, None);
+    assert!(app.auto_aspect.streak.is_none());
+}
+
+#[test]
+fn auto_aspect_quick_folder_switch_is_navigation_despite_same_location_history() {
+    let mut app = fixture(10);
+    let first = app.tmp.path().join("slot-a");
+    let second = app.tmp.path().join("slot-b");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    for idx in 0..10 {
+        std::fs::write(second.join(format!("{idx}.png")), b"fixture").unwrap();
+    }
+    navigate_to_listing(&mut app, &first);
+    app.set_quick_folder_slot_target(QuickFolderSlotId::A, first);
+    app.set_quick_folder_slot_target(QuickFolderSlotId::B, second.clone());
+    app.active_quick_folder_slot = Some(QuickFolderSlotId::A);
+    let input = Instant::now();
+    app.last_input_at = Some(input);
+    assert!(matches!(
+        app.physical_navigation_operation(&PhysicalHistoryIntent::QuickFolder {
+            slot: QuickFolderSlotId::B,
+            expected_remembered: None,
+        }),
+        Some(MainHistoryOperation::SameLocation)
+    ));
+    assert!(app.start_quick_folder_slot_switch(QuickFolderSlotId::B, second.clone()));
+    super::phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut app);
+    assert_eq!(app.current_folder.as_deref(), Some(second.as_path()));
+    assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
+    finish_all_thumbnails(&mut app);
+    add_samples(&mut app, 0..10, 1.5);
+    app.maybe_apply_auto_aspect(false);
+    assert_eq!(app.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+
+    let started = Instant::now() - Duration::from_secs(2);
+    app.auto_aspect.generation_started_at = Some(started);
+    app.last_input_at = Some(Instant::now());
+    assert!(app.start_quick_folder_slot_switch(QuickFolderSlotId::B, second));
+    super::phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut app);
+    assert_eq!(
+        app.auto_aspect.generation_started_at,
+        Some(started),
+        "same slot and same physical list are Reload"
+    );
+}
+
+#[test]
+fn auto_aspect_warm_pdf_verification_rebuild_preserves_input_origin() {
+    let mut app = fixture(10);
+    let parent = app.tmp.path().to_path_buf();
+    let pdf = parent.join("warm.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let stamp = std::fs::metadata(&pdf).unwrap();
+    app.current_folder = Some(parent.clone());
+    app.settings.follow_document_reading_direction = false;
+    app.get_or_open_catalog(&parent)
+        .unwrap()
+        .set_pdf_meta(
+            "warm.pdf",
+            crate::ui_helpers::mtime_secs(&stamp),
+            stamp.len() as i64,
+            2,
+            false,
+        )
+        .unwrap();
+    let input = Instant::now();
+    app.last_input_at = Some(input);
+    app.load_pdf_as_folder(pdf.clone());
+    assert!(matches!(
+        app.pdf_enumerate_pending
+            .as_deref()
+            .map(|pending| &pending.5),
+        Some(PdfOpenPhase::CommittedVerification {
+            placeholder_count: 2
+        })
+    ));
+    app.finish_page_identity_preparation_for_test();
+    let started = app.auto_aspect.generation_started_at.unwrap();
+    assert!(started >= input);
+    let placeholder_generation = app.items_generation;
+    app.last_input_at = Some(Instant::now());
+    app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
+        crate::pdf_loader::completed_enumerate_result_handle(
+            &pdf,
+            Ok(crate::pdf_loader::PdfEnumerateResult {
+                pages: (0..10)
+                    .map(|page_num| crate::pdf_loader::PdfPageEntry {
+                        page_num,
+                        mtime: crate::ui_helpers::mtime_secs(&stamp),
+                        file_size: stamp.len(),
+                    })
+                    .collect(),
+                direction: None,
+                stamp: None,
+            }),
+        );
+    app.poll_pdf_enumerate();
+    app.finish_page_identity_preparation_for_test();
+    assert_ne!(app.items_generation, placeholder_generation);
+    assert_eq!(app.auto_aspect.generation_started_at, Some(started));
+    // Keep the guard assertion independent of time spent in identity/sidecar workers.
+    app.last_input_at = Some(Instant::now());
+    finish_all_thumbnails(&mut app);
+    add_samples(&mut app, 0..10, 1.5);
+    app.maybe_apply_auto_aspect(false);
+    assert_eq!(app.auto_aspect.current, None);
+    assert!(app.auto_aspect.streak.is_none());
+}
+
+#[test]
+fn auto_aspect_cancelled_late_navigation_cannot_promote_later_reload() {
+    let mut app = fixture(10);
+    let archive = app.tmp.path().join("cancelled.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    zip.start_file("page.png", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    std::io::Write::write_all(&mut zip, b"fixture").unwrap();
+    zip.finish().unwrap();
+    let started = Instant::now() - Duration::from_secs(2);
+    app.auto_aspect.generation_started_at = Some(started);
+    app.load_zip_as_folder(archive, StartupListIntent::ExplicitList);
+    let (late_tx, late_rx) = std::sync::mpsc::channel();
+    let cancel = {
+        let pending = app.zip_enumerate_pending.as_mut().unwrap();
+        assert_eq!(
+            pending.auto_aspect_reset_cause,
+            AutoAspectResetCause::Navigation
+        );
+        // Control the old worker's delivery while retaining its actual pending owner.
+        pending.rx = late_rx;
+        Arc::clone(&pending.cancel)
+    };
+    let pdf = app.tmp.path().join("reloaded.pdf");
+    std::fs::write(&pdf, b"enumeration injected below").unwrap();
+    app.last_input_at = Some(Instant::now());
+    assert_eq!(
+        app.load_pdf_as_folder_owned(
+            pdf.clone(),
+            OpenRequestOwner::Navigation,
+            StartupListIntent::PreservePresentation,
+        ),
+        FolderOpenOutcome::Loaded
+    );
+    assert!(app.zip_enumerate_pending.is_none());
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(
+        late_tx
+            .send(Err("cancelled worker's late result".to_string()))
+            .is_err()
+    );
+    app.poll_zip_enumerate();
+    assert!(matches!(
+        app.pdf_enumerate_pending
+            .as_deref()
+            .map(|pending| &pending.5),
+        Some(PdfOpenPhase::ColdCandidate {
+            auto_aspect_reset_cause: AutoAspectResetCause::Reload,
+            ..
+        })
+    ));
+    app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
+        crate::pdf_loader::completed_enumerate_result_handle(
+            &pdf,
+            Ok(crate::pdf_loader::PdfEnumerateResult {
+                pages: (0..10)
+                    .map(|page_num| crate::pdf_loader::PdfPageEntry {
+                        page_num,
+                        mtime: 1,
+                        file_size: 2,
+                    })
+                    .collect(),
+                direction: None,
+                stamp: None,
+            }),
+        );
+    app.poll_pdf_enumerate();
+    app.finish_page_identity_preparation_for_test();
+    assert_eq!(app.auto_aspect.generation_started_at, Some(started));
+    app.last_input_at = Some(Instant::now());
+    finish_all_thumbnails(&mut app);
+    add_samples(&mut app, 0..10, 1.5);
+    app.maybe_apply_auto_aspect(false);
+    assert_eq!(app.auto_aspect.current, None);
+    assert!(app.auto_aspect.streak.is_none());
 }
 
 #[test]

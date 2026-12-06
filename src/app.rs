@@ -1678,6 +1678,8 @@ pub(crate) struct MainListNavigation {
     pub(crate) source_location: Option<FolderNavHistoryEntry>,
     pub(crate) source_proof: MainListSourceProof,
     pub(crate) history: MainHistoryOperation,
+    /// Owned by the request producer, independently of history bookkeeping.
+    pub(crate) auto_aspect_reset_cause: AutoAspectResetCause,
     pub(crate) destination: MainListRestoreDestination,
     /// Optional adoption effects stay off every inline copy of a navigation owner.
     payload: Option<Box<MainListNavigationPayload>>,
@@ -1713,6 +1715,15 @@ impl MainListNavigationPayload {
 }
 
 impl MainListNavigation {
+    pub(crate) fn with_auto_aspect_navigation(self) -> Self {
+        self.with_auto_aspect_reset_cause(AutoAspectResetCause::Navigation)
+    }
+
+    pub(crate) fn with_auto_aspect_reset_cause(mut self, cause: AutoAspectResetCause) -> Self {
+        self.auto_aspect_reset_cause = cause;
+        self
+    }
+
     fn payload_mut(&mut self) -> &mut MainListNavigationPayload {
         self.payload.get_or_insert_with(Default::default)
     }
@@ -26002,10 +26013,12 @@ impl App {
         let collection_id = restore.identity.collection_id;
         let origin = restore.return_to.as_deref().cloned();
         self.retire_replaced_main_list_requests(None);
-        let navigation = self.capture_main_list_navigation(
-            MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
-            self.copied_destination_source_proof(),
-        );
+        let navigation = self
+            .capture_main_list_navigation(
+                MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
+                self.copied_destination_source_proof(),
+            )
+            .with_auto_aspect_navigation();
         self.adopt_direct_collection_shell(
             collection_id,
             Some(restore),
@@ -26052,7 +26065,11 @@ impl App {
         close_origin: bool,
     ) -> FolderOpenOutcome {
         let navigation = if close_origin {
-            let mut navigation = self.capture_physical_open_navigation(&owner, &path);
+            let mut navigation = self.capture_physical_open_navigation(
+                &owner,
+                &path,
+                intent.auto_aspect_reset_cause(),
+            );
             if let Some(navigation) = navigation.as_mut() {
                 navigation.set_close_return_presentation(
                     self.take_fullscreen_close_return_presentation(),
@@ -26198,10 +26215,13 @@ impl App {
                 self.exit_reading_history_root();
             }
             crate::ui_main::AddressBarNav::ReadingHistory(entrance) => {
-                self.enter_reading_history_with_entrance(entrance);
+                self.enter_reading_history_with_entrance_for_cause(
+                    entrance,
+                    AutoAspectResetCause::Navigation,
+                );
             }
             crate::ui_main::AddressBarNav::Bookmarks => {
-                self.enter_bookmark_view();
+                self.enter_bookmark_view_for_cause(AutoAspectResetCause::Navigation);
             }
             crate::ui_main::AddressBarNav::RatingViewBack => {
                 self.rating_view_parent_nav();
@@ -26841,6 +26861,7 @@ impl App {
             source_location: self.folder_nav_current_entry(),
             source_proof,
             history,
+            auto_aspect_reset_cause: AutoAspectResetCause::Reload,
             destination: MainListRestoreDestination::Native,
             payload: MainListNavigationPayload::capture(
                 self.select_after_load.clone(),
@@ -27137,12 +27158,7 @@ impl App {
         if exits_temporary_view {
             self.dismiss_transparent_view_for_admitted_jump();
         }
-        let cause = match &navigation.history {
-            MainHistoryOperation::SameLocation => AutoAspectResetCause::Reload,
-            MainHistoryOperation::Direct(_)
-            | MainHistoryOperation::Replay(_)
-            | MainHistoryOperation::Restore { .. } => AutoAspectResetCause::Navigation,
-        };
+        let cause = navigation.auto_aspect_reset_cause;
         let mut hydration = install(self, install_boundary.with_auto_aspect_reset_cause(cause));
         if let Some((continuation, _)) = hydration.as_mut() {
             continuation.auto_aspect_reset_cause = cause;
@@ -28280,7 +28296,8 @@ impl App {
                     self.capture_main_list_navigation(
                         MainHistoryOperation::Replay(Box::new(plan)),
                         self.copied_destination_source_proof(),
-                    ),
+                    )
+                    .with_auto_aspect_navigation(),
                 )
             }
         } else {
@@ -28296,7 +28313,8 @@ impl App {
                 self.capture_main_list_navigation(
                     MainHistoryOperation::Replay(Box::new(plan)),
                     proof,
-                ),
+                )
+                .with_auto_aspect_navigation(),
             )
         };
         self.dispatch_folder_history_entry(target, navigation);
@@ -28546,12 +28564,14 @@ impl App {
             }
             _ => {
                 let entry: FolderNavHistoryEntry = target.clone().into();
-                let nav = self.capture_main_list_navigation(
-                    MainHistoryOperation::Restore {
-                        route: Some(entry.route.clone()),
-                    },
-                    self.copied_destination_source_proof(),
-                );
+                let nav = self
+                    .capture_main_list_navigation(
+                        MainHistoryOperation::Restore {
+                            route: Some(entry.route.clone()),
+                        },
+                        self.copied_destination_source_proof(),
+                    )
+                    .with_auto_aspect_navigation();
                 if self.dispatch_folder_history_entry(entry, nav) {
                     SyntheticFolderHistoryDispatch::Restored
                 } else {
@@ -28567,6 +28587,7 @@ impl App {
         target: FolderNavHistoryTarget,
         mut history: MainHistoryOperation,
         drive_origin: Option<Option<PathBuf>>,
+        cause: AutoAspectResetCause,
     ) {
         let reading_entrance = if matches!(
             history,
@@ -28599,8 +28620,9 @@ impl App {
             BookmarkSurfaceEntrance::Restore
         };
         self.retire_replaced_main_list_requests_with_startup_intent(None, explicit_request);
-        let navigation =
-            self.capture_main_list_navigation(history, self.copied_destination_source_proof());
+        let navigation = self
+            .capture_main_list_navigation(history, self.copied_destination_source_proof())
+            .with_auto_aspect_reset_cause(cause);
         let Some(prepared) =
             self.prepare_synthetic_surface(&target, drive_origin, entrance, reading_entrance)
         else {
@@ -30016,7 +30038,11 @@ impl App {
         if (self.current_folder_last_mtime.is_some() || main_real_directory)
             && let (Some(intent), Some(navigation)) = (
                 Self::physical_open_intent(&owner, false),
-                self.capture_physical_open_navigation(&owner, &folder),
+                self.capture_physical_open_navigation(
+                    &owner,
+                    &folder,
+                    AutoAspectResetCause::Reload,
+                ),
             )
         {
             if !self.start_physical_history_transition_classified_at_stage(
@@ -31068,6 +31094,7 @@ impl App {
                 }),
                 self.copied_destination_source_proof(),
             )
+            .with_auto_aspect_navigation()
         });
         let _ = self.load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation(
             path,
@@ -31089,6 +31116,7 @@ impl App {
             FolderNavHistoryTarget::Path(drive_list_synthetic_path()),
             MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
             Some(origin),
+            AutoAspectResetCause::Navigation,
         );
     }
 
@@ -31098,6 +31126,7 @@ impl App {
             FolderNavHistoryTarget::Path(drive_list_synthetic_path()),
             MainHistoryOperation::Restore { route: None },
             Some(origin),
+            AutoAspectResetCause::Reload,
         );
     }
 
@@ -31392,6 +31421,31 @@ impl App {
         continuation: ClassifiedOpenContinuation,
         stage: MainListRequestStage,
     ) -> OpenAdmission {
+        let cause = match &continuation {
+            ClassifiedOpenContinuation::Direct { restore_intent, .. }
+            | ClassifiedOpenContinuation::DirectNavigation { restore_intent, .. }
+            | ClassifiedOpenContinuation::DirectScan { restore_intent, .. }
+            | ClassifiedOpenContinuation::SmartGrid { restore_intent, .. } => {
+                restore_intent.auto_aspect_reset_cause()
+            }
+            ClassifiedOpenContinuation::Physical {
+                intent,
+                restore_intent,
+                ..
+            } => self.physical_request_auto_aspect_reset_cause(
+                intent,
+                candidate_source.as_path(),
+                restore_intent,
+            ),
+            ClassifiedOpenContinuation::BookmarkRow(_)
+            | ClassifiedOpenContinuation::Collection { .. } => AutoAspectResetCause::Navigation,
+            // The fixed entry/grid open may use only an existing archive cache, but still enters a book.
+            ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(_) => {
+                AutoAspectResetCause::Navigation
+            }
+            #[cfg(windows)]
+            ClassifiedOpenContinuation::DetachedGrid { .. } => AutoAspectResetCause::Navigation,
+        };
         let proof = match &continuation {
             ClassifiedOpenContinuation::Direct { owner, .. }
             | ClassifiedOpenContinuation::DirectNavigation { owner, .. }
@@ -31421,6 +31475,7 @@ impl App {
                     MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
                     proof,
                 )
+                .with_auto_aspect_reset_cause(cause)
             })
         } else {
             None
@@ -32215,6 +32270,7 @@ impl App {
                     MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
                     self.copied_open_source_proof(&owner),
                 )
+                .with_auto_aspect_reset_cause(restore_intent.auto_aspect_reset_cause())
             })
         });
         let outcome = match pre_scan {
@@ -32723,7 +32779,13 @@ impl App {
         }
         let navigation = {
             let _span = CloseNavSpan::new(CloseNavStage::CaptureNavigation);
-            navigation.or_else(|| self.capture_physical_open_navigation(&owner, &path))
+            navigation.or_else(|| {
+                self.capture_physical_open_navigation(
+                    &owner,
+                    &path,
+                    restore_intent.auto_aspect_reset_cause(),
+                )
+            })
         };
         // Scope refusal must precede lifecycle adoption: claim_open_request_owner cancels an
         // in-flight archive conversion, unresolved startup open, and conflicting bookmark open.
@@ -33299,8 +33361,13 @@ impl App {
                 FolderOpenOutcome::Ignored
             };
         }
-        let navigation =
-            navigation.or_else(|| self.capture_physical_open_navigation(&owner, &path));
+        let navigation = navigation.or_else(|| {
+            self.capture_physical_open_navigation(
+                &owner,
+                &path,
+                restore_intent.auto_aspect_reset_cause(),
+            )
+        });
         if !self.claim_open_request_owner_with_startup_intent(
             &path,
             &owner,
@@ -33836,6 +33903,7 @@ impl App {
         &mut self,
         owner: &OpenRequestOwner,
         path: &Path,
+        cause: AutoAspectResetCause,
     ) -> Option<MainListNavigation> {
         if !self.main_folder_history_available() {
             return None;
@@ -33856,7 +33924,10 @@ impl App {
         } else {
             MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation)
         };
-        Some(self.capture_main_list_navigation(operation, proof))
+        Some(
+            self.capture_main_list_navigation(operation, proof)
+                .with_auto_aspect_reset_cause(cause),
+        )
     }
 
     fn physical_open_intent(
@@ -34029,8 +34100,13 @@ impl App {
         {
             return self.report_pdf_open_refusal(&path, reason);
         }
-        let mut navigation =
-            navigation.or_else(|| self.capture_physical_open_navigation(&owner, &path));
+        let mut navigation = navigation.or_else(|| {
+            self.capture_physical_open_navigation(
+                &owner,
+                &path,
+                restore_intent.auto_aspect_reset_cause(),
+            )
+        });
         let search_admission =
             self.search_navigation_admission(navigation.as_ref(), tag_admission.clone());
         if let Some(navigation) = navigation.as_mut() {
@@ -34104,20 +34180,20 @@ impl App {
             && classified_kind != Some(OpenPathKind::Directory)
             && !self.visible_grid_item_is_folder(&path)
         {
-            // Native detached archive navigation does not own the main facet or history.
-            if root_grid_authority.is_some() {
-                self.load_zip_as_folder_with_root_grid_authority(
-                    path,
-                    self.input_seq,
-                    None,
-                    ZipCacheRouting::Lookup,
-                    None,
-                    ZipEnumerationPresentation::Existing(restore_intent),
-                    root_grid_authority,
-                );
-            } else {
-                self.load_zip_as_folder(path, restore_intent);
-            }
+            let cause = navigation.as_ref().map_or_else(
+                || restore_intent.auto_aspect_reset_cause(),
+                |navigation| navigation.auto_aspect_reset_cause,
+            );
+            self.load_zip_as_folder_with_root_grid_authority_for_cause(
+                path,
+                self.input_seq,
+                None,
+                ZipCacheRouting::Lookup,
+                None,
+                ZipEnumerationPresentation::Existing(restore_intent),
+                root_grid_authority,
+                cause,
+            );
             return FolderOpenOutcome::Loaded;
         }
         let sort_surface =
@@ -34334,6 +34410,7 @@ impl App {
                 .as_ref()
                 .is_none_or(|current| !crate::folder_tree::path_eq(current, &path));
         let boundary_plan = self.physical_main_list_boundary_plan(&token);
+        let auto_aspect_reset_cause = prepared.restore_intent.auto_aspect_reset_cause();
         let close_return_id = navigation
             .as_ref()
             .and_then(MainListNavigation::close_return_presentation)
@@ -36961,12 +37038,14 @@ impl App {
         let proof = self
             .smart_folder_source_lease()
             .map_or(MainListSourceProof::Row, MainListSourceProof::Surface);
-        let navigation = self.capture_main_list_navigation(
-            MainHistoryOperation::Restore {
-                route: Some(destination.route.clone()),
-            },
-            proof,
-        );
+        let navigation = self
+            .capture_main_list_navigation(
+                MainHistoryOperation::Restore {
+                    route: Some(destination.route.clone()),
+                },
+                proof,
+            )
+            .with_auto_aspect_navigation();
         let _ = destination;
         self.dispatch_main_list_restore_destination(
             MainListRestoreDestination::Origin(Box::new(origin)),
@@ -37844,7 +37923,10 @@ impl App {
     /// メニュー起動時の直前フォルダを back stack に残し、保存位置を破棄する。
     /// 親へ戻る操作・履歴復元は Return の入口で保存位置を引き継ぐ。
     pub(crate) fn enter_reading_history_from_menu(&mut self) {
-        self.enter_reading_history_with_entrance(ReadingHistoryEntrance::Menu);
+        self.enter_reading_history_with_entrance_for_cause(
+            ReadingHistoryEntrance::Menu,
+            AutoAspectResetCause::Navigation,
+        );
     }
 
     /// 閲覧履歴ビューを開く。
@@ -37877,6 +37959,14 @@ impl App {
 
     /// The producer owns menu/return intent; dispatchers must not infer it from the input lane.
     fn enter_reading_history_with_entrance(&mut self, entrance: ReadingHistoryEntrance) {
+        self.enter_reading_history_with_entrance_for_cause(entrance, AutoAspectResetCause::Reload);
+    }
+
+    fn enter_reading_history_with_entrance_for_cause(
+        &mut self,
+        entrance: ReadingHistoryEntrance,
+        cause: AutoAspectResetCause,
+    ) {
         let history = match &entrance {
             ReadingHistoryEntrance::Menu
                 if !(self.global_search.active
@@ -37891,13 +37981,14 @@ impl App {
             },
             _ => MainHistoryOperation::Restore { route: None },
         };
-        self.enter_reading_history_with_history(entrance, history);
+        self.enter_reading_history_with_history(entrance, history, cause);
     }
 
     fn enter_reading_history_with_history(
         &mut self,
         entrance: ReadingHistoryEntrance,
         history: MainHistoryOperation,
+        cause: AutoAspectResetCause,
     ) {
         let root = match &entrance {
             ReadingHistoryEntrance::Menu => self.capture_reading_history_root(),
@@ -37910,8 +38001,9 @@ impl App {
                 root.clone()
             }
         };
-        let navigation =
-            self.capture_main_list_navigation(history, self.copied_destination_source_proof());
+        let navigation = self
+            .capture_main_list_navigation(history, self.copied_destination_source_proof())
+            .with_auto_aspect_reset_cause(cause);
         let target = FolderNavHistoryTarget::ReadingHistory(root);
         let Some(prepared) = self.prepare_synthetic_surface(
             &target,
@@ -38344,8 +38436,9 @@ impl App {
         } else {
             origin.map(Box::new)
         };
-        let navigation =
-            self.capture_main_list_navigation(history, self.copied_destination_source_proof());
+        let navigation = self
+            .capture_main_list_navigation(history, self.copied_destination_source_proof())
+            .with_auto_aspect_navigation();
         self.start_rating_navigation_owned(
             stars,
             RatingNavigationIntent::Direct,
@@ -38406,8 +38499,9 @@ impl App {
                 MainHistoryOperation::Replay(Box::new(plan))
             }
         };
-        let navigation =
-            self.capture_main_list_navigation(history, self.copied_destination_source_proof());
+        let navigation = self
+            .capture_main_list_navigation(history, self.copied_destination_source_proof())
+            .with_auto_aspect_navigation();
         self.start_collection_history_transition_owned(target, intent, return_to, navigation)
     }
 
@@ -38569,6 +38663,33 @@ impl App {
         restore_intent: crate::app::StartupListIntent,
     ) -> bool {
         self.start_physical_history_transition_with_dfs(intent, path, None, restore_intent.clone())
+    }
+
+    fn physical_request_auto_aspect_reset_cause(
+        &self,
+        intent: &PhysicalHistoryIntent,
+        path: &Path,
+        restore_intent: &StartupListIntent,
+    ) -> AutoAspectResetCause {
+        if let PhysicalHistoryIntent::QuickFolder { slot, .. } = intent {
+            let same_target = self.active_quick_folder_slot == Some(*slot)
+                && matches!(
+                    self.top_level_grid_view.surface(),
+                    top_level_grid_view::TopLevelGridSurface::Folder
+                )
+                && self
+                    .effective_folder()
+                    .is_some_and(|current| crate::folder_tree::path_eq(&current, path))
+                && self.rating_view_nav_stack.is_empty()
+                && self.top_level_grid_view.collection_session().is_none();
+            if same_target {
+                AutoAspectResetCause::Reload
+            } else {
+                AutoAspectResetCause::Navigation
+            }
+        } else {
+            restore_intent.auto_aspect_reset_cause()
+        }
     }
 
     fn physical_navigation_operation(
@@ -39002,7 +39123,10 @@ impl App {
             return false;
         };
         let proof = self.physical_navigation_source_proof(&intent);
-        let navigation = self.capture_main_list_navigation(history, proof);
+        let cause = self.physical_request_auto_aspect_reset_cause(&intent, &path, &restore_intent);
+        let navigation = self
+            .capture_main_list_navigation(history, proof)
+            .with_auto_aspect_reset_cause(cause);
         if Self::path_needs_open_classification(&path) {
             return match self.start_open_path_classification_with_navigation(
                 path.clone(),
@@ -41197,7 +41321,11 @@ impl App {
     ) -> FolderOpenOutcome {
         debug_assert!(self.main_folder_history_available());
         let mut navigation = self
-            .capture_physical_open_navigation(&OpenRequestOwner::Navigation, &path)
+            .capture_physical_open_navigation(
+                &OpenRequestOwner::Navigation,
+                &path,
+                AutoAspectResetCause::Navigation,
+            )
             .expect("main D2 admission must capture its navigation owner");
         navigation.search_admission_mut().favsearch = Some(admission);
         // Favorite Back/Sibling used load_folder, rather than the conversion
@@ -41216,7 +41344,11 @@ impl App {
     fn load_tag_back_navigation_target(&mut self, path: PathBuf) -> FolderOpenOutcome {
         debug_assert!(self.main_folder_history_available());
         let mut navigation = self
-            .capture_physical_open_navigation(&OpenRequestOwner::Navigation, &path)
+            .capture_physical_open_navigation(
+                &OpenRequestOwner::Navigation,
+                &path,
+                AutoAspectResetCause::Navigation,
+            )
             .expect("main D2 admission must capture its navigation owner");
         navigation.search_admission_mut().tag_view = Some(TagViewNavAdmission::Back);
         self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation(
@@ -41948,8 +42080,9 @@ impl App {
                 MainHistoryOperation::Replay(Box::new(plan))
             }
         };
-        let navigation =
-            self.capture_main_list_navigation(history, self.copied_destination_source_proof());
+        let navigation = self
+            .capture_main_list_navigation(history, self.copied_destination_source_proof())
+            .with_auto_aspect_navigation();
         self.start_rating_navigation_owned(stars, intent, return_to, navigation);
     }
 
@@ -42548,8 +42681,31 @@ impl App {
         presentation: ZipEnumerationPresentation,
         root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
     ) {
+        let cause = presentation.restore_intent().auto_aspect_reset_cause();
+        self.load_zip_as_folder_with_root_grid_authority_for_cause(
+            zip_path,
+            input_seq,
+            prepared,
+            cache_routing,
+            logical_source,
+            presentation,
+            root_grid_authority,
+            cause,
+        );
+    }
+
+    fn load_zip_as_folder_with_root_grid_authority_for_cause(
+        &mut self,
+        zip_path: PathBuf,
+        input_seq: u64,
+        prepared: Option<crate::zip_loader::PreparedZipEnumeration>,
+        cache_routing: ZipCacheRouting,
+        logical_source: Option<&Path>,
+        presentation: ZipEnumerationPresentation,
+        root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
+        auto_aspect_reset_cause: AutoAspectResetCause,
+    ) {
         let restore_intent = presentation.restore_intent().for_book();
-        let auto_aspect_reset_cause = restore_intent.auto_aspect_reset_cause();
 
         if restore_intent.captures_list_departure() {
             self.capture_main_list_restore_cursor();
@@ -43721,7 +43877,9 @@ impl App {
                     route: Some(destination.route.clone()),
                 }
             };
-            let navigation = self.capture_main_list_navigation(operation, MainListSourceProof::Row);
+            let navigation = self
+                .capture_main_list_navigation(operation, MainListSourceProof::Row)
+                .with_auto_aspect_reset_cause(restore_intent.auto_aspect_reset_cause());
             let Some(adoption) = self.prepare_main_list_adoption(navigation, destination) else {
                 return;
             };
@@ -44767,8 +44925,6 @@ impl App {
                 }
             }
         }
-        // An implicit refresh adoption is still SameLocation. Otherwise the common adopter
-        // would promote the pending Reload reason to Navigation merely because it lacked a tail.
         let navigation = navigation.or_else(|| {
             (prepared_pages.is_none()
                 && restore_override.is_none()
@@ -44776,16 +44932,24 @@ impl App {
             .then(|| {
                 let proof = self.copied_open_source_proof(&owner);
                 self.capture_main_list_navigation(
-                    match restore_intent.auto_aspect_reset_cause() {
-                        AutoAspectResetCause::Navigation => {
-                            MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation)
-                        }
-                        AutoAspectResetCause::Reload => MainHistoryOperation::SameLocation,
-                    },
+                    MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
                     proof,
                 )
+                .with_auto_aspect_reset_cause(restore_intent.auto_aspect_reset_cause())
             })
         });
+        let auto_aspect_reset_cause = navigation
+            .as_ref()
+            .or_else(|| {
+                restore_override
+                    .as_ref()
+                    .and_then(|restore| restore.adoption.as_ref())
+                    .map(|adoption| &adoption.navigation)
+            })
+            .map_or_else(
+                || restore_intent.auto_aspect_reset_cause(),
+                |navigation| navigation.auto_aspect_reset_cause,
+            );
         let viewer_adoption = navigation
             .as_ref()
             .map(|navigation| navigation.viewer_adoption)
@@ -44921,7 +45085,13 @@ impl App {
             drop(previous_pdf_enumerate);
             self.address = pdf_path.to_string_lossy().into_owned();
             self.update_global_search_address();
-            self.finish_pdf_enumerate_success(pdf_path, password, pages, restore_intent.clone());
+            self.finish_pdf_enumerate_success_with_cause(
+                pdf_path,
+                password,
+                pages,
+                restore_intent.clone(),
+                auto_aspect_reset_cause,
+            );
             if !neighbor_pdf_paths.is_empty() {
                 self.spawn_neighbor_pdf_prefetch_tasks(neighbor_pdf_paths);
             }
@@ -44954,7 +45124,7 @@ impl App {
                 existing_keys,
                 sidecar_restore::FirstDisplayAction::WarmPdf,
                 restore_intent.clone(),
-                restore_intent.auto_aspect_reset_cause(),
+                auto_aspect_reset_cause,
             ) {
                 if let Some(restore) = open_restore {
                     self.restore_epub_open(restore);
@@ -44983,7 +45153,7 @@ impl App {
         } else {
             PdfOpenPhase::ColdCandidate {
                 retained_source,
-                auto_aspect_reset_cause: restore_intent.auto_aspect_reset_cause(),
+                auto_aspect_reset_cause,
                 restore_intent: restore_intent.clone(),
             }
         };
@@ -45372,6 +45542,7 @@ impl App {
 
     /// Apply a proven PDF/EPUB enumeration at the visible adoption boundary.
     /// Staged history passes its worker result here without creating a second pending owner.
+    #[cfg(test)]
     fn finish_pdf_enumerate_success(
         &mut self,
         pdf_path: PathBuf,
@@ -45380,7 +45551,32 @@ impl App {
 
         restore_intent: crate::app::StartupListIntent,
     ) {
-        self.finish_pdf_enumerate_success_inner(pdf_path, password, pages, restore_intent, false);
+        let cause = restore_intent.auto_aspect_reset_cause();
+        self.finish_pdf_enumerate_success_with_cause(
+            pdf_path,
+            password,
+            pages,
+            restore_intent,
+            cause,
+        );
+    }
+
+    fn finish_pdf_enumerate_success_with_cause(
+        &mut self,
+        pdf_path: PathBuf,
+        password: Option<String>,
+        pages: crate::pdf_loader::PdfEnumerateResult,
+        restore_intent: StartupListIntent,
+        cause: AutoAspectResetCause,
+    ) {
+        self.finish_pdf_enumerate_success_inner(
+            pdf_path,
+            password,
+            pages,
+            restore_intent,
+            false,
+            cause,
+        );
     }
 
     fn finish_pdf_enumerate_success_inner(
@@ -45391,6 +45587,7 @@ impl App {
 
         restore_intent: crate::app::StartupListIntent,
         rows_already_installed: bool,
+        auto_aspect_reset_cause: AutoAspectResetCause,
     ) {
         let actual_count = pages.pages.len() as u32;
         crate::logger::log(format!("  pdf: {actual_count} pages"));
@@ -45525,7 +45722,7 @@ impl App {
             let token = match self.prepare_visible_install(&pdf_path, &items, None) {
                 Ok(token) => token.with_install_boundary(
                     MainListInstallBoundary::UseInstallerBoundary
-                        .with_auto_aspect_reset_cause(restore_intent.auto_aspect_reset_cause()),
+                        .with_auto_aspect_reset_cause(auto_aspect_reset_cause),
                 ),
                 Err(reason) => {
                     self.show_open_admission_refusal(reason);
@@ -45747,12 +45944,15 @@ impl App {
                         return;
                     }
                 }
-                PdfOpenPhase::CommittedVerification { .. } => self.finish_pdf_enumerate_success(
-                    pdf_path,
-                    password,
-                    pages,
-                    restore_intent.clone(),
-                ),
+                // The warm rows already consumed this request's Navigation reason.
+                PdfOpenPhase::CommittedVerification { .. } => self
+                    .finish_pdf_enumerate_success_with_cause(
+                        pdf_path,
+                        password,
+                        pages,
+                        restore_intent.clone(),
+                        AutoAspectResetCause::Reload,
+                    ),
             },
             Err(e) => {
                 let failure = PdfOpenFailure::from(e.clone());
@@ -48436,6 +48636,7 @@ impl App {
                     pages,
                     restore_intent.clone(),
                     true,
+                    AutoAspectResetCause::Reload,
                 );
             }
             _ => {}
@@ -57176,15 +57377,21 @@ impl App {
             FolderNavHistoryTarget::Path(bookmark_view_synthetic_path()),
             MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
             None,
+            AutoAspectResetCause::Navigation,
         );
     }
 
     /// 動画・音声・本のブックマークを、通常のメイン一覧 surface へ読み込む。
     pub(crate) fn enter_bookmark_view(&mut self) {
+        self.enter_bookmark_view_for_cause(AutoAspectResetCause::Reload);
+    }
+
+    fn enter_bookmark_view_for_cause(&mut self, cause: AutoAspectResetCause) {
         self.adopt_synthetic_surface(
             FolderNavHistoryTarget::Path(bookmark_view_synthetic_path()),
             MainHistoryOperation::Restore { route: None },
             None,
+            cause,
         );
     }
 
@@ -57607,6 +57814,7 @@ impl App {
                 MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
                 self.copied_destination_source_proof(),
             )
+            .with_auto_aspect_navigation()
         });
         self.open_bookmark_browser_row_classified_with_navigation(ctx, row, navigation)
     }
@@ -64297,6 +64505,7 @@ impl App {
                             ),
                             self.copied_destination_source_proof(),
                         )
+                        .with_auto_aspect_navigation()
                     });
                     if classified_kind.is_some() {
                         self.open_direct_navigation_target_classified(
@@ -64378,6 +64587,7 @@ impl App {
                     }),
                     self.copied_destination_source_proof(),
                 )
+                .with_auto_aspect_navigation()
             })
         });
         let native_selection = navigation.is_none();
@@ -64668,7 +64878,28 @@ impl App {
                 } else {
                     MainListSourceProof::Row
                 };
-                Some(self.capture_main_list_navigation(operation, proof))
+                let cause = match &purpose {
+                    FolderOpenScanPurpose::CurrentViewOrderRefresh { .. } => {
+                        AutoAspectResetCause::Reload
+                    }
+                    FolderOpenScanPurpose::DirectNavigation(call) => {
+                        call.restore_intent.auto_aspect_reset_cause()
+                    }
+                    FolderOpenScanPurpose::PaneNavigation
+                    | FolderOpenScanPurpose::CaptureDestinationNavigation
+                    | FolderOpenScanPurpose::SnapshotEntryOpen(_)
+                    | FolderOpenScanPurpose::GridFolderCandidate { .. }
+                    | FolderOpenScanPurpose::JumpToPhysicalFolder { .. }
+                    | FolderOpenScanPurpose::RequiredFullscreenTarget { .. }
+                    | FolderOpenScanPurpose::DetachedFolder
+                    | FolderOpenScanPurpose::DetachedImage { .. } => {
+                        AutoAspectResetCause::Navigation
+                    }
+                };
+                Some(
+                    self.capture_main_list_navigation(operation, proof)
+                        .with_auto_aspect_reset_cause(cause),
+                )
             } else {
                 None
             }

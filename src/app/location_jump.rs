@@ -123,11 +123,14 @@ impl App {
                     FolderNavHistoryTarget::Path(super::drive_list_synthetic_path()),
                     history,
                     Some(None),
+                    crate::auto_aspect::AutoAspectResetCause::Navigation,
                 );
             }
-            LocationJumpTarget::ReadingHistory => {
-                self.enter_reading_history_with_history(ReadingHistoryEntrance::Menu, history)
-            }
+            LocationJumpTarget::ReadingHistory => self.enter_reading_history_with_history(
+                ReadingHistoryEntrance::Menu,
+                history,
+                crate::auto_aspect::AutoAspectResetCause::Navigation,
+            ),
             LocationJumpTarget::Rating(stars) => {
                 self.enter_rating_view_with_history(stars, history)
             }
@@ -152,7 +155,10 @@ impl App {
             ),
             LocationJumpTarget::DriveList => self.enter_drive_list_from_navigation(None),
             LocationJumpTarget::ReadingHistory => {
-                self.enter_reading_history_with_entrance(ReadingHistoryEntrance::Menu);
+                self.enter_reading_history_with_entrance_for_cause(
+                    ReadingHistoryEntrance::Menu,
+                    crate::auto_aspect::AutoAspectResetCause::Navigation,
+                );
             }
             LocationJumpTarget::BooksRoot => self.open_books_root(),
             LocationJumpTarget::Rating(stars) => self.enter_rating_view(stars),
