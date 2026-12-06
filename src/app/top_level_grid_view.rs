@@ -1607,9 +1607,10 @@ impl super::App {
                         return;
                     }
                     if let Some(snapshot) = self.subfolder_expansion_snapshot.as_ref() {
-                        self.start_subfolder_expansion_scan_roots(
+                        self.start_subfolder_expansion_scan_roots_with_cause(
                             snapshot.root.clone(),
                             snapshot.roots.clone(),
+                            super::AutoAspectResetCause::Reload,
                         );
                     }
                 }

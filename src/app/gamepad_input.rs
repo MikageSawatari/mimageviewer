@@ -6170,7 +6170,7 @@ impl App {
                 "gamepad_smart_folder_nav",
                 Some(&format!("definition_id={definition_id}")),
             );
-            self.open_smart_folder_staged(definition_id, false);
+            self.open_smart_folder_from_navigation(definition_id, false);
             ctx.request_repaint();
         }
         None

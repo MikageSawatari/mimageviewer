@@ -1864,20 +1864,38 @@ impl App {
         } else {
             selected_roots
         };
-        self.start_subfolder_expansion_scan_roots(root, roots);
+        self.start_subfolder_expansion_scan_roots_with_cause(
+            root,
+            roots,
+            super::AutoAspectResetCause::Navigation,
+        );
     }
 
+    #[cfg(test)]
     pub(crate) fn start_subfolder_expansion_scan_roots(
         &mut self,
         root: PathBuf,
         roots: Vec<PathBuf>,
+    ) {
+        self.start_subfolder_expansion_scan_roots_with_cause(
+            root,
+            roots,
+            super::AutoAspectResetCause::Reload,
+        );
+    }
+
+    pub(crate) fn start_subfolder_expansion_scan_roots_with_cause(
+        &mut self,
+        root: PathBuf,
+        roots: Vec<PathBuf>,
+        cause: super::AutoAspectResetCause,
     ) {
         let navigation = self.capture_subfolder_expansion_adoption(
             MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
             SubfolderInstallPurpose::New,
             HashSet::new(),
             self.copied_destination_source_proof(),
-            super::AutoAspectResetCause::Navigation,
+            cause,
         );
         self.retire_replaced_main_list_requests_with_startup_intent(
             Some(super::MainListRequestOwner::Subfolder),
@@ -2577,10 +2595,17 @@ impl App {
                 return true;
             }
         }
-        self.restore_subfolder_expansion_for_synthetic_path(path)
+        self.restore_subfolder_expansion_for_synthetic_path_with_cause(
+            path,
+            super::AutoAspectResetCause::Navigation,
+        )
     }
 
-    pub(crate) fn restore_subfolder_expansion_for_synthetic_path(&mut self, path: &Path) -> bool {
+    pub(crate) fn restore_subfolder_expansion_for_synthetic_path_with_cause(
+        &mut self,
+        path: &Path,
+        cause: super::AutoAspectResetCause,
+    ) -> bool {
         if !crate::folder_tree::path_eq(path, &subfolder_expansion_synthetic_path()) {
             return false;
         }
@@ -2590,7 +2615,7 @@ impl App {
                 SubfolderInstallPurpose::Return,
                 self.subfolder_expansion_removed_paths.clone(),
                 MainListSourceProof::Row,
-                super::AutoAspectResetCause::Navigation,
+                cause,
             );
             self.start_subfolder_expansion_prepare_owned(snapshot, false, None, owned);
             return true;
@@ -2610,7 +2635,7 @@ impl App {
                 SubfolderInstallPurpose::Return,
                 self.subfolder_expansion_removed_paths.clone(),
                 self.copied_destination_source_proof(),
-                super::AutoAspectResetCause::Navigation,
+                cause,
             );
             self.start_subfolder_expansion_scan_roots_owned(root, roots, navigation);
             return true;

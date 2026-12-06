@@ -28776,7 +28776,10 @@ impl App {
                 } else if self.subfolder_expansion_root.is_some()
                     || self.subfolder_expansion_saved_folder.is_some()
                 {
-                    self.restore_subfolder_expansion_for_synthetic_path(target)
+                    self.restore_subfolder_expansion_for_synthetic_path_with_cause(
+                        target,
+                        AutoAspectResetCause::Navigation,
+                    )
                 } else {
                     false
                 };
@@ -29985,10 +29988,16 @@ impl App {
         {
             return;
         }
-        if self.restore_smart_folder_for_synthetic_path(&folder) {
+        if self.restore_smart_folder_for_synthetic_path_with_cause(
+            &folder,
+            AutoAspectResetCause::Reload,
+        ) {
             return;
         }
-        if self.restore_subfolder_expansion_for_synthetic_path(&folder) {
+        if self.restore_subfolder_expansion_for_synthetic_path_with_cause(
+            &folder,
+            AutoAspectResetCause::Reload,
+        ) {
             return;
         }
         let previous_hint = self.select_after_load.clone();
@@ -30453,7 +30462,11 @@ impl App {
                 } else {
                     self.subfolder_expansion_roots.clone()
                 };
-                self.start_subfolder_expansion_scan_roots(root, roots);
+                self.start_subfolder_expansion_scan_roots_with_cause(
+                    root,
+                    roots,
+                    AutoAspectResetCause::Reload,
+                );
             }
             return;
         }

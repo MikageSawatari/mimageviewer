@@ -111,6 +111,218 @@ fn age_streak(app: &mut App, age: Duration) {
     app.auto_aspect.streak = Some((candidate, Instant::now() - age, count));
 }
 
+fn settle_aspect_subfolder(app: &mut App) {
+    let ctx = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        app.poll_sidecar_restore(&ctx);
+        app.poll_subfolder_expansion(&ctx);
+        if !app.subfolder_expansion_busy() && !app.sidecar_restore_active() {
+            assert!(app.items_are_subfolder_expansion_view);
+            assert_eq!(app.items.len(), 1);
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "subfolder adoption did not settle"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn settle_aspect_smart_root(app: &mut App, id: uuid::Uuid) {
+    let ctx = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        app.poll_sidecar_restore(&ctx);
+        app.poll_smart_folder(&ctx);
+        app.poll_search(&ctx);
+        if !app.smart_folder_busy() && !app.sidecar_restore_active() && app.search_pending.is_none()
+        {
+            assert!(app.items_are_smart_folder_view);
+            assert_eq!(app.current_smart_folder_id, Some(id));
+            assert_eq!(app.items.len(), 1);
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "smart root adoption did not settle"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn aspect_route_source(env: &AppTestEnvForTest) -> PathBuf {
+    let root = env.tmp.path().join("aspect-route-source");
+    std::fs::create_dir(&root).unwrap();
+    image::RgbImage::new(2, 3)
+        .save(root.join("page.png"))
+        .unwrap();
+    root
+}
+
+fn complete_aspect_route_samples(app: &mut App) {
+    // Route adoption is already complete. Control sample arrival independently of cache seeding,
+    // without changing the generation or its input origin under test.
+    assert_eq!(app.items.len(), 1);
+    assert!(matches!(app.items.first(), Some(GridItem::Image(_))));
+    app.auto_aspect.reset_decision_only();
+    app.auto_aspect.samples.clear();
+    add_samples(app, 0..1, 1.5);
+    finish_all_thumbnails(app);
+}
+
+fn assert_aspect_reload_guard(app: &mut App, started: Instant, generation: u64) {
+    assert_ne!(
+        app.items_generation, generation,
+        "the refresh must actually install rows"
+    );
+    assert_eq!(app.auto_aspect.items_generation, app.items_generation);
+    assert_eq!(app.auto_aspect.generation_started_at, Some(started));
+    complete_aspect_route_samples(app);
+    // No elapsed-time dependency on how long the async refresh took on the shared runner.
+    app.last_input_at = Some(Instant::now());
+    app.maybe_apply_auto_aspect(false);
+    assert_eq!(app.auto_aspect.current, None);
+    assert!(app.auto_aspect.streak.is_none());
+    app.last_input_at = Some(Instant::now() - Duration::from_millis(510));
+    app.maybe_apply_auto_aspect(false);
+    assert_eq!(app.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+}
+
+#[test]
+fn auto_aspect_subfolder_new_entry_is_navigation_but_top_level_refresh_is_reload() {
+    let mut env = fixture(1);
+    let root = aspect_route_source(&env);
+    env.current_folder = Some(root);
+    env.current_folder_last_mtime = Some(std::time::SystemTime::now());
+    let input = Instant::now();
+    env.last_input_at = Some(input);
+    env.toggle_subfolder_expansion_view();
+    settle_aspect_subfolder(&mut env);
+    assert!(env.auto_aspect.generation_started_at.unwrap() >= input);
+    complete_aspect_route_samples(&mut env);
+    env.maybe_apply_auto_aspect(false);
+    assert_eq!(env.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+
+    let started = Instant::now() - Duration::from_secs(2);
+    env.auto_aspect.generation_started_at = Some(started);
+    env.last_input_at = Some(Instant::now());
+    let generation = env.items_generation;
+    env.reload_top_level_grid(&egui::Context::default());
+    settle_aspect_subfolder(&mut env);
+    assert_aspect_reload_guard(&mut env, started, generation);
+}
+
+#[test]
+fn auto_aspect_subfolder_settings_sort_and_stack_rescans_preserve_input_origin() {
+    for refresh in 0..3 {
+        let mut env = fixture(1);
+        let root = aspect_route_source(&env);
+        env.current_folder = Some(root);
+        env.current_folder_last_mtime = Some(std::time::SystemTime::now());
+        env.toggle_subfolder_expansion_view();
+        settle_aspect_subfolder(&mut env);
+        let started = Instant::now() - Duration::from_secs(2);
+        env.auto_aspect.generation_started_at = Some(started);
+        env.last_input_at = Some(Instant::now());
+        let generation = env.items_generation;
+        match refresh {
+            0 => {
+                env.settings.show_hidden_files = !env.settings.show_hidden_files;
+                env.reload_current_folder_preserving_override();
+            }
+            1 => {
+                // Exercise the rescan fallback, rather than reinstalling a retained snapshot.
+                env.subfolder_expansion_snapshot = None;
+                env.apply_sort_change_reload();
+            }
+            _ => {
+                // The stack toggle also has a rescan fallback when the retained snapshot is gone.
+                env.subfolder_expansion_snapshot = None;
+                env.current_folder_last_mtime = Some(std::time::SystemTime::now());
+                env.stack_mode_requested = true;
+                assert!(env.stack_mode_available());
+                env.toggle_stack_mode();
+            }
+        }
+        settle_aspect_subfolder(&mut env);
+        assert_aspect_reload_guard(&mut env, started, generation);
+    }
+}
+
+fn open_aspect_smart_root(env: &mut AppTestEnvForTest) -> uuid::Uuid {
+    let root = aspect_route_source(env);
+    let mut definition = crate::settings::SmartFolderDefinition::new("aspect root");
+    definition.rules.push(crate::settings::SmartFolderRule::new(
+        root,
+        true,
+        Default::default(),
+    ));
+    let id = definition.id;
+    env.settings.smart_folders = vec![definition];
+    let input = Instant::now();
+    env.last_input_at = Some(input);
+    env.open_smart_folder_from_navigation(id, false);
+    settle_aspect_smart_root(env, id);
+    assert!(env.auto_aspect.generation_started_at.unwrap() >= input);
+    id
+}
+
+#[test]
+fn auto_aspect_smart_root_settings_reload_preserves_input_origin() {
+    let mut env = fixture(1);
+    let id = open_aspect_smart_root(&mut env);
+    for setting in 0..3 {
+        let started = Instant::now() - Duration::from_secs(2);
+        env.auto_aspect.generation_started_at = Some(started);
+        env.last_input_at = Some(Instant::now());
+        let generation = env.items_generation;
+        match setting {
+            0 => env.settings.skip_duplicate_images = !env.settings.skip_duplicate_images,
+            1 => env.settings.show_hidden_files = !env.settings.show_hidden_files,
+            _ => env.settings.susie_enabled = !env.settings.susie_enabled,
+        }
+        env.reload_current_folder_preserving_override();
+        settle_aspect_smart_root(&mut env, id);
+        assert_aspect_reload_guard(&mut env, started, generation);
+    }
+}
+
+#[test]
+fn auto_aspect_smart_root_toolbar_refresh_and_sort_preserve_input_origin() {
+    let mut env = fixture(1);
+    let id = open_aspect_smart_root(&mut env);
+    for toolbar_refresh in [true, false] {
+        let started = Instant::now() - Duration::from_secs(2);
+        env.auto_aspect.generation_started_at = Some(started);
+        env.last_input_at = Some(Instant::now());
+        let generation = env.items_generation;
+        if toolbar_refresh {
+            // This entry retains Direct history, even when refreshing the displayed root.
+            env.open_smart_folder_from_navigation(id, true);
+        } else {
+            env.apply_sort_change_reload();
+        }
+        settle_aspect_smart_root(&mut env, id);
+        assert_aspect_reload_guard(&mut env, started, generation);
+    }
+}
+
+#[test]
+fn auto_aspect_smart_root_unspecified_direct_restore_defaults_to_reload() {
+    let mut env = fixture(1);
+    let id = open_aspect_smart_root(&mut env);
+    let started = Instant::now() - Duration::from_secs(2);
+    env.auto_aspect.generation_started_at = Some(started);
+    env.last_input_at = Some(Instant::now());
+    let generation = env.items_generation;
+    let path = super::super::smart_folder::smart_folder_synthetic_path(id);
+    assert!(env.restore_smart_folder_for_synthetic_path_with_navigation(&path, None));
+    settle_aspect_smart_root(&mut env, id);
+    assert_aspect_reload_guard(&mut env, started, generation);
+}
+
 fn first_decision_by_samples(app: &mut App) {
     assert_eq!(crate::auto_aspect::min_samples_for(app.items.len()), 24);
     add_samples(app, 0..24, 1.5);

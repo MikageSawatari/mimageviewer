@@ -149,7 +149,7 @@ impl App {
                 crate::test_script::UiSmokeAction::OpenFirstSmartFolder,
             ) {
                 if let Some(id) = self.settings.smart_folders.first().map(|folder| folder.id) {
-                    self.open_smart_folder_staged(id, false);
+                    self.open_smart_folder_from_navigation(id, false);
                 }
             }
             if crate::test_script::take_smoke_action(

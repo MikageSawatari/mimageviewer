@@ -2151,7 +2151,11 @@ impl crate::app::App {
                 } else {
                     self.subfolder_expansion_roots.clone()
                 };
-                self.start_subfolder_expansion_scan_roots(root, roots);
+                self.start_subfolder_expansion_scan_roots_with_cause(
+                    root,
+                    roots,
+                    crate::auto_aspect::AutoAspectResetCause::Reload,
+                );
             }
             return;
         }
