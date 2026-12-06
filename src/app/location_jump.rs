@@ -107,19 +107,23 @@ impl App {
         navigation: &mut Option<super::MainListNavigation>,
     ) -> Option<std::path::PathBuf> {
         let path = self.dispatch_favorite_navigation(path)?;
-        let same_list = matches!(
-            self.top_level_grid_view.surface(),
-            super::top_level_grid_view::TopLevelGridSurface::Folder
-        ) && self.top_level_grid_view.collection_session().is_none()
+        let current = self.effective_folder();
+        // Even without a current folder, an unsupported requested namespace is conservative.
+        let comparison =
+            crate::path_key::compare_listing_paths(current.as_deref().unwrap_or(&path), &path);
+        let same_list = current.is_some()
+            && matches!(
+                self.top_level_grid_view.surface(),
+                super::top_level_grid_view::TopLevelGridSurface::Folder
+            )
+            && self.top_level_grid_view.collection_session().is_none()
             && self.rating_view_nav_stack.is_empty()
             && self
                 .zip_nav
                 .as_ref()
                 .is_none_or(|nav| nav.current().is_empty())
-            && self.effective_folder().is_some_and(|current| {
-                crate::path_key::eq_keep_drive_ignoring_trailing_separators(&current, &path)
-            });
-        let cause = if same_list {
+            && comparison == crate::path_key::ListingPathComparison::Same;
+        let cause = if same_list || comparison == crate::path_key::ListingPathComparison::Unknown {
             super::AutoAspectResetCause::Reload
         } else {
             super::AutoAspectResetCause::Navigation

@@ -38711,17 +38711,20 @@ impl App {
         restore_intent: &StartupListIntent,
     ) -> AutoAspectResetCause {
         if let PhysicalHistoryIntent::QuickFolder { slot, .. } = intent {
+            let current = self.effective_folder();
+            // Unsupported namespaces retain the guard even when no current path is available.
+            let comparison =
+                crate::path_key::compare_listing_paths(current.as_deref().unwrap_or(path), path);
             let same_target = self.active_quick_folder_slot == Some(*slot)
                 && matches!(
                     self.top_level_grid_view.surface(),
                     top_level_grid_view::TopLevelGridSurface::Folder
                 )
-                && self.effective_folder().is_some_and(|current| {
-                    crate::path_key::eq_keep_drive_ignoring_trailing_separators(&current, path)
-                })
+                && current.is_some()
+                && comparison == crate::path_key::ListingPathComparison::Same
                 && self.rating_view_nav_stack.is_empty()
                 && self.top_level_grid_view.collection_session().is_none();
-            if same_target {
+            if same_target || comparison == crate::path_key::ListingPathComparison::Unknown {
                 AutoAspectResetCause::Reload
             } else {
                 AutoAspectResetCause::Navigation

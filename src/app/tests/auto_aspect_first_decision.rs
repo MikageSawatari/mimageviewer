@@ -167,6 +167,19 @@ fn with_trailing_separator(path: &Path) -> PathBuf {
     PathBuf::from(spelling)
 }
 
+#[cfg(windows)]
+fn verbatim_spelling(path: &Path) -> PathBuf {
+    let ordinary = crate::path_key::normalize_input_path(path);
+    let ordinary = ordinary.to_str().unwrap();
+    if ordinary.starts_with(r"\\?\") {
+        PathBuf::from(ordinary)
+    } else if let Some(unc) = ordinary.strip_prefix(r"\\") {
+        PathBuf::from(format!(r"\\?\UNC\{unc}"))
+    } else {
+        PathBuf::from(format!(r"\\?\{ordinary}"))
+    }
+}
+
 fn complete_aspect_route_samples(app: &mut App) {
     // Route adoption is already complete. Control sample arrival independently of cache seeding,
     // without changing the generation or its input origin under test.
@@ -473,6 +486,144 @@ fn auto_aspect_favorite_reselection_keeps_guard_but_another_folder_is_navigation
             complete_aspect_route_samples(&mut env);
             env.maybe_apply_auto_aspect(false);
             assert_eq!(env.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn auto_aspect_favorite_verbatim_alias_reselection_keeps_input_origin() {
+    for (selected_verbatim, displayed_verbatim) in [(true, false), (false, true)] {
+        for (selected_trailing, displayed_trailing) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut env = fixture(1);
+            env.settings.auto_fullscreen_image_folders = false;
+            let root = aspect_route_source(&env);
+            let mut displayed = if displayed_verbatim {
+                verbatim_spelling(&root)
+            } else {
+                root.clone()
+            };
+            let mut selected = if selected_verbatim {
+                verbatim_spelling(&root)
+            } else {
+                root
+            };
+            if displayed_trailing {
+                displayed = with_trailing_separator(&displayed);
+            }
+            if selected_trailing {
+                selected = with_trailing_separator(&selected);
+            }
+            env.load_folder_and_finish_for_test(displayed.clone());
+            assert_eq!(
+                env.effective_folder().unwrap().as_os_str(),
+                displayed.as_os_str()
+            );
+            let started = Instant::now() - Duration::from_secs(2);
+            env.auto_aspect.generation_started_at = Some(started);
+            env.last_input_at = Some(Instant::now());
+            let generation = env.items_generation;
+            env.dispatch_main_input_nav_immediate(
+                crate::ui_main::AddressBarNav::WorkerFavorite(selected),
+                false,
+            );
+            env.finish_direct_navigation_scan_for_test();
+            env.finish_page_identity_preparation_for_test();
+            assert_aspect_reload_guard(&mut env, started, generation);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn auto_aspect_favorite_volume_namespace_carries_reload_through_adoption() {
+    let mut env = fixture(1);
+    env.settings.auto_fullscreen_image_folders = false;
+    let root = aspect_route_source(&env);
+    env.load_folder_and_finish_for_test(root.clone());
+    let started = Instant::now() - Duration::from_secs(2);
+    env.auto_aspect.generation_started_at = Some(started);
+    env.last_input_at = Some(Instant::now());
+    let generation = env.items_generation;
+    let selected = PathBuf::from(format!(
+        r"\\?\Volume{{{}}}\aspect-selection",
+        uuid::Uuid::new_v4()
+    ));
+    env.dispatch_main_input_nav_immediate(
+        crate::ui_main::AddressBarNav::WorkerFavorite(selected.clone()),
+        false,
+    );
+    let pending = env
+        .folder_pane_open_pending
+        .as_ref()
+        .expect("favorite must enter the real scan route");
+    assert_eq!(pending.path.as_os_str(), selected.as_os_str());
+    assert_eq!(
+        pending.navigation.as_ref().unwrap().auto_aspect_reset_cause,
+        AutoAspectResetCause::Reload
+    );
+    // The unknown volume is deliberately not mounted. Substitute only the worker transport
+    // with disposable rows, keeping the original request/path/reason and real adoption tail.
+    let mut scan = scan_directory(&root);
+    // A real worker reply already owns the order read. This fixture has no manual order.
+    scan.folder_order_input = crate::folder_order::FolderOrderListingInput::from_read(Ok(None));
+    let (tx, rx) = mpsc::channel();
+    tx.send(env.folder_open_scan_reply_for_test(Ok(scan)))
+        .unwrap();
+    env.folder_pane_open_pending.as_mut().unwrap().rx = rx;
+    env.finish_direct_navigation_scan_for_test();
+    env.finish_page_identity_preparation_for_test();
+    assert_eq!(
+        env.effective_folder().unwrap().as_os_str(),
+        selected.as_os_str()
+    );
+    assert_aspect_reload_guard(&mut env, started, generation);
+}
+
+#[cfg(windows)]
+#[test]
+fn auto_aspect_unknown_namespace_on_either_side_defaults_selection_requests_to_reload() {
+    for namespace in [
+        r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\pics",
+        r"\\?\GLOBALROOT\Device\HarddiskVolume1\pics",
+        r"\\.\C:\pics",
+    ] {
+        for (displayed, selected) in [
+            (Some(r"C:\pics"), namespace),
+            (Some(namespace), r"C:\pics"),
+            (None, namespace),
+        ] {
+            let mut env = fixture(1);
+            env.current_folder = displayed.map(PathBuf::from);
+            env.active_quick_folder_slot = Some(QuickFolderSlotId::A);
+            let mut navigation = None;
+            assert!(
+                env.dispatch_favorite_navigation_with_navigation(
+                    PathBuf::from(selected),
+                    &mut navigation
+                )
+                .is_some()
+            );
+            assert_eq!(
+                navigation.unwrap().auto_aspect_reset_cause,
+                AutoAspectResetCause::Reload
+            );
+            // Unknown also stays conservative across different slots, not just same-target guards.
+            for slot in [QuickFolderSlotId::A, QuickFolderSlotId::B] {
+                assert_eq!(
+                    env.physical_request_auto_aspect_reset_cause(
+                        &PhysicalHistoryIntent::QuickFolder {
+                            slot,
+                            expected_remembered: None
+                        },
+                        Path::new(selected),
+                        &StartupListIntent::ExplicitList,
+                    ),
+                    AutoAspectResetCause::Reload
+                );
+            }
         }
     }
 }
@@ -1053,8 +1204,10 @@ fn auto_aspect_favorite_and_quick_folder_root_reselection_request_reload() {
     for (left, right) in [
         (r"C:\", "c:/"),
         (r"C:\\", r"C:\"),
+        (r"C:\", r"\\?\C:\"),
         (r"\\server\share\", "//SERVER/SHARE"),
         (r"\\?\UNC\server\share\", r"\\?\UNC\server\share"),
+        (r"\\server\share\", r"\\?\UNC\server\share\"),
     ] {
         for (displayed, selected) in [(left, right), (right, left)] {
             let mut env = fixture(1);
