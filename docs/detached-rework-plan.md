@@ -1470,6 +1470,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   `top_bar_name_f11_keeps_pass_selection_until_next_pass_in_both_directions`、`top_bar_name_passive_bar_keeps_short_and_hover_full_with_dimensions`、
   `top_bar_name_passive_snapshot_clone_and_deferred_keep_both_names`、`top_bar_name_single_and_spread_draw_short_and_hover_full_with_info`、
   `top_bar_name_hover_stays_left_of_buttons_at_narrow_widths`、`top_bar_name_frame_partner_and_loading_keep_full_and_short`。
+- 合意: 「これは症状パッチではなく構造的修正である」に、設計担当 (ClaudeCode Opus、設計 r2 と実装の検収) と独立レビュー (GPT-6.1 Sol / xhigh、設計 r1・r2 と実装 r1・r2、2026-12-07 の実装 r2 で ACCEPT) の双方が合意した。detached の状態・寿命・遷移処理を増やさず、既存の `ViewerChromeSurface` (タイトルバーの有無の唯一の持ち主) の投影を pass の開始で読むだけ、という判断。
 
 
 ### 2026-12-05: 紙めくりの演出中に ROOT に届いたキーを ROOT の pass の中で処理する (§1.897)
