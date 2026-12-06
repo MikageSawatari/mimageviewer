@@ -222,6 +222,8 @@
   この修正差分のコンパイル・テスト・整形検査・再レビュー・実機は未実施。対象 command と回帰名・filter は [video-architecture.md](video-architecture.md) の native presenter / 初回提示 timeline の節。
 - r4 対応 2026-12-07 (実装担当 Codex、`black-916`): 受領の公開直前に要求 source epoch / seek serial を照合し、古い受領は通知せず破棄。初期 hidden は prime を省略し、overlay の事前準備失敗はログと既存の attach 後の選択へ委ねる。初期処理の明示的な cancel は shutdown → detach → frame 解放を経て正常終了にした (既存待ち API の Err は維持)。
   r3 の e2c1837e7 は設計担当が fmt / check (--tests) 成功・新しい warning なしを報告。今回差分のコンパイル・テスト・整形検査・再レビュー・実機は未実施。回帰名・r3 と合わせた filter は [video-architecture.md](video-architecture.md) の初回提示 timeline の節。
+- R1 対応 2026-12-07 (実装担当 Codex、`black-916`): prime は active config の present だけを行い、desired scale の適用・commit と scale / Anime4K command を公開後へ戻した。失敗時に App を起こす display-color command も先読みから外し、通知のない 11 種だけを先読みする。
+  r4 の 0100f5814 は設計担当が関連 nextest 52 件・test-script check 成功を報告、独立レビューは REVISE。今回差分のコンパイル・テスト・整形検査・再レビュー・実機は未実施。通知の調査と回帰名は [video-architecture.md](video-architecture.md) の native presenter / 初回提示 timeline の節。
 - 調査 2026-12-06 (担当: black-916、master 37432d8d8 のコード読みと、サブ PC の既存記録 `v5100-916\results\` / `v590b\results\` のログ・perf。新しい実行時の観測なし。全文は共有メモ black-916-investigation.md):
   - 黒は 1 か所の不具合ではなく、起動の各段の合計を黒い窓 2 枚で覆う設計の結果。1 枚目は egui の全画面 viewport の「起動カバー」(`show_native_video_black_backdrop`、main は cloak し grid を描かない)、2 枚目は表示後〜最初の提示までの presenter (`run_native_video_output` は、最初のフレームが来ない動画でも準備中の overlay と入力の経路を出すため、最初のフレームより前に窓を公開する)。
   - run2 の内訳: `VideoPlayer::open` 48ms (UI で同期) → pump の `CreateWindowEx` 91ms → render core の作成 232ms (D3D11 device 44 / overlay の wgpu device 78 + renderer 61 / swapchain+DComp 31) → 初期 composition 64ms → `ShowWindow(SW_SHOW)` 146ms → publish まで 62ms → (初期 VRAM 診断 263ms、--perf-log のときだけ) → 最初の提示 52ms。--perf-log なしの見込みは cloak → 最初の提示 約 0.70 秒。

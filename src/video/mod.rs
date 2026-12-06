@@ -6981,6 +6981,9 @@ struct NativeFrameVisualCommandState<'a> {
     scale_due: &'a mut bool,
 }
 
+// Prime may only apply renderer-local state. Display color can wake the App on
+// failure; scale commits notify it, and Anime4K budget/status accompanies scale
+// requests. Leave all three in order for the published render loop.
 #[cfg(windows)]
 fn native_initial_frame_visual_command(command: &NativeVideoOutputCommand) -> bool {
     matches!(
@@ -6989,9 +6992,6 @@ fn native_initial_frame_visual_command(command: &NativeVideoOutputCommand) -> bo
             | NativeVideoOutputCommand::SetPanoramaPose { .. }
             | NativeVideoOutputCommand::SetVideoZoomState { .. }
             | NativeVideoOutputCommand::SetVideoCanvasColor { .. }
-            | NativeVideoOutputCommand::SetDisplayColorTransform { .. }
-            | NativeVideoOutputCommand::SetAnime4kState { .. }
-            | NativeVideoOutputCommand::RequestVideoScaleSettings { .. }
             | NativeVideoOutputCommand::SetChromeSnapshot { .. }
             | NativeVideoOutputCommand::SetVideoCompact { .. }
             | NativeVideoOutputCommand::SetVideoGeometry { .. }
@@ -7226,6 +7226,19 @@ fn prepare_native_initial_frame_visuals(
         }
     }
     Ok(())
+}
+
+/// Submit using the config's active scale selection. Desired scale requests
+/// belong to the published loop: applying them here could notify the App even
+/// when this prime's publication receipt is later cancelled or superseded.
+#[cfg(windows)]
+fn submit_native_initial_frame(
+    presenter: &mut impl NativeFrameRefreshPresenter,
+    frame: &VideoFrame,
+    sync_interval: u32,
+) -> Result<(native_presenter::NativePresentOutcome, Option<u64>), String> {
+    let outcome = presenter.present(frame, sync_interval)?;
+    Ok((outcome, presenter.copy_fence_completed_value()))
 }
 
 /// GPU/UI sinks used by the shared publication procedure. Tests substitute
@@ -8064,30 +8077,7 @@ fn run_native_video_output(
                     &display_color_failure,
                     &ui_event_tx,
                 )?;
-                let outcome = match present_desired_video_scale_for_frame(
-                    &mut presenter,
-                    &mut source.video_scale_state,
-                    frame,
-                    source.source_epoch,
-                    config.sync_interval,
-                ) {
-                    DesiredVideoScalePresent::Presented { request, outcome } => {
-                        finish_video_scale_commit(
-                            &presenter,
-                            &ui_event_tx,
-                            source.source_epoch,
-                            request,
-                            &mut cur_scale_filter,
-                            &mut cur_downscale_smoothing_percent,
-                            &mut cur_anime4k_variant,
-                        );
-                        outcome
-                    }
-                    DesiredVideoScalePresent::None | DesiredVideoScalePresent::Rejected => {
-                        presenter.present(frame, config.sync_interval)?
-                    }
-                };
-                Ok((outcome, presenter.copy_fence_completed_value()))
+                submit_native_initial_frame(&mut presenter, frame, config.sync_interval)
             },
         )?;
         if cancel.load(Ordering::Acquire) {

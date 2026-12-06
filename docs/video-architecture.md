@@ -239,7 +239,7 @@ mIV Remote の音声は headless player が開いた stream index で始まり�
   bounded AttachTarget → 作成済み D3D11 を使い DComp visual tree + swap chain を attach
   初期 overlay → source / frame owner 作成 → 可視で始まる動画だけ initial_prime (run_started から最大 750ms)
     音声のみ / 初期 hidden は prime を省略
-    decoder thread → video_tx → 通常と共有の受信・選択 → 表示前の presenter に 1 枚 present
+    decoder thread → video_tx → 通常と共有の受信・選択 → config の scale で 1 枚 present (desired scale は扱わない)
   TargetReady → TargetCommit → pump が従来の可視性で公開 → Published 待ち成功
   prime 成功時: source epoch と seek serial が現在も一致する受領だけを 1 回公開
     古い受領は通知せず破棄 → 通常ループが現在の source / seek の最初の提示を担当
@@ -2614,7 +2614,7 @@ silent drop せず session quarantine にする。placement switch は hidden st
 
 簡素化の検討: ループ内に公開待ちの状態を加える案より、ループ外の prime を採用した。
 window event と順序を持つ command の処理は公開後に保つ。初回の映像に影響する latest-value の command だけは
-各 prime の submit 前に受け取り、通常ループと同じ `handle_native_frame_visual_state_command` へ渡す (2026-12-07 レビュー対応)。
+各 prime の submit 前に、外向き通知のないものだけを受け取り、通常ループと同じ `handle_native_frame_visual_state_command` へ渡す (2026-12-07 レビュー対応)。
 同 helper は既存の frame-refresh / display-color handler と geometry 等の処理を集約し、`cur_*` の再構築用 snapshot も同時に更新する。
 `sync_native_source_seek_serial` / `receive_native_visible_frames` / `select_native_frame_candidate` を通常ループと共有し、
 seek serial、stale / late 処分、記憶した再生位置の seek と first-frame の選択規則を複製しない。
@@ -2622,12 +2622,27 @@ prime は pacing 待ちなしで提示し、成功した frame と copy fence �
 提示失敗は通常ループと共有の `discard_failed_native_present` でログと当該 frame の破棄だけを行い、期限内で次の候補へ進む。
 同じ frame の再試行や専用の回復は行わない。ループは未提示 queue の次の frame から続く。
 
-先読み対象は次の 14 command。いずれも `native_command_latest_slot` が Some のもので、動画の画素・変換・余白・描画領域・縮小設定に影響する。
+先読み対象は次の 11 command。いずれも `native_command_latest_slot` が Some のもので、動画の画素・変換・余白・描画領域に影響し、handler から App / engine へ通知しない (2026-12-07 R1 対応)。
 
-- `SetVideoGrade`, `SetPanoramaPose`, `SetVideoZoomState`, `SetVideoCanvasColor`, `SetDisplayColorTransform`, `SetVideoGeometry`。
+- `SetVideoGrade`, `SetPanoramaPose`, `SetVideoZoomState`, `SetVideoCanvasColor`, `SetVideoGeometry`。
 - `SetChromeSnapshot`, `SetVideoCompact`, `SetSeekStrip` (バー・固定領域・strip が動画の配置を変える)。
-- `RequestVideoScaleSettings`, `SetAnime4kState` (後者は表示用 status だけでなく render core の Anime4K budget を変える)。
 - `SetMetadata`, `SetVst3Panel`, `SetTileOverlay` (右パネルの予約可否、tile 表示に伴う通常 seek bar の高さが変わる)。
+
+先読み handler の外向き通知を調べた結果:
+
+| command / 手順 | handler が行うことと外向き通知 | prime での扱い |
+| --- | --- | --- |
+| Grade / PanoramaPose / ZoomState / CanvasColor | `frame_refresh::handle_native_frame_visual_command` が cur snapshot・GPU / renderer・scale preparation を更新する。失敗はログ。App / engine の通知なし | 先読み |
+| Geometry / ChromeSnapshot / Compact / SeekStrip | 共有 handler が cur snapshot・transform / 予約領域・scale preparation を更新する。失敗はログ。App / engine の通知なし | 先読み |
+| Metadata / Vst3Panel / TileOverlay | renderer 内の overlay データと dirty / preview 状態を更新する。tile / strip の preview clear は既存の `pending_overlay_commands` へ積むだけで、取り出して外へ送るのは公開後の通常ループ | 先読み |
+| `prepare_initial_visual_layout` | 予約領域を照合し DComp transform を commit する。App / engine の通知なし | batch 後に実行 |
+| `SetDisplayColorTransform` | 成功は renderer 更新だけだが、失敗時に共有の display-color failure を書き、`ui_event_tx.wake_ui()` で App を起こす | 元の順で公開後へ渡す |
+| `RequestVideoScaleSettings` | 受付自身は desired の更新だけだが、適用成功の `finish_video_scale_commit` が App に `VideoScaleSettingsCommitted` (保存・成功通知用) を送る | 元の順で公開後へ渡す。prime は desired の適用・commit をしない |
+| `SetAnime4kState` | desired / selected variant 自体は変更せず、core と overlay の budget / status を更新する。直接の通知はない。scale commit の `sync_overlay_video_scale_state` でも使う同じ投影を、要求より先に進めない | scale 要求とともに元の順で公開後へ渡す |
+
+表示状態を適用するこれらの handler から engine event を送る経路はない。通常の frame readiness は別の公開手順が担当する。
+`SetAnime4kState` の handler は desired を読み書きせず、selected variant も変更しない。送信側は Anime4K の選択時に
+status / budget を送ってから scale 要求を送るため (`App::request_native_video_scale_settings`)、前者だけを先読みせず両方を元の順で渡す。
 
 `prepare_native_initial_frame_visuals` は通常と共有の handler を呼ぶ。metadata / VST panel / tile / strip が batch にある場合は、
 setter をすべて適用してから core の `prepare_initial_visual_layout` で既存の予約領域照合と transform commit を 1 回行う。
@@ -2637,7 +2652,13 @@ overlay の描き直し・入力処理・待ちは加えない。予約の答え
 受信 batch の先頭から調べ、`native_command_latest_slot == None` の command (source / placement / visibility 等) に到達したら、
 その command と残りを元の順で `deferred_transition_commands` に残す。次の prime 試行でも、その queue に順序付き command が残る間は先読みしない。
 通常ループはこの queue を先に `pending_commands` へ移し、新しい受信分を後ろへ足す。新しい barrier 用 bool や別の順序 owner は持たない。
-scale の要求は既存の desired-scale present / commit helper を通し、先に受け付けた設定で最初の frame を描く。
+prime の GPU submit は `submit_native_initial_frame` の `presenter.present` と copy fence の取得だけに閉じる。
+`source.video_scale_state` の desired は残し、公開後の通常ループの提示が既存の desired-scale present / commit / 通知を担当する。
+公開前 cancel・失敗・古い受領の破棄では scale の成功通知を出さない。通知を受領へ保持する状態は加えない。
+初期 config の filter / smoothing / Anime4K variant / budget は core の初期化で直接設定され、source の desired は初期値 Idle なので、
+config だけの初回描画に desired の適用は必要ない。`anime4k_variant=None` は測定待ちの Lanczos 経路という既存の config 契約も保つ。
+起動中に追加の scale 要求が来た場合だけ、最初の 1 枚が前の filter になることは設計判断で許容する。
+display-color command も公開後に適用するため、その command による色変換は prime した 1 枚には反映しない。
 
 prime から公開後の test-script inventory 作成までの fallible な処理は一つの Result にまとめ、
 `finish_native_initial_startup` を通して戻す。通常のエラーは同 helper が core を消費して `detach` してから Err を返し、
@@ -3751,7 +3772,7 @@ Published 後の終端で出す。したがって `initial_prime` と `wait_wind
 - 強化 `native_initial_prime_abandoned_before_publication_sends_no_readiness`: 実 prime 成功・fence 未完・公開前 cancel の後、実際の startup Result 境界を通す。CPU の pool lease witness で detach → frame 解放を検査。
 - 追加 `native_initial_prime_discards_failed_candidate_then_publishes_second_once`: 1 枚目の失敗を捨て、2 枚目を prime して実際の publish を 1 回実行。
 - 強化 `native_initial_prime_keeps_frame_and_defers_readiness_until_publication_once`: 本番の publish と偽の通知先で副作用・現在 frame の継承・次 frame で初回通知を繰り返さないことを検査。
-- 追加 `native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_submit`: 実 command bus / 共有 preparation / handler で非既定 pose・回転 / SAR・canvas・compact・display-color と、metadata / VST / tile の最終レイアウト確定を submit 前に反映。
+- 追加 `native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_submit`: 実 command bus / 共有 preparation / handler で非既定 pose・回転 / SAR・canvas・compact と metadata / VST / tile の最終レイアウト確定を submit 前に反映。R1 で display-color は先読みから外し、失敗を注入しても setter・App 通知・failure 公開が走らず、通常ループへ保留される検査へ更新。
 - 追加 `native_initial_prime_ordered_barrier_preserves_deferred_order_across_attempts`: 順序付き command の後の表示状態を 2 回目の prime 試行でも先読みせず、見え方に影響しない latest-value と suffix の順を保つ。
 
 r4 (2026-12-07) の追加回帰 (GPU を作らない、未実行):
@@ -3765,6 +3786,12 @@ r4 (2026-12-07) の追加回帰 (GPU を作らない、未実行):
 r3 の `native_initial_prime_abandoned_before_publication_sends_no_readiness` も、明示的な cancel の正常終了と
 shutdown → detach → frame 解放の順を検査する形へ更新した。通常の提示も source / seek の同じ鮮度判定を通る。
 
+R1 (2026-12-07) の追加回帰 (GPU を作らない、未実行):
+
+- `native_initial_prime_scale_commits_once_on_published_loop_present`: 実 command bus / 先読み / prime submit / completion.publish を通し、受付済み desired と新しい scale / Anime4K command を prime では消費せず、App 出力 0 件を保つ。公開後の共有 handler と次 frame の通常 scale present / commit で、最新要求の通知が 1 回だけ出る。
+- `native_initial_prime_scale_cancel_sends_no_output_events`: GPU submit 成功中に cancel しても、scale / Anime4K command と desired を消費せず、App 出力・engine 通知は 0 件。
+- `native_initial_prime_scale_superseded_receipt_sends_no_output_events`: prime 後に source epoch を進め、実 completion.publish が受領を捨てる場合も App 出力・engine 通知は 0 件。
+
 設計担当の関連 nextest filter:
 `-E 'test(/native_initial_|frame_refresh_tests|native_startup_timeline::tests|native_presenter::overlay_gpu::tests|frame_selection::tests|frame_presentation_|paused_visible_loop|cvd_transport_tests|native_presenter_visibility_honors_hidden_startup_state|hidden_presenter_drains_decoder_channel/)'`。
 frame 継承・公開前破棄のテストは実際の prime 手順を呼び、GPU submit だけを CPU frame / fence を返す関数に置き換える。
@@ -3774,7 +3801,7 @@ source 統計・表示 PTS / 連番・first-presented・engine event・seek / cl
 DComp の表示瞬間、GPU 初期化の重なりと効果、トレイ / 各 placement の実動作は設計担当の検証と実機確認が必要。
 元の実装を cargo fmt した 2907c7633 は設計担当が core の cargo check 成功を報告。独立レビューは REVISE。
 r3 を cargo fmt した e2c1837e7 は、設計担当が cargo check (--tests) 成功・新しい warning なしを報告。テスト実行は r4 後にまとめる予定。
-今回の r4 差分のコンパイル・テスト・整形検査・再レビュー・実機確認は未実施。
+r4 を cargo fmt した 0100f5814 は、設計担当が関連 nextest 52 件成功と test-script 構成の cargo check 成功を報告。独立レビューの再判定は REVISE。今回の R1 差分のコンパイル・テスト・整形検査・再レビュー・実機確認は未実施。
 
 #### `cat = "video"`
 

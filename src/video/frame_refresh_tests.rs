@@ -9,6 +9,8 @@ struct FakePresenter {
     presented_display_colors: Vec<Option<NativeDisplayColorSnapshot>>,
     resize_due: bool,
     fail_present: bool,
+    fail_display_color: bool,
+    anime4k_updates: usize,
     canvas: [u8; 3],
     pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
     geometry: Option<(u32, u32, display_metadata::VideoOrientation)>,
@@ -64,6 +66,9 @@ impl NativeDisplayColorCommandPresenter for FakePresenter {
         snapshot: Option<NativeDisplayColorSnapshot>,
     ) -> Result<(), String> {
         self.display_color_updates.push(snapshot);
+        if self.fail_display_color {
+            return Err("injected display color failure".to_string());
+        }
         Ok(())
     }
 
@@ -211,6 +216,7 @@ impl NativeFrameVisualCommandPresenter for FakePresenter {
         _budget: anime4k_policy::VideoAnime4kBudgetPreset,
         _status: native_presenter::NativeVideoAnime4kStatus,
     ) {
+        self.anime4k_updates += 1;
     }
 }
 
@@ -233,6 +239,7 @@ struct Harness {
     output: NativeFrameOutputContext,
     event_tx: NativeOutputEventSender,
     event_rx: NativeOutputEventReceiver,
+    engine_rx: crossbeam_channel::Receiver<EngineEvent>,
     grade: crate::creative_lut::VideoGradeSnapshot,
     pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
     zoom: Option<zoom_view::VideoZoomState>,
@@ -247,7 +254,7 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let wake = Arc::new(VideoUiWake::default());
-        let (engine_tx, _engine_rx) = crossbeam_channel::bounded(8);
+        let (engine_tx, engine_rx) = crossbeam_channel::bounded(8);
         let (_video_tx, video_rx) = crossbeam_channel::bounded(8);
         let (event_tx, event_rx) =
             native_output_event_bus(8, Arc::new(AtomicBool::new(false)), wake.clone());
@@ -282,6 +289,7 @@ impl Harness {
             output,
             event_tx,
             event_rx,
+            engine_rx,
             grade: Default::default(),
             pose: None,
             zoom: None,
@@ -677,6 +685,7 @@ fn native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_s
     let mut h = Harness::new();
     h.output = NativeFrameOutputContext::new();
     h.source.queue.push_back(frame(6.0));
+    h.presenter.fail_display_color = true;
     let pose = Some((
         crate::panorama::PanoPose::new(0.25, 0.1, 1.0, Default::default()),
         crate::panorama::PanoUvTransform::IDENTITY,
@@ -763,19 +772,22 @@ fn native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_s
                 h.presenter.layout_commands,
                 vec!["metadata", "vst3_panel", "tile_overlay"]
             );
-            assert_eq!(
-                h.presenter.display_color_updates,
-                vec![display_color.clone()]
-            );
-            assert_eq!(h.display_color, display_color);
-            let outcome = h.presenter.present(frame, 1)?;
-            Ok((outcome, h.presenter.completed))
+            assert!(h.presenter.display_color_updates.is_empty());
+            assert!(h.display_color.is_none());
+            submit_native_initial_frame(&mut h.presenter, frame, 1)
         },
     )
     .unwrap();
     assert!(result.is_some());
     assert_eq!(h.presenter.presents, vec![(6.0, 10)]);
+    assert!(matches!(
+        pending.pop_front(),
+        Some(NativeVideoOutputCommand::SetDisplayColorTransform { snapshot })
+            if snapshot == display_color
+    ));
     assert!(pending.is_empty());
+    assert!(h.event_rx.drain().is_empty());
+    assert!(failure.lock().unwrap().is_none());
 }
 
 #[test]
@@ -881,4 +893,260 @@ fn native_initial_prime_ordered_barrier_preserves_deferred_order_across_attempts
         Some(NativeVideoOutputCommand::SetVideoCanvasColor { color }) if color == [9; 3]
     ));
     assert!(pending.is_empty());
+}
+
+#[derive(Clone, Copy)]
+enum InitialScaleStartupExit {
+    Published,
+    Cancelled,
+    Superseded,
+}
+
+struct ScaleStartupPublicationSink;
+
+impl NativePresentPublicationSink for ScaleStartupPublicationSink {
+    fn push_overlay_perf_sample(
+        &mut self,
+        _sample: native_presenter::NativeOverlayPerfSample,
+        _snapshot: native_presenter::NativeOverlayPerfSnapshot,
+    ) {
+    }
+
+    fn first_present_probe(&mut self, _pts: f64, _serial: u64, _elapsed_ms: f64) {}
+}
+
+fn check_initial_prime_scale_notification_boundary(exit: InitialScaleStartupExit) {
+    let mut h = Harness::new();
+    h.output = NativeFrameOutputContext::new();
+    h.source.queue.push_back(frame(6.0));
+    // Even a request already accepted by the source must survive the prime.
+    h.request_scale();
+    let (tx, rx) = native_command_bus(8, Arc::new(AtomicBool::new(false)));
+    tx.send(NativeVideoOutputCommand::SetAnime4kState {
+        budget: Default::default(),
+        status: native_presenter::NativeVideoAnime4kStatus::Waiting,
+    })
+    .unwrap();
+    tx.send(NativeVideoOutputCommand::RequestVideoScaleSettings {
+        identity: VideoScaleRequestIdentity {
+            source_epoch: 11,
+            revision: 4,
+        },
+        filter: crate::settings::VideoScaleFilter::Sharp,
+        // The published command handler rounds smoothing to the nearest 10%.
+        smoothing_percent: 75,
+        anime4k_variant: None,
+        origin: VideoScaleChangeOrigin::Panel,
+    })
+    .unwrap();
+    let mut pending = std::collections::VecDeque::new();
+    let mut geometry = None;
+    let mut chrome = NativeChromePolicy::default();
+    let mut compact = None;
+    let mut status = native_presenter::NativeVideoAnime4kStatus::Waiting;
+    let mut strip = None;
+    let mut availability = seek_strip::SeekStripMaterialAvailability::Unknown;
+    let failure = Mutex::new(None);
+    let cancel = AtomicBool::new(false);
+    let requested_epoch = AtomicU64::new(11);
+    let started = std::time::Instant::now();
+    let mut timeline = native_startup_timeline::NativeStartupTimeline::new(started, false);
+    let result = prime_initial_native_frame(
+        &mut h.source,
+        &mut h.output,
+        &mut timeline,
+        &cancel,
+        false,
+        NativeVideoInitialVisibility::Visible,
+        started,
+        |source, frames, frame| {
+            prepare_native_initial_frame_visuals(
+                &rx,
+                &mut pending,
+                &mut h.presenter,
+                source,
+                frames,
+                1,
+                NativeFrameVisualCommandState {
+                    grade: &mut h.grade,
+                    pose: &mut h.pose,
+                    zoom: &mut h.zoom,
+                    canvas: &mut h.canvas,
+                    display_color: &mut h.display_color,
+                    geometry: &mut geometry,
+                    chrome: &mut chrome,
+                    compact: &mut compact,
+                    anime4k_status: &mut status,
+                    strip: &mut strip,
+                    strip_availability: &mut availability,
+                    scale_due: &mut h.scale_due,
+                },
+                &failure,
+                &h.event_tx,
+            )?;
+            let submitted = submit_native_initial_frame(&mut h.presenter, frame, 1);
+            if matches!(exit, InitialScaleStartupExit::Cancelled) {
+                cancel.store(true, Ordering::Release);
+            }
+            submitted
+        },
+    );
+    assert_eq!(h.presenter.presents, [(6.0, 10)]);
+    assert_eq!(h.presenter.prepared_presents, 0);
+    assert_eq!(h.presenter.anime4k_updates, 0);
+    assert!(matches!(
+        &h.source.video_scale_state,
+        SourceVideoScaleState::AwaitingFrame(request) if request.identity.revision == 3
+    ));
+    assert_eq!(pending.len(), 2);
+    assert!(matches!(
+        &pending[0],
+        NativeVideoOutputCommand::SetAnime4kState { .. }
+    ));
+    assert!(matches!(
+        &pending[1],
+        NativeVideoOutputCommand::RequestVideoScaleSettings { identity, .. }
+            if identity.revision == 4
+    ));
+    assert!(
+        h.event_rx.drain().is_empty(),
+        "prime must not notify the App"
+    );
+    assert!(h.engine_rx.is_empty());
+    if matches!(exit, InitialScaleStartupExit::Cancelled) {
+        assert!(matches!(result, Err(NativeInitialStartupError::Cancelled)));
+        assert!(h.event_rx.drain().is_empty());
+        return;
+    }
+
+    let completion = result.unwrap().unwrap();
+    if matches!(exit, InitialScaleStartupExit::Superseded) {
+        requested_epoch.store(12, Ordering::Release);
+    }
+    let first = AtomicBool::new(false);
+    let mut preview_clear = None;
+    let mut probe_logged = false;
+    let mut summary_at = started;
+    let mut present_at = started;
+    completion.publish(
+        h.output.frame().unwrap(),
+        &mut h.source,
+        &mut ScaleStartupPublicationSink,
+        &mut timeline,
+        &requested_epoch,
+        &first,
+        &mut preview_clear,
+        &mut probe_logged,
+        &mut summary_at,
+        &mut present_at,
+        started,
+        false,
+        1,
+        h.output.retire_len(),
+    );
+    assert!(
+        h.event_rx.drain().is_empty(),
+        "publication does not commit scale"
+    );
+    if matches!(exit, InitialScaleStartupExit::Superseded) {
+        assert!(!first.load(Ordering::Acquire));
+        assert!(h.engine_rx.is_empty());
+        return;
+    }
+    assert!(first.load(Ordering::Acquire));
+    assert_eq!(h.engine_rx.try_iter().count(), 1);
+
+    // The published loop consumes the original commands, then presents the
+    // next frame through its ordinary desired-scale commit/notification path.
+    while let Some(command) = pending.pop_front() {
+        handle_native_frame_visual_state_command(
+            command,
+            &mut h.presenter,
+            &mut h.source,
+            &mut h.output,
+            1,
+            &mut NativeFrameVisualCommandState {
+                grade: &mut h.grade,
+                pose: &mut h.pose,
+                zoom: &mut h.zoom,
+                canvas: &mut h.canvas,
+                display_color: &mut h.display_color,
+                geometry: &mut geometry,
+                chrome: &mut chrome,
+                compact: &mut compact,
+                anime4k_status: &mut status,
+                strip: &mut strip,
+                strip_availability: &mut availability,
+                scale_due: &mut h.scale_due,
+            },
+            &failure,
+            &h.event_tx,
+        );
+    }
+    assert!(h.event_rx.drain().is_empty());
+    assert_eq!(h.presenter.anime4k_updates, 1);
+    let next_frame = frame(7.0);
+    let DesiredVideoScalePresent::Presented { request, outcome } =
+        present_desired_video_scale_for_frame(
+            &mut h.presenter,
+            &mut h.source.video_scale_state,
+            &next_frame,
+            h.source.source_epoch,
+            1,
+        )
+    else {
+        panic!("the published loop must apply the pending scale request");
+    };
+    assert_eq!(request.identity.revision, 4);
+    finish_video_scale_commit(
+        &h.presenter,
+        &h.event_tx,
+        h.source.source_epoch,
+        request,
+        &mut h.filter,
+        &mut h.smoothing,
+        &mut h.variant,
+    );
+    h.output
+        .commit_presented(next_frame, outcome.copy_fence_value);
+    let events = h.event_rx.drain();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].source_epoch, 11);
+    assert!(matches!(
+        &events[0].event,
+        NativeVideoOutputEvent::VideoScaleSettingsCommitted {
+            smoothing_percent: 80,
+            ..
+        }
+    ));
+    assert_eq!(h.presenter.prepared_presents, 1);
+    assert_eq!(h.presenter.presents, [(6.0, 10), (7.0, 11)]);
+    assert_eq!(h.smoothing, 80);
+    assert!(!h.source.video_scale_state.has_desired());
+    assert!(matches!(
+        present_desired_video_scale_for_frame(
+            &mut h.presenter,
+            &mut h.source.video_scale_state,
+            &frame(8.0),
+            h.source.source_epoch,
+            1,
+        ),
+        DesiredVideoScalePresent::None
+    ));
+    assert!(h.event_rx.drain().is_empty());
+}
+
+#[test]
+fn native_initial_prime_scale_commits_once_on_published_loop_present() {
+    check_initial_prime_scale_notification_boundary(InitialScaleStartupExit::Published);
+}
+
+#[test]
+fn native_initial_prime_scale_cancel_sends_no_output_events() {
+    check_initial_prime_scale_notification_boundary(InitialScaleStartupExit::Cancelled);
+}
+
+#[test]
+fn native_initial_prime_scale_superseded_receipt_sends_no_output_events() {
+    check_initial_prime_scale_notification_boundary(InitialScaleStartupExit::Superseded);
 }
