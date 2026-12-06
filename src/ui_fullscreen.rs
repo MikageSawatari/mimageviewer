@@ -62996,7 +62996,18 @@ impl App {
             rotation,
             self.settings.bake_stage_export_batch,
         )?;
-        let mut item = crate::export_batch::BatchExportItem::new(filename, dirname, source, edits);
+        let visible_source = crate::export_batch::visible_source_path(
+            &source,
+            self.current_folder.as_deref(),
+            self.archive_source_override.as_deref(),
+        );
+        let mut item = crate::export_batch::BatchExportItem::new(
+            filename,
+            dirname,
+            &visible_source,
+            source,
+            edits,
+        );
         item.composition_check = self.output_composition_check(idx);
         Ok(Some(item))
     }
@@ -63024,6 +63035,7 @@ impl App {
         Ok(crate::export_batch::BatchExportItem::new(
             crate::capture::basename_for_path(path),
             Self::batch_export_dirname_for_path(path),
+            path,
             crate::books::CompositeSource::File {
                 path: path.to_path_buf(),
             },
@@ -63038,7 +63050,16 @@ impl App {
         match self.items.get(idx) {
             Some(GridItem::Image(path)) => Self::batch_export_dirname_for_path(path),
             Some(GridItem::ZipImage { zip_path, .. }) => {
-                Self::batch_export_dirname_for_path(zip_path)
+                let source = crate::books::CompositeSource::ZipEntry {
+                    zip_path: zip_path.clone(),
+                    entry_name: String::new(),
+                };
+                let visible_source = crate::export_batch::visible_source_path(
+                    &source,
+                    self.current_folder.as_deref(),
+                    self.archive_source_override.as_deref(),
+                );
+                Self::batch_export_dirname_for_path(&visible_source)
             }
             Some(GridItem::PdfPage { pdf_path, .. }) => {
                 Self::batch_export_dirname_for_path(pdf_path)
@@ -63520,6 +63541,7 @@ impl App {
             && basename_ok
             && !state.output_dir_text.trim().is_empty()
             && state.render_size().is_ok();
+        let books_root = self.settings.books_root_path();
         let mut open = true;
         let mut canceled = false;
         let mut start = false;
@@ -63696,15 +63718,21 @@ impl App {
                     }
                 }
 
-                if let Some(err) = &state.error {
+                let destination_error = crate::export_batch::bookshelf_destination_error(
+                    std::path::Path::new(state.output_dir_text.trim()),
+                    &books_root,
+                );
+                if let Some(err) = destination_error.or(state.error.as_deref()) {
                     ui.add_space(6.0);
-                    ui.colored_label(egui::Color32::from_rgb(255, 140, 140), err);
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(err).color(ui.visuals().error_fg_color),
+                    ).wrap());
                 }
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(can_start, egui::Button::new("保存"))
+                        .add_enabled(can_start && destination_error.is_none(), egui::Button::new("保存"))
                         .clicked()
                     {
                         start = true;
@@ -63731,7 +63759,14 @@ impl App {
             return;
         }
 
-        if enter_pressed && can_start {
+        if enter_pressed
+            && can_start
+            && crate::export_batch::bookshelf_destination_error(
+                std::path::Path::new(state.output_dir_text.trim()),
+                &books_root,
+            )
+            .is_none()
+        {
             start = true;
         }
         if start {
@@ -63946,6 +63981,12 @@ impl App {
         if output_dir.as_os_str().is_empty() {
             return Err("保存先フォルダを指定してください".to_string());
         }
+        if let Some(error) = crate::export_batch::bookshelf_destination_error(
+            &output_dir,
+            &self.settings.books_root_path(),
+        ) {
+            return Err(error.to_string());
+        }
         let basename = crate::capture::basename_from_text(&state.basename);
 
         let has_conceal_mask = state.composite.has_conceal_mask();
@@ -64077,7 +64118,15 @@ impl App {
                 zip_path,
                 entry_name,
             }) => {
-                let dir = zip_path
+                let visible_source = crate::export_batch::visible_source_path(
+                    &crate::books::CompositeSource::ZipEntry {
+                        zip_path: zip_path.clone(),
+                        entry_name: entry_name.clone(),
+                    },
+                    self.current_folder.as_deref(),
+                    self.archive_source_override.as_deref(),
+                );
+                let dir = visible_source
                     .parent()
                     .map(std::path::Path::to_path_buf)
                     .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
@@ -64098,7 +64147,7 @@ impl App {
                         zip_path: zip_path.clone(),
                         entry_name: entry_name.clone(),
                     },
-                    format!("ZIP: {} > {}", zip_path.display(), entry_name),
+                    format!("ZIP: {} > {}", visible_source.display(), entry_name),
                     format,
                     dir,
                     format!("{zip}_{entry}"),
@@ -66643,6 +66692,7 @@ mod tests {
     include!("ui_fullscreen/spread_step_tests.rs");
     include!("ui_fullscreen/cvd_indicator_tests.rs");
     include!("ui_fullscreen/compare_original_tests.rs");
+    include!("ui_fullscreen/export_5150_tests.rs");
 
     #[test]
     fn realmachine55_front_positionless_release_keeps_backing_navigator_edges() {

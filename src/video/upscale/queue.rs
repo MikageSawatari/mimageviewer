@@ -146,6 +146,7 @@ impl TaskQueue {
         self.mark_state(task_id, TaskState::Done)
     }
 
+    #[cfg(test)]
     pub fn mark_failed(&mut self, task_id: Uuid, reason: FailureReason) -> bool {
         self.mark_failed_with_detail(task_id, reason, None)
     }

@@ -599,3 +599,408 @@ seek の着地・key の時刻・GOP の形に関する問題がまとめて無�
 1. 一時停止が終わった後、行の状態の文字が空になる: 2026-05-04 (`3f1fab602`) からの意図した表示で、新しい版も同じコード (`task_state_label` が一時停止の完了後は `None` を返す)。今回の変更とは関係しない。
 2. 旧版 2-6 で最初の「再開」が効かず、2 回目で失敗した: ログでは最初のクリックの押下だけが mIV に届き、その後 18 秒間フレームが無い (通常のクリックでは離した直後にもフレームがある)。2 回目は押下から 34 ms で処理が始まった。ボタンの最終の表示が「一時停止」なので、効いたのは 1 回だけ。クリックの離しが mIV に届かなかったとみるのが自然で、mIV の処理の問題とは判断しない。新しい版の 3-2・3-4 では、押下から 30〜40 ms で処理が始まった。
 3. 完了後に一覧で `upscale-b.mp4` が `upscale-b.miv.mkv` に置き換わって見えた: `.miv.mkv` と `.miv.json` が揃うと元の動画を一覧から隠す既存の仕様 (`filter_upscaled_video_pairs_fast`、v5.12.0 にもある)。今回の変更とは関係しない。ただしマニュアルには書かれていない。
+
+
+### 11.10 別の動画で「失敗: I/O」(5ch 新スレ >>23、2026-12-06) の調査
+
+#### 11.10.0 報告と観測者
+
+- 報告者の書き込み (5ch 新スレ >>23、2026/12/06 17:45、>>18 への返信。>>16・>>18 と同じ方とみられる)。要旨:
+  - 前に失敗した動画は、削除してから登録し直したら成功した (v5.13.0 の案内どおり)。
+  - 別の動画では「失敗IO」と表示された。動画は MJPEG・VGA・29.99fps。
+  - 使っている版は公開中の v5.13.0 (統括の把握。修正 A は v5.14.0 で、まだ公開していない)。
+- コンテナ (AVI / MOV など)、音声の有無、失敗したときの進み具合、詳しい理由の文言は、どれも分かっていない。
+- 下の内容はコード読み (v5.13.0 タグと現在のブランチ) と、合成した動画を使う開発側のテストから書いた。報告者の動画では誰も確かめていない。
+
+#### 11.10.1 「失敗: I/O」が出る経路 (コード読み)
+
+- 「失敗: I/O」は、ほかの分類に当たらない失敗をまとめて受ける分類。名前に反して、ファイルの読み書きの失敗とは限らない。
+  - `ui_dialogs/video_upscale.rs` の `failure_reason_from_error_text` が、エラーの文字列に含まれる語で分類する。分類と語の対応は次のとおりで、どれにも当たらなければ `Io` になる。
+    - `segment plan drift` → セグメント計画不一致
+    - `schema` → タスク形式が古い
+    - `stale` または「元動画の情報」 → 元動画が変更されています
+    - `no space`・「容量」・「ディスク」 → 容量不足
+    - `audio` または「音声」 → 音声コピー
+  - 例外が 1 か所ある。AI の実行環境の初期化に失敗したときは、詳しい文言を付けずに `Io` にする (`start_next_video_upscale_task`)。
+- 詳しい文言 (`failure_detail`) は、次の 2 か所に残る。
+  - タスク一覧の失敗の行にある「失敗: I/O」の文字に、マウスを重ねたときの表示。この文言はキューのファイルに保存されるので、mIV を再起動しても、その行を再試行・削除しない限り残る。
+  - ログの `[VideoUpscale] task failed: <文言>` の行。ログは前回の 1 世代 (`.prev`) までしか残らないので、何度か起動し直すと消える。
+- `Io` になりうる文言を、処理の段階ごとに並べる (いずれも `video/upscale/job.rs`・`sequential.rs`)。
+  1. 開く・調べる: 「動画を開けません」「動画ストリームが見つかりません」「動画パラメータを読めません」「動画デコーダを開けません」「動画の解像度を取得できません」
+  2. 開始前の確認: 「出力ファイルがすでに存在します」「AIモデルが見つかりません」「出力解像度がMVP上限の8K UHDを超えます」
+  3. デコード: 「動画パケットのデコード投入に失敗しました」「動画フレームのデコードに失敗しました」「動画パケットの読み込みに失敗しました」「デコーダのflushに失敗しました」「動画からフレームを復号できませんでした」
+  4. AI: 「AIモデルの読み込みに失敗しました」「AIアップスケールに失敗しました」「AI output dimensions differ from job」
+  5. エンコード (区間ごとに AV1 を作る): 「RGBA変換…」「エンコード色変換…」「AV1エンコーダを開けません」「出力ヘッダの書き込み…」「エンコーダへのフレーム投入…」「出力trailerの書き込み…」
+  6. 作業フォルダ: 「segment作業フォルダを作成できません」「failed to save segment manifest」「failed to publish segment file」「failed to validate segment file with FFmpeg」
+  7. 区間をつないで出力する: 「failed to … final video …」「出力ファイルの確定に失敗しました」「sidecar JSONの保存に失敗しました」
+  - 例外: 音声付きで出力する段階の失敗は、ほとんどの文言に「音声」が入るので「音声コピー」に分類される。ただし、音声と映像を交互に書く途中で映像の書き込みに失敗したとき (`failed to write final video packet`) は `Io` になる。
+- §1.984 の修正 A とは関係しない。修正 A が変えるのは、古い形式の途中データで設定が違うときの扱いだけで、その文言は必ず `segment plan drift` を含むので、v5.13.0 でも「セグメント計画不一致」になり、「I/O」にはならない。
+- v5.13.0 タグと現在のブランチでは、デコード・エンコード・つなぎの処理のコードは同じ (違いは修正 A の分岐とテストだけ)。そのため、ここで挙げる原因は、どれも v5.14.0 でも残る。
+
+#### 11.10.2 MJPEG・VGA・29.99fps で当たりそうな原因の候補
+
+- 調べ方: ffmpeg 9.0.2 (開発機の CLI) で 640x480・1 秒の MJPEG を 12 種類作った。それを一時的なテスト (コミットしていない) で、製品と同じ `SequentialVideoInput` によるデコードと、`run_segmented_video_only` (区間ごとの AV1 エンコードと、音声付きの出力) に通した。拡大処理は AI の代わりに最近傍の拡大を使い、倍率は 4 倍。実行は run-heavy.ps1 経由の nextest で、273 秒かかった。
+- 結果 (観測者: このテスト):
+
+| 試料 | 結果 |
+| --- | --- |
+| AVI・29.97 (30000/1001)・yuvj420p・PCM 16bit | 成功 |
+| AVI・29.99 (2999/100)・PCM | 成功 |
+| AVI・端数の多いフレームレート (100000/3334、読み取り値 50000/1667)・PCM | 成功 |
+| MOV・29.97・PCM / MOV・29.99・音声なし | 成功 |
+| MOV・29.97・yuvj422p・PCM ステレオ (デジカメの形) | 成功 |
+| AVI・yuvj422p・ADPCM IMA / AVI・PCM 8bit 8kHz | 成功 |
+| AVI・途中の 5 フレームが欠けた (時刻が飛ぶ) | 成功 (索引上は 30 枚、デコードは 25 枚) |
+| AVI・フレームの中身を一部壊した (ffmpeg は overread の警告だけ) | 成功 |
+| AVI・末尾 30% を切り落とした (録画の中断の形) | 成功 (21 枚) |
+| AVI・8 枚目の JPEG の頭 600 バイトを潰した (ffmpeg は `No JPEG data found in image` を出して先へ進む) | **失敗**: `動画パケットのデコード投入に失敗しました: Invalid data found when processing input` (→「失敗: I/O」) |
+
+- このテストから言えること:
+  - MJPEG であること、VGA、29.97 / 29.99 / 端数の多いフレームレート、AVI / MOV、yuvj420p / yuvj422p、PCM / ADPCM の音声は、それだけでは失敗しない。AV1 エンコーダはフレームレート 2999/100 も 50000/1667 も受け付けた。
+  - デコーダが `InvalidData` を返すフレームが 1 枚でもあると、その場でタスク全体が失敗し、「失敗: I/O」になる。
+- 原因の候補 (上ほど有力):
+  1. **デコードできないフレームが含まれている** (最有力)。アップスケールのデコードは、`send_packet` か `receive_frame` が 1 回でも失敗すると、タスク全体を失敗にする (`sequential.rs` の `next_frame`)。一方、再生側のデコーダは、最初の 1 枚が出た後の `InvalidData` を読み飛ばして再生を続ける (`video/decoder.rs` の `is_recoverable_send_packet_invalid_data`、「skipped InvalidData packet after first frame」のログ)。ffmpeg の CLI も同じように飛ばして先へ進む。そのため、「mIV でも普通に再生できる動画が、アップスケールだけ失敗する」ことが起こりうる。カメラ・キャプチャ機器の MJPEG には、取りこぼしや書き込みの途中で壊れたフレームが混ざることがある (一般論で、報告者の動画では確かめていない)。v5.13.0 と v5.14.0 でコードは同じなので、v5.14.0 でも残る。
+  2. **AI の処理の失敗** (「AIアップスケールに失敗しました」「AIモデルの読み込みに失敗しました」)。MJPEG に固有の理由は見当たらない。報告者は直前に別の動画で成功しているので、可能性は低い。v5.14.0 でも同じ。
+  3. **AI の実行環境の初期化の失敗** (詳しい文言の付かない「失敗: I/O」)。報告者の環境では同じころ成功しているので、可能性は低い。
+  4. **開く・調べる段階の失敗** (「動画を開けません」など)。この場合は、mIV で再生もできない見込み。MOV で末尾が欠けた (moov が無い) ファイルは、ffmpeg でも開けなかった (観測者: ffmpeg CLI)。
+  5. **出力先の問題** (「出力ファイルがすでに存在します」・作業フォルダの作成や保存の失敗)。MJPEG とは関係ない。元の動画のフォルダに書き込めない (読み取り専用、ネットワークの場所など) ときに出る。
+- 修正 A で変わるか: どの候補も変わらない (11.10.1 のとおり)。
+
+#### 11.10.3 開発側での再現とテストの仕組み
+
+- 既存の仕組みで足りる。`sequential_tests.rs` の `material_roundtrip` と `run_with` は、`testdata/` の動画を、AI の代わりに最近傍の拡大を使って最後まで通す。上の一時テストは、これに入力の一覧を足しただけで書けた。製品の exe は起動していない。
+- 注意: 倍率 2 倍では、AI の出力 (4 倍) を Lanczos3 で縮める処理がデバッグビルドでは遅い。VGA・120 フレームでは nextest の 300 秒の制限を超えた (1 回目の試行)。テストにするときは、1 秒程度の短い試料にするか、倍率を 4 倍にする。
+- 直すときに足すテストの候補: JPEG の頭が壊れたフレームを含む MJPEG の AVI (数十 KB) を `testdata/video-upscale/` に置き、ffmpeg で作り直す手順を README に書く。そのうえで「途中に読めないフレームがあっても完了する」「途中から再開したときも、同じフレームを同じように扱う (飛ばしたフレームの数が再開の前後で変わらない)」を確かめる。
+
+#### 11.10.4 報告者に聞くこと (1 点、手元に残っていれば)
+
+- 失敗した行の「失敗: I/O」の文字にマウスを重ねると出る文言 (写真か、書き写し)。キューのファイルに保存されているので、その行を再試行・削除していなければ、mIV を起動し直した後も出る。
+  - これだけで、候補 1 (`動画パケットのデコード投入に失敗しました` / `動画フレームのデコードに失敗しました`)、候補 2・4・5 のどれか、または候補 3 (何も出ない) かが分かる。
+  - 行を消していた場合だけ、代わりに `%APPDATA%\mimageviewer\logs\mimageviewer.log` (または `.prev`) の `task failed` を含む行を頼む。どちらも無ければ、無理に頼まない。
+- 頼まないこと: 動画ファイルの提供、もう一度試すこと、コンテナや音声の形式。形式はこのテストで失敗の理由にならないと分かり、文言が分かれば方針が決まるため。
+- 文言が候補 1 だった場合の、直し方の論点 (設計の判断は統括):
+  - 再生と同じように、最初の 1 枚が出た後の `InvalidData` を飛ばして続けるか。
+  - 飛ばすと出力のフレーム数が減る。出力の時刻はフレームの番号から作るので、飛ばした分だけ音声との時刻が少しずつずれる。前のフレームを繰り返して数を保つかを決める必要がある。
+  - 途中から再開するときのハッシュの照合とフレームの数え方は、同じ入力なら同じパケットが同じように失敗するので、飛ばしても決定的に保てる見込み (これから確かめること)。
+
+## 12. v5.15.0 の 3 件の設計 (2026-12-06、統括の依頼・利用者決定)
+
+対象は次の 3 件。設計は ClaudeCode (Opus)、実装は Codex (gpt-6.1-sol / high)、独立レビューは別の Sol (xhigh)。
+
+- 12.1: 失敗の理由を必ず記録・表示する (§1.984 の続き)
+- 12.2: デコードできないフレームが 1 枚でもあると、アップスケール全体が止まる (§1.984 の続き、§11.10)
+- 12.3: 同じ名前で拡張子だけ違う動画が作業フォルダを共有する (§1.1001)
+
+まれな失敗 (ディスクの異常・manifest の破損など) は、既定の割り切り方針に従う (ログ + 表示。回復の仕組みは足さない)。
+
+### 12.1 失敗の理由を必ず記録・表示する
+
+**今の作り (コード読み)**
+
+- ジョブの実行中の失敗は、`poll_video_upscale_running_result` が `mark_failed_with_detail(.., Some(e))` で文言を `failure_detail` に残す。タスク一覧の失敗の行は、`failure_detail` が `Some` のときだけ hover を付ける (`render_task_row` 付近、`response.on_hover_text(detail)`)。
+- AI の実行環境の初期化に失敗したとき (`start_next_video_upscale_task` の `AiRuntimeInitSnapshot::Failed(err)`) は、`err` を捨てて `mark_failed(.., FailureReason::Io)` にする。詳細は残らず、hover も出ない。
+- `failure_detail` は v5.13.0 で足した任意項目。それより前の版で失敗した行は `None` のまま残る。
+- 報告者は「失敗: I/O」にマウスを重ねても何も出なかった (新スレ >>31、観測者: 報告者)。上の 2 経路のどちらか、または表示側の不具合かは確定していない。
+
+**変えること**
+
+1. AI の初期化に失敗したときも、`AiError` の文言を残す。`mark_failed_with_detail(task_id, FailureReason::Io, Some(format!("AI の準備に失敗しました: {err}")))` とし、ジョブの失敗と同じく `[VideoUpscale] task failed: …` をログに出す。分類は `Io` のまま (表示の分類を増やすとキューの保存形式が変わるため)。
+2. 失敗の行には、いつも hover を付ける。付ける場所は、分類の文字 (「失敗: I/O」など) と、その左の進み具合のバーの両方 (文字だけより当てやすくする)。
+   - `failure_detail` が空でない → その文言 (今と同じ)
+   - `failure_detail` が `None` → 「以前の版で失敗したため詳細は記録されていません」
+   - `failure_detail` が空文字や空白だけ → 「失敗の詳細は記録されていません」(今の版で空の文言が来た場合。理由を推測して補わない)
+   - 製品の失敗の経路は、どれも詳細を付けて記録する。詳細なしの `TaskQueue::mark_failed` は製品コードから呼ばない (テスト用に残すか消すかは実装担当が決める)。
+3. キューの保存形式は変えない。`FailureReason` に値を足さず、`failure_detail` の意味も変えない。旧版の行は読み取りと表示だけ。
+4. 既存の振る舞いは保つ: 再試行などで Failed 以外の状態にすると `failure_detail` を消す (`TaskQueue::mark_state`)、起動時に Running/Planning を Queued に戻すとき詳細を消す、再起動後も詳細が読める (serde)。
+
+**テスト**
+
+- AI の初期化の失敗: `ai_runtime_init` を Failed にした状態で `start_next_video_upscale_task` を呼び、行が Failed・`Io`・`failure_detail` に元のエラーの文言を含むこと。
+- hover の文言を決める関数の単体テスト (3 通り)。
+- egui_kittest で、単独の Label ではなく、実際のタスク一覧の窓 (Window + ScrollArea + 行) を描き、失敗の行の「失敗: I/O」とバーに hover して、tooltip の待ち時間を過ぎた後にその文言が出ること。詳細あり・`None`・空文字・空白だけの 4 通り。表示側の不具合ではないことを、この試験で押さえる。
+- 保存 → 読み込み → 表示で詳細が残ること、再試行で消えること (`queue.rs` の既存の試験を流用する)。
+- 注意: egui の tooltip は、クリックの直後・スクロールの直後・ドラッグ中・ポップアップの表示中などには出ない。変更の後も「重ねたが出ない」は操作の状態によって起こりうる (報告者の原因が分かったという意味ではない)。
+
+### 12.2 デコードできないフレームで全体を止めない
+
+**今の作り (コード読み・§11.10 のテスト)**
+
+- `SequentialVideoInput::next_frame` は、`send_packet` か `receive_frame` が 1 回でも失敗すると `Err` を返し、タスク全体が「失敗: I/O」になる。
+- 再生側のデコーダは、最初の 1 枚を出した後の `send_packet` の `InvalidData` を読み飛ばす (`video/decoder.rs` の `is_recoverable_send_packet_invalid_data`)。`receive_frame` のエラーでも内側のループを抜けて次のパケットへ進む (同 4992 付近)。再生は時刻で表示するので、何枚欠けても音声とはずれない。ffmpeg の CLI も同じフレームを飛ばして先へ進む。
+- アップスケールの出力の時刻は、フレームの番号から作る (1 フレーム = 1/fps、`sequential.rs` 645 付近)。途中から再開するときは、先頭からデコードし直して、各セグメントの先頭フレームのハッシュを照合する (`encode_sequential_frames`)。
+- FFmpeg は、一般には 1 パケットから 0 枚や複数枚のフレームを返すことがあり、`send_packet` のエラーが、今渡したパケットのものとは限らない (FFmpeg の API の説明。独立レビューの指摘)。したがって、エラーの回数から欠けたフレームの数を決められるのは、1 パケット = 1 フレームが保証される形式に限られる。
+- FFmpeg 7.1 の MJPEG デコーダは、フレーム単位・スライス単位のスレッドを持たない (`mjpegdec.c` の capability。独立レビューの指摘)。そのため、MJPEG では要求したスレッドの設定に関係なく、パケットを渡した順にデコードする。
+
+**変えること**
+
+1. 読み飛ばす条件を、次の 3 つがすべて成り立つときに限る。
+   - 使っているデコーダが FFmpeg 内蔵の MJPEG デコーダである (`codec_id` が `AV_CODEC_ID_MJPEG`、かつデコーダ名が `mjpeg`)。このデコーダでは 1 パケットから 1 枚のフレームを作るので、エラー 1 回 = 1 フレームの欠けになる。
+   - 最初のパケットの JPEG ヘッダを SOI からセグメント長でたどり、最初の SOF の高さでプログレッシブと確認できること。デコーダを開いた時点の `coded_height` (0 なら `height`) をコンテナの高さとして保持し、`sof_height * 4 < container_height * 3` ならインターレースとして補わない。SOF が読めない・高さが0・コンテナの高さが0の場合も補わない。エントロピー符号のデータには入らず、判定は一度だけ行う。`AV_FRAME_FLAG_INTERLACED` は mjpegdec が後で消してしまうため使わない (2026-12-07、実装レビュー P2-1 に対する設計担当の決定)。インターレースの2フィールドが1パケットに入る MJPEG では、第2フィールドの失敗後に内部のフィールド状態が戻らず、その後の組合せが崩れうるため、今までどおり失敗にする。
+   - フレーム内で完結する形式 (`AV_CODEC_PROP_INTRA_ONLY`) かどうかでは決めない。このフラグはフレーム間の予測を使わないことを表すだけで、1 パケット = 1 フレームを保証しない (例: SMVJPEG は 1 パケットから複数のフレームを作る。独立レビューの指摘)。ProRes・DNxHD などへ広げるのは、パケットとフレームの対応とエラーの出る経路を確かめてから、別の項目で行う。
+   - このデコーダで 1 枚以上のフレームを返した後である。
+   - `send_packet` が `InvalidData` を返した。
+   - それ以外 (MJPEG 以外のすべての形式、最初の 1 枚より前、`receive_frame` のエラー、読み込みのエラー、flush のエラー) は今までどおり失敗にし、文言を記録する (12.1)。
+2. 読み飛ばした 1 パケットごとに、直前に返したフレームをもう 1 回返す。これでフレームの数と長さが元の動画と同じになり、音声とずれない。再生で一瞬止まって見えるのと同じ見た目になる。
+3. 直前のフレームは `SequentialVideoInput` が持つ。`Video::clone()` は使わない (ffmpeg-the-third 3.0.2 の `Clone` は新しいバッファを確保して画素をコピーするので、毎フレームのコピーになる)。`Video::empty()` に `av_frame_ref()` で参照を付ける小さな関数を作り、戻り値を確かめる。保持はセグメントの境目でも消さず、再開時に先頭部分をデコードし直すときにも更新する (新しいセグメントの先頭で補う場合も、直前の画を使えるように)。
+4. 決定性: MJPEG はパケットの順にデコードするので、同じ入力なら同じ位置で同じエラーになり、再開してデコードし直しても同じ位置に同じ複製が入る。フレーム単位のスレッドを持つ形式でも、FFmpeg は終わった順ではなく渡した順でフレームを回収する (`pthread_frame.c` の `next_finished`) ので、スレッドがあるだけで位置が変わるとは言えない。ただし、これは今回の試料では確かめられない (MJPEG はスレッドを持たないため)。今回の対象は MJPEG だけなので、スレッドの影響は受けない。
+5. 知らせ方:
+   - 読み飛ばすたびのログは、再生側と同じく最初の 5 回と 100 回ごとにする。
+   - ジョブの終わりに 1 回、この実行でデコードした範囲の合計の枚数をログに出す。1 枚以上あれば、通知 (`notify`、トースト) で「読めないフレームが N 枚あったため、直前のフレームで補いました」と出す。
+   - 数えるのは、この実行でデコードしたフレームだけ。途中から再開したときは、デコードし直した先頭部分も含む。全セグメントが完了済みで EOF まで処理済みの途中データを再利用するときはデコードしないので (`sequential.rs` 399 付近)、数えず、通知も出さない。数え直すためのデコードや、枚数を保存する項目は足さない。
+   - サイドカー JSON には記録しない (保存形式を変えないため)。
+
+**採らなかった案**
+
+- ただ飛ばす: 1 枚欠けるごとに映像が 1/fps ずつ短くなり、音声とずれていく。§11.10.2 の「途中のフレームが欠けた AVI」(コンテナに入っていないフレーム) は今も詰めて出力しているが、これはデコーダのエラーではないので今回は変えない。
+- MJPEG 以外の形式にも広げる: エラーの回数と欠けたフレームの数が合うとは限らず (前後のフレームを参照する形式や、1 パケットから複数のフレームを作る形式)、補う枚数を間違えると、成功しても映像の長さが変わる。欠けた表示時刻からフレームを特定する作りが要り、出力の時刻の作り方 (§9) に響く。今回の報告は MJPEG なので、その範囲に絞る。
+- `receive_frame` のエラーも読み飛ばす: MJPEG の試料では `send_packet` からエラーが出ており (§11.10.2)、`receive_frame` 側の経路を試料で起こせない。テストできない分岐は作らず、失敗のままにする。
+
+**テスト**
+
+- 試料: §11.10 と同じ作り方で、640x480・1 秒・29.97fps・音声ありの MJPEG の AVI を、合成の映像 (testsrc など、ライセンス上の問題がないもの) から作る。JPEG の頭を潰す位置を変えて、次の 4 本 (または 1 本に複数の位置) を用意する。どれも数十 KB に収め、`testdata/video-upscale/` に置く。作り直す手順 (ffmpeg のコマンドと、頭を潰す Python) を `testdata/video-upscale/README.md` に書く。
+  - 途中の 1 枚 (8 枚目)
+  - 連続した 2〜3 枚
+  - セグメントの最初と最後に当たる位置 (テストではセグメントの枚数を小さくして作る)
+  - 最後の 1 枚
+- 最後まで完了し、出力のフレーム数がパケットの数と同じであること。複製したフレームのハッシュが直前のフレームと同じであること。出力の映像の長さが元の動画と同じで、音声の時刻とずれていないこと (音声があるかどうかだけでなく、長さと時刻を比べる)。
+- 一度に処理した場合と、途中のセグメントで止めて再開した場合で、出力の全フレームのハッシュの並びが同じであること。
+- 先頭のフレームが壊れている試料は、今までどおり失敗し、文言に「動画パケットのデコード投入に失敗しました」を含むこと。
+- MJPEG 以外の形式 (既存の `testdata` の H.264・MPEG-2 など)、`mjpegb` などの別のデコーダ、SOF の高さで2フィールドと判定した入力では、読み飛ばしが働かないこと。SOF の読み取りは合成ヘッダで検査し、2フィールドは実際の試料で高さ480の正常復号と第2フィールドの失敗を検査する (§12.6 の追補)。
+- 実行時間: VGA・倍率 2 倍はデバッグビルドで遅いので、1 秒程度の試料で倍率 4 倍にする (§11.10.3)。
+
+### 12.3 同じ名前で拡張子だけ違う動画 (§1.1001)
+
+**今の作り (コード読み)**
+
+- 元の動画 `movie.mp4` に対して、作業フォルダ `movie.miv.work`、出力 `movie.miv.mkv`、サイドカー `movie.miv.json`、最終の途中ファイル `movie.miv.mkv.part` を作る。どれも拡張子を除いた名前から作るので、`movie.mp4` と `movie.mkv` はすべて同じ場所を指す (`paths.rs`)。
+- 作業フォルダの manifest は元の動画の `source.file_name` を持つ。サイドカーも元の動画を持つ (`is_valid_for_source`)。
+- 作業フォルダを消す経路は 3 つある。どれも持ち主を確かめない。
+  1. 完了したとき (`run_job` の入口の `detect_existing_completed_pair` が成り立ったとき、と最後の公開の後): `cleanup_work_dir_after_completion`
+  2. 実行中の中止の後: `cleanup_video_upscale_work_dir`
+  3. 「この動画のアップスケールを削除」: `enqueue_video_upscale_artifact_delete` (出力・サイドカーも消す)
+- `movie.mp4` の途中データがある状態で `movie.mkv` を実行すると、manifest の `file_name` が違うので `stale source: file name changed` で失敗し、「失敗: 元動画が変更されています」と出る (誤解を招く)。その後に `movie.mkv` の側で「この動画のアップスケールを削除」をすると、`movie.mp4` の途中データが消える。
+- 実行中のタスクを削除するときは、`delete_artifacts_after_cancel` (bool) だけを覚え、中止の後に**実行中のタスクの元の動画**を削除の対象に渡す (`video_upscale.rs` 112・563 付近)。選んだのが出力でも、選んだものは覚えていない。
+- 削除の worker は完了を待たずに次のタスクを始めうる。中止の後の片付け (`cleanup_video_upscale_work_dir`) は完了の知らせも持たない (`video_upscale.rs` 365・697 付近)。
+- 出力から作業フォルダを逆算する `video_upscale_artifact_paths_for` は、`movie.part.miv.mkv` から `movie.part` を取り出した後、`work_dir_for` がもう一度拡張子を外すので、`movie.part.miv.work` ではなく `movie.miv.work` を指す (名前に「.」を含む動画で誤る。既存の不具合、独立レビューの指摘)。
+- キューの各タスクは `manifest_path` も保存しているが、実行の側はこれを使わず、元の動画から計算し直している (独立レビューの確認)。
+
+**決めたこと: 作業フォルダの名前は変えず、「1 つの名前の場所には持ち主が 1 つ」として扱う**
+
+- 名前を `movie.mp4.miv.work` のように変える案は採らない。理由:
+  - 出力・サイドカー・最終の途中ファイルも同じ名前を共有しているので、作業フォルダだけ分けても、両方の動画を完了させることはできない (片方の出力があると、もう片方は「出力ファイルがすでに存在します」で止まるか、上書きを選べば相手の出力を置き換える)。
+  - 出荷済みの作業フォルダ (`movie.miv.work`) の引き継ぎと、出力から元の動画の作業フォルダを引く処理を、二通りの名前に対応させることになる。状態の組み合わせが増える。
+  - 出力の名前まで変えるのは、利用者が目にする名前と、出荷済みの「出力と元動画の対応」を変えることになり、今回の範囲を超える。
+- 代わりに、場所を消す・使う前に持ち主を確かめる。名前の決め方・保存形式は変えないので、引き継ぎの処理は要らない。独立レビューもこの判断に同意した。
+
+**変えること**
+
+1. 作業フォルダの持ち主を判定する関数を 1 つ置く (`paths.rs` か `job.rs`)。結果は次の 4 つ。
+   - `NoData`: 作業フォルダが無い、または manifest が無い
+   - `Own`: manifest の `source.file_name` がこの動画のファイル名と同じ (Windows に合わせて大文字小文字を区別しない)
+   - `Other(file_name)`: 別の名前の動画のもの
+   - `Unreadable`: manifest が読めない
+   - 削除の持ち主の判定はファイル名で行う。元の動画が変わっていないかの確認 (サイズと先頭・末尾のハッシュ) は、今までどおり実行時の照合で行う。2 つを混ぜない。
+2. 作業フォルダを消す 3 経路は、`NoData` (フォルダだけ残っている場合) と `Own` のときだけ消す。`Other` と `Unreadable` のときは消さずにログを出す。
+3. 「この動画のアップスケールを削除」の出力・サイドカーも同じ考え方にする。サイドカーが別の名前の動画を元にしている場合は、出力とサイドカーを消さない。サイドカーが無い・読めない場合は、今までどおり消す (出力だけ残っている場合に消せなくなる退行を避ける)。選んだのが出力 (`movie.miv.mkv`) のときは、サイドカーの元の動画を持ち主として扱う。サイドカーの読み取りと持ち主の判定は worker で行う。
+4. 実行中の別の元動画と同じ出力先を使う削除要求は、キューの変更前に通知して拒否する (2026-12-07、設計担当の決定。§12.6 の追補)。実行中の元動画自身かその出力を選んだ場合は中止してから削除し、bool の代わりに、**選んだ削除の対象 (パス) を持つ型**で中止の後の処理を覚える。中止の後は、実行中のタスクの元の動画ではなく、その対象で 3. を行う。
+5. 削除と開始を順番にする。中止の後の片付けも、今の削除と同じ完了の知らせ (`video_upscale_delete_pending`) に載せる。削除・片付けが 1 つでも終わっていない間は、キューの次のタスクを始めない (`start_next_video_upscale_task` の入口で待つ)。削除はファイルを消すだけで短いので、名前ごとに分けず全体で待つ (状態を増やさない)。削除・片付けの worker は、終わったときに画面の再描画を要求する (`ctx.request_repaint()`)。今は再描画の要求とキューを進める条件が実行中のタスクだけを見ている (`video_upscale.rs` 368 付近、`app.rs` の駆動条件) ので、これがないと、実行中のタスクがなく画面が止まっている間は完了を受け取れず、次の入力までキューが止まる。待つために `queue.paused` は変えない。完了を受け取った後は、今までどおり一時停止・Remote・キューのロックの条件を通って次を始める。
+6. 実行の開始時に `Other` なら、何も消さず・書かずに失敗にする。`run_job` の中の順序は次のとおり (今の順序を保ち、確認を 1 つ差し込む)。
+   1. `recover_interrupted_publish` (今のまま)
+   2. 上書きでなく、このタスクに一致する完成済みの出力があれば (`detect_existing_completed_pair`)、持ち主を確かめる片付け (2.) をして成功にする (今のまま。別の動画の途中データは残す)。
+   3. 作業フォルダの持ち主を確かめ、`Other` なら失敗にする (新しく足す)。
+   4. 最終の途中ファイルの削除、manifest の読み込みなど、通常の処理 (今のまま)。
+   - 1. が強制終了の後に残った別の動画の公開途中のサイドカーを消しうる点は、範囲外 (まれな失敗) のとおり割り切る。文言: 「同じ名前の別の動画「movie.mp4」の途中データがあるため開始できません。そちらを完了するか、そちらで「この動画のアップスケールを削除」を行ってから再試行してください」。分類は `Io` になる (分類を増やさないため)。hover でこの文言が出る (12.1)。
+7. 登録の画面でも、先に知らせる。登録画面の事前確認 (`preflight` を呼ぶ worker) で持ち主を調べ、`Other` なら上の文言と同じ趣旨の警告を出して「キューに登録」を押せなくする。UI スレッドではファイルを読まない。開始時の確認 (6.) は残す (登録の後に相手の途中データができる場合があるため)。
+8. 削除の完了の知らせで、消した場合と、持ち主が違うため残した場合を分ける。残した場合のトーストは「[同じ名前の別の動画のデータは残しました]」のように、残したことが分かる文言にする。
+9. 出力から作業フォルダを逆算するときは、取り出した名前に `.miv.work` を直接付ける (拡張子を二度外さない)。
+10. `detect_existing_completed_pair` はサイドカーの元の動画を確かめているので、そのまま。成り立ったときの片付けは 2. の判定を通る。
+
+**範囲外 (記録だけ)**
+
+- 出力の名前の共有そのもの (`movie.mp4` と `movie.mkv` の両方を完成させること) は直さない。上書きを選んだ場合に相手の出力を置き換えるのは、今と同じ (登録画面の「出力ファイルがすでに存在します」の警告と、上書きの選択が要る)。
+- 選んだのが出力のときに、キューのタスクを「出力の名前が同じ」で探す処理 (`same_upscale_target_ci`) は、両方の動画のタスクを消し得る。今回は触らない。
+- 処理の途中で mIV が強制終了した後に残った、別の動画の最終の途中ファイルや、公開途中のサイドカーが、次の実行で消えることがある (`recover_interrupted_publish`)。まれな失敗として割り切る。
+
+**テスト**
+
+- 持ち主の判定 4 通りの単体テスト。大文字小文字だけ違う名前 (`Movie.MP4` と `movie.mp4`) は同じ持ち主。名前に「.」を含む動画 (`movie.part.mp4`)。
+- `movie.mp4` の途中データ (manifest + セグメント) がある状態で、`movie.mkv` について 3 経路の片付けを呼んでも、途中データが残ること。`movie.mkv` 自身の途中データなら消えること。
+- `movie.mp4` の途中データがある状態で `movie.mkv` を実行すると、manifest もセグメントも最終の途中ファイルも変えずに上の文言で失敗すること。
+- 「この動画のアップスケールを削除」で、別の動画のサイドカーを持つ出力が残り、トーストが「残しました」になること。サイドカーの無い出力は消えること。
+- 出力を選んで削除し、その出力を上書き中の別の動画のタスクが中止された後、選んだ出力の持ち主で削除が行われること。
+- 削除・片付けの worker が終わるまで次のタスクが始まらないこと (待ち合わせの仕組みで順序を決めて試す)。
+- 上書きを選んだ登録で、別の動画の出力を置き換える今の動きが変わらないこと。
+- 登録画面の事前確認の結果に `Other` が出ること (worker 側の関数の単体テスト)。
+
+### 12.4 実機の確認 (統括へ渡す)
+
+- 12.1: AI の初期化を失敗させる方法は、実機では用意しにくい。kittest の hover の試験で代える。旧版の失敗行の表示は、v5.12.0 以前の形式のキュー (`failure_detail` なし) を試験用のデータフォルダに置いて確かめられる。
+- 12.2: 試料の AVI を試験用のデータフォルダで登録し、完了すること、再生で音声とずれていないこと、トーストが出ることを見る。
+- 12.3: 同じフォルダに `movie.mp4` と `movie.mkv` を置き、片方を途中で止めてからもう片方を登録・削除する。
+
+### 12.5 設計レビューの記録
+
+- 第 1 版 (`2d137f578`) を独立レビュー (Codex gpt-6.1-sol / xhigh、read-only、2026-12-06) に出した。判定は REJECT (12.1 は ACCEPT、12.3 は ACCEPT WITH CHANGES、12.2 は要修正)。
+- 反映した指摘:
+  - P1: エラー 1 回 = 1 フレームの複製で枚数と音声の同期を保てるのは、1 パケット = 1 フレームの形式に限られる → 第 2 版では `AV_CODEC_PROP_INTRA_ONLY` に限ったが、再レビューで「このフラグは 1 パケット = 1 フレームを保証しない (SMVJPEG)」と指摘され、第 3 版で FFmpeg 内蔵の MJPEG デコーダだけに限った (12.2)。
+  - P2: `Video::clone()` は画素のコピー → `av_frame_ref()` で参照を持つ (12.2)。
+  - P2: 中止待ちの削除が、選んだ対象ではなく実行中のタスクの元の動画を使う → 対象を持つ型にした (12.3 の 4.)。
+  - P2: 削除の worker と次のタスクの開始が競合する → 削除・片付けの完了まで次を始めない (12.3 の 5.)。
+  - P2: 名前に「.」を含む動画で、出力から作業フォルダを誤って逆算する → 拡張子を二度外さない (12.3 の 9.)。
+  - P3: 持ち主が違うため残したのに「削除完了」と出る → 知らせを分けた (12.3 の 8.)。
+  - 誤った前提の訂正: 再生側は `receive_frame` のエラーでも次のパケットへ進む。`receive_frame` 側を失敗のままにする理由は「試料で起こせない分岐を作らない」に改めた。キューの `manifest_path` は実行の側で使っていない。
+  - 受入条件の追加: 実際の窓での hover の試験、補う位置 (区間の最初・最後・連続・末尾) と全フレームの並びの比較、映像の長さと音声の時刻の検査、通知の数え方の例外、大文字小文字・「.」を含む名前・中止待ち・削除直後の再登録の試験。
+- 第 2 版 (`4726e213e`) の再レビュー (同じ担当、resume) も REJECT。上の P1 のほか、P2「削除の完了待ちで、実行中のタスクがないと画面が起きずキューが止まる」→ 完了時に再描画を要求 (12.3 の 5.)、P2「開始時の持ち主の確認を完成済みの判定より先に置くと、完了の短絡が失敗に変わる」→ 順序を明記 (12.3 の 6.) を反映した (第 3 版)。前回の P2 (clone・中止待ちの対象・直列化の方針・「.」を含む名前・通知) は解消と判定された。
+- 第 3 版 (`aa85a31a7`) の再レビュー (同じ担当) は ACCEPT WITH CHANGES。前回の 3 点は解消と判定された。残った P2「インターレースの MJPEG では、第 2 フィールドの失敗の後に続けると次のフレームのフィールドの組み合わせが崩れうる」を反映し、補う対象をプログレッシブの MJPEG に限った (第 4 版)。MOV の `mjpa` は `AV_CODEC_ID_MJPEG` で対象、`mjpb` (`AV_CODEC_ID_MJPEGB`) と `mjpeg_cuvid` は対象外。今のデコードの経路はハードウェアのデコードを使わない (`sequential.rs` 26 付近、独立レビューの確認)。
+
+### 12.6 実装と共有ランナーへの引き継ぎ (2026-12-06、未検証)
+
+12.1〜12.3 のコード・回帰テスト・試料・公開マニュアルを作業ツリーに追加した。
+初回の実装担当の引き継ぎ時点では、この差分のコンパイル・Rust テスト・実機確認・独立実装レビューは行っていなかった。
+依頼の制約により、実装担当は cargo のビルド／テスト、製品の起動、AI 実行、commit を行わない。
+まれな失敗はログと通知で扱い、復旧や再試行の状態は追加していない。
+
+実装で具体化した点:
+
+- 所有判定と削除可否は `paths.rs` の `WorkDirOwnership` / `work_dir_ownership` /
+  `cleanup_owned_work_dir` に集約した。登録の worker は警告を preflight の snapshot に載せる。
+- 登録画面に残っていた出力の `exists()` も同じ worker の snapshot に移した。
+  登録後の変化は従来どおり開始時に再確認する。
+- 中止後の処理は `VideoUpscaleAfterCancel::{CleanupWorkDir, DeleteArtifacts { target_path }}`。
+  削除と片付けの完了結果は同じ pending に載せ、未回収の結果も開始待ちの対象にする。
+  worker は結果を送ってから repaint を要求する。残した場合は、別動画と読取不能を分けて通知する。
+- `processing_version` は 1 のまま (設計担当の判断)。実装担当は §9.3 の「復号を変えたら上げる」に従って 2 にしたが、上げると v5.14.0 までの途中データが、形式に関係なくすべて最初からやり直しになる (通常の使い方の退行)。今回の補いが結果を変えるのは、変更前は失敗していた位置 (最初の読めないパケット) より後だけで、変更前に作った途中データは必ずその手前で止まっている。そのため変更前の途中データは、変更後の復号で得るフレームの並びの先頭部分と同じで、再開の照合にもそのまま通る。
+- MJPEG の通知は逐次処理の終了時に1回出す (途中で失敗した場合も、その実行で補った枚数)。
+  完了済み EOF の再利用では復号せず、補完通知も出さない。
+- 合成の clean / damaged AVI は各 87,502 bytes。damaged の1始まりの位置は
+  8 / 12 / 13 / 14 / 20 / 21 / 30。10枚の区切りで末尾・先頭・連続・動画末尾を兼ねる。
+  先頭破損は clean の tempdir 内コピーからテスト中に作る。
+- 旧回帰 `sequential_legacy_manifest_stale_source_fails_and_preserves_data` は
+  `sequential_legacy_manifest_stale_source_or_foreign_owner_preserves_data` へ改名した。
+  拡張子だけ違う入力への期待値を新しい所有競合の文言に変更し、サイズ／内容の stale 検査は保つ。
+
+設計の対象・保存形式・作業フォルダ名は変更していない。上の処理版番号と worker snapshot の具体化を追記した。
+
+追加・変更したテスト (いずれも lib。以下の接頭辞と名前を結合すると nextest の完全名になる):
+
+`ui_dialogs::video_upscale::tests::` (`src/ui_dialogs/video_upscale.rs`):
+
+- `ai_initialization_failure_records_original_detail_and_io_reason`
+- `failure_hover_distinguishes_detail_legacy_and_empty`
+- `task_window_failed_label_and_bar_show_actual_tooltips` (実際の Window + ScrollArea、4種類 × 文字／バー、待ち時間後の tooltip の paint も検査)
+- `cancellation_and_explicit_delete_preserve_other_work_and_delete_own`
+- `artifact_delete_preserves_other_sidecar_but_deletes_orphan_output`
+- `selected_output_owner_survives_cancellation_of_different_source`
+- `delete_and_cleanup_workers_block_next_task_until_receipt` (channel の gate で順序を固定)
+- `deletion_worker_requests_repaint_after_sending_completion`
+- `cancellation_cleanup_retains_unreadable_manifest_and_reports_it`
+- `artifact_paths_keep_dots_in_source_name`
+- `startup_recovery_resets_in_progress_tasks_and_drops_canceling` (既存、詳細の消去／保持を追加)
+- `failure_reason_is_classified_from_error_text` (既存、所有競合はファイル名によらず Io を検査)
+
+`video::upscale::paths::tests::` (`src/video/upscale/paths.rs`):
+
+- `work_dir_owner_four_states_case_insensitive_and_dotted_names`
+- `owned_cleanup_preserves_other_and_unreadable_but_removes_own_and_unclaimed`
+
+`video::upscale::job::tests::` (`src/video/upscale/job.rs`):
+
+- `completion_cleanup_preserves_other_work_and_removes_own`
+- `other_work_owner_fails_before_changing_manifest_segments_or_final_part`
+- `completed_pair_shortcut_succeeds_and_keeps_other_work_owner`
+- `registration_preflight_reports_foreign_work_even_when_overwrite_selected`
+- `registration_overwrite_can_replace_other_output_when_no_foreign_work`
+
+`video::upscale::job::sequential::tests::` (`src/video/upscale/sequential_tests.rs`):
+
+- `mjpeg_replacement_is_limited_to_builtin_progressive_after_first_frame`
+- `mjpeg_damaged_packets_repeat_previous_pixels_and_keep_packet_count`
+- `mjpeg_frame_reference_keeps_buffer_without_copying_pixels`
+- `mjpeg_first_damaged_packet_still_fails_with_detail`
+- `mjpeg_damaged_roundtrip_resume_hashes_timing_and_notice_counts` (4倍・最近傍、AI 不使用。通し／実際の境目で中断して再開／全完了の再利用。映像と音声の始端・終端・長さ、全フレームのハッシュ、通知枚数を比較)
+- `sequential_legacy_manifest_stale_source_or_foreign_owner_preserves_data` (既存から改名・変更)
+
+共有ランナーの推奨 filter は `test(video::upscale::) | test(ui_dialogs::video_upscale::)`。
+最初に `test(mjpeg_)` と UI／paths／job の新規テストを通し、その後に上の全関連範囲を通す。
+kittest も同じ lib target で、別 target や PNG の生成は不要 (今回の変更は既存表示の tooltip)。
+キューの保存・読込・再試行については `queue::tests::mark_state_and_done_clear_failure_reason` と
+`queue_roundtrips_with_failure_reason` / `old_queue_without_failure_detail_loads_and_omits_none` も含める。
+所要時間は未計測。特に VGA の4倍エンコードを含む MJPEG roundtrip は十分な時間枠で実行する。
+成功後の確認用ビルドと §12.4 の実機確認は設計担当へ引き継ぐ。
+
+実装担当が実行した cargo 以外の確認と整形:
+
+- `cargo fmt` (引数なし): 終了コード0。
+- `python scripts/check_ui_glyphs.py`: 危険なグリフ0件。
+- `python scripts/check_site_cards.py`: 59カード、上限超過0件。
+- `git diff --check`: 差分の空白エラーなし。
+- Python の試料生成スクリプトの出力をメモリ内で照合し、damaged AVI と完全一致。
+  ffprobe (開発機の CLI) で clean / damaged とも映像30 packet・映像終端1.001秒・音声終端1.000秒を確認。
+  CLI の復号で damaged の7 packet が `InvalidData` になることも確認した。
+  これは同梱 DLL と Rust 実装の実行結果ではない。
+
+作業上の残り: 試料再生成を一時ファイルへ出そうとした最初の確認で、Python が作った
+`testdata/video-upscale/tmp3wy2nmuv/` への書込み・削除がアクセス拒否になった。
+この一時フォルダは生成先のファイルを作る前に失敗しており、コード・試料には使わない。
+フォルダの削除要求もツールのポリシー拒否／OS のアクセス拒否となったため残っている。
+その後のメモリ内の照合は成功した。設定や利用者のフォルダの権限は変更していない。
+
+#### 実装レビュー P2-1 / P2-2 への修正 (2026-12-07、設計担当の決定)
+
+設計担当から、`917d92da9` に対する独立実装レビューで次の2件が指摘されたとの報告を受けた。
+関連143件のテスト成功と、tooltip 試験の複数一致への修正も設計担当からの報告であり、以下の追補後の実行結果ではない。
+`processing_version = 1` と `query_all_by_label(..).next()` はそのまま維持する。
+この追補のコンパイル・Rust テスト・独立再レビューは実装担当では未実施。
+
+- **P2-1 (設計担当の決定)**: 出力フレームの `AV_FRAME_FLAG_INTERLACED` による判定を撤去し、最初の JPEG の SOF の高さで判定する。
+  `MjpegFrameLayout` が判定待ち (開始時の高さを保持)・プログレッシブ・補完不可を一つの状態として持つ。
+  デコーダへ送る最初の対象 packet のヘッダを読み、SOF0/1/2/3/48 の高さがコンテナの3/4未満なら補完不可にする。
+  SOF 不明・途中で切れたヘッダ・高さ0も補完不可にし、後の packet で有効に戻さない。
+  APP の中を検索せず長さで飛ばし、SOS / EOI で打ち切って符号データに入らない。
+  高さの比較は広い整数で行う。キュー・manifest・サイドカーの保存形式は変えない。
+- **P2-2 (設計担当の決定)**: 実行中のジョブとは別の元動画を選び、出力先が大文字小文字を無視して同じなら、削除を受け付けない。
+  この判定はキューの `retain`、取消要求、削除 worker の開始より前に行い、指定されたトーストで知らせる。
+  選択が実行中の元動画自身か、その出力の場合は、既存の「中止してから削除」を維持する。
+  削除を後で実行する状態・待ち行列は足さない (設計の簡素化)。
+
+試料 `mjpeg-interlaced-clean.avi` / `mjpeg-interlaced-damaged.avi` と生成スクリプトを追加。
+各13,804 bytes、6 packet、1 packet に640x240の JPEG を2枚、AVI の高さは480。
+破損版は3 packet目の第2フィールドの SOF0 の高さを240から0にしており、最初のフィールドは保つ。
+第2フィールドのヘッダ全体を潰すと CLI では黙って読み飛ばすため、実際の `InvalidData` を起こすこの壊し方を採った。
+生成は `make_interlaced_mjpeg.py` が FFmpeg CLI と Python だけで行う。README にコマンドと作り方を追記した。
+
+追加テスト (いずれも lib、Rust テストは未実行):
+
+`video::upscale::job::sequential::tests::` (`src/video/upscale/sequential_tests.rs`):
+
+- `mjpeg_sof_height_classifies_progressive_half_height_and_unknown`
+- `mjpeg_sof_reader_skips_app_payload_and_stops_before_entropy`
+- `mjpeg_sof_missing_truncated_or_malformed_header_disables_replacement`
+- `mjpeg_sof_layout_decision_is_not_replaced_by_later_fields_or_packets`
+- `mjpeg_two_field_frames_decode_at_container_height_without_replacement`
+- `mjpeg_second_field_invalid_data_fails_without_replacement`
+- 既存の `mjpeg_replacement_is_limited_to_builtin_progressive_after_first_frame` は型付きの判定へ更新した。
+
+`ui_dialogs::video_upscale::tests::` (`src/ui_dialogs/video_upscale.rs`):
+
+- `other_source_sharing_running_output_cannot_delete_files_or_queue_tasks`
+- `running_source_and_output_deletion_cancel_before_starting_worker`
+
+先に `test(mjpeg_) | test(other_source_sharing_running_output_) | test(running_source_and_output_deletion_)`、
+その後に既存の `test(video::upscale::) | test(ui_dialogs::video_upscale::)` を共有ランナーで実行する。
+新しい実試料テストは復号だけで、AI 実行やエンコードを含まない。削除テストは tempdir の中だけを使う。
+
+追補で実装担当が実行した確認は `cargo fmt` (引数なし、終了コード0)、UI グリフ検査 (危険なグリフ0件)、
+`git diff --check` (空白エラーなし)、生成スクリプトのメモリ内再生成と保存済み試料の完全一致。
+開発機の FFmpeg CLI では正常版の6枚すべてが640x480で、各フレームのインターレースの印は0、
+先頭2行の明るさは異なることを確認した。破損版の packet 投入 `InvalidData` は1回。
+これらは同梱 DLL や Rust のテスト結果ではない。ビルド・Rust テスト・製品起動・GPU 実行・commit は行っていない。
+
+### 12.7 実装レビューの記録とテスト
+
+- 実装: Codex gpt-6.1-sol / high (`917d92da9`、レビュー指摘の修正 `822e18af1`)。設計担当の変更は 2 点: `processing_version` を 1 に戻した (§12.6)、kittest の tooltip 試験の要素の取り出しを、複数一致に対応させた。
+- 独立レビュー (実装担当とは別の Codex gpt-6.1-sol / xhigh、read-only、静的レビュー):
+  - `917d92da9` は REJECT。P2 が 2 件: インターレースの MJPEG を見分けられない (デコーダがフレームのインターレースの印を消す)、削除と、実行中の同名・別拡張子のジョブの競合。それ以外 (12.1 の全経路、`av_frame_ref` の寿命、受け取りと drain の順序、通知の数え方、`processing_version` を 1 に保つ理由、テストが実際に比べていること、公開文書の表記) は問題なしと判定された。
+  - `822e18af1` は ACCEPT (指摘なし)。SOF の読み取り (APP/COM の長さ、RST/TEM、fill bytes、SOF2、途中で切れた入力) と、削除の拒否の位置・大文字小文字の比較が確認された。
+- テスト (設計担当が共有ランナーで実行、`test(video::upscale::) | test(ui_dialogs::video_upscale::)`): `917d92da9` で 143 件 (tooltip 試験の取り出しを直した後)、`822e18af1` で 151 件、すべて成功。本体 lib の全件は、master への取り込みの後に統括が流す。
+- 未確認 (実機): 製品のアップスケールの実行での完了・トースト・音声との一致、hover の見え方、同名・別拡張子の削除と開始の動き。手順は §12.4。報告者の動画では、どの修正も確かめていない (報告者の動画の失敗の原因は特定できていない)。

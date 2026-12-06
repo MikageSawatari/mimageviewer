@@ -17,8 +17,9 @@ use super::manifest::{
     save_json_atomic,
 };
 use super::paths::{
-    MANIFEST_FILE_NAME, final_part_path_for, manifest_path_for, segment_file_name,
-    segment_part_path, segment_path, segments_dir_for, work_dir_for,
+    MANIFEST_FILE_NAME, check_work_dir_owner_for_start, cleanup_owned_work_dir,
+    final_part_path_for, manifest_path_for, segment_file_name, segment_part_path, segment_path,
+    segments_dir_for, work_dir_for,
 };
 use super::sidecar::{
     EncodeInfo, OutputInfo, UpscaleInfo, VideoUpscaleSidecar, derived_sidecar_path_for,
@@ -201,6 +202,8 @@ pub struct VideoUpscalePreflight {
     pub output_path: PathBuf,
     pub sidecar_path: PathBuf,
     pub info: VideoInfo,
+    pub output_exists: bool,
+    pub work_dir_conflict: Option<String>,
 }
 
 impl VideoUpscalePreflight {
@@ -291,6 +294,8 @@ pub fn preflight(source_path: &Path) -> Result<VideoUpscalePreflight, String> {
         output_path: derived_video_path_for(source_path),
         sidecar_path: derived_sidecar_path_for(source_path),
         info,
+        output_exists: derived_video_path_for(source_path).exists(),
+        work_dir_conflict: check_work_dir_owner_for_start(source_path).err(),
     })
 }
 
@@ -332,6 +337,7 @@ pub fn run_job(
         return Ok(job.output_path);
     }
 
+    check_work_dir_owner_for_start(&job.source_path)?;
     if job.output_path.exists() && !job.options.overwrite {
         return Err(format!(
             "出力ファイルがすでに存在します: {}",
@@ -513,13 +519,8 @@ fn detect_existing_completed_pair(job: &VideoUpscaleJob) -> Option<()> {
 
 fn cleanup_work_dir_after_completion(job: &VideoUpscaleJob) {
     let work_dir = work_dir_for(&job.source_path);
-    if work_dir.exists() {
-        if let Err(e) = fs::remove_dir_all(&work_dir) {
-            crate::logger::log(format!(
-                "[VideoUpscale] 作業フォルダの削除に失敗しました (継続): {} {e}",
-                work_dir.display()
-            ));
-        }
+    if let Err(e) = cleanup_owned_work_dir(&work_dir, &job.source_path) {
+        crate::logger::log(format!("[VideoUpscale] {e}"));
     }
 }
 
@@ -1493,6 +1494,141 @@ fn gop_frames_for_fps(fps_num: i32, fps_den: i32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_cleanup_preserves_other_work_and_removes_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("movie.part.mp4");
+        let work = super::super::paths::tests::write_owned_work_dir(&source);
+        let mut job = test_job(None);
+        job.source_path = source.with_extension("mkv");
+        cleanup_work_dir_after_completion(&job);
+        assert!(segment_path(&work, 0).exists());
+        job.source_path = source;
+        cleanup_work_dir_after_completion(&job);
+        assert!(!work.exists());
+    }
+
+    fn mjpeg_job_at(dir: &Path, name: &str) -> VideoUpscaleJob {
+        let source = dir.join(name);
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/video-upscale/mjpeg-clean.avi"),
+            &source,
+        )
+        .unwrap();
+        let pre = preflight(&source).unwrap();
+        let mut job = test_job(pre.info.estimated_frames);
+        job.source_path = source;
+        job.output_path = pre.output_path;
+        job.sidecar_path = pre.sidecar_path;
+        job.info = pre.info;
+        job
+    }
+
+    fn run_without_models(job: VideoUpscaleJob, dir: &Path) -> Result<PathBuf, String> {
+        run_job(
+            job,
+            Arc::new(AiRuntime::empty_for_test()),
+            Arc::new(ModelManager::at_for_test(dir.join("no-models"))),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(VideoUpscaleProgressShared::new(None)),
+            |_| {},
+        )
+    }
+
+    #[test]
+    fn other_work_owner_fails_before_changing_manifest_segments_or_final_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = mjpeg_job_at(dir.path(), "movie.mkv");
+        let owner = job.source_path.with_extension("mp4");
+        let work = super::super::paths::tests::write_owned_work_dir(&owner);
+        let before_manifest = fs::read(work.join(MANIFEST_FILE_NAME)).unwrap();
+        let before_segment = fs::read(segment_path(&work, 0)).unwrap();
+        let part = final_part_path_for(&job.source_path);
+        fs::write(&part, b"existing final part").unwrap();
+        let error = run_without_models(job, dir.path()).unwrap_err();
+        assert!(
+            error.contains("同じ名前の別の動画「movie.mp4」の途中データがあるため開始できません"),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read(work.join(MANIFEST_FILE_NAME)).unwrap(),
+            before_manifest
+        );
+        assert_eq!(fs::read(segment_path(&work, 0)).unwrap(), before_segment);
+        assert_eq!(fs::read(part).unwrap(), b"existing final part");
+    }
+
+    #[test]
+    fn completed_pair_shortcut_succeeds_and_keeps_other_work_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = mjpeg_job_at(dir.path(), "movie.mkv");
+        let work = super::super::paths::tests::write_owned_work_dir(
+            &job.source_path.with_extension("mp4"),
+        );
+        fs::write(&job.output_path, b"completed output").unwrap();
+        write_matching_sidecar(&job);
+        let output = job.output_path.clone();
+        assert_eq!(run_without_models(job, dir.path()).unwrap(), output);
+        assert!(segment_path(&work, 0).exists());
+    }
+
+    #[test]
+    fn registration_preflight_reports_foreign_work_even_when_overwrite_selected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = mjpeg_job_at(dir.path(), "movie.part.mkv");
+        let work = super::super::paths::tests::write_owned_work_dir(
+            &job.source_path.with_extension("mp4"),
+        );
+        fs::write(&job.output_path, b"other completed output").unwrap();
+        job.options.overwrite = true;
+        let pre = preflight(&job.source_path).unwrap();
+        assert!(pre.output_exists);
+        assert!(
+            pre.work_dir_conflict
+                .as_deref()
+                .unwrap()
+                .contains("movie.part.mp4")
+        );
+        assert!(
+            run_without_models(job, dir.path())
+                .unwrap_err()
+                .contains("同じ名前の別の動画")
+        );
+        assert!(work.exists());
+    }
+
+    #[test]
+    fn registration_overwrite_can_replace_other_output_when_no_foreign_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = mjpeg_job_at(dir.path(), "movie.mkv");
+        let owner = job.source_path.with_extension("mp4");
+        fs::write(&owner, b"other source").unwrap();
+        let mut other = job.clone();
+        other.source_path = owner;
+        fs::write(&job.output_path, b"other output").unwrap();
+        write_matching_sidecar(&other);
+        job.options.overwrite = true;
+        let pre = preflight(&job.source_path).unwrap();
+        assert!(pre.output_exists);
+        assert!(pre.work_dir_conflict.is_none());
+        let part = final_part_path_for(&job.source_path);
+        fs::write(&part, b"new output").unwrap();
+        let (w, h) = job.info.output_size(job.options.scale);
+        publish_finalized_outputs(
+            &job,
+            &part,
+            &test_finalize_result(),
+            job.options.model.model_kind(),
+            w,
+            h,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&job.output_path).unwrap(), b"new output");
+        let sidecar: VideoUpscaleSidecar =
+            serde_json::from_slice(&fs::read(&job.sidecar_path).unwrap()).unwrap();
+        assert_eq!(sidecar.source.file_name, "movie.mkv");
+    }
 
     pub(super) fn test_job(estimated_frames: Option<u64>) -> VideoUpscaleJob {
         VideoUpscaleJob {

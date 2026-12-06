@@ -4,6 +4,77 @@ pub const WORK_DIR_SUFFIX: &str = "miv.work";
 pub const MANIFEST_FILE_NAME: &str = "job.miv-upscale.json";
 pub const SEGMENTS_DIR_NAME: &str = "segments";
 
+/// Filename ownership only; content identity is validated separately at run time.
+/// All callers must run on a worker because this reads the manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkDirOwnership {
+    NoData,
+    Own,
+    Other(String),
+    Unreadable,
+}
+
+pub fn work_dir_ownership(work_dir: &Path, source_path: &Path) -> WorkDirOwnership {
+    match super::manifest::JobManifest::load(&work_dir.join(MANIFEST_FILE_NAME)) {
+        Ok(manifest) => {
+            let name = source_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            if manifest.source.file_name.to_lowercase() == name.to_lowercase() {
+                WorkDirOwnership::Own
+            } else {
+                WorkDirOwnership::Other(manifest.source.file_name)
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => WorkDirOwnership::NoData,
+        Err(_) => WorkDirOwnership::Unreadable,
+    }
+}
+
+pub fn other_work_dir_message(file_name: &str) -> String {
+    format!(
+        "同じ名前の別の動画「{file_name}」の途中データがあるため開始できません。そちらを完了するか、そちらで「この動画のアップスケールを削除」を行ってから再試行してください"
+    )
+}
+
+pub fn check_work_dir_owner_for_start(source_path: &Path) -> Result<(), String> {
+    if let WorkDirOwnership::Other(name) =
+        work_dir_ownership(&work_dir_for(source_path), source_path)
+    {
+        return Err(other_work_dir_message(&name));
+    }
+    Ok(())
+}
+
+/// Shared by completion, cancellation and explicit artifact deletion.
+/// Returns the observed owner so UI callers can distinguish retained data.
+pub fn cleanup_owned_work_dir(
+    work_dir: &Path,
+    source_path: &Path,
+) -> Result<WorkDirOwnership, String> {
+    let owner = work_dir_ownership(work_dir, source_path);
+    match &owner {
+        WorkDirOwnership::NoData | WorkDirOwnership::Own => {
+            if let Err(e) = std::fs::remove_dir_all(work_dir)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!(
+                    "作業フォルダを削除できません: {}: {e}",
+                    work_dir.display()
+                ));
+            }
+        }
+        WorkDirOwnership::Other(_) | WorkDirOwnership::Unreadable => {
+            crate::logger::log(format!(
+                "[VideoUpscale] work directory retained: {} owner={owner:?}",
+                work_dir.display()
+            ));
+        }
+    }
+    Ok(owner)
+}
+
 pub fn work_dir_for(source_path: &Path) -> PathBuf {
     source_path.with_file_name(format!("{}.{}", source_stem(source_path), WORK_DIR_SUFFIX))
 }
@@ -107,8 +178,104 @@ fn path_component_eq(a: &str, b: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn write_owned_work_dir(source: &Path) -> PathBuf {
+        use super::super::manifest::*;
+        let work = work_dir_for(source);
+        std::fs::create_dir_all(segments_dir_for(&work)).unwrap();
+        let mut manifest = JobManifest::new(
+            uuid::Uuid::new_v4(),
+            ManifestSource {
+                file_name: source.file_name().unwrap().to_string_lossy().into_owned(),
+                size: 1,
+                mtime_unix_ms: 0,
+                head_tail_sha256: "test".into(),
+                time_base: TimeBase::new(1, 30),
+            },
+            ManifestOutput {
+                final_path: final_output_path_for(source),
+                sidecar_path: final_sidecar_path_for(source),
+                width: 640,
+                height: 480,
+            },
+            ManifestOptions {
+                scale: 2,
+                model: "test".into(),
+                quality_level: 3,
+                container: "mkv".into(),
+                video_codec: "av1".into(),
+                encoder: "libsvtav1".into(),
+            },
+            30,
+        );
+        manifest
+            .save_atomic(&work.join(MANIFEST_FILE_NAME))
+            .unwrap();
+        std::fs::write(segment_path(&work, 0), b"owned segment").unwrap();
+        work
+    }
+
+    #[test]
+    fn work_dir_owner_four_states_case_insensitive_and_dotted_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Movie.part.MP4");
+        let work = work_dir_for(&source);
+        assert_eq!(work.file_name().unwrap(), "Movie.part.miv.work");
+        assert_eq!(work_dir_ownership(&work, &source), WorkDirOwnership::NoData);
+        std::fs::create_dir(&work).unwrap();
+        assert_eq!(work_dir_ownership(&work, &source), WorkDirOwnership::NoData);
+        write_owned_work_dir(&source);
+        assert_eq!(
+            work_dir_ownership(&work, &dir.path().join("movie.part.mp4")),
+            WorkDirOwnership::Own
+        );
+        assert_eq!(
+            work_dir_ownership(&work, &source.with_extension("mkv")),
+            WorkDirOwnership::Other("Movie.part.MP4".into())
+        );
+        std::fs::write(work.join(MANIFEST_FILE_NAME), b"broken").unwrap();
+        assert_eq!(
+            work_dir_ownership(&work, &source),
+            WorkDirOwnership::Unreadable
+        );
+    }
+
+    #[test]
+    fn owned_cleanup_preserves_other_and_unreadable_but_removes_own_and_unclaimed() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("movie.mp4");
+        let work = write_owned_work_dir(&source);
+        let manifest = std::fs::read(work.join(MANIFEST_FILE_NAME)).unwrap();
+        assert!(matches!(
+            cleanup_owned_work_dir(&work, &source.with_extension("mkv")).unwrap(),
+            WorkDirOwnership::Other(_)
+        ));
+        assert_eq!(
+            std::fs::read(work.join(MANIFEST_FILE_NAME)).unwrap(),
+            manifest
+        );
+        assert!(segment_path(&work, 0).exists());
+        std::fs::write(work.join(MANIFEST_FILE_NAME), b"broken").unwrap();
+        assert_eq!(
+            cleanup_owned_work_dir(&work, &source).unwrap(),
+            WorkDirOwnership::Unreadable
+        );
+        assert!(segment_path(&work, 0).exists());
+        std::fs::write(work.join(MANIFEST_FILE_NAME), manifest).unwrap();
+        assert_eq!(
+            cleanup_owned_work_dir(&work, &source).unwrap(),
+            WorkDirOwnership::Own
+        );
+        assert!(!work.exists());
+        std::fs::create_dir(&work).unwrap();
+        assert_eq!(
+            cleanup_owned_work_dir(&work, &source).unwrap(),
+            WorkDirOwnership::NoData
+        );
+        assert!(!work.exists());
+    }
 
     #[test]
     fn derives_expected_work_and_output_paths() {

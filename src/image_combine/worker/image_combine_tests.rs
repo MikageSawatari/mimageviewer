@@ -5,6 +5,7 @@ fn item(id: usize) -> Box<BatchExportItem> {
     Box::new(BatchExportItem::new(
         format!("source{id}"),
         "pictures".into(),
+        std::path::Path::new(&format!("source{id}.png")),
         crate::books::CompositeSource::File {
             path: format!("source{id}.png").into(),
         },

@@ -4,6 +4,9 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 
+// Kept at 1 for the 1.984 MJPEG frame fill: data written before the fill
+// always stops before the first undecodable packet, so it stays a valid
+// prefix of the new decode (section 12.6).
 const PROCESSING_VERSION: u32 = 1;
 pub(super) type FrameUpscaler<'a> =
     dyn Fn(&DynamicImage, &Arc<AtomicBool>) -> Result<egui::ColorImage, String> + 'a;
@@ -13,6 +16,9 @@ pub(super) struct SequentialVideoInput {
     decoder: ffmpeg::decoder::Video,
     stream_index: usize,
     draining: bool,
+    mjpeg_layout: MjpegFrameLayout,
+    previous_frame: Option<ffmpeg::frame::Video>,
+    replaced_frames: u64,
 }
 
 impl SequentialVideoInput {
@@ -37,11 +43,29 @@ impl SequentialVideoInput {
             .decoder()
             .video()
             .map_err(|e| format!("動画デコーダを開けません: {e}"))?;
+        let mjpeg_layout = unsafe {
+            let raw = &*decoder.as_ptr();
+            let builtin_mjpeg = !raw.codec.is_null()
+                && is_builtin_mjpeg_decoder(
+                    raw.codec_id,
+                    std::ffi::CStr::from_ptr((*raw.codec).name).to_bytes(),
+                );
+            // Capture before send_packet can change the decoder dimensions.
+            let container_height = if raw.coded_height == 0 {
+                raw.height
+            } else {
+                raw.coded_height
+            };
+            MjpegFrameLayout::new(builtin_mjpeg, container_height)
+        };
         Ok(Self {
             input,
             decoder,
             stream_index,
             draining: false,
+            mjpeg_layout,
+            previous_frame: None,
+            replaced_frames: 0,
         })
     }
 
@@ -77,7 +101,14 @@ impl SequentialVideoInput {
             check_cancel(cancel)?;
             let mut frame = ffmpeg::frame::Video::empty();
             match self.decoder.receive_frame(&mut frame) {
-                Ok(()) => return Ok(Some(frame)),
+                Ok(()) => {
+                    if self.mjpeg_layout == MjpegFrameLayout::Progressive {
+                        self.previous_frame = Some(reference_video_frame(&frame)?);
+                    } else {
+                        self.previous_frame = None;
+                    }
+                    return Ok(Some(frame));
+                }
                 Err(ffmpeg::Error::Eof) => return Ok(None),
                 Err(ffmpeg::Error::Other { errno }) if errno == FFMPEG_EAGAIN && !self.draining => {
                 }
@@ -92,9 +123,28 @@ impl SequentialVideoInput {
                             continue;
                         }
                         // No seek and no rescale to decoder.time_base().
-                        self.decoder.send_packet(&packet).map_err(|e| {
-                            format!("動画パケットのデコード投入に失敗しました: {e}")
-                        })?;
+                        self.mjpeg_layout
+                            .observe_packet(packet.data().unwrap_or_default());
+                        if let Err(e) = self.decoder.send_packet(&packet) {
+                            if can_replace_mjpeg_packet(
+                                self.mjpeg_layout,
+                                self.previous_frame.is_some(),
+                                e,
+                            ) {
+                                let repeated = reference_video_frame(
+                                    self.previous_frame.as_ref().expect("previous MJPEG frame"),
+                                )?;
+                                self.replaced_frames += 1;
+                                if self.replaced_frames <= 5 || self.replaced_frames % 100 == 0 {
+                                    crate::logger::log(format!(
+                                        "[VideoUpscale] replaced InvalidData MJPEG packet with previous frame: count={}",
+                                        self.replaced_frames
+                                    ));
+                                }
+                                return Ok(Some(repeated));
+                            }
+                            return Err(format!("動画パケットのデコード投入に失敗しました: {e}"));
+                        }
                     }
                     Err(ffmpeg::Error::Eof) => {
                         self.decoder
@@ -108,6 +158,109 @@ impl SequentialVideoInput {
             }
         }
     }
+}
+
+fn is_builtin_mjpeg_decoder(codec_id: ffmpeg::ffi::AVCodecID, name: &[u8]) -> bool {
+    codec_id == ffmpeg::ffi::AVCodecID::AV_CODEC_ID_MJPEG && name == b"mjpeg"
+}
+
+/// MJPEG's output AVFrame flags cannot identify fields: mjpegdec unrefs the
+/// picture after setting them. Decide once from the first JPEG SOF instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MjpegFrameLayout {
+    Unclassified { container_height: u32 },
+    Progressive,
+    NotEligible,
+}
+
+impl MjpegFrameLayout {
+    fn new(builtin_mjpeg: bool, container_height: i32) -> Self {
+        if builtin_mjpeg && container_height > 0 {
+            Self::Unclassified {
+                container_height: container_height as u32,
+            }
+        } else {
+            Self::NotEligible
+        }
+    }
+
+    fn observe_packet(&mut self, packet: &[u8]) {
+        let Self::Unclassified { container_height } = *self else {
+            return;
+        };
+        *self = match jpeg_first_sof_height(packet) {
+            Some(height)
+                if height > 0 && u64::from(height) * 4 >= u64::from(container_height) * 3 =>
+            {
+                Self::Progressive
+            }
+            _ => Self::NotEligible,
+        };
+    }
+}
+
+/// Walk length-delimited JPEG headers only. Never search entropy-coded pixels
+/// (or APP payloads) for bytes that merely look like SOF markers.
+fn jpeg_first_sof_height(packet: &[u8]) -> Option<u16> {
+    if !packet.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut offset = 2;
+    loop {
+        if *packet.get(offset)? != 0xff {
+            return None;
+        }
+        while *packet.get(offset)? == 0xff {
+            offset += 1;
+        }
+        let marker = *packet.get(offset)?;
+        offset += 1;
+        match marker {
+            0x00 | 0xd8 | 0xd9 | 0xda => return None,
+            0x01 | 0xd0..=0xd7 => continue, // Standalone markers have no length.
+            _ => {}
+        }
+        let length = usize::from(u16::from_be_bytes([
+            *packet.get(offset)?,
+            *packet.get(offset + 1)?,
+        ]));
+        if length < 2 {
+            return None;
+        }
+        let segment = packet.get(offset..offset.checked_add(length)?)?;
+        // SOF0/1/2/3 and SOF48: the SOF cases decoded by bundled mjpegdec.
+        if matches!(marker, 0xc0..=0xc3 | 0xf7) {
+            if segment.len() < 8
+                || segment[7] == 0
+                || segment.len() < 8 + 3 * usize::from(segment[7])
+            {
+                return None;
+            }
+            return Some(u16::from_be_bytes([segment[3], segment[4]]));
+        }
+        offset += length;
+    }
+}
+
+fn can_replace_mjpeg_packet(
+    layout: MjpegFrameLayout,
+    has_previous: bool,
+    error: ffmpeg::Error,
+) -> bool {
+    layout == MjpegFrameLayout::Progressive && has_previous && error == ffmpeg::Error::InvalidData
+}
+
+/// Hold a buffer reference, never Video::clone()'s full pixel copy.
+fn reference_video_frame(frame: &ffmpeg::frame::Video) -> Result<ffmpeg::frame::Video, String> {
+    let mut reference = ffmpeg::frame::Video::empty();
+    let result = unsafe { ffmpeg::ffi::av_frame_ref(reference.as_mut_ptr(), frame.as_ptr()) };
+    if result < 0 {
+        return Err(format!(
+            "動画フレームの参照を保持できません: {}",
+            ffmpeg::Error::from(result)
+        ));
+    }
+    Ok(reference)
 }
 
 pub(super) fn check_cancel(cancel: &Arc<AtomicBool>) -> Result<(), String> {
@@ -315,63 +468,78 @@ pub(super) fn run_segmented_video_only(
     progress: &VideoUpscaleProgressShared,
     notify: &dyn Fn(String),
 ) -> Result<FinalizeResult, String> {
-    let work_dir = work_dir_for(&job.source_path);
-    fs::create_dir_all(segments_dir_for(&work_dir))
-        .map_err(|e| format!("segment作業フォルダを作成できません: {e}"))?;
-    let manifest_path = manifest_path_for(&job.source_path);
-    let loaded = manifest_path.exists();
-    let mut manifest = if loaded {
-        JobManifest::load(&manifest_path)
-            .map_err(|e| format!("failed to load segment manifest: {e}"))?
-    } else {
-        create_initial_manifest(job)?
-    };
-    if !manifest.is_supported_schema() {
-        return Err("unsupported segment manifest schema".to_owned());
-    }
-    if loaded {
-        match validate_manifest_matches_job(&manifest, job) {
-            Err(ManifestMismatch::SettingsMismatch(detail))
-                if manifest
-                    .plan
-                    .as_ref()
-                    .is_none_or(|plan| plan.strategy != SegmentPlanStrategy::SequentialDecode) =>
-            {
-                // Legacy data is discarded anyway (§9.5); failing here blocked
-                // the promised restart. Leave the reset/notice to ensure_plan.
-                crate::logger::log(format!(
-                    "[VideoUpscale] restarting legacy manifest with current settings: {detail}"
-                ));
-                manifest = create_initial_manifest(job)?;
-            }
-            Err(error) => return Err(error.task_detail()),
-            Ok(()) => {}
+    let result = (|| {
+        // Repeat the run-entry check here as well: tests and internal callers
+        // must not create directories or rewrite another source's manifest.
+        check_work_dir_owner_for_start(&job.source_path)?;
+        let work_dir = work_dir_for(&job.source_path);
+        fs::create_dir_all(segments_dir_for(&work_dir))
+            .map_err(|e| format!("segment作業フォルダを作成できません: {e}"))?;
+        let manifest_path = manifest_path_for(&job.source_path);
+        let loaded = manifest_path.exists();
+        let mut manifest = if loaded {
+            JobManifest::load(&manifest_path)
+                .map_err(|e| format!("failed to load segment manifest: {e}"))?
+        } else {
+            create_initial_manifest(job)?
+        };
+        if !manifest.is_supported_schema() {
+            return Err("unsupported segment manifest schema".to_owned());
         }
+        if loaded {
+            match validate_manifest_matches_job(&manifest, job) {
+                Err(ManifestMismatch::SettingsMismatch(detail))
+                    if manifest.plan.as_ref().is_none_or(|plan| {
+                        plan.strategy != SegmentPlanStrategy::SequentialDecode
+                    }) =>
+                {
+                    // Legacy data is discarded anyway (§9.5); failing here blocked
+                    // the promised restart. Leave the reset/notice to ensure_plan.
+                    crate::logger::log(format!(
+                        "[VideoUpscale] restarting legacy manifest with current settings: {detail}"
+                    ));
+                    manifest = create_initial_manifest(job)?;
+                }
+                Err(error) => return Err(error.task_detail()),
+                Ok(()) => {}
+            }
+        }
+        ensure_plan(
+            job,
+            &mut manifest,
+            &work_dir,
+            decode,
+            frames_per_segment,
+            loaded,
+            notify,
+        )?;
+        manifest
+            .save_atomic(&manifest_path)
+            .map_err(|e| format!("failed to save segment manifest: {e}"))?;
+        encode_sequential_frames(
+            job,
+            &mut manifest,
+            &manifest_path,
+            &work_dir,
+            frames_per_segment,
+            &mut || source.next_frame(cancel),
+            upscale,
+            cancel,
+            progress,
+        )?;
+        finalize_segments(job, &manifest, &work_dir, final_part_path, cancel)
+    })();
+    crate::logger::log(format!(
+        "[VideoUpscale] decode finished: replaced_frames={}",
+        source.replaced_frames
+    ));
+    if source.replaced_frames > 0 {
+        notify(format!(
+            "読めないフレームが {} 枚あったため、直前のフレームで補いました",
+            source.replaced_frames
+        ));
     }
-    ensure_plan(
-        job,
-        &mut manifest,
-        &work_dir,
-        decode,
-        frames_per_segment,
-        loaded,
-        notify,
-    )?;
-    manifest
-        .save_atomic(&manifest_path)
-        .map_err(|e| format!("failed to save segment manifest: {e}"))?;
-    encode_sequential_frames(
-        job,
-        &mut manifest,
-        &manifest_path,
-        &work_dir,
-        frames_per_segment,
-        &mut || source.next_frame(cancel),
-        upscale,
-        cancel,
-        progress,
-    )?;
-    finalize_segments(job, &manifest, &work_dir, final_part_path, cancel)
+    result
 }
 
 #[allow(clippy::too_many_arguments)]

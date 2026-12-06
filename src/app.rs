@@ -18175,7 +18175,8 @@ pub struct App {
     pub(crate) video_upscale_queue_lock: Option<crate::video::upscale::queue::QueueLock>,
     pub(crate) video_upscale_running:
         Option<crate::ui_dialogs::video_upscale::VideoUpscaleRunningTask>,
-    pub(crate) video_upscale_delete_pending: Vec<std::sync::mpsc::Receiver<PathBuf>>,
+    pub(crate) video_upscale_delete_pending:
+        Vec<std::sync::mpsc::Receiver<crate::ui_dialogs::video_upscale::VideoUpscaleDeleteResult>>,
     /// 変換済みアーカイブを開いているとき、元 (RAR/7z/LZH) のパスを保持する。
     /// `current_folder` はキャッシュ ZIP を指しているので、UI 表示 / BS /
     /// Ctrl+↑↓ / タイトルバーでは本フィールドを優先する。
@@ -107454,6 +107455,9 @@ impl App {
         }
         if self.video_upscale_running.is_some() {
             reasons.push("video_upscale_running");
+        }
+        if !self.video_upscale_delete_pending.is_empty() {
+            reasons.push("video_upscale_delete_pending");
         }
         if !self.book_bookmark_pending_requests.is_empty() {
             reasons.push("book_bookmark_pending");
