@@ -634,7 +634,10 @@ PNG の生成・目視・通常比較は設計担当の共有 runner で行う�
 `draw_flipbook_export_snapshot_fixture(ctx, progress)` から呼び出す。
 `tests/ui_snapshot.rs` の `flipbook_export_settings_small_screen` と
 `flipbook_export_progress_small_screen` (いずれも 1093×614) を追加し、
-設定・見積もり・保存先を選ぶ操作と、進捗・キャンセル操作が見えることを確認する。
+設定・見積もり・出力先とファイル名・「書き出す」と、進捗・キャンセル操作が見えることを確認する。
+§24 の設定画面は既存の `flipbook_export_settings_small_screen` を更新し、
+保存先・テンプレート・同名処理を本文の ScrollArea に置き、エラーと操作行を外に置く。
+本文末尾へのホイール到達と固定した操作行は handler-level の回帰でも検査する。
 「書き出し...」を加える既存 `flipbook_paused_controls_small_screen` と、
 準備中は同じボタンを無効で表示する `flipbook_preparing_small_screen` も更新対象。
 fixture は App・実ファイル・読み込み worker・エンコーダを起動しない。

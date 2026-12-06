@@ -1,6 +1,106 @@
 use super::*;
 use crate::export_dialog::ExportScale;
 
+#[test]
+fn flipbook_export_shared_tokens_match_image_export_for_every_source_kind() {
+    use crate::books::CompositeSource;
+    use crate::flipbook::export_model::FrameExportMetadata;
+    let sources = [
+        (
+            CompositeSource::File {
+                path: "C:/images/page.PNG".into(),
+            },
+            "png",
+        ),
+        (
+            CompositeSource::ZipEntry {
+                zip_path: "C:/books/book.zip".into(),
+                entry_name: "pages/page.JPEG".into(),
+            },
+            "jpeg",
+        ),
+        (
+            CompositeSource::PdfPage {
+                pdf_path: "C:/books/book.epub".into(),
+                page_num: 2,
+                password: None,
+            },
+            "pdf",
+        ),
+    ];
+    for (source, extension) in sources {
+        let frame = FrameExportMetadata::new(
+            &source,
+            source_path(&source).to_owned(),
+            "page".into(),
+            "books".into(),
+        );
+        let item = BatchExportItem::new(
+            frame.filename.clone(),
+            frame.dirname.clone(),
+            source,
+            item("", "").edits,
+        );
+        assert_eq!(frame.source_ext, extension);
+        assert_eq!(frame.source_ext, item.source_ext);
+        let datetime = ("20261206".into(), "123456".into());
+        for template in [
+            "<filename>_flipbook",
+            "<dirname>_<filename>_<num>_<num:2>_<ext>.<ext>",
+            "<date>_<time>_<filename>.<ext>",
+        ] {
+            assert_eq!(
+                frame.preview_stem(template),
+                preview_item_stem(template, &item, 1)
+            );
+            assert_eq!(
+                frame.item_stem(template, None),
+                resolve_item_stem(template, &item, 1)
+            );
+            assert_eq!(
+                frame.item_stem(template, Some(&datetime)),
+                item_stem(template, &item, 1, Some(&datetime))
+            );
+        }
+    }
+}
+
+#[test]
+fn flipbook_export_visible_source_override_belongs_only_to_current_archive() {
+    use crate::books::CompositeSource;
+    let cache = Path::new("C:/cache/converted.zip");
+    let original = Path::new("D:/books/original.rar");
+    let zip = CompositeSource::ZipEntry {
+        zip_path: cache.to_owned(),
+        entry_name: "page.PNG".into(),
+    };
+    assert_eq!(
+        visible_source_path(&zip, Some(cache), Some(original)),
+        original
+    );
+    assert_eq!(visible_source_path(&zip, None, Some(original)), cache);
+    assert_eq!(
+        visible_source_path(&zip, Some(Path::new("C:/other.zip")), Some(original)),
+        cache
+    );
+    assert_eq!(visible_source_path(&zip, Some(cache), None), cache);
+    for source in [
+        CompositeSource::File {
+            path: "C:/images/page.png".into(),
+        },
+        CompositeSource::PdfPage {
+            pdf_path: "D:/books/original.epub".into(),
+            page_num: 0,
+            password: None,
+        },
+    ] {
+        assert_eq!(
+            visible_source_path(&source, Some(cache), Some(original)),
+            source_path(&source)
+        );
+    }
+}
+
 fn file_item(path: &Path, filename: &str) -> BatchExportItem {
     let edits = item(filename, "source").edits;
     BatchExportItem::new(

@@ -215,14 +215,26 @@ pub(crate) fn popup_owned_escape_at_pass_start(ctx: &egui::Context, popup_id: eg
 /// The menu receives the egui copy; native-only deliveries use the same local
 /// close action. IME owns its Escape and must retain both copies.
 pub(crate) fn popup_escape_pressed(ctx: &egui::Context) -> bool {
+    popup_escape_pressed_with_repeat(ctx, true)
+}
+
+/// Shares popup Escape's modifier policy (any modifiers) with repeat filtering.
+pub(crate) fn popup_escape_pressed_with_repeat(ctx: &egui::Context, allow_repeat: bool) -> bool {
     if crate::ime_focus::ime_input_active(ctx) {
         return false;
     }
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+    if ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat, .. }
+            if allow_repeat || !*repeat)
+        })
+    }) {
         return true;
     }
     #[cfg(windows)]
-    return crate::key_input::pressed_key_down(ctx.viewport_id(), |edge| edge.virtual_key == 0x1B);
+    return crate::key_input::pressed_key_down(ctx.viewport_id(), |edge| {
+        edge.virtual_key == 0x1B && (allow_repeat || !edge.repeat)
+    });
     #[cfg(not(windows))]
     false
 }

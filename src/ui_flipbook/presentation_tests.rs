@@ -49,7 +49,8 @@ fn harness_with_size(size: egui::Vec2) -> Harness<'static, Fixture> {
                 if let Some(op) = session.export.as_mut() {
                     let _ = op.poll();
                 }
-                fixture.close = ui_flipbook(ctx, session, now, [0; 3], 0, 1);
+                fixture.close =
+                    ui_flipbook(ctx, session, now, [0; 3], 0, 1, &mut Default::default());
                 fixture.pass_observations.push((
                     session.presentation.plan.unwrap(),
                     session.presentation.presented,
@@ -210,7 +211,7 @@ fn open_export_dialog(h: &mut Harness<'_, Fixture>) {
     h.input_mut().events = click_events(button);
     h.run_steps(2);
     assert!(h.state().session.as_ref().unwrap().export.is_some());
-    h.get_by_label("保存先を選ぶ…");
+    h.get_by_label("書き出す");
 }
 
 #[test]
@@ -235,9 +236,9 @@ fn flipbook_export_button_stops_the_presented_frame_and_is_disabled_while_prepar
             .as_ref()
             .unwrap()
             .phase,
-        export::Phase::Settings
+        export::Phase::Settings { .. }
     ));
-    for label in ["保存先を選ぶ…", "キャンセル"] {
+    for label in ["書き出す", "キャンセル"] {
         assert!(
             h.ctx
                 .content_rect()
@@ -294,7 +295,7 @@ fn flipbook_export_settings_block_all_playback_inputs_and_cover_the_controls() {
                 .as_ref()
                 .unwrap()
                 .phase,
-            export::Phase::Settings
+            export::Phase::Settings { .. }
         ));
     }
     let bar_button = h.get_by_label("再生").rect().center();
@@ -322,7 +323,7 @@ fn flipbook_export_settings_block_all_playback_inputs_and_cover_the_controls() {
     h.step();
     assert_paused_on_two(&h);
     assert!(h.state().close.is_none());
-    let save = h.get_by_label("保存先を選ぶ…").rect().center();
+    let save = h.get_by_label("書き出す").rect().center();
     assert_eq!(
         h.ctx.layer_id_at(save),
         Some(egui::LayerId::new(
@@ -418,6 +419,7 @@ fn flipbook_export_cancel_waits_for_each_terminal_event_including_a_late_success
                 "success" => DepthExportEvent::Finished(Ok(DepthExportSummary {
                     output: "saved.mp4".into(),
                     bytes: Some(300_000_001),
+                    skipped: false,
                 })),
                 "cancel" => DepthExportEvent::Cancelled,
                 _ => DepthExportEvent::Finished(Err("controlled failure".into())),
@@ -435,15 +437,16 @@ fn flipbook_export_cancel_waits_for_each_terminal_event_including_a_late_success
             .phase;
         match terminal {
             "success" => {
-                assert!(matches!(phase, export::Phase::Finished(Ok(_))));
+                assert!(matches!(phase, export::Phase::Finished(_)));
                 h.get_by_label("保存しました");
                 h.get_by_label("投稿先によっては受け付けられないファイルの大きさです (300 MB 超)");
             }
             "cancel" => {
-                assert!(matches!(phase, export::Phase::Settings));
+                assert!(matches!(phase, export::Phase::Settings { .. }));
             }
             _ => {
-                assert!(matches!(phase, export::Phase::Finished(Err(_))));
+                assert!(matches!(phase, export::Phase::Settings { error: Some(_) }));
+                h.get_by_label("書き出せませんでした: controlled failure");
             }
         }
         assert!(h.state().close.is_none());
@@ -707,6 +710,7 @@ fn flipbook_actual_ui_stops_at_first_frame_before_any_output_is_presented() {
                 [0; 3],
                 0,
                 1,
+                &mut Default::default(),
             );
         },
     );
@@ -1152,7 +1156,15 @@ fn flipbook_actual_ui_first_output_is_opaque_and_paints_the_frame_before_present
                 ..Default::default()
             },
             |ui| {
-                ui_flipbook(ui.ctx(), &mut state, now, [0; 3], 0, 1);
+                ui_flipbook(
+                    ui.ctx(),
+                    &mut state,
+                    now,
+                    [0; 3],
+                    0,
+                    1,
+                    &mut Default::default(),
+                );
             },
         );
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.rect == screen && rect.fill == egui::Color32::BLACK)));
@@ -1414,7 +1426,15 @@ fn flipbook_actual_ui_preparing_paints_source_zero_even_with_reverse_or_shuffle(
                 ..Default::default()
             },
             |ui| {
-                ui_flipbook(ui.ctx(), &mut state, now, [0; 3], 0, 1);
+                ui_flipbook(
+                    ui.ctx(),
+                    &mut state,
+                    now,
+                    [0; 3],
+                    0,
+                    1,
+                    &mut Default::default(),
+                );
             },
         );
         assert_eq!(state.presentation.plan.unwrap().frame_index, 0);

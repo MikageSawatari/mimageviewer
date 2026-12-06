@@ -154,6 +154,7 @@ mod tests {
                         // This path need not exist: the UI uses only worker-supplied data.
                         output: PathBuf::from("photo_3d.mp4"),
                         bytes,
+                        skipped: false,
                     },
                 )))
                 .unwrap();

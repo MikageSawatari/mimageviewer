@@ -49,10 +49,41 @@ fn depth_export_finished_reports_published_file_size_or_omits_unavailable_metada
             panic!("expected successful completion even when metadata is unavailable")
         };
         assert_eq!(summary.output, output);
+        assert!(!summary.skipped);
         assert_eq!(
             summary.bytes,
             if remove_after_publish { None } else { Some(16) }
         );
+        process.shutdown_and_join();
+    }
+}
+
+#[test]
+fn depth_export_publishing_summary_uses_actual_path_and_omits_skipped_size() {
+    for skipped in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("chosen_1.gif");
+        std::fs::write(&output, b"completed export").unwrap();
+        let actual = output.clone();
+        let mut process = DepthExportProcessOwner::default();
+        let job = process
+            .client()
+            .spawn_publishing(
+                egui::Context::default(),
+                egui::ViewportId::ROOT,
+                move |_, _| Ok((actual, skipped)),
+            )
+            .unwrap();
+        let DepthExportEvent::Finished(Ok(summary)) = job
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+        else {
+            panic!("expected successful publication outcome")
+        };
+        assert_eq!(summary.output, output);
+        assert_eq!(summary.skipped, skipped);
+        assert_eq!(summary.bytes, if skipped { None } else { Some(16) });
         process.shutdown_and_join();
     }
 }

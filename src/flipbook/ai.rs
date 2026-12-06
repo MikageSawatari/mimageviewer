@@ -334,6 +334,12 @@ mod tests {
             || {
                 let loaded = load_rotated_frame(
                     &FlipbookFrameSpec {
+                        export: super::super::export_model::FrameExportMetadata {
+                            visible_source_path: "fake-flipbook-ai.pdf".into(),
+                            filename: "PDF".into(),
+                            dirname: String::new(),
+                            source_ext: "pdf".into(),
+                        },
                         source: crate::books::CompositeSource::PdfPage {
                             pdf_path: "fake-flipbook-ai.pdf".into(),
                             page_num: 0,
@@ -403,6 +409,12 @@ mod tests {
         ] {
             let loaded = load_rotated_frame(
                 &FlipbookFrameSpec {
+                    export: super::super::export_model::FrameExportMetadata::new(
+                        &source,
+                        crate::export_batch::source_path(&source).to_owned(),
+                        "fixture".into(),
+                        String::new(),
+                    ),
                     source,
                     rotation: Rotation::Cw90,
                     display_name: "fixture".into(),

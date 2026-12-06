@@ -1,0 +1,704 @@
+//! Headless tests of destination editing, modal input, and terminal outcomes.
+use super::*;
+use crate::flipbook::export_model::{ExportDestination, FlipbookOverwrite, FrameExportMetadata};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+struct Fixture {
+    session: Option<Session>,
+    options: ExportOptions,
+    now: Instant,
+    closes: Vec<Option<FlipbookCloseReason>>,
+}
+
+fn harness() -> Harness<'static, Fixture> {
+    let mut harness = crate::test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            crate::ime_focus::install_ime_input_policy(ctx);
+        })
+        .build_ui_state(
+            |ui, fixture: &mut Fixture| {
+                let session = fixture.session.get_or_insert_with(|| {
+                    let mut session = ready_session_for_test(ui.ctx(), 3, fixture.now);
+                    open(&mut session, fixture.now);
+                    session
+                });
+                fixture.closes.push(ui_flipbook(
+                    ui.ctx(),
+                    session,
+                    fixture.now,
+                    [0; 3],
+                    0,
+                    1,
+                    &mut fixture.options,
+                ));
+            },
+            Fixture {
+                session: None,
+                options: ExportOptions::default(),
+                now: Instant::now(),
+                closes: Vec::new(),
+            },
+        );
+    harness.run_steps(4);
+    harness
+}
+
+fn operation<'a>(harness: &'a Harness<'_, Fixture>) -> &'a Operation {
+    harness
+        .state()
+        .session
+        .as_ref()
+        .unwrap()
+        .export
+        .as_ref()
+        .unwrap()
+}
+
+fn operation_mut<'a>(harness: &'a mut Harness<'_, Fixture>) -> &'a mut Operation {
+    harness
+        .state_mut()
+        .session
+        .as_mut()
+        .unwrap()
+        .export
+        .as_mut()
+        .unwrap()
+}
+
+fn click(harness: &mut Harness<'_, Fixture>, label: &str) {
+    let pos = harness.get_by_label(label).rect().center();
+    harness.hover_at(pos);
+    harness.run_steps(2);
+    harness.input_mut().events = vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    harness.run_steps(2);
+}
+
+fn source() -> FrameExportMetadata {
+    FrameExportMetadata {
+        visible_source_path: PathBuf::from("originals").join("source.zip"),
+        filename: "first-image".into(),
+        dirname: "source".into(),
+        source_ext: "png".into(),
+    }
+}
+
+#[test]
+fn flipbook_export_destination_rows_and_overwrite_descriptions_follow_image_export() {
+    let mut harness = crate::test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui_state(
+            |ui, options: &mut ExportOptions| {
+                destination_ui::draw(ui, options, &source());
+                ui.label("形式");
+            },
+            ExportOptions::default(),
+        );
+    harness.run_steps(3);
+    let labels = [
+        "出力先とファイル名",
+        "フォルダ",
+        "元と同じフォルダ",
+        "サブフォルダ (空なら元のフォルダの直下)",
+        "ファイル名",
+        "同じ名前があるとき",
+        "形式",
+    ];
+    let centers: Vec<_> = labels
+        .iter()
+        .map(|label| {
+            harness
+                .get_all_by_label(label)
+                .map(|node| node.rect().center().y)
+                .reduce(f32::min)
+                .unwrap()
+        })
+        .collect();
+    assert!(centers.windows(2).all(|pair| pair[0] < pair[1]));
+    harness.get_by_label("保存先: originals");
+    harness.get_by_label("例: first-image_flipbook.mp4");
+    for (label, policy, explanation) in [
+        (
+            "連番",
+            FlipbookOverwrite::Rename,
+            "同名のファイルは上書きせず、末尾に連番を付けます。",
+        ),
+        (
+            "スキップ",
+            FlipbookOverwrite::Skip,
+            "既にあるファイルは読み込まずにスキップします。",
+        ),
+        (
+            "上書き",
+            FlipbookOverwrite::Replace,
+            "上書きしたファイルは元に戻せません。今回の元ファイルは上書きしません。",
+        ),
+    ] {
+        harness.get_by_label(label).click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().overwrite, policy);
+        harness.get_by_label(explanation);
+    }
+    harness.get_by_label("フォルダ").click();
+    harness.run_steps(2);
+    assert!(
+        matches!(&harness.state().destination, ExportDestination::Folder { path } if path.as_os_str().is_empty())
+    );
+    assert!(harness.get_all_by_label("保存先").next().is_some());
+    harness.get_by_label("変更...");
+    assert!(harness.query_by_label("保存先: originals").is_none());
+    harness.get_by_label("元と同じフォルダ").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().destination, ExportDestination::default());
+}
+
+#[test]
+fn flipbook_export_destination_and_example_follow_first_retained_file_zip_and_pdf() {
+    for (source, visible_path) in [
+        (
+            CompositeSource::File {
+                path: PathBuf::from("images").join("second.png"),
+            },
+            PathBuf::from("images").join("second.png"),
+        ),
+        (
+            CompositeSource::ZipEntry {
+                zip_path: PathBuf::from("cache").join("converted.zip"),
+                entry_name: "second.png".into(),
+            },
+            PathBuf::from("archives").join("original.rar"),
+        ),
+        (
+            CompositeSource::PdfPage {
+                pdf_path: PathBuf::from("cache").join("converted.pdf"),
+                page_num: 1,
+                password: None,
+            },
+            PathBuf::from("ebooks").join("original.epub"),
+        ),
+    ] {
+        let mut harness = harness();
+        harness.state_mut().options.template = "<dirname>_<filename>_<ext>_<num>.<ext>".into();
+        let metadata = FrameExportMetadata::new(
+            &source,
+            visible_path.clone(),
+            "retained".into(),
+            "book".into(),
+        );
+        let now = harness.state().now;
+        let session = harness.state_mut().session.as_mut().unwrap();
+        let mut specs = session.specs.to_vec();
+        specs[1].source = source;
+        specs[1].export = metadata.clone();
+        session.specs = specs[1..].to_vec().into();
+        session.frames.remove(0);
+        session.export = None;
+        open(session, now);
+        harness.run_steps(3);
+        harness.get_by_label(&format!(
+            "保存先: {}",
+            visible_path.parent().unwrap().display()
+        ));
+        harness.get_by_label(&format!(
+            "例: {}.mp4",
+            metadata.preview_stem(&harness.state().options.template)
+        ));
+        assert!(harness.query_by_label("例: frame_0_flipbook.mp4").is_none());
+    }
+}
+
+#[test]
+fn flipbook_export_validation_disables_save_and_keeps_error_and_footer_visible() {
+    let mut harness = harness();
+    for (template, destination, error) in [
+        (
+            "  ",
+            ExportDestination::default(),
+            "ファイル名を入力してください",
+        ),
+        (
+            "name",
+            ExportDestination::Folder {
+                path: PathBuf::new(),
+            },
+            "保存先フォルダを指定してください",
+        ),
+    ] {
+        harness.state_mut().options.template = template.into();
+        harness.state_mut().options.destination = destination;
+        harness.run_steps(3);
+        assert!(
+            harness
+                .get_by_label("書き出す")
+                .accesskit_node()
+                .is_disabled()
+        );
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0));
+        for label in [error, "書き出す", "キャンセル"] {
+            assert!(bounds.contains_rect(harness.get_by_label(label).rect()));
+        }
+        click(&mut harness, "書き出す");
+        assert!(matches!(operation(&harness).phase, Phase::Settings { .. }));
+    }
+}
+
+#[test]
+fn flipbook_export_small_screen_reaches_last_setting_without_moving_footer() {
+    use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
+    let mut harness = harness();
+    let layout = |h: &Harness<'_, Fixture>| {
+        h.ctx
+            .data(|data| {
+                data.get_temp::<ScrollLayout>(egui::Id::unique("flipbook_export_scroll_layout"))
+            })
+            .unwrap()
+    };
+    let before = layout(&harness);
+    before.assert_height(
+        HeightExpectation::Scrolls,
+        harness.ctx.content_rect(),
+        harness.ctx.pixels_per_point(),
+    );
+    let footer = harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "書き出す")
+        .rect();
+    harness.hover_at(before.inner.center());
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -20000.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run_steps(12);
+    layout(&harness).assert_scrolled_to_end(before, harness.ctx.pixels_per_point());
+    assert_eq!(
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "書き出す")
+            .rect(),
+        footer
+    );
+    let last = harness
+        .get_by_label(&operation(&harness).plan(&harness.state().options).summary())
+        .rect();
+    assert!(layout(&harness).inner.expand(1.0).contains_rect(last));
+}
+
+#[test]
+fn flipbook_export_folder_selection_updates_only_on_some_and_returns_to_settings() {
+    let mut harness = harness();
+    let mut options = ExportOptions::default();
+    operation_mut(&mut harness).phase = Phase::ChooseFolder { error: None };
+    operation_mut(&mut harness).apply_folder_selection(&mut options, None);
+    assert_eq!(options.destination, ExportDestination::default());
+    assert!(matches!(
+        operation(&harness).phase,
+        Phase::Settings { error: None }
+    ));
+    let selected = PathBuf::from("chosen").join("folder");
+    operation_mut(&mut harness).phase = Phase::ChooseFolder { error: None };
+    operation_mut(&mut harness).apply_folder_selection(&mut options, Some(selected.clone()));
+    assert_eq!(
+        options.destination,
+        ExportDestination::Folder { path: selected }
+    );
+    assert!(matches!(
+        operation(&harness).phase,
+        Phase::Settings { error: None }
+    ));
+    let expected = options.destination.clone();
+    operation_mut(&mut harness).apply_folder_selection(&mut options, None);
+    assert_eq!(options.destination, expected);
+    operation_mut(&mut harness).phase = Phase::ChooseFolder {
+        error: Some("previous failure".into()),
+    };
+    operation_mut(&mut harness).apply_folder_selection(&mut options, None);
+    assert!(
+        matches!(&operation(&harness).phase, Phase::Settings { error: Some(error) } if error == "previous failure")
+    );
+    click(&mut harness, "フォルダ");
+    click(&mut harness, "変更...");
+    assert!(matches!(
+        operation(&harness).phase,
+        Phase::ChooseFolder { .. }
+    ));
+}
+
+fn install_controlled_job(
+    harness: &mut Harness<'_, Fixture>,
+    stopping: bool,
+) -> (
+    std::sync::mpsc::Sender<DepthExportEvent>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    let (job, events, cancel) = DepthExportJob::controlled_for_test();
+    if stopping {
+        job.cancel();
+    }
+    operation_mut(harness).phase = Phase::Running {
+        job,
+        completed: 0,
+        total: 480,
+        stopping,
+        started: Instant::now(),
+    };
+    (events, cancel)
+}
+
+#[test]
+fn flipbook_export_terminal_failure_cancel_disconnect_and_start_failure_return_to_settings() {
+    for terminal in 0..4 {
+        let mut harness = harness();
+        let (events, _) = install_controlled_job(&mut harness, false);
+        let notice = match terminal {
+            0 => {
+                events
+                    .send(DepthExportEvent::Finished(Err("decode failed".into())))
+                    .unwrap();
+                operation_mut(&mut harness).poll().unwrap()
+            }
+            1 => {
+                events.send(DepthExportEvent::Cancelled).unwrap();
+                operation_mut(&mut harness).poll().unwrap()
+            }
+            2 => {
+                drop(events);
+                operation_mut(&mut harness).poll().unwrap()
+            }
+            _ => {
+                let error = operation_mut(&mut harness)
+                    .accept_start_result(Err("worker unavailable".into()), 480, Instant::now())
+                    .unwrap();
+                assert_eq!(error, "worker unavailable");
+                (format!("書き出せませんでした: {error}"), true)
+            }
+        };
+        assert_eq!(notice.1, terminal != 1);
+        match &operation(&harness).phase {
+            Phase::Settings { error } => assert_eq!(error.is_some(), terminal != 1),
+            _ => panic!("terminal outcome must restore editable settings"),
+        }
+        harness.run_steps(3);
+        if terminal != 1 {
+            harness.get_by_label(&notice.0);
+        }
+        assert!(
+            !harness
+                .get_by_label("書き出す")
+                .accesskit_node()
+                .is_disabled()
+        );
+        click(&mut harness, "書き出す");
+        assert!(matches!(operation(&harness).phase, Phase::ChooseOutput));
+        assert!(harness.query_by_label(&notice.0).is_none());
+    }
+}
+
+#[test]
+fn flipbook_export_cancel_then_success_uses_skipped_summary_for_notice_and_finished_view() {
+    for skipped in [false, true] {
+        let mut harness = harness();
+        let (events, cancel) = install_controlled_job(&mut harness, true);
+        assert!(cancel.load(Ordering::Relaxed));
+        let summary = DepthExportSummary {
+            output: "existing.mp4".into(),
+            bytes: Some(900_000_000),
+            skipped,
+        };
+        let plan_summary = operation(&harness).plan(&harness.state().options).summary();
+        let warnings = operation(&harness)
+            .plan(&harness.state().options)
+            .warnings(summary.bytes);
+        events
+            .send(DepthExportEvent::Finished(Ok(summary)))
+            .unwrap();
+        let notice = operation_mut(&mut harness).poll().unwrap();
+        assert!(!notice.1);
+        assert_eq!(
+            notice.0,
+            if skipped {
+                "同じ名前のファイルがあるため、書き出しませんでした: existing.mp4"
+            } else {
+                "保存しました: existing.mp4"
+            }
+        );
+        assert!(
+            matches!(&operation(&harness).phase, Phase::Finished(summary) if summary.skipped == skipped)
+        );
+        harness.run_steps(3);
+        harness.get_by_label("existing.mp4");
+        assert_eq!(harness.query_by_label("保存しました").is_some(), !skipped);
+        assert_eq!(
+            harness
+                .query_by_label("同じ名前のファイルがあるため、書き出しませんでした")
+                .is_some(),
+            skipped
+        );
+        assert_eq!(harness.query_by_label("900.0 MB").is_some(), !skipped);
+        assert_eq!(harness.query_by_label(&plan_summary).is_some(), !skipped);
+        for warning in warnings {
+            assert_eq!(harness.query_by_label(warning).is_some(), !skipped);
+        }
+    }
+}
+
+#[test]
+fn flipbook_export_held_escape_repeats_keep_settings_after_cancellation() {
+    let _input = crate::key_input::lock_test_input();
+    #[cfg(windows)]
+    let deliveries = [(true, false), (false, true), (true, true)];
+    #[cfg(not(windows))]
+    let deliveries = [(true, false)];
+    for modifiers in [
+        egui::Modifiers::NONE,
+        egui::Modifiers::SHIFT,
+        egui::Modifiers::CTRL,
+        egui::Modifiers::ALT,
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+        egui::Modifiers::ALT | egui::Modifiers::SHIFT,
+        egui::Modifiers::CTRL | egui::Modifiers::ALT,
+        egui::Modifiers::CTRL | egui::Modifiers::ALT | egui::Modifiers::SHIFT,
+    ] {
+        for (egui_delivery, native_delivery) in deliveries {
+            let mut harness = harness();
+            let (events, cancel) = install_controlled_job(&mut harness, false);
+            harness.run_steps(2);
+            let escape = |repeat| egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat,
+                modifiers,
+            };
+            if egui_delivery {
+                harness.input_mut().events = vec![escape(false)];
+            }
+            #[cfg(windows)]
+            if native_delivery {
+                native_key_with_modifiers_and_repeat(egui::Key::Escape, modifiers, false);
+            }
+            #[cfg(not(windows))]
+            let _ = native_delivery;
+            harness.step();
+            assert!(cancel.load(Ordering::Relaxed));
+            assert!(matches!(
+                operation(&harness).phase,
+                Phase::Running { stopping: true, .. }
+            ));
+            events.send(DepthExportEvent::Cancelled).unwrap();
+            operation_mut(&mut harness).poll().unwrap();
+            harness.step();
+            assert!(matches!(operation(&harness).phase, Phase::Settings { .. }));
+            for _ in 0..3 {
+                if egui_delivery {
+                    harness.input_mut().events = vec![escape(true)];
+                }
+                #[cfg(windows)]
+                if native_delivery {
+                    native_key_with_modifiers_and_repeat(egui::Key::Escape, modifiers, true);
+                }
+                harness.step();
+                assert!(matches!(operation(&harness).phase, Phase::Settings { .. }));
+                assert!(harness.state().closes.iter().all(Option::is_none));
+                assert!(
+                    !harness
+                        .ctx
+                        .input(|input| input.key_pressed(egui::Key::Escape))
+                );
+                #[cfg(windows)]
+                assert!(!crate::key_input::pressed_key_down(
+                    egui::ViewportId::ROOT,
+                    |edge| edge.virtual_key == 0x1b
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn native_key(key: egui::Key) {
+    native_key_with_modifiers(key, egui::Modifiers::NONE);
+}
+
+#[cfg(windows)]
+fn native_key_with_modifiers(key: egui::Key, modifiers: egui::Modifiers) {
+    native_key_with_modifiers_and_repeat(key, modifiers, false);
+}
+
+#[cfg(windows)]
+fn native_key_with_modifiers_and_repeat(key: egui::Key, modifiers: egui::Modifiers, repeat: bool) {
+    let virtual_key = crate::keymap::KeyName::from_egui(key).unwrap().to_vk();
+    let edge = |extended| crate::key_input::KeyEdge {
+        operation_id: crate::key_input::KeyOperationId::unassigned(),
+        source_hwnd: 0,
+        source_viewport: egui::ViewportId::ROOT,
+        virtual_key,
+        scan_code: 0,
+        extended,
+        pressed: true,
+        repeat,
+        ctrl: modifiers.ctrl,
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+    };
+    let mut edges = vec![edge(false)];
+    if key == egui::Key::Enter {
+        edges.push(edge(true));
+    }
+    crate::key_input::set_test_routed_frame(edges);
+}
+
+fn press(harness: &mut Harness<'_, Fixture>, key: egui::Key, native: bool) {
+    #[cfg(windows)]
+    if native {
+        native_key(key);
+    }
+    #[cfg(not(windows))]
+    let _ = native;
+    harness.key_press(key);
+    harness.run_steps(2);
+    #[cfg(windows)]
+    crate::key_input::set_test_routed_frame(Vec::new());
+}
+
+fn focus_template(harness: &mut Harness<'_, Fixture>) {
+    let id = egui::Id::unique("flipbook_export_template");
+    harness.ctx.memory_mut(|memory| memory.request_focus(id));
+    harness.run_steps(2);
+    assert!(harness.ctx.memory(|memory| memory.has_focus(id)));
+}
+
+#[test]
+fn flipbook_export_focused_save_and_text_enter_never_start_export() {
+    let _input = crate::key_input::lock_test_input();
+    for native in [false, true] {
+        for label in ["書き出す", "ファイル名"] {
+            for modifiers in [
+                egui::Modifiers::NONE,
+                egui::Modifiers::SHIFT,
+                egui::Modifiers::CTRL,
+                egui::Modifiers::ALT,
+            ] {
+                let mut harness = harness();
+                if label == "ファイル名" {
+                    focus_template(&mut harness);
+                } else {
+                    harness.get_by_label(label).focus();
+                    harness.run_steps(2);
+                }
+                #[cfg(windows)]
+                if native {
+                    native_key_with_modifiers(egui::Key::Enter, modifiers);
+                }
+                harness.input_mut().events = vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }];
+                harness.run_steps(2);
+                #[cfg(windows)]
+                crate::key_input::set_test_routed_frame(Vec::new());
+                assert!(matches!(operation(&harness).phase, Phase::Settings { .. }));
+                assert!(harness.state().closes.iter().all(Option::is_none));
+            }
+        }
+    }
+}
+
+#[test]
+fn flipbook_export_template_editing_retains_navigation_space_and_backspace_with_native_twins() {
+    let _input = crate::key_input::lock_test_input();
+    for native in [false, true] {
+        let mut harness = harness();
+        harness.state_mut().options.template = "abcd".into();
+        harness.run_steps(2);
+        focus_template(&mut harness);
+        let before = harness
+            .state()
+            .session
+            .as_ref()
+            .unwrap()
+            .step(harness.state().now);
+        press(&mut harness, egui::Key::Home, native);
+        #[cfg(windows)]
+        if native {
+            native_key(egui::Key::Space);
+        }
+        harness.key_press(egui::Key::Space);
+        harness.event(egui::Event::Text(" ".into()));
+        harness.run_steps(2);
+        #[cfg(windows)]
+        crate::key_input::set_test_routed_frame(Vec::new());
+        assert_eq!(harness.state().options.template, " abcd");
+        press(&mut harness, egui::Key::ArrowRight, native);
+        press(&mut harness, egui::Key::Backspace, native);
+        assert_eq!(harness.state().options.template, " bcd");
+        press(&mut harness, egui::Key::End, native);
+        press(&mut harness, egui::Key::ArrowLeft, native);
+        harness.event(egui::Event::Text("Z".into()));
+        harness.run_steps(2);
+        assert_eq!(harness.state().options.template, " bcZd");
+        assert_eq!(
+            harness
+                .state()
+                .session
+                .as_ref()
+                .unwrap()
+                .step(harness.state().now),
+            before
+        );
+        assert!(matches!(
+            harness.state().session.as_ref().unwrap().playback,
+            FlipbookPlayback::Paused { .. }
+        ));
+        assert!(matches!(operation(&harness).phase, Phase::Settings { .. }));
+        assert!(harness.state().closes.iter().all(Option::is_none));
+    }
+}
+
+#[test]
+fn flipbook_export_composing_escape_and_enter_preserve_settings_and_playback() {
+    let _input = crate::key_input::lock_test_input();
+    for native in [false, true] {
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            let mut harness = harness();
+            focus_template(&mut harness);
+            harness.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: "編集中".into(),
+                active_range_chars: None,
+            }));
+            harness.run_steps(1);
+            assert!(crate::ime_focus::ime_input_active(&harness.ctx));
+            press(&mut harness, key, native);
+            assert!(matches!(operation(&harness).phase, Phase::Settings { .. }));
+            assert!(harness.state().closes.iter().all(Option::is_none));
+            assert!(matches!(
+                harness.state().session.as_ref().unwrap().playback,
+                FlipbookPlayback::Paused { .. }
+            ));
+        }
+    }
+}

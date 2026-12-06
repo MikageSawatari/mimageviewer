@@ -140,7 +140,6 @@ struct Session {
     controls_until: Instant,
     info_until: Instant,
     notice: Option<(&'static str, Instant)>,
-    export_options: crate::flipbook::export_model::ExportOptions,
     export: Option<export::Operation>,
 }
 
@@ -449,7 +448,6 @@ impl App {
             controls_until: now + Duration::from_secs(2),
             info_until: now + Duration::from_secs(2),
             notice: None,
-            export_options: self.flipbook_export_options.clone(),
             export: None,
         })));
         ctx.request_repaint();
@@ -503,7 +501,26 @@ impl App {
                 (source, rotation, name, Some((*idx, self.items_generation)))
             }
         };
+        let (filename, dirname) = match target {
+            ExportBatchTarget::StackMember(path) => (
+                crate::capture::basename_for_path(path),
+                Self::batch_export_dirname_for_path(path),
+            ),
+            ExportBatchTarget::Item { idx, .. } => (
+                self.capture_basename_for_idx(*idx)?,
+                self.batch_export_dirname_for_idx(*idx),
+            ),
+        };
+        let visible = crate::export_batch::visible_source_path(
+            &source,
+            self.current_folder.as_deref(),
+            self.archive_source_override.as_deref(),
+        );
+        let export = crate::flipbook::export_model::FrameExportMetadata::new(
+            &source, visible, filename, dirname,
+        );
         Some(FlipbookFrameSpec {
+            export,
             source,
             rotation,
             display_name: name,
@@ -515,7 +532,6 @@ impl App {
         let Some(FlipbookSession(session)) = self.flipbook.take() else {
             return;
         };
-        self.flipbook_export_options = session.export_options.clone();
         let target = session
             .presentation
             .presented
@@ -604,14 +620,17 @@ impl App {
                 self.settings.fullscreen_image_margin_color,
                 self.fs_transparent_bg_mode,
                 self.items_generation,
+                self.settings
+                    .flipbook_export_options
+                    .get_or_insert_with(Default::default),
             )
         };
-        if session
-            .0
-            .export
-            .as_ref()
-            .is_some_and(|op| matches!(op.phase, export::Phase::ChooseOutput))
-        {
+        if session.0.export.as_ref().is_some_and(|op| {
+            matches!(
+                op.phase,
+                export::Phase::ChooseOutput | export::Phase::ChooseFolder { .. }
+            )
+        }) {
             self.save_flipbook_export(ctx, &mut session.0);
         }
         if reason.is_none() && !self.start_requested_flipbook_preparation(ctx, &mut session.0) {
@@ -1038,6 +1057,7 @@ fn ui_flipbook(
     margin: [u8; 3],
     transparent: u8,
     generation: u64,
+    export_options: &mut crate::flipbook::export_model::ExportOptions,
 ) -> Option<FlipbookCloseReason> {
     let frame_nr = ctx.cumulative_frame_nr();
     state.presentation.begin(frame_nr);
@@ -1090,8 +1110,15 @@ fn ui_flipbook(
         || pointer.is_some_and(|p| bar_rect.contains(p));
     let input_blocked = popup_at_start || ctx.memory(|memory| memory.focused().is_some());
     // Remove repeat-only deliveries before focused buttons or popup widgets
-    // can act on them. Navigation keys intentionally keep their repeat behavior.
-    if !crate::ime_focus::ime_input_active(ctx) {
+    // can act on them. Export text fields retain editing repeats, while Escape
+    // must not dismiss settings after the same held press cancelled a job.
+    if export_modal_at_start {
+        if crate::keyboard_input::popup_escape_pressed(ctx)
+            && !crate::keyboard_input::popup_escape_pressed_with_repeat(ctx, false)
+        {
+            crate::keyboard_input::claim_popup_escape(ctx);
+        }
+    } else if !crate::ime_focus::ime_input_active(ctx) {
         for key in [egui::Key::Space, egui::Key::Enter, egui::Key::Escape] {
             if local_key_pressed(ctx, key, true) && !local_key_pressed(ctx, key, false) {
                 crate::keyboard_input::claim_local_key(ctx, key, true);
@@ -1393,7 +1420,7 @@ fn ui_flipbook(
         );
         ctx.request_repaint_after(until.saturating_duration_since(now));
     }
-    export::draw(ctx, state);
+    export::draw(ctx, state, export_options);
     if !ctx.will_discard()
         && state
             .frames
@@ -1635,6 +1662,12 @@ fn ready_session_for_test(ctx: &egui::Context, n: usize, now: Instant) -> Sessio
                 rotation: crate::rotation_db::Rotation::None,
                 display_name: format!("frame_{index}.png"),
                 grid_position: Some((index, 1)),
+                export: crate::flipbook::export_model::FrameExportMetadata {
+                    visible_source_path: format!("images/frame_{index}.png").into(),
+                    filename: format!("frame_{index}"),
+                    dirname: "images".into(),
+                    source_ext: "png".into(),
+                },
             })
             .collect::<Vec<_>>()
             .into(),
@@ -1672,7 +1705,6 @@ fn ready_session_for_test(ctx: &egui::Context, n: usize, now: Instant) -> Sessio
         controls_until: now + Duration::from_secs(2),
         info_until: now + Duration::from_secs(2),
         notice: None,
-        export_options: Default::default(),
         export: None,
     }
 }
@@ -1707,6 +1739,12 @@ fn draw_flipbook_snapshot(ctx: &egui::Context, preparing: bool, ai: bool) {
             rotation: crate::rotation_db::Rotation::None,
             display_name: format!("連番_{index:03}.png"),
             grid_position: None,
+            export: crate::flipbook::export_model::FrameExportMetadata {
+                visible_source_path: format!("画像/連番_{index:03}.png").into(),
+                filename: format!("連番_{index:03}"),
+                dirname: "画像".into(),
+                source_ext: "png".into(),
+            },
         });
     }
     let mut state = Session {
@@ -1745,7 +1783,6 @@ fn draw_flipbook_snapshot(ctx: &egui::Context, preparing: bool, ai: bool) {
         controls_until: now + Duration::from_secs(2),
         info_until: now + Duration::from_secs(2),
         notice: None,
-        export_options: Default::default(),
         export: None,
     };
     if preparing {
@@ -1787,6 +1824,7 @@ fn draw_flipbook_snapshot(ctx: &egui::Context, preparing: bool, ai: bool) {
         crate::settings::FULLSCREEN_IMAGE_MARGIN_COLOR_DEFAULT,
         0,
         1,
+        &mut Default::default(),
     );
 }
 
