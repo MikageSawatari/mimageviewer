@@ -2604,6 +2604,7 @@ impl App {
         source_index: Option<usize>,
         restore_intent: super::StartupListIntent,
         navigation: Option<super::MainListNavigation>,
+        source_kind: Option<super::OpenPathKind>,
     ) -> Result<(), Option<ScannedDir>> {
         self.begin_smart_physical_navigation_with_backing_at_stage(
             path,
@@ -2615,7 +2616,7 @@ impl App {
             restore_intent,
             navigation,
             MainListRequestStage::Admission,
-            None,
+            source_kind,
         )
     }
 
@@ -2634,6 +2635,11 @@ impl App {
     ) -> Result<(), Option<ScannedDir>> {
         let Some(mut state) = self.smart_physical_target_state(&path) else {
             return Err(pre_scan);
+        };
+        let source_kind = if pre_scan.is_some() {
+            Some(super::OpenPathKind::Directory)
+        } else {
+            self.prefer_scanned_directory_kind(&backing, source_kind)
         };
         if source_kind == Some(super::OpenPathKind::Directory) {
             kind = SmartChildKind::Folder;
@@ -2824,6 +2830,22 @@ impl App {
         history_trigger: super::HistoryTrigger,
         restore_video_tile: bool,
     ) -> Result<(), Option<ScannedDir>> {
+        // apply_folder_nav_result checked the captured root entries' identity.
+        // A typed root row is proof; a descendant's suffix fallback is not.
+        let source_kind = self
+            .top_level_grid_view
+            .smart_folder_state()
+            .and_then(|state| {
+                state
+                    .navigation_entries
+                    .iter()
+                    .find(|entry| crate::folder_tree::path_eq(&entry.logical_path, &path))
+                    .map(|entry| match entry.kind {
+                        SmartChildKind::Folder => super::OpenPathKind::Directory,
+                        _ => super::OpenPathKind::File,
+                    })
+            });
+        let source_kind = self.prefer_scanned_directory_kind(&path, source_kind);
         self.begin_smart_physical_navigation_with_navigation(
             path,
             kind,
@@ -2833,7 +2855,7 @@ impl App {
             super::StartupListIntent::folder_navigation(&mode),
             None,
             MainListRequestStage::Continuation,
-            None,
+            source_kind,
         )?;
         if let Some(transition) = self.smart_folder_transition.as_mut() {
             let request_id = transition.request_id;
@@ -2943,9 +2965,10 @@ impl App {
         }
         self.begin_smart_grid_container_navigation_classified_with_admission(
             index,
-            path,
+            path.clone(),
             auto_fullscreen,
-            super::OpenPathKind::File,
+            self.prefer_scanned_directory_kind(&path, Some(super::OpenPathKind::File))
+                .expect("a scanned container row supplies its kind"),
             None,
             restore_intent.clone(),
             None,
@@ -3044,7 +3067,9 @@ impl App {
                 stage,
                 matches!(
                     classified_kind,
-                    super::OpenPathKind::Directory | super::OpenPathKind::PdfFile(_)
+                    super::OpenPathKind::Directory
+                        | super::OpenPathKind::File
+                        | super::OpenPathKind::PdfFile(_)
                 )
                 .then_some(classified_kind),
             )
@@ -3221,7 +3246,11 @@ impl App {
             SmartFolderTransitionTarget::Child { source, .. } => source.clone(),
             _ => unreachable!(),
         };
-        match self.begin_smart_child_preflight(&source, SmartChildKind::Pdf) {
+        match self.begin_smart_child_preflight_with_source_kind(
+            &source,
+            SmartChildKind::Pdf,
+            Some(super::OpenPathKind::File),
+        ) {
             Ok(child) => {
                 transition.phase = SmartFolderTransitionPhase::ChildPreflight { root, child };
                 self.smart_folder_transition = Some(transition);
@@ -3345,7 +3374,11 @@ impl App {
                     return false;
                 }
             };
-        let child = match self.begin_smart_child_preflight(&load_source, SmartChildKind::Zip) {
+        let child = match self.begin_smart_child_preflight_with_source_kind(
+            &load_source,
+            SmartChildKind::Zip,
+            Some(super::OpenPathKind::File),
+        ) {
             Ok(child) => child,
             Err(message) => {
                 // The alias could not acquire its ZIP worker. This request is terminal;
@@ -4501,26 +4534,20 @@ impl App {
         )
     }
 
-    fn begin_smart_child_preflight(
-        &mut self,
-        source: &SmartChildSource,
-        kind: SmartChildKind,
-    ) -> Result<SmartPhysicalPreflight, String> {
-        self.begin_smart_child_preflight_with_source_kind(source, kind, None)
-    }
-
     fn begin_smart_child_preflight_with_source_kind(
         &mut self,
         source: &SmartChildSource,
         kind: SmartChildKind,
         source_kind: Option<super::OpenPathKind>,
     ) -> Result<SmartPhysicalPreflight, String> {
-        if source_kind == Some(super::OpenPathKind::Directory) {
+        let kind = if source_kind == Some(super::OpenPathKind::Directory) {
             if source.logical_source.as_path() != source.load_path {
                 return Err("PDF の読み込み先がフォルダに変わりました".into());
             }
-            return self.begin_smart_child_preflight(source, SmartChildKind::Folder);
-        }
+            SmartChildKind::Folder
+        } else {
+            kind
+        };
         let path = source.load_path.clone();
         match kind {
             SmartChildKind::Folder => {
@@ -5133,27 +5160,55 @@ impl App {
                                     source,
                                     kind,
                                     ..
-                                } => match self.begin_smart_child_preflight(source, *kind) {
-                                    Ok(child) => {
-                                        if matches!(&child, SmartPhysicalPreflight::Folder { .. }) {
-                                            *kind = SmartChildKind::Folder;
-                                            reconcile_smart_directory_position(
-                                                state,
-                                                &source.logical_source,
-                                            );
+                                } => {
+                                    // Proof belongs to the prepared row's actual load path,
+                                    // not to a different logical EPUB/cache alias.
+                                    let source_kind = prepared.items.iter().find_map(|item| {
+                                        let path = item.container_path()?;
+                                        if !crate::folder_tree::path_eq(path, &source.load_path) {
+                                            return None;
                                         }
-                                        launch_archive_conversion =
-                                            *kind == SmartChildKind::ConvertibleArchive;
-                                        Some(SmartFolderTransitionPhase::ChildPreflight {
-                                            root: SmartFolderTransitionRoot::Offscreen(prepared),
-                                            child,
+                                        Some(if matches!(item, GridItem::Folder(_)) {
+                                            super::OpenPathKind::Directory
+                                        } else {
+                                            super::OpenPathKind::File
                                         })
+                                    });
+                                    let source_kind = self.prefer_scanned_directory_kind(
+                                        &source.load_path,
+                                        source_kind,
+                                    );
+                                    match self.begin_smart_child_preflight_with_source_kind(
+                                        source,
+                                        *kind,
+                                        source_kind,
+                                    ) {
+                                        Ok(child) => {
+                                            if matches!(
+                                                &child,
+                                                SmartPhysicalPreflight::Folder { .. }
+                                            ) {
+                                                *kind = SmartChildKind::Folder;
+                                                reconcile_smart_directory_position(
+                                                    state,
+                                                    &source.logical_source,
+                                                );
+                                            }
+                                            launch_archive_conversion =
+                                                *kind == SmartChildKind::ConvertibleArchive;
+                                            Some(SmartFolderTransitionPhase::ChildPreflight {
+                                                root: SmartFolderTransitionRoot::Offscreen(
+                                                    prepared,
+                                                ),
+                                                child,
+                                            })
+                                        }
+                                        Err(message) => {
+                                            self.show_feedback_warning(message);
+                                            None
+                                        }
                                     }
-                                    Err(message) => {
-                                        self.show_feedback_warning(message);
-                                        None
-                                    }
-                                },
+                                }
                             }
                         }
                     }
@@ -10621,6 +10676,229 @@ mod tests {
     // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
     // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
     use super::*;
+
+    #[cfg(windows)]
+    fn install_proof_grid_418(app: &mut crate::app::App, item: GridItem) {
+        let rows = vec![item, GridItem::Folder(PathBuf::from("other-proof-row"))];
+        let id = install_smart_identity_test_root_with_items(app, Default::default(), rows.clone());
+        let definition = app
+            .top_level_grid_view
+            .smart_folder_session()
+            .unwrap()
+            .root_snapshot()
+            .unwrap()
+            .definition
+            .clone();
+        app.settings.smart_folders.push(definition);
+        app.top_level_grid_view.replace_surface(
+            super::super::top_level_grid_view::TopLevelGridSurface::SmartFolder(
+                super::super::top_level_grid_view::SmartFolderViewState::root_with_navigation_entries(
+                    id, smart_root_navigation_entries(&rows),
+                ),
+            ),
+        );
+        app.settings.auto_fullscreen_zip_pdf = false;
+        app.settings.auto_fullscreen_image_folders = false;
+        app.settings.follow_document_reading_direction = true;
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn smart_pdf_grid_enter_and_double_click_keep_row_file_proof_418() {
+        for enter in [false, true] {
+            let mut app = crate::app::tests::phase_c_support::setup_app();
+            let path = app.tmp.path().join("grid.pdf");
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+            install_proof_grid_418(&mut app, GridItem::PdfFile(path.clone()));
+            crate::app::tests::source_kind_open_418::drive_grid_open_418(&mut app, enter);
+            assert!(app.top_level_grid_view.open_path_classification().is_none());
+            assert!(matches!(
+                app.smart_folder_transition.as_ref().unwrap().phase,
+                SmartFolderTransitionPhase::ChildPreflight {
+                    child: SmartPhysicalPreflight::Pdf { .. },
+                    ..
+                }
+            ));
+            pool.take().complete(2);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn smart_document_reload_keeps_adopted_file_proof_418() {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("reload.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+        install_proof_grid_418(&mut app, GridItem::PdfFile(path.clone()));
+        // This fixture starts after type resolution, independently of the grid regression.
+        assert!(app.begin_smart_grid_container_navigation_classified(
+            0,
+            path.clone(),
+            false,
+            super::super::OpenPathKind::PdfFile(super::super::PdfFileOpenProof {
+                warm: None,
+                want_direction: true,
+            }),
+            None,
+            super::super::StartupListIntent::ExplicitList,
+            None,
+            MainListRequestStage::Admission,
+        ));
+        pool.take().complete(2);
+        let transition = app.smart_folder_transition.as_mut().unwrap();
+        let SmartFolderTransitionPhase::ChildPreflight { root, .. } =
+            std::mem::replace(&mut transition.phase, SmartFolderTransitionPhase::Retired)
+        else {
+            panic!("document preflight");
+        };
+        transition.phase = SmartFolderTransitionPhase::ChildReady {
+            root,
+            child: SmartPhysicalReady::PdfPages {
+                pages: vec![crate::pdf_loader::PdfPageEntry {
+                    page_num: 0,
+                    mtime: 1,
+                    file_size: 1,
+                }],
+                direction: None,
+                password: None,
+                save_password: false,
+            },
+        };
+        app.poll_smart_folder(&egui::Context::default());
+        app.finish_page_identity_preparation_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&path));
+        assert!(matches!(&app.projection_recipe,
+            super::super::book_materialization::ProjectionRecipe::Book(
+                super::super::book_materialization::BookScope::Document(key)
+            ) if key == &path));
+        assert!(
+            app.spread_db
+                .as_ref()
+                .unwrap()
+                .get_state_with_fallback(&path, None)
+                .needs_document_direction(true)
+        );
+        app.reload_current_physical_list();
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+        let transition = app.smart_folder_transition.as_ref().unwrap();
+        assert!(matches!(
+            transition.phase,
+            SmartFolderTransitionPhase::ChildPreflight {
+                child: SmartPhysicalPreflight::Pdf { .. },
+                ..
+            }
+        ));
+        assert_eq!(
+            transition.navigation.auto_aspect_reset_cause,
+            crate::app::AutoAspectResetCause::Reload
+        );
+        pool.take().complete(2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn smart_pdf_named_folder_grid_and_reload_keep_directory_proof_418() {
+        for enter in [false, true] {
+            let mut app = crate::app::tests::phase_c_support::setup_app();
+            let path = app.tmp.path().join("grid.pdf");
+            std::fs::create_dir(&path).unwrap();
+            image::RgbImage::new(8, 16)
+                .save(path.join("page.png"))
+                .unwrap();
+            install_proof_grid_418(&mut app, GridItem::Folder(path.clone()));
+            crate::app::tests::source_kind_open_418::drive_grid_open_418(&mut app, enter);
+            assert!(app.top_level_grid_view.open_path_classification().is_none());
+            let scan =
+                super::super::folder_scan::scan_directory_with_settings(&path, &app.settings)
+                    .unwrap();
+            let transition = app.smart_folder_transition.as_mut().unwrap();
+            assert!(matches!(
+                transition.phase,
+                SmartFolderTransitionPhase::ChildPreflight {
+                    child: SmartPhysicalPreflight::Folder { .. },
+                    ..
+                }
+            ));
+            let SmartFolderTransitionPhase::ChildPreflight { root, .. } =
+                std::mem::replace(&mut transition.phase, SmartFolderTransitionPhase::Retired)
+            else {
+                unreachable!();
+            };
+            transition.phase = SmartFolderTransitionPhase::ChildReady {
+                root,
+                child: SmartPhysicalReady::Folder(scan),
+            };
+            app.poll_smart_folder(&egui::Context::default());
+            app.finish_page_identity_preparation_for_test();
+            assert_eq!(app.current_folder.as_ref(), Some(&path));
+            assert_eq!(
+                app.current_physical_source_kind(),
+                super::super::PhysicalSourceKind::Directory
+            );
+            app.reload_current_physical_list();
+            assert!(matches!(
+                app.smart_folder_transition.as_ref().unwrap().phase,
+                SmartFolderTransitionPhase::ChildPreflight {
+                    child: SmartPhysicalPreflight::Folder { .. },
+                    ..
+                }
+            ));
+            assert!(app.pdf_enumerate_pending.is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn smart_dfs_keeps_root_file_proof_and_classifies_unknown_descendant_418() {
+        for known_root in [false, true] {
+            let mut app = crate::app::tests::phase_c_support::setup_app();
+            let scope = app.tmp.path().join("scope");
+            std::fs::create_dir(&scope).unwrap();
+            let pdf = scope.join("dfs.pdf");
+            std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+            let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+            install_proof_grid_418(
+                &mut app,
+                if known_root {
+                    GridItem::PdfFile(pdf.clone())
+                } else {
+                    GridItem::Folder(scope)
+                },
+            );
+            let state = app
+                .top_level_grid_view
+                .smart_folder_state()
+                .unwrap()
+                .clone();
+            assert!(
+                app.begin_smart_folder_dfs_navigation(
+                    pdf,
+                    SmartChildKind::Pdf,
+                    None,
+                    0,
+                    super::super::FolderNavMode::SmartFolder {
+                        state,
+                        fullscreen: false
+                    },
+                    crate::app::HistoryTrigger::UserChosen,
+                    false,
+                )
+                .is_ok()
+            );
+            let child = match &app.smart_folder_transition.as_ref().unwrap().phase {
+                SmartFolderTransitionPhase::ChildPreflight { child, .. } => child,
+                _ => panic!("DFS child preflight"),
+            };
+            if known_root {
+                assert!(matches!(child, SmartPhysicalPreflight::Pdf { .. }));
+                pool.take().complete(2);
+            } else {
+                assert!(matches!(child, SmartPhysicalPreflight::PdfSource { .. }));
+            }
+        }
+    }
 
     #[test]
     fn pdf_named_directory_smart_preflight_adopts_folder_navigation_kind_418() {

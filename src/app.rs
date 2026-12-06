@@ -3080,11 +3080,12 @@ impl App {
                     let owner = self.main_grid_archive_open_owner(idx, &pf);
                     self.capture_main_folder_list_order(idx);
                     let open_outcome = self
-                        .load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                        .load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
                             pf,
                             auto_fs,
                             owner,
                             crate::app::StartupListIntent::container_open(auto_fs),
+                            PhysicalSourceKind::ContainerFile,
                         );
                     return result(
                         Continue(()),
@@ -30067,6 +30068,19 @@ impl App {
         let saved_override = self.archive_source_override.clone();
         let owner = self.current_folder_reload_owner(&folder);
         let logical = saved_override.as_ref().unwrap_or(&folder).clone();
+        // Keep the accepted backing's proof before either Smart or ordinary reload
+        // dispatch. The logical EPUB and its converted PDF backing may differ.
+        let source_kind = match &self.projection_recipe {
+            book_materialization::ProjectionRecipe::Book(
+                book_materialization::BookScope::Document(path),
+            ) if self.current_physical_source_kind() == PhysicalSourceKind::ContainerFile
+                && crate::folder_tree::path_eq(path, &folder) =>
+            {
+                Some(OpenPathKind::File)
+            }
+            _ => None,
+        };
+        let source_kind = self.prefer_scanned_directory_kind(&folder, source_kind);
         if let Some(kind) = self.smart_physical_target_kind(&logical) {
             if self.smart_folder_busy() {
                 return;
@@ -30088,6 +30102,7 @@ impl App {
                     None,
                     restore_intent,
                     Some(navigation),
+                    source_kind,
                 )
                 .is_err()
             {
@@ -30135,18 +30150,6 @@ impl App {
             DirectoryScanRoute::UiThread(UiThreadScanReason::ConvertedCacheReload)
         } else {
             DirectoryScanRoute::MainWorker
-        };
-        // Reload retains the accepted document's File proof. A directory observation
-        // takes precedence over recipe evidence, and aliases must match the actual target.
-        let source_kind = match &self.projection_recipe {
-            book_materialization::ProjectionRecipe::Book(
-                book_materialization::BookScope::Document(path),
-            ) if self.current_physical_source_kind() == PhysicalSourceKind::ContainerFile
-                && crate::folder_tree::path_eq(path, &folder) =>
-            {
-                Some(OpenPathKind::File)
-            }
-            _ => None,
         };
         let outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation_and_source_kind(
             folder,
@@ -32656,12 +32659,15 @@ impl App {
         if source_kind == Some(OpenPathKind::File)
             && crate::folder_tree::is_convertible_archive_path(&path)
         {
-            self.load_folder_or_convert_archive_with_auto_fullscreen_owned_at_stage(
+            self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation_and_source_kind(
                 path,
                 false,
                 OpenRequestOwner::Navigation,
                 restore_intent.clone(),
                 MainListRequestStage::Continuation,
+                DirectoryScanRoute::MainWorker,
+                None,
+                source_kind,
             )
         } else {
             self.load_folder_with_scan_owned_with_search_origin(
@@ -32765,6 +32771,28 @@ impl App {
             owner,
             restore_intent,
             MainListRequestStage::Admission,
+        )
+    }
+
+    /// Preserve a scanned physical row's type while keeping the ordinary admission
+    /// and the released EPUB/convertible format-classification gate.
+    pub(crate) fn load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
+        &mut self,
+        path: PathBuf,
+        auto_fullscreen: bool,
+        owner: OpenRequestOwner,
+        restore_intent: StartupListIntent,
+        source_kind: PhysicalSourceKind,
+    ) -> FolderOpenOutcome {
+        let source_kind = match source_kind {
+            PhysicalSourceKind::Directory => Some(OpenPathKind::Directory),
+            PhysicalSourceKind::ContainerFile => Some(OpenPathKind::File),
+            PhysicalSourceKind::PathOnly => None,
+        };
+        let source_kind = self.prefer_scanned_directory_kind(&path, source_kind);
+        self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation_and_source_kind(
+            path, auto_fullscreen, owner, restore_intent, MainListRequestStage::Admission,
+            DirectoryScanRoute::MainWorker, None, source_kind,
         )
     }
 
@@ -33398,12 +33426,16 @@ impl App {
         owner: OpenRequestOwner,
         restore_intent: StartupListIntent,
         root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
+        source_kind: PhysicalSourceKind,
     ) -> bool {
-        if root_grid_authority.is_none() {
-            return self.load_folder_with_scan_owned(path, pre_scan, owner, restore_intent);
-        }
+        let source_kind = match source_kind {
+            PhysicalSourceKind::Directory => Some(OpenPathKind::Directory),
+            PhysicalSourceKind::ContainerFile => Some(OpenPathKind::File),
+            PhysicalSourceKind::PathOnly => None,
+        };
+        let source_kind = self.prefer_scanned_directory_kind(&path, source_kind);
         matches!(self.load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation_with_root_grid_authority(
-            path, pre_scan, owner, None, restore_intent, None, MainListRequestStage::Admission, root_grid_authority,
+            path, pre_scan, owner, None, restore_intent, None, MainListRequestStage::Admission, root_grid_authority, source_kind,
         ), FolderOpenOutcome::Loaded | FolderOpenOutcome::Classifying)
     }
 
@@ -33474,7 +33506,7 @@ impl App {
         navigation: Option<MainListNavigation>,
         stage: MainListRequestStage,
     ) -> FolderOpenOutcome {
-        self.load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation_with_root_grid_authority(path, pre_scan, owner, grid_effects, restore_intent, navigation, stage, None)
+        self.load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation_with_root_grid_authority(path, pre_scan, owner, grid_effects, restore_intent, navigation, stage, None, None)
     }
 
     fn load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation_with_root_grid_authority(
@@ -33487,6 +33519,7 @@ impl App {
         navigation: Option<MainListNavigation>,
         stage: MainListRequestStage,
         root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
+        source_kind: Option<OpenPathKind>,
     ) -> FolderOpenOutcome {
         if restore_intent
             .book_append_refresh()
@@ -33519,7 +33552,8 @@ impl App {
         let classified_kind = if pre_scan.is_some() {
             Some(OpenPathKind::Directory)
         } else {
-            self.prepare_pdf_open_source_kind(&path, None)
+            let source_kind = self.prefer_scanned_directory_kind(&path, source_kind);
+            self.prepare_pdf_open_source_kind(&path, source_kind)
         };
         if Self::plain_pdf_needs_source_classification(&path, classified_kind) {
             return self.start_pdf_source_classification(
@@ -39892,6 +39926,9 @@ impl App {
     pub(crate) fn start_grid_virtual_open(&mut self, intent: GridVirtualOpenIntent) -> bool {
         let path = intent.path;
         let effects = intent.effects;
+        // GridVirtual is captured from a ZipFile/PdfFile row; GridFolder uses a
+        // separate dispatcher. Retain that proof without probing the path again.
+        let source_kind = self.prefer_scanned_directory_kind(&path, Some(OpenPathKind::File));
         let direct_plain_pdf = matches!(intent.source, GridVirtualOpenSource::Direct)
             && path
                 .extension()
@@ -39901,11 +39938,15 @@ impl App {
             (!self.main_folder_history_available() || direct_plain_pdf) && effects.auto_fullscreen;
         let started = match intent.source {
             GridVirtualOpenSource::Direct => matches!(
-                self.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation_and_source_kind(
                     path.clone(),
                     auto_fullscreen_without_stage,
                     OpenRequestOwner::Navigation,
                     crate::app::StartupListIntent::container_open(effects.auto_fullscreen),
+                    MainListRequestStage::Admission,
+                    DirectoryScanRoute::MainWorker,
+                    None,
+                    source_kind,
                 ),
                 FolderOpenOutcome::Loaded
                     | FolderOpenOutcome::Classifying
@@ -39916,11 +39957,15 @@ impl App {
                 StartupListIntent::container_open(effects.auto_fullscreen),
             ),
             GridVirtualOpenSource::Collection(owner) => matches!(
-                self.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation_and_source_kind(
                     path.clone(),
                     auto_fullscreen_without_stage,
                     OpenRequestOwner::CollectionGridPhysical(owner),
                     crate::app::StartupListIntent::container_open(effects.auto_fullscreen),
+                    MainListRequestStage::Admission,
+                    DirectoryScanRoute::MainWorker,
+                    None,
+                    source_kind,
                 ),
                 FolderOpenOutcome::Loaded
                     | FolderOpenOutcome::Classifying
@@ -44536,7 +44581,14 @@ impl App {
             source_path: zip_path.clone(),
             dir_prefix,
         });
-        let outcome = self.load_folder_or_convert_archive(zip_path);
+        let outcome = self
+            .load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
+                zip_path,
+                false,
+                OpenRequestOwner::Navigation,
+                StartupListIntent::container_open(false),
+                PhysicalSourceKind::ContainerFile,
+            );
         if matches!(
             outcome,
             FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_)
@@ -66647,11 +66699,12 @@ impl App {
                 }
                 let owner = self.main_grid_archive_open_owner(idx, &path);
                 self.capture_main_folder_list_order(idx);
-                let _open_outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                let _open_outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
                     path,
                     auto_fs,
                     owner,
                     crate::app::StartupListIntent::container_open(auto_fs),
+                    PhysicalSourceKind::ContainerFile,
                 );
 
                 None
@@ -73685,11 +73738,12 @@ impl App {
                                 crate::app::StartupListIntent::ExplicitList,
                             )
                         } else {
-                            app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                            app.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
                                 path,
                                 auto_fullscreen,
                                 open_owner,
                                 crate::app::StartupListIntent::ExplicitList,
+                                PhysicalSourceKind::ContainerFile,
                             )
                         }
                     })

@@ -21074,11 +21074,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     let auto_fs = self.settings.effective_auto_fullscreen_zip_pdf();
                     let staged = self.will_stage_archive_navigation(&pf, &owner);
                     let open_outcome = self
-                        .load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                        .load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
                             pf,
                             auto_fs,
                             owner,
                             crate::app::StartupListIntent::container_open(auto_fs),
+                            crate::app::PhysicalSourceKind::ContainerFile,
                         );
                     if !staged
                         && self.favsearch.active

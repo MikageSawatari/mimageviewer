@@ -1177,7 +1177,7 @@ pub(crate) mod plain_folder_spread;
 mod resident_edit_material;
 #[cfg(windows)]
 #[path = "tests/source_kind_open_418.rs"]
-mod source_kind_open_418;
+pub(in crate::app) mod source_kind_open_418;
 
 #[path = "tests/tag_applied_at.rs"]
 mod tag_applied_at;
@@ -37596,6 +37596,7 @@ fn begin_detached_bookmark_media_test(
         &target,
         media_dir.clone(),
         true,
+        super::PhysicalSourceKind::Directory,
     ));
     let context_id = app
         .active_viewer_context_id()
@@ -100057,6 +100058,7 @@ mod smart_folder_transition_tests {
                         None,
                         crate::app::StartupListIntent::ExplicitList,
                         None,
+                        Some(super::OpenPathKind::File),
                     )
                     .is_ok()
                 );

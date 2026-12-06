@@ -136,6 +136,14 @@ PdfFile/PdfPage由来の別窓descriptor、列挙済みLegacy PDFのパスワー
 EPUBへの新しい同期statは加えない。別窓の初回/再開は既存のLoaded要求を保ち、
 Classifyingを受け入れてAbortを隠す変更はしない。凍結中の変更範囲と合意状況はdetached-rework-plan §11。
 
+全入口監査の追補（2026-12-07、144860221レビュー対応、未取り込み・実行未確認）:
+上の採用済みDocumentのFile引継ぎは当初一般reloadだけで、Smartの早期returnで失われていた。
+同じ抽出をSmart分岐より前へ置き、実backing一致のFile／Directoryを渡す。
+通常/SmartのPdfFile行、固定PdfFile/PdfPage、required target、Smartのtyped rootにも証拠を保持する。
+未知のraw path・拡張子だけのSmart子は分類workerに残す。全production callsiteと
+File/Directory/未知の根拠はbook-composition-plan §3.1の表を正とする。
+変換書庫の形式確認・EPUBの従来generic分類は維持し、Fileという種別でRAR header資格を代用しない。
+
 独立レビューP2への追補（2026-12-05、未取り込み・実行未確認）:
 固定一覧の子で解除する物理一覧資格、通常の閲覧終了とtray格納時の帰路も
 `current_physical_source_kind` で採用済み種類を共有する。本扱いOFFの実フォルダは

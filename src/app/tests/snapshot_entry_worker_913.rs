@@ -215,7 +215,12 @@ mod tests {
         app.finish_page_identity_preparation_for_test();
         let scan = folder_scan::scan_directory(&a);
         assert_eq!(
-            app.snapshot_load_grid_with_scan(a.clone(), Some(scan), None),
+            app.snapshot_load_grid_with_scan(
+                a.clone(),
+                Some(scan),
+                None,
+                Some(OpenPathKind::Directory)
+            ),
             FolderOpenOutcome::Loaded
         );
         app.finish_page_identity_preparation_for_test();
@@ -876,6 +881,7 @@ mod tests {
                     source.clone(),
                     Some(folder_scan::scan_directory(&source)),
                     None,
+                    Some(OpenPathKind::Directory),
                 ),
                 FolderOpenOutcome::Loaded
             );
@@ -1034,6 +1040,7 @@ mod tests {
                 false,
                 None,
                 HistoryTrigger::UserChosen,
+                None,
                 None,
                 None,
             ),

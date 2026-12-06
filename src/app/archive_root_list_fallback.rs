@@ -198,11 +198,12 @@ impl App {
             match intent {
                 RootListOpenIntent::Zip(intent) => self.start_grid_virtual_open(intent),
                 RootListOpenIntent::Convertible(owner) => matches!(
-                    self.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                    self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
                         source_path,
                         false,
                         owner,
-                        StartupListIntent::ExplicitList
+                        StartupListIntent::ExplicitList,
+                        crate::app::PhysicalSourceKind::ContainerFile,
                     ),
                     FolderOpenOutcome::Loaded
                         | FolderOpenOutcome::Classifying

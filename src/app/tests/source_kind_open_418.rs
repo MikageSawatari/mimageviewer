@@ -1,5 +1,153 @@
 use super::*;
 
+// Enter and double-click use the real input handlers, then the same navigation
+// dispatcher as update. A discarded egui pass must release its texture deltas.
+pub(in crate::app) fn drive_grid_open_418(app: &mut App, enter: bool) {
+    app.folder_pane.set_focus_grid();
+    app.selected = Some(0);
+    app.keymap = crate::keymap::Keymap::from_ini_str("[Grid]\nGridOpenSelected = Enter\n");
+    app.settings.grid_click_selection_mode = crate::settings::GridClickSelectionMode::Explorer;
+    app.settings.grid_open_selected_item_on_click = false;
+    let ctx = egui::Context::default();
+    let mut nav = None;
+    if enter {
+        ctx.begin_pass(egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        });
+        nav = app.handle_keyboard(&ctx);
+        ctx.end_pass().textures_delta.clear();
+    } else {
+        let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(120.0, 120.0));
+        for frame in 0..5 {
+            let mut events = vec![egui::Event::PointerMoved(rect.center())];
+            if frame > 0 {
+                events.push(egui::Event::PointerButton {
+                    pos: rect.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed: frame % 2 == 1,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            ctx.begin_pass(egui::RawInput {
+                time: Some(frame as f64 * 0.04),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            });
+            egui::CentralPanel::default().show(&ctx, |ui| {
+                let next = app.snapshot_grid_cell_input_for_test(ui, 0, rect);
+                if next.is_some() {
+                    assert!(nav.is_none(), "one double-click must admit one open");
+                    nav = next;
+                }
+            });
+            ctx.end_pass().textures_delta.clear();
+        }
+    }
+    match nav {
+        Some(crate::ui_main::AddressBarNav::GridVirtual(intent)) => {
+            assert!(app.start_grid_virtual_open(intent));
+        }
+        Some(crate::ui_main::AddressBarNav::GridFolder(intent)) => {
+            assert!(app.start_grid_folder_open(intent));
+        }
+        None => {} // Smart owns the admitted request inside the input handler.
+        Some(other) => panic!("unexpected grid route: {other:?}"),
+    }
+}
+
+#[test]
+fn pdf_grid_enter_and_double_click_keep_row_file_proof_418() {
+    for enter in [false, true] {
+        let mut app = phase_c_support::setup_app();
+        app.settings.auto_fullscreen_zip_pdf = false;
+        app.settings.follow_document_reading_direction = true;
+        let pdf = app.tmp.path().join("grid.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+        let parent = app.tmp.path().to_path_buf();
+        app.current_folder = Some(parent);
+        app.install_new_items(vec![GridItem::PdfFile(pdf.clone())], vec![None]);
+        app.finish_page_identity_preparation_for_test();
+        app.rebuild_visible_indices();
+        drive_grid_open_418(&mut app, enter);
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+        assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, pdf);
+        pool.take().complete(2);
+    }
+}
+
+#[test]
+fn extension_named_folder_grid_enter_and_double_click_remain_directory_418() {
+    for enter in [false, true] {
+        for name in ["grid.pdf", "grid.epub"] {
+            let mut app = phase_c_support::setup_app();
+            app.settings.auto_fullscreen_image_folders = false;
+            app.settings.follow_document_reading_direction = true;
+            let folder = app.tmp.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            let image = folder.join("page.png");
+            image::RgbImage::new(8, 16).save(&image).unwrap();
+            let parent = app.tmp.path().to_path_buf();
+            app.current_folder = Some(parent);
+            app.install_new_items(vec![GridItem::Folder(folder.clone())], vec![None]);
+            app.finish_page_identity_preparation_for_test();
+            app.rebuild_visible_indices();
+            drive_grid_open_418(&mut app, enter);
+            app.finish_physical_navigation_for_test();
+            assert_eq!(app.current_folder.as_ref(), Some(&folder));
+            assert_eq!(
+                app.current_physical_source_kind(),
+                PhysicalSourceKind::Directory
+            );
+            assert_eq!(app.items, [GridItem::Image(image)]);
+            assert!(app.pdf_enumerate_pending.is_none());
+        }
+    }
+}
+
+#[test]
+fn non_main_required_pdf_page_keeps_file_proof_418() {
+    let mut app = phase_c_support::setup_app();
+    let pdf = app.tmp.path().join("required.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+    app.settings.follow_document_reading_direction = true;
+    app.build_active_context_for_test(Some(24180), DetachedSource::Book, |context| {
+        context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+    });
+    app.with_active_viewer_context(|reader| {
+        reader.open_required_fullscreen_location(
+            &egui::Context::default(),
+            pdf.clone(),
+            crate::snapshot::SnapshotTarget::PdfPage {
+                pdf_path: pdf.clone(),
+                page_num: 0,
+            },
+            HistoryTrigger::UserChosen,
+        );
+        assert!(
+            reader
+                .top_level_grid_view
+                .open_path_classification()
+                .is_none()
+        );
+        assert_eq!(reader.pdf_enumerate_pending.as_deref().unwrap().0, pdf);
+    })
+    .unwrap();
+    pool.take().complete(2);
+}
+
 fn assert_epub_pending(app: &App, path: &Path) {
     assert!(app.top_level_grid_view.open_path_classification().is_none());
     let pending = app

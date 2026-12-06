@@ -311,6 +311,7 @@ impl App {
                     history_trigger,
                     Some(scan),
                     navigation,
+                    Some(super::OpenPathKind::Directory),
                 )
             }
             SnapshotEntryMove::GridToLeaf { history_trigger } => self
@@ -321,10 +322,16 @@ impl App {
                     history_trigger,
                     Some(scan),
                     navigation,
+                    Some(super::OpenPathKind::Directory),
                 ),
             SnapshotEntryMove::GridOnly => {
                 // Grid-only completion owns no reader/sequence; the loader reports refusal.
-                match self.snapshot_load_grid_with_scan(path, Some(scan), navigation) {
+                match self.snapshot_load_grid_with_scan(
+                    path,
+                    Some(scan),
+                    navigation,
+                    Some(super::OpenPathKind::Directory),
+                ) {
                     super::FolderOpenOutcome::Loaded
                     | super::FolderOpenOutcome::Classifying
                     | super::FolderOpenOutcome::ConversionDialogOpened
@@ -2324,7 +2331,13 @@ impl App {
                 history_trigger,
             } => {
                 self.accept_snapshot_navigation(Some(ctx), true);
-                match self.snapshot_load_and_open(cached, resume_slideshow, None, history_trigger) {
+                match self.snapshot_load_and_open(
+                    cached,
+                    resume_slideshow,
+                    None,
+                    history_trigger,
+                    Some(super::OpenPathKind::File),
+                ) {
                     SnapshotEntryOpen::Refused => {
                         self.finish_required_fullscreen_folder_scan_failure()
                     }
@@ -2334,7 +2347,12 @@ impl App {
             }
             SnapshotArchiveCacheDestination::Grid => {
                 // Cache grid completion owns no reader/sequence; the loader reports refusal.
-                match self.snapshot_load_grid_with_scan(cached, None, None) {
+                match self.snapshot_load_grid_with_scan(
+                    cached,
+                    None,
+                    None,
+                    Some(super::OpenPathKind::File),
+                ) {
                     super::FolderOpenOutcome::Loaded
                     | super::FolderOpenOutcome::Classifying
                     | super::FolderOpenOutcome::ConversionDialogOpened
@@ -2527,6 +2545,7 @@ impl App {
                         resume_slideshow,
                         Some(entry_target),
                         history_trigger,
+                        Some(super::OpenPathKind::Directory),
                     );
                 }
                 SnapshotEntryOpen::Refused
@@ -2571,6 +2590,7 @@ impl App {
                     resume_slideshow,
                     Some(entry_target),
                     history_trigger,
+                    Some(super::OpenPathKind::File),
                 );
             }
             SnapshotEntryKind::PdfPage => {
@@ -2625,6 +2645,7 @@ impl App {
                     history_trigger,
                     None,
                     navigation,
+                    Some(super::OpenPathKind::File),
                 );
             }
             SnapshotEntryKind::Folder | SnapshotEntryKind::ZipFile | SnapshotEntryKind::PdfFile => {
@@ -2659,6 +2680,11 @@ impl App {
                     resume_slideshow,
                     None,
                     history_trigger,
+                    Some(if entry_kind == SnapshotEntryKind::Folder {
+                        super::OpenPathKind::Directory
+                    } else {
+                        super::OpenPathKind::File
+                    }),
                 );
             }
             SnapshotEntryKind::ConvertibleArchive => {
@@ -2702,6 +2728,7 @@ impl App {
         resume_slideshow: bool,
         target: Option<crate::snapshot::SnapshotTarget>,
         history_trigger: crate::app::HistoryTrigger,
+        source_kind: Option<super::OpenPathKind>,
     ) -> SnapshotEntryOpen {
         self.snapshot_load_and_open_with_scan(
             folder_path,
@@ -2710,6 +2737,7 @@ impl App {
             history_trigger,
             None,
             None,
+            source_kind,
         )
     }
 
@@ -2718,6 +2746,7 @@ impl App {
         folder_path: PathBuf,
         pre_scan: Option<super::ScannedDir>,
         navigation: Option<super::MainListNavigation>,
+        source_kind: Option<super::OpenPathKind>,
     ) -> super::FolderOpenOutcome {
         self.snapshot_internal_nav = true;
         let outcome = if let Some(scan) = pre_scan {
@@ -2730,7 +2759,8 @@ impl App {
         } else {
             // Preserve the original dispatcher (including path classification) for ZIP/PDF
             // and non-main contexts. A fixed PDF page supplies its native source proof.
-            self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation(
+            let source_kind = self.prefer_scanned_directory_kind(&folder_path, source_kind);
+            self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation_and_source_kind(
                 folder_path,
                 false,
                 super::OpenRequestOwner::Navigation,
@@ -2738,6 +2768,7 @@ impl App {
                 super::MainListRequestStage::Admission,
                 DirectoryScanRoute::MainWorker,
                 navigation,
+                source_kind,
             )
         };
         self.snapshot_internal_nav = false;
@@ -2755,6 +2786,7 @@ impl App {
         history_trigger: super::HistoryTrigger,
         pre_scan: Option<super::ScannedDir>,
         navigation: Option<super::MainListNavigation>,
+        source_kind: Option<super::OpenPathKind>,
     ) -> SnapshotEntryOpen {
         let was_fs = self.fullscreen_idx.is_some();
         // 現在 fullscreen を閉じる (= items が入れ替わるので)
@@ -2762,7 +2794,7 @@ impl App {
             self.close_fullscreen_content();
         }
         // guard bypass
-        match self.snapshot_load_grid_with_scan(folder_path, pre_scan, navigation) {
+        match self.snapshot_load_grid_with_scan(folder_path, pre_scan, navigation, source_kind) {
             super::FolderOpenOutcome::Loaded => {}
             super::FolderOpenOutcome::Ignored | super::FolderOpenOutcome::Refused(_) => {
                 return SnapshotEntryOpen::Refused;
@@ -3096,11 +3128,29 @@ impl App {
             return;
         }
         self.snapshot_internal_nav = true;
-        self.load_folder_with_scan_owned(
+        let source_kind = match &target {
+            crate::snapshot::SnapshotTarget::PdfPage { pdf_path, .. }
+                if crate::folder_tree::path_eq(pdf_path, &folder_path) =>
+            {
+                Some(super::OpenPathKind::File)
+            }
+            crate::snapshot::SnapshotTarget::ZipImage { zip_path, .. }
+                if crate::folder_tree::path_eq(zip_path, &folder_path) =>
+            {
+                Some(super::OpenPathKind::File)
+            }
+            _ => None, // A filesystem leaf authorizes its parent, not a PDF file.
+        };
+        self.load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation_with_root_grid_authority(
             folder_path,
             None,
             crate::app::OpenRequestOwner::Navigation,
+            None,
             crate::app::StartupListIntent::PageContinuation,
+            None,
+            super::MainListRequestStage::Admission,
+            None,
+            source_kind,
         );
         self.snapshot_internal_nav = false;
         self.finish_required_fullscreen_load(target, history_trigger);
@@ -3502,7 +3552,16 @@ impl App {
                     super::HistoryTrigger::UserChosen,
                 );
             }
-            match self.snapshot_load_grid_with_scan(target_path, None, None) {
+            match self.snapshot_load_grid_with_scan(
+                target_path,
+                None,
+                None,
+                Some(if entry_kind == SnapshotEntryKind::Folder {
+                    super::OpenPathKind::Directory
+                } else {
+                    super::OpenPathKind::File
+                }),
+            ) {
                 super::FolderOpenOutcome::Loaded
                 | super::FolderOpenOutcome::Classifying
                 | super::FolderOpenOutcome::ConversionDialogOpened => true,
@@ -3664,6 +3723,36 @@ mod tests {
         app.visible_indices = (0..app.items.len()).collect();
         app.current_folder = Some(PathBuf::from(r"E:\test"));
         app
+    }
+
+    #[test]
+    fn snapshot_pdf_file_and_page_keep_native_file_proof_418() {
+        for page in [false, true] {
+            let mut app = test_app_with_items(Vec::new());
+            let pdf = app.tmp.path().join("fixed.pdf");
+            std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+            let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+            app.settings.follow_document_reading_direction = true;
+            app.settings.auto_fullscreen_zip_pdf = false;
+            app.items = vec![if page {
+                super::super::book_materialization::document_page_item(&pdf, 0)
+            } else {
+                GridItem::PdfFile(pdf.clone())
+            }];
+            app.visible_indices = vec![0];
+            app.thumbnails = vec![ThumbnailState::Pending];
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            drain_snapshot_identity_preparation(&mut app);
+            // The fixed entry remains; the mounted listing no longer has its page.
+            app.items.clear();
+            app.visible_indices.clear();
+            app.thumbnails.clear();
+            app.image_metas.clear();
+            assert!(app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen));
+            assert!(app.top_level_grid_view.open_path_classification().is_none());
+            assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, pdf);
+            pool.take().complete(2);
+        }
     }
 
     #[test]

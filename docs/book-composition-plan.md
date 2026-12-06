@@ -532,16 +532,180 @@ File伝播の製品入口を次の新規回帰で検査し、既存のauto-aspec
 - `extension_named_directory_proof_wins_on_document_open_418`:
   同名の実epub/pdfフォルダはdescriptor/先頭containerの対象外。走査済みDirectoryはNone/古いFileに優先し、通常画像一覧へ入る。
 
-低位PDF入口とproducerを再検索した。startupのresolver、物理履歴/preflight、
-Collectionのprepared pages、EPUB変換公開後のrestore、Smartの保存PDF供給、採用済みDocumentのreloadは
-既にFileまたは完了ページを渡す。Direct/Collection/physical-historyのパスワード継続も既存ownerの証拠を維持する。
-Remoteは別のworkerで実体種別を分け、このAppの低位PDF入口は呼ばない。
-通常のアドレス/履歴/お気に入り等のraw EPUBは従来からの分類経路を維持する。
-detached DFSのNativeZipPdf landingは `is_dir() == false` と形式候補の結果であり、
-肯定的なFile証拠ではないため、Fileとはみなさない。これを「追加往復なし」とは断定しない。
-File証拠のないraw PDF/EPUBは従来の分類規則に残す。未知の種類を推測でFileへ変えない。
-テストは製品修正前に記述した。cargo禁止のためred/greenの実行確認はしていない。
-実行での確認と設計受入れは設計担当が行う。cargo・製品起動・commitは未実施。
+全入口の再監査と独立レビューREVISEへの対応（2026-12-07、HEAD `144860221`、未取り込み・実行未確認）:
+利用者報告の独立レビューは構造的修正AGREE・実装REVISE。既存3経路への構造的合意と、
+今回指摘されたSmart reload／通常・SmartのPdfFile行の不足を分けて記録する。
+前記の「reloadは既にFileを渡す」という棚卸しは一般reloadだけを見た誤りであり、ここで訂正する。
+Smartの早期returnより前に、Document keyと実backing path一致・ContainerFileの証拠を取得して渡す。
+通常GridVirtualはZipFile/PdfFile由来の意図でありFile。Smartのclassified handoffもFileを保持する。
+同context/pathのDirectoryと完了pre_scanを優先し、別のlogical EPUBへbacking PDFの証拠を転用しない。
+
+全grepとproducer追跡で追加の同型を確認し、固定PdfFile/PdfPage・非mainのrequired PdfPage、
+Smart DFSの型付きroot行・offscreenの準備済みroot行にも証拠を伝播した。
+DFSの拡張子fallbackは未知のまま、offscreenはprepared rowと実load pathが一致するときだけ証拠を使う。
+ContinueReadingは元EPUBの公開済みFileを明示（元から直接列挙するため新たなPDF分類の退行ではない）。
+変換書庫行・公開済みZIP/RAR backing・ZIP内directory行・startup resolverの種別も既存型で渡し、
+新しい種類なし受付を増やさない。startup mediaはresolverのFile/Directoryをそのまま使い、Directoryに固定しない。
+一般受付のowner・claim・stage・intentと、EPUB/変換書庫の従来のgeneric分類gateは保つ。
+以下のFileは、新しいplain-PDF用PdfSource往復を不要にする証拠であり、従来の形式分類を廃止する指定ではない。
+
+**全production呼び出しの正本（この表が旧一括棚卸しに代わる）**:
+A=`src/app.rs`、S=`src/app/smart_folder.rs`、N=`src/app/snapshot_ops.rs`。
+行番号は今回の修正後の目安。File/Directoryは `OpenPathKind`、
+公開された走査済み受付では `PhysicalSourceKind::ContainerFile/Directory` を渡す。
+delegateも省略せず列挙し、同じ処理の条件分岐は全callsiteを併記する。
+`cfg(test)` の呼び出しは除外。特にAのtest helper、collection_grid:4236以降、
+startup_ops:3491以降、collection_navigation:5128以降、viewer_context_registry:7237以降は製品表へ含めない。
+
+| PDF loader callsite | 呼び先（load_pdf_as_folder接頭辞を省略） | 渡す証拠／証拠のない理由 |
+| --- | --- | --- |
+| A:32182 | with_prepared_pages_and_restore | worker分類完了のSome(kind) |
+| A:34584 | with_prepared_pages | dispatcherのclassified_kind |
+| A:45053 | owned_with_source_kind | raw owned wrapperのNone。このwrapperの製品callerは0件で、現callerはテストのみ |
+| A:45067 | with_prepared_pages | Directoryを優先したsource_kind |
+| A:45086 | with_prepared_pages | 完了pagesとFile |
+| A:45320 | with_prepared_pages_and_restore | 引数のpages／種類を保持するdelegate |
+| A:45339 | with_prepared_pages_and_restore | 公開済みFileを使うrestore delegate |
+| A:46792 | owned_with_restore | Direct password要求のFile。restore delegateが渡す |
+| A:46826 | owned_with_source_kind | Legacy要求を生成した列挙済みFile |
+| A:72861 | owned_with_source_kind | PdfFile/PdfPage由来descriptorのFile |
+| collection_navigation.rs:4637 | prepared | typed preflightの完了pages |
+| ui_dialogs/epub_convert.rs:638 | owned_with_restore | 変換公開済みFile。restore delegateが渡す |
+
+| 準備／PDF専用分類callsite | 呼び先 | 入力・分類へ進む条件 |
+| --- | --- | --- |
+| A:33142 | prepare_pdf_open_source_kind | 一般dispatcherのclassified_kind。pre_scanは先にDirectory |
+| A:33556 | 同上 | scan受付のsource_kind。完了scan／採用済みDirectoryを優先 |
+| A:45372 | 同上 | PDF loaderのsource_kind。完了pagesは先にFile |
+| S:4599 | 同上 | Smart childへ渡した種類。plain PDFだけ |
+| A:33145 | start_pdf_source_classification | 上記準備後に未知のplain PDFだけ |
+| A:33559 | 同上 | 同上。今回required targetのFileもこの直前まで保持 |
+| A:45377 | 同上 | None/UnclassifiedPdfのpaged documentだけ。既知Fileはここへ戻さない |
+| A:31547,31558 | start_open_path_classification_owned_*_with_pdf_proof | 上記専用分類adapter。元の方向policyのproofを保持 |
+
+| Smart navigation callsite | 呼び先（begin_smart_physical_navigation接頭辞を省略） | 渡す証拠／証拠のない理由 |
+| --- | --- | --- |
+| A:30096 | with_backing | Smart早期return前に取得した採用済みDocumentのFile。実backing一致・Directory優先 |
+| S:2583 | with_backing_at_stage | navigation wrapperのsource_kindを保持 |
+| S:2609 | with_backing_at_stage | backing wrapperのsource_kindを保持（以前のNone固定を除去） |
+| A:33235 | with_navigation | 一般dispatcherのclassified_kind |
+| A:33761 | with_navigation | scan dispatcherのclassified_kind |
+| A:66185 | with_navigation | Some(scan)。種類引数Noneでも完了scanをDirectoryとして先に消費 |
+| S:2849 | with_navigation | currentness確認済みroot entry一致ならDirectory/File。不一致の子は拡張子だけなのでNone |
+| S:3059 | with_navigation | Smart gridのDirectory/File/PdfFile(proof)。Fileを落とさない |
+| S:2724 | begin_smart_child_preflight_with_source_kind | navigationからの種類を保持 |
+| S:3249 | 同上 | ContinueReadingの公開済みFile |
+| S:3312 | 同上 | 保存PDFを公開したproducerのFile |
+| S:3377 | 同上 | 変換ZIP backingのFile |
+| S:4601 | 同上 | 種類probeで観測したDirectory。Folder workerへ分岐 |
+| S:5181 | 同上 | offscreen prepared.itemsと実load_path一致ならDirectory/File。不一致aliasや未知の子はNone |
+| S:5236 | 同上 | PdfSource workerで確定したSome(source_kind) |
+
+Sのkindless child-preflight wrapperは撤去した。Directoryは同じFolder workerで消費し、
+同じ状態へ戻すためだけの再帰を使わない。test-only `begin_smart_physical_navigation` は製品表の対象外。
+
+| 固定一覧／required callsite | 呼び先 | 渡す証拠 |
+| --- | --- | --- |
+| N:307,318 | snapshot_load_and_open_with_scan | 完了scan＋Directory |
+| N:329 | snapshot_load_grid_with_scan | 完了scan＋Directory |
+| N:2334 | snapshot_load_and_open | 検証済みcache ZIPのFile |
+| N:2350 | snapshot_load_grid_with_scan | 検証済みcache ZIPのFile |
+| N:2543 | snapshot_load_and_open | 固定Fs leafの親Directory（leaf自身とは別の対象） |
+| N:2588 | snapshot_load_and_open | ZipImageのFile |
+| N:2641 | snapshot_load_and_open_with_scan | PdfPageのFile。plain PDFはmainでもこの直接経路を使う |
+| N:2678 | snapshot_load_and_open | entry kindがFolderならDirectory、ZipFile/PdfFileならFile |
+| N:2733 | snapshot_load_and_open_with_scan | 引数の種類を保持するdelegate |
+| N:2797 | snapshot_load_grid_with_scan | 同上 |
+| N:2763 | 種類付き一般owned受付 | 同上。完了scanがあればDirectoryを優先 |
+| N:3555 | snapshot_load_grid_with_scan | next-containerのentry kindからDirectory/File |
+| N:3144 | source_kind付きscan受付 | required PdfPage/ZipImageとcontainer path一致ならFile。それ以外のFs親pathにFileは推測しない |
+
+| 種類付き一般受付のcallsite | 入口・渡す証拠 |
+| --- | --- |
+| A:30154 | 一般reload。採用済みDocumentの実backing一致File、Directory優先 |
+| A:32662,32673のFullFeature分岐 | 既存is_file成功をFile、pre_scanをDirectoryとして保持。falseだけではDirectoryとしない |
+| A:39941,39960 | GridVirtual Direct/CollectionのZipFile/PdfFile行。File、Directory優先 |
+| A:3083,66702 | 通常グリッドのConvertibleArchive行。ContainerFile |
+| ui_main.rs:21077 | pointer操作のConvertibleArchive行。ContainerFile |
+| app/gamepad_input.rs:10662 | gamepadのConvertibleArchive行。ContainerFile |
+| app/archive_root_list_fallback.rs:201 | typed ConvertibleArchive意図。ContainerFile |
+| A:44585 | ZIP内directory行のFile |
+| A:73741 | detached ConvertibleArchiveの型付き入力。ContainerFile。分類完了の兄弟枝は既存kindを保持 |
+| ui_dialogs/archive_convert.rs:524,1403 | 公開済みcache ZIP／直接RAR backing。ContainerFileと既存root authority |
+| ui_dialogs/archive_convert.rs:1224 | 作成ZIPの親Directory |
+| app/startup_ops.rs:2190,2663付近 | resolverのOpenablePathKindを物理種別へ写し、mediaの新規／準備中別窓へ保持 |
+| app/startup_ops.rs:2343付近 | startup resolverのFile/Directoryを既存classified受付へ渡す |
+| app/startup_ops.rs:2140 | RARのFileを確認済みだがvolume/header proofが未完の専用分岐。Noneは従来のRAR確認を要求しPDF/EPUB loaderへ入らない |
+| A:32125 | worker分類完了のSome(kind)をclassified一般受付へ渡す |
+| A:32566 | DirectNavigationのclassified kind。未分類raw PDFはNone |
+| A:32942,32964,33035 | 一般／classified wrapperの種類を保持するdelegate |
+| A:73732 | detached ConvertibleArchiveの分類完了側。Some(kind)を保持 |
+| app/collection_navigation.rs:4403 | typed ConvertibleArchiveのFile |
+| N:2753 | 完了scan＋Directoryをclassified一般受付へ渡す |
+| A:32793 | PhysicalSourceKind付き公開wrapper。Directory/ContainerFile/PathOnlyを種類へ写し、既存owned本体へ委譲 |
+| A:33437 | root-authority付きscan wrapper。同じ写像、元のstage/claim/Loaded判定を保持 |
+
+RARのheader proofはFileというfilesystem種別とは別の資格であり、今回Fileだけで省略しない。
+上記の肯定Fileを持つPDF/EPUB入口はすべて種類付き受付へ接続した。
+
+| Noneを渡す一般wrapper／その実producer | 証拠を持たない理由・保持する処理 |
+| --- | --- |
+| A:31434→32700→32768→32808、scan-routeは31174→32826、両側32846→32868 | raw公開wrapperのdelegate。pathだけの要求はNoneを保持し、種類付きproducerはこのNone注入を通らない |
+| A:26141 | Directのpath入力／CollectionSourceの親一覧。対象の採用済みFile証拠を持たない。CollectionSource producerはcollection_grid.rs:1370 |
+| A:37593,41805 | Tag Backの保存path。現時点の実体種別なし |
+| A:31174（実caller36477） | play-test動画から親一覧への要求。対象Fileの証拠ではない。既存scan-routeのDirectory確認へ |
+| app/startup_list_restore.rs:482 | tray closeの親path／保存cursor。採用済みDocumentと同じkeyのFile証拠ではない |
+| app/release_checks.rs:212 | windows＋test-scriptの検証専用機能。受け取るpathだけで種類なし（cfg(test)ではない） |
+| A:33394→33413→33450→33468→33488→33509 | scan wrapperのdelegate連鎖。Some(pre_scan)ならDirectory、なければ下記producerからのraw path |
+| A:31170→load_folder、31193 | 保存path・検索path・本棚parent／temporary viewからの帰還。loader対象のFile証拠なし |
+| load_folderの製品caller A:37444,38012,38052,59189、app/location_jump.rs:30 | pathだけの移動。元itemやresolverのFile結果を持つ入口とは別 |
+| A:32639 | detached NativeZipPdf landingはis_dir=false＋形式候補。肯定的なFile証拠ではない |
+| A:39915 | GridFolder意図。Folder行のDirectoryを既存の同context/path判定から取得。Fileを与える入口ではない |
+| A:41784 | Favorites Back/Siblingの保存path。現時点のFile種類なし |
+| N:3144のFs target側 | 親一覧のpath。PdfPage/ZipImageに一致する場合のFileとは区別 |
+| A:29959,66251,66375,66440,66477,66504,73077、book_append_refresh.rs:352、collection_navigation.rs:4604、saved_group_actions.rs:157、N:3198 | Some(pre_scan)の完了Directoryを先に消費し、PDF source分類へ落ちない |
+
+上表のNoneは「肯定Fileを持ちながら未知PDFへ落とす」経路ではない。
+親pathとFileの対象key、形式hintと実体種別、RAR header資格を混同しない。
+
+| generic分類の全production callsite | producer／分類の理由（新しいPDF専用分類とは別） |
+| --- | --- |
+| A:28575 | 物理navigationのEPUB/変換書庫gate |
+| A:32499,32506 | DirectNavigation raw pathの同gate |
+| A:32922,32929 | 一般owned受付の同gate。File証拠があってもmasterからの形式確認を維持 |
+| A:33599,33606 | scan受付の同gate |
+| A:34712 | 通常Directoryのmanual-order読取準備。先行PDF/ZIP return通過後で、完了scanはDirectoryとしてDB読取へ |
+| A:38961 | CollectionPhysicalの保存path。同gate |
+| A:39571 | physical history/DFSの同gate |
+| A:58403 | Book bookmarkのcontainer path。同gate |
+| A:73395 | detached grid drag sourceの同gate。plain PDFは対象外 |
+| S:2945 | Smart gridの従来EPUB/変換書庫gate |
+| N:2261 | 固定ConvertibleArchiveのcache確認 |
+| N:2469 | 固定bookの従来形式gate。plain PDFは直接経路 |
+| A:31596,31622,31630,31643,31717,31737,31752 | 内部delegate。元continuation／navigation／proofを保持。独立producerではない |
+
+RemoteはAppの低位PDF loaderを呼ばず、別workerで実体Directory/Fileを確定する。
+ユーザーのraw未知PDF/EPUB、Smartの拡張子だけの子、未確定landingをFileに推測しない。
+File証拠がなく既存warm probeでも種類を確定できないPDFはPdfSourceへ残す。
+実在PDFで往復が増える了承済みの条件は、方向追従ON・保存した指定なし・File証拠なしである。
+通常raw EPUBのmasterからあるgeneric分類は、この条件とは別に維持する。
+
+追加回帰（製品の入力handler、または採用済みSmartのreload入口から検査）:
+- `pdf_grid_enter_and_double_click_keep_row_file_proof_418`
+- `extension_named_folder_grid_enter_and_double_click_remain_directory_418`
+- `smart_pdf_grid_enter_and_double_click_keep_row_file_proof_418`
+- `smart_document_reload_keeps_adopted_file_proof_418`
+- `smart_pdf_named_folder_grid_and_reload_keep_directory_proof_418`
+- `smart_dfs_keeps_root_file_proof_and_classifies_unknown_descendant_418`
+- `snapshot_pdf_file_and_page_keep_native_file_proof_418`
+- `non_main_required_pdf_page_keeps_file_proof_418`
+
+方向追従ON・保存binding/directionなしで、実PDFは即時native pending/Pdf preflight、分類ownerなしをassertする。
+同じ名前の実フォルダはDirectory／Folder preflightと通常画像一覧を検査し、未知の子はPdfSourceのままをassertする。
+入力testのegui pass出力を捨てる際はtextures_deltaをclearする。既存testの期待は弱めず、
+変更したhelperの全callerを更新する。テストを先に記述し、cargo禁止のためred/greenの実行確認は未実施。
+新しいUI同期I/O、wait/retry/sleep、pending状態、detached述語・viewport変更はない。
+実行での確認は設計担当が行う。cargo・製品起動・commitは未実施。
 
 残した拡張子判定の棚卸し（`is_open_as_container` / `is_virtual_folder` /
 `is_paged_document_path` と書庫拡張子判定を再検索）:

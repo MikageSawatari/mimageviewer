@@ -824,6 +824,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - 対応 2026-12-07 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 了承済みの未知PDF分類の条件外に、別ウィンドウEPUB descriptor・Legacy PDFパスワード再試行・非main/履歴抑制時の先頭containerでFile証拠を落とす退行を確認。型付き行/列挙結果/既存is_file成功を受付へ伝播し、Directoryを優先する。
   新しい同期I/O・Classifying受入れ・guard/retry・detached述語/viewport変更はない。変更範囲と合意状況をdetached-rework-plan §11、入口棚卸しとLegacyはPDF専用という調査訂正をbook-composition-plan §3.1へ記録。
   回帰: `detached_epub_descriptor_initial_and_continue_keep_file_proof_418`、`legacy_pdf_password_retry_keeps_enumerated_file_proof_418`、`non_main_first_epub_fallback_keeps_existing_file_stat_proof_418`、`extension_named_directory_proof_wins_on_document_open_418`。実行での確認は設計担当が行う。cargo・製品起動・commitは未実施。
+- 対応 2026-12-07 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 144860221の独立レビューREVISEの2件を確認。Smart reloadの早期return前に採用済みDocumentのFileを抽出し、通常/SmartのPdfFile行も保持する。Directoryを優先し、新しい同期I/Oは足さない。
+  全loader・分類・Smart navigation・None受付のproducerを再検索し、固定PdfFile/PdfPage・非main required・Smart DFS/root prepareの同型も修正。変換書庫/公開ZIPのFileとstartup resolver種別も伝播し、全callsiteの証拠/未知理由の表をbook-composition-plan §3.1へ差し替える。既存EPUB/変換書庫の形式分類・owner/stage/intentは維持。
+  回帰: `pdf_grid_enter_and_double_click_keep_row_file_proof_418`、`smart_document_reload_keeps_adopted_file_proof_418`、Smart grid/Directory/DFS・固定PDF・別context requiredの計8件。実行での確認は設計担当が行う。cargo・製品起動・commitは未実施。
 - 原因 (修正前のコード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子
