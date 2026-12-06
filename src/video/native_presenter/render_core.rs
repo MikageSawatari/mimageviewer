@@ -2381,7 +2381,12 @@ impl NativeRenderPreparation {
         let d3d11_ms = started.elapsed().as_secs_f64() * 1000.0;
         let overlay_started = Instant::now();
         if egui_overlay {
-            super::overlay_gpu::overlay_gpu_service().prepare_epoch()?;
+            if let Err(error) = super::overlay_gpu::overlay_gpu_service().prepare_epoch() {
+                crate::logger::log(format!(
+                    "native-presenter: overlay GPU prewarm failed; \
+                     continuing with attached overlay initialization: {error}"
+                ));
+            }
         }
         Ok(Self {
             device,

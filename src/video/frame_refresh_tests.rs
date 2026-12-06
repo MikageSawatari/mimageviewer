@@ -725,6 +725,7 @@ fn native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_s
         &mut timeline,
         &AtomicBool::new(false),
         false,
+        NativeVideoInitialVisibility::Visible,
         std::time::Instant::now(),
         |source, frames, frame| {
             prepare_native_initial_frame_visuals(
@@ -818,6 +819,7 @@ fn native_initial_prime_ordered_barrier_preserves_deferred_order_across_attempts
         &mut timeline,
         &AtomicBool::new(false),
         false,
+        NativeVideoInitialVisibility::Visible,
         std::time::Instant::now(),
         |source, frames, frame| {
             prepare_native_initial_frame_visuals(

@@ -3461,7 +3461,6 @@ impl NativeVideoOutput {
         let source_epoch = Arc::new(AtomicU64::new(0));
         #[cfg(feature = "test-script")]
         let native_ui_smoke_output_id = native_ui_smoke::allocate_output_id();
-        #[cfg(feature = "test-script")]
         let render_requested_source_epoch = Arc::clone(&source_epoch);
         let initial_vst3_available = config.vst3_available;
         let initial_checked = config.checked;
@@ -3543,7 +3542,6 @@ impl NativeVideoOutput {
                         thread_health,
                         #[cfg(feature = "test-script")]
                         native_ui_smoke_output_id,
-                        #[cfg(feature = "test-script")]
                         render_requested_source_epoch,
                     )
                 }));
@@ -5937,6 +5935,7 @@ enum NativeInitialPublishDecision {
     Wait,
     Primed,
     AudioOnly,
+    Hidden,
     VideoEnded,
     Deadline,
 }
@@ -5945,6 +5944,7 @@ enum NativeInitialPublishDecision {
 fn native_initial_publish_decision(
     primed: bool,
     audio_only: bool,
+    initial_visibility: NativeVideoInitialVisibility,
     video_ended: bool,
     elapsed: std::time::Duration,
 ) -> NativeInitialPublishDecision {
@@ -5952,6 +5952,8 @@ fn native_initial_publish_decision(
         NativeInitialPublishDecision::Primed
     } else if audio_only {
         NativeInitialPublishDecision::AudioOnly
+    } else if !initial_visibility.is_visible() {
+        NativeInitialPublishDecision::Hidden
     } else if video_ended {
         NativeInitialPublishDecision::VideoEnded
     } else if elapsed >= NATIVE_INITIAL_PRIME_LIMIT {
@@ -6099,17 +6101,35 @@ mod native_initial_startup_tests {
             for audio_only in [false, true] {
                 for video_ended in [false, true] {
                     assert_eq!(
-                        native_initial_publish_decision(true, audio_only, video_ended, elapsed),
+                        native_initial_publish_decision(
+                            true,
+                            audio_only,
+                            NativeVideoInitialVisibility::Visible,
+                            video_ended,
+                            elapsed,
+                        ),
                         Primed
                     );
                 }
                 assert_eq!(
-                    native_initial_publish_decision(false, true, audio_only, elapsed),
+                    native_initial_publish_decision(
+                        false,
+                        true,
+                        NativeVideoInitialVisibility::Visible,
+                        audio_only,
+                        elapsed,
+                    ),
                     AudioOnly
                 );
             }
             assert_eq!(
-                native_initial_publish_decision(false, false, true, elapsed),
+                native_initial_publish_decision(
+                    false,
+                    false,
+                    NativeVideoInitialVisibility::Visible,
+                    true,
+                    elapsed,
+                ),
                 VideoEnded
             );
         }
@@ -6117,17 +6137,30 @@ mod native_initial_startup_tests {
             native_initial_publish_decision(
                 false,
                 false,
+                NativeVideoInitialVisibility::Visible,
                 false,
                 NATIVE_INITIAL_PRIME_LIMIT - Duration::from_nanos(1),
             ),
             Wait
         );
         assert_eq!(
-            native_initial_publish_decision(false, false, false, NATIVE_INITIAL_PRIME_LIMIT),
+            native_initial_publish_decision(
+                false,
+                false,
+                NativeVideoInitialVisibility::Visible,
+                false,
+                NATIVE_INITIAL_PRIME_LIMIT,
+            ),
             Deadline
         );
         assert_eq!(
-            native_initial_publish_decision(false, false, false, Duration::from_millis(751)),
+            native_initial_publish_decision(
+                false,
+                false,
+                NativeVideoInitialVisibility::Visible,
+                false,
+                Duration::from_millis(751),
+            ),
             Deadline
         );
     }
@@ -6225,6 +6258,7 @@ mod native_initial_startup_tests {
     struct Publication {
         sink: PublicationSink,
         first: AtomicBool,
+        requested_epoch: AtomicU64,
         preview_clear: Option<Instant>,
         probe_logged: bool,
         summary_at: Instant,
@@ -6239,6 +6273,7 @@ mod native_initial_startup_tests {
             Self {
                 sink: PublicationSink::default(),
                 first: AtomicBool::new(false),
+                requested_epoch: AtomicU64::new(0),
                 preview_clear: None,
                 probe_logged: false,
                 summary_at: started,
@@ -6258,6 +6293,7 @@ mod native_initial_startup_tests {
                 source,
                 &mut self.sink,
                 timeline,
+                &self.requested_epoch,
                 &self.first,
                 &mut self.preview_clear,
                 &mut self.probe_logged,
@@ -6299,6 +6335,7 @@ mod native_initial_startup_tests {
             &mut timeline,
             &AtomicBool::new(false),
             false,
+            NativeVideoInitialVisibility::Visible,
             publication.started,
             |_, _, frame| {
                 submitted.push(frame.pts_secs);
@@ -6360,7 +6397,13 @@ mod native_initial_startup_tests {
         assert_eq!(drops, 0);
         let mut outcome = prime_outcome();
         outcome.copy_fence_value = 8;
-        let completion = NativePresentCompletion::new(outcome, Instant::now(), drops);
+        let completion = NativePresentCompletion::new(
+            outcome,
+            Instant::now(),
+            drops,
+            source.source_epoch,
+            frame.seek_serial,
+        );
         frames.commit_presented(frame, 8);
         publication.publish(completion, &mut source, &frames, &mut timeline);
         assert_eq!(publication.sink.samples, 2);
@@ -6413,6 +6456,7 @@ mod native_initial_startup_tests {
             &mut timeline,
             &cancel,
             false,
+            NativeVideoInitialVisibility::Visible,
             publication.started,
             |_, _, _| Ok((prime_outcome(), None)),
         )
@@ -6422,26 +6466,34 @@ mod native_initial_startup_tests {
             lease.frames.presentation,
             FramePresentationState::Visible { fence: 7, .. }
         ));
-        // Fence 7 has not completed. Cancel the fake Published wait, then use
-        // the production result boundary before dropping the frame owner.
+        // Fence 7 has not completed. Observe cancellation before entering the
+        // Published wait, then use the production result boundary before release.
         cancel.store(true, Ordering::Release);
-        let result: Result<(), String> = if cancel.load(Ordering::Acquire) {
-            Err("native window publish cancelled".to_string())
+        let result: Result<(), NativeInitialStartupError> = if cancel.load(Ordering::Acquire) {
+            Err(NativeInitialStartupError::Cancelled)
         } else {
             unreachable!()
         };
         drop(completion);
-        let result = finish_native_initial_startup((), result, |_| {
-            assert!(in_use.load(Ordering::Acquire));
-            assert_eq!(lease.frames.frame().unwrap().pts_secs, 1.0);
-            order.lock().unwrap().push("detach");
-            detached.store(true, Ordering::Release);
-        });
-        assert!(result.is_err());
+        let result = finish_native_initial_startup(
+            (),
+            result,
+            || order.lock().unwrap().push("shutdown"),
+            |_| {
+                assert!(in_use.load(Ordering::Acquire));
+                assert_eq!(lease.frames.frame().unwrap().pts_secs, 1.0);
+                order.lock().unwrap().push("detach");
+                detached.store(true, Ordering::Release);
+            },
+        );
+        assert!(result.unwrap().is_none());
         assert!(in_use.load(Ordering::Acquire));
         drop(lease);
         assert!(!in_use.load(Ordering::Acquire));
-        assert_eq!(*order.lock().unwrap(), vec!["detach", "frame_release"]);
+        assert_eq!(
+            *order.lock().unwrap(),
+            vec!["shutdown", "detach", "frame_release"]
+        );
         publication.assert_unpublished();
         assert!(timeline.is_pending_for_test());
         assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 0);
@@ -6467,6 +6519,7 @@ mod native_initial_startup_tests {
             &mut timeline,
             &AtomicBool::new(false),
             false,
+            NativeVideoInitialVisibility::Visible,
             publication.started,
             |_, _, frame| {
                 attempts.push(frame.pts_secs);
@@ -6499,6 +6552,183 @@ mod native_initial_startup_tests {
     }
 
     #[cfg(windows)]
+    fn assert_superseded_prime_does_not_publish(seek: bool) {
+        let (mut source, tx, events) = source_fixture();
+        // The old PTS is beyond the new target, so the old publication would
+        // overwrite a paused anchor even though the old serial cannot clear it.
+        tx.send(frame(0, 30.0)).unwrap();
+        let mut frames = NativeFrameOutputContext::new();
+        let mut publication = Publication::new();
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(publication.started, true);
+        let completion = prime_initial_native_frame(
+            &mut source,
+            &mut frames,
+            &mut timeline,
+            &AtomicBool::new(false),
+            false,
+            NativeVideoInitialVisibility::Visible,
+            publication.started,
+            |_, _, _| Ok((prime_outcome(), None)),
+        )
+        .unwrap()
+        .unwrap();
+        publication.assert_unpublished();
+        if seek {
+            source.clock.request_seek(10.0);
+            source.clock.set_paused_position(10.0);
+        } else {
+            // The render owner still holds source A while B is queued.
+            publication.requested_epoch.store(1, Ordering::Release);
+        }
+        publication.publish(completion, &mut source, &frames, &mut timeline);
+        publication.assert_unpublished();
+        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 0);
+        assert!(f64::from_bits(source.last_displayed_pts_bits.load(Ordering::Acquire)).is_nan());
+        assert_eq!(source.present_stats.presented, 0);
+        assert!(source.last_present_wall.is_none());
+        assert!(source.last_present_source_pts.is_none());
+        assert!(source.first_frame_event_last_epoch.is_none());
+        assert!(source.pending_first_frame_event.is_none());
+        assert!(events.is_empty());
+        assert!(timeline.is_pending_for_test());
+        assert_eq!(frames.frame().unwrap().pts_secs, 30.0);
+        assert!(matches!(
+            frames.presentation,
+            FramePresentationState::Visible { fence: 7, .. }
+        ));
+        assert_eq!(frames.retire_len(), 0);
+        if seek {
+            assert!(source.clock.is_seeking());
+            assert_eq!(source.clock.now_secs(), 10.0);
+            // Remove only the current override to observe the underlying anchor.
+            source
+                .clock
+                .clear_seek_target_override(source.clock.current_seek_serial());
+            assert_eq!(source.clock.now_secs(), 10.0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_prime_stale_source_does_not_publish_readiness() {
+        assert_superseded_prime_does_not_publish(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_prime_stale_seek_preserves_new_anchor_and_readiness() {
+        assert_superseded_prime_does_not_publish(true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_prime_hidden_open_does_not_submit_or_own_visible_frame() {
+        let (mut source, tx, events) = source_fixture();
+        tx.send(frame(0, 1.0)).unwrap();
+        let mut frames = NativeFrameOutputContext::new();
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), true);
+        let completion = prime_initial_native_frame(
+            &mut source,
+            &mut frames,
+            &mut timeline,
+            &AtomicBool::new(false),
+            false,
+            NativeVideoInitialVisibility::Hidden,
+            Instant::now(),
+            |_, _, _| panic!("hidden initial open must use the ordinary hidden-hold loop"),
+        )
+        .unwrap();
+        assert!(completion.is_none());
+        assert!(frames.frame().is_none());
+        assert!(source.queue.is_empty());
+        assert_eq!(source.video_rx.len(), 1);
+        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 0);
+        assert!(events.is_empty());
+        assert_eq!(
+            native_initial_publish_decision(
+                false,
+                false,
+                NativeVideoInitialVisibility::Hidden,
+                true,
+                NATIVE_INITIAL_PRIME_LIMIT,
+            ),
+            NativeInitialPublishDecision::Hidden
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_prime_cancel_is_successful_shutdown_without_publication() {
+        let (mut source, tx, events) = source_fixture();
+        tx.send(frame(0, 1.0)).unwrap();
+        let mut frames = NativeFrameOutputContext::new();
+        let publication = Publication::new();
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(publication.started, true);
+        let cancel = AtomicBool::new(false);
+        let mut attempts = 0;
+        let result = prime_initial_native_frame(
+            &mut source,
+            &mut frames,
+            &mut timeline,
+            &cancel,
+            false,
+            NativeVideoInitialVisibility::Visible,
+            publication.started,
+            |_, _, _| {
+                attempts += 1;
+                cancel.store(true, Ordering::Release);
+                Ok((prime_outcome(), None))
+            },
+        );
+        assert!(matches!(&result, Err(NativeInitialStartupError::Cancelled)));
+        assert_eq!(frames.frame().unwrap().pts_secs, 1.0);
+        let order = Mutex::new(Vec::new());
+        let run_result = finish_native_initial_startup(
+            (),
+            result,
+            || {
+                publication.first.store(false, Ordering::Release);
+                order.lock().unwrap().push("shutdown");
+            },
+            |_| {
+                assert!(!publication.first.load(Ordering::Acquire));
+                assert!(frames.frame().is_some());
+                order.lock().unwrap().push("detach");
+            },
+        )
+        .map(|completed| assert!(completed.is_none()));
+        drop(frames);
+        assert_eq!(run_result, Ok(()));
+        assert_eq!(*order.lock().unwrap(), vec!["shutdown", "detach"]);
+        assert_eq!(attempts, 1);
+        publication.assert_unpublished();
+        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 0);
+        assert_eq!(source.present_stats.presented, 0);
+        assert!(source.first_frame_event_last_epoch.is_none());
+        assert!(events.is_empty());
+        assert!(timeline.is_pending_for_test());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_initial_startup_pump_wait_error_is_not_cancellation() {
+        let error = "native window publish cancelled".to_string();
+        let result: Result<(), NativeInitialStartupError> = Err(error.clone().into());
+        let order = Mutex::new(Vec::new());
+        let result = finish_native_initial_startup(
+            (),
+            result,
+            || order.lock().unwrap().push("shutdown"),
+            |_| order.lock().unwrap().push("detach"),
+        );
+        assert_eq!(result, Err(error));
+        assert_eq!(*order.lock().unwrap(), vec!["detach"]);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn native_initial_prime_audio_deadline_terminal_and_cancel_do_not_submit() {
         for reason in ["audio", "deadline", "terminal", "cancel"] {
@@ -6520,6 +6750,7 @@ mod native_initial_startup_tests {
                 &mut timeline,
                 &AtomicBool::new(reason == "cancel"),
                 reason == "audio",
+                NativeVideoInitialVisibility::Visible,
                 started,
                 |_, _, _| panic!("early publication/cancel must not submit a frame"),
             );
@@ -7027,11 +7258,29 @@ impl NativePresentPublicationSink for native_presenter::NativeRenderCore {
     }
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+struct NativeFramePublicationIdentity {
+    source_epoch: u64,
+    seek_serial: u64,
+}
+
+#[cfg(windows)]
+fn native_frame_publication_is_current(
+    identity: NativeFramePublicationIdentity,
+    requested_source_epoch: &AtomicU64,
+    clock: &AvClock,
+) -> bool {
+    identity.source_epoch == requested_source_epoch.load(Ordering::Acquire)
+        && identity.seek_serial == clock.current_seek_serial()
+}
+
 /// A successful submission awaiting its transport-facing publication. The
 /// frame/fence owner is already in NativeFrameOutputContext. Initial open
 /// consumes this receipt after Published; normal playback consumes it at once.
 #[cfg(windows)]
 struct NativePresentCompletion {
+    identity: NativeFramePublicationIdentity,
     outcome: native_presenter::NativePresentOutcome,
     started: std::time::Instant,
     total_ms: f64,
@@ -7044,8 +7293,14 @@ impl NativePresentCompletion {
         outcome: native_presenter::NativePresentOutcome,
         started: std::time::Instant,
         late_drop_delta: u32,
+        source_epoch: u64,
+        seek_serial: u64,
     ) -> Self {
         Self {
+            identity: NativeFramePublicationIdentity {
+                source_epoch,
+                seek_serial,
+            },
             outcome,
             started,
             total_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -7063,6 +7318,7 @@ impl NativePresentCompletion {
         source: &mut PresenterSourceState,
         presenter: &mut impl NativePresentPublicationSink,
         startup_timeline: &mut native_startup_timeline::NativeStartupTimeline,
+        requested_source_epoch: &AtomicU64,
         first_presented_out: &AtomicBool,
         pending_navigation_preview_clear_at: &mut Option<std::time::Instant>,
         first_present_probe_logged: &mut bool,
@@ -7076,11 +7332,18 @@ impl NativePresentCompletion {
         use std::time::{Duration, Instant};
 
         let Self {
+            identity,
             outcome,
             started: present_t0,
             total_ms,
             late_drop_delta,
         } = self;
+        // A completed hidden submission may have been superseded while the
+        // pump showed/published the window. No readiness, clock or diagnostic
+        // publication may escape for that older source/seek.
+        if !native_frame_publication_is_current(identity, requested_source_epoch, &source.clock) {
+            return;
+        }
         let pts = frame.pts_secs;
         let serial = frame.seek_serial;
         startup_timeline.presented(&outcome);
@@ -7362,17 +7625,38 @@ fn discard_failed_native_present(frame: VideoFrame, error: &str) {
     native_reset_unpresented_frame(frame);
 }
 
+#[cfg(windows)]
+#[derive(Debug)]
+enum NativeInitialStartupError {
+    Cancelled,
+    Failed(String),
+}
+
+#[cfg(windows)]
+impl From<String> for NativeInitialStartupError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
 /// Every fallible initial-open step after prime returns through this boundary.
-/// On failure the core is detached while the caller still owns all copy leases.
+/// On early exit the core is detached while the caller owns all copy leases.
+/// Explicit cancellation shuts down normally; existing pump errors stay errors.
 #[cfg(windows)]
 fn finish_native_initial_startup<P, T>(
     presenter: P,
-    result: Result<T, String>,
+    result: Result<T, NativeInitialStartupError>,
+    shutdown: impl FnOnce(),
     detach: impl FnOnce(P),
-) -> Result<(P, T), String> {
+) -> Result<Option<(P, T)>, String> {
     match result {
-        Ok(value) => Ok((presenter, value)),
-        Err(error) => {
+        Ok(value) => Ok(Some((presenter, value))),
+        Err(NativeInitialStartupError::Cancelled) => {
+            shutdown();
+            detach(presenter);
+            Ok(None)
+        }
+        Err(NativeInitialStartupError::Failed(error)) => {
             detach(presenter);
             Err(error)
         }
@@ -7389,22 +7673,28 @@ fn prime_initial_native_frame(
     startup_timeline: &mut native_startup_timeline::NativeStartupTimeline,
     cancel: &AtomicBool,
     audio_only: bool,
+    initial_visibility: NativeVideoInitialVisibility,
     run_started: std::time::Instant,
     mut submit: impl FnMut(
         &mut PresenterSourceState,
         &mut NativeFrameOutputContext,
         &VideoFrame,
     ) -> Result<(native_presenter::NativePresentOutcome, Option<u64>), String>,
-) -> Result<Option<NativePresentCompletion>, String> {
+) -> Result<Option<NativePresentCompletion>, NativeInitialStartupError> {
     use native_startup_timeline::StartupMilestone;
     use std::time::{Duration, Instant};
 
     loop {
         if cancel.load(Ordering::Acquire) {
-            return Err("native window publish cancelled".to_string());
+            return Err(NativeInitialStartupError::Cancelled);
         }
-        if native_initial_publish_decision(false, audio_only, false, run_started.elapsed())
-            != NativeInitialPublishDecision::Wait
+        if native_initial_publish_decision(
+            false,
+            audio_only,
+            initial_visibility,
+            false,
+            run_started.elapsed(),
+        ) != NativeInitialPublishDecision::Wait
         {
             return Ok(None);
         }
@@ -7419,8 +7709,13 @@ fn prime_initial_native_frame(
             let started = Instant::now();
             match submit(source, frame_output, &frame) {
                 Ok((outcome, completed_fence)) => {
-                    let completion =
-                        NativePresentCompletion::new(outcome, started, late_drop_delta);
+                    let completion = NativePresentCompletion::new(
+                        outcome,
+                        started,
+                        late_drop_delta,
+                        source.source_epoch,
+                        frame.seek_serial,
+                    );
                     frame_output.commit_presented(frame, completion.outcome.copy_fence_value);
                     frame_output.retire_completed(completed_fence);
                     Some(completion)
@@ -7433,12 +7728,16 @@ fn prime_initial_native_frame(
         } else {
             None
         };
+        if cancel.load(Ordering::Acquire) {
+            return Err(NativeInitialStartupError::Cancelled);
+        }
         // Decoded EOS is published after the final enqueue. A disconnected
         // channel also covers decoder errors already visible to this consumer.
         let video_ended = native_initial_video_ended(source, disconnected);
         if native_initial_publish_decision(
             completion.is_some(),
             audio_only,
+            initial_visibility,
             video_ended,
             run_started.elapsed(),
         ) != NativeInitialPublishDecision::Wait
@@ -7474,7 +7773,7 @@ fn run_native_video_output(
     window_pump: &native_window_pump::NativeWindowPumpRenderClient,
     health: Arc<native_window_health::NativeWindowHealth>,
     #[cfg(feature = "test-script")] ui_smoke_output_id: native_ui_smoke::NativeUiSmokeOutputId,
-    #[cfg(feature = "test-script")] requested_source_epoch: Arc<AtomicU64>,
+    requested_source_epoch: Arc<AtomicU64>,
 ) -> Result<(), String> {
     use std::time::{Duration, Instant};
 
@@ -7730,7 +8029,7 @@ fn run_native_video_output(
     let mut frame_output = NativeFrameOutputContext::new();
     let mut deferred_transition_commands = std::collections::VecDeque::new();
     let mut desired_scale_apply_due = false;
-    let initial_setup = (|| -> Result<_, String> {
+    let initial_setup = (|| -> Result<_, NativeInitialStartupError> {
         startup_timeline.enter(StartupStage::InitialPrime);
         let initial_completion = prime_initial_native_frame(
             &mut source,
@@ -7738,6 +8037,7 @@ fn run_native_video_output(
             &mut startup_timeline,
             &cancel,
             config.audio_only,
+            config.initial_visibility,
             run_started,
             |source, frame_output, frame| {
                 prepare_native_initial_frame_visuals(
@@ -7790,6 +8090,9 @@ fn run_native_video_output(
                 Ok((outcome, presenter.copy_fence_completed_value()))
             },
         )?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(NativeInitialStartupError::Cancelled);
+        }
         startup_timeline.enter(StartupStage::PumpReady);
         window_pump.target_ready(
             cur_window_request,
@@ -7808,7 +8111,7 @@ fn run_native_video_output(
             Some(&mut startup_timeline),
         )?;
         if cancel.load(Ordering::Acquire) {
-            return Err("native window publish cancelled".to_string());
+            return Err(NativeInitialStartupError::Cancelled);
         }
         if let Some(completion) = initial_completion {
             let frame = frame_output
@@ -7819,6 +8122,7 @@ fn run_native_video_output(
                 &mut source,
                 &mut presenter,
                 &mut startup_timeline,
+                &requested_source_epoch,
                 &first_presented_out,
                 &mut pending_navigation_preview_clear_at,
                 &mut first_present_probe_logged,
@@ -7861,10 +8165,20 @@ fn run_native_video_output(
         #[cfg(not(feature = "test-script"))]
         Ok(())
     })();
-    let (mut presenter, initial_setup) =
-        finish_native_initial_startup(presenter, initial_setup, |presenter| {
+    let Some((mut presenter, initial_setup)) = finish_native_initial_startup(
+        presenter,
+        initial_setup,
+        || {
+            first_presented_out.store(false, Ordering::Release);
+            window_pump.shutdown(cur_window_request.saturating_add(1));
+        },
+        |presenter| {
             presenter.detach();
-        })?;
+        },
+    )?
+    else {
+        return Ok(());
+    };
     #[cfg(feature = "test-script")]
     let ui_smoke_render_publisher = initial_setup;
     #[cfg(not(feature = "test-script"))]
@@ -10450,14 +10764,20 @@ fn run_native_video_output(
             };
             match present_result {
                 Ok(outcome) => {
-                    let completion =
-                        NativePresentCompletion::new(outcome, present_t0, late_drop_delta);
+                    let completion = NativePresentCompletion::new(
+                        outcome,
+                        present_t0,
+                        late_drop_delta,
+                        source.source_epoch,
+                        serial,
+                    );
                     let copy_fence_value = completion.outcome.copy_fence_value;
                     completion.publish(
                         &frame,
                         &mut source,
                         &mut presenter,
                         &mut startup_timeline,
+                        &requested_source_epoch,
                         &first_presented_out,
                         &mut pending_navigation_preview_clear_at,
                         &mut first_present_probe_logged,
