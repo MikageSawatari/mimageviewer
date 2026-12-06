@@ -96,6 +96,59 @@ PDFのwarm placeholder/collection/smart-folder preflightも同じ取得要否を
 
 ## 本の列生成と抽出一覧（§1.242 G1）
 
+名前が `a.zip` / `a.pdf` / `a.epub` 等でも実ディレクトリは通常フォルダと同じ規則で扱う
+（§1.418、2026-12-05実装、未取り込み・実行未確認）。採用時の走査済み種別を
+`PhysicalSourceKind` で投影・ページ順固定へ渡し、拡張子から書庫・文書へ分類し直さない。
+画像本の自動設定・製本の資格は従来どおり。Remoteのdirectory走査と手動順も同じ判定を使う。
+採用後は既存の `SpreadPresentationSource` / `ProjectionRecipe` が一覧・snapshot・viewer contextと
+一緒に保持する由来を使う。走査前のパスだけの入口は `PathOnly` として従来の判定を保ち、
+UIから新しい同期ファイル照会は行わない。
+
+masterマージ時の接続（§1.418、2026-12-06、master c2ee3c3d7、未取り込み）:
+走査済み種類で算出した `spread_book_locked` をmasterの `SpreadBookClassification` と既定値で共有する。
+保存済みcontainerの復元は `current_spread_restore_inputs` / `resolve_optional` が採用済み分類と
+document方向を使うmasterの構造を保ち、旧import専用の計算へ戻さない。追加の属性照会は行わない。
+
+PDF読み込み入口の追補（§1.418、2026-12-05、未取り込み・実行未確認）:
+rawの `a.pdf` を文書と推測して列挙しない。走査済みDirectoryを優先し、未分類PDFは
+既存warm-cache metadataの結果を `OpenPathKind` / `PdfFileOpenProof` として形式分岐まで保持する。
+placeholderを使わない場合は既存分類workerで確認し、方向policyは再照会せずFile結果へ渡す。
+直接PDF/通常ロード/トレイ復帰/Smartで同じ種類規則を使う。Smartは種類確認もpreflight ownerに属し、
+採用済みnavigation entriesとScoped位置をFolderに揃える。実PDFの即時warm採用は維持する。
+種類未確定の時点ではbook intent化や現在のPDF receiver取消を行わない。
+UIの新しい同期metadata・cold catalog openは追加しない。
+
+既知Fileの継続（2026-12-06、未取り込み・実行未確認）:
+EPUBのPDF保存完了は `supply_smart_saved_epub_pdf` にFileの証拠を渡す。任意のwarm metadata照会に
+失敗しても既知Fileを消して未分類へ戻さず、warmなしのPDF preflight/verifierへ進む。
+属性取得でDirectory/Otherと判明した場合はその結果を優先し、未知パスにはFileを推測で与えない。
+変換PDFの読み込み先と元EPUBの論理ownerを分ける既存の契約・失敗通知は維持する。
+
+採用済みDocumentの再読込（2026-12-06、未取り込み・実行未確認）:
+metadata import等が通常の再読込を要求したとき、Document keyと実対象が一致し、採用済み種類が
+ContainerFileなら、既知Fileを汎用受付へ引き継ぐ。方向取得が必要なPDFでも不要な分類往復を追加しない。
+Directory優先・既存の受付/claim/alias/Reload intent・EPUB/書庫の分類規則を維持する。
+masterの `current_spread_restore_inputs` / `resolve_optional` は変更しない。
+
+既知Fileの再試行・別窓・先頭container（2026-12-07、未取り込み・実行未確認）:
+PdfFile/PdfPage由来の別窓descriptor、列挙済みLegacy PDFのパスワード再試行、
+先頭containerフォールバックの既存is_file成功を型付き受付へ渡す。同context/pathのDirectory証拠は優先する。
+EPUBへの新しい同期statは加えない。別窓の初回/再開は既存のLoaded要求を保ち、
+Classifyingを受け入れてAbortを隠す変更はしない。凍結中の変更範囲と合意状況はdetached-rework-plan §11。
+
+全入口監査の追補（2026-12-07、144860221レビュー対応、未取り込み・実行未確認）:
+上の採用済みDocumentのFile引継ぎは当初一般reloadだけで、Smartの早期returnで失われていた。
+同じ抽出をSmart分岐より前へ置き、実backing一致のFile／Directoryを渡す。
+通常/SmartのPdfFile行、固定PdfFile/PdfPage、required target、Smartのtyped rootにも証拠を保持する。
+未知のraw path・拡張子だけのSmart子は分類workerに残す。全production callsiteと
+File/Directory/未知の根拠はbook-composition-plan §3.1の表を正とする。
+変換書庫の形式確認・EPUBの従来generic分類は維持し、Fileという種別でRAR header資格を代用しない。
+
+独立レビューP2への追補（2026-12-05、未取り込み・実行未確認）:
+固定一覧の子で解除する物理一覧資格、通常の閲覧終了とtray格納時の帰路も
+`current_physical_source_kind` で採用済み種類を共有する。本扱いOFFの実フォルダは
+書庫のように親一覧へ出ず、通常フォルダと同じ一覧へ戻る。
+
 `app/book_materialization` が、安全性・種類policy・同名除去後の本の行を生成する。
 ZIPのroot、enter/back、DFS、評価履歴、しおりとRemoteは同じ直下ページ投影を使う。
 子folder/nested archiveのカテゴリ位置は各surfaceの従来規則を保持する。

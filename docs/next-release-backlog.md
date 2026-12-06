@@ -798,9 +798,45 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.418 名前に拡張子を含む実フォルダを、本の分類が書庫 / 文書として扱う — §1.417 のコードレビューで発見 (2026-10-23)
 
-- 状態: **修正済み・未取り込み (ブランチ fix-418-extension-folders、HEAD f63bdd9bc、レビュー ACCEPT)。2026-12-06 利用者決定で v5.14.0 には入れず、次の版以降の早い段階で取り込む** (変更が開く処理の中心に及び範囲が広い、修正中に開く処理の退行が 2 度出た、master と 2 ファイル競合、利用者報告のない不具合。取り込み時に競合を解き lib 全件を流す。方向追従 ON の一部入口で初回の分類往復が 1 回増える残課題はブランチ側の記録を参照)。コード調査 (Codex 独立レビュー、§1.417 第 1 回コードレビュー P2)。実行時の観測は未確認。
+- 状態: **修正済み・master との競合解消済み (master c2ee3c3d7、未取り込み)**。利用者決定で v5.15.0 に master へ取り込む。3a9b56642 で関連 nextest 2390 件すべて成功 (設計担当が実行)。競合解消と追加修正 (File 証拠の伝播・拒否順の復元) の独立レビュー (Sol / xhigh) は ACCEPT、detached の経路は構造的修正に合意 (AGREE)。実機での観測なし。
+- 競合解消 2026-12-06 (担当: 確認セッション、fix-418-extension-folders、未取り込み): master c2ee3c3d7 の auto-aspect reset cause・見開きの採用済み分類・container復元の resolve_optional 構造を保ち、走査で確定した PhysicalSourceKind を渡す。§1.897・§1.988 の master 側を保持する。
+  両側の plain_folder_spread 回帰を残し、全 page_order_locked_for_items 呼び出しと自動マージ部分を静的照合。今回 cargo・製品起動・commit は未実施。実行での確認は設計担当が行う。
 - 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。`ProjectionRecipe::for_physical` (`book_materialization.rs`) と `physical_page_order_locked` (app.rs) は拡張子だけで判定し、ディレクトリかどうかを見ない。§1.849 の 77773f47a で走査済みのディレクトリを分けたが、bb8fbfe2d で「§1.418 の先送りを維持」として取り消され、`book_preferred_loaded_extension_named_folders_do_not_write_or_record_undo` が今の挙動を固定している。直し方は採用時の走査済みの種類 (`folder_signature.is_some()`) を型で渡す形 (新しいファイル照会は不要)。直すと実フォルダ `x.zip` 等の見開きの既定・並べ替え・本を優先する評価・Remote の判定が変わるので相談。
-- 現状 (コード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 原因は `ProjectionRecipe::for_physical` / `physical_page_order_locked` の拡張子による再分類。採用済み走査の種類を `PhysicalSourceKind` で投影・並べ替え・Remoteへ渡す。
+  実フォルダは通常フォルダと同じ資格で扱い、既存の由来情報を再利用する。同期I/O・detached述語・viewport経路は追加・変更しない。
+  テスト: `physical_extension_named_directories_use_folder_scope_418`、`extension_named_directory_defaults_match_plain_folder_418`、`book_preferred_loaded_extension_named_folders_rate_page_like_plain_folders`、`remote_extension_named_directories_follow_plain_folder_policy_418`、空フォルダ再走査・手動順の回帰。
+  実行での確認は設計担当が行う。
+- レビュー対応 2026-12-05 (担当: 確認セッション、fix-418-extension-folders、未取り込み): 独立レビューREVISEの3件をコードで確認。captionのDirectory期待と旧hint補正fixtureを分離し、固定解除・通常close・同型のtray closeを採用済み種別へ接続。
+  固定解除の記録あり/なし、通常終了・tray終了の戻り先、旧caption hintの回帰を追加/拡張。拡張子判定を再検索し、残す形式hint・worker分類・PathOnly入口の理由を本の構成設計書に記録。
+  cargo・製品は実行せず、commitもしない。実行での確認は設計担当が行う。再レビュー未実施。
+- テスト修正 2026-12-05 (担当: 確認セッション、fix-418-extension-folders、未取り込み): 設計担当報告のHEAD 00a44cabd・626件中6失敗を確認。5件は種類判定後のhistory/direct scanが未採用のまま検査していたテスト側の問題。既存の全stage処理を再利用し、採用先一致も検査する。
+  Remoteの1件は通常フォルダにも既存のcanonical_image_book既定を使う仕様（web-remote-plan §12.27）とSingle期待の不一致。通常名を基準にmode/directionを比較し、sort lock・行順・本物ZIP対照は維持。6件ごとの原因とコード参照はbook-composition-plan §3.1。
+  製品コード・待ち時間・retry・sleepは変更しない。修正後のcargo・テスト・製品起動・commitは未実施。実行での確認は設計担当が行う。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): HEAD 98fc1e905の残存3失敗は製品側。PDFだけ分類workerを通らず、未分類のまま `is_paged_document_path` から文書列挙へ入るため、a.pdf実フォルダを採用しなかった。上のテスト側との判断を3件について訂正。
+  `prepare_pdf_open_source_kind` で既存warm metadataの種類を型として保持し、照会しない設定ではworkerで確定。通常/直接PDF/Smartの採用・履歴へDirectoryを渡し、実PDFのwarm即時表示・旧owner保持を維持する。
+  テスト: `pdf_named_directory_open_entries_use_source_kind_418`、`pdf_named_directory_classification_retains_incumbent_pdf_until_adoption_418`、`pdf_named_directory_smart_preflight_adopts_folder_navigation_kind_418`。残存3テストの期待・待ち方は変更しない。実行での確認は設計担当が行う。
+- 対応 2026-12-06 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 設計担当報告7ba14e2a2の364件中4失敗を切り分け。r4の変換PDF再開は `supply_smart_saved_epub_pdf` から既知Fileを渡さず未分類へ戻す退行。File証拠を渡し、任意warm probe失敗でも保持する。観測したDirectory/Otherは優先する。
+  新規2件は設定登録不足と自動完了fixtureの誤用を修正。既存collectionのZIP本fixtureへDirectoryを渡す誤りは63857f7fe由来でr4前にも存在し、ContainerFileへ修正する。既存のBook/順序/EPUB再開期待は弱めない。比較根拠はbook-composition-plan §3.1。
+  追加テスト: `known_pdf_file_cache_miss_preserves_type_and_directory_override_418`、`saved_epub_pdf_without_placeholders_keeps_pdf_preflight_418`。今回cargo・製品起動・commitは未実施。実行での確認は設計担当が行う。
+- 対応 2026-12-06 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 設計担当報告384180545の689件中3失敗は、方向追従OFFで実在しないPDFを渡すfixture。実在File・偽poolへ直し、即時Loadedと分類ownerなし、stale Smart/Collectionのpending/添付/履歴の期待を維持する。製品コードは変更しない。
+  対象: `epub_d10_off_pdf_open_policy_skips_spread_lookup`、`epub_published_stale_smart_owner_does_not_reopen_current_view`、`epub_published_stale_collection_reopen_preserves_other_pending_attachments`。実行での確認は設計担当が行う。
+  残課題: File証拠なし・方向追従ON・保存済み方向なしの実PDFは、r4で列挙前の分類往復が増える退行を確認（コード読み、時間未測定）。既知File伝播だけでは未知パスを解消できない。既存PDF workerへ種類確定を統合する構造案と所有境界をbook-composition-plan §3.1へ記録し、利用者指示に従い修正せず報告する。今回の3fixture修正で完了扱いにしない。
+- 対応 2026-12-06 (担当: 確認セッション、fix-418-extension-folders、未取り込み): 設計担当報告5e19f9005の830件中2失敗を切り分け。auto-aspectのnative段階fixtureへ作成済みFile証拠を渡し、raw分類を通るNavigation/Reload回帰も追加する。元の原因・履歴・初回確定期待は維持。
+  §1.430は採用済みDocumentのFile証拠をreload入口が落とす統合不足。対象key一致・ContainerFileの場合だけ汎用受付へ種類を渡し、masterのresolve_optional/復元入力・受付/claim/alias・Reload・Directory優先を保つ。既存の即時pending・方向取得期待は維持し、分類なしもassertする。
+  テスト: `auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons`、`auto_aspect_classified_document_keeps_open_and_refresh_reasons_418`、`spread1430_unknown_document_direction_reopens_only_after_binding_removal`。未知パスの残課題とは分ける。今回cargo・製品起動・commitは未実施。実行での確認は設計担当が行う。
+- 対応 2026-12-07 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 了承済みの未知PDF分類の条件外に、別ウィンドウEPUB descriptor・Legacy PDFパスワード再試行・非main/履歴抑制時の先頭containerでFile証拠を落とす退行を確認。型付き行/列挙結果/既存is_file成功を受付へ伝播し、Directoryを優先する。
+  新しい同期I/O・Classifying受入れ・guard/retry・detached述語/viewport変更はない。変更範囲と合意状況をdetached-rework-plan §11、入口棚卸しとLegacyはPDF専用という調査訂正をbook-composition-plan §3.1へ記録。
+  回帰: `detached_epub_descriptor_initial_and_continue_keep_file_proof_418`、`legacy_pdf_password_retry_keeps_enumerated_file_proof_418`、`non_main_first_epub_fallback_keeps_existing_file_stat_proof_418`、`extension_named_directory_proof_wins_on_document_open_418`。実行での確認は設計担当が行う。cargo・製品起動・commitは未実施。
+- 対応 2026-12-07 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 144860221の独立レビューREVISEの2件を確認。Smart reloadの早期return前に採用済みDocumentのFileを抽出し、通常/SmartのPdfFile行も保持する。Directoryを優先し、新しい同期I/Oは足さない。
+  全loader・分類・Smart navigation・None受付のproducerを再検索し、固定PdfFile/PdfPage・非main required・Smart DFS/root prepareの同型も修正。変換書庫/公開ZIPのFileとstartup resolver種別も伝播し、全callsiteの証拠/未知理由の表をbook-composition-plan §3.1へ差し替える。既存EPUB/変換書庫の形式分類・owner/stage/intentは維持。
+  回帰: `pdf_grid_enter_and_double_click_keep_row_file_proof_418`、`smart_document_reload_keeps_adopted_file_proof_418`、Smart grid/Directory/DFS・固定PDF・別context requiredの計8件。実行での確認は設計担当が行う。cargo・製品起動・commitは未実施。
+- 対応 2026-12-07 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 設計担当報告43f2c37ccの2157件中8失敗を切り分け。既存§1.940はr4の共通classified受付の拒否順の退行。種類確定後のFileTypeExcludedをscope/current-ownerより先へ戻し、未知PDFの分類とDirectory優先は維持する。
+  新規7件はfixture不足。test-only grid helperへ登録後の共通dispatcherを接続し、warmの採用完了・requiredの表示中readerを整える。DirectoryのClassifyingは通常走査と確認し、typed Directory continuationと採用後の期待もassertする。既存テストの期待は変更しない。
+  追加回帰: `excluded_unknown_pdf_classifies_directory_before_file_refusal_418`。各8件の根拠をbook-composition-plan §3.1へ記録。新しい同期I/O・待ち時間/retry/sleep・detached述語/viewport変更はない。実行での確認は設計担当が行う。cargo・製品起動・commitは未実施。
+- 対応 2026-12-07 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 設計担当報告5dc175362の2386件中4失敗を再調査。5回のbegin_pass/end_passが全てframe 0のままで、最初のProcessed(0)により後続クリックがui_main.rs:21253でNoneとなるfixture違反を特定。Enterは先頭double-clickのpanic後に未実行で、失敗観測とは扱わない。
+  成功例ratingnav649/section1473の手順に合わせrun_passでframeを進める。時刻・5batchは変えず、共通入口1回・Nav/Smart所有もassertし、4集約testを入力別8testへ分離。経路の全拒否条件と成功例の名前/参照はbook-composition-plan §3.1へ記録。期待は弱めない。
+  製品の拒否順・File/Directory・owner/stage/intent、同frame抑止は変更しない。今回cargo・製品起動・commitは未実施。実行での確認は設計担当が行う。
+- 原因 (修正前のコード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子
   (`is_paged_document_path` / `is_open_as_container`) で `Book(Archive)` / `Book(Document)` に分類する。

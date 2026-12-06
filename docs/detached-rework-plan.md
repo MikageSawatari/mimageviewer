@@ -1472,6 +1472,45 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   `top_bar_name_hover_stays_left_of_buttons_at_narrow_widths`、`top_bar_name_frame_partner_and_loading_keep_full_and_short`。
 - 合意: 「これは症状パッチではなく構造的修正である」に、設計担当 (ClaudeCode Opus、設計 r2 と実装の検収) と独立レビュー (GPT-6.1 Sol / xhigh、設計 r1・r2 と実装 r1・r2、2026-12-07 の実装 r2 で ACCEPT) の双方が合意した。detached の状態・寿命・遷移処理を増やさず、既存の `ViewerChromeSurface` (タイトルバーの有無の唯一の持ち主) の投影を pass の開始で読むだけ、という判断。
 
+### 2026-12-07: PDF/EPUB descriptorのFile証拠を読み込み受付へ渡す (§1.418)
+
+- 原因: PdfFile/PdfPageに由来する `ViewerContextDescriptor::Pdf` が、低位読み込みで種類不明へ戻っていた。
+  EPUBは方向追従OFF/ONともClassifyingとなり、初回構築のAbortまたは再開の終了に入る。
+  これは未知PDFについて伝えた追加分類の条件外の退行である（コード読み、実行未確認）。
+- 触れた範囲: `src/app.rs::load_detached_book_descriptor` のPdf枝から
+  `load_pdf_as_folder_owned_with_source_kind` へFileを渡す。初回構築と再開が共有するleafのみを接続し、
+  同context/pathのFolder行・採用済みDirectoryがあればそちらを優先する。
+  型付きproducerの証拠をconsumerへ運ぶ構造的修正であり、Classifyingの受入れ・guard・retryを足さない。
+- 既存のLoaded判定、commit/Abort/終了、detached述語、viewportの生成・配送・寿命、
+  placement、context切替の経路は変更しない。EPUBへの同期stat、pending/状態の追加もない。
+- 合意の状況: 利用者が上記の証拠伝播を明示指示。独立設計レビュー担当（Sol / xhigh）は
+  構造的修正であることに合意した。設計担当の合意・受入れは設計担当側で行う。
+  本記録は設計担当とレビュー担当の合意が両方成立済みという記録ではない。
+- 回帰: `detached_epub_descriptor_initial_and_continue_keep_file_proof_418`。
+  PdfFile/PdfPage由来・方向追従OFF/ONで初回と再開のLoaded、分類なし・Abort/Closingなし、
+  mainの行/generation保持を製品入口から検査する。eguiのpassは回さない。
+- 検証: cargo・製品起動・commitは利用者指示により未実施。実行確認と最終受入れは設計担当へ引き継ぐ。
+
+### 2026-12-07追補: 種類証拠の全入口監査 (§1.418、144860221レビュー対応)
+
+- 利用者報告: 144860221の独立レビューは構造的修正AGREE・実装REVISE。前記3経路の構造的修正は合意済み。
+  REVISEのSmart reload・PdfFile行と、全呼び出し棚卸しで確認した同型を追加修正する。
+- 追加で触れた別context関連leaf: snapshot_opsのrequired PdfPage/ZipImageと対象pathの一致からFileを渡す受付、
+  app.rsの型付きConvertibleArchiveの未分類受付、startup_opsのmedia別窓の初回／準備中受付。
+  startupは既存resolverのOpenablePathKindをFile/Directoryの型で保持し、bookmarkの形式だけでDirectoryに固定しない。
+  closureへ同じ型を渡す引数を追加し、既存mediaテストは実在親Directoryの証拠をfixtureに明示する。
+- 根拠: 型付きtarget/行／resolverが作った証拠をconsumerへ渡す構造的修正。
+  新しい同期stat、Classifying受入れ、guard/retry、pendingの追加はない。
+  detached述語、viewport生成・配送・寿命、context切替、placement、Abort/終了条件は変更しない。
+  既存EPUB/変換書庫のgeneric分類gate・owner/stage/intentも維持する。
+- 回帰: `non_main_required_pdf_page_keeps_file_proof_418` と既存startup/media・書庫入力の回帰。
+  全producer/consumerのcallsite表はbook-composition-plan §3.1。追加差分の静的独立レビューで指摘した
+  startupの種別固定をresolver由来へ修正済み。cargo・製品起動・commitは未実施。実行確認は設計担当が行う。
+- 合意の成立 (2026-12-07、master への取り込み時): 統括 (ClaudeCode Opus 5.5) が、上の 2 節の変更は
+  「症状パッチではなく構造的修正である」に合意した。差分は型付きの証拠 (`OpenPathKind::PdfFile`・`PhysicalSourceKind`) を
+  producer から consumer へ渡すもので、guard・retry・pending・同期 I/O を足していない。独立レビュー (Sol / xhigh) の
+  AGREE と合わせ、CLAUDE.md の detached 凍結規則の双方の合意がそろった。ブランチ側の関連 nextest 2390 件成功 (3a9b56642)。
+  実行時の挙動は未確認。
 
 ### 2026-12-05: 紙めくりの演出中に ROOT に届いたキーを ROOT の pass の中で処理する (§1.897)
 

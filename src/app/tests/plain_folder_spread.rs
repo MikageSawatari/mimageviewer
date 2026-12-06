@@ -80,6 +80,40 @@ fn reading(app: &App) -> (Mode, Flow, Direction) {
 }
 
 #[test]
+fn extension_named_directory_defaults_match_plain_folder_418() {
+    let mut app = phase_c_support::setup_app();
+    for enabled in [false, true] {
+        for book in [false, true] {
+            configure(&mut app, enabled, book);
+            app.settings.auto_fullscreen_zip_pdf = true;
+            let mut expected = None;
+            for name in ["plain", "a.zip", "a.cbz", "a.pdf", "a.epub", "a.rar"] {
+                let folder = make_folder(app.tmp.path(), &format!("{enabled}-{book}-{name}"));
+                app.load_folder(folder.clone());
+                app.finish_physical_navigation_for_test();
+                assert_eq!(app.current_folder.as_ref(), Some(&folder));
+                assert_eq!(app.page_order_locked_for_current_view(), book);
+                assert_eq!(
+                    app.projection_recipe,
+                    if book {
+                        book_materialization::ProjectionRecipe::Book(
+                            book_materialization::BookScope::ImageFolder(folder),
+                        )
+                    } else {
+                        book_materialization::ProjectionRecipe::OrdinaryList
+                    }
+                );
+                if let Some(expected) = expected {
+                    assert_eq!(reading(&app), expected);
+                } else {
+                    expected = Some(reading(&app));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn plain_folder_spread_install_uses_scan_and_does_not_persist_defaults() {
     let mut app = phase_c_support::setup_app();
     for (enabled, book, expected_mode, expected_flow) in [
@@ -101,7 +135,12 @@ fn plain_folder_spread_install_uses_scan_and_does_not_persist_defaults() {
             expected_mode.reading_direction().unwrap_or(Direction::Ltr)
         );
         assert_eq!(
-            app.page_order_locked_for_items(&folder, &app.items, PageOrderViewKind::Physical),
+            app.page_order_locked_for_items(
+                &folder,
+                &app.items,
+                PageOrderViewKind::Physical,
+                crate::app::PhysicalSourceKind::Directory,
+            ),
             book
         );
         assert_eq!(
@@ -288,6 +327,216 @@ fn plain_folder_spread_import_refresh_limits_opt_in_and_preserves_sibling_contex
             .get_state_with_fallback(&folder, None),
         crate::spread_db::StoredSpreadState::default()
     );
+}
+
+#[test]
+fn extension_named_directory_close_keeps_plain_folder_destination_418() {
+    for name in ["plain", "a.zip", "a.pdf", "a.epub", "a.cbz", "a.rar"] {
+        let mut app = phase_c_support::setup_app();
+        app.settings.auto_fullscreen_zip_pdf = true;
+        app.settings.auto_fullscreen_image_folders = false;
+        let folder = make_folder(app.tmp.path(), name);
+        for name in ["001.jpg", "002.jpg"] {
+            image::RgbImage::new(8, 16).save(folder.join(name)).unwrap();
+        }
+        app.load_folder(folder.clone());
+        app.finish_physical_navigation_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
+        app.open_fullscreen(0, HistoryTrigger::UserChosen);
+        assert!(app.fullscreen_idx.is_some(), "name={name}");
+        assert!(!app.auto_open_for_current_container(), "{name}");
+        assert_eq!(
+            app.handle_fullscreen_close_request(),
+            FullscreenCloseRequestOutcome::ClosedNow
+        );
+        assert!(app.take_pending_return_to_parent_nav().is_none());
+        assert!(app.fullscreen_idx.is_none());
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
+    }
+}
+
+#[test]
+fn pdf_named_directory_open_entries_use_source_kind_418() {
+    for follow_direction in [false, true] {
+        for entry in [
+            "folder",
+            "navigation",
+            "pdf",
+            "scanned",
+            "compiled",
+            "stale_row",
+        ] {
+            let mut app = phase_c_support::setup_app();
+            app.active_quick_folder_slot = None;
+            app.settings.auto_fullscreen_image_folders = false;
+            app.settings.follow_document_reading_direction = follow_direction;
+            let parent = app.tmp.path().join("sources");
+            let folder = parent.join("a.pdf");
+            std::fs::create_dir_all(&folder).unwrap();
+            let page = folder.join("page.png");
+            image::RgbImage::new(8, 16).save(&page).unwrap();
+            // A prior PDF cache row must not turn an actual directory into pages.
+            let stamp = std::fs::metadata(&folder).unwrap();
+            app.get_or_open_catalog(&parent)
+                .unwrap()
+                .set_pdf_meta(
+                    "a.pdf",
+                    crate::ui_helpers::mtime_secs(&stamp),
+                    stamp.len() as i64,
+                    2,
+                    false,
+                )
+                .unwrap();
+            if entry == "compiled" {
+                app.settings.book_root = Some(parent);
+            }
+            match entry {
+                "folder" | "compiled" => app.load_folder(folder.clone()),
+                "stale_row" => {
+                    app.install_new_items(vec![GridItem::PdfFile(folder.clone())], vec![None]);
+                    app.load_folder(folder.clone());
+                }
+                "navigation" => {
+                    app.settings
+                        .file_type_visibility
+                        .excluded_extensions
+                        .insert("pdf".into());
+                    let _ = app
+                        .load_folder_or_convert_archive_with_auto_fullscreen(folder.clone(), false);
+                }
+                "pdf" => {
+                    let _ = app.load_pdf_as_folder_owned(
+                        folder.clone(),
+                        OpenRequestOwner::Navigation,
+                        StartupListIntent::ExplicitList,
+                    );
+                }
+                "scanned" => {
+                    let scan =
+                        folder_scan::scan_directory_with_settings(&folder, &app.settings).unwrap();
+                    app.load_folder_with_scan(folder.clone(), Some(scan));
+                }
+                _ => unreachable!(),
+            }
+            // This test must never complete a native PDF enumeration for a directory.
+            assert!(
+                app.pdf_enumerate_pending.is_none(),
+                "entry={entry}, follow={follow_direction}"
+            );
+            app.finish_physical_navigation_for_test();
+            assert_eq!(app.current_folder.as_ref(), Some(&folder), "entry={entry}");
+            assert_eq!(app.items, [GridItem::Image(page)]);
+            assert_eq!(
+                app.current_physical_source_kind(),
+                PhysicalSourceKind::Directory
+            );
+            assert_eq!(
+                app.projection_recipe,
+                if entry == "compiled" {
+                    book_materialization::ProjectionRecipe::Book(
+                        book_materialization::BookScope::CompiledFolder(folder),
+                    )
+                } else {
+                    book_materialization::ProjectionRecipe::OrdinaryList
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn pdf_named_directory_classification_retains_incumbent_pdf_until_adoption_418() {
+    let mut app = phase_c_support::setup_app();
+    app.active_quick_folder_slot = None;
+    let parent = app.tmp.path().join("sources");
+    let folder = parent.join("a.pdf");
+    std::fs::create_dir_all(&folder).unwrap();
+    let page = folder.join("page.png");
+    image::RgbImage::new(8, 16).save(&page).unwrap();
+    let pdf = parent.join("warm.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+    let stamp = std::fs::metadata(&pdf).unwrap();
+    app.get_or_open_catalog(&parent)
+        .unwrap()
+        .set_pdf_meta(
+            "warm.pdf",
+            crate::ui_helpers::mtime_secs(&stamp),
+            stamp.len() as i64,
+            2,
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        app.load_pdf_as_folder_owned(
+            pdf.clone(),
+            OpenRequestOwner::Navigation,
+            StartupListIntent::ExplicitList,
+        ),
+        FolderOpenOutcome::Loaded
+    );
+    assert_eq!(app.current_folder.as_ref(), Some(&pdf));
+    // Observe fake-pool admission while keeping verification pending through adoption.
+    let source_job = pool.take();
+    app.finish_page_identity_preparation_for_test();
+    let rows = app.items.clone();
+    let source_cancel = app
+        .pdf_enumerate_pending
+        .as_deref()
+        .unwrap()
+        .2
+        .cancel
+        .clone();
+    app.settings.follow_document_reading_direction = true;
+    // Observe the production request before AppTestEnv's convenience loader settles it.
+    app.app.load_folder(folder.clone());
+    assert!(app.top_level_grid_view.open_path_classification().is_some());
+    assert_eq!(app.current_folder.as_ref(), Some(&pdf));
+    assert_eq!(app.items, rows);
+    assert!(!source_cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(std::sync::Arc::ptr_eq(
+        &source_cancel,
+        &app.pdf_enumerate_pending.as_deref().unwrap().2.cancel
+    ));
+    app.finish_physical_navigation_for_test();
+    assert_eq!(app.current_folder.as_ref(), Some(&folder));
+    assert_eq!(app.items, [GridItem::Image(page)]);
+    assert!(app.pdf_enumerate_pending.is_none());
+    source_job.complete(2);
+}
+
+#[test]
+fn known_pdf_file_cache_miss_preserves_type_and_directory_override_418() {
+    for follow_direction in [false, true] {
+        let mut app = phase_c_support::setup_app();
+        app.settings.follow_document_reading_direction = follow_direction;
+        // A completed conversion/file classifier already proved File. Optional warm-cache
+        // metadata failure must not turn its continuation back into an unclassified request.
+        let pdf = app.tmp.path().join("unavailable.pdf");
+        assert_eq!(
+            app.prepare_pdf_open_source_kind(&pdf, Some(OpenPathKind::File)),
+            Some(OpenPathKind::PdfFile(PdfFileOpenProof {
+                warm: None,
+                want_direction: follow_direction,
+            }))
+        );
+        assert_eq!(
+            app.prepare_pdf_open_source_kind(&pdf, None),
+            follow_direction.then_some(OpenPathKind::UnclassifiedPdf(PdfFileOpenProof {
+                warm: None,
+                want_direction: true,
+            }))
+        );
+        // When the existing probe succeeds, actual Directory remains authoritative even
+        // against a formerly classified File. No placeholder may be built from that stamp.
+        if !follow_direction {
+            std::fs::create_dir(&pdf).unwrap();
+            assert_eq!(
+                app.prepare_pdf_open_source_kind(&pdf, Some(OpenPathKind::File)),
+                Some(OpenPathKind::Directory)
+            );
+        }
+    }
 }
 
 #[test]
@@ -753,6 +1002,20 @@ fn spread1430_unknown_document_direction_reopens_only_after_binding_removal() {
             }
         ));
         assert_eq!(app.pdf_enumerate_pending.is_some(), removed);
+        // An already adopted Document is File evidence. Removing the binding must
+        // reach normal PDF enumeration immediately, without a classification roundtrip.
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+        if removed {
+            assert!(matches!(
+                app.pdf_enumerate_pending
+                    .as_deref()
+                    .map(|pending| &pending.5),
+                Some(PdfOpenPhase::ColdCandidate {
+                    auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
+                    ..
+                })
+            ));
+        }
     }
     // Observe the existing worker completion, so the scoped backend outlives the request.
     let pending = app.pdf_enumerate_pending.take().unwrap();

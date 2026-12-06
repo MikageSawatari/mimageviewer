@@ -2170,6 +2170,11 @@ impl App {
                 crate::folder_tree::OpenablePathKind::Directory
             );
         #[cfg(windows)]
+        let physical_source_kind = match resolution.kind {
+            crate::folder_tree::OpenablePathKind::Directory => super::PhysicalSourceKind::Directory,
+            crate::folder_tree::OpenablePathKind::File => super::PhysicalSourceKind::ContainerFile,
+        };
+        #[cfg(windows)]
         if matches!(source, StartupOpenPathSource::Bookmark)
             && self.navigation_scope.is_detached_physical()
             && self.active_detached_session.is_some_and(|session| {
@@ -2182,11 +2187,12 @@ impl App {
                 .and_then(crate::bookmark_browser::PendingBookmarkOpen::media)
                 .is_some()
             {
-                let outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                let outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
                     openable,
                     true,
                     owner.open_request_owner(),
                     super::StartupListIntent::PageContinuation,
+                    physical_source_kind,
                 );
                 if select_requested_file && matches!(outcome, FolderOpenOutcome::Loaded) {
                     self.open_startup_file_if_visible(
@@ -2254,6 +2260,7 @@ impl App {
                 &result.requested,
                 openable,
                 select_requested_file,
+                physical_source_kind,
             ) {
                 StartupOpenApplyOutcome::Opened
             } else {
@@ -2582,6 +2589,7 @@ impl App {
         requested: &Path,
         openable: PathBuf,
         select_requested_file: bool,
+        source_kind: super::PhysicalSourceKind,
     ) -> bool {
         let Some(pending) = self.bookmark_open_pending.take() else {
             return false;
@@ -2652,7 +2660,10 @@ impl App {
 
                 let outcome = app.with_detached_viewer_main_history_suppressed(|app| {
                     let outcome =
-                        app.load_folder_or_convert_archive_with_auto_fullscreen(openable, true);
+                        app.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
+                            openable, true, super::OpenRequestOwner::Navigation,
+                            super::StartupListIntent::container_open(true), source_kind,
+                        );
                     if select_requested_file && matches!(outcome, FolderOpenOutcome::Loaded) {
                         app.open_startup_file_if_visible(
                             requested,
@@ -5081,11 +5092,13 @@ mod tests {
                     restore_intent: StartupListIntent::ExplicitList,
                 },
                 "scan" => ClassifiedOpenContinuation::DirectScan {
-                    pre_scan: None,
+                    source: super::ClassifiedScanSource::Physical {
+                        pre_scan: None,
+                        root_grid_authority: None,
+                    },
                     owner: OpenRequestOwner::Navigation,
                     grid_effects: None,
                     restore_intent: StartupListIntent::ExplicitList,
-                    root_grid_authority: None,
                 },
                 "navigation" => ClassifiedOpenContinuation::DirectNavigation {
                     pre_scan: None,

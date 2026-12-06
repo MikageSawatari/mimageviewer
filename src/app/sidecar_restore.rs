@@ -6312,7 +6312,13 @@ mod tests {
             })
             .unwrap();
         let ctx = egui::Context::default();
-        assert!(app.open_bookmark_media_in_detached_context(&ctx, &media, folder.clone(), true));
+        assert!(app.open_bookmark_media_in_detached_context(
+            &ctx,
+            &media,
+            folder.clone(),
+            true,
+            super::super::PhysicalSourceKind::Directory
+        ));
         assert!(app.bookmark_view_state.is_none());
         let capture_main = |app: &App| {
             (
