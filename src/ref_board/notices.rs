@@ -88,10 +88,9 @@ impl NoticeSource {
             PlaceSource::Drop | PlaceSource::Paste | PlaceSource::Capture => {
                 match &request.position {
                     PlacePosition::Drop { point, .. } => Self::Placement(*point),
-                    PlacePosition::ExactRect { rect, .. } => Self::Placement(Point {
-                        x: rect.x,
-                        y: rect.y,
-                    }),
+                    PlacePosition::Capture { rect, monitor } => Self::Placement(
+                        super::geometry::capture_placement_origin(*rect, monitor.dpi),
+                    ),
                     PlacePosition::CursorMonitor(_) => Self::Board,
                 }
             }
@@ -134,10 +133,9 @@ impl NoticeSource {
                 Command::BeginCrop(edit) => Self::Item(edit.item),
                 Command::ReadClipboard { position, .. } => match position {
                     PlacePosition::Drop { point, .. } => Self::Placement(*point),
-                    PlacePosition::ExactRect { rect, .. } => Self::Placement(Point {
-                        x: rect.x,
-                        y: rect.y,
-                    }),
+                    PlacePosition::Capture { rect, monitor } => Self::Placement(
+                        super::geometry::capture_placement_origin(*rect, monitor.dpi),
+                    ),
                     PlacePosition::CursorMonitor(_) => Self::Board,
                 },
                 // Native board commands or gesture continuations without an
@@ -322,6 +320,51 @@ pub(crate) fn toast(
 mod tests {
     use super::*;
     use crate::ref_board::{hotkey::Hotkeys, service::HotkeyRegistration};
+
+    #[test]
+    fn capture_notice_sources_use_the_shared_offset_origin() {
+        use crate::ref_board::{
+            board_state::{Monitor, Origin, RequestId, Ticket},
+            geometry::Rect,
+            model::WorkspaceId,
+        };
+        let origin = Origin {
+            workspace: WorkspaceId(1),
+            ticket: Ticket(1),
+        };
+        let request = PlaceRequest {
+            id: RequestId(1),
+            source: PlaceSource::Capture,
+            origin: Some(origin),
+            position: PlacePosition::Capture {
+                rect: Rect {
+                    x: -100.0,
+                    y: -50.0,
+                    width: 80.0,
+                    height: 40.0,
+                },
+                monitor: Monitor {
+                    device: "capture".into(),
+                    work_rect: [-200, -100, 800, 600],
+                    dpi: 144,
+                },
+            },
+        };
+        let expected = NoticeSource::Placement(Point { x: -70.0, y: -20.0 });
+        assert_eq!(NoticeSource::placement(&request), expected);
+        assert_eq!(
+            NoticeSource::event(&Event::Command(Command::Place(request.clone()))),
+            expected
+        );
+        assert_eq!(
+            NoticeSource::event(&Event::Command(Command::ReadClipboard {
+                request: request.id,
+                origin,
+                position: request.position,
+            })),
+            expected
+        );
+    }
 
     #[test]
     fn producer_classification_and_delivery_table_matches_operation_origin() {

@@ -17,6 +17,29 @@ enum Entrance {
     ToolsMenu,
 }
 
+struct CapturePlacementScreens(Monitor);
+impl ScreenSource for CapturePlacementScreens {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        Ok(vec![self.0.clone()])
+    }
+    fn cursor_monitor(&mut self) -> Result<Monitor, String> {
+        Ok(self.0.clone())
+    }
+}
+fn capture_placement_fixture(monitor: Monitor) -> Fixture {
+    Fixture::with_placement_and_screens(
+        Placement {
+            x: monitor.work_rect[0] + 10,
+            y: monitor.work_rect[1] + 10,
+            scale: 1.0,
+            monitor_device: monitor.device.clone(),
+            monitor_work_rect: monitor.work_rect,
+            dpi: monitor.dpi,
+        },
+        Box::new(CapturePlacementScreens(monitor)),
+    )
+}
+
 fn pixels(width: u32, height: u32) -> Arc<Desktop> {
     Arc::new(Desktop {
         outputs: vec![Output {
@@ -184,13 +207,18 @@ fn install_history(f: &Fixture) -> (ExternalPreparation, mpsc::Receiver<SavedHis
 }
 
 #[test]
-fn all_three_capture_entrances_use_the_real_prepare_and_store_with_exact_large_selection() {
+fn all_three_capture_entrances_use_the_real_prepare_and_store_with_offset_large_selection() {
     for entrance in [
         Entrance::DirectHotkey,
         Entrance::NativeMenu,
         Entrance::ToolsMenu,
     ] {
-        let f = Fixture::new();
+        let monitor = Monitor {
+            device: "capture-wide".into(),
+            work_rect: [-9000, -10, 1000, 890],
+            dpi: 144,
+        };
+        let f = capture_placement_fixture(monitor.clone());
         let (preparation, history) = install_history(&f);
         let root = f.temp.path().join("history-at-confirmation");
         let unused = f.temp.path().join("history-after-confirmation");
@@ -222,12 +250,12 @@ fn all_three_capture_entrances_use_the_real_prepare_and_store_with_exact_large_s
         let accepted = preparation.wait(&f);
         assert_eq!(accepted.workspace, f.workspace, "{entrance:?}");
         assert_eq!(accepted.request.source, PlaceSource::Capture);
-        let PlacePosition::ExactRect {
+        let PlacePosition::Capture {
             rect: exact,
-            monitor,
+            monitor: accepted_monitor,
         } = accepted.request.position
         else {
-            panic!("capture must keep its exact physical rectangle");
+            panic!("capture placement must retain its original selection metadata");
         };
         assert_eq!(
             exact,
@@ -238,9 +266,9 @@ fn all_three_capture_entrances_use_the_real_prepare_and_store_with_exact_large_s
                 height: 2.0
             }
         );
-        assert!(
-            !monitor.device.is_empty(),
-            "driver resolves the actual monitor"
+        assert_eq!(
+            accepted_monitor, monitor,
+            "driver resolves the selection center monitor"
         );
         let history_file = history.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(history_file.request.kind, image_history::Kind::Capture);
@@ -266,7 +294,7 @@ fn all_three_capture_entrances_use_the_real_prepare_and_store_with_exact_large_s
             .unwrap();
         let stored = store.load_image(row.image_hash).unwrap().unwrap();
         assert_eq!((stored.meta.width, stored.meta.height), (8192, 2));
-        assert_eq!((row.placement.x, row.placement.y), (-8999, -9));
+        assert_eq!((row.placement.x, row.placement.y), (-8969, 21));
         assert!((row.placement.scale * 8192.0 - 8193.0).abs() < 1e-8);
         assert!(
             std::sync::Weak::ptr_eq(
@@ -294,6 +322,169 @@ fn all_three_capture_entrances_use_the_real_prepare_and_store_with_exact_large_s
             history.try_recv().is_err(),
             "Duplicate never saves capture history"
         );
+    }
+}
+
+#[test]
+fn capture_placement_staggers_fits_and_preserves_physical_size_on_dpi_and_negative_monitors() {
+    let cases = [
+        (
+            [0, 0, 400, 300],
+            96,
+            CaptureRect {
+                x: 30,
+                y: 40,
+                width: 80,
+                height: 40,
+            },
+            Rect {
+                x: 50.0,
+                y: 60.0,
+                width: 80.0,
+                height: 40.0,
+            },
+            1.0,
+            80,
+        ),
+        (
+            [0, 0, 400, 300],
+            96,
+            CaptureRect {
+                x: 310,
+                y: 250,
+                width: 80,
+                height: 40,
+            },
+            Rect {
+                x: 320.0,
+                y: 260.0,
+                width: 80.0,
+                height: 40.0,
+            },
+            1.0,
+            80,
+        ),
+        (
+            [0, 0, 400, 300],
+            96,
+            CaptureRect {
+                x: 0,
+                y: 0,
+                width: 600,
+                height: 360,
+            },
+            Rect {
+                x: 0.0,
+                y: 20.0,
+                width: 400.0,
+                height: 240.0,
+            },
+            2.0 / 3.0,
+            600,
+        ),
+        (
+            [-600, -400, 0, 0],
+            96,
+            CaptureRect {
+                x: -500,
+                y: -300,
+                width: 100,
+                height: 80,
+            },
+            Rect {
+                x: -480.0,
+                y: -280.0,
+                width: 100.0,
+                height: 80.0,
+            },
+            1.0,
+            100,
+        ),
+        (
+            [-600, -400, 0, 0],
+            144,
+            CaptureRect {
+                x: -500,
+                y: -300,
+                width: 100,
+                height: 80,
+            },
+            Rect {
+                x: -470.0,
+                y: -270.0,
+                width: 100.0,
+                height: 80.0,
+            },
+            1.0,
+            100,
+        ),
+        (
+            [0, 0, 1200, 900],
+            144,
+            CaptureRect {
+                x: 0,
+                y: 0,
+                width: 8193,
+                height: 2,
+            },
+            Rect {
+                x: 0.0,
+                y: 30.0,
+                width: 1200.0,
+                height: 2.0 * 1200.0 / 8192.0,
+            },
+            1200.0 / 8192.0,
+            8192,
+        ),
+    ];
+    for (work, dpi, selection, expected, scale, saved_width) in cases {
+        let monitor = Monitor {
+            device: format!("capture-{dpi}-{}", work[0]),
+            work_rect: work,
+            dpi,
+        };
+        let f = capture_placement_fixture(monitor.clone());
+        assert!(
+            f.driver
+                .service
+                .send(ServiceCommand::ApplyHistory(Config::Disabled))
+        );
+        f.driver.drive();
+        let preparation = ExternalPreparation::install(&f);
+        let mut desktop = pixels(selection.width, selection.height);
+        Arc::get_mut(&mut desktop).unwrap().outputs[0].rect = selection;
+        let request = show(&f, Entrance::ToolsMenu, desktop);
+        select(&f, request, selection);
+        let accepted = preparation.wait(&f);
+        assert!(
+            matches!(accepted.request.position,PlacePosition::Capture { monitor: ref current,.. } if current==&monitor)
+        );
+        let store = Store::open_at(&f.temp.path().join(DB_NAME)).unwrap();
+        let row = store
+            .load_items(f.workspace)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id != f.item)
+            .unwrap();
+        let stored = store.load_image(row.image_hash).unwrap().unwrap();
+        assert_eq!(
+            (stored.meta.width, stored.meta.height),
+            (saved_width, selection.height)
+        );
+        assert_eq!(
+            (row.placement.x, row.placement.y),
+            (expected.x as i32, expected.y as i32)
+        );
+        assert!((row.placement.scale - scale).abs() < 1e-12);
+        assert!((f64::from(stored.meta.width) * row.placement.scale - expected.width).abs() < 1e-8);
+        assert!(
+            (f64::from(stored.meta.height) * row.placement.scale - expected.height).abs() < 1e-8
+        );
+        assert_eq!(row.placement.monitor_device, monitor.device);
+        assert_eq!(row.placement.monitor_work_rect, monitor.work_rect);
+        assert_eq!(row.placement.dpi, monitor.dpi);
+        assert_eq!(capture_request(&f), None);
+        assert!(!f.driver.has_panicked());
     }
 }
 

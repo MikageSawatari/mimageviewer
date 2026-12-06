@@ -2814,6 +2814,14 @@ UI 文言・Win32 定数の追加なし。前提とコードの食い違いな�
 未確認: コンパイル・テスト、実 GPU / DWM 上の Ctrl 切り抜き・C 編集・通常 resize の見え方と perf。
 Win32 の rect と DComp の中身の同時反映は保証しない。残るずれは今回の中間描画の除去とは分けて実機で判断する。
 
+**左辺・上辺の Ctrl 切り抜きのちらつき (2026-12-06、見送り)。** 利用者の試用 (`a53cbdc9a`) で「右下をもってリサイズするとちらつかないが、左上だとちらつく」と報告された
+(利用者は「複雑な実装にしてまで回避する必要はない、簡単に直せないなら現状でよい」)。コードでは、位置と大きさは `WindowOp::SetWindow` の 1 回の `SetWindowPos` で変え、
+描画と Commit は本節の修正で付箋 1 枚につき 1 回になっている。残る原因は `brief-fusen-975-crop-flicker.md` §2.2 のとおり、窓の rect (win32k → DWM) と
+DComp の中身 (surface の作り直し・描画・Commit) が別経路で DWM に届き、同じ合成フレームに揃う保証がないこと。左辺・上辺では窓の原点が動くため、ずれた 1 フレームで
+古い中身が新しい原点に描かれて画像が跳ねて見え、右下では原点が動かないので目立たない。小さく直せる余地 (更新の束ね) はもう無く、残る手は
+ドラッグ中に窓を固定する (§3.3、新しい状態と hit test・DPI の規則が増える)、反映を待つ (`DwmFlush` / commit 完了待ち = 症状パッチ)、surface の作り直しを減らす (§3.2、
+ずれを縮めるだけで同期は保証しない) のいずれかで、どれも利用者の言う「簡単に直せる」範囲を超えるため、現状のままとする。
+
 ### 14.17 B: 付箋のメモ (2026-12-06)
 
 正本 `brief-fusen-975-capture-and-memo.md` §4・§5〜6・§9 と設計レビュー原文を読み、§9 を優先した実装記録。
@@ -3276,7 +3284,7 @@ UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hot
 | メニューの一時画像 | prefetch は配置依頼ではなく、取得結果 → native メニューのローカル Arc として保持する。Clipboard が処理中でもメニューの事前取得は行うが、Capture の選択は受付表で無効。取り込みを選んだ場合だけ adapter の要求 ID 付き seed を経て共有資源枠へ移す。それ以外はメニュー終了で最後の参照を落とし、worker/FIFO/deferred に置かない。seed は採用・拒否・取消・cleanup で解放する |
 | 9.3 DXGI | adapter ごとに D3D11 device、output ごとに duplication を作り、worker 内だけで取得・解放する。DuplicateOutput 後、出力ごとの一つの 1000ms の期限内で AcquireNextFrame を呼ぶ。各待機は残り時間以下・最大250ms。全体の世代に加え、直接取り込みは capture_is_current(request)、メニューは当該 MenuSession の寿命を、列挙・各待機の前後・読出し・出力間・完了で共通の判定から確認する。LastPresentTime != 0 の frame だけを読み、0 は texture を読まず ReleaseFrame して次を待つ。WAIT_TIMEOUT も期限内だけ継続し、期限切れ・他のエラーは取得失敗。期限延長・duplication の再作成はしない。BGRA8 UNORM 以外は拒否し、別方式へ切り替えない。RowPitch・rotation・負座標は純粋関数で検査。取得前後の output rect/rotation を照合し、取得後の WM_DISPLAYCHANGE でも選択/事前取得中のメニューを取り消す |
 | 9.3 重ね窓 | モニター全面の物理 rect は rcWork と別の CaptureRect。GDI の静止 DIB を一度作り、旧・新選択の暗部/画像/1px白枠が変わる領域だけを無効化する。初回を含む描画は rcPaint サイズの一時メモリ DC/bitmap で完成させ、窓 DC へ最後に一度だけ転送する。native は物理座標の Down/Move/Up/Cancel/構成変更/失敗を post するだけで、WndProc 内で drive しない。CaptureSelect の開始効果で通知とヒントを実際に隠し、選択中の新しい通知も表示しない。受付済み Added/Raised が topmost の画像・メモを作る場合も、既存の WM_WINDOWPOSCHANGED の置き直し境界で選択中の Capture overlay を最上位へ戻す (focus は変更しない)。論理終了は即時。押下を所有する native 入力窓は共通の Draining 寿命へ移し、対応 UP を処理してから破棄する (第2回の対応参照) |
-| 9.3 確定・配置 | 開始モニターの半開 rect 内で選択を clamp。Esc・右ボタンの解放・ゼロ面積は取消。左右 DOWN では確定/取消による窓の破棄を行わず、UP を overlay が処理してから post する。確定後、prepare worker で選択部分だけ BGRA→RGBA とし、PNG を経由しない。Driver が対象の現モニター情報を収集し、ExactRect は初期縮小/clamp を通さず物理位置を保つ。8192 超は従来の store 縮小と等方 scale を用い、他辺の丸め誤差を許す |
+| 9.3 確定・配置 | 開始モニターの半開 rect 内で選択を clamp。Esc・右ボタンの解放・ゼロ面積は取消。左右 DOWN では確定/取消による窓の破棄を行わず、UP を overlay が処理してから post する。確定後、prepare worker で選択部分だけ BGRA→RGBA とし、PNG を経由しない。Driver が選択中心の現モニター情報を固定する。PlacePosition::Capture は選択左上を staggered_point の index 1 (20 logical px、144 DPI なら30 physical px) で右下にずらし、clamp_initial_placement でその作業領域へ収める。通常は物理1:1、作業領域より大きい場合だけ縮め、1/3への初期縮小は通さない。8192 超は従来の store 縮小と等方 scale を用い、他辺の丸め誤差を許す |
 | D との接続 | CaptureUp の採用効果を adapter が受けた時点で設定・地方時・Kind::Capture を固定する。prepare の現在 token 下で展開成功を採用し、元 RGBA の Arc を store と履歴で共有する。deliver → 保存 → ACK の順は D のまま。キャンセルした選択・メニューの未使用画像は履歴にならない |
 | 失敗 | 取得・overlay 作成/描画・prepare の失敗は製品 logger と既存 PreparationFailed 通知を一度出して終端。取消と失効は無通知。新しい再試行・遅延・board/App の待機・方式の fallback は加えない。失効した native callback の失敗も新しい要求へ通知しない。取得返信も既存の NoticeSource を運び、Tools の取得失敗は MainWindow、ホットキー/選択画面の失敗は Board へ通知する |
 
@@ -3331,7 +3339,7 @@ ref_board::prepare_worker::capture_resource_tests::capture_cancel_releases_pixel
 ref_board::prepare_worker::capture_resource_tests::capture_crops_physical_negative_coordinates_directly_to_rgba
 ref_board::prepare_worker::capture_resource_tests::queued_capture_releases_pixels_while_an_older_store_ack_is_blocked
 ref_board::prepare_worker::capture_resource_tests::confirmed_capture_history_shares_only_the_selected_rgba
-ref_board::board_thread::driver::contracts::captures::all_three_capture_entrances_use_the_real_prepare_and_store_with_exact_large_selection
+ref_board::board_thread::driver::contracts::captures::all_three_capture_entrances_use_the_real_prepare_and_store_with_offset_large_selection
 ref_board::board_thread::driver::contracts::captures::native_menu_waits_for_the_acquired_frame_and_discards_unused_pixels_on_exit
 ref_board::board_thread::driver::contracts::captures::selection_rejects_new_input_without_replaying_it_after_cancel
 ref_board::board_thread::driver::contracts::captures::canceled_acquisition_keeps_physical_permit_and_late_reply_cannot_restore_selection
@@ -3345,8 +3353,8 @@ ref_board::board_thread::driver::contracts::captures::display_changes_before_men
 ref_board::board_thread::driver::contracts::captures::accepted_main_placement_store_reply_progresses_during_capture_selection
 ref_board::board_thread::driver::contracts::captures::capture_select_hides_feedback_and_native_failure_notifies_once_but_stale_failure_is_silent
 ref_board::board_thread::driver::contracts::captures::capture_worker_spawn_failure_or_panic_finishes_once_and_allows_the_next_request
-ref_board::geometry::capture_tests::exact_capture_keeps_negative_physical_position_without_initial_clamp
-ref_board::geometry::capture_tests::capture_store_resize_retains_uniform_scale_and_allows_rounding_of_the_other_edge
+ref_board::geometry::capture_tests::capture_offsets_one_step_at_physical_scale_on_normal_and_negative_monitors
+ref_board::geometry::capture_tests::capture_store_resize_preserves_uniform_scale_before_work_area_fitting
 ref_board::board_menu::tests::shortcuts_use_only_successful_snapshot_registrations_including_capture
 ref_board::board_menu::tests::only_enabled_capture_reaches_os_registration
 ref_board::board_menu::tests::capture_row_uses_shared_admission_and_service_command_after_settings_separator
@@ -3568,6 +3576,43 @@ nextest filter: `test(/ref_board::capture_overlay_paint::/) | test(/ref_board::c
 引数なし cargo fmt とソース/差分の静的確認のみ実施する。ビルド・テスト・製品起動・コミットは行わない。
 未確認: 実機の混在 DPI/複数モニターでのちらつきの改善、GDI の描画・メモリ/時間の実測。
 追加の UI 文言と Cargo feature はない。
+
+#### 取り込み後の置き方 (2026-12-06、利用者決定)
+
+利用者の「元の画面と重なり、何が起きたか認識しづらい」という報告を受け、選択左上から右下へ
+ドロップの1段分ずらして置く案を採用した。同じ位置へ重ねる動作がなくなることは説明済み。
+「同じ位置のまま最初のクリックまで枠を出す」案は、付箋ごとの未クリック状態と、隠す・切替・
+見るだけ・削除との状態の組み合わせが増えるため採らない。
+
+- `PlacePosition::ExactRect` を `Capture { rect, monitor }` へ変更。rect は元の選択範囲を保持し、
+  monitor は選択中心で取得した作業領域とDPIをそのまま運ぶ。
+- `geometry::capture_placement_origin` は `drop_input::staggered_point` の index 1 を共用する。
+  `capture_placement` は8192保存後も元の物理寸法になる等方倍率を求め、その原点・倍率を
+  ドロップ/貼り付けと同じ `clamp_initial_placement` へ渡す。通常は同じ大きさ、右下端では位置を戻し、
+  作業領域より大きい場合だけ縮める。全作業領域に近い選択ではずれが残らない場合もある。
+- 通知も共通のずらした原点を基準とする (ドロップ同様、最終clamp前の点)。保存するモニター・DPIと
+  画像の8192保存規則・履歴画素は変更しない。選択画面の描画・入力・取得には触れない。
+- 変更: `board_state.rs` / `board_driver.rs` / `board_thread.rs` / `geometry.rs` / `notices.rs`、
+  `board_capture_contract_tests.rs`、本節とマニュアル `htdocs/mimageviewer/manual/ref-board.html`。
+  マニュアルの置き方一覧・取り込みの導入と手順を、右下へのずらしと画面内への調整の説明へ更新。
+
+追加/変更テスト (未実行):
+
+```text
+ref_board::geometry::capture_tests::capture_offsets_one_step_at_physical_scale_on_normal_and_negative_monitors
+ref_board::geometry::capture_tests::capture_placement_clamps_edges_and_shrinks_only_if_larger_than_work_area
+ref_board::geometry::capture_tests::capture_store_resize_preserves_uniform_scale_before_work_area_fitting
+ref_board::notices::tests::capture_notice_sources_use_the_shared_offset_origin
+ref_board::board_thread::driver::contracts::captures::all_three_capture_entrances_use_the_real_prepare_and_store_with_offset_large_selection
+ref_board::board_thread::driver::contracts::captures::capture_placement_staggers_fits_and_preserves_physical_size_on_dpi_and_negative_monitors
+```
+
+本番Driver・prepare/store workerを通し、通常・端・大き過ぎる選択・負座標・144 DPIの30px移動・
+8192超の縮小を検査する。既存の3入口の履歴テストも、元の画像・共有所有・履歴日時の検査を保ったまま
+新しい位置の期待へ更新し、実際の選択中心を含むモニターをfake ScreenSourceへ渡す。
+nextest filter: `test(/ref_board::geometry::capture_tests::/) | test(/ref_board::notices::tests::/) | test(/ref_board::board_thread::driver::contracts::captures::/)`。
+引数なし cargo fmt とソース/差分の静的確認のみ。ビルド・テスト・実機確認・コミットは未実施。
+UI文字列とCargo featureの変更はなく、glyph検査は不要。実機での置き方の見え方は未確認。
 
 ## 15. 実装前のスパイク (未確認事項)
 

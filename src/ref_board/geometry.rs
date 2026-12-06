@@ -2043,9 +2043,27 @@ mod tests {
     }
 }
 
-/// Preserve physical capture position/extent. A single uniform scale uses the
-/// longest original edge; the other edge may round after the 8192 store resize.
-pub(crate) fn exact_capture_placement(image: ImageSize, rect: Rect) -> Option<WindowGeometry> {
+/// Same one-step offset as the second admitted drop image. Notice anchors and
+/// placement share this intended origin; final fitting may move the window back.
+pub(crate) fn capture_placement_origin(rect: Rect, dpi: u32) -> Point {
+    super::drop_input::staggered_point(
+        Point {
+            x: rect.x,
+            y: rect.y,
+        },
+        1,
+        dpi,
+    )
+}
+
+/// Keep the captured physical extent (allowing the store's 8192 rounding), then
+/// fit at the offset origin using exactly the drop/paste work-area rule.
+pub(crate) fn capture_placement(
+    image: ImageSize,
+    rect: Rect,
+    work: Rect,
+    dpi: u32,
+) -> Option<WindowGeometry> {
     if image.width == 0
         || image.height == 0
         || !rect.x.is_finite()
@@ -2058,59 +2076,171 @@ pub(crate) fn exact_capture_placement(image: ImageSize, rect: Rect) -> Option<Wi
         return None;
     }
     let scale = rect.width.max(rect.height) / f64::from(image.width.max(image.height));
-    window_geometry(
+    clamp_initial_placement(
         image,
         &crate::ref_board::model::ItemView::default(),
-        Point {
-            x: rect.x,
-            y: rect.y,
-        },
+        capture_placement_origin(rect, dpi),
         scale,
+        work,
     )
 }
 
 #[cfg(test)]
 mod capture_tests {
     use super::*;
+
     #[test]
-    fn exact_capture_keeps_negative_physical_position_without_initial_clamp() {
-        let rect = Rect {
-            x: -2300.0,
-            y: -700.0,
-            width: 1500.0,
-            height: 900.0,
+    fn capture_offsets_one_step_at_physical_scale_on_normal_and_negative_monitors() {
+        for (x, y, dpi, offset) in [
+            (30.0, 40.0, 96, 20.0),
+            (-500.0, -300.0, 96, 20.0),
+            (-500.0, -300.0, 144, 30.0),
+        ] {
+            let rect = Rect {
+                x,
+                y,
+                width: 100.0,
+                height: 80.0,
+            };
+            let work = Rect {
+                x: x - 100.0,
+                y: y - 100.0,
+                width: 600.0,
+                height: 400.0,
+            };
+            let geometry = capture_placement(
+                ImageSize {
+                    width: 100,
+                    height: 80,
+                },
+                rect,
+                work,
+                dpi,
+            )
+            .unwrap();
+            assert_eq!(
+                geometry.rect,
+                Rect {
+                    x: x + offset,
+                    y: y + offset,
+                    ..rect
+                }
+            );
+            assert_eq!(geometry.scale, 1.0);
+        }
+    }
+
+    #[test]
+    fn capture_placement_clamps_edges_and_shrinks_only_if_larger_than_work_area() {
+        let work = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 300.0,
         };
-        let geometry = exact_capture_placement(
+        let edge = capture_placement(
             ImageSize {
-                width: 1500,
-                height: 900,
+                width: 80,
+                height: 40,
             },
-            rect,
+            Rect {
+                x: 310.0,
+                y: 250.0,
+                width: 80.0,
+                height: 40.0,
+            },
+            work,
+            96,
         )
         .unwrap();
-        assert_eq!(geometry.rect, rect);
-        assert_eq!(geometry.scale, 1.0);
+        assert_eq!(
+            edge.rect,
+            Rect {
+                x: 320.0,
+                y: 260.0,
+                width: 80.0,
+                height: 40.0
+            }
+        );
+        assert_eq!(edge.scale, 1.0);
+        let large = capture_placement(
+            ImageSize {
+                width: 600,
+                height: 360,
+            },
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 600.0,
+                height: 360.0,
+            },
+            work,
+            96,
+        )
+        .unwrap();
+        assert_eq!((large.rect.x, large.rect.y), (0.0, 20.0));
+        assert!((large.rect.width - 400.0).abs() < 1e-9);
+        assert!((large.rect.height - 240.0).abs() < 1e-9);
+        assert!((large.scale - 2.0 / 3.0).abs() < 1e-12);
+        let full = capture_placement(
+            ImageSize {
+                width: 400,
+                height: 300,
+            },
+            work,
+            work,
+            144,
+        )
+        .unwrap();
+        assert_eq!(
+            full.rect, work,
+            "a full-work-area capture may have no remaining offset"
+        );
+        assert_eq!(full.scale, 1.0);
     }
+
     #[test]
-    fn capture_store_resize_retains_uniform_scale_and_allows_rounding_of_the_other_edge() {
+    fn capture_store_resize_preserves_uniform_scale_before_work_area_fitting() {
         let rect = Rect {
             x: -30.0,
             y: 10.0,
             width: 8193.0,
             height: 2.0,
         };
-        let geometry = exact_capture_placement(
-            ImageSize {
-                width: 8192,
-                height: 2,
-            },
+        let size = ImageSize {
+            width: 8192,
+            height: 2,
+        };
+        let geometry = capture_placement(
+            size,
             rect,
+            Rect {
+                x: -100.0,
+                y: 0.0,
+                width: 10000.0,
+                height: 1000.0,
+            },
+            144,
         )
         .unwrap();
-        assert_eq!(geometry.rect.x, rect.x);
-        assert_eq!(geometry.rect.y, rect.y);
+        assert_eq!((geometry.rect.x, geometry.rect.y), (0.0, 40.0));
         assert_eq!(geometry.rect.width, rect.width);
         assert!((geometry.rect.height - rect.height).abs() < 1.0);
         assert!((geometry.scale - 8193.0 / 8192.0).abs() < 1e-12);
+        let fitted = capture_placement(
+            size,
+            rect,
+            Rect {
+                x: -100.0,
+                y: 0.0,
+                width: 1200.0,
+                height: 900.0,
+            },
+            144,
+        )
+        .unwrap();
+        assert_eq!((fitted.rect.x, fitted.rect.y), (-100.0, 40.0));
+        assert!((fitted.rect.width - 1200.0).abs() < 1e-9);
+        assert!((fitted.scale - 1200.0 / 8192.0).abs() < 1e-12);
     }
 }

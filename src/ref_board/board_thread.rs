@@ -1063,14 +1063,15 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
             let monitor = match &placement.request.position {
                 PlacePosition::CursorMonitor(monitor)
                 | PlacePosition::Drop { monitor, .. }
-                | PlacePosition::ExactRect { monitor, .. } => monitor,
+                | PlacePosition::Capture { monitor, .. } => monitor,
             };
             let view = ItemView::default();
-            let initial = if let PlacePosition::ExactRect { rect, .. } = &placement.request.position
-            {
-                super::geometry::exact_capture_placement(
+            let initial = if let PlacePosition::Capture { rect, .. } = &placement.request.position {
+                super::geometry::capture_placement(
                     super::geometry::ImageSize { width, height },
                     *rect,
+                    monitor.work_area(),
+                    monitor.dpi,
                 )
             } else {
                 super::geometry::initial_placement(

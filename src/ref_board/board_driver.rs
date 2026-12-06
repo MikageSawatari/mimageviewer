@@ -803,7 +803,7 @@ impl Driver {
                         return;
                     }
                 };
-                let position = PlacePosition::ExactRect {
+                let position = PlacePosition::Capture {
                     rect: super::super::geometry::Rect {
                         x: f64::from(rect.x),
                         y: f64::from(rect.y),

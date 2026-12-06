@@ -254,8 +254,16 @@ pub(crate) enum PlaceSource {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PlacePosition {
     CursorMonitor(Monitor),
-    Drop { point: Point, monitor: Monitor },
-    ExactRect { rect: Rect, monitor: Monitor },
+    Drop {
+        point: Point,
+        monitor: Monitor,
+    },
+    /// Original selection in physical pixels; offset one step and fit at
+    /// preparation using this center monitor's frozen work area and DPI.
+    Capture {
+        rect: Rect,
+        monitor: Monitor,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
