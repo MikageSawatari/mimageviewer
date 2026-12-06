@@ -178,6 +178,8 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 
 ## 11. 実装記録（2026-12-07、共有 runner 再確認待ち）
 
+- fix round 4: HEAD `e75f96a10` の共有 runner は関連 lib 605件中603件成功・2件失敗、egui-ime 36件と snapshot 5件成功、warning gate 失敗。再帰した子メニューが親 ScrollArea より先に wheel を消費する不具合を、最上位 popup 描画後に消費する形へ修正。「…」の仮想行だけを420幅へ拡幅してクリック中心を clip 外へ出していた不具合を、候補メニューと同じ viewport 制約付き幅の外側適用へ修正した。入力到達と行の包含を検査して元のテスト期待を維持。不要な NodeT import 3箇所も除去。今回の修正後の実行結果は未確認。詳細は [引き継ぎ](breadcrumb-999-handoff.md) の round 4 追補を参照。
+
 - HEAD `8fdc2fc9f` の共有 runner 結果を利用者から受領。コンパイル、egui-ime 33件、統合 snapshot は成功。関連 lib 366件のうち15件が失敗し、snapshot PNG の見た目は利用者が確認済み。今回の修正後のコンパイル・テストは未実行。原因・完全なテスト名・filter は [引き継ぎの runner 失敗追補](breadcrumb-999-handoff.md) に記録。
 - テストのフォント初期化を既存 `ui_fonts::configure_fonts` に統一。実フォルダ `photos.zip` は既存の物理履歴 preflight の採用まで待つようテストを修正し、採用済みの種別を使う製品規則は維持。親ボタンの配置検査は入力域から編集を開始し、200% の幅検査は zoom 適用後の pass に viewport を設定する。
 - 履歴 ▼ の ↓ が背面一覧へ先に届く不具合は、既存の popup 所有判定を App の raw 操作と keymap の入口でも使って修正。行にフォーカスを要求する前の候補・祖先メニューも同じ境界で保護する。IME helper のフォーカス復帰は、残っている矢印方向の解除とフィルタ付き取得を初回・復帰・retry・予約で共通化。新しい状態や永続データは増やさず、§2 の操作・表示条件を変更しない。

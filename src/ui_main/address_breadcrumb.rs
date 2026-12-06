@@ -311,6 +311,10 @@ fn menu_config(ui: &Ui) -> egui::containers::menu::MenuConfig {
     })
 }
 
+fn set_menu_width(ui: &mut Ui) {
+    ui.set_width(MENU_MAX_WIDTH.min((ui.ctx().content_rect().width() - 32.0).max(64.0)));
+}
+
 fn plain_pressed(ctx: &egui::Context, key: Key) -> bool {
     ctx.input(|input| {
         input.events.iter().any(|event| {
@@ -478,7 +482,7 @@ fn draw_directory(
             };
         }
     }
-    ui.set_width(MENU_MAX_WIDTH.min((ui.ctx().content_rect().width() - 32.0).max(64.0)));
+    set_menu_width(ui);
     match &mut listing.state {
         BreadcrumbListingState::Pending { .. } => {
             ui.add_enabled(false, egui::Button::new("読み込み中…"));
@@ -580,7 +584,6 @@ fn draw_directory(
             ready.scroll.finish(rows, &output);
         }
     }
-    crate::wheel_input::consume_popup_wheel_input(ui.ctx());
     listings.by_dir.insert(dir.to_path_buf(), listing);
 }
 
@@ -643,6 +646,10 @@ pub(crate) fn show(
             )
             .config(config)
             .ui(ui, |ui| {
+                // Constrain the popup before show_rows creates its viewport.
+                // Widening only its content would put row centers outside the
+                // viewport and make ordinary pointer clicks miss the rows.
+                set_menu_width(ui);
                 let (area, mut rows) =
                     scroll.begin(ui, egui::IdSalt::new("breadcrumb_overflow_scroll"));
                 #[cfg(test)]
@@ -653,7 +660,6 @@ pub(crate) fn show(
                         {
                             drawn_rows = range.clone();
                         }
-                        ui.set_max_width(MENU_MAX_WIDTH);
                         for index in range.clone() {
                             let segment = &segments[index];
                             let response = ui
@@ -735,7 +741,7 @@ pub(crate) fn show(
                 }
                 if segment.has_submenu {
                     let config = menu_config(ui);
-                    let (arrow, _) = egui::containers::menu::MenuButton::from_button(
+                    let (arrow, popup) = egui::containers::menu::MenuButton::from_button(
                         egui::Button::new("▶").min_size([arrow_width, height].into()),
                     )
                     .config(config)
@@ -745,6 +751,12 @@ pub(crate) fn show(
                         });
                         draw_directory(ui, &segment.path, segments, active, 0, &mut navigation);
                     });
+                    if popup.is_some() {
+                        // A submenu is drawn inside its parent's show_rows
+                        // callback. Let every ScrollArea finish before clearing
+                        // the wheel; a child must not steal its parent's delta.
+                        crate::wheel_input::consume_popup_wheel_input(ui.ctx());
+                    }
                     arrow.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::Role::Button,
@@ -873,6 +885,29 @@ mod tests {
             if overflow {
                 h.get_by_label("…").click();
                 h.run_steps(3);
+                assert!(egui::Popup::is_any_open(&h.ctx));
+                let (id, _) = h
+                    .ctx
+                    .data(|data| {
+                        data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
+                            "breadcrumb_test_overflow_row",
+                            &expected,
+                        )))
+                    })
+                    .unwrap();
+                let row = h.ctx.read_response(id).unwrap();
+                let (_, viewport, _) = h
+                    .ctx
+                    .data(|data| {
+                        data.get_temp::<(f32, egui::Rect, std::ops::Range<usize>)>(
+                            egui::Id::unique("breadcrumb_test_overflow_scroll"),
+                        )
+                    })
+                    .unwrap();
+                assert!(row.enabled() && row.sense.senses_click());
+                assert!(h.ctx.content_rect().contains_rect(row.rect));
+                assert!(viewport.contains_rect(row.rect));
+                assert!(row.interact_rect.contains(row.rect.center()));
                 h.get_by_label("long ancestor one").click();
             } else {
                 h.get_by_label("current").click();
@@ -1251,16 +1286,40 @@ mod tests {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
         let (mut h, _tx) = menu_fixture(80, true);
+        // Keep the hovered submenu beside its parent, so the wheel below is
+        // deliberately delivered to the parent rather than an overlapping child.
+        h.set_size(egui::vec2(1093.0, 614.0));
+        h.step();
         h.state_mut().segments.push(BreadcrumbSegment {
             path: PathBuf::from("root").join("child040"),
             name: "child040".into(),
             has_submenu: false,
         });
         open_menu(&mut h);
-        let (initial_offset, rect, rows) = menu_scroll(&h);
+        let (initial_offset, _, rows) = menu_scroll(&h);
         assert!(initial_offset > 0.0);
         assert!(rows.contains(&40));
-        h.event(egui::Event::PointerMoved(rect.center()));
+        let path = PathBuf::from("root").join("child041");
+        let (id, _) = h
+            .ctx
+            .data(|data| {
+                data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
+                    "breadcrumb_test_row",
+                    &path,
+                )))
+            })
+            .unwrap();
+        let row = h.ctx.read_response(id).unwrap();
+        let point = row.rect.center();
+        h.hover_at(point);
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("leaf.zip").is_some(),
+            "hover must draw a child menu"
+        );
+        assert!(menu_scroll(&h).1.contains(point));
+        assert_eq!(h.ctx.layer_id_at(point), Some(row.layer_id));
+        assert_eq!(menu_scroll(&h).0, initial_offset);
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, 60.0),

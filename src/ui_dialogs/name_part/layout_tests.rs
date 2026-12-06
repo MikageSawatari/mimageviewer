@@ -1,9 +1,6 @@
 use super::*;
 use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
-use egui_kittest::{
-    Harness,
-    kittest::{NodeT, Queryable},
-};
+use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
 fn name_part_tokenizer_covers_delimiters_duplicates_numbers_and_middle_dot() {

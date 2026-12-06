@@ -1,7 +1,48 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
 2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `ui-requests-5150`。
-正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。HEAD `8fdc2fc9f` の共有 runner ではコンパイル成功、関連 lib 366件中15件失敗、egui-ime 33件と統合 snapshot は成功と利用者から報告を受領した。以下の修正後のコンパイル・テスト・再レビューは確認待ち。
+正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の共有 runner（HEAD `e75f96a10`）は関連 lib 605件中603件成功・2件失敗、egui-ime 36件と snapshot 5件成功、warning gate 失敗と利用者から報告を受領した。以下の round 4 修正後のコンパイル・テスト・warning gate は確認待ち。
+
+## 追補: fix round 4（HEAD e75f96a10）
+
+今回の2件は製品側の不具合を修正し、テストは入力の到達条件の明示・検査を追加した。実行回数を増やして成功扱いにする変更や offset の直接設定は行っていない。以下はソース調査・修正の記録であり、修正後の実行結果ではない。
+
+### a) 採用時 reveal 後に wheel で動かない
+
+- 原因: `draw_directory` の末尾で再帰の各段が `consume_popup_wheel_input` を呼んでいた。サブメニューは親の `show_rows` callback の中で描画されるので、子の末尾で `smooth_scroll_delta` が消え、その後の親 ScrollArea の wheel 処理に届かない。vendor の `show_viewport_dyn` は callback の後に `prepared.end` を呼び（`vendor/egui/src/containers/scroll_area.rs:1723`）、wheel の読み取りは end 内（同 `1940`）。既存 helper はその pass の delta と wheel event を消し、平滑化の後続分は残す（`src/wheel_input.rs:246`）。
+- 製品修正: `src/ui_main/address_breadcrumb.rs` の再帰描画内から消費を外し、最上位の矢印 `MenuButton::ui` が返った後に一度消費する。子・親すべての ScrollArea に処理機会を与え、その後の背面への伝播は従来どおり止める。「…」も既存の最上位描画後の消費を維持。
+- テスト修正: 親・子を横に表示できる viewport を使い、採用された40行目の次の行を hover して実際に子メニューを描く。wheel 前に「leaf.zip」の存在、親 viewport 内の座標、pointer 直下が親の layer であること、hover だけでは offset が変わらないことを検査する。kittest の `step()` は PointerMoved と wheel を別 pass に配送するため、元の640幅では hover 後に子が重なって wheel の宛先が変わり得た点も除いた。vendor / kittest は predicted_dt を毎 pass 進めるため、時間待ちや追加 pass の不足を根因とはしない。
+- 守る期待: Point 単位の実 wheel（+60 y）が offset を減らす、消費後は背面に wheel が残らない、続く pass で初期 reveal へ戻らない、UI 上で列挙しない、のすべてを維持。hover 中の子がある場合でも親が動くことを明示して強化した。
+
+### b) 「…」の項目をクリックしても移動を返さない
+
+- 原因: popup の ScrollArea を作った後、仮想行の Ui だけへ `set_max_width(MENU_MAX_WIDTH)`（420）を指定していた。これは現在の幅との min を取る API ではなく max_rect の幅を書き換える（`vendor/egui/src/ui.rs:754`、`vendor/egui/src/placer.rs:233`）。200幅の viewport でも行だけが420へ広がり、kittest の通常 click が使う行の中心は画面・ScrollArea の clip 外になる。`Ui::interact` は interact_rect を clip する（`vendor/egui/src/ui.rs:968`）ため、click は項目へ届かず、選択による navigation は発生しない。結果保持は Some のときだけ更新する fixture なので、後続 pass による結果破棄ではない。
+- 製品修正: 既存候補メニューと同じ viewport 制約付きの幅を `set_menu_width` に共有し、「…」も ScrollArea を作る前の外側 Ui へ適用する。行内部の420への拡幅を除去。
+- 守る期待: 通常の pointer click と PathBuf の完全一致、選択後の popup 閉鎖を維持。accessibility click への置換や期待の緩和はせず、項目が有効・click を受ける Sense、行全体が画面と ScrollArea の viewport 内、中心が interact_rect 内であることも追加検査。
+
+### NodeT 警告と変更ファイル
+
+- `src/ui_dialogs/context_menu.rs`: `use_name_part_egui_menu_click_retires_owner_and_opens_the_dialog` 内の NodeT だけ除去。同ファイルの他3箇所（4536・8637・9229付近）は `accesskit_node()` を使うので保持。
+- `src/ui_dialogs/name_part/layout_tests.rs`: NodeT を除去。使用する rect / click は egui_kittest Node の inherent method、検索は Queryable。
+- `src/ui_dialogs/video_upscale.rs`: `task_window_failed_label_and_bar_show_actual_tooltips` 内の NodeT を除去。同じく rect / hover / query には不要。
+- `src/ui_main/address_breadcrumb.rs`: 上記2件の製品修正と既存テストの強化。
+- `docs/breadcrumb-999-plan.md` / 本書: 原因・判断・実行待ちを記録。
+
+NodeT の必要性は手元の kittest 0.5.0 の trait と egui_kittest 0.37.0 の Node 実装で照合した。設計・UI文言・グリフ・設定・永続データ・warning baseline・snapshot PNG は変更していない。
+
+### 変更したテストと runner filter
+
+- `ui_main::address_breadcrumb::tests::breadcrumb_menu_adoption_reveals_current_once_then_preserves_user_scroll`
+- `ui_main::address_breadcrumb::tests::breadcrumb_segment_and_overflow_items_return_their_physical_paths`
+- `ui_dialogs::context_menu::search_by_name_menu_tests::use_name_part_egui_menu_click_retires_owner_and_opens_the_dialog`（import のみ）
+- `ui_dialogs::video_upscale::tests::task_window_failed_label_and_bar_show_actual_tooltips`（import のみ）
+- `ui_dialogs::name_part::layout_tests` の全テストに共通する import のみ変更。テストの中身は変更なし。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(ui_main::address_breadcrumb::tests::) | test(ui_dialogs::context_menu::search_by_name_menu_tests::use_name_part_egui_menu_click_retires_owner_and_opens_the_dialog) | test(ui_dialogs::name_part::layout_tests::) | test(ui_dialogs::video_upscale::tests::task_window_failed_label_and_bar_show_actual_tooltips)'
+```
+
+ローカルでは cargo 自体を実行せず、対象 Rust ファイルの `rustfmt --edition 2024 src/ui_main/address_breadcrumb.rs` と `git diff --check` を実施して成功。コンパイル・テスト・warning gate の再確認は共有 runner へ引き継ぐ。製品 exe の起動、commit・ブランチ操作は行っていない。
 
 ## 追補: HEAD 8fdc2fc9f の runner 失敗への対応
 
