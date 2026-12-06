@@ -1521,6 +1521,20 @@ const TABLE: &[VersionHighlights] = &[
             },
         ],
     },
+    VersionHighlights {
+        version: "5.14.0",
+        must_read: &[],
+        highlights: &[
+            HighlightItem {
+                title: "チェックした画像をパラパラ再生",
+                body: "一覧で画像を 2 枚以上チェックし、右クリックまたは「ツール」メニューの「パラパラ再生...」を選ぶと、パラパラ漫画のように続けて再生します。再生画面の「書き出し…」で MP4・GIF に保存できます。",
+            },
+            HighlightItem {
+                title: "未変換の EPUB にも表紙",
+                body: "PDF へ変換していない EPUB も、一覧のサムネイルに本の中の表紙画像を表示します。",
+            },
+        ],
+    },
 ];
 
 #[cfg(test)]

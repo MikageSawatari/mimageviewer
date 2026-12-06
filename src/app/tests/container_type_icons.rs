@@ -305,11 +305,9 @@ fn container_icon_kinds_partial_selection_auto_aspect_counts_archive() {
     app.rebuild_auto_aspect_samples_from_loaded();
     assert_eq!(app.auto_aspect.samples, HashMap::from([(1, 1.5)]));
     app.poll_thumbnails(&ctx, ThumbnailConsumptionPolicy::Grid);
-    let (candidate, _, count) = app.auto_aspect.streak.unwrap();
-    assert_eq!(candidate, crate::settings::ThumbAspect::Portrait2x3);
-    assert_eq!(count, 1);
-    app.auto_aspect.streak = Some((candidate, Instant::now() - Duration::from_secs(1), count));
-    app.poll_thumbnails(&ctx, ThumbnailConsumptionPolicy::Grid);
+    // The only eligible sample has arrived: an undecided first decision is immediate.
+    assert!(app.auto_aspect.streak.is_none());
+    assert_eq!(app.auto_aspect.switches_done, 1);
     assert_eq!(
         app.auto_aspect.current,
         Some(crate::settings::ThumbAspect::Portrait2x3)

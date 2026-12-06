@@ -1251,7 +1251,13 @@ impl App {
         let snapshot = self.collect_operation_script_snapshot(surface);
         let target = self.operation_script_target(surface);
         let output = match &self.operation_script.state {
-            OperationScriptState::Ready(script) => script.evaluate_slot(number, &snapshot),
+            OperationScriptState::Ready(script) => {
+                #[cfg(test)]
+                let _ = crate::ui_fullscreen::root_key_effect_probe::record(format!(
+                    "script_slot:{number}"
+                ));
+                script.evaluate_slot(number, &snapshot)
+            }
             _ => unreachable!("eligibility admitted only a loaded script"),
         };
         if let OperationScriptState::Ready(script) = &self.operation_script.state {

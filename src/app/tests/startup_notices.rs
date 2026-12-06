@@ -240,6 +240,7 @@ fn startup_notices_settings_and_list_exits_retire_enumeration_before_late_succes
                     Box::new(OpenRequestOwner::Navigation),
                     None,
                     PdfOpenPhase::ColdCandidate {
+                        auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                         retained_source: None,
                         restore_intent: StartupListIntent::PageContinuation,
                     },
@@ -261,6 +262,7 @@ fn startup_notices_settings_and_list_exits_retire_enumeration_before_late_succes
                 zip_complete = Some((deliver, prepared));
                 let cancel = Arc::new(AtomicBool::new(false));
                 app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+                    auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                     zip_path: path.clone(),
                     input_seq: 1,
                     cancel: Arc::clone(&cancel),

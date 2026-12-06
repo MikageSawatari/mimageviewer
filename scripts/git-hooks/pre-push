@@ -3,7 +3,8 @@
 # Template: scripts/git-hooks/pre-push; install with scripts/install-git-hooks.ps1.
 #   1. cargo fmt --all --check - formatting must be clean (cloud-mirrored by .github/workflows/ci.yml)
 #   2. cargo clippy --all-targets - fail on DENY-level lints (the high-signal, likely-bug ones)
-#   3. cargo check --bin mimageviewer-core --features portable - portable build guard
+#   3. python scripts/check_rust_warnings.py - rustc warning growth (test-script + local path deps)
+#   4. cargo check --bin mimageviewer-core --features portable - portable build guard
 # then the original Git LFS pre-push step (models/*.onnx are LFS-tracked - do NOT remove).
 #
 # Emergency bypass:  PUSH_SKIP_CHECKS=1 git push
@@ -64,6 +65,33 @@ if [ -z "$PUSH_SKIP_CHECKS" ]; then
         echo "[pre-push] cargo clippy --all-targets ... (incremental; first run after a clean build is slow)" >&2
         if ! cargo clippy --all-targets </dev/null; then
             echo "[pre-push] clippy reported deny-level lints (see above). Fix them, or 'PUSH_SKIP_CHECKS=1 git push' to bypass." >&2
+            exit 1
+        fi
+        # Probe the interpreter: Windows Store aliases / old Python must fail closed.
+        python_cmd=
+        for candidate in python3 python py; do
+            if [ "$candidate" = py ]; then
+                if py -3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' </dev/null >/dev/null 2>&1; then
+                    python_cmd=py
+                    break
+                fi
+            elif "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 10))' </dev/null >/dev/null 2>&1; then
+                python_cmd=$candidate
+                break
+            fi
+        done
+        if [ -z "$python_cmd" ]; then
+            echo "[pre-push] Python 3.10+ is required for the rustc warning gate. Install Python; push stopped." >&2
+            echo "[pre-push] Emergency bypass: PUSH_SKIP_CHECKS=1 git push" >&2
+            exit 1
+        fi
+        if [ "$python_cmd" = py ]; then
+            py -3 scripts/check_rust_warnings.py </dev/null
+        else
+            "$python_cmd" scripts/check_rust_warnings.py </dev/null
+        fi
+        if [ "$?" -ne 0 ]; then
+            echo "[pre-push] rustc warning gate failed. Fix the warnings (see above), or 'PUSH_SKIP_CHECKS=1 git push' to bypass." >&2
             exit 1
         fi
         # Portable build guard: keep the `portable` feature's cfg branches compiling.

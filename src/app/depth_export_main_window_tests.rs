@@ -925,15 +925,13 @@ fn background(
     f32,
     egui::Vec2,
 ) {
-    let FsExclusiveView::Depth(state) = &app.fs_exclusive_view else {
-        panic!("Depth owner");
-    };
+    assert!(app.fs_exclusive_view.is_depth(), "Depth owner");
     (
         app.fullscreen_idx,
         app.viewer_presentation,
         app.fs_transparent_bg_mode,
         format!("{:?}", app.settings.depth_parallax),
-        state.panel_visible,
+        !app.settings.depth_parallax.panel_hidden,
         app.fs_zoom,
         app.fs_pan,
     )
@@ -1002,6 +1000,7 @@ fn depth_main_window_export_real_root_modal_owns_all_phases_and_reopen_inputs() 
                         crate::depth_export::DepthExportSummary {
                             output: "root_3d.mp4".into(),
                             bytes: Some(1024),
+                            skipped: false,
                         },
                     )))
                     .unwrap();

@@ -117,6 +117,7 @@ pub(crate) struct DepthExportRequest {
 pub(crate) struct DepthExportSummary {
     pub output: PathBuf,
     pub bytes: Option<u64>,
+    pub skipped: bool,
 }
 pub(crate) enum DepthExportEvent {
     Progress { completed: u32, total: u32 },
@@ -261,12 +262,26 @@ impl DepthExportWorkers {
             )
         })
     }
-    fn spawn(
+    pub(crate) fn spawn(
         &self,
         ctx: egui::Context,
         viewport: egui::ViewportId,
         output: PathBuf,
         run: impl FnOnce(&AtomicBool, &dyn Fn(u32, u32)) -> Result<(), ExportFailure> + Send + 'static,
+    ) -> Result<DepthExportJob, String> {
+        self.spawn_publishing(ctx, viewport, move |cancel, progress| {
+            run(cancel, progress)?;
+            Ok((output, false))
+        })
+    }
+
+    pub(crate) fn spawn_publishing(
+        &self,
+        ctx: egui::Context,
+        viewport: egui::ViewportId,
+        run: impl FnOnce(&AtomicBool, &dyn Fn(u32, u32)) -> Result<(PathBuf, bool), ExportFailure>
+        + Send
+        + 'static,
     ) -> Result<DepthExportJob, String> {
         // Serialize admission, spawn and registration with retire/drain. The
         // worker never takes this lock and no GPU/encode/I/O runs under it.
@@ -292,11 +307,19 @@ impl DepthExportWorkers {
                         crate::logger::log(format!("[DepthExport] {error}"));
                         DepthExportEvent::Finished(Err(error))
                     }
-                    Ok(()) => {
-                        // run returns only after publishing the completed file.
+                    Ok((output, skipped)) => {
+                        // run returns after publication or a confirmed skip.
                         // Size lookup belongs to this worker, never the UI.
-                        let bytes = std::fs::metadata(&output).ok().map(|file| file.len());
-                        DepthExportEvent::Finished(Ok(DepthExportSummary { output, bytes }))
+                        let bytes = if skipped {
+                            None
+                        } else {
+                            std::fs::metadata(&output).ok().map(|file| file.len())
+                        };
+                        DepthExportEvent::Finished(Ok(DepthExportSummary {
+                            output,
+                            bytes,
+                            skipped,
+                        }))
                     }
                 };
                 let _ = tx.send(event);
@@ -317,7 +340,7 @@ impl Drop for DepthExportJob {
 }
 
 #[derive(Debug)]
-enum ExportFailure {
+pub(crate) enum ExportFailure {
     Cancelled,
     Failed(String),
 }

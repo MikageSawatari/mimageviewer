@@ -77,6 +77,8 @@ mod depth_focus_tests;
 #[cfg(all(test, windows))]
 mod depth_main_window_tests;
 #[cfg(test)]
+mod depth_panel_tests;
+#[cfg(test)]
 mod depth_slideshow_tests;
 #[cfg(test)]
 mod depth_tests;
@@ -101,6 +103,10 @@ mod overlay_navigation_tests;
 #[cfg(test)]
 mod overview_page_turn_tests;
 mod page_turn;
+#[cfg(test)]
+pub(crate) mod root_key_effect_probe;
+#[cfg(all(test, windows))]
+pub(crate) use page_turn::SharedImmediateFrame;
 #[cfg(all(test, windows))]
 mod plane_view_tests;
 #[cfg(test)]
@@ -818,6 +824,16 @@ impl FsCloseClickSurface {
 struct FsTopMenuEligibility {
     image: bool,
     panorama: bool,
+}
+
+/// Frame-local inputs and requests; saved panel visibility belongs to Settings.
+#[derive(Default)]
+struct FsDepthBarControls {
+    active: bool,
+    allowed: bool,
+    panel_visible: bool,
+    pressed: bool,
+    panel_pressed: bool,
 }
 
 impl FsTopMenuEligibility {
@@ -20965,7 +20981,6 @@ enum FsSecondaryInputOutcome {
 
 #[derive(Clone, Copy, Debug)]
 enum FsScriptEntry {
-    ForwardedKey,
     Key,
     Pointer,
     ContextMenu,
@@ -21073,8 +21088,92 @@ enum FsCanvasClickAction {
 }
 
 pub(crate) struct FullscreenRootFrameInput {
-    context: egui::Context,
-    destination: PresentationDestination,
+    pub(crate) after_viewer: Option<PresentationDestination>,
+}
+
+/// Result of the whole viewer pass, including its navigation footer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FullscreenViewerPassOutcome {
+    pub(crate) ran: bool,
+    pub(crate) path_changed: bool,
+    pub(crate) exit_accepted: bool,
+    pub(crate) navigation_accepted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootKeyStage {
+    Full,
+    AfterViewer,
+}
+
+enum RootKeysBeforeViewer {
+    Closed,
+    Swallowed,
+    Deferred,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FsKeyPrelude {
+    dismiss_overflow_panel: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FsKeyPrefixRoute {
+    prelude: FsKeyPrelude,
+    disposition: FsKeyDisposition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FsKeyDisposition {
+    Terminal(FsKeyPrefixOwner),
+    Continue(FsKeyContext),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FsKeyPrefixOwner {
+    NoDiscreteKey,
+    Modal,
+    SeekStripPopup,
+    PageOverview,
+    SlideshowSettingsFocus,
+    CaptureRegion,
+    OverlayEdit(FsKeyOverlayEdit),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FsKeyOverlayEdit {
+    Erase,
+    Text,
+    Conceal,
+    LocalAdjust,
+    ExportCrop,
+    SnsSplit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FsKeyContext {
+    Ordinary,
+    Media(FsMediaKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FsMediaKind {
+    video_input: bool,
+    audio_item: bool,
+    music_view: bool,
+    animated: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FsExitBindingShare {
+    fixed_escape_shared: bool,
+    fs_close_shared: bool,
+    back_to_list_shared: bool,
+}
+
+enum PageTurnExitKey {
+    StillReaderEscape,
+    BackToList,
 }
 
 enum PageTurnFrameEntry {
@@ -27329,6 +27428,7 @@ impl App {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn seek_to_continuous_page_with_contract(
         &mut self,
         ctx: &egui::Context,
@@ -29246,14 +29346,14 @@ impl App {
     }
 
     pub(crate) fn render_fullscreen_viewport(&mut self, root_ui: &mut egui::Ui) {
-        self.render_fullscreen_viewport_with_root_input(root_ui, None);
+        self.render_fullscreen_viewport_with_outcome(root_ui);
     }
 
-    pub(crate) fn render_fullscreen_viewport_with_root_input(
+    pub(crate) fn render_fullscreen_viewport_with_outcome(
         &mut self,
         root_ui: &mut egui::Ui,
-        root_input: Option<FullscreenRootFrameInput>,
-    ) {
+    ) -> FullscreenViewerPassOutcome {
+        let mut outcome = FullscreenViewerPassOutcome::default();
         let ctx = &root_ui.ctx().clone();
         let mut fs_render_perf = fs_render_perf_start_with(
             crate::perf::is_enabled(),
@@ -29279,7 +29379,7 @@ impl App {
                 self.input_seq,
                 None,
             );
-            return;
+            return outcome;
         };
         mark_fs_render_perf(fs_render_perf.as_mut(), FsRenderPerfStage::FrameStart);
 
@@ -29320,7 +29420,7 @@ impl App {
                 self.input_seq,
                 Some(fs_idx),
             );
-            return;
+            return outcome;
         }
         mark_fs_render_perf(
             fs_render_perf.as_mut(),
@@ -29612,354 +29712,309 @@ impl App {
             // to the first preparation; later preparations belong to ViewportRender.
             let mut fs_preparation_perf = fs_render_perf.as_mut();
             let mut render_fs_body = |root_ui: &mut egui::Ui, embedded: bool| {
-                let ctx = &root_ui.ctx().clone();
-                if crate::perf::is_enabled() {
-                    fs_vp_prev_frame_causes = ctx.repaint_causes();
-                }
-                // Input can synchronously move this viewer to another viewport (F12).
-                // Requests collected later still belong to the pass that began here.
-                let script_pass_destination = self.page_turn_destination();
-                slideshow_timer_pass = SlideshowTimerPass::ViewerRender {
-                    viewport: ctx.viewport_id(),
-                    visible: self.window_visible
-                        && ctx.input(|i| i.viewport().minimized != Some(true)),
-                };
-                #[cfg(windows)]
-                if !embedded {
-                    self.capture_current_detached_viewport_registration(ctx);
-                }
-                #[cfg(all(windows, feature = "test-script"))]
-                {
+                outcome.ran = true;
+                let continuation_before = self.page_turn_has_continuation();
+                let mut render_pass = || {
+                    let ctx = &root_ui.ctx().clone();
+                    if crate::perf::is_enabled() {
+                        fs_vp_prev_frame_causes = ctx.repaint_causes();
+                    }
+                    // Input can synchronously move this viewer to another viewport (F12).
+                    // Requests collected later still belong to the pass that began here.
+                    let script_pass_destination = self.page_turn_destination();
+                    slideshow_timer_pass = SlideshowTimerPass::ViewerRender {
+                        viewport: ctx.viewport_id(),
+                        visible: self.window_visible
+                            && ctx.input(|i| i.viewport().minimized != Some(true)),
+                    };
+                    #[cfg(windows)]
                     if !embedded {
-                        crate::test_script::receive_screenshot_events(ctx, "active_immediate");
+                        self.capture_current_detached_viewport_registration(ctx);
                     }
-                    test_script_current_item_paint =
-                        eframe::miv_test_script_window_witness::active()
-                            .map(|witness| (ctx.viewport_id(), witness, None));
-                }
-                if self.sidecar_restore_blocks_projected_context() {
-                    Self::consume_sidecar_restore_viewport_input(ctx);
-                }
-                #[cfg(all(windows, feature = "test-script"))]
-                if !embedded {
-                    let directions = resolve_still_seek_directions(
-                        self.reading_direction,
-                        self.settings.fullscreen_seek_direction,
-                    );
-                    crate::test_script::pointer_input::begin_pass(
+                    #[cfg(all(windows, feature = "test-script"))]
+                    {
+                        if !embedded {
+                            crate::test_script::receive_screenshot_events(ctx, "active_immediate");
+                        }
+                        test_script_current_item_paint =
+                            eframe::miv_test_script_window_witness::active()
+                                .map(|witness| (ctx.viewport_id(), witness, None));
+                    }
+                    if self.sidecar_restore_blocks_projected_context() {
+                        Self::consume_sidecar_restore_viewport_input(ctx);
+                    }
+                    #[cfg(all(windows, feature = "test-script"))]
+                    if !embedded {
+                        let directions = resolve_still_seek_directions(
+                            self.reading_direction,
+                            self.settings.fullscreen_seek_direction,
+                        );
+                        crate::test_script::pointer_input::begin_pass(
+                            ctx,
+                            self.items_generation,
+                            fs_idx,
+                            self.items
+                                .get(fs_idx)
+                                .map(GridItem::perf_key)
+                                .unwrap_or_default(),
+                            crate::test_script::pointer_input::FullscreenModeProof {
+                                spread_mode: format!("{:?}", self.spread_mode),
+                                reading_flow: format!("{:?}", self.reading_flow),
+                                strip_rtl: directions.strip_rtl,
+                                seek_bar_rtl: directions.bar_rtl,
+                                strip_visible: self.settings.still_seek_strip_visible,
+                                strip_locked: self
+                                    .resolved_still_chrome()
+                                    .bottom_lock
+                                    .strip_locked(),
+                                bar_locked: self.resolved_still_chrome().bottom_lock.bar_locked(),
+                            },
+                        );
+                    }
+                    let closure_t0 = std::time::Instant::now();
+                    let closure_cycles_t0 = Self::thread_cycles_now();
+                    let setup_t0 = std::time::Instant::now();
+                    // フルスクリーンビューポート内のイベントで IME 状態を更新する
+                    // (メインビューポートとは別のイベントキューなのでここで呼ぶ必要がある)。
+                    // embedded のときは ctx = main ctx で、IME 状態は update() 冒頭で
+                    // 既に更新済みなので二重処理しない。
+                    if !embedded {
+                        self.update_ime_state(ctx);
+                        crate::touch_debug::log_egui_touch_events(ctx, self.frame_counter);
+                    }
+                    self.detect_operation_script_events(
                         ctx,
-                        self.items_generation,
-                        fs_idx,
-                        self.items
-                            .get(fs_idx)
-                            .map(GridItem::perf_key)
-                            .unwrap_or_default(),
-                        crate::test_script::pointer_input::FullscreenModeProof {
-                            spread_mode: format!("{:?}", self.spread_mode),
-                            reading_flow: format!("{:?}", self.reading_flow),
-                            strip_rtl: directions.strip_rtl,
-                            seek_bar_rtl: directions.bar_rtl,
-                            strip_visible: self.settings.still_seek_strip_visible,
-                            strip_locked: self.resolved_still_chrome().bottom_lock.strip_locked(),
-                            bar_locked: self.resolved_still_chrome().bottom_lock.bar_locked(),
-                        },
+                        crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
                     );
-                }
-                let closure_t0 = std::time::Instant::now();
-                let closure_cycles_t0 = Self::thread_cycles_now();
-                let setup_t0 = std::time::Instant::now();
-                // フルスクリーンビューポート内のイベントで IME 状態を更新する
-                // (メインビューポートとは別のイベントキューなのでここで呼ぶ必要がある)。
-                // embedded のときは ctx = main ctx で、IME 状態は update() 冒頭で
-                // 既に更新済みなので二重処理しない。
-                if !embedded {
-                    self.update_ime_state(ctx);
-                    crate::touch_debug::log_egui_touch_events(ctx, self.frame_counter);
-                }
-                self.detect_operation_script_events(
-                    ctx,
-                    crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
-                );
-                let entry = self.begin_page_turn_viewer_frame(ctx, embedded, root_input.as_ref());
-                let (mut frame_close_response, continuation_committed) = match entry {
-                    PageTurnFrameEntry::Continue {
-                        close_response,
-                        committed,
-                    } => (close_response, committed),
-                    PageTurnFrameEntry::ExitViewer => {
-                        frame_exited = true;
-                        return;
-                    }
-                    PageTurnFrameEntry::DrawingPathChanged => {
-                        frame_path_changed = true;
-                        return;
-                    }
-                };
-                let Some(input_idx) = self.fullscreen_idx else {
-                    frame_exited = true;
-                    return;
-                };
-                if let Some(root) = root_input.as_ref()
-                    && root.destination == self.page_turn_destination()
-                    && root.context.viewport_id() != ctx.viewport_id()
-                {
-                    let input_spread_double = matches!(
-                        self.spread_display_composition_for_anchor(input_idx)
-                            .spread_pair(self.spread_mode),
-                        SpreadPair::Double { .. }
-                    );
-                    let mut root_operation = None;
-                    let root_action = self.handle_fs_key_input_with_operation(
-                        &root.context,
-                        input_idx,
-                        input_spread_double,
-                        &mut root_operation,
-                    );
-                    script_frame.navigation_accepted |= root_action.navigation_already_accepted();
-                    self.collect_fs_script_slot(
-                        &mut script_frame,
-                        root_action.script_slot,
-                        FsScriptEntry::ForwardedKey,
-                    );
-                    let input_idx = match root_action.page_transition {
-                        FsKeyPageTransition::Unchanged => input_idx,
-                        FsKeyPageTransition::Rebased { idx } => idx,
-                        FsKeyPageTransition::Closed => {
+                    let entry = self.begin_page_turn_viewer_frame(ctx, embedded);
+                    let (mut frame_close_response, continuation_committed) = match entry {
+                        PageTurnFrameEntry::Continue {
+                            close_response,
+                            committed,
+                        } => (close_response, committed),
+                        PageTurnFrameEntry::ExitViewer => {
                             frame_exited = true;
                             return;
                         }
+                        PageTurnFrameEntry::DrawingPathChanged => {
+                            // This variant is returned only after a continuation commit.
+                            outcome.navigation_accepted = true;
+                            frame_path_changed = true;
+                            return;
+                        }
                     };
-                    self.handle_fs_navigation_with_list_order_operation(
-                        &root.context,
-                        root_action.close,
-                        root_action.close_to_page_list,
-                        root_action.ctrl_nav,
-                        root_action.sibling_nav,
-                        root_action.mouse_nav,
-                        if continuation_committed {
-                            FsPageNavRequest::default()
-                        } else {
-                            root_action.page_nav
-                        },
-                        if continuation_committed {
-                            None
-                        } else {
-                            root_action.jump_to
-                        },
-                        input_idx,
-                        root_action.list_order_nav,
-                        root_operation,
-                    );
-                    if self.paged_viewer_drawing_path_changed(embedded) {
-                        frame_path_changed = true;
+                    outcome.navigation_accepted |= continuation_committed;
+                    let Some(mut fs_idx) = self.fullscreen_idx else {
+                        frame_exited = true;
                         return;
+                    };
+                    let (
+                        mut state,
+                        _page_turn_decision,
+                        presentation,
+                        mut spread_pair,
+                        mut is_spread_double,
+                    ) = self.prepare_paged_viewer_frame(
+                        ctx,
+                        fs_idx,
+                        embedded,
+                        fs_preparation_perf.take(),
+                    );
+                    // Keep the request that produced this composition. The later key handler can
+                    // change its mode without rebuilding this pass's selected composition.
+                    #[cfg(all(windows, feature = "test-script"))]
+                    let mut display_demand_key = self.test_script_demand_key();
+                    let FsBookPresentation {
+                        composition: mut display_composition,
+                        mut continuous,
+                        mut checking_mode_surface,
+                        allowed: mut display_permission_allowed,
+                        mut paint_idx,
+                    } = presentation;
+                    let mut presentation_trace_allowed = display_permission_allowed && !continuous;
+                    frame_snapshot = Some((fs_idx, state.is_video));
+                    #[cfg(windows)]
+                    if detached {
+                        let (outer_rect, _inner_rect, pixels_per_point, minimized, _maximized) =
+                            ctx.input(|i| {
+                                let vp = i.viewport();
+                                (
+                                    vp.outer_rect,
+                                    vp.inner_rect,
+                                    i.pixels_per_point,
+                                    vp.minimized.unwrap_or(false),
+                                    vp.maximized.unwrap_or(false),
+                                )
+                            });
+                        if !minimized && let Some(rect) = outer_rect {
+                            // New/recreated viewports can report egui's default
+                            // window rect before the requested placement settles.
+                            // Do not save or match that transient geometry.
+                            if !need_show {
+                                self.remember_active_detached_viewport_render_probe(
+                                    rect,
+                                    pixels_per_point,
+                                );
+                                self.detached_viewer_host_geometry_settled =
+                                    self.active_detached_session.is_some_and(|session| {
+                                        self.detached_window_host_is_placed(session.window_id)
+                                    });
+                            }
+                        }
                     }
-                }
-                let Some(mut fs_idx) = self.fullscreen_idx else {
-                    frame_exited = true;
-                    return;
-                };
-                let (
-                    mut state,
-                    _page_turn_decision,
-                    presentation,
-                    mut spread_pair,
-                    mut is_spread_double,
-                ) = self.prepare_paged_viewer_frame(
-                    ctx,
-                    fs_idx,
-                    embedded,
-                    fs_preparation_perf.take(),
-                );
-                // Keep the request that produced this composition. The later key handler can
-                // change its mode without rebuilding this pass's selected composition.
-                #[cfg(all(windows, feature = "test-script"))]
-                let mut display_demand_key = self.test_script_demand_key();
-                let FsBookPresentation {
-                    composition: mut display_composition,
-                    mut continuous,
-                    mut checking_mode_surface,
-                    allowed: mut display_permission_allowed,
-                    mut paint_idx,
-                } = presentation;
-                let mut presentation_trace_allowed = display_permission_allowed && !continuous;
-                frame_snapshot = Some((fs_idx, state.is_video));
-                #[cfg(windows)]
-                if detached {
-                    let (outer_rect, _inner_rect, pixels_per_point, minimized, _maximized) = ctx
-                        .input(|i| {
+                    #[cfg(windows)]
+                    if !embedded && !detached && !state.is_video {
+                        let (outer_rect, pixels_per_point, minimized) = ctx.input(|i| {
                             let vp = i.viewport();
                             (
                                 vp.outer_rect,
-                                vp.inner_rect,
                                 i.pixels_per_point,
                                 vp.minimized.unwrap_or(false),
-                                vp.maximized.unwrap_or(false),
                             )
                         });
-                    if !minimized && let Some(rect) = outer_rect {
-                        // New/recreated viewports can report egui's default
-                        // window rect before the requested placement settles.
-                        // Do not save or match that transient geometry.
-                        if !need_show {
-                            self.remember_active_detached_viewport_render_probe(
+                        if !minimized && let Some(rect) = outer_rect {
+                            self.sync_fullscreen_viewport_virtual_desktop_from_logical_rect(
                                 rect,
                                 pixels_per_point,
                             );
-                            self.detached_viewer_host_geometry_settled =
-                                self.active_detached_session.is_some_and(|session| {
-                                    self.detached_window_host_is_placed(session.window_id)
-                                });
                         }
                     }
-                }
-                #[cfg(windows)]
-                if !embedded && !detached && !state.is_video {
-                    let (outer_rect, pixels_per_point, minimized) = ctx.input(|i| {
-                        let vp = i.viewport();
-                        (
-                            vp.outer_rect,
-                            i.pixels_per_point,
-                            vp.minimized.unwrap_or(false),
-                        )
-                    });
-                    if !minimized && let Some(rect) = outer_rect {
-                        self.sync_fullscreen_viewport_virtual_desktop_from_logical_rect(
-                            rect,
-                            pixels_per_point,
-                        );
-                    }
-                }
-                if need_show && !embedded {
-                    // embedded のときは専用 viewport を作らないので Visible/Focus は
-                    // 送らない (main ウィンドウは既に表示・フォーカス済み)。
-                    // ここでは white client が露出しないよう Visible(true) はまだ送らない。
-                    // この後で CentralPanel の背景/内容を描いたフレームだけ、描画後に
-                    // 初回可視化する (A2)。
-                    #[cfg(windows)]
-                    crate::dwm_transitions::disable_transitions_for_thread_windows();
-                    #[cfg(windows)]
-                    if detached {
-                        crate::logger::log(format!(
-                            "[detached-viewer] show viewport: fs_idx={fs_idx} activate={:?} \
+                    if need_show && !embedded {
+                        // embedded のときは専用 viewport を作らないので Visible/Focus は
+                        // 送らない (main ウィンドウは既に表示・フォーカス済み)。
+                        // ここでは white client が露出しないよう Visible(true) はまだ送らない。
+                        // この後で CentralPanel の背景/内容を描いたフレームだけ、描画後に
+                        // 初回可視化する (A2)。
+                        #[cfg(windows)]
+                        crate::dwm_transitions::disable_transitions_for_thread_windows();
+                        #[cfg(windows)]
+                        if detached {
+                            crate::logger::log(format!(
+                                "[detached-viewer] show viewport: fs_idx={fs_idx} activate={:?} \
                              generation={} host={} display_ready={} cache_state={} \
                              thumb_ready={} pending={} holdover_ready={} frame={}",
-                            detached_activate_on_show,
-                            self.fs_viewport_generation,
-                            self.detached_viewer_host_debug_state(),
-                            detached_open_display_ready,
-                            detached_open_cache_state,
-                            detached_open_thumb_ready,
-                            detached_open_pending,
-                            detached_open_holdover_ready,
-                            self.frame_counter
-                        ));
+                                detached_activate_on_show,
+                                self.fs_viewport_generation,
+                                self.detached_viewer_host_debug_state(),
+                                detached_open_display_ready,
+                                detached_open_cache_state,
+                                detached_open_thumb_ready,
+                                detached_open_pending,
+                                detached_open_holdover_ready,
+                                self.frame_counter
+                            ));
+                        }
                     }
-                }
-                #[cfg(windows)]
-                if detached_focus_existing
-                    && self.window_visible
-                    && self
-                        .video_presentation_transition
-                        .z_order_recovery_permitted()
-                {
-                    if let Some(window_id) = self.active_detached_hwnd_window_id() {
-                        self.request_detached_window_visibility(ctx, window_id, true, None, true);
-                    } else {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                        self.send_detached_viewport_visible_commit(ctx, ctx.viewport_id(), false);
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
-                    self.observe_viewport_presentation_command(
-                        ctx.viewport_id(),
-                        crate::presentation_observer::WindowAction::Visible,
-                        "ui_fullscreen::restore_current_viewport",
-                        "value=true",
-                    );
-                    self.observe_viewport_presentation_command(
-                        ctx.viewport_id(),
-                        crate::presentation_observer::WindowAction::Focus,
-                        "ui_fullscreen::restore_current_viewport",
-                        "viewport_command=Focus",
-                    );
-                    ctx.request_repaint();
-                }
-
-                // 他アプリからフォーカスが戻ってきた瞬間を記録。
-                // この直後のクリックはナビ目的ではなく「フォーカスを戻すだけのクリック」
-                // とみなし、アプリ側の処理を抑制する（ページ送り・パン開始など）。
-                let focused_observation = ctx.input(|i| i.viewport().focused);
-                #[cfg(windows)]
-                self.observe_video_audio_music_viewport_focus(
-                    ctx.viewport_id(),
-                    focused_observation,
-                );
-                let focused_now = focused_observation.unwrap_or(true);
-                if focused_now && !self.fs_prev_focused {
-                    self.fs_focus_regained_at = Some(std::time::Instant::now());
-                }
-                self.fs_prev_focused = focused_now;
-
-                // カーソル自動非表示用のアクティビティ検出。マウス移動 / クリック /
-                // ホイールがあれば「活動中」とみなしタイマをリセットする。キー操作は
-                // カーソルを再表示しない。
-                // `pointer.velocity()` ではなく `delta()` を使う (velocity は静止後も
-                // 慣性を残し、idle タイマがいつまでも進まない誤動作になるため)。
-                // `open_fullscreen` で Some 初期化されるが、想定外の入場経路で None の
-                // まま到達した場合も safety net として今フレームで起動する。
-                if self.cursor_last_activity.is_none() {
-                    self.cursor_last_activity = Some(std::time::Instant::now());
-                }
-                let cursor_active = ctx.input(fullscreen_cursor_active);
-                // Do not mutate cursor visibility here. Z aiming is updated below by
-                // handle_fs_key_input, after which one owner resolves pointer activity,
-                // idle latching, and ZoomAiming together for this frame.
-
-                // event consume される前に捕捉 (handle_fs_key_input が矢印等を
-                // 消費するとイベントが見えなくなるため)。マウス移動は操作と見なさない。
-                if self.fs_boundary_hint.is_some() {
-                    had_user_input_in_frame = ctx.input(|i| {
-                        i.events.iter().any(|e| {
-                            matches!(
-                                e,
-                                egui::Event::Key { pressed: true, .. }
-                                    | egui::Event::PointerButton { pressed: true, .. }
-                                    | egui::Event::MouseWheel { .. }
-                            )
-                        })
-                    });
-                }
-
-                if !self.sidecar_restore_blocks_projected_context()
-                    && !embedded
-                    && ctx.input(|i| i.viewport().close_requested())
-                {
-                    // embedded のときの close_requested は main ウィンドウの × =
-                    // アプリ終了要求。フルスクリーン解除ではないので拾わない。
                     #[cfg(windows)]
-                    crate::logger::log(format!(
-                        "[detached-viewer] viewport close_requested: fs_idx={fs_idx} \
-                         detached={detached} presentation={:?} host={}",
-                        self.fs_viewport_presentation,
-                        self.detached_viewer_host_debug_state()
-                    ));
-                    close_fs = true;
-                }
-                fs_setup_ms = setup_t0.elapsed().as_secs_f64() * 1000.0;
-                // Preserve viewport/system close when a later input action replaces the canvas.
-                presentation_close_requested = close_fs;
+                    if detached_focus_existing
+                        && self.window_visible
+                        && self
+                            .video_presentation_transition
+                            .z_order_recovery_permitted()
+                    {
+                        if let Some(window_id) = self.active_detached_hwnd_window_id() {
+                            self.request_detached_window_visibility(
+                                ctx, window_id, true, None, true,
+                            );
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                            self.send_detached_viewport_visible_commit(
+                                ctx,
+                                ctx.viewport_id(),
+                                false,
+                            );
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        }
+                        self.observe_viewport_presentation_command(
+                            ctx.viewport_id(),
+                            crate::presentation_observer::WindowAction::Visible,
+                            "ui_fullscreen::restore_current_viewport",
+                            "value=true",
+                        );
+                        self.observe_viewport_presentation_command(
+                            ctx.viewport_id(),
+                            crate::presentation_observer::WindowAction::Focus,
+                            "ui_fullscreen::restore_current_viewport",
+                            "viewport_command=Focus",
+                        );
+                        ctx.request_repaint();
+                    }
 
-                let central_t0 = std::time::Instant::now();
-                let mut music_view_frame_ui = MusicViewFrameUiState::default();
-                let canvas_color = if item_uses_static_image_canvas(
-                    self.items.get(fs_idx),
-                    self.fs_music_view_active(fs_idx),
-                ) {
-                    fullscreen_image_margin_color(self.settings.fullscreen_image_margin_color)
-                } else {
-                    egui::Color32::BLACK
-                };
-                egui::CentralPanel::default()
+                    // 他アプリからフォーカスが戻ってきた瞬間を記録。
+                    // この直後のクリックはナビ目的ではなく「フォーカスを戻すだけのクリック」
+                    // とみなし、アプリ側の処理を抑制する（ページ送り・パン開始など）。
+                    let focused_observation = ctx.input(|i| i.viewport().focused);
+                    #[cfg(windows)]
+                    self.observe_video_audio_music_viewport_focus(
+                        ctx.viewport_id(),
+                        focused_observation,
+                    );
+                    let focused_now = focused_observation.unwrap_or(true);
+                    if focused_now && !self.fs_prev_focused {
+                        self.fs_focus_regained_at = Some(std::time::Instant::now());
+                    }
+                    self.fs_prev_focused = focused_now;
+
+                    // カーソル自動非表示用のアクティビティ検出。マウス移動 / クリック /
+                    // ホイールがあれば「活動中」とみなしタイマをリセットする。キー操作は
+                    // カーソルを再表示しない。
+                    // `pointer.velocity()` ではなく `delta()` を使う (velocity は静止後も
+                    // 慣性を残し、idle タイマがいつまでも進まない誤動作になるため)。
+                    // `open_fullscreen` で Some 初期化されるが、想定外の入場経路で None の
+                    // まま到達した場合も safety net として今フレームで起動する。
+                    if self.cursor_last_activity.is_none() {
+                        self.cursor_last_activity = Some(std::time::Instant::now());
+                    }
+                    let cursor_active = ctx.input(fullscreen_cursor_active);
+                    // Do not mutate cursor visibility here. Z aiming is updated below by
+                    // handle_fs_key_input, after which one owner resolves pointer activity,
+                    // idle latching, and ZoomAiming together for this frame.
+
+                    // event consume される前に捕捉 (handle_fs_key_input が矢印等を
+                    // 消費するとイベントが見えなくなるため)。マウス移動は操作と見なさない。
+                    if self.fs_boundary_hint.is_some() {
+                        had_user_input_in_frame = ctx.input(|i| {
+                            i.events.iter().any(|e| {
+                                matches!(
+                                    e,
+                                    egui::Event::Key { pressed: true, .. }
+                                        | egui::Event::PointerButton { pressed: true, .. }
+                                        | egui::Event::MouseWheel { .. }
+                                )
+                            })
+                        });
+                    }
+
+                    if !self.sidecar_restore_blocks_projected_context()
+                        && !embedded
+                        && ctx.input(|i| i.viewport().close_requested())
+                    {
+                        // embedded のときの close_requested は main ウィンドウの × =
+                        // アプリ終了要求。フルスクリーン解除ではないので拾わない。
+                        #[cfg(windows)]
+                        crate::logger::log(format!(
+                            "[detached-viewer] viewport close_requested: fs_idx={fs_idx} \
+                         detached={detached} presentation={:?} host={}",
+                            self.fs_viewport_presentation,
+                            self.detached_viewer_host_debug_state()
+                        ));
+                        close_fs = true;
+                    }
+                    fs_setup_ms = setup_t0.elapsed().as_secs_f64() * 1000.0;
+                    // Preserve viewport/system close when a later input action replaces the canvas.
+                    presentation_close_requested = close_fs;
+
+                    let central_t0 = std::time::Instant::now();
+                    let mut music_view_frame_ui = MusicViewFrameUiState::default();
+                    let canvas_color = if item_uses_static_image_canvas(
+                        self.items.get(fs_idx),
+                        self.fs_music_view_active(fs_idx),
+                    ) {
+                        fullscreen_image_margin_color(self.settings.fullscreen_image_margin_color)
+                    } else {
+                        egui::Color32::BLACK
+                    };
+                    egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(canvas_color))
                     .show(root_ui, |ui| {
                         // CentralPanel inherits its host layer. egui's viewport fallback
@@ -29988,6 +30043,10 @@ impl App {
                                 // Pointer selection can also land after the key handler returned.
                                 key_page_transition = self.fs_page_transition_after_overview_input(fs_idx);
                             }
+                            outcome.navigation_accepted |= self.fs_frame_navigation_accepted(
+                                &FsKeyAction { page_transition: key_page_transition, ..Default::default() },
+                                &script_frame, continuation_committed,
+                            );
                             match key_page_transition {
                                 FsKeyPageTransition::Unchanged => {}
                                 FsKeyPageTransition::Closed => { frame_exited = true; return; },
@@ -31617,7 +31676,12 @@ impl App {
                             let shift_view = self.spread_shift_hud_view();
                             let depth_active = self.fs_exclusive_view.is_depth();
                             let depth_allowed = self.depth_entry_allowed(fs_idx).is_ok();
-                            let mut depth_pressed = false;
+                            let mut depth_controls = FsDepthBarControls {
+                                active: depth_active,
+                                allowed: depth_allowed,
+                                panel_visible: !self.settings.depth_parallax.panel_hidden,
+                                ..Default::default()
+                            };
                             let mut view_trim_mode_edit = self.view_trim_mode;
                             Self::draw_fs_hover_bar(
                                 ui,
@@ -31691,7 +31755,7 @@ impl App {
                                 self.frame_counter,
                                 (!extracted_result).then_some(&shift_view),
                                 frame_close_response.take(),
-                            Some((depth_active, depth_allowed, &mut depth_pressed)),
+                            Some(&mut depth_controls),
 );
                             if view_trim_mode_edit != self.view_trim_mode {
                                 if view_trim_mode_edit && self.fs_exclusive_view.is_plane_view() {
@@ -31755,8 +31819,11 @@ impl App {
                                 );
                             }
                             // 360 度パノラマビュー: トグル
-                            if depth_pressed {
+                            if depth_controls.pressed {
                                 self.toggle_depth_parallax(ctx, fs_idx);
+                            }
+                            if depth_controls.panel_pressed {
+                                self.toggle_depth_panel(ctx);
                             }
                             if panorama_pressed {
                                 self.toggle_panorama_mode(fs_idx);
@@ -31990,235 +32057,250 @@ impl App {
                         }
                         fs_tail_ms = tail_t0.elapsed().as_secs_f64() * 1000.0;
                     });
-                fs_central_ms = central_t0.elapsed().as_secs_f64() * 1000.0;
-                // Finish the same delivered action pass after either canvas mode, including
-                // overview's content return and presentation's black-frame suppression.
-                #[cfg(all(windows, feature = "test-script"))]
-                if !embedded {
-                    crate::test_script::finish_action_pass(ctx);
-                }
-                if frame_exited || frame_path_changed {
-                    return;
-                }
+                    fs_central_ms = central_t0.elapsed().as_secs_f64() * 1000.0;
+                    // Finish the same delivered action pass after either canvas mode, including
+                    // overview's content return and presentation's black-frame suppression.
+                    #[cfg(all(windows, feature = "test-script"))]
+                    if !embedded {
+                        crate::test_script::finish_action_pass(ctx);
+                    }
+                    if frame_exited || frame_path_changed {
+                        return;
+                    }
 
-                #[cfg(windows)]
-                if (need_show || detached_host_needs_create) && !embedded && self.window_visible {
-                    // The viewport was created hidden above. Release visibility only after
-                    // this frame has painted either real content (full/thumb/holdover) or the
-                    // dark loading surface. This keeps DWM from ever presenting the unpainted
-                    // white client area that `open_visibility_probe` caught on first open.
-                    let transition_owns_detached_visibility =
-                        detached && self.video_presentation_transition.is_transitioning();
-                    let release = if transition_owns_detached_visibility {
-                        None
-                    } else if detached {
-                        detached_initial_visibility_release(detached_open_content_ready, true)
-                    } else {
-                        Some(DetachedInitialVisibilityRelease::Content)
-                    };
-                    if let Some(release) = release {
-                        if detached && Self::detached_image_window_debug_enabled() {
-                            self.log_detached_image_window_debug(format!(
-                                "open_visibility_probe stage=visibility_release \
+                    #[cfg(windows)]
+                    if (need_show || detached_host_needs_create) && !embedded && self.window_visible
+                    {
+                        // The viewport was created hidden above. Release visibility only after
+                        // this frame has painted either real content (full/thumb/holdover) or the
+                        // dark loading surface. This keeps DWM from ever presenting the unpainted
+                        // white client area that `open_visibility_probe` caught on first open.
+                        let transition_owns_detached_visibility =
+                            detached && self.video_presentation_transition.is_transitioning();
+                        let release = if transition_owns_detached_visibility {
+                            None
+                        } else if detached {
+                            detached_initial_visibility_release(detached_open_content_ready, true)
+                        } else {
+                            Some(DetachedInitialVisibilityRelease::Content)
+                        };
+                        if let Some(release) = release {
+                            if detached && Self::detached_image_window_debug_enabled() {
+                                self.log_detached_image_window_debug(format!(
+                                    "open_visibility_probe stage=visibility_release \
                                  label=active_render fs_idx={fs_idx} viewport={fs_id:?} \
                                  reason={} display_ready={} cache_state={} thumb_ready={} \
                                  pending={} holdover_ready={} content_ready={} frame={}",
-                                release.as_str(),
-                                detached_open_display_ready,
-                                detached_open_cache_state,
-                                detached_open_thumb_ready,
-                                detached_open_pending,
-                                detached_open_holdover_ready,
-                                detached_open_content_ready,
-                                self.frame_counter
-                            ));
-                        }
-                        if detached {
-                            let maximized =
-                                self.active_detached_viewport_maximized_on_visible_commit();
-                            self.send_detached_viewport_visible_commit(
-                                ctx,
-                                ctx.viewport_id(),
-                                maximized,
-                            );
-                        } else {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                        }
-                        self.observe_viewport_presentation_command(
-                            ctx.viewport_id(),
-                            crate::presentation_observer::WindowAction::Visible,
-                            "ui_fullscreen::initial_visibility_release",
-                            "value=true",
-                        );
-                        if !detached || detached_activate_on_show.unwrap_or(false) {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                                    release.as_str(),
+                                    detached_open_display_ready,
+                                    detached_open_cache_state,
+                                    detached_open_thumb_ready,
+                                    detached_open_pending,
+                                    detached_open_holdover_ready,
+                                    detached_open_content_ready,
+                                    self.frame_counter
+                                ));
+                            }
+                            if detached {
+                                let maximized =
+                                    self.active_detached_viewport_maximized_on_visible_commit();
+                                self.send_detached_viewport_visible_commit(
+                                    ctx,
+                                    ctx.viewport_id(),
+                                    maximized,
+                                );
+                            } else {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                            }
                             self.observe_viewport_presentation_command(
                                 ctx.viewport_id(),
-                                crate::presentation_observer::WindowAction::Focus,
+                                crate::presentation_observer::WindowAction::Visible,
                                 "ui_fullscreen::initial_visibility_release",
-                                "viewport_command=Focus",
+                                "value=true",
                             );
-                            self.mark_video_audio_music_viewport_focus_requested(ctx.viewport_id());
+                            if !detached || detached_activate_on_show.unwrap_or(false) {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                                self.observe_viewport_presentation_command(
+                                    ctx.viewport_id(),
+                                    crate::presentation_observer::WindowAction::Focus,
+                                    "ui_fullscreen::initial_visibility_release",
+                                    "viewport_command=Focus",
+                                );
+                                self.mark_video_audio_music_viewport_focus_requested(
+                                    ctx.viewport_id(),
+                                );
+                            }
+                        } else {
+                            ctx.request_repaint();
                         }
-                    } else {
-                        ctx.request_repaint();
                     }
-                }
 
-                // パネル / HUD が全て非表示で設定秒数以上アイドルならカーソルを隠す。
-                // 動画 native presenter 経路は `update_cursor_icon` で
-                // `CursorIcon::None` → `SetCursor(None)` に解決する (= 完全非表示)。
-                // 静止画 (egui) 経路は winit が `CursorIcon::None` を Windows API で
-                // 正しく非表示処理する。VST3 manager 等のダイアログ表示中は
-                // `any_dialog_open()` で `fs_ui_is_clean` が false を返すため抑制される。
-                //
-                // 状態機械は `cursor_hide_reason` 1 つに集約する。Idle は従来どおり
-                // pointer activity / UI 表示までラッチし、ZoomAiming は fs_zoom_aiming から
-                // 毎フレーム導出する。両入力を同時に解決してから command を送るため、照準中の
-                // pointer motion が show/hide を同一 frame で競合させない。
-                {
-                    let full_rect = ctx.content_rect();
-                    let is_video = state.is_video;
-                    let clean = self.fs_ui_is_clean(ctx, full_rect, is_video, music_view_frame_ui);
-                    self.update_fullscreen_cursor_visibility(
+                    // パネル / HUD が全て非表示で設定秒数以上アイドルならカーソルを隠す。
+                    // 動画 native presenter 経路は `update_cursor_icon` で
+                    // `CursorIcon::None` → `SetCursor(None)` に解決する (= 完全非表示)。
+                    // 静止画 (egui) 経路は winit が `CursorIcon::None` を Windows API で
+                    // 正しく非表示処理する。VST3 manager 等のダイアログ表示中は
+                    // `any_dialog_open()` で `fs_ui_is_clean` が false を返すため抑制される。
+                    //
+                    // 状態機械は `cursor_hide_reason` 1 つに集約する。Idle は従来どおり
+                    // pointer activity / UI 表示までラッチし、ZoomAiming は fs_zoom_aiming から
+                    // 毎フレーム導出する。両入力を同時に解決してから command を送るため、照準中の
+                    // pointer motion が show/hide を同一 frame で競合させない。
+                    {
+                        let full_rect = ctx.content_rect();
+                        let is_video = state.is_video;
+                        let clean =
+                            self.fs_ui_is_clean(ctx, full_rect, is_video, music_view_frame_ui);
+                        self.update_fullscreen_cursor_visibility(
+                            ctx,
+                            ctx.viewport_id(),
+                            clean,
+                            cursor_active,
+                            need_show && !embedded,
+                        );
+                    }
+
+                    // ── VST3 プラグイン管理ウィンドウ + チェーンエディタ (フルスクリーン中も表示) ──
+                    // egui::Window はビューポート単位で z-order が独立しているので、
+                    // フルスクリーンビューポート内で `show_vst3_manager` を呼ぶことで
+                    // 動画の手前に管理パネルを描画できる。動画分析中に動画を見ながら
+                    // プラグインを追加・順序入れ替え・バイパス切替・GUI 表示できる。
+                    #[cfg(windows)]
+                    {
+                        let vst_t0 = std::time::Instant::now();
+                        self.show_vst3_manager(ctx);
+                        self.vst3_pump_gui_signals();
+                        fs_vst_manager_ms = vst_t0.elapsed().as_secs_f64() * 1000.0;
+                    }
+
+                    // 編集用追加パック取得ダイアログ (フルスクリーン中も表示)。テキスト注釈 /
+                    // 補正の編集導線 (オノマトペ追加・被写体マスク) からフルスクリーン中に
+                    // 起動されるので、ここで描かないと背後 (メインビューポート) に隠れて
+                    // 「DL ボタンを押しても何も起きない」状態になる (実機 FB 2026-06-06)。
+                    // メイン update 側は fullscreen 中スキップするので二重描画にはならない。
+                    self.show_editing_addon_dialog(ctx);
+                    if self.depth_addon_dialog_in_mounted_viewer() {
+                        self.show_depth_addon_dialog(ctx);
+                    }
+                    if self.mangajanai_addon_dialog_in_mounted_viewer() {
+                        self.show_mangajanai_addon_dialog(ctx);
+                    }
+
+                    // 編集内容貼り付けの全置換確認は、操作した fullscreen viewport 上に出す。
+                    self.show_edit_bundle_paste_confirm_dialog(ctx);
+                    self.show_bulk_page_edit_dialog(ctx);
+                    self.show_mask_detect_dialog(ctx);
+
+                    // `?` ヘルプは押された viewport 上に出す。専用フルスクリーン viewport では
+                    // メイン側に描くと背面へ隠れるため、フルスクリーン中はこちらで描く。
+                    self.show_context_shortcuts_dialog(ctx);
+
+                    // 専用 viewer viewport 上にも同じ session modal を描く。embedded は
+                    // main update 終端で描くため、同じ Context/Id への二重 show を避ける。
+                    if !embedded {
+                        self.show_remote_session_dialog(ctx);
+                    }
+                    self.show_sidecar_restore_dialog(ctx);
+                    self.show_local_composition_editor(ctx);
+                    if !embedded {
+                        self.show_image_folder_zip(ctx);
+                    }
+
+                    // The open owner is the mounted viewer bundle. A detached viewport must draw
+                    // and drain its conversion here; the root update only sees the main bundle.
+                    if !embedded {
+                        self.service_mounted_document_open_dialogs(ctx);
+                    }
+
+                    // 外部ツールへ渡すファイルの準備進捗も、押された viewport 上に出す。
+                    //
+                    // **メイン update の tail はフルスクリーン中 early return で飛ぶ**ので
+                    // (`app.rs` の「会計はここで出す」コメント参照)、ここで描かないと進捗が
+                    // 見えないだけでなく、**spawn 境界の ACK を返す `authorize_...` も走らない**。
+                    // その結果 worker が起動許可を待ったまま止まり、進捗 modal が入力を掴んだ
+                    // まま解放されず、クリックが効かなくなる (実機 2026-09-02)。
+                    // 上の編集用追加パックと同じ理由・同じ対処。
+                    // **`embedded` でも呼ぶ。** 上の remote session modal が `!embedded` に
+                    // しているのは「embedded なら main update の終端で描かれる」という前提だが、
+                    // **その前提はここでは成り立たない**。フルスクリーン中は main update が
+                    // tail の手前で early return するので (app.rs の「会計はここで出す」参照)、
+                    // embedded でも tail は走らない。実機では embedded=true のまま
+                    // 進捗 modal が入力を掴んで固まった (2026-09-02)。
+                    self.show_external_tool_modals(ctx);
+                    self.authorize_external_tool_launch_boundaries_after_ui();
+
+                    #[cfg(all(windows, feature = "test-script"))]
+                    if !embedded {
+                        crate::test_script::pointer_input::finish_pass(ctx);
+                    }
+
+                    if let Some(proposal) = wheel_frame_proposal.as_mut() {
+                        self.claim_fs_wheel_frame_after_ui(proposal);
+                    }
+
+                    let mut script_action = FsKeyAction {
+                        close: close_fs,
+                        close_to_page_list,
+                        page_nav,
+                        ctrl_nav,
+                        list_order_nav,
+                        sibling_nav,
+                        mouse_nav: mouse_nav.take(),
+                        jump_to,
+                        ..Default::default()
+                    };
+                    self.finish_fs_script_frame(
                         ctx,
-                        ctx.viewport_id(),
-                        clean,
-                        cursor_active,
-                        need_show && !embedded,
+                        script_pass_destination,
+                        &mut script_frame,
+                        &mut script_action,
+                        &mut navigation_operation,
+                        wheel_frame_proposal.is_some(),
+                        continuation_committed,
                     );
-                }
+                    outcome.navigation_accepted |= self.fs_frame_navigation_accepted(
+                        &script_action,
+                        &script_frame,
+                        continuation_committed,
+                    );
+                    close_fs = script_action.close;
+                    close_to_page_list = script_action.close_to_page_list;
+                    page_nav = script_action.page_nav;
+                    ctrl_nav = script_action.ctrl_nav;
+                    list_order_nav = script_action.list_order_nav;
+                    sibling_nav = script_action.sibling_nav;
+                    mouse_nav = script_action.mouse_nav;
+                    jump_to = script_action.jump_to;
+                    match script_action.page_transition {
+                        FsKeyPageTransition::Unchanged => {}
+                        FsKeyPageTransition::Closed => {
+                            frame_exited = true;
+                            return;
+                        }
+                        FsKeyPageTransition::Rebased { idx } => {
+                            frame_snapshot = Some((
+                                idx,
+                                matches!(self.items.get(idx), Some(GridItem::Video(_))),
+                            ));
+                        }
+                    }
 
-                // ── VST3 プラグイン管理ウィンドウ + チェーンエディタ (フルスクリーン中も表示) ──
-                // egui::Window はビューポート単位で z-order が独立しているので、
-                // フルスクリーンビューポート内で `show_vst3_manager` を呼ぶことで
-                // 動画の手前に管理パネルを描画できる。動画分析中に動画を見ながら
-                // プラグインを追加・順序入れ替え・バイパス切替・GUI 表示できる。
-                #[cfg(windows)]
-                {
-                    let vst_t0 = std::time::Instant::now();
-                    self.show_vst3_manager(ctx);
-                    self.vst3_pump_gui_signals();
-                    fs_vst_manager_ms = vst_t0.elapsed().as_secs_f64() * 1000.0;
-                }
-
-                // 編集用追加パック取得ダイアログ (フルスクリーン中も表示)。テキスト注釈 /
-                // 補正の編集導線 (オノマトペ追加・被写体マスク) からフルスクリーン中に
-                // 起動されるので、ここで描かないと背後 (メインビューポート) に隠れて
-                // 「DL ボタンを押しても何も起きない」状態になる (実機 FB 2026-06-06)。
-                // メイン update 側は fullscreen 中スキップするので二重描画にはならない。
-                self.show_editing_addon_dialog(ctx);
-                if self.depth_addon_dialog_in_mounted_viewer() {
-                    self.show_depth_addon_dialog(ctx);
-                }
-                if self.mangajanai_addon_dialog_in_mounted_viewer() {
-                    self.show_mangajanai_addon_dialog(ctx);
-                }
-
-                // 編集内容貼り付けの全置換確認は、操作した fullscreen viewport 上に出す。
-                self.show_edit_bundle_paste_confirm_dialog(ctx);
-                self.show_bulk_page_edit_dialog(ctx);
-                self.show_mask_detect_dialog(ctx);
-
-                // `?` ヘルプは押された viewport 上に出す。専用フルスクリーン viewport では
-                // メイン側に描くと背面へ隠れるため、フルスクリーン中はこちらで描く。
-                self.show_context_shortcuts_dialog(ctx);
-
-                // 専用 viewer viewport 上にも同じ session modal を描く。embedded は
-                // main update 終端で描くため、同じ Context/Id への二重 show を避ける。
-                if !embedded {
-                    self.show_remote_session_dialog(ctx);
-                }
-                self.show_sidecar_restore_dialog(ctx);
-                self.show_local_composition_editor(ctx);
-                if !embedded {
-                    self.show_image_folder_zip(ctx);
-                }
-
-                // The open owner is the mounted viewer bundle. A detached viewport must draw
-                // and drain its conversion here; the root update only sees the main bundle.
-                if !embedded {
-                    self.service_mounted_document_open_dialogs(ctx);
-                }
-
-                // 外部ツールへ渡すファイルの準備進捗も、押された viewport 上に出す。
-                //
-                // **メイン update の tail はフルスクリーン中 early return で飛ぶ**ので
-                // (`app.rs` の「会計はここで出す」コメント参照)、ここで描かないと進捗が
-                // 見えないだけでなく、**spawn 境界の ACK を返す `authorize_...` も走らない**。
-                // その結果 worker が起動許可を待ったまま止まり、進捗 modal が入力を掴んだ
-                // まま解放されず、クリックが効かなくなる (実機 2026-09-02)。
-                // 上の編集用追加パックと同じ理由・同じ対処。
-                // **`embedded` でも呼ぶ。** 上の remote session modal が `!embedded` に
-                // しているのは「embedded なら main update の終端で描かれる」という前提だが、
-                // **その前提はここでは成り立たない**。フルスクリーン中は main update が
-                // tail の手前で early return するので (app.rs の「会計はここで出す」参照)、
-                // embedded でも tail は走らない。実機では embedded=true のまま
-                // 進捗 modal が入力を掴んで固まった (2026-09-02)。
-                self.show_external_tool_modals(ctx);
-                self.authorize_external_tool_launch_boundaries_after_ui();
-
-                #[cfg(all(windows, feature = "test-script"))]
-                if !embedded {
-                    crate::test_script::pointer_input::finish_pass(ctx);
-                }
-
-                if let Some(proposal) = wheel_frame_proposal.as_mut() {
-                    self.claim_fs_wheel_frame_after_ui(proposal);
-                }
-
-                let mut script_action = FsKeyAction {
-                    close: close_fs,
-                    close_to_page_list,
-                    page_nav,
-                    ctrl_nav,
-                    list_order_nav,
-                    sibling_nav,
-                    mouse_nav: mouse_nav.take(),
-                    jump_to,
-                    ..Default::default()
+                    self.fs_prev_foreground_hwnd = current_foreground_hwnd();
+                    fs_closure_ms = closure_t0.elapsed().as_secs_f64() * 1000.0;
+                    fs_closure_cycles = Self::thread_cycles_now().saturating_sub(closure_cycles_t0);
+                    fs_vp_ppp = ctx.pixels_per_point();
+                    let vp_rect = ctx.viewport_rect();
+                    fs_vp_size = [vp_rect.width(), vp_rect.height()];
+                    fs_vp_max_tex = ctx.input(|i| i.max_texture_side);
+                    ctx.fonts(|f| {
+                        fs_vp_atlas = f.font_image_size();
+                        fs_vp_atlas_fill = f.font_atlas_fill_ratio();
+                        fs_vp_galleys = f.num_galleys_in_cache();
+                    });
                 };
-                self.finish_fs_script_frame(
-                    ctx,
-                    script_pass_destination,
-                    &mut script_frame,
-                    &mut script_action,
-                    &mut navigation_operation,
-                    wheel_frame_proposal.is_some(),
-                    continuation_committed,
-                );
-                close_fs = script_action.close;
-                close_to_page_list = script_action.close_to_page_list;
-                page_nav = script_action.page_nav;
-                ctrl_nav = script_action.ctrl_nav;
-                list_order_nav = script_action.list_order_nav;
-                sibling_nav = script_action.sibling_nav;
-                mouse_nav = script_action.mouse_nav;
-                jump_to = script_action.jump_to;
-                match script_action.page_transition {
-                    FsKeyPageTransition::Unchanged => {}
-                    FsKeyPageTransition::Closed => {
-                        frame_exited = true;
-                        return;
-                    }
-                    FsKeyPageTransition::Rebased { idx } => {
-                        frame_snapshot =
-                            Some((idx, matches!(self.items.get(idx), Some(GridItem::Video(_)))));
-                    }
-                }
-
-                self.fs_prev_foreground_hwnd = current_foreground_hwnd();
-                fs_closure_ms = closure_t0.elapsed().as_secs_f64() * 1000.0;
-                fs_closure_cycles = Self::thread_cycles_now().saturating_sub(closure_cycles_t0);
-                fs_vp_ppp = ctx.pixels_per_point();
-                let vp_rect = ctx.viewport_rect();
-                fs_vp_size = [vp_rect.width(), vp_rect.height()];
-                fs_vp_max_tex = ctx.input(|i| i.max_texture_side);
-                ctx.fonts(|f| {
-                    fs_vp_atlas = f.font_image_size();
-                    fs_vp_atlas_fill = f.font_atlas_fill_ratio();
-                    fs_vp_galleys = f.num_galleys_in_cache();
-                });
+                render_pass();
+                outcome.navigation_accepted |=
+                    !continuation_before && self.page_turn_has_continuation();
             };
             fs_prep_ms = fs_viewport_t0.elapsed().as_secs_f64() * 1000.0;
             let fs_body_t0 = std::time::Instant::now();
@@ -32256,6 +32338,10 @@ impl App {
             &mut script_frame,
             "描画の末尾に到達しなかったため実行できませんでした",
         );
+        outcome.path_changed |= frame_path_changed;
+        outcome.exit_accepted |= frame_exited || self.pending_return_to_parent.is_pending();
+        outcome.navigation_accepted |=
+            self.fs_frame_navigation_accepted(&FsKeyAction::default(), &script_frame, false);
         if frame_path_changed || frame_exited {
             self.notify_fs_script_frame(&mut script_frame);
             finish_fs_render_perf(
@@ -32264,11 +32350,11 @@ impl App {
                 self.input_seq,
                 self.fullscreen_idx,
             );
-            return;
+            return outcome;
         }
         let Some((fs_idx, fs_state_is_video)) = frame_snapshot else {
             self.notify_fs_script_frame(&mut script_frame);
-            return;
+            return outcome;
         };
         #[cfg(windows)]
         if let Some(window_id) = active_render_window_id {
@@ -32509,6 +32595,21 @@ impl App {
                 close_fs = presentation_close_requested;
             }
         }
+        outcome.exit_accepted |= close_fs || close_to_page_list;
+        let footer_action = FsKeyAction {
+            close: close_fs,
+            close_to_page_list,
+            page_nav,
+            ctrl_nav,
+            list_order_nav,
+            sibling_nav,
+            mouse_nav: mouse_nav.take(),
+            jump_to,
+            ..Default::default()
+        };
+        outcome.navigation_accepted |=
+            self.fs_frame_navigation_accepted(&footer_action, &script_frame, false);
+        mouse_nav = footer_action.mouse_nav;
         let navigation_idx = self.fullscreen_idx.unwrap_or(fs_idx);
         self.handle_fs_navigation_with_render_perf(
             ctx,
@@ -32525,6 +32626,7 @@ impl App {
             slideshow_timer_pass,
             &mut fs_render_perf,
         );
+        outcome.exit_accepted |= self.pending_return_to_parent.is_pending();
         self.notify_fs_script_frame(&mut script_frame);
         #[cfg(all(windows, feature = "test-script"))]
         if let (Some(window_id), Some(output)) =
@@ -32552,6 +32654,7 @@ impl App {
             self.input_seq,
             Some(fs_idx),
         );
+        outcome
     }
 
     // ── 状態準備ヘルパー ────────────────────────────────────────────────
@@ -35893,20 +35996,347 @@ impl App {
         {
             #[cfg(windows)]
             if self.fullscreen_embedded_still_active() {
-                return (true, None);
+                return (true, Some(FullscreenRootFrameInput { after_viewer: None }));
             }
-            return (
-                true,
-                Some(FullscreenRootFrameInput {
-                    context: ctx.clone(),
-                    destination: self.page_turn_destination(),
-                }),
-            );
+            let after_viewer = match self.handle_fullscreen_root_keys_before_viewer(ctx) {
+                RootKeysBeforeViewer::Closed | RootKeysBeforeViewer::Swallowed => None,
+                RootKeysBeforeViewer::Deferred => Some(self.page_turn_destination()),
+            };
+            return (true, Some(FullscreenRootFrameInput { after_viewer }));
         }
         (self.handle_fullscreen_root_key_input(ctx), None)
     }
 
+    fn handle_fullscreen_root_keys_before_viewer(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> RootKeysBeforeViewer {
+        let Some(fs_idx) = self.fullscreen_idx else {
+            return RootKeysBeforeViewer::Closed;
+        };
+        if self.any_modal_dialog_open_for_fullscreen_keys() {
+            return RootKeysBeforeViewer::Swallowed;
+        }
+        let route = self.resolve_fs_key_prefix_route(ctx, fs_idx);
+        #[cfg(windows)]
+        let native_press = crate::key_input::frame_had_key_down(egui::ViewportId::ROOT);
+        #[cfg(not(windows))]
+        let native_press = false;
+        let has_press = native_press
+            || ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+            });
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Continue(FsKeyContext::Ordinary)
+        ) && has_press
+        {
+            let share = self.fs_exit_binding_share();
+            if let Some(key) = self.resolve_page_turn_exit_key(ctx, fs_idx, share) {
+                if route.prelude.dismiss_overflow_panel {
+                    self.dismiss_fs_overflow_panel();
+                }
+                if self.apply_page_turn_exit_key(ctx, fs_idx, key) {
+                    return RootKeysBeforeViewer::Closed;
+                }
+                // An Escape that only restored the still reader state ends A.
+                return RootKeysBeforeViewer::Deferred;
+            }
+        }
+        if !self.sidecar_restore_blocks_projected_context()
+            && !self.is_overlay_edit_mode_active()
+            && self.capture_region_selection.is_none()
+            && !self
+                .keyboard_owner_for_pass(ctx)
+                .blocks_legacy_keymap_shortcuts()
+        {
+            self.page_turn_pre_draw(ctx);
+        }
+        RootKeysBeforeViewer::Deferred
+    }
+
+    pub(crate) fn handle_fullscreen_root_keys_after_viewer(
+        &mut self,
+        ctx: &egui::Context,
+        destination: PresentationDestination,
+        outcome: FullscreenViewerPassOutcome,
+    ) {
+        let reason = if !outcome.ran {
+            Some("viewer_not_run")
+        } else if outcome.exit_accepted {
+            Some("viewer_exit_accepted")
+        } else if outcome.path_changed {
+            Some("viewer_path_changed")
+        } else if outcome.navigation_accepted {
+            Some("viewer_navigation_accepted")
+        } else if destination != self.page_turn_destination() {
+            Some("destination_changed")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            crate::logger::log(format!(
+                "[fs-key] source=root deferred keys dropped reason={reason}"
+            ));
+            return;
+        }
+        let has_keys = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+        });
+        #[cfg(windows)]
+        let has_keys = has_keys || crate::key_input::frame_had_key_down(egui::ViewportId::ROOT);
+        if self.handle_fullscreen_root_key_input_staged(ctx, RootKeyStage::AfterViewer) && has_keys
+        {
+            // D applies changes after drawing: schedule their first visible frame.
+            ctx.request_repaint();
+        }
+    }
+
+    /// One ownership boundary after A/viewer/D, regardless of how A or D ended.
+    /// Text, semantic clipboard events, releases and held levels stay untouched.
+    pub(crate) fn drain_root_turn_keys(&self, ctx: &egui::Context) {
+        let owner = self.keyboard_owner_for_pass(ctx);
+        let kept = self.any_modal_dialog_open_for_fullscreen_keys()
+            || matches!(
+                owner,
+                crate::keyboard_input::KeyboardOwner::Modal
+                    | crate::keyboard_input::KeyboardOwner::TextInput { .. }
+            );
+        #[cfg(windows)]
+        let kept_native_press =
+            kept && crate::key_input::pressed_key_down(egui::ViewportId::ROOT, |_| true);
+        #[cfg(windows)]
+        let native_count = if kept {
+            0
+        } else {
+            crate::key_input::consume_all_key_down_with_result(egui::ViewportId::ROOT, true, |_| {
+                true
+            })
+            .matched_count
+        };
+        #[cfg(not(windows))]
+        let native_count = 0;
+        #[cfg(not(windows))]
+        let kept_native_press = false;
+        let egui_count = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+                .count()
+        });
+        if !kept {
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Key { pressed: true, .. }))
+            });
+        }
+        if native_count + egui_count != 0 || kept_native_press {
+            crate::logger::log(format!(
+                "[fs-key] source=root turn keys drained count={} kept_for={:?}",
+                if kept { 0 } else { native_count + egui_count },
+                if kept { Some(owner) } else { None }
+            ));
+        }
+    }
+
+    /// State-only prefix resolution; execution remains at each original handler site.
+    fn resolve_fs_key_prefix_route(&self, ctx: &egui::Context, fs_idx: usize) -> FsKeyPrefixRoute {
+        use FsKeyDisposition::{Continue, Terminal};
+        use FsKeyPrefixOwner::*;
+        let early = if crate::keyboard_input::keyboard_input_permits(ctx)
+            .discrete
+            .is_none()
+        {
+            Some(NoDiscreteKey)
+        } else if self.any_modal_dialog_open_for_fullscreen_keys() {
+            Some(Modal)
+        } else if fs_still_seek_strip_popup_open(ctx) {
+            Some(SeekStripPopup)
+        } else if self.page_overview.session().is_some() {
+            Some(PageOverview)
+        } else if self.fs_overflow_panel_state == FsOverflowPanelState::Slideshow
+            && ctx.memory(|memory| memory.focused().is_some())
+        {
+            Some(SlideshowSettingsFocus)
+        } else {
+            None
+        };
+        if let Some(owner) = early {
+            return FsKeyPrefixRoute {
+                prelude: FsKeyPrelude::default(),
+                disposition: Terminal(owner),
+            };
+        }
+        let prelude = FsKeyPrelude {
+            dismiss_overflow_panel: self.fs_overflow_panel_state.is_open()
+                && ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+                }),
+        };
+        let edit = if self.erase_mode {
+            Some(FsKeyOverlayEdit::Erase)
+        } else if self.text_mode {
+            Some(FsKeyOverlayEdit::Text)
+        } else if self.conceal_mode {
+            Some(FsKeyOverlayEdit::Conceal)
+        } else if self.local_adjust_mode {
+            Some(FsKeyOverlayEdit::LocalAdjust)
+        } else if self.export_crop_mode {
+            Some(FsKeyOverlayEdit::ExportCrop)
+        } else if self.sns_split.is_some() {
+            Some(FsKeyOverlayEdit::SnsSplit)
+        } else {
+            None
+        };
+        let disposition = if self.capture_region_selection.is_some() {
+            Terminal(CaptureRegion)
+        } else if let Some(edit) = edit {
+            Terminal(OverlayEdit(edit))
+        } else {
+            let media = FsMediaKind {
+                video_input: matches!(self.items.get(fs_idx), Some(GridItem::Video(_)))
+                    && self.fs_context_menu_idx.is_none(),
+                audio_item: matches!(self.items.get(fs_idx), Some(GridItem::Audio(_))),
+                music_view: self.fs_music_view_active(fs_idx),
+                animated: self.fs_entry_is_animated(fs_idx),
+            };
+            if matches!(self.items.get(fs_idx), Some(GridItem::Video(_)))
+                || media.audio_item
+                || media.music_view
+                || media.animated
+            {
+                Continue(FsKeyContext::Media(media))
+            } else {
+                Continue(FsKeyContext::Ordinary)
+            }
+        };
+        FsKeyPrefixRoute {
+            prelude,
+            disposition,
+        }
+    }
+
+    /// Fixed consumers FX1–FX3: docs/page-turn-root-keys-897-plan.md §3.3.
+    /// Update that table and this single list together when adding fixed consumers.
+    fn fs_exit_binding_share(&self) -> FsExitBindingShare {
+        // (chord, precedes FsClose). Every row precedes FsBackToList.
+        const FIXED_EXIT_PREDECESSORS: &[(Chord, bool)] = &[
+            (Chord::new(true, true, true, KeyName::D), true), // FX1: debug
+            (Chord::shift(KeyName::Left), false),             // FX2: fixed page-turn aliases
+            (Chord::shift(KeyName::Right), false),
+            (Chord::shift(KeyName::Down), false),
+            (Chord::shift(KeyName::Up), false),
+            (Chord::ctrl(KeyName::Y), false), // FX3: metadata Redo, even empty history
+            (Chord::ctrl_shift(KeyName::Z), false),
+        ];
+        let started = std::time::Instant::now();
+        let mut share = FsExitBindingShare::default();
+        for conflict in self.keymap.binding_conflicts() {
+            let involves =
+                |action| conflict.action == action || conflict.other_action == Some(action);
+            share.fs_close_shared |= involves(KeyAction::FsClose);
+            share.back_to_list_shared |= involves(KeyAction::FsBackToList);
+            share.fixed_escape_shared |= conflict.reserved_kind
+                == Some(crate::keymap::ReservedBindingKind::EscapeNavigation)
+                && crate::keymap::actions_can_overlap(conflict.action, KeyAction::FsClose);
+        }
+        for (action, shared) in [
+            (KeyAction::FsClose, &mut share.fs_close_shared),
+            (KeyAction::FsBackToList, &mut share.back_to_list_shared),
+        ] {
+            *shared |= self.keymap.effective_chords(action).iter().any(|chord| {
+                FIXED_EXIT_PREDECESSORS
+                    .iter()
+                    .any(|(fixed, precedes_close)| {
+                        (action == KeyAction::FsBackToList || *precedes_close) && chord == fixed
+                    })
+            });
+        }
+        crate::perf::event(
+            "ui",
+            "fs_exit_binding_share",
+            None,
+            self.input_seq,
+            &[(
+                "elapsed_us",
+                serde_json::json!(started.elapsed().as_micros() as u64),
+            )],
+        );
+        share
+    }
+
+    fn resolve_page_turn_exit_key(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        share: FsExitBindingShare,
+    ) -> Option<PageTurnExitKey> {
+        crate::keyboard_input::keyboard_input_permits(ctx).discrete?;
+        if self.consume_still_reader_close_key_selected(
+            ctx,
+            fs_idx,
+            share.fixed_escape_shared,
+            share.fs_close_shared,
+        ) {
+            Some(PageTurnExitKey::StillReaderEscape)
+        } else if !share.back_to_list_shared
+            && self.keymap.consume_action(ctx, KeyAction::FsBackToList)
+        {
+            Some(PageTurnExitKey::BackToList)
+        } else {
+            None
+        }
+    }
+
+    fn apply_page_turn_exit_key(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        key: PageTurnExitKey,
+    ) -> bool {
+        let container = match key {
+            PageTurnExitKey::StillReaderEscape => {
+                if !self.apply_still_reader_escape(ctx, fs_idx) {
+                    return false;
+                }
+                false
+            }
+            PageTurnExitKey::BackToList => {
+                self.current_folder
+                    .as_deref()
+                    .is_some_and(crate::folder_tree::is_open_as_container)
+                    || self.auto_open_for_current_container()
+            }
+        };
+        self.handle_fs_navigation(
+            ctx,
+            !container,
+            container,
+            None,
+            None,
+            None,
+            FsPageNav::None,
+            None,
+            fs_idx,
+        );
+        true
+    }
+
     pub(crate) fn handle_fullscreen_root_key_input(&mut self, ctx: &egui::Context) -> bool {
+        self.handle_fullscreen_root_key_input_staged(ctx, RootKeyStage::Full)
+    }
+
+    fn handle_fullscreen_root_key_input_staged(
+        &mut self,
+        ctx: &egui::Context,
+        stage: RootKeyStage,
+    ) -> bool {
         let Some(fs_idx) = self.fullscreen_idx else {
             return false;
         };
@@ -35935,7 +36365,7 @@ impl App {
             self.handle_page_overview_keys(ctx);
             return true;
         }
-        if !_owner.blocks_legacy_keymap_shortcuts() {
+        if stage == RootKeyStage::Full && !_owner.blocks_legacy_keymap_shortcuts() {
             self.page_turn_pre_draw(ctx);
         }
         if !self.ime_input_active(ctx)
@@ -36131,6 +36561,19 @@ impl App {
 
     /// Runs only while the actual owner viewport is still on egui's stack.
     /// Warnings stay local until the outer dispatcher has also finished.
+    fn fs_frame_navigation_accepted(
+        &self,
+        action: &FsKeyAction,
+        frame: &FsScriptFrame,
+        continuation_committed: bool,
+    ) -> bool {
+        action.navigation_already_accepted()
+            || frame.navigation_accepted
+            || continuation_committed
+            || self.pending_return_to_parent.is_pending()
+            || self.mouse_ring_nav.is_some()
+    }
+
     fn finish_fs_script_frame(
         &mut self,
         ctx: &egui::Context,
@@ -36176,11 +36619,7 @@ impl App {
             ctx,
             request.slot,
             crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
-            action.navigation_already_accepted()
-                || frame.navigation_accepted
-                || continuation_committed
-                || self.pending_return_to_parent.is_pending()
-                || self.mouse_ring_nav.is_some(),
+            self.fs_frame_navigation_accepted(action, frame, continuation_committed),
         );
         frame.notices.extend(feedback);
         if let crate::app::operation_script_runtime::ScriptRunResult::Fullscreen {
@@ -36928,18 +37367,29 @@ impl App {
     }
 
     fn consume_still_reader_close_key(&mut self, ctx: &egui::Context, fs_idx: usize) -> bool {
+        self.consume_still_reader_close_key_selected(ctx, fs_idx, false, false)
+    }
+
+    fn consume_still_reader_close_key_selected(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        fixed_escape_shared: bool,
+        fs_close_shared: bool,
+    ) -> bool {
         let fullscreen_raw_key_permit = self
             .keyboard_owner_for_pass(ctx)
             .fullscreen_raw_key_permit();
         let input_permits = crate::keyboard_input::keyboard_input_permits(ctx);
-        let escape_close = fullscreen_raw_key_permit.is_some_and(|permit| {
-            crate::keyboard_input::consume_fullscreen_raw_key(
-                ctx,
-                permit,
-                egui::Modifiers::NONE,
-                egui::Key::Escape,
-            )
-        });
+        let escape_close = !fixed_escape_shared
+            && fullscreen_raw_key_permit.is_some_and(|permit| {
+                crate::keyboard_input::consume_fullscreen_raw_key(
+                    ctx,
+                    permit,
+                    egui::Modifiers::NONE,
+                    egui::Key::Escape,
+                )
+            });
         // 静止画フルスクリーンでは FsClose (既定: Enter) も Esc と同等に
         // 「フルスクリーン解除」トリガー。
         // グリッドで Enter (Double click 相当) → 開く、フルスクリーンで Enter → 戻る、
@@ -36967,6 +37417,7 @@ impl App {
             self.fs_suppress_enter_close_until_release,
         );
         let fs_close_key = !escape_close
+            && !fs_close_shared
             && enter_consume_ok
             && self.keymap.consume_action(ctx, KeyAction::FsClose);
         if escape_close {
@@ -37098,7 +37549,6 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         embedded: bool,
-        root_input: Option<&FullscreenRootFrameInput>,
     ) -> PageTurnFrameEntry {
         self.observe_live_paged_for_final_prepare();
         if !self.page_turn_barrier_active() {
@@ -37126,25 +37576,15 @@ impl App {
             );
             return PageTurnFrameEntry::ExitViewer;
         }
-        let root = root_input.filter(|root| root.destination == self.page_turn_destination());
-        let root_permitted = root.is_some_and(|root| {
-            crate::keyboard_input::keyboard_input_permits(&root.context)
-                .discrete
-                .is_some()
-                && !self
-                    .keyboard_owner_for_pass(&root.context)
-                    .blocks_legacy_keymap_shortcuts()
-        });
         let owned_elsewhere = self.any_modal_dialog_open_for_fullscreen_keys()
             || self.sidecar_restore_blocks_projected_context()
             || self.is_overlay_edit_mode_active()
             || self.capture_region_selection.is_some()
             || self.ime_input_active(ctx)
             || fs_still_seek_strip_popup_open(ctx)
-            || (self
+            || self
                 .keyboard_owner_for_pass(ctx)
-                .blocks_legacy_keymap_shortcuts()
-                && !root_permitted);
+                .blocks_legacy_keymap_shortcuts();
         if owned_elsewhere {
             self.service_final_prepare_before_lookup(ctx);
             return PageTurnFrameEntry::Continue {
@@ -37184,59 +37624,16 @@ impl App {
             );
             return PageTurnFrameEntry::ExitViewer;
         }
-        for input in root
-            .map(|root| &root.context)
-            .into_iter()
-            .chain(std::iter::once(ctx))
+        if let Some(key) =
+            self.resolve_page_turn_exit_key(ctx, fs_idx, FsExitBindingShare::default())
         {
-            if crate::keyboard_input::keyboard_input_permits(input)
-                .discrete
-                .is_none()
-            {
-                continue;
-            }
-            if self.consume_still_reader_close_key(input, fs_idx) {
-                if self.apply_still_reader_escape(input, fs_idx) {
-                    self.handle_fs_navigation(
-                        input,
-                        true,
-                        false,
-                        None,
-                        None,
-                        None,
-                        FsPageNav::None,
-                        None,
-                        fs_idx,
-                    );
-                    return PageTurnFrameEntry::ExitViewer;
-                }
-                return PageTurnFrameEntry::Continue {
-                    close_response,
-                    committed: false,
-                };
-            }
-            if self.keymap.consume_action(input, KeyAction::FsBackToList) {
-                let container = self
-                    .current_folder
-                    .as_deref()
-                    .is_some_and(crate::folder_tree::is_open_as_container)
-                    || self.auto_open_for_current_container();
-                self.handle_fs_navigation(
-                    input,
-                    !container,
-                    container,
-                    None,
-                    None,
-                    None,
-                    FsPageNav::None,
-                    None,
-                    fs_idx,
-                );
+            if self.apply_page_turn_exit_key(ctx, fs_idx, key) {
                 return PageTurnFrameEntry::ExitViewer;
             }
-        }
-        if let Some(root) = root {
-            self.page_turn_pre_draw(&root.context);
+            return PageTurnFrameEntry::Continue {
+                close_response,
+                committed: false,
+            };
         }
         self.page_turn_pre_draw(ctx);
         self.service_final_prepare_before_lookup(ctx);
@@ -37455,7 +37852,7 @@ impl App {
                     return false;
                 }
                 if self.fs_exclusive_view.is_depth() {
-                    self.toggle_depth_panel();
+                    self.toggle_depth_panel(ctx);
                 } else {
                     if self.adjustment_mode.is_open() {
                         crate::ime_focus::record_side_panel_close(
@@ -37789,6 +38186,7 @@ impl App {
         is_spread_double: bool,
         navigation_operation: &mut Option<ViewerOperationId>,
     ) -> FsKeyAction {
+        let route = self.resolve_fs_key_prefix_route(ctx, fs_idx);
         let initial_page_key = self
             .page_path_key(fs_idx)
             .or_else(|| self.rating_path_key(fs_idx));
@@ -37839,13 +38237,19 @@ impl App {
         // Current focus is not allowed to invalidate an already-routed edge.
         // Without either focus or a same-viewport KeyEdge there is no discrete
         // keyboard input owned by this pass, so retain the old fail-closed exit.
-        if input_permits.discrete.is_none() {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::NoDiscreteKey)
+        ) {
             self.fs_zoom_reset_transient();
             return action;
         }
         // モーダルダイアログ表示中はキー入力を奪わない
         // (テキスト入力やダイアログ内の Enter/Esc 処理を優先)
-        if self.any_modal_dialog_open_for_fullscreen_keys() {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::Modal)
+        ) {
             self.fs_zoom_reset_transient();
             return action;
         }
@@ -37854,12 +38258,18 @@ impl App {
         // before the popup is drawn, so leave Escape / arrows / Enter in egui's event queue
         // after draining native mouse-navigation counts above. The popup can then close or
         // navigate itself without a fullscreen action firing behind it.
-        if fs_still_seek_strip_popup_open(ctx) {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::SeekStripPopup)
+        ) {
             self.fs_zoom_reset_transient();
             return action;
         }
 
-        if self.page_overview.session().is_some() {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::PageOverview)
+        ) {
             self.handle_page_overview_keys(ctx);
             action.page_transition = self.fs_page_transition_after_overview_input(fs_idx);
             return action;
@@ -37869,9 +38279,10 @@ impl App {
 
         // Slideshow is a settings surface: focused sliders and their numeric editors own
         // arrows/text/IME, rather than dismissing the panel and navigating the page behind it.
-        if self.fs_overflow_panel_state == FsOverflowPanelState::Slideshow
-            && ctx.memory(|memory| memory.focused().is_some())
-        {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::SlideshowSettingsFocus)
+        ) {
             self.fs_zoom_reset_transient();
             return action;
         }
@@ -37879,13 +38290,7 @@ impl App {
         // The overflow panel is a menu, so the next keystroke closes it - and then goes on to do
         // whatever it was going to do. It does not swallow the key: a menu that eats the input
         // that dismisses it is the reason Esc appeared dead while it was open.
-        if self.fs_overflow_panel_state.is_open()
-            && ctx.input(|i| {
-                i.events
-                    .iter()
-                    .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
-            })
-        {
+        if route.prelude.dismiss_overflow_panel {
             self.dismiss_fs_overflow_panel();
         }
 
@@ -37911,7 +38316,10 @@ impl App {
             return action;
         }
 
-        if self.capture_region_selection.is_some() {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::CaptureRegion)
+        ) {
             if crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id()) {
                 self.capture_region_selection = None;
                 self.show_feedback_toast("範囲コピーをキャンセルしました".to_string());
@@ -37975,21 +38383,35 @@ impl App {
 
         // 消しゴムモード中は専用ショートカットのみ有効にし、通常のフルスクリーンショートカット
         // (矢印ナビ、R/L 回転、I メタデータ等) を無効化する。
-        if self.erase_mode {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(FsKeyOverlayEdit::Erase))
+        ) {
             return self.handle_erase_keys(ctx, fs_idx);
         }
 
         // 隠蔽加工モード中: 専用ショートカット (S/B/L/I/V/H/R/O、D/F、Ctrl+Z、Delete、
         // 矢印移動、Esc / Ctrl+M) に切り替える。通常のフルスクリーンショートカットは無効化。
-        if self.text_mode {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(FsKeyOverlayEdit::Text))
+        ) {
             return self.handle_text_keys(ctx, fs_idx);
         }
 
-        if self.conceal_mode {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(FsKeyOverlayEdit::Conceal))
+        ) {
             return self.handle_conceal_keys(ctx, fs_idx);
         }
 
-        if self.local_adjust_mode {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(
+                FsKeyOverlayEdit::LocalAdjust
+            ))
+        ) {
             if self.local_adjust_mask_input_blocked() {
                 return action;
             }
@@ -38194,10 +38616,16 @@ impl App {
             return action;
         }
 
-        if self.export_crop_mode {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(FsKeyOverlayEdit::ExportCrop))
+        ) {
             return self.handle_export_crop_keys(ctx, fs_idx);
         }
-        if self.sns_split.is_some() {
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(FsKeyOverlayEdit::SnsSplit))
+        ) {
             return self.handle_sns_split_keys(ctx, fs_idx);
         }
 
@@ -38208,8 +38636,11 @@ impl App {
         // 変更し、`handle_video_input` 側で consume する。画像モードでは従来通り画像選択トグル。
         // フルスクリーン用コンテキストメニュー表示中は奪わない (= メニュー側の Enter
         // 選択操作を優先、Codex Phase 5.1 P2 反映)。
-        let is_video_fs = matches!(self.items.get(fs_idx), Some(GridItem::Video(_)))
-            && self.fs_context_menu_idx.is_none();
+        let media = match route.disposition {
+            FsKeyDisposition::Continue(FsKeyContext::Media(media)) => Some(media),
+            _ => None,
+        };
+        let is_video_fs = media.is_some_and(|media| media.video_input);
         // 音楽ビューは画像の編集/分析/見開き/回転/比較/AI/ポストフィルタ系ショートカットを
         // 一切受けない (Inc 5, Codex P2)。consume 自体を抑止するので、これらの状態が次の画像へ
         // 漏れず、ブックマーク改名/インポート/タグの TextEdit への文字入力も奪わない。メタデータ
@@ -38222,8 +38653,8 @@ impl App {
         //  - `current_item_is_audio`: 純粋に「アイテムが音声ファイルか」。Enter=media 判定
         //    (`is_media_item`) と前後ファイルナビ (`video_file_nav`) だけこちらを残す (どちらも
         //    Video アームで別途カバーされるので、音声ファイル特有ぶんだけを表す)。
-        let current_item_is_audio = matches!(self.items.get(fs_idx), Some(GridItem::Audio(_)));
-        let fs_music_view_active = self.fs_music_view_active(fs_idx);
+        let current_item_is_audio = media.is_some_and(|media| media.audio_item);
+        let fs_music_view_active = media.is_some_and(|media| media.music_view);
         #[cfg(windows)]
         let video_audio_exit_key_diagnostic =
             self.video_audio_mode
@@ -38483,7 +38914,7 @@ impl App {
 
         // GIF / APNG / animated WebP は動画と同じ既存の再生トグル操作を使う。
         // remote session 取得時の pause 後も、位置を保ったまま利用者が明示再開できる。
-        let animated_playback_active = self.fs_entry_is_animated(fs_idx);
+        let animated_playback_active = media.is_some_and(|media| media.animated);
         if animated_playback_active
             && self.fs_context_menu_idx.is_none()
             && !self.ime_input_active(ctx)
@@ -43448,12 +43879,10 @@ impl App {
                     .hover_pos()
                     .is_some_and(|p| seek_panel_interactive && seek_panel_rect.contains(p))
             });
-        let cursor_in_depth_panel = self.fs_exclusive_view.is_depth()
-            && matches!(&self.fs_exclusive_view, crate::fs_exclusive_view::FsExclusiveView::Depth(state) if state.panel_visible)
-            && ctx
-                .input(|input| input.pointer.hover_pos())
+        let cursor_in_depth_panel =
+            ctx.input(|input| input.pointer.hover_pos())
                 .is_some_and(|point| {
-                    ctx.data(|data| data.get_temp::<egui::Rect>(self.depth_panel_rect_id()))
+                    self.visible_depth_panel_rect(ctx)
                         .is_some_and(|rect| rect.contains(point))
                 });
         let cursor_in_panel = cursor_in_depth_panel
@@ -45986,9 +46415,11 @@ impl App {
         }
     }
 
-    fn visible_depth_panel_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+    pub(crate) fn visible_depth_panel_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
         match &self.fs_exclusive_view {
-            crate::fs_exclusive_view::FsExclusiveView::Depth(state) if state.panel_visible => {
+            crate::fs_exclusive_view::FsExclusiveView::Depth(_)
+                if !self.settings.depth_parallax.panel_hidden =>
+            {
                 ctx.data(|data| data.get_temp(self.depth_panel_rect_id()))
             }
             _ => None,
@@ -57618,7 +58049,7 @@ impl App {
         touch_target_frame: u64,
         shift_view: Option<&SpreadShiftHudView>,
         pre_resolved_close: Option<BarButtonResponse>,
-        mut depth_controls: Option<(bool, bool, &mut bool)>,
+        mut depth_controls: Option<&mut FsDepthBarControls>,
     ) {
         let menu_eligibility =
             FsTopMenuEligibility::new(is_video, panorama_active, panorama_mode_active);
@@ -57715,7 +58146,7 @@ impl App {
         };
         let depth_active = depth_controls
             .as_ref()
-            .is_some_and(|(active, _, _)| *active);
+            .is_some_and(|controls| controls.active);
         let close_tooltip = if depth_active {
             "3D 写真を終了 (フルスクリーンを閉じるには Esc)"
         } else if panorama_active {
@@ -57726,8 +58157,8 @@ impl App {
         let close_resp = close_resp.hover_tip_dark(close_tooltip);
         if close_resp.clicked() {
             if depth_active {
-                if let Some((_, _, pressed)) = depth_controls.as_mut() {
-                    **pressed = true;
+                if let Some(controls) = depth_controls.as_mut() {
+                    controls.pressed = true;
                 }
             } else if panorama_active {
                 // 360 モード中は × → 360 解除 (toggle_panorama_mode が OFF 経路に入る)。
@@ -58250,21 +58681,21 @@ impl App {
 
         // 📖 表示モードボタン (画像のみ。動画では非表示)
         // 360 モード中も非表示 (360 は強制 Single)。
-        if let Some((active, allowed, pressed)) = depth_controls.as_mut() {
+        if let Some(controls) = depth_controls.as_mut() {
             let response = draw_bar_button(
                 ui,
                 next_x,
                 bar_rect.min.y + BAR_BUTTON_MARGIN,
                 "fs_depth_parallax_btn",
-                |hovered| bar_button_bg(hovered && *allowed, *active),
-                *active,
+                |hovered| bar_button_bg(hovered && controls.allowed, controls.active),
+                controls.active,
                 |painter, center, _| {
                     painter.text(
                         center,
                         egui::Align2::CENTER_CENTER,
                         "3D",
                         egui::FontId::proportional(14.0),
-                        if *allowed || *active {
+                        if controls.allowed || controls.active {
                             egui::Color32::WHITE
                         } else {
                             egui::Color32::from_gray(90)
@@ -58278,13 +58709,42 @@ impl App {
             } else {
                 format!("3D 写真 [{shortcut}]")
             });
-            if response.clicked() && (*allowed || *active) {
-                **pressed = true;
+            if response.clicked() && (controls.allowed || controls.active) {
+                controls.pressed = true;
             }
             if response.hovered() {
                 *page_nav = FsPageNavRequest::default();
             }
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
+            if controls.active {
+                let response = draw_bar_button(
+                    ui,
+                    next_x,
+                    bar_rect.min.y + BAR_BUTTON_MARGIN,
+                    "fs_depth_panel_btn",
+                    |hovered| bar_button_bg(hovered, controls.panel_visible),
+                    controls.panel_visible,
+                    draw_depth_panel_icon,
+                );
+                let label = if controls.panel_visible {
+                    "3D 写真の設定パネルを隠す"
+                } else {
+                    "3D 写真の設定パネルを表示"
+                };
+                let keys = keymap.chord_labels(KeyAction::FsToggleMetadata).join(" / ");
+                let response = response.hover_tip_dark(if keys.is_empty() {
+                    label.to_owned()
+                } else {
+                    format!("{label} [{keys}]")
+                });
+                if response.clicked() {
+                    controls.panel_pressed = true;
+                }
+                if response.hovered() {
+                    *page_nav = FsPageNavRequest::default();
+                }
+                next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
+            }
         }
         let spread_active = spread_mode.is_spread() || !reading_flow.is_paged();
         let sm = *spread_mode;
@@ -60189,9 +60649,7 @@ impl App {
         // bottom and must not compete with the waiting message on small screens.
         available.min.y = available.min.y.max(full_rect.top() + 160.0);
         available.max.y = available.max.y.min(full_rect.bottom() - 48.0);
-        if state.panel_visible
-            && let Some(panel) =
-                ctx.data(|data| data.get_temp::<egui::Rect>(self.depth_panel_rect_id()))
+        if let Some(panel) = self.visible_depth_panel_rect(ctx)
             && panel.intersects(available)
         {
             available.max.x = available.max.x.min(panel.left() - 12.0);
@@ -60981,6 +61439,10 @@ impl App {
                 return false;
             }
         };
+        #[cfg(test)]
+        if root_key_effect_probe::record(format!("capture:{fs_idx}")) {
+            return true;
+        }
         let format = self.settings.capture_format;
         let output_dir = self.capture_output_dir_path();
         let jpeg_matte =
@@ -62482,7 +62944,7 @@ impl App {
     /// `<dirname>` に入る名前。ZIP 内画像と PDF ページは、書庫そのものではなく
     /// **書庫が置かれているフォルダ** を指す (複数フォルダを 1 か所へまとめるときの
     /// 出所を表す置換子なので、`<filename>` 側が既に書庫名を含んでいる)。
-    fn batch_export_dirname_for_idx(&self, idx: usize) -> String {
+    pub(crate) fn batch_export_dirname_for_idx(&self, idx: usize) -> String {
         match self.items.get(idx) {
             Some(GridItem::Image(path)) => Self::batch_export_dirname_for_path(path),
             Some(GridItem::ZipImage { zip_path, .. }) => {
@@ -104931,7 +105393,7 @@ pub(crate) mod page_turn_submission_tests {
             ctx: &egui::Context,
         ) -> PageTurnFrameEntry {
             let embedded = self.fullscreen_embedded_still_active();
-            self.begin_page_turn_viewer_frame(ctx, embedded, None)
+            self.begin_page_turn_viewer_frame(ctx, embedded)
         }
     }
 
@@ -105341,20 +105803,16 @@ pub(crate) mod page_turn_submission_tests {
         #[cfg(windows)]
         let _serial = crate::key_input::lock_test_input();
         let owner = egui::Context::default();
-        let root = egui::Context::default();
         let mut app = ready_app(&owner, SpreadMode::Single);
         seed_interrupted_leaf(&owner, &mut app, 2);
         adopt_interrupted_target(&owner, &mut app);
-        frame_with_events(&root, vec![pressed(egui::Key::Escape)], |root| {
+        frame_with_events(&owner, vec![pressed(egui::Key::Escape)], |root| {
             let (handled, forwarded) = app.fullscreen_root_input_for_frame(root);
             assert!(handled);
-            let forwarded = forwarded.expect("root ingress delegates the immutable frame input");
-            frame_with_events(&owner, vec![], |ctx| {
-                assert!(matches!(
-                    app.begin_page_turn_viewer_frame(ctx, false, Some(&forwarded)),
-                    PageTurnFrameEntry::ExitViewer
-                ));
-                assert_eq!(app.fullscreen_idx, None);
+            assert!(forwarded.is_some_and(|f| f.after_viewer.is_none()));
+            assert_eq!(app.fullscreen_idx, None);
+            root.root_ui(|ui| {
+                assert!(!app.render_fullscreen_viewport_with_outcome(ui).ran);
             });
         });
         #[cfg(windows)]
@@ -105508,7 +105966,7 @@ pub(crate) mod page_turn_submission_tests {
             adopt_interrupted_target(&ctx, &mut app);
             frame_with_events(&ctx, vec![], |ctx| {
                 assert!(matches!(
-                    app.begin_page_turn_viewer_frame(ctx, embedded, None),
+                    app.begin_page_turn_viewer_frame(ctx, embedded),
                     PageTurnFrameEntry::DrawingPathChanged
                 ));
                 assert_eq!(app.fullscreen_idx, Some(2));
@@ -105536,7 +105994,7 @@ pub(crate) mod page_turn_submission_tests {
         frame_with_events(&ctx, vec![], |ctx| {
             assert!(app.should_block_detached_independent_still_navigation_to_video(2));
             assert!(matches!(
-                app.begin_page_turn_viewer_frame(ctx, false, None),
+                app.begin_page_turn_viewer_frame(ctx, false),
                 PageTurnFrameEntry::Continue {
                     committed: true,
                     ..

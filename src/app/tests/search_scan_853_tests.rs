@@ -323,7 +323,11 @@ fn section1853_tag_back_is_preserved_by_prepared_direct_pdf_adoption() {
     std::fs::write(&pdf, b"enumeration already prepared").unwrap();
     source(&mut app, &child, &[pdf.clone(), child.clone()], true);
     let mut navigation = app
-        .capture_physical_open_navigation(&OpenRequestOwner::Navigation, &pdf)
+        .capture_physical_open_navigation(
+            &OpenRequestOwner::Navigation,
+            &pdf,
+            crate::auto_aspect::AutoAspectResetCause::Reload,
+        )
         .unwrap();
     navigation.search_admission_mut().tag_view = Some(TagViewNavAdmission::Back);
     let source = crate::pdf_loader::LeasedEpubPath::try_new(pdf.clone()).unwrap();
@@ -344,6 +348,7 @@ fn section1853_tag_back_is_preserved_by_prepared_direct_pdf_adoption() {
         HashSet::new(),
         sidecar_restore::FirstDisplayAction::None,
         StartupListIntent::ExplicitList,
+        crate::auto_aspect::AutoAspectResetCause::Navigation,
     ));
     assert_eq!(app.tag_view.nav_stack, vec![pdf.clone()]);
     assert_eq!(app.current_folder.as_ref(), Some(&pdf));
@@ -357,7 +362,11 @@ fn section1853_conversion_phase_uses_captured_search_back_instead_of_new_descend
         let target = app.tmp.path().join("conversion-return.7z");
         source(&mut app, &child, &[target.clone(), child.clone()], tag);
         let mut navigation = app
-            .capture_physical_open_navigation(&OpenRequestOwner::Navigation, &target)
+            .capture_physical_open_navigation(
+                &OpenRequestOwner::Navigation,
+                &target,
+                crate::auto_aspect::AutoAspectResetCause::Reload,
+            )
             .unwrap();
         if tag {
             navigation.search_admission_mut().tag_view = Some(TagViewNavAdmission::Back);

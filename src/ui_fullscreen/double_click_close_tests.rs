@@ -598,10 +598,10 @@ fn close_mode_popup_and_chrome_clicks_cannot_start_a_close_pair() {
                 canvas_pos()
             }
             "depth_panel" => {
-                let mut depth = crate::depth_parallax::DepthViewState::new(
+                let depth = crate::depth_parallax::DepthViewState::new(
                     canvas.app.edit_request_owner_context(),
                 );
-                depth.panel_visible = true;
+                canvas.app.settings.depth_parallax.panel_hidden = false;
                 canvas.app.fs_exclusive_view =
                     crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(depth));
                 let panel = egui::Rect::from_center_size(canvas_pos(), egui::vec2(60.0, 60.0));
@@ -618,11 +618,7 @@ fn close_mode_popup_and_chrome_clicks_cannot_start_a_close_pair() {
         );
         canvas.app.spread_popup_open = false;
         if blocked == "depth_panel" {
-            if let crate::fs_exclusive_view::FsExclusiveView::Depth(depth) =
-                &mut canvas.app.fs_exclusive_view
-            {
-                depth.panel_visible = false;
-            }
+            canvas.app.settings.depth_parallax.panel_hidden = true;
         }
         assert_eq!(
             canvas.plan(click(pos, egui::Modifiers::NONE), Options::default()),

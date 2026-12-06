@@ -221,14 +221,14 @@ fn seed_outgoing(app: &mut App, ctx: &egui::Context) {
         std::thread::yield_now();
     }
     frame(ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         assert!(!draw(app, ui, ctx));
     });
 }
 
 fn finish_turn(app: &mut App, ctx: &egui::Context) {
     frame(ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         assert!(draw(app, ui, ctx));
     });
     let PresentationState::Turning { clock, offer, .. } = &mut app.page_turn_presentation.state
@@ -239,11 +239,11 @@ fn finish_turn(app: &mut App, ctx: &egui::Context) {
         start_at: Instant::now() - offer.duration - Duration::from_millis(1),
     };
     frame(ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         assert!(!draw(app, ui, ctx));
     });
     frame(ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         assert!(!draw(app, ui, ctx));
     });
 }
@@ -384,7 +384,7 @@ fn page_turn_permission_service_vacant_composed_handler_starts_and_completes_bot
                 std::thread::yield_now();
             }
             viewport_frame(&ctx, size, ppp, |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
                 assert!(!draw(&mut app, ui, ctx));
             });
             for target in [single_idx, pair_idx] {
@@ -407,7 +407,7 @@ fn page_turn_permission_service_vacant_composed_handler_starts_and_completes_bot
                     ordinal: 0,
                 };
                 viewport_frame(&ctx, size, ppp, |ui, ctx| {
-                    app.begin_page_turn_viewer_frame(ctx, false, None);
+                    app.begin_page_turn_viewer_frame(ctx, false);
                     app.page_turn_external_operation(
                         ctx,
                         operation,
@@ -473,7 +473,7 @@ fn page_turn_permission_service_vacant_composed_handler_starts_and_completes_bot
                     if target == single_idx { 1 } else { 2 }
                 );
                 viewport_frame(&ctx, size, ppp, |ui, ctx| {
-                    app.begin_page_turn_viewer_frame(ctx, false, None);
+                    app.begin_page_turn_viewer_frame(ctx, false);
                     assert!(draw(&mut app, ui, ctx));
                 });
                 assert_eq!(tracker.status(), SubmissionStatus::Started);
@@ -487,7 +487,7 @@ fn page_turn_permission_service_vacant_composed_handler_starts_and_completes_bot
                         start_at: now - offer.duration.mul_f32(progress),
                     };
                     viewport_frame(&ctx, size, ppp, |ui, ctx| {
-                        app.begin_page_turn_viewer_frame(ctx, false, None);
+                        app.begin_page_turn_viewer_frame(ctx, false);
                         assert!(draw(&mut app, ui, ctx));
                     });
                     assert_eq!(tracker.status(), SubmissionStatus::Started);
@@ -504,7 +504,7 @@ fn page_turn_permission_service_vacant_composed_handler_starts_and_completes_bot
                 };
                 for _ in 0..2 {
                     viewport_frame(&ctx, size, ppp, |ui, ctx| {
-                        app.begin_page_turn_viewer_frame(ctx, false, None);
+                        app.begin_page_turn_viewer_frame(ctx, false);
                         assert!(!draw(&mut app, ui, ctx));
                     });
                 }
@@ -562,7 +562,7 @@ fn permission_service_handlers_pdf_zip_automatic_and_composed_turn_on_receipt() 
                 for target in [forward, 0] {
                     let current = app.fullscreen_idx.unwrap();
                     frame(&ctx, |ui, ctx| {
-                        app.begin_page_turn_viewer_frame(ctx, false, None);
+                        app.begin_page_turn_viewer_frame(ctx, false);
                         let operation = ViewerOperationId::Pointer {
                             batch: next_operation_batch(),
                             source: egui::ViewportId::ROOT,
@@ -600,7 +600,7 @@ fn permission_service_handlers_pdf_zip_automatic_and_composed_turn_on_receipt() 
                 app.slideshow_playing = true;
                 app.slideshow_next_at = Instant::now();
                 frame(&ctx, |ui, ctx| {
-                    app.begin_page_turn_viewer_frame(ctx, false, None);
+                    app.begin_page_turn_viewer_frame(ctx, false);
                     app.advance_slideshow(ctx, 0);
                     assert_eq!(app.fullscreen_idx, Some(forward));
                     assert!(!app.book_composition_permission.pending());
@@ -640,7 +640,7 @@ fn permission_service_admitted_write_waits_without_late_turn_offer() {
             assert!(service.current_candidate_snapshot().is_none());
             take_test_events();
             frame(&ctx, |_, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
                 if slideshow {
                     app.slideshow_playing = true;
                     app.advance_slideshow(ctx, 0);
@@ -691,7 +691,7 @@ fn permission_service_admitted_write_waits_without_late_turn_offer() {
                 std::thread::yield_now();
             }
             frame(&ctx, |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
                 assert!(!draw(&mut app, ui, ctx));
             });
             assert!(

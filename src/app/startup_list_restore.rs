@@ -36,6 +36,18 @@ pub(crate) enum StartupListIntent {
 }
 
 impl StartupListIntent {
+    /// Container entry owners already distinguish an explicit open/restore from a refresh.
+    /// Preserve that reason across enumeration, instead of inferring it from visible paths.
+    pub(crate) fn auto_aspect_reset_cause(&self) -> AutoAspectResetCause {
+        match self.materialization_intent() {
+            Self::ExplicitList
+            | Self::RestoreList { .. }
+            | Self::ClassifyFolder
+            | Self::PageContinuation => AutoAspectResetCause::Navigation,
+            _ => AutoAspectResetCause::Reload,
+        }
+    }
+
     /// A semantic entry may revisit the very same path (e.g. a favorite click).
     /// Refresh/resume and internal rematerialization keep the current presentation.
     pub(super) fn enters_folder_list(&self) -> bool {

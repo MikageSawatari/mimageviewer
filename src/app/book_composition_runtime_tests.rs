@@ -1425,6 +1425,7 @@ fn g3_composition_poll_cannot_consume_source_owned_deferred_reopen() {
         env.visible_indices.clear();
         let (source_sender, source_receiver) = mpsc::channel();
         env.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             zip_path: root,
             presentation: crate::app::ZipEnumerationPresentation::Existing(
                 StartupListIntent::PageContinuation,

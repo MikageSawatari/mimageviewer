@@ -125,6 +125,9 @@
 | bin/probe_birefnet / gpu_lanczos_spike / diff_images | 任意ファイルを受ける開発用入力も共有decodeへ接続。既存非AVIFのEXIF扱いは維持 |
 | crates/epub-pdf-worker/package | image/* spineのintrinsic寸法にsafe metadata APIを使用（1 thread）。ページ描画自体は従来のWebView2 |
 
+後記 (§1.996): 本節の `gpu_lanczos_spike` bin は、Lanczos の製品統合と製品側の計測テストがあるため Cargo 登録とともに撤去した。
+以下の検査・変更ファイルの履歴は当時の記録として残す。lib module は内部テスト 4 件が使うため残し、製品でも使う WGSL も維持した。
+
 ### 第2ラウンドの再棚卸し（2026-10-20）
 
 リポジトリ全体（`src/`・`crates/`・`tests/`、生成物/vendorを除く）を

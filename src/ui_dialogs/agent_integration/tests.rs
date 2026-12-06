@@ -2615,8 +2615,10 @@ fn agent_integration_is_nonmodal_until_registration_and_preserves_preferences_pe
 fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
     let mut app = crate::app::setup_app_for_test();
     assert!(app.settings.save_checked());
+    let ctx = egui::Context::default();
     let read = || crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
     let mut previous = read();
+    let mut last_selection = PermissionSelection::from(&*app.settings);
     for selection in [
         PermissionSelection {
             auto_tags: false,
@@ -2703,7 +2705,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             transcripts: false,
         },
     ] {
-        app.commit_agent_permissions(selection);
+        app.commit_agent_permissions(&ctx, selection);
         assert_eq!(PermissionSelection::from(&*app.settings), selection);
         let current = read();
         assert_eq!(current.0.level, selection.level);
@@ -2714,31 +2716,38 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
         assert_eq!(current.0.transcripts, selection.transcripts);
         assert_ne!(current.1, previous.1);
         previous = current;
+        last_selection = selection;
     }
+    app.flush_agent_permission_saver_for_test();
+    let persisted = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(PermissionSelection::from(&persisted), last_selection);
+    assert_eq!(read(), previous);
 }
 
 #[test]
 fn agent_integration_guide_permissions_commit_and_survive_existing_control_edits() {
     let mut app = crate::app::setup_app_for_test();
     assert!(app.settings.save_checked());
+    let ctx = egui::Context::default();
     let mut selection = PermissionSelection::from(&*app.settings);
     selection.level = AgentLevel::ReadOnly;
     for (view, settings) in [(true, false), (true, true), (false, true), (false, false)] {
         let before = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
         selection.current_view = view;
         selection.settings = settings;
-        app.commit_agent_permissions(selection);
+        app.commit_agent_permissions(&ctx, selection);
         assert_eq!(PermissionSelection::from(&*app.settings), selection);
         let saved = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
         assert_eq!(saved.0.current_view, view);
         assert_eq!(saved.0.settings, settings);
         assert_ne!(saved.1, before.1);
+        app.flush_agent_permission_saver_for_test();
         let loaded = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
         assert_eq!(loaded.agent_show_current_view, view);
         assert_eq!(loaded.agent_allow_settings, settings);
         selection = PermissionSelection::from(&*app.settings);
         selection.thumbnails = !selection.thumbnails;
-        app.commit_agent_permissions(selection);
+        app.commit_agent_permissions(&ctx, selection);
         assert_eq!(app.settings.agent_show_current_view, view);
         assert_eq!(app.settings.agent_allow_settings, settings);
     }
@@ -2748,19 +2757,21 @@ fn agent_integration_guide_permissions_commit_and_survive_existing_control_edits
 fn agent_sidecar_permission_exposure_and_immediate_commit_are_independent_of_gps() {
     let mut app = crate::app::setup_app_for_test();
     assert!(app.settings.save_checked());
+    let ctx = egui::Context::default();
     let read = || crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
     let mut selection = PermissionSelection::from(&*app.settings);
     selection.level = AgentLevel::ReadOnly;
-    app.commit_agent_permissions(selection);
+    app.commit_agent_permissions(&ctx, selection);
     let mut previous = read();
     for allowed in [true, false] {
         selection.sidecars = allowed;
-        app.commit_agent_permissions(selection);
+        app.commit_agent_permissions(&ctx, selection);
         assert_eq!(PermissionSelection::from(&*app.settings), selection);
         let current = read();
         assert_eq!(current.0.sidecars, allowed);
         assert!(!current.0.gps);
         assert_ne!(current.1, previous.1);
+        app.flush_agent_permission_saver_for_test();
         assert_eq!(
             crate::settings_db::with_db_result(|db| db.load_into_settings())
                 .unwrap()
@@ -2799,7 +2810,7 @@ fn agent_sidecar_permission_exposure_and_immediate_commit_are_independent_of_gps
 }
 
 #[test]
-fn agent_integration_checkbox_save_failure_restores_live_ui_and_permission_epoch() {
+fn agent_integration_checkbox_save_failure_keeps_live_memory_and_notifies_user() {
     let mut harness = app_harness();
     assert!(harness.state().settings.save_checked());
     let read = || crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
@@ -2809,13 +2820,18 @@ fn agent_integration_checkbox_save_failure_restores_live_ui_and_permission_epoch
     crate::settings_db::set_save_suppressed(true);
     harness.get_by_label("縮小画像を AI に見せる").click();
     harness.run_steps(3);
-    assert!(!harness.state().settings.agent_show_thumbnails);
+    assert!(harness.state().settings.agent_show_thumbnails);
+    harness.state_mut().flush_agent_permission_saver_for_test();
     // The global accessor fails closed for reads too while suppression is set.
-    // Re-enable only the test accessor after proving the failed UI save did not
+    // Re-enable only the test accessor after proving the failed worker save did not
     // clear suppression; no application save runs between this and the read.
     assert!(crate::settings_db::save_suppressed());
     crate::settings_db::set_save_suppressed(false);
-    assert_eq!(read(), before);
+    let live = read();
+    assert!(live.0.thumbnails);
+    assert_ne!(live.1, before.1);
+    let persisted = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert!(!persisted.agent_show_thumbnails);
     assert!(
         harness
             .state()
@@ -2823,7 +2839,7 @@ fn agent_integration_checkbox_save_failure_restores_live_ui_and_permission_epoch
             .as_ref()
             .unwrap()
             .0
-            .contains("保存済みの値に戻しました")
+            .contains("AI 連携の設定を保存できませんでした")
     );
     assert!(harness.state().agent_integration_dialog.is_some());
 }
@@ -2890,6 +2906,10 @@ fn agent_integration_checkbox_commits_without_preferences_or_ok() {
     let revoked = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
     assert!(!revoked.0.transcripts);
     assert_ne!(revoked.1, saved.1);
+    harness.state_mut().flush_agent_permission_saver_for_test();
+    let persisted = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert!(persisted.agent_show_thumbnails && persisted.agent_show_gps);
+    assert!(!persisted.agent_show_ai_captions && !persisted.agent_show_transcripts);
 }
 
 #[test]
@@ -2930,6 +2950,8 @@ fn agent_auto_tag_checkbox_commits_epoch_and_preferences_ok_preserves_revocation
     harness.state_mut().apply_preferences_dialog(&ctx);
     assert!(!harness.state().settings.agent_show_auto_tags);
     assert_eq!(read(), revoked);
+    harness.state_mut().flush_agent_permission_saver_for_test();
+    assert_eq!(read(), revoked);
 }
 
 #[test]
@@ -2963,4 +2985,286 @@ fn agent_auto_tag_exposure_follows_permission_and_keeps_modifications_manual() {
             );
         }
     }
+}
+
+#[test]
+fn agent_permission_commit_takes_effect_in_memory_without_ui_thread_disk_write() {
+    use std::time::Duration;
+
+    let mut app = crate::app::setup_app_for_test();
+    assert!(app.settings.save_checked());
+    let ctx = egui::Context::default();
+    let ui_thread = std::thread::current().id();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release_rx = Mutex::new(release_rx);
+    let saver = AgentPermissionSaver::spawn_with_persist(
+        &ctx,
+        Box::new(move |snapshot, should_skip| {
+            let _ = entered_tx.send(std::thread::current().id());
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+            crate::settings::save_agent_permission_worker(snapshot, || should_skip())
+        }),
+    )
+    .unwrap();
+    app.install_agent_permission_saver_for_test(saver);
+
+    let before = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    let mut selection = PermissionSelection::from(&*app.settings);
+    selection.level = AgentLevel::ReadAndOpen;
+    selection.thumbnails = true;
+    selection.sidecars = true;
+
+    app.commit_agent_permissions(&ctx, selection);
+
+    // Worker has started on a background thread and is still blocked before SQLite write.
+    let worker_thread = entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_ne!(worker_thread, ui_thread);
+    assert_eq!(PermissionSelection::from(&*app.settings), selection);
+
+    // Next MCP request immediately sees the new permission and epoch in memory.
+    let live = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    assert_eq!(live.0, PermissionSnapshot::from(selection));
+    assert_ne!(live.1, before.1);
+
+    // Disk DB has NOT been written yet by the UI thread.
+    let disk_before_unblock =
+        crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(disk_before_unblock.agent_level, AgentLevel::Disabled);
+    assert!(!disk_before_unblock.agent_show_thumbnails);
+    assert!(!disk_before_unblock.agent_show_sidecars);
+
+    release_tx.send(()).unwrap();
+    app.flush_agent_permission_saver_for_test();
+
+    // After worker finishes, disk matches selection and epoch did not advance twice.
+    let disk_after = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(PermissionSelection::from(&disk_after), selection);
+    let after = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    assert_eq!(after, live);
+    assert!(app.fs_feedback_toast.is_none());
+}
+
+#[test]
+fn agent_permission_rapid_changes_coalesce_in_order_and_persist_latest_state() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let mut app = crate::app::setup_app_for_test();
+    assert!(app.settings.save_checked());
+    let ctx = egui::Context::default();
+    let (first_started_tx, first_started_rx) = mpsc::channel();
+    let (release_first_tx, release_first_rx) = mpsc::channel();
+    let release_first_rx = Mutex::new(release_first_rx);
+    let first_blocked = AtomicBool::new(true);
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let written_worker = Arc::clone(&written);
+
+    let saver = AgentPermissionSaver::spawn_with_persist(
+        &ctx,
+        Box::new(move |snapshot, should_skip| {
+            if first_blocked.swap(false, Ordering::AcqRel) {
+                let _ = first_started_tx.send(());
+                let _ = release_first_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+            }
+            if should_skip() {
+                return Ok(());
+            }
+            written_worker.lock().unwrap().push(snapshot);
+            crate::settings::save_agent_permission_worker(snapshot, || should_skip())
+        }),
+    )
+    .unwrap();
+    app.install_agent_permission_saver_for_test(saver);
+
+    let mut p1 = PermissionSelection::from(&*app.settings);
+    p1.level = AgentLevel::ReadOnly;
+    let mut p2 = p1;
+    p2.thumbnails = true;
+    let mut p3 = p2;
+    p3.gps = true;
+    let mut p4 = p3;
+    p4.level = AgentLevel::Organize;
+    p4.thumbnails = false;
+    p4.sidecars = true;
+
+    app.commit_agent_permissions(&ctx, p1);
+    first_started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    let e1 = crate::settings_db::with_db_result(|db| db.load_agent_permission())
+        .unwrap()
+        .1;
+
+    // Submit rapid consecutive changes while the first job is blocked.
+    app.commit_agent_permissions(&ctx, p2);
+    let e2 = crate::settings_db::with_db_result(|db| db.load_agent_permission())
+        .unwrap()
+        .1;
+    app.commit_agent_permissions(&ctx, p3);
+    let e3 = crate::settings_db::with_db_result(|db| db.load_agent_permission())
+        .unwrap()
+        .1;
+    app.commit_agent_permissions(&ctx, p4);
+    let live_p4 = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    assert_eq!(live_p4.0, PermissionSnapshot::from(p4));
+    assert_ne!(e1, e2);
+    assert_ne!(e2, e3);
+    assert_ne!(e3, live_p4.1);
+
+    release_first_tx.send(()).unwrap();
+    app.flush_agent_permission_saver_for_test();
+
+    // Stale p1 was skipped and intermediate p2/p3 coalesced into p4.
+    assert_eq!(*written.lock().unwrap(), vec![PermissionSnapshot::from(p4)]);
+    let persisted = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(PermissionSelection::from(&persisted), p4);
+    let after_p4 = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    assert_eq!(after_p4, live_p4);
+
+    // Rapid round-trip back to p4 still advances epoch even when disk value matches p4.
+    app.commit_agent_permissions(&ctx, p1);
+    app.commit_agent_permissions(&ctx, p4);
+    let after_roundtrip =
+        crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    assert_eq!(after_roundtrip.0, PermissionSnapshot::from(p4));
+    assert_ne!(after_roundtrip.1, live_p4.1);
+    app.flush_agent_permission_saver_for_test();
+    let settled = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    assert_eq!(settled, after_roundtrip);
+}
+
+#[test]
+fn agent_permission_save_failure_notifies_without_retry_or_rollback_after_dialog_close() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut app = crate::app::setup_app_for_test();
+    assert!(app.settings.save_checked());
+    let ctx = egui::Context::default();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_worker = Arc::clone(&attempts);
+    let saver = AgentPermissionSaver::spawn_with_persist(
+        &ctx,
+        Box::new(move |_snapshot, _should_skip| {
+            attempts_worker.fetch_add(1, Ordering::AcqRel);
+            Err("simulated disk full".into())
+        }),
+    )
+    .unwrap();
+    app.install_agent_permission_saver_for_test(saver);
+    app.open_agent_integration_dialog();
+
+    let mut selection = PermissionSelection::from(&*app.settings);
+    selection.level = AgentLevel::ReadOnly;
+    selection.thumbnails = true;
+    app.commit_agent_permissions(&ctx, selection);
+    // Close the dialog before the worker finishes: root poll still delivers the notice.
+    app.agent_integration_dialog = None;
+
+    app.flush_agent_permission_saver_for_test();
+    assert_eq!(attempts.load(Ordering::Acquire), 1);
+    assert_eq!(PermissionSelection::from(&*app.settings), selection);
+    let live = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    assert_eq!(live.0, PermissionSnapshot::from(selection));
+    let persisted = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(persisted.agent_level, AgentLevel::Disabled);
+    assert!(!persisted.agent_show_thumbnails);
+    assert!(
+        app.fs_feedback_toast
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("AI 連携の設定を保存できませんでした")
+    );
+}
+
+#[test]
+fn agent_permission_worker_disconnect_notifies_once_and_recovers_on_next_change() {
+    let mut app = crate::app::setup_app_for_test();
+    assert!(app.settings.save_checked());
+    let ctx = egui::Context::default();
+    let saver = AgentPermissionSaver::spawn_with_persist(
+        &ctx,
+        Box::new(|_snapshot, _should_skip| panic!("simulated worker disconnect")),
+    )
+    .unwrap();
+    app.install_agent_permission_saver_for_test(saver);
+
+    let mut first = PermissionSelection::from(&*app.settings);
+    first.level = AgentLevel::ReadOnly;
+    app.commit_agent_permissions(&ctx, first);
+    app.flush_agent_permission_saver_for_test();
+
+    assert!(app.agent_permission_saver.is_none());
+    assert!(
+        app.fs_feedback_toast
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("AI 連携の設定を保存できませんでした")
+    );
+
+    // Next permission edit spawns a fresh worker and persists normally.
+    app.fs_feedback_toast = None;
+    let mut second = first;
+    second.thumbnails = true;
+    app.commit_agent_permissions(&ctx, second);
+    app.flush_agent_permission_saver_for_test();
+
+    assert!(app.agent_permission_saver.is_some());
+    assert!(app.fs_feedback_toast.is_none());
+    let persisted = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(PermissionSelection::from(&persisted), second);
+}
+
+#[test]
+fn agent_permission_stale_failure_superseded_by_newer_success_suppresses_stale_warning() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let mut app = crate::app::setup_app_for_test();
+    assert!(app.settings.save_checked());
+    let ctx = egui::Context::default();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release_rx = Mutex::new(release_rx);
+    let fail_first = AtomicBool::new(true);
+
+    let saver = AgentPermissionSaver::spawn_with_persist(
+        &ctx,
+        Box::new(move |snapshot, should_skip| {
+            if fail_first.swap(false, Ordering::AcqRel) {
+                let _ = started_tx.send(());
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+                return Err("stale write failure".into());
+            }
+            crate::settings::save_agent_permission_worker(snapshot, || should_skip())
+        }),
+    )
+    .unwrap();
+    app.install_agent_permission_saver_for_test(saver);
+
+    let mut first = PermissionSelection::from(&*app.settings);
+    first.level = AgentLevel::ReadOnly;
+    app.commit_agent_permissions(&ctx, first);
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let mut second = first;
+    second.gps = true;
+    app.commit_agent_permissions(&ctx, second);
+    release_tx.send(()).unwrap();
+    app.flush_agent_permission_saver_for_test();
+
+    assert!(app.fs_feedback_toast.is_none());
+    let persisted = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(PermissionSelection::from(&persisted), second);
 }

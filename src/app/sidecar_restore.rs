@@ -319,6 +319,7 @@ pub(super) enum FirstDisplayAction {
 }
 
 pub(crate) struct SidecarLoadContinuation {
+    pub(crate) auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause,
     pub(super) viewer_adoption: super::ViewerOpenAdoption,
     pub(super) navigation_after_hydration: Option<super::MainListAfterHydration>,
     /// Accepted folder maintenance travels with this continuation to its new worker queue.
@@ -1354,6 +1355,7 @@ impl App {
                 tag_item_keys: Vec::new(),
                 source_path: Some(folder.clone()),
                 continuation: ContinuationOwner::Live(SidecarLoadContinuation {
+                    auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                     viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                     first_display_action: FirstDisplayAction::None,
                     navigation_after_hydration: None,
@@ -4032,6 +4034,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let now = std::time::Instant::now();
         SidecarLoadContinuation {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             navigation_after_hydration: None,
             audio_art_prune: None,
@@ -5183,6 +5186,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let now = std::time::Instant::now();
         let continuation = SidecarLoadContinuation {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             navigation_after_hydration: None,
             audio_art_prune: None,
@@ -5246,6 +5250,7 @@ mod tests {
         let (thumb_tx, _thumb_rx) = mpsc::channel::<ThumbMsg>();
         let started_at = std::time::Instant::now();
         let continuation = SidecarLoadContinuation {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             first_display_action: FirstDisplayAction::None,
             navigation_after_hydration: None,
@@ -5335,6 +5340,7 @@ mod tests {
         assert!(
             app.begin_sidecar_restore(
                 SidecarLoadContinuation {
+                    auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                     viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                     first_display_action: FirstDisplayAction::None,
                     navigation_after_hydration: None,
@@ -5874,6 +5880,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel::<ThumbMsg>();
         let cancel = Arc::new(AtomicBool::new(false));
         let mut owner = ContinuationOwner::Live(SidecarLoadContinuation {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             first_display_action: FirstDisplayAction::None,
             navigation_after_hydration: None,

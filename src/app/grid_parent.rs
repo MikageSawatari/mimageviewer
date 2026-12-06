@@ -467,6 +467,7 @@ impl App {
                             },
                         ),
                         Some(Some(root)),
+                        crate::auto_aspect::AutoAspectResetCause::Navigation,
                     );
                 }
                 None

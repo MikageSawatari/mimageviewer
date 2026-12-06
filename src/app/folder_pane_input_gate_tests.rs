@@ -18,6 +18,7 @@ impl RestoreStart {
                 let now = std::time::Instant::now();
                 let (tx, _rx) = mpsc::channel();
                 let continuation = SidecarLoadContinuation {
+                    auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                     viewer_adoption: ViewerOpenAdoption::ContextContinuation,
                     navigation_after_hydration: None,
                     audio_art_prune: None,

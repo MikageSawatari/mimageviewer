@@ -156,16 +156,41 @@
     <p class="page-desc">mImageViewer のバージョンごとの変更点をまとめています。最新版は<a href="../index.html#download">ダウンロードページ</a>から入手できます。</p>
 
     <div class="ver-tabs" role="tablist" aria-label="メジャー版" hidden>
-      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">17 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v4" aria-controls="v4" data-major="v4"><span class="ver-tab-name">v4</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v3" aria-controls="v3" data-major="v3"><span class="ver-tab-name">v3</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v2" aria-controls="v2" data-major="v2"><span class="ver-tab-name">v2</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v1" aria-controls="v1" data-major="v1"><span class="ver-tab-name">v1</span><span class="ver-tab-count">11 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v0" aria-controls="v0" data-major="v0"><span class="ver-tab-name">v0</span><span class="ver-tab-count">12 版</span></button>
-      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">90 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">91 版</span></button>
     </div>
 
     <section class="ver-group" id="v5">
+      <h2 id="v5.14.0">v5.14.0 <span class="ver-date">2026-12-06</span></h2>
+
+      <ul>
+        <li><strong>一覧でチェックした画像を、パラパラ漫画のように続けて再生できるようになりました。</strong> 画像を 2 枚以上チェックし、右クリックまたは「ツール」メニューの「パラパラ再生...」を選びます（1000 枚まで）。画像・ZIP 内の画像・PDF のページ・スタックの中の画像が対象です。速さ（1〜60 枚/秒、初期値は 12 枚/秒）、ループ・往復・1 回、一覧の順・逆順・シャッフルを選べます。止めると、止めた瞬間に画面に出ていた 1 枚で止まるので、連番の画像を動かして見るほか、画像を高速に切り替えて止めた 1 枚で占う「ルーレット」にも使えます。<kbd>Enter</kbd> で、画面に出ている画像をフルスクリーンで開きます。画像補正などの編集は反映しません。キーは操作カスタマイズで割り当てられます（既定のキーはありません）。</li>
+        <li><strong>パラパラ再生を、MP4・GIF に書き出せるようになりました。</strong> 再生画面の「書き出し…」で、形式・長辺・縦横比を選んで保存します。保存先の初期値は「元と同じフォルダ」（1 枚目の画像があるフォルダ）で、本棚の中には書き出せません。ファイル名は画像のエクスポートと同じテンプレートで指定でき、形式ごとに覚えます（初期値は MP4 が <code>&lt;filename&gt;_flipbook</code>、GIF が <code>&lt;filename&gt;_flipbook_gif</code>）。再生画面の「AI 拡大」をオンにすると、全部の画像を AI で拡大してから再生し、書き出す画像にも AI 拡大が効きます。AI 拡大と書き出しの間は、進み具合と残り時間の目安を表示します。</li>
+        <li><strong>未変換の EPUB も、一覧のサムネイルに本の中の表紙画像を表示するようになりました。</strong> PDF へ変換しなくても、表紙で本を見分けられます。表紙が見つからない本は、これまでどおりアイコンで表示します。変換すると、変換後の 1 ページ目に替わります。</li>
+        <li>3D 写真の設定パネルを、上部バーの「3D」の隣のボタンで隠す・出すことができるようにしました。<kbd>I</kbd> / <kbd>Tab</kbd> と同じ操作で、パネルの表示中はボタンが押された色になります。パネルを隠した状態は、次に 3D 写真を始めたときも保ちます。</li>
+        <li>サムネイルの下に、画像のファイル名も表示できるようにしました（環境設定 → 表示 → サムネイルの「画像のファイル名を表示する」、初期値はオフ）。書庫の中の画像も対象で、拡張子を含むファイル名を表示します。PDF のページとスタックには表示しません。「名前の文字サイズ」「名前の最大行数」の設定がそのまま効きます。</li>
+        <li>絞り込みの「タグ」の一覧で、並び順を「名前順」と「数の多い順」から選べるようにしました（一覧の上の「並び:」、初期値は「名前順」）。数の多い順では、手で付けたタグと AI のタグを、それぞれ件数の多い順に並べます。選んだ並びは次回も使います。</li>
+        <li>「この本と重なる本」の検索を速くしました。2 回目以降の検索が大幅に速くなり、ページ数の多い本では最初の 1 回も速くなります。小さな本では、起動後などの最初の 1 回だけ、これまでより 0.3 秒ほど遅くなることがあります。</li>
+        <li>左のフォルダツリーで、中にフォルダが無いと確かめたフォルダには ▶ を出さないようにしました。画面に見えている行から順に裏で確かめるため、確かめ終わるまでは ▶ のままのことがあります。</li>
+        <li>複数ウィンドウでも、書庫を右クリックして「一覧を開く」を選べるようにしました。開いている別ウィンドウはそのままで、メインの一覧に書庫の中を表示します。書庫の中のフォルダにも使えます（フル機能ウィンドウでも同じです）。直下に画像とフォルダが混ざる書庫は、直下の画像を本として開くので、中のフォルダはこの操作で見られます。</li>
+        <li>「画像をクリップボードにコピー」で、透明な部分のある画像は透明の情報も一緒にコピーするようにしました。透明に対応したアプリへ貼り付けると、透明を保ちます。</li>
+        <li>AI 連携でタグを付けるとき、使えない名前のタグがあると、どのタグが使えないかと理由をまとめて AI アプリに返すようにしました。空白を含む名前には、<code>_</code> に置き換えた例を添えます。</li>
+        <li>操作カスタマイズで、<kbd>Shift</kbd> や <kbd>Alt</kbd> を添えた <kbd>Esc</kbd> も、予約キーとの重複として警告するようにしました。全画面や編集モードで <kbd>Esc</kbd> が固定の操作（戻る・キャンセル）に使われたときは、同じキーに割り当てた別の操作を続けて実行しません。<kbd>Ctrl</kbd> を添えた <kbd>Esc</kbd> は、これまでどおり割り当てられます。</li>
+        <li>操作のスクリプトで、表紙なしの見開きのとき <code>page.is_last</code> / <code>page.is_first</code> が常に未確定（<code>()</code>）になり、最初から入っているスクリプトの「最後のページなら次の本へ」がエラーになっていた問題を修正しました。連結読みでは、先頭・末尾までスクロールした状態も先頭・末尾として扱います。</li>
+        <li>PDF の見開きを拡大したときや魚眼ズームを使ったとき、片方のページだけが拡大に合わせて描き直され、もう片方は描き直されなかった問題を修正しました。</li>
+        <li>以前の版で途中まで処理したデータが残っている動画を、倍率や品質を変えて AI 動画アップスケールに登録し直すと、作り直さずに「セグメント計画不一致」で失敗していた問題を修正しました。最初から処理し直します（通知します）。以前の版で失敗したタスクも、「再試行」で最初から処理し直します。続きから処理できる途中までのデータが残っている場合は、これまでどおり、設定を変えて登録し直す前に「この動画のアップスケールを削除」で消してください。</li>
+        <li>設定「通常フォルダにも既定のページ構成を使う」がオフのとき、ふつうのフォルダで全体の既定と同じ見開きを選ぶと、開き直したときに単ページに戻っていた問題を修正しました。あわせて、「メタ情報をインポート…」の後に、開いているフォルダのページ構成が、開き直したときと違う構成に変わることがあった問題も修正しました。</li>
+        <li>メインウィンドウの動画の全画面で、右クリックメニュー（右クリックの長押しなどで開くもの）が出なかった問題を修正しました。</li>
+        <li>VST3 プラグインの編集画面を閉じた後も、画像や動画の背景のクリックでページ送りや再生・一時停止ができないことがあった問題を修正しました。背景のクリックをフォーカスを戻す操作として扱うのは、編集画面が実際に見えている間だけです。</li>
+        <li>フォルダバーのアドレス欄の真上・真下のわずかな余白をクリックすると入力できる状態にならず、続けて押したキーが一覧に効くことがあった問題を修正しました。</li>
+        <li>つながった表紙から表表紙を自動で切り出すとき、切り出す位置が数ピクセルずれ、表紙の端に背が細く残ることがあった問題を修正しました。作成済みのサムネイルは、次に作り直したときから変わります。</li>
+      </ul>
+
       <h2 id="v5.13.0">v5.13.0 <span class="ver-date">2026-12-04</span></h2>
 
       <ul>

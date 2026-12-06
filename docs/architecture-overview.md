@@ -1,5 +1,13 @@
 # アーキテクチャ概観
 
+## 未変換 EPUB の表紙 (§1.794)
+
+`epub_cover_thumbnail` は未変換の本の自動タイルと Remote 表紙だけを生成する。
+EPUB の選択は変換 worker の `cover`、JPEG/PNG の上限付きデコードは音声と共有の
+`embedded_picture`、保存は既存 catalog の `audioart:` 名前空間を使う。
+変換済みの PDF 経路・利用者のピンや編集記録は維持する。
+[設計・検証待ち](epub-cover-thumbnail-794-plan.md) を参照。
+
 ## AI 連携の動画・音声・画像メタ情報 (§1.957、実装済み・検証待ち)
 
 コンテナ辞書の読み取りを `media_tags` へ集約し、再生の右パネルと AI 連携が共有する。
@@ -114,7 +122,9 @@ nativeは実行完了の受付可否だけを返し、eguiの動画・音楽は�
 nativeのキー・Browserキー・マウス・リングはその場で実行し、音楽表示は描画の所有passの経路を保つ。
 native overlayの文字入力は保持済みの入力snapshotで判断し、動画の状態欄はplayerの保持値だけを読む。
 通常native動画の右クリックメニューの実行は設計担当の判断で段3から外し、共通モデルと選択後のスロット返却を保持する。
-ROOTにフォーカスがある全画面のキーは既存のROOT側予備経路で実行する。共有Contextの転送分岐は変更しない。
+ROOT にフォーカスがある全画面のキーは ROOT の pass で実行する。§1.897 で共有 Context の転送を撤去し、演出中は専用の終了キーを描画前、残りを描画後に同じ ROOT handler で処理する。
+描画は `FullscreenViewerPassOutcome` で受付を返し、終了・経路変更・移動の受付時は ROOT の後段を省く。残りの ROOT の押下の排出は update の 1 か所 (テキスト入力・モーダルを除外、離しは保持)。
+App/bundle の状態と detached の述語・viewport 配送は変えない。実装・未検証の記録は [設計](page-turn-root-keys-897-plan.md) を参照。
 段4では `operation_script_runtime::events` がmain専用のbaseline・ROOT frame番号・rolling実行上限をbundle外で所有する。
 一覧ROOT、egui viewerの所有pass、native ROOTでキーより前に1frame1回検出し、利用資格を満たす時だけ評価する。
 入れ物は表示項目のtyped identityから導出し、pageは段2bと共用するscalarとstrong composition Arcを比較する。
@@ -1071,6 +1081,26 @@ UI の texture 登録は出力フレームごとに 32 MiB / 8 枚まで (最初
 アプリ全体の共通モーダルと document-open admission に登録し、別窓も入力を受け付けない。
 `close_flipbook(reason)` が利用者の閉鎖・ビューアを開く操作・準備失敗・Remote 取得・終了の後始末を集約する。
 停止は直前の確定した出力フレームのコマを保持し、一覧へのカーソル復帰とビューアを開く操作は一覧世代を照合する。
+書き出しは再生と同じ並びの純粋な計算を使い、MP4 / GIF として保存する。
+`flipbook/export_model.rs` が出力の時間・寸法・警告を計算し、`flipbook/export_worker.rs` が読み込みとエンコードを担当する。
+設定・進捗・結果は `ui_flipbook/export.rs` が描画し、`ui_flipbook.rs` が再生画面との入力境界を所有する。
+準備結果の寸法 (縮小・保存回転の前、AI のときは拡大後) と PDF ページの区別をセッションに保持し、texture の寸法を出力寸法の基準にしない。
+元画像の読み込みと保存回転は `flipbook/worker.rs` の `load_rotated_frame` を共有する。
+再生は従来どおり予算で縮小してから回転し、書き出しは回転した後で出力キャンバスへ収める。
+書き出しの job はセッションが持ち、既存の `DepthExportWorkers` が実行・取消・終了時の join を所有する。
+読み込みは最大 4 本・先読み 8 ステップで worker の scope 内に収め、全読み込みの終了後に終端を通知する。
+書き出しの画面は再生画面の中のモーダルとし、設定・進捗・取消待ち・結果を一つの状態で切り替える。
+書き出しの設定は `settings.flipbook_export_options` だけが所有し、画面から直接更新する (§24)。
+既存の終了時・トレイ退避時の保存に乗せ、画面から同期の設定保存は呼ばない。
+各コマの spec が見えている元パスと名前の材料を保持し、除外後の先頭から保存先と名前を決める。
+名前の展開と元ファイルの実体パス照合は画像エクスポートと共有する。
+保存ファイルは `PartialOutput` で確定し、公開時の連番・スキップ・上書きを worker が扱う。
+AI 拡大 (§23) はセッションの元画像 / AI 拡大の variant と、既存の準備に属する Open / Switch の目的で所有する。
+開くたびに元画像から始め、全画面の自動 AI 拡大の ON/OFF とは連動しない。
+切り替え中は再生操作を止め、専用 worker 1 本から本の AI runner を呼ぶ。runtime の準備待ちから実終了まで活動 lease を保持する。
+テクスチャを添字ごとに置き換え、今回の pass の Ready / Failed で採否を決める。古いテクスチャの有無では判定しない。
+失敗したコマを外した後は `model::remap_flipbook_frame` が旧添字と新しい並びを対応付け、止めた画像と cycle を保つ。
+AI の出力寸法を `source_size` に保持し、書き出しも元画像から同じ AI 拡大を行う。通信・保存データは増やさない。
 詳細は [パラパラ再生の設計](flipbook-995-plan.md)。
 
 画像の結合 (§1.904) は `image_combine/` の options / layout / label / render / worker / store と、

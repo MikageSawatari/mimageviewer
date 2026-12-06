@@ -47,10 +47,12 @@ impl App {
             ));
             return None;
         };
-        let source = self.capture_main_list_navigation_read_only(
-            MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
-            MainListSourceProof::Row,
-        );
+        let source = self
+            .capture_main_list_navigation_read_only(
+                MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
+                MainListSourceProof::Row,
+            )
+            .with_auto_aspect_navigation();
         let intent = if convertible {
             RootListOpenIntent::Convertible(self.main_grid_archive_open_owner(index, path))
         } else {

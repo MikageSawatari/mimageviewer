@@ -283,7 +283,11 @@ impl App {
         let owner = self.current_folder_reload_owner(path);
         let (Some(intent), Some(navigation)) = (
             Self::physical_open_intent(&owner, false),
-            self.capture_physical_open_navigation(&owner, path),
+            self.capture_physical_open_navigation(
+                &owner,
+                path,
+                crate::auto_aspect::AutoAspectResetCause::Reload,
+            ),
         ) else {
             return Err(FolderPaneReclickRejection::RequestUnavailable);
         };

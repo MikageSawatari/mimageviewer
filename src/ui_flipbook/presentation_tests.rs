@@ -46,7 +46,11 @@ fn harness_with_size(size: egui::Vec2) -> Harness<'static, Fixture> {
                     } else {
                         Duration::ZERO
                     };
-                fixture.close = ui_flipbook(ctx, session, now, [0; 3], 0, 1);
+                if let Some(op) = session.export.as_mut() {
+                    let _ = op.poll();
+                }
+                fixture.close =
+                    ui_flipbook(ctx, session, now, [0; 3], 0, 1, &mut Default::default());
                 fixture.pass_observations.push((
                     session.presentation.plan.unwrap(),
                     session.presentation.presented,
@@ -198,6 +202,255 @@ fn assert_slider_matches_painted_plan(h: &Harness<'_, Fixture>, expected_positio
         |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == counter.as_str())
     ));
     assert_eq!(state.presentation.pending_present, Some(plan));
+}
+
+fn open_export_dialog(h: &mut Harness<'_, Fixture>) {
+    let button = h.get_by_label("書き出し…").rect().center();
+    h.hover_at(button);
+    h.run_steps(2);
+    h.input_mut().events = click_events(button);
+    h.run_steps(2);
+    assert!(h.state().session.as_ref().unwrap().export.is_some());
+    h.get_by_label("書き出す");
+}
+
+#[test]
+fn flipbook_export_button_stops_the_presented_frame_and_is_disabled_while_preparing() {
+    let mut h = harness();
+    play_at_two(&mut h);
+    // Hover before advancing time, then stop while the clock predicts a newer frame.
+    let button = h.get_by_label("書き出し…").rect().center();
+    h.hover_at(button);
+    h.run_steps(2);
+    let now = h.state().now;
+    h.state_mut().now = now + Duration::from_millis(550);
+    h.input_mut().events = click_events(button);
+    h.step();
+    assert_paused_on_two(&h);
+    assert!(matches!(
+        h.state()
+            .session
+            .as_ref()
+            .unwrap()
+            .export
+            .as_ref()
+            .unwrap()
+            .phase,
+        export::Phase::Settings { .. }
+    ));
+    for label in ["書き出す", "キャンセル"] {
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label(label).rect())
+        );
+    }
+    let mut preparing = harness();
+    let (_tx, rx) = std::sync::mpsc::sync_channel(8);
+    preparing.state_mut().session.as_mut().unwrap().preparation = Preparation::Loading {
+        worker: worker::Connection {
+            rx,
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        },
+        completed: 0,
+        failed: 0,
+        purpose: PreparePurpose::Open,
+        pass: vec![PassSlot::Pending; 10],
+        started: Instant::now(),
+    };
+    preparing.step();
+    assert!(
+        preparing
+            .get_by_label("書き出し…")
+            .accesskit_node()
+            .is_disabled()
+    );
+    let point = preparing.get_by_label("書き出し…").rect().center();
+    preparing.input_mut().events = click_events(point);
+    preparing.step();
+    assert!(preparing.state().session.as_ref().unwrap().export.is_none());
+}
+
+#[test]
+fn flipbook_export_settings_block_all_playback_inputs_and_cover_the_controls() {
+    let mut h = harness();
+    play_at_two(&mut h);
+    open_export_dialog(&mut h);
+    for pressed in [
+        egui::Key::Space,
+        egui::Key::ArrowLeft,
+        egui::Key::ArrowRight,
+        egui::Key::Enter,
+    ] {
+        h.input_mut().events = vec![key(pressed)];
+        h.step();
+        assert_paused_on_two(&h);
+        assert!(h.state().close.is_none());
+        assert!(matches!(
+            h.state()
+                .session
+                .as_ref()
+                .unwrap()
+                .export
+                .as_ref()
+                .unwrap()
+                .phase,
+            export::Phase::Settings { .. }
+        ));
+    }
+    let bar_button = h.get_by_label("再生").rect().center();
+    for point in [
+        egui::pos2(850.0, 200.0),
+        bar_button,
+        h.get_by_role_and_label(egui::accesskit::Role::Slider, "位置")
+            .rect()
+            .center(),
+    ] {
+        h.hover_at(point);
+        h.run_steps(2);
+        h.input_mut().events = click_events(point);
+        h.step();
+        assert_paused_on_two(&h);
+        assert!(h.state().session.as_ref().unwrap().export.is_some());
+    }
+    h.input_mut().events = vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -30.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    }];
+    h.step();
+    assert_paused_on_two(&h);
+    assert!(h.state().close.is_none());
+    let save = h.get_by_label("書き出す").rect().center();
+    assert_eq!(
+        h.ctx.layer_id_at(save),
+        Some(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("flipbook_export_dialog")
+        ))
+    );
+    assert_eq!(h.state().session.as_ref().unwrap().fps, 12);
+}
+
+#[test]
+fn flipbook_export_settings_escape_claims_both_deliveries_before_discard() {
+    let _input = crate::key_input::lock_test_input();
+    #[cfg(windows)]
+    let deliveries = [(true, false), (false, true), (true, true)];
+    #[cfg(not(windows))]
+    let deliveries = [(true, false)];
+    for (egui_delivery, native) in deliveries {
+        let mut h = harness();
+        open_export_dialog(&mut h);
+        h.state_mut().discard = true;
+        h.state_mut().pass_observations.clear();
+        if egui_delivery {
+            h.input_mut().events = vec![key(egui::Key::Escape)];
+        }
+        #[cfg(windows)]
+        if native {
+            native_key(egui::Key::Escape, false);
+        }
+        #[cfg(not(windows))]
+        let _ = native;
+        h.step();
+        assert!(h.state().session.as_ref().unwrap().export.is_none());
+        assert_eq!(h.state().pass_observations.len(), 2);
+        assert!(
+            h.state()
+                .pass_observations
+                .iter()
+                .all(|pass| pass.4.is_none())
+        );
+        #[cfg(windows)]
+        assert!(!crate::key_input::pressed_key_down(
+            egui::ViewportId::ROOT,
+            |edge| edge.virtual_key == 0x1B
+        ));
+    }
+}
+
+#[test]
+fn flipbook_export_cancel_waits_for_each_terminal_event_including_a_late_success() {
+    use crate::depth_export::{DepthExportEvent, DepthExportJob, DepthExportSummary};
+    use std::sync::atomic::Ordering;
+    for terminal in ["success", "cancel", "failure"] {
+        let mut h = harness();
+        open_export_dialog(&mut h);
+        let (job, events, cancel) = DepthExportJob::controlled_for_test();
+        h.state_mut()
+            .session
+            .as_mut()
+            .unwrap()
+            .export
+            .as_mut()
+            .unwrap()
+            .phase = export::Phase::Running {
+            job,
+            completed: 0,
+            total: 480,
+            stopping: false,
+            started: Instant::now(),
+        };
+        h.step();
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label("キャンセル").rect())
+        );
+        h.input_mut().events = vec![key(egui::Key::Escape)];
+        h.step();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(matches!(
+            h.state()
+                .session
+                .as_ref()
+                .unwrap()
+                .export
+                .as_ref()
+                .unwrap()
+                .phase,
+            export::Phase::Running { stopping: true, .. }
+        ));
+        events
+            .send(match terminal {
+                "success" => DepthExportEvent::Finished(Ok(DepthExportSummary {
+                    output: "saved.mp4".into(),
+                    bytes: Some(300_000_001),
+                    skipped: false,
+                })),
+                "cancel" => DepthExportEvent::Cancelled,
+                _ => DepthExportEvent::Finished(Err("controlled failure".into())),
+            })
+            .unwrap();
+        h.step();
+        let phase = &h
+            .state()
+            .session
+            .as_ref()
+            .unwrap()
+            .export
+            .as_ref()
+            .unwrap()
+            .phase;
+        match terminal {
+            "success" => {
+                assert!(matches!(phase, export::Phase::Finished(_)));
+                h.get_by_label("保存しました");
+                h.get_by_label("投稿先によっては受け付けられないファイルの大きさです (300 MB 超)");
+            }
+            "cancel" => {
+                assert!(matches!(phase, export::Phase::Settings { .. }));
+            }
+            _ => {
+                assert!(matches!(phase, export::Phase::Settings { error: Some(_) }));
+                h.get_by_label("書き出せませんでした: controlled failure");
+            }
+        }
+        assert!(h.state().close.is_none());
+    }
 }
 
 #[test]
@@ -457,6 +710,7 @@ fn flipbook_actual_ui_stops_at_first_frame_before_any_output_is_presented() {
                 [0; 3],
                 0,
                 1,
+                &mut Default::default(),
             );
         },
     );
@@ -902,7 +1156,15 @@ fn flipbook_actual_ui_first_output_is_opaque_and_paints_the_frame_before_present
                 ..Default::default()
             },
             |ui| {
-                ui_flipbook(ui.ctx(), &mut state, now, [0; 3], 0, 1);
+                ui_flipbook(
+                    ui.ctx(),
+                    &mut state,
+                    now,
+                    [0; 3],
+                    0,
+                    1,
+                    &mut Default::default(),
+                );
             },
         );
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.rect == screen && rect.fill == egui::Color32::BLACK)));
@@ -930,7 +1192,7 @@ fn flipbook_actual_ui_canvas_click_keeps_controls_and_popup_above_the_image() {
         h.ctx.layer_id_at(close),
         Some(egui::LayerId::new(
             egui::Order::Foreground,
-            egui::Id::new("flipbook_controls")
+            egui::Id::unique("flipbook_controls")
         ))
     );
     let combo = h
@@ -954,7 +1216,7 @@ fn flipbook_actual_ui_canvas_click_keeps_controls_and_popup_above_the_image() {
     let layer = h.ctx.layer_id_at(choice).unwrap();
     assert_eq!(layer.order, egui::Order::Foreground);
     assert_ne!(layer, canvas_layer());
-    assert_ne!(layer.id, egui::Id::new("flipbook_controls"));
+    assert_ne!(layer.id, egui::Id::unique("flipbook_controls"));
     assert_eq!(
         Some(layer.id),
         egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT)
@@ -1150,6 +1412,9 @@ fn flipbook_actual_ui_preparing_paints_source_zero_even_with_reverse_or_shuffle(
             },
             completed: 1,
             failed: 0,
+            purpose: PreparePurpose::Open,
+            pass: vec![PassSlot::Ready, PassSlot::Pending, PassSlot::Pending],
+            started: now,
         };
         let texture = state.frames[0].as_ref().unwrap().texture.id();
         let output = ctx.run_ui(
@@ -1161,7 +1426,15 @@ fn flipbook_actual_ui_preparing_paints_source_zero_even_with_reverse_or_shuffle(
                 ..Default::default()
             },
             |ui| {
-                ui_flipbook(ui.ctx(), &mut state, now, [0; 3], 0, 1);
+                ui_flipbook(
+                    ui.ctx(),
+                    &mut state,
+                    now,
+                    [0; 3],
+                    0,
+                    1,
+                    &mut Default::default(),
+                );
             },
         );
         assert_eq!(state.presentation.plan.unwrap().frame_index, 0);

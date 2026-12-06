@@ -12342,7 +12342,7 @@ impl App {
         if let Some(id) = smart_folder_open {
             let refresh =
                 self.items_are_smart_folder_view && self.current_smart_folder_id == Some(id);
-            self.open_smart_folder_staged(id, refresh);
+            self.open_smart_folder_from_navigation(id, refresh);
         }
 
         (fav_nav, sort_changed)
@@ -15065,7 +15065,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if let Some(id) = toolbar_smart_folder_open {
             let refresh =
                 self.items_are_smart_folder_view && self.current_smart_folder_id == Some(id);
-            self.open_smart_folder_staged(id, refresh);
+            self.open_smart_folder_from_navigation(id, refresh);
         }
 
         // (旧) VST3 プラグイン管理ボタンの click handler はツールバーボタン削除に伴い撤去。

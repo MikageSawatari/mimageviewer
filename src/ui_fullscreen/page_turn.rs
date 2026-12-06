@@ -29,6 +29,8 @@ mod draw_submit_tests;
 mod final_prepare_tests;
 #[cfg(test)]
 mod input_regression_tests;
+#[cfg(all(test, windows))]
+pub(crate) use input_regression_tests::SharedImmediateFrame;
 #[cfg(test)]
 mod landscape_tests;
 #[cfg(test)]
@@ -5875,7 +5877,7 @@ mod tests {
         clock.set(tracker.started_at().unwrap() + Duration::from_secs(1));
         let mut flat = None;
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let receipt = draw_single_with_current_fit(&mut app, ui, ctx);
             assert!(!receipt.curl);
             flat = Some(receipt);
@@ -5884,7 +5886,7 @@ mod tests {
         assert_eq!(tracker.status(), SubmissionStatus::Finished);
         let mut next_receipt = None;
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert_eq!(app.fullscreen_idx, Some(1));
             assert!(app.page_turn_current_unit_presented());
             assert!(!app.page_turn_barrier_active());
@@ -5913,12 +5915,12 @@ mod tests {
         };
         clock.set(next_tracker.started_at().unwrap() + Duration::from_secs(1));
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert!(!draw_single_with_current_fit(&mut app, ui, ctx).curl);
         });
         assert_eq!(next_tracker.status(), SubmissionStatus::Finished);
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert_eq!(app.fullscreen_idx, Some(2));
             assert!(!draw_single_with_current_fit(&mut app, ui, ctx).curl);
             assert!(!app.page_turn_barrier_active());
@@ -6276,5 +6278,17 @@ mod tests {
         assert!(proof.matches_sources(destination(1), &sources));
         proof.curl = true;
         assert!(!proof.matches_sources(destination(1), &sources));
+    }
+}
+
+impl App {
+    pub(super) fn page_turn_has_continuation(&self) -> bool {
+        matches!(
+            self.page_turn_presentation.state,
+            PresentationState::Completing {
+                continuation: Some(_),
+                ..
+            }
+        )
     }
 }

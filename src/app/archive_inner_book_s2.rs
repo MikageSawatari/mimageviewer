@@ -650,6 +650,7 @@ fn composition_wait_case(
         let (tx, _thumbs) = mpsc::channel();
         let now = Instant::now();
         let continuation = sidecar_restore::SidecarLoadContinuation {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             navigation_after_hydration: None,
             audio_art_prune: None,

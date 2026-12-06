@@ -468,12 +468,8 @@ fn configure_target(app: &mut AppTestEnvForTest, action: KeyAction) -> Target {
         app.settings.active_book_name = "Book02".into();
         app.request_book_list_refresh();
         let ctx = egui::Context::default();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while app.book_op_pending.is_some() || app.book_shelf.snapshot.is_none() {
-            assert!(Instant::now() < deadline, "book management list");
-            app.poll_book_op_pending(&ctx);
-            std::thread::yield_now();
-        }
+        app.wait_for_book_list_for_test(&ctx);
+        assert!(app.book_shelf.snapshot.is_some(), "book management list");
         let index = action.book_slot_number().unwrap_or_else(|| {
             if matches!(action, KeyAction::GridOpenActiveBook) {
                 2

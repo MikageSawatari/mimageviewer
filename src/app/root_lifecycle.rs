@@ -153,6 +153,7 @@ impl App {
         self.resume_composition_editor_root_close(ctx);
         self.service_settings_family_operation(ctx);
         self.poll_browser_integration(ctx);
+        self.poll_agent_permission_saver();
         self.service_image_folder_zip_exit(ctx);
         self.service_discarded_sidecar_restore(ctx);
     }

@@ -1156,6 +1156,32 @@ mainの成功したitems置換とQuick Folder切替で退役し、遅延結果�
 新しいnavigation request、rollback、別pending mapを追加せず、既存の非同期操作を維持する。
 
 
+## 未変換 EPUB の表紙サムネイル (§1.794)
+
+`PdfFile(.epub)` の自動タイル要求だけを型付きの印で識別し、サムネイル worker が
+`NotConverted` を得た場合に `epub_cover_thumbnail` を呼ぶ。変換済み・本の中のページ・
+フォルダの自動代表は既存 PDF 経路を維持する。Remote の表紙も同じ生成器を使う。
+本自身のピンの代替は `PinFallback::EpubBookCover` とし、固定ページの `NotConverted` から
+共通の `process_epub_cover_request` へ直行する。通常 worker へ再投入して変換状態を解決し直さない。
+途中で変換が公開されても、抽出画像が PDF page 0 に替わらない。Folder / 書庫の `Automatic` は
+従来どおり再投入し、scope の再帰 union を維持する。共通抽出は PDF provider と `cache_map` を受け取らない。
+キャッシュは元 EPUB の FILETIME/サイズによる `audioart:<hash>:epub1:<basename>` で、
+画像と表紙なしを保存する。mp3 と epub の完全在庫で既存の掃除を行う。
+DB lookup は I/O 許可の外、miss 後の子プロセス起動とデコードだけ既存プロセス共有
+`GlobalIoSemaphore` の Normal を取得する。待機中・取得直後・起動直前・子の待機中に
+取消と表示範囲を確認する。worker `cover` は上限付き ZIP 読み取り、JSON 受信は 32 MiB、
+画像は 16 MiB、cover の Job はプロセスごとに 512 MiB、子は総 10 秒。
+中央ディレクトリの解析は zip crate に任せ、EOCD の宣言件数の事前検査はしない。
+解析後の一意名の件数は 200,000 までとし、重複名の解析の資源は Job と期限で抑える。
+inspect・convert と既存の `job_process::spawn` はメモリ上限なしを維持する。
+100 ms の `wait_slice` は満了しても子を残し、取消と総期限で
+Job を終了する。従来の `wait` の満了時終了契約は維持する。
+`embedded_picture` は音声と EPUB の JPEG/PNG 上限付きデコードを共有する。
+成功は hit/新規とも `FinalCache`、回転・切り抜き・編集なし。`epub_cover/extract` に ms・結果・
+画像 bytes、`epub_cover/cache` に hit/absence/miss を記録する。
+一時失敗は保存せずログと画像なし終端。表紙なしタイルはキャッシュ削除後の開き直しで再抽出する。
+詳細は [設計](epub-cover-thumbnail-794-plan.md)。コンパイル・テストは共有 runner で確認待ち。
+
 ## 1. ワーカー一覧
 
 ### フォルダツリーの再照合（§1.686）
@@ -1285,6 +1311,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | Susie ワーカー | **別プロセス** (`mimageviewer-susie32.exe`、32bit ビルド) + ディスパッチャースレッド | 3 (設定で 1 に落とせる) | 32bit の Susie 画像プラグイン (`.spi`) をロードし IsSupported/GetPicture を呼び出す。プラグインクラッシュの隔離も兼ねる。`get_pool` の初期化待ちは待機開始から絶対期限 5 秒 (lib unit test は 100 ms)。早期 wake でも期限を延ばさず、init / reload / timeout fallback は pool 公開後に全 waiter へ通知する |
 | AI runtime 初期化 | `std::thread` (`ai-runtime-init`) + `AiRuntimeInitOwner` の Mutex / Condvar | GUI process 全体で constructor 1 回 | App 構築後に worker を開始し、DLL 展開と `ort::init_from` を UI thread 外で行う。App / Remote / materializer は同じ `Arc` owner の `Ready` / `Failed` terminal だけを消費する。background consumer は request cancel / generation を見ながら Condvar を待ち、App の UI producer は毎 frame snapshot を poll する。初期化中の final AI は provisional composite を保持し、terminal repaint 後に job が無ければ Ready へ投入または Failed 完了へ再評価する。spawn failure / panic も Failed を publish し、owner 外 constructor と process 内 retry は行わない |
 | AI 推論 (final pipeline) | `std::thread` (`final-ai-worker`, 常駐) + 優先度キュー (`AiJobQueue`) + 共有 mpsc | 1 | final AI (upscale/denoise) を `AiJob` キューから逐次処理。`AiRuntime` の sessions Mutex が全推論を直列化するため worker は 1 本で十分。**モデルロード (`load_model`) / 推論を worker スレッド上で実行し、UI スレッドは sessions ロックに触らない** (= per-job spawn だった旧設計の「UI THREAD HANG: 推論ロック飢餓」を解消、§3.2.1)。優先度は Display(表示中ページ, LIFO) → Prefetch(先読み, FIFO) |
+| パラパラ再生の AI 拡大 (§1.995 §23) | 専用の準備 / 書き出し worker から `BookAiSnapshot` runner を直接呼ぶ | AI の読み込みは 1 本 | UI は材料・共通 runtime owner・`LocalAiActivityLease` の写しを渡すだけ。lease は初期化待ちから worker の実終了まで保持する。auto の拡大だけを使い、既存の sessions Mutex で他の推論と直列化する。準備は止めたコマから一周し、AI 出力を表示面・予算に縮めて容量 8 の channel へ送る。取消は同じフラグを runtime 待ち・タイル境界で確認する。AI の失敗は `AiFailed` で準備を終了し、UI が元の画像の準備へ戻す。書き出しも原画像から拡大し直し、失敗は書き出し全体の失敗とする |
 | 深度推論 (3D 写真・段 A) | `std::thread` (`depth-estimation`, 常駐) + `Mutex + Condvar` 最新 slot + 要求ごとの mpsc | 1 (process 共通) | 共通 runtime owner の取消可能な初期化待ち、固定 504² DA3 推論、guided 前処理・f16 化。pending Drop / 同 context の新要求で取消、別 context の active は保持。lease は実終了まで、結果は要求元 viewport へ repaint。viewer 接続は段 B |
 | カラー化 / 最終エフェクト | `std::thread` (`miv-final-effect-{idx}` / `miv-final-effect-prefetch-{idx}`、要求ごとの短命 worker) + 個別 mpsc | 表示要求 + 背景先読み最大 1 本 | final AI / sharpen 後の `ColorImage` に、モノクロ系判定、スクリーントーン濃淡変換、階調カラー LUT、ポストフィルタを順に適用する。AI と共通の前後枚数を候補にし、ページ送りでは従来どおり、連結読みでは `fs_vertical_cache_keep_set` との積に絞り、実テクスチャ会計が共有 pool 由来の LOW 未満のときだけ遠方ページを先読みする。厳密可視の前後 1 ユニットの準備帯は LOW をバイパスして非表示ページを 1 枚ずつ先行処理し、色調補正・smart sharpen も worker 上で行う。可視ページの表示要求は水位をバイパスする。先読み／表示開始時とも無着色の provisional texture を upload せず、完成結果だけを `final_composite_cache` へ upload する。表示要求が先読み中の同じ key に来た場合は job を昇格して再利用し、同一 viewer のページ送りでは完成まで直前ページを holdover する。連結読みでは keep-set 内の各表示済みページがページ別 transition texture を持ち、raw source 差し替えや incomplete → complete 再合成で live final が一時的に消えても黒い読込表示へ戻さない。complete final の GPU 登録後に差し替え、keep-set 離脱時は旧 texture も破棄する。ページ入場だけでは完成 cache / pending を破棄しない。別 key の表示要求、設定変更、keep-set 除外、context close / drop では `Arc<AtomicBool>` を立て、`items_generation` と composite key が一致する結果だけを採用する。pending map とページ別 transition は viewer context の swap / park と一緒に所有権移動するため、別ウィンドウの要求や表示を誤って共有しない |
 | edit materialization (local / conceal) | `std::thread` (`local-adjust-render` / `conceal-materialize`、要求ごとの短命 worker) + idx 別 mpsc | viewer context 内で idx ごとに最新 1 本。可視ページが複数なら別 idx は並行し得る | source 解像度 edit chain の lazy LocalAdjust DB / JSON load、mask resize、local compose、および Conceal DB read、deflate / JSON decode、shape raster、conceal compose を UI thread 外で行う。local と conceal は同じ `local_adjust_pending[idx]` slot を共有し、後段が必要な local 完了前に conceal を誤った下位 source へ合成しない。CPU 結果だけを返し、generation / key を UI 側で検証した後、共通予算で 1 フレーム 1 枚だけ GPU upload する。詳細は §3.2.2 |

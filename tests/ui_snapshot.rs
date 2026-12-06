@@ -38,6 +38,57 @@ fn flipbook_preparing_small_screen() {
     flipbook_snapshot("flipbook_preparing_small_screen", true);
 }
 
+#[test]
+fn flipbook_ai_controls_small_screen() {
+    flipbook_ai_snapshot("flipbook_ai_controls_small_screen", false);
+}
+
+#[test]
+fn flipbook_ai_preparing_small_screen() {
+    flipbook_ai_snapshot("flipbook_ai_preparing_small_screen", true);
+}
+
+fn flipbook_ai_snapshot(name: &str, preparing: bool) {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui(move |ui| mimageviewer::draw_flipbook_ai_snapshot_fixture(ui.ctx(), preparing));
+    harness.run_steps(6);
+    for label in if preparing { &["AI 拡大", "書き出し…", "キャンセル"][..] } else { &["AI 拡大", "書き出し…", "×"][..] } {
+        assert!(harness.ctx.content_rect().contains_rect(harness.get_by_label(*label).rect()));
+    }
+    if preparing { harness.get_by_label("残り約 3 分"); }
+    harness.snapshot(name);
+}
+
+#[test]
+fn flipbook_export_settings_small_screen() {
+    flipbook_export_snapshot("flipbook_export_settings_small_screen", false);
+}
+
+#[test]
+fn flipbook_export_progress_small_screen() {
+    flipbook_export_snapshot("flipbook_export_progress_small_screen", true);
+}
+
+fn flipbook_export_snapshot(name: &str, progress: bool) {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui(move |ui| mimageviewer::draw_flipbook_export_snapshot_fixture(ui.ctx(), progress));
+    harness.run_steps(6);
+    for label in if progress { &["キャンセル"][..] } else { &["書き出す", "キャンセル"][..] } {
+        assert!(harness.ctx.content_rect().contains_rect(harness.get_by_label(*label).rect()));
+    }
+    harness.snapshot(name);
+}
+
 fn flipbook_snapshot(name: &str, preparing: bool) {
     let mut harness = test_ui::builder()
         .with_size(egui::vec2(1093.0, 614.0))
