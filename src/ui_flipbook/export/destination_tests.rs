@@ -13,6 +13,7 @@ struct Fixture {
     options: ExportOptions,
     now: Instant,
     closes: Vec<Option<FlipbookCloseReason>>,
+    passes: Vec<(u64, bool)>,
 }
 
 fn harness() -> Harness<'static, Fixture> {
@@ -38,12 +39,16 @@ fn harness() -> Harness<'static, Fixture> {
                     1,
                     &mut fixture.options,
                 ));
+                fixture
+                    .passes
+                    .push((ui.ctx().cumulative_frame_nr(), ui.ctx().will_discard()));
             },
             Fixture {
                 session: None,
                 options: ExportOptions::default(),
                 now: Instant::now(),
                 closes: Vec::new(),
+                passes: Vec::new(),
             },
         );
     harness.run_steps(4);
@@ -253,6 +258,144 @@ fn flipbook_export_format_switch_preserves_templates_and_updates_field_example_a
     switch_format(&mut harness, "GIF");
     assert_eq!(field_value(&harness), "");
     harness.get_by_label("ファイル名を入力してください");
+    assert!(harness.state().closes.iter().all(Option::is_none));
+}
+
+#[test]
+fn flipbook_export_template_undo_and_redo_are_isolated_per_format() {
+    let _input = crate::key_input::lock_test_input();
+    let mut harness = harness();
+    replace_template(&mut harness, "edited_mp4_<filename>");
+    assert_eq!(
+        harness.state().options.mp4_template,
+        "edited_mp4_<filename>"
+    );
+    switch_format(&mut harness, "GIF");
+    focus_template(&mut harness);
+    for key in [egui::Key::Z, egui::Key::Y] {
+        template_command(&mut harness, key);
+        assert_eq!(
+            harness.state().options.gif_template,
+            "<filename>_flipbook_gif"
+        );
+        assert_eq!(
+            harness.state().options.mp4_template,
+            "edited_mp4_<filename>"
+        );
+        assert_eq!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名")
+                .accesskit_node()
+                .value(),
+            Some("<filename>_flipbook_gif".into())
+        );
+    }
+    switch_format(&mut harness, "MP4");
+    focus_template(&mut harness);
+    template_command(&mut harness, egui::Key::Z);
+    assert_eq!(harness.state().options.mp4_template, "<filename>_flipbook");
+    assert_eq!(
+        harness.state().options.gif_template,
+        "<filename>_flipbook_gif"
+    );
+    template_command(&mut harness, egui::Key::Y);
+    assert_eq!(
+        harness.state().options.mp4_template,
+        "edited_mp4_<filename>"
+    );
+    assert_eq!(
+        harness.state().options.gif_template,
+        "<filename>_flipbook_gif"
+    );
+}
+
+fn template_command(harness: &mut Harness<'_, Fixture>, key: egui::Key) {
+    harness.input_mut().events = [true, false]
+        .into_iter()
+        .map(|pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+        })
+        .collect();
+    harness.run_steps(2);
+}
+
+#[test]
+fn flipbook_export_format_switch_repaints_field_example_and_validation_in_one_output_frame() {
+    use crate::test_ui::scroll_layout::ScrollLayout;
+    let _input = crate::key_input::lock_test_input();
+    let mut harness = harness();
+    let mp4_template = "mp4_<filename>_<date>";
+    harness.state_mut().options.mp4_template = mp4_template.into();
+    harness.state_mut().options.gif_template.clear();
+    harness.run_steps(3);
+    let metadata = &harness.state().session.as_ref().unwrap().specs[0].export;
+    let mp4_example = format!("例: {}.mp4", metadata.preview_stem(mp4_template));
+    let gif_example = format!("例: {}.gif", metadata.preview_stem(""));
+    harness.get_by_label(&mp4_example);
+    harness.get_by_label("<date> / <time> は書き出し時に決まります");
+    let inner = harness.ctx.data(|data| {
+        data.get_temp::<ScrollLayout>(egui::Id::unique("flipbook_export_scroll_layout"))
+            .unwrap()
+            .inner
+    });
+    // Reveal the format row at the bottom while keeping the name field in view.
+    let target = harness.get_by_label("GIF").rect();
+    scroll_body(
+        &mut harness,
+        (inner.bottom() - target.bottom() - 4.0).min(0.0),
+    );
+    let pos = harness.get_by_label("GIF").rect().center();
+    harness.hover_at(pos);
+    harness.run_steps(2);
+    harness.state_mut().passes.clear();
+    harness.input_mut().events = vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    harness.step(); // Exactly one output frame, including its discarded first pass.
+    let passes = &harness.state().passes;
+    assert_eq!(passes.len(), 2);
+    assert_eq!(passes[0].0, passes[1].0);
+    assert!(passes[0].1);
+    assert!(!passes[1].1);
+    assert_eq!(harness.state().options.format, ExportFormat::Gif);
+    let field = harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名");
+    assert_eq!(field.accesskit_node().value(), Some(String::new()));
+    let inner = harness.ctx.data(|data| {
+        data.get_temp::<ScrollLayout>(egui::Id::unique("flipbook_export_scroll_layout"))
+            .unwrap()
+            .inner
+    });
+    assert!(inner.contains_rect(field.rect()));
+    assert!(inner.contains_rect(harness.get_by_label(&gif_example).rect()));
+    assert!(harness.query_by_label(&mp4_example).is_none());
+    assert!(
+        harness
+            .query_by_label("<date> / <time> は書き出し時に決まります")
+            .is_none()
+    );
+    harness.get_by_label("ファイル名を入力してください");
+    assert!(
+        harness
+            .get_by_label("書き出す")
+            .accesskit_node()
+            .is_disabled()
+    );
     assert!(harness.state().closes.iter().all(Option::is_none));
 }
 
@@ -897,7 +1040,7 @@ fn press(harness: &mut Harness<'_, Fixture>, key: egui::Key, native: bool) {
 }
 
 fn focus_template(harness: &mut Harness<'_, Fixture>) {
-    let id = egui::Id::unique("flipbook_export_template");
+    let id = template_field_id(harness.state().options.format);
     harness.ctx.memory_mut(|memory| memory.request_focus(id));
     harness.run_steps(2);
     assert!(harness.ctx.memory(|memory| memory.has_focus(id)));

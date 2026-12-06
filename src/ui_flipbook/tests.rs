@@ -731,8 +731,15 @@ fn flipbook_export_ui_changes_persist_through_tray_without_closing_session() {
             app,
         );
     h.run_steps(4);
+    let format = h
+        .state()
+        .settings
+        .flipbook_export_options
+        .as_ref()
+        .unwrap()
+        .format;
     h.ctx
-        .memory_mut(|memory| memory.request_focus(egui::Id::unique("flipbook_export_template")));
+        .memory_mut(|memory| memory.request_focus(export::template_field_id(format)));
     h.input_mut().events = vec![
         egui::Event::Key {
             key: egui::Key::A,

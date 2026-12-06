@@ -8,6 +8,10 @@ use crate::flipbook::export_model::{
 mod destination_tests;
 mod destination_ui;
 
+pub(super) fn template_field_id(format: ExportFormat) -> egui::Id {
+    egui::Id::unique("flipbook_export_template").with(format.extension())
+}
+
 pub(super) struct Operation {
     playback: ExportPlayback,
     first: SourceDimensions,
@@ -430,7 +434,12 @@ fn draw_view(
                         ui.horizontal_wrapped(|ui| {
                             ui.label("形式");
                             for format in ExportFormat::ALL {
-                                ui.selectable_value(&mut options.format, format, format.label());
+                                if ui
+                                    .selectable_value(&mut options.format, format, format.label())
+                                    .changed()
+                                {
+                                    ui.ctx().request_discard("flipbook export format changed");
+                                }
                             }
                         });
                         ui.horizontal_wrapped(|ui| {

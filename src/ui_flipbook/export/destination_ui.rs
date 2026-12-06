@@ -67,8 +67,9 @@ pub(super) fn draw(
             .on_hover_text(directory);
     }
     let label = ui.label("ファイル名");
+    let template_id = template_field_id(options.format);
     let mut output = crate::ime_focus::show_singleline(ui, options.template_mut(), None, |edit| {
-        edit.id(egui::Id::unique("flipbook_export_template"))
+        edit.id(template_id)
             .desired_width(f32::INFINITY)
             .hint_text("ファイル名テンプレート")
     });
