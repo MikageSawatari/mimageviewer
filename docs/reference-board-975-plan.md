@@ -3284,7 +3284,7 @@ UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hot
 | メニューの一時画像 | prefetch は配置依頼ではなく、取得結果 → native メニューのローカル Arc として保持する。Clipboard が処理中でもメニューの事前取得は行うが、Capture の選択は受付表で無効。取り込みを選んだ場合だけ adapter の要求 ID 付き seed を経て共有資源枠へ移す。それ以外はメニュー終了で最後の参照を落とし、worker/FIFO/deferred に置かない。seed は採用・拒否・取消・cleanup で解放する |
 | 9.3 DXGI | adapter ごとに D3D11 device、output ごとに duplication を作り、worker 内だけで取得・解放する。DuplicateOutput 後、出力ごとの一つの 1000ms の期限内で AcquireNextFrame を呼ぶ。各待機は残り時間以下・最大250ms。全体の世代に加え、直接取り込みは capture_is_current(request)、メニューは当該 MenuSession の寿命を、列挙・各待機の前後・読出し・出力間・完了で共通の判定から確認する。LastPresentTime != 0 の frame だけを読み、0 は texture を読まず ReleaseFrame して次を待つ。WAIT_TIMEOUT も期限内だけ継続し、期限切れ・他のエラーは取得失敗。期限延長・duplication の再作成はしない。BGRA8 UNORM 以外は拒否し、別方式へ切り替えない。RowPitch・rotation・負座標は純粋関数で検査。取得前後の output rect/rotation を照合し、取得後の WM_DISPLAYCHANGE でも選択/事前取得中のメニューを取り消す |
 | 9.3 重ね窓 | モニター全面の物理 rect は rcWork と別の CaptureRect。GDI の静止 DIB を一度作り、旧・新選択の暗部/画像/1px白枠が変わる領域だけを無効化する。初回を含む描画は rcPaint サイズの一時メモリ DC/bitmap で完成させ、窓 DC へ最後に一度だけ転送する。native は物理座標の Down/Move/Up/Cancel/構成変更/失敗を post するだけで、WndProc 内で drive しない。CaptureSelect の開始効果で通知とヒントを実際に隠し、選択中の新しい通知も表示しない。受付済み Added/Raised が topmost の画像・メモを作る場合も、既存の WM_WINDOWPOSCHANGED の置き直し境界で選択中の Capture overlay を最上位へ戻す (focus は変更しない)。論理終了は即時。押下を所有する native 入力窓は共通の Draining 寿命へ移し、対応 UP を処理してから破棄する (第2回の対応参照) |
-| 9.3 確定・配置 | 開始モニターの半開 rect 内で選択を clamp。Esc・右ボタンの解放・ゼロ面積は取消。左右 DOWN では確定/取消による窓の破棄を行わず、UP を overlay が処理してから post する。確定後、prepare worker で選択部分だけ BGRA→RGBA とし、PNG を経由しない。Driver が選択中心の現モニター情報を固定する。PlacePosition::Capture は選択左上を staggered_point の index 1 (20 logical px、144 DPI なら30 physical px) で右下にずらし、clamp_initial_placement でその作業領域へ収める。通常は物理1:1、作業領域より大きい場合だけ縮め、1/3への初期縮小は通さない。8192 超は従来の store 縮小と等方 scale を用い、他辺の丸め誤差を許す |
+| 9.3 確定・配置 | 開始モニターの半開 rect 内で選択を clamp。Esc・右ボタンの解放・ゼロ面積は取消。左右 DOWN では確定/取消による窓の破棄を行わず、UP を overlay が処理してから post する。確定後、prepare worker で選択部分だけ BGRA→RGBA とし、PNG を経由しない。Driver が選択中心を範囲内の整数画素へfloorしてから現モニター情報を固定する。PlacePosition::Capture は選択左上を staggered_point の index 1 (20 logical px、144 DPI なら30 physical px) で右下にずらし、clamp_initial_placement でその作業領域へ収める。通常は物理1:1、作業領域より大きい場合だけ縮め、1/3への初期縮小は通さない。8192 超は従来の store 縮小と等方 scale を用い、他辺の丸め誤差を許す |
 | D との接続 | CaptureUp の採用効果を adapter が受けた時点で設定・地方時・Kind::Capture を固定する。prepare の現在 token 下で展開成功を採用し、元 RGBA の Arc を store と履歴で共有する。deliver → 保存 → ACK の順は D のまま。キャンセルした選択・メニューの未使用画像は履歴にならない |
 | 失敗 | 取得・overlay 作成/描画・prepare の失敗は製品 logger と既存 PreparationFailed 通知を一度出して終端。取消と失効は無通知。新しい再試行・遅延・board/App の待機・方式の fallback は加えない。失効した native callback の失敗も新しい要求へ通知しない。取得返信も既存の NoticeSource を運び、Tools の取得失敗は MainWindow、ホットキー/選択画面の失敗は Board へ通知する |
 
@@ -3613,6 +3613,30 @@ ref_board::board_thread::driver::contracts::captures::capture_placement_staggers
 nextest filter: `test(/ref_board::geometry::capture_tests::/) | test(/ref_board::notices::tests::/) | test(/ref_board::board_thread::driver::contracts::captures::/)`。
 引数なし cargo fmt とソース/差分の静的確認のみ。ビルド・テスト・実機確認・コミットは未実施。
 UI文字列とCargo featureの変更はなく、glyph検査は不要。実機での置き方の見え方は未確認。
+
+##### 置き方の独立レビュー指摘への対応: 境界の1px選択
+
+`3c873043e` の指摘をコードで確認した。右端/下端1pxの小数中心をそのまま問い合わせると、
+NativeScreens の RECT 四捨五入で隣の画面のDPI・作業領域を選び、その画面へ付箋を移してしまう。
+取り込みの PrepareCapture でだけ中心のx/yをfloorし、選択の半開矩形内の整数1px矩形で問い合わせる。
+`monitor_at` 自体や NativeScreens の丸めは変更しない。
+
+本番Driver・prepare/storeを通す回帰テストでは、NativeScreensと同じ丸めをする2画面のScreenSourceを使用。
+左右/上下の隣接、96/144 DPIの両順序、負座標の境界を検査し、問い合わせが範囲内の整数画素であること、
+採用したモニター・保存DPI/作業領域・ずらしとclamp後の位置・等倍の大きさを確認する。
+他の Driver::monitor_at の呼出しは item_drop の整数POINTL由来で、同じ小数中心の問題は見つからなかった。
+選択画面・取得・他のモニター問い合わせ・マニュアルは変更しない。
+
+変更: `board_driver.rs`、`board_capture_contract_tests.rs`、本節。
+追加テスト (未実行):
+
+```text
+ref_board::board_thread::driver::contracts::captures::right_edge_one_pixel_capture_keeps_its_monitor_with_adjacent_mixed_dpi_screens
+ref_board::board_thread::driver::contracts::captures::bottom_edge_one_pixel_capture_keeps_its_monitor_with_adjacent_mixed_dpi_screens
+```
+
+nextest filter: `test(/ref_board::board_thread::driver::contracts::captures::/)`。
+引数なし cargo fmt と静的確認のみ。ビルド・テスト・実機確認・コミットは未実施。
 
 ## 15. 実装前のスパイク (未確認事項)
 

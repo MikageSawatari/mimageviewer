@@ -40,6 +40,178 @@ fn capture_placement_fixture(monitor: Monitor) -> Fixture {
     )
 }
 
+/// Reproduce NativeScreens' RECT edge rounding before monitor selection. The
+/// two test work rectangles are also their full monitor bounds (no taskbar).
+struct RoundingAdjacentScreens {
+    monitors: [Monitor; 2],
+    queries: Rc<RefCell<Vec<Rect>>>,
+}
+impl ScreenSource for RoundingAdjacentScreens {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        Ok(self.monitors.to_vec())
+    }
+    fn cursor_monitor(&mut self) -> Result<Monitor, String> {
+        Ok(self.monitors[0].clone())
+    }
+    fn monitor_for(&mut self, window: geometry::WindowGeometry) -> Result<Monitor, String> {
+        self.queries.borrow_mut().push(window.rect);
+        let rect = Rect {
+            x: window.rect.x.round(),
+            y: window.rect.y.round(),
+            width: (window.rect.x + window.rect.width).round() - window.rect.x.round(),
+            height: (window.rect.y + window.rect.height).round() - window.rect.y.round(),
+        };
+        let overlap = |monitor: &Monitor| {
+            let work = monitor.work_area();
+            ((rect.x + rect.width).min(work.x + work.width) - rect.x.max(work.x)).max(0.0)
+                * ((rect.y + rect.height).min(work.y + work.height) - rect.y.max(work.y)).max(0.0)
+        };
+        self.monitors
+            .iter()
+            .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))
+            .cloned()
+            .ok_or_else(|| "missing adjacent monitor".into())
+    }
+}
+
+fn boundary_capture_placement(
+    monitors: [Monitor; 2],
+    selection: CaptureRect,
+    expected_position: (i32, i32),
+) {
+    let first = monitors[0].clone();
+    let queries = Rc::new(RefCell::new(Vec::new()));
+    let f = Fixture::with_placement_and_screens(
+        Placement {
+            x: first.work_rect[0] + 10,
+            y: first.work_rect[1] + 10,
+            scale: 1.0,
+            monitor_device: first.device.clone(),
+            monitor_work_rect: first.work_rect,
+            dpi: first.dpi,
+        },
+        Box::new(RoundingAdjacentScreens {
+            monitors,
+            queries: queries.clone(),
+        }),
+    );
+    assert!(
+        f.driver
+            .service
+            .send(ServiceCommand::ApplyHistory(Config::Disabled))
+    );
+    let preparation = ExternalPreparation::install(&f);
+    let mut desktop = pixels(selection.width, selection.height);
+    Arc::get_mut(&mut desktop).unwrap().outputs[0].rect = selection;
+    let request = show(&f, Entrance::ToolsMenu, desktop);
+    queries.borrow_mut().clear();
+    select(&f, request, selection);
+    let accepted = preparation.wait(&f);
+    let PlacePosition::Capture { rect, monitor } = accepted.request.position else {
+        panic!("expected capture placement");
+    };
+    assert_eq!(
+        monitor, first,
+        "the selection must keep its monitor/DPI before offset and fitting"
+    );
+    let point_queries: Vec<_> = queries
+        .borrow()
+        .iter()
+        .copied()
+        .filter(|r| r.width == 1.0 && r.height == 1.0)
+        .collect();
+    assert_eq!(
+        point_queries,
+        vec![Rect {
+            x: (f64::from(selection.x) + f64::from(selection.width) / 2.0).floor(),
+            y: (f64::from(selection.y) + f64::from(selection.height) / 2.0).floor(),
+            width: 1.0,
+            height: 1.0,
+        }]
+    );
+    let center = point_queries[0];
+    assert!(center.x >= rect.x && center.x + 1.0 <= rect.x + rect.width);
+    assert!(center.y >= rect.y && center.y + 1.0 <= rect.y + rect.height);
+    let store = Store::open_at(&f.temp.path().join(DB_NAME)).unwrap();
+    let row = store
+        .load_items(f.workspace)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id != f.item)
+        .unwrap();
+    let stored = store.load_image(row.image_hash).unwrap().unwrap();
+    assert_eq!(
+        (stored.meta.width, stored.meta.height),
+        (selection.width, selection.height)
+    );
+    assert_eq!((row.placement.x, row.placement.y), expected_position);
+    assert_eq!(row.placement.scale, 1.0);
+    assert_eq!(row.placement.monitor_device, first.device);
+    assert_eq!(row.placement.monitor_work_rect, first.work_rect);
+    assert_eq!(row.placement.dpi, first.dpi);
+    assert!(!f.driver.has_panicked());
+}
+
+#[test]
+fn right_edge_one_pixel_capture_keeps_its_monitor_with_adjacent_mixed_dpi_screens() {
+    for left in [0, -3840] {
+        for (dpi, neighbor_dpi, offset) in [(96, 144, 20), (144, 96, 30)] {
+            let edge = left + 3840;
+            boundary_capture_placement(
+                [
+                    Monitor {
+                        device: "left".into(),
+                        work_rect: [left, 0, edge, 2160],
+                        dpi,
+                    },
+                    Monitor {
+                        device: "right".into(),
+                        work_rect: [edge, 0, edge + 1920, 2160],
+                        dpi: neighbor_dpi,
+                    },
+                ],
+                CaptureRect {
+                    x: edge - 1,
+                    y: 100,
+                    width: 1,
+                    height: 41,
+                },
+                (edge - 1, 100 + offset),
+            );
+        }
+    }
+}
+
+#[test]
+fn bottom_edge_one_pixel_capture_keeps_its_monitor_with_adjacent_mixed_dpi_screens() {
+    for top in [0, -2160] {
+        for (dpi, neighbor_dpi, offset) in [(96, 144, 20), (144, 96, 30)] {
+            let edge = top + 2160;
+            boundary_capture_placement(
+                [
+                    Monitor {
+                        device: "upper".into(),
+                        work_rect: [0, top, 3840, edge],
+                        dpi,
+                    },
+                    Monitor {
+                        device: "lower".into(),
+                        work_rect: [0, edge, 3840, edge + 1200],
+                        dpi: neighbor_dpi,
+                    },
+                ],
+                CaptureRect {
+                    x: 100,
+                    y: edge - 1,
+                    width: 41,
+                    height: 1,
+                },
+                (100 + offset, edge - 1),
+            );
+        }
+    }
+}
+
 fn pixels(width: u32, height: u32) -> Arc<Desktop> {
     Arc::new(Desktop {
         outputs: vec![Output {

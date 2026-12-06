@@ -792,9 +792,12 @@ impl Driver {
                 {
                     return;
                 }
+                // Query an integer pixel inside the half-open selection. A
+                // fractional center at its final pixel must not round across
+                // the monitor edge when NativeScreens builds its RECT.
                 let point = super::super::geometry::Point {
-                    x: f64::from(rect.x) + f64::from(rect.width) / 2.0,
-                    y: f64::from(rect.y) + f64::from(rect.height) / 2.0,
+                    x: (f64::from(rect.x) + f64::from(rect.width) / 2.0).floor(),
+                    y: (f64::from(rect.y) + f64::from(rect.height) / 2.0).floor(),
                 };
                 let monitor = match self.monitor_at(point) {
                     Ok(m) => m,
