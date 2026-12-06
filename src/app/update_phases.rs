@@ -824,6 +824,7 @@ impl App {
         self.show_smart_folder_editor_dialog(ctx);
         self.show_tag_editor_dialog(ctx);
         self.show_tag_apply_dialog(ctx);
+        self.show_name_part_dialog(ctx);
         self.show_content_restore_dialog(ctx);
         self.show_fav_add_dialog_window(ctx);
     }

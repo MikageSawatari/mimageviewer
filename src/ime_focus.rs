@@ -1364,6 +1364,12 @@ mod tests {
 
     const RAW_TEXT_EDIT_EXEMPTIONS: &[RawTextEditExemption] = &[
         RawTextEditExemption {
+            path: "src/ui_dialogs/name_part.rs",
+            line_anchor: "singleline(&mut name)",
+            expected_occurrences: 1,
+            reason: "読み取り専用・文字入力なし",
+        },
+        RawTextEditExemption {
             path: "src/egui_focus_policy.rs",
             line_anchor: "singleline(first)",
             expected_occurrences: 1,

@@ -17762,6 +17762,7 @@ pub struct App {
     pub(crate) tag_editor_draft: Vec<crate::settings::TagDef>,
     /// 選択中アイテムへ自由記入タグを付ける/外すダイアログ。
     pub(crate) show_tag_apply: bool,
+    pub(crate) name_part_dialog: Option<crate::ui_dialogs::NamePartDialog>,
     pub(crate) tag_apply_input: String,
     pub(crate) tag_apply_suggestion_key: Option<String>,
     pub(crate) auto_tag_suggestions: Box<crate::auto_tag_suggestions::AutoTagSuggestionCache>,
@@ -22039,6 +22040,7 @@ impl App {
             show_tag_editor: false,
             tag_editor_draft: Vec::new(),
             show_tag_apply: false,
+            name_part_dialog: None,
             tag_apply_input: String::new(),
             tag_apply_suggestion_key: None,
             auto_tag_suggestions: Box::default(),
@@ -25242,6 +25244,7 @@ impl App {
             self.smart_folder_rule_draft.is_some() => "smart_folder_rule_draft",
             self.show_tag_editor => "tag_editor",
             self.show_tag_apply => "tag_apply",
+            self.name_part_dialog.is_some() => "name_part",
             self.content_restore_window_visible() => "content_restore",
             self.fullscreen_tag_picker_open => "fullscreen_tag_picker",
             // The top bar's overflow panel is deliberately absent. It is a menu, not a dialog:

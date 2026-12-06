@@ -94,6 +94,7 @@ pub enum ContextMenuItemId {
     SearchByNameEverything,
     SearchByNameMetadata,
     SearchByNameLocal,
+    UseNamePart,
 }
 
 impl ContextMenuItemId {
@@ -144,6 +145,7 @@ impl ContextMenuItemId {
         Self::SearchByNameEverything,
         Self::SearchByNameMetadata,
         Self::SearchByNameLocal,
+        Self::UseNamePart,
     ];
 
     pub const fn stable_name(self) -> &'static str {
@@ -194,6 +196,7 @@ impl ContextMenuItemId {
             Self::SearchByNameEverything => "SearchByNameEverything",
             Self::SearchByNameMetadata => "SearchByNameMetadata",
             Self::SearchByNameLocal => "SearchByNameLocal",
+            Self::UseNamePart => "UseNamePart",
         }
     }
 
@@ -262,6 +265,7 @@ impl ContextMenuItemId {
             Self::SearchByNameEverything => "Everything で探す",
             Self::SearchByNameMetadata => "アイテム検索で探す",
             Self::SearchByNameLocal => "この場所で絞り込む",
+            Self::UseNamePart => "名前の一部を使う…",
         }
     }
 
@@ -312,6 +316,7 @@ impl ContextMenuItemId {
             MenuCommand::SearchByNameEverything => Self::SearchByNameEverything,
             MenuCommand::SearchByNameMetadata => Self::SearchByNameMetadata,
             MenuCommand::SearchByNameLocal => Self::SearchByNameLocal,
+            MenuCommand::UseNamePart => Self::UseNamePart,
             MenuCommand::EditBookComposition
             | MenuCommand::SpecifyCoverCrop
             | MenuCommand::ConvertEpubToPdf
@@ -688,6 +693,17 @@ impl ContextMenuPreviewScenario {
                 CollectionMissingRemovalAvailability::NotOffered
             },
             collection_jump: None,
+            use_name_part: (surface == ContextMenuSurface::Grid
+                && !is_folder_context
+                && !has_checked
+                && !reading_history
+                && !matches!(
+                    kind,
+                    ContextMenuItemKind::PdfPage
+                        | ContextMenuItemKind::Stack
+                        | ContextMenuItemKind::CollectionPlaceholder
+                ))
+            .then_some(Ok(())),
             search_by_name: (surface == ContextMenuSurface::Grid
                 && !is_folder_context
                 && !has_checked
@@ -1001,6 +1017,7 @@ pub enum MenuCommand {
     SearchByNameEverything,
     SearchByNameMetadata,
     SearchByNameLocal,
+    UseNamePart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1173,6 +1190,8 @@ pub struct ContextMenuInput {
     pub collection_jump: Option<ContextMenuActionState>,
     /// Shared App entry predicate admits the item; each destination keeps its own reason.
     pub search_by_name: Option<SearchByNameAvailability>,
+    /// Same item entry predicate as name search; empty names retain their reason.
+    pub use_name_part: Option<Result<(), &'static str>>,
     pub view: ContextMenuViewFlags,
     pub pin: Option<ContextMenuActionState>,
     pub external_tools: Vec<ExternalToolMenuEntry>,
@@ -2040,6 +2059,23 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
     if let Some(search_by_name) = search_by_name_submenu(input) {
         push_group(&mut nodes, [search_by_name]);
     }
+    let mut name_part = if input.surface == ContextMenuSurface::Grid
+        && !input.is_folder_context
+        && let Some(availability) = input.use_name_part
+    {
+        Some(MenuNode::Item {
+            command: MenuCommand::UseNamePart,
+            label: ContextMenuItemId::UseNamePart.label().into(),
+            enabled: availability.is_ok(),
+            disabled_reason: availability.err().map(str::to_owned),
+        })
+    } else {
+        None
+    };
+    if !input.layout.has_explicit_order(ContextMenuParentId::Root) {
+        // Without a saved order, show the entry directly below name search.
+        nodes.extend(name_part.take());
+    }
 
     if input.kind.supports_page_edits() {
         // コピー系とは別グループにして、消す操作を並びで見分けられるようにする。
@@ -2254,6 +2290,9 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
         );
     }
 
+    // Its catalog ID is appended too. As with CreateMusicVideo above, a saved
+    // order needs an appended slot so no old item crosses a fixed dynamic group.
+    nodes.extend(name_part);
     apply_context_menu_layout(nodes, ContextMenuParentId::Root, &input.layout)
 }
 
@@ -2926,6 +2965,7 @@ mod tests {
             collection_missing_removal: CollectionMissingRemovalAvailability::NotOffered,
             collection_jump: None,
             search_by_name: None,
+            use_name_part: None,
             view: ContextMenuViewFlags::default(),
             pin: None,
             external_tools: Vec::new(),
@@ -3185,6 +3225,175 @@ mod tests {
             everything: Ok(()),
             metadata: Ok(()),
             local: Ok(()),
+        }
+    }
+
+    #[test]
+    fn use_name_part_preserves_admission_and_empty_name_reason() {
+        let mut case = input(ContextMenuItemKind::Image, ContextMenuSurface::Grid);
+        assert!(command_state(&build_context_menu(&case), MenuCommand::UseNamePart).is_none());
+        case.use_name_part = Some(Ok(()));
+        assert_eq!(
+            command_state(&build_context_menu(&case), MenuCommand::UseNamePart),
+            Some(("名前の一部を使う…".into(), true, None))
+        );
+        case.use_name_part = Some(Err("名前が空のため使えません"));
+        assert_eq!(
+            command_state(&build_context_menu(&case), MenuCommand::UseNamePart),
+            Some((
+                "名前の一部を使う…".into(),
+                false,
+                Some("名前が空のため使えません".into())
+            ))
+        );
+        for exclusion in 0..3 {
+            case.has_checked = exclusion == 0;
+            case.is_folder_context = exclusion == 1;
+            case.surface = if exclusion == 2 {
+                ContextMenuSurface::Fullscreen
+            } else {
+                ContextMenuSurface::Grid
+            };
+            assert!(command_state(&build_context_menu(&case), MenuCommand::UseNamePart).is_none());
+        }
+    }
+
+    #[test]
+    fn use_name_part_has_stable_root_id_and_independent_layout() {
+        let id = ContextMenuItemId::UseNamePart;
+        assert_eq!(ContextMenuItemId::ALL.last(), Some(&id));
+        assert_eq!(
+            ContextMenuItemId::parse_stable_name("UseNamePart"),
+            Some(id)
+        );
+        assert_eq!(id.parent(), ContextMenuParentId::Root);
+        let mut case =
+            ContextMenuPreviewScenario::GridImage.input(ContextMenuLayoutSettings::default());
+        let ids = root_layout_ids(&build_context_menu(&case));
+        let search_position = ids
+            .iter()
+            .position(|id| *id == ContextMenuItemId::SearchByName)
+            .unwrap();
+        assert_eq!(ids[search_position + 1], id);
+        case.layout
+            .set_visible(ContextMenuItemId::SearchByName, false);
+        assert!(command_state(&build_context_menu(&case), MenuCommand::UseNamePart).is_some());
+        let mut order = case.layout.resolved_order(ContextMenuParentId::Root);
+        order.retain(|candidate| *candidate != id);
+        order.insert(0, id);
+        case.layout.set_order(ContextMenuParentId::Root, &order);
+        assert_eq!(root_layout_ids(&build_context_menu(&case))[0], id);
+        case.layout.set_visible(id, false);
+        assert!(command_state(&build_context_menu(&case), MenuCommand::UseNamePart).is_none());
+        assert_eq!(
+            context_menu_layout_preview(ContextMenuPreviewScenario::GridImage, &case.layout)
+                .state(id),
+            ContextMenuPreviewItemState::Hidden
+        );
+    }
+
+    #[test]
+    fn use_name_part_legacy_saved_orders_preserve_existing_items_and_fixed_dynamic_groups() {
+        let id = ContextMenuItemId::UseNamePart;
+        let old: Vec<_> = ContextMenuLayoutSettings::canonical_order(ContextMenuParentId::Root)
+            .into_iter()
+            .filter(|item| *item != id)
+            .collect();
+        let mut reversed = old.clone();
+        reversed.reverse();
+        let mut trash_first = old.clone();
+        trash_first.retain(|item| *item != ContextMenuItemId::MoveToRecycleBin);
+        trash_first.insert(0, ContextMenuItemId::MoveToRecycleBin);
+        for order in [old.clone(), reversed, trash_first] {
+            for hide_old in [false, true] {
+                let mut layout = ContextMenuLayoutSettings::default();
+                layout.set_order(ContextMenuParentId::Root, &order);
+                // Keep a genuinely old saved list; do not resolve and re-save the new ID.
+                assert!(
+                    !layout.order[0]
+                        .items
+                        .iter()
+                        .any(|name| name == id.stable_name())
+                );
+                layout.set_visible(ContextMenuItemId::CopyFileName, !hide_old);
+                layout.set_visible(ContextMenuItemId::ResetPageEdits, !hide_old);
+                let mut case = ContextMenuPreviewScenario::GridImageWithDynamicApps.input(layout);
+                assert!(!case.external_tools.is_empty() && !case.associated_apps.is_empty());
+                case.use_name_part = None;
+                let before = build_context_menu(&case);
+                if order == old && !hide_old {
+                    let search = before
+                        .iter()
+                        .position(|node| {
+                            !matches!(node, MenuNode::Separator)
+                                && menu_node_layout_id(node)
+                                    == LayoutUnitId::Configurable(ContextMenuItemId::SearchByName)
+                        })
+                        .unwrap();
+                    for fixed in [
+                        ContextMenuFixedSlotId::ExternalTools,
+                        ContextMenuFixedSlotId::OpenWithSubmenu,
+                    ] {
+                        let position = before
+                            .iter()
+                            .position(|node| {
+                                !matches!(node, MenuNode::Separator)
+                                    && menu_node_layout_id(node) == LayoutUnitId::Fixed(fixed)
+                            })
+                            .unwrap();
+                        assert!(position < search, "legacy name search follows {fixed:?}");
+                    }
+                }
+                for show_new in [true, false] {
+                    case.use_name_part = Some(Ok(()));
+                    case.layout.set_visible(id, show_new);
+                    let after = build_context_menu(&case);
+                    assert_eq!(
+                        command_state(&after, MenuCommand::UseNamePart).is_some(),
+                        show_new
+                    );
+                    let without_new = normalize_menu(
+                        after
+                            .into_iter()
+                            .filter(|node| {
+                                !matches!(
+                                    node,
+                                    MenuNode::Item {
+                                        command: MenuCommand::UseNamePart,
+                                        ..
+                                    }
+                                )
+                            })
+                            .collect(),
+                    );
+                    // Compare the entire tree: static order, dynamic-slot positions,
+                    // association children, separators, availability and reasons.
+                    assert_eq!(
+                        without_new, before,
+                        "order={order:?}, hide_old={hide_old}, show_new={show_new}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn use_name_part_preview_offers_only_supported_single_grid_items() {
+        for scenario in ContextMenuPreviewScenario::ALL {
+            let expected = matches!(
+                scenario,
+                ContextMenuPreviewScenario::GridImage
+                    | ContextMenuPreviewScenario::GridImageWithDynamicApps
+                    | ContextMenuPreviewScenario::GridSearchImage
+                    | ContextMenuPreviewScenario::GridCollectionItem
+                    | ContextMenuPreviewScenario::GridAudio
+            );
+            let case = scenario.input(ContextMenuLayoutSettings::default());
+            assert_eq!(
+                command_state(&build_context_menu(&case), MenuCommand::UseNamePart).is_some(),
+                expected,
+                "{scenario:?}"
+            );
         }
     }
 

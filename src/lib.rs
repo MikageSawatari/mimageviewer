@@ -3042,6 +3042,8 @@ pub use ui_dialogs::cover_crop::{
     draw_cover_auto_crop_snapshot_fixture, draw_cover_crop_snapshot_fixture,
 };
 
+#[doc(hidden)]
+pub use ui_dialogs::draw_name_part_snapshot_fixture;
 pub use ui_dialogs::image_combine::draw_image_combine_reopen_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::image_combine::draw_image_combine_snapshot_fixture;

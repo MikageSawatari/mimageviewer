@@ -269,7 +269,8 @@ fn key_entry(action: KeyAction) -> Entry {
         // running it; the location changes only after the user presses Enter.
         | GridSearchNameEverything
         | GridSearchNameMetadata
-        | GridSearchNameLocal => Entry::SearchSurface,
+        | GridSearchNameLocal
+        | GridUseNamePart => Entry::SearchSurface,
         GridOpenExternalPlayer
         | VideoExternalPlayer
         | ExternalToolPicker
