@@ -229,6 +229,104 @@ fn flipbook_export_destination_and_example_follow_first_retained_file_zip_and_pd
 }
 
 #[test]
+fn flipbook_export_bookshelf_destination_is_rejected_until_an_outside_folder_is_selected() {
+    let mut harness = harness();
+    let session = harness.state_mut().session.as_mut().unwrap();
+    std::sync::Arc::make_mut(&mut session.specs)[0]
+        .export
+        .visible_source_path = PathBuf::from("shelf/Books/book/0001.png");
+    harness.run_steps(3);
+    let error = "本棚の中には書き出せません。「フォルダ」で本棚の外の保存先を選んでください";
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0));
+    for label in [error, "書き出す", "キャンセル"] {
+        assert!(bounds.contains_rect(harness.get_by_label(label).rect()));
+    }
+    assert!(
+        harness
+            .get_by_label("書き出す")
+            .accesskit_node()
+            .is_disabled()
+    );
+    click(&mut harness, "書き出す");
+    assert!(matches!(operation(&harness).phase, Phase::Settings { .. }));
+
+    click(&mut harness, "フォルダ");
+    // Apply the folder dialog result through the production handler without rfd or I/O.
+    let fixture = harness.state_mut();
+    fixture
+        .session
+        .as_mut()
+        .unwrap()
+        .export
+        .as_mut()
+        .unwrap()
+        .apply_folder_selection(&mut fixture.options, Some(PathBuf::from("exports")));
+    harness.run_steps(3);
+    assert!(harness.query_by_label(error).is_none());
+    assert!(
+        !harness
+            .get_by_label("書き出す")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(harness.state().closes.iter().all(Option::is_none));
+}
+
+#[test]
+fn flipbook_export_bookshelf_validation_checks_both_destination_modes() {
+    let source = FrameExportMetadata {
+        visible_source_path: "shelf/Books/book/0001.png".into(),
+        ..source()
+    };
+    let root = std::path::Path::new("shelf/Books");
+    let mut options = ExportOptions::default();
+    assert!(destination_ui::validation_error(&options, &source, root).is_some());
+    options.destination = ExportDestination::SameAsSource {
+        subfolder: "not-created-yet".into(),
+    };
+    assert!(destination_ui::validation_error(&options, &source, root).is_some());
+    for directory in ["shelf/Books", "shelf/BOOKS/book/./pages"] {
+        options.destination = ExportDestination::Folder {
+            path: directory.into(),
+        };
+        assert!(destination_ui::validation_error(&options, &source, root).is_some());
+    }
+    options.destination = ExportDestination::Folder {
+        path: "shelf/Books/../Books2".into(),
+    };
+    assert!(destination_ui::validation_error(&options, &source, root).is_none());
+}
+
+#[test]
+fn flipbook_export_start_rejects_bookshelf_destination_before_spawning_a_worker() {
+    let mut app = crate::app::setup_app_for_test();
+    let root = app.tmp.path().join("Books");
+    app.settings.book_root = Some(root.clone());
+    app.settings.flipbook_export_options = Some(ExportOptions::default());
+    let ctx = egui::Context::default();
+    let now = Instant::now();
+    let mut session = ready_session_for_test(&ctx, 3, now);
+    session.books_root = root.clone();
+    std::sync::Arc::make_mut(&mut session.specs)[0]
+        .export
+        .visible_source_path = root.join("book/0001.png");
+    open(&mut session, now);
+    session.export.as_mut().unwrap().phase = Phase::ChooseOutput;
+    // Preflight must use the captured Session root, not resolve Settings again.
+    let other_root = app.tmp.path().join("OtherBooks");
+    app.settings.book_root = Some(other_root);
+    app.save_flipbook_export(&ctx, &mut session);
+    assert!(matches!(
+        session.export.as_ref().unwrap().phase,
+        Phase::Settings { error: None }
+    ));
+    assert!(
+        !root.exists(),
+        "invalid destination must not reach worker I/O"
+    );
+}
+
+#[test]
 fn flipbook_export_validation_disables_save_and_keeps_error_and_footer_visible() {
     let mut harness = harness();
     for (template, destination, error) in [

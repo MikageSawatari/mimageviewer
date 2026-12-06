@@ -166,7 +166,13 @@ pub(super) fn draw(ctx: &egui::Context, state: &mut Session, options: &mut Expor
     let Some(mut op) = state.export.take() else {
         return;
     };
-    let action = draw_operation(ctx, &mut op, options, &state.specs[0].export);
+    let action = draw_operation(
+        ctx,
+        &mut op,
+        options,
+        &state.specs[0].export,
+        &state.books_root,
+    );
     let keep = match action {
         Some(Action::Close) => false,
         Some(Action::Cancel) => {
@@ -236,6 +242,7 @@ fn draw_operation(
     op: &mut Operation,
     options: &mut ExportOptions,
     source: &crate::flipbook::export_model::FrameExportMetadata,
+    books_root: &std::path::Path,
 ) -> Option<Action> {
     let escape = crate::keyboard_input::app_escape_allowed(ctx)
         && !crate::keyboard_input::popup_owns_keyboard(ctx)
@@ -276,6 +283,7 @@ fn draw_operation(
         view,
         escape,
         source,
+        books_root,
     )
 }
 
@@ -324,6 +332,7 @@ pub(super) fn draw_snapshot(ctx: &egui::Context, progress: bool) {
         phase,
         false,
         &source,
+        std::path::Path::new("books"),
     );
 }
 
@@ -336,6 +345,7 @@ fn draw_view(
     phase: View<'_>,
     escape: bool,
     source: &crate::flipbook::export_model::FrameExportMetadata,
+    books_root: &std::path::Path,
 ) -> Option<Action> {
     let mut action = None;
     let enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
@@ -373,7 +383,7 @@ fn draw_view(
             });
             // Reserve the actual error wrapping and action row outside the body.
             let error_text = if let View::Settings { error, .. } = phase {
-                destination_ui::validation_error(options, source)
+                destination_ui::validation_error(options, source, books_root)
                     .map(str::to_owned)
                     .or_else(|| error.map(|message| format!("書き出せませんでした: {message}")))
             } else {
@@ -512,7 +522,8 @@ fn draw_view(
                 )
             });
             if let View::Settings { error, .. } = phase {
-                if let Some(message) = destination_ui::validation_error(options, source) {
+                if let Some(message) = destination_ui::validation_error(options, source, books_root)
+                {
                     ui.colored_label(ui.visuals().error_fg_color, message);
                 } else if let Some(message) = error {
                     ui.colored_label(
@@ -532,12 +543,13 @@ fn draw_view(
                                     save_enabled: true,
                                     ..
                                 }
-                            ) && destination_ui::validation_error(options, source).is_none(),
+                            ) && destination_ui::validation_error(options, source, books_root)
+                                .is_none(),
                             egui::Button::new("書き出す"),
                         )
                         .clicked()
                         && !enter
-                        && destination_ui::validation_error(options, source).is_none()
+                        && destination_ui::validation_error(options, source, books_root).is_none()
                     {
                         action = Some(Action::Save);
                     }
@@ -629,7 +641,9 @@ impl App {
         if !matches!(op.phase, Phase::ChooseOutput) {
             return;
         }
-        if destination_ui::validation_error(options, &state.specs[0].export).is_some() {
+        if destination_ui::validation_error(options, &state.specs[0].export, &state.books_root)
+            .is_some()
+        {
             op.phase = Phase::Settings { error: None };
             return;
         }
@@ -799,6 +813,7 @@ mod tests {
                             dirname: "images".into(),
                             source_ext: "png".into(),
                         },
+                        std::path::Path::new("books"),
                     );
                 },
                 Fixture {

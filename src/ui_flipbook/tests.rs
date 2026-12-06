@@ -558,6 +558,8 @@ fn flipbook_smart_folder_departed_checked_row_is_excluded_from_count_and_materia
 #[test]
 fn flipbook_open_captures_list_order_settings_and_application_modal_lifetime() {
     let mut app = images(3);
+    let books_root = app.tmp.path().join("Books");
+    app.settings.book_root = Some(books_root.clone());
     app.settings.flipbook_fps = 13;
     app.settings.flipbook_mode = FlipbookMode::PingPong;
     app.settings.flipbook_order = FlipbookOrder::Reverse;
@@ -566,6 +568,7 @@ fn flipbook_open_captures_list_order_settings_and_application_modal_lifetime() {
     assert!(!app.document_open_modal_admission_blocked());
     app.open_flipbook(&ctx, Some(2), false);
     let state = &app.flipbook.as_ref().unwrap().0;
+    assert_eq!(state.books_root, books_root);
     assert_eq!(state.fps, 12);
     assert_eq!(state.mode, FlipbookMode::PingPong);
     assert_eq!(state.order, FlipbookOrder::Reverse);
