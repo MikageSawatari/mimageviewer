@@ -11660,7 +11660,27 @@ fn draw_fullscreen_n_scroll_wrap_step_setting(ui: &mut egui::Ui, settings: &mut 
     ui.small("N 字では次の列へ、Z 字では次の段へ移るときの量です。100% は表示領域 1 つ分で、端に近いときは残りの分だけ動きます。");
 }
 
+pub(super) fn draw_top_bar_name_display_setting(
+    ui: &mut egui::Ui,
+    value: &mut crate::settings::TopBarNameDisplay,
+) {
+    egui::ComboBox::from_label("上部バーの名前表示")
+        .selected_text(value.label())
+        .show_ui(ui, |ui| {
+            for &mode in crate::settings::TopBarNameDisplay::all() {
+                ui.selectable_value(value, mode, mode.label());
+            }
+        });
+    ui.small("画像・本の上部バーに適用します。");
+    ui.small("どの設定でも、名前にマウスを重ねるとフルパスを表示します。");
+    ui.small("固定・切り離し後の窓は、ファイル名の表示のままです。");
+}
+
 pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    anchored(ui, state, "spread/top-bar-name-display", |ui, state| {
+        draw_top_bar_name_display_setting(ui, &mut state.settings.top_bar_name_display);
+    });
+    ui.add_space(8.0);
     anchored(ui, state, "spread/chrome-suppression", |ui, state| {
         crate::ui_helpers::draw_fullscreen_chrome_suppression_setting(
             ui,

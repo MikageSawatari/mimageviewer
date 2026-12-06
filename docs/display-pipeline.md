@@ -2854,6 +2854,26 @@ write_buffer / write_texture / submit / poll を実行し、時刻区間の重�
 
 通常の `resolve → resolve_key → generate` と、既存 `execute_prewarm → execute_prewarm_with_policy`（Ordinary / NoRemoval）は `generate_with_source` に合流する。`query_prewarm`・cache hit・admission/claim 拒否では枝を作らず、clear/retain・context 退避/交換も既存の cache 所有を維持する。4 枝の prepare は作成済み pipeline ハンドルを非 optional な job フィールドへ保持し、encode は job だけを受け取る。したがって cache の `Option` / 未作成の枝を encode 時に調べる経路はなく、resampler がなくても job のハンドルで encode できる。製品（release）での効果は未計測。
 
+### 上部バーの名前表示 (§1.1006)
+
+`top_bar_location_text(idx)` は leaf item 自身から full / short を同時に作る。
+通常の画像・動画・音声は item のパスとファイル名、ZIP は表示上の書庫パス + ` > entry_name` と
+最後の要素 (`/`・`\` の両区切り)、PDF・EPUB は論理パス + ` > Page N` と `Page N` を使う。
+変換書庫の元パスは `export_batch::visible_source_path` に委ね、表示中の backing と一致する ZIP だけを置換する。
+一覧の `effective_folder()` や表示名には依存しないため、folder が空のコレクション等でも full は item のフルパスになる。
+読み込み中のラベルは同じ関数の full を使う。動画の decode/GPU 付記と VST3 起動待ちは両文字列へ同じく適用する。
+
+`FsFrameState`・`FsTopBarPageInfo` と相方ページは `location_display` (full) / `location_name` (short) を運ぶ。
+描画先を選ぶ pass 開始時に、embedded なら `MainEmbedded`、専用 main は `Fullscreen`、active detached は
+既存の `viewer_chrome_surface()` の applied 値を読み、`top_bar_name_display.shows_full_path(surface.is_f11_fullscreen())`
+を一度だけ解決する。F11 受付後もその pass のローカル値を `draw_fs_hover_bar` へ渡し、次の pass で切り替える。
+App・bundle・context に専用状態を保存せず、設定確定後は毎フレームの投影で反映する。単ページ・見開きの全行で
+表示文字列を選び、hover は full + 既存の画像情報とする。hover の矩形は名前・情報の範囲だけで、右側ボタンへ広げない。
+
+装飾ありの passive 静止画窓は設定に関係なく短い名前と寸法を表示し、snapshot の `location_full_path` を
+手書き Clone・deferred view まで運んで hover に出す。native 動画 HUD と音楽 chrome、OS タイトルは対象外。
+detached の述語・viewport 寿命・placement と lock / touch / 自動表示の契約は変えない。
+
 静止画の最終フィット矩形は `fullscreen_media_rect_with_geometry` が所有する。
 active CentralPanelの `ui.max_rect()` から一度解決した `StillSeekGeometry` の
 下部予約量・有効gap・上部予約量を使い、上下を同時に除外した同一矩形を、

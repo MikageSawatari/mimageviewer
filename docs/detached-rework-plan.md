@@ -1458,6 +1458,20 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-06: 上部情報バーの名前表示 3 択 (§1.1006)
+
+- 触れた範囲: [設計 r2](top-bar-name-display-1006-plan.md) §3。`top_bar_location_text` で item と論理 source から
+  full / short を作り、`FsFrameState`・`FsTopBarPageInfo` で運ぶ。描画先選択時の既存 `ViewerChromeSurface` を読み、
+  pass のローカル値を上部バーへ渡す。passive 静止画の snapshot に full を加え、3 builder・Clone・deferred view を経て hover に使う。
+- 変えないもの: detached の述語・viewport の生成 / 配送 / 寿命・placement・装飾の変更手順。
+  App・bundle・context に bool / Option / pending を追加しない。passive の名前と寸法の表示、native 動画 HUD・音楽 chrome・OS タイトル、
+  lock・自動表示・touch latch は維持する。読込中のラベルは full のまま。
+- 回帰: `top_bar_name_policy_covers_all_modes_and_surfaces`、`top_bar_name_active_detached_and_main_resolve_own_surface`、
+  `top_bar_name_f11_keeps_pass_selection_until_next_pass_in_both_directions`、`top_bar_name_passive_bar_keeps_short_and_hover_full_with_dimensions`、
+  `top_bar_name_passive_snapshot_clone_and_deferred_keep_both_names`、`top_bar_name_single_and_spread_draw_short_and_hover_full_with_info`、
+  `top_bar_name_hover_stays_left_of_buttons_at_narrow_widths`、`top_bar_name_frame_partner_and_loading_keep_full_and_short`。
+
+
 ### 2026-12-05: 紙めくりの演出中に ROOT に届いたキーを ROOT の pass の中で処理する (§1.897)
 
 - 正本: [設計 r10 と実装記録](page-turn-root-keys-897-plan.md)。共有 Context の clone を ROOT の入力の代わりに子 pass へ渡しており、

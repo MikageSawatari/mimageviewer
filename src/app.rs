@@ -2468,6 +2468,7 @@ pub(crate) struct DetachedImageWindowSnapshot {
     pub(crate) display: DetachedImageWindowDisplay,
     pub(crate) title: String,
     pub(crate) location_display: String,
+    pub(crate) location_full_path: String,
     pub(crate) image_dims: Option<(u32, u32)>,
     pub(crate) rotation: crate::rotation_db::Rotation,
     pub(crate) zoom_pan: Option<(f32, egui::Vec2)>,
@@ -2519,6 +2520,7 @@ pub(crate) struct DeferredDetachedImageWindowView {
     pub(crate) id: u64,
     pub(crate) display: DetachedImageWindowDisplay,
     pub(crate) location_display: String,
+    pub(crate) location_full_path: String,
     pub(crate) image_dims: Option<(u32, u32)>,
     pub(crate) rotation: crate::rotation_db::Rotation,
     pub(crate) free_rotation: f32,
@@ -2549,6 +2551,7 @@ impl DeferredDetachedImageWindowView {
             id: window.id,
             display: window.display.clone(),
             location_display: window.location_display.clone(),
+            location_full_path: window.location_full_path.clone(),
             image_dims: window.image_dims,
             rotation: window.rotation,
             free_rotation: window.free_rotation,
@@ -2870,6 +2873,7 @@ impl Clone for DetachedImageWindowSnapshot {
             display: self.display.clone(),
             title: self.title.clone(),
             location_display: self.location_display.clone(),
+            location_full_path: self.location_full_path.clone(),
             image_dims: self.image_dims,
             rotation: self.rotation,
             zoom_pan: self.zoom_pan,
@@ -73808,14 +73812,6 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn detached_image_snapshot_location_for_idx(&self, idx: usize) -> String {
-        self.items
-            .get(idx)
-            .map(|item| item.name().into_owned())
-            .unwrap_or_default()
-    }
-
-    #[cfg(windows)]
     fn offset_detached_image_window_placement(
         &self,
         base: crate::detached_window_geometry::PhysicalWindowPlacement,
@@ -73993,11 +73989,13 @@ impl App {
                     }
                 }
             };
+            let location = self.top_bar_location_text(idx);
             return Some(DetachedImageWindowSnapshot {
                 id,
                 display,
                 title: self.detached_image_snapshot_title_for_idx(idx),
-                location_display: self.detached_image_snapshot_location_for_idx(idx),
+                location_display: location.short,
+                location_full_path: location.full,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
@@ -74212,11 +74210,13 @@ impl App {
             self.fs_pending.len(),
             self.fs_cache.len()
         ));
+        let location = self.top_bar_location_text(idx);
         Some(DetachedImageWindowSnapshot {
             id,
             display: texture.into(),
             title: self.detached_image_snapshot_title_for_idx(idx),
-            location_display: self.detached_image_snapshot_location_for_idx(idx),
+            location_display: location.short,
+            location_full_path: location.full,
             image_dims: Some((texture_size.x as u32, texture_size.y as u32)),
             rotation,
             zoom_pan,
@@ -74256,7 +74256,7 @@ impl App {
             egui::TextureOptions::LINEAR,
         );
         let title = self.detached_image_snapshot_title_for_idx(idx);
-        let location_display = self.detached_image_snapshot_location_for_idx(idx);
+        let location = self.top_bar_location_text(idx);
         self.log_detached_image_window_debug(format!(
             "build_parked_live_media_snapshot_ok id={id} idx={idx} title={title:?} \
              placement={placement:?}"
@@ -74265,7 +74265,8 @@ impl App {
             id,
             display: crate::gpu_lanczos::FullscreenPaintResource::direct(texture).into(),
             title,
-            location_display,
+            location_display: location.short,
+            location_full_path: location.full,
             image_dims: None,
             rotation: crate::rotation_db::Rotation::None,
             zoom_pan: None,

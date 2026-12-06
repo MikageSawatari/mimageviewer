@@ -1623,6 +1623,9 @@ F12 は F11 のフルスクリーン / ウィンドウ内選択を変更せず�
   読み込み・加工状況、前後ページの先読み状況をそれぞれ独立して非表示にできる。いずれも
   表示だけの設定で、境界判定、読み込み、加工、先読みの実行は変えない。表示できる画像が
   まだ 1 枚もないページ中央の「読込中...」は、設定にかかわらず表示する。
+- 上部バーの名前は `top_bar_name_display` の 3 択で切り替える。単ページ・見開きの名前にマウスを重ねると、
+  省略しないフルパスと既存の解像度・サイズ・AI 情報を表示する。full は leaf item と論理 source から作り、
+  folder が空の一覧でもフルパスを保つ。設定は環境設定で確定した次のフレームから反映し、検索・設定転送・AI 設定一覧の候補にも公開する。
 - 静止画 / 本の上部バーでは、各ページの AI 処理を「処理済み / 処理中 / 処理待ち / 未適用」で
   表示する。処理済みは AI 結果を土台にした完成済み合成に限り、その texture の実寸を示す。
   処理済みのモデル名は合成に記録された実行段だけを表示し、大きさの上限で対象外となった段や
@@ -2962,6 +2965,7 @@ Explorer で開く。検索結果など複数チェックから単一の実フ�
 | `still_seek_preview_size_values` | object | 最小 90 / 小 117 / 中 144 / 大 180 / 最大 360 | 各段階の画像枠の高さ (px 相当)。大 180 が従来値で、幅の上限は高さ × 240/180。保存値は保持し描画時だけ 45〜540 に制限 |
 | `still_seek_hover_preview_mode` | enum | `always` | 静止画シークの hover preview。`always` / `hide_with_thumbnail_strip` / `never` |
 | `still_seek_bar_with_strip` | enum | `show` | 静止画サムネイル列表示中の通常シークバー。`show` / `hide` |
+| `top_bar_name_display` | TopBarNameDisplay | FullPath | 画像・本の上部バーの名前を FullPath（フルパス）/ FileNameOnly（ファイル名のみ）/ FileNameInWindow（ウィンドウ表示ではファイル名のみ）から選ぶ。未知値は sanitize で FullPath。全画面の判定は描画先のタイトルバーがない状態で、F12 通常窓はウィンドウ、F11 仮想全画面は全画面。pass 開始時に解決し、途中の F11 は次 pass から反映。すべての行の hover はフルパスと画像情報。ZIP の短い表示は内部階層を除いた名前、PDF・EPUB は Page N。passive 静止画窓は名前と寸法のままで hover にフルパスを追加。native 動画 HUD・音楽 chrome・OS タイトル・読み込み中ラベルは対象外 |
 | `fullscreen_top_bar_locked` | bool | false | 静止画フルスクリーンの上部情報バーを固定表示する。ON のときは上端のバー領域を画像フィット範囲から除外する |
 | `touch_still_chrome_learned` | bool | false | 静止画 / 本フルスクリーンの初回タッチ案内でクロームを一度表示したかを示す内部学習フラグ。利用者向け設定には出さない。既存 `settings.db` にキーが無い場合は `serde(default)` により false とし、schema family や既知 enum の解釈を変えない。未出荷の旧名 `touch_center_chrome_learned` は移行コードなしで置き換える |
 | `touch_video_chrome_learned` | bool | false | 動画の初回タッチ案内で HUD を一度表示したかを示す独立した内部学習フラグ。静止画 / 本の学習状態を共有しない。`settings_kv` の加法フィールド + `serde(default)` とし、キー欠落時も既存 DB をそのまま読み込む |

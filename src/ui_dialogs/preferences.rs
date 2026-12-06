@@ -85,6 +85,14 @@ pub fn draw_notification_duration_snapshot_fixture(
 }
 
 #[doc(hidden)]
+pub fn draw_top_bar_name_display_snapshot_fixture(
+    ui: &mut egui::Ui,
+    mut value: crate::settings::TopBarNameDisplay,
+) {
+    pages::draw_top_bar_name_display_setting(ui, &mut value);
+}
+
+#[doc(hidden)]
 pub fn draw_app_icon_color_settings_snapshot_fixture(
     ui: &mut egui::Ui,
     mut selected: crate::settings::AppIconColor,
@@ -8903,6 +8911,86 @@ mod tests {
         harness.run_steps(3);
         assert!(harness.state().settings.thumb_name_prioritize_width);
         assert!(db.load_into_settings().unwrap().thumb_name_prioritize_width);
+    }
+
+    #[test]
+    fn top_bar_name_display_preferences_ok_updates_bar_cancel_preserves_and_db_roundtrips() {
+        use crate::settings::TopBarNameDisplay;
+        use egui_kittest::kittest::Queryable;
+        let mut harness = preferences_view_harness(PreferencesPage::SpreadMode);
+        harness.state_mut().items = vec![crate::grid_item::GridItem::Image(
+            "C:/photos/image.png".into(),
+        )];
+        let generation = harness.state().items_generation;
+        let paint_name = |app: &crate::app::App| {
+            let ctx = egui::Context::default();
+            let output =
+                crate::test_ui::headless_paint_output(ctx.run_ui(Default::default(), |ui| {
+                    app.draw_top_bar_name_for_test(ui, 0, true);
+                }));
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            paint_name(harness.state())
+                .iter()
+                .any(|s| s == "C:/photos/image.png")
+        );
+        harness.get_by_label("上部バーの名前表示").click();
+        harness.run_steps(3);
+        harness.get_by_label("ファイル名のみ").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().settings.top_bar_name_display,
+            TopBarNameDisplay::FullPath
+        );
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().settings.top_bar_name_display,
+            TopBarNameDisplay::FileNameOnly
+        );
+        assert!(paint_name(harness.state()).iter().any(|s| s == "image.png"));
+        assert!(
+            !paint_name(harness.state())
+                .iter()
+                .any(|s| s == "C:/photos/image.png")
+        );
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().top_bar_name_display,
+            TopBarNameDisplay::FileNameOnly
+        );
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::SpreadMode);
+        harness.run_steps(3);
+        harness.get_by_label("上部バーの名前表示").click();
+        harness.run_steps(3);
+        harness
+            .get_by_label("ウィンドウ表示ではファイル名のみ")
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label("キャンセル").click();
+        harness.run_steps(3);
+        harness.get_by_label("破棄して閉じる").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().settings.top_bar_name_display,
+            TopBarNameDisplay::FileNameOnly
+        );
+        assert!(paint_name(harness.state()).iter().any(|s| s == "image.png"));
+        assert_eq!(
+            db.load_into_settings().unwrap().top_bar_name_display,
+            TopBarNameDisplay::FileNameOnly
+        );
+        assert_eq!(harness.state().items_generation, generation);
     }
 
     #[test]

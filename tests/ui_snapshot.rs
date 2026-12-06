@@ -4345,6 +4345,28 @@ fn preferences_favorite_view_state_dark() {
 }
 
 #[test]
+fn top_bar_name_display_preferences_light_full() {
+    snapshot_with_theme_at_size(
+        "top_bar_name_display_preferences_light_full",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(500.0, 130.0),
+        None,
+        |ui| mimageviewer::draw_top_bar_name_display_snapshot_fixture(ui, mimageviewer::settings::TopBarNameDisplay::FullPath),
+    );
+}
+
+#[test]
+fn top_bar_name_display_preferences_dark_window_narrow() {
+    snapshot_with_theme_at_size(
+        "top_bar_name_display_preferences_dark_window_narrow",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(300.0, 170.0),
+        None,
+        |ui| mimageviewer::draw_top_bar_name_display_snapshot_fixture(ui, mimageviewer::settings::TopBarNameDisplay::FileNameInWindow),
+    );
+}
+
+#[test]
 fn notification_duration_preferences_light_standard() {
     snapshot_with_theme_at_size(
         "notification_duration_preferences_light_standard",

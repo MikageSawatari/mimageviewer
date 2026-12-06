@@ -1153,6 +1153,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["MakerNote", "内部名", "EXIF タグ"]
     ),
     entry!(
+        "spread/top-bar-name-display",
+        SpreadMode,
+        "上部バーの名前表示",
+        ["フルパス", "名前", "ファイル名", "ウィンドウ", "画像", "本"]
+    ),
+    entry!(
         "spread/chrome-suppression",
         SpreadMode,
         crate::ui_helpers::FULLSCREEN_CHROME_SUPPRESSION_SETTING_LABEL,
@@ -2426,6 +2432,19 @@ mod tests {
             .position(|candidate| *candidate == page)
             .unwrap();
         ("カテゴリ", 0, index)
+    }
+
+    #[test]
+    fn top_bar_name_display_search_reaches_its_anchor() {
+        for query in ["上部バー", "名前", "ファイル名"] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.anchor == "spread/top-bar-name-display"
+                        && entry.page == PreferencesPage::SpreadMode),
+                "{query}"
+            );
+        }
     }
 
     #[test]

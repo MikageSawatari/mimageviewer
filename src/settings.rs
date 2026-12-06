@@ -1048,6 +1048,47 @@ pub enum FsSidePanelMode {
     Unknown,
 }
 
+/// 画像・本の上部バーに表示する名前。未知の値は既存のフルパス表示へ戻す。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TopBarNameDisplay {
+    #[default]
+    FullPath,
+    FileNameOnly,
+    FileNameInWindow,
+    #[serde(other)]
+    Unknown,
+}
+
+impl TopBarNameDisplay {
+    pub fn shows_full_path(self, f11_fullscreen: bool) -> bool {
+        match self {
+            Self::FullPath | Self::Unknown => true,
+            Self::FileNameOnly => false,
+            Self::FileNameInWindow => f11_fullscreen,
+        }
+    }
+
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::Unknown => Self::FullPath,
+            value => value,
+        }
+    }
+
+    pub fn all() -> &'static [Self] {
+        &[Self::FullPath, Self::FileNameOnly, Self::FileNameInWindow]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.normalized() {
+            Self::FullPath => "フルパス",
+            Self::FileNameOnly => "ファイル名のみ",
+            Self::FileNameInWindow => "ウィンドウ表示ではファイル名のみ",
+            Self::Unknown => unreachable!(),
+        }
+    }
+}
+
 impl FsSidePanelMode {
     pub fn label(self) -> &'static str {
         match self.normalized() {
@@ -6221,6 +6262,9 @@ pub struct Settings {
     /// フルスクリーン左右パネルを呼び出す方法。
     #[serde(default)]
     pub fullscreen_side_panel_mode: FsSidePanelMode,
+    /// 画像・本の上部バーの名前表示。
+    #[serde(default)]
+    pub top_bar_name_display: TopBarNameDisplay,
     /// Targets whose fixed display becomes automatic only on the current F11 surface.
     #[serde(default)]
     pub fullscreen_chrome_suppression: FullscreenChromeSuppression,
@@ -8956,6 +9000,7 @@ impl Default for Settings {
             adjustment_settings_tab: AdjustmentSettingsTab::default(),
             creative_luts: crate::creative_lut::builtin_creative_lut_entries(),
             fullscreen_side_panel_mode: FsSidePanelMode::default(),
+            top_bar_name_display: TopBarNameDisplay::default(),
             fullscreen_chrome_suppression: FullscreenChromeSuppression::default(),
             fullscreen_manual_nav_wrap: false,
             fullscreen_boundary_notice_visible: true,
@@ -11720,6 +11765,7 @@ impl Settings {
         self.selection_info_display_mode = self.selection_info_display_mode.normalized();
         self.details_selection_bar_mode = self.details_selection_bar_mode.normalized();
         self.fullscreen_side_panel_mode = self.fullscreen_side_panel_mode.normalized();
+        self.top_bar_name_display = self.top_bar_name_display.normalized();
         // 手編集や移行で非有限 / 範囲外の名前列幅が混入しても安全にする
         // (列幅と同じ 40.0..=800.0 へ clamp。実行時もレイアウト側で clamp するが二重に守る)。
         if !self.details_name_width.is_finite() {
@@ -15288,6 +15334,63 @@ mod tests {
         assert!(SelectionInfoDisplayMode::Both.shows_bottom_bar());
         assert!(!SelectionInfoDisplayMode::Hidden.shows_tooltip());
         assert!(!SelectionInfoDisplayMode::Hidden.shows_bottom_bar());
+    }
+
+    #[test]
+    fn top_bar_name_display_defaults_unknown_and_json_roundtrip() {
+        assert_eq!(
+            Settings::default().top_bar_name_display,
+            TopBarNameDisplay::FullPath
+        );
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .top_bar_name_display,
+            TopBarNameDisplay::FullPath
+        );
+        let mut unknown: Settings =
+            serde_json::from_str(r#"{"top_bar_name_display":"FutureMode"}"#).unwrap();
+        assert_eq!(unknown.top_bar_name_display, TopBarNameDisplay::Unknown);
+        unknown.sanitize();
+        assert_eq!(unknown.top_bar_name_display, TopBarNameDisplay::FullPath);
+        for &mode in TopBarNameDisplay::all() {
+            let settings = Settings {
+                top_bar_name_display: mode,
+                ..Settings::default()
+            };
+            let loaded: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(loaded.top_bar_name_display, mode);
+        }
+    }
+
+    #[test]
+    fn top_bar_name_display_db_missing_unknown_and_roundtrip() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(temp.path()).unwrap();
+        for &mode in TopBarNameDisplay::all() {
+            db.save_full(&Settings {
+                top_bar_name_display: mode,
+                ..Settings::default()
+            })
+            .unwrap();
+            assert_eq!(db.load_into_settings().unwrap().top_bar_name_display, mode);
+        }
+        let conn = rusqlite::Connection::open(temp.path().join("settings.db")).unwrap();
+        conn.execute(
+            "DELETE FROM settings_kv WHERE key = 'top_bar_name_display'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().top_bar_name_display,
+            TopBarNameDisplay::FullPath
+        );
+        conn.execute("INSERT INTO settings_kv (key, value) VALUES ('top_bar_name_display', '\"FutureMode\"')", []).unwrap();
+        let mut loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.top_bar_name_display, TopBarNameDisplay::Unknown);
+        apply_load_time_migrations(&mut loaded);
+        assert_eq!(loaded.top_bar_name_display, TopBarNameDisplay::FullPath);
     }
 
     #[test]

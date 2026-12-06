@@ -2,7 +2,7 @@
 
 作成: 2026-12-06 / ブランチ `ui-requests-5150` / 基点 master `37432d8d8`。
 状態: **設計 r2。r1 の独立設計レビュー (Sol / xhigh) は ACCEPT WITH CHANGES (P2 3 件・P3 1 件)、構造的修正であることに AGREE。
-指摘は r2 で反映 (§7)。** 製品コードは未変更。実行時の観測は無く、現状の記述はすべてコードの読みによる。
+指摘は r2 で反映 (§7)。r2 の確認 (同じ担当) は ACCEPT WITH CHANGES (P3 1 件: passive 窓の例外を説明に書く、§3.5 に反映)、AGREE を維持。** 製品コードは未変更。実行時の観測は無く、現状の記述はすべてコードの読みによる。
 
 ## 1. 依頼と決定済みの点
 
@@ -127,6 +127,7 @@ fn top_bar_location_text(&self, idx: usize) -> TopBarLocationText
   §3.2 の関数で作った full を運ぶ (short は今の `item.name()` に代えて同じ関数の short)。
 - native 動画 HUD と音楽ビューの上部 chrome は、もともとタイトルかファイル名だけを描き、パスを出さない。この設定の対象外で、変更しない
   (r1 P2-3。設定の説明とマニュアルに「画像・本の上部バー」と書く)。
+- 設定の説明とマニュアルには、固定・切り離し後の窓はファイル名の表示のままであることも書く (r2 レビュー P3)。
 
 ### 3.6 状態を増やさない
 
@@ -145,7 +146,7 @@ fn top_bar_location_text(&self, idx: usize) -> TopBarLocationText
 ## 4. テスト
 
 - 純関数: §3.2 の full / short (通常・ZIP の深い階層・`\` 区切りの entry・表示中の変換書庫・無関係な ZIP は元の場所に置き換えない・PDF・
-  EPUB・日本語・current_folder が空の一覧)。
+  EPUB・日本語・current_folder が空の一覧・current_folder が leaf と無関係な一覧 (検索結果など))。
 - 純関数: `shows_full_path` の 4 値 × `ViewerChromeSurface` 4 種 (MainEmbedded / Fullscreen / Detached false / Detached true)。
 - 描画: `draw_fs_hover_bar` の単ページで `show_full_path=false` のとき短い名前が描かれ、hover でフルパスが出る。見開き 2 行も同様。
 - F11 受付フレーム (r1 P2-1): main で embedded の pass 中に F11 を受けても、その pass のバーはウィンドウ扱いの選択のまま、

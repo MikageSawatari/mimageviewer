@@ -511,6 +511,7 @@ preferences_policy! {
         fullscreen_fit_no_upscale: bool => ("フィットで拡大しない", |_, _| true, plain, plain);
         fullscreen_fit_no_downscale: bool => ("フィットで縮小しない", |_, _| true, plain, plain);
         fullscreen_side_panel_mode: FsSidePanelMode => ("閲覧表示の左右パネル", |v, _raw| FsSidePanelMode::all().contains(v), plain, plain);
+        top_bar_name_display: TopBarNameDisplay => ("上部バーの名前表示", |v, _raw| TopBarNameDisplay::all().contains(v), plain, plain);
         fullscreen_chrome_suppression: FullscreenChromeSuppression => ("全画面中の固定表示の一時抑制", |_, _| true, plain, plain);
         fullscreen_manual_nav_wrap: bool => ("閲覧表示の手動前後移動ループ", |_, _| true, plain, plain);
         fullscreen_boundary_notice_visible: bool => ("閲覧表示の境界通知", |_, _| true, plain, plain);
@@ -1913,6 +1914,8 @@ mod tests {
             &settings.fullscreen_side_panel_mode,
             &[FsSidePanelMode::Hover, FsSidePanelMode::ClickToShow],
         );
+        settings.top_bar_name_display =
+            different_enum(&settings.top_bar_name_display, TopBarNameDisplay::all());
         settings.fullscreen_boundary_notice_visible = !settings.fullscreen_boundary_notice_visible;
         settings.fullscreen_manual_nav_wrap = !settings.fullscreen_manual_nav_wrap;
         settings.fullscreen_processing_status_visible =
@@ -3232,7 +3235,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 188); // §1.998 adds the thumbnail image-name preference.
+        assert_eq!(wire.len(), 189); // §1.1006 adds the top-bar name display preference.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);
@@ -3489,6 +3492,64 @@ mod tests {
         assert_eq!(options.background_color, [12, 34, 56]);
         assert!(options.transparent_background);
         assert_eq!(draft.combine_presets[0].name, "sample");
+    }
+
+    #[test]
+    fn top_bar_name_display_transfer_and_stage1_choices_validate_all_modes() {
+        for &mode in TopBarNameDisplay::all() {
+            let source = Settings {
+                top_bar_name_display: mode,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            let mut destination = Settings {
+                top_bar_name_display: TopBarNameDisplay::FileNameInWindow,
+                ..Settings::default()
+            };
+            let report = parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert!(report.issues.is_empty());
+            assert_eq!(destination.top_bar_name_display, mode);
+            let changes = json!({"top_bar_name_display": mode});
+            let candidate = stage1_validate(&source, changes.as_object().unwrap());
+            assert!(candidate.is_ok());
+        }
+        let source = Settings {
+            top_bar_name_display: TopBarNameDisplay::FileNameOnly,
+            ..Settings::default()
+        };
+        let row = capture_stage1(&source, false, false)
+            .into_iter()
+            .find(|row| row.key == "top_bar_name_display")
+            .unwrap();
+        let choices = row.choices.unwrap();
+        assert_eq!(choices.len(), 3);
+        for (choice, &mode) in choices.iter().zip(TopBarNameDisplay::all()) {
+            assert_eq!(choice.value, serde_json::to_value(mode).unwrap());
+            assert_eq!(choice.label, mode.label());
+        }
+        for invalid in [json!("Unknown"), json!("FutureMode"), Value::Null, json!(1)] {
+            let changes = json!({"top_bar_name_display": invalid});
+            assert!(stage1_validate(&source, changes.as_object().unwrap()).is_err());
+            let mut destination = source.clone();
+            let report = parse_preferences(&document(changes))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(report.accepted_count, 0);
+            assert_eq!(
+                destination.top_bar_name_display,
+                TopBarNameDisplay::FileNameOnly
+            );
+        }
+        let mut destination = source.clone();
+        parse_preferences(&document(json!({})))
+            .unwrap()
+            .apply_to(&mut destination);
+        assert_eq!(
+            destination.top_bar_name_display,
+            source.top_bar_name_display
+        );
     }
 
     #[test]
@@ -4573,6 +4634,8 @@ mod tests {
             ("audio_thumbnail_indicator", json!("FutureIndicator")),
             ("audio_thumbnail_indicator", json!("Unknown")),
             ("fullscreen_side_panel_mode", json!("Unknown")),
+            ("top_bar_name_display", json!("Unknown")),
+            ("top_bar_name_display", json!("FutureMode")),
             ("panorama_projection", json!("unknown")),
             ("fullscreen_fit_mode", json!("MarginFit")),
             ("fullscreen_page_start_position", json!("FuturePosition")),
