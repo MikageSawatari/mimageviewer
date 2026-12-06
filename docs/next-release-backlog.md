@@ -54,6 +54,7 @@
 - 状態: **未着手**。コードを読んで見つけた問題で、実際の画面ではまだ誰も確認していない。
 - 原因 (コード): 変換して閲覧中の一覧の `ZipImage` の `zip_path` は内部の変換キャッシュの ZIP で、元の書庫は `App::archive_source_override` が別に持つ。Ctrl+E は `BatchExportItem::new` で `source_dir = source_path(&source).parent()` と決める (`src/export_batch.rs` 50 行付近) ので、キャッシュのフォルダになる。EPUB は `PdfPage` が元の EPUB の論理パスを持つので対象外。
 - 直し方の材料: §1.995 の書き出し先 (ブランチ flipbook-export-dest) が `export_batch::visible_source_path(source, current_folder, archive_source_override)` を足した。Ctrl+E も `source_dir` をこの関数の親にすれば揃う。flipbook-export-dest の master 取り込み後に着手する。
+- 追加 (2026-12-06、利用者決定): Ctrl+E で本棚の本のフォルダ (とその配下) に書き出すと、本の一覧は番号付き画像だけを表示するので出力が見えない (番号で始まる名前ならページとして混ざるおそれもある、コード上の推測)。パラパラの書き出しは v5.14.0 で「本の中への書き出しはエラー」にした。Ctrl+E も次の版で同じ規則に揃える (公開済みの挙動が変わる)。
 
 ### 1.1004 サムネイル比率「自動」で、フォルダ移動後に比率が切り替わるまで約 1 秒待たされる — 利用者の観測 (2026-12-06)
 
