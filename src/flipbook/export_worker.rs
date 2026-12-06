@@ -40,6 +40,7 @@ pub(crate) fn start(
 ) -> Result<DepthExportJob, String> {
     workers.spawn_publishing(ctx, egui::ViewportId::ROOT, move |cancel, progress| {
         let start = Instant::now();
+        let (format, size, steps) = (request.plan.format, request.plan.size, request.plan.steps);
         let result = (|| {
             check_cancel(cancel)?;
             create_output_directory(&request.directory)?;
@@ -130,9 +131,9 @@ pub(crate) fn start(
             None,
             0,
             &[
-                ("format", request.plan.format.label().into()),
-                ("size", serde_json::json!(request.plan.size)),
-                ("L", request.plan.steps.into()),
+                ("format", format.label().into()),
+                ("size", serde_json::json!(size)),
+                ("L", steps.into()),
                 ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
                 ("bytes", serde_json::json!(bytes)),
                 (

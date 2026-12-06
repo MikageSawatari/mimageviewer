@@ -774,7 +774,7 @@ fn flipbook_export_ui_changes_persist_through_tray_without_closing_session() {
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名")
             .accesskit_node()
             .value(),
-        Some("saved_<filename>")
+        Some("saved_<filename>".to_owned())
     );
 }
 
