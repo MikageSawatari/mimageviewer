@@ -751,7 +751,7 @@ fn flipbook_export_ui_changes_persist_through_tray_without_closing_session() {
         .as_ref()
         .unwrap()
         .clone();
-    assert_eq!(expected.template, "saved_<filename>");
+    assert_eq!(expected.template(), "saved_<filename>");
     assert_eq!(
         read_value(),
         before,

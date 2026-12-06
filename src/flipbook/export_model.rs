@@ -150,7 +150,8 @@ pub(crate) struct ExportOptions {
     /// None chooses the smallest repeat count reaching three seconds.
     pub(crate) repeats: Option<u32>,
     pub(crate) destination: ExportDestination,
-    pub(crate) template: String,
+    pub(crate) mp4_template: String,
+    pub(crate) gif_template: String,
     pub(crate) overwrite: FlipbookOverwrite,
 }
 
@@ -163,8 +164,25 @@ impl Default for ExportOptions {
             aspect: ExportAspect::First,
             repeats: None,
             destination: ExportDestination::default(),
-            template: "<filename>_flipbook".into(),
+            mp4_template: "<filename>_flipbook".into(),
+            gif_template: "<filename>_flipbook_gif".into(),
             overwrite: FlipbookOverwrite::Rename,
+        }
+    }
+}
+
+impl ExportOptions {
+    pub(crate) fn template(&self) -> &str {
+        match self.format {
+            ExportFormat::Mp4 => &self.mp4_template,
+            ExportFormat::Gif => &self.gif_template,
+        }
+    }
+
+    pub(crate) fn template_mut(&mut self) -> &mut String {
+        match self.format {
+            ExportFormat::Mp4 => &mut self.mp4_template,
+            ExportFormat::Gif => &mut self.gif_template,
         }
     }
 }
@@ -412,17 +430,24 @@ mod tests {
                 subfolder: String::new()
             }
         );
-        assert_eq!(default.template, "<filename>_flipbook");
+        assert_eq!(default.mp4_template, "<filename>_flipbook");
+        assert_eq!(default.gif_template, "<filename>_flipbook_gif");
+        assert_eq!(default.template(), "<filename>_flipbook");
         assert_eq!(default.overwrite, FlipbookOverwrite::Rename);
         assert_eq!(
             serde_json::from_str::<ExportOptions>("{}").unwrap(),
             default
         );
-        let old = serde_json::from_str::<ExportOptions>(r#"{"format":"Gif","gif_long_edge":320}"#)
-            .unwrap();
+        let old = serde_json::from_str::<ExportOptions>(
+            r#"{"format":"Gif","gif_long_edge":320,"template":"ignored_legacy_value"}"#,
+        )
+        .unwrap();
         assert_eq!(old.format, ExportFormat::Gif);
         assert_eq!(old.gif_long_edge, 320);
         assert_eq!(old.destination, default.destination);
+        assert_eq!(old.mp4_template, default.mp4_template);
+        assert_eq!(old.gif_template, default.gif_template);
+        assert_eq!(old.template(), "<filename>_flipbook_gif");
         for overwrite in [
             FlipbookOverwrite::Rename,
             FlipbookOverwrite::Skip,
@@ -437,7 +462,8 @@ mod tests {
                 destination: ExportDestination::Folder {
                     path: "C:/output".into(),
                 },
-                template: "<dirname>_<filename>_<num:2>".into(),
+                mp4_template: "<dirname>_<filename>_<num:2>".into(),
+                gif_template: "gif_<filename>_<num:3>".into(),
                 overwrite,
             };
             assert_eq!(
@@ -446,6 +472,19 @@ mod tests {
                 options
             );
         }
+    }
+
+    #[test]
+    fn flipbook_export_templates_are_independent_for_each_format() {
+        let mut options = ExportOptions::default();
+        *options.template_mut() = "mp4_<filename>".into();
+        options.format = ExportFormat::Gif;
+        assert_eq!(options.template(), "<filename>_flipbook_gif");
+        *options.template_mut() = "gif_<filename>".into();
+        options.format = ExportFormat::Mp4;
+        assert_eq!(options.template(), "mp4_<filename>");
+        options.format = ExportFormat::Gif;
+        assert_eq!(options.template(), "gif_<filename>");
     }
 
     #[test]

@@ -662,7 +662,7 @@ impl App {
             specs: state.specs.clone(),
             plan: plan.clone(),
             directory: options.destination.directory(&state.specs[0].export),
-            template: options.template,
+            template: options.template().to_owned(),
             overwrite: options.overwrite,
             margin: self.settings.fullscreen_image_margin_color,
             raw: Some(crate::raw::RawDecodeContext::new(

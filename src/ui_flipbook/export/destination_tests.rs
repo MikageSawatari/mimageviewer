@@ -103,6 +103,173 @@ fn source() -> FrameExportMetadata {
     }
 }
 
+fn switch_format(harness: &mut Harness<'_, Fixture>, label: &str) {
+    use crate::test_ui::scroll_layout::ScrollLayout;
+    let layout = harness.ctx.data(|data| {
+        data.get_temp::<ScrollLayout>(egui::Id::unique("flipbook_export_scroll_layout"))
+            .unwrap()
+    });
+    let target = harness.get_by_label(label).rect();
+    scroll_body(harness, layout.inner.center().y - target.center().y);
+    let inner = harness.ctx.data(|data| {
+        data.get_temp::<ScrollLayout>(egui::Id::unique("flipbook_export_scroll_layout"))
+            .unwrap()
+            .inner
+    });
+    assert!(inner.contains(harness.get_by_label(label).rect().center()));
+    click(harness, label);
+    scroll_body(harness, 20000.0);
+}
+
+fn scroll_body(harness: &mut Harness<'_, Fixture>, delta: f32) {
+    use crate::test_ui::scroll_layout::ScrollLayout;
+    let inner = harness.ctx.data(|data| {
+        data.get_temp::<ScrollLayout>(egui::Id::unique("flipbook_export_scroll_layout"))
+            .unwrap()
+            .inner
+    });
+    harness.hover_at(inner.center());
+    // A touch gesture applies the requested displacement without wheel smoothing.
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::Vec2::ZERO,
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Start,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, delta),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run_steps(12);
+}
+
+fn replace_template(harness: &mut Harness<'_, Fixture>, text: &str) {
+    focus_template(harness);
+    harness.input_mut().events = vec![
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: Some(egui::Key::A),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+        },
+        egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: Some(egui::Key::Backspace),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::Text(text.to_owned()),
+    ];
+    harness.run_steps(3);
+}
+
+#[test]
+fn flipbook_export_format_switch_preserves_templates_and_updates_field_example_and_validation() {
+    let _input = crate::key_input::lock_test_input();
+    let mut harness = harness();
+    std::sync::Arc::make_mut(&mut harness.state_mut().session.as_mut().unwrap().specs)[0]
+        .export
+        .filename = "01".into();
+    harness.run_steps(3);
+    let field_value = |h: &Harness<'_, Fixture>| {
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名")
+            .accesskit_node()
+            .value()
+            .unwrap()
+    };
+    assert_eq!(field_value(&harness), "<filename>_flipbook");
+    harness.get_by_label("例: 01_flipbook.mp4");
+    switch_format(&mut harness, "GIF");
+    assert_eq!(harness.state().options.format, ExportFormat::Gif);
+    assert_eq!(field_value(&harness), "<filename>_flipbook_gif");
+    harness.get_by_label("例: 01_flipbook_gif.gif");
+
+    replace_template(&mut harness, "gif_<filename>_<date>");
+    let gif_example = format!(
+        "例: {}.gif",
+        harness.state().session.as_ref().unwrap().specs[0]
+            .export
+            .preview_stem("gif_<filename>_<date>")
+    );
+    harness.get_by_label(&gif_example);
+    harness.get_by_label("<date> / <time> は書き出し時に決まります");
+    switch_format(&mut harness, "MP4");
+    assert_eq!(field_value(&harness), "<filename>_flipbook");
+    harness.get_by_label("例: 01_flipbook.mp4");
+    assert!(
+        harness
+            .query_by_label("<date> / <time> は書き出し時に決まります")
+            .is_none()
+    );
+    replace_template(&mut harness, "");
+    harness.get_by_label("ファイル名を入力してください");
+    assert!(
+        harness
+            .get_by_label("書き出す")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    switch_format(&mut harness, "GIF");
+    assert_eq!(field_value(&harness), "gif_<filename>_<date>");
+    harness.get_by_label(&gif_example);
+    assert!(
+        harness
+            .query_by_label("ファイル名を入力してください")
+            .is_none()
+    );
+    assert!(
+        !harness
+            .get_by_label("書き出す")
+            .accesskit_node()
+            .is_disabled()
+    );
+    replace_template(&mut harness, "");
+    harness.get_by_label("ファイル名を入力してください");
+    assert!(
+        harness
+            .get_by_label("書き出す")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    switch_format(&mut harness, "MP4");
+    assert_eq!(field_value(&harness), "");
+    harness.get_by_label("ファイル名を入力してください");
+    replace_template(&mut harness, "mp4_<filename>");
+    harness.get_by_label("例: mp4_01.mp4");
+    assert!(
+        !harness
+            .get_by_label("書き出す")
+            .accesskit_node()
+            .is_disabled()
+    );
+    switch_format(&mut harness, "GIF");
+    assert_eq!(field_value(&harness), "");
+    harness.get_by_label("ファイル名を入力してください");
+    assert!(harness.state().closes.iter().all(Option::is_none));
+}
+
+#[test]
+fn flipbook_export_gif_settings_small_screen_snapshot() {
+    let mut harness = harness();
+    crate::os_theme::apply_resolved(&harness.ctx, crate::os_theme::ResolvedTheme::Light);
+    harness.state_mut().options.format = ExportFormat::Gif;
+    harness.run_steps(4);
+    harness.get_by_label("例: frame_0_flipbook_gif.gif");
+    let bounds = harness.ctx.content_rect();
+    for label in ["書き出す", "キャンセル"] {
+        assert!(bounds.contains_rect(harness.get_by_label(label).rect()));
+    }
+    harness.snapshot("flipbook_export_gif_settings_small_screen");
+}
+
 #[test]
 fn flipbook_export_destination_rows_and_overwrite_descriptions_follow_image_export() {
     let mut harness = crate::test_ui::builder()
@@ -199,7 +366,8 @@ fn flipbook_export_destination_and_example_follow_first_retained_file_zip_and_pd
         ),
     ] {
         let mut harness = harness();
-        harness.state_mut().options.template = "<dirname>_<filename>_<ext>_<num>.<ext>".into();
+        *harness.state_mut().options.template_mut() =
+            "<dirname>_<filename>_<ext>_<num>.<ext>".into();
         let metadata = FrameExportMetadata::new(
             &source,
             visible_path.clone(),
@@ -222,7 +390,7 @@ fn flipbook_export_destination_and_example_follow_first_retained_file_zip_and_pd
         ));
         harness.get_by_label(&format!(
             "例: {}.mp4",
-            metadata.preview_stem(&harness.state().options.template)
+            metadata.preview_stem(harness.state().options.template())
         ));
         assert!(harness.query_by_label("例: frame_0_flipbook.mp4").is_none());
     }
@@ -298,6 +466,54 @@ fn flipbook_export_bookshelf_validation_checks_both_destination_modes() {
 }
 
 #[test]
+fn flipbook_export_worker_request_captures_the_current_format_template() {
+    let mut app = crate::app::setup_app_for_test();
+    let directory = app.tmp.path().join("exports");
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut owner = crate::depth_export::DepthExportProcessOwner::default();
+    app.depth_export_workers = Some(owner.client());
+    let ctx = egui::Context::default();
+    for (format, filename) in [
+        (ExportFormat::Mp4, "mp4_frame_0.mp4"),
+        (ExportFormat::Gif, "gif_frame_0.gif"),
+    ] {
+        let expected = directory.join(filename);
+        std::fs::write(&expected, b"existing destination").unwrap();
+        app.settings.flipbook_export_options = Some(ExportOptions {
+            format,
+            mp4_template: "mp4_<filename>".into(),
+            gif_template: "gif_<filename>".into(),
+            destination: ExportDestination::Folder {
+                path: directory.clone(),
+            },
+            overwrite: FlipbookOverwrite::Skip,
+            ..Default::default()
+        });
+        let now = Instant::now();
+        let mut session = ready_session_for_test(&ctx, 3, now);
+        open(&mut session, now);
+        session.export.as_mut().unwrap().phase = Phase::ChooseOutput;
+        app.save_flipbook_export(&ctx, &mut session);
+        let options = app.settings.flipbook_export_options.as_mut().unwrap();
+        *options.template_mut() = "changed_after_start".into();
+        let op = session.export.as_mut().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while matches!(op.phase, Phase::Running { .. }) {
+            let _ = op.poll();
+            assert!(Instant::now() < deadline, "export must finish");
+            std::thread::park_timeout(Duration::from_millis(1));
+        }
+        let Phase::Finished(summary) = &op.phase else {
+            panic!("the current format's pre-existing destination must be skipped");
+        };
+        assert_eq!(summary.output, expected);
+        assert!(summary.skipped);
+        assert_eq!(std::fs::read(&expected).unwrap(), b"existing destination");
+    }
+    owner.shutdown_and_join();
+}
+
+#[test]
 fn flipbook_export_start_rejects_bookshelf_destination_before_spawning_a_worker() {
     let mut app = crate::app::setup_app_for_test();
     let root = app.tmp.path().join("Books");
@@ -343,7 +559,7 @@ fn flipbook_export_validation_disables_save_and_keeps_error_and_footer_visible()
             "保存先フォルダを指定してください",
         ),
     ] {
-        harness.state_mut().options.template = template.into();
+        *harness.state_mut().options.template_mut() = template.into();
         harness.state_mut().options.destination = destination;
         harness.run_steps(3);
         assert!(
@@ -731,7 +947,7 @@ fn flipbook_export_template_editing_retains_navigation_space_and_backspace_with_
     let _input = crate::key_input::lock_test_input();
     for native in [false, true] {
         let mut harness = harness();
-        harness.state_mut().options.template = "abcd".into();
+        *harness.state_mut().options.template_mut() = "abcd".into();
         harness.run_steps(2);
         focus_template(&mut harness);
         let before = harness
@@ -750,15 +966,15 @@ fn flipbook_export_template_editing_retains_navigation_space_and_backspace_with_
         harness.run_steps(2);
         #[cfg(windows)]
         crate::key_input::set_test_routed_frame(Vec::new());
-        assert_eq!(harness.state().options.template, " abcd");
+        assert_eq!(harness.state().options.template(), " abcd");
         press(&mut harness, egui::Key::ArrowRight, native);
         press(&mut harness, egui::Key::Backspace, native);
-        assert_eq!(harness.state().options.template, " bcd");
+        assert_eq!(harness.state().options.template(), " bcd");
         press(&mut harness, egui::Key::End, native);
         press(&mut harness, egui::Key::ArrowLeft, native);
         harness.event(egui::Event::Text("Z".into()));
         harness.run_steps(2);
-        assert_eq!(harness.state().options.template, " bcZd");
+        assert_eq!(harness.state().options.template(), " bcZd");
         assert_eq!(
             harness
                 .state()

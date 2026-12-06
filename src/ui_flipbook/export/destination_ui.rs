@@ -7,7 +7,7 @@ pub(super) fn validation_error(
     books_root: &std::path::Path,
 ) -> Option<&'static str> {
     let directory = options.destination.directory(source);
-    if options.template.trim().is_empty() {
+    if options.template().trim().is_empty() {
         Some("ファイル名を入力してください")
     } else if directory.as_os_str().is_empty() {
         Some("保存先フォルダを指定してください")
@@ -67,23 +67,23 @@ pub(super) fn draw(
             .on_hover_text(directory);
     }
     let label = ui.label("ファイル名");
-    let mut output = crate::ime_focus::show_singleline(ui, &mut options.template, None, |edit| {
+    let mut output = crate::ime_focus::show_singleline(ui, options.template_mut(), None, |edit| {
         edit.id(egui::Id::unique("flipbook_export_template"))
             .desired_width(f32::INFINITY)
             .hint_text("ファイル名テンプレート")
     });
     output.response.response = output.response.response.labelled_by(label.id);
-    crate::ui_helpers::singleline_text_edit_context_menu(ui, &mut output, &mut options.template);
+    crate::ui_helpers::singleline_text_edit_context_menu(ui, &mut output, options.template_mut());
     ui.small(crate::export_batch::TEMPLATE_PLACEHOLDER_HINT);
     ui.add(
         egui::Label::new(format!(
             "例: {}.{}",
-            source.preview_stem(&options.template),
+            source.preview_stem(options.template()),
             options.format.extension()
         ))
         .wrap(),
     );
-    if options.template.contains("<date>") || options.template.contains("<time>") {
+    if options.template().contains("<date>") || options.template().contains("<time>") {
         ui.small("<date> / <time> は書き出し時に決まります");
     }
     ui.label("同じ名前があるとき");

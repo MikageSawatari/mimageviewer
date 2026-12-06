@@ -233,7 +233,7 @@ const EXEMPTIONS: &[Entry] = &[
     ),
     exempt(
         "src/ui_flipbook/export/destination_ui.rs",
-        "&mut options.template",
+        "options.template_mut()",
         1,
         "パラパラ再生の書き出し名。入力中は例と検査の表示だけ、処理は書き出す操作時",
     ),
