@@ -527,6 +527,7 @@ impl App {
             owner,
             crate::app::StartupListIntent::InternalHydration(Box::new(restore_intent.clone())),
             authority,
+            crate::app::PhysicalSourceKind::ContainerFile,
         );
         if !load_accepted {
             self.abort_smart_archive_open_for_owner(&transition_owner);
@@ -1220,11 +1221,13 @@ impl App {
                     .is_some_and(|current| crate::folder_tree::path_eq(current, &parent))
             {
                 self.select_after_load = Some(output_name.into());
-                self.load_folder_with_scan_owned(
+                self.load_folder_with_scan_owned_and_root_grid_authority(
                     parent,
                     None,
                     crate::app::OpenRequestOwner::Navigation,
                     crate::app::StartupListIntent::PreservePresentation,
+                    None,
+                    crate::app::PhysicalSourceKind::Directory,
                 );
             }
             return;
@@ -1397,13 +1400,15 @@ impl App {
                     self.transition_favorite_view_for_path(Some(source));
                 }
                 let transition_owner = open_owner.clone();
-                let load_accepted = self.load_folder_with_scan_owned(
+                let load_accepted = self.load_folder_with_scan_owned_and_root_grid_authority(
                     nav.clone(),
                     None,
                     open_owner,
                     crate::app::StartupListIntent::InternalHydration(Box::new(
                         restore_intent.clone(),
                     )),
+                    None,
+                    crate::app::PhysicalSourceKind::ContainerFile,
                 );
                 if !load_accepted {
                     self.abort_smart_archive_open_for_owner(&transition_owner);

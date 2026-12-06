@@ -8293,10 +8293,12 @@ mod tests {
             GridItem::Image(temp.path().join("a.jpg")),
         ];
         // Physical source adoption replaces the root's extracted recipe together with rows.
+        // This fixture represents a ZIP book, not a directory with a ZIP suffix.
         app.projection_recipe = super::super::book_materialization::ProjectionRecipe::for_physical(
             &app.settings,
             &child,
             &child,
+            crate::app::PhysicalSourceKind::ContainerFile,
             &app.items,
         );
         assert!(matches!(
@@ -10597,6 +10599,7 @@ mod tests {
                 None,
                 None,
                 crate::app::StartupListIntent::ExplicitList,
+                Some(super::super::OpenPathKind::File),
             ),
             super::super::FolderOpenOutcome::Loaded
         );

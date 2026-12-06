@@ -10659,11 +10659,12 @@ impl App {
                 } else {
                     self.capture_main_folder_list_order(idx);
                     let owner = self.main_grid_archive_open_owner(idx, &path);
-                    let _outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                    let _outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
                         path,
                         auto_fs,
                         owner,
                         crate::app::StartupListIntent::container_open(auto_fs),
+                        crate::app::PhysicalSourceKind::ContainerFile,
                     );
                 }
                 None

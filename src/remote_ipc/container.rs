@@ -4538,18 +4538,22 @@ impl ContainerEngine {
         };
         let materialize_ms = materialize_started.elapsed().as_secs_f64() * 1000.0;
         let thumb_aspect_height_ratio = folder_thumb_aspect_height_ratio(&settings, folder);
-        let sort_lock =
-            if crate::app::physical_page_order_locked(&settings, folder, &materialized.items) {
-                RecomputedFolderSortLock::PhysicalBook
-            } else if materialized.folder_order.applies_to_physical_listing(
-                &settings,
-                folder,
-                &materialized.items,
-            ) {
-                RecomputedFolderSortLock::ManualFolder
-            } else {
-                RecomputedFolderSortLock::Unlocked
-            };
+        let sort_lock = if crate::app::physical_page_order_locked(
+            &settings,
+            folder,
+            crate::app::PhysicalSourceKind::Directory,
+            &materialized.items,
+        ) {
+            RecomputedFolderSortLock::PhysicalBook
+        } else if materialized.folder_order.applies_to_physical_listing(
+            &settings,
+            folder,
+            &materialized.items,
+        ) {
+            RecomputedFolderSortLock::ManualFolder
+        } else {
+            RecomputedFolderSortLock::Unlocked
+        };
         let auto_fullscreen_image_folders_enabled =
             settings.auto_fullscreen_image_folders_enabled();
         Ok(RecomputedFolderListing {
@@ -7175,6 +7179,7 @@ impl ContainerEngine {
         } else if crate::app::physical_page_order_locked(
             &self.settings,
             &resolved.logical,
+            crate::app::PhysicalSourceKind::PathOnly,
             source_items.unwrap_or(items),
         ) {
             crate::book_scope::BookScopeKey::folder(&resolved.logical).ok()
@@ -13550,6 +13555,80 @@ pub(super) mod tests {
             let error = engine.validate_write_request(&mut request).unwrap_err();
             assert_eq!(error.code, RemoteWriteErrorCode::Unsupported);
             assert_eq!(error.message, super::super::MANUAL_FOLDER_SORT_LOCK_REASON);
+        }
+    }
+
+    #[test]
+    fn remote_extension_named_directories_follow_plain_folder_policy_418() {
+        let data_dir = crate::data_dir::TestDataDirGuard::new();
+        for auto_book in [false, true] {
+            let mut engine = ContainerEngine::new(crate::settings::Settings {
+                auto_fullscreen_zip_pdf: true,
+                auto_fullscreen_image_folders: auto_book,
+                sort_order: crate::settings::SortOrder::FileNameDesc,
+                default_spread_mode: crate::settings::SpreadMode::RtlCover,
+                ..Default::default()
+            });
+            engine.spread_db = LateCreatedReadOnlyDb::missing_fixture();
+            let mut plain_reading = None;
+            for name in ["plain", "a.zip", "a.cbz", "a.pdf", "a.epub", "a.rar"] {
+                let folder = data_dir.path().join(name);
+                std::fs::create_dir_all(&folder).unwrap();
+                for page in ["01.png", "02.png"] {
+                    std::fs::write(
+                        folder.join(page),
+                        include_bytes!("../../testdata/rating-sort/01-one.png"),
+                    )
+                    .unwrap();
+                }
+                let listing = engine.recompute_folder_listing(&folder).unwrap();
+                assert_eq!(listing.sort_lock.physical_book(), auto_book, "{name}");
+                assert_eq!(
+                    listing.items[0].name(),
+                    if auto_book { "01.png" } else { "02.png" }
+                );
+                assert_eq!(listing.sort_state().locked_reason.is_some(), auto_book);
+                let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                    address: RemoteAddress::file(folder.to_string_lossy().into_owned()),
+                    spread_mode: None,
+                    reading_direction: None,
+                    force_single_page: false,
+                }) else {
+                    panic!("directory enumeration failed: {name}");
+                };
+                assert_eq!(payload.kind, ContainerKind::Folder);
+                let reading = (payload.configured_spread_mode, payload.reading_direction);
+                if let Some(expected) = plain_reading {
+                    assert_eq!(reading, expected, "auto_book={auto_book}, name={name}");
+                } else {
+                    assert_eq!(name, "plain");
+                    // Remote's released all-image folder default uses canonical_image_book,
+                    // independently of the automatic-book setting (web-remote-plan 12.27).
+                    assert_eq!(payload.configured_spread_mode, RemoteSpreadMode::RtlCover);
+                    plain_reading = Some(reading);
+                }
+            }
+            let file_parent = data_dir.path().join("files");
+            std::fs::create_dir_all(&file_parent).unwrap();
+            let archive = file_parent.join("a.zip");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+            zip.start_file("01.png", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(
+                &mut zip,
+                include_bytes!("../../testdata/rating-sort/01-one.png"),
+            )
+            .unwrap();
+            zip.finish().unwrap();
+            let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                address: RemoteAddress::file(archive.to_string_lossy().into_owned()),
+                spread_mode: None,
+                reading_direction: None,
+                force_single_page: false,
+            }) else {
+                panic!("real ZIP enumeration failed");
+            };
+            assert_eq!(payload.configured_spread_mode, RemoteSpreadMode::RtlCover);
         }
     }
 

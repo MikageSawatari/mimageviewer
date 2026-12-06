@@ -269,25 +269,36 @@ fn sort_worker_849_tag_physical_child_conversion_refreshes_despite_fixed_sort() 
 
 #[test]
 fn sort_worker_849_container_named_directories_still_scan() {
-    for name in ["book.zip", "book.rar", "book.epub", "book.pdf"] {
+    for name in ["plain", "a.zip", "a.cbz", "a.rar", "a.epub", "a.pdf"] {
         let mut app = setup_app();
         configure(&mut app);
+        app.settings.auto_fullscreen_zip_pdf = true;
+        app.settings.auto_fullscreen_image_folders = false;
         let folder = app.tmp.path().join(name);
         std::fs::create_dir(&folder).unwrap();
         let page = folder.join("page.png");
         image::RgbImage::new(8, 6).save(&page).unwrap();
+        let second = folder.join("z.png");
+        image::RgbImage::new(8, 6).save(&second).unwrap();
         app.load_folder_with_scan(folder.clone(), Some(scan_directory(&folder)));
         app.finish_page_identity_preparation_for_test();
-        assert_eq!(app.items, [GridItem::Image(page.clone())]);
+        assert!(!app.page_order_locked_for_current_view());
+        assert_eq!(
+            app.items,
+            [
+                GridItem::Image(second.clone()),
+                GridItem::Image(page.clone())
+            ]
+        );
         let held = request_sort(&mut app, SortOrder::FileName);
         adopt(&mut app, held);
         assert_eq!(app.current_folder.as_ref(), Some(&folder));
-        assert_eq!(app.items, [GridItem::Image(page)]);
+        assert_eq!(app.items, [GridItem::Image(page), GridItem::Image(second)]);
     }
 }
 
 #[test]
-fn sort_worker_849_empty_container_named_directories_keep_deferred_document_policy() {
+fn sort_worker_849_empty_container_named_directories_scan_like_plain_folders() {
     for name in ["book.zip", "book.rar", "book.epub", "book.pdf"] {
         let mut app = setup_app();
         configure(&mut app);
@@ -295,18 +306,13 @@ fn sort_worker_849_empty_container_named_directories_keep_deferred_document_poli
         std::fs::create_dir(&folder).unwrap();
         app.load_folder_with_scan(folder.clone(), Some(scan_directory(&folder)));
         app.finish_page_identity_preparation_for_test();
-        if matches!(name, "book.epub" | "book.pdf") {
-            let generation = app.items_generation;
-            let feedback_before = app.feedback_toasts_for_test.clone();
-            app.settings.sort_order = SortOrder::FileName;
-            app.apply_sort_change_reload();
-            assert!(app.folder_pane_open_pending.is_none());
-            assert_eq!(app.items_generation, generation);
-            assert_eq!(app.feedback_toasts_for_test, feedback_before);
-        } else {
-            let held = request_sort(&mut app, SortOrder::FileName);
-            adopt(&mut app, held);
-        }
+        assert_eq!(
+            app.projection_recipe,
+            book_materialization::ProjectionRecipe::OrdinaryList
+        );
+        assert!(!app.page_order_locked_for_current_view());
+        let held = request_sort(&mut app, SortOrder::FileName);
+        adopt(&mut app, held);
         assert_eq!(app.current_folder.as_ref(), Some(&folder));
         assert!(app.items.is_empty());
     }
@@ -375,6 +381,11 @@ fn sort_worker_849_snapshot_child_zip_return_unpin_keeps_directory_reload() {
     assert_eq!(app.current_folder.as_ref(), Some(&folder));
     assert_eq!(app.items, source_rows);
     assert_eq!(app.projection_recipe, source_recipe);
+    assert_eq!(
+        source_recipe,
+        book_materialization::ProjectionRecipe::OrdinaryList
+    );
+    assert!(!app.page_order_locked_for_current_view());
     assert!(
         app.folder_observation.is_none(),
         "classification must survive without an observation"

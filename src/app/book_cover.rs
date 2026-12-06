@@ -221,8 +221,7 @@ pub(crate) fn resolve_logical_book_cover(
         target.assign_to_load_request(&mut request, "cover-resolution", PinKeyMode::Exact, None);
         selected.cover_crop = request.cover_crop;
     }
-    // The UI supplies an I/O-free kind hint. An accepted recipe can classify
-    // a real directory named album.pdf/album.zip as a document/archive.
+    // Callers without an accepted source can supply an extension-only kind hint.
     // Establish the actual owner here, before choosing its signature policy.
     let metadata = match std::fs::metadata(book_path) {
         Ok(metadata) => metadata,

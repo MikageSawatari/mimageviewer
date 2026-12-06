@@ -291,6 +291,12 @@ test(/section1795_off_refresh_and_sort_preserve_current_position/)
 
 #### 部分1: §1.418 の先送りを維持して、再走査の資格だけを判定する
 
+2026-12-05追補（fix-418-extension-folders、未取り込み・実行未確認）: 以下の先送りは当時の記録。
+§1.418の利用者判断に従い、今回の採用では走査済みディレクトリを型で渡し、通常フォルダとして分類する。
+空の `.pdf` / `.epub` 名の実フォルダもOrdinaryListになり、通常の再走査へ進む。
+`sort_worker_849_empty_container_named_directories_scan_like_plain_folders` に期待を更新した。
+実ページ行の除外・列挙owner・固定一覧からの復帰は維持する。実行での確認は設計担当が行う。
+
 - 統括の報告: master の本体 lib 全件で `book_preferred_loaded_extension_named_folders_do_not_write_or_record_undo` が失敗。本優先評価のテスト・仕様は名前による分類を §1.418 へ先送りしており、§1.849 で recipe を directory に分類し直す変更はこの決定に踏み込んでいた。
 - `src/app/book_materialization.rs` の `for_scanned_directory` / `for_physical_scope` と専用テストを撤去。`src/app.rs` の recipe 採用時の `folder_signature.is_some()` 分岐と `physical_page_order_locked_with_books_root` の分割も撤去した。`for_physical` と `physical_page_order_locked` は分類変更前の `76aaa4617` とテキスト一致を確認。既存の本優先評価テストは編集していない。
 - `src/app/top_level_grid_view.rs` の `current_sort_reload_is_physical_directory()` は、非空かつ全行 `PdfPage` を除外し、Document recipe の除外は空の一覧だけに限定する。Document recipe でも非 `PdfPage` 行があれば物理の一覧として走査する。観測レコード・拡張子・UI I/O・新しい状態は使わない。

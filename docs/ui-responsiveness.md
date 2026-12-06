@@ -41,6 +41,19 @@ URL・外部プレイヤー・ツイート・Google マップの Shell 呼び出
 既定の場所も typed input として同じ resolver に載せ、明示初期起動先からの fallback は一度だけとする。
 Remote 取得では明示入力だけ延期し、既定の場所は既存の返却時の一覧優先・空なら既定先という分岐に戻す。
 
+§1.418の未分類PDF入口は、既存warm placeholder経路のrequested-file metadataを前段で再利用する。
+cache hitだけでなくmiss時もDirectory/Fileの証拠を保持し、同じ要求で再statしない。
+placeholder不可ならUIで新しいmetadata照会をせず、通常ロードは既存open-path分類worker、
+Smartは既存preflight owner内の種類確認workerに載せる。算出済み方向policyも型で渡しDB読取を重複しない。
+拒否できるmodal/owner/snapshot条件は照会前に確認する。catalogはwarm hitのみで、cold openはしない。
+実PDFの最初のframeでのwarm placeholder採用は変えず、未分類時も表示中のPDFは採用成功まで保持する。
+
+§1.418の未解決境界（2026-12-06、製品変更保留）:
+方向追従ON・保存済み方向なし・File証拠なしのPDFは、r4前には無かった分類worker→UIの往復を
+列挙前に追加している。実在Fileでも起こり、warm表示を維持したことだけで退行なしとは判断できない。
+既知Fileの伝播と、未知パスの種類確定を既存PDF workerへ統合する案をbook-composition-plan §3.1に記録する。
+新しいUI同期I/OやFileの推測で解消せず、今回のfixture修正と分けて設計担当へ報告する。
+
 入力停止・待機表示・同じブックマークの期限免除は `main_startup_scan_elapsed()` から読む。
 main の走査中だけ旧一覧の項目入力を止め、500 ms 後に既存の移動待ち表示を出す。解決中と兄弟 context は止めない。
 400 ms のパス確認通知は解決中だけとし、走査とその継続はブックマークの45秒の解決期限に数えない。

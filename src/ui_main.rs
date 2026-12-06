@@ -20589,7 +20589,18 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.grid_scroll_scope(),
             true,
         );
-        self.handle_cell_interaction(
+        let primary_click_pos = (!suppress)
+            .then(|| {
+                ctx.input(|input| {
+                    input
+                        .pointer
+                        .interact_pos()
+                        .or_else(|| input.pointer.latest_pos())
+                })
+            })
+            .flatten();
+        let primary_press_pos = ctx.input(grid_primary_press_pos);
+        let _ = self.handle_cell_interaction(
             ui,
             &ctx,
             rect,
@@ -20600,6 +20611,17 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             &touch,
             previous,
             None,
+        );
+        // render_grid and handler_harness both dispatch the registered cell stream
+        // after collecting cells. Registration alone intentionally returns no action.
+        self.handle_grid_background_primary_click(
+            &ctx,
+            ui.max_rect(),
+            primary_click_pos.is_some_and(|pos| rect.contains(pos)),
+            primary_press_pos.is_some_and(|pos| rect.contains(pos)),
+            suppress,
+            previous,
+            &touch,
         )
     }
 
@@ -21245,11 +21267,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     let auto_fs = self.settings.effective_auto_fullscreen_zip_pdf();
                     let staged = self.will_stage_archive_navigation(&pf, &owner);
                     let open_outcome = self
-                        .load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                        .load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
                             pf,
                             auto_fs,
                             owner,
                             crate::app::StartupListIntent::container_open(auto_fs),
+                            crate::app::PhysicalSourceKind::ContainerFile,
                         );
                     if !staged
                         && self.favsearch.active

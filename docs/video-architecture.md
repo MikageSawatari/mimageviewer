@@ -233,11 +233,17 @@ mIV Remote の音声は headless player が開いた stream index で始まり�
     ├─ 成功: HW decoder (D3D11VA) + GPU blit が使える
     └─ 失敗: 動画は SW decode + CPU upload に fallback (decoder 内部で完結)
 
-[動画フルスクリーン open]
-  native-video-window-pump が NativeWindowHost / presenter/HUD HWND を hidden 生成
-  bounded AttachTarget → native-video-render が opaque target lease に DComp visual tree + swap chain を attach
-  bounded TargetReady → pump が新 HWND を publish
-  decoder thread → video_tx → native-video-render が pull → 自前 swap chain に present
+[全 placement の初回 native open (§1.916 a1 / a2)]
+  Open 送信 ┬ native-video-window-pump: NativeWindowHost / presenter/HUD HWND を hidden 生成
+            └ native-video-render: D3D11 device/context + surface 無しの overlay GPU epoch を準備
+  bounded AttachTarget → 作成済み D3D11 を使い DComp visual tree + swap chain を attach
+  初期 overlay → source / frame owner 作成 → 可視で始まる動画だけ initial_prime (run_started から最大 750ms)
+    音声のみ / 初期 hidden は prime を省略
+    decoder thread → video_tx → 通常と共有の受信・選択 → config の scale で 1 枚 present (desired scale は扱わない)
+  TargetReady → TargetCommit → pump が従来の可視性で公開 → Published 待ち成功
+  prime 成功時: source epoch と seek serial が現在も一致する受領だけを 1 回公開
+    古い受領は通知せず破棄 → 通常ループが現在の source / seek の最初の提示を担当
+  TargetRetire → 公開後の診断 → 通常ループ (prime 未成功ならここで最初の提示)
 ```
 
 ### Native presenter の表示解像度 scaling
@@ -2595,6 +2601,115 @@ silent drop せず session quarantine にする。placement switch は hidden st
 の state/overlay/frame prime 後の `TargetReady(epoch)` で初めて publish する。失敗時は
 `TargetFailed(epoch)` が staging だけを破棄し、旧 host/core と committed placement を保持する。
 
+初回 open も hidden のまま frame を prime してから公開する (§1.916 a2、実装 2026-12-06)。
+`NativeInitialPublishDecision` が、prime 成功、音声のみ、初期 hidden、既存の映像終端信号、期限到達の順で公開を決める。
+終端は `video_decoded_eos(current_seek_serial)` / `decode_failed()` / decoder channel の切断を、
+未提示 queue と channel がともに空であることと組み合わせて判断する。新しい decoder 信号は作らない。
+`NATIVE_INITIAL_PRIME_LIMIT` は既存の `run_started` (render core 作成後) から 750ms。
+壊れた・遅い動画でも準備中 / エラーの overlay と本物の HWND の入力経路を無限には遅らせないための上限である。
+公開前は既存の App の黒い起動カバーが覆うため、上限までの待ちは見た目を悪くしない。
+これは GPU 呼び出し自体のタイムアウトではなく、追加するフレーム待ちの上限で、cancel は最大 10ms 間隔で確認する。
+音声のみと初期 hidden (トレイ内など) は prime を省略する。初期 hidden は GPU submit も Visible frame の生成も行わず、
+公開後は従来の hidden hold に任せる。非表示中の状態更新・scale 変更と show 時の再提示の経路を保ち、pump の可視性の選択は変えない。
+
+簡素化の検討: ループ内に公開待ちの状態を加える案より、ループ外の prime を採用した。
+window event と順序を持つ command の処理は公開後に保つ。初回の映像に影響する latest-value の command だけは
+各 prime の submit 前に、外向き通知のないものだけを受け取り、通常ループと同じ `handle_native_frame_visual_state_command` へ渡す (2026-12-07 レビュー対応)。
+同 helper は既存の frame-refresh / display-color handler と geometry 等の処理を集約し、`cur_*` の再構築用 snapshot も同時に更新する。
+`sync_native_source_seek_serial` / `receive_native_visible_frames` / `select_native_frame_candidate` を通常ループと共有し、
+seek serial、stale / late 処分、記憶した再生位置の seek と first-frame の選択規則を複製しない。
+prime は pacing 待ちなしで提示し、成功した frame と copy fence を `NativeFrameOutputContext` に引き継ぐ。
+提示失敗は通常ループと共有の `discard_failed_native_present` でログと当該 frame の破棄だけを行い、期限内で次の候補へ進む。
+同じ frame の再試行や専用の回復は行わない。ループは未提示 queue の次の frame から続く。
+
+先読み対象は次の 11 command。いずれも `native_command_latest_slot` が Some のもので、動画の画素・変換・余白・描画領域に影響し、handler から App / engine へ通知しない (2026-12-07 R1 対応)。
+
+- `SetVideoGrade`, `SetPanoramaPose`, `SetVideoZoomState`, `SetVideoCanvasColor`, `SetVideoGeometry`。
+- `SetChromeSnapshot`, `SetVideoCompact`, `SetSeekStrip` (バー・固定領域・strip が動画の配置を変える)。
+- `SetMetadata`, `SetVst3Panel`, `SetTileOverlay` (右パネルの予約可否、tile 表示に伴う通常 seek bar の高さが変わる)。
+
+先読み handler の外向き通知を調べた結果:
+
+| command / 手順 | handler が行うことと外向き通知 | prime での扱い |
+| --- | --- | --- |
+| Grade / PanoramaPose / ZoomState / CanvasColor | `frame_refresh::handle_native_frame_visual_command` が cur snapshot・GPU / renderer・scale preparation を更新する。失敗はログ。App / engine の通知なし | 先読み |
+| Geometry / ChromeSnapshot / Compact / SeekStrip | 共有 handler が cur snapshot・transform / 予約領域・scale preparation を更新する。失敗はログ。App / engine の通知なし | 先読み |
+| Metadata / Vst3Panel / TileOverlay | renderer 内の overlay データと dirty / preview 状態を更新する。tile / strip の preview clear は既存の `pending_overlay_commands` へ積むだけで、取り出して外へ送るのは公開後の通常ループ | 先読み |
+| `prepare_initial_visual_layout` | 予約領域を照合し DComp transform を commit する。App / engine の通知なし | batch 後に実行 |
+| `SetDisplayColorTransform` | 成功は renderer 更新だけだが、失敗時に共有の display-color failure を書き、`ui_event_tx.wake_ui()` で App を起こす | 元の順で公開後へ渡す |
+| `RequestVideoScaleSettings` | 受付自身は desired の更新だけだが、適用成功の `finish_video_scale_commit` が App に `VideoScaleSettingsCommitted` (保存・成功通知用) を送る | 元の順で公開後へ渡す。prime は desired の適用・commit をしない |
+| `SetAnime4kState` | desired / selected variant 自体は変更せず、core と overlay の budget / status を更新する。直接の通知はない。scale commit の `sync_overlay_video_scale_state` でも使う同じ投影を、要求より先に進めない | scale 要求とともに元の順で公開後へ渡す |
+
+表示状態を適用するこれらの handler から engine event を送る経路はない。通常の frame readiness は別の公開手順が担当する。
+`SetAnime4kState` の handler は desired を読み書きせず、selected variant も変更しない。送信側は Anime4K の選択時に
+status / budget を送ってから scale 要求を送るため (`App::request_native_video_scale_settings`)、前者だけを先読みせず両方を元の順で渡す。
+
+`prepare_native_initial_frame_visuals` は通常と共有の handler を呼ぶ。metadata / VST panel / tile / strip が batch にある場合は、
+setter をすべて適用してから core の `prepare_initial_visual_layout` で既存の予約領域照合と transform commit を 1 回行う。
+overlay の描き直し・入力処理・待ちは加えない。予約の答えが変わった場合は照合側が commit するため、重ねて commit しない。
+
+その他の latest-value は HUD の内容・操作状態・前面化の要求であり、初回の映像変換の先読み対象にせず、元の順で通常ループへ渡す。
+受信 batch の先頭から調べ、`native_command_latest_slot == None` の command (source / placement / visibility 等) に到達したら、
+その command と残りを元の順で `deferred_transition_commands` に残す。次の prime 試行でも、その queue に順序付き command が残る間は先読みしない。
+通常ループはこの queue を先に `pending_commands` へ移し、新しい受信分を後ろへ足す。新しい barrier 用 bool や別の順序 owner は持たない。
+prime の GPU submit は `submit_native_initial_frame` の `presenter.present` と copy fence の取得だけに閉じる。
+`source.video_scale_state` の desired は残し、公開後の通常ループの提示が既存の desired-scale present / commit / 通知を担当する。
+公開前 cancel・失敗・古い受領の破棄では scale の成功通知を出さない。通知を受領へ保持する状態は加えない。
+初期 config の filter / smoothing / Anime4K variant / budget は core の初期化で直接設定され、source の desired は初期値 Idle なので、
+config だけの初回描画に desired の適用は必要ない。`anime4k_variant=None` は測定待ちの Lanczos 経路という既存の config 契約も保つ。
+起動中に追加の scale 要求が来た場合だけ、最初の 1 枚が前の filter になることは設計判断で許容する。
+display-color command も公開後に適用するため、その command による色変換は prime した 1 枚には反映しない。
+
+prime から公開後の test-script inventory 作成までの fallible な処理は一つの Result にまとめ、
+`finish_native_initial_startup` を通して戻す。通常のエラーは同 helper が core を消費して `detach` してから Err を返し、
+呼び出し元が保持していた `NativeFrameOutputContext` を後で解放する。fence 未完の共有 pool lease が core より先に返ることを防ぎ、
+ローカル変数の宣言順には頼らない。公開済みの通常終了と同じ detach → frame 解放の順にそろえる。
+
+初期処理自身が観測した cancel は `NativeInitialStartupError::Cancelled` で区別する。prime の待ち / submit 完了後、
+TargetReady の前、Published 待ち成功後の明示的な cancel では、同じ後始末が `first_presented_out=false` → pump shutdown →
+core detach → frame 解放の順を守り、`Ok(())` で終了する。単に開いている途中で閉じたことで wrapper の faulted / init_error を立てない。
+既存の attach / publish 待ち API 自体が返す String の Err は `Failed(String)` のまま扱い、従来の故障経路を変えない。
+cancel の文字列一致や、その後の cancel flag によるエラーの読み替えはしない。
+
+prime の提示成功時は GPU の所有だけを更新する。`NativePresentCompletion` は成功した present の outcome・開始時刻・GPU 呼び出しの
+所要時間・late-drop 数を保持する消費型の受領情報で、`Published` 成功後に 1 回 `publish` する。
+通常 present の Ok アームも同じ手順を使う。公開前の cancel / エラーではこれを消費せず、準備完了を通知しない。
+受領は、提示した render-owned source epoch と frame の seek serial を `NativeFramePublicationIdentity` に保持する。
+`publish` の入口で、要求側の共有 `source_epoch` (`Arc<AtomicU64>`、通常版でも render に渡す) と
+`source.clock.current_seek_serial()` の両方を `native_frame_publication_is_current` で照合する。
+古ければ、以下の副作用を一切実行せず受領だけを捨てる。frame / fence は現在フレームとして残し、既存の差し替え・retire に任せる。
+これにより、公開待ち中に受け付けた B への source swap に A の readiness を流さず、新しい seek の anchor に古い PTS を書かない。
+新しい source / seek の最初の提示と通知は通常ループが行う。
+次の副作用をすべて公開後に行う (提示の計測値は prime 時の値を保持):
+
+- startup timeline の成功確定、present の wall / PTS 記録、drift / offset / underrun 診断、present 統計・HUD の perf sample・summary / fullscreen_present の出力。
+- `last_displayed_pts_bits` / `displayed_frame_seq`、`first_presented_out`、engine の `FirstFrameReady` と既存の満杯時の保留、seek override / fallback anchor の更新。
+- source の初回提示で navigation preview の clear を 40ms 後へ予約、output の `first present probe` を 1 回記録 (記録する開始時刻は prime の開始)。
+
+再生状態の通知は `publish_native_frame_readiness` を hidden hold とも共有する。hidden hold は既存どおり
+GPU present / timeline 成功 / first present probe を行わず、初回の navigation preview を即時 clear する。
+GPU frame / fence 所有の更新だけは prime 時に済ませ、公開後に同じ frame を再び commit / count しない。
+
+App の契約の照合 (App は変更しない): `VideoPlayer::native_presenter_pending` は公開前も true のままなので、
+`native_video_presenter_pending_for_fs` と `render_fullscreen_viewport_with_outcome` の `startup_cover` が
+HWND=0 の間に早く外れることはない。`ensure_native_video_front` は公開済みの HWND を得てから
+`native_video_front_synced_hwnd` を記録する。fast swap の Ready と `poll_video` の HUD 再生状態も公開前には進まない。
+engine の `FirstFrameReady` と fallback anchor の更新も公開後なので、prime の段階で音声 / 時計を進めない。
+
+初回 open の a1 は `Open` 直後に `NativeRenderPreparation` を render thread で作り、attach 待ちと窓の生成に
+D3D11 device/context と overlay の wgpu epoch 作成を重ねる。placement 切り替えと既存テストの
+`NativeRenderCore::new(config)` は従来どおり自分で D3D11 を作る。config の呼び出し元は増やさない。
+overlay は同じ DX12 / HighPerformance の選択を surface 無しで行い、後から surface を支える healthy epoch なら再利用する。
+非対応なら従来の compatible_surface 付き adapter 作成へ進む。選択と作成は同じ epochs の lock 内で行い、重複作成を防ぐ。
+正確な surface format は caps が決まるまで不明なので、egui_wgpu renderer の前倒しは行わない。
+`render core created in` の総時間は attach 後の core 作成だけで、`pre_attach_d3d11` / `pre_attach_overlay_epoch` は
+その外で窓作成に重ねた準備時間、`attach_wait_after_prepare` はその後に残った attach 待ち (すべて ms)。
+pump の create ログと合わせて重なりを読む。前倒し時間を core 総時間の内訳として足さない。
+まれな失敗は既定どおりログ + 既存の故障通知で割り切り、新しい回復処理は作らない。
+D3D11 device/context の準備失敗は同じエラー文で Err を返し、従来の render-thread wrapper → `render_fault` が pump を終了させる。
+overlay epoch の事前準備失敗はログに残して続行する。attach 後の `NativeEguiOverlay::new` が既存の選択を行い、
+失敗時も既存の `egui_overlay=None` の fallback とログへ進む。事前準備だけの失敗で動画全体を faulted にしない。
+
 native overlay から UI thread へ戻るコマンドの App 側 dispatch は
 `src/app/native_video.rs` に分離している。`VideoPlayer` / `NativeVideoOutput` は
 event channel で App に通知し、App 側がシーク、ブックマーク、ピン、VST3 操作、
@@ -3581,10 +3696,11 @@ A/V offset を比較。修正前は累積 −20s 級、修正後は ±数十 ms 
 
 ### perf-log イベント一覧
 
-#### native 動画の初回提示 timeline (§1.916、計装のみ)
+#### native 動画の初回提示 timeline (§1.916)
 
 `run_native_video_output` の既存 `run_started` (render core 初期化と `render initialized` ログより後)
-から最初のフレーム提示成功までを `native_startup_timeline` が output ごとに集計する。
+から最初のフレームが公開済みの presenter に載るまでを `native_startup_timeline` が output ごとに集計する。
+初回 prime 成功時の終端は `Published` 待ち成功後で、GPU の提示自体はそれ以前の `initial_prime` に含まれる。
 通常ログの **`[native-video] startup timeline {JSON}`** と
 `cat="native_presenter", kind="startup_timeline"` を各1回出す。音声のみの shell は対象外。
 `result` は型から得る `first_present` / `timeout` / `stopped`。5秒以上提示できなければ
@@ -3598,12 +3714,13 @@ checkpoint で、停止していた段を `reason` に残す。別 thread によ
 
 | 項目 / 段 (`stage_ms` 内、ms) | 計るもの |
 | --- | --- |
-| `elapsed_ms` | `run_started` から出力対象となる成功・期限超過・終了まで。成功時は Present が戻った後 |
+| `elapsed_ms` | `run_started` から成功・期限超過・終了まで。初回 prime の成功時は Published 待ち成功後、未 prime なら公開後の最初の Present が戻った後 |
 | `vst3_setup`, `video_grade`, `panorama_pose`, `video_zoom` | ループ前の各 setter 呼び出し |
 | `overlay_setup` | audio-only / checked / fallback filename の初期設定 |
 | `initial_overlay` | tile または preparing overlay の最初の描画と HUD region 公開 |
+| `initial_prime` | hidden のままの受信・候補選択・最初の提示とフレーム待ち。上限は run_started から 750ms。成功 metrics はこの段の Present から取得 |
 | `pump_target_ready`, `pump_target_commit`, `wait_window_published`, `pump_target_retire` | pump への各要求送信と、窓が公開されるまでの既存の待ち |
-| `source_setup` | source とループ用ローカル状態の初期化。test-script 時は inventory 公開も含む |
+| `source_setup` | prime より前の source / frame owner / 通知用状態の初期化と、公開後の残りのループ状態・test-script inventory 公開の累計 |
 | `initial_vram_trace`, `adapter_identity` | 初期 VRAM 診断、Anime4K adapter identity 照会と結果送信 |
 | `loop_prelude` | 最初を含む各ループ前半の seek-strip / measurement / lifecycle / probe 処理 |
 | `commands` | render command の drain と実行 (既存の placement / visibility の待ちも含む) |
@@ -3619,21 +3736,72 @@ checkpoint で、停止していた段を `reason` に残す。別 thread によ
 `reason` は出力時の段名。`first_loop_ms` / `first_receive_ms` / `first_candidate_ms` /
 `first_present_call_ms` はそれぞれ最初のループ開始、受信、Display 候補選択、提示呼び出し開始の
 起点からの時刻 (未到達は null)。scale 設定要求時は prepare / present helper 入口を提示呼び出し開始とする。
+初回 prime も prepare / submit helper の入口であり、先読みした表示 command の適用時間を含む。native outcome の GPU metrics は提示自体の値を保つ。
 hidden drain は最初の取り出し時点を受信として記録する。
 保持フレームの show / scale 適用や placement prime が通常候補より先に提示した場合も、
 その成功を集計の終端にする。helper 経由の `first_present_call_ms` は helper 入口の時刻。
 `present_metrics` は成功した提示の既存 metrics のうち `keyed_mutex_acquire_ms`, `open_shared_ms`,
 `fence_wait_ms`, `copy_call_ms`, `copy_ms`, `present_waitable_ms`, `present_call_ms`, `present_ms`。
-段の時間に含まれる内訳なので加算しない (提示成功がなければ null)。
+段の時間に含まれる内訳なので加算しない (提示成功がなければ null)。初回 prime の metrics は受領情報に保持し、
+Published 後の終端で出す。したがって `initial_prime` と `wait_window_published` が両方残る。
 
-既存 `startup probe` はその時点の queue / clock、`first present probe` は通常候補の提示開始時刻を
-引き続き記録する。timeline の `elapsed_ms` は完了側なので、両者の差には提示処理時間が含まれる。
+既存 `startup probe` はその時点の queue / clock、`first present probe` は prime または通常候補の提示開始時刻を
+記録する (出力は公開後)。timeline の `elapsed_ms` は利用者への公開完了側なので、prime 時は両者の差に提示処理と窓公開待ちが含まれる。
 窓作成・render core 初期化など `run_started` より前は既存の window / render initialized ログと
-突き合わせる。pump / detached / viewport / main cloak / fullscreen backdrop の挙動は変更しない。
+突き合わせる。pump / detached / viewport / main cloak / fullscreen backdrop のコードは変更しない。
+初回の TargetReady は bounded prime の後へ移す。`initial_vram_trace` は従来どおり公開後で、prime 成功時は timeline の終端より後になる。
 コンパイル・テスト・独立レビュー・実機確認は未実施。
 
 窓公開待ち内の期限確認について、5秒直前の未出力・5秒到達時の段の保持と時間集計・
 一度だけの出力権の消費を検査する単体テストを追加。この修正のコンパイル・テスト・独立レビュー・実機確認は未実施。
+
+§1.916 a1 / a2 の追加テスト (GPU / HWND を作らない、未実行):
+
+- `native_initial_publish_conditions_prioritize_prime_audio_and_terminal_before_deadline`
+- `native_initial_prime_keeps_frame_and_defers_readiness_until_publication_once`
+- `native_initial_prime_abandoned_before_publication_sends_no_readiness`
+- `native_initial_prime_audio_deadline_terminal_and_cancel_do_not_submit`
+- `native_initial_selection_uses_shared_serial_late_drop_and_resume_rules`
+- `native_initial_receive_observes_decoder_disconnect_after_queued_frames`
+- `native_initial_terminal_signals_wait_for_channel_and_source_queue_drain`
+- `surface_free_epoch_is_reused_only_when_the_later_surface_is_supported`
+- `initial_prime_and_publish_wait_remain_separate_until_visible_completion_once`
+
+2026-12-07 の REVISE 対応で追加・強化した回帰 (未実行):
+
+- 強化 `native_initial_prime_abandoned_before_publication_sends_no_readiness`: 実 prime 成功・fence 未完・公開前 cancel の後、実際の startup Result 境界を通す。CPU の pool lease witness で detach → frame 解放を検査。
+- 追加 `native_initial_prime_discards_failed_candidate_then_publishes_second_once`: 1 枚目の失敗を捨て、2 枚目を prime して実際の publish を 1 回実行。
+- 強化 `native_initial_prime_keeps_frame_and_defers_readiness_until_publication_once`: 本番の publish と偽の通知先で副作用・現在 frame の継承・次 frame で初回通知を繰り返さないことを検査。
+- 追加 `native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_submit`: 実 command bus / 共有 preparation / handler で非既定 pose・回転 / SAR・canvas・compact と metadata / VST / tile の最終レイアウト確定を submit 前に反映。R1 で display-color は先読みから外し、失敗を注入しても setter・App 通知・failure 公開が走らず、通常ループへ保留される検査へ更新。
+- 追加 `native_initial_prime_ordered_barrier_preserves_deferred_order_across_attempts`: 順序付き command の後の表示状態を 2 回目の prime 試行でも先読みせず、見え方に影響しない latest-value と suffix の順を保つ。
+
+r4 (2026-12-07) の追加回帰 (GPU を作らない、未実行):
+
+- `native_initial_prime_stale_source_does_not_publish_readiness`: prime 成功後に要求 source epoch が進んでも、first-presented・engine・表示連番・統計・probe・preview・timeline 成功を公開しない。
+- `native_initial_prime_stale_seek_preserves_new_anchor_and_readiness`: prime 成功後の seek を、古い PTS の通知から保護する。新しい override を外した後の基底 anchor も検査。
+- `native_initial_prime_hidden_open_does_not_submit_or_own_visible_frame`: 初期 hidden で submit せず、受信 frame を hidden hold 用に残す。
+- `native_initial_prime_cancel_is_successful_shutdown_without_publication`: submit 成功中の cancel が shutdown → detach を通り、通知 0 回・最終 `Ok(())` になる。
+- `native_initial_startup_pump_wait_error_is_not_cancellation`: 既存待ち API の取消文字列の Err を成功扱いへ読み替えず、detach 後に Err を返す。
+
+r3 の `native_initial_prime_abandoned_before_publication_sends_no_readiness` も、明示的な cancel の正常終了と
+shutdown → detach → frame 解放の順を検査する形へ更新した。通常の提示も source / seek の同じ鮮度判定を通る。
+
+R1 (2026-12-07) の追加回帰 (GPU を作らない、未実行):
+
+- `native_initial_prime_scale_commits_once_on_published_loop_present`: 実 command bus / 先読み / prime submit / completion.publish を通し、受付済み desired と新しい scale / Anime4K command を prime では消費せず、App 出力 0 件を保つ。公開後の共有 handler と次 frame の通常 scale present / commit で、最新要求の通知が 1 回だけ出る。
+- `native_initial_prime_scale_cancel_sends_no_output_events`: GPU submit 成功中に cancel しても、scale / Anime4K command と desired を消費せず、App 出力・engine 通知は 0 件。
+- `native_initial_prime_scale_superseded_receipt_sends_no_output_events`: prime 後に source epoch を進め、実 completion.publish が受領を捨てる場合も App 出力・engine 通知は 0 件。
+
+設計担当の関連 nextest filter:
+`-E 'test(/native_initial_|frame_refresh_tests|native_startup_timeline::tests|native_presenter::overlay_gpu::tests|frame_selection::tests|frame_presentation_|paused_visible_loop|cvd_transport_tests|native_presenter_visibility_honors_hidden_startup_state|hidden_presenter_drains_decoder_channel/)'`。
+frame 継承・公開前破棄のテストは実際の prime 手順を呼び、GPU submit だけを CPU frame / fence を返す関数に置き換える。
+実際の受信・選択・所有・再生通知 helper を検査し、音声のみ・期限・終端・cancel の早期終了では submit が呼ばれないことも検査する。
+公開通知のテストは `NativePresentCompletion::publish` 自体を呼び、`NativePresentPublicationSink` の perf sample / probe の通知先だけを差し替える。
+source 統計・表示 PTS / 連番・first-presented・engine event・seek / clock・timeline・preview clear は実際の手順を通し、公開前 0、公開後 1 回、cancel 時 0 を検査する。
+DComp の表示瞬間、GPU 初期化の重なりと効果、トレイ / 各 placement の実動作は設計担当の検証と実機確認が必要。
+元の実装を cargo fmt した 2907c7633 は設計担当が core の cargo check 成功を報告。独立レビューは REVISE。
+r3 を cargo fmt した e2c1837e7 は、設計担当が cargo check (--tests) 成功・新しい warning なしを報告。テスト実行は r4 後にまとめる予定。
+r4 を cargo fmt した 0100f5814 は、設計担当が関連 nextest 52 件成功と test-script 構成の cargo check 成功を報告。独立レビューの再判定は REVISE。今回の R1 差分のコンパイル・テスト・整形検査・再レビュー・実機確認は未実施。
 
 #### `cat = "video"`
 

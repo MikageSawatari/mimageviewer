@@ -162,6 +162,13 @@ EPUB でも変換先 PDF ではなく元の EPUB パスを `pdf_path` に保持�
 作った状態との照合で、実フォルダを本として扱わず `Unavailable` (書かない・通知) にする。§1.418 で分類が直れば、
 これらのフォルダは `OrdinaryList` / `ImageFolder` になり、resolver の変更なしに正しい対象へ解決される。
 
+2026-12-05、§1.418 の利用者判断に基づき、走査済みの実ディレクトリを
+`PhysicalSourceKind::Directory` で投影・ページ順判定へ渡す実装へ変更（未取り込み、実行未確認）。
+通常フォルダと同じく、本扱いOFFではページ、ONで画像本に該当すればフォルダを評価する。
+`book_preferred_loaded_extension_named_folders_rate_page_like_plain_folders` は、従来の
+「Unavailableで書かない」という誤分類に対する防御の期待を、ページへの評価・Undoへ変更する。
+本物のZIPが本体を評価する対照テストは維持する。実行での確認は設計担当が行う。
+
 ## 4. 入力経路
 
 すべて「入力を受けた viewer context が投影 (mount) されている状態で、その入力の処理中に 1 回解決」する。

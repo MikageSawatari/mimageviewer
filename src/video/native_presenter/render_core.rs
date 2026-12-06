@@ -2365,6 +2365,38 @@ pub(crate) fn format_video_volume_db_compact(volume: f64) -> String {
     }
 }
 
+/// HWND-independent GPU preparation, owned by the incoming render thread.
+/// The overlay epoch is process-owned; the D3D11 pair moves into exactly one core.
+pub(crate) struct NativeRenderPreparation {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    d3d11_ms: f64,
+    overlay_epoch_ms: f64,
+}
+
+impl NativeRenderPreparation {
+    pub(crate) fn new(egui_overlay: bool) -> Result<Self, String> {
+        let started = Instant::now();
+        let (device, context) = create_present_d3d11_device()?;
+        let d3d11_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let overlay_started = Instant::now();
+        if egui_overlay {
+            if let Err(error) = super::overlay_gpu::overlay_gpu_service().prepare_epoch() {
+                crate::logger::log(format!(
+                    "native-presenter: overlay GPU prewarm failed; \
+                     continuing with attached overlay initialization: {error}"
+                ));
+            }
+        }
+        Ok(Self {
+            device,
+            context,
+            d3d11_ms,
+            overlay_epoch_ms: overlay_started.elapsed().as_secs_f64() * 1000.0,
+        })
+    }
+}
+
 pub struct NativeRenderConfig {
     pub(crate) targets: NativeRenderTargets,
     pub width: u32,
@@ -6180,6 +6212,14 @@ impl NativeRenderCore {
     pub(crate) fn new(
         config: NativeRenderConfig,
     ) -> Result<(Self, HostWindowTopology, Vec<NativeWindowIntent>), String> {
+        Self::new_with_preparation(config, None, 0.0)
+    }
+
+    pub(crate) fn new_with_preparation(
+        config: NativeRenderConfig,
+        preparation: Option<NativeRenderPreparation>,
+        attach_wait_ms: f64,
+    ) -> Result<(Self, HostWindowTopology, Vec<NativeWindowIntent>), String> {
         let health = Arc::clone(&config.health);
         let window_epoch = config.window_epoch;
         let diagnostics = NativeDiagnostics::new(
@@ -6206,8 +6246,15 @@ impl NativeRenderCore {
         // placement 切替 (F12) はこの関数を丸ごと走らせる。どの段が支配的かを
         // 1 切替につき 1 行だけ残す (backlog §1.122)。
         let core_t0 = Instant::now();
+        let (prepared_d3d11_ms, prepared_overlay_epoch_ms) = preparation
+            .as_ref()
+            .map(|prepared| (prepared.d3d11_ms, prepared.overlay_epoch_ms))
+            .unwrap_or((0.0, 0.0));
         unsafe {
-            let (d3d_device, d3d_context) = create_present_d3d11_device()?;
+            let (d3d_device, d3d_context) = match preparation {
+                Some(prepared) => (prepared.device, prepared.context),
+                None => create_present_d3d11_device()?,
+            };
             let d3d_device1: ID3D11Device1 = d3d_device
                 .cast()
                 .map_err(|e| format!("cast ID3D11Device1: {e:?}"))?;
@@ -6567,7 +6614,10 @@ impl NativeRenderCore {
             let overlay_ms = overlay_t0.elapsed().as_secs_f64() * 1000.0;
             crate::logger::log(format!(
                 "native-presenter: render core created in {:.1}ms \
-                 (d3d11_device={d3d_ms:.1} shader_pipelines={pipelines_ms:.1} \
+                 (pre_attach_d3d11={prepared_d3d11_ms:.1} \
+                 pre_attach_overlay_epoch={prepared_overlay_epoch_ms:.1} \
+                 attach_wait_after_prepare={attach_wait_ms:.1} \
+                 d3d11_device={d3d_ms:.1} shader_pipelines={pipelines_ms:.1} \
                  swapchain_dcomp={compositor_ms:.1} egui_overlay={overlay_ms:.1} \
                  overlay_new={overlay_new_ms:.1} \
                  overlay_first_render={overlay_first_render_ms:.1}) \
@@ -9660,6 +9710,18 @@ impl NativeRenderCore {
             let _ = DwmFlush();
         }
         t0.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Finalize an accepted initial command batch without rendering or waiting.
+    /// Reconcile the right reservation first; otherwise bars/strip may still
+    /// have changed the layout, so commit that transform once here.
+    pub(crate) fn prepare_initial_visual_layout(&mut self) -> Result<(), String> {
+        let previous = self.video_info_panel_reserved;
+        self.reconcile_info_panel_reservation()?;
+        if previous == self.video_info_panel_reserved {
+            self.update_video_visual_transform(self.width, self.height)?;
+        }
+        Ok(())
     }
 
     /// `win_w` / `win_h` は明示引数。`self.width` / `self.height` を直接読まないのは、

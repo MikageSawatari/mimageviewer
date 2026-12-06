@@ -62,6 +62,20 @@ impl OverlayGpuService {
         &self,
         surface: &wgpu::Surface<'_>,
     ) -> Result<DeviceEpochSelection, String> {
+        self.select_or_create_epoch_for_surface(Some(surface))
+    }
+
+    /// Warm the same DX12/HighPerformance epoch before the HWND/visual exists.
+    /// Selection and creation use the same lock as surface-bound selection, so
+    /// overlapping outgoing/incoming render threads cannot create duplicates.
+    pub(super) fn prepare_epoch(&self) -> Result<DeviceEpochSelection, String> {
+        self.select_or_create_epoch_for_surface(None)
+    }
+
+    fn select_or_create_epoch_for_surface(
+        &self,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<DeviceEpochSelection, String> {
         // Keep selection and creation in one critical section. Otherwise an outgoing and
         // an incoming render thread (see the type doc: teardown does not block) could both
         // miss and create duplicate devices for the same adapter.
@@ -69,7 +83,7 @@ impl OverlayGpuService {
         if let Some(index) = find_reusable_epoch_index(
             epochs.as_slice(),
             |epoch| epoch.is_lost(),
-            |epoch| epoch.adapter.is_surface_supported(surface),
+            |epoch| surface.is_none_or(|surface| epoch.adapter.is_surface_supported(surface)),
         ) {
             return Ok(DeviceEpochSelection {
                 epoch: Arc::clone(&epochs[index]),
@@ -85,7 +99,7 @@ impl OverlayGpuService {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter: false,
                 apply_limit_buckets: false,
-                compatible_surface: Some(surface),
+                compatible_surface: surface,
             }))
             .map_err(|e| format!("wgpu request_adapter for DComp overlay: {e:?}"))?;
         let adapter_ms = adapter_t0.elapsed().as_secs_f64() * 1000.0;
@@ -362,6 +376,42 @@ mod tests {
         assert_eq!(
             find_reusable_epoch_index(&epochs[..2], |epoch| epoch.lost, |epoch| epoch.compatible),
             None
+        );
+    }
+
+    #[test]
+    fn surface_free_epoch_is_reused_only_when_the_later_surface_is_supported() {
+        // No surface during prewarm: select the first healthy epoch. Later,
+        // the exact same cache lookup still requires surface support.
+        let mut epochs = vec![EpochCandidate {
+            lost: false,
+            compatible: true,
+        }];
+        assert_eq!(
+            find_reusable_epoch_index(&epochs, |epoch| epoch.lost, |_| true),
+            Some(0)
+        );
+        assert_eq!(
+            find_reusable_epoch_index(&epochs, |epoch| epoch.lost, |epoch| epoch.compatible),
+            Some(0)
+        );
+        epochs[0].compatible = false;
+        assert_eq!(
+            find_reusable_epoch_index(&epochs, |epoch| epoch.lost, |epoch| epoch.compatible),
+            None
+        );
+        epochs.push(EpochCandidate {
+            lost: false,
+            compatible: true,
+        });
+        assert_eq!(
+            find_reusable_epoch_index(&epochs, |epoch| epoch.lost, |epoch| epoch.compatible),
+            Some(1)
+        );
+        epochs[0].lost = true;
+        assert_eq!(
+            find_reusable_epoch_index(&epochs, |epoch| epoch.lost, |_| true),
+            Some(1)
         );
     }
 

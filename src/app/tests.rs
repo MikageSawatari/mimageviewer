@@ -1175,6 +1175,9 @@ mod browser870;
 #[path = "tests/plain_folder_spread.rs"]
 pub(crate) mod plain_folder_spread;
 mod resident_edit_material;
+#[cfg(windows)]
+#[path = "tests/source_kind_open_418.rs"]
+pub(in crate::app) mod source_kind_open_418;
 
 #[path = "tests/tag_applied_at.rs"]
 mod tag_applied_at;
@@ -1360,6 +1363,24 @@ impl App {
             );
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    /// Complete the real classification -> history/direct scan -> hydration flow.
+    /// The narrower finish helpers intentionally do not drive the other owners.
+    pub(crate) fn finish_physical_navigation_for_test(&mut self) {
+        phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(self);
+        assert!(
+            self.top_level_grid_view
+                .open_path_classification()
+                .is_none()
+        );
+        assert!(
+            self.top_level_grid_view
+                .history_navigation_transition()
+                .is_none()
+        );
+        assert!(!self.direct_navigation_scan_pending());
+        assert!(!self.sidecar_restore_active());
     }
 
     pub(crate) fn finish_history_restore_preparation_for_test(&mut self) {
@@ -4755,12 +4776,25 @@ fn epub_d10_restore_keeps_single_direction_and_saved_spread() {
     );
 }
 
+// These open-policy tests need File evidence, not a nonexistent archive-looking path.
+// Keep the real filesystem fixture separate from the fake PDF enumeration response.
+fn pdf_open_policy_file_fixture_418(
+    filename: &str,
+) -> (TempDir, PathBuf, crate::pdf_loader::TestPdfEnumeratePool) {
+    let directory = TempDir::new().unwrap();
+    let pdf = directory.path().join(filename);
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+    (directory, pdf, pool)
+}
+
 #[test]
 fn epub_d10_off_pdf_open_policy_skips_spread_lookup() {
-    let pdf = Path::new("C:/books/book.pdf");
+    let (_directory, pdf, pool) = pdf_open_policy_file_fixture_418("book.pdf");
     let mut app = setup_app_for_test();
     app.settings.follow_document_reading_direction = false;
     app.spread_db = Err("この経路では参照しない".into());
+    assert!(app.peek_warm_catalog(pdf.parent().unwrap()).is_none());
     assert_eq!(
         app.load_pdf_as_folder_owned(
             pdf.to_path_buf(),
@@ -4769,25 +4803,28 @@ fn epub_d10_off_pdf_open_policy_skips_spread_lookup() {
         ),
         FolderOpenOutcome::Loaded
     );
+    assert!(app.top_level_grid_view.open_path_classification().is_none());
     assert!(
         app.pdf_enumerate_pending
             .as_deref()
             .is_some_and(|pending| pending.0 == pdf)
     );
 
+    let job = pool.take();
     let mut calls = 0;
-    let policy = pdf_open_direction_policy(pdf, false, || {
+    let policy = pdf_open_direction_policy(&pdf, false, || {
         calls += 1;
         false
     });
     assert_eq!(policy, (false, true));
     assert_eq!(calls, 0);
-    let policy = pdf_open_direction_policy(pdf, true, || {
+    let policy = pdf_open_direction_policy(&pdf, true, || {
         calls += 1;
         false
     });
     assert_eq!(policy, (true, false));
     assert_eq!(calls, 1);
+    job.complete(1);
 }
 
 #[test]
@@ -4870,8 +4907,9 @@ fn epub_modal_rejects_second_direct_open_and_cancel_preserves_history() {
 
 #[test]
 fn epub_published_stale_smart_owner_does_not_reopen_current_view() {
+    let (_directory, other, pool) = pdf_open_policy_file_fixture_418("current.pdf");
     let mut app = setup_app_for_test();
-    let other = PathBuf::from("C:/books/current.pdf");
+    assert!(!app.settings.follow_document_reading_direction);
     assert_eq!(
         app.load_pdf_as_folder_owned(
             other.clone(),
@@ -4880,6 +4918,8 @@ fn epub_published_stale_smart_owner_does_not_reopen_current_view() {
         ),
         FolderOpenOutcome::Loaded
     );
+    assert!(app.top_level_grid_view.open_path_classification().is_none());
+    let job = pool.take();
     let path = PathBuf::from("C:/books/stale.epub");
     let owner = OpenRequestOwner::MainGridArchive(MainGridArchiveTransitionIntent {
         source_path: path.clone(),
@@ -4906,6 +4946,7 @@ fn epub_published_stale_smart_owner_does_not_reopen_current_view() {
         .drop_without_applying_deltas();
     assert!(app.epub_convert.is_none());
     assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, other);
+    job.complete(1);
 }
 
 #[test]
@@ -5288,9 +5329,10 @@ fn epub_published_stale_collection_reopen_preserves_other_pending_attachments() 
         CollectionGridPhysicalLoadOrigin, CollectionGridPhysicalLoadOwner,
         CollectionGridRequestStamp, CollectionGridViewportAnchor,
     };
+    let (_directory, other, pool) = pdf_open_policy_file_fixture_418("current.pdf");
     let mut app = setup_app_for_test();
+    assert!(!app.settings.follow_document_reading_direction);
     let baseline = app.folder_nav_history_snapshot();
-    let other = PathBuf::from("C:/books/current.pdf");
     assert_eq!(
         app.load_pdf_as_folder_owned(
             other.clone(),
@@ -5299,6 +5341,8 @@ fn epub_published_stale_collection_reopen_preserves_other_pending_attachments() 
         ),
         FolderOpenOutcome::Loaded
     );
+    assert!(app.top_level_grid_view.open_path_classification().is_none());
+    let job = pool.take();
     let path = PathBuf::from("C:/books/stale.epub");
     let source_key = crate::collection_store::CollectionSourcePath::from_trusted(&path)
         .unwrap()
@@ -5357,6 +5401,7 @@ fn epub_published_stale_collection_reopen_preserves_other_pending_attachments() 
         baseline.forward_stack
     );
     assert!(app.fs_nav_after_pdf_enumerate.is_none());
+    job.complete(1);
 }
 
 #[test]
@@ -31176,11 +31221,13 @@ mod phase_c_folder_nav_history_tests {
             app.start_open_path_classification_owned(
                 crate::pdf_loader::LeasedEpubPath::try_new(book.clone()).unwrap(),
                 crate::app::ClassifiedOpenContinuation::DirectScan {
-                    pre_scan: None,
+                    source: crate::app::ClassifiedScanSource::Physical {
+                        pre_scan: None,
+                        root_grid_authority: None
+                    },
                     owner: crate::app::OpenRequestOwner::Navigation,
                     grid_effects: None,
                     restore_intent: crate::app::StartupListIntent::ExplicitList,
-                    root_grid_authority: None,
                 },
             ),
             crate::app::OpenAdmission::Accepted
@@ -37550,6 +37597,7 @@ fn begin_detached_bookmark_media_test(
         &target,
         media_dir.clone(),
         true,
+        super::PhysicalSourceKind::Directory,
     ));
     let context_id = app
         .active_viewer_context_id()
@@ -45827,11 +45875,13 @@ mod favorite_adjustment_defaults_tests {
             &image_folder,
             &image_pages,
             PageOrderViewKind::for_loading_source(&image_folder),
+            crate::app::PhysicalSourceKind::PathOnly,
         ));
         assert!(!app.page_order_locked_for_items(
             &image_folder,
             &mixed_items,
             PageOrderViewKind::for_loading_source(&image_folder),
+            crate::app::PhysicalSourceKind::PathOnly,
         ));
         for container in ["book.zip", "book.cbz", "book.pdf", "converted-cache.zip"] {
             let path = app.tmp.path().join(container);
@@ -45839,6 +45889,7 @@ mod favorite_adjustment_defaults_tests {
                 &path,
                 &[],
                 PageOrderViewKind::for_loading_source(&path),
+                crate::app::PhysicalSourceKind::PathOnly,
             ));
         }
 
@@ -45849,12 +45900,14 @@ mod favorite_adjustment_defaults_tests {
             &compiled_book,
             &mixed_items,
             PageOrderViewKind::for_loading_source(&compiled_book),
+            crate::app::PhysicalSourceKind::PathOnly,
         ));
         let history = reading_history_synthetic_path();
         assert!(app.page_order_locked_for_items(
             &history,
             &mixed_items,
             PageOrderViewKind::for_loading_source(&history),
+            crate::app::PhysicalSourceKind::PathOnly,
         ));
     }
 
@@ -45876,6 +45929,7 @@ mod favorite_adjustment_defaults_tests {
                 &source,
                 &image_pages,
                 PageOrderViewKind::for_loading_source(&source),
+                crate::app::PhysicalSourceKind::PathOnly,
             ));
         }
     }
@@ -100060,6 +100114,7 @@ mod smart_folder_transition_tests {
                         None,
                         crate::app::StartupListIntent::ExplicitList,
                         None,
+                        Some(super::OpenPathKind::File),
                     )
                     .is_ok()
                 );
