@@ -1156,6 +1156,32 @@ mainの成功したitems置換とQuick Folder切替で退役し、遅延結果�
 新しいnavigation request、rollback、別pending mapを追加せず、既存の非同期操作を維持する。
 
 
+## 未変換 EPUB の表紙サムネイル (§1.794)
+
+`PdfFile(.epub)` の自動タイル要求だけを型付きの印で識別し、サムネイル worker が
+`NotConverted` を得た場合に `epub_cover_thumbnail` を呼ぶ。変換済み・本の中のページ・
+フォルダの自動代表は既存 PDF 経路を維持する。Remote の表紙も同じ生成器を使う。
+本自身のピンの代替は `PinFallback::EpubBookCover` とし、固定ページの `NotConverted` から
+共通の `process_epub_cover_request` へ直行する。通常 worker へ再投入して変換状態を解決し直さない。
+途中で変換が公開されても、抽出画像が PDF page 0 に替わらない。Folder / 書庫の `Automatic` は
+従来どおり再投入し、scope の再帰 union を維持する。共通抽出は PDF provider と `cache_map` を受け取らない。
+キャッシュは元 EPUB の FILETIME/サイズによる `audioart:<hash>:epub1:<basename>` で、
+画像と表紙なしを保存する。mp3 と epub の完全在庫で既存の掃除を行う。
+DB lookup は I/O 許可の外、miss 後の子プロセス起動とデコードだけ既存プロセス共有
+`GlobalIoSemaphore` の Normal を取得する。待機中・取得直後・起動直前・子の待機中に
+取消と表示範囲を確認する。worker `cover` は上限付き ZIP 読み取り、JSON 受信は 32 MiB、
+画像は 16 MiB、cover の Job はプロセスごとに 512 MiB、子は総 10 秒。
+中央ディレクトリの解析は zip crate に任せ、EOCD の宣言件数の事前検査はしない。
+解析後の一意名の件数は 200,000 までとし、重複名の解析の資源は Job と期限で抑える。
+inspect・convert と既存の `job_process::spawn` はメモリ上限なしを維持する。
+100 ms の `wait_slice` は満了しても子を残し、取消と総期限で
+Job を終了する。従来の `wait` の満了時終了契約は維持する。
+`embedded_picture` は音声と EPUB の JPEG/PNG 上限付きデコードを共有する。
+成功は hit/新規とも `FinalCache`、回転・切り抜き・編集なし。`epub_cover/extract` に ms・結果・
+画像 bytes、`epub_cover/cache` に hit/absence/miss を記録する。
+一時失敗は保存せずログと画像なし終端。表紙なしタイルはキャッシュ削除後の開き直しで再抽出する。
+詳細は [設計](epub-cover-thumbnail-794-plan.md)。コンパイル・テストは共有 runner で確認待ち。
+
 ## 1. ワーカー一覧
 
 ### フォルダツリーの再照合（§1.686）

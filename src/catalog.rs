@@ -913,6 +913,22 @@ impl std::ops::DerefMut for CatalogPhase<'_> {
     }
 }
 
+/// On-disk versions share the released audioart namespace and prune inventory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmbeddedArtKind {
+    Mp3V1,
+    EpubCoverV1,
+}
+impl EmbeddedArtKind {
+    fn version(self) -> &'static str {
+        match self {
+            Self::Mp3V1 => "v1",
+            Self::EpubCoverV1 => "epub1",
+        }
+    }
+    const ALL: [Self; 2] = [Self::Mp3V1, Self::EpubCoverV1];
+}
+
 #[derive(Clone, Debug)]
 pub struct AudioArtCatalogScope {
     pub parent: PathBuf,
@@ -928,17 +944,26 @@ impl AudioArtCatalogScope {
         }
     }
     pub fn key_for(&self, source: &Path) -> String {
+        self.key_for_kind(source, EmbeddedArtKind::Mp3V1)
+    }
+    pub fn key_for_kind(&self, source: &Path, kind: EmbeddedArtKind) -> String {
         let basename = source
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();
-        format!("{}v1:{basename}", self.prefix)
+        format!("{}{}:{basename}", self.prefix, kind.version())
+    }
+    fn accepts_key(&self, key: &str) -> bool {
+        EmbeddedArtKind::ALL
+            .into_iter()
+            .any(|kind| key.starts_with(&format!("{}{}:", self.prefix, kind.version())))
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioArtSourceStamp {
+    /// Unix seconds for v1 audio; FILETIME ticks for epub1. Compared only for equality.
     pub mtime_secs: i64,
     pub file_size: i64,
 }
@@ -974,7 +999,7 @@ pub fn lookup_audio_art(
     stamp: AudioArtSourceStamp,
     admission: CatalogAdmission,
 ) -> rusqlite::Result<AudioArtCached> {
-    if !key.starts_with(&format!("{}v1:", scope.prefix)) {
+    if !scope.accepts_key(key) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -1051,7 +1076,7 @@ pub fn save_audio_art_pixels_with_cancel_check(
     admission: CatalogAdmission,
     should_cancel: &impl Fn() -> bool,
 ) -> rusqlite::Result<bool> {
-    if !key.starts_with(&format!("{}v1:", scope.prefix)) {
+    if !scope.accepts_key(key) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -1095,7 +1120,7 @@ pub fn save_audio_art_absence_with_cancel_check(
     admission: CatalogAdmission,
     should_cancel: &impl Fn() -> bool,
 ) -> rusqlite::Result<bool> {
-    if !key.starts_with(&format!("{}v1:", scope.prefix)) {
+    if !scope.accepts_key(key) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -5097,6 +5122,180 @@ mod tests {
         assert_eq!(delete_all_cache(temp.path()), 1);
         assert!(!db_path_for(temp.path(), &folder).exists());
         assert!(db.load_one("photo.jpg").is_err());
+    }
+
+    fn epub_cover_catalog_fixture() -> (
+        tempfile::TempDir,
+        AudioArtCatalogScope,
+        String,
+        CatalogAdmission,
+        AudioArtSourceStamp,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let scope = AudioArtCatalogScope::new(&temp.path().join("books"));
+        let key = scope.key_for_kind(
+            &scope.parent.join("BOOK.EPUB"),
+            EmbeddedArtKind::EpubCoverV1,
+        );
+        let admission = CatalogAccess::for_cache_dir(temp.path()).admit();
+        let stamp = AudioArtSourceStamp {
+            mtime_secs: 133_000_000_000_000_001,
+            file_size: 123,
+        };
+        (temp, scope, key, admission, stamp)
+    }
+    #[test]
+    fn epub_cover_catalog_key_versions_are_validated_and_mp3_rows_coexist() {
+        let (temp, scope, key, admission, stamp) = epub_cover_catalog_fixture();
+        let cancel = AtomicBool::new(false);
+        assert!(key.ends_with(":epub1:book.epub"));
+        let mp3 = scope.key_for(&scope.parent.join("book.mp3"));
+        assert!(mp3.ends_with(":v1:book.mp3"));
+        for key in [&key, &mp3] {
+            save_audio_art_absence(temp.path(), &scope, key, stamp, admission, &cancel).unwrap();
+            assert!(matches!(
+                lookup_audio_art(temp.path(), &scope, key, stamp, admission).unwrap(),
+                AudioArtCached::NoArt
+            ));
+        }
+        let invalid = key.replace(":epub1:", ":epub2:");
+        assert!(lookup_audio_art(temp.path(), &scope, &invalid, stamp, admission).is_err());
+        assert!(
+            save_audio_art_absence(temp.path(), &scope, &invalid, stamp, admission, &cancel)
+                .is_err()
+        );
+    }
+    #[test]
+    fn epub_cover_catalog_pixels_and_absence_replace_each_other_with_exact_filetime() {
+        let (temp, scope, key, admission, stamp) = epub_cover_catalog_fixture();
+        let cancel = AtomicBool::new(false);
+        save_audio_art_absence(temp.path(), &scope, &key, stamp, admission, &cancel).unwrap();
+        let entry = CacheEntry {
+            mtime: stamp.mtime_secs,
+            file_size: stamp.file_size,
+            jpeg_data: encode_thumb_webp(&image::DynamicImage::new_rgb8(2, 3), 3, 80.0)
+                .unwrap()
+                .0,
+            source_dims: Some((2, 3)),
+            layout_dims: None,
+            folder_provenance: None,
+            selection_proof: None,
+            cover: CoverIdentity::Unrotatable,
+            auto_material: AutoMaterial::NotAutomatic,
+        };
+        save_audio_art_pixels(temp.path(), &scope, &key, &entry, admission, &cancel).unwrap();
+        assert!(matches!(
+            lookup_audio_art(temp.path(), &scope, &key, stamp, admission).unwrap(),
+            AudioArtCached::Pixels(_)
+        ));
+        let newer = AudioArtSourceStamp {
+            mtime_secs: stamp.mtime_secs + 1,
+            ..stamp
+        };
+        assert!(matches!(
+            lookup_audio_art(temp.path(), &scope, &key, newer, admission).unwrap(),
+            AudioArtCached::Miss
+        ));
+        save_audio_art_absence(temp.path(), &scope, &key, newer, admission, &cancel).unwrap();
+        assert!(matches!(
+            lookup_audio_art(temp.path(), &scope, &key, newer, admission).unwrap(),
+            AudioArtCached::NoArt
+        ));
+        assert!(matches!(
+            lookup_audio_art(temp.path(), &scope, &key, stamp, admission).unwrap(),
+            AudioArtCached::Miss
+        ));
+    }
+    #[test]
+    fn epub_cover_catalog_is_excluded_from_general_load_and_missing_prune() {
+        let (temp, scope, key, admission, stamp) = epub_cover_catalog_fixture();
+        let cancel = AtomicBool::new(false);
+        let entry = CacheEntry {
+            mtime: stamp.mtime_secs,
+            file_size: stamp.file_size,
+            jpeg_data: encode_thumb_webp(&image::DynamicImage::new_rgb8(2, 3), 3, 80.0)
+                .unwrap()
+                .0,
+            source_dims: Some((2, 3)),
+            layout_dims: None,
+            folder_provenance: None,
+            selection_proof: None,
+            cover: CoverIdentity::Unrotatable,
+            auto_material: AutoMaterial::NotAutomatic,
+        };
+        save_audio_art_pixels(temp.path(), &scope, &key, &entry, admission, &cancel).unwrap();
+        let db = CatalogDb::open(temp.path(), &scope.parent).unwrap();
+        assert!(db.load_all().unwrap().is_empty());
+        assert!(db.load_source_dims().unwrap().is_empty());
+        db.delete_missing(&HashSet::new()).unwrap();
+        assert!(matches!(
+            lookup_audio_art(temp.path(), &scope, &key, stamp, admission).unwrap(),
+            AudioArtCached::Pixels(_)
+        ));
+    }
+    #[test]
+    fn epub_cover_catalog_inventory_preserves_present_and_prunes_removed_books() {
+        let (temp, scope, key, admission, stamp) = epub_cover_catalog_fixture();
+        let cancel = AtomicBool::new(false);
+        let missing = scope.key_for_kind(
+            &scope.parent.join("gone.epub"),
+            EmbeddedArtKind::EpubCoverV1,
+        );
+        let mp3 = scope.key_for(&scope.parent.join("song.mp3"));
+        for key in [&key, &missing, &mp3] {
+            save_audio_art_absence(temp.path(), &scope, key, stamp, admission, &cancel).unwrap();
+        }
+        let inventory = HashSet::from(["book.epub".to_owned(), "song.mp3".to_owned()]);
+        assert_eq!(
+            prune_audio_art_scope(temp.path(), &scope, &inventory, admission, &cancel).unwrap(),
+            1
+        );
+        for key in [&key, &mp3] {
+            assert!(matches!(
+                lookup_audio_art(temp.path(), &scope, key, stamp, admission).unwrap(),
+                AudioArtCached::NoArt
+            ));
+        }
+        assert!(matches!(
+            lookup_audio_art(temp.path(), &scope, &missing, stamp, admission).unwrap(),
+            AudioArtCached::Miss
+        ));
+    }
+    #[test]
+    fn epub_cover_catalog_folder_deletion_removes_both_result_kinds() {
+        let (temp, scope, key, admission, stamp) = epub_cover_catalog_fixture();
+        let cancel = AtomicBool::new(false);
+        save_audio_art_absence(temp.path(), &scope, &key, stamp, admission, &cancel).unwrap();
+        let positive = scope.key_for_kind(
+            &scope.parent.join("pixels.epub"),
+            EmbeddedArtKind::EpubCoverV1,
+        );
+        let entry = CacheEntry {
+            mtime: stamp.mtime_secs,
+            file_size: stamp.file_size,
+            jpeg_data: encode_thumb_webp(&image::DynamicImage::new_rgb8(2, 3), 3, 80.0)
+                .unwrap()
+                .0,
+            source_dims: Some((2, 3)),
+            layout_dims: None,
+            folder_provenance: None,
+            selection_proof: None,
+            cover: CoverIdentity::Unrotatable,
+            auto_material: AutoMaterial::NotAutomatic,
+        };
+        save_audio_art_pixels(temp.path(), &scope, &positive, &entry, admission, &cancel).unwrap();
+        let access = CatalogAccess::for_cache_dir(temp.path());
+        let deletion = access.begin_delete(CatalogDeleteOperation::All).unwrap();
+        deletion.retire_connections();
+        delete_folder_cache_under_delete(temp.path(), &scope.parent).unwrap();
+        drop(deletion);
+        let fresh = CatalogAccess::for_cache_dir(temp.path()).admit();
+        for key in [&key, &positive] {
+            assert!(matches!(
+                lookup_audio_art(temp.path(), &scope, key, stamp, fresh).unwrap(),
+                AudioArtCached::Miss
+            ));
+        }
     }
 
     #[test]

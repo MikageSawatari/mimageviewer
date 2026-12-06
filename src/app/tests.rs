@@ -22242,6 +22242,14 @@ mod phase_c_key_tests {
             None,
         );
         assert!(req.epub_pin_fallback.is_some());
+        let _unconverted = crate::pdf_loader::fail_epub_for_test(
+            &req.path,
+            crate::pdf_loader::PdfReadError::NotConverted,
+        );
+        assert!(matches!(
+            crate::thumb_loader::prepare_load_request_stamp(&req),
+            Err(crate::thumb_loader::PrepareRequestError::NotConverted)
+        ));
         let (tx, rx) = std::sync::mpsc::channel();
         crate::thumb_loader::process_load_request(
             &mut req.clone(),
@@ -22544,7 +22552,7 @@ mod folder_pane_open_nav_tests {
             precise_stamps: Default::default(),
             reconcile: None,
             auxiliary_media: Default::default(),
-            complete_audio_inventory: None,
+            complete_embedded_art_inventory: None,
             folders: Vec::new(),
             all_media: Vec::new(),
             omitted: Default::default(),
@@ -26631,7 +26639,7 @@ mod phase_c_folder_nav_history_tests {
                 auxiliary_media: Default::default(),
                 folders: Vec::new(),
                 all_media: Vec::new(),
-                complete_audio_inventory: None,
+                complete_embedded_art_inventory: None,
                 omitted: Default::default(),
             };
             for item in items {

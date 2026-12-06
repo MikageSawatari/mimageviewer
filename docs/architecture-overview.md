@@ -1,5 +1,13 @@
 # アーキテクチャ概観
 
+## 未変換 EPUB の表紙 (§1.794)
+
+`epub_cover_thumbnail` は未変換の本の自動タイルと Remote 表紙だけを生成する。
+EPUB の選択は変換 worker の `cover`、JPEG/PNG の上限付きデコードは音声と共有の
+`embedded_picture`、保存は既存 catalog の `audioart:` 名前空間を使う。
+変換済みの PDF 経路・利用者のピンや編集記録は維持する。
+[設計・検証待ち](epub-cover-thumbnail-794-plan.md) を参照。
+
 ## AI 連携の動画・音声・画像メタ情報 (§1.957、実装済み・検証待ち)
 
 コンテナ辞書の読み取りを `media_tags` へ集約し、再生の右パネルと AI 連携が共有する。

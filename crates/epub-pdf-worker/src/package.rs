@@ -6,13 +6,16 @@ use quick_xml::{
 };
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{Cursor, Read, Seek},
     path::{Component, Path},
 };
 use url::Url;
 use zip::ZipArchive;
+
+mod cover;
+pub use cover::{CoverNoneReason, CoverRule, CoverSelection, select_cover};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -344,9 +347,15 @@ fn container_path(bytes: &[u8]) -> Result<String, EpubError> {
     }
     Err(invalid("container.xml has no rootfile"))
 }
-fn encryption_is_drm(bytes: &[u8]) -> Result<bool, EpubError> {
+#[derive(Debug, Default)]
+struct EncryptionInfo {
+    drm: bool,
+    members: HashSet<String>,
+}
+fn parse_encryption(bytes: &[u8], collect_members: bool) -> Result<EncryptionInfo, EpubError> {
     let mut r = xml(bytes);
     let mut b = Vec::new();
+    let mut info = EncryptionInfo::default();
     let mut encrypted = 0;
     let mut allowed = 0;
     loop {
@@ -365,16 +374,37 @@ fn encryption_is_drm(bytes: &[u8]) -> Result<bool, EpubError> {
                 if alg != "http://www.idpf.org/2008/embedding"
                     && alg != "http://ns.adobe.com/pdf/enc#RC"
                 {
-                    return Ok(true);
+                    info.drm = true;
+                    if !collect_members {
+                        return Ok(info);
+                    }
                 }
                 allowed += 1;
+            }
+            Event::Start(e) | Event::Empty(e)
+                if collect_members && local(e.name().as_ref()) == b"CipherReference" =>
+            {
+                let a = attrs(&e, &r)?;
+                if let Some(uri) = attr(&a, "URI")
+                    && let Ok(reference) = resolve("", uri)
+                {
+                    info.members.insert(reference.path);
+                }
             }
             Event::Eof => break,
             _ => {}
         }
         b.clear();
     }
-    Ok(encrypted != allowed)
+    info.drm |= encrypted != allowed;
+    Ok(info)
+}
+fn encryption_info(bytes: &[u8]) -> Result<EncryptionInfo, EpubError> {
+    parse_encryption(bytes, true)
+}
+fn encryption_is_drm(bytes: &[u8]) -> Result<bool, EpubError> {
+    // Retain inspect's early decision and ignore attributes it never inspected.
+    Ok(parse_encryption(bytes, false)?.drm)
 }
 fn rendition_property(r: &mut Rendition, key: &str, value: &str) {
     match key {
@@ -500,32 +530,20 @@ fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
         .ok()
 }
 
-pub fn inspect_bytes(bytes: &[u8]) -> Result<Package, EpubError> {
-    let mut z =
-        ZipArchive::new(Cursor::new(bytes)).map_err(|e| invalid(format!("invalid ZIP: {e}")))?;
-    for i in 0..z.len() {
-        let f = z.by_index(i).map_err(|e| invalid(e.to_string()))?;
-        if f.is_dir() {
-            safe_directory_path(f.name())?;
-        } else {
-            safe_path(f.name())?;
-        }
-    }
-    if maybe_member(&mut z, "META-INF/rights.xml").is_some() {
-        return Err(drm("META-INF/rights.xml detected"));
-    }
-    if maybe_member(&mut z, "META-INF/license.lcpl").is_some() {
-        return Err(drm("Readium LCP license detected"));
-    }
-    if let Some(e) = maybe_member(&mut z, "META-INF/encryption.xml")
-        && encryption_is_drm(&e)?
-    {
-        return Err(drm("encrypted resource uses a DRM algorithm"));
-    }
-    let opf_path = container_path(&read_member(&mut z, "META-INF/container.xml")?)?;
-    let opf = read_member(&mut z, &opf_path)?;
-    let mut r = xml(&opf);
+struct ParsedOpf {
+    title: Option<String>,
+    creator: Option<String>,
+    rendition: Rendition,
+    opf_viewport: Option<(u32, u32)>,
+    manifest: Vec<ManifestItem>,
+    refs: Vec<(String, bool, Vec<String>)>,
+    direction: String,
+    meta_cover: Option<String>,
+}
+fn parse_opf(opf: &[u8], opf_path: &str) -> Result<ParsedOpf, EpubError> {
+    let mut r = xml(opf);
     let mut b = Vec::new();
+    let mut meta_cover = None;
     let mut title = None;
     let mut creator = None;
     let mut rendition = Rendition::default();
@@ -559,7 +577,7 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<Package, EpubError> {
                         // EPUB allows remote resources in the manifest; they are not in the
                         // archive, so they are skipped rather than treated as unsafe paths.
                         if !is_external_href(&href) {
-                            let reference = resolve(&opf_path, &href).map_err(|e| {
+                            let reference = resolve(opf_path, &href).map_err(|e| {
                                 invalid(format!("manifest item {id} href {href:?}: {e}"))
                             })?;
                             manifest.push(ManifestItem {
@@ -594,6 +612,9 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<Package, EpubError> {
                         }
                         if let Some(k) = attr(&a, "name") {
                             let v = attr(&a, "content").unwrap_or("");
+                            if k == "cover" && meta_cover.is_none() {
+                                meta_cover = Some(v.to_owned());
+                            }
                             rendition_property(&mut rendition, k, v);
                             if k == "rendition:viewport" {
                                 opf_viewport = dimensions(v);
@@ -638,6 +659,52 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<Package, EpubError> {
     if refs.is_empty() {
         return Err(invalid("empty EPUB spine"));
     }
+    Ok(ParsedOpf {
+        title,
+        creator,
+        rendition,
+        opf_viewport,
+        manifest,
+        refs,
+        direction,
+        meta_cover,
+    })
+}
+
+pub fn inspect_bytes(bytes: &[u8]) -> Result<Package, EpubError> {
+    let mut z =
+        ZipArchive::new(Cursor::new(bytes)).map_err(|e| invalid(format!("invalid ZIP: {e}")))?;
+    for i in 0..z.len() {
+        let f = z.by_index(i).map_err(|e| invalid(e.to_string()))?;
+        if f.is_dir() {
+            safe_directory_path(f.name())?;
+        } else {
+            safe_path(f.name())?;
+        }
+    }
+    if maybe_member(&mut z, "META-INF/rights.xml").is_some() {
+        return Err(drm("META-INF/rights.xml detected"));
+    }
+    if maybe_member(&mut z, "META-INF/license.lcpl").is_some() {
+        return Err(drm("Readium LCP license detected"));
+    }
+    if let Some(e) = maybe_member(&mut z, "META-INF/encryption.xml")
+        && encryption_is_drm(&e)?
+    {
+        return Err(drm("encrypted resource uses a DRM algorithm"));
+    }
+    let opf_path = container_path(&read_member(&mut z, "META-INF/container.xml")?)?;
+    let opf = read_member(&mut z, &opf_path)?;
+    let ParsedOpf {
+        title,
+        creator,
+        rendition,
+        opf_viewport,
+        manifest,
+        refs,
+        direction,
+        ..
+    } = parse_opf(&opf, &opf_path)?;
     let mut spine = Vec::new();
     for (idref, linear, props) in refs {
         let item = manifest.iter().find(|x| x.id == idref).ok_or_else(|| {

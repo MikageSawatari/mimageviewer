@@ -19,7 +19,7 @@ use std::{
 #[path = "../../../tests/support/gpu_test_group.rs"]
 mod test_gpu_group;
 
-const USAGE: &str = "usage:\n  mimageviewer-epub-pdf inspect <in.epub>\n  mimageviewer-epub-pdf convert <in.epub> <out> --work-dir <dir> [--user-data-dir <dir>] [--source-stem <original-stem>] [--progress-json] [--report <file.json>] [--timeout-secs N] [--force-iframe]\n  mimageviewer-epub-pdf batch <dir-with-epubs> <out-dir> [--timeout-secs N]";
+const USAGE: &str = "usage:\n  mimageviewer-epub-pdf inspect <in.epub>\n  mimageviewer-epub-pdf cover <in.epub>\n  mimageviewer-epub-pdf convert <in.epub> <out> --work-dir <dir> [--user-data-dir <dir>] [--source-stem <original-stem>] [--progress-json] [--report <file.json>] [--timeout-secs N] [--force-iframe]\n  mimageviewer-epub-pdf batch <dir-with-epubs> <out-dir> [--timeout-secs N]";
 struct Options {
     timeout_secs: u64,
     force_iframe: bool,
@@ -620,6 +620,14 @@ fn run() -> Result<(i32, Option<Event>), String> {
     epub_pdf_worker::webview::clear_webview_environment();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [cmd, input] if cmd == "cover" => {
+            let result = package::select_cover(Path::new(input)).map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string(&result).map_err(|e| e.to_string())?
+            );
+            Ok((0, None))
+        }
         [cmd, input] if cmd == "inspect" => match package::inspect_file(Path::new(input)) {
             Ok(p) => {
                 println!(

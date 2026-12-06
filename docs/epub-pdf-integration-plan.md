@@ -29,7 +29,7 @@
 
 ## 2. 利用者から見た挙動
 
-1. フォルダに `book.epub` があると、一覧に 1 冊の **PDF 系の本**として出る (バッジ「EPUB」)。未変換ならアイコン、変換済みなら 1 ページ目のサムネイル。
+1. フォルダに `book.epub` があると、一覧に 1 冊の **PDF 系の本**として出る (バッジ「EPUB」)。未変換なら内部の表紙画像 (決まらなければアイコン)、変換済みなら 1 ページ目のサムネイル。未変換の抽出経路は [表紙サムネイル設計](epub-cover-thumbnail-794-plan.md) を参照。
 2. EPUB を開くと、未変換なら設定に応じて確認ダイアログを表示するか省略し、変換 (進捗・キャンセル可) して開く。「無視する」では開かない。変換済みの本は「無視する」以外なら即座に開く。確認の要否は EPUB 専用の `epub_file_handling` (Ask / Convert / Ignore、既定 Ask) に従う。どの入口 (クリック・フォルダ移動・履歴・しおり・コレクション・スマートフォルダー・起動復元) から開いても同じ。
 3. 開いた後のアドレスバー・親へ戻る・次回起動の復元・履歴・しおりは、すべて `book.epub` を指す。PDF の本と同じ種類として扱われる。
 4. DRM 付き / 壊れた EPUB / WebView2 Runtime なし / タイムアウトは、それぞれ理由を明示したエラー。空の本にはしない。
@@ -204,8 +204,10 @@ EPUB を「**中身のバイト列が変換キャッシュに置いてある PDF
   (網羅 match `archive_converter.rs:316,782,977` に「呼ばれてはいけない枝」を作らないため)。`from_extension` /
   `CONVERTIBLE` も変えないので、`ConvertibleArchive` にもリモートのアーカイブ変換ジョブ (`remote_ipc/archive_job.rs:1702`) にも
   入らない。EPUB の変換結果は `archive_cache` ではなく `epub_cache` に置く (§4.4) ので、`archive_cache` の `format` 列は変えない。
-- タイルのサムネイル: 既存の `PdfFile` と同じ要求 (`pdf_page: Some(0)`、`app.rs:79426-79433`)。未変換なら `NotConverted` で
-  アイコン + 「EPUB」バッジ。**`NotConverted` を失敗としてログに積まない** (未変換は正常状態)。
+- タイルのサムネイル: 既存の `PdfFile` と同じ要求 (`pdf_page: Some(0)`、`app.rs:79426-79433`) に EPUB 自動タイルの印を付ける。
+  未変換の `NotConverted` だけは内部画像の抽出へ進み、表紙が決まらなければアイコン + 「EPUB」バッジ。
+  変換済みの PDF 経路は従来どおり。**`NotConverted` を失敗としてログに積まない** (未変換は正常状態)。
+  抽出の上限・キャッシュ・本自身の効かないピンは [表紙設計](epub-cover-thumbnail-794-plan.md) を参照。
 - 同名スキップ (D5): `skip_epub_if_pdf_exists`。stem が同じ `.epub` と `.pdf` の `PdfFile` で EPUB を隠す (§4.6)。
 - 拡張子で「PDF の本か」を判定している箇所は新設 `folder_tree::is_paged_document_path` (pdf / epub) へ寄せ、
   「実ファイルが PDF か」の問い (パスワード関連) は `is_pdf_extension` のまま残す。判明している再分類箇所:

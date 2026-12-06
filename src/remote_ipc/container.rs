@@ -857,6 +857,7 @@ pub(super) struct ContainerEngine {
     settings: Arc<crate::settings::Settings>,
     readers: Option<Arc<super::SharedReaders>>,
     raw_develop_executor: Arc<crate::raw::RawDevelopExecutor>,
+    epub_cover_io_sem: Arc<crate::io_semaphore::GlobalIoSemaphore>,
     raw_flights: Arc<RemoteRawFlights>,
     listing_settings: RemoteListingSettingsSource,
     reading_settings: RemoteReadingSettingsSource,
@@ -2892,6 +2893,9 @@ impl ContainerEngine {
                 super::raw_flights::RemoteRawFlightPolicy::s2c(),
             ),
             raw_develop_executor,
+            epub_cover_io_sem: crate::io_semaphore::GlobalIoSemaphore::process_shared(
+                settings.indexer_speed_profile.io_permits(),
+            ),
             settings: Arc::new(settings),
             readers: None,
             listing_settings,
@@ -4880,6 +4884,57 @@ impl ContainerEngine {
             current_catalog_admission(),
             &Arc::new(AtomicBool::new(false)),
         )
+    }
+
+    /// Called only by the thumbnail's typed NotConverted result, before PDF caches.
+    fn load_unconverted_epub_cover(
+        &self,
+        address: &RemoteAddress,
+        resolved: &ResolvedPath,
+        target_px: u32,
+        admission: crate::catalog::CatalogAdmission,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<LoadedImage, MediaError> {
+        let options = crate::epub_cover_thumbnail::EpubCoverThumbnailOptions {
+            thumb_px: self.settings.thumb_px,
+            thumb_quality: self.settings.thumb_quality as f32,
+            cache_dir: crate::catalog::default_cache_dir(),
+            cache_decision: crate::thumb_loader::CacheDecision::from_settings(&self.settings),
+            io_sem: Arc::clone(&self.epub_cover_io_sem),
+        };
+        match crate::epub_cover_thumbnail::generate_with_options(
+            &resolved.logical,
+            &options,
+            crate::thumb_loader::LoadSourcePolicy::CacheOrSource,
+            admission,
+            target_px,
+            &|| cancel.is_some_and(|flag| flag.load(Ordering::Acquire)),
+        ) {
+            Ok(Some(pixels)) => Ok(LoadedImage {
+                pixels: Arc::new(pixels.image),
+                auto_trim_bbox: None,
+                identity: address.clone(),
+            }),
+            Err(crate::epub_cover_thumbnail::EpubCoverThumbnailError::Canceled) => {
+                Err(media_error(
+                    MediaErrorCode::Cancelled,
+                    "サムネイル要求は取り消されました",
+                ))
+            }
+            result => {
+                if let Err(crate::epub_cover_thumbnail::EpubCoverThumbnailError::Failed(error)) =
+                    result
+                {
+                    crate::logger::log(format!(
+                        "remote EPUB cover failed {}: {error}",
+                        resolved.logical.display()
+                    ));
+                }
+                Err(pdf_read_error(
+                    crate::pdf_loader::PdfReadError::NotConverted,
+                ))
+            }
+        }
     }
 
     pub(super) fn thumbnail_admitted(
@@ -8277,10 +8332,23 @@ impl ContainerEngine {
         };
         let mut file_size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
         let paged_read = if crate::folder_tree::is_paged_document_path(&resolved.logical) {
-            Some(
-                crate::pdf_loader::resolve_read_target(&resolved.logical)
-                    .map_err(pdf_read_error)?,
-            )
+            match crate::pdf_loader::resolve_read_target(&resolved.logical) {
+                Ok(read) => Some(read),
+                Err(crate::pdf_loader::PdfReadError::NotConverted)
+                    if matches!(load_kind, RemoteImageLoadKind::Thumbnail(_))
+                        && matches!(address.subresource, RemoteSubresource::File)
+                        && is_epub_path(&resolved.logical) =>
+                {
+                    return self.load_unconverted_epub_cover(
+                        address,
+                        resolved,
+                        target_px,
+                        load_kind.admission(),
+                        external_cancel,
+                    );
+                }
+                Err(error) => return Err(pdf_read_error(error)),
+            }
         } else {
             None
         };
@@ -14584,12 +14652,158 @@ pub(super) mod tests {
         assert_eq!(resolves.take(), 1);
     }
 
+    fn save_remote_epub_cover_fixture(path: &Path, no_art: bool) {
+        let cache_dir = crate::catalog::default_cache_dir();
+        let admission = crate::catalog::CatalogAccess::for_cache_dir(&cache_dir).admit();
+        let state = crate::epub_cache::source_state(&std::fs::metadata(path).unwrap());
+        let stamp = crate::catalog::AudioArtSourceStamp {
+            mtime_secs: state.mtime_ticks as i64,
+            file_size: state.size as i64,
+        };
+        let scope = crate::catalog::AudioArtCatalogScope::new(path.parent().unwrap());
+        let key = scope.key_for_kind(path, crate::catalog::EmbeddedArtKind::EpubCoverV1);
+        if no_art {
+            crate::catalog::save_audio_art_absence(
+                &cache_dir,
+                &scope,
+                &key,
+                stamp,
+                admission,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        } else {
+            let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                64,
+                96,
+                image::Rgba([170, 40, 10, 255]),
+            ));
+            let (jpeg_data, _, _) = crate::catalog::encode_thumb_webp(&image, 96, 75.0).unwrap();
+            let entry = crate::catalog::CacheEntry {
+                mtime: stamp.mtime_secs,
+                file_size: stamp.file_size,
+                jpeg_data,
+                source_dims: Some((640, 960)),
+                layout_dims: None,
+                cover: crate::cover_identity::CoverIdentity::Unrotatable,
+                auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                folder_provenance: None,
+                selection_proof: None,
+            };
+            crate::catalog::save_audio_art_pixels(
+                &cache_dir,
+                &scope,
+                &key,
+                &entry,
+                admission,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn remote_unconverted_epub_cover_returns_cached_webp_without_pdf_rows() {
+        let _data_dir = crate::data_dir::TestDataDirGuard::new();
+        let root = tempfile::tempdir().unwrap();
+        let epub = root.path().join("unconverted-cover.epub");
+        std::fs::write(&epub, b"synthetic source").unwrap();
+        save_remote_epub_cover_fixture(&epub, false);
+        let _unconverted = crate::pdf_loader::fail_epub_for_test(
+            &epub,
+            crate::pdf_loader::PdfReadError::NotConverted,
+        );
+        let engine = ContainerEngine::new(crate::settings::Settings::default());
+        let response = engine.thumbnail(
+            &mimageviewer_ipc::ThumbnailRequest {
+                address: RemoteAddress::file(epub.to_string_lossy().into_owned()),
+                source_address: None,
+                target_px: 96,
+            },
+            &WorkerContext::without_databases(),
+        );
+        let ThumbnailResponse::Success { webp_bytes } = response else {
+            panic!("EPUB cached cover: {response:?}")
+        };
+        assert_eq!(
+            image::guess_format(&webp_bytes).unwrap(),
+            image::ImageFormat::WebP
+        );
+        let image = image::load_from_memory(&webp_bytes).unwrap().to_rgb8();
+        let pixel = image.get_pixel(0, 0);
+        assert!(pixel[0] > pixel[1] && pixel[1] > pixel[2]);
+        let parent = open_parent_catalog(&epub).unwrap();
+        assert!(
+            parent
+                .load_one("pdfthumb:unconverted-cover.epub")
+                .unwrap()
+                .is_none()
+        );
+        assert!(!crate::catalog::db_path_for(&crate::catalog::default_cache_dir(), &epub).exists());
+    }
+
+    #[test]
+    fn remote_unconverted_epub_without_cover_retains_placeholder_error() {
+        let _data_dir = crate::data_dir::TestDataDirGuard::new();
+        let root = tempfile::tempdir().unwrap();
+        let epub = root.path().join("no-cover.epub");
+        std::fs::write(&epub, b"synthetic source").unwrap();
+        save_remote_epub_cover_fixture(&epub, true);
+        let _unconverted = crate::pdf_loader::fail_epub_for_test(
+            &epub,
+            crate::pdf_loader::PdfReadError::NotConverted,
+        );
+        let engine = ContainerEngine::new(crate::settings::Settings::default());
+        let response = engine.thumbnail(
+            &mimageviewer_ipc::ThumbnailRequest {
+                address: RemoteAddress::file(epub.to_string_lossy().into_owned()),
+                source_address: None,
+                target_px: 96,
+            },
+            &WorkerContext::without_databases(),
+        );
+        let ThumbnailResponse::Error(error) = response else {
+            panic!("cover absence must remain an EPUB placeholder")
+        };
+        assert_eq!(error.message, EPUB_NOT_CONVERTED_MESSAGE);
+    }
+
+    #[test]
+    fn remote_unconverted_epub_page_thumbnail_does_not_read_cover() {
+        let _data_dir = crate::data_dir::TestDataDirGuard::new();
+        let root = tempfile::tempdir().unwrap();
+        let epub = root.path().join("page-request.epub");
+        std::fs::write(&epub, b"synthetic source").unwrap();
+        save_remote_epub_cover_fixture(&epub, false);
+        let _unconverted = crate::pdf_loader::fail_epub_for_test(
+            &epub,
+            crate::pdf_loader::PdfReadError::NotConverted,
+        );
+        let engine = ContainerEngine::new(crate::settings::Settings::default());
+        let response = engine.thumbnail(
+            &mimageviewer_ipc::ThumbnailRequest {
+                address: RemoteAddress {
+                    path: epub.to_string_lossy().into_owned(),
+                    subresource: RemoteSubresource::PdfPage { page_number: 0 },
+                },
+                source_address: None,
+                target_px: 96,
+            },
+            &WorkerContext::without_databases(),
+        );
+        let ThumbnailResponse::Error(error) = response else {
+            panic!("page request must require conversion")
+        };
+        assert_eq!(error.message, EPUB_NOT_CONVERTED_MESSAGE);
+    }
+
     #[test]
     fn remote_epub_page_render_and_thumbnail_use_converted_generation() {
         let _data_dir = crate::data_dir::TestDataDirGuard::new();
         let root = tempfile::tempdir().unwrap();
         let epub = root.path().join("cover.epub");
         std::fs::write(&epub, b"source").unwrap();
+        save_remote_epub_cover_fixture(&epub, false);
         let converted = epub.with_extension("generated.pdf");
         let pdf = minimal_remote_pdf(72, 144);
         std::fs::write(&converted, &pdf).unwrap();
