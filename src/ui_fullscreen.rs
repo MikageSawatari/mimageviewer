@@ -62530,7 +62530,7 @@ impl App {
     /// `<dirname>` に入る名前。ZIP 内画像と PDF ページは、書庫そのものではなく
     /// **書庫が置かれているフォルダ** を指す (複数フォルダを 1 か所へまとめるときの
     /// 出所を表す置換子なので、`<filename>` 側が既に書庫名を含んでいる)。
-    fn batch_export_dirname_for_idx(&self, idx: usize) -> String {
+    pub(crate) fn batch_export_dirname_for_idx(&self, idx: usize) -> String {
         match self.items.get(idx) {
             Some(GridItem::Image(path)) => Self::batch_export_dirname_for_path(path),
             Some(GridItem::ZipImage { zip_path, .. }) => {

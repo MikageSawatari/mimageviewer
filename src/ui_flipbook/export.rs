@@ -4,6 +4,9 @@ use crate::depth_export::{DepthExportEvent, DepthExportJob, DepthExportSummary};
 use crate::flipbook::export_model::{
     ExportAspect, ExportFormat, ExportOptions, ExportPlan, ExportPlayback, SourceDimensions,
 };
+#[cfg(test)]
+mod destination_tests;
+mod destination_ui;
 
 pub(super) struct Operation {
     playback: ExportPlayback,
@@ -13,7 +16,12 @@ pub(super) struct Operation {
 }
 
 pub(super) enum Phase {
-    Settings,
+    Settings {
+        error: Option<String>,
+    },
+    ChooseFolder {
+        error: Option<String>,
+    },
     ChooseOutput,
     Running {
         job: DepthExportJob,
@@ -22,12 +30,51 @@ pub(super) enum Phase {
         stopping: bool,
         started: Instant,
     },
-    Finished(Result<DepthExportSummary, String>),
+    Finished(DepthExportSummary),
 }
 
 impl Operation {
     fn plan(&self, options: &ExportOptions) -> ExportPlan {
         ExportPlan::new(self.playback, options, self.first)
+    }
+
+    fn apply_folder_selection(
+        &mut self,
+        options: &mut ExportOptions,
+        selected: Option<std::path::PathBuf>,
+    ) {
+        if let Some(path) = selected {
+            options.destination = crate::flipbook::export_model::ExportDestination::Folder { path };
+        }
+        let error = match &mut self.phase {
+            Phase::ChooseFolder { error } => error.take(),
+            _ => None,
+        };
+        self.phase = Phase::Settings { error };
+    }
+
+    fn accept_start_result(
+        &mut self,
+        result: Result<DepthExportJob, String>,
+        total: u32,
+        started: Instant,
+    ) -> Option<String> {
+        self.phase = match result {
+            Ok(job) => Phase::Running {
+                job,
+                completed: 0,
+                total,
+                stopping: false,
+                started,
+            },
+            Err(error) => {
+                self.phase = Phase::Settings {
+                    error: Some(error.clone()),
+                };
+                return Some(error);
+            }
+        };
+        None
     }
 
     pub(super) fn poll(&mut self) -> Option<(String, bool)> {
@@ -50,25 +97,28 @@ impl Operation {
                     *total = all;
                 }
                 Ok(DepthExportEvent::Cancelled) => {
-                    self.phase = Phase::Settings;
+                    self.phase = Phase::Settings { error: None };
                     return Some(("書き出しをキャンセルしました".into(), false));
                 }
                 Ok(DepthExportEvent::Finished(result)) => {
                     let notice = match &result {
-                        Ok(summary) => {
-                            (format!("保存しました: {}", summary.output.display()), false)
-                        }
+                        Ok(summary) => (completion_notice(summary), false),
                         Err(error) => (format!("書き出せませんでした: {error}"), true),
                     };
-                    self.phase = Phase::Finished(result);
+                    self.phase = match result {
+                        Ok(summary) => Phase::Finished(summary),
+                        Err(error) => Phase::Settings { error: Some(error) },
+                    };
                     return Some(notice);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => return None,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     let message =
                         "書き出し処理が終了しました。詳しくはログを確認してください。".to_owned();
-                    self.phase = Phase::Finished(Err(message.clone()));
-                    return Some((message, true));
+                    self.phase = Phase::Settings {
+                        error: Some(message.clone()),
+                    };
+                    return Some((format!("書き出せませんでした: {message}"), true));
                 }
             }
         }
@@ -100,22 +150,23 @@ pub(super) fn open(state: &mut Session, now: Instant) {
         },
         first,
         variant: state.variant,
-        phase: Phase::Settings,
+        phase: Phase::Settings { error: None },
     });
 }
 
 #[derive(Clone, Copy)]
 enum Action {
     Save,
+    ChooseFolder,
     Cancel,
     Close,
 }
 
-pub(super) fn draw(ctx: &egui::Context, state: &mut Session) {
+pub(super) fn draw(ctx: &egui::Context, state: &mut Session, options: &mut ExportOptions) {
     let Some(mut op) = state.export.take() else {
         return;
     };
-    let action = draw_operation(ctx, &mut op, &mut state.export_options);
+    let action = draw_operation(ctx, &mut op, options, &state.specs[0].export);
     let keep = match action {
         Some(Action::Close) => false,
         Some(Action::Cancel) => {
@@ -129,6 +180,14 @@ pub(super) fn draw(ctx: &egui::Context, state: &mut Session) {
         }
         Some(Action::Save) => {
             op.phase = Phase::ChooseOutput;
+            true
+        }
+        Some(Action::ChooseFolder) => {
+            let error = match &mut op.phase {
+                Phase::Settings { error } => error.take(),
+                _ => None,
+            };
+            op.phase = Phase::ChooseFolder { error };
             true
         }
         None => true,
@@ -149,6 +208,7 @@ pub(super) fn draw(ctx: &egui::Context, state: &mut Session) {
             egui::Key::ArrowDown,
             egui::Key::Home,
             egui::Key::End,
+            egui::Key::Backspace,
         ] {
             crate::keyboard_input::claim_local_key(ctx, key, true);
         }
@@ -160,6 +220,7 @@ pub(super) fn draw(ctx: &egui::Context, state: &mut Session) {
 enum View<'a> {
     Settings {
         save_enabled: bool,
+        error: Option<&'a str>,
     },
     Progress {
         completed: u32,
@@ -167,21 +228,30 @@ enum View<'a> {
         stopping: bool,
         elapsed: Duration,
     },
-    Finished(&'a Result<DepthExportSummary, String>),
+    Finished(&'a DepthExportSummary),
 }
 
 fn draw_operation(
     ctx: &egui::Context,
     op: &mut Operation,
     options: &mut ExportOptions,
+    source: &crate::flipbook::export_model::FrameExportMetadata,
 ) -> Option<Action> {
     let escape = crate::keyboard_input::app_escape_allowed(ctx)
         && !crate::keyboard_input::popup_owns_keyboard(ctx)
         && crate::keyboard_input::popup_escape_pressed(ctx);
     let view = match &op.phase {
-        Phase::Settings => View::Settings { save_enabled: true },
+        Phase::Settings { error } => View::Settings {
+            save_enabled: true,
+            error: error.as_deref(),
+        },
         Phase::ChooseOutput => View::Settings {
             save_enabled: false,
+            error: None,
+        },
+        Phase::ChooseFolder { error } => View::Settings {
+            save_enabled: false,
+            error: error.as_deref(),
         },
         Phase::Running {
             completed,
@@ -205,6 +275,7 @@ fn draw_operation(
         options,
         view,
         escape,
+        source,
     )
 }
 
@@ -231,8 +302,19 @@ pub(super) fn draw_snapshot(ctx: &egui::Context, progress: bool) {
             elapsed: Duration::ZERO,
         }
     } else {
-        View::Settings { save_enabled: true }
+        View::Settings {
+            save_enabled: true,
+            error: None,
+        }
     };
+    let source = crate::flipbook::export_model::FrameExportMetadata::new(
+        &CompositeSource::File {
+            path: "画像/連番_000.png".into(),
+        },
+        "画像/連番_000.png".into(),
+        "連番_000".into(),
+        "画像".into(),
+    );
     let _ = draw_view(
         ctx,
         playback,
@@ -241,6 +323,7 @@ pub(super) fn draw_snapshot(ctx: &egui::Context, progress: bool) {
         &mut options,
         phase,
         false,
+        &source,
     );
 }
 
@@ -252,8 +335,18 @@ fn draw_view(
     options: &mut ExportOptions,
     phase: View<'_>,
     escape: bool,
+    source: &crate::flipbook::export_model::FrameExportMetadata,
 ) -> Option<Action> {
     let mut action = None;
+    let enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+    #[cfg(windows)]
+    let enter = enter
+        || crate::key_input::pressed_key_down(ctx.viewport_id(), |edge| {
+            edge.virtual_key
+                == crate::keymap::KeyName::from_egui(egui::Key::Enter)
+                    .unwrap()
+                    .to_vk()
+        });
     let screen = ctx.content_rect();
     let dialog_id = egui::Id::unique("flipbook_export_dialog");
     let layer = egui::LayerId::new(egui::Order::Foreground, dialog_id);
@@ -278,15 +371,46 @@ fn draw_view(
                     });
                 }
             });
-            let body_height = (screen.height() - 180.0).clamp(40.0, 350.0);
+            // Reserve the actual error wrapping and action row outside the body.
+            let error_text = if let View::Settings { error, .. } = phase {
+                destination_ui::validation_error(options, source)
+                    .map(str::to_owned)
+                    .or_else(|| error.map(|message| format!("書き出せませんでした: {message}")))
+            } else {
+                None
+            };
+            let error_height = error_text.as_ref().map_or(0.0, |text| {
+                ui.painter()
+                    .layout(
+                        text.clone(),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        ui.visuals().error_fg_color,
+                        ui.available_width(),
+                    )
+                    .size()
+                    .y
+            });
+            let footer_height = ui.spacing().interact_size.y
+                + ui.spacing().item_spacing.y * 4.0
+                + error_height.max(if matches!(phase, View::Settings { .. }) {
+                    ui.text_style_height(&egui::TextStyle::Body)
+                } else {
+                    0.0
+                });
+            let body_height =
+                (screen.bottom() - ui.cursor().top() - 40.0 - footer_height).clamp(1.0, 350.0);
             ui.spacing_mut().scroll.floating_allocated_width =
                 ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_width;
-            egui::ScrollArea::vertical()
+            let _body = egui::ScrollArea::vertical()
                 .id_salt("flipbook_export_body")
                 .max_height(body_height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| match phase {
                     View::Settings { .. } => {
+                        if destination_ui::draw(ui, options, source) {
+                            action = Some(Action::ChooseFolder);
+                        }
+                        ui.separator();
                         ui.label(format!(
                             "{} 枚/秒・{}・{}",
                             playback.fps,
@@ -364,36 +488,56 @@ fn draw_view(
                             ui.label(remaining);
                         }
                     }
-                    View::Finished(result) => {
+                    View::Finished(summary) => {
                         let plan = ExportPlan::new(playback, options, first);
-                        match result {
-                            Ok(summary) => {
-                                ui.label("保存しました");
-                                ui.label(summary.output.display().to_string());
-                                if let Some(bytes) = summary.bytes {
-                                    ui.label(format!("{:.1} MB", bytes as f64 / 1_000_000.0));
-                                }
-                                ui.label(result_summary(&plan, variant));
-                                warnings(ui, &plan, summary.bytes);
+                        if summary.skipped {
+                            ui.label("同じ名前のファイルがあるため、書き出しませんでした");
+                            ui.label(summary.output.display().to_string());
+                        } else {
+                            ui.label("保存しました");
+                            ui.label(summary.output.display().to_string());
+                            if let Some(bytes) = summary.bytes {
+                                ui.label(format!("{:.1} MB", bytes as f64 / 1_000_000.0));
                             }
-                            Err(error) => {
-                                ui.colored_label(
-                                    ui.visuals().error_fg_color,
-                                    format!("書き出せませんでした: {error}"),
-                                );
-                            }
+                            ui.label(result_summary(&plan, variant));
+                            warnings(ui, &plan, summary.bytes);
                         }
                     }
                 });
+            #[cfg(test)]
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("flipbook_export_scroll_layout"),
+                    crate::test_ui::scroll_layout::ScrollLayout::from_output(&_body),
+                )
+            });
+            if let View::Settings { error, .. } = phase {
+                if let Some(message) = destination_ui::validation_error(options, source) {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
+                } else if let Some(message) = error {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        format!("書き出せませんでした: {message}"),
+                    );
+                }
+            }
             ui.separator();
             ui.horizontal_wrapped(|ui| match phase {
                 View::Settings { .. } => {
                     if ui
                         .add_enabled(
-                            matches!(phase, View::Settings { save_enabled: true }),
-                            egui::Button::new("保存先を選ぶ…"),
+                            matches!(
+                                phase,
+                                View::Settings {
+                                    save_enabled: true,
+                                    ..
+                                }
+                            ) && destination_ui::validation_error(options, source).is_none(),
+                            egui::Button::new("書き出す"),
                         )
                         .clicked()
+                        && !enter
+                        && destination_ui::validation_error(options, source).is_none()
                     {
                         action = Some(Action::Save);
                     }
@@ -434,6 +578,17 @@ fn warnings(ui: &mut egui::Ui, plan: &ExportPlan, bytes: Option<u64>) {
     }
 }
 
+fn completion_notice(summary: &DepthExportSummary) -> String {
+    if summary.skipped {
+        format!(
+            "同じ名前のファイルがあるため、書き出しませんでした: {}",
+            summary.output.display()
+        )
+    } else {
+        format!("保存しました: {}", summary.output.display())
+    }
+}
+
 fn result_summary(plan: &ExportPlan, variant: FrameVariant) -> String {
     let mut summary = plan.summary();
     if variant == FrameVariant::AiUpscaled {
@@ -458,23 +613,28 @@ impl App {
         let Some(op) = state.export.as_mut() else {
             return;
         };
+        let options = self
+            .settings
+            .flipbook_export_options
+            .get_or_insert_with(Default::default);
+        if matches!(op.phase, Phase::ChooseFolder { .. }) {
+            let directory = options.destination.directory(&state.specs[0].export);
+            let selected = rfd::FileDialog::new()
+                .set_directory(directory)
+                .pick_folder();
+            op.apply_folder_selection(options, selected);
+            ctx.request_repaint();
+            return;
+        }
         if !matches!(op.phase, Phase::ChooseOutput) {
             return;
         }
-        let plan = op.plan(&state.export_options);
-        let extension = plan.format.extension();
-        let stem = std::path::Path::new(&state.specs[0].display_name)
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let Some(output) = rfd::FileDialog::new()
-            .set_file_name(format!("{stem}_flipbook.{extension}"))
-            .add_filter(extension.to_ascii_uppercase(), &[extension])
-            .save_file()
-        else {
-            op.phase = Phase::Settings;
+        if destination_ui::validation_error(options, &state.specs[0].export).is_some() {
+            op.phase = Phase::Settings { error: None };
             return;
-        };
+        }
+        let options = options.clone();
+        let plan = op.plan(&options);
         let paths = state.specs.iter().filter_map(|spec| match &spec.source {
             CompositeSource::PdfPage { pdf_path, .. } => Some(pdf_path.as_path()),
             _ => None,
@@ -487,7 +647,9 @@ impl App {
         let request = crate::flipbook::export_worker::ExportRequest {
             specs: state.specs.clone(),
             plan: plan.clone(),
-            output,
+            directory: options.destination.directory(&state.specs[0].export),
+            template: options.template,
+            overwrite: options.overwrite,
             margin: self.settings.fullscreen_image_margin_color,
             raw: Some(crate::raw::RawDecodeContext::new(
                 self.raw_develop_executor.clone(),
@@ -504,20 +666,10 @@ impl App {
             .and_then(|workers| {
                 crate::flipbook::export_worker::start(workers, ctx.clone(), request)
             });
-        op.phase = match result {
-            Ok(job) => Phase::Running {
-                job,
-                completed: 0,
-                total: plan.total_frames(),
-                stopping: false,
-                started,
-            },
-            Err(error) => {
-                crate::logger::log(format!("[FlipbookExport] {error}"));
-                self.show_feedback_error(format!("書き出せませんでした: {error}"));
-                Phase::Finished(Err(error))
-            }
-        };
+        if let Some(error) = op.accept_start_result(result, plan.total_frames(), started) {
+            crate::logger::log(format!("[FlipbookExport] {error}"));
+            self.show_feedback_error(format!("書き出せませんでした: {error}"));
+        }
         ctx.request_repaint();
     }
 }
@@ -593,7 +745,7 @@ mod tests {
             variant: FrameVariant,
             phase: RenderPhase,
             options: ExportOptions,
-            result: Result<DepthExportSummary, String>,
+            result: DepthExportSummary,
         }
         let playback = ExportPlayback {
             count: 40,
@@ -627,7 +779,10 @@ mod tests {
                             stopping: false,
                             elapsed,
                         },
-                        RenderPhase::Settings => View::Settings { save_enabled: true },
+                        RenderPhase::Settings => View::Settings {
+                            save_enabled: true,
+                            error: None,
+                        },
                         RenderPhase::Finished => View::Finished(&fixture.result),
                     };
                     let _ = draw_view(
@@ -638,6 +793,12 @@ mod tests {
                         &mut fixture.options,
                         view,
                         false,
+                        &crate::flipbook::export_model::FrameExportMetadata {
+                            visible_source_path: "images/frame.png".into(),
+                            filename: "frame".into(),
+                            dirname: "images".into(),
+                            source_ext: "png".into(),
+                        },
                     );
                 },
                 Fixture {
@@ -647,10 +808,11 @@ mod tests {
                         elapsed,
                     },
                     options,
-                    result: Ok(DepthExportSummary {
+                    result: DepthExportSummary {
                         output: "flipbook.mp4".into(),
                         bytes: Some(1024),
-                    }),
+                        skipped: false,
+                    },
                 },
             );
         for variant in [FrameVariant::AiUpscaled, FrameVariant::Original] {

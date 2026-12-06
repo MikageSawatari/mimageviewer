@@ -3,8 +3,10 @@ use super::model::{
     FLIPBOOK_MAX_FRAMES, FLIPBOOK_SPEEDS, FlipbookMode, FlipbookOrder, flipbook_frame_at,
 };
 use crate::rotation_db::Rotation;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ExportFormat {
     #[default]
     Mp4,
@@ -29,7 +31,7 @@ impl ExportFormat {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ExportAspect {
     #[default]
     First,
@@ -59,7 +61,87 @@ impl ExportAspect {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum ExportDestination {
+    SameAsSource { subfolder: String },
+    Folder { path: PathBuf },
+}
+
+impl Default for ExportDestination {
+    fn default() -> Self {
+        Self::SameAsSource {
+            subfolder: String::new(),
+        }
+    }
+}
+
+impl ExportDestination {
+    /// Path/string work only: resolving the preview never touches the filesystem.
+    pub(crate) fn directory(&self, first: &FrameExportMetadata) -> PathBuf {
+        match self {
+            Self::SameAsSource { subfolder } => {
+                let parent = first.visible_source_path.parent().unwrap_or(Path::new(""));
+                if subfolder.is_empty() {
+                    parent.to_owned()
+                } else {
+                    parent.join(crate::capture::basename_from_text(subfolder))
+                }
+            }
+            Self::Folder { path } => path.clone(),
+        }
+    }
+}
+
+pub(crate) type FlipbookOverwrite = crate::export_batch::OverwritePolicy;
+
+/// Frozen per frame, so filtering unreadable frames also updates export naming.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FrameExportMetadata {
+    pub(crate) visible_source_path: PathBuf,
+    pub(crate) filename: String,
+    pub(crate) dirname: String,
+    pub(crate) source_ext: String,
+}
+
+impl FrameExportMetadata {
+    pub(crate) fn new(
+        source: &crate::books::CompositeSource,
+        visible_source_path: PathBuf,
+        filename: String,
+        dirname: String,
+    ) -> Self {
+        Self {
+            visible_source_path,
+            filename,
+            dirname,
+            source_ext: crate::export_batch::source_ext(source),
+        }
+    }
+
+    pub(crate) fn preview_stem(&self, template: &str) -> String {
+        crate::export_batch::preview_template_stem(
+            template,
+            &self.filename,
+            &self.dirname,
+            &self.source_ext,
+            1,
+        )
+    }
+
+    pub(crate) fn item_stem(&self, template: &str, datetime: Option<&(String, String)>) -> String {
+        crate::export_batch::template_stem(
+            template,
+            &self.filename,
+            &self.dirname,
+            &self.source_ext,
+            1,
+            datetime,
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct ExportOptions {
     pub(crate) format: ExportFormat,
     pub(crate) mp4_long_edge: u32,
@@ -67,6 +149,9 @@ pub(crate) struct ExportOptions {
     pub(crate) aspect: ExportAspect,
     /// None chooses the smallest repeat count reaching three seconds.
     pub(crate) repeats: Option<u32>,
+    pub(crate) destination: ExportDestination,
+    pub(crate) template: String,
+    pub(crate) overwrite: FlipbookOverwrite,
 }
 
 impl Default for ExportOptions {
@@ -77,6 +162,9 @@ impl Default for ExportOptions {
             gif_long_edge: 480,
             aspect: ExportAspect::First,
             repeats: None,
+            destination: ExportDestination::default(),
+            template: "<filename>_flipbook".into(),
+            overwrite: FlipbookOverwrite::Rename,
         }
     }
 }
@@ -305,6 +393,130 @@ fn canvas_size(options: &ExportOptions, first: SourceDimensions) -> [u32; 2] {
 mod tests {
     use super::super::model::{flipbook_frame_dims, flipbook_sequence};
     use super::*;
+
+    fn metadata(source: &crate::books::CompositeSource) -> FrameExportMetadata {
+        FrameExportMetadata::new(
+            source,
+            crate::export_batch::source_path(source).to_owned(),
+            "page".into(),
+            "books".into(),
+        )
+    }
+
+    #[test]
+    fn flipbook_export_options_default_and_serde_preserve_all_choices() {
+        let default = ExportOptions::default();
+        assert_eq!(
+            default.destination,
+            ExportDestination::SameAsSource {
+                subfolder: String::new()
+            }
+        );
+        assert_eq!(default.template, "<filename>_flipbook");
+        assert_eq!(default.overwrite, FlipbookOverwrite::Rename);
+        assert_eq!(
+            serde_json::from_str::<ExportOptions>("{}").unwrap(),
+            default
+        );
+        let old = serde_json::from_str::<ExportOptions>(r#"{"format":"Gif","gif_long_edge":320}"#)
+            .unwrap();
+        assert_eq!(old.format, ExportFormat::Gif);
+        assert_eq!(old.gif_long_edge, 320);
+        assert_eq!(old.destination, default.destination);
+        for overwrite in [
+            FlipbookOverwrite::Rename,
+            FlipbookOverwrite::Skip,
+            FlipbookOverwrite::Replace,
+        ] {
+            let options = ExportOptions {
+                format: ExportFormat::Gif,
+                aspect: ExportAspect::FourFive,
+                mp4_long_edge: 1920,
+                gif_long_edge: 720,
+                repeats: Some(7),
+                destination: ExportDestination::Folder {
+                    path: "C:/output".into(),
+                },
+                template: "<dirname>_<filename>_<num:2>".into(),
+                overwrite,
+            };
+            assert_eq!(
+                serde_json::from_str::<ExportOptions>(&serde_json::to_string(&options).unwrap())
+                    .unwrap(),
+                options
+            );
+        }
+    }
+
+    #[test]
+    fn flipbook_export_directories_follow_each_source_and_sanitize_subfolder() {
+        use crate::books::CompositeSource;
+        let sources = [
+            CompositeSource::File {
+                path: "C:/images/page.PNG".into(),
+            },
+            CompositeSource::ZipEntry {
+                zip_path: "C:/books/book.zip".into(),
+                entry_name: "pages/page.JPEG".into(),
+            },
+            CompositeSource::PdfPage {
+                pdf_path: "C:/docs/book.pdf".into(),
+                page_num: 2,
+                password: None,
+            },
+        ];
+        for source in sources {
+            let first = metadata(&source);
+            let parent = crate::export_batch::source_path(&source).parent().unwrap();
+            assert_eq!(ExportDestination::default().directory(&first), parent);
+            let subfolder = "bad/:*?name";
+            assert_eq!(
+                ExportDestination::SameAsSource {
+                    subfolder: subfolder.into()
+                }
+                .directory(&first),
+                parent.join(crate::capture::basename_from_text(subfolder))
+            );
+            let folder = PathBuf::from("D:/output");
+            assert_eq!(
+                ExportDestination::Folder {
+                    path: folder.clone()
+                }
+                .directory(&first),
+                folder
+            );
+        }
+    }
+
+    #[test]
+    fn flipbook_export_metadata_tokens_use_first_retained_frame() {
+        let first = metadata(&crate::books::CompositeSource::File {
+            path: "C:/first/a.gif".into(),
+        });
+        let mut second = metadata(&crate::books::CompositeSource::File {
+            path: "D:/second/b.JPG".into(),
+        });
+        second.filename = "b".into();
+        let mut retained = vec![first, second];
+        retained.remove(0);
+        let first = &retained[0];
+        assert_eq!(
+            ExportDestination::default().directory(first),
+            PathBuf::from("D:/second")
+        );
+        assert_eq!(
+            first.preview_stem("<dirname>_<filename>_<num>_<num:2>_<ext>.<ext>"),
+            "books_b_0001_01_jpg"
+        );
+        assert_eq!(first.preview_stem("<date>_<time>.<ext>"), "<date>_<time>");
+        assert_eq!(
+            first.item_stem(
+                "<date>_<time>_<num>.<ext>",
+                Some(&("20261206".into(), "123456".into()))
+            ),
+            "20261206_123456_0001"
+        );
+    }
 
     fn playback(count: usize, fps: u32, mode: FlipbookMode) -> ExportPlayback {
         ExportPlayback {

@@ -80,9 +80,15 @@ fn harness(count: usize) -> Harness<'static, Fixture> {
                     fixture.discard_once = false;
                     ui.ctx().request_discard("AI preparation Escape replay");
                 }
-                fixture
-                    .closes
-                    .push(ui_flipbook(ui.ctx(), state, fixture.now, [0; 3], 0, 1));
+                fixture.closes.push(ui_flipbook(
+                    ui.ctx(),
+                    state,
+                    fixture.now,
+                    [0; 3],
+                    0,
+                    1,
+                    &mut Default::default(),
+                ));
             },
             Fixture {
                 state: None,

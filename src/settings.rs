@@ -5945,6 +5945,8 @@ pub struct Settings {
     pub(crate) flipbook_mode: crate::flipbook::model::FlipbookMode,
     #[serde(default)]
     pub(crate) flipbook_order: crate::flipbook::model::FlipbookOrder,
+    #[serde(default)]
+    pub(crate) flipbook_export_options: Option<crate::flipbook::export_model::ExportOptions>,
 
     // ── クリップボード取り込み ──────────────────────────────────
     /// 起動中の画像コピーを自動保存する。既定 OFF。
@@ -8898,6 +8900,7 @@ impl Default for Settings {
             flipbook_fps: default_flipbook_fps(),
             flipbook_mode: crate::flipbook::model::FlipbookMode::default(),
             flipbook_order: crate::flipbook::model::FlipbookOrder::default(),
+            flipbook_export_options: None,
             slideshow_continuous_wait_secs: default_slideshow_continuous_wait_secs(),
             slideshow_continuous_scroll_secs: default_slideshow_continuous_scroll_secs(),
             slideshow_continuous_scroll_percent: default_slideshow_continuous_scroll_percent(),

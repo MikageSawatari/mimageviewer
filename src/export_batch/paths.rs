@@ -104,6 +104,32 @@ impl OutputKey {
     fn from_path(path: &Path) -> Self {
         Self(path.to_string_lossy().to_lowercase())
     }
+
+    fn canonical(path: &Path) -> std::io::Result<Self> {
+        path.canonicalize().map(|path| Self::from_path(&path))
+    }
+}
+
+/// Worker-only source protection, shared with image export's reservation keys.
+pub(crate) fn protect_source_output<'a>(
+    sources: impl IntoIterator<Item = &'a Path>,
+    output: &Path,
+) -> Result<(), String> {
+    let protected = sources
+        .into_iter()
+        .map(|path| {
+            OutputKey::canonical(path)
+                .map_err(|error| format!("元ファイルを確認できません: {}: {error}", path.display()))
+        })
+        .collect::<Result<HashSet<_>, _>>()?;
+    if output.exists() {
+        let existing = OutputKey::canonical(output)
+            .map_err(|error| format!("保存先を確認できません: {}: {error}", output.display()))?;
+        if protected.contains(&existing) {
+            return Err("元ファイルは上書きしません".into());
+        }
+    }
+    Ok(())
 }
 
 pub(super) enum Target {
@@ -130,10 +156,10 @@ impl OutputReservation {
     pub fn protect_sources(&mut self, items: &[BatchExportItem]) -> Result<(), String> {
         for item in items {
             let path = super::source_path(&item.source);
-            let canonical = path.canonicalize().map_err(|error| {
+            let key = OutputKey::canonical(path).map_err(|error| {
                 format!("元ファイルを確認できません: {}: {error}", path.display())
             })?;
-            self.protected.insert(OutputKey::from_path(&canonical));
+            self.protected.insert(key);
         }
         Ok(())
     }
@@ -181,10 +207,8 @@ impl OutputReservation {
                     replace: false,
                 });
             }
-            let existing = path
-                .canonicalize()
+            let existing_key = OutputKey::canonical(&path)
                 .map_err(|e| format!("保存先を確認できません: {}: {e}", path.display()))?;
-            let existing_key = OutputKey::from_path(&existing);
             if self.claimed.contains(&existing_key) {
                 continue;
             }
@@ -215,5 +239,41 @@ impl OutputReservation {
             .map_err(|e| format!("出力したファイルを確認できません: {}: {e}", path.display()))?;
         self.claimed.insert(OutputKey::from_path(&canonical));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod shared_source_tests {
+    use super::*;
+
+    #[test]
+    fn flipbook_export_source_protection_matches_canonical_image_export_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("Source.GIF");
+        std::fs::write(&source, b"original").unwrap();
+        let child = temp.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        let aliased = child.join("..").join("Source.GIF");
+        assert_eq!(
+            protect_source_output([source.as_path()], &aliased).unwrap_err(),
+            "元ファイルは上書きしません"
+        );
+        assert_eq!(
+            OutputKey::canonical(&source).unwrap(),
+            OutputKey::canonical(&aliased).unwrap()
+        );
+        // The output key is case-insensitive even if a case-sensitive test FS is used.
+        assert_eq!(
+            OutputKey::from_path(Path::new("C:/BOOK/Page.GIF")),
+            OutputKey::from_path(Path::new("c:/book/page.gif"))
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            protect_source_output([source.as_path()], &source.with_file_name("source.gif"))
+                .unwrap_err(),
+            "元ファイルは上書きしません"
+        );
+        assert!(protect_source_output([source.as_path()], &temp.path().join("new.gif")).is_ok());
+        assert_eq!(std::fs::read(source).unwrap(), b"original");
     }
 }

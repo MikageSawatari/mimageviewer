@@ -1,5 +1,6 @@
 //! A session owns one bounded result channel; AI preparation is strictly serial.
 use super::ai::{AiFrameError, FlipbookAi};
+pub(crate) use super::export_model::FrameExportMetadata;
 use super::model::flipbook_frame_dims;
 use crate::books::CompositeSource;
 use crate::pdf_passwords::PdfPasswordSnapshot;
@@ -18,6 +19,7 @@ pub(crate) const FLIPBOOK_MAX_WORKERS: usize = 4;
 #[derive(Clone)]
 pub(crate) struct FlipbookFrameSpec {
     pub(crate) source: CompositeSource,
+    pub(crate) export: FrameExportMetadata,
     pub(crate) rotation: Rotation,
     pub(crate) display_name: String,
     pub(crate) grid_position: Option<(usize, u64)>,
@@ -511,6 +513,14 @@ mod tests {
     fn specs(n: usize) -> Arc<[FlipbookFrameSpec]> {
         (0..n)
             .map(|index| FlipbookFrameSpec {
+                export: FrameExportMetadata::new(
+                    &CompositeSource::File {
+                        path: format!("{index}.png").into(),
+                    },
+                    format!("{index}.png").into(),
+                    index.to_string(),
+                    String::new(),
+                ),
                 source: CompositeSource::File {
                     path: format!("{index}.png").into(),
                 },
@@ -538,6 +548,12 @@ mod tests {
                     .save(&path)
                     .unwrap();
                 FlipbookFrameSpec {
+                    export: FrameExportMetadata::new(
+                        &CompositeSource::File { path: path.clone() },
+                        path.clone(),
+                        index.to_string(),
+                        String::new(),
+                    ),
                     source: CompositeSource::File { path },
                     rotation: if index == 2 {
                         Rotation::Cw90
@@ -800,6 +816,12 @@ mod tests {
             },
             || {
                 let spec = FlipbookFrameSpec {
+                    export: FrameExportMetadata {
+                        visible_source_path: "missing-flipbook-priority-fixture.pdf".into(),
+                        filename: "fixture p1".into(),
+                        dirname: String::new(),
+                        source_ext: "pdf".into(),
+                    },
                     source: CompositeSource::PdfPage {
                         pdf_path: "missing-flipbook-priority-fixture.pdf".into(),
                         page_num: 0,
@@ -860,6 +882,12 @@ mod tests {
                     Rotation::Cw270,
                 ] {
                     let spec = FlipbookFrameSpec {
+                        export: FrameExportMetadata {
+                            visible_source_path: "missing-flipbook-shared-loader.pdf".into(),
+                            filename: "fixture p1".into(),
+                            dirname: String::new(),
+                            source_ext: "pdf".into(),
+                        },
                         source: CompositeSource::PdfPage {
                             pdf_path: "missing-flipbook-shared-loader.pdf".into(),
                             page_num: 0,

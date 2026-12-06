@@ -1000,6 +1000,7 @@ fn depth_main_window_export_real_root_modal_owns_all_phases_and_reopen_inputs() 
                         crate::depth_export::DepthExportSummary {
                             output: "root_3d.mp4".into(),
                             bytes: Some(1024),
+                            skipped: false,
                         },
                     )))
                     .unwrap();

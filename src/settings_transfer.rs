@@ -792,6 +792,7 @@ preferences_policy! {
         combine_options => "環境設定外で管理する結合の前回値 (PC 固有パスを含む)";
         combine_presets => "環境設定外で管理する結合のプリセット (PC 固有パスを含む)";
         export_batch_options => "環境設定外で管理する一括書き出しの前回値 (PC 固有パスを含む)";
+        flipbook_export_options => "環境設定外で管理するパラパラ再生の書き出しの前回値 (PC 固有パスを含む)";
         export_batch_presets => "環境設定外で管理する一括書き出しのプリセット (保存先・ロゴの PC 固有パスを含む)";
         export_batch_scale => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         sns_split_target => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";

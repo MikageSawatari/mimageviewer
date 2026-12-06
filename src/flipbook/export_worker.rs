@@ -9,7 +9,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use super::ai::FlipbookAi;
-use super::export_model::{ExportFormat, ExportPlan};
+use super::export_model::{ExportFormat, ExportPlan, FlipbookOverwrite};
 use super::worker::{FlipbookFrameSpec, load_rotated_frame};
 use crate::depth_export::{DepthExportJob, DepthExportWorkers, ExportFailure};
 use crate::pdf_passwords::PdfPasswordSnapshot;
@@ -23,7 +23,9 @@ const MAX_DECODERS: usize = 4;
 pub(crate) struct ExportRequest {
     pub(crate) specs: Arc<[FlipbookFrameSpec]>,
     pub(crate) plan: ExportPlan,
-    pub(crate) output: PathBuf,
+    pub(crate) directory: PathBuf,
+    pub(crate) template: String,
+    pub(crate) overwrite: FlipbookOverwrite,
     pub(crate) margin: [u8; 3],
     pub(crate) raw: Option<crate::raw::RawDecodeContext>,
     pub(crate) pdf_passwords: PdfPasswordSnapshot,
@@ -36,91 +38,163 @@ pub(crate) fn start(
     ctx: egui::Context,
     request: ExportRequest,
 ) -> Result<DepthExportJob, String> {
-    workers.spawn(
-        ctx,
-        egui::ViewportId::ROOT,
-        request.output.clone(),
-        move |cancel, progress| {
-            let start = Instant::now();
-            let result = (|| {
-                check_cancel(cancel)?;
-                // Resolve the frozen passwords once, before the scoped page fan-out.
-                let passwords = request.pdf_passwords.resolve();
-                let load = |step, child_cancel: &Arc<AtomicBool>| {
-                    let index = request.plan.frame_index(step);
-                    let spec = request
-                        .specs
-                        .get(index)
-                        .ok_or_else(|| "書き出すコマが見つかりません".to_owned())?;
-                    let long_edge = request.plan.size[0].max(request.plan.size[1]).min(4096);
-                    let decoded = if let Some(ai) = request.ai.as_ref() {
-                        super::ai::load_rotated_frame(
-                            spec,
-                            &passwords,
-                            long_edge,
-                            request.raw.as_ref(),
-                            child_cancel,
-                            ai,
-                            |size| size,
-                        )
-                        .map(|loaded| loaded.frame)
-                        .map_err(|error| match error {
-                            super::ai::AiFrameError::Decode(error) => {
-                                format!("{} を読み込めませんでした: {error}", spec.display_name)
-                            }
-                            super::ai::AiFrameError::Ai(error) => {
-                                format!("{} の AI 拡大に失敗しました: {error}", spec.display_name)
-                            }
-                        })
-                    } else {
-                        load_rotated_frame(
-                            spec,
-                            &passwords,
-                            long_edge,
-                            request.raw.as_ref(),
-                            child_cancel,
-                            |size| size,
-                        )
-                        .map_err(|error| {
+    workers.spawn_publishing(ctx, egui::ViewportId::ROOT, move |cancel, progress| {
+        let start = Instant::now();
+        let result = (|| {
+            check_cancel(cancel)?;
+            create_output_directory(&request.directory)?;
+            let stem = request_stem(&request)?;
+            let output = request
+                .directory
+                .join(format!("{stem}.{}", request.plan.format.extension()));
+            protect_output(
+                &output,
+                request.overwrite,
+                request.specs.iter().flat_map(|spec| {
+                    [
+                        crate::export_batch::source_path(&spec.source),
+                        spec.export.visible_source_path.as_path(),
+                    ]
+                }),
+            )?;
+            if request.overwrite == FlipbookOverwrite::Skip && output.exists() {
+                return Ok((output, true));
+            }
+            // Resolve the frozen passwords once, before the scoped page fan-out.
+            let passwords = request.pdf_passwords.resolve();
+            let load = |step, child_cancel: &Arc<AtomicBool>| {
+                let index = request.plan.frame_index(step);
+                let spec = request
+                    .specs
+                    .get(index)
+                    .ok_or_else(|| "書き出すコマが見つかりません".to_owned())?;
+                let long_edge = request.plan.size[0].max(request.plan.size[1]).min(4096);
+                let decoded = if let Some(ai) = request.ai.as_ref() {
+                    super::ai::load_rotated_frame(
+                        spec,
+                        &passwords,
+                        long_edge,
+                        request.raw.as_ref(),
+                        child_cancel,
+                        ai,
+                        |size| size,
+                    )
+                    .map(|loaded| loaded.frame)
+                    .map_err(|error| match error {
+                        super::ai::AiFrameError::Decode(error) => {
                             format!("{} を読み込めませんでした: {error}", spec.display_name)
-                        })
-                    }?;
-                    Ok(fit_canvas(decoded.rgba, request.plan.size, request.margin))
-                };
-                if request.ai.is_some() {
-                    encode_with_workers(&request.output, &request.plan, cancel, 1, load, progress)
+                        }
+                        super::ai::AiFrameError::Ai(error) => {
+                            format!("{} の AI 拡大に失敗しました: {error}", spec.display_name)
+                        }
+                    })
                 } else {
-                    encode(&request.output, &request.plan, cancel, load, progress)
-                }
-            })();
-            let bytes = if result.is_ok() {
-                std::fs::metadata(&request.output)
-                    .ok()
-                    .map(|file| file.len())
-            } else {
-                None
+                    load_rotated_frame(
+                        spec,
+                        &passwords,
+                        long_edge,
+                        request.raw.as_ref(),
+                        child_cancel,
+                        |size| size,
+                    )
+                    .map_err(|error| {
+                        format!("{} を読み込めませんでした: {error}", spec.display_name)
+                    })
+                }?;
+                Ok(fit_canvas(decoded.rgba, request.plan.size, request.margin))
             };
-            crate::perf::event(
-                "flipbook",
-                "export",
-                None,
-                0,
-                &[
-                    ("format", request.plan.format.label().into()),
-                    ("size", serde_json::json!(request.plan.size)),
-                    ("L", request.plan.steps.into()),
-                    ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-                    ("bytes", serde_json::json!(bytes)),
-                    ("success", result.is_ok().into()),
-                    (
-                        "cancelled",
-                        matches!(result, Err(ExportFailure::Cancelled)).into(),
-                    ),
-                ],
-            );
-            result
-        },
-    )
+            let decoder_workers = if request.ai.is_some() {
+                1
+            } else {
+                decoder_count()
+            };
+            encode_with_workers(
+                &output,
+                &request.plan,
+                request.overwrite,
+                cancel,
+                decoder_workers,
+                load,
+                progress,
+                &|| {},
+            )
+        })();
+        let bytes = result.as_ref().ok().and_then(|(output, skipped)| {
+            (!*skipped)
+                .then(|| std::fs::metadata(output).ok().map(|file| file.len()))
+                .flatten()
+        });
+        crate::perf::event(
+            "flipbook",
+            "export",
+            None,
+            0,
+            &[
+                ("format", request.plan.format.label().into()),
+                ("size", serde_json::json!(request.plan.size)),
+                ("L", request.plan.steps.into()),
+                ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
+                ("bytes", serde_json::json!(bytes)),
+                (
+                    "output",
+                    serde_json::json!(result.as_ref().ok().map(|(path, _)| path)),
+                ),
+                (
+                    "skipped",
+                    result.as_ref().is_ok_and(|(_, skipped)| *skipped).into(),
+                ),
+                ("success", result.is_ok().into()),
+                (
+                    "cancelled",
+                    matches!(result, Err(ExportFailure::Cancelled)).into(),
+                ),
+            ],
+        );
+        result
+    })
+}
+
+fn request_stem(request: &ExportRequest) -> Result<String, ExportFailure> {
+    let first = request
+        .specs
+        .first()
+        .ok_or_else(|| "書き出すコマが見つかりません".to_owned())?;
+    let datetime = if request.template.contains("<date>") || request.template.contains("<time>") {
+        let modified = std::fs::metadata(crate::export_batch::source_path(&first.source))
+            .and_then(|metadata| metadata.modified())
+            .map_err(|error| format!("元の更新日時を取得できません: {error}"))?;
+        Some(crate::export_batch::local_datetime(modified)?)
+    } else {
+        None
+    };
+    Ok(first.export.item_stem(&request.template, datetime.as_ref()))
+}
+
+fn create_output_directory(directory: &Path) -> Result<(), ExportFailure> {
+    std::fs::create_dir_all(directory).map_err(|error| {
+        format!(
+            "保存先フォルダを作成できません: {}: {error}",
+            directory.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn protect_output<'a>(
+    output: &Path,
+    overwrite: FlipbookOverwrite,
+    sources: impl IntoIterator<Item = &'a Path>,
+) -> Result<(), ExportFailure> {
+    if overwrite == FlipbookOverwrite::Replace {
+        crate::export_batch::protect_source_output(sources, output)?;
+    }
+    Ok(())
+}
+
+fn decoder_count() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(MAX_DECODERS)
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<(), ExportFailure> {
@@ -257,28 +331,40 @@ fn fit_canvas(rgba: image::RgbaImage, size: [u32; 2], margin: [u8; 3]) -> image:
     canvas
 }
 
+#[cfg(test)]
 fn encode(
     output: &Path,
     plan: &ExportPlan,
     cancel: &AtomicBool,
     load: impl Fn(u32, &Arc<AtomicBool>) -> Result<image::RgbaImage, String> + Sync,
     progress: &dyn Fn(u32, u32),
-) -> Result<(), ExportFailure> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(MAX_DECODERS);
-    encode_with_workers(output, plan, cancel, workers, load, progress)
+) -> Result<(PathBuf, bool), ExportFailure> {
+    encode_with_workers(
+        output,
+        plan,
+        FlipbookOverwrite::Rename,
+        cancel,
+        decoder_count(),
+        load,
+        progress,
+        &|| {},
+    )
 }
 
 fn encode_with_workers(
     output: &Path,
     plan: &ExportPlan,
+    overwrite: FlipbookOverwrite,
     cancel: &AtomicBool,
     workers: usize,
     load: impl Fn(u32, &Arc<AtomicBool>) -> Result<image::RgbaImage, String> + Sync,
     progress: &dyn Fn(u32, u32),
-) -> Result<(), ExportFailure> {
+    before_publish: &dyn Fn(),
+) -> Result<(PathBuf, bool), ExportFailure> {
     check_cancel(cancel)?;
+    if overwrite == FlipbookOverwrite::Skip && output.exists() {
+        return Ok((output.to_owned(), true));
+    }
     let total = plan.total_frames();
     progress(0, total);
     match plan.format {
@@ -304,7 +390,23 @@ fn encode_with_workers(
                 }
                 Ok(())
             })?;
-            writer.finish(cancel)?;
+            before_publish();
+            match overwrite {
+                FlipbookOverwrite::Rename => Ok((
+                    writer.finish_unique(
+                        output.parent().unwrap(),
+                        output.file_stem().unwrap().to_str().unwrap(),
+                        plan.format.extension(),
+                        cancel,
+                    )?,
+                    false,
+                )),
+                FlipbookOverwrite::Skip => Ok((output.to_owned(), !writer.finish_skip(cancel)?)),
+                FlipbookOverwrite::Replace => {
+                    writer.finish(cancel)?;
+                    Ok((output.to_owned(), false))
+                }
+            }
         }
         ExportFormat::Gif => {
             let partial = PartialOutput::new(output)?;
@@ -332,10 +434,27 @@ fn encode_with_workers(
             std::io::Write::flush(&mut buffer).map_err(|e| e.to_string())?;
             drop(buffer);
             check_cancel(cancel)?;
-            partial.commit(output, true, cancel)?;
+            before_publish();
+            match overwrite {
+                FlipbookOverwrite::Rename => Ok((
+                    partial.commit_unique(
+                        output.parent().unwrap(),
+                        output.file_stem().unwrap().to_str().unwrap(),
+                        plan.format.extension(),
+                        cancel,
+                    )?,
+                    false,
+                )),
+                FlipbookOverwrite::Skip => {
+                    Ok((output.to_owned(), !partial.commit_skip(output, cancel)?))
+                }
+                FlipbookOverwrite::Replace => {
+                    partial.commit(output, true, cancel)?;
+                    Ok((output.to_owned(), false))
+                }
+            }
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -421,12 +540,20 @@ mod tests {
                     rotation: crate::rotation_db::Rotation::Cw90,
                     display_name: "source.png".into(),
                     grid_position: None,
+                    export: super::super::worker::FrameExportMetadata {
+                        visible_source_path: directory.join("source.png"),
+                        filename: "source".into(),
+                        dirname: "source-dir".into(),
+                        source_ext: "png".into(),
+                    },
                 };
                 3
             ]
             .into(),
             plan,
-            output: directory.join(format!("result.{}", format.extension())),
+            directory: directory.to_owned(),
+            template: "result".into(),
+            overwrite: FlipbookOverwrite::Rename,
             margin: [0; 3],
             raw: None,
             pdf_passwords: Default::default(),
@@ -453,6 +580,237 @@ mod tests {
                 Err(error) => panic!("missing export terminal: {error}"),
             }
         }
+    }
+
+    fn publication_policy_cases(format: ExportFormat) {
+        // Exercise the production request boundary and the process owner's summary.
+        let directory = tempfile::tempdir().unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let request = ai_request(
+            directory.path(),
+            format,
+            false,
+            active.clone(),
+            calls.clone(),
+        );
+        let original = directory
+            .path()
+            .join(format!("result.{}", format.extension()));
+        std::fs::write(&original, b"original destination").unwrap();
+        let mut owner = crate::depth_export::DepthExportProcessOwner::default();
+        let job = start(&owner.client(), egui::Context::default(), request).unwrap();
+        let summary = wait_export(&job).unwrap();
+        assert_eq!(
+            summary.output,
+            directory
+                .path()
+                .join(format!("result_1.{}", format.extension()))
+        );
+        assert!(!summary.skipped);
+        assert_eq!(
+            summary.bytes,
+            Some(std::fs::metadata(&summary.output).unwrap().len())
+        );
+        assert!(summary.bytes.unwrap() > 0);
+        assert_eq!(std::fs::read(&original).unwrap(), b"original destination");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        owner.shutdown_and_join();
+
+        // A deterministic publishing hook models another writer creating the
+        // destination after the early Skip check and before the atomic commit.
+        for case in 0..7 {
+            let directory = tempfile::tempdir().unwrap();
+            let source = directory.path().join("source.png");
+            std::fs::write(&source, b"source").unwrap();
+            let destination_directory = match case {
+                4 => directory.path().join("new").join("nested"),
+                5 => source.join("cannot-create"),
+                6 => {
+                    let child = directory.path().join("child");
+                    std::fs::create_dir(&child).unwrap();
+                    child.join("..")
+                }
+                _ => directory.path().to_owned(),
+            };
+            let output = destination_directory.join(format!("result.{}", format.extension()));
+            let overwrite = match case {
+                0 | 6 => FlipbookOverwrite::Replace,
+                _ => FlipbookOverwrite::Skip,
+            };
+            if matches!(case, 0 | 1 | 6) {
+                std::fs::write(&output, b"original destination").unwrap();
+            }
+            // The protected destination is deliberately the second source and
+            // reaches the same file through a different path spelling.
+            let protected = if case == 6 {
+                Some(
+                    directory
+                        .path()
+                        .join(format!("result.{}", format.extension())),
+                )
+            } else {
+                None
+            };
+            let calls = Arc::new(AtomicUsize::new(0));
+            let decoded = calls.clone();
+            let owned_output = output.clone();
+            let plan = plan(format, 12);
+            let mut owner = crate::depth_export::DepthExportProcessOwner::default();
+            let job = owner
+                .client()
+                .spawn_publishing(
+                    egui::Context::default(),
+                    egui::ViewportId::ROOT,
+                    move |cancel, progress| {
+                        create_output_directory(&destination_directory)?;
+                        protect_output(
+                            &owned_output,
+                            overwrite,
+                            std::iter::once(source.as_path()).chain(protected.as_deref()),
+                        )?;
+                        encode_with_workers(
+                            &owned_output,
+                            &plan,
+                            overwrite,
+                            cancel,
+                            2,
+                            |step, _| {
+                                decoded.fetch_add(1, Ordering::SeqCst);
+                                Ok(pixels(plan.size, step))
+                            },
+                            progress,
+                            &|| {
+                                if case == 2 {
+                                    std::fs::write(&owned_output, b"race winner").unwrap();
+                                }
+                            },
+                        )
+                    },
+                )
+                .unwrap();
+            let result = wait_export(&job);
+            match case {
+                5 => {
+                    assert!(
+                        matches!(result, Err(error) if error.contains("保存先フォルダを作成できません"))
+                    );
+                    assert_eq!(calls.load(Ordering::SeqCst), 0);
+                    assert!(!output.exists());
+                    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+                }
+                6 => {
+                    assert!(
+                        matches!(result, Err(error) if error.contains("元ファイルは上書きしません"))
+                    );
+                    assert_eq!(calls.load(Ordering::SeqCst), 0);
+                    assert_eq!(std::fs::read(&output).unwrap(), b"original destination");
+                    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 3);
+                }
+                _ => {
+                    let summary = result.unwrap();
+                    assert_eq!(summary.output, output);
+                    assert_eq!(summary.skipped, matches!(case, 1 | 2));
+                    if summary.skipped {
+                        assert!(summary.bytes.is_none());
+                        let expected: &[u8] = if case == 1 {
+                            b"original destination"
+                        } else {
+                            b"race winner"
+                        };
+                        assert_eq!(std::fs::read(&output).unwrap(), expected);
+                    } else {
+                        assert_eq!(
+                            summary.bytes,
+                            Some(std::fs::metadata(&output).unwrap().len())
+                        );
+                        assert!(summary.bytes.unwrap() > 0);
+                        assert_ne!(std::fs::read(&output).unwrap(), b"original destination");
+                    }
+                    assert_eq!(calls.load(Ordering::SeqCst), if case == 1 { 0 } else { 3 });
+                    assert_eq!(
+                        std::fs::read_dir(output.parent().unwrap()).unwrap().count(),
+                        if case == 4 { 1 } else { 2 }
+                    );
+                }
+            }
+            assert_eq!(
+                std::fs::read(directory.path().join("source.png")).unwrap(),
+                b"source"
+            );
+            owner.shutdown_and_join();
+        }
+    }
+
+    #[test]
+    fn flipbook_export_gif_publication_policy_results_and_preflight() {
+        publication_policy_cases(ExportFormat::Gif);
+    }
+
+    #[test]
+    fn flipbook_export_mp4_publication_policy_results_and_preflight() {
+        publication_policy_cases(ExportFormat::Mp4);
+    }
+
+    #[test]
+    fn flipbook_export_date_time_uses_current_first_decoding_source_modification_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut request = ai_request(
+            directory.path(),
+            ExportFormat::Gif,
+            false,
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        request.template = "<filename>_<date>_<time>.<ext>".into();
+        let original = directory.path().join("original.rar");
+        std::fs::write(&original, b"original archive").unwrap();
+        let modified = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&original)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        let decoding_source = directory.path().join("first-cache.png");
+        std::fs::write(&decoding_source, b"cached source").unwrap();
+        let decoding_modified =
+            std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_650_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&decoding_source)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(decoding_modified))
+            .unwrap();
+        let specs = Arc::make_mut(&mut request.specs);
+        specs[0].source = crate::books::CompositeSource::File {
+            path: decoding_source,
+        };
+        specs[0].export.visible_source_path = original;
+        specs[0].export.filename = "original-image".into();
+        let datetime = crate::export_batch::local_datetime(decoding_modified).unwrap();
+        assert_ne!(
+            datetime,
+            crate::export_batch::local_datetime(modified).unwrap()
+        );
+        assert_eq!(
+            request_stem(&request).unwrap(),
+            format!("original-image_{}_{}", datetime.0, datetime.1)
+        );
+        // A preparation pass can remove the old first frame. The worker reads
+        // the surviving first spec's name and timestamp rather than freezing either.
+        request.specs = request.specs[1..].to_vec().into();
+        let source_modified =
+            std::fs::metadata(crate::export_batch::source_path(&request.specs[0].source))
+                .unwrap()
+                .modified()
+                .unwrap();
+        let datetime = crate::export_batch::local_datetime(source_modified).unwrap();
+        assert_eq!(
+            request_stem(&request).unwrap(),
+            format!("source_{}_{}", datetime.0, datetime.1)
+        );
     }
 
     #[test]
@@ -513,7 +871,9 @@ mod tests {
                     active.clone(),
                     calls.clone(),
                 );
-                let output = request.output.clone();
+                let output = request
+                    .directory
+                    .join(format!("result.{}", format.extension()));
                 if existing {
                     std::fs::write(&output, b"original").unwrap();
                 }
