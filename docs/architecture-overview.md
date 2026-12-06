@@ -1,5 +1,15 @@
 # アーキテクチャ概観
 
+## 動画アップスケールの失敗・復号・作業データの所有 (§1.984 / §1.1001)
+
+`video::upscale::paths` が manifest のファイル名による作業フォルダの所有判定を一元化する。
+完了・中止・明示削除と開始前／登録前の worker が同じ判定を使い、内容の同一性検査とは分ける。
+登録画面は出力の存在・所有競合を含む preflight の snapshot だけを読む。
+`SequentialVideoInput` は直前のプログレッシブ MJPEG を `av_frame_ref` で保持し、内蔵 `mjpeg` の
+先頭成功後の送信 `InvalidData` だけを1枚の複製へ変える。実行内の補完枚数を通知し、永続項目は足さない。
+AI 初期化を含む失敗の文言は既存の `failure_detail` に残す。
+詳細と未実行テストの引き継ぎは [動画アップスケール計画 §12](video-upscale-plan-drift-994.md)。
+
 ## 未変換 EPUB の表紙 (§1.794)
 
 `epub_cover_thumbnail` は未変換の本の自動タイルと Remote 表紙だけを生成する。

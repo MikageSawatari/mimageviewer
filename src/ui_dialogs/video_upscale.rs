@@ -12,7 +12,9 @@ use crate::video::upscale::job::{
     VideoUpscaleJob, VideoUpscaleMessage, VideoUpscaleOptions, VideoUpscalePreflight,
     VideoUpscaleProgressShared, VideoUpscaleQuality, VideoUpscaleScale, preflight, run_job,
 };
-use crate::video::upscale::paths::{manifest_path_for, work_dir_for};
+use crate::video::upscale::paths::{
+    WorkDirOwnership, cleanup_owned_work_dir, manifest_path_for, work_dir_for,
+};
 use crate::video::upscale::queue::{FailureReason, TaskQueue, TaskState};
 use crate::video::upscale::sidecar::{derived_sidecar_path_for, derived_video_path_for};
 
@@ -38,7 +40,35 @@ pub(crate) struct VideoUpscaleRunningTask {
     pub paused_idle: Arc<AtomicBool>,
     pub progress: Arc<VideoUpscaleProgressShared>,
     pub rx: mpsc::Receiver<VideoUpscaleMessage>,
-    pub delete_artifacts_after_cancel: bool,
+    pub after_cancel: VideoUpscaleAfterCancel,
+}
+
+pub(crate) enum VideoUpscaleAfterCancel {
+    CleanupWorkDir,
+    DeleteArtifacts { target_path: PathBuf },
+}
+
+pub(crate) struct VideoUpscaleDeleteResult {
+    reload_path: Option<PathBuf>,
+    retained_other: bool,
+    retained_unreadable: bool,
+    errors: Vec<String>,
+}
+
+impl VideoUpscaleDeleteResult {
+    fn toast(&self) -> &'static str {
+        if !self.errors.is_empty() {
+            "[アップスケールのデータを一部削除できませんでした]"
+        } else if self.retained_other {
+            "[同じ名前の別の動画のデータは残しました]"
+        } else if self.retained_unreadable {
+            "[持ち主を確認できない途中データは残しました]"
+        } else if self.reload_path.is_some() {
+            "[アップスケール削除完了]"
+        } else {
+            "[アップスケールの途中データを削除しました]"
+        }
+    }
 }
 
 fn video_diagnostic_activity(
@@ -109,7 +139,7 @@ impl App {
             && same_upscale_target_ci(&running.source_path, &target_path)
         {
             running.cancel.store(true, Ordering::Relaxed);
-            running.delete_artifacts_after_cancel = true;
+            running.after_cancel = VideoUpscaleAfterCancel::DeleteArtifacts { target_path };
             self.video_upscale_queue
                 .mark_state(running.task_id, TaskState::Canceling);
             self.save_video_upscale_queue();
@@ -204,7 +234,10 @@ impl App {
                                     .color(ui.visuals().error_fg_color),
                                 );
                             }
-                            if preflight.output_path.exists() && !overwrite {
+                            if let Some(message) = &preflight.work_dir_conflict {
+                                ui.label(egui::RichText::new(message).color(ui.visuals().warn_fg_color));
+                            }
+                            if preflight.output_exists && !overwrite {
                                 ui.add_space(6.0);
                                 ui.label(
                                     egui::RichText::new(
@@ -225,7 +258,8 @@ impl App {
                             ui.add_space(10.0);
                             ui.horizontal(|ui| {
                                 let can_register = allowed
-                                    && (!preflight.output_path.exists() || overwrite)
+                                    && (!preflight.output_exists || overwrite)
+                                    && preflight.work_dir_conflict.is_none()
                                     && self.video_upscale_queue_lock.is_some();
                                 if ui
                                     .add_enabled(can_register, egui::Button::new("キューに登録"))
@@ -415,6 +449,9 @@ impl App {
             return;
         };
         let options = options.normalized_for_video_export();
+        if preflight.work_dir_conflict.is_some() {
+            return;
+        }
         if self.video_upscale_queue.tasks.iter().any(|task| {
             same_path_ci(&task.source_path, &preflight.source_path)
                 && !matches!(task.state, TaskState::Done | TaskState::Failed)
@@ -448,7 +485,10 @@ impl App {
     }
 
     fn start_next_video_upscale_task(&mut self) {
-        if self.video_upscale_queue.paused || self.video_upscale_queue_lock.is_none() {
+        if !self.video_upscale_delete_pending.is_empty()
+            || self.video_upscale_queue.paused
+            || self.video_upscale_queue_lock.is_none()
+        {
             return;
         }
         let Some(task) = self
@@ -464,9 +504,14 @@ impl App {
         self.ensure_ai_runtime();
         let runtime = match self.ai_runtime_init.snapshot() {
             crate::ai::runtime::AiRuntimeInitSnapshot::Ready(runtime) => runtime,
-            crate::ai::runtime::AiRuntimeInitSnapshot::Failed(_) => {
-                self.video_upscale_queue
-                    .mark_failed(task.task_id, FailureReason::Io);
+            crate::ai::runtime::AiRuntimeInitSnapshot::Failed(err) => {
+                let detail = format!("AI の準備に失敗しました: {err}");
+                crate::logger::log(format!("[VideoUpscale] task failed: {detail}"));
+                self.video_upscale_queue.mark_failed_with_detail(
+                    task.task_id,
+                    FailureReason::Io,
+                    Some(detail),
+                );
                 self.save_video_upscale_queue();
                 return;
             }
@@ -529,7 +574,7 @@ impl App {
             paused_idle,
             progress,
             rx,
-            delete_artifacts_after_cancel: false,
+            after_cancel: VideoUpscaleAfterCancel::CleanupWorkDir,
         });
     }
 
@@ -559,10 +604,13 @@ impl App {
             .find(|task| task.task_id == running.task_id)
             .map(|task| task.state);
         if matches!(task_state, Some(TaskState::Canceling)) {
-            if running.delete_artifacts_after_cancel {
-                self.enqueue_video_upscale_artifact_delete(running.source_path.clone());
-            } else {
-                cleanup_video_upscale_work_dir(running.source_path.clone());
+            match running.after_cancel {
+                VideoUpscaleAfterCancel::DeleteArtifacts { target_path } => {
+                    self.enqueue_video_upscale_artifact_delete(target_path);
+                }
+                VideoUpscaleAfterCancel::CleanupWorkDir => {
+                    self.enqueue_video_upscale_work_dir_cleanup(running.source_path.clone());
+                }
             }
             self.video_upscale_queue.remove_task(running.task_id);
             self.save_video_upscale_queue();
@@ -589,20 +637,16 @@ impl App {
     }
 
     fn enqueue_video_upscale_artifact_delete(&mut self, target_path: PathBuf) {
-        let artifacts = video_upscale_artifact_paths_for(&target_path);
-        let output_path = artifacts.output_path;
-        let sidecar_path = artifacts.sidecar_path;
-        let work_dir = artifacts.work_dir;
-        let (tx, rx) = mpsc::channel();
-        let reload_path = output_path.clone();
-        thread::spawn(move || {
-            let _ = std::fs::remove_file(&output_path);
-            let _ = std::fs::remove_file(&sidecar_path);
-            if work_dir.exists() {
-                let _ = std::fs::remove_dir_all(&work_dir);
-            }
-            let _ = tx.send(reload_path);
-        });
+        let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
+        let rx =
+            spawn_video_upscale_delete(ctx, move || delete_video_upscale_artifacts(&target_path));
+        self.video_upscale_delete_pending.push(rx);
+    }
+
+    fn enqueue_video_upscale_work_dir_cleanup(&mut self, source_path: PathBuf) {
+        let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
+        let rx =
+            spawn_video_upscale_delete(ctx, move || cleanup_video_upscale_work_dir(&source_path));
         self.video_upscale_delete_pending.push(rx);
     }
 
@@ -611,21 +655,27 @@ impl App {
         let mut i = 0;
         while i < self.video_upscale_delete_pending.len() {
             match self.video_upscale_delete_pending[i].try_recv() {
-                Ok(path) => {
-                    completed.push(path);
+                Ok(result) => {
+                    completed.push(result);
                     self.video_upscale_delete_pending.remove(i);
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.video_upscale_delete_pending.remove(i);
+                    crate::logger::log("[VideoUpscale] deletion worker disconnected".to_owned());
+                    self.show_feedback_toast(
+                        "[アップスケールの削除結果を受け取れませんでした]".to_owned(),
+                    );
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     i += 1;
                 }
             }
         }
-        for path in completed {
-            self.reload_folder_after_video_upscale(&path);
-            self.show_feedback_toast("[アップスケール削除完了]".to_owned());
+        for result in completed {
+            if let Some(path) = &result.reload_path {
+                self.reload_folder_after_video_upscale(path);
+            }
+            self.show_feedback_toast(result.toast().to_owned());
         }
     }
 
@@ -694,13 +744,92 @@ impl App {
     }
 }
 
-fn cleanup_video_upscale_work_dir(source_path: PathBuf) {
+fn spawn_video_upscale_delete(
+    ctx: egui::Context,
+    delete: impl FnOnce() -> VideoUpscaleDeleteResult + Send + 'static,
+) -> mpsc::Receiver<VideoUpscaleDeleteResult> {
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let work_dir = work_dir_for(&source_path);
-        if work_dir.exists() {
-            let _ = std::fs::remove_dir_all(work_dir);
-        }
+        let _ = tx.send(delete());
+        ctx.request_repaint();
     });
+    rx
+}
+
+fn cleanup_video_upscale_work_dir(source_path: &Path) -> VideoUpscaleDeleteResult {
+    let mut result = VideoUpscaleDeleteResult {
+        reload_path: None,
+        retained_other: false,
+        retained_unreadable: false,
+        errors: Vec::new(),
+    };
+    record_work_dir_cleanup(&mut result, &work_dir_for(source_path), source_path);
+    result
+}
+
+fn record_work_dir_cleanup(result: &mut VideoUpscaleDeleteResult, work_dir: &Path, owner: &Path) {
+    match cleanup_owned_work_dir(work_dir, owner) {
+        Ok(WorkDirOwnership::Other(_)) => result.retained_other = true,
+        Ok(WorkDirOwnership::Unreadable) => result.retained_unreadable = true,
+        Ok(WorkDirOwnership::NoData | WorkDirOwnership::Own) => {}
+        Err(e) => {
+            crate::logger::log(format!("[VideoUpscale] {e}"));
+            result.errors.push(e);
+        }
+    }
+}
+
+/// Worker-only: an output selection uses its sidecar's source as the owner.
+fn delete_video_upscale_artifacts(target_path: &Path) -> VideoUpscaleDeleteResult {
+    let artifacts = video_upscale_artifact_paths_for(target_path);
+    let mut result = VideoUpscaleDeleteResult {
+        reload_path: Some(artifacts.output_path.clone()),
+        retained_other: false,
+        retained_unreadable: false,
+        errors: Vec::new(),
+    };
+    let sidecar = std::fs::read_to_string(&artifacts.sidecar_path)
+        .ok()
+        .and_then(|text| {
+            serde_json::from_str::<crate::video::upscale::sidecar::VideoUpscaleSidecar>(&text).ok()
+        });
+    let selected_output = miv_upscaled_source_stem(target_path).is_some();
+    let owner = if selected_output {
+        sidecar
+            .as_ref()
+            .map(|sidecar| PathBuf::from(&sidecar.source.file_name))
+            .unwrap_or_else(|| target_path.to_path_buf())
+    } else {
+        target_path.to_path_buf()
+    };
+    let other_output = !selected_output
+        && sidecar.as_ref().is_some_and(|sidecar| {
+            sidecar.source.file_name.to_lowercase()
+                != owner
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_lowercase()
+        });
+    if other_output {
+        result.retained_other = true;
+        crate::logger::log(format!(
+            "[VideoUpscale] output and sidecar retained (other source): {}",
+            target_path.display()
+        ));
+    } else {
+        for path in [&artifacts.output_path, &artifacts.sidecar_path] {
+            if let Err(e) = std::fs::remove_file(path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                let message = format!("削除できません: {}: {e}", path.display());
+                crate::logger::log(format!("[VideoUpscale] {message}"));
+                result.errors.push(message);
+            }
+        }
+    }
+    record_work_dir_cleanup(&mut result, &artifacts.work_dir, &owner);
+    result
 }
 
 #[derive(Clone, Copy)]
@@ -822,15 +951,15 @@ fn render_task_row(
                     ui.label("出力済み");
                 }
                 TaskState::Failed => {
-                    ui.add_sized([180.0, 16.0], egui::ProgressBar::new(0.0));
+                    let detail = failure_hover_text(task.failure_detail.as_deref());
+                    ui.add_sized([180.0, 16.0], egui::ProgressBar::new(0.0))
+                        .on_hover_text(detail);
                     let response = ui.label(
                         task.failure_reason
                             .map(failure_reason_label)
                             .unwrap_or("失敗"),
                     );
-                    if let Some(detail) = &task.failure_detail {
-                        response.on_hover_text(detail);
-                    }
+                    response.on_hover_text(detail);
                 }
                 _ => {
                     ui.add_sized([180.0, 16.0], egui::ProgressBar::new(0.0));
@@ -846,7 +975,20 @@ fn render_task_row(
     });
 }
 
+fn failure_hover_text(detail: Option<&str>) -> &str {
+    match detail {
+        None => "以前の版で失敗したため詳細は記録されていません",
+        Some(text) if text.trim().is_empty() => "失敗の詳細は記録されていません",
+        Some(text) => text,
+    }
+}
+
 fn failure_reason_from_error_text(error: &str) -> FailureReason {
+    // The owner's filename may itself contain "audio", "stale" or "schema".
+    // Ownership conflicts always use Io, regardless of those diagnostic keywords.
+    if error.starts_with("同じ名前の別の動画「") {
+        return FailureReason::Io;
+    }
     let lower = error.to_lowercase();
     if lower.contains("segment plan drift") || lower.contains("plan_drift") {
         FailureReason::PlanDrift
@@ -1000,11 +1142,10 @@ struct VideoUpscaleArtifactPaths {
 
 fn video_upscale_artifact_paths_for(target_path: &Path) -> VideoUpscaleArtifactPaths {
     if let Some(source_stem) = miv_upscaled_source_stem(target_path) {
-        let source_stem_path = target_path.with_file_name(&source_stem);
         return VideoUpscaleArtifactPaths {
             output_path: target_path.to_path_buf(),
             sidecar_path: target_path.with_file_name(format!("{source_stem}.miv.json")),
-            work_dir: work_dir_for(&source_stem_path),
+            work_dir: target_path.with_file_name(format!("{source_stem}.miv.work")),
         };
     }
 
@@ -1036,7 +1177,358 @@ fn same_upscale_target_ci(source_path: &Path, target_path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::video::upscale::paths::tests::write_owned_work_dir;
     use crate::video::upscale::queue::VideoUpscaleTask;
+
+    fn queued_failure_app() -> (crate::app::AppTestEnvForTest, tempfile::TempDir, Uuid) {
+        let mut app = crate::app::setup_app_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        app.video_upscale_queue = TaskQueue::new();
+        app.video_upscale_queue_path = dir.path().join("queue.json");
+        app.video_upscale_queue_lock =
+            Some(crate::video::upscale::queue::QueueLock::acquire(dir.path()).unwrap());
+        app.ai_runtime_init =
+            crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("fixture AI error");
+        let source = dir.path().join("movie.mkv");
+        let id = app.video_upscale_queue.push_task(
+            source.clone(),
+            manifest_path_for(&source),
+            VideoUpscaleOptions::default(),
+        );
+        (app, dir, id)
+    }
+
+    #[test]
+    fn ai_initialization_failure_records_original_detail_and_io_reason() {
+        let (mut app, _dir, id) = queued_failure_app();
+        app.start_next_video_upscale_task();
+        let task = app
+            .video_upscale_queue
+            .tasks
+            .iter()
+            .find(|task| task.task_id == id)
+            .unwrap();
+        assert_eq!(task.state, TaskState::Failed);
+        assert_eq!(task.failure_reason, Some(FailureReason::Io));
+        assert!(
+            task.failure_detail
+                .as_deref()
+                .unwrap()
+                .contains("fixture AI error")
+        );
+        assert!(
+            task.failure_detail
+                .as_deref()
+                .unwrap()
+                .starts_with("AI の準備に失敗しました:")
+        );
+        let saved = TaskQueue::load(&app.video_upscale_queue_path).unwrap();
+        assert_eq!(
+            failure_hover_text(saved.tasks[0].failure_detail.as_deref()),
+            task.failure_detail.as_deref().unwrap()
+        );
+        app.apply_video_upscale_task_action(TaskUiAction::Retry(id));
+        assert_eq!(app.video_upscale_queue.tasks[0].failure_detail, None);
+    }
+
+    #[test]
+    fn failure_hover_distinguishes_detail_legacy_and_empty() {
+        assert_eq!(failure_hover_text(Some("元のエラー")), "元のエラー");
+        assert_eq!(
+            failure_hover_text(None),
+            "以前の版で失敗したため詳細は記録されていません"
+        );
+        for value in ["", " \t\n　"] {
+            assert_eq!(
+                failure_hover_text(Some(value)),
+                "失敗の詳細は記録されていません"
+            );
+        }
+    }
+
+    #[test]
+    fn task_window_failed_label_and_bar_show_actual_tooltips() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        fn paints(shape: &egui::epaint::Shape, text: &str) -> bool {
+            match shape {
+                egui::epaint::Shape::Text(shape) => shape.galley.text().contains(text),
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().any(|shape| paints(shape, text)),
+                _ => false,
+            }
+        }
+        for detail in [Some("fixture failure"), None, Some(""), Some(" \t　")] {
+            for bar in [false, true] {
+                let mut app = crate::app::setup_app_for_test();
+                app.show_video_upscale_tasks = true;
+                app.video_upscale_queue = TaskQueue::new();
+                let mut task = task_with_state(TaskState::Failed);
+                task.failure_detail = detail.map(str::to_owned);
+                app.video_upscale_queue.tasks.push(task);
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(|ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        ctx.all_styles_mut(|style| {
+                            style.interaction.tooltip_delay = 0.5;
+                            style.interaction.show_tooltips_only_when_still = false;
+                        });
+                    })
+                    .with_size(egui::vec2(900.0, 600.0))
+                    .with_step_dt(0.1)
+                    .build_ui_state(
+                        |ui, app: &mut crate::app::AppTestEnvForTest| {
+                            app.show_video_upscale_tasks_window(ui.ctx());
+                        },
+                        app,
+                    );
+                harness.run_steps(5);
+                let point = if bar {
+                    harness
+                        .get_by_role(egui::accesskit::Role::ProgressIndicator)
+                        .rect()
+                        .center()
+                } else {
+                    harness.get_by_label("失敗: I/O").rect().center()
+                };
+                harness.hover_at(point);
+                harness.run_steps(12);
+                let expected = failure_hover_text(detail);
+                assert!(
+                    harness.query_all_by_label(expected).next().is_some(),
+                    "detail={detail:?}, bar={bar}"
+                );
+                assert!(
+                    harness
+                        .output()
+                        .shapes
+                        .iter()
+                        .any(|shape| paints(&shape.shape, expected)),
+                    "tooltip must be painted in the real Window/ScrollArea"
+                );
+            }
+        }
+    }
+
+    fn write_sidecar_for(source: &Path) {
+        use crate::video::upscale::sidecar::*;
+        std::fs::write(source, b"source").unwrap();
+        let sidecar = VideoUpscaleSidecar::new(
+            source_info_for(source).unwrap(),
+            UpscaleInfo {
+                scale: 2,
+                model: "test".into(),
+            },
+            EncodeInfo {
+                container: "mkv".into(),
+                video_codec: "av1".into(),
+                encoder: "libsvtav1".into(),
+                quality_level: 3,
+                crf: 28,
+                preset: 9,
+                pixel_format: "yuv420p".into(),
+                audio: "copy".into(),
+            },
+            OutputInfo {
+                path: derived_video_path_for(source)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                width: 640,
+                height: 480,
+            },
+        );
+        std::fs::write(
+            derived_sidecar_path_for(source),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(derived_video_path_for(source), b"output").unwrap();
+    }
+
+    #[test]
+    fn cancellation_and_explicit_delete_preserve_other_work_and_delete_own() {
+        for explicit in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("movie.mp4");
+            let work = write_owned_work_dir(&source);
+            let sibling = source.with_extension("mkv");
+            let result = if explicit {
+                delete_video_upscale_artifacts(&sibling)
+            } else {
+                cleanup_video_upscale_work_dir(&sibling)
+            };
+            assert!(result.retained_other);
+            assert!(result.toast().contains("残しました"));
+            assert!(work.join("segments/000000.mkv").exists());
+            let result = if explicit {
+                delete_video_upscale_artifacts(&source)
+            } else {
+                cleanup_video_upscale_work_dir(&source)
+            };
+            assert!(!result.retained_other);
+            assert!(!work.exists());
+        }
+    }
+
+    #[test]
+    fn artifact_delete_preserves_other_sidecar_but_deletes_orphan_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("movie.mp4");
+        write_sidecar_for(&source);
+        let result = delete_video_upscale_artifacts(&source.with_extension("mkv"));
+        assert!(result.toast().contains("残しました"));
+        assert!(derived_video_path_for(&source).exists());
+        assert!(derived_sidecar_path_for(&source).exists());
+        std::fs::remove_file(derived_sidecar_path_for(&source)).unwrap();
+        let result = delete_video_upscale_artifacts(&source.with_extension("mkv"));
+        assert!(!result.retained_other);
+        assert!(!derived_video_path_for(&source).exists());
+        write_sidecar_for(&source);
+        std::fs::write(derived_sidecar_path_for(&source), b"broken").unwrap();
+        delete_video_upscale_artifacts(&source.with_extension("mkv"));
+        assert!(!derived_video_path_for(&source).exists());
+    }
+
+    #[test]
+    fn selected_output_owner_survives_cancellation_of_different_source() {
+        let (mut app, dir, id) = queued_failure_app();
+        app.current_folder = None;
+        let owner = dir.path().join("movie.mp4");
+        write_sidecar_for(&owner);
+        let work = write_owned_work_dir(&owner);
+        let output = derived_video_path_for(&owner);
+        let (tx, rx) = mpsc::channel();
+        app.video_upscale_queue.mark_state(id, TaskState::Running);
+        app.video_upscale_running = Some(VideoUpscaleRunningTask {
+            task_id: id,
+            source_path: owner.with_extension("mkv"),
+            cancel: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(AtomicBool::new(false)),
+            paused_idle: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(VideoUpscaleProgressShared::new(None)),
+            rx,
+            after_cancel: VideoUpscaleAfterCancel::CleanupWorkDir,
+        });
+        app.request_video_upscale_artifact_delete(output.clone());
+        assert!(
+            matches!(&app.video_upscale_running.as_ref().unwrap().after_cancel,
+            VideoUpscaleAfterCancel::DeleteArtifacts { target_path } if target_path == &output)
+        );
+        tx.send(VideoUpscaleMessage::Finished(Err("cancelled".into())))
+            .unwrap();
+        app.poll_video_upscale_running_result();
+        assert_eq!(app.video_upscale_delete_pending.len(), 1);
+        let result = app
+            .video_upscale_delete_pending
+            .remove(0)
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert!(!result.retained_other);
+        assert!(!output.exists());
+        assert!(!derived_sidecar_path_for(&owner).exists());
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn delete_and_cleanup_workers_block_next_task_until_receipt() {
+        for explicit in [false, true] {
+            let (mut app, dir, id) = queued_failure_app();
+            app.current_folder = None;
+            let source = dir.path().join("movie.mp4");
+            let work = write_owned_work_dir(&source);
+            let (release, wait) = mpsc::channel();
+            let (entered, started) = mpsc::channel();
+            let rx = spawn_video_upscale_delete(egui::Context::default(), move || {
+                entered.send(()).unwrap();
+                wait.recv().unwrap();
+                if explicit {
+                    delete_video_upscale_artifacts(&source)
+                } else {
+                    cleanup_video_upscale_work_dir(&source)
+                }
+            });
+            app.video_upscale_delete_pending.push(rx);
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            app.start_next_video_upscale_task();
+            assert_eq!(app.video_upscale_queue.tasks[0].state, TaskState::Queued);
+            assert!(work.exists());
+            assert!(!app.video_upscale_queue.paused);
+            release.send(()).unwrap();
+            let result = app.video_upscale_delete_pending[0]
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            // Completion without UI receipt is still a barrier.
+            app.start_next_video_upscale_task();
+            assert_eq!(app.video_upscale_queue.tasks[0].state, TaskState::Queued);
+            let (tx, rx) = mpsc::channel();
+            tx.send(result).unwrap();
+            app.video_upscale_delete_pending[0] = rx;
+            app.poll_video_upscale_queue(&egui::Context::default());
+            assert!(app.video_upscale_delete_pending.is_empty());
+            assert_eq!(
+                app.video_upscale_queue
+                    .tasks
+                    .iter()
+                    .find(|task| task.task_id == id)
+                    .unwrap()
+                    .state,
+                TaskState::Failed
+            );
+            assert!(!work.exists());
+        }
+    }
+
+    #[test]
+    fn deletion_worker_requests_repaint_after_sending_completion() {
+        let ctx = egui::Context::default();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        ctx.set_repaint_observer(move |info| {
+            wake_tx.send(info.delay).unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("movie.mp4");
+        let work = write_owned_work_dir(&source);
+        let rx = spawn_video_upscale_delete(ctx, move || cleanup_video_upscale_work_dir(&source));
+        assert_eq!(
+            wake_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Duration::ZERO
+        );
+        assert!(
+            rx.try_recv().is_ok(),
+            "completion must be available before the wake"
+        );
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn cancellation_cleanup_retains_unreadable_manifest_and_reports_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("movie.mp4");
+        let work = write_owned_work_dir(&source);
+        std::fs::write(
+            work.join(crate::video::upscale::paths::MANIFEST_FILE_NAME),
+            b"broken",
+        )
+        .unwrap();
+        let result = cleanup_video_upscale_work_dir(&source);
+        assert!(result.retained_unreadable);
+        assert!(result.toast().contains("持ち主を確認できない"));
+        assert!(work.join("segments/000000.mkv").exists());
+    }
+
+    #[test]
+    fn artifact_paths_keep_dots_in_source_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("movie.part.mp4");
+        let source_paths = video_upscale_artifact_paths_for(&source);
+        let output_paths = video_upscale_artifact_paths_for(&source_paths.output_path);
+        assert_eq!(
+            output_paths.work_dir,
+            dir.path().join("movie.part.miv.work")
+        );
+        assert_eq!(source_paths.work_dir, output_paths.work_dir);
+        assert_eq!(source_paths.sidecar_path, output_paths.sidecar_path);
+    }
 
     #[test]
     fn video_diagnostic_capture_preserves_paused_idle_remote_admission() {
@@ -1056,7 +1548,7 @@ mod tests {
             paused_idle: paused_idle.clone(),
             progress: Arc::new(VideoUpscaleProgressShared::new(None)),
             rx: result_rx,
-            delete_artifacts_after_cancel: false,
+            after_cancel: VideoUpscaleAfterCancel::CleanupWorkDir,
         });
         assert!(app.local_ai_remote_barrier_snapshot().is_quiesced());
 
@@ -1156,6 +1648,9 @@ mod tests {
             ],
         };
 
+        for task in &mut queue.tasks {
+            task.failure_detail = Some("previous detail".to_owned());
+        }
         recover_video_upscale_queue_for_startup(&mut queue);
 
         assert_eq!(queue.tasks.len(), 4);
@@ -1165,10 +1660,22 @@ mod tests {
         assert_eq!(queue.tasks[3].state, TaskState::Failed);
         assert_eq!(queue.tasks[0].failure_reason, None);
         assert_eq!(queue.tasks[1].failure_reason, None);
+        assert_eq!(queue.tasks[0].failure_detail, None);
+        assert_eq!(queue.tasks[1].failure_detail, None);
+        assert_eq!(
+            queue.tasks[3].failure_detail.as_deref(),
+            Some("previous detail")
+        );
     }
 
     #[test]
     fn failure_reason_is_classified_from_error_text() {
+        assert_eq!(
+            failure_reason_from_error_text(&crate::video::upscale::paths::other_work_dir_message(
+                "audio.schema.stale.mp4",
+            )),
+            FailureReason::Io
+        );
         assert_eq!(
             failure_reason_from_error_text(
                 "segment plan drift: output dimensions changed\n前回の途中データと設定が違います。『この動画のアップスケールを削除』で途中データを消してから登録し直してください"

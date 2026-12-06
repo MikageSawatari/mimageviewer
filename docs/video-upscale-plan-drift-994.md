@@ -852,3 +852,95 @@ seek の着地・key の時刻・GOP の形に関する問題がまとめて無�
   - 受入条件の追加: 実際の窓での hover の試験、補う位置 (区間の最初・最後・連続・末尾) と全フレームの並びの比較、映像の長さと音声の時刻の検査、通知の数え方の例外、大文字小文字・「.」を含む名前・中止待ち・削除直後の再登録の試験。
 - 第 2 版 (`4726e213e`) の再レビュー (同じ担当、resume) も REJECT。上の P1 のほか、P2「削除の完了待ちで、実行中のタスクがないと画面が起きずキューが止まる」→ 完了時に再描画を要求 (12.3 の 5.)、P2「開始時の持ち主の確認を完成済みの判定より先に置くと、完了の短絡が失敗に変わる」→ 順序を明記 (12.3 の 6.) を反映した (第 3 版)。前回の P2 (clone・中止待ちの対象・直列化の方針・「.」を含む名前・通知) は解消と判定された。
 - 第 3 版 (`aa85a31a7`) の再レビュー (同じ担当) は ACCEPT WITH CHANGES。前回の 3 点は解消と判定された。残った P2「インターレースの MJPEG では、第 2 フィールドの失敗の後に続けると次のフレームのフィールドの組み合わせが崩れうる」を反映し、補う対象をプログレッシブの MJPEG に限った (第 4 版)。MOV の `mjpa` は `AV_CODEC_ID_MJPEG` で対象、`mjpb` (`AV_CODEC_ID_MJPEGB`) と `mjpeg_cuvid` は対象外。今のデコードの経路はハードウェアのデコードを使わない (`sequential.rs` 26 付近、独立レビューの確認)。
+
+### 12.6 実装と共有ランナーへの引き継ぎ (2026-12-06、未検証)
+
+12.1〜12.3 のコード・回帰テスト・試料・公開マニュアルを作業ツリーに追加した。
+この実装差分のコンパイル・Rust テスト・実機確認・独立実装レビューはまだ行っていない。
+依頼の制約により、実装担当は cargo のビルド／テスト、製品の起動、AI 実行、commit を行わない。
+まれな失敗はログと通知で扱い、復旧や再試行の状態は追加していない。
+
+実装で具体化した点:
+
+- 所有判定と削除可否は `paths.rs` の `WorkDirOwnership` / `work_dir_ownership` /
+  `cleanup_owned_work_dir` に集約した。登録の worker は警告を preflight の snapshot に載せる。
+- 登録画面に残っていた出力の `exists()` も同じ worker の snapshot に移した。
+  登録後の変化は従来どおり開始時に再確認する。
+- 中止後の処理は `VideoUpscaleAfterCancel::{CleanupWorkDir, DeleteArtifacts { target_path }}`。
+  削除と片付けの完了結果は同じ pending に載せ、未回収の結果も開始待ちの対象にする。
+  worker は結果を送ってから repaint を要求する。残した場合は、別動画と読取不能を分けて通知する。
+- `processing_version` は 1 のまま (設計担当の判断)。実装担当は §9.3 の「復号を変えたら上げる」に従って 2 にしたが、上げると v5.14.0 までの途中データが、形式に関係なくすべて最初からやり直しになる (通常の使い方の退行)。今回の補いが結果を変えるのは、変更前は失敗していた位置 (最初の読めないパケット) より後だけで、変更前に作った途中データは必ずその手前で止まっている。そのため変更前の途中データは、変更後の復号で得るフレームの並びの先頭部分と同じで、再開の照合にもそのまま通る。
+- MJPEG の通知は逐次処理の終了時に1回出す (途中で失敗した場合も、その実行で補った枚数)。
+  完了済み EOF の再利用では復号せず、補完通知も出さない。
+- 合成の clean / damaged AVI は各 87,502 bytes。damaged の1始まりの位置は
+  8 / 12 / 13 / 14 / 20 / 21 / 30。10枚の区切りで末尾・先頭・連続・動画末尾を兼ねる。
+  先頭破損は clean の tempdir 内コピーからテスト中に作る。
+- 旧回帰 `sequential_legacy_manifest_stale_source_fails_and_preserves_data` は
+  `sequential_legacy_manifest_stale_source_or_foreign_owner_preserves_data` へ改名した。
+  拡張子だけ違う入力への期待値を新しい所有競合の文言に変更し、サイズ／内容の stale 検査は保つ。
+
+設計の対象・保存形式・作業フォルダ名は変更していない。上の処理版番号と worker snapshot の具体化を追記した。
+
+追加・変更したテスト (いずれも lib。以下の接頭辞と名前を結合すると nextest の完全名になる):
+
+`ui_dialogs::video_upscale::tests::` (`src/ui_dialogs/video_upscale.rs`):
+
+- `ai_initialization_failure_records_original_detail_and_io_reason`
+- `failure_hover_distinguishes_detail_legacy_and_empty`
+- `task_window_failed_label_and_bar_show_actual_tooltips` (実際の Window + ScrollArea、4種類 × 文字／バー、待ち時間後の tooltip の paint も検査)
+- `cancellation_and_explicit_delete_preserve_other_work_and_delete_own`
+- `artifact_delete_preserves_other_sidecar_but_deletes_orphan_output`
+- `selected_output_owner_survives_cancellation_of_different_source`
+- `delete_and_cleanup_workers_block_next_task_until_receipt` (channel の gate で順序を固定)
+- `deletion_worker_requests_repaint_after_sending_completion`
+- `cancellation_cleanup_retains_unreadable_manifest_and_reports_it`
+- `artifact_paths_keep_dots_in_source_name`
+- `startup_recovery_resets_in_progress_tasks_and_drops_canceling` (既存、詳細の消去／保持を追加)
+- `failure_reason_is_classified_from_error_text` (既存、所有競合はファイル名によらず Io を検査)
+
+`video::upscale::paths::tests::` (`src/video/upscale/paths.rs`):
+
+- `work_dir_owner_four_states_case_insensitive_and_dotted_names`
+- `owned_cleanup_preserves_other_and_unreadable_but_removes_own_and_unclaimed`
+
+`video::upscale::job::tests::` (`src/video/upscale/job.rs`):
+
+- `completion_cleanup_preserves_other_work_and_removes_own`
+- `other_work_owner_fails_before_changing_manifest_segments_or_final_part`
+- `completed_pair_shortcut_succeeds_and_keeps_other_work_owner`
+- `registration_preflight_reports_foreign_work_even_when_overwrite_selected`
+- `registration_overwrite_can_replace_other_output_when_no_foreign_work`
+
+`video::upscale::job::sequential::tests::` (`src/video/upscale/sequential_tests.rs`):
+
+- `mjpeg_replacement_is_limited_to_builtin_progressive_after_first_frame`
+- `mjpeg_damaged_packets_repeat_previous_pixels_and_keep_packet_count`
+- `mjpeg_frame_reference_keeps_buffer_without_copying_pixels`
+- `mjpeg_first_damaged_packet_still_fails_with_detail`
+- `mjpeg_damaged_roundtrip_resume_hashes_timing_and_notice_counts` (4倍・最近傍、AI 不使用。通し／実際の境目で中断して再開／全完了の再利用。映像と音声の始端・終端・長さ、全フレームのハッシュ、通知枚数を比較)
+- `sequential_legacy_manifest_stale_source_or_foreign_owner_preserves_data` (既存から改名・変更)
+
+共有ランナーの推奨 filter は `test(video::upscale::) | test(ui_dialogs::video_upscale::)`。
+最初に `test(mjpeg_)` と UI／paths／job の新規テストを通し、その後に上の全関連範囲を通す。
+kittest も同じ lib target で、別 target や PNG の生成は不要 (今回の変更は既存表示の tooltip)。
+キューの保存・読込・再試行については `queue::tests::mark_state_and_done_clear_failure_reason` と
+`queue_roundtrips_with_failure_reason` / `old_queue_without_failure_detail_loads_and_omits_none` も含める。
+所要時間は未計測。特に VGA の4倍エンコードを含む MJPEG roundtrip は十分な時間枠で実行する。
+成功後の確認用ビルドと §12.4 の実機確認は設計担当へ引き継ぐ。
+
+実装担当が実行した cargo 以外の確認と整形:
+
+- `cargo fmt` (引数なし): 終了コード0。
+- `python scripts/check_ui_glyphs.py`: 危険なグリフ0件。
+- `python scripts/check_site_cards.py`: 59カード、上限超過0件。
+- `git diff --check`: 差分の空白エラーなし。
+- Python の試料生成スクリプトの出力をメモリ内で照合し、damaged AVI と完全一致。
+  ffprobe (開発機の CLI) で clean / damaged とも映像30 packet・映像終端1.001秒・音声終端1.000秒を確認。
+  CLI の復号で damaged の7 packet が `InvalidData` になることも確認した。
+  これは同梱 DLL と Rust 実装の実行結果ではない。
+
+作業上の残り: 試料再生成を一時ファイルへ出そうとした最初の確認で、Python が作った
+`testdata/video-upscale/tmp3wy2nmuv/` への書込み・削除がアクセス拒否になった。
+この一時フォルダは生成先のファイルを作る前に失敗しており、コード・試料には使わない。
+フォルダの削除要求もツールのポリシー拒否／OS のアクセス拒否となったため残っている。
+その後のメモリ内の照合は成功した。設定や利用者のフォルダの権限は変更していない。
