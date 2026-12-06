@@ -3146,7 +3146,7 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 551); // Includes the facet tag popup's display order and §1.998 image thumbnail filenames.
+        assert_eq!(entries.len(), 552); // Includes the facet tag popup's display order, §1.998 image thumbnail filenames, and §1.995 flipbook export options.
         assert_eq!(
             entries
                 .iter()
@@ -3159,7 +3159,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            361 // Includes the facet tag popup's display order.
+            362 // Includes the facet tag popup's display order and §1.995 flipbook export options.
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
