@@ -490,6 +490,10 @@ GPU テクスチャは捨てられ、全セルが空になってからキャッ�
 `section1911_physical_directory_suffix_allows_manual_order_418` に期待を更新した。
 実行での確認は設計担当が行う。
 
+2026-12-07追補（§1.418取り込み後のテスト期待修正、実行未確認）:
+`folder_manual_order_open_routes_read_once_and_reuse_prepared_input` のsuffix期待が旧前提のまま残っていたため、
+記録ありなら保存順を適用する期待へ修正した。製品コードは変更なし。実行での確認は設計担当が行う。
+
 独立レビューP2への追補（2026-12-05、未取り込み・未実行）:
 固定一覧の子で解除する経路に残っていた拡張子除外を、採用済みの物理種別による判定へ変更した。
 `folder_order_unlocking_known_absent_snapshot_child_preserves_current_listing` と
