@@ -3274,7 +3274,7 @@ UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hot
 | 9.2 受付 | 下表の capture_available が直接入口・両メニューの共通判断。Service の要求 ID を効果結果として予約し、開始時の宛先を固定。Empty では store worker に作成を依頼してその応答の board だけを採用する。外部 Hide/Switch/終了等では状態を先に取消し、遅い取得・座標・失敗を捨てる。メニューは取得待ちから native 表示中まで論理的に Open。外部 Hide/Switch は従来どおり deferred に保持し、取得結果到着時・Capture 選択時に共通の reducer 観測で画像を失効させ、MenuClosed 後に外部操作を適用する |
 | 9.3 画素・所有 | PreparationControl の一枠を RasterResource とし、Clipboard の読取/bytes と Capture の読取/Desktop を型で分ける。確定した material は Weak Desktop・output・物理 rect・履歴 metadata のみ。要求 ID が一致する終端だけが資源を解放する。取得 worker は別の単一 permit・Weak BoardReply・現在性 token。論理取消では permit を解放せず、worker の終了で解放する |
 | メニューの一時画像 | prefetch は配置依頼ではなく、取得結果 → native メニューのローカル Arc として保持する。Clipboard が処理中でもメニューの事前取得は行うが、Capture の選択は受付表で無効。取り込みを選んだ場合だけ adapter の要求 ID 付き seed を経て共有資源枠へ移す。それ以外はメニュー終了で最後の参照を落とし、worker/FIFO/deferred に置かない。seed は採用・拒否・取消・cleanup で解放する |
-| 9.3 DXGI | adapter ごとに D3D11 device、output ごとに duplication を作り、worker 内だけで取得・解放する。AcquireNextFrame は一度、250ms の有限待ち。BGRA8 UNORM 以外は拒否し、別方式へ切り替えない。RowPitch・rotation・負座標は純粋関数で検査。取得前後の output rect/rotation を照合し、取得後の WM_DISPLAYCHANGE でも選択/事前取得中のメニューを取り消す |
+| 9.3 DXGI | adapter ごとに D3D11 device、output ごとに duplication を作り、worker 内だけで取得・解放する。DuplicateOutput 後、出力ごとの一つの 1000ms の期限内で AcquireNextFrame を呼ぶ。各待機は残り時間以下・最大250ms、毎回 token を確認する。LastPresentTime != 0 の frame だけを読み、0 は texture を読まず ReleaseFrame して次を待つ。WAIT_TIMEOUT も期限内だけ継続し、期限切れ・他のエラーは取得失敗。期限延長・duplication の再作成はしない。BGRA8 UNORM 以外は拒否し、別方式へ切り替えない。RowPitch・rotation・負座標は純粋関数で検査。取得前後の output rect/rotation を照合し、取得後の WM_DISPLAYCHANGE でも選択/事前取得中のメニューを取り消す |
 | 9.3 重ね窓 | モニター全面の物理 rect は rcWork と別の CaptureRect。GDI の静止 DIB を一度作り、暗い全面と明るい選択領域を描く。native は物理座標の Down/Move/Up/Cancel/構成変更/失敗を post するだけで、WndProc 内で drive しない。CaptureSelect の開始効果で通知とヒントを実際に隠し、選択中の新しい通知も表示しない。受付済み Added/Raised が topmost の画像・メモを作る場合も、既存の WM_WINDOWPOSCHANGED の置き直し境界で選択中の Capture overlay を最上位へ戻す (focus は変更しない)。論理終了は即時。押下を所有する native 入力窓は共通の Draining 寿命へ移し、対応 UP を処理してから破棄する (第2回の対応参照) |
 | 9.3 確定・配置 | 開始モニターの半開 rect 内で選択を clamp。Esc・右ボタンの解放・ゼロ面積は取消。左右 DOWN では確定/取消による窓の破棄を行わず、UP を overlay が処理してから post する。確定後、prepare worker で選択部分だけ BGRA→RGBA とし、PNG を経由しない。Driver が対象の現モニター情報を収集し、ExactRect は初期縮小/clamp を通さず物理位置を保つ。8192 超は従来の store 縮小と等方 scale を用い、他辺の丸め誤差を許す |
 | D との接続 | CaptureUp の採用効果を adapter が受けた時点で設定・地方時・Kind::Capture を固定する。prepare の現在 token 下で展開成功を採用し、元 RGBA の Arc を store と履歴で共有する。deliver → 保存 → ACK の順は D のまま。キャンセルした選択・メニューの未使用画像は履歴にならない |
@@ -3299,14 +3299,15 @@ UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hot
 - 切出し RGBA は最大 **256 MiB**、store の縮小画素は最大 **256 MiB**。元 RGBA は履歴と store で同じ Arc。Capture 自身の保有 raster は prepare/store/history の重なりで最大 **768 MiB** (Desktop + 選択 RGBA + 縮小)。PNG の最大 384 KiB 行 buffer + 64 KiB chunk + DEFLATE 作業域は §14.19 と同じ。
 - メニュー事前取得は Clipboard と共存できるため、D の上限に CPU Desktop と一出力の staging が加わり得る。通常の表示 cache・DB・decoder/FIR/WebP・GPU driver 内部領域を含むプロセス全体のピークではない。実測は未実施。
 
-perf (category `ref_board`、無効時に時計を取得しない):
+perf (category `ref_board`、無効時は計測用の時計を取得しない。取得期限用の時計は常に使う):
 
 | kind | 値 / 区間 |
 | --- | --- |
 | capture_acquire | ReadJob 全体、ms / result |
 | capture_acquire_total | DXGI 関数全体、elapsed_us |
 | capture_enumerate / capture_device_new / capture_duplication_new | 列挙 / adapter device / output duplication の elapsed_us |
-| capture_frame_acquire / capture_readback | 有限取得 / staging・Map・回転読出しの elapsed_us |
+| capture_frame_acquire | 出力ごとの画像 frame 待機全体の elapsed_us、wait_count (AcquireNextFrame 呼出回数)、empty_frames (LastPresentTime == 0)、timeouts (WAIT_TIMEOUT)。失敗・取消でも記録 |
+| capture_readback | 採用した画像 frame の staging・Map・回転読出しの elapsed_us |
 | capture_menu | 取得開始 → TrackPopupMenu 直前 (メニュー作成・前面化を含む) の ms。取得の各内訳と併読する |
 | history_save | D と共通。確定した選択 RGBA の保存時間・画素数 |
 
@@ -3454,6 +3455,46 @@ ref_board::board_thread::driver::contracts::captures::canceled_prefetch_success_
 Win32 定数・型・メソッド名・cfg と変更した Action/Input の全分岐をソースで確認する。
 filter は `test(/ref_board/)`。cargo は引数なし fmt だけとし、ビルド・テスト・製品起動・コミットは行わない。
 追加 UI 文言と Cargo feature はない。実 Win32 の mouse capture・UP 配送・focus は実機未確認。
+
+#### 試用での真っ黒 (2026-12-06)
+
+試用版 `5ae870d3f` の利用者から、複数モニターの選択画面と保存画像がすべて黒いと報告された。
+設計担当の開発機 (RTX 4090、3出力) での raw DXGI 計測では、全出力の最初の frame が
+LastPresentTime=0 / AccumulatedFrames=0、BGR・alpha とも0 (0.07〜0.8ms)、
+2回目は LastPresentTime!=0 で正しい画像 (2.8〜6ms) だった。静止後は250msの WAIT_TIMEOUT も起こり得た。
+これは設計担当の計測値であり、本修正で実測した値ではない。
+
+従来の「AcquireNextFrame は一度だけ」は、画像更新のない frame を読んでいた設計の誤り。
+`capture_frame_wait::wait_for_desktop` を本番 DXGI と偽時計の共通待機境界とし、
+出力ごとの固定1000ms以内で LastPresentTime!=0 の frame だけを採用する。
+空 frame は texture を読まず解放し、timeout は残り期限内だけ待つ。取得した frame は取消・期限切れ・
+読出し失敗・unwind を含め一度だけ解放する。ReleaseFrame 自体の失敗も再試行しない。
+期限切れは既存の取得失敗 (製品 logger + PreparationFailed 通知一度) に渡し、黒い代替画像を返さない。
+正当な黒いデスクトップ画像は画素値で拒否せず、frame 情報だけで判断する。
+overlay・入力・reducer・permit/Weak 返信口は変更していない。
+
+変更ファイル: `capture_acquire.rs`、新規 `capture_frame_wait.rs`、`mod.rs`、本節。
+一時的な raw DXGI 診断 `capture_probe_tests.rs` とそのモジュール登録を削除した。
+代わりに本番 acquire を通す ignore 診断を置き、テストスレッドの DPI を PMv2 にして元へ戻す。
+診断は矩形・寸法・非ゼロ BGR 画素数・平均 BGR だけを出力し、画像の保存や画素列の出力はしない。
+
+追加テスト (未実行):
+
+```text
+ref_board::capture_frame_wait::tests::empty_then_image_reads_only_the_image_and_releases_each_acquired_frame_once
+ref_board::capture_frame_wait::tests::empty_then_timeout_then_image_succeeds_without_restarting_the_budget
+ref_board::capture_frame_wait::tests::only_empty_frames_or_timeouts_until_deadline_fail_without_reading_pixels
+ref_board::capture_frame_wait::tests::cancellation_during_wait_releases_an_acquired_frame_and_does_not_wait_again
+ref_board::capture_frame_wait::tests::access_lost_is_immediate_and_does_not_reacquire_or_release_an_unacquired_frame
+ref_board::capture_frame_wait::tests::remaining_budget_caps_each_wait_and_late_image_is_released_without_reading
+ref_board::capture_frame_wait::tests::read_failure_unwind_and_release_failure_never_release_twice
+ref_board::capture_acquire::tests::production_capture_reports_nonzero_desktop_image_statistics
+```
+
+通常の nextest filter: `test(/ref_board::capture_frame_wait::/)`。
+実機診断は ignore のままとし、設計担当が明示的に実行する場合だけ
+`--run-ignored only -E 'test(ref_board::capture_acquire::tests::production_capture_reports_nonzero_desktop_image_statistics)'`
+を指定する。実装担当は引数なし cargo fmt と静的確認のみ。ビルド・テスト・実機診断・コミットは未実施。
 
 ## 15. 実装前のスパイク (未確認事項)
 

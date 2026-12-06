@@ -1,6 +1,7 @@
-//! One-shot Desktop Duplication acquisition. Call only on the preparation
+//! Bounded Desktop Duplication acquisition. Call only on the preparation
 //! worker: every COM/D3D/DXGI resource is created and dropped in this call.
 use super::{
+    capture_frame_wait::{Acquisition, Source, WaitStats, wait_for_desktop},
     capture_pixels::{
         CaptureRect, Desktop, Output, Rotation, checked_desktop_bytes, checked_mapped_bytes,
         checked_pixel_bytes, normalize_bgra,
@@ -19,8 +20,6 @@ use windows::{
     },
     core::Interface,
 };
-
-const FRAME_WAIT_MS: u32 = 250;
 
 fn api(operation: &str, error: windows::core::Error) -> String {
     format!(
@@ -47,6 +46,33 @@ impl Drop for Timing {
                     "elapsed_us",
                     serde_json::json!(start.elapsed().as_micros() as u64),
                 )],
+            );
+        }
+    }
+}
+
+struct FrameWaitTiming {
+    started: Instant,
+    enabled: bool,
+    stats: WaitStats,
+}
+impl Drop for FrameWaitTiming {
+    fn drop(&mut self) {
+        if self.enabled {
+            crate::perf::event(
+                "ref_board",
+                "capture_frame_acquire",
+                None,
+                0,
+                &[
+                    (
+                        "elapsed_us",
+                        serde_json::json!(self.started.elapsed().as_micros() as u64),
+                    ),
+                    ("wait_count", serde_json::json!(self.stats.waits)),
+                    ("empty_frames", serde_json::json!(self.stats.empty_frames)),
+                    ("timeouts", serde_json::json!(self.stats.timeouts)),
+                ],
             );
         }
     }
@@ -135,6 +161,58 @@ impl Drop for Frame<'_> {
         }
     }
 }
+
+struct DesktopFrame<'a> {
+    guard: Frame<'a>,
+    resource: Option<IDXGIResource>,
+}
+
+/// All waits share the deadline that starts immediately after DuplicateOutput.
+/// Resource/texture access only happens after the common wait loop accepts the
+/// frame. Empty frames are released without inspecting their texture.
+struct FrameSource<'a> {
+    duplication: &'a IDXGIOutputDuplication,
+    token: &'a PreparationToken,
+    started: Instant,
+}
+impl<'a> Source for FrameSource<'a> {
+    type Frame = DesktopFrame<'a>;
+
+    fn ensure_current(&mut self) -> Result<(), String> {
+        self.token.ensure_current()
+    }
+    fn elapsed(&mut self) -> std::time::Duration {
+        self.started.elapsed()
+    }
+    fn acquire(&mut self, wait_ms: u32) -> Result<Acquisition<Self::Frame>, String> {
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut resource = None;
+        match unsafe {
+            self.duplication
+                .AcquireNextFrame(wait_ms, &mut info, &mut resource)
+        } {
+            Ok(()) => Ok(Acquisition::Frame {
+                last_present_time: info.LastPresentTime,
+                frame: DesktopFrame {
+                    guard: Frame {
+                        duplication: self.duplication,
+                        held: true,
+                    },
+                    resource,
+                },
+            }),
+            Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => Ok(Acquisition::Timeout),
+            Err(error) => Err(api("AcquireNextFrame capture", error)),
+        }
+    }
+    fn release(&mut self, frame: Self::Frame) -> Result<(), String> {
+        frame.guard.release().inspect_err(|error| {
+            // Cancellation/deadline keeps its original error, so report even
+            // when the common loop discards this release error on that path.
+            crate::logger::log(format!("[RefBoard] {error}"));
+        })
+    }
+}
 struct Mapping<'a> {
     context: &'a ID3D11DeviceContext,
     texture: &'a ID3D11Texture2D,
@@ -163,20 +241,25 @@ fn capture_output(
             .map_err(|e| api("IDXGIOutput1 capture", e))?;
         unsafe { output.DuplicateOutput(device) }.map_err(|e| api("DuplicateOutput capture", e))?
     };
-    let mut resource = None;
-    {
-        let _timing = Timing::new("capture_frame_acquire");
-        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-        // One finite wait, no retry, cached-frame path, or fallback API.
-        unsafe { duplication.AcquireNextFrame(FRAME_WAIT_MS, &mut info, &mut resource) }
-            .map_err(|e| api("AcquireNextFrame capture", e))?;
-    }
-    let frame = Frame {
-        duplication: &duplication,
-        held: true,
+    let started = Instant::now();
+    let frame = {
+        let mut timing = FrameWaitTiming {
+            started,
+            enabled: crate::perf::is_enabled(),
+            stats: WaitStats::default(),
+        };
+        let mut source = FrameSource {
+            duplication: &duplication,
+            token,
+            started,
+        };
+        wait_for_desktop(&mut source, &mut timing.stats)?
     };
     token.ensure_current()?;
-    let resource = resource.ok_or("AcquireNextFrame returned no capture resource")?;
+    let resource = frame
+        .resource
+        .as_ref()
+        .ok_or("AcquireNextFrame returned no capture resource")?;
     let texture: ID3D11Texture2D = resource
         .cast()
         .map_err(|e| api("capture frame texture", e))?;
@@ -234,7 +317,7 @@ fn capture_output(
             plan.rotation,
         )?
     };
-    frame.release()?;
+    frame.guard.release()?;
     token.ensure_current()?;
     Ok(Output {
         rect: plan.rect,
@@ -301,4 +384,58 @@ pub(super) fn acquire(token: &PreparationToken) -> Result<Arc<Desktop>, String> 
     desktop.validate()?;
     token.ensure_current()?;
     Ok(Arc::new(desktop))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::prepare_worker::PreparationControl;
+    use super::*;
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        SetThreadDpiAwarenessContext,
+    };
+
+    #[test]
+    #[ignore = "diagnostic: reads the real desktop; run explicitly on a local Windows desktop"]
+    fn production_capture_reports_nonzero_desktop_image_statistics() {
+        struct DpiGuard(DPI_AWARENESS_CONTEXT);
+        impl Drop for DpiGuard {
+            fn drop(&mut self) {
+                unsafe { SetThreadDpiAwarenessContext(self.0) };
+            }
+        }
+        // The product is PMv2 process-wide. The test executable is not; without
+        // this thread context DXGI output rectangles can be DPI-virtualized.
+        let previous =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        assert!(
+            !previous.0.is_null(),
+            "could not set PMv2 test thread context"
+        );
+        let _dpi = DpiGuard(previous);
+        let control = PreparationControl::default();
+        let desktop = acquire(&control.token()).expect("production desktop acquisition");
+        let mut any_nonzero = false;
+        for output in &desktop.outputs {
+            let mut nonzero = 0u64;
+            let mut sum = [0u64; 3];
+            for pixel in output.bgra.chunks_exact(4) {
+                nonzero += u64::from(pixel[..3].iter().any(|&value| value != 0));
+                for channel in 0..3 {
+                    sum[channel] += u64::from(pixel[channel]);
+                }
+            }
+            let count = f64::from(output.rect.width) * f64::from(output.rect.height);
+            let mean = sum.map(|value| value as f64 / count);
+            println!(
+                "rect={:?}, dimensions={}x{}, nonzero_bgr_pixels={nonzero}, mean_bgr={mean:?}",
+                output.rect, output.rect.width, output.rect.height
+            );
+            any_nonzero |= nonzero != 0;
+        }
+        assert!(
+            any_nonzero,
+            "no output contained a nonzero BGR desktop pixel"
+        );
+    }
 }
