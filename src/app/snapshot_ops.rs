@@ -3153,18 +3153,25 @@ impl App {
             source_kind,
         );
         self.snapshot_internal_nav = false;
-        match outcome {
+        let warning = match outcome {
             super::FolderOpenOutcome::Loaded
             // Keep legacy behavior: non-main EPUB/convertible archives lose the
             // Required target on classification re-entry (known gap).
             | super::FolderOpenOutcome::Classifying => {
                 self.finish_required_fullscreen_load(target, history_trigger);
+                return;
             }
-            // Do not finish: refusals are already reported; ignored requests may be silent.
             super::FolderOpenOutcome::ConversionDialogOpened
-            | super::FolderOpenOutcome::Ignored
-            | super::FolderOpenOutcome::Refused(_) => {}
-        }
+            | super::FolderOpenOutcome::Ignored => {
+                // Already-reported Ignored outcomes can notify twice, as the old unconditional finish did.
+                Some("画像の場所を開けません")
+            }
+            super::FolderOpenOutcome::Refused(_) => {
+                // The dispatcher already reported the refusal.
+                None
+            }
+        };
+        self.finish_required_fullscreen_open_failed(warning, "required_location_open_not_accepted");
     }
 
     pub(crate) fn open_required_fullscreen_from_completed_scan(
@@ -5528,8 +5535,15 @@ mod tests {
             context.finish_page_identity_preparation_for_test();
             context.fullscreen_idx = Some(0);
         });
+        // This fixture represents an existing reader that has already displayed content.
+        app.active_detached_session.as_mut().unwrap().content_phase =
+            crate::app::DetachedSessionContentPhase::Ready;
         app.with_active_viewer_context(|reader| {
             assert!(!reader.main_folder_history_available());
+            assert_eq!(
+                reader.active_detached_session.unwrap().content_phase,
+                crate::app::DetachedSessionContentPhase::Ready
+            );
             let old_items = reader.items.clone();
             reader.feedback_toasts_for_test.clear();
 
@@ -5549,6 +5563,17 @@ mod tests {
             assert!(reader.fs_nav_after_pdf_enumerate.is_none());
             assert!(reader.pdf_enumerate_pending.is_none());
             assert!(reader.zip_enumerate_pending.is_none());
+            assert!(reader.fs_nav_locked_gen.is_none());
+            assert!(reader.fs_holdover_tex.is_none());
+            assert_eq!(
+                reader.active_detached_session.unwrap().content_phase,
+                crate::app::DetachedSessionContentPhase::Ready
+            );
+            assert!(reader.detached_window_state(34180).is_some());
+            assert_ne!(
+                reader.detached_window_state(34180),
+                Some(crate::app::DetachedWindowState::Closing)
+            );
             assert!(
                 reader
                     .top_level_grid_view
@@ -5562,9 +5587,88 @@ mod tests {
                     .0
                     .contains("EPUB の削除処理")
             );
+
+            // Reopening the retained page can start another navigation after the failure.
+            reader.open_fullscreen(0, HistoryTrigger::UserChosen);
+            assert_eq!(reader.fullscreen_idx, Some(0));
+            assert!(reader.prepare_required_fullscreen_navigation(
+                &egui::Context::default(),
+                crate::app::FsNavigationPurpose::Ordinary,
+            ));
+            assert!(reader.fs_nav_locked_gen.is_some());
+            assert!(matches!(
+                reader.fs_holdover_tex.as_deref(),
+                Some(crate::app::FsHoldover::NavigationSequence(_))
+            ));
+            reader.finish_visible_container_fs_nav_failed();
         })
         .unwrap();
         drop(deleting);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn required_fullscreen_ignored_modal_reports_and_ends_navigation_418() {
+        use crate::app::{DetachedSource, HistoryTrigger, ViewerNavigationScope};
+        use crate::snapshot::SnapshotTarget;
+
+        let mut app = test_app_with_items(Vec::new());
+        let incumbent = app.tmp.path().join("shown.png");
+        image::RgbImage::new(8, 16).save(&incumbent).unwrap();
+        let pdf = app.tmp.path().join("required.pdf");
+        app.build_active_context_for_test(Some(34181), DetachedSource::Book, |context| {
+            context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+            context.install_new_items(vec![GridItem::Image(incumbent)], vec![None]);
+            context.finish_page_identity_preparation_for_test();
+            context.fullscreen_idx = Some(0);
+        });
+        app.epub_batch_convert = Some(
+            crate::ui_dialogs::epub_batch_convert::EpubBatchPending::completed_for_test(
+                app.tmp.path().join("batch.epub"),
+                Err(crate::epub_convert::EpubConvertError::ExistingPdf),
+            ),
+        );
+        app.with_active_viewer_context(|reader| {
+            assert!(!reader.main_folder_history_available());
+            assert!(reader.document_open_modal_admission_blocked());
+            assert_eq!(
+                reader.active_detached_session.unwrap().content_phase,
+                crate::app::DetachedSessionContentPhase::Preparing
+            );
+            let old_items = reader.items.clone();
+            reader.feedback_toasts_for_test.clear();
+
+            reader.open_required_fullscreen_location(
+                &egui::Context::default(),
+                pdf.clone(),
+                SnapshotTarget::PdfPage {
+                    pdf_path: pdf.clone(),
+                    page_num: 0,
+                },
+                HistoryTrigger::UserChosen,
+            );
+
+            assert!(reader.document_open_modal_admission_blocked());
+            assert!(!reader.snapshot_internal_nav);
+            assert_eq!(reader.items, old_items);
+            assert!(reader.fullscreen_idx.is_none());
+            assert!(reader.fs_nav_after_pdf_enumerate.is_none());
+            assert!(reader.pdf_enumerate_pending.is_none());
+            assert!(reader.zip_enumerate_pending.is_none());
+            assert!(reader.fs_nav_locked_gen.is_none());
+            assert!(reader.fs_holdover_tex.is_none());
+            assert_eq!(
+                reader.detached_window_state(34181),
+                Some(crate::app::DetachedWindowState::Closing)
+            );
+            assert_eq!(reader.feedback_toasts_for_test.len(), 1);
+            assert_eq!(
+                reader.feedback_toasts_for_test[0].0,
+                "画像の場所を開けません"
+            );
+        })
+        .unwrap();
+        app.epub_batch_convert = None;
     }
 
     #[test]
