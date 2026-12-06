@@ -3750,7 +3750,16 @@ Published 後の終端で出す。したがって `initial_prime` と `wait_wind
 窓作成・render core 初期化など `run_started` より前は既存の window / render initialized ログと
 突き合わせる。pump / detached / viewport / main cloak / fullscreen backdrop のコードは変更しない。
 初回の TargetReady は bounded prime の後へ移す。`initial_vram_trace` は従来どおり公開後で、prime 成功時は timeline の終端より後になる。
-コンパイル・テスト・独立レビュー・実機確認は未実施。
+関連テスト・独立レビュー (fbd64f47f で ACCEPT) の後、master に取り込み済み (23cdb19fc)。
+
+**`--perf-log` で測るときの注意 (2026-12-07 のサブ PC 確認から)**: プロセスで最初の PDH query (VRAM 診断の
+`query_current_process_gpu_process_memory_bytes`) は数百 ms かかる。prime の最初の提示で surface を作り直すと、
+直後の `emit_vram_trace` (`after_video_swap_chain_replace`) がこの最初の query になり、その費用が `initial_prime` に入る。
+変更前は同じ費用が窓の表示後の `initial_vram_trace` に入っていた。したがって性能ログ有効時は `main cloak=true` →
+`window shown` が伸びて見えるが、`main cloak=true` → `first present probe` の合計は伸びていない。性能ログ無効の通常の使い方では、
+VRAM 診断は最初に return して、どちらにも入らない。比べるときは perf の `native_presenter/video_surface_swap` から
+`gpu_memory/video_surface_swap` までの差を除く。cloak 中に見えるのは `show_native_video_black_backdrop` の黒い全画面 viewport で、
+一覧ではない (main は描かない)。サブ PC の数値と読みは backlog §1.916 の「サブ PC の確認 2026-12-07」。録画が無く、黒一色の長さは未確認。
 
 窓公開待ち内の期限確認について、5秒直前の未出力・5秒到達時の段の保持と時間集計・
 一度だけの出力権の消費を検査する単体テストを追加。この修正のコンパイル・テスト・独立レビュー・実機確認は未実施。
