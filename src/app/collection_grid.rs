@@ -3962,6 +3962,7 @@ impl App {
         );
     }
 
+    #[cfg(test)]
     fn install_collection_grid_items_with_thumbnail_sources(
         &mut self,
         items: Vec<GridItem>,

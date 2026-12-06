@@ -24070,6 +24070,7 @@ impl App {
         self.reset_and_seed_auto_aspect_with_seed(cache_map, None, None);
     }
 
+    #[cfg(test)]
     pub(crate) fn reset_and_seed_auto_aspect_with_seed(
         &mut self,
         cache_map: &Arc<
@@ -24101,6 +24102,7 @@ impl App {
 
     /// Restore the saved initial ratio without building thumbnail requests or
     /// inspecting cache entries. Ordinary listings collect samples on arrival.
+    #[cfg(test)]
     pub(crate) fn reset_auto_aspect_with_seed(
         &mut self,
         aspect_seed: Option<crate::auto_aspect_cache::AutoAspectCacheEntry>,
@@ -42552,6 +42554,7 @@ impl App {
     /// ネスト ZIP の中央ディレクトリ列挙は数秒かかるため worker に逃がす。
     /// UI 側は即座に「読み込み中…」を表示し、BS / Ctrl+↑↓ で中断可能。
     /// 結果は `poll_zip_enumerate` が受け取り `start_loading_items` を呼ぶ。
+    #[cfg(test)]
     pub fn load_zip_as_folder(
         &mut self,
         zip_path: PathBuf,
@@ -46794,6 +46797,7 @@ impl App {
         self.hydrate_installed_main_list(hydration);
     }
 
+    #[cfg(test)]
     pub(crate) fn start_loading_subfolder_items(
         &mut self,
         surface: book_materialization::ExtractedSurface,

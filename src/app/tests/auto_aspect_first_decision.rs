@@ -401,7 +401,10 @@ fn auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons() {
         app.auto_aspect.generation_started_at = Some(old_started);
         app.last_input_at = Some(Instant::now());
         let refresh = app.current_list_refresh_intent();
-        app.load_pdf_as_folder_owned(path.clone(), OpenRequestOwner::Navigation, refresh);
+        assert_eq!(
+            app.load_pdf_as_folder_owned(path.clone(), OpenRequestOwner::Navigation, refresh),
+            FolderOpenOutcome::Loaded
+        );
         assert!(matches!(
             app.pdf_enumerate_pending
                 .as_deref()
@@ -456,6 +459,7 @@ fn auto_aspect_native_pending_preserves_explicit_reload_with_direct_history() {
             navigation.auto_aspect_reset_cause,
             AutoAspectResetCause::Reload
         );
+        let generation_before = app.items_generation;
         if extension == "zip" {
             let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
             zip.start_file("page.png", zip::write::SimpleFileOptions::default())
@@ -471,7 +475,7 @@ fn auto_aspect_native_pending_preserves_explicit_reload_with_direct_history() {
             ));
             assert_eq!(
                 app.load_folder_with_scan_claimed_with_search_origin_with_root_grid_authority(
-                    path,
+                    path.clone(),
                     None,
                     OpenRequestOwner::Navigation,
                     VisibleInstallAuthority::Ordinary,
@@ -487,14 +491,34 @@ fn auto_aspect_native_pending_preserves_explicit_reload_with_direct_history() {
                 ),
                 FolderOpenOutcome::Loaded
             );
+            // Main ZIP opens enumerate in staged physical preflight, not ZipEnumeratePending.
+            let Some(HistoryNavigationTransition::Physical(request)) =
+                app.top_level_grid_view.history_navigation_transition()
+            else {
+                panic!("expected staged physical ZIP preflight");
+            };
+            assert_eq!(request.path, path);
+            assert!(matches!(
+                request.phase,
+                PhysicalHistoryPhase::Preflighting { .. }
+            ));
+            assert!(matches!(
+                request.navigation.history,
+                MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation)
+            ));
             assert_eq!(
-                app.zip_enumerate_pending
-                    .as_ref()
-                    .unwrap()
-                    .auto_aspect_reset_cause,
-                AutoAspectResetCause::Reload
+                request.navigation.auto_aspect_reset_cause,
+                AutoAspectResetCause::Reload,
             );
-            settle_zip(&mut app);
+            assert!(app.zip_enumerate_pending.is_none());
+            super::phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(
+                &mut app,
+            );
+            assert_eq!(app.current_folder.as_deref(), Some(path.as_path()));
+            assert!(matches!(
+                app.items.as_slice(),
+                [GridItem::ZipImage { entry_name, .. }] if entry_name == "page.png"
+            ));
         } else {
             std::fs::write(&path, b"enumeration injected below").unwrap();
             assert_eq!(
@@ -533,13 +557,23 @@ fn auto_aspect_native_pending_preserves_explicit_reload_with_direct_history() {
             app.poll_pdf_enumerate();
             app.finish_page_identity_preparation_for_test();
         }
+        assert_ne!(app.items_generation, generation_before);
+        assert_eq!(app.auto_aspect.items_generation, app.items_generation);
         assert_eq!(app.auto_aspect.generation_started_at, Some(started));
+        assert_eq!(app.auto_aspect_eligible_total(), 1);
         app.last_input_at = Some(Instant::now());
         finish_all_thumbnails(&mut app);
         add_samples(&mut app, 0..1, 1.5);
+        assert!(app.auto_aspect_thumbnails_terminal());
         app.maybe_apply_auto_aspect(false);
         assert_eq!(app.auto_aspect.current, None);
         assert!(app.auto_aspect.streak.is_none());
+
+        // With the same completed listing, only expiration of the input guard permits a decision.
+        app.last_input_at = Some(Instant::now() - Duration::from_millis(510));
+        app.maybe_apply_auto_aspect(false);
+        assert_eq!(app.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+        assert_eq!(app.auto_aspect.switches_done, 1);
     }
 }
 
