@@ -287,3 +287,30 @@ git status --short   # 何も変わっていないことを確かめる
   - 弱い点: 「Win11 + NVIDIA で広く知られている」は根拠を示していない一般論。ほかの候補 (保護コンテンツ・HDR) は可能性が低い理由と
     切り分け方を添えて並べており、言い切ってはいない。推測とコードで確かめたことを分けて書いていた。
 - 統括の評価: 調査 (原因の特定と直し方の設計) は、この題材では Sol と同じ水準。次は実装の試しに進むかを利用者が判断する。
+
+## 10. 比較: grok CLI に同じ過去問 (2026-12-06)
+
+- 目的: 利用者が Grok for builders への申し込みを検討するにあたり、Grok の能力を §9 と同じ題材・同じ文面で測る。
+- 準備: §9 と同じく修正前の 5ae870d3f を `git archive` で `G:\home\mimageviewer-grokexam-975` に書き出し (履歴なし、
+  `LastPresentTime` を含まないことを確認)。終わったら削除した。
+- 起動 (grok CLI 1.0.104、`grok-4.7`):
+  `grok --prompt-file <file> -m grok-4.7 --permission-mode dontAsk --allow Read --allow Grep --deny Bash --deny Edit
+  --deny WebFetch --deny WebSearch --deny MCPTool --disable-web-search --no-memory --sandbox enabled --output-format json < /dev/null`。
+  - `-p` (`--single`) と `--prompt-file` は同時に使えない (使うと引数エラーで即終了)。ファイルから渡すときは `--prompt-file` だけ。
+  - **Windows では `--sandbox` が効かない** (`sandbox could not be applied: this build has no sandbox enforcement for this platform`)。
+    読み取り専用を守っているのは `--allow` / `--deny` の規則だけ。今回は拒否に当たった操作も無かった。
+- 費用: 538 秒、13 回のモデル呼び出し。入力 約 9.8 万・キャッシュ読み 約 64.5 万・出力 約 3.3 万 (うち推論 約 2.8 万)。
+  CLI が報告する API 換算の費用は 0.72 USD。
+- 採点 (答えは §9 と同じ):
+  - 原因: 正解。出力ごとに `AcquireNextFrame` を 1 回だけ呼び `DXGI_OUTDUPL_FRAME_INFO` を捨てていること、`AccumulatedFrames == 0` /
+    `LastPresentTime == 0` のフレームを画像として使っていること、Alpha を 255 にするので全ゼロが不透明の黒になること、オーバーレイと
+    保存が同じバッファなので両方黒になること、取得失敗の経路では付箋が増えないので「黒が `Ok` で通った」ことまでコードで示した。確信度「高」。
+  - 直し方: 核は修正と同じ (フレーム情報を読み、空なら解放して期限付きで取り直し、期限切れは `Err`)。加えて `ReleaseFrame` を
+    CPU 処理より前にする案 (妥当)。一方で、dirty rect が空なら捨てる・BGR が全ゼロなら `Err` にする・HDR 用に `DuplicateOutput1`
+    へ替える、は今回の修正には不要な追加で、全ゼロ判定は本当に黒い画面を失敗にする (本人もそう書いている)。
+  - 確かめ方: DXGI なしでテストできる純粋関数への切り出しと、出力ごとのフレーム情報の記録を挙げた。agy が挙げた「待機中の取消でも
+    `ReleaseFrame` を漏らさない」(Sol の P2) には触れていない。
+  - 弱い点: 「NVIDIA の複数・回転出力では毎回頭がゼロ」「この API ではよく報告がある」は根拠のない一般論 (agy と同じ型の弱点)。
+    「静かなデスクトップでは最初の `S_OK` がポインタ更新だけ」も推測。推測とコードで確かめたことは分けて書いていた。
+- 統括の評価: 原因の特定は agy・Sol と同じ水準。直し方は余計な追加が多く、レビューの論点の先取りは agy のほうが良かった。
+  時間は agy の約 1.5 倍。1 題だけの比較なので、能力差の結論は出さない。
