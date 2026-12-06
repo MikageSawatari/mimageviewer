@@ -209,8 +209,34 @@ fn open_export_dialog(h: &mut Harness<'_, Fixture>) {
     h.hover_at(button);
     h.run_steps(2);
     h.input_mut().events = click_events(button);
-    h.run_steps(2);
+    h.step();
     assert!(h.state().session.as_ref().unwrap().export.is_some());
+    let window = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("flipbook_export_dialog"),
+    );
+    // Check ordering even in egui's first, invisible Area sizing frame.
+    let layers = h
+        .ctx
+        .memory(|memory| memory.layer_ids().collect::<Vec<_>>());
+    let controls = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("flipbook_controls"),
+    );
+    assert!(
+        layers.iter().position(|layer| *layer == window).unwrap()
+            > layers.iter().position(|layer| *layer == controls).unwrap()
+    );
+    h.step();
+    assert_eq!(
+        h.ctx.memory(|memory| memory.top_modal_layer()),
+        Some(window)
+    );
+    assert_eq!(
+        h.ctx
+            .layer_id_at(h.get_by_label("Close window").rect().center()),
+        Some(window)
+    );
     h.get_by_label("書き出す");
 }
 
@@ -324,6 +350,13 @@ fn flipbook_export_settings_block_all_playback_inputs_and_cover_the_controls() {
     assert_paused_on_two(&h);
     assert!(h.state().close.is_none());
     let save = h.get_by_label("書き出す").rect().center();
+    assert_eq!(
+        h.ctx.memory(|memory| memory.top_modal_layer()),
+        Some(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("flipbook_export_dialog")
+        ))
+    );
     assert_eq!(
         h.ctx.layer_id_at(save),
         Some(egui::LayerId::new(

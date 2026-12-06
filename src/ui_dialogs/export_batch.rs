@@ -71,11 +71,13 @@ fn draw_batch_window(
     ctx: &egui::Context,
     state: &mut ExportBatchDialogState,
     presets: &[BatchExportPreset],
+    books_root: &std::path::Path,
     enter: bool,
 ) -> BatchDialogAction {
     state.poll_logo_check(ctx);
     let mut action = BatchDialogAction::default();
     let mut owner = EnterOwner::new(ctx);
+    let mut destination_error = state.destination_error(books_root);
     let mut open = true;
     let viewport = ctx.content_rect();
     let width = 520.0_f32.min((viewport.width() - 56.0).max(1.0));
@@ -103,7 +105,7 @@ fn draw_batch_window(
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| draw_presets(ui, state, presets, &mut owner, &mut action),
             );
-            let footer = batch_footer_height(ui, state.error.as_deref());
+            let footer = batch_footer_height(ui, destination_error.or(state.error.as_deref()));
             let body = super::startup_dialog_scroll_body(ui, "batch_export_body", footer, |ui| {
                 draw_batch_body(ui, state, &mut owner, &mut action);
             });
@@ -116,14 +118,17 @@ fn draw_batch_window(
             });
             #[cfg(not(test))]
             let _ = body;
-            draw_batch_actions(ui, state, &mut owner, &mut action);
+            // Body edits may change the destination in this pass. Share this
+            // fresh result between the error, button and Enter dispatch.
+            destination_error = state.destination_error(books_root);
+            draw_batch_actions(ui, state, destination_error, &mut owner, &mut action);
         });
     action.cancel |= !open;
     if owner.submit(ctx, enter) {
         if owner.preset_submitted {
             action.preset = Some(PresetAction::Save);
         } else if !owner.logo_submitted {
-            action.start |= state.can_start();
+            action.start |= state.can_start(destination_error);
         }
     }
     action
@@ -385,19 +390,23 @@ fn draw_metadata_options(
 fn draw_batch_actions(
     ui: &mut egui::Ui,
     state: &ExportBatchDialogState,
+    destination_error: Option<&str>,
     owner: &mut EnterOwner,
     action: &mut BatchDialogAction,
 ) {
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
-        let response = ui.add_enabled(state.can_start(), egui::Button::new("書き出す"));
+        let response = ui.add_enabled(
+            state.can_start(destination_error),
+            egui::Button::new("書き出す"),
+        );
         action.start |= response.clicked();
         owner.widget(&response);
         let response = ui.button("キャンセル");
         action.cancel |= response.clicked();
         owner.widget(&response);
     });
-    if let Some(error) = &state.error {
+    if let Some(error) = destination_error.or(state.error.as_deref()) {
         ui.add(
             egui::Label::new(egui::RichText::new(error).color(ui.visuals().error_fg_color)).wrap(),
         );
@@ -721,8 +730,13 @@ impl ExportBatchDialogState {
         !self.pending.is_empty()
     }
 
-    fn can_start(&self) -> bool {
+    fn destination_error(&self, books_root: &std::path::Path) -> Option<&'static str> {
+        batch_destination_error(&self.options.destination, &self.items, books_root)
+    }
+
+    fn can_start(&self, destination_error: Option<&str>) -> bool {
         !self.preparing()
+            && destination_error.is_none()
             && self.logo_error().is_none()
             && !self.items.is_empty()
             && !self.options.template.trim().is_empty()
@@ -876,7 +890,13 @@ impl App {
         self.advance_export_batch_preparation(&mut state);
         let enter = self.dialog_enter_pressed(ctx);
         let escape = self.dialog_escape_pressed(ctx);
-        let action = draw_batch_window(ctx, &mut state, &self.settings.export_batch_presets, enter);
+        let action = draw_batch_window(
+            ctx,
+            &mut state,
+            &self.settings.export_batch_presets,
+            &self.settings.books_root_path(),
+            enter,
+        );
         if let Some(preset) = action.preset {
             self.apply_batch_preset_action(&mut state, preset);
         }
@@ -932,7 +952,10 @@ impl App {
         if self.export_pending.is_some() {
             return Err("エクスポート中です".to_string());
         }
-        if !state.can_start() {
+        if let Some(error) = state.destination_error(&self.settings.books_root_path()) {
+            return Err(error.to_string());
+        }
+        if !state.can_start(None) {
             return Err("保存先・ファイル名と書き出す画像を確認してください".into());
         }
         self.settings.export_batch_options = Some(state.options.clone());

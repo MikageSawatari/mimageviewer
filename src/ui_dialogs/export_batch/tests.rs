@@ -15,6 +15,7 @@ fn item() -> BatchExportItem {
     BatchExportItem::new(
         "画像の名前".into(),
         "写真".into(),
+        std::path::Path::new("C:/写真/画像.png"),
         crate::books::CompositeSource::File {
             path: "C:/写真/画像.png".into(),
         },
@@ -144,7 +145,13 @@ fn window_harness(size: egui::Vec2, scale: f32, expanded: bool) -> Harness<'stat
                 let ctx = ui.ctx();
                 let enter = !crate::ime_focus::ime_input_active(ctx)
                     && ctx.input(|i| i.key_pressed(egui::Key::Enter));
-                let action = draw_batch_window(ctx, &mut state.dialog, &state.presets, enter);
+                let action = draw_batch_window(
+                    ctx,
+                    &mut state.dialog,
+                    &state.presets,
+                    std::path::Path::new("C:/Books"),
+                    enter,
+                );
                 if let Some(preset) = action.preset {
                     match state.dialog.edit_presets(&mut state.presets, preset) {
                         Ok(true) => state.saves += 1,
@@ -1107,6 +1114,64 @@ fn batch_export_options_migrate_only_when_new_value_is_absent() {
     app.settings.export_batch_options = Some(new.clone());
     app.settings.export_batch_template = "ignored".into();
     assert_eq!(app.batch_export_initial_options(), new);
+}
+
+#[test]
+fn batch_export_bookshelf_error_disables_button_and_enter_then_clears_outside() {
+    for scale in [1.0, 2.0] {
+        let mut h = window_harness(egui::vec2(1093.0, 614.0), scale, false);
+        h.state_mut().dialog.options.destination = BatchDestination::Folder {
+            path: "C:/Books/book/output".into(),
+            keep_structure: false,
+        };
+        h.run_steps(12);
+        h.get_by_label(BOOKSHELF_DESTINATION_ERROR);
+        let bounds = h.ctx.content_rect();
+        for label in [
+            "Close window",
+            "書き出す",
+            "キャンセル",
+            BOOKSHELF_DESTINATION_ERROR,
+        ] {
+            assert!(
+                bounds.contains_rect(h.get_by_label(label).rect()),
+                "{scale}: {label}"
+            );
+        }
+        assert!(h.get_by_label("書き出す").accesskit_node().is_disabled());
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().starts, 0);
+        h.state_mut().dialog.options.destination = BatchDestination::Folder {
+            path: "C:/Pictures".into(),
+            keep_structure: false,
+        };
+        h.run_steps(3);
+        assert!(h.query_by_label(BOOKSHELF_DESTINATION_ERROR).is_none());
+        assert!(!h.get_by_label("書き出す").accesskit_node().is_disabled());
+        h.get_by_label("書き出す").click();
+        h.run_steps(2);
+        assert_eq!(h.state().starts, 1);
+    }
+}
+
+#[test]
+fn batch_export_entry_guard_rejects_bookshelf_before_settings_items_or_worker_change() {
+    let mut app = crate::app::setup_app_for_test();
+    app.settings.book_root = Some("C:/Books".into());
+    let before = app.settings.export_batch_options.clone();
+    let mut state = dialog(false);
+    state.options.destination = BatchDestination::Folder {
+        path: "C:/Books/book".into(),
+        keep_structure: true,
+    };
+    assert_eq!(
+        app.start_batch_export(&mut state).unwrap_err(),
+        BOOKSHELF_DESTINATION_ERROR
+    );
+    assert_eq!(state.items.len(), 1);
+    assert_eq!(app.settings.export_batch_options, before);
+    assert!(app.export_pending.is_none());
 }
 
 #[test]

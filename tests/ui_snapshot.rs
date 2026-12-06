@@ -83,6 +83,7 @@ fn flipbook_export_snapshot(name: &str, progress: bool) {
         })
         .build_ui(move |ui| mimageviewer::draw_flipbook_export_snapshot_fixture(ui.ctx(), progress));
     harness.run_steps(6);
+    assert!(harness.ctx.content_rect().contains_rect(harness.get_by_label("Close window").rect()));
     for label in if progress { &["キャンセル"][..] } else { &["書き出す", "キャンセル"][..] } {
         assert!(harness.ctx.content_rect().contains_rect(harness.get_by_label(*label).rect()));
     }

@@ -1099,3 +1099,51 @@ master 取り込み後の lib 全件で、閉じたときのカーソル移動�
 - 採らなかった案: 隠れる組み合わせ (stem が同じで動画と画像) を「同じ名前」として連番・スキップに含める案。完全名が違うのに「同じ名前」と出る分かりにくさと、上書きのとき動画を消せない問題が残る。注意の 1 行は利用者決定で入れない。
 - テスト: 既定 (MP4 `<filename>_flipbook`、GIF `<filename>_flipbook_gif`)、serde の往復 (両方を保つ)、形式を切り替えると欄・例・検査がその形式のテンプレートに従い、片方の編集がもう片方を変えないこと (UI)、worker への要求のテンプレートが今の形式のもの。既定のまま MP4 と GIF を書くと stem が違うこと (例の文字列で確かめる)。スナップショットは、GIF の設定の画面が写るものだけ変わる。
 - 文書: マニュアル `grid.html` の「MP4・GIF に書き出す」のファイル名の文に、GIF の既定 `<filename>_flipbook_gif` と、テンプレートは形式ごとに覚えることを足す (1 文)。
+
+## 25. 書き出しを移動・リサイズできる Window にする (§1.1007、2026-12-06)
+
+- `ui_flipbook::export::draw_view` を `egui::Modal` + `Area` から `egui::Window` へ変更する。
+  タイトルは「パラパラ再生の書き出し」、既存の `flipbook_export_dialog` ID と Foreground を使う。
+  `default_pos(content_rect.min + (60, 40))`、折りたたみ不可、リサイズ可、`open` の標準 × とし、
+  自前の見出し・× は撤去する。タイトルバーを含め `with_dark_context_style` で暗色にする。
+- 書き出し中の操作の組み合わせを増やさないため、§22.9 のモーダルは維持する。
+  毎pass同じ Window layer を `set_modal_layer` に登録し、既存の操作バーの `ui.disable()`、
+  `claim_local_key` と raw wheel 消費を残す。App 全体の登録は既存の `flipbook => "flipbook"`
+  が所有するため、重ねて登録しない。detached 専用の条件や状態は追加しない。
+- 再生の操作バーも Foreground なので、初表示前から Window の `move_to_top` を行う。
+  popup が開いている間は前面化しない。Window と操作バーの sublayer 関係は作らず、
+  popup が Window の直接の子となる一段の層構成を保つ。層の修復用 timer・pending・repaint は足さない。
+- × は設定・完了で Close、Running では Cancel (job に取消を立てて画面を残す)。
+  Escape と popup Escape の既存の所有・claim は変えない。snapshot fixture も同じ `draw_view` を通す。
+- 大きさは外枠で既定 540×440、最小 360×200。いずれも画面から12ptずつ引いた範囲まで縮め、
+  同範囲を `max_size` / `constrain_to` に渡す。本文はリサイズ後の `available_height` と画面の残り高さを尊重する。
+  固定の本文上限350は撤去し、短い本文は縦 `auto_shrink` で自然高、長い本文は広げた分を使う。
+- エラー・separator・操作行は ScrollArea 外。同じ footer renderer を入力不可の別IDの invisible child で実測し、
+  実際の折り返しとボタン行の高さ・widget間隔を引いた残りを本文へ渡す。本文の入力で検査結果が変わり、
+  footer の実測高が変わったpassだけ layout を discard して同じ出力フレームで再配置する。
+  一律の大きな控除・固定本文高は使わず、floating scrollbar の予約幅と `flipbook_export_scroll_layout` は維持する。
+- 回帰は本体の描画経路への pointer 入力で、タイトルドラッグ・右下リサイズ・本文高の追従・固定footer、
+  1093×614 の UI 倍率100%/200%相当で各phaseの操作と標準×の矩形・clip・hover・clickを検査する。
+  既存のモーダル/キー/ホイール検査は維持し、初表示の層、背面操作バーのクリック、Runningの×の取消と画面保持も検査する。
+  追加した検査は `export::window_tests` の `flipbook_export_window_` 6件と、
+  `flipbook_export_running_window_close_cancels_and_keeps_the_modal`、
+  `flipbook_export_window_context_popup_stays_above_window_and_accepts_selection`。
+- この変更の cargo ビルド・テストと実機確認は実装担当では未実施 (利用者指示)。
+  既存の settings / progress / GIF settings の PNG 再生成・目視・通常比較は設計担当へ引き継ぐ。
+- 関連テスト実行後の検査修正: 設計担当から lib 関連518件中516件成功、短い本文の自然高検査と GIF の
+  snapshot 比較が失敗したと報告を受けた。ソース上、`ScrollArea::show_viewport_dyn` は `Prepared::end` 前の
+  `inner_rect` を戻す一方、`end` 内では `auto_shrink` 後の矩形で親カーソルを進める。
+  Window の Resize の最小サイズは利用可能領域の予算であり、本文の最小高を強制しない。
+  縮小前の `ScrollAreaOutput.inner_rect` を実割当高とみなした検査が誤りだったため、製品の描画と vendor は変更せず、
+  テスト時だけ親カーソルから実割当高を別に採取する。既存の `flipbook_export_scroll_layout` はそのまま残す。
+  自然高との一致、直後の操作行の位置、長文時の予算利用、同じ Window の長文→短文で再び縮むことを検査する。
+  設計担当による `CharIndex` の型修正は保持した。今回の検査修正後のテストは実装担当では未実行で、PNG は更新しない。
+- 本文予算が64pt未満になる場合の修正 (2026-12-07、独立レビューの P2 を設計担当が確認):
+  `ScrollArea::begin` は既定の `min_scrolled_height = 64` で `max_height` 後の内側高を引き上げるため、
+  長いエラーを出して窓を縮めると、実測した footer のための残り高さを本文が超える。
+  本文へ `min_scrolled_height(0.0)` を指定し、計算した予算を最低高で上書きしないようにした。
+  `flipbook_export_window_resize_with_long_error_respects_sub_64pt_body_budget` で1093×614・200%相当、
+  長い保存先を含むエラー、実pointerによる幅360pt付近と高さの縮小を組み合わせる。
+  実際に本文予算が64pt未満になったこと、実割当高が予算以下、固定操作とタイトル×の矩形・clip・hover・
+  クリック結果を検査する。予算は ScrollArea に渡す前の値をテスト時だけ別に採取する。
+  この追加修正のビルド・テスト・PNG 更新は実装担当では行っていない。
