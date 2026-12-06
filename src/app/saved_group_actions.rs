@@ -173,6 +173,7 @@ impl App {
                 ),
                 self.copied_destination_source_proof(),
             )
+            .with_auto_aspect_navigation()
         });
         if !self.main_list_navigation_is_current(&navigation) {
             return false;

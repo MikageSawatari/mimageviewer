@@ -1033,7 +1033,7 @@ impl App {
             if refresh {
                 let _ = self.refresh_smart_folder_staged(id);
             } else {
-                self.open_smart_folder_staged(id, false);
+                self.open_smart_folder_from_navigation(id, false);
             }
         }
         if !commit_blocked && (escape_pressed || close_requested || !open) {

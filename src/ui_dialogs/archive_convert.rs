@@ -2329,6 +2329,7 @@ mod tests {
         let cached = PathBuf::from("C:/cache/converted.zip");
         let (_tx, rx) = mpsc::channel();
         app.zip_enumerate_pending = Some(Box::new(crate::app::ZipEnumeratePending {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             zip_path: cached.clone(),
             presentation: crate::app::ZipEnumerationPresentation::Existing(
                 crate::app::StartupListIntent::InternalInstall,

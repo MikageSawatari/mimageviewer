@@ -104,6 +104,7 @@ pub(super) fn backend_window_for_test(
 }
 mod ai_runtime_fixture;
 mod app_data_dir_template;
+mod auto_aspect_first_decision;
 mod auto_aspect_s1;
 mod book_close_s1;
 mod close_nav_801;
@@ -4383,7 +4384,11 @@ fn test_script_does_not_count_stale_preflight_navigation() {
     let folder = app.tmp.path().join("count-stale-navigation");
     std::fs::create_dir(&folder).unwrap();
     let navigation = app
-        .capture_physical_open_navigation(&OpenRequestOwner::Navigation, &folder)
+        .capture_physical_open_navigation(
+            &OpenRequestOwner::Navigation,
+            &folder,
+            crate::auto_aspect::AutoAspectResetCause::Reload,
+        )
         .unwrap();
     app.quick_folder_switch_sequence = app.quick_folder_switch_sequence.wrapping_add(1);
     let before = app.test_script_folder_load_requests;
@@ -6177,6 +6182,7 @@ fn epub_enumeration_failure_preserves_history_and_transfers_owner_to_conversion(
             adoption: None,
         }),
         super::PdfOpenPhase::ColdCandidate {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             retained_source: None,
 
             restore_intent: crate::app::StartupListIntent::ExplicitList,
@@ -17330,6 +17336,7 @@ mod startup_open_path_resolve_tests {
                     let (tx, rx) = std::sync::mpsc::channel();
                     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+                        auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                         zip_path: app.tmp.path().join("park-target.zip"),
                         input_seq: app.input_seq,
                         cancel: std::sync::Arc::clone(&cancel),
@@ -17765,6 +17772,7 @@ mod startup_open_path_resolve_tests {
                 Some(super::PdfOpenPhase::ColdCandidate {
                     retained_source: Some(_),
                     restore_intent: crate::app::StartupListIntent::ExplicitList,
+                    ..
                 })
             ));
             assert_eq!(app.items, rows);
@@ -29093,6 +29101,7 @@ mod phase_c_folder_nav_history_tests {
             Some(super::top_level_grid_view::TopLevelGridRestore::Rating(
                 crate::app::tests::rating_root_for_test(3),
             )),
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
         );
         assert!(!app.items_are_rating_view);
         app.enter_rating_view(3);
@@ -51870,6 +51879,7 @@ mod favorite_adjustment_defaults_tests {
             prepared,
             VisibleInstallAuthority::Ordinary,
             ZipEnumerationPresentation::Existing(StartupListIntent::ExplicitList),
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
         );
         assert!(app.pending_rating_view_zipdir_open.is_none());
         app.finish_page_identity_preparation_for_test();
@@ -54382,6 +54392,7 @@ mod favorite_adjustment_defaults_tests {
         let mut app = setup_app();
         let now = std::time::Instant::now();
         app.auto_aspect.items_generation = 42;
+        app.auto_aspect.generation_started_at = Some(now - Duration::from_secs(3));
         app.auto_aspect
             .samples
             .insert(3, ThumbAspect::Portrait3x4.height_ratio());
@@ -54398,6 +54409,10 @@ mod favorite_adjustment_defaults_tests {
 
         app.with_viewer_context(original, |mounted| {
             assert_eq!(mounted.auto_aspect.items_generation, 42);
+            assert_eq!(
+                mounted.auto_aspect.generation_started_at,
+                Some(now - Duration::from_secs(3))
+            );
             assert_eq!(mounted.auto_aspect.current, Some(ThumbAspect::Portrait3x4));
             assert_eq!(mounted.auto_aspect.cached_sample_gate, Some(9));
             assert_eq!(mounted.auto_aspect.switches_done, 1);
@@ -77618,6 +77633,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             ));
             pending.cancel.store(true, Ordering::Relaxed);
             mounted.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 zip_path: backing_archive.to_path_buf(),
                 input_seq: pending.input_seq,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -80623,6 +80639,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         install_detached_transition_gap_for_test(&mut app, window_id, |bundle| {
             bundle.current_folder = Some(PathBuf::from(r"C:\books\second.zip"));
             bundle.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 zip_path: PathBuf::from(r"C:\books\second.zip"),
                 input_seq: 0,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -91437,6 +91454,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.set_detached_window_binding_for_test(Some(window_id));
         app.begin_active_detached_session(window_id, DetachedSource::Video);
         app.auto_aspect.items_generation = 77;
+        app.auto_aspect.generation_started_at = Some(now - Duration::from_secs(3));
         app.auto_aspect.samples.insert(0, 1.5);
         app.auto_aspect.current = Some(ThumbAspect::Portrait3x4);
         app.auto_aspect.cached_sample_gate = Some(12);
@@ -91448,6 +91466,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         assert_eq!(app.fullscreen_idx, None);
         assert_eq!(app.auto_aspect.items_generation, 77);
+        assert_eq!(
+            app.auto_aspect.generation_started_at,
+            Some(now - Duration::from_secs(3))
+        );
         assert_eq!(app.auto_aspect.current, Some(ThumbAspect::Portrait3x4));
         assert_eq!(app.auto_aspect.cached_sample_gate, Some(12));
         assert_eq!(app.auto_aspect.switches_done, 1);
@@ -91795,6 +91817,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             crate::app::ZipEnumerationPresentation::Existing(
                 crate::app::StartupListIntent::ExplicitList,
             ),
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
         );
 
         app.finish_page_identity_preparation_for_test();
@@ -102913,6 +102936,7 @@ mod smart_folder_transition_tests {
             Box::new(OpenRequestOwner::Navigation),
             None,
             super::PdfOpenPhase::ColdCandidate {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 retained_source: None,
 
                 restore_intent: crate::app::StartupListIntent::ExplicitList,
@@ -103036,6 +103060,7 @@ mod smart_folder_transition_tests {
         .unwrap();
         let old_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             zip_path: zip_path.clone(),
             input_seq: 1,
             cancel: std::sync::Arc::clone(&old_cancel),
@@ -103094,6 +103119,7 @@ mod smart_folder_transition_tests {
         .unwrap();
         let old_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             zip_path: old_path,
             input_seq: 1,
             cancel: std::sync::Arc::clone(&old_cancel),
@@ -103152,6 +103178,7 @@ mod smart_folder_transition_tests {
             Box::new(OpenRequestOwner::Navigation),
             None,
             super::PdfOpenPhase::ColdCandidate {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 retained_source: None,
 
                 restore_intent: crate::app::StartupListIntent::ExplicitList,
@@ -103165,6 +103192,7 @@ mod smart_folder_transition_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Err("old ZIP failed".to_owned())).unwrap();
         app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             zip_path: old_zip,
             input_seq: 1,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -105726,6 +105754,7 @@ mod smart_folder_transition_tests {
         let saved_offset = 900.0;
         let saved_switch_at = std::time::Instant::now();
         app.auto_aspect.items_generation = app.items_generation;
+        app.auto_aspect.generation_started_at = Some(saved_switch_at - Duration::from_secs(3));
         app.auto_aspect
             .samples
             .insert(selected, saved_aspect.height_ratio());
@@ -105771,6 +105800,10 @@ mod smart_folder_transition_tests {
         assert_eq!(app.auto_aspect.cached_sample_gate, Some(7));
         assert_eq!(app.auto_aspect.switches_done, 1);
         assert_eq!(app.auto_aspect.last_switch_at, Some(saved_switch_at));
+        assert_eq!(
+            app.auto_aspect.generation_started_at,
+            Some(saved_switch_at - Duration::from_secs(3))
+        );
         assert_eq!(
             app.auto_aspect.streak,
             Some((saved_aspect, saved_switch_at, 1))

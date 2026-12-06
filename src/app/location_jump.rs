@@ -99,6 +99,47 @@ impl App {
         }
     }
 
+    /// The winning favorite selection owns the reason; the loader receives it on its existing
+    /// navigation request. Keep history, scan policy and search-exit behavior unchanged.
+    pub(super) fn dispatch_favorite_navigation_with_navigation(
+        &mut self,
+        path: std::path::PathBuf,
+        navigation: &mut Option<super::MainListNavigation>,
+    ) -> Option<std::path::PathBuf> {
+        let path = self.dispatch_favorite_navigation(path)?;
+        let current = self.effective_folder();
+        // Even without a current folder, an unsupported requested namespace is conservative.
+        let comparison =
+            crate::path_key::compare_listing_paths(current.as_deref().unwrap_or(&path), &path);
+        let same_list = current.is_some()
+            && matches!(
+                self.top_level_grid_view.surface(),
+                super::top_level_grid_view::TopLevelGridSurface::Folder
+            )
+            && self.top_level_grid_view.collection_session().is_none()
+            && self.rating_view_nav_stack.is_empty()
+            && self
+                .zip_nav
+                .as_ref()
+                .is_none_or(|nav| nav.current().is_empty())
+            && comparison == crate::path_key::ListingPathComparison::Same;
+        let cause = if same_list || comparison == crate::path_key::ListingPathComparison::Unknown {
+            super::AutoAspectResetCause::Reload
+        } else {
+            super::AutoAspectResetCause::Navigation
+        };
+        // The existing Direct loader captures Direct even for the same location. Do not use
+        // capture_physical_open_navigation here: its SameLocation history policy differs.
+        *navigation = self.main_folder_history_available().then(|| {
+            self.capture_main_list_navigation(
+                MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
+                self.copied_open_source_proof(&OpenRequestOwner::Navigation),
+            )
+            .with_auto_aspect_reset_cause(cause)
+        });
+        Some(path)
+    }
+
     pub(crate) fn dispatch_location_jump(&mut self, target: LocationJumpTarget) {
         if self.location_jump_admission_blocked() {
             return;
@@ -123,11 +164,14 @@ impl App {
                     FolderNavHistoryTarget::Path(super::drive_list_synthetic_path()),
                     history,
                     Some(None),
+                    crate::auto_aspect::AutoAspectResetCause::Navigation,
                 );
             }
-            LocationJumpTarget::ReadingHistory => {
-                self.enter_reading_history_with_history(ReadingHistoryEntrance::Menu, history)
-            }
+            LocationJumpTarget::ReadingHistory => self.enter_reading_history_with_history(
+                ReadingHistoryEntrance::Menu,
+                history,
+                self.reading_history_selection_auto_aspect_reset_cause(),
+            ),
             LocationJumpTarget::Rating(stars) => {
                 self.enter_rating_view_with_history(stars, history)
             }
@@ -152,7 +196,10 @@ impl App {
             ),
             LocationJumpTarget::DriveList => self.enter_drive_list_from_navigation(None),
             LocationJumpTarget::ReadingHistory => {
-                self.enter_reading_history_with_entrance(ReadingHistoryEntrance::Menu);
+                self.enter_reading_history_with_entrance_for_cause(
+                    ReadingHistoryEntrance::Menu,
+                    self.reading_history_selection_auto_aspect_reset_cause(),
+                );
             }
             LocationJumpTarget::BooksRoot => self.open_books_root(),
             LocationJumpTarget::Rating(stars) => self.enter_rating_view(stars),

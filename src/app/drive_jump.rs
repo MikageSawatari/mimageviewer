@@ -281,8 +281,9 @@ impl App {
                 DirectNavigationPurpose::Navigation
             },
         );
-        let navigation =
-            self.capture_main_list_navigation(history, self.copied_destination_source_proof());
+        let navigation = self
+            .capture_main_list_navigation(history, self.copied_destination_source_proof())
+            .with_auto_aspect_navigation();
         self.retire_replaced_main_list_requests(Some(MainListRequestOwner::DriveJump));
         // Retaining the owner only retains the handoff, never a previous request.
         self.retire_drive_jump();

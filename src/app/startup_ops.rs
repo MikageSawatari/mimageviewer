@@ -712,10 +712,15 @@ impl App {
         };
         let navigation = navigation.or_else(|| match &owner {
             StartupOpenPathOwner::Bookmark(bookmark) if self.main_folder_history_available() => {
-                Some(self.capture_main_list_navigation(
-                    MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
-                    MainListSourceProof::Bookmark(bookmark.clone()),
-                ))
+                Some(
+                    self.capture_main_list_navigation(
+                        MainHistoryOperation::Direct(
+                            crate::app::DirectNavigationPurpose::Navigation,
+                        ),
+                        MainListSourceProof::Bookmark(bookmark.clone()),
+                    )
+                    .with_auto_aspect_navigation(),
+                )
             }
             _ => None,
         });
@@ -2096,6 +2101,7 @@ impl App {
                         self.capture_physical_open_navigation(
                             &owner.open_request_owner(),
                             &openable,
+                            crate::auto_aspect::AutoAspectResetCause::Navigation,
                         )
                     })
                     .flatten()
@@ -2104,6 +2110,8 @@ impl App {
                 navigation.viewer_adoption = viewer_adoption;
                 if default_same_location {
                     navigation.history = MainHistoryOperation::SameLocation;
+                    navigation.auto_aspect_reset_cause =
+                        crate::auto_aspect::AutoAspectResetCause::Reload;
                 }
                 navigation
             });
@@ -2702,6 +2710,7 @@ impl App {
                 MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
                 self.copied_destination_source_proof(),
             )
+            .with_auto_aspect_navigation()
         });
         let _ = self.spawn_startup_resolver(
             StartupResolveInput::Default(Box::new(settings)),
