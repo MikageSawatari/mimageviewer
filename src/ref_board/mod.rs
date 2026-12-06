@@ -57,5 +57,7 @@ mod capture_input;
 #[cfg(windows)]
 mod capture_overlay;
 pub(crate) mod capture_pixels;
+#[cfg(test)]
+mod capture_probe_tests;
 mod capture_read;
 pub(crate) mod capture_state;
