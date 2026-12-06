@@ -323,6 +323,133 @@ fn auto_aspect_smart_root_unspecified_direct_restore_defaults_to_reload() {
     assert_aspect_reload_guard(&mut env, started, generation);
 }
 
+#[test]
+fn auto_aspect_smart_root_menu_reselection_without_scan_refresh_keeps_input_origin() {
+    let mut env = fixture(1);
+    let id = open_aspect_smart_root(&mut env);
+    let started = Instant::now() - Duration::from_secs(2);
+    env.auto_aspect.generation_started_at = Some(started);
+    env.last_input_at = Some(Instant::now());
+    let generation = env.items_generation;
+    // Also covers selection producers that keep force-refresh false (editor/keyboard).
+    env.open_smart_folder_from_navigation(id, false);
+    settle_aspect_smart_root(&mut env, id);
+    assert_aspect_reload_guard(&mut env, started, generation);
+}
+
+fn settle_aspect_synthetic_selection(app: &mut App) {
+    let ctx = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        app.poll_rating_view();
+        app.poll_sidecar_restore(&ctx);
+        if app.rating_view_pending.is_none() && !app.sidecar_restore_active() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "synthetic selection did not settle"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn auto_aspect_bookmark_history_and_rating_menu_reselection_keep_input_origin() {
+    for selection in 0..6 {
+        let mut env = fixture(1);
+        let select = |app: &mut App| match selection {
+            0 => app.open_bookmark_browser(),
+            1 => app.enter_reading_history_from_menu(),
+            2 => app.enter_rating_view_from_menu(3),
+            3 => app
+                .dispatch_main_input_nav_immediate(crate::ui_main::AddressBarNav::Bookmarks, false),
+            4 => app.dispatch_main_input_nav_immediate(
+                crate::ui_main::AddressBarNav::ReadingHistory(ReadingHistoryEntrance::Menu),
+                false,
+            ),
+            _ => app.dispatch_main_input_nav_immediate(
+                crate::ui_main::AddressBarNav::LocationJump(
+                    crate::ui_main::LocationJumpTarget::Rating(3),
+                ),
+                false,
+            ),
+        };
+        let input = Instant::now();
+        env.last_input_at = Some(input);
+        select(&mut env);
+        settle_aspect_synthetic_selection(&mut env);
+        assert!(env.auto_aspect.generation_started_at.unwrap() >= input);
+        let started = Instant::now() - Duration::from_secs(2);
+        env.auto_aspect.generation_started_at = Some(started);
+        env.last_input_at = Some(Instant::now());
+        let generation = env.items_generation;
+        select(&mut env);
+        settle_aspect_synthetic_selection(&mut env);
+        // The DB-backed roots may be empty. Supply a terminal row after real adoption,
+        // independently of DB contents and cache seeding, for the same idle gate check.
+        env.items = vec![GridItem::Image(env.tmp.path().join("synthetic.png"))];
+        env.image_metas = vec![Some((2, 3))];
+        env.thumbnails = vec![ThumbnailState::Pending];
+        assert_aspect_reload_guard(&mut env, started, generation);
+    }
+}
+
+#[test]
+fn auto_aspect_favorite_reselection_keeps_guard_but_another_folder_is_navigation() {
+    for input in 0..5 {
+        let mut env = fixture(1);
+        env.settings.auto_fullscreen_image_folders = false;
+        let first = aspect_route_source(&env);
+        let second = env.tmp.path().join("another-favorite");
+        std::fs::create_dir(&second).unwrap();
+        image::RgbImage::new(2, 3)
+            .save(second.join("page.png"))
+            .unwrap();
+        env.load_folder_and_finish_for_test(first.clone());
+        env.finish_page_identity_preparation_for_test();
+        let select = |app: &mut App, path: PathBuf| {
+            if input == 0 {
+                app.dispatch_main_input_nav_immediate(
+                    crate::ui_main::AddressBarNav::WorkerFavorite(path),
+                    false,
+                );
+            } else {
+                let mut frame = crate::app::update_phases::MainFrameNavigation::default();
+                match input {
+                    1 => frame.fav_nav = Some(crate::ui_main::LocationJumpTarget::Physical(path)),
+                    2 => frame.toolbar_fav_nav = Some(path),
+                    3 => {
+                        frame.gamepad_nav =
+                            Some(crate::ui_main::AddressBarNav::WorkerFavorite(path))
+                    }
+                    _ => {
+                        frame.keyboard_nav =
+                            Some(crate::ui_main::AddressBarNav::WorkerFavorite(path))
+                    }
+                }
+                app.post_render_main_navigation(&egui::Context::default(), frame);
+            }
+            app.finish_direct_navigation_scan_for_test();
+            app.finish_page_identity_preparation_for_test();
+        };
+        let started = Instant::now() - Duration::from_secs(2);
+        env.auto_aspect.generation_started_at = Some(started);
+        env.last_input_at = Some(Instant::now());
+        let generation = env.items_generation;
+        select(&mut env, first);
+        assert_aspect_reload_guard(&mut env, started, generation);
+
+        let input = Instant::now();
+        env.last_input_at = Some(input);
+        select(&mut env, second);
+        assert!(env.auto_aspect.generation_started_at.unwrap() >= input);
+        complete_aspect_route_samples(&mut env);
+        env.maybe_apply_auto_aspect(false);
+        assert_eq!(env.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+    }
+}
+
 fn first_decision_by_samples(app: &mut App) {
     assert_eq!(crate::auto_aspect::min_samples_for(app.items.len()), 24);
     add_samples(app, 0..24, 1.5);

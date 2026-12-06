@@ -26103,12 +26103,15 @@ impl App {
                 self.dispatch_drive_jump_input(input);
             }
             crate::ui_main::AddressBarNav::WorkerFavorite(path) => {
-                if let Some(path) = self.dispatch_favorite_navigation(path) {
+                let mut navigation = None;
+                if let Some(path) =
+                    self.dispatch_favorite_navigation_with_navigation(path, &mut navigation)
+                {
                     self.open_direct_navigation_target_at_stage(
                         path,
                         None,
                         OpenRequestOwner::Navigation,
-                        None,
+                        navigation,
                         None,
                         StartupListIntent::ExplicitList,
                         MainListRequestStage::Admission,
@@ -26219,11 +26222,13 @@ impl App {
             crate::ui_main::AddressBarNav::ReadingHistory(entrance) => {
                 self.enter_reading_history_with_entrance_for_cause(
                     entrance,
-                    AutoAspectResetCause::Navigation,
+                    self.reading_history_selection_auto_aspect_reset_cause(),
                 );
             }
             crate::ui_main::AddressBarNav::Bookmarks => {
-                self.enter_bookmark_view_for_cause(AutoAspectResetCause::Navigation);
+                self.enter_bookmark_view_for_cause(
+                    self.bookmark_view_selection_auto_aspect_reset_cause(),
+                );
             }
             crate::ui_main::AddressBarNav::RatingViewBack => {
                 self.rating_view_parent_nav();
@@ -37940,8 +37945,19 @@ impl App {
     pub(crate) fn enter_reading_history_from_menu(&mut self) {
         self.enter_reading_history_with_entrance_for_cause(
             ReadingHistoryEntrance::Menu,
-            AutoAspectResetCause::Navigation,
+            self.reading_history_selection_auto_aspect_reset_cause(),
         );
+    }
+
+    fn reading_history_selection_auto_aspect_reset_cause(&self) -> AutoAspectResetCause {
+        if matches!(
+            self.top_level_grid_view.surface(),
+            top_level_grid_view::TopLevelGridSurface::ReadingHistory(_)
+        ) {
+            AutoAspectResetCause::Reload
+        } else {
+            AutoAspectResetCause::Navigation
+        }
     }
 
     /// 閲覧履歴ビューを開く。
@@ -38444,6 +38460,14 @@ impl App {
     fn enter_rating_view_with_history(&mut self, stars: u8, history: MainHistoryOperation) {
         self.capture_main_list_restore_cursor();
         let stars = stars.clamp(1, 5);
+        let cause = if matches!(
+            self.top_level_grid_view.surface(),
+            top_level_grid_view::TopLevelGridSurface::Rating { stars: current } if *current == stars
+        ) {
+            AutoAspectResetCause::Reload
+        } else {
+            AutoAspectResetCause::Navigation
+        };
         crate::logger::log(format!("=== enter_rating_view stars={stars} ==="));
         let origin = self.capture_top_level_origin();
         let return_to = if self.items_are_rating_view {
@@ -38453,7 +38477,7 @@ impl App {
         };
         let navigation = self
             .capture_main_list_navigation(history, self.copied_destination_source_proof())
-            .with_auto_aspect_navigation();
+            .with_auto_aspect_reset_cause(cause);
         self.start_rating_navigation_owned(
             stars,
             RatingNavigationIntent::Direct,
@@ -57394,8 +57418,19 @@ impl App {
             FolderNavHistoryTarget::Path(bookmark_view_synthetic_path()),
             MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
             None,
-            AutoAspectResetCause::Navigation,
+            self.bookmark_view_selection_auto_aspect_reset_cause(),
         );
+    }
+
+    fn bookmark_view_selection_auto_aspect_reset_cause(&self) -> AutoAspectResetCause {
+        if matches!(
+            self.top_level_grid_view.surface(),
+            top_level_grid_view::TopLevelGridSurface::Bookmarks
+        ) {
+            AutoAspectResetCause::Reload
+        } else {
+            AutoAspectResetCause::Navigation
+        }
     }
 
     /// 動画・音声・本のブックマークを、通常のメイン一覧 surface へ読み込む。

@@ -2258,6 +2258,20 @@ impl App {
         if self.document_open_modal_admission_blocked() {
             return;
         }
+        let cause = if matches!(
+            self.top_level_grid_view.surface(),
+            TopLevelGridSurface::Collection(identity) if identity.collection_id == collection_id
+        ) && self
+            .top_level_grid_view
+            .collection_session()
+            .is_some_and(|session| {
+                session.identity.collection_id == collection_id
+                    && matches!(session.position, CollectionGridPosition::Root)
+            }) {
+            AutoAspectResetCause::Reload
+        } else {
+            AutoAspectResetCause::Navigation
+        };
         self.retire_replaced_main_list_requests(None);
         let origin = self.collection_open_return_origin(collection_id, false);
         let nav = self
@@ -2267,7 +2281,7 @@ impl App {
                 ),
                 self.copied_destination_source_proof(),
             )
-            .with_auto_aspect_navigation();
+            .with_auto_aspect_reset_cause(cause);
         self.adopt_direct_collection_shell(collection_id, None, origin, nav, false);
     }
 
@@ -4559,6 +4573,62 @@ mod tests {
         assert!(other_opened_at.unwrap() >= input);
         wait_for_grid(&mut app, other.collection_id());
         assert_eq!(app.auto_aspect.generation_started_at, other_opened_at);
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn collection_auto_aspect_root_selection_keeps_guard_and_other_collection_navigates() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("page.png");
+        image::RgbImage::new(2, 3).save(&image).unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        app.settings.thumb_aspect_auto = true;
+        app.auto_aspect_cache_db = None;
+        app.collection_auto_aspect_cache = None;
+        let first =
+            collection_with_sources(&client, &[(image.clone(), CollectionResolvedKind::Image)]);
+        let second = collection_with_sources(&client, &[(image, CollectionResolvedKind::Image)]);
+        app.open_collection_grid_from_navigation(first.collection_id());
+        wait_for_grid(&mut app, first.collection_id());
+        let started = Instant::now() - Duration::from_secs(2);
+        app.auto_aspect.generation_started_at = Some(started);
+        app.last_input_at = Some(Instant::now());
+        let generation = app.items_generation;
+        // Same request entry used by mouse menu, toolbar, manager and keyboard selection.
+        app.open_collection_grid_from_navigation(first.collection_id());
+        assert_eq!(app.auto_aspect.generation_started_at, Some(started));
+        wait_for_grid(&mut app, first.collection_id());
+        assert_ne!(app.items_generation, generation);
+        assert_eq!(app.auto_aspect.generation_started_at, Some(started));
+        app.auto_aspect.reset_decision_only();
+        app.auto_aspect.samples.clear();
+        app.auto_aspect.samples.insert(0, 1.5);
+        app.thumbnails.fill(ThumbnailState::Failed);
+        app.last_input_at = Some(Instant::now());
+        app.maybe_apply_auto_aspect(false);
+        assert_eq!(app.auto_aspect.current, None);
+        assert!(app.auto_aspect.streak.is_none());
+        app.last_input_at = Some(Instant::now() - Duration::from_millis(510));
+        app.maybe_apply_auto_aspect(false);
+        assert_eq!(
+            app.auto_aspect.current,
+            Some(crate::settings::ThumbAspect::Portrait2x3)
+        );
+
+        let input = Instant::now();
+        app.last_input_at = Some(input);
+        app.open_collection_grid_from_navigation(second.collection_id());
+        assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
+        wait_for_grid(&mut app, second.collection_id());
+        app.auto_aspect.reset_decision_only();
+        app.auto_aspect.samples.clear();
+        app.auto_aspect.samples.insert(0, 1.5);
+        app.thumbnails.fill(ThumbnailState::Failed);
+        app.maybe_apply_auto_aspect(false);
+        assert_eq!(
+            app.auto_aspect.current,
+            Some(crate::settings::ThumbAspect::Portrait2x3)
+        );
         app.shutdown_collection_runtime_for_exit();
     }
 

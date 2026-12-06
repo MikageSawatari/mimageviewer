@@ -1462,7 +1462,7 @@ impl App {
             let navigate = if let Some(target) = fav_nav {
                 match target {
                     crate::ui_main::LocationJumpTarget::Physical(path) => {
-                        self.dispatch_favorite_navigation(path)
+                        self.dispatch_favorite_navigation_with_navigation(path, &mut navigation)
                     }
                     target => {
                         self.dispatch_address_input(target);
@@ -1470,7 +1470,7 @@ impl App {
                     }
                 }
             } else if let Some(path) = toolbar_fav_nav {
-                self.dispatch_favorite_navigation(path)
+                self.dispatch_favorite_navigation_with_navigation(path, &mut navigation)
             } else if let Some(input) = toolbar_drive_nav {
                 self.dispatch_drive_jump_input(input);
                 None
@@ -1481,7 +1481,7 @@ impl App {
                         None
                     }
                     crate::ui_main::AddressBarNav::WorkerFavorite(path) => {
-                        self.dispatch_favorite_navigation(path)
+                        self.dispatch_favorite_navigation_with_navigation(path, &mut navigation)
                     }
                     crate::ui_main::AddressBarNav::AddressEnterPhysical(path) => {
                         self.dispatch_address_input_with_scan_route(
@@ -1493,7 +1493,7 @@ impl App {
                     crate::ui_main::AddressBarNav::RecentFolder(path) => Some(path),
                     #[cfg(test)]
                     crate::ui_main::AddressBarNav::Favorite(path) => {
-                        self.dispatch_favorite_navigation(path)
+                        self.dispatch_favorite_navigation_with_navigation(path, &mut navigation)
                     }
                     crate::ui_main::AddressBarNav::AddressInput(target) => {
                         self.dispatch_address_input(target);
@@ -1537,7 +1537,7 @@ impl App {
                     crate::ui_main::AddressBarNav::ReadingHistory(entrance) => {
                         self.enter_reading_history_with_entrance_for_cause(
                             entrance,
-                            crate::auto_aspect::AutoAspectResetCause::Navigation,
+                            self.reading_history_selection_auto_aspect_reset_cause(),
                         );
                         None
                     }
@@ -1547,7 +1547,7 @@ impl App {
                     }
                     crate::ui_main::AddressBarNav::Bookmarks => {
                         self.enter_bookmark_view_for_cause(
-                            crate::auto_aspect::AutoAspectResetCause::Navigation,
+                            self.bookmark_view_selection_auto_aspect_reset_cause(),
                         );
                         None
                     }
@@ -1582,7 +1582,7 @@ impl App {
                     }
                 }
             } else if let Some(p) = open_folder_nav {
-                self.dispatch_favorite_navigation(p)
+                self.dispatch_favorite_navigation_with_navigation(p, &mut navigation)
             } else if let Some(action) = context_nav {
                 // context_nav が実際に勝ったときだけ source surface の終了と typed
                 // destination/selection の dispatch を適用する。show_context_menu 内で
@@ -1600,9 +1600,11 @@ impl App {
                             crate::ui_dialogs::context_menu::ContextMenuAction::JumpToFolder(_) => unreachable!(),
                         };
                         nav.and_then(|nav| match nav {
-                            crate::ui_main::AddressBarNav::WorkerFavorite(path) => {
-                                self.dispatch_favorite_navigation(path)
-                            }
+                            crate::ui_main::AddressBarNav::WorkerFavorite(path) => self
+                                .dispatch_favorite_navigation_with_navigation(
+                                    path,
+                                    &mut navigation,
+                                ),
                             crate::ui_main::AddressBarNav::AddressEnterPhysical(path) => {
                                 self.dispatch_address_input_with_scan_route(
                                     crate::ui_main::LocationJumpTarget::Physical(path),
@@ -1612,9 +1614,11 @@ impl App {
                             }
                             crate::ui_main::AddressBarNav::RecentFolder(path) => Some(path),
                             #[cfg(test)]
-                            crate::ui_main::AddressBarNav::Favorite(path) => {
-                                self.dispatch_favorite_navigation(path)
-                            }
+                            crate::ui_main::AddressBarNav::Favorite(path) => self
+                                .dispatch_favorite_navigation_with_navigation(
+                                    path,
+                                    &mut navigation,
+                                ),
                             crate::ui_main::AddressBarNav::AddressInput(target) => {
                                 self.dispatch_address_input(target);
                                 None
@@ -1657,7 +1661,7 @@ impl App {
                             crate::ui_main::AddressBarNav::ReadingHistory(entrance) => {
                                 self.enter_reading_history_with_entrance_for_cause(
                                     entrance,
-                                    crate::auto_aspect::AutoAspectResetCause::Navigation,
+                                    self.reading_history_selection_auto_aspect_reset_cause(),
                                 );
                                 None
                             }
@@ -1667,7 +1671,7 @@ impl App {
                             }
                             crate::ui_main::AddressBarNav::Bookmarks => {
                                 self.enter_bookmark_view_for_cause(
-                                    crate::auto_aspect::AutoAspectResetCause::Navigation,
+                                    self.bookmark_view_selection_auto_aspect_reset_cause(),
                                 );
                                 None
                             }
@@ -1820,7 +1824,7 @@ impl App {
                         None
                     }
                     Some(crate::ui_main::AddressBarNav::WorkerFavorite(path)) => {
-                        self.dispatch_favorite_navigation(path)
+                        self.dispatch_favorite_navigation_with_navigation(path, &mut navigation)
                     }
                     Some(crate::ui_main::AddressBarNav::AddressEnterPhysical(path)) => {
                         self.dispatch_address_input_with_scan_route(
@@ -1832,7 +1836,7 @@ impl App {
                     Some(crate::ui_main::AddressBarNav::RecentFolder(path)) => Some(path),
                     #[cfg(test)]
                     Some(crate::ui_main::AddressBarNav::Favorite(path)) => {
-                        self.dispatch_favorite_navigation(path)
+                        self.dispatch_favorite_navigation_with_navigation(path, &mut navigation)
                     }
                     Some(crate::ui_main::AddressBarNav::AddressInput(target)) => {
                         self.dispatch_address_input(target);
@@ -1876,7 +1880,7 @@ impl App {
                     Some(crate::ui_main::AddressBarNav::ReadingHistory(entrance)) => {
                         self.enter_reading_history_with_entrance_for_cause(
                             entrance,
-                            crate::auto_aspect::AutoAspectResetCause::Navigation,
+                            self.reading_history_selection_auto_aspect_reset_cause(),
                         );
                         None
                     }
@@ -1886,7 +1890,7 @@ impl App {
                     }
                     Some(crate::ui_main::AddressBarNav::Bookmarks) => {
                         self.enter_bookmark_view_for_cause(
-                            crate::auto_aspect::AutoAspectResetCause::Navigation,
+                            self.bookmark_view_selection_auto_aspect_reset_cause(),
                         );
                         None
                     }

@@ -8022,18 +8022,36 @@ impl App {
         );
     }
 
-    /// User entry: the caller already identified a refresh of the displayed root.
-    /// The scan's force-refresh flag is independent of history and of the reset reason.
+    /// Selection owners distinguish reselecting the visible root from entering it from a child,
+    /// another surface, or another definition. The scan's refresh flag is independent.
+    pub(super) fn smart_folder_selection_auto_aspect_reset_cause(
+        &self,
+        definition_id: uuid::Uuid,
+    ) -> super::AutoAspectResetCause {
+        if self
+            .top_level_grid_view
+            .smart_folder()
+            .is_some_and(|state| {
+                state.definition_id == definition_id
+                    && matches!(
+                        state.position,
+                        super::top_level_grid_view::SmartFolderPosition::Root
+                    )
+            })
+        {
+            super::AutoAspectResetCause::Reload
+        } else {
+            super::AutoAspectResetCause::Navigation
+        }
+    }
+
+    /// A user selection keeps scan refresh and history separate from the reset reason.
     pub(crate) fn open_smart_folder_from_navigation(
         &mut self,
         definition_id: uuid::Uuid,
         refresh: bool,
     ) {
-        let cause = if refresh {
-            super::AutoAspectResetCause::Reload
-        } else {
-            super::AutoAspectResetCause::Navigation
-        };
+        let cause = self.smart_folder_selection_auto_aspect_reset_cause(definition_id);
         self.open_smart_folder_staged_with_cause(definition_id, refresh, cause);
     }
 
