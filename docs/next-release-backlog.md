@@ -40,6 +40,12 @@
 
 ## 1. 優先候補
 
+### 1.1005 RAR・7z・LZH を変換して開いているとき、画像エクスポート (Ctrl+E) の「元と同じフォルダ」が内部の変換キャッシュのフォルダを指す — §1.995 書き出し先の実装の調査から (2026-12-06)
+
+- 状態: **未着手**。コードを読んで見つけた問題で、実際の画面ではまだ誰も確認していない。
+- 原因 (コード): 変換して閲覧中の一覧の `ZipImage` の `zip_path` は内部の変換キャッシュの ZIP で、元の書庫は `App::archive_source_override` が別に持つ。Ctrl+E は `BatchExportItem::new` で `source_dir = source_path(&source).parent()` と決める (`src/export_batch.rs` 50 行付近) ので、キャッシュのフォルダになる。EPUB は `PdfPage` が元の EPUB の論理パスを持つので対象外。
+- 直し方の材料: §1.995 の書き出し先 (ブランチ flipbook-export-dest) が `export_batch::visible_source_path(source, current_folder, archive_source_override)` を足した。Ctrl+E も `source_dir` をこの関数の親にすれば揃う。flipbook-export-dest の master 取り込み後に着手する。
+
 ### 1.1004 サムネイル比率「自動」で、フォルダ移動後に比率が切り替わるまで約 1 秒待たされる — 利用者の観測 (2026-12-06)
 
 - 状態: **着手 (2026-12-06)、v5.14.0 は締め切りまでに独立レビューの ACCEPT が出た場合のみ**。設計の正本は [auto-thumb-aspect-plan.md](auto-thumb-aspect-plan.md)。
