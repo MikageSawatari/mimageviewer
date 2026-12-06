@@ -7,6 +7,8 @@ use crate::flipbook::export_model::{
 #[cfg(test)]
 mod destination_tests;
 mod destination_ui;
+#[cfg(test)]
+mod window_tests;
 
 pub(super) fn template_field_id(format: ExportFormat) -> egui::Id {
     egui::Id::unique("flipbook_export_template").with(format.extension())
@@ -158,7 +160,7 @@ pub(super) fn open(state: &mut Session, now: Instant) {
     });
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Save,
     ChooseFolder,
@@ -364,232 +366,295 @@ fn draw_view(
     let screen = ctx.content_rect();
     let dialog_id = egui::Id::unique("flipbook_export_dialog");
     let layer = egui::LayerId::new(egui::Order::Foreground, dialog_id);
-    // A single modal Area owns both backdrop and dialog. Any popup would be
-    // its direct child, without an unsupported second sublayer level.
-    ctx.move_to_top(layer);
-    let area = egui::Area::new(dialog_id)
-        .order(egui::Order::Foreground)
-        .default_pos(screen.min + egui::vec2(60.0, 40.0))
-        .movable(true)
-        .fade_in(false);
+    // Window::id is its Area id too. Keep a single modal layer: a popup can
+    // remain its direct child, without nesting a second sublayer relationship.
+    ctx.memory_mut(|memory| memory.set_modal_layer(layer));
+    maintain_window_layer(ctx, layer);
+    let bounds = screen.shrink(12.0);
+    let max_size = bounds.size().max(egui::vec2(1.0, 1.0));
+    let mut open = true;
     crate::os_theme::with_dark_context_style(ctx, || {
-        egui::Modal::new(dialog_id).area(area).show(ctx, |ui| {
-            ui.set_width(540.0_f32.min((screen.width() - 80.0).max(160.0)));
-            ui.horizontal(|ui| {
-                ui.heading("パラパラ再生の書き出し");
-                if ui.button("×").on_hover_text("閉じる").clicked() {
-                    action = Some(if matches!(phase, View::Progress { .. }) {
-                        Action::Cancel
-                    } else {
-                        Action::Close
+        egui::Window::new("パラパラ再生の書き出し")
+            .id(dialog_id)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(true)
+            .default_pos(screen.min + egui::vec2(60.0, 40.0))
+            .default_size(egui::vec2(540.0, 440.0).min(max_size))
+            .min_size(egui::vec2(360.0, 200.0).min(max_size))
+            .max_size(max_size)
+            .constrain_to(bounds)
+            .fade_in(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                // Measure the very same footer at the current wrapping width. An
+                // invisible child cannot take input or advance the parent's cursor.
+                let footer_height =
+                    measure_footer(ui, "before", options, phase, enter, source, books_root);
+                let frame_bottom = egui::Frame::window(ui.style()).total_margin().bottom;
+                let body_height = (ui.available_height() - footer_height)
+                    .min(bounds.bottom() - frame_bottom - ui.cursor().top() - footer_height)
+                    .max(1.0);
+                ui.spacing_mut().scroll.floating_allocated_width =
+                    ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_width;
+                let _body = egui::ScrollArea::vertical()
+                    .id_salt("flipbook_export_body")
+                    .max_height(body_height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| match phase {
+                        View::Settings { .. } => {
+                            if destination_ui::draw(ui, options, source) {
+                                action = Some(Action::ChooseFolder);
+                            }
+                            ui.separator();
+                            ui.label(format!(
+                                "{} 枚/秒・{}・{}",
+                                playback.fps,
+                                playback.mode.label(),
+                                playback.order.label()
+                            ));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("形式");
+                                for format in ExportFormat::ALL {
+                                    if ui
+                                        .selectable_value(
+                                            &mut options.format,
+                                            format,
+                                            format.label(),
+                                        )
+                                        .changed()
+                                    {
+                                        ui.ctx().request_discard("flipbook export format changed");
+                                    }
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("長辺");
+                                let (edge, choices) = match options.format {
+                                    ExportFormat::Mp4 => {
+                                        (&mut options.mp4_long_edge, [720, 1080, 1280, 1920])
+                                    }
+                                    ExportFormat::Gif => {
+                                        (&mut options.gif_long_edge, [320, 480, 640, 800])
+                                    }
+                                };
+                                for value in choices {
+                                    ui.selectable_value(edge, value, format!("{value} px"));
+                                }
+                            });
+                            ui.label("縦横比");
+                            ui.horizontal_wrapped(|ui| {
+                                for aspect in ExportAspect::ALL {
+                                    ui.selectable_value(
+                                        &mut options.aspect,
+                                        aspect,
+                                        aspect.label(),
+                                    );
+                                }
+                            });
+                            let plan = ExportPlan::new(playback, options, first);
+                            if options.format == ExportFormat::Mp4
+                                && playback.mode != FlipbookMode::Once
+                            {
+                                ui.horizontal(|ui| {
+                                    let label = ui.label("繰り返し");
+                                    let mut repeats = plan.repeats;
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut repeats)
+                                                .range(1..=plan.max_repeats),
+                                        )
+                                        .labelled_by(label.id)
+                                        .changed()
+                                    {
+                                        options.repeats = Some(repeats);
+                                    }
+                                    ui.label("回");
+                                });
+                            }
+                            let plan = ExportPlan::new(playback, options, first);
+                            ui.separator();
+                            ui.label(result_summary(&plan, variant));
+                            warnings(ui, &plan, None);
+                        }
+                        View::Progress {
+                            completed,
+                            total,
+                            stopping,
+                            elapsed,
+                        } => {
+                            if stopping {
+                                ui.label("キャンセルしています…");
+                            } else {
+                                ui.label(format!("書き出し中 {completed} / {total}"));
+                            }
+                            ui.add(egui::ProgressBar::new(
+                                completed as f32 / total.max(1) as f32,
+                            ));
+                            if let Some(remaining) =
+                                export_remaining_text(variant, elapsed, completed, total)
+                            {
+                                ui.label(remaining);
+                            }
+                        }
+                        View::Finished(summary) => {
+                            let plan = ExportPlan::new(playback, options, first);
+                            if summary.skipped {
+                                ui.label("同じ名前のファイルがあるため、書き出しませんでした");
+                                ui.label(summary.output.display().to_string());
+                            } else {
+                                ui.label("保存しました");
+                                ui.label(summary.output.display().to_string());
+                                if let Some(bytes) = summary.bytes {
+                                    ui.label(format!("{:.1} MB", bytes as f64 / 1_000_000.0));
+                                }
+                                ui.label(result_summary(&plan, variant));
+                                warnings(ui, &plan, summary.bytes);
+                            }
+                        }
+                    });
+                #[cfg(test)]
+                {
+                    // ScrollAreaOutput.inner_rect is the budget copied before
+                    // Prepared::end applies auto_shrink. Observe the real parent
+                    // allocation instead: vertical scrolling has no horizontal
+                    // bar, and end advances this cursor past the shrunk body.
+                    let allocated_height =
+                        ui.cursor().top() - ui.spacing().item_spacing.y - _body.inner_rect.top();
+                    ctx.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique("flipbook_export_scroll_layout"),
+                            crate::test_ui::scroll_layout::ScrollLayout::from_output(&_body),
+                        );
+                        data.insert_temp(
+                            egui::Id::unique("flipbook_export_body_allocated_height"),
+                            allocated_height,
+                        );
                     });
                 }
-            });
-            // Reserve the actual error wrapping and action row outside the body.
-            let error_text = if let View::Settings { error, .. } = phase {
-                destination_ui::validation_error(options, source, books_root)
-                    .map(str::to_owned)
-                    .or_else(|| error.map(|message| format!("書き出せませんでした: {message}")))
-            } else {
-                None
-            };
-            let error_height = error_text.as_ref().map_or(0.0, |text| {
-                ui.painter()
-                    .layout(
-                        text.clone(),
-                        egui::TextStyle::Body.resolve(ui.style()),
-                        ui.visuals().error_fg_color,
-                        ui.available_width(),
-                    )
-                    .size()
-                    .y
-            });
-            let footer_height = ui.spacing().interact_size.y
-                + ui.spacing().item_spacing.y * 4.0
-                + error_height.max(if matches!(phase, View::Settings { .. }) {
-                    ui.text_style_height(&egui::TextStyle::Body)
-                } else {
-                    0.0
-                });
-            let body_height =
-                (screen.bottom() - ui.cursor().top() - 40.0 - footer_height).clamp(1.0, 350.0);
-            ui.spacing_mut().scroll.floating_allocated_width =
-                ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_width;
-            let _body = egui::ScrollArea::vertical()
-                .id_salt("flipbook_export_body")
-                .max_height(body_height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| match phase {
-                    View::Settings { .. } => {
-                        if destination_ui::draw(ui, options, source) {
-                            action = Some(Action::ChooseFolder);
-                        }
-                        ui.separator();
-                        ui.label(format!(
-                            "{} 枚/秒・{}・{}",
-                            playback.fps,
-                            playback.mode.label(),
-                            playback.order.label()
-                        ));
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("形式");
-                            for format in ExportFormat::ALL {
-                                if ui
-                                    .selectable_value(&mut options.format, format, format.label())
-                                    .changed()
-                                {
-                                    ui.ctx().request_discard("flipbook export format changed");
-                                }
-                            }
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("長辺");
-                            let (edge, choices) = match options.format {
-                                ExportFormat::Mp4 => {
-                                    (&mut options.mp4_long_edge, [720, 1080, 1280, 1920])
-                                }
-                                ExportFormat::Gif => {
-                                    (&mut options.gif_long_edge, [320, 480, 640, 800])
-                                }
-                            };
-                            for value in choices {
-                                ui.selectable_value(edge, value, format!("{value} px"));
-                            }
-                        });
-                        ui.label("縦横比");
-                        ui.horizontal_wrapped(|ui| {
-                            for aspect in ExportAspect::ALL {
-                                ui.selectable_value(&mut options.aspect, aspect, aspect.label());
-                            }
-                        });
-                        let plan = ExportPlan::new(playback, options, first);
-                        if options.format == ExportFormat::Mp4
-                            && playback.mode != FlipbookMode::Once
-                        {
-                            ui.horizontal(|ui| {
-                                let label = ui.label("繰り返し");
-                                let mut repeats = plan.repeats;
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut repeats)
-                                            .range(1..=plan.max_repeats),
-                                    )
-                                    .labelled_by(label.id)
-                                    .changed()
-                                {
-                                    options.repeats = Some(repeats);
-                                }
-                                ui.label("回");
-                            });
-                        }
-                        let plan = ExportPlan::new(playback, options, first);
-                        ui.separator();
-                        ui.label(result_summary(&plan, variant));
-                        warnings(ui, &plan, None);
-                    }
-                    View::Progress {
-                        completed,
-                        total,
-                        stopping,
-                        elapsed,
-                    } => {
-                        if stopping {
-                            ui.label("キャンセルしています…");
-                        } else {
-                            ui.label(format!("書き出し中 {completed} / {total}"));
-                        }
-                        ui.add(egui::ProgressBar::new(
-                            completed as f32 / total.max(1) as f32,
-                        ));
-                        if let Some(remaining) =
-                            export_remaining_text(variant, elapsed, completed, total)
-                        {
-                            ui.label(remaining);
-                        }
-                    }
-                    View::Finished(summary) => {
-                        let plan = ExportPlan::new(playback, options, first);
-                        if summary.skipped {
-                            ui.label("同じ名前のファイルがあるため、書き出しませんでした");
-                            ui.label(summary.output.display().to_string());
-                        } else {
-                            ui.label("保存しました");
-                            ui.label(summary.output.display().to_string());
-                            if let Some(bytes) = summary.bytes {
-                                ui.label(format!("{:.1} MB", bytes as f64 / 1_000_000.0));
-                            }
-                            ui.label(result_summary(&plan, variant));
-                            warnings(ui, &plan, summary.bytes);
-                        }
-                    }
-                });
-            #[cfg(test)]
-            ctx.data_mut(|data| {
-                data.insert_temp(
-                    egui::Id::unique("flipbook_export_scroll_layout"),
-                    crate::test_ui::scroll_layout::ScrollLayout::from_output(&_body),
-                )
-            });
-            if let View::Settings { error, .. } = phase {
-                if let Some(message) = destination_ui::validation_error(options, source, books_root)
-                {
-                    ui.colored_label(ui.visuals().error_fg_color, message);
-                } else if let Some(message) = error {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        format!("書き出せませんでした: {message}"),
-                    );
+                // Editing a destination can change validation wrapping in this pass.
+                // Invalidate that geometry so the body receives the correct remainder.
+                let updated_footer =
+                    measure_footer(ui, "after", options, phase, enter, source, books_root);
+                if (updated_footer - footer_height).abs() > 0.5 / ctx.pixels_per_point() {
+                    ctx.request_discard("flipbook export footer height changed");
                 }
-            }
-            ui.separator();
-            ui.horizontal_wrapped(|ui| match phase {
-                View::Settings { .. } => {
-                    if ui
-                        .add_enabled(
-                            matches!(
-                                phase,
-                                View::Settings {
-                                    save_enabled: true,
-                                    ..
-                                }
-                            ) && destination_ui::validation_error(options, source, books_root)
-                                .is_none(),
-                            egui::Button::new("書き出す"),
-                        )
-                        .clicked()
-                        && !enter
-                        && destination_ui::validation_error(options, source, books_root).is_none()
-                    {
-                        action = Some(Action::Save);
-                    }
-                    if ui.button("キャンセル").clicked() {
-                        action = Some(Action::Close);
-                    }
-                }
-                View::Progress { stopping, .. } => {
-                    if ui
-                        .add_enabled(!stopping, egui::Button::new("キャンセル"))
-                        .clicked()
-                    {
-                        action = Some(Action::Cancel);
-                    }
-                }
-                View::Finished(_) => {
-                    if ui.button("閉じる").clicked() {
-                        action = Some(Action::Close);
-                    }
+                if let Some(chosen) = draw_footer(ui, options, phase, enter, source, books_root) {
+                    action = Some(chosen);
                 }
             });
-        });
     });
-    if escape {
-        crate::keyboard_input::claim_popup_escape(ctx);
+    if escape || !open {
+        if escape {
+            crate::keyboard_input::claim_popup_escape(ctx);
+        }
         action = Some(if matches!(phase, View::Progress { .. }) {
             Action::Cancel
         } else {
             Action::Close
         });
     }
+    action
+}
+
+/// Playback controls also occupy Foreground. Register the export's ordering
+/// before its first Window draw; do not overtake its directly owned popup.
+fn maintain_window_layer(ctx: &egui::Context, layer: egui::LayerId) {
+    if !egui::Popup::is_any_open(ctx) {
+        ctx.move_to_top(layer);
+    }
+}
+
+fn measure_footer(
+    ui: &mut egui::Ui,
+    measurement: &str,
+    options: &ExportOptions,
+    phase: View<'_>,
+    enter: bool,
+    source: &crate::flipbook::export_model::FrameExportMetadata,
+    books_root: &std::path::Path,
+) -> f32 {
+    let mut measure = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("flipbook_export_footer_measure", measurement))
+            .max_rect(egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(ui.available_width(), f32::INFINITY),
+            ))
+            .layout(egui::Layout::top_down(egui::Align::Min))
+            .invisible(),
+    );
+    let _ = draw_footer(&mut measure, options, phase, enter, source, books_root);
+    // ScrollArea advances its parent cursor by the ordinary widget spacing.
+    measure.min_size().y + ui.spacing().item_spacing.y
+}
+
+fn draw_footer(
+    ui: &mut egui::Ui,
+    options: &ExportOptions,
+    phase: View<'_>,
+    enter: bool,
+    source: &crate::flipbook::export_model::FrameExportMetadata,
+    books_root: &std::path::Path,
+) -> Option<Action> {
+    let mut action = None;
+    if let View::Settings { error, .. } = phase {
+        if let Some(message) = destination_ui::validation_error(options, source, books_root) {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+        } else if let Some(message) = error {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("書き出せませんでした: {message}"),
+            );
+        }
+    }
+    let _separator = ui.separator();
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        // In Progress there is no error row: the separator and two widget gaps
+        // are the whole distance from the allocated body to the button row.
+        data.insert_temp(
+            egui::Id::unique("flipbook_export_footer_gap"),
+            _separator.rect.height() + 2.0 * ui.spacing().item_spacing.y,
+        );
+    });
+    ui.horizontal_wrapped(|ui| match phase {
+        View::Settings { .. } => {
+            if ui
+                .add_enabled(
+                    matches!(
+                        phase,
+                        View::Settings {
+                            save_enabled: true,
+                            ..
+                        }
+                    ) && destination_ui::validation_error(options, source, books_root).is_none(),
+                    egui::Button::new("書き出す"),
+                )
+                .clicked()
+                && !enter
+                && destination_ui::validation_error(options, source, books_root).is_none()
+            {
+                action = Some(Action::Save);
+            }
+            if ui.button("キャンセル").clicked() {
+                action = Some(Action::Close);
+            }
+        }
+        View::Progress { stopping, .. } => {
+            if ui
+                .add_enabled(!stopping, egui::Button::new("キャンセル"))
+                .clicked()
+            {
+                action = Some(Action::Cancel);
+            }
+        }
+        View::Finished(_) => {
+            if ui.button("閉じる").clicked() {
+                action = Some(Action::Close);
+            }
+        }
+    });
     action
 }
 

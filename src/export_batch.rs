@@ -71,10 +71,11 @@ impl BatchExportItem {
     pub fn new(
         filename: String,
         dirname: String,
+        visible_source_path: &Path,
         source: crate::books::CompositeSource,
         edits: crate::books::BakedEditSnapshot,
     ) -> Self {
-        let source_dir = source_path(&source)
+        let source_dir = visible_source_path
             .parent()
             .unwrap_or(Path::new(""))
             .to_owned();
@@ -89,6 +90,45 @@ impl BatchExportItem {
             composition_check: None,
         }
     }
+}
+
+pub(crate) const BOOKSHELF_DESTINATION_ERROR: &str =
+    "本棚の中には書き出せません。「フォルダ」で本棚の外の保存先を選んでください";
+
+/// Match the flipbook rule without inspecting the filesystem on the UI thread.
+pub(crate) fn bookshelf_destination_error(
+    directory: &Path,
+    books_root: &Path,
+) -> Option<&'static str> {
+    crate::books::is_bookshelf_destination(directory, books_root)
+        .then_some(BOOKSHELF_DESTINATION_ERROR)
+}
+
+/// Validate the actual per-item destinations with the worker's path rules.
+pub(crate) fn batch_destination_error(
+    destination: &BatchDestination,
+    items: &[BatchExportItem],
+    books_root: &Path,
+) -> Option<&'static str> {
+    if let BatchDestination::Folder {
+        keep_structure: false,
+        ..
+    } = destination
+    {
+        let directory = paths::output_directory(destination, items.first()?, None);
+        return bookshelf_destination_error(&directory, books_root);
+    }
+    let base = match destination {
+        BatchDestination::Folder {
+            keep_structure: true,
+            ..
+        } => paths::common_ancestor(items),
+        _ => None,
+    };
+    items.iter().find_map(|item| {
+        let directory = paths::output_directory(destination, item, base.as_deref());
+        bookshelf_destination_error(&directory, books_root)
+    })
 }
 
 fn extension(path: &Path) -> String {

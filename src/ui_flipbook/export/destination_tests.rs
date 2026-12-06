@@ -407,7 +407,7 @@ fn flipbook_export_gif_settings_small_screen_snapshot() {
     harness.run_steps(4);
     harness.get_by_label("例: frame_0_flipbook_gif.gif");
     let bounds = harness.ctx.content_rect();
-    for label in ["書き出す", "キャンセル"] {
+    for label in ["Close window", "書き出す", "キャンセル"] {
         assert!(bounds.contains_rect(harness.get_by_label(label).rect()));
     }
     harness.snapshot("flipbook_export_gif_settings_small_screen");
@@ -824,6 +824,40 @@ fn install_controlled_job(
 }
 
 #[test]
+fn flipbook_export_running_window_close_cancels_and_keeps_the_modal() {
+    let mut harness = harness();
+    let (_events, cancel) = install_controlled_job(&mut harness, false);
+    harness.run_steps(3);
+    let before = harness
+        .state()
+        .session
+        .as_ref()
+        .unwrap()
+        .step(harness.state().now);
+    // Pointer presses on the playback controls cannot raise them or play.
+    click(&mut harness, "再生");
+    let session = harness.state().session.as_ref().unwrap();
+    assert_eq!(session.step(harness.state().now), before);
+    assert!(matches!(session.playback, FlipbookPlayback::Paused { .. }));
+    click(&mut harness, "Close window");
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(matches!(
+        operation(&harness).phase,
+        Phase::Running { stopping: true, .. }
+    ));
+    harness.get_by_label("キャンセルしています…");
+    harness.get_by_label("Close window");
+    assert_eq!(
+        harness.ctx.memory(|memory| memory.top_modal_layer()),
+        Some(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("flipbook_export_dialog")
+        ))
+    );
+    assert!(harness.state().closes.iter().all(Option::is_none));
+}
+
+#[test]
 fn flipbook_export_terminal_failure_cancel_disconnect_and_start_failure_return_to_settings() {
     for terminal in 0..4 {
         let mut harness = harness();
@@ -1044,6 +1078,46 @@ fn focus_template(harness: &mut Harness<'_, Fixture>) {
     harness.ctx.memory_mut(|memory| memory.request_focus(id));
     harness.run_steps(2);
     assert!(harness.ctx.memory(|memory| memory.has_focus(id)));
+}
+
+#[test]
+fn flipbook_export_window_context_popup_stays_above_window_and_accepts_selection() {
+    let _input = crate::key_input::lock_test_input();
+    let mut harness = harness();
+    let field_id = template_field_id(harness.state().options.format);
+    let pos = harness
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名")
+        .rect()
+        .center();
+    harness.hover_at(pos);
+    harness.run_steps(2);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    harness.run_steps(3);
+    let popup = egui::Popup::current_open_id_for(&harness.ctx, egui::ViewportId::ROOT)
+        .expect("the export field must open its context popup");
+    let selection = harness.get_by_label("すべて選択").rect().center();
+    assert_eq!(
+        harness.ctx.layer_id_at(selection),
+        Some(egui::LayerId::new(egui::Order::Foreground, popup))
+    );
+    click(&mut harness, "すべて選択");
+    assert!(!egui::Popup::is_any_open(&harness.ctx));
+    let text = harness.state().options.template();
+    let state = egui::TextEdit::load_state(&harness.ctx, field_id).unwrap();
+    let range = state.cursor.char_range().unwrap().sorted_cursors();
+    assert_eq!(range[0].index, egui::text::CharIndex(0));
+    assert_eq!(range[1].index, egui::text::CharIndex(text.chars().count()));
+    assert!(harness.ctx.memory(|memory| memory.has_focus(field_id)));
+    assert!(matches!(operation(&harness).phase, Phase::Settings { .. }));
+    assert!(harness.state().closes.iter().all(Option::is_none));
 }
 
 #[test]
