@@ -3556,11 +3556,13 @@ impl App {
                 target_path,
                 None,
                 None,
-                Some(if entry_kind == SnapshotEntryKind::Folder {
-                    super::OpenPathKind::Directory
-                } else {
-                    super::OpenPathKind::File
-                }),
+                Some(
+                    if entry_kind == crate::snapshot::SnapshotEntryKind::Folder {
+                        super::OpenPathKind::Directory
+                    } else {
+                        super::OpenPathKind::File
+                    },
+                ),
             ) {
                 super::FolderOpenOutcome::Loaded
                 | super::FolderOpenOutcome::Classifying

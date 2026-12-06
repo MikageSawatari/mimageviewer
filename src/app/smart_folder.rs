@@ -2832,19 +2832,16 @@ impl App {
     ) -> Result<(), Option<ScannedDir>> {
         // apply_folder_nav_result checked the captured root entries' identity.
         // A typed root row is proof; a descendant's suffix fallback is not.
-        let source_kind = self
-            .top_level_grid_view
-            .smart_folder_state()
-            .and_then(|state| {
-                state
-                    .navigation_entries
-                    .iter()
-                    .find(|entry| crate::folder_tree::path_eq(&entry.logical_path, &path))
-                    .map(|entry| match entry.kind {
-                        SmartChildKind::Folder => super::OpenPathKind::Directory,
-                        _ => super::OpenPathKind::File,
-                    })
-            });
+        let source_kind = self.top_level_grid_view.smart_folder().and_then(|state| {
+            state
+                .navigation_entries
+                .iter()
+                .find(|entry| crate::folder_tree::path_eq(&entry.logical_path, &path))
+                .map(|entry| match entry.kind {
+                    SmartChildKind::Folder => super::OpenPathKind::Directory,
+                    _ => super::OpenPathKind::File,
+                })
+        });
         let source_kind = self.prefer_scanned_directory_kind(&path, source_kind);
         self.begin_smart_physical_navigation_with_navigation(
             path,
@@ -10867,11 +10864,7 @@ mod tests {
                     GridItem::Folder(scope)
                 },
             );
-            let state = app
-                .top_level_grid_view
-                .smart_folder_state()
-                .unwrap()
-                .clone();
+            let state = app.top_level_grid_view.smart_folder().unwrap().clone();
             assert!(
                 app.begin_smart_folder_dfs_navigation(
                     pdf,

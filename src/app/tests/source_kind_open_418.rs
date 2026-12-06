@@ -44,12 +44,14 @@ pub(in crate::app) fn drive_grid_open_418(app: &mut App, enter: bool) {
                 events,
                 ..Default::default()
             });
-            egui::CentralPanel::default().show(&ctx, |ui| {
-                let next = app.snapshot_grid_cell_input_for_test(ui, 0, rect);
-                if next.is_some() {
-                    assert!(nav.is_none(), "one double-click must admit one open");
-                    nav = next;
-                }
+            ctx.root_ui(|root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    let next = app.snapshot_grid_cell_input_for_test(ui, 0, rect);
+                    if next.is_some() {
+                        assert!(nav.is_none(), "one double-click must admit one open");
+                        nav = next;
+                    }
+                });
             });
             ctx.end_pass().textures_delta.clear();
         }
