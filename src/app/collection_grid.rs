@@ -20,6 +20,7 @@ use super::top_level_grid_view::{
     TopLevelGridRestore, TopLevelGridSurface,
 };
 use super::{App, CollectionMainContextChange, GridItem, GridSortLockReason, ViewerContextId};
+use crate::auto_aspect::AutoAspectResetCause;
 use crate::collection_store::{
     CollectionEntryId, CollectionId, CollectionOrderMode, CollectionPrepareError,
     CollectionPreparedSnapshot, CollectionRemovableMissingEntry, CollectionStoreError,
@@ -2108,6 +2109,19 @@ impl App {
         collection_id: CollectionId,
         restore: Option<CollectionGridRestore>,
     ) {
+        self.open_collection_grid_for_cause(
+            collection_id,
+            restore,
+            AutoAspectResetCause::Navigation,
+        );
+    }
+
+    pub(crate) fn open_collection_grid_for_cause(
+        &mut self,
+        collection_id: CollectionId,
+        restore: Option<CollectionGridRestore>,
+        cause: AutoAspectResetCause,
+    ) {
         let return_to = self.collection_open_return_to(collection_id, restore.is_some());
         if let CollectionMainContextChange::Blocked(reason) =
             self.prepare_collection_main_context_change(collection_id)
@@ -2115,7 +2129,7 @@ impl App {
             crate::logger::log(format!("collection open blocked: {reason}"));
             return;
         }
-        self.open_collection_grid_after_context_change(collection_id, restore, return_to);
+        self.open_collection_grid_after_context_change(collection_id, restore, return_to, cause);
     }
 
     pub(crate) fn open_collection_grid_after_context_change(
@@ -2123,6 +2137,7 @@ impl App {
         collection_id: CollectionId,
         restore: Option<CollectionGridRestore>,
         return_to: Option<TopLevelGridRestore>,
+        cause: AutoAspectResetCause,
     ) {
         self.note_session_grid_positions();
         let perf_start = crate::perf::is_enabled().then(Instant::now);
@@ -2166,7 +2181,13 @@ impl App {
                 .collection_auto_aspect_cache
                 .as_ref()
                 .and_then(|cache| cache.cached(collection_id));
-            self.install_collection_grid_items(Vec::new(), Vec::new(), None, collection_seed);
+            self.install_collection_grid_items_for_cause(
+                Vec::new(),
+                Vec::new(),
+                None,
+                collection_seed,
+                cause,
+            );
             self.grid_scroll.renew_session();
         }
         // A header choice belongs to the prior root. A collection open, including history and
@@ -2336,6 +2357,7 @@ impl App {
                     collection_id,
                     restore,
                     origin.as_ref().map(|origin| origin.restore.clone()),
+                    boundary.auto_aspect_reset_cause(),
                 );
                 if let Some(origin) = origin {
                     app.top_level_grid_view.install_return_origin(origin);
@@ -2597,7 +2619,11 @@ impl App {
                     app.schedule_collection_grid_snapshot();
                 } else {
                     app.reset_details_sort_to_toolbar();
-                    app.apply_collection_grid_prepared_install(prepared, None);
+                    app.apply_collection_grid_prepared_install_for_cause(
+                        prepared,
+                        None,
+                        boundary.auto_aspect_reset_cause(),
+                    );
                 }
                 None
             },
@@ -3593,6 +3619,19 @@ impl App {
         install: CollectionGridPreparedInstall,
         previous: Option<Arc<CollectionPreparedSnapshot>>,
     ) {
+        self.apply_collection_grid_prepared_install_for_cause(
+            install,
+            previous,
+            AutoAspectResetCause::Reload,
+        );
+    }
+
+    pub(in crate::app) fn apply_collection_grid_prepared_install_for_cause(
+        &mut self,
+        install: CollectionGridPreparedInstall,
+        previous: Option<Arc<CollectionPreparedSnapshot>>,
+        cause: AutoAspectResetCause,
+    ) {
         let perf_start = crate::perf::is_enabled().then(Instant::now);
         let CollectionGridPreparedInstall {
             prepared,
@@ -3726,7 +3765,7 @@ impl App {
             .as_mut()
             .and_then(|cache| cache.adopt_lookup(prepared.collection_id, auto_aspect_lookup));
         let presentation_page_identity_index = Arc::clone(&page_identity_index);
-        self.install_collection_grid_items_with_thumbnail_sources(
+        self.install_collection_grid_items_with_thumbnail_sources_for_cause(
             items,
             image_metas,
             selected,
@@ -3738,6 +3777,7 @@ impl App {
             prepared.auto_aspect_eligible_total,
             page_edits,
             page_identity_index,
+            cause,
         );
         self.checked = checked;
         if let Some(query) = old_search_query {
@@ -3877,11 +3917,28 @@ impl App {
         selected: Option<usize>,
         collection_seed: Option<crate::auto_aspect_cache::AutoAspectCacheEntry>,
     ) {
+        self.install_collection_grid_items_for_cause(
+            items,
+            image_metas,
+            selected,
+            collection_seed,
+            AutoAspectResetCause::Reload,
+        );
+    }
+
+    fn install_collection_grid_items_for_cause(
+        &mut self,
+        items: Vec<GridItem>,
+        image_metas: Vec<Option<(i64, i64)>>,
+        selected: Option<usize>,
+        collection_seed: Option<crate::auto_aspect_cache::AutoAspectCacheEntry>,
+        cause: AutoAspectResetCause,
+    ) {
         let auto_aspect_eligible_total = items
             .iter()
             .filter(|item| !matches!(item, GridItem::CollectionPlaceholder { .. }))
             .count();
-        self.install_collection_grid_items_with_thumbnail_sources(
+        self.install_collection_grid_items_with_thumbnail_sources_for_cause(
             items,
             image_metas,
             selected,
@@ -3895,6 +3952,7 @@ impl App {
             Arc::new(super::file_type_resume::PreparedPageIdentityIndex::empty(
                 self.settings.file_type_visibility.clone(),
             )),
+            cause,
         );
     }
 
@@ -3914,6 +3972,40 @@ impl App {
             super::page_edit_snapshot::PageEditProjection,
         )>,
         page_identity_index: Arc<super::file_type_resume::PreparedPageIdentityIndex>,
+    ) {
+        self.install_collection_grid_items_with_thumbnail_sources_for_cause(
+            items,
+            image_metas,
+            selected,
+            video_sidecars,
+            video_pin_blobs,
+            folder_pin_map,
+            folder_pin_cache,
+            collection_seed,
+            auto_aspect_eligible_total,
+            page_edits,
+            page_identity_index,
+            AutoAspectResetCause::Reload,
+        );
+    }
+
+    fn install_collection_grid_items_with_thumbnail_sources_for_cause(
+        &mut self,
+        items: Vec<GridItem>,
+        image_metas: Vec<Option<(i64, i64)>>,
+        selected: Option<usize>,
+        video_sidecars: std::collections::HashMap<String, std::path::PathBuf>,
+        video_pin_blobs: Arc<std::collections::HashMap<std::path::PathBuf, Vec<u8>>>,
+        folder_pin_map: std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin>,
+        folder_pin_cache: std::collections::HashMap<String, crate::catalog::CacheEntry>,
+        collection_seed: Option<crate::auto_aspect_cache::AutoAspectCacheEntry>,
+        auto_aspect_eligible_total: usize,
+        page_edits: Option<(
+            super::page_edit_snapshot::PageEditSnapshot,
+            super::page_edit_snapshot::PageEditProjection,
+        )>,
+        page_identity_index: Arc<super::file_type_resume::PreparedPageIdentityIndex>,
+        cause: AutoAspectResetCause,
     ) {
         self.save_departing_session_grid_positions();
         self.retire_rating_navigation_owner();
@@ -3995,10 +4087,11 @@ impl App {
         let cache_map = Arc::new(std::sync::RwLock::new(folder_pin_cache));
         self.current_color_cache_map = Some(Arc::clone(&cache_map));
         self.current_color_catalog = None;
-        self.reset_and_seed_auto_aspect_with_seed(
+        self.reset_and_seed_auto_aspect_with_seed_for_cause(
             &cache_map,
             collection_seed,
             Some(auto_aspect_eligible_total),
+            cause,
         );
         self.cache_gen_total = 0;
         self.cache_gen_done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -4407,11 +4500,11 @@ mod tests {
         app.settings.thumb_aspect_auto = true;
         let snapshot =
             collection_with_sources(&client, &[(image.clone(), CollectionResolvedKind::Image)]);
-        app.open_collection_grid(snapshot.collection_id(), None);
+        let open_input = Instant::now();
+        app.last_input_at = Some(open_input);
+        app.open_collection_grid_from_navigation(snapshot.collection_id());
         let opened_at = app.auto_aspect.generation_started_at;
-        assert!(opened_at.is_some());
-        assert!(matches!(app.auto_aspect.listing_key.as_ref(),
-            Some(crate::auto_aspect::AutoAspectListingKey::CollectionRoot(id)) if *id == snapshot.collection_id()));
+        assert!(opened_at.unwrap() >= open_input);
         wait_for_grid(&mut app, snapshot.collection_id());
         assert_eq!(
             app.auto_aspect.generation_started_at, opened_at,
@@ -4425,6 +4518,14 @@ mod tests {
         app.reload_top_level_grid(&ctx);
         wait_for_grid(&mut app, snapshot.collection_id());
         assert_eq!(app.auto_aspect.generation_started_at, Some(old_start));
+        app.last_input_at = Some(Instant::now());
+        app.auto_aspect.current = None;
+        app.auto_aspect.samples.insert(0, 1.5);
+        app.thumbnails
+            .fill(crate::grid_item::ThumbnailState::Failed);
+        app.maybe_apply_auto_aspect(false);
+        assert_eq!(app.auto_aspect.current, None);
+        assert!(app.auto_aspect.streak.is_none());
 
         app.invalidate_current_collection_grid_sources(&[
             crate::delete_worker::DeleteSourceScope::Exact(image),
@@ -4446,11 +4547,9 @@ mod tests {
         );
         let input = Instant::now();
         app.last_input_at = Some(input);
-        app.open_collection_grid(other.collection_id(), None);
+        app.open_collection_grid_from_navigation(other.collection_id());
         let other_opened_at = app.auto_aspect.generation_started_at;
         assert!(other_opened_at.unwrap() >= input);
-        assert!(matches!(app.auto_aspect.listing_key.as_ref(),
-            Some(crate::auto_aspect::AutoAspectListingKey::CollectionRoot(id)) if *id == other.collection_id()));
         wait_for_grid(&mut app, other.collection_id());
         assert_eq!(app.auto_aspect.generation_started_at, other_opened_at);
         app.shutdown_collection_runtime_for_exit();

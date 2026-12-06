@@ -3599,7 +3599,7 @@ impl App {
         self.adopt_main_list_navigation(
             adoption,
             super::MainListContextBoundaryPlan::None,
-            |app, _boundary| {
+            |app, boundary| {
                 app.install_adopted_smart_transition_root(
                     request_id,
                     prepared,
@@ -3607,6 +3607,7 @@ impl App {
                     anchor,
                     prior_origin,
                     local_search,
+                    boundary,
                 );
                 None
             },
@@ -3621,6 +3622,7 @@ impl App {
         anchor: Option<PathBuf>,
         prior_origin: Option<super::top_level_grid_view::TopLevelGridOrigin>,
         local_search: Option<super::LocalSearchReplay>,
+        boundary: super::MainListInstallBoundary,
     ) {
         let definition_id = prepared.snapshot.definition.id;
         // All fallible work is complete. This is the first point at which the prior viewer may
@@ -3658,7 +3660,7 @@ impl App {
         );
         self.top_level_grid_view.replace_return_origin(prior_origin);
         self.smart_folder_local_search_reapply = local_search;
-        self.install_current_prepared_smart_folder(prepared);
+        self.install_current_prepared_smart_folder_with_boundary(prepared, boundary);
         if let Some(session) = self.top_level_grid_view.smart_folder_session_mut() {
             session.adopted_request_id = Some(request_id);
         }
@@ -9531,8 +9533,8 @@ impl App {
         self.adopt_main_list_navigation(
             adoption,
             super::MainListContextBoundaryPlan::None,
-            |app, _boundary| {
-                app.install_current_prepared_smart_folder(prepared);
+            |app, boundary| {
+                app.install_current_prepared_smart_folder_with_boundary(prepared, boundary);
                 None
             },
         )
@@ -9541,6 +9543,17 @@ impl App {
     /// Freshness was checked by the prepare owner before adoption. No worker or
     /// other UI event can interleave this install with that admission boundary.
     fn install_current_prepared_smart_folder(&mut self, prepared: PreparedSmartFolder) {
+        self.install_current_prepared_smart_folder_with_boundary(
+            prepared,
+            super::MainListInstallBoundary::UseInstallerBoundary,
+        );
+    }
+
+    fn install_current_prepared_smart_folder_with_boundary(
+        &mut self,
+        prepared: PreparedSmartFolder,
+        boundary: super::MainListInstallBoundary,
+    ) {
         if self.items_are_smart_folder_view && self.show_search_bar {
             self.smart_folder_local_search_reapply = self.capture_local_search_replay();
         }
@@ -9604,13 +9617,14 @@ impl App {
         self.video_thumb_overrides.clear();
         self.video_thumb_overrides
             .extend(snapshot.video_thumb_overrides.clone());
-        self.start_loading_subfolder_items(
+        self.start_loading_subfolder_items_with_boundary(
             super::book_materialization::ExtractedSurface::SmartFolder,
             synthetic_path,
             items,
             image_metas,
             video_items,
             metadata,
+            boundary,
         );
         self.items_are_subfolder_expansion_view = false;
         self.items_are_smart_folder_view = true;

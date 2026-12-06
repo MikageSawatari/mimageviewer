@@ -6178,6 +6178,7 @@ fn epub_enumeration_failure_preserves_history_and_transfers_owner_to_conversion(
             adoption: None,
         }),
         super::PdfOpenPhase::ColdCandidate {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             retained_source: None,
 
             restore_intent: crate::app::StartupListIntent::ExplicitList,
@@ -17331,6 +17332,7 @@ mod startup_open_path_resolve_tests {
                     let (tx, rx) = std::sync::mpsc::channel();
                     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+                        auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                         zip_path: app.tmp.path().join("park-target.zip"),
                         input_seq: app.input_seq,
                         cancel: std::sync::Arc::clone(&cancel),
@@ -17766,6 +17768,7 @@ mod startup_open_path_resolve_tests {
                 Some(super::PdfOpenPhase::ColdCandidate {
                     retained_source: Some(_),
                     restore_intent: crate::app::StartupListIntent::ExplicitList,
+                    ..
                 })
             ));
             assert_eq!(app.items, rows);
@@ -51871,6 +51874,7 @@ mod favorite_adjustment_defaults_tests {
             prepared,
             VisibleInstallAuthority::Ordinary,
             ZipEnumerationPresentation::Existing(StartupListIntent::ExplicitList),
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
         );
         assert!(app.pending_rating_view_zipdir_open.is_none());
         app.finish_page_identity_preparation_for_test();
@@ -54383,8 +54387,6 @@ mod favorite_adjustment_defaults_tests {
         let mut app = setup_app();
         let now = std::time::Instant::now();
         app.auto_aspect.items_generation = 42;
-        let listing_key = crate::auto_aspect::AutoAspectListingKey::Path("C:/main-listing".into());
-        app.auto_aspect.listing_key = Some(listing_key.clone());
         app.auto_aspect.generation_started_at = Some(now - Duration::from_secs(3));
         app.auto_aspect
             .samples
@@ -54397,22 +54399,11 @@ mod favorite_adjustment_defaults_tests {
 
         let original = app.stash_mounted_and_start_fresh("test_auto_aspect_context");
         app.auto_aspect.current = Some(ThumbAspect::Square);
-        app.auto_aspect.listing_key = Some(crate::auto_aspect::AutoAspectListingKey::Path(
-            "C:/other-listing".into(),
-        ));
         app.auto_aspect.samples.clear();
         app.auto_aspect.switches_done = 2;
 
         app.with_viewer_context(original, |mounted| {
             assert_eq!(mounted.auto_aspect.items_generation, 42);
-            assert!(
-                mounted
-                    .auto_aspect
-                    .listing_key
-                    .as_ref()
-                    .unwrap()
-                    .same_listing(&listing_key)
-            );
             assert_eq!(
                 mounted.auto_aspect.generation_started_at,
                 Some(now - Duration::from_secs(3))
@@ -77637,6 +77628,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             ));
             pending.cancel.store(true, Ordering::Relaxed);
             mounted.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 zip_path: backing_archive.to_path_buf(),
                 input_seq: pending.input_seq,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -80642,6 +80634,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         install_detached_transition_gap_for_test(&mut app, window_id, |bundle| {
             bundle.current_folder = Some(PathBuf::from(r"C:\books\second.zip"));
             bundle.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 zip_path: PathBuf::from(r"C:\books\second.zip"),
                 input_seq: 0,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -91456,8 +91449,6 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.set_detached_window_binding_for_test(Some(window_id));
         app.begin_active_detached_session(window_id, DetachedSource::Video);
         app.auto_aspect.items_generation = 77;
-        let listing_key = crate::auto_aspect::AutoAspectListingKey::Path("C:/main-listing".into());
-        app.auto_aspect.listing_key = Some(listing_key.clone());
         app.auto_aspect.generation_started_at = Some(now - Duration::from_secs(3));
         app.auto_aspect.samples.insert(0, 1.5);
         app.auto_aspect.current = Some(ThumbAspect::Portrait3x4);
@@ -91470,13 +91461,6 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         assert_eq!(app.fullscreen_idx, None);
         assert_eq!(app.auto_aspect.items_generation, 77);
-        assert!(
-            app.auto_aspect
-                .listing_key
-                .as_ref()
-                .unwrap()
-                .same_listing(&listing_key)
-        );
         assert_eq!(
             app.auto_aspect.generation_started_at,
             Some(now - Duration::from_secs(3))
@@ -91828,6 +91812,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             crate::app::ZipEnumerationPresentation::Existing(
                 crate::app::StartupListIntent::ExplicitList,
             ),
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
         );
 
         app.finish_page_identity_preparation_for_test();
@@ -102946,6 +102931,7 @@ mod smart_folder_transition_tests {
             Box::new(OpenRequestOwner::Navigation),
             None,
             super::PdfOpenPhase::ColdCandidate {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 retained_source: None,
 
                 restore_intent: crate::app::StartupListIntent::ExplicitList,
@@ -103069,6 +103055,7 @@ mod smart_folder_transition_tests {
         .unwrap();
         let old_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             zip_path: zip_path.clone(),
             input_seq: 1,
             cancel: std::sync::Arc::clone(&old_cancel),
@@ -103127,6 +103114,7 @@ mod smart_folder_transition_tests {
         .unwrap();
         let old_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             zip_path: old_path,
             input_seq: 1,
             cancel: std::sync::Arc::clone(&old_cancel),
@@ -103185,6 +103173,7 @@ mod smart_folder_transition_tests {
             Box::new(OpenRequestOwner::Navigation),
             None,
             super::PdfOpenPhase::ColdCandidate {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 retained_source: None,
 
                 restore_intent: crate::app::StartupListIntent::ExplicitList,
@@ -103198,6 +103187,7 @@ mod smart_folder_transition_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Err("old ZIP failed".to_owned())).unwrap();
         app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             zip_path: old_zip,
             input_seq: 1,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -105758,11 +105748,6 @@ mod smart_folder_transition_tests {
         let saved_aspect = ThumbAspect::Portrait2x3;
         let saved_offset = 900.0;
         let saved_switch_at = std::time::Instant::now();
-        let saved_listing_key = app
-            .auto_aspect
-            .listing_key
-            .clone()
-            .expect("installed Smart root identity");
         app.auto_aspect.items_generation = app.items_generation;
         app.auto_aspect.generation_started_at = Some(saved_switch_at - Duration::from_secs(3));
         app.auto_aspect
@@ -105810,13 +105795,6 @@ mod smart_folder_transition_tests {
         assert_eq!(app.auto_aspect.cached_sample_gate, Some(7));
         assert_eq!(app.auto_aspect.switches_done, 1);
         assert_eq!(app.auto_aspect.last_switch_at, Some(saved_switch_at));
-        assert!(
-            app.auto_aspect
-                .listing_key
-                .as_ref()
-                .unwrap()
-                .same_listing(&saved_listing_key)
-        );
         assert_eq!(
             app.auto_aspect.generation_started_at,
             Some(saved_switch_at - Duration::from_secs(3))

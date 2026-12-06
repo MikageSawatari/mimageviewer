@@ -1432,8 +1432,6 @@ impl App {
             super::top_level_grid_view::TopLevelGridSurface::Snapshot,
             top_level_return,
         );
-        // Fixed rows move without AutoAspectState, unlike a parked viewer/layout bundle.
-        self.retire_auto_aspect_listing_key_if_changed();
 
         // ★items_generation bump + invalidate_idx_state_and_queues (= Codex P1-1):
         // items を差し替えたので、旧 ThumbMsg / pending / keep_set / idx-keyed cache が
@@ -1804,7 +1802,6 @@ impl App {
             // ナビ状態も復元する。これをしないと「ZIP items なのに nav なし」になり、
             // BS が階層を戻らず ZIP ごと抜ける / ZipDir セルの Enter が無反応になる。
             self.zip_nav = snap.saved_zip_nav;
-            self.retire_auto_aspect_listing_key_if_changed();
             // items_generation bump + invalidate (= Codex P1-1)
             // items を saved に戻したので、snapshot 中に走った ThumbMsg / pending が
             // 新 idx 配置に着地して壊さないよう invalidate。merged_thumbnails は
@@ -2021,7 +2018,6 @@ impl App {
         self.display_epub_source = display_epub_source;
         self.current_folder = Some(snap_origin.clone());
         self.archive_source_override = archive_source_override;
-        self.retire_auto_aspect_listing_key_if_changed();
         self.address = self
             .archive_source_override
             .as_ref()

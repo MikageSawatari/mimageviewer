@@ -734,7 +734,8 @@ fn search_nav_boundary_direct_pdf_preserves_search_before_destination_presentati
             vec![None],
             HashSet::new(),
             sidecar_restore::FirstDisplayAction::None,
-            StartupListIntent::ExplicitList
+            StartupListIntent::ExplicitList,
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
         ));
         assert!(!searching(&app));
         assert_eq!(app.current_folder.as_ref(), Some(&path));

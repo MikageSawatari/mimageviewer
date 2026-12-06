@@ -1,6 +1,6 @@
 //! §1.1004: first decisions are faster; settled geometry keeps its existing gates.
 use super::*;
-use crate::auto_aspect::{AutoAspectListingKey, AutoAspectState};
+use crate::auto_aspect::{AutoAspectResetCause, AutoAspectState};
 use crate::auto_aspect_cache::AutoAspectCacheEntry;
 use crate::settings::ThumbAspect;
 
@@ -8,6 +8,9 @@ fn fixture(total: usize) -> AppTestEnvForTest {
     let mut env = setup_app_for_test();
     let app = &mut env.app;
     app.settings.thumb_aspect_auto = true;
+    // Keep route tests undecided on re-entry too; cache restoration has explicit seed cases below.
+    app.auto_aspect_cache_db = None;
+    app.collection_auto_aspect_cache = None;
     // No persistent folder value participates in these state-transition tests.
     app.current_folder = None;
     app.items = (0..total)
@@ -16,7 +19,7 @@ fn fixture(total: usize) -> AppTestEnvForTest {
     app.image_metas = vec![Some((1, 2)); total];
     app.thumbnails = vec![ThumbnailState::Pending; total];
     app.last_input_at = None;
-    app.reset_auto_aspect_with_seed(None);
+    app.reset_auto_aspect_with_seed_for_cause(None, AutoAspectResetCause::Navigation);
     env
 }
 
@@ -47,18 +50,52 @@ fn finish_all_thumbnails(app: &mut App) {
         .fill(loaded_thumbnail(&egui::Context::default()));
 }
 
-fn install_ordinary_listing(app: &mut App, folder: &Path) {
-    app.start_loading_items(
-        folder.to_path_buf(),
-        (0..10)
-            .map(|idx| GridItem::Image(folder.join(format!("{idx}.png"))))
-            .collect(),
-        vec![Some((1, 2)); 10],
-        (0..10).map(|idx| format!("{idx}.png")).collect(),
-        Vec::new(),
+fn install_adopted_listing(app: &mut App, folder: &Path, history: MainHistoryOperation) {
+    let rows: Vec<_> = (0..10)
+        .map(|idx| GridItem::Image(folder.join(format!("{idx}.png"))))
+        .collect();
+    let token = app.prepare_visible_install(folder, &rows, None).unwrap();
+    let proof = app.copied_destination_source_proof();
+    let navigation = app.capture_main_list_navigation(history, proof);
+    let destination = app.main_list_requested_destination(
+        &navigation,
+        FolderNavHistoryTarget::Path(folder.to_path_buf()),
         None,
     );
+    let adoption = app
+        .prepare_main_list_adoption(navigation, destination)
+        .unwrap();
+    let plan = app.physical_main_list_boundary_plan(&token);
+    assert!(
+        app.adopt_main_list_navigation(adoption, plan, |app, boundary| {
+            app.install_loading_items_inner(
+                folder.to_path_buf(),
+                rows,
+                vec![Some((1, 2)); 10],
+                (0..10).map(|idx| format!("{idx}.png")).collect(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                VisibleInstallAuthority::Ordinary,
+                token.with_install_boundary(boundary),
+                None,
+                crate::app::MainListFilterPolicy::Clear,
+            )
+        })
+    );
     app.finish_page_identity_preparation_for_test();
+}
+
+fn navigate_to_listing(app: &mut App, folder: &Path) {
+    install_adopted_listing(
+        app,
+        folder,
+        MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
+    );
 }
 
 fn age_streak(app: &mut App, age: Duration) {
@@ -94,7 +131,7 @@ fn auto_aspect_pre_generation_input_all_samples_decide_on_first_call() {
     let mut app = fixture(10);
     let input = Instant::now();
     app.last_input_at = Some(input);
-    app.reset_auto_aspect_with_seed(None);
+    app.reset_auto_aspect_with_seed_for_cause(None, AutoAspectResetCause::Navigation);
     assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
     add_samples(&mut app, 0..10, 1.5);
     finish_all_thumbnails(&mut app);
@@ -140,61 +177,25 @@ fn auto_aspect_input_at_generation_start_is_not_post_generation_input() {
 }
 
 #[test]
-fn auto_aspect_same_listing_reload_keeps_recent_input_but_new_listing_excludes_it() {
+fn auto_aspect_unspecified_reset_preserves_known_and_unknown_input_origin() {
     for known_start in [false, true] {
-        for navigate in [false, true] {
-            let mut app = fixture(10);
-            let first = app.tmp.path().join("first");
-            let second = app.tmp.path().join("second");
-            app.current_folder = Some(first.clone());
-            app.reset_auto_aspect_with_seed(None);
-            assert!(
-                app.auto_aspect
-                    .listing_key
-                    .as_ref()
-                    .unwrap()
-                    .same_listing(&AutoAspectListingKey::Path(first))
-            );
-            let input = Instant::now();
-            let old_start = known_start.then_some(input - Duration::from_secs(2));
-            app.auto_aspect.generation_started_at = old_start;
-            app.last_input_at = Some(input);
-            add_samples(&mut app, 0..8, 1.5);
-            app.auto_aspect.streak = Some((ThumbAspect::Portrait2x3, input, 8));
-
-            if navigate {
-                app.current_folder = Some(second);
-            }
-            app.reset_auto_aspect_with_seed(None);
-            assert!(app.auto_aspect.samples.is_empty());
-            assert!(app.auto_aspect.streak.is_none());
-            assert_eq!(app.auto_aspect.current, None);
-            assert_eq!(app.auto_aspect.switches_done, 0);
-            if navigate {
-                assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
-            } else {
-                assert_eq!(app.auto_aspect.generation_started_at, old_start);
-            }
-            add_samples(&mut app, 0..10, 1.5);
-            finish_all_thumbnails(&mut app);
-            app.maybe_apply_auto_aspect(false);
-
-            let expected = navigate.then_some(ThumbAspect::Portrait2x3);
-            assert_eq!(
-                app.auto_aspect.current, expected,
-                "navigate={navigate}, old_start={old_start:?}"
-            );
-            assert_eq!(app.auto_aspect.switches_done, u8::from(expected.is_some()));
-            assert!(
-                app.auto_aspect.streak.is_none(),
-                "blocked input cannot start a streak"
-            );
-        }
+        let mut app = fixture(10);
+        let old_start = known_start.then(|| Instant::now() - Duration::from_secs(2));
+        app.auto_aspect.generation_started_at = old_start;
+        app.last_input_at = Some(Instant::now());
+        app.current_folder = Some(app.tmp.path().join("a-different-provisional-path"));
+        app.reset_auto_aspect_with_seed(None);
+        assert_eq!(app.auto_aspect.generation_started_at, old_start);
+        add_samples(&mut app, 0..10, 1.5);
+        finish_all_thumbnails(&mut app);
+        app.maybe_apply_auto_aspect(false);
+        assert_eq!(app.auto_aspect.current, None);
+        assert!(app.auto_aspect.streak.is_none());
     }
 }
 
 #[test]
-fn auto_aspect_loading_items_preserves_reload_origin_and_renews_navigation_origin() {
+fn auto_aspect_adopted_navigation_excludes_input_but_same_location_reload_keeps_it() {
     let mut app = fixture(10);
     let first = app.tmp.path().join("first");
     let second = app.tmp.path().join("second");
@@ -202,29 +203,13 @@ fn auto_aspect_loading_items_preserves_reload_origin_and_renews_navigation_origi
     std::fs::create_dir(&second).unwrap();
     app.settings.sidecar_backup_enabled = false;
     app.settings.tag_sidecar_backup_enabled = false;
-    app.current_folder = Some(first.clone());
-    app.reset_auto_aspect_with_seed(None);
+    navigate_to_listing(&mut app, &first);
     let old_start = Instant::now() - Duration::from_secs(2);
     app.auto_aspect.generation_started_at = Some(old_start);
     app.last_input_at = Some(Instant::now());
-    let install = |app: &mut App, folder: &Path| {
-        app.start_loading_items(
-            folder.to_path_buf(),
-            (0..10)
-                .map(|idx| GridItem::Image(folder.join(format!("{idx}.png"))))
-                .collect(),
-            vec![Some((1, 2)); 10],
-            (0..10).map(|idx| format!("{idx}.png")).collect(),
-            Vec::new(),
-            None,
-        );
-        app.finish_page_identity_preparation_for_test();
-    };
-
-    // Exercise the real install -> hydration -> reset continuation, not just the reset helper.
-    install(&mut app, &first);
+    install_adopted_listing(&mut app, &first, MainHistoryOperation::SameLocation);
     assert_eq!(app.auto_aspect.generation_started_at, Some(old_start));
-    // Keep this guard assertion independent of how long identity hydration took.
+    // Hydration may take time; exercise the input gate with a fresh recent input.
     app.last_input_at = Some(Instant::now());
     finish_all_thumbnails(&mut app);
     add_samples(&mut app, 0..10, 1.5);
@@ -234,7 +219,7 @@ fn auto_aspect_loading_items_preserves_reload_origin_and_renews_navigation_origi
 
     let input = Instant::now();
     app.last_input_at = Some(input);
-    install(&mut app, &second);
+    navigate_to_listing(&mut app, &second);
     assert_eq!(app.current_folder.as_deref(), Some(second.as_path()));
     assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
     finish_all_thumbnails(&mut app);
@@ -245,42 +230,21 @@ fn auto_aspect_loading_items_preserves_reload_origin_and_renews_navigation_origi
 }
 
 #[test]
-fn auto_aspect_drive_list_between_visits_retires_the_old_listing_origin() {
+fn auto_aspect_drive_list_detour_does_not_change_navigation_reason() {
     let mut app = fixture(10);
     let folder = app.tmp.path().join("revisited");
     std::fs::create_dir(&folder).unwrap();
     app.settings.sidecar_backup_enabled = false;
     app.settings.tag_sidecar_backup_enabled = false;
-    install_ordinary_listing(&mut app, &folder);
-    let key = AutoAspectListingKey::Path(folder.clone());
-    assert!(
-        app.auto_aspect
-            .listing_key
-            .as_ref()
-            .unwrap()
-            .same_listing(&key)
-    );
-    let old_started = Instant::now() - Duration::from_secs(2);
-    app.auto_aspect.generation_started_at = Some(old_started);
-
+    navigate_to_listing(&mut app, &folder);
+    let old_start = Instant::now() - Duration::from_secs(2);
+    app.auto_aspect.generation_started_at = Some(old_start);
     app.install_drive_list(None, MainListInstallBoundary::UseInstallerBoundary);
     assert!(app.items_are_drive_list);
-    assert!(
-        app.auto_aspect.listing_key.is_none(),
-        "drive install must retire the prior folder key"
-    );
-    assert_eq!(app.auto_aspect.generation_started_at, Some(old_started));
-
+    assert_eq!(app.auto_aspect.generation_started_at, Some(old_start));
     let input = Instant::now();
     app.last_input_at = Some(input);
-    install_ordinary_listing(&mut app, &folder);
-    assert!(
-        app.auto_aspect
-            .listing_key
-            .as_ref()
-            .unwrap()
-            .same_listing(&key)
-    );
+    navigate_to_listing(&mut app, &folder);
     assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
     finish_all_thumbnails(&mut app);
     add_samples(&mut app, 0..10, 1.5);
@@ -289,257 +253,7 @@ fn auto_aspect_drive_list_between_visits_retires_the_old_listing_origin() {
     assert_eq!(app.auto_aspect.switches_done, 1);
 }
 
-#[test]
-fn auto_aspect_drive_list_retires_collection_key_after_publishing_drive_surface() {
-    use crate::app::top_level_grid_view::{CollectionGridIdentity, TopLevelGridSurface};
-    let mut app = fixture(10);
-    let id = crate::collection_store::CollectionId::new();
-    app.top_level_grid_view.begin(
-        TopLevelGridSurface::Collection(CollectionGridIdentity { collection_id: id }),
-        None,
-    );
-    app.install_new_items(Vec::new(), Vec::new());
-    app.reset_auto_aspect_with_seed(None);
-    let root_key = AutoAspectListingKey::CollectionRoot(id);
-    assert!(
-        app.auto_aspect
-            .listing_key
-            .as_ref()
-            .unwrap()
-            .same_listing(&root_key)
-    );
-    let old_started = Instant::now() - Duration::from_secs(2);
-    app.auto_aspect.generation_started_at = Some(old_started);
-
-    app.install_drive_list(None, MainListInstallBoundary::UseInstallerBoundary);
-    assert!(app.items_are_drive_list);
-    assert!(app.top_level_grid_view.collection_session().is_none());
-    assert!(app.auto_aspect.listing_key.is_none());
-    assert_eq!(app.auto_aspect.generation_started_at, Some(old_started));
-
-    let input = Instant::now();
-    app.last_input_at = Some(input);
-    app.top_level_grid_view.begin(
-        TopLevelGridSurface::Collection(CollectionGridIdentity { collection_id: id }),
-        None,
-    );
-    app.reset_auto_aspect_with_seed(None);
-    assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
-}
-
-#[test]
-fn auto_aspect_install_new_items_keeps_only_a_matching_key_without_resetting_decisions() {
-    for destination in [Some("same"), Some("different"), None] {
-        let mut app = fixture(10);
-        let folder = app.tmp.path().join("same");
-        app.current_folder = Some(folder.clone());
-        app.reset_auto_aspect_with_seed(None);
-        add_samples(&mut app, 0..8, 1.5);
-        let now = Instant::now();
-        app.auto_aspect.current = Some(ThumbAspect::Square);
-        app.auto_aspect.cached_sample_gate = Some(10);
-        app.auto_aspect.switches_done = 1;
-        app.auto_aspect.last_switch_at = Some(now - Duration::from_secs(3));
-        app.auto_aspect.streak = Some((ThumbAspect::Portrait2x3, now, 8));
-        let previous = app.auto_aspect.clone();
-        let generation = app.items_generation;
-        app.current_folder = destination.map(|name| app.tmp.path().join(name));
-        let items = app.items.clone();
-        let metas = app.image_metas.clone();
-
-        app.install_new_items(items, metas);
-
-        assert_ne!(app.items_generation, generation);
-        if destination == Some("same") {
-            assert!(
-                app.auto_aspect
-                    .listing_key
-                    .as_ref()
-                    .unwrap()
-                    .same_listing(&AutoAspectListingKey::Path(folder))
-            );
-        } else {
-            assert!(app.auto_aspect.listing_key.is_none());
-        }
-        assert_eq!(
-            app.auto_aspect.generation_started_at,
-            previous.generation_started_at
-        );
-        assert_eq!(app.auto_aspect.items_generation, previous.items_generation);
-        assert_eq!(app.auto_aspect.samples, previous.samples);
-        assert_eq!(app.auto_aspect.current, previous.current);
-        assert_eq!(
-            app.auto_aspect.cached_sample_gate,
-            previous.cached_sample_gate
-        );
-        assert_eq!(app.auto_aspect.switches_done, previous.switches_done);
-        assert_eq!(app.auto_aspect.last_switch_at, previous.last_switch_at);
-        assert_eq!(app.auto_aspect.streak, previous.streak);
-    }
-}
-
-#[test]
-fn auto_aspect_new_listing_resets_origin_regardless_of_location_update_order() {
-    for update_before_install in [false, true] {
-        let mut app = fixture(10);
-        let first = app.tmp.path().join("before");
-        let second = app.tmp.path().join("after");
-        app.current_folder = Some(first);
-        app.reset_auto_aspect_with_seed(None);
-        app.auto_aspect.generation_started_at = Some(Instant::now() - Duration::from_secs(2));
-        let input = Instant::now();
-        app.last_input_at = Some(input);
-        if update_before_install {
-            app.current_folder = Some(second.clone());
-        }
-        app.install_new_items(
-            vec![GridItem::Image(second.join("page.png"))],
-            vec![Some((1, 2))],
-        );
-        assert_eq!(app.auto_aspect.listing_key.is_none(), update_before_install);
-        app.current_folder = Some(second.clone());
-        app.reset_auto_aspect_with_seed(None);
-        assert!(
-            app.auto_aspect
-                .listing_key
-                .as_ref()
-                .unwrap()
-                .same_listing(&AutoAspectListingKey::Path(second))
-        );
-        assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
-        finish_all_thumbnails(&mut app);
-        add_samples(&mut app, 0..1, 1.5);
-        app.maybe_apply_auto_aspect(false);
-        assert_eq!(app.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
-    }
-}
-
-#[test]
-fn auto_aspect_snapshot_row_restore_retires_child_key_before_child_revisit() {
-    let mut app = fixture(10);
-    let origin = app.tmp.path().join("snapshot-origin");
-    let child = app.tmp.path().join("child");
-    std::fs::create_dir(&origin).unwrap();
-    std::fs::create_dir(&child).unwrap();
-    app.current_folder = Some(origin.clone());
-    app.items = (0..10)
-        .map(|idx| GridItem::Image(origin.join(format!("{idx}.png"))))
-        .collect();
-    app.items[0] = GridItem::Folder(child.clone());
-    app.visible_indices = (0..10).collect();
-    app.reset_auto_aspect_with_seed(None);
-    app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
-    assert!(app.is_snapshot_active());
-    app.current_folder = Some(child.clone());
-    app.reset_auto_aspect_with_seed(None);
-    app.install_new_items(
-        vec![GridItem::Image(child.join("page.png"))],
-        vec![Some((1, 2))],
-    );
-    assert!(
-        app.auto_aspect
-            .listing_key
-            .as_ref()
-            .unwrap()
-            .same_listing(&AutoAspectListingKey::Path(child.clone()))
-    );
-    let child_started = app.auto_aspect.generation_started_at;
-
-    assert!(app.snapshot_return_to_list_view());
-    assert_eq!(app.current_folder.as_deref(), Some(origin.as_path()));
-    assert!(
-        app.auto_aspect.listing_key.is_none(),
-        "fixed-row restore does not carry AutoAspectState"
-    );
-    assert_eq!(app.auto_aspect.generation_started_at, child_started);
-
-    let input = Instant::now();
-    app.last_input_at = Some(input);
-    app.current_folder = Some(child);
-    app.reset_auto_aspect_with_seed(None);
-    assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
-}
-
-#[test]
-fn auto_aspect_archive_waiting_path_does_not_replace_parent_decision_identity() {
-    // ZIP writes current_folder before enumeration. PDF/EPUB use the same final reset owner.
-    for extension in ["zip", "pdf", "epub"] {
-        let mut app = fixture(10);
-        let parent = app.tmp.path().join("shelf");
-        let archive = parent.join(format!("book.{extension}"));
-        let parent_key = AutoAspectListingKey::Path(parent.clone());
-        let archive_key = AutoAspectListingKey::Path(archive.clone());
-        app.current_folder = Some(parent);
-        app.reset_auto_aspect_with_seed(None);
-        app.auto_aspect.generation_started_at = Some(Instant::now() - Duration::from_secs(2));
-        let input = Instant::now();
-        app.last_input_at = Some(input);
-
-        // Simulate the waiting screen: no reset has happened yet, only the path changed.
-        app.current_folder = Some(archive);
-        assert!(
-            app.auto_aspect
-                .listing_key
-                .as_ref()
-                .unwrap()
-                .same_listing(&parent_key)
-        );
-        assert!(
-            app.auto_aspect_listing_key()
-                .unwrap()
-                .same_listing(&archive_key)
-        );
-        app.reset_auto_aspect_with_seed(None);
-        assert!(
-            app.auto_aspect
-                .listing_key
-                .as_ref()
-                .unwrap()
-                .same_listing(&archive_key)
-        );
-        assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
-        finish_all_thumbnails(&mut app);
-        add_samples(&mut app, 0..10, 1.5);
-        app.maybe_apply_auto_aspect(false);
-        assert_eq!(app.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
-        assert_eq!(app.auto_aspect.switches_done, 1);
-    }
-}
-
-#[test]
-fn auto_aspect_real_zip_open_keeps_parent_key_until_enumeration_then_starts_archive() {
-    let mut app = fixture(10);
-    let parent = app.tmp.path().to_path_buf();
-    let archive = parent.join("aspect-book.zip");
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-    for idx in 0..10 {
-        zip.start_file(
-            format!("page-{idx}.png"),
-            zip::write::SimpleFileOptions::default(),
-        )
-        .unwrap();
-        std::io::Write::write_all(&mut zip, b"enumeration fixture").unwrap();
-    }
-    zip.finish().unwrap();
-    let parent_key = AutoAspectListingKey::Path(parent.clone());
-    let archive_key = AutoAspectListingKey::Path(archive.clone());
-    app.current_folder = Some(parent);
-    app.reset_auto_aspect_with_seed(None);
-    let old_started = Instant::now() - Duration::from_secs(2);
-    app.auto_aspect.generation_started_at = Some(old_started);
-    let input = Instant::now();
-    app.last_input_at = Some(input);
-
-    app.load_zip_as_folder(archive.clone(), StartupListIntent::ExplicitList);
-    assert_eq!(app.current_folder.as_deref(), Some(archive.as_path()));
-    assert!(
-        app.auto_aspect
-            .listing_key
-            .as_ref()
-            .unwrap()
-            .same_listing(&parent_key)
-    );
-    assert_eq!(app.auto_aspect.generation_started_at, Some(old_started));
+fn settle_zip(app: &mut App) {
     let ctx = egui::Context::default();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -554,18 +268,44 @@ fn auto_aspect_real_zip_open_keeps_parent_key_until_enumeration_then_starts_arch
         );
         std::thread::yield_now();
     }
+}
+
+#[test]
+fn auto_aspect_real_zip_open_carries_navigation_and_refresh_carries_reload() {
+    let mut app = fixture(10);
+    let parent = app.tmp.path().to_path_buf();
+    let archive = parent.join("aspect-book.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    for idx in 0..10 {
+        zip.start_file(
+            format!("page-{idx}.png"),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        std::io::Write::write_all(&mut zip, b"enumeration fixture").unwrap();
+    }
+    zip.finish().unwrap();
+    app.current_folder = Some(parent);
+    let old_started = Instant::now() - Duration::from_secs(2);
+    app.auto_aspect.generation_started_at = Some(old_started);
+    let input = Instant::now();
+    app.last_input_at = Some(input);
+    app.load_zip_as_folder(archive.clone(), StartupListIntent::ExplicitList);
+    assert_eq!(app.current_folder.as_deref(), Some(archive.as_path()));
+    assert_eq!(app.auto_aspect.generation_started_at, Some(old_started));
+    assert_eq!(
+        app.zip_enumerate_pending
+            .as_ref()
+            .unwrap()
+            .auto_aspect_reset_cause,
+        AutoAspectResetCause::Navigation
+    );
+    settle_zip(&mut app);
     assert_eq!(app.items.len(), 10);
     assert!(
         app.items
             .iter()
             .all(|item| matches!(item, GridItem::ZipImage { .. }))
-    );
-    assert!(
-        app.auto_aspect
-            .listing_key
-            .as_ref()
-            .unwrap()
-            .same_listing(&archive_key)
     );
     assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
     finish_all_thumbnails(&mut app);
@@ -573,43 +313,100 @@ fn auto_aspect_real_zip_open_keeps_parent_key_until_enumeration_then_starts_arch
     app.maybe_apply_auto_aspect(false);
     assert_eq!(app.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
     assert_eq!(app.auto_aspect.switches_done, 1);
-}
 
-#[test]
-fn auto_aspect_unknown_listing_key_does_not_preserve_an_unrelated_origin() {
-    let mut app = fixture(10);
-    assert!(app.auto_aspect.listing_key.is_none());
-    app.auto_aspect.generation_started_at = Some(Instant::now() - Duration::from_secs(2));
-    let input = Instant::now();
-    app.last_input_at = Some(input);
-    app.reset_auto_aspect_with_seed(None);
-    assert!(app.auto_aspect.listing_key.is_none());
-    assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
-}
-
-#[test]
-fn auto_aspect_listing_key_uses_logical_archive_override_and_synthetic_paths() {
-    let mut app = fixture(10);
-    let logical = app.tmp.path().join("book.epub");
-    app.current_folder = Some(app.tmp.path().join("converted.zip"));
-    app.archive_source_override = Some(logical.clone());
-    app.reset_auto_aspect_with_seed(None);
-    assert!(
-        app.auto_aspect
-            .listing_key
+    app.auto_aspect.generation_started_at = Some(old_started);
+    app.last_input_at = Some(Instant::now());
+    let refresh = app.current_list_refresh_intent();
+    assert!(matches!(refresh, StartupListIntent::RefreshList { .. }));
+    app.load_zip_as_folder(archive, refresh);
+    assert_eq!(
+        app.zip_enumerate_pending
             .as_ref()
             .unwrap()
-            .same_listing(&AutoAspectListingKey::Path(logical))
+            .auto_aspect_reset_cause,
+        AutoAspectResetCause::Reload
     );
+    settle_zip(&mut app);
+    assert_eq!(app.auto_aspect.generation_started_at, Some(old_started));
+    app.last_input_at = Some(Instant::now());
+    finish_all_thumbnails(&mut app);
+    add_samples(&mut app, 0..10, 1.5);
+    app.maybe_apply_auto_aspect(false);
+    assert_eq!(app.auto_aspect.current, None);
+    assert!(app.auto_aspect.streak.is_none());
+}
 
-    app.archive_source_override = None;
-    app.current_folder = Some(crate::app::rating_view_synthetic_path());
-    app.items_are_rating_view = true;
-    app.reset_auto_aspect_with_seed(None);
-    assert!(app.auto_aspect_cache_target_path().is_none());
-    assert!(app.auto_aspect.listing_key.as_ref().unwrap().same_listing(
-        &AutoAspectListingKey::Path(crate::app::rating_view_synthetic_path())
-    ));
+#[test]
+fn auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons() {
+    for extension in ["pdf", "epub"] {
+        let mut app = fixture(10);
+        let path = app.tmp.path().join(format!("aspect-book.{extension}"));
+        std::fs::write(&path, b"enumeration result is injected below").unwrap();
+        app.settings.sidecar_backup_enabled = false;
+        app.settings.tag_sidecar_backup_enabled = false;
+        let old_started = Instant::now() - Duration::from_secs(2);
+        app.auto_aspect.generation_started_at = Some(old_started);
+        let input = Instant::now();
+        app.last_input_at = Some(input);
+        app.load_pdf_as_folder(path.clone());
+        assert!(matches!(
+            app.pdf_enumerate_pending
+                .as_deref()
+                .map(|pending| &pending.5),
+            Some(PdfOpenPhase::ColdCandidate {
+                auto_aspect_reset_cause: AutoAspectResetCause::Navigation,
+                ..
+            })
+        ));
+        let complete = |app: &mut App| {
+            app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
+                crate::pdf_loader::completed_enumerate_result_handle(
+                    &path,
+                    Ok(crate::pdf_loader::PdfEnumerateResult {
+                        pages: (0..10)
+                            .map(|page_num| crate::pdf_loader::PdfPageEntry {
+                                page_num,
+                                mtime: 1,
+                                file_size: 2,
+                            })
+                            .collect(),
+                        direction: None,
+                        stamp: None,
+                    }),
+                );
+            app.poll_pdf_enumerate();
+            app.finish_page_identity_preparation_for_test();
+        };
+        complete(&mut app);
+        assert_eq!(app.items.len(), 10);
+        assert!(app.auto_aspect.generation_started_at.unwrap() >= input);
+        finish_all_thumbnails(&mut app);
+        add_samples(&mut app, 0..10, 1.5);
+        app.maybe_apply_auto_aspect(false);
+        assert_eq!(app.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+
+        app.auto_aspect.generation_started_at = Some(old_started);
+        app.last_input_at = Some(Instant::now());
+        let refresh = app.current_list_refresh_intent();
+        app.load_pdf_as_folder_owned(path.clone(), OpenRequestOwner::Navigation, refresh);
+        assert!(matches!(
+            app.pdf_enumerate_pending
+                .as_deref()
+                .map(|pending| &pending.5),
+            Some(PdfOpenPhase::ColdCandidate {
+                auto_aspect_reset_cause: AutoAspectResetCause::Reload,
+                ..
+            })
+        ));
+        complete(&mut app);
+        assert_eq!(app.auto_aspect.generation_started_at, Some(old_started));
+        app.last_input_at = Some(Instant::now());
+        finish_all_thumbnails(&mut app);
+        add_samples(&mut app, 0..10, 1.5);
+        app.maybe_apply_auto_aspect(false);
+        assert_eq!(app.auto_aspect.current, None);
+        assert!(app.auto_aspect.streak.is_none());
+    }
 }
 
 #[test]

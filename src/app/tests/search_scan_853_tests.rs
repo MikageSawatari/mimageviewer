@@ -344,6 +344,7 @@ fn section1853_tag_back_is_preserved_by_prepared_direct_pdf_adoption() {
         HashSet::new(),
         sidecar_restore::FirstDisplayAction::None,
         StartupListIntent::ExplicitList,
+        crate::auto_aspect::AutoAspectResetCause::Navigation,
     ));
     assert_eq!(app.tag_view.nav_stack, vec![pdf.clone()]);
     assert_eq!(app.current_folder.as_ref(), Some(&pdf));

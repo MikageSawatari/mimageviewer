@@ -3871,7 +3871,7 @@ impl App {
             owner.take_page_edits(),
             owner.retained_edit_snapshot.clone(),
         );
-        self.apply_collection_grid_prepared_install(
+        self.apply_collection_grid_prepared_install_for_cause(
             CollectionGridPreparedInstall {
                 page_identity_index,
                 prepared: (*prepared).clone(),
@@ -3883,6 +3883,12 @@ impl App {
                 reuse_key,
             },
             previous,
+            match &request.origin.grid_source {
+                CollectionNavigationGridSource::PhysicalSource(_) => {
+                    super::AutoAspectResetCause::Navigation
+                }
+                CollectionNavigationGridSource::Root => super::AutoAspectResetCause::Reload,
+            },
         );
         if let (Some(new_idx), Some(player)) = (landing_origin_idx, preserved_player) {
             if self.fullscreen_idx == old_fs_idx {
@@ -6934,7 +6940,7 @@ mod tests {
     }
 
     #[test]
-    fn physical_child_carries_reusable_thumbnail_payload_back_to_root() {
+    fn auto_aspect_physical_child_carries_reusable_thumbnail_payload_back_to_root() {
         let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("book");
@@ -7163,6 +7169,10 @@ mod tests {
                 Arc::clone(&child_presentation.page_identity_index),
             )));
         let target = prepared_target(&prepared.entries[1], CollectionResolvedKind::Folder);
+        app.auto_aspect.generation_started_at =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        let input = std::time::Instant::now();
+        app.last_input_at = Some(input);
         assert!(
             app.install_collection_navigation_root(
                 &mut return_request,
@@ -7172,6 +7182,10 @@ mod tests {
                 |_, _| {}
             )
             .is_some()
+        );
+        assert!(
+            app.auto_aspect.generation_started_at.unwrap() >= input,
+            "returning from a physical child must carry Navigation into the root reset"
         );
         assert_eq!(app.video_thumb_overrides.get("video-key"), Some(&sidecar));
         assert_eq!(app.folder_pin_map, folder_pins);

@@ -11,6 +11,7 @@ mod cover_rotation_cache;
 #[cfg(test)]
 mod cover_rotation_cache_tests;
 mod diagnostic_checkpoint;
+use crate::auto_aspect::AutoAspectResetCause;
 use crate::previous_run_diagnostics::checkpoint::{
     ActivityLease, CheckpointPublisher, JobLease, JobMetadata, JobStage, JobUpdate,
 };
@@ -1819,10 +1820,14 @@ pub(crate) struct MainListBoundaryReceipt {
     _private: (),
 }
 
+/// Carries both the accepted context boundary and the reason for synchronous aspect resets.
+/// The ordinary installer variants default to Reload; only a navigation owner promotes them.
 #[derive(Clone, Copy)]
 pub(crate) enum MainListInstallBoundary {
     UseInstallerBoundary,
     AlreadyHandled(MainListBoundaryReceipt),
+    UseInstallerBoundaryForNavigation,
+    AlreadyHandledForNavigation(MainListBoundaryReceipt),
 }
 
 /// An accepted same-folder manual refresh retains the user's color query, but
@@ -1835,7 +1840,40 @@ enum MainListFilterPolicy {
 
 impl MainListInstallBoundary {
     pub(crate) fn uses_installer_boundary(self) -> bool {
-        matches!(self, Self::UseInstallerBoundary)
+        matches!(
+            self,
+            Self::UseInstallerBoundary | Self::UseInstallerBoundaryForNavigation
+        )
+    }
+
+    pub(crate) fn with_auto_aspect_reset_cause(self, cause: AutoAspectResetCause) -> Self {
+        match (self, cause) {
+            (
+                Self::UseInstallerBoundary | Self::UseInstallerBoundaryForNavigation,
+                AutoAspectResetCause::Reload,
+            ) => Self::UseInstallerBoundary,
+            (
+                Self::UseInstallerBoundary | Self::UseInstallerBoundaryForNavigation,
+                AutoAspectResetCause::Navigation,
+            ) => Self::UseInstallerBoundaryForNavigation,
+            (
+                Self::AlreadyHandled(receipt) | Self::AlreadyHandledForNavigation(receipt),
+                AutoAspectResetCause::Reload,
+            ) => Self::AlreadyHandled(receipt),
+            (
+                Self::AlreadyHandled(receipt) | Self::AlreadyHandledForNavigation(receipt),
+                AutoAspectResetCause::Navigation,
+            ) => Self::AlreadyHandledForNavigation(receipt),
+        }
+    }
+
+    pub(crate) fn auto_aspect_reset_cause(self) -> AutoAspectResetCause {
+        match self {
+            Self::UseInstallerBoundaryForNavigation | Self::AlreadyHandledForNavigation(_) => {
+                AutoAspectResetCause::Navigation
+            }
+            _ => AutoAspectResetCause::Reload,
+        }
     }
 }
 
@@ -2231,6 +2269,7 @@ pub(crate) type PdfEnumeratePending = (
 pub(crate) enum PdfOpenPhase {
     ColdCandidate {
         retained_source: Option<Box<PdfEnumeratePending>>,
+        auto_aspect_reset_cause: AutoAspectResetCause,
         restore_intent: StartupListIntent,
     },
     CommittedVerification {
@@ -4954,6 +4993,7 @@ impl ZipEnumerationPresentation {
 }
 
 pub(crate) struct ZipEnumeratePending {
+    pub auto_aspect_reset_cause: AutoAspectResetCause,
     pub zip_path: PathBuf,
     pub presentation: ZipEnumerationPresentation,
     pub input_seq: u64,
@@ -23775,39 +23815,6 @@ impl App {
         Some(path)
     }
 
-    /// Identity of the listing being installed, including an empty Collection root.
-    /// Read the same logical owners as the aspect cache, without its cache-eligibility gates.
-    fn auto_aspect_listing_key(&self) -> Option<crate::auto_aspect::AutoAspectListingKey> {
-        use crate::auto_aspect::AutoAspectListingKey;
-        if let Some(session) = self.top_level_grid_view.collection_session()
-            && matches!(
-                session.position,
-                top_level_grid_view::CollectionGridPosition::Root
-            )
-        {
-            let top_level_grid_view::TopLevelGridSurface::Collection(identity) =
-                self.top_level_grid_view.surface()
-            else {
-                return None;
-            };
-            return Some(AutoAspectListingKey::CollectionRoot(identity.collection_id));
-        }
-        self.effective_folder().map(AutoAspectListingKey::Path)
-    }
-
-    /// Item replacement may bypass the aspect reset. Retire only a displaced listing identity;
-    /// the decision state and input origin still belong to their existing lifecycle owners.
-    fn retire_auto_aspect_listing_key_if_changed(&mut self) {
-        let key = self.auto_aspect_listing_key();
-        let same_listing = key
-            .as_ref()
-            .zip(self.auto_aspect.listing_key.as_ref())
-            .is_some_and(|(current, previous)| previous.same_listing(current));
-        if !same_listing {
-            self.auto_aspect.listing_key = None;
-        }
-    }
-
     fn auto_aspect_cache_target(&self) -> Option<AutoAspectCacheTarget> {
         if let Some(session) = self.top_level_grid_view.collection_session() {
             if matches!(
@@ -24060,29 +24067,43 @@ impl App {
         aspect_seed: Option<crate::auto_aspect_cache::AutoAspectCacheEntry>,
         prepared_eligible_total: Option<usize>,
     ) {
-        self.reset_auto_aspect_with_seed(aspect_seed);
+        self.reset_and_seed_auto_aspect_with_seed_for_cause(
+            cache_map,
+            aspect_seed,
+            prepared_eligible_total,
+            AutoAspectResetCause::Reload,
+        );
+    }
+
+    pub(crate) fn reset_and_seed_auto_aspect_with_seed_for_cause(
+        &mut self,
+        cache_map: &Arc<
+            std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>,
+        >,
+        aspect_seed: Option<crate::auto_aspect_cache::AutoAspectCacheEntry>,
+        prepared_eligible_total: Option<usize>,
+        cause: AutoAspectResetCause,
+    ) {
+        self.reset_auto_aspect_with_seed_for_cause(aspect_seed, cause);
         self.seed_auto_aspect_from_cache(cache_map, prepared_eligible_total);
     }
 
     /// Restore the saved initial ratio without building thumbnail requests or
     /// inspecting cache entries. Ordinary listings collect samples on arrival.
-    /// Compare with the decision owner's saved identity, not a provisional current_folder.
     pub(crate) fn reset_auto_aspect_with_seed(
         &mut self,
         aspect_seed: Option<crate::auto_aspect_cache::AutoAspectCacheEntry>,
     ) {
-        let key = self.auto_aspect_listing_key();
-        let same_listing = key
-            .as_ref()
-            .zip(self.auto_aspect.listing_key.as_ref())
-            .is_some_and(|(new, previous)| previous.same_listing(new));
-        let previous_started_at = self.auto_aspect.generation_started_at;
-        let generation = self.items_generation;
-        self.auto_aspect.reset_for_new_generation(generation);
-        if same_listing {
-            self.auto_aspect.generation_started_at = previous_started_at;
-        }
-        self.auto_aspect.listing_key = key;
+        self.reset_auto_aspect_with_seed_for_cause(aspect_seed, AutoAspectResetCause::Reload);
+    }
+
+    pub(crate) fn reset_auto_aspect_with_seed_for_cause(
+        &mut self,
+        aspect_seed: Option<crate::auto_aspect_cache::AutoAspectCacheEntry>,
+        cause: AutoAspectResetCause,
+    ) {
+        self.auto_aspect
+            .reset_for_new_generation_with_cause(self.items_generation, cause);
 
         // Auto モードでなければ seed する意味はない (samples は使われない)
         if !self.settings.thumb_aspect_auto {
@@ -27116,8 +27137,15 @@ impl App {
         if exits_temporary_view {
             self.dismiss_transparent_view_for_admitted_jump();
         }
-        let mut hydration = install(self, install_boundary);
+        let cause = match &navigation.history {
+            MainHistoryOperation::SameLocation => AutoAspectResetCause::Reload,
+            MainHistoryOperation::Direct(_)
+            | MainHistoryOperation::Replay(_)
+            | MainHistoryOperation::Restore { .. } => AutoAspectResetCause::Navigation,
+        };
+        let mut hydration = install(self, install_boundary.with_auto_aspect_reset_cause(cause));
         if let Some((continuation, _)) = hydration.as_mut() {
+            continuation.auto_aspect_reset_cause = cause;
             continuation.viewer_adoption = navigation.viewer_adoption;
             if let sidecar_restore::FirstDisplayAction::ArchiveBook(deferred) =
                 &mut continuation.first_display_action
@@ -31210,7 +31238,6 @@ impl App {
             .replace_surface(top_level_grid_view::TopLevelGridSurface::DriveList);
         // The preceding install can still see the departing Collection root session.
         // Publish the drive surface before retiring that identity; this route has no reset.
-        self.retire_auto_aspect_listing_key_if_changed();
 
         for idx in 0..self.items.len() {
             let has_pin = match &self.items[idx] {
@@ -34359,7 +34386,11 @@ impl App {
             };
             self.adopt_main_list_navigation(adoption, boundary_plan, install);
         } else {
-            let hydration = install(self, MainListInstallBoundary::UseInstallerBoundary);
+            let hydration = install(
+                self,
+                MainListInstallBoundary::UseInstallerBoundary
+                    .with_auto_aspect_reset_cause(auto_aspect_reset_cause),
+            );
             if detached_enters {
                 self.grid_scroll.renew_session();
             }
@@ -42209,7 +42240,7 @@ impl App {
             .collect();
 
         if boundary.uses_installer_boundary() {
-            self.start_loading_items_inner(
+            self.start_loading_items_inner_with_boundary(
                 rating_view_synthetic_path(),
                 items,
                 image_metas,
@@ -42225,6 +42256,7 @@ impl App {
                 VisibleInstallAuthority::Rating {
                     stars: self.rating_view_stars,
                 },
+                boundary,
             );
         } else {
             let token =
@@ -42517,6 +42549,7 @@ impl App {
         root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
     ) {
         let restore_intent = presentation.restore_intent().for_book();
+        let auto_aspect_reset_cause = restore_intent.auto_aspect_reset_cause();
 
         if restore_intent.captures_list_departure() {
             self.capture_main_list_restore_cursor();
@@ -42711,6 +42744,7 @@ impl App {
                 logical_source,
                 authority,
                 presentation,
+                auto_aspect_reset_cause,
             );
             return;
         }
@@ -42785,11 +42819,13 @@ impl App {
                 None,
                 VisibleInstallAuthority::Ordinary,
                 presentation,
+                auto_aspect_reset_cause,
             );
             return;
         }
 
         self.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+            auto_aspect_reset_cause,
             zip_path,
             input_seq,
             cancel,
@@ -42878,6 +42914,7 @@ impl App {
             return;
         }
         let zip_path = pending.zip_path.clone();
+        let auto_aspect_reset_cause = pending.auto_aspect_reset_cause;
         let input_seq = pending.input_seq;
         let presentation = pending.presentation.clone();
         self.zip_enumerate_pending = None;
@@ -42894,6 +42931,7 @@ impl App {
             logical.as_deref(),
             authority,
             presentation,
+            auto_aspect_reset_cause,
         );
     }
 
@@ -43180,6 +43218,7 @@ impl App {
         authority: VisibleInstallAuthority<'_>,
 
         presentation: ZipEnumerationPresentation,
+        auto_aspect_reset_cause: AutoAspectResetCause,
     ) {
         let restore_intent = presentation.restore_intent();
         let enumeration = match result {
@@ -43267,6 +43306,7 @@ impl App {
                 _ => authority,
             },
             presentation,
+            auto_aspect_reset_cause,
         );
     }
 
@@ -43281,6 +43321,7 @@ impl App {
         authority: VisibleInstallAuthority<'_>,
 
         presentation: ZipEnumerationPresentation,
+        auto_aspect_reset_cause: AutoAspectResetCause,
     ) {
         let logical = match &authority {
             VisibleInstallAuthority::StagedArchive { logical_source }
@@ -43307,7 +43348,10 @@ impl App {
             prepared,
             authority,
             presentation,
-            token,
+            token.with_install_boundary(
+                MainListInstallBoundary::UseInstallerBoundary
+                    .with_auto_aspect_reset_cause(auto_aspect_reset_cause),
+            ),
         );
         self.hydrate_installed_main_list(hydration);
     }
@@ -44506,6 +44550,7 @@ impl App {
         existing_keys: HashSet<String>,
         action: sidecar_restore::FirstDisplayAction,
         intent: StartupListIntent,
+        auto_aspect_reset_cause: AutoAspectResetCause,
     ) -> bool {
         let intent = self.capture_refresh_search(intent);
         // Cold enumeration returns after snapshot_internal_nav has ended. The copied
@@ -44622,7 +44667,11 @@ impl App {
                 install(app, boundary)
             })
         } else {
-            let hydration = install(self, MainListInstallBoundary::UseInstallerBoundary);
+            let hydration = install(
+                self,
+                MainListInstallBoundary::UseInstallerBoundary
+                    .with_auto_aspect_reset_cause(auto_aspect_reset_cause),
+            );
             self.hydrate_installed_main_list(hydration);
             true
         }
@@ -44718,6 +44767,8 @@ impl App {
                 }
             }
         }
+        // An implicit refresh adoption is still SameLocation. Otherwise the common adopter
+        // would promote the pending Reload reason to Navigation merely because it lacked a tail.
         let navigation = navigation.or_else(|| {
             (prepared_pages.is_none()
                 && restore_override.is_none()
@@ -44725,7 +44776,12 @@ impl App {
             .then(|| {
                 let proof = self.copied_open_source_proof(&owner);
                 self.capture_main_list_navigation(
-                    MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
+                    match restore_intent.auto_aspect_reset_cause() {
+                        AutoAspectResetCause::Navigation => {
+                            MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation)
+                        }
+                        AutoAspectResetCause::Reload => MainHistoryOperation::SameLocation,
+                    },
                     proof,
                 )
             })
@@ -44898,6 +44954,7 @@ impl App {
                 existing_keys,
                 sidecar_restore::FirstDisplayAction::WarmPdf,
                 restore_intent.clone(),
+                restore_intent.auto_aspect_reset_cause(),
             ) {
                 if let Some(restore) = open_restore {
                     self.restore_epub_open(restore);
@@ -44926,6 +44983,7 @@ impl App {
         } else {
             PdfOpenPhase::ColdCandidate {
                 retained_source,
+                auto_aspect_reset_cause: restore_intent.auto_aspect_reset_cause(),
                 restore_intent: restore_intent.clone(),
             }
         };
@@ -45464,14 +45522,34 @@ impl App {
             let (items, image_metas, existing_keys) =
                 book_materialization::materialize_document_rows(&pdf_path, &pages.pages);
 
-            self.start_loading_items(
+            let token = match self.prepare_visible_install(&pdf_path, &items, None) {
+                Ok(token) => token.with_install_boundary(
+                    MainListInstallBoundary::UseInstallerBoundary
+                        .with_auto_aspect_reset_cause(restore_intent.auto_aspect_reset_cause()),
+                ),
+                Err(reason) => {
+                    self.show_open_admission_refusal(reason);
+                    return;
+                }
+            };
+            let hydration = self.install_loading_items_inner(
                 pdf_path.clone(),
                 items,
                 image_metas,
                 existing_keys,
                 Vec::new(),
                 None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                VisibleInstallAuthority::Ordinary,
+                token,
+                None,
+                MainListFilterPolicy::Clear,
             );
+            self.hydrate_installed_main_list(hydration);
             if placeholder_count.is_none()
                 && pdf_stamp_policy_for_path(&pdf_path)
                     == crate::thumb_loader::PdfStampPolicy::ResolveInWorker
@@ -45641,7 +45719,9 @@ impl App {
         match result {
             Ok(pages) => match phase {
                 PdfOpenPhase::ColdCandidate {
-                    retained_source, ..
+                    retained_source,
+                    auto_aspect_reset_cause,
+                    ..
                 } => {
                     let adoption = open_restore
                         .as_mut()
@@ -45658,6 +45738,7 @@ impl App {
                         existing_keys,
                         sidecar_restore::FirstDisplayAction::Pdf { pages, password },
                         restore_intent.clone(),
+                        auto_aspect_reset_cause,
                     ) {
                         if let Some(restore) = open_restore {
                             self.restore_epub_open(restore);
@@ -46522,7 +46603,28 @@ impl App {
         video_items: Vec<(usize, PathBuf, u64)>,
         metadata: subfolder_expansion::PreparedSubfolderMetadata,
     ) {
-        self.start_loading_items_inner(
+        self.start_loading_subfolder_items_with_boundary(
+            surface,
+            source_path,
+            items,
+            image_metas,
+            video_items,
+            metadata,
+            MainListInstallBoundary::UseInstallerBoundary,
+        );
+    }
+
+    pub(crate) fn start_loading_subfolder_items_with_boundary(
+        &mut self,
+        surface: book_materialization::ExtractedSurface,
+        source_path: PathBuf,
+        items: Vec<GridItem>,
+        image_metas: Vec<Option<(i64, i64)>>,
+        video_items: Vec<(usize, PathBuf, u64)>,
+        metadata: subfolder_expansion::PreparedSubfolderMetadata,
+        boundary: MainListInstallBoundary,
+    ) {
+        self.start_loading_items_inner_with_boundary(
             source_path,
             items,
             image_metas,
@@ -46538,6 +46640,7 @@ impl App {
             VisibleInstallAuthority::Projection {
                 recipe: book_materialization::ProjectionRecipe::ExtractedResult(surface),
             },
+            boundary,
         );
     }
 
@@ -46735,6 +46838,49 @@ impl App {
         prepared_search_index: Option<Arc<file_type_resume::PreparedPageIdentityIndex>>,
         authority: VisibleInstallAuthority<'_>,
     ) {
+        self.start_loading_items_inner_with_boundary(
+            source_path,
+            items,
+            image_metas,
+            catalog_existing_keys,
+            video_items,
+            folder_signature,
+            prepared_subfolder,
+            prepared_page_edits,
+            prepared_pin_map,
+            prepared_rating_tags,
+            prepared_folder_rating,
+            prepared_search_index,
+            authority,
+            MainListInstallBoundary::UseInstallerBoundary,
+        );
+    }
+
+    fn start_loading_items_inner_with_boundary(
+        &mut self,
+        source_path: PathBuf,
+        items: Vec<GridItem>,
+        image_metas: Vec<Option<(i64, i64)>>,
+        catalog_existing_keys: std::collections::HashSet<String>,
+        video_items: Vec<(usize, PathBuf, u64)>,
+        folder_signature: Option<crate::app::folder_scan::FolderScanSignature>,
+        prepared_subfolder: Option<subfolder_expansion::PreparedSubfolderMetadata>,
+        prepared_page_edits: Option<(
+            page_edit_snapshot::PageEditSnapshot,
+            page_edit_snapshot::PageEditProjection,
+        )>,
+        prepared_pin_map: Option<
+            std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin>,
+        >,
+        prepared_rating_tags: Option<(
+            std::collections::HashMap<usize, u8>,
+            std::collections::HashMap<String, Vec<String>>,
+        )>,
+        prepared_folder_rating: Option<(std::collections::HashMap<usize, u8>, u64, f64)>,
+        prepared_search_index: Option<Arc<file_type_resume::PreparedPageIdentityIndex>>,
+        authority: VisibleInstallAuthority<'_>,
+        boundary: MainListInstallBoundary,
+    ) {
         let logical = match &authority {
             VisibleInstallAuthority::StagedArchive { logical_source }
             | VisibleInstallAuthority::SmartPhysical { logical_source, .. } => {
@@ -46743,7 +46889,7 @@ impl App {
             _ => None,
         };
         let prepared_visible = match self.prepare_visible_install(&source_path, &items, logical) {
-            Ok(prepared) => prepared,
+            Ok(prepared) => prepared.with_install_boundary(boundary),
             Err(reason) => {
                 self.show_open_admission_refusal(reason);
                 return;
@@ -47551,6 +47697,7 @@ impl App {
             first_display_action: sidecar_restore::FirstDisplayAction::None,
             navigation_after_hydration: None,
             audio_art_prune: None,
+            auto_aspect_reset_cause: install_boundary.auto_aspect_reset_cause(),
             auto_aspect_seed: match authority {
                 VisibleInstallAuthority::Rating { stars } => self
                     .top_level_grid_view
@@ -47646,6 +47793,7 @@ impl App {
             navigation_after_hydration,
             audio_art_prune,
             auto_aspect_seed,
+            auto_aspect_reset_cause,
             source_path,
             source_is_directory,
             mut prepared_subfolder,
@@ -47977,9 +48125,14 @@ impl App {
         // samples as thumbnails arrive. Synthetic views retain their initial scan,
         // including producers that load their catalog snapshot here on the UI thread.
         if is_synthetic_view_path(&source_path) {
-            self.reset_and_seed_auto_aspect_with_seed(&cache_map, auto_aspect_seed, None);
+            self.reset_and_seed_auto_aspect_with_seed_for_cause(
+                &cache_map,
+                auto_aspect_seed,
+                None,
+                auto_aspect_reset_cause,
+            );
         } else {
-            self.reset_auto_aspect_with_seed(auto_aspect_seed);
+            self.reset_auto_aspect_with_seed_for_cause(auto_aspect_seed, auto_aspect_reset_cause);
         }
 
         // ── 進捗カウンタリセット + 共有 display_px 更新 ──
@@ -48555,7 +48708,6 @@ impl App {
         image_metas: Vec<Option<(i64, i64)>>,
         refresh_container_metadata: bool,
     ) {
-        self.retire_auto_aspect_listing_key_if_changed();
         self.end_page_edit_tools_before_items_adoption("install_new_items", &items);
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
         self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);

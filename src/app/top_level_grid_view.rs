@@ -1636,7 +1636,11 @@ impl super::App {
                 }
                 TopLevelGridSurface::Snapshot => {}
                 TopLevelGridSurface::Collection(identity) => {
-                    self.open_collection_grid(identity.collection_id, None);
+                    self.open_collection_grid_for_cause(
+                        identity.collection_id,
+                        None,
+                        super::AutoAspectResetCause::Reload,
+                    );
                 }
             }
         }
