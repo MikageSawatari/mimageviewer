@@ -3706,7 +3706,7 @@ fake時刻による次の描画での終端、mode保持、itemと一緒の資�
 窓の形・配置・入力の受付・保存の規則は維持して、内側の判定だけを変更した。
 
 - `geometry.rs`: `GripMetrics`を値として受けるhit_test。辺はOS値のx/y、角は辺の帯の内側で各辺に沿う16 logical px。
-  辺幅・角の長さは各寸法の半分まで。半分に達する小さい付箋でも正確な中心は移動に残す。
+  小さい付箋は共通GripLayoutで辺幅を各寸法の3分の1までに抑えて中央領域を残し、角の長さは辺中央のつまみに入る手前までに制限する。
 - `board_screens.rs`・`board_thread.rs`: ScreenSource::grip_metrics(dpi)。nativeはGetSystemMetricsForDpiの
   SM_CXSIZEFRAME / SM_CYSIZEFRAMEそれぞれにSM_CXPADDEDBORDERを足す。失敗・不正値は製品loggerに一行残し、
   96 DPIで8px (通常の4+4) 相当へ明示的に置換する。6pxへの退行を避け、OS既定相当の操作幅を保つため。
@@ -3740,6 +3740,29 @@ ref_board::board_thread::driver::contracts::grips::headless_source_without_os_me
 nextest filter: `test(/ref_board::geometry::/) | test(/ref_board::render_plan::/) | test(/ref_board::board_thread::driver::contracts::/)`。
 引数なしcargo fmtと型・呼出し・cfg・Win32 importの静的確認のみ。ビルド・テスト・コミットは行わない。
 実OSの設定値、混在DPIの操作感、つまみの見え方は実機未確認。
+
+#### つかみ幅の独立レビュー指摘への対応
+
+17×17 (96 DPI) / 25×25 (144 DPI)で整数座標の移動領域がなくなる指摘と、幅30の上辺中央つまみが角になる指摘をコードで確認した。
+`geometry.rs`のGripLayout / GripAxisへ辺幅・中央つまみの位置・角の制限を集約し、hit_testとcrop_handlesが同じ計算結果を使う。
+辺幅の上限を寸法の3分の1とし、中央領域と3つのつまみの並びを確保する。上限に達した帯の境界は中央側へ割り当て、
+角の延長は中央つまみの閉区間に入らないようにする。C編集の位置clamp、OS値の取得・DPI表・入力受付は変更しない。
+`item_host.rs`は親モジュールを誤って参照していたGripMetricsを、crate::ref_board::geometryから明示importする。
+
+追加テスト:
+
+```text
+ref_board::geometry::tests::small_grip_layout_reserves_integer_move_pixels_between_edge_bands
+ref_board::render_plan::tests::narrow_crop_middle_handles_reserve_their_whole_integer_area_for_one_edge
+ref_board::board_thread::driver::contracts::grips::small_items_start_moving_from_integer_pixels_at_96_and_144_dpi
+ref_board::board_thread::driver::contracts::grips::narrow_c_editor_handle_integer_pixels_keep_the_exact_drag_direction
+```
+
+既存crop_handles_use_resolved_anisotropic_grips_inside_the_same_hit_regionsも、つまみ中心の「いずれかのEdge」から、
+つまみ内の整数画素すべての正確な辺フラグへ強化した。本番Driverでは整数座標のDown/Move/Upから移動・保存まで、
+および各C編集つまみのDown/Upとdrag.hitまで検査する。型・可視性・呼出しを静的確認し、cargoは引数なしfmtのみ。
+nextest filter: `test(/ref_board::geometry::/) | test(/ref_board::render_plan::/) | test(/ref_board::board_thread::driver::contracts::grips::/)`。
+ビルド・テスト・実機確認・コミットは未実施。
 
 ## 15. 実装前のスパイク (未確認事項)
 

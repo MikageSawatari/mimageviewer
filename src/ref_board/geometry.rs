@@ -98,8 +98,47 @@ impl GripMetrics {
         }
     }
 
-    pub fn widths(self, rect: Rect) -> (f64, f64) {
-        (self.x.min(rect.width / 2.0), self.y.min(rect.height / 2.0))
+    pub fn layout(self, rect: Rect) -> GripLayout {
+        GripLayout {
+            x: GripAxis::new(rect.width, self.x, self.corner),
+            y: GripAxis::new(rect.height, self.y, self.corner),
+        }
+    }
+}
+
+/// Corner / middle handle / corner share each axis without overlapping.
+/// The central third also reserves real integer mouse positions in small HWNDs,
+/// instead of leaving only the fractional centre between two inclusive bands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GripLayout {
+    pub x: GripAxis,
+    pub y: GripAxis,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GripAxis {
+    pub edge: f64,
+    pub middle: f64,
+    corner: f64,
+}
+
+impl GripAxis {
+    fn new(extent: f64, edge: f64, corner: f64) -> Self {
+        let edge = edge.min(extent / 3.0);
+        Self {
+            edge,
+            middle: (extent - edge) / 2.0,
+            corner,
+        }
+    }
+    fn near_edge(self, distance: f64) -> bool {
+        // Normal OS widths are inclusive. At the small-size cap the shared
+        // boundary belongs to the central region/middle handle instead.
+        distance <= self.edge && distance < self.middle
+    }
+    fn near_corner(self, distance: f64) -> bool {
+        // Reserve the entire (closed) middle handle interval for a single edge.
+        distance <= self.corner && distance < self.middle
     }
 }
 
@@ -128,29 +167,23 @@ pub(crate) fn hit_test(rect: Rect, point: Point, metrics: GripMetrics) -> Hit {
     {
         return Hit::Outside;
     }
-    let (width, height) = metrics.widths(rect);
-    // At the half-size cap leave the exact centre available for moving.
-    let near = |distance: f64, band: f64, extent: f64| {
-        distance <= band && (band < extent / 2.0 || distance < extent / 2.0)
-    };
+    let layout = metrics.layout(rect);
     let x = point.x - rect.x;
     let y = point.y - rect.y;
-    let mut left = near(x, width, rect.width);
-    let mut right = !left && near(rect.width - x, width, rect.width);
-    let mut top = near(y, height, rect.height);
-    let mut bottom = !top && near(rect.height - y, height, rect.height);
+    let mut left = layout.x.near_edge(x);
+    let mut right = !left && layout.x.near_edge(rect.width - x);
+    let mut top = layout.y.near_edge(y);
+    let mut bottom = !top && layout.y.near_edge(rect.height - y);
     // L-shaped corners: length along each edge, never a 16x16 interior square.
-    let cx = metrics.corner.min(rect.width / 2.0);
-    let cy = metrics.corner.min(rect.height / 2.0);
     if top || bottom {
-        left |= near(x, cx, rect.width);
-        right |= !left && near(rect.width - x, cx, rect.width);
+        left |= layout.x.near_corner(x);
+        right |= !left && layout.x.near_corner(rect.width - x);
     }
     if left || right {
         // Only an original vertical edge can extend a corner along y.
-        if near(x, width, rect.width) || near(rect.width - x, width, rect.width) {
-            top |= near(y, cy, rect.height);
-            bottom |= !top && near(rect.height - y, cy, rect.height);
+        if layout.x.near_edge(x) || layout.x.near_edge(rect.width - x) {
+            top |= layout.y.near_corner(y);
+            bottom |= !top && layout.y.near_corner(rect.height - y);
         }
     }
     if left || right || top || bottom {
@@ -849,6 +882,32 @@ pub(crate) fn dpi_changed(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn small_grip_layout_reserves_integer_move_pixels_between_edge_bands() {
+        for (dpi, extent) in [(96, 17), (144, 25)] {
+            let rect = Rect {
+                x: -100.0,
+                y: 200.0,
+                width: extent.into(),
+                height: extent.into(),
+            };
+            let metrics = GripMetrics::assumed(dpi);
+            let mut inside = Vec::new();
+            for y in 0..extent {
+                for x in 0..extent {
+                    let point = Point {
+                        x: rect.x + f64::from(x),
+                        y: rect.y + f64::from(y),
+                    };
+                    if hit_test(rect, point, metrics) == Hit::Inside {
+                        inside.push((x, y));
+                    }
+                }
+            }
+            assert!(inside.contains(&(extent / 2, extent / 2)));
+            assert!(inside.len() > 1, "reserve an area, not a fractional centre");
+        }
+    }
+    #[test]
     fn grip_metrics_use_os_widths_and_sixteen_logical_pixel_inside_corners() {
         let rect = Rect {
             x: -200.0,
@@ -952,7 +1011,8 @@ mod tests {
                     width,
                     height,
                 };
-                let (x, y) = metrics.widths(rect);
+                let layout = metrics.layout(rect);
+                let (x, y) = (layout.x.edge, layout.y.edge);
                 assert!(x <= width / 2.0 && y <= height / 2.0);
                 assert_eq!(
                     hit_test(

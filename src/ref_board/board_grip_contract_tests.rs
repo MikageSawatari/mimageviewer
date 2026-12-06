@@ -5,6 +5,168 @@ use crate::ref_board::{geometry::GripMetrics, item_input, render_plan};
 struct GripScreens {
     dpi: Rc<Cell<u32>>,
 }
+
+struct StandardGripScreens(u32);
+impl ScreenSource for StandardGripScreens {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        Ok(vec![Monitor {
+            dpi: self.0,
+            ..primary()
+        }])
+    }
+    fn cursor_monitor(&mut self) -> Result<Monitor, String> {
+        Ok(self.monitors()?.remove(0))
+    }
+}
+
+fn standard_fixture(dpi: u32, scale: f64, crop: NormRect) -> Fixture {
+    let f = Fixture::with_placement_and_screens(
+        Placement {
+            x: 100,
+            y: 100,
+            scale,
+            monitor_device: primary().device,
+            monitor_work_rect: primary().work_rect,
+            dpi,
+        },
+        Box::new(StandardGripScreens(dpi)),
+    );
+    f.command(Command::SetView {
+        item: f.item,
+        view: ItemView {
+            crop,
+            ..Default::default()
+        },
+    });
+    f.settle();
+    f
+}
+
+#[test]
+fn small_items_start_moving_from_integer_pixels_at_96_and_144_dpi() {
+    for (dpi, extent) in [(96, 17), (144, 25)] {
+        let f = standard_fixture(
+            dpi,
+            f64::from(extent) / 40.0,
+            NormRect {
+                right: 0.5,
+                ..Default::default()
+            },
+        );
+        let original = f.shown().window;
+        assert_eq!(
+            (original.rect.width, original.rect.height),
+            (f64::from(extent), f64::from(extent))
+        );
+        let down = Point {
+            x: original.rect.x + f64::from(extent / 2),
+            y: original.rect.y + f64::from(extent / 2),
+        };
+        assert_eq!(f.driver.cursor_for(f.item, down), CursorKind::Move);
+        translated_pointer(&f, item_input::LEFT_DOWN, down, false);
+        f.settle();
+        assert!(matches!(f.gesture(), Gesture::Moving(_)));
+        let moved = Point {
+            x: down.x + 3.0,
+            y: down.y + 4.0,
+        };
+        translated_pointer(&f, item_input::MOUSE_MOVE, moved, false);
+        assert_eq!(f.shown().window.rect.x, original.rect.x + 3.0);
+        assert_eq!(f.shown().window.rect.y, original.rect.y + 4.0);
+        assert_eq!(f.shown().window.scale, original.scale);
+        translated_pointer(&f, item_input::LEFT_UP, moved, false);
+        f.settle();
+        assert_eq!(f.gesture(), Gesture::Idle);
+        assert_eq!(
+            f.saved().placement,
+            f.shown().monitor.placement(f.shown().window)
+        );
+    }
+}
+
+#[test]
+fn narrow_c_editor_handle_integer_pixels_keep_the_exact_drag_direction() {
+    let edges = [
+        (true, false, true, false),
+        (false, false, true, false),
+        (false, true, true, false),
+        (false, true, false, false),
+        (false, true, false, true),
+        (false, false, false, true),
+        (true, false, false, true),
+        (true, false, false, false),
+    ];
+    for dpi in [96, 144] {
+        let f = standard_fixture(
+            dpi,
+            f64::from(dpi) / 96.0,
+            NormRect {
+                right: 0.375,
+                ..Default::default()
+            },
+        );
+        f.command(Command::StartCrop(f.item));
+        f.settle();
+        let Gesture::Cropping { edit, .. } = f.gesture() else {
+            panic!("crop editor")
+        };
+        let frame = geometry::crop_frame(&edit.session, edit.crop).unwrap();
+        assert_eq!(
+            (frame.width, frame.height),
+            (30.0 * f64::from(dpi) / 96.0, 40.0 * f64::from(dpi) / 96.0)
+        );
+        let metrics = last_frame(&f).grips;
+        for (index, handle) in render_plan::crop_handles(frame, metrics)
+            .into_iter()
+            .enumerate()
+        {
+            let (left, right, top, bottom) = edges[index];
+            let expected = geometry::Hit::Edge {
+                left,
+                right,
+                top,
+                bottom,
+            };
+            let mut sample = None;
+            for y in (handle.y.ceil() as i32)..((handle.y + handle.height).ceil() as i32) {
+                for x in (handle.x.ceil() as i32)..((handle.x + handle.width).ceil() as i32) {
+                    let point = Point {
+                        x: x.into(),
+                        y: y.into(),
+                    };
+                    assert_eq!(geometry::hit_test(frame, point, metrics), expected);
+                    assert_eq!(
+                        f.driver.cursor_for(f.item, point),
+                        match index {
+                            0 | 4 => CursorKind::DiagonalDown,
+                            2 | 6 => CursorKind::DiagonalUp,
+                            1 | 5 => CursorKind::Vertical,
+                            _ => CursorKind::Horizontal,
+                        }
+                    );
+                    sample = Some(point);
+                }
+            }
+            // Adopt a real translated down/up for each handle as well as
+            // checking every painted integer position against read-only input.
+            let point = sample.expect("visible integer handle pixels");
+            translated_pointer(&f, item_input::LEFT_DOWN, point, false);
+            f.settle();
+            let Gesture::Cropping {
+                drag: Some(drag), ..
+            } = f.gesture()
+            else {
+                panic!("crop drag")
+            };
+            assert_eq!(drag.hit, expected);
+            translated_pointer(&f, item_input::LEFT_UP, point, false);
+            f.settle();
+            assert!(matches!(f.gesture(), Gesture::Cropping { drag: None, .. }));
+        }
+        f.key(ItemKey::Escape, false);
+        f.settle();
+    }
+}
 fn measured(dpi: u32) -> GripMetrics {
     // Deliberately not the assumed Windows widths, and x != y.
     GripMetrics::from_system(

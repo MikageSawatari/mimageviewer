@@ -249,12 +249,13 @@ pub(crate) fn border_overlay(
 /// Handles use the same OS edge widths as hit testing and stay INSIDE. Centering them
 /// across the crop boundary would draw controls in the new-crop input region.
 pub(crate) fn crop_handles(frame: Rect, grips: super::geometry::GripMetrics) -> [Rect; 8] {
-    let (width, height) = grips.widths(frame);
+    let layout = grips.layout(frame);
+    let (width, height) = (layout.x.edge, layout.y.edge);
     let left = frame.x;
-    let middle_x = frame.x + (frame.width - width) / 2.0;
+    let middle_x = frame.x + layout.x.middle;
     let right = frame.x + frame.width - width;
     let top = frame.y;
-    let middle_y = frame.y + (frame.height - height) / 2.0;
+    let middle_y = frame.y + layout.y.middle;
     let bottom = frame.y + frame.height - height;
     [
         (left, top),
@@ -400,7 +401,15 @@ mod tests {
         use crate::ref_board::geometry::GripMetrics;
         for (dpi, fx, fy, pad) in [(96, 6, 4, 4), (144, 9, 6, 6)] {
             let metrics = GripMetrics::from_system(dpi, fx, fy, pad).unwrap();
-            for (width, height) in [(200, 100), (8, 6), (1, 1)] {
+            for (width, height) in [
+                (200, 100),
+                (30, 40),
+                (45, 60),
+                (17, 17),
+                (25, 25),
+                (8, 6),
+                (1, 1),
+            ] {
                 let plan = render_plan(
                     &ItemView::default(),
                     Some(NormRect::default()),
@@ -410,8 +419,9 @@ mod tests {
                 .unwrap();
                 let frame = plan.frame.unwrap();
                 let handles = crop_handles(frame, metrics);
-                let expected = metrics.widths(frame);
-                for handle in handles {
+                let layout = metrics.layout(frame);
+                let expected = (layout.x.edge, layout.y.edge);
+                for (index, handle) in handles.into_iter().enumerate() {
                     assert_eq!((handle.width, handle.height), expected);
                     assert!(handle.x >= frame.x && handle.y >= frame.y);
                     assert!(handle.x + handle.width <= frame.x + frame.width);
@@ -420,7 +430,25 @@ mod tests {
                         x: handle.x + handle.width / 2.0,
                         y: handle.y + handle.height / 2.0,
                     };
-                    assert!(matches!(hit_test(frame, point, metrics), Hit::Edge { .. }));
+                    let expected_hit = handle_hit(index);
+                    assert_eq!(hit_test(frame, point, metrics), expected_hit);
+                    for y in (handle.y.ceil() as i32)..((handle.y + handle.height).ceil() as i32) {
+                        for x in (handle.x.ceil() as i32)..((handle.x + handle.width).ceil() as i32)
+                        {
+                            assert_eq!(
+                                hit_test(
+                                    frame,
+                                    Point {
+                                        x: x.into(),
+                                        y: y.into()
+                                    },
+                                    metrics
+                                ),
+                                expected_hit,
+                                "handle={index} point={x},{y} frame={frame:?}"
+                            );
+                        }
+                    }
                 }
                 let ops = plan.crop_overlay(dpi, metrics);
                 let outlines: Vec<_> = ops
@@ -441,6 +469,69 @@ mod tests {
     use crate::ref_board::geometry::{
         Hit, ImageSize, WindowGeometry, hit_test, source_point, transformed_bounds, window_geometry,
     };
+
+    fn handle_hit(index: usize) -> Hit {
+        let (left, right, top, bottom) = [
+            (true, false, true, false),
+            (false, false, true, false),
+            (false, true, true, false),
+            (false, true, false, false),
+            (false, true, false, true),
+            (false, false, false, true),
+            (true, false, false, true),
+            (true, false, false, false),
+        ][index];
+        Hit::Edge {
+            left,
+            right,
+            top,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn narrow_crop_middle_handles_reserve_their_whole_integer_area_for_one_edge() {
+        use crate::ref_board::geometry::GripMetrics;
+        for (dpi, width, height) in [(96, 30, 40), (144, 45, 60)] {
+            let metrics = GripMetrics::assumed(dpi);
+            let frame = Rect {
+                x: -100.0,
+                y: 200.0,
+                width: width.into(),
+                height: height.into(),
+            };
+            for (index, handle) in crop_handles(frame, metrics).into_iter().enumerate() {
+                for y in (handle.y.ceil() as i32)..((handle.y + handle.height).ceil() as i32) {
+                    for x in (handle.x.ceil() as i32)..((handle.x + handle.width).ceil() as i32) {
+                        assert_eq!(
+                            hit_test(
+                                frame,
+                                Point {
+                                    x: x.into(),
+                                    y: y.into()
+                                },
+                                metrics
+                            ),
+                            handle_hit(index)
+                        );
+                    }
+                }
+            }
+            if dpi == 96 {
+                assert_eq!(
+                    hit_test(
+                        frame,
+                        Point {
+                            x: frame.x + 12.0,
+                            y: frame.y + 4.0
+                        },
+                        metrics
+                    ),
+                    handle_hit(1)
+                );
+            }
+        }
+    }
 
     #[test]
     fn hover_border_recording_is_two_dpi_strokes_without_crop_preview_or_handles() {

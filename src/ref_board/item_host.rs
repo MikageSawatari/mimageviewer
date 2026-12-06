@@ -5,7 +5,7 @@ use crate::ref_board::{
     display_materials::MaterialStatus,
     display_pixels::DisplayPixels,
     draw_batch::{self, DirtyItems, Frame, Target, physical},
-    geometry::{ItemWindowGeometry, Point, Rect, WindowGeometry},
+    geometry::{GripMetrics, ItemWindowGeometry, Point, Rect, WindowGeometry},
     item_input::{self, InputState, Message},
     item_render::{Device, ItemSurface, RenderScene, is_device_lost},
     item_window::{WindowModel, WindowOp, WindowStyle},
@@ -609,7 +609,7 @@ impl Target for Presentation<'_> {
         let grips = self
             .driver
             .map(|driver| driver.grip_metrics(dpi))
-            .unwrap_or_else(|| super::geometry::GripMetrics::assumed(dpi));
+            .unwrap_or_else(|| GripMetrics::assumed(dpi));
         self.host.model.frame(item, native.applied, dpi, grips)
     }
     fn apply(&mut self, op: WindowOp) -> WinResult<()> {
