@@ -353,6 +353,73 @@ fn queued_results_are_revoked_even_after_reenable_and_unrelated_saves_are_allowe
 }
 
 #[test]
+fn reply_wire_recheck_revokes_when_permission_shrinks_during_in_flight_load() {
+    let _f = Fixture::new();
+    crate::settings_db::with_db_result(|db| {
+        let mut s = db.load_into_settings()?;
+        s.agent_show_thumbnails = true;
+        db.save_full(&s)
+    })
+    .unwrap();
+    let grant = permission().unwrap();
+    assert!(grant.0.thumbnails);
+
+    let reply = Reply {
+        response: Response {
+            id: 1,
+            result: Ok(Payload::Items(ItemPage {
+                items: vec![],
+                cursor: None,
+                truncated: false,
+            })),
+        },
+        policy: ReplyPolicy::Read(grant),
+    };
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let entered_tx = Mutex::new(entered_tx);
+    let release_rx = Mutex::new(release_rx);
+    let pause_once = AtomicBool::new(true);
+    crate::settings_db::with_db(|db| {
+        db.set_before_load_agent_permission_hook_for_test(Some(Arc::new(move || {
+            if pause_once.swap(false, Ordering::AcqRel) {
+                let _ = entered_tx.lock().unwrap().send(());
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+            }
+        })));
+    })
+    .unwrap();
+
+    let wire_thread = std::thread::spawn(move || reply.wire());
+
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("Reply::wire should pause inside load_agent_permission");
+    crate::settings_db::with_db(|db| {
+        db.set_before_load_agent_permission_hook_for_test(None);
+    })
+    .unwrap();
+
+    // Shrink permission only in memory (background worker has not persisted yet).
+    let shrunk = crate::settings::PermissionSnapshot {
+        thumbnails: false,
+        ..grant.0
+    };
+    crate::settings_db::publish_live_agent_permission(shrunk);
+
+    release_tx.send(()).unwrap();
+    let response = wire_thread.join().unwrap();
+    assert_eq!(
+        response.result.unwrap_err().code,
+        ErrorCode::PermissionChanged
+    );
+}
+
+#[test]
 fn fts_fixture_search_uses_live_favorites_and_has_cursor() {
     let f = Fixture::new();
     f.seed_index();

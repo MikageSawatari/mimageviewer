@@ -175,7 +175,7 @@
 
 ### 1.988 AI 連携の許可の保存を UI スレッドで同期に行っている — §1.957 の独立レビュー (P2) から (2026-12-04)
 
-- 状態: **実装済み (2026-12-06、ブランチ `agy-988`、ビルド・テスト・独立レビューは統括の実行待ち)。対象の版は未定**。以前の状態: **未着手、対象の版は未定** (2026-12-04)。
+- 状態: **実装済み・P1 指摘修正済み (2026-12-06、ブランチ `agy-988`、許可 snapshot・epoch の正本を `SettingsDb` open/create 時に必ず初期化するメモリ専用 owner 1 つへ集約して SQLite へのフォールバックと参照先切替を廃止、ビルド・テスト・再レビューは統括の実行待ち)。対象の版は未定**。以前の状態: **未着手、対象の版は未定** (2026-12-04)。
 - AI 連携 (MCP) の許可の保存は、もとからすべて UI スレッドで同期に書き込んでいる。§1.957 で足した許可も同じ経路に乗っただけで、§1.957 が原因ではない。
 - 直すには許可の保存全体を worker 側へ移す必要がある ([docs/ui-responsiveness.md](ui-responsiveness.md) §4)。体感の遅れは未計測。
 - 対応 (2026-12-06、ブランチ `agy-988`、ビルド・テスト・独立レビュー・実機計測は未実施): `commit_agent_permissions` から同期の `save_checked` を外し、メモリ上の `Settings` と `SettingsDb::live_agent_permission` (SQLite ロックと分離したメモリ専用ロック) を即時更新して MCP の次の要求・実行中応答の再照合へ即座に反映しつつ、SQLite への永続化だけを `App` 所有の単一 worker (`AgentPermissionSaver`、`Mutex + Condvar` の最新値スロット) と 9 キー部分保存 `save_agent_permission_worker` へ移した。失敗・worker 切断はログと警告トーストのみで割り切る (再試行・自動ロールバックなし、ダイアログ閉鎖後も root poll で通知)。状態遷移テストを追加し、[docs/ui-responsiveness.md](ui-responsiveness.md) §4 と [docs/mcp-integration-plan.md](mcp-integration-plan.md) §44.18 を更新した。
