@@ -943,6 +943,10 @@ impl crate::app::App {
         action: crate::keymap::KeyAction,
     ) -> bool {
         self.dispatch_copy_key_action_with(ctx, action, |app, ctx, command, target| {
+            #[cfg(test)]
+            if crate::ui_fullscreen::root_key_effect_probe::record(format!("copy:{command:?}")) {
+                return;
+            }
             let _ = app.dispatch_native_grid_context_command(ctx, command, target);
         })
     }

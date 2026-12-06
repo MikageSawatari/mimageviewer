@@ -109,7 +109,7 @@ fn key(key: egui::Key, pressed: bool) -> egui::Event {
 }
 
 fn keyboard_next(app: &mut App, ctx: &egui::Context, from: usize) -> Option<ViewerOperationId> {
-    app.begin_page_turn_viewer_frame(ctx, false, None);
+    app.begin_page_turn_viewer_frame(ctx, false);
     let mut operation = None;
     let is_spread = app.spread_mode.is_spread();
     let action = app.handle_fs_key_input_with_operation(ctx, from, is_spread, &mut operation);
@@ -198,7 +198,7 @@ fn plain_folder_service_keyboard_turn_accepts_starts_and_finishes_single_and_spr
             };
             for _ in 0..2 {
                 frame(&ctx, Vec::new(), |ui, ctx| {
-                    app.begin_page_turn_viewer_frame(ctx, false, None);
+                    app.begin_page_turn_viewer_frame(ctx, false);
                     draw_current(&mut app, ui, ctx);
                 });
             }

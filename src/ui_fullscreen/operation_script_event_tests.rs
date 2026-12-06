@@ -774,8 +774,9 @@ fn operation_script_event_child_pass_uses_child_text_focus_and_root_frame_number
 }
 
 #[test]
-fn operation_script_event_hook_is_before_forwarded_overview_and_normal_key_paths() {
-    // Does not execute the known §1.897 broken ROOT forwarding path.
+fn operation_script_event_hook_is_before_overview_and_normal_key_paths() {
+    // The drawing body detects events once, before overview and ordinary keys.
+    // §1.897 handles ROOT keys in the ROOT pass instead of forwarding them here.
     let source = include_str!("../ui_fullscreen.rs");
     let body = source
         .split("let mut render_fs_body =")
@@ -785,12 +786,6 @@ fn operation_script_event_hook_is_before_forwarded_overview_and_normal_key_paths
         .next()
         .unwrap();
     let event = body.find("self.detect_operation_script_events(").unwrap();
-    assert!(
-        event
-            < body
-                .find("if let Some(root) = root_input.as_ref()")
-                .unwrap()
-    );
     assert!(event < body.find("page_overview.session()").unwrap());
     assert!(event < body.find("handle_fs_key_input_with_operation(").unwrap());
     assert_eq!(

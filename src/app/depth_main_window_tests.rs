@@ -304,7 +304,7 @@ impl RootDepthViewer {
             |ctx| {
                 assert_eq!(ctx.viewport_id(), egui::ViewportId::ROOT);
                 before(app, ctx);
-                ctx.root_ui(|ui| app.render_fullscreen_viewport_with_root_input(ui, None));
+                ctx.root_ui(|ui| app.render_fullscreen_viewport(ui));
                 // Ordinary 2D resampling also emits type-erased WGPU callbacks.
                 // Only successful try_paint_depth publishes this same-pass receipt.
                 depth_painted = app

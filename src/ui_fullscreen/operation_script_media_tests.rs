@@ -2,6 +2,103 @@
 use super::*;
 use crate::operation_script::{CompiledOperationScript, OperationScriptState};
 
+// R2 compares ROOT's D with the focused child's ordinary drawing-owner tail.
+// Script navigation with no operation identity has a pre-existing barrier issue
+// on master too; this regression guarantees identical results, not its repair.
+#[test]
+fn operation_script_media_same_context_root_keys_run_script_after_viewer_pass() {
+    let _serial = crate::key_input::lock_test_input();
+    let mut child_result = None;
+    for root_keys in [false, true] {
+        let (mut app, shared) = super::page_turn::SharedImmediateFrame::turning();
+        shared.focus_script_input_on_root(root_keys);
+        app.settings.operation_script_enabled = true;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[Global]\nScriptSlot1 = F17\n");
+        let source = r#"fn slots() { [#{slot:1,label:"R2",run:"entry"}] }
+            fn entry(s) { #{run:["FsNavigatorToggle","FsPageNext"],notice:"R2 once"} }"#;
+        app.operation_script.state = OperationScriptState::Ready(Box::new(
+            CompiledOperationScript::compile(source).unwrap(),
+        ));
+        let before = app.settings.fullscreen_navigator_visible;
+        let viewport = if root_keys {
+            egui::ViewportId::ROOT
+        } else {
+            app.fullscreen_viewport_id()
+        };
+        let edge = |repeat| crate::key_input::KeyEdge {
+            operation_id: crate::key_input::KeyOperationId::unassigned(),
+            source_hwnd: 1,
+            source_viewport: viewport,
+            virtual_key: 0x80,
+            scan_code: 0,
+            extended: false,
+            pressed: true,
+            repeat,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        };
+        let mut movement = Vec::new();
+        for repeat in [false, true] {
+            assert!(
+                app.page_turn_barrier_active(),
+                "the delivery starts during the turn"
+            );
+            let mut event = key(true);
+            if let egui::Event::Key { repeat: value, .. } = &mut event {
+                *value = repeat;
+            }
+            let root_events = if root_keys {
+                vec![event]
+            } else {
+                shared
+                    .child_events
+                    .borrow_mut()
+                    .insert(viewport, vec![event]);
+                vec![]
+            };
+            let (outcome, evaluations) = super::root_key_effect_probe::capture(|| {
+                shared.root(&mut app, root_events, vec![edge(repeat)])
+            });
+            assert!(outcome.ran);
+            if !repeat {
+                // Only the child route is part of the returned drawing budget.
+                assert_eq!(outcome.navigation_accepted, !root_keys);
+                assert_eq!(evaluations, vec!["script_slot:1"], "exactly one evaluation");
+            } else {
+                assert!(
+                    evaluations.is_empty(),
+                    "repeat must not evaluate the script again"
+                );
+            }
+            assert_eq!(shared.ctx.input(|i| i.viewport().focused), Some(root_keys));
+            assert_eq!(app.settings.fullscreen_navigator_visible, !before);
+            assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "R2 once");
+            assert!(
+                app.fullscreen_idx.is_some(),
+                "FsPageNext must not close the reader"
+            );
+            movement.push((
+                app.fullscreen_idx,
+                app.page_turn_presentation
+                    .continuation_operation_for_test()
+                    .map(|(_, target)| target),
+                app.page_turn_barrier_active(),
+            ));
+        }
+        if root_keys {
+            assert_eq!(
+                Some(movement),
+                child_result,
+                "ROOT and the focused child must have the same movement/continuation results"
+            );
+        } else {
+            child_result = Some(movement);
+        }
+        crate::key_input::clear_test_frame();
+    }
+}
+
 fn raw(events: Vec<egui::Event>) -> egui::RawInput {
     egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -340,7 +437,7 @@ fn operation_script_media_root_fallback_runs_script_and_postprocessing_for_unfoc
                     before_navigator
                 }
             );
-            app.render_fullscreen_viewport_with_root_input(ui, forwarded);
+            app.render_fullscreen_viewport(ui);
         })
         .drop_without_applying_deltas();
         let after_passes = child_passes.load(std::sync::atomic::Ordering::Relaxed);

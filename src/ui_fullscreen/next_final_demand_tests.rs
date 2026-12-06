@@ -11,7 +11,7 @@ fn d3_viewport_entry_adopts_before_its_first_selector() {
     let key = crate::app::final_prepare_tests::queued_final(&mut app, 0);
     crate::app::final_prepare_tests::expect_adopted_before_lookup(key, || {
         assert!(matches!(
-            app.begin_page_turn_viewer_frame(&ctx, true, None),
+            app.begin_page_turn_viewer_frame(&ctx, true),
             PageTurnFrameEntry::Continue { .. }
         ));
         let _ = app.resolve_fs_display_tex(0, false).unwrap();

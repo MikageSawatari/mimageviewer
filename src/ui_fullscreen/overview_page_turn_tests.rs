@@ -115,7 +115,7 @@ fn assert_overview_admission_after_flat(with_continuation: bool) {
 
     key_frame(&ctx, egui::Key::O, |ui, ctx| {
         assert!(matches!(
-            app.begin_page_turn_viewer_frame(ctx, true, None),
+            app.begin_page_turn_viewer_frame(ctx, true),
             PageTurnFrameEntry::Continue {
                 committed: false,
                 ..
@@ -150,7 +150,7 @@ fn assert_overview_admission_after_flat(with_continuation: bool) {
     let landed = if with_continuation { 2 } else { 1 };
     frame(&ctx, |ui, ctx| {
         assert!(matches!(
-            app.begin_page_turn_viewer_frame(ctx, true, None),
+            app.begin_page_turn_viewer_frame(ctx, true),
             PageTurnFrameEntry::Continue { .. }
         ));
         assert!(!app.page_turn_barrier_active());
@@ -167,7 +167,7 @@ fn assert_overview_admission_after_flat(with_continuation: bool) {
     });
 
     key_frame(&ctx, egui::Key::O, |_, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, true, None);
+        app.begin_page_turn_viewer_frame(ctx, true);
         assert!(!app.fs_navigation_sequence_blocks_new_target());
         app.handle_fs_key_input(ctx, landed, false);
         assert!(
@@ -182,7 +182,7 @@ fn assert_overview_admission_after_flat(with_continuation: bool) {
     });
     key_frame(&ctx, egui::Key::Enter, |_, ctx| {
         assert!(matches!(
-            app.begin_page_turn_viewer_frame(ctx, true, None),
+            app.begin_page_turn_viewer_frame(ctx, true),
             PageTurnFrameEntry::Continue { .. }
         ));
         app.handle_fs_key_input(ctx, landed, false);

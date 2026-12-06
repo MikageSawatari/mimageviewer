@@ -331,7 +331,7 @@ fn page_turn_mainwindow_submits_visible_vacant_leaf_both_directions() {
             let mut admission = None;
             capture(&mut app, &ctx, time, |app, ctx| {
                 let from = app.fullscreen_idx.unwrap();
-                app.begin_page_turn_viewer_frame(ctx, true, None);
+                app.begin_page_turn_viewer_frame(ctx, true);
                 app.page_turn_external_operation(ctx, operation, OperationPhase::Press, "wheel");
                 app.handle_fs_navigation_with_operation(
                     ctx,
