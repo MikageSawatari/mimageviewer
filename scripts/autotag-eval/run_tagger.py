@@ -23,8 +23,10 @@ import time
 from pathlib import Path
 
 import numpy as np
-import onnxruntime as ort
 from PIL import Image
+import onnxruntime as ort
+
+ort.disable_telemetry_events()
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 KEEP_MIN = 0.10  # keep scores at or above this so thresholds can be tried later

@@ -27,6 +27,7 @@ import numpy as np
 
 try:
     import onnxruntime as ort
+    ort.disable_telemetry_events()
 except Exception as exc:  # pragma: no cover - reported in main
     ort = None
     ORT_IMPORT_ERROR = exc

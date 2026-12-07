@@ -13,11 +13,11 @@ const Y: ModelKind = ModelKind::UpscaleMangaJaNai2x1300p;
 const Z: ModelKind = ModelKind::UpscaleMangaJaNai2x1400p;
 
 fn environment() -> ort::environment::Environment {
-    ort::init_from(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll"))
-        .expect("vendor ORT DLL must load")
-        .with_telemetry(false)
-        .build()
-        .expect("CPU-only lease test environment")
+    crate::ai::runtime::build_ort_environment(
+        ort::init_from(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll"))
+            .expect("vendor ORT DLL must load"),
+    )
+    .expect("CPU-only lease test environment")
 }
 
 fn session(environment: &ort::environment::Environment, scale: u32) -> Session {

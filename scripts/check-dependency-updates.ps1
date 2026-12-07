@@ -274,6 +274,14 @@ try {
         Add-Row 'ONNX Runtime DirectML' $current $latest "$(Get-Comparison $current $latest); NuGet stable; check ort C API compatibility"
     } catch { Add-Row 'ONNX Runtime DirectML' $current 'unavailable' 'NuGet query failed; vendor/ort/VERSION' }
 
+    $current = Read-Version 'vendor/ort/DIRECTML_VERSION'
+    try {
+        $versions = Get-Json 'https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/index.json'
+        $latest = @($versions.versions | Where-Object { $_ -match '^\d+\.\d+\.\d+(\.\d+)?$' } | Sort-Object { [version]$_ })[-1]
+        if (-not $latest) { throw 'No stable NuGet version' }
+        Add-Row 'Microsoft.AI.DirectML' $current $latest "$(Get-Comparison $current $latest); NuGet stable; check ORT NuGet dependency, license and pinned SHA512 in setup-ort.sh"
+    } catch { Add-Row 'Microsoft.AI.DirectML' $current 'unavailable' 'NuGet query failed; vendor/ort/DIRECTML_VERSION' }
+
     $provenance = Read-Version "$($MivSound.NOTICES_ROOT)/$($MivSound.VERSION)/PROVENANCE.md"
     $current = if ($provenance -match '(?m)^Upstream tag: (\S+)') { $Matches[1] } else { 'unknown' }
     try {

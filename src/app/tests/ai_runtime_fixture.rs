@@ -76,7 +76,11 @@ fn not_started_first_full_frame_preserves_failed_owner_without_extracting_ort() 
         AiRuntimeInitSnapshot::Failed(error) => assert!(Arc::ptr_eq(&failure, &error)),
         _ => panic!("the first Full must not start ai-runtime-init"),
     }
-    for filename in ["onnxruntime.dll", "onnxruntime_providers_shared.dll"] {
+    for filename in [
+        "onnxruntime.dll",
+        "onnxruntime_providers_shared.dll",
+        "DirectML.dll",
+    ] {
         assert!(
             !env.tmp.path().join(filename).exists(),
             "{filename} was extracted"

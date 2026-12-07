@@ -283,8 +283,8 @@ if ($effetunePe.Count -eq 0) { throw '[build-release] EffeTune bundle contains n
 if ($Sign) {
     # Sign every vendor PE that core/launcher embed with include_bytes! and later
     # extract to APPDATA, so the EXTRACTED copies carry our signature. This must
-    # happen BEFORE the builds embed them. onnxruntime*.dll are Microsoft-signed
-    # and are intentionally NOT re-signed; *.onnx models are not PE files.
+    # happen BEFORE the builds embed them. onnxruntime*.dll and DirectML.dll
+    # keep their Microsoft signatures; *.onnx models are not PE files.
     $vendorEmbedTargets = @(
         'vendor\pdfium\bin\pdfium.dll',
         'vendor\susie-worker\mimageviewer-susie32.exe',

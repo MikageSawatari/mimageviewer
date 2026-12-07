@@ -94,9 +94,8 @@ GPU アクセラレーションによるサムネイルグリッド表示を特�
           Windows 11 には標準で含まれています。
 
 AI アップスケール / JPEG ノイズ除去 / 消しゴム (画像修復) 等の
-AI 機能は DirectML（Microsoft 公式）を利用します。
-DirectML.dll は Windows 11 に標準で同梱
-されているため、対応 OS ならば追加インストールは不要です。
+AI 機能は mIV に同梱した DirectML（Microsoft 公式）を利用します。
+DirectML の追加インストールは不要です。
 
 RAW の表示・現像と AVIF の表示は追加インストール不要です。
 HEIC / JPEG XL を表示するには Windows Imaging
@@ -254,7 +253,10 @@ https://mikage.to/mimageviewer/privacy.html
   - ONNX Runtime (MIT): Microsoft
   - YuNet face detector — MIT License, Copyright (c) 2020 Shiqi Yu
     ライセンス全文と著作権表記: YUNET-LICENSE.txt
-  - DirectML (Microsoft 独自ライセンス): Microsoft
+  - DirectML (Microsoft の再頒布ライセンス): Microsoft
+    ライセンス全文と著作権表記:
+    DirectML-LICENSE.txt / DirectML-ThirdPartyNotices.txt
+    単体 exe 版ではアプリの「ソフトウェア情報」でも全文を確認できます。
   - LibRaw (CDDL-1.0): LibRaw LLC
     ライセンス全文と著作権表記: LIBRAW-LICENSE.txt
     AVIF のライセンス全文と著作権表記: LIBAVIF-LICENSE.txt / DAV1D-LICENSE.txt / LIBYUV-LICENSE.txt
