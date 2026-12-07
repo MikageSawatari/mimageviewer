@@ -590,7 +590,7 @@ fn menu_popup<R>(
     ui: &Ui,
     response: &Response,
     id: egui::Id,
-    contents: impl FnOnce(&mut Ui, f32) -> R,
+    contents: impl FnOnce(&mut Ui, MenuSize) -> R,
 ) -> Option<egui::InnerResponse<R>> {
     let config = menu_config(ui);
     show_owned_menu(
@@ -600,8 +600,11 @@ fn menu_popup<R>(
             .style(config.style),
         |ui| {
             // Popup::menu has zero gap; use its button anchor before Area constrain.
-            let max_height = menu_height_below_anchor(ui, response.interact_rect.bottom());
-            contents(ui, max_height)
+            let size = MenuSize {
+                width: menu_width(ui),
+                max_height: menu_height_below_anchor(ui, response.interact_rect.bottom()),
+            };
+            contents(ui, size)
         },
     )
 }
@@ -636,7 +639,70 @@ fn layout_menu_contents<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> 
 }
 
 fn set_menu_width(ui: &mut Ui) {
-    ui.set_width(MENU_MAX_WIDTH.min((ui.ctx().content_rect().width() - 32.0).max(64.0)));
+    ui.set_width(menu_width(ui));
+}
+
+fn menu_width(ui: &Ui) -> f32 {
+    MENU_MAX_WIDTH.min((ui.ctx().content_rect().width() - 32.0).max(64.0))
+}
+
+#[derive(Clone, Copy)]
+struct MenuSize {
+    width: f32,
+    max_height: f32,
+}
+
+struct SubmenuPlacement {
+    size: MenuSize,
+    anchor: egui::Rect,
+    outer_width: f32,
+}
+
+fn menu_content_height(ui: &Ui, row_count: usize, row_height: f32) -> f32 {
+    row_count as f32 * row_height + row_count.saturating_sub(1) as f32 * ui.spacing().item_spacing.y
+}
+
+fn submenu_placement(ui: &Ui, row: &Response, count: usize) -> SubmenuPlacement {
+    let viewport = ui.ctx().content_rect();
+    let frame = egui::Frame::popup(ui.style()).total_margin();
+    let row_height = menu_row_height(ui, "".into());
+    let max_height = (viewport.height() - frame.sum().y).max(0.0);
+    let height = menu_content_height(ui, count.max(1), row_height).min(max_height) + frame.sum().y;
+    // Use SubMenu's native expanded anchor before shifting by the bottom overflow.
+    // Its half-frame expansion aligns the first child row with the parent row.
+    let measurement = egui::Frame::menu(ui.style()).total_margin().sum();
+    let native_anchor = row
+        .interact_rect
+        .expand2(egui::vec2(0.0, measurement.y * 0.5));
+    let top = native_anchor
+        .top()
+        .min(viewport.bottom() - height)
+        .max(viewport.top());
+    let gap = egui::containers::menu::MenuConfig::find(ui).submenu_gap;
+    let native_gap = measurement.x * 0.5 + gap;
+    let mut width = menu_width(ui);
+    let mut outer_width = width + frame.sum().x;
+    // The native gap is relative to the row, including when its scroll area
+    // reserves a scrollbar. Using the parent frame edge would widen that gap.
+    let mut left = native_anchor.left();
+    let mut right = native_anchor.right();
+    if right + native_gap + outer_width > viewport.right()
+        && left - native_gap - outer_width < viewport.left()
+    {
+        // Neither side fits: pin right, preserving the parent's name start
+        // and one text-height of its first character before allowing overlap.
+        let name_start = row.rect.left() + MENU_MARKER_WIDTH + CELL_PADDING_X;
+        let keep_to = (name_start + row_height - MENU_PADDING_Y * 2.0).min(row.rect.right());
+        outer_width = outer_width.min((viewport.right() - keep_to).max(frame.sum().x));
+        width = (outer_width - frame.sum().x).max(0.0);
+        left = viewport.right() - outer_width - native_gap;
+        right = left;
+    }
+    SubmenuPlacement {
+        size: MenuSize { width, max_height },
+        anchor: egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, top)),
+        outer_width,
+    }
 }
 
 /// Measure the pixel-rounded galley plus the compact row's vertical padding,
@@ -658,7 +724,7 @@ pub(crate) fn menu_row_height(ui: &Ui, text: egui::WidgetText) -> f32 {
     (height / grid).ceil() * grid
 }
 
-/// All menu budgets depend only on their anchor and viewport, never Area placement.
+/// Top-level budgets depend only on their anchor and viewport, never Area placement.
 pub(crate) fn menu_height_below_anchor(ui: &Ui, anchor_top: f32) -> f32 {
     (ui.ctx().content_rect().bottom()
         - anchor_top
@@ -666,15 +732,14 @@ pub(crate) fn menu_height_below_anchor(ui: &Ui, anchor_top: f32) -> f32 {
         .max(0.0)
 }
 
-/// Size from the rows and real anchor, not the initially constrained Area position.
+/// Size from the rows and caller's budget, not the initially constrained Area position.
 pub(crate) fn menu_scroll_area(
     ui: &Ui,
     row_count: usize,
     row_height: f32,
     max_height: f32,
 ) -> egui::ScrollArea {
-    let content_height = row_count as f32 * row_height
-        + row_count.saturating_sub(1) as f32 * ui.spacing().item_spacing.y;
+    let content_height = menu_content_height(ui, row_count, row_height);
     let height = content_height.min(max_height);
     egui::ScrollArea::vertical()
         .min_scrolled_height(height)
@@ -807,7 +872,7 @@ fn draw_directory(
     listings: &mut BreadcrumbListings,
     depth: usize,
     navigation: &mut Option<PathBuf>,
-    max_height: f32,
+    size: MenuSize,
 ) {
     listings.request(ui.ctx(), dir, depth);
     // Keep the parent entry locally while recursively drawing children. No
@@ -846,10 +911,10 @@ fn draw_directory(
             };
         }
     }
-    set_menu_width(ui);
+    ui.set_width(size.width);
     match &mut listing.state {
         BreadcrumbListingState::Pending { .. } => {
-            ui.add_enabled(false, egui::Button::new("読み込み中…"));
+            ui.add_enabled(false, egui::Button::new("読み込み中…").truncate());
         }
         BreadcrumbListingState::Failed(error) => {
             ui.add_enabled(
@@ -859,7 +924,7 @@ fn draw_directory(
             .on_hover_text(error.as_str());
         }
         BreadcrumbListingState::Ready(ready) if ready.entries.is_empty() => {
-            ui.add_enabled(false, egui::Button::new("フォルダがありません"));
+            ui.add_enabled(false, egui::Button::new("フォルダがありません").truncate());
         }
         BreadcrumbListingState::Ready(ready) => {
             let count = ready.entries.len();
@@ -867,7 +932,7 @@ fn draw_directory(
                 ui,
                 egui::IdSalt::new(("breadcrumb_scroll", dir)),
                 count,
-                max_height,
+                size.max_height,
             );
             #[cfg(test)]
             let mut drawn_rows = 0..0;
@@ -918,15 +983,19 @@ fn draw_directory(
                             // Scrolling the row wholly out of view stops drawing
                             // its open submenu, closing that branch of the menu.
                             if submenu_response.rect.is_positive() {
-                                egui::containers::menu::SubMenu::new().show(
-                                    ui,
-                                    &submenu_response,
-                                    |ui| {
+                                let count = listings.by_dir.get(&entry.path).map_or(1, |listing| {
+                                    match &listing.state {
+                                        BreadcrumbListingState::Ready(ready) => {
+                                            ready.entries.len().max(1)
+                                        }
+                                        _ => 1,
+                                    }
+                                });
+                                let placement = submenu_placement(ui, &submenu_response, count);
+                                egui::containers::menu::SubMenu::new()
+                                    .side_popup(placement.anchor, placement.outer_width)
+                                    .show(ui, &submenu_response, |ui| {
                                         layout_menu_contents(ui, |ui| {
-                                            let max_height = menu_height_below_anchor(
-                                                ui,
-                                                submenu_response.rect.top(),
-                                            );
                                             draw_directory(
                                                 ui,
                                                 &entry.path,
@@ -934,11 +1003,10 @@ fn draw_directory(
                                                 listings,
                                                 depth + 1,
                                                 navigation,
-                                                max_height,
+                                                placement.size,
                                             );
                                         })
-                                    },
-                                );
+                                    });
                             }
                         }
                     });
@@ -1020,7 +1088,7 @@ pub(crate) fn show(
                 });
             let button = strip_cell(ui, overflow_width, "…");
             let popup_id = overflow_popup_id();
-            let popup = menu_popup(ui, &button, popup_id, |ui, max_height| {
+            let popup = menu_popup(ui, &button, popup_id, |ui, size| {
                 // Constrain the popup before show_rows creates its viewport.
                 // Widening only its content would put row centers outside the
                 // viewport and make ordinary pointer clicks miss the rows.
@@ -1029,7 +1097,7 @@ pub(crate) fn show(
                     ui,
                     egui::IdSalt::new("breadcrumb_overflow_scroll"),
                     layout.first_visible,
-                    max_height,
+                    size.max_height,
                 );
                 #[cfg(test)]
                 let mut drawn_rows = 0..0;
@@ -1128,11 +1196,8 @@ pub(crate) fn show(
                 }
                 if segment.has_submenu {
                     let arrow = strip_cell(ui, arrow_width, &format!("子の場所: {}", segment.name));
-                    let popup = menu_popup(
-                        ui,
-                        &arrow,
-                        children_popup_id(&segment.path),
-                        |ui, max_height| {
+                    let popup =
+                        menu_popup(ui, &arrow, children_popup_id(&segment.path), |ui, size| {
                             let active = listings.get_or_insert_with(|| {
                                 BreadcrumbListings::new(options, show_hidden_files)
                             });
@@ -1143,10 +1208,9 @@ pub(crate) fn show(
                                 active,
                                 0,
                                 &mut navigation,
-                                max_height,
+                                size,
                             );
-                        },
-                    );
+                        });
                     if popup.is_some() {
                         // A submenu is drawn inside its parent's show_rows
                         // callback. Let every ScrollArea finish before clearing
@@ -2355,68 +2419,94 @@ mod tests {
     }
 
     #[test]
-    fn breadcrumb_submenu_height_near_bottom_uses_native_placement_and_stabilizes() {
+    fn breadcrumb_submenu_first_row_and_gap_match_native_in_scrolling_parent() {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
-        let (mut h, _tx) = menu_fixture_at(3, false, Some(2), 900.0);
-        h.set_size(egui::vec2(1100.0, 900.0));
+        let (mut h, _tx) = menu_fixture_at(60, false, None, 360.0);
+        h.set_size(egui::vec2(1100.0, 360.0));
         h.ctx.global_style_mut(|style| style.animation_time = 0.0);
-        h.state_mut().bar_top = 730.0;
-        let (parent, entries, tx) = inject_scrolled_submenu(&mut h);
-        tx.send(Ok(entries)).unwrap(); // Ready on its first sizing pass.
         h.run_steps(3);
-        egui::Popup::open_id(&h.ctx, children_popup_id(Path::new("root")));
-        h.run_steps(8);
-        let row = menu_row(&h, 2);
-        assert!(row.rect.top() > h.ctx.content_rect().height() * 0.8);
+        open_menu(&mut h);
+        let parent_layout = scroll_layout(&h, Path::new("root"));
+        assert!(parent_layout.content.y > parent_layout.inner.height());
+        let row = menu_row(&h, 0);
         h.hover_at(row.rect.center());
         h.run_steps(1);
         h.event(egui::Event::PointerGone);
         h.run_steps(8);
+        let parent = PathBuf::from("root").join("child000");
+        let leaf = path_row(&h, &parent.join("leaf.zip"));
         let popup = egui::containers::menu::SubMenu::id_from_widget_id(row.id);
-        let frame = egui::Frame::popup(&h.ctx.global_style()).total_margin();
-        let state = egui::AreaState::load(&h.ctx, popup).unwrap();
+        let area = egui::AreaState::load(&h.ctx, popup).unwrap().rect();
         let tolerance = 1.0 / h.ctx.pixels_per_point();
-        let layout = scroll_layout(&h, &parent);
-        layout.assert_height(
-            crate::test_ui::scroll_layout::HeightExpectation::Scrolls,
-            h.ctx.content_rect(),
-            h.ctx.pixels_per_point(),
-        );
-        let expected = h.ctx.content_rect().bottom() - row.rect.top() - frame.sum().y;
-        assert!((layout.inner.height() - expected).abs() <= tolerance);
-        // Native RIGHT_START expands the row upward by half the frame margin.
-        assert!((state.rect().top() - (row.rect.top() - frame.sum().y * 0.5)).abs() <= tolerance);
-        assert_menu_frame_geometry(
-            &h,
-            &parent,
-            popup,
-            false,
-            h.ctx.content_rect().bottom() - frame.sum().y * 0.5,
-        );
+        let frame = egui::Frame::menu(&h.ctx.global_style()).total_margin();
+        let native_gap =
+            frame.sum().x * 0.5 + egui::containers::menu::MenuConfig::default().submenu_gap;
+        assert!((leaf.rect.top() - row.rect.top()).abs() <= tolerance);
         assert!(
-            !state.rect().intersects(row.rect),
-            "the child must remain beside its row"
+            (area.left() - row.interact_rect.right() - native_gap).abs() <= tolerance,
+            "a parent's scrollbar must not add to the native submenu gap"
         );
+        assert!(h.ctx.content_rect().contains_rect(area));
         assert_menu_geometry_is_stable(&mut h, &parent, popup);
-        assert_eq!(h.state().calls_on_ui, 0);
     }
 
-    fn open_many_row_submenu_near_bottom(
+    #[test]
+    fn breadcrumb_submenu_height_near_bottom_uses_native_placement_and_stabilizes() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        // Two rows need no shift; four and twenty fit only after shifting;
+        // sixty exceed the window and use its full height with scrolling.
+        for count in [2, 4, 20, 60] {
+            let (mut h, parent, popup) = open_submenu_near_bottom(1100.0, 730.0, count, 0.0);
+            assert!(menu_row(&h, 2).rect.top() > h.ctx.content_rect().height() * 0.8);
+            assert_submenu_geometry(&h, &parent, popup, false);
+            assert_menu_geometry_is_stable(&mut h, &parent, popup);
+        }
+    }
+
+    fn pad_root_name(h: &mut Harness<'_, MenuFixture>, target_width: f32) {
+        if target_width == 0.0 {
+            return;
+        }
+        let style = h.ctx.global_style();
+        let font = egui::TextStyle::Body.resolve(&style);
+        let unit_width = h.ctx.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap("root ".into(), font, style.visuals.text_color())
+                .size()
+                .x
+        });
+        h.state_mut().segments[0].name =
+            "root ".repeat((target_width / unit_width).ceil() as usize);
+    }
+
+    fn open_submenu_near_bottom(
         width: f32,
         bar_top: f32,
+        count: usize,
+        root_name_width: f32,
     ) -> (Harness<'static, MenuFixture>, PathBuf, egui::Id) {
         let (mut h, _tx) = menu_fixture_at(3, false, Some(2), 900.0);
         h.set_size(egui::vec2(width, 900.0));
         h.ctx.global_style_mut(|style| style.animation_time = 0.0);
         h.state_mut().bar_top = bar_top;
-        let (parent, entries, tx) = inject_scrolled_submenu(&mut h);
+        let (parent, mut entries, tx) = inject_scrolled_submenu(&mut h);
+        entries.truncate(count);
+        let current = entries.last().unwrap();
+        let segment = h.state_mut().segments.last_mut().unwrap();
+        segment.path = current.path.clone();
+        segment.name = current.name.clone();
         tx.send(Ok(entries)).unwrap();
         h.run_steps(3);
-        open_menu(&mut h);
+        pad_root_name(&mut h, root_name_width);
+        h.run_steps(3);
+        let label = format!("子の場所: {}", h.state().segments[0].name);
+        h.get_by_label(&label).click();
+        h.run_steps(6);
         let row = menu_row(&h, 2);
         h.hover_at(row.rect.center());
-        h.run_steps(3);
+        h.run_steps(1); // Open, then remove the pointer before it can hover a child row.
         h.event(egui::Event::PointerGone);
         h.run_steps(12);
         (
@@ -2426,66 +2516,154 @@ mod tests {
         )
     }
 
-    fn assert_submenu_uses_anchor_budget(
+    fn assert_submenu_geometry(
         h: &Harness<'_, MenuFixture>,
         parent: &Path,
         popup: egui::Id,
+        narrow: bool,
     ) {
         let row = menu_row(h, 2);
         let bounds = h.ctx.content_rect();
         let tolerance = 1.0 / h.ctx.pixels_per_point();
         let frame = egui::Frame::popup(&h.ctx.global_style()).total_margin();
         let layout = scroll_layout(h, parent);
+        let max_height = bounds.height() - frame.sum().y;
+        let scrolling = layout.content.y > max_height + tolerance;
         layout.assert_height(
-            crate::test_ui::scroll_layout::HeightExpectation::Scrolls,
+            if scrolling {
+                crate::test_ui::scroll_layout::HeightExpectation::Scrolls
+            } else {
+                crate::test_ui::scroll_layout::HeightExpectation::Fits
+            },
             bounds,
             h.ctx.pixels_per_point(),
         );
-        let expected = (bounds.bottom() - row.rect.top() - frame.sum().y).max(0.0);
-        assert!(
-            (layout.inner.height() - expected).abs() <= tolerance,
-            "submenu budget must come from its clipped row: {layout:?}, row={:?}",
-            row.rect
-        );
+        let expected_height = layout.content.y.min(max_height);
+        let outer_height = expected_height + frame.sum().y;
+        let native_top = row.interact_rect.top() - frame.sum().y * 0.5;
+        let expected_top = native_top
+            .min(bounds.bottom() - outer_height)
+            .max(bounds.top());
         let area = egui::AreaState::load(&h.ctx, popup).unwrap().rect();
-        assert!(bounds.expand(tolerance).contains_rect(area));
+        assert!((layout.inner.height() - expected_height).abs() <= tolerance);
+        assert!((area.height() - outer_height).abs() <= tolerance);
         assert!(
-            !area.intersects(row.rect),
-            "submenu must not cover its parent row: {area:?}, {:?}",
+            (area.top() - expected_top).abs() <= tolerance,
+            "shift only by overflow: area={area:?}, row={:?}",
             row.rect
         );
+        assert!((layout.inner.top() - area.top() - frame.top).abs() <= tolerance);
+        assert!((layout.inner.bottom() + frame.bottom - area.bottom()).abs() <= tolerance);
+        assert!(bounds.expand(tolerance).contains_rect(area));
+        let parent_area = egui::AreaState::load(&h.ctx, children_popup_id(Path::new("root")))
+            .unwrap()
+            .rect();
+        if narrow {
+            let name_start = row.rect.left() + MENU_MARKER_WIDTH + CELL_PADDING_X;
+            let keep_to =
+                (name_start + row.rect.height() - MENU_PADDING_Y * 2.0).min(row.rect.right());
+            assert!((area.right() - bounds.right()).abs() <= tolerance);
+            assert!(
+                area.left() >= keep_to - tolerance,
+                "the parent name start must remain visible: {area:?}, row={:?}",
+                row.rect
+            );
+            assert!(
+                area.intersects(row.rect),
+                "exercise the narrow overlap rule"
+            );
+        } else {
+            assert!(
+                area.left() >= parent_area.right() - tolerance
+                    || area.right() <= parent_area.left() + tolerance,
+                "submenu must be beside its parent: {area:?}, parent={parent_area:?}"
+            );
+            assert!(!area.intersects(row.rect));
+            if native_top + outer_height <= bounds.bottom() {
+                assert!(
+                    (layout.inner.top() - row.rect.top()).abs() <= tolerance,
+                    "without overflow the first child row must align with its parent"
+                );
+            }
+            let native_gap =
+                frame.sum().x * 0.5 + egui::containers::menu::MenuConfig::default().submenu_gap;
+            let actual_gap = if area.left() >= row.interact_rect.right() {
+                area.left() - row.interact_rect.right()
+            } else {
+                row.interact_rect.left() - area.right()
+            };
+            assert!(
+                (actual_gap - native_gap).abs() <= tolerance,
+                "the horizontal gap must equal default SubMenu's gap"
+            );
+        }
         assert_eq!(h.state().calls_on_ui, 0);
     }
 
     #[test]
-    fn breadcrumb_submenu_narrow_window_uses_row_budget_without_covering_its_row() {
+    fn breadcrumb_submenu_narrow_window_pins_right_and_preserves_name_start() {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
-        let (mut h, parent, popup) = open_many_row_submenu_near_bottom(640.0, 730.0);
-        let row = menu_row(&h, 2);
-        assert!(row.rect.top() > h.ctx.content_rect().height() * 0.8);
+        for root_name_width in [0.0, 200.0] {
+            let (mut h, parent, popup) =
+                open_submenu_near_bottom(640.0, 730.0, 60, root_name_width);
+            let parent_area = egui::AreaState::load(&h.ctx, children_popup_id(Path::new("root")))
+                .unwrap()
+                .rect();
+            let normal_width = MENU_MAX_WIDTH
+                + egui::Frame::popup(&h.ctx.global_style())
+                    .total_margin()
+                    .sum()
+                    .x;
+            assert!(parent_area.right() + normal_width > h.ctx.content_rect().right());
+            assert!(parent_area.left() - normal_width < h.ctx.content_rect().left());
+            assert_submenu_geometry(&h, &parent, popup, true);
+            if root_name_width > 0.0 {
+                assert!(
+                    egui::AreaState::load(&h.ctx, popup).unwrap().rect().width() < normal_width,
+                    "this anchor must require reducing the child width"
+                );
+            }
+            assert_menu_geometry_is_stable(&mut h, &parent, popup);
+        }
+    }
+
+    #[test]
+    fn breadcrumb_submenu_uses_left_side_when_right_has_no_room() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, parent, popup) = open_submenu_near_bottom(1100.0, 730.0, 60, 600.0);
         let parent_area = egui::AreaState::load(&h.ctx, children_popup_id(Path::new("root")))
             .unwrap()
             .rect();
-        let child_width = egui::AreaState::load(&h.ctx, popup).unwrap().rect().width();
-        assert!(parent_area.right() + child_width > h.ctx.content_rect().right());
-        assert!(parent_area.left() - child_width < h.ctx.content_rect().left());
-        assert_submenu_uses_anchor_budget(&h, &parent, popup);
+        let child = egui::AreaState::load(&h.ctx, popup).unwrap().rect();
+        assert!(parent_area.right() + child.width() > h.ctx.content_rect().right());
+        assert!(parent_area.left() - child.width() > h.ctx.content_rect().left());
+        assert!(child.right() <= parent_area.left());
+        assert_submenu_geometry(&h, &parent, popup, false);
+        assert_menu_geometry_is_stable(&mut h, &parent, popup);
+        // A cached 900pt height must not prevent choosing left after shrinking.
+        h.set_size(egui::vec2(1100.0, 860.0));
+        h.run_steps(12);
+        assert!(egui::AreaState::load(&h.ctx, popup).unwrap().rect().right() <= parent_area.left());
+        assert_submenu_geometry(&h, &parent, popup, false);
         assert_menu_geometry_is_stable(&mut h, &parent, popup);
     }
 
     #[test]
-    fn breadcrumb_submenu_resize_while_open_recomputes_row_budget_and_stops_repainting() {
+    fn breadcrumb_submenu_resize_while_open_recomputes_side_placement_and_stops_repainting() {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
-        let (mut h, parent, popup) = open_many_row_submenu_near_bottom(1100.0, 500.0);
-        assert_submenu_uses_anchor_budget(&h, &parent, popup);
+        let (mut h, parent, popup) = open_submenu_near_bottom(1100.0, 500.0, 60, 0.0);
+        assert_submenu_geometry(&h, &parent, popup, false);
         assert_menu_geometry_is_stable(&mut h, &parent, popup);
         let before = scroll_layout(&h, &parent).inner;
-        h.set_size(egui::vec2(640.0, 660.0));
+        let before_width = egui::AreaState::load(&h.ctx, popup).unwrap().rect().width();
+        h.set_size(egui::vec2(500.0, 660.0));
         h.run_steps(12);
         assert!(scroll_layout(&h, &parent).inner.height() < before.height());
-        assert_submenu_uses_anchor_budget(&h, &parent, popup);
+        assert!(egui::AreaState::load(&h.ctx, popup).unwrap().rect().width() < before_width);
+        assert_submenu_geometry(&h, &parent, popup, true);
         assert_menu_geometry_is_stable(&mut h, &parent, popup);
     }
 

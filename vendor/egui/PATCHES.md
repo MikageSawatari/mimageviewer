@@ -1,5 +1,28 @@
 # egui 0.37.0 のローカル変更（段2a-1／2a-2／2a-3）
 
+## §1.999: Opt-in sideways submenu placement (2026-12-08)
+
+`SubMenu::side_popup(anchor, outer_width)` を追加。呼び出し側が内容高から下端overflow分だけ
+上へずらしたanchorを渡し、eguiはRIGHT_START／LEFT_STARTだけを横幅で選ぶ。
+前passの高さがリサイズ前のままでもside選択を妨げないよう、`RectAlign::find_best_align`
+へ横幅と高さ0を渡してから選んだalignだけをPopupへ指定する。上下のalignは使わない。
+明示widthが保存済みwidthと1物理pixelを超えて異なるときだけsizing passを要求し、
+狭幅への変更中に古いwidthが親行の名前を覆う描画を見せない。widthが一致したら通常描画へ戻る。
+
+popupのanchorだけを差し替え、元の `button_response.rect` によるhover、clip、focus、
+キー進入、menu ownershipとclose処理は変えない。指定なしのSubMenuは既定の配置を維持する。
+mIVのパンくず候補でのみ使い、狭幅時の幅制限やviewport高の計算は本体が所有する。
+nativeと同じ行揃えには、呼出側が行anchorをframe上下余白の合計の半分だけ縦へ
+広げてからoverflowを補正し、横は行rectの左右を保つ。`section1999_side_popup_matches_native_row_alignment_and_gap`
+で、overflowがない先頭行と親行の上端、および既定SubMenuと横gapが一致することを検査する。
+回帰はeguiの `section1999_side_popup_keeps_hover_at_button`／
+`section1999_default_submenu_keeps_native_anchor` と、本体の `address_breadcrumb::tests::`
+（少数／多数／全高、左配置、狭幅、リサイズ、repaint停止）。cargo／実行結果は共有runner待ち。
+
+`vendor/upstream-provenance.json` と `vendor/import-upstream.py` はpristine upstreamの
+原本・SHA-256 inventory／取り込み手順なので変更しない。ローカル差分は本節と追跡済み
+`src/containers/menu.rs` に記録する。上流更新時にはopt-in APIと上記回帰を一緒に移す。
+
 ## §1.728: Resize grip hit area covers the painted grip (2026-12-07)
 
 角の resize handle は角を中心とする ±10 pt の正方形だったが、描画する grip は
