@@ -1460,7 +1460,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ### 2026-12-07: native 動画の待ちの取り消しを停止に揃える (§1.1010)
 
-- 状態: 実装 (未コンパイル・未テスト・未レビュー)、指示書追補1反映。実行時の新しい観測なし。
+- 状態: 実装済み (3a096f61c)。関連 nextest 52 件が成功 (3a096f61c、設計担当が run-heavy で実行)、`cargo check --bin mimageviewer-core --features test-script` も成功。実行時の観測はまだ無い。
 - 触れた範囲: `src/video/mod.rs` の終了型・共通分類、attach / published / resize / visibility /
   transition control の待ち、初回・通常 loop の後始末、render wrapper。
   `native_window_pump.rs` の render client の送信結果を Full / PumpTerminated に型付けし、
@@ -1490,7 +1490,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   `native_output_cancel_candidate_ready_after_pump_exit_uses_stop_cleanup`、
   `native_output_cancel_abnormal_pump_records_fault_before_channels_disconnect`。
   既存の公開前取消と本当の pump Fault の回帰も実際の待ちを通す形へ強化して保持。
-- 合意:
+- 合意: 「これは症状パッチではなく構造的修正である」に、設計担当 (ClaudeCode Opus、指示書・追補 1 と検収) と独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話 `01a24edf-c072-7ad3-92ab-c74a6f1a01b2`) の双方が合意した。レビューの言葉: 「待ち・送信の結果を作る境界で停止と失敗を型付けし、既存の所有者へ後始末を集約する構造的修正です。症状を抑える guard・遅延・再試行・握りつぶしによる修正ではありません。」 判定 ACCEPT。
 
 ### 2026-12-06: 上部情報バーの名前表示 3 択 (§1.1006)
 

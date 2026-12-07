@@ -248,7 +248,7 @@ mIV Remote の音声は headless player が開いた stream index で始まり�
 
 ### Native presenter の待ち・送信の取り消し (§1.1010)
 
-実装 (未コンパイル・未テスト・未レビュー、2026-12-07、指示書追補1反映)。実行時の新しい観測はない。
+実装 2026-12-07 (ブランチ `fix-1010-publish-wait-cancel`、3a096f61c)。関連 nextest 52 件が成功 (3a096f61c、設計担当が run-heavy で実行)、`cargo check --bin mimageviewer-core --features test-script` も成功。独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話 `01a24edf-c072-7ad3-92ab-c74a6f1a01b2`) は 1 往復目で ACCEPT (P1〜P3 なし)。実行時の観測はまだ無い (実機確認は未実施)。
 出力 thread の終了を `NativeOutputExit::{Stopped, Failed(String)}` に一般化した。
 `From<String>` は常に Failed。取消文字列や wrapper の cancel guard では判断しない。
 cancel の型変換入口は `check_native_output_cancel`、pump の終了分類は
@@ -303,9 +303,10 @@ run の Err / panic は wrapper で quarantine を通り、shutdown の dispatch
 簡素化の検討: 取消や F12 をモーダルで禁止すると既存操作を制限するため採らず、
 typed な終了と既存の通常終了への集約で組合せを減らした。App / detached 述語 / viewport の
 生成・配送・寿命 / placement 判断は変更しない。§1.1009 の source / readiness / anchor の世代付けは対象外。
-これは結果を作る所有境界の構造的修正、という実装担当の判断。合意は detached 計画 §11 に別途記入する。
+これは結果を作る所有境界の構造的修正、という判断に設計担当と独立レビューが合意した (detached 計画 §11)。
+pump の `Fault { request, message }` は共通の分類で `window request {request} failed: {message}` の失敗文にする (以前は visibility 待ちだけがこの形で、他の待ちは message のみだった)。
 
-追加テスト (すべて HWND / GPU を作らない、未実行):
+追加テスト (すべて HWND / GPU を作らない、3a096f61c で成功):
 
 - `native_output_cancel_attach_wait_terminals`
 - `native_output_cancel_published_wait_terminals_with_timeline`
@@ -334,9 +335,7 @@ shutdown → detach → frame 解放、通知なし、pending timeline と Drop 
 attach の成功テストは `NativeRenderTargetTransfer::for_wait_test` の inert な値を使う。
 
 設計担当の nextest filter:
-`test(native_output_cancel_) | test(native_initial_prime_) | test(native_initial_startup_) | test(native_startup_timeline::) | test(placement_transition_batch_tests::) | test(record_fault_) | test(normal_typed_shutdown_does_not_mark_fault_or_init_error)`。
-cargo の build / check / test / nextest / fmt と commit は利用者の指示により実行していない。
-コンパイル・整形・test-script 構成・独立レビュー・実機確認は設計担当へ引き継ぐ。
+`test(native_output_cancel_) | test(native_initial_prime_) | test(native_initial_startup_) | test(native_startup_timeline::) | test(placement_transition_batch_tests::) | test(record_fault_) | test(normal_typed_shutdown_does_not_mark_fault_or_init_error) | test(native_window_pump::)` (52 件)。
 
 ### Native presenter の表示解像度 scaling
 
