@@ -168,6 +168,7 @@ fn ai_colorize_continuous_old_color_survives_pending_selection_observation_and_r
         old.source_texture_id()
     );
 
+    let items_generation = app.items_generation;
     for terminal in terminals() {
         app.final_composite_cache.get_mut(&key).unwrap().ai_colorize = terminal;
         app.continuous_page_transitions.insert(
@@ -175,7 +176,7 @@ fn ai_colorize_continuous_old_color_survives_pending_selection_observation_and_r
             ContinuousPageTransition {
                 ai_applied: true,
                 texture: old.clone(),
-                items_generation: app.items_generation,
+                items_generation,
             },
         );
         assert_eq!(
@@ -195,7 +196,7 @@ fn ai_colorize_continuous_old_color_survives_pending_selection_observation_and_r
             ContinuousPageTransition {
                 ai_applied: true,
                 texture: old.clone(),
-                items_generation: app.items_generation,
+                items_generation,
             },
         );
         app.observe_continuous_page_processed_texture(0, &new);
