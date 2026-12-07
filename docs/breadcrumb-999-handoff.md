@@ -1,7 +1,100 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
-2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `ui-requests-5150`。
-正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は HEAD `6a4e73f61` の keyboard owner fix round 4。今回の修正後のコンパイル・テストは共有 runner の確認待ち。
+2026-12-08 / worktree `G:\home\mimageviewer-ui5150` / branch `fix-999-menu`。
+正本 [設計 r9](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼はstage 6の利用者決定「上へずらして全部見せる」。子の「短くしてスクロールする」規則を置き換えた。今回のコンパイル・テスト・PNG比較は共有runner待ち。
+
+## 追補: side_popupの行揃え／gapをegui既定へ戻す
+
+- 統括からstage 6のegui section1999 2/2・egui-ime 36/36・関連lib 205/205・ui_snapshot 302（submenu_lightのみ変更）・warning gate成功を受領。PNGで判明した親子行の約7pxのずれと横gapを追加修正した。今回の差分の結果ではない。共有runner生成PNGは変更しない。
+- `submenu_placement` はegui既定と同じmenu frameの半分だけ行anchorを縦へ広げてから、overflow分だけ上へずらす。横も行interact rect基準に戻し、親外枠／scrollbar幅を加えずnative gapをそのまま使う。親名を残す狭幅規則と全高上限、左右だけの配置は維持する。
+- eguiに `section1999_side_popup_matches_native_row_alignment_and_gap`、本体に `breadcrumb_submenu_first_row_and_gap_match_native_in_scrolling_parent` を追加。overflowなしの先頭子行と親行の上端、および既定SubMenuとの横gap一致を1物理pixel以内で検査する。既存geometry検査の開始Yも既定の縦拡張へ追従し、少数行では行上端／gapの一致を追加した。cargo・PNG生成・commitは未実施。
+
+## 追補: 子は左右だけに配置し、下端overflow分だけ上へずらす（stage 6）
+
+- 統括からstage 5の関連lib 204件・ui_snapshot 302件・warning gate成功を受領。以下はその後の利用者決定による差分で、今回の検証／レビュー結果ではない。
+- 子の内容高は共通 `menu_content_height`（行数×共通行高＋行間）、上限はviewport全高−frame上下余白。少数なら自然高、多数なら全高＋スクロール。外枠上端は親行のclip済みrect上端から始め、下端を超える量だけ上へずらす。幅／高さはその描画中の `MenuSize` で渡し、Area位置・pivot・保存状態からは導出しない。Pending採用後は既存layout差のrepaintで次passに反映し、一致後に止まる。
+- 通常は親外枠の右、右に通常幅が入らなければ左。左右とも入らない狭幅時はviewport右端へ寄せ、親の名前開始列＋テキスト高1つ分を残すよう子の幅を縮める。名前先頭を見せつつ親行右側との重なりは許す。固定端と幅制限だけで同じ再帰規則を保てるため、この1規則を選んだ。待機／空メニューのラベルにもtruncateを付け、縮めた幅を押し広げない。
+- `SubMenu::show` は既定でRIGHT_STARTからsymmetries＋MENU_ALIGNSへ移るため、そのままでは上下のalignが選ばれる。vendorにopt-in `SubMenu::side_popup(anchor, outer_width)` を追加し、呼び出し側の調整済みanchorと横幅だけでRIGHT_START／LEFT_STARTを選ぶ。古い記憶高で左右とも失敗する経路も除く。popupアンカーを上書きするだけで、hover／focus／keyboard／close／ownershipに使う元の行Responseは移動しない。clip外行のskipは維持する。
+- 明示widthが保存済みwidthと1物理pixelを超えて異なるときだけeguiのsizing passを使い、古い幅が親名を覆うリサイズ途中の描画を見せない。新幅と一致すれば通常描画へ戻る。指定なしのSubMenuは変更なし。ローカル差分は `vendor/egui/PATCHES.md` と追跡済み `src/containers/menu.rs` に記録。`vendor/upstream-provenance.json`／`import-upstream.py` はpristine SHA-256 inventory／復元手順として変更しない（既存vendorコミットの方式に従う）。
+- 更新／追加lib回帰: `breadcrumb_submenu_height_near_bottom_uses_native_placement_and_stabilizes` は2／4／20／60行で自然高・overflow分だけの移動・全高スクロールを検査。`breadcrumb_submenu_narrow_window_pins_right_and_preserves_name_start` は640ptと2種類の親位置で右端固定／実際の幅縮小／名前先頭の可視性、`breadcrumb_submenu_uses_left_side_when_right_has_no_room` は左だけが空く前提と左配置、900→860ptに縮めた後も古い記憶高に妨げられないこと、`breadcrumb_submenu_resize_while_open_recomputes_side_placement_and_stops_repainting` は1100×900→500×660で高さと幅の両方が縮むことを検査。各々viewport包含と8pass安定／repaint停止も確認する定義。既存P2／P3・clip・hover・キー・wheel回帰は残す。
+- vendor回帰: `side_popup_tests::section1999_side_popup_keeps_hover_at_button`（popup anchorとhover行を離し、元の行hoverで開く）、`section1999_default_submenu_keeps_native_anchor`（opt-inなしの従来位置）。明示widthのsizing要求が止まることも検査する。
+- 候補トップレベル・「…」・階層表示履歴の下向き配置／バー下端からの上限は維持。旧TextEdit履歴・snapshot fixture・PNG・backlogには触れていない。cargo・ビルド・テスト実行・製品起動・PNG生成・commitは未実施。共有runnerのfilterは `address_breadcrumb::tests::`、`ui_history_field::breadcrumb_button_tests::`、eguiは `side_popup_tests::`、snapshotは `folder_address_breadcrumb`。
+- 直接rustfmt／`git diff --check`／`python scripts/check_ui_glyphs.py`（dangerous glyph 0件）を確認。コンパイル・テスト・画像結果は未確認。
+
+以下は当時の経緯。stage 5の子の高さ／狭幅規則は上記stage 6で置き換える。
+
+## 追補: 配置の組み合わせを減らし、全メニューの予算をアンカーだけから求める（stage 5）
+
+- 利用者から独立レビューround 2（ACCEPT WITH CHANGES、P2 1件）を受領。bottom pivotでもRIGHT_END／LEFT_ENDとTOP_START／TOP_ENDは実アンカーが異なり、下端を一律に使う上向き予算が壊れる。align別の分岐は足さず、下記単一規則へ置き換えた。今回の差分のレビュー結果ではない。
+- `MenuAnchor` enum、pivot判定、AreaState／UiStack／配置済みArea位置の参照を製品の高さ計算から削除。共通 `menu_height_below_anchor` が `viewport下端−アンカーY−frame上下余白`（下限0）を計算する。トップレベルはボタン下端＋gap（現行gap 0）、サブメニューは渡すclip済み行rectの上端。呼び出し側が計算したfloatの上限を `draw_directory`／`begin`／`menu_scroll_area` へ渡す。行数からの正確な内容高・少数行の自然高は維持する。
+- 下端近くの子は短くなってスクロールする。これは利用者の「開いた行の位置から下端まで」の規則。サブメニューのalignはegui既定のままで、左右に収まればRIGHT_START／LEFT_STARTの縦方向へ収まる。両側とも狭ければTOP等の代替を選び、代替も入らなければ既定をviewport内へconstrainするため親に重なる可能性は残る。独自の再配置や上向きの固定点は作らない。
+- 旧「Areaのサイズ差」からのrepaintは撤去し、ScrollAreaのsizing helperは純粋な構築処理に戻した。Pending→Readyの成長やリサイズ後の割当変更には次のlayoutが必要なため、共通 `layout_menu_contents` で描画前のavailable heightと描画後の実使用高が1物理pixelを超えて異なる間だけrepaintする。予算はこの値から計算しない。新しい割当が使用高と一致すれば要求は止まり、保存状態・retry・入力の再実行は足さない。空履歴のstatus labelも同じ処理で、行数による例外は不要になった。
+- 既存 `breadcrumb_submenu_height_near_bottom_uses_native_placement_and_stabilizes` は上向き予算ではなく行上端から下端までの短い予算へ更新。候補／「…」／履歴の既存360pt試験は開いたまま500×240へ縮小する検査を追加し、サブメニューを含む安定性helperは8passすべてで `ctx.has_requested_repaint() == false` も検査する。
+- 新規: `breadcrumb_submenu_narrow_window_uses_row_budget_without_covering_its_row`（640×900、行が下端付近、両側の幅不足を前提として明示、親行非重複・viewport包含・8pass安定／repaint停止）。`breadcrumb_submenu_resize_while_open_recomputes_row_budget_and_stops_repainting`（1100×900→640×660、開いたまま予算縮小・親行非重複・安定／停止）。`breadcrumb_menu_pending_adoption_requests_layout_then_stops_repainting`（待機中は停止、採用passは次layout要求、成長後は停止）。UIスレッドの列挙0回・既存のキー／hover／stride回帰は維持。
+- 製品とテストは `src/ui_main/address_breadcrumb.rs`／`src/ui_history_field.rs`、文書は設計／本引き継ぎを変更。snapshot fixture・PNG・vendor・backlogは触らない。cargo・ビルド・テスト実行・製品起動・PNG生成・commitは未実施。共有runnerのfilterは `address_breadcrumb::tests::`、`ui_history_field::breadcrumb_button_tests::`、snapshotは `folder_address_breadcrumb`。
+- 実装側では直接rustfmt／`git diff --check` と `python scripts/check_ui_glyphs.py`（dangerous glyph 0件）まで確認。コンパイル・追加テスト・画像の結果は未確認。
+
+以下のstage 4記録は当時の経緯。上向きpivotに基づく予算はstage 5で廃止し、上記の単一規則を正本とする。
+
+## 追補: 初回Readyでも親メニューはバーの下へ配置する（stage 4 追加修正）
+
+- 統括から前回stage 4の関連lib 198件・ui_snapshot 302件（更新指定あり、menu_light／submenu_light／新menu_large_light）・warning gate成功を受領。更新済みsubmenu PNGで親候補がy=0へ移りバーを覆うことを確認した。今回の追加修正後の結果ではない。統括生成のPNGには触れていない。
+- 原因は `get_best_align` が仮400pxでは下に収まらない親メニューを既定の別alignへ移し、前回の「bottom pivotなら全viewport高」の計算がその配置を固定していたこと。候補・「…」・階層表示履歴を通す `show_owned_menu` に、`align(BOTTOM_START).align_alternatives(&[BOTTOM_END])` を指定した。
+- 共通 `menu_scroll_area` へ描画中の `MenuAnchor` を渡す。トップレベルは実ボタン下端からviewport下端までから上下frame余白を引き、初回Areaがconstrainされた仮位置を高さ予算に使わない。次passはその高さが下向きalignに収まる。アンカーは引数だけで、保存する位置状態や独自の位置補正は足していない。
+- サブメニューのalign候補はegui既定のまま。上向きpivotの上限を「viewport上端〜実アンカー行下端−上下frame余白」へ変更し、前回の全viewport高ルールを廃止した。アンカー下端には `SubMenu::show` と同じ縦方向のframe拡張を含める。多い行数でもこの上向きalignに収まるので、eguiは再評価後も自身のアンカー下端に留められ、Area constrainでその行を越えて移す必要がなくなる。内容が短く既定配置に収まればeguiは既定を選ぶ。
+- 追加テスト: `breadcrumb_menu_ready_in_short_window_stays_below_bar_for_eight_passes`、`breadcrumb_overflow_ready_in_short_window_stays_below_bar_for_eight_passes`、`ui_history_field::breadcrumb_button_tests::breadcrumb_history_ready_in_short_window_stays_below_bar_for_eight_passes`。各360pt窓で初回から多数行、実クリックで開き、上端がバー下端・内容下端がviewport下端−frame余白、外枠のviewport包含、8passの矩形不変を検査する。候補／「…」はUI列挙0回も維持。
+- 既存の高さ／下端配置テストは残し、新仕様の幾何へ追従。下端近くの少数4行でも下の空間が不足すればスクロールを期待し、上向きサブメニューはpivot Maxを前提として実アンカー下端への一致と8pass安定性を検査する。P2／P3・hover・キー・行高・wheelの既存条件は変更しない。修正は製品2ファイルと本設計／引き継ぎ。旧TextEdit履歴・vendor・backlog・snapshot fixtureは変更していない。
+- cargo・ビルド・テスト実行・製品起動・PNG生成・commitは未実施。対象filterは `address_breadcrumb::tests::` と `ui_history_field::breadcrumb_button_tests::`、snapshotは `folder_address_breadcrumb`。共有runnerで追加修正の再検証が必要。
+- 追加修正に直接rustfmt、`git diff --check`、`python scripts/check_ui_glyphs.py` を実行。いずれも成功し、dangerous glyphは0件。
+
+## 追補: 初回↓の可視性・祖先属性・viewport下端までの高さ（stage 4）
+
+- 統括から HEAD `2821e4f0c` の関連lib 194件・ui_snapshot 301件・warning gate成功、利用者の外観承認を受領。独立レビュー（Sol xhigh、`016fbfe7e..2821e4f0c`）の ACCEPT WITH CHANGES、P2（末尾表示から初回↓で不可視行へ入る）とP3（祖先項目の不要なtoggle属性）への対応。これは今回の差分の検証／レビュー結果ではない。
+- P2の原因は、hoverをclipしても、eguiの初回↓の候補一覧へ完全に隠れたoverscan行を登録していたこと。共通 `menu_row` はその行を `Sense::hover()` にしてfocusを登録せず、残ったfocusも解放する。可視行だけを候補にする方式を選び、初回進入用の状態は増やさない。候補・再帰サブメニュー・「…」で共有。表示端のキー送りと採用時current revealは既存の経路を保つ。
+- P3は共通行の選択属性を `Option<bool>` にし、候補は `Some(selected)`、祖先は `None` にした。祖先の `WidgetInfo::labeled` と候補のselected属性を分け、既存クリック試験で祖先に `Toggled` がないことも検査する。
+- 共通 `menu_scroll_area` は60%上限を廃止。内容高の正確な式はそのまま、内容開始Yからviewport下端までの残り高を使い、popup frameの下padding／strokeを小さな余白として残す。候補・再帰サブメニュー・「…」・階層表示履歴すべてに適用。旧TextEdit履歴は独立した描画経路で共有helperを呼ばないので変更しない。端数行を切り捨てず、最後の可視行が途中で切れることを許す。
+- 当初のstage 4は上向きbottom pivotで上下frameを除くviewport全高を上限にしたが、初回Readyの親メニューがバーを覆うため、上の追加修正で廃止した。現在のalign／アンカー上限は追加修正の規則が正本。独自の移動・新しい保存状態・入力を再実行するdiscardは使わず、必要なサイズ差の間はrepaintで次passへ進める。
+- 追加handler試験: `breadcrumb_menu_first_down_at_end_enters_a_visible_row_then_right_and_enter` / `breadcrumb_submenu_first_down_at_end_enters_a_visible_row_then_right_and_enter`。未フォーカス・末尾scroll・clip上方のoverscanを前提として、最初の↓の可視性、→でleafへfocus、←で親へ戻ること、Enterの移動先と全popup閉鎖、UI列挙0回を検査する。
+- 追加geometry試験: `breadcrumb_menu_height_fits_content_or_viewport_and_stabilizes_near_bottom`（140.5／900pt、多数／4件、下端付近も含む）と `breadcrumb_submenu_height_near_bottom_uses_native_placement_and_stabilizes`。`ScrollLayout` でcontentとviewport、frame上下余白、viewport内への包含、下端到達、部分行、8passの矩形不変を検査する。stage 2の `breadcrumb_menu_pending_to_many_rows_grows_to_max_height` / `breadcrumb_overflow_many_rows_in_tall_window_reaches_max_height` / `ui_history_field::breadcrumb_button_tests::breadcrumb_history_many_rows_in_tall_window_reaches_max_height` は、他の条件を残し高さ期待だけを新仕様へ更新した。4行の厳密な収容・既存のhover-through／可視部分hover回帰は弱めていない。
+- snapshot追加: `folder_address_breadcrumb_menu_large_light`（1100×900、alpha／beta／book.zip／doc.pdf＋60フォルダ）。既存fixtureの行数だけを増やし、Readyと子listingを注入、pointerなし・animation 0で描く。既存の `folder_address_breadcrumb_menu_light` と `folder_address_breadcrumb_submenu_light` もメニュー高さの変更が見込まれる。バーだけの3枚は変更意図なし。PNGは生成していない。
+- `src/ui_main/address_breadcrumb.rs`、`src/ui_history_field.rs`、`src/lib.rs`、`tests/ui_snapshot.rs` と設計／引き継ぎ／snapshot方針を変更。マニュアルの場所欄説明には高さの数値指定がないため変更せず、backlog・vendorも未変更。cargo・ビルド・製品起動・commit・PNG生成は利用者指定により未実施。共有runnerの対象filterは `address_breadcrumb::tests::`、`ui_history_field::breadcrumb_button_tests::`、`ui_snapshot` の `folder_address_breadcrumb`。
+- 実装側の確認は直接rustfmt、`git diff --check`、`python scripts/check_ui_glyphs.py`（dangerous glyph 0件）まで。コンパイル・テスト結果、サイズの実描画での収束、明暗のPNG比較は共有runnerで未確認。
+
+## 追補: stage 3b の中央揃え・三角形・開いたセルの配色
+
+- 統括から前回差分の関連lib 193件成功、`UPDATE_SNAPSHOTS=1` のui_snapshot 301件成功・変更PNGは階層表示5枚のみ、warning gate成功と受領。更新PNGと4倍の拡大画像で指摘された表示を確認した。以下の追加修正後の結果ではない。統括が更新した5枚はそのまま保持し、こちらでは生成・更新しない。
+- 文字はgalleyの行ボックスでなく実字形の `mesh_bounds` の中心をセル中央へ揃える。fontのdescent／leading／tweakにより行ボックスの上へ偏っていた見た目を、帯と候補行の共通配置helperで修正した。文字位置は物理pixelへ丸め、幅・行高・入力の矩形は変えない。
+- 帯・履歴・現在地マーカー・サブメニュー印を同じ三角形helperに接続したまま、長辺を実テキスト行高の約40%（通常は約8pt、セル内に収まる上限付き）から計算。向きに応じて共通の長辺／奥行きを使い、サイズとboundsを物理pixelへ揃える。固定4〜6ptの小さな印を拡大し、いずれもセル／行中央へ配置する。
+- 開いたセルはpressed状態だけactive、open状態はhoveredのweak_bg_fill／文字色を使う。Light／Darkと標準／強い文字contrastのpalette・4.5以上の文字contrastを検査するheadless回帰を追加。既存の100〜200%の帯geometry回帰は実text meshと三角形boundsの縦中央・共通サイズ・pixel整列も検査し、候補行でも文字と左右の印の軸を検査する。
+- `python scripts/check_ui_glyphs.py` は成功（dangerous glyph 0件）、直接rustfmtと `git diff --check` も成功。cargo・PNG生成・commitは未実施。追加修正のテストと明暗の画像再確認は共有runner待ち。既存の操作・幅計算・ScrollArea sizing・owner・選択属性は変更しない。
+
+## 追補: 帯とメニューを詰める外観調整（stage 3b）
+
+- 利用者指定のZipPla参照画像と現行PNGを確認。名前・14ptの矢印・「…」・入力域・14ptの履歴を隙間なく並べ、通常toolbar controlの実テキスト／paddingを含む共通高さに揃える。テーマ由来の背景・hover／pressed色、1 / pixels_per_pointの区切り線を使い、矢印は閉時右／開時下の小さなpolygonへ変更した。
+- `address_breadcrumb.rs` に帯cellと固定高のメニュー行painterを置く。`menu_row_height` はgalley＋上下1pt、共通menu_configは行間0とし、ScrollAreaの行数計算・実配置・採用時reveal・キー移動が同じstrideを使う。現在地は左12pt列のマーカーとstrong文字色（太字familyがないため）で示し、全面選択色を除く。hover／focusの塗りとfocus枠は残し、Buttonのrole・selected・既存labelを保持する。
+- `ui_history_field::show_button` だけ小さい描画三角形の帯末尾cellへ変更。旧 `show_singleline` のTextEdit suffixは別widgetであり、22ptの幅・文字・見た目を維持する。`ui_main.rs`・`ui_toolbar_layout.rs` と純粋fixtureの階層表示分岐は、履歴14ptと隙間0を幅予約にも反映。入力開始、MainPopup、列挙／取消、click／Enter／Right、clip境界、wheel、60%上限の処理は維持する。
+- 変更予定PNGは `folder_address_breadcrumb_light`、`folder_address_breadcrumb_history_light` / `_dark`、`folder_address_breadcrumb_menu_light`、`folder_address_breadcrumb_submenu_light` の既存5枚。帯・矢印・行高／行間・現在地印が変わる。`folder_toolbar_*` のpure fixtureは旧TextEdit rendererを使うため差分を想定しない。`folder_address_history_light`、`search_history_popup_*`、常設検索欄の履歴画像も別経路で変更対象外。
+- 追加headless回帰は `breadcrumb_strip_cells_touch_and_share_toolbar_height_at_fractional_scales`（通常／overflow、100〜200%の隣接・同高・包含・履歴幅）と `breadcrumb_current_menu_row_keeps_selected_state_marker_hover_and_focus`。既存のfractional stride試験は新しい候補行と履歴Buttonの実配置を検査する形へ追従し、期待は維持。実toolbarのminimum幅のfixtureも新しい履歴幅へ追従した。
+- `python scripts/check_ui_glyphs.py` は成功（dangerous glyph 0件）。cargo・製品起動・確認用build・PNG生成・commitは利用者の指示により未実施。共通filterの関連libとintegration `test(ui_snapshot::folder_address_breadcrumb_)` を共有runnerへ引き継ぎ、5枚を更新・目視・更新指定なしで比較する。マニュアルは操作説明のみで旧装飾を指定していないため変更していない。backlogは変更しない。
+
+## 追補: 外観変更前の snapshot fixture（stage 3a）
+
+- 統括から stage 2 の `c67e7b8d5` は関連107/107成功・warning gate成功と受領。stage 3a では既存の製品描画を変更せず、純粋fixtureとsnapshot定義だけを追加した。
+- `folder_address_breadcrumb_history_light` / `folder_address_breadcrumb_history_dark`（560×100）は `C:\Pictures\旅行\2026` と右側の履歴▼。`address_input` に実際の階層rendererと履歴rendererを、製品と同じ幅予約・間隔で置く。既存の履歴なし `folder_address_breadcrumb_light` は維持する。
+- `folder_address_breadcrumb_menu_light` / `folder_address_breadcrumb_submenu_light`（1093×360）は shelf ▶ の実popupに alpha・beta（次の階層＝現在地）・book.zip・doc.pdf・追加12フォルダを注入する。全フォルダの Ready listing を用意し、UIからworkerや実ファイルへの列挙は起こさない。子の leaf.zip はharnessでalphaへfocus＋Rightを送り開く。
+- 上記メニューはポインターなし、fixtureだけanimation_time 0、初期8＋追加passで sizing と配置を安定させる。バーの履歴suffixの右側配置、候補文字列・scrollbar・子の表示、追加pass後の位置不変も検査する。公開入口は `draw_address_breadcrumb_history_snapshot_fixture` と `draw_address_breadcrumb_menu_snapshot_fixture`。
+- PNG生成・cargo・commit・実機確認は未実施。共有 runner が `UPDATE_SNAPSHOTS=1` で上記4名を生成し、目視と更新指定なしの比較を行う。フィルタは integration の `test(ui_snapshot::folder_address_breadcrumb_)`。今回のsnapshotは外観の記録で、stage 2 のスクロール／入力回帰を代替しない。
+
+## 追補: メニュー高さと clip 外行の hover（stage 2）
+
+- 統括から受領した修正前 `801bfbc97` の共有 runner 結果は46件中40成功・6失敗。Pending → Ready の4件／60件は viewport 64px、「…」と階層表示履歴は386px（期待600px）、再オープン／場所変更後の再オープンは▶上のポインターで子一覧が描かれた。可視行／部分可視行への hover の guard は成功。これは今回の修正後の検証結果ではない。
+- stage 2 初回差分の統括 runner 結果は106件中105成功・warning gate 72件成功。残る4行テストは viewport 92.2px に対して実行配置93pxで失敗。他の新規5件は成功。以下の行高修正後の結果は未確認。
+- 原因は、Popup の初回 sizing pass で Area が Pending の1行または既定400pxの高さを記憶し、ScrollArea の available height がそれに制約されること。`address_breadcrumb::menu_scroll_area` に行数・行高・行間からの content height 計算を集約し、`min_scrolled_height = min(content height, content_rect.height() * 0.6)` を指定する。候補とサブメニュー・「…」・階層表示履歴が共有し、採用後の pass で必要な高さへ広がる。
+- 残る差は行間の変更ではなく、`text_style_height` の GUI グリッド丸めの font metric と、epaint `galley_from_rows` の物理ピクセル丸めの差。約20.8125ptで見積もっても Button の galley は21ptになり、4行＋行間は92.25ptではなく93ptを占める。共通 `menu_row_height` で Button と同じ Body fallback の galley を測り、それ以上の GUI グリッド単位の行枠を確保する。候補／「…」の show_rows・ボタン配置・採用時 offset・キー移動が同じ行高を使い、履歴は等幅指定も測定へ渡して Button の min_size に反映する。総高への余白追加や既存テストの緩和はしない。
+- `SubMenu::show` は raw rect の hover 判定を使い、`show_rows` が clip より上に配置する overscan 行も対象にしていた。渡す Response の複製の `rect` / `interact_rect` を viewport の `ui.clip_rect()` と交差させ、完全に clip 外の行は呼ばない。開いた子の行が wheel で完全に表示外へ出ると、その子も閉じる。元の Response によるフォーカス・→・Enter／クリック移動は維持する。
+- auto_shrink・幅・wheel 消費・キーボードの表示端越え・採用時の current reveal は維持。旧 TextEdit の履歴は独立の Area／高さ制限で描く別経路なので変更していない。vendor・テストの期待・`next-release-backlog.md` は変更しない。
+- 今回のコンパイル・テスト・実機確認は未実施。cargo・commit は利用者の指示に従って実行せず、既存の関連 filter（`ui_main::address_breadcrumb::tests::` と `ui_history_field::` を含む）で共有 runner へ引き継ぐ。
+- 追加回帰 `ui_main::address_breadcrumb::tests::breadcrumb_menu_row_stride_matches_buttons_at_fractional_scales` は100／125／150／175／200%と通常／等幅文字で実 Button の行高・top 間隔・viewport 内への包含を検査する。これも実行待ち。
 
 ## 追補: keyboard owner fix round 4（開く pass の引き渡し）
 

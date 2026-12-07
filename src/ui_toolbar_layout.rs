@@ -33,15 +33,8 @@ impl FolderBarWidth {
     }
 
     /// Use the compound address renderer's minimum in both outer layout decisions.
-    pub(crate) fn with_address_minimum(ui: &egui::Ui, minimum: f32, history: bool) -> Self {
-        Self(
-            minimum
-                + if history {
-                    crate::ui_history_field::reserved_width(ui)
-                } else {
-                    0.0
-                },
-        )
+    pub(crate) fn with_address_minimum(minimum: f32, history_width: f32) -> Self {
+        Self(minimum + history_width)
     }
 
     /// Start a measurement of controls without an input field.

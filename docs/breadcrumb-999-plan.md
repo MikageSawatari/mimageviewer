@@ -1,8 +1,8 @@
 # §1.999 場所の階層ボタン (パンくず) の設計
 
-- 状態: 設計 r6 (2026-12-07)。利用者判断 Q1〜Q3 はすべて決定 (§8)。Sol の設計レビュー r1 (ACCEPT WITH CHANGES、P2 7 件・P3 1 件) と確認レビュー r2 (ACCEPT WITH CHANGES、P2 4 件: 編集開始の手順・初回フォーカスの矢印保護・キーの持ち主・メニューの ↑↓ の競合) と r3 確認 (ACCEPT WITH CHANGES、P2 1 件: 文字入力のフォーカス契約の登録) を r5 までに反映済み。
+- 状態: 設計 r9 (2026-12-08)。利用者判断 Q1〜Q3 はすべて決定 (§8)。Sol の設計レビュー r1 (ACCEPT WITH CHANGES、P2 7 件・P3 1 件) と確認レビュー r2 (ACCEPT WITH CHANGES、P2 4 件: 編集開始の手順・初回フォーカスの矢印保護・キーの持ち主・メニューの ↑↓ の競合) と r3 確認 (ACCEPT WITH CHANGES、P2 1 件: 文字入力のフォーカス契約の登録) を r5 までに反映済み。
 - r6 は独立実装レビュー r1 の P2 2件と利用者の修正方針を反映し、フォールバック入力のフォーカス保持と「…」の仮想行のキー移動を明確化した。
-- 実装: 2026-12-07 に反映。独立実装レビュー r1 は ACCEPT WITH CHANGES。指摘2件の修正を反映し、再レビュー・共有 runner のコンパイル／テスト／PNG確認待ち。実装記録は §11、全ファイル・テスト名・実行 filter は [引き継ぎ](breadcrumb-999-handoff.md)。
+- r7 は stage 4 の60%上限撤廃と初回↓／祖先属性、トップレベルを下向きだけにする変更。r8のstage 5は共有runnerで関連lib 204件・ui_snapshot 302件・warning gate成功と受領。r9は利用者の「上へずらして全部見せる」を反映し、子だけviewport全高を上限にして左右へ配置、下端overflow分だけ上へずらす。トップレベルの規則は維持する。今回のコンパイル／テスト／PNG確認は未実施。実装記録は §11、全ファイル・テスト名・実行 filter は [引き継ぎ](breadcrumb-999-handoff.md)。
 - 要件の正本: [next-release-backlog.md §1.999](next-release-backlog.md)。ZipPla は操作仕様の参考だけで、コードは使わない (§9)。
 - 関係する文書: [ui-responsiveness.md §4](ui-responsiveness.md#4-新機能追加時のチェックリスト)、[virtual-folders.md](virtual-folders.md)、[ui-sync-853-plan.md](ui-sync-853-plan.md) (直接移動の worker)、[folder-tree-children-indicator-plan.md](folder-tree-children-indicator-plan.md) (左ツリーの子フォルダ列挙)。
 
@@ -71,6 +71,8 @@
 
 ### 2.4 幅が足りないとき
 
+- 階層名・矢印・「…」・空いた入力域・階層表示時の履歴を隙間のない1本の帯として描く。高さは通常のツールバーcontrolの実テキスト＋paddingとinteract_sizeから共通計算し、区切りはテーマ色の1物理pixel。名前の横paddingは4pt、矢印／履歴セルは14ptで、幅の測定・minimum_width・fit_widths・外側の折り返し予約を同じ値へ揃える。開いた階層の矢印は下向き、閉じた階層は右向きの小さな描画三角形とする。
+- 文字は行ボックスでなく字形meshの縦中心を帯／行の中央へ合わせる。三角形は共通helperでテキスト行高の約40%を基準に同じサイズへ揃え（セル幅内の上限付き）、boundsを物理pixelに整列させる。開いたセルはhoveredの弱い塗りと文字色、押している間だけactive色を使い、明暗とも既存Visualsのpaletteに従う。
 - 階層ボタンの表示の最小幅 (「…」・今の場所の省略後の最小幅・矢印・間隔・入力域の最低幅・履歴の ▼) を、場所欄の外側の配置計算 (`ui_toolbar_layout` の `minimum_width` / `folder_tail`。今は入力全体を 168pt + 履歴の幅として扱う) に渡し、外側の Inline / NewRow / SeparateRows の切り替えがこの最小幅で決まるようにする (r1 レビュー P2-7)。「…」の幅は先に予約する。
 - 各ボタンの幅を測り、入力域の最低幅を引いた残りに、右端 (今の場所) から左へ詰めて入る分だけ出す。入らない先頭側の階層は 1 つの「…」ボタンにまとめ、押すとそれらの階層を上から並べたメニューを出す (選ぶとその場所へ移動)。ZipPla は先頭側を隠すだけだが、mIV では隠した階層にも届くようにする。
 - 今の場所だけでも入らないときは、その表示名を省略記号付きで縮め、hover で全文を出す。
@@ -83,11 +85,19 @@
 - 矢印を押すと、その階層の下の候補を並べたメニューを開く。候補は Ctrl+→ の移動先と同じ (子フォルダと ZIP・PDF・EPUB・変換アーカイブ、同名の本の整理と並び順もツリー移動と同じ。Q3 の利用者決定)。左のフォルダツリー (実フォルダだけ) とは候補が違うが、列挙はツリー移動の判定を使うので、ツリーの列挙との共有は要らない。
 - 隠し属性の扱いは一覧と同じ既存 helper (`fs_entry::should_hide_fs_entry`) に従う (System だけなら出す、Hidden + System は設定によらず出さない、Hidden は `show_hidden_files` が ON のときだけ出す)。Ctrl+→ は隠しフォルダにも止まるが、メニューは「見えるもの」を並べる。
 - 実フォルダの項目は、マウスを重ねるとその下の候補をサブメニューで開く (ZipPla と同じ)。項目の左クリックはその場所への移動。深さの上限は置かない (開いた分だけ列挙する)。ZIP・PDF・EPUB などの項目は末端で、サブメニューを持たない (mIV は ZIP の中の階層を持つが、このメニューでは ZIP の中を展開しない。利用者決定 Q3)。
-- egui 0.37 の `SubMenu::show(ui, &button_response, ..)` は、渡したボタンの hover で開き、左クリックの判定は呼び出し側に残せる (`vendor/egui/src/containers/menu.rs` の `SubMenu::show`)。項目は自前の `Button` を描き、hover を `SubMenu::show` に使う。ただし egui の既定では、サブメニューのボタンの Enter / Space / クリックは「サブメニューへ入る」扱いで、メニューも閉じない (r1 レビュー P2-3)。そこで項目ごとに、`SubMenu::show` を呼ぶ前に自前で入力を分ける: 左クリック (`clicked_by(Primary)`) または、項目にフォーカスがある状態の Enter (キーを消費する) を移動として受け、移動を受けた描画では `SubMenu::show` を呼ばずに `ui.close()` で親を含むメニュー全体を閉じる (`SubMenu::show` が親へ伝える。`menu.rs` 782 付近)。→ はサブメニューを開く (egui の既定)。
+- egui 0.37 の `SubMenu::show(ui, &button_response, ..)` は、渡した行の hover で開き、左クリックの判定は呼び出し側に残せる (`vendor/egui/src/containers/menu.rs` の `SubMenu::show`)。項目は `Sense::click()` の高さ固定ResponseにButtonのrole・selectedを登録して描き、hover を `SubMenu::show` に使う。ただし egui の既定では、サブメニューのボタンの Enter / Space / クリックは「サブメニューへ入る」扱いで、メニューも閉じない (r1 レビュー P2-3)。そこで項目ごとに、`SubMenu::show` を呼ぶ前に自前で入力を分ける: 左クリック (`clicked_by(Primary)`) または、項目にフォーカスがある状態の Enter (キーを消費する) を移動として受け、移動を受けた描画では `SubMenu::show` を呼ばずに `ui.close()` で親を含むメニュー全体を閉じる (`SubMenu::show` が親へ伝える。`menu.rs` 782 付近)。→ はサブメニューを開く (egui の既定)。
 - 今の場所に続く階層 (矢印の右の階層) と同じ項目は強調する。列挙の結果を `Ready` として採用した描画で 1 回だけ、その項目の行番号から ScrollArea の offset を設定する (開いた最初の描画は「読み込み中…」で行が無いため。`show_rows` は見えている行しか描かないので `scroll_to_me` は使えない)。その後の利用者のスクロールは保つ (r1 レビュー P2-6)。
+- メニューの行は `menu_row_height` が実galley高＋上下1ptをGUIグリッドへ収め、行間は0。現在地は全面の選択塗りを使わず、12ptの左列の小さなマーカーと `strong_text_color` で示す（ui_fontsに太字専用familyはない）。右のサブメニュー印も描画三角形にし、hoverの塗りとキーボードfocusの塗り／枠は維持する。色は既存Visualsだけを使う。旧TextEditの履歴atomは別経路なので幅・字形・外観を変更しない。
 - キーボードの ↑↓ は、`show_rows` で描かれていない行へ egui の既定のフォーカス移動では届かない。見えている端の行で ↑↓ を押したときは、自前で 1 行スクロールし、次の描画でその行にフォーカスを移す (列挙結果ごとの `pending_focus_row: Option<usize>`)。このとき、キーを消費するだけでなく、egui が描画後に読む既定の方向移動も取り消す (`ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None))`。取り消さないと見えている行の中で循環した移動先が次の pass に予約され、自前の移動と競合する。r2 レビュー P2)。端で ↑↓ を続けて押す試験を置く。見えている範囲の端を越えて移動できることをテストで確かめる。
 - 列挙は §3 の worker。結果が来るまでは「読み込み中…」の無効な項目 1 つ。失敗は「開けません: <理由>」の無効な項目。候補が 0 件なら「フォルダがありません」。サブメニューも同じ。
-- 件数が多い場合に備え、メニュー本体は高さを画面の 60% までにした `ScrollArea::show_rows` で描く (表示中の行だけ描く)。開いているフレームで wheel を消費する (coding-conventions の popup の規則)。項目名は最大幅 (420pt 程度) で省略し、hover で全文。
+- 件数が多い場合に備え、候補と「…」は `ScrollArea::show_rows` で描く。開いているフレームで wheel を消費する (coding-conventions の popup の規則)。項目名は最大幅 (420pt 程度) で省略し、hover で全文。
+- トップレベル（候補・「…」・階層表示履歴）は従来どおり、`menu_height_below_anchor` でボタン下端＋gap（現行0）からviewport下端までからframe上下余白を引く。`show_owned_menu` のalignはBOTTOM_START／BOTTOM_ENDだけ。旧TextEdit履歴は別経路のまま。
+- サブメニューは利用者のstage 6決定「上へずらして全部見せる」に従う。内容高は共通 `menu_content_height` の `行数×menu_row_height＋(行数−1)×行間`、上限はviewport全高−frame上下余白。短ければ全件の自然高、長ければ全高でスクロールする。egui既定と同じくclip済み行のinteract rectをmenu frame上下余白の合計の半分だけ縦へ広げ、その上端から始めて下端overflow分だけ上へ動かす。overflowがなければ子の先頭行は親行と揃う。横も同じ行rectの左右を基準とし、frame横余白の半分＋submenu_gapを加える。親の外枠やscrollbar幅を余分に加えない。配置済みArea・pivot・UiStackの参照や保存状態は使わない。`MenuSize` の幅／上限を `draw_directory`／`begin` へ渡し、`menu_scroll_area` のmin/maxと共有する。stride、採用時current reveal、キー、wheel、P2／P3は維持する。
+- 子は親メニューの右を優先し、通常幅が右に入らなければ左へ出す。上下のalignは使わない。eguiのopt-in `SubMenu::side_popup(anchor, outer_width)` へ、先に上端を調整したanchorを渡す。eguiは横幅だけでRIGHT_START／LEFT_STARTを選び、古い記憶高が縦に収まらない場合でも左右の選択を誤らない。hover／focusは元のclip済み行Responseを使い、popupアンカーだけを分離する。指定なしのeguiメニューは従来どおり。[vendorパッチ記録](../vendor/egui/PATCHES.md)参照。
+- 左右とも通常幅が入らない場合の規則は1つ: 子の右端をviewport右端へ固定し、親の名前開始列＋テキスト高1つ分までを残す位置より左へ出ないよう幅を縮める。親行右側との重なりは許し、名前先頭は見せる。右端固定＋幅上限だけで保存状態や別の上下配置を増やさず、再帰した子にも同じ規則を適用できるため。明示widthが変わったegui popupは幅が一致するまでのsizing passを非表示で行い、旧幅の描画で名前を覆わない。
+- Pending採用／リサイズでは、共通 `layout_menu_contents` が描画前の割当高と描画後の実使用高に1物理pixelを超える差がある間だけ次のlayout用repaintを要求する。一致したら停止。これは予算の計算には使わず、記憶されたpopupの割当を新しい一定の内容高へ更新するため。空履歴のstatus labelも同じ処理で、行数による例外を作らない。安定した候補・「…」・履歴・サブメニューで `ctx.has_requested_repaint() == false` と8passの矩形一致、開いたままの幅／高さ縮小、Pending採用時だけのlayout要求を検査する。入力を再実行するdiscardは使わない。
+- `show_rows` の overscan 行は clip 外にも配置されるため、`SubMenu::show` へ渡す Response の `rect` / `interact_rect` だけを viewport clip と交差させ、完全に clip 外なら呼ばない。可視部分の hover と既存のキー／クリック移動を維持し、開いた子の行が wheel で完全に表示外へ出るとその子も閉じる。原因と修正前の共有 runner 結果は [引き継ぎの追補](breadcrumb-999-handoff.md) を参照。
+- 同じ可視性を行のフォーカス登録にも使う。完全にclip外の行は `Sense::hover()` とし、既存focusが残っていれば解放する。一部でも見える行だけclick／focusを登録するため、未フォーカスからの初回↓は可視行へ入り、→とEnterもその行に作用する。候補・再帰サブメニュー・「…」で共有し、初回進入用の状態は足さない。候補のselected属性は維持し、「…」の祖先項目は通常Buttonのlabeled属性だけを登録する。
 
 ### 2.6 移動
 

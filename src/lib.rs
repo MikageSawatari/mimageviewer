@@ -3024,7 +3024,12 @@ pub use ui_dialogs::preferences::{
     draw_fullscreen_specified_scale_settings,
 };
 #[doc(hidden)]
-pub use ui_main::address_breadcrumb::draw_snapshot_fixture as draw_address_breadcrumb_snapshot_fixture;
+pub use ui_main::address_breadcrumb::{
+    draw_history_snapshot_fixture as draw_address_breadcrumb_history_snapshot_fixture,
+    draw_large_menu_snapshot_fixture as draw_address_breadcrumb_large_menu_snapshot_fixture,
+    draw_menu_snapshot_fixture as draw_address_breadcrumb_menu_snapshot_fixture,
+    draw_snapshot_fixture as draw_address_breadcrumb_snapshot_fixture,
+};
 pub use ui_main::draw_file_type_visibility_status_snapshot_fixture;
 
 pub(crate) mod archive_visibility;

@@ -1192,6 +1192,146 @@ fn folder_address_breadcrumb_light() {
 }
 
 #[test]
+fn folder_address_breadcrumb_history_light() {
+    breadcrumb_history_snapshot(
+        "folder_address_breadcrumb_history_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+    );
+}
+
+#[test]
+fn folder_address_breadcrumb_history_dark() {
+    breadcrumb_history_snapshot(
+        "folder_address_breadcrumb_history_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+    );
+}
+
+fn assert_breadcrumb_history_suffix(harness: &Harness<'_>) {
+    let input = harness.get_by_label("場所を入力").rect();
+    let history = harness.get_by_label("入力履歴").rect();
+    assert!(harness.ctx.content_rect().contains_rect(input));
+    assert!(harness.ctx.content_rect().contains_rect(history));
+    assert!(history.left() >= input.right());
+}
+
+fn breadcrumb_history_snapshot(name: &str, theme: mimageviewer::os_theme::ResolvedTheme) {
+    snapshot_with_theme_contrast_and_size_with_interaction(
+        name,
+        theme,
+        mimageviewer::settings::TextContrast::Standard,
+        egui::vec2(560.0, 100.0),
+        mimageviewer::draw_address_breadcrumb_history_snapshot_fixture,
+        |harness| {
+            harness.event(egui::Event::PointerGone);
+            harness.run_steps(3);
+            for label in ["C:", "Pictures", "旅行", "2026"] {
+                assert!(
+                    harness
+                        .ctx
+                        .content_rect()
+                        .contains_rect(harness.get_by_label(label).rect())
+                );
+            }
+            assert_breadcrumb_history_suffix(harness);
+        },
+    );
+}
+
+#[test]
+fn folder_address_breadcrumb_menu_light() {
+    breadcrumb_menu_snapshot("folder_address_breadcrumb_menu_light", false);
+}
+
+#[test]
+fn folder_address_breadcrumb_submenu_light() {
+    breadcrumb_menu_snapshot("folder_address_breadcrumb_submenu_light", true);
+}
+
+#[test]
+fn folder_address_breadcrumb_menu_large_light() {
+    breadcrumb_menu_snapshot_at_size(
+        "folder_address_breadcrumb_menu_large_light",
+        false,
+        egui::vec2(1100.0, 900.0),
+        mimageviewer::draw_address_breadcrumb_large_menu_snapshot_fixture,
+    );
+}
+
+fn breadcrumb_menu_snapshot(name: &str, submenu: bool) {
+    breadcrumb_menu_snapshot_at_size(
+        name,
+        submenu,
+        egui::vec2(1093.0, 360.0),
+        mimageviewer::draw_address_breadcrumb_menu_snapshot_fixture,
+    );
+}
+
+fn breadcrumb_menu_snapshot_at_size(
+    name: &str,
+    submenu: bool,
+    size: egui::Vec2,
+    draw: fn(&mut egui::Ui),
+) {
+    snapshot_with_theme_options(
+        name,
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        mimageviewer::settings::TextContrast::Standard,
+        size,
+        Some(8),
+        |ui| {
+            // Fixture-only timing: capture settled popup/scrollbar visuals.
+            ui.ctx()
+                .global_style_mut(|style| style.animation_time = 0.0);
+            draw(ui);
+        },
+        |harness| {
+            harness.event(egui::Event::PointerGone);
+            harness.run_steps(3);
+            assert_breadcrumb_history_suffix(harness);
+            assert!(harness.ctx.pointer_hover_pos().is_none());
+            assert!(harness.query_by_label("読み込み中…").is_none());
+            for label in ["alpha", "book.zip", "doc.pdf"] {
+                assert!(
+                    harness
+                        .ctx
+                        .content_rect()
+                        .contains_rect(harness.get_by_label(label).rect())
+                );
+            }
+            assert_eq!(
+                harness.get_all_by_label("beta").count(),
+                2,
+                "current segment and candidate row"
+            );
+            let scrollbar = harness.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+            assert!(harness.ctx.content_rect().contains_rect(scrollbar));
+            assert!(harness.query_by_label("leaf.zip").is_none());
+            if submenu {
+                harness.get_by_label("alpha").focus();
+                harness.run_steps(3);
+                harness.key_press(egui::Key::ArrowRight);
+                harness.run_steps(8);
+                assert!(
+                    harness
+                        .ctx
+                        .content_rect()
+                        .contains_rect(harness.get_by_label("leaf.zip").rect())
+                );
+            }
+            let alpha = harness.get_by_label("alpha").rect();
+            harness.run_steps(3);
+            assert_eq!(harness.get_by_label("alpha").rect(), alpha);
+            assert_eq!(
+                harness.get_by_role(egui::accesskit::Role::ScrollBar).rect(),
+                scrollbar
+            );
+            assert!(harness.ctx.pointer_hover_pos().is_none());
+        },
+    );
+}
+
+#[test]
 fn folder_address_history_light() {
     snapshot_with_theme_at_size(
         "folder_address_history_light",

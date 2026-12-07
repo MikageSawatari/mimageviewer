@@ -111,6 +111,19 @@ PNG は実装担当では生成・更新していない。設計担当の共有 
 PNG の生成・目視・更新指定なしの比較は未実施で、設計担当の共有 runner へ引き継ぐ。
 入力切り替えとメニューの操作、小画面での幅とクリック到達性は別の headless 回帰で検査する。
 
+§1.999 stage 3a は外観変更前の比較用に `folder_address_breadcrumb_history_light` / `_dark`
+（各560×100）と `folder_address_breadcrumb_menu_light` / `folder_address_breadcrumb_submenu_light`
+（各1093×360）を追加する。バーは製品の `address_input`・階層ボタン・履歴▼を同じ幅予約で合成する。
+候補は alpha／beta（現在地）／book.zip／doc.pdf＋12フォルダの Ready listing を注入し、全子フォルダも注入して
+App・実ファイル・worker を使わない。ポインターなし・fixture 内の animation_time 0・複数passで安定させ、
+子は harness の focus＋Right で開く。既存 renderer の外観と既存PNGは変更しない。
+PNG生成・目視・通常比較は未実施で、共有 runner に `UPDATE_SNAPSHOTS=1` での生成を引き継ぐ。
+
+§1.999 stage 4 は `folder_address_breadcrumb_menu_large_light`（1100×900、Light）を追加する。
+同じ純粋fixtureへ60フォルダを加え、viewport下端まで広がる多数行を記録する。既存のmenu／submenu各Lightも
+60%上限撤廃により高さが変わる見込み。少数行の自然高・frame余白・下端配置の安定性・部分行はlibのgeometry試験で検査する。
+PNG生成・目視・通常比較は共有runnerへ引き継ぎ、実装担当は生成しない。
+
 §1.1000 は integration の `ui_snapshot::name_part_dialog_small_screen` に
 `name_part_dialog_small_screen.png` (1093×614、Light) の1枚を定義する。
 製品と同じ読み取り専用欄・語ボタン・選択表示・操作行を純粋 renderer で描く。

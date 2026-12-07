@@ -18648,18 +18648,19 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         // Measure the same visible controls in the folder bar's normal style.
         let address_minimum = if breadcrumb_segments.is_some() {
             address_breadcrumb::minimum_width(ui, self.address_breadcrumb_last_is_folder())
-                + if self.settings.show_address_bar_history_menu {
-                    ui.spacing().item_spacing.x
-                } else {
-                    0.0
-                }
         } else {
             crate::ui_toolbar_layout::FolderBarWidth::with_input().width()
         };
+        let history_width = if !self.settings.show_address_bar_history_menu {
+            0.0
+        } else if breadcrumb_segments.is_some() {
+            crate::ui_history_field::BREADCRUMB_SUFFIX_WIDTH
+        } else {
+            crate::ui_history_field::reserved_width(ui)
+        };
         let mut widths = crate::ui_toolbar_layout::FolderBarWidth::with_address_minimum(
-            ui,
             address_minimum,
-            self.settings.show_address_bar_history_menu,
+            history_width,
         );
         widths.label(ui, "フォルダ:");
         let show_history_nav = self.settings.show_address_bar_history_nav;
@@ -18745,9 +18746,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             }
         }
         let mut input_widths = crate::ui_toolbar_layout::FolderBarWidth::with_address_minimum(
-            ui,
             address_minimum,
-            self.settings.show_address_bar_history_menu,
+            history_width,
         );
         if let Some(suffix) = self.snapshot_path_suffix() {
             widths.label(ui, suffix.clone());
@@ -19479,11 +19479,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                 .map(|path| path.to_string_lossy().into_owned())
                                                 .collect();
                                             if let Some(segments) = breadcrumb_segments.as_ref() {
+                                                ui.spacing_mut().item_spacing.x = 0.0;
                                                 let history =
                                                     self.settings.show_address_bar_history_menu;
                                                 let reserved = if history {
-                                                    crate::ui_history_field::reserved_width(ui)
-                                                        + ui.spacing().item_spacing.x
+                                                    crate::ui_history_field::BREADCRUMB_SUFFIX_WIDTH
                                                 } else {
                                                     0.0
                                                 };
@@ -19517,9 +19517,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                 }
                                                 self.address_has_focus = false;
                                                 input_response = Some(response);
-                                                if history {
-                                                    ui.add_space(ui.spacing().icon_spacing);
-                                                }
                                                 if let Some(index) = crate::ui_history_field::show_button(
                                                     ui, address_id, &history_entries,
                                                     crate::ui_history_field::HistoryFieldOptions {
