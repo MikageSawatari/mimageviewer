@@ -739,11 +739,259 @@ pub(crate) fn menu_scroll_area(
     row_height: f32,
     max_height: f32,
 ) -> egui::ScrollArea {
+    menu_scroll_area_with_offset(ui, row_count, row_height, max_height, None)
+}
+
+fn menu_scroll_area_with_offset(
+    ui: &Ui,
+    row_count: usize,
+    row_height: f32,
+    max_height: f32,
+    offset: Option<f32>,
+) -> egui::ScrollArea {
     let content_height = menu_content_height(ui, row_count, row_height);
     let height = content_height.min(max_height);
-    egui::ScrollArea::vertical()
+    let mut area = egui::ScrollArea::vertical()
         .min_scrolled_height(height)
-        .max_height(max_height)
+        .max_height(max_height);
+    let movement = if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+        ui.ctx()
+            .with_plugin(|wheel: &mut MenuWheelInput| {
+                if wheel.pending.as_ref().is_some_and(|pending| {
+                    pending.menu_id == ui.layer_id().id
+                        && pending.pass == ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT)
+                }) {
+                    wheel.pending.take()
+                } else {
+                    None
+                }
+            })
+            .flatten()
+    } else {
+        None
+    };
+    let offset = if let Some(movement) = movement {
+        if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), movement.scroll_id) {
+            // An explicit wheel position supersedes an older keyboard reveal
+            // animation, just as egui's native wheel cancels its scroll target.
+            state.stop_vertical_scroll_motion();
+            state.store(ui.ctx(), movement.scroll_id);
+        }
+        // Reveal/keyboard requests retain their existing ownership. A wheel
+        // in the same pass advances from that requested position, if any.
+        Some(
+            (offset.unwrap_or(movement.previous_offset) + movement.delta)
+                .clamp(0.0, (content_height - height).max(0.0)),
+        )
+    } else {
+        offset
+    };
+    if let Some(offset) = offset {
+        area = area.vertical_scroll_offset(offset);
+    }
+    area
+}
+
+#[derive(Clone, Copy)]
+struct MenuWheelTarget {
+    layer: egui::LayerId,
+    root_popup: egui::Id,
+    scroll_id: egui::Id,
+    rect: egui::Rect,
+    row_stride: f32,
+    offset: f32,
+    depth: usize,
+    pass: u64,
+}
+
+struct MenuWheelMove {
+    menu_id: egui::Id,
+    scroll_id: egui::Id,
+    pass: u64,
+    previous_offset: f32,
+    delta: f32,
+}
+
+/// Remove menu-owned Line input before egui can create a smoothing tail.
+/// Point input stays in egui; one pass owns each pending immediate movement.
+#[derive(Default)]
+pub(crate) struct MenuWheelInput {
+    targets: Vec<MenuWheelTarget>,
+    pending: Option<MenuWheelMove>,
+    #[cfg(test)]
+    pub(crate) lines_override: Option<u32>,
+}
+
+impl egui::plugin::Plugin for MenuWheelInput {
+    fn debug_name(&self) -> &'static str {
+        "breadcrumb_menu_wheel"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // Breadcrumb menus exist only in the main viewport. Do not use its
+        // geometry or pointer state for another viewport's input.
+        if input.viewport_id != egui::ViewportId::ROOT {
+            return;
+        }
+        self.pending = None;
+        let root = egui::ViewportId::ROOT;
+        let open = egui::Popup::current_open_id_for(ctx, root);
+        if !open.is_some_and(|id| self.targets.iter().any(|target| target.layer.id == id)) {
+            self.targets.clear();
+            return;
+        }
+        // ScrollArea consumes the batch's aggregate delta at the final pointer
+        // position, including moves that occur after a wheel in this batch.
+        let pointer = input.events.iter().fold(
+            ctx.input_for(root, |input| input.pointer.hover_pos()),
+            |pointer, event| match event {
+                egui::Event::PointerMoved(pos) | egui::Event::PointerButton { pos, .. } => {
+                    Some(*pos)
+                }
+                // PointerState keeps interact_pos on PointerGone until the
+                // next pass, and ScrollArea uses interact_pos, not hover_pos.
+                _ => pointer,
+            },
+        );
+        let Some(pos) = pointer else { return };
+        let Some(target) = self
+            .targets
+            .iter()
+            .filter(|target| {
+                Some(target.root_popup) == open
+                    && target.pass + 1 == ctx.cumulative_pass_nr_for(root)
+                    && target.rect.contains(pos)
+            })
+            .max_by_key(|target| target.depth)
+            .copied()
+        else {
+            return;
+        };
+        let options = ctx.options(|options| options.input_options);
+        let mut lines = None;
+        let mut delta = 0.0;
+        let mut consumed = false;
+        input.events.retain(|event| {
+            match event {
+                egui::Event::MouseWheel {
+                    unit,
+                    delta: wheel_delta,
+                    modifiers,
+                    phase,
+                    ..
+                } if *unit == egui::MouseWheelUnit::Line
+                    && !modifiers.matches_any(options.zoom_modifier) =>
+                {
+                    // Match WheelState's modifier-axis mapping. This vertical
+                    // menu does not opt into always_scroll_the_only_direction.
+                    let horizontal = modifiers.matches_any(options.horizontal_scroll_modifier);
+                    let vertical = modifiers.matches_any(options.vertical_scroll_modifier);
+                    let wheel_y = if horizontal && !vertical {
+                        0.0
+                    } else if vertical && !horizontal {
+                        wheel_delta.x + wheel_delta.y
+                    } else {
+                        wheel_delta.y
+                    };
+                    if wheel_y == 0.0 {
+                        return true;
+                    }
+                    let lines = *lines.get_or_insert_with(|| {
+                        #[cfg(test)]
+                        if let Some(lines) = self.lines_override {
+                            return lines;
+                        }
+                        wheel_scroll_lines()
+                    });
+                    let distance = if lines == u32::MAX {
+                        target.rect.height()
+                    } else {
+                        lines as f32 * target.row_stride
+                    };
+                    if *phase == egui::TouchPhase::Move {
+                        delta -= wheel_y * distance;
+                    }
+                    consumed = true;
+                    false
+                }
+                _ => true,
+            }
+        });
+        if consumed && delta != 0.0 {
+            self.pending = Some(MenuWheelMove {
+                menu_id: target.layer.id,
+                scroll_id: target.scroll_id,
+                pass: ctx.cumulative_pass_nr_for(root),
+                previous_offset: target.offset,
+                delta,
+            });
+        }
+    }
+}
+
+fn wheel_scroll_lines() -> u32 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        };
+        let mut lines = 3u32;
+        // Cheap OS setting query, no filesystem work. Keep Windows' default if
+        // the query fails; UINT_MAX is WHEEL_PAGESCROLL and zero disables it.
+        let _ = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                Some((&mut lines as *mut u32).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        lines
+    }
+    #[cfg(not(windows))]
+    {
+        3
+    }
+}
+
+pub(crate) fn record_menu_scroll<R>(
+    ui: &Ui,
+    row_height: f32,
+    depth: usize,
+    output: &egui::scroll_area::ScrollAreaOutput<R>,
+) {
+    if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+        return;
+    }
+    let Some(root_popup) = egui::Popup::current_open_id_for(ui.ctx(), egui::ViewportId::ROOT)
+    else {
+        return;
+    };
+    let handle = ui.ctx().plugin_or_default::<MenuWheelInput>();
+    let mut wheel = handle.lock();
+    let pass = ui.ctx().cumulative_pass_nr();
+    // A destination that was not drawn cannot carry input into a later pass
+    // or a replacement popup. Deeper menus have already drawn before here.
+    wheel.pending = None;
+    wheel
+        .targets
+        .retain(|target| target.pass == pass && target.root_popup == root_popup);
+    wheel.targets.push(MenuWheelTarget {
+        layer: ui.layer_id(),
+        root_popup,
+        scroll_id: output.id,
+        // ScrollArea accepts wheel input over its scrollbar too. Its inner
+        // rect excludes that bar; the allocated UI width includes it.
+        rect: egui::Rect::from_min_max(
+            output.inner_rect.min,
+            egui::pos2(ui.min_rect().right(), output.inner_rect.bottom()),
+        )
+        .intersect(ui.clip_rect()),
+        row_stride: row_height + ui.spacing().item_spacing.y,
+        offset: output.state.clamped_offset().y,
+        depth,
+        pass,
+    });
 }
 
 fn plain_pressed(ctx: &egui::Context, key: Key) -> bool {
@@ -786,12 +1034,15 @@ impl MenuScrollState {
     ) -> (egui::ScrollArea, MenuRowNavigation) {
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         let row_height = menu_row_height(ui, "".into());
-        let mut area = menu_scroll_area(ui, row_count, row_height, max_height)
-            .id_salt(salt)
-            .auto_shrink([false, true]);
-        if let Some(offset) = self.scroll_offset.take() {
-            area = area.vertical_scroll_offset(offset);
-        }
+        let area = menu_scroll_area_with_offset(
+            ui,
+            row_count,
+            row_height,
+            max_height,
+            self.scroll_offset.take(),
+        )
+        .id_salt(salt)
+        .auto_shrink([false, true]);
         (
             area,
             MenuRowNavigation {
@@ -1027,6 +1278,7 @@ fn draw_directory(
                     ),
                 )
             });
+            record_menu_scroll(ui, rows.row_height, depth, &output);
             ready.scroll.finish(rows, &output);
         }
     }
@@ -1162,6 +1414,7 @@ pub(crate) fn show(
                         ),
                     )
                 });
+                record_menu_scroll(ui, rows.row_height, 0, &output);
                 scroll.finish(rows, &output);
             });
             let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
@@ -1833,6 +2086,1122 @@ mod tests {
     fn open_menu(h: &mut Harness<'_, MenuFixture>) {
         h.get_by_label("子の場所: root").click();
         h.run_steps(3);
+    }
+
+    fn inject_wheel<T>(h: &mut Harness<'_, T>, unit: egui::MouseWheelUnit, delta: f32) {
+        h.event(wheel_event(unit, delta));
+        h.step();
+        h.run_steps(45);
+    }
+
+    fn wheel_event(unit: egui::MouseWheelUnit, delta: f32) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit,
+            delta: egui::vec2(0.0, delta),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        }
+    }
+
+    #[test]
+    fn breadcrumb_menu_line_wheel_uses_root_after_deferred_viewport_pass() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(300, false);
+        h.set_size(egui::vec2(1100.0, 614.0));
+        open_menu(&mut h);
+        h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(5);
+        let row = menu_row(&h, 0);
+        let stride = menu_row(&h, 1).rect.top() - row.rect.top();
+        h.hover_at(row.rect.left_center() + egui::vec2(4.0, 0.0));
+        h.run_steps(3);
+        let child = egui::ViewportId::from_hash_of("breadcrumb_wheel_deferred_test");
+        for _ in 0..2 {
+            let mut input = egui::RawInput {
+                viewport_id: child,
+                screen_rect: Some(h.ctx.content_rect()),
+                ..Default::default()
+            };
+            input.viewports.insert(
+                child,
+                egui::ViewportInfo {
+                    parent: Some(egui::ViewportId::ROOT),
+                    ..Default::default()
+                },
+            );
+            h.ctx
+                .run_ui(input, |ui| {
+                    egui::Area::new(egui::Id::unique("breadcrumb_wheel_child_area"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(egui::Pos2::ZERO)
+                        .show(ui.ctx(), |ui| {
+                            ui.allocate_space(egui::vec2(1100.0, 614.0));
+                        });
+                })
+                .drop_without_applying_deltas();
+        }
+        // Standalone deferred passes leave Memory selected on the child,
+        // while Context has popped its viewport stack back to ROOT.
+        assert_eq!(h.ctx.viewport_id(), egui::ViewportId::ROOT);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert!(egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).is_some());
+        let point = h
+            .ctx
+            .input_for(egui::ViewportId::ROOT, |input| input.pointer.hover_pos())
+            .unwrap();
+        assert_ne!(h.ctx.layer_id_at(point), Some(row.layer_id));
+        inject_wheel(&mut h, egui::MouseWheelUnit::Line, -1.0);
+        assert!((menu_scroll(&h).0 - 5.0 * stride).abs() < 0.02);
+        assert!(!h.state().wheel_after);
+    }
+
+    #[test]
+    fn breadcrumb_menu_line_wheel_uses_final_batch_pointer_before_or_after_wheel() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for wheel_first in [false, true] {
+            for finish_inside in [false, true] {
+                let (mut h, _tx) = menu_fixture(300, false);
+                h.set_size(egui::vec2(1100.0, 614.0));
+                open_menu(&mut h);
+                h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(5);
+                let row = menu_row(&h, 0);
+                let stride = menu_row(&h, 1).rect.top() - row.rect.top();
+                let inside = row.rect.left_center() + egui::vec2(4.0, 0.0);
+                let outside = egui::pos2(1050.0, 590.0);
+                let (start, end) = if finish_inside {
+                    (outside, inside)
+                } else {
+                    (inside, outside)
+                };
+                h.hover_at(start);
+                h.run_steps(3);
+                let wheel = wheel_event(egui::MouseWheelUnit::Line, -1.0);
+                let movement = egui::Event::PointerMoved(end);
+                h.input_mut().events.extend(if wheel_first {
+                    [wheel, movement]
+                } else {
+                    [movement, wheel]
+                });
+                h.step();
+                h.run_steps(45);
+                let expected = if finish_inside { 5.0 * stride } else { 0.0 };
+                assert!(
+                    (menu_scroll(&h).0 - expected).abs() < 0.02,
+                    "wheel_first={wheel_first}, finish_inside={finish_inside}"
+                );
+                assert!(!h.state().wheel_after);
+            }
+        }
+    }
+
+    #[test]
+    fn breadcrumb_menu_page_wheel_uses_final_nested_target_for_whole_batch() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for finish_in_child in [false, true] {
+            let (mut h, _tx) = menu_fixture(300, false);
+            h.set_size(egui::vec2(1100.0, 614.0));
+            let child = PathBuf::from("root").join("child000");
+            let BreadcrumbListingState::Ready(ready) = &mut h
+                .state_mut()
+                .listings
+                .as_mut()
+                .unwrap()
+                .by_dir
+                .get_mut(&child)
+                .unwrap()
+                .state
+            else {
+                panic!("ready fixture")
+            };
+            ready.entries = (0..300)
+                .map(|row| BreadcrumbEntry {
+                    path: child.join(format!("leaf{row:03}.zip")),
+                    name: format!("leaf{row:03}.zip"),
+                    has_submenu: false,
+                })
+                .collect();
+            open_menu(&mut h);
+            h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(u32::MAX);
+            let parent_point = menu_row(&h, 0).rect.left_center() + egui::vec2(4.0, 0.0);
+            h.hover_at(parent_point);
+            h.run_steps(3);
+            let child_scroll =
+                |h: &Harness<'_, MenuFixture>| -> (f32, egui::Rect, std::ops::Range<usize>) {
+                    h.ctx
+                        .data(|data| {
+                            data.get_temp(egui::Id::unique(("breadcrumb_test_scroll", &child)))
+                        })
+                        .unwrap()
+                };
+            let parent_page = menu_scroll(&h).1.height();
+            let child_page = child_scroll(&h).1.height();
+            assert!(
+                (parent_page - child_page).abs() > 1.0,
+                "distinct page heights expose wrong ownership"
+            );
+            let child_point = child_scroll(&h).1.center();
+            let (start, end) = if finish_in_child {
+                (parent_point, child_point)
+            } else {
+                (child_point, parent_point)
+            };
+            h.hover_at(start);
+            h.run_steps(3);
+            h.input_mut().events.extend([
+                wheel_event(egui::MouseWheelUnit::Line, -1.0),
+                egui::Event::PointerMoved(end),
+                wheel_event(egui::MouseWheelUnit::Line, -1.0),
+            ]);
+            h.step();
+            h.run_steps(45);
+            let (expected_parent, expected_child) = if finish_in_child {
+                (0.0, 2.0 * child_page)
+            } else {
+                (2.0 * parent_page, 0.0)
+            };
+            assert!((menu_scroll(&h).0 - expected_parent).abs() < 0.02);
+            assert!((child_scroll(&h).0 - expected_child).abs() < 0.02);
+            assert!(!h.state().wheel_after);
+        }
+    }
+
+    fn wheel_close_fixture(kind: &str) -> Harness<'static, MenuFixture> {
+        let (listings, _tx) = menu_listings(300, false);
+        let parts = if kind == "overflow" {
+            (0..80)
+                .map(|row| BreadcrumbSegment {
+                    path: PathBuf::from(format!("ancestor{row}")),
+                    name: format!("long ancestor {row:03}"),
+                    has_submenu: false,
+                })
+                .collect()
+        } else {
+            vec![BreadcrumbSegment {
+                path: PathBuf::from("root"),
+                name: "root".into(),
+                has_submenu: true,
+            }]
+        };
+        let entries: Vec<_> = (0..300).map(|row| format!("history {row:03}")).collect();
+        crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1100.0, 614.0))
+            .build_ui_state(
+                move |ui, fixture: &mut MenuFixture| {
+                    if ui
+                        .ctx()
+                        .data(|data| data.get_temp::<bool>(egui::Id::unique("wheel_test_hide_bar")))
+                        .unwrap_or(false)
+                    {
+                        egui::Popup::close_all(ui.ctx());
+                    } else {
+                        crate::ui_toolbar_layout::address_input(ui, None, true, |ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let width = ui.available_width()
+                                - crate::ui_history_field::BREADCRUMB_SUFFIX_WIDTH;
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(width, strip_height(ui)),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| draw_menu_fixture(ui, fixture),
+                            );
+                            let picked = crate::ui_history_field::show_button(
+                                ui,
+                                egui::Id::unique("folder_address_input"),
+                                &entries,
+                                crate::ui_history_field::HistoryFieldOptions {
+                                    min_popup_width: Some(560.0),
+                                    ..Default::default()
+                                },
+                            );
+                            if let Some(row) = picked {
+                                ui.ctx().data_mut(|data| {
+                                    data.insert_temp(
+                                        egui::Id::unique("wheel_test_history_pick"),
+                                        row,
+                                    )
+                                });
+                            }
+                        });
+                    }
+                    // Actual background ScrollArea: immediate menu movement
+                    // must leave no queued page to advance this offset.
+                    let delivered = ui.input(|input| {
+                        (
+                            input.smooth_scroll_delta.y,
+                            input
+                                .events
+                                .iter()
+                                .any(|event| matches!(event, egui::Event::MouseWheel { .. })),
+                        )
+                    });
+                    let output = egui::ScrollArea::vertical()
+                        .id_salt("wheel_test_background")
+                        // Output::inner_rect is measured before auto-shrink.
+                        // Keep its full viewport as the actual wheel hit rect,
+                        // rather than shrinking the hit area to label width.
+                        .auto_shrink([false, false])
+                        .max_height(ui.available_height())
+                        .show_rows(ui, 20.0, 300, |ui, rows| {
+                            for row in rows {
+                                ui.label(format!("background {row:03}"));
+                            }
+                        });
+                    let hovered = ui.rect_contains_pointer(output.inner_rect);
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique("wheel_test_background"),
+                            (output.state.clamped_offset().y, output.inner_rect),
+                        );
+                        data.insert_temp(
+                            egui::Id::unique("wheel_test_background_input"),
+                            (delivered.0, delivered.1, hovered),
+                        );
+                    });
+                },
+                MenuFixture {
+                    segments: parts,
+                    listings: Some(listings),
+                    picked: Vec::new(),
+                    calls_on_ui: 0,
+                    wheel_after: false,
+                    bar_top: 0.0,
+                },
+            )
+    }
+
+    fn click_wheel_test_point(h: &mut Harness<'_, MenuFixture>, point: egui::Pos2) {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: point,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+    }
+
+    #[test]
+    fn breadcrumb_menus_line_wheel_leaves_no_tail_on_all_close_routes() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for kind in ["candidate", "overflow", "history"] {
+            for close in [
+                "row", "escape", "outside", "toggle", "switch", "location", "hidden",
+            ] {
+                let mut h = wheel_close_fixture(kind);
+                let opener = match kind {
+                    "candidate" => "子の場所: root",
+                    "overflow" => "…",
+                    _ => "入力履歴",
+                };
+                h.get_by_label(opener).click();
+                h.run_steps(3);
+                h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(u32::MAX);
+                let target = |h: &Harness<'_, MenuFixture>| {
+                    let open =
+                        egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).unwrap();
+                    *h.ctx
+                        .plugin::<MenuWheelInput>()
+                        .lock()
+                        .targets
+                        .iter()
+                        .find(|target| target.layer.id == open)
+                        .unwrap()
+                };
+                let menu = target(&h);
+                let row_point = egui::pos2(menu.rect.left() + 20.0, menu.rect.center().y);
+                h.hover_at(row_point);
+                h.run_steps(3);
+                h.event(wheel_event(egui::MouseWheelUnit::Line, -1.0));
+                h.step();
+                assert!(
+                    (target(&h).offset - menu.rect.height()).abs() < 0.02,
+                    "kind={kind}, close={close}: the whole page must move in the input pass"
+                );
+                // The input pass already applied the whole page. Advancing a
+                // copy of egui input must produce no residual movement.
+                let options = h.ctx.options(|options| options.input_options);
+                let projected = h.ctx.input(Clone::clone).begin_pass(
+                    egui::RawInput {
+                        screen_rect: Some(h.ctx.content_rect()),
+                        ..Default::default()
+                    },
+                    false,
+                    h.ctx.pixels_per_point(),
+                    options,
+                );
+                assert_eq!(
+                    projected.smooth_scroll_delta,
+                    egui::Vec2::ZERO,
+                    "kind={kind}, close={close}: Line must not create a tail"
+                );
+                let background = |h: &Harness<'_, MenuFixture>| -> (f32, egui::Rect) {
+                    h.ctx
+                        .data(|data| data.get_temp(egui::Id::unique("wheel_test_background")))
+                        .unwrap()
+                };
+                assert_eq!(
+                    background(&h).0,
+                    0.0,
+                    "kind={kind}, close={close}: background before close"
+                );
+                match close {
+                    "row" => {
+                        // Exercise the existing keyboard row-selection route.
+                        let expected_path = if kind == "history" {
+                            h.key_press(Key::ArrowDown);
+                            h.step();
+                            None
+                        } else {
+                            let (_, viewport, mut drawn) = if kind == "candidate" {
+                                menu_scroll(&h)
+                            } else {
+                                h.ctx
+                                    .data(|data| {
+                                        data.get_temp::<(f32, egui::Rect, std::ops::Range<usize>)>(
+                                            egui::Id::unique("breadcrumb_test_overflow_scroll"),
+                                        )
+                                    })
+                                    .unwrap()
+                            };
+                            // Offscreen ancestors retain their previous temp
+                            // rect. Restrict both menus to this pass's rows and
+                            // read the current response, including its clip.
+                            let (response, path) = drawn.find_map(|row| {
+                                let (response, path) = if kind == "candidate" {
+                                    (menu_row(&h, row), PathBuf::from("root").join(format!("child{row:03}")))
+                                } else {
+                                    let path = h.state().segments[row].path.clone();
+                                    let (id, _) = h.ctx.data(|data| data.get_temp::<(egui::Id, egui::Rect)>(
+                                        egui::Id::unique(("breadcrumb_test_overflow_row", &path)))).unwrap();
+                                    (h.ctx.read_response(id).unwrap(), path)
+                                };
+                                let visible = response.rect.intersect(response.interact_rect).intersect(viewport);
+                                (visible.contains(row_point) && response.sense.is_focusable())
+                                    .then_some((response, path))
+                            }).unwrap_or_else(|| panic!("kind={kind}, close={close}: no current visible focusable row at {row_point:?}"));
+                            assert!(
+                                viewport.contains_rect(response.rect),
+                                "kind={kind}, close={close}: chosen row must be fully visible"
+                            );
+                            h.ctx.memory_mut(|memory| memory.request_focus(response.id));
+                            assert_eq!(
+                                h.ctx.memory(|memory| memory.focused()),
+                                Some(response.id),
+                                "kind={kind}, close={close}: chosen row must own focus before Enter"
+                            );
+                            Some(path)
+                        };
+                        h.key_press(Key::Enter);
+                        h.step();
+                        if let Some(path) = expected_path {
+                            assert_eq!(
+                                h.state().picked.as_slice(),
+                                &[path],
+                                "kind={kind}, close={close}: Enter must choose the current visible row"
+                            );
+                        } else {
+                            assert!(
+                                h.ctx
+                                    .data(|data| data.get_temp::<usize>(egui::Id::unique(
+                                        "wheel_test_history_pick"
+                                    )))
+                                    .is_some(),
+                                "kind={kind}, close={close}: Enter must choose the history row"
+                            );
+                        }
+                    }
+                    "escape" => {
+                        h.key_press(Key::Escape);
+                        h.step();
+                    }
+                    "outside" => {
+                        let rect = background(&h).1;
+                        let point = if kind == "history" {
+                            rect.left_center() + egui::vec2(4.0, 0.0)
+                        } else {
+                            rect.right_center() - egui::vec2(20.0, 0.0)
+                        };
+                        click_wheel_test_point(&mut h, point);
+                    }
+                    "toggle" => {
+                        h.get_by_label(opener).click();
+                        h.step();
+                    }
+                    "switch" => {
+                        let next = if kind == "history" {
+                            "子の場所: root"
+                        } else {
+                            "入力履歴"
+                        };
+                        h.get_by_label(next).click();
+                        h.run_steps(3);
+                        let next_menu = target(&h);
+                        assert_ne!(
+                            menu.layer, next_menu.layer,
+                            "kind={kind}, close={close}: replacement layer"
+                        );
+                        h.hover_at(next_menu.rect.center());
+                        h.step();
+                        let offset = if kind == "history" {
+                            menu_scroll(&h).0
+                        } else {
+                            h.ctx
+                                .data(|data| {
+                                    data.get_temp::<(f32, egui::Rect, f32)>(
+                                        egui::Id::unique("folder_address_input")
+                                            .with("breadcrumb_history_scroll_test"),
+                                    )
+                                })
+                                .unwrap()
+                                .0
+                        };
+                        assert_eq!(
+                            offset, 0.0,
+                            "kind={kind}, close={close}: old page must not enter the replacement menu"
+                        );
+                        assert!(
+                            h.ctx
+                                .plugin::<MenuWheelInput>()
+                                .lock()
+                                .targets
+                                .iter()
+                                .all(|target| target.root_popup == next_menu.layer.id),
+                            "kind={kind}, close={close}: targets must belong to the replacement menu"
+                        );
+                        h.event(wheel_event(egui::MouseWheelUnit::Line, -1.0));
+                        h.step();
+                        assert!(
+                            (target(&h).offset - next_menu.rect.height()).abs() < 0.02,
+                            "kind={kind}, close={close}: the replacement menu must accept its own fresh page"
+                        );
+                        h.key_press(Key::Escape);
+                        h.step();
+                    }
+                    "location" => {
+                        egui::Popup::close_all(&h.ctx);
+                        h.state_mut().segments[0].name = "moved".into();
+                        h.step();
+                    }
+                    "hidden" => {
+                        h.ctx.data_mut(|data| {
+                            data.insert_temp(egui::Id::unique("wheel_test_hide_bar"), true)
+                        });
+                        h.step();
+                    }
+                    _ => unreachable!(),
+                }
+                assert!(
+                    egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).is_none(),
+                    "kind={kind}, close={close}"
+                );
+                let point = background(&h).1.center();
+                h.hover_at(point);
+                h.step();
+                h.run_steps(45);
+                assert_eq!(
+                    background(&h).0,
+                    0.0,
+                    "kind={kind}, close={close}: background received old page"
+                );
+                if close == "escape" {
+                    h.event(wheel_event(egui::MouseWheelUnit::Point, -4.0));
+                    h.step();
+                    let (delta, raw, hovered): (f32, bool, bool) = h
+                        .ctx
+                        .data(|data| data.get_temp(egui::Id::unique("wheel_test_background_input")))
+                        .unwrap();
+                    assert!(
+                        delta < 0.0 && raw && hovered,
+                        "kind={kind}, close={close}: fresh Point must reach the visible background before ScrollArea consumes it"
+                    );
+                    assert!(
+                        (background(&h).0 - 4.0).abs() < 0.02,
+                        "kind={kind}, close={close}: immediate fresh Point offset"
+                    );
+                    h.run_steps(45);
+                    assert!(
+                        (background(&h).0 - 4.0).abs() < 0.02,
+                        "kind={kind}, close={close}: fresh background input must still work"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn breadcrumb_menu_line_wheel_uses_injected_rows_or_visible_page() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for lines in [0, 1, 3, 7, u32::MAX] {
+            let (mut h, _tx) = menu_fixture(300, false);
+            h.set_size(egui::vec2(1100.0, 614.0));
+            open_menu(&mut h);
+            h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(lines);
+            let row = menu_row(&h, 0);
+            let point = if lines == 7 {
+                h.get_by_role(egui::accesskit::Role::ScrollBar)
+                    .rect()
+                    .center()
+            } else {
+                row.rect.left_center() + egui::vec2(4.0, 0.0)
+            };
+            h.hover_at(point);
+            h.run_steps(3);
+            let (before, viewport, _) = menu_scroll(&h);
+            let stride = menu_row(&h, 1).rect.top() - row.rect.top();
+            let expected = if lines == u32::MAX {
+                viewport.height()
+            } else {
+                lines as f32 * stride
+            };
+            h.event(wheel_event(egui::MouseWheelUnit::Line, -1.0));
+            h.step();
+            assert!(
+                (menu_scroll(&h).0 - before - expected).abs() < 0.02,
+                "lines={lines}, offset={}, expected={expected}",
+                menu_scroll(&h).0
+            );
+            let immediate = menu_scroll(&h).0;
+            h.run_steps(45);
+            assert_eq!(
+                menu_scroll(&h).0,
+                immediate,
+                "Line must have no smoothing tail"
+            );
+            assert!(!h.state().wheel_after);
+            assert_eq!(h.state().calls_on_ui, 0);
+        }
+    }
+
+    #[test]
+    fn breadcrumb_menu_point_wheel_is_independent_of_os_lines() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for lines in [0, 7, u32::MAX] {
+            let (mut h, _tx) = menu_fixture(300, false);
+            h.set_size(egui::vec2(1100.0, 614.0));
+            open_menu(&mut h);
+            h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(lines);
+            h.hover_at(menu_row(&h, 0).rect.left_center() + egui::vec2(4.0, 0.0));
+            h.run_steps(3);
+            inject_wheel(&mut h, egui::MouseWheelUnit::Point, -37.0);
+            assert!((menu_scroll(&h).0 - 37.0).abs() < 0.02);
+            assert!(!h.state().wheel_after);
+        }
+    }
+
+    #[test]
+    fn breadcrumb_menu_wheel_modifier_axes_match_egui_for_line_and_point() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for unit in [egui::MouseWheelUnit::Line, egui::MouseWheelUnit::Point] {
+            for (delta, modifiers, vertical) in [
+                (egui::vec2(-1.0, 0.0), egui::Modifiers::NONE, 0.0),
+                (egui::vec2(0.0, -1.0), egui::Modifiers::SHIFT, 0.0),
+                (egui::vec2(-2.0, -1.0), egui::Modifiers::SHIFT, 0.0),
+                (egui::vec2(-1.0, 0.0), egui::Modifiers::ALT, -1.0),
+                (egui::vec2(0.0, -1.0), egui::Modifiers::ALT, -1.0),
+                (egui::vec2(-2.0, -1.0), egui::Modifiers::ALT, -3.0),
+                (
+                    egui::vec2(-2.0, -1.0),
+                    egui::Modifiers::SHIFT | egui::Modifiers::ALT,
+                    -1.0,
+                ),
+                (egui::vec2(-2.0, -1.0), egui::Modifiers::NONE, -1.0),
+            ] {
+                let (mut h, _tx) = menu_fixture(300, false);
+                h.set_size(egui::vec2(1100.0, 614.0));
+                assert!(!h.ctx.global_style().always_scroll_the_only_direction);
+                open_menu(&mut h);
+                h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(3);
+                let row = menu_row(&h, 0);
+                let stride = menu_row(&h, 1).rect.top() - row.rect.top();
+                h.hover_at(row.rect.left_center() + egui::vec2(4.0, 0.0));
+                h.run_steps(3);
+                h.ctx.on_begin_pass(
+                    "observe breadcrumb wheel axes",
+                    Arc::new(|ctx| {
+                        let wheel_left = ctx.input(|input| {
+                            input
+                                .events
+                                .iter()
+                                .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                        });
+                        ctx.data_mut(|data| {
+                            data.insert_temp(egui::Id::unique("wheel_axis_raw_left"), wheel_left)
+                        });
+                    }),
+                );
+                h.event(egui::Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                h.step();
+                let wheel_left = h
+                    .ctx
+                    .data(|data| data.get_temp::<bool>(egui::Id::unique("wheel_axis_raw_left")))
+                    .unwrap();
+                assert_eq!(
+                    wheel_left,
+                    unit == egui::MouseWheelUnit::Point || vertical == 0.0,
+                    "zero-y Line and Point input must remain with egui"
+                );
+                let scale = if unit == egui::MouseWheelUnit::Line {
+                    3.0 * stride
+                } else {
+                    1.0
+                };
+                let expected = -vertical * scale;
+                assert!(
+                    (menu_scroll(&h).0 - expected).abs() < 0.02,
+                    "unit={unit:?}, delta={delta:?}, modifiers={modifiers:?}"
+                );
+                h.run_steps(45);
+                assert!((menu_scroll(&h).0 - expected).abs() < 0.02);
+            }
+        }
+    }
+
+    #[test]
+    fn breadcrumb_menu_line_wheel_request_discard_does_not_apply_twice() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(300, false);
+        h.set_size(egui::vec2(1100.0, 614.0));
+        open_menu(&mut h);
+        h.ctx
+            .options_mut(|options| options.max_passes = 2.try_into().unwrap());
+        h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(3);
+        let row = menu_row(&h, 0);
+        let stride = menu_row(&h, 1).rect.top() - row.rect.top();
+        h.hover_at(row.rect.left_center() + egui::vec2(4.0, 0.0));
+        h.run_steps(3);
+        h.ctx.on_end_pass(
+            "repass breadcrumb wheel",
+            Arc::new(|ctx| {
+                if !ctx
+                    .data(|data| data.get_temp::<bool>(egui::Id::unique("wheel_repass_armed")))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let offset = ctx
+                    .data(|data| {
+                        data.get_temp::<(f32, egui::Rect, std::ops::Range<usize>)>(
+                            egui::Id::unique(("breadcrumb_test_scroll", Path::new("root"))),
+                        )
+                    })
+                    .unwrap()
+                    .0;
+                ctx.data_mut(|data| {
+                    let id = egui::Id::unique("wheel_repass_offsets");
+                    let mut offsets = data.get_temp::<Vec<f32>>(id).unwrap_or_default();
+                    offsets.push(offset);
+                    data.insert_temp(id, offsets);
+                });
+                if ctx.current_pass_index() == 0 {
+                    ctx.request_discard("test immediate breadcrumb wheel replay");
+                }
+            }),
+        );
+        h.ctx
+            .data_mut(|data| data.insert_temp(egui::Id::unique("wheel_repass_armed"), true));
+        h.event(wheel_event(egui::MouseWheelUnit::Line, -1.0));
+        h.step();
+        h.ctx
+            .data_mut(|data| data.insert_temp(egui::Id::unique("wheel_repass_armed"), false));
+        assert_eq!(h.output().platform_output.num_completed_passes, 2);
+        let offsets = h
+            .ctx
+            .data(|data| data.get_temp::<Vec<f32>>(egui::Id::unique("wheel_repass_offsets")))
+            .unwrap();
+        assert_eq!(offsets.len(), 2);
+        for offset in offsets {
+            assert!((offset - 3.0 * stride).abs() < 0.02);
+        }
+        h.run_steps(45);
+        assert!((menu_scroll(&h).0 - 3.0 * stride).abs() < 0.02);
+    }
+
+    #[test]
+    fn breadcrumb_menu_line_wheel_preserves_reveal_and_clamps() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(300, false);
+        h.set_size(egui::vec2(1100.0, 614.0));
+        open_menu(&mut h);
+        h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(3);
+        let row = menu_row(&h, 0);
+        let stride = menu_row(&h, 1).rect.top() - row.rect.top();
+        h.hover_at(row.rect.left_center() + egui::vec2(4.0, 0.0));
+        h.run_steps(3);
+        let BreadcrumbListingState::Ready(ready) = &mut h
+            .state_mut()
+            .listings
+            .as_mut()
+            .unwrap()
+            .by_dir
+            .get_mut(Path::new("root"))
+            .unwrap()
+            .state
+        else {
+            panic!("ready fixture")
+        };
+        ready.scroll.scroll_offset = Some(40.0 * stride);
+        h.event(wheel_event(egui::MouseWheelUnit::Line, -1.0));
+        h.step();
+        assert!((menu_scroll(&h).0 - 43.0 * stride).abs() < 0.02);
+        h.event(wheel_event(egui::MouseWheelUnit::Line, -1000.0));
+        h.step();
+        let layout = scroll_layout(&h, Path::new("root"));
+        assert!((menu_scroll(&h).0 - (layout.content.y - layout.inner.height())).abs() < 0.02);
+        h.event(wheel_event(egui::MouseWheelUnit::Line, 1000.0));
+        h.step();
+        assert_eq!(menu_scroll(&h).0, 0.0);
+    }
+
+    #[test]
+    fn breadcrumb_menu_line_wheel_overlapping_submenu_uses_deepest_target() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(300, false);
+        h.set_size(egui::vec2(640.0, 614.0));
+        let child = PathBuf::from("root").join("child000");
+        let BreadcrumbListingState::Ready(ready) = &mut h
+            .state_mut()
+            .listings
+            .as_mut()
+            .unwrap()
+            .by_dir
+            .get_mut(&child)
+            .unwrap()
+            .state
+        else {
+            panic!("ready fixture")
+        };
+        ready.entries = (0..300)
+            .map(|row| BreadcrumbEntry {
+                path: child.join(format!("leaf{row:03}.zip")),
+                name: format!("leaf{row:03}.zip"),
+                has_submenu: false,
+            })
+            .collect();
+        open_menu(&mut h);
+        h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(7);
+        h.hover_at(menu_row(&h, 0).rect.left_center() + egui::vec2(4.0, 0.0));
+        h.run_steps(3);
+        let child_scroll =
+            |h: &Harness<'_, MenuFixture>| -> (f32, egui::Rect, std::ops::Range<usize>) {
+                h.ctx
+                    .data(|data| {
+                        data.get_temp(egui::Id::unique(("breadcrumb_test_scroll", &child)))
+                    })
+                    .unwrap()
+            };
+        let overlap = menu_scroll(&h).1.intersect(child_scroll(&h).1);
+        assert!(
+            overlap.width() > 20.0 && overlap.height() > 20.0,
+            "real parent/child overlap required"
+        );
+        let stride = path_row(&h, &child.join("leaf001.zip")).rect.top()
+            - path_row(&h, &child.join("leaf000.zip")).rect.top();
+        h.hover_at(overlap.center());
+        h.run_steps(3);
+        h.event(wheel_event(egui::MouseWheelUnit::Line, -1.0));
+        h.step();
+        assert!((child_scroll(&h).0 - 7.0 * stride).abs() < 0.02);
+        assert_eq!(menu_scroll(&h).0, 0.0);
+        assert!(!h.state().wheel_after);
+    }
+
+    #[test]
+    fn breadcrumb_menus_hidden_with_pointer_move_preserve_fresh_background_wheel() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for kind in ["candidate", "overflow", "history"] {
+            for fresh_wheel in [false, true] {
+                let mut h = wheel_close_fixture(kind);
+                let opener = match kind {
+                    "candidate" => "子の場所: root",
+                    "overflow" => "…",
+                    _ => "入力履歴",
+                };
+                h.get_by_label(opener).click();
+                h.run_steps(3);
+                h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(u32::MAX);
+                let open =
+                    egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).unwrap();
+                let menu = *h
+                    .ctx
+                    .plugin::<MenuWheelInput>()
+                    .lock()
+                    .targets
+                    .iter()
+                    .find(|target| target.layer.id == open)
+                    .unwrap();
+                h.hover_at(egui::pos2(menu.rect.left() + 20.0, menu.rect.center().y));
+                h.run_steps(3);
+                h.event(wheel_event(egui::MouseWheelUnit::Line, -1.0));
+                h.step();
+                let background = |h: &Harness<'_, MenuFixture>| -> (f32, egui::Rect) {
+                    h.ctx
+                        .data(|data| data.get_temp(egui::Id::unique("wheel_test_background")))
+                        .unwrap()
+                };
+                let rect = background(&h).1;
+                let point = if kind == "history" {
+                    rect.left_center() + egui::vec2(4.0, 0.0)
+                } else {
+                    rect.right_center() - egui::vec2(20.0, 0.0)
+                };
+                assert!(!menu.rect.contains(point));
+                h.ctx.data_mut(|data| {
+                    data.insert_temp(egui::Id::unique("wheel_test_hide_bar"), true)
+                });
+                h.input_mut().events.push(egui::Event::PointerMoved(point));
+                if fresh_wheel {
+                    h.input_mut()
+                        .events
+                        .push(wheel_event(egui::MouseWheelUnit::Line, -1.0));
+                }
+                h.step();
+                if fresh_wheel {
+                    let (delta, raw, hovered): (f32, bool, bool) = h
+                        .ctx
+                        .data(|data| data.get_temp(egui::Id::unique("wheel_test_background_input")))
+                        .unwrap();
+                    assert!(
+                        delta < 0.0 && raw && hovered,
+                        "fresh Line must reach the visible background in the hide pass"
+                    );
+                }
+                h.run_steps(45);
+                let expected = if fresh_wheel {
+                    h.ctx
+                        .options(|options| options.input_options.line_scroll_speed)
+                } else {
+                    0.0
+                };
+                assert!(
+                    (background(&h).0 - expected).abs() < 0.02,
+                    "kind={kind}, fresh_wheel={fresh_wheel}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn breadcrumb_menu_unshown_line_movement_is_not_replayed_after_reopen() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = wheel_close_fixture("candidate");
+        h.get_by_label("子の場所: root").click();
+        h.run_steps(3);
+        h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(u32::MAX);
+        let rect = menu_scroll(&h).1;
+        h.hover_at(egui::pos2(rect.left() + 20.0, rect.center().y));
+        h.run_steps(3);
+        h.ctx
+            .data_mut(|data| data.insert_temp(egui::Id::unique("wheel_test_hide_bar"), true));
+        h.event(wheel_event(egui::MouseWheelUnit::Line, -1.0));
+        h.step();
+        h.ctx
+            .data_mut(|data| data.insert_temp(egui::Id::unique("wheel_test_hide_bar"), false));
+        h.step();
+        h.get_by_label("子の場所: root").click();
+        h.run_steps(3);
+        assert_eq!(menu_scroll(&h).0, 0.0);
+        assert!(h.ctx.plugin::<MenuWheelInput>().lock().pending.is_none());
+        let (background, _): (f32, egui::Rect) = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::unique("wheel_test_background")))
+            .unwrap();
+        assert_eq!(background, 0.0);
+    }
+
+    #[test]
+    fn breadcrumb_menu_zoom_wheel_stays_with_egui() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(300, false);
+        h.set_size(egui::vec2(1100.0, 614.0));
+        open_menu(&mut h);
+        h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(7);
+        h.hover_at(menu_row(&h, 0).rect.left_center() + egui::vec2(4.0, 0.0));
+        h.run_steps(3);
+        let mut event = wheel_event(egui::MouseWheelUnit::Line, -1.0);
+        if let egui::Event::MouseWheel { modifiers, .. } = &mut event {
+            *modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        }
+        h.event(event);
+        h.step();
+        assert_ne!(h.ctx.input(|input| input.zoom_delta()), 1.0);
+        assert_eq!(menu_scroll(&h).0, 0.0);
+        assert!(h.ctx.plugin::<MenuWheelInput>().lock().pending.is_none());
+    }
+
+    #[test]
+    fn breadcrumb_menu_line_wheel_only_scrolls_hovered_nested_menu() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(300, false);
+        h.set_size(egui::vec2(1100.0, 614.0));
+        let child = PathBuf::from("root").join("child000");
+        let BreadcrumbListingState::Ready(ready) = &mut h
+            .state_mut()
+            .listings
+            .as_mut()
+            .unwrap()
+            .by_dir
+            .get_mut(&child)
+            .unwrap()
+            .state
+        else {
+            panic!("ready fixture")
+        };
+        ready.entries = (0..300)
+            .map(|row| BreadcrumbEntry {
+                path: child.join(format!("leaf{row:03}.zip")),
+                name: format!("leaf{row:03}.zip"),
+                has_submenu: false,
+            })
+            .collect();
+        open_menu(&mut h);
+        h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(4);
+        let parent_row = menu_row(&h, 0);
+        let parent_stride = menu_row(&h, 1).rect.top() - parent_row.rect.top();
+        h.hover_at(parent_row.rect.center());
+        h.run_steps(3);
+        let child_scroll =
+            |h: &Harness<'_, MenuFixture>| -> (f32, egui::Rect, std::ops::Range<usize>) {
+                h.ctx
+                    .data(|data| {
+                        data.get_temp(egui::Id::unique(("breadcrumb_test_scroll", &child)))
+                    })
+                    .unwrap()
+            };
+        let stride = path_row(&h, &child.join("leaf001.zip")).rect.top()
+            - path_row(&h, &child.join("leaf000.zip")).rect.top();
+        h.hover_at(child_scroll(&h).1.center());
+        h.run_steps(3);
+        let parent_before = menu_scroll(&h).0;
+        inject_wheel(&mut h, egui::MouseWheelUnit::Line, -1.0);
+        assert!((child_scroll(&h).0 - 4.0 * stride).abs() < 0.02);
+        assert_eq!(menu_scroll(&h).0, parent_before);
+        assert!(!h.state().wheel_after);
+        h.hover_at(parent_row.rect.left_center() + egui::vec2(4.0, 0.0));
+        h.run_steps(3);
+        inject_wheel(&mut h, egui::MouseWheelUnit::Line, -1.0);
+        assert!((menu_scroll(&h).0 - parent_before - 4.0 * parent_stride).abs() < 0.02);
+        assert!(!h.state().wheel_after);
+    }
+
+    #[test]
+    fn breadcrumb_overflow_line_wheel_uses_rows_and_keeps_point_input_in_mixed_batch() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let parts: Vec<_> = (0..80)
+            .map(|row| BreadcrumbSegment {
+                path: PathBuf::from(format!("ancestor{row}")),
+                name: format!("long ancestor {row:03}"),
+                has_submenu: false,
+            })
+            .collect();
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(300.0, 400.0))
+            .build_ui_state(
+                draw_menu_fixture,
+                MenuFixture {
+                    segments: parts,
+                    listings: None,
+                    picked: Vec::new(),
+                    calls_on_ui: 0,
+                    wheel_after: false,
+                    bar_top: 0.0,
+                },
+            );
+        h.get_by_label("…").click();
+        h.run_steps(3);
+        let target = h.ctx.plugin::<MenuWheelInput>().lock().targets[0];
+        h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(5);
+        h.hover_at(target.rect.center());
+        h.run_steps(3);
+        h.input_mut().events.extend(
+            [egui::MouseWheelUnit::Line, egui::MouseWheelUnit::Point].map(|unit| {
+                egui::Event::MouseWheel {
+                    unit,
+                    delta: egui::vec2(0.0, -1.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                }
+            }),
+        );
+        h.step();
+        h.run_steps(45);
+        let (offset, _, _): (f32, egui::Rect, std::ops::Range<usize>) = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::unique("breadcrumb_test_overflow_scroll")))
+            .unwrap();
+        assert!((offset - 5.0 * target.row_stride - 1.0).abs() < 0.02);
+        assert!(!h.state().wheel_after);
+    }
+
+    #[test]
+    fn breadcrumb_menu_wheel_does_not_change_ordinary_menu_wheel() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = crate::test_ui::builder()
+            .with_size(egui::vec2(1000.0, 614.0))
+            .build_ui(|ui| {
+                ui.menu_button("ordinary menu", |ui| {
+                    let output = egui::ScrollArea::vertical().max_height(200.0).show_rows(
+                        ui,
+                        20.0,
+                        100,
+                        |ui, rows| {
+                            for row in rows {
+                                ui.label(format!("ordinary row {row:03}"));
+                            }
+                        },
+                    );
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique("ordinary_scroll_test"),
+                            output.state.clamped_offset().y,
+                        )
+                    });
+                });
+            });
+        h.ctx.add_plugin(MenuWheelInput {
+            lines_override: Some(9),
+            ..Default::default()
+        });
+        h.get_by_label("ordinary menu").click();
+        h.run_steps(3);
+        h.hover_at(h.get_by_label("ordinary row 000").rect().center());
+        h.run_steps(3);
+        inject_wheel(&mut h, egui::MouseWheelUnit::Line, -1.0);
+        let offset = h
+            .ctx
+            .data(|data| data.get_temp::<f32>(egui::Id::unique("ordinary_scroll_test")))
+            .unwrap();
+        assert!(
+            (offset
+                - h.ctx
+                    .options(|options| options.input_options.line_scroll_speed))
+            .abs()
+                < 0.02
+        );
     }
 
     #[test]

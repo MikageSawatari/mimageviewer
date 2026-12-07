@@ -147,7 +147,7 @@ pub(crate) fn show_button(
                                 ui,
                                 response.interact_rect.bottom(),
                             );
-                        crate::ui_main::address_breadcrumb::menu_scroll_area(
+                        let output = crate::ui_main::address_breadcrumb::menu_scroll_area(
                             ui,
                             entries.len(),
                             row_height,
@@ -182,6 +182,20 @@ pub(crate) fn show_button(
                                     ui.close();
                                 }
                             }
+                        });
+                        crate::ui_main::address_breadcrumb::record_menu_scroll(
+                            ui, row_height, 0, &output,
+                        );
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(
+                                owner.with("breadcrumb_history_scroll_test"),
+                                (
+                                    output.state.clamped_offset().y,
+                                    output.inner_rect,
+                                    row_height + ui.spacing().item_spacing.y,
+                                ),
+                            )
                         });
                         ui.ctx().data_mut(|data| data.insert_temp(state_key, state));
                         consume_wheel(ui.ctx());
@@ -228,6 +242,128 @@ pub(crate) fn show_button(
 mod breadcrumb_button_tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn breadcrumb_history_line_wheel_cancels_pending_reveal_animation() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let owner = Id::unique("breadcrumb_history_wheel_reveal_test");
+        let entries: Vec<_> = (0..300).map(|row| format!("history {row:03}")).collect();
+        let mut h = crate::test_ui::builder()
+            .with_size(egui::vec2(800.0, 360.0))
+            .with_context_setup(|ctx| {
+                crate::ime_focus::install_ime_input_policy(ctx);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
+            .build_ui(move |ui| {
+                show_button(ui, owner, &entries, HistoryFieldOptions::default());
+            });
+        h.get_by_label("入力履歴").click();
+        h.run_steps(3);
+        h.ctx
+            .plugin::<crate::ui_main::address_breadcrumb::MenuWheelInput>()
+            .lock()
+            .lines_override = Some(3);
+        for _ in 0..40 {
+            h.key_press(Key::ArrowDown);
+            h.step();
+        }
+        let scroll = |h: &Harness<'_, ()>| -> (f32, egui::Rect, f32) {
+            h.ctx
+                .data(|data| data.get_temp(owner.with("breadcrumb_history_scroll_test")))
+                .unwrap()
+        };
+        h.hover_at(scroll(&h).1.center());
+        h.step();
+        let (before, _, stride) = scroll(&h);
+        assert!(
+            before > 0.0,
+            "keyboard must actually have scrolled the menu"
+        );
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.step();
+        let expected = before + 3.0 * stride;
+        assert!((scroll(&h).0 - expected).abs() < 0.02);
+        h.run_steps(45);
+        assert!(
+            (scroll(&h).0 - expected).abs() < 0.02,
+            "a previous reveal animation must not pull back the explicit wheel offset"
+        );
+    }
+
+    #[test]
+    fn breadcrumb_history_wheel_uses_os_rows_or_page_and_preserves_points() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for (unit, lines) in [
+            (egui::MouseWheelUnit::Line, 6),
+            (egui::MouseWheelUnit::Line, u32::MAX),
+            (egui::MouseWheelUnit::Point, 6),
+        ] {
+            let owner = Id::unique("breadcrumb_history_wheel_test");
+            let entries: Vec<_> = (0..300).map(|row| format!("history {row:03}")).collect();
+            let mut h = crate::test_ui::builder()
+                .with_size(egui::vec2(800.0, 360.0))
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui_state(
+                    move |ui, wheel_after: &mut bool| {
+                        show_button(ui, owner, &entries, HistoryFieldOptions::default());
+                        *wheel_after = ui.input(|input| {
+                            input.smooth_scroll_delta != egui::Vec2::ZERO
+                                || input
+                                    .events
+                                    .iter()
+                                    .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                        });
+                    },
+                    false,
+                );
+            h.get_by_label("入力履歴").click();
+            h.run_steps(3);
+            h.ctx
+                .plugin::<crate::ui_main::address_breadcrumb::MenuWheelInput>()
+                .lock()
+                .lines_override = Some(lines);
+            let scroll = |h: &Harness<'_, bool>| -> (f32, egui::Rect, f32) {
+                h.ctx
+                    .data(|data| data.get_temp(owner.with("breadcrumb_history_scroll_test")))
+                    .unwrap()
+            };
+            let (before, viewport, stride) = scroll(&h);
+            let expected = if unit == egui::MouseWheelUnit::Point {
+                1.0
+            } else if lines == u32::MAX {
+                viewport.height()
+            } else {
+                lines as f32 * stride
+            };
+            h.hover_at(viewport.center());
+            h.run_steps(3);
+            h.event(egui::Event::MouseWheel {
+                unit,
+                delta: egui::vec2(0.0, -1.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            });
+            h.step();
+            if unit == egui::MouseWheelUnit::Line {
+                assert!(
+                    (scroll(&h).0 - before - expected).abs() < 0.02,
+                    "history Line movement must be immediate"
+                );
+            }
+            h.run_steps(45);
+            assert!((scroll(&h).0 - before - expected).abs() < 0.02);
+            assert!(!h.state());
+        }
+    }
 
     #[test]
     fn breadcrumb_history_ready_in_short_window_stays_below_bar_for_eight_passes() {
