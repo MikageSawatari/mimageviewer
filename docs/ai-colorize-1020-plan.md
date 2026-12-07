@@ -188,6 +188,9 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
   - `Failed`: 推論の失敗。サービスはその鍵を「失敗」としてメモリに記録し、同じ起動の中の同じ鍵の `submit` には即座に `Failed` を返す
     (失敗 → 再要求の輪を作らない。再起動でやり直す)。
   - `wait_blocking(&cancel)`: 書き出し用。slot の Condvar で待ち、`cancel` を見る。
+  - worker の正常終了・panic のどちらでも、外側の終了 guard が受付を `Closed(WorkerStopped)` にして、残る待ち行列・実行中の ticket を
+    `Cancelled` にする (モデルの失敗ではなく受付終了のため)。活動 lease は先に解放し、active を空にして Condvar・waker を通知する。
+    ログ 1 行で停止を知らせ、worker の再起動・再試行はしない。
 - 推論 (ort-trial `main.rs:303-391` を写す): `encode` → 20 step の Euler (shift 3、CFG 2.0、batch 2 = 条件あり / なし、タグは条件側だけ) →
   `decode (ink=1)`。step キャッシュ閾値 0.15・連続省略は 2 まで。乱数は**固定の種 0** の xorshift64* + Box-Muller (ort-trial `noise`)。
   同じ入力・同じタグなら同じ結果。出力はモデル解像度の RGB を u8 にしたもの (`AiColorizeResult { w, h, rgb }`)。
@@ -204,10 +207,11 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
   試し、**CPU は試さない**。最後の provider エラーを返す。`record_created_session` は通す。最適化 Level3・intra 4 は既存と同じ
   (試験で Level3 は問題なし)。寸法の固定 (free dimension override) は使わない (寸法ごとの作り直し 4〜5 秒と寸法の枠の状態を作らない。
   費用: 2 回目以降が約 3 割遅い、`report-2` §7.3)。
-- **ノードの配置**: ORT は DirectML の EP でも一部のノード (形の計算など) を CPU に置き得る。段 A の GPU 試験で配置のログを取り、
-  重い演算 (MatMulInteger・Conv 等) が DirectML に載ることを確かめる。`session.disable_cpu_ep_fallback` は付けても 5 グラフが
-  作れることを試験で確かめられた場合だけ付ける (付けられなければ理由を本書に記録する)。D2 の「CPU では実行しない」は
-  「CPU だけのセッションで推論しない」の意味で守る。
+- **ノードの配置**: 設計担当の段 A GPU 試験の報告では、MatMulIntegerToFloat・Conv・MatMul・LayerNormalization 等の重い演算は全て DirectML。
+  CPU に残るのは Concat・Slice・Gather・Squeeze・Reshape・Mul/Div/Add の一部・head の Gelu・decode の Einsum (6 個) 等の小さなノード。
+  DirectML に kernel が無いノードを含むため `session.disable_cpu_ep_fallback` は付けず、診断用の切り替えも削除する。
+  D2 の「CPU では実行しない」は「CPU だけのセッションで推論しない」の意味で守る。
+  同じ試験で `rgb.f32`・`rgb_cache.f32` との画素平均差はいずれも 0、cache ありで full=8・skipped=12 (設計担当の観測、実装担当は未実行)。
 - 読み込み: 最初の要求の取り出し時に 5 つまとめて読む (約 4〜5 秒、試験)。
 - **利用可否** (`AiColorizeAvailability { kind, revision }`、§4.3 の導出と revision から作る不変の値)。種別は `Ready` / `Checking` (アドオン走査中) /
   `NotInstalled` / `RemovalPending` / `DirectMlUnavailable(理由)` / `ModeRestricted` (AI 機能モードが「高画質」以外) / `Suspended` (リモート接続中)。
@@ -237,6 +241,7 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
 - 結果 (モデル解像度の RGB) を base の寸法へ双線形で拡大した値を `C`、base の画素の BT.709 輝度を `Y`、混ぜ具合を `m` とする。
   色差 `d = m × (C − Y(C))` (3 成分、`Y(d) = 0`)。出力は `out = Y + s × d`、`s` は「全成分が [0, 1] に収まる最大の値」(`0 ≤ s ≤ 1`)。
   `Y(out) = Y` が丸め誤差を除いて成り立ち、黒 (`Y = 0`) と白 (`Y = 1`) は `s = 0` で無彩色のまま残る (線・紙が色付かない)。
+- 混ぜ具合 0% も同じ式 (`d = 0`、`out = Y`) を使い、base がカラーでも無彩色の輝度を出す。元の RGB をそのまま返さない。
 - u8 への丸め誤差は各成分 0.5 階調以内、輝度の誤差 1 階調以内をテストの許容にする。透過はアルファを保つ (既存カラー化と同じ、
   `colorize.rs:571`)。
 - 同じ関数を表示・仕上げ・書き出し・代役 (サムネイル寸法) で使う (One Owner Per Spelling)。

@@ -1,5 +1,16 @@
 # アーキテクチャ概観
 
+## AI 着色の推論の核 (§1.1020 段 A、レビュー修正後の再検証待ち)
+
+`ai::sana_colorize` が入力の内容アドレス、5 項目のタグ、決定的な Sana v1 サンプラー、輝度を保つ色差合成を持つ。
+`SanaColorizeService` の単一 worker が 5 つの動的寸法 DirectML セッションを専有し、既存の `ModelSessions` の LRU には入れない。
+受付・待ち行列・相乗りを同じ所有者で確定し、終端結果は ticket が保持する。結果の再利用は 64 件のメモリ LRU と
+`cache/ai-colorize/` の可逆 WebP (上限 1 GiB) で行う。既存キャッシュ全削除の I/O worker はこの保存結果も削除する。
+全削除と保存・容量退去は共通の I/O mutex で直列化し、走査・退去中に外部で消えたファイルだけを飛ばして続ける。
+`sana_colorize_addon` が追加モデルの不変 snapshot と起動時確認・取得後の全 hash 検証・次回起動時の削除を所有する。
+App の計画・表示・UI・設定への接続は段 B 以降。実装範囲と残る検証は [計画](ai-colorize-1020-plan.md) と
+[作成ツール](../tools/sana_colorize_model/README.md) を参照。
+
 ## 動画アップスケールの失敗・復号・作業データの所有 (§1.984 / §1.1001)
 
 `video::upscale::paths` が manifest のファイル名による作業フォルダの所有判定を一元化する。

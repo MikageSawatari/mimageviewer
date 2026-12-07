@@ -1,0 +1,587 @@
+use super::*;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+enum Command {
+    Finish,
+    Fail,
+    Panic,
+    Boundary(Sender<bool>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Event {
+    Loaded,
+    Released,
+    Started(u8),
+}
+
+struct FakeRunner {
+    commands: Receiver<Command>,
+    events: Sender<Event>,
+    fail_load: bool,
+}
+
+impl SanaRunner for FakeRunner {
+    fn load_sessions(&mut self) -> Result<(), SessionLoadError> {
+        self.events.send(Event::Loaded).unwrap();
+        if self.fail_load {
+            Err(SessionLoadError::DirectMlUnavailable(
+                "fake provider failure".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+    fn release_sessions(&mut self) {
+        let _ = self.events.send(Event::Released);
+    }
+    fn infer(
+        &mut self,
+        input: &SanaInput,
+        _tags: AiColorizeTags,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<AiColorizeResult>, String> {
+        self.events.send(Event::Started(input.luma[0])).unwrap();
+        loop {
+            match self.commands.recv().unwrap() {
+                Command::Boundary(reply) => {
+                    let stop = cancelled();
+                    reply.send(stop).unwrap();
+                    if stop {
+                        return Ok(None);
+                    }
+                }
+                Command::Finish => {
+                    return Ok((!cancelled()).then(|| AiColorizeResult {
+                        w: input.w,
+                        h: input.h,
+                        rgb: vec![input.luma[0]; input.w * input.h * 3],
+                    }));
+                }
+                Command::Fail => return Err("fake inference failure".into()),
+                Command::Panic => panic!("injected Sana runner panic"),
+            }
+        }
+    }
+    fn step_counts(&self) -> (usize, usize) {
+        (12, 8)
+    }
+}
+
+struct Harness {
+    service: SanaColorizeService,
+    commands: Sender<Command>,
+    events: Receiver<Event>,
+    activity: Arc<AtomicUsize>,
+}
+
+impl Harness {
+    fn new(fail_load: bool) -> Self {
+        let (commands, rx) = mpsc::channel();
+        let (tx, events) = mpsc::channel();
+        let activity = Arc::new(AtomicUsize::new(0));
+        let service = SanaColorizeService::with_runner(
+            Box::new(FakeRunner {
+                commands: rx,
+                events: tx,
+                fail_load,
+            }),
+            None,
+            Arc::clone(&activity),
+        )
+        .unwrap();
+        Self {
+            service,
+            commands,
+            events,
+            activity,
+        }
+    }
+
+    fn submit(&self, value: u8, priority: Priority) -> AiColorizeTicket {
+        let input = input(value);
+        self.service.submit(
+            key(&input),
+            input,
+            AiColorizeTags::default(),
+            priority,
+            None,
+        )
+    }
+
+    fn expect(&self, event: Event) {
+        assert_eq!(self.events.recv().unwrap(), event);
+    }
+
+    fn begin(&self, value: u8) -> AiColorizeTicket {
+        let ticket = self.submit(value, Priority::Background);
+        self.expect(Event::Loaded);
+        self.expect(Event::Started(value));
+        ticket
+    }
+
+    fn finish(&self, ticket: &AiColorizeTicket) -> Arc<AiColorizeResult> {
+        self.commands.send(Command::Finish).unwrap();
+        ready(ticket)
+    }
+
+    fn boundary(&self) -> bool {
+        let (tx, rx) = mpsc::channel();
+        self.commands.send(Command::Boundary(tx)).unwrap();
+        rx.recv().unwrap()
+    }
+}
+
+fn input(value: u8) -> Arc<SanaInput> {
+    Arc::new(SanaInput {
+        w: 32,
+        h: 32,
+        luma: vec![value; 32 * 32],
+        digest: [value; 32],
+    })
+}
+
+fn key(input: &SanaInput) -> AiColorizeKey {
+    AiColorizeKey::new(
+        input,
+        AiColorizeTags::default(),
+        "sana-colorize-service-test",
+    )
+}
+
+fn ready(ticket: &AiColorizeTicket) -> Arc<AiColorizeResult> {
+    match ticket.wait_blocking(&AtomicBool::new(false)).unwrap() {
+        TicketState::Ready(result) => result,
+        state => panic!("expected Ready, got {state:?}"),
+    }
+}
+
+#[test]
+fn sana_colorize_lifo_fifo_and_shared_request() {
+    let h = Harness::new(false);
+    let first = h.begin(1);
+    let bg1 = h.submit(2, Priority::Background);
+    let bg2 = h.submit(3, Priority::Background);
+    let display1 = h.submit(4, Priority::Display);
+    let display2 = h.submit(5, Priority::Display);
+    let shared = h.submit(5, Priority::Display);
+    assert_eq!(display2.request_id, shared.request_id);
+    assert_eq!(h.service.pending_count(), 5);
+    h.finish(&first);
+    for (value, ticket) in [(5, &display2), (4, &display1), (2, &bg1), (3, &bg2)] {
+        h.expect(Event::Started(value));
+        h.finish(ticket);
+    }
+    assert!(Arc::ptr_eq(&ready(&display2), &ready(&shared)));
+    assert!(h.service.wait_idle_blocking(&AtomicBool::new(false)));
+    assert_eq!(h.activity.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn sana_colorize_active_coalescing_and_promote_background_to_display_head() {
+    let h = Harness::new(false);
+    let first = h.begin(10);
+    let active_join = h.submit(10, Priority::Display);
+    assert_eq!(first.request_id, active_join.request_id);
+    let older = h.submit(11, Priority::Background);
+    let promoted = h.submit(12, Priority::Background);
+    let display = h.submit(13, Priority::Display);
+    promoted.promote();
+    h.finish(&first);
+    for (value, ticket) in [(12, &promoted), (13, &display), (11, &older)] {
+        h.expect(Event::Started(value));
+        h.finish(ticket);
+    }
+    assert!(Arc::ptr_eq(&ready(&first), &ready(&active_join)));
+}
+
+#[test]
+fn sana_colorize_display_submit_promotes_existing_background_request() {
+    let h = Harness::new(false);
+    let first = h.begin(1);
+    let background = h.submit(2, Priority::Background);
+    let display = h.submit(3, Priority::Display);
+    let promoted = h.submit(2, Priority::Display);
+    assert_eq!(background.request_id, promoted.request_id);
+    h.finish(&first);
+    h.expect(Event::Started(2));
+    h.finish(&promoted);
+    h.expect(Event::Started(3));
+    h.finish(&display);
+    ready(&background);
+}
+
+#[test]
+fn sana_colorize_zero_subscribers_cancel_and_same_key_is_new_work() {
+    let h = Harness::new(false);
+    let first = h.begin(20);
+    let old_id = first.request_id;
+    drop(first);
+    assert!(h.boundary());
+    let replacement = h.submit(20, Priority::Display);
+    assert_ne!(old_id, replacement.request_id);
+    h.expect(Event::Started(20));
+    h.finish(&replacement);
+    let immediate = h.submit(20, Priority::Background);
+    assert!(matches!(immediate.state(), TicketState::Ready(_)));
+}
+
+#[test]
+fn sana_colorize_no_subscribers_before_boundary_cannot_be_revived_by_submit() {
+    let h = Harness::new(false);
+    let first = h.begin(21);
+    let old_id = first.request_id;
+    drop(first);
+    let replacement = h.submit(21, Priority::Background);
+    assert_ne!(old_id, replacement.request_id);
+    assert!(h.boundary());
+    h.expect(Event::Started(21));
+    h.finish(&replacement);
+}
+
+#[test]
+fn sana_colorize_abandoned_queued_request_is_discarded_without_runner() {
+    let h = Harness::new(false);
+    let first = h.begin(30);
+    let abandoned = h.submit(31, Priority::Display);
+    let old_id = abandoned.request_id;
+    drop(abandoned);
+    let replacement = h.submit(31, Priority::Background);
+    assert_ne!(replacement.request_id, old_id);
+    h.finish(&first);
+    h.expect(Event::Started(31));
+    h.finish(&replacement);
+    assert!(h.service.wait_idle_blocking(&AtomicBool::new(false)));
+    assert!(h.events.try_recv().is_err());
+}
+
+#[test]
+fn sana_colorize_failed_key_is_recorded_for_process_lifetime() {
+    let h = Harness::new(false);
+    let first = h.begin(40);
+    h.commands.send(Command::Fail).unwrap();
+    let failed = first.wait_blocking(&AtomicBool::new(false)).unwrap();
+    assert!(matches!(failed, TicketState::Failed(reason) if reason == "fake inference failure"));
+    let again = h.submit(40, Priority::Display);
+    assert!(matches!(again.state(), TicketState::Failed(_)));
+    assert!(h.service.wait_idle_blocking(&AtomicBool::new(false)));
+    assert_eq!(h.service.pending_count(), 0);
+    assert!(h.events.try_recv().is_err());
+}
+
+#[test]
+fn sana_colorize_admission_rejects_first_drains_then_waits_for_step_boundary() {
+    let h = Harness::new(false);
+    let first = h.begin(50);
+    let queued = h.submit(51, Priority::Display);
+    let remote = Admission::Suspended(SuspensionReason::Remote);
+    h.service.set_admission(remote.clone());
+    assert!(matches!(queued.state(), TicketState::Cancelled(reason) if reason == remote));
+    assert!(matches!(first.state(), TicketState::Waiting));
+    let late = h.submit(52, Priority::Display);
+    assert!(matches!(late.state(), TicketState::Rejected(reason) if reason == remote));
+    assert_eq!(h.service.pending_count(), 1);
+    assert_eq!(h.activity.load(Ordering::Acquire), 1);
+    assert!(h.boundary());
+    assert!(matches!(
+        first.wait_blocking(&AtomicBool::new(false)).unwrap(),
+        TicketState::Cancelled(_)
+    ));
+    assert!(h.service.wait_idle_blocking(&AtomicBool::new(false)));
+    assert_eq!(h.activity.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn sana_colorize_revision_changes_even_when_admission_kind_returns() {
+    let h = Harness::new(false);
+    assert_eq!(h.service.revision(), 0);
+    h.service.set_admission(Admission::Accepting);
+    assert_eq!(h.service.revision(), 0);
+    h.service
+        .set_admission(Admission::Closed(ClosedReason::ModeRestricted));
+    assert_eq!(h.service.revision(), 1);
+    h.service.set_admission(Admission::Accepting);
+    assert_eq!(h.service.revision(), 2);
+    h.service
+        .set_admission(Admission::Suspended(SuspensionReason::Remote));
+    h.service.set_admission(Admission::Accepting);
+    assert_eq!(h.service.revision(), 4);
+}
+
+#[test]
+fn sana_colorize_resume_before_cancel_boundary_does_not_reuse_old_ticket() {
+    let h = Harness::new(false);
+    let first = h.begin(55);
+    h.service
+        .set_admission(Admission::Suspended(SuspensionReason::Remote));
+    h.service.set_admission(Admission::Accepting);
+    let again = h.submit(55, Priority::Display);
+    assert_ne!(first.request_id, again.request_id);
+    assert!(h.boundary());
+    h.expect(Event::Started(55));
+    h.finish(&again);
+    assert!(matches!(first.state(), TicketState::Cancelled(_)));
+}
+
+#[test]
+fn sana_colorize_sessions_release_after_active_and_reload_on_next_request() {
+    let h = Harness::new(false);
+    let first = h.begin(60);
+    h.service.set_sessions_wanted(false);
+    assert!(!h.boundary()); // wanted=false does not cancel live work.
+    h.finish(&first);
+    h.expect(Event::Released);
+    h.service.set_sessions_wanted(true);
+    let second = h.submit(61, Priority::Display);
+    h.expect(Event::Loaded);
+    h.expect(Event::Started(61));
+    h.finish(&second);
+    h.service.set_sessions_wanted(false);
+    h.expect(Event::Released); // idle worker is woken to release immediately.
+}
+
+#[test]
+fn sana_colorize_closed_releases_sessions_even_when_wanted() {
+    let h = Harness::new(false);
+    let first = h.begin(62);
+    h.finish(&first);
+    h.service
+        .set_admission(Admission::Closed(ClosedReason::RemovalPending));
+    h.expect(Event::Released);
+    assert!(matches!(
+        h.submit(62, Priority::Display).state(),
+        TicketState::Rejected(_)
+    ));
+}
+
+#[test]
+fn sana_colorize_provider_failure_closes_and_cannot_be_reopened() {
+    let h = Harness::new(true);
+    let ticket = h.submit(70, Priority::Display);
+    h.expect(Event::Loaded);
+    assert!(matches!(
+        ticket.wait_blocking(&AtomicBool::new(false)).unwrap(),
+        TicketState::Cancelled(_)
+    ));
+    let unavailable = h.service.admission();
+    assert!(
+        matches!(&unavailable, Admission::Closed(ClosedReason::DirectMlUnavailable(reason)) if reason == "fake provider failure")
+    );
+    let revision = h.service.revision();
+    h.service.set_admission(Admission::Accepting);
+    assert_eq!(h.service.admission(), unavailable);
+    assert_eq!(h.service.revision(), revision);
+    assert!(matches!(
+        h.submit(71, Priority::Display).state(),
+        TicketState::Rejected(_)
+    ));
+    assert!(h.events.try_recv().is_err());
+}
+
+#[test]
+fn sana_colorize_model_load_failure_fails_key_without_closing_admission() {
+    struct BrokenModel(Arc<AtomicUsize>);
+    impl SanaRunner for BrokenModel {
+        fn load_sessions(&mut self) -> Result<(), SessionLoadError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(SessionLoadError::Failed("bad graph".into()))
+        }
+        fn release_sessions(&mut self) {
+            panic!("no completed sessions to release");
+        }
+        fn infer(
+            &mut self,
+            _: &SanaInput,
+            _: AiColorizeTags,
+            _: &mut dyn FnMut() -> bool,
+        ) -> Result<Option<AiColorizeResult>, String> {
+            panic!("no inference after a failed load");
+        }
+    }
+    let loads = Arc::new(AtomicUsize::new(0));
+    let service = SanaColorizeService::with_runner(
+        Box::new(BrokenModel(loads.clone())),
+        None,
+        Arc::new(AtomicUsize::new(0)),
+    )
+    .unwrap();
+    let source = input(72);
+    let submit = || {
+        service.submit(
+            key(&source),
+            source.clone(),
+            AiColorizeTags::default(),
+            Priority::Display,
+            None,
+        )
+    };
+    let ticket = submit();
+    assert!(
+        matches!(ticket.wait_blocking(&AtomicBool::new(false)).unwrap(), TicketState::Failed(reason) if reason == "bad graph")
+    );
+    assert!(matches!(submit().state(), TicketState::Failed(_)));
+    assert_eq!(loads.load(Ordering::Relaxed), 1);
+    assert_eq!(service.admission(), Admission::Accepting);
+}
+
+#[test]
+fn sana_colorize_ready_ticket_survives_memory_lru_eviction() {
+    let h = Harness::new(false);
+    let first = h.begin(80);
+    let result = h.finish(&first);
+    for value in 81..=145 {
+        let ticket = h.submit(value, Priority::Background);
+        h.expect(Event::Started(value));
+        h.finish(&ticket);
+    }
+    // Inspect under the lock to distinguish eviction from a best-effort miss.
+    assert!(
+        !h.service
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .memory
+            .iter()
+            .any(|(k, _)| *k == key(&input(80)))
+    );
+    assert!(Arc::ptr_eq(&result, &ready(&first)));
+    assert_eq!(
+        h.service.shared.state.lock().unwrap().memory.len(),
+        MEMORY_CAPACITY
+    );
+}
+
+#[test]
+fn sana_colorize_lookup_memory_is_nonblocking_and_refreshes_lru() {
+    let h = Harness::new(false);
+    let first = h.begin(90);
+    let result = h.finish(&first);
+    let second = h.submit(91, Priority::Background);
+    h.expect(Event::Started(91));
+    h.finish(&second);
+    // Started is sent from inside infer. The worker is now blocked on its
+    // command channel and cannot race this test by reacquiring the queue lock.
+    let parked = h.submit(92, Priority::Background);
+    h.expect(Event::Started(92));
+    {
+        let _guard = h.service.shared.state.lock().unwrap();
+        assert!(h.service.lookup_memory(key(&input(90))).is_none());
+    }
+    assert!(Arc::ptr_eq(
+        &result,
+        &h.service.lookup_memory(key(&input(90))).unwrap()
+    ));
+    assert_eq!(
+        h.service
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .memory
+            .back()
+            .unwrap()
+            .0,
+        key(&input(90))
+    );
+    h.finish(&parked);
+}
+
+#[test]
+fn sana_colorize_worker_panic_cancels_all_tickets_closes_admission_and_releases_activity() {
+    let h = Harness::new(false);
+    let active = h.begin(120);
+    let coalesced = h.submit(120, Priority::Display);
+    let display = h.submit(121, Priority::Display);
+    let background = h.submit(122, Priority::Background);
+    assert_eq!(h.service.pending_count(), 3);
+    assert_eq!(h.activity.load(Ordering::Acquire), 1);
+    std::thread::scope(|scope| {
+        let idle = scope.spawn(|| h.service.wait_idle_blocking(&AtomicBool::new(false)));
+        h.commands.send(Command::Panic).unwrap();
+        let closed = Admission::Closed(ClosedReason::WorkerStopped);
+        for ticket in [&active, &coalesced, &display, &background] {
+            assert!(
+                matches!(ticket.wait_blocking(&AtomicBool::new(false)).unwrap(), TicketState::Cancelled(reason) if reason == closed)
+            );
+        }
+        assert!(idle.join().unwrap());
+    });
+    let mut state = h.service.shared.state.lock().unwrap();
+    while !state.worker_exited {
+        state = h.service.shared.changed.wait(state).unwrap();
+    }
+    assert!(state.active.is_none());
+    assert_eq!(
+        state.admission,
+        Admission::Closed(ClosedReason::WorkerStopped)
+    );
+    drop(state);
+    assert_eq!(h.activity.load(Ordering::Acquire), 0);
+    assert_eq!(h.service.pending_count(), 0);
+    let revision = h.service.revision();
+    h.service.set_admission(Admission::Accepting);
+    assert_eq!(h.service.revision(), revision);
+    assert!(matches!(
+        h.submit(123, Priority::Display).state(),
+        TicketState::Rejected(Admission::Closed(ClosedReason::WorkerStopped))
+    ));
+}
+
+#[test]
+fn sana_colorize_wait_blocking_cancel_is_local_to_subscriber() {
+    let h = Harness::new(false);
+    let first = h.begin(100);
+    let sibling = h.submit(100, Priority::Background);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let waiter_cancel = Arc::clone(&cancel);
+    let waiter = first.clone();
+    let (entered, waiting) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        let mut entered = Some(entered);
+        waiter.wait_with(&waiter_cancel, || {
+            if let Some(entered) = entered.take() {
+                entered.send(()).unwrap();
+            }
+        })
+    });
+    waiting.recv().unwrap();
+    {
+        let _gate = first.slot.wait_gate.lock().unwrap();
+        cancel.store(true, Ordering::Release);
+        first.slot.changed.notify_all();
+    }
+    assert!(matches!(join.join().unwrap(), Err(WaitCancelled)));
+    assert!(matches!(first.state(), TicketState::Waiting));
+    assert!(!h.boundary());
+    h.finish(&sibling);
+    ready(&first);
+}
+
+#[test]
+fn sana_colorize_drop_releases_waiters_and_worker_without_ui_join() {
+    let h = Harness::new(false);
+    let first = h.begin(110);
+    let queued = h.submit(111, Priority::Background);
+    let shared = Arc::clone(&h.service.shared);
+    drop(h.service);
+    assert!(matches!(queued.state(), TicketState::Cancelled(_)));
+    let (tx, rx) = mpsc::channel();
+    h.commands.send(Command::Boundary(tx)).unwrap();
+    assert!(rx.recv().unwrap());
+    assert!(matches!(
+        first.wait_blocking(&AtomicBool::new(false)).unwrap(),
+        TicketState::Cancelled(_)
+    ));
+    assert_eq!(h.events.recv().unwrap(), Event::Released);
+    let mut state = shared.state.lock().unwrap();
+    while !state.worker_exited {
+        state = shared.changed.wait(state).unwrap();
+    }
+    assert_eq!(
+        state.admission,
+        Admission::Closed(ClosedReason::WorkerStopped)
+    );
+    assert!(state.active.is_none());
+    assert_eq!(h.activity.load(Ordering::Acquire), 0);
+}

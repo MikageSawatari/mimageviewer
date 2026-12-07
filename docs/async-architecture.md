@@ -1,5 +1,23 @@
 # 非同期・並列アーキテクチャ
 
+## AI 着色サービス (§1.1020 段 A、レビュー修正後の再検証待ち)
+
+`SanaColorizeService` は `Mutex + Condvar` の 2 列 (Display LIFO / Background FIFO) と常駐 `ai-colorize-worker` 1 本を持つ。
+同じ鍵を相乗りさせ、各購読者の ticket slot を `Weak` で持つ。slot の `OnceLock` に終端結果を公開し、
+UI の `state()` は待たない。ticket を全て落とした要求は step 境界で放棄し、後の同鍵要求は新しい要求になる。
+`promote()` は背景列から表示列の先頭へ移す。終端は受付時の Context/ViewportId へ repaint する。
+
+`set_admission` は同じキューロックで受付を止め、revision を進め、待ち行列を Cancelled にする。
+実行中の ticket は step 境界まで Waiting を保ち、その境界で Cancelled になる。UI の setter は待たず、
+off-UI の `wait_idle_blocking` と `pending_count`、要求の `LocalAiActivityLease` で静止の確定を待てる。
+DirectML provider の作成失敗だけが起動中固定の Closed になり、モデル・推論の失敗は鍵ごとの Failed として記録する。
+セッションの作成・解放・推論とディスク I/O 中はキューロックを持たない。wanted=false または Closed なら次の idle 境界で解放する。
+サービス破棄は停止を通知し、UI で join しない。worker の外側の終了 guard は正常終了・panic のどちらでも
+受付を `Closed(WorkerStopped)` に固定し、残る要求の ticket を Cancelled にする。活動 lease は run の unwind/return で先に解放し、
+guard が active と待ち行列を空にして Condvar と受付時の waker へ通知する。再起動・再試行はしない。
+App の受付の導出・Remote barrier への接続は段 B/C の作業として残る。
+詳細は [AI 着色計画 §4](ai-colorize-1020-plan.md#4-推論)。
+
 ## 動画アップスケールの削除と開始の直列化 (§1.1001)
 
 中止後の処理は `VideoUpscaleAfterCancel` が所有し、明示削除では選択時のパスを保持する。
