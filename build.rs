@@ -711,6 +711,15 @@ fn check_vendor_files() {
             "bash scripts/setup-pdfium.sh",
         ),
         ("vendor/ort/onnxruntime.dll", "bash scripts/setup-ort.sh"),
+        ("vendor/ort/DirectML.dll", "bash scripts/setup-ort.sh"),
+        (
+            "vendor/ort/DirectML-LICENSE.txt",
+            "bash scripts/setup-ort.sh",
+        ),
+        (
+            "vendor/ort/DirectML-ThirdPartyNotices.txt",
+            "bash scripts/setup-ort.sh",
+        ),
         (
             "vendor/ort/onnxruntime_providers_shared.dll",
             "bash scripts/setup-ort.sh",

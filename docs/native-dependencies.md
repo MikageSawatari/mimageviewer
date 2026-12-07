@@ -23,7 +23,7 @@ bash scripts/bootstrap-vendor.sh --force   # 既存ファイルも再取得 (デ
 1. `setup-pdfium.sh` — `vendor/pdfium/bin/pdfium.dll` を取得
 2. `setup-libraw.sh` — `vendor/libraw/` に LibRaw 0.22.3 と zlib 1.3.1 のソース、`VERSION` を取得
 3. `setup-libavif.sh` — `vendor/libavif/` に libavif / dav1d / libyuv の静的ライブラリ・ヘッダ・notice・`VERSION` を作成
-4. `setup-ort.sh` — `vendor/ort/onnxruntime*.dll` を取得
+4. `setup-ort.sh` — `vendor/ort/onnxruntime*.dll` と再頒布用 `DirectML.dll`・ライセンスを取得
 5. `setup-ffmpeg.sh` — `vendor/ffmpeg/{bin,include,lib}/` を取得
 6. `setup-susie-worker.sh` — `vendor/susie-worker/mimageviewer-susie32.exe` を再ビルド
 7. `setup-twemoji.sh` — `vendor/twemoji/svg/*.svg` を取得 (注釈スタンプの絵文字。
@@ -237,8 +237,46 @@ ort更新時は既定featureだけで判断せず、workspace全体のfeature統
 
 ### DirectML.dll について
 
-Windows 10 1903 (2019年5月) 以降は `DirectML.dll` が OS に標準同梱されているので、
-個別に配布する必要はない。`onnxruntime.dll` は System32 の DirectML.dll を自動検出する。
+OS 同梱版の古さに依存しないよう、NuGet `Microsoft.AI.DirectML` **1.15.4** の
+`bin/x64-win/DirectML.dll` を同梱する (§1.1015、実装済み・レビューとテストは未実施)。
+これは ORT `Microsoft.ML.OnnxRuntime.DirectML` 1.24.4 の NuGet 依存版。
+RTX 4070 SUPER の報告では DirectML の登録が DXGI_ERROR_UNSUPPORTED で失敗して
+CPU へ移行したが、報告者の DLL の版は未確認で、OS 版の古さが原因とは確定していない。
+
+- **非ポータブル (インストーラ版・単体 exe 版)**: core に `include_bytes!` で埋め込み、
+  共通 AI 初期化 worker が `onnxruntime.dll`・`onnxruntime_providers_shared.dll` と
+  同じ `data_dir` に展開してから `ort::init_from` を呼ぶ。既定は
+  `%APPDATA%\mimageviewer\`、`--data-dir` 指定時はその場所。
+- **ポータブル**: 3 本とも exe の隣に loose 配置し、読み込み前に存在を確認する。
+- **読み込みの優先**: 統括の同じ vendor ORT を使った確認では、DirectML は EP 登録時に
+  遅延読み込みされ、ORT と同じフォルダの DLL が System32 より優先された。
+  この確認と製品差分の検証は区別する。今回追加した子プロセステストは同梱あり／なしを別々に検査する (未実行)。
+- **TensorRT**: pack の ORT は別物で DirectML を使わない。pack 不在・DLL 読み込み失敗は
+  共通の DirectML 前処理へ合流する。ORT 読み込み成功後の environment build 失敗は
+  既存どおりエラーで終了し、異なる DLL で再初期化しない。
+- **更新・手置き DLL**: 既存 `extract_embedded_file` と `.sha256` サイドカーを使う。
+  ファイルのサイズまたは記録ハッシュが異なると埋め込み版へ上書きする。サイドカーが無ければ
+  ファイルをハッシュ照合する。同サイズの DLL だけを差し替えて古いサイドカーを残した場合の
+  改変検出は、この共通方式の対象外。展開失敗は既存の初期化失敗のログ・通知へ返す。
+
+取得・復旧は `bash scripts/setup-ort.sh`。`DIRECTML_VERSION` と固定 SHA512 を持ち、
+nupkg の SHA512 を照合した後に DLL と `LICENSE.txt` / `ThirdPartyNotices.txt` を
+`vendor/ort/DirectML-LICENSE.txt` / `DirectML-ThirdPartyNotices.txt` へ配置する。
+版の記録は `vendor/ort/DIRECTML_VERSION` (ORT の版は従来の `VERSION`)。
+bootstrap は ORT、DirectML、通知、版ファイルの全セットがあることを確認する。
+SHA512 の照合には Git Bash / MSYS2 の `openssl` を使う。
+
+**ORT 更新時は必ずその NuGet の Microsoft.AI.DirectML 依存版を確認する**。
+DirectML の版を変えるときは setup の版・取得元・固定 SHA512 を合わせ、展開した x64 DLL の
+版・Microsoft の署名・SHA256・ライセンス／第三者通知を照合する。
+1.15.4 の DLL は 18,527,776 バイト、SHA256
+`9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1`。
+Microsoft の署名を維持し、mIV の署名で再署名しない。release の vendor/ort 全体と
+portable のパッケージ全体は PE gate の対象なので、DirectML も Microsoft 署名を検査する。
+
+ライセンスと第三者通知はインストーラ・portable に同梱し、単体 exe を含む全構成の
+「バージョン情報」で全文を表示する。アプリに組み込んで配布し、DLL 単体で配布しない。
+ライセンスのデータ収集条項に対する公開文言の判断は統括へ引き継ぐ。
 
 ## Susie 32bit ワーカー管理
 

@@ -16,6 +16,8 @@ const EVERYTHING_IPC_NOTICE: &str = include_str!("../../EVERYTHING-IPC-NOTICE.tx
 const LIBJPEG_TURBO_LICENSE: &str = include_str!("../../LIBJPEG-TURBO-LICENSE.txt");
 const VLM_WORKER_LICENSE: &str = include_str!("../../VLM-WORKER-LICENSE.txt");
 const YUNET_LICENSE: &str = include_str!("../../YUNET-LICENSE.txt");
+const DIRECTML_LICENSE: &str = include_str!("../../vendor/ort/DirectML-LICENSE.txt");
+const DIRECTML_NOTICES: &str = include_str!("../../vendor/ort/DirectML-ThirdPartyNotices.txt");
 // HarmNet の推論と重みは core に埋め込むため、portable を含む全構成で表示する。
 const HARMNET_NOTICE: (&str, &str, &str) = (
     "EffeTune Note Spectrogram (HarmNet L)",
@@ -214,6 +216,10 @@ impl App {
                         ui.label("MIT — Microsoft");
                         ui.end_row();
 
+                        ui.label("DirectML");
+                        ui.label("Microsoft の再頒布ライセンス");
+                        ui.end_row();
+
                         ui.label("FFmpeg");
                         ui.label("LGPLv3-or-later — FFmpeg project");
                         ui.end_row();
@@ -339,6 +345,18 @@ impl App {
 
                 ui.add_space(8.0);
                 ui.add(egui::Label::new(FREETYPE_ATTRIBUTION).wrap());
+                draw_license_text(
+                    ui,
+                    "DirectML ライセンス 全文",
+                    "about_directml_license",
+                    DIRECTML_LICENSE,
+                );
+                draw_license_text(
+                    ui,
+                    "DirectML サードパーティの著作権表記 全文",
+                    "about_directml_notices",
+                    DIRECTML_NOTICES,
+                );
                 draw_license_text(
                     ui,
                     "PDFium と内部部品のライセンス・著作権表記 全文",
@@ -775,9 +793,16 @@ mod tests {
         harness.run();
         harness.get_by_label("PDFium");
         harness.get_by_label("BSD-3-Clause — The PDFium Authors");
+        harness.get_by_label("DirectML");
+        harness.get_by_label("Microsoft の再頒布ライセンス");
         harness.get_by_label(FREETYPE_ATTRIBUTION);
         harness.get_by_label("EffeTune Note Spectrogram (HarmNet L)");
         for (title, license) in [
+            ("DirectML ライセンス 全文", super::DIRECTML_LICENSE),
+            (
+                "DirectML サードパーティの著作権表記 全文",
+                super::DIRECTML_NOTICES,
+            ),
             (
                 "PDFium と内部部品のライセンス・著作権表記 全文",
                 PDFIUM_LICENSE,

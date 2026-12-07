@@ -324,7 +324,7 @@ foreach ($file in $inputFiles) {
         $version = $canonical.version
         $signatureStatus = $canonical.signature
         $signerSubject = $canonical.signer_subject
-    } elseif ($lowerName -like 'onnxruntime*.dll') {
+    } elseif ($lowerName -like 'onnxruntime*.dll' -or $lowerName -eq 'directml.dll') {
         $signature = Assert-MicrosoftSignature -Path $file.FullName -SubjectContains 'Microsoft Corporation'
         $version = $file.VersionInfo.FileVersion
         $signatureStatus = $signature.Status.ToString()

@@ -64,8 +64,20 @@ else
     bash scripts/setup-libavif.sh
 fi
 
-run_step "ONNX Runtime" "vendor/ort/onnxruntime.dll" \
-    "bash scripts/setup-ort.sh"
+# ORT alone may predate the DirectML sidecar distribution. Check the whole set.
+ort_files=(onnxruntime.dll onnxruntime_providers_shared.dll VERSION
+    DirectML.dll DirectML-LICENSE.txt DirectML-ThirdPartyNotices.txt DIRECTML_VERSION)
+ort_missing=0
+for name in "${ort_files[@]}"; do
+    if [[ ! -f "vendor/ort/$name" ]]; then
+        ort_missing=1
+    fi
+done
+if [[ $FORCE -eq 1 || $ort_missing -eq 1 ]]; then
+    bash scripts/setup-ort.sh
+else
+    echo "[ONNX Runtime + DirectML] Already present (skip)"
+fi
 
 run_step "FFmpeg LGPL shared" "vendor/ffmpeg/bin/avcodec-61.dll" \
     "bash scripts/setup-ffmpeg.sh"

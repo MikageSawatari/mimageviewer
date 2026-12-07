@@ -521,6 +521,9 @@ $copies = @(
     @{ src = 'vendor\pdfium\bin\pdfium.dll';         dst = 'pdfium.dll' }
     @{ src = 'vendor\ort\onnxruntime.dll';           dst = 'onnxruntime.dll' }
     @{ src = 'vendor\ort\onnxruntime_providers_shared.dll'; dst = 'onnxruntime_providers_shared.dll' }
+    @{ src = 'vendor\ort\DirectML.dll'; dst = 'DirectML.dll' }
+    @{ src = 'vendor\ort\DirectML-LICENSE.txt'; dst = 'DirectML-LICENSE.txt' }
+    @{ src = 'vendor\ort\DirectML-ThirdPartyNotices.txt'; dst = 'DirectML-ThirdPartyNotices.txt' }
     @{ src = 'vendor\vcrt\msvcp140.dll';             dst = 'msvcp140.dll' }
     @{ src = 'vendor\vcrt\msvcp140_1.dll';           dst = 'msvcp140_1.dll' }
     @{ src = 'vendor\vcrt\vcruntime140.dll';         dst = 'vcruntime140.dll' }
@@ -599,8 +602,8 @@ Write-Host "[portable] portable core exe size: $exeSizeMb MB (embedded native de
 
 # ---------------------------------------------------------------------------
 # Sign the loose PE files (portable ships them uncompressed, no embedding), so
-# sign the actual package copies here. onnxruntime*.dll are Microsoft-signed and
-# NOT re-signed; models/*.onnx and the text files are not PE. Sign mIV Sound
+# sign the actual package copies here. onnxruntime*.dll and DirectML.dll keep
+# their Microsoft signatures; models/*.onnx and text files are not PE. Sign mIV Sound
 # in the same fixed stage as the normal distribution, then verify and copy it.
 # ---------------------------------------------------------------------------
 if ($Sign) {

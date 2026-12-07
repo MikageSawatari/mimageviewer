@@ -898,8 +898,97 @@ mod tests {
 mod gpu_tests {
     use super::*;
     use ort::ep::directml::DMLSessionBuilderExt;
+    use std::path::PathBuf;
     use windows::Win32::Graphics::Direct3D12::{ID3D12CommandQueue, ID3D12Device};
     use windows::core::Interface;
+
+    #[test]
+    fn directml_distribution_loads_ort_companion_before_system32() {
+        crate::test_gpu_group::assert_gpu_test_group();
+        const CHILD_ENV: &str = "MIV_DIRECTML_DISTRIBUTION_CHILD";
+        const DIRECTORY_ENV: &str = "MIV_DIRECTML_DISTRIBUTION_DIR";
+        if let Some(case) = std::env::var_os(CHILD_ENV) {
+            use std::os::windows::ffi::OsStringExt;
+            use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+            use windows::core::w;
+
+            assert!(unsafe { GetModuleHandleW(w!("DirectML.dll")) }.is_err());
+            let local = match case.to_str().unwrap() {
+                "local" => true,
+                "system32" => false,
+                other => panic!("unknown DirectML distribution case: {other}"),
+            };
+            let directory = PathBuf::from(std::env::var_os(DIRECTORY_ENV).unwrap());
+            let companion = directory.join("DirectML.dll");
+            assert_eq!(companion.exists(), local);
+            let environment = ort::init_from(directory.join("onnxruntime.dll"))
+                .expect("temporary vendor ORT")
+                .with_telemetry(false)
+                .build()
+                .expect("vendor environment");
+            // System32 の旧版では登録自体は失敗し得る。読み込み元は失敗時も検査する。
+            let registration = register(session_builder(&environment).unwrap(), Target::Default);
+            let module = unsafe { GetModuleHandleW(w!("DirectML.dll")) }
+                .expect("EP registration must load DirectML.dll");
+            let mut buffer = vec![0_u16; 32768];
+            let length = unsafe { GetModuleFileNameW(Some(module), &mut buffer) } as usize;
+            assert!(length > 0 && length < buffer.len(), "complete module path");
+            let loaded = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]));
+            let system32 = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32/DirectML.dll");
+            let expected = if local { &companion } else { &system32 };
+            assert_eq!(
+                std::fs::canonicalize(&loaded).unwrap(),
+                std::fs::canonicalize(expected).unwrap(),
+                "DirectML case={case:?}, registration error={:?}",
+                registration.as_ref().err()
+            );
+            if local {
+                assert_ne!(
+                    std::fs::canonicalize(&loaded).unwrap(),
+                    std::fs::canonicalize(&system32).unwrap()
+                );
+                registration.expect("bundled DirectML must register on the test GPU");
+            }
+            eprintln!("DirectML case={case:?}: {}", loaded.display());
+            return;
+        }
+        // DLL と ORT は process lifetime に固定されるため、対照ごとに別 process。
+        for case in ["local", "system32"] {
+            // DLL を持つ子の終了後に親で削除する。Windows の loaded file lock を避ける。
+            let directory = tempfile::tempdir().unwrap();
+            let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort");
+            for name in ["onnxruntime.dll", "onnxruntime_providers_shared.dll"] {
+                std::fs::copy(vendor.join(name), directory.path().join(name)).unwrap();
+            }
+            if case == "local" {
+                std::fs::copy(
+                    vendor.join("DirectML.dll"),
+                    directory.path().join("DirectML.dll"),
+                )
+                .unwrap();
+            }
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "ai::runtime::directml::gpu_tests::directml_distribution_loads_ort_companion_before_system32", "--nocapture"])
+                .env(CHILD_ENV, case)
+                .env(DIRECTORY_ENV, directory.path())
+                .spawn()
+                .expect("isolated DirectML distribution child");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success(), "DirectML {case} child: {status}");
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("DirectML {case} child timed out");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
 
     fn queue_luid(builder: &SessionBuilder) -> AdapterLuid {
         let raw = builder
