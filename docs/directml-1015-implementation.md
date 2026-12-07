@@ -384,3 +384,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $runner -Owner 'directml-101
 この追補もビルド・テスト・製品起動・ネットワーク利用・コミットは実施しない。
 Python の構文だけは ORT や対象スクリプトを import せず、標準ライブラリの AST parse で確認できる。
 引数なしの `cargo fmt` と静的検査の結果は最終回答に記す。
+
+2026-12-08 追補: 走査 root 以外で直下に `.git` (file / directory) を持つ別 checkout を除外し、root 直下の `target-*` も `.gitignore` に合わせ除外。submodule は無い (gitlink 0 件、`.gitmodules` なし)。
+一時 fixture で root の保持・入れ子 checkout の除外と marker 除去後の走査、root の Cargo 出力先の除外を検査する 2 件を追加 (未実行)。filter は `test(ai::runtime::ort_environment_policy_tests::)` (現行 6 件)。
