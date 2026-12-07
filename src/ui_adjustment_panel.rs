@@ -10515,17 +10515,21 @@ mod ai_colorize_snapshot_tests {
 
         #[test]
         fn ai_colorize_panel_snapshot_light_and_dark() {
+            let mut snapshots = egui_kittest::SnapshotResults::default();
             for (theme, customized, name) in [
                 (ResolvedTheme::Light, false, "ai_colorize_panel_light"),
                 (ResolvedTheme::Dark, true, "ai_colorize_panel_dark"),
             ] {
                 let mut harness = crate::test_ui::builder()
-                    .with_context_setup(move |ctx| {
+                    .with_context_setup(|ctx| {
                         crate::ui_fonts::configure_fonts(ctx);
-                        crate::os_theme::apply_resolved(ctx, theme);
                     })
                     .with_size(egui::vec2(320.0, 600.0))
-                    .build_ui(|ui| {
+                    .build_ui(move |ui| {
+                        // The harness applies its default (dark) theme after context setup,
+                        // so the theme is applied inside the frame (as in the collection snapshots).
+                        let ctx = ui.ctx().clone();
+                        crate::os_theme::apply_resolved(&ctx, theme);
                         draw_ai_colorize_panel_fixture(
                             ui,
                             AiColorizeAvailabilityKind::Ready,
@@ -10533,6 +10537,10 @@ mod ai_colorize_snapshot_tests {
                         );
                     });
                 harness.run();
+                assert_eq!(
+                    harness.ctx.global_style().visuals.dark_mode,
+                    theme == ResolvedTheme::Dark
+                );
                 for label in ["雰囲気", "時間帯", "光", "彩度", "配色"] {
                     harness.get_by_label(label);
                 }
@@ -10544,7 +10552,9 @@ mod ai_colorize_snapshot_tests {
                 );
                 harness.get_by_label("AI 着色の混ぜ具合");
                 harness.snapshot(name);
+                snapshots.extend(harness.take_snapshot_results());
             }
+            snapshots.unwrap();
         }
 
         #[test]

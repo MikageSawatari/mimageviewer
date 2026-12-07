@@ -573,18 +573,22 @@ mod tests {
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(|ctx| {
                     crate::ui_fonts::configure_fonts(ctx);
-                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Light);
                 })
                 .with_size(egui::vec2(1093.0, 614.0))
                 .build_ui(|ui| {
+                    // The harness applies its default (dark) theme after context setup,
+                    // so the Light theme is applied inside the frame.
+                    let ctx = ui.ctx().clone();
+                    crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Light);
                     let _ = draw_ai_colorize_download_fixture(
-                        ui.ctx(),
+                        &ctx,
                         &Phase::Confirm {
                             bytes: FIXTURE_BYTES,
                         },
                     );
                 });
             harness.run();
+            assert!(!harness.ctx.global_style().visuals.dark_mode);
             harness.get_by_label("ダウンロード");
             harness.get_by_label("今はしない");
             harness.snapshot("ai_colorize_download_small_light");
