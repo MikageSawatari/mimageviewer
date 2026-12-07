@@ -1458,6 +1458,40 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-07: native 動画の待ちの取り消しを停止に揃える (§1.1010)
+
+- 状態: 実装済み (3a096f61c)。関連 nextest 52 件が成功 (3a096f61c、設計担当が run-heavy で実行)、`cargo check --bin mimageviewer-core --features test-script` も成功。実行時の観測はまだ無い。
+- 触れた範囲: `src/video/mod.rs` の終了型・共通分類、attach / published / resize / visibility /
+  transition control の待ち、初回・通常 loop の後始末、render wrapper。
+  `native_window_pump.rs` の render client の送信結果を Full / PumpTerminated に型付けし、
+  pump wrapper の既存結果 match をテスト可能な関数へ抽出した。runtime の処理・失敗記録順序は変えない。
+  `native_startup_timeline.rs` は Drop 終端処理のテスト用出力注入、`native_window_host.rs` は
+  HWND を作らない `#[cfg(test)]` の opaque transfer constructor のみ。
+  新規 `native_output_cancel_tests.rs` に待ち・wrapper・共通後始末の CPU-only 回帰を置く。
+- 変えないもの: App / detached の述語、viewport の生成・配送・寿命、placement 判断、§1.1009 の世代付け。
+  4つの window 待ちの現世代 Detached 読み捨ても維持する。
+  transition control が読んだ非終端 lifecycle は局所 queue を経て従来の main loop drain へ渡す。
+- 実装担当の判断: これは症状パッチではなく構造的修正である。待ちと送信の結果を作る境界から
+  終了型を揃え、通常停止の所有者が後始末する。文字列判定・個別 guard・delay・retry・silent fallback は追加しない。
+  loop drain の Shutdown / 現世代 Detached は正常停止の意味を維持して共通末尾へ揃える。
+  candidate と局所 old presenter は既存 Drop、current は共通末尾で明示 detach。
+- 回帰: `native_output_cancel_attach_wait_terminals`、
+  `native_output_cancel_published_wait_terminals_with_timeline`、
+  `native_output_cancel_published_wait_terminals_without_timeline`、
+  `native_output_cancel_resize_wait_terminals`、`native_output_cancel_visibility_wait_terminals`、
+  `native_output_cancel_transition_control_wait_terminals`、
+  `native_output_cancel_classifier_checks_cancel_before_receiving`、
+  `native_output_cancel_loop_wait_stop_uses_normal_cleanup`、
+  `native_output_cancel_before_attach_uses_initial_cleanup`、
+  `native_output_cancel_wrapper_reports_only_failure_or_panic`、
+  `native_output_cancel_timeline_drop_terminal_keeps_reason_and_timeout`、
+  `native_output_cancel_control_send_distinguishes_full_and_terminated`、
+  `native_output_cancel_initial_commit_after_pump_exit_stops`、
+  `native_output_cancel_candidate_ready_after_pump_exit_uses_stop_cleanup`、
+  `native_output_cancel_abnormal_pump_records_fault_before_channels_disconnect`。
+  既存の公開前取消と本当の pump Fault の回帰も実際の待ちを通す形へ強化して保持。
+- 合意: 「これは症状パッチではなく構造的修正である」に、設計担当 (ClaudeCode Opus、指示書・追補 1 と検収) と独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話 `01a24edf-c072-7ad3-92ab-c74a6f1a01b2`) の双方が合意した。レビューの言葉: 「待ち・送信の結果を作る境界で停止と失敗を型付けし、既存の所有者へ後始末を集約する構造的修正です。症状を抑える guard・遅延・再試行・握りつぶしによる修正ではありません。」 判定 ACCEPT。
+
 ### 2026-12-06: 上部情報バーの名前表示 3 択 (§1.1006)
 
 - 触れた範囲: [設計 r2](top-bar-name-display-1006-plan.md) §3。`top_bar_location_text` で item と論理 source から

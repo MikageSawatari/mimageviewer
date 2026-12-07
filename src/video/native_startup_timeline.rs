@@ -297,18 +297,41 @@ impl NativeStartupTimeline {
     }
 }
 
-impl Drop for NativeStartupTimeline {
-    fn drop(&mut self) {
-        if let Some(measurement) = self.pending.as_ref() {
-            let now = Instant::now();
+impl NativeStartupTimeline {
+    // Drop and CPU-only stop regressions share the same terminal bookkeeping.
+    fn finish_stopped_with(
+        &mut self,
+        now: Instant,
+        emit: impl FnOnce(&Measurement, StartupResult, Instant),
+    ) {
+        if let Some(mut measurement) = self.pending.take() {
             let result =
                 if now.saturating_duration_since(measurement.started) >= Duration::from_secs(5) {
                     StartupResult::Timeout
                 } else {
                     StartupResult::Stopped
                 };
-            self.finish(result, now, None);
+            measurement.settle(now);
+            emit(&measurement, result, now);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn finish_stopped_for_test(&mut self, emit: impl FnOnce(&str, &str)) {
+        self.finish_stopped_with(Instant::now(), |measurement, result, _| {
+            emit(result.label(), measurement.stage.label());
+        });
+    }
+}
+
+impl Drop for NativeStartupTimeline {
+    fn drop(&mut self) {
+        if self.pending.is_none() {
+            return;
+        }
+        self.finish_stopped_with(Instant::now(), |measurement, result, now| {
+            measurement.emit(result, now, None);
+        });
     }
 }
 
@@ -361,6 +384,27 @@ mod tests {
                 .take_presented_at(started + Duration::from_millis(170))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn native_output_cancel_timeline_drop_terminal_keeps_reason_and_timeout() {
+        for (elapsed, expected) in [
+            (Duration::from_millis(4999), "stopped"),
+            (Duration::from_secs(5), "timeout"),
+        ] {
+            let started = Instant::now();
+            let mut timeline = NativeStartupTimeline::new(started, true);
+            timeline.pending.as_mut().unwrap().stage = StartupStage::WindowPublished;
+            let mut reports = Vec::new();
+            timeline.finish_stopped_with(started + elapsed, |measurement, result, _| {
+                reports.push((result.label(), measurement.stage.label()));
+            });
+            assert_eq!(reports, vec![(expected, "wait_window_published")]);
+            assert!(timeline.pending.is_none());
+            timeline.finish_stopped_with(started + elapsed, |_, _, _| {
+                panic!("Drop must not emit a second terminal report")
+            });
+        }
     }
 
     #[test]

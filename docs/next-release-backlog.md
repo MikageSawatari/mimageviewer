@@ -42,7 +42,8 @@
 
 ### 1.1010 native 動画の公開待ち (`wait_for_native_window_published`) の中で取り消すと、正常終了ではなく異常終了 (faulted・init_error) になる — §1.916 r5 の Sol レビューから (2026-12-07)
 
-- 状態: **未着手 (見出しだけ先に起票)**。変更前からある挙動で、§1.916 で広がっていない (Sol 同意)。待ちの helper は placement の切り替えと共有。詳細は §1.916 の「別の項目にする」(2)。
+- 状態: **ブランチ `fix-1010-publish-wait-cancel` で実装・独立レビュー ACCEPT (2026-12-07、3a096f61c)。master への取り込みは統括。実機確認は未実施**。関連 nextest 52 件が成功 (3a096f61c、設計担当が run-heavy で実行)、`cargo check --bin mimageviewer-core --features test-script` も成功。独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話 `01a24edf-c072-7ad3-92ab-c74a6f1a01b2`) は 1 往復目で ACCEPT (P1〜P3 なし)、構造的修正であることに合意。終了を `NativeOutputExit` に一般化し、cancel と pump 終了 (Shutdown / lifecycle Disconnected / 送信 Disconnected) を停止、Full / Fault / String エラーを失敗へ分類。初回は shutdown → detach、loop 内は通常終了と同じ後始末を通る。pump 自身の失敗記録は維持する。
+- 実行時の観測はまだ無い。追加・変更テストと filter、終了分類と失敗記録の分担は [動画アーキテクチャ](video-architecture.md) の「Native presenter の待ち・送信の取り消し (§1.1010)」。App / detached の述語・viewport / placement 判断・§1.1009 は変更しない。合意は [detached 計画 §11](detached-rework-plan.md#11-リワーク外からの変更記録)。
 
 ### 1.1009 native 動画の「最初に見えた」(`first_presented`) と clock の anchor が、source の切り替え直後に旧 source から書き戻され得る — §1.916 r5 の Sol レビューから (2026-12-07)
 
