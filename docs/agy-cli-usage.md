@@ -367,3 +367,25 @@ git status --short   # 何も変わっていないことを確かめる
   「起動中に割り込む操作 (source 切り替え・seek・cancel・非表示)」と「変更前の失敗時の挙動との差」の列挙に強く、Sol は所有・解放順と
   command の扱いに強かった。agy の誤り (drop 順を問題なしとした) が 1 件ある。非同期・ライフサイクルの重い変更では、Sol の独立レビューに
   agy を足す価値がこの題材ではあった。費用は 5 時間枠の約 1 割と約 15 分。出力の長さの上限は守られない前提で受け取る。
+
+## 13. 試行記録 (2026-12-07、冗長なコードの洗い出し: 複数ウィンドウ周り)
+
+- 依頼: 利用者の「冗長なコードの改善が得意と聞いた。一番複雑な複数ウィンドウ周りで改善案を出せるか」を受けて、読み取り専用の調査と提案だけを頼んだ。
+  対象は detached viewer の中心 9 ファイル (`detached_window_manager`・`presentation_transition`・`viewer_session`・`viewer_context_registry`・
+  `detached_placement`・`detached_activation`・`detached_activation_gesture`・`viewport_retirement`・`detached_window_geometry`、約 2.8 万行) と、
+  それを呼ぶ `app.rs`・`ui_fullscreen.rs` の該当箇所。detached-rework-plan §2 (憲法) に反する案・既存の挙動を削る案・テストを弱める案は除外させた。
+- 設定: §3.4 の読み取り専用に、コマンドを全部拒否 (`command(*)`) を足した。neon-high、`--mode plan --sandbox`、master 310ef9a66 の作業ツリー。
+- 費用: 513 秒、`total_tokens` 約 74 万 (入力 約 70 万・出力 約 4 万)、`cache_read_tokens` 約 346 万。拒否された操作なし。作業ツリーの変更なし。
+  「Gemini Models」の 5 時間枠 100% → 71%、週の枠 82% → 74% (これまでの試行で最も重い。対象が大きいため)。
+- 結果: 改善候補 10 件 (すべて「挙動の変化なし」の主張)、「複雑に見えるが必要なもの」5 件、全体の所感。原文は
+  `C:\home\mimageviewer-research\agy-multiwindow-simplify-2026-12-07.md` (リポジトリ外)。
+- 統括の照合 (コードで確かめたもの。実行時の観測なし):
+  - 候補 5 の前半: `PresentationTransitionOwner::dispatch` が `TerminalClose` 系を先に処理して return し、`reduce_presentation_transition` の
+    呼び出し元は dispatch だけなので、`reduce_abort_transition` の `TerminalClose` 系 2 分岐は到達しない。正しい。
+  - 候補 4: `ids().into_iter().find(|id| detached_image_window_viewport_id(*id) == viewport_id)` の形が `detached_placement.rs`・
+    `viewport_retirement.rs`・`app.rs` (capture_current_detached_viewport_registration) に重複している。正しい。
+  - 候補 2: `DetachedActivationDispatch` が `command` と `activation` の 2 つの `Option` を持つ。正しい (両方 Some にならないことは未照合)。
+  - 候補 8 の一部: `detached_window_state_for_show_label` が `label == "passive"` の文字列一致で分岐している。正しい。
+  - そのほかの候補 (1・3・6・7・9・10) と行番号は未照合。
+- 気づいた点: 1 回で 5 時間枠の約 3 割を使う。広い対象の洗い出しは、対象を 2〜3 ファイルずつに分けたほうが費用を読みやすい。
+  採るかどうか・実装するかは利用者の判断待ち (v5.15.0 の公開後)。
