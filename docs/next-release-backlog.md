@@ -40,6 +40,34 @@
 
 ## 1. 優先候補
 
+### 1.1019 環境設定の検索のジャンプ先のアンカー `general/image-folder-book` が 2 か所にあり、飛び先とハイライトがずれる — agy の調査から (2026-12-08)
+
+- 状態: **未着手 (見出しを先に起票)**。既存の挙動 (退行ではない)。入れる版は未定。利用者の指示「起票する」(2026-12-08)。
+- コードの事実 (統括が確認): `src/ui_dialogs/preferences/pages.rs` 369 行と 408 行が同じアンカー文字列を `anchored` に渡している。
+- agy の指摘 (未照合): 2 つは全機能モードと複数ウィンドウモードの行で、`anchored` は最初の 1 か所で `pending_anchor` を消費し、ハイライトは一致した全箇所に付く。複数ウィンドウモードで検索から飛ぶと、上の無効化された行へ飛び、枠が 2 か所に出る。実機の観測は無い。
+- 着手時: アンカーを分けるか、モードで出す行を 1 つにする。検索の索引 (`search_index.rs`) との対応と、アンカーの一意性の検査も足す。出典 [preferences-redundancy-candidates-2026-12-agy.md](preferences-redundancy-candidates-2026-12-agy.md) の候補 4。
+
+### 1.1018 環境設定を開いたまま操作カスタマイズでゲームパッドの有効・全画面のクリック動作を変えると、環境設定の OK で元の値に戻る可能性 — agy の調査から (2026-12-08)
+
+- 状態: **未着手 (見出しを先に起票)**。既存の挙動 (退行ではない)。入れる版は未定。利用者の指示「起票する」(2026-12-08)。
+- コードの事実 (統括が確認): 環境設定の OK で、開いている間にほかの場所で変わった値を引き継ぐ `Settings::overwrite_non_preferences_from` (`src/settings.rs` 12006 行付近) は、操作カスタマイズの項目のうち `keymap` と `ring_shortcuts` だけを引き継ぎ、`gamepad_enabled` と `fullscreen_primary_click` を含まない。
+- agy の指摘 (未照合): 2 項目は操作カスタマイズのページで編集される (`pages.rs` 2590・2661 行付近)。`fullscreen_primary_click` は設定の取り込みの対象でもある。実際に巻き戻る操作手順 (両方のダイアログを同時に開けるか) はまだ確かめていない。
+- 着手時: まず両ダイアログを同時に開けるかをコードで確かめる。開けるなら、操作カスタマイズが持つ項目を一覧にして引き継ぎを揃え、引き継ぎ漏れを検査するテストを足す (項目を足すたびに漏れる形なので、一覧の正本を 1 つにする)。出典 [preferences-redundancy-candidates-2026-12-agy.md](preferences-redundancy-candidates-2026-12-agy.md) の候補 1。
+
+### 1.1017 補正レイヤーのショートカット一覧 (`?`) に、割り当てを変えられる Delete (図形マスクの削除) が固定の行として残る — agy の調査から (2026-12-08)
+
+- 状態: **未着手 (見出しを先に起票)**。既存の挙動 (退行ではない)。入れる版は未定。利用者の指示「起票する」(2026-12-08)。
+- コードの事実 (統括が確認): `src/ui_dialogs/context_shortcuts.rs` 262 行付近の `LOCAL_ADJUST_FIXED_SHORTCUT_ROWS` に `"Delete"`「選択中の図形マスクを削除する」がある。実際の削除は `KeyAction::LaDeleteShape` で、割り当てを変えられる。
+- 起きること (推測): 割り当てを変えた・外した後も、一覧に Delete が固定の行として出る。割り当て側の行からも出るなら二重表示。
+- 着手時: 固定の行を外し、割り当ての行だけで表示する。ほかの文脈の固定の行にも、割り当てに移った操作が残っていないか列挙する。出典 [keymap-redundancy-candidates-2026-12-agy.md](keymap-redundancy-candidates-2026-12-agy.md) の候補 5。
+
+### 1.1016 テキスト注釈モードの Delete / Backspace (選択した注釈の削除) がキー割り当てを通らず、割り当てを変えられない — agy の調査から (2026-12-08)
+
+- 状態: **未着手 (見出しを先に起票)**。既存の挙動 (退行ではない)。入れる版は未定。利用者の指示「起票する」(2026-12-08)。
+- コードの事実 (統括が確認): `src/ui_text.rs` 2340 行付近で、egui の `consume_key` で Delete / Backspace を直接見ている。同種の消しゴム (`EraseDeleteShape`)・隠す (`ConcealDeleteShape`)・補正レイヤー (`LaDeleteShape`) は `KeyAction` になっている。
+- agy の指摘 (未照合): egui 側だけを消費するので、Win32 側のキューの押下が残る。`docs/keymap-spec.md` の固定の入力の一覧に、テキスト注釈の削除は無い。同じ所の Esc も `consume_fixed_escape` を通っていない (候補 6)。
+- 着手時: `KeyAction` を足す (CLAUDE.md の手順どおり `ini_name`・`context`・`default_chords`・`ALL_ACTIONS`・`docs/keymap.ini.default`・ヘルプの表記まで)。既定のキーは変えない。出典 [keymap-redundancy-candidates-2026-12-agy.md](keymap-redundancy-candidates-2026-12-agy.md) の候補 1。
+
 ### 1.1015 DirectML.dll を同梱せず OS の System32 のものに頼っているため、古い DirectML の PC で AI が CPU に落ちる (と見ている) — 新スレ >>38・>>40 (2026-12-07)
 
 - 状態: **master 取り込み済み (27ded3bdb、独立レビュー ACCEPT、関連テスト成功)。lib 全件とサブ PC の確認はまだ**。v5.15.0 に入れる方向 (利用者 2026-12-07「v5.15.0にいれられないか検討したいです」「明日昼までくらいまで開発すすめられるので、それまでに間に合わなければ延期を考えます」。先に記録した「次の版に入れる」は言い間違いと訂正があった)。ONNX Runtime のテレメトリ停止も同じ変更で入れた (利用者「ONNX Runtimeのテレメトリ停止も今回一緒にお願いします」)。再頒布用 DirectML の取得・検証と読み込み経路の確認は済み (下)。実装範囲・未実施の検証・公開文言の引き継ぎは [実装記録](directml-1015-implementation.md)。
