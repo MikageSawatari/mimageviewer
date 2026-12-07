@@ -505,6 +505,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut harness = crate::test_ui::builder()
             .with_size(eframe::egui::vec2(600.0, 160.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
             .build_ui(super::draw_ai_colorize_credits);
         harness.run();
         harness.get_by_label("AI 着色");

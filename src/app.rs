@@ -8464,7 +8464,11 @@ fn hash_adjust_color_ai_params(
         params.auto_mode.map(|mode| format!("{mode:?}")).hash(h);
         params.upscale_model.hash(h);
         params.denoise_model.hash(h);
-        (params.colorize.method == crate::colorize::ColorizeMethod::Ai).hash(h);
+        // The Sana-input bit is fed only for AI colorize, so LUT/no-colorize keys keep
+        // the established stream (`mangajanai_hash_compatibility_and_availability_invalidation`).
+        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+            true.hash(h);
+        }
         ai_feature_mode.hash(h);
         size_limits.hash(h);
         // Overlay-independent settings do not consume the addon snapshot.
