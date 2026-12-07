@@ -1,7 +1,20 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
 2026-12-08 / worktree `G:\home\mimageviewer-ui5150` / branch `fix-999-menu`。
-正本 [設計 r7](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は stage 4 の共有runner生成PNGで判明した、初回Readyメニューがバーを覆う問題への追加修正。追加修正後のコンパイル・テスト・PNG比較は共有 runner の確認待ち。
+正本 [設計 r8](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は stage 5（`016fbfe7e..8fb867ae1` の独立レビューround 2の指摘を受け、アンカー由来の高さへ一本化）。今回の差分のコンパイル・テスト・PNG比較は共有 runner の確認待ち。
+
+## 追補: 配置の組み合わせを減らし、全メニューの予算をアンカーだけから求める（stage 5）
+
+- 利用者から独立レビューround 2（ACCEPT WITH CHANGES、P2 1件）を受領。bottom pivotでもRIGHT_END／LEFT_ENDとTOP_START／TOP_ENDは実アンカーが異なり、下端を一律に使う上向き予算が壊れる。align別の分岐は足さず、下記単一規則へ置き換えた。今回の差分のレビュー結果ではない。
+- `MenuAnchor` enum、pivot判定、AreaState／UiStack／配置済みArea位置の参照を製品の高さ計算から削除。共通 `menu_height_below_anchor` が `viewport下端−アンカーY−frame上下余白`（下限0）を計算する。トップレベルはボタン下端＋gap（現行gap 0）、サブメニューは渡すclip済み行rectの上端。呼び出し側が計算したfloatの上限を `draw_directory`／`begin`／`menu_scroll_area` へ渡す。行数からの正確な内容高・少数行の自然高は維持する。
+- 下端近くの子は短くなってスクロールする。これは利用者の「開いた行の位置から下端まで」の規則。サブメニューのalignはegui既定のままで、左右に収まればRIGHT_START／LEFT_STARTの縦方向へ収まる。両側とも狭ければTOP等の代替を選び、代替も入らなければ既定をviewport内へconstrainするため親に重なる可能性は残る。独自の再配置や上向きの固定点は作らない。
+- 旧「Areaのサイズ差」からのrepaintは撤去し、ScrollAreaのsizing helperは純粋な構築処理に戻した。Pending→Readyの成長やリサイズ後の割当変更には次のlayoutが必要なため、共通 `layout_menu_contents` で描画前のavailable heightと描画後の実使用高が1物理pixelを超えて異なる間だけrepaintする。予算はこの値から計算しない。新しい割当が使用高と一致すれば要求は止まり、保存状態・retry・入力の再実行は足さない。空履歴のstatus labelも同じ処理で、行数による例外は不要になった。
+- 既存 `breadcrumb_submenu_height_near_bottom_uses_native_placement_and_stabilizes` は上向き予算ではなく行上端から下端までの短い予算へ更新。候補／「…」／履歴の既存360pt試験は開いたまま500×240へ縮小する検査を追加し、サブメニューを含む安定性helperは8passすべてで `ctx.has_requested_repaint() == false` も検査する。
+- 新規: `breadcrumb_submenu_narrow_window_uses_row_budget_without_covering_its_row`（640×900、行が下端付近、両側の幅不足を前提として明示、親行非重複・viewport包含・8pass安定／repaint停止）。`breadcrumb_submenu_resize_while_open_recomputes_row_budget_and_stops_repainting`（1100×900→640×660、開いたまま予算縮小・親行非重複・安定／停止）。`breadcrumb_menu_pending_adoption_requests_layout_then_stops_repainting`（待機中は停止、採用passは次layout要求、成長後は停止）。UIスレッドの列挙0回・既存のキー／hover／stride回帰は維持。
+- 製品とテストは `src/ui_main/address_breadcrumb.rs`／`src/ui_history_field.rs`、文書は設計／本引き継ぎを変更。snapshot fixture・PNG・vendor・backlogは触らない。cargo・ビルド・テスト実行・製品起動・PNG生成・commitは未実施。共有runnerのfilterは `address_breadcrumb::tests::`、`ui_history_field::breadcrumb_button_tests::`、snapshotは `folder_address_breadcrumb`。
+- 実装側では直接rustfmt／`git diff --check` と `python scripts/check_ui_glyphs.py`（dangerous glyph 0件）まで確認。コンパイル・追加テスト・画像の結果は未確認。
+
+以下のstage 4記録は当時の経緯。上向きpivotに基づく予算はstage 5で廃止し、上記の単一規則を正本とする。
 
 ## 追補: 初回Readyでも親メニューはバーの下へ配置する（stage 4 追加修正）
 

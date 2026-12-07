@@ -1,8 +1,8 @@
 # §1.999 場所の階層ボタン (パンくず) の設計
 
-- 状態: 設計 r7 (2026-12-08)。利用者判断 Q1〜Q3 はすべて決定 (§8)。Sol の設計レビュー r1 (ACCEPT WITH CHANGES、P2 7 件・P3 1 件) と確認レビュー r2 (ACCEPT WITH CHANGES、P2 4 件: 編集開始の手順・初回フォーカスの矢印保護・キーの持ち主・メニューの ↑↓ の競合) と r3 確認 (ACCEPT WITH CHANGES、P2 1 件: 文字入力のフォーカス契約の登録) を r5 までに反映済み。
+- 状態: 設計 r8 (2026-12-08)。利用者判断 Q1〜Q3 はすべて決定 (§8)。Sol の設計レビュー r1 (ACCEPT WITH CHANGES、P2 7 件・P3 1 件) と確認レビュー r2 (ACCEPT WITH CHANGES、P2 4 件: 編集開始の手順・初回フォーカスの矢印保護・キーの持ち主・メニューの ↑↓ の競合) と r3 確認 (ACCEPT WITH CHANGES、P2 1 件: 文字入力のフォーカス契約の登録) を r5 までに反映済み。
 - r6 は独立実装レビュー r1 の P2 2件と利用者の修正方針を反映し、フォールバック入力のフォーカス保持と「…」の仮想行のキー移動を明確化した。
-- r7 は stage 4 の利用者指定（60%上限を廃し、実際の開位置からviewport下端まで使う）と、独立レビューの初回↓／祖先項目の属性指摘を反映する。stage 4 の関連lib 198件・ui_snapshot 302件・warning gate成功は統括から受領。そのPNGで判明した「初回Readyの親メニューがバーを覆う」問題を追加修正し、トップレベルは下向きだけ、上向きサブメニューはアンカー行までを上限とする。追加修正後のコンパイル／テスト／PNG確認は未実施。実装記録は §11、全ファイル・テスト名・実行 filter は [引き継ぎ](breadcrumb-999-handoff.md)。
+- r7 は stage 4 の60%上限撤廃と初回↓／祖先属性、トップレベルを下向きだけにする変更。r8 は stage 5 の指定に従い、pivotやArea位置で場合分けする予算を廃止し、全メニューで「アンカーから下端まで」に一本化する。追加修正後のコンパイル／テスト／PNG確認は未実施。実装記録は §11、全ファイル・テスト名・実行 filter は [引き継ぎ](breadcrumb-999-handoff.md)。
 - 要件の正本: [next-release-backlog.md §1.999](next-release-backlog.md)。ZipPla は操作仕様の参考だけで、コードは使わない (§9)。
 - 関係する文書: [ui-responsiveness.md §4](ui-responsiveness.md#4-新機能追加時のチェックリスト)、[virtual-folders.md](virtual-folders.md)、[ui-sync-853-plan.md](ui-sync-853-plan.md) (直接移動の worker)、[folder-tree-children-indicator-plan.md](folder-tree-children-indicator-plan.md) (左ツリーの子フォルダ列挙)。
 
@@ -91,8 +91,10 @@
 - キーボードの ↑↓ は、`show_rows` で描かれていない行へ egui の既定のフォーカス移動では届かない。見えている端の行で ↑↓ を押したときは、自前で 1 行スクロールし、次の描画でその行にフォーカスを移す (列挙結果ごとの `pending_focus_row: Option<usize>`)。このとき、キーを消費するだけでなく、egui が描画後に読む既定の方向移動も取り消す (`ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None))`。取り消さないと見えている行の中で循環した移動先が次の pass に予約され、自前の移動と競合する。r2 レビュー P2)。端で ↑↓ を続けて押す試験を置く。見えている範囲の端を越えて移動できることをテストで確かめる。
 - 列挙は §3 の worker。結果が来るまでは「読み込み中…」の無効な項目 1 つ。失敗は「開けません: <理由>」の無効な項目。候補が 0 件なら「フォルダがありません」。サブメニューも同じ。
 - 件数が多い場合に備え、候補と「…」は `ScrollArea::show_rows` で描く。開いているフレームで wheel を消費する (coding-conventions の popup の規則)。項目名は最大幅 (420pt 程度) で省略し、hover で全文。
-- 候補・サブメニュー・「…」・階層表示履歴の高さは共通 `menu_scroll_area` で求める。トップレベル3種類はボタン下端からviewport下端まで（popup frameの上下padding／strokeを除く）が内容の上限。このframe余白が下端の小さな余白。少数なら `行数×行高＋(行数−1)×行間` だけ、多数なら残り高まで広げ、最終行が途中で切れることも許す。`min_scrolled_height` も内容高と上限の小さい方にし、初回AreaのPending 1行／既定400pxを上限として残さない。`menu_row_height` の物理pixel丸め済みgalleyとGUIグリッドへの切上げ、配置・show_rows・採用時offset・キー移動のstrideは共通のまま。旧TextEdit履歴は別経路なので変更しない。
-- トップレベルは共通 `show_owned_menu` で `BOTTOM_START`／`align_alternatives([BOTTOM_END])` だけを指定する。初回の仮400pxをAreaが上へconstrainしても、その仮位置から残り高を計算せず実ボタン下端を使うので、次passは下向き配置に収まる。SubMenuのalign候補は変更しない。上向きのbottom pivotなら、viewport上端から実アンカー行の下端（SubMenuが行を縦に広げるframe分も含む）までから上下frame余白を引く。前passサイズで `get_best_align` が再評価しても上向き配置が収まる高さなので、全viewport高へ拡大して自身の行を越えてconstrainされる固定点を作らない。短い内容が既定の下向き配置に収まればeguiはそちらを選べる。独自の位置補正／保存する配置状態は足さず、実アンカーはその描画の引数で渡し、サイズ差のある間だけrepaintを要求し入力を再実行しない。
+- 候補・サブメニュー・「…」・階層表示履歴の高さはアンカーだけから求める。共通 `menu_height_below_anchor` で `max(0, viewport下端−アンカーY−popup frame上下余白)` を計算する。トップレベルのアンカーYはボタン下端＋gap（現行 `Popup::menu` のgapは0）、サブメニューは `SubMenu::show` に渡すclip済み行rectの上端。呼び出し側で計算した上限を `draw_directory`／`MenuScrollState::begin`／`menu_scroll_area` へ渡す。pivot・AreaState・Area位置・UiStackは読まない。
+- `menu_scroll_area` は `min(行数×行高＋(行数−1)×行間, 上限)` を `min_scrolled_height` とする。内容が短ければ自然高、長ければ上限までで、端数行も許す。下端近くで開くサブメニューは短くなりスクロールする（利用者の「開いた行の位置から下端まで」の規則）。`menu_row_height` の実galley／GUIグリッド、stride、採用時offset、wheel、focusは維持。旧TextEdit履歴は別経路のまま。
+- トップレベルは共通 `show_owned_menu` で `BOTTOM_START`／`align_alternatives([BOTTOM_END])` だけを指定する。サブメニューはegui既定のまま。上限が配置で変わらないので、左右に幅があれば既定のRIGHT_START／LEFT_STARTの下向き配置へ収まる。両側とも幅が足りなければeguiがTOP等の代替を選ぶ。代替も収まらなければ既定をviewport内へconstrainし、親に重なる可能性はeguiの規則に任せる。align別の予算・独自の位置補正・保存状態は増やさない。
+- Pending採用／リサイズでは、共通 `layout_menu_contents` が描画前の割当高と描画後の実使用高に1物理pixelを超える差がある間だけ次のlayout用repaintを要求する。一致したら停止。これは予算の計算には使わず、記憶されたpopupの割当を新しい一定の内容高へ更新するため。空履歴のstatus labelも同じ処理で、行数による例外を作らない。安定した候補・「…」・履歴・サブメニューで `ctx.has_requested_repaint() == false` と8passの矩形一致、開いたままの幅／高さ縮小、Pending採用時だけのlayout要求を検査する。入力を再実行するdiscardは使わない。
 - `show_rows` の overscan 行は clip 外にも配置されるため、`SubMenu::show` へ渡す Response の `rect` / `interact_rect` だけを viewport clip と交差させ、完全に clip 外なら呼ばない。可視部分の hover と既存のキー／クリック移動を維持し、開いた子の行が wheel で完全に表示外へ出るとその子も閉じる。原因と修正前の共有 runner 結果は [引き継ぎの追補](breadcrumb-999-handoff.md) を参照。
 - 同じ可視性を行のフォーカス登録にも使う。完全にclip外の行は `Sense::hover()` とし、既存focusが残っていれば解放する。一部でも見える行だけclick／focusを登録するため、未フォーカスからの初回↓は可視行へ入り、→とEnterもその行に作用する。候補・再帰サブメニュー・「…」で共有し、初回進入用の状態は足さない。候補のselected属性は維持し、「…」の祖先項目は通常Buttonのlabeled属性だけを登録する。
 

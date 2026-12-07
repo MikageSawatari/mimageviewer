@@ -142,13 +142,16 @@ pub(crate) fn show_button(
                             ui,
                             row_text.into(),
                         );
+                        let max_height =
+                            crate::ui_main::address_breadcrumb::menu_height_below_anchor(
+                                ui,
+                                response.interact_rect.bottom(),
+                            );
                         crate::ui_main::address_breadcrumb::menu_scroll_area(
                             ui,
                             entries.len(),
                             row_height,
-                            crate::ui_main::address_breadcrumb::MenuAnchor::Below(
-                                response.interact_rect.bottom(),
-                            ),
+                            max_height,
                         )
                         .show(ui, |ui| {
                             if entries.is_empty() {
@@ -224,7 +227,7 @@ pub(crate) fn show_button(
 #[cfg(test)]
 mod breadcrumb_button_tests {
     use super::*;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
     fn breadcrumb_history_ready_in_short_window_stays_below_bar_for_eight_passes() {
@@ -244,6 +247,20 @@ mod breadcrumb_button_tests {
         h.event(egui::Event::PointerGone);
         h.run_steps(8);
         assert!(h.query_by_label("history 000").is_some());
+        assert_history_menu_is_stable(&mut h, owner);
+        let before = h.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+        h.set_size(egui::vec2(500.0, 240.0));
+        h.run_steps(8);
+        assert!(
+            h.get_by_role(egui::accesskit::Role::ScrollBar)
+                .rect()
+                .height()
+                < before.height()
+        );
+        assert_history_menu_is_stable(&mut h, owner);
+    }
+
+    fn assert_history_menu_is_stable(h: &mut Harness<'_, ()>, owner: Id) {
         let popup = breadcrumb_popup_id(owner);
         let initial_area = egui::AreaState::load(&h.ctx, popup).unwrap().rect();
         let initial_viewport = h.get_by_role(egui::accesskit::Role::ScrollBar).rect();
@@ -267,6 +284,10 @@ mod breadcrumb_button_tests {
             assert!(bounds.expand(tolerance).contains_rect(area));
             assert_eq!(area, initial_area);
             assert_eq!(viewport, initial_viewport);
+            assert!(
+                !h.ctx.has_requested_repaint(),
+                "settled history must stop repainting"
+            );
         }
     }
 
