@@ -157,6 +157,218 @@ fn ready(ticket: &AiColorizeTicket) -> Arc<AiColorizeResult> {
 }
 
 #[test]
+fn ai_colorize_terminal_timestamp_is_published_once_with_state() {
+    let (_service, ticket) = test_ticket_for_test(TicketState::Waiting);
+    assert!(matches!(ticket.state(), TicketState::Waiting));
+    assert!(ticket.terminal_published_at().is_none());
+    let before = Instant::now();
+    let result = Arc::new(AiColorizeResult {
+        w: 1,
+        h: 1,
+        rgb: vec![100; 3],
+    });
+    ticket.complete_for_test(TicketState::Ready(Arc::clone(&result)));
+    let after = Instant::now();
+    let published = ticket.terminal_published_at().expect("terminal time");
+    assert!(published >= before && published <= after);
+    ticket.complete_for_test(TicketState::Failed("late publisher".into()));
+    assert_eq!(ticket.terminal_published_at(), Some(published));
+    assert!(matches!(ticket.state(), TicketState::Ready(actual) if Arc::ptr_eq(&actual, &result)));
+}
+
+fn ai_colorize_executor_plan(
+    service: Arc<SanaColorizeService>,
+    input: Arc<SanaInput>,
+) -> crate::final_composite::FinalCompositePlan {
+    use crate::final_composite::{AiColorizeStage, AiColorizeWait, SanaInputSource};
+    let mut params = crate::adjustment::AdjustParams::default();
+    params.colorize.method = crate::colorize::ColorizeMethod::Ai;
+    params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+    let mut plan = crate::final_composite::build_final_composite_plan_without_ai(&params, None);
+    plan.ai_colorize = AiColorizeStage::Run {
+        input: SanaInputSource::Ready(input),
+        tags: AiColorizeTags::default(),
+        mix: 100,
+        service,
+        wait: AiColorizeWait::NonBlocking {
+            priority: Priority::Background,
+            waker: None,
+        },
+    };
+    plan
+}
+
+#[test]
+fn ai_colorize_executor_memory_hit_and_immediate_failed_submit_are_terminal() {
+    use crate::final_composite::{
+        AiColorizeOutcome, FinalCompositeResult, execute_final_composite,
+    };
+    let (service, _) = test_ticket_for_test(TicketState::Waiting);
+    let input = input(5);
+    let key = AiColorizeKey::new(
+        &input,
+        AiColorizeTags::default(),
+        crate::sana_colorize_addon::MODEL_ID,
+    );
+    let result = Arc::new(AiColorizeResult {
+        w: 1,
+        h: 1,
+        rgb: vec![190, 40, 70],
+    });
+    memory_put(
+        &mut service.shared.state.lock().unwrap(),
+        key,
+        Arc::clone(&result),
+    );
+    let base = Arc::new(egui::ColorImage::filled(
+        [32, 32],
+        egui::Color32::from_gray(110),
+    ));
+    let FinalCompositeResult::Ready {
+        pixels,
+        ai_colorize: AiColorizeOutcome::Applied(actual),
+        ..
+    } = execute_final_composite(
+        Arc::clone(&base),
+        ai_colorize_executor_plan(Arc::clone(&service), Arc::clone(&input)),
+        &AtomicBool::new(false),
+    )
+    else {
+        panic!("memory result applies immediately");
+    };
+    assert!(Arc::ptr_eq(&actual, &result));
+    assert_eq!(
+        pixels.pixels,
+        super::super::compose::compose(&base, &result, 100).pixels
+    );
+    {
+        let mut state = service.shared.state.lock().unwrap();
+        state.memory.clear();
+        state.failed.insert(key, "recorded model failure".into());
+    }
+    let FinalCompositeResult::Ready {
+        pixels,
+        ai_colorize: AiColorizeOutcome::Failed(reason),
+        ..
+    } = execute_final_composite(
+        Arc::clone(&base),
+        ai_colorize_executor_plan(service, input),
+        &AtomicBool::new(false),
+    )
+    else {
+        panic!("submit must observe immediate Failed");
+    };
+    assert_eq!(reason, "recorded model failure");
+    assert!(Arc::ptr_eq(&pixels, &base));
+}
+
+#[test]
+fn ai_colorize_executor_waiting_owns_the_shared_pre_tail_base() {
+    use crate::final_composite::{
+        AiColorizeOutcome, FinalCompositeResult, execute_final_composite,
+    };
+    let (commands, rx) = mpsc::channel();
+    let (tx, events) = mpsc::channel();
+    let service = Arc::new(
+        SanaColorizeService::with_runner(
+            Box::new(FakeRunner {
+                commands: rx,
+                events: tx,
+                fail_load: false,
+            }),
+            None,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap(),
+    );
+    let base = Arc::new(egui::ColorImage::filled(
+        [32, 32],
+        egui::Color32::from_gray(100),
+    ));
+    let FinalCompositeResult::Ready {
+        pixels,
+        ai_colorize:
+            AiColorizeOutcome::Pending {
+                ticket,
+                base: retained,
+            },
+        ..
+    } = execute_final_composite(
+        Arc::clone(&base),
+        ai_colorize_executor_plan(Arc::clone(&service), input(6)),
+        &AtomicBool::new(false),
+    )
+    else {
+        panic!("inference is gated, so only Waiting is pending");
+    };
+    assert!(Arc::ptr_eq(&retained, &base));
+    assert!(Arc::ptr_eq(&pixels, &retained));
+    assert_eq!(events.recv().unwrap(), Event::Loaded);
+    assert_eq!(events.recv().unwrap(), Event::Started(6));
+    commands.send(Command::Finish).unwrap();
+    let _ = ready(&ticket);
+    assert!(ticket.terminal_published_at().is_some());
+}
+
+#[test]
+fn ai_colorize_executor_disk_hit_applies_without_starting_inference() {
+    use crate::final_composite::{
+        AiColorizeOutcome, FinalCompositeResult, execute_final_composite,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let input = input(7);
+    let key = AiColorizeKey::new(
+        &input,
+        AiColorizeTags::default(),
+        crate::sana_colorize_addon::MODEL_ID,
+    );
+    let disk = AiColorizeDiskCache::new(temp.path());
+    let result = AiColorizeResult {
+        w: 32,
+        h: 32,
+        rgb: [180, 40, 90].repeat(32 * 32),
+    };
+    disk.store(key, &result);
+    let (_commands, rx) = mpsc::channel();
+    let (tx, events) = mpsc::channel();
+    let service = Arc::new(
+        SanaColorizeService::with_runner(
+            Box::new(FakeRunner {
+                commands: rx,
+                events: tx,
+                fail_load: false,
+            }),
+            Some(disk),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap(),
+    );
+    let base = Arc::new(egui::ColorImage::filled(
+        [32, 32],
+        egui::Color32::from_gray(120),
+    ));
+    let FinalCompositeResult::Ready {
+        pixels,
+        ai_colorize: AiColorizeOutcome::Applied(actual),
+        ..
+    } = execute_final_composite(
+        Arc::clone(&base),
+        ai_colorize_executor_plan(Arc::clone(&service), input),
+        &AtomicBool::new(false),
+    )
+    else {
+        panic!("disk result applies immediately");
+    };
+    assert_eq!(*actual, result);
+    assert_eq!(
+        pixels.pixels,
+        super::super::compose::compose(&base, &result, 100).pixels
+    );
+    assert!(service.lookup_memory(key).is_some());
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
 fn sana_colorize_lifo_fifo_and_shared_request() {
     let h = Harness::new(false);
     let first = h.begin(1);

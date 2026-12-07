@@ -70,6 +70,7 @@ pub(super) struct PreparedFinalPixels {
     pub(super) upload: Arc<egui::ColorImage>,
     pub(super) elapsed_ms: f64,
     pub(super) timing: crate::final_composite::FinalCompositeTiming,
+    pub(super) ai_colorize: crate::final_composite::AiColorizeOutcome,
     pub(super) clamp_ms: f64,
     pub(super) reservation: Arc<FinalPrepareReservation>,
 }
@@ -83,6 +84,7 @@ pub(super) enum PreparedFinalDisplay {
 /// evidence that all edits have completed, and must never become a final input.
 enum ResidentFinalPrepareInput {
     AfterAi {
+        sana_input: super::sana_colorize::SanaInputHandle,
         key: EditResultKey,
         pixels: Arc<egui::ColorImage>,
         source_size: [usize; 2],
@@ -323,6 +325,7 @@ impl App {
                 && self.final_ai_key_for_pixels(key, ai.source_size, params) == Some(**ai_key)
         }) {
             return Some(ResidentFinalPrepareInput::AfterAi {
+                sana_input: ai.sana_input.clone(),
                 key,
                 pixels: ai.pixels.clone(),
                 source_size: ai.source_size,
@@ -387,6 +390,7 @@ impl App {
         let lut = self.resolved_creative_lut(params);
         let (edit_key, pixels) = match self.resident_final_prepare_input(idx)? {
             ResidentFinalPrepareInput::AfterAi {
+                sana_input,
                 key,
                 pixels,
                 source_size,
@@ -397,7 +401,17 @@ impl App {
                     self.final_composite_key_for_pixels(key, source_size, params),
                     pixels,
                     source_size,
-                    build_final_composite_plan_after_ai(params, lut, used_upscale),
+                    {
+                        let mut plan =
+                            build_final_composite_plan_after_ai(params, lut, used_upscale);
+                        plan.ai_colorize = self.ai_colorize_stage(
+                            params,
+                            self.sana_ready_input(&sana_input, params),
+                            None,
+                            false,
+                        );
+                        plan
+                    },
                     Some(self.final_ai_result_stages(params, source_size, used_upscale, info)),
                 ));
             }
@@ -421,7 +435,16 @@ impl App {
             self.final_composite_key_for_pixels(edit_key, pixels.size, params),
             pixels.clone(),
             pixels.size,
-            build_final_composite_plan_without_ai(params, lut),
+            {
+                let mut plan = build_final_composite_plan_without_ai(params, lut);
+                plan.ai_colorize = self.ai_colorize_stage(
+                    params,
+                    crate::final_composite::SanaInputSource::FromEdit(pixels.clone()),
+                    None,
+                    false,
+                );
+                plan
+            },
             None,
         ))
     }
@@ -430,6 +453,8 @@ impl App {
     /// additionally start one resident-only Previous job after every live Next
     /// is satisfied. Mount and pre-lookup adoption never start producers.
     pub(crate) fn prefetch_next_final_unit(&mut self, ctx: &egui::Context, current_idx: usize) {
+        self.reconcile_sana_colorize_service(ctx);
+        self.reconcile_ai_colorize_finishes(ctx, current_idx, None);
         self.prepare_final_demand_topologies();
         let demand = self.d3_final_prepare_unit(current_idx);
         let obsolete: Vec<_> = self
@@ -762,6 +787,7 @@ impl App {
         let Some(unit) = self.d3_final_prepare_unit_at(idx, FinalUnitPosition::Previous) else {
             return false;
         };
+        self.reconcile_ai_colorize_previous_finishes(ctx, idx, &unit);
         let mut reclaim_attempted = false;
         for page in &unit.pages {
             if self.resident_final_prepare_texture(ctx, page.idx).is_some() {
@@ -827,17 +853,22 @@ impl App {
             .then(|| texture.clone())
     }
 
-    fn spawn_prepared_final_job(
+    pub(super) fn spawn_prepared_final_job(
         &mut self,
         ctx: &egui::Context,
         key: FinalCompositeKey,
         source: Arc<egui::ColorImage>,
         source_size: [usize; 2],
-        plan: FinalCompositePlan,
+        mut plan: FinalCompositePlan,
         ai_applied: Option<FinalAiStages>,
         unit: FinalPrepareUnit,
         reclaim_attempted: &mut bool,
     ) -> bool {
+        self.bind_ai_colorize_wake(&mut plan, ctx, false);
+        let finishing = matches!(
+            plan.ai_colorize,
+            crate::final_composite::AiColorizeStage::Finish { .. }
+        );
         let wake = self.final_prepare_wake(ctx);
         let Some(bytes) = prepared_output_bytes(source.size, plan.post_filter) else {
             return false;
@@ -870,9 +901,17 @@ impl App {
                 .and_then(|idx| self.d3_final_prepare_unit(idx))
                 .as_ref()
                 != Some(&unit)
-                || self
-                    .final_prepare_plan_from_resident(key.edit_key.idx)
-                    .is_none_or(|(current, _, _, _, _)| current != key)
+                || if finishing {
+                    !self.ai_colorize_finish_matches(
+                        key,
+                        &sana_colorize::FinishTag {
+                            base_ptr: Arc::clone(&source),
+                        },
+                    )
+                } else {
+                    self.final_prepare_plan_from_resident(key.edit_key.idx)
+                        .is_none_or(|(current, _, _, _, _)| current != key)
+                }
             {
                 return false;
             }
@@ -973,11 +1012,25 @@ impl App {
                 #[cfg(test)]
                 let _test_registration = test_registration;
                 if let FinalCompositeResult::Ready {
+                    ai_colorize,
                     pixels,
                     elapsed_ms,
                     timing,
                 } = execute_final_composite(source, plan, &worker_cancel)
                 {
+                    if finishing {
+                        crate::perf::event(
+                            "ai_colorize",
+                            "finish",
+                            None,
+                            0,
+                            &[
+                                ("ms", elapsed_ms.into()),
+                                ("pixels", pixels.pixels.len().into()),
+                                ("display", false.into()),
+                            ],
+                        );
+                    }
                     let started = std::time::Instant::now();
                     let upload = final_upload_pixels(&pixels);
                     let clamp_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -986,6 +1039,7 @@ impl App {
                         let upload_size = upload.size;
                         diagnostic_stage(&_diagnostic.0, JobStage::FinalEffectPending);
                         let sent = tx.send(PreparedFinalPixels {
+                            ai_colorize,
                             pixels,
                             upload,
                             elapsed_ms: elapsed_ms + clamp_ms,
@@ -1046,6 +1100,7 @@ impl App {
                 self.final_effect_pending.insert(
                     key,
                     FinalEffectPending {
+                        ai_colorize_finish: None,
                         diagnostic,
                         pdf_metadata: self.current_pdf_page_metadata_snapshot(key.edit_key.idx),
                         canonical_dims: self.canonical_source_dimensions(key.edit_key.idx),

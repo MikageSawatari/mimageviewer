@@ -135,6 +135,7 @@ fn install(
     app.final_effect_pending.insert(
         key,
         FinalEffectPending {
+            ai_colorize_finish: None,
             diagnostic: None,
             pdf_metadata: input.pdf,
             canonical_dims: input.canonical,
@@ -577,6 +578,7 @@ fn completed_erase_pixels_are_the_input_and_after_ai_does_not_reapply_adjustment
         app.final_ai_cache.insert(
             key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -1759,6 +1761,7 @@ fn mangajanai_ai_result(
     app.final_ai_cache.insert(
         key,
         FinalAiEntry {
+            sana_input: None,
             diagnostic_metadata: None,
             canonical_dims: None,
             source_size,

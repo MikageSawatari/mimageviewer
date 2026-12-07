@@ -60,6 +60,14 @@ fn draw_auto_tag_credits(ui: &mut egui::Ui) {
     ui.label("モデルの LICENSE と NOTICE は、環境設定の「AI タグ付け」から保存先フォルダを開いて確認できます。");
 }
 
+fn draw_ai_colorize_credits(ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new("AI 着色").strong());
+    ui.label("追加モデル: Sana Manga Coloring v1 (Apache License 2.0)。");
+    ui.label(
+        r"モデルの LICENSE と NOTICE は、データフォルダ内の addons\sana-colorize\ に保存されます。",
+    );
+}
+
 fn draw_license_text(ui: &mut egui::Ui, title: &str, id: &str, text: &str) {
     egui::CollapsingHeader::new(title)
         .id_salt(id)
@@ -371,6 +379,8 @@ impl App {
                 ui.add_space(8.0);
                 draw_auto_tag_credits(ui);
                 ui.add_space(8.0);
+                draw_ai_colorize_credits(ui);
+                ui.add_space(8.0);
                 ui.label(egui::RichText::new("3D 写真").strong());
                 ui.label("追加モデル: Depth Anything 3 (DA3 Mono-Large、Apache-2.0) の派生物。重みと内部計算を fp16 化し、入力を 1 枚・504 × 504 px に固定しています。再学習は行っていません。");
                 ui.label("モデルの LICENSE と NOTICE は、環境設定の「3D 写真の追加モデル」から保存先フォルダを開いて確認できます。");
@@ -490,6 +500,18 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ai_colorize_about_credits_show_license_and_notice_location() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = crate::test_ui::builder()
+            .with_size(eframe::egui::vec2(600.0, 160.0))
+            .build_ui(super::draw_ai_colorize_credits);
+        harness.run();
+        harness.get_by_label("AI 着色");
+        harness.get_by_label("追加モデル: Sana Manga Coloring v1 (Apache License 2.0)。");
+        harness.get_by_label(r"モデルの LICENSE と NOTICE は、データフォルダ内の addons\sana-colorize\ に保存されます。");
+    }
+
     mod gpu_tests {
         #[test]
         fn auto_tag_model_credits_snapshot_light_and_dark() {

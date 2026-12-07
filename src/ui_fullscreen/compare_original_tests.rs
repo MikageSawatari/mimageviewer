@@ -680,6 +680,7 @@ mod compare_original_tests {
             app.final_ai_cache.insert(
                 ai_key,
                 crate::app::FinalAiEntry {
+    sana_input: None,
     info: Default::default(),
                     diagnostic_metadata: None,
                     canonical_dims: None,

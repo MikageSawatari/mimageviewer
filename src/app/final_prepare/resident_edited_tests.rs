@@ -81,6 +81,7 @@ fn after_ai(app: &mut App, idx: usize) -> Arc<egui::ColorImage> {
     app.final_ai_cache.insert(
         key,
         FinalAiEntry {
+            sana_input: None,
             info: Default::default(),
             diagnostic_metadata: None,
             canonical_dims: None,

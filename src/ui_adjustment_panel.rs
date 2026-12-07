@@ -10122,6 +10122,8 @@ fn draw_colorize_settings(
     params: &mut AdjustParams,
     slots: &mut crate::colorize::ColorizePresetSlots,
     read_only_params: bool,
+    availability: &crate::final_composite::AiColorizeAvailability,
+    setup_requested: &mut bool,
 ) -> (bool, bool, bool) {
     use crate::colorize::{ColorizeControlPoint, ColorizeMode, ColorizePalette, ToneDensityMethod};
 
@@ -10150,10 +10152,7 @@ fn draw_colorize_settings(
             .unwrap_or(ColorizeMode::MonochromeOnly);
 
         let mut enabled = params.colorize.is_enabled();
-        if ui
-            .checkbox(&mut enabled, "モノクロ画像を階調カラー化")
-            .changed()
-        {
+        if ui.checkbox(&mut enabled, "カラー化を有効にする").changed() {
             params.colorize.mode = if enabled {
                 restore_mode
             } else {
@@ -10199,6 +10198,23 @@ fn draw_colorize_settings(
                 dragging |= dragged;
             }
 
+            ui.add_space(8.0);
+            *setup_requested |= crate::ui_sana_colorize::draw_method(
+                ui,
+                &mut params.colorize,
+                availability,
+                &mut changed,
+            );
+            if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+                crate::ui_sana_colorize::draw_controls(
+                    ui,
+                    &mut params.colorize,
+                    availability,
+                    &mut changed,
+                    &mut dragging,
+                );
+                return;
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label("濃さを整える");
@@ -10511,6 +10527,8 @@ fn draw_sliders(
     manga_result: Option<crate::ai::upscale_selection::AiResultInfo>,
     manga_engine_hint: bool,
     manga_engine_preferences_requested: &mut bool,
+    ai_colorize_availability: &crate::final_composite::AiColorizeAvailability,
+    sana_setup_requested: &mut bool,
 ) -> (bool, bool, bool) {
     let mut changed = false;
     let mut dragging = false;
@@ -10907,7 +10925,14 @@ fn draw_sliders(
     }
 
     if *settings_tab == crate::settings::AdjustmentSettingsTab::Colorize {
-        let colorize_result = draw_colorize_settings(ui, params, colorize_slots, read_only_params);
+        let colorize_result = draw_colorize_settings(
+            ui,
+            params,
+            colorize_slots,
+            read_only_params,
+            ai_colorize_availability,
+            sana_setup_requested,
+        );
         changed |= colorize_result.0;
         dragging |= colorize_result.1;
         settings_changed |= colorize_result.2;
@@ -17588,6 +17613,8 @@ impl App {
 
         let mut manga_request = None;
         let mut manga_engine_preferences_requested = false;
+        let ai_colorize_availability = self.ai_colorize_availability();
+        let mut sana_setup_requested = false;
         let manga_engine_hint = crate::ui_mangajanai::trt_engine_hint_visible(
             self.settings.ai_backend.as_deref(),
             &self.mangajanai_addon.snapshot().state,
@@ -17758,6 +17785,8 @@ impl App {
                             manga_result,
                             manga_engine_hint,
                             &mut manga_engine_preferences_requested,
+                            &ai_colorize_availability,
+                            &mut sana_setup_requested,
                         );
 
                         // ── 全タブ共通操作 ──
@@ -17867,6 +17896,9 @@ impl App {
         }
         if manga_engine_preferences_requested {
             self.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::MangaAddon);
+        }
+        if sana_setup_requested {
+            self.request_sana_colorize_setup(ui.ctx(), Some(self.edit_request_owner_context()));
         }
         // モアレ抑制の強さ等の settings_changed は drag_stopped の release フレームでだけ立つ。
         // `was_dragging` まで除外するとその最終値を失うため、現在ドラッグ中かだけを見る。

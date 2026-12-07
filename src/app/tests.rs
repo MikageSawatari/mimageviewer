@@ -57778,6 +57778,7 @@ mod pipeline_cache_refactor_tests {
                     app.final_ai_cache.insert(
                         key,
                         FinalAiEntry {
+                            sana_input: None,
                             info: Default::default(),
                             diagnostic_metadata: None,
                             canonical_dims: None,
@@ -58125,6 +58126,7 @@ mod pipeline_cache_refactor_tests {
                 bg: 0,
             },
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -58951,6 +58953,7 @@ mod pipeline_cache_refactor_tests {
         app.final_ai_pending.insert(ai_key, pending);
         final_ai_tx
             .send(FinalAiResult::Ready {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic: None,
                 canonical_dims: None,
@@ -59012,6 +59015,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59126,6 +59130,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59211,6 +59216,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59346,6 +59352,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59396,6 +59403,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -62166,6 +62174,7 @@ mod pipeline_cache_refactor_tests {
         let (pending, _c) = make_fake_final_ai_pending();
         app.final_ai_pending.insert(ready_key, pending);
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
@@ -62194,6 +62203,7 @@ mod pipeline_cache_refactor_tests {
         // (3) Unknown: pending に無い key の Ready → 捨てる (cache に入らない)
         let unknown_key = mk_key(2);
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
@@ -62312,6 +62322,7 @@ mod pipeline_cache_refactor_tests {
         };
         app.retained_final_ai_orphans.insert(key, 0);
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
@@ -62372,6 +62383,7 @@ mod pipeline_cache_refactor_tests {
         let (new_pending, _cancel) = make_fake_final_ai_pending_with_job_id(2);
         app.final_ai_pending.insert(key, new_pending);
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
@@ -62438,6 +62450,7 @@ mod pipeline_cache_refactor_tests {
         app.retained_final_ai_orphans.insert(key, 0);
         app.clear_retained_final_ai_cache("test_epoch_bump");
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
@@ -64094,6 +64107,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             effect_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -64160,6 +64174,7 @@ mod pipeline_cache_refactor_tests {
             app.final_effect_pending.insert(
                 key,
                 FinalEffectPending {
+                    ai_colorize_finish: None,
                     diagnostic: None,
                     pdf_metadata: None,
                     canonical_dims: None,
@@ -64627,6 +64642,7 @@ mod pipeline_cache_refactor_tests {
         let result = crate::final_composite::execute_final_composite(
             Arc::clone(&monochrome),
             crate::final_composite::FinalCompositePlan {
+                ai_colorize: crate::final_composite::AiColorizeStage::NotApplicable,
                 adjust_before_effect: None,
                 smart_sharpen: 0,
                 colorize: params.colorize,
@@ -66241,6 +66257,7 @@ ar{n}.png"
         app.final_ai_cache.insert(
             base_key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -66394,6 +66411,7 @@ ar{n}.png"
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -67306,6 +67324,7 @@ ar{n}.png"
         app.final_ai_cache.insert(
             ai_key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -67356,6 +67375,7 @@ ar{n}.png"
         app.final_ai_cache.insert(
             dn_key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -89563,6 +89583,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             );
         });
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,

@@ -57,6 +57,7 @@ fn pending() -> FinalAiPending {
 
 fn ai_entry() -> FinalAiEntry {
     FinalAiEntry {
+        sana_input: None,
         info: Default::default(),
         diagnostic_metadata: None,
         canonical_dims: None,
@@ -451,6 +452,7 @@ fn final_ai_status_denoise_only_result_records_input_range_through_final_effect(
         app.final_ai_cache.insert(
             key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -830,6 +832,7 @@ fn mangajanai_live_and_prefetch_jobs_resolve_after_the_same_color_adjustment() {
         (AiJobPriority::Prefetch, raw, Some(params.clone())),
     ] {
         let job = AiJob {
+            sana_source: None,
             diagnostic: None,
             canonical_dims: None,
             job_id: 925,
@@ -1159,6 +1162,7 @@ fn manga_size_limit_worker_rejection_is_ready_live_retained_and_stops_prefetch()
             .unwrap();
         let retained_key = app.retained_final_ai_key_for(0, key, source.size);
         let job = AiJob {
+            sana_source: None,
             diagnostic: None,
             canonical_dims: None,
             job_id: 969,
@@ -1248,6 +1252,7 @@ fn manga_size_limit_panorama_waits_for_resolution_and_keeps_denoise_stop() {
         app.final_ai_cache.insert(
             key,
             FinalAiEntry {
+                sana_input: None,
                 source_size: [2, 2048],
                 pixels,
                 used_upscale: false,

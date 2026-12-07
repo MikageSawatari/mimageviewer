@@ -488,6 +488,7 @@ mod tests {
         app.final_effect_pending.insert(
             key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,

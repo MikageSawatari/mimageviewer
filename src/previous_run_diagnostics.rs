@@ -541,6 +541,7 @@ fn diagnostic_model(value: Option<checkpoint::DiagnosticModel>) -> &'static str 
         Some(M::InpaintMiGan) => K::InpaintMiGan.display_label(),
         Some(M::SubjectMatte) => K::SubjectMatte.display_label(),
         Some(M::DepthDa3MonoLarge) => K::DepthDa3MonoLarge.display_label(),
+        Some(M::SanaColorize) => "Sana Manga Coloring v1",
         Some(M::UpscaleMangaJaNai2x1200p) => K::UpscaleMangaJaNai2x1200p.display_label(),
         Some(M::UpscaleMangaJaNai2x1300p) => K::UpscaleMangaJaNai2x1300p.display_label(),
         Some(M::UpscaleMangaJaNai2x1400p) => K::UpscaleMangaJaNai2x1400p.display_label(),
@@ -573,6 +574,7 @@ fn diagnostic_job_stage(value: checkpoint::JobStage) -> &'static str {
         S::ModelLoad => "モデル読込",
         S::ScaleDetect => "拡大率の確認",
         S::TileRun => "分割画像の推論",
+        S::Inference => "推論",
         S::Blend => "分割画像の合成",
         S::ResultWaiting => "結果待ち",
         S::Adopting => "結果の反映",
@@ -686,6 +688,7 @@ fn report_summary(
                             | checkpoint::JobStage::ScaleDetect
                             | checkpoint::JobStage::TileRun
                             | checkpoint::JobStage::Blend
+                            | checkpoint::JobStage::Inference
                     )
             })
         {
@@ -696,6 +699,7 @@ fn report_summary(
                 diagnostic_model(
                     job.update
                         .model
+                        .or(job.metadata.inference_model)
                         .or(job.metadata.upscale_model)
                         .or(job.metadata.denoise_model)
                 )
@@ -823,7 +827,7 @@ fn format_report_at(
                 diagnostic_backend(backend),
                 diagnostic_model(job.metadata.upscale_model),
                 diagnostic_model(job.metadata.denoise_model),
-                diagnostic_model(job.update.model),
+                diagnostic_model(job.update.model.or(job.metadata.inference_model)),
                 diagnostic_dimensions(job.metadata.source),
                 diagnostic_optional(job.metadata.source_bytes),
                 diagnostic_dimensions(job.update.output),
@@ -1452,6 +1456,18 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn ai_colorize_diagnostic_model_has_its_own_label_and_stage() {
+        assert_eq!(
+            diagnostic_model(Some(checkpoint::DiagnosticModel::SanaColorize)),
+            "Sana Manga Coloring v1"
+        );
+        assert_eq!(
+            diagnostic_job_stage(checkpoint::JobStage::Inference),
+            "推論"
+        );
+    }
 
     #[test]
     fn diagnostic_model_labels_cover_mangajanai_and_existing_models() {
@@ -2102,6 +2118,7 @@ mod tests {
                         total: Some(u32::MAX),
                         upscale_model: Some(checkpoint::DiagnosticModel::UpscaleRealEsrganAnime6B),
                         denoise_model: Some(checkpoint::DiagnosticModel::DenoiseRealplksr),
+                        inference_model: None,
                         backend: checkpoint::DiagnosticBackend::DirectMl,
                         source: Some(dims),
                         source_bytes: Some(u64::MAX / 6),

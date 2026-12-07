@@ -70,6 +70,19 @@ impl App {
             .filter(|context| *context != self.viewer_context_main())
     }
 
+    pub(crate) fn sana_colorize_dialog_in_mounted_viewer(&self) -> bool {
+        self.depth_dialog_in_mounted_viewer(self.sana_colorize_setup.dialog_owner_context())
+    }
+    pub(crate) fn sana_colorize_dialog_on_main(&self) -> bool {
+        self.depth_dialog_owner_surface(self.sana_colorize_setup.dialog_owner_context())
+            == DepthDialogSurface::Main
+    }
+    pub(crate) fn sana_colorize_independent_modal_owner(&self) -> Option<ViewerContextId> {
+        self.sana_colorize_setup
+            .modal_owner_context()
+            .filter(|context| *context != self.viewer_context_main())
+    }
+
     pub(crate) fn mangajanai_addon_dialog_in_mounted_viewer(&self) -> bool {
         self.depth_dialog_in_mounted_viewer(self.mangajanai_setup.dialog_owner_context())
     }
@@ -89,7 +102,8 @@ impl App {
         context != self.viewer_context_main()
             && (self.depth_export_owner_context() == Some(context)
                 || self.depth_independent_addon_modal_owner() == Some(context)
-                || self.mangajanai_independent_modal_owner() == Some(context))
+                || self.mangajanai_independent_modal_owner() == Some(context)
+                || self.sana_colorize_independent_modal_owner() == Some(context))
     }
 
     /// Resolve the ordinary accepted transition at modal admission, before an

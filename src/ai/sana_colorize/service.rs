@@ -5,6 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use crate::previous_run_diagnostics::checkpoint::{
+    CheckpointPublisher, DiagnosticBackend, JobStage, JobUpdate,
+};
 use eframe::egui;
 
 use super::AiColorizeResult;
@@ -76,10 +79,16 @@ pub(crate) struct WaitCancelled;
 
 struct TicketSlot {
     // OnceLock makes UI observation lock-free and preserves Ready past LRU eviction.
-    terminal: OnceLock<TicketState>,
+    terminal: OnceLock<TerminalPublication>,
     wait_gate: Mutex<()>,
     changed: Condvar,
     waker: Option<Waker>,
+}
+
+/// State and publication time become observable through one atomic publication.
+struct TerminalPublication {
+    state: TicketState,
+    published_at: Instant,
 }
 
 impl TicketSlot {
@@ -96,7 +105,13 @@ impl TicketSlot {
     /// while holding their lock so unwinding cannot strand a removed slot.
     fn publish_terminal(&self, terminal: TicketState) -> bool {
         let gate = self.wait_gate.lock().unwrap_or_else(|e| e.into_inner());
-        let published = self.terminal.set(terminal).is_ok();
+        let published = self
+            .terminal
+            .set(TerminalPublication {
+                state: terminal,
+                published_at: Instant::now(),
+            })
+            .is_ok();
         drop(gate);
         if published {
             self.changed.notify_all();
@@ -130,8 +145,22 @@ impl AiColorizeTicket {
         self.slot
             .terminal
             .get()
-            .cloned()
+            .map(|terminal| terminal.state.clone())
             .unwrap_or(TicketState::Waiting)
+    }
+
+    /// Publication on the service worker, including immediate terminal submits;
+    /// this is independent of when a UI first polls Ready.
+    pub(crate) fn terminal_published_at(&self) -> Option<Instant> {
+        self.slot
+            .terminal
+            .get()
+            .map(|terminal| terminal.published_at)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complete_for_test(&self, state: TicketState) {
+        self.slot.complete(state);
     }
 
     /// Worker-only wait. A raw AtomicBool cannot notify a Condvar, so a bounded
@@ -157,7 +186,7 @@ impl AiColorizeTicket {
                 return Err(WaitCancelled);
             }
             if let Some(terminal) = self.slot.terminal.get() {
-                return Ok(terminal.clone());
+                return Ok(terminal.state.clone());
             }
             before_wait();
             gate = self
@@ -228,6 +257,7 @@ struct Shared {
     changed: Condvar,
     disk: Option<AiColorizeDiskCache>,
     activity: Arc<AtomicUsize>,
+    diagnostic_checkpoint: Mutex<Option<CheckpointPublisher>>,
 }
 
 /// The only injectable boundary. Tests can stop at individual step boundaries
@@ -321,6 +351,7 @@ impl SanaColorizeService {
             changed: Condvar::new(),
             disk,
             activity,
+            diagnostic_checkpoint: Mutex::new(None),
         });
         let worker = Arc::clone(&shared);
         std::thread::Builder::new()
@@ -349,6 +380,19 @@ impl SanaColorizeService {
             .unwrap_or_else(|e| e.into_inner())
             .admission
             .clone()
+    }
+
+    pub(crate) fn admission_snapshot(&self) -> (Admission, u64) {
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.admission.clone(), state.revision)
+    }
+
+    pub(crate) fn install_diagnostic_checkpoint(&self, publisher: CheckpointPublisher) {
+        *self
+            .shared
+            .diagnostic_checkpoint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(publisher);
     }
 
     /// Publish the stop before draining queues, then request active cancellation.
@@ -537,6 +581,50 @@ impl Drop for SanaColorizeService {
     }
 }
 
+/// App state-transition fixtures use an independent slot, so the test controls
+/// the exact publication boundary without starting inference or accessing files.
+#[cfg(test)]
+pub(crate) fn test_ticket_for_test(
+    state: TicketState,
+) -> (Arc<SanaColorizeService>, AiColorizeTicket) {
+    struct IdleRunner;
+    impl SanaRunner for IdleRunner {
+        fn load_sessions(&mut self) -> Result<(), SessionLoadError> {
+            Ok(())
+        }
+        fn release_sessions(&mut self) {}
+        fn infer(
+            &mut self,
+            _: &SanaInput,
+            _: AiColorizeTags,
+            _: &mut dyn FnMut() -> bool,
+        ) -> Result<Option<AiColorizeResult>, String> {
+            Err("state-transition fixture does not infer".into())
+        }
+    }
+    let service = Arc::new(
+        SanaColorizeService::with_runner(Box::new(IdleRunner), None, Arc::new(AtomicUsize::new(0)))
+            .expect("test worker"),
+    );
+    let slot = TicketSlot::new(None);
+    if !matches!(state, TicketState::Waiting) {
+        slot.complete(state);
+    }
+    let ticket = AiColorizeTicket {
+        slot,
+        service: Arc::downgrade(&service.shared),
+        request_id: 0,
+    };
+    (service, ticket)
+}
+
+#[cfg(test)]
+pub(crate) fn ready_for_test(
+    result: AiColorizeResult,
+) -> (Arc<SanaColorizeService>, AiColorizeTicket) {
+    test_ticket_for_test(TicketState::Ready(Arc::new(result)))
+}
+
 fn promote(state: &mut State, id: u64) {
     if let Some(index) = state.background.iter().position(|r| r.id == id) {
         let mut request = state.background.remove(index).expect("position exists");
@@ -673,6 +761,14 @@ fn admission_event(admission: &Admission, revision: u64, cancelled: usize) {
     );
 }
 
+fn diagnostic_stage(stage: JobStage, inferred: bool) {
+    crate::ai::diagnostic_observation::publish(JobUpdate {
+        stage,
+        backend: inferred.then_some(DiagnosticBackend::DirectMl),
+        ..JobUpdate::default()
+    });
+}
+
 fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
     let mut loaded = false;
     loop {
@@ -715,7 +811,25 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
             }
         };
         let activity = crate::LocalAiActivityLease::new(Arc::clone(&shared.activity));
-        let mut check_cancel = || cancelled(&shared, request.id);
+        let diagnostic_cancel = Arc::new(AtomicBool::new(false));
+        let diagnostic_job = shared
+            .diagnostic_checkpoint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|publisher| {
+                publisher.begin_ai_colorize_job(
+                    request.id,
+                    [request.input.w, request.input.h],
+                    Arc::clone(&diagnostic_cancel),
+                )
+            });
+        let _diagnostic_scope = crate::ai::diagnostic_observation::enter(diagnostic_job);
+        let mut check_cancel = || {
+            let stop = cancelled(&shared, request.id);
+            diagnostic_cancel.store(stop, Ordering::Release);
+            stop
+        };
         // No native/runtime/I/O access for an already abandoned request.
         let mut provider_failure = None;
         let mut model_failure = None;
@@ -729,6 +843,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
         } else {
             cache_event(request.key, "miss");
             if !loaded {
+                diagnostic_stage(JobStage::ModelLoad, false);
                 let load_started = Instant::now();
                 let load = runner.load_sessions();
                 crate::perf::event(
@@ -758,6 +873,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
                 Ok(None)
             } else {
                 inferred = true;
+                diagnostic_stage(JobStage::Inference, true);
                 let started = Instant::now();
                 let result = runner.infer(&request.input, request.tags, &mut check_cancel);
                 inference_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -788,6 +904,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
                 ],
             );
         }
+        diagnostic_stage(JobStage::ResultWaiting, inferred);
         // Store before terminal publication, without holding the queue mutex.
         // A concurrent stop is resolved below; reusable content is admission independent.
         if let Ok(Some(result)) = &result
@@ -839,11 +956,20 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
             publish_cancelled(slots, &admission);
             admission_event(&admission, revision, count);
         }
+        let terminal_stage = match &terminal {
+            Some(TicketState::Ready(_)) => JobStage::Completed,
+            Some(TicketState::Failed(_)) => JobStage::Failed,
+            _ => {
+                diagnostic_cancel.store(true, Ordering::Release);
+                JobStage::Discarded
+            }
+        };
         if let Some(terminal) = terminal {
             for slot in slots.into_iter().filter_map(|s| s.upgrade()) {
                 slot.complete(terminal.clone());
             }
         }
+        diagnostic_stage(terminal_stage, inferred);
         drop(activity);
         {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());

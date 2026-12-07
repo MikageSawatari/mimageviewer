@@ -47,6 +47,7 @@ enum PreparedFinalInput {
     Edit,
     AfterAi(Arc<egui::ColorImage>, FinalAiStages),
     Completed {
+        ai_colorize: super::sana_colorize::EntryAiColorizeSnapshot,
         pixels: Arc<egui::ColorImage>,
         basis: crate::material_display_basis::MaterialDisplayBasis,
     },
@@ -101,6 +102,7 @@ struct EditOutput {
     conceal: Option<Arc<egui::ColorImage>>,
     edit: Option<Arc<egui::ColorImage>>,
     final_pixels: Option<Arc<egui::ColorImage>>,
+    ai_colorize: super::sana_colorize::EntryAiColorizeSnapshot,
     final_upload: Option<Arc<egui::ColorImage>>,
     timing: crate::final_composite::FinalCompositeTiming,
     clamp_ms: f64,
@@ -268,6 +270,7 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
         conceal: None,
         edit: None,
         final_pixels: None,
+        ai_colorize: super::sana_colorize::EntryAiColorize::default().snapshot(),
         final_upload: None,
         timing: Default::default(),
         clamp_ms: 0.0,
@@ -313,22 +316,35 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
     if !matches!(input.stage, InputStage::AfterAi | InputStage::Final) {
         out.edit = Some(pixels.clone());
     }
+    let mut plan = input.plan.clone();
     match &input.final_input {
-        PreparedFinalInput::Edit => {}
-        PreparedFinalInput::AfterAi(source, _)
-        | PreparedFinalInput::Completed { pixels: source, .. } => pixels = source.clone(),
+        // This is the completed edit result, before tone, upscale or sharpening.
+        // AfterAi already carries its input from that boundary; Completed is an
+        // authoritative rendition and must never become another Sana input.
+        PreparedFinalInput::Edit => plan.resolve_sana_input_from_edit(&pixels),
+        PreparedFinalInput::AfterAi(source, _) => pixels = source.clone(),
+        PreparedFinalInput::Completed {
+            pixels: source,
+            ai_colorize,
+            ..
+        } => {
+            pixels = source.clone();
+            out.ai_colorize = ai_colorize.clone();
+        }
     }
     if matches!(input.output, PreparedOutput::Final) {
         if !matches!(input.final_input, PreparedFinalInput::Completed { .. }) {
             let FinalCompositeResult::Ready {
+                ai_colorize,
                 pixels: final_pixels,
                 timing,
                 ..
-            } = execute_final_composite(pixels, input.plan.clone(), cancel)
+            } = execute_final_composite(pixels, plan, cancel)
             else {
                 return Ok(out);
             };
             pixels = final_pixels;
+            out.ai_colorize = super::sana_colorize::EntryAiColorize::from(ai_colorize).snapshot();
             out.timing = timing;
             out.final_upload = Some(prepared_upload(&pixels, &mut out.clamp_ms));
         }
@@ -927,6 +943,7 @@ impl App {
             self.final_composite_cache.insert(
                 key,
                 FinalCompositeEntry {
+                    ai_colorize: out.ai_colorize.into(),
                     pixels: base.clone(),
                     texture,
                     texture_options: options,
@@ -1157,6 +1174,7 @@ impl App {
         });
         let final_input = if let Some((_, entry)) = complete {
             PreparedFinalInput::Completed {
+                ai_colorize: entry.ai_colorize.snapshot(),
                 pixels: entry.pixels.clone(),
                 basis: entry.display_basis,
             }
@@ -1227,11 +1245,17 @@ impl App {
         {
             return None;
         }
-        let plan = if let Some((_, entry)) = ai.filter(|_| complete.is_none()) {
+        let mut plan = if let Some((_, entry)) = ai.filter(|_| complete.is_none()) {
             build_final_composite_plan_after_ai(params, lut, entry.used_upscale)
         } else {
             build_final_composite_plan_without_ai(params, lut)
         };
+        let sana_input = if let Some((_, entry)) = ai.filter(|_| complete.is_none()) {
+            self.sana_ready_input(&entry.sana_input, params)
+        } else {
+            crate::final_composite::SanaInputSource::FromEditInWorker
+        };
+        plan.ai_colorize = self.ai_colorize_stage(params, sana_input, None, false);
         let comic = if self.comic_pages.contains(&idx) {
             let doc = self.comic_docs.get(&page_key).cloned();
             let completed = complete.is_some_and(|(_, base)| {
@@ -1456,9 +1480,10 @@ impl App {
         unit: FinalPrepareUnit,
         reclaim_attempted: &mut bool,
     ) -> bool {
-        let Some(input) = self.prepared_edit_input(idx) else {
+        let Some(mut input) = self.prepared_edit_input(idx) else {
             return false;
         };
+        self.bind_ai_colorize_wake(&mut input.plan, ctx, false);
         let Some(bytes) = output_bytes(&input) else {
             return false;
         };
@@ -1598,6 +1623,7 @@ impl App {
         self.final_effect_pending.insert(
             input.key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic,
                 pdf_metadata: input.pdf,
                 canonical_dims: input.canonical,
@@ -1622,5 +1648,65 @@ impl App {
             },
         );
         true
+    }
+}
+
+#[cfg(test)]
+mod ai_colorize_worker_tests {
+    use super::*;
+    use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+    use crate::app::sana_colorize::EntryAiColorize;
+    use crate::final_composite::{AiColorizeStage, AiColorizeWait, SanaInputSource};
+
+    #[test]
+    fn ai_colorize_completed_edit_input_preserves_pending_snapshot_without_resubmission() {
+        let ctx = egui::Context::default();
+        let app = crate::app::final_prepare::tests::app(&ctx);
+        let mut input = app.prepared_edit_input(1).expect("resident edit input");
+        let pixels = Arc::clone(&input.source);
+        let (service, ticket) = test_ticket_for_test(TicketState::Waiting);
+        let drawn = Some((egui::ViewportId::ROOT, 42));
+        let requested = Some(std::time::Instant::now());
+        let entry = EntryAiColorize::Pending {
+            ticket,
+            base: Arc::clone(&pixels),
+            last_drawn: std::cell::Cell::new(drawn),
+            display_requested_at: std::cell::Cell::new(requested),
+            wait_reasons: Default::default(),
+        };
+        input.final_input = PreparedFinalInput::Completed {
+            ai_colorize: entry.snapshot(),
+            pixels: Arc::clone(&pixels),
+            basis: input.basis,
+        };
+        input.output = PreparedOutput::Final;
+        // Executing this unresolved stage would fail rather than preserve the
+        // ticket. A completed rendition bypasses every final CPU/AI stage.
+        input.plan.ai_colorize = AiColorizeStage::Run {
+            input: SanaInputSource::FromEditInWorker,
+            tags: Default::default(),
+            mix: 100,
+            service,
+            wait: AiColorizeWait::NonBlocking {
+                priority: crate::ai::sana_colorize::service::Priority::Background,
+                waker: None,
+            },
+        };
+        let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+        assert!(Arc::ptr_eq(output.final_pixels.as_ref().unwrap(), &pixels));
+        let EntryAiColorize::Pending {
+            base,
+            last_drawn,
+            display_requested_at,
+            ticket,
+            ..
+        } = EntryAiColorize::from(output.ai_colorize)
+        else {
+            panic!("completed snapshot must retain its pending ticket");
+        };
+        assert!(Arc::ptr_eq(&base, &pixels));
+        assert_eq!(last_drawn.get(), drawn);
+        assert_eq!(display_requested_at.get(), requested);
+        assert!(matches!(ticket.state(), TicketState::Waiting));
     }
 }

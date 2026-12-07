@@ -1,0 +1,548 @@
+//! Shared, asynchronous Sana pack management. A setup never retains a selection.
+use crate::addon::{AddonEvent, AddonKind, AddonOperation, InstallProgress};
+use crate::app::{App, ViewerContextId};
+use crate::sana_colorize_addon::InstallationState;
+use eframe::egui;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+
+const COMPLETED: &str = "AI 着色モデルを追加しました。もう一度 AI 着色を選んでください。";
+pub(crate) const DIALOG_TITLE: &str = "AI 着色モデル (Sana)";
+
+enum Phase {
+    Checking,
+    Index {
+        rx: mpsc::Receiver<Result<u64, String>>,
+        cancel: Arc<AtomicBool>,
+    },
+    Confirm {
+        bytes: u64,
+    },
+    ReaddConfirm,
+    RemoveConfirm,
+    Running,
+    Done,
+    Cancelled,
+    Error(String),
+}
+struct Dialog {
+    owner: Option<ViewerContextId>,
+    phase: Phase,
+}
+#[derive(Default)]
+pub(crate) struct SanaSetup {
+    dialog: Option<Dialog>,
+    folder_result: Option<mpsc::Receiver<Result<(), String>>>,
+}
+impl SanaSetup {
+    pub(crate) fn modal_open(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|d| {
+            matches!(
+                d.phase,
+                Phase::Checking
+                    | Phase::Index { .. }
+                    | Phase::Confirm { .. }
+                    | Phase::ReaddConfirm
+                    | Phase::RemoveConfirm
+            )
+        })
+    }
+    pub(crate) fn dialog_owner_context(&self) -> Option<ViewerContextId> {
+        self.dialog.as_ref().and_then(|d| d.owner)
+    }
+    pub(crate) fn modal_owner_context(&self) -> Option<ViewerContextId> {
+        self.modal_open()
+            .then(|| self.dialog_owner_context())
+            .flatten()
+    }
+    fn phase(&mut self, phase: Phase) {
+        if let Some(dialog) = &mut self.dialog {
+            dialog.phase = phase;
+        }
+    }
+    fn close(&mut self) {
+        if let Some(Dialog {
+            phase: Phase::Index { cancel, .. },
+            ..
+        }) = self.dialog.take()
+        {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+impl Drop for SanaSetup {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct PreferencesView {
+    pub status: String,
+    pub size: Option<u64>,
+    pub path: PathBuf,
+    pub busy: bool,
+    pub installed: bool,
+    pub removal_pending: bool,
+    pub can_remove: bool,
+}
+
+impl App {
+    pub(crate) fn request_sana_colorize_setup(
+        &mut self,
+        ctx: &egui::Context,
+        owner: Option<ViewerContextId>,
+    ) {
+        if self.sana_colorize_setup.dialog.is_some() {
+            return;
+        }
+        if owner.is_some() && self.depth_modal_entry_waiting_for_transition() {
+            self.show_feedback_warning(
+                "表示の切り替えが終わってから、もう一度選んでください。".into(),
+            );
+            return;
+        }
+        let phase = if self.sana_colorize_addon.is_busy()
+            && self.sana_colorize_addon.operation() != AddonOperation::None
+        {
+            Phase::Running
+        } else {
+            Phase::Checking
+        };
+        self.sana_colorize_setup.dialog = Some(Dialog { owner, phase });
+        if let Err(error) = self.sana_colorize_addon.request_scan() {
+            self.sana_colorize_error(error);
+        }
+        ctx.request_repaint();
+    }
+    fn sana_colorize_error(&mut self, error: String) {
+        crate::logger::log(format!("[Sana Colorize addon] {error}"));
+        self.show_feedback_warning(format!("AI 着色モデルの処理に失敗しました: {error}"));
+        self.sana_colorize_setup.phase(Phase::Error(error));
+    }
+    fn sana_colorize_preferences_view(&self) -> PreferencesView {
+        let snapshot = self.sana_colorize_addon.snapshot();
+        let (status, size, installed, can_remove) = match &snapshot.state {
+            InstallationState::Checking => ("モデルを確認中...", None, false, false),
+            InstallationState::Installed(models) => {
+                ("導入済みです", Some(models.bytes), true, true)
+            }
+            InstallationState::Missing => ("未導入です", None, false, false),
+            InstallationState::RemovalPending => ("次回起動時に削除します", None, false, false),
+        };
+        PreferencesView {
+            status: status.into(),
+            size,
+            installed,
+            can_remove,
+            removal_pending: matches!(snapshot.state, InstallationState::RemovalPending),
+            path: self.sana_colorize_addon.root().into(),
+            busy: self.sana_colorize_addon.is_busy(),
+        }
+    }
+    pub(crate) fn refresh_sana_colorize_preferences(&mut self) {
+        if self.pref_state.as_ref().is_some_and(|state| {
+            state.selected == super::preferences::PreferencesPage::SanaColorizeAddon
+        }) {
+            if let Err(error) = self.sana_colorize_addon.request_scan() {
+                self.sana_colorize_error(error);
+            }
+        }
+        let view = self.sana_colorize_preferences_view();
+        if let Some(state) = &mut self.pref_state {
+            state.sana_colorize_view = view;
+        }
+    }
+    pub(crate) fn process_sana_colorize_preferences_requests(&mut self, ctx: &egui::Context) {
+        let Some(state) = &mut self.pref_state else {
+            return;
+        };
+        let download = std::mem::take(&mut state.sana_colorize_download_requested);
+        let remove = std::mem::take(&mut state.sana_colorize_remove_requested);
+        let folder = std::mem::take(&mut state.sana_colorize_folder_requested);
+        let view = self.sana_colorize_preferences_view();
+        if download && !view.busy && !view.installed {
+            self.pref_state = None;
+            self.show_preferences = false;
+            self.request_sana_colorize_setup(ctx, None);
+        }
+        if remove && view.can_remove && !view.busy && self.sana_colorize_setup.dialog.is_none() {
+            self.sana_colorize_setup.dialog = Some(Dialog {
+                owner: None,
+                phase: Phase::RemoveConfirm,
+            });
+        }
+        if folder && self.sana_colorize_setup.folder_result.is_none() {
+            let path = view.path;
+            let (tx, rx) = mpsc::channel();
+            let repaint = ctx.clone();
+            match std::thread::Builder::new()
+                .name("sana-colorize-open-folder".into())
+                .spawn(move || {
+                    let result = std::fs::create_dir_all(&path).and_then(|_| {
+                        std::process::Command::new("explorer.exe")
+                            .arg(&path)
+                            .spawn()
+                            .map(|_| ())
+                    });
+                    let _ = tx.send(result.map_err(|error| error.to_string()));
+                    repaint.request_repaint();
+                }) {
+                Ok(_) => self.sana_colorize_setup.folder_result = Some(rx),
+                Err(error) => self.sana_colorize_error(error.to_string()),
+            }
+        }
+    }
+    pub(crate) fn poll_sana_colorize_setup(&mut self, ctx: &egui::Context) {
+        self.sana_colorize_addon.set_repaint_context(ctx);
+        if let Some(event) = self.sana_colorize_addon.poll() {
+            self.sana_colorize_setup_event(event);
+        }
+        if self
+            .sana_colorize_setup
+            .dialog
+            .as_ref()
+            .is_some_and(|d| matches!(d.phase, Phase::Checking))
+        {
+            match &self.sana_colorize_addon.snapshot().state {
+                InstallationState::Checking => {}
+                InstallationState::Installed(_) => self.sana_colorize_setup.phase(Phase::Done),
+                InstallationState::RemovalPending => {
+                    self.sana_colorize_setup.phase(Phase::ReaddConfirm)
+                }
+                InstallationState::Missing => {
+                    let (tx, rx) = mpsc::channel();
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let worker_cancel = cancel.clone();
+                    let repaint = ctx.clone();
+                    match std::thread::Builder::new()
+                        .name("sana-colorize-index".into())
+                        .spawn(move || {
+                            let kind = AddonKind::SanaColorize;
+                            let result = crate::addon::fetch_validated_index_for_kind(
+                                kind,
+                                &kind.base_url(),
+                                &worker_cancel,
+                            )
+                            .map(|(index, _)| index.total_bytes());
+                            let _ = tx.send(result);
+                            repaint.request_repaint();
+                        }) {
+                        Ok(_) => self.sana_colorize_setup.phase(Phase::Index { rx, cancel }),
+                        Err(error) => self.sana_colorize_error(error.to_string()),
+                    }
+                }
+            }
+        }
+        let index = match self.sana_colorize_setup.dialog.as_ref().map(|d| &d.phase) {
+            Some(Phase::Index { rx, .. }) => match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("配布一覧の取得が終了しました".into()))
+                }
+            },
+            _ => None,
+        };
+        if let Some(result) = index {
+            match result {
+                Ok(bytes) => self.sana_colorize_setup.phase(Phase::Confirm { bytes }),
+                Err(error) => self.sana_colorize_error(error),
+            }
+        }
+        if let Some(rx) = &self.sana_colorize_setup.folder_result {
+            let result = match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("フォルダを開く処理が終了しました".into()))
+                }
+            };
+            if let Some(result) = result {
+                self.sana_colorize_setup.folder_result = None;
+                if let Err(error) = result {
+                    self.sana_colorize_error(error);
+                }
+            }
+        }
+        if self.sana_colorize_addon.is_busy()
+            || self
+                .sana_colorize_setup
+                .dialog
+                .as_ref()
+                .is_some_and(|d| matches!(d.phase, Phase::Checking | Phase::Index { .. }))
+            || self.sana_colorize_setup.folder_result.is_some()
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+    fn sana_colorize_setup_event(&mut self, event: AddonEvent) {
+        match event {
+            AddonEvent::Installed { .. } => {
+                self.sana_colorize_setup.phase(Phase::Done);
+                self.show_feedback_toast(COMPLETED.into());
+            }
+            AddonEvent::Removed => {
+                self.sana_colorize_setup.close();
+                self.show_feedback_toast("次回起動時に削除します".into());
+            }
+            AddonEvent::Cancelled => self.sana_colorize_setup.phase(Phase::Cancelled),
+            AddonEvent::Error { message } => self.sana_colorize_error(message),
+            AddonEvent::StatusChanged => {}
+        }
+    }
+    pub(crate) fn show_sana_colorize_setup(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &self.sana_colorize_setup.dialog else {
+            return;
+        };
+        let action = draw_dialog(
+            ctx,
+            &dialog.phase,
+            self.sana_colorize_addon.progress(),
+            self.sana_colorize_addon.operation(),
+            self.sana_colorize_addon.root(),
+        );
+        match action {
+            Action::Download => match self.sana_colorize_addon.start_install() {
+                Ok(()) => self.sana_colorize_setup.phase(Phase::Running),
+                Err(error) => self.sana_colorize_error(error),
+            },
+            Action::Remove => match self.sana_colorize_addon.start_remove() {
+                Ok(()) => self.sana_colorize_setup.phase(Phase::Running),
+                Err(error) => self.sana_colorize_error(error),
+            },
+            Action::Cancel => self.sana_colorize_addon.cancel(),
+            Action::Close => {
+                self.sana_colorize_addon.cancel();
+                self.sana_colorize_setup.close();
+            }
+            Action::None => {}
+        }
+    }
+}
+
+#[derive(Default)]
+enum Action {
+    #[default]
+    None,
+    Download,
+    Remove,
+    Cancel,
+    Close,
+}
+
+fn draw_credits(ui: &mut egui::Ui) {
+    ui.label("追加モデル: Sana Manga Coloring v1 (Apache License 2.0)。");
+    ui.label("ライセンス: Apache-2.0 (LICENSE・NOTICE をモデルと一緒に保存します)");
+}
+
+fn draw_dialog(
+    ctx: &egui::Context,
+    phase: &Phase,
+    progress: &InstallProgress,
+    operation: AddonOperation,
+    root: &Path,
+) -> Action {
+    let mut action = Action::None;
+    let mut open = true;
+    let screen = ctx.content_rect();
+    egui::Window::new(DIALOG_TITLE)
+        .id(egui::Id::unique("sana_colorize_addon_dialog"))
+        .order(egui::Order::Foreground).open(&mut open).collapsible(false).resizable(true)
+        .default_pos(screen.min + egui::vec2(16.0, 16.0))
+        .default_width(600.0_f32.min((screen.width() - 32.0).max(160.0)))
+        .default_height((screen.height() - 64.0).min(490.0))
+        .max_height((screen.height() - 64.0).max(120.0))
+        .show(ctx, |ui| {
+            let footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y + 12.0;
+            let body_height = (ui.available_height() - footer).max(20.0);
+            ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
+            egui::ScrollArea::vertical().max_height(body_height).auto_shrink([false, true]).show(ui, |ui| {
+                match phase {
+                    Phase::Checking => { ui.label("モデルを確認中..."); },
+                    Phase::Index { .. } => { ui.label("配布一覧を取得中..."); },
+                    Phase::Confirm { bytes } => {
+                        ui.label("漫画向けの AI 着色モデル Sana を追加します。");
+                        ui.label(format!("大きさ: {:.2} GB", *bytes as f64 / 1e9));
+                        crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::SanaColorize);
+                        draw_credits(ui);
+                        ui.label("取得元: mImageViewer の GitHub Releases");
+                    },
+                    Phase::ReaddConfirm => { ui.label("削除予約を取り消して、既存の AI 着色モデルを確認し直します。モデルの再ダウンロードは行いません。"); },
+                    Phase::RemoveConfirm => {
+                        ui.label("AI 着色モデルを削除しますか？");
+                        ui.label("次回起動時に削除します。再起動するまでディスクの空きは戻りません。");
+                    },
+                    Phase::Running => super::model_addon::draw_download_status(ui, progress, operation),
+                    Phase::Done => { ui.label(COMPLETED); },
+                    Phase::Cancelled => super::model_addon::draw_download_cancelled(ui),
+                    Phase::Error(error) => {
+                        ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました。もう一度追加してください。");
+                        ui.label(error);
+                    },
+                }
+                ui.add_space(8.0);
+                ui.label(format!("保存先: {}", root.display()));
+            });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| match phase {
+                Phase::Confirm { .. } => {
+                    if ui.button("ダウンロード").clicked() { action = Action::Download; }
+                    if ui.button("今はしない").clicked() { action = Action::Close; }
+                },
+                Phase::ReaddConfirm => {
+                    if ui.button("追加する").clicked() { action = Action::Download; }
+                    if ui.button("今はしない").clicked() { action = Action::Close; }
+                },
+                Phase::RemoveConfirm => {
+                    if ui.button("削除する").clicked() { action = Action::Remove; }
+                    if ui.button("今はしない").clicked() { action = Action::Close; }
+                },
+                Phase::Running => {
+                    if super::model_addon::draw_download_cancel(ui, operation) { action = Action::Cancel; }
+                },
+                _ => { if ui.button("閉じる").clicked() { action = Action::Close; } },
+            });
+        });
+    if !open {
+        action = Action::Close;
+    }
+    action
+}
+
+pub(super) fn draw_preferences(ui: &mut egui::Ui, view: &PreferencesView) -> (bool, bool, bool) {
+    ui.scope(|ui| {
+        let scroll = super::non_overlapping_dialog_scroll_style(ui.spacing().scroll);
+        if scroll.floating {
+            ui.set_max_width((ui.available_width() - scroll.floating_allocated_width).max(0.0));
+        }
+        ui.label(egui::RichText::new(DIALOG_TITLE).strong());
+        ui.label(&view.status);
+        if let Some(bytes) = view.size {
+            ui.label(format!("モデルの大きさ: {:.2} GB", bytes as f64 / 1e9));
+        }
+        crate::ai::model_footprint::draw_addon(
+            ui,
+            crate::ai::model_footprint::AddonKind::SanaColorize,
+        );
+        draw_credits(ui);
+        ui.label("取得元: mImageViewer の GitHub Releases");
+        ui.label(format!("保存先: {}", view.path.display()));
+        let mut result = (false, false, false);
+        ui.horizontal_wrapped(|ui| {
+            if !view.installed {
+                result.0 = ui
+                    .add_enabled(
+                        !view.busy,
+                        egui::Button::new(if view.removal_pending {
+                            "削除を取り消す"
+                        } else {
+                            "ダウンロード"
+                        }),
+                    )
+                    .clicked();
+            }
+            result.1 = ui
+                .add_enabled(view.can_remove && !view.busy, egui::Button::new("削除"))
+                .clicked();
+            result.2 = ui.button("フォルダを開く").clicked();
+        });
+        result
+    })
+    .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ai_colorize_setup_request_opens_without_mutating_saved_colorize() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.sana_colorize_addon
+            .set_state_for_test(InstallationState::Missing);
+        let before = app.settings.global_preset.colorize.clone();
+        let availability = crate::final_composite::AiColorizeAvailability {
+            kind: crate::final_composite::AiColorizeAvailabilityKind::NotInstalled,
+            revision: 1,
+        };
+        let (changed, requested) = crate::ui_sana_colorize::select_ai_method(
+            &mut app.settings.global_preset.colorize,
+            &availability,
+        );
+        assert!(!changed);
+        assert!(requested);
+        app.request_sana_colorize_setup(&ctx, None);
+        assert!(app.sana_colorize_setup.modal_open());
+        assert!(matches!(
+            app.sana_colorize_setup.dialog.as_ref().unwrap().phase,
+            Phase::Checking
+        ));
+        assert_eq!(app.settings.global_preset.colorize, before);
+        app.sana_colorize_setup.close();
+    }
+
+    #[test]
+    fn ai_colorize_setup_completion_does_not_select_method() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.global_preset.colorize.ai_mix = 46;
+        app.settings.global_preset.colorize.ai_tags.mood = 7;
+        let before = app.settings.global_preset.clone();
+        app.sana_colorize_setup.dialog = Some(Dialog {
+            owner: None,
+            phase: Phase::Running,
+        });
+        app.sana_colorize_setup_event(AddonEvent::Installed {
+            model_id: crate::sana_colorize_addon::MODEL_ID.into(),
+        });
+        assert_eq!(app.settings.global_preset, before);
+        assert!(matches!(
+            app.sana_colorize_setup.dialog.as_ref().unwrap().phase,
+            Phase::Done
+        ));
+        assert!(!app.sana_colorize_setup.modal_open());
+    }
+
+    #[test]
+    fn ai_colorize_setup_running_and_terminal_phases_are_nonmodal() {
+        let mut setup = SanaSetup::default();
+        setup.dialog = Some(Dialog {
+            owner: None,
+            phase: Phase::Confirm {
+                bytes: 2_700_000_000,
+            },
+        });
+        assert!(setup.modal_open());
+        for phase in [
+            Phase::Running,
+            Phase::Done,
+            Phase::Cancelled,
+            Phase::Error("test".into()),
+        ] {
+            setup.phase(phase);
+            assert!(!setup.modal_open());
+        }
+    }
+
+    #[test]
+    fn ai_colorize_setup_close_cancels_only_index_request() {
+        let mut setup = SanaSetup::default();
+        let (_tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        setup.dialog = Some(Dialog {
+            owner: None,
+            phase: Phase::Index {
+                rx,
+                cancel: cancel.clone(),
+            },
+        });
+        setup.close();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(setup.dialog.is_none());
+    }
+}

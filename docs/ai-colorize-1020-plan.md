@@ -707,3 +707,197 @@ S1 の名残は本文から撤去済みと判定。指摘 2 件。
 ### R8 (2026-12-08、対象: 作業ツリーの R8 版、同じ thread) — 判定 ACCEPT
 
 R7 の 2 件は RESOLVED。新規指摘なし。撤回した案 (Ready の ticket の代役利用・`mono_displayable`・entry の削除) は本文・§12 に残っていないと確認された。
+
+## 14. 段 B1 実装の引き継ぎ (2026-12-08)
+
+`fbbdf502e` の設計差分を基準に、設定・入力の持ち回り・受付と wanted の導出・実行器・仕上げの遷移・計測・UI と取得画面・診断・リモートの保存値保持を実装した。
+ビルド・テスト・製品の起動・GPU の実行は行っていない。以下のテスト一覧は追加・更新したソースの一覧であり、成功の記録ではない。
+
+### 実装の表現に関する補足
+
+- 仕上げは既存の final-effect worker と共通の tail を使うため、計画の内部値に `AiColorizeStage::Finish` を追加した。新しい推論や producer の所有者は作らず、実行中の所有は `final_effect_pending` だけ。採用は元の Pending と base の `Arc::ptr_eq` で照合する。
+- Completed の編集先行準備は実行器を再実行せず、ticket・base・表示待ちの計時を含む状態を引き継ぐ。worker に渡す `Arc<PreparedEditInput>` の Send/Sync を保つため、UI の `Cell` 自体ではなく不変の `EntryAiColorizeSnapshot` を渡し、採用時に戻す。`last_drawn` は項目とこの転送だけで、描画からの書き込みは B2。
+- 方式が Ai の final AI 鍵の入力ビットはカラー化の入切にかかわらず立てる。入切だけで SanaInput の無い既存 AI 結果を再利用する組み合わせを作らない。Lut では SanaInput を作らない。
+- 取得画面は MangaJaNai と同じ既存の owner と配送に機能登録した。viewport の生成・移動・F12・活性化・detached の述語・bundle の入れ替え一覧には変更を加えていない。
+
+### parked context の確認結果
+
+AtRest のまま `fullscreen_idx == None` の context に新しい論理的オープンを開始する production 経路は見つからなかった。
+`with_viewer_context_state` と `with_viewer_context` は callback の前に既存の mount を行う。文書・ナビゲーションの完了もその所有 context を mount して進め、park の取り消しは `ContextAsyncOwner::terminate_on_park` に集約されている。
+参照点は `src/app/viewer_context_registry.rs` の `ContextRef::fullscreen_idx`・`with_viewer_context_state`・`build_viewer_context`・`ContextAsyncOwner::terminate_on_park`、`src/app.rs` の `update_active_viewer_context`、`src/app/book_composition_runtime.rs` の `poll_book_composition_service`。
+
+ただし独立窓の本を Building で開く際、`fs_nav_after_pdf_enumerate` を設定してから Commit し、`fullscreen_idx == None` のまま一度 AtRest に置く既存経路はある (`src/app.rs` の `detached_descriptor_*` の build callback、B1 前の行 73158 付近)。
+これは AtRest で開始したものではなく Building で始めた遅延オープンで、次の active context の pass で mount して進む。設計指定どおり、AtRest の wanted は `ContextRef::fullscreen_idx().is_some()` だけで導出し、この待機意図は数えない。Retiring も数えない。
+
+### runner への引き継ぎ
+
+最初の filter は指定どおり `test(/ai_colorize/)`。段 A の ticket/LRU・停止・解放の回帰も含める場合は `test(/sana_colorize/)` を追加する。
+既存の shared fixture に新しい状態の初期値を足したため、追加では `test(/d3_2_|d3_4_|prepared_edit|final_ai|paged_prefetch|material_demand_revision|source_texture_sharing|colorize_|mangajanai|initial_placement|resident_source|compare_original|depth_background|final_effect_current_request|epub_manager_commit_failure|typed_preflight|top_bar_ai_label|editing_display|fs_ai_status|specified_scale_ai|post_ai_reuses|cancelled_before_run|stage_b_maximum|index_entries_are_unique|executor_matches/)` が対象となる。
+最終的な共有 runner の必須 gate の実施範囲は設計担当が管理する。
+
+### B2・段 C に残すもの
+
+B2 は §6.4 の旧カラー保持、`last_drawn` の描画時の記録・フェード・Native 出力の資源所有、代役とパノラマの画素同一性、画素出力・注釈の下地・3D 写真の着色待ち、UI スナップショットの fixture と画像の更新。
+段 C は書き出しでの Blocking 利用・Checking の確定待ち・件数表示・指紋、リモート barrier の待ち件数、公開文書の更新。リモートの値保持と `Skipped(Remote)` は指示どおり B1 に含めた。
+
+### 新規テスト・変更した既存テスト・変更ファイル
+
+以下は B1 のソース差分から列挙した。既存テストは名前を変更せず、新項目の fixture 初期値を補ったものを含む。共通 fixture だけを変更したファイルは変更ファイル一覧に含める。
+
+#### New tests (41)
+
+- `src/adjustment_parameter_edit.rs`: `ai_colorize_parameter_edit_merges_each_tag_and_preserves_lut_choices`
+- `src/ai/sana_colorize/service_tests.rs`: `ai_colorize_executor_disk_hit_applies_without_starting_inference`
+- `src/ai/sana_colorize/service_tests.rs`: `ai_colorize_executor_memory_hit_and_immediate_failed_submit_are_terminal`
+- `src/ai/sana_colorize/service_tests.rs`: `ai_colorize_executor_waiting_owns_the_shared_pre_tail_base`
+- `src/ai/sana_colorize/service_tests.rs`: `ai_colorize_terminal_timestamp_is_published_once_with_state`
+- `src/app/prepared_edit.rs`: `ai_colorize_completed_edit_input_preserves_pending_snapshot_without_resubmission`
+- `src/app/sana_colorize/metrics_tests.rs`: `ai_colorize_admission_has_one_derivation_and_preserves_process_lifetime_stops`
+- `src/app/sana_colorize/metrics_tests.rs`: `ai_colorize_observation_preserves_parked_sibling_ticket_pixels_and_cache`
+- `src/app/sana_colorize/metrics_tests.rs`: `ai_colorize_perf_completion_uses_ticket_publication_and_keeps_deferral_reasons`
+- `src/app/sana_colorize/metrics_tests.rs`: `ai_colorize_wanted_keeps_other_at_rest_fullscreen_after_one_viewer_closes`
+- `src/app/sana_colorize/tests.rs`: `ai_colorize_admission_revision_prevents_high_low_high_old_key_reuse`
+- `src/app/sana_colorize/tests.rs`: `ai_colorize_changed_base_rejects_old_ready_without_gpu_publication`
+- `src/app/sana_colorize/tests.rs`: `ai_colorize_display_finish_bypasses_full_speculative_cpu_and_vram_budgets`
+- `src/app/sana_colorize/tests.rs`: `ai_colorize_failed_ticket_is_terminal_without_gpu_registration`
+- `src/app/sana_colorize/tests.rs`: `ai_colorize_incomplete_base_never_starts_finishing`
+- `src/app/sana_colorize/tests.rs`: `ai_colorize_method_changes_final_ai_input_key_even_when_colorize_is_off`
+- `src/app/sana_colorize/tests.rs`: `ai_colorize_method_switch_rejects_inputless_resident_ai_and_uses_edit_route`
+- `src/app/sana_colorize/tests.rs`: `ai_colorize_method_switch_rejects_inputless_retained_pdf_final_ai`
+- `src/app/sana_colorize/tests.rs`: `ai_colorize_prefetch_finish_promotes_before_complete_cache_early_return`
+- `src/app/sana_colorize/tests.rs`: `ai_colorize_waiting_ready_starts_one_finish_and_adopts_applied_once`
+- `src/colorize.rs`: `ai_colorize_sanitize_and_palette_selection_preserve_independent_values`
+- `src/colorize.rs`: `ai_colorize_serde_defaults_and_unknown_method_preserve_lut_settings`
+- `src/final_composite.rs`: `ai_colorize_blocking_caller_cancel_returns_cancelled`
+- `src/final_composite.rs`: `ai_colorize_finish_stage_matches_shared_finish_and_tail`
+- `src/final_composite.rs`: `ai_colorize_unconnected_or_skipped_stage_never_applies_lut`
+- `src/final_composite.rs`: `ai_colorize_worker_input_is_resolved_only_from_edit_boundary`
+- `src/pipeline_debug.rs`: `ai_colorize_debug_recomposition_does_not_apply_lut_for_ai_method`
+- `src/previous_run_diagnostics.rs`: `ai_colorize_diagnostic_model_has_its_own_label_and_stage`
+- `src/previous_run_diagnostics/checkpoint.rs`: `ai_colorize_job_is_independent_and_reports_inference_lifecycle`
+- `src/previous_run_diagnostics/checkpoint.rs`: `ai_colorize_metadata_reads_older_records_without_inference_model`
+- `src/remote_ipc/container.rs`: `ai_colorize_remote_composite_skips_ai_without_using_saved_lut`
+- `src/remote_ipc/mod.rs`: `ai_colorize_remote_overlay_preserves_saved_method_mix_and_tags`
+- `src/ui_dialogs/about.rs`: `ai_colorize_about_credits_show_license_and_notice_location`
+- `src/ui_dialogs/sana_colorize_addon.rs`: `ai_colorize_setup_close_cancels_only_index_request`
+- `src/ui_dialogs/sana_colorize_addon.rs`: `ai_colorize_setup_completion_does_not_select_method`
+- `src/ui_dialogs/sana_colorize_addon.rs`: `ai_colorize_setup_request_opens_without_mutating_saved_colorize`
+- `src/ui_dialogs/sana_colorize_addon.rs`: `ai_colorize_setup_running_and_terminal_phases_are_nonmodal`
+- `src/ui_sana_colorize.rs`: `ai_colorize_gpu_unavailable_disables_selection_and_preserves_values`
+- `src/ui_sana_colorize.rs`: `ai_colorize_method_missing_requests_setup_without_writing_params`
+- `src/ui_sana_colorize.rs`: `ai_colorize_method_ready_changes_only_method`
+- `src/ui_sana_colorize.rs`: `ai_colorize_method_widget_requests_setup_and_keeps_saved_values`
+
+#### Updated existing tests (51)
+
+- `src/app/depth_progress.rs`: `final_effect_current_request_terminates_on_cancel_or_receiver_completion`
+- `src/app/depth_view_tests.rs`: `depth_background_cycle_actual_viewer_updates_underlay_and_retires_replaced_material`
+- `src/app/diagnostic_checkpoint.rs`: `cancelled_before_run_is_result_waiting_while_receiver_is_held`
+- `src/app/diagnostic_checkpoint.rs`: `post_ai_reuses_only_exact_cached_metadata_and_cache_does_not_keep_activity`
+- `src/app/final_ai_status_tests.rs`: `final_ai_status_denoise_only_result_records_input_range_through_final_effect`
+- `src/app/final_ai_status_tests.rs`: `manga_size_limit_panorama_waits_for_resolution_and_keeps_denoise_stop`
+- `src/app/final_ai_status_tests.rs`: `manga_size_limit_worker_rejection_is_ready_live_retained_and_stops_prefetch`
+- `src/app/final_ai_status_tests.rs`: `mangajanai_live_and_prefetch_jobs_resolve_after_the_same_color_adjustment`
+- `src/app/final_prepare/tests.rs`: `d3_2_cpu_only_inputs_skip_missing_edit_materialization_and_reuse_completed_ai`
+- `src/app/final_prepare/tests.rs`: `d3_2_worker_pixels_match_actual_synchronous_final_and_display_takeover_never_uploads_edit`
+- `src/app/final_prepare/tests/lifecycle_tests.rs`: `d3_2_legacy_colorize_and_lut_computing_channel_survives_real_park`
+- `src/app/final_prepare_budget/tests.rs`: `d3_4_incomplete_legacy_display_keeps_the_ordinary_quality_producer_path`
+- `src/app/final_prepare_budget/tests.rs`: `d3_4_legacy_computing_display_promotes_original_receiver_without_blocking`
+- `src/app/material_demand_revision_tests.rs`: `material_demand_revision_cached_ai_supplies_effect_without_edit_hydration`
+- `src/app/material_demand_revision_tests.rs`: `material_demand_revision_existing_ai_outcomes_do_not_hydrate_input`
+- `src/app/original_material_tests.rs`: `original_material_orphan_ai_carries_capture_dimensions_without_current_index_inference`
+- `src/app/paged_prefetch_tests.rs`: `paged_prefetch_reconcile_warm_and_poll_preserve_sibling_cache_and_channels`
+- `src/app/prepared_edit/rejection/tests.rs`: `typed_preflight_reports_the_first_broken_proof_and_bool_uses_the_same_result`
+- `src/app/prepared_edit/tests.rs`: `completed_erase_pixels_are_the_input_and_after_ai_does_not_reapply_adjustment`
+- `src/app/tests.rs`: `apply_ai_size_limit_change_invalidates_ai_caches`
+- `src/app/tests.rs`: `colorize_holdover_survives_explicit_incomplete_final_invalidation`
+- `src/app/tests.rs`: `colorize_prefetch_builds_complete_neighbor_composite_without_preview_upload`
+- `src/app/tests.rs`: `continuous_colorize_page_transition_bridges_raw_incomplete_and_complete_states`
+- `src/app/tests.rs`: `deferring_page_turn_work_cancels_producers_but_preserves_resident_results`
+- `src/app/tests.rs`: `final_ai_ready_keeps_incomplete_colorized_composite_until_atomic_replacement`
+- `src/app/tests.rs`: `final_ai_results_deferred_until_detached_context_is_mounted`
+- `src/app/tests.rs`: `materialized_page_turn_polls_target_final_effect_but_leaves_prefetch_result`
+- `src/app/tests.rs`: `monochrome_only_page_turn_reuses_the_rendition_classification_for_final`
+- `src/app/tests.rs`: `orphan_ready_with_reused_key_does_not_remove_new_live_pending`
+- `src/app/tests.rs`: `poll_final_ai_drains_shared_channel_and_skips_unknown_keys`
+- `src/app/tests.rs`: `poll_final_ai_stores_orphan_ready_only_in_retained_cache`
+- `src/app/tests.rs`: `smart_sharpen_skips_when_composite_uses_upscaled_ai_result`
+- `src/app/tests.rs`: `source_texture_sharing_final_effects_keep_separate_allocations`
+- `src/app/tests.rs`: `stale_orphan_final_ai_result_does_not_repopulate_retained_cache`
+- `src/app/tests.rs`: `start_final_effect_worker_returns_only_an_existing_same_key_texture`
+- `src/app/viewer_context_registry.rs`: `ai_size_limit_change_cancels_only_final_work_and_preserves_context_state`
+- `src/cache_maintenance.rs`: `epub_manager_commit_failure_invalidates_fixed_generation`
+- `src/final_composite.rs`: `executor_matches_the_pre_move_stage_order_pixel_for_pixel`
+- `src/previous_run_diagnostics.rs`: `stage_b_maximum_numeric_record_and_copy_body_remain_bounded`
+- `src/ui_dialogs/mangajanai_addon/tests.rs`: `mangajanai_pending_top_bar_label_tracks_installation_without_changing_selection`
+- `src/ui_dialogs/preferences/search_index.rs`: `index_entries_are_unique_valid_and_placed_in_pages`
+- `src/ui_fullscreen.rs`: `editing_display_does_not_report_ready_ai_as_processing_or_applied`
+- `src/ui_fullscreen.rs`: `fs_ai_status_old_same_idx_cache_does_not_show_complete`
+- `src/ui_fullscreen.rs`: `mangajanai_pending_status_labels_match_top_bar_when_only_one_stage_is_in_range`
+- `src/ui_fullscreen.rs`: `mangajanai_pending_status_labels_use_effective_params_and_omit_empty_names`
+- `src/ui_fullscreen.rs`: `specified_scale_ai_completion_preserves_shared_pre_ai_originals`
+- `src/ui_fullscreen.rs`: `top_bar_ai_label_only_names_the_admitted_and_recorded_stages`
+- `src/ui_fullscreen/compare_original_tests.rs`: `compare_original_hud_uses_the_drawn_variant_while_preparing_ready_and_released`
+- `src/ui_fullscreen/initial_placement/tests.rs`: `initial_placement_r4_incomplete_final_retains_until_actual_completed_ai_material`
+- `src/ui_fullscreen/page_turn.rs`: `resident_source_keeps_selected_producer_basis_when_thumbnail_and_final_share_an_allocation`
+- `src/ui_fullscreen/page_turn/resident_placement_tests.rs`: `initial_placement_offered_incomplete_final_retains_until_completed_material_is_painted`
+
+#### Changed files (57)
+
+- `docs/ai-colorize-1020-plan.md`
+- `installer/readme.txt`
+- `installer/readme_portable.txt`
+- `src/adjustment_parameter_edit.rs`
+- `src/ai/sana_colorize/service.rs`
+- `src/ai/sana_colorize/service_tests.rs`
+- `src/app.rs`
+- `src/app/ai_terminal_service.rs`
+- `src/app/depth_dialog.rs`
+- `src/app/depth_progress.rs`
+- `src/app/depth_view_tests.rs`
+- `src/app/diagnostic_checkpoint.rs`
+- `src/app/final_ai_status_tests.rs`
+- `src/app/final_prepare.rs`
+- `src/app/final_prepare/resident_edited_tests.rs`
+- `src/app/final_prepare/tests.rs`
+- `src/app/final_prepare/tests/lifecycle_tests.rs`
+- `src/app/final_prepare_budget/tests.rs`
+- `src/app/final_prepare_tests.rs`
+- `src/app/material_demand_revision_tests.rs`
+- `src/app/original_material_tests.rs`
+- `src/app/paged_prefetch_tests.rs`
+- `src/app/prepared_edit.rs`
+- `src/app/prepared_edit/rejection/tests.rs`
+- `src/app/prepared_edit/review_pixel_tests.rs`
+- `src/app/prepared_edit/tests.rs`
+- `src/app/raw_page_store.rs`
+- `src/app/sana_colorize.rs`
+- `src/app/sana_colorize/metrics_tests.rs`
+- `src/app/sana_colorize/tests.rs`
+- `src/app/tests.rs`
+- `src/app/viewer_context_registry.rs`
+- `src/cache_maintenance.rs`
+- `src/colorize.rs`
+- `src/final_composite.rs`
+- `src/lib.rs`
+- `src/pipeline_debug.rs`
+- `src/previous_run_diagnostics.rs`
+- `src/previous_run_diagnostics/checkpoint.rs`
+- `src/remote_ipc/container.rs`
+- `src/remote_ipc/mod.rs`
+- `src/sana_colorize_addon.rs`
+- `src/ui_adjustment_panel.rs`
+- `src/ui_dialogs/about.rs`
+- `src/ui_dialogs/mangajanai_addon/tests.rs`
+- `src/ui_dialogs/mod.rs`
+- `src/ui_dialogs/preferences.rs`
+- `src/ui_dialogs/preferences/pages.rs`
+- `src/ui_dialogs/preferences/search_index.rs`
+- `src/ui_dialogs/sana_colorize_addon.rs`
+- `src/ui_fullscreen.rs`
+- `src/ui_fullscreen/compare_original_tests.rs`
+- `src/ui_fullscreen/display_basis_tests.rs`
+- `src/ui_fullscreen/initial_placement/tests.rs`
+- `src/ui_fullscreen/page_turn.rs`
+- `src/ui_fullscreen/page_turn/resident_placement_tests.rs`
+- `src/ui_sana_colorize.rs`

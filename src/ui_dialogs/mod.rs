@@ -14,6 +14,7 @@ pub(crate) mod depth_addon;
 pub(crate) mod mangajanai_addon;
 mod model_addon;
 mod name_part;
+pub(crate) mod sana_colorize_addon;
 #[doc(hidden)]
 pub use about::{draw_avif_license_snapshot_fixture, draw_raw_license_snapshot_fixture};
 pub(crate) use name_part::NamePartDialog;

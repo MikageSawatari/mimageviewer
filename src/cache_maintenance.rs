@@ -893,6 +893,7 @@ mod tests {
                     bg: 0,
                 },
                 crate::app::RetainedFinalAiEntry {
+                    sana_input: None,
                     info: Default::default(),
                     canonical_dims: None,
                     pixels: std::sync::Arc::clone(&pixels),

@@ -124,6 +124,18 @@ pub struct Snapshot {
     pub state: InstallationState,
 }
 impl Snapshot {
+    #[cfg(test)]
+    pub(crate) fn installed_for_test(generation: u64) -> Self {
+        Self {
+            generation,
+            state: InstallationState::Installed(InstalledModels {
+                model_id: MODEL_ID.into(),
+                bytes: 0,
+                root: PathBuf::from("ai-colorize-test-models"),
+            }),
+        }
+    }
+
     pub fn path(&self, graph: Graph) -> Option<PathBuf> {
         match &self.state {
             InstallationState::Installed(models) => Some(models.path(graph)),
@@ -286,6 +298,11 @@ impl Default for SanaColorizeAddon {
     }
 }
 impl SanaColorizeAddon {
+    #[cfg(test)]
+    pub(crate) fn set_state_for_test(&mut self, state: InstallationState) {
+        self.publish(state);
+    }
+
     pub fn new(root: PathBuf) -> Self {
         let (demand, demand_rx) = mpsc::sync_channel(1);
         Self {

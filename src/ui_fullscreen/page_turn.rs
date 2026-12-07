@@ -5575,6 +5575,7 @@ mod tests {
         app.final_composite_cache.insert(
             key,
             crate::app::FinalCompositeEntry {
+                ai_colorize: Default::default(),
                 display_basis: final_basis,
                 canonical_dims: None,
                 source_size: pixels.size,

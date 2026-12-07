@@ -405,6 +405,7 @@ fn mangajanai_pending_top_bar_label_tracks_installation_without_changing_selecti
         app.final_ai_cache.insert(
             key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,

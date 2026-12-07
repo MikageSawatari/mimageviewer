@@ -1106,6 +1106,7 @@ pub(crate) mod tests {
         app.final_composite_cache.insert(
             key,
             FinalCompositeEntry {
+                ai_colorize: Default::default(),
                 display_basis,
                 canonical_dims,
                 source_size,

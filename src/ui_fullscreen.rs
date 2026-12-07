@@ -32218,6 +32218,9 @@ impl App {
                     if self.depth_addon_dialog_in_mounted_viewer() {
                         self.show_depth_addon_dialog(ctx);
                     }
+                    if self.sana_colorize_dialog_in_mounted_viewer() {
+                        self.show_sana_colorize_setup(ctx);
+                    }
                     if self.mangajanai_addon_dialog_in_mounted_viewer() {
                         self.show_mangajanai_addon_dialog(ctx);
                     }
@@ -60235,7 +60238,13 @@ impl App {
                 has_prefetch_indicator: prefetch_indicator.is_some(),
             },
         );
+        let ai_colorize_pending =
+            display_stage == FsDisplayStage::Final && self.ai_colorize_display_pending(fs_idx);
+        let any_busy = any_busy || ai_colorize_pending;
         let mut lines: Vec<(String, egui::Color32)> = Vec::new();
+        if self.settings.fullscreen_processing_status_visible && ai_colorize_pending {
+            lines.push(("AI 着色中".to_owned(), ui.visuals().warn_fg_color));
+        }
 
         if content.lines.contains(&FsAiStatusLine::Processing) {
             let label = self.ai_model_label(fs_idx, true);
@@ -100403,6 +100412,7 @@ mod tests {
             app.final_ai_cache.insert(
                 key,
                 crate::app::FinalAiEntry {
+                    sana_input: None,
                     info: Default::default(),
                     diagnostic_metadata: None,
                     canonical_dims: None,
@@ -100589,6 +100599,7 @@ mod tests {
         app.final_ai_cache.insert(
             ai_key,
             crate::app::FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -100820,6 +100831,7 @@ mod tests {
             app.final_ai_cache.insert(
                 key,
                 crate::app::FinalAiEntry {
+                    sana_input: None,
                     info: Default::default(),
                     diagnostic_metadata: None,
                     canonical_dims: None,
@@ -100976,6 +100988,7 @@ mod tests {
             app.final_ai_cache.insert(
                 key,
                 crate::app::FinalAiEntry {
+                    sana_input: None,
                     info: Default::default(),
                     diagnostic_metadata: None,
                     canonical_dims: None,
@@ -101160,6 +101173,7 @@ mod tests {
         app.final_ai_cache.insert(
             key,
             crate::app::FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -102144,6 +102158,7 @@ mod specified_scale_consumer_tests {
             },
         );
         app.final_ai_result_backlog.push(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,

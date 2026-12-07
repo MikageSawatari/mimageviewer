@@ -36,6 +36,7 @@ pub enum DiagnosticModel {
     InpaintMiGan,
     SubjectMatte,
     DepthDa3MonoLarge,
+    SanaColorize,
     UpscaleMangaJaNai2x1200p,
     UpscaleMangaJaNai2x1300p,
     UpscaleMangaJaNai2x1400p,
@@ -108,6 +109,8 @@ pub struct JobMetadata {
     pub total: Option<u32>,
     pub upscale_model: Option<DiagnosticModel>,
     pub denoise_model: Option<DiagnosticModel>,
+    #[serde(default)]
+    pub inference_model: Option<DiagnosticModel>,
     pub backend: DiagnosticBackend,
     pub source: Option<Dimensions>,
     pub source_bytes: Option<u64>,
@@ -129,9 +132,10 @@ pub enum JobStage {
     Completed,
     Discarded,
     Failed,
+    Inference,
 }
 impl JobStage {
-    const COUNT: usize = 13;
+    const COUNT: usize = 14;
     fn terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Discarded | Self::Failed)
     }
@@ -353,6 +357,31 @@ impl CheckpointPublisher {
         lease.update(JobUpdate::default());
         lease
     }
+
+    /// Sana owns a separate inference request; it is never an upscale job.
+    /// The source is the small one-byte luminance input held by the worker.
+    pub(crate) fn begin_ai_colorize_job(
+        &self,
+        job_id: u64,
+        source: [usize; 2],
+        cancel: Arc<AtomicBool>,
+    ) -> JobLease {
+        self.begin_job(
+            JobMetadata {
+                job_id,
+                inference_model: Some(DiagnosticModel::SanaColorize),
+                source: u32::try_from(source[0])
+                    .ok()
+                    .zip(u32::try_from(source[1]).ok())
+                    .map(|(width, height)| Dimensions { width, height }),
+                source_bytes: u64::try_from(source[0])
+                    .ok()
+                    .and_then(|width| width.checked_mul(u64::try_from(source[1]).ok()?)),
+                ..Default::default()
+            },
+            cancel,
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -518,6 +547,7 @@ impl PendingSnapshot {
                 JobStage::ScaleDetect,
                 JobStage::TileRun,
                 JobStage::Blend,
+                JobStage::Inference,
             ]
             .into_iter()
             .map(count)
@@ -602,6 +632,55 @@ mod tests {
             },
             Arc::new(AtomicBool::new(false)),
         )
+    }
+
+    #[test]
+    fn ai_colorize_job_is_independent_and_reports_inference_lifecycle() {
+        let publisher = publisher();
+        let lease =
+            publisher.begin_ai_colorize_job(42, [512, 736], Arc::new(AtomicBool::new(false)));
+        let metadata = lease.metadata();
+        assert_eq!(
+            metadata.inference_model,
+            Some(DiagnosticModel::SanaColorize)
+        );
+        assert_eq!(metadata.upscale_model, None);
+        assert_eq!(metadata.denoise_model, None);
+        assert_eq!(metadata.backend, DiagnosticBackend::Unknown);
+        assert_eq!(metadata.source_bytes, Some(512 * 736));
+        assert_eq!(capture(&publisher).queued_jobs, 1);
+        lease.update(JobUpdate {
+            stage: JobStage::Inference,
+            backend: Some(DiagnosticBackend::DirectMl),
+            ..Default::default()
+        });
+        let active = capture(&publisher);
+        assert_eq!(active.running_jobs, 1);
+        assert_eq!(active.queued_jobs, 0);
+        assert_eq!(
+            active.jobs[0].metadata.inference_model,
+            Some(DiagnosticModel::SanaColorize)
+        );
+        lease.update(JobUpdate {
+            stage: JobStage::Completed,
+            ..Default::default()
+        });
+        drop(lease);
+        let completed = capture(&publisher);
+        assert_eq!(completed.active_leases, 0);
+        assert_eq!(completed.active_jobs, 0);
+        assert_eq!(completed.running_jobs, 0);
+        assert_eq!(completed.jobs[0].update.stage, JobStage::Completed);
+    }
+
+    #[test]
+    fn ai_colorize_metadata_reads_older_records_without_inference_model() {
+        let legacy = serde_json::to_value(JobMetadata::default()).unwrap();
+        let mut legacy = legacy.as_object().unwrap().clone();
+        legacy.remove("inference_model");
+        let decoded: JobMetadata =
+            serde_json::from_value(serde_json::Value::Object(legacy)).unwrap();
+        assert_eq!(decoded.inference_model, None);
     }
 
     #[test]
