@@ -37,7 +37,9 @@ pub(crate) enum SuspensionReason {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Admission {
-    Accepting,
+    // The verified pack root is part of admission, so installation changes and
+    // acceptance become visible at the same queue-lock boundary.
+    Accepting(PathBuf),
     Suspended(SuspensionReason),
     Closed(ClosedReason),
 }
@@ -263,7 +265,7 @@ struct Shared {
 /// The only injectable boundary. Tests can stop at individual step boundaries
 /// without a GPU, ORT initialization, sleeps, or access to the normal profile.
 pub(super) trait SanaRunner: Send + 'static {
-    fn load_sessions(&mut self) -> Result<(), SessionLoadError>;
+    fn load_sessions(&mut self, model_dir: &Path) -> Result<(), SessionLoadError>;
     fn release_sessions(&mut self);
     fn infer(
         &mut self,
@@ -277,13 +279,12 @@ pub(super) trait SanaRunner: Send + 'static {
 }
 
 struct DirectMlRunner {
-    model_dir: PathBuf,
     sessions: Option<SanaSessions>,
 }
 
 impl SanaRunner for DirectMlRunner {
-    fn load_sessions(&mut self) -> Result<(), SessionLoadError> {
-        self.sessions = Some(SanaSessions::load(&self.model_dir)?);
+    fn load_sessions(&mut self, model_dir: &Path) -> Result<(), SessionLoadError> {
+        self.sessions = Some(SanaSessions::load(model_dir)?);
         Ok(())
     }
     fn release_sessions(&mut self) {
@@ -314,16 +315,9 @@ impl SanaColorizeService {
     /// Construction only spawns a worker. Runtime initialization, disk access,
     /// and all five session loads happen after its first live request is popped.
     /// `activity` is the App's shared LocalAiActivityLease counter in stage B.
-    pub(crate) fn new(
-        model_dir: PathBuf,
-        data_dir: &Path,
-        activity: Arc<AtomicUsize>,
-    ) -> std::io::Result<Self> {
+    pub(crate) fn new(data_dir: &Path, activity: Arc<AtomicUsize>) -> std::io::Result<Self> {
         Self::with_runner(
-            Box::new(DirectMlRunner {
-                model_dir,
-                sessions: None,
-            }),
+            Box::new(DirectMlRunner { sessions: None }),
             Some(AiColorizeDiskCache::new(data_dir)),
             activity,
         )
@@ -336,7 +330,7 @@ impl SanaColorizeService {
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                admission: Admission::Accepting,
+                admission: Admission::Closed(ClosedReason::Checking),
                 revision: 0,
                 next_id: 0,
                 display: VecDeque::new(),
@@ -438,6 +432,12 @@ impl SanaColorizeService {
         result
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_memory_for_test(&self, key: AiColorizeKey, result: Arc<AiColorizeResult>) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        memory_put(&mut state, key, result);
+    }
+
     /// Worker-only: reads/decompresses a lossless WebP and publishes it to the
     /// reuse LRU. Never call this from an egui/UI thread.
     pub(crate) fn lookup_disk(&self, key: AiColorizeKey) -> Option<Arc<AiColorizeResult>> {
@@ -467,7 +467,7 @@ impl SanaColorizeService {
         };
         // Admission precedes reuse: a late worker cannot bypass a Remote stop
         // by hitting memory, and all stopped submissions have one meaning.
-        let immediate = if state.admission != Admission::Accepting {
+        let immediate = if !matches!(state.admission, Admission::Accepting(_)) {
             Some(TicketState::Rejected(state.admission.clone()))
         } else if let Some(reason) = state.failed.get(&key) {
             Some(TicketState::Failed(reason.clone()))
@@ -589,7 +589,7 @@ pub(crate) fn test_ticket_for_test(
 ) -> (Arc<SanaColorizeService>, AiColorizeTicket) {
     struct IdleRunner;
     impl SanaRunner for IdleRunner {
-        fn load_sessions(&mut self) -> Result<(), SessionLoadError> {
+        fn load_sessions(&mut self, _: &Path) -> Result<(), SessionLoadError> {
             Ok(())
         }
         fn release_sessions(&mut self) {}
@@ -606,6 +606,9 @@ pub(crate) fn test_ticket_for_test(
         SanaColorizeService::with_runner(Box::new(IdleRunner), None, Arc::new(AtomicUsize::new(0)))
             .expect("test worker"),
     );
+    service.set_admission(Admission::Accepting(PathBuf::from(
+        "ai-colorize-test-models",
+    )));
     let slot = TicketSlot::new(None);
     if !matches!(state, TicketState::Waiting) {
         slot.complete(state);
@@ -770,17 +773,24 @@ fn diagnostic_stage(stage: JobStage, inferred: bool) {
 }
 
 fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
-    let mut loaded = false;
+    // This is the identity of the runner's current sessions, not a separate
+    // desired path. The desired pack is owned solely by Accepting admission.
+    let mut loaded: Option<PathBuf> = None;
     loop {
-        let request = {
+        let (request, model_dir) = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if loaded
-                    && (!state.sessions_wanted || matches!(state.admission, Admission::Closed(_)))
-                {
+                if loaded.as_ref().is_some_and(|model_dir| {
+                    !state.sessions_wanted
+                        || match &state.admission {
+                            Admission::Accepting(current) => current != model_dir,
+                            Admission::Closed(_) => true,
+                            Admission::Suspended(_) => false,
+                        }
+                }) {
                     drop(state);
                     runner.release_sessions();
-                    loaded = false;
+                    loaded = None;
                     state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 }
                 if state.shutdown {
@@ -795,6 +805,10 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
                         shared.changed.notify_all();
                         continue;
                     }
+                    let Admission::Accepting(model_dir) = &state.admission else {
+                        unreachable!("only accepting admission retains queued requests");
+                    };
+                    let model_dir = model_dir.clone();
                     state.active = Some(Active {
                         id: request.id,
                         key: request.key,
@@ -802,7 +816,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
                         subscribers: request.subscribers.clone(),
                         stop: RunStop::Live,
                     });
-                    break request;
+                    break (request, model_dir);
                 }
                 state = shared
                     .changed
@@ -842,10 +856,10 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
             Ok(Some(result))
         } else {
             cache_event(request.key, "miss");
-            if !loaded {
+            if loaded.is_none() {
                 diagnostic_stage(JobStage::ModelLoad, false);
                 let load_started = Instant::now();
-                let load = runner.load_sessions();
+                let load = runner.load_sessions(&model_dir);
                 crate::perf::event(
                     "ai_colorize",
                     "session_load",
@@ -857,7 +871,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
                     ],
                 );
                 match load {
-                    Ok(()) => loaded = true,
+                    Ok(()) => loaded = Some(model_dir),
                     Err(SessionLoadError::DirectMlUnavailable(reason)) => {
                         crate::logger::log(format!(
                             "[AI colorize] DirectML session load failed: {reason}"

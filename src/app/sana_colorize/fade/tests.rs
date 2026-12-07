@@ -236,26 +236,60 @@ fn ai_colorize_fade_rejects_transparency_in_either_old_or_new_output() {
     }
 }
 
+fn install_child_viewport_renderer(ctx: &egui::Context) {
+    ctx.set_embed_viewports(false);
+    egui::Context::set_immediate_viewport_renderer(|ctx, mut viewport| {
+        let mut raw = egui::RawInput {
+            viewport_id: viewport.ids.this,
+            screen_rect: Some(viewport_rect()),
+            ..Default::default()
+        };
+        raw.viewports.insert(
+            viewport.ids.this,
+            egui::ViewportInfo {
+                parent: Some(viewport.ids.parent),
+                ..Default::default()
+            },
+        );
+        ctx.run_ui(raw, |ui| (viewport.viewport_ui_cb)(ui))
+            .drop_without_applying_deltas();
+    });
+}
+
+fn show_child(ctx: &egui::Context, child: egui::ViewportId, mut draw: impl FnMut(&egui::Painter)) {
+    ctx.show_viewport_immediate(child, egui::ViewportBuilder::default(), |ui, _| {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| draw(ui.painter()));
+    });
+}
+
 #[test]
 fn ai_colorize_fade_uses_destination_viewport_frames_and_rejects_other_viewport_paint() {
     for wrong_viewport in [false, true] {
         let ctx = egui::Context::default();
+        install_child_viewport_renderer(&ctx);
         let (mut app, _service, key, payload) = fixture(&ctx);
         app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
         let destination = app.page_turn_destination().viewport;
         assert_ne!(destination, egui::ViewportId::ROOT);
-        // The root UI may run many times while the destination has not redrawn.
         for _ in 0..8 {
             let _ = frame(&ctx, egui::ViewportId::ROOT, |_| {});
         }
-        if wrong_viewport {
-            let _ = frame(&ctx, egui::ViewportId::ROOT, |painter| {
-                payload.paint_texture(&transform(), painter, egui::Color32::WHITE);
-                app.paint_ai_colorize_normal_overlay(0, &payload, &transform(), painter, true);
+        // Register and render the child through the same immediate-viewport
+        // nesting as the product, rather than inserting only RawInput metadata.
+        let _ = frame(&ctx, egui::ViewportId::ROOT, |root| {
+            show_child(&ctx, destination, |child| {
+                if !wrong_viewport {
+                    payload.paint_texture(&transform(), child, egui::Color32::WHITE);
+                    app.paint_ai_colorize_normal_overlay(0, &payload, &transform(), child, true);
+                }
             });
-        } else {
-            let _ = paint(&app, &ctx, &payload, &transform(), true);
-        }
+            if wrong_viewport {
+                payload.paint_texture(&transform(), root, egui::Color32::WHITE);
+                app.paint_ai_colorize_normal_overlay(0, &payload, &transform(), root, true);
+            }
+        });
         let EntryAiColorize::Pending { last_drawn, .. } =
             &app.final_composite_cache[&key].ai_colorize
         else {
@@ -269,12 +303,49 @@ fn ai_colorize_fade_uses_destination_viewport_frames_and_rejects_other_viewport_
                 destination
             }
         );
+        assert!(ctx.viewport_registration(destination).is_some());
+        assert!(
+            ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)
+                > ctx.cumulative_frame_nr_for(destination) + 1
+        );
         let mut accepted = None;
         let _ = frame(&ctx, egui::ViewportId::ROOT, |_| {
             accepted = Some(app.take_ai_colorize_fade(&ctx, key, false).is_some());
+            show_child(&ctx, destination, |_| {});
         });
         assert_eq!(accepted, Some(!wrong_viewport));
     }
+}
+
+#[test]
+fn ai_colorize_fade_missing_or_retired_destination_never_queries_its_frame() {
+    let ctx = egui::Context::default();
+    install_child_viewport_renderer(&ctx);
+    let (mut app, _service, key, payload) = fixture(&ctx);
+    let _ = paint(&app, &ctx, &payload, &transform(), true);
+    app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+    let destination = app.page_turn_destination().viewport;
+    assert!(ctx.viewport_registration(destination).is_none());
+    // A stored paint fact cannot prove that a destination is still registered.
+    if let EntryAiColorize::Pending { last_drawn, .. } =
+        &app.final_composite_cache[&key].ai_colorize
+    {
+        last_drawn.set(Some((destination, 0)));
+    }
+    assert!(app.take_ai_colorize_fade(&ctx, key, false).is_none());
+    let _ = frame(&ctx, egui::ViewportId::ROOT, |_| {
+        show_child(&ctx, destination, |child| {
+            payload.paint_texture(&transform(), child, egui::Color32::WHITE);
+            app.paint_ai_colorize_normal_overlay(0, &payload, &transform(), child, true);
+        });
+    });
+    assert!(ctx.viewport_registration(destination).is_some());
+    for _ in 0..3 {
+        let _ = frame(&ctx, egui::ViewportId::ROOT, |_| {});
+    }
+    assert!(ctx.viewport_registration(destination).is_none());
+    assert!(app.take_ai_colorize_fade(&ctx, key, false).is_none());
+    assert!(app.final_composite_cache.contains_key(&key));
 }
 
 #[test]

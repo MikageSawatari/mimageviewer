@@ -1,6 +1,16 @@
 use super::*;
 use std::sync::mpsc::{self, Receiver, Sender};
 
+const FIXTURE_MODEL_ROOT: &str = "ai-colorize-test-models";
+
+fn accepting() -> Admission {
+    Admission::Accepting(PathBuf::from(FIXTURE_MODEL_ROOT))
+}
+
+fn loaded() -> Event {
+    Event::Loaded(PathBuf::from(FIXTURE_MODEL_ROOT))
+}
+
 enum Command {
     Finish,
     Fail,
@@ -10,7 +20,7 @@ enum Command {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
-    Loaded,
+    Loaded(PathBuf),
     Released,
     Started(u8),
 }
@@ -22,8 +32,10 @@ struct FakeRunner {
 }
 
 impl SanaRunner for FakeRunner {
-    fn load_sessions(&mut self) -> Result<(), SessionLoadError> {
-        self.events.send(Event::Loaded).unwrap();
+    fn load_sessions(&mut self, model_dir: &Path) -> Result<(), SessionLoadError> {
+        self.events
+            .send(Event::Loaded(model_dir.to_owned()))
+            .unwrap();
         if self.fail_load {
             Err(SessionLoadError::DirectMlUnavailable(
                 "fake provider failure".into(),
@@ -77,6 +89,10 @@ struct Harness {
 
 impl Harness {
     fn new(fail_load: bool) -> Self {
+        Self::with_admission(fail_load, accepting())
+    }
+
+    fn with_admission(fail_load: bool, admission: Admission) -> Self {
         let (commands, rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         let activity = Arc::new(AtomicUsize::new(0));
@@ -90,6 +106,7 @@ impl Harness {
             Arc::clone(&activity),
         )
         .unwrap();
+        service.set_admission(admission);
         Self {
             service,
             commands,
@@ -115,7 +132,7 @@ impl Harness {
 
     fn begin(&self, value: u8) -> AiColorizeTicket {
         let ticket = self.submit(value, Priority::Background);
-        self.expect(Event::Loaded);
+        self.expect(loaded());
         self.expect(Event::Started(value));
         ticket
     }
@@ -281,6 +298,7 @@ fn ai_colorize_executor_waiting_owns_the_shared_pre_tail_base() {
         )
         .unwrap(),
     );
+    service.set_admission(accepting());
     let base = Arc::new(egui::ColorImage::filled(
         [32, 32],
         egui::Color32::from_gray(100),
@@ -303,7 +321,7 @@ fn ai_colorize_executor_waiting_owns_the_shared_pre_tail_base() {
     };
     assert!(Arc::ptr_eq(&retained, &base));
     assert!(Arc::ptr_eq(&pixels, &retained));
-    assert_eq!(events.recv().unwrap(), Event::Loaded);
+    assert_eq!(events.recv().unwrap(), loaded());
     assert_eq!(events.recv().unwrap(), Event::Started(6));
     commands.send(Command::Finish).unwrap();
     let _ = ready(&ticket);
@@ -343,6 +361,7 @@ fn ai_colorize_executor_disk_hit_applies_without_starting_inference() {
         )
         .unwrap(),
     );
+    service.set_admission(accepting());
     let base = Arc::new(egui::ColorImage::filled(
         [32, 32],
         egui::Color32::from_gray(120),
@@ -366,6 +385,162 @@ fn ai_colorize_executor_disk_hit_applies_without_starting_inference() {
     );
     assert!(service.lookup_memory(key).is_some());
     assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn ai_colorize_missing_install_later_loads_the_verified_pack_root() {
+    use crate::addon::{AddonEvent, AddonKind, FileKind, ModelFile, ModelIndex};
+    use crate::sana_colorize_addon::{
+        InstallationState, LICENSE, MODEL_FILES, MODEL_ID, SanaColorizeAddon,
+    };
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let addon_root = temp.path().join("addons/sana-colorize");
+    let mut addon = SanaColorizeAddon::new(addon_root.clone());
+    let context = egui::Context::default();
+    let (completed, completion) = mpsc::channel();
+    // Startup/scan request no progress repaints: the worker requests this only
+    // after sending Complete. Observe every request without a poll/sleep loop.
+    context.set_repaint_observer(move |_| {
+        completed.send(()).unwrap();
+    });
+    addon.set_repaint_context(&context);
+
+    let h = Harness::with_admission(false, Admission::Closed(ClosedReason::Checking));
+    assert_eq!(h.service.revision(), 0);
+    assert!(matches!(
+        h.submit(150, Priority::Display).state(),
+        TicketState::Rejected(Admission::Closed(ClosedReason::Checking))
+    ));
+    addon.request_scan().unwrap();
+    completion.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(addon.poll(), Some(AddonEvent::StatusChanged)));
+    assert_eq!(addon.snapshot().state, InstallationState::Missing);
+    h.service
+        .set_admission(Admission::Closed(ClosedReason::NotInstalled));
+    assert!(matches!(
+        h.submit(150, Priority::Display).state(),
+        TicketState::Rejected(Admission::Closed(ClosedReason::NotInstalled))
+    ));
+    assert!(h.events.try_recv().is_err());
+
+    // Write the installer layout using tiny fake payloads, then obtain the
+    // pack path through the real add-on's validating scan and immutable snapshot.
+    // No ORT session or real model is loaded by the fake service runner.
+    let pack = addon_root.join("packs").join(MODEL_ID);
+    std::fs::create_dir_all(&pack).unwrap();
+    let body = b"fake Sana service pack";
+    let files = MODEL_FILES
+        .into_iter()
+        .map(|name| (name, FileKind::Model))
+        .chain([("LICENSE", FileKind::License), ("NOTICE", FileKind::Notice)])
+        .map(|(name, kind)| {
+            std::fs::write(pack.join(name), body).unwrap();
+            ModelFile {
+                name: name.into(),
+                kind,
+                bytes: body.len() as u64,
+                sha256: format!("{:x}", Sha256::digest(body)),
+                license: LICENSE.into(),
+                parts: vec![],
+            }
+        })
+        .collect();
+    let index = ModelIndex {
+        schema: 1,
+        model_id: MODEL_ID.into(),
+        files,
+    };
+    std::fs::write(
+        pack.join(AddonKind::SanaColorize.index_name()),
+        serde_json::to_vec(&index).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(pack.join("INSTALL_OK"), b"1\n").unwrap();
+    std::fs::write(
+        addon_root.join("active.json"),
+        serde_json::to_vec(&serde_json::json!({"schema": 1, "model_id": MODEL_ID})).unwrap(),
+    )
+    .unwrap();
+    addon.rescan().unwrap();
+    completion.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(addon.poll(), Some(AddonEvent::StatusChanged)));
+    let installed = addon
+        .snapshot_source()
+        .wait_ready(&AtomicBool::new(false))
+        .unwrap();
+    let InstallationState::Installed(models) = &installed.state else {
+        panic!(
+            "fake pack must pass add-on validation: {:?}",
+            installed.state
+        );
+    };
+    assert_eq!(models.root(), pack.as_path());
+    assert_ne!(models.root(), addon_root.as_path());
+    h.service
+        .set_admission(Admission::Accepting(models.root().to_owned()));
+    let revision = h.service.revision();
+    h.service
+        .set_admission(Admission::Accepting(models.root().to_owned()));
+    assert_eq!(h.service.revision(), revision);
+    let ticket = h.submit(150, Priority::Display);
+    h.expect(Event::Loaded(pack));
+    h.expect(Event::Started(150));
+    h.finish(&ticket);
+    h.service.set_sessions_wanted(false);
+    h.expect(Event::Released);
+}
+
+#[test]
+fn ai_colorize_pack_root_change_cancels_old_work_and_releases_before_loading_new_pack() {
+    let first_pack = PathBuf::from("test-profile/addons/sana-colorize/packs/first");
+    let second_pack = PathBuf::from("test-profile/addons/sana-colorize/packs/second");
+    let third_pack = PathBuf::from("test-profile/addons/sana-colorize/packs/third");
+    let h = Harness::with_admission(false, Admission::Accepting(first_pack.clone()));
+    let active = h.submit(151, Priority::Display);
+    h.expect(Event::Loaded(first_pack));
+    h.expect(Event::Started(151));
+    let queued = h.submit(152, Priority::Background);
+    let revision = h.service.revision();
+    let replacement = Admission::Accepting(second_pack.clone());
+    h.service.set_admission(replacement.clone());
+    assert_eq!(h.service.revision(), revision + 1);
+    assert!(matches!(queued.state(), TicketState::Cancelled(reason) if reason == replacement));
+    assert!(matches!(active.state(), TicketState::Waiting));
+    assert!(h.events.try_recv().is_err()); // Live sessions remain until a boundary.
+    let next = h.submit(153, Priority::Display);
+    assert!(h.boundary());
+    assert!(matches!(
+        active.wait_blocking(&AtomicBool::new(false)).unwrap(),
+        TicketState::Cancelled(reason) if reason == replacement
+    ));
+    h.expect(Event::Released);
+    h.expect(Event::Loaded(second_pack.clone()));
+    h.expect(Event::Started(153));
+    h.finish(&next);
+    assert!(h.service.wait_idle_blocking(&AtomicBool::new(false)));
+
+    // Remote suspension keeps the same sessions. Resuming with the same pack
+    // must start inference directly, with neither release nor another load.
+    h.service
+        .set_admission(Admission::Suspended(SuspensionReason::Remote));
+    h.service.set_admission(Admission::Accepting(second_pack));
+    let resumed = h.submit(154, Priority::Display);
+    h.expect(Event::Started(154));
+    h.finish(&resumed);
+    assert!(h.service.wait_idle_blocking(&AtomicBool::new(false)));
+
+    // An idle path change must also release, even before another request exists.
+    h.service
+        .set_admission(Admission::Accepting(third_pack.clone()));
+    h.expect(Event::Released);
+    let idle_replacement = h.submit(155, Priority::Display);
+    h.expect(Event::Loaded(third_pack));
+    h.expect(Event::Started(155));
+    h.finish(&idle_replacement);
+    h.service.set_sessions_wanted(false);
+    h.expect(Event::Released);
 }
 
 #[test]
@@ -506,18 +681,18 @@ fn sana_colorize_admission_rejects_first_drains_then_waits_for_step_boundary() {
 #[test]
 fn sana_colorize_revision_changes_even_when_admission_kind_returns() {
     let h = Harness::new(false);
-    assert_eq!(h.service.revision(), 0);
-    h.service.set_admission(Admission::Accepting);
-    assert_eq!(h.service.revision(), 0);
+    let revision = h.service.revision();
+    h.service.set_admission(accepting());
+    assert_eq!(h.service.revision(), revision);
     h.service
         .set_admission(Admission::Closed(ClosedReason::ModeRestricted));
-    assert_eq!(h.service.revision(), 1);
-    h.service.set_admission(Admission::Accepting);
-    assert_eq!(h.service.revision(), 2);
+    assert_eq!(h.service.revision(), revision + 1);
+    h.service.set_admission(accepting());
+    assert_eq!(h.service.revision(), revision + 2);
     h.service
         .set_admission(Admission::Suspended(SuspensionReason::Remote));
-    h.service.set_admission(Admission::Accepting);
-    assert_eq!(h.service.revision(), 4);
+    h.service.set_admission(accepting());
+    assert_eq!(h.service.revision(), revision + 4);
 }
 
 #[test]
@@ -526,7 +701,7 @@ fn sana_colorize_resume_before_cancel_boundary_does_not_reuse_old_ticket() {
     let first = h.begin(55);
     h.service
         .set_admission(Admission::Suspended(SuspensionReason::Remote));
-    h.service.set_admission(Admission::Accepting);
+    h.service.set_admission(accepting());
     let again = h.submit(55, Priority::Display);
     assert_ne!(first.request_id, again.request_id);
     assert!(h.boundary());
@@ -545,7 +720,7 @@ fn sana_colorize_sessions_release_after_active_and_reload_on_next_request() {
     h.expect(Event::Released);
     h.service.set_sessions_wanted(true);
     let second = h.submit(61, Priority::Display);
-    h.expect(Event::Loaded);
+    h.expect(loaded());
     h.expect(Event::Started(61));
     h.finish(&second);
     h.service.set_sessions_wanted(false);
@@ -570,7 +745,7 @@ fn sana_colorize_closed_releases_sessions_even_when_wanted() {
 fn sana_colorize_provider_failure_closes_and_cannot_be_reopened() {
     let h = Harness::new(true);
     let ticket = h.submit(70, Priority::Display);
-    h.expect(Event::Loaded);
+    h.expect(loaded());
     assert!(matches!(
         ticket.wait_blocking(&AtomicBool::new(false)).unwrap(),
         TicketState::Cancelled(_)
@@ -580,7 +755,7 @@ fn sana_colorize_provider_failure_closes_and_cannot_be_reopened() {
         matches!(&unavailable, Admission::Closed(ClosedReason::DirectMlUnavailable(reason)) if reason == "fake provider failure")
     );
     let revision = h.service.revision();
-    h.service.set_admission(Admission::Accepting);
+    h.service.set_admission(accepting());
     assert_eq!(h.service.admission(), unavailable);
     assert_eq!(h.service.revision(), revision);
     assert!(matches!(
@@ -594,7 +769,7 @@ fn sana_colorize_provider_failure_closes_and_cannot_be_reopened() {
 fn sana_colorize_model_load_failure_fails_key_without_closing_admission() {
     struct BrokenModel(Arc<AtomicUsize>);
     impl SanaRunner for BrokenModel {
-        fn load_sessions(&mut self) -> Result<(), SessionLoadError> {
+        fn load_sessions(&mut self, _: &Path) -> Result<(), SessionLoadError> {
             self.0.fetch_add(1, Ordering::Relaxed);
             Err(SessionLoadError::Failed("bad graph".into()))
         }
@@ -617,6 +792,7 @@ fn sana_colorize_model_load_failure_fails_key_without_closing_admission() {
         Arc::new(AtomicUsize::new(0)),
     )
     .unwrap();
+    service.set_admission(accepting());
     let source = input(72);
     let submit = || {
         service.submit(
@@ -633,7 +809,7 @@ fn sana_colorize_model_load_failure_fails_key_without_closing_admission() {
     );
     assert!(matches!(submit().state(), TicketState::Failed(_)));
     assert_eq!(loads.load(Ordering::Relaxed), 1);
-    assert_eq!(service.admission(), Admission::Accepting);
+    assert_eq!(service.admission(), accepting());
 }
 
 #[test]
@@ -732,7 +908,7 @@ fn sana_colorize_worker_panic_cancels_all_tickets_closes_admission_and_releases_
     assert_eq!(h.activity.load(Ordering::Acquire), 0);
     assert_eq!(h.service.pending_count(), 0);
     let revision = h.service.revision();
-    h.service.set_admission(Admission::Accepting);
+    h.service.set_admission(accepting());
     assert_eq!(h.service.revision(), revision);
     assert!(matches!(
         h.submit(123, Priority::Display).state(),

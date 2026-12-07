@@ -229,6 +229,180 @@ fn receive_finish(app: &mut App, key: FinalCompositeKey) {
     pending.state = FinalEffectState::CpuReady(ready);
 }
 
+fn completion_events_at(
+    app: &App,
+    key: FinalCompositeKey,
+    now: Instant,
+) -> Vec<(String, HashMap<String, serde_json::Value>)> {
+    let mut events = Vec::new();
+    app.ai_colorize_completion_events_at(key, now, |kind, fields| {
+        events.push((
+            kind.to_owned(),
+            fields
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        ));
+    });
+    events
+}
+
+#[test]
+fn ai_colorize_display_wait_is_discarded_when_finishing_after_leaving_page() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    let (key, _, _) = install_pending(&mut app, &ctx, ticket.clone(), true, 120);
+    app.promote_ai_colorize_for_display_at(key, Instant::now() - Duration::from_secs(10));
+    ticket.complete_for_test(TicketState::Ready(result()));
+    app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+    receive_finish(&mut app, key);
+    app.fullscreen_idx = Some(1);
+    app.reconcile_ai_colorize_finishes(&ctx, 1, None);
+    let EntryAiColorize::Pending {
+        display_requested_at,
+        ..
+    } = &app.final_composite_cache[&key].ai_colorize
+    else {
+        unreachable!()
+    };
+    assert!(
+        display_requested_at.get().is_none(),
+        "the producer boundary retires the old page's interval"
+    );
+    // Adoption also checks ownership if no producer boundary ran after navigation.
+    display_requested_at.set(Some(Instant::now() - Duration::from_secs(10)));
+    let events = completion_events_at(&app, key, Instant::now());
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "ready_to_finish");
+    assert!(display_requested_at.get().is_none());
+    app.poll_final_effects(&ctx);
+    assert!(matches!(
+        app.final_composite_cache[&key].ai_colorize,
+        EntryAiColorize::Applied(_)
+    ));
+}
+
+#[test]
+fn ai_colorize_display_wait_restarts_at_return_to_display_unit() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    let (key, _, _) = install_pending(&mut app, &ctx, ticket.clone(), true, 120);
+    let first = Instant::now() - Duration::from_secs(10);
+    app.promote_ai_colorize_for_display_at(key, first);
+    app.fullscreen_idx = Some(1);
+    app.reconcile_ai_colorize_finishes(&ctx, 1, None);
+    app.fullscreen_idx = Some(0);
+    app.prepare_final_demand_topologies();
+    let returned = first + Duration::from_secs(5);
+    app.promote_ai_colorize_for_display_at(key, returned);
+    let EntryAiColorize::Pending {
+        display_requested_at,
+        ..
+    } = &app.final_composite_cache[&key].ai_colorize
+    else {
+        unreachable!()
+    };
+    assert_eq!(display_requested_at.get(), Some(returned));
+    ticket.complete_for_test(TicketState::Ready(result()));
+    app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+    receive_finish(&mut app, key);
+    let events = completion_events_at(&app, key, returned + Duration::from_millis(250));
+    let display = events
+        .iter()
+        .find(|(kind, _)| kind == "display_wait")
+        .unwrap();
+    assert_eq!(display.1["ms"], 250.0);
+    app.poll_final_effects(&ctx);
+    assert!(matches!(
+        app.final_composite_cache[&key].ai_colorize,
+        EntryAiColorize::Applied(_)
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn ai_colorize_parked_ready_ticket_survives_lru_eviction_and_finishes_on_remount() {
+    use crate::ai::sana_colorize::AiColorizeKey;
+    use crate::app::viewer_context_registry::{BuildOutcome, ContextResidence};
+    let ctx = egui::Context::default();
+    let (mut app, service, ticket) = fixture(&ctx, TicketState::Waiting);
+    let a = app.projected_viewer_context_id();
+    let (a_key, a_base, _) = install_pending(&mut app, &ctx, ticket.clone(), true, 120);
+    let b = app
+        .build_viewer_context("ai_colorize_terminal_sibling", |owner, _| {
+            owner.items = vec![GridItem::Image("ai_colorize_terminal_sibling.png".into())];
+            owner.fullscreen_idx = Some(0);
+            owner
+                .adjustment_page_params
+                .insert(0, owner.settings.global_preset.clone());
+            BuildOutcome::Commit
+        })
+        .unwrap();
+    let mut b_identity = None;
+    app.with_viewer_context_state(b, |owner| {
+        assert_eq!(owner.viewer_context_residence(a), ContextResidence::AtRest);
+        let (_b_service, b_ticket) = test_ticket_for_test(TicketState::Ready(result()));
+        let (key, _, _) = install_pending(owner, &ctx, b_ticket, true, 180);
+        owner.reconcile_ai_colorize_finishes(&ctx, 0, None);
+        receive_finish(owner, key);
+        owner.poll_final_effects(&ctx);
+        let entry = &owner.final_composite_cache[&key];
+        assert!(matches!(entry.ai_colorize, EntryAiColorize::Applied(_)));
+        b_identity = Some((
+            key,
+            entry.pixels.clone(),
+            entry.texture.id(),
+            owner.final_composite_cache.len(),
+        ));
+
+        let ready = result();
+        ticket.complete_for_test(TicketState::Ready(ready.clone()));
+        let inference_key = AiColorizeKey([160; 32]);
+        service.seed_memory_for_test(inference_key, ready.clone());
+        assert!(service.lookup_memory(inference_key).is_some());
+        for value in 0..64 {
+            service.seed_memory_for_test(AiColorizeKey([value; 32]), ready.clone());
+        }
+        assert!(
+            service.lookup_memory(inference_key).is_none(),
+            "A's result really left the memory LRU"
+        );
+        owner
+            .with_viewer_context_ref(a, |context| {
+                let caches = context.texture_caches();
+                let entry = &caches.final_composite_cache[&a_key];
+                assert!(Arc::ptr_eq(&entry.pixels, &a_base));
+                let EntryAiColorize::Pending { ticket, .. } = &entry.ai_colorize else {
+                    panic!("parked A must still own Pending")
+                };
+                assert!(matches!(ticket.state(), TicketState::Ready(_)));
+            })
+            .unwrap();
+    })
+    .unwrap();
+    assert_eq!(app.projected_viewer_context_id(), a);
+    let _ = crate::test_ui::headless_paint_output(ctx.run_pass(Default::default(), |_| {}));
+    app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+    receive_finish(&mut app, a_key);
+    app.poll_final_effects(&ctx);
+    let entry = &app.final_composite_cache[&a_key];
+    assert!(matches!(entry.ai_colorize, EntryAiColorize::Applied(_)));
+    assert!(!Arc::ptr_eq(&entry.pixels, &a_base));
+    let (b_key, b_pixels, b_texture, b_count) = b_identity.unwrap();
+    app.with_viewer_context_ref(b, |context| {
+        let caches = context.texture_caches();
+        assert_eq!(caches.final_composite_cache.len(), b_count);
+        let entry = &caches.final_composite_cache[&b_key];
+        assert!(Arc::ptr_eq(&entry.pixels, &b_pixels));
+        assert_eq!(entry.texture.id(), b_texture);
+        assert!(matches!(entry.ai_colorize, EntryAiColorize::Applied(_)));
+        assert!(caches.final_effect_pending.is_empty());
+    })
+    .unwrap();
+}
+
 fn clear_texture_delta(ctx: &egui::Context) {
     ctx.tex_manager().write().take_delta().clear();
 }
@@ -537,7 +711,12 @@ fn ai_colorize_admission_revision_prevents_high_low_high_old_key_reuse() {
     assert_eq!(low.kind, AiColorizeAvailabilityKind::ModeRestricted);
     assert!(low.revision > original.revision);
     app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
-    service.set_admission(Admission::Accepting);
+    let crate::sana_colorize_addon::InstallationState::Installed(models) =
+        &app.sana_colorize_addon.snapshot().state
+    else {
+        unreachable!()
+    };
+    service.set_admission(Admission::Accepting(models.root().to_owned()));
     let restored = app.ai_colorize_availability();
     assert_eq!(restored.kind, AiColorizeAvailabilityKind::Ready);
     assert!(restored.revision > low.revision);

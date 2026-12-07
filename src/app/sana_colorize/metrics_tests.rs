@@ -6,34 +6,20 @@ fn ai_colorize_admission_has_one_derivation_and_preserves_process_lifetime_stops
     use crate::sana_colorize_addon::{InstallationState as I, Snapshot};
     use crate::settings::AiFeatureMode as M;
     let installed = Snapshot::installed_for_test(1);
+    let I::Installed(models) = &installed.state else {
+        unreachable!()
+    };
+    let accepting = Admission::Accepting(models.root().to_owned());
     assert_eq!(
-        derive_admission(
-            M::HighQuality,
-            &installed.state,
-            false,
-            false,
-            &Admission::Accepting
-        ),
-        Admission::Accepting
+        derive_admission(M::HighQuality, &installed.state, false, false, &accepting),
+        accepting.clone()
     );
     assert_eq!(
-        derive_admission(
-            M::Light,
-            &installed.state,
-            false,
-            true,
-            &Admission::Accepting
-        ),
+        derive_admission(M::Light, &installed.state, false, true, &accepting),
         Admission::Closed(ClosedReason::ModeRestricted)
     );
     assert_eq!(
-        derive_admission(
-            M::HighQuality,
-            &installed.state,
-            false,
-            true,
-            &Admission::Accepting
-        ),
+        derive_admission(M::HighQuality, &installed.state, false, true, &accepting),
         Admission::Suspended(SuspensionReason::Remote)
     );
     for (installation, reason) in [
@@ -42,13 +28,7 @@ fn ai_colorize_admission_has_one_derivation_and_preserves_process_lifetime_stops
         (I::RemovalPending, ClosedReason::RemovalPending),
     ] {
         assert_eq!(
-            derive_admission(
-                M::HighQuality,
-                &installation,
-                false,
-                false,
-                &Admission::Accepting
-            ),
+            derive_admission(M::HighQuality, &installation, false, false, &accepting),
             Admission::Closed(reason)
         );
     }
@@ -62,13 +42,7 @@ fn ai_colorize_admission_has_one_derivation_and_preserves_process_lifetime_stops
         );
     }
     assert!(matches!(
-        derive_admission(
-            M::HighQuality,
-            &installed.state,
-            true,
-            false,
-            &Admission::Accepting
-        ),
+        derive_admission(M::HighQuality, &installed.state, true, false, &accepting),
         Admission::Closed(ClosedReason::DirectMlUnavailable(_))
     ));
 }

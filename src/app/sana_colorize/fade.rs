@@ -66,6 +66,12 @@ impl App {
         {
             return;
         }
+        let viewport = painter.ctx().viewport_id();
+        // Cached painters and not-yet-created/retired destinations do not prove
+        // a live paint. The frame query asserts when the registration is absent.
+        if painter.ctx().viewport_registration(viewport).is_none() {
+            return;
+        }
         let edit_key = self.current_edit_result_key(idx);
         let source_id = resource.source_texture_id();
         if self
@@ -110,7 +116,6 @@ impl App {
             ..
         } = &entry.ai_colorize
         {
-            let viewport = painter.ctx().viewport_id();
             last_drawn.set(Some((
                 viewport,
                 painter.ctx().cumulative_frame_nr_for(viewport),
@@ -213,9 +218,11 @@ impl App {
         let (viewport, drawn_frame) = last_drawn.get()?;
         let paint = last_paint.get()?;
         let current_viewport = self.page_turn_destination().viewport;
+        if viewport != current_viewport || ctx.viewport_registration(current_viewport).is_none() {
+            return None;
+        }
         let frame = ctx.cumulative_frame_nr_for(current_viewport);
-        if viewport != current_viewport
-            || drawn_frame > frame
+        if drawn_frame > frame
             || frame - drawn_frame > 1
             || !self.ai_colorize_paint_still_displays(key.edit_key.idx, paint)
         {

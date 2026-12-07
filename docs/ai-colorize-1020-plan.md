@@ -159,7 +159,9 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
 
 - `SanaColorizeService` を App が 1 つ持ち (`Arc`)、全 viewer context・書き出しで共有する。中身は `Mutex + Condvar` の待ち行列と
   常駐スレッド `ai-colorize-worker` 1 本 (`try_lock` + sleep の再試行は書かない、coding-conventions)。
-- **受付の状態** (待ち行列と同じ mutex の中): `Accepting` / `Suspended(Remote)` / `Closed(reason)` (モード制限・削除予約・DirectML 不可)。
+- **受付の状態** (待ち行列と同じ mutex の中): `Accepting(pack_root)` / `Suspended(Remote)` / `Closed(reason)` (モード制限・削除予約・DirectML 不可)。
+  `pack_root` はその時点の導入済み snapshot の `InstalledModels::root()` (`addons/sana-colorize/packs/<model_id>`) とし、受付と同じ値として更新する。
+  起動時は `Closed(Checking)`。サービスの作成時にモデルの場所を固定せず、worker は受け付けた pack root からセッションを読む。
   `Accepting` 以外では `submit` が即座に `Rejected(reason)` の ticket を返し、待ち行列に入れない。状態の切り替えは
   「受付を止める → 待ち行列を全部取り消す → 実行中の 1 件が step の境目で終わるのを数える」の順で、R1 #9 の
   「入力作成中だった final-effect の worker が後から submit する」穴を受付の側で閉じる。
@@ -203,6 +205,7 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
 
 - 5 グラフ (`encode` / `head` / `blocks` / `out` / `decode`) のセッションは worker が専有する (`AiRuntime` の `ModelSessions` の LRU には
   入れない。ほかのモデルの退去規則と組み合わせない)。ORT の環境は既存の `ensure_ort_initialized` を使う。
+  `Accepting(pack_root)` の場所がロード済みの場所から変わった場合も、実行中の要求が既存の取り消し境界で終わってから worker が旧セッションを解放する。
 - 作成は新しい `directml::create_session_directml_only(env, path)`: `create_with_fallback` と同じ「選択した GPU → ORT 既定」の順で
   試し、**CPU は試さない**。最後の provider エラーを返す。`record_created_session` は通す。最適化 Level3・intra 4 は既存と同じ
   (試験で Level3 は問題なし)。寸法の固定 (free dimension override) は使わない (寸法ごとの作り直し 4〜5 秒と寸法の枠の状態を作らない。
@@ -291,6 +294,7 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
 (表示に入ってからカラーを出すまでの ms)、`ai_colorize/ready_to_finish` (ticket が Ready になってから仕上げの結果が採用されるまでの ms。
 Legacy の pending 中の先読みの停止 `app.rs:90541`・ページめくり中の延期 `ui_fullscreen.rs:20677`・`app.rs:96804` で待った分を区別できる
 理由の項目を付ける) を入れて実測し、統括へ報告する。目立って遅い・長すぎる場合はその時点で相談する。
+`display_wait` の開始時刻は現在の表示 unit から外れたら破棄し、戻ったときに取り直す。表示していない間の採用は `ready_to_finish` だけを記録する。
 
 ### 6.2 完成度: `complete` の意味は変えず、AI 着色の状態を別に持つ
 

@@ -44,7 +44,7 @@ pub(crate) enum AiColorizeAvailabilityKind {
 impl AiColorizeAvailability {
     pub(crate) fn from_admission(admission: &Admission, revision: u64) -> Self {
         let kind = match admission {
-            Admission::Accepting => AiColorizeAvailabilityKind::Ready,
+            Admission::Accepting(_) => AiColorizeAvailabilityKind::Ready,
             Admission::Suspended(_) => AiColorizeAvailabilityKind::Suspended,
             Admission::Closed(reason) => match reason {
                 ClosedReason::Checking => AiColorizeAvailabilityKind::Checking,
@@ -394,7 +394,7 @@ fn execute_ai_colorize_stage(
     }
     let key = AiColorizeKey::new(&input, tags, crate::sana_colorize_addon::MODEL_ID);
     let (admission, revision) = service.admission_snapshot();
-    if admission != Admission::Accepting {
+    if !matches!(admission, Admission::Accepting(_)) {
         return Some((
             base,
             AiColorizeOutcome::Skipped(AiColorizeAvailability::from_admission(

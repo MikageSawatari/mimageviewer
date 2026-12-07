@@ -230,7 +230,7 @@ fn derive_admission(
         I::Missing => Admission::Closed(ClosedReason::NotInstalled),
         I::RemovalPending => Admission::Closed(ClosedReason::RemovalPending),
         I::Installed(_) if remote => Admission::Suspended(SuspensionReason::Remote),
-        I::Installed(_) => Admission::Accepting,
+        I::Installed(models) => Admission::Accepting(models.root().to_owned()),
     }
 }
 
@@ -271,7 +271,6 @@ impl App {
             .service
             .get_or_init(|| {
                 SanaColorizeService::new(
-                    self.sana_colorize_addon.root().to_owned(),
                     &crate::data_dir::get(),
                     Arc::clone(&self.local_ai_activity),
                 )
@@ -396,6 +395,10 @@ impl App {
     }
 
     pub(super) fn promote_ai_colorize_for_display(&mut self, key: FinalCompositeKey) {
+        self.promote_ai_colorize_for_display_at(key, Instant::now());
+    }
+
+    fn promote_ai_colorize_for_display_at(&mut self, key: FinalCompositeKey, now: Instant) {
         self.notify_ai_colorize_display_skipped(key);
         let Some(entry) = self.final_composite_cache.get(&key) else {
             return;
@@ -410,8 +413,15 @@ impl App {
             return;
         };
         ticket.promote();
-        if display_requested_at.get().is_none() {
-            display_requested_at.set(Some(Instant::now()));
+        if self
+            .ai_colorize_display_unit_pages()
+            .contains(&key.edit_key.idx)
+        {
+            if display_requested_at.get().is_none() {
+                display_requested_at.set(Some(now));
+            }
+        } else {
+            display_requested_at.set(None);
         }
         if let Some(pending) = self.final_effect_pending.get_mut(&key)
             && pending
@@ -525,6 +535,15 @@ impl App {
     fn ai_colorize_completion_events(
         &self,
         key: FinalCompositeKey,
+        emit: impl FnMut(&str, &[(&str, serde_json::Value)]),
+    ) {
+        self.ai_colorize_completion_events_at(key, Instant::now(), emit);
+    }
+
+    fn ai_colorize_completion_events_at(
+        &self,
+        key: FinalCompositeKey,
+        now: Instant,
         mut emit: impl FnMut(&str, &[(&str, serde_json::Value)]),
     ) {
         let Some(entry) = self.final_composite_cache.get(&key) else {
@@ -545,21 +564,62 @@ impl App {
                 "ready_to_finish",
                 &[
                     ("idx", key.edit_key.idx.into()),
-                    ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
+                    (
+                        "ms",
+                        (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
+                    ),
                     ("legacy_pending", reasons.legacy_pending.into()),
                     ("page_turn", reasons.page_turn.into()),
                     ("admission_denied", reasons.admission.into()),
                 ],
             );
         }
+        if !self
+            .ai_colorize_display_unit_pages()
+            .contains(&key.edit_key.idx)
+        {
+            display_requested_at.set(None);
+        }
         if let Some(started) = display_requested_at.get() {
             emit(
                 "display_wait",
                 &[
                     ("idx", key.edit_key.idx.into()),
-                    ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
+                    (
+                        "ms",
+                        (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
+                    ),
                 ],
             );
+        }
+    }
+
+    /// Current display ownership, independent of which producer is polling.
+    /// Only the mounted context's entries are observed or changed.
+    fn ai_colorize_display_unit_pages(&self) -> Vec<usize> {
+        let Some(current) = self.fullscreen_idx else {
+            return Vec::new();
+        };
+        if self.reading_flow.is_paged() {
+            self.current_final_prepare_occurrences(current)
+                .map(|pages| pages.into_iter().map(|page| page.idx).collect())
+                .unwrap_or_else(|| vec![current])
+        } else {
+            let mut pages: Vec<_> = self
+                .fullscreen_page_layout
+                .displayed_pages()
+                .filter(|page| {
+                    page.transform
+                        .hit_rect
+                        .intersect(page.transform.viewport_rect)
+                        .is_positive()
+                })
+                .map(|page| page.transform.page_idx)
+                .collect();
+            if !pages.contains(&current) {
+                pages.push(current);
+            }
+            pages
         }
     }
 
@@ -592,6 +652,7 @@ impl App {
         let scan_started = crate::perf::is_enabled().then(Instant::now);
         let mut counts = FinishScanCounts::default();
         self.prepare_final_demand_topologies();
+        let metric_display_pages = self.ai_colorize_display_unit_pages();
         let display_pages: Vec<usize> = if self.reading_flow.is_paged() {
             self.current_final_prepare_occurrences(current)
                 .map(|pages| pages.into_iter().map(|p| p.idx).collect())
@@ -610,9 +671,17 @@ impl App {
                 if !entry.complete {
                     return None;
                 }
-                let EntryAiColorize::Pending { ticket, .. } = &entry.ai_colorize else {
+                let EntryAiColorize::Pending {
+                    ticket,
+                    display_requested_at,
+                    ..
+                } = &entry.ai_colorize
+                else {
                     return None;
                 };
+                if !metric_display_pages.contains(&key.edit_key.idx) {
+                    display_requested_at.set(None);
+                }
                 if !matches!(
                     ticket.state(),
                     TicketState::Ready(_) | TicketState::Failed(_)
