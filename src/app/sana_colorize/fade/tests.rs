@@ -318,34 +318,52 @@ fn ai_colorize_fade_uses_destination_viewport_frames_and_rejects_other_viewport_
 }
 
 #[test]
-fn ai_colorize_fade_missing_or_retired_destination_never_queries_its_frame() {
+fn ai_colorize_fade_checks_destination_before_reading_its_frame() {
     let ctx = egui::Context::default();
-    install_child_viewport_renderer(&ctx);
     let (mut app, _service, key, payload) = fixture(&ctx);
     let _ = paint(&app, &ctx, &payload, &transform(), true);
     app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
     let destination = app.page_turn_destination().viewport;
     assert!(ctx.viewport_registration(destination).is_none());
-    // A stored paint fact cannot prove that a destination is still registered.
-    if let EntryAiColorize::Pending { last_drawn, .. } =
-        &app.final_composite_cache[&key].ai_colorize
-    {
-        last_drawn.set(Some((destination, 0)));
-    }
-    assert!(app.take_ai_colorize_fade(&ctx, key, false).is_none());
-    let _ = frame(&ctx, egui::ViewportId::ROOT, |_| {
-        show_child(&ctx, destination, |child| {
-            payload.paint_texture(&transform(), child, egui::Color32::WHITE);
-            app.paint_ai_colorize_normal_overlay(0, &payload, &transform(), child, true);
-        });
-    });
-    assert!(ctx.viewport_registration(destination).is_some());
-    for _ in 0..3 {
-        let _ = frame(&ctx, egui::ViewportId::ROOT, |_| {});
-    }
-    assert!(ctx.viewport_registration(destination).is_none());
+    let EntryAiColorize::Pending { last_drawn, .. } = &app.final_composite_cache[&key].ai_colorize
+    else {
+        unreachable!()
+    };
+    assert_eq!(last_drawn.get().unwrap().0, egui::ViewportId::ROOT);
+    // No child was ever drawn. Looking up its frame before rejecting the
+    // mismatched ROOT paint would reproduce the original debug assertion.
     assert!(app.take_ai_colorize_fade(&ctx, key, false).is_none());
     assert!(app.final_composite_cache.contains_key(&key));
+}
+
+#[test]
+fn ai_colorize_fade_accepts_current_and_previous_destination_frame() {
+    for previous in [false, true] {
+        let ctx = egui::Context::default();
+        install_child_viewport_renderer(&ctx);
+        let (mut app, _service, key, payload) = fixture(&ctx);
+        app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+        let destination = app.page_turn_destination().viewport;
+        let mut fade = None;
+        let _ = frame(&ctx, egui::ViewportId::ROOT, |_| {
+            show_child(&ctx, destination, |child| {
+                payload.paint_texture(&transform(), child, egui::Color32::WHITE);
+                app.paint_ai_colorize_normal_overlay(0, &payload, &transform(), child, true);
+                if !previous {
+                    fade = app.take_ai_colorize_fade(&ctx, key, false);
+                }
+            });
+        });
+        if previous {
+            let _ = frame(&ctx, egui::ViewportId::ROOT, |_| {
+                fade = app.take_ai_colorize_fade(&ctx, key, false);
+                show_child(&ctx, destination, |_| {});
+            });
+        }
+        let fade =
+            fade.expect("the destination was actually painted in this or its previous frame");
+        assert_eq!(fade.texture.id(), payload.source_texture_id());
+    }
 }
 
 #[test]
@@ -530,6 +548,120 @@ fn ai_colorize_fade_take_and_cleanup_do_not_mutate_parked_sibling() {
         assert!(!fade.ended.get());
     })
     .unwrap();
+}
+
+#[cfg(windows)]
+fn install_owned_native_fade(
+    app: &mut App,
+    ctx: &egui::Context,
+    key: FinalCompositeKey,
+    payload: FullscreenPaintPayload,
+) -> (
+    std::sync::Weak<crate::gpu_lanczos::LanczosOutput>,
+    egui::TextureId,
+) {
+    let _ = paint(app, ctx, &payload, &transform(), true);
+    let mut fade = app.take_ai_colorize_fade(ctx, key, false).unwrap();
+    let old_texture = fade.texture.id();
+    let native = crate::gpu_lanczos::test_native_resource(
+        FullscreenPaintResource::resampleable(
+            0,
+            fade.texture.clone(),
+            FullscreenPaintSourceGeneration {
+                items: app.items_generation,
+                input: 1,
+            },
+        ),
+        [40, 60],
+    );
+    let output = native.lanczos_output().unwrap();
+    let weak = Arc::downgrade(output);
+    fade.scaled_output = Some(Arc::clone(output));
+    let _ = publish_colored(app, ctx, key, fade);
+    // No external handle/lease may hide whether the context releases its owner.
+    drop(native);
+    drop(payload);
+    (weak, old_texture)
+}
+
+#[cfg(windows)]
+#[test]
+fn ai_colorize_fade_context_close_releases_owned_resources_without_changing_sibling() {
+    use crate::app::viewer_context_registry::ContextResidence;
+    use crate::vram_budget::VramSubsystem;
+    for terminal_retire in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, sibling_key, sibling_payload) = fixture(&ctx);
+        let (sibling_native, sibling_old) =
+            install_owned_native_fade(&mut app, &ctx, sibling_key, sibling_payload);
+        let sibling_entry = &app.final_composite_cache[&sibling_key];
+        let sibling_pixels = sibling_entry.pixels.clone();
+        let sibling_identity = (
+            sibling_entry.texture.id(),
+            sibling_entry.ai_colorize_fade.as_ref().unwrap().started_at,
+        );
+        let mut retired_native = None;
+        let mut retired_texture = None;
+        let victim = app.build_window_context_for_test(1020004, |owner| {
+            owner.items = vec![GridItem::Image("C:/ai-colorize-fade/close.png".into())];
+            owner.fullscreen_idx = Some(0);
+            owner.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+            let (_service, ticket) =
+                crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Waiting);
+            let (key, payload) = pending(owner, &ctx, 0, ticket);
+            let (native, texture) = install_owned_native_fade(owner, &ctx, key, payload);
+            retired_native = Some(native);
+            retired_texture = Some(texture);
+        });
+        let retired_native = retired_native.unwrap();
+        let retired_texture = retired_texture.unwrap();
+        let before = app.vram_accounting_snapshot();
+        assert!(retired_native.upgrade().is_some());
+        assert!(ctx.tex_manager().read().meta(retired_texture).is_some());
+        if terminal_retire {
+            // Exercise Retiring -> bundle Drop directly, with live fade fields.
+            app.retire_context(victim, "ai_colorize_fade_close_test", |_| ())
+                .unwrap();
+            assert_eq!(
+                app.viewer_context_residence(victim),
+                ContextResidence::Retired
+            );
+        } else {
+            // Normal fullscreen exit clears only the mounted owner's pipeline.
+            app.with_viewer_context_state(victim, |owner| owner.close_fullscreen())
+                .unwrap();
+            app.with_viewer_context_ref(victim, |context| {
+                let caches = context.texture_caches();
+                assert!(caches.final_composite_cache.is_empty());
+                assert!(caches.final_effect_pending.is_empty());
+            })
+            .unwrap();
+        }
+        assert!(
+            retired_native.upgrade().is_none(),
+            "the owner's Native lease must be released"
+        );
+        assert!(
+            ctx.tex_manager().read().meta(retired_texture).is_none(),
+            "the owner's old managed texture must be released"
+        );
+        let after = app.vram_accounting_snapshot();
+        assert_eq!(
+            before.subsystem_texels(VramSubsystem::LanczosOutputs)
+                - after.subsystem_texels(VramSubsystem::LanczosOutputs),
+            40 * 60
+        );
+        let sibling_entry = &app.final_composite_cache[&sibling_key];
+        let sibling_fade = sibling_entry.ai_colorize_fade.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&sibling_entry.pixels, &sibling_pixels));
+        assert_eq!(
+            (sibling_entry.texture.id(), sibling_fade.started_at),
+            sibling_identity
+        );
+        assert_eq!(sibling_fade.texture.id(), sibling_old);
+        assert!(sibling_native.upgrade().is_some());
+        assert!(ctx.tex_manager().read().meta(sibling_old).is_some());
+    }
 }
 
 #[test]

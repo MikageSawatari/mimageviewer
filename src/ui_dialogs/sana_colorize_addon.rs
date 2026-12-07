@@ -688,6 +688,73 @@ mod tests {
     }
 
     #[test]
+    fn ai_colorize_setup_main_modal_uses_common_document_admission() {
+        let mut app = crate::app::setup_app_for_test();
+        for owner in [None, Some(app.edit_request_owner_context())] {
+            app.sana_colorize_setup.dialog = Some(Dialog {
+                owner,
+                phase: Phase::Confirm { bytes: 17 },
+            });
+            assert!(app.common_modal_dialog_open());
+            assert_eq!(
+                app.modal_dialog_block_reason(),
+                Some("ai_colorize_model_setup")
+            );
+            // Main follows the same common-modal registration as MangaJaNai;
+            // the separate admission query is for independently owned modals.
+            assert!(app.sana_colorize_independent_modal_owner().is_none());
+            app.sana_colorize_setup.close();
+            assert!(!app.common_modal_dialog_open());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ai_colorize_setup_independent_modal_blocks_document_open_until_nonmodal_or_closed() {
+        let mut app = crate::app::setup_app_for_test();
+        let owner = app.build_window_context_for_test(1020003, |viewer| {
+            viewer.fullscreen_idx = Some(0);
+        });
+        let (_tx, rx) = mpsc::channel();
+        for phase in [
+            Phase::Checking,
+            Phase::Index {
+                rx,
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+            Phase::Confirm { bytes: 17 },
+            Phase::ReaddConfirm,
+            Phase::RemoveConfirm,
+        ] {
+            app.sana_colorize_setup.dialog = Some(Dialog {
+                owner: Some(owner),
+                phase,
+            });
+            assert!(app.common_modal_dialog_open());
+            assert!(app.document_open_modal_admission_blocked());
+            assert_eq!(app.sana_colorize_independent_modal_owner(), Some(owner));
+            app.sana_colorize_setup.close();
+            assert!(!app.document_open_modal_admission_blocked());
+        }
+        for phase in [
+            Phase::Running,
+            Phase::Done,
+            Phase::Cancelled,
+            Phase::Error("fixture".into()),
+        ] {
+            app.sana_colorize_setup.dialog = Some(Dialog {
+                owner: Some(owner),
+                phase,
+            });
+            assert!(!app.common_modal_dialog_open());
+            assert!(!app.document_open_modal_admission_blocked());
+            assert!(app.sana_colorize_independent_modal_owner().is_none());
+        }
+        app.sana_colorize_setup.close();
+        assert!(app.sana_colorize_setup.dialog_owner_context().is_none());
+    }
+
+    #[test]
     fn ai_colorize_setup_close_cancels_only_index_request() {
         let mut setup = SanaSetup::default();
         let (_tx, rx) = mpsc::channel();

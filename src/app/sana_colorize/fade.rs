@@ -67,11 +67,6 @@ impl App {
             return;
         }
         let viewport = painter.ctx().viewport_id();
-        // Cached painters and not-yet-created/retired destinations do not prove
-        // a live paint. The frame query asserts when the registration is absent.
-        if painter.ctx().viewport_registration(viewport).is_none() {
-            return;
-        }
         let edit_key = self.current_edit_result_key(idx);
         let source_id = resource.source_texture_id();
         if self
@@ -218,7 +213,10 @@ impl App {
         let (viewport, drawn_frame) = last_drawn.get()?;
         let paint = last_paint.get()?;
         let current_viewport = self.page_turn_destination().viewport;
-        if viewport != current_viewport || ctx.viewport_registration(current_viewport).is_none() {
+        // Compare owners before querying a frame: a new destination may not
+        // have drawn yet. Matching paint belongs to a live context/viewport;
+        // closing that context clears its entries at the existing close boundary.
+        if viewport != current_viewport {
             return None;
         }
         let frame = ctx.cumulative_frame_nr_for(current_viewport);

@@ -46825,6 +46825,7 @@ impl App {
             || self.depth_export_dialog_open()
             || self.depth_independent_addon_modal_owner().is_some()
             || self.mangajanai_independent_modal_owner().is_some()
+            || self.sana_colorize_independent_modal_owner().is_some()
             || self.book_append_undo_in_progress()
             || self.image_folder_zip_operation.is_some()
             || self.composition_editor_modal_active()

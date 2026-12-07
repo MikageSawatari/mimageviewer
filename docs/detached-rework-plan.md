@@ -1527,8 +1527,12 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
      `any_modal_dialog_open_for_fullscreen_keys` (`:25499`) と `handle_fs_navigation_with_operation`
      (`src/ui_fullscreen.rs:48534`) / `handle_fs_navigation_with_list_order_operation` の既存 modal 判定・入力経路の実装は変えず、
      登録した modal として効く。`fullscreen_root_input_for_frame` (`src/ui_fullscreen.rs:36069`) の root 入力配送も無変更。
-     なお `document_open_modal_admission_blocked` (`src/app.rs:46817`) は対象差分では無変更で、
-     depth / MangaJaNai に並ぶ Sana の独立 owner は未登録。この箇所を接続済みとする主張には含めない。
+     `common_modal_dialog_open` が読む `modal_dialog_block_reason_filtered` には Sana / MangaJaNai とも登録済み。
+     今回の追補では `document_open_modal_admission_blocked` (`src/app.rs`) に
+     `sana_colorize_independent_modal_owner().is_some()` を、既存の depth / MangaJaNai と同じ形で追加する。
+     これにより独立 viewer 所有の Sana 確認画面も既存の document-open / passive activation 受付を止める。
+     Main の modal 登録と独立 owner の modal 全段階、Running / Done / Cancelled / Error および close 後の解除を
+     headless 回帰で検査する。新しい modal 状態や独自の入力配送・close 保留は作らない。
   6. **取得画面を描く場所・入口・後始末** — `draw_adjustment_panel` / `draw_colorize_settings`
      (`src/ui_adjustment_panel.rs:17159`・`:10120`) は不変 availability を `draw_method` / `draw_controls` /
      `select_ai_method` (`src/ui_sana_colorize.rs:22`・`:67`・`:6`) に渡し、未導入なら設定を書かず setup 要求だけ返す。
@@ -1605,10 +1609,30 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
       mounted と AtRest の同じ cache view を read-only で数え、TextureId の既存重複排除を使う。
       兄弟 context を mount・evict・取消せず、fade の強参照と提出済み paint の所有に会計を合わせる変更である。
   12. **今回のレビュー指摘に対する追補 (上記固定コミット後の作業ツリー、実行未確認)** —
-      `paint_ai_colorize_normal_overlay` / `take_ai_colorize_fade` (`src/app/sana_colorize/fade.rs`) は
-      `egui::Context::viewport_registration(id).is_some()` を、当該 viewport の累積フレームを読む前に確認する。
-      未知 / 退役済みの viewport は直前の実描画の証拠を持たないため fade を作らない。登録を作成して事実を補うことはしない。
-      製品側に生成 / retirement API は追加せず、描画事実と同じ所有境界の既存 registration を読む変更である (§2(2)・(5))。
+      前回追補の `viewport_registration(id).is_some()` による存在確認の正当化は撤回し、
+      `paint_ai_colorize_normal_overlay` / `take_ai_colorize_fade` (`src/app/sana_colorize/fade.rs`) の両確認を撤去する。
+      根因は `83a03c012` / `2224062b5` の `take_ai_colorize_fade` が、実描画の viewport と現在の宛先を比較する前に
+      現在宛先の frame を読んでいた順序にある。旧回帰の wrong-viewport 分岐は ROOT だけを描き、未生成の fullscreen 宛先を
+      照会していた。修正は `viewport != page_turn_destination().viewport` を先に返し、一致した実描画先の frame だけを読む。
+      描画先の登録を新しく作ったり、未知の宛先に frame=0 を与えたりはしない。
+      `last_drawn` / `last_paint` と `AiColorizeFade` は `FinalCompositeEntry` (`src/app.rs:12556`) が所有する。
+      以下の open / switch / park / close / cancel / recreate の既存境界を追い、同じ宛先の有効な描画事実を残したまま
+      登録だけが失われる通常経路は確認できなかった。close 側の消去漏れも確認できず、新たな消去処理は足さない。
+
+      | 経路と確認箇所 (今回監査時の行) | 描画事実・fade・viewport の寿命 |
+      | --- | --- |
+      | 通常描画: `src/app/sana_colorize/fade.rs::paint_ai_colorize_normal_overlay`、`src/ui_fullscreen.rs:32359`・`:32370` | ROOT または実際の child viewport callback 内だけで描画事実を記録する。ensure / offer / receipt は作らない。 |
+      | mount / switch: `src/app/viewer_context_registry.rs:4194`・`:4868`、`src/app/depth_view.rs:1076` | cache 全体を既存 bundle と swap する。presentation 変更は素材を保持するが、旧描画先と新宛先が異なれば frame を読む前に拒否する。 |
+      | park / activation: `src/app/viewer_context_registry.rs:4109`、`src/app.rs:70103`・`:70161`・`:72160`、`src/ui_fullscreen.rs:26106`・`:26230` | park は cache を保持し、同じ window ID の viewport を passive renderer へ移譲する。passive は非表示時も各 ROOT pass で deferred viewport を登録し、activation は既存 context を mount する。 |
+      | 通常 close / main 復帰: `src/app.rs:88582`・`:88633`・`:89238`・`:89254`、`clear_all_final_pipeline_caches_for_session_close` (`:92675`) | context 所有の final cache を全削除して描画事実と fade を捨て、Native cache も消す。兄弟 context の資源には作用しない。 |
+      | detached close / Retiring / drop: `src/app.rs:70332`、`src/app/viewer_context_registry.rs:6992`・`:6917`・`:1338`・`:5931`・`:3703` | 所有 context の close を完遂してから Retiring を withdraw / drop する。bundle の field drop が残る entry と managed texture / Native Arc を解放する。viewport の terminal retirement (`src/app.rs:4185`) は既存 owner のまま。 |
+      | 初期 open の cancel: `src/app.rs:69687` | Preparing の lease に属する producer を取り消して Closing にする。通常 content の初描画前なので有効な `last_drawn` はまだ無い。 |
+      | recreate / embedded 復帰: `src/ui_fullscreen.rs:34984`・`:35033`・`:32359`・`:34948`、`src/app.rs:75991` | fullscreen の再生成は generation を進める。window ID が同じ detached の再生成は同じ pass に再 show する。embedded 復帰は先に ROOT へ描いてから旧 viewport を隠す。host-lost は HWND を捨てるだけで再生成しない。 |
+      | egui GC / 資源会計: `vendor/egui/src/context.rs:3550`、`src/app/vram_accounting.rs:167`・`:354` | 子 viewport は親 pass で未使用なら GC されるが、通常の passive 登録は続く。fade の managed texture と Native output は所有中の context の会計に入り、cache clear / bundle drop でその強参照がなくなる。 |
+
+      ROOT の実描画後に未生成の fullscreen 宛先へ切り替える回帰は、描画先不一致によって frame query 前に拒否する。
+      一方、描画事実を手で未登録 ID に書き換えたり、担当 renderer を省いて同一 ID を GC させたりする人工回帰は撤回する。
+      このように製品の寿命を飛ばした状態を、存在確認を残す根拠にはしない。
       `promote_ai_colorize_for_display_at` / `ai_colorize_completion_events_at` / `ai_colorize_display_unit_pages` /
       `reconcile_ai_colorize_finishes_for_role` (`src/app/sana_colorize.rs`) は現在表示 unit を基準に計時し、
       unit から外れた entry の `display_requested_at` の Cell 値を捨てる。戻ったらその表示要求から新しく計時する。
@@ -1652,8 +1676,15 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   (`src/ui_dialogs/sana_colorize_addon.rs:568`) の 5 枚。PNG の生成・目視・比較は共有 runner に残る。
   `src/app/tests.rs` の既存 `final_ai_results_deferred_until_detached_context_is_mounted` と registry の既存回帰も保持した。
   今回追補の fixture は製品と同じ `show_viewport_immediate` と headless renderer の登録を使う形へ変更した。
-  `ai_colorize_fade_missing_or_retired_destination_never_queries_its_frame` (`src/app/sana_colorize/fade/tests.rs`) を追加し、
-  未知 / 退役済み宛先の frame を照会しないことを検査する。
+  人工的な未登録 / GC 状態を使う旧 `ai_colorize_fade_missing_or_retired_destination_never_queries_its_frame` は撤回し、
+  `ai_colorize_fade_checks_destination_before_reading_its_frame` (`src/app/sana_colorize/fade/tests.rs`) に置換する。
+  ROOT を実描画してから未生成の fullscreen 宛先へ切り替え、描画先の不一致だけで frame query 前に拒否することを検査する。
+  同ファイルの `ai_colorize_fade_accepts_current_and_previous_destination_frame` は同じ宛先の当該 / 直前 frame を採用することを検査する。
+  `ai_colorize_fade_context_close_releases_owned_resources_without_changing_sibling` は通常 close と context retire の双方で、
+  所有 entry の描画事実・fade・旧 texture・Native 強参照・VRAM が解放され、兄弟の描画事実・cache・資源は変わらないことを
+  texture metadata・Native 弱参照・会計と照合する。新たな close-side の製品コード変更を正当化するテストではなく、既存の所有寿命の回帰である。
+  `src/ui_dialogs/sana_colorize_addon.rs` の追補は Main の common modal 登録と独立 owner の全 modal phase、
+  Running / Done / Cancelled / Error と close 後の document-open 受付の解除を検査する。
   `ai_colorize_display_wait_is_discarded_when_finishing_after_leaving_page` /
   `ai_colorize_display_wait_restarts_at_return_to_display_unit` (`src/app/sana_colorize/tests.rs`) は離脱・再表示の計時を検査する。
   `ai_colorize_parked_ready_ticket_survives_lru_eviction_and_finishes_on_remount` (同ファイル) は実際の mount / park 後に
