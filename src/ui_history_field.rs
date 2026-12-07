@@ -8,6 +8,8 @@ use egui::{Context, Id, Key};
 
 /// Width of the history atom, excluding TextEdit's gap before the suffix.
 pub const SUFFIX_WIDTH: f32 = 22.0;
+pub(crate) const BREADCRUMB_SUFFIX_WIDTH: f32 =
+    crate::ui_main::address_breadcrumb::ARROW_CELL_WIDTH;
 
 /// Additional field width needed to preserve the editor's existing text width.
 pub fn reserved_width(ui: &egui::Ui) -> f32 {
@@ -71,18 +73,16 @@ pub(crate) fn show_button(
     }
     let mut picked = None;
     let state_key = owner.with("breadcrumb_history_highlight");
-    let visuals = crate::os_theme::popup_visuals_for_ui(ui);
-    let config = egui::containers::menu::MenuConfig::new().style(move |style: &mut egui::Style| {
-        style.visuals = visuals.clone();
-        egui::containers::menu::menu_style(style);
-    });
+    let config = crate::ui_main::address_breadcrumb::menu_config(ui);
     let response = ui
         .push_id(owner.with("breadcrumb_history"), |ui| {
             ui.add_enabled_ui(options.availability.is_ok(), |ui| {
-                let response = ui.add(
-                    egui::Button::new("▼")
-                        .frame(false)
-                        .min_size(egui::vec2(SUFFIX_WIDTH, ui.spacing().interact_size.y)),
+                let (_, response) = ui.allocate_exact_size(
+                    egui::vec2(
+                        BREADCRUMB_SUFFIX_WIDTH,
+                        crate::ui_main::address_breadcrumb::strip_height(ui),
+                    ),
+                    egui::Sense::click(),
                 );
                 let _ = crate::ui_main::address_breadcrumb::show_owned_menu(
                     egui::Popup::menu(&response)
@@ -180,6 +180,17 @@ pub(crate) fn show_button(
                         ui.ctx().data_mut(|data| data.insert_temp(state_key, state));
                         consume_wheel(ui.ctx());
                     },
+                );
+                let open = egui::Popup::is_id_open(ui.ctx(), breadcrumb_popup_id(owner));
+                // The edit region already paints the shared left rule.
+                crate::ui_main::address_breadcrumb::paint_strip_cell(
+                    ui, &response, open, true, true,
+                );
+                crate::ui_main::address_breadcrumb::paint_triangle(
+                    ui,
+                    response.rect.center(),
+                    true,
+                    crate::ui_main::address_breadcrumb::cell_text_color(ui, &response, open),
                 );
                 response
             })

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
+use egui::emath::GuiRounding as _;
 use egui::{Key, PointerButton, Response, Ui};
 
 use crate::folder_tree::FolderTreeOptions;
@@ -50,31 +51,257 @@ pub(crate) fn segments(path: &Path, last_is_real_folder: bool) -> Vec<Breadcrumb
 const INPUT_MIN_WIDTH: f32 = 48.0;
 const CURRENT_MIN_WIDTH: f32 = 32.0;
 const MENU_MAX_WIDTH: f32 = 420.0;
+pub(crate) const ARROW_CELL_WIDTH: f32 = 14.0;
+const CELL_PADDING_X: f32 = 4.0;
+const MENU_MARKER_WIDTH: f32 = 12.0;
+const MENU_PADDING_Y: f32 = 1.0;
 
-fn text_button_width(ui: &Ui, text: &str) -> f32 {
-    egui::WidgetText::from(text)
+fn text_cell_width(ui: &Ui, text: &str) -> f32 {
+    let width = egui::WidgetText::from(text)
         .into_galley(
             ui,
             Some(egui::TextWrapMode::Extend),
             f32::INFINITY,
-            egui::TextStyle::Button,
+            egui::TextStyle::Body,
         )
         .size()
         .x
-        + ui.spacing().button_padding.x * 2.0
+        + CELL_PADDING_X * 2.0;
+    let grid = egui::emath::GUI_ROUNDING;
+    (width / grid).ceil() * grid
+}
+
+/// Match the toolbar's ordinary button height, including its actual text and padding.
+pub(crate) fn strip_height(ui: &Ui) -> f32 {
+    let padding: egui::Margin = ui.spacing().button_padding.into();
+    let text = egui::WidgetText::from("").into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let height = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(text.size().y + padding.sum().y);
+    let grid = egui::emath::GUI_ROUNDING;
+    (height / grid).ceil() * grid
+}
+
+fn triangle_rect(ui: &Ui, center: egui::Pos2, down: bool) -> egui::Rect {
+    let text = egui::WidgetText::from("").into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let ppp = ui.pixels_per_point();
+    let length = (text.size().y * 0.4).min(ARROW_CELL_WIDTH - CELL_PADDING_X);
+    let length_px = (length * ppp).round().max(1.0);
+    let depth_px = (length_px * 0.75).round().max(1.0);
+    let size = if down {
+        egui::vec2(length_px, depth_px)
+    } else {
+        egui::vec2(depth_px, length_px)
+    } / ppp;
+    let min = (center - size * 0.5).round_to_pixels(ppp);
+    egui::Rect::from_min_size(min, size)
+}
+
+pub(crate) fn paint_triangle(ui: &Ui, center: egui::Pos2, down: bool, color: egui::Color32) {
+    // All strip/menu indicators share this text-relative, device-pixel-aligned box.
+    let rect = triangle_rect(ui, center, down);
+    let points = if down {
+        vec![rect.left_top(), rect.right_top(), rect.center_bottom()]
+    } else {
+        vec![rect.left_top(), rect.left_bottom(), rect.right_center()]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(
+        points,
+        color,
+        egui::Stroke::NONE,
+    ));
+}
+
+pub(crate) fn cell_text_color(ui: &Ui, response: &Response, open: bool) -> egui::Color32 {
+    if !response.enabled() {
+        ui.visuals().weak_text_color()
+    } else if response.is_pointer_button_down_on() {
+        ui.visuals().widgets.active.text_color()
+    } else if open || response.hovered() || response.has_focus() {
+        ui.visuals().widgets.hovered.text_color()
+    } else {
+        ui.visuals().text_color()
+    }
+}
+
+/// Cells share a background and square edges; only 1-physical-pixel rules divide them.
+pub(crate) fn paint_strip_cell(
+    ui: &Ui,
+    response: &Response,
+    open: bool,
+    right_edge: bool,
+    joined_left: bool,
+) {
+    let rect = response.rect;
+    let fill = if response.enabled() && response.is_pointer_button_down_on() {
+        ui.visuals().widgets.active.weak_bg_fill
+    } else if response.enabled() && (open || response.hovered() || response.has_focus()) {
+        ui.visuals().widgets.hovered.weak_bg_fill
+    } else {
+        ui.visuals().text_edit_bg_color()
+    };
+    ui.painter().rect_filled(rect, 0.0, fill);
+    let pixel = 1.0 / ui.pixels_per_point();
+    let line = rect
+        .round_to_pixels(ui.pixels_per_point())
+        .shrink(pixel * 0.5);
+    let stroke = egui::Stroke::new(pixel, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    for points in [
+        [line.left_top(), line.right_top()],
+        [line.left_bottom(), line.right_bottom()],
+    ] {
+        ui.painter().line_segment(points, stroke);
+    }
+    if !joined_left {
+        ui.painter()
+            .line_segment([line.left_top(), line.left_bottom()], stroke);
+    }
+    if right_edge {
+        ui.painter()
+            .line_segment([line.right_top(), line.right_bottom()], stroke);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(pixel),
+            0.0,
+            egui::Stroke::new(pixel, ui.visuals().selection.stroke.color),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+fn strip_cell(ui: &mut Ui, width: f32, label: &str) -> Response {
+    let (_, response) =
+        ui.allocate_exact_size(egui::vec2(width, strip_height(ui)), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    response
+}
+
+fn centered_text_origin(ui: &Ui, galley: &egui::Galley, left: f32, center_y: f32) -> egui::Pos2 {
+    // The line box includes descent/leading and font tweaks. Center the painted
+    // glyph bounds instead, so text and geometric indicators share a visual axis.
+    let bounds = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds
+    } else {
+        galley.rect
+    };
+    egui::pos2(left, center_y - bounds.center().y).round_to_pixels(ui.pixels_per_point())
+}
+
+fn paint_cell_text(ui: &Ui, response: &Response, text: &str) {
+    let color = cell_text_color(ui, response, false);
+    let rect = response.rect.shrink2(egui::vec2(CELL_PADDING_X, 0.0));
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        rect.width().max(0.0),
+        egui::TextStyle::Body,
+    );
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .galley_with_override_text_color(
+            centered_text_origin(ui, &galley, rect.left(), rect.center().y),
+            galley,
+            color,
+        );
+}
+
+/// Exact-height candidate and ancestor rows; history uses the same height with a Button.
+pub(crate) fn menu_row(
+    ui: &mut Ui,
+    text: egui::WidgetText,
+    selected: bool,
+    submenu: bool,
+    height: f32,
+) -> Response {
+    let label = text.text().to_owned();
+    let (_, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &label)
+    });
+    if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
+        let visuals = ui.style().interact(&response);
+        ui.painter()
+            .rect_filled(response.rect, 0.0, visuals.weak_bg_fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect,
+            0.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if selected && !response.hovered() && !response.has_focus() {
+        ui.visuals().strong_text_color()
+    } else {
+        cell_text_color(ui, &response, false)
+    };
+    let rect = response.rect;
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + MENU_MARKER_WIDTH + CELL_PADDING_X, rect.top()),
+        egui::pos2(
+            (rect.right() - ARROW_CELL_WIDTH - CELL_PADDING_X)
+                .max(rect.left() + MENU_MARKER_WIDTH + CELL_PADDING_X),
+            rect.bottom(),
+        ),
+    );
+    let galley = text.into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        text_rect.width(),
+        egui::TextStyle::Body,
+    );
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .galley_with_override_text_color(
+            centered_text_origin(ui, &galley, text_rect.left(), rect.center().y),
+            galley,
+            color,
+        );
+    if selected {
+        paint_triangle(
+            ui,
+            egui::pos2(rect.left() + MENU_MARKER_WIDTH * 0.5, rect.center().y),
+            false,
+            color,
+        );
+    }
+    if submenu {
+        paint_triangle(
+            ui,
+            egui::pos2(rect.right() - ARROW_CELL_WIDTH * 0.5, rect.center().y),
+            false,
+            color,
+        );
+    }
+    response
 }
 
 /// Minimum for the outer folder-tail layout, excluding its history suffix.
 pub(crate) fn minimum_width(ui: &Ui, last_is_real_folder: bool) -> f32 {
-    text_button_width(ui, "…")
-        + ui.spacing().item_spacing.x
+    text_cell_width(ui, "…")
         + CURRENT_MIN_WIDTH
         + if last_is_real_folder {
-            text_button_width(ui, "▶")
+            ARROW_CELL_WIDTH
         } else {
             0.0
         }
-        + ui.spacing().item_spacing.x
         + INPUT_MIN_WIDTH
 }
 
@@ -303,11 +530,14 @@ fn record_open(path: &Path, source: &str) {
     }
 }
 
-fn menu_config(ui: &Ui) -> egui::containers::menu::MenuConfig {
+pub(crate) fn menu_config(ui: &Ui) -> egui::containers::menu::MenuConfig {
     let visuals = crate::os_theme::popup_visuals_for_ui(ui);
     egui::containers::menu::MenuConfig::new().style(move |style: &mut egui::Style| {
         style.visuals = visuals.clone();
         egui::containers::menu::menu_style(style);
+        style.spacing.item_spacing.y = 0.0;
+        style.spacing.button_padding.y = MENU_PADDING_Y;
+        style.spacing.interact_size.y = 0.0;
     })
 }
 
@@ -376,7 +606,7 @@ fn set_menu_width(ui: &mut Ui) {
     ui.set_width(MENU_MAX_WIDTH.min((ui.ctx().content_rect().width() - 32.0).max(64.0)));
 }
 
-/// Menu buttons have no vertical padding. Measure their pixel-rounded galley,
+/// Measure the pixel-rounded galley plus the compact row's vertical padding,
 /// not text_style_height's GUI-rounded font metric (e.g. 20.8125 vs 21 pt).
 pub(crate) fn menu_row_height(ui: &Ui, text: egui::WidgetText) -> f32 {
     let text_height = text
@@ -388,7 +618,7 @@ pub(crate) fn menu_row_height(ui: &Ui, text: egui::WidgetText) -> f32 {
         )
         .size()
         .y;
-    let height = ui.spacing().interact_size.y.max(text_height);
+    let height = text_height + MENU_PADDING_Y * 2.0;
     // add_sized must reserve a GUI-grid slot at least as tall as the galley,
     // including when a physical pixel is not an exact GUI_ROUNDING multiple.
     let grid = egui::emath::GUI_ROUNDING;
@@ -602,26 +832,14 @@ fn draw_directory(
                         let enter = plain_pressed(ui.ctx(), Key::Enter);
                         let selected =
                             next.is_some_and(|next| crate::folder_tree::path_eq(&entry.path, next));
-                        let button = egui::Button::selectable(
+                        let response = menu_row(
+                            ui,
+                            entry.name.as_str().into(),
                             selected,
-                            (
-                                entry.name.as_str(),
-                                egui::Atom::grow(),
-                                if entry.has_submenu { "▶" } else { "" },
-                            ),
+                            entry.has_submenu,
+                            row_height,
                         )
-                        .truncate();
-                        let response = ui
-                            .add_sized([ui.available_width(), row_height], button)
-                            .on_hover_text(entry.path.to_string_lossy());
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::Role::Button,
-                                ui.is_enabled(),
-                                selected,
-                                &entry.name,
-                            )
-                        });
+                        .on_hover_text(entry.path.to_string_lossy());
                         #[cfg(test)]
                         ui.ctx().data_mut(|data| {
                             data.insert_temp(
@@ -702,13 +920,13 @@ pub(crate) fn show(
 ) -> BreadcrumbOutput {
     assert!(!segments.is_empty());
     let available = ui.available_width();
-    let height = ui.spacing().interact_size.y;
-    let gap = ui.spacing().item_spacing.x;
-    let overflow_width = text_button_width(ui, "…");
-    let arrow_width = text_button_width(ui, "▶");
+    let height = strip_height(ui);
+    let gap = 0.0;
+    let overflow_width = text_cell_width(ui, "…");
+    let arrow_width = ARROW_CELL_WIDTH;
     let widths: Vec<_> = segments
         .iter()
-        .map(|segment| text_button_width(ui, &segment.name))
+        .map(|segment| text_cell_width(ui, &segment.name))
         .collect();
     let arrows: Vec<_> = segments
         .iter()
@@ -739,7 +957,7 @@ pub(crate) fn show(
                     scroll_offset: Some(0.0),
                     ..Default::default()
                 });
-            let button = ui.add(egui::Button::new("…").min_size([overflow_width, height].into()));
+            let button = strip_cell(ui, overflow_width, "…");
             let popup_id = overflow_popup_id();
             let popup = menu_popup(ui, &button, popup_id, |ui| {
                 // Constrain the popup before show_rows creates its viewport.
@@ -761,12 +979,14 @@ pub(crate) fn show(
                         }
                         for index in range.clone() {
                             let segment = &segments[index];
-                            let response = ui
-                                .add_sized(
-                                    [ui.available_width(), rows.row_height],
-                                    egui::Button::new(&segment.name).truncate(),
-                                )
-                                .on_hover_text(segment.path.to_string_lossy());
+                            let response = menu_row(
+                                ui,
+                                segment.name.as_str().into(),
+                                false,
+                                false,
+                                rows.row_height,
+                            )
+                            .on_hover_text(segment.path.to_string_lossy());
                             #[cfg(test)]
                             ui.ctx().data_mut(|data| {
                                 data.insert_temp(
@@ -811,6 +1031,8 @@ pub(crate) fn show(
                 scroll.finish(rows, &output);
             });
             let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+            paint_strip_cell(ui, &button, open, false, false);
+            paint_cell_text(ui, &button, "…");
             ui.ctx().data_mut(|data| {
                 if open {
                     data.insert_temp(state_id, OverflowMenuState { popup_id, scroll });
@@ -830,16 +1052,16 @@ pub(crate) fn show(
                 } else {
                     widths[index]
                 };
-                let response = ui
-                    .add_sized([width, height], egui::Button::new(&segment.name).truncate())
+                let response = strip_cell(ui, width, &segment.name)
                     .on_hover_text(segment.path.to_string_lossy());
+                paint_strip_cell(ui, &response, false, false, false);
+                paint_cell_text(ui, &response, &segment.name);
                 if response.clicked() {
                     record_open(&segment.path, "segment");
                     navigation = Some(segment.path.clone());
                 }
                 if segment.has_submenu {
-                    let arrow =
-                        ui.add(egui::Button::new("▶").min_size([arrow_width, height].into()));
+                    let arrow = strip_cell(ui, arrow_width, &format!("子の場所: {}", segment.name));
                     let popup = menu_popup(ui, &arrow, children_popup_id(&segment.path), |ui| {
                         let active = listings.get_or_insert_with(|| {
                             BreadcrumbListings::new(options, show_hidden_files)
@@ -852,6 +1074,14 @@ pub(crate) fn show(
                         // the wheel; a child must not steal its parent's delta.
                         crate::wheel_input::consume_popup_wheel_input(ui.ctx());
                     }
+                    let open = egui::Popup::is_id_open(ui.ctx(), children_popup_id(&segment.path));
+                    paint_strip_cell(ui, &arrow, open, false, false);
+                    paint_triangle(
+                        ui,
+                        arrow.rect.center(),
+                        open,
+                        cell_text_color(ui, &arrow, open),
+                    );
                     arrow.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::Role::Button,
@@ -871,14 +1101,7 @@ pub(crate) fn show(
             egui::Id::unique("folder_address_breadcrumb_input"),
             egui::Sense::click_and_drag(),
         );
-        let visuals = ui.style().interact(&response);
-        ui.painter().rect(
-            rect,
-            visuals.corner_radius,
-            ui.visuals().text_edit_bg_color(),
-            visuals.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
+        paint_strip_cell(ui, &response, false, true, false);
         let response = response.on_hover_cursor(egui::CursorIcon::Text);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "場所を入力")
@@ -916,7 +1139,8 @@ fn draw_snapshot_bar(
     listings: &mut Option<BreadcrumbListings>,
 ) {
     crate::ui_toolbar_layout::address_input(ui, None, true, |ui| {
-        let reserved = crate::ui_history_field::reserved_width(ui) + ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let reserved = crate::ui_history_field::BREADCRUMB_SUFFIX_WIDTH;
         let width = (ui.available_width() - reserved).max(0.0);
         ui.allocate_ui_with_layout(
             egui::vec2(width, ui.spacing().interact_size.y),
@@ -925,7 +1149,6 @@ fn draw_snapshot_bar(
                 show(ui, parts, listings, &FolderTreeOptions::default(), false);
             },
         );
-        ui.add_space(ui.spacing().icon_spacing);
         crate::ui_history_field::show_button(
             ui,
             egui::Id::unique("folder_address_input"),
@@ -1003,7 +1226,193 @@ pub fn draw_menu_snapshot_fixture(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    #[test]
+    fn breadcrumb_strip_cells_touch_and_share_toolbar_height_at_fractional_scales() {
+        for overflow in [false, true] {
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1093.0, 160.0))
+                .build_ui_state(
+                    move |ui, height: &mut f32| {
+                        *height = strip_height(ui);
+                        if overflow {
+                            let parts: Vec<_> = (0..20)
+                                .map(|row| BreadcrumbSegment {
+                                    path: PathBuf::from(format!("ancestor{row}")),
+                                    name: format!("long ancestor {row}"),
+                                    has_submenu: true,
+                                })
+                                .collect();
+                            draw_snapshot_bar(ui, &parts, &mut None);
+                        } else {
+                            draw_history_snapshot_fixture(ui);
+                        }
+                    },
+                    0.0,
+                );
+            for zoom in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                h.ctx.set_zoom_factor(zoom);
+                h.run_steps(4);
+                let mut cells: Vec<_> = h
+                    .get_all_by_role(egui::accesskit::Role::Button)
+                    .map(|node| node.rect())
+                    .collect();
+                cells.sort_by(|a, b| a.left().total_cmp(&b.left()));
+                assert!(cells.len() >= 4);
+                let first = cells[0];
+                for rect in &cells {
+                    assert!(
+                        (rect.height() - *h.state()).abs() < 0.01,
+                        "{rect:?}, height={}",
+                        h.state()
+                    );
+                    assert!((rect.top() - first.top()).abs() < 0.01);
+                    assert!(h.ctx.content_rect().contains_rect(*rect));
+                }
+                for pair in cells.windows(2) {
+                    assert!(
+                        (pair[0].right() - pair[1].left()).abs() < 0.01,
+                        "cells must touch: {pair:?}"
+                    );
+                }
+                let tolerance = 0.5 / h.ctx.pixels_per_point() + 0.001;
+                let mut text_count = 0;
+                let mut triangle_size: Option<f32> = None;
+                for shape in &h.output().shapes {
+                    let bounds = match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.mesh_bounds.is_positive() => {
+                            text_count += 1;
+                            text.galley.mesh_bounds.translate(text.pos.to_vec2())
+                        }
+                        egui::Shape::Path(path) if path.points.len() == 3 => {
+                            let bounds = egui::Rect::from_points(&path.points);
+                            let ppp = h.ctx.pixels_per_point();
+                            let size_px = bounds.width().max(bounds.height()) * ppp;
+                            if let Some(previous) = triangle_size {
+                                assert!(
+                                    (size_px - previous).abs() < 0.001,
+                                    "indicators must share a size"
+                                );
+                            }
+                            triangle_size = Some(size_px);
+                            for edge in
+                                [bounds.left(), bounds.right(), bounds.top(), bounds.bottom()]
+                            {
+                                assert!((edge * ppp - (edge * ppp).round()).abs() < 0.001);
+                            }
+                            bounds
+                        }
+                        _ => continue,
+                    };
+                    let cell = cells
+                        .iter()
+                        .find(|cell| cell.contains(bounds.center()))
+                        .expect("paint must belong to a strip cell");
+                    assert!(
+                        (bounds.center().y - cell.center().y).abs() <= tolerance,
+                        "paint must be visually centered: {bounds:?}, cell={cell:?}"
+                    );
+                }
+                assert!(text_count > 0 && triangle_size.is_some());
+                assert!(
+                    (h.get_by_label("入力履歴").rect().width() - ARROW_CELL_WIDTH).abs() < 0.01
+                );
+                if overflow {
+                    assert!(h.query_by_label("…").is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn breadcrumb_current_menu_row_keeps_selected_state_marker_hover_and_focus() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture_at(3, false, Some(2), 400.0);
+        h.set_size(egui::vec2(1093.0, 400.0));
+        h.run_steps(3);
+        open_menu(&mut h);
+        let row = menu_row(&h, 2);
+        let tolerance = 0.5 / h.ctx.pixels_per_point() + 0.001;
+        let text_bounds = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "child002" => {
+                    let bounds = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+                    row.rect.contains(bounds.center()).then_some(bounds)
+                }
+                _ => None,
+            })
+            .expect("current row text must be painted");
+        assert!((text_bounds.center().y - row.rect.center().y).abs() <= tolerance);
+        for shape in &h.output().shapes {
+            if let egui::Shape::Path(path) = &shape.shape
+                && path.points.len() == 3
+            {
+                let bounds = egui::Rect::from_points(&path.points);
+                if row.rect.contains(bounds.center()) {
+                    assert!((bounds.center().y - text_bounds.center().y).abs() <= 2.0 * tolerance);
+                }
+            }
+        }
+        assert!(h.get_all_by_label("child002").any(|node| node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)));
+        assert!(!h.output().shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.rect == row.rect && rect.fill != egui::Color32::TRANSPARENT
+        )));
+        assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Path(path) if path.points.len() == 3 && path.points.iter().all(|point| row.rect.contains(*point) && point.x < row.rect.left() + MENU_MARKER_WIDTH)
+        )));
+        h.hover_at(row.rect.center());
+        h.run_steps(3);
+        assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.rect == row.rect && rect.fill != egui::Color32::TRANSPARENT
+        )));
+        h.event(egui::Event::PointerGone);
+        h.ctx.memory_mut(|memory| memory.request_focus(row.id));
+        h.run_steps(3);
+        assert!(menu_row(&h, 2).has_focus());
+        assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.rect == row.rect && rect.stroke.width > 0.0
+        )));
+    }
+
+    #[test]
+    fn breadcrumb_open_cell_uses_hover_palette_in_light_and_dark() {
+        use crate::{os_theme::ResolvedTheme, settings::TextContrast};
+        for theme in [ResolvedTheme::Light, ResolvedTheme::Dark] {
+            for contrast in [TextContrast::Standard, TextContrast::Strong] {
+                let mut h = crate::test_ui::builder()
+                    .with_context_setup(move |ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                    })
+                    .build_ui_state(
+                        |ui, expected: &mut Option<(egui::Rect, egui::Color32)>| {
+                            let response = strip_cell(ui, ARROW_CELL_WIDTH, "open segment");
+                            let fill = ui.visuals().widgets.hovered.weak_bg_fill;
+                            let text = ui.visuals().widgets.hovered.text_color();
+                            assert_eq!(cell_text_color(ui, &response, true), text);
+                            assert!(crate::os_theme::contrast_ratio(text, fill) >= 4.5);
+                            paint_strip_cell(ui, &response, true, true, false);
+                            *expected = Some((response.rect, fill));
+                        },
+                        None,
+                    );
+                h.run_steps(3);
+                let (rect, fill) = h.state().unwrap();
+                assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape,
+                    egui::Shape::Rect(painted) if painted.rect == rect && painted.fill == fill
+                )));
+            }
+        }
+    }
 
     #[test]
     fn breadcrumb_new_request_enumerates_on_worker_instead_of_ui_thread() {
@@ -1576,7 +1985,7 @@ mod tests {
                 .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(egui::vec2(640.0, 400.0))
                 .build_ui(move |ui| {
-                    egui::containers::menu::menu_style(ui.style_mut());
+                    menu_config(ui).style.apply(ui.style_mut());
                     let text = |label: &str| -> egui::WidgetText {
                         if monospace {
                             egui::RichText::new(label).monospace().into()
@@ -1593,14 +2002,25 @@ mod tests {
                         4,
                         |ui, visible| {
                             for row in visible {
-                                rects.push(
+                                let response = if monospace {
                                     ui.add_sized(
                                         [ui.available_width(), row_height],
-                                        egui::Button::new(text(&format!("row {row}")))
-                                            .min_size(egui::vec2(0.0, row_height)),
+                                        egui::Button::selectable(
+                                            false,
+                                            text(&format!("row {row}")),
+                                        )
+                                        .min_size(egui::vec2(0.0, row_height)),
                                     )
-                                    .rect,
-                                );
+                                } else {
+                                    super::menu_row(
+                                        ui,
+                                        text(&format!("row {row}")),
+                                        false,
+                                        false,
+                                        row_height,
+                                    )
+                                };
+                                rects.push(response.rect);
                             }
                         },
                     );

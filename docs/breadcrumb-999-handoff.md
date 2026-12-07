@@ -1,7 +1,24 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
 2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `fix-999-menu`。
-正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は HEAD `c67e7b8d5` の外観変更前 snapshot fixture 追加（stage 3a）。今回の追加分のコンパイル・テストは共有 runner の確認待ち。
+正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は HEAD `b1384f0ad` の階層表示の外観調整（stage 3b）。今回の差分のコンパイル・テスト・PNG比較は共有 runner の確認待ち。
+
+## 追補: stage 3b の中央揃え・三角形・開いたセルの配色
+
+- 統括から前回差分の関連lib 193件成功、`UPDATE_SNAPSHOTS=1` のui_snapshot 301件成功・変更PNGは階層表示5枚のみ、warning gate成功と受領。更新PNGと4倍の拡大画像で指摘された表示を確認した。以下の追加修正後の結果ではない。統括が更新した5枚はそのまま保持し、こちらでは生成・更新しない。
+- 文字はgalleyの行ボックスでなく実字形の `mesh_bounds` の中心をセル中央へ揃える。fontのdescent／leading／tweakにより行ボックスの上へ偏っていた見た目を、帯と候補行の共通配置helperで修正した。文字位置は物理pixelへ丸め、幅・行高・入力の矩形は変えない。
+- 帯・履歴・現在地マーカー・サブメニュー印を同じ三角形helperに接続したまま、長辺を実テキスト行高の約40%（通常は約8pt、セル内に収まる上限付き）から計算。向きに応じて共通の長辺／奥行きを使い、サイズとboundsを物理pixelへ揃える。固定4〜6ptの小さな印を拡大し、いずれもセル／行中央へ配置する。
+- 開いたセルはpressed状態だけactive、open状態はhoveredのweak_bg_fill／文字色を使う。Light／Darkと標準／強い文字contrastのpalette・4.5以上の文字contrastを検査するheadless回帰を追加。既存の100〜200%の帯geometry回帰は実text meshと三角形boundsの縦中央・共通サイズ・pixel整列も検査し、候補行でも文字と左右の印の軸を検査する。
+- `python scripts/check_ui_glyphs.py` は成功（dangerous glyph 0件）、直接rustfmtと `git diff --check` も成功。cargo・PNG生成・commitは未実施。追加修正のテストと明暗の画像再確認は共有runner待ち。既存の操作・幅計算・ScrollArea sizing・owner・選択属性は変更しない。
+
+## 追補: 帯とメニューを詰める外観調整（stage 3b）
+
+- 利用者指定のZipPla参照画像と現行PNGを確認。名前・14ptの矢印・「…」・入力域・14ptの履歴を隙間なく並べ、通常toolbar controlの実テキスト／paddingを含む共通高さに揃える。テーマ由来の背景・hover／pressed色、1 / pixels_per_pointの区切り線を使い、矢印は閉時右／開時下の小さなpolygonへ変更した。
+- `address_breadcrumb.rs` に帯cellと固定高のメニュー行painterを置く。`menu_row_height` はgalley＋上下1pt、共通menu_configは行間0とし、ScrollAreaの行数計算・実配置・採用時reveal・キー移動が同じstrideを使う。現在地は左12pt列のマーカーとstrong文字色（太字familyがないため）で示し、全面選択色を除く。hover／focusの塗りとfocus枠は残し、Buttonのrole・selected・既存labelを保持する。
+- `ui_history_field::show_button` だけ小さい描画三角形の帯末尾cellへ変更。旧 `show_singleline` のTextEdit suffixは別widgetであり、22ptの幅・文字・見た目を維持する。`ui_main.rs`・`ui_toolbar_layout.rs` と純粋fixtureの階層表示分岐は、履歴14ptと隙間0を幅予約にも反映。入力開始、MainPopup、列挙／取消、click／Enter／Right、clip境界、wheel、60%上限の処理は維持する。
+- 変更予定PNGは `folder_address_breadcrumb_light`、`folder_address_breadcrumb_history_light` / `_dark`、`folder_address_breadcrumb_menu_light`、`folder_address_breadcrumb_submenu_light` の既存5枚。帯・矢印・行高／行間・現在地印が変わる。`folder_toolbar_*` のpure fixtureは旧TextEdit rendererを使うため差分を想定しない。`folder_address_history_light`、`search_history_popup_*`、常設検索欄の履歴画像も別経路で変更対象外。
+- 追加headless回帰は `breadcrumb_strip_cells_touch_and_share_toolbar_height_at_fractional_scales`（通常／overflow、100〜200%の隣接・同高・包含・履歴幅）と `breadcrumb_current_menu_row_keeps_selected_state_marker_hover_and_focus`。既存のfractional stride試験は新しい候補行と履歴Buttonの実配置を検査する形へ追従し、期待は維持。実toolbarのminimum幅のfixtureも新しい履歴幅へ追従した。
+- `python scripts/check_ui_glyphs.py` は成功（dangerous glyph 0件）。cargo・製品起動・確認用build・PNG生成・commitは利用者の指示により未実施。共通filterの関連libとintegration `test(ui_snapshot::folder_address_breadcrumb_)` を共有runnerへ引き継ぎ、5枚を更新・目視・更新指定なしで比較する。マニュアルは操作説明のみで旧装飾を指定していないため変更していない。backlogは変更しない。
 
 ## 追補: 外観変更前の snapshot fixture（stage 3a）
 
