@@ -42,7 +42,7 @@
 
 ### 1.1015 DirectML.dll を同梱せず OS の System32 のものに頼っているため、古い DirectML の PC で AI が CPU に落ちる (と見ている) — 新スレ >>38・>>40 (2026-12-07)
 
-- 状態: **未着手 (見出しだけ先に起票)**。収録版は利用者の判断待ち。
+- 状態: **v5.15.0 の次の版に入れる (利用者決定 2026-12-07「次の版に入れる」)。未着手**。再頒布用 DirectML の取得・検証と読み込み経路の確認は済み (下)。
 - 報告 (>>40 の報告者、RTX 4070 SUPER): AI タグ付けが遅い件で、環境設定の「最後に準備した AI モデルの GPU 設定 (DirectML)」が CPU。ログに `[AI] DirectML Selected(0) registration/session initialization failed: ... dml_provider_factory.cc(549) ... 887A0004` と、同じ行の `Default` の失敗、その後 CPU へ。メッセージの原文は「指定されたデバイス インターフェイスまたは機能レベルは、このシステムではサポートされていません」(報告者が文字化けを戻したもの)。
 - コードと公開情報の事実: 887A0004 は DXGI_ERROR_UNSUPPORTED。`DMLCreateDevice1` は、読み込んだ DirectML が要求された最低の機能レベルに対応していないときにこれを返す (Microsoft の API 説明)。mIV は DirectML.dll を同梱せず System32 のものを使う (`docs/native-dependencies.md`「DirectML.dll について」、`installer/readme.txt`)。同梱の ORT は `Microsoft.ML.OnnxRuntime.DirectML` 1.24.4 で、NuGet の依存は再頒布用の `Microsoft.AI.DirectML` 1.15.4。メイン PC の System32 の DirectML.dll は 1.15.6 (Insider 版の Windows)。mIV の画面は既定で DX12 で描くので、報告者の PC で D3D12 自体は動いている見込み (推測)。
 - 見立て (推測、報告者の DirectML.dll の版は未確認): 報告者の Windows の System32 の DirectML.dll が ORT 1.24 の要求より古く、DirectML の初期化が 2 回とも失敗して CPU に落ちている。ORT の該当行 (549 行) のソースは、GitHub の公開リポジトリが 404 で読めず未確認。
