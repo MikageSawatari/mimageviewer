@@ -56,6 +56,10 @@
   `popup_frame_with_visuals` の両方へ適用する。toolbar の局所的な fill 等は複製しない。
 - **ドラッグ移動**: `anchor()` を使うとウィンドウが固定されドラッグできなくなる。
   必ず `default_pos()` を使う。定番の初期位置は `ctx.content_rect().min + egui::vec2(60.0, 40.0)`。
+- **大きさを変えられる窓の角のつまみ**: `WindowDrag::Anywhere` の窓では、角のつまみの当たり判定に
+  入らない所を押すと窓全体の移動になる。vendor の egui は、右下 (等) に描く三角の印と、その角の
+  当たり判定を同じ形から作る (§1.728、`vendor/egui/PATCHES.md`)。描いた印は必ずつまみとして
+  働くので、窓ごとに最小幅や位置の補正で回避しない。つまみの位置に他の部品を重ねない。
 - **閉じるボタン**: `.open(&mut open)` でタイトルバーに × ボタンが付く。
   `open` が `false` になったら `show_*` フラグを落とす。
 - **背面への wheel / key 伝播防止**: モーダル相当の表示状態は `App::common_modal_dialog_open`

@@ -1,5 +1,28 @@
 # egui 0.37.0 のローカル変更（段2a-1／2a-2／2a-3）
 
+## §1.728: Resize grip hit area covers the painted grip (2026-12-07)
+
+角の resize handle は角を中心とする ±10 pt の正方形だったが、描画する grip は
+角丸に合わせて内側へずらすため、その内側部分が hit area の外に出ていた。
+`WindowDrag::Anywhere` の窓ではそこを押すと Area が drag を取り、縮小の代わりに
+窓が移動した。スクロールできる一覧では ScrollArea が取る場合もあり、問題を隠していた。
+`resize_corner_geometry` が描画する角（一方向だけの resize 時の選択も含む）と grip rect を
+一度の規則で決め、描画と hit area が共有する。その角の `interact_rect` だけを従来の
+正方形と grip rect の和へ広げ、描画した grip 全体を角の handle 内に収める。
+描画位置・offset・色、widget の `rect`、辺と他の角の hit area、handle の ID・名前・順序・
+`move_to_top`、`resize_grab_radius_*` の既定値、`WindowDrag` と hit-test の規則は変えない。
+本体の窓の最小サイズや drag 設定にも変更を加えない。
+
+egui の回帰は `section1728_painted_grip_resizes_drag_anywhere_window`、
+`section1728_painted_grip_resizes_title_bar_window`、
+`section1728_drag_anywhere_body_still_moves_window`、
+`section1728_only_painted_corner_hit_rect_covers_grip`。
+本体は調査用の ignored module を `picker_corner_1728_tests` に置き換え、
+`section1728_change_mask_painted_grip_resizes`、`section1728_add_layer_painted_grip_resizes`、
+`section1728_effect_picker_painted_grip_resizes`、
+`section1728_effect_picker_without_scroll_painted_grip_resizes` で実描画関数への入力を検査する。
+今回の実装担当による cargo・整形・ビルド・テスト・実機確認は未実施。設計担当へ引き継ぐ。
+
 ## §1.748: Post-layout focus with an initial filter (2026-12-05)
 
 `Memory::request_focus_with_filter` は、新しくフォーカスを取る widget と初期の

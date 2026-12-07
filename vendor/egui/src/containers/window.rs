@@ -816,37 +816,38 @@ impl Window<'_> {
     }
 }
 
-fn paint_resize_corner(
-    ui: &Ui,
+/// Keep the painted grip and its corner handle in the same geometry.
+/// The alignment also selects the pair of side responses used to highlight the grip.
+fn resize_corner_geometry(
     possible: &PossibleInteractions,
     outer_rect: Rect,
     window_frame: &Frame,
-    i: ResizeInteraction,
-) {
+    visuals: &Visuals,
+) -> Option<(Align2, Rect)> {
     let cr = window_frame.corner_radius;
 
-    let (corner, radius, corner_response) = if possible.resize_right && possible.resize_bottom {
-        (Align2::RIGHT_BOTTOM, cr.se, i.right & i.bottom)
+    let (corner, radius) = if possible.resize_right && possible.resize_bottom {
+        (Align2::RIGHT_BOTTOM, cr.se)
     } else if possible.resize_left && possible.resize_bottom {
-        (Align2::LEFT_BOTTOM, cr.sw, i.left & i.bottom)
+        (Align2::LEFT_BOTTOM, cr.sw)
     } else if possible.resize_left && possible.resize_top {
-        (Align2::LEFT_TOP, cr.nw, i.left & i.top)
+        (Align2::LEFT_TOP, cr.nw)
     } else if possible.resize_right && possible.resize_top {
-        (Align2::RIGHT_TOP, cr.ne, i.right & i.top)
+        (Align2::RIGHT_TOP, cr.ne)
     } else {
         // We're not in two directions, but it is still nice to tell the user
         // we're resizable by painting the resize corner in the expected place
         // (i.e. for windows only resizable in one direction):
         if possible.resize_right || possible.resize_bottom {
-            (Align2::RIGHT_BOTTOM, cr.se, i.right & i.bottom)
+            (Align2::RIGHT_BOTTOM, cr.se)
         } else if possible.resize_left || possible.resize_bottom {
-            (Align2::LEFT_BOTTOM, cr.sw, i.left & i.bottom)
+            (Align2::LEFT_BOTTOM, cr.sw)
         } else if possible.resize_left || possible.resize_top {
-            (Align2::LEFT_TOP, cr.nw, i.left & i.top)
+            (Align2::LEFT_TOP, cr.nw)
         } else if possible.resize_right || possible.resize_top {
-            (Align2::RIGHT_TOP, cr.ne, i.right & i.top)
+            (Align2::RIGHT_TOP, cr.ne)
         } else {
-            return;
+            return None;
         }
     };
 
@@ -854,6 +855,37 @@ fn paint_resize_corner(
     let radius = radius as f32;
     let offset =
         ((2.0_f32.sqrt() * (1.0 + radius) - radius) * 45.0_f32.to_radians().cos()).max(2.0);
+
+    let fill_rect = outer_rect.shrink(window_frame.stroke.width);
+    let corner_size = Vec2::splat(visuals.resize_corner_size);
+    let corner_rect = corner.align_size_within_rect(corner_size, fill_rect);
+    let corner_rect = corner_rect.translate(-offset * corner.to_sign()); // move away from corner
+    Some((corner, corner_rect))
+}
+
+fn paint_resize_corner(
+    ui: &Ui,
+    possible: &PossibleInteractions,
+    outer_rect: Rect,
+    window_frame: &Frame,
+    i: ResizeInteraction,
+) {
+    let Some((corner, corner_rect)) =
+        resize_corner_geometry(possible, outer_rect, window_frame, ui.visuals())
+    else {
+        return;
+    };
+    let horizontal = if corner.x() == Align::LEFT {
+        i.left
+    } else {
+        i.right
+    };
+    let vertical = if corner.y() == Align::TOP {
+        i.top
+    } else {
+        i.bottom
+    };
+    let corner_response = horizontal & vertical;
 
     let stroke = if corner_response.drag {
         ui.visuals().widgets.active.fg_stroke
@@ -863,10 +895,6 @@ fn paint_resize_corner(
         window_frame.stroke
     };
 
-    let fill_rect = outer_rect.shrink(window_frame.stroke.width);
-    let corner_size = Vec2::splat(ui.visuals().resize_corner_size);
-    let corner_rect = corner.align_size_within_rect(corner_size, fill_rect);
-    let corner_rect = corner_rect.translate(-offset * corner.to_sign()); // move away from corner
     crate::resize::paint_resize_corner_with_style(ui, &corner_rect, stroke.color, corner);
 }
 
@@ -1072,7 +1100,7 @@ fn do_resize_interaction(
     let ctx = ui.ctx();
     let visible = ui.is_visible();
 
-    let side_response = |rect, id, name: &'static str| {
+    let edge_response = |rect, interact_rect, id, name: &'static str| {
         ctx.register_accesskit_parent(id, accessibility_parent);
         let response = ctx.create_widget(
             WidgetRect {
@@ -1080,7 +1108,7 @@ fn do_resize_interaction(
                 id,
                 parent_id: layer_id.id,
                 rect,
-                interact_rect: rect,
+                interact_rect,
                 sense: Sense::DRAG, // Don't use Sense::drag() since we don't want these to be focusable
                 enabled: true,
                 visible,
@@ -1119,6 +1147,20 @@ fn do_resize_interaction(
     };
     let corner_rect =
         |center: Pos2| Rect::from_center_size(center, Vec2::splat(2.0 * corner_grab_radius));
+    let painted_corner = resize_corner_geometry(&possible, outer_rect, &window_frame, ui.visuals());
+    let side_response = |rect, id, name| edge_response(rect, rect, id, name);
+    let corner_response = |corner, center, id, name| {
+        let rect = corner_rect(center);
+        let interact_rect = if let Some((painted, grip_rect)) = painted_corner
+            && corner == painted
+        {
+            // A visible grip must grab its handle even with drag-anywhere enabled.
+            rect.union(grip_rect)
+        } else {
+            rect
+        };
+        edge_response(rect, interact_rect, id, name)
+    };
 
     // What are we dragging/hovering?
     let [mut left, mut right, mut top, mut bottom] = [SideResponse::default(); 4];
@@ -1168,8 +1210,9 @@ fn do_resize_interaction(
     // the whole corner is grabbable:
 
     if possible.resize_right || possible.resize_bottom {
-        let response = side_response(
-            corner_rect(rect.right_bottom()),
+        let response = corner_response(
+            Align2::RIGHT_BOTTOM,
+            rect.right_bottom(),
             id.with("right_bottom"),
             "Resize window bottom-right corner",
         );
@@ -1182,8 +1225,9 @@ fn do_resize_interaction(
     }
 
     if possible.resize_right || possible.resize_top {
-        let response = side_response(
-            corner_rect(rect.right_top()),
+        let response = corner_response(
+            Align2::RIGHT_TOP,
+            rect.right_top(),
             id.with("right_top"),
             "Resize window top-right corner",
         );
@@ -1196,8 +1240,9 @@ fn do_resize_interaction(
     }
 
     if possible.resize_left || possible.resize_bottom {
-        let response = side_response(
-            corner_rect(rect.left_bottom()),
+        let response = corner_response(
+            Align2::LEFT_BOTTOM,
+            rect.left_bottom(),
             id.with("left_bottom"),
             "Resize window bottom-left corner",
         );
@@ -1210,8 +1255,9 @@ fn do_resize_interaction(
     }
 
     if possible.resize_left || possible.resize_top {
-        let response = side_response(
-            corner_rect(rect.left_top()),
+        let response = corner_response(
+            Align2::LEFT_TOP,
+            rect.left_top(),
             id.with("left_top"),
             "Resize window top-left corner",
         );
@@ -1520,8 +1566,10 @@ fn close_button(ui: &mut Ui, rect: Rect) -> Response {
 
 #[cfg(all(test, feature = "persistence"))]
 mod tests {
+    use super::{PossibleInteractions, do_resize_interaction, resize_corner_geometry};
     use crate::{
-        Context, Event, Id, Modifiers, PointerButton, Pos2, RawInput, Rect, Window, pos2, vec2,
+        Align2, Context, Event, Frame, Id, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2,
+        Window, WindowDrag, pos2, vec2,
     };
 
     fn window_id() -> Id {
@@ -1580,6 +1628,180 @@ mod tests {
         run_frame(ctx, vec![Event::PointerMoved(to)]);
         run_frame(ctx, vec![button(to, false)]);
         run_frame(ctx, vec![]);
+    }
+
+    fn run_grip_frame(ctx: &Context, events: Vec<Event>, mode: WindowDrag) -> Rect {
+        run_frame_with(
+            ctx,
+            events,
+            |window| {
+                window
+                    .default_pos([140.0, 100.0])
+                    .default_size([340.0, 420.0])
+                    .min_size([120.0, 90.0])
+                    .collapsible(false)
+                    .resizable(true)
+                    // Keep spare height in a viewport; labels alone collapse to their minimum.
+                    .vscroll(true)
+                    .drag_area(mode)
+            },
+            1,
+        )
+    }
+
+    fn drag_grip_window(ctx: &Context, mode: WindowDrag, from: Pos2, delta: Vec2) -> Rect {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run_grip_frame(ctx, vec![Event::PointerMoved(from)], mode);
+        run_grip_frame(ctx, vec![button(from, true)], mode);
+        for step in 1..=6 {
+            let pos = from + delta * (step as f32 / 6.0);
+            run_grip_frame(ctx, vec![Event::PointerMoved(pos)], mode);
+        }
+        run_grip_frame(ctx, vec![button(from + delta, false)], mode);
+        run_grip_frame(ctx, vec![], mode)
+    }
+
+    fn assert_painted_grip_resizes(mode: WindowDrag) {
+        for inset in [
+            vec2(12.0, 4.0),
+            vec2(4.0, 12.0),
+            vec2(12.0, 12.0),
+            vec2(14.0, 14.0),
+        ] {
+            let ctx = Context::default();
+            for _ in 0..4 {
+                run_grip_frame(&ctx, vec![], mode);
+            }
+            let before = run_grip_frame(&ctx, vec![], mode);
+            assert!(
+                before.height() > 200.0,
+                "fixture needs room to shrink vertically: {before:?}"
+            );
+            let from = before.max - inset;
+            let style = ctx.global_style();
+            let frame = Frame::window(&style);
+            let possible = PossibleInteractions {
+                resize_left: true,
+                resize_right: true,
+                resize_top: true,
+                resize_bottom: true,
+            };
+            let (corner, grip) =
+                resize_corner_geometry(&possible, before, &frame, &style.visuals).unwrap();
+            assert_eq!(corner, Align2::RIGHT_BOTTOM);
+            assert!(grip.contains(from), "inset={inset:?}, grip={grip:?}");
+            let old_grab = Rect::from_center_size(
+                before.shrink(frame.stroke.width * 0.5).right_bottom(),
+                Vec2::splat(2.0 * style.interaction.resize_grab_radius_corner),
+            );
+            assert!(!old_grab.contains(from), "inset={inset:?}");
+
+            let after = drag_grip_window(&ctx, mode, from, vec2(-100.0, -80.0));
+            assert!(
+                (after.left() - before.left()).abs() < 0.5,
+                "{mode:?}, {inset:?}: {before:?} -> {after:?}"
+            );
+            assert!(
+                (after.top() - before.top()).abs() < 0.5,
+                "{mode:?}, {inset:?}: {before:?} -> {after:?}"
+            );
+            assert!(
+                after.width() < before.width() - 50.0,
+                "{mode:?}, {inset:?}: {before:?} -> {after:?}"
+            );
+            assert!(
+                after.height() < before.height() - 40.0,
+                "{mode:?}, {inset:?}: {before:?} -> {after:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn section1728_painted_grip_resizes_drag_anywhere_window() {
+        assert_painted_grip_resizes(WindowDrag::Anywhere);
+    }
+
+    #[test]
+    fn section1728_painted_grip_resizes_title_bar_window() {
+        assert_painted_grip_resizes(WindowDrag::default());
+        assert_painted_grip_resizes(WindowDrag::TitleBar);
+    }
+
+    #[test]
+    fn section1728_drag_anywhere_body_still_moves_window() {
+        let ctx = Context::default();
+        for _ in 0..4 {
+            run_grip_frame(&ctx, vec![], WindowDrag::Anywhere);
+        }
+        let before = run_grip_frame(&ctx, vec![], WindowDrag::Anywhere);
+        let after = drag_grip_window(
+            &ctx,
+            WindowDrag::Anywhere,
+            before.center(),
+            vec2(60.0, 40.0),
+        );
+        assert!(after.left() > before.left() + 40.0);
+        assert!(after.top() > before.top() + 20.0);
+        assert!((after.width() - before.width()).abs() < 0.5);
+        assert!((after.height() - before.height()).abs() < 0.5);
+    }
+
+    #[test]
+    fn section1728_only_painted_corner_hit_rect_covers_grip() {
+        // Include every one-direction fallback and every combination of sides.
+        for mask in 1..16 {
+            let ctx = Context::default();
+            let possible = PossibleInteractions {
+                resize_left: mask & 1 != 0,
+                resize_right: mask & 2 != 0,
+                resize_top: mask & 4 != 0,
+                resize_bottom: mask & 8 != 0,
+            };
+            let output = ctx.run_ui(RawInput::default(), |ui| {
+                let mut frame = Frame::window(ui.style());
+                frame.stroke.width = 3.0;
+                let outer_rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(340.0, 300.0));
+                let (painted, grip) =
+                    resize_corner_geometry(&possible, outer_rect, &frame, ui.visuals()).unwrap();
+                do_resize_interaction(ui, possible, ui.id(), ui.layer_id(), outer_rect, frame);
+                let id = Id::unique(ui.layer_id()).with("edge_drag");
+                for (corner, name) in [
+                    (Align2::RIGHT_BOTTOM, "right_bottom"),
+                    (Align2::RIGHT_TOP, "right_top"),
+                    (Align2::LEFT_BOTTOM, "left_bottom"),
+                    (Align2::LEFT_TOP, "left_top"),
+                ] {
+                    if let Some(response) = ctx.read_response(id.with(name)) {
+                        let center =
+                            corner.pos_in_rect(&outer_rect.shrink(frame.stroke.width * 0.5));
+                        let grab_rect = Rect::from_center_size(
+                            center,
+                            Vec2::splat(2.0 * ui.style().interaction.resize_grab_radius_corner),
+                        );
+                        assert_eq!(response.rect, grab_rect);
+                        if corner == painted {
+                            assert!(response.interact_rect.contains_rect(grip), "mask={mask}");
+                            assert_eq!(response.interact_rect, response.rect.union(grip));
+                        } else {
+                            assert_eq!(response.interact_rect, response.rect);
+                        }
+                    } else {
+                        assert_ne!(corner, painted, "missing painted handle, mask={mask}");
+                    }
+                }
+                for name in ["left", "right", "top", "bottom"] {
+                    if let Some(response) = ctx.read_response(id.with(name)) {
+                        assert_eq!(response.interact_rect, response.rect);
+                    }
+                }
+            });
+            output.drop_without_applying_deltas();
+        }
     }
 
     /// The position of a window that was resized below its default size survives a restart (#8522).
