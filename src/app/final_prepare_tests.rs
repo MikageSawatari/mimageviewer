@@ -59,6 +59,7 @@ pub(crate) fn queued_final(app: &mut App, idx: usize) -> FinalCompositeKey {
     );
     let (tx, rx) = mpsc::channel();
     tx.send(FinalCompositeResult::Ready {
+        ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
         pixels: Arc::new(egui::ColorImage::filled(size, egui::Color32::GOLD)),
         elapsed_ms: 0.0,
         timing: FinalCompositeTiming::default(),

@@ -39,6 +39,14 @@ pub(crate) struct FinishWaitReasons {
     admission: bool,
 }
 
+/// Per-call measurements, never retained as scheduler state.
+#[derive(Default)]
+struct FinishScanCounts {
+    entries: usize,
+    key_checks: usize,
+    started: usize,
+}
+
 impl From<AiColorizeOutcome> for EntryAiColorize {
     fn from(outcome: AiColorizeOutcome) -> Self {
         match outcome {
@@ -275,22 +283,6 @@ impl App {
                 self.sana_colorize.sessions_wanted = Some(wanted);
             }
         }
-        let kind = self.ai_colorize_availability().kind;
-        if self.fullscreen_idx.is_some() && !self.sana_colorize.notified_stopped {
-            let message = match kind {
-                AiColorizeAvailabilityKind::WorkerStopped => {
-                    Some("AI 着色が停止しました。mIV を再起動すると再び使えます".to_owned())
-                }
-                AiColorizeAvailabilityKind::DirectMlUnavailable(reason) => {
-                    Some(format!("AI 着色を使えません: {reason}"))
-                }
-                _ => None,
-            };
-            if let Some(message) = message {
-                self.sana_colorize.notified_stopped = true;
-                self.show_feedback_warning(message);
-            }
-        }
         let _ = ctx; // Repaint belongs to ticket subscribers and addon polling.
     }
 
@@ -369,6 +361,7 @@ impl App {
     }
 
     pub(super) fn promote_ai_colorize_for_display(&mut self, key: FinalCompositeKey) {
+        self.notify_ai_colorize_display_skipped(key);
         let Some(entry) = self.final_composite_cache.get(&key) else {
             return;
         };
@@ -392,6 +385,88 @@ impl App {
                 .is_some_and(|tag| Arc::ptr_eq(&tag.base_ptr, base))
         {
             pending.origin.promote();
+        }
+    }
+
+    fn notify_ai_colorize_display_skipped(&mut self, key: FinalCompositeKey) {
+        if self.sana_colorize.notified_stopped || self.post_filter_bypassed {
+            return;
+        }
+        let Some(current) = self.fullscreen_idx else {
+            return;
+        };
+        let Some(entry) = self.final_composite_cache.get(&key) else {
+            return;
+        };
+        let EntryAiColorize::Skipped(availability) = &entry.ai_colorize else {
+            return;
+        };
+        let message = match &availability.kind {
+            AiColorizeAvailabilityKind::WorkerStopped => {
+                "AI 着色が停止しました。mIV を再起動すると再び使えます".to_owned()
+            }
+            AiColorizeAvailabilityKind::DirectMlUnavailable(reason) => {
+                format!("AI 着色を使えません: {reason}")
+            }
+            _ => return,
+        };
+        let idx = key.edit_key.idx;
+        let params = self.effective_params(idx);
+        if !params.colorize.is_enabled()
+            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
+            || key
+                != self.final_composite_key_for_pixels(
+                    self.current_edit_result_key(idx),
+                    entry.source_size,
+                    params,
+                )
+            || (idx != current
+                && (!self.reading_flow.is_paged()
+                    || !self
+                        .current_final_prepare_occurrences(current)
+                        .is_some_and(|pages| pages.iter().any(|page| page.idx == idx))))
+        {
+            return;
+        }
+        self.sana_colorize.notified_stopped = true;
+        self.show_feedback_warning(message);
+    }
+
+    fn promote_ai_colorize_display_page(&mut self, idx: usize) {
+        if self.fs_entry_is_animated(idx) {
+            return;
+        }
+        let edit_key = self.current_edit_result_key(idx);
+        let params = self.effective_params(idx);
+        if self.post_filter_bypassed
+            || !params.colorize.is_enabled()
+            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
+        {
+            return;
+        }
+        let params_hash = self.final_composite_params_hash(params);
+        // final_ai_key_for_pixels has exactly these background variants. Look
+        // them up directly, then validate using the entry's own source size.
+        // No raw/edit residency or full composite-cache search is required.
+        let mut keys = [None; 2];
+        for bg in 0..=u8::from(self.fs_transparent_bg_mode == 1) {
+            let key = FinalCompositeKey {
+                edit_key,
+                params_hash,
+                bg,
+            };
+            if let Some(entry) = self.final_composite_cache.get(&key)
+                && self
+                    .final_ai_key_for_pixels(edit_key, entry.source_size, params)
+                    .map_or(0, |ai| ai.bg)
+                    == bg
+                && self.display_texture_matches_page(&entry.texture, idx)
+            {
+                keys[usize::from(bg)] = Some(key);
+            }
+        }
+        for key in keys.into_iter().flatten() {
+            self.promote_ai_colorize_for_display(key);
         }
     }
 
@@ -478,7 +553,9 @@ impl App {
         current: usize,
         prepare: Option<&HashSet<usize>>,
         previous: Option<&final_prepare_cpu::FinalPrepareUnit>,
-    ) {
+    ) -> FinishScanCounts {
+        let scan_started = crate::perf::is_enabled().then(Instant::now);
+        let mut counts = FinishScanCounts::default();
         self.prepare_final_demand_topologies();
         let display_pages: Vec<usize> = if self.reading_flow.is_paged() {
             self.current_final_prepare_occurrences(current)
@@ -487,21 +564,42 @@ impl App {
         } else {
             vec![current]
         };
+        for &idx in &display_pages {
+            self.promote_ai_colorize_display_page(idx);
+        }
         let mut candidates: Vec<_> = self
             .final_composite_cache
             .iter()
             .filter_map(|(key, entry)| {
+                counts.entries += 1;
+                if !entry.complete {
+                    return None;
+                }
+                let EntryAiColorize::Pending { ticket, .. } = &entry.ai_colorize else {
+                    return None;
+                };
+                if !matches!(
+                    ticket.state(),
+                    TicketState::Ready(_) | TicketState::Failed(_)
+                ) {
+                    return None;
+                }
+                if self.final_effect_pending.contains_key(key) {
+                    return None;
+                }
+                if previous
+                    .is_some_and(|unit| !unit.pages.iter().any(|page| page.idx == key.edit_key.idx))
+                {
+                    return None;
+                }
+                counts.key_checks += 1;
                 let params = self.effective_params(key.edit_key.idx);
-                (previous
-                    .is_none_or(|unit| unit.pages.iter().any(|page| page.idx == key.edit_key.idx))
-                    && entry.complete
-                    && *key
-                        == self.final_composite_key_for_pixels(
-                            self.current_edit_result_key(key.edit_key.idx),
-                            entry.source_size,
-                            params,
-                        )
-                    && matches!(entry.ai_colorize, EntryAiColorize::Pending { .. }))
+                (*key
+                    == self.final_composite_key_for_pixels(
+                        self.current_edit_result_key(key.edit_key.idx),
+                        entry.source_size,
+                        params,
+                    ))
                 .then_some(*key)
             })
             .collect();
@@ -521,12 +619,6 @@ impl App {
         for key in candidates {
             let idx = key.edit_key.idx;
             let display = display_pages.contains(&idx);
-            if display {
-                self.promote_ai_colorize_for_display(key);
-            }
-            if self.final_effect_pending.contains_key(&key) {
-                continue;
-            }
             let (state, base) = match &self.final_composite_cache[&key].ai_colorize {
                 EntryAiColorize::Pending { ticket, base, .. } => (ticket.state(), base.clone()),
                 _ => continue,
@@ -646,6 +738,7 @@ impl App {
                 }
             };
             if started {
+                counts.started += 1;
                 self.final_effect_pending
                     .get_mut(&key)
                     .unwrap()
@@ -655,6 +748,26 @@ impl App {
                 self.note_ai_colorize_finish_wait(key, false, false, true);
             }
         }
+        if let Some(started) = scan_started {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            // Same slow-frame gate as finish_update_perf; successful work is
+            // also recorded so an ordinary finish has its scan cost attached.
+            if ms > 8.0 || counts.started > 0 {
+                crate::perf::event(
+                    "ai_colorize",
+                    "finish_scan",
+                    None,
+                    self.input_seq,
+                    &[
+                        ("entries", counts.entries.into()),
+                        ("key_checks", counts.key_checks.into()),
+                        ("started", counts.started.into()),
+                        ("ms", ms.into()),
+                    ],
+                );
+            }
+        }
+        counts
     }
 
     pub(super) fn note_ai_colorize_finish_wait(

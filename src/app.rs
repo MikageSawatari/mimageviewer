@@ -96588,27 +96588,29 @@ impl App {
     ) -> FinalCompositeKey {
         FinalCompositeKey {
             edit_key,
-            params_hash: {
-                let base = hash_adjust_final_params(
-                    params,
-                    self.settings.ai_feature_mode,
-                    self.post_filter_bypassed,
-                    &self.mangajanai_addon.snapshot(),
-                    self.ai_size_limit_key(params),
-                );
-                if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
-                    runtime_hash_with(|h| {
-                        use std::hash::Hash;
-                        base.hash(h);
-                        self.ai_colorize_availability().hash(h);
-                    })
-                } else {
-                    base
-                }
-            },
+            params_hash: self.final_composite_params_hash(params),
             bg: self
                 .final_ai_key_for_pixels(edit_key, size, params)
                 .map_or(0, |key| key.bg),
+        }
+    }
+
+    fn final_composite_params_hash(&self, params: &crate::adjustment::AdjustParams) -> u64 {
+        let base = hash_adjust_final_params(
+            params,
+            self.settings.ai_feature_mode,
+            self.post_filter_bypassed,
+            &self.mangajanai_addon.snapshot(),
+            self.ai_size_limit_key(params),
+        );
+        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+            runtime_hash_with(|h| {
+                use std::hash::Hash;
+                base.hash(h);
+                self.ai_colorize_availability().hash(h);
+            })
+        } else {
+            base
         }
     }
 

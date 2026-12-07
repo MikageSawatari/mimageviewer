@@ -100,15 +100,10 @@ pub(crate) fn draw_controls(
                         *changed |= ui.selectable_value(value, id as u8, *text).changed();
                     }
                 });
+            let combo_id = response.response.id;
             response.response.labelled_by(label_response.id);
-            if response.inner.is_some() {
-                ui.ctx().input_mut(|input| {
-                    input.raw_scroll_delta = egui::Vec2::ZERO;
-                    input.smooth_scroll_delta = egui::Vec2::ZERO;
-                    input
-                        .events
-                        .retain(|event| !matches!(event, egui::Event::MouseWheel { .. }));
-                });
+            if egui::ComboBox::is_open(ui.ctx(), combo_id) {
+                crate::wheel_input::consume_popup_wheel_input(ui.ctx());
             }
         });
     }

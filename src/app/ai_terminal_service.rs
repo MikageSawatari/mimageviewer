@@ -185,6 +185,7 @@ mod tests {
 
     fn ready(key: FinalAiKey, job_id: u64) -> FinalAiResult {
         FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             job_id,
@@ -333,6 +334,7 @@ mod tests {
         app.retained_final_ai_orphans.insert(key, 12);
         assert!(!app.local_ai_remote_barrier_snapshot().is_quiesced());
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             job_id: 12,

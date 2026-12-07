@@ -80,6 +80,133 @@ fn install_pending(
     (key, base, id)
 }
 
+#[test]
+fn ai_colorize_unselected_or_disabled_does_not_notify_unavailable_service() {
+    for (method, mode) in [
+        (ColorizeMethod::Lut, ColorizeMode::AllImages),
+        (ColorizeMethod::Ai, ColorizeMode::Disabled),
+    ] {
+        let ctx = egui::Context::default();
+        let (mut app, service, ticket) = fixture(&ctx, TicketState::Waiting);
+        service.set_admission(Admission::Closed(ClosedReason::DirectMlUnavailable(
+            "test GPU".into(),
+        )));
+        let mut params = app.effective_params(0).clone();
+        params.colorize.method = method;
+        params.colorize.mode = mode;
+        app.adjustment_page_params.insert(0, params.clone());
+        let (key, _, _) = install_pending(&mut app, &ctx, ticket, true, 120);
+        let stage =
+            app.ai_colorize_stage(&params, SanaInputSource::FromEditInWorker, Some(&ctx), true);
+        assert!(matches!(stage, AiColorizeStage::NotApplicable));
+        app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+            EntryAiColorize::NotApplicable;
+        app.feedback_toasts_for_test.clear();
+        app.reconcile_sana_colorize_service(&ctx);
+        app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+        assert!(app.feedback_toasts_for_test.is_empty());
+        assert!(!app.sana_colorize.notified_stopped);
+    }
+}
+
+#[test]
+fn ai_colorize_display_skipped_notifies_gpu_or_worker_stop_once() {
+    for reason in [
+        ClosedReason::DirectMlUnavailable("test GPU".into()),
+        ClosedReason::WorkerStopped,
+    ] {
+        let ctx = egui::Context::default();
+        let (mut app, service, ticket) = fixture(&ctx, TicketState::Waiting);
+        service.set_admission(Admission::Closed(reason));
+        let (key, _, _) = install_pending(&mut app, &ctx, ticket, true, 120);
+        let stage = app.ai_colorize_stage(
+            app.effective_params(0),
+            SanaInputSource::FromEditInWorker,
+            Some(&ctx),
+            true,
+        );
+        let AiColorizeStage::Skipped(availability) = stage else {
+            panic!("display plan must skip unavailable Sana");
+        };
+        app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+            EntryAiColorize::Skipped(availability);
+        app.feedback_toasts_for_test.clear();
+        app.reconcile_sana_colorize_service(&ctx);
+        assert!(
+            app.feedback_toasts_for_test.is_empty(),
+            "service admission alone never notifies"
+        );
+        for _ in 0..3 {
+            app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+        }
+        assert_eq!(app.feedback_toasts_for_test.len(), 1);
+        assert_eq!(
+            app.feedback_toasts_for_test[0].1,
+            crate::feedback::FeedbackKind::Warning
+        );
+        assert!(app.sana_colorize.notified_stopped);
+    }
+}
+
+#[test]
+fn ai_colorize_waiting_scan_skips_heavy_checks_and_promotes_display_directly() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+    let (key, base, _) = install_pending(&mut app, &ctx, ticket.clone(), true, 120);
+    let texture = app.final_composite_cache[&key].texture.clone();
+    let (_other_service, other_ticket) = test_ticket_for_test(TicketState::Waiting);
+    for generation in 1..=512 {
+        let mut stale = key;
+        stale.edit_key.source_gen = generation;
+        let mut entry = FinalCompositeEntry::raster(
+            None,
+            base.size,
+            base.clone(),
+            texture.clone(),
+            egui::TextureOptions::LINEAR,
+            true,
+        );
+        entry.ai_colorize = AiColorizeOutcome::Pending {
+            ticket: other_ticket.clone(),
+            base: base.clone(),
+        }
+        .into();
+        app.final_composite_cache.insert(stale, entry);
+    }
+    let counts = app.reconcile_ai_colorize_finishes_for_role(&ctx, 0, None, None);
+    assert_eq!(counts.entries, app.final_composite_cache.len());
+    assert!(counts.entries >= 513);
+    assert_eq!(counts.key_checks, 0);
+    assert_eq!(counts.started, 0);
+    let EntryAiColorize::Pending {
+        ticket: display_ticket,
+        display_requested_at,
+        ..
+    } = &app.final_composite_cache[&key].ai_colorize
+    else {
+        panic!("display ticket lost");
+    };
+    assert!(matches!(display_ticket.state(), TicketState::Waiting));
+    assert!(
+        display_requested_at.get().is_some(),
+        "Waiting display bypasses terminal candidate filtering"
+    );
+    ticket.complete_for_test(TicketState::Ready(result()));
+    let owned = crate::app::final_prepare_tests::queued_final(&mut app, 0);
+    assert_eq!(owned, key);
+    let counts = app.reconcile_ai_colorize_finishes_for_role(&ctx, 0, None, None);
+    assert_eq!(
+        counts.key_checks, 0,
+        "the pending map excludes an already-owned terminal result"
+    );
+    app.final_effect_pending.remove(&key);
+    let counts = app.reconcile_ai_colorize_finishes_for_role(&ctx, 0, None, None);
+    assert_eq!(counts.key_checks, 1);
+    assert_eq!(counts.started, 1);
+    receive_finish(&mut app, key);
+    app.poll_final_effects(&ctx);
+}
+
 /// Synchronize on the real output channel, retaining its reservation through adoption.
 fn receive_finish(app: &mut App, key: FinalCompositeKey) {
     let pending = app

@@ -59006,6 +59006,7 @@ mod pipeline_cache_refactor_tests {
         let (final_effect_tx, final_effect_rx) = std::sync::mpsc::channel();
         final_effect_tx
             .send(FinalCompositeResult::Ready {
+                ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
                 pixels: Arc::clone(&complete_pixels),
                 elapsed_ms: 0.0,
                 timing: FinalCompositeTiming::default(),
@@ -59344,6 +59345,7 @@ mod pipeline_cache_refactor_tests {
         let items_generation = app.items_generation;
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(FinalCompositeResult::Ready {
+            ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
             pixels: Arc::clone(&provisional_pixels),
             elapsed_ms: 0.0,
             timing: FinalCompositeTiming::default(),
@@ -59395,6 +59397,7 @@ mod pipeline_cache_refactor_tests {
         ));
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(FinalCompositeResult::Ready {
+            ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
             pixels: complete_pixels,
             elapsed_ms: 0.0,
             timing: FinalCompositeTiming::default(),

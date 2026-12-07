@@ -384,6 +384,7 @@ fn d3_4_legacy_computing_display_promotes_original_receiver_without_blocking() {
         assert!(!cancel.load(Ordering::Relaxed));
         assert!(app.edit_result_cache.is_empty());
         tx.send(FinalCompositeResult::Ready {
+            ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
             pixels: Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::GOLD)),
             elapsed_ms: 0.0,
             timing: FinalCompositeTiming::default(),

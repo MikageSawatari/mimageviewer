@@ -523,6 +523,7 @@ fn paged_prefetch_reconcile_warm_and_poll_preserve_sibling_cache_and_channels() 
         .unwrap();
     effect_tx
         .send(FinalCompositeResult::Ready {
+            ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
             pixels: Arc::new(egui::ColorImage::filled(
                 [8, 12],
                 egui::Color32::LIGHT_GREEN,
