@@ -18659,3 +18659,7 @@ mod adjust_records_953_tests;
 #[cfg(test)]
 #[path = "ui_adjustment_panel/adjust_scope_982_tests.rs"]
 mod adjust_scope_982_tests;
+
+#[cfg(test)]
+#[path = "ui_adjustment_panel/picker_corner_1728_tests.rs"]
+mod picker_corner_1728_tests;
