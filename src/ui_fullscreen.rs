@@ -62690,7 +62690,12 @@ impl App {
         // ページまで書き出せなくなる (レビュー N03)。実際に通すと決まった時点で runner が
         // 失敗にする (レビュー R14)。
         let materials = self.book_ai_materials();
-        let ai = if crate::books::stage_requests_ai(stage, &params, materials.policy.feature_mode) {
+        let ai_colorize = crate::books::book_ai_colorize_snapshot(stage, &params, Some(&materials));
+        let ai = if crate::books::stage_requests_dimension_ai(
+            stage,
+            &params,
+            materials.policy.feature_mode,
+        ) {
             self.ensure_ai_runtime();
             Some(crate::books::book_ai_snapshot(
                 materials,
@@ -62707,6 +62712,7 @@ impl App {
             .then(|| self.resolved_creative_lut(&params))
             .flatten();
         Ok(crate::books::BakedEditSnapshot {
+            ai_colorize,
             params,
             rotation,
             conceal,
@@ -100790,6 +100796,7 @@ mod tests {
         );
         let model = ModelKind::UpscaleMangaJaNai2x1500p;
         let info = AiResultInfo {
+            ai_colorize_skipped: false,
             upscale_size_limited: false,
             upscale_model: Some(model),
             manga_unavailable: None,
@@ -100829,6 +100836,7 @@ mod tests {
         );
         let base = ModelKind::UpscaleRealEsrGeneralV3;
         entry.ai_applied.as_mut().unwrap().info = AiResultInfo {
+            ai_colorize_skipped: false,
             upscale_size_limited: false,
             upscale_model: Some(base),
             manga_unavailable: Some(MangaUnavailable::NotInstalled),

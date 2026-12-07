@@ -19,6 +19,7 @@ pub(super) type SanaInputHandle = Option<Arc<SanaInput>>;
 #[cfg(test)]
 thread_local! {
     static AI_COLORIZE_PARAMS_HASH_CALLS: Cell<usize> = const { Cell::new(0) };
+    static AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -244,6 +245,17 @@ fn derive_admission(
     }
 }
 
+fn directml_unavailable_for_admission() -> bool {
+    #[cfg(test)]
+    if let Some(unavailable) = AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE.with(Cell::get) {
+        return unavailable;
+    }
+    matches!(
+        crate::ai::runtime::directml::directml_adapter_display(),
+        crate::ai::runtime::directml::AdapterDisplayState::Unavailable
+    )
+}
+
 impl App {
     #[cfg(test)]
     pub(crate) fn install_ai_colorize_service_for_draw_test(
@@ -344,10 +356,7 @@ impl App {
             let next = derive_admission(
                 self.settings.ai_feature_mode,
                 &self.sana_colorize_addon.snapshot().state,
-                matches!(
-                    crate::ai::runtime::directml::directml_adapter_display(),
-                    crate::ai::runtime::directml::AdapterDisplayState::Unavailable
-                ),
+                directml_unavailable_for_admission(),
                 self.remote_session_blocks_local_control(),
                 &current,
             );
@@ -913,6 +922,8 @@ impl App {
     }
 }
 
+#[cfg(test)]
+mod c1_tests;
 #[cfg(test)]
 mod lookup_tests;
 #[cfg(test)]

@@ -197,11 +197,14 @@ impl App {
             }
         }
     }
-    pub(crate) fn poll_sana_colorize_setup(&mut self, ctx: &egui::Context) {
+    pub(crate) fn service_sana_colorize_setup(&mut self, ctx: &egui::Context) {
+        // Pack receipts must progress while hidden, before service admission and Remote acquire.
         self.sana_colorize_addon.set_repaint_context(ctx);
         if let Some(event) = self.sana_colorize_addon.poll() {
             self.sana_colorize_setup_event(event);
         }
+    }
+    pub(crate) fn poll_sana_colorize_setup(&mut self, ctx: &egui::Context) {
         if self
             .sana_colorize_setup
             .dialog

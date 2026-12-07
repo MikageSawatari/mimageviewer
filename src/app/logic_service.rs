@@ -28,6 +28,8 @@ impl App {
         self.poll_book_resume_meters(ctx);
         self.poll_book_bookmark_service_responses();
         self.service_cancelled_ai_terminals();
+        self.service_sana_colorize_setup(ctx);
+        self.reconcile_sana_colorize_service(ctx);
         self.service_remote_session(ctx);
         self.service_folder_watch(ctx);
         self.service_periodic_folder_work(ctx);

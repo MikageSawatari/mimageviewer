@@ -303,6 +303,22 @@ impl SanaColorizeAddon {
         self.publish(state);
     }
 
+    /// Queue a startup receipt through the real poll path without starting an
+    /// installer, scanning files, or accessing the network.
+    #[cfg(test)]
+    pub(crate) fn queue_completion_for_test(&mut self, state: InstallationState) {
+        assert!(!matches!(self.worker, Worker::Running(_)));
+        assert!(matches!(self.snapshot().state, InstallationState::Checking));
+        let (tx, rx) = mpsc::channel();
+        tx.send(Message::Complete(state, AddonEvent::StatusChanged))
+            .unwrap();
+        self.worker = Worker::Running(Running {
+            task: Task::Startup,
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+    }
+
     pub fn new(root: PathBuf) -> Self {
         let (demand, demand_rx) = mpsc::sync_channel(1);
         Self {

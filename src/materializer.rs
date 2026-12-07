@@ -678,6 +678,7 @@ impl MaterializeSession {
         let mut lease = reserve_collision_path(&self.inner, &desired_name)?;
         let output_path = lease.path().to_path_buf();
         let mut ai_results = Vec::new();
+        let mut cache_reusable = true;
         let write_result = (|| -> Result<(), String> {
             match decision {
                 MaterializeDecision::CopyOriginalFile => copy_original_file(
@@ -705,6 +706,7 @@ impl MaterializeSession {
                         MaterializedPixels {
                             image: decode_video_frame(path, *target_millis)?,
                             ai_results: Vec::new(),
+                            cache_reusable: true,
                         }
                     } else {
                         let raw = self.raw.as_ref().map(|raw| {
@@ -724,6 +726,7 @@ impl MaterializeSession {
                     };
                     check_current(&self.inner, cancel, generation)?;
                     ai_results = image.ai_results;
+                    cache_reusable = image.cache_reusable;
                     let image = image.image;
                     let rgba = crate::capture::color_image_to_rgba(&image);
                     crate::capture::write_rgba_with_matte(
@@ -745,6 +748,7 @@ impl MaterializeSession {
         check_current(&self.inner, cancel, generation)?;
         let mut prepared = lease.finish(key, source_stamp)?;
         prepared.ai_results = ai_results;
+        prepared.cache_reusable = cache_reusable;
         Ok(prepared)
     }
 
@@ -823,7 +827,19 @@ impl MaterializeSession {
         let mut ai_materials = context.ai_materials.clone().filter(|materials| {
             crate::books::stage_requests_ai(context.stage, &params, materials.policy.feature_mode)
         });
-        let manga_snapshot = if let Some(materials) = &mut ai_materials {
+        let dimension_ai_policy = ai_materials
+            .as_ref()
+            .filter(|materials| {
+                crate::books::stage_requests_dimension_ai(
+                    context.stage,
+                    &params,
+                    materials.policy.feature_mode,
+                )
+            })
+            .map(|materials| materials.policy);
+        let manga_snapshot = if let Some(materials) = &mut ai_materials
+            && dimension_ai_policy.is_some()
+        {
             let snapshot = materials
                 .manga
                 .admit(&params, materials.policy.feature_mode, cancel)
@@ -833,6 +849,12 @@ impl MaterializeSession {
         } else {
             None
         };
+        // The service owns admission: resolve Checking once, then use this same
+        // immutable availability for both the cache key and the composition.
+        let ai_colorize =
+            crate::books::book_ai_colorize_snapshot(context.stage, &params, ai_materials.as_ref())
+                .map(|snapshot| snapshot.resolve(cancel))
+                .transpose()?;
         let fingerprint = edit_fingerprint(
             &params,
             rotation,
@@ -845,8 +867,12 @@ impl MaterializeSession {
             context.erase_mono_tolerance,
             context.comic_source_dims,
             context.stage,
-            ai_materials.as_ref().map(|materials| materials.policy),
+            dimension_ai_policy,
             manga_snapshot.as_deref(),
+            ai_colorize
+                .as_ref()
+                .and_then(|snapshot| snapshot.availability())
+                .map(|availability| &availability.kind),
         )?;
 
         let conceal = conceal_raw.map(|(bitmap, shapes, size)| crate::books::BookConcealSnapshot {
@@ -861,12 +887,14 @@ impl MaterializeSession {
         // 通さないページまで書き出せなくなる (レビュー N03)。実際に通すと決まった時点で
         // runner が失敗にする (レビュー R14)。
         let ai = match ai_materials {
-            Some(materials) => Some(crate::books::book_ai_snapshot(
-                materials,
-                Arc::clone(&context.ai_runtime_init),
-                params.clone(),
-            )),
-            None => None,
+            Some(materials) if dimension_ai_policy.is_some() => {
+                Some(crate::books::book_ai_snapshot(
+                    materials,
+                    Arc::clone(&context.ai_runtime_init),
+                    params.clone(),
+                ))
+            }
+            _ => None,
         };
         let erase = erase_raw.map(|(bitmap, shapes, size)| {
             let runtime_init = Arc::clone(&context.ai_runtime_init);
@@ -942,6 +970,7 @@ impl MaterializeSession {
                 stage: context.stage,
                 creative_lut,
                 ai,
+                ai_colorize,
             },
             requires_composite,
             fingerprint,
@@ -1023,6 +1052,7 @@ fn copy_original_file(
 struct MaterializedPixels {
     image: egui::ColorImage,
     ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
+    cache_reusable: bool,
 }
 impl std::ops::Deref for MaterializedPixels {
     type Target = egui::ColorImage;
@@ -1061,9 +1091,14 @@ fn render_materialize_source(
                 None,
             )?;
             let image = crate::capture::combine_spread_color_images(&left, &right)?;
+            let cache_reusable = left.cache_reusable && right.cache_reusable;
             let mut ai_results = left.ai_results;
             ai_results.extend(right.ai_results);
-            Ok(MaterializedPixels { image, ai_results })
+            Ok(MaterializedPixels {
+                image,
+                ai_results,
+                cache_reusable,
+            })
         }
         _ => {
             let edits = match edits {
@@ -1103,14 +1138,32 @@ fn render_materialize_page(
             )
             .map(|result| MaterializedPixels {
                 image: result.image,
+                cache_reusable: ai_colorize_output_reusable(&edits.snapshot, result.info),
                 ai_results: vec![result.info],
             })
         }
         _ => Ok(MaterializedPixels {
             image,
             ai_results: Vec::new(),
+            cache_reusable: true,
         }),
     }
+}
+
+fn ai_colorize_output_reusable(
+    edits: &crate::books::BakedEditSnapshot,
+    info: crate::ai::upscale_selection::AiResultInfo,
+) -> bool {
+    // A Ready key cannot name an output that lost colorization after admission.
+    // The current handoff and its notes still succeed; only future reuse is denied.
+    !(info.ai_colorize_skipped
+        && edits
+            .ai_colorize
+            .as_ref()
+            .and_then(|snapshot| snapshot.availability())
+            .is_some_and(|availability| {
+                availability.kind == crate::final_composite::AiColorizeAvailabilityKind::Ready
+            }))
 }
 
 fn composite_source(source: &MaterializeSource) -> Result<crate::books::CompositeSource, String> {
@@ -1423,6 +1476,7 @@ impl PendingTempLease {
         Ok(PreparedFileList {
             file: PreparedMaterializedFile {
                 ai_results: Vec::new(),
+                cache_reusable: false,
                 path: self.path.clone(),
                 original: false,
                 ownership: PreparedOwnership::RequestOwnedArtifact {
@@ -1469,6 +1523,7 @@ fn lookup_reusable(
 
 pub struct PreparedMaterializedFile {
     pub ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
+    cache_reusable: bool,
     path: PathBuf,
     original: bool,
     ownership: PreparedOwnership,
@@ -1564,6 +1619,7 @@ impl PreparedMaterializedFile {
             original: true,
             ownership: PreparedOwnership::Direct,
             ai_results: Vec::new(),
+            cache_reusable: false,
         }
     }
 
@@ -1577,6 +1633,7 @@ impl PreparedMaterializedFile {
             original: false,
             ownership: PreparedOwnership::ProcessOwnedReuse { inner },
             ai_results,
+            cache_reusable: true,
         }
     }
 
@@ -1591,6 +1648,7 @@ impl PreparedMaterializedFile {
             path,
             original: false,
             ai_results: Vec::new(),
+            cache_reusable: true,
             ownership: PreparedOwnership::RequestOwned {
                 inner,
                 cache_key: key,
@@ -1637,7 +1695,10 @@ impl PreparedMaterializedFile {
                     .state
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                if source_stamp.modified_ns.is_some() && output_stamp.modified_ns.is_some() {
+                if self.cache_reusable
+                    && source_stamp.modified_ns.is_some()
+                    && output_stamp.modified_ns.is_some()
+                {
                     state.cache.insert(
                         cache_key,
                         CacheRecord {
@@ -1713,6 +1774,7 @@ fn edit_fingerprint(
     // 出力を渡してしまう (v3.5.0 レビュー R05)。
     ai_policy: Option<crate::books::BookAiPolicy>,
     manga_snapshot: Option<&crate::mangajanai_addon::Snapshot>,
+    ai_colorize_kind: Option<&crate::final_composite::AiColorizeAvailabilityKind>,
 ) -> Result<[u8; 32], String> {
     let mut digest = sha2::Sha256::new();
     let missing = crate::mangajanai_addon::Snapshot {
@@ -1767,6 +1829,12 @@ fn edit_fingerprint(
             serde_json::to_vec(&crate::ai::upscale_selection::availability(snapshot))
                 .map_err(|e| e.to_string())?,
         );
+    }
+    if stage.includes_display_adjust()
+        && params.colorize.method == crate::colorize::ColorizeMethod::Ai
+    {
+        digest.update(b"sana_colorize_availability");
+        digest.update(serde_json::to_vec(&ai_colorize_kind).map_err(|e| e.to_string())?);
     }
     Ok(digest.finalize().into())
 }
@@ -1983,6 +2051,291 @@ fn baked_params_and_lut(
 
 #[cfg(test)]
 mod tests {
+    fn ai_colorize_params() -> crate::adjustment::AdjustParams {
+        let mut params = crate::adjustment::AdjustParams::default();
+        params.colorize.method = crate::colorize::ColorizeMethod::Ai;
+        params.colorize.mode = crate::colorize::ColorizeMode::MonochromeOnly;
+        params
+    }
+
+    #[test]
+    fn ai_colorize_materializer_fingerprint_tracks_kind_and_color_conditions() {
+        use crate::bake_stage::BakeStage;
+        use crate::final_composite::AiColorizeAvailabilityKind as Kind;
+        let fingerprint = |params: &crate::adjustment::AdjustParams, stage, kind: &Kind| {
+            edit_fingerprint(
+                params,
+                crate::rotation_db::Rotation::None,
+                None,
+                None,
+                None,
+                &crate::conceal::ConcealPreset::default(),
+                None,
+                None,
+                0,
+                None,
+                stage,
+                None,
+                None,
+                Some(kind),
+            )
+            .unwrap()
+        };
+        let params = ai_colorize_params();
+        let ready = fingerprint(&params, BakeStage::DisplayAdjust, &Kind::Ready);
+        for kind in [
+            Kind::NotInstalled,
+            Kind::RemovalPending,
+            Kind::ModeRestricted,
+            Kind::Suspended,
+            Kind::WorkerStopped,
+            Kind::DirectMlUnavailable("provider".into()),
+        ] {
+            assert_ne!(ready, fingerprint(&params, BakeStage::DisplayAdjust, &kind));
+        }
+        for stage in [BakeStage::Edits, BakeStage::Ai] {
+            assert_eq!(
+                fingerprint(&params, stage, &Kind::Ready),
+                fingerprint(&params, stage, &Kind::Suspended)
+            );
+        }
+        let mut lut = params.clone();
+        lut.colorize.method = crate::colorize::ColorizeMethod::Lut;
+        assert_ne!(
+            ready,
+            fingerprint(&lut, BakeStage::DisplayAdjust, &Kind::Ready)
+        );
+        assert_eq!(
+            fingerprint(&lut, BakeStage::DisplayAdjust, &Kind::Ready),
+            fingerprint(&lut, BakeStage::DisplayAdjust, &Kind::Suspended)
+        );
+        let mut mixed = params.clone();
+        mixed.colorize.ai_mix = 25;
+        assert_ne!(
+            ready,
+            fingerprint(&mixed, BakeStage::DisplayAdjust, &Kind::Ready)
+        );
+        for tag in 0..5 {
+            let mut tagged = params.clone();
+            match tag {
+                0 => tagged.colorize.ai_tags.mood = 1,
+                1 => tagged.colorize.ai_tags.time_of_day = 1,
+                2 => tagged.colorize.ai_tags.lighting = 1,
+                3 => tagged.colorize.ai_tags.saturation = 1,
+                _ => tagged.colorize.ai_tags.palette = 1,
+            }
+            assert_ne!(
+                ready,
+                fingerprint(&tagged, BakeStage::DisplayAdjust, &Kind::Ready)
+            );
+        }
+    }
+
+    #[test]
+    fn ai_colorize_materializer_keeps_sana_only_materials_and_resolved_availability() {
+        use crate::ai::sana_colorize::service::{Admission, ClosedReason, TicketState};
+        let app = crate::app::setup_app_for_test();
+        let (service, _ticket) =
+            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Cancelled);
+        service.set_admission(Admission::Closed(ClosedReason::NotInstalled));
+        let mut context = page_edit_context(ai_colorize_params(), Default::default(), false);
+        context.ai_materials = Some(crate::books::BookAiMaterials {
+            sana: Some(service.clone()),
+            manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
+                Arc::new(crate::mangajanai_addon::Snapshot {
+                    generation: 1,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                })
+                .into(),
+            ),
+            manager: context.ai_model_manager.clone(),
+            policy: crate::books::BookAiPolicy {
+                feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                transparent_bg_mode: 0,
+            },
+        });
+        let manager = Materializer::new_at(app.tmp.path().join("ai-colorize-outputs"), 1020, false);
+        let generation = manager.begin_generation();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let loaded = manager
+            .session()
+            .load_page_edits(&context, &cancel, generation)
+            .unwrap();
+        assert!(
+            loaded.snapshot.ai.is_none(),
+            "Sana-only pages must not create a dimension AI runner"
+        );
+        let availability = loaded
+            .snapshot
+            .ai_colorize
+            .as_ref()
+            .unwrap()
+            .availability()
+            .unwrap();
+        assert_eq!(
+            availability.kind,
+            crate::final_composite::AiColorizeAvailabilityKind::NotInstalled
+        );
+        service.set_admission(Admission::Closed(ClosedReason::ModeRestricted));
+        let changed = manager
+            .session()
+            .load_page_edits(&context, &cancel, generation)
+            .unwrap();
+        assert_ne!(loaded.fingerprint, changed.fingerprint);
+        // A new revision of the same kind must keep the same content key.
+        service.set_admission(Admission::Closed(ClosedReason::NotInstalled));
+        let same_kind = manager
+            .session()
+            .load_page_edits(&context, &cancel, generation)
+            .unwrap();
+        assert_eq!(loaded.fingerprint, same_kind.fingerprint);
+        assert_ne!(
+            availability.revision,
+            same_kind
+                .snapshot
+                .ai_colorize
+                .as_ref()
+                .unwrap()
+                .availability()
+                .unwrap()
+                .revision
+        );
+    }
+
+    fn ai_colorize_ready_edits() -> LoadedPageEdits {
+        use crate::ai::sana_colorize::service::{Admission, ClosedReason, TicketState};
+        let (service, _ticket) =
+            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Cancelled);
+        let mut edits = loaded_stage(crate::bake_stage::BakeStage::DisplayAdjust);
+        edits.snapshot.params = ai_colorize_params();
+        edits.snapshot.ai_colorize = Some(
+            crate::books::BookAiColorizeSnapshot::preparing(Some(service.clone()))
+                .resolve(&AtomicBool::new(false))
+                .unwrap(),
+        );
+        // Capture Ready, then model the ordinary admission change before submit.
+        service.set_admission(Admission::Closed(ClosedReason::ModeRestricted));
+        edits
+    }
+
+    fn assert_ai_colorize_skip_handoff_without_cache(spread: bool) {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("ai-colorize-source.png");
+        image::RgbaImage::from_pixel(2, 3, image::Rgba([128u8, 128, 128, 255]))
+            .save(&source)
+            .unwrap();
+        let file = MaterializeSource::File {
+            path: source,
+            image_page: true,
+        };
+        let (source, edits) = if spread {
+            (
+                MaterializeSource::MergedSpread {
+                    label: "spread".into(),
+                    left: Box::new(file.clone()),
+                    right: Box::new(file),
+                },
+                LoadedMaterializePageEdits::Spread {
+                    left: loaded_stage(crate::bake_stage::BakeStage::Edits),
+                    right: ai_colorize_ready_edits(),
+                },
+            )
+        } else {
+            (
+                file,
+                LoadedMaterializePageEdits::Single(ai_colorize_ready_edits()),
+            )
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let rendered =
+            render_materialize_source(&source, Some(&edits), 4096, &cancel, None, None).unwrap();
+        assert!(!rendered.cache_reusable);
+        assert_eq!(
+            rendered
+                .ai_results
+                .iter()
+                .filter(|info| info.ai_colorize_skipped)
+                .count(),
+            1
+        );
+        let manager = Materializer::new_at(temp.path().join("outputs"), 1020, false);
+        ensure_process_directory(&manager.inner).unwrap();
+        let mut lease = reserve_collision_path(&manager.inner, "colorize.png").unwrap();
+        use std::io::Write as _;
+        lease
+            .file_mut()
+            .unwrap()
+            .write_all(b"output for the current handoff")
+            .unwrap();
+        lease.flush().unwrap();
+        // Give even the spread a valid source stamp: registration must be refused
+        // because of the colorization mismatch, independently of the stamp gate.
+        let stamp = file_stamp(lease.path()).unwrap();
+        assert!(stamp.modified_ns.is_some());
+        let key = CacheKey {
+            source,
+            policy: MaterializePolicy::TempEdited,
+            pdf_render_long_edge: 4096,
+            edit_fingerprint: edits.fingerprint(),
+            raw_brightness: None,
+        };
+        let mut prepared = lease.finish(key.clone(), stamp).unwrap();
+        prepared.cache_reusable = rendered.cache_reusable;
+        prepared.ai_results = rendered.ai_results;
+        let path = prepared.path().to_owned();
+        prepared.transfer_to_process_directory(false);
+        assert!(path.exists(), "the current handoff still owns its output");
+        assert_eq!(
+            prepared
+                .ai_results
+                .iter()
+                .filter(|info| info.ai_colorize_skipped)
+                .count(),
+            1
+        );
+        assert!(!manager.inner.state.lock().unwrap().cache.contains_key(&key));
+        drop(prepared);
+        assert!(
+            path.exists(),
+            "a successful handoff must not delete the output"
+        );
+    }
+
+    #[test]
+    fn ai_colorize_materializer_ready_to_skip_single_is_not_cached() {
+        assert_ai_colorize_skip_handoff_without_cache(false);
+    }
+
+    #[test]
+    fn ai_colorize_materializer_ready_to_skip_one_spread_side_is_not_cached() {
+        assert_ai_colorize_skip_handoff_without_cache(true);
+    }
+
+    #[test]
+    fn ai_colorize_materializer_reuses_applied_and_initially_unavailable_outputs() {
+        let mut edits = ai_colorize_ready_edits();
+        let applied = crate::ai::upscale_selection::AiResultInfo::default();
+        assert!(ai_colorize_output_reusable(&edits.snapshot, applied));
+        let skipped = crate::ai::upscale_selection::AiResultInfo {
+            ai_colorize_skipped: true,
+            ..Default::default()
+        };
+        assert!(!ai_colorize_output_reusable(&edits.snapshot, skipped));
+        use crate::ai::sana_colorize::service::{Admission, ClosedReason, TicketState};
+        let (service, _ticket) =
+            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Cancelled);
+        service.set_admission(Admission::Closed(ClosedReason::NotInstalled));
+        edits.snapshot.ai_colorize = Some(
+            crate::books::BookAiColorizeSnapshot::preparing(Some(service))
+                .resolve(&AtomicBool::new(false))
+                .unwrap(),
+        );
+        assert!(ai_colorize_output_reusable(&edits.snapshot, skipped));
+    }
+
     #[test]
     fn mangajanai_size_limit_materializer_reuses_ready_color_noop_with_reason() {
         use crate::ai::upscale::AiProcessSizeLimit;
@@ -2013,6 +2366,7 @@ mod tests {
         context.stage = crate::bake_stage::BakeStage::Ai;
         context.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("unused");
         context.ai_materials = Some(crate::books::BookAiMaterials {
+            sana: None,
             manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
                 Arc::new(crate::mangajanai_addon::Snapshot::installed_for_test(1)).into(),
             ),
@@ -2080,6 +2434,7 @@ mod tests {
                 crate::bake_stage::BakeStage::Ai,
                 Some(policy),
                 Some(&installed),
+                None,
             )
             .unwrap()
         };
@@ -2174,6 +2529,7 @@ mod tests {
         );
         context.stage = crate::bake_stage::BakeStage::Ai;
         context.ai_materials = Some(crate::books::BookAiMaterials {
+            sana: None,
             manga: AdmissionSnapshot::Ready(missing.clone().into()),
             manager: context.ai_model_manager.clone(),
             policy: crate::books::BookAiPolicy {
@@ -2240,6 +2596,7 @@ mod tests {
                 crate::bake_stage::BakeStage::Ai,
                 None,
                 Some(&snapshot),
+                None,
             )
             .unwrap()
         };
@@ -2275,6 +2632,7 @@ mod tests {
                 crate::bake_stage::BakeStage::Ai,
                 None,
                 Some(&snapshot),
+                None,
             )
             .unwrap()
         };
@@ -2728,6 +3086,7 @@ mod tests {
                 stage,
                 creative_lut: None,
                 ai,
+                ai_colorize: None,
             },
             requires_composite: true,
             fingerprint: [stage as u8; 32],
@@ -3460,6 +3819,7 @@ mod tests {
                 stage,
                 None,
                 None,
+                None,
             )
             .unwrap()
         };
@@ -3503,6 +3863,7 @@ mod tests {
                 crate::bake_stage::BakeStage::Ai,
                 ai_policy,
                 None,
+                None,
             )
             .unwrap()
         };
@@ -3541,6 +3902,7 @@ mod tests {
                 tolerance,
                 dimensions,
                 crate::bake_stage::BakeStage::default(),
+                None,
                 None,
                 None,
             )

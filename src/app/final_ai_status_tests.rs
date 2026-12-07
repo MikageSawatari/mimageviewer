@@ -656,6 +656,7 @@ fn mangajanai_pdf_retained_restores_exact_result_info_and_actual_raster_size() {
         .unwrap();
     let retained = app.retained_final_ai_key_for(0, key, size).unwrap();
     let info = AiResultInfo {
+        ai_colorize_skipped: false,
         upscale_size_limited: false,
         upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
         manga_unavailable: Some(MangaUnavailable::NotInstalled),

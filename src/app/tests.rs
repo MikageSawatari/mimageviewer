@@ -52516,6 +52516,7 @@ mod favorite_adjustment_defaults_tests {
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let mut edits = crate::books::BakedEditSnapshot {
+            ai_colorize: None,
             params: crate::adjustment::AdjustParams::default(),
             rotation: crate::rotation_db::Rotation::None,
             conceal: None,
@@ -82352,6 +82353,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     #[test]
     fn local_ai_remote_barrier_snapshot_names_every_closed_condition() {
         let snapshot = LocalAiRemoteBarrierSnapshot {
+            sana_colorize_pending: 0,
             mounted: MountedAiRemoteBarrierSnapshot {
                 final_ai_pending: 2,
                 erase_inpaint_pending: 1,

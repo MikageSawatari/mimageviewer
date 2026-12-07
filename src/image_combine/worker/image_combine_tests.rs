@@ -10,6 +10,7 @@ fn item(id: usize) -> Box<BatchExportItem> {
             path: format!("source{id}.png").into(),
         },
         crate::books::BakedEditSnapshot {
+            ai_colorize: None,
             params: Default::default(),
             rotation: crate::rotation_db::Rotation::None,
             conceal: None,

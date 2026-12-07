@@ -728,6 +728,220 @@ fn sana_colorize_sessions_release_after_active_and_reload_on_next_request() {
 }
 
 #[test]
+fn ai_colorize_export_lease_retains_sessions_before_submit_without_viewer() {
+    let h = Harness::new(false);
+    h.service.set_sessions_wanted(false);
+    let lease = h.service.export_lease();
+    let first = h.begin(130);
+    h.finish(&first);
+    assert!(h.service.wait_idle_blocking(&AtomicBool::new(false)));
+    let second = h.submit(131, Priority::Background);
+    h.expect(Event::Started(131)); // The first page's sessions were retained.
+    h.finish(&second);
+    drop(lease);
+    h.expect(Event::Released);
+}
+
+#[test]
+fn ai_colorize_export_leases_release_only_after_last_guard_and_active_boundary() {
+    let h = Harness::new(false);
+    h.service.set_sessions_wanted(false);
+    let first_lease = h.service.export_lease();
+    let last_lease = h.service.export_lease();
+    let first = h.begin(132);
+    h.finish(&first);
+    drop(first_lease);
+    assert_eq!(h.service.shared.state.lock().unwrap().export_leases, 1);
+    let second = h.submit(133, Priority::Background);
+    h.expect(Event::Started(133));
+    drop(last_lease);
+    assert!(!h.boundary()); // Lease return never cancels the active page.
+    h.finish(&second);
+    h.expect(Event::Released);
+}
+
+#[test]
+fn ai_colorize_export_lease_return_preserves_viewer_wanted_sessions() {
+    let h = Harness::new(false);
+    let lease = h.service.export_lease();
+    let first = h.begin(134);
+    h.finish(&first);
+    drop(lease);
+    let second = h.submit(135, Priority::Background);
+    h.expect(Event::Started(135));
+    h.finish(&second);
+    h.service.set_sessions_wanted(false);
+    h.expect(Event::Released);
+}
+
+#[test]
+fn ai_colorize_export_lease_does_not_override_closed_or_changed_pack() {
+    let h = Harness::new(false);
+    h.service.set_sessions_wanted(false);
+    let _lease = h.service.export_lease();
+    let first = h.begin(136);
+    h.finish(&first);
+    h.service
+        .set_admission(Admission::Closed(ClosedReason::ModeRestricted));
+    h.expect(Event::Released);
+    let second_root = PathBuf::from("ai-colorize-export-second-pack");
+    h.service
+        .set_admission(Admission::Accepting(second_root.clone()));
+    let second = h.submit(137, Priority::Background);
+    h.expect(Event::Loaded(second_root));
+    h.expect(Event::Started(137));
+    h.finish(&second);
+    let third_root = PathBuf::from("ai-colorize-export-third-pack");
+    h.service
+        .set_admission(Admission::Accepting(third_root.clone()));
+    h.expect(Event::Released);
+    let third = h.submit(138, Priority::Background);
+    h.expect(Event::Loaded(third_root));
+    h.expect(Event::Started(138));
+    h.finish(&third);
+}
+
+#[test]
+fn ai_colorize_wait_admission_resolves_checking_to_one_terminal_snapshot() {
+    for admission in [
+        accepting(),
+        Admission::Closed(ClosedReason::NotInstalled),
+        Admission::Closed(ClosedReason::ModeRestricted),
+        Admission::Closed(ClosedReason::RemovalPending),
+        Admission::Suspended(SuspensionReason::Remote),
+    ] {
+        let h = Harness::with_admission(false, Admission::Closed(ClosedReason::Checking));
+        std::thread::scope(|scope| {
+            let (entered, waiting) = mpsc::channel();
+            let waiter = scope.spawn(|| {
+                let mut entered = Some(entered);
+                h.service.wait_admission_with(&AtomicBool::new(false), || {
+                    if let Some(entered) = entered.take() {
+                        entered.send(()).unwrap();
+                    }
+                })
+            });
+            waiting.recv().unwrap();
+            h.service.set_admission(admission.clone());
+            let snapshot = waiter.join().unwrap().unwrap();
+            assert_eq!(snapshot, (admission.clone(), 1));
+            assert_eq!(snapshot, h.service.admission_snapshot());
+        });
+    }
+}
+
+#[test]
+fn ai_colorize_wait_admission_cancel_is_local_and_precedes_ready_snapshot() {
+    let h = Harness::with_admission(false, Admission::Closed(ClosedReason::Checking));
+    let cancel = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let (entered, waiting) = mpsc::channel();
+        let waiter = scope.spawn(|| {
+            let mut entered = Some(entered);
+            h.service.wait_admission_with(&cancel, || {
+                if let Some(entered) = entered.take() {
+                    entered.send(()).unwrap();
+                }
+            })
+        });
+        waiting.recv().unwrap();
+        {
+            let _state = h.service.shared.state.lock().unwrap();
+            cancel.store(true, Ordering::Release);
+            h.service.shared.changed.notify_all();
+        }
+        assert_eq!(waiter.join().unwrap(), Err(WaitCancelled));
+    });
+    assert_eq!(
+        h.service.admission_snapshot(),
+        (Admission::Closed(ClosedReason::Checking), 0)
+    );
+    h.service.set_admission(accepting());
+    assert_eq!(
+        h.service.wait_admission_blocking(&cancel),
+        Err(WaitCancelled)
+    );
+    assert_eq!(
+        h.service.wait_admission_blocking(&AtomicBool::new(false)),
+        Ok((accepting(), 1))
+    );
+}
+
+#[test]
+fn ai_colorize_shutdown_stops_with_service_arc_and_export_lease_still_owned() {
+    let h = Harness::new(false);
+    let lease = h.service.export_lease();
+    let active = h.begin(139);
+    let queued = h.submit(140, Priority::Background);
+    let service = Arc::new(h.service);
+    let export_service = Arc::clone(&service);
+    service.shutdown();
+    let revision = service.revision();
+    service.shutdown();
+    assert_eq!(service.revision(), revision);
+    assert!(matches!(
+        queued.state(),
+        TicketState::Cancelled(Admission::Closed(ClosedReason::Shutdown))
+    ));
+    let (tx, rx) = mpsc::channel();
+    h.commands.send(Command::Boundary(tx)).unwrap();
+    assert!(rx.recv().unwrap());
+    assert!(matches!(
+        active.wait_blocking(&AtomicBool::new(false)).unwrap(),
+        TicketState::Cancelled(Admission::Closed(ClosedReason::Shutdown))
+    ));
+    assert_eq!(h.events.recv().unwrap(), Event::Released);
+    let mut state = service.shared.state.lock().unwrap();
+    while !state.worker_exited {
+        state = service.shared.changed.wait(state).unwrap();
+    }
+    assert_eq!(state.export_leases, 1);
+    assert_eq!(
+        state.admission,
+        Admission::Closed(ClosedReason::WorkerStopped)
+    );
+    drop(state);
+    assert_eq!(h.activity.load(Ordering::Acquire), 0);
+    assert!(matches!(
+        export_service
+            .submit(
+                key(&input(141)),
+                input(141),
+                AiColorizeTags::default(),
+                Priority::Background,
+                None
+            )
+            .state(),
+        TicketState::Rejected(Admission::Closed(ClosedReason::WorkerStopped))
+    ));
+    drop(lease);
+}
+
+#[test]
+fn ai_colorize_wait_admission_wakes_on_shutdown_while_checking() {
+    let h = Harness::with_admission(false, Admission::Closed(ClosedReason::Checking));
+    std::thread::scope(|scope| {
+        let (entered, waiting) = mpsc::channel();
+        let waiter = scope.spawn(|| {
+            let mut entered = Some(entered);
+            h.service.wait_admission_with(&AtomicBool::new(false), || {
+                if let Some(entered) = entered.take() {
+                    entered.send(()).unwrap();
+                }
+            })
+        });
+        waiting.recv().unwrap();
+        h.service.shutdown();
+        let (admission, revision) = waiter.join().unwrap().unwrap();
+        assert!(matches!(
+            admission,
+            Admission::Closed(ClosedReason::Shutdown | ClosedReason::WorkerStopped)
+        ));
+        assert!(revision > 0);
+    });
+}
+
+#[test]
 fn sana_colorize_closed_releases_sessions_even_when_wanted() {
     let h = Harness::new(false);
     let first = h.begin(62);

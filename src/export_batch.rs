@@ -260,6 +260,12 @@ pub(crate) fn template_stem(
 }
 
 pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPending, String> {
+    let ai_colorize_lease = request.items.iter().find_map(|item| {
+        item.edits
+            .ai_colorize
+            .as_ref()
+            .and_then(|snapshot| snapshot.export_lease())
+    });
     let total = request.items.len();
     if total == 0 {
         return Err("エクスポートする画像がありません".into());
@@ -282,6 +288,7 @@ pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPe
         .name("ctrl-e-batch-export".into())
         .spawn(move || {
             let _local_ai_activity = local_ai_activity;
+            let _ai_colorize_lease = ai_colorize_lease;
             run_batch_export(plan, worker_cancel, tx)
         })
         .map_err(|e| format!("一括エクスポート worker を開始できません: {e}"))?;

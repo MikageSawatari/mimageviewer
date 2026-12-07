@@ -28,7 +28,7 @@ pub(crate) struct AiColorizeAvailability {
     pub(crate) revision: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 pub(crate) enum AiColorizeAvailabilityKind {
     Ready,
     Checking,
@@ -77,9 +77,10 @@ pub(crate) enum AiColorizeWait {
         priority: Priority,
         waker: Option<Waker>,
     },
-    // Stage C uses blocking waits for exported/copied pixels.
-    #[cfg_attr(not(test), allow(dead_code))]
-    Blocking { cancel: Arc<AtomicBool> },
+    // Exported/copied pixels wait on the worker with their operation's cancellation token.
+    Blocking {
+        cancel: Arc<AtomicBool>,
+    },
 }
 
 #[derive(Clone)]

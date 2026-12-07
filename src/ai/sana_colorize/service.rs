@@ -250,6 +250,7 @@ struct State {
     memory: VecDeque<(AiColorizeKey, Arc<AiColorizeResult>)>,
     failed: HashMap<AiColorizeKey, String>,
     sessions_wanted: bool,
+    export_leases: usize,
     shutdown: bool,
     worker_exited: bool,
 }
@@ -311,6 +312,25 @@ pub(crate) struct SanaColorizeService {
     shared: Arc<Shared>,
 }
 
+/// One export operation keeps sessions across all of its pages. The guard owns
+/// shared worker state, not the service owner, so it never postpones shutdown.
+#[must_use]
+pub(crate) struct ExportLease {
+    shared: Arc<Shared>,
+}
+
+impl Drop for ExportLease {
+    fn drop(&mut self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.export_leases -= 1;
+        let last = state.export_leases == 0;
+        drop(state);
+        if last {
+            self.shared.changed.notify_all();
+        }
+    }
+}
+
 impl SanaColorizeService {
     /// Construction only spawns a worker. Runtime initialization, disk access,
     /// and all five session loads happen after its first live request is popped.
@@ -339,6 +359,7 @@ impl SanaColorizeService {
                 memory: VecDeque::new(),
                 failed: HashMap::new(),
                 sessions_wanted: true,
+                export_leases: 0,
                 shutdown: false,
                 worker_exited: false,
             }),
@@ -379,6 +400,53 @@ impl SanaColorizeService {
     pub(crate) fn admission_snapshot(&self) -> (Admission, u64) {
         let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         (state.admission.clone(), state.revision)
+    }
+
+    /// Export-worker-only. Admission is the sole owner of Checking completion;
+    /// return its kind and revision at the same queue-lock boundary. A raw
+    /// cancellation flag cannot wake a Condvar, so observe it with the same
+    /// bounded wait used by tickets. Cancellation never changes admission.
+    pub(crate) fn wait_admission_blocking(
+        &self,
+        cancel: &AtomicBool,
+    ) -> Result<(Admission, u64), WaitCancelled> {
+        self.wait_admission_with(cancel, || {})
+    }
+
+    fn wait_admission_with(
+        &self,
+        cancel: &AtomicBool,
+        mut before_wait: impl FnMut(),
+    ) -> Result<(Admission, u64), WaitCancelled> {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(WaitCancelled);
+            }
+            if state.admission != Admission::Closed(ClosedReason::Checking) {
+                return Ok((state.admission.clone(), state.revision));
+            }
+            before_wait();
+            state = self
+                .shared
+                .changed
+                .wait_timeout(state, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// Acquire before the operation's first submit. Retention becomes effective
+    /// immediately under the same mutex as the worker's release decision.
+    pub(crate) fn export_lease(&self) -> ExportLease {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.export_leases = state
+            .export_leases
+            .checked_add(1)
+            .expect("Sana export lease count exhausted");
+        ExportLease {
+            shared: Arc::clone(&self.shared),
+        }
     }
 
     pub(crate) fn install_diagnostic_checkpoint(&self, publisher: CheckpointPublisher) {
@@ -539,8 +607,8 @@ impl SanaColorizeService {
         ticket
     }
 
-    /// Includes the cancelled active request until it exits the runner. Stage B
-    /// adds this count to the Remote barrier, alongside the shared activity lease.
+    /// Includes the cancelled active request until it exits the runner. Remote
+    /// observes this count alongside the shared activity lease.
     pub(crate) fn pending_count(&self) -> usize {
         let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         state.display.len() + state.background.len() + usize::from(state.active.is_some())
@@ -562,13 +630,13 @@ impl SanaColorizeService {
         }
         !cancel.load(Ordering::Acquire)
     }
-}
 
-impl Drop for SanaColorizeService {
-    fn drop(&mut self) {
+    /// App teardown explicitly closes the worker even while export operations
+    /// retain service Arcs. Never wait for those operations or join on the UI.
+    pub(crate) fn shutdown(&self) {
         let (slots, admission) = {
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.worker_exited {
+            if state.shutdown {
                 return;
             }
             state.shutdown = true;
@@ -578,6 +646,12 @@ impl Drop for SanaColorizeService {
         };
         publish_cancelled(slots, &admission);
         self.shared.changed.notify_all(); // No UI join; worker releases sessions itself.
+    }
+}
+
+impl Drop for SanaColorizeService {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -626,6 +700,54 @@ pub(crate) fn ready_for_test(
     result: AiColorizeResult,
 ) -> (Arc<SanaColorizeService>, AiColorizeTicket) {
     test_ticket_for_test(TicketState::Ready(Arc::new(result)))
+}
+
+/// Integration fixtures hold a real active request and its queued siblings at
+/// an inference boundary, without ORT, a GPU, files, or sleeps.
+#[cfg(test)]
+pub(crate) fn gated_service_for_test() -> (
+    Arc<SanaColorizeService>,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    struct GatedRunner {
+        entered: std::sync::mpsc::Sender<()>,
+        resume: std::sync::mpsc::Receiver<()>,
+    }
+    impl SanaRunner for GatedRunner {
+        fn load_sessions(&mut self, _: &Path) -> Result<(), SessionLoadError> {
+            Ok(())
+        }
+        fn release_sessions(&mut self) {}
+        fn infer(
+            &mut self,
+            input: &SanaInput,
+            _: AiColorizeTags,
+            cancelled: &mut dyn FnMut() -> bool,
+        ) -> Result<Option<AiColorizeResult>, String> {
+            self.entered.send(()).unwrap();
+            self.resume
+                .recv_timeout(Duration::from_secs(10))
+                .expect("test inference boundary released");
+            Ok((!cancelled()).then(|| AiColorizeResult {
+                w: input.w,
+                h: input.h,
+                rgb: vec![input.luma[0]; input.w * input.h * 3],
+            }))
+        }
+    }
+    let (entered, entered_rx) = std::sync::mpsc::channel();
+    let (resume, resume_rx) = std::sync::mpsc::channel();
+    let service = SanaColorizeService::with_runner(
+        Box::new(GatedRunner {
+            entered,
+            resume: resume_rx,
+        }),
+        None,
+        Arc::new(AtomicUsize::new(0)),
+    )
+    .expect("test worker");
+    (Arc::new(service), entered_rx, resume)
 }
 
 fn promote(state: &mut State, id: u64) {
@@ -781,7 +903,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if loaded.as_ref().is_some_and(|model_dir| {
-                    !state.sessions_wanted
+                    !(state.sessions_wanted || state.export_leases > 0)
                         || match &state.admission {
                             Admission::Accepting(current) => current != model_dir,
                             Admission::Closed(_) => true,

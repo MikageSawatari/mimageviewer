@@ -11710,6 +11710,7 @@ pub(crate) struct LocalAiRemoteBarrierSnapshot {
     local_adjust_segmentation_pending: bool,
     mask_detect_pending: bool,
     book_op_pending: bool,
+    sana_colorize_pending: usize,
     local_ai_activity: usize,
     trt_worker_starting: bool,
     video_upscale: Option<VideoUpscaleRemoteBarrierSnapshot>,
@@ -11724,6 +11725,7 @@ impl LocalAiRemoteBarrierSnapshot {
             && !self.mask_detect_pending
             && !self.local_adjust_segmentation_pending
             && !self.book_op_pending
+            && self.sana_colorize_pending == 0
             && self.local_ai_activity == 0
             && !self.trt_worker_starting
             && self
@@ -11767,6 +11769,12 @@ impl LocalAiRemoteBarrierSnapshot {
         }
         if self.local_ai_activity != 0 {
             blockers.push(format!("local_ai_activity={}", self.local_ai_activity));
+        }
+        if self.sana_colorize_pending != 0 {
+            blockers.push(format!(
+                "sana_colorize_pending={}",
+                self.sana_colorize_pending
+            ));
         }
         if self.trt_worker_starting {
             blockers.push("trt_worker_starting".to_owned());
@@ -20989,6 +20997,10 @@ pub struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        // Export workers may retain an Arc; application shutdown still closes admission now.
+        if let Some(service) = self.sana_colorize.service() {
+            service.shutdown();
+        }
         self.container_rating_state = Default::default();
         self.agent_permission_saver.take();
         self.retire_depth_export_for_exit();
@@ -89536,7 +89548,9 @@ impl App {
         }
     }
 
-    pub(crate) fn begin_local_ai_remote_barrier(&mut self) -> bool {
+    pub(crate) fn begin_local_ai_remote_barrier(&mut self, ctx: &egui::Context) -> bool {
+        // Close the single admission owner before a barrier can observe an idle queue.
+        self.reconcile_sana_colorize_service(ctx);
         if let Some(bridge) = self.remote_ai_execution_bridge() {
             bridge.set_background_mode(self.fs_transparent_bg_mode);
         }
@@ -89669,6 +89683,7 @@ impl App {
     /// worker が process 共通 owner の terminal を cancel-aware に待って受け取る。
     pub(crate) fn book_ai_materials(&self) -> crate::books::BookAiMaterials {
         crate::books::BookAiMaterials {
+            sana: self.sana_colorize.service().cloned(),
             manager: Arc::clone(&self.ai_model_manager),
             manga: crate::mangajanai_addon::AdmissionSnapshot::capture(
                 self.mangajanai_addon.snapshot_source(),
@@ -89718,6 +89733,10 @@ impl App {
             local_adjust_segmentation_pending: self.local_adjust_segmentation_pending.is_some(),
             mask_detect_pending: self.mask_detect.context.pending.is_some(),
             book_op_pending: self.book_op_pending.is_some() || self.book_structural_op.is_some(),
+            sana_colorize_pending: self
+                .sana_colorize
+                .service()
+                .map_or(0, |service| service.pending_count()),
             local_ai_activity: self.local_ai_activity.load(Ordering::Acquire),
             trt_worker_starting: self
                 .ai_runtime_init
@@ -109556,7 +109575,6 @@ impl eframe::App for App {
         self.poll_depth_setup(ctx);
         self.poll_manga_setup(ctx);
         self.poll_sana_colorize_setup(ctx);
-        self.reconcile_sana_colorize_service(ctx);
         #[cfg(windows)]
         self.poll_caption_job();
         self.poll_tagger_setup(ctx);

@@ -324,11 +324,13 @@ fn mangajanai_overlay_admission_and_note_counts_are_explicit() {
     counts.add(AiResultInfo::default());
     assert!(counts.suffix().is_empty());
     counts.add(AiResultInfo {
+        ai_colorize_skipped: false,
         upscale_size_limited: false,
         upscale_model: Some(ModelKind::UpscaleRealCugan4x),
         manga_unavailable: Some(MangaUnavailable::NotInstalled),
     });
     counts.add(AiResultInfo {
+        ai_colorize_skipped: false,
         upscale_size_limited: false,
         upscale_model: None,
         manga_unavailable: Some(MangaUnavailable::RemovalPending),

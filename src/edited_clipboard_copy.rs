@@ -38,9 +38,13 @@ impl EditedClipboardPages {
     }
 
     fn expects_ai(&self) -> bool {
+        let expects = |page: &EditedClipboardPage| {
+            page.edits.ai.is_some()
+                || (page.edits.ai_colorize.is_some() && page.edits.params.colorize.is_enabled())
+        };
         match self {
-            Self::Single(page) => page.edits.ai.is_some(),
-            Self::Spread { left, right } => left.edits.ai.is_some() || right.edits.ai.is_some(),
+            Self::Single(page) => expects(page),
+            Self::Spread { left, right } => expects(left) || expects(right),
         }
     }
 }
@@ -240,7 +244,27 @@ impl App {
             Arc::clone(&self.raw_develop_executor),
             self.settings.raw_brightness,
         );
+        let ai_colorize_lease = match &pages {
+            EditedClipboardPages::Single(page) => page
+                .edits
+                .ai_colorize
+                .as_ref()
+                .and_then(|snapshot| snapshot.export_lease()),
+            EditedClipboardPages::Spread { left, right } => left
+                .edits
+                .ai_colorize
+                .as_ref()
+                .and_then(|snapshot| snapshot.export_lease())
+                .or_else(|| {
+                    right
+                        .edits
+                        .ai_colorize
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.export_lease())
+                }),
+        };
         match spawn_worker(ctx.clone(), self.local_ai_activity_lease(), move |cancel| {
+            let _ai_colorize_lease = ai_colorize_lease;
             run_copy(&pages, &raw, request, cancel)
         }) {
             Ok(pending) => self.edited_clipboard_copy = Some(pending),
@@ -290,6 +314,27 @@ mod tests;
 
 #[cfg(test)]
 mod worker_tests {
+    #[test]
+    fn ai_colorize_edited_copy_notice_tracks_enabled_sana_without_dimension_ai() {
+        let mut page = page(
+            Path::new("ai_colorize_copy.png"),
+            BakeStage::DisplayAdjust,
+            true,
+        );
+        page.edits.ai = None;
+        page.edits.params.colorize.method = crate::colorize::ColorizeMethod::Ai;
+        page.edits.params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+        page.edits.ai_colorize =
+            crate::books::book_ai_colorize_snapshot(page.edits.stage, &page.edits.params, None);
+        let mut pages = EditedClipboardPages::Single(Box::new(page));
+        assert!(pages.expects_ai());
+        let EditedClipboardPages::Single(page) = &mut pages else {
+            unreachable!()
+        };
+        page.edits.params.colorize.mode = crate::colorize::ColorizeMode::Disabled;
+        assert!(!pages.expects_ai());
+    }
+
     #[test]
     fn mangajanai_edited_copy_completion_keeps_the_results_note() {
         let mut app = crate::app::setup_app_for_test();
@@ -342,6 +387,7 @@ mod worker_tests {
         EditedClipboardPage {
             source: CompositeSource::File { path: path.into() },
             edits: BakedEditSnapshot {
+                ai_colorize: None,
                 params,
                 rotation: crate::rotation_db::Rotation::Cw90,
                 conceal: None,

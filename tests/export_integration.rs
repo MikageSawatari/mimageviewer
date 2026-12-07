@@ -110,6 +110,7 @@ fn jpeg_orientation(jpeg: &[u8]) -> Option<u16> {
 
 fn edits(stage: BakeStage) -> BakedEditSnapshot {
     BakedEditSnapshot {
+        ai_colorize: None,
         params: mimageviewer::adjustment::AdjustParams::default(),
         rotation: mimageviewer::rotation_db::Rotation::None,
         conceal: None,
