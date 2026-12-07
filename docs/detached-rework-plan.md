@@ -1458,6 +1458,15 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-08: §1.999 ROOTのメニュー入力の所有
+
+- 範囲: `MenuWheelInput::input_hook` のROOT判定と、ROOT明示のpopup ID／pointer／pass参照。
+  ROOTの場所欄メニュー向けLine入力だけを所有し、他viewportの入力は素通しする。
+  Memoryの実装・選択状態や、別ウィンドウの述語・生成・配送・寿命は変更しない。
+- 判断理由: 入力の所属をROOTへ明示して別viewportの直前passから独立させる構造的修正であり、症状パッチではない。
+  レビュー担当・設計担当ともこの判断に合意済み（統括から受領）。
+- 実装・回帰・検証待ちの詳細は [§1.999引き継ぎ文書](breadcrumb-999-handoff.md) を参照。
+
 ### 2026-12-07: native 動画の待ちの取り消しを停止に揃える (§1.1010)
 
 - 状態: 実装済み (3a096f61c)。関連 nextest 52 件が成功 (3a096f61c、設計担当が run-heavy で実行)、`cargo check --bin mimageviewer-core --features test-script` も成功。実行時の観測はまだ無い。

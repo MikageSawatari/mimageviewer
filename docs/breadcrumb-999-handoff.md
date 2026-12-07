@@ -3,6 +3,115 @@
 2026-12-08 / worktree `G:\home\mimageviewer-ui5150` / branch `fix-999-menu`。
 正本 [設計 r9](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼はstage 6の利用者決定「上へずらして全部見せる」。子の「短くしてスクロールする」規則を置き換えた。今回のコンパイル・テスト・PNG比較は共有runner待ち。
 
+## 追補: 今夜はホイールだけ・Line入力を即時適用する最終形
+
+2026-12-08 / branch `fix-999-tooltip-wheel`。統括の方針変更により、今回の修正はホイールだけに限定した。
+**tooltipは今回外した。理由は、今夜のv5.15.0ではegui内部に触れないという統括の判断。**
+統括がvendor差分とdetached計画書の追記を復元済み。本体の `menu_row_tooltip`、専用tooltipテスト、
+未定義になった `Tooltip::for_enabled_in_popup`／`Memory::layer_id_at_for` の参照も撤去した。
+行は既存の `.on_hover_text(path)` に戻した。tooltipのbacklogは統括が記録するため、この担当では編集しない。
+
+### 追加修正5: 1ページ移動直後のEnter選択回帰
+
+- 統括から前回のui_snapshot 302成功、warning gate OK、関連lib 237件中236成功・1失敗を受領。
+  失敗は `breadcrumb_menus_line_wheel_leaves_no_tail_on_all_close_routes` の行選択後の件数検査で、
+  そのログにはkindの出力がなかった。以下の修正後の実行結果ではない。
+- ソースで「…」側のテストの食い違いを確認した。全祖先を走査してtempに残るrectを検索していたため、
+  1ページ移動後も前passの中央にあった不可視行を選べる。現在のshow_rows範囲外の行は描かれず、
+  そのIDへfocusを要求しても、その行のEnter handlerは実行されない。候補側は既に現在のrangeを使っていた。
+- 両メニューとも現在の描画rangeと最新Response（interact rect／viewport clip）からポインタ下の行を選ぶ形へ統一。
+  完全に見えるfocusableな行であること、Enter前のfocus所有を検査し、移動後の選択先がその行のパスと一致することを
+  検査する。件数だけの期待より強めており、追加の待ちpassや製品コードの変更は入れていない。
+- 同テスト内のassertへkind／closeを追加した。今回の変更は同テストと本記録のみ。
+  runner filterは `address_breadcrumb::tests::breadcrumb_menus_line_wheel_leaves_no_tail_on_all_close_routes`。
+  cargo・テスト・commitは未実行、vendorは変更しない。
+
+### 再レビューP2: 軸変換と背面fixtureの修正（追加修正4）
+
+- eguiの `always_scroll_the_only_direction` は既定false。従来の `x+y` は横wheelやShiftで横へ移った入力まで
+  縦へ動かしていたので撤去した。`WheelState::on_wheel_event` と同じく、横modifierだけならy=0、
+  縦modifierだけならy=x+y、両方または両方なしなら元のyを使う（既定は横Shift／縦Alt）。
+  y=0のLineはrawから除かずeguiへ渡す。Point側の挙動は変更しない。
+- 新規 `breadcrumb_menu_wheel_modifier_axes_match_egui_for_line_and_point`: 横／Shift／Alt／Shift+Altと
+  x/y混在をLine・Pointで検査し、実offsetと、入力前hook後にも残るべきraw wheelの到達を確認する。
+- 新規 `breadcrumb_menu_line_wheel_request_discard_does_not_apply_twice`: 実際に `request_discard` で2pass描画し、
+  両passのoffsetが同じ1回分（3行）であること、その後45passも増えないことを検査する。
+- 統括の前回runner結果を受領: ui_snapshot 302成功、warning gate OK（72）、関連lib 235件中233成功・2失敗。
+  失敗は `breadcrumb_menus_hidden_with_pointer_move_preserve_fresh_background_wheel` と
+  `breadcrumb_menus_line_wheel_leaves_no_tail_on_all_close_routes` の新しい背面入力の検査。
+  以下はこの失敗への修正であり、今回の実行結果ではない。
+- 原因は背景fixtureのauto-shrink。`ScrollArea::show_viewport_dyn` が返す `inner_rect` はbegin時の矩形だが、
+  `Prepared::end` は既定auto-shrinkで横幅をラベルの内容幅へ縮めてwheelのhit判定をする。
+  テストは縮小前の中央／右側を使っていたので、実際の背景ScrollAreaの外へ入力していた。
+  閉鎖後のhookはpopup IDなしなら入力を変更せず、閉じたpopupのbodyも描かれないため、popup消費は通らない。
+- fixtureの背景を `.auto_shrink([false, false])` にして、想定していた背景一覧の可視幅・高さとhit領域を一致させた。
+  新入力が背景へ届いた時点のsmooth delta／raw wheelの存在と、背景hoverも追加検査する。
+  期待はPoint 4pt／Lineのegui既定量のまま維持し、破棄や期待値の緩和は足していない。
+- viewport変更の構造的修正についてレビュー担当・設計担当の合意を統括から受領し、
+  `docs/detached-rework-plan.md` §11先頭へ記録した。vendorは変更しない。
+
+### 実装
+
+- `MenuWheelInput::input_hook` はROOT入力だけを扱う。前のROOT passで記録した各メニューの可視rect
+  （scrollbar込み）・深さ・stride・offset・passを使い、batch末尾のinteract位置を含む最も深い対象を選ぶ。
+  PointerMoved／PointerButtonを反映し、PointerGoneはeguiと同じくそのpassのinteract位置を消さない。
+  popup ID／初期pointer／pass照合は既存のROOT明示APIを使い、hookから暗黙のMemoryやlayer判定は読まない。
+  記録は同じroot popupに属する当該passのものだけを残し、帯のボタンで切り替えた前のsubmenuを宛先に混ぜない。
+- 選んだ対象に向く非zoomのLineのうち軸変換後yが0以外のイベントをraw入力から取り除き、
+  そのy×OS行数×stride（UINT_MAXなら可視1ページ）を
+  pluginの1 pass限りの移動量へまとめる。0行ならイベントだけ取り除いて移動しない。
+  OS値は必要なLine入力で `SPI_GETWHEELSCROLLLINES` を安価に問い合わせる。取得失敗時3行。
+  `Cargo.toml` のwindows 0.61には必要な `Win32_UI_WindowsAndMessaging` が既にあり、変更不要。
+- 宛先の `menu_scroll_area_with_offset` が自分宛ての移動を一度だけ受け取り、`vertical_scroll_offset` へ加算する。
+  候補／再帰submenu／「…」の `MenuScrollState` にrevealやキー送りのoffset要求があれば、その位置を基点にする。
+  要求なしなら前passの実offsetを基点にし、現在の内容高と表示高で範囲内へclampする。
+  Lineを適用するときだけ、記録したScrollArea IDへ既存の `State::stop_vertical_scroll_motion()` を呼び、
+  以前のキーreveal animationが新しい明示offsetを引き戻さないようにする（vendor変更なし）。
+  履歴も同じ入口で適用する。未描画の宛先への移動は次の記録または次のROOT入力で捨て、pass照合でも再適用を防ぐ。
+- 即時適用する縦Lineがegui入力の平滑化に入らないので、メニュー用の倍率を持つ `unprocessed_wheel_delta` は作らない。
+  前実装の `show_owned_menu` 後・plugin `on_end_pass`・外部close検出時の `discard_pending_scroll` はすべて削除した。
+  閉鎖の確定処理をAppの描画順へ追加する必要もなく、app.rs／update_phases.rsは変更していない。
+- Point入力（その既存の平滑化残量を含む）、軸変換後y=0のLine、zoom修飾つき、メニュー外のwheelはeguiへそのまま渡す。
+  既存の `consume_popup_wheel_input` による当該passの背面遮断は維持。一覧本体や他のScrollAreaは変更しない。
+- 割り切り: 場所欄メニューに別layer（表示中に出たmodal等）が重なる場所のLine wheelもメニュー宛てとして扱う。
+
+### 回帰とrunner引き継ぎ
+
+以下はテスト定義で、今回のコンパイル／実行結果ではない。OS値は注入し、実際のoffsetで検査する。
+
+- `breadcrumb_menu_line_wheel_uses_injected_rows_or_visible_page`: 0/1/3/7行とpage、7行はscrollbar上。
+  入力passで全量が動き、45pass後もoffsetが変わらないことを追加検査。
+- `breadcrumb_history_wheel_uses_os_rows_or_page_and_preserves_points`: 履歴の6行／page／Point。Lineの即時適用も検査。
+- 維持: `breadcrumb_menu_point_wheel_is_independent_of_os_lines`、
+  `breadcrumb_menu_line_wheel_uses_root_after_deferred_viewport_pass`、
+  `breadcrumb_menu_line_wheel_uses_final_batch_pointer_before_or_after_wheel`、
+  `breadcrumb_menu_page_wheel_uses_final_nested_target_for_whole_batch`、
+  `breadcrumb_menu_line_wheel_only_scrolls_hovered_nested_menu`、
+  `breadcrumb_overflow_line_wheel_uses_rows_and_keeps_point_input_in_mixed_batch`。
+- 新規: `breadcrumb_menu_line_wheel_preserves_reveal_and_clamps`（reveal基点・上下端clamp）、
+  `breadcrumb_history_line_wheel_cancels_pending_reveal_animation`（履歴のキーrevealからLineへの切替）、
+  `breadcrumb_menu_line_wheel_overlapping_submenu_uses_deepest_target`（実際に重なる親子）、
+  `breadcrumb_menus_hidden_with_pointer_move_preserve_fresh_background_wheel`（3メニュー×新wheelの有無。
+  非表示・旧メニュー外への移動・新Lineを同じRawInputに置き、背面の移動0／egui既定量を検査）、
+  `breadcrumb_menu_unshown_line_movement_is_not_replayed_after_reopen`（未適用の宛先消滅）、
+  `breadcrumb_menu_zoom_wheel_stays_with_egui`（zoomを保ちメニューのoffsetは0）。
+- 置換: `breadcrumb_menus_discard_page_wheel_tail_on_all_close_routes` →
+  `breadcrumb_menus_line_wheel_leaves_no_tail_on_all_close_routes`。
+  候補／祖先／履歴×選択／Esc／外側クリック／toggle／別メニュー／場所移動／帯非表示は維持。
+  全pageの即時移動と入力状態コピーの残量0、閉鎖後の背面offset 0、新しいPoint入力の通過を検査する。
+  `breadcrumb_menu_opt_ins_do_not_change_ordinary_menu_tooltips_or_wheel` →
+  `breadcrumb_menu_wheel_does_not_change_ordinary_menu_wheel`（通常メニューはegui既定量）。
+- 削除: `breadcrumb_menu_folder_tooltip_waits_for_delay_with_submenu_open`、
+  `breadcrumb_menu_leaf_tooltip_after_leaving_open_sibling_submenu`、
+  `breadcrumb_overflow_truncated_row_tooltip_has_no_default_popup_gate`、上記通常メニュー試験のtooltip部分と専用時刻helper。
+  vendorの追加APIとmemory単体回帰は統括による復元で今回差分から外れている。
+
+runner filterは本体 `address_breadcrumb::tests::` と `ui_history_field::breadcrumb_button_tests::`。
+今回の担当変更は `src/ui_main/address_breadcrumb.rs`、`src/ui_history_field.rs`、本引き継ぎ、
+`docs/coding-conventions.md` と `docs/detached-rework-plan.md` §11。vendor／PNG／backlogは編集しない。
+cargo・ビルド・テスト・commitは依頼どおり未実行。前実装のrunner結果は新しい即時適用の成功証拠には使わない。
+直接rustfmtとそのcheck、`git diff --check`、UIグリフ検査（危険グリフ0件）は確認済み。
+
 ## 追補: side_popupの行揃え／gapをegui既定へ戻す
 
 - 統括からstage 6のegui section1999 2/2・egui-ime 36/36・関連lib 205/205・ui_snapshot 302（submenu_lightのみ変更）・warning gate成功を受領。PNGで判明した親子行の約7pxのずれと横gapを追加修正した。今回の差分の結果ではない。共有runner生成PNGは変更しない。
