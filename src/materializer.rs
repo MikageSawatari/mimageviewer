@@ -2135,8 +2135,9 @@ mod tests {
     fn ai_colorize_materializer_keeps_sana_only_materials_and_resolved_availability() {
         use crate::ai::sana_colorize::service::{Admission, ClosedReason, TicketState};
         let app = crate::app::setup_app_for_test();
-        let (service, _ticket) =
-            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Cancelled);
+        let (service, _ticket) = crate::ai::sana_colorize::service::test_ticket_for_test(
+            TicketState::Cancelled(Admission::Closed(ClosedReason::NotInstalled)),
+        );
         service.set_admission(Admission::Closed(ClosedReason::NotInstalled));
         let mut context = page_edit_context(ai_colorize_params(), Default::default(), false);
         context.ai_materials = Some(crate::books::BookAiMaterials {
@@ -2207,8 +2208,9 @@ mod tests {
 
     fn ai_colorize_ready_edits() -> LoadedPageEdits {
         use crate::ai::sana_colorize::service::{Admission, ClosedReason, TicketState};
-        let (service, _ticket) =
-            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Cancelled);
+        let (service, _ticket) = crate::ai::sana_colorize::service::test_ticket_for_test(
+            TicketState::Cancelled(Admission::Closed(ClosedReason::NotInstalled)),
+        );
         let mut edits = loaded_stage(crate::bake_stage::BakeStage::DisplayAdjust);
         edits.snapshot.params = ai_colorize_params();
         edits.snapshot.ai_colorize = Some(
@@ -2325,8 +2327,9 @@ mod tests {
         };
         assert!(!ai_colorize_output_reusable(&edits.snapshot, skipped));
         use crate::ai::sana_colorize::service::{Admission, ClosedReason, TicketState};
-        let (service, _ticket) =
-            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Cancelled);
+        let (service, _ticket) = crate::ai::sana_colorize::service::test_ticket_for_test(
+            TicketState::Cancelled(Admission::Closed(ClosedReason::NotInstalled)),
+        );
         service.set_admission(Admission::Closed(ClosedReason::NotInstalled));
         edits.snapshot.ai_colorize = Some(
             crate::books::BookAiColorizeSnapshot::preparing(Some(service))
