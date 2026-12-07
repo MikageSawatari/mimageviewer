@@ -2870,17 +2870,48 @@ fn presentation_prepare_must_wait_for_frame(
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn wait_for_placement_transition_control(
     receiver: &NativeCommandReceiver,
+    pump: &native_window_pump::NativeWindowPumpRenderClient,
+    deferred_lifecycle: &mut std::collections::VecDeque<native_window_pump::PumpLifecycleEvent>,
     deferred: &mut std::collections::VecDeque<NativeVideoOutputCommand>,
     request_id: u64,
     generation: u64,
     retire_phase: bool,
     cancel: &AtomicBool,
-) -> Result<PlacementTransitionControl, String> {
+) -> Result<PlacementTransitionControl, NativeOutputExit> {
+    wait_for_placement_transition_control_with(
+        || receiver.drain(),
+        |timeout| pump.recv_lifecycle_timeout(timeout),
+        deferred_lifecycle,
+        deferred,
+        request_id,
+        generation,
+        retire_phase,
+        cancel,
+    )
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn wait_for_placement_transition_control_with(
+    mut drain: impl FnMut() -> Vec<NativeVideoOutputCommand>,
+    mut recv: impl FnMut(std::time::Duration) -> NativeLifecycleReceive,
+    deferred_lifecycle: &mut std::collections::VecDeque<native_window_pump::PumpLifecycleEvent>,
+    deferred: &mut std::collections::VecDeque<NativeVideoOutputCommand>,
+    request_id: u64,
+    generation: u64,
+    retire_phase: bool,
+    cancel: &AtomicBool,
+) -> Result<PlacementTransitionControl, NativeOutputExit> {
     loop {
-        if cancel.load(Ordering::Acquire) {
-            return Err("native presentation transition cancelled".to_string());
+        while let Some(event) =
+            receive_native_output_lifecycle(cancel, || recv(std::time::Duration::ZERO))?
+        {
+            // This command wait used to leave lifecycle events for the loop.
+            // Preserve nonterminals (especially Detached) for that same consumer.
+            deferred_lifecycle.push_back(event);
         }
         // 先に手元の保留分を見る。同じ batch の後半がここへ回っていることがあり、
         // receiver だけを見ていると、既に届いている control を待ち続ける。
@@ -2890,7 +2921,7 @@ fn wait_for_placement_transition_control(
             return Ok(control);
         }
         if let Some(control) = consume_placement_transition_batch(
-            receiver.drain(),
+            drain(),
             deferred,
             request_id,
             generation,
@@ -3545,22 +3576,8 @@ impl NativeVideoOutput {
                         render_requested_source_epoch,
                     )
                 }));
-                let error = match result {
-                    Ok(Ok(())) => return,
-                    Ok(Err(err)) => {
-                        thread_faulted.store(true, Ordering::Release);
-                        err
-                    }
-                    Err(payload) => {
-                        thread_faulted.store(true, Ordering::Release);
-                        format!(
-                            "native video render thread panicked: {}",
-                            native_video_panic_detail(payload.as_ref())
-                        )
-                    }
-                };
-                {
-                    let err = error;
+                finish_native_render_thread(result, |err| {
+                    thread_faulted.store(true, Ordering::Release);
                     crate::logger::log(format!("[native-video] presenter stopped: {err}"));
                     if let Ok(mut slot) = thread_init_error.lock() {
                         if slot.is_none() {
@@ -3568,7 +3585,7 @@ impl NativeVideoOutput {
                         }
                     }
                     pump_render.render_fault(u64::MAX - 1, err);
-                }
+                });
             }) {
             Ok(render) => render,
             Err(err) => {
@@ -5774,17 +5791,16 @@ fn window_event_belongs_to_generation(
 
 #[cfg(windows)]
 fn wait_for_native_window_attach(
-    pump: &native_window_pump::NativeWindowPumpRenderClient,
+    mut recv: impl FnMut(std::time::Duration) -> NativeLifecycleReceive,
     request: u64,
     epoch: u64,
     cancel: &AtomicBool,
-) -> Result<NativeWindowAttach, String> {
+) -> Result<NativeWindowAttach, NativeOutputExit> {
     loop {
-        if cancel.load(Ordering::Acquire) {
-            return Err("native window attach cancelled".to_string());
-        }
-        match pump.recv_lifecycle_timeout(std::time::Duration::from_millis(10)) {
-            Ok(native_window_pump::PumpLifecycleEvent::Attach {
+        match receive_native_output_lifecycle(cancel, || {
+            recv(std::time::Duration::from_millis(10))
+        })? {
+            Some(native_window_pump::PumpLifecycleEvent::Attach {
                 request: actual_request,
                 epoch: actual_epoch,
                 targets,
@@ -5803,51 +5819,32 @@ fn wait_for_native_window_attach(
                     presenter_hwnd,
                 });
             }
-            Ok(native_window_pump::PumpLifecycleEvent::Fault { message, .. }) => {
-                return Err(message);
-            }
-            Ok(native_window_pump::PumpLifecycleEvent::Shutdown) => {
-                return Err("native window pump shut down during attach".to_string());
-            }
-            Ok(_) | Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
-                return Err("native window pump disconnected during attach".to_string());
-            }
+            Some(_) | None => {}
         }
     }
 }
 
 #[cfg(windows)]
 fn wait_for_native_window_published(
-    pump: &native_window_pump::NativeWindowPumpRenderClient,
+    mut recv: impl FnMut(std::time::Duration) -> NativeLifecycleReceive,
     request: u64,
     epoch: u64,
     cancel: &AtomicBool,
     mut startup_timeline: Option<&mut native_startup_timeline::NativeStartupTimeline>,
-) -> Result<(), String> {
+) -> Result<(), NativeOutputExit> {
     loop {
-        if cancel.load(Ordering::Acquire) {
-            return Err("native window publish cancelled".to_string());
-        }
-        match pump.recv_lifecycle_timeout(std::time::Duration::from_millis(10)) {
-            Ok(native_window_pump::PumpLifecycleEvent::Published {
+        match receive_native_output_lifecycle(cancel, || {
+            recv(std::time::Duration::from_millis(10))
+        })? {
+            Some(native_window_pump::PumpLifecycleEvent::Published {
                 request: actual_request,
                 epoch: actual_epoch,
             }) if actual_request == request && actual_epoch == epoch => return Ok(()),
-            Ok(native_window_pump::PumpLifecycleEvent::Fault { message, .. }) => {
-                return Err(message);
-            }
-            Ok(native_window_pump::PumpLifecycleEvent::Shutdown) => {
-                return Err("native window pump shut down during publish".to_string());
-            }
-            Ok(_) => {}
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+            Some(_) => {}
+            None => {
                 if let Some(timeline) = startup_timeline.as_deref_mut() {
                     timeline.checkpoint();
                 }
-            }
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
-                return Err("native window pump disconnected during publish".to_string());
             }
         }
     }
@@ -5855,60 +5852,40 @@ fn wait_for_native_window_published(
 
 #[cfg(windows)]
 fn wait_for_native_window_resize(
-    pump: &native_window_pump::NativeWindowPumpRenderClient,
+    mut recv: impl FnMut(std::time::Duration) -> NativeLifecycleReceive,
     epoch: u64,
     cancel: &AtomicBool,
-) -> Result<(u32, u32), String> {
+) -> Result<(u32, u32), NativeOutputExit> {
     loop {
-        if cancel.load(Ordering::Acquire) {
-            return Err("native window resize cancelled".to_string());
-        }
-        match pump.recv_lifecycle_timeout(std::time::Duration::from_millis(10)) {
-            Ok(native_window_pump::PumpLifecycleEvent::Resized {
+        match receive_native_output_lifecycle(cancel, || {
+            recv(std::time::Duration::from_millis(10))
+        })? {
+            Some(native_window_pump::PumpLifecycleEvent::Resized {
                 epoch: actual_epoch,
                 width,
                 height,
             }) if actual_epoch == epoch => return Ok((width, height)),
-            Ok(native_window_pump::PumpLifecycleEvent::Fault { message, .. }) => {
-                return Err(message);
-            }
-            Ok(native_window_pump::PumpLifecycleEvent::Shutdown) => {
-                return Err("native window pump shut down during resize".to_string());
-            }
-            Ok(_) | Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
-                return Err("native window pump disconnected during resize".to_string());
-            }
+            Some(_) | None => {}
         }
     }
 }
 
 #[cfg(windows)]
 fn wait_for_native_window_visibility(
-    pump: &native_window_pump::NativeWindowPumpRenderClient,
+    mut recv: impl FnMut(std::time::Duration) -> NativeLifecycleReceive,
     epoch: u64,
     visible: bool,
     cancel: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<(), NativeOutputExit> {
     loop {
-        if cancel.load(Ordering::Acquire) {
-            return Err("native window visibility cancelled".to_string());
-        }
-        match pump.recv_lifecycle_timeout(std::time::Duration::from_millis(10)) {
-            Ok(native_window_pump::PumpLifecycleEvent::VisibilityApplied {
+        match receive_native_output_lifecycle(cancel, || {
+            recv(std::time::Duration::from_millis(10))
+        })? {
+            Some(native_window_pump::PumpLifecycleEvent::VisibilityApplied {
                 epoch: actual_epoch,
                 visible: actual_visible,
             }) if actual_epoch == epoch && actual_visible == visible => return Ok(()),
-            Ok(native_window_pump::PumpLifecycleEvent::Fault { request, message }) => {
-                return Err(format!("window request {request} failed: {message}"));
-            }
-            Ok(native_window_pump::PumpLifecycleEvent::Shutdown) => {
-                return Err("native window pump shut down during visibility".to_string());
-            }
-            Ok(_) | Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
-                return Err("native window pump disconnected during visibility".to_string());
-            }
+            Some(_) | None => {}
         }
     }
 }
@@ -6466,14 +6443,19 @@ mod native_initial_startup_tests {
             lease.frames.presentation,
             FramePresentationState::Visible { fence: 7, .. }
         ));
-        // Fence 7 has not completed. Observe cancellation before entering the
-        // Published wait, then use the production result boundary before release.
-        cancel.store(true, Ordering::Release);
-        let result: Result<(), NativeInitialStartupError> = if cancel.load(Ordering::Acquire) {
-            Err(NativeInitialStartupError::Cancelled)
-        } else {
-            unreachable!()
-        };
+        // Cancel inside the actual Published receive, before any readiness is
+        // published and while the submitted frame's copy lease is still owned.
+        timeline.enter(native_startup_timeline::StartupStage::WindowPublished);
+        let result = wait_for_native_window_published(
+            |_| {
+                cancel.store(true, Ordering::Release);
+                Err(crossbeam_channel::RecvTimeoutError::Timeout)
+            },
+            1,
+            1,
+            &cancel,
+            Some(&mut timeline),
+        );
         drop(completion);
         let result = finish_native_initial_startup(
             (),
@@ -6496,6 +6478,10 @@ mod native_initial_startup_tests {
         );
         publication.assert_unpublished();
         assert!(timeline.is_pending_for_test());
+        timeline.finish_stopped_for_test(|result, reason| {
+            assert_eq!((result, reason), ("stopped", "wait_window_published"));
+        });
+        assert!(!timeline.is_pending_for_test());
         assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 0);
         assert!(f64::from_bits(source.last_displayed_pts_bits.load(Ordering::Acquire)).is_nan());
         assert!(source.first_frame_event_last_epoch.is_none());
@@ -6683,7 +6669,7 @@ mod native_initial_startup_tests {
                 Ok((prime_outcome(), None))
             },
         );
-        assert!(matches!(&result, Err(NativeInitialStartupError::Cancelled)));
+        assert!(matches!(&result, Err(NativeOutputExit::Stopped)));
         assert_eq!(frames.frame().unwrap().pts_secs, 1.0);
         let order = Mutex::new(Vec::new());
         let run_result = finish_native_initial_startup(
@@ -6715,8 +6701,19 @@ mod native_initial_startup_tests {
     #[cfg(windows)]
     #[test]
     fn native_initial_startup_pump_wait_error_is_not_cancellation() {
-        let error = "native window publish cancelled".to_string();
-        let result: Result<(), NativeInitialStartupError> = Err(error.clone().into());
+        let error = "actual pump failure".to_string();
+        let result = wait_for_native_window_published(
+            |_| {
+                Ok(native_window_pump::PumpLifecycleEvent::Fault {
+                    request: 1,
+                    message: error.clone(),
+                })
+            },
+            1,
+            1,
+            &AtomicBool::new(false),
+            None,
+        );
         let order = Mutex::new(Vec::new());
         let result = finish_native_initial_startup(
             (),
@@ -6724,7 +6721,12 @@ mod native_initial_startup_tests {
             || order.lock().unwrap().push("shutdown"),
             |_| order.lock().unwrap().push("detach"),
         );
-        assert_eq!(result, Err(error));
+        assert_eq!(
+            result,
+            Err(NativeOutputExit::Failed(format!(
+                "window request 1 failed: {error}"
+            )))
+        );
         assert_eq!(*order.lock().unwrap(), vec!["detach"]);
     }
 
@@ -7639,37 +7641,119 @@ fn discard_failed_native_present(frame: VideoFrame, error: &str) {
 }
 
 #[cfg(windows)]
-#[derive(Debug)]
-enum NativeInitialStartupError {
-    Cancelled,
+#[derive(Debug, PartialEq, Eq)]
+enum NativeOutputExit {
+    Stopped,
     Failed(String),
 }
 
 #[cfg(windows)]
-impl From<String> for NativeInitialStartupError {
+impl From<String> for NativeOutputExit {
     fn from(error: String) -> Self {
         Self::Failed(error)
     }
 }
 
-/// Every fallible initial-open step after prime returns through this boundary.
+/// The single output-exit classification for every pump termination boundary.
+#[cfg(windows)]
+impl From<native_window_pump::PumpBoundaryError> for NativeOutputExit {
+    fn from(error: native_window_pump::PumpBoundaryError) -> Self {
+        match error {
+            native_window_pump::PumpBoundaryError::PumpTerminated => Self::Stopped,
+            native_window_pump::PumpBoundaryError::ControlQueueFull => {
+                Self::Failed("native window pump control queue unavailable".to_string())
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+type NativeLifecycleReceive =
+    Result<native_window_pump::PumpLifecycleEvent, crossbeam_channel::RecvTimeoutError>;
+
+#[cfg(windows)]
+fn check_native_output_cancel(cancel: &AtomicBool) -> Result<(), NativeOutputExit> {
+    if cancel.load(Ordering::Acquire) {
+        Err(NativeOutputExit::Stopped)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod native_output_cancel_tests;
+
+/// Used by every wait and the loop drain. No error text participates in classification.
+#[cfg(windows)]
+fn receive_native_output_lifecycle(
+    cancel: &AtomicBool,
+    recv: impl FnOnce() -> NativeLifecycleReceive,
+) -> Result<Option<native_window_pump::PumpLifecycleEvent>, NativeOutputExit> {
+    check_native_output_cancel(cancel)?;
+    let received = recv();
+    check_native_output_cancel(cancel)?;
+    match received {
+        Ok(native_window_pump::PumpLifecycleEvent::Shutdown)
+        | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+            Err(native_window_pump::PumpBoundaryError::PumpTerminated.into())
+        }
+        Ok(native_window_pump::PumpLifecycleEvent::Fault { request, message }) => {
+            Err(format!("window request {request} failed: {message}").into())
+        }
+        Ok(event) => Ok(Some(event)),
+        Err(crossbeam_channel::RecvTimeoutError::Timeout) => Ok(None),
+    }
+}
+
+/// Only normal stops enter the original loop tail. Failed keeps its old Drop path.
+#[cfg(windows)]
+fn finish_native_output_loop(
+    result: Result<(), NativeOutputExit>,
+    cleanup: impl FnOnce(),
+) -> Result<(), NativeOutputExit> {
+    match result {
+        Ok(()) | Err(NativeOutputExit::Stopped) => {
+            cleanup();
+            Ok(())
+        }
+        Err(error @ NativeOutputExit::Failed(_)) => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn finish_native_render_thread(
+    result: std::thread::Result<Result<(), NativeOutputExit>>,
+    report_fault: impl FnOnce(String),
+) {
+    let error = match result {
+        Ok(Ok(())) | Ok(Err(NativeOutputExit::Stopped)) => return,
+        Ok(Err(NativeOutputExit::Failed(error))) => error,
+        Err(payload) => format!(
+            "native video render thread panicked: {}",
+            native_video_panic_detail(payload.as_ref())
+        ),
+    };
+    report_fault(error);
+}
+
+/// Initial boundaries share this cleanup, including a unit owner before core creation.
 /// On early exit the core is detached while the caller owns all copy leases.
 /// Explicit cancellation shuts down normally; existing pump errors stay errors.
 #[cfg(windows)]
 fn finish_native_initial_startup<P, T>(
     presenter: P,
-    result: Result<T, NativeInitialStartupError>,
+    result: Result<T, NativeOutputExit>,
     shutdown: impl FnOnce(),
     detach: impl FnOnce(P),
-) -> Result<Option<(P, T)>, String> {
+) -> Result<Option<(P, T)>, NativeOutputExit> {
     match result {
         Ok(value) => Ok(Some((presenter, value))),
-        Err(NativeInitialStartupError::Cancelled) => {
+        Err(NativeOutputExit::Stopped) => {
             shutdown();
             detach(presenter);
             Ok(None)
         }
-        Err(NativeInitialStartupError::Failed(error)) => {
+        Err(error @ NativeOutputExit::Failed(_)) => {
             detach(presenter);
             Err(error)
         }
@@ -7693,14 +7777,12 @@ fn prime_initial_native_frame(
         &mut NativeFrameOutputContext,
         &VideoFrame,
     ) -> Result<(native_presenter::NativePresentOutcome, Option<u64>), String>,
-) -> Result<Option<NativePresentCompletion>, NativeInitialStartupError> {
+) -> Result<Option<NativePresentCompletion>, NativeOutputExit> {
     use native_startup_timeline::StartupMilestone;
     use std::time::{Duration, Instant};
 
     loop {
-        if cancel.load(Ordering::Acquire) {
-            return Err(NativeInitialStartupError::Cancelled);
-        }
+        check_native_output_cancel(cancel)?;
         if native_initial_publish_decision(
             false,
             audio_only,
@@ -7741,9 +7823,7 @@ fn prime_initial_native_frame(
         } else {
             None
         };
-        if cancel.load(Ordering::Acquire) {
-            return Err(NativeInitialStartupError::Cancelled);
-        }
+        check_native_output_cancel(cancel)?;
         // Decoded EOS is published after the final enqueue. A disconnected
         // channel also covers decoder errors already visible to this consumer.
         let video_ended = native_initial_video_ended(source, disconnected);
@@ -7787,7 +7867,7 @@ fn run_native_video_output(
     health: Arc<native_window_health::NativeWindowHealth>,
     #[cfg(feature = "test-script")] ui_smoke_output_id: native_ui_smoke::NativeUiSmokeOutputId,
     requested_source_epoch: Arc<AtomicU64>,
-) -> Result<(), String> {
+) -> Result<(), NativeOutputExit> {
     use std::time::{Duration, Instant};
 
     let _com = NativeComApartment::init()?;
@@ -7796,23 +7876,39 @@ fn run_native_video_output(
     let mut cur_generation: u64 = 1;
     let mut next_window_epoch = cur_generation;
     let mut cur_window_request: u64 = 1;
-    window_pump.open(native_window_pump::PumpPlacementRequest {
-        request: cur_window_request,
-        epoch: cur_generation,
-        placement: config.placement,
-        owner_hwnd: config.owner_hwnd,
-        rect: config.rect,
-        activate_on_show: config.activate_on_show,
-        initially_visible: config.initial_visibility.is_visible(),
-    })?;
-    let egui_overlay = native_video_env_flag_enabled("MIV_NATIVE_VIDEO_EGUI_OVERLAY", true);
-    let preparation = native_presenter::NativeRenderPreparation::new(egui_overlay)?;
-    if cancel.load(Ordering::Acquire) {
-        return Err("native window attach cancelled".to_string());
-    }
-    let attach_started = Instant::now();
-    let initial_attach =
-        wait_for_native_window_attach(&window_pump, cur_window_request, cur_generation, &cancel)?;
+    let initial_attach = (|| -> Result<_, NativeOutputExit> {
+        check_native_output_cancel(&cancel)?;
+        window_pump.open(native_window_pump::PumpPlacementRequest {
+            request: cur_window_request,
+            epoch: cur_generation,
+            placement: config.placement,
+            owner_hwnd: config.owner_hwnd,
+            rect: config.rect,
+            activate_on_show: config.activate_on_show,
+            initially_visible: config.initial_visibility.is_visible(),
+        })?;
+        let egui_overlay = native_video_env_flag_enabled("MIV_NATIVE_VIDEO_EGUI_OVERLAY", true);
+        let preparation = native_presenter::NativeRenderPreparation::new(egui_overlay)?;
+        check_native_output_cancel(&cancel)?;
+        let attach_started = Instant::now();
+        let initial_attach = wait_for_native_window_attach(
+            |timeout| window_pump.recv_lifecycle_timeout(timeout),
+            cur_window_request,
+            cur_generation,
+            &cancel,
+        )?;
+        Ok((egui_overlay, preparation, initial_attach, attach_started))
+    })();
+    let Some(((), (egui_overlay, preparation, initial_attach, attach_started))) =
+        finish_native_initial_startup(
+            (),
+            initial_attach,
+            || window_pump.shutdown(cur_window_request.saturating_add(1)),
+            |()| {},
+        )?
+    else {
+        return Ok(());
+    };
     let (new_presenter, topology, startup_window_intents) =
         crate::video::native_presenter::NativeRenderCore::new_with_preparation(
             crate::video::native_presenter::NativeRenderConfig {
@@ -7847,13 +7943,20 @@ fn run_native_video_output(
             Some(preparation),
             attach_started.elapsed().as_secs_f64() * 1000.0,
         )?;
-    let mut presenter = new_presenter;
-    if cancel.load(Ordering::Acquire) {
-        first_presented_out.store(false, Ordering::Release);
-        window_pump.shutdown(cur_window_request.saturating_add(1));
-        presenter.detach();
+    let Some((mut presenter, ())) = finish_native_initial_startup(
+        new_presenter,
+        check_native_output_cancel(&cancel),
+        || {
+            first_presented_out.store(false, Ordering::Release);
+            window_pump.shutdown(cur_window_request.saturating_add(1));
+        },
+        |presenter| {
+            presenter.detach();
+        },
+    )?
+    else {
         return Ok(());
-    }
+    };
     crate::logger::log(format!(
         "[native-video] render initialized placement={} rect=({},{} {}x{}) sync_interval={}",
         config.placement.label(),
@@ -7986,9 +8089,9 @@ fn run_native_video_output(
         ) {
             Ok(outcome) => sync_hud_regions(&window_pump, cur_generation, &presenter, &outcome),
             Err(err) => {
-                return Err(format!(
-                    "[native-video] initial tile overlay render failed: {err}"
-                ));
+                return Err(
+                    format!("[native-video] initial tile overlay render failed: {err}").into(),
+                );
             }
         }
     }
@@ -8012,7 +8115,8 @@ fn run_native_video_output(
             Err(err) => {
                 return Err(format!(
                     "[native-video] initial preparing overlay render failed: {err}"
-                ));
+                )
+                .into());
             }
         }
     }
@@ -8042,7 +8146,7 @@ fn run_native_video_output(
     let mut frame_output = NativeFrameOutputContext::new();
     let mut deferred_transition_commands = std::collections::VecDeque::new();
     let mut desired_scale_apply_due = false;
-    let initial_setup = (|| -> Result<_, NativeInitialStartupError> {
+    let initial_setup = (|| -> Result<_, NativeOutputExit> {
         startup_timeline.enter(StartupStage::InitialPrime);
         let initial_completion = prime_initial_native_frame(
             &mut source,
@@ -8080,9 +8184,7 @@ fn run_native_video_output(
                 submit_native_initial_frame(&mut presenter, frame, config.sync_interval)
             },
         )?;
-        if cancel.load(Ordering::Acquire) {
-            return Err(NativeInitialStartupError::Cancelled);
-        }
+        check_native_output_cancel(&cancel)?;
         startup_timeline.enter(StartupStage::PumpReady);
         window_pump.target_ready(
             cur_window_request,
@@ -8094,15 +8196,13 @@ fn run_native_video_output(
         window_pump.target_commit(cur_window_request, cur_generation, None)?;
         startup_timeline.enter(StartupStage::WindowPublished);
         wait_for_native_window_published(
-            &window_pump,
+            |timeout| window_pump.recv_lifecycle_timeout(timeout),
             cur_window_request,
             cur_generation,
             &cancel,
             Some(&mut startup_timeline),
         )?;
-        if cancel.load(Ordering::Acquire) {
-            return Err(NativeInitialStartupError::Cancelled);
-        }
+        check_native_output_cancel(&cancel)?;
         if let Some(completion) = initial_completion {
             let frame = frame_output
                 .frame()
@@ -8195,6 +8295,7 @@ fn run_native_video_output(
     let mut startup_probe_count = 0_u32;
     let mut native_events = Vec::new();
     let mut native_event_envelopes = Vec::new();
+    let mut deferred_pump_lifecycle = std::collections::VecDeque::new();
     let mouse_seek_trace_enabled = crate::mouse_seek_debug::is_enabled();
     // Inc 7 hidden presenter (動画→音声モード): pump が公開する可視状態を consume policy の
     // 唯一の正本にする。source swap はこの output-lifetime state を交換しない。
@@ -8227,698 +8328,420 @@ fn run_native_video_output(
             );
         }
     }
-    while !cancel.load(Ordering::Acquire) {
-        startup_timeline.enter(StartupStage::LoopPrelude);
-        startup_timeline.mark(StartupMilestone::FirstLoop);
-        if let Some(error) = presenter.take_display_color_failure() {
-            publish_native_display_color_failure(&display_color_failure, error);
-            ui_event_tx.wake_ui();
-        }
-        publish_pending_seek_strip_presentation(
-            &mut presenter,
-            &ui_event_tx,
-            source.source_epoch,
-            cur_generation,
-        );
-        let mut measurement_finished = false;
-        if let Some(measurement) = anime4k_measurement.as_ref() {
-            loop {
-                match measurement.updates.try_recv() {
-                    Ok(
-                        crate::video::native_presenter::NativeAnime4kMeasurementUpdate::Progress {
-                            completed,
-                            point,
-                        },
-                    ) => send_native_output_event(
-                        &ui_event_tx,
-                        source.source_epoch,
-                        NativeVideoOutputEvent::Anime4kMeasurementProgress { completed, point },
-                    ),
-                    Ok(
-                        crate::video::native_presenter::NativeAnime4kMeasurementUpdate::Completed(
-                            result,
-                        ),
-                    ) => {
-                        send_native_output_event(
+    let loop_result = (|| -> Result<(), NativeOutputExit> {
+        while !cancel.load(Ordering::Acquire) {
+            startup_timeline.enter(StartupStage::LoopPrelude);
+            startup_timeline.mark(StartupMilestone::FirstLoop);
+            if let Some(error) = presenter.take_display_color_failure() {
+                publish_native_display_color_failure(&display_color_failure, error);
+                ui_event_tx.wake_ui();
+            }
+            publish_pending_seek_strip_presentation(
+                &mut presenter,
+                &ui_event_tx,
+                source.source_epoch,
+                cur_generation,
+            );
+            let mut measurement_finished = false;
+            if let Some(measurement) = anime4k_measurement.as_ref() {
+                loop {
+                    match measurement.updates.try_recv() {
+                        Ok(
+                            crate::video::native_presenter::NativeAnime4kMeasurementUpdate::Progress {
+                                completed,
+                                point,
+                            },
+                        ) => send_native_output_event(
                             &ui_event_tx,
                             source.source_epoch,
-                            NativeVideoOutputEvent::Anime4kMeasurementCompleted(result),
-                        );
-                        measurement_finished = true;
-                        break;
-                    }
-                    Err(crossbeam_channel::TryRecvError::Empty) => break,
-                    Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                        send_native_output_event(
-                            &ui_event_tx,
-                            source.source_epoch,
-                            NativeVideoOutputEvent::Anime4kMeasurementCompleted(Err(
-                                "Anime4K measurement worker disconnected".to_string(),
-                            )),
-                        );
-                        measurement_finished = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if measurement_finished {
-            anime4k_measurement = None;
-        }
-        // `FirstFrameReady` is what lets the engine leave Buffering after a seek.
-        // The engine event channel can be temporarily full during seek bursts, so
-        // retry instead of treating a failed try_send as delivered.
-        if let Some((epoch, pts)) = source.pending_first_frame_event {
-            let clock_serial = source.clock.current_seek_serial();
-            if epoch < clock_serial {
-                source.pending_first_frame_event = None;
-            } else if try_send_native_first_frame_ready(&source.engine_event_tx, epoch, pts) {
-                source.first_frame_event_last_epoch = Some(epoch);
-                source.pending_first_frame_event = None;
-            }
-        }
-
-        if let Some(observation) = window_pump.take_observation()
-            && observation.epoch == cur_generation
-        {
-            window_observation = observation.value;
-            presenter.set_window_observation(window_observation);
-        }
-        loop {
-            match window_pump.try_recv_lifecycle() {
-                Ok(native_window_pump::PumpLifecycleEvent::Fault { message, .. }) => {
-                    return Err(message);
-                }
-                Ok(native_window_pump::PumpLifecycleEvent::Detached { epoch })
-                    if epoch == cur_generation =>
-                {
-                    presenter.detach();
-                    return Ok(());
-                }
-                Ok(native_window_pump::PumpLifecycleEvent::Shutdown) => {
-                    presenter.detach();
-                    return Ok(());
-                }
-                Ok(_) => {}
-                Err(crossbeam_channel::TryRecvError::Empty) => break,
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    return Err("native window pump lifecycle disconnected".to_string());
-                }
-            }
-        }
-        let now = Instant::now();
-        presenter.diagnostic_boundary(
-            now,
-            source.source_epoch,
-            source.clock.is_playing(),
-            presenter_visibility.is_hidden(),
-        );
-        if crate::perf::is_enabled() {
-            if now.duration_since(last_vram_trace) >= Duration::from_secs(1) {
-                emit_native_vram_trace(
-                    "snapshot",
-                    "native_loop_1hz",
-                    &source,
-                    &presenter,
-                    frame_output.retire_len(),
-                );
-                last_vram_trace = now;
-            }
-            let mut i = 0usize;
-            while i < vram_trace_deadlines.len() {
-                if now >= vram_trace_deadlines[i].0 {
-                    let (_, reason) = vram_trace_deadlines.swap_remove(i);
-                    emit_native_vram_trace(
-                        "deferred",
-                        reason,
-                        &source,
-                        &presenter,
-                        frame_output.retire_len(),
-                    );
-                } else {
-                    i += 1;
-                }
-            }
-        }
-        if pending_navigation_preview_clear_at.is_some_and(|deadline| now >= deadline) {
-            pending_navigation_preview_clear_at = None;
-            presenter.set_overlay_navigation_preview(None);
-            if crate::perf::is_enabled() {
-                crate::perf::event(
-                    "native_presenter",
-                    "navigation_preview_clear",
-                    None,
-                    0,
-                    &[
-                        (
-                            "source_epoch",
-                            serde_json::Value::from(source.source_epoch as i64),
+                            NativeVideoOutputEvent::Anime4kMeasurementProgress { completed, point },
                         ),
-                        (
-                            "delay_ms",
-                            serde_json::Value::from(
-                                NAVIGATION_PREVIEW_CLEAR_DELAY.as_secs_f64() * 1000.0,
+                        Ok(
+                            crate::video::native_presenter::NativeAnime4kMeasurementUpdate::Completed(
+                                result,
                             ),
-                        ),
-                    ],
-                );
-            }
-        }
-        if now < startup_probe_until
-            && now.duration_since(last_startup_probe) >= Duration::from_millis(250)
-        {
-            last_startup_probe = now;
-            startup_probe_count = startup_probe_count.saturating_add(1);
-            let first_presented = first_presented_out.load(Ordering::Acquire);
-            let displayed_seq = source.displayed_frame_seq.load(Ordering::Acquire);
-            let foreground_current_process = window_observation.focus.foreground_is_current_process;
-            let source_queue_len = source.queue.len();
-            let source_video_rx_len = source.video_rx.len();
-            let source_serial = source.clock.current_seek_serial();
-            let source_playing = source.clock.is_playing();
-            let source_seeking = source.clock.is_seeking();
-            crate::logger::log(format!(
-                "[native-video] startup probe #{} elapsed_ms={:.1} first_presented={} displayed_seq={} foreground_current_process={} source_serial={} playing={} seeking={} source_queue_len={} video_rx_len={}",
-                startup_probe_count,
-                now.duration_since(run_started).as_secs_f64() * 1000.0,
-                first_presented,
-                displayed_seq,
-                foreground_current_process,
-                source_serial,
-                source_playing,
-                source_seeking,
-                source_queue_len,
-                source_video_rx_len
-            ));
-            if crate::perf::is_enabled() {
-                crate::perf::event(
-                    "native_presenter",
-                    "startup_probe",
-                    None,
-                    0,
-                    &[
-                        ("probe", serde_json::Value::from(startup_probe_count as i64)),
-                        (
-                            "elapsed_ms",
-                            serde_json::Value::from(
-                                now.duration_since(run_started).as_secs_f64() * 1000.0,
-                            ),
-                        ),
-                        ("first_presented", serde_json::Value::from(first_presented)),
-                        (
-                            "displayed_seq",
-                            serde_json::Value::from(displayed_seq as i64),
-                        ),
-                        (
-                            "foreground_current_process",
-                            serde_json::Value::from(foreground_current_process),
-                        ),
-                        (
-                            "source_serial",
-                            serde_json::Value::from(source_serial as i64),
-                        ),
-                        ("playing", serde_json::Value::from(source_playing)),
-                        ("seeking", serde_json::Value::from(source_seeking)),
-                        (
-                            "source_queue_len",
-                            serde_json::Value::from(source_queue_len as i64),
-                        ),
-                        (
-                            "video_rx_len",
-                            serde_json::Value::from(source_video_rx_len as i64),
-                        ),
-                    ],
-                );
-            }
-        }
-        let perf_visible = perf_overlay_visible.load(Ordering::Acquire);
-        let perf_visibility_changed = presenter.set_overlay_perf_visible(perf_visible);
-        let mut desired_scale_apply_due = false;
-        // **この frame で処理する分は 1 つの queue が持つ。**入れ子の待機もここを見るので、
-        // 待機を始めた時点で残っていた分が、待機からは見えない局所 Vec に取り残されない。
-        // 取り残すと、同じ batch の `[Prepare, Abort]` で Prepare が待機に入り、その待機が
-        // 待っている Abort が手の届かない場所にあって永久に止まる (Codex Q4-1)。
-        // `deferred_transition_commands` は「次の frame へ送る分」専用に残す。
-        startup_timeline.enter(StartupStage::Commands);
-        let mut pending_commands: std::collections::VecDeque<_> =
-            std::mem::take(&mut deferred_transition_commands);
-        command_rx.publish_raise_diagnostics(window_pump);
-        pending_commands.extend(command_rx.drain());
-        while let Some(command) = pending_commands.pop_front() {
-            match command {
-                NativeVideoOutputCommand::SetHoverThumbnail { thumbnail } => {
-                    presenter.set_overlay_hover_thumbnail(thumbnail);
-                }
-                NativeVideoOutputCommand::SetHoverPreviewPinned { pinned } => {
-                    presenter.set_overlay_hover_preview_pinned(pinned);
-                }
-                NativeVideoOutputCommand::SetTimelineMarkers { markers } => {
-                    presenter.set_overlay_timeline_markers(markers);
-                }
-                NativeVideoOutputCommand::SetJumpEntries { entries } => {
-                    presenter.set_overlay_jump_entries(entries);
-                }
-                NativeVideoOutputCommand::SetTranscriptSnapshot { snapshot } => {
-                    cur_transcript_snapshot = snapshot.clone();
-                    presenter.set_overlay_transcript_snapshot(snapshot);
-                }
-                command @ (NativeVideoOutputCommand::SetVideoGrade { .. }
-                | NativeVideoOutputCommand::SetPanoramaPose { .. }
-                | NativeVideoOutputCommand::SetVideoZoomState { .. }
-                | NativeVideoOutputCommand::SetVideoCanvasColor { .. }
-                | NativeVideoOutputCommand::SetDisplayColorTransform { .. }
-                | NativeVideoOutputCommand::SetAnime4kState { .. }
-                | NativeVideoOutputCommand::RequestVideoScaleSettings { .. }
-                | NativeVideoOutputCommand::SetChromeSnapshot { .. }
-                | NativeVideoOutputCommand::SetVideoCompact { .. }
-                | NativeVideoOutputCommand::SetVideoGeometry { .. }
-                | NativeVideoOutputCommand::SetMetadata { .. }
-                | NativeVideoOutputCommand::SetVst3Panel { .. }
-                | NativeVideoOutputCommand::SetTileOverlay { .. }
-                | NativeVideoOutputCommand::SetSeekStrip { .. }) => {
-                    handle_native_frame_visual_state_command(
-                        command,
-                        &mut presenter,
-                        &mut source,
-                        &mut frame_output,
-                        config.sync_interval,
-                        &mut NativeFrameVisualCommandState {
-                            grade: &mut cur_video_grade,
-                            pose: &mut cur_panorama_pose,
-                            zoom: &mut cur_video_zoom_state,
-                            canvas: &mut cur_video_canvas_color,
-                            display_color: &mut cur_display_color_transform,
-                            geometry: &mut cur_video_geometry,
-                            chrome: &mut cur_chrome_policy,
-                            compact: &mut cur_video_compact,
-                            anime4k_status: &mut cur_anime4k_status,
-                            strip: &mut cur_seek_strip,
-                            strip_availability: &mut cur_seek_strip_material_availability,
-                            scale_due: &mut desired_scale_apply_due,
-                        },
-                        &display_color_failure,
-                        &ui_event_tx,
-                    );
-                }
-                NativeVideoOutputCommand::StartAnime4kMeasurement => {
-                    anime4k_measurement = None;
-                    match presenter.start_anime4k_measurement() {
-                        Ok(measurement) => anime4k_measurement = Some(measurement),
-                        Err(error) => {
-                            crate::logger::log(format!(
-                                "[native-video] Anime4K measurement start failed: {error}"
-                            ));
+                        ) => {
                             send_native_output_event(
                                 &ui_event_tx,
                                 source.source_epoch,
-                                NativeVideoOutputEvent::Anime4kMeasurementCompleted(Err(error)),
+                                NativeVideoOutputEvent::Anime4kMeasurementCompleted(result),
                             );
+                            measurement_finished = true;
+                            break;
+                        }
+                        Err(crossbeam_channel::TryRecvError::Empty) => break,
+                        Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                            send_native_output_event(
+                                &ui_event_tx,
+                                source.source_epoch,
+                                NativeVideoOutputEvent::Anime4kMeasurementCompleted(Err(
+                                    "Anime4K measurement worker disconnected".to_string(),
+                                )),
+                            );
+                            measurement_finished = true;
+                            break;
                         }
                     }
                 }
-                NativeVideoOutputCommand::ResetSidePanelSession => {
-                    presenter.reset_overlay_side_panel_session();
+            }
+            if measurement_finished {
+                anime4k_measurement = None;
+            }
+            // `FirstFrameReady` is what lets the engine leave Buffering after a seek.
+            // The engine event channel can be temporarily full during seek bursts, so
+            // retry instead of treating a failed try_send as delivered.
+            if let Some((epoch, pts)) = source.pending_first_frame_event {
+                let clock_serial = source.clock.current_seek_serial();
+                if epoch < clock_serial {
+                    source.pending_first_frame_event = None;
+                } else if try_send_native_first_frame_ready(&source.engine_event_tx, epoch, pts) {
+                    source.first_frame_event_last_epoch = Some(epoch);
+                    source.pending_first_frame_event = None;
                 }
-                NativeVideoOutputCommand::SetLoopEnabled { enabled } => {
-                    cur_loop_enabled = Some(enabled);
-                    presenter.set_overlay_loop_enabled(enabled);
-                }
-                NativeVideoOutputCommand::SetLoopMode { mode } => {
-                    cur_loop_mode = Some(mode);
-                    presenter.set_overlay_loop_mode(mode);
-                }
-                NativeVideoOutputCommand::SetContinuousMode { mode } => {
-                    cur_continuous_mode = Some(mode);
-                    presenter.set_overlay_continuous_mode(mode);
-                }
-                NativeVideoOutputCommand::SetVst3Available { available } => {
-                    cur_vst3_available = available;
-                    presenter.set_overlay_vst3_available(available);
-                }
-                NativeVideoOutputCommand::SetHudDimmed { dimmed } => {
-                    cur_hud_dimmed = dimmed;
-                    presenter.set_overlay_hud_dimmed(dimmed);
-                }
-                NativeVideoOutputCommand::SetTextContrast { contrast } => {
-                    cur_text_contrast = contrast;
-                    presenter.set_overlay_text_contrast(contrast);
-                }
-                NativeVideoOutputCommand::SetChecked { checked } => {
-                    cur_checked = checked;
-                    presenter.set_overlay_checked(checked);
-                }
-                NativeVideoOutputCommand::SetPlaybackStatus {
-                    first_frame_presented,
-                    error,
-                    prep_status,
-                } => {
-                    // Playback status is driven from the UI thread and can lag behind
-                    // a queued SwitchSource command. During deferred wheel navigation
-                    // the shared NativeVideoOutput may still report the previous
-                    // source as presented until the presenter thread consumes
-                    // SwitchSource, so clearing the navigation preview here can expose
-                    // the previous video frame for one compositor pass. Keep preview
-                    // lifetime tied to the actual present path; errors still clear it
-                    // so the failure HUD can be seen.
-                    if error.is_some() {
-                        pending_navigation_preview_clear_at = None;
-                        presenter.set_overlay_navigation_preview(None);
+            }
+
+            if let Some(observation) = window_pump.take_observation()
+                && observation.epoch == cur_generation
+            {
+                window_observation = observation.value;
+                presenter.set_window_observation(window_observation);
+            }
+            loop {
+                match receive_native_output_lifecycle(&cancel, || {
+                    if let Some(event) = deferred_pump_lifecycle.pop_front() {
+                        return Ok(event);
                     }
-                    presenter.set_overlay_playback_status(
+                    window_pump
+                        .try_recv_lifecycle()
+                        .map_err(|error| match error {
+                            crossbeam_channel::TryRecvError::Empty => {
+                                crossbeam_channel::RecvTimeoutError::Timeout
+                            }
+                            crossbeam_channel::TryRecvError::Disconnected => {
+                                crossbeam_channel::RecvTimeoutError::Disconnected
+                            }
+                        })
+                })? {
+                    Some(native_window_pump::PumpLifecycleEvent::Detached { epoch })
+                        if epoch == cur_generation =>
+                    {
+                        // Preserve normal termination, sharing the full stop cleanup.
+                        return Err(NativeOutputExit::Stopped);
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+            let now = Instant::now();
+            presenter.diagnostic_boundary(
+                now,
+                source.source_epoch,
+                source.clock.is_playing(),
+                presenter_visibility.is_hidden(),
+            );
+            if crate::perf::is_enabled() {
+                if now.duration_since(last_vram_trace) >= Duration::from_secs(1) {
+                    emit_native_vram_trace(
+                        "snapshot",
+                        "native_loop_1hz",
+                        &source,
+                        &presenter,
+                        frame_output.retire_len(),
+                    );
+                    last_vram_trace = now;
+                }
+                let mut i = 0usize;
+                while i < vram_trace_deadlines.len() {
+                    if now >= vram_trace_deadlines[i].0 {
+                        let (_, reason) = vram_trace_deadlines.swap_remove(i);
+                        emit_native_vram_trace(
+                            "deferred",
+                            reason,
+                            &source,
+                            &presenter,
+                            frame_output.retire_len(),
+                        );
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            if pending_navigation_preview_clear_at.is_some_and(|deadline| now >= deadline) {
+                pending_navigation_preview_clear_at = None;
+                presenter.set_overlay_navigation_preview(None);
+                if crate::perf::is_enabled() {
+                    crate::perf::event(
+                        "native_presenter",
+                        "navigation_preview_clear",
+                        None,
+                        0,
+                        &[
+                            (
+                                "source_epoch",
+                                serde_json::Value::from(source.source_epoch as i64),
+                            ),
+                            (
+                                "delay_ms",
+                                serde_json::Value::from(
+                                    NAVIGATION_PREVIEW_CLEAR_DELAY.as_secs_f64() * 1000.0,
+                                ),
+                            ),
+                        ],
+                    );
+                }
+            }
+            if now < startup_probe_until
+                && now.duration_since(last_startup_probe) >= Duration::from_millis(250)
+            {
+                last_startup_probe = now;
+                startup_probe_count = startup_probe_count.saturating_add(1);
+                let first_presented = first_presented_out.load(Ordering::Acquire);
+                let displayed_seq = source.displayed_frame_seq.load(Ordering::Acquire);
+                let foreground_current_process =
+                    window_observation.focus.foreground_is_current_process;
+                let source_queue_len = source.queue.len();
+                let source_video_rx_len = source.video_rx.len();
+                let source_serial = source.clock.current_seek_serial();
+                let source_playing = source.clock.is_playing();
+                let source_seeking = source.clock.is_seeking();
+                crate::logger::log(format!(
+                    "[native-video] startup probe #{} elapsed_ms={:.1} first_presented={} displayed_seq={} foreground_current_process={} source_serial={} playing={} seeking={} source_queue_len={} video_rx_len={}",
+                    startup_probe_count,
+                    now.duration_since(run_started).as_secs_f64() * 1000.0,
+                    first_presented,
+                    displayed_seq,
+                    foreground_current_process,
+                    source_serial,
+                    source_playing,
+                    source_seeking,
+                    source_queue_len,
+                    source_video_rx_len
+                ));
+                if crate::perf::is_enabled() {
+                    crate::perf::event(
+                        "native_presenter",
+                        "startup_probe",
+                        None,
+                        0,
+                        &[
+                            ("probe", serde_json::Value::from(startup_probe_count as i64)),
+                            (
+                                "elapsed_ms",
+                                serde_json::Value::from(
+                                    now.duration_since(run_started).as_secs_f64() * 1000.0,
+                                ),
+                            ),
+                            ("first_presented", serde_json::Value::from(first_presented)),
+                            (
+                                "displayed_seq",
+                                serde_json::Value::from(displayed_seq as i64),
+                            ),
+                            (
+                                "foreground_current_process",
+                                serde_json::Value::from(foreground_current_process),
+                            ),
+                            (
+                                "source_serial",
+                                serde_json::Value::from(source_serial as i64),
+                            ),
+                            ("playing", serde_json::Value::from(source_playing)),
+                            ("seeking", serde_json::Value::from(source_seeking)),
+                            (
+                                "source_queue_len",
+                                serde_json::Value::from(source_queue_len as i64),
+                            ),
+                            (
+                                "video_rx_len",
+                                serde_json::Value::from(source_video_rx_len as i64),
+                            ),
+                        ],
+                    );
+                }
+            }
+            let perf_visible = perf_overlay_visible.load(Ordering::Acquire);
+            let perf_visibility_changed = presenter.set_overlay_perf_visible(perf_visible);
+            let mut desired_scale_apply_due = false;
+            // **この frame で処理する分は 1 つの queue が持つ。**入れ子の待機もここを見るので、
+            // 待機を始めた時点で残っていた分が、待機からは見えない局所 Vec に取り残されない。
+            // 取り残すと、同じ batch の `[Prepare, Abort]` で Prepare が待機に入り、その待機が
+            // 待っている Abort が手の届かない場所にあって永久に止まる (Codex Q4-1)。
+            // `deferred_transition_commands` は「次の frame へ送る分」専用に残す。
+            startup_timeline.enter(StartupStage::Commands);
+            let mut pending_commands: std::collections::VecDeque<_> =
+                std::mem::take(&mut deferred_transition_commands);
+            command_rx.publish_raise_diagnostics(window_pump);
+            pending_commands.extend(command_rx.drain());
+            while let Some(command) = pending_commands.pop_front() {
+                match command {
+                    NativeVideoOutputCommand::SetHoverThumbnail { thumbnail } => {
+                        presenter.set_overlay_hover_thumbnail(thumbnail);
+                    }
+                    NativeVideoOutputCommand::SetHoverPreviewPinned { pinned } => {
+                        presenter.set_overlay_hover_preview_pinned(pinned);
+                    }
+                    NativeVideoOutputCommand::SetTimelineMarkers { markers } => {
+                        presenter.set_overlay_timeline_markers(markers);
+                    }
+                    NativeVideoOutputCommand::SetJumpEntries { entries } => {
+                        presenter.set_overlay_jump_entries(entries);
+                    }
+                    NativeVideoOutputCommand::SetTranscriptSnapshot { snapshot } => {
+                        cur_transcript_snapshot = snapshot.clone();
+                        presenter.set_overlay_transcript_snapshot(snapshot);
+                    }
+                    command @ (NativeVideoOutputCommand::SetVideoGrade { .. }
+                    | NativeVideoOutputCommand::SetPanoramaPose { .. }
+                    | NativeVideoOutputCommand::SetVideoZoomState { .. }
+                    | NativeVideoOutputCommand::SetVideoCanvasColor { .. }
+                    | NativeVideoOutputCommand::SetDisplayColorTransform { .. }
+                    | NativeVideoOutputCommand::SetAnime4kState { .. }
+                    | NativeVideoOutputCommand::RequestVideoScaleSettings { .. }
+                    | NativeVideoOutputCommand::SetChromeSnapshot { .. }
+                    | NativeVideoOutputCommand::SetVideoCompact { .. }
+                    | NativeVideoOutputCommand::SetVideoGeometry { .. }
+                    | NativeVideoOutputCommand::SetMetadata { .. }
+                    | NativeVideoOutputCommand::SetVst3Panel { .. }
+                    | NativeVideoOutputCommand::SetTileOverlay { .. }
+                    | NativeVideoOutputCommand::SetSeekStrip { .. }) => {
+                        handle_native_frame_visual_state_command(
+                            command,
+                            &mut presenter,
+                            &mut source,
+                            &mut frame_output,
+                            config.sync_interval,
+                            &mut NativeFrameVisualCommandState {
+                                grade: &mut cur_video_grade,
+                                pose: &mut cur_panorama_pose,
+                                zoom: &mut cur_video_zoom_state,
+                                canvas: &mut cur_video_canvas_color,
+                                display_color: &mut cur_display_color_transform,
+                                geometry: &mut cur_video_geometry,
+                                chrome: &mut cur_chrome_policy,
+                                compact: &mut cur_video_compact,
+                                anime4k_status: &mut cur_anime4k_status,
+                                strip: &mut cur_seek_strip,
+                                strip_availability: &mut cur_seek_strip_material_availability,
+                                scale_due: &mut desired_scale_apply_due,
+                            },
+                            &display_color_failure,
+                            &ui_event_tx,
+                        );
+                    }
+                    NativeVideoOutputCommand::StartAnime4kMeasurement => {
+                        anime4k_measurement = None;
+                        match presenter.start_anime4k_measurement() {
+                            Ok(measurement) => anime4k_measurement = Some(measurement),
+                            Err(error) => {
+                                crate::logger::log(format!(
+                                    "[native-video] Anime4K measurement start failed: {error}"
+                                ));
+                                send_native_output_event(
+                                    &ui_event_tx,
+                                    source.source_epoch,
+                                    NativeVideoOutputEvent::Anime4kMeasurementCompleted(Err(error)),
+                                );
+                            }
+                        }
+                    }
+                    NativeVideoOutputCommand::ResetSidePanelSession => {
+                        presenter.reset_overlay_side_panel_session();
+                    }
+                    NativeVideoOutputCommand::SetLoopEnabled { enabled } => {
+                        cur_loop_enabled = Some(enabled);
+                        presenter.set_overlay_loop_enabled(enabled);
+                    }
+                    NativeVideoOutputCommand::SetLoopMode { mode } => {
+                        cur_loop_mode = Some(mode);
+                        presenter.set_overlay_loop_mode(mode);
+                    }
+                    NativeVideoOutputCommand::SetContinuousMode { mode } => {
+                        cur_continuous_mode = Some(mode);
+                        presenter.set_overlay_continuous_mode(mode);
+                    }
+                    NativeVideoOutputCommand::SetVst3Available { available } => {
+                        cur_vst3_available = available;
+                        presenter.set_overlay_vst3_available(available);
+                    }
+                    NativeVideoOutputCommand::SetHudDimmed { dimmed } => {
+                        cur_hud_dimmed = dimmed;
+                        presenter.set_overlay_hud_dimmed(dimmed);
+                    }
+                    NativeVideoOutputCommand::SetTextContrast { contrast } => {
+                        cur_text_contrast = contrast;
+                        presenter.set_overlay_text_contrast(contrast);
+                    }
+                    NativeVideoOutputCommand::SetChecked { checked } => {
+                        cur_checked = checked;
+                        presenter.set_overlay_checked(checked);
+                    }
+                    NativeVideoOutputCommand::SetPlaybackStatus {
                         first_frame_presented,
                         error,
                         prep_status,
-                    );
-                }
-                NativeVideoOutputCommand::ShowToast {
-                    text,
-                    kind,
-                    centered,
-                    linger,
-                } => {
-                    presenter.show_overlay_toast(text, centered, kind, linger);
-                }
-                NativeVideoOutputCommand::SetRingPickerOverlay { overlay } => {
-                    presenter.set_overlay_ring_picker(overlay);
-                }
-                NativeVideoOutputCommand::SetRingGuideOverlay { overlay } => {
-                    presenter.set_overlay_ring_guide(overlay);
-                }
-                NativeVideoOutputCommand::SetNavigationPreview { preview } => {
-                    pending_navigation_preview_clear_at = None;
-                    presenter.set_overlay_navigation_preview(preview);
-                }
-                NativeVideoOutputCommand::MarkCursorActivity => {
-                    window_pump.mark_cursor_activity(cur_generation)?;
-                    presenter.mark_overlay_cursor_activity();
-                }
-                NativeVideoOutputCommand::RequestOverlayRender => {
-                    presenter.request_overlay_render();
-                }
-                NativeVideoOutputCommand::SetNormalizeOverlayState { state } => {
-                    presenter.set_overlay_normalize_state(state);
-                }
-                NativeVideoOutputCommand::RaiseHudToTop { diagnostic } => {
-                    window_pump.raise_hud_from_upstream(cur_generation, diagnostic)?;
-                }
-                NativeVideoOutputCommand::RaisePresenterToFront => {
-                    window_pump.raise_presenter(cur_generation)?;
-                }
-                NativeVideoOutputCommand::SetWindowVisible { visible } => {
-                    if visible {
-                        // Hidden presenter show (音声モード→動画 / tray restore): hold していた最新
-                        // フレームを 1 回 present してから再表示する。これで音声モード中に
-                        // seek していても正しい位置の映像で復帰し、hide 前の古いフレームが
-                        // 一瞬見える flash を防ぐ。present は通常経路と同じ retire 管理を通す。
-                        let startup_present_started = startup_timeline.present_attempt_started();
-                        let startup_present = frame_refresh::handle_native_frame_visibility_command(
-                            &NativeVideoOutputCommand::SetWindowVisible { visible },
-                            &mut presenter,
-                            &mut source,
-                            &mut frame_output,
-                            config.sync_interval,
-                            &ui_event_tx,
-                            &mut cur_scale_filter,
-                            &mut cur_downscale_smoothing_percent,
-                            &mut cur_anime4k_variant,
-                        );
-                        startup_timeline
-                            .observe_present(startup_present_started, startup_present.as_ref());
-                        window_pump.set_visibility(cur_generation, true)?;
-                        wait_for_native_window_visibility(
-                            window_pump,
-                            cur_generation,
-                            true,
-                            &cancel,
-                        )?;
-                        crate::logger::log(
-                            "[native-video] presenter show requested (visibility transition)"
-                                .to_string(),
-                        );
-                    } else {
-                        // Hidden presenter hide (動画→音声モード / tray residency):
-                        // presenter ウィンドウと
-                        // HUD overlay を隠す。以降の present ループは consume-and-hold に入り、
-                        // present() を呼ばず最新フレームだけ hold する (音声は無中断)。
-                        window_pump.set_visibility(cur_generation, false)?;
-                        wait_for_native_window_visibility(
-                            window_pump,
-                            cur_generation,
-                            false,
-                            &cancel,
-                        )?;
-                        let _ = frame_refresh::handle_native_frame_visibility_command(
-                            &NativeVideoOutputCommand::SetWindowVisible { visible },
-                            &mut presenter,
-                            &mut source,
-                            &mut frame_output,
-                            config.sync_interval,
-                            &ui_event_tx,
-                            &mut cur_scale_filter,
-                            &mut cur_downscale_smoothing_percent,
-                            &mut cur_anime4k_variant,
-                        );
-                        crate::logger::log(
-                            "[native-video] presenter hidden (visibility transition)".to_string(),
-                        );
-                    }
-                }
-                NativeVideoOutputCommand::SwitchSource { payload } => {
-                    #[cfg(feature = "test-script")]
-                    {
-                        ui_smoke_render_publisher.invalidate(
-                            "native mouse source changed while the diagnostic target was live",
-                        )?;
-                        presenter.invalidate_ui_smoke_committed_inventory();
-                    }
-                    emit_native_vram_trace(
-                        "switch_source_begin",
-                        "before_drain_old_source",
-                        &source,
-                        &presenter,
-                        frame_output.retire_len(),
-                    );
-                    native_drain_unpresented_queue(&mut source.queue);
-                    // The current typed frame belongs to the old source. Visible frames
-                    // move to the disposal queue; Hidden frames return to producer-side
-                    // recovery without becoming a fallback for the new source.
-                    frame_output.clear_current();
-                    source.video_scale_state.discard_source(source.source_epoch);
-                    presenter.discard_prepared_video_scale_settings();
-                    if cur_scale_filter == crate::settings::VideoScaleFilter::Anime {
-                        cur_anime4k_variant = None;
-                        cur_anime4k_status =
-                            crate::video::native_presenter::NativeVideoAnime4kStatus::Waiting;
-                        presenter.reset_anime4k_for_source_change();
-                    }
-                    // present_retire の OLD source 由来エントリのうち fence が完了したものを
-                    // 解放する (rapid swap で旧 slot が retire に滞留して共有出力プールを
-                    // 圧迫するのを防ぐ)。fence ゲート付きなので未完コピーは解放しない (安全)。
-                    if let Some(completed) = presenter.copy_fence_completed_value() {
-                        frame_output.retire_completed(Some(completed));
-                    }
-                    // 旧 source の `shared_texture_cache` (presenter 側 D3D11 共有 texture
-                    // キャッシュ、4K で 32 MB/枚) を即時破棄し adapter memory を解放する
-                    // (Codex 助言 2026-05-15、wgpu OOM 対策)。新 source は新 shared_handle で
-                    // 再キャッシュされる。
-                    presenter.clear_shared_texture_cache();
-                    emit_native_vram_trace(
-                        "switch_source_after_clear",
-                        "after_drain_retire_and_shared_cache_clear",
-                        &source,
-                        &presenter,
-                        frame_output.retire_len(),
-                    );
-                    let show_preparing_overlay = payload.show_preparing_overlay;
-                    cur_fallback_file_name = payload.fallback_file_name.clone();
-                    source = PresenterSourceState::new(*payload);
-                    presenter.diagnostic_boundary(
-                        now,
-                        source.source_epoch,
-                        source.clock.is_playing(),
-                        presenter_visibility.is_hidden(),
-                    );
-                    health.record_source_generation(source.source_epoch);
-                    emit_native_vram_trace(
-                        "switch_source_attached",
-                        "after_new_source_attached",
-                        &source,
-                        &presenter,
-                        frame_output.retire_len(),
-                    );
-                    let switch_trace_now = Instant::now();
-                    vram_trace_deadlines.push((
-                        switch_trace_now + Duration::from_millis(250),
-                        "switch_source_250ms",
-                    ));
-                    vram_trace_deadlines.push((
-                        switch_trace_now + Duration::from_secs(1),
-                        "switch_source_1s",
-                    ));
-                    vram_trace_deadlines.push((
-                        switch_trace_now + Duration::from_secs(3),
-                        "switch_source_3s",
-                    ));
-                    first_presented_out.store(false, Ordering::Release);
-                    pending_navigation_preview_clear_at = None;
-                    // ソース切替時は新動画のオープン前なので prep_status は初期値で送る。
-                    // 直後に decoder thread が format::input を始めると、次の tick で
-                    // 新しい snapshot が押し込まれ、HUD 文言が更新される。
-                    presenter.set_overlay_playback_status(
-                        false,
-                        None,
-                        crate::video::avio_progress::PreparingStatus {
-                            phase: crate::video::avio_progress::prep_phase::OPENING,
-                            bytes_read: 0,
-                            file_size: 0,
-                        },
-                    );
-                    presenter.set_overlay_fallback_file_name(cur_fallback_file_name.clone());
-                    presenter.set_overlay_metadata(None);
-                    presenter.set_overlay_timeline_markers(Vec::new());
-                    presenter.set_overlay_jump_entries(Vec::new());
-                    cur_transcript_snapshot = Default::default();
-                    presenter.set_overlay_transcript_snapshot(cur_transcript_snapshot.clone());
-                    if let Err(err) = presenter.reset_overlay_source_session() {
-                        crate::logger::log(format!(
-                            "[native-video] reset seek-strip transform failed: {err}"
-                        ));
-                    }
-                    cur_seek_strip = None;
-                    cur_seek_strip_material_availability =
-                        seek_strip::SeekStripMaterialAvailability::Unknown;
-                    // 前ソースの perf 履歴 (interval_ms / source_delta_ms / av_offset_ms)
-                    // が残ったまま新ソースの最初のサンプルが入ると、median ベースの Y 軸が
-                    // 古い fps を引きずって新サンプル蓄積後にガクッと切り替わる。新動画は
-                    // 解像度 / fps / 同期特性が違う前提なので、ここで明示クリアする。
-                    presenter.reset_overlay_perf();
-                    // hover preview の transient state も新ソース用にクリアする。
-                    // overlay は「直近のサムネ画像を常に描く」ようになったため、
-                    // ここでクリアしないと、ソース切替直後の最初の hover preview で
-                    // 前の動画のサムネが (場合によっては「シーク中」box も出ずに)
-                    // 表示されてしまう。新 player の thumb worker は別 path で
-                    // 改めてサムネを生成するので、None 始まりで問題ない。
-                    presenter.set_overlay_hover_thumbnail(None);
-                    presenter.set_overlay_hover_preview_pinned(false);
-                    if source.source_epoch > 0 && source.queue.is_empty() {
-                        crate::logger::log(format!(
-                            "[native-video] presenter switched source epoch={}",
-                            source.source_epoch
-                        ));
-                    }
-                    if source.source_epoch > 0 || source.clock.is_seeking() {
-                        last_overlay_tick = Instant::now();
-                    }
-                    if source.source_epoch > 0 {
-                        native_events.clear();
-                    }
-                    if show_preparing_overlay {
-                        // The new player will resend fresh overlay content; keep the
-                        // tile surface visible while its VideoInfo and thumbnails load.
-                        presenter.set_overlay_tile_overlay(Some(
-                            crate::video::native_presenter::NativeOverlayTileOverlay::preparing_with_filename(
-                                cur_fallback_file_name.clone(),
-                            ),
-                        ));
-                    }
-                    if !source.clock.is_playing() {
-                        source.last_present_wall = None;
-                        source.last_present_source_pts = None;
-                    }
-                }
-                NativeVideoOutputCommand::SetZOrderRecoveryPermit { permitted } => {
-                    window_pump.set_z_order_recovery_permit(permitted)?;
-                }
-                // placement control が、待っている遷移が無い状態でここまで来た。
-                //
-                // 遅れて届く Abort は正当にあり得る (Commit が publish した後に、既に
-                // 発行済みの Abort が届く)。ただし**黙って捨ててはならない** — 元は空の
-                // arm で、どの request が失われたのか後から辿れなかった。無視すること
-                // 自体は変えず、識別子だけ残す (2026-08-29 レビュー R-17 / Codex Q3)。
-                NativeVideoOutputCommand::CommitPlacement {
-                    request_id,
-                    generation,
-                }
-                | NativeVideoOutputCommand::RetirePlacement {
-                    request_id,
-                    generation,
-                } => {
-                    crate::logger::log(format!(
-                        "[native-video] placement control with no active transition: request={request_id} generation={generation}"
-                    ));
-                }
-                NativeVideoOutputCommand::AbortPlacement { request_id } => {
-                    crate::logger::log(format!(
-                        "[native-video] late abort with no active transition: request={request_id}"
-                    ));
-                }
-                NativeVideoOutputCommand::PreparePlacement {
-                    request_id,
-                    placement,
-                    owner_hwnd,
-                    rect: new_rect,
-                    activate_on_show,
-                    visible,
-                    chrome_host,
-                } => {
-                    if presentation_prepare_must_wait_for_frame(
-                        placement != cur_placement,
-                        frame_output.frame().is_some(),
-                        config.audio_only,
-                    ) {
-                        deferred_transition_commands.push_back(
-                            NativeVideoOutputCommand::PreparePlacement {
-                                request_id,
-                                placement,
-                                owner_hwnd,
-                                rect: new_rect,
-                                activate_on_show,
-                                visible,
-                                chrome_host,
-                            },
-                        );
-                        // この Prepare を次の frame へ送るなら、後ろに並んでいる分も
-                        // 一緒に送る。追い越させると、同じ request の Abort が Prepare
-                        // より先に処理され、待っている相手のいない control になる
-                        // (Codex Q5)。順序は queue が持つ。
-                        deferred_transition_commands.extend(pending_commands.drain(..));
-                        continue;
-                    }
-                    if placement == cur_placement && owner_hwnd == cur_owner_hwnd {
-                        window_pump.resize(cur_generation, placement, new_rect)?;
-                        let (new_width, new_height) =
-                            wait_for_native_window_resize(&window_pump, cur_generation, &cancel)?;
-                        match presenter.resize(new_width, new_height) {
-                            Ok(intents) => {
-                                window_pump.publish_visual(
-                                    native_window_pump::NativeWindowVisualUpdate {
-                                        epoch: cur_generation,
-                                        window_intents: intents,
-                                        hud_regions: None,
-                                        toast_active: presenter.overlay_toast_active(),
-                                        fullscreen_overlay_active: false,
-                                        debug_description: None,
-                                    },
-                                );
-                                if source
-                                    .video_scale_state
-                                    .invalidate_preparation_and_keep_desired()
-                                {
-                                    presenter.discard_prepared_video_scale_settings();
-                                    desired_scale_apply_due = true;
-                                }
-                            }
-                            Err(err) => {
-                                return Err(format!(
-                                    "[native-video] same placement resize failed: {err}"
-                                ));
-                            }
+                    } => {
+                        // Playback status is driven from the UI thread and can lag behind
+                        // a queued SwitchSource command. During deferred wheel navigation
+                        // the shared NativeVideoOutput may still report the previous
+                        // source as presented until the presenter thread consumes
+                        // SwitchSource, so clearing the navigation preview here can expose
+                        // the previous video frame for one compositor pass. Keep preview
+                        // lifetime tied to the actual present path; errors still clear it
+                        // so the failure HUD can be seen.
+                        if error.is_some() {
+                            pending_navigation_preview_clear_at = None;
+                            presenter.set_overlay_navigation_preview(None);
                         }
-                        if visible && presenter_visibility.is_hidden() {
-                            if frame_output.is_hidden() && source.video_scale_state.has_desired() {
-                                let startup_present_started =
-                                    startup_timeline.present_attempt_started();
-                                let startup_present = apply_desired_video_scale_to_held_frame(
+                        presenter.set_overlay_playback_status(
+                            first_frame_presented,
+                            error,
+                            prep_status,
+                        );
+                    }
+                    NativeVideoOutputCommand::ShowToast {
+                        text,
+                        kind,
+                        centered,
+                        linger,
+                    } => {
+                        presenter.show_overlay_toast(text, centered, kind, linger);
+                    }
+                    NativeVideoOutputCommand::SetRingPickerOverlay { overlay } => {
+                        presenter.set_overlay_ring_picker(overlay);
+                    }
+                    NativeVideoOutputCommand::SetRingGuideOverlay { overlay } => {
+                        presenter.set_overlay_ring_guide(overlay);
+                    }
+                    NativeVideoOutputCommand::SetNavigationPreview { preview } => {
+                        pending_navigation_preview_clear_at = None;
+                        presenter.set_overlay_navigation_preview(preview);
+                    }
+                    NativeVideoOutputCommand::MarkCursorActivity => {
+                        window_pump.mark_cursor_activity(cur_generation)?;
+                        presenter.mark_overlay_cursor_activity();
+                    }
+                    NativeVideoOutputCommand::RequestOverlayRender => {
+                        presenter.request_overlay_render();
+                    }
+                    NativeVideoOutputCommand::SetNormalizeOverlayState { state } => {
+                        presenter.set_overlay_normalize_state(state);
+                    }
+                    NativeVideoOutputCommand::RaiseHudToTop { diagnostic } => {
+                        window_pump.raise_hud_from_upstream(cur_generation, diagnostic)?;
+                    }
+                    NativeVideoOutputCommand::RaisePresenterToFront => {
+                        window_pump.raise_presenter(cur_generation)?;
+                    }
+                    NativeVideoOutputCommand::SetWindowVisible { visible } => {
+                        if visible {
+                            // Hidden presenter show (音声モード→動画 / tray restore): hold していた最新
+                            // フレームを 1 回 present してから再表示する。これで音声モード中に
+                            // seek していても正しい位置の映像で復帰し、hide 前の古いフレームが
+                            // 一瞬見える flash を防ぐ。present は通常経路と同じ retire 管理を通す。
+                            let startup_present_started =
+                                startup_timeline.present_attempt_started();
+                            let startup_present =
+                                frame_refresh::handle_native_frame_visibility_command(
+                                    &NativeVideoOutputCommand::SetWindowVisible { visible },
                                     &mut presenter,
                                     &mut source,
                                     &mut frame_output,
@@ -8927,162 +8750,551 @@ fn run_native_video_output(
                                     &mut cur_scale_filter,
                                     &mut cur_downscale_smoothing_percent,
                                     &mut cur_anime4k_variant,
-                                    false,
                                 );
-                                startup_timeline.observe_present(
-                                    startup_present_started,
-                                    startup_present.as_ref(),
-                                );
-                            }
-                            let hidden_present = if frame_output.is_hidden() {
-                                frame_output.frame().map(|frame| {
-                                    startup_timeline.mark(StartupMilestone::FirstPresentCall);
-                                    presenter.present(frame, config.sync_interval)
-                                })
-                            } else {
-                                None
-                            };
-                            if let Some(result) = hidden_present {
-                                match result {
-                                    Ok(outcome) => {
-                                        startup_timeline.presented(&outcome);
-                                        frame_output
-                                            .did_present_current_frame(outcome.copy_fence_value);
-                                        frame_output.retire_completed(
-                                            presenter.copy_fence_completed_value(),
-                                        );
-                                    }
-                                    Err(error) => {
-                                        crate::logger::log(format!(
-                                            "[native-video] same-placement show present failed: {error}"
-                                        ));
-                                        frame_output.clear_current();
-                                    }
-                                }
-                            }
+                            startup_timeline
+                                .observe_present(startup_present_started, startup_present.as_ref());
                             window_pump.set_visibility(cur_generation, true)?;
                             wait_for_native_window_visibility(
-                                window_pump,
+                                |timeout| window_pump.recv_lifecycle_timeout(timeout),
                                 cur_generation,
                                 true,
                                 &cancel,
                             )?;
-                        } else if !visible && !presenter_visibility.is_hidden() {
+                            crate::logger::log(
+                                "[native-video] presenter show requested (visibility transition)"
+                                    .to_string(),
+                            );
+                        } else {
+                            // Hidden presenter hide (動画→音声モード / tray residency):
+                            // presenter ウィンドウと
+                            // HUD overlay を隠す。以降の present ループは consume-and-hold に入り、
+                            // present() を呼ばず最新フレームだけ hold する (音声は無中断)。
                             window_pump.set_visibility(cur_generation, false)?;
                             wait_for_native_window_visibility(
-                                window_pump,
+                                |timeout| window_pump.recv_lifecycle_timeout(timeout),
                                 cur_generation,
                                 false,
                                 &cancel,
                             )?;
-                            frame_output.hide();
+                            let _ = frame_refresh::handle_native_frame_visibility_command(
+                                &NativeVideoOutputCommand::SetWindowVisible { visible },
+                                &mut presenter,
+                                &mut source,
+                                &mut frame_output,
+                                config.sync_interval,
+                                &ui_event_tx,
+                                &mut cur_scale_filter,
+                                &mut cur_downscale_smoothing_percent,
+                                &mut cur_anime4k_variant,
+                            );
+                            crate::logger::log(
+                                "[native-video] presenter hidden (visibility transition)"
+                                    .to_string(),
+                            );
                         }
-                        send_native_output_event(
-                            &ui_event_tx,
+                    }
+                    NativeVideoOutputCommand::SwitchSource { payload } => {
+                        #[cfg(feature = "test-script")]
+                        {
+                            ui_smoke_render_publisher.invalidate(
+                                "native mouse source changed while the diagnostic target was live",
+                            )?;
+                            presenter.invalidate_ui_smoke_committed_inventory();
+                        }
+                        emit_native_vram_trace(
+                            "switch_source_begin",
+                            "before_drain_old_source",
+                            &source,
+                            &presenter,
+                            frame_output.retire_len(),
+                        );
+                        native_drain_unpresented_queue(&mut source.queue);
+                        // The current typed frame belongs to the old source. Visible frames
+                        // move to the disposal queue; Hidden frames return to producer-side
+                        // recovery without becoming a fallback for the new source.
+                        frame_output.clear_current();
+                        source.video_scale_state.discard_source(source.source_epoch);
+                        presenter.discard_prepared_video_scale_settings();
+                        if cur_scale_filter == crate::settings::VideoScaleFilter::Anime {
+                            cur_anime4k_variant = None;
+                            cur_anime4k_status =
+                                crate::video::native_presenter::NativeVideoAnime4kStatus::Waiting;
+                            presenter.reset_anime4k_for_source_change();
+                        }
+                        // present_retire の OLD source 由来エントリのうち fence が完了したものを
+                        // 解放する (rapid swap で旧 slot が retire に滞留して共有出力プールを
+                        // 圧迫するのを防ぐ)。fence ゲート付きなので未完コピーは解放しない (安全)。
+                        if let Some(completed) = presenter.copy_fence_completed_value() {
+                            frame_output.retire_completed(Some(completed));
+                        }
+                        // 旧 source の `shared_texture_cache` (presenter 側 D3D11 共有 texture
+                        // キャッシュ、4K で 32 MB/枚) を即時破棄し adapter memory を解放する
+                        // (Codex 助言 2026-05-15、wgpu OOM 対策)。新 source は新 shared_handle で
+                        // 再キャッシュされる。
+                        presenter.clear_shared_texture_cache();
+                        emit_native_vram_trace(
+                            "switch_source_after_clear",
+                            "after_drain_retire_and_shared_cache_clear",
+                            &source,
+                            &presenter,
+                            frame_output.retire_len(),
+                        );
+                        let show_preparing_overlay = payload.show_preparing_overlay;
+                        cur_fallback_file_name = payload.fallback_file_name.clone();
+                        source = PresenterSourceState::new(*payload);
+                        presenter.diagnostic_boundary(
+                            now,
                             source.source_epoch,
-                            NativeVideoOutputEvent::PlacementReady {
-                                request_id,
-                                placement,
-                                generation: cur_generation,
-                                presenter_hwnd: cur_presenter_hwnd,
-                                host_hwnd: owner_hwnd,
-                                requires_retire: false,
+                            source.clock.is_playing(),
+                            presenter_visibility.is_hidden(),
+                        );
+                        health.record_source_generation(source.source_epoch);
+                        emit_native_vram_trace(
+                            "switch_source_attached",
+                            "after_new_source_attached",
+                            &source,
+                            &presenter,
+                            frame_output.retire_len(),
+                        );
+                        let switch_trace_now = Instant::now();
+                        vram_trace_deadlines.push((
+                            switch_trace_now + Duration::from_millis(250),
+                            "switch_source_250ms",
+                        ));
+                        vram_trace_deadlines.push((
+                            switch_trace_now + Duration::from_secs(1),
+                            "switch_source_1s",
+                        ));
+                        vram_trace_deadlines.push((
+                            switch_trace_now + Duration::from_secs(3),
+                            "switch_source_3s",
+                        ));
+                        first_presented_out.store(false, Ordering::Release);
+                        pending_navigation_preview_clear_at = None;
+                        // ソース切替時は新動画のオープン前なので prep_status は初期値で送る。
+                        // 直後に decoder thread が format::input を始めると、次の tick で
+                        // 新しい snapshot が押し込まれ、HUD 文言が更新される。
+                        presenter.set_overlay_playback_status(
+                            false,
+                            None,
+                            crate::video::avio_progress::PreparingStatus {
+                                phase: crate::video::avio_progress::prep_phase::OPENING,
+                                bytes_read: 0,
+                                file_size: 0,
                             },
                         );
-                        match wait_for_placement_transition_control(
-                            &command_rx,
-                            &mut pending_commands,
-                            request_id,
-                            cur_generation,
-                            false,
-                            &cancel,
-                        )? {
-                            PlacementTransitionControl::Commit => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    source.source_epoch,
-                                    NativeVideoOutputEvent::PlacementCommitted {
-                                        request_id,
-                                        placement,
-                                        generation: cur_generation,
-                                    },
-                                );
-                            }
-                            PlacementTransitionControl::Abort => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    source.source_epoch,
-                                    NativeVideoOutputEvent::PlacementAborted { request_id },
-                                );
-                            }
-                            PlacementTransitionControl::Retire => unreachable!(),
+                        presenter.set_overlay_fallback_file_name(cur_fallback_file_name.clone());
+                        presenter.set_overlay_metadata(None);
+                        presenter.set_overlay_timeline_markers(Vec::new());
+                        presenter.set_overlay_jump_entries(Vec::new());
+                        cur_transcript_snapshot = Default::default();
+                        presenter.set_overlay_transcript_snapshot(cur_transcript_snapshot.clone());
+                        if let Err(err) = presenter.reset_overlay_source_session() {
+                            crate::logger::log(format!(
+                                "[native-video] reset seek-strip transform failed: {err}"
+                            ));
                         }
-                        continue;
+                        cur_seek_strip = None;
+                        cur_seek_strip_material_availability =
+                            seek_strip::SeekStripMaterialAvailability::Unknown;
+                        // 前ソースの perf 履歴 (interval_ms / source_delta_ms / av_offset_ms)
+                        // が残ったまま新ソースの最初のサンプルが入ると、median ベースの Y 軸が
+                        // 古い fps を引きずって新サンプル蓄積後にガクッと切り替わる。新動画は
+                        // 解像度 / fps / 同期特性が違う前提なので、ここで明示クリアする。
+                        presenter.reset_overlay_perf();
+                        // hover preview の transient state も新ソース用にクリアする。
+                        // overlay は「直近のサムネ画像を常に描く」ようになったため、
+                        // ここでクリアしないと、ソース切替直後の最初の hover preview で
+                        // 前の動画のサムネが (場合によっては「シーク中」box も出ずに)
+                        // 表示されてしまう。新 player の thumb worker は別 path で
+                        // 改めてサムネを生成するので、None 始まりで問題ない。
+                        presenter.set_overlay_hover_thumbnail(None);
+                        presenter.set_overlay_hover_preview_pinned(false);
+                        if source.source_epoch > 0 && source.queue.is_empty() {
+                            crate::logger::log(format!(
+                                "[native-video] presenter switched source epoch={}",
+                                source.source_epoch
+                            ));
+                        }
+                        if source.source_epoch > 0 || source.clock.is_seeking() {
+                            last_overlay_tick = Instant::now();
+                        }
+                        if source.source_epoch > 0 {
+                            native_events.clear();
+                        }
+                        if show_preparing_overlay {
+                            // The new player will resend fresh overlay content; keep the
+                            // tile surface visible while its VideoInfo and thumbnails load.
+                            presenter.set_overlay_tile_overlay(Some(
+                                crate::video::native_presenter::NativeOverlayTileOverlay::preparing_with_filename(
+                                    cur_fallback_file_name.clone(),
+                                ),
+                            ));
+                        }
+                        if !source.clock.is_playing() {
+                            source.last_present_wall = None;
+                            source.last_present_source_pts = None;
+                        }
                     }
-
-                    // F12 の main ⇄ 別ウィンドウ往復はこの分岐を通る。presenter を丸ごと
-                    // 作り直す間フレームを出せないので、体感遅延はこの区間の実時間そのもの。
-                    // どの段が支配的かを 1 切替につき 1 行残す (backlog §1.122)。
-                    let switch_t0 = std::time::Instant::now();
-                    next_window_epoch = next_window_epoch.saturating_add(1);
-                    let candidate_epoch = next_window_epoch;
-                    cur_window_request = cur_window_request.saturating_add(1);
-                    let host_request = cur_window_request;
-                    window_pump.switch(native_window_pump::PumpPlacementRequest {
-                        request: host_request,
-                        epoch: candidate_epoch,
+                    NativeVideoOutputCommand::SetZOrderRecoveryPermit { permitted } => {
+                        window_pump.set_z_order_recovery_permit(permitted)?;
+                    }
+                    // placement control が、待っている遷移が無い状態でここまで来た。
+                    //
+                    // 遅れて届く Abort は正当にあり得る (Commit が publish した後に、既に
+                    // 発行済みの Abort が届く)。ただし**黙って捨ててはならない** — 元は空の
+                    // arm で、どの request が失われたのか後から辿れなかった。無視すること
+                    // 自体は変えず、識別子だけ残す (2026-08-29 レビュー R-17 / Codex Q3)。
+                    NativeVideoOutputCommand::CommitPlacement {
+                        request_id,
+                        generation,
+                    }
+                    | NativeVideoOutputCommand::RetirePlacement {
+                        request_id,
+                        generation,
+                    } => {
+                        crate::logger::log(format!(
+                            "[native-video] placement control with no active transition: request={request_id} generation={generation}"
+                        ));
+                    }
+                    NativeVideoOutputCommand::AbortPlacement { request_id } => {
+                        crate::logger::log(format!(
+                            "[native-video] late abort with no active transition: request={request_id}"
+                        ));
+                    }
+                    NativeVideoOutputCommand::PreparePlacement {
+                        request_id,
                         placement,
                         owner_hwnd,
                         rect: new_rect,
                         activate_on_show,
-                        initially_visible: visible,
-                    })?;
-                    let attach = wait_for_native_window_attach(
-                        &window_pump,
-                        host_request,
-                        candidate_epoch,
-                        &cancel,
-                    )?;
-                    let attach_ms = switch_t0.elapsed().as_secs_f64() * 1000.0;
-                    let core_t0 = std::time::Instant::now();
-                    let new_presenter_result =
-                        crate::video::native_presenter::NativeRenderCore::new(
-                            crate::video::native_presenter::NativeRenderConfig {
-                                targets: attach.targets,
-                                width: attach.width,
-                                height: attach.height,
-                                os_pixels_per_point: attach.pixels_per_point,
-                                initial_observation: attach.observation,
-                                editor_ui_snapshot: config.editor_ui_snapshot.clone(),
-                                test_overlay: std::env::var_os("MIV_NATIVE_VIDEO_TEST_OVERLAY")
-                                    .is_some(),
-                                egui_overlay: native_video_env_flag_enabled(
-                                    "MIV_NATIVE_VIDEO_EGUI_OVERLAY",
-                                    true,
-                                ),
-                                cursor_hide_delay_secs: config.cursor_hide_delay_secs,
-                                ui_scale: cur_ui_scale,
-                                text_contrast: cur_text_contrast,
-                                ui_font: config.ui_font.clone(),
-                                chrome: NativeChromeState {
-                                    policy: cur_chrome_policy,
+                        visible,
+                        chrome_host,
+                    } => {
+                        if presentation_prepare_must_wait_for_frame(
+                            placement != cur_placement,
+                            frame_output.frame().is_some(),
+                            config.audio_only,
+                        ) {
+                            deferred_transition_commands.push_back(
+                                NativeVideoOutputCommand::PreparePlacement {
+                                    request_id,
                                     placement,
-                                    generation: candidate_epoch,
-                                    detached: chrome_host,
+                                    owner_hwnd,
+                                    rect: new_rect,
+                                    activate_on_show,
+                                    visible,
+                                    chrome_host,
                                 },
-                                video_canvas_color: cur_video_canvas_color,
-                                display_color_transform: cur_display_color_transform.clone(),
-                                scale_filter: cur_scale_filter,
-                                downscale_smoothing_percent: cur_downscale_smoothing_percent,
-                                anime4k_variant: cur_anime4k_variant,
-                                anime4k_budget: config.anime4k_budget,
-                                anime4k_status: cur_anime4k_status.clone(),
-                                health: Arc::clone(&health),
-                                window_epoch: candidate_epoch,
-                            },
-                        );
-                    let (mut new_presenter, topology, startup_window_intents) =
-                        match new_presenter_result {
+                            );
+                            // この Prepare を次の frame へ送るなら、後ろに並んでいる分も
+                            // 一緒に送る。追い越させると、同じ request の Abort が Prepare
+                            // より先に処理され、待っている相手のいない control になる
+                            // (Codex Q5)。順序は queue が持つ。
+                            deferred_transition_commands.extend(pending_commands.drain(..));
+                            continue;
+                        }
+                        if placement == cur_placement && owner_hwnd == cur_owner_hwnd {
+                            window_pump.resize(cur_generation, placement, new_rect)?;
+                            let (new_width, new_height) = wait_for_native_window_resize(
+                                |timeout| window_pump.recv_lifecycle_timeout(timeout),
+                                cur_generation,
+                                &cancel,
+                            )?;
+                            match presenter.resize(new_width, new_height) {
+                                Ok(intents) => {
+                                    window_pump.publish_visual(
+                                        native_window_pump::NativeWindowVisualUpdate {
+                                            epoch: cur_generation,
+                                            window_intents: intents,
+                                            hud_regions: None,
+                                            toast_active: presenter.overlay_toast_active(),
+                                            fullscreen_overlay_active: false,
+                                            debug_description: None,
+                                        },
+                                    );
+                                    if source
+                                        .video_scale_state
+                                        .invalidate_preparation_and_keep_desired()
+                                    {
+                                        presenter.discard_prepared_video_scale_settings();
+                                        desired_scale_apply_due = true;
+                                    }
+                                }
+                                Err(err) => {
+                                    return Err(format!(
+                                        "[native-video] same placement resize failed: {err}"
+                                    )
+                                    .into());
+                                }
+                            }
+                            if visible && presenter_visibility.is_hidden() {
+                                if frame_output.is_hidden()
+                                    && source.video_scale_state.has_desired()
+                                {
+                                    let startup_present_started =
+                                        startup_timeline.present_attempt_started();
+                                    let startup_present = apply_desired_video_scale_to_held_frame(
+                                        &mut presenter,
+                                        &mut source,
+                                        &mut frame_output,
+                                        config.sync_interval,
+                                        &ui_event_tx,
+                                        &mut cur_scale_filter,
+                                        &mut cur_downscale_smoothing_percent,
+                                        &mut cur_anime4k_variant,
+                                        false,
+                                    );
+                                    startup_timeline.observe_present(
+                                        startup_present_started,
+                                        startup_present.as_ref(),
+                                    );
+                                }
+                                let hidden_present = if frame_output.is_hidden() {
+                                    frame_output.frame().map(|frame| {
+                                        startup_timeline.mark(StartupMilestone::FirstPresentCall);
+                                        presenter.present(frame, config.sync_interval)
+                                    })
+                                } else {
+                                    None
+                                };
+                                if let Some(result) = hidden_present {
+                                    match result {
+                                        Ok(outcome) => {
+                                            startup_timeline.presented(&outcome);
+                                            frame_output.did_present_current_frame(
+                                                outcome.copy_fence_value,
+                                            );
+                                            frame_output.retire_completed(
+                                                presenter.copy_fence_completed_value(),
+                                            );
+                                        }
+                                        Err(error) => {
+                                            crate::logger::log(format!(
+                                                "[native-video] same-placement show present failed: {error}"
+                                            ));
+                                            frame_output.clear_current();
+                                        }
+                                    }
+                                }
+                                window_pump.set_visibility(cur_generation, true)?;
+                                wait_for_native_window_visibility(
+                                    |timeout| window_pump.recv_lifecycle_timeout(timeout),
+                                    cur_generation,
+                                    true,
+                                    &cancel,
+                                )?;
+                            } else if !visible && !presenter_visibility.is_hidden() {
+                                window_pump.set_visibility(cur_generation, false)?;
+                                wait_for_native_window_visibility(
+                                    |timeout| window_pump.recv_lifecycle_timeout(timeout),
+                                    cur_generation,
+                                    false,
+                                    &cancel,
+                                )?;
+                                frame_output.hide();
+                            }
+                            send_native_output_event(
+                                &ui_event_tx,
+                                source.source_epoch,
+                                NativeVideoOutputEvent::PlacementReady {
+                                    request_id,
+                                    placement,
+                                    generation: cur_generation,
+                                    presenter_hwnd: cur_presenter_hwnd,
+                                    host_hwnd: owner_hwnd,
+                                    requires_retire: false,
+                                },
+                            );
+                            match wait_for_placement_transition_control(
+                                &command_rx,
+                                &window_pump,
+                                &mut deferred_pump_lifecycle,
+                                &mut pending_commands,
+                                request_id,
+                                cur_generation,
+                                false,
+                                &cancel,
+                            )? {
+                                PlacementTransitionControl::Commit => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        source.source_epoch,
+                                        NativeVideoOutputEvent::PlacementCommitted {
+                                            request_id,
+                                            placement,
+                                            generation: cur_generation,
+                                        },
+                                    );
+                                }
+                                PlacementTransitionControl::Abort => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        source.source_epoch,
+                                        NativeVideoOutputEvent::PlacementAborted { request_id },
+                                    );
+                                }
+                                PlacementTransitionControl::Retire => unreachable!(),
+                            }
+                            continue;
+                        }
+
+                        // F12 の main ⇄ 別ウィンドウ往復はこの分岐を通る。presenter を丸ごと
+                        // 作り直す間フレームを出せないので、体感遅延はこの区間の実時間そのもの。
+                        // どの段が支配的かを 1 切替につき 1 行残す (backlog §1.122)。
+                        let switch_t0 = std::time::Instant::now();
+                        next_window_epoch = next_window_epoch.saturating_add(1);
+                        let candidate_epoch = next_window_epoch;
+                        cur_window_request = cur_window_request.saturating_add(1);
+                        let host_request = cur_window_request;
+                        window_pump.switch(native_window_pump::PumpPlacementRequest {
+                            request: host_request,
+                            epoch: candidate_epoch,
+                            placement,
+                            owner_hwnd,
+                            rect: new_rect,
+                            activate_on_show,
+                            initially_visible: visible,
+                        })?;
+                        let attach = wait_for_native_window_attach(
+                            |timeout| window_pump.recv_lifecycle_timeout(timeout),
+                            host_request,
+                            candidate_epoch,
+                            &cancel,
+                        )?;
+                        let attach_ms = switch_t0.elapsed().as_secs_f64() * 1000.0;
+                        let core_t0 = std::time::Instant::now();
+                        let new_presenter_result =
+                            crate::video::native_presenter::NativeRenderCore::new(
+                                crate::video::native_presenter::NativeRenderConfig {
+                                    targets: attach.targets,
+                                    width: attach.width,
+                                    height: attach.height,
+                                    os_pixels_per_point: attach.pixels_per_point,
+                                    initial_observation: attach.observation,
+                                    editor_ui_snapshot: config.editor_ui_snapshot.clone(),
+                                    test_overlay: std::env::var_os("MIV_NATIVE_VIDEO_TEST_OVERLAY")
+                                        .is_some(),
+                                    egui_overlay: native_video_env_flag_enabled(
+                                        "MIV_NATIVE_VIDEO_EGUI_OVERLAY",
+                                        true,
+                                    ),
+                                    cursor_hide_delay_secs: config.cursor_hide_delay_secs,
+                                    ui_scale: cur_ui_scale,
+                                    text_contrast: cur_text_contrast,
+                                    ui_font: config.ui_font.clone(),
+                                    chrome: NativeChromeState {
+                                        policy: cur_chrome_policy,
+                                        placement,
+                                        generation: candidate_epoch,
+                                        detached: chrome_host,
+                                    },
+                                    video_canvas_color: cur_video_canvas_color,
+                                    display_color_transform: cur_display_color_transform.clone(),
+                                    scale_filter: cur_scale_filter,
+                                    downscale_smoothing_percent: cur_downscale_smoothing_percent,
+                                    anime4k_variant: cur_anime4k_variant,
+                                    anime4k_budget: config.anime4k_budget,
+                                    anime4k_status: cur_anime4k_status.clone(),
+                                    health: Arc::clone(&health),
+                                    window_epoch: candidate_epoch,
+                                },
+                            );
+                        // Local candidate and old cores keep their existing Drop rule
+                        // on early exit; the current core uses the common detach tail.
+                        let (mut new_presenter, topology, startup_window_intents) =
+                            match new_presenter_result {
+                                Ok(value) => value,
+                                Err(err) => {
+                                    window_pump.target_failed(
+                                        host_request,
+                                        candidate_epoch,
+                                        Some(request_id),
+                                    )?;
+                                    crate::logger::log(format!(
+                                        "[native-video] placement switch target failed: {err}"
+                                    ));
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        source.source_epoch,
+                                        NativeVideoOutputEvent::PlacementSwitchFailed {
+                                            request_id,
+                                        },
+                                    );
+                                    continue;
+                                }
+                            };
+                        let core_new_ms = core_t0.elapsed().as_secs_f64() * 1000.0;
+                        let prepare_t0 = std::time::Instant::now();
+                        let prepare_result = (|| -> Result<_, String> {
+                            new_presenter.set_overlay_vst3_available(
+                                cur_vst3_available && placement.is_fullscreen_borderless(),
+                            );
+                            new_presenter.set_video_grade(cur_video_grade.clone())?;
+                            // 配置の判断・viewport 経路は変えず、同じsourceの表示データだけを復元する。
+                            new_presenter
+                                .set_overlay_transcript_snapshot(cur_transcript_snapshot.clone());
+                            new_presenter.set_panorama_pose(cur_panorama_pose)?;
+                            new_presenter.set_video_zoom_state(cur_video_zoom_state)?;
+                            new_presenter.set_overlay_audio_only(config.audio_only);
+                            new_presenter.set_overlay_hud_dimmed(cur_hud_dimmed);
+                            new_presenter.set_overlay_checked(cur_checked);
+                            new_presenter
+                                .set_overlay_fallback_file_name(cur_fallback_file_name.clone());
+                            if let Some((num, den, orientation)) = cur_video_geometry {
+                                new_presenter.set_video_geometry(num, den, orientation)?;
+                            }
+                            if let Some(enabled) = cur_loop_enabled {
+                                new_presenter.set_overlay_loop_enabled(enabled);
+                            }
+                            if let Some(mode) = cur_loop_mode {
+                                new_presenter.set_overlay_loop_mode(mode);
+                            }
+                            if let Some(mode) = cur_continuous_mode {
+                                new_presenter.set_overlay_continuous_mode(mode);
+                            }
+                            if let Some(compact) = cur_video_compact {
+                                new_presenter.set_video_compact(compact)?;
+                            }
+                            new_presenter.set_overlay_playback_status(
+                                first_presented_out.load(Ordering::Acquire),
+                                None,
+                                crate::video::avio_progress::PreparingStatus {
+                                    phase: crate::video::avio_progress::prep_phase::DONE,
+                                    bytes_read: 0,
+                                    file_size: 0,
+                                },
+                            );
+                            new_presenter.set_overlay_seek_strip(
+                                cur_seek_strip.clone(),
+                                cur_seek_strip_material_availability,
+                            )?;
+                            let overlay_outcome = new_presenter.tick_overlay_video_state(
+                                source.clock.now_secs(),
+                                f64::from_bits(source.duration_secs_bits.load(Ordering::Acquire)),
+                                source.clock.is_playing(),
+                                source.clock.volume(),
+                                source.clock.is_muted(),
+                                source.clock.limiter_ceiling_hit_seq(),
+                                source.clock.playback_speed(),
+                                source.frame_step_active.load(Ordering::Acquire),
+                                source.clock.is_seeking(),
+                                source.clock.current_seek_serial(),
+                            )?;
+                            // The typed presentation state is the only prime source.
+                            // On failure it stays owned by the old core/host so a rejected
+                            // switch cannot destroy the paused-frame fallback.
+                            let frame = frame_output.frame().ok_or_else(|| {
+                                "presentation candidate has no frame to prime".to_string()
+                            })?;
+                            startup_timeline.mark(StartupMilestone::FirstPresentCall);
+                            let outcome = new_presenter.present(frame, config.sync_interval)?;
+                            startup_timeline.presented(&outcome);
+                            frame_output.did_present_current_frame(outcome.copy_fence_value);
+                            let primed = true;
+                            Ok((primed, overlay_outcome))
+                        })();
+                        let (primed, overlay_outcome) = match prepare_result {
                             Ok(value) => value,
                             Err(err) => {
                                 window_pump.target_failed(
@@ -9091,7 +9303,7 @@ fn run_native_video_output(
                                     Some(request_id),
                                 )?;
                                 crate::logger::log(format!(
-                                    "[native-video] placement switch target failed: {err}"
+                                    "[native-video] placement switch prime failed; old host retained: {err}"
                                 ));
                                 send_native_output_event(
                                     &ui_event_tx,
@@ -9101,350 +9313,89 @@ fn run_native_video_output(
                                 continue;
                             }
                         };
-                    let core_new_ms = core_t0.elapsed().as_secs_f64() * 1000.0;
-                    let prepare_t0 = std::time::Instant::now();
-                    let prepare_result = (|| -> Result<_, String> {
-                        new_presenter.set_overlay_vst3_available(
-                            cur_vst3_available && placement.is_fullscreen_borderless(),
+                        let prepare_ms = prepare_t0.elapsed().as_secs_f64() * 1000.0;
+                        let publish_t0 = std::time::Instant::now();
+                        sync_hud_regions(
+                            &window_pump,
+                            candidate_epoch,
+                            &new_presenter,
+                            &overlay_outcome,
                         );
-                        new_presenter.set_video_grade(cur_video_grade.clone())?;
-                        // 配置の判断・viewport 経路は変えず、同じsourceの表示データだけを復元する。
-                        new_presenter
-                            .set_overlay_transcript_snapshot(cur_transcript_snapshot.clone());
-                        new_presenter.set_panorama_pose(cur_panorama_pose)?;
-                        new_presenter.set_video_zoom_state(cur_video_zoom_state)?;
-                        new_presenter.set_overlay_audio_only(config.audio_only);
-                        new_presenter.set_overlay_hud_dimmed(cur_hud_dimmed);
-                        new_presenter.set_overlay_checked(cur_checked);
-                        new_presenter
-                            .set_overlay_fallback_file_name(cur_fallback_file_name.clone());
-                        if let Some((num, den, orientation)) = cur_video_geometry {
-                            new_presenter.set_video_geometry(num, den, orientation)?;
-                        }
-                        if let Some(enabled) = cur_loop_enabled {
-                            new_presenter.set_overlay_loop_enabled(enabled);
-                        }
-                        if let Some(mode) = cur_loop_mode {
-                            new_presenter.set_overlay_loop_mode(mode);
-                        }
-                        if let Some(mode) = cur_continuous_mode {
-                            new_presenter.set_overlay_continuous_mode(mode);
-                        }
-                        if let Some(compact) = cur_video_compact {
-                            new_presenter.set_video_compact(compact)?;
-                        }
-                        new_presenter.set_overlay_playback_status(
-                            first_presented_out.load(Ordering::Acquire),
-                            None,
-                            crate::video::avio_progress::PreparingStatus {
-                                phase: crate::video::avio_progress::prep_phase::DONE,
-                                bytes_read: 0,
-                                file_size: 0,
-                            },
-                        );
-                        new_presenter.set_overlay_seek_strip(
-                            cur_seek_strip.clone(),
-                            cur_seek_strip_material_availability,
+                        // Candidate semantic commands are not delivered: the candidate may still be
+                        // aborted. Its passive presentation snapshot already owns the exact final
+                        // RequestWindow and is released only after the commit/Retire acknowledgement.
+                        let hud_ms = publish_t0.elapsed().as_secs_f64() * 1000.0;
+                        let retire_t0 = std::time::Instant::now();
+                        frame_output.retire_completed(presenter.copy_fence_completed_value());
+                        let old_retire_len = frame_output.retire_len();
+                        let retire_ms = retire_t0.elapsed().as_secs_f64() * 1000.0;
+                        let wait_t0 = std::time::Instant::now();
+                        window_pump.target_ready(
+                            host_request,
+                            candidate_epoch,
+                            topology,
+                            startup_window_intents,
                         )?;
-                        let overlay_outcome = new_presenter.tick_overlay_video_state(
-                            source.clock.now_secs(),
-                            f64::from_bits(source.duration_secs_bits.load(Ordering::Acquire)),
-                            source.clock.is_playing(),
-                            source.clock.volume(),
-                            source.clock.is_muted(),
-                            source.clock.limiter_ceiling_hit_seq(),
-                            source.clock.playback_speed(),
-                            source.frame_step_active.load(Ordering::Acquire),
-                            source.clock.is_seeking(),
-                            source.clock.current_seek_serial(),
-                        )?;
-                        // The typed presentation state is the only prime source.
-                        // On failure it stays owned by the old core/host so a rejected
-                        // switch cannot destroy the paused-frame fallback.
-                        let frame = frame_output.frame().ok_or_else(|| {
-                            "presentation candidate has no frame to prime".to_string()
-                        })?;
-                        startup_timeline.mark(StartupMilestone::FirstPresentCall);
-                        let outcome = new_presenter.present(frame, config.sync_interval)?;
-                        startup_timeline.presented(&outcome);
-                        frame_output.did_present_current_frame(outcome.copy_fence_value);
-                        let primed = true;
-                        Ok((primed, overlay_outcome))
-                    })();
-                    let (primed, overlay_outcome) = match prepare_result {
-                        Ok(value) => value,
-                        Err(err) => {
-                            window_pump.target_failed(
-                                host_request,
-                                candidate_epoch,
-                                Some(request_id),
-                            )?;
-                            crate::logger::log(format!(
-                                "[native-video] placement switch prime failed; old host retained: {err}"
-                            ));
-                            send_native_output_event(
-                                &ui_event_tx,
-                                source.source_epoch,
-                                NativeVideoOutputEvent::PlacementSwitchFailed { request_id },
-                            );
-                            continue;
-                        }
-                    };
-                    let prepare_ms = prepare_t0.elapsed().as_secs_f64() * 1000.0;
-                    let publish_t0 = std::time::Instant::now();
-                    sync_hud_regions(
-                        &window_pump,
-                        candidate_epoch,
-                        &new_presenter,
-                        &overlay_outcome,
-                    );
-                    // Candidate semantic commands are not delivered: the candidate may still be
-                    // aborted. Its passive presentation snapshot already owns the exact final
-                    // RequestWindow and is released only after the commit/Retire acknowledgement.
-                    let hud_ms = publish_t0.elapsed().as_secs_f64() * 1000.0;
-                    let retire_t0 = std::time::Instant::now();
-                    frame_output.retire_completed(presenter.copy_fence_completed_value());
-                    let old_retire_len = frame_output.retire_len();
-                    let retire_ms = retire_t0.elapsed().as_secs_f64() * 1000.0;
-                    let wait_t0 = std::time::Instant::now();
-                    window_pump.target_ready(
-                        host_request,
-                        candidate_epoch,
-                        topology,
-                        startup_window_intents,
-                    )?;
-                    send_native_output_event(
-                        &ui_event_tx,
-                        source.source_epoch,
-                        NativeVideoOutputEvent::PlacementReady {
-                            request_id,
-                            placement,
-                            generation: candidate_epoch,
-                            presenter_hwnd: attach.presenter_hwnd,
-                            host_hwnd: owner_hwnd,
-                            requires_retire: true,
-                        },
-                    );
-                    match wait_for_placement_transition_control(
-                        &command_rx,
-                        &mut pending_commands,
-                        request_id,
-                        candidate_epoch,
-                        false,
-                        &cancel,
-                    )? {
-                        PlacementTransitionControl::Commit => {
-                            window_pump.target_commit(
-                                host_request,
-                                candidate_epoch,
-                                Some(request_id),
-                            )?;
-                        }
-                        PlacementTransitionControl::Abort => {
-                            window_pump.target_abort(
-                                host_request,
-                                candidate_epoch,
-                                Some(request_id),
-                            )?;
-                            new_presenter.detach();
-                            send_native_output_event(
-                                &ui_event_tx,
-                                source.source_epoch,
-                                NativeVideoOutputEvent::PlacementAborted { request_id },
-                            );
-                            continue;
-                        }
-                        PlacementTransitionControl::Retire => unreachable!(),
-                    }
-                    wait_for_native_window_published(
-                        &window_pump,
-                        host_request,
-                        candidate_epoch,
-                        &cancel,
-                        None,
-                    )?;
-                    let wait_ms = wait_t0.elapsed().as_secs_f64() * 1000.0;
-                    let publish_ms = publish_t0.elapsed().as_secs_f64() * 1000.0;
-                    let old_generation = cur_generation;
-                    let old_placement = cur_placement;
-                    let old_owner_hwnd = cur_owner_hwnd;
-                    let old_presenter_hwnd = cur_presenter_hwnd;
-                    let old_observation = window_observation;
-                    let old_presenter = std::mem::replace(&mut presenter, new_presenter);
-                    if source
-                        .video_scale_state
-                        .invalidate_preparation_and_keep_desired()
-                    {
-                        presenter.discard_prepared_video_scale_settings();
-                        desired_scale_apply_due = true;
-                    }
-                    cur_generation = candidate_epoch;
-                    cur_placement = placement;
-                    cur_owner_hwnd = owner_hwnd;
-                    cur_presenter_hwnd = attach.presenter_hwnd;
-                    window_observation = attach.observation;
-                    presenter.set_window_observation(window_observation);
-                    if !visible {
-                        frame_output.hide();
-                    }
-                    native_events.clear();
-                    last_cursor_poll = None;
-                    last_native_mouse_at = None;
-                    pointer_present_synthetic = false;
-                    crate::logger::log(format!(
-                        "[native-video] placement committed placement={} {}x{} primed={} request={} generation={} total={:.1}ms (host_attach={attach_ms:.1} render_core_new={core_new_ms:.1} prepare={prepare_ms:.1} publish={publish_ms:.1}[hud={hud_ms:.1} retire={retire_ms:.1} wait={wait_ms:.1}])",
-                        placement.label(),
-                        attach.width,
-                        attach.height,
-                        primed,
-                        request_id,
-                        cur_generation,
-                        switch_t0.elapsed().as_secs_f64() * 1000.0,
-                    ));
-                    send_native_output_event(
-                        &ui_event_tx,
-                        source.source_epoch,
-                        NativeVideoOutputEvent::PlacementCommitted {
-                            request_id,
-                            placement,
-                            generation: cur_generation,
-                        },
-                    );
-                    let retire_control = wait_for_placement_transition_control(
-                        &command_rx,
-                        &mut pending_commands,
-                        request_id,
-                        candidate_epoch,
-                        true,
-                        &cancel,
-                    )?;
-                    if placement_control_releases_candidate_seek_strip_passive(&retire_control) {
-                        // App has accepted PlacementCommitted, applied the transition effect,
-                        // and advanced the player's committed generation before it can issue
-                        // this Retire. Publish the candidate's passive strip state only past that
-                        // acknowledgement boundary; publishing it in the same drain as
-                        // PlacementCommitted makes App validate it against the old generation.
-                        publish_pending_seek_strip_presentation(
-                            &mut presenter,
+                        send_native_output_event(
                             &ui_event_tx,
                             source.source_epoch,
-                            cur_generation,
-                        );
-                    }
-                    match retire_control {
-                        PlacementTransitionControl::Retire => {
-                            window_pump.target_retire(
-                                host_request,
-                                candidate_epoch,
-                                Some(request_id),
-                            )?;
-                            let detach = old_presenter.detach();
-                            crate::logger::log(format!(
-                                "[native-video] placement retired request={} generation={} detach_old={:.1}ms egui_overlay={:.1}ms rest={:.1}ms",
+                            NativeVideoOutputEvent::PlacementReady {
                                 request_id,
-                                cur_generation,
-                                detach.egui_overlay_ms + detach.rest_ms,
-                                detach.egui_overlay_ms,
-                                detach.rest_ms,
-                            ));
-                            frame_output.invalidate_retire_fence_prefix(old_retire_len);
-                            send_native_output_event(
-                                &ui_event_tx,
-                                source.source_epoch,
-                                NativeVideoOutputEvent::PlacementRetired {
-                                    request_id,
-                                    generation: cur_generation,
-                                },
-                            );
+                                placement,
+                                generation: candidate_epoch,
+                                presenter_hwnd: attach.presenter_hwnd,
+                                host_hwnd: owner_hwnd,
+                                requires_retire: true,
+                            },
+                        );
+                        match wait_for_placement_transition_control(
+                            &command_rx,
+                            &window_pump,
+                            &mut deferred_pump_lifecycle,
+                            &mut pending_commands,
+                            request_id,
+                            candidate_epoch,
+                            false,
+                            &cancel,
+                        )? {
+                            PlacementTransitionControl::Commit => {
+                                window_pump.target_commit(
+                                    host_request,
+                                    candidate_epoch,
+                                    Some(request_id),
+                                )?;
+                            }
+                            PlacementTransitionControl::Abort => {
+                                window_pump.target_abort(
+                                    host_request,
+                                    candidate_epoch,
+                                    Some(request_id),
+                                )?;
+                                new_presenter.detach();
+                                send_native_output_event(
+                                    &ui_event_tx,
+                                    source.source_epoch,
+                                    NativeVideoOutputEvent::PlacementAborted { request_id },
+                                );
+                                continue;
+                            }
+                            PlacementTransitionControl::Retire => unreachable!(),
                         }
-                        PlacementTransitionControl::Abort => {
-                            window_pump.target_abort(
-                                host_request,
-                                candidate_epoch,
-                                Some(request_id),
-                            )?;
-                            let candidate_presenter =
-                                std::mem::replace(&mut presenter, old_presenter);
-                            candidate_presenter.detach();
-                            cur_generation = old_generation;
-                            cur_placement = old_placement;
-                            cur_owner_hwnd = old_owner_hwnd;
-                            cur_presenter_hwnd = old_presenter_hwnd;
-                            window_observation = old_observation;
-                            presenter.set_window_observation(window_observation);
-                            frame_output.clear_current();
-                            send_native_output_event(
-                                &ui_event_tx,
-                                source.source_epoch,
-                                NativeVideoOutputEvent::PlacementAborted { request_id },
-                            );
-                        }
-                        PlacementTransitionControl::Commit => unreachable!(),
-                    }
-                }
-            }
-        }
-        startup_timeline.enter(StartupStage::InputAndOverlay);
-        #[cfg(feature = "test-script")]
-        let _ = publish_ui_smoke_inventory(
-            &ui_smoke_render_publisher,
-            &presenter,
-            source.source_epoch,
-            cur_generation,
-            cur_placement,
-            cur_owner_hwnd,
-            cur_presenter_hwnd,
-        )?;
-        native_events.clear();
-        native_event_envelopes.clear();
-        for envelope in window_pump.drain_window_events() {
-            let accepted = window_event_belongs_to_generation(&envelope, cur_generation);
-            crate::mouse_seek_debug::log_render_gate(&envelope, cur_generation, accepted);
-            if accepted {
-                #[cfg(feature = "test-script")]
-                {
-                    native_events.push(envelope.event.clone());
-                    native_event_envelopes.push(envelope);
-                }
-                #[cfg(not(feature = "test-script"))]
-                if mouse_seek_trace_enabled {
-                    native_events.push(envelope.event.clone());
-                    native_event_envelopes.push(envelope);
-                } else {
-                    native_events.push(envelope.event);
-                }
-            } else {
-                #[cfg(feature = "test-script")]
-                if let Some(metadata) = envelope.smoke_metadata {
-                    native_ui_smoke::record_render_failure(
-                        metadata,
-                        "native mouse event was stale at the render generation gate",
-                    );
-                }
-            }
-        }
-
-        let now = Instant::now();
-        for event in &native_events {
-            use crate::video::native_window::NativeVideoWindowEvent as NEvt;
-            match event {
-                NEvt::MouseMove(_) => {
-                    last_native_mouse_at = Some(now);
-                    pointer_present_synthetic = false;
-                }
-                NEvt::MouseLeave => {
-                    pointer_present_synthetic = false;
-                }
-                NEvt::GeometryChanged { w, h, .. } => match presenter.resize(*w, *h) {
-                    Ok(intents) => {
-                        window_pump.publish_visual(native_window_pump::NativeWindowVisualUpdate {
-                            epoch: cur_generation,
-                            window_intents: intents,
-                            hud_regions: None,
-                            toast_active: presenter.overlay_toast_active(),
-                            fullscreen_overlay_active: false,
-                            debug_description: None,
-                        });
+                        wait_for_native_window_published(
+                            |timeout| window_pump.recv_lifecycle_timeout(timeout),
+                            host_request,
+                            candidate_epoch,
+                            &cancel,
+                            None,
+                        )?;
+                        let wait_ms = wait_t0.elapsed().as_secs_f64() * 1000.0;
+                        let publish_ms = publish_t0.elapsed().as_secs_f64() * 1000.0;
+                        let old_generation = cur_generation;
+                        let old_placement = cur_placement;
+                        let old_owner_hwnd = cur_owner_hwnd;
+                        let old_presenter_hwnd = cur_presenter_hwnd;
+                        let old_observation = window_observation;
+                        let old_presenter = std::mem::replace(&mut presenter, new_presenter);
                         if source
                             .video_scale_state
                             .invalidate_preparation_and_keep_desired()
@@ -9452,109 +9403,1248 @@ fn run_native_video_output(
                             presenter.discard_prepared_video_scale_settings();
                             desired_scale_apply_due = true;
                         }
-                    }
-                    Err(err) => {
-                        return Err(format!(
-                            "[native-video] GeometryChanged resize_to({w}x{h}) failed: {err}"
-                        ));
-                    }
-                },
-                NEvt::DpiChanged {
-                    dpi,
-                    suggested_rect,
-                } => {
-                    let ppp = (*dpi as f32 / 96.0).max(0.5);
-                    if let Err(err) = presenter.set_overlay_pixels_per_point(ppp) {
+                        cur_generation = candidate_epoch;
+                        cur_placement = placement;
+                        cur_owner_hwnd = owner_hwnd;
+                        cur_presenter_hwnd = attach.presenter_hwnd;
+                        window_observation = attach.observation;
+                        presenter.set_window_observation(window_observation);
+                        if !visible {
+                            frame_output.hide();
+                        }
+                        native_events.clear();
+                        last_cursor_poll = None;
+                        last_native_mouse_at = None;
+                        pointer_present_synthetic = false;
                         crate::logger::log(format!(
-                            "[native-video] set DPI fixed-bar transform failed: {err}"
+                            "[native-video] placement committed placement={} {}x{} primed={} request={} generation={} total={:.1}ms (host_attach={attach_ms:.1} render_core_new={core_new_ms:.1} prepare={prepare_ms:.1} publish={publish_ms:.1}[hud={hud_ms:.1} retire={retire_ms:.1} wait={wait_ms:.1}])",
+                            placement.label(),
+                            attach.width,
+                            attach.height,
+                            primed,
+                            request_id,
+                            cur_generation,
+                            switch_t0.elapsed().as_secs_f64() * 1000.0,
                         ));
-                    } else if source
-                        .video_scale_state
-                        .invalidate_preparation_and_keep_desired()
-                    {
-                        presenter.discard_prepared_video_scale_settings();
-                        desired_scale_apply_due = true;
-                    }
-                    let rect_w = (suggested_rect.right - suggested_rect.left).max(1) as u32;
-                    let rect_h = (suggested_rect.bottom - suggested_rect.top).max(1) as u32;
-                    match presenter.resize_overlay_surface_only(rect_w, rect_h) {
-                        Ok(intents) => window_pump.publish_visual(
-                            native_window_pump::NativeWindowVisualUpdate {
-                                epoch: cur_generation,
-                                window_intents: intents,
-                                hud_regions: None,
-                                toast_active: presenter.overlay_toast_active(),
-                                fullscreen_overlay_active: false,
-                                debug_description: None,
+                        send_native_output_event(
+                            &ui_event_tx,
+                            source.source_epoch,
+                            NativeVideoOutputEvent::PlacementCommitted {
+                                request_id,
+                                placement,
+                                generation: cur_generation,
                             },
-                        ),
-                        Err(err) => {
-                            return Err(format!(
-                                "[native-video] DpiChanged overlay resize failed: {err}"
-                            ));
+                        );
+                        let retire_control = wait_for_placement_transition_control(
+                            &command_rx,
+                            &window_pump,
+                            &mut deferred_pump_lifecycle,
+                            &mut pending_commands,
+                            request_id,
+                            candidate_epoch,
+                            true,
+                            &cancel,
+                        )?;
+                        if placement_control_releases_candidate_seek_strip_passive(&retire_control)
+                        {
+                            // App has accepted PlacementCommitted, applied the transition effect,
+                            // and advanced the player's committed generation before it can issue
+                            // this Retire. Publish the candidate's passive strip state only past that
+                            // acknowledgement boundary; publishing it in the same drain as
+                            // PlacementCommitted makes App validate it against the old generation.
+                            publish_pending_seek_strip_presentation(
+                                &mut presenter,
+                                &ui_event_tx,
+                                source.source_epoch,
+                                cur_generation,
+                            );
+                        }
+                        match retire_control {
+                            PlacementTransitionControl::Retire => {
+                                window_pump.target_retire(
+                                    host_request,
+                                    candidate_epoch,
+                                    Some(request_id),
+                                )?;
+                                let detach = old_presenter.detach();
+                                crate::logger::log(format!(
+                                    "[native-video] placement retired request={} generation={} detach_old={:.1}ms egui_overlay={:.1}ms rest={:.1}ms",
+                                    request_id,
+                                    cur_generation,
+                                    detach.egui_overlay_ms + detach.rest_ms,
+                                    detach.egui_overlay_ms,
+                                    detach.rest_ms,
+                                ));
+                                frame_output.invalidate_retire_fence_prefix(old_retire_len);
+                                send_native_output_event(
+                                    &ui_event_tx,
+                                    source.source_epoch,
+                                    NativeVideoOutputEvent::PlacementRetired {
+                                        request_id,
+                                        generation: cur_generation,
+                                    },
+                                );
+                            }
+                            PlacementTransitionControl::Abort => {
+                                window_pump.target_abort(
+                                    host_request,
+                                    candidate_epoch,
+                                    Some(request_id),
+                                )?;
+                                let candidate_presenter =
+                                    std::mem::replace(&mut presenter, old_presenter);
+                                candidate_presenter.detach();
+                                cur_generation = old_generation;
+                                cur_placement = old_placement;
+                                cur_owner_hwnd = old_owner_hwnd;
+                                cur_presenter_hwnd = old_presenter_hwnd;
+                                window_observation = old_observation;
+                                presenter.set_window_observation(window_observation);
+                                frame_output.clear_current();
+                                send_native_output_event(
+                                    &ui_event_tx,
+                                    source.source_epoch,
+                                    NativeVideoOutputEvent::PlacementAborted { request_id },
+                                );
+                            }
+                            PlacementTransitionControl::Commit => unreachable!(),
                         }
                     }
                 }
-                _ => {}
             }
-        }
-
-        let presenter_hidden = presenter_visibility.is_hidden();
-        if desired_scale_apply_due && !presenter_hidden {
-            let startup_present_started = startup_timeline.present_attempt_started();
-            let startup_present = apply_desired_video_scale_to_held_frame(
-                &mut presenter,
-                &mut source,
-                &mut frame_output,
-                config.sync_interval,
-                &ui_event_tx,
-                &mut cur_scale_filter,
-                &mut cur_downscale_smoothing_percent,
-                &mut cur_anime4k_variant,
-                false,
-            );
-            startup_timeline.observe_present(startup_present_started, startup_present.as_ref());
-        }
-        if presenter_hidden {
-            publish_native_overlay_input_routing(
-                &ui_event_tx,
-                source.source_epoch,
-                &mut published_overlay_input_routing,
-                crate::video::native_presenter::NativeOverlayInputRouting::default(),
-            );
-        }
-        let cursor_poll_due = !presenter_hidden
-            && last_cursor_poll
-                .map(|time| now.duration_since(time) >= Duration::from_millis(50))
-                .unwrap_or(true);
-        if cursor_poll_due {
-            last_cursor_poll = Some(now);
-            let raise_needed =
-                presenter.cursor_polling_tick(last_native_mouse_at, &mut pointer_present_synthetic);
-            if raise_needed {
-                window_pump.raise_hud(cur_generation, native_window_pump::HudRaiseOrigin::Hover)?;
-            }
-        }
-        if !native_events.is_empty() {
+            startup_timeline.enter(StartupStage::InputAndOverlay);
             #[cfg(feature = "test-script")]
-            let ui_smoke_geometry_version;
-            presenter.update_overlay_video_state(
-                source.clock.now_secs(),
-                f64::from_bits(source.duration_secs_bits.load(Ordering::Acquire)),
-                source.clock.is_playing(),
-                source.clock.volume(),
-                source.clock.is_muted(),
-                source.clock.limiter_ceiling_hit_seq(),
-                source.clock.playback_speed(),
-                source.frame_step_active.load(Ordering::Acquire),
-                source.clock.is_seeking(),
-                source.clock.current_seek_serial(),
-            );
-            let overlay_outcome = match presenter.handle_window_events(&native_events) {
-                Ok(mut outcome) => {
+            let _ = publish_ui_smoke_inventory(
+                &ui_smoke_render_publisher,
+                &presenter,
+                source.source_epoch,
+                cur_generation,
+                cur_placement,
+                cur_owner_hwnd,
+                cur_presenter_hwnd,
+            )?;
+            native_events.clear();
+            native_event_envelopes.clear();
+            for envelope in window_pump.drain_window_events() {
+                let accepted = window_event_belongs_to_generation(&envelope, cur_generation);
+                crate::mouse_seek_debug::log_render_gate(&envelope, cur_generation, accepted);
+                if accepted {
                     #[cfg(feature = "test-script")]
                     {
-                        ui_smoke_geometry_version = publish_ui_smoke_inventory(
+                        native_events.push(envelope.event.clone());
+                        native_event_envelopes.push(envelope);
+                    }
+                    #[cfg(not(feature = "test-script"))]
+                    if mouse_seek_trace_enabled {
+                        native_events.push(envelope.event.clone());
+                        native_event_envelopes.push(envelope);
+                    } else {
+                        native_events.push(envelope.event);
+                    }
+                } else {
+                    #[cfg(feature = "test-script")]
+                    if let Some(metadata) = envelope.smoke_metadata {
+                        native_ui_smoke::record_render_failure(
+                            metadata,
+                            "native mouse event was stale at the render generation gate",
+                        );
+                    }
+                }
+            }
+
+            let now = Instant::now();
+            for event in &native_events {
+                use crate::video::native_window::NativeVideoWindowEvent as NEvt;
+                match event {
+                    NEvt::MouseMove(_) => {
+                        last_native_mouse_at = Some(now);
+                        pointer_present_synthetic = false;
+                    }
+                    NEvt::MouseLeave => {
+                        pointer_present_synthetic = false;
+                    }
+                    NEvt::GeometryChanged { w, h, .. } => match presenter.resize(*w, *h) {
+                        Ok(intents) => {
+                            window_pump.publish_visual(
+                                native_window_pump::NativeWindowVisualUpdate {
+                                    epoch: cur_generation,
+                                    window_intents: intents,
+                                    hud_regions: None,
+                                    toast_active: presenter.overlay_toast_active(),
+                                    fullscreen_overlay_active: false,
+                                    debug_description: None,
+                                },
+                            );
+                            if source
+                                .video_scale_state
+                                .invalidate_preparation_and_keep_desired()
+                            {
+                                presenter.discard_prepared_video_scale_settings();
+                                desired_scale_apply_due = true;
+                            }
+                        }
+                        Err(err) => {
+                            return Err(format!(
+                                "[native-video] GeometryChanged resize_to({w}x{h}) failed: {err}"
+                            )
+                            .into());
+                        }
+                    },
+                    NEvt::DpiChanged {
+                        dpi,
+                        suggested_rect,
+                    } => {
+                        let ppp = (*dpi as f32 / 96.0).max(0.5);
+                        if let Err(err) = presenter.set_overlay_pixels_per_point(ppp) {
+                            crate::logger::log(format!(
+                                "[native-video] set DPI fixed-bar transform failed: {err}"
+                            ));
+                        } else if source
+                            .video_scale_state
+                            .invalidate_preparation_and_keep_desired()
+                        {
+                            presenter.discard_prepared_video_scale_settings();
+                            desired_scale_apply_due = true;
+                        }
+                        let rect_w = (suggested_rect.right - suggested_rect.left).max(1) as u32;
+                        let rect_h = (suggested_rect.bottom - suggested_rect.top).max(1) as u32;
+                        match presenter.resize_overlay_surface_only(rect_w, rect_h) {
+                            Ok(intents) => window_pump.publish_visual(
+                                native_window_pump::NativeWindowVisualUpdate {
+                                    epoch: cur_generation,
+                                    window_intents: intents,
+                                    hud_regions: None,
+                                    toast_active: presenter.overlay_toast_active(),
+                                    fullscreen_overlay_active: false,
+                                    debug_description: None,
+                                },
+                            ),
+                            Err(err) => {
+                                return Err(format!(
+                                    "[native-video] DpiChanged overlay resize failed: {err}"
+                                )
+                                .into());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let presenter_hidden = presenter_visibility.is_hidden();
+            if desired_scale_apply_due && !presenter_hidden {
+                let startup_present_started = startup_timeline.present_attempt_started();
+                let startup_present = apply_desired_video_scale_to_held_frame(
+                    &mut presenter,
+                    &mut source,
+                    &mut frame_output,
+                    config.sync_interval,
+                    &ui_event_tx,
+                    &mut cur_scale_filter,
+                    &mut cur_downscale_smoothing_percent,
+                    &mut cur_anime4k_variant,
+                    false,
+                );
+                startup_timeline.observe_present(startup_present_started, startup_present.as_ref());
+            }
+            if presenter_hidden {
+                publish_native_overlay_input_routing(
+                    &ui_event_tx,
+                    source.source_epoch,
+                    &mut published_overlay_input_routing,
+                    crate::video::native_presenter::NativeOverlayInputRouting::default(),
+                );
+            }
+            let cursor_poll_due = !presenter_hidden
+                && last_cursor_poll
+                    .map(|time| now.duration_since(time) >= Duration::from_millis(50))
+                    .unwrap_or(true);
+            if cursor_poll_due {
+                last_cursor_poll = Some(now);
+                let raise_needed = presenter
+                    .cursor_polling_tick(last_native_mouse_at, &mut pointer_present_synthetic);
+                if raise_needed {
+                    window_pump
+                        .raise_hud(cur_generation, native_window_pump::HudRaiseOrigin::Hover)?;
+                }
+            }
+            if !native_events.is_empty() {
+                #[cfg(feature = "test-script")]
+                let ui_smoke_geometry_version;
+                presenter.update_overlay_video_state(
+                    source.clock.now_secs(),
+                    f64::from_bits(source.duration_secs_bits.load(Ordering::Acquire)),
+                    source.clock.is_playing(),
+                    source.clock.volume(),
+                    source.clock.is_muted(),
+                    source.clock.limiter_ceiling_hit_seq(),
+                    source.clock.playback_speed(),
+                    source.frame_step_active.load(Ordering::Acquire),
+                    source.clock.is_seeking(),
+                    source.clock.current_seek_serial(),
+                );
+                let overlay_outcome = match presenter.handle_window_events(&native_events) {
+                    Ok(mut outcome) => {
+                        #[cfg(feature = "test-script")]
+                        {
+                            ui_smoke_geometry_version = publish_ui_smoke_inventory(
+                                &ui_smoke_render_publisher,
+                                &presenter,
+                                source.source_epoch,
+                                cur_generation,
+                                cur_placement,
+                                cur_owner_hwnd,
+                                cur_presenter_hwnd,
+                            )?;
+                        }
+                        sync_hud_regions(&window_pump, cur_generation, &presenter, &outcome);
+                        #[cfg(feature = "test-script")]
+                        let mut ui_smoke_dispatch_by_command = std::collections::HashMap::new();
+                        #[cfg(feature = "test-script")]
+                        for attribution in &outcome.ui_smoke_command_attributions {
+                            let is_exact_producer = outcome
+                                .commands
+                                .get(attribution.command_index)
+                                .is_some_and(|command| {
+                                    matches!(
+                                        command,
+                                        crate::video::native_presenter::NativeOverlayCommand::TogglePanorama
+                                    )
+                                });
+                            if !is_exact_producer {
+                                native_ui_smoke::record_render_failure(
+                                    attribution.metadata,
+                                    "native_top_panorama command attribution did not name its producer command",
+                                );
+                                continue;
+                            }
+                            if let Some(dispatch) = native_ui_smoke::claim_presented_button_dispatch(
+                                attribution.metadata,
+                            ) {
+                                if ui_smoke_dispatch_by_command
+                                    .insert(attribution.command_index, dispatch)
+                                    .is_some()
+                                {
+                                    native_ui_smoke::record_render_failure(
+                                        attribution.metadata,
+                                        "native_top_panorama producer command had duplicate attribution",
+                                    );
+                                }
+                            }
+                        }
+                        for (command_index, command) in std::mem::take(&mut outcome.commands)
+                            .into_iter()
+                            .enumerate()
+                        {
+                            #[cfg(not(feature = "test-script"))]
+                            let _ = command_index;
+                            let event_epoch = source.source_epoch;
+                            match command {
+                                crate::video::native_presenter::NativeOverlayCommand::SetDeinterlaceMode { mode } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetDeinterlaceMode { mode },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SelectAudioTrack { stream_index } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SelectAudioTrack { stream_index },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::Seek {
+                                    target_secs,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::Seek { target_secs },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SeekRelative {
+                                    delta_secs,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SeekRelative { delta_secs },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SeekMedium {
+                                    forward,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SeekMedium { forward },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::TouchChromeLearned => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::TouchChromeLearned,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::PanoramaDrag {
+                                    delta_points,
+                                    viewport_height_points,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::PanoramaDrag {
+                                            delta_points,
+                                            viewport_height_points,
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::PanoramaWheel {
+                                    delta,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::PanoramaWheel { delta },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::VideoZoomWheel {
+                                    delta,
+                                    pointer_points,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::VideoZoomWheel {
+                                            delta,
+                                            pointer_points,
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::TogglePanorama => {
+                                    #[cfg(feature = "test-script")]
+                                    if let Some(dispatch) =
+                                        ui_smoke_dispatch_by_command.remove(&command_index)
+                                    {
+                                        ui_event_tx.send_with_ui_smoke_button_dispatch(
+                                            event_epoch,
+                                            NativeVideoOutputEvent::TogglePanorama,
+                                            dispatch,
+                                        );
+                                        continue;
+                                    }
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::TogglePanorama,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::CyclePanoramaProjection => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::CyclePanoramaProjection,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetPanoramaProjection(projection) => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetPanoramaProjection(projection),
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ResetPanorama => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ResetPanorama,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ResetVideoZoom => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ResetVideoZoom,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::TileSeek {
+                                    target_secs,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::TileSeek { target_secs },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::NavigateItem {
+                                    delta,
+                                    via_wheel,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::NavigateItem { delta, via_wheel },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::NormalWheel {
+                                    delta,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::NormalWheel { delta },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::TileColumnsDelta {
+                                    delta,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::TileColumnsDelta { delta },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::RequestSeekThumbnail {
+                                    target_secs,
+                                    bar_width_points,
+                                    pixels_per_point,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::RequestSeekThumbnail {
+                                            target_secs,
+                                            bar_width_points,
+                                            pixels_per_point,
+                                        },
+                                    );
+                                }
+                                // T35: hover が外れた合図を player に伝える
+                                crate::video::native_presenter::NativeOverlayCommand::ClearSeekThumbnail => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ClearSeekThumbnail,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::OpenSeekStrip => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::OpenSeekStrip {
+                                            generation: cur_generation,
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::CloseSeekStrip { cause, stamp } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::CloseSeekStrip {
+                                            cause,
+                                            stamp: stamp.session_at_generation(cur_generation),
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::MoveSeekStrip { center, stamp } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::MoveSeekStrip {
+                                            center,
+                                            stamp: stamp.at_generation(cur_generation),
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::CommitSeekStrip { center, stamp } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::CommitSeekStrip {
+                                            center,
+                                            stamp: stamp.at_generation(cur_generation),
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::RequestSeekStripWindow { .. } => {
+                                    debug_assert!(false, "RequestSeekStripWindow must be attached to the presented snapshot");
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetSeekStripView { view, expected } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetSeekStripView {
+                                            view,
+                                            generation: cur_generation,
+                                            expected: expected.map(|stamp| stamp.at_generation(cur_generation)),
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetSeekStripHeight { height, expected } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetSeekStripHeight {
+                                            height,
+                                            generation: cur_generation,
+                                            expected: expected.map(|stamp| stamp.at_generation(cur_generation)),
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetSeekPreviewSize { size, expected } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetSeekPreviewSize {
+                                            size,
+                                            generation: cur_generation,
+                                            expected: expected.map(|stamp| stamp.at_generation(cur_generation)),
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::StepSeekStripRange { steps, stamp } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::StepSeekStripRange {
+                                            steps,
+                                            stamp: stamp.at_generation(cur_generation),
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleTileMode => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleTileMode,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::TogglePerfOverlay => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::TogglePerfOverlay,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleSidePanelMode => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleSidePanelMode,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleBarLock { bar } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleBarLock { bar },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleSeekStripLock { expected } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleSeekStripLock {
+                                            generation: cur_generation,
+                                            expected: expected.map(|stamp| stamp.at_generation(cur_generation)),
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleClickInfoOpen => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleClickInfoOpen,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::CloseInfoPanel => {
+                                    send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::CloseInfoPanel);
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleInfoPanelLock => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleInfoPanelLock,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::OpenTouchInfoPanel => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::OpenTouchInfoPanel,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::DismissTouchSidePanels => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::DismissTouchSidePanels,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleVst3Gui => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleVst3Gui,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleAudioMode => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleAudioMode,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::CloseFullscreen => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::CloseFullscreen {
+                                            generation: cur_generation,
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleWindowMode => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleWindowMode,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleDetachedViewerMode => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleDetachedViewerMode,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetVst3PanelVisible {
+                                    visible,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetVst3PanelVisible { visible },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetVst3VideoCompact {
+                                    compact,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetVst3VideoCompact { compact },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetVst3PanelPos {
+                                    pos,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetVst3PanelPos { pos },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::Vst3ShowSlotGui {
+                                    idx,
+                                    path,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::Vst3ShowSlotGui { idx, path },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::Vst3HideSlotGui {
+                                    idx,
+                                    path,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::Vst3HideSlotGui { idx, path },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::Vst3SetBypass {
+                                    idx,
+                                    path,
+                                    bypass,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::Vst3SetBypass { idx, path, bypass },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::Vst3LoadChainSlot {
+                                    slot_idx,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::Vst3LoadChainSlot { slot_idx },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::Vst3SaveChainSlot {
+                                    slot_idx,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::Vst3SaveChainSlot { slot_idx },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::VideoAdjustLoadSlot {
+                                    slot_idx,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::VideoAdjustLoadSlot { slot_idx },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::VideoAdjustSaveSlot {
+                                    slot_idx,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::VideoAdjustSaveSlot { slot_idx },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SeekToStartAndPlay => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SeekToStartAndPlay,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::TogglePlay => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::TogglePlay,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleMute => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleMute,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleLoop => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleLoop,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleContinuous => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleContinuous,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetVolume {
+                                    volume,
+                                    persist,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetVolume { volume, persist },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetVideoAdjustments {
+                                    adjustments,
+                                    persist,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetVideoAdjustments {
+                                            adjustments,
+                                            persist,
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::RequestVideoScaleSettings {
+                                    filter,
+                                    smoothing_percent,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::RequestVideoScaleSettings {
+                                            filter,
+                                            smoothing_percent,
+                                        },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetVideoAnime4kBudget { budget } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetVideoAnime4kBudget { budget },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::RemeasureVideoAnime4k => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::RemeasureVideoAnime4k,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetPlaybackSpeed {
+                                    speed,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetPlaybackSpeed { speed },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::CopyFrameToClipboard => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::CopyFrameToClipboard,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::FrameStep {
+                                    direction,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::FrameStep { direction },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::AddBookmarkCurrent => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::AddBookmarkCurrent,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::AddBookmarkAt {
+                                    target_secs,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::AddBookmarkAt { target_secs },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetPinAt {
+                                    target_secs,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetPinAt { target_secs },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::JumpMarker {
+                                    next,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::JumpMarker { next },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SaveFrameToFile => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SaveFrameToFile,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetBookmarkTitle {
+                                    id,
+                                    title,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetBookmarkTitle { id, title },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::DeleteBookmark {
+                                    id,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::DeleteBookmark { id },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::DeletePin => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::DeletePin,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::BulkAddBookmarks {
+                                    entries,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::BulkAddBookmarks { entries },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ExportBookmarksToClipboard {
+                                    seconds_only,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ExportBookmarksToClipboard { seconds_only },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ClearAllBookmarksForCurrent => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ClearAllBookmarksForCurrent,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::OpenExternalUrl {
+                                    url,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::OpenExternalUrl { url },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetRating {
+                                    stars,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetRating { stars },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleTag {
+                                    name,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleTag { name },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::AddTag {
+                                    name,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::AddTag { name },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::RemoveTag {
+                                    name,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::RemoveTag { name },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::OpenTagViewForTag {
+                                    name,
+                                } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::OpenTagViewForTag { name },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleNormalize => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleNormalize,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::DisableNormalize => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::DisableNormalize,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::CancelNormalizeScan => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::CancelNormalizeScan,
+                                    );
+                                }
+                            }
+                        }
+                        Some(outcome)
+                    }
+                    Err(err) => {
+                        crate::logger::log(format!(
+                            "[native-video] overlay input render failed: {err}"
+                        ));
+                        #[cfg(feature = "test-script")]
+                        for envelope in &native_event_envelopes {
+                            if let Some(metadata) = envelope.smoke_metadata {
+                                native_ui_smoke::record_render_failure(
+                                    metadata,
+                                    format!("native mouse overlay input failed: {err}"),
+                                );
+                            }
+                        }
+                        return Err(err.into());
+                    }
+                };
+                let overlay_routing = overlay_outcome
+                    .as_ref()
+                    .map_or_else(Default::default, |outcome| outcome.routing);
+                publish_native_overlay_input_routing(
+                    &ui_event_tx,
+                    source.source_epoch,
+                    &mut published_overlay_input_routing,
+                    overlay_routing,
+                );
+                for (event_index, event) in native_events.iter().enumerate() {
+                    let overlay_forwards = overlay_outcome.as_ref().map_or_else(
+                        || overlay_routing.should_forward_to_ui(event),
+                        |outcome| outcome.should_forward_to_ui(event_index, event),
+                    );
+                    // A raw XButton release terminates an App-owned hold. Once its window
+                    // generation/epoch passed the render gate it must survive a later overlay
+                    // ownership change; an unmatched release is inert in App.
+                    let should_forward =
+                        native_window_event_should_forward_to_app(event, overlay_forwards);
+                    if mouse_seek_trace_enabled
+                        && let Some(envelope) = native_event_envelopes.get(event_index)
+                    {
+                        crate::mouse_seek_debug::log_render_disposition(envelope, should_forward);
+                    }
+                    if should_forward {
+                        send_native_output_event(
+                            &ui_event_tx,
+                            source.source_epoch,
+                            NativeVideoOutputEvent::Window(event.clone()),
+                        );
+                    }
+                }
+                #[cfg(feature = "test-script")]
+                {
+                    let geometry = presenter.ui_smoke_canvas_geometry();
+                    let geometry_version = ui_smoke_geometry_version.ok_or_else(|| {
+                        "native mouse render completed without a committed UI observation"
+                            .to_string()
+                    })?;
+                    for (event_index, envelope) in native_event_envelopes.iter().enumerate() {
+                        if let Some(metadata) = envelope.smoke_metadata {
+                            let (input_kind, event_x, event_y) = match &envelope.event {
+                                native_window::NativeVideoWindowEvent::MouseMove(mouse) => (
+                                    native_ui_smoke::NativeUiSmokeInputKind::MouseMove,
+                                    mouse.x,
+                                    mouse.y,
+                                ),
+                                native_window::NativeVideoWindowEvent::MouseButton(button)
+                                    if button.button
+                                        == native_window::NativeVideoMouseButton::Left =>
+                                {
+                                    (
+                                        if button.down {
+                                            native_ui_smoke::NativeUiSmokeInputKind::LeftButtonDown
+                                        } else {
+                                            native_ui_smoke::NativeUiSmokeInputKind::LeftButtonUp
+                                        },
+                                        button.x,
+                                        button.y,
+                                    )
+                                }
+                                _ => {
+                                    native_ui_smoke::record_render_failure(
+                                        metadata,
+                                        "tagged native mouse event had an unsupported render-tail kind",
+                                    );
+                                    continue;
+                                }
+                            };
+                            let (pointer_released, drag_latches_released) =
+                                presenter.ui_smoke_pointer_release_state();
+                            native_ui_smoke::record_render_receipt(
+                                metadata,
+                                native_ui_smoke::NativeUiSmokeRenderReceipt {
+                                    output: ui_smoke_render_publisher.output_id(),
+                                    actual_source_epoch: source.source_epoch,
+                                    generation: cur_generation,
+                                    placement: cur_placement,
+                                    owner_hwnd: cur_owner_hwnd,
+                                    presenter_hwnd: cur_presenter_hwnd,
+                                    geometry,
+                                    geometry_version,
+                                    raw_forwarded: native_window_event_should_forward_to_app(
+                                        &envelope.event,
+                                        overlay_outcome.as_ref().map_or_else(
+                                            || {
+                                                overlay_routing
+                                                    .should_forward_to_ui(&envelope.event)
+                                            },
+                                            |outcome| {
+                                                outcome.should_forward_to_ui(
+                                                    event_index,
+                                                    &envelope.event,
+                                                )
+                                            },
+                                        ),
+                                    ),
+                                    source: envelope.source,
+                                    event_x,
+                                    event_y,
+                                    input_kind,
+                                    event_count: native_event_envelopes.len(),
+                                    pointer_released,
+                                    drag_latches_released,
+                                },
+                            );
+                        }
+                    }
+                }
+                last_overlay_tick = Instant::now();
+            } else if !presenter_hidden
+                && (perf_visibility_changed
+                    || presenter.overlay_needs_render()
+                    || presenter.overlay_repaint_due(Instant::now())
+                    || (source.clock.is_seeking()
+                        && last_overlay_tick.elapsed() >= Duration::from_millis(50))
+                    || (presenter.overlay_wants_periodic_tick()
+                        && last_overlay_tick.elapsed() >= Duration::from_millis(250)))
+            {
+                match presenter.tick_overlay_video_state(
+                    source.clock.now_secs(),
+                    f64::from_bits(source.duration_secs_bits.load(Ordering::Acquire)),
+                    source.clock.is_playing(),
+                    source.clock.volume(),
+                    source.clock.is_muted(),
+                    source.clock.limiter_ceiling_hit_seq(),
+                    source.clock.playback_speed(),
+                    source.frame_step_active.load(Ordering::Acquire),
+                    source.clock.is_seeking(),
+                    source.clock.current_seek_serial(),
+                ) {
+                    Ok(outcome) => {
+                        #[cfg(feature = "test-script")]
+                        let _ = publish_ui_smoke_inventory(
                             &ui_smoke_render_publisher,
                             &presenter,
                             source.source_epoch,
@@ -9563,1313 +10653,394 @@ fn run_native_video_output(
                             cur_owner_hwnd,
                             cur_presenter_hwnd,
                         )?;
-                    }
-                    sync_hud_regions(&window_pump, cur_generation, &presenter, &outcome);
-                    #[cfg(feature = "test-script")]
-                    let mut ui_smoke_dispatch_by_command = std::collections::HashMap::new();
-                    #[cfg(feature = "test-script")]
-                    for attribution in &outcome.ui_smoke_command_attributions {
-                        let is_exact_producer = outcome
-                            .commands
-                            .get(attribution.command_index)
-                            .is_some_and(|command| {
-                                matches!(
-                                    command,
-                                    crate::video::native_presenter::NativeOverlayCommand::TogglePanorama
-                                )
-                            });
-                        if !is_exact_producer {
-                            native_ui_smoke::record_render_failure(
-                                attribution.metadata,
-                                "native_top_panorama command attribution did not name its producer command",
-                            );
-                            continue;
-                        }
-                        if let Some(dispatch) =
-                            native_ui_smoke::claim_presented_button_dispatch(attribution.metadata)
-                        {
-                            if ui_smoke_dispatch_by_command
-                                .insert(attribution.command_index, dispatch)
-                                .is_some()
-                            {
-                                native_ui_smoke::record_render_failure(
-                                    attribution.metadata,
-                                    "native_top_panorama producer command had duplicate attribution",
-                                );
-                            }
-                        }
-                    }
-                    for (command_index, command) in std::mem::take(&mut outcome.commands)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        #[cfg(not(feature = "test-script"))]
-                        let _ = command_index;
-                        let event_epoch = source.source_epoch;
-                        match command {
-                            crate::video::native_presenter::NativeOverlayCommand::SetDeinterlaceMode { mode } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetDeinterlaceMode { mode },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SelectAudioTrack { stream_index } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SelectAudioTrack { stream_index },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::Seek {
-                                target_secs,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::Seek { target_secs },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SeekRelative {
-                                delta_secs,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SeekRelative { delta_secs },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SeekMedium {
-                                forward,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SeekMedium { forward },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::TouchChromeLearned => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::TouchChromeLearned,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::PanoramaDrag {
-                                delta_points,
-                                viewport_height_points,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::PanoramaDrag {
-                                        delta_points,
-                                        viewport_height_points,
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::PanoramaWheel {
-                                delta,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::PanoramaWheel { delta },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::VideoZoomWheel {
-                                delta,
-                                pointer_points,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::VideoZoomWheel {
-                                        delta,
-                                        pointer_points,
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::TogglePanorama => {
-                                #[cfg(feature = "test-script")]
-                                if let Some(dispatch) =
-                                    ui_smoke_dispatch_by_command.remove(&command_index)
-                                {
-                                    ui_event_tx.send_with_ui_smoke_button_dispatch(
-                                        event_epoch,
-                                        NativeVideoOutputEvent::TogglePanorama,
-                                        dispatch,
-                                    );
-                                    continue;
-                                }
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::TogglePanorama,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::CyclePanoramaProjection => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::CyclePanoramaProjection,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetPanoramaProjection(projection) => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetPanoramaProjection(projection),
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ResetPanorama => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ResetPanorama,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ResetVideoZoom => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ResetVideoZoom,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::TileSeek {
-                                target_secs,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::TileSeek { target_secs },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::NavigateItem {
-                                delta,
-                                via_wheel,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::NavigateItem { delta, via_wheel },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::NormalWheel {
-                                delta,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::NormalWheel { delta },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::TileColumnsDelta {
-                                delta,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::TileColumnsDelta { delta },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::RequestSeekThumbnail {
-                                target_secs,
-                                bar_width_points,
-                                pixels_per_point,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::RequestSeekThumbnail {
-                                        target_secs,
-                                        bar_width_points,
-                                        pixels_per_point,
-                                    },
-                                );
-                            }
-                            // T35: hover が外れた合図を player に伝える
-                            crate::video::native_presenter::NativeOverlayCommand::ClearSeekThumbnail => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ClearSeekThumbnail,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::OpenSeekStrip => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::OpenSeekStrip {
-                                        generation: cur_generation,
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::CloseSeekStrip { cause, stamp } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::CloseSeekStrip {
-                                        cause,
-                                        stamp: stamp.session_at_generation(cur_generation),
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::MoveSeekStrip { center, stamp } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::MoveSeekStrip {
-                                        center,
-                                        stamp: stamp.at_generation(cur_generation),
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::CommitSeekStrip { center, stamp } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::CommitSeekStrip {
-                                        center,
-                                        stamp: stamp.at_generation(cur_generation),
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::RequestSeekStripWindow { .. } => {
-                                debug_assert!(false, "RequestSeekStripWindow must be attached to the presented snapshot");
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetSeekStripView { view, expected } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetSeekStripView {
-                                        view,
-                                        generation: cur_generation,
-                                        expected: expected.map(|stamp| stamp.at_generation(cur_generation)),
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetSeekStripHeight { height, expected } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetSeekStripHeight {
-                                        height,
-                                        generation: cur_generation,
-                                        expected: expected.map(|stamp| stamp.at_generation(cur_generation)),
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetSeekPreviewSize { size, expected } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetSeekPreviewSize {
-                                        size,
-                                        generation: cur_generation,
-                                        expected: expected.map(|stamp| stamp.at_generation(cur_generation)),
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::StepSeekStripRange { steps, stamp } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::StepSeekStripRange {
-                                        steps,
-                                        stamp: stamp.at_generation(cur_generation),
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleTileMode => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleTileMode,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::TogglePerfOverlay => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::TogglePerfOverlay,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleSidePanelMode => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleSidePanelMode,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleBarLock { bar } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleBarLock { bar },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleSeekStripLock { expected } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleSeekStripLock {
-                                        generation: cur_generation,
-                                        expected: expected.map(|stamp| stamp.at_generation(cur_generation)),
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleClickInfoOpen => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleClickInfoOpen,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::CloseInfoPanel => {
-                                send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::CloseInfoPanel);
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleInfoPanelLock => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleInfoPanelLock,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::OpenTouchInfoPanel => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::OpenTouchInfoPanel,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::DismissTouchSidePanels => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::DismissTouchSidePanels,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleVst3Gui => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleVst3Gui,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleAudioMode => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleAudioMode,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::CloseFullscreen => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::CloseFullscreen {
-                                        generation: cur_generation,
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleWindowMode => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleWindowMode,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleDetachedViewerMode => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleDetachedViewerMode,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetVst3PanelVisible {
-                                visible,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetVst3PanelVisible { visible },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetVst3VideoCompact {
-                                compact,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetVst3VideoCompact { compact },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetVst3PanelPos {
-                                pos,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetVst3PanelPos { pos },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::Vst3ShowSlotGui {
-                                idx,
-                                path,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::Vst3ShowSlotGui { idx, path },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::Vst3HideSlotGui {
-                                idx,
-                                path,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::Vst3HideSlotGui { idx, path },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::Vst3SetBypass {
-                                idx,
-                                path,
-                                bypass,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::Vst3SetBypass { idx, path, bypass },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::Vst3LoadChainSlot {
-                                slot_idx,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::Vst3LoadChainSlot { slot_idx },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::Vst3SaveChainSlot {
-                                slot_idx,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::Vst3SaveChainSlot { slot_idx },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::VideoAdjustLoadSlot {
-                                slot_idx,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::VideoAdjustLoadSlot { slot_idx },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::VideoAdjustSaveSlot {
-                                slot_idx,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::VideoAdjustSaveSlot { slot_idx },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SeekToStartAndPlay => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SeekToStartAndPlay,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::TogglePlay => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::TogglePlay,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleMute => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleMute,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleLoop => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleLoop,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleContinuous => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleContinuous,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetVolume {
-                                volume,
-                                persist,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetVolume { volume, persist },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetVideoAdjustments {
-                                adjustments,
-                                persist,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetVideoAdjustments {
-                                        adjustments,
-                                        persist,
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::RequestVideoScaleSettings {
-                                filter,
-                                smoothing_percent,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::RequestVideoScaleSettings {
-                                        filter,
-                                        smoothing_percent,
-                                    },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetVideoAnime4kBudget { budget } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetVideoAnime4kBudget { budget },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::RemeasureVideoAnime4k => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::RemeasureVideoAnime4k,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetPlaybackSpeed {
-                                speed,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetPlaybackSpeed { speed },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::CopyFrameToClipboard => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::CopyFrameToClipboard,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::FrameStep {
-                                direction,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::FrameStep { direction },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::AddBookmarkCurrent => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::AddBookmarkCurrent,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::AddBookmarkAt {
-                                target_secs,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::AddBookmarkAt { target_secs },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetPinAt {
-                                target_secs,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetPinAt { target_secs },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::JumpMarker {
-                                next,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::JumpMarker { next },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SaveFrameToFile => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SaveFrameToFile,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetBookmarkTitle {
-                                id,
-                                title,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetBookmarkTitle { id, title },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::DeleteBookmark {
-                                id,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::DeleteBookmark { id },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::DeletePin => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::DeletePin,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::BulkAddBookmarks {
-                                entries,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::BulkAddBookmarks { entries },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ExportBookmarksToClipboard {
-                                seconds_only,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ExportBookmarksToClipboard { seconds_only },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ClearAllBookmarksForCurrent => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ClearAllBookmarksForCurrent,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::OpenExternalUrl {
-                                url,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::OpenExternalUrl { url },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::SetRating {
-                                stars,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::SetRating { stars },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleTag {
-                                name,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleTag { name },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::AddTag {
-                                name,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::AddTag { name },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::RemoveTag {
-                                name,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::RemoveTag { name },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::OpenTagViewForTag {
-                                name,
-                            } => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::OpenTagViewForTag { name },
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::ToggleNormalize => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::ToggleNormalize,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::DisableNormalize => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::DisableNormalize,
-                                );
-                            }
-                            crate::video::native_presenter::NativeOverlayCommand::CancelNormalizeScan => {
-                                send_native_output_event(
-                                    &ui_event_tx,
-                                    event_epoch,
-                                    NativeVideoOutputEvent::CancelNormalizeScan,
-                                );
-                            }
-                        }
-                    }
-                    Some(outcome)
-                }
-                Err(err) => {
-                    crate::logger::log(format!(
-                        "[native-video] overlay input render failed: {err}"
-                    ));
-                    #[cfg(feature = "test-script")]
-                    for envelope in &native_event_envelopes {
-                        if let Some(metadata) = envelope.smoke_metadata {
-                            native_ui_smoke::record_render_failure(
-                                metadata,
-                                format!("native mouse overlay input failed: {err}"),
-                            );
-                        }
-                    }
-                    return Err(err);
-                }
-            };
-            let overlay_routing = overlay_outcome
-                .as_ref()
-                .map_or_else(Default::default, |outcome| outcome.routing);
-            publish_native_overlay_input_routing(
-                &ui_event_tx,
-                source.source_epoch,
-                &mut published_overlay_input_routing,
-                overlay_routing,
-            );
-            for (event_index, event) in native_events.iter().enumerate() {
-                let overlay_forwards = overlay_outcome.as_ref().map_or_else(
-                    || overlay_routing.should_forward_to_ui(event),
-                    |outcome| outcome.should_forward_to_ui(event_index, event),
-                );
-                // A raw XButton release terminates an App-owned hold. Once its window
-                // generation/epoch passed the render gate it must survive a later overlay
-                // ownership change; an unmatched release is inert in App.
-                let should_forward =
-                    native_window_event_should_forward_to_app(event, overlay_forwards);
-                if mouse_seek_trace_enabled
-                    && let Some(envelope) = native_event_envelopes.get(event_index)
-                {
-                    crate::mouse_seek_debug::log_render_disposition(envelope, should_forward);
-                }
-                if should_forward {
-                    send_native_output_event(
-                        &ui_event_tx,
-                        source.source_epoch,
-                        NativeVideoOutputEvent::Window(event.clone()),
-                    );
-                }
-            }
-            #[cfg(feature = "test-script")]
-            {
-                let geometry = presenter.ui_smoke_canvas_geometry();
-                let geometry_version = ui_smoke_geometry_version.ok_or_else(|| {
-                    "native mouse render completed without a committed UI observation".to_string()
-                })?;
-                for (event_index, envelope) in native_event_envelopes.iter().enumerate() {
-                    if let Some(metadata) = envelope.smoke_metadata {
-                        let (input_kind, event_x, event_y) = match &envelope.event {
-                            native_window::NativeVideoWindowEvent::MouseMove(mouse) => (
-                                native_ui_smoke::NativeUiSmokeInputKind::MouseMove,
-                                mouse.x,
-                                mouse.y,
-                            ),
-                            native_window::NativeVideoWindowEvent::MouseButton(button)
-                                if button.button == native_window::NativeVideoMouseButton::Left =>
-                            {
-                                (
-                                    if button.down {
-                                        native_ui_smoke::NativeUiSmokeInputKind::LeftButtonDown
-                                    } else {
-                                        native_ui_smoke::NativeUiSmokeInputKind::LeftButtonUp
-                                    },
-                                    button.x,
-                                    button.y,
-                                )
-                            }
-                            _ => {
-                                native_ui_smoke::record_render_failure(
-                                    metadata,
-                                    "tagged native mouse event had an unsupported render-tail kind",
-                                );
-                                continue;
-                            }
-                        };
-                        let (pointer_released, drag_latches_released) =
-                            presenter.ui_smoke_pointer_release_state();
-                        native_ui_smoke::record_render_receipt(
-                            metadata,
-                            native_ui_smoke::NativeUiSmokeRenderReceipt {
-                                output: ui_smoke_render_publisher.output_id(),
-                                actual_source_epoch: source.source_epoch,
-                                generation: cur_generation,
-                                placement: cur_placement,
-                                owner_hwnd: cur_owner_hwnd,
-                                presenter_hwnd: cur_presenter_hwnd,
-                                geometry,
-                                geometry_version,
-                                raw_forwarded: native_window_event_should_forward_to_app(
-                                    &envelope.event,
-                                    overlay_outcome.as_ref().map_or_else(
-                                        || overlay_routing.should_forward_to_ui(&envelope.event),
-                                        |outcome| {
-                                            outcome
-                                                .should_forward_to_ui(event_index, &envelope.event)
-                                        },
-                                    ),
-                                ),
-                                source: envelope.source,
-                                event_x,
-                                event_y,
-                                input_kind,
-                                event_count: native_event_envelopes.len(),
-                                pointer_released,
-                                drag_latches_released,
-                            },
-                        );
-                    }
-                }
-            }
-            last_overlay_tick = Instant::now();
-        } else if !presenter_hidden
-            && (perf_visibility_changed
-                || presenter.overlay_needs_render()
-                || presenter.overlay_repaint_due(Instant::now())
-                || (source.clock.is_seeking()
-                    && last_overlay_tick.elapsed() >= Duration::from_millis(50))
-                || (presenter.overlay_wants_periodic_tick()
-                    && last_overlay_tick.elapsed() >= Duration::from_millis(250)))
-        {
-            match presenter.tick_overlay_video_state(
-                source.clock.now_secs(),
-                f64::from_bits(source.duration_secs_bits.load(Ordering::Acquire)),
-                source.clock.is_playing(),
-                source.clock.volume(),
-                source.clock.is_muted(),
-                source.clock.limiter_ceiling_hit_seq(),
-                source.clock.playback_speed(),
-                source.frame_step_active.load(Ordering::Acquire),
-                source.clock.is_seeking(),
-                source.clock.current_seek_serial(),
-            ) {
-                Ok(outcome) => {
-                    #[cfg(feature = "test-script")]
-                    let _ = publish_ui_smoke_inventory(
-                        &ui_smoke_render_publisher,
-                        &presenter,
-                        source.source_epoch,
-                        cur_generation,
-                        cur_placement,
-                        cur_owner_hwnd,
-                        cur_presenter_hwnd,
-                    )?;
-                    publish_native_overlay_input_routing(
-                        &ui_event_tx,
-                        source.source_epoch,
-                        &mut published_overlay_input_routing,
-                        outcome.routing,
-                    );
-                    sync_hud_regions(&window_pump, cur_generation, &presenter, &outcome);
-                    for command in outcome.commands {
-                        send_native_overlay_command(
+                        publish_native_overlay_input_routing(
                             &ui_event_tx,
                             source.source_epoch,
-                            cur_generation,
-                            command,
+                            &mut published_overlay_input_routing,
+                            outcome.routing,
+                        );
+                        sync_hud_regions(&window_pump, cur_generation, &presenter, &outcome);
+                        for command in outcome.commands {
+                            send_native_overlay_command(
+                                &ui_event_tx,
+                                source.source_epoch,
+                                cur_generation,
+                                command,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        return Err(
+                            format!("[native-video] overlay tick render failed: {err}").into()
                         );
                     }
                 }
-                Err(err) => {
-                    return Err(format!("[native-video] overlay tick render failed: {err}"));
-                }
+                last_overlay_tick = Instant::now();
             }
-            last_overlay_tick = Instant::now();
-        }
 
-        startup_timeline.enter(StartupStage::Receive);
-        sync_native_source_seek_serial(&mut source);
-        let clock_serial = source.clock.current_seek_serial();
-        let mut latest_hidden_frame: Option<VideoFrame> = None;
-        if presenter_hidden {
-            // A hidden presenter has no display pacing consumer. Applying the visible queue cap
-            // here fills both source.queue and decoder video_tx, preventing the video decoder
-            // from reaching demux EOF while audio and the wall clock keep advancing. Drain every
-            // frame already available and reduce the batch to the newest valid frame; the typed
-            // Hidden state remains the sole long-lived owner.
-            drain_hidden_available_frames(
-                &mut source.queue,
-                &source.video_rx,
-                &mut hidden_frame_scratch,
-            );
-            for frame in hidden_frame_scratch.drain(..) {
-                startup_timeline.mark(StartupMilestone::FirstReceive);
-                if frame.seek_serial < clock_serial {
-                    native_reset_unpresented_frame(frame);
-                    continue;
-                }
-                if frame.seek_serial > source.last_seen_serial {
-                    if let Some(previous) = latest_hidden_frame.take() {
+            startup_timeline.enter(StartupStage::Receive);
+            sync_native_source_seek_serial(&mut source);
+            let clock_serial = source.clock.current_seek_serial();
+            let mut latest_hidden_frame: Option<VideoFrame> = None;
+            if presenter_hidden {
+                // A hidden presenter has no display pacing consumer. Applying the visible queue cap
+                // here fills both source.queue and decoder video_tx, preventing the video decoder
+                // from reaching demux EOF while audio and the wall clock keep advancing. Drain every
+                // frame already available and reduce the batch to the newest valid frame; the typed
+                // Hidden state remains the sole long-lived owner.
+                drain_hidden_available_frames(
+                    &mut source.queue,
+                    &source.video_rx,
+                    &mut hidden_frame_scratch,
+                );
+                for frame in hidden_frame_scratch.drain(..) {
+                    startup_timeline.mark(StartupMilestone::FirstReceive);
+                    if frame.seek_serial < clock_serial {
+                        native_reset_unpresented_frame(frame);
+                        continue;
+                    }
+                    if frame.seek_serial > source.last_seen_serial {
+                        if let Some(previous) = latest_hidden_frame.take() {
+                            native_reset_unpresented_frame(previous);
+                        }
+                        source.last_seen_serial = frame.seek_serial;
+                        source.first_frame_event_last_epoch = None;
+                        source.pending_first_frame_event = None;
+                        source.last_present_source_pts = None;
+                    }
+                    if let Some(previous) = latest_hidden_frame.replace(frame) {
                         native_reset_unpresented_frame(previous);
                     }
-                    source.last_seen_serial = frame.seek_serial;
-                    source.first_frame_event_last_epoch = None;
-                    source.pending_first_frame_event = None;
-                    source.last_present_source_pts = None;
                 }
-                if let Some(previous) = latest_hidden_frame.replace(frame) {
-                    native_reset_unpresented_frame(previous);
+            } else {
+                receive_native_visible_frames(&mut source, &mut startup_timeline);
+            }
+            if let Some(frame) = latest_hidden_frame {
+                debug_assert!(presenter_hidden);
+                debug_assert!(source.queue.is_empty());
+                source.queue.push_back(frame);
+            }
+            if complete_video_output_tail(
+                &source.clock,
+                &source.video_rx,
+                source.queue.len(),
+                false,
+            ) {
+                source.engine_event_tx.wake_ui();
+            }
+
+            // 音声のみ native シェル (Inc 6 ②-1): 待つべき映像 first frame が存在しないので
+            // 常に false。動画経路は従来どおり first-frame event の到達で判定する。
+            let waiting_for_first_frame = !config.audio_only
+                && source.first_frame_event_last_epoch != Some(source.last_seen_serial);
+            if crate::perf::is_enabled()
+                && last_source_state_probe.elapsed() >= Duration::from_secs(1)
+            {
+                last_source_state_probe = Instant::now();
+                crate::perf::event(
+                    "native_presenter",
+                    "source_state",
+                    None,
+                    0,
+                    &[
+                        (
+                            "source_epoch",
+                            serde_json::Value::from(source.source_epoch as i64),
+                        ),
+                        (
+                            "clock_serial",
+                            serde_json::Value::from(source.clock.current_seek_serial() as i64),
+                        ),
+                        (
+                            "last_seen_serial",
+                            serde_json::Value::from(source.last_seen_serial as i64),
+                        ),
+                        (
+                            "playing",
+                            serde_json::Value::from(source.clock.is_playing()),
+                        ),
+                        (
+                            "seeking",
+                            serde_json::Value::from(source.clock.is_seeking()),
+                        ),
+                        (
+                            "waiting_for_first_frame",
+                            serde_json::Value::from(waiting_for_first_frame),
+                        ),
+                        (
+                            "presenter_hidden",
+                            serde_json::Value::from(presenter_hidden),
+                        ),
+                        (
+                            "source_queue_len",
+                            serde_json::Value::from(source.queue.len() as i64),
+                        ),
+                        (
+                            "video_rx_len",
+                            serde_json::Value::from(source.video_rx.len() as i64),
+                        ),
+                        (
+                            "displayed_seq",
+                            serde_json::Value::from(
+                                source.displayed_frame_seq.load(Ordering::Acquire) as i64,
+                            ),
+                        ),
+                    ],
+                );
+            }
+            if visible_video_loop_action(
+                presenter_hidden,
+                source.clock.is_playing(),
+                source.clock.is_seeking(),
+                waiting_for_first_frame,
+            ) == VisibleVideoLoopAction::RefreshSettledResizeThenIdle
+            {
+                startup_timeline.enter(if presenter_hidden {
+                    StartupStage::WaitHidden
+                } else {
+                    StartupStage::WaitPaused
+                });
+                source.last_present_wall = None;
+                source.last_present_source_pts = None;
+                refresh_settled_resize_if_due(
+                    &mut presenter,
+                    &mut frame_output,
+                    config.sync_interval,
+                );
+                // message 対応待機: 一時停止中でもリサイズ等のメッセージで即起床する。
+                std::thread::sleep(Duration::from_millis(8));
+                continue;
+            }
+
+            startup_timeline.enter(StartupStage::Select);
+            let (latest_renderable, late_drop_delta, now) = select_native_frame_candidate(
+                &mut source,
+                presenter_hidden,
+                waiting_for_first_frame,
+                &mut startup_timeline,
+            );
+
+            // A decoded frame naturally applies a settled resize through present().
+            // Otherwise, re-present the one typed Visible frame exactly once.
+            if latest_renderable.is_none() && !presenter_hidden {
+                refresh_settled_resize_if_due(
+                    &mut presenter,
+                    &mut frame_output,
+                    config.sync_interval,
+                );
+            }
+
+            let mut desired_scale_present = None;
+            if !presenter_hidden && let Some(frame) = latest_renderable.as_ref() {
+                startup_timeline.enter(StartupStage::ScalePresent);
+                let scale_present_t0 = Instant::now();
+                if source.video_scale_state.has_desired() {
+                    startup_timeline.mark_at(StartupMilestone::FirstPresentCall, scale_present_t0);
+                }
+                match present_desired_video_scale_for_frame(
+                    &mut presenter,
+                    &mut source.video_scale_state,
+                    frame,
+                    source.source_epoch,
+                    config.sync_interval,
+                ) {
+                    DesiredVideoScalePresent::Presented { request, outcome } => {
+                        startup_timeline
+                            .mark_at(StartupMilestone::FirstPresentCall, scale_present_t0);
+                        startup_timeline.presented(&outcome);
+                        finish_video_scale_commit(
+                            &presenter,
+                            &ui_event_tx,
+                            source.source_epoch,
+                            request,
+                            &mut cur_scale_filter,
+                            &mut cur_downscale_smoothing_percent,
+                            &mut cur_anime4k_variant,
+                        );
+                        desired_scale_present = Some((outcome, scale_present_t0));
+                    }
+                    DesiredVideoScalePresent::None | DesiredVideoScalePresent::Rejected => {}
                 }
             }
-        } else {
-            receive_native_visible_frames(&mut source, &mut startup_timeline);
-        }
-        if let Some(frame) = latest_hidden_frame {
-            debug_assert!(presenter_hidden);
-            debug_assert!(source.queue.is_empty());
-            source.queue.push_back(frame);
-        }
-        if complete_video_output_tail(&source.clock, &source.video_rx, source.queue.len(), false) {
-            source.engine_event_tx.wake_ui();
+
+            if let Some(frame) = latest_renderable {
+                let pts = frame.pts_secs;
+                let serial = frame.seek_serial;
+                if presenter_hidden {
+                    startup_timeline.enter(StartupStage::WaitHidden);
+                    // Inc 7 hidden presenter (consume-and-hold): present() は呼ばず、選択した
+                    // フレームを hold するだけ。ただし **present 成功時と同じ再生状態 bookkeeping**
+                    // (last_displayed_pts_bits / displayed_frame_seq / first_presented /
+                    // FirstFrameReady / seek override clear) は続ける。でないと音声モード中に
+                    // seek すると engine が映像 FirstFrameReady 待ちで Buffering 固着する。
+                    // 通常 present / 初回公開と同じ transport 通知 helper を使う。
+                    let first_hidden_present_for_source = publish_native_frame_readiness(
+                        &mut source,
+                        serial,
+                        pts,
+                        &first_presented_out,
+                    );
+                    // Inc 7 (音声モード連続再生 EOF): source-swap 直後は navigation preview
+                    // (「プレビュー未保存 - 再生準備中...」+ 最小 HUD) が被さっている。通常 present の
+                    // Ok アームは初フレーム present 時にこれの clear を予約するが、hidden 中は present を
+                    // 通らないので clear されず、exit で presenter を表示した瞬間に stale な preview が
+                    // 見える (実機 FB 2026-07-04: ×ボタンだけ + 「再生準備中」)。hidden では window が
+                    // 隠れていて旧 source を一瞬晒す compositor pass の心配が無いので、新 source の初
+                    // hold フレームで即クリアする (通常 present 経路の clear 予約はそのまま)。
+                    if first_hidden_present_for_source {
+                        pending_navigation_preview_clear_at = None;
+                        presenter.set_overlay_navigation_preview(None);
+                    }
+                    // 最新フレームを typed Hidden state が 1 枚だけ所有する。
+                    presenter.diagnostic_hidden_hold(&frame, source.source_epoch);
+                    frame_output.hold_hidden(frame);
+                    if complete_video_output_tail(
+                        &source.clock,
+                        &source.video_rx,
+                        source.queue.len(),
+                        false,
+                    ) {
+                        source.engine_event_tx.wake_ui();
+                    }
+                    continue;
+                }
+                let (present_result, present_t0) = match desired_scale_present {
+                    Some((outcome, started)) => (Ok(outcome), started),
+                    None => {
+                        startup_timeline.enter(StartupStage::Present);
+                        startup_timeline.mark(StartupMilestone::FirstPresentCall);
+                        let started = Instant::now();
+                        (presenter.present(&frame, config.sync_interval), started)
+                    }
+                };
+                match present_result {
+                    Ok(outcome) => {
+                        let completion = NativePresentCompletion::new(
+                            outcome,
+                            present_t0,
+                            late_drop_delta,
+                            source.source_epoch,
+                            serial,
+                        );
+                        let copy_fence_value = completion.outcome.copy_fence_value;
+                        completion.publish(
+                            &frame,
+                            &mut source,
+                            &mut presenter,
+                            &mut startup_timeline,
+                            &requested_source_epoch,
+                            &first_presented_out,
+                            &mut pending_navigation_preview_clear_at,
+                            &mut first_present_probe_logged,
+                            &mut last_summary_log,
+                            &mut last_present_log,
+                            run_started,
+                            trace_every_present,
+                            config.sync_interval,
+                            frame_output.retire_len(),
+                        );
+                        // The displayed frame becomes the sole reusable Visible frame.
+                        // Its predecessor moves to the disposal-only retire queue.
+                        frame_output.commit_presented(frame, copy_fence_value);
+                        frame_output.retire_completed(presenter.copy_fence_completed_value());
+                    }
+                    Err(err) => {
+                        discard_failed_native_present(frame, &err);
+                        startup_timeline.enter(StartupStage::WaitPresentFailure);
+                        std::thread::sleep(Duration::from_millis(16));
+                    }
+                }
+            } else {
+                startup_timeline.enter(if source.queue.is_empty() {
+                    StartupStage::WaitFrame
+                } else {
+                    StartupStage::WaitClock
+                });
+                let wait_ms = if config.audio_only {
+                    // 音声のみ native シェル (Inc 6 ②-1): 映像フレームが永久に来ないので、
+                    // frame pacing 用の 1ms スピンではなく HUD periodic tick (250ms) に十分な
+                    // 16ms で休む。HWND message pump は独立 owner thread が継続するため、
+                    // render のこの待機が mouse/resize dispatch を止めることはない。
+                    16u64
+                } else {
+                    let speed = source.clock.playback_speed().max(clock::MIN_PLAYBACK_SPEED);
+                    source
+                        .queue
+                        .front()
+                        .map(|front| {
+                            (((front.pts_secs - now) / speed) * 500.0).clamp(1.0, 8.0) as u64
+                        })
+                        .unwrap_or(1)
+                };
+                // message 対応待機: フレーム待ちのアイドル中でもリサイズ等のメッセージで
+                // 即起床し、presenter ループが素早く WM を処理できるようにする。
+                std::thread::sleep(Duration::from_millis(wait_ms));
+            }
+            if complete_video_output_tail(
+                &source.clock,
+                &source.video_rx,
+                source.queue.len(),
+                false,
+            ) {
+                source.engine_event_tx.wake_ui();
+            }
         }
 
-        // 音声のみ native シェル (Inc 6 ②-1): 待つべき映像 first frame が存在しないので
-        // 常に false。動画経路は従来どおり first-frame event の到達で判定する。
-        let waiting_for_first_frame = !config.audio_only
-            && source.first_frame_event_last_epoch != Some(source.last_seen_serial);
-        if crate::perf::is_enabled() && last_source_state_probe.elapsed() >= Duration::from_secs(1)
-        {
-            last_source_state_probe = Instant::now();
+        Ok(())
+    })();
+    finish_native_output_loop(loop_result, || {
+        frame_output.clear_current();
+        frame_output.retire_completed(presenter.copy_fence_completed_value());
+        emit_native_vram_trace(
+            "native_presenter_exit_begin",
+            "before_exit_drain",
+            &source,
+            &presenter,
+            frame_output.retire_len(),
+        );
+        native_drain_unpresented_queue(&mut source.queue);
+        emit_native_vram_trace(
+            "native_presenter_exit_after_drain",
+            "after_exit_drain",
+            &source,
+            &presenter,
+            frame_output.retire_len(),
+        );
+        source.present_stats.emit_summary(run_started.elapsed());
+        crate::logger::log(format!(
+            "[native-video] startup probe summary: probes={} first_present_logged={}",
+            startup_probe_count, first_present_probe_logged
+        ));
+        if crate::perf::is_enabled() {
             crate::perf::event(
                 "native_presenter",
-                "source_state",
+                "startup_probe_summary",
                 None,
                 0,
                 &[
                     (
-                        "source_epoch",
-                        serde_json::Value::from(source.source_epoch as i64),
+                        "probes",
+                        serde_json::Value::from(startup_probe_count as i64),
                     ),
                     (
-                        "clock_serial",
-                        serde_json::Value::from(source.clock.current_seek_serial() as i64),
-                    ),
-                    (
-                        "last_seen_serial",
-                        serde_json::Value::from(source.last_seen_serial as i64),
-                    ),
-                    (
-                        "playing",
-                        serde_json::Value::from(source.clock.is_playing()),
-                    ),
-                    (
-                        "seeking",
-                        serde_json::Value::from(source.clock.is_seeking()),
-                    ),
-                    (
-                        "waiting_for_first_frame",
-                        serde_json::Value::from(waiting_for_first_frame),
-                    ),
-                    (
-                        "presenter_hidden",
-                        serde_json::Value::from(presenter_hidden),
-                    ),
-                    (
-                        "source_queue_len",
-                        serde_json::Value::from(source.queue.len() as i64),
-                    ),
-                    (
-                        "video_rx_len",
-                        serde_json::Value::from(source.video_rx.len() as i64),
-                    ),
-                    (
-                        "displayed_seq",
-                        serde_json::Value::from(
-                            source.displayed_frame_seq.load(Ordering::Acquire) as i64
-                        ),
+                        "first_present_logged",
+                        serde_json::Value::from(first_present_probe_logged),
                     ),
                 ],
             );
         }
-        if visible_video_loop_action(
-            presenter_hidden,
-            source.clock.is_playing(),
-            source.clock.is_seeking(),
-            waiting_for_first_frame,
-        ) == VisibleVideoLoopAction::RefreshSettledResizeThenIdle
-        {
-            startup_timeline.enter(if presenter_hidden {
-                StartupStage::WaitHidden
-            } else {
-                StartupStage::WaitPaused
-            });
-            source.last_present_wall = None;
-            source.last_present_source_pts = None;
-            refresh_settled_resize_if_due(&mut presenter, &mut frame_output, config.sync_interval);
-            // message 対応待機: 一時停止中でもリサイズ等のメッセージで即起床する。
-            std::thread::sleep(Duration::from_millis(8));
-            continue;
-        }
-
-        startup_timeline.enter(StartupStage::Select);
-        let (latest_renderable, late_drop_delta, now) = select_native_frame_candidate(
-            &mut source,
-            presenter_hidden,
-            waiting_for_first_frame,
-            &mut startup_timeline,
+        first_presented_out.store(false, Ordering::Release);
+        emit_native_vram_trace(
+            "native_presenter_before_destroy",
+            "before_render_drop",
+            &source,
+            &presenter,
+            frame_output.retire_len(),
         );
-
-        // A decoded frame naturally applies a settled resize through present().
-        // Otherwise, re-present the one typed Visible frame exactly once.
-        if latest_renderable.is_none() && !presenter_hidden {
-            refresh_settled_resize_if_due(&mut presenter, &mut frame_output, config.sync_interval);
-        }
-
-        let mut desired_scale_present = None;
-        if !presenter_hidden && let Some(frame) = latest_renderable.as_ref() {
-            startup_timeline.enter(StartupStage::ScalePresent);
-            let scale_present_t0 = Instant::now();
-            if source.video_scale_state.has_desired() {
-                startup_timeline.mark_at(StartupMilestone::FirstPresentCall, scale_present_t0);
-            }
-            match present_desired_video_scale_for_frame(
-                &mut presenter,
-                &mut source.video_scale_state,
-                frame,
-                source.source_epoch,
-                config.sync_interval,
-            ) {
-                DesiredVideoScalePresent::Presented { request, outcome } => {
-                    startup_timeline.mark_at(StartupMilestone::FirstPresentCall, scale_present_t0);
-                    startup_timeline.presented(&outcome);
-                    finish_video_scale_commit(
-                        &presenter,
-                        &ui_event_tx,
-                        source.source_epoch,
-                        request,
-                        &mut cur_scale_filter,
-                        &mut cur_downscale_smoothing_percent,
-                        &mut cur_anime4k_variant,
-                    );
-                    desired_scale_present = Some((outcome, scale_present_t0));
-                }
-                DesiredVideoScalePresent::None | DesiredVideoScalePresent::Rejected => {}
-            }
-        }
-
-        if let Some(frame) = latest_renderable {
-            let pts = frame.pts_secs;
-            let serial = frame.seek_serial;
-            if presenter_hidden {
-                startup_timeline.enter(StartupStage::WaitHidden);
-                // Inc 7 hidden presenter (consume-and-hold): present() は呼ばず、選択した
-                // フレームを hold するだけ。ただし **present 成功時と同じ再生状態 bookkeeping**
-                // (last_displayed_pts_bits / displayed_frame_seq / first_presented /
-                // FirstFrameReady / seek override clear) は続ける。でないと音声モード中に
-                // seek すると engine が映像 FirstFrameReady 待ちで Buffering 固着する。
-                // 通常 present / 初回公開と同じ transport 通知 helper を使う。
-                let first_hidden_present_for_source =
-                    publish_native_frame_readiness(&mut source, serial, pts, &first_presented_out);
-                // Inc 7 (音声モード連続再生 EOF): source-swap 直後は navigation preview
-                // (「プレビュー未保存 - 再生準備中...」+ 最小 HUD) が被さっている。通常 present の
-                // Ok アームは初フレーム present 時にこれの clear を予約するが、hidden 中は present を
-                // 通らないので clear されず、exit で presenter を表示した瞬間に stale な preview が
-                // 見える (実機 FB 2026-07-04: ×ボタンだけ + 「再生準備中」)。hidden では window が
-                // 隠れていて旧 source を一瞬晒す compositor pass の心配が無いので、新 source の初
-                // hold フレームで即クリアする (通常 present 経路の clear 予約はそのまま)。
-                if first_hidden_present_for_source {
-                    pending_navigation_preview_clear_at = None;
-                    presenter.set_overlay_navigation_preview(None);
-                }
-                // 最新フレームを typed Hidden state が 1 枚だけ所有する。
-                presenter.diagnostic_hidden_hold(&frame, source.source_epoch);
-                frame_output.hold_hidden(frame);
-                if complete_video_output_tail(
-                    &source.clock,
-                    &source.video_rx,
-                    source.queue.len(),
-                    false,
-                ) {
-                    source.engine_event_tx.wake_ui();
-                }
-                continue;
-            }
-            let (present_result, present_t0) = match desired_scale_present {
-                Some((outcome, started)) => (Ok(outcome), started),
-                None => {
-                    startup_timeline.enter(StartupStage::Present);
-                    startup_timeline.mark(StartupMilestone::FirstPresentCall);
-                    let started = Instant::now();
-                    (presenter.present(&frame, config.sync_interval), started)
-                }
-            };
-            match present_result {
-                Ok(outcome) => {
-                    let completion = NativePresentCompletion::new(
-                        outcome,
-                        present_t0,
-                        late_drop_delta,
-                        source.source_epoch,
-                        serial,
-                    );
-                    let copy_fence_value = completion.outcome.copy_fence_value;
-                    completion.publish(
-                        &frame,
-                        &mut source,
-                        &mut presenter,
-                        &mut startup_timeline,
-                        &requested_source_epoch,
-                        &first_presented_out,
-                        &mut pending_navigation_preview_clear_at,
-                        &mut first_present_probe_logged,
-                        &mut last_summary_log,
-                        &mut last_present_log,
-                        run_started,
-                        trace_every_present,
-                        config.sync_interval,
-                        frame_output.retire_len(),
-                    );
-                    // The displayed frame becomes the sole reusable Visible frame.
-                    // Its predecessor moves to the disposal-only retire queue.
-                    frame_output.commit_presented(frame, copy_fence_value);
-                    frame_output.retire_completed(presenter.copy_fence_completed_value());
-                }
-                Err(err) => {
-                    discard_failed_native_present(frame, &err);
-                    startup_timeline.enter(StartupStage::WaitPresentFailure);
-                    std::thread::sleep(Duration::from_millis(16));
-                }
-            }
-        } else {
-            startup_timeline.enter(if source.queue.is_empty() {
-                StartupStage::WaitFrame
-            } else {
-                StartupStage::WaitClock
-            });
-            let wait_ms = if config.audio_only {
-                // 音声のみ native シェル (Inc 6 ②-1): 映像フレームが永久に来ないので、
-                // frame pacing 用の 1ms スピンではなく HUD periodic tick (250ms) に十分な
-                // 16ms で休む。HWND message pump は独立 owner thread が継続するため、
-                // render のこの待機が mouse/resize dispatch を止めることはない。
-                16u64
-            } else {
-                let speed = source.clock.playback_speed().max(clock::MIN_PLAYBACK_SPEED);
-                source
-                    .queue
-                    .front()
-                    .map(|front| (((front.pts_secs - now) / speed) * 500.0).clamp(1.0, 8.0) as u64)
-                    .unwrap_or(1)
-            };
-            // message 対応待機: フレーム待ちのアイドル中でもリサイズ等のメッセージで
-            // 即起床し、presenter ループが素早く WM を処理できるようにする。
-            std::thread::sleep(Duration::from_millis(wait_ms));
-        }
-        if complete_video_output_tail(&source.clock, &source.video_rx, source.queue.len(), false) {
-            source.engine_event_tx.wake_ui();
-        }
-    }
-
-    frame_output.clear_current();
-    frame_output.retire_completed(presenter.copy_fence_completed_value());
-    emit_native_vram_trace(
-        "native_presenter_exit_begin",
-        "before_exit_drain",
-        &source,
-        &presenter,
-        frame_output.retire_len(),
-    );
-    native_drain_unpresented_queue(&mut source.queue);
-    emit_native_vram_trace(
-        "native_presenter_exit_after_drain",
-        "after_exit_drain",
-        &source,
-        &presenter,
-        frame_output.retire_len(),
-    );
-    source.present_stats.emit_summary(run_started.elapsed());
-    crate::logger::log(format!(
-        "[native-video] startup probe summary: probes={} first_present_logged={}",
-        startup_probe_count, first_present_probe_logged
-    ));
-    if crate::perf::is_enabled() {
-        crate::perf::event(
-            "native_presenter",
-            "startup_probe_summary",
-            None,
-            0,
-            &[
-                (
-                    "probes",
-                    serde_json::Value::from(startup_probe_count as i64),
-                ),
-                (
-                    "first_present_logged",
-                    serde_json::Value::from(first_present_probe_logged),
-                ),
-            ],
-        );
-    }
-    first_presented_out.store(false, Ordering::Release);
-    emit_native_vram_trace(
-        "native_presenter_before_destroy",
-        "before_render_drop",
-        &source,
-        &presenter,
-        frame_output.retire_len(),
-    );
-    window_pump.shutdown(cur_window_request.saturating_add(1));
-    presenter.detach();
-    crate::logger::log("[native-video] fullscreen presenter stopped".to_string());
-    Ok(())
+        window_pump.shutdown(cur_window_request.saturating_add(1));
+        presenter.detach();
+        crate::logger::log("[native-video] fullscreen presenter stopped".to_string());
+    })
 }
 
 /// `future_frames` キューの最大長。decoder の `video_tx` (= 24) と揃える。

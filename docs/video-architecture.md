@@ -246,6 +246,98 @@ mIV Remote の音声は headless player が開いた stream index で始まり�
   TargetRetire → 公開後の診断 → 通常ループ (prime 未成功ならここで最初の提示)
 ```
 
+### Native presenter の待ち・送信の取り消し (§1.1010)
+
+実装 (未コンパイル・未テスト・未レビュー、2026-12-07、指示書追補1反映)。実行時の新しい観測はない。
+出力 thread の終了を `NativeOutputExit::{Stopped, Failed(String)}` に一般化した。
+`From<String>` は常に Failed。取消文字列や wrapper の cancel guard では判断しない。
+cancel の型変換入口は `check_native_output_cancel`、pump の終了分類は
+`From<PumpBoundaryError> for NativeOutputExit` の1か所。render client の型付き境界は次のとおり。
+
+| 観測 | 結果 |
+| --- | --- |
+| cancel | Stopped |
+| lifecycle Shutdown / Disconnected、要求送信 Disconnected | 共通の `PumpBoundaryError::PumpTerminated` → Stopped |
+| 要求送信 Full | `ControlQueueFull` → Failed。従来どおり `channel_fault` を立てる |
+| lifecycle Fault | message を保持する Failed |
+| core 作成などの String エラー | 従来どおり Failed |
+
+`send_control` と Result を返す全送信 API (open / switch / target_ready / target_commit /
+target_retire / target_abort / target_failed / visibility / resize / raise / cursor / z-order) を型付きにした。
+Disconnected で `channel_fault` は立てない。読む pump は既に無く、runtime の異常は channel を
+drop する前の quarantine で共有の faulted に記録済みだからである。結果を捨てる shutdown /
+render_fault / IME intent は従来どおり捨てる。runtime の処理は変更せず、thread wrapper の既存の
+結果 match だけを `finish_native_window_pump_run` に抽出した。
+`record_fault` は faulted を同期的に立てる。init_error の lock が競合すると既存 worker が後で通知するため、
+init_error の文字列まで常に channel drop 前に書き終わるという意味ではない。この既存動作は変えない。
+
+attach / published / resize / visibility の受信は closure で注入でき、main loop drain と
+transition control の lifecycle poll も `receive_native_output_lifecycle` を通る。
+受信前後に cancel を観測する。Timeout は待機へ戻り、公開待ちの timeline checkpoint も維持する。
+4つの window 待ちが現世代 Detached を読み捨てて待つ扱いは変えない。
+transition control は新たに lifecycle を poll するが、非終端 event は局所的な queue に残し、
+従来の処理先だった main loop drain へ先入れ順で渡す。現世代 Detached を途中で失わないためであり、
+新しい停止条件や pending の有無による状態判定は追加しない。
+
+初回は core が無い attach 前も含め `finish_native_initial_startup` を使い、Stopped なら
+shutdown → detach (core が無ければ無処理) → `Ok(None)`。target_ready / target_commit 間で
+pump が終了した場合も同じ経路となる。公開待ち内の取消は readiness / first_presented を公開せず、
+timeline は pending のまま Drop へ渡す。5秒未満は stopped / reason=wait_window_published、
+5秒以上は従来どおり timeout。Drop の終端 bookkeeping を抽出し、テストでは出力先だけを差し替える。
+
+main loop は型付き Result の closure と `finish_native_output_loop` で包む。
+通常の while 終了、待ち内の取消、pump 終了は同じ既存の末尾 (current frame 解放 → 完了済み retire 解放 →
+未提示 queue drain → first_presented=false → shutdown → current presenter.detach) を通る。
+Failed は末尾を実行せず従来の wrapper へ返す。loop drain の Shutdown / 現世代 Detached も正常停止の意味を保ち、
+即 detach / return から共通末尾へ変更した。停止入口にかかわらず frame / queue / 公開状態を片付けるためである。
+placement 切り替えの局所 candidate、および交換後の局所 old presenter は既存の scope / Drop に任せる。
+`NativeRenderCore::Drop` が handle と所有資源を解放し、pump は全 host を破棄する。current だけが共通末尾で明示 detach。
+wrapper は `finish_native_render_thread` が Ok / Stopped を正常終了にし、Failed / panic の時だけ
+既存の faulted / init_error / 異常 log / render_fault の callback を呼ぶ。pump が既に記録した fault は消さない。
+
+`begin_shutdown` の全呼出元は cancel、command receiver 切断、明示 Shutdown、quarantine の4経路。
+最初の3つは停止要求／sender の寿命終了、quarantine は先に `record_fault`。
+run の Err / panic は wrapper で quarantine を通り、shutdown の dispatch 失敗も `record_fault` 後に終了する。
+従って pump 終了を停止に分類しても、本当の pump 失敗はその記録が残る。
+
+簡素化の検討: 取消や F12 をモーダルで禁止すると既存操作を制限するため採らず、
+typed な終了と既存の通常終了への集約で組合せを減らした。App / detached 述語 / viewport の
+生成・配送・寿命 / placement 判断は変更しない。§1.1009 の source / readiness / anchor の世代付けは対象外。
+これは結果を作る所有境界の構造的修正、という実装担当の判断。合意は detached 計画 §11 に別途記入する。
+
+追加テスト (すべて HWND / GPU を作らない、未実行):
+
+- `native_output_cancel_attach_wait_terminals`
+- `native_output_cancel_published_wait_terminals_with_timeline`
+- `native_output_cancel_published_wait_terminals_without_timeline`
+- `native_output_cancel_resize_wait_terminals`
+- `native_output_cancel_visibility_wait_terminals`
+- `native_output_cancel_transition_control_wait_terminals`
+- `native_output_cancel_classifier_checks_cancel_before_receiving`
+- `native_output_cancel_loop_wait_stop_uses_normal_cleanup`
+- `native_output_cancel_before_attach_uses_initial_cleanup`
+- `native_output_cancel_wrapper_reports_only_failure_or_panic`
+- `native_output_cancel_timeline_drop_terminal_keeps_reason_and_timeout`
+- `native_output_cancel_control_send_distinguishes_full_and_terminated`
+- `native_output_cancel_initial_commit_after_pump_exit_stops`
+- `native_output_cancel_candidate_ready_after_pump_exit_uses_stop_cleanup`
+- `native_output_cancel_abnormal_pump_records_fault_before_channels_disconnect`
+
+最後のテストは production の pump wrapper の Err / panic 分類を、終了済み状態の偽 runtime へ適用し、
+両 channel が接続中に faulted / 通常の init_error が記録され、その後の Drop で切断する順を検査する。
+USER32 の停止は起動しない。lock 競合時は既存の
+`record_fault_latches_before_contended_init_error_can_be_reported` を再利用する。
+既存 `native_initial_prime_abandoned_before_publication_sends_no_readiness` は実際の公開待ち内の取消へ強化し、
+shutdown → detach → frame 解放、通知なし、pending timeline と Drop 共通処理の reason を検査。
+`native_initial_startup_pump_wait_error_is_not_cancellation` は実際の Fault event を失敗として残す意味へ修正して保持。
+`native_initial_prime_cancel_is_successful_shutdown_without_publication` は終了型の改名のみ。
+attach の成功テストは `NativeRenderTargetTransfer::for_wait_test` の inert な値を使う。
+
+設計担当の nextest filter:
+`test(native_output_cancel_) | test(native_initial_prime_) | test(native_initial_startup_) | test(native_startup_timeline::) | test(placement_transition_batch_tests::) | test(record_fault_) | test(normal_typed_shutdown_does_not_mark_fault_or_init_error)`。
+cargo の build / check / test / nextest / fmt と commit は利用者の指示により実行していない。
+コンパイル・整形・test-script 構成・独立レビュー・実機確認は設計担当へ引き継ぐ。
+
 ### Native presenter の表示解像度 scaling
 
 通常動画を V で拡大・パンするモードの source 部分矩形、入力所有、surface policy、shader の
@@ -3707,7 +3799,7 @@ A/V offset を比較。修正前は累積 −20s 級、修正後は ±数十 ms 
 次の計測 checkpoint で `timeout`、それ以前の終了・エラーでは `stopped` を出す。
 窓公開待ちは既存の10ms receive Timeout の枝でも、段を変えない期限確認 checkpoint を呼ぶ。
 Published が返らなくても5秒到達後の Timeout の枝で `reason=wait_window_published` の
-ログ / perf を1回出す。待ち・取消・エラー・公開完了の制御フローは変えない。
+ログ / perf を1回出す。timeline 自体は公開完了を判断しない。待ちと送信の終了分類は §1.1010 の型付き境界を使う。
 placement 切り替え側の公開待ちには timeline を渡さない。他の同期呼び出しは戻った最初の
 checkpoint で、停止していた段を `reason` に残す。別 thread による監視は追加しない。5秒超の成功も `timeout`
 として1回だけ出す。出力後は計測状態を破棄し、新しい時刻取得・集計・出力を行わない。

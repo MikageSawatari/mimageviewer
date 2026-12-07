@@ -1014,7 +1014,7 @@ fn check_initial_prime_scale_notification_boundary(exit: InitialScaleStartupExit
     );
     assert!(h.engine_rx.is_empty());
     if matches!(exit, InitialScaleStartupExit::Cancelled) {
-        assert!(matches!(result, Err(NativeInitialStartupError::Cancelled)));
+        assert!(matches!(result, Err(NativeOutputExit::Stopped)));
         assert!(h.event_rx.drain().is_empty());
         return;
     }
