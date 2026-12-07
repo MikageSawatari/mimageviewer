@@ -797,6 +797,13 @@ R7 の 2 件は RESOLVED。新規指摘なし。撤回した案 (Ready の ticke
 `fbbdf502e` の設計差分を基準に、設定・入力の持ち回り・受付と wanted の導出・実行器・仕上げの遷移・計測・UI と取得画面・診断・リモートの保存値保持を実装した。
 ビルド・テスト・製品の起動・GPU の実行は行っていない。以下のテスト一覧は追加・更新したソースの一覧であり、成功の記録ではない。
 
+### 段 C の引き継ぎ (2026-12-08)
+
+C1 のコード (`f9a498534`) に対応する公開文書・設計文書を更新した。検証・独立レビューの結果は設計担当が管理し、ここでは実行結果を追記しない。
+
+- 公開文書: `htdocs/mimageviewer/manual/adjustment.html`、`htdocs/mimageviewer/manual/settings.html`、`htdocs/mimageviewer/index.html`、`htdocs/mimageviewer/privacy.html` (日本語・英語)。方式と条件、白黒からの切り替え、出力時の件数、追加モデル、保存先と通信、ライセンスを反映。
+- 設計文書: `docs/preset-and-adjustment.md`、`docs/display-pipeline.md`、`docs/async-architecture.md`、`docs/ui-responsiveness.md`、`docs/architecture-overview.md`。内容アドレスの結果、表示の状態と資源所有、操作全体の lease、受付確定と Remote barrier、logic 側の進行を反映。
+
 ### 実装の表現に関する補足
 
 - 仕上げは既存の final-effect worker と共通の tail を使うため、計画の内部値に `AiColorizeStage::Finish` を追加した。新しい推論や producer の所有者は作らず、実行中の所有は `final_effect_pending` だけ。採用は元の Pending と base の `Arc::ptr_eq` で照合する。

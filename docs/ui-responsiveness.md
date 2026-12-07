@@ -790,6 +790,23 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+AI 着色 (§1.1020) の UI は導入 snapshot・利用可否・ticket の非待機の `state()` を読み、設定値を捕捉するだけにする。
+モデルのファイル確認・取得・全 hash 検証・削除はアドオン worker、`cache/ai-colorize/` の読書き・可逆 WebP 変換・容量退去・全削除は
+worker の共通 I/O mutex の内側で行う。`lookup_disk` を UI から呼ばない。`SanaInput` の輝度抽出・レベル補正・縮小・hash は
+edit 境界の worker で一度だけ行い、表示 ensure から原寸画像を同期処理しない。
+5 グラフの DirectML セッション作成・解放と 20 step の推論は専用 `ai-colorize-worker` が所有し、UI の受付変更は終わりを待たない。
+
+`DisplayAdjust` の書き出し・編集コピー・実体化などは既存 worker が `wait_admission_blocking` で Checking の確定を待ち、
+Blocking ticket で着色の結果か終端を待つ。どちらも Condvar と既存 cancel の確認を使い、UI へ完了待ちや join を持ち込まない。
+操作全体の session lease はサービス内で即座に有効になり、次の UI frame を待たない。非モーダルの編集コピー・本への追加はその操作性を維持する。
+導入完了の poll・受付/wanted の導出は `service_app_logic` に置き、画面や全窓の可視性に受付の確定を依存させない。
+
+表示中は AI 着色以外を済ませた白黒の final を使い、仕上げの CPU 合成は既存 final-effect worker、texture 登録は通常表示/先読みの既存予算を通す。
+通過 rendition だけは、有効な Applied のメモリ結果をサムネイル寸法で同期合成する既存の軽量経路を使い、推論やディスク読取りを開始しない。
+`ai_colorize/infer`・`cache`・`session_load`・`admission` と `finish`・`display_wait`・`ready_to_finish` を記録する。
+仕上げの観測には `finish_scan` (走査 entry 数・鍵照合数・開始数・ms) もあり、完了待ちの時間と UI 側の探索費用を分けて判断する。
+実測・レビュー・実機確認の進行は [AI 着色計画](ai-colorize-1020-plan.md) の記録を参照。
+
 場所欄の階層ボタン (§1.999) は、場所のパス文字列と既存の一覧・列挙要求の種別だけから描き、UI ではフォルダ列挙・属性取得をしない。矢印のメニューやサブメニューを開いたときだけ短命の `breadcrumb-scan` worker が Ctrl+→ と共通の候補判定と隠し属性の除外を使って列挙する。UI は `try_recv` と可視行だけの `ScrollArea::show_rows` で結果を描き、読み込み中・失敗・空を表示する。ROOT の描画末尾でその描画に無かったメニューの要求を取り消し、全画面・モーダル等で場所欄を描かない場合も残さない。古い結果はキャッシュせず、閉じると捨て、worker の完了や join を待たない。`nav/breadcrumb_list` に件数・ms・成否・取消・深さ、`nav/breadcrumb_open` に移動の入口を記録する。設計と検証状況は [場所の階層ボタン](breadcrumb-999-plan.md) を参照。
 
 AI 連携 (MCP) の許可の保存 (§1.988、実装済み・検証待ち) は、`commit_agent_permissions` でメモリ上の `Settings` と `SettingsDb::live_agent_permission` (SQLite ロックと分離したメモリ専用ロック) を即時更新し、次の MCP 要求と実行中応答の再照合へ新しい許可と epoch をすぐ反映する。SQLite への書き込みは `App` がダイアログ寿命から独立して所有する単一 worker (`AgentPermissionSaver`、`agent-permission-save` スレッド、`Mutex + Condvar` の最新値スロット) へ委譲し、UI スレッドでの同期 I/O・`SettingsDb::inner` 待ち・`SETTINGS_WRITE_GATE` 待ち・終了時 join を行わない。worker は `save_browser_integration_worker` と同じ枠組みの `save_agent_permission_worker` 経由で `SETTINGS_WRITE_GATE` を取り、後続変更や終了で古くなった要求をゲート内でスキップしてから 9 キーだけを 1 transaction で保存する (`SAVE_GENERATION` は進めず、初回バックアップと保存抑止方針を維持)。終了時は `Settings::save()` より前に saver を閉じて旧要求の上書きを防ぐ。まれな書き込み失敗・worker 切断はログと警告トーストのみで終え、再試行・自動ロールバック・UI 同期 fallback は行わない (ダイアログを閉じた後も root の poll で通知を拾う)。`agent/permission_save` に所要 `ms` と成否 `ok` を記録する。コンパイル・自動テスト・実機計測は統括での確認待ち。

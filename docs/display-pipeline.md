@@ -2211,8 +2211,69 @@ fs_load ワーカーが `clamp_dynamic_for_gpu` を掛ける直前に記録し�
 AI 待ちの `complete=false` final composite も表示専用の候補である。final AI が到着しても
 同一 `FinalCompositeKey` の entry は消さず、AI 後の final-effect worker が完成するまで
 カラー化済みの暫定 texture を表示し続ける。完成結果の `insert` が同じ key を上書きするため、
-表示はキャッシュ欠落を挟まず原子的に差し替わる。コピー / 書き出しと nav lock 解除は従来どおり
-`complete=true` だけを受け付ける。
+表示はキャッシュ欠落を挟まず原子的に差し替わる。nav lock 解除は従来どおり `complete=true` を受け付ける。
+画素出力は次の AI 着色の終端条件も満たす必要がある。
+
+#### AI 着色の完成度・仕上げ (§1.1020)
+
+`FinalCompositeEntry.complete` は AI 着色以外の段がすべて済んだことを表す。`EntryAiColorize` が
+`NotApplicable / Pending { ticket, base, last_drawn, last_paint, … } / Applied(result) / Skipped(reason) / Failed(reason)` を別に持ち、
+白黒の Pending も `complete=true` になる。`colorize_display_requires_final_effect` の gate は方式によらず維持し、
+AI のページも色調補正・Creative LUT・post_filter を済ませた白黒の final-effect 出力までは raw / サムネイルへ落とさない。
+
+| 読み手 | AI 着色待ちの扱い |
+| --- | --- |
+| 通常表示、入力ロード抑止、nav lock、RAW navigation、close-return、D3 の準備 | 既存の complete / readiness を維持。白黒を使って進めてよい |
+| 表示用の完成 entry の再利用 | return 前に推論 ticket と実行中の仕上げを表示用へ昇格し、仕上げは独立に進める |
+| キャプチャ保存・範囲コピー・比較の pin、注釈の下地、3D 写真の深度入力 | `exact_complete_final_composite_pixels_entry` の `complete && ai_colorize.is_terminal()` を要求。Pending は既存の処理待ちへ渡し、白黒を確定入力にしない |
+| source reload holdover / 連結読みの旧カラー | 下記の単一述語で選択と解放を決める |
+| ルーペ / パノラマ | 共通の表示素材から最終カラーへ即更新。パノラマは画素 Arc も照合する |
+
+各 context の producer 境界 (表示 ensure / 既存先読み) が、自分の `complete && Pending` で ticket が Ready / Failed の entry を観測する。
+`complete=false` は final AI の後の通常再合成で作り直し、暫定 base の仕上げを並走させない。
+実行中の所有者は同じ `FinalCompositeKey` の既存 `final_effect_pending` だけ。`origin` は表示・先読み・投機などの役割のまま、
+仕上げの照合情報は別の `ai_colorize_finish: Option<FinishTag>` に置く。採用は同じ key の Pending と `base` の `Arc::ptr_eq` を要求し、
+置き換わった entry を古い receiver で上書きしない。Failed は entry の終端へ移すだけで GPU 登録しない。
+
+仕上げは保持した base → 色差合成 → Creative LUT → post_filter で完結する。edit / final AI cache の残存は必要ない。
+表示 unit の仕上げは通常表示と同じ Legacy の producer・upload pacing、Next / Previous は既存の D3 の予約と admission、
+その他の先読みは LegacyPrefetch の規則を通す。優先順は表示 unit → 連結読みの準備帯 → その他で、開始は ROOT の出力 frame 当たり 1 件。
+投機の容量拒否は終端にせず、表示時の昇格で通常表示の規則へ移す。取消も既存の key / idx 単位の経路を共有する。
+サービスは App に一つ、ticket と base は entry に属する。parked context は自分が mount され producer 境界へ戻ったときに仕上げを観測する。
+
+#### AI 着色済みの旧表示を保持する
+
+既存の `FinalEffectSourceReload` holdover と `ContinuousPageTransition` は旧素材の `ai_applied` を持つ。
+`app/sana_colorize/materials.rs` の単一述語 `new_material_supersedes_held` は、旧素材が着色済みで新素材が Pending なら置き換えを拒む。
+表示選択・保持の上書き保護・完成時の解放が同じ規則を使い、Applied / Skipped / Failed へ着地してから旧カラーを解放する。
+タグ変更や編集確定のための専用保持は作らず、白黒から仕上げる。park は既存どおり holdover と transition を捨てるので、
+park をまたぐ保持はしない。park 時に作る凍結画像の素材選択は live と同じ述語を使う。
+
+#### 表示中の AI 着色完了のフェード
+
+通常の単ページ・見開き・連結読みだけが `paint_ai_colorize_normal_overlay` を画像直後、crop / UI 装飾の前に呼ぶ。
+Pending の本体またはその Native scaler 出力を実際に描いた時だけ、entry へ viewport・その viewport の frame 番号と描画条件を記録する。
+代役・旧表示 holdover・補助表示では記録しない。仕上げ採用時に同じ context の描画先 viewport で今または直前 frame に描かれ、
+今も表示 unit に属する場合だけ `AiColorizeFade` を作る。先読みで仕上げまで完了したページ・保存結果の読み返しは最初からカラーになる。
+
+fade は旧 texture と、実際に使った Native 出力を既存 cache から移して entry が所有し、共通 VRAM 会計へ載せる。
+新素材を描いた後に同じ変換で旧素材を `1 − elapsed / 0.375秒` の白 tint で重ね、期間中は repaint する。見開きの左右は独立。
+transform・clip・Native の寸法/可視領域・post_filter・補間設定などの描画条件が変わったら終える。
+素材の texture ID や generation は条件の比較へ入れず、旧 Native allocation の移転照合にだけ使う。
+透過を含む画像は worker が求めた `has_transparency` により即時切替とする。
+期限または条件変更で描画を終えた資源は、次の同 context の poll で解放する。
+ルーペ・パノラマ・元画像表示・比較・3D 写真・ページめくりにはこの fade を描かない。
+
+#### 同じ論理 key の画素差し替えと代役
+
+白黒 → カラーは同じ `FinalCompositeKey` への insert なので、key だけを画素 identity としない。
+パノラマの upload は entry の画素 Arc の同一性も調べ、差し替え時に上げ直す。
+通過 rendition の `colorize_applied` は従来どおり MonochromeOnly の適用可否であり、AI 結果の有無では変えない。
+AI の色差を代役へ使うのは、現在の利用可否が Ready で、有効な `complete` entry が Applied の場合だけ。
+照合は entry 自身の `source_size` から現在の edit key / params / bg を検証する。サムネイル寸法の鍵や idx 単独では選ばず、
+Pending の ticket が Ready でも仕上げ前の結果は使わない。代役 cache の識別には使った結果の Arc (または無し) を含める。
+UI でディスクを読まない。仕上げに間に合わなかったページは白黒 → フェードで進み、カラーの代役から白黒の本体へ戻さない。
+実装・検証記録と計測の条件は [AI 着色計画 §6・§14](ai-colorize-1020-plan.md#6-表示-d7d8) を参照。
 
 #### ページ単位表示のキーリピート
 
