@@ -349,11 +349,27 @@ fn menu_popup<R>(
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> Option<egui::InnerResponse<R>> {
     let config = menu_config(ui);
-    egui::Popup::menu(response)
-        .id(id)
-        .close_behavior(config.close_behavior)
-        .style(config.style)
-        .show(contents)
+    show_owned_menu(
+        egui::Popup::menu(response)
+            .id(id)
+            .close_behavior(config.close_behavior)
+            .style(config.style),
+        contents,
+    )
+}
+
+/// Used only by Section 1.999's main breadcrumb/overflow/history menus.
+/// Popup::show applies its open command before entering this closure, and
+/// handles closing afterwards. Claim here even for open+Esc or pick+key: the
+/// rest of this pass belongs to the menu; the next pass samples retained IDs.
+pub(crate) fn show_owned_menu<R>(
+    popup: egui::Popup<'_>,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    popup.show(|ui| {
+        crate::keyboard_input::claim_main_popup_for_pass(ui.ctx());
+        contents(ui)
+    })
 }
 
 fn set_menu_width(ui: &mut Ui) {

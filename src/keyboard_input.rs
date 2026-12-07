@@ -821,6 +821,39 @@ pub(crate) fn cache_keyboard_owner(ctx: &egui::Context, owner: KeyboardOwner) {
     });
 }
 
+/// The Section 1.999 main toolbar has just presented one of its owned menus.
+/// Transfer the remainder of this pass, without overriding a modal or a field
+/// that already owns submit/IME. Earlier input consumers are not replayed.
+pub(crate) fn claim_main_popup_for_pass(ctx: &egui::Context) {
+    if ctx.viewport_id() != egui::ViewportId::ROOT {
+        return;
+    }
+    let Some(owner) = cached_keyboard_owner(ctx) else {
+        // Standalone widget fixtures do not establish an App shortcut surface.
+        // Leave the existing missing-owner fail-closed contract in place.
+        return;
+    };
+    match owner {
+        KeyboardOwner::Modal
+        | KeyboardOwner::TextInput { .. }
+        | KeyboardOwner::MainPopup { .. } => {
+            return;
+        }
+        KeyboardOwner::ApplicationShortcut { scope }
+            if scope != ShortcutScope::new(egui::ViewportId::ROOT, ShortcutSurface::Main) =>
+        {
+            return;
+        }
+        _ => {}
+    }
+    cache_keyboard_owner(
+        ctx,
+        KeyboardOwner::MainPopup {
+            viewport: egui::ViewportId::ROOT,
+        },
+    );
+}
+
 pub(crate) fn keymap_owner_blocks_shortcuts(ctx: &egui::Context) -> bool {
     // Popup policy belongs to each surface's input handler. In particular,
     // viewer popups can block navigation while retaining rotation/zoom keys.
@@ -872,6 +905,75 @@ mod tests {
 
     fn scope(surface: ShortcutSurface) -> ShortcutScope {
         ShortcutScope::new(egui::ViewportId::ROOT, surface)
+    }
+
+    #[test]
+    fn main_popup_open_transition_preserves_priority_and_expires_next_pass() {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::ROOT;
+        let popup = KeyboardOwner::MainPopup { viewport };
+        let mut cases = vec![
+            (KeyboardOwner::Modal, KeyboardOwner::Modal),
+            (popup, popup),
+            (KeyboardOwner::Unclaimed, popup),
+            (
+                KeyboardOwner::ApplicationShortcut {
+                    scope: scope(ShortcutSurface::Main),
+                },
+                popup,
+            ),
+            (
+                KeyboardOwner::FocusedUi {
+                    viewport,
+                    widget_id: egui::Id::unique("menu-row"),
+                },
+                popup,
+            ),
+        ];
+        let viewer = KeyboardOwner::ApplicationShortcut {
+            scope: scope(ShortcutSurface::Fullscreen),
+        };
+        cases.push((viewer, viewer));
+        for phase in [
+            TextInputPhase::Focused,
+            TextInputPhase::PendingFocus,
+            TextInputPhase::FocusRecovery,
+            TextInputPhase::ImeComposing,
+        ] {
+            let text = KeyboardOwner::TextInput {
+                viewport,
+                widget_id: egui::Id::unique("field"),
+                phase,
+            };
+            cases.push((text, text));
+        }
+        for (before, expected) in cases {
+            ctx.run_ui(Default::default(), |ui| {
+                assert!(cached_keyboard_owner(ui.ctx()).is_none());
+                claim_main_popup_for_pass(ui.ctx());
+                assert!(
+                    cached_keyboard_owner(ui.ctx()).is_none(),
+                    "do not invent a missing App owner"
+                );
+                cache_keyboard_owner(ui.ctx(), before);
+                claim_main_popup_for_pass(ui.ctx());
+                assert_eq!(cached_keyboard_owner(ui.ctx()), Some(expected));
+                claim_main_popup_for_pass(ui.ctx());
+                assert_eq!(
+                    cached_keyboard_owner(ui.ctx()),
+                    Some(expected),
+                    "idempotent within pass"
+                );
+            })
+            .drop_without_applying_deltas();
+        }
+        ctx.run_ui(Default::default(), |ui| {
+            assert!(
+                cached_keyboard_owner(ui.ctx()).is_none(),
+                "no claim survives to the next pass"
+            );
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]

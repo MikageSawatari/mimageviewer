@@ -79,6 +79,7 @@
 
 ### 2.5 矢印のメニューとサブメニュー (Q2、利用者決定)
 
+- 候補・「…」・階層表示の場所履歴の所有は、専用 retained ID に基づく ROOT/Main の既存 pass owner に集約する。toolbar より先に初期 owner が決まるため、新しく開くときは共通 `show_owned_menu` の内容 closure 先頭（egui の open 適用後）で同じ cache を MainPopup へ引き渡す。Modal／TextInput を上書きせず、入口別の popup 再判定や保存 flag は足さない。同じ pass の閉鎖では所有を戻さず、次 pass の retained ID 観測に任せる。toolbar 後の F12・Delete・Ctrl+A 等は開くバッチから保護する。toolbar 前の root handler・clipboard・Everything 拒否通知で処理済みの入力は取り消さない（旧入力履歴の focus 予約も toolbar からで、この先行処理の順序は同じ）。
 - 矢印を押すと、その階層の下の候補を並べたメニューを開く。候補は Ctrl+→ の移動先と同じ (子フォルダと ZIP・PDF・EPUB・変換アーカイブ、同名の本の整理と並び順もツリー移動と同じ。Q3 の利用者決定)。左のフォルダツリー (実フォルダだけ) とは候補が違うが、列挙はツリー移動の判定を使うので、ツリーの列挙との共有は要らない。
 - 隠し属性の扱いは一覧と同じ既存 helper (`fs_entry::should_hide_fs_entry`) に従う (System だけなら出す、Hidden + System は設定によらず出さない、Hidden は `show_hidden_files` が ON のときだけ出す)。Ctrl+→ は隠しフォルダにも止まるが、メニューは「見えるもの」を並べる。
 - 実フォルダの項目は、マウスを重ねるとその下の候補をサブメニューで開く (ZipPla と同じ)。項目の左クリックはその場所への移動。深さの上限は置かない (開いた分だけ列挙する)。ZIP・PDF・EPUB などの項目は末端で、サブメニューを持たない (mIV は ZIP の中の階層を持つが、このメニューでは ZIP の中を展開しない。利用者決定 Q3)。
@@ -177,6 +178,8 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 - 2026-12-06: 本書 r1 (推奨案の前提)。同日、Q1・Q2 の利用者決定と ZipPla の調査を反映して r2。2026-12-07 に Q3 の決定を反映し、Sol の設計レビュー r1 を反映して r3、確認レビュー r2 を反映して r4 (編集開始は同じ描画での差し替えをやめ、クリックの次の描画から入力欄にする)。
 
 ## 11. 実装記録（2026-12-07、共有 runner 再確認待ち）
+
+- keyboard owner fix round 4（HEAD `6a4e73f61`）: 開く pass の初期 cache に ApplicationShortcut が残る経路を修正。3種類を共通の `show_owned_menu` に接続し、egui の open 適用直後に cache を引き渡す。Modal／TextInput と他 surface の ApplicationShortcut は維持。閉鎖してもその pass の MainPopup は保持し、次 pass は従来の pass 資格と retained ID から再判定する。実 App の同一 RawInput に開くクリック＋F12／Delete／GridSelectAll を与える9通りと、open＋Esc、選択＋キー、cache の優先順と寿命の回帰を追加。toolbar 前の root handler／clipboard／拒否通知の先行処理と旧履歴の順序も照合した。実行結果は共有 runner 待ち。詳細・完全なテスト名・filter は [引き継ぎ](breadcrumb-999-handoff.md)。
 
 - keyboard owner fix round 3（HEAD `078696c70`）: 利用者の方針に従い、MainPopup を全 ROOT/Main popup から §1.999 が導入した候補・祖先・階層表示の場所履歴だけへ限定。各メニューに専用の明示 ID を与え、パンくず module が ROOT の retained ID と既存の列挙要求から識別する。submenu は `.open(bool)` で描き、retained ID は親のものが残るので同じ分類で覆う。snapshot 入力は `breadcrumb_popup_open` とし、保存する flag／registry は増やさない。所有の順序を Modal → TextInput（全 phase）→ MainPopup → FocusedUi → ApplicationShortcut／Unclaimed とし、検索・facet の入力と Enter を戻す。FocusedUi よりは優先し、メニュー行のフォーカスから raw 一覧キーが再開しないようにする。既存 popup の Ctrl+O／Delete、実検索欄の context menu＋Enter、submenu 所有の回帰を追加。結合テストは誤った ini 名を型付き設定へ直し、期待は維持した。今回の実行結果は未確認。以前の追補の全 main popup を対象にする説明は、この限定規則で置き換える。詳細と filter は [引き継ぎ](breadcrumb-999-handoff.md)。
 

@@ -84,11 +84,12 @@ pub(crate) fn show_button(
                         .frame(false)
                         .min_size(egui::vec2(SUFFIX_WIDTH, ui.spacing().interact_size.y)),
                 );
-                let _ = egui::Popup::menu(&response)
-                    .id(breadcrumb_popup_id(owner))
-                    .close_behavior(config.close_behavior)
-                    .style(config.style)
-                    .show(|ui| {
+                let _ = crate::ui_main::address_breadcrumb::show_owned_menu(
+                    egui::Popup::menu(&response)
+                        .id(breadcrumb_popup_id(owner))
+                        .close_behavior(config.close_behavior)
+                        .style(config.style),
+                    |ui| {
                         let mut state = ui
                             .ctx()
                             .data(|data| data.get_temp::<HistoryButtonState>(state_key))
@@ -165,7 +166,8 @@ pub(crate) fn show_button(
                             });
                         ui.ctx().data_mut(|data| data.insert_temp(state_key, state));
                         consume_wheel(ui.ctx());
-                    });
+                    },
+                );
                 response
             })
             .inner

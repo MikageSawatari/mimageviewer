@@ -1273,6 +1273,14 @@ ROOT の Main surface は、保持中の popup ID が §1.999 の専用 ID（候
 なっても raw 一覧キーを再開しないよう、MainPopup は FocusedUi より優先する。
 一覧の shortcut phase、共通 keymap、raw 操作、clipboard、Everything の permit は同じ owner に従い、
 Global 操作・Delete・チェック・検索・結合等も背面へ漏らさない。部品内の固定キー処理は継続する。
+toolbar 描画で新しく開く場合は、3種類に共通の `show_owned_menu` が egui の open 適用直後・
+内容描画前に同じ pass cache を MainPopup へ引き渡す（Modal／TextInput は維持）。
+shortcut phase と Delete はその後なので、開くクリックと F12／Delete／Ctrl+A が同じ RawInput でも拒否する。
+open＋Esc や選択＋キーで同じ pass に閉じた場合も、その pass の残りは所有し、次 pass は保持中 ID から判定し直す。
+これは入力の順番をイベント単位に並べ替える仕組みではない。toolbar より前の root 一覧 handler
+（矢印・通常の一覧キー・Undo 等）、clipboard、Everything の拒否通知は開く前の owner で先に処理される。
+同じバッチでそこで成立した操作は取り消さない。旧入力欄の履歴も toolbar 内で初めて focus 予約を作るため、
+この先行処理については同じ順序だった。保持済みのメニューなら pass 開始時から MainPopup で保護する。
 この規則は §1.999 の候補（submenu を含む）・「…」・階層表示の場所履歴メニューだけに適用する。
 TextInput が所有しないそれらのメニューが開いている間は Ctrl+O・F12・検索・Delete・一覧操作の shortcut を実行しない。項目のクリック／Enter・
 メニュー内の矢印・Esc は維持し、閉鎖後の次 pass で通常の owner 判定へ戻る。
