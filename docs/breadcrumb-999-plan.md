@@ -1,8 +1,8 @@
 # §1.999 場所の階層ボタン (パンくず) の設計
 
-- 状態: 設計 r6 (2026-12-07)。利用者判断 Q1〜Q3 はすべて決定 (§8)。Sol の設計レビュー r1 (ACCEPT WITH CHANGES、P2 7 件・P3 1 件) と確認レビュー r2 (ACCEPT WITH CHANGES、P2 4 件: 編集開始の手順・初回フォーカスの矢印保護・キーの持ち主・メニューの ↑↓ の競合) と r3 確認 (ACCEPT WITH CHANGES、P2 1 件: 文字入力のフォーカス契約の登録) を r5 までに反映済み。
+- 状態: 設計 r7 (2026-12-08)。利用者判断 Q1〜Q3 はすべて決定 (§8)。Sol の設計レビュー r1 (ACCEPT WITH CHANGES、P2 7 件・P3 1 件) と確認レビュー r2 (ACCEPT WITH CHANGES、P2 4 件: 編集開始の手順・初回フォーカスの矢印保護・キーの持ち主・メニューの ↑↓ の競合) と r3 確認 (ACCEPT WITH CHANGES、P2 1 件: 文字入力のフォーカス契約の登録) を r5 までに反映済み。
 - r6 は独立実装レビュー r1 の P2 2件と利用者の修正方針を反映し、フォールバック入力のフォーカス保持と「…」の仮想行のキー移動を明確化した。
-- 実装: 2026-12-07 に反映。独立実装レビュー r1 は ACCEPT WITH CHANGES。指摘2件の修正を反映し、再レビュー・共有 runner のコンパイル／テスト／PNG確認待ち。実装記録は §11、全ファイル・テスト名・実行 filter は [引き継ぎ](breadcrumb-999-handoff.md)。
+- r7 は stage 4 の利用者指定（60%上限を廃し、実際の開位置からviewport下端まで使う）と、独立レビューの初回↓／祖先項目の属性指摘を反映する。stage 4 の関連lib 198件・ui_snapshot 302件・warning gate成功は統括から受領。そのPNGで判明した「初回Readyの親メニューがバーを覆う」問題を追加修正し、トップレベルは下向きだけ、上向きサブメニューはアンカー行までを上限とする。追加修正後のコンパイル／テスト／PNG確認は未実施。実装記録は §11、全ファイル・テスト名・実行 filter は [引き継ぎ](breadcrumb-999-handoff.md)。
 - 要件の正本: [next-release-backlog.md §1.999](next-release-backlog.md)。ZipPla は操作仕様の参考だけで、コードは使わない (§9)。
 - 関係する文書: [ui-responsiveness.md §4](ui-responsiveness.md#4-新機能追加時のチェックリスト)、[virtual-folders.md](virtual-folders.md)、[ui-sync-853-plan.md](ui-sync-853-plan.md) (直接移動の worker)、[folder-tree-children-indicator-plan.md](folder-tree-children-indicator-plan.md) (左ツリーの子フォルダ列挙)。
 
@@ -90,9 +90,11 @@
 - メニューの行は `menu_row_height` が実galley高＋上下1ptをGUIグリッドへ収め、行間は0。現在地は全面の選択塗りを使わず、12ptの左列の小さなマーカーと `strong_text_color` で示す（ui_fontsに太字専用familyはない）。右のサブメニュー印も描画三角形にし、hoverの塗りとキーボードfocusの塗り／枠は維持する。色は既存Visualsだけを使う。旧TextEditの履歴atomは別経路なので幅・字形・外観を変更しない。
 - キーボードの ↑↓ は、`show_rows` で描かれていない行へ egui の既定のフォーカス移動では届かない。見えている端の行で ↑↓ を押したときは、自前で 1 行スクロールし、次の描画でその行にフォーカスを移す (列挙結果ごとの `pending_focus_row: Option<usize>`)。このとき、キーを消費するだけでなく、egui が描画後に読む既定の方向移動も取り消す (`ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None))`。取り消さないと見えている行の中で循環した移動先が次の pass に予約され、自前の移動と競合する。r2 レビュー P2)。端で ↑↓ を続けて押す試験を置く。見えている範囲の端を越えて移動できることをテストで確かめる。
 - 列挙は §3 の worker。結果が来るまでは「読み込み中…」の無効な項目 1 つ。失敗は「開けません: <理由>」の無効な項目。候補が 0 件なら「フォルダがありません」。サブメニューも同じ。
-- 件数が多い場合に備え、メニュー本体は高さを画面の 60% までにした `ScrollArea::show_rows` で描く (表示中の行だけ描く)。開いているフレームで wheel を消費する (coding-conventions の popup の規則)。項目名は最大幅 (420pt 程度) で省略し、hover で全文。
-- 候補・サブメニュー・「…」・階層表示履歴の高さは共通 `menu_scroll_area` で行数・行高・行間から求め、`min_scrolled_height = min(content height, content_rect.height() * 0.6)` にする。行高は `menu_row_height` が Button と同じ物理ピクセル丸め済み galley（履歴は等幅指定も反映）から求め、収まる GUI グリッド単位の行枠を配置・show_rows・採用時 offset・キー移動で共用する。font metric だけの見積もりとの差や、初回 Area の Pending 1行／既定400pxが上限として残る問題を防ぎ、少数なら全件、多数なら60%まで広げる。旧 TextEdit 履歴は別経路のまま変更しない。
+- 件数が多い場合に備え、候補と「…」は `ScrollArea::show_rows` で描く。開いているフレームで wheel を消費する (coding-conventions の popup の規則)。項目名は最大幅 (420pt 程度) で省略し、hover で全文。
+- 候補・サブメニュー・「…」・階層表示履歴の高さは共通 `menu_scroll_area` で求める。トップレベル3種類はボタン下端からviewport下端まで（popup frameの上下padding／strokeを除く）が内容の上限。このframe余白が下端の小さな余白。少数なら `行数×行高＋(行数−1)×行間` だけ、多数なら残り高まで広げ、最終行が途中で切れることも許す。`min_scrolled_height` も内容高と上限の小さい方にし、初回AreaのPending 1行／既定400pxを上限として残さない。`menu_row_height` の物理pixel丸め済みgalleyとGUIグリッドへの切上げ、配置・show_rows・採用時offset・キー移動のstrideは共通のまま。旧TextEdit履歴は別経路なので変更しない。
+- トップレベルは共通 `show_owned_menu` で `BOTTOM_START`／`align_alternatives([BOTTOM_END])` だけを指定する。初回の仮400pxをAreaが上へconstrainしても、その仮位置から残り高を計算せず実ボタン下端を使うので、次passは下向き配置に収まる。SubMenuのalign候補は変更しない。上向きのbottom pivotなら、viewport上端から実アンカー行の下端（SubMenuが行を縦に広げるframe分も含む）までから上下frame余白を引く。前passサイズで `get_best_align` が再評価しても上向き配置が収まる高さなので、全viewport高へ拡大して自身の行を越えてconstrainされる固定点を作らない。短い内容が既定の下向き配置に収まればeguiはそちらを選べる。独自の位置補正／保存する配置状態は足さず、実アンカーはその描画の引数で渡し、サイズ差のある間だけrepaintを要求し入力を再実行しない。
 - `show_rows` の overscan 行は clip 外にも配置されるため、`SubMenu::show` へ渡す Response の `rect` / `interact_rect` だけを viewport clip と交差させ、完全に clip 外なら呼ばない。可視部分の hover と既存のキー／クリック移動を維持し、開いた子の行が wheel で完全に表示外へ出るとその子も閉じる。原因と修正前の共有 runner 結果は [引き継ぎの追補](breadcrumb-999-handoff.md) を参照。
+- 同じ可視性を行のフォーカス登録にも使う。完全にclip外の行は `Sense::hover()` とし、既存focusが残っていれば解放する。一部でも見える行だけclick／focusを登録するため、未フォーカスからの初回↓は可視行へ入り、→とEnterもその行に作用する。候補・再帰サブメニュー・「…」で共有し、初回進入用の状態は足さない。候補のselected属性は維持し、「…」の祖先項目は通常Buttonのlabeled属性だけを登録する。
 
 ### 2.6 移動
 

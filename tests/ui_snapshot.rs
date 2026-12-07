@@ -1248,18 +1248,42 @@ fn folder_address_breadcrumb_submenu_light() {
     breadcrumb_menu_snapshot("folder_address_breadcrumb_submenu_light", true);
 }
 
+#[test]
+fn folder_address_breadcrumb_menu_large_light() {
+    breadcrumb_menu_snapshot_at_size(
+        "folder_address_breadcrumb_menu_large_light",
+        false,
+        egui::vec2(1100.0, 900.0),
+        mimageviewer::draw_address_breadcrumb_large_menu_snapshot_fixture,
+    );
+}
+
 fn breadcrumb_menu_snapshot(name: &str, submenu: bool) {
+    breadcrumb_menu_snapshot_at_size(
+        name,
+        submenu,
+        egui::vec2(1093.0, 360.0),
+        mimageviewer::draw_address_breadcrumb_menu_snapshot_fixture,
+    );
+}
+
+fn breadcrumb_menu_snapshot_at_size(
+    name: &str,
+    submenu: bool,
+    size: egui::Vec2,
+    draw: fn(&mut egui::Ui),
+) {
     snapshot_with_theme_options(
         name,
         mimageviewer::os_theme::ResolvedTheme::Light,
         mimageviewer::settings::TextContrast::Standard,
-        egui::vec2(1093.0, 360.0),
+        size,
         Some(8),
         |ui| {
             // Fixture-only timing: capture settled popup/scrollbar visuals.
             ui.ctx()
                 .global_style_mut(|style| style.animation_time = 0.0);
-            mimageviewer::draw_address_breadcrumb_menu_snapshot_fixture(ui);
+            draw(ui);
         },
         |harness| {
             harness.event(egui::Event::PointerGone);

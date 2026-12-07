@@ -146,6 +146,9 @@ pub(crate) fn show_button(
                             ui,
                             entries.len(),
                             row_height,
+                            crate::ui_main::address_breadcrumb::MenuAnchor::Below(
+                                response.interact_rect.bottom(),
+                            ),
                         )
                         .show(ui, |ui| {
                             if entries.is_empty() {
@@ -224,6 +227,50 @@ mod breadcrumb_button_tests {
     use egui_kittest::kittest::Queryable;
 
     #[test]
+    fn breadcrumb_history_ready_in_short_window_stays_below_bar_for_eight_passes() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let owner = Id::unique("breadcrumb_history_ready_short_window");
+        let entries: Vec<_> = (0..60).map(|row| format!("history {row:03}")).collect();
+        let mut h = crate::test_ui::builder()
+            .with_size(egui::vec2(800.0, 360.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(move |ui| {
+                show_button(ui, owner, &entries, HistoryFieldOptions::default());
+            });
+        h.ctx.global_style_mut(|style| style.animation_time = 0.0);
+        h.run_steps(3);
+        h.get_by_label("入力履歴").click();
+        h.event(egui::Event::PointerGone);
+        h.run_steps(8);
+        assert!(h.query_by_label("history 000").is_some());
+        let popup = breadcrumb_popup_id(owner);
+        let initial_area = egui::AreaState::load(&h.ctx, popup).unwrap().rect();
+        let initial_viewport = h.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+        for _ in 0..8 {
+            h.run_steps(1);
+            let bounds = h.ctx.content_rect();
+            let tolerance = 1.0 / h.ctx.pixels_per_point();
+            let frame = egui::Frame::popup(&h.ctx.global_style()).total_margin();
+            let bar_bottom = h.get_by_label("入力履歴").rect().bottom();
+            let area = egui::AreaState::load(&h.ctx, popup).unwrap().rect();
+            let viewport = h.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+            assert!(egui::Popup::is_id_open(&h.ctx, popup));
+            assert!(
+                area.top() >= bar_bottom - tolerance,
+                "history must not cover the bar: {area:?}"
+            );
+            assert!((area.top() - bar_bottom).abs() <= tolerance);
+            assert!((viewport.top() - bar_bottom - frame.top).abs() <= tolerance);
+            assert!(viewport.bottom() <= bounds.bottom() - frame.bottom + tolerance);
+            assert!((viewport.bottom() + frame.bottom - bounds.bottom()).abs() <= tolerance);
+            assert!(bounds.expand(tolerance).contains_rect(area));
+            assert_eq!(area, initial_area);
+            assert_eq!(viewport, initial_viewport);
+        }
+    }
+
+    #[test]
     fn breadcrumb_history_many_rows_in_tall_window_reaches_max_height() {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
@@ -239,15 +286,16 @@ mod breadcrumb_button_tests {
         h.get_by_label("入力履歴").click();
         h.run_steps(5);
         assert!(egui::Popup::is_id_open(&h.ctx, breadcrumb_popup_id(owner)));
-        let expected = h.ctx.content_rect().height() * 0.6;
-        assert!(expected > h.ctx.global_style().spacing.default_area_size.y);
         // ScrollArea uses inner_rect's entire y range for the vertical bar's
         // interaction/accessibility rect (no custom scroll_bar_rect here).
         // This measures the real viewport without adding a production hook.
-        let viewport_height = h
-            .get_by_role(egui::accesskit::Role::ScrollBar)
-            .rect()
-            .height();
+        let viewport = h.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+        let frame_bottom = egui::Frame::popup(&h.ctx.global_style())
+            .total_margin()
+            .bottom;
+        let expected = h.ctx.content_rect().bottom() - viewport.top() - frame_bottom;
+        assert!(expected > h.ctx.global_style().spacing.default_area_size.y);
+        let viewport_height = viewport.height();
         assert!(
             (viewport_height - expected).abs() <= 1.0 / h.ctx.pixels_per_point(),
             "history viewport={viewport_height}, expected={expected}",

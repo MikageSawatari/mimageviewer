@@ -3026,6 +3026,7 @@ pub use ui_dialogs::preferences::{
 #[doc(hidden)]
 pub use ui_main::address_breadcrumb::{
     draw_history_snapshot_fixture as draw_address_breadcrumb_history_snapshot_fixture,
+    draw_large_menu_snapshot_fixture as draw_address_breadcrumb_large_menu_snapshot_fixture,
     draw_menu_snapshot_fixture as draw_address_breadcrumb_menu_snapshot_fixture,
     draw_snapshot_fixture as draw_address_breadcrumb_snapshot_fixture,
 };
