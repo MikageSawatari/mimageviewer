@@ -886,7 +886,7 @@ use viewer_context_registry::{BuildOutcome, ContextRef, RetireError, ViewerConte
 pub(crate) mod comic_fonts;
 pub(crate) mod final_prepare;
 pub(crate) mod sana_colorize;
-use sana_colorize::{EntryAiColorize, FinishTag, SanaColorizeApp};
+use sana_colorize::{EntryAiColorize, FinishTag, SanaColorizeApp, same_ai_colorize_result};
 mod final_prepare_budget;
 mod final_prepare_cpu;
 mod mask_detect;
@@ -12135,6 +12135,7 @@ fn finish_passthrough_rendition_perf_span(
 
 #[derive(Clone)]
 pub(crate) struct PassthroughRenditionEntry {
+    ai_colorize_result: Option<Arc<crate::ai::sana_colorize::AiColorizeResult>>,
     pub(crate) display_basis: crate::material_display_basis::MaterialDisplayBasis,
     /// Catalog-thumbnail pixels used to build this rendition. Pointer identity
     /// closes the independent thumbnail quality-upgrade lifetime without a
@@ -12163,21 +12164,26 @@ impl PassthroughRenditionCache {
         &self,
         key: FinalCompositeKey,
         source_pixels: &Arc<egui::ColorImage>,
+        ai_colorize_result: &Option<Arc<crate::ai::sana_colorize::AiColorizeResult>>,
     ) -> Option<PassthroughRenditionEntry> {
         self.entries
             .get(&key)
-            .filter(|entry| Arc::ptr_eq(&entry.source_pixels, source_pixels))
+            .filter(|entry| {
+                Arc::ptr_eq(&entry.source_pixels, source_pixels)
+                    && same_ai_colorize_result(&entry.ai_colorize_result, ai_colorize_result)
+            })
             .cloned()
     }
     fn get(
         &mut self,
         key: FinalCompositeKey,
         source_pixels: &Arc<egui::ColorImage>,
+        ai_colorize_result: &Option<Arc<crate::ai::sana_colorize::AiColorizeResult>>,
     ) -> Option<PassthroughRenditionEntry> {
-        let source_matches = self
-            .entries
-            .get(&key)
-            .is_some_and(|entry| Arc::ptr_eq(&entry.source_pixels, source_pixels));
+        let source_matches = self.entries.get(&key).is_some_and(|entry| {
+            Arc::ptr_eq(&entry.source_pixels, source_pixels)
+                && same_ai_colorize_result(&entry.ai_colorize_result, ai_colorize_result)
+        });
         if !source_matches {
             self.remove(&key);
             return None;
@@ -12549,6 +12555,8 @@ pub(crate) enum DisplayedFinalAiState {
 
 pub(crate) struct FinalCompositeEntry {
     pub(crate) ai_colorize: EntryAiColorize,
+    pub(crate) has_transparency: bool,
+    pub(crate) ai_colorize_fade: Option<Box<sana_colorize::AiColorizeFade>>,
     pub(crate) display_basis: crate::material_display_basis::MaterialDisplayBasis,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) source_size: [usize; 2],
@@ -12625,6 +12633,8 @@ impl FinalCompositeEntry {
         Self {
             canonical_dims,
             source_size,
+            has_transparency: pixels.pixels.iter().any(|pixel| pixel.a() != 255),
+            ai_colorize_fade: None,
             pixels,
             texture,
             texture_options,
@@ -12733,6 +12743,7 @@ fn should_return_cached_final_composite(
 /// 保持する表示専用状態。idx と texture だけを別々に持つと一覧差し替え後の同じ idx に
 /// 誤適用できるため、所有する items 世代と一体で管理する。
 pub(crate) struct ContinuousPageTransition {
+    pub(crate) ai_applied: bool,
     pub(crate) texture: crate::gpu_lanczos::FullscreenPaintResource,
     pub(crate) items_generation: u64,
 }
@@ -12966,6 +12977,7 @@ pub(crate) struct CapturedPagedDisplayUnit {
 
 #[derive(Clone)]
 pub(crate) struct FsDisplayUnitHoldoverPage {
+    pub(crate) ai_applied: bool,
     /// Capture-time crop; the occurrence index may be reused by a new folder.
     pub(crate) crop: Option<crate::export_crop::CropSettings>,
     /// Capture-time occurrence retained for tracing and `fullscreen_page_layout` identity only.
@@ -13591,8 +13603,8 @@ pub(crate) struct FinalEffectPending {
 
 /// Build the low-resolution page-turn rendition synchronously on the UI thread.
 /// The order is the page-turn contract in display-pipeline §2.5.6:
-/// color adjustment -> colorize -> Creative LUT. Content edits, AI, sharpen and
-/// post filters stay outside this bounded thumbnail-sized path.
+/// color adjustment -> colorize -> Creative LUT. A resolved Sana result can be
+/// composed here, but edits, inference, sharpen and post filters stay outside.
 struct PassthroughRenditionPixels {
     /// None means every low-resolution effect was an identity and the catalog
     /// texture can be reused without an extra upload.
@@ -13605,6 +13617,7 @@ fn build_passthrough_rendition_pixels(
     params: &crate::adjustment::AdjustParams,
     creative_lut: Option<(crate::creative_lut::SharedCreativeLut, f32)>,
     colorize_applicable_override: Option<bool>,
+    ai_colorize_result: Option<&crate::ai::sana_colorize::AiColorizeResult>,
 ) -> PassthroughRenditionPixels {
     let mut pixels = if params.is_color_identity() {
         None
@@ -13618,7 +13631,15 @@ fn build_passthrough_rendition_pixels(
         colorize_applicable_override,
         colorize_source,
     );
-    if colorize_applied {
+    if colorize_applied && params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+        if let Some(result) = ai_colorize_result {
+            pixels = Some(crate::ai::sana_colorize::compose::compose(
+                colorize_source,
+                result,
+                params.colorize.ai_mix,
+            ));
+        }
+    } else if colorize_applied {
         let cancel = AtomicBool::new(false);
         pixels = crate::colorize::apply_applicable_with_cancel(
             colorize_source,
@@ -93827,9 +93848,18 @@ impl App {
         texture: crate::gpu_lanczos::FullscreenPaintResource,
     ) {
         if self.continuous_page_transition_is_owned_here(idx) {
+            if self
+                .continuous_page_transitions
+                .get(&idx)
+                .is_some_and(|held| !self.final_material_supersedes_held(idx, held.ai_applied))
+            {
+                return;
+            }
+            let ai_applied = self.material_ai_colorize_applied(idx, texture.source_texture_id());
             self.continuous_page_transitions.insert(
                 idx,
                 ContinuousPageTransition {
+                    ai_applied,
                     texture,
                     items_generation: self.items_generation,
                 },
@@ -93866,7 +93896,12 @@ impl App {
             .current_comic_composite_texture(idx)
             .is_some_and(|comic| comic.id() == texture.id());
         let complete = comic_complete || self.final_composite_texture_is_complete(idx, texture);
-        if complete {
+        if complete
+            && self
+                .continuous_page_transitions
+                .get(&idx)
+                .is_none_or(|held| self.final_material_supersedes_held(idx, held.ai_applied))
+        {
             self.continuous_page_transitions.remove(&idx);
         } else {
             self.set_continuous_page_transition(idx, resource.clone());
@@ -93899,6 +93934,14 @@ impl App {
                 && (idx == fs_idx || self.displayed_spread_partner(fs_idx) == Some(idx))
                 && let Some(previous) = self.capture_fs_display_unit(fs_idx)
             {
+                if let Some(FsHoldover::FinalEffectSourceReload(held)) =
+                    self.fs_holdover_tex.as_deref()
+                    && held.previous.pages.iter().any(|page| {
+                        !self.final_material_supersedes_held(page.idx(), page.ai_applied)
+                    })
+                {
+                    return;
+                }
                 self.fs_holdover_tex = Some(Box::new(FsHoldover::FinalEffectSourceReload(
                     FinalEffectSourceReloadHoldover {
                         target_idx: fs_idx,
@@ -96929,6 +96972,7 @@ impl App {
     /// Nonblocking receipt only. Ready pixels stay in their existing pending
     /// owner until admitted; the returned keys carry no result or resource.
     fn collect_final_prepare_results(&mut self) -> Vec<FinalCompositeKey> {
+        self.clean_ai_colorize_fades(std::time::Instant::now());
         #[cfg(test)]
         let _receipt_scope = final_prepare_tests::ReceiptScope::enter();
         if self.final_effect_pending.is_empty() {
@@ -97236,10 +97280,20 @@ impl App {
                             "AI 着色に失敗しました。このページは AI 着色なしで表示します".into(),
                         );
                     }
+                    let ai_colorize_fade = if matches!(
+                        &ai_colorize,
+                        crate::final_composite::AiColorizeOutcome::Applied(_)
+                    ) {
+                        self.take_ai_colorize_fade(ctx, key, timing.has_transparency)
+                    } else {
+                        None
+                    };
                     self.final_composite_cache.insert(
                         key,
                         FinalCompositeEntry {
                             ai_colorize: ai_colorize.into(),
+                            has_transparency: timing.has_transparency,
+                            ai_colorize_fade,
                             display_basis,
                             texture_options: (if pending.nearest_sampler {
                                 egui::TextureOptions::NEAREST
@@ -97257,7 +97311,7 @@ impl App {
                     self.final_composite_cache
                         .record_colorize_applied(key, timing.colorize_applied);
                     if pending.output_complete {
-                        self.continuous_page_transitions.remove(&key.edit_key.idx);
+                        self.release_continuous_transition_for_final(key);
                     } else {
                         self.set_continuous_page_transition(
                             key.edit_key.idx,
@@ -97796,6 +97850,8 @@ impl App {
             final_key,
             FinalCompositeEntry {
                 ai_colorize: Default::default(),
+                has_transparency: false,
+                ai_colorize_fade: None,
                 display_basis,
                 texture_options: tex_opts,
                 canonical_dims,
@@ -98132,6 +98188,8 @@ impl App {
             final_key,
             FinalCompositeEntry {
                 ai_colorize: Default::default(),
+                has_transparency: false,
+                ai_colorize_fade: None,
                 display_basis,
                 texture_options: tex_opts,
                 canonical_dims,
@@ -98189,11 +98247,11 @@ impl App {
         Arc<egui::ColorImage>,
         crate::material_display_basis::MaterialDisplayBasis,
     )> {
-        if let Some((key, entry)) = self.exact_complete_final_composite_entry(idx) {
+        if let Some((key, entry)) = self.exact_complete_final_composite_pixels_entry(idx) {
             return Some((key, Arc::clone(&entry.pixels), entry.display_basis));
         }
         self.ensure_final_composite_material(ctx, idx)?;
-        self.exact_complete_final_composite_entry(idx)
+        self.exact_complete_final_composite_pixels_entry(idx)
             .map(|(key, entry)| (key, Arc::clone(&entry.pixels), entry.display_basis))
     }
 
@@ -98225,7 +98283,8 @@ impl App {
     }
 
     /// A completed live composite owns its pixels independently of raw/edit and
-    /// retained CPU caches. Display and pixel consumers share the same exact gate.
+    /// retained CPU caches. Display/loading/D3 use this gate; pixel consumers
+    /// additionally require a terminal AI-colorize state.
     fn exact_complete_final_composite_entry(
         &self,
         idx: usize,
@@ -98243,7 +98302,23 @@ impl App {
         })
     }
 
+    /// Pixel consumers wait for Sana's terminal rendition; display keeps its
+    /// independently complete white/black material while inference is pending.
+    pub(super) fn exact_complete_final_composite_pixels_entry(
+        &self,
+        idx: usize,
+    ) -> Option<(FinalCompositeKey, &FinalCompositeEntry)> {
+        self.exact_complete_final_composite_entry(idx)
+            .filter(|(_, entry)| entry.ai_colorize.is_terminal())
+    }
+
+    pub(crate) fn ai_colorize_pixels_pending(&self, idx: usize) -> bool {
+        self.exact_complete_final_composite_entry(idx)
+            .is_some_and(|(_, entry)| !entry.ai_colorize.is_terminal())
+    }
+
     pub(crate) fn exact_complete_final_pixels_available(&self, idx: usize) -> bool {
+        // Existing input-load suppression may use the display-only base.
         self.exact_complete_final_composite_entry(idx).is_some()
     }
 
@@ -103081,7 +103156,10 @@ impl App {
         let source_key = self.metadata_cache_key(fs_idx)?;
         let bg = self.effective_upscale_bg_mode();
         let ai_effective = self.ai_will_apply_to(fs_idx);
-        let final_source = self.ensure_final_composite_pixels_with_key(ctx, fs_idx);
+        self.ensure_final_composite_material(ctx, fs_idx);
+        let final_source = self
+            .exact_complete_final_composite_entry(fs_idx)
+            .map(|(key, entry)| (key, Arc::clone(&entry.pixels)));
         let ai_cache_entry = if ai_effective {
             self.ai_upscale_cache.get(&(fs_idx, bg))
         } else {
@@ -103589,6 +103667,7 @@ impl App {
             .map(|u| {
                 u.source_key != resolution.source_key
                     || u.cache_key != resolution.cache_key
+                    || !Arc::ptr_eq(&u.source_pixels, &resolution.pixels)
                     || u.target_format != target_format
             })
             .unwrap_or(true);
@@ -103634,6 +103713,7 @@ impl App {
                 &queue,
                 resolution.source_key.clone(),
                 resolution.cache_key,
+                Arc::clone(&resolution.pixels),
                 w,
                 h,
                 &rgba,
@@ -104179,8 +104259,12 @@ impl App {
             source_pixels.size,
             &params,
         );
+        let ai_colorize_result = self.passthrough_ai_colorize_result(idx);
         let cache_lookup_t0 = start_passthrough_rendition_perf_span(perf.as_deref());
-        if let Some(entry) = self.passthrough_rendition_cache.get(key, &source_pixels) {
+        if let Some(entry) =
+            self.passthrough_rendition_cache
+                .get(key, &source_pixels, &ai_colorize_result)
+        {
             if let Some(perf_call) = perf_call.as_deref_mut() {
                 perf_call.cache_hit = Some(true);
                 perf_call.colorize_applied = Some(entry.colorize_applied);
@@ -104238,6 +104322,7 @@ impl App {
             &params,
             creative_lut,
             colorize_applicable_override,
+            ai_colorize_result.as_deref(),
         );
         finish_passthrough_rendition_perf_span(
             perf.as_deref_mut(),
@@ -104321,6 +104406,7 @@ impl App {
         self.passthrough_rendition_cache.insert(
             key,
             PassthroughRenditionEntry {
+                ai_colorize_result,
                 display_basis,
                 source_pixels,
                 source_coverage,
@@ -104377,8 +104463,9 @@ impl App {
             pixels.size,
             self.effective_params(idx),
         );
+        let ai_colorize_result = self.passthrough_ai_colorize_result(idx);
         self.passthrough_rendition_cache
-            .peek(key, pixels)
+            .peek(key, pixels, &ai_colorize_result)
             .filter(|entry| {
                 self.resolve_preview_coverage_for_display(idx, entry.source_coverage)
                     .is_ok()

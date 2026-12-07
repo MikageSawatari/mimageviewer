@@ -78,6 +78,7 @@ mod ai_size_limit_context_tests {
         owner.continuous_page_transitions.insert(
             0,
             ContinuousPageTransition {
+                ai_applied: false,
                 texture: bridge,
                 items_generation: owner.items_generation,
             },

@@ -740,6 +740,18 @@ AtRest のまま `fullscreen_idx == None` の context に新しい論理的オ�
 B2 は §6.4 の旧カラー保持、`last_drawn` の描画時の記録・フェード・Native 出力の資源所有、代役とパノラマの画素同一性、画素出力・注釈の下地・3D 写真の着色待ち、UI スナップショットの fixture と画像の更新。
 段 C は書き出しでの Blocking 利用・Checking の確定待ち・件数表示・指紋、リモート barrier の待ち件数、公開文書の更新。リモートの値保持と `Skipped(Remote)` は指示どおり B1 に含めた。
 
+### B2 実装の追記 (2026-12-08)
+
+`d21569202` の差分を確認してから、画素出力・注釈・深度の終端待ち、既存 2 種の旧カラー保持、通常描画のフェード、代役とパノラマの画素同一性を実装した。
+表示・入力ロード抑止・D3 の完成条件は維持し、画素消費用の exact helper を分けた。パノラマは表示用の完成素材を使い、アップロード元の画素の Arc も照合する。
+保持の単一述語は `src/app/sana_colorize/materials.rs` に置き、選択・上書き保護・完成時の解放で共用する。連結読みの fit 用素材選択も同じ選択へ寄せた。
+フェードは `src/app/sana_colorize/fade.rs` の entry 所有とし、実描画で記録した条件を `last_paint` に持つ。素材の識別は条件比較から除き、Native 出力の識別は所有の移転だけに使う。
+通常の単ページ・見開き・連結読みの画像直後、crop/UI 装飾の前だけに共通の描画 hook を置いた。viewport・detached の所有経路と bundle の入れ替え一覧は変更していない。
+新規テストは 30 件で、すべて名前に `ai_colorize` を含む。時刻は引数の差し替え、仕上げは偽 ticket と既存 channel で同期し、sleep は使わない。
+既存 fixture の追加項目を除く追加 filter は `test(/composite_pixels_revision|depth_|prepared_edit|continuous_colorize|colorize_holdover|page_turn|retained_texture_with_reused_index|navigator_holdover|resident_source|panorama_offscreen|raw_info_readoption|viewer_context_bundle_owns_continuous|parked_snapshot|ai_size_limit_change/)`。
+スナップショット fixture は `ai_colorize_panel_light`・`ai_colorize_panel_dark`・`ai_colorize_unavailable_dark`・`ai_colorize_download_small_light`・`ai_colorize_preferences_dark` の 5 枚。取得画面は 1093×614 の fixture と小画面 100%/200% の操作行回帰を足した。
+PNG は生成・更新していない。共有 runner で生成・目視・通常比較を行う。B2 のビルド・テスト・製品/GPU の実行も実装担当では未実施。段 C の範囲は上記のまま残す。
+
 ### 新規テスト・変更した既存テスト・変更ファイル
 
 以下は B1 のソース差分から列挙した。既存テストは名前を変更せず、新項目の fixture 初期値を補ったものを含む。共通 fixture だけを変更したファイルは変更ファイル一覧に含める。

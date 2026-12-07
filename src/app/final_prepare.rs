@@ -160,6 +160,9 @@ impl App {
                 || self.comic_demo_enabled
                 || self.comic_cache.contains_key(&idx)
             {
+                if !final_entry.ai_colorize.is_terminal() {
+                    return None;
+                }
                 let comic = self.comic_cache.get(&idx)?;
                 let preview_scale = if self.text_mode {
                     self.settings.text_preview_scale.clamp(1, 8)

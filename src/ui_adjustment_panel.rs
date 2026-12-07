@@ -10467,6 +10467,108 @@ fn draw_colorize_settings(
     (changed, dragging, settings_changed)
 }
 
+#[cfg(test)]
+mod ai_colorize_snapshot_tests {
+    use super::*;
+
+    /// The real colorize tab, with fixed values and no App, worker or model IO.
+    fn draw_ai_colorize_panel_fixture(
+        ui: &mut egui::Ui,
+        kind: crate::final_composite::AiColorizeAvailabilityKind,
+        customized: bool,
+    ) {
+        let mut params = AdjustParams::default();
+        params.colorize.mode = crate::colorize::ColorizeMode::MonochromeOnly;
+        params.colorize.method = crate::colorize::ColorizeMethod::Ai;
+        if customized {
+            params.colorize.ai_mix = 63;
+            params.colorize.ai_tags = crate::ai::sana_colorize::tags::AiColorizeTags {
+                mood: 7,
+                time_of_day: 4,
+                lighting: 8,
+                saturation: 3,
+                palette: 3,
+            };
+        }
+        let mut slots = crate::colorize::ColorizePresetSlots::default();
+        let availability = crate::final_composite::AiColorizeAvailability { kind, revision: 1 };
+        let mut setup_requested = false;
+        assert_eq!(
+            draw_colorize_settings(
+                ui,
+                &mut params,
+                &mut slots,
+                false,
+                &availability,
+                &mut setup_requested,
+            ),
+            (false, false, false)
+        );
+        assert!(!setup_requested);
+    }
+
+    mod gpu_tests {
+        use super::*;
+        use crate::final_composite::AiColorizeAvailabilityKind;
+        use crate::os_theme::ResolvedTheme;
+        use egui_kittest::kittest::Queryable;
+
+        #[test]
+        fn ai_colorize_panel_snapshot_light_and_dark() {
+            for (theme, customized, name) in [
+                (ResolvedTheme::Light, false, "ai_colorize_panel_light"),
+                (ResolvedTheme::Dark, true, "ai_colorize_panel_dark"),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(move |ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        crate::os_theme::apply_resolved(ctx, theme);
+                    })
+                    .with_size(egui::vec2(320.0, 600.0))
+                    .build_ui(|ui| {
+                        draw_ai_colorize_panel_fixture(
+                            ui,
+                            AiColorizeAvailabilityKind::Ready,
+                            customized,
+                        );
+                    });
+                harness.run();
+                for label in ["雰囲気", "時間帯", "光", "彩度", "配色"] {
+                    harness.get_by_label(label);
+                }
+                assert_eq!(
+                    harness
+                        .get_all_by_role(egui::accesskit::Role::ComboBox)
+                        .count(),
+                    5
+                );
+                harness.get_by_label("AI 着色の混ぜ具合");
+                harness.snapshot(name);
+            }
+        }
+
+        #[test]
+        fn ai_colorize_panel_unavailable_snapshot_dark() {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::os_theme::apply_resolved(ctx, ResolvedTheme::Dark);
+                })
+                .with_size(egui::vec2(320.0, 600.0))
+                .build_ui(|ui| {
+                    draw_ai_colorize_panel_fixture(
+                        ui,
+                        AiColorizeAvailabilityKind::ModeRestricted,
+                        true,
+                    );
+                });
+            harness.run();
+            harness.get_by_label("AI 着色は高画質モードで動きます。保存済みの設定は保持します。");
+            harness.snapshot("ai_colorize_unavailable_dark");
+        }
+    }
+}
+
 /// Display proofing lives outside AdjustParams and its page-edit result.
 fn draw_cvd_sim_controls(
     ui: &mut egui::Ui,

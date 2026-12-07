@@ -2665,6 +2665,23 @@ impl GpuLanczosCache {
         );
     }
 
+    /// Move the Native output that was actually drawn into the colorize fade.
+    /// Other targets and pages keep their existing cache ownership and LRU state.
+    pub(crate) fn take_ai_colorize_output(
+        &mut self,
+        page_idx: usize,
+        source_texture_id: egui::TextureId,
+        output_texture_id: egui::TextureId,
+    ) -> Option<Arc<LanczosOutput>> {
+        let key = self.entries.iter().find_map(|(key, entry)| {
+            (key.source_id == FullscreenPaintSourceId::Page(page_idx)
+                && key.source_texture_id == source_texture_id
+                && entry.output.texture_id() == output_texture_id)
+                .then_some(*key)
+        })?;
+        self.entries.remove(&key).map(|entry| entry.output)
+    }
+
     pub(crate) fn retain_similar_preview_resource(&mut self, keep: Option<u64>) {
         self.entries.retain(|key, _| match key.source_id {
             FullscreenPaintSourceId::Page(_) => true,
@@ -6462,6 +6479,99 @@ mod tests {
             work: work_plan_for_key([16, 24], key).unwrap(),
             smoothing_percent,
         }
+    }
+
+    #[test]
+    fn ai_colorize_output_transfer_keeps_other_pages_and_releases_only_with_fade() {
+        let key = LanczosCacheKey {
+            source_id: FullscreenPaintSourceId::Page(3),
+            source_texture_id: egui::TextureId::Managed(7),
+            generation: FullscreenPaintSourceGeneration { items: 4, input: 8 },
+            target_size: [32, 48],
+            smoothing_percent: 0,
+            scale_branch: FullscreenPaintScaleBranch::UpscaleLanczos,
+            source_region: LanczosSourceRegionKey::Full,
+        };
+        let sibling_key = LanczosCacheKey {
+            source_id: FullscreenPaintSourceId::Page(4),
+            ..key
+        };
+        let other_target_key = LanczosCacheKey {
+            target_size: [64, 96],
+            ..key
+        };
+        let releaser = Arc::new(CountingReleaser(AtomicUsize::new(0)));
+        let mut cache = GpuLanczosCache {
+            use_clock: 29,
+            regeneration_count: 8,
+            ..Default::default()
+        };
+        cache.entries.insert(
+            key,
+            LanczosCacheEntry {
+                output: Arc::new(LanczosOutput {
+                    texture_id_lease: NativeTextureIdLease {
+                        texture_id: egui::TextureId::User(9901),
+                        releaser: releaser.clone(),
+                    },
+                    key,
+                    _texture: None,
+                }),
+                last_used: 17,
+            },
+        );
+        back_fake_entry(&mut cache, sibling_key);
+        back_fake_entry(&mut cache, other_target_key);
+        let sibling = Arc::clone(&cache.entries[&sibling_key].output);
+        let output = cache
+            .take_ai_colorize_output(3, key.source_texture_id, egui::TextureId::User(9901))
+            .unwrap();
+        assert_eq!(Arc::strong_count(&output), 1);
+        assert!(!cache.entries.contains_key(&key));
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.entries.contains_key(&other_target_key));
+        assert!(Arc::ptr_eq(&cache.entries[&sibling_key].output, &sibling));
+        assert_eq!(cache.entries[&sibling_key].last_used, 17);
+        assert_eq!(cache.use_clock, 29);
+        assert_eq!(cache.regeneration_count, 8);
+        cache.clear();
+        assert_eq!(releaser.0.load(Ordering::SeqCst), 0);
+        assert_eq!(output.texture_id(), egui::TextureId::User(9901));
+        drop(output);
+        assert_eq!(releaser.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn ai_colorize_output_transfer_requires_page_source_and_output_identity() {
+        let key = LanczosCacheKey {
+            source_id: FullscreenPaintSourceId::Page(3),
+            source_texture_id: egui::TextureId::Managed(7),
+            generation: FullscreenPaintSourceGeneration { items: 4, input: 8 },
+            target_size: [32, 48],
+            smoothing_percent: 0,
+            scale_branch: FullscreenPaintScaleBranch::UpscaleLanczos,
+            source_region: LanczosSourceRegionKey::Full,
+        };
+        let mut cache = GpuLanczosCache::default();
+        back_fake_entry(&mut cache, key);
+        for (page_idx, source, output) in [
+            (4, key.source_texture_id, egui::TextureId::User(9900)),
+            (3, egui::TextureId::Managed(8), egui::TextureId::User(9900)),
+            (3, key.source_texture_id, egui::TextureId::User(9901)),
+        ] {
+            assert!(
+                cache
+                    .take_ai_colorize_output(page_idx, source, output)
+                    .is_none()
+            );
+            assert_eq!(cache.entries.len(), 1);
+        }
+        assert!(
+            cache
+                .take_ai_colorize_output(3, key.source_texture_id, egui::TextureId::User(9900))
+                .is_some()
+        );
+        assert!(cache.entries.is_empty());
     }
 
     #[test]

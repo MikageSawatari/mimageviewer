@@ -77,9 +77,9 @@ pub(crate) enum AiColorizeWait {
         priority: Priority,
         waker: Option<Waker>,
     },
-    Blocking {
-        cancel: Arc<AtomicBool>,
-    },
+    // Stage C uses blocking waits for exported/copied pixels.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Blocking { cancel: Arc<AtomicBool> },
 }
 
 #[derive(Clone)]
@@ -260,6 +260,8 @@ pub(crate) struct FinalCompositeTiming {
     pub(crate) colorize_apply_ms: f64,
     pub(crate) creative_lut_ms: f64,
     pub(crate) post_filter_ms: f64,
+    /// Computed once from the final worker output, never by the paint path.
+    pub(crate) has_transparency: bool,
     pub(crate) colorize_applied: bool,
     pub(crate) colorize_mode: crate::colorize::ColorizeMode,
     pub(crate) tone_method: crate::colorize::ToneDensityMethod,
@@ -317,16 +319,8 @@ pub(crate) fn execute_final_composite(
     );
     timing.colorize_check_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
     let stage_started = std::time::Instant::now();
-    let (colorized, ai_colorize) = if let AiColorizeStage::Finish { result, mix } =
-        &plan.ai_colorize
-    {
-        (
-            Arc::new(crate::ai::sana_colorize::compose::compose(
-                &sharpened, result, *mix,
-            )),
-            AiColorizeOutcome::Applied(Arc::clone(result)),
-        )
-    } else if timing.colorize_applied && plan.colorize.method == crate::colorize::ColorizeMethod::Ai
+    let (colorized, ai_colorize) = if matches!(&plan.ai_colorize, AiColorizeStage::Finish { .. })
+        || (timing.colorize_applied && plan.colorize.method == crate::colorize::ColorizeMethod::Ai)
     {
         match execute_ai_colorize_stage(Arc::clone(&sharpened), plan.ai_colorize, cancel) {
             Some(result) => result,
@@ -450,34 +444,6 @@ fn execute_ai_colorize_stage(
     Some((pixels, outcome))
 }
 
-/// A finishing job holds its original pre-color base and a terminal result.
-/// The same compositor and tail as an immediate hit are used; no new AI job.
-pub(crate) fn execute_ai_colorize_finish(
-    base: Arc<egui::ColorImage>,
-    result: Arc<AiColorizeResult>,
-    mix: u8,
-    creative_lut: Option<(crate::creative_lut::SharedCreativeLut, f32)>,
-    post_filter: crate::adjustment::PostFilter,
-    cancel: &AtomicBool,
-) -> FinalCompositeResult {
-    let started = std::time::Instant::now();
-    if cancel.load(Ordering::Relaxed) {
-        return FinalCompositeResult::Cancelled;
-    }
-    let pixels = Arc::new(crate::ai::sana_colorize::compose::compose(
-        &base, &result, mix,
-    ));
-    finish_composite_tail(
-        pixels,
-        creative_lut,
-        post_filter,
-        AiColorizeOutcome::Applied(result),
-        started,
-        FinalCompositeTiming::default(),
-        cancel,
-    )
-}
-
 fn finish_composite_tail(
     colorized: Arc<egui::ColorImage>,
     creative_lut: Option<(crate::creative_lut::SharedCreativeLut, f32)>,
@@ -512,6 +478,7 @@ fn finish_composite_tail(
     if cancel.load(Ordering::Relaxed) {
         FinalCompositeResult::Cancelled
     } else {
+        timing.has_transparency = pixels.pixels.iter().any(|pixel| pixel.a() != 255);
         FinalCompositeResult::Ready {
             pixels,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -615,36 +582,90 @@ mod tests {
             h: 1,
             rgb: vec![200, 30, 80],
         });
+        let lut = Arc::new(
+            local_adjust_core::parse_cube_lut(
+                "LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n",
+                "ai-colorize-finish-invert",
+            )
+            .expect("valid test LUT"),
+        );
         let mut plan = ai_colorize_plan();
+        plan.colorize.mode = crate::colorize::ColorizeMode::MonochromeOnly;
+        plan.colorize.tone_method = crate::colorize::ToneDensityMethod::Fast;
+        plan.colorize.tone_radius = 2.0;
+        plan.colorize_applicable_override = Some(true);
+        plan.creative_lut = Some((Arc::clone(&lut), 0.65));
         plan.post_filter = crate::adjustment::PostFilter::WarmTone;
         plan.ai_colorize = AiColorizeStage::Finish {
             result: Arc::clone(&result),
             mix: 63,
         };
-        let expected = execute_ai_colorize_finish(
-            Arc::clone(&base),
-            Arc::clone(&result),
-            63,
-            None,
-            plan.post_filter,
-            &AtomicBool::new(false),
-        );
+        // Independent oracle keeps composition and both tail stages covered
+        // after removing the unused second finishing executor.
+        let colorized = crate::ai::sana_colorize::compose::compose(&base, &result, 63);
+        let lut_applied = crate::creative_lut::apply_to_color_image(&colorized, &lut, 0.65);
+        let expected = crate::post_filter::apply(&lut_applied, plan.post_filter);
         let actual = execute_final_composite(base, plan, &AtomicBool::new(false));
-        let (
-            FinalCompositeResult::Ready {
-                pixels: actual,
-                ai_colorize: AiColorizeOutcome::Applied(actual_result),
-                ..
-            },
-            FinalCompositeResult::Ready {
-                pixels: expected, ..
-            },
-        ) = (actual, expected)
+        let FinalCompositeResult::Ready {
+            pixels: actual,
+            ai_colorize: AiColorizeOutcome::Applied(actual_result),
+            timing,
+            ..
+        } = actual
         else {
-            panic!("both finish paths apply");
+            panic!("finish stage applies");
         };
         assert!(Arc::ptr_eq(&actual_result, &result));
         assert_eq!(actual.pixels, expected.pixels);
+        assert!(timing.colorize_applied);
+        assert_eq!(
+            timing.colorize_mode,
+            crate::colorize::ColorizeMode::MonochromeOnly
+        );
+        assert_eq!(timing.tone_method, crate::colorize::ToneDensityMethod::Fast);
+        assert_eq!(timing.tone_radius, 2.0);
+        assert!(!timing.has_transparency);
+    }
+
+    #[test]
+    fn ai_colorize_final_worker_output_reports_transparency_for_immediate_and_finish() {
+        let result = Arc::new(AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![200, 30, 80],
+        });
+        for alpha in [255, 254, 0] {
+            for finishing in [false, true] {
+                for post_filter in [
+                    crate::adjustment::PostFilter::None,
+                    crate::adjustment::PostFilter::WarmTone,
+                ] {
+                    // Transparency is deliberately only in the last pixel.
+                    let mut source =
+                        egui::ColorImage::filled([3, 2], egui::Color32::from_gray(120));
+                    source.pixels[5] = egui::Color32::from_rgba_unmultiplied(120, 120, 120, alpha);
+                    let mut plan = ai_colorize_plan();
+                    plan.post_filter = post_filter;
+                    if finishing {
+                        plan.ai_colorize = AiColorizeStage::Finish {
+                            result: Arc::clone(&result),
+                            mix: 63,
+                        };
+                    }
+                    let FinalCompositeResult::Ready { pixels, timing, .. } =
+                        execute_final_composite(Arc::new(source), plan, &AtomicBool::new(false))
+                    else {
+                        panic!("uncancelled worker must complete");
+                    };
+                    assert_eq!(pixels.pixels[5].a(), alpha);
+                    assert_eq!(
+                        timing.has_transparency,
+                        alpha != 255,
+                        "alpha={alpha}, finishing={finishing}, filter={post_filter:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

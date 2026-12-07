@@ -460,6 +460,164 @@ pub(super) fn draw_preferences(ui: &mut egui::Ui, view: &PreferencesView) -> (bo
 mod tests {
     use super::*;
 
+    // Fixed display inputs only: these fixtures never construct App or the addon owner.
+    const FIXTURE_BYTES: u64 = 2_700_000_000;
+    const FIXTURE_ROOT: &str = r"C:\Users\reader\AppData\Roaming\mimageviewer\addons\sana-colorize";
+
+    fn draw_ai_colorize_download_fixture(ctx: &egui::Context, phase: &Phase) -> Action {
+        draw_dialog(
+            ctx,
+            phase,
+            &InstallProgress::Idle,
+            AddonOperation::None,
+            Path::new(FIXTURE_ROOT),
+        )
+    }
+
+    fn assert_ai_colorize_button_paint_inside(
+        shape: &egui::Shape,
+        clip: egui::Rect,
+        label: &str,
+        button: egui::Rect,
+    ) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes
+                .iter()
+                .any(|shape| assert_ai_colorize_button_paint_inside(shape, clip, label, button)),
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                assert!(
+                    clip.contains_rect(button),
+                    "{label}: button {button:?}, clip {clip:?}"
+                );
+                let ink = text.galley.rect.translate(text.pos.to_vec2());
+                assert!(
+                    clip.contains_rect(ink),
+                    "{label}: text {ink:?}, clip {clip:?}"
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn ai_colorize_download_small_viewport_actions_are_visible_and_clickable() {
+        use egui_kittest::kittest::Queryable;
+
+        // The second logical size represents the same 1093x614 screen at 200%.
+        for size in [egui::vec2(1093.0, 614.0), egui::vec2(546.5, 307.0)] {
+            for theme in [
+                crate::os_theme::ResolvedTheme::Light,
+                crate::os_theme::ResolvedTheme::Dark,
+            ] {
+                for label in ["ダウンロード", "今はしない", "Close window"] {
+                    let mut harness = crate::test_ui::builder()
+                        .with_context_setup(move |ctx| {
+                            crate::ui_fonts::configure_fonts(ctx);
+                            crate::os_theme::apply_resolved(ctx, theme);
+                        })
+                        .with_size(size)
+                        .build_ui_state(
+                            |ui, last| {
+                                let action = draw_ai_colorize_download_fixture(
+                                    ui.ctx(),
+                                    &Phase::Confirm {
+                                        bytes: FIXTURE_BYTES,
+                                    },
+                                );
+                                if !matches!(action, Action::None) {
+                                    *last = action;
+                                }
+                            },
+                            Action::None,
+                        );
+                    harness.run_steps(5);
+                    // Check every fixed control before activating the requested one.
+                    for fixed_label in ["ダウンロード", "今はしない", "Close window"] {
+                        let rect = harness.get_by_label(fixed_label).rect();
+                        assert!(
+                            harness.ctx.content_rect().contains_rect(rect),
+                            "{fixed_label}: {rect:?} at {size:?}"
+                        );
+                        if fixed_label != "Close window" {
+                            assert!(
+                                harness.output().shapes.iter().any(|clipped| {
+                                    assert_ai_colorize_button_paint_inside(
+                                        &clipped.shape,
+                                        clipped.clip_rect,
+                                        fixed_label,
+                                        rect,
+                                    )
+                                }),
+                                "the action must be painted outside the scrolling body"
+                            );
+                        }
+                    }
+                    harness.get_by_label(label).click();
+                    harness.run_steps(2);
+                    assert!(match label {
+                        "ダウンロード" => matches!(harness.state(), Action::Download),
+                        _ => matches!(harness.state(), Action::Close),
+                    });
+                }
+            }
+        }
+    }
+
+    mod gpu_tests {
+        use super::*;
+        use egui_kittest::kittest::Queryable;
+
+        #[test]
+        fn ai_colorize_download_snapshot_small_light() {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Light);
+                })
+                .with_size(egui::vec2(1093.0, 614.0))
+                .build_ui(|ui| {
+                    let _ = draw_ai_colorize_download_fixture(
+                        ui.ctx(),
+                        &Phase::Confirm {
+                            bytes: FIXTURE_BYTES,
+                        },
+                    );
+                });
+            harness.run();
+            harness.get_by_label("ダウンロード");
+            harness.get_by_label("今はしない");
+            harness.snapshot("ai_colorize_download_small_light");
+        }
+
+        #[test]
+        fn ai_colorize_preferences_snapshot_dark() {
+            let view = PreferencesView {
+                status: "導入済みです".into(),
+                size: Some(FIXTURE_BYTES),
+                path: PathBuf::from(FIXTURE_ROOT),
+                installed: true,
+                can_remove: true,
+                ..Default::default()
+            };
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                })
+                .with_size(egui::vec2(620.0, 360.0))
+                .build_ui(|ui| {
+                    assert_eq!(draw_preferences(ui, &view), (false, false, false));
+                });
+            harness.run();
+            harness.get_by_label(DIALOG_TITLE);
+            harness.get_by_label("導入済みです");
+            harness.get_by_label("削除");
+            harness.get_by_label("フォルダを開く");
+            harness.snapshot("ai_colorize_preferences_dark");
+        }
+    }
+
     #[test]
     fn ai_colorize_setup_request_opens_without_mutating_saved_colorize() {
         let mut app = crate::app::setup_app_for_test();

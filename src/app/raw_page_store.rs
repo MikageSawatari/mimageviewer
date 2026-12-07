@@ -1107,6 +1107,8 @@ pub(crate) mod tests {
             key,
             FinalCompositeEntry {
                 ai_colorize: Default::default(),
+                ai_colorize_fade: None,
+                has_transparency: false,
                 display_basis,
                 canonical_dims,
                 source_size,
@@ -2017,6 +2019,7 @@ pub(crate) mod tests {
         app.passthrough_rendition_cache.insert(
             key,
             PassthroughRenditionEntry {
+                ai_colorize_result: None,
                 display_basis: missing_basis,
                 source_pixels: pixels.clone(),
                 source_coverage: SourceCoverage::FullSource,

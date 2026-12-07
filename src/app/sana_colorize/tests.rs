@@ -318,6 +318,52 @@ fn ai_colorize_waiting_ready_starts_one_finish_and_adopts_applied_once() {
 }
 
 #[test]
+fn ai_colorize_finish_adoption_fades_only_the_page_actually_drawn_and_still_displayed() {
+    use crate::ui_fullscreen::page_turn_submission_tests::{
+        draw_current_without_sources, frame, install_presentation,
+    };
+    for (draw_pending, leave_page) in [(false, false), (true, false), (true, true)] {
+        let ctx = egui::Context::default();
+        install_presentation(&ctx);
+        let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+        app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+        app.spread_mode = crate::settings::SpreadMode::Single;
+        app.wgpu_render_state = None;
+        let (key, _, old_texture) = install_pending(&mut app, &ctx, ticket.clone(), true, 120);
+        let texture = app.final_composite_cache[&key].texture.clone();
+        app.bind_display_texture_identity(&texture, app.item_id(0));
+        if draw_pending {
+            let _ = frame(&ctx, |ui, ctx| {
+                draw_current_without_sources(&mut app, ui, ctx)
+            });
+            let EntryAiColorize::Pending { last_drawn, .. } =
+                &app.final_composite_cache[&key].ai_colorize
+            else {
+                panic!("pending display")
+            };
+            assert!(last_drawn.get().is_some());
+        }
+        ticket.complete_for_test(TicketState::Ready(result()));
+        app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+        receive_finish(&mut app, key);
+        if leave_page {
+            app.fullscreen_idx = Some(1);
+        }
+        app.poll_final_effects(&ctx);
+        let entry = &app.final_composite_cache[&key];
+        assert!(matches!(entry.ai_colorize, EntryAiColorize::Applied(_)));
+        assert_eq!(
+            entry.ai_colorize_fade.is_some(),
+            draw_pending && !leave_page
+        );
+        if let Some(fade) = &entry.ai_colorize_fade {
+            assert_eq!(fade.texture.id(), old_texture);
+            assert_ne!(entry.texture.id(), old_texture);
+        }
+    }
+}
+
+#[test]
 fn ai_colorize_changed_base_rejects_old_ready_without_gpu_publication() {
     let ctx = egui::Context::default();
     let (mut app, _service, ticket) = fixture(&ctx, TicketState::Ready(result()));

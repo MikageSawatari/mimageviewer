@@ -9687,6 +9687,7 @@ fn single_folder_navigation_holdover(page_idx: usize, texture: egui::TextureHand
             singleton_placement: crate::displayed_image_transform::SingletonSpreadPlacement::Center,
             layout_projection: crate::app::FsDisplayUnitLayoutProjection::Canonical,
             pages: vec![FsDisplayUnitHoldoverPage {
+                ai_applied: false,
                 crop: None,
                 fit_scale_limits:
                     crate::displayed_image_transform::FullscreenFitScaleLimits::default(),
@@ -54545,6 +54546,7 @@ mod favorite_adjustment_defaults_tests {
             3,
             ContinuousPageTransition {
                 texture: crate::gpu_lanczos::FullscreenPaintResource::direct(first),
+                ai_applied: false,
                 items_generation: first_generation,
             },
         );
@@ -54566,6 +54568,7 @@ mod favorite_adjustment_defaults_tests {
             9,
             ContinuousPageTransition {
                 texture: crate::gpu_lanczos::FullscreenPaintResource::direct(second),
+                ai_applied: false,
                 items_generation: second_generation,
             },
         );
@@ -57857,6 +57860,7 @@ mod pipeline_cache_refactor_tests {
                     crate::displayed_image_transform::SingletonSpreadPlacement::Center,
                 layout_projection: crate::app::FsDisplayUnitLayoutProjection::Canonical,
                 pages: vec![FsDisplayUnitHoldoverPage {
+                    ai_applied: false,
                     crop: None,
                     fit_scale_limits:
                         crate::displayed_image_transform::FullscreenFitScaleLimits::default(),
@@ -88676,6 +88680,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     target_idx: 0,
                     previous: FsDisplayUnitHoldover {
                         pages: vec![FsDisplayUnitHoldoverPage {
+                            ai_applied: false,
                             crop: None,
                             fit_scale_limits:
                                 crate::displayed_image_transform::FullscreenFitScaleLimits::default(

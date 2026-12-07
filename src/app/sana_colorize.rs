@@ -16,6 +16,11 @@ use crate::final_composite::{
 
 pub(super) type SanaInputHandle = Option<Arc<SanaInput>>;
 
+mod fade;
+pub(crate) use fade::{AiColorizeFade, AiColorizeLastPaint};
+mod materials;
+pub(super) use materials::same_ai_colorize_result;
+
 #[derive(Clone, Default)]
 pub(crate) enum EntryAiColorize {
     #[default]
@@ -25,6 +30,7 @@ pub(crate) enum EntryAiColorize {
         ticket: AiColorizeTicket,
         base: Arc<egui::ColorImage>,
         last_drawn: Cell<Option<(egui::ViewportId, u64)>>,
+        last_paint: Cell<Option<AiColorizeLastPaint>>,
         display_requested_at: Cell<Option<Instant>>,
         wait_reasons: Cell<FinishWaitReasons>,
     },
@@ -56,6 +62,7 @@ impl From<AiColorizeOutcome> for EntryAiColorize {
                 ticket,
                 base,
                 last_drawn: Cell::new(None),
+                last_paint: Cell::new(None),
                 display_requested_at: Cell::new(None),
                 wait_reasons: Cell::default(),
             },
@@ -70,6 +77,7 @@ impl From<AiColorizeOutcome> for EntryAiColorize {
 pub(super) struct EntryAiColorizeSnapshot {
     outcome: AiColorizeOutcome,
     last_drawn: Option<(egui::ViewportId, u64)>,
+    last_paint: Option<AiColorizeLastPaint>,
     display_requested_at: Option<Instant>,
     wait_reasons: FinishWaitReasons,
 }
@@ -81,10 +89,15 @@ impl Default for EntryAiColorizeSnapshot {
 }
 
 impl EntryAiColorize {
+    pub(crate) fn is_terminal(&self) -> bool {
+        !matches!(self, Self::Pending { .. })
+    }
+
     pub(super) fn snapshot(&self) -> EntryAiColorizeSnapshot {
-        let (outcome, last_drawn, display_requested_at, wait_reasons) = match self {
+        let (outcome, last_drawn, last_paint, display_requested_at, wait_reasons) = match self {
             Self::NotApplicable => (
                 AiColorizeOutcome::NotApplicable,
+                None,
                 None,
                 None,
                 FinishWaitReasons::default(),
@@ -93,10 +106,12 @@ impl EntryAiColorize {
                 AiColorizeOutcome::Applied(result.clone()),
                 None,
                 None,
+                None,
                 FinishWaitReasons::default(),
             ),
             Self::Skipped(reason) => (
                 AiColorizeOutcome::Skipped(reason.clone()),
+                None,
                 None,
                 None,
                 FinishWaitReasons::default(),
@@ -105,12 +120,14 @@ impl EntryAiColorize {
                 AiColorizeOutcome::Failed(reason.clone()),
                 None,
                 None,
+                None,
                 FinishWaitReasons::default(),
             ),
             Self::Pending {
                 ticket,
                 base,
                 last_drawn,
+                last_paint,
                 display_requested_at,
                 wait_reasons,
             } => (
@@ -119,6 +136,7 @@ impl EntryAiColorize {
                     base: base.clone(),
                 },
                 last_drawn.get(),
+                last_paint.get(),
                 display_requested_at.get(),
                 wait_reasons.get(),
             ),
@@ -126,9 +144,16 @@ impl EntryAiColorize {
         EntryAiColorizeSnapshot {
             outcome,
             last_drawn,
+            last_paint,
             display_requested_at,
             wait_reasons,
         }
+    }
+}
+
+impl EntryAiColorizeSnapshot {
+    pub(super) fn is_terminal(&self) -> bool {
+        !matches!(self.outcome, AiColorizeOutcome::Pending { .. })
     }
 }
 
@@ -137,12 +162,14 @@ impl From<EntryAiColorizeSnapshot> for EntryAiColorize {
         let entry = Self::from(snapshot.outcome);
         if let Self::Pending {
             last_drawn,
+            last_paint,
             display_requested_at,
             wait_reasons,
             ..
         } = &entry
         {
             last_drawn.set(snapshot.last_drawn);
+            last_paint.set(snapshot.last_paint);
             display_requested_at.set(snapshot.display_requested_at);
             wait_reasons.set(snapshot.wait_reasons);
         }
@@ -208,6 +235,14 @@ fn derive_admission(
 }
 
 impl App {
+    #[cfg(test)]
+    pub(crate) fn install_ai_colorize_service_for_draw_test(
+        &mut self,
+        service: Arc<SanaColorizeService>,
+    ) {
+        assert!(self.sana_colorize.service.set(Ok(service)).is_ok());
+    }
+
     pub(crate) fn ai_colorize_display_pending(&self, idx: usize) -> bool {
         self.exact_complete_final_composite_entry(idx)
             .is_some_and(|(_, entry)| matches!(entry.ai_colorize, EntryAiColorize::Pending { .. }))

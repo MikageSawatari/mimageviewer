@@ -353,7 +353,9 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
     if cancel.load(Ordering::Relaxed) {
         return Ok(out);
     }
-    if let Some(comic) = &input.comic {
+    if let Some(comic) = &input.comic
+        && out.ai_colorize.is_terminal()
+    {
         let doc = match &comic.doc {
             Some(doc) => doc.clone(),
             None => crate::comic_db::ComicDb::open_readonly_at(&comic.path)
@@ -940,10 +942,21 @@ impl App {
             )
         };
         if !matches!(input.final_input, PreparedFinalInput::Completed { .. }) {
+            let ai_colorize: super::sana_colorize::EntryAiColorize = out.ai_colorize.into();
+            let ai_colorize_fade = if matches!(
+                &ai_colorize,
+                super::sana_colorize::EntryAiColorize::Applied(_)
+            ) {
+                self.take_ai_colorize_fade(ctx, key, out.timing.has_transparency)
+            } else {
+                None
+            };
             self.final_composite_cache.insert(
                 key,
                 FinalCompositeEntry {
-                    ai_colorize: out.ai_colorize.into(),
+                    has_transparency: out.timing.has_transparency,
+                    ai_colorize_fade,
+                    ai_colorize,
                     pixels: base.clone(),
                     texture,
                     texture_options: options,
@@ -959,7 +972,7 @@ impl App {
             );
             self.final_composite_cache
                 .record_colorize_applied(key, out.timing.colorize_applied);
-            self.continuous_page_transitions.remove(&idx);
+            self.release_continuous_transition_for_final(key);
             self.comic_cache.remove(&idx);
         }
         if comic_current {
@@ -1256,7 +1269,11 @@ impl App {
             crate::final_composite::SanaInputSource::FromEditInWorker
         };
         plan.ai_colorize = self.ai_colorize_stage(params, sana_input, None, false);
-        let comic = if self.comic_pages.contains(&idx) {
+        // A completed monochrome entry remains usable for final preparation,
+        // but annotations must wait for the coloring finish to own their base.
+        let annotation_base_ready =
+            complete.is_none_or(|(_, entry)| entry.ai_colorize.is_terminal());
+        let comic = if self.comic_pages.contains(&idx) && annotation_base_ready {
             let doc = self.comic_docs.get(&page_key).cloned();
             let completed = complete.is_some_and(|(_, base)| {
                 self.comic_cache.get(&idx).is_some_and(|entry| {
@@ -1671,6 +1688,7 @@ mod ai_colorize_worker_tests {
             ticket,
             base: Arc::clone(&pixels),
             last_drawn: std::cell::Cell::new(drawn),
+            last_paint: Default::default(),
             display_requested_at: std::cell::Cell::new(requested),
             wait_reasons: Default::default(),
         };
