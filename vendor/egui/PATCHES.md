@@ -21,7 +21,7 @@ egui の回帰は `section1728_painted_grip_resizes_drag_anywhere_window`、
 `section1728_change_mask_painted_grip_resizes`、`section1728_add_layer_painted_grip_resizes`、
 `section1728_effect_picker_painted_grip_resizes`、
 `section1728_effect_picker_without_scroll_painted_grip_resizes` で実描画関数への入力を検査する。
-今回の実装担当による cargo・整形・ビルド・テスト・実機確認は未実施。設計担当へ引き継ぐ。
+設計担当の実行 (2026-12-07、run-heavy): egui の `window::tests` 6/6 成功、本体の `picker_corner_1728|picker_layout_1727|picker_width_1725` 19/19 成功。修正前の window.rs に戻すと本体の新テスト 4 件が「角の handle が drag を持たない」で失敗することも確かめた。独立レビュー (gpt-6.1-sol / xhigh) は ACCEPT。実機での確認は未実施。
 
 ## §1.748: Post-layout focus with an initial filter (2026-12-05)
 
