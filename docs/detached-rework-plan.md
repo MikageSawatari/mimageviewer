@@ -1709,7 +1709,42 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   ticket を Ready にし、共有メモリ LRU の 64 件を押し出してから resume の producer / adoption を通す。
   退避した A の結果採用と、兄弟 B の cache の画素 Arc / texture が変わらないことを検査する。これらもすべて未実行。
   自動検証・viewer_context_audit・実機の結果はこの記録では主張せず、設計担当の runner と独立レビューへ引き継ぐ。
-- 合意: (独立レビューの後に設計担当が記入)
+- 合意: 設計担当 ClaudeCode と独立レビュー (GPT-6.1 Sol / xhigh、実装担当とは別の会話) の双方が、上の 1〜12 と段 B レビュー後の追補
+  (凍結画像の素材選択、viewer_context_audit の許可リスト) について、症状パッチではなく構造的な修正であることに合意した。
+  - 設計担当 (12 か所とも `fbbdf502e..3de4f05fd` の差分と該当コードを読んで判断した。いずれも guard・delay・retry・症状を隠す
+    追加 repaint・一括 reset・silent fallback・App の detached 用 bool/Option ではない):
+    1. wanted は `Slot::AtRest` の `fullscreen_idx` を読むだけで Retiring を数えず、サービスへは値の変化時だけ伝える。共有推論の要否を
+       既存の context 状態から導く構造で、detached の生存を別に持たない。
+    2. registry の製品コードの差分は読み取り専用の `sana_colorize_parked_fullscreen_open` だけ (他は既存テストの fixture の項目)。
+       app.rs の変更 54 関数に mount・park・activation・`terminate_on_park`・`update_active_viewer_context` は無い。
+    3. `bind_ai_colorize_wake` は既存 `final_prepare_wake` と同じ `page_turn_destination().viewport` を受付時に固定し、
+       完了は service がその宛先だけへ `request_repaint_of` する。完了配送への参加で、宛先の付け替えや再生成はしない。
+    4. 仕上げは producer 境界で既存の final-effect owner に置き、`FinishTag` の base `Arc::ptr_eq` で採用先を確定する。
+       予算で見送ったときの repaint は見送った仕事の次回配送で、detached の競合を隠すものではない。
+    5. 取得画面の登録 4 か所 (modal 一覧・document-open 受付・独立 modal 所有・Main 描画条件) は MangaJaNai と同じ形で
+       既存の判定に owner を足しただけで、判定本体・close 受付・retirement は変えていない。
+    6. 描く場所は depth・MangaJaNai と並ぶ既存の mounted viewer 向けの位置で、渡された ctx に描く。取得中の 100ms の再描画は
+       depth・MangaJaNai の取得画面と同じ進捗配送で、detached の順序判定には使わない。
+    7. snapshot は不変の値の写しで、worker から戻ると同じ context の cache の entry へ戻す。bundle の swap 一覧・取消・`Drop` は無変更。
+    8・12. fade は宛先 viewport の比較を frame の照会より先に行い、一致した実描画先の frame だけを読む。存在確認の guard を持たない。
+       取り出した旧 entry は直後の新 entry の登録で置き換わり、描画事実・fade・資源は所有 context の cache と一緒に消える。
+    9. 白黒の描画事実を書くフックは通常描画の経路にだけ `normal_colorize_paint = true` が渡り、補助の経路は false で何も書かない。
+       記録する viewport は実際に描いた painter のもの。Native 出力は cache から取り出して fade が単独で所有し、既存の描画バッチの
+       強参照で提出済みの描画まで保つ。
+    10. 保持の開始 (`set_continuous_page_transition`) と解放 (`observe_continuous_page_processed_texture`、source reload holdover の
+        target ready) が同じ述語 `final_material_supersedes_held` を使い、印 `ai_applied` は既存の保持の型に 1 項目足しただけ。
+        凍結画像の素材選択も同じ述語へ接続した。新しい保持の状態は作らない。
+    11. VRAM 会計は既存の context ごとの cache を数えるループの中で、その entry の fade の texture と Native 出力を足すだけで、
+        走査する範囲と数える context は変えていない。
+    park で保持が消える件は、park の意味を変えない割り切りとして §10 の未解決項目へ送った (統括了承)。
+  - 段 B 全体の独立レビュー (`759792471`、REVISE): 12 項目すべて「AGREE: structural, not a symptom patch」。例えば
+    12:「宛先比較を frame query より先に行う修正であり、存在確認 guard・代替 frame・再生成を追加していません。」
+    4:「producer 境界と既存 pending owner を使い、採用元 base を照合し、repaint はフレーム予算後の配送に限定しています。」
+    「§11 の『無変更』とする範囲は差分と一致し、記録から漏れた追加の detached／viewport 変更は見つかりません。」
+    指摘 (P1 凍結画像の素材選択、P1 park をまたぐ保持、P2 毎フレームの全件走査) は `3de4f05fd` で対応・記録した。
+  - 確認レビュー (`3de4f05fd`、ACCEPT、指摘なし):「凍結画像の素材選択 — snapshot の素材採用を既存の共通述語へ揃える変更で、
+    park の寿命や viewport 制御を変更していません。」「監査の許可リスト — AtRest を読む既存 query の署名だけを登録し、
+    監査条件を包括的に緩めていません。」「前回の12項目の構造判定に変更はありません。」
 
 ### 2026-12-07: native 動画の待ちの取り消しを停止に揃える (§1.1010)
 
