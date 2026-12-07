@@ -60,28 +60,37 @@ fn record_source(root: &Path, path: &Path, rust: &mut Sources, python: &mut Sour
 }
 
 fn collect_sources(root: &Path, directory: &Path, rust: &mut Sources, python: &mut Sources) {
+    // worktree の .git file / checkout の .git directory のどちらも境界にする。
+    // 走査対象自身の .git は許可し、別 checkout 内のソースや生成物へは入らない。
+    if directory != root && directory.join(".git").exists() {
+        return;
+    }
     for entry in std::fs::read_dir(directory).expect("read application source directory") {
         let entry = entry.unwrap();
         let kind = entry.file_type().unwrap();
         if kind.is_dir() {
-            if ![
-                "target",
-                "build",
-                "vendor",
-                ".git",
-                "node_modules",
-                ".venv",
-                "venv",
-                "__pycache__",
-                ".pytest_cache",
-                "dist",
-                "generated",
-                "_build",
-                "out",
-                "outputs",
-            ]
-            .iter()
-            .any(|name| entry.file_name() == *name)
+            let name = entry.file_name();
+            // .gitignore の /target-*/ と同じ、root 直下の別 Cargo 出力先。
+            let root_target = directory == root && name.to_string_lossy().starts_with("target-");
+            if !root_target
+                && ![
+                    "target",
+                    "build",
+                    "vendor",
+                    ".git",
+                    "node_modules",
+                    ".venv",
+                    "venv",
+                    "__pycache__",
+                    ".pytest_cache",
+                    "dist",
+                    "generated",
+                    "_build",
+                    "out",
+                    "outputs",
+                ]
+                .iter()
+                .any(|excluded| name == *excluded)
             {
                 collect_sources(root, &entry.path(), rust, python);
             }
@@ -99,6 +108,77 @@ fn application_sources() -> (Sources, Sources) {
     // workspace の tools member、新しい source root、root 直下のスクリプトも対象。
     collect_sources(root, root, &mut rust, &mut python);
     (rust, python)
+}
+
+#[test]
+fn source_scan_ignores_nested_checkouts_but_keeps_own_root() {
+    for git_is_directory in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        // root 自身にも marker を置き、root まで除外する退行を検出する。
+        let nested = root.join("arbitrary-location/another-checkout");
+        std::fs::create_dir_all(nested.join("src")).unwrap();
+        for checkout in [root, nested.as_path()] {
+            let marker = checkout.join(".git");
+            if git_is_directory {
+                std::fs::create_dir(marker).unwrap();
+            } else {
+                std::fs::write(marker, "gitdir: external-git-metadata\n").unwrap();
+            }
+        }
+        for directory in [root.to_path_buf(), nested.join("src")] {
+            std::fs::write(directory.join("candidate.rs"), "ort::init();").unwrap();
+            std::fs::write(
+                directory.join("candidate.py"),
+                "import onnxruntime as ort\n",
+            )
+            .unwrap();
+        }
+        let scan = || {
+            let (mut rust, mut python) = (Sources::new(), Sources::new());
+            collect_sources(root, root, &mut rust, &mut python);
+            (rust, python)
+        };
+        let (rust, python) = scan();
+        assert_eq!(rust.len(), 1);
+        assert_eq!(python.len(), 1);
+        assert!(rust.contains_key("candidate.rs"));
+        assert!(python.contains_key("candidate.py"));
+
+        // marker 以外は同じ普通のディレクトリなら、名前によらず走査を継続する。
+        if git_is_directory {
+            std::fs::remove_dir(nested.join(".git")).unwrap();
+        } else {
+            std::fs::remove_file(nested.join(".git")).unwrap();
+        }
+        let (rust, python) = scan();
+        assert_eq!(rust.len(), 2);
+        assert_eq!(python.len(), 2);
+        assert!(rust.contains_key("arbitrary-location/another-checkout/src/candidate.rs"));
+        assert!(python.contains_key("arbitrary-location/another-checkout/src/candidate.py"));
+    }
+}
+
+#[test]
+fn source_scan_skips_generated_root_target_variants() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for relative in ["target-bench", "tools/target-helper"] {
+        let directory = root.join(relative);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("candidate.rs"), "ort::init();").unwrap();
+        std::fs::write(
+            directory.join("candidate.py"),
+            "import onnxruntime as ort\n",
+        )
+        .unwrap();
+    }
+    let (mut rust, mut python) = (Sources::new(), Sources::new());
+    collect_sources(root, root, &mut rust, &mut python);
+    assert_eq!(rust.len(), 1);
+    assert_eq!(python.len(), 1);
+    assert!(rust.contains_key("tools/target-helper/candidate.rs"));
+    assert!(python.contains_key("tools/target-helper/candidate.py"));
 }
 
 fn environment_contract(sources: &Sources) -> Result<(), &'static str> {
