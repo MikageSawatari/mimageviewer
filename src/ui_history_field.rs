@@ -200,6 +200,37 @@ mod breadcrumb_button_tests {
     use egui_kittest::kittest::Queryable;
 
     #[test]
+    fn breadcrumb_history_many_rows_in_tall_window_reaches_max_height() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let owner = Id::unique("breadcrumb_history_height_test");
+        let entries: Vec<_> = (0..60).map(|row| format!("history {row:03}")).collect();
+        let mut h = crate::test_ui::builder()
+            .with_size(egui::vec2(800.0, 1000.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(move |ui| {
+                show_button(ui, owner, &entries, HistoryFieldOptions::default());
+            });
+        h.run_steps(3);
+        h.get_by_label("入力履歴").click();
+        h.run_steps(5);
+        assert!(egui::Popup::is_id_open(&h.ctx, breadcrumb_popup_id(owner)));
+        let expected = h.ctx.content_rect().height() * 0.6;
+        assert!(expected > h.ctx.global_style().spacing.default_area_size.y);
+        // ScrollArea uses inner_rect's entire y range for the vertical bar's
+        // interaction/accessibility rect (no custom scroll_bar_rect here).
+        // This measures the real viewport without adding a production hook.
+        let viewport_height = h
+            .get_by_role(egui::accesskit::Role::ScrollBar)
+            .rect()
+            .height();
+        assert!(
+            (viewport_height - expected).abs() <= 1.0 / h.ctx.pixels_per_point(),
+            "history viewport={viewport_height}, expected={expected}",
+        );
+    }
+
+    #[test]
     fn breadcrumb_history_keyboard_stops_at_ends_and_enter_selects() {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
