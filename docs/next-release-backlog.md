@@ -40,10 +40,18 @@
 
 ## 1. 優先候補
 
+### 1.1011 native 動画を Esc で閉じた直後に `session quarantined: native video bounded event route overflow` が出る — v5.15.0 の実機確認から (2026-12-07)
+
+- 状態: **未着手 (見出しだけ先に起票)**。v5.15.0 には入れない。
+- 観測 (サブ PC の Claude、ログから): 普通に再生中の動画を Esc で閉じると、閉じる処理の 4ms 後に pump スレッドがこの行を出す。画面は一覧に戻り、エラー表示は無い (同じく サブ PC の Claude が観測)。同じ並びの行は §1.1010 より前の版のサブ PC ログにもある (11-29 の v5.10.0 確認版 fbfac96a5、12-02 の 11cbda83a)。
+- コードの事実: `channel_fault` / `overflow_fault` は満杯 (Full) だけでなく受け手の切断 (Disconnected) でも立つ送信が複数ある (`NativeOutputEventSender::send_inner`、`NativeCommandSender` の送信、`NativeWindowEventSender::send`、pump の `send_lifecycle`)。pump は次の周回でこれを「overflow」として quarantine し、`init_error` に失敗の文言を入れる。閉じる途中で片側が先に受け手を落とし、もう片側が最後の送信をしている可能性が高い (未確認、どの送信かは未特定)。
+- 着手時: どの送信が立てたかを型付きの理由で記録してから直す (推測で直さない)。閉じる途中の切断を停止として扱うなら §1.1010 の分類 (`NativeOutputExit`) と揃える。複数ウィンドウ・detached の閉じる経路も同型か確認する。
+
 ### 1.1010 native 動画の公開待ち (`wait_for_native_window_published`) の中で取り消すと、正常終了ではなく異常終了 (faulted・init_error) になる — §1.916 r5 の Sol レビューから (2026-12-07)
 
 - 状態: **ブランチ `fix-1010-publish-wait-cancel` で実装・独立レビュー ACCEPT (2026-12-07、3a096f61c)。master への取り込みは統括。実機確認は未実施**。関連 nextest 52 件が成功 (3a096f61c、設計担当が run-heavy で実行)、`cargo check --bin mimageviewer-core --features test-script` も成功。独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話 `01a24edf-c072-7ad3-92ab-c74a6f1a01b2`) は 1 往復目で ACCEPT (P1〜P3 なし)、構造的修正であることに合意。終了を `NativeOutputExit` に一般化し、cancel と pump 終了 (Shutdown / lifecycle Disconnected / 送信 Disconnected) を停止、Full / Fault / String エラーを失敗へ分類。初回は shutdown → detach、loop 内は通常終了と同じ後始末を通る。pump 自身の失敗記録は維持する。
-- 実行時の観測はまだ無い。追加・変更テストと filter、終了分類と失敗記録の分担は [動画アーキテクチャ](video-architecture.md) の「Native presenter の待ち・送信の取り消し (§1.1010)」。App / detached の述語・viewport / placement 判断・§1.1009 は変更しない。合意は [detached 計画 §11](detached-rework-plan.md#11-リワーク外からの変更記録)。
+- 実機 (サブ PC の Claude が観測、2026-12-07 19:05〜19:09、master 310ef9a66 の dev-runtime): C1 (開いて 0.28 秒後に Esc) は一覧へ戻りエラー表示なし、開き直しも普通に再生。取り消した回は `render initialized` より前の取り消し確認で停止しており (startup timeline はまだ作られていないので行は出ない)、quarantined・init_error・presenter stopped の行も無い。開き直した回を Esc で閉じたときに出た quarantined の行は §1.1011 (この修正より前から出ている)。C2・C3 は未実施。
+- 追加・変更テストと filter、終了分類と失敗記録の分担は [動画アーキテクチャ](video-architecture.md) の「Native presenter の待ち・送信の取り消し (§1.1010)」。App / detached の述語・viewport / placement 判断・§1.1009 は変更しない。合意は [detached 計画 §11](detached-rework-plan.md#11-リワーク外からの変更記録)。
 
 ### 1.1009 native 動画の「最初に見えた」(`first_presented`) と clock の anchor が、source の切り替え直後に旧 source から書き戻され得る — §1.916 r5 の Sol レビューから (2026-12-07)
 
