@@ -376,6 +376,35 @@ fn set_menu_width(ui: &mut Ui) {
     ui.set_width(MENU_MAX_WIDTH.min((ui.ctx().content_rect().width() - 32.0).max(64.0)));
 }
 
+/// Menu buttons have no vertical padding. Measure their pixel-rounded galley,
+/// not text_style_height's GUI-rounded font metric (e.g. 20.8125 vs 21 pt).
+pub(crate) fn menu_row_height(ui: &Ui, text: egui::WidgetText) -> f32 {
+    let text_height = text
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .y;
+    let height = ui.spacing().interact_size.y.max(text_height);
+    // add_sized must reserve a GUI-grid slot at least as tall as the galley,
+    // including when a physical pixel is not an exact GUI_ROUNDING multiple.
+    let grid = egui::emath::GUI_ROUNDING;
+    (height / grid).ceil() * grid
+}
+
+/// Size from the rows so a popup can outgrow its Pending/initial Area size.
+pub(crate) fn menu_scroll_area(ui: &Ui, row_count: usize, row_height: f32) -> egui::ScrollArea {
+    let content_height = row_count as f32 * row_height
+        + row_count.saturating_sub(1) as f32 * ui.spacing().item_spacing.y;
+    let max_height = ui.ctx().content_rect().height() * 0.6;
+    egui::ScrollArea::vertical()
+        .min_scrolled_height(content_height.min(max_height))
+        .max_height(max_height)
+}
+
 fn plain_pressed(ctx: &egui::Context, key: Key) -> bool {
     ctx.input(|input| {
         input.events.iter().any(|event| {
@@ -407,16 +436,16 @@ struct MenuRowNavigation {
 }
 
 impl MenuScrollState {
-    fn begin(&mut self, ui: &mut Ui, salt: egui::IdSalt) -> (egui::ScrollArea, MenuRowNavigation) {
+    fn begin(
+        &mut self,
+        ui: &mut Ui,
+        salt: egui::IdSalt,
+        row_count: usize,
+    ) -> (egui::ScrollArea, MenuRowNavigation) {
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-        let row_height = ui
-            .spacing()
-            .interact_size
-            .y
-            .max(ui.text_style_height(&egui::TextStyle::Button));
-        let mut area = egui::ScrollArea::vertical()
+        let row_height = menu_row_height(ui, "".into());
+        let mut area = menu_scroll_area(ui, row_count, row_height)
             .id_salt(salt)
-            .max_height(ui.ctx().content_rect().height() * 0.6)
             .auto_shrink([false, true]);
         if let Some(offset) = self.scroll_offset.take() {
             area = area.vertical_scroll_offset(offset);
@@ -511,11 +540,7 @@ fn draw_directory(
         .windows(2)
         .find(|pair| crate::folder_tree::path_eq(&pair[0].path, dir))
         .map(|pair| &pair[1].path);
-    let row_height = ui
-        .spacing()
-        .interact_size
-        .y
-        .max(ui.text_style_height(&egui::TextStyle::Button));
+    let row_height = menu_row_height(ui, "".into());
     let row_stride = row_height + ui.spacing().item_spacing.y;
     if let BreadcrumbListingState::Pending { rx, .. } = &listing.state {
         let received = match rx.try_recv() {
@@ -559,12 +584,13 @@ fn draw_directory(
             ui.add_enabled(false, egui::Button::new("フォルダがありません"));
         }
         BreadcrumbListingState::Ready(ready) => {
-            let (area, mut rows) = ready
-                .scroll
-                .begin(ui, egui::IdSalt::new(("breadcrumb_scroll", dir)));
+            let count = ready.entries.len();
+            let (area, mut rows) =
+                ready
+                    .scroll
+                    .begin(ui, egui::IdSalt::new(("breadcrumb_scroll", dir)), count);
             #[cfg(test)]
             let mut drawn_rows = 0..0;
-            let count = ready.entries.len();
             let output = area.show_rows(ui, rows.row_height, count, |ui, visible| {
                 #[cfg(test)]
                 {
@@ -617,16 +643,28 @@ fn draw_directory(
                             return;
                         }
                         if entry.has_submenu && navigation.is_none() {
-                            egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
-                                draw_directory(
+                            let mut submenu_response = response.clone();
+                            submenu_response.rect = response.rect.intersect(ui.clip_rect());
+                            submenu_response.interact_rect =
+                                response.interact_rect.intersect(ui.clip_rect());
+                            // Scrolling the row wholly out of view stops drawing
+                            // its open submenu, closing that branch of the menu.
+                            if submenu_response.rect.is_positive() {
+                                egui::containers::menu::SubMenu::new().show(
                                     ui,
-                                    &entry.path,
-                                    segments,
-                                    listings,
-                                    depth + 1,
-                                    navigation,
+                                    &submenu_response,
+                                    |ui| {
+                                        draw_directory(
+                                            ui,
+                                            &entry.path,
+                                            segments,
+                                            listings,
+                                            depth + 1,
+                                            navigation,
+                                        );
+                                    },
                                 );
-                            });
+                            }
                         }
                     });
                 }
@@ -708,8 +746,11 @@ pub(crate) fn show(
                 // Widening only its content would put row centers outside the
                 // viewport and make ordinary pointer clicks miss the rows.
                 set_menu_width(ui);
-                let (area, mut rows) =
-                    scroll.begin(ui, egui::IdSalt::new("breadcrumb_overflow_scroll"));
+                let (area, mut rows) = scroll.begin(
+                    ui,
+                    egui::IdSalt::new("breadcrumb_overflow_scroll"),
+                    layout.first_visible,
+                );
                 #[cfg(test)]
                 let mut drawn_rows = 0..0;
                 let output =
@@ -1434,6 +1475,57 @@ mod tests {
             "viewport must reach its content/max-height budget: actual={}, expected={expected}",
             viewport.height(),
         );
+    }
+
+    #[test]
+    fn breadcrumb_menu_row_stride_matches_buttons_at_fractional_scales() {
+        for monospace in [false, true] {
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(640.0, 400.0))
+                .build_ui(move |ui| {
+                    egui::containers::menu::menu_style(ui.style_mut());
+                    let text = |label: &str| -> egui::WidgetText {
+                        if monospace {
+                            egui::RichText::new(label).monospace().into()
+                        } else {
+                            label.into()
+                        }
+                    };
+                    let row_height = menu_row_height(ui, text(""));
+                    let stride = row_height + ui.spacing().item_spacing.y;
+                    let mut rects = Vec::new();
+                    let output = menu_scroll_area(ui, 4, row_height).show_rows(
+                        ui,
+                        row_height,
+                        4,
+                        |ui, visible| {
+                            for row in visible {
+                                rects.push(
+                                    ui.add_sized(
+                                        [ui.available_width(), row_height],
+                                        egui::Button::new(text(&format!("row {row}")))
+                                            .min_size(egui::vec2(0.0, row_height)),
+                                    )
+                                    .rect,
+                                );
+                            }
+                        },
+                    );
+                    assert_eq!(rects.len(), 4);
+                    for rect in &rects {
+                        assert!((rect.height() - row_height).abs() < 0.01);
+                        assert!(output.inner_rect.expand(0.01).contains_rect(*rect));
+                    }
+                    for pair in rects.windows(2) {
+                        assert!((pair[1].top() - pair[0].top() - stride).abs() < 0.01);
+                    }
+                });
+            for zoom in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                h.ctx.set_zoom_factor(zoom);
+                h.run_steps(3);
+            }
+        }
     }
 
     #[test]

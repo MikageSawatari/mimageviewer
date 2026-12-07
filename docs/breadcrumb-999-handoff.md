@@ -1,7 +1,18 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
-2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `ui-requests-5150`。
-正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は HEAD `6a4e73f61` の keyboard owner fix round 4。今回の修正後のコンパイル・テストは共有 runner の確認待ち。
+2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `fix-999-menu`。
+正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は HEAD `801bfbc97` のメニュー高さ・clip 外サブメニューの修正。今回の修正後のコンパイル・テストは共有 runner の確認待ち。
+
+## 追補: メニュー高さと clip 外行の hover（stage 2）
+
+- 統括から受領した修正前 `801bfbc97` の共有 runner 結果は46件中40成功・6失敗。Pending → Ready の4件／60件は viewport 64px、「…」と階層表示履歴は386px（期待600px）、再オープン／場所変更後の再オープンは▶上のポインターで子一覧が描かれた。可視行／部分可視行への hover の guard は成功。これは今回の修正後の検証結果ではない。
+- stage 2 初回差分の統括 runner 結果は106件中105成功・warning gate 72件成功。残る4行テストは viewport 92.2px に対して実行配置93pxで失敗。他の新規5件は成功。以下の行高修正後の結果は未確認。
+- 原因は、Popup の初回 sizing pass で Area が Pending の1行または既定400pxの高さを記憶し、ScrollArea の available height がそれに制約されること。`address_breadcrumb::menu_scroll_area` に行数・行高・行間からの content height 計算を集約し、`min_scrolled_height = min(content height, content_rect.height() * 0.6)` を指定する。候補とサブメニュー・「…」・階層表示履歴が共有し、採用後の pass で必要な高さへ広がる。
+- 残る差は行間の変更ではなく、`text_style_height` の GUI グリッド丸めの font metric と、epaint `galley_from_rows` の物理ピクセル丸めの差。約20.8125ptで見積もっても Button の galley は21ptになり、4行＋行間は92.25ptではなく93ptを占める。共通 `menu_row_height` で Button と同じ Body fallback の galley を測り、それ以上の GUI グリッド単位の行枠を確保する。候補／「…」の show_rows・ボタン配置・採用時 offset・キー移動が同じ行高を使い、履歴は等幅指定も測定へ渡して Button の min_size に反映する。総高への余白追加や既存テストの緩和はしない。
+- `SubMenu::show` は raw rect の hover 判定を使い、`show_rows` が clip より上に配置する overscan 行も対象にしていた。渡す Response の複製の `rect` / `interact_rect` を viewport の `ui.clip_rect()` と交差させ、完全に clip 外の行は呼ばない。開いた子の行が wheel で完全に表示外へ出ると、その子も閉じる。元の Response によるフォーカス・→・Enter／クリック移動は維持する。
+- auto_shrink・幅・wheel 消費・キーボードの表示端越え・採用時の current reveal は維持。旧 TextEdit の履歴は独立の Area／高さ制限で描く別経路なので変更していない。vendor・テストの期待・`next-release-backlog.md` は変更しない。
+- 今回のコンパイル・テスト・実機確認は未実施。cargo・commit は利用者の指示に従って実行せず、既存の関連 filter（`ui_main::address_breadcrumb::tests::` と `ui_history_field::` を含む）で共有 runner へ引き継ぐ。
+- 追加回帰 `ui_main::address_breadcrumb::tests::breadcrumb_menu_row_stride_matches_buttons_at_fractional_scales` は100／125／150／175／200%と通常／等幅文字で実 Button の行高・top 間隔・viewport 内への包含を検査する。これも実行待ち。
 
 ## 追補: keyboard owner fix round 4（開く pass の引き渡し）
 

@@ -88,6 +88,8 @@
 - キーボードの ↑↓ は、`show_rows` で描かれていない行へ egui の既定のフォーカス移動では届かない。見えている端の行で ↑↓ を押したときは、自前で 1 行スクロールし、次の描画でその行にフォーカスを移す (列挙結果ごとの `pending_focus_row: Option<usize>`)。このとき、キーを消費するだけでなく、egui が描画後に読む既定の方向移動も取り消す (`ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None))`。取り消さないと見えている行の中で循環した移動先が次の pass に予約され、自前の移動と競合する。r2 レビュー P2)。端で ↑↓ を続けて押す試験を置く。見えている範囲の端を越えて移動できることをテストで確かめる。
 - 列挙は §3 の worker。結果が来るまでは「読み込み中…」の無効な項目 1 つ。失敗は「開けません: <理由>」の無効な項目。候補が 0 件なら「フォルダがありません」。サブメニューも同じ。
 - 件数が多い場合に備え、メニュー本体は高さを画面の 60% までにした `ScrollArea::show_rows` で描く (表示中の行だけ描く)。開いているフレームで wheel を消費する (coding-conventions の popup の規則)。項目名は最大幅 (420pt 程度) で省略し、hover で全文。
+- 候補・サブメニュー・「…」・階層表示履歴の高さは共通 `menu_scroll_area` で行数・行高・行間から求め、`min_scrolled_height = min(content height, content_rect.height() * 0.6)` にする。行高は `menu_row_height` が Button と同じ物理ピクセル丸め済み galley（履歴は等幅指定も反映）から求め、収まる GUI グリッド単位の行枠を配置・show_rows・採用時 offset・キー移動で共用する。font metric だけの見積もりとの差や、初回 Area の Pending 1行／既定400pxが上限として残る問題を防ぎ、少数なら全件、多数なら60%まで広げる。旧 TextEdit 履歴は別経路のまま変更しない。
+- `show_rows` の overscan 行は clip 外にも配置されるため、`SubMenu::show` へ渡す Response の `rect` / `interact_rect` だけを viewport clip と交差させ、完全に clip 外なら呼ばない。可視部分の hover と既存のキー／クリック移動を維持し、開いた子の行が wheel で完全に表示外へ出るとその子も閉じる。原因と修正前の共有 runner 結果は [引き継ぎの追補](breadcrumb-999-handoff.md) を参照。
 
 ### 2.6 移動
 

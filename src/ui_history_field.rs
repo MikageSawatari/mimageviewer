@@ -133,37 +133,50 @@ pub(crate) fn show_button(
                                 width.min(ui.ctx().content_rect().width() - 24.0).max(0.0),
                             );
                         }
-                        egui::ScrollArea::vertical()
-                            .max_height(ui.ctx().content_rect().height() * 0.6)
-                            .show(ui, |ui| {
-                                if entries.is_empty() {
-                                    ui.weak("履歴はありません");
-                                }
-                                for (index, entry) in entries.iter().enumerate() {
-                                    let text = if options.monospace {
-                                        egui::RichText::new(entry).monospace()
-                                    } else {
-                                        egui::RichText::new(entry)
-                                    };
-                                    let response = ui
-                                        .add(
-                                            egui::Button::selectable(
-                                                state.highlight == Some(index),
-                                                text,
-                                            )
-                                            .truncate(),
+                        let row_text = if options.monospace {
+                            egui::RichText::new("").monospace()
+                        } else {
+                            egui::RichText::new("")
+                        };
+                        let row_height = crate::ui_main::address_breadcrumb::menu_row_height(
+                            ui,
+                            row_text.into(),
+                        );
+                        crate::ui_main::address_breadcrumb::menu_scroll_area(
+                            ui,
+                            entries.len(),
+                            row_height,
+                        )
+                        .show(ui, |ui| {
+                            if entries.is_empty() {
+                                ui.weak("履歴はありません");
+                            }
+                            for (index, entry) in entries.iter().enumerate() {
+                                let text = if options.monospace {
+                                    egui::RichText::new(entry).monospace()
+                                } else {
+                                    egui::RichText::new(entry)
+                                };
+                                let response = ui
+                                    .add(
+                                        egui::Button::selectable(
+                                            state.highlight == Some(index),
+                                            text,
                                         )
-                                        .on_hover_text(entry);
-                                    if moved && state.highlight == Some(index) {
-                                        response.request_focus();
-                                        response.scroll_to_me(None);
-                                    }
-                                    if response.clicked() {
-                                        picked = Some(index);
-                                        ui.close();
-                                    }
+                                        .min_size(egui::vec2(0.0, row_height))
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(entry);
+                                if moved && state.highlight == Some(index) {
+                                    response.request_focus();
+                                    response.scroll_to_me(None);
                                 }
-                            });
+                                if response.clicked() {
+                                    picked = Some(index);
+                                    ui.close();
+                                }
+                            }
+                        });
                         ui.ctx().data_mut(|data| data.insert_temp(state_key, state));
                         consume_wheel(ui.ctx());
                     },
