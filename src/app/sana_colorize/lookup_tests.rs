@@ -182,6 +182,8 @@ fn ai_colorize_status_candidates_reject_stale_keys_and_wrong_page_textures() {
             }
             _ => unreachable!(),
         }
+        // The wrong-page case deliberately trips the display-identity check.
+        let _expected = (stale == "texture").then(crate::item_identity::expect_mismatch);
         assert!(
             app.exact_complete_final_composite_entry(0).is_none(),
             "{stale}"
