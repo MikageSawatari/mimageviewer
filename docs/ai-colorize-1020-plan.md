@@ -1,6 +1,6 @@
 # §1.1020 AI 着色 (Sana Manga Coloring v1) — 設計
 
-- 状態: **設計 R2 (独立レビュー R1 の REVISE を受けて改訂、再レビュー待ち)**。v6.0.0 に入れる (利用者決定 2026-12-06・12-08)。
+- 状態: **設計 R3 (独立レビュー R1・R2 の REVISE を受けて改訂、再レビュー待ち)**。v6.0.0 に入れる (利用者決定 2026-12-06・12-08)。
 - 担当: 設計・指示・検収 = ClaudeCode Opus 5.5 / high、実装 = Codex GPT-6.1 Sol / high、独立レビュー = 別の Sol / xhigh。
 - 調査と決定の正本: `C:\home\mimageviewer-research\colorize-2026-12\report-2-comicolormate.md` §7 (§7.3 ort での動作試験、
   §7.4 決定 5 項目、§7.4.1 v2 見送り、§7.5 TensorRT 見送り)。本書はそれを mIV の構造に落とした設計で、決定を変えない。
@@ -117,19 +117,26 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
 - 作り方 (純関数 `SanaInput::from_edit_result(&ColorImage)`): 濃淡補正 → BT.709 輝度 → `scale = min(512 / 短辺, 1536 / 長辺, 1.0)` で
   面積平均の縮小 → 各辺を 32 の倍数に丸め (比較ツール `colorize_compare.py:254` と同じ寸法規則) → u8 輝度 (W×H) と
   `digest = sha256(W ‖ H ‖ 輝度)`。タグに依存しない。大きさは 512×736 で約 0.4MB (推測: 12MP の入力で 10〜30ms)。
-- **edit result が無い入口があるので、作った SanaInput を下流の保持物に載せて持ち回る** (R1 #1):
+- **edit result が無い入口があるので、作った SanaInput を下流の保持物に載せて持ち回る** (R1 #1、R2 #1):
 
   | 入口 (コード) | SanaInput の出どころ |
   | --- | --- |
-  | 通常表示の計画 (`app.rs:97303`)・先読み (`:90467`・`:90594`・`:90674`) | 同じ呼び出しの中にある edit result から作る (計算は worker の中) |
-  | final AI の結果 `FinalAiEntry`・保持 `RetainedFinalAiEntry`・PDF 保持スロットの `FinalAi` | final AI の job が入力の edit result から作って結果に載せる (方式が AI のページだけ) |
+  | 通常表示の計画 (`app.rs:97303`)・先読み (`:90467`・`:90594`・`:90674`) | 同じ呼び出しの中にある edit result (色調補正の前) から作る (計算は worker の中) |
+  | final AI の結果 `FinalAiEntry`・保持 `RetainedFinalAiEntry`・PDF 保持スロットの `FinalAi` | **final AI の job の入力は色調補正済みのことがある** (`app.rs:97781` が `adjusted` を渡し、`:96714` が `AiJob.source` に入れる)。そこで `AiJob` に**色調補正の前の edit pixels** (`sana_source: Option<Arc<ColorImage>>`、方式が AI のときだけ) を別に持たせ、AI の worker がそこから SanaInput を作って結果に載せる。`adjust_before_ai` の経路では `source` 自体が補正前なのでそれを使う。AI の入力 (`source`) からは作らない |
   | PDF 保持の復元 (`app.rs:97631`)・D3 の AfterAi (`final_prepare.rs:321`) | 上の結果に載った値を使う |
-  | 編集先行準備 (`prepared_edit.rs:1178`) | 編集合成の直後に作る |
+  | 編集先行準備 (`prepared_edit.rs:1178`・`:1230`) | 計画は編集合成の前に作られる (`:1230`、合成は worker の `:278` 以降)。計画には `SanaInputSource::FromEditInWorker` を入れ、worker が編集合成の直後・色調補正の前に作る |
   | 本・書き出し (`books.rs` の `compose_book_page_with_cancel`) | 色調補正の前 (編集合成の直後) で作り、`apply_display_adjust` へ渡す |
 
-  保持結果に SanaInput が無い (方式を AI にする前に作られた) ときは、**AI のページだけ**その保持結果での直接復元を使わず、通常の経路
-  (edit result から作り直す) に入る。方式が LUT のページの既存の速さは変えない。
-- 計画の入力は `Option<Arc<SanaInput>>`。方式が AI で対象のページなのに `None` になる入口があってはならない (テストで固定)。
+- **SanaInput が載っていない final AI の結果を作らない** (R2 #5): `FinalAiKey.color_ai_hash` と `RetainedFinalAiKey.color_ai_hash`
+  (`hash_adjust_color_ai_params`、`app.rs:8446`) に「Sana の入力を持つか」の 1 ビット (`method == Ai`、カラー化の有効/無効には依らない) を足す。
+  方式を AI に切り替えると final AI の鍵が変わり、live・保持・PDF 保持のどの結果も鍵が合わなくなるので、PDF 保持の復元
+  (`app.rs:95615`・`:97672`)・D3 の「live AI を先に使う」(`final_prepare.rs:321`) は既存の「結果が無い」経路 (edit の materialize → final AI) へ
+  自然に落ちる。「表示素材はあるが Sana の入力が無い」という受付の状態は作らない。
+  費用: final AI (アップスケール等) を使っているページで方式を LUT ↔ AI に切り替えると、表示中・先読み中のページの final AI がもう一度走る
+  (推測: 1 ページ 1〜3 秒、既存の「AI の設定を変えた」ときと同じ見え方)。方式が LUT のままの利用者の既存の挙動は変わらない
+  (ビットは常に 0)。カラー化の有効/無効の切り替えはビットを変えない (方式が AI なら、カラー化が無効の間も SanaInput を作って載せる。10〜30ms 程度の CPU、推測)。
+- 計画の入力は `SanaInputSource::{Ready(Arc<SanaInput>), FromEditInWorker}`。方式が AI で対象のページなのに、どちらも取れない入口が
+  あってはならない (テストで固定)。SanaInput は UI スレッドで作らない。
 
 ### 4.2 鍵と結果の保存
 
@@ -153,6 +160,13 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
   `Accepting` 以外では `submit` が即座に `Rejected(reason)` の ticket を返し、待ち行列に入れない。状態の切り替えは
   「受付を止める → 待ち行列を全部取り消す → 実行中の 1 件が step の境目で終わるのを数える」の順で、R1 #9 の
   「入力作成中だった final-effect の worker が後から submit する」穴を受付の側で閉じる。
+- **受付の状態は App が 1 つの関数で導出する** (R2 #2): `derive_admission(AI 機能モード, 削除予約, DirectML 不可の印 (起動中固定),
+  リモート接続中, アドオンの導入状態)` を毎フレーム評価し、値が変わったときだけ `service.set_admission(new)` を呼ぶ。リモートの解放でも
+  無条件に `Accepting` へ戻さず、この関数の値に従う。
+- **受付の revision** (R2 #2): サービスは `set_admission` で値が変わるたびに単調増加の `revision: u64` を 1 つ進める。§4.4 の利用可否の
+  値は `(種別, revision)` で、方式が AI のときこれが `FinalCompositeKey` に入る。高画質 → 低負荷 → 高画質のように**種別が元に戻っても
+  revision は戻らない**ので、取り消された ticket を持つ旧 entry (停止中の context に残ったものを含む) の鍵が再び一致することは無い。
+  `AiColorizeKey` とディスクの結果には revision を入れない (色の結果は受付に依らず再利用する)。
 - **ticket** (`AiColorizeTicket`、`Arc<TicketSlot>`): 要求ごとの**終端結果を自分で持つ** — `Waiting` / `Ready(Arc<AiColorizeResult>)` /
   `Failed(reason)` / `Cancelled(reason)` / `Rejected(reason)`。
   - `submit(key, input, priority, waker)`: メモリに結果があれば `Ready` の ticket を返す。同じ鍵の要求が待ち行列・実行中にあれば
@@ -165,8 +179,9 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
   - **取り消し**: ticket の Drop で slot が消える。購読者の `Weak` が全部切れた要求は、待ち行列なら取り出し時に捨て、実行中なら
     **step の境目** (20 step + encode / decode の前後) で打ち切る。1 step は 512×736 で約 60ms (試験)。
     購読者 0 で打ち切った直後に同じ鍵が来たら、新しい要求として積み直す (打ち切りは失敗ではない)。
-  - `Cancelled` は**受付の状態の切り替え (§4.4 の利用可否の種別の変化を伴う) でだけ**付く。種別が変わると `FinalCompositeKey` が変わる
-    ので、`Cancelled` の entry は新しい鍵の作り直しで置き換わる (Cancelled のまま待ち続ける entry はできない)。
+  - `Cancelled` は**受付の状態の切り替えでだけ**付き、切り替えは必ず revision を進める。revision は `FinalCompositeKey` に入るので、
+    `Cancelled` の ticket を持つ entry の鍵は二度と引かれず、新しい鍵の作り直しで置き換わる (Cancelled のまま待ち続ける entry はできない)。
+    旧 entry は既存の退去 (keep-set・LRU) で消える。
   - `Failed`: 推論の失敗。サービスはその鍵を「失敗」としてメモリに記録し、同じ起動の中の同じ鍵の `submit` には即座に `Failed` を返す
     (失敗 → 再要求の輪を作らない。再起動でやり直す)。
   - `wait_blocking(&cancel)`: 書き出し用。slot の Condvar で待ち、`cancel` を見る。
@@ -176,7 +191,7 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
 - 計装: `perf::event` に `ai_colorize/infer` (W・H・full/skipped step・ms・priority)、`ai_colorize/cache` (memory / disk / miss)、
   `ai_colorize/session_load` (ms・成否)、`ai_colorize/admission` (状態の切り替え・取り消し件数)。通常ログに失敗理由。
 - リモートの barrier (`LocalAiRemoteBarrierSnapshot`、`app.rs:11692`): 本サービスは新しい `AiRuntime` 利用者なので、待ち件数と
-  `LocalAiActivityLease` を同じ会計に入れる。接続取得で `Suspended(Remote)` にし (上の順)、解放で `Accepting` に戻す。
+  `LocalAiActivityLease` を同じ会計に入れる。接続中は上の導出が `Suspended(Remote)` を返し (上の順で止める)、解放後は導出し直した値になる。
 
 ### 4.4 セッション (DirectML のみ)・利用可否・解放
 
@@ -191,9 +206,9 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
   作れることを試験で確かめられた場合だけ付ける (付けられなければ理由を本書に記録する)。D2 の「CPU では実行しない」は
   「CPU だけのセッションで推論しない」の意味で守る。
 - 読み込み: 最初の要求の取り出し時に 5 つまとめて読む (約 4〜5 秒、試験)。
-- **利用可否の種別** (`AiColorizeAvailability`、App が導出する不変の値): `Ready` / `Checking` (アドオン走査中) / `NotInstalled` /
-  `RemovalPending` / `DirectMlUnavailable(理由)` / `ModeRestricted` (AI 機能モードが「高画質」以外) / `Suspended` (リモート接続中)。
-  方式が AI のとき `FinalCompositeKey` に入る。`Ready` 以外では計画が `AiColorizeStage::Skipped(種別)` になり、白黒で終端
+- **利用可否** (`AiColorizeAvailability { kind, revision }`、§4.3 の導出と revision から作る不変の値)。種別は `Ready` / `Checking` (アドオン走査中) /
+  `NotInstalled` / `RemovalPending` / `DirectMlUnavailable(理由)` / `ModeRestricted` (AI 機能モードが「高画質」以外) / `Suspended` (リモート接続中)。
+  方式が AI のとき `(kind, revision)` が `FinalCompositeKey` に入る。`Ready` 以外では計画が `AiColorizeStage::Skipped(種別)` になり、白黒で終端
   (`Checking` は MangaJaNai §5.6 と同じく「準備中」: 表示は白黒の素材を出し、書き出しは受付を確定しない、§7.1)。
 - **DirectML が使えないとき** (D2): (1) 選ぶ前: 既存の `DisplayProbe` (`directml_adapter_display()`) が「DirectML の対象 GPU なし」なら
   AI 着色を選べなくし、理由を出す。probe が終わる前は選べる。(2) 選んだ後: セッション作成が provider のエラーで失敗したら
@@ -201,10 +216,16 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
   理由を出し、フルスクリーンでは 1 回だけトーストを出す。ページは白黒。
 - AI 機能モード: **「高画質」のときだけ動く** (MangaJaNai と同じ。§11 で利用者に確認する)。
 - TensorRT を選んでいても DirectML で動く (MangaJaNai と同じ)。TensorRT の worker・`--tensorrt-build` は Sana を受け付けない。
-- **解放** (VRAM の空きを見ない決定的な規則、D9。R1 #9): 利用の **lease** を数える。lease を持つのは (a) フルスクリーンを開いている
-  各 viewer context のセッション (開いてから閉じるまで)、(b) AI 着色を含みうる書き出し・コピーの操作全体 (1 ページごとではない)。
-  lease が 0 になり実行中の要求も無くなった時点で 5 つとも解放する。受付が `Closed` (モード制限・削除予約・DirectML 不可) になったときも
-  解放する。lease は §4.3 の受付とは独立 (lease があっても `Closed` なら推論しない)。
+- **解放** (VRAM の空きを見ない決定的な規則、D9。R1 #9・R2 #9): セッションを持ち続けてよいかを、数える lease ではなく**導出**で決める。
+  App が毎フレーム `wanted = (いずれかの viewer context でフルスクリーンが論理的に開いている) || (書き出しの lease が 1 つ以上)` を求め、
+  値が変わったときだけ `service.set_sessions_wanted(wanted)` を呼ぶ。`wanted == false` かつ実行中の要求が無くなった時点で 5 つとも解放する。
+  - 「フルスクリーンが論理的に開いている」は、mount 中の context と、退避中 (parked) の context の `ViewerSession.presentation` 等の
+    既存の値から読む (退避中の context の走査は既存の `invalidate_*_in_parked_contexts`、`viewer_context_registry.rs:6217` 等と同じ形)。
+    mount / unmount を取得・返却の契機にしない。新しい項目を context に足さないので `ViewerSession::swap_with_mounted`
+    (`viewer_session.rs:29`)・bundle の入れ替え一覧は変えない。実装担当は、論理的な開閉を表す既存の値を特定して報告する。
+  - 書き出しの lease は書き出し・コピーの操作全体 (1 ページごとではない) が持つ RAII の guard で、context に属さない。
+  - 受付が `Closed` (モード制限・削除予約・DirectML 不可) になったときも解放する (wanted に関係なく推論しない)。
+  - 検証: 複数の別ウィンドウのうち 1 つを閉じても、残る窓がフルスクリーンなら解放しない。
   費用: フルスクリーンを閉じて開き直すと読み込み 4〜5 秒がまた掛かる。アップスケール (MangaJaNai 等) と同時に使うと両方が VRAM に載る
   (Sana は 512×736 で +7.7GB、§7.5 の試験)。必要な VRAM の目安をマニュアルに書く (§9)。
 
@@ -223,7 +244,7 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
   ```rust
   enum AiColorizeStage {
       NotApplicable,                               // 方式が LUT、またはカラー化なし
-      Run { input: Arc<SanaInput>, tags, mix, service: Arc<SanaColorizeService>, wait: AiColorizeWait },
+      Run { input: SanaInputSource, tags, mix, service: Arc<SanaColorizeService>, wait: AiColorizeWait },  // §4.1
       Skipped(AiColorizeAvailability),            // Ready 以外 (§4.4)、リモート (§7.2)
   }
   enum AiColorizeWait { NonBlocking { priority, waker }, Blocking { cancel } }
@@ -266,33 +287,42 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
 
 実装担当は着手前に、上の表に無い `complete` の読み手 (間接利用を含む) が無いことを確かめて報告する。
 
-### 6.3 仕上げの遷移 — entry が 1 回だけ所有する (R1 #2・#4・#10)
+### 6.3 仕上げの遷移 — 1 回だけ、所有者は既存の pending map (R1 #2・#4・#10、R2 #3・#6)
 
 ```rust
 enum EntryAiColorize {
     NotApplicable,
     Applied(Arc<AiColorizeResult>),
-    Pending { ticket: AiColorizeTicket, base: Arc<ColorImage>, finish: FinishState, presented: Cell<bool> },
+    Pending { ticket: AiColorizeTicket, base: Arc<ColorImage>, last_drawn_frame: Cell<Option<u64>> },
     Skipped(AiColorizeAvailability),
     Failed(String),
 }
-enum FinishState { Idle, Running(既存の final-effect の pending と同じ所有) }
 ```
 
+- **仕上げの対象は `complete == true` の entry だけ** (R2 #6)。final AI 待ちの暫定 entry (`complete=false`) は、final AI の完了で既存どおり
+  合成し直され (`app.rs:98841` の取り消し → 再合成)、そのときに Sana の結果があれば最初から `Applied` になる。暫定 base と仕上げの並走を作らない。
 - **観測と受付を分ける**: 各 viewer context は、producer を起動してよい既存の境界 (表示の ensure・`prefetch_final_effects` が走る所。
-  `ui_fullscreen.rs:15183` のような producer を起動しない poll では行わない) で、自分の `final_composite_cache` の `Pending` を見る。
-  ticket が `Ready` / `Failed` で `finish == Idle` のものを候補にする。
-- **起動**: 候補は既存の D3 の CPU 予約と admission (`final_prepare_cpu.rs:12`) を通し、`FinalEffectOrigin::AiColorizeFinish` として起動する。
-  中身は `base` → 色差の合成 (§4.5) → Creative LUT → post_filter。edit result・final AI の cache が退去していても `base` だけで完結する。
-  優先順は 表示中の unit のページ → 連結読みの可視帯・準備帯 → 先読み。1 フレームの起動数は既存のフレームの識別
-  (`cumulative_frame_nr` 等) で数えて上限を守る。`Failed` のときは合成せず `EntryAiColorize::Failed` へ移すだけ (GPU 登録なし)。
-- **取り込み**: 結果は既存の採用 (`adopt_final_prepare_results`、`app.rs:96850`) と GPU 登録の予算 (`FinalPrepareGpuAdmission`) を通り、
-  同じ `FinalCompositeKey` へ insert されて entry を置き換える (`Applied`)。旧 entry が `presented=true` ならフェードを始める (§6.5)。
-- **一度だけ**: `finish == Running` の間は再起動しない。Running の取り消しは entry の退去・key の失効 (設定変更) のときだけ。
-  ticket が `Ready` のまま `Idle` に戻ることは無い (取り消されたら entry ごと作り直し)。
+  `ui_fullscreen.rs:15183` のような producer を起動しない poll では行わない) で、自分の `final_composite_cache` を見る。
+  候補 = `complete && Pending && ticket が Ready / Failed && final_effect_pending に同じ key が無い`。
+- **実行中の所有者は既存の `final_effect_pending` だけ** (R2 #6): 仕上げは同じ `FinalCompositeKey` の `FinalEffectPending` として登録し、
+  origin に `AiColorizeFinish { base_ptr }` を持たせる。entry 側に実行中の状態は持たない。既存の idx 単位・key 単位の取り消し
+  (`cancel_final_effects_for_idx_with_reason` 等) がそのまま仕上げも取り消す。取り消し後に entry がまだ同じ `Pending` なら、次の境界で
+  また候補になる (取り消しは設定・入力の無効化で起き、その多くは key 自体を変えるので、同じ key での再起動は稀)。
+- **採用の条件**: 結果を採用するのは、その時点の entry が同じ key の `Pending` で `base` が `Arc::ptr_eq(base_ptr)` のときだけ。entry が
+  別の画素 (再合成された白黒・別の Applied) に置き換わっていたら結果を捨てる。旧 receiver が新しい entry を上書きすることは無い。
+- **起動の経路は役割で分ける** (R2 #3): 表示中の unit のページの仕上げは、**通常表示と同じ経路** (`app.rs:97428` 以降の Legacy の
+  receiver、`FinalEffectOrigin::LegacyDisplay` と同じ扱い) で起動し、D3 の CPU 予約 (`final_prepare_cpu.rs:122` の 1 GiB の上限を含む) と
+  GPU 登録の予算 (`final_prepare_budget.rs:578`) を通さない。upload は通常表示の pacing に乗る。連結読みの可視帯・準備帯・先読みの仕上げは、
+  そのページの通常の合成がその役割で使う producer (D3、または既存の LegacyPrefetch) と同じ admission を通す。投機の側で容量の理由で
+  断られても終端にしない (白黒のまま。表示 unit に入ったら表示の経路で仕上げる)。1 フレームの起動数は既存のフレームの識別で数えて上限を守る。
+  優先順は 表示中の unit のページ → 連結読みの可視帯・準備帯 → 先読み。
+- 中身は `base` → 色差の合成 (§4.5) → Creative LUT → post_filter。edit result・final AI の cache が退去していても `base` だけで完結する。
+  ticket が `Failed` のときは合成せず、entry を `EntryAiColorize::Failed` へ移すだけ (GPU 登録なし、pending も作らない)。
+- **取り込み**: 結果は既存の採用 (`adopt_final_prepare_results`、`app.rs:96850`、Legacy の receiver は `poll_final_effects`) を通り、
+  同じ `FinalCompositeKey` へ insert されて entry を置き換える (`Applied`)。フェードの判定は §6.5。
 - **ticket の持ち主は entry** (と、まだ完成していない final-effect の pending)。keep-set の退去・設定変更で entry が消えると ticket が
   drop され、GPU の要求も取り消される。停止中の context の entry も ticket を持ち続けるので、再開したとき ticket の終端結果を読める
-  (LRU から消えていても関係ない)。
+  (LRU から消えていても関係ない)。受付の revision (§4.3) が変わった後の旧 entry は鍵が合わないので候補にならない。
 - サービスは完了時に waker の viewport へ repaint を出すだけで、App や context の状態を書かない。停止中の detached context は、
   描画されて mount されたときに上の観測を行う。
 
@@ -309,25 +339,31 @@ enum FinishState { Idle, Running(既存の final-effect の pending と同じ所
 - 費用・割り切り: タグの変更・消しゴム等の編集の確定は条件が変わる (利用者がそのページの色の条件を変えた) 場合で、保持の仕組みの外なので
   白黒 → フェードになる。専用の保持の状態は作らない。
 
-### 6.5 フェード (R1 #7・#8・#11)
+### 6.5 フェード (R1 #7・#8・#11、R2 #4・#8)
 
-- **開始の根拠は「白黒を実際に描いた」こと**: 単ページ・見開き・連結読みの描画で `Pending` の entry のテクスチャ (またはその Native
-  scaler の出力) を実際に描いたとき、その entry の `presented` を立てる。見開きの settling で代役 (rendition) を描いた場合、holdover が
-  旧表示を出している場合は立たない。§6.3 の取り込みで旧 entry の `presented=true` のときだけフェードを始める。
-  先読みで間に合ったページ・保存結果の読み返し・一度も白黒を描かなかったページはフェードしない (D7)。
+- **開始の根拠は「完了の直前まで白黒を描いていた」こと** (R2 #4): 単ページ・見開き・連結読みの描画で `Pending` の entry のテクスチャ
+  (またはその Native scaler の出力) を実際に描いたとき、その entry の `last_drawn_frame` にその context の viewport のフレーム番号を書く。
+  見開きの settling で代役 (rendition) を描いた場合、holdover が旧表示を出している場合は書かない。§6.3 の取り込みの時点で
+  `last_drawn_frame` が「今のフレームか 1 つ前」のときだけフェードを始める。過去に描いたが別のページへ移った後に完了したページは
+  フェードしない (戻ったときは最初からカラー)。先読みで間に合ったページ・保存結果の読み返し・一度も白黒を描かなかったページもフェードしない (D7)。
+  値は entry の項目なので context の bundle と一緒に動き、新しい context 所有の状態を足さない。
 - **旧表示の資源を所有する**: フェードの開始時に、旧 entry のテクスチャと、そのページの Native scaler の出力 (描いていた場合) を
-  page cache から**移して** `AiColorizeFade { texture, scaled_output: Option<lease>, started_at }` として新 entry に持たせる。
+  page cache から**移して** `AiColorizeFade { texture, scaled_output: Option<lease>, draw_request, started_at }` として新 entry に持たせる。
   新しいテクスチャは自分の出力を通常どおり作る。旧・新を同じ page cache で毎回解決しない (相互の退去を起こさない)。
   `AiColorizeFade` が持つ資源は共通の VRAM 会計 (`vram_accounting.rs:160`) に登録する (停止中の context でも次の poll まで残るので
   会計から外さない)。
 - **描画**: 新しい素材を描いた後に、旧素材を同じ変換・`tint = 白 × (1 − t)` で重ねる (`paint_texture` は tint を取る、
   `gpu_lanczos.rs:1154`)。`t = 経過 / 0.375 秒` (ComiColorMate と同じ)。不透明な画像では、旧・新の輝度が同じで色差だけが違うので、
   重ねは色差を 0 → 1 に動かすのと同じ見え方になる。フェード中は repaint を出し続ける。
+- **描画の条件が変わったら終える** (R2 #8): Native scaler の出力は倍率と可視領域ごとで、画像の一部分だけのことがある
+  (`gpu_lanczos.rs:1455`・`:2814`)。フェードの開始時の描画の要求 (`draw_request` = 表示倍率・可視領域・Native scaler の鍵、または
+  テクスチャ直描きの変換) を記録し、描画の要求がそれと違うフレームではフェードを描かずに終える (資源は次の掃除で解放)。旧素材を
+  作り直す経路は作らない。ズーム・パンの途中に 0.375 秒のフェードが残る必要は無い。
 - **透過を含む画像はフェードしない** (即座に切り替える)。通常の重ね描きではアルファが二重に積まれ、背景の透け方がフェード中に変わるため。
   判定は final-effect の worker が出力の画素から 1 回だけ求めて entry に載せる (`has_transparency`)。既存の表示は変えない (フェードは新しい
   見せ方なので、透過画像で使わないことは既存表示の劣化ではない)。
-- **終わり**: 経過が 0.375 秒を超えたら描かない。資源は次の掃除 (同じ context の poll) で会計から外して解放する。ページ送り・ズーム・パンで
-  打ち切る処理は作らない (描かれなければ時間が過ぎて消える。ズーム・パンは同じ変換で両方を描く)。
+- **終わり**: 経過が 0.375 秒を超えたら描かない。資源は次の掃除 (同じ context の poll) で会計から外して解放する。ページ送りで
+  打ち切る処理は作らない (描かれなければ時間が過ぎて消える)。
 - 見開きは左右のページごとに独立 (片側だけ先にカラーになってよい)。
 - ルーペ・360 度パノラマ・元画像表示・比較・3D 写真などの表示では**フェードを描かない**。対象は通常の単ページ・見開き・連結読みの
   描画の 3 か所だけ。実装担当が描き手を数えて列挙する (One Owner Per Spelling)。
@@ -339,8 +375,10 @@ enum FinishState { Idle, Running(既存の final-effect の pending と同じ所
   同一性 (または entry の画素の `Arc`) も比べ、変わったら上げ直す。
 - **代役** (`build_passthrough_rendition_pixels`、`app.rs:13588`、UI スレッドで同期、サムネイルの画素から作る):
   - `colorize_applied` は今の意味 (**MonochromeOnly の適用可否**) のまま使い、着地点の worker へ引き継ぐ。AI の結果の有無で `false` にしない。
-  - 色は、同じ idx の final composite の entry が `Applied(result)` ならその結果をサムネイル寸法で合成し (§4.5、軽い)、無ければ白黒。
-    サムネイルの画素から鍵を作らない。UI スレッドではディスクを読まない。
+  - 色は、**今の item・編集世代・設定・利用可否から求めた `FinalCompositeKey` と完全に一致する entry** が `Applied(result)` のときだけ、
+    その結果をサムネイル寸法で合成する (§4.5、軽い)。idx だけで選ばない (R2 #7: cache は同じ idx に古い設定・古い利用可否の key を
+    同時に持ち得る、`app.rs:98928`)。今の利用可否が `Ready` 以外、または一致する entry が無ければ白黒。代役の既存の照合
+    (`app.rs:11927` の設定 hash 等) と同じ値から key を作る。サムネイルの画素から鍵を作らない。UI スレッドではディスクを読まない。
   - 代役の cache の識別に「使った結果の `Arc` (または無し)」を足す (`app.rs:12149`)。結果が来たら代役も作り直される。
 
 ## 7. ほかの経路
@@ -349,7 +387,7 @@ enum FinishState { Idle, Running(既存の final-effect の pending と同じ所
 
 - `BakeStage::DisplayAdjust` (Ctrl+E の既定・単体の書き出し・編集を含むコピー) で方式が AI なら、`compose_book_page_with_cancel` が
   色調補正の前に SanaInput を作り (§4.1)、`apply_display_adjust` (`books.rs:2191-2213`) が `AiColorizeWait::Blocking` で計画を作る。
-  優先度は Background、取り消しは書き出しの取り消し。メモリ・ディスクに結果があれば即座に使う。書き出しの操作全体が §4.4 の lease を持つ。
+  優先度は Background、取り消しは書き出しの取り消し。メモリ・ディスクに結果があれば即座に使う。書き出しの操作全体が §4.4 の書き出しの lease (RAII の guard) を持つ。
 - 利用可否が `Checking` のときは受付を確定せず、走査の完了を待ってからその時点の種別で確定する (MangaJaNai §5.6 と同じ)。
 - 使えないとき (未導入・DirectML 不可・モード制限・リモート接続中・失敗): そのページは AI 着色なしで書き出し、既存の完了の知らせに
   「AI 着色をしなかったページ N 件」を足す (失敗扱いにしない。MangaJaNai の「通常モデルで拡大 N 件」と同じ形)。
@@ -373,7 +411,8 @@ enum FinishState { Idle, Running(既存の final-effect の pending と同じ所
 ### 7.3 別ウィンドウ (detached viewer、凍結ルール)
 
 - 変更: `FinalCompositeEntry`・`FinalCompositePlan`・final-effect の結果の型・保持結果の型への項目追加、各 context の producer 境界での
-  観測と仕上げの起動 (§6.3)、描画の `presented` とフェード (§6.5)、旧素材の保持の述語 (§6.4)、VRAM 会計への登録。
+  観測と仕上げの起動 (§6.3)、描画の `last_drawn_frame` とフェード (§6.5)、旧素材の保持の述語 (§6.4)、VRAM 会計への登録、
+  セッションを持ち続けるかの導出で退避中の context の既存の値を読むこと (§4.4。読むだけで、context に項目を足さない)。
 - **`ViewerContextBundle` の入れ替え一覧 (`viewer_context_registry.rs:4844-4866`)・detached の述語・viewport の経路は触らない**。
   サービスは App に 1 つで context に属さない (bundle に入れない)。waker は受付時に viewport を固定する既存の形 (`final_prepare_wake`) を使う。
   フェードと ticket は entry の項目なので、bundle の入れ替えで entry ごと付いていく。
@@ -439,7 +478,11 @@ enum FinishState { Idle, Running(既存の final-effect の pending と同じ所
 | フェードの打ち切り処理を作らない | **採用** | 描かれなければ時間が過ぎて消える |
 | 旧カラーの保持を 1 つの述語にまとめる (R1 #5) | **採用** | 既存の 2 つの保持の仕組みの選択・解放の全入口が同じ判定を使う |
 | 寸法の固定セッションを使わない | **採用** | 寸法の枠と作り直しの状態を作らない。費用は約 3 割の速度 |
-| セッションを ModelSessions の LRU に入れず worker が専有、解放は lease で決める | **採用** | 既存の退去規則と組み合わせない。VRAM の空きを見ない |
+| セッションを ModelSessions の LRU に入れず worker が専有、持ち続けるかは毎フレームの導出で決める (R2 #9) | **採用** | 既存の退去規則と組み合わせない。VRAM の空きを見ない。context ごとの lease の取得・返却 (mount の入れ替えとの組み合わせ) を作らない |
+| 受付の状態を 1 つの関数で導出し、変化ごとに revision を進めて鍵に入れる (R2 #2) | **採用** | 取り消し済みの entry が鍵の一致で復活する組み合わせを消す。リモート解放の後の「戻し先」を個別に持たない |
+| final AI の鍵に「Sana の入力を持つか」のビットを入れる (R2 #5) | **採用** | 「表示素材はあるが Sana の入力が無い」受付の状態を作らない。費用は方式の切り替え時の final AI の再実行 |
+| 仕上げを `complete` の entry に限り、実行中の所有を既存の pending map だけにする (R2 #6) | **採用** | final AI の暫定 base との並走と、entry と map の二重所有を消す |
+| フェードを描画の条件が変わったら終える (R2 #8) | **採用** | 旧素材の作り直し・部分出力の範囲管理を作らない |
 | DirectML が一度失敗したらこの起動の間は使えない・失敗した鍵は再要求しない | **採用** | 再試行・失敗の種類分けをしない。再起動でやり直す |
 | 「濃さを整える」等の LUT 用の項目を AI では使わない・`ColorizeMode` に AI を足さない | **採用** | 輝度の意味の重複と、旧版が行ごと捨てる値を作らない (§3) |
 | リモートで AI 着色をしない (初版) | **採用 (要確認)** | リモートの AI の別の仕組みと組み合わせない (§7.2) |
@@ -467,8 +510,8 @@ enum FinishState { Idle, Running(既存の final-effect の pending と同じ所
 
 | 段 | 中身 | 関連テスト |
 | --- | --- | --- |
-| A | 推論の核: `directml::create_session_directml_only`、`src/ai/sana_colorize/` (SanaInput・鍵・サンプラー・色差の合成 §4.5・サービスの受付・待ち行列・相乗り・ticket・取り消し・メモリ LRU・ディスク保存・lease)、追加モデル (`AddonKind`・index 検証・作成の道具・ローカル配置の道具・`model_footprint`)、タグ ID の照合 | 純関数 (鍵の決定性・タグで変わり混ぜ具合で変わらない・縮小寸法の表・合成の輝度と黒白の無彩色・透過)、サービス (LIFO/FIFO・相乗り・昇格・購読者 0 で取り消し → 同じ鍵の再要求・失敗の記録・受付の停止の順序・遅れた submit が Rejected・lease 0 で解放)、index 検証、道具の単体テスト。**GPU 試験** (`-Gpu`、研究フォルダのモデルを環境変数で渡し、無ければ skip): ort-trial の dump と同じ入力で出力が一致 (画素平均差 0.001 未満)・ノードの配置・step キャッシュ |
-| B | 設定と表示: `ColorizeParams` の 3 項目・`sanitize`・差分合成・書き手、計画の全入口への SanaInput (§4.1 の表)、実行器の段、`EntryAiColorize`・仕上げの遷移・admission、`complete` の読み手の分類 (**着手前に一覧を報告**)、旧カラー保持の述語、`presented`・フェード・資源の所有と VRAM 会計、画素の同一性・代役、補正パネルの UI (方式・混ぜ具合・5 プルダウン・利用可否・取得の画面)、AI 状態表示 | 状態遷移 (Pending → 仕上げ 1 回 → Applied、presented のときだけフェード、先読み・見開きの代役だけ描いたページはフェードなし、Skipped/Failed は終端、Running 中は再起動しない、停止中 context の ticket が LRU の退去後も読める)、保持 (source reload・連結読みで Pending が旧カラーを置き換えない)、画素出力が着色を待つ、パノラマ・代役の作り直し、別 context の不変 (観測が他 context の cache を変えない)、handler-level の UI テスト、serde、UI スナップショットの更新 |
+| A | 推論の核: `directml::create_session_directml_only`、`src/ai/sana_colorize/` (SanaInput・鍵・サンプラー・色差の合成 §4.5・サービスの受付・待ち行列・相乗り・ticket・取り消し・メモリ LRU・ディスク保存・lease)、追加モデル (`AddonKind`・index 検証・作成の道具・ローカル配置の道具・`model_footprint`)、タグ ID の照合 | 純関数 (鍵の決定性・タグで変わり混ぜ具合で変わらない・縮小寸法の表・合成の輝度と黒白の無彩色・透過)、サービス (LIFO/FIFO・相乗り・昇格・購読者 0 で取り消し → 同じ鍵の再要求・失敗の記録・受付の停止の順序・遅れた submit が Rejected・受付の変化で revision が進み種別が戻っても戻らない・wanted=false かつ実行中なしで解放)、index 検証、道具の単体テスト。**GPU 試験** (`-Gpu`、研究フォルダのモデルを環境変数で渡し、無ければ skip): ort-trial の dump と同じ入力で出力が一致 (画素平均差 0.001 未満)・ノードの配置・step キャッシュ |
+| B | 設定と表示: `ColorizeParams` の 3 項目・`sanitize`・差分合成・書き手、計画の全入口への SanaInput (§4.1 の表、`AiJob.sana_source`、`FromEditInWorker`)、final AI の鍵のビット、受付の導出と revision の鍵への反映、セッションを持ち続けるかの導出、実行器の段、`EntryAiColorize`・仕上げの遷移・admission、`complete` の読み手の分類 (**着手前に一覧を報告**)、旧カラー保持の述語、`last_drawn_frame`・フェード・資源の所有と VRAM 会計・描画条件の変化での終了、画素の同一性・代役、補正パネルの UI (方式・混ぜ具合・5 プルダウン・利用可否・取得の画面)、AI 状態表示 | 状態遷移 (Pending → 仕上げ 1 回 → Applied、直前に白黒を描いていたときだけフェード・別ページへ移った後の完了はフェードなし、先読み・見開きの代役だけ描いたページはフェードなし、Skipped/Failed は終端、pending にある間は再起動しない、base が差し替わった後の古い結果は捨てる、`complete=false` は仕上げない、表示 unit の仕上げは D3 の容量上限で断られない、停止中 context の ticket が LRU の退去後も読める、高画質→低負荷→高画質で旧 entry が再利用されない、方式の切り替えで final AI の鍵が変わり PDF 保持・D3 が edit の経路へ落ちる)、代役が古い設定の Applied を使わない、別ウィンドウ 1 つを閉じても他がフルスクリーンなら Sana を解放しない、保持 (source reload・連結読みで Pending が旧カラーを置き換えない)、画素出力が着色を待つ、パノラマ・代役の作り直し、別 context の不変 (観測が他 context の cache を変えない)、handler-level の UI テスト、serde、UI スナップショットの更新 |
 | C | 書き出し・コピー・指紋、リモートの保存値の引き継ぎと白黒、barrier、公開文書・設計文書 | 書き出しの Blocking の取り消し・Checking の確定待ち・使えないときの件数、リモートの値の変更で AI 項目が残る・スコープ切替で解除・リモートの合成は白黒、barrier の待ち件数、`check_site_cards.py`・`check_ui_glyphs.py` |
 
 - 各段の後に関連テスト (run-heavy 経由、GPU を使うものは `-Gpu`、nextest は `-j 12` まで) と Sol の独立レビュー。
@@ -497,3 +540,20 @@ P1 8 件・P2 5 件。設計担当がコードで確かめ、すべて採用し�
 | P2-11 | 旧 TextureHandle だけでは描画資源と VRAM 会計が不足 | 旧の Native scaler の出力を移して所有し、会計に登録 (§6.5) |
 | P2-12 | 輝度不変が clamp 後に成立しない | 収まる最大の倍率で縮める合成 (§4.5) |
 | P2-13 | 完成度の表の読み手の分類 | §6.2 の表を R1 の列挙で作り直し |
+
+### R2 (2026-12-08、対象 `4831ff328`、同じ thread を resume) — 判定 REVISE
+
+R1 の 13 件は RESOLVED 7・PARTIAL 6。新しい指摘は P1 4 件・P2 5 件。設計担当が根拠の行を読んで確かめ (例: `app.rs:97781` が
+色調補正済みの `adjusted` を AI へ渡す、`prepared_edit.rs:1230` の計画は `:278` 以降の編集合成より前)、すべて採用して R3 に反映した。
+
+| # | 指摘 | 対応 |
+| --- | --- | --- |
+| P1-1 | final AI の入力は色調補正済みのことがある・編集先行準備の計画時に edit result が無い | `AiJob.sana_source` に補正前の画素、計画は `SanaInputSource::FromEditInWorker` (§4.1) |
+| P1-2 | 種別が元に戻ると取り消し済み entry の鍵が復活する | 受付を 1 つの関数で導出し、変化ごとに revision を進めて `FinalCompositeKey` に入れる (§4.3・§4.4) |
+| P1-3 | 表示中の仕上げを D3 の容量上限に通すと永久に終わらないページができる | 表示 unit は通常表示の経路、投機だけ D3。投機の容量拒否は終端にしない (§6.3) |
+| P1-4 | 「過去に描いた」印は完了時に表示中であることを表さない | `last_drawn_frame` が今か 1 つ前のフレームのときだけフェード (§6.5) |
+| P2-5 | SanaInput 欠落時の fallback が PDF 保持・live AI・D3 で通常経路へ届かない | final AI の鍵に「Sana の入力を持つか」のビット。fallback の状態を作らない (§4.1) |
+| P2-6 | entry 内の Running と既存 pending map の二重所有・暫定 base との並走 | 仕上げは `complete` の entry だけ、実行中の所有は pending map だけ、採用は base の `ptr_eq` (§6.3) |
+| P2-7 | 代役が idx だけで古い設定の結果を選ぶ | 今の設定・利用可否から求めた key と完全一致する entry だけ (§6.6) |
+| P2-8 | 保持した Native 出力はズーム・パン後に範囲が合わない | 描画の要求が変わったらフェードを終える (§6.5) |
+| P2-9 | viewer の lease の保管先が未定義で凍結条件を確定できない | lease を数えず、mount 中と退避中の context の既存の値から毎フレーム導出 (§4.4・§7.3) |
