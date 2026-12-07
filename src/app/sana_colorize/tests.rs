@@ -324,7 +324,7 @@ fn ai_colorize_display_wait_restarts_at_return_to_display_unit() {
 #[cfg(windows)]
 #[test]
 fn ai_colorize_parked_ready_ticket_survives_lru_eviction_and_finishes_on_remount() {
-    use crate::ai::sana_colorize::AiColorizeKey;
+    use crate::ai::sana_colorize::key::AiColorizeKey;
     use crate::app::viewer_context_registry::{BuildOutcome, ContextResidence};
     let ctx = egui::Context::default();
     let (mut app, service, ticket) = fixture(&ctx, TicketState::Waiting);
