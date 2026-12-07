@@ -4330,34 +4330,35 @@ mod tests {
     #[test]
     fn ai_colorize_export_off_lut_and_non_monochrome_are_not_skipped_pages() {
         use crate::colorize::{ColorizeMethod, ColorizeMode};
-        for (method, mode, pixel) in [
-            (
-                ColorizeMethod::Ai,
-                ColorizeMode::Disabled,
-                egui::Color32::GRAY,
-            ),
-            (
-                ColorizeMethod::Lut,
-                ColorizeMode::AllImages,
-                egui::Color32::GRAY,
-            ),
+        // A single tint (even solid red) counts as near-monochrome, so the colour case
+        // needs several hues, like `colorize::tests::tinted_grayscale_is_detected_but_color_grid_is_not`.
+        let colour_grid = egui::ColorImage::new(
+            [32, 32],
+            (0..1024)
+                .map(|n| match ((n % 32) / 8 + (n / 32) / 8) % 4 {
+                    0 => egui::Color32::RED,
+                    1 => egui::Color32::GREEN,
+                    2 => egui::Color32::BLUE,
+                    _ => egui::Color32::YELLOW,
+                })
+                .collect(),
+        );
+        let gray = egui::ColorImage::filled([32, 32], egui::Color32::GRAY);
+        for (method, mode, source) in [
+            (ColorizeMethod::Ai, ColorizeMode::Disabled, gray.clone()),
+            (ColorizeMethod::Lut, ColorizeMode::AllImages, gray),
             (
                 ColorizeMethod::Ai,
                 ColorizeMode::MonochromeOnly,
-                egui::Color32::RED,
+                colour_grid,
             ),
         ] {
             let mut edits = ai_colorize_baked_edits(None);
             edits.params.colorize.method = method;
             edits.params.colorize.mode = mode;
-            let actual = compose_export_entry(
-                egui::ColorImage::filled([32, 32], pixel),
-                &edits,
-                None,
-                None,
-                Arc::new(AtomicBool::new(false)),
-            )
-            .unwrap();
+            let actual =
+                compose_export_entry(source, &edits, None, None, Arc::new(AtomicBool::new(false)))
+                    .unwrap();
             assert!(!actual.info.ai_colorize_skipped, "{method:?} {mode:?}");
         }
     }
