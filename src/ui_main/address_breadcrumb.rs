@@ -908,6 +908,98 @@ pub fn draw_snapshot_fixture(ui: &mut Ui) {
     );
 }
 
+/// The folder toolbar's address region, including its separate history suffix.
+/// Keep the composition identical to render_address_bar's breadcrumb branch.
+fn draw_snapshot_bar(
+    ui: &mut Ui,
+    parts: &[BreadcrumbSegment],
+    listings: &mut Option<BreadcrumbListings>,
+) {
+    crate::ui_toolbar_layout::address_input(ui, None, true, |ui| {
+        let reserved = crate::ui_history_field::reserved_width(ui) + ui.spacing().item_spacing.x;
+        let width = (ui.available_width() - reserved).max(0.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, ui.spacing().interact_size.y),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                show(ui, parts, listings, &FolderTreeOptions::default(), false);
+            },
+        );
+        ui.add_space(ui.spacing().icon_spacing);
+        crate::ui_history_field::show_button(
+            ui,
+            egui::Id::unique("folder_address_input"),
+            &[r"C:\Pictures\旅行".into(), r"C:\Pictures".into()],
+            crate::ui_history_field::HistoryFieldOptions {
+                min_popup_width: Some(
+                    (ui.ctx().content_rect().width() * 0.72).clamp(560.0, 1100.0),
+                ),
+                monospace: true,
+                tooltip: "最近開いたフォルダ",
+                ..Default::default()
+            },
+        );
+    });
+}
+
+/// Current breadcrumb + history appearance, with no App or filesystem access.
+pub fn draw_history_snapshot_fixture(ui: &mut Ui) {
+    let parts = segments(Path::new(r"C:\Pictures\旅行\2026"), true);
+    draw_snapshot_bar(ui, &parts, &mut None);
+}
+
+/// Open the real candidate popup with a fixed Ready listing. The harness can
+/// focus alpha and press Right to capture its submenu without pointer hover.
+pub fn draw_menu_snapshot_fixture(ui: &mut Ui) {
+    let parent = PathBuf::from(r"C:\Pictures\shelf");
+    let parts = segments(&parent.join("beta"), true);
+    let entries: Vec<_> = [
+        ("alpha".to_owned(), true),
+        ("beta".to_owned(), true),
+        ("book.zip".to_owned(), false),
+        ("doc.pdf".to_owned(), false),
+    ]
+    .into_iter()
+    .chain((1..=12).map(|row| (format!("extra{row:02}"), true)))
+    .map(|(name, has_submenu)| BreadcrumbEntry {
+        path: parent.join(&name),
+        name,
+        has_submenu,
+    })
+    .collect();
+    let ready = |entries| BreadcrumbListing {
+        seen_frame: 0,
+        state: BreadcrumbListingState::Ready(ReadyListing {
+            entries,
+            scroll: MenuScrollState {
+                scroll_offset: Some(0.0),
+                ..Default::default()
+            },
+        }),
+    };
+    let mut listings = BreadcrumbListings::new(&FolderTreeOptions::default(), false);
+    // Seed every folder, including empty ones: even an unexpected submenu open
+    // cannot fall through to request's real filesystem worker in this fixture.
+    for entry in entries.iter().filter(|entry| entry.has_submenu) {
+        let children = if entry.name == "alpha" {
+            vec![BreadcrumbEntry {
+                path: entry.path.join("leaf.zip"),
+                name: "leaf.zip".into(),
+                has_submenu: false,
+            }]
+        } else {
+            Vec::new()
+        };
+        listings.by_dir.insert(entry.path.clone(), ready(children));
+    }
+    listings.by_dir.insert(parent.clone(), ready(entries));
+    let popup_id = children_popup_id(&parent);
+    if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
+        egui::Popup::open_id(ui.ctx(), popup_id);
+    }
+    draw_snapshot_bar(ui, &parts, &mut Some(listings));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

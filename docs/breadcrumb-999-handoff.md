@@ -1,7 +1,15 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
 2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `fix-999-menu`。
-正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は HEAD `801bfbc97` のメニュー高さ・clip 外サブメニューの修正。今回の修正後のコンパイル・テストは共有 runner の確認待ち。
+正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は HEAD `c67e7b8d5` の外観変更前 snapshot fixture 追加（stage 3a）。今回の追加分のコンパイル・テストは共有 runner の確認待ち。
+
+## 追補: 外観変更前の snapshot fixture（stage 3a）
+
+- 統括から stage 2 の `c67e7b8d5` は関連107/107成功・warning gate成功と受領。stage 3a では既存の製品描画を変更せず、純粋fixtureとsnapshot定義だけを追加した。
+- `folder_address_breadcrumb_history_light` / `folder_address_breadcrumb_history_dark`（560×100）は `C:\Pictures\旅行\2026` と右側の履歴▼。`address_input` に実際の階層rendererと履歴rendererを、製品と同じ幅予約・間隔で置く。既存の履歴なし `folder_address_breadcrumb_light` は維持する。
+- `folder_address_breadcrumb_menu_light` / `folder_address_breadcrumb_submenu_light`（1093×360）は shelf ▶ の実popupに alpha・beta（次の階層＝現在地）・book.zip・doc.pdf・追加12フォルダを注入する。全フォルダの Ready listing を用意し、UIからworkerや実ファイルへの列挙は起こさない。子の leaf.zip はharnessでalphaへfocus＋Rightを送り開く。
+- 上記メニューはポインターなし、fixtureだけanimation_time 0、初期8＋追加passで sizing と配置を安定させる。バーの履歴suffixの右側配置、候補文字列・scrollbar・子の表示、追加pass後の位置不変も検査する。公開入口は `draw_address_breadcrumb_history_snapshot_fixture` と `draw_address_breadcrumb_menu_snapshot_fixture`。
+- PNG生成・cargo・commit・実機確認は未実施。共有 runner が `UPDATE_SNAPSHOTS=1` で上記4名を生成し、目視と更新指定なしの比較を行う。フィルタは integration の `test(ui_snapshot::folder_address_breadcrumb_)`。今回のsnapshotは外観の記録で、stage 2 のスクロール／入力回帰を代替しない。
 
 ## 追補: メニュー高さと clip 外行の hover（stage 2）
 
