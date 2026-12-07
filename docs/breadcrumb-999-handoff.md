@@ -1,7 +1,231 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
 2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `ui-requests-5150`。
-正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の共有 runner（HEAD `e75f96a10`）は関連 lib 605件中603件成功・2件失敗、egui-ime 36件と snapshot 5件成功、warning gate 失敗と利用者から報告を受領した。以下の round 4 修正後のコンパイル・テスト・warning gate は確認待ち。
+正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は HEAD `6a4e73f61` の keyboard owner fix round 4。今回の修正後のコンパイル・テストは共有 runner の確認待ち。
+
+## 追補: keyboard owner fix round 4（開く pass の引き渡し）
+
+利用者から報告された `6a4e73f61` の共有 runner 結果は、lib 23,993件のうち既知の §1.418 folder_manual_order 以外成功、snapshot・egui-ime・warning gate も成功。これは修正前の結果であり、以下の差分は未コンパイル・未テスト。§1.418 は変更していない。
+
+### 原因と処理順（ソース確認）
+
+| 順序 | 入口・根拠 | 開くクリックとキーが同じバッチの場合 |
+| --- | --- | --- |
+| 1 | `src/app.rs:107197` → `input_update_begin`（`src/app/update_phases.rs:82`） | toolbar 前に初期 owner を cache。開く前は通常 ApplicationShortcut(Main) |
+| 2 | `src/app.rs:107258` → `input_begin_key_frame`（同 `92`）、Everything 拒否通知 | この時点の owner で先にキーを消費・拒否通知できる。今回の引き渡しは遡及しない |
+| 3 | `src/app.rs:107371` → `input_root_keyboard`、clipboard（`src/app/update_phases.rs:2571`）、`handle_keyboard`（同 `2579`） | 一覧の矢印・GridOpenSelected・回転等の通常キー・Undo／Redo と clipboard は toolbar 前に処理される。そこで成立した操作は取り消さない |
+| 4 | `src/app.rs:107858` → `render_toolbar` | 候補・「…」・階層表示の場所履歴を開く。今回ここで既存 cache を MainPopup へ引き渡す |
+| 5 | `src/app.rs:107895` → `input_main_grid_shortcuts` | F12、GlobalOpenFolder、チェック、検索、結合、Everything dispatch 等は引き渡し後の owner を読む |
+| 6 | `src/app.rs:107976` → `handle_delete_key` | `pressed_action` の共通 keymap 投影も同じ MainPopup を読む |
+
+元の問題は順序4の後も cache が順序1の ApplicationShortcut のまま残ったこと。入力バッチのイベント順を UI 全体で並べ替える変更は行わない。したがって新しく開くバッチについて、順序2・3の操作まで一律に止まるとは主張しない。既に開いていたメニューは pass 開始時から専用 retained ID で MainPopup となり、先行処理も既存 owner に従って拒否される。
+root handler が返した `keyboard_nav` は保持されて後段の `post_render_main_navigation` で適用されるため、引き渡し後に適用される先行操作もあり得る。今回止めるのは引き渡し後の新しいキー受理で、先行して受理済みの要求の取り消しではない。
+
+旧履歴（`144307c3b^`）も toolbar の `ui_history_field::show_singleline` で初めて開閉と focus_requested を返し（旧 `src/ui_history_field.rs:358` 以降）、その後に `claim_pending_text_input_focus` を作っていた（旧 `src/ui_main.rs:19400` 付近）。共有 keymap の `owns_pending_focus` が後続の操作を止める一方、toolbar 前の root handler／clipboard 等は既に実行済みで、この先行処理の順序は同じだった。今回の MainPopup 引き渡しは新しいメニューにも同じ「開いた後の保護」を成立させる。
+
+### 修正と所有の寿命
+
+- `src/ui_main/address_breadcrumb.rs`: 候補・「…」と階層表示履歴が共通の `show_owned_menu` を通る。vendor の `Popup::show` は open command 適用後に content closure を呼ぶため、その先頭で一度の所有遷移を行う。メニュー内容や submenu、Esc、wheel は従来の処理を使う。
+- `src/ui_history_field.rs`: §1.999 の `show_button` だけ上記入口へ接続。旧 TextEdit 履歴や既存 popup は変更しない。
+- `src/keyboard_input.rs`: `claim_main_popup_for_pass` が同じ pass cache だけを更新。ROOT の専用 main 描画入口からのみ呼び、Modal／TextInput（全 phase）／既存 MainPopup は維持。他 surface の ApplicationShortcut も維持。cache のない単独 widget では owner を推測しない。保存 flag／registry／入口別 guard は追加しない。
+- 閉じたときに cache を戻さない。open＋Esc や選択＋キーで同じ pass に閉じても、その後の shortcut／Delete は保護する。cache は既存の cumulative pass 番号で失効し、次 pass の初期 snapshot が保持中 ID から判定し直す。submenu と専用 ID の分類、Modal > TextInput > MainPopup > FocusedUi の順序は維持。
+- `src/app/tests/address_breadcrumb_tests.rs`: fixture の「開く前まで」を取り出し、開くクリック＋キーを同じ RawInput に入れるテストを追加。既存 fixture の開閉・未フォーカス化・期待は維持。
+- `docs/breadcrumb-999-plan.md`、`docs/keymap-spec.md`、本書を更新。既存 main popup／閲覧側の規則・永続データ・UI 文言は変更しない。
+
+### 追加テスト（完全名）
+
+- `app::tests::address_breadcrumb_tests::breadcrumb_opening_click_claims_same_batch_f12_delete_and_grid_shortcuts`: 候補・「…」・階層表示履歴 × F12／Delete／Ctrl+A の9通り。割り当てが存在することを確認し、開く後の空 pass を挟まず、action probe の非発火、選択・場所・世代・チェック・別窓設定の不変、削除確認／削除 pending／fullscreen の非成立を検査。Esc 後の通常チェック再開も検査する。
+- `app::tests::address_breadcrumb_tests::breadcrumb_open_and_escape_same_batch_releases_owner_next_pass`: 3種類に開くクリック＋Esc＋Delete を同一バッチで送り、閉鎖、非 dispatch、状態不変、次 pass の MainPopup 非継承と Ctrl+A の再開を検査。
+- `app::tests::address_breadcrumb_tests::breadcrumb_history_pick_and_key_same_batch_releases_owner_next_pass`: 履歴で実際に行を選び、Enter＋Delete＋Ctrl+A を同一バッチで送り、履歴移動の成立と背面非 dispatch、閉鎖後の MainPopup 非継承を検査。
+- `keyboard_input::tests::main_popup_open_transition_preserves_priority_and_expires_next_pass`: Modal・4種類の TextInput phase・Fullscreen ApplicationShortcut・欠落 cache は維持し、Main ApplicationShortcut／FocusedUi／Unclaimed は MainPopup へ遷移すること、冪等性と次 pass への非継承を検査。
+
+以前の Ctrl+O／Delete／Grid handler 回帰、検索の context menu＋Enter、既存「ファイル」メニューの操作、main_drop／facet の入力回帰、3件の fullscreen popup 回帰は変更していない。
+
+### runner filter とローカル確認
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(keyboard_input::) | test(app::tests::address_breadcrumb_tests::) | test(ui_main::address_breadcrumb::tests::) | test(ui_history_field::) | test(app::main_drop::tests::) | test(app::tests::facet_835::ranges::) | test(app::tests::search_submit::) | test(app::pinned_search::) | test(global_search_ui::everything::shortcut::tests::) | test(app::tests::edit_history_1681::) | test(app::tests::typing::) | test(app::gamepad_input::overview_viewer_chrome_tests::) | test(ui_fullscreen::front_popup_input_tests::) | test(ui_fullscreen::page_turn::input_regression_tests::root_897::)'
+
+cargo nextest run -p mimageviewer --test integration -E 'test(ui_snapshot::folder_address_breadcrumb_light)'
+```
+
+続いて共有 runner の lib full と warning gate。ローカルでは変更 Rust 4ファイルへの直接 `rustfmt --edition 2024` と `git diff --check` が成功。vendor の `Popup::show`（open 適用→content→閉鎖）、`Context::end_pass`（pass 番号加算）と、使用する公開 API を照合した。cargo・製品 exe・commit・ブランチ操作は実行していない。今回の差分のテスト／warning gate 結果は未確認。
+
+## 追補: keyboard owner fix round 3（HEAD 078696c70）
+
+設計担当から lib full 23,990件中8件失敗、warning gate は成功との結果を受領した。内訳は既知の §1.418 が1件、main_drop と facet の TextInput 所有が6件、結合のテスト設定が1件。§1.418 は指示どおり変更していない。以下は今回のソース修正と定義したテストの記録であり、修正後の実行結果ではない。
+
+### 分類と所有順序
+
+- `src/ui_main/address_breadcrumb.rs::owns_root_popup` が、ROOT の retained popup ID が §1.999 の所有するものかを一箇所で判定する。候補の ID は `("address_breadcrumb_children_popup", path)`、祖先は `"address_breadcrumb_overflow_popup"`、階層表示の場所履歴は `folder_address_input` に `"address_breadcrumb_history_popup"` を付けた専用 ID。既存の top menu・toolbar dropdown・facet／色・検索条件・入力欄 context menu の自動 ID とは別。
+- 専用 ID を明示するため、該当する3種類だけ `Popup::menu(&response).id(...)` を使う。従来と同じ Button、MenuConfig の style／close behavior、popup visuals helper と egui の submenu・keyboard 処理を維持する。通常の既存メニューは描画コードを変更しない。
+- 候補の照合には既存 `BreadcrumbListings.by_dir` の要求 path を使う。UI で列挙・syscall は行わず、新しい owner flag／ID registry／App field は追加しない。「…」と場所履歴には列挙状態は不要。
+- egui の `SubMenu` は `.open(is_open)` で子を描き、Memory の retained ID を子へ置き換えない（`vendor/egui/src/containers/menu.rs` の `SubMenu::show`）。保持される親メニューの専用 ID で submenu 全体を覆う。実際に→で子を開いた後にも ROOT の retained ID が同じであることを既存回帰へ追加検査した。
+- snapshot の一時入力は `egui_popup_open` から `breadcrumb_popup_open` へ改名し、上記の所有判定だけを渡す。pass cache は引き続き一つの KeyboardOwner だけを保存する。
+- 決定順は **Modal → TextInput（Focused／PendingFocus／FocusRecovery／ImeComposing）→ MainPopup → FocusedUi → ApplicationShortcut／Unclaimed**。フォーカス中の欄自身の Enter は TextInput が持つため、`text_input_owns_submit` と tag submit が MainPopup として拒否しなくなる。既存の TextInput 各 phase の保護／復帰規則は変更しない。
+- MainPopup は FocusedUi より優先する。FocusedUi は旧 main 投影で raw 一覧キーを許可するため、メニュー行に focus が移った途端に一覧の矢印処理を再開させないため。部品内の矢印・Enter・Esc のイベントは消費せず、従来どおり egui が扱う。
+
+**既存 popup の操作は制限しない。** 前回追補の「全 main popup で Ctrl+O・Delete・Undo 等を止める」は撤回し、上部メニュー・toolbar dropdown・filter・入力欄 context menu 等は §1.999 前の規則へ戻す。旧アドレス履歴は従来の独自 Area と TextInput／予約契約のまま。Fullscreen・detached・ROOT embedded viewer は専用所有判定／MainPopup の scope から除外し、既存 navigation 制限・SeekStripPopup の early return は変更していない。
+
+### 失敗への対応と追加したテスト
+
+- main_drop の1件と facet の5件は、無関係の popup を MainPopup にし、TextInput より優先した同じ原因。対象 ID の限定と順序の修正で対応し、既存テストの期待は変更していない。
+- `breadcrumb_popups_block_independent_global_delete_and_grid_shortcut_entries` の結合2操作は、テストの ini 名が実際の `grid_combine_selection`／`grid_combine_reopen` と異なっていた。`KeymapSettings::set_override_chords` → `Keymap::from_settings` の型付き設定へ修正。binding 一致・action 非発火・状態不変・Esc 後の再開の期待は維持。
+- 新規 `app::tests::address_breadcrumb_tests::existing_file_menu_preserves_unfocused_open_folder_and_delete_shortcuts`: 実 App で既存「ファイル」を pointer で開き、未フォーカス状態でも MainPopup に分類しないことを確認。Ctrl+O が GlobalOpenFolder を配送して場所ダイアログを開くこと、Delete が GridDelete を配送して既存の削除確認だけを要求することを別 fixture で検査する。これは §1.999 前の結果を保つ検査で、実削除はしない。
+- 新規 `app::tests::address_breadcrumb_tests::focused_search_context_menu_preserves_enter_submit_in_real_app_frames`: 一時／固定の Local・Container・Metadata・Everything とタグ検索の9通り。実欄の右クリックで context menu を開き、欄の focus と TextInput owner を保ったまま Enter を配送。確定／claim の境界へ対象 widget が1回だけ届き、GridOpenSelected が発火しないことを検査する。Everything の空 query は実際の拒否結果も検査する。検索の自動更新や単なる focus loss を成功扱いにしないよう、既存 typing probe に確定 widget の観測を追加した（cfg(test) のみ）。
+- 新規 `ui_main::address_breadcrumb::tests::breadcrumb_popup_owner_excludes_other_retained_popups`: 専用3種と無関係の top／toolbar／field context menu ID を照合し、閉鎖後の不所有も検査。
+- 変更 `ui_main::address_breadcrumb::tests::breadcrumb_menu_right_arrow_opens_submenu_and_leaf_click_closes_chain`: submenu を開いても retained ID と所有が親のまま、選択後は不所有であることを追加。
+- 変更 `keyboard_input::tests::main_popup_claim_is_scoped_and_blocks_all_shortcut_projections`: メニュー行の FocusedUi には優先する一方、4種類すべての TextInput phase が MainPopup に優先することを検査。scope／各 permit の検査は維持。
+- 既存 `app::tests::address_breadcrumb_tests::breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus`、Ctrl+O／Delete／Grid の独立入口テスト、履歴の通常 Enter／Esc と3件の fullscreen popup テストは維持。
+
+再確認する既存失敗の完全名:
+
+- `app::main_drop::tests::main_drop_unrelated_popup_keeps_text_input_owner_and_ime_dialog_keys`
+- `app::tests::facet_835::ranges::facet_835_color_tolerance_number_editor_owns_left_in_real_frames`
+- `app::tests::facet_835::ranges::facet_835_custom_days_types_each_character_and_owns_left`
+- `app::tests::facet_835::ranges::facet_835_t1_duration_range_types_each_character_in_real_frames`
+- `app::tests::facet_835::ranges::facet_835_t2_size_range_types_each_character_in_real_frames`
+- `app::tests::facet_835::ranges::facet_835_date_range_year_types_each_character_and_owns_left`
+- `app::tests::address_breadcrumb_tests::breadcrumb_popups_block_independent_global_delete_and_grid_shortcut_entries`
+
+### 変更ファイル
+
+- `src/ui_main/address_breadcrumb.rs`: 専用 ID の描画と所有判定、分類・submenu の回帰。
+- `src/ui_history_field.rs`: 階層表示の場所履歴だけに専用 ID を使用。旧 TextEdit 履歴は変更なし。
+- `src/app.rs` / `src/keyboard_input.rs`: snapshot の分類元と field 名、TextInput 優先順、unit coverage。
+- `src/app/tests/address_breadcrumb_tests.rs`: 既存 popup・検索確定の実入力回帰、結合の型付き設定。
+- `src/app/tests/typing/probes.rs` / `src/app/pinned_search.rs`: cfg(test) の確定観測。製品の確定処理に分岐・状態は追加しない。
+- `src/keymap.rs` / `src/app/book_append_producer_tests.rs` / `src/app/tag_view_list_order_tests.rs` / `src/ui_fullscreen/page_overview.rs` / `src/ui_fullscreen/in_page_scroll/settings_input_tests.rs`: snapshot literal の field 改名だけ。
+- `docs/breadcrumb-999-plan.md` / 本書 / `docs/keymap-spec.md` / `docs/architecture-overview.md` / `docs/key-customization-impl-plan.md`: 限定した契約・優先順・引き継ぎの更新。以前の全 main popup を対象とした記録は過去の実装記録で、現在の規則ではない。
+
+### runner filter・未確認
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(keyboard_input::) | test(app::tests::address_breadcrumb_tests::) | test(ui_main::address_breadcrumb::tests::) | test(ui_history_field::) | test(app::main_drop::tests::) | test(app::tests::facet_835::ranges::) | test(app::tests::search_submit::) | test(app::pinned_search::) | test(global_search_ui::everything::shortcut::tests::) | test(app::tests::edit_history_1681::) | test(app::tests::typing::) | test(app::gamepad_input::overview_viewer_chrome_tests::) | test(ui_fullscreen::front_popup_input_tests::) | test(ui_fullscreen::page_turn::input_regression_tests::root_897::)'
+
+cargo nextest run -p mimageviewer --test integration -E 'test(ui_snapshot::folder_address_breadcrumb_light)'
+```
+
+その後 lib full と warning gate を共有 runner で確認する。既知の §1.418 は今回変更していない。今回のコードは未コンパイル・未テスト。cargo・製品 exe・commit・ブランチ操作は実行していない。設定・永続データ・UI 文言は追加していない。
+
+ローカル確認: 変更した Rust の実装・回帰テスト6ファイルへ `rustfmt --edition 2024` を直接実行し成功、`git diff --check` も成功。vendor の公開 Popup API、MenuButton と Popup::menu の関係、submenu の `.open(bool)`、使用する keymap／検索 API をソース照合した。追加行に `Id::new`、`raw_scroll_delta`、非公開の `focus_direction()`、旧 Context::run はなく、snapshot の全構築箇所が改名済みであることを検索した。PNG と warning baseline は変更していない。これらはソース上の確認であり、コンパイル・テスト・warning gate の通過を示すものではない。
+
+## 追補: gate fix round 2（HEAD 6a07d81ea）
+
+### 入口ごとの確認
+
+前回は `handle_keyboard` の中の保護だけを根拠に、App gate で十分と判断していた。別 phase と独立 handler の調査が不足していた。今回、提示された各入口と、§1.999 前のコード（`144307c3b^`）を照合した。以下はソース確認であり、実行結果ではない。
+
+| 入口 | 6a07d81ea の確認結果 | 今回の接続 |
+| --- | --- | --- |
+| `handle_keyboard`（raw 矢印・GridOpenSelected・通常の一覧操作） | `src/app.rs:63598` の App gate で保護されていた。 | App gate は `MainPopup` の main 投影で拒否。別途 popup を読む OR は削除。 |
+| folder pane の固定キー | 同 gate より後。 | 同じ owner による拒否を継承。 |
+| 名前スタック切替・refresh | 同 handler の中。 | 同上。 |
+| `input_main_grid_shortcuts` | `src/app/update_phases.rs:948` 以降は Modal だけの全体拒否。Ctrl+O（1224付近）、F12（1040付近）、検索、チェック、表示切替へ進めた。 | owner の `blocks_main_shortcut_phase()` で Modal と MainPopup を拒否。popup の個別条件は足さない。 |
+| Everything の拒否通知／dispatch | `src/global_search_ui/everything/shortcut.rs:9`・`46` は Main の `shortcut_permit()` を使うが、ApplicationShortcut(Main) のままでは permit が発行されていた。 | MainPopup は shortcut permit を発行しない。同 consumer のコードは変更不要。 |
+| image_combine の新規／再編集 | `src/app/update_phases.rs:1133`・`1145` 付近で keymap を消費。busy helper だけでは新規入口を保護できなかった。 | phase と共通 keymap が同じ MainPopup で拒否。combine の入口に個別 guard は足さない。 |
+| clipboard／通常コピー | `grid_clipboard_requests` の App gate で保護済み。 | 同じ main owner の投影で維持。 |
+| 一覧 Undo／Redo | `handle_keyboard` 内で保護済み。専用 permit は一般 keymap の外にもある。 | MainPopup の編集履歴 permit も不許可。他 owner の従来規則は維持。 |
+| `handle_delete_key` | `src/ui_dialogs/context_menu.rs:2964` 付近は viewer・address focus・dialog・項目種別だけを拒否し、未フォーカス popup では GridDelete を `pressed_action` に渡せた。 | 共通 keymap 投影が MainPopup を拒否。Delete handler 自体への追加 guard は不要。 |
+| pending 検索／tag submit | Modal を個別に見る main の入力確定経路も確認。 | 同じ owner の phase 拒否を使い、MainPopup 中の背面 submit を許さない。 |
+
+### §1.999 前との比較
+
+- **旧アドレス履歴▼の通常の開閉には同じ漏れはない。** `144307c3b^:src/ui_history_field.rs:358` で未フォーカスなら `focus_requested` を返し、`src/ui_main.rs:19400` で既存の pending text focus を予約。`ui_history_field.rs:101` の `owns_pending_focus` と、取得後の TextInput が main／keymap を止める。復帰・予約もなく未フォーカスのままなら同 `376` で履歴を閉じる。独自 Area の従来経路は今回も変更しない。
+- **新しい階層表示の履歴・候補・祖先には漏れる状態が新たに生じる。** TextEdit やその予約を作らず pointer からメニューを開く設計なので、未フォーカスでも有効に開き続ける。6a07d81ea では owner が ApplicationShortcut(Main) のままだった。
+- **未フォーカスの既存ツールバー dropdown／egui popup にも漏れはあった。** 旧 `keyboard_ownership_snapshot` は any_dialog と folder-pane paste menu だけを Modal にし（`144307c3b^:src/app.rs:24916`）、旧共通 keymap も popup を見ていない（`src/keyboard_input.rs:790`）。列数 ComboBox（旧 `src/ui_main.rs:14123`）等は一般の egui popup を開くだけで text 予約や App modal を作らないため、未フォーカスなら同じ独立入口へ到達できる。e75f96a10 の一律 gate はこれを一時的に隠していたが、viewer も拒否するため維持できない。
+- **App が所有する通常のグリッド右クリックメニューは既に保護されていた。** `context_menu_idx` は旧 `src/app.rs:25327` で common modal の理由となり、shortcut phase の Modal と Delete の any_dialog gate が拒否する。一方、App modal を作らないツールバー背景などの egui context menu は未フォーカスなら dropdown と同じ。TextEdit の context menu は既存の TextInput／復帰契約がある間は保護されていた。filter popup も App modal／text focus で既に保護される状態と、それらがない egui popup の状態を区別する。
+
+### 一つの main surface owner に統合
+
+`KeyboardOwner::MainPopup { viewport }` を追加。`App::keyboard_ownership_snapshot` が retained / 今 pass の egui popup の有無を一度採取し、純粋関数 `decide_keyboard_owner` が **ROOT＋ShortcutSurface::Main** のときだけ MainPopup を選ぶ。優先順位は Modal → MainPopup → TextInput → FocusedUi → ApplicationShortcut／Unclaimed。観測用 bool は既存 snapshot の一時的な入力値であり、App の field や popup 用の並列 cache は追加していない。唯一の保存先は従来の viewport/pass の KeyboardOwner cache。
+
+MainPopup は main と keymap の互換投影を拒否し、shortcut／fullscreen raw／編集履歴の permit を出さない。shortcut phase と main の検索確定経路もこの owner を読む。Delete・Everything・clipboard・combine の各入口へ popup 条件を散らしていない。egui のイベントは消費せず、メニュー内の矢印・Enter・Esc、クリック、内部 TextEdit は部品自身が扱う。閉じた pass はその pass の owner を保持し、次 pass の通常観測で戻る。
+
+ROOT でも埋め込み viewer は既存 `keyboard_shortcut_surface` が Fullscreen を返すため除外。detached／別 viewport も Fullscreen なので除外。既存の `fs_navigation_front_menu_presented` と SeekStripPopup の early return、viewer の Modal／text 判定は変更しない。`page_overview` の変更は snapshot の追加 field を Fullscreen 用に false とする形状追従のみで、述語・viewport 配送・popup 処理を変えていない。
+
+### 他の main popup に及ぶ動作変更
+
+- ツールバー dropdown、背景の egui context menu、filter popup が開いている間は、未フォーカスでも Ctrl+O、F12、検索、チェック／列数等の表示切替、Delete、結合、一覧 Undo／Redo 等の main keyboard shortcut は発火しない。以前通る場合があった経路を main owner で止める変更。
+- それらのメニュー内の項目クリック／Enter、↑↓、Esc、popup 内 TextEdit の入力は維持。MainPopup の判定は main の keyboard entry に対するもので、メニュー項目からの明示コマンド dispatch は止めない。
+- 旧アドレス入力履歴▼と App modal のグリッド context menu は従来の保護を維持。全画面・detached・ROOT embedded viewer の shortcut 規則は変更しない。
+
+### 変更ファイルとテスト
+
+- `src/keyboard_input.rs`: MainPopup、snapshot の一時観測、純粋な scope 判定、各投影・permit と確定所有の追従、unit coverage。
+- `src/app.rs`: popup 観測を owner snapshot へ移し、App の独立 OR を撤去。
+- `src/app/update_phases.rs` / `src/app/pinned_search.rs`: phase／main の確定が同じ owner を扱うよう追従。
+- `src/ime_focus.rs`: 新 owner の診断名。入力 helper の動作は変更なし。
+- `src/app/tests/address_breadcrumb_tests.rs`: pointer-opened、未フォーカスの fixture を共有し、実 App の独立入口を検査。
+- `src/keymap.rs` / `src/app/book_append_producer_tests.rs` / `src/app/tag_view_list_order_tests.rs` / `src/ui_fullscreen/page_overview.rs` / `src/ui_fullscreen/in_page_scroll/settings_input_tests.rs`: 既存 snapshot literal に field を追加。page_overview の一箇所だけ製品側の Fullscreen snapshot、他はテストの形状追従。
+- `docs/breadcrumb-999-plan.md` / 本書 / `docs/keymap-spec.md` / `docs/key-customization-impl-plan.md` / `docs/architecture-overview.md`: owner の契約と引き継ぎを更新。設定・永続データ・製品 UI 文言は増やしていない。
+
+追加・変更したテストの完全名:
+
+- 新規 `app::tests::address_breadcrumb_tests::breadcrumb_popups_block_independent_global_delete_and_grid_shortcut_entries`
+- 新規 `keyboard_input::tests::main_popup_claim_is_scoped_and_blocks_all_shortcut_projections`
+- 既存 `app::tests::address_breadcrumb_tests::breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus`（fixture 共有と owner の検査。F24／↓／状態不変の期待は維持）
+- 既存 `keyboard_input::tests::shortcut_permit_is_issued_only_by_application_shortcut_owner`（MainPopup の不許可を追加）
+- 既存 `keyboard_input::tests::edit_history_key_permit_covers_every_owner_phase_popup_and_text_focus`（MainPopup の4条件すべて不許可を追加）
+
+実入力テストは履歴／候補／祖先の3種類を実ボタンの pointer click で開き、フォーカスを持たない pass で MainPopup を確認する。Ctrl+O・Delete・Ctrl+A・F12・Ctrl+F・Ctrl+R・テスト内で割り当て直した結合2操作を送る。binding の一致を先に検査し、action probe の非発火と、dialog／削除確認／検索／結合／一覧選択・世代・場所・checked の不変を検査。Esc で閉じ、Ctrl+A が再開することも検査する。既存のメニュー Enter／上下／Esc／typing の期待は弱めていない。
+
+### runner への引き継ぎ
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(keyboard_input::) | test(app::tests::address_breadcrumb_tests::) | test(ui_main::address_breadcrumb::tests::) | test(ui_history_field::) | test(app::pinned_search::) | test(global_search_ui::everything::shortcut::tests::) | test(app::tests::typing::) | test(app::tests::edit_history_1681::) | test(app::gamepad_input::overview_viewer_chrome_tests::) | test(ui_fullscreen::front_popup_input_tests::) | test(ui_fullscreen::page_turn::input_regression_tests::root_897::)'
+```
+
+新しい owner が独立入口へ及ぶため、上記の後に `scripts/test-lib-full.ps1` の lib full と warning gate を確認する。今回のコンパイル・テストは未実行。cargo・製品 exe・commit・ブランチ操作は行っていない。ローカルでは cargo を介さない `rustfmt --edition 2024` と `git diff --check` が成功。owner の exhaustive match／投影と snapshot 初期化箇所を rg・ソースで照合し、全 snapshot block に追加観測 field があること、warning baseline と PNG を変更していないことを確認した。Popup の public API・viewport ごとの retained state・公開 ViewportId constructor も vendor で確認した。これらはコンパイル・テスト・warning gate の成功を意味しない。
+
+## 追補: 一律の popup keymap gate の回帰修正（HEAD fe8fb3505）
+
+### 受領した結果と原因
+
+設計担当から、§1.999 を merge した master の lib full run で下記3件が失敗したとの報告を受領。`App::shortcuts_blocked_by_text_input` の popup 項だけを外す実験では3件は失敗のまま、場所欄の2件も失敗。一方、共通 `keymap_owner_blocks_shortcuts` の popup 項だけを外した実験では3件と場所欄関連129件が成功したと報告されている。実験はすでに戻されており、この作業で実行した結果ではない。
+
+- `app::gamepad_input::overview_viewer_chrome_tests::overview_real_viewer_popup_lifecycle_keeps_seek_keys_then_retires_in_own_pass`
+- `ui_fullscreen::front_popup_input_tests::rotation_menu_preserves_rotation_shortcuts_and_source_seek_keeps_early_return`
+- `ui_fullscreen::page_turn::input_regression_tests::root_897::page_turn_root_897_popup_blocks_navigation_but_allows_non_navigation`
+
+原因は e75f96a10 で `src/keyboard_input.rs::keymap_owner_blocks_shortcuts` に加えた `popup_owns_keyboard(ctx) ||`。同 helper は全 surface の keymap consumer が使うので、閲覧側が許可する R/L (`FsRotateCw` / `FsRotateCcw`)、Period (`FsZoomIn`)、O (`FsPageOverviewToggle`) まで popup の存在だけで拒否していた。閲覧側には `fs_navigation_front_menu_presented` によるナビゲーション制限（`src/ui_fullscreen.rs:39243`）と、seek-strip の `FsKeyPrefixOwner::SeekStripPopup` による early return（同 `36220`・`38329` 付近）がすでにある。これらを共通 helper で上書きしてはいけない。
+
+### 元の保護対象と修正判断
+
+- 対象は **ROOT の一覧画面**で pointer から開く、階層表示の履歴 ▼・候補・「…」の各メニュー。行が未フォーカスのうちに、描画前の一覧 handler が raw ↓ を受けて選択を動かすことを防ぐ必要があった。Enter は `GridOpenSelected` として背面の項目を開く可能性も調べ、未選択の履歴 Enter の回帰を置いていた。
+- 実際の両経路は `App::handle_keyboard` 内の同じ入口の後ろにある。`shortcuts_blocked_by_text_input` による return（`src/app.rs:63598`）の後で raw 矢印を採取（同 `63823` 付近）し、`GridOpenSelected` を `pressed_action` で判定する（同 `63867`）。`render_main_bars` より先に動く handler（`src/app/update_phases.rs:2579` 付近）をこの入口で止めれば両方を保護でき、共通 keymap helper の popup 拒否は重複だった。
+- **製品修正は共通 helper の popup 項の削除だけ**。既存の pending history focus と cached KeyboardOwner / missing-owner fail-closed は維持。App 側は動作を変えず、一覧操作の入口であることをコメントに明記した。新しい owner・popup ID 登録・状態・並列の popup policy は追加しない。ROOT だけに限定する方法でも埋め込み閲覧を壊すため、その方法は採らない。
+- 既存の `retained_popup_blocks_keymap_before_it_requests_widget_focus` は広すぎる契約を固定していたので、`popup_presence_preserves_cached_keymap_owner_rules` へ変更。Main / Fullscreen と非テキスト FocusedUi の組合せで、popup を開いても共通 helper の判断が owner の規則から変わらないことを検査。ROOT の埋め込み閲覧も対象。場所欄の保護は実 App のテストが担う。
+- `breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus` は元の ↓ の期待を維持し、3種類のメニューを実際に開いて、行のフォーカスがない状態で `GridOpenSelected` を F24 に割り当て直して押す検査を追加。キー割当の反映、action probe に一致がないこと、popup が残ること、一覧選択・世代・場所が不変で閲覧を開かないことを検査する。F24 はメニューの Enter/矢印処理で消費されないため、一覧入力の入口で保護する契約を直接検査できる。既存の通常 Enter による履歴移動／未選択時の閉鎖の期待も維持。
+
+### 他の呼出し元の確認
+
+§1.999 で popup 判定を加えた製品側の共通入口は App と keymap の2箇所。App helper の既存 consumer も確認した。
+
+- `handle_keyboard` / `grid_clipboard_requests` は一覧のキーボード・クリップボード操作。
+- `gamepad_dispatch_allowed` は viewer-target 分岐が先に return し、この helper は grid-target 分岐だけで使う。
+- `notify_detached_viewer_editing_grid_key_input` は背面一覧の入力拒否通知、`reject_busy_image_combine_shortcut` は ROOT の一覧に限定した結合操作の再入場拒否。閲覧の回転・ズーム等の consumer ではない。
+- `popup_owns_keyboard` 自体や既存 Undo の permit は変更しない。IME helper の取得・復帰は受理済みの viewport/widget に限定され、一律の popup keymap policy を増やしていない。今回、閲覧・detached の述語や viewport 配送経路は変更しない。
+
+### 変更ファイル・確認・runner filter
+
+- `src/keyboard_input.rs`: 重複 gate の除去と unit test の契約修正。
+- `src/app.rs`: 既存の一覧入力 gate のコメントだけを明確化。
+- `src/app/tests/address_breadcrumb_tests.rs`: 既存の実入力テストに remapped GridOpenSelected の非発火を追加。
+- `docs/keymap-spec.md` / `docs/breadcrumb-999-plan.md` / 本書: 共通 helper と surface owner の責務、根拠、検証の引き継ぎを更新。以前の追補にある「App と keymap の両入口で popup を拒否」は当時の実装記録であり、現在の規則はこの追補のとおり。
+
+変更したテストの完全名:
+
+- `keyboard_input::tests::popup_presence_preserves_cached_keymap_owner_rules`（旧名 `retained_popup_blocks_keymap_before_it_requests_widget_focus`）
+- `app::tests::address_breadcrumb_tests::breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus`
+
+runner は最初に下記を確認し、その後、共通 keymap helper の変更として `scripts/test-lib-full.ps1` の lib full gate を確認する。既受領の実験結果は根拠に使うが、今回の追加検査を含む成功結果には数えない。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(app::gamepad_input::overview_viewer_chrome_tests::) | test(ui_fullscreen::front_popup_input_tests::) | test(ui_fullscreen::page_turn::input_regression_tests::root_897::) | test(keyboard_input::) | test(app::tests::address_breadcrumb_tests::) | test(ui_main::address_breadcrumb::tests::) | test(ui_history_field::) | test(app::pinned_search::history_tests::) | test(ui_main::section207_tests::)'
+```
+
+製品の見た目・UI 文言・グリフ・永続データは変更なし。対象ファイルを cargo を介さず `rustfmt --edition 2024` で整形し、`git diff --check` は成功。vendor の Popup / Memory の公開 API と既存の keymap 設定・action probe の使い方を照合した。cargo・製品 exe・commit・ブランチ操作は実行していない。修正後の実行成否は共有 runner に引き継ぐ。
 
 ## 追補: fix round 4（HEAD e75f96a10）
 

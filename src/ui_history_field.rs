@@ -52,6 +52,11 @@ struct HistoryButtonState {
     drawn_pass: u64,
 }
 
+/// Section 1.999's history menu has its own ID, separate from field context menus.
+pub(crate) fn breadcrumb_popup_id(owner: Id) -> Id {
+    owner.with("address_breadcrumb_history_popup")
+}
+
 /// History affordance for a compound location field without an active editor.
 /// Opening it keeps the breadcrumbs visible; choosing a row uses the caller's
 /// usual recent-folder navigation, rather than activating text editing.
@@ -74,86 +79,96 @@ pub(crate) fn show_button(
     let response = ui
         .push_id(owner.with("breadcrumb_history"), |ui| {
             ui.add_enabled_ui(options.availability.is_ok(), |ui| {
-                egui::containers::menu::MenuButton::from_button(
+                let response = ui.add(
                     egui::Button::new("▼")
                         .frame(false)
                         .min_size(egui::vec2(SUFFIX_WIDTH, ui.spacing().interact_size.y)),
-                )
-                .config(config)
-                .ui(ui, |ui| {
-                    let mut state = ui
-                        .ctx()
-                        .data(|data| data.get_temp::<HistoryButtonState>(state_key))
-                        .filter(|state| {
-                            state.drawn_pass.saturating_add(1) >= ui.ctx().cumulative_pass_nr()
-                        })
-                        .unwrap_or_default();
-                    state.drawn_pass = ui.ctx().cumulative_pass_nr();
-                    let mut moved = false;
-                    for key in [Key::ArrowDown, Key::ArrowUp] {
-                        if plain_key(ui.ctx(), key) && !crate::ime_focus::ime_input_active(ui.ctx())
-                        {
-                            consume_key(ui.ctx(), key);
-                            ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
-                            moved = true;
-                            state.highlight = if entries.is_empty() {
-                                None
-                            } else {
-                                Some(match (state.highlight, key) {
-                                    (Some(row), Key::ArrowDown) => (row + 1).min(entries.len() - 1),
-                                    (Some(row), _) => row.saturating_sub(1),
-                                    (None, _) => 0,
-                                })
-                            };
-                        }
-                    }
-                    if plain_key(ui.ctx(), Key::Enter)
-                        && !crate::ime_focus::ime_input_active(ui.ctx())
-                    {
-                        consume_key(ui.ctx(), Key::Enter);
-                        picked = state.highlight;
-                        ui.close();
-                    }
-                    if let Some(width) = options.min_popup_width {
-                        ui.set_min_width(
-                            width.min(ui.ctx().content_rect().width() - 24.0).max(0.0),
-                        );
-                    }
-                    egui::ScrollArea::vertical()
-                        .max_height(ui.ctx().content_rect().height() * 0.6)
-                        .show(ui, |ui| {
-                            if entries.is_empty() {
-                                ui.weak("履歴はありません");
-                            }
-                            for (index, entry) in entries.iter().enumerate() {
-                                let text = if options.monospace {
-                                    egui::RichText::new(entry).monospace()
+                );
+                let _ = crate::ui_main::address_breadcrumb::show_owned_menu(
+                    egui::Popup::menu(&response)
+                        .id(breadcrumb_popup_id(owner))
+                        .close_behavior(config.close_behavior)
+                        .style(config.style),
+                    |ui| {
+                        let mut state = ui
+                            .ctx()
+                            .data(|data| data.get_temp::<HistoryButtonState>(state_key))
+                            .filter(|state| {
+                                state.drawn_pass.saturating_add(1) >= ui.ctx().cumulative_pass_nr()
+                            })
+                            .unwrap_or_default();
+                        state.drawn_pass = ui.ctx().cumulative_pass_nr();
+                        let mut moved = false;
+                        for key in [Key::ArrowDown, Key::ArrowUp] {
+                            if plain_key(ui.ctx(), key)
+                                && !crate::ime_focus::ime_input_active(ui.ctx())
+                            {
+                                consume_key(ui.ctx(), key);
+                                ui.memory_mut(|memory| {
+                                    memory.move_focus(egui::FocusDirection::None)
+                                });
+                                moved = true;
+                                state.highlight = if entries.is_empty() {
+                                    None
                                 } else {
-                                    egui::RichText::new(entry)
+                                    Some(match (state.highlight, key) {
+                                        (Some(row), Key::ArrowDown) => {
+                                            (row + 1).min(entries.len() - 1)
+                                        }
+                                        (Some(row), _) => row.saturating_sub(1),
+                                        (None, _) => 0,
+                                    })
                                 };
-                                let response = ui
-                                    .add(
-                                        egui::Button::selectable(
-                                            state.highlight == Some(index),
-                                            text,
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(entry);
-                                if moved && state.highlight == Some(index) {
-                                    response.request_focus();
-                                    response.scroll_to_me(None);
-                                }
-                                if response.clicked() {
-                                    picked = Some(index);
-                                    ui.close();
-                                }
                             }
-                        });
-                    ui.ctx().data_mut(|data| data.insert_temp(state_key, state));
-                    consume_wheel(ui.ctx());
-                })
-                .0
+                        }
+                        if plain_key(ui.ctx(), Key::Enter)
+                            && !crate::ime_focus::ime_input_active(ui.ctx())
+                        {
+                            consume_key(ui.ctx(), Key::Enter);
+                            picked = state.highlight;
+                            ui.close();
+                        }
+                        if let Some(width) = options.min_popup_width {
+                            ui.set_min_width(
+                                width.min(ui.ctx().content_rect().width() - 24.0).max(0.0),
+                            );
+                        }
+                        egui::ScrollArea::vertical()
+                            .max_height(ui.ctx().content_rect().height() * 0.6)
+                            .show(ui, |ui| {
+                                if entries.is_empty() {
+                                    ui.weak("履歴はありません");
+                                }
+                                for (index, entry) in entries.iter().enumerate() {
+                                    let text = if options.monospace {
+                                        egui::RichText::new(entry).monospace()
+                                    } else {
+                                        egui::RichText::new(entry)
+                                    };
+                                    let response = ui
+                                        .add(
+                                            egui::Button::selectable(
+                                                state.highlight == Some(index),
+                                                text,
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(entry);
+                                    if moved && state.highlight == Some(index) {
+                                        response.request_focus();
+                                        response.scroll_to_me(None);
+                                    }
+                                    if response.clicked() {
+                                        picked = Some(index);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        ui.ctx().data_mut(|data| data.insert_temp(state_key, state));
+                        consume_wheel(ui.ctx());
+                    },
+                );
+                response
             })
             .inner
         })
@@ -166,7 +181,7 @@ pub(crate) fn show_button(
         )
     });
     let arrow_key = arrow_rect_key(ui.ctx().viewport_id(), owner);
-    let is_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let is_open = egui::Popup::is_id_open(ui.ctx(), breadcrumb_popup_id(owner));
     ui.ctx().data_mut(|data| {
         data.insert_temp(arrow_key, response.rect);
         if !is_open {

@@ -798,44 +798,235 @@ fn breadcrumb_history_opens_without_edit_or_focus_reservation_and_navigates_rece
     assert_eq!(h.env.effective_folder(), Some(target));
 }
 
+fn breadcrumb_popup_opener(menu: &str) -> (Frames, egui::Rect) {
+    let mut h = Frames::new();
+    let mut folder = h.env.current_folder.clone().unwrap();
+    if menu == "children" {
+        std::fs::create_dir(folder.join("child")).unwrap();
+    } else if menu == "overflow" {
+        for depth in 0..80 {
+            folder.push(format!("ancestor{depth:03}"));
+        }
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["a.png", "b.png", "c.png"] {
+            image::RgbImage::new(2, 2).save(folder.join(name)).unwrap();
+        }
+    }
+    h.env.load_folder_and_finish_for_test(folder.clone());
+    h.env.active_quick_folder_slot = None;
+    h.env.recent_folders = vec![h.env.tmp.path().to_path_buf()];
+    h.env.settings.show_address_bar_history_menu = true;
+    for _ in 0..3 {
+        h.tick(Vec::new());
+    }
+    let label = match menu {
+        "history" => "入力履歴".to_owned(),
+        "children" => format!(
+            "子の場所: {}",
+            folder.file_name().unwrap().to_string_lossy()
+        ),
+        "overflow" => "…".to_owned(),
+        _ => unreachable!(),
+    };
+    let rect = h.button_rect(&label);
+    (h, rect)
+}
+
+fn unfocused_breadcrumb_popup(menu: &str) -> Frames {
+    let (mut h, rect) = breadcrumb_popup_opener(menu);
+    h.tick(click(rect.center(), egui::PointerButton::Primary));
+    h.tick(Vec::new());
+    assert!(egui::Popup::is_any_open(&h.ctx), "{menu}");
+    // Do not let FocusedUi mask the main popup owner in handler-level tests.
+    h.ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    h.tick(Vec::new());
+    assert!(h.ctx.memory(|memory| memory.focused()).is_none(), "{menu}");
+    assert_eq!(
+        h.env.keyboard_owner_for_pass(&h.ctx),
+        crate::keyboard_input::KeyboardOwner::MainPopup {
+            viewport: egui::ViewportId::ROOT
+        }
+    );
+    h
+}
+
+#[test]
+fn breadcrumb_opening_click_claims_same_batch_f12_delete_and_grid_shortcuts() {
+    use crate::keymap::{Chord, KeyAction as Action, KeyName};
+    for menu in ["history", "children", "overflow"] {
+        for (action, key, name, modifiers) in [
+            (
+                Action::ToggleDetachedViewerMode,
+                egui::Key::F12,
+                KeyName::F12,
+                egui::Modifiers::NONE,
+            ),
+            (
+                Action::GridDelete,
+                egui::Key::Delete,
+                KeyName::Delete,
+                egui::Modifiers::NONE,
+            ),
+            (
+                Action::GridSelectAll,
+                egui::Key::A,
+                KeyName::A,
+                egui::Modifiers::CTRL,
+            ),
+        ] {
+            let (mut h, rect) = breadcrumb_popup_opener(menu);
+            let chord = if modifiers.ctrl {
+                Chord::ctrl(name)
+            } else {
+                Chord::key(name)
+            };
+            assert!(h.env.keymap.effective_chords(action).contains(&chord));
+            assert!(!egui::Popup::is_any_open(&h.ctx));
+            assert!(h.ctx.memory(|memory| memory.focused()).is_none());
+            let selected = h.env.selected;
+            let folder = h.env.current_folder.clone();
+            let generation = h.env.items_generation;
+            let detached_enabled = h.env.settings.detached_viewer_enabled;
+            let _ = probe::take_actions();
+            // One actual App input batch, with no settling pass after opening.
+            let mut events = click(rect.center(), egui::PointerButton::Primary);
+            events.extend(key_pair(key, modifiers));
+            h.tick(events);
+            assert!(
+                probe::take_actions().is_empty(),
+                "{menu}: opening batch dispatched {action:?} behind the popup"
+            );
+            assert!(egui::Popup::is_any_open(&h.ctx), "{menu}: {action:?}");
+            assert_eq!(
+                h.env.keyboard_owner_for_pass(&h.ctx),
+                crate::keyboard_input::KeyboardOwner::MainPopup {
+                    viewport: egui::ViewportId::ROOT
+                }
+            );
+            assert_eq!(h.env.selected, selected);
+            assert_eq!(h.env.current_folder, folder);
+            assert_eq!(h.env.items_generation, generation);
+            assert!(h.env.checked.is_empty());
+            assert!(!h.env.show_delete_confirm);
+            assert!(h.env.delete_pending.is_none());
+            assert!(h.env.fullscreen_idx.is_none());
+            assert_eq!(h.env.settings.detached_viewer_enabled, detached_enabled);
+            h.tick(key_pair(egui::Key::Escape, egui::Modifiers::NONE));
+            h.tick(Vec::new());
+            assert!(!egui::Popup::is_any_open(&h.ctx));
+            assert!(
+                !h.env
+                    .keyboard_owner_for_pass(&h.ctx)
+                    .blocks_legacy_keymap_shortcuts()
+            );
+            h.tick(key_pair(egui::Key::A, egui::Modifiers::CTRL));
+            assert!(
+                !h.env.checked.is_empty(),
+                "{menu}: grid resumes after close"
+            );
+        }
+    }
+}
+
+#[test]
+fn breadcrumb_open_and_escape_same_batch_releases_owner_next_pass() {
+    for menu in ["history", "children", "overflow"] {
+        let (mut h, rect) = breadcrumb_popup_opener(menu);
+        let selected = h.env.selected;
+        let folder = h.env.current_folder.clone();
+        let generation = h.env.items_generation;
+        let _ = probe::take_actions();
+        let mut events = click(rect.center(), egui::PointerButton::Primary);
+        events.extend(key_pair(egui::Key::Escape, egui::Modifiers::NONE));
+        events.extend(key_pair(egui::Key::Delete, egui::Modifiers::NONE));
+        h.tick(events);
+        assert!(!egui::Popup::is_any_open(&h.ctx), "{menu}");
+        // Headless update has ended the pass. A fresh owner lookup must not
+        // inherit the claim made while the now-closed menu was being drawn.
+        assert!(!matches!(
+            h.env.keyboard_owner_for_pass(&h.ctx),
+            crate::keyboard_input::KeyboardOwner::MainPopup { .. }
+        ));
+        assert!(probe::take_actions().is_empty(), "{menu}");
+        assert_eq!(h.env.selected, selected);
+        assert_eq!(h.env.current_folder, folder);
+        assert_eq!(h.env.items_generation, generation);
+        assert!(!h.env.show_delete_confirm);
+        assert!(h.env.delete_pending.is_none());
+        h.tick(Vec::new());
+        assert!(
+            !h.env
+                .keyboard_owner_for_pass(&h.ctx)
+                .blocks_legacy_keymap_shortcuts()
+        );
+        h.tick(key_pair(egui::Key::A, egui::Modifiers::CTRL));
+        assert!(!h.env.checked.is_empty(), "{menu}: no stale popup owner");
+    }
+}
+
+#[test]
+fn breadcrumb_history_pick_and_key_same_batch_releases_owner_next_pass() {
+    let mut h = unfocused_breadcrumb_popup("history");
+    let target = h.env.tmp.path().to_path_buf();
+    h.tick(key_pair(egui::Key::ArrowDown, egui::Modifiers::NONE));
+    let _ = probe::take_actions();
+    let mut events = key_pair(egui::Key::Enter, egui::Modifiers::NONE);
+    events.extend(key_pair(egui::Key::Delete, egui::Modifiers::NONE));
+    events.extend(key_pair(egui::Key::A, egui::Modifiers::CTRL));
+    h.tick(events);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(!matches!(
+        h.env.keyboard_owner_for_pass(&h.ctx),
+        crate::keyboard_input::KeyboardOwner::MainPopup { .. }
+    ));
+    assert!(probe::take_actions().is_empty());
+    assert!(h.env.checked.is_empty());
+    assert!(!h.env.show_delete_confirm);
+    assert!(h.env.delete_pending.is_none());
+    h.env.settle_open_path_classification_for_test();
+    h.env.finish_direct_navigation_scan_for_test();
+    h.env.finish_page_identity_preparation_for_test();
+    assert_eq!(h.env.effective_folder(), Some(target));
+    h.tick(Vec::new());
+    assert!(!matches!(
+        h.env.keyboard_owner_for_pass(&h.ctx),
+        crate::keyboard_input::KeyboardOwner::MainPopup { .. }
+    ));
+}
+
 #[test]
 fn breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus() {
     for menu in ["history", "children", "overflow"] {
-        let mut h = Frames::new();
-        let mut folder = h.env.current_folder.clone().unwrap();
-        if menu == "children" {
-            std::fs::create_dir(folder.join("child")).unwrap();
-        } else if menu == "overflow" {
-            for depth in 0..80 {
-                folder.push(format!("ancestor{depth:03}"));
-            }
-            std::fs::create_dir_all(&folder).unwrap();
-            for name in ["a.png", "b.png", "c.png"] {
-                image::RgbImage::new(2, 2).save(folder.join(name)).unwrap();
-            }
-        }
-        h.env.load_folder_and_finish_for_test(folder.clone());
-        h.env.active_quick_folder_slot = None;
-        h.env.recent_folders = vec![h.env.tmp.path().to_path_buf()];
-        h.env.settings.show_address_bar_history_menu = true;
-        for _ in 0..3 {
-            h.tick(Vec::new());
-        }
-        let label = match menu {
-            "history" => "入力履歴".to_owned(),
-            "children" => format!(
-                "子の場所: {}",
-                folder.file_name().unwrap().to_string_lossy()
-            ),
-            "overflow" => "…".to_owned(),
-            _ => unreachable!(),
-        };
-        let rect = h.button_rect(&label);
-        h.tick(click(rect.center(), egui::PointerButton::Primary));
-        h.tick(Vec::new());
-        assert!(egui::Popup::is_any_open(&h.ctx), "{menu}");
+        let mut h = unfocused_breadcrumb_popup(menu);
+        let folder = h.env.current_folder.clone().unwrap();
+        h.env.keymap = crate::keymap::Keymap::from_ini_str("[Grid]\nGridOpenSelected = F24\n");
+        assert_eq!(
+            h.env
+                .keymap
+                .effective_chords(crate::keymap::KeyAction::GridOpenSelected),
+            vec![crate::keymap::Chord::key(crate::keymap::KeyName::F24)]
+        );
         let selected = h.env.selected;
         let generation = h.env.items_generation;
+        // F24 has no widget-local menu meaning. The shared pass owner must
+        // keep this remapped keymap action out of every grid entry.
+        h.tick(key_pair(egui::Key::F24, egui::Modifiers::NONE));
+        assert!(
+            probe::take_actions().is_empty(),
+            "{menu}: no grid keymap action may match behind the popup"
+        );
+        assert!(egui::Popup::is_any_open(&h.ctx), "{menu}");
+        assert_eq!(h.env.selected, selected, "{menu}");
+        assert_eq!(h.env.items_generation, generation, "{menu}");
+        assert_eq!(h.env.current_folder, Some(folder.clone()), "{menu}");
+        assert!(
+            h.env.fullscreen_idx.is_none(),
+            "{menu}: remapped GridOpenSelected must be blocked"
+        );
         h.tick(key_pair(egui::Key::ArrowDown, egui::Modifiers::NONE));
         assert_eq!(
             h.env.selected, selected,
@@ -845,6 +1036,118 @@ fn breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus() {
         assert_eq!(h.env.current_folder, Some(folder), "{menu}");
         assert!(h.env.checked.is_empty(), "{menu}");
         assert!(h.env.fullscreen_idx.is_none(), "{menu}");
+    }
+}
+
+#[test]
+fn breadcrumb_popups_block_independent_global_delete_and_grid_shortcut_entries() {
+    use crate::keymap::{Chord, KeyAction as Action, KeyName};
+    for menu in ["history", "children", "overflow"] {
+        let mut h = unfocused_breadcrumb_popup(menu);
+        let mut bindings = crate::keymap::KeymapSettings::default();
+        bindings.set_override_chords(Action::GridCombineSelection, vec![Chord::key(KeyName::F23)]);
+        bindings.set_override_chords(Action::GridCombineReopen, vec![Chord::key(KeyName::F22)]);
+        h.env.keymap = crate::keymap::Keymap::from_settings(&bindings);
+        let selected = h.env.selected;
+        let folder = h.env.current_folder.clone();
+        let generation = h.env.items_generation;
+        assert!(selected.is_some());
+        assert!(h.env.visible_indices.len() >= 3);
+        for (action, key, name, modifiers) in [
+            (
+                Action::GlobalOpenFolder,
+                egui::Key::O,
+                KeyName::O,
+                egui::Modifiers::CTRL,
+            ),
+            (
+                Action::GridDelete,
+                egui::Key::Delete,
+                KeyName::Delete,
+                egui::Modifiers::NONE,
+            ),
+            (
+                Action::GridSelectAll,
+                egui::Key::A,
+                KeyName::A,
+                egui::Modifiers::CTRL,
+            ),
+            (
+                Action::ToggleDetachedViewerMode,
+                egui::Key::F12,
+                KeyName::F12,
+                egui::Modifiers::NONE,
+            ),
+            (
+                Action::GlobalLocalSearch,
+                egui::Key::F,
+                KeyName::F,
+                egui::Modifiers::CTRL,
+            ),
+            (
+                Action::GlobalEverythingSearch,
+                egui::Key::R,
+                KeyName::R,
+                egui::Modifiers::CTRL,
+            ),
+            (
+                Action::GridCombineSelection,
+                egui::Key::F23,
+                KeyName::F23,
+                egui::Modifiers::NONE,
+            ),
+            (
+                Action::GridCombineReopen,
+                egui::Key::F22,
+                KeyName::F22,
+                egui::Modifiers::NONE,
+            ),
+        ] {
+            let chord = if modifiers.ctrl {
+                Chord::ctrl(name)
+            } else {
+                Chord::key(name)
+            };
+            assert!(
+                h.env.keymap.effective_chords(action).contains(&chord),
+                "{action:?}"
+            );
+            h.tick(key_pair(key, modifiers));
+            assert!(
+                probe::take_actions().is_empty(),
+                "{menu}: {action:?} reached a grid entry"
+            );
+            assert_eq!(
+                h.env.keyboard_owner_for_pass(&h.ctx),
+                crate::keyboard_input::KeyboardOwner::MainPopup {
+                    viewport: egui::ViewportId::ROOT
+                }
+            );
+            assert!(egui::Popup::is_any_open(&h.ctx), "{menu}: {action:?}");
+            assert_eq!(h.env.selected, selected);
+            assert_eq!(h.env.current_folder, folder);
+            assert_eq!(h.env.items_generation, generation);
+            assert!(h.env.checked.is_empty());
+            assert!(!h.env.show_open_folder_dialog);
+            assert!(!h.env.show_delete_confirm);
+            assert!(!h.env.show_search_bar && !h.env.global_search.active);
+            assert!(!h.env.combine_dialog_modal());
+            assert!(h.env.fullscreen_idx.is_none());
+        }
+        // Closing only the menu releases the pass owner on the following pass.
+        h.tick(key_pair(egui::Key::Escape, egui::Modifiers::NONE));
+        h.tick(Vec::new());
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert!(
+            !h.env
+                .keyboard_owner_for_pass(&h.ctx)
+                .blocks_legacy_keymap_shortcuts()
+        );
+        h.tick(key_pair(egui::Key::A, egui::Modifiers::CTRL));
+        assert!(
+            !h.env.checked.is_empty(),
+            "{menu}: grid keys must resume after closure"
+        );
     }
 }
 
@@ -869,6 +1172,138 @@ fn breadcrumb_history_unselected_enter_closes_only_menu_without_opening_grid() {
     assert_eq!(h.env.current_folder, folder);
     assert!(h.env.fullscreen_idx.is_none());
     assert!(!h.env.direct_navigation_scan_pending());
+}
+
+#[test]
+fn existing_file_menu_preserves_unfocused_open_folder_and_delete_shortcuts() {
+    use crate::keymap::KeyAction;
+    for (key, modifiers, action) in [
+        (
+            egui::Key::O,
+            egui::Modifiers::CTRL,
+            KeyAction::GlobalOpenFolder,
+        ),
+        (
+            egui::Key::Delete,
+            egui::Modifiers::NONE,
+            KeyAction::GridDelete,
+        ),
+    ] {
+        let mut h = Frames::new();
+        let rect = h.button_rect(crate::keymap::TopMenuId::File.label());
+        h.tick(click(rect.center(), egui::PointerButton::Primary));
+        h.tick(Vec::new());
+        h.ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        h.tick(Vec::new());
+        assert!(egui::Popup::is_any_open(&h.ctx));
+        assert!(!crate::ui_main::address_breadcrumb::owns_root_popup(
+            &h.ctx,
+            h.env.breadcrumb_listings.as_ref()
+        ));
+        assert!(
+            matches!(h.env.keyboard_owner_for_pass(&h.ctx), crate::keyboard_input::KeyboardOwner::ApplicationShortcut { scope } if scope.surface == crate::keyboard_input::ShortcutSurface::Main)
+        );
+        let _ = probe::take_actions();
+        h.tick(key_pair(key, modifiers));
+        assert!(
+            probe::take_actions()
+                .iter()
+                .any(|(matched, _)| *matched == action),
+            "{action:?}: preserve pre-1.999 dispatch"
+        );
+        assert_eq!(
+            h.env.show_open_folder_dialog,
+            action == KeyAction::GlobalOpenFolder
+        );
+        assert_eq!(h.env.show_delete_confirm, action == KeyAction::GridDelete);
+        assert!(h.env.delete_pending.is_none()); // Only the existing confirmation is requested.
+    }
+}
+
+#[test]
+fn focused_search_context_menu_preserves_enter_submit_in_real_app_frames() {
+    use crate::keyboard_input::{KeyboardOwner, TextInputPhase};
+    use crate::ui_pinned_search::PinnedSearchKind as Kind;
+    for kind in [
+        Some(Kind::Local),
+        Some(Kind::Container),
+        Some(Kind::Metadata),
+        Some(Kind::Everything),
+        None,
+    ] {
+        for pinned in [false, true] {
+            if kind.is_none() && pinned {
+                continue;
+            }
+            let mut h = Frames::new();
+            let field = if let Some(kind) = kind {
+                match kind {
+                    Kind::Local => h.env.settings.show_toolbar_search_local = pinned,
+                    Kind::Container => h.env.settings.show_toolbar_search_container = pinned,
+                    Kind::Metadata => h.env.settings.show_toolbar_search_metadata = pinned,
+                    Kind::Everything => h.env.settings.show_toolbar_search_everything = pinned,
+                }
+                h.env.open_search_shortcut(&h.ctx, kind);
+                if pinned {
+                    kind.input_id()
+                } else {
+                    kind.temporary_id()
+                }
+            } else {
+                h.env.tag_view.active = true;
+                h.env.tag_view.focus_request = true;
+                App::tag_search_input_id()
+            };
+            // Existing field readiness is at most two frames; settle layout too.
+            for _ in 0..4 {
+                h.tick(Vec::new());
+            }
+            assert_eq!(
+                h.ctx.memory(|memory| memory.focused()),
+                Some(field),
+                "{kind:?} pinned={pinned}"
+            );
+            let pos = h.rect(field).expect("actual search editor").center();
+            h.tick(click(pos, egui::PointerButton::Secondary));
+            h.tick(Vec::new());
+            let response = h.ctx.read_response(field).unwrap();
+            assert!(egui::Popup::is_id_open(
+                &h.ctx,
+                egui::Popup::default_response_id(&response)
+            ));
+            assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(field));
+            assert!(
+                matches!(h.env.keyboard_owner_for_pass(&h.ctx), KeyboardOwner::TextInput { widget_id, phase: TextInputPhase::Focused, .. } if widget_id == field)
+            );
+            assert!(probe::take_submits().is_empty());
+            let _ = probe::take_actions();
+            h.tick(key_pair(egui::Key::Enter, egui::Modifiers::NONE));
+            // Observe the accepted submit/claim boundary, not merely focus loss
+            // or a per-edit automatic search that happened before Enter.
+            assert_eq!(
+                probe::take_submits(),
+                vec![field],
+                "{kind:?} pinned={pinned}"
+            );
+            assert!(
+                probe::take_actions()
+                    .iter()
+                    .all(|(action, _)| *action != crate::keymap::KeyAction::GridOpenSelected)
+            );
+            assert!(h.ctx.memory(|memory| memory.focused()).is_none());
+            if kind == Some(Kind::Everything) {
+                assert_eq!(
+                    h.env.global_search.reject_message.as_deref(),
+                    Some(crate::everything_ipc::EverythingError::EmptyQuery.user_message())
+                );
+                assert!(h.env.global_search.pending.is_none());
+            }
+        }
+    }
 }
 
 #[test]

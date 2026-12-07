@@ -55,6 +55,11 @@ impl ShortcutScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyboardOwner {
     Modal,
+    /// A Section 1.999 breadcrumb/history menu owns ROOT's main-grid input.
+    /// Other main popups and viewer surfaces retain their existing policies.
+    MainPopup {
+        viewport: egui::ViewportId,
+    },
     TextInput {
         viewport: egui::ViewportId,
         widget_id: egui::Id,
@@ -424,7 +429,7 @@ pub(crate) fn claim_text_input_submit(ctx: &egui::Context, widget_id: egui::Id) 
 /// two passes of egui history and can therefore name a different, stale field.
 pub(crate) fn text_input_owns_submit(ctx: &egui::Context, widget_id: egui::Id) -> bool {
     if crate::ime_focus::ime_input_active(ctx)
-        || matches!(cached_keyboard_owner(ctx), Some(KeyboardOwner::Modal))
+        || cached_keyboard_owner(ctx).is_some_and(KeyboardOwner::blocks_main_shortcut_phase)
     {
         return false;
     }
@@ -463,6 +468,12 @@ pub(crate) const fn focused_key_state_permit_for_viewport(
 }
 
 impl KeyboardOwner {
+    /// Text-input branches remain individually admitted in the main shortcut
+    /// phase; dialogs and the main popup owner reject the entire phase.
+    pub(crate) const fn blocks_main_shortcut_phase(self) -> bool {
+        matches!(self, Self::Modal | Self::MainPopup { .. })
+    }
+
     pub(crate) const fn edit_history_key_permit(
         self,
         viewport: egui::ViewportId,
@@ -480,7 +491,9 @@ impl KeyboardOwner {
         // current viewport and still owns the outer modal/discrete-input gate.
         let viewport = match self {
             Self::ApplicationShortcut { scope } => scope.viewport,
-            Self::TextInput { viewport, .. } | Self::FocusedUi { viewport, .. } => viewport,
+            Self::TextInput { viewport, .. }
+            | Self::FocusedUi { viewport, .. }
+            | Self::MainPopup { viewport } => viewport,
             Self::Modal | Self::Unclaimed => viewport,
         };
         if !self.blocks_legacy_keymap_shortcuts() {
@@ -499,7 +512,11 @@ impl KeyboardOwner {
     pub const fn shortcut_permit(self) -> Option<ShortcutPermit> {
         match self {
             Self::ApplicationShortcut { scope } => Some(ShortcutPermit { scope }),
-            Self::Modal | Self::TextInput { .. } | Self::FocusedUi { .. } | Self::Unclaimed => None,
+            Self::Modal
+            | Self::MainPopup { .. }
+            | Self::TextInput { .. }
+            | Self::FocusedUi { .. }
+            | Self::Unclaimed => None,
         }
     }
 
@@ -516,6 +533,7 @@ impl KeyboardOwner {
             // sliders and similar controls must not take fullscreen navigation.
             Self::FocusedUi { viewport, .. } => Some(FullscreenRawKeyPermit { viewport }),
             Self::Modal
+            | Self::MainPopup { .. }
             | Self::TextInput { .. }
             | Self::ApplicationShortcut { .. }
             | Self::Unclaimed => None,
@@ -528,7 +546,7 @@ impl KeyboardOwner {
     /// S4 will switch callers from this legacy projection to `ShortcutPermit`.
     pub(crate) const fn blocks_legacy_main_shortcuts(self) -> bool {
         match self {
-            Self::Modal => true,
+            Self::Modal | Self::MainPopup { .. } => true,
             Self::TextInput {
                 phase:
                     TextInputPhase::Focused
@@ -558,12 +576,14 @@ impl KeyboardOwner {
     pub(crate) const fn blocks_legacy_keymap_shortcuts(self) -> bool {
         matches!(
             self,
-            Self::TextInput {
-                phase: TextInputPhase::Focused
-                    | TextInputPhase::FocusRecovery
-                    | TextInputPhase::ImeComposing,
-                ..
-            } | Self::FocusedUi { .. }
+            Self::MainPopup { .. }
+                | Self::TextInput {
+                    phase: TextInputPhase::Focused
+                        | TextInputPhase::FocusRecovery
+                        | TextInputPhase::ImeComposing,
+                    ..
+                }
+                | Self::FocusedUi { .. }
         )
     }
 }
@@ -623,6 +643,9 @@ pub struct KeyboardOwnershipSnapshot {
     pub viewport: egui::ViewportId,
     pub viewport_focused: bool,
     pub modal: bool,
+    /// A copied Section 1.999 ownership observation, not any egui popup.
+    /// Only ROOT/Main interprets it; other surfaces keep their popup policies.
+    pub breadcrumb_popup_open: bool,
     pub text_input: Option<TextInputClaim>,
     pub focused_ui: Option<egui::Id>,
     pub shortcut_scope: Option<ShortcutScope>,
@@ -634,11 +657,22 @@ pub const fn decide_keyboard_owner(snapshot: KeyboardOwnershipSnapshot) -> Keybo
     if snapshot.modal {
         return KeyboardOwner::Modal;
     }
+    // A field's own submit/IME contract outranks background shortcut blocking.
     if let Some(claim) = snapshot.text_input {
         return KeyboardOwner::TextInput {
             viewport: snapshot.viewport,
             widget_id: claim.widget_id,
             phase: claim.phase,
+        };
+    }
+    if snapshot.breadcrumb_popup_open
+        && let Some(scope) = snapshot.shortcut_scope
+        && matches!(scope.surface, ShortcutSurface::Main)
+        && matches!(scope.viewport, egui::ViewportId::ROOT)
+        && matches!(snapshot.viewport, egui::ViewportId::ROOT)
+    {
+        return KeyboardOwner::MainPopup {
+            viewport: snapshot.viewport,
         };
     }
     if let Some(widget_id) = snapshot.focused_ui {
@@ -787,10 +821,43 @@ pub(crate) fn cache_keyboard_owner(ctx: &egui::Context, owner: KeyboardOwner) {
     });
 }
 
+/// The Section 1.999 main toolbar has just presented one of its owned menus.
+/// Transfer the remainder of this pass, without overriding a modal or a field
+/// that already owns submit/IME. Earlier input consumers are not replayed.
+pub(crate) fn claim_main_popup_for_pass(ctx: &egui::Context) {
+    if ctx.viewport_id() != egui::ViewportId::ROOT {
+        return;
+    }
+    let Some(owner) = cached_keyboard_owner(ctx) else {
+        // Standalone widget fixtures do not establish an App shortcut surface.
+        // Leave the existing missing-owner fail-closed contract in place.
+        return;
+    };
+    match owner {
+        KeyboardOwner::Modal
+        | KeyboardOwner::TextInput { .. }
+        | KeyboardOwner::MainPopup { .. } => {
+            return;
+        }
+        KeyboardOwner::ApplicationShortcut { scope }
+            if scope != ShortcutScope::new(egui::ViewportId::ROOT, ShortcutSurface::Main) =>
+        {
+            return;
+        }
+        _ => {}
+    }
+    cache_keyboard_owner(
+        ctx,
+        KeyboardOwner::MainPopup {
+            viewport: egui::ViewportId::ROOT,
+        },
+    );
+}
+
 pub(crate) fn keymap_owner_blocks_shortcuts(ctx: &egui::Context) -> bool {
-    // A pointer-opened menu may not focus a row yet. It still owns shortcuts
-    // before its contents draw; widget-local menu keys bypass this app gate.
-    if popup_owns_keyboard(ctx) || crate::ui_history_field::owns_pending_focus(ctx) {
+    // Popup policy belongs to each surface's input handler. In particular,
+    // viewer popups can block navigation while retaining rotation/zoom keys.
+    if crate::ui_history_field::owns_pending_focus(ctx) {
         return true;
     }
     cached_keyboard_owner(ctx)
@@ -841,10 +908,85 @@ mod tests {
     }
 
     #[test]
-    fn retained_popup_blocks_keymap_before_it_requests_widget_focus() {
+    fn main_popup_open_transition_preserves_priority_and_expires_next_pass() {
         let ctx = egui::Context::default();
-        for focused_ui in [false, true] {
+        let viewport = egui::ViewportId::ROOT;
+        let popup = KeyboardOwner::MainPopup { viewport };
+        let mut cases = vec![
+            (KeyboardOwner::Modal, KeyboardOwner::Modal),
+            (popup, popup),
+            (KeyboardOwner::Unclaimed, popup),
+            (
+                KeyboardOwner::ApplicationShortcut {
+                    scope: scope(ShortcutSurface::Main),
+                },
+                popup,
+            ),
+            (
+                KeyboardOwner::FocusedUi {
+                    viewport,
+                    widget_id: egui::Id::unique("menu-row"),
+                },
+                popup,
+            ),
+        ];
+        let viewer = KeyboardOwner::ApplicationShortcut {
+            scope: scope(ShortcutSurface::Fullscreen),
+        };
+        cases.push((viewer, viewer));
+        for phase in [
+            TextInputPhase::Focused,
+            TextInputPhase::PendingFocus,
+            TextInputPhase::FocusRecovery,
+            TextInputPhase::ImeComposing,
+        ] {
+            let text = KeyboardOwner::TextInput {
+                viewport,
+                widget_id: egui::Id::unique("field"),
+                phase,
+            };
+            cases.push((text, text));
+        }
+        for (before, expected) in cases {
+            ctx.run_ui(Default::default(), |ui| {
+                assert!(cached_keyboard_owner(ui.ctx()).is_none());
+                claim_main_popup_for_pass(ui.ctx());
+                assert!(
+                    cached_keyboard_owner(ui.ctx()).is_none(),
+                    "do not invent a missing App owner"
+                );
+                cache_keyboard_owner(ui.ctx(), before);
+                claim_main_popup_for_pass(ui.ctx());
+                assert_eq!(cached_keyboard_owner(ui.ctx()), Some(expected));
+                claim_main_popup_for_pass(ui.ctx());
+                assert_eq!(
+                    cached_keyboard_owner(ui.ctx()),
+                    Some(expected),
+                    "idempotent within pass"
+                );
+            })
+            .drop_without_applying_deltas();
+        }
+        ctx.run_ui(Default::default(), |ui| {
+            assert!(
+                cached_keyboard_owner(ui.ctx()).is_none(),
+                "no claim survives to the next pass"
+            );
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn popup_presence_preserves_cached_keymap_owner_rules() {
+        let ctx = egui::Context::default();
+        for (surface, focused_ui) in [
+            (ShortcutSurface::Main, false),
+            (ShortcutSurface::Main, true),
+            (ShortcutSurface::Fullscreen, false),
+            (ShortcutSurface::Fullscreen, true),
+        ] {
             ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert!(keymap_owner_blocks_shortcuts(ui.ctx()), "missing pass owner stays fail-closed");
                 let owner = if focused_ui {
                     KeyboardOwner::FocusedUi {
                         viewport: egui::ViewportId::ROOT,
@@ -852,19 +994,16 @@ mod tests {
                     }
                 } else {
                     KeyboardOwner::ApplicationShortcut {
-                        scope: scope(ShortcutSurface::Main),
+                        scope: scope(surface),
                     }
                 };
                 cache_keyboard_owner(ui.ctx(), owner);
                 let baseline = keymap_owner_blocks_shortcuts(ui.ctx());
                 assert_eq!(baseline, owner.blocks_legacy_keymap_shortcuts());
-                assert!(
-                    !owner.blocks_legacy_main_shortcuts(),
-                    "non-text controls keep their ordinary grid route"
-                );
                 egui::Popup::open_id(ui.ctx(), egui::Id::unique("retained-menu"));
                 assert!(popup_owns_keyboard(ui.ctx()));
-                assert!(keymap_owner_blocks_shortcuts(ui.ctx()));
+                assert_eq!(keymap_owner_blocks_shortcuts(ui.ctx()), baseline,
+                    "{surface:?}: the caller owns popup policy, including an embedded viewer in ROOT");
                 egui::Popup::close_all(ui.ctx());
                 assert_eq!(keymap_owner_blocks_shortcuts(ui.ctx()), baseline);
             })
@@ -877,9 +1016,69 @@ mod tests {
             viewport: egui::ViewportId::ROOT,
             viewport_focused: true,
             modal: false,
+            breadcrumb_popup_open: false,
             text_input: None,
             focused_ui: None,
             shortcut_scope: Some(scope(ShortcutSurface::Main)),
+        }
+    }
+
+    #[test]
+    fn main_popup_claim_is_scoped_and_blocks_all_shortcut_projections() {
+        let child = egui::ViewportId(egui::Id::unique("popup-viewer"));
+        for (viewport, surface) in [
+            (egui::ViewportId::ROOT, ShortcutSurface::Main),
+            (egui::ViewportId::ROOT, ShortcutSurface::Fullscreen),
+            (child, ShortcutSurface::Fullscreen),
+            (child, ShortcutSurface::Main),
+        ] {
+            let mut input = snapshot();
+            input.viewport = viewport;
+            input.shortcut_scope = Some(ShortcutScope::new(viewport, surface));
+            let baseline = decide_keyboard_owner(input);
+            input.breadcrumb_popup_open = true;
+            let owner = decide_keyboard_owner(input);
+            if viewport == egui::ViewportId::ROOT && surface == ShortcutSurface::Main {
+                assert_eq!(owner, KeyboardOwner::MainPopup { viewport });
+                assert!(owner.blocks_main_shortcut_phase());
+                assert!(owner.blocks_legacy_main_shortcuts());
+                assert!(owner.blocks_legacy_keymap_shortcuts());
+                assert!(owner.shortcut_permit().is_none());
+                assert!(owner.fullscreen_raw_key_permit().is_none());
+                assert!(
+                    owner
+                        .edit_history_key_permit(viewport, false, false)
+                        .is_none()
+                );
+                // Menu-row focus must not restore grid raw keys, but a field's
+                // actual text/IME/submit claim always retains its ownership.
+                input.focused_ui = Some(egui::Id::unique("popup-row"));
+                assert_eq!(decide_keyboard_owner(input), owner);
+                for phase in [
+                    TextInputPhase::PendingFocus,
+                    TextInputPhase::Focused,
+                    TextInputPhase::FocusRecovery,
+                    TextInputPhase::ImeComposing,
+                ] {
+                    let widget_id = egui::Id::unique("popup-text");
+                    input.text_input = Some(TextInputClaim::new(widget_id, phase));
+                    assert_eq!(
+                        decide_keyboard_owner(input),
+                        KeyboardOwner::TextInput {
+                            viewport,
+                            widget_id,
+                            phase
+                        }
+                    );
+                }
+            } else {
+                assert_eq!(
+                    owner, baseline,
+                    "{viewport:?} {surface:?}: keep viewer policy"
+                );
+            }
+            input.modal = true;
+            assert_eq!(decide_keyboard_owner(input), KeyboardOwner::Modal);
         }
     }
 
@@ -1113,6 +1312,9 @@ mod tests {
         );
         for owner in [
             KeyboardOwner::Modal,
+            KeyboardOwner::MainPopup {
+                viewport: egui::ViewportId::ROOT,
+            },
             KeyboardOwner::TextInput {
                 viewport: egui::ViewportId::ROOT,
                 widget_id: egui::Id::unique("text"),
@@ -1135,6 +1337,7 @@ mod tests {
         // Columns: no menu/no text, no menu/text, menu/no text, menu/text.
         let mut owners = vec![
             (KeyboardOwner::Modal, [true, false, true, false]),
+            (KeyboardOwner::MainPopup { viewport }, [false; 4]),
             (KeyboardOwner::Unclaimed, [true, false, true, false]),
             (
                 KeyboardOwner::FocusedUi {

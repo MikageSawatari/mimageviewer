@@ -12405,6 +12405,7 @@ mod tests {
                 viewport: ctx.viewport_id(),
                 viewport_focused: true,
                 modal: false,
+                breadcrumb_popup_open: false,
                 text_input: None,
                 focused_ui: ctx
                     .egui_wants_keyboard_input()

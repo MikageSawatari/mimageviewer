@@ -793,6 +793,8 @@ impl App {
 
     /// Finish the one accepted text-submit operation, including its focus reservation.
     pub(crate) fn finish_text_input_submit(&mut self, ctx: &egui::Context, widget: egui::Id) {
+        #[cfg(test)]
+        crate::ime_focus::typing_probe::submit(widget);
         crate::keyboard_input::claim_text_input_submit(ctx, widget);
         if self
             .pending_text_input_focus
@@ -852,10 +854,9 @@ impl App {
             || self.any_dialog_open()
             || self.common_modal_dialog_open()
             || self.ime_input_active(ctx)
-            || matches!(
-                self.keyboard_owner_for_pass(ctx),
-                crate::keyboard_input::KeyboardOwner::Modal
-            )
+            || self
+                .keyboard_owner_for_pass(ctx)
+                .blocks_main_shortcut_phase()
         {
             return false;
         }
@@ -910,6 +911,7 @@ impl App {
             || matches!(
                 self.keyboard_owner_for_pass(ctx),
                 KeyboardOwner::Modal
+                    | KeyboardOwner::MainPopup { .. }
                     | KeyboardOwner::FocusedUi { .. }
                     | KeyboardOwner::ApplicationShortcut {
                         scope: ShortcutScope {

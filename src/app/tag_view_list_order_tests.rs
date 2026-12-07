@@ -785,6 +785,7 @@ fn tag_list_order_blocked_item_keyboard_tree_and_sibling_use_result_order() {
                 viewport: ctx.viewport_id(),
                 viewport_focused: true,
                 modal: false,
+                breadcrumb_popup_open: false,
                 text_input: None,
                 focused_ui: None,
                 shortcut_scope: Some(crate::keyboard_input::ShortcutScope::new(

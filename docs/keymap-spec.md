@@ -881,6 +881,7 @@ TextEdit は常に自分の Undo を所有し、ROOT の modeless VST3 パネル
 | `ApplicationShortcut` / `Modal` / `Unclaimed` / `TextInput::PendingFocus` | TextEdit 非フォーカスなら旧来どおり発行。popup の有無によらない |
 | `TextInput::Focused` / `FocusRecovery` / `ImeComposing` | 旧来どおり発行しない |
 | `FocusedUi` | 非テキストかつ、その viewport に egui popup が開いていないときだけ追加で発行 |
+| `MainPopup`（§1.999） | TextInput が所有しない ROOT/Main のパンくずメニューだけを対象とし、発行しない。既存 popup と上記の旧 owner の規則は維持 |
 
 実際の modal、入力配送先、離散入力の証明は従来どおり各呼び出し元の外側 gate が扱う。
 ROOT で `Modal` と分類される非モーダル VST3 管理パネルは fullscreen の外側 gate では許可される。
@@ -1265,8 +1266,30 @@ claim は backend frame 内の再 pass でも保持し、edge は消費しない
 上下矢印は候補の移動で、仮想化された可視範囲の端ではスクロールと次行のフォーカスを
 一緒に進める。場所欄への新しいグローバルキー操作は追加せず、Tab の全体方針も維持する。
 pointer で開いたメニューは行がまだフォーカスを持たなくてもキーを所有する。
-App の描画前の raw 一覧操作と keymap の入口は、既存の retained / 今 pass の popup
-所有判定で止める。メニュー内の固定キー処理は継続し、背面の選択移動・項目を開く操作へ漏らさない。
+ROOT の Main surface は、保持中の popup ID が §1.999 の専用 ID（候補・祖先・階層表示の履歴）に
+一致するときだけ pass owner `MainPopup` の候補にする。判定はパンくず module に集約する。
+優先順位は Modal → TextInput（全 phase）→ MainPopup → FocusedUi → ApplicationShortcut／Unclaimed。
+欄自身の Enter 確定・IME・編集キーは TextInput が所有する。非テキストのメニュー行が FocusedUi に
+なっても raw 一覧キーを再開しないよう、MainPopup は FocusedUi より優先する。
+一覧の shortcut phase、共通 keymap、raw 操作、clipboard、Everything の permit は同じ owner に従い、
+Global 操作・Delete・チェック・検索・結合等も背面へ漏らさない。部品内の固定キー処理は継続する。
+toolbar 描画で新しく開く場合は、3種類に共通の `show_owned_menu` が egui の open 適用直後・
+内容描画前に同じ pass cache を MainPopup へ引き渡す（Modal／TextInput は維持）。
+shortcut phase と Delete はその後なので、開くクリックと F12／Delete／Ctrl+A が同じ RawInput でも拒否する。
+open＋Esc や選択＋キーで同じ pass に閉じた場合も、その pass の残りは所有し、次 pass は保持中 ID から判定し直す。
+これは入力の順番をイベント単位に並べ替える仕組みではない。toolbar より前の root 一覧 handler
+（矢印・通常の一覧キー・Undo 等）、clipboard、Everything の拒否通知は開く前の owner で先に処理される。
+同じバッチでそこで成立した操作は取り消さない。旧入力欄の履歴も toolbar 内で初めて focus 予約を作るため、
+この先行処理については同じ順序だった。保持済みのメニューなら pass 開始時から MainPopup で保護する。
+この規則は §1.999 の候補（submenu を含む）・「…」・階層表示の場所履歴メニューだけに適用する。
+TextInput が所有しないそれらのメニューが開いている間は Ctrl+O・F12・検索・Delete・一覧操作の shortcut を実行しない。項目のクリック／Enter・
+メニュー内の矢印・Esc は維持し、閉鎖後の次 pass で通常の owner 判定へ戻る。
+共通の `keymap_owner_blocks_shortcuts` が全 viewport の popup を再観測して一律に拒否することはしない。
+ROOT に埋め込まれた閲覧画面を含め、閲覧中の popup は閲覧側のナビゲーション制限や seek-strip の
+early return が所有する。回転メニュー等で従来許可している回転・ズーム・ページ概要のキーまで一律に止めない。
+従来の入力欄に付いた履歴▼は独自 Area と既存の TextInput／予約契約を引き続き使う。
+上部メニュー、既存の toolbar dropdown、facet／色、検索条件、入力欄の context menu は
+MainPopup の対象外で、§1.999 前の shortcut と入力確定の規則を維持する。
 
 代表サムネの手動範囲（§1.764）は利用者決定により、本のタイルと本の中のページ一覧の
 右クリックメニューだけを入口とし、キー割り当てを追加しない。範囲のドラッグ・handle 操作は

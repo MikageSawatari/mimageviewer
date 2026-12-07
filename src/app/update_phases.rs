@@ -962,10 +962,10 @@ impl App {
         }
         // Only menu/dialog ownership blocks this entire phase. Text-input
         // shortcuts retain the per-branch admission and keymap behavior below.
-        if matches!(
-            self.keyboard_owner_for_pass(ctx),
-            crate::keyboard_input::KeyboardOwner::Modal
-        ) {
+        if self
+            .keyboard_owner_for_pass(ctx)
+            .blocks_main_shortcut_phase()
+        {
             return None;
         }
         // ── F12: 画像・動画ビューア別ウィンドウモード ───────────────
