@@ -1,7 +1,8 @@
 # §1.1015 再頒布用 DirectML の同梱 — 実装の引き継ぎ
 
 2026-12-07、`directml-1015`、起点 `023323daa`。
-実装済み。独立レビュー、Rust のコンパイル・テスト、配布ビルド、実機確認は未実施。
+初回実装時点では、独立レビュー、Rust のコンパイル・テスト、配布ビルド、実機確認は未実施。
+統括が初回実装を `7219c9cac` としてコミット済み。独立レビューの P2 対応は末尾の追補を参照。
 利用者の指示により cargo のビルド・テスト、製品 exe の起動、ネットワーク利用、コミットは行っていない。
 コミットは統括が行う。`privacy.html` と製品ページ `index.html` は変更していない。
 
@@ -54,7 +55,7 @@ TRT pack の ORT 読み込みに成功した後の environment build 失敗は�
 
 ## 統括が実行する検証
 
-追加テストの filter は `test(directml_distribution)` (非 portable の展開 3 件 + GPU の読み込み元 1 件)。
+追加テストの filter は `test(directml_distribution)` (非 portable の展開 3 件 + GPU の製品初期化 1 件 + ローダーの読み込み元 1 件)。
 GPU テストの正式名は
 `ai::runtime::directml::gpu_tests::directml_distribution_loads_ort_companion_before_system32`。
 既存の `gpu_tests` prefix と `assert_gpu_test_group()` を使用し、子も所属情報を継承する。
@@ -134,7 +135,7 @@ DirectML.dll の Microsoft 署名、同梱ファイル、通知を確認する�
    今回追加した未実行テストを混同しない。
 4. Python 評価ツールは製品と異なる ORT 環境であり、mIV の DLL に置換していない。
 
-## 実装担当の確認記録
+## 初回実装担当の確認記録
 
 - `cargo fmt` (引数なし): 成功、終了コード 0。
 - `python scripts/check_ui_glyphs.py`: 成功、危険文字 0 件。
@@ -145,3 +146,57 @@ DirectML.dll の Microsoft 署名、同梱ファイル、通知を確認する�
   `CreateFileMapping ... Win32 error 5` で開始できなかった。setup も bootstrap も実行していない。
   両 shell スクリプトの構文確認と取得時の SHA512 検証は統括へ引き継ぐ (今回ネットワーク未使用)。
 - cargo の check / build / test / nextest、製品起動、実機・スナップショット生成、独立レビューは未実施。
+
+## 独立レビュー P2 対応の追補 (7219c9cac 後)
+
+統括から、独立レビュー (Sol xhigh) が **ACCEPT WITH CHANGES**、指摘は P2 の 1 件との報告を受けた。
+既存の読み込み元テストは自分で DLL をコピーして `ort::init_from` を呼び、展開テストも
+前処理を直接呼んでいたため、製品の初期化入口から配置処理を外す退行を検出できなかった。
+この追補で変更したのは `src/ai/directml.rs` のテストと本報告書だけ。製品コードは変更していない。
+追補差分の再レビュー・コンパイル・テスト・意図的に展開を外す失敗確認は統括へ引き継ぐ。
+
+追加テストの正式名:
+
+```text
+ai::runtime::directml::gpu_tests::directml_distribution_product_init_extracts_and_loads_data_dir_companion
+```
+
+- `#[cfg(not(feature = "portable"))]` の Windows テスト。埋め込み版の製品初期化を対象とする。
+- 親は空の一時フォルダだけを作り、exact 子テストへ場所を渡す。DLL のコピーは一切しない。
+  子の終了後、DLL の file lock が解けてから親がフォルダを削除する。
+- 子は既存の `test_override_lock()` と `set_test_override(Some(...))` で `data_dir` を設定し、
+  空フォルダであることと未初期化の `ORT_INIT`、未ロードの DirectML.dll を確認する。
+  override はこの exact 子の終了まで維持し、本物の `%APPDATA%` へ向けない。
+- 子が製品の `ensure_ort_initialized(AiBackend::DirectMl)` を呼ぶ。前処理関数や
+  `ort::init_from` は直接呼ばない。ORT の選択パスもその一時 data-dir 内であることを確認する。
+- 返された製品 environment を使い、製品の `session_builder` → `register(Target::Default)` を通す。
+  CPU fallback は使わず、DirectML の登録成功を必須とする。
+- 登録後に data-dir の DirectML.dll を読み、vendor/ort/DirectML.dll と全バイトを比較する。
+  さらに `GetModuleHandleW` / `GetModuleFileNameW` で得た実際の読み込み元と、展開先の
+  canonical path が一致することを確認する。
+- `gpu_tests` 配下で親・子とも `assert_gpu_test_group()` を呼ぶ。nextest の所属環境変数は
+  子へそのまま継承する。既存の同梱あり／System32 対照テストは変更せず残している。
+
+退行を検出する理由: テスト側は空のフォルダへ DLL を書かない。
+`ensure_ort_initialized` の製品経路から DirectML.dll の展開を外すと、System32 で登録できた PC でも
+`std::fs::read(data_dir/DirectML.dll).expect("product must extract DirectML.dll")` が失敗する。
+System32 の版が登録できなければ、その前の登録成功の検査で失敗する。
+展開されても別の DLL を読み込む退行なら、内容比較または読み込み元の照合で失敗する。
+この説明はコード上の検出条件であり、変更を外した実行結果の報告ではない。
+
+今回の 1 件だけの exact filter:
+
+```text
+test(=ai::runtime::directml::gpu_tests::directml_distribution_product_init_extracts_and_loads_data_dir_companion)
+```
+
+関連分の filter は引き続き `test(directml_distribution)`。通常構成では計 5 件、portable では
+製品の展開ケースと展開だけの 3 件はコンパイル対象外になり、従来のローダー対照ケースが対象になる。
+統括向けの未実行コマンド案 (前掲の `$runner` / `$work` を使用):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File $runner -Owner 'directml-1015/review-p2' -WorkDir $work -Gpu -Command "cargo nextest run -p mimageviewer --lib --no-fail-fast -E 'test(=ai::runtime::directml::gpu_tests::directml_distribution_product_init_extracts_and_loads_data_dir_companion)'"
+```
+
+この追補でも cargo のビルド・テスト、製品起動、ネットワーク利用、コミットは行っていない。
+Rust の整形には引数なしの `cargo fmt` のみを用い、結果は最終回答に記す。
