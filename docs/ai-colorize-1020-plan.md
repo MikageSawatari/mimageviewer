@@ -228,8 +228,9 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
 - AI 機能モード: **「高画質」のときだけ動く** (MangaJaNai と同じ。§11 で利用者に確認する)。
 - TensorRT を選んでいても DirectML で動く (MangaJaNai と同じ)。TensorRT の worker・`--tensorrt-build` は Sana を受け付けない。
 - **解放** (VRAM の空きを見ない決定的な規則、D9。R1 #9・R2 #9): セッションを持ち続けてよいかを、数える lease ではなく**導出**で決める。
-  App が毎フレーム `wanted = (いずれかの viewer context でフルスクリーンが論理的に開いている) || (書き出しの lease が 1 つ以上)` を求め、
-  値が変わったときだけ `service.set_sessions_wanted(wanted)` を呼ぶ。`wanted == false` かつ実行中の要求が無くなった時点で 5 つとも解放する。
+  App が毎フレーム `wanted = (いずれかの viewer context でフルスクリーンが論理的に開いている)` を求め、値が変わったときだけ
+  `service.set_sessions_wanted(wanted)` を呼ぶ。書き出しの lease の数はサービスの共有状態が持ち (§7.1 段 C の確定 5)、worker は
+  `wanted == false` かつ lease が 0 かつ実行中の要求が無くなった時点で 5 つとも解放する。
   - 「フルスクリーンが論理的に開いている」は、mount 中の context と、退避中 (parked) の context の論理的な開閉の
     既存の条件 (`projected_viewer_session_open_for`、`app.rs:25509` 等。`ViewerSession.presentation` は既定でも Fullscreen なので使わない) から読む (退避中の context の走査は既存の `invalidate_*_in_parked_contexts`、`viewer_context_registry.rs:6217` 等と同じ形)。
     mount / unmount を取得・返却の契機にしない。新しい項目を context に足さないので `ViewerSession::swap_with_mounted`
@@ -448,6 +449,64 @@ enum EntryAiColorize {
   `params` を JSON で含むので方式・タグ・混ぜ具合は自動で入る。DisplayAdjust で AI のときだけ利用可否の種別も入れる。
 - 一括書き出し 200 ページは、結果が無ければ 4090 で約 4〜5 分掛かる (推測: 1 ページ 1.2〜1.5 秒)。既存の進捗表示に乗る。
 
+#### 段 C の確定 (C0 の調査を受けて、2026-12-08)
+
+**入口** (C0 の調査、HEAD `a2158cbf5`): `DisplayAdjust` で画素を作る製品の入口は 6 系統で、どれも worker で `compose_book_page_with_cancel`
+(`books.rs:2215`) に集まる。
+
+| 入口 | 実行中の共通モーダル | 取り消し | 件数を足す既存の知らせ |
+| --- | --- | --- | --- |
+| Ctrl+E の単体・見開き・範囲など (`export_dialog.rs:760`) | 載る (`export_dialog` / `export_pending`) | 進捗画面の取り消し | `ExportSuccess.ai_results` → 共通の完了集計 |
+| 一括書き出し (`export_batch.rs:262`) | 載る | 同上 | 同上 |
+| 外部ツールへの実体化 (`materializer.rs:1099`) | 現 generation の実体化中は載る | worker の token・取り消し操作 | `external_tool.rs:2036` → `:2377` |
+| 画像結合のプレビュー・保存 (`image_combine/worker.rs`) | Dialog と保存中が載る | 接続の token | 保存結果の `ai_results` |
+| 編集を反映した画像をコピー (`edited_clipboard_copy.rs`) | 載らない (非モーダル) | pending の Drop・再コピーで旧要求を取り消し | `edited_clipboard_copy.rs:268` |
+| 本への追加 (`books.rs:1781`、`DisplayAdjust` は設定で選んだときだけ) | 載らない (非モーダル) | 無い (既存の操作) | `BookAppendSummary.ai_notes` |
+
+**状態の組み合わせを減らす検討 (統括の指示、CLAUDE.md「設計の簡素化」)**: 「書き出しを待つ間をモーダルにする」を先に検討した。結論は
+**新しくモーダルにする入口は作らない**。
+
+- 4 系統 (単体・一括・外部ツール・画像結合) は実行中すでに共通モーダルに載っていて、補正の変更・AI 機能モードの変更・アドオンの削除・
+  別ウィンドウの切り替えとの組み合わせは既存の仕組みで消えている。
+- モーダルにしても消えない組み合わせが 2 つある。(1) フルスクリーンを閉じて wanted が false になる (既存の書き出しはビューアを閉じても
+  続く、`app.rs:89059`)。(2) リモートの取得開始 (排他は GUI のモーダルではなく `try_local_modal_lease` が担い、今の書き出しの owner は
+  それを持たない)。どちらも入口のモーダルの有無に関係なく起こるので、下の lease と受付の停止で扱う必要は変わらない。
+- 残る 2 系統 (編集コピー・本への追加) は今も非モーダルで、モーダルにするとリリース済みの「待つ間も閲覧・操作できる」使い方を止める
+  (CLAUDE.md「通常の使い方が不便になる変更」に当たる)。モーダルにしない。
+- 代わりに、**待ちの終わり方を 1 つの規則にして**組み合わせを減らす: 待ちは「結果が出る」か「終端 (受付の変化による取り消し・失敗・
+  書き出しの取り消し)」のどちらかで終わる。結果が無い終わり方なら、そのページは AI 着色なしで書き出して件数に数える (書き出しの取り消しは
+  既存どおり書き出し全体の取り消し)。書き出しの側で再試行・受付の回復待ち・ページの書き直しをしない。実行中にモードの変更・アドオンの削除・
+  リモートの取得開始が起きた場合は、それ以降のページが白黒になり件数で知らせる (利用者の操作による確定した結果で、まれな失敗の扱いではない)。
+
+**決めたこと**:
+
+1. **待ち**: `apply_display_adjust` (`books.rs:2191`) は、方式が AI で `DisplayAdjust` のとき `AiColorizeWait::Blocking { cancel }` の計画を作る
+   (今は `AiColorizeStage::NotApplicable` のまま実行される)。`cancel` はその入口の既存の取り消しの token。本への追加は既存の取り消しが無いので、
+   既存どおり常に false の token で待つ (新しい取り消しは作らない。待ちは受付の変化・失敗の終端で必ず終わる)。優先度は Background。
+2. **SanaInput**: `compose_book_page_with_cancel` の色調補正の前 (`books.rs:2280` の `apply_adjustments_fast` の前) で作り、拡大・ノイズ除去を
+   通した後の `apply_display_adjust` まで持ち回る (§4.1 と同じく edit の境界で 1 回)。
+3. **材料**: `BookAiMaterials` (`books.rs:459`) に Sana のサービスの参照と、導入状態の確定の手段 (`SnapshotSource::wait_ready`、
+   `sana_colorize_addon.rs:172`) を持たせる。Sana だけを使うページで材料が落ちないように、材料を残す判定 (`stage_requests_ai`、`books.rs:487`、
+   `materializer.rs:823`) は Sana の方式も見る。寸法の予測 (`stage_will_run_ai`) には足さない (Sana は寸法を変えない)。
+4. **Checking の確定**: MangaJaNai の `SnapshotSource::admit` と同じく worker で、取り消しを見ながら走査の完了を待ってから確定する。
+   確定した利用可否の種別を、実行と指紋の両方に同じ値で渡す (未確定のまま指紋・cache の一致を決めない)。
+5. **書き出しの lease (セッションの保持)**: 数はサービスの共有状態に置き、操作全体が持つ RAII の guard で増減する (App に新しい項目を足さない。
+   worker・外部ツール・画像結合の入口からも同じ形で持てる)。worker がセッションを降ろす判定 (`service.rs:784`) は
+   `sessions_wanted || lease の数 > 0` にする。guard は最初の submit より前に取り、取った時点でサービスの中で保持が有効になる
+   (App の次のフレームを待たない)。最後の guard の解放で worker に知らせ、仕事の切れ目で既存の規則どおり降ろす。§4.4 の
+   「App が毎フレーム wanted に lease を足す」は、この形に置き換える (同じ意味を 2 か所で持たない)。
+6. **件数**: `AiResultInfo` に AI 着色をしなかったことを載せ、`AiNoteCounts` (`upscale_selection.rs:218`) で「AI 着色なし N 件」を数えて既存の
+   文言 (`suffix()`) に足す。見開きは左右のページごとに数える。外部ツールの実体化 cache の record (`materializer.rs:325`) は既存の `ai_results` と
+   同じく件数を持ち回る。
+7. **指紋**: method / ai_mix / ai_tags は `output_cache_params()` の JSON で既に入っている。`DisplayAdjust` で方式が AI のときだけ、4 で確定した
+   **種別** (表示の `(kind, revision)` ではなく kind) を独立の hash domain として入れる (MangaJaNai の `mangajanai_availability` と同じ形、
+   `materializer.rs:1762`)。種別が変われば別の鍵になり、古い出力を再利用しない。
+8. **リモートの barrier**: `LocalAiRemoteBarrierSnapshot` (`app.rs:11705`) に `SanaColorizeService::pending_count()` (表示・背景の待ち行列と
+   実行中) を足し、静止の判定と blocker の診断に含める。受付の `Suspended(Remote)` は既存の中央の導出で決まる。barrier が静止を確定する前に
+   受付の停止が反映される順序を回帰テストで確かめる。
+
+**まれな失敗**: 書き出し中の推論の失敗・セッション作成の失敗は §10 の既定の割り切り (ログ + 1 回の通知、そのページは AI 着色なしで件数に数える)。
+
 ### 7.2 リモート (mIV Remote)
 
 - **初版はリモートで AI 着色をしない** (§11 で利用者に確認する)。リモートの合成 (`execute_remote_composite`、AI 後の `:6030-6044` も) は
@@ -547,6 +606,8 @@ enum EntryAiColorize {
 | 「濃さを整える」等の LUT 用の項目を AI では使わない・`ColorizeMode` に AI を足さない | **採用** | 輝度の意味の重複と、旧版が行ごと捨てる値を作らない (§3) |
 | リモートで AI 着色をしない (初版) | **採用 (要確認)** | リモートの AI の別の仕組みと組み合わせない (§7.2) |
 | 取得をモーダルにする | 不採用 | 既存のアドオンと同じく非モーダル。取得中は「未導入」のまま扱うだけ |
+| 書き出しで AI 着色を待つ間をモーダルにする (段 C、統括の指示で検討) | 不採用 | 6 系統のうち 4 系統は実行中すでに共通モーダル。フルスクリーンを閉じる・リモートの取得開始はモーダルでも消えない。非モーダルの編集コピー・本への追加をモーダルにするとリリース済みの使い方を止める。代わりに待ちの終わり方を 1 つの規則 (結果か終端、終端なら AI 着色なしで件数) にした (§7.1 段 C の確定) |
+| 書き出しの lease の数をサービスに置く (段 C) | **採用** | worker・外部ツールの入口からも同じ guard で持て、取った時点で保持が効く。App に項目を足さず、wanted の意味を 2 か所に持たない |
 | 白黒を見せずに待つ (§7.4-5 の旧推奨) | 不採用 | 利用者の決定 D7 |
 | 着色中の「処理中」表示を出す | 不採用 | 白黒は完成物。フルスクリーンの AI 状態表示 (アップスケールの状態と同じ場所) に「AI 着色中」を出す |
 
