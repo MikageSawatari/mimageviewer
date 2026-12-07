@@ -214,22 +214,30 @@ dynamic load / export / C API version の初期化失敗を ORT API に再入せ
 ### ORT の telemetry 設定
 
 2026-12-07 の利用者決定により、ORT の telemetry は無効にする。
-environment の生成は `ai::runtime::build_ort_environment` に集約し、最後の
+本体系列の environment の生成は `ai::runtime::build_ort_environment` に集約し、最後の
 `builder.with_telemetry(false).build()` で明示的に設定する。
-DirectML / CPU、TensorRT pack、TRT 推論 worker・builder、Rust の開発ツール、
+DirectML / CPU、TensorRT pack、TRT 推論 worker・builder、本体の Rust 開発ツール、
 vendor DLL を直接使うテストもこの生成口を通る。portable も設定は同じ。
 ログの logger と Warning / Verbose の選択は従来の共通生成口の規則を維持する。
+本体へ依存しない独立 workspace member `tools/local_adjust_lab` は
+`ensure_lab_ort_loaded` の 1 箇所で `with_telemetry(false)` を付けてから build する。
+workspace の ORT 依存は本体とこの crate の 2 つで、環境生成もこの 2 つの生成口を使う。
 
 ローカルの ort 2.0.0-rc.15 のソースでは、builder の既定は `telemetry: true`。
 `build()` は true なら `EnableTelemetryEvents`、false なら `DisableTelemetryEvents` を呼ぶ。
-内部の bool は非公開なので、回帰テストはアプリ側の生成箇所の棚卸しと共通生成口への接続、
+内部の bool は非公開なので、回帰テストは生成箇所の棚卸しと本体の共通生成口への接続、
 false を指定してから build することをソースで検査する。設定の削除・true への変更・
-共通口の迂回・新しい生成箇所の追加を検出する改変テストも併設する (今回の実行は未実施)。
+共通口の迂回・独立 crate の停止設定の削除・新しい生成箇所の追加を検出する改変テストも併設する
+(今回の実行は未実施)。走査はリポジトリルートから行い、tools、scripts、root 直下を含む
+Rust / Python ソースを対象とする。vendor / target / build、仮想環境、生成物や link は除く。
 ソース検査は Rust の完全な意味解析ではなく、現在使用する API の表記と参照数を対象とする。
 別名 import やマクロ等へ生成方法を変えるときは、検査の棚卸しも更新する。
 
-別の Python ORT を使う開発用 `scripts/autotag-eval/run_tagger.py` も、main の最初に
+別の Python ORT を使う開発用スクリプトも、各 `import onnxruntime as ort` の直後に
 `ort.disable_telemetry_events()` を呼び、セッション生成前に停止する。
+対象は scripts/autotag-eval の 1 本、tools/detector_probe の 1 本、tools/mangajanai_model の 1 本、
+tools/depth_spike の 4 本、tools/depth_model の 1 本 (8 ファイル・9 import・直接の session 生成 7 箇所)。
+直接 session を作らず run_compare 経由で使うスクリプトも含め、各停止を外す改変をソース検査が拒否する。
 これは ORT の telemetry events の設定であり、DirectML 自体や OS・他の依存物を含めた
 すべての通信の不在を検証したものではない。`privacy.html` の変更判断は統括に残す。
 

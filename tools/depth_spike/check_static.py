@@ -13,6 +13,8 @@ import numpy as np
 import onnx
 import onnxruntime as ort
 
+ort.disable_telemetry_events()
+
 sys.path.insert(0, str(Path(__file__).parent))
 import parallax  # noqa: E402
 import run_compare as rc  # noqa: E402

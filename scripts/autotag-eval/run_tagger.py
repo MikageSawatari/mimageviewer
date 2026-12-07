@@ -23,8 +23,10 @@ import time
 from pathlib import Path
 
 import numpy as np
-import onnxruntime as ort
 from PIL import Image
+import onnxruntime as ort
+
+ort.disable_telemetry_events()
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 KEEP_MIN = 0.10  # keep scores at or above this so thresholds can be tried later
@@ -92,7 +94,6 @@ def preprocess(img: Image.Image, size: int) -> np.ndarray:
 
 
 def main() -> int:
-    ort.disable_telemetry_events()
     ap = argparse.ArgumentParser()
     ap.add_argument("--model-dir", required=True, type=Path)
     ap.add_argument("--inputs-dir", type=Path)

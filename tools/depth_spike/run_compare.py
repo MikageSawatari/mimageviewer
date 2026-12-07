@@ -17,8 +17,10 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+import onnxruntime as ort
+
+ort.disable_telemetry_events()
 
 try:
     from pillow_heif import register_heif_opener

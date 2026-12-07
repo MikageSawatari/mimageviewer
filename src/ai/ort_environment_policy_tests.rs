@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 type Sources = BTreeMap<String, String>;
+const LAB_ENTRY: &str = "tools/local_adjust_lab/src/main.rs";
 
 fn compact(source: &str) -> String {
     source
@@ -13,22 +14,42 @@ fn compact(source: &str) -> String {
         .collect()
 }
 
-fn record_source(root: &Path, path: &Path, sources: &mut Sources) {
-    if path.extension().is_none_or(|extension| extension != "rs")
-        || path.file_name().unwrap() == "ort_environment_policy_tests.rs"
-    {
+fn compact_python(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(str::split_whitespace)
+        .collect()
+}
+
+fn record_source(root: &Path, path: &Path, rust: &mut Sources, python: &mut Sources) {
+    let Some(extension) = path.extension() else {
+        return;
+    };
+    if path.file_name().unwrap() == "ort_environment_policy_tests.rs" {
         return;
     }
-    let source = compact(&std::fs::read_to_string(path).expect("read application Rust source"));
-    if [
-        "ort::init",
-        "EnvironmentBuilder",
-        "Environment::builder(",
-        "build_ort_environment(",
-    ]
-    .iter()
-    .any(|needle| source.contains(needle))
-    {
+    let (sources, needles, source): (&mut Sources, &[&str], String) = if extension == "rs" {
+        (
+            rust,
+            &[
+                "ort::init",
+                "EnvironmentBuilder",
+                "Environment::builder(",
+                "build_ort_environment(",
+            ],
+            compact(&std::fs::read_to_string(path).expect("read application Rust source")),
+        )
+    } else if extension == "py" {
+        (
+            python,
+            &["onnxruntime", "InferenceSession("],
+            compact_python(&std::fs::read_to_string(path).expect("read application Python source")),
+        )
+    } else {
+        return;
+    };
+    if needles.iter().any(|needle| source.contains(*needle)) {
         let relative = path
             .strip_prefix(root)
             .unwrap()
@@ -38,32 +59,46 @@ fn record_source(root: &Path, path: &Path, sources: &mut Sources) {
     }
 }
 
-fn collect_sources(root: &Path, directory: &Path, sources: &mut Sources) {
+fn collect_sources(root: &Path, directory: &Path, rust: &mut Sources, python: &mut Sources) {
     for entry in std::fs::read_dir(directory).expect("read application source directory") {
         let entry = entry.unwrap();
         let kind = entry.file_type().unwrap();
         if kind.is_dir() {
-            if !["target", "build", "vendor", ".git", "node_modules"]
-                .iter()
-                .any(|name| entry.file_name() == *name)
+            if ![
+                "target",
+                "build",
+                "vendor",
+                ".git",
+                "node_modules",
+                ".venv",
+                "venv",
+                "__pycache__",
+                ".pytest_cache",
+                "dist",
+                "generated",
+                "_build",
+                "out",
+                "outputs",
+            ]
+            .iter()
+            .any(|name| entry.file_name() == *name)
             {
-                collect_sources(root, &entry.path(), sources);
+                collect_sources(root, &entry.path(), rust, python);
             }
         } else if kind.is_file() {
             // file_type で link を除外し、別ツリーへは入らない。
-            record_source(root, &entry.path(), sources);
+            record_source(root, &entry.path(), rust, python);
         }
     }
 }
 
-fn application_sources() -> Sources {
+fn application_sources() -> (Sources, Sources) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut sources = Sources::new();
-    for directory in ["src", "crates", "tests", "examples"] {
-        collect_sources(root, &root.join(directory), &mut sources);
-    }
-    record_source(root, &root.join("build.rs"), &mut sources);
-    sources
+    let mut rust = Sources::new();
+    let mut python = Sources::new();
+    // workspace の tools member、新しい source root、root 直下のスクリプトも対象。
+    collect_sources(root, root, &mut rust, &mut python);
+    (rust, python)
 }
 
 fn environment_contract(sources: &Sources) -> Result<(), &'static str> {
@@ -75,6 +110,8 @@ fn environment_contract(sources: &Sources) -> Result<(), &'static str> {
         ("src/ai/ort_logging.rs", 1, 1),
         ("src/ai/upscale/model_lease_tests.rs", 1, 1),
         ("src/ai/upscale/mangajanai_cpu_tests.rs", 1, 1),
+        // 本体へ依存しない独立 crate は、自分の生成口で無効化する。
+        (LAB_ENTRY, 1, 0),
     ];
     if sources.len() != inventory.len() {
         return Err("ORT environment entry inventory changed; review telemetry policy");
@@ -90,9 +127,10 @@ fn environment_contract(sources: &Sources) -> Result<(), &'static str> {
         }
         let is_runtime = path == "src/ai/runtime.rs";
         if source.matches("EnvironmentBuilder").count() != usize::from(is_runtime)
-            || source.matches("with_telemetry(").count() != usize::from(is_runtime)
+            || source.matches("with_telemetry(").count()
+                != usize::from(is_runtime || path == LAB_ENTRY)
         {
-            return Err("ORT builder type and telemetry policy must remain in the shared entry");
+            return Err("ORT builder type and telemetry policy must remain at reviewed entries");
         }
     }
     let runtime = &sources["src/ai/runtime.rs"];
@@ -106,12 +144,23 @@ fn environment_contract(sources: &Sources) -> Result<(), &'static str> {
     {
         return Err("shared ORT environment build must explicitly disable telemetry");
     }
+    let lab_builder = sources[LAB_ENTRY]
+        .split_once("fnensure_lab_ort_loaded(")
+        .and_then(|(_, tail)| tail.split_once("fnbuild_u2netp_input("))
+        .map(|(builder, _)| builder)
+        .ok_or("independent lab ORT environment builder missing")?;
+    if !lab_builder.contains(".with_telemetry(false).build()")
+        || lab_builder.matches("ort::init_from(").count() != 1
+        || lab_builder.matches(".build(").count() != 1
+    {
+        return Err("independent lab ORT environment build must explicitly disable telemetry");
+    }
     Ok(())
 }
 
 #[test]
-fn all_ort_environments_disable_telemetry_through_shared_builder() {
-    let sources = application_sources();
+fn all_ort_environments_disable_telemetry_at_reviewed_builders() {
+    let (sources, _) = application_sources();
     assert_eq!(
         environment_contract(&sources),
         Ok(()),
@@ -122,7 +171,7 @@ fn all_ort_environments_disable_telemetry_through_shared_builder() {
 
 #[test]
 fn ort_telemetry_guard_rejects_opt_in_and_bypassed_builders() {
-    let sources = application_sources();
+    let (sources, _) = application_sources();
     assert_eq!(environment_contract(&sources), Ok(()));
     for (old, new) in [
         (".with_telemetry(false)", ".with_telemetry(true)"),
@@ -138,9 +187,19 @@ fn ort_telemetry_guard_rejects_opt_in_and_bypassed_builders() {
             "accepted mutation: {old}"
         );
     }
+    for replacement in ["", ".with_telemetry(true)"] {
+        let mut changed = sources.clone();
+        let lab = changed.get_mut(LAB_ENTRY).unwrap();
+        assert!(lab.contains(".with_telemetry(false)"));
+        *lab = lab.replacen(".with_telemetry(false)", replacement, 1);
+        assert!(
+            environment_contract(&changed).is_err(),
+            "accepted lab telemetry change"
+        );
+    }
     for path in sources
         .keys()
-        .filter(|path| path.as_str() != "src/ai/runtime.rs")
+        .filter(|path| !["src/ai/runtime.rs", LAB_ENTRY].contains(&path.as_str()))
     {
         let mut changed = sources.clone();
         let consumer = changed.get_mut(path).unwrap();
@@ -152,7 +211,7 @@ fn ort_telemetry_guard_rejects_opt_in_and_bypassed_builders() {
     }
     let mut added = sources;
     added.insert(
-        "src/bin/unchecked_ort.rs".into(),
+        "tools/unchecked_ort/src/main.rs".into(),
         "ort::init().build()".into(),
     );
     assert!(environment_contract(&added).is_err());
@@ -160,10 +219,78 @@ fn ort_telemetry_guard_rejects_opt_in_and_bypassed_builders() {
 
 #[test]
 fn python_ort_evaluation_disables_telemetry_before_sessions() {
-    let source = compact(include_str!("../../scripts/autotag-eval/run_tagger.py"));
-    assert_eq!(source.matches("ort.InferenceSession(").count(), 1);
-    assert_eq!(source.matches("ort.disable_telemetry_events()").count(), 1);
-    let before_session = source.split_once("ort.InferenceSession(").unwrap().0;
-    assert!(before_session.contains("defmain()->int:ort.disable_telemetry_events()"));
-    assert!(!source.contains("ort.enable_telemetry_events("));
+    let (_, sources) = application_sources();
+    assert_eq!(
+        python_contract(&sources),
+        Ok(()),
+        "Python ORT entries: {:?}",
+        sources.keys()
+    );
+}
+
+fn python_contract(sources: &Sources) -> Result<(), &'static str> {
+    // import 数 / 直接の session 生成数。0 件の 2 本も run_compare の Model を使う。
+    let inventory = [
+        ("scripts/autotag-eval/run_tagger.py", 1, 1),
+        ("tools/detector_probe/detector_probe.py", 1, 1),
+        ("tools/mangajanai_model/compare_upscale.py", 2, 1),
+        ("tools/depth_spike/run_compare.py", 1, 2),
+        ("tools/depth_spike/measure_vram.py", 1, 0),
+        ("tools/depth_spike/check_static.py", 1, 1),
+        ("tools/depth_spike/check_fp16.py", 1, 0),
+        ("tools/depth_model/generate_fixtures.py", 1, 1),
+    ];
+    if sources.len() != inventory.len() {
+        return Err("Python ORT entry inventory changed; review telemetry policy");
+    }
+    for (path, imports, sessions) in inventory {
+        let source = sources.get(path).ok_or("Python ORT entry missing")?;
+        if source.matches("importonnxruntimeasort").count() != imports
+            || source.matches("ort.disable_telemetry_events()").count() != imports
+            || source
+                .matches("importonnxruntimeasortort.disable_telemetry_events()")
+                .count()
+                != imports
+            || source.matches("InferenceSession(").count() != sessions
+            || source.contains(".enable_telemetry_events(")
+        {
+            return Err("each Python ORT import must immediately disable telemetry before use");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn python_ort_telemetry_guard_rejects_removed_stops_and_new_sessions() {
+    let (_, sources) = application_sources();
+    assert_eq!(python_contract(&sources), Ok(()));
+    for (path, source) in &sources {
+        // compare_upscale の constructor / main の両方を別々に改変する。
+        for (offset, _) in source.match_indices("ort.disable_telemetry_events()") {
+            let mut changed = sources.clone();
+            changed
+                .get_mut(path)
+                .unwrap()
+                .replace_range(offset..offset + "ort.disable_telemetry_events()".len(), "");
+            assert!(
+                python_contract(&changed).is_err(),
+                "accepted missing stop: {path}:{offset}"
+            );
+        }
+        let mut enabled = sources.clone();
+        enabled
+            .get_mut(path)
+            .unwrap()
+            .push_str("ort.enable_telemetry_events()");
+        assert!(
+            python_contract(&enabled).is_err(),
+            "accepted opt-in: {path}"
+        );
+    }
+    let mut added = sources;
+    added.insert(
+        "tools/unchecked_ort.py".into(),
+        "ort.InferenceSession('model.onnx')".into(),
+    );
+    assert!(python_contract(&added).is_err());
 }

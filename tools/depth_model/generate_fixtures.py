@@ -97,6 +97,7 @@ def generate(destination):
 
 def model_oracle(model, output, image=None):
     import onnxruntime as ort
+    ort.disable_telemetry_events()
     # Same stretched path as check_static.py, with reproducible synthetic RGB.
     if image:
         import run_compare

@@ -204,9 +204,13 @@ Rust の整形には引数なしの `cargo fmt` のみを用い、結果は最�
 
 ## ORT telemetry 停止の追補 (5f660583c 後)
 
+この節は `39d53d354` として統括がコミットした初回 telemetry 対応の記録。
+**当初の棚卸し・検査は tools 配下を漏らしており、「開発ツールも無効化済み」は範囲が不正確だった。**
+現行の完全な棚卸しと修正、4 件に拡張した検査は末尾の「tools 漏れの P2 対応」を参照する。
+
 2026-12-07 の利用者決定「ONNX Runtimeのテレメトリ停止も今回一緒にお願いします」に対応する。
-前段の P2 修正は統括が `5f660583c` としてコミット済み。この追補は未コミットで、
-コンパイル・テスト・再レビューは未実施。`privacy.html` と製品ページは変更していない。
+前段の P2 修正は統括が `5f660583c` としてコミット済み。初回 telemetry 対応の実装担当では
+コンパイル・テスト・レビューを行っていない。`privacy.html` と製品ページは変更していない。
 
 手元の Cargo registry の ort 2.0.0-rc.15 `src/environment.rs` を読み、
 `EnvironmentBuilder` の非公開フィールドが既定で `telemetry: true`、
@@ -236,14 +240,15 @@ Rust の整形には引数なしの `cargo fmt` のみを用い、結果は最�
 | `ensure_ort_initialized` の TensorRT pack | pack 用の `ort::init_from` 成功後も同じ共通生成口。pack 不在／読み込み失敗時の DirectML 経路も同じ |
 | TRT 推論 worker (`trt_worker_runtime`) | `AiRuntime::new_with_backend(TensorRt)` を通り、上記と同じ |
 | TRT builder (`tensorrt_builder`) | `AiRuntime::new_with_backend(TensorRt)` を通り、上記と同じ |
-| Rust 開発ツール `bench_ai` (footprint を含む)、`probe_birefnet`、`compare_alpha_upscale`、`build_mangajanai_trt` | 既存の `AiRuntime` 入口を通る。独自の environment build は無い |
+| 本体 src/bin の Rust 開発ツール `bench_ai` (footprint を含む)、`probe_birefnet`、`compare_alpha_upscale`、`build_mangajanai_trt` | 既存の `AiRuntime` 入口を通る。これらに独自の environment build は無い。tools の独立 crate は当初の対象外だった |
 | `build_trt_pack` / `crates/*` | 独自の ORT environment 生成は見つからなかった。VLM/ASR は引き続き Vulkan / ggml 系 |
 | vendor DLL 直接ロードテスト 6 箇所 | runtime の API24 テスト 1、DirectML GPU テスト 2、ORT ログ量テスト 1、CPU lease 1、MangaJaNai CPU 1。いずれも今回共通生成口へ揃えた |
 | 動的ロード失敗テスト 2 箇所 | `ort::init_from` の失敗だけを検査し、environment の `build()` は呼ばない |
-| Python 評価ツール | Rust の共通口は使わない別プロセスだが、Python の停止 API を呼んでから `InferenceSession` を作る。手元の Python パッケージの `__init__.py` にこの API の export があることを読み取り確認 |
+| scripts/autotag-eval/run_tagger.py (初回に対象とした Python 評価ツール) | Rust の共通口は使わない別プロセスだが、Python の停止 API を呼んでから `InferenceSession` を作る。手元の Python パッケージの `__init__.py` にこの API の export があることを読み取り確認。tools の Python は当初漏れていた |
 
-Rust 側では、environment を作る 8 箇所 (製品の DLL 選択 2 + テスト 6) の `build()` は
-すべて共通生成口に集約した。EP や Session の builder は environment の生成とは区別する。
+初回に確認した Rust の environment 生成 8 箇所 (製品の DLL 選択 2 + テスト 6) は
+共通生成口に集約したが、tools/local_adjust_lab の独立した 1 箇所が漏れていた。
+EP や Session の builder は environment の生成とは区別する。
 設定を無効化する API がエラーを返した場合も、既存の environment build 失敗として呼び出し元へ返し、
 telemetry 有効のまま継続する回復処理は追加していない。
 
@@ -268,7 +273,8 @@ SDK 内部の動作・実際の通信の計測ではない。別名 import、マ
 生成方法を変える場合は棚卸しと検査も更新する必要がある。
 特に ORT の telemetry 停止と DirectML 自体のデータ収集条項は同一視しない。
 
-追加した 3 件の filter は `test(ai::runtime::ort_environment_policy_tests::)`。
+当初追加した 3 件の filter は `test(ai::runtime::ort_environment_policy_tests::)`。
+現行は次の追補で 4 件へ拡張し、最初のテストを改名した。同じ module filter で選択できる。
 いずれも DLL・GPU・モデルを使わず、製品やデータフォルダを初期化しない。
 
 ```text
@@ -287,3 +293,94 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $runner -Owner 'directml-101
 portable の共通設定も同じなので、必要な portable check と回帰も統括が実行する。
 この追補でもビルド・テスト・製品起動・ネットワーク利用・コミットは行っていない。
 引数なしの `cargo fmt` の結果は最終回答に記す。
+
+## tools 漏れの P2 対応 (39d53d354 後)
+
+統括から、独立レビュー (Sol xhigh) は **ACCEPT WITH CHANGES**、指摘は tools 配下の
+Rust / Python ORT の停止漏れ 1 件との報告を受けた。`5f660583c` の製品初期化テストの P2 は
+閉じた判定との報告も受けた。この追補の再レビュー・コンパイル・テストはまだ行っていない。
+前回の「開発ツールも無効化済み」という記録を、上記のとおり初回の限定した範囲の記録へ訂正した。
+
+### 棚卸しと変更ファイル
+
+root の Cargo.toml の workspace member はすべて root package、crates/、tools/ 配下にある。
+走査範囲外にある別の member は無い。ORT の dependency 宣言は root package と
+`tools/local_adjust_lab` だけだった。vendor・target・生成物を除き、ignore 対象も含めて
+リポジトリ全体の Rust / Python ソースを検索した結果、Rust の生成口の追加漏れは
+`tools/local_adjust_lab/src/main.rs::ensure_lab_ort_loaded` の 1 箇所。
+ここは本体へ依存しない独立 crate のため、本体の helper を公開して依存を増やさず、
+その crate の既存の生成口で `with_telemetry(false)` を指定する。
+
+Rust の現行構成は、本体の共通生成口を通る 8 箇所 + 独立 lab の生成口 1 箇所。
+本体側の dynamic load 失敗だけを確かめる 2 箇所は environment を作らない。
+この追補では本体の製品コードと、閉じたと報告された製品初期化テストは変更していない。
+
+Python は ORT を import する **8 ファイル・9 import・直接の InferenceSession 7 箇所**を確認した。
+停止を main だけに限定せず、すべての import 直後で行う。クラスを別スクリプトから直接使う経路や、
+遅延 import の入口も同じ設定になる。各 import 直後というソース契約に合わせ、既対応の
+run_tagger.py の停止も main から import 直後へ移した。
+
+| 変更ファイル | 経路・変更 |
+| --- | --- |
+| `tools/local_adjust_lab/src/main.rs` | 独立 Rust crate。ensure_lab_ort_loaded の唯一の build 前で telemetry を false にする |
+| `tools/detector_probe/detector_probe.py` | optional ORT import 後に停止。YoloDetector の直接 session 1 箇所を覆う |
+| `tools/mangajanai_model/compare_upscale.py` | Model constructor と main の 2 import の直後に停止。constructor の直接 session 1 箇所を覆う |
+| `tools/depth_spike/run_compare.py` | module import 後に停止。Model の CPU probe と形別 session cache の直接生成 2 箇所を覆う |
+| `tools/depth_spike/measure_vram.py` | module import 後に停止。自身に直接の session 生成は無く、run_compare の Model を使う |
+| `tools/depth_spike/check_fp16.py` | module import 後に停止。自身に直接の session 生成は無く、run_compare の Model を使う |
+| `tools/depth_spike/check_static.py` | module import 後に停止。固定形 session 1 箇所と run_compare 経由を覆う |
+| `tools/depth_model/generate_fixtures.py` | model_oracle の遅延 import 直後に停止。直接 session 1 箇所を覆う |
+| `scripts/autotag-eval/run_tagger.py` | 前回の停止を main から import 直後へ移動。直接 session 1 箇所 |
+| `src/ai/ort_environment_policy_tests.rs` | Rust/Python の root からの走査、lab の生成口と Python 全 import の検査、各停止を外す改変検査 |
+| `docs/native-dependencies.md` | 本体系列と独立 crate の 2 生成口、Python の対象範囲と検査範囲を更新 |
+| この報告書 | 前回の範囲誤りを訂正し、全対象・未実施の検証を追記 |
+
+### 検査が停止漏れを検出する理由と限界
+
+走査対象を固定の src / crates / tests / examples から**リポジトリルート**へ変えた。
+tools / scripts / root 直下、新しく追加される source root も含む。
+`vendor` / `target` / `build` / `.git` / `node_modules` / `.venv` / `venv` /
+`__pycache__` / `.pytest_cache` / `dist` / `generated` / `_build` / `out` / `outputs` と link は除外する。
+検査自身の Rust ソースにある例示文字列も走査対象外。Rust 6 ファイルと Python 8 ファイルの
+棚卸しに照合し、未登録の ORT 利用・生成箇所の追加を検査失敗にする。
+
+- Rust は既存の本体の共通口への接続と false の適用に加え、lab の生成関数内で唯一の build が
+  `.with_telemetry(false).build()` であることを検査する。lab の false を削除／true に置換する
+  改変が、契約関数に拒否されるテストを追加した。
+- Python はファイルごとの import 数・直接 session 数・停止数が一致し、各
+  `import onnxruntime as ort` の直後に停止 API があることを検査する。
+  compare_upscale の 2 import を含む全 9 停止を一つずつ削除する改変、telemetry の再有効化、
+  未登録の tools スクリプトを追加する改変が拒否されることを検査する。
+- ローカルの改変検査もまだ実行していない。「外すと落ちる」はこの契約のコード上の条件で、
+  実際に変更を外して流した成功／失敗の報告ではない。
+
+これらは空白と行コメントを除いた現在の API 表記・参照数・呼び出し位置の検査であり、
+完全な Rust / Python の意味解析や全 call graph の検査ではない。import の別名、
+macro / 動的 import、低水準 API などへ変更する場合は検査と棚卸しを更新する必要がある。
+除外した依存物や生成物・リポジトリ外のコードの内部、SDK の内部動作、実際の通信は検証しない。
+ORT の停止と DirectML / OS 全体の通信の不在は同一視しない。
+
+### 統括が流す検証
+
+filter は引き続き `test(ai::runtime::ort_environment_policy_tests::)`。現行の正式名は次の 4 件。
+すべて DLL / GPU / モデルを読み込まないソース検査で、本物の profile は使わない。
+
+```text
+ai::runtime::ort_environment_policy_tests::all_ort_environments_disable_telemetry_at_reviewed_builders
+ai::runtime::ort_environment_policy_tests::ort_telemetry_guard_rejects_opt_in_and_bypassed_builders
+ai::runtime::ort_environment_policy_tests::python_ort_evaluation_disables_telemetry_before_sessions
+ai::runtime::ort_environment_policy_tests::python_ort_telemetry_guard_rejects_removed_stops_and_new_sessions
+```
+
+独立 crate の Rust 変更のコンパイル確認は **`cargo check -p local_adjust_lab`** が必要。
+本体の source guard が緑でも、この独立 crate をコンパイルした証拠にはならない。
+以下は統括向けの未実行コマンド案 (前掲の `$runner` / `$work` を使用)。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File $runner -Owner 'directml-1015/tools-policy' -WorkDir $work -Command "cargo nextest run -p mimageviewer --lib --no-fail-fast -E 'test(ai::runtime::ort_environment_policy_tests::)'"
+powershell -NoProfile -ExecutionPolicy Bypass -File $runner -Owner 'directml-1015/local-adjust-lab' -WorkDir $work -Command 'cargo check -p local_adjust_lab'
+```
+
+この追補もビルド・テスト・製品起動・ネットワーク利用・コミットは実施しない。
+Python の構文だけは ORT や対象スクリプトを import せず、標準ライブラリの AST parse で確認できる。
+引数なしの `cargo fmt` と静的検査の結果は最終回答に記す。
