@@ -92,6 +92,7 @@ def preprocess(img: Image.Image, size: int) -> np.ndarray:
 
 
 def main() -> int:
+    ort.disable_telemetry_events()
     ap = argparse.ArgumentParser()
     ap.add_argument("--model-dir", required=True, type=Path)
     ap.add_argument("--inputs-dir", type=Path)

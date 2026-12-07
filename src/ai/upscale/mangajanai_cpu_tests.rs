@@ -245,11 +245,10 @@ fn assert_real_model_scale(
 
 fn cpu_environment() -> ort::environment::Environment {
     let dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll");
-    ort::init_from(dll)
-        .expect("vendor ORT DLL must load")
-        .with_telemetry(false)
-        .build()
-        .expect("CPU test environment")
+    crate::ai::runtime::build_ort_environment(
+        ort::init_from(dll).expect("vendor ORT DLL must load"),
+    )
+    .expect("CPU test environment")
 }
 
 #[test]

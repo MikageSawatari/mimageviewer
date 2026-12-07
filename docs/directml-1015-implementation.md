@@ -47,7 +47,7 @@ core には生 DLL 18,527,776 バイトが追加される。exe の実際の増�
 | `build_trt_pack` と TensorRT pack の ORT | 配布 pack の組み立て／TRT 専用 DLL 群。DirectML を追加しない |
 | `crates/*` (VLM、Susie、launcher、VST host 等) | 独自の ORT / DirectML 読み込みは見つからなかった。VLM/ASR は llama.cpp・whisper.cpp・ggml + Vulkan で、DirectML を使用しない |
 | Rust の vendor ORT 直接ロードテスト | `runtime::tests`、`directml::gpu_tests`、`ort_logging::gpu_tests`、`upscale/model_lease_tests`、`upscale/mangajanai_cpu_tests`。vendor/ort を読み、同じ場所に今回の DirectML がある。CPU 専用テストは DML EP を登録しない |
-| `scripts/autotag-eval/run_tagger.py` | 製品の外の Python 評価用ツール。`import onnxruntime` と `DmlExecutionProvider` を使う。Python 環境に導入した wheel の ORT を使い、mIV の vendor DLL を読む経路ではないため変更していない。製品への同梱経路と区別する |
+| `scripts/autotag-eval/run_tagger.py` | 製品の外の Python 評価用ツール。`import onnxruntime` と `DmlExecutionProvider` を使う。Python 環境に導入した wheel の ORT を使い、mIV の vendor DLL を読む経路ではない。同梱 DLL の読み込み経路は変えず、後述の追補で Python API による telemetry 停止を追加 |
 
 TRT pack の ORT 読み込みに成功した後の environment build 失敗は、もともとエラーを返す。
 指示書の「失敗して DirectML に落ちる」は pack 不在／`ort::init_from` 失敗の範囲。
@@ -112,9 +112,10 @@ DirectML.dll の Microsoft 署名、同梱ファイル、通知を確認する�
   privacy statement (`https://aka.ms/privacy`) を案内している。§2(b) は Microsoft が
   個人データの processor / subprocessor となる範囲の GDPR 上の約束についての条項。
   これはライセンスの条項で、今回の DLL の実際の通信の観測結果ではない。
-  製品の既存 `build_ort_environment` は `builder.build()` を呼び、今回 telemetry 設定は変更していない。
-  新しいテストの `with_telemetry(false)` は ORT のテスト環境に対する設定で、製品や DirectML 自体の
-  収集停止を確認した証拠ではない。実挙動、必要な通知、現行の通信・保存の説明の調整は統括の判断待ち。
+  初回実装時の製品 `build_ort_environment` は `builder.build()` を呼び、telemetry 設定は未変更だった。
+  後述の追補で製品・テスト・開発ツールの ORT telemetry を停止する設定へ変更した。
+  これは DirectML 自体の収集や、すべての通信の不在を確認した証拠ではない。
+  実挙動、必要な通知、現行の通信・保存の説明の調整は統括の判断待ち。
 
 ## スナップショットと残る前提
 
@@ -200,3 +201,89 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $runner -Owner 'directml-101
 
 この追補でも cargo のビルド・テスト、製品起動、ネットワーク利用、コミットは行っていない。
 Rust の整形には引数なしの `cargo fmt` のみを用い、結果は最終回答に記す。
+
+## ORT telemetry 停止の追補 (5f660583c 後)
+
+2026-12-07 の利用者決定「ONNX Runtimeのテレメトリ停止も今回一緒にお願いします」に対応する。
+前段の P2 修正は統括が `5f660583c` としてコミット済み。この追補は未コミットで、
+コンパイル・テスト・再レビューは未実施。`privacy.html` と製品ページは変更していない。
+
+手元の Cargo registry の ort 2.0.0-rc.15 `src/environment.rs` を読み、
+`EnvironmentBuilder` の非公開フィールドが既定で `telemetry: true`、
+`with_telemetry(false)` を付けた `build()` が `DisableTelemetryEvents` を呼ぶことを確認した。
+ネットワークでの資料取得や、ORT / 製品を読み込んでの実測は行っていない。
+
+### 変更したファイル
+
+| ファイル | 変更理由 |
+| --- | --- |
+| `src/ai/runtime.rs` | 共通の environment 生成口で必ず `with_telemetry(false).build()` を呼ぶ。AI モジュール内のテストからも使える `pub(super)` とし、既存の vendor API テストを同じ入口へ接続 |
+| `src/ai/directml.rs` | vendor DLL を使うローダー対照・GPU 選択テスト 2 箇所も共通生成口へ接続。P2 の製品初期化テストは既に同じ入口を通るので変更不要 |
+| `src/ai/ort_logging.rs` | 実モデルのログ量テストの environment を共通生成口へ接続。同じ `ort_logging::logger()` を共通口が設定する |
+| `src/ai/upscale/model_lease_tests.rs` | CPU lease テストの environment を共通生成口へ接続 |
+| `src/ai/upscale/mangajanai_cpu_tests.rs` | CPU モデル／TRT fallback テストの environment を共通生成口へ接続 |
+| `src/ai/ort_environment_policy_tests.rs` (新規) | environment の生成箇所と false の適用を検査する CPU ソース契約テストと、その改変検査。Python 評価ツールの停止順も検査 |
+| `scripts/autotag-eval/run_tagger.py` | 別環境の Python ORT も main の最初に `disable_telemetry_events()` を呼び、セッション生成前に停止 |
+| `docs/native-dependencies.md` | ORT telemetry の方針、共通入口、テストの対象と限界を記録 |
+| この報告書 | 生成経路・回帰テスト・統括への引き継ぎを追記 |
+
+### environment の生成経路の列挙
+
+| 経路 | 結果 |
+| --- | --- |
+| GUI の `AiRuntimeInitOwner` → `AiRuntime` | DirectML の `ensure_ort_initialized` → 共通生成口。CPU 用の検出器カタログ検査も同じ入口 |
+| Remote / materializer / AI 各機能 | 本体の共有 runtime / environment を使い、新規の独自生成口は無い |
+| `ensure_ort_initialized` の TensorRT pack | pack 用の `ort::init_from` 成功後も同じ共通生成口。pack 不在／読み込み失敗時の DirectML 経路も同じ |
+| TRT 推論 worker (`trt_worker_runtime`) | `AiRuntime::new_with_backend(TensorRt)` を通り、上記と同じ |
+| TRT builder (`tensorrt_builder`) | `AiRuntime::new_with_backend(TensorRt)` を通り、上記と同じ |
+| Rust 開発ツール `bench_ai` (footprint を含む)、`probe_birefnet`、`compare_alpha_upscale`、`build_mangajanai_trt` | 既存の `AiRuntime` 入口を通る。独自の environment build は無い |
+| `build_trt_pack` / `crates/*` | 独自の ORT environment 生成は見つからなかった。VLM/ASR は引き続き Vulkan / ggml 系 |
+| vendor DLL 直接ロードテスト 6 箇所 | runtime の API24 テスト 1、DirectML GPU テスト 2、ORT ログ量テスト 1、CPU lease 1、MangaJaNai CPU 1。いずれも今回共通生成口へ揃えた |
+| 動的ロード失敗テスト 2 箇所 | `ort::init_from` の失敗だけを検査し、environment の `build()` は呼ばない |
+| Python 評価ツール | Rust の共通口は使わない別プロセスだが、Python の停止 API を呼んでから `InferenceSession` を作る。手元の Python パッケージの `__init__.py` にこの API の export があることを読み取り確認 |
+
+Rust 側では、environment を作る 8 箇所 (製品の DLL 選択 2 + テスト 6) の `build()` は
+すべて共通生成口に集約した。EP や Session の builder は environment の生成とは区別する。
+設定を無効化する API がエラーを返した場合も、既存の environment build 失敗として呼び出し元へ返し、
+telemetry 有効のまま継続する回復処理は追加していない。
+
+### テストの形式・限界と filter
+
+非公開の telemetry bool や SDK の内部イベントを直接読むテストは追加していない。
+既存の `diagnostic_entry_tests.rs` の流儀に合わせ、空白と行コメントを除いたソース契約と
+その契約を意図的に改変するテストを使う。
+
+- `src` / `crates` / `tests` / `examples` と root の `build.rs` を読み、ORT の生成 API と
+  共通関数を使うファイル・参照数の棚卸しが一致することを検査する。vendor / target / build 等や
+  link はたどらず、検査自身のソース中の例示文字列も対象外にする。
+- builder 型と telemetry 設定の所有は共通関数 1 箇所に限定し、
+  `builder.with_telemetry(false).build()` で環境を作ることを確認する。
+- false の削除／true への変更、TRT pack の共通生成口の迂回、各 vendor テストの入口の迂回、
+  未登録の生成箇所の追加を、契約関数が拒否することを検査する。
+- Python は停止 API が main の先頭にあり、既存の唯一の `InferenceSession` より前に
+  実行される構造を検査する。
+
+これは現在の API 表記と接続を検査するもので、完全な Rust / Python の意味解析や、
+SDK 内部の動作・実際の通信の計測ではない。別名 import、マクロ、低水準 C API 等へ
+生成方法を変える場合は棚卸しと検査も更新する必要がある。
+特に ORT の telemetry 停止と DirectML 自体のデータ収集条項は同一視しない。
+
+追加した 3 件の filter は `test(ai::runtime::ort_environment_policy_tests::)`。
+いずれも DLL・GPU・モデルを使わず、製品やデータフォルダを初期化しない。
+
+```text
+ai::runtime::ort_environment_policy_tests::all_ort_environments_disable_telemetry_through_shared_builder
+ai::runtime::ort_environment_policy_tests::ort_telemetry_guard_rejects_opt_in_and_bypassed_builders
+ai::runtime::ort_environment_policy_tests::python_ort_evaluation_disables_telemetry_before_sessions
+```
+
+統括向けの未実行コマンド案 (前掲の `$runner` / `$work` を使用):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File $runner -Owner 'directml-1015/telemetry-policy' -WorkDir $work -Command "cargo nextest run -p mimageviewer --lib --no-fail-fast -E 'test(ai::runtime::ort_environment_policy_tests::)'"
+powershell -NoProfile -ExecutionPolicy Bypass -File $runner -Owner 'directml-1015/telemetry-related' -WorkDir $work -Gpu -Command "cargo nextest run -p mimageviewer --lib --no-fail-fast -E 'test(directml_distribution) | test(vendor_ort_loads_api24_environment_session_and_f32_tensor) | test(ai::runtime::directml::) | test(ai::runtime::ort_logging::) | test(ai::upscale::model_lease_tests::) | test(ai::upscale::mangajanai_cpu_tests::)'"
+```
+
+portable の共通設定も同じなので、必要な portable check と回帰も統括が実行する。
+この追補でもビルド・テスト・製品起動・ネットワーク利用・コミットは行っていない。
+引数なしの `cargo fmt` の結果は最終回答に記す。

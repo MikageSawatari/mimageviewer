@@ -211,6 +211,28 @@ dynamic load / export / C API version の初期化失敗を ORT API に再入せ
 `LoadDynamicError` として返す。環境は `build()` で生成し、同じprocess共通の初期化結果に
 保持して各 `Session::builder(&environment)` へ渡す。
 
+### ORT の telemetry 設定
+
+2026-12-07 の利用者決定により、ORT の telemetry は無効にする。
+environment の生成は `ai::runtime::build_ort_environment` に集約し、最後の
+`builder.with_telemetry(false).build()` で明示的に設定する。
+DirectML / CPU、TensorRT pack、TRT 推論 worker・builder、Rust の開発ツール、
+vendor DLL を直接使うテストもこの生成口を通る。portable も設定は同じ。
+ログの logger と Warning / Verbose の選択は従来の共通生成口の規則を維持する。
+
+ローカルの ort 2.0.0-rc.15 のソースでは、builder の既定は `telemetry: true`。
+`build()` は true なら `EnableTelemetryEvents`、false なら `DisableTelemetryEvents` を呼ぶ。
+内部の bool は非公開なので、回帰テストはアプリ側の生成箇所の棚卸しと共通生成口への接続、
+false を指定してから build することをソースで検査する。設定の削除・true への変更・
+共通口の迂回・新しい生成箇所の追加を検出する改変テストも併設する (今回の実行は未実施)。
+ソース検査は Rust の完全な意味解析ではなく、現在使用する API の表記と参照数を対象とする。
+別名 import やマクロ等へ生成方法を変えるときは、検査の棚卸しも更新する。
+
+別の Python ORT を使う開発用 `scripts/autotag-eval/run_tagger.py` も、main の最初に
+`ort.disable_telemetry_events()` を呼び、セッション生成前に停止する。
+これは ORT の telemetry events の設定であり、DirectML 自体や OS・他の依存物を含めた
+すべての通信の不在を検証したものではない。`privacy.html` の変更判断は統括に残す。
+
 ### セットアップ
 
 ```bash

@@ -1003,11 +1003,10 @@ mod gpu_tests {
             let directory = PathBuf::from(std::env::var_os(DIRECTORY_ENV).unwrap());
             let companion = directory.join("DirectML.dll");
             assert_eq!(companion.exists(), local);
-            let environment = ort::init_from(directory.join("onnxruntime.dll"))
-                .expect("temporary vendor ORT")
-                .with_telemetry(false)
-                .build()
-                .expect("vendor environment");
+            let environment = super::super::build_ort_environment(
+                ort::init_from(directory.join("onnxruntime.dll")).expect("temporary vendor ORT"),
+            )
+            .expect("vendor environment");
             // System32 の旧版では登録自体は失敗し得る。読み込み元は失敗時も検査する。
             let registration = register(session_builder(&environment).unwrap(), Target::Default);
             let module = unsafe { GetModuleHandleW(w!("DirectML.dll")) }
@@ -1113,12 +1112,12 @@ mod gpu_tests {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
-        let environment = ort::init_from(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll"),
+        let environment = super::super::build_ort_environment(
+            ort::init_from(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll"),
+            )
+            .expect("vendor DLL"),
         )
-        .expect("vendor DLL")
-        .with_telemetry(false)
-        .build()
         .expect("vendor environment");
         let selected = enumerate_and_select().expect("hardware D3D12 adapter required");
         let selected_builder = register(

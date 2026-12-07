@@ -52,6 +52,10 @@ mod transient_session_tests;
 #[path = "directml_distribution_tests.rs"]
 mod directml_distribution_tests;
 
+#[cfg(test)]
+#[path = "ort_environment_policy_tests.rs"]
+mod ort_environment_policy_tests;
+
 #[path = "model_sessions.rs"]
 mod model_sessions;
 use model_sessions::ModelSessions;
@@ -391,7 +395,9 @@ pub fn enable_ort_verbose_logging() -> Result<(), AiError> {
     Ok(())
 }
 
-fn build_ort_environment(
+/// ORT environment の共通生成口。製品・worker・開発ツール・テストとも
+/// telemetry を明示的に無効化し、Microsoft ビルドの既定値に依存しない。
+pub(super) fn build_ort_environment(
     mut builder: ort::environment::EnvironmentBuilder,
 ) -> Result<ort::environment::Environment, ort::Error> {
     if let Some(logger) = ORT_DIAGNOSTIC_LOGGER.get() {
@@ -400,7 +406,7 @@ fn build_ort_environment(
     if ORT_DIAGNOSTIC_LOGGER.get().is_none() {
         builder = builder.with_logger(ort_logging::logger());
     }
-    let environment = builder.build()?;
+    let environment = builder.with_telemetry(false).build()?;
     if ORT_DIAGNOSTIC_LOGGER.get().is_some() {
         environment.set_log_level(ort::logging::LogLevel::Verbose);
     } else {
@@ -2015,11 +2021,10 @@ mod tests {
             // 製品の data_dir / ORT_INIT を使わず、取得済み vendor を直接検査する。
             assert_eq!(ort::MINOR_VERSION, 24);
             let dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll");
-            let environment = ort::init_from(dll)
-                .expect("vendor DLL must load with api-24")
-                .with_telemetry(false)
-                .build()
-                .expect("vendor environment must build");
+            let environment = build_ort_environment(
+                ort::init_from(dll).expect("vendor DLL must load with api-24"),
+            )
+            .expect("vendor environment must build");
             // Build info は版番号を含むとは限らない（公式DLLも git-branch=HEAD）。
             // DLL の版・同一性は更新時の nupkg / SHA-256 照合で確認する。
             let build_info = ort::info();
