@@ -484,6 +484,29 @@ GPU テクスチャは捨てられ、全セルが空になってからキャッ�
 走査済みの Read は再利用し、未読の pre_scan と同期 tail だけ索引の既知なし／分類 worker の補読を残す。一時表示の終了は master の型付き exit navigation で採用まで旧 owner を保つ。
 両側の回帰を残して新しい走査待ちに合わせた。`.epub`・`.pdf`・`.zip`・`.cbz`・`.rar`・`.cbr` の拡張子を持つ実フォルダは、並べ替えの固定と同じく手動順の対象外（取り込み前と同じ）。固定内移動のテストは本番と同じ `SnapshotLeafOpen` 経路へ揃えた。この追補後のコンパイル・テスト・実機確認は未実施。
 
+2026-12-05追補（§1.418、fix-418-extension-folders、未取り込み・実行未確認）:
+上の拡張子付き実フォルダの制限は当時の記録。走査済みのDirectoryを共通ページ順判定へ渡すため、
+本扱いOFFの通常フォルダなら同じく手動順の対象となる。画像本の自動設定・製本・Stack抑止は維持する。
+`section1911_physical_directory_suffix_allows_manual_order_418` に期待を更新した。
+実行での確認は設計担当が行う。
+
+2026-12-07追補（§1.418取り込み後のテスト期待修正、実行未確認）:
+`folder_manual_order_open_routes_read_once_and_reuse_prepared_input` のsuffix期待が旧前提のまま残っていたため、
+記録ありなら保存順を適用する期待へ修正した。製品コードは変更なし。実行での確認は設計担当が行う。
+
+独立レビューP2への追補（2026-12-05、未取り込み・未実行）:
+固定一覧の子で解除する経路に残っていた拡張子除外を、採用済みの物理種別による判定へ変更した。
+`folder_order_unlocking_known_absent_snapshot_child_preserves_current_listing` と
+`folder_order_unlocking_snapshot_child_reads_before_normal_listing_adoption` を通常名と
+`a.zip` / `a.pdf` / `a.epub` / `a.cbz` / `a.rar` で共通実行する。
+記録なしの追加読取ゼロ・行/世代/絞込保持・手動順選択、記録ありのworker採用・保存順反映を検査する。
+実行での確認は設計担当が行う。
+
+関連テスト失敗への追補（2026-12-05、HEAD `00a44cabd`、設計担当の626件実行報告）:
+記録ありの子で解除する回帰は、種類判定がhistory scanを開始する前にhistory完了helperを呼んでいた。
+製品workerのFolder分岐はactorからReadを受け取る。テストだけを既存の全stage処理へ接続し、
+Read・保存順・世代・採用まで旧surfaceを保持する期待は変更しない。修正後の実行は設計担当が行う。
+
 ### 実装記録 (段 1)
 
 - §10 の actor テストに残る「移行元が無い改名で移行先の行を消さない」は、§3 と段 1 の明示指示に反する旧記述。

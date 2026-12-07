@@ -120,6 +120,7 @@ impl App {
         self.fs_initial_placement_request = None;
     }
 
+    #[cfg(test)]
     pub(crate) fn request_fs_initial_placement(&mut self, anchor_idx: usize) {
         self.request_fs_initial_placement_with_kind(anchor_idx, FsInitialPlacementKind::Setting);
     }

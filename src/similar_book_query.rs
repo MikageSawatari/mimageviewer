@@ -217,10 +217,12 @@ struct ExecutorInner<T> {
 /// This only invalidates a `Wait` probe. A publication which makes cached results stale must call
 /// `soft_refresh` or `hard_invalidate` so freshness and the dispatch ticket advance atomically.
 #[derive(Clone)]
+#[cfg(test)]
 pub(crate) struct BookQueryDispatchNotifier {
     signal: Arc<dyn Fn() + Send + Sync + 'static>,
 }
 
+#[cfg(test)]
 impl BookQueryDispatchNotifier {
     pub(crate) fn signal(&self) {
         (self.signal)();
@@ -262,18 +264,6 @@ impl<T> BookQueryExecutor<T>
 where
     T: Clone + Send + 'static,
 {
-    pub(crate) fn new(
-        runtime_factory: impl Fn() -> Result<Box<dyn BookQueryRuntime<T>>, String>
-        + Send
-        + Sync
-        + 'static,
-        notify_result_change: impl Fn() + Send + Sync + 'static,
-    ) -> Self {
-        Self::with_dispatch_gate(runtime_factory, notify_result_change, || {
-            BookQueryDispatchDecision::Run
-        })
-    }
-
     pub(crate) fn with_dispatch_gate(
         runtime_factory: impl Fn() -> Result<Box<dyn BookQueryRuntime<T>>, String>
         + Send
@@ -296,6 +286,7 @@ where
         )
     }
 
+    #[cfg(test)]
     fn with_spawner(
         runtime_factory: impl Fn() -> Result<Box<dyn BookQueryRuntime<T>>, String>
         + Send
@@ -334,6 +325,7 @@ where
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn dispatch_notifier(&self) -> BookQueryDispatchNotifier {
         let inner = Arc::downgrade(&self.inner);
         BookQueryDispatchNotifier {
@@ -363,6 +355,7 @@ where
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn retain(&self, client: &BookQueryClient<T>) {
         if let Some(client_id) = client.id_for(&self.inner) {
             self.inner.retain(client_id);
@@ -727,6 +720,7 @@ where
         }
     }
 
+    #[cfg(test)]
     fn signal_dispatch_change(&self) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if !state.worker.accepts_requests() {

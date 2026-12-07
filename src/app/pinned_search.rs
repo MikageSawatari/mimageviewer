@@ -793,6 +793,8 @@ impl App {
 
     /// Finish the one accepted text-submit operation, including its focus reservation.
     pub(crate) fn finish_text_input_submit(&mut self, ctx: &egui::Context, widget: egui::Id) {
+        #[cfg(test)]
+        crate::ime_focus::typing_probe::submit(widget);
         crate::keyboard_input::claim_text_input_submit(ctx, widget);
         if self
             .pending_text_input_focus
@@ -852,10 +854,9 @@ impl App {
             || self.any_dialog_open()
             || self.common_modal_dialog_open()
             || self.ime_input_active(ctx)
-            || matches!(
-                self.keyboard_owner_for_pass(ctx),
-                crate::keyboard_input::KeyboardOwner::Modal
-            )
+            || self
+                .keyboard_owner_for_pass(ctx)
+                .blocks_main_shortcut_phase()
         {
             return false;
         }
@@ -910,6 +911,7 @@ impl App {
             || matches!(
                 self.keyboard_owner_for_pass(ctx),
                 KeyboardOwner::Modal
+                    | KeyboardOwner::MainPopup { .. }
                     | KeyboardOwner::FocusedUi { .. }
                     | KeyboardOwner::ApplicationShortcut {
                         scope: ShortcutScope {
@@ -1108,14 +1110,6 @@ impl App {
             Kind::Container => self.favsearch.focus_request = true,
             Kind::Metadata | Kind::Everything => self.global_search.focus_request = true,
         }
-        #[cfg(test)]
-        crate::ime_focus::typing_probe::focus_event(
-            ctx,
-            "request pinned focus",
-            kind.input_id(),
-            true,
-            self.edit_owner(kind),
-        );
         ctx.request_repaint();
     }
     pub(crate) fn open_search_shortcut(&mut self, ctx: &egui::Context, kind: Kind) {
@@ -1497,14 +1491,6 @@ impl App {
             _ => false,
         };
         let enter = self.dialog_enter_pressed(ui.ctx());
-        #[cfg(test)]
-        crate::ime_focus::typing_probe::focus_event(
-            ui.ctx(),
-            "draw pinned begin",
-            kind.input_id(),
-            focus,
-            self.edit_owner(kind),
-        );
         let drag = self.settings.toolbar_section_drag_enabled;
         let focus_pending = self.history_input_focus_pending(ui.ctx(), kind.input_id());
         let draft = match kind {
@@ -1528,14 +1514,6 @@ impl App {
             focus_pending,
         );
         let focused = response.inner.input.has_focus();
-        #[cfg(test)]
-        crate::ime_focus::typing_probe::focus_event(
-            ui.ctx(),
-            "draw pinned end",
-            kind.input_id(),
-            focus,
-            self.edit_owner(kind),
-        );
         match kind {
             Kind::Local => self.search_has_focus = focused,
             Kind::Container => self.favsearch.has_focus = focused,

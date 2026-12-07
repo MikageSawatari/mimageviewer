@@ -8,7 +8,7 @@ use crate::cover_auto_crop::CoverAutoCropScope;
 use crate::folder_thumb_pins::{
     CoverCrop, FileKind, FolderPin, FolderPinSource, PinKeyMode, ResolvedKind, ResolvedPinTarget,
 };
-use crate::thumb_loader::{ReadLocation, ResolveStrategy};
+use crate::thumb_loader::{PinFallback, ReadLocation, ResolveStrategy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BookKind {
@@ -153,6 +153,7 @@ pub(crate) enum BookCover {
     Readable(ResolvedBookCover),
     VideoFrame {
         cover_ref: String,
+        #[cfg(test)]
         signature_path: PathBuf,
         signature: FileSignature,
     },
@@ -220,8 +221,7 @@ pub(crate) fn resolve_logical_book_cover(
         target.assign_to_load_request(&mut request, "cover-resolution", PinKeyMode::Exact, None);
         selected.cover_crop = request.cover_crop;
     }
-    // The UI supplies an I/O-free kind hint. An accepted recipe can classify
-    // a real directory named album.pdf/album.zip as a document/archive.
+    // Callers without an accepted source can supply an extension-only kind hint.
     // Establish the actual owner here, before choosing its signature policy.
     let metadata = match std::fs::metadata(book_path) {
         Ok(metadata) => metadata,
@@ -283,6 +283,7 @@ pub(crate) fn resolve_logical_book_cover(
             signature,
         }) => BookCover::VideoFrame {
             cover_ref: format!("{}#frame={pts}", relative_ref(book_path, &path)),
+            #[cfg(test)]
             signature_path: path,
             signature,
         },
@@ -522,7 +523,7 @@ impl CoverResolver<'_> {
             request.cover_auto_crop_scope = self.env.cover_auto_crop_scope.clone();
             request.set_auto_cover_crop(self.env.cover_auto_crop_scope.identity_for(path));
             if !request.file_type_visibility.is_all_visible()
-                && request.epub_pin_fallback.is_some()
+                && matches!(request.epub_pin_fallback, Some(PinFallback::Automatic(_)))
                 && (request.zip_entry.is_some()
                     || matches!(
                         request.resolve_override,
@@ -532,13 +533,16 @@ impl CoverResolver<'_> {
                     ))
                 && !crate::thumb_loader::policy_archive_pin_visible(&request, None)
             {
-                request = *request.epub_pin_fallback.take().unwrap();
-                continue;
+                if let Some(PinFallback::Automatic(fallback)) = request.epub_pin_fallback.take() {
+                    request = *fallback;
+                    continue;
+                }
             }
             let prepared = match crate::thumb_loader::prepare_load_request_stamp(&request) {
                 Ok(prepared) => prepared,
-                Err(()) => {
-                    if let Some(fallback) = request.epub_pin_fallback.take() {
+                Err(_) => {
+                    if let Some(PinFallback::Automatic(fallback)) = request.epub_pin_fallback.take()
+                    {
                         request = *fallback;
                         continue;
                     }

@@ -269,7 +269,8 @@ fn key_entry(action: KeyAction) -> Entry {
         // running it; the location changes only after the user presses Enter.
         | GridSearchNameEverything
         | GridSearchNameMetadata
-        | GridSearchNameLocal => Entry::SearchSurface,
+        | GridSearchNameLocal
+        | GridUseNamePart => Entry::SearchSurface,
         GridOpenExternalPlayer
         | VideoExternalPlayer
         | ExternalToolPicker
@@ -351,6 +352,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | GridAddToActiveBook
         | GridAddToCollectionTarget
         | GridCombineSelection
+        | GridFlipbook
         | GridCombineReopen
         | GridExportSelection
         | GridColumnCount1
@@ -760,6 +762,7 @@ fn menu_entry(action: MenuCommandId) -> MenuEntry {
         | TagsManagePinned
         | ConvertToZip
         | ToolsCombineImages
+        | ToolsFlipbook
         | ToolsCombineReopen
         | ToolsRefBoard
         | ToolsCreateAiCaptions

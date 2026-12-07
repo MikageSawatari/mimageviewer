@@ -61,6 +61,8 @@ fn close_mode_900_navigator_saturated_count_restarts_canvas_pairs() {
             ctx,
             app,
             time: 0.0,
+            #[cfg(windows)]
+            vst_editor: None,
         };
         canvas.app.settings.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;
         canvas.app.settings.fullscreen_side_panel_mode =

@@ -330,6 +330,14 @@ impl Default for LatestPumpValues {
     }
 }
 
+/// Render-side pump observations. Runtime failures are recorded before its
+/// channels disconnect; termination is therefore not another render failure.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PumpBoundaryError {
+    PumpTerminated,
+    ControlQueueFull,
+}
+
 pub(crate) struct NativeWindowPumpRenderClient {
     command_tx: Sender<PumpCommand>,
     lifecycle_rx: Receiver<PumpLifecycleEvent>,
@@ -353,21 +361,24 @@ impl NativeWindowPumpRenderClient {
         }
     }
 
-    fn send_control(&self, command: PumpCommand) -> Result<(), String> {
-        let result = self.command_tx.try_send(command);
-        if result.is_err() {
-            let message = "native window pump control queue unavailable".to_string();
-            self.channel_fault.store(true, Ordering::Release);
-            return Err(message);
+    fn send_control(&self, command: PumpCommand) -> Result<(), PumpBoundaryError> {
+        match self.command_tx.try_send(command) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                self.channel_fault.store(true, Ordering::Release);
+                Err(PumpBoundaryError::ControlQueueFull)
+            }
+            // There is no pump left to consume channel_fault. Its wrapper has
+            // already latched any runtime fault before dropping the receiver.
+            Err(TrySendError::Disconnected(_)) => Err(PumpBoundaryError::PumpTerminated),
         }
-        Ok(())
     }
 
-    pub(crate) fn open(&self, request: PumpPlacementRequest) -> Result<(), String> {
+    pub(crate) fn open(&self, request: PumpPlacementRequest) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::Open(request))
     }
 
-    pub(crate) fn switch(&self, request: PumpPlacementRequest) -> Result<(), String> {
+    pub(crate) fn switch(&self, request: PumpPlacementRequest) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::Switch(request))
     }
 
@@ -377,7 +388,7 @@ impl NativeWindowPumpRenderClient {
         epoch: u64,
         topology: HostWindowTopology,
         startup_intents: Vec<NativeWindowIntent>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::TargetReady {
             request,
             epoch,
@@ -392,7 +403,7 @@ impl NativeWindowPumpRenderClient {
         request: u64,
         epoch: u64,
         transition_id: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::TargetCommit {
             request,
             epoch,
@@ -405,7 +416,7 @@ impl NativeWindowPumpRenderClient {
         request: u64,
         epoch: u64,
         transition_id: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::TargetRetire {
             request,
             epoch,
@@ -418,7 +429,7 @@ impl NativeWindowPumpRenderClient {
         request: u64,
         epoch: u64,
         transition_id: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::TargetAbort {
             request,
             epoch,
@@ -431,7 +442,7 @@ impl NativeWindowPumpRenderClient {
         request: u64,
         epoch: u64,
         transition_id: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::TargetFailed {
             request,
             epoch,
@@ -439,7 +450,11 @@ impl NativeWindowPumpRenderClient {
         })
     }
 
-    pub(crate) fn set_visibility(&self, epoch: u64, visible: bool) -> Result<(), String> {
+    pub(crate) fn set_visibility(
+        &self,
+        epoch: u64,
+        visible: bool,
+    ) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::Visibility { epoch, visible })
     }
 
@@ -448,7 +463,7 @@ impl NativeWindowPumpRenderClient {
         epoch: u64,
         placement: NativeVideoPlacement,
         rect: windows::Win32::Foundation::RECT,
-    ) -> Result<(), String> {
+    ) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::Resize {
             epoch,
             placement,
@@ -456,11 +471,15 @@ impl NativeWindowPumpRenderClient {
         })
     }
 
-    pub(crate) fn raise_presenter(&self, epoch: u64) -> Result<(), String> {
+    pub(crate) fn raise_presenter(&self, epoch: u64) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::RaisePresenter { epoch })
     }
 
-    pub(crate) fn raise_hud(&self, epoch: u64, origin: HudRaiseOrigin) -> Result<(), String> {
+    pub(crate) fn raise_hud(
+        &self,
+        epoch: u64,
+        origin: HudRaiseOrigin,
+    ) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::RaiseHud {
             epoch,
             request: HudRaiseRequest::issued(origin),
@@ -471,7 +490,7 @@ impl NativeWindowPumpRenderClient {
         &self,
         epoch: u64,
         diagnostic: Option<NativeRaiseSample>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PumpBoundaryError> {
         let request = diagnostic.map_or_else(
             || HudRaiseRequest::issued(HudRaiseOrigin::VstHook),
             |sample| HudRaiseRequest {
@@ -485,11 +504,14 @@ impl NativeWindowPumpRenderClient {
         self.send_control(PumpCommand::RaiseHud { epoch, request })
     }
 
-    pub(crate) fn set_z_order_recovery_permit(&self, permitted: bool) -> Result<(), String> {
+    pub(crate) fn set_z_order_recovery_permit(
+        &self,
+        permitted: bool,
+    ) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::SetZOrderRecoveryPermit { permitted })
     }
 
-    pub(crate) fn mark_cursor_activity(&self, epoch: u64) -> Result<(), String> {
+    pub(crate) fn mark_cursor_activity(&self, epoch: u64) -> Result<(), PumpBoundaryError> {
         self.send_control(PumpCommand::CursorActivity { epoch })
     }
 
@@ -595,17 +617,24 @@ pub(crate) fn spawn_native_window_pump(
                 pump_events,
             );
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.run()));
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => runtime.quarantine(err),
-                Err(_) => runtime.quarantine("native window pump panicked".to_string()),
-            }
+            finish_native_window_pump_run(&mut runtime, result);
         })
         .map_err(|err| format!("failed to spawn native video window pump: {err}"))?;
     Ok(NativeWindowPumpThread {
         render: client,
         join,
     })
+}
+
+fn finish_native_window_pump_run(
+    runtime: &mut PumpRuntime,
+    result: std::thread::Result<Result<(), String>>,
+) {
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => runtime.quarantine(err),
+        Err(_) => runtime.quarantine("native window pump panicked".to_string()),
+    }
 }
 
 struct PumpRuntime {
@@ -2577,6 +2606,167 @@ mod tests {
         (runtime, _lifecycle_rx)
     }
 
+    fn control_test_client(
+        capacity: usize,
+    ) -> (NativeWindowPumpRenderClient, Receiver<PumpCommand>) {
+        let (command_tx, command_rx) = crossbeam_channel::bounded(capacity);
+        let (_lifecycle_tx, lifecycle_rx) = crossbeam_channel::bounded(8);
+        let channel_fault = Arc::new(AtomicBool::new(false));
+        let (_, render_events) = native_window_event_route(8, Arc::clone(&channel_fault));
+        (
+            NativeWindowPumpRenderClient {
+                command_tx,
+                lifecycle_rx,
+                render_events,
+                latest: Arc::new(LatestPumpValues::default()),
+                channel_fault,
+            },
+            command_rx,
+        )
+    }
+
+    #[test]
+    fn native_output_cancel_control_send_distinguishes_full_and_terminated() {
+        let (client, commands) = control_test_client(1);
+        client.mark_cursor_activity(7).unwrap();
+        let error = client.mark_cursor_activity(7).unwrap_err();
+        assert_eq!(error, PumpBoundaryError::ControlQueueFull);
+        assert!(client.channel_fault.load(Ordering::Acquire));
+        assert_eq!(
+            super::super::NativeOutputExit::from(error),
+            super::super::NativeOutputExit::Failed(
+                "native window pump control queue unavailable".into(),
+            )
+        );
+        drop(commands);
+
+        let (client, commands) = control_test_client(1);
+        drop(commands);
+        let error = client.mark_cursor_activity(7).unwrap_err();
+        assert_eq!(error, PumpBoundaryError::PumpTerminated);
+        assert!(!client.channel_fault.load(Ordering::Acquire));
+        assert_eq!(
+            super::super::NativeOutputExit::from(error),
+            super::super::NativeOutputExit::Stopped
+        );
+    }
+
+    #[test]
+    fn native_output_cancel_initial_commit_after_pump_exit_stops() {
+        let (client, commands) = control_test_client(4);
+        let order = Mutex::new(Vec::new());
+        let mut readiness = false;
+        let result = (|| -> Result<(), super::super::NativeOutputExit> {
+            client.target_ready(1, 1, HostWindowTopology::PresenterOnly, Vec::new())?;
+            order.lock().unwrap().push("ready_sent");
+            drop(commands); // Pump ended between TargetReady and TargetCommit.
+            client.target_commit(1, 1, None)?;
+            readiness = true;
+            Ok(())
+        })();
+        assert_eq!(result, Err(super::super::NativeOutputExit::Stopped));
+        let result = super::super::finish_native_initial_startup(
+            (),
+            result,
+            || {
+                client.shutdown(2);
+                order.lock().unwrap().push("shutdown");
+            },
+            |()| order.lock().unwrap().push("detach"),
+        );
+        assert_eq!(result, Ok(None));
+        assert!(!readiness);
+        assert!(!client.channel_fault.load(Ordering::Acquire));
+        assert_eq!(
+            *order.lock().unwrap(),
+            vec!["ready_sent", "shutdown", "detach"]
+        );
+    }
+
+    #[test]
+    fn native_output_cancel_candidate_ready_after_pump_exit_uses_stop_cleanup() {
+        struct Candidate<'a>(&'a Mutex<Vec<&'static str>>);
+        impl Drop for Candidate<'_> {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().push("candidate_drop");
+            }
+        }
+        let (client, commands) = control_test_client(4);
+        let order = Mutex::new(Vec::new());
+        let result = (|| -> Result<(), super::super::NativeOutputExit> {
+            let _candidate = Candidate(&order);
+            order.lock().unwrap().push("core_created");
+            drop(commands); // Pump ended while the candidate core was being made.
+            client.target_ready(2, 7, HostWindowTopology::PresenterOnly, Vec::new())?;
+            panic!("a terminated pump must not publish candidate readiness")
+        })();
+        assert_eq!(
+            super::super::finish_native_output_loop(result, || {
+                order
+                    .lock()
+                    .unwrap()
+                    .extend(["clear_current", "drain_queue"]);
+                client.shutdown(3);
+                order.lock().unwrap().extend(["shutdown", "current_detach"]);
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            *order.lock().unwrap(),
+            vec![
+                "core_created",
+                "candidate_drop",
+                "clear_current",
+                "drain_queue",
+                "shutdown",
+                "current_detach",
+            ]
+        );
+        assert!(!client.channel_fault.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn native_output_cancel_abnormal_pump_records_fault_before_channels_disconnect() {
+        for result in [
+            Ok(Err("runtime failure".to_string())),
+            Err(Box::new("runtime panic") as Box<dyn std::any::Any + Send>),
+        ] {
+            let (mut runtime, events) = fault_test_runtime();
+            let (command_tx, command_rx) = crossbeam_channel::bounded(1);
+            runtime.command_rx = command_rx;
+            let faulted = Arc::clone(&runtime.faulted);
+            let init_error = Arc::clone(&runtime.init_error);
+            // Model the point after run/catch_unwind, without USER32 shutdown work.
+            // The production wrapper must record the fault even after loop exit.
+            runtime.quitting = true;
+            finish_native_window_pump_run(&mut runtime, result);
+            assert!(faulted.load(Ordering::Acquire));
+            assert_eq!(
+                init_error.lock().unwrap().as_deref(),
+                Some(super::super::NATIVE_VIDEO_FAULT_MESSAGE)
+            );
+            command_tx
+                .try_send(PumpCommand::CursorActivity { epoch: 1 })
+                .unwrap();
+            assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+            drop(runtime);
+            assert!(matches!(
+                command_tx.try_send(PumpCommand::CursorActivity { epoch: 1 }),
+                Err(TrySendError::Disconnected(_))
+            ));
+            assert!(matches!(events.try_recv(), Err(TryRecvError::Disconnected)));
+            super::super::finish_native_render_thread(
+                Ok(Err(PumpBoundaryError::PumpTerminated.into())),
+                |_| panic!("render must not duplicate the pump fault report"),
+            );
+            assert!(faulted.load(Ordering::Acquire));
+            assert_eq!(
+                init_error.lock().unwrap().as_deref(),
+                Some(super::super::NATIVE_VIDEO_FAULT_MESSAGE)
+            );
+        }
+    }
+
     fn geometry_runtime() -> (PumpRuntime, Receiver<PumpLifecycleEvent>) {
         let (mut runtime, lifecycle_rx) = fault_test_runtime();
         for epoch in [7, 8] {
@@ -3152,6 +3342,7 @@ mod tests {
                 hwnds: std::collections::HashSet::from([editor_hwnd]),
                 hwnd_pids: std::collections::HashMap::from([(editor_hwnd, editor_pid)]),
                 bridge_pids: std::collections::HashSet::from([editor_pid]),
+                ..Default::default()
             },
         )));
         window.set_editor_ui_snapshot(Some(Arc::clone(&editor_snapshot)));
@@ -3282,6 +3473,7 @@ mod tests {
                     (unregistered_owned_hwnd, editor_pid),
                 ]),
                 bridge_pids: std::collections::HashSet::from([editor_pid]),
+                ..Default::default()
             };
             staged_tx.send(()).expect("publisher staged");
             publish_rx.recv().expect("release publisher");

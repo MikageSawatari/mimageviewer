@@ -1,5 +1,5 @@
 //! A source table and its DB observation move as one context-owned value.
-use super::{App, ConvertedArchiveSourceState, ThumbnailState};
+use super::{App, ConvertedArchiveSourceState, GridItem, ThumbnailState};
 use crate::archive_cache::{ArchiveCacheChange, ArchiveCacheDb};
 use crate::thumb_loader::ConvertedSourceBinding;
 use std::collections::{HashMap, HashSet};
@@ -42,6 +42,7 @@ impl ConvertedArchiveSources {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn synced_revision(&self) -> u64 {
         self.synced_rev
     }
@@ -162,12 +163,43 @@ impl App {
         mut reload_indices: HashSet<usize>,
     ) {
         if !published_keys.is_empty() {
+            let available_keys: HashSet<&str> = published_keys
+                .iter()
+                .filter(|key| {
+                    self.converted_archive_cache_paths
+                        .get(*key)
+                        .and_then(ConvertedArchiveSourceState::load_path)
+                        .is_some()
+                })
+                .map(String::as_str)
+                .collect();
             for (idx, thumbnail) in self.thumbnails.iter().enumerate() {
                 #[cfg(test)]
                 observe_thumbnail_visit();
-                if matches!(thumbnail, ThumbnailState::Loaded {
-                    converted_source_binding: Some(binding), ..
-                } if published_keys.contains(&binding.archive_key))
+                let binding_key = match thumbnail {
+                    ThumbnailState::Loaded {
+                        converted_source_binding: Some(binding),
+                        ..
+                    } => Some(binding.archive_key.as_str()),
+                    _ => None,
+                };
+                // The final cache-bypass decision depends on the source table, even
+                // when matching pixels stay Loaded. Legacy pixels have no binding,
+                // so also check the item's own archive dependency (including ZipDir).
+                // Unavailable cannot build a request and would never re-register the
+                // memo; keep it until a usable source is published instead.
+                if self.idle_upgrade_cache_bypass_ineligible.contains(&idx)
+                    && (binding_key.is_some_and(|key| available_keys.contains(key))
+                        || self.items.get(idx).is_some_and(|item| match item {
+                            GridItem::ConvertibleArchive { path, .. }
+                            | GridItem::ZipDir { zip_path: path, .. } => available_keys
+                                .contains(crate::path_key::normalize_keep_drive(path).as_str()),
+                            _ => false,
+                        }))
+                {
+                    self.idle_upgrade_cache_bypass_ineligible.remove(&idx);
+                }
+                if binding_key.is_some_and(|key| published_keys.contains(key))
                     && self.converted_thumbnail_is_stale(thumbnail)
                 {
                     reload_indices.insert(idx);

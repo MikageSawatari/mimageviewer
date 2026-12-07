@@ -14,6 +14,10 @@ fn address_id() -> egui::Id {
     egui::Id::unique("folder_address_input")
 }
 
+fn address_activation_id() -> egui::Id {
+    egui::Id::unique("folder_address_breadcrumb_input")
+}
+
 fn raw_input(
     viewport: egui::ViewportId,
     child: egui::ViewportId,
@@ -78,7 +82,6 @@ fn raw_input(
 
 #[derive(Debug)]
 struct RootSample {
-    pass: u64,
     repaint: Duration,
     input_events: Vec<egui::Event>,
     prev_frame_causes: Vec<egui::RepaintCause>,
@@ -87,7 +90,13 @@ struct RootSample {
     focused: Option<egui::Id>,
     fields: Vec<probe::Field>,
     widget: Option<egui::WidgetRect>,
-    gates: Vec<probe::ChromeGate>,
+    activation: Option<egui::WidgetRect>,
+}
+
+impl RootSample {
+    fn address_target(&self) -> Option<egui::WidgetRect> {
+        self.widget.or(self.activation)
+    }
 }
 
 #[derive(Debug)]
@@ -216,7 +225,7 @@ impl Frames {
                 && !frames.env.main_chrome_pointer_blocked()
                 && !frames.env.sidecar_restore_active()
                 && frames.env.requested.is_empty()
-                && frames.last().widget.is_some_and(|widget| {
+                && frames.last().address_target().is_some_and(|widget| {
                     widget.enabled && widget.visible && widget.interact_rect.is_positive()
                 })
             {
@@ -282,17 +291,26 @@ impl Frames {
             .get(&egui::ViewportId::ROOT)
             .unwrap()
             .repaint_delay;
-        let widget = self.ctx.viewport(|viewport| {
-            viewport
+        let (widget, activation) = self.ctx.viewport(|viewport| {
+            let widgets: Vec<_> = viewport
                 .prev_pass
                 .widgets
                 .layers()
                 .flat_map(|(_, widgets)| widgets.iter())
-                .find(|widget| widget.id == address_id())
                 .copied()
+                .collect();
+            (
+                widgets
+                    .iter()
+                    .find(|widget| widget.id == address_id())
+                    .copied(),
+                widgets
+                    .iter()
+                    .find(|widget| widget.id == address_activation_id())
+                    .copied(),
+            )
         });
         self.samples.push(RootSample {
-            pass: before,
             repaint,
             input_events,
             // This is the same witness printed by App's tail_repaint event.
@@ -305,7 +323,7 @@ impl Frames {
                 .filter(|field| field.id == address_id())
                 .collect(),
             widget,
-            gates: probe::gates(),
+            activation,
         });
         assert_eq!(
             self.ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT),
@@ -362,7 +380,11 @@ impl Frames {
     }
 
     fn close_with_escape_before_first_click(&mut self, root_focused: bool) -> egui::Pos2 {
-        let before = self.last().widget.expect("address before fullscreen").rect;
+        let before = self
+            .last()
+            .address_target()
+            .expect("address before fullscreen")
+            .rect;
         self.env.open_fullscreen(0, HistoryTrigger::UserChosen);
         self.child = self.env.fullscreen_viewport_id();
         assert_eq!(self.env.viewer_presentation, ViewerPresentation::Fullscreen);
@@ -402,7 +424,7 @@ impl Frames {
         // Disabled, clipped or omitted toolbar geometry is candidate B, not a
         // fixture-readiness failure. Click the visible rect, not the potentially
         // inverted interact_rect, and let the focus assertion expose the result.
-        let click_rect = match last.widget {
+        let click_rect = match last.address_target() {
             Some(widget) => widget.rect,
             None => {
                 eprintln!(
@@ -413,7 +435,7 @@ impl Frames {
         };
         eprintln!(
             "address before open={before:?}, last visible rect={:?}",
-            last.widget.map(|widget| widget.rect)
+            last.address_target().map(|widget| widget.rect)
         );
         assert_ne!(
             last.focused,
@@ -463,6 +485,25 @@ impl Frames {
             "Ctrl+A leaked into grid: {:?}",
             self.last()
         );
+    }
+
+    fn assert_edit_requested(&self) {
+        // §1.999 keeps the input region in the release pass, then draws the
+        // full-path TextEdit next pass. Focus and its input contract must
+        // already be installed before that next App input-owner decision.
+        assert!(self.last().widget.is_none(), "{:?}", self.last());
+        assert!(self.last().activation.is_some(), "{:?}", self.last());
+        assert!(self.env.address_breadcrumb_edit.is_some());
+        assert_eq!(self.last().focused, Some(address_id()), "{:?}", self.last());
+        assert_eq!(egui_ime::focused_text_input(&self.ctx), Some(address_id()));
+        assert!(self.env.checked.is_empty());
+        assert!(self.env.fullscreen_idx.is_none());
+    }
+
+    fn draw_requested_edit(&mut self) {
+        self.assert_edit_requested();
+        self.root(Vec::new());
+        self.assert_focused();
     }
 
     fn assert_ctrl_a_goes_to_address(&mut self) {
@@ -537,7 +578,9 @@ fn addr_click_after_fs_close_a_coalesced_enter_does_not_open_grid() {
             h.last()
         );
         assert!(
-            h.last().widget.is_some_and(|widget| widget.enabled),
+            h.last()
+                .address_target()
+                .is_some_and(|widget| widget.enabled),
             "{:?}",
             h.last()
         );
@@ -552,7 +595,7 @@ fn addr_click_after_fs_close_a_coalesced_ctrl_a_selects_address() {
         let mut events = click(pos);
         events.extend(key_pair(egui::Key::A, windows_ctrl()));
         h.root(events);
-        h.assert_focused();
+        h.draw_requested_edit();
         let cursor = egui::TextEdit::load_state(&h.ctx, address_id())
             .unwrap()
             .cursor
@@ -569,12 +612,14 @@ fn addr_click_after_fs_close_a_coalesced_ctrl_a_selects_address() {
 fn addr_click_after_fs_close_b_first_click_uses_last_idle_toolbar_rect() {
     case(|h| {
         let pos = h.close_with_escape_before_first_click(true);
-        let previous_widget = h.last().widget;
+        let previous_widget = h.last().address_target();
         h.root(click(pos));
-        h.assert_focused();
+        h.assert_edit_requested();
         if let Some(previous) = previous_widget {
-            assert_eq!(h.last().widget.unwrap().rect, previous.rect);
+            assert_eq!(h.last().activation.unwrap().rect, previous.rect);
         }
+        h.draw_requested_edit();
+        assert!(h.last().widget.unwrap().rect.contains(pos));
         h.assert_ctrl_a_goes_to_address();
         h.assert_enter_does_not_open_grid_image();
     });
@@ -589,7 +634,7 @@ fn addr_click_after_fs_close_b_root_focus_gain_and_click_share_a_pass() {
         let mut events = vec![egui::Event::WindowFocused(true)];
         events.extend(click(pos));
         h.root(events);
-        h.assert_focused();
+        h.draw_requested_edit();
         h.assert_ctrl_a_goes_to_address();
     });
 }
@@ -601,7 +646,7 @@ fn addr_click_after_fs_close_b_focus_gain_between_press_and_release() {
         h.root(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
         h.root_focused.set(true);
         h.root(vec![egui::Event::WindowFocused(true), pointer(pos, false)]);
-        h.assert_focused();
+        h.draw_requested_edit();
         h.assert_ctrl_a_goes_to_address();
         h.assert_enter_does_not_open_grid_image();
     });
@@ -612,6 +657,8 @@ fn addr_click_after_fs_close_c_next_root_pass_preserves_clicked_focus() {
     case(|h| {
         let pos = h.close_with_escape_before_first_click(true);
         h.root(click(pos));
+        h.assert_edit_requested();
+        h.root(Vec::new());
         h.assert_focused();
         h.root(Vec::new());
         h.assert_focused();
@@ -621,13 +668,14 @@ fn addr_click_after_fs_close_c_next_root_pass_preserves_clicked_focus() {
 }
 
 #[test]
-fn addr_click_after_fs_close_d_press_then_release_preserve_address_focus() {
+fn addr_click_after_fs_close_d_press_then_release_enters_address_and_preserves_focus() {
     case(|h| {
         let pos = h.close_with_escape_before_first_click(true);
         h.root(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
-        h.assert_focused();
+        assert!(h.env.address_breadcrumb_edit.is_none());
+        assert_ne!(h.last().focused, Some(address_id()));
         h.root(vec![pointer(pos, false)]);
-        h.assert_focused();
+        h.draw_requested_edit();
         h.assert_ctrl_a_goes_to_address();
         h.assert_enter_does_not_open_grid_image();
     });

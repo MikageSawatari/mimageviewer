@@ -462,30 +462,18 @@ fn restore_focus_for_ime_key(
             .is_some_and(|requested_pass| requested_pass.checked_add(1) == Some(pass))
             && may_restore)
     {
-        response.request_focus();
-    }
-
-    if ctx.memory(|memory| memory.has_focus(response.id)) {
-        ctx.memory_mut(|memory| {
-            memory.set_focus_lock_filter(
-                response.id,
-                egui::EventFilter {
-                    horizontal_arrows: true,
-                    vertical_arrows: true,
-                    ..Default::default()
-                },
-            );
-        });
+        acquire_singleline_focus(ctx, response.id);
     }
 
     let restored = response.lost_focus() && may_restore;
     if restored {
-        response.request_focus();
+        acquire_singleline_focus(ctx, response.id);
         ctx.data_mut(|data| data.insert_temp(retry_id, pass));
         ctx.request_repaint();
     }
 
     if ctx.memory(|memory| memory.has_focus(response.id)) || restored {
+        lock_singleline_arrows(ctx, response.id);
         remember_text_focus(ctx, response.id, diagnostic_key_policy);
     } else if response.lost_focus() {
         forget_text_focus(ctx, response.id);
@@ -501,13 +489,53 @@ pub fn activate_reserved_focus(ui: &egui::Ui, id: egui::Id) -> bool {
     if !ui.is_enabled() || !ui.input(|input| input.focused) {
         return false;
     }
-    ui.memory_mut(|memory| {
-        // begin_pass may already have interpreted the reserved arrow as focus
-        // navigation. It belongs to this editor rather than another widget.
-        memory.move_focus(egui::FocusDirection::None);
-        memory.request_focus(id);
-    });
+    acquire_singleline_focus(ui.ctx(), id);
     true
+}
+
+fn lock_singleline_arrows(ctx: &egui::Context, id: egui::Id) {
+    ctx.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            id,
+            egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
+}
+
+/// Apply an accepted focus request after a helper-managed field's layout is known.
+/// Install the arrow filter atomically with focus: set_focus_lock_filter requires
+/// focus in the previous pass and cannot lock a release-time acquisition yet.
+/// Keep the viewport focus contract and cursor state without a settling pass.
+pub fn request_singleline_focus(response: &egui::Response) {
+    request_singleline_focus_id(&response.ctx, response.id);
+}
+
+/// Reserve focus and text-input ownership before the editor is drawn next pass.
+/// The same contract is used for release-time activation of a compound field.
+pub fn request_singleline_focus_id(ctx: &egui::Context, id: egui::Id) {
+    acquire_singleline_focus(ctx, id);
+    remember_text_focus(ctx, id, TextInputDiagnosticKeyPolicy::Standard);
+}
+
+fn acquire_singleline_focus(ctx: &egui::Context, id: egui::Id) {
+    ctx.memory_mut(|memory| {
+        // begin_pass may already have interpreted this editor's arrow as focus
+        // navigation. Cancel that move and lock the next pass atomically, even
+        // when the field did not own focus at the start of this pass.
+        memory.move_focus(egui::FocusDirection::None);
+        memory.request_focus_with_filter(
+            id,
+            egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
 }
 
 pub fn show_singleline<'text>(

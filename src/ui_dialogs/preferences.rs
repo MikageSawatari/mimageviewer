@@ -85,6 +85,14 @@ pub fn draw_notification_duration_snapshot_fixture(
 }
 
 #[doc(hidden)]
+pub fn draw_top_bar_name_display_snapshot_fixture(
+    ui: &mut egui::Ui,
+    mut value: crate::settings::TopBarNameDisplay,
+) {
+    pages::draw_top_bar_name_display_setting(ui, &mut value);
+}
+
+#[doc(hidden)]
 pub fn draw_app_icon_color_settings_snapshot_fixture(
     ui: &mut egui::Ui,
     mut selected: crate::settings::AppIconColor,
@@ -1433,7 +1441,7 @@ pub(crate) struct PreferencesState {
     pub(crate) browser_integration_view: crate::browser_integration::View,
     pub(crate) browser_integration_action: Option<crate::browser_integration::Action>,
     pub clipboard_capture_default_output_dir: Option<PathBuf>,
-    pub clipboard_capture_folder_task:
+    clipboard_capture_folder_task:
         Option<mpsc::Receiver<Result<ClipboardCaptureFolderResult, String>>>,
     pub clipboard_capture_folder_message: Option<String>,
     pub clipboard_capture_startup_failed: bool,
@@ -3163,7 +3171,7 @@ impl App {
 
     /// Install a same-frame commit draft without querying display-only state.
     /// The caller must admit the request before installing it, then call
-    /// `apply_preferences_dialog` before returning to the UI loop.
+    /// `commit_preferences_dialog` before returning to the UI loop.
     pub(crate) fn install_headless_preferences_state(&mut self, candidate: Settings) {
         debug_assert!(self.pref_state.is_none());
         let mut state = self.preferences_commit_state();
@@ -3241,7 +3249,27 @@ impl App {
         self.show_preferences = true;
     }
 
+    pub(crate) fn admit_global_settings_commit(&self) -> bool {
+        // Check admission under Remote's session lock, but commit outside it.
+        // Admission through commit is synchronous on the UI thread. In production,
+        // only service_remote_session_requests on that thread calls finish_acquire,
+        // so RemoteActive cannot begin between this check and the commit.
+        self.remote_session_handle()
+            .is_none_or(|session| session.with_local_composition_admission(|| ()).is_ok())
+    }
+
     pub(crate) fn apply_preferences_dialog(&mut self, ctx: &egui::Context) {
+        if !self.admit_global_settings_commit() {
+            self.show_feedback_warning("mIV Remote の使用中は設定を変更できません".into());
+            return;
+        }
+        self.commit_preferences_dialog(ctx);
+    }
+
+    /// Commit a draft already admitted on the UI thread, without returning to
+    /// the UI loop between admission and commit. UI entry points use
+    /// `apply_preferences_dialog` to admit the request first.
+    pub(crate) fn commit_preferences_dialog(&mut self, ctx: &egui::Context) {
         if self.agent_registration_dialog_open() {
             return;
         }
@@ -8727,6 +8755,111 @@ mod tests {
     }
 
     #[test]
+    fn thumb_image_names_preferences_toggle_ok_saves_and_cancel_preserves_grid_style() {
+        use crate::thumb_overlay_layout::ThumbnailNameStyle;
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = preferences_view_harness(PreferencesPage::Thumbnail);
+        assert!(!ThumbnailNameStyle::from_settings(&harness.state().settings).include_image_names);
+        let generation = harness.state().items_generation;
+        harness
+            .get_by_label("画像のファイル名を表示する")
+            .scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("画像のファイル名を表示する").click();
+        harness.run_steps(3);
+        assert!(harness.state().preferences_dialog_has_unsaved_changes());
+        assert!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .thumb_show_image_names
+        );
+        assert!(!harness.state().settings.thumb_show_image_names);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(harness.state().settings.thumb_show_image_names);
+        assert_eq!(harness.state().items_generation, generation);
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        assert!(db.load_into_settings().unwrap().thumb_show_image_names);
+
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let layout = crate::app::layout_cell_overlays(
+                ui.painter(),
+                egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(240.0, 180.0)),
+                Default::default(),
+                0,
+                &crate::grid_item::GridItem::Image("photos/sakura.png".into()),
+                &crate::grid_item::ThumbnailState::Pending,
+                &[],
+                None,
+                None,
+                false,
+                crate::settings::VideoThumbnailIndicator::default(),
+                crate::settings::AudioThumbnailIndicator::default(),
+                false,
+                None,
+                None,
+                None,
+                false,
+                ThumbnailNameStyle::from_settings(&harness.state().settings),
+                false,
+                false,
+            );
+            assert_eq!(layout.bottom_left.filename.unwrap().text, "sakura.png");
+        });
+        drop(crate::test_ui::headless_paint_output(output));
+
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Thumbnail);
+        harness.run_steps(3);
+        harness
+            .get_by_label("画像のファイル名を表示する")
+            .scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("画像のファイル名を表示する").click();
+        harness.run_steps(3);
+        assert!(
+            !harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .thumb_show_image_names
+        );
+        harness.get_by_label("キャンセル").click();
+        harness.run_steps(3);
+        harness.get_by_label("破棄して閉じる").click();
+        harness.run_steps(3);
+        assert!(ThumbnailNameStyle::from_settings(&harness.state().settings).include_image_names);
+        assert!(db.load_into_settings().unwrap().thumb_show_image_names);
+        assert_eq!(harness.state().items_generation, generation);
+
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Thumbnail);
+        harness.run_steps(3);
+        harness
+            .get_by_label("画像のファイル名を表示する")
+            .scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("画像のファイル名を表示する").click();
+        harness.run_steps(3);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(!harness.state().settings.thumb_show_image_names);
+        assert!(!db.load_into_settings().unwrap().thumb_show_image_names);
+        assert_eq!(harness.state().items_generation, generation);
+    }
+
+    #[test]
     fn thumb_name_width_preferences_ok_reaches_grid_layout_and_cancel_preserves_it() {
         use crate::thumb_overlay_layout::ThumbnailNameStyle;
         use egui_kittest::kittest::Queryable;
@@ -8796,6 +8929,160 @@ mod tests {
         harness.run_steps(3);
         assert!(harness.state().settings.thumb_name_prioritize_width);
         assert!(db.load_into_settings().unwrap().thumb_name_prioritize_width);
+    }
+
+    #[test]
+    fn top_bar_name_display_preferences_narrow_rows_keep_label_and_combo_single_line() {
+        use egui_kittest::kittest::Queryable;
+        // The first width is the intentionally narrower snapshot stress case. The
+        // second mirrors the minimum Window's pane, margins and solid scrollbar.
+        for width in [300.0, PREFERENCES_MIN_WIDTH - 180.0 - 8.0] {
+            for &mode in crate::settings::TopBarNameDisplay::all() {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(width, 220.0))
+                    .build_ui_state(|root_ui, value| {
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            egui::CentralPanel::default()
+                                .frame(egui::Frame::window(root_ui.style()))
+                                .show(root_ui, |ui| {
+                                    ui.spacing_mut().scroll = pref_panel_scroll_style();
+                                    egui::ScrollArea::vertical()
+                                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            pages::draw_top_bar_name_display_setting(ui, value);
+                                            ui.separator();
+                                            let reference = egui::ComboBox::from_id_salt("top_bar_single_line_reference")
+                                                .selected_text("標準")
+                                                .show_ui(ui, |_| {});
+                                            crate::ui_helpers::set_accessibility_label(&reference.response, "1 行のコンボの高さの基準");
+                                        });
+                                });
+                        });
+                    }, mode);
+                harness.run_steps(3);
+                let label = harness
+                    .get_by_role_and_label(egui::accesskit::Role::Label, "上部バーの名前表示")
+                    .rect();
+                let combo = harness
+                    .get_by_role_and_label(egui::accesskit::Role::ComboBox, "上部バーの名前表示")
+                    .rect();
+                let reference = harness
+                    .get_by_role_and_label(
+                        egui::accesskit::Role::ComboBox,
+                        "1 行のコンボの高さの基準",
+                    )
+                    .rect();
+                assert!(
+                    label.height() <= reference.height() + 1.0,
+                    "width={width} mode={mode:?} label={label:?} reference={reference:?}"
+                );
+                assert!(
+                    (combo.height() - reference.height()).abs() <= 1.0,
+                    "width={width} mode={mode:?} combo={combo:?} reference={reference:?}"
+                );
+                assert!(label.left() >= 0.0 && label.right() <= width, "{label:?}");
+                assert!(combo.left() >= 0.0 && combo.right() <= width, "{combo:?}");
+                assert!(!label.intersects(combo), "label={label:?} combo={combo:?}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn top_bar_name_display_preferences_ok_updates_bar_cancel_preserves_and_db_roundtrips() {
+        // Keep the headless immediate renderer local to a disposable test thread.
+        std::thread::spawn(|| {
+            use crate::settings::TopBarNameDisplay;
+            use crate::ui_fullscreen::top_bar_name_tests::TopBarNameViewer;
+            use egui_kittest::kittest::Queryable;
+            let _input = crate::key_input::lock_test_input();
+            let viewer = TopBarNameViewer::new();
+            let mut app = crate::app::setup_app_for_test();
+            viewer.seed(&mut app, true);
+            let initial = viewer.frame(&mut app, vec![]);
+            TopBarNameViewer::assert_name(
+                &initial,
+                TopBarNameViewer::FULL,
+                TopBarNameViewer::SHORT,
+            );
+            let generation = app.items_generation;
+            let mut harness =
+                preferences_view_harness_from_app(PreferencesPage::SpreadMode, false, app);
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "上部バーの名前表示")
+                .click();
+            harness.run_steps(3);
+            harness.get_by_label("ファイル名のみ").click();
+            harness.run_steps(3);
+            assert_eq!(
+                harness.state().settings.top_bar_name_display,
+                TopBarNameDisplay::FullPath
+            );
+            harness.get_by_label("  OK  ").click();
+            harness.run_steps(3);
+            assert!(!harness.state().show_preferences);
+            assert_eq!(
+                harness.state().settings.top_bar_name_display,
+                TopBarNameDisplay::FileNameOnly
+            );
+            let committed = viewer.frame(harness.state_mut(), vec![]);
+            TopBarNameViewer::assert_name(
+                &committed,
+                TopBarNameViewer::SHORT,
+                TopBarNameViewer::FULL,
+            );
+            let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+            assert_eq!(
+                db.load_into_settings().unwrap().top_bar_name_display,
+                TopBarNameDisplay::FileNameOnly
+            );
+            harness
+                .state_mut()
+                .open_preferences_page(PreferencesPage::SpreadMode);
+            harness.run_steps(3);
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "上部バーの名前表示")
+                .click();
+            harness.run_steps(3);
+            // Cancel an edit that would visibly change this window's bar if applied.
+            harness.get_by_label("フルパス").click();
+            harness.run_steps(3);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .top_bar_name_display,
+                TopBarNameDisplay::FullPath
+            );
+            harness.get_by_label("キャンセル").click();
+            harness.run_steps(3);
+            harness.get_by_label("破棄して閉じる").click();
+            harness.run_steps(3);
+            assert!(!harness.state().show_preferences);
+            assert_eq!(
+                harness.state().settings.top_bar_name_display,
+                TopBarNameDisplay::FileNameOnly
+            );
+            let cancelled = viewer.frame(harness.state_mut(), vec![]);
+            TopBarNameViewer::assert_name(
+                &cancelled,
+                TopBarNameViewer::SHORT,
+                TopBarNameViewer::FULL,
+            );
+            assert_eq!(
+                db.load_into_settings().unwrap().top_bar_name_display,
+                TopBarNameDisplay::FileNameOnly
+            );
+            assert_eq!(harness.state().items_generation, generation);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -10837,6 +11124,14 @@ mod tests {
                 ..crate::external_tool::ExternalTool::defaults_for_viewing()
             })
             .collect();
+        preferences_view_harness_from_app(page, measure_combo, app)
+    }
+
+    fn preferences_view_harness_from_app(
+        page: PreferencesPage,
+        measure_combo: bool,
+        mut app: crate::app::AppTestEnvForTest,
+    ) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
         app.open_preferences_page(page);
         let mut harness = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)

@@ -87,7 +87,8 @@ pub(crate) enum ViewerBookComposition {
     Automatic,
     Ignored {
         scope: BookScopeKey,
-        source: BookCompositionSource,
+        // Keep the installed EPUB generation read lease until this view retires.
+        _source: BookCompositionSource,
         generation: u64,
     },
     Preparing {
@@ -458,6 +459,7 @@ impl App {
         projection.prepared_rotations.get(&key).copied()
     }
 
+    #[cfg(test)]
     pub(crate) fn canonical_raw_book_page(&self, index: usize) -> usize {
         self.retained_composed_projection()
             .and_then(|projection| projection.canonical_raw_index_for_projected(index))
@@ -1453,7 +1455,7 @@ impl App {
         self.book_composition = if matches!(origin, ProjectionOrigin::IgnoreThisOpen { .. }) {
             ViewerBookComposition::Ignored {
                 scope,
-                source,
+                _source: source,
                 generation: self.items_generation,
             }
         } else {

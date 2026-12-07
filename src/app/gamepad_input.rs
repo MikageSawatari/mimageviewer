@@ -3331,6 +3331,7 @@ impl App {
         request_ring_overlay_repaint_after(ctx, mouse_flick_guide_delay());
     }
 
+    #[cfg(test)]
     pub(crate) fn update_mouse_ring_flick(
         &mut self,
         ctx: &egui::Context,
@@ -3582,6 +3583,7 @@ impl App {
         request_ring_overlay_repaint_after(ctx, mouse_flick_guide_delay());
     }
 
+    #[cfg(test)]
     pub(crate) fn update_mouse_gesture(
         &mut self,
         ctx: &egui::Context,
@@ -4872,6 +4874,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn dispatch_gamepad_button_with_operation(
         &mut self,
         ctx: &egui::Context,
@@ -6167,7 +6170,8 @@ impl App {
                 "gamepad_smart_folder_nav",
                 Some(&format!("definition_id={definition_id}")),
             );
-            self.open_smart_folder_staged(definition_id, false);
+            let cause = self.smart_folder_selection_auto_aspect_reset_cause(definition_id);
+            self.open_smart_folder_staged_with_cause(definition_id, false, cause);
             ctx.request_repaint();
         }
         None
@@ -7805,6 +7809,13 @@ impl App {
             .find(|receipt| receipt.key == key)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the picker undo commit lifecycle entry; production commits through commit_live_picker_undo_with_origin using its captured origin"
+        )
+    )]
     pub(crate) fn commit_live_picker_undo(
         &mut self,
         item_changes: Vec<RatingChange>,
@@ -8308,6 +8319,7 @@ impl App {
         self.trigger_gamepad_ring_action(ctx, direction)
     }
 
+    #[cfg(test)]
     pub(crate) fn trigger_ring_shortcut_action(
         &mut self,
         ctx: &egui::Context,
@@ -8343,16 +8355,6 @@ impl App {
 
     pub(crate) fn current_ring_shortcut_context(&self) -> RingShortcutContext {
         self.ring_shortcut_context_for_surface(self.current_input_surface())
-    }
-
-    pub(crate) fn apply_mouse_back_forward_button(
-        &mut self,
-        ctx: &egui::Context,
-        forward: bool,
-        surface: crate::app::ActionSurface,
-        source: &'static str,
-    ) -> Option<AddressBarNav> {
-        self.apply_mouse_back_forward_button_with_repeat(ctx, forward, surface, source, false)
     }
 
     pub(crate) fn apply_mouse_back_forward_button_with_repeat(
@@ -8876,6 +8878,7 @@ impl App {
         self.apply_ring_action_in_phase(ctx, context, action, source, RingScriptPhase::DrawOwned)
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_ring_action_before_fullscreen_render(
         &mut self,
         ctx: &egui::Context,
@@ -8913,7 +8916,7 @@ impl App {
         {
             match &action {
                 RingActionId::ImageToggleMetadata => {
-                    self.toggle_depth_panel();
+                    self.toggle_depth_panel(ctx);
                     ctx.request_repaint();
                     return None;
                 }
@@ -10656,11 +10659,12 @@ impl App {
                 } else {
                     self.capture_main_folder_list_order(idx);
                     let owner = self.main_grid_archive_open_owner(idx, &path);
-                    let _outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                    let _outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
                         path,
                         auto_fs,
                         owner,
                         crate::app::StartupListIntent::container_open(auto_fs),
+                        crate::app::PhysicalSourceKind::ContainerFile,
                     );
                 }
                 None
@@ -12113,6 +12117,111 @@ mod tests {
     };
 
     #[test]
+    fn auto_aspect_gamepad_start_accept_keeps_same_root_guard_and_other_root_navigation() {
+        use crate::gamepad::PadButton;
+        use crate::ring_shortcut::GamepadFavoritePickerTab;
+        use crate::settings::{SmartFolderDefinition, SmartFolderRule, ThumbAspect};
+        use std::time::{Duration, Instant};
+
+        fn settle(app: &mut crate::app::App, ctx: &egui::Context, id: uuid::Uuid) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                app.poll_sidecar_restore(ctx);
+                app.poll_smart_folder(ctx);
+                if !app.smart_folder_busy() && !app.sidecar_restore_active() {
+                    assert!(app.items_are_smart_folder_view);
+                    assert_eq!(app.current_smart_folder_id, Some(id));
+                    assert_eq!(app.items.len(), 1);
+                    return;
+                }
+                assert!(Instant::now() < deadline, "Smart root did not settle");
+                std::thread::yield_now();
+            }
+        }
+
+        fn press(app: &mut crate::app::App, ctx: &egui::Context, button: PadButton) {
+            // Real button dispatch, excluding only the native foreground/device polling gate.
+            assert!(
+                app.dispatch_gamepad_button(
+                    ctx,
+                    super::PadAction {
+                        operation_id: super::PadOperationId::unassigned(),
+                        button,
+                        kind: super::PadActionKind::Press,
+                    }
+                )
+                .is_none()
+            );
+        }
+
+        for other_definition in [false, true] {
+            let mut env = crate::app::setup_app_for_test();
+            env.settings.thumb_aspect_auto = true;
+            env.auto_aspect_cache_db = None;
+            let mut definitions = Vec::new();
+            for index in 0..2 {
+                let source = env.tmp.path().join(format!("smart-pad-{index}"));
+                std::fs::create_dir(&source).unwrap();
+                image::RgbImage::new(2, 3)
+                    .save(source.join("page.png"))
+                    .unwrap();
+                let mut definition = SmartFolderDefinition::new(format!("Pad {index}"));
+                definition
+                    .rules
+                    .push(SmartFolderRule::new(source, true, Default::default()));
+                definitions.push(definition);
+            }
+            let first = definitions[0].id;
+            let target = definitions[usize::from(other_definition)].id;
+            env.settings.smart_folders = definitions;
+            let ctx = egui::Context::default();
+            env.open_smart_folder_from_navigation(first, false);
+            settle(&mut env, &ctx, first);
+            let started = Instant::now() - Duration::from_secs(2);
+            env.auto_aspect.generation_started_at = Some(started);
+            env.last_input_at = Some(Instant::now());
+            let generation = env.items_generation;
+
+            press(&mut env, &ctx, PadButton::Start);
+            let picker = env.gamepad_favorite_picker.as_ref().unwrap();
+            assert_eq!(picker.tab, GamepadFavoritePickerTab::SmartFolders);
+            assert_eq!(picker.smart_folders.selected, 0);
+            if other_definition {
+                press(&mut env, &ctx, PadButton::DPadDown);
+            }
+            let accept_input = Instant::now();
+            press(&mut env, &ctx, PadButton::South);
+            assert!(env.gamepad_favorite_picker.is_none());
+            assert!(env.last_input_at.unwrap() >= accept_input);
+            settle(&mut env, &ctx, target);
+            assert_ne!(env.items_generation, generation);
+            assert_eq!(env.auto_aspect.items_generation, env.items_generation);
+            if other_definition {
+                assert!(env.auto_aspect.generation_started_at.unwrap() >= accept_input);
+            } else {
+                assert_eq!(env.auto_aspect.generation_started_at, Some(started));
+                // Keep the accepted input young independently of worker duration.
+                env.last_input_at = Some(Instant::now());
+            }
+            env.auto_aspect.reset_decision_only();
+            env.auto_aspect.samples.clear();
+            env.auto_aspect.samples.insert(0, 1.5);
+            env.thumbnails
+                .fill(crate::grid_item::ThumbnailState::Failed);
+            env.maybe_apply_auto_aspect(false);
+            if other_definition {
+                assert_eq!(env.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+            } else {
+                assert_eq!(env.auto_aspect.current, None);
+                assert!(env.auto_aspect.streak.is_none());
+                env.last_input_at = Some(Instant::now() - Duration::from_millis(510));
+                env.maybe_apply_auto_aspect(false);
+                assert_eq!(env.auto_aspect.current, Some(ThumbAspect::Portrait2x3));
+            }
+        }
+    }
+
+    #[test]
     fn location_jump_key_ring_and_gamepad_picker_transport_targets_during_search() {
         use crate::keymap::KeyAction;
         use crate::ring_shortcut::{
@@ -13113,8 +13222,8 @@ mod tests {
     }
     use super::{
         GamepadFrameBatch, Instant, MouseMiddleInputSample, POST_FILTER_GROUPS, PadDir,
-        RingPickerRatingTarget, RingPickerRowId, continuous_reading_stick_axis, cycle_rating,
-        cycle_video_playback_speed, gamepad_grid_nav_target_pos, gamepad_text_input_active,
+        RingPickerRowId, continuous_reading_stick_axis, cycle_rating, cycle_video_playback_speed,
+        gamepad_grid_nav_target_pos, gamepad_text_input_active,
         initial_gamepad_favorite_picker_tab, mark_picker_dirty,
         mouse_button_action_blocked_by_edit_mode, mouse_flick_direction, picker_rows_for_context,
         post_filter_group_index, post_filter_item_index_in_group, rating_label,
@@ -13990,7 +14099,7 @@ mod tests {
     }
 
     use crate::app::ActionSurface;
-    use crate::gamepad::{GamepadInputState, PadButton, PadEvent, foreground_app_hwnd};
+    use crate::gamepad::{GamepadInputState, PadButton, PadEvent};
     use crate::ring_shortcut::{
         GamepadFavoritePickerState, GamepadFavoritePickerTab, GamepadListCursor,
         MOUSE_FLICK_MOVE_THRESHOLD_PX, MOUSE_FLICK_NEUTRAL_RADIUS_PX, MouseFlickState,

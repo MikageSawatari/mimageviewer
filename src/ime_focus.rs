@@ -139,6 +139,7 @@ fn diagnostic_owner_phase(owner: Option<crate::keyboard_input::KeyboardOwner>) -
             crate::keyboard_input::TextInputPhase::ImeComposing => "ImeComposing",
         },
         Some(crate::keyboard_input::KeyboardOwner::Modal) => "Modal",
+        Some(crate::keyboard_input::KeyboardOwner::MainPopup { .. }) => "MainPopup",
         Some(crate::keyboard_input::KeyboardOwner::FocusedUi { .. }) => "FocusedUi",
         Some(crate::keyboard_input::KeyboardOwner::ApplicationShortcut { .. }) => {
             "ApplicationShortcut"
@@ -512,6 +513,20 @@ pub(crate) fn show_singleline<'text>(
     typing_probe::field(&output.response, std::panic::Location::caller());
     observe_helper_widget(ui.ctx(), output.response.id);
     output
+}
+
+/// Focus an already-drawn helper-managed field after accepting a layout-based click.
+pub(crate) fn request_singleline_focus(response: &egui::Response) {
+    begin_pass_diagnostics(&response.ctx);
+    egui_ime::request_singleline_focus(response);
+    observe_helper_widget(&response.ctx, response.id);
+}
+
+/// Register the same text-input contract when activation precedes editor layout.
+pub(crate) fn request_singleline_focus_id(ctx: &egui::Context, id: egui::Id) {
+    begin_pass_diagnostics(ctx);
+    egui_ime::request_singleline_focus_id(ctx, id);
+    observe_helper_widget(ctx, id);
 }
 
 /// Transfer the already-admitted pending owner to the helper's actual focus.
@@ -1356,6 +1371,12 @@ mod tests {
     }
 
     const RAW_TEXT_EDIT_EXEMPTIONS: &[RawTextEditExemption] = &[
+        RawTextEditExemption {
+            path: "src/ui_dialogs/name_part.rs",
+            line_anchor: "singleline(&mut name)",
+            expected_occurrences: 1,
+            reason: "読み取り専用・文字入力なし",
+        },
         RawTextEditExemption {
             path: "src/egui_focus_policy.rs",
             line_anchor: "singleline(first)",

@@ -6,6 +6,11 @@ use crate::search_request::{SearchRequest, item_search_name};
 use crate::ui_pinned_search::PinnedSearchKind as Kind;
 
 impl App {
+    #[cfg(test)]
+    pub(crate) fn handle_name_part_keys_for_test(&mut self, ctx: &egui::Context) -> bool {
+        self.handle_keyboard(ctx).is_some()
+    }
+
     /// The existing shortcut conjunctions, shared without broadening their admission.
     /// `main_viewer_blocked` is the main UI checkpoint's existing viewer/modal snapshot.
     pub(crate) fn search_shortcut_availability(
@@ -168,6 +173,15 @@ impl App {
                 }
                 return true;
             }
+        }
+        if self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::GridUseNamePart)
+        {
+            if let Some(index) = self.selected.filter(|_| !query.is_empty()) {
+                self.open_name_part_dialog(ctx, index);
+            }
+            return true;
         }
         false
     }

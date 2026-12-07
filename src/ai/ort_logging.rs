@@ -207,12 +207,10 @@ mod gpu_tests {
             crate::log_writer::test_support::writer(directory.path(), 4096, 4 * 1024 * 1024);
         crate::log_writer::test_support::install_global(&writer);
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let environment = ort::init_from(root.join("vendor/ort/onnxruntime.dll"))
-            .expect("vendor ORT DLL")
-            .with_telemetry(false)
-            .with_logger(logger())
-            .build()
-            .expect("vendor ORT environment");
+        let environment = super::super::build_ort_environment(
+            ort::init_from(root.join("vendor/ort/onnxruntime.dll")).expect("vendor ORT DLL"),
+        )
+        .expect("vendor ORT environment");
         environment.set_log_level(LogLevel::Warning);
         let model = root.join("vendor/models/realesrgan_x4plus_anime_6b.onnx");
         let runtime = super::super::AiRuntime::empty_for_test();

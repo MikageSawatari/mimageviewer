@@ -83,7 +83,7 @@ fn slideshow_regression_expired_outgoing_deadline_turns_and_preserves_full_displ
             app.thumbnails = (0..4).map(|_| ThumbnailState::Pending).collect();
             let viewport = app.page_turn_destination().viewport;
             frame(&ctx, viewport, vec![], |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
                 draw_and_sync(&mut app, ui, ctx);
             });
             app.slideshow_playing = true;
@@ -102,7 +102,7 @@ fn slideshow_regression_expired_outgoing_deadline_turns_and_preserves_full_displ
                 vec![]
             };
             frame(&ctx, viewport, events, |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
                 if manual {
                     let state = app.prepare_fullscreen_state(ctx, 0, FsPageTurnDecision::normal());
                     let mut operation = None;
@@ -145,13 +145,13 @@ fn slideshow_regression_expired_outgoing_deadline_turns_and_preserves_full_displ
             };
             assert_eq!(tracker.status(), SubmissionStatus::Started);
             frame(&ctx, viewport, vec![], |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
                 assert!(draw_and_sync(&mut app, ui, ctx).curl);
                 assert_eq!(app.slideshow_anchor_idx, None);
             });
             motion_clock.set(accepted_at + Duration::from_millis(2601));
             frame(&ctx, viewport, vec![], |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
                 assert!(!draw_and_sync(&mut app, ui, ctx).curl);
                 assert_eq!(
                     app.slideshow_anchor_idx, None,
@@ -161,7 +161,7 @@ fn slideshow_regression_expired_outgoing_deadline_turns_and_preserves_full_displ
             assert_eq!(tracker.status(), SubmissionStatus::Finished);
             let before = Instant::now();
             frame(&ctx, viewport, vec![], |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
                 assert!(!draw_and_sync(&mut app, ui, ctx).curl);
                 assert_eq!(app.slideshow_anchor_idx, Some(target));
             });
@@ -207,7 +207,7 @@ fn slideshow_regression_short_interval_and_disabled_animation_keep_flat_cadence(
         app.slideshow_next_at = Instant::now();
         let before = Instant::now();
         frame(&ctx, viewport, vec![], |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             app.advance_slideshow(ctx, 0);
             assert!(!draw_and_sync(&mut app, ui, ctx).curl);
             assert_eq!(app.slideshow_anchor_idx, Some(1));

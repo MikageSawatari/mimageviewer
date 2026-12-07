@@ -401,6 +401,7 @@ impl SelectionSnapshot {
 pub(crate) enum SelectionEvent {
     OpenCaptureSelection(Arc<SelectionSnapshot>),
     ManualSaved {
+        #[cfg(test)]
         path: PathBuf,
         metadata_error: Option<String>,
     },
@@ -418,6 +419,7 @@ fn capture_manual_content(
             let saved =
                 data::save_image_in_folder(&image, &destination, &data::CaptureTimestamp::now())?;
             Ok(SelectionEvent::ManualSaved {
+                #[cfg(test)]
                 path: saved.path,
                 metadata_error: saved.metadata_error,
             })

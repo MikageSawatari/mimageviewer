@@ -2,6 +2,66 @@ use super::*;
 use image::Rgb;
 
 #[test]
+fn panel_edges_centers_single_sharp_boundary_on_either_side() {
+    // One sharp seam supports seven columns. Previously the rightmost one
+    // won, moving both a left-side and a right-side seam three columns right.
+    for boundary in [180, 332] {
+        let image = RgbImage::from_fn(512, 256, |x, _| {
+            Rgb([if x < boundary { 20 } else { 200 }; 3])
+        });
+        assert_eq!(
+            panel_edges(&Raster::from_image(&image)),
+            vec![0, boundary as usize, 512],
+            "boundary={boundary}"
+        );
+    }
+}
+
+#[test]
+fn panel_edges_centers_two_boundaries_without_changing_spine_width() {
+    let image = RgbImage::from_fn(512, 256, |x, _| {
+        Rgb([if (240..264).contains(&x) { 20 } else { 200 }; 3])
+    });
+    let edges = panel_edges(&Raster::from_image(&image));
+    assert_eq!(edges, vec![0, 240, 264, 512]);
+    assert_eq!(edges[2] - edges[1], 24);
+}
+
+#[test]
+fn panel_edges_even_plateau_rounds_to_left_center() {
+    // Half the rows change at 180, the others at 181. Only columns 178..=183
+    // have full-height support, so the two central columns are 180 and 181.
+    let image = RgbImage::from_fn(512, 256, |x, y| {
+        let boundary = if y < 128 { 180 } else { 181 };
+        Rgb([if x < boundary { 20 } else { 200 }; 3])
+    });
+    assert_eq!(panel_edges(&Raster::from_image(&image)), vec![0, 180, 512]);
+}
+
+#[test]
+fn panel_edges_keeps_rightmost_disjoint_tied_plateau() {
+    // Separate equal-support runs 97..=103 and 108..=114 compete within the
+    // 20-column minimum gap. The right-hand run must still win.
+    let image = RgbImage::from_fn(1000, 256, |x, _| {
+        Rgb([if (100..111).contains(&x) { 20 } else { 200 }; 3])
+    });
+    assert_eq!(panel_edges(&Raster::from_image(&image)), vec![0, 111, 1000]);
+}
+
+#[test]
+fn panel_edges_keeps_stronger_plateau_ahead_of_rightmost() {
+    let image = RgbImage::from_fn(1000, 256, |x, y| {
+        // The left seam has 256 supporting rows, the right one 231 (>=90%).
+        Rgb([if x < 100 || (x >= 111 && y < 231) {
+            200
+        } else {
+            20
+        }; 3])
+    });
+    assert_eq!(panel_edges(&Raster::from_image(&image)), vec![0, 100, 1000]);
+}
+
+#[test]
 fn production_layout_fallback_accepts_every_structural_decline_and_preserves_guards() {
     let image = RgbImage::new(392, 200);
     let apply = |reason| {
@@ -344,10 +404,12 @@ fn native_analysis_preserves_ink_variance_colorfulness_and_panel_strength() {
     let native = Raster::from_image(&image);
     let analysis = Raster::from_image(&raster);
     assert_eq!(panel_edges(&analysis), panel_edges(&native));
-    assert_eq!(panel_edges(&analysis), vec![0, 67, 73, 246, 252, 300]);
+    // Each seven-column plateau now contributes its center, rather than two
+    // artificial edges six columns apart around the actual seam.
+    assert_eq!(panel_edges(&analysis), vec![0, 70, 249, 300]);
     let native_features = Features::new(&native);
     let analysis_features = Features::new(&analysis);
-    for (left, right) in [(0, 67), (67, 73), (73, 246), (246, 252), (252, 300)] {
+    for (left, right) in [(0, 70), (70, 249), (249, 300)] {
         assert_eq!(
             analysis_features.ink(left, right),
             native_features.ink(left, right)
@@ -385,7 +447,9 @@ fn smoothing_native_rows_would_manufacture_an_accepted_front_cover() {
         )
         .expect("the old kernel manufactures flat panels and accepts this art")
         .values(),
-        [223_333, 0, 820_000, 1_000_000]
+        // The same false crop remains accepted by the smoothing kernel, but
+        // its boundaries now use the actual seams at 70 and 249 (not 67/246).
+        [233_333, 0, 830_000, 1_000_000]
     );
     let raster = analysis_raster(&DynamicImage::ImageRgb8(image));
     assert_eq!(

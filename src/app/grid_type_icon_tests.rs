@@ -1,5 +1,5 @@
 use super::*;
-use crate::thumb_overlay_layout::{BadgeKind, ThumbnailNameStyle};
+use crate::thumb_overlay_layout::ThumbnailNameStyle;
 
 fn items() -> Vec<(&'static str, GridItem)> {
     use crate::archive_converter::ArchiveFormat;
@@ -250,6 +250,7 @@ fn draw(ui: &mut egui::Ui, p: Preview) {
                             font_scale: p.font,
                             max_lines: p.lines,
                             prioritize_width: p.prioritize,
+                            include_image_names: false,
                         },
                         p.show_type_icon,
                         is_cut,

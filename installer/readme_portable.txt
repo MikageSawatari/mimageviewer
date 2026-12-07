@@ -1,5 +1,5 @@
 ﻿================================================================
- mImageViewer (エムイメージビューワー) ポータブル版 Version 5.13.0
+ mImageViewer (エムイメージビューワー) ポータブル版 Version 5.14.0
 ================================================================
 
 Windows 向け 高速サムネイル画像ビューワー（ポータブル版）
@@ -76,12 +76,15 @@ Windows 向け 高速サムネイル画像ビューワー（ポータブル版�
   mimageviewer-epub-pdf.exe       EPUB 変換用プログラム
   mimageviewer-mcp.exe            AI アプリとの連携用プログラム
   *.dll                           動画再生 / PDF / AI 用ライブラリ
+  DirectML.dll                   AI 処理用の DirectML (Microsoft 公式)
   mimageviewer-susie32.exe        Susie プラグイン用 32bit ワーカー
   mimageviewer-vst3-host.exe      VST3 プラグイン用プログラム
   effetune\                       音響調整 (mIV Sound) 用ファイル
   vcrt\                           VST3 用ランタイム
   models\                         AI 用モデル
   LICENSE-ffmpeg.txt              FFmpeg のライセンス本文
+  DirectML-LICENSE.txt            DirectML のライセンス本文
+  DirectML-ThirdPartyNotices.txt   DirectML のサードパーティの著作権表記
   UNRAR-LICENSE.txt               UnRAR のライセンス本文
   LIBRAW-LICENSE.txt              RAW 表示・現像のライセンス本文
   PDFIUM-LICENSE.txt              PDF 表示と内部部品のライセンス全文と著作権表記
@@ -127,10 +130,11 @@ Windows 向け 高速サムネイル画像ビューワー（ポータブル版�
           Windows 11 には標準で含まれています。
 
 RAW の表示・現像と AVIF の表示は追加インストール不要です。
-AI 機能は DirectML（Microsoft 公式、Windows 11 標準同梱）を、
-HEIC / JPEG XL 表示は Windows Imaging Component（WIC）を
-利用します。いずれも Windows 11 に標準で含まれていますが、画像形式に
-応じて Microsoft Store から次の追加機能が必要な場合があります:
+AI 機能は exe と同じフォルダに同梱した DirectML（Microsoft 公式）を
+利用します。DirectML の追加インストールは不要です。
+HEIC / JPEG XL 表示は Windows 11 に標準で含まれる
+Windows Imaging Component（WIC）を利用します。画像形式に応じて
+Microsoft Store から次の追加機能が必要な場合があります:
   - HEIC / HEIF: HEIF 画像表示オプション
     HEIC は、HEVC に対応していない PC では HEVC ビデオ拡張機能も必要です。
     HEVC ビデオ拡張機能は有料の場合があります。
@@ -175,7 +179,9 @@ https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.ja
   - ONNX Runtime (MIT): Microsoft
   - YuNet face detector — MIT License, Copyright (c) 2020 Shiqi Yu
     ライセンス全文と著作権表記: YUNET-LICENSE.txt
-  - DirectML (Microsoft 独自ライセンス): Microsoft
+  - DirectML (Microsoft の再頒布ライセンス): Microsoft
+    ライセンス全文と著作権表記:
+    DirectML-LICENSE.txt / DirectML-ThirdPartyNotices.txt
   - LibRaw (CDDL-1.0): LibRaw LLC
     ライセンス全文と著作権表記: LIBRAW-LICENSE.txt
     AVIF のライセンス全文と著作権表記: LIBAVIF-LICENSE.txt / DAV1D-LICENSE.txt / LIBYUV-LICENSE.txt

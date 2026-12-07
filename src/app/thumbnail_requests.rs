@@ -522,6 +522,7 @@ impl ThumbnailRequests {
         }
         (normal, upgrade, queued_normal)
     }
+    #[cfg(test)]
     pub(crate) fn keys(&self) -> impl Iterator<Item = &usize> {
         self.entries.keys()
     }

@@ -277,11 +277,14 @@ fn visibility_in_book_pc_projects_nested_archive_provenance_and_legacy_notice() 
     // Open the original visible book through production admission/adoption after regeneration;
     // the cache's ZIP suffix is not an externally selectable book while ZIP is excluded.
     let previous_generation = app.items_generation;
-    app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
-        source.clone(),
-        false,
-        OpenRequestOwner::Navigation,
-        StartupListIntent::PreservePresentation,
+    assert_eq!(
+        app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+            source.clone(),
+            false,
+            OpenRequestOwner::Navigation,
+            StartupListIntent::PreservePresentation,
+        ),
+        crate::app::FolderOpenOutcome::Loaded
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
@@ -706,11 +709,14 @@ fn visibility_collection_and_rating_converted_refresh_keep_canonical_source_and_
                 .replace_surface(TopLevelGridSurface::Rating { stars: 4 });
             OpenRequestOwner::RatingPhysical(app.rating_view_physical_load_owner(&source).unwrap())
         };
-        app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
-            source.clone(),
-            false,
-            owner,
-            StartupListIntent::ExplicitList,
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                source.clone(),
+                false,
+                owner,
+                StartupListIntent::ExplicitList,
+            ),
+            crate::app::FolderOpenOutcome::Classifying
         );
         settle_listing(&mut app);
         assert_eq!(app.current_folder.as_ref(), Some(&cached));

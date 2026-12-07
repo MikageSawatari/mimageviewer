@@ -74,8 +74,11 @@
   部品の外 5pt 以内の左クリックで何も起きなくなる点を示したうえでの判断。§4 の案 B は採らない。
 - タッチの長押し (egui の `long_touched`) も context menu を開く経路なので、2 行目以降の空白でも開く。
 
+§1.748 の例外 (利用者の判断 2026-12-05、統括経由、案 1): アドレス欄と同じ行の帯は、欄の上下の余白を左クリックしても欄にフォーカスを入れる。`address_input_band_rect` が、描画後の TextEdit の横幅・実際の入力行・フォルダセクションの矩形から帯を作る (左右には広げず、折り返した他の行を含めない)。背景 response が受けた primary click だけを対象にし、`crate::ime_focus::request_singleline_focus` から通常の明示フォーカス要求と同じ IME 契約・矢印キーのロックを設定する。カーソル位置・選択は既存のフォーカス取得と同様に保持し、クリック位置からは動かさない。右クリック・長押し・子の部品の当たり判定は維持し、他の部品への吸い寄せを無くす案 A の決定は変えない。矩形と要求は当 pass の描画結果だけで扱い、予約状態や描き直しの経路は増やさない。本体のアドレス欄は `render_toolbar` → `render_address_bar` に集約され、Remote・ゲームパッドにはこの欄の帯をクリックする同型の入口は無い。非表示時は帯を作らず、無効な欄は対象にせず、移動・確定・取消の既存経路および detached の述語・viewport 経路は変更しない。`section1748_address_band_*` と `section1748_post_layout_focus_request_records_contract_and_locks_arrows` を追加したが、ビルド・テストと実行での確認は設計担当が行う。
+
 ## 4. 簡素化の検討
 
+- §1.748 の独立レビュー REVISE の P2 (2026-12-05) をコードで確認し修正。release 後の `request_focus` → `set_focus_lock_filter` では前 pass のフォーカス条件を満たさず、直後の矢印入力が `end_pass` で隣の部品へフォーカスを移し得た。空の描画 pass を挟むテストはこの条件を隠していた。新規フォーカスに初期 filter を設定する既存の公開 API が無いため、vendored egui に `Memory::request_focus_with_filter` を追加し、helper からフォーカスと矢印の filter を同時に設定する。既存 API の前 pass 条件は維持し、通常の `request_focus` は default filter で同じ動作を保つ。press 時点で取る案は長押し時にもフォーカスが入る変更になるため採らず、帯の release 時の要求を維持する。要求直後の次 pass に ← を送る helper・本体 toolbar の回帰と、Memory API の回帰を追加した。待ち・retry・追加状態・detached の述語・viewport 経路は変更しない。cargo・テスト・実機確認と再レビューは未実施。
 - 「前フレームの矩形を保持し、縮んだときだけ切る」といった状態を足さず、egui の Ui 背景 sense へ
   寄せて保持している矩形の役割を 1 つ減らす (`toolbar_content_rect` は他用途の読み取りだけになる)。
 - 案 B (吸い寄せを保つ): 背景を hover だけにし、secondary click / 長押しのフレームで、ポインタが背景の中にあり

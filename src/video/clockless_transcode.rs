@@ -1613,6 +1613,7 @@ impl ClocklessAudioProcessor {
         Self::new_inner(config, sample_rate, shared_mode, lease)
     }
 
+    #[cfg(any(test, not(windows)))]
     fn new(config: ClocklessAudioProcessing, sample_rate: u32) -> Result<Self, String> {
         Self::new_inner(
             config,

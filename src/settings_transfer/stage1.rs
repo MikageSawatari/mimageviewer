@@ -386,6 +386,16 @@ impl Stage1Value for FsSidePanelMode {
         ])
     }
 }
+impl Stage1Value for TopBarNameDisplay {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::all()
+                .iter()
+                .map(|&value| (value, value.label().into()))
+                .collect(),
+        )
+    }
+}
 impl Stage1Value for FullscreenFitMode {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(vec![
@@ -559,6 +569,26 @@ impl Stage1Value for SlideshowEndAction {
             (Self::NextFolder, Self::NextFolder.label().into()),
             (Self::Stop, Self::Stop.label().into()),
         ])
+    }
+}
+impl Stage1Value for crate::flipbook::model::FlipbookMode {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::ALL
+                .into_iter()
+                .map(|value| (value, value.label().into()))
+                .collect(),
+        )
+    }
+}
+impl Stage1Value for crate::flipbook::model::FlipbookOrder {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::ALL
+                .into_iter()
+                .map(|value| (value, value.label().into()))
+                .collect(),
+        )
     }
 }
 impl Stage1Value for FolderThumbLayout {
@@ -1276,9 +1306,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 187); // D: history switch is portable; its path is local. §14.23 adds the note border switch.
+        assert_eq!(export.len(), 192); // §1.975 history and note border switches (history path is local); §1.1006 top-bar name display.
         assert_eq!(STAGE1_MARKED_ANCHORS.len(), 67);
-        assert_eq!(rows.len(), 247); // D: switch and standalone board directory. §14.23 adds the note border switch.
+        assert_eq!(rows.len(), 252); // §1.975 switch, standalone board directory and note border; §1.1006 adds one Preferences row.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1305,6 +1335,20 @@ mod tests {
             };
             assert!(owner.contains(&format!("\"{anchor}\"")), "{key}: {anchor}");
         }
+        // Marked anchors name real Preferences widgets/search entries. The
+        // flipbook modal has no such widgets; its manual section lives in Grid.
+        for key in ["flipbook_fps", "flipbook_mode", "flipbook_order"] {
+            assert!(export.contains_key(key), "{key}");
+            assert!(keys.contains(key), "{key}");
+            assert!(
+                !STAGE1_MARKED_ANCHORS
+                    .iter()
+                    .any(|(marked, _)| *marked == key)
+            );
+        }
+        assert!(
+            include_str!("../../htdocs/mimageviewer/manual/grid.html").contains("id=\"flipbook\"")
+        );
     }
     #[test]
     fn stage1_margin_color_edits_keep_the_other_color_independent() {

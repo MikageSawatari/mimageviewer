@@ -4967,6 +4967,13 @@ fn runtime() -> &'static Mutex<Option<UiRuntime>> {
     RUNTIME.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg_attr(
+    test,
+    expect(
+        dead_code,
+        reason = "Only gamepad::ensure_started under cfg(not(test)) calls this to select the script reader; test builds use their own ensure_started implementation"
+    )
+)]
 pub(crate) fn is_active() -> bool {
     runtime()
         .lock()
@@ -9756,6 +9763,10 @@ mod tests {
 
     #[cfg(all(windows, feature = "test-script"))]
     #[test]
+    #[expect(
+        deprecated,
+        reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+    )]
     fn root_fullscreen_semantic_actions_reach_guarded_handlers_without_key_events() {
         let _serial = crate::key_input::lock_test_input();
         struct ResetRuntime;

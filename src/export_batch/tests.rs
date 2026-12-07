@@ -1,11 +1,113 @@
 use super::*;
 use crate::export_dialog::ExportScale;
 
+#[test]
+fn flipbook_export_shared_tokens_match_image_export_for_every_source_kind() {
+    use crate::books::CompositeSource;
+    use crate::flipbook::export_model::FrameExportMetadata;
+    let sources = [
+        (
+            CompositeSource::File {
+                path: "C:/images/page.PNG".into(),
+            },
+            "png",
+        ),
+        (
+            CompositeSource::ZipEntry {
+                zip_path: "C:/books/book.zip".into(),
+                entry_name: "pages/page.JPEG".into(),
+            },
+            "jpeg",
+        ),
+        (
+            CompositeSource::PdfPage {
+                pdf_path: "C:/books/book.epub".into(),
+                page_num: 2,
+                password: None,
+            },
+            "pdf",
+        ),
+    ];
+    for (source, extension) in sources {
+        let frame = FrameExportMetadata::new(
+            &source,
+            source_path(&source).to_owned(),
+            "page".into(),
+            "books".into(),
+        );
+        let item = BatchExportItem::new(
+            frame.filename.clone(),
+            frame.dirname.clone(),
+            &source_path(&source).to_owned(),
+            source,
+            item("", "").edits,
+        );
+        assert_eq!(frame.source_ext, extension);
+        assert_eq!(frame.source_ext, item.source_ext);
+        let datetime = ("20261206".into(), "123456".into());
+        for template in [
+            "<filename>_flipbook",
+            "<dirname>_<filename>_<num>_<num:2>_<ext>.<ext>",
+            "<date>_<time>_<filename>.<ext>",
+        ] {
+            assert_eq!(
+                frame.preview_stem(template),
+                preview_item_stem(template, &item, 1)
+            );
+            assert_eq!(
+                frame.item_stem(template, None),
+                resolve_item_stem(template, &item, 1)
+            );
+            assert_eq!(
+                frame.item_stem(template, Some(&datetime)),
+                item_stem(template, &item, 1, Some(&datetime))
+            );
+        }
+    }
+}
+
+#[test]
+fn flipbook_export_visible_source_override_belongs_only_to_current_archive() {
+    use crate::books::CompositeSource;
+    let cache = Path::new("C:/cache/converted.zip");
+    let original = Path::new("D:/books/original.rar");
+    let zip = CompositeSource::ZipEntry {
+        zip_path: cache.to_owned(),
+        entry_name: "page.PNG".into(),
+    };
+    assert_eq!(
+        visible_source_path(&zip, Some(cache), Some(original)),
+        original
+    );
+    assert_eq!(visible_source_path(&zip, None, Some(original)), cache);
+    assert_eq!(
+        visible_source_path(&zip, Some(Path::new("C:/other.zip")), Some(original)),
+        cache
+    );
+    assert_eq!(visible_source_path(&zip, Some(cache), None), cache);
+    for source in [
+        CompositeSource::File {
+            path: "C:/images/page.png".into(),
+        },
+        CompositeSource::PdfPage {
+            pdf_path: "D:/books/original.epub".into(),
+            page_num: 0,
+            password: None,
+        },
+    ] {
+        assert_eq!(
+            visible_source_path(&source, Some(cache), Some(original)),
+            source_path(&source)
+        );
+    }
+}
+
 fn file_item(path: &Path, filename: &str) -> BatchExportItem {
     let edits = item(filename, "source").edits;
     BatchExportItem::new(
         filename.into(),
         "source".into(),
+        path,
         crate::books::CompositeSource::File {
             path: path.to_owned(),
         },
@@ -654,6 +756,7 @@ fn item_source_locations_are_pure_and_archive_extension_is_entry_extension() {
     let zip = BatchExportItem::new(
         "z".into(),
         "archive".into(),
+        Path::new(r"C:\images\archive.zip"),
         crate::books::CompositeSource::ZipEntry {
             zip_path: PathBuf::from(r"C:\images\archive.zip"),
             entry_name: "nested/page.JPEG".into(),
@@ -665,6 +768,7 @@ fn item_source_locations_are_pure_and_archive_extension_is_entry_extension() {
     let pdf = BatchExportItem::new(
         "p".into(),
         "book".into(),
+        Path::new(r"C:\images\book.pdf"),
         crate::books::CompositeSource::PdfPage {
             pdf_path: PathBuf::from(r"C:\images\book.pdf"),
             page_num: 0,
@@ -674,6 +778,91 @@ fn item_source_locations_are_pure_and_archive_extension_is_entry_extension() {
     );
     assert_eq!(pdf.source_dir, zip.source_dir);
     assert_eq!(pdf.source_ext, "pdf");
+}
+
+#[test]
+fn batch_item_uses_visible_archive_location_and_keeps_decode_source_and_entry_extension() {
+    let source = crate::books::CompositeSource::ZipEntry {
+        zip_path: r"C:\cache\ab\hash\book.zip".into(),
+        entry_name: "nested/page.JPEG".into(),
+    };
+    let original = Path::new(r"D:\library\book.rar");
+    let entry = BatchExportItem::new(
+        "book_page".into(),
+        "library".into(),
+        original,
+        source,
+        item("", "").edits,
+    );
+    assert_eq!(entry.source_dir, Path::new(r"D:\library"));
+    assert_eq!(entry.source_ext, "jpeg");
+    assert_eq!(
+        source_path(&entry.source),
+        Path::new(r"C:\cache\ab\hash\book.zip")
+    );
+    let destination = BatchDestination::SameAsSource {
+        subfolder: String::new(),
+    };
+    assert_eq!(
+        paths::output_directory(&destination, &entry, None),
+        Path::new(r"D:\library")
+    );
+}
+
+#[test]
+fn batch_bookshelf_validation_checks_all_actual_worker_destinations_without_io() {
+    let root = Path::new(r"C:\Books");
+    for dir in [
+        r"C:\Books",
+        r"C:\Books\book",
+        r"c:\books\book\output",
+        r"C:\Books2\..\Books\new",
+    ] {
+        let destination = BatchDestination::Folder {
+            path: dir.into(),
+            keep_structure: false,
+        };
+        assert_eq!(
+            batch_destination_error(&destination, &[item("page", "")], root),
+            Some(BOOKSHELF_DESTINATION_ERROR)
+        );
+    }
+    let mixed = [
+        file_item(Path::new(r"C:\Pictures\outside.png"), "outside"),
+        file_item(Path::new(r"C:\Books\book\0001.png"), "page"),
+    ];
+    for subfolder in ["", "export", "../outside"] {
+        let destination = BatchDestination::SameAsSource {
+            subfolder: subfolder.into(),
+        };
+        assert_eq!(
+            batch_destination_error(&destination, &mixed, root),
+            Some(BOOKSHELF_DESTINATION_ERROR)
+        );
+    }
+    // The selected root is outside the bookshelf, but structure preservation
+    // routes the second item into it. Reuse the worker's common ancestor.
+    let structured = [
+        file_item(Path::new(r"D:\source\Pictures\a.png"), "a"),
+        file_item(Path::new(r"D:\source\Books\b.png"), "b"),
+    ];
+    let destination = BatchDestination::Folder {
+        path: PathBuf::from(r"C:\"),
+        keep_structure: true,
+    };
+    assert_eq!(
+        batch_destination_error(&destination, &structured, root),
+        Some(BOOKSHELF_DESTINATION_ERROR)
+    );
+    for dir in [r"C:\Pictures", r"C:\Books2", r"C:\Books\..\Pictures"] {
+        for keep_structure in [false, true] {
+            let destination = BatchDestination::Folder {
+                path: dir.into(),
+                keep_structure,
+            };
+            assert_eq!(batch_destination_error(&destination, &mixed, root), None);
+        }
+    }
 }
 
 #[test]
@@ -1263,6 +1452,7 @@ fn file_time_uses_source_file_and_archive_time() {
         BatchExportItem::new(
             "zip".into(),
             "archive".into(),
+            &archive,
             crate::books::CompositeSource::ZipEntry {
                 zip_path: archive.clone(),
                 entry_name: "page.png".into(),
@@ -1272,6 +1462,7 @@ fn file_time_uses_source_file_and_archive_time() {
         BatchExportItem::new(
             "pdf".into(),
             "archive".into(),
+            &archive,
             crate::books::CompositeSource::PdfPage {
                 pdf_path: archive.clone(),
                 page_num: 0,
@@ -1631,8 +1822,9 @@ fn zip_decode_returns_entry_bytes_for_metadata_without_second_entry_read() {
     let entry = BatchExportItem::new(
         "zip-page".into(),
         "archive".into(),
+        &archive,
         crate::books::CompositeSource::ZipEntry {
-            zip_path: archive,
+            zip_path: archive.clone(),
             entry_name: "nested/page.png".into(),
         },
         item("", "").edits,

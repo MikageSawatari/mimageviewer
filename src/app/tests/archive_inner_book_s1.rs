@@ -105,6 +105,660 @@ fn consume_close(app: &mut App) {
     assert!(app.take_pending_return_to_parent_nav().is_none());
 }
 
+// §1.897 R16: a child close can accept a parent-list return while retaining
+// fullscreen_idx until update dispatches that return. ROOT keys still lose D.
+#[test]
+#[cfg(windows)]
+fn page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_keys() {
+    use crate::ui_fullscreen::SharedImmediateFrame;
+    let _serial = crate::key_input::lock_test_input();
+    crate::key_input::clear_test_frame();
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let book = app.tmp.path().join("turn-parent.zip");
+    write_pages(
+        &book,
+        &[
+            "A/001.png",
+            "A/002.png",
+            "A/003.png",
+            "A/004.png",
+            "B/001.png",
+        ],
+    );
+    open_list(&mut app, &ctx, &book);
+    app.settings.auto_fullscreen_zip_pdf = true;
+    app.settings.video_in_window_mode = false;
+    activate(&mut app, &ctx, "A/", true);
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    app.reading_flow = crate::settings::ReadingFlow::Paged;
+    for idx in 0..4 {
+        app.cancel_fs_page_load(idx);
+        crate::app::source_texture_test_support::seed(&mut app, &ctx, idx);
+        app.record_page_dims_for_spread(idx, (400, 600));
+    }
+    let shared = SharedImmediateFrame::install(&ctx);
+    app.settings.fullscreen_primary_click =
+        crate::settings::FullscreenPrimaryClickMode::DoubleClickClose;
+    app.settings.fullscreen_navigator_visible = false;
+    app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+    let viewport = app.fullscreen_viewport_id();
+    let pos = egui::pos2(300.0, 200.0);
+    shared
+        .child_events
+        .borrow_mut()
+        .insert(viewport, vec![egui::Event::PointerMoved(pos)]);
+    shared.prime_without_root_keys(&mut app);
+    shared.seed_turn(&mut app);
+    let mut clicks = vec![egui::Event::PointerMoved(pos)];
+    clicks.extend([true, false, true, false].into_iter().map(|pressed| {
+        egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }));
+    shared.child_events.borrow_mut().insert(viewport, clicks);
+    assert!(
+        app.page_turn_barrier_active(),
+        "ROOT keys must arrive during the turn"
+    );
+    // The shared sequence also counts list_for_container reads from the panel.
+    // Observe the actual add entry, so a read cannot masquerade as ROOT B.
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let (outcome, mutations) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+        shared.root(
+            &mut app,
+            vec![key(egui::Key::B), key(egui::Key::ArrowRight)],
+            vec![],
+        )
+    });
+    assert!(outcome.ran && outcome.exit_accepted);
+    assert!(
+        app.fullscreen_idx.is_some(),
+        "parent-list return keeps the reader until delivery"
+    );
+    assert!(matches!(
+        app.pending_return_to_parent.state,
+        FullscreenCloseState::LiveZipListReturn(_)
+    ));
+    assert!(
+        mutations.is_empty(),
+        "ROOT B must not add a bookmark: {mutations:?}"
+    );
+    assert!(
+        app.page_turn_presentation
+            .continuation_operation_for_test()
+            .is_none()
+    );
+    assert!(!crate::key_input::pressed_key_down(
+        egui::ViewportId::ROOT,
+        |_| true
+    ));
+    consume_close(&mut app);
+    settle(&mut app, &ctx);
+    assert_returned(&app, &[], "A/");
+    crate::key_input::clear_test_frame();
+}
+
+// R23(a): actual search TextEdit, Enter-applied conditions, an unsent draft,
+// then the complete update tail after a child commit drops ROOT Escape.
+#[test]
+#[cfg(windows)]
+fn page_turn_root_897_update_search_bar_keeps_applied_filter_and_draft() {
+    use crate::ime_focus::typing_probe as probe;
+    use crate::ui_fullscreen::SharedImmediateFrame;
+    use crate::ui_pinned_search::PinnedSearchKind as Kind;
+    let _serial = crate::key_input::lock_test_input();
+    let _observations = probe::Session::new();
+    fn tick(app: &mut App, backend: &mut eframe::HeadlessEpiIntegration, events: Vec<egui::Event>) {
+        probe::begin_frame();
+        let mut output = backend.update(app, SharedImmediateFrame::raw(events));
+        output.textures_delta.clear();
+        output.drop_without_applying_deltas();
+    }
+    let key = |key, pressed| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for pinned in [false, true] {
+        let (mut app, shared) = SharedImmediateFrame::physical_listing();
+        app.settings.show_toolbar_search_local = pinned;
+        app.indexer_init = IndexerInit::Unavailable;
+        app.search_target =
+            crate::fts_index::SearchTarget::Only(vec![crate::fts_index::SourceKind::Filename]);
+        crate::ui_fonts::configure_fonts(&shared.ctx);
+        crate::ime_focus::install_ime_input_policy(&shared.ctx);
+        let mut backend = eframe::HeadlessEpiIntegration::new(shared.ctx.clone());
+        let id = if pinned {
+            Kind::Local.input_id()
+        } else {
+            Kind::Local.temporary_id()
+        };
+        app.open_search_shortcut(&shared.ctx, Kind::Local);
+        // Known opening/cursor frames of the ordinary search input.
+        for _ in 0..3 {
+            tick(&mut app, &mut backend, vec![]);
+        }
+        assert!(shared.ctx.memory(|memory| memory.has_focus(id)));
+        tick(
+            &mut app,
+            &mut backend,
+            vec![egui::Event::Text("png".into())],
+        );
+        assert_eq!(app.search_query, "png");
+        tick(
+            &mut app,
+            &mut backend,
+            vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)],
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.search_pending.is_some() {
+            tick(&mut app, &mut backend, vec![]);
+            assert!(Instant::now() < deadline, "local search did not finish");
+            std::thread::yield_now();
+        }
+        let applied = app.search_filter.clone().expect("real submitted filter");
+        assert_eq!(applied.submitted.query, "png");
+        assert_eq!(applied.len(), 4);
+        app.open_search_shortcut(&shared.ctx, Kind::Local);
+        for _ in 0..3 {
+            tick(&mut app, &mut backend, vec![]);
+        }
+        tick(
+            &mut app,
+            &mut backend,
+            vec![egui::Event::Text(" draft".into())],
+        );
+        let draft = app.search_query.clone();
+        assert!(draft.contains("draft"));
+        assert_ne!(draft, applied.submitted.query);
+        assert!(
+            probe::fields()
+                .iter()
+                .any(|field| field.id == id && field.enabled),
+            "actual search bar was drawn"
+        );
+        app.finish_text_input_submit(&shared.ctx, id);
+        tick(&mut app, &mut backend, vec![]);
+        let owner = app.closable_owner();
+        app.settings.video_in_window_mode = false;
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsImage]\nFsBackToList = Esc\n");
+        for idx in 0..4 {
+            app.cancel_fs_page_load(idx);
+            crate::app::source_texture_test_support::seed(&mut app, &shared.ctx, idx);
+            app.record_page_dims_for_spread(idx, (400, 600));
+        }
+        shared.seed_turn(&mut app);
+        shared.canonical_continuation(&mut app);
+        crate::key_input::enqueue_test_pending_edge(crate::key_input::KeyEdge {
+            operation_id: crate::key_input::KeyOperationId::unassigned(),
+            source_hwnd: 1,
+            source_viewport: egui::ViewportId::ROOT,
+            virtual_key: 0x1b,
+            scan_code: 1,
+            extended: false,
+            pressed: true,
+            repeat: false,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        });
+        tick(
+            &mut app,
+            &mut backend,
+            vec![key(egui::Key::Escape, true), key(egui::Key::Escape, false)],
+        );
+        assert_eq!(
+            app.fullscreen_idx,
+            Some(2),
+            "canonical continuation committed"
+        );
+        assert!(app.show_search_bar);
+        assert_eq!(app.search_filter.as_ref(), Some(&applied));
+        assert_eq!(app.search_query, draft);
+        assert_eq!(app.closable_owner(), owner);
+        assert!(!crate::key_input::pressed_key_down(
+            egui::ViewportId::ROOT,
+            |_| true
+        ));
+        assert!(!shared.ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
+        }));
+        crate::key_input::clear_test_frame();
+    }
+}
+
+fn explicit_zipdir_list(app: &mut App, ctx: &egui::Context, prefix: &str) {
+    app.selected = Some(child(app, prefix));
+    assert!(
+        app.open_selected_grid_container_with_mode(
+            ctx,
+            GridContainerOpenMode::PageList,
+            "section1938",
+        )
+        .is_none()
+    );
+    settle(app, ctx);
+}
+
+#[test]
+fn section1938_shortcut_help_keeps_list_but_hides_page_in_multiwindow() {
+    let mut app = setup_app_for_test();
+    app.keymap = crate::keymap::Keymap::from_ini_str(
+        "[Grid]\nGridOpenSelectedAsPage = F13\nGridOpenSelectedAsList = F14\n",
+    );
+    for multi_window in [false, true] {
+        app.settings.detached_viewer_open_images_in_window = multi_window;
+        let rows = app
+            .keymap
+            .command_display_rows_for_actions(
+                &[
+                    KeyAction::GridOpenSelectedAsPage,
+                    KeyAction::GridOpenSelectedAsList,
+                ],
+                false,
+            )
+            .into_iter()
+            .filter(|row| app.grid_container_shortcut_available(row.spec.action))
+            .collect::<Vec<_>>();
+        assert!(
+            rows.iter()
+                .any(|row| row.spec.action == KeyAction::GridOpenSelectedAsList)
+        );
+        assert_eq!(
+            rows.iter()
+                .any(|row| row.spec.action == KeyAction::GridOpenSelectedAsPage),
+            !multi_window
+        );
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn section1938_collection_archive_explicit_list_preserves_return_owner() {
+    use crate::collection_store::{
+        CollectionRegistration, CollectionResolvedKind, CollectionStoreRuntime,
+    };
+    for multi_window in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.indexer_init = IndexerInit::Unavailable;
+        app.active_quick_folder_slot = None;
+        let book = app.tmp.path().join("collection.zip");
+        write_pages(&book, &["cover.png", "A/001.png", "B/001.png"]);
+        let runtime =
+            CollectionStoreRuntime::start_at(app.tmp.path().join("collection.db")).unwrap();
+        let client = runtime.client();
+        app.install_collection_runtime(runtime);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !matches!(app.collection_store_client_for_read(), Ok(Some(_))) {
+            app.poll_collection_ui(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let created = client
+            .create_collection("Explicit list".into())
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap()
+            .unwrap();
+        let snapshot = client
+            .add_batch(
+                created.collection_id(),
+                created.revision(),
+                vec![
+                    CollectionRegistration::from_trusted_path(&book, CollectionResolvedKind::Zip)
+                        .unwrap(),
+                ],
+            )
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap()
+            .unwrap()
+            .snapshot;
+        let id = snapshot.collection_id();
+        app.open_collection_grid_from_navigation(id);
+        settle_collection_root(&mut app, &ctx, id);
+        app.settings.detached_viewer_open_images_in_window = multi_window;
+        app.selected = Some(0);
+        let nav = app
+            .open_selected_grid_container_with_mode(
+                &ctx,
+                GridContainerOpenMode::PageList,
+                "section1938",
+            )
+            .expect("collection grid navigation");
+        assert!(app.apply_fullscreen_close_nav_immediate(nav));
+        settle(&mut app, &ctx);
+        assert_eq!(app.current_folder.as_ref(), Some(&book));
+        assert_eq!(app.items.len(), 3);
+        assert!(app.fullscreen_idx.is_none());
+        assert!(app.active_detached_session.is_none());
+        let nav = app
+            .handle_grid_parent_folder_action()
+            .expect("Collection return");
+        assert!(matches!(&nav, AddressBarNav::Collection(_)));
+        assert!(app.apply_fullscreen_close_nav_immediate(nav));
+        settle_collection_root(&mut app, &ctx, id);
+        assert_eq!(app.selected, Some(0));
+        assert!(matches!(&app.items[0], GridItem::ZipFile(path) if path == &book));
+        app.shutdown_collection_runtime_for_exit();
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn section1938_smart_archive_explicit_list_preserves_return_owner() {
+    for multi_window in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.indexer_init = IndexerInit::Unavailable;
+        app.active_quick_folder_slot = None;
+        let shelf = app.tmp.path().join("smart");
+        std::fs::create_dir(&shelf).unwrap();
+        let book = shelf.join("mixed.zip");
+        write_pages(&book, &["cover.png", "A/001.png", "B/001.png"]);
+        let mut definition = crate::settings::SmartFolderDefinition::new("Explicit list");
+        definition.rules.push(crate::settings::SmartFolderRule::new(
+            shelf,
+            true,
+            Default::default(),
+        ));
+        let id = definition.id;
+        app.settings.smart_folders = vec![definition];
+        app.open_smart_folder(id, false);
+        settle_smart(&mut app, &ctx);
+        app.finish_page_identity_preparation_for_test();
+        app.settings.detached_viewer_open_images_in_window = multi_window;
+        app.selected = Some(0);
+        assert!(
+            app.open_selected_grid_container_with_mode(
+                &ctx,
+                GridContainerOpenMode::PageList,
+                "section1938"
+            )
+            .is_none()
+        );
+        app.settle_open_path_classification_for_test();
+        settle_smart(&mut app, &ctx);
+        assert_eq!(app.current_folder.as_ref(), Some(&book));
+        assert_eq!(app.items.len(), 3);
+        assert!(app.fullscreen_idx.is_none());
+        assert!(app.active_detached_session.is_none());
+        let nav = app
+            .handle_grid_parent_folder_action()
+            .expect("Smart root return");
+        assert!(app.apply_fullscreen_close_nav_immediate(nav));
+        settle_smart(&mut app, &ctx);
+        assert!(app.items_are_smart_folder_view);
+        assert_eq!(app.current_smart_folder_id, Some(id));
+        assert!(
+            matches!(&app.items[app.selected.unwrap()], GridItem::ZipFile(path) if path == &book)
+        );
+    }
+}
+
+#[test]
+fn section1938_zipdir_explicit_list_keeps_mixed_and_image_levels_in_main() {
+    for multi_window in [false, true] {
+        for mixed in [false, true] {
+            let mut app = setup_app_for_test();
+            let ctx = egui::Context::default();
+            let book = app.tmp.path().join("mixed.zip");
+            write_pages(
+                &book,
+                if mixed {
+                    &["A/cover.png", "A/B/001.png", "other/001.png"]
+                } else {
+                    &["A/001.png", "A/002.png", "other/001.png"]
+                },
+            );
+            open_list(&mut app, &ctx, &book);
+            app.settings.auto_fullscreen_zip_pdf = true;
+            app.settings.detached_viewer_open_images_in_window = multi_window;
+            explicit_zipdir_list(&mut app, &ctx, "A/");
+            assert_eq!(app.zip_nav.as_ref().unwrap().current(), &["A"]);
+            assert_eq!(app.items.len(), 2);
+            assert!(app.fullscreen_idx.is_none());
+            assert!(!app.pending_auto_fs_open);
+            assert!(
+                app.zip_nav
+                    .as_ref()
+                    .unwrap()
+                    .chosen_list_return_plan()
+                    .is_some()
+            );
+            #[cfg(windows)]
+            {
+                assert!(app.active_detached_session.is_none());
+                assert!(app.detached_window_manager.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn section1938_explicit_zipdir_child_book_close_returns_to_a_but_direct_page_to_parent() {
+    for child_book in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        let book = app.tmp.path().join("return.zip");
+        write_pages(&book, &["A/cover.png", "A/B/001.png", "other/001.png"]);
+        open_list(&mut app, &ctx, &book);
+        app.settings.auto_fullscreen_zip_pdf = true;
+        explicit_zipdir_list(&mut app, &ctx, "A/");
+        if child_book {
+            activate(&mut app, &ctx, "A/B/", true);
+        } else {
+            let page = app
+                .items
+                .iter()
+                .position(|item| matches!(item, GridItem::ZipImage { .. }))
+                .unwrap();
+            app.selected = Some(page);
+            app.open_fullscreen(page, HistoryTrigger::UserChosen);
+        }
+        assert!(app.fullscreen_idx.is_some());
+        app.handle_fullscreen_close_request();
+        consume_close(&mut app);
+        settle(&mut app, &ctx);
+        if child_book {
+            assert_returned(&app, &["A"], "A/B/");
+        } else {
+            assert_returned(&app, &[], "A/");
+        }
+    }
+}
+
+#[test]
+fn section1938_zipdir_page_fullscreen_keeps_existing_warning() {
+    for multi_window in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        let book = app.tmp.path().join("warning.zip");
+        write_pages(&book, &["A/001.png", "B/001.png"]);
+        open_list(&mut app, &ctx, &book);
+        app.settings.detached_viewer_open_images_in_window = multi_window;
+        app.selected = Some(child(&app, "A/"));
+        let before = app.items.clone();
+        assert!(
+            app.open_selected_grid_container_with_mode(
+                &ctx,
+                GridContainerOpenMode::PageFullscreen,
+                "section1938"
+            )
+            .is_none()
+        );
+        assert_eq!(app.items, before);
+        assert!(app.zip_nav.as_ref().unwrap().at_root());
+        assert!(
+            app.fs_feedback_toast
+                .as_ref()
+                .unwrap()
+                .0
+                .contains(if multi_window {
+                    "フル機能ウィンドウで利用できます"
+                } else {
+                    "ZIP/PDF/EPUB/対応アーカイブを選択してください"
+                })
+        );
+    }
+}
+
+#[test]
+fn section1938_zipdir_explicit_list_refusal_matches_activation() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let book = app.tmp.path().join("owner.zip");
+    write_pages(&book, &["A/001.png", "B/001.png"]);
+    open_list(&mut app, &ctx, &book);
+    let index = child(&app, "A/");
+    if let GridItem::ZipDir { zip_path, .. } = &mut app.items[index] {
+        *zip_path = book.with_file_name("other.zip");
+    }
+    app.selected = Some(index);
+    let before = (
+        app.items.clone(),
+        app.items_generation,
+        app.current_folder.clone(),
+    );
+    assert_eq!(
+        app.activate_main_zipdir(index, &ctx),
+        ZipDirActivationOutcome::Refused
+    );
+    assert!(
+        app.open_selected_grid_container_with_mode(
+            &ctx,
+            GridContainerOpenMode::PageList,
+            "section1938"
+        )
+        .is_none()
+    );
+    assert_eq!(
+        (
+            app.items.clone(),
+            app.items_generation,
+            app.current_folder.clone()
+        ),
+        before
+    );
+    assert!(app.zip_nav.as_ref().unwrap().at_root());
+    assert!(
+        app.zip_nav
+            .as_ref()
+            .unwrap()
+            .chosen_list_return_plan()
+            .is_none()
+    );
+}
+
+#[test]
+fn section1938_snapshot_zipdir_explicit_list_matches_activation() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let shelf = app.tmp.path().join("shelf");
+    std::fs::create_dir(&shelf).unwrap();
+    let book = shelf.join("fixed.zip");
+    write_pages(&book, &["A/001.png", "A/002.png", "B/001.png"]);
+    app.indexer_init = IndexerInit::Unavailable;
+    app.load_folder_and_finish_for_test(shelf);
+    settle(&mut app, &ctx);
+    app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+    settle(&mut app, &ctx);
+    open_list(&mut app, &ctx, &book);
+    app.settings.auto_fullscreen_zip_pdf = true;
+    explicit_zipdir_list(&mut app, &ctx, "A/");
+    assert!(app.is_snapshot_active());
+    assert_eq!(app.zip_nav.as_ref().unwrap().current(), &["A"]);
+    assert!(app.fullscreen_idx.is_none());
+    assert!(
+        app.zip_nav
+            .as_ref()
+            .unwrap()
+            .chosen_list_return_plan()
+            .is_none()
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn section1938_rating_zipdir_explicit_list_matches_activation_and_returns_to_rating() {
+    for explicit in [false, true] {
+        for multi_window in [false, true] {
+            let mut app = setup_app_for_test();
+            let ctx = egui::Context::default();
+            let book = app.tmp.path().join("rated.zip");
+            write_pages(&book, &["A/cover.png", "A/B/001.png", "other/001.png"]);
+            app.indexer_init = IndexerInit::Unavailable;
+            app.active_quick_folder_slot = None;
+            app.settings.detached_viewer_open_images_in_window = multi_window;
+            app.settings.auto_fullscreen_zip_pdf = true;
+            let mut meta =
+                crate::rating_db::RatingMeta::new(crate::rating_db::RatingItemKind::ZipDir)
+                    .with_source_path(&book);
+            meta.dir_prefix = Some("A/".into());
+            meta.zipdir_is_archive = Some(false);
+            meta.zipdir_representative = Some("A/cover.png".into());
+            app.rating_db
+                .as_ref()
+                .unwrap()
+                .set_user_rating(
+                    &crate::adjustment_db::normalize_path(&book.join("A")),
+                    3,
+                    Some(&meta),
+                )
+                .unwrap();
+            app.current_folder = Some(app.tmp.path().to_path_buf());
+            app.enter_rating_view(3);
+            settle_rating(&mut app, &ctx);
+            assert!(app.items_are_rating_view);
+            assert!(app.zip_nav.is_none());
+            app.selected = Some(child(&app, "A/"));
+            if explicit {
+                explicit_zipdir_list(&mut app, &ctx, "A/");
+            } else {
+                app.open_rating_view_zipdir(book.clone(), "A/".into());
+                settle(&mut app, &ctx);
+            }
+            assert_eq!(app.zip_nav.as_ref().unwrap().current(), &["A"]);
+            assert_eq!(app.items.len(), 2);
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.active_detached_session.is_none());
+            assert_eq!(app.rating_view_nav_stack, vec![book.clone()]);
+            // Rating parent navigation first leaves the internal ZIP level. Only the
+            // next parent input at the ZIP root consumes the RatingRoot return owner.
+            assert!(app.handle_grid_parent_folder_action().is_none());
+            settle_rating(&mut app, &ctx);
+            assert!(!app.items_are_rating_view);
+            assert!(app.zip_nav.as_ref().unwrap().at_root());
+            assert_eq!(app.rating_view_nav_stack, vec![book.clone()]);
+            assert_eq!(app.selected, Some(child(&app, "A/")));
+            assert!(app.handle_grid_parent_folder_action().is_none());
+            settle_rating(&mut app, &ctx);
+            assert!(app.items_are_rating_view);
+            assert!(app.rating_view_nav_stack.is_empty());
+            assert!(
+                matches!(&app.items[app.selected.unwrap()], GridItem::ZipDir { dir_prefix, .. } if dir_prefix == "A/")
+            );
+        }
+    }
+}
+
 #[test]
 fn section1853_close_focus_zip_list_return_keeps_same_frame_and_child_target() {
     for child_viewport in [false, true] {
@@ -2253,8 +2907,8 @@ fn section1676_embedded_page_turn_barrier_keeps_pending_close_for_update_deliver
             "embedded barrier must suppress the grid keyboard consumer"
         );
         assert!(
-            forwarded.is_none(),
-            "embedded presentation owns input in its main Context"
+            forwarded.is_some_and(|f| f.after_viewer.is_none()),
+            "embedded presentation owns input in its main Context and has no D"
         );
         assert!(app.pending_return_to_parent.is_pending());
     })

@@ -7,7 +7,7 @@
 ## AI 連携の動画・音声・横のファイル (§1.957、実装済み・検証待ち)
 
 メタ情報・XMP・JSON/TXT の読み取り、FFmpeg open、catalog の照会と保存は既存 agent 読み取り worker 内で行う。
-権限チェックはメモリ上の選択を既存の即時保存へ渡し、UI からファイルの存在確認や解析を始めない。
+権限チェックの変更はメモリ上の設定と `SettingsDb` の軽量な live 許可へ即時反映し、SQLite への永続化は単一 worker (`agent-permission-save`) へ逃がす (§1.988、§4 参照)。UI からファイルの存在確認や解析、同期保存を始めない。
 横のファイルの許可が OFF なら worker 側でも検出しない。完成行ごとの publish と既存の応答期限を使い、
 UI へ同期 fallback・追加の join・待機を持ち込まない。I/O permit は Normal、1 件の予算は要求の残り時間にも従う。
 `agent/media_tags` は件数・cache hit / read / failure・合計時間だけを記録し、ファイル名や本文は残さない。
@@ -40,6 +40,19 @@ URL・外部プレイヤー・ツイート・Google マップの Shell 呼び出
 要求の受付・履歴・取消・lease・診断・走査開始時刻は取り直さない。spawn 失敗・切断で UI の同期 fallback は行わない。
 既定の場所も typed input として同じ resolver に載せ、明示初期起動先からの fallback は一度だけとする。
 Remote 取得では明示入力だけ延期し、既定の場所は既存の返却時の一覧優先・空なら既定先という分岐に戻す。
+
+§1.418の未分類PDF入口は、既存warm placeholder経路のrequested-file metadataを前段で再利用する。
+cache hitだけでなくmiss時もDirectory/Fileの証拠を保持し、同じ要求で再statしない。
+placeholder不可ならUIで新しいmetadata照会をせず、通常ロードは既存open-path分類worker、
+Smartは既存preflight owner内の種類確認workerに載せる。算出済み方向policyも型で渡しDB読取を重複しない。
+拒否できるmodal/owner/snapshot条件は照会前に確認する。catalogはwarm hitのみで、cold openはしない。
+実PDFの最初のframeでのwarm placeholder採用は変えず、未分類時も表示中のPDFは採用成功まで保持する。
+
+§1.418の未解決境界（2026-12-06、製品変更保留）:
+方向追従ON・保存済み方向なし・File証拠なしのPDFは、r4前には無かった分類worker→UIの往復を
+列挙前に追加している。実在Fileでも起こり、warm表示を維持したことだけで退行なしとは判断できない。
+既知Fileの伝播と、未知パスの種類確定を既存PDF workerへ統合する案をbook-composition-plan §3.1に記録する。
+新しいUI同期I/OやFileの推測で解消せず、今回のfixture修正と分けて設計担当へ報告する。
 
 入力停止・待機表示・同じブックマークの期限免除は `main_startup_scan_elapsed()` から読む。
 main の走査中だけ旧一覧の項目入力を止め、500 ms 後に既存の移動待ち表示を出す。解決中と兄弟 context は止めない。
@@ -798,6 +811,57 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 ---
 
 ## 4. 新機能追加時のチェックリスト
+
+場所欄の階層ボタン (§1.999) は、場所のパス文字列と既存の一覧・列挙要求の種別だけから描き、UI ではフォルダ列挙・属性取得をしない。矢印のメニューやサブメニューを開いたときだけ短命の `breadcrumb-scan` worker が Ctrl+→ と共通の候補判定と隠し属性の除外を使って列挙する。UI は `try_recv` と可視行だけの `ScrollArea::show_rows` で結果を描き、読み込み中・失敗・空を表示する。ROOT の描画末尾でその描画に無かったメニューの要求を取り消し、全画面・モーダル等で場所欄を描かない場合も残さない。古い結果はキャッシュせず、閉じると捨て、worker の完了や join を待たない。`nav/breadcrumb_list` に件数・ms・成否・取消・深さ、`nav/breadcrumb_open` に移動の入口を記録する。設計と検証状況は [場所の階層ボタン](breadcrumb-999-plan.md) を参照。
+
+AI 連携 (MCP) の許可の保存 (§1.988、実装済み・検証待ち) は、`commit_agent_permissions` でメモリ上の `Settings` と `SettingsDb::live_agent_permission` (SQLite ロックと分離したメモリ専用ロック) を即時更新し、次の MCP 要求と実行中応答の再照合へ新しい許可と epoch をすぐ反映する。SQLite への書き込みは `App` がダイアログ寿命から独立して所有する単一 worker (`AgentPermissionSaver`、`agent-permission-save` スレッド、`Mutex + Condvar` の最新値スロット) へ委譲し、UI スレッドでの同期 I/O・`SettingsDb::inner` 待ち・`SETTINGS_WRITE_GATE` 待ち・終了時 join を行わない。worker は `save_browser_integration_worker` と同じ枠組みの `save_agent_permission_worker` 経由で `SETTINGS_WRITE_GATE` を取り、後続変更や終了で古くなった要求をゲート内でスキップしてから 9 キーだけを 1 transaction で保存する (`SAVE_GENERATION` は進めず、初回バックアップと保存抑止方針を維持)。終了時は `Settings::save()` より前に saver を閉じて旧要求の上書きを防ぐ。まれな書き込み失敗・worker 切断はログと警告トーストのみで終え、再試行・自動ロールバック・UI 同期 fallback は行わない (ダイアログを閉じた後も root の poll で通知を拾う)。`agent/permission_save` に所要 `ms` と成否 `ok` を記録する。コンパイル・自動テスト・実機計測は統括での確認待ち。
+
+左ツリーの子フォルダの有無 (§1.941) は、描画範囲の key と現在の行集合の照合、node 状態からの矢印の導出だけを UI に置く。
+閉じた行の確認は既存の `folder-pane-scan` thread で `read_dir` + `entry.file_type()` を使い、表示される子を 1 つ見つけたら打ち切る。
+entry 上限・同時 2 本 (生存 thread 数)・demand 優先・範囲外での取消で負荷を抑え、採用は node 1 つの書き換え
+(空の完全な列挙だけ従来の prune。prune は key の前方一致で子孫だけを処理)。`folder_pane/probe_enqueue`・`probe_settled` を記録する。
+詳細と採用時間の計測は [設計](folder-tree-children-indicator-plan.md)。
+
+パラパラ再生 (§1.995) の UI は既存の一覧・選択・回転・保存済みパスワードの暗号文を捕捉するだけで、
+ファイル・DB の読取りや DPAPI 復号を行わない。数え上げと対象作成は同じ選択走査を使い、
+スマートフォルダの離脱行を除き、対象が 1000 件を超えたら打ち切る。対象外を含むチェック全件の
+並べ替えはせず、対象の index だけを並べる。メニューの可否は選択の持ち主ごとに一度だけ数える。
+開くときだけ既存の VRAM 会計から予算を計算し、一覧のサムネイルを追い出さず全コマを保持する。
+ファイル・ZIP・PDF の読取り、PDF ごとに一度のパスワード復号、デコード・縮小・回転は最大 4 本の専用 worker に置く。
+PDF は既存 pool の `HighNormal` を使う。結果 channel は容量 8 とし、送信ごとに ROOT の repaint を要求する。
+UI は非 blocking で受信し、texture の登録は `cumulative_frame_nr` が同じ出力フレーム全体で
+32 MiB / 8 枚まで (最初の 1 枚だけ bytes の上限を超えても登録する)、mipmap なしとする。
+全コマの準備後は時刻による位置計算と texture 1 枚の描画だけで再生する。
+閉じると取消を通知して channel・texture を捨て、worker を待たない。設定は既存の保存経路を使う。
+`flipbook/admission`・`open`・`decode`・`upload`・`ready`・`close` に件数・寸法・成否・時間を記録する。
+`upload` は出力フレーム番号も記録する。`load_texture` は GPU 配送の前の delta 登録なので、
+準備中の出力フレームの所要時間と照合して upload の実行費用を判断する。
+詳細は [設計 §6・§13](flipbook-995-plan.md#6-準備-読み込みと-gpu-へのアップロード)。
+
+AI 拡大 (§23) の UI は、モデルの材料・runtime owner・活動 lease をメモリから写すだけで、
+ファイル / DB の I/O・モデル読込み・推論・完了待ちはしない。専用 worker 1 本が原画像を読み、
+AI 拡大してから表示面・コマごとの予算へ縮める。既存の容量 8 の channel と texture 登録予算を使い、
+添字ごとに置き換えるため、VRAM の一時的な重なりはその出力フレームで登録した量まで
+(8 枚 / 32 MiB、最初の 1 枚の例外)。今回の準備の成否で失敗コマを外し、表示していたコマの位置は純粋な計算で対応付ける。
+`flipbook/ai_prepare` にコマ数・拡大した数・拡大しなかった数・ms・完了 / 取消 / 失敗を最後に 1 件記録する。
+AI 拡大と AI 書き出しの残り時間は、UI で経過時間と進捗から既存 helper を使って計算する。
+書き出しも AI の読み込みは 1 本で、拡大した画素をキャンバスへ収める処理は worker 内に置く。
+
+パラパラ再生の MP4 / GIF 書き出し (§22) は既存の `DepthExportWorkers` が所有し、
+UI は設定と job の投入・非 blocking の進捗受信・取消の通知だけを行う。
+この経路の UI スレッドの同期 I/O は「変更...」で開く OS のフォルダ選択画面だけとする (§24)。
+保存先の解決とファイル名の例は、各コマに捕捉した見えている元パス・名前の文字列だけで作る。
+設定は `settings.flipbook_export_options` を直接更新し、既存の終了時・トレイ退避時の保存に乗せる。
+書き出しの画面から `settings.save()` は呼ばない。フォルダの作成、元ファイルと保存先の実体パスの照合、
+更新日時の取得、スキップの判定、連番を含む最終保存先の決定も worker 内で行う。
+画像・ZIP・PDF の再読込み、PDF パスワードの復号、回転・Lanczos3 での寸法合わせ・
+余白色への合成、エンコード、一時ファイルと保存先の置換は worker 内で行う。
+元画像の読み込みと保存回転は再生と共通の関数を使い、再生の縮小してから回転する順番と画素は保つ。
+読み込みは最大 4 本、エンコーダへ渡し終えた次のステップから 8 ステップまでとし、
+scoped thread がすべて終わってから終端イベントを送る。UI では join や完了待ちをしない。
+書き出しの画面は再生画面の中のモーダルとし、書き出し中の再生設定変更や別の画像を開く操作を受け付けない。
+`flipbook/export` に形式・寸法・ステップ数・所要 ms・保存した bytes を終わりに 1 件記録する。
+詳細は [設計 §22](flipbook-995-plan.md#22-書き出し-sns-への投稿向け2026-12-05-追加)。
 
 §1.951 段2の GPU 表示は `DisplayProbe` の OnceLock::get と AtomicBool の要求受付だけを UI に置く。
 DXGI 列挙・D3D12 device の生成／UMA 照会・ASR の child inventory は短命 worker で行い、

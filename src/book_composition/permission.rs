@@ -174,6 +174,10 @@ pub(crate) struct ScopePermissionToken {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CandidatePermission {
+    #[expect(
+        dead_code,
+        reason = "Section 1.364 G3 readiness construction is not integrated; CandidatePermission::Checking remains part of live production permission/adoption comparisons and is not constructed by tests"
+    )]
     Checking,
     Allowed(Option<ScopePermissionToken>),
     /// No owning level was inferred. This publication proves absence throughout

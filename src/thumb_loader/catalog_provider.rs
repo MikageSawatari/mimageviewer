@@ -236,9 +236,11 @@ impl ThumbnailCatalogProvider {
             lazy: Arc::default(),
         }
     }
+    #[cfg(test)]
     pub(crate) fn collection() -> Self {
         Self::fixed(None)
     }
+    #[cfg(test)]
     pub(super) fn uses_collection_source_parents(&self, req: &LoadRequest) -> bool {
         matches!(
             req.catalog_target,
@@ -876,7 +878,8 @@ mod tests {
         outer.pdf_stamp_policy = PdfStampPolicy::Resolved(
             crate::pdf_loader::generation_target_for_test(&logical, 17, 4096),
         );
-        outer.epub_pin_fallback = Some(Box::new(request(&decoded, &unused)));
+        outer.epub_pin_fallback =
+            Some(PinFallback::Automatic(Box::new(request(&decoded, &unused))));
         let messages = run(
             &mut outer,
             &provider,

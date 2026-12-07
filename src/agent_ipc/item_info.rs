@@ -43,6 +43,7 @@ fn pixel_dimensions(dims: Option<(u32, u32)>) -> InfoField<Dimensions> {
     }))
 }
 
+#[cfg(test)]
 pub(super) fn read(
     input: &ItemRef,
     permission: PermissionSnapshot,
@@ -51,6 +52,7 @@ pub(super) fn read(
     read_with_auto_tag_context(input, permission, cancel, None)
 }
 
+#[cfg(test)]
 pub(super) fn read_with_auto_tag_context(
     input: &ItemRef,
     permission: PermissionSnapshot,

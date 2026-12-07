@@ -280,6 +280,7 @@ fn cache_keyboard_owner(ctx: &egui::Context, modal: bool) {
             viewport: ctx.viewport_id(),
             viewport_focused: true,
             modal,
+            breadcrumb_popup_open: false,
             text_input: None,
             focused_ui: None,
             shortcut_scope: Some(crate::keyboard_input::ShortcutScope::new(

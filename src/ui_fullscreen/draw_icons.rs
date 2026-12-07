@@ -299,6 +299,29 @@ pub(crate) fn draw_more_icon(painter: &egui::Painter, center: egui::Pos2, _r: f3
     }
 }
 
+/// Image frame with a distinct right-hand settings pane (no font glyph).
+pub(super) fn draw_depth_panel_icon(painter: &egui::Painter, center: egui::Pos2, r: f32) {
+    let rect = egui::Rect::from_center_size(center, egui::vec2(r * 2.2, r * 1.8));
+    let stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
+    painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
+    let divider = rect.right() - rect.width() * 0.35;
+    painter.rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(divider, rect.top() + 2.0),
+            rect.right_bottom() - egui::vec2(2.0, 2.0),
+        ),
+        0.0,
+        egui::Color32::from_white_alpha(100),
+    );
+    painter.line_segment(
+        [
+            egui::pos2(divider, rect.top()),
+            egui::pos2(divider, rect.bottom()),
+        ],
+        stroke,
+    );
+}
+
 /// 指定された実矩形でバーボタンを描画する。
 ///
 /// 静止画の極小ウィンドウでは下端バー自体が 32pt 未満へ fit する。同じ矩形を paint、
@@ -1350,51 +1373,54 @@ pub(super) fn draw_fs_checkmark(ui: &mut egui::Ui, full_rect: egui::Rect) {
     );
 }
 
-/// 上部ホバーバー左側の表示文字列を組み立てる。
-///
-/// - `ZipImage`: `<archive-path> > <entry_name>`
-/// - `PdfPage`:  `<pdf-path> > Page N`
-/// - それ以外: `<folder>\<filename>` (Windows パス区切り)
-///
-/// `base_folder` は `effective_folder()` の表示文字列を想定 (変換済みアーカイブ
-/// 閲覧中は元 RAR/7z/LZH のパスが渡ってくる)。空文字列なら基底パス部分を省略する。
-pub(super) fn compute_location_display(
+/// Build both names from the leaf item, independent of the list's folder/name.
+/// Only the displayed conversion cache may use its original archive path.
+pub(super) fn compute_top_bar_location_text(
     item: Option<&GridItem>,
-    base_folder: &str,
-    filename: &str,
-) -> String {
-    match item {
-        Some(GridItem::ZipImage { entry_name, .. }) => {
-            if base_folder.is_empty() {
-                entry_name.clone()
-            } else {
-                format!("{base_folder} > {entry_name}")
-            }
+    current_folder: Option<&std::path::Path>,
+    archive_source_override: Option<&std::path::Path>,
+) -> super::TopBarLocationText {
+    use crate::books::CompositeSource;
+    let (full, short) = match item {
+        Some(GridItem::ZipImage {
+            zip_path,
+            entry_name,
+        }) => {
+            let source = CompositeSource::ZipEntry {
+                zip_path: zip_path.clone(),
+                entry_name: entry_name.clone(),
+            };
+            let path = crate::export_batch::visible_source_path(
+                &source,
+                current_folder,
+                archive_source_override,
+            );
+            (
+                format!("{} > {entry_name}", path.display()),
+                entry_name
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
         }
-        Some(GridItem::PdfPage { page_num, .. }) => {
-            if base_folder.is_empty() {
-                format!("Page {}", page_num + 1)
-            } else {
-                format!("{base_folder} > Page {}", page_num + 1)
-            }
+        Some(GridItem::PdfPage {
+            pdf_path, page_num, ..
+        }) => {
+            let page = format!("Page {}", page_num + 1);
+            (format!("{} > {page}", pdf_path.display()), page)
         }
-        _ => {
-            // 通常画像・動画等: folder + basename を連結。
-            if base_folder.is_empty() {
-                filename.to_string()
-            } else if filename.is_empty() {
-                base_folder.to_string()
-            } else {
-                let ends_with_sep =
-                    base_folder.ends_with(std::path::MAIN_SEPARATOR) || base_folder.ends_with('/');
-                if ends_with_sep {
-                    format!("{base_folder}{filename}")
-                } else {
-                    format!("{base_folder}{}{filename}", std::path::MAIN_SEPARATOR)
-                }
-            }
-        }
-    }
+        Some(GridItem::Image(path) | GridItem::Video(path) | GridItem::Audio(path)) => (
+            path.display().to_string(),
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        // Containers are never a viewer leaf.
+        _ => (String::new(), String::new()),
+    };
+    super::TopBarLocationText { full, short }
 }
 
 /// 画面フィットによる縮小とは無関係で、GPU テクスチャの互換上限 (8192px) を超えた元画像を

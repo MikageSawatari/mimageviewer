@@ -250,7 +250,8 @@ mod tests {
             assert_eq!(owner.adjustment_page_params.get(&0), Some(&params(15.0)));
             assert_eq!(owner.adjustment_page_params.get(&1), Some(&params(15.0)));
             assert_eq!(owner.adjustment_page_params.get(&2), Some(&params(90.0)));
-        });
+        })
+        .expect("test viewer context must remain mounted");
         let clears: Vec<_> = writes
             .into_iter()
             .map(|(target, _)| (target, None))
@@ -260,7 +261,8 @@ mod tests {
             assert!(!owner.adjustment_page_params.contains_key(&0));
             assert!(!owner.adjustment_page_params.contains_key(&1));
             assert_eq!(owner.adjustment_page_params.get(&2), Some(&params(90.0)));
-        });
+        })
+        .expect("test viewer context must remain mounted");
     }
 }
 

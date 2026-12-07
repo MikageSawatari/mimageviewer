@@ -65,7 +65,7 @@ pub enum TranscriptItemOutcome {
 }
 
 pub enum TranscriptWorkerEvent {
-    Started(KillHandle),
+    Started { _handle: KillHandle },
     Progress { processed_ms: u64, duration_ms: u64 },
     ItemDone(TranscriptItemOutcome),
     Finished(Result<(), String>),
@@ -231,7 +231,11 @@ fn run(
     if !control.publish(kill.clone()) {
         return Ok(());
     }
-    if !send(events, repaint, TranscriptWorkerEvent::Started(kill)) {
+    if !send(
+        events,
+        repaint,
+        TranscriptWorkerEvent::Started { _handle: kill },
+    ) {
         return Ok(());
     }
     client.hello().map_err(|e| e.to_string())?;

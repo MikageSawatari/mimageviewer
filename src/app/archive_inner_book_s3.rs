@@ -15,6 +15,9 @@ const WAIT: Duration = Duration::from_secs(30);
 #[path = "archive_root_list_fallback_tests.rs"]
 mod root_list_fallback;
 
+#[path = "mixed_archive_list_open_tests.rs"]
+mod mixed_archive_list_open;
+
 fn png() -> Vec<u8> {
     let mut bytes = std::io::Cursor::new(Vec::new());
     image::RgbImage::new(8, 12)
@@ -1176,6 +1179,7 @@ fn section1675_multiwindow_scope_stale_lease() {
             "remote" => {
                 let handle = crate::remote_ipc::session::SessionHandle::new();
                 app.set_remote_session_handle(handle.clone());
+                crate::app::tests::wait_startup_book_io_settled_for_test(&app);
                 handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
                     client_id: "s3-test".into(),
                     peer: mimageviewer_ipc::SessionPeerInfo {

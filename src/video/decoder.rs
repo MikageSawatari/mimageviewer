@@ -3498,7 +3498,11 @@ fn run_decoder(
         }
 
         // シーク要求を確認
-        if let Some(req) = clock.take_seek_request() {
+        #[cfg(test)]
+        let seek_request = clock.take_demux_seek_request_for_test();
+        #[cfg(not(test))]
+        let seek_request = clock.take_seek_request();
+        if let Some(req) = seek_request {
             let super::clock::SeekRequest {
                 target_secs,
                 serial,
@@ -7383,6 +7387,8 @@ fn emit_audio_samples(
             .take()
             .expect("pending audio frame should exist before send_timeout");
         #[cfg(test)]
+        clock.wait_before_audio_output_for_test();
+        #[cfg(test)]
         if audio_tx.is_full() {
             clock.wait_at_full_audio_output_for_test();
         }
@@ -11124,6 +11130,7 @@ pub(in crate::video) mod audio_track_fixture_tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
         let (packet_sent, release) = clock.gate_after_audio_packet_for_test();
+        let (frame_ready, release_audio) = clock.gate_before_audio_output_for_test();
         let (event_tx, _event_rx) = bounded(64);
         let handles = spawn_headless(
             "multi.mkv",
@@ -11142,8 +11149,11 @@ pub(in crate::video) mod audio_track_fixture_tests {
             .audio_track_selection_rx
             .recv_timeout(Duration::from_secs(10))
             .unwrap();
-        drop(handles.audio_rx);
         packet_sent.recv_timeout(Duration::from_secs(10)).unwrap();
+        frame_ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        // Demux cannot send another packet; make this frame observe the closed output.
+        drop(handles.audio_rx);
+        release_audio.send(()).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !clock.audio_worker_exited() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
@@ -11388,6 +11398,7 @@ pub(in crate::video) mod audio_track_fixture_tests {
         let mut actor = EngineActor::new(OpenOptions::default(), seek_serial, Arc::clone(&clock));
         actor.begin_loading();
         let (packet_sent, release) = clock.gate_after_audio_packet_for_test();
+        let (frame_ready, release_audio) = clock.gate_before_audio_output_for_test();
         let (event_tx, event_rx) = bounded(if full_event_lane { 1 } else { 64 });
         let handles = spawn_headless(
             "audio-only.flac",
@@ -11414,7 +11425,10 @@ pub(in crate::video) mod audio_track_fixture_tests {
             .recv_timeout(Duration::from_secs(10))
             .unwrap();
         packet_sent.recv_timeout(Duration::from_secs(10)).unwrap();
+        frame_ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        // Close before the first PCM send, even if the worker ran ahead of this test.
         drop(handles.audio_rx);
+        release_audio.send(()).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !clock.audio_worker_exited() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));

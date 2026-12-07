@@ -325,6 +325,7 @@ impl StoreMutationEffects {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn book_composition_changed(&self) -> bool {
         self.book_composition_changed
     }
@@ -1684,6 +1685,7 @@ pub(crate) fn copy_stores_at(
     copy_stores_at_with_progress(data_dir, mappings, |_, _| {})
 }
 
+#[cfg(test)]
 pub(crate) fn copy_stores_at_with_progress(
     data_dir: &Path,
     mappings: &[StoreCopyPathMapping],
@@ -2061,6 +2063,7 @@ pub(crate) fn run_at_with_converted_archives(
     })
 }
 
+#[cfg(test)]
 fn run_at_with_epub_acquisition(
     data_dir: &Path,
     old_path: &Path,
@@ -4385,6 +4388,7 @@ fn migrate_pdf_password(old_path: &Path, new_path: &Path, report: &mut RenameMig
 
 /// 閲覧履歴の exact 移行。key (正規化) と path (raw) の両方を新 path へ更新する。
 /// title は次回オープン時の upsert で自然に新名へ更新されるため触らない。
+#[cfg(test)]
 fn migrate_reading_history(
     data_dir: &Path,
     new_path: &Path,

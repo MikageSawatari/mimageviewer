@@ -10,7 +10,6 @@ pub(crate) struct Field {
     pub frame: u64,
     pub enabled: bool,
     pub rect: egui::Rect,
-    pub interact_rect: egui::Rect,
     pub focused_when_drawn: bool,
 }
 
@@ -18,17 +17,6 @@ pub(crate) struct Field {
 pub(crate) struct ChromeGate {
     pub pass: u64,
     pub reason: Option<&'static str>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct FocusEvent {
-    pub frame: u64,
-    pub pass: u64,
-    pub stage: &'static str,
-    pub id: egui::Id,
-    pub requested: bool,
-    pub active: bool,
-    pub focused: Option<egui::Id>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +30,6 @@ pub(crate) enum Outcome {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Job {
-    pub frame: u64,
     pub field: &'static str,
     pub query: String,
     pub outcome: Outcome,
@@ -53,9 +40,9 @@ struct Observations {
     frame: u64,
     fields: Vec<Field>,
     gates: Vec<ChromeGate>,
-    focus_events: Vec<FocusEvent>,
     jobs: Vec<Job>,
     actions: Vec<(crate::keymap::KeyAction, &'static str)>,
+    submits: Vec<egui::Id>,
     hold_metadata_ready: bool,
     targets: Vec<(&'static str, egui::Rect, bool)>,
 }
@@ -99,7 +86,6 @@ pub(crate) fn begin_frame() {
             observations.frame += 1;
             observations.fields.clear();
             observations.gates.clear();
-            observations.focus_events.clear();
             observations.targets.clear();
         }
     });
@@ -138,41 +124,10 @@ pub(crate) fn field(response: &egui::Response, site: &'static std::panic::Locati
                 frame: observations.frame,
                 enabled: response.enabled(),
                 rect: response.rect,
-                interact_rect: response.interact_rect,
                 focused_when_drawn: response.has_focus(),
             });
         }
     });
-}
-
-pub(crate) fn focus_event(
-    ctx: &egui::Context,
-    stage: &'static str,
-    id: egui::Id,
-    requested: bool,
-    active: bool,
-) {
-    OBSERVATIONS.with_borrow_mut(|slot| {
-        if let Some(observations) = slot {
-            observations.focus_events.push(FocusEvent {
-                frame: observations.frame,
-                pass: ctx.cumulative_pass_nr(),
-                stage,
-                id,
-                requested,
-                active,
-                focused: ctx.memory(|memory| memory.focused()),
-            });
-        }
-    });
-}
-
-pub(crate) fn focus_events() -> Vec<FocusEvent> {
-    OBSERVATIONS.with_borrow(|slot| {
-        slot.as_ref()
-            .map(|o| o.focus_events.clone())
-            .unwrap_or_default()
-    })
 }
 
 pub(crate) fn chrome_gate(ctx: &egui::Context, reason: Option<&'static str>) {
@@ -194,7 +149,6 @@ pub(crate) fn job(field: &'static str, query: &str, outcome: Outcome) {
     OBSERVATIONS.with_borrow_mut(|slot| {
         if let Some(observations) = slot {
             observations.jobs.push(Job {
-                frame: observations.frame,
                 field,
                 query: query.into(),
                 outcome,
@@ -223,6 +177,22 @@ pub(crate) fn take_actions() -> Vec<(crate::keymap::KeyAction, &'static str)> {
     OBSERVATIONS.with_borrow_mut(|slot| {
         slot.as_mut()
             .map(|o| std::mem::take(&mut o.actions))
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn submit(widget: egui::Id) {
+    OBSERVATIONS.with_borrow_mut(|slot| {
+        if let Some(observations) = slot {
+            observations.submits.push(widget);
+        }
+    });
+}
+
+pub(crate) fn take_submits() -> Vec<egui::Id> {
+    OBSERVATIONS.with_borrow_mut(|slot| {
+        slot.as_mut()
+            .map(|observations| std::mem::take(&mut observations.submits))
             .unwrap_or_default()
     })
 }

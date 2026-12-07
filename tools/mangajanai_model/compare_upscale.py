@@ -83,6 +83,7 @@ def compute_tiles(size: int, tile: int, overlap: int) -> list[tuple[int, int]]:
 class Model:
     def __init__(self, path: Path, providers: list[str], tile: int):
         import onnxruntime as ort
+        ort.disable_telemetry_events()
 
         options = ort.SessionOptions()
         if "DmlExecutionProvider" in providers:
@@ -164,6 +165,7 @@ def main() -> int:
     args = parser.parse_args()
 
     import onnxruntime as ort
+    ort.disable_telemetry_events()
 
     available = ort.get_available_providers()
     if args.provider == "dml":

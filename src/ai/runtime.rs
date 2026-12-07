@@ -10,7 +10,7 @@
 //! セッションキャッシュは ModelKind 単位 (EP 単位ではない) で持つ。
 //! SubjectMatte だけは共有キャッシュを使わず、専用ロックで一回分の作成・推論・破棄を囲む。
 //!
-//! `onnxruntime.dll` と `onnxruntime_providers_shared.dll` は exe に
+//! `onnxruntime.dll`、`onnxruntime_providers_shared.dll`、`DirectML.dll` は exe に
 //! `include_bytes!` で埋め込まれており、共通 runtime owner の worker が
 //! `%APPDATA%/mimageviewer/` へ展開する (PDFium と同じパターン)。Microsoft 公式
 //! app-local VC runtime は配布 exe の隣へ置くため、利用者の追加導入は不要。
@@ -19,7 +19,7 @@
 //! `%APPDATA%/mimageviewer/tensorrt/` にダウンロードする必要がある
 //! (`tensorrt_pack` モジュール参照)。pack 不在/破損時は DirectML に自動フォールバック。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -47,6 +47,14 @@ pub mod footprint_bench;
 #[cfg(test)]
 #[path = "transient_session_tests.rs"]
 mod transient_session_tests;
+
+#[cfg(all(test, not(feature = "portable")))]
+#[path = "directml_distribution_tests.rs"]
+mod directml_distribution_tests;
+
+#[cfg(test)]
+#[path = "ort_environment_policy_tests.rs"]
+mod ort_environment_policy_tests;
 
 #[path = "model_sessions.rs"]
 mod model_sessions;
@@ -323,12 +331,41 @@ impl AiRuntimeInitOwner {
     }
 }
 
-// portable ビルドでは埋め込まず exe 隣の loose onnxruntime*.dll を使う (native_assets 参照)。
+// portable ビルドでは埋め込まず exe 隣の loose DLL を使う (native_assets 参照)。
 #[cfg(not(feature = "portable"))]
 static ORT_DLL_BYTES: &[u8] = include_bytes!("../../vendor/ort/onnxruntime.dll");
 #[cfg(not(feature = "portable"))]
 static ORT_PROVIDERS_SHARED_BYTES: &[u8] =
     include_bytes!("../../vendor/ort/onnxruntime_providers_shared.dll");
+#[cfg(not(feature = "portable"))]
+static DIRECTML_DLL_BYTES: &[u8] = include_bytes!("../../vendor/ort/DirectML.dll");
+
+/// DirectML 版 ORT の読み込み前処理。CPU と TensorRT からの fallback も共有する。
+/// DirectML は EP 登録時に遅延読み込みされるため、ORT と同じフォルダへ先に揃える。
+fn prepare_directml_runtime_files(dir: &Path) -> Result<PathBuf, String> {
+    #[cfg(feature = "portable")]
+    {
+        let _ = dir;
+        let _ = crate::native_assets::bundled("onnxruntime_providers_shared.dll")?;
+        let _ = crate::native_assets::bundled("DirectML.dll")?;
+        crate::native_assets::bundled("onnxruntime.dll")
+    }
+    #[cfg(not(feature = "portable"))]
+    {
+        for (name, bytes) in [
+            ("onnxruntime.dll", ORT_DLL_BYTES),
+            (
+                "onnxruntime_providers_shared.dll",
+                ORT_PROVIDERS_SHARED_BYTES,
+            ),
+            ("DirectML.dll", DIRECTML_DLL_BYTES),
+        ] {
+            crate::data_dir::extract_embedded_file(&dir.join(name), bytes, name)
+                .map_err(|e| format!("{name} extract: {e}"))?;
+        }
+        Ok(dir.join("onnxruntime.dll"))
+    }
+}
 
 /// ort::init_from() の結果。プロセス内 1 回限りなので OnceLock で保持。
 /// バックエンド切り替え時は再起動が必要。
@@ -358,7 +395,9 @@ pub fn enable_ort_verbose_logging() -> Result<(), AiError> {
     Ok(())
 }
 
-fn build_ort_environment(
+/// ORT environment の共通生成口。製品・worker・開発ツール・テストとも
+/// telemetry を明示的に無効化し、Microsoft ビルドの既定値に依存しない。
+pub(super) fn build_ort_environment(
     mut builder: ort::environment::EnvironmentBuilder,
 ) -> Result<ort::environment::Environment, ort::Error> {
     if let Some(logger) = ORT_DIAGNOSTIC_LOGGER.get() {
@@ -367,7 +406,7 @@ fn build_ort_environment(
     if ORT_DIAGNOSTIC_LOGGER.get().is_none() {
         builder = builder.with_logger(ort_logging::logger());
     }
-    let environment = builder.build()?;
+    let environment = builder.with_telemetry(false).build()?;
     if ORT_DIAGNOSTIC_LOGGER.get().is_some() {
         environment.set_log_level(ort::logging::LogLevel::Verbose);
     } else {
@@ -549,28 +588,7 @@ fn ensure_ort_initialized(requested: AiBackend) -> Result<&'static InitializedOr
         }
 
         // DirectML 経路 (デフォルト or TensorRt フォールバック or Cpu)
-        // portable: exe 隣の loose onnxruntime.dll を使う (providers_shared.dll も同居必須なので
-        // 存在確認だけ行う)。通常: 埋め込みバイト列を data_dir へ展開する。
-        #[cfg(feature = "portable")]
-        let dll_path = {
-            let _ = crate::native_assets::bundled("onnxruntime_providers_shared.dll")?;
-            crate::native_assets::bundled("onnxruntime.dll")?
-        };
-        #[cfg(not(feature = "portable"))]
-        let dll_path = {
-            let dll_path = dir.join("onnxruntime.dll");
-            let providers_path = dir.join("onnxruntime_providers_shared.dll");
-
-            crate::data_dir::extract_embedded_file(&dll_path, ORT_DLL_BYTES, "onnxruntime.dll")
-                .map_err(|e| format!("onnxruntime.dll extract: {e}"))?;
-            crate::data_dir::extract_embedded_file(
-                &providers_path,
-                ORT_PROVIDERS_SHARED_BYTES,
-                "onnxruntime_providers_shared.dll",
-            )
-            .map_err(|e| format!("onnxruntime_providers_shared.dll extract: {e}"))?;
-            dll_path
-        };
+        let dll_path = prepare_directml_runtime_files(&dir)?;
 
         let environment = build_ort_environment(
             ort::init_from(&dll_path).map_err(|e| format!("ort::init_from: {e}"))?,
@@ -2003,11 +2021,10 @@ mod tests {
             // 製品の data_dir / ORT_INIT を使わず、取得済み vendor を直接検査する。
             assert_eq!(ort::MINOR_VERSION, 24);
             let dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll");
-            let environment = ort::init_from(dll)
-                .expect("vendor DLL must load with api-24")
-                .with_telemetry(false)
-                .build()
-                .expect("vendor environment must build");
+            let environment = build_ort_environment(
+                ort::init_from(dll).expect("vendor DLL must load with api-24"),
+            )
+            .expect("vendor environment must build");
             // Build info は版番号を含むとは限らない（公式DLLも git-branch=HEAD）。
             // DLL の版・同一性は更新時の nupkg / SHA-256 照合で確認する。
             let build_info = ort::info();

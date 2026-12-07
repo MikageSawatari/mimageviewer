@@ -594,6 +594,7 @@ enum SimilarPreviewPreparation {
     },
     Failed {
         request: SimilarPreviewRequest,
+        #[cfg(test)]
         error: String,
     },
 }
@@ -878,6 +879,7 @@ impl SimilarPreviewState {
     }
 
     /// End only the current presentation right. Preparation and a valid cache keep running.
+    #[cfg(test)]
     pub(crate) fn end_gesture(&mut self) {
         self.end_gesture_with_reason("explicit");
     }
@@ -1225,6 +1227,7 @@ impl SimilarPreviewState {
             );
             self.preparation = SimilarPreviewPreparation::Failed {
                 request,
+                #[cfg(test)]
                 error: "画像準備ワーカーを開始できませんでした".to_owned(),
             };
         }
@@ -1493,7 +1496,11 @@ impl SimilarPreviewState {
                     "reason=worker_or_validation_error",
                 );
                 let notice = error.clone();
-                self.preparation = SimilarPreviewPreparation::Failed { request, error };
+                self.preparation = SimilarPreviewPreparation::Failed {
+                    request,
+                    #[cfg(test)]
+                    error,
+                };
                 Some(notice)
             }
         }

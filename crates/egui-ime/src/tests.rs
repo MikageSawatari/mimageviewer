@@ -22,6 +22,55 @@ fn key_event_state(key: egui::Key, pressed: bool) -> egui::Event {
 }
 
 #[test]
+fn section1748_post_layout_focus_request_records_contract_and_locks_arrows() {
+    let ctx = test_context();
+    ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
+    let mut text = "address".to_owned();
+    let id = egui::Id::unique("section1748_address");
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        ui.horizontal(|ui| {
+            let neighbor = ui.button("neighbor");
+            let output = show_singleline(ui, &mut text, None, |edit| edit.id(id));
+            assert!(neighbor.rect.right() < output.response.rect.left());
+            assert!(!output.response.has_focus());
+            let cursor = egui::TextEdit::load_state(&ctx, id)
+                .unwrap()
+                .cursor
+                .char_range();
+            request_singleline_focus(&output.response);
+            assert!(output.response.has_focus());
+            assert_eq!(focused_text_input(&ctx), Some(id));
+            assert_eq!(
+                egui::TextEdit::load_state(&ctx, id)
+                    .unwrap()
+                    .cursor
+                    .char_range(),
+                cursor
+            );
+        });
+    });
+    output.textures_delta.clear();
+    // The very next pass carries Left: no idle draw may install the lock first.
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            events: vec![key_event(egui::Key::ArrowLeft)],
+            ..Default::default()
+        },
+        |ui| {
+            assert!(ctx.memory(|memory| memory.has_focus(id)));
+            ui.horizontal(|ui| {
+                let _ = ui.button("neighbor");
+                let output = show_singleline(ui, &mut text, None, |edit| edit.id(id));
+                assert!(output.response.has_focus());
+            });
+        },
+    );
+    output.textures_delta.clear();
+    // Directional focus navigation is applied at end_pass, after widget drawing.
+    assert!(ctx.memory(|memory| memory.has_focus(id)));
+}
+
+#[test]
 fn drag_value_focus_records_recovers_escape_and_forgets_without_restoring() {
     let ctx = test_context();
     let mut value = 17;
@@ -1214,6 +1263,184 @@ fn recover_with_alt_disabled(
         },
     )
     .drop_without_applying_deltas();
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CardinalFocusAcquisition {
+    Initial,
+    Recovery,
+    Retry,
+}
+
+fn draw_cardinal_focus_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    text: &mut String,
+    request: Option<&mut bool>,
+    sensitive: bool,
+    lose_focus: bool,
+) -> egui::Response {
+    egui::CentralPanel::default()
+        .show(ui, |ui| {
+            // Every cardinal direction has a focusable neighbor. A direction
+            // left pending by the helper therefore moves focus at end_pass.
+            let _ = ui.add_sized([500.0, 24.0], egui::Button::new("above"));
+            let response = ui
+                .horizontal(|ui| {
+                    let _ = ui.add_sized([80.0, 24.0], egui::Button::new("left"));
+                    let ctx = ui.ctx().clone();
+                    let response = if sensitive {
+                        add_singleline_sensitive(ui, text, request, |edit| {
+                            if lose_focus {
+                                ctx.memory_mut(|memory| memory.surrender_focus(id));
+                            }
+                            edit.id(id).desired_width(240.0)
+                        })
+                    } else {
+                        add_singleline(ui, text, request, |edit| {
+                            if lose_focus {
+                                ctx.memory_mut(|memory| memory.surrender_focus(id));
+                            }
+                            edit.id(id).desired_width(240.0)
+                        })
+                    };
+                    let _ = ui.add_sized([80.0, 24.0], egui::Button::new("right"));
+                    response
+                })
+                .inner;
+            let _ = ui.add_sized([500.0, 24.0], egui::Button::new("below"));
+            response
+        })
+        .inner
+}
+
+fn assert_cardinal_focus_acquisition(acquisition: CardinalFocusAcquisition) {
+    for key in [
+        egui::Key::ArrowLeft,
+        egui::Key::ArrowRight,
+        egui::Key::ArrowUp,
+        egui::Key::ArrowDown,
+    ] {
+        for sensitive in [false, true] {
+            let ctx = test_context();
+            ctx.options_mut(|options| {
+                options.max_passes = std::num::NonZeroUsize::new(1).unwrap();
+            });
+            let id = egui::Id::unique(("cardinal-focus", key, sensitive));
+            let mut text = "text".to_owned();
+            let mut request = !matches!(acquisition, CardinalFocusAcquisition::Initial);
+            ctx.run_ui(Default::default(), |ui| {
+                draw_cardinal_focus_field(ui, id, &mut text, Some(&mut request), sensitive, false);
+            })
+            .drop_without_applying_deltas();
+            if !matches!(acquisition, CardinalFocusAcquisition::Initial) {
+                // Establish the recent-focus history used by lost_focus, with
+                // no dependence on a first-pass focus acquisition.
+                ctx.run_ui(Default::default(), |ui| {
+                    draw_cardinal_focus_field(ui, id, &mut text, None, sensitive, false);
+                })
+                .drop_without_applying_deltas();
+            }
+            if matches!(acquisition, CardinalFocusAcquisition::Retry) {
+                ctx.run_ui(
+                    viewport_raw_input(egui::ViewportId::ROOT, vec![key_event(egui::Key::J)]),
+                    |ui| {
+                        let response =
+                            draw_cardinal_focus_field(ui, id, &mut text, None, sensitive, true);
+                        assert!(response.has_focus());
+                        assert_eq!(
+                            ctx.data(|data| {
+                                data.get_temp::<u64>(focus_retry_id(ctx.viewport_id(), id))
+                            }),
+                            Some(ctx.cumulative_pass_nr())
+                        );
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            if matches!(acquisition, CardinalFocusAcquisition::Initial) {
+                request = true;
+            } else {
+                // Losing focus between passes removes the prior arrow filter.
+                // begin_pass then queues cardinal traversal before recovery.
+                ctx.memory_mut(|memory| memory.surrender_focus(id));
+            }
+            ctx.run_ui(
+                viewport_raw_input(egui::ViewportId::ROOT, vec![key_event(key)]),
+                |ui| {
+                    if !matches!(acquisition, CardinalFocusAcquisition::Initial) {
+                        assert_eq!(recovering_text_input(&ctx), Some(id));
+                    }
+                    let response = draw_cardinal_focus_field(
+                        ui,
+                        id,
+                        &mut text,
+                        Some(&mut request),
+                        sensitive,
+                        false,
+                    );
+                    assert!(response.has_focus());
+                    assert!(!request);
+                    let retry = ctx
+                        .data(|data| data.get_temp::<u64>(focus_retry_id(ctx.viewport_id(), id)));
+                    if matches!(acquisition, CardinalFocusAcquisition::Recovery) {
+                        assert_eq!(retry, Some(ctx.cumulative_pass_nr()));
+                    } else {
+                        assert!(retry.is_none());
+                    }
+                    assert_eq!(
+                        text_focus_contract_snapshot(&ctx)
+                            .unwrap()
+                            .diagnostic_key_policy,
+                        if sensitive {
+                            TextInputDiagnosticKeyPolicy::Sensitive
+                        } else {
+                            TextInputDiagnosticKeyPolicy::Standard
+                        }
+                    );
+                },
+            )
+            .drop_without_applying_deltas();
+            assert_eq!(
+                ctx.memory(|memory| memory.focused()),
+                Some(id),
+                "{acquisition:?} {key:?}"
+            );
+            // With no acquisition or recovery needed, another arrow verifies
+            // that the accepted focus included its filter for the next pass.
+            ctx.run_ui(
+                viewport_raw_input(egui::ViewportId::ROOT, vec![key_event(key)]),
+                |ui| {
+                    assert_eq!(focused_text_input(&ctx), Some(id));
+                    let response =
+                        draw_cardinal_focus_field(ui, id, &mut text, None, sensitive, false);
+                    assert!(response.has_focus());
+                },
+            )
+            .drop_without_applying_deltas();
+            assert_eq!(
+                ctx.memory(|memory| memory.focused()),
+                Some(id),
+                "{acquisition:?} next {key:?}"
+            );
+            assert_eq!(text, "text");
+        }
+    }
+}
+
+#[test]
+fn initial_focus_request_cancels_cardinal_traversal_and_locks_next_pass() {
+    assert_cardinal_focus_acquisition(CardinalFocusAcquisition::Initial);
+}
+
+#[test]
+fn focus_recovery_cancels_cardinal_traversal_and_locks_next_pass() {
+    assert_cardinal_focus_acquisition(CardinalFocusAcquisition::Recovery);
+}
+
+#[test]
+fn focus_retry_cancels_cardinal_traversal_and_locks_next_pass() {
+    assert_cardinal_focus_acquisition(CardinalFocusAcquisition::Retry);
 }
 
 #[test]

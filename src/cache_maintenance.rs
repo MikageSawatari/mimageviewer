@@ -136,7 +136,6 @@ pub(crate) enum CacheMaintResult {
 pub(crate) struct CacheMaintPending {
     pub task: CacheMaintTask,
     pub rx: mpsc::Receiver<CacheMaintResult>,
-    pub cancel: Arc<AtomicBool>,
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -499,7 +498,6 @@ pub(crate) fn spawn(
         String,
     >,
 ) -> CacheMaintPending {
-    let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
     let deletion = if matches!(task, CacheMaintTask::Stats) {
         None
@@ -520,7 +518,7 @@ pub(crate) fn spawn(
                 let _ = tx.send(CacheMaintResult::Error(format!(
                     "キャッシュを整理中です: {error}"
                 )));
-                return CacheMaintPending { task, rx, cancel };
+                return CacheMaintPending { task, rx };
             }
         }
     };
@@ -660,13 +658,13 @@ pub(crate) fn spawn(
             "worker を開始できません: {e}"
         )));
     }
-    CacheMaintPending { task, rx, cancel }
+    CacheMaintPending { task, rx }
 }
 
 /// One completed physical inventory job on the existing heavy queue. The caller
 /// owns the low-priority GlobalIoSemaphore permit and context cancellation token.
 /// No additional thread, connection LRU, idle gate, or UI result state is created.
-pub(crate) fn run_audio_art_prune(
+pub(crate) fn run_embedded_art_prune(
     cache_dir: &std::path::Path,
     parent: &std::path::Path,
     inventory: &std::collections::HashSet<String>,
@@ -684,10 +682,10 @@ pub(crate) fn run_audio_art_prune(
             if !access.is_admitted(admission) {
                 return 0;
             }
-            access.record_cache_error(format!("audio art scope prune: {error}"));
+            access.record_cache_error(format!("embedded art scope prune: {error}"));
             // Rebuildable cache failure: report once, no retry/recovery machinery.
             crate::logger::log(format!(
-                "audio art catalog prune failed: {}: {error}",
+                "embedded art catalog prune failed: {}: {error}",
                 parent.display()
             ));
             0

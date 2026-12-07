@@ -115,6 +115,7 @@ impl FullscreenFitInput {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn original_display_dimensions(self) -> Option<DisplayOriginalDimensions> {
         match self {
             Self::Raster { original, .. } => Some(original),

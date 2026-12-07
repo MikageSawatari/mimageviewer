@@ -329,7 +329,6 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::app::{
         ContextResidence, FsCacheEntry, GridItem, StartupListIntent, ZipEnumeratePending,
     };
@@ -354,6 +353,7 @@ mod tests {
         let sibling = app.build_window_context_for_test(707, |app| {
             app.pending_auto_fs_open = true;
             app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
+                auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                 zip_path: "pending.zip".into(),
                 presentation: crate::app::ZipEnumerationPresentation::Existing(
                     StartupListIntent::ExplicitList,

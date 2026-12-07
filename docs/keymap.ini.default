@@ -293,6 +293,7 @@
 # GridSearchNameEverything = none ; 名前で検索: Everything で探す
 # GridSearchNameMetadata = none ; 名前で検索: アイテム検索で探す
 # GridSearchNameLocal = none ; 名前で検索: この場所で絞り込む
+# GridUseNamePart = none ; 名前の一部を使う
 # GridCopyImage = none ; 画像をクリップボードにコピー
 # GridCopyEditedImage = none ; 編集を反映した画像をコピー
 # GridRefBoardPlaceImage = none ; 付箋にする
@@ -303,7 +304,7 @@
 # GridReload = none ; 現在の一覧を最新の情報に更新する
 # GridOpenSelected = Enter ; 選択中の項目を開く
 # GridOpenSelectedAsPage = none ; 選択中の ZIP/PDF/対応アーカイブをページで開く（フル機能ウィンドウ）
-# GridOpenSelectedAsList = none ; 選択中の ZIP/PDF/対応アーカイブを一覧で開く（フル機能ウィンドウ）
+# GridOpenSelectedAsList = none ; 選択中の ZIP/PDF/対応アーカイブを一覧で開く
 # GridOpenExternalPlayer = Shift+Enter ; 選択中の動画を外部プレイヤーで開く
 # GridParentFolder.1 = Backspace ; 親フォルダへ移動する
 # GridParentFolder.2 = Alt+Up ; 親フォルダへ移動する
@@ -333,6 +334,7 @@
 # GridAddToCollectionTarget = none ; 選択中またはチェック済みの実項目を追加先のコレクションへ追加する
 # GridExportSelection = Ctrl+E ; 選択中またはチェック済みの画像をまとめて書き出す
 # grid_combine_selection = none ; 画像を結合...
+# grid_flipbook = none ; パラパラ再生...
 # grid_combine_reopen = none ; 結合をやり直す...
 # GridColumnCount1.1 = Alt+1 ; サムネイル列数を1列にする
 # GridColumnCount1.2 = Alt+Numpad1 ; サムネイル列数を1列にする

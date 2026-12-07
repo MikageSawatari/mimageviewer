@@ -127,6 +127,10 @@ fn batch_export_watermark_color_popup_consumes_wheel_and_enter() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn batch_export_watermark_text_enter_and_ime_have_one_owner() {
     let mut h = window_harness(egui::vec2(1093.0, 1800.0), 1.0, false);
     h.state_mut().dialog.options.watermark.enabled = true;

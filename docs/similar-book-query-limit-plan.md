@@ -302,3 +302,175 @@ B の入ったベンチで 0.5 の 6 ケースを取り直した (0.6)。値と�
 5. 重いケースは 10 分かかる。`--warmup 0 --samples 1` で十分。
 6. 0.5 の各ケースの具体的な container key は公開文書に書かない。測定機の
    `target-bench/results/*.jsonl` の `config` レコードに残っている。
+
+## 8. 照会高速化 Stage A の実装引き継ぎ (2026-12-04)
+
+今回の Stage A は §3 の旧作業 A〜D と別の高速化作業。設計担当からの指示に基づき、
+`target/agy-opt1/response.md` の案 5・6・案 4 のエンジン部分を実装した。
+実装担当は指示どおり cargo を一切実行せず、コミットもしていない。以下はコード上の根拠と、
+共有ランナーで確認する内容 (実装時点の記録)。テスト・ベンチ・独立レビューの結果は、Stage B・C を
+含めて §8.5 にまとめた。
+
+### 8.1 A1: 同一 TX のヒット解決
+
+変更先は `src/similar_db.rs` の `BookHitRow` / `BookHitResolution`、
+`resolve_book_hits_raw_connection`、`BookPageOrderResolver` の raw-hit 関連メソッド、
+`load_book_pages_connection`、`count_book_pages_connection`、`load_container_page_keys`、
+`load_complete_zip_page_keys` と、`src/similar_book_engine.rs` の `query_snapshot` / `HitFactMemo` /
+`resolve_hit_chunk`。
+
+- 反復する SQL はヒット取得、本のページ取得、ページ件数、旧 ZIP の kind/state、旧 ZIP の
+  全ページ key の **5 種類**を `prepare_cached` にした。reader の接続には他の cache 容量設定はなく、
+  既定 16 枠内に収まる。snapshot 選択の base / delta 読み込みは照会ごとに高々一度の経路で、
+  今回の反復 SQL へ含めていない。
+- raw の射影は 15 列から 8 列 (`item_id`, `revision`, `pdq256`, `quality`, `container_key`,
+  `page_index`, `hash_version`, `scan_state`) へ削減した。前 6 列を `BookHitRow` に保持し、
+  後 2 列は eligibility へ変換する。hash 不一致を container 未完了より先に判定し、
+  LEFT JOIN / Missing / 入力順 / 重複の保持は同じ。
+- 呼び出し元を全検索した。engine の `resolve_hit_chunk` は同一性 3 項目、距離再計算、quality、
+  eligibility、container の scope、補正後の `page_index.is_some()` を使う。
+  `apply_eligible_book_hit_order` と resolver の raw-hit メソッドは item_id / container_key /
+  page_index だけを使う。`effective_zip_order` の文字列ソート用 key は別の全ページ SQL で読むため、
+  hit の item_key は不要。ナビゲーション情報は従来どおり完全な `SearchRow` から構築する。
+  `similar_book_query_verify.rs` は独立 SQL による oracle で、raw-hit resolver を呼ばない。
+  他の raw-hit caller は DB のテストのみで、軽い行型に合わせて identity の参照を変更した。
+- `HitFactMemo` は `query_snapshot` の局所変数。raw-hit 解決だけから登録し、origin / 候補の
+  `load_book_pages` からは先入れしない。quality / scope / eligibility を通る行には private ZIP
+  ordinal を適用して記録する。それ以外の行は同一 TX・同一 scope では参加できない事実を保持する。
+  上限は固定 65,536 件で、満杯なら新規登録を止めるだけ。未登録行は SQLite で通常解決する。
+  各 chunk 内の未登録 item_id は最初の出現順で重複を除いて取得し、使用時は元の MIH 到着順へ戻す。
+  common で未使用になる一括取得の末尾も `HitFact::Raw` として保持する。後でその行を使うときに
+  同一性を検査してから順序補正し、`HitFact::Resolved` へ移す単一の型付き状態にした。
+  使用前の順序補正を先行させず、取得済みの同じ item を SQLite に問い直さないため。
+- memo hit でも item_id / revision / pdq256 の一致、256bit 距離の再計算、MIH 距離との一致と半径の検査を
+  毎回行う。Missing と raw cardinality 不一致の Invariant 検査も残している。
+- 文字列インターンは見送った。現状の `BTreeMap<String, u8>` と `Rare` の文字列順をそのまま保ち、
+  候補発見・予算打ち切りの順序の証明を増やさない。提案の既読行先入れも今回の指示に従い採用しない。
+
+### 8.2 A2: distinctive なページだけの直接比較
+
+変更先は `src/similar_book_engine.rs` の `DirectBookEdges` / `visit_a` と構築箇所。
+候補は `PreparedBookSide` 自体を参照し、`distinctive_slots()` の昇順で元の slot を visitor に渡す。
+`PreparedBookSide::new` と `dupe::book::collect_reenumerated_row` はどちらも同じ候補側 params の
+`quality >= min_quality && !common` を使う。製品では両側を同じ params で作り、radius も同じ定数。
+そのため、受け手が採用する辺の列と slot / 距離 / tie-break は変わらない。
+
+取消は走査件数 0, 1024, 2048, … と終了時、test probe は 1024, 2048, … で確認する。
+probe は実 candidate_slot の数値を受け取る API ではないため、既存 probe テストの変更は不要。
+`hamming256` は元の実装のまま。
+
+### 8.3 A3: common 判定と resolver の再利用
+
+変更先は `src/similar_book_engine.rs` の `query_snapshot`、
+`resolve_signature_neighborhood` / 新しい `resolve_signature_books` / `resolve_hit_chunk`。
+
+- origin の `HashMap<signature, SignatureNeighborhood>` を先に参照する順を保持し、
+  候補専用の値だけ `HashMap<signature, bool>` として照会全体で共有する。
+  メモの件数は保持候補の総ページ数以下 (製品の予算 10,000 以下)。候補間で同じ署名の検索を省く。
+- 共通の検索本体 `resolve_signature_books` は common の真偽と本別 count の木を返す。
+  origin の wrapper だけが non-common の木を `Rare(Box<[(String, u8)]>)` にする。
+  候補では木を捨て、Vec / Box 化をしない。origin の `Rare` の内容・文字列順は同じ。
+- raw hit の解決間隔を **9 → 18 → 36 → 64 → 64 … 件**へ変更した。
+  non-common では従来の 64 件固定より増える呼び出しは高々 3 回。
+  common の確定は今も同一 TX の有効・scope 内・quality 適格・page_index 有りの異なる 9 冊のみ。
+  1 冊内の繰り返しページや上限超の本の扱いは変えず、Stopped なのに common でない場合の
+  Invariant 検査も残す。MIH のブロック / バケット / posting の走査順は一切変更しない。
+- origin 読み込みで作った `BookPageOrderResolver` をヒット・候補読み込みにも使う。
+  重み上限と FIFO の実装・定数は変更しない。cache miss / 追い出しの際も同じ TX の全 key と
+  同じ安定 comparator から同じ ordinal を再計算するため、結果を変えず cache の効き方だけが変わる。
+  旧 ZIP のページ順は DB へ書き戻さない。
+
+UI / executor / detached の変更はなく、所有関係や非同期の組み合わせも増やしていない。
+単一 TX の既存 worker 内の局所メモと resolver 共用で済ませ、新しいモーダル化や worker は不要と判断した。
+まれな失敗への回復機構は追加しない。
+
+統計は `candidate_neighborhood_lookup_count` が候補間 memo hit 分だけ減り得る。
+意味は従来どおり「メモに当たらずに開始した検索の回数」で、doc comment を明確化した。
+origin の検索回数・候補数・ページ数の定義は変えない。各時間値は処理量の削減に伴い変わる。
+テスト専用の SQLite item 読み取り数 / MIH hit 訪問数は `BookQueryStats` に追加していない。
+
+### 8.4 追加・更新した回帰と実行引き継ぎ
+
+新規テスト (すべて `similar_book_engine::tests`)：
+
+| テスト名 | 確認する境界 |
+| --- | --- |
+| `similar_book_hit_fact_memo_matches_uncached_at_and_above_capacity` | 2 署名が同じ 2 item をヒット。無効 / 上限 1 (超過) / 上限 2 (ちょうど) で同じ本別判定、SQLite 読み取りは 4 / 3 / 2 |
+| `similar_book_hit_fact_memo_keeps_prefetched_tail_after_common_stop` | common で未使用になった一括取得の末尾も保持。別署名で後から使うとき追加の SQLite 読み取りがない |
+| `similar_book_cached_hit_rechecks_identity_and_distance` | memo hit 後も revision / pdq256 / 距離の不一致を Invariant にする |
+| `similar_book_direct_distinctive_scan_matches_full_scan_edge_sequence` | quality 不足・common・半径外が混ざった候補で全ページ走査＋受け手述語と同じ辺の列。Stop 時の先頭辺も同じ |
+| `similar_book_candidate_common_memo_is_shared_and_matches_dense_query` | origin に無い署名を候補 2 冊で共有。検索 1 回と独立 dense pair / strip による BookQuery 全体の一致、次の照会でも同じ |
+| `similar_book_common_stops_after_nine_valid_books_before_exhaustion` | 8 / 9 / 12 / 63 冊の境界。後 2 ケースは全件走査せず 9 hit だけ訪問 |
+| `similar_book_stale_zip_origin_matches_repaired_query` | 旧 page_order_version の ZIP を origin にし、private 順序と writer 修復後の BookQuery 全体が一致 |
+
+既存テストの変更：
+
+- `similar_db::tests::book_reader_raw_hit_resolution_preserves_order_duplicates_and_ineligibility` を
+  `similar_book_reader_raw_hit_resolution_preserves_order_duplicates_and_ineligibility` に改名。
+  旧 full SELECT を oracle として追加し、軽い射影の全保持列・eligibility・Missing・順序・重複を比較する。
+  stale 行の container も未完了にして hash 不一致の優先順位を検証する。
+  item_key の確認は、軽い行に残る一意 item_id / container_key の確認へ置き換えた。
+- `similar_db::tests::book_reader_private_zip_order_matches_writer_repair_before_filtering` は
+  raw-hit の item_key 参照を item_id、page_index 参照を軽い行のフィールドへ変更。
+  期待する ordinal / eligibility は変更していない。旧 hash による穴・index None の補正・quality 0 も既存のまま確認する。
+- engine 既存の `stale_zip_ordinals_match_the_current_filename_order` は候補 ZIP のテストなので変更せず、
+  origin ZIP のケースを新規追加した。既存の統計件数の期待値を変えたテストはない。
+
+設計担当の共有ランナーで、最初に追加分と既存の関連回帰を実行する：
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/similar_book/) | test(/similar_db::/) | test(/dupe::book::/)'
+```
+
+この filter は `similar_book_engine` / `similar_book_query_*` / `similar_book_mih` と上記の
+DB の旧名テストも含む。整形・ビルド・必要な全体 gate は共有ランナーの担当規律に従う。
+`similar_book_query_bench` は同じ索引コピー・origin・root で変更前後の `result_sha256`
+(metadata + outcome、統計は除外) の完全一致を確認し、所要時間・検索回数・メモリも比較する。
+
+実装担当が確認したのは呼び出し元・述語・順序・上界と `git diff --check` のみ。
+実データのハッシュ一致、速度向上、コンパイル・テスト成功はまだ確認していない。
+案の Stage A に必要な前提に実装を止める不一致は見つからなかった。
+Stage B/C の MIH 内側ループ・距離 0 優先・BaseArray / 永続形式・並列化は対象外のまま。
+
+### 8.5 照会高速化 Stage A〜C の検証と計測 (2026-12-05、設計担当)
+
+コミット (ブランチ `book-query-opt`): a6e77930e Stage A、c11d663bc Stage B1-4、86a49962f Stage B5、
+e12c33c97・aa33e5ba6 Stage C、d9a6c7fc2 独立レビュー 1 回目の P2/P3 対応 (13 ブロックの表は、索引化された行が多く
+16×16 の表より小さくなるときだけ使う)、7061db45c 構築のループをブロック優先に (下の「初回の照会」)。
+
+- 関連テスト (nextest、`similar_book|similar_db::|dupe::book::|similar_search_array|book_query|book_mih|similar_index|
+  similar_array_owner|base_round_trips`): Stage B で 320 件、Stage C で 326 件、P2/P3 対応後 329 件、7061db45c で 330 件、
+  すべて成功 (設計担当が共有ランナーで実行)。本体 lib の全件は master への取り込み後に統括が流す。
+- 独立レビュー (GPT-6.1 Sol / xhigh、読み取り専用): 1 回目 CHANGES_REQUESTED (P2: 2^21 行の固定しきい値で小さめの索引の
+  メモリが増える、P3: 旧 candidate memo 契約の注記漏れ)、2 回目 (d9a6c7fc2) ACCEPT、3 回目 (7061db45c、構築のループ順) ACCEPT。
+
+計測: 利用者の索引の整合コピー (2026-12-04、base 4,868,271 行) を読み取り専用で開く `similar_book_query_bench`
+(release、`dev-tools,portable`)。各ケースでウォームアップ 1 回 + 計測 3 回、exe を交互に実行。
+「2 回目以降」は計測 3 回の中央値、「初回」はウォームアップの 1 回 (MIH 索引の構築を含む)、メモリは計測中の
+working set のピーク。変更前・A・B1-4・B5 は同じ回の計測、最終 (7061db45c) は別の回 (同じ回に B5 も流し、
+B5 の値は ±5% 以内で一致)。`result_sha256` (metadata + outcome) は 11 ケースすべて、全段で変更前と一致した。
+
+| ケース | 変更前 2回目以降 / 初回 ms | A | B1-4 | B5 2回目以降 / 初回 | 最終 2回目以降 / 初回 | ピーク MiB 変更前→最終 |
+| --- | --- | --- | --- | --- | --- | --- |
+| book209 | 504 / 1166 | 442 | 139 | 125 / 799 | 70 / 1065 | 565 → 552 |
+| book399 | 757 / 1543 | 659 | 162 | 150 / 796 | 84 / 1073 | 564 → 548 |
+| book980 | 14376 / 15244 | 7899 | 2204 | 2026 / 2692 | 1344 (最小 1168) / 2198 | 563 → 559 |
+| dump1255 | 195 / 826 | 190 | 58 | 59 / 710 | 34 / 1135 | 567 → 552 |
+| dump972 | 312 / 954 | 272 | 94 | 79 / 812 | 46 / 1118 | 569 → 552 |
+| extra1897 | 2984 / 4529 | 2915 | 846 | 667 / 1368 | 341 / 1339 | 567 → 561 |
+| extra485 | 1191 / 1960 | 1201 | 287 | 287 / 1001 | 140 / 1117 | 565 → 549 |
+| extra872 | 11340 / 12802 | 5996 | 2149 | 1878 / 2979 | 816 / 1783 | 566 → 554 |
+| 上限で打ち切る 3 ケース | 2〜5 / 6〜8 | 同 | 同 | 同 | 2〜7 / 4〜10 | 236〜239 → 同 |
+
+- 候補側の近傍検索の回数は、候補をまたぐ common メモで book980 5,226 → 2,609、extra872 3,784 → 1,877。
+  origin 側の回数は変わらない。
+- **初回の照会**: Stage C の最初の形 (d9a6c7fc2) は、13 ブロックの表 (約 66 MB) へ行ごとに 13 か所ランダムに触る構築で、
+  初回が B5 より約 2 秒遅かった (book209 2,610 ms、dump1255 2,930 ms)。7061db45c で、数え上げと充填をブロックを外側・行を
+  内側にして、触る範囲を 1 ブロック分 (最大 8 MiB) に収め、初回を約 1.1 秒に戻した。出力は従来と bit 単位で同じ。
+  それでも構築は B5 (16×16) より約 0.35 秒重く、**小さな本の初回だけは変更前より遅い** (dump1255 826 → 1,135 ms、
+  dump972 954 → 1,118 ms)。大きな本は初回も速い (book980 15.2 → 2.2 秒、extra872 12.8 → 1.8 秒)。
+  構築は同じ base に対して 1 回で、2 回目以降の照会と索引の差分 (delta) の更新では払わない。
+- ピークメモリは全ケースで変更前より 4〜17 MiB 少ない。B5 と比べると 13 ブロックの表の分 2〜10 MiB 多い。
+- **採用 (2026-12-05 利用者決定「C まで入れる」)**: B5 で止める案と比べ、小さな本の初回が約 0.3 秒遅くなる (起動後・base の
+  作り直し後の最初の 1 回) 代わりに、2 回目以降と大きな本の初回が速くなる Stage C までを採用した。master へ f3b3d7ad1 で取り込み。
+  初回の表の構築を空き時間に前もって行う案は、起動後の CPU・メモリの使用が増えるため今回は入れていない。

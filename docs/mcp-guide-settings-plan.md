@@ -30,7 +30,8 @@ AI アプリ (MCP クライアント) が mIV の使い方を説明し、利用�
 中心の決定は 3 つ。
 
 1. **設定の変更は、環境設定の OK と同じ確定処理をそのまま通す**。表示用の情報を取らない下書きを作り、
-   値を入れ、`apply_preferences_dialog` を呼ぶ。確定処理は切り出さず、AI 専用の反映の経路も作らない (§6.3)。
+   値を入れ、受付済みの MCP は共通の確定本体 `commit_preferences_dialog` を直接呼ぶ。UI は受付つきの
+   `apply_preferences_dialog` から同じ確定本体を呼び、AI 専用の反映の経路は作らない (§6.3、§1.630 対応)。
    読む値・変える値は、環境設定の画面が扱うのと同じ「標準の値」に揃える (§6.2)。
 2. **扱える範囲は「利用者が mIV の画面で変えられる設定」。AI に変えさせないのは AI 連携の許可そのものと、
    リモート接続の暗証番号だけ** (§6.4)。「読めるが変えられない」「見せない」の段は持たない。第 1 段は、そのうち
@@ -412,12 +413,22 @@ AI アプリが起動したままだと、MCP exe は本体より古い版のこ
 6. 下書きを作る: **表示用の情報を取らない初期化** (下記)。
 7. 下書きへ値を入れる: export 側の鍵は取り込みと同じ `ParsedPreferences::apply_to(&mut draft.settings)`
    (`src/ui_dialogs/preferences/transfer.rs:190`)、除外側の印の付いた鍵は印から生成した書き込みで、同じ下書きへ入れる。
-8. 確定する: `apply_preferences_dialog(ctx)` (`src/ui_dialogs/preferences.rs:2897`)。`show_preferences` は立てない
-   (画面は開かない)。
+8. 確定する: 共通の確定本体 `commit_preferences_dialog(ctx)` (`src/ui_dialogs/preferences.rs`) を直接呼ぶ。
+   手順 2 の `admit_agent_settings_write` で受付済みなので、受付つきの `apply_preferences_dialog` は呼ばない。
+   `show_preferences` は立てない (画面は開かない)。
 9. 対象の鍵の標準の値を読み直す (`after`)。`before`・`after` を応答に入れ、変更の通知と記録を出す (§9)。
 
 7・8 は、設定の取り込み → OK と同じ処理 (取り込みは下書きに値を入れたあと環境設定を開き、利用者が OK を押すと
-8 が走る)。
+`apply_preferences_dialog` で受け付けてから 8 が走る)。受付から確定までは UI スレッドで同期に処理し、
+RemoteActive への取得完了も同じスレッドだけで行う。受付後に IPC スレッドで BeginAcquire が始まっても、
+確定は RemoteActive より前に終わるため、MCP は受付を繰り返さない ([Remote 設計 §12.16](web-remote-plan.md))。
+
+§1.630 の headless 回帰 `agent_settings_admitted_commit_during_remote_acquire_consumes_draft` は、
+受付 → BeginAcquire → 確定本体の順序と下書きの消費を直接検査する。`agent_set_settings` 内の受付後から
+確定呼び出し前までは、メモリ上の検査・応答サイズの計算・下書き作成だけで、途中を観測できる既存の
+callback / observer はない。キューの observer は enqueue 後の通知で UI の受付の完了を観測するものではなく、repaint の通知は確定処理の中か後なので、
+本体経由で同じ順序を決定的に作る手段にはならない。製品コードへ test hook は追加せず、この回帰は本体の
+呼び出し先が `apply_preferences_dialog` へ戻る変更までは検出しない、という検証上の限界を残す。
 
 **下書きの初期化を 2 つに分ける** (独立レビュー r1 P1)。今の `PreferencesState::from_settings` は、設定の
 snapshot のほかに、環境設定の画面に出すための情報を集める: GPU の種類の問い合わせ、TensorRT のパックと
@@ -514,7 +525,7 @@ AI 連携の許可そのものだけ** (2026-11-21 利用者決定、§1)。画�
   足してから扱う (第 2 段)。
 - **同じ基準**: 環境設定の画面にあっても、**OK を押す前の編集**が値の書き換えだけでなく worker・transaction・
   ファイルの作成や削除を伴い、その結果が下書きに要る項目 (OK の条件になる準備を含む) は、第 1 段の鍵にしない
-  (第 2 段)。**OK のあとの後処理** (`apply_preferences_dialog` の中での worker の作り直し・読み込み直しなど) は
+  (第 2 段)。**OK のあとの後処理** (共通の `commit_preferences_dialog` の中での worker の作り直し・読み込み直しなど) は
   この基準に当たらない。AI からの変更も同じ確定処理を通るので、後処理は画面の OK と同じに走る (§6.3 の目的)。
   実装担当が見つけたものは区切り C の報告に挙げ、ここに足す。
 - **ブラウザ連携 (`browser_integration_enabled`・`browser_view_output_dir`) は第 2 段** (2026-11-23、v5.6.0 の

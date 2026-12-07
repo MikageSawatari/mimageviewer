@@ -93,9 +93,9 @@ mIV の外の状態の読み取り。スクリプトにできるのは「状態�
 - **egui で描く動画・音楽の表示のキーは、画像の全画面のキー処理の中で処理される**。`handle_video_input`
   (`ui_fullscreen.rs:60437`) の呼び出し元は `handle_fs_key_input_with_operation` の中 (`36459`) だけで、
   音楽の表示のキーも同じ関数の中 (`36463` 以降)。結果も同じ `FsKeyAction`。独立した入口ではない (r6)。
-- 画像の全画面のキー処理 `handle_fs_key_input_with_operation` は 3 か所から呼ばれる: `render_fs_body` の
-  ROOT から転送されたキー (`ui_fullscreen.rs:28888`)、通常のキー (`29377`)、`render_fs_body` の外の ROOT 側の
-  予備経路 `handle_fullscreen_root_key_input` (`34844`、呼び出しは `update_phases.rs:2403`)。予備経路は
+- 画像の全画面のキー処理 `handle_fs_key_input_with_operation` は、`render_fs_body` の通常のキーと、
+  ROOT の `handle_fullscreen_root_key_input_staged` から呼ばれる (§1.897)。演出中の ROOT の終了キーは描画前の A、
+  残りは描画後の D で処理する。子 pass の ROOT 転送は撤去した。ROOT 経路は
   返った `FsKeyAction` を、`render_fs_body` の後処理と同じ移動の dispatcher
   `handle_fs_navigation_with_list_order_operation` へ渡し、`Rebased` では番号を取り直すだけで描画の準備は
   次の描画に任せる (`ui_fullscreen.rs:34926`〜`34975`)。ページ一覧の中のキーは別の処理 (`29134`) で、
@@ -414,10 +414,10 @@ CLAUDE.md「Detached viewer リワーク中のルール」と `detached-rework-p
   有効になる (`ui_fullscreen.rs:31067`)。egui の `viewport_id()` は今の viewport の stack から決まる
   (`vendor/egui/src/context.rs:752`) ので、`ctx` を取っておいて後で使うことはできない。そこで:
   - 一覧: ROOT の pass で、一覧のキー処理の前
-  - 画像の表示と egui で描く動画・音楽の表示: 実際の描画処理 `render_fs_body` の、ROOT から転送されたキーの
-    処理 (`ui_fullscreen.rs:28888`)・ページ一覧の処理 (`29134`)・通常のキーの処理 (`29377`) の**どれよりも前**の
-    1 か所 (レビュー r3 P2-1)。所有者は、ウィンドウ内の静止画表示 (ROOT に直接描く) では ROOT、それ以外では
-    全画面の子 viewport。転送されたキーで起きた変化は、ほかの入口と同じく次のフレームで検出される。
+  - 画像の表示と egui で描く動画・音楽の表示: 実際の描画処理 `render_fs_body` の、ページ一覧と通常のキー処理の
+    **どちらよりも前**の 1 か所。所有者は、ウィンドウ内の静止画表示 (ROOT に直接描く) では ROOT、それ以外では
+    全画面の子 viewport。§1.897 で ROOT 転送の分岐は撤去した。ROOT の A はこの検出より前、D は後に実行される。
+    A の専用の終了キーは、演出の無い ROOT 経路と同じく検出より前に処理する。D の変化は次の検出に入る。
     ROOT 側の予備経路 (`handle_fullscreen_root_key_input`) は `render_fs_body` より前の ROOT の pass で
     キーを処理するので、その変化は同じフレームの検出で出ることがある。キーからの変化はいつ検出されても
     よい (下の「基準の更新」) ので、順序の保証は要らない
@@ -842,7 +842,7 @@ fn slots() {
 }
 
 fn next_or_next_book(s) {
-    if s.context != "fs_image" { return []; }
+    if s.context != "fs_image" || s.page.is_last == () { return []; }
     if s.page.is_last { ["FsSiblingNext"] } else { ["FsPageNext"] }
 }
 
@@ -853,7 +853,7 @@ fn rate3_next(s) {
 
 // 本を開いたとき、パスに \manga\ を含むなら読む向きを右→左にします。
 fn on_event(s) {
-    if s.context != "fs_image" { return []; }
+    if s.context != "fs_image" || s.book.path == () { return []; }
     if "open" in s.events && s.book.path.contains("\\manga\\") {
         if s.view.direction != "rtl" { return ["FsReadingDirectionToggle"]; }
     }
@@ -890,7 +890,7 @@ fn on_event(s) {
 | `book.path` / `book.kind` | string | 開いている場所 (フォルダ・ZIP・PDF・EPUB 等)。**全画面の viewer の面では、`"open"` と同じ「表示中の項目の入れ物」** (r11。キー起動でもイベント起動でも同じ値)。一覧の面では今までどおり一覧の場所 |
 | `container.rating` | int / () | 今のフォルダ・ZIP・PDF などの入れ物全体の評価 (0〜5)。`RatingContainer*` と同じ対象。保存待ちの値 → 現在のキーに一致する `ContainerRatingState::Ready` の順で読む。未取得の値は表示 context の poll が worker へ要求するが、snapshot 自身は DB を読まない。対象なし・未取得は `()`、未評価は 0 (§1.945、§20) |
 | `page.index` / `page.count` | int | 全画面の現在位置と総数 (一覧では選択位置と件数) |
-| `page.is_first` / `page.is_last` | bool | 先頭・最後か (見開きでは表示単位で判断。既存の判定を使う) |
+| `page.is_first` / `page.is_last` | bool / () | 同じ本の中で、手動で前・次に新しく見られるものが無いか。ページ単位は手動送りの位置、連結読みは採用済みの単位位置またはスクロール端で判定。完全な一覧の証明は必要な設定のときだけ要求する。未確定は `()` (§1.997、§21) |
 | `view.spread` / `view.direction` / `view.background` | string | 単ページ / 見開きなど、左から右 / 右から左、全画面の背景 |
 | `video.playing` / `video.position_sec` / `video.duration_sec` | bool / float | 動画・音声のとき |
 | `grid.selected_count` | int | 一覧で選んでいる数 |
@@ -1139,23 +1139,29 @@ VK と動画リングにも consumer が無い。共通のコピー実行関数�
 [backlog-on-hold.md](backlog-on-hold.md) §1.896、紙めくりの演出の間の ROOT のキーは §1.897 (2026-11-25)。
 native 動画の右クリックメニューからのスクリプトの実行は、§1.896 の結果 (サブ PC での実機の確認から) を待って決める。実行時の観測は無く、コードとテストの読みによる。
 
+**§1.896 の表示経路の追補 (2026-12-05、`fix-896-native-video-menu`、未取り込み・実行未確認)**。
+利用者判断に従い、メイン native 動画も共有の `present_fs_context_menu_for_frame` からメニューを表示する。
+以下の「表示する経路が見当たらない」は段3時点の記録で、表示経路だけを別件で修正した。
+共通モデルとスロット返却は保持し、main native 分岐ではスロットを収集・実行しない。
+スロット実行を含めるかは引き続きサブ PC の実機確認後の判断を待つ。
+`native_video_menu_896_script_slot_execution_remains_deferred` を追加 (設計担当が 43b74d34a で関連テストとともに実行し成功、2026-12-05)。
+
 - **native 動画の右クリックメニュー**: メインウィンドウの native 動画の全画面では、`render_fullscreen_viewport` の
   native backdrop の分岐が、唯一の `show_fs_context_menu` の呼び出しより前に戻る。長押しで `fs_context_menu_idx` を
   立てる経路 (`native_video.rs` の `maybe_open_native_video_secondary_long_press_menu` ほか) はあるが、表示する経路が
   コード上見当たらない。本機能は native 動画のメニューのための新しい表示・実行の経路を作らない。共通のメニューの
   モデルのスクリプトの行と、選んだ後にスロットを返す処理は置いておき、既存のメニューの表示の経路が直ったときに
   そのまま出る形にする。native 動画のスクリプトは、キー・Browser キー・XButton・中ボタン・リング・ジェスチャーから使える。
-- **ROOT から転送されたキーの分岐** (`render_fs_body` の `root.context.viewport_id() != ctx.viewport_id()`、§1.341 で
-  入った分岐): egui の `Context` の clone は同じ状態を共有し、子 viewport の描画中は どちらの `viewport_id()` も子を
-  返すので、この比較は真にならない (段 3 の作業中に、この分岐を通す前提のテストが落ちて確かめた。そのテストは削除した)。
-  ROOT から転送するのは、紙めくりの演出の間 (`page_turn_barrier_active()`) だけ (`fullscreen_root_input_for_frame`)。
-  - **演出の無い通常時**: ROOT にフォーカスがあるときの全画面のキーは、描画の前の ROOT 側の予備経路
-    (`handle_fullscreen_root_key_input`、段 2a で配線済み) が処理する。段 3 のテスト
-    `operation_script_media_root_fallback_runs_script_and_postprocessing_for_unfocused_child` が、子の全画面が
-    フォーカスを持たず ROOT が持つ状態で、実際の `fullscreen_root_input_for_frame` から実行と既存の後処理までを通す。
-  - **紙めくりの演出の間**: ROOT のキーは予備経路を通らず転送の要求になり、上の理由で処理されない。キーの通常の
-    操作も同じで、スクリプト固有ではない。本機能はこの分岐を直さず、既存の転送の問題として別件に残す (統括へ報告)。
-    2b でこの分岐に置いたスロットの収集は残す (分岐が働くようになったときに、ほかの入口と同じく所有 pass の末尾へ返る)。
+- **ROOT から転送されたキーの分岐 (§1.897、2026-12-05 実装・未検証)**: 共有 Context の clone は子 pass では子を指すため、
+  旧 `root.context.viewport_id() != ctx.viewport_id()` は真にならず、演出中の ROOT キーを処理できなかった。
+  [§1.897 の設計](page-turn-root-keys-897-plan.md) に従い、転送自体と生成元の無くなった `FsScriptEntry::ForwardedKey` を撤去した。
+  演出の無い通常時は従来の `Full`、演出中は描画前の専用終了キー (A) と描画後の `AfterViewer` (D) を ROOT の pass で処理する。
+  D のスクリプトは通常の ROOT 経路と同じ `run_fullscreen_script_slot_for_action` と finisher を通る。全画面の pass が終了・移動を
+  受け付けたフレームでは D 自体を行わず、スクリプトも実行しない。残りの押下の排出は update の D の位置の直後の 1 か所。
+  回帰 `operation_script_media_same_context_root_keys_run_script_after_viewer_pass` を、ROOT にフォーカス、子に無し、native edge と
+  egui event をともに入れる共有 Context の形で追加した。通常時の `operation_script_media_root_fallback_runs_script_and_postprocessing_for_unfocused_child`
+  の期待は維持した。f673f0830 の独立実装レビューは AGREE / REVISE。3716aa76a の関連 nextest では既存回帰は成功したが、上記の新規 R2 は継続が登録されず失敗した (2026-12-06、設計担当の実行)。
+  設計担当の判断 2026-12-06 に従って master 77afaff59 の子フォーカスの経路を照合し、navigation_operation=None と共有 barrier の非キー fact の要求によって、子でも移動が消える既存問題とコードで確認した。R2 は両経路のスクリプト評価が各 1 回、後処理と移動結果が一致する比較へ変更した。移動消失は §1.897 の範囲外で、master の §1.1003 (275b9a7c9) として起票済み。製品は修正せず、比較回帰を含む 08eda063a の関連 1851 件は設計担当の実行で成功。実装再レビューは構造的合意 AGREE、判定 ACCEPT WITH CHANGES (08eda063a)。その後の a14730ce0 の関連 378 件中 377 件は成功、追加 R23(d) だけ owner ID の観測で失敗し、観測修正後の 3645554d8 は通常側を通過後、演出側の fixture で失敗。2ea13de17 は Offered の直後に Started を要求した fixture で失敗し、受付 / 描画の境界の修正後は未実行 (正本 §10.10・§10.11・§10.12) ([根拠 §10.7](page-turn-root-keys-897-plan.md#107-r2-の-root--子フォーカスの比較と-master-の既存問題-2026-12-06)、追補 §10.9)。
 
 採らなかった代案:
 
@@ -3423,3 +3429,147 @@ stop・retire・drop は受信口を破棄する。park 時の `ContextAsyncOwne
 成功・失敗の双方と、受信口が破棄されて送信できない場合を含める。回帰は計13本。
 `container_rating_945_reload_and_key_change_discard_obsolete_receivers` は、読み取り中に同じフォルダを通常ロードし、次の poll より前に旧受信口の破棄・旧返信の送信失敗を確かめる形に変更した。
 製品の動作変更はなく、完了通知の共有以外の製品コードは変更していない。追加・変更したテストのコンパイルと実行は、引き続き統括側で行う。
+
+## 21. 見開きの先頭・最後の読取条件 (§1.997、2026-12-05)
+
+報告者は画像の全画面で `page.is_last` が常に `()` になることを観測した。開発側の実機観測はない。
+コード上では、resident 読取が見開きのフォルダ文脈で無条件に完全一覧の証明を要求する一方、
+通常の描画は最終表紙・端の配置・単独ページなどの設定が必要とするときだけ証明を作っていた。
+表紙なし見開きの既定設定では証明が作られず、読取が永久に未確定になる。
+
+`spread_display_composition_requires_complete_book()` に設定と文脈の条件をまとめ、
+通常の描画 policy・peek・resident の3経路で共有した。不要なときの `eligible` は false。
+必要な証明の未採用、token・回転・構成の不一致は従来どおり未確定とする。
+キャッシュの所有者、生成・失効・採用順序は変えず、追加の保留状態や回復処理は作らない。
+
+初回修正時点のresidentの製品コード上の直接の利用箇所は次の4系統 (スクリプトの前後判定は2呼出箇所)。
+
+- `previous_final_prepare_occurrences`: backward keep 内の前unitの包含証明。通常の final topology と同じ構成を照合する。
+  証明不要の設定では eligible=false が通常描画と一致するので再利用してよい。
+- `canonical_demand::collect_canonical_demand`: Native の前後 demand、callback の再照合と観測。
+  ページめくり有効時は端の配置が強制されるため、必要な証明の条件は引き続き満たされる。不要な設定でだけ要求を外してもよい。
+- `operation_script_display_unit_indices`: 表示ページの読取。採用済みの位置・構成があれば不要な証明で拒否する理由はない。
+- `operation_script_image_page_state`: 前後の unit の有無を先頭・最後へ投影する。同じ採用済みの位置を読むため同様。
+
+CPU の current/next demand、prefetch、`observe_next_final_unit_demand` は別の
+`final_unit_composition_from_snapshot` を使う。この経路は採用済み `FinalDemandTopology` の
+`Complete` / `Incomplete` を読み、欠けた optional な完全一覧証明を無条件に要求する同じ抜けはない。
+`page_turn_resolved_layout` も必要な場合にだけ optional な証明を読む。
+
+初回修正時点のその他の未確定の調査 (ソース上の所見、実行未確認。続きの対応は§21.1):
+
+- 通常のページ単位・画像だけの閲覧では、token / composed の変更は通常builderで再採用され、
+  回転の再確認は `take_rotation_rechecks` で取り出して照合される。これらに永続する条件は見つからなかった。
+- **連結見開きは別の永続未確定経路がある。** 描画は静止画専用の `still_image_indices` の Arc を採用するが、
+  resident の `owns_nav` はスライドショーOFFでは通常の `nav_indices` の Arc しか許さない。
+  両 install は別々に Arc を生成するので、内容が同一でも解消しない。今回この所有者判定は変更していない。
+  Native 側にはスライドショー停止後の still topology を拒否する既存テストがあり、単に still の許可を広げる修正はできない。
+- 画像・動画混在のページ単位スライドショーでは、通常描画で混在unitへ戻ると resident の still-only 条件で未確定になる。
+  静止画専用unitを採用しても次の通常描画で混在unitに戻り、未確定が続き得る。今回変更していない。
+- 絞り込み等で表示中の項目が nav 外に残る場合、描画は facet 外単独ページを作れるが、resident は
+  `unit_position` が得られず未確定のまま。今回 fallback は追加していない。
+- 分割表示の寸法不明は、正常な画像のロード・寸法採用後に解消し、描画前の
+  `reconcile_fullscreen_page_slice` が最初の半分へ合わせる。一時的とする前提に矛盾は見つからなかった。
+
+雛形の `next_or_next_book` に未確定の確認を入れ、HTMLと§4.2にも反映した。
+全optional未確定の検査対象から、雛形on_eventの `book.path` と固定列数の公開例の
+`grid.details` / `columns` にも確認が必要と分かったため同時に追加した。既存利用者のファイルは書き換えない。
+
+追加テスト (未実行):
+
+- `script_997_all_published_scripts_accept_unknown_values_in_every_context_slot_and_event`:
+  HTMLの全例を自動抽出し、雛形と合わせて3 context・全登録slot・on_eventを全optional=Noneで評価する。
+  イベントは空も含む全16組合せ。既存の雛形テストにも is_last=None → 空配列を追加した。
+- `script_997_snapshot_page_boundaries_follow_drawn_single_and_spread_units`:
+  実Appの通常builderとheadless painterを通し、左右方向の表紙なし/あり・単ページの先頭/途中/末尾をsnapshotから読む。
+  表紙なしの完全一覧証明は None のまま。修正前は resident の `?` で落ちるため Some の期待値を満たせない。
+- `script_997_snapshot_split_boundaries_follow_known_dimensions_and_half`: 左右両方向の分割、寸法既知、半分の位置を検査する。
+- `script_997_snapshot_required_complete_proof_stays_unknown_until_normal_adoption`:
+  表紙あり・最終表紙ONで通常unitだけ作り、policyの証明未採用時はNone、描画後はSomeになることを検査する。
+
+統括のrun-heavy対象: `test(/operation_script|script_363|script_997|canonical_native|back_resolvers|d3_5|final_cover|page_alone/)`。
+利用者の負荷制約によりcargo build/check/test・アプリ起動・確認用build・コミットは実施しない。
+コンパイルとテストの合否、実機改善は未確認。
+`cargo fmt` (引数なし)、`git diff --check`、UIグリフ検査はexit 0。
+HTMLの雛形と同梱ファイル、§4.2の関数の写しの一致をPythonでも確認した。
+
+### 21.1 手動送りと連結描画の境界 (続き、2026-12-05)
+
+統括の修正定義は「同じ本の中で、利用者が手動で前・次に進めて新しく見られるものが無い」。
+ページ単位の単ページ・見開き・分割は、スライドショー中も通常の手動送りの混在一覧を使う。
+自動スライドショーのstill一覧では判断しない。巻き戻り先は新しい対象とは数えず、従来どおりラップ設定によらず端を返す。
+連結読みは、中央に最も近い単位が端であるか、その向きのスクロール端に達していればtrueとする。
+末尾の短い単位が中央へ届かなくても、それらは既に見えているため、次単位へのアンカー移動ができる`FsPageNext`とは境界定義を分ける。
+先頭も対称。ページ送り・スクロール・スライドショーの操作の挙動は変更しない。
+
+スクリプトの読取をNative用residentから分離した。見開きの手動送りのordinal解決を共通の
+`spread_page_nav_from_position`へ抽出し、通常navに属する採用済み単位の読取と共有する。
+通常見開きのmembershipと位置は、同じtokenの`unit_position`逆引き索引から取得する。navやunit列の線形探索は重ねない。
+nav外は描画のfacet外単独ページを読み、送りのDelta consumerと同じ`adjacent_page_navigation_idx_wrapping`
+で前後の有無を判断する。単ページも同じconsumerを使い、音声を含む既存の対象を保つ。
+分割は保持済みの回転・寸法から現在の分割可否を判断し、`page_split::current_step_position`を送りと共用する。
+描画前に旧sliceが半分のまま残っていても、それだけでは分割中と判断しない。
+全ページの寸法取得やステップ列の再構築はしない。Nativeのslideshow/still topology拒否契約は維持する。
+
+連結読みの境界は「最後に完了した描画で、利用者が見ていた画面」に対して判定する。
+`ContinuousReadingBoundarySnapshot`は`FullscreenPageLayout`が所有し、`begin/clear`で描画とともに退役する。
+再アンカー後、viewport ID・context・items世代・reading_flow・still navのArc・アンカーidx/slice、
+現在単位の表示ページだけ、position/count、先頭/末尾のscroll端bool、scroll/zoom/pan/free_rotation、content rect/pppを記録する。
+境界boolは通常clampと同じ`scroll <= range.0` / `scroll >= range.1`から得る。
+再アンカー前に求めるこのboolは原点の平行移動で変わらず、保存するアンカーとscrollは再アンカー後の値とする。
+通常描画のnearest走査結果を共用し、追加の単位列走査はしない。演出中でnearestの採用を保留している間や、
+nearestのpresentationが空の場合は未確定。レイアウト時のownerだけは軽量なローカル値で保持し、記録時に別context/世代/navへ変わっていないことを確かめる。
+
+読取ではこれらの安い所有者・入力値とArcのptr_eqだけを照合し、不一致なら次の描画まで`()`とする。
+保存viewportの生存・矩形・pppだけでなく、既存の読取helperが返す現在のviewer表示先viewportとの一致も必須とする。
+埋め込み表示から専用窓へ移り旧ROOTが生存していても、新しい表示先の初回描画までは旧記録を返さない。
+回転・素材・寸法・切り取り・自動余白・表示許可・fit設定などページ側の全件収集と比較は行わない。
+これらが描画後に変わっても次の描画までは見えていた画面の判定を保つ。利用者はその画面に対してスロットを押すため、
+1フレームの遅れを許容できる。全件比較だけに必要だったpermissionのpeek関数も削除した。
+連結境界の記録とその読取の追加費用・追加保持量はページ数によらずO(1)。navの実体は既存ownerのArcを共有し、表示ページは現在単位の1〜2ページだけを持つ。
+snapshot全体のnav取得・位置探索や、単ページ・分割・nav外の隣接探索までO(1)とする説明ではない。
+snapshot収集でI/O・レイアウト再構築・追加repaintは行わず、スクリプト機能が無効なら記録しない。
+
+実App・headless描画を通す回帰を7本追加した。`script_997_continuous_`は縦横×単ページ/左右見開き/左右分割、
+短い末尾unit・中央位置と端の相違、scroll/zoom/pan/free_rotation・flow・アンカー・nav・viewportの変更後の未確定を検査する。
+`script_997_continuous_current_endpoint_is_boundary_before_scroll_edge`は大きな先頭/末尾unitを使い、
+scroll端より内側でもnearestが端ならtrueとなるORのもう一方を検査する。末尾選択は通常seek経路を通す。
+`script_997_paged_slideshow_boundaries_use_manual_mixed_navigation`はstill末尾から動画へ進めること、
+`script_997_paged_outside_nav_boundaries_match_delta_fallback_destinations`は絞り込み後の送り先と境界の一致を検査する。
+いずれもレイアウト・境界キャッシュを直接作らない。cargoのビルド・テストと実機は未実施で、合否は未確認。
+統括の対象指定は`test(/script_997|operation_script|script_363|canonical_native|back_resolvers|continuous|page_split|navigation_topology|in_page_scroll|displayed_image_transform/)`。
+簡素化時に`script_997_continuous_page_changes_keep_last_painted_boundaries`を追加し、ページ側の変更は次の描画まで旧画面の値を保つことを検査する。
+`script_997_continuous_boundary_storage_is_independent_of_book_size`は12ページと500ページを実描画し、記録自身と現在単位の追加保持量が同じことを検査する。
+描画済みsnapshotは不変Arcとして保持し、layoutのcloneで実体を複製しない。全件照合は撤去したが、実時間の計測は未実施。
+続きの差分も`cargo fmt` (引数なし)、`git diff --check`、UIグリフ検査はexit 0。
+HTMLの雛形と同梱ファイルの一致・公開18例の維持を軽量なPython検査で確認した。コミットは行っていない。
+
+### 21.2 関連範囲の失敗とレビュー指摘の修正 (2026-12-05)
+
+統括が`e0e64f00b`に対してrun-heavyで関連1,036件を実行し、1,031成功・5失敗を報告した。
+開発側ではログとソースを確認し、今回の修正後のcargo実行はしていない。
+
+- 通常の連結prefetchはkeep外の`fs_cache`をevictする。旧fixtureは架空パスの素材を最初にseedしただけなので、
+  後からseek/scrollした項目を再ロードできず、描画transformが無かった。fixtureでitem固有のsource assetsを保持し、
+  次の描画前に必要なsourceを再供給する。レイアウトや境界記録は実描画経路から作り、evict自体は止めない。
+- 500ページのfixtureはidx0のテクスチャを別itemへ流用し、表示identity検査で失敗した。各itemに固有のテクスチャを用意する。
+- 連結分割のsecond halfを表示していても、描画・prefetchはidxだけでfirst halfの位置を選んでいた。
+  描画末尾で同じsecond halfへ再アンカーし続け、range cacheの破棄とrepaintが反復していた。
+  `ContinuousReadingUnitSpec::position_for`にslice一致→idx一致の規則を集約し、builder・描画・prefetchで共有した。
+  またテストは、再アンカーで消えるslideshow用range cacheを必須扱いせず、完了した描画の端boolと位置を検査する。
+- viewport拡大では、保持しているscrollが新しい先頭端より内側になる場合がある。その状態で`is_first=false`は正しい。
+  viewport変更直後の未確定を確認した後、既存のscroll操作で先頭へ戻して期待する画面を検査する。
+- 分割の古い半分と表示先viewport切替のP2は§21.1の読取規則を修正し、再描画前に手動送りと比較する回帰と、
+  旧ROOTを生かしたまま表示先を変える回帰で覆う。既存の表示先helperを読むだけで、述語やviewportの生成・切替処理は変更しない。
+
+追加の回帰は次の4本 (未実行)。
+
+- `script_997_paged_split_rotation_retires_half_for_boundaries_before_next_paint`
+- `script_997_continuous_destination_change_rejects_live_old_viewport_paint`
+- `script_997_continuous_reanchor_records_boundaries_in_the_same_paint`
+- `script_997_continuous_split_second_half_stays_stable_on_next_paint`
+
+再アンカー直後の回帰は1回の描画で実sourceのmesh提出・アンカー変更・境界記録を検査する。
+安定した後半の回帰は次の描画で位置・slice・scrollを維持し、不要な再アンカーがrange cacheを消していないことを確認する。
+旧来のwrapping回帰の分割部分も、縦長素材に半分を直接指定する不正なfixtureから、保存回転で実際に横長になるfixtureへ修正した。期待値は変更しない。
+統括の再実行対象はまず`test(/script_997/)`、関連範囲は§21.1末尾と同じ指定を使う。

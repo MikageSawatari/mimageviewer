@@ -319,6 +319,7 @@ pub(super) enum FirstDisplayAction {
 }
 
 pub(crate) struct SidecarLoadContinuation {
+    pub(crate) auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause,
     pub(super) viewer_adoption: super::ViewerOpenAdoption,
     pub(super) navigation_after_hydration: Option<super::MainListAfterHydration>,
     /// Accepted folder maintenance travels with this continuation to its new worker queue.
@@ -968,34 +969,6 @@ impl SidecarRestoreState {
         self.common.target_context == context && self.common.items_generation == generation
     }
 
-    pub(crate) fn defer_fullscreen(
-        &mut self,
-        context: ViewerContextId,
-        generation: u64,
-        idx: usize,
-        trigger: HistoryTrigger,
-        item_key: String,
-        requested_materialization: FsOpenMaterialization,
-        load_contract: FsPageLoadContract,
-        metadata_boundary: FsMetadataBoundary,
-        resume_notice: Option<BookResumeNotice>,
-        viewer_adoption: super::ViewerOpenAdoption,
-    ) -> bool {
-        self.defer_fullscreen_with_landing(
-            context,
-            generation,
-            idx,
-            trigger,
-            item_key,
-            requested_materialization,
-            load_contract,
-            metadata_boundary,
-            resume_notice,
-            viewer_adoption,
-            None,
-        )
-    }
-
     pub(crate) fn defer_fullscreen_with_landing(
         &mut self,
         context: ViewerContextId,
@@ -1382,6 +1355,7 @@ impl App {
                 tag_item_keys: Vec::new(),
                 source_path: Some(folder.clone()),
                 continuation: ContinuationOwner::Live(SidecarLoadContinuation {
+                    auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                     viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                     first_display_action: FirstDisplayAction::None,
                     navigation_after_hydration: None,
@@ -1418,7 +1392,7 @@ impl App {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_live_sidecar_first_display_for_test(
+    pub(super) fn set_live_sidecar_first_display_for_test(
         &mut self,
         first_display: FirstDisplayAction,
         navigation: Option<MainListAfterHydration>,
@@ -1581,10 +1555,6 @@ impl App {
             || self.shutdown_requested.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn sidecar_restore_blocks_root_tray_hide(&self) -> bool {
-        self.sidecar_restore_active() && !self.sidecar_restore_root_lifecycle_close_requested()
-    }
-
     /// Resolve App-owned recovery state before the existing process-exit persistence boundary.
     ///
     /// During `Checking`, the worker owns immutable snapshots while their live cache owners
@@ -1638,6 +1608,7 @@ impl App {
         ));
     }
 
+    #[cfg(test)]
     pub(crate) fn defer_sidecar_restore_fullscreen(
         &mut self,
         idx: usize,
@@ -1655,6 +1626,7 @@ impl App {
     }
 
     /// The continuation retains the policy of the accepted open, including across hydration.
+    #[cfg(test)]
     pub(super) fn defer_sidecar_restore_fullscreen_with_metadata_boundary(
         &mut self,
         idx: usize,
@@ -1673,6 +1645,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_sidecar_restore_fullscreen_with_notice(
         &mut self,
         idx: usize,
@@ -1693,6 +1666,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_sidecar_restore_fullscreen_with_adoption(
         &mut self,
         idx: usize,
@@ -1715,6 +1689,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_sidecar_restore_fullscreen_with_adoption_and_landing(
         &mut self,
         idx: usize,
@@ -4059,6 +4034,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let now = std::time::Instant::now();
         SidecarLoadContinuation {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             navigation_after_hydration: None,
             audio_art_prune: None,
@@ -5210,6 +5186,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let now = std::time::Instant::now();
         let continuation = SidecarLoadContinuation {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             navigation_after_hydration: None,
             audio_art_prune: None,
@@ -5273,6 +5250,7 @@ mod tests {
         let (thumb_tx, _thumb_rx) = mpsc::channel::<ThumbMsg>();
         let started_at = std::time::Instant::now();
         let continuation = SidecarLoadContinuation {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             first_display_action: FirstDisplayAction::None,
             navigation_after_hydration: None,
@@ -5362,6 +5340,7 @@ mod tests {
         assert!(
             app.begin_sidecar_restore(
                 SidecarLoadContinuation {
+                    auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
                     viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                     first_display_action: FirstDisplayAction::None,
                     navigation_after_hydration: None,
@@ -5901,6 +5880,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel::<ThumbMsg>();
         let cancel = Arc::new(AtomicBool::new(false));
         let mut owner = ContinuationOwner::Live(SidecarLoadContinuation {
+            auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
             viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             first_display_action: FirstDisplayAction::None,
             navigation_after_hydration: None,
@@ -6332,7 +6312,13 @@ mod tests {
             })
             .unwrap();
         let ctx = egui::Context::default();
-        assert!(app.open_bookmark_media_in_detached_context(&ctx, &media, folder.clone(), true));
+        assert!(app.open_bookmark_media_in_detached_context(
+            &ctx,
+            &media,
+            folder.clone(),
+            true,
+            super::super::PhysicalSourceKind::Directory
+        ));
         assert!(app.bookmark_view_state.is_none());
         let capture_main = |app: &App| {
             (

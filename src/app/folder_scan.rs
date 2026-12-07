@@ -752,7 +752,7 @@ pub(crate) struct ScannedDir {
     pub(crate) page_count_facts: Option<FolderPageCountFacts>,
     pub(crate) precise_stamps: std::collections::HashMap<u64, Option<(std::time::SystemTime, u64)>>,
     pub(crate) reconcile: Option<FolderScanReconcile>,
-    pub(crate) complete_audio_inventory: Option<std::collections::HashSet<String>>,
+    pub(crate) complete_embedded_art_inventory: Option<std::collections::HashSet<String>>,
     /// Folder / ZipFile / PdfFile / ConvertibleArchive と、表示用metadata・一覧sort用metadata。
     /// load_folder 内で3本を同じ順序へ並べ替える。
     pub folders: Vec<ScannedFolderEntry>,
@@ -1031,7 +1031,7 @@ mod duration_tests {
             page_count_facts: None,
             precise_stamps: Default::default(),
             reconcile: None,
-            complete_audio_inventory: None,
+            complete_embedded_art_inventory: None,
             folders: Vec::new(),
             all_media: [
                 ("memory.mp4", ScanMediaKind::Video, Some(10)),
@@ -1422,9 +1422,11 @@ pub(crate) fn discover_aggregate_video_sidecars_while(
     keep_running().then_some(result)
 }
 
+#[cfg(test)]
+use super::book_materialization::materialize_local_folder_listing_with_order_and_duration;
+
 pub(crate) use super::book_materialization::{
     materialize_local_folder_listing, materialize_local_folder_listing_with_order,
-    materialize_local_folder_listing_with_order_and_duration,
     materialize_local_folder_listing_with_order_and_metadata,
 };
 
@@ -1609,7 +1611,7 @@ pub(crate) fn scan_directory(path: &std::path::Path) -> ScannedDir {
             page_count_facts: None,
             precise_stamps: Default::default(),
             reconcile: None,
-            complete_audio_inventory: None,
+            complete_embedded_art_inventory: None,
             folders: Vec::new(),
             all_media: Vec::new(),
             omitted: OmittedFolderEntries::default(),
@@ -1797,7 +1799,7 @@ where
     let mut folders: Vec<ScannedFolderEntry> = Vec::new();
     let mut all_media: Vec<ScannedMediaEntry> = Vec::new();
     let mut omitted = OmittedFolderEntries::default();
-    let mut complete_audio_inventory = Some(std::collections::HashSet::new());
+    let mut complete_embedded_art_inventory = Some(std::collections::HashSet::new());
     let mut entry_file_names_ci: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     for entry in entries {
@@ -1821,7 +1823,7 @@ where
         let kind = match entry.file_type() {
             Ok(ft) => crate::fs_entry::classify_dir_entry(&entry, &ft),
             Err(_) => {
-                complete_audio_inventory = None;
+                complete_embedded_art_inventory = None;
                 crate::fs_entry::DirEntryKind::Other
             }
         };
@@ -1832,9 +1834,9 @@ where
             && entry
                 .path()
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+                .is_some_and(|e| e.eq_ignore_ascii_case("mp3") || e.eq_ignore_ascii_case("epub"))
         {
-            if let Some(inventory) = complete_audio_inventory.as_mut() {
+            if let Some(inventory) = complete_embedded_art_inventory.as_mut() {
                 inventory.insert(entry_name.clone());
             }
         }
@@ -1965,7 +1967,7 @@ where
         page_count_facts: None,
         precise_stamps,
         reconcile: None,
-        complete_audio_inventory,
+        complete_embedded_art_inventory,
         folders,
         all_media,
         omitted,
@@ -1978,6 +1980,7 @@ where
 
 #[derive(Debug, Default)]
 pub(crate) struct VideoImageDuplicateFilterResult {
+    #[cfg(test)]
     pub(crate) sidecars: Vec<(PathBuf, PathBuf)>,
     pub(crate) omitted: Vec<OmittedEntry>,
 }
@@ -2058,7 +2061,13 @@ pub(crate) fn filter_video_image_duplicates(
         }
         keep
     });
-    VideoImageDuplicateFilterResult { sidecars, omitted }
+    #[cfg(not(test))]
+    let _ = sidecars;
+    VideoImageDuplicateFilterResult {
+        #[cfg(test)]
+        sidecars,
+        omitted,
+    }
 }
 
 /// ZIP/PDF/対応アーカイブと同名の実フォルダがあれば、実フォルダを一覧の正本にする。
@@ -2565,7 +2574,7 @@ impl ScannedDir {
             page_count_facts: self.page_count_facts.clone(),
             precise_stamps: self.precise_stamps.clone(),
             reconcile: None,
-            complete_audio_inventory: None,
+            complete_embedded_art_inventory: None,
             folders: self.folders.clone(),
             all_media: self.all_media.clone(),
             omitted: self.omitted.clone(),
@@ -2731,7 +2740,7 @@ pub(crate) mod signature_tests {
             page_count_facts: None,
             precise_stamps: Default::default(),
             reconcile: None,
-            complete_audio_inventory: None,
+            complete_embedded_art_inventory: None,
             folders,
             all_media,
             omitted: Default::default(),
@@ -3213,7 +3222,7 @@ mod page_count_tests {
             page_count_facts: None,
             precise_stamps: Default::default(),
             reconcile: None,
-            complete_audio_inventory: None,
+            complete_embedded_art_inventory: None,
             folders: Vec::new(),
             all_media: ["a.jpg", "z.jpg", "x.jpg", "x.png"]
                 .into_iter()
@@ -3338,7 +3347,7 @@ mod page_count_tests {
             page_count_facts: None,
             precise_stamps: Default::default(),
             reconcile: None,
-            complete_audio_inventory: None,
+            complete_embedded_art_inventory: None,
             folders: vec![ScannedFolderEntry {
                 item: GridItem::Folder(PathBuf::from(r"C:\sizes\child")),
                 display_meta: Some((7, 0)),
@@ -3971,7 +3980,7 @@ mod page_count_tests {
             .insert("mp3".into());
         let scan = scan_directory_with_settings(temp.path(), &settings).unwrap();
         assert_eq!(
-            scan.complete_audio_inventory.as_ref().unwrap(),
+            scan.complete_embedded_art_inventory.as_ref().unwrap(),
             &std::collections::HashSet::from(["song.mp3".into()])
         );
         let listing = materialize_local_folder_listing(
@@ -3986,7 +3995,23 @@ mod page_count_tests {
     }
 
     #[test]
-    fn complete_audio_inventory_keeps_hidden_mp3_before_display_and_duplicate_filters() {
+    fn epub_cover_inventory_keeps_epub_before_ignore_and_same_name_pdf_filters() {
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["Book.EPUB", "book.pdf", "song.mp3", "ignored.flac"] {
+            std::fs::write(temp.path().join(name), b"fixture").unwrap();
+        }
+        std::fs::create_dir(temp.path().join("directory.epub")).unwrap();
+        let mut settings = crate::settings::Settings::default();
+        settings.epub_file_handling = crate::settings::EpubFileHandling::Ignore;
+        let scan = scan_directory_with_settings(temp.path(), &settings).unwrap();
+        assert_eq!(
+            scan.complete_embedded_art_inventory.as_ref().unwrap(),
+            &std::collections::HashSet::from(["book.epub".to_owned(), "song.mp3".to_owned()])
+        );
+    }
+
+    #[test]
+    fn complete_embedded_art_inventory_keeps_hidden_mp3_before_display_and_duplicate_filters() {
         let temp = tempfile::tempdir().unwrap();
         for name in [
             "Shown.MP3",
@@ -4019,7 +4044,7 @@ mod page_count_tests {
         settings.skip_image_if_video_exists = true;
         let scan = scan_directory_with_settings(temp.path(), &settings).unwrap();
         assert_eq!(
-            scan.complete_audio_inventory.as_ref().unwrap(),
+            scan.complete_embedded_art_inventory.as_ref().unwrap(),
             &std::collections::HashSet::from(["shown.mp3".to_owned(), ".hidden.mp3".to_owned()]),
         );
         assert!(
@@ -4028,7 +4053,7 @@ mod page_count_tests {
                 .iter()
                 .any(|entry| entry.path.file_name().unwrap() == ".hidden.mp3")
         );
-        let inventory = scan.complete_audio_inventory.clone();
+        let inventory = scan.complete_embedded_art_inventory.clone();
         let listing = materialize_local_folder_listing(
             temp.path(),
             scan,
@@ -4052,11 +4077,11 @@ mod page_count_tests {
     }
 
     #[test]
-    fn failed_or_canceled_directory_scans_never_supply_a_complete_audio_inventory() {
+    fn failed_or_canceled_directory_scans_never_supply_a_complete_embedded_art_inventory() {
         let temp = tempfile::tempdir().unwrap();
         let missing = temp.path().join("missing");
         let fallback = scan_directory(&missing);
-        assert!(fallback.complete_audio_inventory.is_none());
+        assert!(fallback.complete_embedded_art_inventory.is_none());
         assert!(fallback.all_media.is_empty());
         assert!(
             scan_directory_with_settings(&missing, &crate::settings::Settings::default()).is_err()
@@ -4612,7 +4637,7 @@ mod page_count_listing_883_tests {
             page_count_facts: None,
             precise_stamps: Default::default(),
             reconcile: None,
-            complete_audio_inventory: None,
+            complete_embedded_art_inventory: None,
             folders: [
                 "memory.zip",
                 "catalog.zip",
@@ -5186,7 +5211,7 @@ mod folder_manual_order_tests {
             page_count_facts: None,
             precise_stamps: Default::default(),
             reconcile: None,
-            complete_audio_inventory: None,
+            complete_embedded_art_inventory: None,
             folders: [
                 GridItem::Folder(root.join("a-folder")),
                 GridItem::ZipFile(root.join("b.zip")),

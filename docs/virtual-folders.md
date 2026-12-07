@@ -1,5 +1,19 @@
 ﻿# 仮想フォルダ (ZIP / RAR / PDF / EPUB) 処理
 
+## パラパラ再生 (§1.995)
+
+一覧で開いた ZIP の中の画像・PDF のページも、普通の画像と同じ選択対象にする。
+ZIP・PDF そのものを選んで全ページを展開する機能ではないため、先に本を一覧で開いてページを選ぶ。
+スタックはメンバーへ展開し、一覧の順で 2〜1000 枚を固定する。元画像と保存した回転だけを反映する。
+開くときの UI は `CompositeSource` と保存回転・表示名・一覧世代だけを捕捉し、仮想パスの読取りや
+PDF パスワードの復号は行わない。保存済みパスワードの暗号文とセッション値は worker へ渡し、PDF ごとに 1 回だけ解く。
+専用 worker は既存の `decode_composite_source_for_materialization` 系の取消付きデコードを使い、
+PDF は優先度を指定できる版で `HighNormal` を使う (従来の呼び出し元は `Critical` のまま)。
+全コマの縮小・回転・texture の準備後に再生し、ビューアの `fs_cache` と先読みには載せない。
+利用者が閉じる・Enter で開く操作では、捕捉した一覧の項目と `items_generation` が一致する場合だけ一覧の位置を使う。
+一覧の位置を持たないスタックのメンバーは Enter で開けず、再生画面に案内を出す。
+詳細は [パラパラ再生の設計](flipbook-995-plan.md) §3・§5・§6・§10。
+
 ## フォルダ変更時の ZIP・PDF の手放し（§1.858 B、段1・検証待ち）
 
 移動・名前の変更・削除の worker が実フォルダの配下に `mutation_fence` の囲いを持つ。
@@ -81,6 +95,59 @@ PDFのwarm placeholder/collection/smart-folder preflightも同じ取得要否を
 公開v4.5.0ではこのbinding未設定mode-only保存形式は存在しない（調査記録はbook-composition-plan G3）。
 
 ## 本の列生成と抽出一覧（§1.242 G1）
+
+名前が `a.zip` / `a.pdf` / `a.epub` 等でも実ディレクトリは通常フォルダと同じ規則で扱う
+（§1.418、2026-12-05実装、未取り込み・実行未確認）。採用時の走査済み種別を
+`PhysicalSourceKind` で投影・ページ順固定へ渡し、拡張子から書庫・文書へ分類し直さない。
+画像本の自動設定・製本の資格は従来どおり。Remoteのdirectory走査と手動順も同じ判定を使う。
+採用後は既存の `SpreadPresentationSource` / `ProjectionRecipe` が一覧・snapshot・viewer contextと
+一緒に保持する由来を使う。走査前のパスだけの入口は `PathOnly` として従来の判定を保ち、
+UIから新しい同期ファイル照会は行わない。
+
+masterマージ時の接続（§1.418、2026-12-06、master c2ee3c3d7、未取り込み）:
+走査済み種類で算出した `spread_book_locked` をmasterの `SpreadBookClassification` と既定値で共有する。
+保存済みcontainerの復元は `current_spread_restore_inputs` / `resolve_optional` が採用済み分類と
+document方向を使うmasterの構造を保ち、旧import専用の計算へ戻さない。追加の属性照会は行わない。
+
+PDF読み込み入口の追補（§1.418、2026-12-05、未取り込み・実行未確認）:
+rawの `a.pdf` を文書と推測して列挙しない。走査済みDirectoryを優先し、未分類PDFは
+既存warm-cache metadataの結果を `OpenPathKind` / `PdfFileOpenProof` として形式分岐まで保持する。
+placeholderを使わない場合は既存分類workerで確認し、方向policyは再照会せずFile結果へ渡す。
+直接PDF/通常ロード/トレイ復帰/Smartで同じ種類規則を使う。Smartは種類確認もpreflight ownerに属し、
+採用済みnavigation entriesとScoped位置をFolderに揃える。実PDFの即時warm採用は維持する。
+種類未確定の時点ではbook intent化や現在のPDF receiver取消を行わない。
+UIの新しい同期metadata・cold catalog openは追加しない。
+
+既知Fileの継続（2026-12-06、未取り込み・実行未確認）:
+EPUBのPDF保存完了は `supply_smart_saved_epub_pdf` にFileの証拠を渡す。任意のwarm metadata照会に
+失敗しても既知Fileを消して未分類へ戻さず、warmなしのPDF preflight/verifierへ進む。
+属性取得でDirectory/Otherと判明した場合はその結果を優先し、未知パスにはFileを推測で与えない。
+変換PDFの読み込み先と元EPUBの論理ownerを分ける既存の契約・失敗通知は維持する。
+
+採用済みDocumentの再読込（2026-12-06、未取り込み・実行未確認）:
+metadata import等が通常の再読込を要求したとき、Document keyと実対象が一致し、採用済み種類が
+ContainerFileなら、既知Fileを汎用受付へ引き継ぐ。方向取得が必要なPDFでも不要な分類往復を追加しない。
+Directory優先・既存の受付/claim/alias/Reload intent・EPUB/書庫の分類規則を維持する。
+masterの `current_spread_restore_inputs` / `resolve_optional` は変更しない。
+
+既知Fileの再試行・別窓・先頭container（2026-12-07、未取り込み・実行未確認）:
+PdfFile/PdfPage由来の別窓descriptor、列挙済みLegacy PDFのパスワード再試行、
+先頭containerフォールバックの既存is_file成功を型付き受付へ渡す。同context/pathのDirectory証拠は優先する。
+EPUBへの新しい同期statは加えない。別窓の初回/再開は既存のLoaded要求を保ち、
+Classifyingを受け入れてAbortを隠す変更はしない。凍結中の変更範囲と合意状況はdetached-rework-plan §11。
+
+全入口監査の追補（2026-12-07、144860221レビュー対応、未取り込み・実行未確認）:
+上の採用済みDocumentのFile引継ぎは当初一般reloadだけで、Smartの早期returnで失われていた。
+同じ抽出をSmart分岐より前へ置き、実backing一致のFile／Directoryを渡す。
+通常/SmartのPdfFile行、固定PdfFile/PdfPage、required target、Smartのtyped rootにも証拠を保持する。
+未知のraw path・拡張子だけのSmart子は分類workerに残す。全production callsiteと
+File/Directory/未知の根拠はbook-composition-plan §3.1の表を正とする。
+変換書庫の形式確認・EPUBの従来generic分類は維持し、Fileという種別でRAR header資格を代用しない。
+
+独立レビューP2への追補（2026-12-05、未取り込み・実行未確認）:
+固定一覧の子で解除する物理一覧資格、通常の閲覧終了とtray格納時の帰路も
+`current_physical_source_kind` で採用済み種類を共有する。本扱いOFFの実フォルダは
+書庫のように親一覧へ出ず、通常フォルダと同じ一覧へ戻る。
 
 `app/book_materialization` が、安全性・種類policy・同名除去後の本の行を生成する。
 ZIPのroot、enter/back、DFS、評価履歴、しおりとRemoteは同じ直下ページ投影を使う。
@@ -265,9 +332,12 @@ Windows の隣接 PDF 公開は開いた一時ファイルのハンドルで改�
 変換中の進捗と取消はダイアログが所有し、公開または既存世代の採用後は元 EPUB パスを開き直す。
 元ファイルが変換中に変わった場合は再試行を提示する。変換器の制限時間は 600 秒。
 開いた本の `PdfPage` と履歴・保存キーは元 EPUB の論理パスを保持する。一覧タイルの
-`PdfFile` も同じ論理パスを使い、未変換時はアイコンと EPUB バッジ、変換済みなら第 1 ページを表示する。
+`PdfFile` も同じ論理パスを使い、未変換時は内部の表紙画像と EPUB バッジ (表紙が決まらなければアイコン)、変換済みなら第 1 ページを表示する。
 Remote でも同じ本・ページの論理パスと世代スタンプを使う。変換済みの表紙とページは本体の PDF
-読み取り経路で生成し、未変換のタイルは EPUB の目印を出す。Remote から変換は開始しない。
+読み取り経路で生成し、未変換の本の表紙だけは desktop と共通の `epub_cover_thumbnail` で WebP にする。表紙なしは従来の未変換応答。Remote から変換は開始しない。
+未変換の抽出画像は `audioart:<親hash>:epub1:<basename>` に元 EPUB の FILETIME/サイズで保存する。
+PDF の派生行・親行・メモリの PDF 鍵には保存しない。本自身の効かなくなったピンは自動の抽出へ戻すが、
+記録は消さず、フォルダのピンから抽出はしない。詳細は [表紙設計](epub-cover-thumbnail-794-plan.md)。
 `pdf_loader::resolve_read_target` は論理パスを変換世代の PDF パスへ解決する。EPUB の初回解決は背景スレッドで行い、
 PDFium の open admission・worker 文書キャッシュ・列挙合流にはその実ファイルのパスを渡す。
 EPUB の世代を返す `ReadTarget` は本ごとの読取リースを持ち、列挙・描画・サムネイルや派生データの処理が終わるまで削除を拒否する。
@@ -533,6 +603,13 @@ root の既存キーは変更しない。fence の保存済み／未保存結果
 本候補になった後で `BookScopeKey` を検証し、非対応名ならその階層を `ExplicitList`／`List` で表示する。
 Chosen を維持し、理由のログと情報通知を 1 回出す。OFF／分岐等の非本候補は scope 検証しない。
 履歴・アドレス・Backspace・refresh・ブックマーク・Required leaf・一覧の Ctrl+↑↓ はこの直接表示入口を使わない。
+
+§1.938: ZipDir の明示的な「一覧を開く」は `ZipDirOpenRequest::ExplicitList` を同じ activation owner へ渡し、
+本候補の判定だけを外す。両モードとも子本だけの分岐と同じ一覧移動を通り、出発階層を Chosen として記録する。
+★固定中の一覧移動・別 context 投影中の拒否も通常 activation と同じ。評価一覧の ZipDir は既存の
+`open_rating_view_zipdir` を通し、外側書庫の列挙後に対象 prefix の一覧へ入り、評価一覧への帰路を保持する。
+親 P から一覧で A に入った後に子本 B を通常 open すると A に Chosen が付き、閉じると A の一覧へ戻る。
+A のページを直接開いて閉じた場合は P の一覧へ戻る。ZipDir の「ページを開く」は従来の警告を保つ。
 
 §1.936 は、この「直下ページなしの分岐は main の一覧」という行き先を、一覧から開く ZIP 系の
 root にも適用する。ZIP/CBZ・直読み RAR・変換後の ZIP の木を取り付けた直後に同じ述語で分類し、
@@ -950,10 +1027,16 @@ ON のとき、**grid から ZIP/PDF を Enter / ダブルクリックで開く�
 ただし一覧から ZIP 系の書庫を開き、collapse 後の直下ページがない場合は、別窓を閉じて main の
 書庫内一覧へ進む（§1.936）。root の `ZipDir` だけの一覧、単一ラッパーの中の複数フォルダ、入れ子 ZIP、
 変換済み書庫も同じ。PDF/EPUB・起動引数・受け渡し・履歴・ブックマーク・F12・本またぎの行き先は変えない。
-このモードではメイン一覧をページ一覧へ切り替える明示コマンド「ページを開く」/「一覧を開く」は
-利用しない。キー、右クリックメニュー、リング、マウスジェスチャのいずれから発火しても、共通の
-`open_grid_container_with_mode` 入口で理由をトースト表示して no-op とし、RAR 変換開始や閲覧履歴更新を
-含む副作用を起こさない。通常 ZIP、直読み RAR、変換対象 RAR/7z/LZH でこの判定を分岐させない。
+明示コマンド「一覧を開く」は両モードで使える（§1.938）。ZIP/PDF/EPUB/対応アーカイブは
+フル機能ウィンドウと同じ main の一覧移動を通り、別窓を新しく作らず、開いている別窓も変更しない。
+ZipDir にも「一覧を開く」だけを出す。「ページを開く」は複数ウィンドウでは引き続き無効で、
+キー、右クリック、リング、マウスジェスチャ、パッドの共通 `open_grid_container_with_mode` 入口で
+理由をトースト表示し、RAR 変換開始や閲覧履歴更新を含む副作用を起こさない。無効化の理由は
+`GridContainerOpenMode` ごとの共通関数で返し、ショートカット一覧もその判定を使う。
+`auto_fullscreen` を受け取る既存の main dispatcher は、要求の受理後に
+`pending_auto_fs_open` を今回の引数から必ず置き換える。`false` の一覧指定へ前の `true` を残すと、
+ZIP では physical preflight の意図へ、PDF では列挙後の deferred open へ古い予約が移るためである。
+一覧指定から設定の実効値を再参照してページ表示へ昇格させない。
 
 - フル機能ウィンドウのグリッド open (`ui_main` ダブルクリック / `handle_keyboard` Enter) は
   `pending_auto_fs_open` を立てる。Folder は `load_folder_with_scan` が共通のscan分類述語で

@@ -168,7 +168,7 @@ fn delayed_prepare_starts_at_zero_then_finishes_by_wall_time_after_first_accepte
         );
         drop(ledger);
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert!(!draw(&mut app, ui, ctx).curl);
         });
         assert!(matches!(

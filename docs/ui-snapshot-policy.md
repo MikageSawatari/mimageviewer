@@ -106,6 +106,19 @@ PNG は実装担当では生成・更新していない。設計担当の共有 
 
 # UI スナップショットテスト運用方針
 
+§1.999 は `tests/ui_snapshot.rs` の `folder_address_breadcrumb_light`（560×100）の1枚を追加する。
+製品と同じ階層ボタン・矢印・入力域の renderer に固定の実フォルダパスを渡し、App・実ファイル・worker は使わない。
+PNG の生成・目視・更新指定なしの比較は未実施で、設計担当の共有 runner へ引き継ぐ。
+入力切り替えとメニューの操作、小画面での幅とクリック到達性は別の headless 回帰で検査する。
+
+§1.1000 は integration の `ui_snapshot::name_part_dialog_small_screen` に
+`name_part_dialog_small_screen.png` (1093×614、Light) の1枚を定義する。
+製品と同じ読み取り専用欄・語ボタン・選択表示・操作行を純粋 renderer で描く。
+PNG の生成・目視・通常比較は未実施で、共有 runner へ引き継ぐ。
+長い日本語名・長い語・多数の語の100%/200%の全固定部の矩形と実クリック、
+語のスクロール末尾への到達は lib の `ui_dialogs::name_part::layout_tests::` が検査する。
+App の選択保持と検索・コピー・タグへの受け渡しは別の headless 実入力テストで扱う。
+
 §1.956 段階1は lib の `ui_dialogs::metadata_cleanup::watched_tests::gpu_tests::metadata_cleanup_missing_folder_snapshots`
 に `metadata_cleanup_missing_folders_light` / `metadata_cleanup_missing_folders_dark` (520×350) の2枚を定義する。
 製品と共通のフォルダ一覧 renderer に3フォルダ・40行と長い日本語パスを渡し、折りたたみを開いて描く。
@@ -620,6 +633,39 @@ libの`previous_run_notice_{small_light,small_200_dark,observations_small_light}
 常時表示の要点を優先するため、展開した詳細は要点と見出しを引いた残り高さを使う（本文だけの従来の45%要件とは分ける）。
 明暗・小/大画面・100%/200%で折り畳み中の全文コピー、展開後の操作可視性、末尾到達後の操作行固定を検査する。
 日時fixtureはUTC+09:00の数値オフセットを注入し、OSのタイムゾーンや現在日時に依存させない。
+
+§1.995 パラパラ再生は、製品と同じ `ui_flipbook` renderer の fixture を使う
+`tests/ui_snapshot.rs` の `flipbook_paused_controls_small_screen` と
+`flipbook_preparing_small_screen` の 2 面を追加する。
+1093×614 で一時停止中の操作バー・情報、準備中の進捗とキャンセル、閉じる操作の到達性を検査する。
+fixture は App・ファイル読み込み・worker を起動せず、生成 texture の寿命は Context が所有する。
+PNG の生成・目視・通常比較は設計担当の共有 runner で行う。実装担当はテスト定義のみ追加し、PNG は未生成。
+入口追加により既存 `ui_tools_menu::tests::tools_menu_snapshot_dark_and_light` の
+`tools_menu_dark` / `tools_menu_light` も更新対象になる。
+
+§1.995 の MP4 / GIF 書き出し (§22) は、製品と同じ `ui_flipbook/export.rs` の renderer を
+`draw_flipbook_export_snapshot_fixture(ctx, progress)` から呼び出す。
+`tests/ui_snapshot.rs` の `flipbook_export_settings_small_screen` と
+`flipbook_export_progress_small_screen` (いずれも 1093×614) を追加し、
+設定・見積もり・出力先とファイル名・「書き出す」と、進捗・キャンセル操作が見えることを確認する。
+§24 の設定画面は既存の `flipbook_export_settings_small_screen` を更新し、
+保存先・テンプレート・同名処理を本文の ScrollArea に置き、エラーと操作行を外に置く。
+本文末尾へのホイール到達と固定した操作行は handler-level の回帰でも検査する。
+「書き出し...」を加える既存 `flipbook_paused_controls_small_screen` と、
+準備中は同じボタンを無効で表示する `flipbook_preparing_small_screen` も更新対象。
+fixture は App・実ファイル・読み込み worker・エンコーダを起動しない。
+実装担当は PNG を生成・更新せず、設計担当が共有 runner で生成・目視・更新指定なしの比較を行う。
+再生入力の遮断・Esc の両配送と discard・取消後の成功 / 失敗 / 取消の採用は handler-level の回帰で別に検査する。
+
+§1.995 の AI 拡大 (§23) は、同じ renderer の `draw_flipbook_ai_snapshot_fixture(ctx, preparing)` で
+`flipbook_ai_controls_small_screen` (ON) と `flipbook_ai_preparing_small_screen` を追加する。
+OFF は既存の `flipbook_paused_controls_small_screen` を更新し、操作バーの切り替えと、
+AI 拡大中の進捗・キャンセル・予想の残り時間を 1093×614 で検査する。
+元に戻す準備ではキャンセルのボタンを出さず、残り時間も出さない。
+残り時間を含む fixture は経過時間と済んだ数を固定し、実際の時計・AI モデル・読み込み worker を使わない。
+PNG の生成・目視・通常比較は設計担当の共有 runner が所有し、実装担当はテスト定義のみを追加する。
+コマ除外後の位置保持、作り直し中の入力遮断、AI 拡大中の Esc が再 pass で再生画面を閉じないことは
+純粋関数 / handler-level の回帰で検査する。
 
 ## ディレクトリ構成
 

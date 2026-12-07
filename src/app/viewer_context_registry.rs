@@ -7157,6 +7157,7 @@ impl App {
             display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
             title: format!("paused-{window_id}"),
             location_display: format!("paused-{window_id}"),
+            location_full_path: format!("paused-{window_id}"),
             image_dims: None,
             rotation: crate::rotation_db::Rotation::None,
             zoom_pan: None,

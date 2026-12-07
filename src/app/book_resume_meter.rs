@@ -99,6 +99,7 @@ impl BookResumeMeters {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn record(&mut self, path: &Path, value: Option<ReadingMeterValue>) {
         self.record_key(&BookResumeKey::legacy(path), value);
     }
@@ -128,14 +129,6 @@ impl BookResumeMeters {
         self.rows
             .as_ref()?
             .get(&self.keys.get(path)?.book)
-            .copied()
-            .flatten()
-    }
-
-    pub(crate) fn get_key(&self, key: &BookResumeKey) -> Option<ReadingMeterValue> {
-        self.rows
-            .as_ref()?
-            .get(&key.storage_key())
             .copied()
             .flatten()
     }
@@ -251,6 +244,13 @@ impl App {
             .map(ReadingMeterValue::fraction)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the book-resume write lifecycle wrapper; production uses the explicitly keyed persistence entry"
+        )
+    )]
     pub(crate) fn persist_book_resume(
         &mut self,
         path: PathBuf,
@@ -260,6 +260,13 @@ impl App {
         self.persist_book_resume_with_identity(path, idx, value, None);
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the book-resume identity/write lifecycle wrapper; production uses persist_book_resume_key_with_identity"
+        )
+    )]
     pub(crate) fn persist_book_resume_with_identity(
         &mut self,
         path: PathBuf,

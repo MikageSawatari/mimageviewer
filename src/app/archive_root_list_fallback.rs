@@ -47,10 +47,12 @@ impl App {
             ));
             return None;
         };
-        let source = self.capture_main_list_navigation_read_only(
-            MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
-            MainListSourceProof::Row,
-        );
+        let source = self
+            .capture_main_list_navigation_read_only(
+                MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
+                MainListSourceProof::Row,
+            )
+            .with_auto_aspect_navigation();
         let intent = if convertible {
             RootListOpenIntent::Convertible(self.main_grid_archive_open_owner(index, path))
         } else {
@@ -196,11 +198,12 @@ impl App {
             match intent {
                 RootListOpenIntent::Zip(intent) => self.start_grid_virtual_open(intent),
                 RootListOpenIntent::Convertible(owner) => matches!(
-                    self.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                    self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
                         source_path,
                         false,
                         owner,
-                        StartupListIntent::ExplicitList
+                        StartupListIntent::ExplicitList,
+                        crate::app::PhysicalSourceKind::ContainerFile,
                     ),
                     FolderOpenOutcome::Loaded
                         | FolderOpenOutcome::Classifying

@@ -9,9 +9,10 @@ use std::sync::{
 use std::time::Duration;
 
 use crate::dupe::{self, Algo, Sig};
+#[cfg(test)]
+use crate::similar_array_owner::PublishedArray;
 use crate::similar_array_owner::{
-    ArrayAck, ArrayDemand, ArrayObservation, OwnerTerminal, PublishedArray, SimilarArrayHandle,
-    SimilarArrayOwner,
+    ArrayAck, ArrayDemand, ArrayObservation, OwnerTerminal, SimilarArrayHandle, SimilarArrayOwner,
 };
 use crate::similar_book_engine::{
     BookQueryLimits, BookQueryStats, EngineError as BookEngineError, SimilarBookQueryEngine,
@@ -27,7 +28,9 @@ use crate::similar_db::{
 use crate::similar_image::{
     PDF_RENDER_LONG_EDGE, ProxySource, SimilarImageFormat, proxy_from_source,
 };
-use crate::similar_search_array::{self, SearchRecord, SearchSnapshot};
+#[cfg(test)]
+use crate::similar_search_array;
+use crate::similar_search_array::{SearchRecord, SearchSnapshot};
 use image::GenericImageView;
 use uuid::Uuid;
 
@@ -642,6 +645,7 @@ impl SimilarIndexManager {
         self.notifier().set_skip_offline_change_scan(skip);
     }
 
+    #[cfg(test)]
     pub(crate) fn request_full_all(&self) {
         self.notifier().request_full_all();
     }
@@ -728,11 +732,7 @@ impl SimilarIndexManager {
         self.array
             .install_for_test(ArrayObservation::Published(PublishedArray {
                 snapshot: Arc::new(SearchSnapshot::from_base(
-                    crate::similar_search_array::BaseArray {
-                        records: Box::new([]),
-                        store_id: [1; 16],
-                        applied_seq: 0,
-                    },
+                    crate::similar_search_array::BaseArray::from_records([], [1; 16], 0),
                 )),
                 revision: 1,
             }));
@@ -3777,9 +3777,9 @@ fn query_item_ready(db: &SimilarDb, snapshot: &SearchSnapshot, item_key: &str) -
             });
         }
     };
-    for (index, record) in snapshot.base.records.iter().enumerate() {
+    for (index, record) in snapshot.base.iter().enumerate() {
         if !snapshot.base_record_is_superseded(index) {
-            consider(record);
+            consider(&record);
         }
     }
     for entry in snapshot.delta.iter() {
@@ -3905,11 +3905,13 @@ fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
     path
 }
 
+#[cfg(test)]
 fn query_book_ready(db: &SimilarDb, snapshot: &SearchSnapshot, container_key: &str) -> BookQuery {
     query_book_ready_inner(db, snapshot, container_key, false)
 }
 
 /// `scan_candidate_pages` は計測専用。製品経路は常に `false` で呼ぶ。
+#[cfg(test)]
 fn query_book_ready_inner(
     db: &SimilarDb,
     snapshot: &SearchSnapshot,
@@ -4054,7 +4056,9 @@ fn query_book_ready_inner(
     BookQuery::Ready(BookRelations { origin, hits })
 }
 
+#[cfg(test)]
 const BOOK_ORIGIN: u32 = 1;
+#[cfg(test)]
 const BOOK_CANDIDATE: u32 = 2;
 
 /// `dupe::book` に渡す corpus を組む。
@@ -4062,6 +4066,7 @@ const BOOK_CANDIDATE: u32 = 2;
 /// 「よくあるページ」の判定は corpus の中だけで行われるため、比べる 2 冊のページに加えて
 /// 「その周辺に何冊いるか」を数えられるだけの文脈ページを入れる必要がある。冊数が上限を
 /// 超えたと分かればよいので、近傍の全ページは展開しない。
+#[cfg(test)]
 struct BookCorpusBuilder<'a> {
     origin_key: &'a str,
     candidate_key: &'a str,
@@ -4071,6 +4076,7 @@ struct BookCorpusBuilder<'a> {
     next_context_book: u32,
 }
 
+#[cfg(test)]
 impl<'a> BookCorpusBuilder<'a> {
     fn new(origin_key: &'a str, candidate_key: &'a str) -> Self {
         Self {
@@ -4127,6 +4133,7 @@ impl<'a> BookCorpusBuilder<'a> {
     }
 }
 
+#[cfg(test)]
 fn build_book_origin(
     origin_pages: &[crate::similar_db::SearchRow],
     origin_matches: &BookMatchSet,
@@ -4213,11 +4220,13 @@ pub(crate) fn build_page_strip_overrides(
 }
 
 /// 1 ページぶんの一致。`origin_is_common` は「相手の本が多すぎて候補作りに使えない」印。
+#[cfg(test)]
 struct BookPageMatches {
     origin_is_common: bool,
     matched: Vec<ResolvedPage>,
 }
 
+#[cfg(test)]
 struct ResolvedPage {
     container_key: String,
     page_index: u32,
@@ -4225,6 +4234,7 @@ struct ResolvedPage {
     signature: [u8; 32],
 }
 
+#[cfg(test)]
 struct BookMatchSet {
     pages: Vec<BookPageMatches>,
 }
@@ -4233,9 +4243,11 @@ struct BookMatchSet {
 ///
 /// これを超えるページは、どの数え方でも distinctive ではない。上限に達したページは
 /// 候補作りから外すが、集めた分は文脈として残す。
+#[cfg(test)]
 const BOOK_PAGE_MATCH_LIMIT: usize = 256;
 
 /// 走査を分割する単位。小さすぎると合流の費用が勝ち、大きすぎると尻尾で遊ぶ。
+#[cfg(test)]
 const BOOK_SCAN_CHUNK: usize = 32_768;
 
 /// 本単位の走査に使う専用プール。
@@ -4246,6 +4258,7 @@ const BOOK_SCAN_CHUNK: usize = 32_768;
 ///
 /// スレッド数を絞ったうえで、優先度も下げる。数を絞るだけでは、詰まっているときに走査が
 /// 前面のスレッドと同じ土俵で競ってしまう。
+#[cfg(test)]
 fn book_scan_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     POOL.get_or_init(|| {
@@ -4333,6 +4346,7 @@ fn current_thread_cpu_100ns() -> Option<u64> {
 /// 本ごとに走査すると、比較回数が同じでも配列 (222 MB) を本の数だけ読み直すことになる。
 /// 実測では候補 7 冊で 10.4 分かかっていた。署名は総ページ数 × 32 byte しかないので、
 /// 記録側を 1 回流して内側で全ページと比べ、chunk ごとに並列化する。
+#[cfg(test)]
 fn scan_snapshot_for_pages(snapshot: &SearchSnapshot, signatures: &[[u8; 32]]) -> Vec<Vec<u64>> {
     use rayon::prelude::*;
 
@@ -4355,17 +4369,21 @@ fn scan_snapshot_for_pages(snapshot: &SearchSnapshot, signatures: &[[u8; 32]]) -
         }
     };
 
-    let records = &snapshot.base.records;
+    let base_signatures = snapshot.base.signatures();
     let scan = || {
-        records
+        base_signatures
             .par_chunks(BOOK_SCAN_CHUNK)
             .enumerate()
             .map(|(chunk, slice)| {
                 let mut local = vec![Vec::new(); signatures.len()];
                 let start = chunk * BOOK_SCAN_CHUNK;
-                for (offset, record) in slice.iter().enumerate() {
+                for offset in 0..slice.len() {
                     if !snapshot.base_record_is_superseded(start + offset) {
-                        consider(record, &mut local);
+                        let record = snapshot
+                            .base
+                            .record(start + offset)
+                            .expect("signature and metadata rows have the same length");
+                        consider(&record, &mut local);
                     }
                 }
                 local
@@ -4398,6 +4416,7 @@ fn scan_snapshot_for_pages(snapshot: &SearchSnapshot, signatures: &[[u8; 32]]) -
 ///
 /// `pages` は 1 冊ぶん。候補の本をまとめて調べるときは [`collect_book_page_matches_for`] を
 /// 使って走査を 1 回にまとめる。
+#[cfg(test)]
 fn collect_book_page_matches(
     db: &SimilarDb,
     snapshot: &SearchSnapshot,
@@ -4409,6 +4428,7 @@ fn collect_book_page_matches(
 }
 
 /// 何冊ぶんかを 1 回の走査で照合する。返り値は入力と同じ並び。
+#[cfg(test)]
 fn collect_book_page_matches_for(
     db: &SimilarDb,
     snapshot: &SearchSnapshot,
@@ -4504,6 +4524,7 @@ fn hamming256(left: &[u8; 32], right: &[u8; 32]) -> u32 {
 /// 本単位の照会は 1 ページごとに全署名を見るので、比較回数が「ページ数 × 全行数」になる。
 /// 無関係な 2 枚は 256 bit のうち 128 bit 前後が違うため、多くは最初の 64 bit で超える。
 /// 半径内のときだけ距離を返す。
+#[cfg(test)]
 fn hamming256_within(left: &[u8; 32], right: &[u8; 32], radius: u32) -> Option<u32> {
     let mut distance = 0u32;
     for offset in (0..32).step_by(8) {
@@ -4735,6 +4756,7 @@ struct ScanAggregate<'a> {
 }
 
 impl<'a> ScanAggregate<'a> {
+    #[cfg(test)]
     fn new(progress: &'a Arc<Mutex<IndexProgress>>) -> Self {
         Self::with_telemetry(progress, None)
     }
@@ -8138,20 +8160,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn book_query_soa_scan_preserves_chunks_masks_quality_and_delta_order() {
+        use crate::similar_search_array::{BaseArray, DeltaEntry};
+
+        let mut records = (1..=(BOOK_SCAN_CHUNK + 3) as u64)
+            .map(|item_id| SearchRecord {
+                item_id,
+                signature: [0x55; 32],
+                quality: 1,
+                revision: 1,
+            })
+            .collect::<Vec<_>>();
+        records[0].signature = [0; 32];
+        records[1].signature = [255; 32];
+        records[BOOK_SCAN_CHUNK].signature = [0; 32];
+        records[BOOK_SCAN_CHUNK + 1].signature = [255; 32];
+        records[BOOK_SCAN_CHUNK + 1].quality = 0;
+        records[BOOK_SCAN_CHUNK + 2].signature = [0; 32];
+        let mut snapshot = SearchSnapshot::from_base(BaseArray::from_records(records, [1; 16], 0));
+        let mut mask = snapshot.superseded.to_vec();
+        let superseded_row = BOOK_SCAN_CHUNK + 2;
+        mask[superseded_row / 64] |= 1u64 << (superseded_row % 64);
+        snapshot.superseded = mask.into();
+        let delta_id = BOOK_SCAN_CHUNK as u64 + 10;
+        snapshot.delta = vec![
+            DeltaEntry {
+                item_id: delta_id,
+                seq: 1,
+                record: Some(SearchRecord {
+                    item_id: delta_id,
+                    signature: [255; 32],
+                    quality: 1,
+                    revision: 1,
+                }),
+            },
+            DeltaEntry {
+                item_id: delta_id + 1,
+                seq: 2,
+                record: Some(SearchRecord {
+                    item_id: delta_id + 1,
+                    signature: [0; 32],
+                    quality: 0,
+                    revision: 1,
+                }),
+            },
+            DeltaEntry {
+                item_id: delta_id + 2,
+                seq: 3,
+                record: None,
+            },
+        ]
+        .into();
+        snapshot.applied_seq = 3;
+        assert_eq!(
+            scan_snapshot_for_pages(&snapshot, &[[0; 32], [255; 32]]),
+            vec![vec![1, BOOK_SCAN_CHUNK as u64 + 1], vec![2, delta_id]],
+        );
+        assert!(scan_snapshot_for_pages(&snapshot, &[]).is_empty());
+    }
+
     fn snapshot_from_rows(rows: &[SearchRow]) -> SearchSnapshot {
-        SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: rows
-                .iter()
-                .map(|row| SearchRecord {
-                    item_id: row.item_id,
-                    signature: row.item.pdq256,
-                    quality: row.item.quality,
-                    revision: row.revision,
-                })
-                .collect(),
-            store_id: [1; 16],
-            applied_seq: 0,
-        })
+        SearchSnapshot::from_base(crate::similar_search_array::BaseArray::from_records(
+            rows.iter().map(|row| SearchRecord {
+                item_id: row.item_id,
+                signature: row.item.pdq256,
+                quality: row.item.quality,
+                revision: row.revision,
+            }),
+            [1; 16],
+            0,
+        ))
     }
 
     fn query_test_rows(rows: &[SearchRow], item_key: &str) -> ItemQuery {
@@ -8160,11 +8239,7 @@ mod tests {
             db.upsert_loose_item(&row.item).unwrap();
         }
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         query_item_ready(&db, &snapshot, item_key)
     }
 
@@ -8567,11 +8642,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let db = SimilarDb::open_at(&SimilarDb::db_path_at(temp.path())).unwrap();
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         let manager = SimilarIndexManager::new(temp.path().to_path_buf());
         manager.install_snapshot_for_test(Arc::new(snapshot));
         manager.query_scope.lock().unwrap().roots = Arc::new(vec!["c:/library".to_owned()]);
@@ -8866,11 +8937,7 @@ mod tests {
         let near = row(1, "near", [0; 32], 1).item;
         db.upsert_loose_item(&near).unwrap();
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         let mut origin_signature = [0u8; 32];
         origin_signature[0] = 1;
         db.upsert_loose_item(&row(2, "new-origin", origin_signature, 1).item)
@@ -8896,13 +8963,7 @@ mod tests {
         db.upsert_loose_item(&origin).unwrap();
         db.upsert_loose_item(&near).unwrap();
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let index = Arc::new(SearchSnapshot::from_base(
-            crate::similar_search_array::BaseArray {
-                records: base.records.into_boxed_slice(),
-                store_id: base.store_id,
-                applied_seq: base.applied_seq,
-            },
-        ));
+        let index = Arc::new(SearchSnapshot::from_base(base));
 
         let manager = SimilarIndexManager::new(temp.path().to_path_buf());
         manager.install_snapshot_for_test(index);
@@ -8939,13 +9000,7 @@ mod tests {
             db.upsert_loose_item(item).unwrap();
         }
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let index = Arc::new(SearchSnapshot::from_base(
-            crate::similar_search_array::BaseArray {
-                records: base.records.into_boxed_slice(),
-                store_id: base.store_id,
-                applied_seq: base.applied_seq,
-            },
-        ));
+        let index = Arc::new(SearchSnapshot::from_base(base));
         let manager = SimilarIndexManager::new(temp.path().to_path_buf());
         manager.install_snapshot_for_test(index);
         manager.query_scope.lock().unwrap().roots = Arc::new(vec!["c:/library".to_owned()]);
@@ -8997,11 +9052,7 @@ mod tests {
             db.upsert_loose_item(item).unwrap();
         }
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         let mut changed = stale.clone();
         changed.file_size += 1;
         changed.pdq256 = [0xff; 32];
@@ -9091,7 +9142,7 @@ mod tests {
             let current = manager.snapshot_for_test();
             if current.applied_seq == latest_seq {
                 assert!(!Arc::ptr_eq(&old_base, &current.base));
-                assert_eq!(current.base.records.len(), 3);
+                assert_eq!(current.base.len(), 3);
                 return;
             }
             assert!(Arc::ptr_eq(&old_base, &current.base));
@@ -9743,11 +9794,7 @@ mod tests {
             publish_book(&db, container, &pages);
         }
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
 
         let origin_pages = db
             .load_book_pages("book-a", current_hash_version())
@@ -9901,11 +9948,7 @@ mod tests {
         loose.page_index = None;
         db.upsert_loose_item(&loose).unwrap();
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         assert_eq!(
             query_book_ready(&db, &snapshot, "c:/loose"),
             BookQuery::NotBook
@@ -9925,11 +9968,7 @@ mod tests {
             .collect::<Vec<_>>();
         publish_book(&db, "blank", &pages);
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         assert_eq!(
             query_book_ready(&db, &snapshot, "blank"),
             BookQuery::Featureless
@@ -11963,11 +12002,9 @@ mod tests {
 
     #[test]
     fn incremental_reconcile_array_ack_requires_store_and_change_sequence() {
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: Vec::new().into_boxed_slice(),
-            store_id: [3; 16],
-            applied_seq: 8,
-        });
+        let snapshot = SearchSnapshot::from_base(
+            crate::similar_search_array::BaseArray::from_records(Vec::new(), [3; 16], 8),
+        );
         let published = PublishedArray {
             snapshot: Arc::new(snapshot),
             revision: 1,

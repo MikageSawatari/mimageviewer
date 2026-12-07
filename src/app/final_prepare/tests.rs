@@ -152,7 +152,7 @@ pub(crate) fn wait_ready(app: &mut App, idx: usize) -> FinalCompositeKey {
     key
 }
 
-pub(crate) fn unit(app: &App, idx: usize) -> FinalPrepareUnit {
+pub(in crate::app) fn unit(app: &App, idx: usize) -> FinalPrepareUnit {
     FinalPrepareUnit {
         context: app.projected_viewer_context_id(),
         items_generation: app.items_generation,

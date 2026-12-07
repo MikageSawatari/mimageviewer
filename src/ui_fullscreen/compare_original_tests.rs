@@ -688,7 +688,7 @@ mod compare_original_tests {
                     used_upscale: true,
                 },
             );
-            app.ensure_final_composite_texture(&ctx, 0).unwrap();
+            let _texture = app.ensure_final_composite_texture(&ctx, 0).unwrap();
             let baseline = app
                 .top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
                 .unwrap();

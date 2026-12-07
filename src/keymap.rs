@@ -1719,6 +1719,7 @@ pub enum KeyAction {
     GridSearchNameEverything,
     GridSearchNameMetadata,
     GridSearchNameLocal,
+    GridUseNamePart,
     GridCopyImage,
     GridCopyEditedImage,
     GridRefBoardPlaceImage,
@@ -1758,6 +1759,7 @@ pub enum KeyAction {
     GridAddToCollectionTarget,
     GridExportSelection,
     GridCombineSelection,
+    GridFlipbook,
     GridCombineReopen,
     GridColumnCount1,
     GridColumnCount2,
@@ -2442,6 +2444,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridSearchNameEverything,
     KeyAction::GridSearchNameMetadata,
     KeyAction::GridSearchNameLocal,
+    KeyAction::GridUseNamePart,
     KeyAction::GridCopyImage,
     KeyAction::GridCopyEditedImage,
     KeyAction::GridRefBoardPlaceImage,
@@ -2481,6 +2484,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridAddToCollectionTarget,
     KeyAction::GridExportSelection,
     KeyAction::GridCombineSelection,
+    KeyAction::GridFlipbook,
     KeyAction::GridCombineReopen,
     KeyAction::GridColumnCount1,
     KeyAction::GridColumnCount2,
@@ -3008,6 +3012,7 @@ pub enum MenuCommandId {
     TagsTagView,
     ConvertToZip,
     ToolsCombineImages,
+    ToolsFlipbook,
     ToolsCombineReopen,
     ToolsRefBoard,
     ToolsCreateAiCaptions,
@@ -3078,6 +3083,7 @@ impl MenuCommandId {
         Self::TagsTagView,
         Self::ConvertToZip,
         Self::ToolsCombineImages,
+        Self::ToolsFlipbook,
         Self::ToolsCombineReopen,
         Self::ToolsRefBoard,
         Self::ToolsCreateAiCaptions,
@@ -3146,6 +3152,7 @@ impl MenuCommandId {
             MenuCommandId::CollectionsManage => "CollectionsManage",
             MenuCommandId::ConvertToZip => "ConvertToZip",
             MenuCommandId::ToolsCombineImages => "ToolsCombineImages",
+            MenuCommandId::ToolsFlipbook => "ToolsFlipbook",
             MenuCommandId::ToolsCombineReopen => "ToolsCombineReopen",
             MenuCommandId::ToolsRefBoard => "ToolsRefBoard",
             MenuCommandId::ToolsCreateAiCaptions => "ToolsCreateAiCaptions",
@@ -3426,6 +3433,12 @@ const MENU_COMMAND_SPECS: &[MenuCommandSpec] = &[
         parent: TopMenuId::Tools,
         label: "画像を結合...",
         action: Some(KeyAction::GridCombineSelection),
+    },
+    MenuCommandSpec {
+        id: MenuCommandId::ToolsFlipbook,
+        parent: TopMenuId::Tools,
+        label: "パラパラ再生...",
+        action: Some(KeyAction::GridFlipbook),
     },
     MenuCommandSpec {
         id: MenuCommandId::ToolsCombineReopen,
@@ -4880,6 +4893,7 @@ impl KeyAction {
             GridSearchNameEverything => "GridSearchNameEverything",
             GridSearchNameMetadata => "GridSearchNameMetadata",
             GridSearchNameLocal => "GridSearchNameLocal",
+            GridUseNamePart => "GridUseNamePart",
             GridCopyImage => "GridCopyImage",
             GridCopyEditedImage => "GridCopyEditedImage",
             GridRefBoardPlaceImage => "GridRefBoardPlaceImage",
@@ -4919,6 +4933,7 @@ impl KeyAction {
             GridAddToCollectionTarget => "GridAddToCollectionTarget",
             GridExportSelection => "GridExportSelection",
             GridCombineSelection => "grid_combine_selection",
+            GridFlipbook => "grid_flipbook",
             GridCombineReopen => "grid_combine_reopen",
             GridColumnCount1 => "GridColumnCount1",
             GridColumnCount2 => "GridColumnCount2",
@@ -5760,6 +5775,7 @@ impl KeyAction {
             GridSearchNameEverything => "名前で検索: Everything で探す",
             GridSearchNameMetadata => "名前で検索: アイテム検索で探す",
             GridSearchNameLocal => "名前で検索: この場所で絞り込む",
+            GridUseNamePart => "名前の一部を使う",
             GridCopyImage => "画像をクリップボードにコピー",
             GridCopyEditedImage => "編集を反映した画像をコピー",
             GridRefBoardPlaceImage => "付箋にする",
@@ -5774,9 +5790,7 @@ impl KeyAction {
             GridOpenSelectedAsPage => {
                 "選択中の ZIP/PDF/対応アーカイブをページで開く（フル機能ウィンドウ）"
             }
-            GridOpenSelectedAsList => {
-                "選択中の ZIP/PDF/対応アーカイブを一覧で開く（フル機能ウィンドウ）"
-            }
+            GridOpenSelectedAsList => "選択中の ZIP/PDF/対応アーカイブを一覧で開く",
             GridOpenExternalPlayer => "選択中の動画を外部プレイヤーで開く",
             GridParentFolder => "親フォルダへ移動する",
             GridPhysicalParentFolder => "実際の親フォルダへ移動する",
@@ -5807,6 +5821,7 @@ impl KeyAction {
             }
             GridExportSelection => "選択中またはチェック済みの画像をまとめて書き出す",
             GridCombineSelection => "画像を結合...",
+            GridFlipbook => "パラパラ再生...",
             GridCombineReopen => "結合をやり直す...",
             GridColumnCount1 => "サムネイル列数を1列にする",
             GridColumnCount2 => "サムネイル列数を2列にする",
@@ -6443,6 +6458,7 @@ impl KeyAction {
             | GridSearchNameEverything
             | GridSearchNameMetadata
             | GridSearchNameLocal
+            | GridUseNamePart
             | GridCopyImage
             | GridCopyEditedImage
             | GridRefBoardPlaceImage
@@ -6482,6 +6498,7 @@ impl KeyAction {
             | GridAddToCollectionTarget
             | GridExportSelection
             | GridCombineSelection
+            | GridFlipbook
             | GridCombineReopen
             | GridColumnCount1
             | GridColumnCount2
@@ -7108,6 +7125,7 @@ impl KeyAction {
             | GridSearchNameEverything
             | GridSearchNameMetadata
             | GridSearchNameLocal
+            | GridUseNamePart
             | GridCopyImage
             | GridCopyEditedImage
             | GridRefBoardPlaceImage
@@ -7147,6 +7165,7 @@ impl KeyAction {
             | GridAddToCollectionTarget
             | GridExportSelection
             | GridCombineSelection
+            | GridFlipbook
             | GridCombineReopen
             | GridColumnCount1
             | GridColumnCount2
@@ -7804,6 +7823,7 @@ impl KeyAction {
             GridSearchNameEverything => ChordList::EMPTY,
             GridSearchNameMetadata => ChordList::EMPTY,
             GridSearchNameLocal => ChordList::EMPTY,
+            GridUseNamePart => ChordList::EMPTY,
             GridCopyImage => ChordList::EMPTY,
             GridCopyEditedImage => ChordList::EMPTY,
             GridRefBoardPlaceImage => ChordList::EMPTY,
@@ -7842,7 +7862,7 @@ impl KeyAction {
             // 一方へまとめると、利用者が保存済みの上書き (action 名がキー) の意味が
             // 黙って変わる。
             GridExportSelection => ChordList::one(Chord::ctrl(E)),
-            GridCombineSelection | GridCombineReopen => ChordList::EMPTY,
+            GridCombineSelection | GridFlipbook | GridCombineReopen => ChordList::EMPTY,
             GridColumnCount1 => alt_digit_pair(Num1, Numpad1),
             GridColumnCount2 => alt_digit_pair(Num2, Numpad2),
             GridColumnCount3 => alt_digit_pair(Num3, Numpad3),
@@ -8711,7 +8731,7 @@ pub(crate) fn reserved_labels_for_screen(chord: Chord, screen: Option<&str>) -> 
     RESERVED_BINDINGS
         .iter()
         .filter(|binding| {
-            binding.chord == chord
+            binding.matches_chord(chord)
                 && screen.is_none_or(|screen| {
                     OPERATION_SCREENS
                         .iter()
@@ -8830,6 +8850,29 @@ struct ReservedBinding {
     trigger: KeyTrigger,
     chord: Chord,
     kind: ReservedBindingKind,
+}
+
+impl ReservedBinding {
+    fn matches_chord(self, chord: Chord) -> bool {
+        if self.kind == ReservedBindingKind::EscapeNavigation {
+            let Chord::Key {
+                ctrl,
+                shift,
+                alt,
+                key: KeyName::Esc,
+            } = chord
+            else {
+                return false;
+            };
+            return crate::keyboard_input::fixed_escape_modifiers_match(egui::Modifiers {
+                ctrl,
+                shift,
+                alt,
+                ..Default::default()
+            });
+        }
+        self.chord == chord
+    }
 }
 
 const RESERVED_BINDINGS: &[ReservedBinding] = &[
@@ -9391,7 +9434,7 @@ impl Keymap {
             .filter(|binding| binding.customized && binding.action.is_user_facing())
         {
             for reserved in RESERVED_BINDINGS {
-                if binding.chord == reserved.chord
+                if reserved.matches_chord(binding.chord)
                     && reserved_binding_overlaps_scope(binding.scope, reserved.scope)
                 {
                     conflicts.push(BindingConflict {
@@ -12394,6 +12437,7 @@ mod tests {
                 viewport: ctx.viewport_id(),
                 viewport_focused: true,
                 modal: false,
+                breadcrumb_popup_open: false,
                 text_input: None,
                 focused_ui: ctx
                     .egui_wants_keyboard_input()
@@ -13147,12 +13191,17 @@ mod tests {
     }
 
     #[test]
-    fn image_combine_is_unbound_grid_press_and_in_both_catalogs() {
+    fn image_combine_and_flipbook_are_unbound_grid_press_actions_in_both_catalogs() {
         for (action, ini_name, command_id) in [
             (
                 KeyAction::GridCombineSelection,
                 "grid_combine_selection",
                 MenuCommandId::ToolsCombineImages,
+            ),
+            (
+                KeyAction::GridFlipbook,
+                "grid_flipbook",
+                MenuCommandId::ToolsFlipbook,
             ),
             (
                 KeyAction::GridCombineReopen,
@@ -13316,21 +13365,24 @@ mod tests {
             KeyAction::GridSearchNameEverything,
             KeyAction::GridSearchNameMetadata,
             KeyAction::GridSearchNameLocal,
+            KeyAction::GridUseNamePart,
             KeyAction::GridEnterFolderManualOrder,
         ];
         let keymap = Keymap::from_ini_str(
-            "[Grid]\nGridSearchNameEverything = F16\nGridSearchNameMetadata = F17\nGridSearchNameLocal = F18\nGridEnterFolderManualOrder = F19\n",
+            "[Grid]\nGridSearchNameEverything = F16\nGridSearchNameMetadata = F17\nGridSearchNameLocal = F18\nGridUseNamePart = F20\nGridEnterFolderManualOrder = F19\n",
         );
         assert!(keymap.warnings().is_empty(), "{:?}", keymap.warnings());
         let settings = KeymapSettings::from_keymap(&keymap);
         let settings: KeymapSettings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         let restored = Keymap::from_settings(&settings);
-        for (action, key) in
-            actions
-                .into_iter()
-                .zip([KeyName::F16, KeyName::F17, KeyName::F18, KeyName::F19])
-        {
+        for (action, key) in actions.into_iter().zip([
+            KeyName::F16,
+            KeyName::F17,
+            KeyName::F18,
+            KeyName::F20,
+            KeyName::F19,
+        ]) {
             assert_eq!(
                 KeyAction::all()
                     .iter()
@@ -13367,7 +13419,7 @@ mod tests {
             )));
         }
         let disabled = Keymap::from_ini_str(
-            "[Grid]\nGridSearchNameEverything = none\nGridSearchNameMetadata = none\nGridSearchNameLocal = none\nGridEnterFolderManualOrder = none\n",
+            "[Grid]\nGridSearchNameEverything = none\nGridSearchNameMetadata = none\nGridSearchNameLocal = none\nGridUseNamePart = none\nGridEnterFolderManualOrder = none\n",
         );
         assert!(disabled.warnings().is_empty());
         for action in actions {
@@ -14059,6 +14111,7 @@ mod tests {
             vec![
                 MenuCommandId::ConvertToZip,
                 MenuCommandId::ToolsCombineImages,
+                MenuCommandId::ToolsFlipbook,
                 MenuCommandId::ToolsCombineReopen,
                 MenuCommandId::ToolsRefBoard,
                 MenuCommandId::ToolsCreateAiCaptions,
@@ -18245,6 +18298,54 @@ mod tests {
                 && conflict.chord == Chord::key(KeyName::Esc)
                 && conflict.reserved_kind == Some(ReservedBindingKind::EscapeNavigation)
         }));
+    }
+
+    #[test]
+    fn section1723_reserved_escape_warnings_and_screen_labels_use_logical_modifiers() {
+        for text in [
+            "Esc",
+            "Shift+Esc",
+            "Alt+Esc",
+            "Shift+Alt+Esc",
+            "Ctrl+Esc",
+            "Ctrl+Shift+Esc",
+            "Ctrl+Alt+Esc",
+            "Ctrl+Shift+Alt+Esc",
+        ] {
+            let chord = parse_chord(text).unwrap();
+            let expected = !text.contains("Ctrl");
+            let keymap = Keymap::from_ini_str(&format!("[Global]\nUndoLastAction = {text}\n"));
+            assert_eq!(
+                keymap.binding_conflicts().iter().any(|conflict| {
+                    conflict.kind == BindingConflictKind::Reserved
+                        && conflict.action == KeyAction::UndoLastAction
+                        && conflict.chord == chord
+                        && conflict.reserved_kind == Some(ReservedBindingKind::EscapeNavigation)
+                }),
+                expected,
+                "{text}"
+            );
+            assert_eq!(
+                keymap.warnings().iter().any(|warning| {
+                    warning.contains("UndoLastAction") && warning.contains("reserved shortcut")
+                }),
+                expected,
+                "{text}"
+            );
+            for screen in std::iter::once(None)
+                .chain(OPERATION_SCREENS.iter().map(|screen| Some(screen.name)))
+            {
+                assert_eq!(
+                    reserved_labels_for_screen(chord, screen)
+                        .iter()
+                        .any(|label| label == ReservedBindingKind::EscapeNavigation.label()),
+                    expected,
+                    "{text}, {screen:?}"
+                );
+            }
+        }
+        // The broader Escape reservation must not broaden plain-arrow matching.
+        assert!(reserved_labels_for_screen(parse_chord("Alt+Left").unwrap(), None).is_empty());
     }
 
     #[test]

@@ -153,6 +153,8 @@ enum SnapshotArchiveCacheDestination {
 /// The producer states who owns completion; callers must not infer it from pending fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SnapshotEntryOpen {
+    /// No snapshot reader was opened or handed off. A general classification/conversion
+    /// may still load a grid; callers finish the reader's navigation failure in either case.
     Refused,
     OpenedHere,
     HandedOff,
@@ -248,7 +250,7 @@ impl App {
             super::MainListRequestStage::Admission,
         );
         if admission == super::FolderOpenScanAdmission::Refused {
-            self.release_fs_nav_lock();
+            // The entry caller finishes refused reader navigation; a grid request owns no lock.
             if resume_slideshow {
                 self.schedule_next_slideshow_from_now();
             }
@@ -294,7 +296,7 @@ impl App {
             .kind
             .is_playable_leaf()
             .then_some(call.source.target);
-        match call.move_kind {
+        let opened = match call.move_kind {
             SnapshotEntryMove::Fullscreen {
                 request_id,
                 resume_slideshow,
@@ -309,21 +311,40 @@ impl App {
                     history_trigger,
                     Some(scan),
                     navigation,
-                );
+                    Some(super::OpenPathKind::Directory),
+                )
             }
-            SnapshotEntryMove::GridToLeaf { history_trigger } => {
-                self.snapshot_load_and_open_with_scan(
+            SnapshotEntryMove::GridToLeaf { history_trigger } => self
+                .snapshot_load_and_open_with_scan(
                     path,
                     false,
                     target,
                     history_trigger,
                     Some(scan),
                     navigation,
-                );
-            }
+                    Some(super::OpenPathKind::Directory),
+                ),
             SnapshotEntryMove::GridOnly => {
-                self.snapshot_load_grid_with_scan(path, Some(scan), navigation)
+                // Grid-only completion owns no reader/sequence; the loader reports refusal.
+                match self.snapshot_load_grid_with_scan(
+                    path,
+                    Some(scan),
+                    navigation,
+                    Some(super::OpenPathKind::Directory),
+                ) {
+                    super::FolderOpenOutcome::Loaded
+                    | super::FolderOpenOutcome::Classifying
+                    | super::FolderOpenOutcome::ConversionDialogOpened
+                    | super::FolderOpenOutcome::Ignored
+                    | super::FolderOpenOutcome::Refused(_) => {}
+                }
+                return;
             }
+        };
+        match opened {
+            SnapshotEntryOpen::Refused => self.finish_required_fullscreen_folder_scan_failure(),
+            // Successful open/enumeration keeps its existing display-readiness completion.
+            SnapshotEntryOpen::OpenedHere | SnapshotEntryOpen::HandedOff => {}
         }
     }
 
@@ -1836,13 +1857,18 @@ impl App {
             // child folder の中で解除 → 現在の items はそのまま、snapshot state だけ捨てる
             // visible_indices は filter / current_folder に対して再構築
             let physical = self.current_folder.clone().filter(|path| {
-                !crate::folder_tree::is_virtual_folder(path)
-                    && !crate::folder_tree::is_paged_document_path(path)
-                    && crate::folder_order::physical_folder_order_eligible(
-                        &self.settings,
-                        path,
-                        &self.items,
-                    )
+                (match self.current_physical_source_kind() {
+                    super::PhysicalSourceKind::Directory => true,
+                    super::PhysicalSourceKind::ContainerFile => false,
+                    super::PhysicalSourceKind::PathOnly => {
+                        !crate::folder_tree::is_virtual_folder(path)
+                            && !crate::folder_tree::is_paged_document_path(path)
+                    }
+                }) && crate::folder_order::physical_folder_order_eligible(
+                    &self.settings,
+                    path,
+                    &self.items,
+                )
             });
             if let Some(folder) = physical
                 .as_ref()
@@ -2190,14 +2216,25 @@ impl App {
     ///   - `load_folder(container_path)` で中身を items に展開
     ///   - 完了後に **最初の playable item を fullscreen で開く** (= 設計 §4.6)
     ///   - スライドショー継続の場合は `resume_slideshow` で起動
+    ///
+    /// 戻り値は snapshot の読書要求の受理。一般の分類/変換へ渡った場合は
+    /// 一覧読み込みが続いていても false を返し、snapshot の読書は終了する。
     pub(crate) fn snapshot_open_entry(
         &mut self,
         entry_idx: usize,
         resume_slideshow: bool,
         history_trigger: crate::app::HistoryTrigger,
     ) -> bool {
-        self.snapshot_open_entry_with_navigation(entry_idx, resume_slideshow, history_trigger, None)
-            .accepted()
+        let opened = self.snapshot_open_entry_with_navigation(
+            entry_idx,
+            resume_slideshow,
+            history_trigger,
+            None,
+        );
+        if opened == SnapshotEntryOpen::Refused {
+            self.finish_required_fullscreen_folder_scan_failure();
+        }
+        opened.accepted()
     }
 
     fn begin_snapshot_archive_cache_open(
@@ -2294,10 +2331,34 @@ impl App {
                 history_trigger,
             } => {
                 self.accept_snapshot_navigation(Some(ctx), true);
-                self.snapshot_load_and_open(cached, resume_slideshow, None, history_trigger);
+                match self.snapshot_load_and_open(
+                    cached,
+                    resume_slideshow,
+                    None,
+                    history_trigger,
+                    Some(super::OpenPathKind::File),
+                ) {
+                    SnapshotEntryOpen::Refused => {
+                        self.finish_required_fullscreen_folder_scan_failure()
+                    }
+                    // Successful open/enumeration keeps its existing display-readiness completion.
+                    SnapshotEntryOpen::OpenedHere | SnapshotEntryOpen::HandedOff => {}
+                }
             }
             SnapshotArchiveCacheDestination::Grid => {
-                self.snapshot_load_grid_with_scan(cached, None, None);
+                // Cache grid completion owns no reader/sequence; the loader reports refusal.
+                match self.snapshot_load_grid_with_scan(
+                    cached,
+                    None,
+                    None,
+                    Some(super::OpenPathKind::File),
+                ) {
+                    super::FolderOpenOutcome::Loaded
+                    | super::FolderOpenOutcome::Classifying
+                    | super::FolderOpenOutcome::ConversionDialogOpened
+                    | super::FolderOpenOutcome::Ignored
+                    | super::FolderOpenOutcome::Refused(_) => {}
+                }
             }
         }
     }
@@ -2355,9 +2416,11 @@ impl App {
             self.show_open_admission_refusal(reason);
             return false;
         }
-        let Some(mut navigation) =
-            self.capture_physical_open_navigation(&super::OpenRequestOwner::Navigation, &path)
-        else {
+        let Some(mut navigation) = self.capture_physical_open_navigation(
+            &super::OpenRequestOwner::Navigation,
+            &path,
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
+        ) else {
             return false;
         };
         navigation.source_proof = super::MainListSourceProof::Snapshot(proof);
@@ -2482,6 +2545,7 @@ impl App {
                         resume_slideshow,
                         Some(entry_target),
                         history_trigger,
+                        Some(super::OpenPathKind::Directory),
                     );
                 }
                 SnapshotEntryOpen::Refused
@@ -2526,6 +2590,7 @@ impl App {
                     resume_slideshow,
                     Some(entry_target),
                     history_trigger,
+                    Some(super::OpenPathKind::File),
                 );
             }
             SnapshotEntryKind::PdfPage => {
@@ -2565,6 +2630,7 @@ impl App {
                     .capture_physical_open_navigation(
                         &super::OpenRequestOwner::Navigation,
                         &pdf_path,
+                        crate::auto_aspect::AutoAspectResetCause::Navigation,
                     )
                     .map(|mut navigation| {
                         navigation.source_proof = super::MainListSourceProof::Snapshot(proof);
@@ -2579,6 +2645,7 @@ impl App {
                     history_trigger,
                     None,
                     navigation,
+                    Some(super::OpenPathKind::File),
                 );
             }
             SnapshotEntryKind::Folder | SnapshotEntryKind::ZipFile | SnapshotEntryKind::PdfFile => {
@@ -2613,6 +2680,11 @@ impl App {
                     resume_slideshow,
                     None,
                     history_trigger,
+                    Some(if entry_kind == SnapshotEntryKind::Folder {
+                        super::OpenPathKind::Directory
+                    } else {
+                        super::OpenPathKind::File
+                    }),
                 );
             }
             SnapshotEntryKind::ConvertibleArchive => {
@@ -2650,12 +2722,13 @@ impl App {
     ///
     /// `load_folder_with_scan` の snapshot guard を bypass するため、`snapshot_internal_nav`
     /// を true にしてから呼ぶ。flag は呼び出し後に false に戻す (= scope guard pattern)。
-    pub(crate) fn snapshot_load_and_open(
+    fn snapshot_load_and_open(
         &mut self,
         folder_path: std::path::PathBuf,
         resume_slideshow: bool,
         target: Option<crate::snapshot::SnapshotTarget>,
         history_trigger: crate::app::HistoryTrigger,
+        source_kind: Option<super::OpenPathKind>,
     ) -> SnapshotEntryOpen {
         self.snapshot_load_and_open_with_scan(
             folder_path,
@@ -2664,6 +2737,7 @@ impl App {
             history_trigger,
             None,
             None,
+            source_kind,
         )
     }
 
@@ -2672,19 +2746,21 @@ impl App {
         folder_path: PathBuf,
         pre_scan: Option<super::ScannedDir>,
         navigation: Option<super::MainListNavigation>,
-    ) {
+        source_kind: Option<super::OpenPathKind>,
+    ) -> super::FolderOpenOutcome {
         self.snapshot_internal_nav = true;
-        if let Some(scan) = pre_scan {
+        let outcome = if let Some(scan) = pre_scan {
             self.load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage(
                 folder_path, false, super::OpenRequestOwner::Navigation,
                 Some(super::OpenPathKind::Directory), Some(scan),
                 super::StartupListIntent::ExplicitList, navigation,
                 super::MainListRequestStage::Continuation, DirectoryScanRoute::MainWorker,
-            );
+            )
         } else {
             // Preserve the original dispatcher (including path classification) for ZIP/PDF
             // and non-main contexts. A fixed PDF page supplies its native source proof.
-            self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation(
+            let source_kind = self.prefer_scanned_directory_kind(&folder_path, source_kind);
+            self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation_and_source_kind(
                 folder_path,
                 false,
                 super::OpenRequestOwner::Navigation,
@@ -2692,12 +2768,14 @@ impl App {
                 super::MainListRequestStage::Admission,
                 DirectoryScanRoute::MainWorker,
                 navigation,
-            );
-        }
+                source_kind,
+            )
+        };
         self.snapshot_internal_nav = false;
         if self.rating_filter_suppressed_at.is_some() {
             self.rebuild_visible_indices();
         }
+        outcome
     }
 
     fn snapshot_load_and_open_with_scan(
@@ -2708,6 +2786,7 @@ impl App {
         history_trigger: super::HistoryTrigger,
         pre_scan: Option<super::ScannedDir>,
         navigation: Option<super::MainListNavigation>,
+        source_kind: Option<super::OpenPathKind>,
     ) -> SnapshotEntryOpen {
         let was_fs = self.fullscreen_idx.is_some();
         // 現在 fullscreen を閉じる (= items が入れ替わるので)
@@ -2715,7 +2794,17 @@ impl App {
             self.close_fullscreen_content();
         }
         // guard bypass
-        self.snapshot_load_grid_with_scan(folder_path, pre_scan, navigation);
+        match self.snapshot_load_grid_with_scan(folder_path, pre_scan, navigation, source_kind) {
+            super::FolderOpenOutcome::Loaded => {}
+            super::FolderOpenOutcome::Ignored | super::FolderOpenOutcome::Refused(_) => {
+                return SnapshotEntryOpen::Refused;
+            }
+            super::FolderOpenOutcome::Classifying
+            | super::FolderOpenOutcome::ConversionDialogOpened => {
+                // General grid continuation cannot reopen this reader; callers finish RequestFailed after teardown.
+                return SnapshotEntryOpen::Refused;
+            }
+        }
         // ★一時解除中の自動発動は `maybe_restore_rating_filter_if_out_of_scope`
         // (= load_folder 末尾で呼ばれる) が現在 folder の★を見て自動再評価するので、
         // ここで明示的に呼ぶ必要はない (= 旧版で必要だった理由が消えた)。
@@ -2839,8 +2928,8 @@ impl App {
         self.fs_nav_after_pdf_enumerate = None;
     }
 
-    /// A failed exact-folder scan returns to an existing page when one still exists. When a PDF
-    /// password gap has no page to return to, the same failure is the real end of the viewer.
+    /// A refused reader continuation keeps an existing page when one still exists. After
+    /// snapshot teardown or a PDF password gap, no page remains and the viewer really ends.
     pub(crate) fn finish_required_fullscreen_folder_scan_failure(&mut self) {
         let finish = if self.fullscreen_idx.is_some() {
             crate::app::FsNavigationSequenceFinish::Superseded
@@ -3039,14 +3128,50 @@ impl App {
             return;
         }
         self.snapshot_internal_nav = true;
-        self.load_folder_with_scan_owned(
+        let source_kind = match &target {
+            crate::snapshot::SnapshotTarget::PdfPage { pdf_path, .. }
+                if crate::folder_tree::path_eq(pdf_path, &folder_path) =>
+            {
+                Some(super::OpenPathKind::File)
+            }
+            crate::snapshot::SnapshotTarget::ZipImage { zip_path, .. }
+                if crate::folder_tree::path_eq(zip_path, &folder_path) =>
+            {
+                Some(super::OpenPathKind::File)
+            }
+            _ => None, // A filesystem leaf authorizes its parent, not a PDF file.
+        };
+        let outcome = self.load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation_with_root_grid_authority(
             folder_path,
             None,
             crate::app::OpenRequestOwner::Navigation,
+            None,
             crate::app::StartupListIntent::PageContinuation,
+            None,
+            super::MainListRequestStage::Admission,
+            None,
+            source_kind,
         );
         self.snapshot_internal_nav = false;
-        self.finish_required_fullscreen_load(target, history_trigger);
+        let warning = match outcome {
+            super::FolderOpenOutcome::Loaded
+            // Keep legacy behavior: non-main EPUB/convertible archives lose the
+            // Required target on classification re-entry (known gap).
+            | super::FolderOpenOutcome::Classifying => {
+                self.finish_required_fullscreen_load(target, history_trigger);
+                return;
+            }
+            super::FolderOpenOutcome::ConversionDialogOpened
+            | super::FolderOpenOutcome::Ignored => {
+                // Already-reported Ignored outcomes can notify twice, as the old unconditional finish did.
+                Some("画像の場所を開けません")
+            }
+            super::FolderOpenOutcome::Refused(_) => {
+                // The dispatcher already reported the refusal.
+                None
+            }
+        };
+        self.finish_required_fullscreen_open_failed(warning, "required_location_open_not_accepted");
     }
 
     pub(crate) fn open_required_fullscreen_from_completed_scan(
@@ -3235,8 +3360,8 @@ impl App {
         }
     }
 
-    /// Only an immediate open may bind the display target here. An accepted worker/load
-    /// owns its lock until completion or refusal; pending flags are not an ownership proof.
+    /// Only an immediate open may bind the display target here. A snapshot reading handoff
+    /// owns its lock until completion or refusal; general grid classification does not.
     fn snapshot_open_entry_release_lock_if_direct(
         &mut self,
         entry_idx: usize,
@@ -3256,7 +3381,7 @@ impl App {
                     self.release_fs_nav_lock();
                 }
             }
-            SnapshotEntryOpen::Refused => self.release_fs_nav_lock(),
+            SnapshotEntryOpen::Refused => self.finish_required_fullscreen_folder_scan_failure(),
             SnapshotEntryOpen::HandedOff => {}
         }
         opened.accepted()
@@ -3362,7 +3487,7 @@ impl App {
     /// - 次 entry が image-like なら直接 open_fullscreen (= 自然な「次へ」)
     ///
     /// fullscreen 中の snapshot_navigate と semantics 完全一致。
-    /// 戻り値: `true` = navigation した、`false` = 末尾 / inactive。末尾は toast。
+    /// 戻り値: `true` = navigation を受理した、`false` = 拒否 / 末尾 / inactive。末尾は toast。
     pub(crate) fn snapshot_navigate_grid(&mut self, forward: bool) -> bool {
         self.snapshot_navigate_grid_inner(forward, /*page_only=*/ false)
     }
@@ -3445,8 +3570,23 @@ impl App {
                     super::HistoryTrigger::UserChosen,
                 );
             }
-            self.snapshot_load_grid_with_scan(target_path, None, None);
-            true
+            match self.snapshot_load_grid_with_scan(
+                target_path,
+                None,
+                None,
+                Some(
+                    if entry_kind == crate::snapshot::SnapshotEntryKind::Folder {
+                        super::OpenPathKind::Directory
+                    } else {
+                        super::OpenPathKind::File
+                    },
+                ),
+            ) {
+                super::FolderOpenOutcome::Loaded
+                | super::FolderOpenOutcome::Classifying
+                | super::FolderOpenOutcome::ConversionDialogOpened => true,
+                super::FolderOpenOutcome::Ignored | super::FolderOpenOutcome::Refused(_) => false,
+            }
         }
     }
 
@@ -3606,6 +3746,36 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_pdf_file_and_page_keep_native_file_proof_418() {
+        for page in [false, true] {
+            let mut app = test_app_with_items(Vec::new());
+            let pdf = app.tmp.path().join("fixed.pdf");
+            std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+            let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+            app.settings.follow_document_reading_direction = true;
+            app.settings.auto_fullscreen_zip_pdf = false;
+            app.items = vec![if page {
+                super::super::book_materialization::document_page_item(&pdf, 0)
+            } else {
+                GridItem::PdfFile(pdf.clone())
+            }];
+            app.visible_indices = vec![0];
+            app.thumbnails = vec![ThumbnailState::Pending];
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            drain_snapshot_identity_preparation(&mut app);
+            // The fixed entry remains; the mounted listing no longer has its page.
+            app.items.clear();
+            app.visible_indices.clear();
+            app.thumbnails.clear();
+            app.image_metas.clear();
+            assert!(app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen));
+            assert!(app.top_level_grid_view.open_path_classification().is_none());
+            assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, pdf);
+            pool.take().complete(2);
+        }
+    }
+
+    #[test]
     fn snapshot_list_return_restores_origin_identity_after_aliased_book() {
         for extension in ["epub", "rar", "7z", "lzh"] {
             let mut app =
@@ -3762,6 +3932,12 @@ mod tests {
 
     #[test]
     fn folder_order_unlocking_known_absent_snapshot_child_preserves_current_listing() {
+        for name in ["child", "a.zip", "a.pdf", "a.epub", "a.cbz", "a.rar"] {
+            assert_unlocking_known_absent_snapshot_child_418(name);
+        }
+    }
+
+    fn assert_unlocking_known_absent_snapshot_child_418(child_name: &str) {
         use crate::folder_order::{FolderOrderListingInput, FolderOrderMode, folder_key};
 
         fn settle_color_filter(app: &mut App, ctx: &egui::Context) {
@@ -3786,7 +3962,7 @@ mod tests {
         app.active_quick_folder_slot = None;
         app.settings.auto_fullscreen_image_folders = false;
         let root = app.tmp.path().join("unrecorded-fixed-origin");
-        let child = root.join("child");
+        let child = root.join(child_name);
         std::fs::create_dir_all(&child).unwrap();
         for (name, rgb) in [("a.png", [255, 0, 0]), ("b.png", [0, 0, 255])] {
             image::RgbImage::from_pixel(8, 8, image::Rgb(rgb))
@@ -3930,16 +4106,31 @@ mod tests {
                 .contains(&inventory_only)
         );
         assert_eq!(first_save.inventory, fixed_inventory);
+        assert!(
+            app.listing_sort_capabilities()
+                .manual_order_disabled_reason
+                .is_none()
+        );
+        assert!(
+            app.select_folder_sort(super::super::folder_manual_order::FolderSortChoice::Manual)
+        );
+        assert_eq!(app.folder_order.mode, FolderOrderMode::ManualUnrecorded);
     }
 
     #[test]
     fn folder_order_unlocking_snapshot_child_reads_before_normal_listing_adoption() {
+        for name in ["child", "a.zip", "a.pdf", "a.epub", "a.cbz", "a.rar"] {
+            assert_unlocking_recorded_snapshot_child_418(name);
+        }
+    }
+
+    fn assert_unlocking_recorded_snapshot_child_418(child_name: &str) {
         use crate::folder_order::{FolderOrderListingInput, FolderOrderSave, folder_key};
         let mut app = setup_app_for_test();
         app.active_quick_folder_slot = None;
         app.settings.auto_fullscreen_image_folders = false;
         let root = app.tmp.path().join("manual-fixed-origin");
-        let child = root.join("child");
+        let child = root.join(child_name);
         std::fs::create_dir_all(&child).unwrap();
         for name in ["a.png", "b.png"] {
             image::RgbImage::new(2, 3).save(child.join(name)).unwrap();
@@ -4000,11 +4191,11 @@ mod tests {
             app.top_level_grid_view.surface(),
             crate::app::top_level_grid_view::TopLevelGridSurface::Snapshot
         ));
-        app.finish_history_restore_preparation_for_test();
-        app.settle_open_path_classification_for_test();
-        app.finish_page_identity_preparation_for_test();
+        // A suffix first classifies the path, then starts the history scan.
+        // Drive that complete production flow before checking its accepted Read.
+        app.finish_physical_navigation_for_test();
         assert_eq!(app.current_folder.as_deref(), Some(child.as_path()));
-        assert!(app.folder_order.input.is_read());
+        assert!(app.folder_order.input.is_read(), "child={child_name}");
         assert!(app.folder_order.order_revision > fixed_order.order_revision);
         assert!(matches!(
             app.top_level_grid_view.surface(),
@@ -4020,6 +4211,11 @@ mod tests {
         );
         assert_eq!(app.items_generation, generation + 1);
         assert!(actor.read_request_count_for_test() > reads);
+        assert!(
+            app.listing_sort_capabilities()
+                .manual_order_disabled_reason
+                .is_none()
+        );
     }
 
     #[test]
@@ -5319,6 +5515,160 @@ mod tests {
             assert_eq!(app.items, old_items);
             assert_eq!(app.fullscreen_idx, Some(0));
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn required_fullscreen_refusal_does_not_finish_or_leave_reopen_418() {
+        use crate::app::{DetachedSource, HistoryTrigger, ViewerNavigationScope};
+        use crate::snapshot::SnapshotTarget;
+
+        let mut app = test_app_with_items(Vec::new());
+        let incumbent = app.tmp.path().join("shown.png");
+        image::RgbImage::new(8, 16).save(&incumbent).unwrap();
+        let epub = app.tmp.path().join("required.epub");
+        std::fs::write(&epub, b"book").unwrap();
+        let deleting = crate::pdf_loader::acquire_epub_delete_coverage(&epub).unwrap();
+        app.build_active_context_for_test(Some(34180), DetachedSource::Book, |context| {
+            context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+            context.install_new_items(vec![GridItem::Image(incumbent)], vec![None]);
+            context.finish_page_identity_preparation_for_test();
+            context.fullscreen_idx = Some(0);
+        });
+        // This fixture represents an existing reader that has already displayed content.
+        app.active_detached_session.as_mut().unwrap().content_phase =
+            crate::app::DetachedSessionContentPhase::Ready;
+        app.with_active_viewer_context(|reader| {
+            assert!(!reader.main_folder_history_available());
+            assert_eq!(
+                reader.active_detached_session.unwrap().content_phase,
+                crate::app::DetachedSessionContentPhase::Ready
+            );
+            let old_items = reader.items.clone();
+            reader.feedback_toasts_for_test.clear();
+
+            reader.open_required_fullscreen_location(
+                &egui::Context::default(),
+                epub.clone(),
+                SnapshotTarget::PdfPage {
+                    pdf_path: epub.clone(),
+                    page_num: 0,
+                },
+                HistoryTrigger::UserChosen,
+            );
+
+            assert!(!reader.snapshot_internal_nav);
+            assert_eq!(reader.items, old_items);
+            assert!(reader.fullscreen_idx.is_none());
+            assert!(reader.fs_nav_after_pdf_enumerate.is_none());
+            assert!(reader.pdf_enumerate_pending.is_none());
+            assert!(reader.zip_enumerate_pending.is_none());
+            assert!(reader.fs_nav_locked_gen.is_none());
+            assert!(reader.fs_holdover_tex.is_none());
+            assert_eq!(
+                reader.active_detached_session.unwrap().content_phase,
+                crate::app::DetachedSessionContentPhase::Ready
+            );
+            assert!(reader.detached_window_state(34180).is_some());
+            assert_ne!(
+                reader.detached_window_state(34180),
+                Some(crate::app::DetachedWindowState::Closing)
+            );
+            assert!(
+                reader
+                    .top_level_grid_view
+                    .open_path_classification()
+                    .is_none()
+            );
+            // An unconditional finish would also report the required page missing in old_items.
+            assert_eq!(reader.feedback_toasts_for_test.len(), 1);
+            assert!(
+                reader.feedback_toasts_for_test[0]
+                    .0
+                    .contains("EPUB の削除処理")
+            );
+
+            // Reopening the retained page can start another navigation after the failure.
+            reader.open_fullscreen(0, HistoryTrigger::UserChosen);
+            assert_eq!(reader.fullscreen_idx, Some(0));
+            assert!(reader.prepare_required_fullscreen_navigation(
+                &egui::Context::default(),
+                crate::app::FsNavigationPurpose::Ordinary,
+            ));
+            assert!(reader.fs_nav_locked_gen.is_some());
+            assert!(matches!(
+                reader.fs_holdover_tex.as_deref(),
+                Some(crate::app::FsHoldover::NavigationSequence(_))
+            ));
+            reader.finish_visible_container_fs_nav_failed();
+        })
+        .unwrap();
+        drop(deleting);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn required_fullscreen_ignored_modal_reports_and_ends_navigation_418() {
+        use crate::app::{DetachedSource, HistoryTrigger, ViewerNavigationScope};
+        use crate::snapshot::SnapshotTarget;
+
+        let mut app = test_app_with_items(Vec::new());
+        let incumbent = app.tmp.path().join("shown.png");
+        image::RgbImage::new(8, 16).save(&incumbent).unwrap();
+        let pdf = app.tmp.path().join("required.pdf");
+        app.build_active_context_for_test(Some(34181), DetachedSource::Book, |context| {
+            context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+            context.install_new_items(vec![GridItem::Image(incumbent)], vec![None]);
+            context.finish_page_identity_preparation_for_test();
+            context.fullscreen_idx = Some(0);
+        });
+        app.epub_batch_convert = Some(
+            crate::ui_dialogs::epub_batch_convert::EpubBatchPending::completed_for_test(
+                app.tmp.path().join("batch.epub"),
+                Err(crate::epub_convert::EpubConvertError::ExistingPdf),
+            ),
+        );
+        app.with_active_viewer_context(|reader| {
+            assert!(!reader.main_folder_history_available());
+            assert!(reader.document_open_modal_admission_blocked());
+            assert_eq!(
+                reader.active_detached_session.unwrap().content_phase,
+                crate::app::DetachedSessionContentPhase::Preparing
+            );
+            let old_items = reader.items.clone();
+            reader.feedback_toasts_for_test.clear();
+
+            reader.open_required_fullscreen_location(
+                &egui::Context::default(),
+                pdf.clone(),
+                SnapshotTarget::PdfPage {
+                    pdf_path: pdf.clone(),
+                    page_num: 0,
+                },
+                HistoryTrigger::UserChosen,
+            );
+
+            assert!(reader.document_open_modal_admission_blocked());
+            assert!(!reader.snapshot_internal_nav);
+            assert_eq!(reader.items, old_items);
+            assert!(reader.fullscreen_idx.is_none());
+            assert!(reader.fs_nav_after_pdf_enumerate.is_none());
+            assert!(reader.pdf_enumerate_pending.is_none());
+            assert!(reader.zip_enumerate_pending.is_none());
+            assert!(reader.fs_nav_locked_gen.is_none());
+            assert!(reader.fs_holdover_tex.is_none());
+            assert_eq!(
+                reader.detached_window_state(34181),
+                Some(crate::app::DetachedWindowState::Closing)
+            );
+            assert_eq!(reader.feedback_toasts_for_test.len(), 1);
+            assert_eq!(
+                reader.feedback_toasts_for_test[0].0,
+                "画像の場所を開けません"
+            );
+        })
+        .unwrap();
+        app.epub_batch_convert = None;
     }
 
     #[test]
@@ -7091,7 +7441,12 @@ mod tests {
         assert_eq!(
             source,
             SpreadPresentationSource::PhysicalDirectory {
-                key: folder.clone()
+                key: folder.clone(),
+                classification: crate::app::SpreadBookClassification::new(
+                    app.page_order_locked_for_current_view(),
+                    &app.settings,
+                    app.items_generation,
+                ),
             }
         );
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
@@ -7112,7 +7467,14 @@ mod tests {
         app.finish_page_identity_preparation_for_test();
         assert_eq!(
             app.spread_presentation_source,
-            SpreadPresentationSource::Other
+            SpreadPresentationSource::PhysicalListing {
+                key: pdf.clone(),
+                classification: crate::app::SpreadBookClassification::new(
+                    true,
+                    &app.settings,
+                    app.items_generation
+                ),
+            }
         );
         assert_eq!(
             app.persist_spread_presentation(

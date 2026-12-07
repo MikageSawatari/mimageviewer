@@ -17,6 +17,7 @@ use std::time::{Instant, SystemTime};
 
 use crate::export_dialog::{ExportEvent, ExportFailure, ExportPending, ExportSuccess};
 use crate::save_with_metadata::{MetadataProfile, SaveOptions, SrcFormat, ThumbnailNoticeKinds};
+pub(crate) use paths::protect_source_output;
 use paths::{OutputReservation, Target};
 
 pub const TEMPLATE_PLACEHOLDER_HINT: &str = "<filename> / <dirname> / <num> / <num:N> / <ext> / <date> / <time> が使えます。拡張子は自動で付きます (末尾の .<ext> は書き出す形式の拡張子、それ以外の <ext> は元の拡張子)";
@@ -31,11 +32,37 @@ pub struct BatchExportItem {
     pub(crate) composition_check: Option<crate::book_composition::CompositionOutputCheck>,
 }
 
-pub(super) fn source_path(source: &crate::books::CompositeSource) -> &Path {
+pub(crate) fn source_path(source: &crate::books::CompositeSource) -> &Path {
     match source {
         crate::books::CompositeSource::File { path } => path,
         crate::books::CompositeSource::ZipEntry { zip_path, .. } => zip_path,
         crate::books::CompositeSource::PdfPage { pdf_path, .. } => pdf_path,
+    }
+}
+
+/// Pure logical-path resolution. An archive override belongs only to the
+/// currently displayed conversion cache, never an unrelated ZIP in a result list.
+pub(crate) fn visible_source_path(
+    source: &crate::books::CompositeSource,
+    current_folder: Option<&Path>,
+    archive_source_override: Option<&Path>,
+) -> PathBuf {
+    if let crate::books::CompositeSource::ZipEntry { zip_path, .. } = source
+        && current_folder.is_some_and(|current| crate::folder_tree::path_eq(zip_path, current))
+        && let Some(original) = archive_source_override
+    {
+        return original.to_owned();
+    }
+    source_path(source).to_owned()
+}
+
+pub(crate) fn source_ext(source: &crate::books::CompositeSource) -> String {
+    match source {
+        crate::books::CompositeSource::File { path } => extension(path),
+        crate::books::CompositeSource::ZipEntry { entry_name, .. } => {
+            extension(Path::new(entry_name))
+        }
+        crate::books::CompositeSource::PdfPage { .. } => "pdf".into(),
     }
 }
 
@@ -44,20 +71,15 @@ impl BatchExportItem {
     pub fn new(
         filename: String,
         dirname: String,
+        visible_source_path: &Path,
         source: crate::books::CompositeSource,
         edits: crate::books::BakedEditSnapshot,
     ) -> Self {
-        let source_dir = source_path(&source)
+        let source_dir = visible_source_path
             .parent()
             .unwrap_or(Path::new(""))
             .to_owned();
-        let source_ext = match &source {
-            crate::books::CompositeSource::File { path } => extension(path),
-            crate::books::CompositeSource::ZipEntry { entry_name, .. } => {
-                extension(Path::new(entry_name))
-            }
-            crate::books::CompositeSource::PdfPage { .. } => "pdf".into(),
-        };
+        let source_ext = source_ext(&source);
         Self {
             filename,
             dirname,
@@ -68,6 +90,45 @@ impl BatchExportItem {
             composition_check: None,
         }
     }
+}
+
+pub(crate) const BOOKSHELF_DESTINATION_ERROR: &str =
+    "本棚の中には書き出せません。「フォルダ」で本棚の外の保存先を選んでください";
+
+/// Match the flipbook rule without inspecting the filesystem on the UI thread.
+pub(crate) fn bookshelf_destination_error(
+    directory: &Path,
+    books_root: &Path,
+) -> Option<&'static str> {
+    crate::books::is_bookshelf_destination(directory, books_root)
+        .then_some(BOOKSHELF_DESTINATION_ERROR)
+}
+
+/// Validate the actual per-item destinations with the worker's path rules.
+pub(crate) fn batch_destination_error(
+    destination: &BatchDestination,
+    items: &[BatchExportItem],
+    books_root: &Path,
+) -> Option<&'static str> {
+    if let BatchDestination::Folder {
+        keep_structure: false,
+        ..
+    } = destination
+    {
+        let directory = paths::output_directory(destination, items.first()?, None);
+        return bookshelf_destination_error(&directory, books_root);
+    }
+    let base = match destination {
+        BatchDestination::Folder {
+            keep_structure: true,
+            ..
+        } => paths::common_ancestor(items),
+        _ => None,
+    };
+    items.iter().find_map(|item| {
+        let directory = paths::output_directory(destination, item, base.as_deref());
+        bookshelf_destination_error(&directory, books_root)
+    })
 }
 
 fn extension(path: &Path) -> String {
@@ -140,14 +201,23 @@ pub fn resolve_item_stem(template: &str, item: &BatchExportItem, index: usize) -
 /// The UI never stats sources. Keep deferred date/time tokens visible in its example,
 /// while applying the same filename sanitation to everything else.
 pub(crate) fn preview_item_stem(template: &str, item: &BatchExportItem, index: usize) -> String {
-    let expanded = expand_template(
+    preview_template_stem(
         template,
         &item.filename,
         &item.dirname,
         &item.source_ext,
         index,
-        None,
-    );
+    )
+}
+
+pub(crate) fn preview_template_stem(
+    template: &str,
+    filename: &str,
+    dirname: &str,
+    source_ext: &str,
+    index: usize,
+) -> String {
+    let expanded = expand_template(template, filename, dirname, source_ext, index, None);
     let mut marker = "__miv_export_deferred__".to_owned();
     while expanded.contains(&marker) {
         marker.push('_');
@@ -166,13 +236,26 @@ fn item_stem(
     index: usize,
     datetime: Option<&(String, String)>,
 ) -> String {
-    crate::capture::basename_from_text(&expand_template(
+    template_stem(
         template,
         &item.filename,
         &item.dirname,
         &item.source_ext,
         index,
         datetime,
+    )
+}
+
+pub(crate) fn template_stem(
+    template: &str,
+    filename: &str,
+    dirname: &str,
+    source_ext: &str,
+    index: usize,
+    datetime: Option<&(String, String)>,
+) -> String {
+    crate::capture::basename_from_text(&expand_template(
+        template, filename, dirname, source_ext, index, datetime,
     ))
 }
 
@@ -563,7 +646,7 @@ fn validate_dimensions(format: &SrcFormat, size: [usize; 2]) -> Result<(), Strin
     }
 }
 
-fn local_datetime(time: SystemTime) -> Result<(String, String), String> {
+pub(crate) fn local_datetime(time: SystemTime) -> Result<(String, String), String> {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx};
     let ticks = match time.duration_since(std::time::UNIX_EPOCH) {

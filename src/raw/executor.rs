@@ -6,13 +6,16 @@ use super::raw_decoder::{
     RawBrightness, RawCancellation, RawDevelopOutput, RawDevelopScale, RawError, RawOwnedSource,
     develop, develop_thumbnail_half,
 };
+#[cfg(any(test, feature = "dev-tools"))]
 use image::DynamicImage;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
+#[cfg(any(test, feature = "dev-tools"))]
 type RawResult = Result<DynamicImage, RawError>;
+#[cfg(any(test, feature = "dev-tools"))]
 type Work = Box<dyn FnOnce(&RawCancellation, &AtomicU8) -> RawResult + Send + 'static>;
 type ProductResult = Result<RawDevelopOutput, RawError>;
 type ProductWork = Box<dyn FnOnce(&RawCancellation, &AtomicU8) -> ProductResult + Send + 'static>;
@@ -23,6 +26,7 @@ type MatchResult = Result<RawMatchPreviewOutput, RawError>;
 type MatchWork = Box<dyn FnOnce(&RawCancellation, &AtomicU8) -> MatchResult + Send + 'static>;
 
 enum JobAction {
+    #[cfg(any(test, feature = "dev-tools"))]
     Image {
         result: mpsc::Sender<RawResult>,
         work: Work,
@@ -43,6 +47,7 @@ enum JobAction {
 }
 
 enum Completion {
+    #[cfg(any(test, feature = "dev-tools"))]
     Image(mpsc::Sender<RawResult>, RawResult),
     Product(mpsc::Sender<ProductResult>, ProductResult),
     ProductCallback(ProductCompletion, ProductResult),
@@ -53,6 +58,7 @@ enum Completion {
 impl JobAction {
     fn cancel(self) {
         match self {
+            #[cfg(any(test, feature = "dev-tools"))]
             Self::Image { result, .. } => {
                 let _ = result.send(Err(RawError::Cancelled));
             }
@@ -69,6 +75,7 @@ impl JobAction {
 
     fn run(self, cancel: &RawCancellation, progress: &AtomicU8) -> Completion {
         match self {
+            #[cfg(any(test, feature = "dev-tools"))]
             Self::Image { result, work } => Completion::Image(result, work(cancel, progress)),
             Self::Product { result, work } => Completion::Product(result, work(cancel, progress)),
             Self::ProductCallback { complete, work } => {
@@ -83,6 +90,7 @@ impl JobAction {
 impl Completion {
     fn send(self, cancelled: bool) {
         match self {
+            #[cfg(any(test, feature = "dev-tools"))]
             Self::Image(sender, result) => {
                 let _ = sender.send(if cancelled {
                     Err(RawError::Cancelled)

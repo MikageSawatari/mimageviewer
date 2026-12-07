@@ -92,7 +92,7 @@ fn operation_script_event_animation_toggle_commits_only_original_input_once_with
         frame(&ctx, |ui, ctx| {
             app.detect_operation_script_events(ctx, ScriptInputSurface::Viewer);
             assert!(matches!(
-                app.begin_page_turn_viewer_frame(ctx, false, None),
+                app.begin_page_turn_viewer_frame(ctx, false),
                 PageTurnFrameEntry::Continue {
                     committed: true,
                     ..
@@ -263,7 +263,7 @@ fn page_turn_slide_offered_turning_clock_visibility_and_normal_flat_landing() {
         // Deadline uses normal flat geometry rather than a p=1 projection.
         // After that flat is adopted, the ordinary selector may upgrade textures.
         let normal = frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert!(!draw(&mut app, ui, ctx).curl);
         });
         let geometry = |meshes: &[(egui::Rect, Arc<egui::Mesh>)]| {
@@ -467,7 +467,7 @@ fn page_turn_slide_style_change_keeps_continuation_and_rejects_late_old_flat_unt
     take_test_events();
     frame(&ctx, |ui, ctx| {
         assert!(matches!(
-            app.begin_page_turn_viewer_frame(ctx, false, None),
+            app.begin_page_turn_viewer_frame(ctx, false),
             PageTurnFrameEntry::Continue {
                 committed: true,
                 ..

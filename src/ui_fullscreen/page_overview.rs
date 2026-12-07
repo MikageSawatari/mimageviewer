@@ -251,6 +251,7 @@ impl App {
                 viewport: ctx.viewport_id(),
                 viewport_focused: ctx.input(|input| input.viewport().focused.unwrap_or(false)),
                 modal: overview.input_blocked,
+                breadcrumb_popup_open: false, // This snapshot always belongs to Fullscreen.
                 text_input: focused_text
                     .map(|id| {
                         crate::keyboard_input::TextInputClaim::new(
@@ -914,6 +915,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn render_page_overview_surface(
         &mut self,
         ui: &mut egui::Ui,
@@ -1730,6 +1732,7 @@ mod tests {
                 viewport: ctx.viewport_id(),
                 viewport_focused: true,
                 modal: false,
+                breadcrumb_popup_open: false,
                 text_input: None,
                 focused_ui: None,
                 shortcut_scope: Some(crate::keyboard_input::ShortcutScope::new(

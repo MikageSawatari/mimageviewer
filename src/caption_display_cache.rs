@@ -309,6 +309,7 @@ impl CaptionDisplayCache {
     /// An existing value stays visible until its refresh result arrives.
     /// Reader startup/send failures return an error for the caller's feedback
     /// and cache an empty terminal value, avoiding another attempt every frame.
+    #[cfg(test)]
     pub fn request(
         &mut self,
         ctx: &egui::Context,
@@ -1143,8 +1144,13 @@ mod tests {
         use crate::grid_item::GridItem;
         let mut app = crate::app::setup_app_for_test();
         let tmp = tempfile::tempdir().unwrap();
-        for (name, expected_hint) in [("album.pdf", BookKind::Pdf), ("album.zip", BookKind::Zip)] {
-            let folder = tmp.path().join(name);
+        for (name, auto_book) in [
+            ("album.pdf", false),
+            ("album.zip", false),
+            ("album.pdf", true),
+            ("album.zip", true),
+        ] {
+            let folder = tmp.path().join(format!("{auto_book}-{name}"));
             std::fs::create_dir(&folder).unwrap();
             let first = folder.join("a.png");
             std::fs::write(&first, b"first cover").unwrap();
@@ -1152,17 +1158,26 @@ mod tests {
             app.current_folder = Some(folder.clone());
             app.items = vec![GridItem::Image(first.clone())];
             app.fullscreen_idx = Some(0);
-            // Use the real accepted recipe, which classifies these directories
-            // by extension. The worker must correct the hint without UI stat.
-            app.projection_recipe =
-                ProjectionRecipe::for_physical(&app.settings, &folder, &folder, &app.items);
-            assert!(matches!(
-                &app.projection_recipe,
-                ProjectionRecipe::Book(BookScope::Document(_))
-                    | ProjectionRecipe::Book(BookScope::Archive { .. })
-            ));
+            app.settings.auto_fullscreen_zip_pdf = true;
+            app.settings.auto_fullscreen_image_folders = auto_book;
+            // Accepted directories follow folder policy and supply a Folder hint.
+            app.projection_recipe = ProjectionRecipe::for_physical(
+                &app.settings,
+                &folder,
+                &folder,
+                crate::app::PhysicalSourceKind::Directory,
+                &app.items,
+            );
+            assert_eq!(
+                app.projection_recipe,
+                if auto_book {
+                    ProjectionRecipe::Book(BookScope::ImageFolder(folder.clone()))
+                } else {
+                    ProjectionRecipe::OrdinaryList
+                }
+            );
             let (key, path, hint) = app.current_caption_book_target().unwrap();
-            assert_eq!(hint, expected_hint);
+            assert_eq!(hint, BookKind::Folder);
             assert_eq!(key, CaptionDb::normalize_path(&folder));
             assert_eq!(path, folder);
             let source = |rel: &str| FolderPinSource::File {
@@ -1229,6 +1244,36 @@ mod tests {
                 matches!(&shown.current, Some(CurrentCaptionSource::Book { cover_ref, signature })
                 if cover_ref == "b.png" && *signature == file_signature_for_test(&folder.join("b.png")))
             );
+        }
+    }
+
+    #[test]
+    fn caption_book_display_worker_corrects_legacy_suffix_hint_418() {
+        use crate::app::book_cover::BookCover;
+        use crate::folder_thumb_pins::{FileKind, FolderPinSource};
+        let mut app = crate::app::setup_app_for_test();
+        for (name, hint) in [("album.pdf", BookKind::Pdf), ("album.zip", BookKind::Zip)] {
+            let folder = app.tmp.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("cover.png"), b"selected cover").unwrap();
+            assert!(app.set_folder_thumb_pin(
+                &folder,
+                FolderPinSource::File {
+                    rel: "cover.png".into(),
+                    kind: FileKind::Image,
+                },
+            ));
+            let env = app.book_cover_env();
+            let BookCover::Readable(expected) = resolve_book_cover(&folder, BookKind::Folder, &env)
+            else {
+                panic!("folder cover must be readable");
+            };
+            let BookCover::Readable(actual) = resolve_book_cover(&folder, hint, &env) else {
+                panic!("worker must correct the legacy hint");
+            };
+            assert_eq!(actual.signature_path, expected.signature_path);
+            assert_eq!(actual.signature, expected.signature);
+            assert_eq!(actual.cover_ref, expected.cover_ref);
         }
     }
 

@@ -28,6 +28,98 @@
 use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
+#[test]
+fn name_part_dialog_small_screen() {
+    let mut h = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui(|ui| mimageviewer::draw_name_part_snapshot_fixture(ui.ctx()));
+    h.run_steps(6);
+    for label in ["Everything で探す", "アイテム検索で探す", "この場所で絞り込む", "コピー", "タグに使う", "閉じる", "Close window"] {
+        assert!(h.ctx.content_rect().contains_rect(h.get_by_label(label).rect()));
+    }
+    h.snapshot("name_part_dialog_small_screen");
+}
+
+#[test]
+fn flipbook_paused_controls_small_screen() {
+    flipbook_snapshot("flipbook_paused_controls_small_screen", false);
+}
+
+#[test]
+fn flipbook_preparing_small_screen() {
+    flipbook_snapshot("flipbook_preparing_small_screen", true);
+}
+
+#[test]
+fn flipbook_ai_controls_small_screen() {
+    flipbook_ai_snapshot("flipbook_ai_controls_small_screen", false);
+}
+
+#[test]
+fn flipbook_ai_preparing_small_screen() {
+    flipbook_ai_snapshot("flipbook_ai_preparing_small_screen", true);
+}
+
+fn flipbook_ai_snapshot(name: &str, preparing: bool) {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui(move |ui| mimageviewer::draw_flipbook_ai_snapshot_fixture(ui.ctx(), preparing));
+    harness.run_steps(6);
+    for label in if preparing { &["AI 拡大", "書き出し…", "キャンセル"][..] } else { &["AI 拡大", "書き出し…", "×"][..] } {
+        assert!(harness.ctx.content_rect().contains_rect(harness.get_by_label(*label).rect()));
+    }
+    if preparing { harness.get_by_label("残り約 3 分"); }
+    harness.snapshot(name);
+}
+
+#[test]
+fn flipbook_export_settings_small_screen() {
+    flipbook_export_snapshot("flipbook_export_settings_small_screen", false);
+}
+
+#[test]
+fn flipbook_export_progress_small_screen() {
+    flipbook_export_snapshot("flipbook_export_progress_small_screen", true);
+}
+
+fn flipbook_export_snapshot(name: &str, progress: bool) {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui(move |ui| mimageviewer::draw_flipbook_export_snapshot_fixture(ui.ctx(), progress));
+    harness.run_steps(6);
+    assert!(harness.ctx.content_rect().contains_rect(harness.get_by_label("Close window").rect()));
+    for label in if progress { &["キャンセル"][..] } else { &["書き出す", "キャンセル"][..] } {
+        assert!(harness.ctx.content_rect().contains_rect(harness.get_by_label(*label).rect()));
+    }
+    harness.snapshot(name);
+}
+
+fn flipbook_snapshot(name: &str, preparing: bool) {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui(move |ui| mimageviewer::draw_flipbook_snapshot_fixture(ui.ctx(), preparing));
+    harness.run_steps(6);
+    let close = harness.get_by_label(if preparing { "キャンセル" } else { "×" });
+    assert!(harness.ctx.content_rect().contains_rect(close.rect()));
+    harness.snapshot(name);
+}
+
 #[path = "manual_figures/mod.rs"]
 mod manual_figures;
 
@@ -1001,6 +1093,17 @@ fn thumbnail_filename_width_dark() {
 }
 
 #[test]
+fn thumbnail_image_names_dark() {
+    snapshot_with_theme_at_size(
+        "thumbnail_image_names_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(460.0, 440.0),
+        None,
+        mimageviewer::draw_thumbnail_image_names_snapshot_fixture,
+    );
+}
+
+#[test]
 fn thumbnail_name_style_multiline_dark() {
     snapshot_with_theme_at_size(
         "thumbnail_name_style_multiline_dark",
@@ -1078,6 +1181,17 @@ fn search_history_popup_light() {
 }
 
 #[test]
+fn folder_address_breadcrumb_light() {
+    snapshot_with_theme_at_size(
+        "folder_address_breadcrumb_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(560.0, 100.0),
+        None,
+        mimageviewer::draw_address_breadcrumb_snapshot_fixture,
+    );
+}
+
+#[test]
 fn folder_address_history_light() {
     snapshot_with_theme_at_size(
         "folder_address_history_light",
@@ -1147,7 +1261,7 @@ fn folder_pane_refresh_light() {
         "folder_pane_refresh_light",
         mimageviewer::os_theme::ResolvedTheme::Light,
         mimageviewer::settings::TextContrast::Standard,
-        egui::vec2(400.0, 150.0),
+        egui::vec2(400.0, 180.0),
         Some(12),
         mimageviewer::draw_folder_pane_refresh_snapshot_fixture,
         |_| {},
@@ -1160,7 +1274,7 @@ fn folder_pane_refresh_dark() {
         "folder_pane_refresh_dark",
         mimageviewer::os_theme::ResolvedTheme::Dark,
         mimageviewer::settings::TextContrast::Standard,
-        egui::vec2(400.0, 150.0),
+        egui::vec2(400.0, 180.0),
         Some(12),
         mimageviewer::draw_folder_pane_refresh_snapshot_fixture,
         |_| {},
@@ -4298,6 +4412,28 @@ fn preferences_favorite_view_state_dark() {
 }
 
 #[test]
+fn top_bar_name_display_preferences_light_full() {
+    snapshot_with_theme_at_size(
+        "top_bar_name_display_preferences_light_full",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(500.0, 130.0),
+        None,
+        |ui| mimageviewer::draw_top_bar_name_display_snapshot_fixture(ui, mimageviewer::settings::TopBarNameDisplay::FullPath),
+    );
+}
+
+#[test]
+fn top_bar_name_display_preferences_dark_window_narrow() {
+    snapshot_with_theme_at_size(
+        "top_bar_name_display_preferences_dark_window_narrow",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(300.0, 170.0),
+        None,
+        |ui| mimageviewer::draw_top_bar_name_display_snapshot_fixture(ui, mimageviewer::settings::TopBarNameDisplay::FileNameInWindow),
+    );
+}
+
+#[test]
 fn notification_duration_preferences_light_standard() {
     snapshot_with_theme_at_size(
         "notification_duration_preferences_light_standard",
@@ -4870,6 +5006,7 @@ fn cell_filename_mixed_glyphs_dark() {
             let empty_tags = Vec::new();
             let layout = mimageviewer::thumb_overlay_layout::layout_thumbnail_overlays(
                 mimageviewer::thumb_overlay_layout::ThumbnailOverlayLayoutInput {
+                    filename_avoids_bookmark_title: false,
                     show_type_icon: false,
                     name_style: Default::default(),
                     cell,
@@ -4939,6 +5076,7 @@ fn compact_file_format_badges_light() {
                 .then_some(name);
                 let layout = mimageviewer::thumb_overlay_layout::layout_thumbnail_overlays(
                     mimageviewer::thumb_overlay_layout::ThumbnailOverlayLayoutInput {
+                        filename_avoids_bookmark_title: false,
                         show_type_icon: false,
                         name_style: Default::default(),
                         cell,
@@ -5058,6 +5196,7 @@ fn rating_shares_the_bottom_row_with_a_centred_filename_dark() {
             let empty_tags = Vec::new();
             let layout = mimageviewer::thumb_overlay_layout::layout_thumbnail_overlays(
                 mimageviewer::thumb_overlay_layout::ThumbnailOverlayLayoutInput {
+                    filename_avoids_bookmark_title: false,
                     show_type_icon: false,
                     name_style: Default::default(),
                     cell,
@@ -5121,6 +5260,7 @@ fn numeric_thumbnail_badges_fixture(ui: &mut egui::Ui, page_counts: bool) {
         );
         let layout = layout_thumbnail_overlays(
             ThumbnailOverlayLayoutInput {
+                filename_avoids_bookmark_title: false,
                 show_type_icon: false,
                 name_style: Default::default(),
                 cell,
@@ -5306,6 +5446,7 @@ fn bookmark_time_and_tag_badges_dark() {
             let tags = vec!["#長い日本語タグ".to_owned(), "旅行".to_owned()];
             let layout = mimageviewer::thumb_overlay_layout::layout_thumbnail_overlays(
                 mimageviewer::thumb_overlay_layout::ThumbnailOverlayLayoutInput {
+                    filename_avoids_bookmark_title: false,
                     show_type_icon: false,
                     name_style: Default::default(),
                     cell,

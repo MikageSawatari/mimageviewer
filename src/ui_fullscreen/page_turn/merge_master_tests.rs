@@ -67,7 +67,7 @@ fn composed_app(
 fn capture_composed_flat(ctx: &egui::Context, app: &mut App, anchor: usize) -> Arc<PaintedUnit> {
     app.fullscreen_idx = Some(anchor);
     frame(ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         let (composition, sources) = draw_current(app, ui, ctx);
         let decision = app.fs_page_turn_decision_for_frame(ctx, anchor);
         app.emit_fs_page_turn_ready_for_display_unit(ctx, &composition, decision, &sources);
@@ -454,7 +454,7 @@ fn page_turn_merge_master_cached_incoming_requires_every_presentation_permission
                 app.install_allowed_presentation_for_test(&incoming);
                 drop(held);
                 frame(&ctx, |ui, ctx| {
-                    app.begin_page_turn_viewer_frame(ctx, false, None);
+                    app.begin_page_turn_viewer_frame(ctx, false);
                     draw_current(&mut app, ui, ctx);
                 });
                 assert!(matches!(
@@ -813,7 +813,7 @@ fn page_turn_merge_master_explicit_blank_turns_both_ways_with_only_real_receipts
                             ordinal: 0,
                         };
                         frame(&ctx, |ui, ctx| {
-                            app.begin_page_turn_viewer_frame(ctx, false, None);
+                            app.begin_page_turn_viewer_frame(ctx, false);
                             app.page_turn_external_operation(
                                 ctx,
                                 operation,
@@ -889,7 +889,7 @@ fn page_turn_merge_master_explicit_blank_turns_both_ways_with_only_real_receipts
                             start_at: Instant::now() - offer.duration - Duration::from_millis(1),
                         };
                         frame(&ctx, |ui, ctx| {
-                            app.begin_page_turn_viewer_frame(ctx, false, None);
+                            app.begin_page_turn_viewer_frame(ctx, false);
                             let (composition, sources) = draw_current(&mut app, ui, ctx);
                             let FsDisplayUnitSubmission::Paged(receipt) = &sources.submission
                             else {
@@ -970,7 +970,7 @@ fn page_turn_merge_master_slideshow_barrier_commits_grid_and_deadline_once() {
         assert_eq!(app.slideshow_next_at, expired);
         let before = Instant::now();
         frame(&ctx, |_, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
         });
         let after = Instant::now();
         assert_eq!(app.fullscreen_idx, Some(2));
@@ -986,7 +986,7 @@ fn page_turn_merge_master_slideshow_barrier_commits_grid_and_deadline_once() {
         assert!(app.slideshow_next_at <= after + Duration::from_secs(3));
         let deadline = app.slideshow_next_at;
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let state = app.prepare_fullscreen_state(ctx, 2, FsPageTurnDecision::normal());
             draw_current(&mut app, ui, ctx);
             app.sync_slideshow_anchor_for_frame(

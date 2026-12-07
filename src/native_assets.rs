@@ -2,7 +2,7 @@
 //!
 //! ## 役割
 //!
-//! 通常ビルドは pdfium / onnxruntime / susie・VLM ワーカー / vst3-host / AI モデルを
+//! 通常ビルドは pdfium / onnxruntime・DirectML / susie・VLM ワーカー / vst3-host / AI モデルを
 //! `include_bytes!` で exe に埋め込み、初回利用時に `data_dir` (= `%APPDATA%/mimageviewer`)
 //! へ展開して使う。ポータブルビルドでは **何も埋め込まず・展開せず**、これらの native
 //! ファイルを exe と同じディレクトリ (bundled root) に loose 配置したものから直接解決する。
@@ -36,7 +36,7 @@ pub fn bundled_root() -> PathBuf {
 
 /// bundled native ファイル (`<exe_dir>/<name>`) のパスを返す。存在しなければ Err。
 ///
-/// pdfium.dll / onnxruntime*.dll / vst3-host exe のように「無ければ機能が成立しない」
+/// pdfium.dll / onnxruntime*.dll / DirectML.dll / vst3-host exe のように「無ければ機能が成立しない」
 /// ファイル向け。エラー文面は「zip を完全展開したか」を案内する。
 pub fn bundled(name: &str) -> Result<PathBuf, String> {
     let path = bundled_root().join(name);

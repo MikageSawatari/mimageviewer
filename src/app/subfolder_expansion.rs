@@ -359,15 +359,6 @@ pub(crate) struct SubfolderExpansionSnapshot {
     pub(crate) stack_order_request: crate::rating_sort::ListingOrderRequest,
 }
 
-/// 現在 materialize 済みのサブ展開 items と、走査時に確定した size availability を
-/// path で再結合する。スタック表示を後から有効化する経路専用で、filesystem I/O は行わない。
-pub(crate) fn listing_sort_metas_for_items(
-    snapshot: &SubfolderExpansionSnapshot,
-    items: &[GridItem],
-) -> Vec<crate::settings::ListingSortMetadata> {
-    listing_sort_metas_for_entries(&snapshot.entries, items)
-}
-
 pub(crate) fn listing_sort_metas_for_entries(
     entries: &[SubfolderExpansionEntry],
     items: &[GridItem],
@@ -1116,6 +1107,7 @@ fn merge_subfolder_sort_runs(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn sorted_entry_indices_for_view(
     entries: &[SubfolderExpansionEntry],
     sort: crate::settings::SortOrder,
@@ -1872,19 +1864,38 @@ impl App {
         } else {
             selected_roots
         };
-        self.start_subfolder_expansion_scan_roots(root, roots);
+        self.start_subfolder_expansion_scan_roots_with_cause(
+            root,
+            roots,
+            super::AutoAspectResetCause::Navigation,
+        );
     }
 
+    #[cfg(test)]
     pub(crate) fn start_subfolder_expansion_scan_roots(
         &mut self,
         root: PathBuf,
         roots: Vec<PathBuf>,
+    ) {
+        self.start_subfolder_expansion_scan_roots_with_cause(
+            root,
+            roots,
+            super::AutoAspectResetCause::Reload,
+        );
+    }
+
+    pub(crate) fn start_subfolder_expansion_scan_roots_with_cause(
+        &mut self,
+        root: PathBuf,
+        roots: Vec<PathBuf>,
+        cause: super::AutoAspectResetCause,
     ) {
         let navigation = self.capture_subfolder_expansion_adoption(
             MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
             SubfolderInstallPurpose::New,
             HashSet::new(),
             self.copied_destination_source_proof(),
+            cause,
         );
         self.retire_replaced_main_list_requests_with_startup_intent(
             Some(super::MainListRequestOwner::Subfolder),
@@ -1905,11 +1916,14 @@ impl App {
         purpose: SubfolderInstallPurpose,
         removed_paths: HashSet<String>,
         proof: MainListSourceProof,
+        cause: super::AutoAspectResetCause,
     ) -> Option<SubfolderExpansionAdoption> {
         self.main_folder_history_available()
             .then(|| SubfolderExpansionAdoption {
                 purpose,
-                navigation: self.capture_main_list_navigation(history, proof),
+                navigation: self
+                    .capture_main_list_navigation(history, proof)
+                    .with_auto_aspect_reset_cause(cause),
                 removed_paths,
             })
     }
@@ -2178,21 +2192,6 @@ impl App {
         }
     }
 
-    #[cfg(test)]
-    fn apply_subfolder_expansion_result(
-        &mut self,
-        result: SubfolderExpansionResult,
-        ctx: &egui::Context,
-    ) {
-        let navigation = self.capture_subfolder_expansion_adoption(
-            MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
-            SubfolderInstallPurpose::New,
-            HashSet::new(),
-            MainListSourceProof::Row,
-        );
-        self.apply_subfolder_expansion_result_owned(result, ctx, navigation);
-    }
-
     fn apply_subfolder_expansion_result_owned(
         &mut self,
         result: SubfolderExpansionResult,
@@ -2222,24 +2221,6 @@ impl App {
             ),
         };
         self.queue_or_install_subfolder_expansion_snapshot_owned(snapshot, true, ctx, navigation);
-    }
-
-    #[cfg(test)]
-    fn queue_or_install_subfolder_expansion_snapshot(
-        &mut self,
-        snapshot: SubfolderExpansionSnapshot,
-        show_toast: bool,
-        ctx: &egui::Context,
-    ) {
-        let navigation = self.capture_subfolder_expansion_adoption(
-            MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
-            SubfolderInstallPurpose::New,
-            HashSet::new(),
-            MainListSourceProof::Row,
-        );
-        self.queue_or_install_subfolder_expansion_snapshot_owned(
-            snapshot, show_toast, ctx, navigation,
-        );
     }
 
     fn queue_or_install_subfolder_expansion_snapshot_owned(
@@ -2296,6 +2277,7 @@ impl App {
             SubfolderInstallPurpose::New,
             self.subfolder_expansion_removed_paths.clone(),
             MainListSourceProof::Row,
+            super::AutoAspectResetCause::Reload,
         );
         self.start_subfolder_expansion_prepare_owned(
             snapshot,
@@ -2597,6 +2579,7 @@ impl App {
                 } else {
                     self.copied_destination_source_proof()
                 },
+                super::AutoAspectResetCause::Navigation,
             );
             if let Some(snapshot) = state.snapshot {
                 self.start_subfolder_expansion_prepare_owned(snapshot, false, None, owned);
@@ -2612,10 +2595,17 @@ impl App {
                 return true;
             }
         }
-        self.restore_subfolder_expansion_for_synthetic_path(path)
+        self.restore_subfolder_expansion_for_synthetic_path_with_cause(
+            path,
+            super::AutoAspectResetCause::Navigation,
+        )
     }
 
-    pub(crate) fn restore_subfolder_expansion_for_synthetic_path(&mut self, path: &Path) -> bool {
+    pub(crate) fn restore_subfolder_expansion_for_synthetic_path_with_cause(
+        &mut self,
+        path: &Path,
+        cause: super::AutoAspectResetCause,
+    ) -> bool {
         if !crate::folder_tree::path_eq(path, &subfolder_expansion_synthetic_path()) {
             return false;
         }
@@ -2625,6 +2615,7 @@ impl App {
                 SubfolderInstallPurpose::Return,
                 self.subfolder_expansion_removed_paths.clone(),
                 MainListSourceProof::Row,
+                cause,
             );
             self.start_subfolder_expansion_prepare_owned(snapshot, false, None, owned);
             return true;
@@ -2644,6 +2635,7 @@ impl App {
                 SubfolderInstallPurpose::Return,
                 self.subfolder_expansion_removed_paths.clone(),
                 self.copied_destination_source_proof(),
+                cause,
             );
             self.start_subfolder_expansion_scan_roots_owned(root, roots, navigation);
             return true;

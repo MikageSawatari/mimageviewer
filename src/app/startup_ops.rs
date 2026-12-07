@@ -712,10 +712,15 @@ impl App {
         };
         let navigation = navigation.or_else(|| match &owner {
             StartupOpenPathOwner::Bookmark(bookmark) if self.main_folder_history_available() => {
-                Some(self.capture_main_list_navigation(
-                    MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
-                    MainListSourceProof::Bookmark(bookmark.clone()),
-                ))
+                Some(
+                    self.capture_main_list_navigation(
+                        MainHistoryOperation::Direct(
+                            crate::app::DirectNavigationPurpose::Navigation,
+                        ),
+                        MainListSourceProof::Bookmark(bookmark.clone()),
+                    )
+                    .with_auto_aspect_navigation(),
+                )
             }
             _ => None,
         });
@@ -2096,6 +2101,7 @@ impl App {
                         self.capture_physical_open_navigation(
                             &owner.open_request_owner(),
                             &openable,
+                            crate::auto_aspect::AutoAspectResetCause::Navigation,
                         )
                     })
                     .flatten()
@@ -2104,6 +2110,8 @@ impl App {
                 navigation.viewer_adoption = viewer_adoption;
                 if default_same_location {
                     navigation.history = MainHistoryOperation::SameLocation;
+                    navigation.auto_aspect_reset_cause =
+                        crate::auto_aspect::AutoAspectResetCause::Reload;
                 }
                 navigation
             });
@@ -2162,6 +2170,11 @@ impl App {
                 crate::folder_tree::OpenablePathKind::Directory
             );
         #[cfg(windows)]
+        let physical_source_kind = match resolution.kind {
+            crate::folder_tree::OpenablePathKind::Directory => super::PhysicalSourceKind::Directory,
+            crate::folder_tree::OpenablePathKind::File => super::PhysicalSourceKind::ContainerFile,
+        };
+        #[cfg(windows)]
         if matches!(source, StartupOpenPathSource::Bookmark)
             && self.navigation_scope.is_detached_physical()
             && self.active_detached_session.is_some_and(|session| {
@@ -2174,11 +2187,12 @@ impl App {
                 .and_then(crate::bookmark_browser::PendingBookmarkOpen::media)
                 .is_some()
             {
-                let outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                let outcome = self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
                     openable,
                     true,
                     owner.open_request_owner(),
                     super::StartupListIntent::PageContinuation,
+                    physical_source_kind,
                 );
                 if select_requested_file && matches!(outcome, FolderOpenOutcome::Loaded) {
                     self.open_startup_file_if_visible(
@@ -2246,6 +2260,7 @@ impl App {
                 &result.requested,
                 openable,
                 select_requested_file,
+                physical_source_kind,
             ) {
                 StartupOpenApplyOutcome::Opened
             } else {
@@ -2574,6 +2589,7 @@ impl App {
         requested: &Path,
         openable: PathBuf,
         select_requested_file: bool,
+        source_kind: super::PhysicalSourceKind,
     ) -> bool {
         let Some(pending) = self.bookmark_open_pending.take() else {
             return false;
@@ -2644,7 +2660,10 @@ impl App {
 
                 let outcome = app.with_detached_viewer_main_history_suppressed(|app| {
                     let outcome =
-                        app.load_folder_or_convert_archive_with_auto_fullscreen(openable, true);
+                        app.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_physical_source_kind(
+                            openable, true, super::OpenRequestOwner::Navigation,
+                            super::StartupListIntent::container_open(true), source_kind,
+                        );
                     if select_requested_file && matches!(outcome, FolderOpenOutcome::Loaded) {
                         app.open_startup_file_if_visible(
                             requested,
@@ -2702,6 +2721,7 @@ impl App {
                 MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
                 self.copied_destination_source_proof(),
             )
+            .with_auto_aspect_navigation()
         });
         let _ = self.spawn_startup_resolver(
             StartupResolveInput::Default(Box::new(settings)),
@@ -2991,6 +3011,7 @@ impl App {
 
     /// Open a file through the same loaded-folder selection/fullscreen seam used by startup and
     /// activation requests. The caller owns path validation and any folder load needed first.
+    #[cfg(test)]
     pub(crate) fn open_loaded_file_fullscreen(
         &mut self,
         requested: &Path,
@@ -5071,11 +5092,13 @@ mod tests {
                     restore_intent: StartupListIntent::ExplicitList,
                 },
                 "scan" => ClassifiedOpenContinuation::DirectScan {
-                    pre_scan: None,
+                    source: super::ClassifiedScanSource::Physical {
+                        pre_scan: None,
+                        root_grid_authority: None,
+                    },
                     owner: OpenRequestOwner::Navigation,
                     grid_effects: None,
                     restore_intent: StartupListIntent::ExplicitList,
-                    root_grid_authority: None,
                 },
                 "navigation" => ClassifiedOpenContinuation::DirectNavigation {
                     pre_scan: None,

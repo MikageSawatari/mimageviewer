@@ -83,7 +83,7 @@ pub struct BookTransferSummary {
 }
 
 #[derive(Debug)]
-pub enum BookOpResult {
+pub(crate) enum BookOpResult {
     ShelfList(crate::book_order::BookShelfSnapshot),
     ShelfOrderSaved(
         Result<crate::book_order::BookOrderToken, crate::book_order::BookOrderWriteError>,
@@ -105,6 +105,7 @@ pub enum BookOpResult {
     },
     UndoAppend(crate::book_append_undo::BookAppendUndoResult),
     Transfer(BookTransferSummary),
+    #[cfg(test)]
     List(Vec<BookInfo>),
     Created {
         name: String,
@@ -259,14 +260,14 @@ impl Drop for PreparedBookmarkMigration {
 
 pub struct BookOpPending {
     pub(crate) shelf_scope: Option<crate::app::book_shelf::ShelfScope>,
-    pub rx: std::sync::mpsc::Receiver<Result<BookOpResult, String>>,
-    pub intent: BookOpIntent,
+    pub(crate) rx: std::sync::mpsc::Receiver<Result<BookOpResult, String>>,
+    pub(crate) intent: BookOpIntent,
 }
 
 /// The physical operation owned by a pending book worker. A delete retains its
 /// exact requested root until the success result supplies the removed path.
 #[derive(Clone)]
-pub enum BookOpIntent {
+pub(crate) enum BookOpIntent {
     ShelfOrder,
     Unrelated,
     /// A manager refresh can also carry one read-only, cancelable grid-navigation request.
@@ -724,6 +725,49 @@ pub fn settings_books_root(settings: &crate::settings::Settings) -> PathBuf {
         .unwrap_or_else(default_books_root)
 }
 
+/// Whether an output directory is the bookshelf root or one of its descendants.
+/// Lexically absolutize both paths with `std::path::absolute` before comparing
+/// components (no disk I/O or junction resolution; §24.12).
+pub(crate) fn is_bookshelf_destination(directory: &Path, root: &Path) -> bool {
+    use std::path::Component;
+
+    fn components(path: &Path) -> Vec<Component<'_>> {
+        let mut parts = Vec::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if matches!(parts.last(), Some(Component::Normal(_))) {
+                        parts.pop();
+                    } else if !path.has_root() {
+                        parts.push(part);
+                    }
+                }
+                _ => parts.push(part),
+            }
+        }
+        parts
+    }
+
+    if directory.as_os_str().is_empty() || root.as_os_str().is_empty() {
+        return false;
+    }
+    let Ok(directory) = std::path::absolute(directory) else {
+        return false;
+    };
+    let Ok(root) = std::path::absolute(root) else {
+        return false;
+    };
+    // Preserve parent folding on platforms where `absolute` retains `..`.
+    let directory_parts = components(&directory);
+    let root_parts = components(&root);
+    directory_parts.len() >= root_parts.len()
+        && directory_parts.iter().zip(&root_parts).all(|(a, b)| {
+            a.as_os_str().to_string_lossy().to_lowercase()
+                == b.as_os_str().to_string_lossy().to_lowercase()
+        })
+}
+
 pub fn normalize_book_name(input: &str) -> String {
     sanitize_filename(input, DEFAULT_BOOK_NAME)
 }
@@ -896,7 +940,7 @@ pub(crate) fn apply_append_to_cached_shelf(
     Ok(())
 }
 
-pub fn create_book(root: &Path, name: &str) -> Result<BookOpResult, String> {
+pub(crate) fn create_book(root: &Path, name: &str) -> Result<BookOpResult, String> {
     let before = crate::book_order::read_snapshot(root);
     let result = create_book_unordered(root, name)?;
     let mutation = match &result {
@@ -920,7 +964,11 @@ fn create_book_unordered(root: &Path, name: &str) -> Result<BookOpResult, String
     Ok(BookOpResult::Created { name, path })
 }
 
-pub fn rename_book(root: &Path, old_name: &str, new_name: &str) -> Result<BookOpResult, String> {
+pub(crate) fn rename_book(
+    root: &Path,
+    old_name: &str,
+    new_name: &str,
+) -> Result<BookOpResult, String> {
     let before = crate::book_order::read_snapshot(root);
     let result = rename_book_at(&crate::data_dir::get(), root, old_name, new_name)?;
     let mutation = match &result {
@@ -1010,7 +1058,7 @@ pub(crate) fn rename_book_at(
     })
 }
 
-pub fn delete_book(root: &Path, name: &str) -> Result<BookOpResult, String> {
+pub(crate) fn delete_book(root: &Path, name: &str) -> Result<BookOpResult, String> {
     let before = crate::book_order::read_snapshot(root);
     let result = delete_book_at(&crate::data_dir::get(), root, name)?;
     let mutation = crate::book_order::BookShelfMutation::Deleted(normalize_book_name(name));
@@ -1045,7 +1093,8 @@ pub(crate) fn delete_book_at(
     })
 }
 
-pub fn append_pages(
+#[cfg(test)]
+fn append_pages(
     root: PathBuf,
     book_name: String,
     sources: Vec<BookPageSource>,
@@ -1106,6 +1155,7 @@ fn with_shelf_completion(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn append_pages_at(
     data_dir: PathBuf,
     root: PathBuf,
@@ -1288,7 +1338,10 @@ fn append_pages_at_with_raw_observed(
     Ok(BookOpResult::Append(summary))
 }
 
-pub fn flush_reorder(folder: PathBuf, ordered_paths: Vec<PathBuf>) -> Result<BookOpResult, String> {
+pub(crate) fn flush_reorder(
+    folder: PathBuf,
+    ordered_paths: Vec<PathBuf>,
+) -> Result<BookOpResult, String> {
     flush_reorder_at(&crate::data_dir::get(), folder, ordered_paths)
 }
 
@@ -1318,7 +1371,7 @@ fn flush_reorder_at(
     })
 }
 
-pub fn transfer_pages_between_books(
+pub(crate) fn transfer_pages_between_books(
     root: PathBuf,
     source_folder: PathBuf,
     current_order_paths: Vec<PathBuf>,
@@ -1927,6 +1980,73 @@ pub(crate) fn decode_composite_source_for_materialization_with_target(
     raw: Option<&crate::raw::RawDecodeContext>,
     epub_read: Option<&crate::pdf_loader::ReadTarget>,
 ) -> Result<egui::ColorImage, String> {
+    decode_composite_source_for_materialization_with_priority_and_target(
+        source,
+        pdf_long_edge,
+        cancel,
+        raw,
+        epub_read,
+        crate::pdf_loader::JobPriority::Critical,
+    )
+}
+
+/// Foreground preparation can use HighNormal while existing materialization
+/// callers keep Critical. PDF validity and cancellation policy are unchanged.
+pub(crate) fn decode_composite_source_for_materialization_with_priority(
+    source: &CompositeSource,
+    pdf_long_edge: u32,
+    cancel: Arc<AtomicBool>,
+    raw: Option<&crate::raw::RawDecodeContext>,
+    priority: crate::pdf_loader::JobPriority,
+) -> Result<egui::ColorImage, String> {
+    decode_composite_source_for_materialization_with_priority_and_target(
+        source,
+        pdf_long_edge,
+        cancel,
+        raw,
+        None,
+        priority,
+    )
+}
+
+#[cfg(test)]
+type MaterializationPdfRendererForTest =
+    Box<dyn FnMut(crate::pdf_loader::JobPriority) -> Result<egui::ColorImage, String>>;
+
+#[cfg(test)]
+thread_local! {
+    static MATERIALIZATION_PDF_RENDERER_FOR_TEST: std::cell::RefCell<Option<MaterializationPdfRendererForTest>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Replace only the PDF pool submission on this test thread. Callers still run
+/// their production routing, including the worker's priority choice.
+#[cfg(test)]
+pub(crate) fn with_materialization_pdf_renderer_for_test<T>(
+    renderer: impl FnMut(crate::pdf_loader::JobPriority) -> Result<egui::ColorImage, String> + 'static,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<MaterializationPdfRendererForTest>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MATERIALIZATION_PDF_RENDERER_FOR_TEST.with(|slot| {
+                slot.replace(self.0.take());
+            });
+        }
+    }
+    let previous =
+        MATERIALIZATION_PDF_RENDERER_FOR_TEST.with(|slot| slot.replace(Some(Box::new(renderer))));
+    let _restore = Restore(previous);
+    run()
+}
+
+fn decode_composite_source_for_materialization_with_priority_and_target(
+    source: &CompositeSource,
+    pdf_long_edge: u32,
+    cancel: Arc<AtomicBool>,
+    raw: Option<&crate::raw::RawDecodeContext>,
+    epub_read: Option<&crate::pdf_loader::ReadTarget>,
+    priority: crate::pdf_loader::JobPriority,
+) -> Result<egui::ColorImage, String> {
     ensure_materialization_not_cancelled(cancel.as_ref())?;
     match source {
         CompositeSource::File { path } => {
@@ -1950,6 +2070,12 @@ pub(crate) fn decode_composite_source_for_materialization_with_target(
             page_num,
             password,
         } => {
+            #[cfg(test)]
+            if let Some(result) = MATERIALIZATION_PDF_RENDERER_FOR_TEST
+                .with(|slot| slot.borrow_mut().as_mut().map(|render| render(priority)))
+            {
+                return result;
+            }
             let result = if let Some(read) = epub_read {
                 crate::pdf_loader::render_page_with_read_target(
                     pdf_path,
@@ -1958,7 +2084,7 @@ pub(crate) fn decode_composite_source_for_materialization_with_target(
                     pdf_long_edge,
                     password.as_deref(),
                     Some(Arc::clone(&cancel)),
-                    crate::pdf_loader::JobPriority::Critical,
+                    priority,
                     crate::pdf_loader::PdfRenderValidity::Unscoped,
                     crate::pdf_loader::CancelWaitPolicy::AbortOnCancel,
                 )
@@ -1969,7 +2095,7 @@ pub(crate) fn decode_composite_source_for_materialization_with_target(
                     pdf_long_edge,
                     password.as_deref(),
                     Some(Arc::clone(&cancel)),
-                    crate::pdf_loader::JobPriority::Critical,
+                    priority,
                     crate::pdf_loader::PdfRenderValidity::Unscoped,
                     crate::pdf_loader::CancelWaitPolicy::AbortOnCancel,
                 )
@@ -3069,6 +3195,118 @@ fn sanitize_filename(input: &str, fallback: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn bookshelf_destination_compares_lexical_components_without_io() {
+        let root = Path::new("workspace/Books");
+        for directory in [
+            "workspace/Books",
+            "workspace/Books/book",
+            "workspace/Books/book/not-created-yet",
+            "workspace/./BOOKS/book/../book/pages",
+            "workspace/other/../books",
+            "workspace/Books/book/..",
+        ] {
+            assert!(
+                is_bookshelf_destination(Path::new(directory), root),
+                "{directory}"
+            );
+        }
+        for directory in [
+            "workspace/exports",
+            "workspace/Books2",
+            "workspace/Books2/book",
+            "workspace/Books/../exports",
+            "workspace/Books/book/../../exports",
+            "workspace",
+            "",
+        ] {
+            assert!(
+                !is_bookshelf_destination(Path::new(directory), root),
+                "{directory}"
+            );
+        }
+        assert!(is_bookshelf_destination(
+            Path::new("workspace/books/book"),
+            Path::new("workspace/other/../Books/.")
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new("exports"),
+            Path::new("")
+        ));
+        assert!(is_bookshelf_destination(
+            Path::new("book/pages"),
+            Path::new(".")
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new("../exports"),
+            Path::new(".")
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bookshelf_destination_preserves_drive_and_unc_root_components() {
+        assert!(is_bookshelf_destination(
+            Path::new(r"c:\WORKSPACE\Books\book\..\book\pages"),
+            Path::new(r"C:\workspace\books")
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new(r"D:\workspace\Books\book"),
+            Path::new(r"C:\workspace\Books")
+        ));
+        assert!(is_bookshelf_destination(
+            Path::new(r"\\server\share\Books\book"),
+            Path::new(r"\\SERVER\SHARE\books")
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new(r"\\server\share2\Books\book"),
+            Path::new(r"\\server\share\Books")
+        ));
+    }
+
+    #[test]
+    fn bookshelf_destination_resolves_mixed_relative_and_absolute_paths() {
+        let cwd = std::env::current_dir().unwrap();
+        let absolute_root = cwd.join("Books");
+        let relative_destination = Path::new("Books").join("book");
+        assert!(is_bookshelf_destination(
+            &relative_destination,
+            &absolute_root
+        ));
+        assert!(is_bookshelf_destination(
+            &absolute_root.join("book"),
+            Path::new("Books")
+        ));
+        let outside = Path::new("Other").join("book");
+        assert!(!is_bookshelf_destination(&outside, &absolute_root));
+        assert!(!is_bookshelf_destination(
+            &cwd.join(outside),
+            Path::new("Books")
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bookshelf_destination_normalizes_unc_separator_spellings() {
+        let root = Path::new(r"\\server\share\Books");
+        assert!(is_bookshelf_destination(
+            Path::new("//server/share/Books/book"),
+            root
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new("//server/share/Other"),
+            root
+        ));
+        assert!(!is_bookshelf_destination(
+            Path::new("//server/other/Books"),
+            root
+        ));
+        assert!(is_bookshelf_destination(
+            Path::new(r"\\SERVER\SHARE\Books\book"),
+            Path::new("//server/share/Books")
+        ));
+    }
+
+    #[test]
     fn mangajanai_size_limit_book_prediction_uses_snapshot_admission() {
         use crate::ai::upscale::AiProcessSizeLimit;
         use crate::mangajanai_addon::{InstallationState, Snapshot};
@@ -4034,6 +4272,41 @@ mod tests {
         assert_eq!(scaled[0].max_x, scaled[1].min_x);
         assert_eq!(scaled[1].max_x, scaled[2].min_x);
         assert_eq!(scaled[2].max_x, 1664.0);
+    }
+
+    #[test]
+    fn materialization_existing_pdf_wrappers_keep_critical_priority() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = calls.clone();
+        with_materialization_pdf_renderer_for_test(
+            move |priority| {
+                assert_eq!(priority, crate::pdf_loader::JobPriority::Critical);
+                observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]))
+            },
+            || {
+                let source = CompositeSource::PdfPage {
+                    pdf_path: PathBuf::from("missing-priority-fixture.pdf"),
+                    page_num: 0,
+                    password: None,
+                };
+                let cancel = Arc::new(AtomicBool::new(false));
+                decode_composite_source_for_materialization(&source, 2048, cancel.clone(), None)
+                    .unwrap();
+                decode_composite_source_for_materialization_with_bytes(
+                    &source,
+                    2048,
+                    cancel.clone(),
+                    None,
+                )
+                .unwrap();
+                decode_composite_source_for_materialization_with_target(
+                    &source, 2048, cancel, None, None,
+                )
+                .unwrap();
+            },
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 
     #[test]

@@ -555,7 +555,7 @@ impl App {
 pub(crate) fn assert_prepared_viewer_frame_idx(ctx: &egui::Context, idx: usize) {
     let sample = ctx
         .data(|data| {
-            data.get_temp::<FsOriginalPreviewFrameSample>(egui::Id::new((
+            data.get_temp::<FsOriginalPreviewFrameSample>(egui::Id::unique((
                 "fs_original_preview_active",
                 ctx.viewport_id(),
             )))

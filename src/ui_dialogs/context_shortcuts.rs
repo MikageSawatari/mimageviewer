@@ -481,6 +481,16 @@ fn fs_image_input_fixed_rows(
 }
 
 impl App {
+    pub(crate) fn grid_container_shortcut_available(&self, action: KeyAction) -> bool {
+        let mode = match action {
+            KeyAction::GridOpenSelectedAsPage => crate::app::GridContainerOpenMode::PageFullscreen,
+            KeyAction::GridOpenSelectedAsList => crate::app::GridContainerOpenMode::PageList,
+            _ => return true,
+        };
+        self.explicit_grid_container_open_disabled_reason(mode)
+            .is_none()
+    }
+
     pub(crate) fn show_context_shortcuts_dialog(&mut self, ctx: &egui::Context) {
         if !self.show_context_shortcuts_help {
             return;
@@ -511,14 +521,7 @@ impl App {
             matches!(help_context, ShortcutHelpContext::FsPageOverview)
                 || help_context.includes_row(row)
         })
-        .filter(|row| {
-            self.explicit_grid_container_open_disabled_reason()
-                .is_none()
-                || !matches!(
-                    row.spec.action,
-                    KeyAction::GridOpenSelectedAsPage | KeyAction::GridOpenSelectedAsList
-                )
-        })
+        .filter(|row| self.grid_container_shortcut_available(row.spec.action))
         .collect::<Vec<_>>();
         let mut close_clicked = false;
         let fixed_rows = if matches!(help_context, ShortcutHelpContext::FsImage) {

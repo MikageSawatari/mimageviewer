@@ -353,6 +353,122 @@ fn queued_results_are_revoked_even_after_reenable_and_unrelated_saves_are_allowe
 }
 
 #[test]
+fn reply_wire_recheck_revokes_when_permission_shrinks_during_in_flight_load() {
+    let _f = Fixture::new();
+    crate::settings_db::with_db_result(|db| {
+        let mut s = db.load_into_settings()?;
+        s.agent_show_thumbnails = true;
+        db.save_full(&s)
+    })
+    .unwrap();
+    // Reopen the global DB handle from disk so no publish_live_agent_permission()
+    // has ever run on it (the post-open state where HEAD^ had live == None).
+    crate::settings_db::reset_global_for_test();
+    let grant = permission().unwrap();
+    assert!(grant.0.thumbnails);
+    let db = crate::settings_db::global_db_for_test();
+
+    let make_reply = || Reply {
+        response: Response {
+            id: 1,
+            result: Ok(Payload::Items(ItemPage {
+                items: vec![],
+                cursor: None,
+                truncated: false,
+            })),
+        },
+        policy: ReplyPolicy::Read(grant),
+    };
+
+    // No hook is placed inside `load_agent_permission()`: in the single-owner
+    // design there is no gap between checking `live` and reading SQLite (a hook
+    // before locking `live` would also observe `Some(shrunk)` in HEAD^, while a
+    // hook after reading `*live` would run after the snapshot was already copied).
+    // Holding `inner` directly reproduces HEAD^'s failure mode: with `live == None`
+    // right after reopen, `Reply::wire()` stalls on `inner` across the shrink and,
+    // once `inner` is released, reads the stale pre-shrink SQLite grant instead of
+    // revoking.
+    let inner_guard = db.lock_inner_for_test();
+
+    let (before_tx, before_rx) = std::sync::mpsc::channel();
+    let reply_before = make_reply();
+    let wire_before = std::thread::spawn(move || {
+        let _ = before_tx.send(reply_before.wire());
+    });
+    let before_result = before_rx.recv_timeout(Duration::from_secs(2));
+
+    // Shrink permission only in memory while SQLite is locked and still holds
+    // the pre-shrink grant.
+    let shrunk = crate::settings::PermissionSnapshot {
+        thumbnails: false,
+        ..grant.0
+    };
+    let (pub_tx, pub_rx) = std::sync::mpsc::channel();
+    let publisher = std::thread::spawn(move || {
+        crate::settings_db::publish_live_agent_permission(shrunk);
+        let _ = pub_tx.send(());
+    });
+    let pub_result = pub_rx.recv_timeout(Duration::from_secs(2));
+
+    let (after_tx, after_rx) = std::sync::mpsc::channel();
+    let reply_after = make_reply();
+    let wire_after = std::thread::spawn(move || {
+        let _ = after_tx.send(reply_after.wire());
+    });
+    let after_result = after_rx.recv_timeout(Duration::from_secs(2));
+
+    // Always release `inner` and join workers before asserting so a regression
+    // neither hangs nor leaks a settings-family read lease on unwind.
+    drop(inner_guard);
+    wire_before.join().unwrap();
+    publisher.join().unwrap();
+    wire_after.join().unwrap();
+
+    pub_result.expect("publish_live_agent_permission must not wait on SQLite inner lock");
+    let before_response = before_result.unwrap_or_else(|_| {
+        let late = before_rx
+            .try_recv()
+            .ok()
+            .map(|r| r.result.map(|_| ()).map_err(|e| e.code));
+        panic!(
+            "Reply::wire before any publish stalled on SQLite inner lock across shrink \
+             (HEAD^ live==None race; late response after inner release: {late:?})"
+        );
+    });
+    assert!(before_response.result.is_ok());
+
+    let after_response = after_result
+        .expect("Reply::wire after in-memory shrink must not wait on SQLite inner lock");
+    assert_eq!(
+        after_response.result.unwrap_err().code,
+        ErrorCode::PermissionChanged
+    );
+
+    // SQLite still holds the pre-shrink grant until persisted; after
+    // `save_agent_permission`, `Reply::wire()` must still stay on the in-memory
+    // owner without waiting on `inner` (HEAD^ cleared `live` back to `None` here).
+    assert!(db.load_into_settings().unwrap().agent_show_thumbnails);
+    db.save_agent_permission(shrunk).unwrap();
+
+    let inner_guard = db.lock_inner_for_test();
+    let (persisted_tx, persisted_rx) = std::sync::mpsc::channel();
+    let reply_persisted = make_reply();
+    let wire_persisted = std::thread::spawn(move || {
+        let _ = persisted_tx.send(reply_persisted.wire());
+    });
+    let persisted_result = persisted_rx.recv_timeout(Duration::from_secs(2));
+    drop(inner_guard);
+    wire_persisted.join().unwrap();
+
+    let persisted_response = persisted_result
+        .expect("Reply::wire after save_agent_permission must not wait on SQLite inner lock");
+    assert_eq!(
+        persisted_response.result.unwrap_err().code,
+        ErrorCode::PermissionChanged
+    );
+}
+
+#[test]
 fn fts_fixture_search_uses_live_favorites_and_has_cursor() {
     let f = Fixture::new();
     f.seed_index();

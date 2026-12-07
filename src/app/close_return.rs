@@ -530,6 +530,8 @@ impl App {
                 history: MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
                 destination: super::MainListRestoreDestination::Native,
                 payload: None,
+                // Close-return replays an existing origin; it is not a new user move.
+                auto_aspect_reset_cause: AutoAspectResetCause::Reload,
             },
         })
     }

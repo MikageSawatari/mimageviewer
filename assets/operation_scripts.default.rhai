@@ -8,7 +8,7 @@ fn slots() {
 }
 
 fn next_or_next_book(s) {
-    if s.context != "fs_image" { return []; }
+    if s.context != "fs_image" || s.page.is_last == () { return []; }
     if s.page.is_last { ["FsSiblingNext"] } else { ["FsPageNext"] }
 }
 
@@ -19,7 +19,7 @@ fn rate3_next(s) {
 
 // 本を開いたとき、パスに \manga\ を含むなら読む向きを右→左にします。
 fn on_event(s) {
-    if s.context != "fs_image" { return []; }
+    if s.context != "fs_image" || s.book.path == () { return []; }
     if "open" in s.events && s.book.path.contains("\\manga\\") {
         if s.view.direction != "rtl" { return ["FsReadingDirectionToggle"]; }
     }

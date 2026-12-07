@@ -411,7 +411,7 @@ fn draw_dialog(
     let screen = ctx.content_rect();
     let margin = 16.0;
     egui::Window::new("3D 写真の追加モデル")
-        .id(egui::Id::new("depth_model_dialog"))
+        .id(egui::Id::unique("depth_model_dialog"))
         .order(egui::Order::Foreground)
         .open(&mut open)
         .collapsible(false)

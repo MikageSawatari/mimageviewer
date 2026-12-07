@@ -276,7 +276,9 @@ pub(crate) fn decode_capture_dib(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), St
 #[derive(Debug)]
 pub(crate) struct CapturedImage {
     pub png: Vec<u8>,
+    #[cfg(test)]
     pub width: u32,
+    #[cfg(test)]
     pub height: u32,
     pub content_hash: [u8; 32],
     pub origin: CaptureOrigin,
@@ -338,7 +340,9 @@ pub(crate) fn decode_image(raw: &RawClipboardData) -> Result<CapturedImage, Stri
     hash.update(rgba.as_raw());
     Ok(CapturedImage {
         png,
+        #[cfg(test)]
         width,
+        #[cfg(test)]
         height,
         content_hash: hash.finalize().into(),
         origin: image_origin(raw),

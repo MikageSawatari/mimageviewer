@@ -44,6 +44,42 @@ pub struct PdfPasswordStore {
     configuration_revision: u64,
 }
 
+/// Immutable preparation input: only selected PDFs' encrypted entries and the
+/// already-open session credential. Creating this value never calls DPAPI.
+#[derive(Clone, Default)]
+pub(crate) struct PdfPasswordSnapshot {
+    store: PdfPasswordStore,
+    paths: Vec<PathBuf>,
+    current_pdf: Option<PathBuf>,
+    current_password: Option<String>,
+}
+
+impl PdfPasswordSnapshot {
+    /// Must run on a worker. Each selected PDF is resolved exactly once before
+    /// its pages are distributed to decoding threads.
+    pub(crate) fn resolve(self) -> HashMap<String, Option<String>> {
+        self.resolve_with(pdf_open_password)
+    }
+
+    fn resolve_with(
+        self,
+        mut resolve: impl FnMut(&PdfPasswordStore, Option<&Path>, Option<&str>, &Path) -> Option<String>,
+    ) -> HashMap<String, Option<String>> {
+        self.paths
+            .into_iter()
+            .map(|path| {
+                let password = resolve(
+                    &self.store,
+                    self.current_pdf.as_deref(),
+                    self.current_password.as_deref(),
+                    &path,
+                );
+                (crate::path_key::normalize(&path), password)
+            })
+            .collect()
+    }
+}
+
 /// Shared open policy for App and background book-cover readers. A validated
 /// current session wins for that PDF; other PDFs prefer their saved password.
 pub(crate) fn pdf_open_password(
@@ -70,6 +106,34 @@ pub(crate) fn pdf_open_password(
 }
 
 impl PdfPasswordStore {
+    /// Copy encrypted memory values only; do not decrypt credentials on the UI.
+    pub(crate) fn snapshot_for_paths<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a Path>,
+        current_pdf: Option<&Path>,
+        current_password: Option<&str>,
+    ) -> PdfPasswordSnapshot {
+        let mut store = Self::default();
+        let mut unique = HashMap::new();
+        for path in paths {
+            let key = crate::path_key::normalize(path);
+            if unique.contains_key(&key) {
+                continue;
+            }
+            let hash = Self::path_hash(path);
+            if let Some(ciphertext) = self.entries.get(&hash) {
+                store.entries.insert(hash, ciphertext.clone());
+            }
+            unique.insert(key, path.to_path_buf());
+        }
+        PdfPasswordSnapshot {
+            store,
+            paths: unique.into_values().collect(),
+            current_pdf: current_pdf.map(Path::to_path_buf),
+            current_password: current_password.map(str::to_owned),
+        }
+    }
+
     /// ストアファイルから読み込む。ファイルが無ければ空のストアを返す。
     pub fn load() -> Self {
         Self::load_at(&Self::store_path())
@@ -240,6 +304,40 @@ impl PdfPasswordStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flipbook_password_snapshot_copies_only_selected_ciphertext_and_resolves_once() {
+        let mut store = PdfPasswordStore::empty_for_test();
+        let selected = Path::new("c:/books/selected.pdf");
+        let other = Path::new("c:/books/other.pdf");
+        store
+            .entries
+            .insert(PdfPasswordStore::path_hash(selected), "ciphertext".into());
+        store
+            .entries
+            .insert(PdfPasswordStore::path_hash(other), "unrelated".into());
+        let snapshot =
+            store.snapshot_for_paths([selected, selected], Some(selected), Some("session"));
+        assert_eq!(snapshot.paths.len(), 1);
+        assert_eq!(snapshot.store.entries.len(), 1);
+        assert_eq!(
+            snapshot.store.entries.values().next().unwrap(),
+            "ciphertext"
+        );
+        let mut calls = 0;
+        let resolved = snapshot.resolve_with(|_, current, password, path| {
+            calls += 1;
+            assert_eq!(current, Some(selected));
+            assert_eq!(path, selected);
+            password.map(str::to_owned)
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(
+            resolved.get(&crate::path_key::normalize(selected)),
+            Some(&Some("session".into()))
+        );
+        assert!(!resolved.contains_key(&crate::path_key::normalize(other)));
+    }
 
     #[test]
     fn pdf_open_password_keeps_current_session_and_extension_policy() {

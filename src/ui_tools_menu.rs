@@ -8,6 +8,7 @@ use crate::ui_helpers::HoverTipExt;
 pub(crate) struct ToolsMenuState<'a> {
     pub convert_enabled: bool,
     pub combine_disabled_reason: Option<&'a str>,
+    pub flipbook_disabled_reason: Option<&'a str>,
     pub combine_reopen_disabled_reason: Option<&'a str>,
     pub caption_disabled_reason: Option<&'a str>,
     pub auto_tag_disabled_reason: Option<&'a str>,
@@ -21,7 +22,9 @@ pub(crate) struct ToolsMenuState<'a> {
 fn group(command: MenuCommandId) -> Option<u8> {
     use MenuCommandId::*;
     match command {
-        ConvertToZip | ToolsCombineImages | ToolsCombineReopen | ToolsRefBoard => Some(0),
+        ConvertToZip | ToolsCombineImages | ToolsFlipbook | ToolsCombineReopen | ToolsRefBoard => {
+            Some(0)
+        }
         ToolsCreateAiCaptions
         | ToolsShowCaptionProgress
         | ToolsCreateAutoTags
@@ -88,6 +91,7 @@ pub(crate) fn draw_with_ref_board(
                 "RAR/CBR/7z/CB7/LZH/LHA ファイルを選択してください (スペースキーで複数選択可)",
             ),
             MenuCommandId::ToolsCombineImages => state.combine_disabled_reason,
+            MenuCommandId::ToolsFlipbook => state.flipbook_disabled_reason,
             MenuCommandId::ToolsCombineReopen => state.combine_reopen_disabled_reason,
             MenuCommandId::ToolsCreateAiCaptions => state.caption_disabled_reason,
             MenuCommandId::ToolsCreateAutoTags => state.auto_tag_disabled_reason,
@@ -129,6 +133,51 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
+    fn flipbook_tools_entry_uses_its_own_disabled_reason() {
+        for reason in [
+            None,
+            Some("2 枚以上選んでください"),
+            Some("パラパラ再生できるのは 1000 枚までです (1001 枚選択中)"),
+            Some("一覧の準備中です"),
+            Some("リモート接続中は使えません"),
+        ] {
+            let mut h = harness(
+                ToolsMenuState {
+                    convert_enabled: false,
+                    combine_disabled_reason: None,
+                    flipbook_disabled_reason: reason,
+                    combine_reopen_disabled_reason: None,
+                    caption_disabled_reason: None,
+                    auto_tag_disabled_reason: None,
+                    caption_progress_available: false,
+                    auto_tag_progress_available: false,
+                    transcript_disabled_reason: None,
+                    transcript_progress_available: false,
+                    video_selected: false,
+                },
+                true,
+            );
+            h.run_steps(4);
+            assert_eq!(
+                h.get_by_label("パラパラ再生...")
+                    .accesskit_node()
+                    .is_disabled(),
+                reason.is_some()
+            );
+            assert!(
+                !h.get_by_label("画像を結合...")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            if let Some(reason) = reason {
+                h.get_by_label("パラパラ再生...").hover();
+                h.run();
+                assert!(h.get_by_label(reason).rect().is_positive());
+            }
+        }
+    }
+
+    #[test]
     fn image_combine_tools_entry_uses_disabled_reason() {
         for reason in [
             None,
@@ -141,6 +190,7 @@ mod tests {
                     convert_enabled: false,
                     combine_reopen_disabled_reason: reason,
                     combine_disabled_reason: reason,
+                    flipbook_disabled_reason: None,
                     auto_tag_disabled_reason: None,
                     caption_disabled_reason: None,
                     caption_progress_available: false,
@@ -168,6 +218,7 @@ mod tests {
                 ToolsMenuState {
                     convert_enabled: false,
                     combine_disabled_reason: reopen.then_some("結合できる対象がありません"),
+                    flipbook_disabled_reason: None,
                     combine_reopen_disabled_reason: (!reopen)
                         .then_some("この画像には結合の構成がありません"),
                     auto_tag_disabled_reason: None,
@@ -216,6 +267,7 @@ mod tests {
             [
                 ConvertToZip,
                 ToolsCombineImages,
+                ToolsFlipbook,
                 ToolsCombineReopen,
                 ToolsRefBoard,
                 ToolsCreateAiCaptions,
@@ -232,6 +284,7 @@ mod tests {
         assert_eq!(
             commands.iter().copied().map(group).collect::<Vec<_>>(),
             [
+                Some(0),
                 Some(0),
                 Some(0),
                 Some(0),
@@ -274,6 +327,7 @@ mod tests {
                         ToolsMenuState {
                             convert_enabled: false,
                             combine_disabled_reason: None,
+                            flipbook_disabled_reason: None,
                             combine_reopen_disabled_reason: None,
                             caption_disabled_reason: None,
                             auto_tag_disabled_reason: None,
@@ -340,6 +394,7 @@ mod tests {
                 ToolsMenuState {
                     combine_reopen_disabled_reason: None,
                     combine_disabled_reason: None,
+                    flipbook_disabled_reason: None,
                     convert_enabled: convert,
                     auto_tag_disabled_reason: None,
                     caption_disabled_reason: (!caption)
@@ -361,6 +416,7 @@ mod tests {
                 let enabled = match command {
                     MenuCommandId::ConvertToZip => convert,
                     MenuCommandId::ToolsCombineImages
+                    | MenuCommandId::ToolsFlipbook
                     | MenuCommandId::ToolsCombineReopen
                     | MenuCommandId::ToolsRefBoard
                     | MenuCommandId::ToolsCreateAutoTags => true,
@@ -398,6 +454,7 @@ mod tests {
                 ToolsMenuState {
                     combine_reopen_disabled_reason: None,
                     combine_disabled_reason: None,
+                    flipbook_disabled_reason: None,
                     convert_enabled: false,
                     auto_tag_disabled_reason: None,
                     caption_disabled_reason: None,
@@ -427,6 +484,7 @@ mod tests {
                 ToolsMenuState {
                     combine_reopen_disabled_reason: None,
                     combine_disabled_reason: None,
+                    flipbook_disabled_reason: None,
                     convert_enabled: false,
                     auto_tag_disabled_reason: (!enabled).then_some("AI のタグを処理中です"),
                     caption_disabled_reason: enabled.then_some("説明文の対象なし"),
@@ -457,6 +515,7 @@ mod tests {
                 ToolsMenuState {
                     combine_reopen_disabled_reason: None,
                     combine_disabled_reason: None,
+                    flipbook_disabled_reason: None,
                     convert_enabled: false,
                     auto_tag_disabled_reason: None,
                     caption_disabled_reason: transcript.then_some("説明文の対象なし"),
@@ -494,6 +553,7 @@ mod tests {
                 ToolsMenuState {
                     convert_enabled: false,
                     combine_disabled_reason: None,
+                    flipbook_disabled_reason: None,
                     combine_reopen_disabled_reason: None,
                     caption_disabled_reason: None,
                     auto_tag_disabled_reason: None,

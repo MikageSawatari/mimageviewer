@@ -77,7 +77,7 @@ pub(crate) struct Server {
     recent_apps: SharedRecentApps,
     changes: Arc<changes::ChangeController>,
     #[cfg(windows)]
-    pipe: pipe::Server,
+    _pipe: pipe::Server,
 }
 
 impl Server {
@@ -101,7 +101,7 @@ impl Server {
                 open: open.clone(),
                 recent_apps: recent_apps.clone(),
                 changes: changes.clone(),
-                pipe: pipe::Server::start(Arc::new(Handlers {
+                _pipe: pipe::Server::start(Arc::new(Handlers {
                     readers,
                     producer,
                     session,
@@ -1456,9 +1456,6 @@ fn item_kind_from_extension(extension: &str) -> ItemKind {
     }
 }
 
-pub(crate) fn json_chars(value: &impl Serialize) -> usize {
-    serde_json::to_string(value).map_or(usize::MAX, |s| s.chars().count())
-}
 fn validate_text(text: &str) -> Result<(), AgentError> {
     if text.is_empty() || text.chars().count() > 200 {
         Err(error(

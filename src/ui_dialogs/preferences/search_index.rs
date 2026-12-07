@@ -382,6 +382,18 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "thumbnail/show-image-names",
+        Thumbnail,
+        "画像のファイル名を表示する",
+        [
+            "画像 ファイル名",
+            "ファイル名 常に表示",
+            "画像の名前",
+            "PNG 名前",
+            "書庫"
+        ]
+    ),
+    entry!(
         "thumbnail/name-font-scale",
         Thumbnail,
         "名前の文字サイズ:",
@@ -1139,6 +1151,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ExifDisplay,
         "カスタム追加:",
         ["MakerNote", "内部名", "EXIF タグ"]
+    ),
+    entry!(
+        "spread/top-bar-name-display",
+        SpreadMode,
+        "上部バーの名前表示",
+        ["フルパス", "名前", "ファイル名", "ウィンドウ", "画像", "本"]
     ),
     entry!(
         "spread/chrome-suppression",
@@ -2417,6 +2435,19 @@ mod tests {
     }
 
     #[test]
+    fn top_bar_name_display_search_reaches_its_anchor() {
+        for query in ["上部バー", "名前", "ファイル名"] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.anchor == "spread/top-bar-name-display"
+                        && entry.page == PreferencesPage::SpreadMode),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
     fn auto_view_trim_default_search_reaches_its_anchor() {
         for query in ["自動余白カット", "トリム 既定", "余白 回転"] {
             assert!(
@@ -2857,6 +2888,10 @@ mod tests {
     #[test]
     fn thumb_name_settings_search_finds_font_scale_and_wrapping() {
         for (query, anchor) in [
+            ("画像 ファイル名", "thumbnail/show-image-names"),
+            ("ファイル名 常に表示", "thumbnail/show-image-names"),
+            ("画像の名前", "thumbnail/show-image-names"),
+            ("PNG 名前", "thumbnail/show-image-names"),
             ("名前 文字サイズ", "thumbnail/name-font-scale"),
             ("フォント スケーリング", "thumbnail/name-font-scale"),
             ("名前 最大行数", "thumbnail/name-max-lines"),

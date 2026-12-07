@@ -323,12 +323,8 @@ fn matrix(destination: Destination) {
                     app.settings.book_root = Some(shelf);
                     app.settings.active_book_name = "Book01".into();
                     app.request_book_list_refresh();
-                    let deadline = Instant::now() + Duration::from_secs(30);
-                    while app.book_op_pending.is_some() || app.book_shelf.snapshot.is_none() {
-                        assert!(Instant::now() < deadline, "saved book catalog");
-                        app.poll_book_op_pending(&ctx);
-                        std::thread::yield_now();
-                    }
+                    app.wait_for_book_list_for_test(&ctx);
+                    assert!(app.book_shelf.snapshot.is_some(), "saved book catalog");
                 }
                 if detached {
                     mount_media(&mut app);
@@ -738,7 +734,8 @@ fn search_nav_boundary_direct_pdf_preserves_search_before_destination_presentati
             vec![None],
             HashSet::new(),
             sidecar_restore::FirstDisplayAction::None,
-            StartupListIntent::ExplicitList
+            StartupListIntent::ExplicitList,
+            crate::auto_aspect::AutoAspectResetCause::Navigation,
         ));
         assert!(!searching(&app));
         assert_eq!(app.current_folder.as_ref(), Some(&path));

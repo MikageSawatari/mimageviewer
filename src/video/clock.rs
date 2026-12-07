@@ -144,6 +144,9 @@ pub struct AvClock {
     /// take/request の両方が Mutex を取り、整合性のある (target, serial)
     /// ペアを観測できるようにする。
     seek_request: Mutex<Option<SeekRequest>>,
+    /// Test-only consumer handoff, synchronized by seek_request's mutex.
+    #[cfg(test)]
+    seek_requests_owned_by_test: AtomicBool,
     #[cfg(test)]
     demux_packet_gate: Mutex<
         Option<(
@@ -168,6 +171,8 @@ pub struct AvClock {
             std::sync::mpsc::Receiver<()>,
         )>,
     >,
+    #[cfg(test)]
+    audio_before_output_gate: DecoderTestGate<()>,
     #[cfg(test)]
     audio_full_output_gate: DecoderTestGate<()>,
     #[cfg(test)]
@@ -246,6 +251,13 @@ pub struct AvClock {
     /// Remote streaming 中だけローカル出力を 0 にする lease owner。0 は未接続。
     /// 通常の user mute と分離し、session 終了時に元の UI 状態を復元不要で維持する。
     remote_local_mute_owner: AtomicU64,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Preserves the acquisition and Drop release sides of the legacy realtime remote local-output mute lease; current Remote uses a separate clockless generation and does not acquire this lease"
+        )
+    )]
     next_remote_local_mute_owner: AtomicU64,
     /// safety limiter が最終出力 ceiling 超過を検出した回数。
     /// audio-pump thread が増やし、UI thread / native overlay が差分を一時表示する。
@@ -337,6 +349,8 @@ impl AvClock {
             playing: AtomicBool::new(false),
             seek_request: Mutex::new(None),
             #[cfg(test)]
+            seek_requests_owned_by_test: AtomicBool::new(false),
+            #[cfg(test)]
             demux_packet_gate: Mutex::new(None),
             #[cfg(test)]
             demux_after_audio_packet_gate: Mutex::new(None),
@@ -344,6 +358,8 @@ impl AvClock {
             fail_next_demux_seek: AtomicBool::new(false),
             #[cfg(test)]
             demux_seek_gate: Mutex::new(None),
+            #[cfg(test)]
+            audio_before_output_gate: Mutex::new(None),
             #[cfg(test)]
             audio_full_output_gate: Mutex::new(None),
             #[cfg(test)]
@@ -834,6 +850,30 @@ impl AvClock {
         }
     }
 
+    /// Hold the next PCM send so a test can close its receiver first.
+    /// Release/disconnect always unblocks the real audio worker.
+    #[cfg(test)]
+    pub(super) fn gate_before_audio_output_for_test(
+        &self,
+    ) -> (
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::SyncSender<()>,
+    ) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
+        *self.audio_before_output_gate.lock().unwrap() = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_before_audio_output_for_test(&self) {
+        let gate = self.audio_before_output_gate.lock().unwrap().take();
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(());
+            let _ = release.recv();
+        }
+    }
+
     /// Hold the real audio worker at its full PCM output, without replacing any
     /// production channel or decoder. Release/disconnect always unblocks it.
     #[cfg(test)]
@@ -1114,6 +1154,26 @@ impl AvClock {
         self.seek_request.lock().unwrap().take()
     }
 
+    /// Hand off future requests without cancelling workers or changing playback,
+    /// selection, or seek state. Sharing the request mutex closes the interval
+    /// between demux's ownership check and its destructive take.
+    #[cfg(test)]
+    pub(super) fn own_seek_requests_for_test(&self) {
+        let _request = self.seek_request.lock().unwrap();
+        self.seek_requests_owned_by_test
+            .store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_demux_seek_request_for_test(&self) -> Option<SeekRequest> {
+        let mut request = self.seek_request.lock().unwrap();
+        if self.seek_requests_owned_by_test.load(Ordering::Relaxed) {
+            None
+        } else {
+            request.take()
+        }
+    }
+
     /// 現在のシーク世代を返す。音声 RT コールバックが「自分のバッファが post-seek
     /// な世代に追いついているか」を判定するために使う。
     pub fn current_seek_serial(&self) -> u64 {
@@ -1319,6 +1379,13 @@ impl AvClock {
 
     /// Remote streaming session 単位のローカル出力 mute lease を取得する。
     /// 新 owner が取得済みなら古い lease の Drop は新 owner を解除しない。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Preserves the acquisition and Drop release sides of the legacy realtime remote local-output mute lease; current Remote uses a separate clockless generation and does not acquire this lease"
+        )
+    )]
     pub(crate) fn acquire_remote_local_output_mute(self: &Arc<Self>) -> RemoteLocalOutputMuteLease {
         let owner_id = self
             .next_remote_local_mute_owner
@@ -1384,6 +1451,13 @@ impl AvClock {
 }
 
 /// Remote streaming が所有するローカル出力 mute。audio device と PCM queue は止めない。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Preserves the acquisition and Drop release sides of the legacy realtime remote local-output mute lease; current Remote uses a separate clockless generation and does not acquire this lease"
+    )
+)]
 pub(crate) struct RemoteLocalOutputMuteLease {
     clock: Arc<AvClock>,
     owner_id: u64,
@@ -1434,6 +1508,28 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn seek_request_test_ownership_blocks_only_demux_consumption() {
+        let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+        clock.request_seek(5.0);
+        let failed = clock.take_demux_seek_request_for_test().unwrap();
+        assert_eq!(failed.target_secs, 5.0);
+        clock.mark_seek_interrupted(failed.serial);
+        clock.clear_seek_target_override(failed.serial);
+        clock.own_seek_requests_for_test();
+        assert_eq!(clock.current_seek_serial(), failed.serial);
+        assert!(clock.seek_was_interrupted(failed.serial));
+        assert!(!clock.is_seeking());
+        clock.request_seek(4.0);
+        assert!(clock.peek_seek_request_pending());
+        assert!(clock.take_demux_seek_request_for_test().is_none());
+        assert!(clock.peek_seek_request_pending());
+        let next = clock.take_seek_request().unwrap();
+        assert_eq!(next.target_secs, 4.0);
+        assert_eq!(next.serial, failed.serial + 1);
+        assert!(!clock.peek_seek_request_pending());
+    }
 
     #[test]
     fn video_eos_requires_decode_and_consumption_in_the_current_seek_epoch() {

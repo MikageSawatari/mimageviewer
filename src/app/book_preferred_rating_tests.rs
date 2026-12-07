@@ -284,10 +284,23 @@ fn book_preferred_document_requires_matching_adopted_page() {
 }
 
 #[test]
-fn book_preferred_loaded_extension_named_folders_do_not_write_or_record_undo() {
+fn book_preferred_loaded_extension_named_folders_rate_page_like_plain_folders() {
+    extension_named_folder_rating(false);
+}
+
+#[test]
+fn book_preferred_loaded_extension_named_image_books_rate_folder_418() {
+    extension_named_folder_rating(true);
+}
+
+fn extension_named_folder_rating(auto_book: bool) {
     let _input_guard = crate::key_input::lock_test_input();
-    for name in ["book.zip", "book.pdf"] {
+    for name in ["plain", "a.zip", "a.cbz", "a.pdf", "a.epub", "a.rar"] {
         let mut app = setup_app();
+        app.settings.auto_fullscreen_zip_pdf = true;
+        app.settings.auto_fullscreen_image_folders = auto_book;
+        app.settings.default_spread_mode = crate::settings::SpreadMode::RtlCover;
+        app.settings.apply_default_spread_to_plain_folders = false;
         let shelf = app.tmp.path().join("shelf");
         let folder = shelf.join(name);
         let page = folder.join("page.png");
@@ -315,35 +328,35 @@ fn book_preferred_loaded_extension_named_folders_do_not_write_or_record_undo() {
         app.finish_page_identity_preparation_for_test();
         assert_eq!(app.current_folder.as_ref(), Some(&folder));
         assert!(matches!(app.items.as_slice(), [GridItem::Image(path)] if path == &page));
-        // The shared name-based classification remains deferred to §1.418.
-        assert!(matches!(app.projection_recipe, ProjectionRecipe::Book(_)));
-        let expected_reason = if name == "book.pdf" {
-            BookPreferredUnavailable::DocumentMismatch
+        // Section 1.418: classification and rating follow the ordinary folder
+        // policy, including the existing image-only-book opt-in.
+        assert_eq!(app.page_order_locked_for_current_view(), auto_book);
+        if auto_book {
+            assert_eq!(
+                app.projection_recipe,
+                ProjectionRecipe::Book(BookScope::ImageFolder(folder))
+            );
+            assert_eq!(resolved_book(&app).key, folder_key);
+            assert_eq!(app.spread_mode, crate::settings::SpreadMode::RtlCover);
         } else {
-            BookPreferredUnavailable::ArchiveRootMismatch
-        };
-        assert!(matches!(
-            app.resolve_book_preferred_viewer_target(),
-            BookPreferredRatingTarget::Unavailable(reason) if reason == expected_reason
-        ));
+            assert_eq!(app.projection_recipe, ProjectionRecipe::OrdinaryList);
+            assert_eq!(app.spread_mode, crate::settings::SpreadMode::Single);
+            assert!(matches!(
+                app.resolve_book_preferred_viewer_target(),
+                BookPreferredRatingTarget::ViewerItem
+            ));
+        }
         let page_key = app.rating_path_key(0).unwrap();
         app.fullscreen_idx = Some(0);
         bind_action(&mut app, "RatingBookPreferred5");
         let generation = app.rating_session_write_generation;
         viewer_key(&mut app);
         let db = app.rating_db.as_ref().unwrap();
-        assert_eq!(db.get(&folder_key), 0);
-        assert_eq!(db.get(&page_key), 0);
-        assert!(db.list_by_stars(5).unwrap().is_empty());
-        assert_eq!(app.rating_session_write_generation, generation);
-        assert_eq!(app.meta_undo.undo_len(), 0);
-        assert!(
-            app.fs_feedback_toast
-                .as_ref()
-                .is_some_and(|(message, _, _)| {
-                    message == "[この本は評価できません]"
-                })
-        );
+        assert_eq!(db.get(&folder_key), if auto_book { 5 } else { 0 });
+        assert_eq!(db.get(&page_key), if auto_book { 0 } else { 5 });
+        assert_eq!(db.list_by_stars(5).unwrap().len(), 1);
+        assert!(app.rating_session_write_generation > generation);
+        assert_eq!(app.meta_undo.undo_len(), 1);
     }
 }
 
@@ -351,7 +364,10 @@ fn book_preferred_loaded_extension_named_folders_do_not_write_or_record_undo() {
 fn book_preferred_loaded_zip_writes_book_instead_of_page() {
     let _input_guard = crate::key_input::lock_test_input();
     let mut app = setup_app();
-    let archive = app.tmp.path().join("real-book.zip");
+    app.settings.auto_fullscreen_zip_pdf = true;
+    app.settings.auto_fullscreen_image_folders = false;
+    app.settings.default_spread_mode = crate::settings::SpreadMode::RtlCover;
+    let archive = app.tmp.path().join("a.zip");
     let file = std::fs::File::create(&archive).unwrap();
     let mut zip = zip::ZipWriter::new(file);
     zip.start_file("page.png", zip::write::SimpleFileOptions::default())
@@ -379,6 +395,13 @@ fn book_preferred_loaded_zip_writes_book_instead_of_page() {
         matches!(app.items.as_slice(), [GridItem::ZipImage { zip_path, .. }]
         if crate::folder_tree::path_eq(zip_path, &archive))
     );
+    assert!(app.page_order_locked_for_current_view());
+    assert!(app.auto_open_for_current_container());
+    assert_eq!(app.spread_mode, crate::settings::SpreadMode::RtlCover);
+    assert!(matches!(
+        app.projection_recipe,
+        ProjectionRecipe::Book(BookScope::Archive { .. })
+    ));
     assert_eq!(resolved_book(&app).key, book_key);
     let page_key = app.rating_path_key(0).unwrap();
     app.fullscreen_idx = Some(0);

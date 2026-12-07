@@ -20,6 +20,7 @@ struct DraftCheckpoint {
 pub(crate) struct CompositionDraft {
     domain: PageDomain,
     manifest: Vec<ManifestPage>,
+    #[cfg(test)]
     original: BookComposition,
     current: DraftCheckpoint,
     undo: Vec<DraftCheckpoint>,
@@ -35,6 +36,7 @@ impl CompositionDraft {
     ) -> CompositionResult<Self> {
         record.validate(&domain)?;
         resolve_composition(&record, &domain, &manifest)?;
+        #[cfg(test)]
         let original = record.clone();
         let mut registered: HashSet<_> = record
             .pages()
@@ -49,6 +51,7 @@ impl CompositionDraft {
         Ok(Self {
             domain,
             manifest,
+            #[cfg(test)]
             original,
             current: DraftCheckpoint {
                 record,
@@ -62,9 +65,11 @@ impl CompositionDraft {
     pub(crate) fn record(&self) -> &BookComposition {
         &self.current.record
     }
+    #[cfg(test)]
     pub(crate) fn domain(&self) -> &PageDomain {
         &self.domain
     }
+
     pub(crate) fn manifest(&self) -> &[ManifestPage] {
         &self.manifest
     }
@@ -74,6 +79,7 @@ impl CompositionDraft {
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
+    #[cfg(test)]
     pub(crate) fn is_dirty(&self) -> bool {
         self.current.record != self.original
     }
@@ -97,6 +103,7 @@ impl CompositionDraft {
         self.current.selection = selection;
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn apply(&mut self, edit: CompositionEdit) -> CompositionResult<bool> {
         self.apply_edits(std::iter::once(edit))
     }

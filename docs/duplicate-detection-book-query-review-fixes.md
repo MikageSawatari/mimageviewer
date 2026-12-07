@@ -325,15 +325,132 @@ current hashのNone行はprivate map後に適格化し得る。旧hash行は取�
 
 ## worker 専有の MIH と世代選択
 
-PDQ 256bit を16bit×16に分割する。1 block は距離2以内（137 bucket）、残り15 block は距離1以内
+当初から2026-12のStage Bまでは、PDQ 256bit を16bit×16に分割する。1 block は距離2以内（137 bucket）、残り15 block は距離1以内
 （各17 bucket）、計392 bucket を読む。どこにも入らない署名は距離が最低33なので半径32を漏らさない。
 最後に全256bitの距離を検証し、row を重複排除する。これは近似・sampling ではない。
 
+### 2026-12 Stage C: ブロック記述子と距離別の走査
+
+`MihLayout` / `MihBlock` の定数記述子でbit開始位置・幅・探索半径とslot開始位置を持つ。
+初版では総行数`2^21`をしきい値にしたが、2026-12のP2対応で以下の配列容量比較に置き換えた。
+`base_layout` はbaseの総行数Nと、索引化するquality>0の行数N_eだけで選ぶ。
+N_eは新しいbaseを構築する前にmetadataだけを1回走査して数え、1024行ごとと終端に取消を確認する。
+supersededは索引化後のmaskなのでN_eから減らさない。同じbaseの完成索引を再利用する場合は数え直さない。
+比較式は`base_layout`のdoc commentに集約し、容量計算はchecked / u64で行う。
+
+```text
+13block: (16,515,072 + 1) × 4 + 13 × N_e × 4
+変更前: ( 1,048,576 + 1) × 4 + 16 × N_e × 4 + 4 × N
+```
+
+13blockの値が変更前以下のときだけ、21bit×7（各r=2）＋19bit×1・18bit×5（各r=1）を使う。
+それ以外は16bit×16とする。変更前の値には旧base_marksの総行数N×4byteを含め、
+構築中だけのcounts表やdeltaはこの定常配列比較には含めない。
+同値な条件は`12 × N_e + 4 × N ≧ 61,865,984byte`で、全行quality>0なら
+**3,866,624行ちょうど**から13blockを選ぶ（1行少なければ16block）。
+例えば総行数2^21・N_e=3なら16block、N=N_e=4,662,417なら13blockとなる。
+データの行数だけで決め、実行時の負荷・空きメモリでは選ばない。どちらも厳密半径32の結果は同じ。
+均等寄りの代案は採らず、指定の幅を使う。容量条件を満たす範囲での性能は未実測。
+両記述子とも連続・重複なしの256bit分割、半径0〜2、Σ(r+1)≧33をテストとdebug_assertで確認する。
+LSB-firstの最大4byte切出しを使い、byte / u64境界をまたぐ18〜21bitも同じ規則で扱う。
+記述子はメモリ上の派生索引専用で、similar.baseの形式は変更しない。
+
+deltaは有効行（Liveかつquality>0）があるときだけ16bit×16で構築する。
+有効行がなければ`delta_postings = None`で、offset表もpostingsも作らずbucket走査もしない。
+有効行確認は1024行ごとと終端に取消を確認する。空deltaでも終端の取消確認は残す。
+baseの完成後にdelta構築が取消された場合は従来どおりBaseOnlyを保持する。
+
+構築のslot表は1本（slot数＋1のu32配列）だけとする。
+計数→その場でexclusive prefix sum→各slotのcursorとして充填→右へ1要素ずらして開始位置を復元する。
+計数・prefix・充填・復元は各1024行/slotと各段の終端で取消を確認し、未完成の表は公開しない。
+行数・bucket計数・posting総数とcursorのchecked演算、TooManyRows / TooManyPostings / BucketOverflowは維持する。
+countsとoffsetsの併存、別cursor配列はない。旧deltaをdropしてから新deltaを構築する所有境界も維持する。
+計数と充填はblockを外側、行を内側の昇順に走査し、ランダムなslot表へのアクセスを1block分（最大8MiB）に収める。
+各slotは1blockだけに属し、slot内の行の昇順は従来の行優先と同じなので、offsets / rowsの内容は変わらない。
+eligibleは最初のblockだけで数え、各blockの1024行ごとと各段の終端で取消を確認する。行数比例の一時配列は増やさない。
+
+各postings内の走査を全blockの距離0→r≧1の全blockの距離1→r=2の全blockの距離2へ変える。
+同距離では記述子のblock順、bucket内では元のrow順とし、base完走後にdeltaを走査する。
+全256bit距離とsuperseded確認後、各block距離dがそのblock半径以内となる組のうち
+辞書順で最初の`(d, block番号)`だけがrowを報告する（`first_matching_block`）。
+この判定はhitだけで行い、marks / scratchを復活させない。署名の重複は別rowとして残す。
+Stage Bまで維持していたhit順はここで変わる。
+
+自己確認では、`resolve_signature_books` / `resolve_hit_chunk` のcommonは同TX内の適格性・品質・scope・
+有効page_indexを通った異なる本が9冊あるという集合の性質である。
+RareはExhausted後の最後のchunkまで解決し、BTreeMapで本ごとに`min(件数,3)`を保持する。
+候補発見はそのキー順で行うため、正常データの結論・候補順・予算はhit到着順に依存しない。
+HitFactMemoの上限とpage-order resolverのFIFOは再計算の有無だけに作用する。
+同一性・revision・PDQ・距離のInvariant検査は省かず、DB不整合では検出箇所/早期Stopとの前後関係が
+変わり得る。取消・SQL等の失敗時刻は成功結果の順序非依存性とは別である。
+
+自己計算（実測ではない）ではN=N_e=4,662,417、一様なblock値、deltaなしの場合、
+13blockは1,739 bucket、平均posting数は21/19/18bitの各bucketで約2.223 / 8.893 / 17.786行、
+検索あたり約5,478 posting（旧約27,888の19.64%）となる。
+slot数16,515,072、offsetsは66,060,292byte（63.000MiB）、rowsは242,445,684byte（231.214MiB）。
+構築中のMIH配列peakは両者の和308,505,976byte（294.214MiB）で、定常と同じ大きさ。
+選択の比較対象である変更前のoffsets＋16block postings＋base_marksは321,238,664byte（306.357MiB）で、
+13blockは12,732,688byte（12.143MiB）少ないため、この件数では容量条件を満たす。
+baseの48byte/行とsuperseded maskを足すと532,884,800byte（508.199MiB）。
+allocator・DB・engineのmemo・他ownerの旧base・delta等はこの値に含めず、プロセスpeakは設計担当が測る。
+従来16×16のoffsets単体は4,194,308byte（約4MiB）、旧構築中のcountsとの合計が約8MiBである。
+この段のcargo（fmtを含む）・テスト・ベンチ・検証版ビルドは実装担当では未実行で、共有runnerへ引き継ぐ。
+
+#### Stage Cの回帰と引き継ぎ
+
+追加したテスト（すべて`src/similar_book_mih.rs`内、未実行）:
+
+- `book_mih_descriptors_and_bit_extraction`: 記述子の条件、全256単bitと乱数の切出し（旧`book_mih_descriptors_threshold_and_bit_extraction`から選択境界を下記へ分離）。
+- `book_mih_base_layout_legacy_capacity_boundary_and_checked_overflow`: 全行有効およびquality0混在時の容量が等しい境界、総行数/有効行数が1行不足、quality0が多い条件、466万件の選択、checked容量計算のoverflow。
+- `book_mih_base_layout_counts_quality_and_cancels_before_publication`: quality>0の行数を数え、追加走査の各1024行/終端で取消し、旧base退役と未完成索引の非公開、再試行のhit一致。
+- `book_mih_base_layout_reuses_completed_base_without_recounting`: 同じbaseの完成索引と同じsnapshotの再利用で追加の計数走査をしない。
+- `book_mih_large_radius32_unique_rescue_at_every_block_bit_and_distance33_excluded`: 13blockの各bitを起点に唯一の救済blockを作り、距離32の256行だけを報告し、対の距離33を除外。
+- `book_mih_scan_visits_all_distance_zero_before_one_before_two`: 後方blockの距離0/1が先頭blockの距離2より前に報告される。
+- `book_mih_empty_or_ineligible_delta_has_no_postings_or_bucket_scan`: 空・削除/quality0だけのdeltaはNoneで追加bucket走査なし。有効deltaは常に小記述子。
+- `book_mih_cancel_each_build_phase_never_publishes_partial_postings`: 両記述子の計数/prefix/充填/復元と復元終端で取消し、Emptyを保持。
+- `book_mih_cancel_each_delta_build_phase_retains_only_completed_base`: 両base記述子でdelta各構築段を取消し、同baseの完成postingsだけを保持、再試行の全hitを総当たり照合。
+
+更新したテスト（旧名に`book_mih`がないものはprefixを追加）:
+
+- `book_mih_order_stop_and_brute_force_match_with_random_base_delta`: 旧`book_mih_order_and_stop_match_marks_reference_with_random_base_delta`。両記述子・delta有無・重複署名・superseded・quality0・削除・複数半径で独立marks参照とStop順を照合し、完走の集合/各row一回をbyte単位距離の総当たりで照合。
+- `book_mih_exact_radius32_matches_brute_force_and_excludes_distance33`: 旧fixtureを両記述子で実行。
+- `book_mih_same_base_reuses_base_postings_and_cancelled_delta_leaves_base_only`: 両記述子で再利用と取消。
+- `book_mih_different_base_same_seq_is_dropped_before_cancelled_rebuild`: 両記述子で旧baseの退役。
+- `book_mih_base_build_cancellation_never_publishes_partial_postings`: 両記述子で計数中の取消。
+- `book_mih_cancelled_scan_retries_without_missing_or_duplicate_base_delta_hits`: 両記述子でbase/delta途中の取消と再試行。
+- `book_mih_duplicate_bucket_probes_emit_each_row_once`: filter用の改名のみ。
+
+設計担当の狭域filter（MIHの既存テストも含む）:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/similar_book_mih::tests::/)'
+cargo nextest run -p mimageviewer --lib -E 'test(/similar_book/) | test(/similar_db/) | test(/dupe::book/)'
+```
+
+第2コマンドはエンジン・DB・本分類の回帰。整形・製品check・必要な共有runner gateと、
+Stage B5との`similar_book_query_bench`のmetadata + outcomeの`result_sha256`照合は設計担当が実施する。
+Stage Cでは成功照会のBookQueryStatsの件数の意味/値を変える意図はなく、経過時間は変わる。
+ヒット順でcommonまでの訪問数・SQL chunk数・memo登録順は変わり得るが、これらの内部仕事量は結果ではない。
+既存エンジンの結果期待値は変更していない。DB不整合・取消・失敗時の到達位置は同一性を保証しない。
+前述の順序非依存性と容量計算は実装担当の自己確認であり、独立レビューは別途行う。
+
+### Stage Bまでの所有・再利用契約（Stage Cの差分は上記）
+
 - `DerivedBookSearch` 相当が不変 `SearchSnapshot` と base / delta の row index postings を所有する。
 - PDQ record 全体を別コピーせず、base の共有 owner へ MIH の `OnceLock` 等を加えない。
+- 2026-12 に BaseArray 自身を署名32byte配列と item_id/revision/quality の16byte配列へ分離した。
+  定常の行データは合計48byteのまま（配列ごとのBox headerは1個増える）。MIHは署名を複製せず、
+  距離計算・prefetch・初回訪問判定は署名配列のみを読み、visitorへ渡す直前だけmetadataを読む。
+  deltaの形とsimilar.baseのv1/48byteレコード・header・checksumは変更しない。
+  ファイル読込・compaction・SQLite読込はすべて直接SoAを構築する。BaseSearchRowsはBaseArrayの
+  公開名を共有し、COUNTで確保したBuilderへSQL行を直接詰め、snapshotへ所有権を移す。
+  全件AoS Vecとの一時併存はなく、同TX private baseも同じ経路を使う。SQLの行順・watermarkと
+  行ごと/終端の取消確認を維持する。Rust APIの旧recordsフィールドはlen/record/iterへ置き換える。
 - quality>0 の base を索引化し、superseded mask は quality0・削除を含む全置換へ適用する。
   delta は最終 Live かつ quality>0 だけを索引化する。
-- seen marks と scratch は worker 専有。待機 client・UI は snapshot や巨大配列を保持しない。
+- 2026-12 に marks を廃止。半径内の row だけ、署名から前の block の探索半径
+  （block 0 は2、他は1）に入っていなかったことを確認し、最初の訪問だけを報告する。
+  base / delta は別々に扱い、Stage Bではhit の列・順序を維持した（Stage Cの順序は上記）。待機 client・UI は snapshot や巨大配列を保持しない。
 - cache は派生検索1世代。旧 MIH を drop してから新世代を構築し、他機構が保持する base Arc も peak RAM に数える。
 - 同 store で `base_seq <= snapshot_seq <= TX_seq` の候補から `(base_seq, snapshot_seq)` 降順で選び、
   tie は既存 MIH を再利用する。base の Arc identity も照合する。
@@ -348,13 +465,17 @@ PDQ 256bit を16bit×16に分割する。1 block は距離2以内（137 bucket�
 独立UIレビューで試作と現SearchSnapshotを再照合した。実装前にSolが具体型/APIを提示し、次の条件を維持する。
 同一BaseArrayのArc identityなら完成base postingsを保持し、新snapshot/mask/delta postingsへ更新する。
 同じseqでも異なるArcのrow index互換を仮定しない。世代順位はsnapshot_for_book_readへ委譲する。
-queryは全candidate Vec→全hit Vecを必須にせず、row重複排除後に全256bit距離を検証してvisitor/bounded chunkへ渡す。
+queryは全candidate Vec→全hit Vecを必須にせず、全256bit距離→superseded確認→署名による初回訪問判定の後にvisitor/bounded chunkへ渡す。
+2026-12 の marks 廃止時（Stage B）は16bit×16とbucketの訪問順を維持した（Stage Cで上記記述子・順序へ変更）。距離は4個のu64のXOR/count_onesを共有し、
+MIHは照会ごとにCPUのPOPCNTを判定して専用走査へ分岐する。未対応CPUは汎用走査を使い、全体のCPU要件は変えない。
+bucket内の8件先の署名をchecked lookup経由でprefetchする（距離は1定数、性能効果は設計担当のベンチで確認）。
 完走、用途上の途中終了、取消/失敗を区別する。commonは同TXで有効な異なる9冊を確認した後だけ途中終了できる。
 候補発見の本別count3飽和は他候補の走査を打ち切る理由にならず、alignment列挙には流用しない。
-取消点はbucket計数/prefix sum/postings充填/巨大bucket/seen世代wrapのclear内部にも置く。
-wrap clear途中で取消されても、次queryで未消去の古いmarkと世代が一致してhitを欠落させない。
+取消点はbucket計数/prefix sum/postings充填/巨大bucket内部と各query bucketに置く。
+2026-12 に marks と scratch および世代wrap clearを廃止したため、query取消で次queryに持ち越す訪問状態はない。
+取消後の次queryでもbase/deltaのhitに欠落・重複がないことを回帰対象とする。
 未完成indexは公開せず破棄し、同baseの完成postingsは保持する。別baseなら旧cacheをbuild右辺評価前にdropする。
-旧delta/新delta、counts/cursors、marks、他ownerの旧base Arc、新snapshotをpeakへ含める。
+旧delta/新delta、counts/cursors、他ownerの旧base Arc、新snapshotをpeakへ含める（marksは2026-12に廃止、Stage Cのcounts/cursorsは1本の表を兼用し、旧deltaは新構築前にdrop）。
 row indexとposting offsetの範囲はcheckedで扱う。この境界監査は製品kernelの実装・測定完了を意味しない。
 具体型は新similar_book_mih.rsのworker-local BookMihRuntimeとする。base/derivedの2Option案は、
 derived-only不正状態を許すため撤回し、MihCacheState::{Empty,BaseOnly,Ready{base,derived}}へ統合した。
@@ -528,6 +649,11 @@ Rareは全flush込みのExhaustedだけで確定する。error/取消/incomplete
 候補署名は先にorigin memoを参照し、未登録だけlocalへ保存する。総保持はO(U_origin + max U_candidate)、各Rare最大8冊。
 候補間で再登場するcandidate-only署名の再計算は許容し、同TX・完成memoだけを使う正確性は保つ。時間への影響は実測対象。
 この境界はB実装担当の現案にあり、新独立Solが2026-09-08に確認した。全候補の署名memoを要求終端まで累積しない。
+以上のcandidate-only memoの保持期間・上界は当時の記録であり、2026-12のStage Aで置き換えた。
+現在はorigin memoを先に参照し、そこにない候補署名のcommon判定だけを照会全体で1つの
+`HashMap<[u8; 32], bool>`に保持する。候補ごとの分類終了では破棄せず、照会終了時に破棄する。
+候補専用boolメモの件数は保持された候補の総ページ数以下で、候補ページ予算により抑えられる。
+総保持の上界はO(U_origin + 保持された候補の総ページ数)であり、Rareの箱を全候補分保持する形ではない。
 同レビューで別の保持経路を検出した。旧ZIP順のeffective_zip_ordersが触れた全冊分累積するため、Bで完成mapのordinal総数に上限を設ける。
 具体予算は131,072 ordinalsかつ64 entries、FIFO退役とする。None/emptyもweight=max(1,len)で数え、長いcontainer keyの本数も制限する。
 単独上限超のmapは使用中だけ保持し、cache上限と最大1冊の一時領域を区別する。1万頁×8冊のRareは予算内に収まる。

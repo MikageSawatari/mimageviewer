@@ -59,6 +59,8 @@ pub struct DepthParallaxSettings {
     pub shape_depth: bool,
     /// Panel presentation preference, independent of rendering and export.
     pub panel_collapsed: bool,
+    /// Saved visibility preference; starting or ending 3D does not change it.
+    pub panel_hidden: bool,
 }
 impl Default for DepthParallaxSettings {
     fn default() -> Self {
@@ -69,6 +71,7 @@ impl Default for DepthParallaxSettings {
             focus: 0.5,
             shape_depth: true,
             panel_collapsed: false,
+            panel_hidden: false,
         }
     }
 }
@@ -339,7 +342,6 @@ pub(crate) struct DepthSettled {
 
 pub(crate) struct DepthViewState {
     pub context: ViewerContextId,
-    pub panel_visible: bool,
     pub started_at: Instant,
     // Continuous pending presentation only; readiness/cancellation still belongs to source.
     pub wait_started_at: Instant,
@@ -365,7 +367,6 @@ impl DepthViewState {
         let now = Instant::now();
         Self {
             context,
-            panel_visible: true,
             started_at: now,
             wait_started_at: now,
             mouse: MouseFollow::default(),
@@ -414,6 +415,7 @@ impl DepthViewState {
         self.wait_reason = reason;
         self.clear_slot();
     }
+    #[cfg(test)]
     pub(crate) fn select_source(
         &mut self,
         device: &wgpu::Device,
@@ -918,6 +920,29 @@ mod tests {
     }
 
     #[test]
+    fn depth_panel_hidden_defaults_for_old_json_and_roundtrips_independently() {
+        // Released settings may contain the collapse preference but no visibility field.
+        for collapsed in [false, true] {
+            let old = serde_json::json!({"panel_collapsed": collapsed});
+            let mut settings: DepthParallaxSettings = serde_json::from_value(old).unwrap();
+            assert!(!settings.panel_hidden);
+            assert_eq!(settings.panel_collapsed, collapsed);
+            for hidden in [true, false] {
+                settings.panel_hidden = hidden;
+                settings.normalize();
+                let json = serde_json::to_string(&settings).unwrap();
+                let restored: DepthParallaxSettings = serde_json::from_str(&json).unwrap();
+                assert_eq!(restored, settings);
+                assert_eq!(restored.panel_collapsed, collapsed);
+            }
+        }
+        // Serde's permissive field policy is also required for forward compatibility.
+        let settings: DepthParallaxSettings =
+            serde_json::from_str(r#"{"future_panel_field":true}"#).unwrap();
+        assert!(!settings.panel_hidden);
+    }
+
+    #[test]
     fn settings_normalize_nonfinite_and_unknown() {
         let mut settings = DepthParallaxSettings {
             motion: MotionKind::Unknown,
@@ -926,6 +951,7 @@ mod tests {
             focus: -1.,
             shape_depth: true,
             panel_collapsed: false,
+            panel_hidden: false,
         };
         settings.normalize();
         assert_eq!(settings.strength, 0.02);

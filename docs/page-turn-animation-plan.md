@@ -1269,7 +1269,7 @@ show/reuseするviewport identity/placement、embedded判定、IME/input owner�
 | A. 終了入力 | 同じviewport/contextの既存input owner/IME/modal/popups/submode規則でEsc/FsClose/BS、native `close_requested`、HUD ×を解決。結果はframe-localな`ExitViewer` / `OwnedElsewhere` / `Continue`。closeは既存close/親一覧復帰経路へ一回渡し、continuationを退役 | pageを替える、page-bound B/rotation等を先に実行する、既存ownerを無視してEscを奪う |
 | B. 継続commit | Continueの場合だけ前frame以前のmatching canonical flat receiptを採用通知し、旧sequenceを完了。Completingの一件を一度取り出し、元operation IDで既存navigation handlerへ渡す。frame Nでflat採用ならcommitはN+1以降、instant・一操作予算を消費 | 同frame replayで再commit、close解決前の次load/history/sequence、fresh keyより先にcloseまで消費する |
 | C. 捕捉 | commit後のcurrent source idx、PresentationStep/slice、composition/unit token、spread pair/occurrence、page-dependent load decisionを捕捉し、通常prepareを一回行って`FsFrameState`、HUD page_infos/selection、描画materialを作る | A以前に作った`fs_idx`/pair/stateを再使用、古いstateへ一部fieldだけpatchする |
-| D. 通常入力/描画 | root/viewportの残りのpage-bound shortcutはCのsnapshotを使う。Bはこの新sourceに一回追加。描画/receiptも同じsnapshotから作る。追加navigationはR5の既存一操作予算/dropに従う | Bと画面番号が違う、snapshot作成後にcontinuationだけ割り込む、rootとviewportで同じキーを二回処理する |
+| D. 通常入力/描画 | viewport の残りの page-bound shortcut と描画/receipt は C の snapshot を使う。§1.897 の ROOT の D は描画後の ROOT pass で現在の source に処理し、結果の描画は次のフレーム。全画面が終了・移動を受け付けたフレームは ROOT の D を省く | Bと画面番号が違う、snapshot作成後にcontinuationだけ割り込む、rootとviewportで同じキーを二回処理する |
 
 Aの終了判定用に必要なcurrent item kind/モード/ownershipの参照は短命のguard入力とする。
 それをCの描画snapshotの代わりに使わず、commitによって媒体/idxが変わればCは正本から全部作る。
@@ -1281,23 +1281,20 @@ modalの背面dispatch/自動resume worker/新操作queue/周期repaintを作ら
 #### rootとF12の接続、HUD ×の実interaction
 
 - embeddedはroot wrapperの既存委譲を維持し、そのmain ctxのviewport body入口でA〜Dを一回実行する。
-- 専用fullscreenへ配送されるroot入力は、継続可能なCompletingがあるframeでは**page-bound handlerをまだ呼ばず**、
-  そのframeのroot入力をowning viewportのframe入口へ渡す。root wrapperは従来どおりgrid shortcutを抑止する。
-  frame-localなinput参照/解決済みactionは同じframe内だけ使い、Bへold idxを付けず、raw keyを次frameへ再配送しない。
-  owning viewportのAがroot由来の終了入力とviewport自身の終了入力を集めてからBを行い、Dで許可されたroot handlerの残りを新snapshotで処理する。
-  したがってrootでB、viewportで×が同frameでも×が先で、次targetのload/ブックマークを作らない。
+- 専用 fullscreen への ROOT の入力 (§1.897): 共有 Context の clone を子 pass に運ぶ旧 ingress は撤去した。
+  ROOT pass の入力の段で専用の終了キーを先に処理し (A)、全画面の pass の後に残りを同じ ROOT handler で処理する (D)。
+  共有の終了の操作とメディアの終了は D の通常の優先順に任せる。全画面の描画は footer まで含めた受付を
+  `FullscreenViewerPassOutcome` で返す。終了・経路変更・移動の受付時、および宛先の不一致・描画無しの場合は D を省く。
+  演出中に入力の段へ入ったフレームは、A・D の結果に関わらず D の位置の直後で ROOT の残りの押下を排出する
+  (テキスト入力・モーダルを除外。native と egui の離し・文字・意味の event は保持)。結果は次のフレームへ描画する (利用者了承済み)。
+  × と ROOT の B が同じフレームなら終了が先。型・固定キーの一覧・S1'・回帰の正本は [§1.897 設計](page-turn-root-keys-897-plan.md)。
 - F12はmountされたreaderのviewport入口で同じA〜Dを実行する。現在root→detachedを拒否するroutingは変えず、
   main/root入力を兄弟F12へ渡さない。root/viewport/gamepadのcontinuationはその配送先contextのCompletingだけから消費する。
 
-このframe-local ingressはCompletingと別のnavigation待機ownerではなく、通常入力を**処理する場所を同frameの入口へ合わせる**ための引数。
-rootの全shortcutに新しい永続queueを作らない。continuationがない/OFFの入力admission・順序・仕事量は既存どおりで、
-描画precomputeの一回を移すだけとする。処理を二回呼んで古い副作用を取り消す案は不採用。
-具体的には`app.rs:91666`のroot handler結果をframe-localなtyped result（handledと必要なroot input参照/配送binding）として受け、
-`update_frame`のstackから同frameの`render_fullscreen_viewport`へ渡す。handledは既存の
-`reconcile_fullscreen_after_main_focus`/grid抑止に渡す同じ意味を保ち、委譲を「未処理root」と誤って扱わない。
-frame終了時に使われなかったingressは捨て、Appに永続pending root fieldを足さない。
-F12の`with_window_viewer_context`描画にも入口を置き、ingressの配送bindingに一致しないmountへ渡さない。
-このcall-chain変更とroot handlerの既存回帰はR6-bの所有範囲に含める。
+§1.897 の ROOT の値と全画面の結果は update の stack で同じフレームだけ生き、App に永続 pending を足さない。
+`handled` は既存の `reconcile_fullscreen_after_main_focus` とグリッド抑止へ渡す。ROOT の終了キーは通常時と同じ入力の段で解決し、
+D は `handle_fullscreen_root_key_input_staged(..., AfterViewer)` を使う。段階の違いは A で観測済みの `page_turn_pre_draw` を省くことだけ。
+F12 の描画入口は ROOT 入力を受けず、戻り値を捨てる従来の wrapper を保つ。実装と検証の状況は §1.897 の正本に記録する。
 
 HUD ×は前frame rectへの生pointer hit-testで代用しない。
 既存hover/lock/suppressionとtop-barのgeometry/IDを共用し、**現在frameの実widget interactionをAで一回解決**する。
@@ -1647,6 +1644,9 @@ prepareはnormal pipelineの一回のみ、projection recipe/canonical unitsはo
 
 部分leaf receiptは頁ごとの初出だけを証明し、fs ready/navigation完了の証拠に使わない。
 incomingの各実頁は面積5%以上・connected short edge 8pt以上で`first_visible`を一回記録する。
+canonical flat の診断は採用された receipt の面積 > 0 と event mask の積で各頁の初出を判定する (§1.749、2026-12-05 対応・未取り込み・実行確認待ち)。
+取消着地では、その提出で全実頁が見えた場合だけ `fully_visible` / `canonical_visible` を記録する。正常完走の `finish` / `fully_visible` は従来どおり。
+可視性の ledger は診断専用で、面積 0 を含む flat の採用・navigation 解放とは分ける。実行確認は設計担当が行う。
 全実頁のcanonical flatのaccepted receiptが後のowning frameで確認されて初めて旧sequenceを完了する。
 割込みはcontext所有の`Completing { incoming, flat receipt, one resolved continuation }`へ移り、outgoing effect pinを退役する。
 終了入力→continuation commit→fresh page/composition/frame snapshotの共通境界をroot/F12で通す。

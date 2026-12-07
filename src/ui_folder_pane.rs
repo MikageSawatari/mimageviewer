@@ -301,15 +301,20 @@ fn draw_folder_pane_row(
         ui.set_height(row_height);
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.add_space(row.depth as f32 * FOLDER_PANE_INDENT_WIDTH);
-        let arrow = if row.expanded || row.has_children_or_unknown {
-            if row.expanded { "▼" } else { "▶" }
+        let arrow_size = egui::vec2(FOLDER_PANE_ARROW_WIDTH, row_height);
+        let arrow_resp = if row.expanded || row.has_children_or_unknown {
+            let arrow = if row.expanded { "▼" } else { "▶" };
+            ui.add_sized(
+                arrow_size,
+                egui::Button::new(egui::RichText::new(arrow).size(16.0).strong()).frame(false),
+            )
         } else {
-            " "
+            // Retain the same sized child scope and label position without an
+            // empty, focusable disclosure button for a confirmed leaf.
+            ui.add_sized(arrow_size, |ui: &mut egui::Ui| {
+                ui.allocate_response(arrow_size, egui::Sense::hover())
+            })
         };
-        let arrow_resp = ui.add_sized(
-            egui::vec2(FOLDER_PANE_ARROW_WIDTH, row_height),
-            egui::Button::new(egui::RichText::new(arrow).size(16.0).strong()).frame(false),
-        );
 
         let label = folder_pane::folder_label(&row.path);
         let mut text = egui::RichText::new(label);
@@ -770,7 +775,14 @@ impl App {
                                 arrow_rect: display
                                     .rows
                                     .iter()
-                                    .any(|row| row.arrow_rect.contains(pos)),
+                                    .any(|row| {
+                                        row.arrow_rect.contains(pos)
+                                            // An inert leaf column must still terminate a
+                                            // preceding name click instead of continuing it.
+                                            || (!row.arrow_rect.is_positive()
+                                                && row.row_rect.contains(pos)
+                                                && pos.x < row.row_rect.left() + FOLDER_PANE_ARROW_WIDTH)
+                                    }),
                             },
                             widget,
                             diagnostic,
@@ -1405,7 +1417,14 @@ impl App {
         {
             scroll = scroll.vertical_scroll_offset(offset);
         }
+        let mut probe_window = Vec::new();
         let mut output = scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
+            // Only the viewport range owns probe demand. Extra AccessKit/focus
+            // rows below may be drawn while outside that range.
+            probe_window = range
+                .clone()
+                .map(|index| crate::path_key::normalize_keep_drive(&rows[index].path))
+                .collect();
             let mut cursor_revealed = false;
             ui.set_width(ui.available_width());
             let content_origin = ui.max_rect().top() - range.start as f32 * pitch;
@@ -1557,6 +1576,9 @@ impl App {
             }
             cursor_revealed
         });
+        if self.folder_pane.set_probe_window(probe_window) {
+            ui.ctx().request_repaint();
+        }
         register_folder_pane_tooltip_ids(ui.ctx(), &row_ids, ui.layer_id());
         for widget in &mut label_widgets {
             widget.row_rect = widget.row_rect.intersect(output.inner_rect);
@@ -1619,7 +1641,7 @@ impl App {
             self.folder_pane.cursor_scroll = FolderPaneCursorScroll::Idle;
         } else if self.folder_pane.cursor_scroll == FolderPaneCursorScroll::Idle {
             self.folder_pane.cursor_scroll = if cursor_drawn {
-                if self.folder_pane.has_pending() {
+                if self.folder_pane.has_demand_pending() {
                     FolderPaneCursorScroll::FollowingRefresh
                 } else {
                     FolderPaneCursorScroll::Idle
@@ -1770,12 +1792,14 @@ pub fn draw_folder_pane_location_snapshot_fixture(ui: &mut egui::Ui) {
 
 #[doc(hidden)]
 pub fn draw_folder_pane_refresh_snapshot_fixture(ui: &mut egui::Ui) {
-    for (name, expanded, loading, error) in [
-        ("空フォルダ（展開中）", true, false, None),
-        ("空フォルダ（折りたたみ後）", false, false, None),
-        ("再確認中・前の表示を保持", true, true, None),
+    for (name, expanded, has_children_or_unknown, loading, error) in [
+        ("空フォルダ（展開中）", true, false, false, None),
+        ("空フォルダ（折りたたみ後）", false, false, false, None),
+        ("未確認・子あり（折りたたみ）", false, true, false, None),
+        ("再確認中・前の表示を保持", true, true, true, None),
         (
             "列挙失敗・前の表示を保持",
+            true,
             true,
             false,
             Some("列挙に失敗しました".into()),
@@ -1788,7 +1812,7 @@ pub fn draw_folder_pane_refresh_snapshot_fixture(ui: &mut egui::Ui) {
                 depth: 0,
                 expanded,
                 loading,
-                has_children_or_unknown: true,
+                has_children_or_unknown,
                 is_active: false,
                 is_cursor: false,
                 error,
@@ -1810,6 +1834,104 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     #[test]
+    fn virtual_tree_leaf_disclosure_space_is_not_a_button_or_focus_target() {
+        let mut test = VirtualTreeTest::new(3);
+        test.settle();
+        let target = test.paths[0].clone();
+        let old_label = test.row(&target).label;
+        let old_label_rect = test.row(&target).label_rect;
+        let old_row_rect = test.row(&target).row_rect;
+        let old_arrow_rect = test.row(&target).arrow_rect;
+        assert!(old_arrow_rect.is_positive());
+
+        test.app
+            .folder_pane
+            .test_seed_listing(&target, vec![], false);
+        test.frame(vec![]);
+        let arrow = test.row(&target).arrow;
+        assert!(!test.row(&target).arrow_rect.is_positive());
+        assert_eq!(test.row(&target).label, old_label);
+        assert_eq!(test.row(&target).label_rect, old_label_rect);
+        assert_eq!(test.row(&target).row_rect, old_row_rect);
+        let empty_rect = test.ctx.viewport(|viewport| {
+            let widgets = &viewport.prev_pass.widgets;
+            let empty = widgets.get(arrow).expect("leaf column allocation");
+            assert_eq!(empty.sense, egui::Sense::hover());
+            assert!(!empty.sense.is_focusable());
+            assert!(!empty.sense.interactive());
+            assert!(
+                widgets
+                    .info(arrow)
+                    .is_none_or(|info| info.role != egui::Role::Button)
+            );
+            empty.rect
+        });
+        assert_eq!(empty_rect, old_arrow_rect);
+        test.frame(vec![VirtualTreeTest::action(
+            arrow,
+            egui::accesskit::Action::Focus,
+        )]);
+        assert_ne!(test.ctx.memory(|memory| memory.focused()), Some(arrow));
+
+        test.click(empty_rect.center(), egui::PointerButton::Primary);
+        assert!(test.navigation.is_none());
+        assert!(
+            !test
+                .app
+                .folder_pane
+                .visible_rows()
+                .iter()
+                .find(|row| row.path == target)
+                .unwrap()
+                .expanded
+        );
+        assert!(!test.ctx.read_response(arrow).unwrap().clicked());
+
+        // A nearby name click followed by a blank-column click remains inert.
+        let name_pos = egui::pos2(old_label_rect.left() + 0.1, old_label_rect.center().y);
+        let empty_pos = egui::pos2(empty_rect.right() - 0.1, empty_rect.center().y);
+        assert!(name_pos.distance(empty_pos) < 6.0);
+        test.click(name_pos, egui::PointerButton::Primary);
+        assert_eq!(
+            test.navigation,
+            Some(FolderPaneActivation::Open(target.clone()))
+        );
+        test.click(empty_pos, egui::PointerButton::Primary);
+        assert!(test.navigation.is_none());
+        assert!(
+            !test
+                .app
+                .folder_pane
+                .visible_rows()
+                .iter()
+                .find(|row| row.path == target)
+                .unwrap()
+                .expanded
+        );
+
+        test.click(empty_rect.center(), egui::PointerButton::Secondary);
+        assert_eq!(
+            test.ctx
+                .data(|data| data.get_temp::<FolderPanePasteMenu>(folder_pane_paste_menu_id()))
+                .unwrap()
+                .path,
+            target
+        );
+        close_folder_pane_paste_menu(&test.ctx);
+        test.click(name_pos, egui::PointerButton::Primary);
+        test.click(name_pos, egui::PointerButton::Primary);
+        assert!(
+            test.app
+                .folder_pane
+                .visible_rows()
+                .iter()
+                .find(|row| row.path == target)
+                .unwrap()
+                .expanded
+        );
+    }
+
+    #[test]
     fn actual_folder_pane_empty_branch_can_collapse_and_mouse_reexpand_after_external_add() {
         use std::{cell::RefCell, rc::Rc};
         let app = Rc::new(RefCell::new(crate::app::setup_app_for_test()));
@@ -1824,6 +1946,7 @@ mod tests {
         std::fs::create_dir_all(&branch).unwrap();
         *app.borrow_mut().folder_pane =
             folder_pane::FolderPaneState::test_tree(&root, vec![branch.clone()]);
+        app.borrow_mut().folder_pane.test_scan_subtree(root.clone());
         app.borrow_mut()
             .folder_pane
             .test_seed_listing(&branch, vec![], true);
@@ -1831,6 +1954,8 @@ mod tests {
         let mut fonts = false;
         let mut h = crate::test_ui::builder()
             .with_size(egui::vec2(480.0, 300.0))
+            // Each queued hover/press/release is a separate harness frame.
+            .with_step_dt(1.0 / 60.0)
             .build_ui(move |ui| {
                 if !fonts {
                     crate::ui_fonts::configure_fonts(ui.ctx());
@@ -1855,6 +1980,8 @@ mod tests {
             .expect("expanded empty disclosure")
             .click();
         h.run_steps(2);
+        app.borrow_mut().folder_pane.test_settle();
+        h.run_steps(2);
         assert!(
             !app.borrow()
                 .folder_pane
@@ -1864,14 +1991,54 @@ mod tests {
                 .unwrap()
                 .expanded
         );
+        let closed = app
+            .borrow()
+            .folder_pane
+            .visible_rows()
+            .into_iter()
+            .find(|row| row.path == branch)
+            .unwrap();
+        assert!(!closed.has_children_or_unknown);
+        assert!(
+            !app.borrow()
+                .folder_pane
+                .label_display
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .find(|row| row.path == branch)
+                .unwrap()
+                .arrow_rect
+                .is_positive()
+        );
         std::fs::create_dir(branch.join("new")).unwrap();
-        h.get_by_label("▶").click();
+        // A confirmed leaf has no arrow hit target, but its name remains a
+        // disclosure entry point after external children have appeared.
+        h.get_by_label("empty").click();
+        h.run_steps(1);
+        h.get_by_label("empty").click();
         h.run_steps(2);
+        assert!(
+            app.borrow()
+                .folder_pane
+                .visible_rows()
+                .iter()
+                .any(|row| { row.path == branch && row.expanded && row.loading }),
+            "double click must demand a new listing despite the old empty cache"
+        );
         app.borrow_mut().folder_pane.test_settle();
         h.run_steps(2);
         assert_eq!(
             app.borrow().folder_pane.test_children(&branch),
             vec![branch.join("new")]
+        );
+        assert!(
+            app.borrow()
+                .folder_pane
+                .visible_rows()
+                .iter()
+                .any(|row| { row.path == branch.join("new") })
         );
     }
 
@@ -1971,10 +2138,6 @@ mod tests {
         };
         // AccessKit clips partly visible labels. Use the real allocation rectangles,
         // including the portion above the viewport, for the path anchor assertion.
-        let viewport = h
-            .ctx
-            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("folder_pane_test_viewport")))
-            .unwrap();
         let anchor = app
             .borrow()
             .folder_pane
@@ -2298,6 +2461,69 @@ mod tests {
     }
 
     #[test]
+    fn virtual_tree_new_probe_window_requests_another_render_pass() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let mut test = VirtualTreeTest::new(60);
+        for _ in 0..8 {
+            test.frame(vec![]);
+        }
+        let repaint_requests = Arc::new(AtomicUsize::new(0));
+        let requests = repaint_requests.clone();
+        test.ctx.set_request_repaint_callback(move |request| {
+            if request.delay.is_zero() {
+                requests.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        test.app.folder_pane.set_probe_window(Vec::new());
+        assert!(test.app.folder_pane.test_probe_paths().is_empty());
+        test.frame(vec![]);
+        assert!(!test.app.folder_pane.test_probe_paths().is_empty());
+        assert!(
+            repaint_requests.load(Ordering::Relaxed) > 0,
+            "new probes must schedule the next pass that starts their workers"
+        );
+        assert_eq!(
+            test.ctx.miv_requested_repaint_delay(),
+            Some(std::time::Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn virtual_tree_lifecycle_clears_probes_and_rebuilds_the_drawing_window() {
+        for transition in ["suspend", "drive", "reload"] {
+            let mut test = VirtualTreeTest::new(60);
+            test.frame(vec![]);
+            assert!(!test.app.folder_pane.test_probe_paths().is_empty());
+            match transition {
+                "suspend" => test.app.folder_pane.suspend_display(),
+                "drive" => test.app.folder_pane.select_drive(test.root.clone()),
+                "reload" => test
+                    .app
+                    .folder_pane
+                    .reload_for_active(None, FolderPaneListingOptions::default()),
+                _ => unreachable!(),
+            }
+            assert!(
+                test.app.folder_pane.test_probe_window().is_empty(),
+                "{transition}"
+            );
+            assert!(
+                test.app.folder_pane.test_probe_paths().is_empty(),
+                "{transition}"
+            );
+            test.app.folder_pane.resume_display();
+            test.frame(vec![]);
+            assert!(
+                !test.app.folder_pane.test_probe_window().is_empty(),
+                "{transition}"
+            );
+        }
+    }
+
+    #[test]
     fn virtual_tree_draw_and_accesskit_counts_are_bounded_on_first_pass() {
         let mut counts = vec![];
         for count in [1000, 6000] {
@@ -2572,6 +2798,25 @@ mod tests {
             "the focused row must be an off-screen extra, not a visible row"
         );
         test.assert_bound(1);
+        let probe_window = test.app.folder_pane.test_probe_window();
+        assert!(
+            !probe_window.contains(&crate::path_key::normalize_keep_drive(&target)),
+            "offscreen focus/accessibility draw must not request a probe"
+        );
+        let logical = test.app.folder_pane.visible_rows();
+        let indices: Vec<_> = probe_window
+            .iter()
+            .map(|key| {
+                logical
+                    .iter()
+                    .position(|row| crate::path_key::normalize_keep_drive(&row.path) == *key)
+                    .unwrap()
+            })
+            .collect();
+        assert!(
+            indices.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "probe window preserves the contiguous show_rows range in display order"
+        );
 
         // Structural cost contract: extra-row resolution accepts only keys and
         // the prebuilt index, iterates the requests, and cannot normalize paths

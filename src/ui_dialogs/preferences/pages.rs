@@ -173,7 +173,7 @@ pub(super) fn draw_app_icon_color_setting(
 #[cfg(test)]
 mod app_icon_color_tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn app_icon_color_samples_keep_one_small_texture_per_context() {
@@ -1630,6 +1630,13 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
         });
         ui.small("表表紙の側はこの綴じ方向で判定します。手動で指定した範囲を優先し、判定できない表紙は全体を表示します。");
         ui.small("写真のように見える表紙は切りません。画像フォルダの本は、表紙が変わったときに判定し直します。");
+    });
+    anchored(ui, state, "thumbnail/show-image-names", |ui, state| {
+        ui.checkbox(
+            &mut state.settings.thumb_show_image_names,
+            "画像のファイル名を表示する",
+        );
+        ui.small("画像 (書庫の中の画像を含む) のサムネイルの下にもファイル名を表示します。文字サイズ・行数・表示幅の設定がそのまま効きます。");
     });
     anchored(ui, state, "thumbnail/name-font-scale", |ui, state| {
         ui.horizontal_wrapped(|ui| {
@@ -11656,7 +11663,35 @@ fn draw_fullscreen_n_scroll_wrap_step_setting(ui: &mut egui::Ui, settings: &mut 
     ui.small("N 字では次の列へ、Z 字では次の段へ移るときの量です。100% は表示領域 1 つ分で、端に近いときは残りの分だけ動きます。");
 }
 
+pub(super) fn draw_top_bar_name_display_setting(
+    ui: &mut egui::Ui,
+    value: &mut crate::settings::TopBarNameDisplay,
+) {
+    let combo_width = ui.available_width().min(260.0);
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label("上部バーの名前表示");
+        egui::ComboBox::from_id_salt("top_bar_name_display")
+            .selected_text(value.label())
+            .width(combo_width)
+            .wrap_mode(egui::TextWrapMode::Truncate)
+            .show_ui(ui, |ui| {
+                for &mode in crate::settings::TopBarNameDisplay::all() {
+                    ui.selectable_value(value, mode, mode.label());
+                }
+            })
+            .response
+            .labelled_by(label.id);
+    });
+    ui.small("画像・本の上部バーに適用します。");
+    ui.small("どの設定でも、名前にマウスを重ねるとフルパスを表示します。");
+    ui.small("固定・切り離し後の窓は、ファイル名の表示のままです。");
+}
+
 pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    anchored(ui, state, "spread/top-bar-name-display", |ui, state| {
+        draw_top_bar_name_display_setting(ui, &mut state.settings.top_bar_name_display);
+    });
+    ui.add_space(8.0);
     anchored(ui, state, "spread/chrome-suppression", |ui, state| {
         crate::ui_helpers::draw_fullscreen_chrome_suppression_setting(
             ui,
@@ -13650,7 +13685,7 @@ mod ai_model_info_tests {
     use crate::ai::runtime::directml::{
         AdapterDisplay, AdapterDisplayState, AdapterKind, RegistrationRoute,
     };
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn backend_page_uses_injected_starter_and_defaults_to_no_probe_in_ui_tests() {

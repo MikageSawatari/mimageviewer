@@ -303,18 +303,6 @@ pub(crate) fn project_document_composition(
     )
 }
 
-/// Only a preparation worker may wait here. The UI receives one completed result.
-pub(crate) fn read_composition_worker(
-    service: &crate::book_composition::BookCompositionService,
-    scope: crate::book_scope::BookScopeKey,
-    domain: crate::book_composition::PageDomain,
-) -> Result<crate::book_composition::CompositionPrepareReply, String> {
-    service
-        .prepare(scope, domain)
-        .recv()
-        .map_err(|error| error.to_string())
-}
-
 /// `None` preserves the legacy child-first order (Remote normal list and rating history).
 /// Other surfaces retain their existing configured category placement.
 pub(crate) fn materialize_archive_level(
@@ -892,18 +880,21 @@ impl ProjectionRecipe {
         settings: &crate::settings::Settings,
         path: &Path,
         logical: &Path,
+        source_kind: super::PhysicalSourceKind,
         items: &[GridItem],
     ) -> Self {
-        if !super::physical_page_order_locked(settings, path, items)
+        if !super::physical_page_order_locked(settings, path, source_kind, items)
             || items
                 .iter()
                 .any(|item| matches!(item, GridItem::Video(_) | GridItem::Audio(_)))
         {
             return Self::OrdinaryList;
         }
-        let scope = if crate::folder_tree::is_paged_document_path(logical) {
+        let scope = if source_kind != super::PhysicalSourceKind::Directory
+            && crate::folder_tree::is_paged_document_path(logical)
+        {
             BookScope::Document(logical.to_path_buf())
-        } else if crate::folder_tree::is_open_as_container(path) {
+        } else if source_kind.is_container(path) {
             BookScope::Archive {
                 logical_root: logical.to_path_buf(),
                 prefix: Vec::new(),
@@ -1130,34 +1121,112 @@ mod tests {
     }
 
     #[test]
+    fn physical_extension_named_directories_use_folder_scope_418() {
+        let mut settings = crate::settings::Settings::default();
+        for auto_book in [false, true] {
+            settings.auto_fullscreen_zip_pdf = true;
+            settings.auto_fullscreen_image_folders = auto_book;
+            for name in ["plain", "a.zip", "a.cbz", "a.pdf", "a.epub", "a.rar"] {
+                let path = Path::new("C:/source").join(name);
+                let rows = [GridItem::Image(path.join("01.png"))];
+                let recipe = ProjectionRecipe::for_physical(
+                    &settings,
+                    &path,
+                    &path,
+                    crate::app::PhysicalSourceKind::Directory,
+                    &rows,
+                );
+                assert_eq!(
+                    recipe,
+                    if auto_book {
+                        ProjectionRecipe::Book(BookScope::ImageFolder(path.clone()))
+                    } else {
+                        ProjectionRecipe::OrdinaryList
+                    }
+                );
+            }
+        }
+        for name in ["a.zip", "a.pdf", "a.epub"] {
+            let path = Path::new("C:/source").join(name);
+            assert!(super::super::physical_page_order_locked(
+                &settings,
+                &path,
+                super::super::PhysicalSourceKind::ContainerFile,
+                &[]
+            ));
+            let recipe = ProjectionRecipe::for_physical(
+                &settings,
+                &path,
+                &path,
+                super::super::PhysicalSourceKind::ContainerFile,
+                &[],
+            );
+            assert!(matches!(
+                recipe,
+                ProjectionRecipe::Book(BookScope::Archive { .. } | BookScope::Document(_))
+            ));
+        }
+    }
+
+    #[test]
     fn g1_physical_classification_uses_accepted_policy_rows_and_keeps_mixed_ordinary() {
         let mut settings = crate::settings::Settings::default();
         let folder = Path::new("C:/images");
         let mut rows = vec![GridItem::Image(folder.join("02.jpg"))];
         assert_eq!(
-            ProjectionRecipe::for_physical(&settings, folder, folder, &rows),
+            ProjectionRecipe::for_physical(
+                &settings,
+                folder,
+                folder,
+                crate::app::PhysicalSourceKind::Directory,
+                &rows
+            ),
             ProjectionRecipe::OrdinaryList
         );
         settings.auto_fullscreen_zip_pdf = true;
         settings.auto_fullscreen_image_folders = true;
         assert_eq!(
-            ProjectionRecipe::for_physical(&settings, folder, folder, &rows),
+            ProjectionRecipe::for_physical(
+                &settings,
+                folder,
+                folder,
+                crate::app::PhysicalSourceKind::Directory,
+                &rows
+            ),
             ProjectionRecipe::Book(BookScope::ImageFolder(folder.to_owned()))
         );
         rows.push(GridItem::Video(folder.join("clip.mp4")));
         assert_eq!(
-            ProjectionRecipe::for_physical(&settings, folder, folder, &rows),
+            ProjectionRecipe::for_physical(
+                &settings,
+                folder,
+                folder,
+                crate::app::PhysicalSourceKind::Directory,
+                &rows
+            ),
             ProjectionRecipe::OrdinaryList
         );
         rows.pop(); // a policy-projected result can qualify, without reintroducing the excluded video
         assert!(matches!(
-            ProjectionRecipe::for_physical(&settings, folder, folder, &rows),
+            ProjectionRecipe::for_physical(
+                &settings,
+                folder,
+                folder,
+                crate::app::PhysicalSourceKind::Directory,
+                &rows
+            ),
             ProjectionRecipe::Book(_)
         ));
         let compiled = settings.books_root_path().join("compiled");
         settings.auto_fullscreen_zip_pdf = false;
         assert_eq!(
-            ProjectionRecipe::for_physical(&settings, &compiled, &compiled, &rows),
+            ProjectionRecipe::for_physical(
+                &settings,
+                &compiled,
+                &compiled,
+                crate::app::PhysicalSourceKind::Directory,
+                &rows
+            ),
             ProjectionRecipe::Book(BookScope::CompiledFolder(compiled))
         );
     }

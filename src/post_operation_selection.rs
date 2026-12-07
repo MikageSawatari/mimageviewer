@@ -220,6 +220,7 @@ impl PostOperationSelection {
     }
 
     /// 1 度でも選択を置いたか。まだなら自動再読込は従来どおり手を出さない。
+    #[cfg(test)]
     pub(crate) fn has_applied(&self) -> bool {
         !self.applied.is_empty()
     }

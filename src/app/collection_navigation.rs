@@ -440,7 +440,13 @@ pub(crate) enum PhysicalHistoryPreflightPayload {
     PdfPages(crate::pdf_loader::PdfEnumerateResult),
     PdfPasswordRequired,
     PdfOpenFailure(super::PdfOpenFailure),
-    ConvertibleArchive(crate::archive_converter::ArchiveImageSummary),
+    ConvertibleArchive(
+        #[expect(
+            dead_code,
+            reason = "Conversion lifecycle retains the preflight scan result; adoption currently matches only the outcome, pending separate handoff validation review"
+        )]
+        crate::archive_converter::ArchiveImageSummary,
+    ),
     ConvertiblePasswordRequired,
     RarOpen,
 }
@@ -505,7 +511,9 @@ impl Drop for PhysicalHistoryPreflight {
     }
 }
 
+#[cfg(test)]
 pub(crate) type CollectionHistoryChildPreflightPoll = PhysicalHistoryPreflightPoll;
+#[cfg(test)]
 pub(crate) type CollectionHistoryChildPreflightPayload = PhysicalHistoryPreflightPayload;
 
 fn physical_history_file_kind(extension: &str) -> Option<CollectionResolvedKind> {
@@ -768,6 +776,7 @@ impl CollectionNavigationPending {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn accumulate_manual(
         &mut self,
         delta: i32,
@@ -1702,6 +1711,7 @@ impl App {
                 super::MainHistoryOperation::Restore { route: None },
                 proof,
             )
+            .with_auto_aspect_navigation()
         });
         let request = CollectionNavigationRequest {
             origin,
@@ -1912,19 +1922,6 @@ impl App {
             false,
             wrap,
             page_landing,
-        )
-    }
-
-    pub(crate) fn start_collection_manual_display_unit_navigation(
-        &mut self,
-        ctx: &egui::Context,
-        fs_idx: usize,
-        delta: i32,
-        landing: ManualMediaNavigationLanding,
-        wrap: bool,
-    ) -> bool {
-        self.start_collection_manual_display_unit_navigation_with_landing(
-            ctx, fs_idx, delta, landing, wrap, None,
         )
     }
 
@@ -3875,7 +3872,7 @@ impl App {
             owner.take_page_edits(),
             owner.retained_edit_snapshot.clone(),
         );
-        self.apply_collection_grid_prepared_install(
+        self.apply_collection_grid_prepared_install_for_cause(
             CollectionGridPreparedInstall {
                 page_identity_index,
                 prepared: (*prepared).clone(),
@@ -3887,6 +3884,12 @@ impl App {
                 reuse_key,
             },
             previous,
+            match &request.origin.grid_source {
+                CollectionNavigationGridSource::PhysicalSource(_) => {
+                    super::AutoAspectResetCause::Navigation
+                }
+                CollectionNavigationGridSource::Root => super::AutoAspectResetCause::Reload,
+            },
         );
         if let (Some(new_idx), Some(player)) = (landing_origin_idx, preserved_player) {
             if self.fullscreen_idx == old_fs_idx {
@@ -6348,7 +6351,7 @@ mod tests {
             navigation_reuses_exact_presentation_without_full_prepare_and_pin_mutation_invalidates_it();
             external_page_write_prevents_retained_collection_navigation_reuse();
             external_edit_during_preflight_restarts_navigation_instead_of_ending_it();
-            physical_child_carries_reusable_thumbnail_payload_back_to_root();
+            auto_aspect_physical_child_carries_reusable_thumbnail_payload_back_to_root();
             navigation_root_reuses_only_when_thumbnail_sources_are_identical();
         });
     }
@@ -6938,7 +6941,7 @@ mod tests {
     }
 
     #[test]
-    fn physical_child_carries_reusable_thumbnail_payload_back_to_root() {
+    fn auto_aspect_physical_child_carries_reusable_thumbnail_payload_back_to_root() {
         let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("book");
@@ -7167,6 +7170,10 @@ mod tests {
                 Arc::clone(&child_presentation.page_identity_index),
             )));
         let target = prepared_target(&prepared.entries[1], CollectionResolvedKind::Folder);
+        app.auto_aspect.generation_started_at =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        let input = std::time::Instant::now();
+        app.last_input_at = Some(input);
         assert!(
             app.install_collection_navigation_root(
                 &mut return_request,
@@ -7176,6 +7183,10 @@ mod tests {
                 |_, _| {}
             )
             .is_some()
+        );
+        assert!(
+            app.auto_aspect.generation_started_at.unwrap() >= input,
+            "returning from a physical child must carry Navigation into the root reset"
         );
         assert_eq!(app.video_thumb_overrides.get("video-key"), Some(&sidecar));
         assert_eq!(app.folder_pin_map, folder_pins);

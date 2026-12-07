@@ -269,6 +269,7 @@ impl SmartFolderViewState {
         self.navigation_entries.get(index)
     }
 
+    #[cfg(test)]
     pub(crate) fn entry_at_offset(&self, forward: bool) -> Option<&Path> {
         self.navigation_entry_at_offset(forward)
             .map(|entry| entry.logical_path.as_path())
@@ -320,6 +321,7 @@ impl SmartFolderViewState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn refresh_folder_entries(&mut self, folder_entries: Vec<PathBuf>) -> bool {
         self.refresh_navigation_entries(
             folder_entries
@@ -406,6 +408,7 @@ pub(crate) struct ReadingHistoryBookReturn {
 }
 
 impl ReadingHistoryBookReturn {
+    #[cfg(test)]
     pub(crate) fn without_entrance(container: PathBuf) -> Self {
         let restore = TopLevelGridRestore::ReadingHistory(ReadingHistoryRootRestore::unavailable());
         let route = super::facet_navigation::FacetRoute::root(
@@ -1412,6 +1415,7 @@ impl TopLevelGridRestore {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn rating_stars(&self) -> Option<u8> {
         match self {
             Self::Rating(root) => Some(root.stars),
@@ -1552,8 +1556,7 @@ impl super::App {
             && self.zip_enumerate_pending.is_none()
             && self.pdf_enumerate_pending.is_none()
             && self.zip_nav.is_none()
-            // Empty document rows cannot distinguish an empty suffix-named
-            // directory; keep that name-based classification deferred to §1.418.
+            // The accepted recipe distinguishes empty documents from directories.
             && !(self.items.is_empty() && matches!(
                 self.projection_recipe,
                 super::book_materialization::ProjectionRecipe::Book(
@@ -1603,9 +1606,10 @@ impl super::App {
                         return;
                     }
                     if let Some(snapshot) = self.subfolder_expansion_snapshot.as_ref() {
-                        self.start_subfolder_expansion_scan_roots(
+                        self.start_subfolder_expansion_scan_roots_with_cause(
                             snapshot.root.clone(),
                             snapshot.roots.clone(),
+                            super::AutoAspectResetCause::Reload,
                         );
                     }
                 }
@@ -1632,7 +1636,11 @@ impl super::App {
                 }
                 TopLevelGridSurface::Snapshot => {}
                 TopLevelGridSurface::Collection(identity) => {
-                    self.open_collection_grid(identity.collection_id, None);
+                    self.open_collection_grid_for_cause(
+                        identity.collection_id,
+                        None,
+                        super::AutoAspectResetCause::Reload,
+                    );
                 }
             }
         }
@@ -1981,25 +1989,6 @@ impl TopLevelGridView {
         self.collection_navigation_pending.is_some()
     }
 
-    /// Only password phases have selected a physical book before the normal open handoff.
-    /// Earlier Collection preparation still has an unknown destination; inspecting its
-    /// receiver or treating every registered book as selected would change navigation.
-    pub(in crate::app) fn has_pending_collection_book_open(&self, root: &Path) -> bool {
-        use super::collection_navigation::CollectionNavigationPending;
-        match self.collection_navigation_pending.as_deref() {
-            Some(CollectionNavigationPending::AwaitingPdfPassword { target, .. }) => {
-                crate::path_key::physical_path_is_within(&target.source_path, root)
-            }
-            Some(CollectionNavigationPending::PdfPasswordPreflighting {
-                target, cancel, ..
-            }) => {
-                !cancel.load(std::sync::atomic::Ordering::Relaxed)
-                    && crate::path_key::physical_path_is_within(&target.source_path, root)
-            }
-            _ => false,
-        }
-    }
-
     #[cfg(test)]
     pub(in crate::app) fn collection_navigation_pending_for_test(
         &self,
@@ -2059,24 +2048,6 @@ impl TopLevelGridView {
         self.collection_navigation_pending
             .as_ref()
             .is_some_and(|pending| pending.accepts_outer(fullscreen))
-    }
-
-    pub(in crate::app) fn accumulate_collection_manual_navigation(
-        &mut self,
-        delta: i32,
-        landing: super::ManualMediaNavigationLanding,
-        still_only: bool,
-        display_unit_step: bool,
-        wrap: bool,
-    ) -> bool {
-        self.accumulate_collection_manual_navigation_with_landing(
-            delta,
-            landing,
-            still_only,
-            display_unit_step,
-            wrap,
-            None,
-        )
     }
 
     pub(in crate::app) fn accumulate_collection_manual_navigation_with_landing(
@@ -2170,16 +2141,6 @@ impl TopLevelGridView {
         &mut self,
     ) -> Option<super::smart_folder::SmartFolderSession> {
         self.smart_folder_session.take()
-    }
-
-    pub(crate) fn discard_smart_folder_session(&mut self, definition_id: uuid::Uuid) {
-        if self
-            .smart_folder_session
-            .as_ref()
-            .is_some_and(|session| session.definition_id() == definition_id)
-        {
-            self.smart_folder_session = None;
-        }
     }
 }
 

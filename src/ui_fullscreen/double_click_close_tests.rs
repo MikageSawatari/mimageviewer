@@ -7,6 +7,8 @@ mod scrub_907_tests;
 mod stall_919_tests;
 mod suppression_906_tests;
 mod timestamp_919_tests;
+#[cfg(windows)]
+mod vst_visible_901_tests;
 
 fn viewport() -> egui::Rect {
     egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))
@@ -81,9 +83,23 @@ struct Canvas {
     ctx: egui::Context,
     app: crate::app::AppTestEnvForTest,
     time: f64,
+    #[cfg(windows)]
+    vst_editor: Option<crate::video::dsp::visible_editor_tests::EditorWindow>,
 }
 
 impl Canvas {
+    fn set_vst_editor_visible(&mut self, visible: bool) {
+        self.app.settings.vst3_gui_visible = visible;
+        #[cfg(windows)]
+        {
+            let editor = self.vst_editor.get_or_insert_with(|| {
+                crate::video::dsp::visible_editor_tests::EditorWindow::new()
+            });
+            editor.register(&self.app.dsp_bridge);
+            editor.set_visible(visible);
+        }
+    }
+
     fn new() -> Self {
         let mut canvas = Self::without_pointer_pass();
         canvas.plan(
@@ -107,6 +123,8 @@ impl Canvas {
             ctx,
             app,
             time: 0.0,
+            #[cfg(windows)]
+            vst_editor: None,
         }
     }
 
@@ -125,7 +143,7 @@ impl Canvas {
             },
             |ui| {
                 if let Some(hud) = options.hud {
-                    egui::Area::new(egui::Id::new("close-mode-test-hud"))
+                    egui::Area::new(egui::Id::unique("close-mode-test-hud"))
                         .order(egui::Order::Foreground)
                         .fixed_pos(hud.min)
                         .default_size(hud.size())
@@ -137,7 +155,7 @@ impl Canvas {
                 let (front, _) = self.app.capture_fs_front_pointer_input(&ctx, viewport());
                 let response = ui.interact(
                     viewport(),
-                    egui::Id::new("double-click-close-canvas"),
+                    egui::Id::unique("double-click-close-canvas"),
                     egui::Sense::click_and_drag(),
                 );
                 self.app.fs_front_pointer.accept_backing_click(
@@ -266,7 +284,7 @@ impl Canvas {
         );
         ctx.run_ui(input, |ui| {
             if let Some(hud) = hud {
-                egui::Area::new(egui::Id::new("restore-close-test-hud"))
+                egui::Area::new(egui::Id::unique("restore-close-test-hud"))
                     .order(egui::Order::Foreground)
                     .fixed_pos(hud.min)
                     .default_size(hud.size())
@@ -580,10 +598,10 @@ fn close_mode_popup_and_chrome_clicks_cannot_start_a_close_pair() {
                 canvas_pos()
             }
             "depth_panel" => {
-                let mut depth = crate::depth_parallax::DepthViewState::new(
+                let depth = crate::depth_parallax::DepthViewState::new(
                     canvas.app.edit_request_owner_context(),
                 );
-                depth.panel_visible = true;
+                canvas.app.settings.depth_parallax.panel_hidden = false;
                 canvas.app.fs_exclusive_view =
                     crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(depth));
                 let panel = egui::Rect::from_center_size(canvas_pos(), egui::vec2(60.0, 60.0));
@@ -600,11 +618,7 @@ fn close_mode_popup_and_chrome_clicks_cannot_start_a_close_pair() {
         );
         canvas.app.spread_popup_open = false;
         if blocked == "depth_panel" {
-            if let crate::fs_exclusive_view::FsExclusiveView::Depth(depth) =
-                &mut canvas.app.fs_exclusive_view
-            {
-                depth.panel_visible = false;
-            }
+            canvas.app.settings.depth_parallax.panel_hidden = true;
         }
         assert_eq!(
             canvas.plan(click(pos, egui::Modifiers::NONE), Options::default()),
@@ -841,7 +855,7 @@ fn close_mode_capture_and_planner_exclude_each_hud_layer_release_in_a_mixed_pass
     }
     let hud_layer = egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new("close-mode-test-hud"),
+        egui::Id::unique("close-mode-test-hud"),
     );
     assert_eq!(canvas.ctx.layer_id_at(hud_pos), Some(hud_layer));
     assert_ne!(canvas.ctx.layer_id_at(blank_pos), Some(hud_layer));
@@ -1334,7 +1348,7 @@ fn fold_frame(
             let front = owner.capture(ctx, false, front_rects);
             let response = ui.interact(
                 viewport(),
-                egui::Id::new("close-fold-canvas"),
+                egui::Id::unique("close-fold-canvas"),
                 egui::Sense::click_and_drag(),
             );
             facts = owner.accept_close_mode_clicks(
@@ -1442,7 +1456,7 @@ fn close_mode_navigator_release_retires_the_previous_close_candidate() {
             assert_eq!(accepted, Some((canvas_pos(), 1)));
             let _ = ui.interact(
                 viewport(),
-                egui::Id::new("close-fold-canvas"),
+                egui::Id::unique("close-fold-canvas"),
                 egui::Sense::click_and_drag(),
             );
         },
@@ -1544,7 +1558,7 @@ fn close_mode_focus_restore_899_f2_split_and_same_frames_close_on_second_click()
     for split in [false, true] {
         let mut canvas = Canvas::for_focus_restore();
         canvas.app.settings.vst3_enabled = true;
-        canvas.app.settings.vst3_gui_visible = true;
+        canvas.set_vst_editor_visible(true);
         let first = if split {
             canvas.split_click(egui::Modifiers::NONE)
         } else {
@@ -1570,7 +1584,7 @@ fn close_mode_focus_restore_899_f2_then_normal_and_two_releases_in_one_pass() {
     for same_pass in [false, true] {
         let mut canvas = Canvas::for_focus_restore();
         canvas.app.settings.vst3_enabled = true;
-        canvas.app.settings.vst3_gui_visible = true;
+        canvas.set_vst_editor_visible(true);
         if same_pass {
             assert_eq!(canvas.merge(double_click(canvas_pos())), (true, false));
             assert_eq!(canvas.raw_click_counts(), [1, 2]);
@@ -1579,7 +1593,7 @@ fn close_mode_focus_restore_899_f2_then_normal_and_two_releases_in_one_pass() {
                 canvas.merge(click(canvas_pos(), egui::Modifiers::NONE)),
                 (false, false)
             );
-            canvas.app.settings.vst3_gui_visible = false;
+            canvas.set_vst_editor_visible(false);
             assert_eq!(canvas.split_click(egui::Modifiers::NONE), (true, false));
         }
     }
@@ -1614,7 +1628,7 @@ fn close_mode_focus_restore_899_other_cancellation_and_terminal_priority() {
         assert!(canvas.app.mouse_ring_flick.is_some());
         if terminal_f2 {
             canvas.app.settings.vst3_enabled = true;
-            canvas.app.settings.vst3_gui_visible = true;
+            canvas.set_vst_editor_visible(true);
         } else {
             canvas.app.fs_focus_regained_at = Some(std::time::Instant::now());
         }
@@ -1669,7 +1683,7 @@ fn close_mode_focus_restore_899_f2_modal_cannot_close_or_reset() {
     for zoom in [1.0, 2.0] {
         let mut canvas = Canvas::for_focus_restore();
         canvas.app.settings.vst3_enabled = true;
-        canvas.app.settings.vst3_gui_visible = true;
+        canvas.set_vst_editor_visible(true);
         canvas.app.show_context_shortcuts_help = true;
         canvas.app.fs_zoom = zoom;
         let pan = if zoom == 1.0 {
@@ -1697,7 +1711,7 @@ fn close_mode_focus_restore_899_no_single_click_use_and_reset_keeps_priority() {
         canvas.app.fs_overflow_panel_state = FsOverflowPanelState::Root;
         if f2 {
             canvas.app.settings.vst3_enabled = true;
-            canvas.app.settings.vst3_gui_visible = true;
+            canvas.set_vst_editor_visible(true);
         } else {
             canvas.app.fs_focus_regained_at = Some(std::time::Instant::now());
         }
@@ -1720,7 +1734,7 @@ fn close_mode_focus_restore_899_no_single_click_use_and_reset_keeps_priority() {
         canvas.app.fs_free_rotation = 0.2;
         if f2 {
             canvas.app.settings.vst3_enabled = true;
-            canvas.app.settings.vst3_gui_visible = true;
+            canvas.set_vst_editor_visible(true);
         } else {
             canvas.app.fs_focus_regained_at = Some(std::time::Instant::now());
         }
@@ -1790,7 +1804,7 @@ fn close_mode_focus_restore_899_front_layers_and_top_bar_do_not_seed_pair() {
             canvas.merge_using(vec![egui::Event::PointerMoved(pos)], true, hud, run);
             if f2 {
                 canvas.app.settings.vst3_enabled = true;
-                canvas.app.settings.vst3_gui_visible = true;
+                canvas.set_vst_editor_visible(true);
             } else {
                 canvas.app.fs_focus_regained_at = Some(std::time::Instant::now());
             }
@@ -1832,7 +1846,7 @@ fn close_mode_focus_restore_899_list_open_carryover_remains_capped() {
         canvas.app.fs_front_pointer = FsFrontPointerOwnership::default();
         if f2 {
             canvas.app.settings.vst3_enabled = true;
-            canvas.app.settings.vst3_gui_visible = true;
+            canvas.set_vst_editor_visible(true);
         } else {
             canvas.app.fs_focus_regained_at = Some(std::time::Instant::now());
         }
@@ -1852,7 +1866,7 @@ fn close_mode_focus_restore_899_page_turn_still_suppresses_restoring_click() {
             canvas.app.settings.fullscreen_primary_click = FullscreenPrimaryClickMode::PageTurn;
             if f2 {
                 canvas.app.settings.vst3_enabled = true;
-                canvas.app.settings.vst3_gui_visible = true;
+                canvas.set_vst_editor_visible(true);
             } else {
                 canvas.app.fs_focus_regained_at = Some(std::time::Instant::now());
             }
@@ -1866,7 +1880,7 @@ fn close_mode_focus_restore_899_page_turn_still_suppresses_restoring_click() {
             if f2 || split {
                 assert_eq!(canvas.app.fs_front_pointer.clicks.current_accepted, 0);
             }
-            canvas.app.settings.vst3_gui_visible = false;
+            canvas.set_vst_editor_visible(false);
             canvas.app.fs_focus_regained_at = None;
             if f2 {
                 canvas.redraw_canvas_after_release();
@@ -1967,6 +1981,8 @@ fn close_mode_focus_restore_899_navigator_owns_restoring_release() {
             ctx,
             app,
             time: 0.0,
+            #[cfg(windows)]
+            vst_editor: None,
         };
         canvas.app.fs_focus_regained_at = None;
         canvas.app.settings.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;
@@ -1991,7 +2007,7 @@ fn close_mode_focus_restore_899_navigator_owns_restoring_release() {
         canvas.merge(vec![egui::Event::PointerMoved(blank)]);
         canvas.app.fs_focus_regained_at = Some(std::time::Instant::now());
         canvas.app.settings.vst3_enabled = f2;
-        canvas.app.settings.vst3_gui_visible = f2;
+        canvas.set_vst_editor_visible(f2);
         assert_eq!(
             canvas.split_click_at(pos, egui::Modifiers::NONE),
             (false, false)
@@ -2040,7 +2056,7 @@ fn close_mode_focus_restore_899_window_context_closes_only_its_viewer() {
         );
         canvas.app.fs_focus_regained_at = Some(std::time::Instant::now());
         canvas.app.settings.vst3_enabled = f2;
-        canvas.app.settings.vst3_gui_visible = f2;
+        canvas.set_vst_editor_visible(f2);
         assert_eq!(
             canvas.merge_window(
                 closing,
@@ -2114,7 +2130,7 @@ fn close_mode_focus_restore_899_context_focus_roundtrip_does_not_reuse_pair() {
     // Leave A with a candidate and suppression for the remainder of this pass.
     // The next advance retires the ended flow; focus loss still retires the candidate.
     canvas.app.settings.vst3_enabled = true;
-    canvas.app.settings.vst3_gui_visible = true;
+    canvas.set_vst_editor_visible(true);
     assert_eq!(
         canvas.merge_window(a, 18993, click(canvas_pos(), egui::Modifiers::NONE), false),
         (false, false),

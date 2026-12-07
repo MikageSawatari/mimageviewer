@@ -51,10 +51,7 @@ fn depth_slideshow_progress_ring_ignores_stale_bounds_when_panel_is_not_drawn() 
     }
     assert_eq!(centers, vec![egui::pos2(978.0, 66.0)]);
     output.drop_without_applying_deltas();
-    let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
-        unreachable!()
-    };
-    state.panel_visible = false;
+    app.settings.depth_parallax.panel_hidden = true;
     assert_eq!(app.visible_depth_panel_rect(&ctx), None);
     app.set_fs_exclusive_view(FsExclusiveView::None, "depth_progress_panel_hidden_test");
     assert_eq!(app.visible_depth_panel_rect(&ctx), None);
@@ -457,10 +454,7 @@ mod gpu_tests {
             ] {
                 app.settings.fullscreen_top_bar_locked = locked;
                 app.settings.depth_parallax.panel_collapsed = collapsed;
-                let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
-                    unreachable!()
-                };
-                state.panel_visible = visible;
+                app.settings.depth_parallax.panel_hidden = !visible;
                 app.slideshow_playing = playing;
                 app.schedule_next_slideshow_from_now();
                 viewer.frame(&mut app, vec![]);
@@ -512,12 +506,15 @@ mod gpu_tests {
                 ..Default::default()
             },
             |ui| {
+                let mut specified_scale_max_tenths =
+                    crate::settings::FULLSCREEN_SPECIFIED_SCALE_MAX_DEFAULT_TENTHS;
                 App::draw_fs_hover_bar(
                     ui,
                     &ctx,
                     &Keymap::default(),
                     full_rect,
                     &[],
+                    true,
                     &mut false,
                     &mut FsPageNavRequest::default(),
                     crate::settings::FsSidePanelMode::Hover,
@@ -555,7 +552,7 @@ mod gpu_tests {
                     false,
                     &mut false,
                     &mut crate::settings::FullscreenSpecifiedScale::default(),
-                    &mut crate::settings::FULLSCREEN_SPECIFIED_SCALE_MAX_DEFAULT_TENTHS,
+                    &mut specified_scale_max_tenths,
                     false,
                     &mut false,
                     &mut None,

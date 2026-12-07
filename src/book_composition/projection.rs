@@ -331,6 +331,7 @@ pub(crate) fn composition_page_from_identity(
 
 /// Capture the resolved reading binding and complete raw order. Pairing and
 /// presentation rules remain live inputs and are never frozen into this record.
+#[cfg(test)]
 pub(crate) fn capture_initial_composition(
     domain: &PageDomain,
     direction: ReadingDirection,

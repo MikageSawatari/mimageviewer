@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -825,6 +825,62 @@ impl PartialOutput {
         };
         result
             .map_err(|error| io_error("ファイルを出力先へ公開できません", destination, error.error))
+    }
+
+    /// Choose the first free name at publication time, preserving the temporary
+    /// file returned by a collision so the completed data is encoded only once.
+    pub(crate) fn commit_unique(
+        self,
+        directory: &Path,
+        stem: &str,
+        extension: &str,
+        cancel: &AtomicBool,
+    ) -> Result<PathBuf, ExportError> {
+        let mut path = self.path;
+        for index in 0..=9999 {
+            check_cancel(cancel)?;
+            let filename = if index == 0 {
+                format!("{stem}.{extension}")
+            } else {
+                format!("{stem}_{index}.{extension}")
+            };
+            let destination = directory.join(filename);
+            match path.persist_noclobber(&destination) {
+                Ok(()) => return Ok(destination),
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    path = error.path;
+                }
+                Err(error) => {
+                    return Err(io_error(
+                        "ファイルを出力先へ公開できません",
+                        &destination,
+                        error.error,
+                    ));
+                }
+            }
+        }
+        Err(ExportError::InvalidRequest(format!(
+            "同名ファイルが多すぎます: {stem}.{extension}"
+        )))
+    }
+
+    /// Publish once without replacing a file created while encoding.
+    /// `false` means the destination already exists and this output was skipped.
+    pub(crate) fn commit_skip(
+        self,
+        destination: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<bool, ExportError> {
+        check_cancel(cancel)?;
+        match self.path.persist_noclobber(destination) {
+            Ok(()) => Ok(true),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(io_error(
+                "ファイルを出力先へ公開できません",
+                destination,
+                error.error,
+            )),
+        }
     }
 }
 

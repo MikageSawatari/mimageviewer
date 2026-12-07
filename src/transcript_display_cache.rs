@@ -223,6 +223,7 @@ impl TranscriptDisplayCache {
         self.entries.contains_key(key)
     }
 
+    #[cfg(test)]
     pub fn needs_request(&self, key: &str, refresh: bool) -> bool {
         refresh || !self.contains(key)
     }
@@ -312,6 +313,13 @@ impl TranscriptDisplayCache {
         Ok(true)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the per-key transcript cache invalidation lifecycle API; production caller integration is reviewed separately"
+        )
+    )]
     pub fn invalidate(&mut self, key: &str) {
         self.entries.remove(key);
     }
@@ -369,10 +377,6 @@ impl TranscriptDisplayCache {
     #[cfg(test)]
     pub(crate) fn epoch_for_test(&self) -> u64 {
         self.epoch
-    }
-    #[cfg(test)]
-    pub(crate) fn request_generation_for_test(&self) -> u64 {
-        self.next_generation
     }
 }
 

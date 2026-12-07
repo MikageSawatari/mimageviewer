@@ -648,19 +648,18 @@ impl FtsMetaDb {
         Ok(())
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the clear side of the root scanned-once marker lifecycle; production invalidation integration is reviewed separately"
+        )
+    )]
     pub(crate) fn clear_scanned_once_for_root(&self, root: &str) -> rusqlite::Result<()> {
         self.conn
             .lock()
             .unwrap()
             .execute("DELETE FROM scanned_once WHERE root = ?1", [root])?;
-        Ok(())
-    }
-
-    pub(crate) fn clear_scanned_once(&self) -> rusqlite::Result<()> {
-        self.conn
-            .lock()
-            .unwrap()
-            .execute("DELETE FROM scanned_once", [])?;
         Ok(())
     }
 

@@ -55,6 +55,11 @@ impl ShortcutScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyboardOwner {
     Modal,
+    /// A Section 1.999 breadcrumb/history menu owns ROOT's main-grid input.
+    /// Other main popups and viewer surfaces retain their existing policies.
+    MainPopup {
+        viewport: egui::ViewportId,
+    },
     TextInput {
         viewport: egui::ViewportId,
         widget_id: egui::Id,
@@ -215,21 +220,33 @@ pub(crate) fn popup_owned_escape_at_pass_start(ctx: &egui::Context, popup_id: eg
 /// The menu receives the egui copy; native-only deliveries use the same local
 /// close action. IME owns its Escape and must retain both copies.
 pub(crate) fn popup_escape_pressed(ctx: &egui::Context) -> bool {
+    popup_escape_pressed_with_repeat(ctx, true)
+}
+
+/// Shares popup Escape's modifier policy (any modifiers) with repeat filtering.
+pub(crate) fn popup_escape_pressed_with_repeat(ctx: &egui::Context, allow_repeat: bool) -> bool {
     if crate::ime_focus::ime_input_active(ctx) {
         return false;
     }
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+    if ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat, .. }
+            if allow_repeat || !*repeat)
+        })
+    }) {
         return true;
     }
     #[cfg(windows)]
-    return crate::key_input::pressed_key_down(ctx.viewport_id(), |edge| edge.virtual_key == 0x1B);
+    return crate::key_input::pressed_key_down(ctx.viewport_id(), |edge| {
+        edge.virtual_key == 0x1B && (allow_repeat || !edge.repeat)
+    });
     #[cfg(not(windows))]
     false
 }
 
-/// A local history/menu action claims the same delivery in both input systems.
+/// A local modal/history/menu action claims the same delivery in both input systems.
 /// History accepts plain chords; egui context-menu dismissal accepts any Esc.
-fn claim_local_key(ctx: &egui::Context, key: egui::Key, plain_only: bool) {
+pub(crate) fn claim_local_key(ctx: &egui::Context, key: egui::Key, plain_only: bool) {
     ctx.input_mut(|input| {
         input.events.retain(|event| {
             !matches!(event, egui::Event::Key { key: pressed, pressed: true, modifiers, .. }
@@ -238,13 +255,10 @@ fn claim_local_key(ctx: &egui::Context, key: egui::Key, plain_only: bool) {
     });
     #[cfg(windows)]
     {
-        let virtual_key = match key {
-            egui::Key::ArrowDown => 0x28,
-            egui::Key::ArrowUp => 0x26,
-            egui::Key::Enter => 0x0D,
-            egui::Key::Escape => 0x1B,
-            _ => unreachable!("local claims only handle history keys and popup Escape"),
+        let Some(key_name) = crate::keymap::KeyName::from_egui(key) else {
+            return;
         };
+        let virtual_key = key_name.to_vk();
         crate::key_input::consume_key_edges(ctx.viewport_id(), |edge| {
             edge.virtual_key == virtual_key
                 && (!plain_only || (!edge.ctrl && !edge.shift && !edge.alt))
@@ -415,7 +429,7 @@ pub(crate) fn claim_text_input_submit(ctx: &egui::Context, widget_id: egui::Id) 
 /// two passes of egui history and can therefore name a different, stale field.
 pub(crate) fn text_input_owns_submit(ctx: &egui::Context, widget_id: egui::Id) -> bool {
     if crate::ime_focus::ime_input_active(ctx)
-        || matches!(cached_keyboard_owner(ctx), Some(KeyboardOwner::Modal))
+        || cached_keyboard_owner(ctx).is_some_and(KeyboardOwner::blocks_main_shortcut_phase)
     {
         return false;
     }
@@ -454,6 +468,12 @@ pub(crate) const fn focused_key_state_permit_for_viewport(
 }
 
 impl KeyboardOwner {
+    /// Text-input branches remain individually admitted in the main shortcut
+    /// phase; dialogs and the main popup owner reject the entire phase.
+    pub(crate) const fn blocks_main_shortcut_phase(self) -> bool {
+        matches!(self, Self::Modal | Self::MainPopup { .. })
+    }
+
     pub(crate) const fn edit_history_key_permit(
         self,
         viewport: egui::ViewportId,
@@ -471,7 +491,9 @@ impl KeyboardOwner {
         // current viewport and still owns the outer modal/discrete-input gate.
         let viewport = match self {
             Self::ApplicationShortcut { scope } => scope.viewport,
-            Self::TextInput { viewport, .. } | Self::FocusedUi { viewport, .. } => viewport,
+            Self::TextInput { viewport, .. }
+            | Self::FocusedUi { viewport, .. }
+            | Self::MainPopup { viewport } => viewport,
             Self::Modal | Self::Unclaimed => viewport,
         };
         if !self.blocks_legacy_keymap_shortcuts() {
@@ -490,7 +512,11 @@ impl KeyboardOwner {
     pub const fn shortcut_permit(self) -> Option<ShortcutPermit> {
         match self {
             Self::ApplicationShortcut { scope } => Some(ShortcutPermit { scope }),
-            Self::Modal | Self::TextInput { .. } | Self::FocusedUi { .. } | Self::Unclaimed => None,
+            Self::Modal
+            | Self::MainPopup { .. }
+            | Self::TextInput { .. }
+            | Self::FocusedUi { .. }
+            | Self::Unclaimed => None,
         }
     }
 
@@ -507,6 +533,7 @@ impl KeyboardOwner {
             // sliders and similar controls must not take fullscreen navigation.
             Self::FocusedUi { viewport, .. } => Some(FullscreenRawKeyPermit { viewport }),
             Self::Modal
+            | Self::MainPopup { .. }
             | Self::TextInput { .. }
             | Self::ApplicationShortcut { .. }
             | Self::Unclaimed => None,
@@ -519,7 +546,7 @@ impl KeyboardOwner {
     /// S4 will switch callers from this legacy projection to `ShortcutPermit`.
     pub(crate) const fn blocks_legacy_main_shortcuts(self) -> bool {
         match self {
-            Self::Modal => true,
+            Self::Modal | Self::MainPopup { .. } => true,
             Self::TextInput {
                 phase:
                     TextInputPhase::Focused
@@ -549,14 +576,45 @@ impl KeyboardOwner {
     pub(crate) const fn blocks_legacy_keymap_shortcuts(self) -> bool {
         matches!(
             self,
-            Self::TextInput {
-                phase: TextInputPhase::Focused
-                    | TextInputPhase::FocusRecovery
-                    | TextInputPhase::ImeComposing,
-                ..
-            } | Self::FocusedUi { .. }
+            Self::MainPopup { .. }
+                | Self::TextInput {
+                    phase: TextInputPhase::Focused
+                        | TextInputPhase::FocusRecovery
+                        | TextInputPhase::ImeComposing,
+                    ..
+                }
+                | Self::FocusedUi { .. }
         )
     }
+}
+
+/// Fixed Escape keeps egui's logical matching: extra Shift/Alt are accepted,
+/// while Ctrl/Command remain outside this reservation.
+pub(crate) fn fixed_escape_modifiers_match(modifiers: egui::Modifiers) -> bool {
+    modifiers.matches_logically(egui::Modifiers::NONE)
+}
+
+/// The fixed close/cancel action owns both copies of a consumed Escape press.
+/// The caller retains its existing modal/IME/keyboard-owner admission checks.
+pub(crate) fn consume_fixed_escape(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    let consumed = ctx.input_mut_for(viewport, |input| {
+        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+    });
+    if consumed {
+        #[cfg(windows)]
+        crate::key_input::consume_key_edges(viewport, |edge| {
+            edge.pressed
+                && edge.virtual_key == 0x1B
+                && fixed_escape_modifiers_match(egui::Modifiers {
+                    ctrl: edge.ctrl,
+                    shift: edge.shift,
+                    alt: edge.alt,
+                    command: edge.ctrl,
+                    ..Default::default()
+                })
+        });
+    }
+    consumed
 }
 
 /// Consume a fixed fullscreen key only after the pass owner issued a permit.
@@ -568,6 +626,9 @@ pub(crate) fn consume_fullscreen_raw_key(
 ) -> bool {
     if !permit.allows(ctx) {
         return false;
+    }
+    if key == egui::Key::Escape && modifiers == egui::Modifiers::NONE {
+        return consume_fixed_escape(ctx, permit.viewport);
     }
     ctx.input_mut(|input| input.consume_key(modifiers, key))
 }
@@ -582,6 +643,9 @@ pub struct KeyboardOwnershipSnapshot {
     pub viewport: egui::ViewportId,
     pub viewport_focused: bool,
     pub modal: bool,
+    /// A copied Section 1.999 ownership observation, not any egui popup.
+    /// Only ROOT/Main interprets it; other surfaces keep their popup policies.
+    pub breadcrumb_popup_open: bool,
     pub text_input: Option<TextInputClaim>,
     pub focused_ui: Option<egui::Id>,
     pub shortcut_scope: Option<ShortcutScope>,
@@ -593,11 +657,22 @@ pub const fn decide_keyboard_owner(snapshot: KeyboardOwnershipSnapshot) -> Keybo
     if snapshot.modal {
         return KeyboardOwner::Modal;
     }
+    // A field's own submit/IME contract outranks background shortcut blocking.
     if let Some(claim) = snapshot.text_input {
         return KeyboardOwner::TextInput {
             viewport: snapshot.viewport,
             widget_id: claim.widget_id,
             phase: claim.phase,
+        };
+    }
+    if snapshot.breadcrumb_popup_open
+        && let Some(scope) = snapshot.shortcut_scope
+        && matches!(scope.surface, ShortcutSurface::Main)
+        && matches!(scope.viewport, egui::ViewportId::ROOT)
+        && matches!(snapshot.viewport, egui::ViewportId::ROOT)
+    {
+        return KeyboardOwner::MainPopup {
+            viewport: snapshot.viewport,
         };
     }
     if let Some(widget_id) = snapshot.focused_ui {
@@ -746,7 +821,42 @@ pub(crate) fn cache_keyboard_owner(ctx: &egui::Context, owner: KeyboardOwner) {
     });
 }
 
+/// The Section 1.999 main toolbar has just presented one of its owned menus.
+/// Transfer the remainder of this pass, without overriding a modal or a field
+/// that already owns submit/IME. Earlier input consumers are not replayed.
+pub(crate) fn claim_main_popup_for_pass(ctx: &egui::Context) {
+    if ctx.viewport_id() != egui::ViewportId::ROOT {
+        return;
+    }
+    let Some(owner) = cached_keyboard_owner(ctx) else {
+        // Standalone widget fixtures do not establish an App shortcut surface.
+        // Leave the existing missing-owner fail-closed contract in place.
+        return;
+    };
+    match owner {
+        KeyboardOwner::Modal
+        | KeyboardOwner::TextInput { .. }
+        | KeyboardOwner::MainPopup { .. } => {
+            return;
+        }
+        KeyboardOwner::ApplicationShortcut { scope }
+            if scope != ShortcutScope::new(egui::ViewportId::ROOT, ShortcutSurface::Main) =>
+        {
+            return;
+        }
+        _ => {}
+    }
+    cache_keyboard_owner(
+        ctx,
+        KeyboardOwner::MainPopup {
+            viewport: egui::ViewportId::ROOT,
+        },
+    );
+}
+
 pub(crate) fn keymap_owner_blocks_shortcuts(ctx: &egui::Context) -> bool {
+    // Popup policy belongs to each surface's input handler. In particular,
+    // viewer popups can block navigation while retaining rotation/zoom keys.
     if crate::ui_history_field::owns_pending_focus(ctx) {
         return true;
     }
@@ -797,14 +907,178 @@ mod tests {
         ShortcutScope::new(egui::ViewportId::ROOT, surface)
     }
 
+    #[test]
+    fn main_popup_open_transition_preserves_priority_and_expires_next_pass() {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::ROOT;
+        let popup = KeyboardOwner::MainPopup { viewport };
+        let mut cases = vec![
+            (KeyboardOwner::Modal, KeyboardOwner::Modal),
+            (popup, popup),
+            (KeyboardOwner::Unclaimed, popup),
+            (
+                KeyboardOwner::ApplicationShortcut {
+                    scope: scope(ShortcutSurface::Main),
+                },
+                popup,
+            ),
+            (
+                KeyboardOwner::FocusedUi {
+                    viewport,
+                    widget_id: egui::Id::unique("menu-row"),
+                },
+                popup,
+            ),
+        ];
+        let viewer = KeyboardOwner::ApplicationShortcut {
+            scope: scope(ShortcutSurface::Fullscreen),
+        };
+        cases.push((viewer, viewer));
+        for phase in [
+            TextInputPhase::Focused,
+            TextInputPhase::PendingFocus,
+            TextInputPhase::FocusRecovery,
+            TextInputPhase::ImeComposing,
+        ] {
+            let text = KeyboardOwner::TextInput {
+                viewport,
+                widget_id: egui::Id::unique("field"),
+                phase,
+            };
+            cases.push((text, text));
+        }
+        for (before, expected) in cases {
+            ctx.run_ui(Default::default(), |ui| {
+                assert!(cached_keyboard_owner(ui.ctx()).is_none());
+                claim_main_popup_for_pass(ui.ctx());
+                assert!(
+                    cached_keyboard_owner(ui.ctx()).is_none(),
+                    "do not invent a missing App owner"
+                );
+                cache_keyboard_owner(ui.ctx(), before);
+                claim_main_popup_for_pass(ui.ctx());
+                assert_eq!(cached_keyboard_owner(ui.ctx()), Some(expected));
+                claim_main_popup_for_pass(ui.ctx());
+                assert_eq!(
+                    cached_keyboard_owner(ui.ctx()),
+                    Some(expected),
+                    "idempotent within pass"
+                );
+            })
+            .drop_without_applying_deltas();
+        }
+        ctx.run_ui(Default::default(), |ui| {
+            assert!(
+                cached_keyboard_owner(ui.ctx()).is_none(),
+                "no claim survives to the next pass"
+            );
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn popup_presence_preserves_cached_keymap_owner_rules() {
+        let ctx = egui::Context::default();
+        for (surface, focused_ui) in [
+            (ShortcutSurface::Main, false),
+            (ShortcutSurface::Main, true),
+            (ShortcutSurface::Fullscreen, false),
+            (ShortcutSurface::Fullscreen, true),
+        ] {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert!(keymap_owner_blocks_shortcuts(ui.ctx()), "missing pass owner stays fail-closed");
+                let owner = if focused_ui {
+                    KeyboardOwner::FocusedUi {
+                        viewport: egui::ViewportId::ROOT,
+                        widget_id: egui::Id::unique("non-text-control"),
+                    }
+                } else {
+                    KeyboardOwner::ApplicationShortcut {
+                        scope: scope(surface),
+                    }
+                };
+                cache_keyboard_owner(ui.ctx(), owner);
+                let baseline = keymap_owner_blocks_shortcuts(ui.ctx());
+                assert_eq!(baseline, owner.blocks_legacy_keymap_shortcuts());
+                egui::Popup::open_id(ui.ctx(), egui::Id::unique("retained-menu"));
+                assert!(popup_owns_keyboard(ui.ctx()));
+                assert_eq!(keymap_owner_blocks_shortcuts(ui.ctx()), baseline,
+                    "{surface:?}: the caller owns popup policy, including an embedded viewer in ROOT");
+                egui::Popup::close_all(ui.ctx());
+                assert_eq!(keymap_owner_blocks_shortcuts(ui.ctx()), baseline);
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
     fn snapshot() -> KeyboardOwnershipSnapshot {
         KeyboardOwnershipSnapshot {
             viewport: egui::ViewportId::ROOT,
             viewport_focused: true,
             modal: false,
+            breadcrumb_popup_open: false,
             text_input: None,
             focused_ui: None,
             shortcut_scope: Some(scope(ShortcutSurface::Main)),
+        }
+    }
+
+    #[test]
+    fn main_popup_claim_is_scoped_and_blocks_all_shortcut_projections() {
+        let child = egui::ViewportId(egui::Id::unique("popup-viewer"));
+        for (viewport, surface) in [
+            (egui::ViewportId::ROOT, ShortcutSurface::Main),
+            (egui::ViewportId::ROOT, ShortcutSurface::Fullscreen),
+            (child, ShortcutSurface::Fullscreen),
+            (child, ShortcutSurface::Main),
+        ] {
+            let mut input = snapshot();
+            input.viewport = viewport;
+            input.shortcut_scope = Some(ShortcutScope::new(viewport, surface));
+            let baseline = decide_keyboard_owner(input);
+            input.breadcrumb_popup_open = true;
+            let owner = decide_keyboard_owner(input);
+            if viewport == egui::ViewportId::ROOT && surface == ShortcutSurface::Main {
+                assert_eq!(owner, KeyboardOwner::MainPopup { viewport });
+                assert!(owner.blocks_main_shortcut_phase());
+                assert!(owner.blocks_legacy_main_shortcuts());
+                assert!(owner.blocks_legacy_keymap_shortcuts());
+                assert!(owner.shortcut_permit().is_none());
+                assert!(owner.fullscreen_raw_key_permit().is_none());
+                assert!(
+                    owner
+                        .edit_history_key_permit(viewport, false, false)
+                        .is_none()
+                );
+                // Menu-row focus must not restore grid raw keys, but a field's
+                // actual text/IME/submit claim always retains its ownership.
+                input.focused_ui = Some(egui::Id::unique("popup-row"));
+                assert_eq!(decide_keyboard_owner(input), owner);
+                for phase in [
+                    TextInputPhase::PendingFocus,
+                    TextInputPhase::Focused,
+                    TextInputPhase::FocusRecovery,
+                    TextInputPhase::ImeComposing,
+                ] {
+                    let widget_id = egui::Id::unique("popup-text");
+                    input.text_input = Some(TextInputClaim::new(widget_id, phase));
+                    assert_eq!(
+                        decide_keyboard_owner(input),
+                        KeyboardOwner::TextInput {
+                            viewport,
+                            widget_id,
+                            phase
+                        }
+                    );
+                }
+            } else {
+                assert_eq!(
+                    owner, baseline,
+                    "{viewport:?} {surface:?}: keep viewer policy"
+                );
+            }
+            input.modal = true;
+            assert_eq!(decide_keyboard_owner(input), KeyboardOwner::Modal);
         }
     }
 
@@ -1038,6 +1312,9 @@ mod tests {
         );
         for owner in [
             KeyboardOwner::Modal,
+            KeyboardOwner::MainPopup {
+                viewport: egui::ViewportId::ROOT,
+            },
             KeyboardOwner::TextInput {
                 viewport: egui::ViewportId::ROOT,
                 widget_id: egui::Id::unique("text"),
@@ -1060,6 +1337,7 @@ mod tests {
         // Columns: no menu/no text, no menu/text, menu/no text, menu/text.
         let mut owners = vec![
             (KeyboardOwner::Modal, [true, false, true, false]),
+            (KeyboardOwner::MainPopup { viewport }, [false; 4]),
             (KeyboardOwner::Unclaimed, [true, false, true, false]),
             (
                 KeyboardOwner::FocusedUi {
@@ -1294,6 +1572,249 @@ mod tests {
 #[cfg(test)]
 mod input_projection_tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn section1723_fullscreen_escape_claim_is_logical_and_viewport_local() {
+        let _input = crate::key_input::lock_test_input();
+        let child = egui::ViewportId::from_hash_of("fixed-escape-child");
+        for viewport in [egui::ViewportId::ROOT, child] {
+            let sibling = if viewport == child {
+                egui::ViewportId::ROOT
+            } else {
+                child
+            };
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput {
+                viewport_id: viewport,
+                // egui requires the pass's viewport to be listed in RawInput.
+                viewports: [
+                    (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                    (
+                        child,
+                        egui::ViewportInfo {
+                            parent: Some(egui::ViewportId::ROOT),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+                events: vec![
+                    local_key_event(egui::Key::Escape, egui::Modifiers::SHIFT),
+                    local_key_event(egui::Key::Escape, egui::Modifiers::ALT),
+                    local_key_event(egui::Key::Escape, egui::Modifiers::CTRL),
+                    local_key_event(egui::Key::Escape, egui::Modifiers::COMMAND),
+                    local_key_event(egui::Key::Z, egui::Modifiers::CTRL),
+                ],
+                ..Default::default()
+            });
+            let mut shift = local_key_edge(viewport, egui::Key::Escape, false, false);
+            shift.shift = true;
+            let mut alt_repeat = shift;
+            alt_repeat.shift = false;
+            alt_repeat.alt = true;
+            alt_repeat.repeat = true;
+            let mut release = shift;
+            release.pressed = false;
+            crate::key_input::set_test_routed_frame(vec![
+                shift,
+                alt_repeat,
+                release,
+                local_key_edge(viewport, egui::Key::Escape, true, false),
+                local_key_edge(viewport, egui::Key::Z, true, false),
+                local_key_edge(sibling, egui::Key::Escape, false, false),
+            ]);
+            let permit = KeyboardOwner::FocusedUi {
+                viewport,
+                widget_id: egui::Id::unique("fixed-escape-control"),
+            }
+            .fullscreen_raw_key_permit()
+            .unwrap();
+            assert!(consume_fullscreen_raw_key(
+                &ctx,
+                permit,
+                egui::Modifiers::NONE,
+                egui::Key::Escape
+            ));
+            assert!(!crate::key_input::pressed_key_down(viewport, |edge| {
+                edge.virtual_key == 0x1B && !edge.ctrl
+            }));
+            assert!(crate::key_input::pressed_key_down(viewport, |edge| {
+                edge.virtual_key == 0x1B && edge.ctrl
+            }));
+            assert!(crate::key_input::pressed_key_down(viewport, |edge| edge
+                .virtual_key
+                == 0x5A));
+            assert!(crate::key_input::pressed_key_down(sibling, |edge| edge
+                .virtual_key
+                == 0x1B));
+            assert!(!ctx.input(|input| input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key { key: egui::Key::Escape, modifiers, .. }
+                    if !modifiers.ctrl && !modifiers.command)
+            })));
+            assert!(ctx.input(|input| input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key { key: egui::Key::Escape, modifiers, .. }
+                    if modifiers.command)
+            })));
+            // The Ctrl/Command-only remainder must not claim native presses.
+            assert!(!consume_fullscreen_raw_key(
+                &ctx,
+                permit,
+                egui::Modifiers::NONE,
+                egui::Key::Escape
+            ));
+            assert_eq!(
+                crate::key_input::consume_key_edges(viewport, |edge| {
+                    edge.virtual_key == 0x1B && !edge.ctrl
+                }),
+                (false, true),
+                "fixed Escape claims presses/repeats but leaves the release"
+            );
+            ctx.end_pass().drop_without_applying_deltas();
+            crate::key_input::clear_test_frame();
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn section1723_fixed_escape_claim_requires_egui_consumption() {
+        let _input = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let mut edge = local_key_edge(egui::ViewportId::ROOT, egui::Key::Escape, false, false);
+        edge.shift = true;
+        crate::key_input::set_test_frame(vec![edge]);
+        assert!(!consume_fixed_escape(&ctx, ctx.viewport_id()));
+        assert!(crate::key_input::pressed_key_down(
+            ctx.viewport_id(),
+            |edge| { edge.virtual_key == 0x1B }
+        ));
+        ctx.end_pass().drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+    }
+
+    fn local_key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[cfg(windows)]
+    fn local_key_edge(
+        viewport: egui::ViewportId,
+        key: egui::Key,
+        ctrl: bool,
+        extended: bool,
+    ) -> crate::key_input::KeyEdge {
+        crate::key_input::KeyEdge {
+            operation_id: crate::key_input::KeyOperationId::unassigned(),
+            source_hwnd: 0,
+            source_viewport: viewport,
+            virtual_key: crate::keymap::KeyName::from_egui(key).unwrap().to_vk(),
+            scan_code: 0,
+            extended,
+            pressed: true,
+            repeat: false,
+            ctrl,
+            shift: false,
+            alt: false,
+        }
+    }
+
+    #[test]
+    fn flipbook_local_key_claim_consumes_all_nine_keys_in_both_deliveries() {
+        let _input = crate::key_input::lock_test_input();
+        for key in [
+            egui::Key::Space,
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+            egui::Key::ArrowUp,
+            egui::Key::ArrowDown,
+            egui::Key::Home,
+            egui::Key::End,
+            egui::Key::Enter,
+            egui::Key::Escape,
+        ] {
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput {
+                events: vec![
+                    local_key_event(key, egui::Modifiers::NONE),
+                    local_key_event(egui::Key::A, egui::Modifiers::NONE),
+                ],
+                ..Default::default()
+            });
+            #[cfg(windows)]
+            let sibling = egui::ViewportId::from_hash_of("local-claim-sibling");
+            #[cfg(windows)]
+            crate::key_input::set_test_routed_frame(vec![
+                local_key_edge(egui::ViewportId::ROOT, key, false, false),
+                // Enter keeps the existing behavior of claiming main and numpad twins.
+                local_key_edge(egui::ViewportId::ROOT, key, false, true),
+                local_key_edge(egui::ViewportId::ROOT, egui::Key::A, false, false),
+                local_key_edge(sibling, key, false, false),
+            ]);
+            claim_local_key(&ctx, key, true);
+            assert!(!ctx.input(|input| input.key_pressed(key)), "{key:?}");
+            assert!(ctx.input(|input| input.key_pressed(egui::Key::A)));
+            #[cfg(windows)]
+            {
+                let vk = crate::keymap::KeyName::from_egui(key).unwrap().to_vk();
+                assert!(
+                    !crate::key_input::pressed_key_down(egui::ViewportId::ROOT, |edge| edge
+                        .virtual_key
+                        == vk),
+                    "{key:?}"
+                );
+                assert!(crate::key_input::pressed_key_down(
+                    egui::ViewportId::ROOT,
+                    |edge| edge.virtual_key == 0x41
+                ));
+                assert!(crate::key_input::pressed_key_down(sibling, |edge| edge
+                    .virtual_key
+                    == vk));
+            }
+            let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+        }
+    }
+
+    #[test]
+    fn local_key_claim_preserves_history_modifiers_and_popup_escape_policy() {
+        let _input = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput {
+            events: vec![
+                local_key_event(egui::Key::ArrowDown, egui::Modifiers::CTRL),
+                local_key_event(egui::Key::Escape, egui::Modifiers::CTRL),
+            ],
+            ..Default::default()
+        });
+        #[cfg(windows)]
+        crate::key_input::set_test_frame(vec![
+            local_key_edge(egui::ViewportId::ROOT, egui::Key::ArrowDown, true, false),
+            local_key_edge(egui::ViewportId::ROOT, egui::Key::Escape, true, false),
+        ]);
+        claim_history_key(&ctx, egui::Key::ArrowDown);
+        assert!(ctx.input(|input| input.key_pressed(egui::Key::ArrowDown)));
+        claim_popup_escape(&ctx);
+        assert!(!ctx.input(|input| input.key_pressed(egui::Key::Escape)));
+        #[cfg(windows)]
+        {
+            assert!(crate::key_input::pressed_key_down(
+                egui::ViewportId::ROOT,
+                |edge| edge.virtual_key == 0x28
+            ));
+            assert!(!crate::key_input::pressed_key_down(
+                egui::ViewportId::ROOT,
+                |edge| edge.virtual_key == 0x1B
+            ));
+        }
+        let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+    }
 
     #[test]
     fn section1708_text_submit_claim_is_viewport_local_and_preserves_other_keys() {

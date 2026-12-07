@@ -92,6 +92,15 @@ pub(crate) struct NativeRenderTargetTransfer {
 }
 
 impl NativeRenderTargetTransfer {
+    /// Inert opaque values only; wait tests never create HWNDs or GPU resources.
+    #[cfg(test)]
+    pub(crate) fn for_wait_test(generation: u64) -> Self {
+        Self {
+            presenter: (0, generation),
+            hud: None,
+        }
+    }
+
     pub(crate) fn into_targets(self) -> NativeRenderTargets {
         let presenter = NativeRenderTarget::new(
             HWND(self.presenter.0 as usize as *mut _),

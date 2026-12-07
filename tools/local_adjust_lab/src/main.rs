@@ -22027,6 +22027,7 @@ fn ensure_lab_ort_loaded() -> Result<&'static ort::environment::Environment, Str
         }
         ort::init_from(&dll_path)
             .map_err(|e| format!("ort::init_from: {e}"))?
+            .with_telemetry(false)
             .build()
             .map_err(|e| format!("ORT environment build: {e}"))
     }) {

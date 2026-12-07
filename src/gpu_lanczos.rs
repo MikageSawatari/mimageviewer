@@ -458,6 +458,7 @@ impl FullscreenPaintResource {
         self.original_display_dimensions().as_vec2()
     }
 
+    #[cfg(test)]
     pub(crate) fn anime_upscale_source_dimensions(
         &self,
         geometry: &crate::displayed_image_transform::DisplayedImageGeometry,
@@ -560,6 +561,7 @@ impl FullscreenPaintResource {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn id(&self) -> egui::TextureId {
         self.paint_texture_id()
     }
@@ -862,14 +864,17 @@ impl FullscreenPresentationResource {
         self.coverage
     }
 
+    #[cfg(test)]
     pub(crate) fn original_display_dimensions(&self) -> DisplayOriginalDimensions {
         original_display_dimensions(self.size(), self.source_coverage())
     }
 
+    #[cfg(test)]
     pub(crate) fn full_source_size_vec2(&self) -> egui::Vec2 {
         self.original_display_dimensions().as_vec2()
     }
 
+    #[cfg(test)]
     pub(crate) fn anime_upscale_source_dimensions(
         &self,
         geometry: &crate::displayed_image_transform::DisplayedImageGeometry,
@@ -892,48 +897,6 @@ impl FullscreenPresentationResource {
             clip_rect,
             self.source_coverage().source_uv_rect()?,
         )
-    }
-
-    pub(crate) fn paint_geometry(
-        &self,
-        geometry: &crate::displayed_image_transform::DisplayedImageGeometry,
-        painter: &egui::Painter,
-        tint: egui::Color32,
-    ) {
-        if let Some(coverage) = self.source_coverage().source_uv_rect() {
-            geometry.paint_material_texture(
-                painter,
-                self.paint_texture_id(),
-                coverage,
-                self.visible_source_uv_rect(),
-                tint,
-            );
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn paint_source_region(
-        &self,
-        painter: &egui::Painter,
-        full_image_rect: egui::Rect,
-        rotation: crate::rotation_db::Rotation,
-        free_rotation_rad: f32,
-        requested_source_rect: egui::Rect,
-        tint: egui::Color32,
-    ) {
-        if let Some(coverage) = self.source_coverage().source_uv_rect() {
-            crate::displayed_image_transform::paint_source_coverage_texture(
-                painter,
-                self.paint_texture_id(),
-                full_image_rect,
-                rotation,
-                free_rotation_rad,
-                coverage,
-                requested_source_rect,
-                self.visible_source_uv_rect(),
-                tint,
-            );
-        }
     }
 
     pub(crate) fn paint_texture(
@@ -1015,6 +978,7 @@ impl FullscreenPresentationResource {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn id(&self) -> egui::TextureId {
         self.paint_texture_id()
     }
@@ -1141,17 +1105,6 @@ impl FullscreenPaintPayload {
         )
     }
 
-    pub(crate) fn visible_region_request(
-        &self,
-        geometry: &crate::displayed_image_transform::DisplayedImageGeometry,
-        clip_rect: egui::Rect,
-    ) -> Option<VisibleRegionRequest> {
-        geometry.visible_region_request_for_coverage(
-            clip_rect,
-            self.source_coverage().source_uv_rect()?,
-        )
-    }
-
     pub(crate) fn paint_geometry(
         &self,
         geometry: &crate::displayed_image_transform::DisplayedImageGeometry,
@@ -1217,6 +1170,7 @@ impl FullscreenPaintPayload {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare(
         &self,
         cache: &mut GpuLanczosCache,
@@ -1283,10 +1237,12 @@ impl FullscreenPaintPayload {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn id(&self) -> egui::TextureId {
         self.paint_texture_id()
     }
 
+    #[cfg(test)]
     pub(crate) fn source_id(&self) -> Option<FullscreenPaintSourceId> {
         match self {
             Self::NormalResource(resource) => resource.source_id(),
@@ -1354,38 +1310,11 @@ impl FullscreenPaintPayload {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_test_paint_provenance(mut self, proof: TestPaintProvenance) -> Self {
-        match &mut self {
-            Self::NormalResource(resource) => {
-                *resource = resource.clone().with_test_paint_provenance(proof);
-            }
-            Self::PresentationMaterial(resource) => resource.test_paint_provenance = Some(proof),
-        }
-        self
-    }
-
-    #[cfg(test)]
     pub(crate) fn test_paint_provenance(&self) -> Option<&TestPaintProvenance> {
         match self {
             Self::NormalResource(resource) => resource.test_paint_provenance(),
             Self::PresentationMaterial(resource) => resource.test_paint_provenance(),
         }
-    }
-
-    #[cfg(all(windows, feature = "test-script"))]
-    pub(crate) fn with_test_script_content_proof(
-        mut self,
-        proof: crate::test_script::TestScriptContentProof,
-    ) -> Self {
-        match &mut self {
-            Self::NormalResource(resource) => {
-                *resource = resource.clone().with_test_script_content_proof(proof);
-            }
-            Self::PresentationMaterial(resource) => {
-                resource.test_script_content_proof = Some(proof)
-            }
-        }
-        self
     }
 
     #[cfg(all(windows, feature = "test-script"))]
@@ -1441,6 +1370,7 @@ pub(crate) struct NativeAllocationBytes {
 }
 
 impl NativeAllocationBytes {
+    #[cfg(test)]
     pub(crate) fn total(self) -> u64 {
         self.output_bytes.saturating_add(self.temporary_bytes)
     }
@@ -1502,7 +1432,10 @@ impl NativePrewarmPlan {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum NativePrewarmQuery {
     NotNeeded,
-    Hit(LanczosCacheKey),
+    Hit {
+        #[cfg(test)]
+        key: LanczosCacheKey,
+    },
     Unavailable(NativePrewarmUnavailable),
     Miss(NativePrewarmPlan),
 }
@@ -1742,6 +1675,7 @@ fn anime_material_source_dimensions(
 }
 
 /// Full-source requests retain the established sampler sizing contract.
+#[cfg(test)]
 fn requested_lanczos_key(
     source_id: FullscreenPaintSourceId,
     source_texture_id: egui::TextureId,
@@ -2195,7 +2129,10 @@ impl GpuLanczosCache {
                 .lanczos_output()
                 .is_some_and(|output| output.key == key)
         {
-            return NativePrewarmQuery::Hit(key);
+            return NativePrewarmQuery::Hit {
+                #[cfg(test)]
+                key,
+            };
         }
         let Ok(work) =
             work_plan_for_key([resource.size()[0] as u32, resource.size()[1] as u32], key)
@@ -2221,6 +2158,7 @@ impl GpuLanczosCache {
     /// before entering. `claim` only claims the app-wide frame slot: it runs
     /// after backing validation, with no renderer lock, immediately before GPU
     /// allocation. A cloned backing keeps that validated allocation alive.
+    #[cfg(test)]
     pub(crate) fn execute_prewarm(
         &mut self,
         render_state: &egui_wgpu::RenderState,

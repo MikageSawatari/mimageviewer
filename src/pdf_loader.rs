@@ -530,11 +530,13 @@ impl Drop for EpubRangeLease {
 /// A store operation may rewrite exact keys, slash descendants and virtual
 /// entries below these paths. Only overlapping leases and books wait. Never
 /// invoke this while holding an individual book guard.
+#[cfg(test)]
 pub(crate) fn with_epub_pin_coverage<T>(paths: &[PathBuf], action: impl FnOnce() -> T) -> T {
     let _lease = acquire_epub_pin_coverage(paths);
     action()
 }
 
+#[cfg(test)]
 pub(crate) fn acquire_epub_pin_coverage(paths: &[PathBuf]) -> EpubRangeLease {
     let coverage = paths
         .iter()
@@ -724,7 +726,14 @@ pub(crate) fn pin_epub_for_test(logical: &Path, id: i64, pdf_size: u64) -> TestE
 }
 
 #[cfg(test)]
-static EPUB_TEST_FAILURES: OnceLock<Mutex<HashMap<String, PdfReadError>>> = OnceLock::new();
+static EPUB_TEST_FAILURES: OnceLock<Mutex<HashMap<String, TestEpubFailureMode>>> = OnceLock::new();
+
+#[cfg(test)]
+#[derive(Clone)]
+enum TestEpubFailureMode {
+    Always(PdfReadError),
+    Once(PdfReadError),
+}
 
 #[cfg(test)]
 pub(crate) struct TestEpubFailure(String);
@@ -745,7 +754,19 @@ pub(crate) fn fail_epub_for_test(logical: &Path, error: PdfReadError) -> TestEpu
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap()
-        .insert(key.clone(), error);
+        .insert(key.clone(), TestEpubFailureMode::Always(error));
+    TestEpubFailure(key)
+}
+
+/// The next resolve fails; subsequent resolves use the ordinary test pin/gate.
+#[cfg(test)]
+pub(crate) fn fail_epub_once_for_test(logical: &Path, error: PdfReadError) -> TestEpubFailure {
+    let key = epub_cache::src_key(logical);
+    EPUB_TEST_FAILURES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .insert(key.clone(), TestEpubFailureMode::Once(error));
     TestEpubFailure(key)
 }
 
@@ -987,11 +1008,16 @@ pub fn resolve_read_target(logical: &Path) -> Result<ReadTarget, PdfReadError> {
     }
     #[cfg(test)]
     if let Some(error) = EPUB_TEST_FAILURES.get().and_then(|failures| {
-        failures
-            .lock()
-            .unwrap()
-            .get(&epub_cache::src_key(logical))
-            .cloned()
+        let key = epub_cache::src_key(logical);
+        let mut failures = failures.lock().unwrap();
+        match failures.get(&key).cloned() {
+            Some(TestEpubFailureMode::Always(error)) => Some(error),
+            Some(TestEpubFailureMode::Once(error)) => {
+                failures.remove(&key);
+                Some(error)
+            }
+            None => None,
+        }
     }) {
         return Err(error);
     }

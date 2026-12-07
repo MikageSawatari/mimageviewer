@@ -467,6 +467,7 @@ impl App {
                             },
                         ),
                         Some(Some(root)),
+                        crate::auto_aspect::AutoAspectResetCause::Navigation,
                     );
                 }
                 None
@@ -609,10 +610,12 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn grid_parent_nav_target(&self) -> Option<AddressBarNav> {
         self.grid_parent_action().into_nav_target()
     }
 
+    #[cfg(test)]
     pub(crate) fn resolve_grid_parent_nav(&mut self) -> Option<AddressBarNav> {
         self.handle_grid_parent_action()
     }

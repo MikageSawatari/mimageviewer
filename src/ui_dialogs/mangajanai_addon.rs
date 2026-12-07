@@ -127,7 +127,7 @@ impl App {
             crate::app::DisplayedFinalAiState::Applied { stages, .. } => Some(stages.info),
             _ => None,
         };
-        let id = egui::Id::new(("mangajanai_display_note", self.edit_request_owner_context()));
+        let id = egui::Id::unique(("mangajanai_display_note", self.edit_request_owner_context()));
         let current = (self.item_id(idx), info);
         let changed = ctx.data_mut(|data| {
             let changed = data.get_temp::<(
@@ -770,7 +770,7 @@ fn draw_dialog_for_kind(
     let mut open = true;
     let screen = ctx.content_rect();
     egui::Window::new(if engine { "白黒漫画モデル用の TensorRT エンジン" } else { DIALOG_TITLE })
-        .id(egui::Id::new("mangajanai_addon_dialog"))
+        .id(egui::Id::unique("mangajanai_addon_dialog"))
         .order(egui::Order::Foreground).open(&mut open).collapsible(false).resizable(true)
         .default_pos(screen.min + egui::vec2(16.0, 16.0))
         .default_width(600.0_f32.min((screen.width() - 32.0).max(160.0)))

@@ -9,6 +9,7 @@
 
 対象はグリッド選択の一括エクスポートだけ。フルスクリーン 1 枚の Ctrl+E (`export_dialog.rs` の
 `ExportDialogState` / `run_export`)、製本、外部ツール受け渡し、クリップボードは変えない。
+この当初の範囲とは別に、§14 の修正では単ページ Ctrl+E の保存先と元画像の表示も扱う。
 
 ## 1. 今のコード (2026-11-24 master `361411c72`) と調査報告の照合
 
@@ -964,3 +965,44 @@ CLAUDE.md「設計の簡素化」に沿って検討した結果:
   ファイル情報を返し、UI が表示中の一覧の情報とサムネイルを差し替える、費用は中)。
   - 利用者の回答: **(a) 許容**。利用者の言葉: 「1.362は(a)許容でOKです。」
   - 今の検索結果の制限と同じ扱いとし、仕組みは足さない (§4.4)。マニュアルには「検索結果は再検索で更新」と書く。
+
+## 14. 変換書庫の元の場所と、本棚への出力制限 (§1.1005、2026-12-06)
+
+状態: **実装と回帰テストの定義を追加。コンパイル・テスト・実機確認は未実施**。
+利用者の指示でこの実装セッションでは cargo build/check/test と製品の起動を行っていない。
+独立実装レビューの結果を記録したものではない。
+
+- 観測はソース調査のみ。変換中の `ZipImage.zip_path` は実際のデコードに使う ZIP cache なので、
+  これを元に `source_dir` と `<dirname>` を作ると cache の hash フォルダになる。
+  `BatchExportItem::new` は可視元パスを引数で受け、その親から `source_dir` を決める唯一の構築箇所とした。
+  `App::batch_export_item_for_idx` は既存 `visible_source_path` を通して渡す。
+  override は ZIP source と current_folder が `path_eq` で一致するときだけ使う既存条件を維持し、
+  検索等の別 ZIP、普通の画像、PDF と元 EPUB 論理パスの `PdfPage` へ流用しない。
+  `source`（デコード・編集・日時等の参照）は差し替えず、ZIP の拡張子は引き続き entry 名から取る。
+- 単ページ `export_source_info_for_idx` の ZIP の保存先と「元画像」の表示も同じ可視元パスを使う。
+  出力先の初期化（前回の保存先と元の場所の選び方）、設定形式、書き出しの合成は変更しない。
+- 実 cache 命名は `archive_cache::cache_zip_path_for_data_dir` の
+  `<data_dir>/archive_cache/<hash先頭2字>/<hash>/<元stem>.zip`。
+  `capture_basename_for_idx` の ZIP stem は元stem と同じなので変更しない。
+  同関数の他の利用者はキャプチャ・コピー系、外部ツールの見開き名、パラパラ再生の metadata。
+  `<dirname>` は hash を漏らすため `batch_export_dirname_for_idx` の ZIP だけ可視元の親へ修正した。
+  同関数の他の利用者はパラパラ再生の metadata で、そこでの `<dirname>` も元のフォルダ名になる。
+  スタックのメンバーは実パスを構築関数へ渡す。画像結合は mounted ページが同じ idx 経路を使い、
+  非 mounted source の resolver は保持している実パスを渡す（別書庫の override を借りない）。
+- 利用者決定の公開挙動変更として、grid 一括・fullscreen 単ページとも、最終的な保存先が
+  `settings.books_root_path()` そのもの／配下なら開始を拒否する。文言はパラパラ再生 §24.12 と同じ。
+  batch の検査は worker の `paths::common_ancestor` / `paths::output_directory` をそのまま使い、
+  元と同じ場所＋サブフォルダ、Folder、構造維持後の各項目の保存先を調べる。
+  共通の `books::is_bookshelf_destination` で字句上の絶対化・`.`/`..`・大小文字を照合する。
+  UI の新しい I/O、パス解決の複製、pending／bool／状態の追加、別の保存先への自動退避は無い。
+  既存のダイアログに理由を出して開始ボタンと Enter を無効にし、開始入口でも同じ検査を行う。
+  junction 等の別名はパラパラ再生と同じ割り切り。まれな失敗は既定のログ＋通知の方針を維持する。
+- 回帰の定義: `batch_item_uses_visible_archive_location_and_keeps_decode_source_and_entry_extension`、
+  `image_export_visible_archive_scope_preserves_physical_source_and_other_items`（RAR/7z/LZH・別ZIP・画像・PDF/EPUB）、
+  `batch_bookshelf_validation_checks_all_actual_worker_destinations_without_io`（全保存先方式・構造維持後・複数項目・外側）、
+  `batch_export_bookshelf_error_disables_button_and_enter_then_clears_outside`、
+  `batch_export_entry_guard_rejects_bookshelf_before_settings_items_or_worker_change`、
+  `single_export_bookshelf_entry_guard_preserves_dialog_and_settings`、
+  `single_export_bookshelf_ui_disables_save_and_enter_and_clears_outside`。
+  既存 footer のエラー表示を使うため PNG 定義は増やさず、純 renderer の本棚エラーに対して
+  1093×614・100%/200% の理由・開始ボタン・キャンセル・×の画面内配置も検査する。

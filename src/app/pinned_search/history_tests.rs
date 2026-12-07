@@ -890,6 +890,23 @@ fn history_pointer_case(
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
+    if search.is_none() {
+        // This suite checks the helper-managed editor's history popup, focus
+        // reservation and facet hit ownership. Activate the physical address
+        // editor through its production input region before opening that popup.
+        let activation = egui::Id::unique("folder_address_breadcrumb_input");
+        if harness.ctx.read_response(field).is_none() {
+            let pos = harness.ctx.read_response(activation).unwrap().rect.center();
+            harness.input_mut().events.extend([
+                egui::Event::PointerMoved(pos),
+                pointer(pos, true),
+                pointer(pos, false),
+            ]);
+            harness.step();
+            harness.step();
+        }
+        assert!(harness.ctx.read_response(field).is_some());
+    }
     let arrow = crate::ui_history_field::arrow_rect_for_test(&harness.ctx, field).center();
     harness.input_mut().events.extend([
         egui::Event::PointerMoved(arrow),
@@ -1058,9 +1075,11 @@ fn history_pending_grid_case(
     let current = app.tmp.path().join("current");
     let target = app.tmp.path().join("target");
     let after = app.tmp.path().join("after");
+    let unsubmitted_address = app.tmp.path().join("unsubmitted-address");
     std::fs::create_dir(&current).unwrap();
     std::fs::create_dir(&target).unwrap();
     std::fs::create_dir(&after).unwrap();
+    std::fs::create_dir(&unsubmitted_address).unwrap();
     let draft = if search.is_some_and(|(kind, _)| kind == Kind::Everything) {
         "draft\0"
     } else {
@@ -1083,7 +1102,11 @@ fn history_pending_grid_case(
         input(kind, pinned).id()
     } else {
         app.current_folder = Some(current.clone());
-        app.address = current.to_string_lossy().into_owned();
+        // §1.999 gives the adopted path a breadcrumb-only history menu with
+        // no editor-focus reservation. Keep this regression on the existing
+        // TextEdit route: an unsubmitted address differs from the adopted
+        // folder, and remains distinct from the saved history destination.
+        app.address = unsubmitted_address.to_string_lossy().into_owned();
         app.active_quick_folder_slot = None;
         app.recent_folders = vec![target.clone()];
         assert_eq!(app.recent_folder_entries(), &[target.clone()]);
@@ -1116,6 +1139,7 @@ fn history_pending_grid_case(
     begin(&mut app, &ctx, initial);
     assert!(draw(&mut app).is_none());
     end(&ctx);
+    assert!(ctx.read_response(field).is_some());
     assert!(!ctx.memory(|m| m.has_focus(field)));
     let pos = crate::ui_history_field::arrow_rect_for_test(&ctx, field).center();
     let click = egui::RawInput {
@@ -1209,7 +1233,11 @@ fn history_pending_grid_case(
             }
         } else {
             let history_selected = keys.contains(&egui::Key::ArrowDown);
-            let expected = if history_selected { &target } else { &current };
+            let expected = if history_selected {
+                &target
+            } else {
+                &unsubmitted_address
+            };
             let expected_transport = if history_selected {
                 // Selecting a saved history row is the §1.805 recent-folder
                 // producer (worker scan, explicit-list intent at dispatch).

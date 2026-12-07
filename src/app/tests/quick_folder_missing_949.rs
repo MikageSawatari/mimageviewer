@@ -412,6 +412,10 @@ fn quick_folder_missing_949_fullscreen_root_dialog_can_cancel_without_closing_vi
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn quick_folder_missing_949_dialog_keys_are_ime_safe_and_consumed_on_decision() {
     for composing in [false, true] {
         for key in [egui::Key::Enter, egui::Key::Escape] {

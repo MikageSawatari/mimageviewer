@@ -66,7 +66,7 @@ Linux の WGSL 検査とは分け、Windows の GPU gate で必ず実行する�
 | final-prepare / canonical / page-turn の実 renderer | `app::final_prepare_budget::native_tests` の13件、canonical draw-key 3件、backward native handoff 1件、実 native ROI 1件。予算・diagnostics の状態検査・CPU final 登録だけのものは除外 |
 | compare-crop の shader 分岐 | `crop_ready_compare_shader_wipe_affordance_precedes_dim_frame_and_handles` だけ。残り3件は `shader=false` なので state を作らない |
 | LazyRenderer → WgpuTestRenderer → RenderState → `request_device` | `Harness::render` / `snapshot` / `try_snapshot` と推移的な helper。lib は module / 完全名、UI統合テストは `integration` binary 内の4モジュールのprefixで選ぶ。builder / run / input / query だけでは初期化されない。CPU adapter 優先でも device を作るため含む |
-| shared `ui_harness` の実 renderer テスト | `context_root_fixture_panel_matches_raw_root_without_wrapper_margin`、`render_state_enumerates_only_product_backends` を `test_ui::tests::` で含む。integration では共通supportを1回だけ宣言する。後者は名前に enumeration とあるが実 device を作る |
+| shared `ui_harness` の実 renderer テスト | `context_root_fixture_panel_matches_raw_root_without_wrapper_margin`、`render_state_enumerates_only_product_backends` を lib の `test_ui_harness::tests::` で含む。integration では共通supportを1回だけ宣言し、名前は従来どおり `test_ui::tests::`。後者は名前に enumeration とあるが実 device を作る |
 | `D3D11CreateDevice(WARP)` | NIS draw、Anime4K draw、ignored compile benchmark の3件。実 D3D device を使い、件数も少ないため含む（通常2件・ignored 1件） |
 | D3D11 hardware / DComp | ignored timestamp benchmark、native-window pump と thread-spike の ignored stall テスト。実 hardware / DComp device を作る |
 | FFmpeg hardware encoder | clockless EOF 2件、ignored encoder probe、深度MP4出力4件、musicvideo-editorの実worker開始1件。`hw_decode=false` やCPU frameでも encoder がAutoならNVENC / QSV / AMF / MF 経路を試す |
@@ -235,6 +235,26 @@ group の上限、全体並列数、retry・timeout・priority は変更しな�
 も、同一 pass の中ボタン短押しが実ビューアの割当操作へ届くかを `RootDepthViewer::new` で検査するため登録する。
 短押し状態だけを検査する `app::gamepad_input::positionless_release_tests` の追加2件は device を作らず、登録しない。
 
+### §1.1002 のパネル表示テスト（2026-12-06、修正後の実行待ち）
+
+混在 module のため完全名の equality / 固定 regex で次の新規4件だけを追加する。
+
+- `app::depth_view_tests::depth_panel_toggle_clears_stale_bounds_on_hide_and_show_and_ignores_non_depth`: Windows の `install_pages` → `renderer`。
+- `ui_fullscreen::depth_panel_tests::depth_panel_bar_and_keys_share_saved_toggle_and_close_preserves_preference`: `RootDepthViewer::new` → `install_pages` → `renderer`。
+- `ui_fullscreen::depth_panel_tests::depth_panel_hidden_next_frame_routes_old_body_to_mouse_follow_and_ctrl_focus`: `RootDepthViewer::{new,linked}` → `install_pages` → `renderer`。
+- `ui_fullscreen::depth_panel_tests::depth_panel_bar_snapshot_visible_and_hidden`: `snapshot` → 共通 `LazyRenderer` → 実 device。
+
+既存 inventory の改名2件も追従する（いずれも `app::depth_view_tests`、`install_pages` を使う）。
+
+- `depth_collapsed_preference_survives_d_exit_and_reentry` → `depth_panel_preferences_survive_d_exit_and_reentry_without_startup_toast`
+- `depth_panel_hide_toast_uses_first_chord_once_and_show_is_silent_through_key_and_ring` → `depth_panel_hide_toast_uses_all_chords_and_bar_hint_once_and_show_is_silent_through_key_and_ring`
+
+`depth_panel_bar_presence_active_geometry_and_pointer_requests` は Context の CPU 描画・入力だけで render / snapshot を呼ばず、
+`depth_panel_hidden_defaults_for_old_json_and_roundtrips_independently` は設定 JSON だけなので登録しない。
+`gpu.max-threads = 2`、全体並列数・retry・timeout・priority は変更しない。
+スナップショットの builder は既存 lib テストと同じ `build_ui` / `full_viewport_ui` に修正した。
+今回の確認はソースと設定の静的照合のみ。cargo のビルド・テスト・list / show-config は設計担当の共有 runner へ引き継ぐ。
+
 ### 共通の登録形式
 
 正本は [.config/nextest.toml](../.config/nextest.toml)。`gpu_tests` と実device小moduleはprefix、
@@ -255,6 +275,9 @@ nextestはgraphに存在しない名前のbinary述語をエラーにするた�
 `test_ui::scroll_layout::tests::`・`test_ui::tests::requests_product_backends_without_initializing_gpu`）は
 `integration` のrootで1回だけ宣言され、旧binary全体の選択から外れてgroup外になった。libの同じsupportと同じ扱いで、
 group外のnextest実行でGPU生成検査に掛からないことを確認した（[§1.908の記録](test-build-memory-plan.md#4-確認)）。
+§1.996 段2以後、lib 側の共通supportのテスト名は `test_ui_harness::backend_policy::tests::`・
+`test_ui_harness::scroll_layout::tests::`・`test_ui_harness::tests::requests_product_backends_without_initializing_gpu`。
+integration 側の上記 `test_ui::` の名前は変わらない。
 検査単体も全rootでgpuへ入れる。query / instance-onlyの全moduleを広く選ぶことはしない。
 
 nextestは設定項目ごとに最初の一致overrideを使うため、先行slow overrideのpriority / timeoutと

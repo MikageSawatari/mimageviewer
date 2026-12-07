@@ -29,6 +29,8 @@ mod draw_submit_tests;
 mod final_prepare_tests;
 #[cfg(test)]
 mod input_regression_tests;
+#[cfg(all(test, windows))]
+pub(crate) use input_regression_tests::SharedImmediateFrame;
 #[cfg(test)]
 mod landscape_tests;
 #[cfg(test)]
@@ -479,6 +481,7 @@ impl SubmittedUnitReceipt {
     pub(super) fn pages(&self) -> &[(SpreadPageOccurrence, egui::TextureId, egui::TextureId, f32)] {
         self.pages.as_slice()
     }
+    #[cfg(test)]
     pub(super) fn accepted_ledger(&self) -> Option<Arc<AtomicBool>> {
         match &self.accepted {
             AcceptanceEvidence::Immediate => None,
@@ -558,6 +561,7 @@ impl SubmissionTracker {
             }),
         }
     }
+    #[cfg(test)]
     fn status(&self) -> SubmissionStatus {
         self.ledger.lock().unwrap_or_else(|p| p.into_inner()).status
     }
@@ -680,6 +684,28 @@ impl egui::Plugin for SubmissionPlugin {
             .ledger
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        // Canonical events identify the complete unit, including clipped-out
+        // pages. Visibility must come from the adopted receipt, which can be
+        // newer than the event after a discarded pass. Curl keeps its stricter
+        // projected-area/short-edge threshold.
+        let visible_pages =
+            match event.kind {
+                SubmissionKind::Canonical => pending.receipt.pages().iter().enumerate().fold(
+                    0,
+                    |mask, (i, (_, _, _, area))| {
+                        if *area > 0.0 {
+                            mask | (event.visible_pages & (1 << i))
+                        } else {
+                            mask
+                        }
+                    },
+                ),
+                SubmissionKind::Curl => event.visible_pages,
+            };
+        let canonical_after_cancel = matches!(
+            (event.kind, ledger.status),
+            (SubmissionKind::Canonical, SubmissionStatus::Cancelled)
+        );
         // Only the first accepted curl can publish the origin. A canceled or
         // retired operation's delayed hook cannot revive it. Each tracker is
         // created for one immutable operation/destination, never reused.
@@ -819,7 +845,8 @@ impl egui::Plugin for SubmissionPlugin {
                 );
             }
             (SubmissionKind::Canonical, SubmissionStatus::Cancelled)
-                if !ledger.canonical_visible =>
+                if !ledger.canonical_visible
+                    && visible_pages == (1 << pending.receipt.pages().len()) - 1 =>
             {
                 ledger.canonical_visible = true;
                 emit(
@@ -845,11 +872,11 @@ impl egui::Plugin for SubmissionPlugin {
         if matches!(
             ledger.status,
             SubmissionStatus::Started | SubmissionStatus::Finished
-        ) || matches!(event.kind, SubmissionKind::Canonical) && ledger.canonical_visible
+        ) || canonical_after_cancel
         {
             for (i, (occurrence, _, _, area)) in pending.receipt.pages().iter().enumerate() {
                 let bit = 1 << i;
-                if event.visible_pages & bit != 0 && ledger.visible_pages & bit == 0 {
+                if visible_pages & bit != 0 && ledger.visible_pages & bit == 0 {
                     ledger.visible_pages |= bit;
                     let mut page_fields = fields.clone();
                     page_fields.extend([
@@ -1121,6 +1148,7 @@ impl PageTurnLeaseInventory {
             sources.account(accountant);
         }
     }
+    #[cfg(test)]
     fn reserved_bytes(&self) -> u64 {
         let mut accountant = crate::vram_budget::VramAccountant::default();
         self.account_reserved(&mut accountant);
@@ -2027,6 +2055,7 @@ impl App {
     }
 
     /// Called only after ordinary navigation accepted this operation.
+    #[cfg(test)]
     pub(super) fn page_turn_excluded_navigation(
         &mut self,
         ctx: &egui::Context,
@@ -2356,6 +2385,7 @@ impl App {
 
     /// Frozen geometry is value-only; it does not reacquire a source texture
     /// merely to recover fit/aspect metadata after ordinary cache eviction.
+    #[cfg(test)]
     pub(super) fn page_turn_held_transform(&self, idx: usize) -> Option<DisplayedImageTransform> {
         self.page_turn_held_resource(idx)?;
         match &self.page_turn_presentation.state {
@@ -2478,6 +2508,7 @@ impl App {
     }
 
     /// Called only at accepted Sequential navigation, before opening/mutating the target.
+    #[cfg(test)]
     pub(super) fn offer_page_turn(&mut self, ctx: &egui::Context, target: usize, forward: bool) {
         self.offer_page_turn_with_operation(ctx, target, forward, None);
     }
@@ -5065,6 +5096,133 @@ mod tests {
     }
 
     #[test]
+    fn canceled_spread_visibility_uses_adopted_canonical_page_areas() {
+        for (areas, eligible, expected_mask, fully_visible) in [
+            ([100.0, 0.0], 0b11u8, 0b01u8, false),
+            ([0.0, 100.0], 0b11, 0b10, false),
+            ([0.0, 0.0], 0b11, 0b00, false),
+            ([100.0, 100.0], 0b11, 0b11, true),
+            ([100.0, 100.0], 0b01, 0b01, false),
+        ] {
+            // The discarded event's geometry is deliberately different. Only
+            // the adopted output may supply per-page visibility evidence.
+            let ctx = egui::Context::default();
+            install(&ctx);
+            let tracker = Arc::new(SubmissionTracker::new(
+                fact(1),
+                PageTurnAnimationStyle::Curl,
+            ));
+            tracker.ledger.lock().unwrap().status = SubmissionStatus::Started;
+            tracker.end();
+            take_test_events();
+            let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                let mut proof = receipt(ctx, 1);
+                let page = proof.pages()[0];
+                proof.pages = ReceiptPages::Spread([
+                    (page.0, page.1, page.2, 100.0),
+                    (
+                        SpreadPageOccurrence::navigation(2, 1),
+                        egui::TextureId::Managed(2),
+                        egui::TextureId::User(2),
+                        100.0,
+                    ),
+                ]);
+                if ctx.current_pass_index() == 0 {
+                    let mut event = event(&tracker, SubmissionKind::Canonical);
+                    event.visible_pages = eligible;
+                    queue_submission(ctx, proof, Some(event));
+                    ctx.request_discard("cancel spread visibility replay");
+                } else {
+                    let ledger = tracker.ledger.lock().unwrap();
+                    assert!(!ledger.canonical_visible);
+                    assert_eq!(ledger.visible_pages, 0);
+                    drop(ledger);
+                    for (page, area) in proof.pages.as_mut_slice().iter_mut().zip(areas) {
+                        page.3 = area;
+                    }
+                    queue_submission(ctx, proof, None);
+                }
+            });
+            output.textures_delta.clear();
+            let ledger = tracker.ledger.lock().unwrap();
+            assert_eq!(ledger.status, SubmissionStatus::Cancelled);
+            assert_eq!(ledger.visible_pages, expected_mask);
+            assert_eq!(ledger.canonical_visible, fully_visible);
+            let events = take_test_events();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|(_, kind, _)| *kind == "first_visible")
+                    .count(),
+                expected_mask.count_ones() as usize
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|(_, kind, reason)| *kind == "fully_visible"
+                        && *reason == "canonical_after_cancel")
+                    .count(),
+                usize::from(fully_visible)
+            );
+            assert!(!events.iter().any(|(_, kind, _)| *kind == "finish"));
+        }
+    }
+
+    #[test]
+    fn canonical_finish_preserves_completion_with_offscreen_spread_page() {
+        for areas in [[100.0, 0.0], [100.0, 100.0]] {
+            let ctx = egui::Context::default();
+            install(&ctx);
+            let tracker = Arc::new(SubmissionTracker::new(
+                fact(1),
+                PageTurnAnimationStyle::Curl,
+            ));
+            tracker.ledger.lock().unwrap().status = SubmissionStatus::Started;
+            take_test_events();
+            let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                let mut proof = receipt(ctx, 1);
+                let page = proof.pages()[0];
+                proof.pages = ReceiptPages::Spread([
+                    (page.0, page.1, page.2, areas[0]),
+                    (
+                        SpreadPageOccurrence::navigation(2, 1),
+                        egui::TextureId::Managed(2),
+                        egui::TextureId::User(2),
+                        areas[1],
+                    ),
+                ]);
+                let mut event = event(&tracker, SubmissionKind::Canonical);
+                event.visible_pages = 0b11;
+                queue_submission(ctx, proof, Some(event));
+            });
+            output.textures_delta.clear();
+            let ledger = tracker.ledger.lock().unwrap();
+            let expected_mask: u8 = if areas[1] > 0.0 { 0b11 } else { 0b01 };
+            assert_eq!(ledger.visible_pages, expected_mask);
+            assert_eq!(ledger.status, SubmissionStatus::Finished);
+            assert!(ledger.canonical_visible);
+            let events = take_test_events();
+            for expected in ["finish", "fully_visible"] {
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|(_, kind, reason)| *kind == expected
+                            && *reason == "canonical_submitted")
+                        .count(),
+                    1
+                );
+            }
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|(_, kind, _)| *kind == "first_visible")
+                    .count(),
+                expected_mask.count_ones() as usize
+            );
+        }
+    }
+
+    #[test]
     fn weak_inventory_deduplicates_shared_sources_and_releases_after_last_real_batch() {
         let ctx = egui::Context::default();
         let texture = ctx.load_texture(
@@ -5719,7 +5877,7 @@ mod tests {
         clock.set(tracker.started_at().unwrap() + Duration::from_secs(1));
         let mut flat = None;
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let receipt = draw_single_with_current_fit(&mut app, ui, ctx);
             assert!(!receipt.curl);
             flat = Some(receipt);
@@ -5728,7 +5886,7 @@ mod tests {
         assert_eq!(tracker.status(), SubmissionStatus::Finished);
         let mut next_receipt = None;
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert_eq!(app.fullscreen_idx, Some(1));
             assert!(app.page_turn_current_unit_presented());
             assert!(!app.page_turn_barrier_active());
@@ -5757,12 +5915,12 @@ mod tests {
         };
         clock.set(next_tracker.started_at().unwrap() + Duration::from_secs(1));
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert!(!draw_single_with_current_fit(&mut app, ui, ctx).curl);
         });
         assert_eq!(next_tracker.status(), SubmissionStatus::Finished);
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert_eq!(app.fullscreen_idx, Some(2));
             assert!(!draw_single_with_current_fit(&mut app, ui, ctx).curl);
             assert!(!app.page_turn_barrier_active());
@@ -6120,5 +6278,17 @@ mod tests {
         assert!(proof.matches_sources(destination(1), &sources));
         proof.curl = true;
         assert!(!proof.matches_sources(destination(1), &sources));
+    }
+}
+
+impl App {
+    pub(super) fn page_turn_has_continuation(&self) -> bool {
+        matches!(
+            self.page_turn_presentation.state,
+            PresentationState::Completing {
+                continuation: Some(_),
+                ..
+            }
+        )
     }
 }

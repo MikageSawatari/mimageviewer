@@ -422,7 +422,21 @@ impl PlaneRenderParams {
 pub(crate) struct PlaneFrameSnapshot {
     pub context: crate::app::ViewerContextId,
     pub anchor: PlaneViewAnchor,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retains the first material and its GPU allocation for the immutable frame snapshot lifetime"
+        )
+    )]
     pub material: Arc<PlaneMaterial>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retains the second spread material and its GPU allocation until the immutable frame snapshot is dropped"
+        )
+    )]
     pub second_material: Option<Arc<PlaneMaterial>>,
     pub material_bind: wgpu::BindGroup,
     pub params: PlaneRenderParams,
@@ -606,6 +620,7 @@ impl PlaneRendererCache {
             .or_insert_with(|| Arc::new(PlanePipeline::new(device, format)))
             .clone()
     }
+    #[cfg(test)]
     pub(crate) fn copy(
         &mut self,
         device: &wgpu::Device,

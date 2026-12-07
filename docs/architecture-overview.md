@@ -1,5 +1,26 @@
 # アーキテクチャ概観
 
+## 動画アップスケールの失敗・復号・作業データの所有 (§1.984 / §1.1001)
+
+`video::upscale::paths` が manifest のファイル名による作業フォルダの所有判定を一元化する。
+完了・中止・明示削除と開始前／登録前の worker が同じ判定を使い、内容の同一性検査とは分ける。
+登録画面は出力の存在・所有競合を含む preflight の snapshot だけを読む。
+`SequentialVideoInput` は、最初の JPEG の SOF の高さと開始時のコンテナの高さを比べて補完の資格を一度だけ決める。
+フレームのインターレースの印は使わず、読取不能・高さ不明・2フィールドの入力では補完しない。
+直前のプログレッシブ MJPEG を `av_frame_ref` で保持し、内蔵 `mjpeg` の
+先頭成功後の送信 `InvalidData` だけを1枚の複製へ変える。実行内の補完枚数を通知し、永続項目は足さない。
+AI 初期化を含む失敗の文言は既存の `failure_detail` に残す。
+別の元動画を実行中で出力先が同じ場合、削除要求はキューの変更前に拒否する。
+詳細と未実行テストの引き継ぎは [動画アップスケール計画 §12](video-upscale-plan-drift-994.md)。
+
+## 未変換 EPUB の表紙 (§1.794)
+
+`epub_cover_thumbnail` は未変換の本の自動タイルと Remote 表紙だけを生成する。
+EPUB の選択は変換 worker の `cover`、JPEG/PNG の上限付きデコードは音声と共有の
+`embedded_picture`、保存は既存 catalog の `audioart:` 名前空間を使う。
+変換済みの PDF 経路・利用者のピンや編集記録は維持する。
+[設計・検証待ち](epub-cover-thumbnail-794-plan.md) を参照。
+
 ## AI 連携の動画・音声・画像メタ情報 (§1.957、実装済み・検証待ち)
 
 コンテナ辞書の読み取りを `media_tags` へ集約し、再生の右パネルと AI 連携が共有する。
@@ -114,7 +135,9 @@ nativeは実行完了の受付可否だけを返し、eguiの動画・音楽は�
 nativeのキー・Browserキー・マウス・リングはその場で実行し、音楽表示は描画の所有passの経路を保つ。
 native overlayの文字入力は保持済みの入力snapshotで判断し、動画の状態欄はplayerの保持値だけを読む。
 通常native動画の右クリックメニューの実行は設計担当の判断で段3から外し、共通モデルと選択後のスロット返却を保持する。
-ROOTにフォーカスがある全画面のキーは既存のROOT側予備経路で実行する。共有Contextの転送分岐は変更しない。
+ROOT にフォーカスがある全画面のキーは ROOT の pass で実行する。§1.897 で共有 Context の転送を撤去し、演出中は専用の終了キーを描画前、残りを描画後に同じ ROOT handler で処理する。
+描画は `FullscreenViewerPassOutcome` で受付を返し、終了・経路変更・移動の受付時は ROOT の後段を省く。残りの ROOT の押下の排出は update の 1 か所 (テキスト入力・モーダルを除外、離しは保持)。
+App/bundle の状態と detached の述語・viewport 配送は変えない。実装・未検証の記録は [設計](page-turn-root-keys-897-plan.md) を参照。
 段4では `operation_script_runtime::events` がmain専用のbaseline・ROOT frame番号・rolling実行上限をbundle外で所有する。
 一覧ROOT、egui viewerの所有pass、native ROOTでキーより前に1frame1回検出し、利用資格を満たす時だけ評価する。
 入れ物は表示項目のtyped identityから導出し、pageは段2bと共用するscalarとstrong composition Arcを比較する。
@@ -124,6 +147,12 @@ ROOTにフォーカスがある全画面のキーは既存のROOT側予備経路
 r13は再生/ループ/全シーク9操作をイベント不可にし、共用実行の同期保存は利用者の例外決定で保つ。
 `script/event_execute`が評価・検査・全操作と同frame取り直しの費用を記録する。後方3種の追加除外と残る動画4操作の監査は計画§16に記す。
 詳細は [設計](operation-script-plan.md)。
+
+§1.997の境界読取は`ui_fullscreen/operation_script_page_state.rs`で手動送りと連結描画を分ける。
+最後に完了した連結描画の単位位置・端boolは既存の`FullscreenPageLayout`が所有する。
+所有者・位置・倍率・viewportなどの軽量な値だけを照合し、ページ側の変更は次の描画で反映する1フレームの遅れを許容する。
+記録と読取の追加費用・保持量はページ数によらずO(1)で、`begin/clear`で描画とともに退役する。
+Native demandのresident読取、viewer contextやviewportの配送は変更しない。定義と未実施の検証は設計§21.1を参照。
 
 ## 魚眼ズームと写真の板の傾け (PlaneView)
 
@@ -167,7 +196,8 @@ Web の AI は同じ worker で案内の文をコピーし、共通の App 受�
 本体への接続なしで処理する。閲覧中の場所・設定値は `agent_ipc` から本体の UI 所有状態を読む。
 `agent_show_current_view` / `agent_allow_settings` は既定 OFF で、Read レベル以上と個別のチェックで許可する。
 `settings_transfer` の項目表を設定の取得・検査・変更行に共有し、`app/agent_settings` は
-表示専用の初期化を省いた下書きを既存の `apply_preferences_dialog` へ渡す。
+`admit_agent_settings_write` で受け付けた後、表示専用の初期化を省いた下書きを共通の確定本体
+`commit_preferences_dialog` へ直接渡す。UI は受付つきの `apply_preferences_dialog` を使い、MCP は受付を繰り返さない。
 `app/agent_favorite` はフォルダの検査を worker に任せ、ダイアログと共有の `fav_add` の確定処理を通す。
 変更の応答は確定前に予算を検査し、通知と「AI による変更」に記録する。AI が外部ツールを起動する経路は持たない。
 `operation_customize_agent` は App に依存しない割り当ての投影・検査・bundle 更新を持ち、
@@ -795,6 +825,15 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `diagnostics.rs` | 診断 zip 書き出し (`export_diagnostics_zip`)。logs ディレクトリのログ群 + システム情報をまとめてデスクトップに保存。環境設定「開発者」タブから呼ばれる |
 | `stats.rs` | 読み込み統計の集計 |
 
+ROOT/Main の §1.999 専用メニュー（候補とその submenu・祖先・階層表示の場所履歴）だけを、
+パンくず module が retained popup ID と既存列挙要求から識別する。新しい所有 flag／registry は持たず、
+snapshot の一時入力 `breadcrumb_popup_open` から既存 pass cache の `KeyboardOwner::MainPopup` に統合する。
+Modal → TextInput → MainPopup → FocusedUi／ApplicationShortcut の順とし、実入力欄の確定・IME は維持する。
+shortcut phase・共通 keymap・main raw 操作・
+Everything／編集履歴の permit が同じ owner に従い、個別入口に popup flag を足さない。
+ROOT embedded viewer と別 viewport の Fullscreen surface はこの分類から除き、閲覧側の既存 popup 規則を使う。
+既存の main メニュー・dropdown・filter・入力欄 context menu も分類対象外とし、以前の操作を維持する。
+
 2026-08-09 以降の `crates/remote-web/web/app.js` は、前方 3 / 後方 1 の要求解像度を維持したまま
 先読みを同時最大 2 件にし、最大見開き 2 + 前方 3 + 後方 1 を 8 MiB/ページで保持できる
 48 MiB 下限を持つ。DOM 適用境界は `page_display` telemetry に要求ページ、seek label、
@@ -1052,6 +1091,40 @@ detachedは既存の共通パネルを使い、述語・viewport・bundleの交�
 
 ### UI オーバーレイ / ダイアログ
 
+パラパラ再生 (§1.995) は `flipbook/model.rs` の時刻・並び・寸法・GPU 予算の純粋な計算と、
+`flipbook/worker.rs` の専用読み込み worker、`ui_flipbook.rs` の ROOT 内オーバーレイに分ける。
+App の `flipbook: Option<FlipbookSession>` が準備・再生・texture・取消を一つの寿命で所有する。
+対象は開いた時点で固定し、元画像と保存回転だけを読み、既存の `fs_cache` や先読みは使わない。
+最大 4 本の worker と容量 8 の channel で全コマを準備し、PDF の要求は `HighNormal`、
+パスワードの復号は PDF ごとに worker で 1 回だけ行う。結果を送るたびに ROOT の repaint を要求する。
+UI の texture 登録は出力フレームごとに 32 MiB / 8 枚まで (最初の 1 枚は例外) とし、mipmap は作らない。
+共有 GPU pool の一覧モードの全画面側から既存の一覧以外の会計を引き、最大 1 GiB・下限 64 MiB の予算を決め、
+準備・再生中の texture は `VramSubsystem::Flipbook` に計上する。閉じると専用 texture を解放する。
+アプリ全体の共通モーダルと document-open admission に登録し、別窓も入力を受け付けない。
+`close_flipbook(reason)` が利用者の閉鎖・ビューアを開く操作・準備失敗・Remote 取得・終了の後始末を集約する。
+停止は直前の確定した出力フレームのコマを保持し、一覧へのカーソル復帰とビューアを開く操作は一覧世代を照合する。
+書き出しは再生と同じ並びの純粋な計算を使い、MP4 / GIF として保存する。
+`flipbook/export_model.rs` が出力の時間・寸法・警告を計算し、`flipbook/export_worker.rs` が読み込みとエンコードを担当する。
+設定・進捗・結果は `ui_flipbook/export.rs` が描画し、`ui_flipbook.rs` が再生画面との入力境界を所有する。
+準備結果の寸法 (縮小・保存回転の前、AI のときは拡大後) と PDF ページの区別をセッションに保持し、texture の寸法を出力寸法の基準にしない。
+元画像の読み込みと保存回転は `flipbook/worker.rs` の `load_rotated_frame` を共有する。
+再生は従来どおり予算で縮小してから回転し、書き出しは回転した後で出力キャンバスへ収める。
+書き出しの job はセッションが持ち、既存の `DepthExportWorkers` が実行・取消・終了時の join を所有する。
+読み込みは最大 4 本・先読み 8 ステップで worker の scope 内に収め、全読み込みの終了後に終端を通知する。
+書き出しの画面は再生画面の中のモーダルとし、設定・進捗・取消待ち・結果を一つの状態で切り替える。
+書き出しの設定は `settings.flipbook_export_options` だけが所有し、画面から直接更新する (§24)。
+既存の終了時・トレイ退避時の保存に乗せ、画面から同期の設定保存は呼ばない。
+各コマの spec が見えている元パスと名前の材料を保持し、除外後の先頭から保存先と名前を決める。
+名前の展開と元ファイルの実体パス照合は画像エクスポートと共有する。
+保存ファイルは `PartialOutput` で確定し、公開時の連番・スキップ・上書きを worker が扱う。
+AI 拡大 (§23) はセッションの元画像 / AI 拡大の variant と、既存の準備に属する Open / Switch の目的で所有する。
+開くたびに元画像から始め、全画面の自動 AI 拡大の ON/OFF とは連動しない。
+切り替え中は再生操作を止め、専用 worker 1 本から本の AI runner を呼ぶ。runtime の準備待ちから実終了まで活動 lease を保持する。
+テクスチャを添字ごとに置き換え、今回の pass の Ready / Failed で採否を決める。古いテクスチャの有無では判定しない。
+失敗したコマを外した後は `model::remap_flipbook_frame` が旧添字と新しい並びを対応付け、止めた画像と cycle を保つ。
+AI の出力寸法を `source_size` に保持し、書き出しも元画像から同じ AI 拡大を行う。通信・保存データは増やさない。
+詳細は [パラパラ再生の設計](flipbook-995-plan.md)。
+
 画像の結合 (§1.904) は `image_combine/` の options / layout / label / render / worker / store と、
 `ui_dialogs/image_combine.rs` (設定欄・プリセット・やり直しは子モジュール) を使う。
 App は `image_combine: Box<ImageCombineState>` の1ポインタを持ち、session・要求番号・索引・Tools メニューの判定用 snapshot
@@ -1121,8 +1194,8 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 | `global_search_ui.rs` | Ctrl+G 検索バー + drill-down ビュー + Aggregated / DrilledInto 集約 |
 | `similar_image.rs` / `similar_index.rs` | 画像・ZIP/PDFページの共通Proxy生成と、別バージョン索引のscheduler・非同期照会。お気に入り対象変更とwatcher通知を集約し、索引は全体16/同一volume8、操作中1/1、明示pause中0/0で走査する。本はstagingへ全ページを書いてからCompleteを原子的に公開する。索引中も公開済みsnapshotを保持し、storeの単一SimilarArrayOwnerがbase I/O・変更履歴適用・公開・pruneを直列処理する。単体照会はbase/deltaの線形検索後にSQLiteでorigin/hitのitem ID・revision・署名を検証し、origin key + query scope revision + publication revisionの最大6件cacheを使う。NotIndexedの完成結果と現在Running由来のPreparing表示は分ける。prefillとpurgeはscheduler存続中の同じDB ownerで直列化する。本照会のcommon判定・世代整合の未修正点は[レビュー修正計画](duplicate-detection-review-fixes-20260907.md)を参照 |
 | `similar_array_owner.rs` | managerの固定data_dirごとに一つの検索配列owner。初期load/rebuild/refresh/compaction/replace・snapshot/revision採用・store照合後のhistory pruneを一つのworkerで所有する。構成変更でloadを取消さず、同store/seqの公開済み事実からackを返す。UIは要求と短い状態参照、shutdownはclose通知だけを行う。実I/O失敗は公開済み配列を保持して通知し、次回プロセス起動へ回す |
-| `similar_search_array.rs` | SQLiteから派生する不変base/deltaとsuperseded mask。similar.baseは1行48byteのitem ID・PDQ・品質・revisionとheaderの適用済みseqを保存する。ロード時にstore ID、hash/proxy/形式version、行数・ファイル長・item ID順序、本文SHA-256を検証する。DBの最新状態への追随は、その後の変更履歴適用が担う。変更履歴をdeltaへ適用し、更新/削除されたbase行をmaskする。compactionは新baseを非同期構築してcutoff後のdeltaを保ち、利用中snapshotを変更しない。旧rowid/key hash方式のsimilar.compactは移行前の形式で、現行検索には使わない |
-| `similar_db.rs` | 別バージョン検索の正本similar.db（schema 3）。明示AUTOINCREMENTのitem_id、revision、PDQ-256/品質、寸法・形式・保存場所を保持する。公開行の追加・署名更新・削除と同じtransactionでitem_changeへ変更連番を記録する。本のstaging/Complete公開、favorite OFFのpurge、prefill、ページ順修復を所有する。ページ順versionは変更履歴と別に管理される |
+| `similar_search_array.rs` | SQLiteから派生する不変base/deltaとsuperseded mask。BaseArrayのメモリは署名32byte配列とmetadata16byte配列に分離し、合計48byte/行を保つ。MIHは同じbaseの署名だけを走査し、hit時だけidentityを読む。similar.baseは1行48byteのitem ID・PDQ・品質・revisionとheaderの適用済みseqを保存する。ロード時にstore ID、hash/proxy/形式version、行数・ファイル長・item ID順序、本文SHA-256を検証する。DBの最新状態への追随は、その後の変更履歴適用が担う。変更履歴をdeltaへ適用し、更新/削除されたbase行をmaskする。compactionは新baseを非同期構築してcutoff後のdeltaを保ち、利用中snapshotを変更しない。旧rowid/key hash方式のsimilar.compactは移行前の形式で、現行検索には使わない |
+| `similar_db.rs` | 別バージョン検索の正本similar.db（schema 3）。明示AUTOINCREMENTのitem_id、revision、PDQ-256/品質、寸法・形式・保存場所を保持する。公開行の追加・署名更新・削除と同じtransactionでitem_changeへ変更連番を記録する。本のstaging/Complete公開、favorite OFFのpurge、prefill、ページ順修復を所有する。ページ順versionは変更履歴と別に管理される。base射影はCOUNTで確保したSoA BuilderへSQL行を直接詰め、BaseSearchRows（BaseArrayの公開名）を全件コピーなしで渡す |
 | `io_semaphore.rs` | `GlobalIoSemaphore` — UI / PDF / サムネ / インデクサ横断の I/O 同時実行制御 (Low/Normal/High) |
 | `tags_db.rs` | `%APPDATA%/mimageviewer/tags.db`。`item_tags(item_key, tag, tag_key, applied_at)` / `tag_item_state` / `tag_meta`。mIV タグの正本。最初のタグ書き込み前に `tags.db.bak1..bak10` の世代バックアップをローテート。設定 ON 時だけ `mimageviewer.dat` に実ファイルタグをバックアップし、import 同期状態はタグ用に独立管理する |
 | `auto_tags.rs` / `tag_dictionary.rs` / `auto_tag_job.rs` | §1.946 AT1a/AT1b。自動の3表と手のタグは独立し、唯一の読み取り層で許可・除外・しきい値・上限を適用する。型付き活動がモデル取得待ち・作成・停止・完了・消去を所有。Grid/ツールメニュー、設定の AI タグ付け、進捗窓へ接続する。表示設定と辞書は共通の版を進める。詳細は [AT1b 引き継ぎ](autotag-946-at1b-handoff.md) |
@@ -1495,6 +1568,14 @@ PDFの仮想項目はruntime keyと同じ`page_<u32>`だけを許可し、評価
 | 3.6 | 消しゴム (Lasso/ブラシ → MI-GAN) | ✅ |
 
 ---
+
+## 場所欄の階層ボタン（§1.999）
+
+main の一覧画面の場所欄は `ui_main.rs` が既存の文字入力と階層ボタンを切り替え、
+`ui_main/address_breadcrumb.rs` がパス分割・幅配分・候補メニューと短命列挙の寿命を所有する。
+編集中の復帰条件は開始時の場所と一覧世代の一致とし、移動は既存の場所欄 Enter と同じ
+MainWorker 経路へ渡す。新しい設定・DB・viewer context の共有状態は追加しない。
+詳細は [設計書](breadcrumb-999-plan.md) を参照。
 
 ## 6. 関連ドキュメント
 

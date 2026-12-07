@@ -98,6 +98,7 @@
 | [post-v3.8.0-priority-work.md](post-v3.8.0-priority-work.md) | v3.8.0公開後の優先修正。§1.208動画音声モード、§1.209サイドカー取り込み、類似索引改善、CIの担当・不変条件・検収判断 |
 | [post-v3.10.0-development.md](post-v3.10.0-development.md) | v3.10.0後の修正・sort・コレクション開発順と、不在中の隔離検証 |
 | [folder-tree-sort-plan.md](folder-tree-sort-plan.md) | §2.25 ツリー専用の並び順と、展開・現在位置を保持するworker再列挙の設計。§2.24の一覧サイズ順に先行 |
+| [folder-tree-children-indicator-plan.md](folder-tree-children-indicator-plan.md) | §1.941 左ツリーで子フォルダの有無を見分ける。描画範囲の閉じた行だけを早期終了で確認し、矢印を node の列挙から導く。親の列挙の採用で確かめ直す鮮度・展開優先・同時数・資格照合と設計レビュー r1〜r5 |
 | [folder-tree-refresh-plan.md](folder-tree-refresh-plan.md) | §1.686 外部変更とツリー再照合。§9.5の一覧受理通知＋再参加を採用し、展開枝監視は見送り。typed node所有・完全membership・表示中断/復帰・scroll保持と§10の検証記録 |
 | [collection-spec-proposal.md](collection-spec-proposal.md) | §1.118 名前付きコレクションの初期仕様案と、その後の利用者判断の記録。現在の操作仕様はマニュアル、実装状態は実装計画 §23 を参照 |
 | [collection-implementation-plan.md](collection-implementation-plan.md) | コレクションの保存・管理UI・一覧・再生・Remoteを触るとき。actorと各画面の所有境界、出荷前修正の実装・検収台帳 |
@@ -123,6 +124,7 @@
 | [next-version-background-color-plan.md](next-version-background-color-plan.md) | 画像・本の余白色と透過画像内背景を分離する設計、回転・別窓・連結の描画契約 |
 | [tray-residency-cpu-spin-investigation.md](tray-residency-cpu-spin-investigation.md) | v2.10.0 のトレイ格納後 main-thread CPU spin の計装結果、producer / consumer、eframe scheduler 根本修正 |
 | [virtual-folders.md](virtual-folders.md) | ZIP/PDF 関連を触るとき。**通常画像との分岐チェックリスト** |
+| [epub-cover-thumbnail-794-plan.md](epub-cover-thumbnail-794-plan.md) | **§1.794 設計中**。未変換の EPUB の本のタイルに、変換 worker の `cover` モードで選んだ表紙画像を出す (変換済みは今までどおり PDF の先頭ページ)。表紙の選び方・音声ジャケットのカタログ行の流用・規模の見積もり |
 | [container-type-icon-plan.md](container-type-icon-plan.md) | §1.697 一覧のフォルダ・書庫・PDF を代表画像ではなく種類アイコンで表示する設定。対象の種類と一覧、要求を省く範囲と省かない利用者、描画の状態置き換え、OFF 時は現在の一覧の NoArt を Pending へ戻す |
 | [folder-representative-plan.md](folder-representative-plan.md) | §1.275/§1.276 のフォルダ自動代表。候補順、ZIP/PDF の既存 cache 再利用、catalog revision と選定 proof、pin key の互換性 |
 | [folder-representative-idle-archive-plan.md](folder-representative-idle-archive-plan.md) | **§1.398 設計案・独立レビュー前・未実装**。表示周辺の ZIP/PDF idle 作成、優先・取消・context 所有、確定否定の永続化と再探索、移行・回帰・性能検証 |
@@ -147,6 +149,7 @@
 | [search-architecture.md](search-architecture.md) | 検索 / インデクサ / タグを触るとき。**Ctrl+S/F/G/R の経路、Everythingの共通Search ownership、インデクサパイプライン + DB 責任分離** |
 | [search-input-history-plan.md](search-input-history-plan.md) | §1.756 検索欄の入力履歴。4 種類各 20 件、確定・実行済み語での離脱、設定の保存・オフと全件消去、フォルダバーと共有する▼・IME-safe な固定キー、ログ・Remote・MCP の非公開境界。実装中 |
 | [search-from-item-plan.md](search-from-item-plan.md) | §1.690「名前で検索」。M1〜M8 が一覧1項目から既存3検索欄へ名前を入れる仕様・名前規則・受付・Enterまで待機する所有設計。付録Aは後の拡張案 |
+| [name-part-1000-plan.md](name-part-1000-plan.md) | §1.1000「名前の一部を使う…」。読み取り専用の名前の全文選択・任意範囲・語ボタン、既存3検索欄への入力だけの受け渡し、コピー、既存タグダイアログで利用者が確定する単一対象の受け渡し。対象制限・モーダルと選択の所有・既定未割り当ての GridUseNamePart |
 | [name-index-write-failure-plan.md](name-index-write-failure-plan.md) | §1.369 名前／コンテナ索引の書込失敗。レビュー反映・実装と検証記録。同じDBの起動中1回の通知／予約、通常UIへの配送、Full/watch/clearの共通出口、無害なno-opの維持 |
 | [page-adjustment-owner-plan.md](page-adjustment-owner-plan.md) | §1.372 検索再配置中の補正Undo／draftの保存先。設計R2反映・実装／自動検証／確認用build完了。安定target、context所有draft、共有Undo受理順と最新受付済み文書、終了配送と§1.371 cursor ownerとの関係 |
 | [item-kind-capability-matrix.md](item-kind-capability-matrix.md) | **★ / タグ / 削除 / コピー / 外部ツール / 検索が `GridItem` の種別ごとにどう振る舞うかの現状表**。セルは 対応 / 拒否 / コンテナへ寄せる / **無反応** の 4 値。仮想ページ (ZipImage / PdfPage) を扱う機能を足すときは先にここを見る |
@@ -230,6 +233,7 @@
 | [single-export-thumbnail-plan.md](single-export-thumbnail-plan.md) | §1.888 1 枚の書き出しの EXIF IFD1 除去、PNG Raw profile の共通処理、残る縮小画像の警告。export-888 で実装済み・master 未統合・実機未確認。設計・実装の独立レビュー ACCEPT。44dcac70f は共有 runner の lib (`save_with_metadata::` / `export_batch::tests::` / `ui_dialogs::export_batch::tests::` / `export_dialog::`) 139 件と `export_integration` 23 件が成功 |
 | [batch-export-plan.md](batch-export-plan.md) | **§1.362 段 A〜C のコード・回帰テスト追加、段 C のコンパイル・自動検証未実行**。グリッド選択の一括エクスポート (Ctrl+E) の出力選択・文字/画像の透かし・ロゴ確認と上書き保護、保存形式のプリセット。プリセットは設定一式の値を保存・呼び出し・削除し、設定の持ち運びから除外する |
 | [image-combine-plan.md](image-combine-plan.md) | §1.904 画像の結合。配置・ラベル・描画、専用worker・ダイアログ・一覧入口・設定とプリセット・保存通知。stage Cはcombine.dbへの構成保存・索引・やり直し・置き換え |
+| [flipbook-995-plan.md](flipbook-995-plan.md) | §1.995 パラパラ再生。選択した 2〜1000 枚の画像・ZIP 内画像・PDF ページ・スタックメンバーを全コマ準備して再生する。時刻による位置計算、止めた画像の保持、GPU 予算・worker・固定入力・アプリ全体のモーダル。§22 は MP4 / GIF 書き出し。§23 は AI 拡大の切り替え、既存の準備での作り直し・コマ除外後の位置・活動 lease・AI 書き出し・予想の残り時間 |
 | [sns-split-export-plan.md](sns-split-export-plan.md) | **P1〜P6 実装済み (2026-09-01)**。1 枚の絵を X / Instagram のカルーセル投稿用に 2〜20 枚へ切り分けて書き出す。`CropSettings` / `export_crop.db` には保存しない**一度きりのモード**として分離し、グループ矩形の操作だけを既存の `CropRect` と共有する。比率固定リサイズは反対辺 / 反対角を固定する共通挙動。**X の隙間を実測** (PC ブラウザ 1.588% / iOS アプリ 1.869% / モバイル Web 2.652%、隙間の絶対値は環境ごとに違う) し、枠幅比 **1.7% 固定**を採用。投稿先は X (3:4 / 1.7%) と Instagram (4:5 / 0%) の 2 択のみ。書き出しはパネルボタンから `ExportEntry` に crop を足し、既存の 1 スナップショット→N ファイル経路へ載せる。2x2 グリッドと縦並びは非対象 |
 | [clipboard-edited-copy-plan.md](clipboard-edited-copy-plan.md) | **§1.261 実装済み・レビュー前 (2026-10-28)**。右クリック「編集を反映した画像をコピー」。Ctrl+E と同じ source + 編集 snapshot の worker 合成を、焼き込み段の設定 (`bake_stage_clipboard`) まで通して CF_DIB へ置く。既存の「画像をクリップボードにコピー」は残す。job は 1 本、mIV 世代と OS のクリップボード世代で後のコピーを上書きしない |
 

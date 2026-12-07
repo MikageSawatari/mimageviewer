@@ -216,6 +216,7 @@ fn frame(
                 tex: None,
                 thumb_tex: None,
                 location_display: String::new(),
+                location_name: String::new(),
                 image_dims: Some((SIZE[0] as u32, SIZE[1] as u32)),
                 image_file_size: None,
                 image_downscaled: false,

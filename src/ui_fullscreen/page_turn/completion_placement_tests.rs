@@ -100,6 +100,11 @@ fn cancelled_offscreen_flat_resumes_navigation(discard_first_flat: bool) {
             app.page_turn_presentation.state,
             PresentationState::Turning { .. }
         ));
+        let tracker = match &app.page_turn_presentation.state {
+            PresentationState::Turning { offer, .. } => offer.submission.clone(),
+            _ => unreachable!(),
+        };
+        take_test_events();
         clock.set(origin + Duration::from_millis(100));
         let mut flat_passes = Vec::new();
         let next_operation = ViewerOperationId::Pad {
@@ -107,7 +112,7 @@ fn cancelled_offscreen_flat_resumes_navigation(discard_first_flat: bool) {
             ordinal: 0,
         };
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             app.fs_zoom = 3.0;
             app.set_fs_pan_from_input(3.0, egui::vec2(-300.0, 0.0));
             // Frame entry can already cancel the running turn on input. The
@@ -165,7 +170,7 @@ fn cancelled_offscreen_flat_resumes_navigation(discard_first_flat: bool) {
         for _ in 0..4 {
             let mut canonical = None;
             frame(&ctx, |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, None);
+                app.begin_page_turn_viewer_frame(ctx, false);
                 if app.fullscreen_idx == Some(0) {
                     assert!(!app.page_turn_barrier_active());
                     resumed = true;
@@ -198,6 +203,13 @@ fn cancelled_offscreen_flat_resumes_navigation(discard_first_flat: bool) {
             resumed,
             "adopted offscreen flat must release the queued navigation"
         );
+        assert_eq!(tracker.status(), SubmissionStatus::Cancelled);
+        assert!(!tracker.ledger.lock().unwrap().canonical_visible);
+        assert!(!take_test_events().iter().any(|(fact, kind, reason)| {
+            same_operation(fact, &tracker.fact)
+                && (*kind == "finish"
+                    || (*kind == "fully_visible" && *reason == "canonical_after_cancel"))
+        }));
     }
 }
 

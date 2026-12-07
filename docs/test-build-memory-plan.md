@@ -201,6 +201,8 @@ PC の状態の揺れの範囲と見る)。時間は統合テストの 22 回の
   (`logical_bounds::high_dpi_node_bounds_reject_a_control_outside_the_logical_viewport`、`test_ui::backend_policy::tests::` の 6 件、
   `test_ui::scroll_layout::tests::` の 2 件、`test_ui::tests::requests_product_backends_without_initializing_gpu`)。以前は旧 binary 全体を
   選ぶ形のために入っていた。lib 側の同じ support も group 外で、下の integration 全体の実行 (GPU 生成検査が有効な nextest) で通った。
+  上記の名前はこの検証時点の記録。§1.996 段2以後、lib 側の共通 support の prefix は `test_ui_harness::`。
+  integration 側では現在も上記の `test_ui::` を使う。
 - integration 全体: `cargo nextest run -p mimageviewer --test integration` で 455 件成功 (285.5 秒)。更新指定なしのスナップショット比較を含み、
   `tests/snapshots/` に差分なし。
 - `scripts/test-test-tools.ps1` (focused の対応表の fixture を含む): 成功。

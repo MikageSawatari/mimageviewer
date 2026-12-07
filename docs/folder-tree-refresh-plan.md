@@ -77,7 +77,7 @@ mainがpark中にそのownerの受理が行われても、捕捉したmain ident
 2. 現在地への初回祖先展開は保つ。未走査の祖先は従来同様に並行して先行取得できるが、既知の親の成功membershipに含まれないchildで祖先revealを止める。`sync_to_active` が毎frame、消失確定済みのactive祖先を再生成/再走査しない。active pathの記録自体は保持する。
 3. 需要へ新規参加した親は、既存cacheが同optionsでも未確認として一度 `RefreshPreservingChildren` (cacheなしは `Populate`) を要求する。監視登録はworkerで行い、**登録成功後に初回確認scan**を出す。登録失敗時も一度の確認scanは行い、以後はエラーと手動入口で閉じる。
 4. 需要を外れたnodeのcacheと展開意図は保持し、走査はcancel/Receiver drop、購読はworkerへ解除依頼。鮮度は `Unverified` にする。再参加時は必ず確認する。collapse・drive往復・pane再表示・mainの再表示/復帰はこの入口を共用する。毎frameの `sync_to_active` は遷移がなければ何もしない。
-5. **以前emptyと分かった非監視のcollapsed leaf**は、cacheがあっても未確認なので `has_children_or_unknown` をtrueとして再展開可能にする。現在の「loaded + emptyならarrowなし」をそのまま再利用しない。未知を示す既存arrowを使い、新操作・新キーは追加しない。展開して完全成功のemptyなら通常どおり子なし表示になる。
+5. **(§1.941 で改訂、[子の有無の設計](folder-tree-children-indicator-plan.md) §3.5)** 以下は改訂前の記述。現在は、親の列挙と同じ鮮度で確かめた葉は矢印を出さず、親の再照合の入口で確かめ直す。**以前emptyと分かった非監視のcollapsed leaf**は、cacheがあっても未確認なので `has_children_or_unknown` をtrueとして再展開可能にする。現在の「loaded + emptyならarrowなし」をそのまま再利用しない。未知を示す既存arrowを使い、新操作・新キーは追加しない。展開して完全成功のemptyなら通常どおり子なし表示になる。
 
 監視sessionはmainのpane表示寿命に属し、非表示/mainを表示しない期間・drive切替では旧sessionを退役させる。再表示は新しいprivate通知channelと登録ticketを使う。rootと到達parentはすべてNonRecursive。junction/symlinkを自動で再帰追跡せず、現在と同じ字句path identity / 深度上限を保つ。
 
@@ -173,7 +173,7 @@ hidden等で表示対象から外れただけの実在childは、cache/展開意
 - 採用する部分: §1 の追加条件 (部分列挙・取消・分類失敗を成功扱いしない、hidden 除外と実消失の区別、成功で消えた枝を現在地同期や子の遅着で復活させない)、§2 の簡素化 (既存 `RefreshPreservingChildren` の受理境界への集約、手動 reload の契約維持)、§5 の排他 enum への集約と FollowUp 一件への合流、§5.1 の 1・2・4・5 (需要集合・祖先 reveal・需要離脱時の未確認化・以前 empty の collapsed leaf の再展開)、§5.2、§6 から (b) 固有の行を除いたもの、§7、§8 から監視固有の検査を除いたもの。§4 の一覧→ツリーの橋は `poll_external_rescan` の `accepted_now == true` の直後とする。
 - 見送る部分: §4 の「pane 監視 session」、§5.1 の 3 のうち監視登録、§5.1 の監視 worker / command channel / lease / logic service 退役 / callback 通知の段落、同 path の実体入れ替えを watch の affected path で検出する段落 (再表示と手動再取得で閉じる)、§8 の watch 登録・overflow・lease の検査。
 - (c) の再照合の入口は、需要へ新規参加した親を「同 options の cache があっても一度確認する」で実装する (§5.1 の 3 の監視を除いた部分)。毎 frame の `sync_to_active` は遷移がなければ何もしない。
-- main表示中断の通知は残す。既存main chrome実描画とROOT可視状態からpane走査だけを取消・未確認化し、復帰時に再参加する（監視leaseは作らない）。同一drive実クリックは明示再照合とする。現在地変更時だけ最初のmembership矛盾親を一度再確認する。非監視のexpanded emptyにもcollapse arrowを残す。Populate/RefreshPreservingChildrenのrequest方針は成功cache有無から導く。
+- main表示中断の通知は残す。既存main chrome実描画とROOT可視状態からpane走査だけを取消・未確認化し、復帰時に再参加する（監視leaseは作らない）。同一drive実クリックは明示再照合とする。現在地変更時だけ最初のmembership矛盾親を一度再確認する。非監視のexpanded emptyにもcollapse arrowを残す (§1.941 後も維持。閉じた葉の矢印は[子の有無の設計](folder-tree-children-indicator-plan.md)で改めた)。Populate/RefreshPreservingChildrenのrequest方針は成功cache有無から導く。
 
 ## 10. 設計レビュー・検証記録
 

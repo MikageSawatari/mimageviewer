@@ -884,11 +884,6 @@ fn next_sibling_or_ancestor_sibling(
     }
 }
 
-/// path の最も深い最後の子孫フォルダを返す（子がなければ path 自身）。
-pub(crate) fn last_descendant_dir(path: &Path, opts: FolderTreeOptions) -> PathBuf {
-    last_descendant_dir_with_context(path, opts.clone(), None, None)
-}
-
 pub(crate) fn last_descendant_dir_with_context(
     path: &Path,
     opts: FolderTreeOptions,
@@ -1107,6 +1102,60 @@ fn sorted_subdirs_for_nav(
     sorted_subdirs_for_nav_observed(path, opts.clone(), cancel, cache, anchor, memo, &mut |_| {})
 }
 
+#[cfg(test)]
+thread_local! {
+    static BREADCRUMB_LISTING_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn breadcrumb_listing_call_count_for_test() -> usize {
+    BREADCRUMB_LISTING_CALLS.with(std::cell::Cell::get)
+}
+
+/// Visible Ctrl-navigation candidates, with cached entry classification for menus.
+/// Must run on a worker: candidate inspection can read archive headers.
+/// Cancellation discards partial results and returns `Interrupted`.
+pub(crate) fn sorted_nav_candidates_listing(
+    path: &Path,
+    opts: FolderTreeOptions,
+    show_hidden_files: bool,
+    cancel: Option<&AtomicBool>,
+) -> std::io::Result<Vec<(PathBuf, bool)>> {
+    #[cfg(test)]
+    BREADCRUMB_LISTING_CALLS.with(|calls| calls.set(calls.get() + 1));
+    sorted_nav_candidates_listing_observed(path, opts, show_hidden_files, cancel, &mut |_| {})
+}
+
+fn sorted_nav_candidates_listing_observed(
+    path: &Path,
+    mut opts: FolderTreeOptions,
+    show_hidden_files: bool,
+    cancel: Option<&AtomicBool>,
+    after_file_inspection: &mut dyn FnMut(&Path),
+) -> std::io::Result<Vec<(PathBuf, bool)>> {
+    opts.show_hidden_files = show_hidden_files;
+    let entries =
+        scan_sorted_nav_candidates(path, opts, cancel, None, None, None, after_file_inspection)?
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "breadcrumb listing cancelled",
+                )
+            })?;
+    Ok(entries
+        .into_iter()
+        .filter(|entry| entry.candidate && entry.visible)
+        .map(|entry| (entry.path, entry.is_directory))
+        .collect())
+}
+
+struct FolderNavCandidate {
+    path: PathBuf,
+    candidate: bool,
+    is_directory: bool,
+    visible: bool,
+}
+
 fn sorted_subdirs_for_nav_observed(
     path: &Path,
     opts: FolderTreeOptions,
@@ -1116,25 +1165,55 @@ fn sorted_subdirs_for_nav_observed(
     memo: Option<&FolderNavDecisionMemo>,
     after_file_inspection: &mut dyn FnMut(&Path),
 ) -> Option<Vec<(PathBuf, bool)>> {
+    // Ctrl navigation historically treats unreadable directories as empty.
+    // Breadcrumb menus retain the I/O error so they can explain the failure.
+    scan_sorted_nav_candidates(
+        path,
+        opts,
+        cancel,
+        cache,
+        anchor,
+        memo,
+        after_file_inspection,
+    )
+    .unwrap_or_else(|_| (!cancelled(cancel)).then(Vec::new))
+    .map(|entries| {
+        entries
+            .into_iter()
+            .map(|entry| (entry.path, entry.candidate))
+            .collect()
+    })
+}
+
+fn scan_sorted_nav_candidates(
+    path: &Path,
+    opts: FolderTreeOptions,
+    cancel: Option<&AtomicBool>,
+    cache: Option<&crate::archive_cache::ArchiveCacheDb>,
+    anchor: Option<&Path>,
+    memo: Option<&FolderNavDecisionMemo>,
+    after_file_inspection: &mut dyn FnMut(&Path),
+) -> std::io::Result<Option<Vec<FolderNavCandidate>>> {
     if cancelled(cancel) {
-        return None;
+        return Ok(None);
     }
 
     let sort_order = opts.sort_order;
 
-    // (PathBuf, mtime_secs) を蓄積。ソート時に mtime と name を引く。
-    let mut dirs: Vec<(PathBuf, i64)> = Vec::new();
+    // Retain the cached directory kind alongside path and sort timestamp.
+    let mut dirs: Vec<(PathBuf, i64, bool)> = Vec::new();
     let mut real_folder_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut container_candidates: Vec<(PathBuf, i64)> = Vec::new();
     // Listing visibility determines who can suppress another entry. It does not
     // restrict the historical Ctrl-navigation landing set (including OS-hidden rows).
     let mut listing_candidates: HashSet<PathBuf> = HashSet::new();
-    let mut found_anchor: Option<(PathBuf, i64)> = None;
+    let mut found_anchor: Option<(PathBuf, i64, bool)> = None;
 
-    if let Ok(entries) = std::fs::read_dir(path) {
+    {
+        let entries = std::fs::read_dir(path)?;
         for e in entries.flatten() {
             if cancelled(cancel) {
-                return None;
+                return Ok(None);
             }
             if crate::fs_entry::is_internal_app_entry_name(&e.file_name()) {
                 continue;
@@ -1165,7 +1244,7 @@ fn sorted_subdirs_for_nav_observed(
             if anchor.is_some_and(|anchor| path_eq(&p, anchor))
                 && (kind.is_directory() || kind.is_file())
             {
-                found_anchor = Some((p.clone(), mtime));
+                found_anchor = Some((p.clone(), mtime, kind.is_directory()));
             }
             if kind.is_directory() {
                 if !crate::fs_entry::should_hide_fs_entry(&e, opts.show_hidden_files) {
@@ -1174,12 +1253,12 @@ fn sorted_subdirs_for_nav_observed(
                 if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
                     real_folder_names.insert(name.to_lowercase());
                 }
-                dirs.push((p, mtime));
+                dirs.push((p, mtime, true));
             } else if kind.is_file() {
                 let candidate = is_folder_nav_file_candidate(&p, opts.clone(), cancel, cache, memo);
                 after_file_inspection(&p);
                 if cancelled(cancel) {
-                    return None;
+                    return Ok(None);
                 }
                 if candidate {
                     if !crate::fs_entry::should_hide_fs_entry(&e, opts.show_hidden_files) {
@@ -1250,14 +1329,14 @@ fn sorted_subdirs_for_nav_observed(
         {
             continue;
         }
-        dirs.push((zp, mtime));
+        dirs.push((zp, mtime, false));
     }
 
     let mask = crate::same_name_folder_book::keep_mask(
         opts.same_name_folder_book,
         dirs.iter()
-            .filter(|(path, _)| listing_candidates.contains(path))
-            .map(|(path, _)| {
+            .filter(|(path, _, _)| listing_candidates.contains(path))
+            .map(|(path, _, _)| {
                 (
                     path.as_path(),
                     real_folder_names.contains(
@@ -1271,39 +1350,46 @@ fn sorted_subdirs_for_nav_observed(
             }),
     );
     let mut mask = mask.into_iter();
-    dirs.retain(|(path, _)| !listing_candidates.contains(path) || mask.next().unwrap());
+    dirs.retain(|(path, _, _)| !listing_candidates.contains(path) || mask.next().unwrap());
 
     // Locate the physical current entry in the same sort order even if policy, same-name
     // suppression, or a failed archive inspection makes it ineligible as a destination.
     // Never invent an anchor that read_dir did not see.
-    let anchor_is_candidate = found_anchor
-        .as_ref()
-        .is_some_and(|(anchor_path, _)| dirs.iter().any(|(path, _)| path_eq(path, anchor_path)));
-    if let Some((anchor_path, mtime)) = found_anchor.as_ref()
-        && !dirs.iter().any(|(path, _)| path_eq(path, &anchor_path))
+    let anchor_is_candidate = found_anchor.as_ref().is_some_and(|(anchor_path, _, _)| {
+        dirs.iter().any(|(path, _, _)| path_eq(path, anchor_path))
+    });
+    if let Some((anchor_path, mtime, is_directory)) = found_anchor.as_ref()
+        && !dirs.iter().any(|(path, _, _)| path_eq(path, &anchor_path))
     {
-        dirs.push((anchor_path.clone(), *mtime));
+        dirs.push((anchor_path.clone(), *mtime, *is_directory));
     }
 
     // 左paneと同じツリー専用比較規則を使う。名前キーは候補ごとに 1 回だけ作る。
     let mut keyed_dirs: Vec<_> = dirs
         .into_iter()
-        .map(|(path, mtime)| {
+        .map(|(path, mtime, is_directory)| {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let key = sort_order.name_key(name);
-            (path, mtime, key)
+            (path, mtime, key, is_directory)
         })
         .collect();
-    keyed_dirs
-        .sort_by(|(_, a_mt, ak), (_, b_mt, bk)| sort_order.compare_name_keys(ak, *a_mt, bk, *b_mt));
+    keyed_dirs.sort_by(|(_, a_mt, ak, _), (_, b_mt, bk, _)| {
+        sort_order.compare_name_keys(ak, *a_mt, bk, *b_mt)
+    });
     let sorted = keyed_dirs
         .into_iter()
-        .map(|(p, _, _)| {
-            let candidate = !anchor.is_some_and(|a| path_eq(a, &p)) || anchor_is_candidate;
-            (p, candidate)
+        .map(|(path, _, _, is_directory)| {
+            let candidate = !anchor.is_some_and(|a| path_eq(a, &path)) || anchor_is_candidate;
+            let visible = listing_candidates.contains(&path);
+            FolderNavCandidate {
+                path,
+                candidate,
+                is_directory,
+                visible,
+            }
         })
         .collect();
-    (!cancelled(cancel)).then_some(sorted)
+    Ok((!cancelled(cancel)).then_some(sorted))
 }
 
 // Physical path identity keeps the drive and ignores case/separator spelling.
@@ -3181,5 +3267,233 @@ mod file_type_visibility_navigation_tests {
             .insert(FileTypeCategory::Zip);
         let entries = sorted_subdirs(temp.path(), options);
         assert_eq!(entries, vec![temp.path().join("book.rar")]);
+    }
+}
+
+#[cfg(test)]
+mod breadcrumb_listing_tests {
+    use super::*;
+    use crate::same_name_folder_book::SameNameFolderBookPolicy as Policy;
+
+    #[cfg(windows)]
+    fn set_attributes(path: &Path, attributes: u32) {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW};
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let existing = std::fs::metadata(path).unwrap().file_attributes();
+        unsafe {
+            SetFileAttributesW(
+                windows::core::PCWSTR(wide.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(existing | attributes),
+            )
+        }
+        .unwrap();
+    }
+
+    #[test]
+    fn matches_ctrl_navigation_candidates_and_order_for_all_tree_sorts() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path();
+        let folders: HashSet<_> = ["2-dir", "10-dir", "photos.zip", "book"]
+            .into_iter()
+            .map(|name| {
+                let path = root.join(name);
+                std::fs::create_dir(&path).unwrap();
+                path
+            })
+            .collect();
+        std::fs::create_dir(root.join(crate::fs_entry::PORTABLE_METADATA_BUNDLE_DIRNAME)).unwrap();
+        for name in [
+            "book.zip",
+            "document.pdf",
+            "document.epub",
+            "other.epub",
+            "converted.7z",
+            "comic.cbz",
+            "ordinary.png",
+        ] {
+            std::fs::write(root.join(name), b"book").unwrap();
+        }
+        for sort_order in crate::settings::FolderTreeSortOrder::ALL {
+            for policy in [Policy::ShowBoth, Policy::PreferBook, Policy::PreferFolder] {
+                let opts = FolderTreeOptions {
+                    sort_order,
+                    same_name_folder_book: policy,
+                    ..FolderTreeOptions::default()
+                };
+                let listing =
+                    sorted_nav_candidates_listing(root, opts.clone(), false, None).unwrap();
+                let paths: Vec<_> = listing.iter().map(|(path, _)| path.clone()).collect();
+                assert_eq!(
+                    paths,
+                    sorted_subdirs(root, opts),
+                    "{sort_order:?}, {policy:?}"
+                );
+                for (path, has_submenu) in &listing {
+                    assert_eq!(*has_submenu, folders.contains(path), "{}", path.display());
+                }
+                assert!(listing.contains(&(root.join("photos.zip"), true)));
+                for name in ["document.pdf", "other.epub", "converted.7z", "comic.cbz"] {
+                    assert!(listing.contains(&(root.join(name), false)), "{name}");
+                }
+                assert!(!paths.contains(&root.join("document.epub")));
+                assert!(!paths.contains(&root.join("ordinary.png")));
+                assert!(
+                    !paths.contains(&root.join(crate::fs_entry::PORTABLE_METADATA_BUNDLE_DIRNAME))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn filters_hidden_entries_without_changing_ctrl_navigation() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path();
+        let hidden_folder = root.join(".hidden");
+        let hidden_book = root.join(".hidden-book.zip");
+        std::fs::create_dir(&hidden_folder).unwrap();
+        std::fs::write(&hidden_book, b"zip").unwrap();
+        // A hidden same-name folder must not suppress its visible book.
+        std::fs::write(root.join(".hidden.zip"), b"zip").unwrap();
+        std::fs::create_dir(root.join("visible")).unwrap();
+        #[cfg(windows)]
+        {
+            set_attributes(&hidden_folder, 0x2);
+            set_attributes(&hidden_book, 0x2);
+        }
+        for show_hidden in [false, true] {
+            let opts = FolderTreeOptions {
+                show_hidden_files: show_hidden,
+                same_name_folder_book: Policy::PreferFolder,
+                ..FolderTreeOptions::default()
+            };
+            let nav = sorted_subdirs(root, opts.clone());
+            let hidden_paths: HashSet<_> = std::fs::read_dir(root)
+                .unwrap()
+                .map(Result::unwrap)
+                .filter(|entry| crate::fs_entry::should_hide_fs_entry(entry, show_hidden))
+                .map(|entry| entry.path())
+                .collect();
+            let expected: Vec<_> = nav
+                .iter()
+                .filter(|path| !hidden_paths.contains(*path))
+                .cloned()
+                .collect();
+            let mut mismatched_options = opts;
+            mismatched_options.show_hidden_files = !show_hidden;
+            let listing =
+                sorted_nav_candidates_listing(root, mismatched_options, show_hidden, None).unwrap();
+            assert_eq!(
+                listing
+                    .iter()
+                    .map(|(path, _)| path.clone())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert!(
+                nav.contains(&hidden_folder),
+                "Ctrl navigation keeps hidden folders"
+            );
+            assert_eq!(
+                listing.contains(&(hidden_folder.clone(), true)),
+                show_hidden
+            );
+            assert_eq!(listing.contains(&(hidden_book.clone(), false)), show_hidden);
+        }
+    }
+
+    #[test]
+    fn missing_or_non_directory_is_error() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let missing = temp.path().join("missing");
+        let error =
+            sorted_nav_candidates_listing(&missing, FolderTreeOptions::default(), false, None)
+                .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        let file = temp.path().join("book.zip");
+        std::fs::write(&file, b"zip").unwrap();
+        assert!(
+            sorted_nav_candidates_listing(&file, FolderTreeOptions::default(), false, None)
+                .is_err()
+        );
+        assert!(sorted_subdirs(&missing, FolderTreeOptions::default()).is_empty());
+    }
+
+    #[test]
+    fn cancelled_before_scan_returns_interrupted() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let cancel = AtomicBool::new(true);
+        let error = sorted_nav_candidates_listing(
+            &temp.path().join("missing"),
+            FolderTreeOptions::default(),
+            false,
+            Some(&cancel),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn cancel_during_inspection_discards_partial_listing() {
+        let temp = tempfile::TempDir::new().unwrap();
+        for name in ["first.zip", "second.zip", "third.zip"] {
+            std::fs::write(temp.path().join(name), b"zip").unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let mut inspected = 0;
+        let error = sorted_nav_candidates_listing_observed(
+            temp.path(),
+            FolderTreeOptions::default(),
+            false,
+            Some(&cancel),
+            &mut |_| {
+                inspected += 1;
+                cancel.store(true, Ordering::Relaxed);
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            inspected, 1,
+            "cancel stops before inspecting the next entry"
+        );
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_system_is_always_filtered_but_system_only_is_visible() {
+        let temp = tempfile::TempDir::new().unwrap();
+        for (name, attributes) in [("system", 0x4), ("protected", 0x6)] {
+            let path = temp.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            set_attributes(&path, attributes);
+        }
+        for show_hidden in [false, true] {
+            let listing = sorted_nav_candidates_listing(
+                temp.path(),
+                FolderTreeOptions::default(),
+                show_hidden,
+                None,
+            )
+            .unwrap();
+            assert_eq!(listing, vec![(temp.path().join("system"), true)]);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directory_symlink_has_submenu() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let target = temp.path().join("target");
+        let link = temp.path().join("link");
+        std::fs::create_dir(&target).unwrap();
+        if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
+            return; // Windows without symlink permission follows existing test policy.
+        }
+        let listing =
+            sorted_nav_candidates_listing(temp.path(), FolderTreeOptions::default(), false, None)
+                .unwrap();
+        assert_eq!(listing, vec![(link, true), (target, true)]);
     }
 }

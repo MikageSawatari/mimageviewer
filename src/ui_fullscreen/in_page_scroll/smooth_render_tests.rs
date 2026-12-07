@@ -81,7 +81,7 @@ fn ordinary_single_and_spread_paint_interpolate_without_publishing_intermediate_
                 ..Default::default()
             },
             |ctx| {
-                ctx.root_ui(|ui| app.render_fullscreen_viewport_with_root_input(ui, None));
+                ctx.root_ui(|ui| app.render_fullscreen_viewport(ui));
             },
         );
         // This only discards recorded egui paint/texture output; it constructs

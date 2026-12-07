@@ -937,6 +937,18 @@ impl Memory {
         self.interrupt_ime();
     }
 
+    /// Give keyboard focus with an initial event filter in the same pass.
+    ///
+    /// Unlike [`Self::set_focus_lock_filter`], this does not require focus in the
+    /// previous pass. Use it when acquiring focus after a widget has been drawn,
+    /// so the next pass's navigation keys are filtered from the start.
+    /// Like [`Self::request_focus`], this interrupts IME composition.
+    #[inline(always)]
+    pub fn request_focus_with_filter(&mut self, id: Id, filter: EventFilter) {
+        self.focus_mut().focused_widget = Some(FocusWidget { id, filter });
+        self.interrupt_ime();
+    }
+
     /// Defer focus until the next pass so an already rendered widget sees `gained_focus`.
     pub(crate) fn request_focus_next_frame(&mut self, id: Id) {
         self.focus_mut().id_next_frame = Some(id);
@@ -1465,6 +1477,44 @@ const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Memory>();
 };
+
+#[test]
+fn section1748_focus_request_with_filter_locks_the_next_input_pass() {
+    let mut memory = Memory::default();
+    let id = Id::unique("section1748_address");
+    let filter = EventFilter {
+        horizontal_arrows: true,
+        vertical_arrows: true,
+        ..Default::default()
+    };
+    memory.focus_mut().begin_pass(&RawInput::default());
+    memory.request_focus(id);
+    memory.set_focus_lock_filter(id, filter);
+    let focused = memory.focus().unwrap().focused_widget.unwrap();
+    assert!(!focused.filter.horizontal_arrows);
+    memory.request_focus_with_filter(id, filter);
+    assert!(!memory.had_focus_last_frame(id));
+    let focused = memory.focus().unwrap().focused_widget.unwrap();
+    assert!(focused.filter.horizontal_arrows);
+    let used = IdMap::from_iter([(id, Rect::from_min_size(Pos2::ZERO, vec2(80.0, 24.0)))]);
+    memory.focus_mut().end_pass(&used);
+    memory.focus_mut().begin_pass(&RawInput {
+        events: vec![crate::Event::Key {
+            key: crate::Key::ArrowLeft,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: crate::Modifiers::NONE,
+        }],
+        ..Default::default()
+    });
+    assert_eq!(memory.focus_direction(), FocusDirection::None);
+    memory.focus_mut().end_pass(&used);
+    assert!(memory.has_focus(id));
+    memory.request_focus(id);
+    let focused = memory.focus().unwrap().focused_widget.unwrap();
+    assert!(!focused.filter.horizontal_arrows);
+}
 
 // Regression test for https://github.com/emilk/egui/issues/2142.
 #[test]

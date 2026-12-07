@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
@@ -35,6 +35,12 @@ use windows::core::{PCWSTR, PWSTR};
 pub(crate) enum StdinMode {
     Null,
     Pipe,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct JobLimits {
+    /// Per-process committed memory, applied before the suspended child starts.
+    pub process_memory: Option<usize>,
 }
 
 /// Sharing this handle keeps the Job alive, but does not prevent JobChild's
@@ -261,6 +267,23 @@ pub(crate) fn spawn(
     environment: &[(OsString, OsString)],
     stdin_mode: StdinMode,
 ) -> io::Result<JobChild> {
+    spawn_limited(
+        executable,
+        args,
+        environment,
+        stdin_mode,
+        JobLimits::default(),
+    )
+}
+
+/// As `spawn`, with optional Job resource limits set before process assignment.
+pub(crate) fn spawn_limited(
+    executable: &Path,
+    args: &[OsString],
+    environment: &[(OsString, OsString)],
+    stdin_mode: StdinMode,
+    job_limits: JobLimits,
+) -> io::Result<JobChild> {
     let exe = wide(executable.as_os_str())?;
     let mut cmd = Vec::new();
     quote(executable.as_os_str(), &mut cmd)?;
@@ -275,6 +298,10 @@ pub(crate) fn spawn(
     let job = unsafe { OwnedHandle::from_raw_handle(job.0) };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if let Some(bytes) = job_limits.process_memory {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limits.ProcessMemoryLimit = bytes;
+    }
     unsafe {
         SetInformationJobObject(
             HANDLE(job.as_raw_handle()),
@@ -367,6 +394,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
     use windows::Win32::Foundation::{GetHandleInformation, WAIT_OBJECT_0};
+    use windows::Win32::System::JobObjects::QueryInformationJobObject;
     use windows::Win32::System::Threading::WaitForSingleObject;
 
     fn shell(script: &str, stdin: StdinMode) -> JobChild {
@@ -389,6 +417,75 @@ mod tests {
             unsafe { WaitForSingleObject(HANDLE(child.process_handle().as_raw_handle()), 10_000) },
             WAIT_OBJECT_0
         );
+    }
+
+    fn job_limits(child: &JobChild) -> JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        unsafe {
+            QueryInformationJobObject(
+                Some(HANDLE(child.kill.0.handle.as_raw_handle())),
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                None,
+            )
+        }
+        .unwrap();
+        limits
+    }
+
+    #[test]
+    fn job_process_spawn_limited_sets_process_memory_and_kill_on_close() {
+        let exe = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "C:\\Windows".into())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let args = [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::ReadLine() | Out-Null",
+        ]
+        .map(OsString::from);
+        let child = spawn_limited(
+            &exe,
+            &args,
+            &std::env::vars_os().collect::<Vec<_>>(),
+            StdinMode::Pipe,
+            JobLimits {
+                process_memory: Some(512 * 1024 * 1024),
+            },
+        )
+        .unwrap();
+        let limits = job_limits(&child);
+        assert_ne!(
+            (limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY).0,
+            0
+        );
+        assert_ne!(
+            (limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).0,
+            0
+        );
+        assert_eq!(limits.ProcessMemoryLimit, 512 * 1024 * 1024);
+        child.kill_handle().kill().unwrap();
+        wait(&child);
+    }
+
+    #[test]
+    fn job_process_legacy_spawn_has_no_process_memory_limit() {
+        let child = shell("[Console]::ReadLine() | Out-Null", StdinMode::Pipe);
+        let limits = job_limits(&child);
+        assert_eq!(
+            (limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY).0,
+            0
+        );
+        assert_ne!(
+            (limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).0,
+            0
+        );
+        assert_eq!(limits.ProcessMemoryLimit, 0);
+        child.kill_handle().kill().unwrap();
+        wait(&child);
     }
 
     #[test]

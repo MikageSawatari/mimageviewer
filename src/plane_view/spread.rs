@@ -39,7 +39,9 @@ pub(crate) struct SpreadPagePlacement {
     pub pages: [Option<DisplayedImageTransform>; 2],
     /// Actual inner paint edges after joint alignment (not the provisional layout spine).
     pub spine: (f32, f32),
+    #[cfg(test)]
     pub fit_scale: f32,
+    #[cfg(test)]
     pub gap: f32,
 }
 
@@ -132,7 +134,9 @@ pub(crate) fn resolve_spread_page_transforms(
         unit,
         pages,
         spine,
+        #[cfg(test)]
         fit_scale: fit.scale,
+        #[cfg(test)]
         gap,
     })
 }

@@ -499,6 +499,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn epub_convert_dialog_visible(&self) -> bool {
         self.epub_convert.is_some()
     }

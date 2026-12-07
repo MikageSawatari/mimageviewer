@@ -207,6 +207,7 @@ fn image_folder_editor_entry_only_guides_and_preserves_existing_reader() {
         &f.app.settings,
         &root,
         &root,
+        crate::app::PhysicalSourceKind::Directory,
         &f.app.items,
     );
     assert!(matches!(

@@ -135,13 +135,14 @@ pub(crate) enum VramSubsystem {
     PageTurnPresentation,
     DepthParallax,
     PlaneView,
+    Flipbook,
     Thumbnails,
     ThumbTextures,
     ThumbAdjustTex,
 }
 
 impl VramSubsystem {
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 18] = [
         Self::FsCache,
         Self::FinalCompositeCache,
         Self::AdjustmentCache,
@@ -156,6 +157,7 @@ impl VramSubsystem {
         Self::PageTurnPresentation,
         Self::DepthParallax,
         Self::PlaneView,
+        Self::Flipbook,
         Self::Thumbnails,
         Self::ThumbTextures,
         Self::ThumbAdjustTex,
@@ -177,6 +179,7 @@ impl VramSubsystem {
             Self::PageTurnPresentation => "page_turn_presentation",
             Self::DepthParallax => "depth_parallax",
             Self::PlaneView => "plane_view",
+            Self::Flipbook => "flipbook",
             Self::Thumbnails => "thumbnails",
             Self::ThumbTextures => "thumb_textures",
             Self::ThumbAdjustTex => "thumb_adjust_tex",

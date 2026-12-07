@@ -45,17 +45,6 @@ fn wgpu_setup_for_request(request: backend_policy::GpuBackendRequest) -> egui_wg
     setup
 }
 
-/// Retain paint/platform observations from a fixture with no renderer.
-/// Texture upload/submission tests must consume their deltas instead of using this helper.
-pub(crate) fn headless_paint_output(mut output: egui::FullOutput) -> egui::FullOutput {
-    egui::FullOutput {
-        textures_delta: std::mem::take(&mut output.textures_delta),
-        ..Default::default()
-    }
-    .drop_without_applying_deltas();
-    output
-}
-
 pub(crate) fn builder<State>() -> egui_kittest::HarnessBuilder<State> {
     // 0.33 captured UI paint only. 0.37 adds a synthetic cursor by default;
     // keep it out of baseline comparisons without changing pointer delivery.

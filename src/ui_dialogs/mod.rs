@@ -13,8 +13,12 @@ mod clear_history;
 pub(crate) mod depth_addon;
 pub(crate) mod mangajanai_addon;
 mod model_addon;
+mod name_part;
 #[doc(hidden)]
 pub use about::{draw_avif_license_snapshot_fixture, draw_raw_license_snapshot_fixture};
+pub(crate) use name_part::NamePartDialog;
+#[doc(hidden)]
+pub use name_part::draw_name_part_snapshot_fixture;
 pub(crate) mod archive_cache_manager;
 pub(crate) mod archive_convert;
 pub(crate) mod batch_convert;
@@ -512,7 +516,7 @@ mod tests {
                                         ui.label("Short message");
                                     },
                                 );
-                                ui.button("Close");
+                                assert!(!ui.button("Close").clicked());
                             })
                             .unwrap();
                         *height = Some(response.response.rect.height());

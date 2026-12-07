@@ -2,11 +2,10 @@
 use crate::agent_ipc::changes::ChangeRecord;
 use crate::agent_registration::{self as backend, Action, AppTarget, RegistrationState};
 use crate::app::App;
-use crate::settings::AgentLevel;
-use crate::settings::Settings;
+use crate::settings::{AgentLevel, PermissionSnapshot, Settings};
 use eframe::egui;
 use std::path::PathBuf;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 
 pub(crate) type RegistrationDetectionResult =
     Result<(backend::RegistrationEnvironment, backend::Detection), String>;
@@ -85,6 +84,250 @@ impl From<&Settings> for PermissionSelection {
             current_view: s.agent_show_current_view,
             settings: s.agent_allow_settings,
         }
+    }
+}
+
+impl From<PermissionSelection> for PermissionSnapshot {
+    fn from(selection: PermissionSelection) -> Self {
+        Self {
+            level: selection.level,
+            thumbnails: selection.thumbnails,
+            gps: selection.gps,
+            sidecars: selection.sidecars,
+            ai_captions: selection.ai_captions,
+            auto_tags: selection.auto_tags,
+            transcripts: selection.transcripts,
+            current_view: selection.current_view,
+            settings: selection.settings,
+        }
+    }
+}
+
+const PERMISSION_SAVE_FAILED_MESSAGE: &str =
+    "AI 連携の設定を保存できませんでした。再起動すると今回の変更が残らない可能性があります。";
+
+struct PermissionSaveQueue {
+    latest_seq: u64,
+    pending: Option<(u64, PermissionSnapshot)>,
+    running: bool,
+    closed: bool,
+}
+
+struct PermissionSaveOutcome {
+    seq: u64,
+    result: Result<(), String>,
+}
+
+enum PermissionSavePoll {
+    None,
+    Failed(String),
+    Disconnected(bool),
+}
+
+type PermissionPersistFn =
+    Box<dyn Fn(PermissionSnapshot, &dyn Fn() -> bool) -> Result<(), String> + Send + 'static>;
+
+/// Single background writer for AI integration permissions.
+///
+/// Uses a latest-value slot so rapid consecutive toggles coalesce and never
+/// persist out of order. Lives on `App` (independent of dialog visibility) so
+/// closing the window right after a toggle still delivers failure notices.
+pub(crate) struct AgentPermissionSaver {
+    queue: Arc<(Mutex<PermissionSaveQueue>, Condvar)>,
+    outcomes: mpsc::Receiver<PermissionSaveOutcome>,
+    latest_seq: u64,
+    in_flight: bool,
+    #[cfg(test)]
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AgentPermissionSaver {
+    fn spawn(ctx: &egui::Context) -> Result<Self, String> {
+        Self::spawn_with_persist(
+            ctx,
+            Box::new(|snapshot, should_skip| {
+                crate::settings::save_agent_permission_worker(snapshot, should_skip)
+            }),
+        )
+    }
+
+    fn spawn_with_persist(
+        ctx: &egui::Context,
+        persist: PermissionPersistFn,
+    ) -> Result<Self, String> {
+        let queue = Arc::new((
+            Mutex::new(PermissionSaveQueue {
+                latest_seq: 0,
+                pending: None,
+                running: false,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let (tx, rx) = mpsc::channel();
+        let worker_queue = Arc::clone(&queue);
+        let repaint = ctx.clone();
+        let handle = std::thread::Builder::new()
+            .name("agent-permission-save".into())
+            .spawn(move || {
+                run_permission_save_worker(worker_queue, tx, repaint, persist);
+            })
+            .map_err(|error| error.to_string())?;
+        #[cfg(not(test))]
+        let _ = handle;
+        Ok(Self {
+            queue,
+            outcomes: rx,
+            latest_seq: 0,
+            in_flight: false,
+            #[cfg(test)]
+            worker: Some(handle),
+        })
+    }
+
+    fn enqueue(&mut self, snapshot: PermissionSnapshot) {
+        let (lock, cv) = &*self.queue;
+        let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+        state.latest_seq = state.latest_seq.wrapping_add(1).max(1);
+        let seq = state.latest_seq;
+        state.pending = Some((seq, snapshot));
+        self.latest_seq = seq;
+        self.in_flight = true;
+        cv.notify_all();
+    }
+
+    fn poll(&mut self) -> PermissionSavePoll {
+        let mut latest_failure = None;
+        loop {
+            match self.outcomes.try_recv() {
+                Ok(outcome) => {
+                    if outcome.seq == self.latest_seq {
+                        self.in_flight = false;
+                        latest_failure = outcome.result.err();
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    return match latest_failure {
+                        Some(error) => PermissionSavePoll::Failed(error),
+                        None => PermissionSavePoll::None,
+                    };
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let had_in_flight = self.in_flight;
+                    self.in_flight = false;
+                    return match latest_failure {
+                        Some(error) => PermissionSavePoll::Failed(error),
+                        None => PermissionSavePoll::Disconnected(had_in_flight),
+                    };
+                }
+            }
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        let (lock, cv) = &*self.queue;
+        let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+        state.closed = true;
+        state.pending = None;
+        cv.notify_all();
+    }
+
+    #[cfg(test)]
+    fn wait_idle_for_test(&mut self) {
+        let closed = {
+            let (lock, cv) = &*self.queue;
+            let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+            while !state.closed && (state.running || state.pending.is_some()) {
+                state = cv.wait(state).unwrap_or_else(|p| p.into_inner());
+            }
+            state.closed
+        };
+        if closed && let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for AgentPermissionSaver {
+    fn drop(&mut self) {
+        self.close();
+        // Tests drop App directly before AppTestEnv clears the disposable
+        // data-dir override and asserts no settings-family leases remain.
+        // Production UI never joins worker threads.
+        #[cfg(test)]
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct RunningGuard<'a>(&'a (Mutex<PermissionSaveQueue>, Condvar));
+
+impl Drop for RunningGuard<'_> {
+    fn drop(&mut self) {
+        let (lock, cv) = self.0;
+        let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+        state.running = false;
+        if std::thread::panicking() {
+            state.closed = true;
+            state.pending = None;
+        }
+        cv.notify_all();
+    }
+}
+
+fn run_permission_save_worker(
+    queue: Arc<(Mutex<PermissionSaveQueue>, Condvar)>,
+    tx: mpsc::Sender<PermissionSaveOutcome>,
+    repaint: egui::Context,
+    persist: PermissionPersistFn,
+) {
+    loop {
+        let (seq, snapshot) = {
+            let (lock, cv) = &*queue;
+            let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+            loop {
+                if state.closed {
+                    return;
+                }
+                if let Some(job) = state.pending.take() {
+                    state.running = true;
+                    break job;
+                }
+                state = cv.wait(state).unwrap_or_else(|p| p.into_inner());
+            }
+        };
+        let _running = RunningGuard(&queue);
+        let should_skip = || {
+            let (lock, _) = &*queue;
+            let state = lock.lock().unwrap_or_else(|p| p.into_inner());
+            state.closed || state.latest_seq != seq
+        };
+        if should_skip() {
+            continue;
+        }
+        let started = crate::perf::is_enabled().then(std::time::Instant::now);
+        let result = persist(snapshot, &should_skip);
+        if let Some(started) = started {
+            crate::perf::event(
+                "agent",
+                "permission_save",
+                None,
+                seq,
+                &[
+                    (
+                        "ms",
+                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+                    ),
+                    ("ok", serde_json::json!(result.is_ok())),
+                ],
+            );
+        }
+        if should_skip() {
+            continue;
+        }
+        let _ = tx.send(PermissionSaveOutcome { seq, result });
+        repaint.request_repaint_of(egui::ViewportId::ROOT);
     }
 }
 
@@ -733,6 +976,7 @@ impl App {
     }
 
     pub(crate) fn show_agent_integration_dialog(&mut self, ctx: &egui::Context) {
+        self.poll_agent_permission_saver();
         let Some(mut state) = self.agent_integration_dialog.take() else {
             return;
         };
@@ -775,7 +1019,7 @@ impl App {
         let sink = self.external_open_sink(ctx);
         let open = draw_window(ctx, &mut selected, &mut state, escape, false, Some(&sink));
         if selected != PermissionSelection::from(&*self.settings) {
-            self.commit_agent_permissions(selected);
+            self.commit_agent_permissions(ctx, selected);
         }
         draw_registration_dialog(ctx, &mut state, enter, escape, ime_active);
         if open || state.operation.is_some() {
@@ -783,27 +1027,81 @@ impl App {
         }
     }
 
-    fn commit_agent_permissions(&mut self, permission: PermissionSelection) {
-        // save_checked is the same DB transaction/permission epoch boundary as
-        // Preferences OK. Adopt only after success, so failure restores the UI.
-        let mut candidate = (*self.settings).clone();
-        candidate.agent_level = permission.level;
-        candidate.agent_show_thumbnails = permission.thumbnails;
-        candidate.agent_show_gps = permission.gps;
-        candidate.agent_show_sidecars = permission.sidecars;
-        candidate.agent_show_ai_captions = permission.ai_captions;
-        candidate.agent_show_auto_tags = permission.auto_tags;
-        candidate.agent_show_transcripts = permission.transcripts;
-        candidate.agent_show_current_view = permission.current_view;
-        candidate.agent_allow_settings = permission.settings;
-        if candidate.save_checked() {
-            *self.settings = candidate;
-        } else {
-            crate::logger::log("agent integration: permission settings save failed");
-            self.show_feedback_warning(
-                "AI 連携の設定を保存できませんでした。保存済みの値に戻しました。".into(),
-            );
+    pub(crate) fn poll_agent_permission_saver(&mut self) {
+        let Some(saver) = self.agent_permission_saver.as_deref_mut() else {
+            return;
+        };
+        match saver.poll() {
+            PermissionSavePoll::None => {}
+            PermissionSavePoll::Failed(error) => {
+                crate::logger::log(format!(
+                    "agent integration: permission settings save failed: {error}"
+                ));
+                self.show_feedback_warning(PERMISSION_SAVE_FAILED_MESSAGE.into());
+            }
+            PermissionSavePoll::Disconnected(had_in_flight) => {
+                self.agent_permission_saver = None;
+                if had_in_flight {
+                    crate::logger::log("agent integration: permission save worker disconnected");
+                    self.show_feedback_warning(PERMISSION_SAVE_FAILED_MESSAGE.into());
+                }
+            }
         }
+    }
+
+    pub(crate) fn close_agent_permission_saver_for_exit(&mut self) {
+        if let Some(saver) = self.agent_permission_saver.as_deref() {
+            saver.close();
+        }
+    }
+
+    fn commit_agent_permissions(&mut self, ctx: &egui::Context, permission: PermissionSelection) {
+        if permission == PermissionSelection::from(&*self.settings) {
+            return;
+        }
+        let snapshot = PermissionSnapshot::from(permission);
+        self.settings.agent_level = permission.level;
+        self.settings.agent_show_thumbnails = permission.thumbnails;
+        self.settings.agent_show_gps = permission.gps;
+        self.settings.agent_show_sidecars = permission.sidecars;
+        self.settings.agent_show_ai_captions = permission.ai_captions;
+        self.settings.agent_show_auto_tags = permission.auto_tags;
+        self.settings.agent_show_transcripts = permission.transcripts;
+        self.settings.agent_show_current_view = permission.current_view;
+        self.settings.agent_allow_settings = permission.settings;
+        // Publish immediately in memory so the next MCP request observes the new
+        // permission and revocation epoch before the background worker writes SQLite.
+        crate::settings_db::publish_live_agent_permission(snapshot);
+        if self.agent_permission_saver.is_none() {
+            match AgentPermissionSaver::spawn(ctx) {
+                Ok(saver) => {
+                    self.agent_permission_saver = Some(Box::new(saver));
+                }
+                Err(error) => {
+                    crate::logger::log(format!(
+                        "agent integration: permission save worker start failed: {error}"
+                    ));
+                    self.show_feedback_warning(PERMISSION_SAVE_FAILED_MESSAGE.into());
+                    return;
+                }
+            }
+        }
+        if let Some(saver) = self.agent_permission_saver.as_deref_mut() {
+            saver.enqueue(snapshot);
+        }
+    }
+
+    #[cfg(test)]
+    fn install_agent_permission_saver_for_test(&mut self, saver: AgentPermissionSaver) {
+        self.agent_permission_saver = Some(Box::new(saver));
+    }
+
+    #[cfg(test)]
+    fn flush_agent_permission_saver_for_test(&mut self) {
+        if let Some(saver) = self.agent_permission_saver.as_deref_mut() {
+            saver.wait_idle_for_test();
+        }
+        self.poll_agent_permission_saver();
     }
 }
 
@@ -859,7 +1157,7 @@ fn draw_window(
     let mut close = false;
     let screen = ctx.content_rect();
     egui::Window::new("AI 連携")
-        .id(egui::Id::new("agent_integration_dialog"))
+        .id(egui::Id::unique("agent_integration_dialog"))
         .drag_area(egui::WindowDrag::Anywhere)
         .default_pos(screen.min + egui::vec2(60.0, 40.0))
         .default_width(860.0)
@@ -918,7 +1216,7 @@ fn draw_registration_dialog(
     let backdrop_layer = backdrop.area.layer();
     let confirmation_layer = egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new("agent_registration_confirmation"),
+        egui::Id::unique("agent_registration_confirmation"),
     );
     // Unlike successive move_to_top calls, a sublayer guarantees adjacency
     // even when the Window already existed before this modal was opened.
@@ -938,7 +1236,7 @@ fn draw_registration_dialog(
     let mut measured_scroll = None;
     let screen = ctx.content_rect();
     egui::Window::new("AI アプリへの登録の確認")
-        .id(egui::Id::new("agent_registration_confirmation"))
+        .id(egui::Id::unique("agent_registration_confirmation"))
         .order(egui::Order::Foreground)
         .default_pos(screen.min + egui::vec2(24.0, 24.0))
         .default_width((screen.width() - 80.0).clamp(160.0, 540.0))

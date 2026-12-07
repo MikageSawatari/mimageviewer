@@ -1629,7 +1629,7 @@ fn depth_actual_touch_page_navigation_ignores_suspended_committed_z_zoom() {
             );
             assert!(matches!(
                 &app.fs_exclusive_view,
-                FsExclusiveView::Depth(state) if !state.panel_visible
+                FsExclusiveView::Depth(_) if app.settings.depth_parallax.panel_hidden
             ));
             let render_frame = |app: &mut App| {
                 app.frame_counter += 1;
@@ -1859,10 +1859,14 @@ fn depth_i_and_tab_toggle_only_the_depth_panel_through_the_shared_key_handler() 
         });
         let _ = app.handle_fs_key_input(&ctx, 0, false);
         ctx.end_pass().drop_without_applying_deltas();
-        let FsExclusiveView::Depth(state) = &app.fs_exclusive_view else {
-            panic!("metadata key must keep the depth owner");
-        };
-        assert_eq!(state.panel_visible, visible, "{key:?}");
+        assert!(
+            app.fs_exclusive_view.is_depth(),
+            "metadata key must keep the depth owner"
+        );
+        assert_eq!(
+            !app.settings.depth_parallax.panel_hidden, visible,
+            "{key:?}"
+        );
         assert!(app.settings.depth_parallax.panel_collapsed);
         assert_eq!(app.settings.fullscreen_side_panel_mode, side_panel_mode);
         assert!(!app.show_metadata_panel);
@@ -1870,9 +1874,33 @@ fn depth_i_and_tab_toggle_only_the_depth_panel_through_the_shared_key_handler() 
     crate::key_input::clear_test_frame();
 }
 
+#[test]
+fn depth_panel_toggle_clears_stale_bounds_on_hide_and_show_and_ignores_non_depth() {
+    let _input = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = setup_app_for_test();
+    install_pages(&mut app, &ctx);
+    let before = crate::settings::save_generation();
+    app.toggle_depth_panel(&ctx);
+    assert!(!app.settings.depth_parallax.panel_hidden);
+    assert_eq!(crate::settings::save_generation(), before);
+    depth(&mut app);
+    for hidden in [true, false] {
+        ctx.data_mut(|data| data.insert_temp(app.depth_panel_rect_id(), egui::Rect::EVERYTHING));
+        app.toggle_depth_panel(&ctx);
+        assert_eq!(app.settings.depth_parallax.panel_hidden, hidden);
+        assert!(app.visible_depth_panel_rect(&ctx).is_none());
+        assert!(
+            ctx.data(|data| data.get_temp::<egui::Rect>(app.depth_panel_rect_id()))
+                .is_none()
+        );
+    }
+    assert_eq!(crate::settings::save_generation(), before + 2);
+}
+
 #[cfg(windows)]
 #[test]
-fn depth_collapsed_preference_survives_d_exit_and_reentry() {
+fn depth_panel_preferences_survive_d_exit_and_reentry_without_startup_toast() {
     let _input = crate::key_input::lock_test_input();
     let ctx = egui::Context::default();
     let mut app = setup_app_for_test();
@@ -1885,17 +1913,29 @@ fn depth_collapsed_preference_survives_d_exit_and_reentry() {
             model_path,
             mmproj_path: None,
         });
-    app.settings.depth_parallax.panel_collapsed = true;
-    for active in [true, false, true] {
-        depth_key_frame(
-            &mut app,
-            &ctx,
-            &[(egui::Key::D, true), (egui::Key::D, false)],
-        );
-        assert_eq!(app.fs_exclusive_view.is_depth(), active);
-        assert!(app.settings.depth_parallax.panel_collapsed);
-        if let FsExclusiveView::Depth(state) = &app.fs_exclusive_view {
-            assert!(state.panel_visible);
+    for hidden in [true, false] {
+        for collapsed in [true, false] {
+            app.settings.depth_parallax.panel_hidden = hidden;
+            app.settings.depth_parallax.panel_collapsed = collapsed;
+            app.feedback_toasts_for_test.clear();
+            let before = crate::settings::save_generation();
+            for active in [true, false, true, false] {
+                depth_key_frame(
+                    &mut app,
+                    &ctx,
+                    &[(egui::Key::D, true), (egui::Key::D, false)],
+                );
+                assert_eq!(app.fs_exclusive_view.is_depth(), active);
+                assert_eq!(app.settings.depth_parallax.panel_hidden, hidden);
+                assert_eq!(app.settings.depth_parallax.panel_collapsed, collapsed);
+                let output = ctx.run_ui(egui::RawInput::default(), |_| {
+                    let panel = app.draw_depth_panel(&ctx, 0);
+                    assert_eq!(panel.is_some(), active && !hidden);
+                });
+                output.drop_without_applying_deltas();
+            }
+            assert!(app.feedback_toasts_for_test.is_empty());
+            assert_eq!(crate::settings::save_generation(), before);
         }
     }
     crate::key_input::clear_test_frame();
@@ -1983,7 +2023,8 @@ fn depth_panel_footer_uses_live_keymap_through_app_draw() {
 
 #[cfg(windows)]
 #[test]
-fn depth_panel_hide_toast_uses_first_chord_once_and_show_is_silent_through_key_and_ring() {
+fn depth_panel_hide_toast_uses_all_chords_and_bar_hint_once_and_show_is_silent_through_key_and_ring()
+ {
     use crate::ring_shortcut::{RingActionId, RingShortcutContext};
     let _input_guard = crate::key_input::lock_test_input();
     let ctx = egui::Context::default();
@@ -1993,7 +2034,7 @@ fn depth_panel_hide_toast_uses_first_chord_once_and_show_is_silent_through_key_a
     app.settings.depth_parallax.panel_collapsed = true;
     let side_panel_mode = app.settings.fullscreen_side_panel_mode;
     for (ini, keys, hint) in [
-        ("", vec![egui::Key::I, egui::Key::Tab], "I"),
+        ("", vec![egui::Key::I, egui::Key::Tab], "I / Tab"),
         (
             "[FsCommon]\nFsToggleMetadata = F13\n",
             vec![egui::Key::F13],
@@ -2002,31 +2043,29 @@ fn depth_panel_hide_toast_uses_first_chord_once_and_show_is_silent_through_key_a
         (
             "[FsCommon]\nFsToggleMetadata = F13\nFsToggleMetadata.2 = F14\n",
             vec![egui::Key::F13, egui::Key::F14],
-            "F13",
+            "F13 / F14",
         ),
         (
             "[FsCommon]\nFsToggleMetadata = Ctrl+Shift+Alt+F13\nFsToggleMetadata.2 = F14\nFsToggleMetadata.3 = F15\n",
             vec![egui::Key::F14, egui::Key::F15],
-            "Ctrl+Shift+Alt+F13",
+            "Ctrl+Shift+Alt+F13 / F14 / F15",
         ),
         ("[FsCommon]\nFsToggleMetadata = none\n", vec![], ""),
     ] {
         app.keymap = crate::keymap::Keymap::from_ini_str(ini);
         assert!(app.keymap.warnings().is_empty(), "{ini}");
         let message = if hint.is_empty() {
-            "3D 写真のパネルを隠しました".to_owned()
+            "3D 写真のパネルを隠しました。上部バーのボタンでもう一度表示します".to_owned()
         } else {
-            format!("3D 写真のパネルを隠しました。{hint} でもう一度表示します")
+            format!("3D 写真のパネルを隠しました。{hint} か上部バーのボタンでもう一度表示します")
         };
         if hint.is_empty() {
             app.feedback_toasts_for_test.clear();
             for key in [egui::Key::I, egui::Key::Tab, egui::Key::F13, egui::Key::F14] {
                 depth_key_frame(&mut app, &ctx, &[(key, true)]);
                 depth_key_frame(&mut app, &ctx, &[(key, false)]);
-                assert!(
-                    matches!(&app.fs_exclusive_view, FsExclusiveView::Depth(state)
-                    if state.panel_visible)
-                );
+                assert!(matches!(&app.fs_exclusive_view, FsExclusiveView::Depth(_)
+                    if !app.settings.depth_parallax.panel_hidden));
                 assert!(app.feedback_toasts_for_test.is_empty());
             }
         }
@@ -2047,10 +2086,14 @@ fn depth_panel_hide_toast_uses_first_chord_once_and_show_is_silent_through_key_a
                             "depth_panel_hint_test",
                         );
                     }
-                    let FsExclusiveView::Depth(state) = &app.fs_exclusive_view else {
-                        panic!("panel toggle must preserve the Depth owner");
-                    };
-                    assert_eq!(state.panel_visible, visible, "{ini}, {key:?}");
+                    assert!(
+                        app.fs_exclusive_view.is_depth(),
+                        "panel toggle must preserve the Depth owner"
+                    );
+                    assert_eq!(
+                        !app.settings.depth_parallax.panel_hidden, visible,
+                        "{ini}, {key:?}"
+                    );
                     assert!(app.settings.depth_parallax.panel_collapsed);
                     assert_eq!(
                         app.feedback_toasts_for_test.len(),
@@ -2240,7 +2283,7 @@ fn depth_ring_dispatch_preserves_transforms_and_conflicting_modes() {
         "depth_ring_panel",
     );
     assert!(
-        matches!(&app.fs_exclusive_view, FsExclusiveView::Depth(state) if !state.panel_visible)
+        matches!(&app.fs_exclusive_view, FsExclusiveView::Depth(_) if app.settings.depth_parallax.panel_hidden)
     );
     assert_eq!(app.settings.fullscreen_side_panel_mode, side_mode);
 }
@@ -2734,10 +2777,10 @@ fn depth_wait_actual_viewer_box_obeys_delay_and_panel_visibility() {
         let mut app = setup_app_for_test();
         let viewer = DepthWaitViewerFixture::new(&mut app);
         for panel_visible in [true, false] {
+            app.settings.depth_parallax.panel_hidden = !panel_visible;
             let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
                 panic!("depth fixture");
             };
-            state.panel_visible = panel_visible;
             // A future fixture clock keeps slow CI/GPU setup from crossing the gate.
             state.wait_started_at = std::time::Instant::now() + std::time::Duration::from_secs(60);
             viewer.frame(&mut app);
@@ -2774,10 +2817,8 @@ fn depth_wait_actual_viewer_caption_uses_effective_binding_and_hides_while_not_v
         let _input_guard = crate::key_input::lock_test_input();
         let mut app = setup_app_for_test();
         let viewer = DepthWaitViewerFixture::new(&mut app);
-        let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
-            panic!("depth fixture");
-        };
-        state.panel_visible = false;
+        assert!(app.fs_exclusive_view.is_depth());
+        app.settings.depth_parallax.panel_hidden = true;
         set_depth_wait_age(&mut app, std::time::Duration::from_secs(1));
         app.keymap = crate::keymap::Keymap::from_ini_str("[FsImage]\nFsDepthParallax = F13\n");
         viewer.frame(&mut app);
@@ -3002,8 +3043,8 @@ fn depth_actual_mouse_clicks_wait_for_shared_transform_reset_before_navigation()
                 );
             }
             assert_eq!(app.fs_exclusive_view.is_depth(), depth_enabled);
-            if let FsExclusiveView::Depth(state) = &app.fs_exclusive_view {
-                assert_eq!(state.panel_visible, panel_visible);
+            if app.fs_exclusive_view.is_depth() {
+                assert_eq!(!app.settings.depth_parallax.panel_hidden, panel_visible);
             }
             let render_frame = |app: &mut App| {
                 app.frame_counter += 1;

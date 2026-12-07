@@ -247,6 +247,7 @@ impl App {
         let mut item = BatchExportItem::new(
             filename,
             Self::batch_export_dirname_for_path(path),
+            path,
             composite_source,
             edits,
         );

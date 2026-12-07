@@ -193,10 +193,6 @@ impl DiagnosticSampler {
         Self::default()
     }
 
-    pub(crate) fn sample(&mut self, probe: Option<&AdapterProbe>) -> MemorySample {
-        self.sample_timed(probe, || ()).0
-    }
-
     /// Capture each observation immediately after its query, including failed
     /// observations. `stamp` supplies the caller's UTC/run-monotonic clock.
     pub(crate) fn sample_timed<T>(

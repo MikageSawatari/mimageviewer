@@ -1105,6 +1105,10 @@ fn mask_detect_settings_escape_closes_without_other_modal_on_first_and_later_fra
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn mask_detect_foreground_modal_keeps_details_numeric_input_and_ime_active() {
     let _input = crate::key_input::lock_test_input();
     let mut app = mask_detect_fixture(MaskDetectTool::Erase);

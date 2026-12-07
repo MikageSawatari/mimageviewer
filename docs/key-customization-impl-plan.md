@@ -1,5 +1,16 @@
 # キーカスタマイズ機能 実装プラン (簡易版 / テキスト ini)
 
+§1.938: 既存の `GridOpenSelectedAsList` は複数ウィンドウでも main の一覧移動に使う。
+ZipDir も同じ操作を受け付ける。`GridOpenSelectedAsPage` だけを複数ウィンドウで無効にし、
+ショートカット一覧の絞り込みも開き方ごとの共通判定を使う。新しい Action・既定キー・ini 名は追加しない。
+
+§1.995: `GridFlipbook` (ini: `grid_flipbook`) を Grid / Press・既定キーなしで追加する。
+操作カスタマイズの一覧・キーからの候補・ヘルプ・既定 ini は既存の action inventory に載せる。
+再生モーダル内の Space・クリック・矢印・Home / End・ホイール・Enter / Escape は固定入力とし、
+局所操作のため新しい KeyContext は設けない。ポップアップとフォーカス中 widget を優先し、
+処理したキーは egui / native の両経路で消費する。詳細は [キー仕様](keymap-spec.md#パラパラ再生-1995) と
+[パラパラ再生の設計](flipbook-995-plan.md) §9。
+
 §1.975 P2c-2: `GridRefBoardPlaceImage` / `FsRefBoardPlaceImage` を Grid / FsImage の
 Press・既定なしで追加。ini 名・説明・ALL_ACTIONS・context / trigger / default・既定ini・
 既存キー受付位置と右クリックの共通配送を揃える。動画・音声・ページ一覧には配送しない。
@@ -79,6 +90,15 @@ Grid / Press、既定キーなし。メイン窓の一覧のカーソル位置�
 [キー仕様](keymap-spec.md#一覧の項目の名前で検索1690)、所有と待機の規則は
 [設計 M1〜M6](search-from-item-plan.md#m1-範囲-利用者決定-2026-11-11) を参照。
 
+§1.1000: `GridUseNamePart`（ini 名も同じ）は Grid / Press、既定未割り当て。
+表示名は「名前の一部を使う」。カーソル位置の1項目を対象に、右クリックの「名前の一部を使う…」と
+共通の入口から開く。「名前で検索」と同じ入口判定を通し、既存の入力所有・IME・対象制限を維持する。
+名前は編集できず、最初は全文を選択する。任意範囲・語ボタンで選んだ文字を検索3種への入力・コピー・
+既存タグダイアログへの入力に使う。検索実行とタグの作成・付与は利用者の確定まで行わない。
+ダイアログの Esc は無変更で閉じ、Enter は操作を実行しない。欄の文字選択・コピーと合わせて
+モーダル内の局所入力なので keymap 対象外。リング・マウス・パッド用の新規操作は追加しない。
+詳細は [キー仕様](keymap-spec.md#名前の一部を使う11000)、[設計 §3](name-part-1000-plan.md#3-設計)。
+
 §1.733（2026-11-11）: 本・コレクションの番号1〜20と前/次の44操作をリング・ジェスチャ・
 ゲームパッド X リングへ追加し、マウス3ボタンは一覧だけに追加する。
 `OpenCollection1..20` / `CollectionPrev・Next` / `OpenBook1..20` / `BookPrev・Next` を
@@ -109,6 +129,12 @@ App の発行入口を共通化し、メタUndo / 固定Redo、消しゴム・�
 利益のない viewport 所属・native claim・音楽 HUD の ID 変更へ配管を広げず、各 consumer で既存 owner から permit を得る。
 action の再割り当て・none、native / egui の同一入力のconsumeは既存経路を共有する。
 一般の `blocks_legacy_keymap_shortcuts` と `FullscreenRawKeyPermit` は変更しない。
+
+§1.999 の popup 所有は、この旧 owner 群と別の `KeyboardOwner::MainPopup` とする。
+ROOT/Main で、パンくず module が専用の retained popup ID と判定した候補・祖先・階層表示の履歴だけを
+snapshot の `breadcrumb_popup_open` に渡す。Modal・TextInput（全 phase）を先に選び、
+その後 MainPopup を FocusedUi より優先する。shortcut phase・keymap・raw 一覧操作・各 permit は同じ owner を使う。
+MainPopup には編集履歴 permit も発行せず、既存 popup、§1.681 の旧 owner、viewer の規則は変更しない。
 
 §1.714/§1.715（2026-11-05）: AI説明文作成と作成状況を「ツール」メニューへ追加。
 新しいKeyAction・既定キーは追加しない。進捗窓のEscは非モーダル窓内の固定操作で、表示だけを閉じる。
@@ -272,6 +298,41 @@ Remoteの旧`SetSpread`は型付き受付で最新構成との一致を検証し
   別ページに分ける。
 
 ---
+
+## §1.723 固定 Esc の egui / native claim (2026-12-05)
+
+利用者判断は案 A。固定 Esc による Shift+Esc / Alt+Esc の閉じる操作を維持し、
+消費した egui 押下と同じ viewport の native 押下を `keyboard_input::consume_fixed_escape` が所有する。
+`matches_logically(NONE)` と同じく Shift / Alt だけを無視し、Ctrl / Command は拒否する。
+egui の消費成功時だけ native の同条件の press / repeat を取り除き、release と兄弟入力は残す。
+予約警告 (`binding_conflicts`) と画面別予約表示 (`reserved_labels_for_screen`) は
+`ReservedBinding::matches_chord` から同じ修飾条件を参照する。矢印等の完全一致は維持する。
+
+入口・consumer の棚卸し:
+
+- main / 別 viewport の静止画・音楽、crop / SNS 分割は既存の
+  `consume_fullscreen_raw_key` / raw-key permit から共有 helper へ渡す。
+  detached の述語・配送先・viewport の生成や寿命は変更しない。
+- 直接 `consume_key(NONE, Escape)` する製品コード11か所のうち8か所を共通化した。
+  `ui_fullscreen.rs` の embedded navigation gap、native 動画 backdrop、範囲コピー取消、
+  local adjust 終了、動画 seek strip / tile 終了の6か所と、`ui_erase.rs` / `ui_conceal.rs` の各1か所。
+  既存の外側 gate・優先順・閉じる処理はそのまま。
+- 残す3か所は `ui_text.rs`（`dialog_escape_pressed` 後の注釈選択解除・終了）、
+  `ui_dialogs/quick_folder_missing.rs`（移動確認）、`ui_music_panels.rs`（音量解析中のモーダル取消）。
+  ダイアログ・文字入力の Esc は対象外。`ui_depth_export_tests.rs` の1か所も書き出しダイアログのテスト用入力として残す。
+- OS の Win32 edge と egui Key event が二重配送の producer。試験用 synthetic 入力も同じ配送を通る。
+  keymap の Undo / FsBackToList 等は native を先に読む consumer で、固定 Esc の claim 後は再利用できない。
+  先に keymap Action が取得する経路では既存の `consume_owned_chord` が両方を消費するため、順序を入れ替えない。
+- native presenter の独立した `NativeVideoKeyEvent` と gamepad の `handle_gamepad_back` / ring dispatch、
+  Remote の UI request はこの egui / KeySlot の二重配送を作らない。専用受付は変更しない。
+  detached loading shell / viewport navigation gap の `key_pressed(Escape)` は全修飾を受ける読取専用の取消で、
+  本 helper に置換すると Ctrl 付きの挙動が変わるため対象外（後段に通常 keymap handler はない）。
+
+回帰テストは `section1723_` 接頭辞で、実ハンドラの Undo=Shift+Esc / Alt+Esc、
+Ctrl+Z と Esc、Ctrl+Esc、FsBackToList、viewport 別の claim・repeat・release、
+egui 消費なしの native 保持、予約警告・画面別予約表示を検査する。
+修正前に主要な再現テストを追加した。利用者指示で cargo のビルド・テストは未実行。
+実行での確認と検収は設計担当が行う。
 
 ## 描画用の派生値の保持（§1.808 / §1.811）
 
@@ -825,6 +886,7 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
 
 - GridSearchNameEverything / GridSearchNameMetadata / GridSearchNameLocal は既定なしのPress（§1.690）。
   既存の検索欄へ名前を入れるだけで、検索を始めない。
+- GridUseNamePart は Grid / Press、既定なし（§1.1000）。読み取り専用の名前から文字を選ぶダイアログを開く。
 - GridCursorRight/Left/Up/Down `矢印` (P)(予約候補) / GridOpenSelected `Enter` (P) / GridOpenExternalPlayer `Shift+Enter` (P) /
   GridParentFolder `Backspace` (P) / GridToggleCheck `Space` (P)
 - GridTreeFolderPrev/Next `Ctrl+↑/↓` (P) / GridSiblingFolderPrev/Next `Ctrl+PageUp/Down` (P)

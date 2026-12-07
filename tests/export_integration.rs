@@ -226,7 +226,7 @@ fn staged_edits(stage: BakeStage) -> BakedEditSnapshot {
     edits.ai = Some(BookAiSnapshot {
         run: Box::new(|image, _| {
             Ok(BookAiResult {
-    info: Default::default(),
+                info: Default::default(),
                 image: egui::ColorImage::filled(
                     [image.size[0] * 2, image.size[1] * 2],
                     egui::Color32::from_rgb(20, 180, 70),
@@ -420,7 +420,7 @@ fn sns_frames_are_scaled_against_the_actual_composed_dimensions() {
     snapshot.ai = Some(BookAiSnapshot {
         run: Box::new(|_, _| {
             Ok(BookAiResult {
-    info: Default::default(),
+                info: Default::default(),
                 image: egui::ColorImage::filled([10, 4], egui::Color32::from_rgb(40, 80, 120)),
                 used_upscale: true,
             })
@@ -888,6 +888,7 @@ fn batch_item(
     mimageviewer::export_batch::BatchExportItem::new(
         filename.to_string(),
         "src".to_string(),
+        source_path,
         CompositeSource::File {
             path: source_path.to_path_buf(),
         },

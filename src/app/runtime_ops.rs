@@ -545,6 +545,7 @@ impl App {
         // Normal root-close admission already waited through registration and
         // persistence. Fence a bypassed close before any exit-time Settings save.
         self.browser_integration.finish_for_exit(&mut self.settings);
+        self.close_agent_permission_saver_for_exit();
         self.cut_clipboard.shutdown();
         // 最後の UI 差分と debounce 中の書き込みを、settings の終了保存より先に確定する。
         self.flush_favorite_view_writes_for_exit();

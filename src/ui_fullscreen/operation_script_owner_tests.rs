@@ -428,7 +428,7 @@ fn operation_script_owner_all_entries_defer_until_tail_and_dispatch_navigation_o
     let _serial = crate::key_input::lock_test_input();
     for entry in [
         FsScriptEntry::Key,
-        FsScriptEntry::ForwardedKey,
+        // §1.897: ROOT scripts run in ROOT's D, outside the child owner tail.
         FsScriptEntry::Pointer,
         FsScriptEntry::ContextMenu,
     ] {
@@ -1219,6 +1219,10 @@ fn operation_script_owner_rating_closed_warning_returns_to_list_for_each_placeme
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn operation_script_owner_text_and_ime_are_checked_at_tail_after_collection() {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
