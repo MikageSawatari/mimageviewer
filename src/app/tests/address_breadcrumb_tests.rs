@@ -895,9 +895,10 @@ fn breadcrumb_popups_block_independent_global_delete_and_grid_shortcut_entries()
     use crate::keymap::{Chord, KeyAction as Action, KeyName};
     for menu in ["history", "children", "overflow"] {
         let mut h = unfocused_breadcrumb_popup(menu);
-        h.env.keymap = crate::keymap::Keymap::from_ini_str(
-            "[Grid]\nGridCombineSelection = F23\nGridCombineReopen = F22\n",
-        );
+        let mut bindings = crate::keymap::KeymapSettings::default();
+        bindings.set_override_chords(Action::GridCombineSelection, vec![Chord::key(KeyName::F23)]);
+        bindings.set_override_chords(Action::GridCombineReopen, vec![Chord::key(KeyName::F22)]);
+        h.env.keymap = crate::keymap::Keymap::from_settings(&bindings);
         let selected = h.env.selected;
         let folder = h.env.current_folder.clone();
         let generation = h.env.items_generation;
@@ -1022,6 +1023,138 @@ fn breadcrumb_history_unselected_enter_closes_only_menu_without_opening_grid() {
     assert_eq!(h.env.current_folder, folder);
     assert!(h.env.fullscreen_idx.is_none());
     assert!(!h.env.direct_navigation_scan_pending());
+}
+
+#[test]
+fn existing_file_menu_preserves_unfocused_open_folder_and_delete_shortcuts() {
+    use crate::keymap::KeyAction;
+    for (key, modifiers, action) in [
+        (
+            egui::Key::O,
+            egui::Modifiers::CTRL,
+            KeyAction::GlobalOpenFolder,
+        ),
+        (
+            egui::Key::Delete,
+            egui::Modifiers::NONE,
+            KeyAction::GridDelete,
+        ),
+    ] {
+        let mut h = Frames::new();
+        let rect = h.button_rect(crate::keymap::TopMenuId::File.label());
+        h.tick(click(rect.center(), egui::PointerButton::Primary));
+        h.tick(Vec::new());
+        h.ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        h.tick(Vec::new());
+        assert!(egui::Popup::is_any_open(&h.ctx));
+        assert!(!crate::ui_main::address_breadcrumb::owns_root_popup(
+            &h.ctx,
+            h.env.breadcrumb_listings.as_ref()
+        ));
+        assert!(
+            matches!(h.env.keyboard_owner_for_pass(&h.ctx), crate::keyboard_input::KeyboardOwner::ApplicationShortcut { scope } if scope.surface == crate::keyboard_input::ShortcutSurface::Main)
+        );
+        let _ = probe::take_actions();
+        h.tick(key_pair(key, modifiers));
+        assert!(
+            probe::take_actions()
+                .iter()
+                .any(|(matched, _)| *matched == action),
+            "{action:?}: preserve pre-1.999 dispatch"
+        );
+        assert_eq!(
+            h.env.show_open_folder_dialog,
+            action == KeyAction::GlobalOpenFolder
+        );
+        assert_eq!(h.env.show_delete_confirm, action == KeyAction::GridDelete);
+        assert!(h.env.delete_pending.is_none()); // Only the existing confirmation is requested.
+    }
+}
+
+#[test]
+fn focused_search_context_menu_preserves_enter_submit_in_real_app_frames() {
+    use crate::keyboard_input::{KeyboardOwner, TextInputPhase};
+    use crate::ui_pinned_search::PinnedSearchKind as Kind;
+    for kind in [
+        Some(Kind::Local),
+        Some(Kind::Container),
+        Some(Kind::Metadata),
+        Some(Kind::Everything),
+        None,
+    ] {
+        for pinned in [false, true] {
+            if kind.is_none() && pinned {
+                continue;
+            }
+            let mut h = Frames::new();
+            let field = if let Some(kind) = kind {
+                match kind {
+                    Kind::Local => h.env.settings.show_toolbar_search_local = pinned,
+                    Kind::Container => h.env.settings.show_toolbar_search_container = pinned,
+                    Kind::Metadata => h.env.settings.show_toolbar_search_metadata = pinned,
+                    Kind::Everything => h.env.settings.show_toolbar_search_everything = pinned,
+                }
+                h.env.open_search_shortcut(&h.ctx, kind);
+                if pinned {
+                    kind.input_id()
+                } else {
+                    kind.temporary_id()
+                }
+            } else {
+                h.env.tag_view.active = true;
+                h.env.tag_view.focus_request = true;
+                App::tag_search_input_id()
+            };
+            // Existing field readiness is at most two frames; settle layout too.
+            for _ in 0..4 {
+                h.tick(Vec::new());
+            }
+            assert_eq!(
+                h.ctx.memory(|memory| memory.focused()),
+                Some(field),
+                "{kind:?} pinned={pinned}"
+            );
+            let pos = h.rect(field).expect("actual search editor").center();
+            h.tick(click(pos, egui::PointerButton::Secondary));
+            h.tick(Vec::new());
+            let response = h.ctx.read_response(field).unwrap();
+            assert!(egui::Popup::is_id_open(
+                &h.ctx,
+                egui::Popup::default_response_id(&response)
+            ));
+            assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(field));
+            assert!(
+                matches!(h.env.keyboard_owner_for_pass(&h.ctx), KeyboardOwner::TextInput { widget_id, phase: TextInputPhase::Focused, .. } if widget_id == field)
+            );
+            assert!(probe::take_submits().is_empty());
+            let _ = probe::take_actions();
+            h.tick(key_pair(egui::Key::Enter, egui::Modifiers::NONE));
+            // Observe the accepted submit/claim boundary, not merely focus loss
+            // or a per-edit automatic search that happened before Enter.
+            assert_eq!(
+                probe::take_submits(),
+                vec![field],
+                "{kind:?} pinned={pinned}"
+            );
+            assert!(
+                probe::take_actions()
+                    .iter()
+                    .all(|(action, _)| *action != crate::keymap::KeyAction::GridOpenSelected)
+            );
+            assert!(h.ctx.memory(|memory| memory.focused()).is_none());
+            if kind == Some(Kind::Everything) {
+                assert_eq!(
+                    h.env.global_search.reject_message.as_deref(),
+                    Some(crate::everything_ipc::EverythingError::EmptyQuery.user_message())
+                );
+                assert!(h.env.global_search.pending.is_none());
+            }
+        }
+    }
 }
 
 #[test]

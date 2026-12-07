@@ -311,6 +311,51 @@ fn menu_config(ui: &Ui) -> egui::containers::menu::MenuConfig {
     })
 }
 
+fn children_popup_id(path: &Path) -> egui::Id {
+    egui::Id::unique(("address_breadcrumb_children_popup", path))
+}
+
+fn overflow_popup_id() -> egui::Id {
+    egui::Id::unique("address_breadcrumb_overflow_popup")
+}
+
+/// The retained ID is the top-level menu ID even while SubMenu::open(bool)
+/// draws descendants. Existing listing requests identify its physical owner;
+/// no popup registry or extra stored ownership flag is needed.
+pub(crate) fn owns_root_popup(ctx: &egui::Context, listings: Option<&BreadcrumbListings>) -> bool {
+    if ctx.viewport_id() != egui::ViewportId::ROOT {
+        return false;
+    }
+    let Some(id) = egui::Popup::current_open_id_for(ctx, egui::ViewportId::ROOT) else {
+        return false;
+    };
+    id == overflow_popup_id()
+        || id
+            == crate::ui_history_field::breadcrumb_popup_id(egui::Id::unique(
+                "folder_address_input",
+            ))
+        || listings.is_some_and(|listings| {
+            listings
+                .by_dir
+                .keys()
+                .any(|path| id == children_popup_id(path))
+        })
+}
+
+fn menu_popup<R>(
+    ui: &Ui,
+    response: &Response,
+    id: egui::Id,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    let config = menu_config(ui);
+    egui::Popup::menu(response)
+        .id(id)
+        .close_behavior(config.close_behavior)
+        .style(config.style)
+        .show(contents)
+}
+
 fn set_menu_width(ui: &mut Ui) {
     ui.set_width(MENU_MAX_WIDTH.min((ui.ctx().content_rect().width() - 32.0).max(64.0)));
 }
@@ -627,7 +672,6 @@ pub(crate) fn show(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if layout.first_visible > 0 {
-            let config = menu_config(ui);
             let state_id = ui.next_auto_id().with("breadcrumb_overflow_scroll_state");
             let previous = ui
                 .ctx()
@@ -641,11 +685,9 @@ pub(crate) fn show(
                     scroll_offset: Some(0.0),
                     ..Default::default()
                 });
-            let (button, popup) = egui::containers::menu::MenuButton::from_button(
-                egui::Button::new("…").min_size([overflow_width, height].into()),
-            )
-            .config(config)
-            .ui(ui, |ui| {
+            let button = ui.add(egui::Button::new("…").min_size([overflow_width, height].into()));
+            let popup_id = overflow_popup_id();
+            let popup = menu_popup(ui, &button, popup_id, |ui| {
                 // Constrain the popup before show_rows creates its viewport.
                 // Widening only its content would put row centers outside the
                 // viewport and make ordinary pointer clicks miss the rows.
@@ -711,7 +753,6 @@ pub(crate) fn show(
                 });
                 scroll.finish(rows, &output);
             });
-            let popup_id = egui::Popup::default_response_id(&button);
             let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
             ui.ctx().data_mut(|data| {
                 if open {
@@ -740,12 +781,9 @@ pub(crate) fn show(
                     navigation = Some(segment.path.clone());
                 }
                 if segment.has_submenu {
-                    let config = menu_config(ui);
-                    let (arrow, popup) = egui::containers::menu::MenuButton::from_button(
-                        egui::Button::new("▶").min_size([arrow_width, height].into()),
-                    )
-                    .config(config)
-                    .ui(ui, |ui| {
+                    let arrow =
+                        ui.add(egui::Button::new("▶").min_size([arrow_width, height].into()));
+                    let popup = menu_popup(ui, &arrow, children_popup_id(&segment.path), |ui| {
                         let active = listings.get_or_insert_with(|| {
                             BreadcrumbListings::new(options, show_hidden_files)
                         });
@@ -1037,6 +1075,33 @@ mod tests {
     }
 
     #[test]
+    fn breadcrumb_popup_owner_excludes_other_retained_popups() {
+        let (h, _tx) = menu_fixture(3, false);
+        let listings = h.state().listings.as_ref();
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            for (id, owned) in [
+                (children_popup_id(Path::new("root")), true),
+                (overflow_popup_id(), true),
+                (
+                    crate::ui_history_field::breadcrumb_popup_id(egui::Id::unique(
+                        "folder_address_input",
+                    )),
+                    true,
+                ),
+                (egui::Id::unique("unrelated_top_or_toolbar_menu"), false),
+                (egui::Id::unique("search_field").with("popup"), false),
+            ] {
+                egui::Popup::open_id(ui.ctx(), id);
+                assert_eq!(owns_root_popup(ui.ctx(), listings), owned);
+            }
+            egui::Popup::close_all(ui.ctx());
+            assert!(!owns_root_popup(ui.ctx(), listings));
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
     fn breadcrumb_overflow_keyboard_crosses_visible_edges_and_reopens_at_start() {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
@@ -1204,6 +1269,9 @@ mod tests {
         let _input = crate::key_input::lock_test_input();
         let (mut h, _tx) = menu_fixture(3, false);
         open_menu(&mut h);
+        let retained = egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT);
+        assert_eq!(retained, Some(children_popup_id(Path::new("root"))));
+        assert!(owns_root_popup(&h.ctx, h.state().listings.as_ref()));
         let child = PathBuf::from("root").join("child000");
         let (id, _) = h
             .ctx
@@ -1219,10 +1287,17 @@ mod tests {
         h.step();
         h.run_steps(3);
         assert!(h.state().picked.is_empty());
+        assert_eq!(
+            egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT),
+            retained,
+            "a submenu keeps the top-level retained ID"
+        );
+        assert!(owns_root_popup(&h.ctx, h.state().listings.as_ref()));
         h.get_by_label("leaf.zip").click();
         h.run_steps(3);
         assert_eq!(h.state().picked, [child.join("leaf.zip")]);
         assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert!(!owns_root_popup(&h.ctx, h.state().listings.as_ref()));
         assert_eq!(h.state().calls_on_ui, 0);
     }
 

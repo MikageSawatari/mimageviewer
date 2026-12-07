@@ -540,7 +540,7 @@ fn section1373_keyaction_undo_busy_or_invalid_receipt_never_pops_older_metadata(
                 viewport: ctx.viewport_id(),
                 viewport_focused: true,
                 modal: false,
-                egui_popup_open: false,
+                breadcrumb_popup_open: false,
                 text_input: None,
                 focused_ui: None,
                 shortcut_scope: Some(crate::keyboard_input::ShortcutScope::new(

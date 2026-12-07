@@ -825,10 +825,14 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `diagnostics.rs` | 診断 zip 書き出し (`export_diagnostics_zip`)。logs ディレクトリのログ群 + システム情報をまとめてデスクトップに保存。環境設定「開発者」タブから呼ばれる |
 | `stats.rs` | 読み込み統計の集計 |
 
-ROOT の Main surface の egui popup は、snapshot の観測から既存 pass cache の
-`KeyboardOwner::MainPopup` に統合する。shortcut phase・共通 keymap・main raw 操作・
+ROOT/Main の §1.999 専用メニュー（候補とその submenu・祖先・階層表示の場所履歴）だけを、
+パンくず module が retained popup ID と既存列挙要求から識別する。新しい所有 flag／registry は持たず、
+snapshot の一時入力 `breadcrumb_popup_open` から既存 pass cache の `KeyboardOwner::MainPopup` に統合する。
+Modal → TextInput → MainPopup → FocusedUi／ApplicationShortcut の順とし、実入力欄の確定・IME は維持する。
+shortcut phase・共通 keymap・main raw 操作・
 Everything／編集履歴の permit が同じ owner に従い、個別入口に popup flag を足さない。
 ROOT embedded viewer と別 viewport の Fullscreen surface はこの分類から除き、閲覧側の既存 popup 規則を使う。
+既存の main メニュー・dropdown・filter・入力欄 context menu も分類対象外とし、以前の操作を維持する。
 
 2026-08-09 以降の `crates/remote-web/web/app.js` は、前方 3 / 後方 1 の要求解像度を維持したまま
 先読みを同時最大 2 件にし、最大見開き 2 + 前方 3 + 後方 1 を 8 MiB/ページで保持できる

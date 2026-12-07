@@ -42,6 +42,7 @@ struct Observations {
     gates: Vec<ChromeGate>,
     jobs: Vec<Job>,
     actions: Vec<(crate::keymap::KeyAction, &'static str)>,
+    submits: Vec<egui::Id>,
     hold_metadata_ready: bool,
     targets: Vec<(&'static str, egui::Rect, bool)>,
 }
@@ -176,6 +177,22 @@ pub(crate) fn take_actions() -> Vec<(crate::keymap::KeyAction, &'static str)> {
     OBSERVATIONS.with_borrow_mut(|slot| {
         slot.as_mut()
             .map(|o| std::mem::take(&mut o.actions))
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn submit(widget: egui::Id) {
+    OBSERVATIONS.with_borrow_mut(|slot| {
+        if let Some(observations) = slot {
+            observations.submits.push(widget);
+        }
+    });
+}
+
+pub(crate) fn take_submits() -> Vec<egui::Id> {
+    OBSERVATIONS.with_borrow_mut(|slot| {
+        slot.as_mut()
+            .map(|observations| std::mem::take(&mut observations.submits))
             .unwrap_or_default()
     })
 }

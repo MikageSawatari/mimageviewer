@@ -24986,7 +24986,10 @@ impl App {
             viewport,
             viewport_focused,
             modal,
-            egui_popup_open: crate::keyboard_input::popup_owns_keyboard(ctx),
+            breadcrumb_popup_open: crate::ui_main::address_breadcrumb::owns_root_popup(
+                ctx,
+                self.breadcrumb_listings.as_ref(),
+            ),
             text_input,
             focused_ui,
             shortcut_scope,
