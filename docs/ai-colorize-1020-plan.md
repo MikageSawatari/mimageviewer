@@ -485,25 +485,41 @@ enum EntryAiColorize {
    既存どおり常に false の token で待つ (新しい取り消しは作らない。待ちは受付の変化・失敗の終端で必ず終わる)。優先度は Background。
 2. **SanaInput**: `compose_book_page_with_cancel` の色調補正の前 (`books.rs:2280` の `apply_adjustments_fast` の前) で作り、拡大・ノイズ除去を
    通した後の `apply_display_adjust` まで持ち回る (§4.1 と同じく edit の境界で 1 回)。
-3. **材料**: `BookAiMaterials` (`books.rs:459`) に Sana のサービスの参照と、導入状態の確定の手段 (`SnapshotSource::wait_ready`、
-   `sana_colorize_addon.rs:172`) を持たせる。Sana だけを使うページで材料が落ちないように、材料を残す判定 (`stage_requests_ai`、`books.rs:487`、
+3. **材料**: `BookAiMaterials` (`books.rs:459`) に Sana のサービスの参照を持たせる (導入状態の snapshot は持たせない。確定は 4 のとおりサービスの受付で行う)。Sana だけを使うページで材料が落ちないように、材料を残す判定 (`stage_requests_ai`、`books.rs:487`、
    `materializer.rs:823`) は Sana の方式も見る。寸法の予測 (`stage_will_run_ai`) には足さない (Sana は寸法を変えない)。
-4. **Checking の確定**: MangaJaNai の `SnapshotSource::admit` と同じく worker で、取り消しを見ながら走査の完了を待ってから確定する。
+4. **Checking の確定 (設計レビュー C1 P1-2 で改訂)**: 確定の持ち主は**サービスの受付**だけにする (導入状態・AI 機能モード・DirectML・リモートを
+   含む唯一の導出、§4.3)。worker は取り消しを見ながら、受付が `Closed(Checking)` でなくなるまでサービスの mutex と同じ Condvar で待ち、
+   確定した受付 (`Accepting` か `Closed(種別)`/`Suspended`) を返す新しいサービスの関数を使う。アドオンの snapshot (`wait_ready`) を別に待たない
+   (snapshot は確定済みでもサービスがまだ `Checking` のことがあり、二つの持ち主の食い違いで正しいページを白黒にするため)。
    確定した利用可否の種別を、実行と指紋の両方に同じ値で渡す (未確定のまま指紋・cache の一致を決めない)。
 5. **書き出しの lease (セッションの保持)**: 数はサービスの共有状態に置き、操作全体が持つ RAII の guard で増減する (App に新しい項目を足さない。
    worker・外部ツール・画像結合の入口からも同じ形で持てる)。worker がセッションを降ろす判定 (`service.rs:784`) は
    `sessions_wanted || lease の数 > 0` にする。guard は最初の submit より前に取り、取った時点でサービスの中で保持が有効になる
    (App の次のフレームを待たない)。最後の guard の解放で worker に知らせ、仕事の切れ目で既存の規則どおり降ろす。§4.4 の
-   「App が毎フレーム wanted に lease を足す」は、この形に置き換える (同じ意味を 2 か所で持たない)。
+   「App が毎フレーム wanted に lease を足す」は、この形に置き換える (同じ意味を 2 か所で持たない)。lease の取得・返却と解放の判定は
+   待ち行列と同じ mutex で確定する。mIV の終了は既存の書き出しと同じ扱いで、lease を持つ書き出しが残っていても終了を待たない
+   (書き出し側が持つサービスの `Arc` が残ることを、サービスの停止の代わりに使わない。終了時の書き出しの扱いは変えない)。
 6. **件数**: `AiResultInfo` に AI 着色をしなかったことを載せ、`AiNoteCounts` (`upscale_selection.rs:218`) で「AI 着色なし N 件」を数えて既存の
    文言 (`suffix()`) に足す。見開きは左右のページごとに数える。外部ツールの実体化 cache の record (`materializer.rs:325`) は既存の `ai_results` と
    同じく件数を持ち回る。
 7. **指紋**: method / ai_mix / ai_tags は `output_cache_params()` の JSON で既に入っている。`DisplayAdjust` で方式が AI のときだけ、4 で確定した
    **種別** (表示の `(kind, revision)` ではなく kind) を独立の hash domain として入れる (MangaJaNai の `mangajanai_availability` と同じ形、
    `materializer.rs:1762`)。種別が変われば別の鍵になり、古い出力を再利用しない。
+   **確定時と実行時の食い違い (設計レビュー C1 P1-1)**: 確定時に `Ready` だった対象ページが、実行時に受付の変化 (リモートの取得開始・モードの変更等)
+   で AI 着色なしになった場合、その出力は今回の利用 (書き出し・外部ツールへの受け渡し) と件数の知らせは予定どおり完了させるが、実体化の再利用
+   cache (`materializer.rs:1641`) には登録しない。見開きは片側でも食い違えば登録しない。指紋に revision を足して区別する形は採らない
+   (成功した結果は内容アドレスで、revision は着色した出力には不要。食い違った出力だけを登録しないほうが単純)。
 8. **リモートの barrier**: `LocalAiRemoteBarrierSnapshot` (`app.rs:11705`) に `SanaColorizeService::pending_count()` (表示・背景の待ち行列と
-   実行中) を足し、静止の判定と blocker の診断に含める。受付の `Suspended(Remote)` は既存の中央の導出で決まる。barrier が静止を確定する前に
-   受付の停止が反映される順序を回帰テストで確かめる。
+   実行中) を足し、静止の判定と blocker の診断に含める。受付の `Suspended(Remote)` は既存の中央の導出で決まる。
+   **順序 (設計レビュー C1 P1-2)**: 取得の開始 (`begin_local_ai_remote_barrier`) の境界で中央の導出 (`reconcile_sana_colorize_service`) を呼び、
+   受付を `Suspended` にしてから barrier が `pending_count` を読む。受付が止まった後の submit は `Rejected` になるので、`pending_count == 0` を
+   読んだ後に新しい要求が入ることはない。導出は同じ関数を呼ぶだけで、Suspended を別の場所で設定しない。回帰テストで、入力を作っている
+   最中の worker の遅れた submit が barrier の後に通らないことを確かめる。
+9. **進行を描画に依存させない (設計レビュー C1 P1-2)**: `poll_sana_colorize_setup` のうちアドオンの完了の受領 (`SanaColorizeAddon::poll`) と、
+   `reconcile_sana_colorize_service` を、`App::ui` (`app.rs:109558`) から `App::logic` の `service_app_logic` (`logic_service.rs`、
+   `service_remote_session` より前) へ移す。ウィンドウを全部トレイへ隠して `ui` が回らない間も、走査の完了・受付の確定・解放が進む。
+   取得の画面の描画と、画面の段階の更新のうち描画に要るものは `ui` に残す。移す範囲と理由をコードのコメントに 1 行書く。
+   MangaJaNai の poll も同じく `ui` 側にあるが、この項目では変えない (§1.1020 の範囲外。統括へ別項目として報告する)。
 
 **まれな失敗**: 書き出し中の推論の失敗・セッション作成の失敗は §10 の既定の割り切り (ログ + 1 回の通知、そのページは AI 着色なしで件数に数える)。
 
