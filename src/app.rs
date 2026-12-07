@@ -96644,6 +96644,8 @@ impl App {
     }
 
     fn final_composite_params_hash(&self, params: &crate::adjustment::AdjustParams) -> u64 {
+        #[cfg(test)]
+        sana_colorize::record_ai_colorize_params_hash_for_test();
         let base = hash_adjust_final_params(
             params,
             self.settings.ai_feature_mode,

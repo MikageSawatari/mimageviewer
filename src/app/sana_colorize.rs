@@ -16,6 +16,16 @@ use crate::final_composite::{
 
 pub(super) type SanaInputHandle = Option<Arc<SanaInput>>;
 
+#[cfg(test)]
+thread_local! {
+    static AI_COLORIZE_PARAMS_HASH_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn record_ai_colorize_params_hash_for_test() {
+    AI_COLORIZE_PARAMS_HASH_CALLS.with(|calls| calls.set(calls.get() + 1));
+}
+
 mod fade;
 pub(crate) use fade::{AiColorizeFade, AiColorizeLastPaint};
 mod materials;
@@ -244,8 +254,47 @@ impl App {
     }
 
     pub(crate) fn ai_colorize_display_pending(&self, idx: usize) -> bool {
-        self.exact_complete_final_composite_entry(idx)
+        self.ai_colorize_entry_candidates(idx)
+            .into_iter()
+            .flatten()
+            .find(|(_, entry)| entry.complete)
             .is_some_and(|(_, entry)| matches!(entry.ai_colorize, EntryAiColorize::Pending { .. }))
+    }
+
+    /// The AI-colorize paint/status observers share promotion's bounded lookup.
+    /// Validate against each entry's original input dimensions, not a thumbnail.
+    pub(in crate::app) fn ai_colorize_entry_candidates(
+        &self,
+        idx: usize,
+    ) -> [Option<(FinalCompositeKey, &FinalCompositeEntry)>; 2] {
+        let params = self.effective_params(idx);
+        if self.post_filter_bypassed
+            || !params.colorize.is_enabled()
+            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
+            || self.fs_entry_is_animated(idx)
+        {
+            return [None; 2];
+        }
+        let edit_key = self.current_edit_result_key(idx);
+        let params_hash = self.final_composite_params_hash(params);
+        let mut candidates = [None; 2];
+        for bg in 0..=u8::from(self.fs_transparent_bg_mode == 1) {
+            let key = FinalCompositeKey {
+                edit_key,
+                params_hash,
+                bg,
+            };
+            if let Some(entry) = self.final_composite_cache.get(&key)
+                && self
+                    .final_ai_key_for_pixels(edit_key, entry.source_size, params)
+                    .map_or(0, |ai| ai.bg)
+                    == bg
+                && self.display_texture_matches_page(&entry.texture, idx)
+            {
+                candidates[usize::from(bg)] = Some((key, entry));
+            }
+        }
+        candidates
     }
 
     pub(crate) fn ai_colorize_availability(&self) -> AiColorizeAvailability {
@@ -478,38 +527,9 @@ impl App {
     }
 
     fn promote_ai_colorize_display_page(&mut self, idx: usize) {
-        if self.fs_entry_is_animated(idx) {
-            return;
-        }
-        let edit_key = self.current_edit_result_key(idx);
-        let params = self.effective_params(idx);
-        if self.post_filter_bypassed
-            || !params.colorize.is_enabled()
-            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
-        {
-            return;
-        }
-        let params_hash = self.final_composite_params_hash(params);
-        // final_ai_key_for_pixels has exactly these background variants. Look
-        // them up directly, then validate using the entry's own source size.
-        // No raw/edit residency or full composite-cache search is required.
-        let mut keys = [None; 2];
-        for bg in 0..=u8::from(self.fs_transparent_bg_mode == 1) {
-            let key = FinalCompositeKey {
-                edit_key,
-                params_hash,
-                bg,
-            };
-            if let Some(entry) = self.final_composite_cache.get(&key)
-                && self
-                    .final_ai_key_for_pixels(edit_key, entry.source_size, params)
-                    .map_or(0, |ai| ai.bg)
-                    == bg
-                && self.display_texture_matches_page(&entry.texture, idx)
-            {
-                keys[usize::from(bg)] = Some(key);
-            }
-        }
+        let keys = self
+            .ai_colorize_entry_candidates(idx)
+            .map(|candidate| candidate.map(|(key, _)| key));
         for key in keys.into_iter().flatten() {
             self.promote_ai_colorize_for_display(key);
         }
@@ -893,6 +913,8 @@ impl App {
     }
 }
 
+#[cfg(test)]
+mod lookup_tests;
 #[cfg(test)]
 mod metrics_tests;
 #[cfg(test)]

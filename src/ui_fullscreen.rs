@@ -56,6 +56,8 @@ pub(crate) enum SpreadPresentationPersistence {
 
 #[cfg(test)]
 mod ai_colorize_draw_tests;
+#[cfg(all(test, windows))]
+mod ai_colorize_frozen_tests;
 pub(crate) mod canonical_demand;
 mod compare_original;
 mod spread_step;
@@ -24246,8 +24248,11 @@ impl App {
                 if self.analysis_mode {
                     self.resolve_original_preview_material(page.idx())
                 } else {
-                    self.vertical_reading_cached_processed_material(page.idx())
-                        .or_else(|| self.resolve_fs_display_material(page.idx(), true))
+                    self.select_continuous_processed_material(
+                        page.idx(),
+                        self.vertical_reading_cached_processed_material(page.idx())
+                            .or_else(|| self.resolve_fs_display_material(page.idx(), true)),
+                    )
                 }
             })
             .collect::<Vec<_>>();

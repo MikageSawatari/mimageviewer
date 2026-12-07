@@ -67,7 +67,6 @@ impl App {
             return;
         }
         let viewport = painter.ctx().viewport_id();
-        let edit_key = self.current_edit_result_key(idx);
         let source_id = resource.source_texture_id();
         if self
             .fs_holdover_tex
@@ -80,16 +79,12 @@ impl App {
         {
             return;
         }
-        let Some((_, entry)) = self.final_composite_cache.iter().find(|(key, entry)| {
-            key.edit_key == edit_key
-                && entry.texture.id() == source_id
-                && **key
-                    == self.final_composite_key_for_pixels(
-                        edit_key,
-                        entry.source_size,
-                        self.effective_params(idx),
-                    )
-        }) else {
+        let Some((_, entry)) = self
+            .ai_colorize_entry_candidates(idx)
+            .into_iter()
+            .flatten()
+            .find(|(_, entry)| entry.texture.id() == source_id)
+        else {
             return;
         };
         let request = AiColorizeDrawRequest {

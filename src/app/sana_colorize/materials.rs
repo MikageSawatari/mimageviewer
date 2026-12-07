@@ -38,19 +38,10 @@ impl App {
     }
 
     pub(crate) fn final_material_supersedes_held(&self, idx: usize, held_ai_applied: bool) -> bool {
-        let edit_key = self.current_edit_result_key(idx);
-        self.final_composite_cache
-            .iter()
-            .find(|(key, entry)| {
-                key.edit_key == edit_key
-                    && **key
-                        == self.final_composite_key_for_pixels(
-                            edit_key,
-                            entry.source_size,
-                            self.effective_params(idx),
-                        )
-                    && self.display_texture_matches_page(&entry.texture, idx)
-            })
+        self.ai_colorize_entry_candidates(idx)
+            .into_iter()
+            .flatten()
+            .next()
             .is_none_or(|(_, entry)| {
                 new_material_supersedes_held(&entry.ai_colorize, held_ai_applied)
             })
@@ -103,7 +94,11 @@ impl App {
         {
             return None;
         }
-        let (_, entry) = self.exact_complete_final_composite_entry(idx)?;
+        let (_, entry) = self
+            .ai_colorize_entry_candidates(idx)
+            .into_iter()
+            .flatten()
+            .find(|(_, entry)| entry.complete)?;
         match &entry.ai_colorize {
             EntryAiColorize::Applied(result) => Some(Arc::clone(result)),
             _ => None,

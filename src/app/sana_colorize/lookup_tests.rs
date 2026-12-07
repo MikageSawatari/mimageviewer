@@ -1,0 +1,193 @@
+//! The real hash boundary is counted only on this test thread, never in App state.
+use super::*;
+use crate::ai::sana_colorize::service::test_ticket_for_test;
+use crate::colorize::{ColorizeMethod, ColorizeMode};
+
+fn fixture(
+    ctx: &egui::Context,
+    bg: u8,
+    complete: bool,
+    applied: bool,
+) -> (
+    crate::app::AppTestEnvForTest,
+    Arc<SanaColorizeService>,
+    FinalCompositeKey,
+) {
+    let mut app = crate::app::final_prepare::tests::app(ctx);
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+    app.fs_transparent_bg_mode = bg;
+    let mut params = crate::adjustment::AdjustParams::default();
+    params.colorize.method = ColorizeMethod::Ai;
+    params.colorize.mode = ColorizeMode::AllImages;
+    if bg == 1 {
+        params.upscale_model = Some(
+            crate::ai::ModelKind::UpscaleRealEsrganX4Plus
+                .as_str()
+                .into(),
+        );
+    }
+    app.adjustment_page_params.insert(0, params);
+    let (service, ticket) = test_ticket_for_test(TicketState::Waiting);
+    assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
+    let pixels = Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::GRAY));
+    let texture = ctx.load_texture(
+        "ai_colorize_lookup",
+        pixels.clone(),
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+    );
+    app.bind_display_texture_identity(&texture, app.item_id(0));
+    let key = app.final_composite_key_for_pixels(
+        app.current_edit_result_key(0),
+        pixels.size,
+        app.effective_params(0),
+    );
+    assert_eq!(key.bg, bg);
+    let mut entry = FinalCompositeEntry::raster(
+        None,
+        pixels.size,
+        pixels.clone(),
+        texture,
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        complete,
+    );
+    entry.ai_colorize = if applied {
+        EntryAiColorize::Applied(Arc::new(AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![200, 40, 60],
+        }))
+    } else {
+        AiColorizeOutcome::Pending {
+            ticket,
+            base: pixels,
+        }
+        .into()
+    };
+    app.final_composite_cache.insert(key, entry);
+    (app, service, key)
+}
+
+fn reset_hash_calls() {
+    AI_COLORIZE_PARAMS_HASH_CALLS.with(|calls| calls.set(0));
+}
+
+fn hash_calls() -> usize {
+    AI_COLORIZE_PARAMS_HASH_CALLS.with(Cell::get)
+}
+
+#[test]
+fn ai_colorize_status_lut_and_disabled_skip_key_hashing() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx, 0, true, false);
+    for (method, mode) in [
+        (ColorizeMethod::Lut, ColorizeMode::AllImages),
+        (ColorizeMethod::Lut, ColorizeMode::Disabled),
+        (ColorizeMethod::Ai, ColorizeMode::Disabled),
+    ] {
+        let params = app.adjustment_page_params.get_mut(&0).unwrap();
+        params.colorize.method = method;
+        params.colorize.mode = mode;
+        reset_hash_calls();
+        assert!(!app.ai_colorize_display_pending(0));
+        assert_eq!(
+            hash_calls(),
+            0,
+            "inactive colorization never hashes cache keys"
+        );
+    }
+}
+
+#[test]
+fn ai_colorize_status_candidate_lookup_matches_exact_entry_with_one_hash() {
+    for bg in [0, 1] {
+        for complete in [false, true] {
+            for applied in [false, true] {
+                let ctx = egui::Context::default();
+                let (mut app, _service, key) = fixture(&ctx, bg, complete, applied);
+                let original = &app.final_composite_cache[&key];
+                let pixels = original.pixels.clone();
+                let texture = original.texture.clone();
+                let state = original.ai_colorize.clone();
+                // A large stale cache must not multiply per-frame hashing work.
+                for generation in 1..=512 {
+                    let mut stale = key;
+                    stale.edit_key.source_gen = stale.edit_key.source_gen.wrapping_add(generation);
+                    let mut entry = FinalCompositeEntry::raster(
+                        None,
+                        pixels.size,
+                        pixels.clone(),
+                        texture.clone(),
+                        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                        true,
+                    );
+                    entry.ai_colorize = state.clone();
+                    app.final_composite_cache.insert(stale, entry);
+                }
+                let expected = app
+                    .exact_complete_final_composite_entry(0)
+                    .map(|(key, _)| key);
+                reset_hash_calls();
+                let actual = app
+                    .ai_colorize_entry_candidates(0)
+                    .into_iter()
+                    .flatten()
+                    .find(|(_, entry)| entry.complete)
+                    .map(|(key, _)| key);
+                assert_eq!(actual, expected);
+                assert_eq!(hash_calls(), 1);
+                reset_hash_calls();
+                assert_eq!(app.ai_colorize_display_pending(0), complete && !applied);
+                assert_eq!(hash_calls(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn ai_colorize_status_candidates_reject_stale_keys_and_wrong_page_textures() {
+    for stale in ["params", "source", "availability", "background", "texture"] {
+        let ctx = egui::Context::default();
+        let (mut app, service, key) = fixture(&ctx, 0, true, false);
+        match stale {
+            "params" => {
+                app.adjustment_page_params
+                    .get_mut(&0)
+                    .unwrap()
+                    .colorize
+                    .ai_mix = 63
+            }
+            "source" | "background" => {
+                let entry = app.final_composite_cache.remove(&key).unwrap();
+                let mut changed = key;
+                if stale == "source" {
+                    changed.edit_key.source_gen = changed.edit_key.source_gen.wrapping_add(1);
+                } else {
+                    changed.bg = 1;
+                    app.fs_transparent_bg_mode = 1;
+                }
+                app.final_composite_cache.insert(changed, entry);
+            }
+            "availability" => {
+                service.set_admission(Admission::Closed(ClosedReason::ModeRestricted))
+            }
+            "texture" => {
+                let pixels = app.final_composite_cache[&key].pixels.clone();
+                let texture = ctx.load_texture(
+                    "ai_colorize_wrong_page",
+                    pixels,
+                    DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                );
+                app.bind_display_texture_identity(&texture, app.item_id(1));
+                app.final_composite_cache.get_mut(&key).unwrap().texture = texture;
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            app.exact_complete_final_composite_entry(0).is_none(),
+            "{stale}"
+        );
+        reset_hash_calls();
+        assert!(!app.ai_colorize_display_pending(0), "{stale}");
+        assert_eq!(hash_calls(), 1, "{stale}");
+    }
+}

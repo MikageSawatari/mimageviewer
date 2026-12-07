@@ -218,7 +218,7 @@ BA-1 (rect 一致による HWND 誤同定) × BA-6 (placement 三重所有) の�
 | R2c | **完了** | placement は runtime 所有、settings は seed |
 | R2d | **完了** | live-park と active 復帰の直列化を実装済み |
 | R3 | **実質完了** | active session の `window_id` を ViewportId 決定で最優先し、passive も window_id 由来 |
-| R4 | **未完** | keepalive / holdover / backstop はあるが、deferred viewport 化と single render entry 化は未実施 |
+| R4 | **未完** | keepalive / holdover / backstop はあるが、deferred viewport 化と single render entry 化は未実施。park で holdover が消える件は §10 の未解決項目 |
 | CUT | **完了** | 現行は OFF=連動 1 窓、ON=独立複数窓。pin は撤去済み |
 
 完了済みの拡張と、後続 lifecycle 整理は次のとおり。
@@ -1453,6 +1453,12 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   「独立窓として複製する」明示操作として新規設計する。
 - **R4 の実施**: ステージ状態は §9.1 だけで管理する。deferred viewport 化と
   single render entry 化を行う場合は、BA-5 と BA-7 を同時に閉じる設計として扱う。
+- **未解決: park で旧表示の保持が消える (§1.1020 段 B から、2026-12-08)**: `pause_mounted_background_work_keep_current_frame` は
+  `fs_holdover_tex` と連結読みの `continuous_page_transitions` を無条件に捨てるため、旧表示の保持は mount 中だけ効く。
+  再ラスタ化・ソースの読み直しで旧素材を保持している最中に別窓へ切り替え、新しい素材の完成前に戻ると、保持は消えている。
+  AI 着色では白黒 → フェード、LUT のカラー化など他の最終効果でも同じく旧表示が戻らない既存の挙動。リワークで park の意味
+  (どの表示用の保持を park をまたいで context に残すか) を見直すときに扱う。凍結中のため §1.1020 では変えず、割り切りとして
+  §11 の同日の記録と [AI 着色計画](ai-colorize-1020-plan.md) §6.4 に記録した (統括了承)。
 
 ---
 
@@ -1601,6 +1607,18 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
       `resolve_fs_processed_payload_and_depth` / `prepare_capture_pixel_job_with_output_crop_state` / `draw_fs_ai_status`
       (`src/ui_fullscreen.rs:14080`・`:62155`・`:60258`) は画素消費の終端待ちと表示の完成を区別する。
       同じ素材の型付き状態で待つもので、sleep・retry・viewport 再生成で成立させない。
+      段 B 全体の指摘への修正として、`detached_continuous_frozen_pages_for_snapshot` (`src/ui_fullscreen.rs:24212` 付近) の
+      非 analysis の素材選択も `select_continuous_processed_material` へ接続する。凍結は
+      `pause_viewer_context_for_handoff` (`src/app.rs:70115` の snapshot 構築 → `:70117` の pause) で park より先に行い、
+      snapshot 内の `detached_frozen_pages_for_snapshot` (`src/app.rs:74817`) は保持中の旧カラーを同じ述語で選べる。
+      paged は既存 `CapturedPagedDisplayUnit` の live で捕捉した資源を使うため、素材の選び直しは加えない。
+      park の寿命は無変更で、`pause_mounted_background_work_keep_current_frame` は既存どおり `fs_holdover_tex` と
+      `continuous_page_transitions` を捨てる。保持中に切り替えて仕上げの前に戻ったページは白黒 → フェードとなる。
+      park をまたぐ専用の保持は作らず、凍結中の park の意味も変えない (2026-12-08 設計担当判断、段 B レビュー P1)。
+      毎フレームの `ai_colorize_display_pending` と、同じ全件の鍵計算をしていた保持の照合・代役の結果選択・通常 paint の entry 選択は、
+      `ai_colorize_entry_candidates` に共有する既存 promotion と同形の候補鍵 lookup へ接続する。非対象なら鍵の hash 前に返し、
+      対象なら hash は 1 回、bg 候補の直接 lookup と entry 自身の source size の照合だけを行う。
+      汎用 exact helper、画素の消費・入力ロード抑止の呼出しは変えず、context の状態や寿命・admission の条件も足さない。
   11. **全 context の VRAM 会計** — `ViewerTextureCaches::add_fullscreen_textures` (`src/app/vram_accounting.rs:141`) に
       entry の fade が持つ managed texture と Native scaled output を加えた。
       既存 `App::viewer_texture_caches` / `App::add_fullscreen_textures` / `add_other_viewer_textures` /
@@ -1623,7 +1641,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
       | --- | --- |
       | 通常描画: `src/app/sana_colorize/fade.rs::paint_ai_colorize_normal_overlay`、`src/ui_fullscreen.rs:32359`・`:32370` | ROOT または実際の child viewport callback 内だけで描画事実を記録する。ensure / offer / receipt は作らない。 |
       | mount / switch: `src/app/viewer_context_registry.rs:4194`・`:4868`、`src/app/depth_view.rs:1076` | cache 全体を既存 bundle と swap する。presentation 変更は素材を保持するが、旧描画先と新宛先が異なれば frame を読む前に拒否する。 |
-      | park / activation: `src/app/viewer_context_registry.rs:4109`、`src/app.rs:70103`・`:70161`・`:72160`、`src/ui_fullscreen.rs:26106`・`:26230` | park は cache を保持し、同じ window ID の viewport を passive renderer へ移譲する。passive は非表示時も各 ROOT pass で deferred viewport を登録し、activation は既存 context を mount する。 |
+      | park / activation: `src/app/viewer_context_registry.rs:4109`、`src/app.rs:70103`・`:70161`・`:72160`、`src/ui_fullscreen.rs:26106`・`:26230` | park は cache を保持し、同じ window ID の viewport を passive renderer へ移譲する。`fs_holdover_tex` と連結読みの transition は park で既存どおり捨てる (旧カラーの保持は mount 中だけ)。passive は非表示時も各 ROOT pass で deferred viewport を登録し、activation は既存 context を mount する。 |
       | 通常 close / main 復帰: `src/app.rs:88582`・`:88633`・`:89238`・`:89254`、`clear_all_final_pipeline_caches_for_session_close` (`:92675`) | context 所有の final cache を全削除して描画事実と fade を捨て、Native cache も消す。兄弟 context の資源には作用しない。 |
       | detached close / Retiring / drop: `src/app.rs:70332`、`src/app/viewer_context_registry.rs:6992`・`:6917`・`:1338`・`:5931`・`:3703` | 所有 context の close を完遂してから Retiring を withdraw / drop する。bundle の field drop が残る entry と managed texture / Native Arc を解放する。viewport の terminal retirement (`src/app.rs:4185`) は既存 owner のまま。 |
       | 初期 open の cancel: `src/app.rs:69687` | Preparing の lease に属する producer を取り消して Closing にする。通常 content の初描画前なので有効な `last_drawn` はまだ無い。 |
