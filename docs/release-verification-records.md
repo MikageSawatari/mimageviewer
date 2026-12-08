@@ -25,7 +25,7 @@
   - 判断: v5.14.0 の記録で決めた比較の基準 (前の版のキット c651f3293 の 0.364 / 0.360 ms) と v5.15.0 (0.356 / 0.361 ms) より少し小さく、今回の版での悪化は無い。サブ PC の何が変わったかは引き続き未調査。
 - **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-09 01:56 完了): 単体exe・setup.exe・portable の exe は `signtool verify /pa` 成功。portable の各 PE も build-dist が署名と検証を実施、PE 依存の閉包 (vcrt-pe: portable 36 PE・installer 1 PE) と app icon の検査も通過。ProductVersion 5.16.0。SHA-256: `mimageviewer.exe` `806119fdca49d18e3ed18a9c80d0050dee34ce58344b3acd4f8a2aa24f07dae6` (651,587,160 bytes)、`mImageViewer_setup.exe` `e685d59b168c9499f3bfa352493dbe358f880f89ab445669423272fbd8444a7d` (286,603,120)、`mImageViewer_portable_v5.16.0.zip` `04889ce86c9d08214f7223e2e53b1bdfee5af89f8c81de5c83852f06808ad391` (340,616,147)、`mImageViewer_installer_v5.16.0.zip` `9fe026ffa769bcd82e178734ec779d78052301f75bc373f30c0eb756d984c940` (286,171,729)。
 - **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
-- **確認**: 利用者のインストーラ版の確認待ち。
+- **確認**: 利用者がインストーラ版で確認 (2026-12-09 朝、利用者の言葉: 「インストーラ確認しました。公開作業をお願いします。」)。
 
 ---
 
