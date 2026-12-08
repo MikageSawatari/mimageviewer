@@ -1141,13 +1141,16 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
   clone / snapshot は同じ持ち主を引き継ぎ、相乗りの別 submit は別の持ち主を持つ。列の移動と `ticket.promote()` は撤去した。
 - `app/sana_colorize.rs`・`final_composite.rs` と 3 つの起動経路 (`app.rs` / `app/final_prepare.rs` / `app/prepared_edit.rs`) は
   job の pending、計画、未採用の結果、entry へ同じ持ち主を渡す。Completed 入力も既存 ticket の持ち主を使う。
-  logic の既存受付同期、producer の境界と表示再利用の境界、job 作成時に、自分の pending P 件と cache C 件だけを走査する。
+  全件同期は、各描画フレームの単ページ・見開き・連結読みのレイアウトが確定する共通境界で 1 回だけ行う。
+  自分の pending P 件と cache C 件だけを走査し、個別ページの再利用・job 作成では対象の持ち主だけを更新する。
   1 回の費用は O((P+C)×表示 unit のページ数)、画素・params hash・他 context・サービス全体の走査は無い。
   `ai_colorize/priority_reconcile` に P・C・変更数・ms を記録する (変更あり、または 2ms 以上のとき)。実測は未実施。
 - 回帰は input / session / service / idle と `app/sana_colorize/tests/priority_tests.rs` に追加し、FIFO・相乗り・購読消滅・
   worker 遅延中の降格・owner 同一性・兄弟 context 不変・表示時計の再開始を検査する。既存 fixture は新しい pending の項目だけ補った。
   関連する LIFO の記述と `async-architecture.md`、公開マニュアルの大きさ・準備・待ち順の説明を更新した。
   detached の述語・viewport・mount / park の製品経路は変更していない。追加の設計判断が必要な矛盾は見つからなかった。
+- 修正記録: Completed 入力の job は計画の Run を bind する前に既存 snapshot の ticket owner を選ぶ。
+  実 producer の pending / snapshot / 未採用結果の同一性と、見開き・連結読みのフレーム単位の全件同期回数を回帰で検査する。
 - 実装要点 (段 E): App の `sessions_wanted` と parked 全画面の専用 query・監査 allowlist を撤去し、開閉・mount / park で共有 service と ticket を変えない。
   worker 専有の時計と固定 60 秒の定数で Condvar の期限待ちを行う。推論は成功・失敗・取消の戻りで時計を更新し、キャッシュ再利用や lease 返却では延長しない。
   ロード成功後、推論に入る前に取消された場合だけロード完了を起点にし、推論未実施のセッションも保持し続けない。旧 §4.4 ほかの wanted 規則は本節で置き換える。

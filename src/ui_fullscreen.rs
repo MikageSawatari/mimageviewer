@@ -30987,6 +30987,9 @@ impl App {
                                 navigator_texture_sources.rebind_occurrences(&occurrences, || occurrences.first().and_then(|o| self.page_turn_unit_binding(o.navigation_anchor_idx)));
                             debug_assert_eq!(layout_rebound, sources_rebound);
                         }
+                        // All pages of this frame are known now. Synchronize
+                        // subscriptions once, independently of per-page reuse/jobs.
+                        self.commit_ai_colorize_display_unit();
                         fs_media_ms = media_t0.elapsed().as_secs_f64() * 1000.0;
 
                         let original_preview_visual_active = self.original_preview_visual_active_for_frame(
@@ -109793,3 +109796,6 @@ mod panel_slider_g_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod ai_colorize_priority_tests;

@@ -1499,12 +1499,18 @@ impl App {
         let Some(mut input) = self.prepared_edit_input(idx) else {
             return false;
         };
-        let ai_colorize_priority = self
-            .bind_ai_colorize_wake(&mut input.plan, ctx, input.key)
-            .or_else(|| match &input.final_input {
-                PreparedFinalInput::Completed { ai_colorize, .. } => ai_colorize.priority(),
-                _ => None,
-            });
+        let ai_colorize_priority = match &input.final_input {
+            // Completed inputs bypass the executor, so the existing ticket is
+            // authoritative even when the newly derived plan would run Sana.
+            PreparedFinalInput::Completed { ai_colorize, .. } => {
+                let priority = ai_colorize.priority();
+                if let Some(priority) = &priority {
+                    self.sync_ai_colorize_page_priority(idx, priority);
+                }
+                priority
+            }
+            _ => self.bind_ai_colorize_wake(&mut input.plan, ctx, input.key),
+        };
         let Some(bytes) = output_bytes(&input) else {
             return false;
         };

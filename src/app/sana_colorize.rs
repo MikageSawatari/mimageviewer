@@ -20,11 +20,25 @@ pub(super) type SanaInputHandle = Option<Arc<SanaInput>>;
 thread_local! {
     static AI_COLORIZE_PARAMS_HASH_CALLS: Cell<usize> = const { Cell::new(0) };
     static AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+    static AI_COLORIZE_PRIORITY_FULL_SCANS: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
 pub(super) fn record_ai_colorize_params_hash_for_test() {
     AI_COLORIZE_PARAMS_HASH_CALLS.with(|calls| calls.set(calls.get() + 1));
+}
+
+#[cfg(test)]
+pub(crate) fn with_ai_colorize_directml_available_for_test<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE.with(|value| value.set(self.0));
+        }
+    }
+    let _restore =
+        Restore(AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE.with(|value| value.replace(Some(false))));
+    run()
 }
 
 mod fade;
@@ -378,9 +392,6 @@ impl App {
                 service.set_admission(next);
             }
         }
-        // The shared service does not inspect viewers. Update only this mounted
-        // context's job/subscription owners, including jobs not yet submitted.
-        self.reconcile_ai_colorize_priorities_at(Instant::now());
         let _ = ctx; // Repaint belongs to ticket subscribers and addon polling.
     }
 
@@ -429,37 +440,45 @@ impl App {
         ctx: &egui::Context,
         key: FinalCompositeKey,
     ) -> Option<SubscriptionPriority> {
-        self.reconcile_ai_colorize_priorities_at(Instant::now());
-        if let AiColorizeStage::Run {
+        let priority = if let AiColorizeStage::Run {
             wait: AiColorizeWait::NonBlocking { priority, waker },
             ..
         } = &mut plan.ai_colorize
         {
-            priority.set(
-                if self
-                    .ai_colorize_display_unit_pages()
-                    .contains(&key.edit_key.idx)
-                {
-                    Priority::Display
-                } else {
-                    Priority::Background
-                },
-            );
             *waker = Some(Waker {
                 context: ctx.clone(),
                 viewport: self.page_turn_destination().viewport,
             });
-            return Some(priority.clone());
+            Some(priority.clone())
+        } else {
+            // Finishing owns the original subscription, not a new request.
+            matches!(plan.ai_colorize, AiColorizeStage::Finish { .. })
+                .then(|| {
+                    self.final_composite_cache
+                        .get(&key)
+                        .and_then(|entry| entry.ai_colorize.priority())
+                })
+                .flatten()
+        };
+        if let Some(priority) = &priority {
+            self.sync_ai_colorize_page_priority(key.edit_key.idx, priority);
         }
-        // Finishing owns the same subscription as the uncoloured entry; it
-        // never creates a replacement subscription or submits another job.
-        matches!(plan.ai_colorize, AiColorizeStage::Finish { .. })
-            .then(|| {
-                self.final_composite_cache
-                    .get(&key)
-                    .and_then(|entry| entry.ai_colorize.priority())
-            })
-            .flatten()
+        priority
+    }
+
+    /// Job creation/reuse only updates its own subscription; no cache walk.
+    pub(super) fn sync_ai_colorize_page_priority(
+        &self,
+        idx: usize,
+        owner: &SubscriptionPriority,
+    ) -> Priority {
+        let priority = if self.ai_colorize_display_unit_pages().contains(&idx) {
+            Priority::Display
+        } else {
+            Priority::Background
+        };
+        owner.set(priority);
+        priority
     }
 
     /// The input-size bit makes a missing AfterAi input an invariant violation,
@@ -481,8 +500,14 @@ impl App {
     }
 
     fn promote_ai_colorize_for_display_at(&mut self, key: FinalCompositeKey, now: Instant) {
-        self.reconcile_ai_colorize_priorities_at(now);
         self.notify_ai_colorize_display_skipped(key);
+        if let Some(owner) = self
+            .final_effect_pending
+            .get(&key)
+            .and_then(|pending| pending.ai_colorize_priority.as_ref())
+        {
+            self.sync_ai_colorize_page_priority(key.edit_key.idx, owner);
+        }
         let Some(entry) = self.final_composite_cache.get(&key) else {
             return;
         };
@@ -495,14 +520,8 @@ impl App {
         else {
             return;
         };
-        let display = self
-            .ai_colorize_display_unit_pages()
-            .contains(&key.edit_key.idx);
-        ticket.priority().set(if display {
-            Priority::Display
-        } else {
-            Priority::Background
-        });
+        let display = self.sync_ai_colorize_page_priority(key.edit_key.idx, ticket.priority())
+            == Priority::Display;
         if display {
             if display_requested_at.get().is_none() {
                 display_requested_at.set(Some(now));
@@ -520,9 +539,21 @@ impl App {
         }
     }
 
+    /// The complete frame's page layout is the one bulk priority boundary.
+    /// Per-page producers and speculative work must never call this method.
+    pub(crate) fn commit_ai_colorize_display_unit(&self) {
+        self.reconcile_ai_colorize_priorities_at(Instant::now());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_ai_colorize_priority_full_scans_for_test(&self) -> usize {
+        AI_COLORIZE_PRIORITY_FULL_SCANS.with(|count| count.replace(0))
+    }
+
     /// No service queue, params hashes or sibling contexts are visited here.
-    /// This is also run at producer boundaries after a display-unit change.
     fn reconcile_ai_colorize_priorities_at(&self, now: Instant) {
+        #[cfg(test)]
+        AI_COLORIZE_PRIORITY_FULL_SCANS.with(|count| count.set(count.get() + 1));
         let started = crate::perf::is_enabled().then(Instant::now);
         let pages = self.ai_colorize_display_unit_pages();
         let priority = |idx| {
@@ -765,7 +796,6 @@ impl App {
         let scan_started = crate::perf::is_enabled().then(Instant::now);
         let mut counts = FinishScanCounts::default();
         self.prepare_final_demand_topologies();
-        self.reconcile_ai_colorize_priorities_at(Instant::now());
         let metric_display_pages = self.ai_colorize_display_unit_pages();
         let display_pages: Vec<usize> = if self.reading_flow.is_paged() {
             self.current_final_prepare_occurrences(current)
