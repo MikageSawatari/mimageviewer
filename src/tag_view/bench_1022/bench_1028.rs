@@ -852,7 +852,8 @@ fn read_one(
 
 /// One item as the adopted design reads it for the panel: point query, then each
 /// term's name and category by primary key (no per-connection term cache), hidden
-/// names, the dictionary flag, and owned tag strings like `read_item` returns.
+/// names, the dictionary flag, and owned tag strings. A partial comparison with
+/// `read_item`: it does not build the record or the hidden timestamps.
 fn read_one_db(
     conn: &Connection,
     format: ScoreFormat,
@@ -860,6 +861,9 @@ fn read_one_db(
     dictionary: &TagDictionary,
     policy: &Policy,
 ) -> Vec<(String, AutoTagCategory, f64)> {
+    // One read snapshot for the whole item, like `auto_tags::read_item`.
+    let tx = conn.unchecked_transaction().unwrap();
+    let conn: &Connection = &tx;
     let (floor, blob): (f64, Vec<u8>) = conn
         .prepare_cached("SELECT score_floor, terms FROM auto_tag_items WHERE item_key = ?1")
         .unwrap()
@@ -894,6 +898,8 @@ fn read_one_db(
             visible.push((tag, category, score));
         }
     }
+    drop(term);
+    tx.commit().unwrap();
     visible
 }
 
