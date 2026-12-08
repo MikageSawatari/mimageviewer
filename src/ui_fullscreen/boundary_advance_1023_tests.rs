@@ -35,8 +35,11 @@ fn boundary_advance_1023_single_end_actions_and_previous_edge() {
             assert_eq!(app.manual_nav_wrap_enabled(), wrap && !advance);
             step(&mut app, &ctx, 3, 1);
             if advance {
-                assert!(app.folder_nav_pending.is_some());
-                assert_eq!(app.pending_folder_nav_mode.perf_tag(), "fullscreen");
+                assert!(app.folder_nav_in_flight());
+                assert_eq!(
+                    app.pending_folder_nav_mode_for_test().perf_tag(),
+                    "fullscreen"
+                );
                 assert!(app.fs_boundary_hint.is_none());
                 app.cancel_pending_folder_nav();
             } else if wrap {
@@ -53,7 +56,7 @@ fn boundary_advance_1023_single_end_actions_and_previous_edge() {
     let ctx = egui::Context::default();
     let mut app = fixture(&ctx);
     step(&mut app, &ctx, 0, -1);
-    assert!(app.folder_nav_pending.is_none());
+    assert!(!app.folder_nav_in_flight());
     assert!(matches!(
         app.fs_boundary_hint,
         Some(FsBoundaryHint::Edge { at_end: false, .. })
@@ -86,7 +89,7 @@ fn boundary_advance_1023_spread_split_and_continuous_manual_end() {
             };
             step(&mut app, &ctx, 3, 1);
             assert!(
-                app.folder_nav_pending.is_none(),
+                !app.folder_nav_in_flight(),
                 "the second half is still readable"
             );
             assert_eq!(app.fullscreen_idx, Some(3));
@@ -94,7 +97,7 @@ fn boundary_advance_1023_spread_split_and_continuous_manual_end() {
         } else {
             step(&mut app, &ctx, 2, 1);
         }
-        assert!(app.folder_nav_pending.is_some(), "{mode:?}");
+        assert!(app.folder_nav_in_flight(), "{mode:?}");
         assert!(app.fs_boundary_hint.is_none());
         app.cancel_pending_folder_nav();
     }
@@ -103,7 +106,7 @@ fn boundary_advance_1023_spread_split_and_continuous_manual_end() {
         let mut app = fixture(&ctx);
         app.reading_flow = flow;
         step(&mut app, &ctx, 3, 1);
-        assert!(app.folder_nav_pending.is_some());
+        assert!(app.folder_nav_in_flight());
         assert!(app.fs_boundary_hint.is_none());
         app.cancel_pending_folder_nav();
     }
@@ -166,9 +169,9 @@ fn boundary_advance_1023_acceptance_distinguishes_page_wait_folder_wait_and_fail
             "{kind}"
         );
         step(&mut app, &ctx, 3, 1);
-        assert_eq!(app.folder_nav_pending.is_some(), kind == "failed", "{kind}");
+        assert_eq!(app.folder_nav_in_flight(), kind == "failed", "{kind}");
         assert!(app.fs_boundary_hint.is_none(), "{kind}");
-        assert_eq!(app.pending_folder_nav_steps, 0);
+        assert_eq!(app.pending_folder_nav_steps_for_test(), 0);
         app.cancel_pending_folder_nav();
     }
 }
@@ -179,7 +182,7 @@ fn boundary_advance_1023_local_filter_uses_ctrl_down_noop_and_end_jump_keeps_edg
     let mut app = fixture(&ctx);
     app.show_search_bar = true;
     step(&mut app, &ctx, 3, 1);
-    assert!(app.folder_nav_pending.is_none());
+    assert!(!app.folder_nav_in_flight());
     assert!(matches!(
         app.fs_boundary_hint,
         Some(FsBoundaryHint::NavNoOp {
@@ -190,7 +193,7 @@ fn boundary_advance_1023_local_filter_uses_ctrl_down_noop_and_end_jump_keeps_edg
     app.show_search_bar = false;
     app.fs_boundary_hint = None;
     assert_eq!(app.fullscreen_boundary_jump_target(3, true), None);
-    assert!(app.folder_nav_pending.is_none());
+    assert!(!app.folder_nav_in_flight());
     assert!(matches!(
         app.fs_boundary_hint,
         Some(FsBoundaryHint::Edge { at_end: true, .. })

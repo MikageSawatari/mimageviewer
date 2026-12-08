@@ -607,7 +607,7 @@ fn boundary_advance_1023_ordinary_page_wait_keeps_page_and_source_shift_continua
             );
             assert_eq!(app.fullscreen_idx, Some(2));
             assert!(!app.commit_page_turn_continuation(ctx));
-            assert!(app.folder_nav_pending.is_none());
+            assert!(!app.folder_nav_in_flight());
             assert!(app.fs_boundary_hint.is_none());
         });
     }
@@ -654,7 +654,7 @@ fn boundary_advance_1023_split_source_shift_stays_deferred_until_flat_adoption()
                 completion_debug(&app, ctx)
             );
             assert_eq!(app.fullscreen_idx, Some(2));
-            assert!(app.folder_nav_pending.is_none());
+            assert!(!app.folder_nav_in_flight());
         });
     }
 }
@@ -688,7 +688,7 @@ fn boundary_advance_1023_folder_move_drops_new_still_input_before_barrier() {
     assert_eq!(app.fullscreen_idx, Some(1));
     assert!(app.pending_fs_page_turn_ready.is_none());
     assert!(app.fs_boundary_hint.is_none());
-    assert_eq!(app.pending_folder_nav_steps, 0);
+    assert_eq!(app.pending_folder_nav_steps_for_test(), 0);
 }
 
 /// Unknown page 3 is portrait by the normal fallback. No resident source can

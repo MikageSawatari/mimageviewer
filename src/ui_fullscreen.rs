@@ -48060,7 +48060,7 @@ impl App {
             // Its locked_fullscreen_folder_nav_request re-enters start_folder_nav.
             || self.fs_nav_is_locked()
             // start_folder_nav accumulates same-kind DFS requests.
-            || self.folder_nav_pending.is_some()
+            || self.folder_nav_in_flight()
             // accumulate_list_origin_fullscreen_navigation joins OuterFullscreen.
             || self
                 .top_level_grid_view
@@ -48085,7 +48085,7 @@ impl App {
                     )
                 })
             || self.fs_nav_is_locked()
-            || self.folder_nav_pending.is_some()
+            || self.folder_nav_in_flight()
             || self
                 .top_level_grid_view
                 .collection_outer_navigation_available(true)

@@ -64459,6 +64459,21 @@ impl App {
         }
     }
 
+    /// Whether the mounted context owns an in-flight folder traversal worker.
+    pub(crate) fn folder_nav_in_flight(&self) -> bool {
+        self.folder_nav_pending.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_folder_nav_steps_for_test(&self) -> i32 {
+        self.pending_folder_nav_steps
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_folder_nav_mode_for_test(&self) -> &FolderNavMode {
+        &self.pending_folder_nav_mode
+    }
+
     pub(crate) fn cancel_pending_folder_nav(&mut self) {
         self.retire_book_deferred_open();
         if let Some(pending) = self.folder_nav_pending.take() {

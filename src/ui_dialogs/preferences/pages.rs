@@ -12704,7 +12704,7 @@ mod fullscreen_manual_nav_wrap_setting_tests {
 
     #[test]
     fn boundary_advance_1023_setting_radios_preserve_other_policies_and_show_priority() {
-        use egui_kittest::kittest::Queryable;
+        use egui_kittest::kittest::{NodeT, Queryable};
 
         let settings = Settings {
             fullscreen_manual_nav_wrap: true,

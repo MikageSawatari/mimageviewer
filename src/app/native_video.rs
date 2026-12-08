@@ -15881,7 +15881,7 @@ impl App {
     /// `navigate_native_video_fullscreen` の境界ブランチ、および Home/End キーの no-op 経路
     /// から共通で呼ぶ (動画 HUD 2 段化リデザイン Phase 1、Codex 第 1 ラウンド P2 反映)。
     #[cfg(windows)]
-    pub(super) fn show_native_video_boundary_toast(&mut self, ctx: &egui::Context, at_end: bool) {
+    pub(crate) fn show_native_video_boundary_toast(&mut self, ctx: &egui::Context, at_end: bool) {
         let hint = crate::ui_fullscreen::FsBoundaryHint::Edge {
             scope: crate::ui_fullscreen::FsBoundaryEdgeScope::Page,
             at_end,
