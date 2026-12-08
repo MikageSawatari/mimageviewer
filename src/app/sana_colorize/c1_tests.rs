@@ -89,7 +89,7 @@ fn ai_colorize_hidden_logic_receives_pack_completion_and_settles_admission_witho
 
         let mut frame = eframe::Frame::_new_kittest();
         let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
-            <App as eframe::App>::logic(&mut app, ctx, &mut frame);
+            eframe::App::logic(&mut *app, ctx, &mut frame);
         });
         // No renderer applies the pass's texture deltas in this test.
         output.textures_delta.clear();
