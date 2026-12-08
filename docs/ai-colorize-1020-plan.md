@@ -1113,12 +1113,23 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
   形が変わるたびに読み直すと 5 秒かかるので採らない。
 - 未リリースの機能なので、鍵が変わった古いディスクキャッシュの移行はしない (使われずに残る分は LRU で消える)。
 
-**直し方 2: 表示を離れたページの優先度を下げる**
-- 優先度は依頼 (request) ではなく **ticket (購読) ごと**に持つ。依頼の優先度は「生きている ticket のどれかが Display なら Display」と導く。
-  サービスは App 共通の 1 つで、表示中の状態は viewer context ごとなので、ある context が下げても別の context の表示は下がらない。
-- mounted の context は、自分の最終合成の entry のうち AI 待ちの ticket で、ページが今の表示単位 (`ai_colorize_display_unit_pages`) に
-  無いものを Background に下げる。下がった依頼は Display の列から Background の列の末尾へ移る。走っている推論は止めない。
-- 状態の組み合わせを減らす検討: 走っている推論の中断と再開 (preemption) は採らない。直し方 1 の後は 1 ページ約 1 秒なので、
-  待ちは最大でも約 1 秒で、中断後の作り直しや再投入の状態を足すほどの得がない。先読みの順番の並べ直しも足さない
-  (下げた依頼は末尾に回るので、通り過ぎたページが次の見開きより先に選ばれることはなくなる)。
+**直し方 2: 表示を離れたページの優先度を下げる** (設計レビュー REVISE を受けて改訂、2026-12-08)
+- 優先度は依頼 (request) ではなく **購読ごとの優先度の持ち主** (`Arc` の共有値、Display / Background) が持つ。
+  持ち主は **最終合成の job を作る時点** (`final_effect_pending` に入る時点) で作り、計画の `AiColorizeWait`・worker の submit・
+  ticket の購読・未採用の結果・最終合成の entry まで同じものを引き継ぐ。entry ができる前 (worker が遅れている間) の依頼も
+  同じ持ち主で下げられる (レビュー P2: entry だけを走査すると、採用前に古い Display 指定で submit される依頼を取りこぼす)。
+- サービスは **次の依頼を選ぶ時点で**、各依頼の生きている購読の持ち主を読み、どれかが Display なら Display とみなす。
+  Display の依頼を先に、無ければ Background を、それぞれ投入順に選ぶ。promote / 降格で依頼を列の間で動かす処理はやめる
+  (優先度の正本は持ち主だけ)。持ち主の値が変わったら worker を起こすだけでよい。最後の Display 購読が drop した依頼も、
+  選ぶ時点で自然に Background になる。
+- サービスは App 共通の 1 つ、表示中の状態 (`final_composite_cache`・`final_effect_pending`) は viewer context ごとなので、
+  ある context が自分の持ち主を下げても、同じ鍵を別の context が Display で購読していれば Display のまま。
+- mounted の context は、自分の `final_effect_pending` と `final_composite_cache` の AI 待ちの持ち主のうち、ページが今の表示単位
+  (`ai_colorize_display_unit_pages`) に無いものを Background に、あるものを Display にする (表示単位が変わったとき、
+  および持ち主ができたとき)。`pending.origin.promote()` は final effect の分類の変更で、Sana の購読の優先度とは別に扱う。
+  `display_requested_at` (`display_wait` の計測) は依頼全体の優先度と分けて、context ごとの表示区間として今のまま持つ。
+- 状態の組み合わせを減らす検討: 走っている推論の中断と再開 (preemption) は採らない。表示が待つのは走っている 1 件の残りで、
+  そろえた形のページなら約 1 秒、横長の 768×512 なら約 1.5〜1.8 秒、そろえない形なら約 4 秒になり得る (レビュー P3)。
+  中断後の作り直しや再投入の状態を足すほどの得はないと判断する。先読みの順番の並べ直しも足さない
+  (下がった依頼は Display の依頼の後に回るので、通り過ぎたページが次の見開きより先に選ばれることはなくなる)。
 - まれな失敗は既定の割り切り (ログ + 通知)。
