@@ -124,7 +124,10 @@ pub fn draw_controls(
             });
             let mut strength = *levels_strength as f32;
             let response = ui.add(
-                egui::Slider::new(&mut strength, 0.0..=100.0).step_by(1.0).suffix("%"),
+                crate::ui_helpers::PanelSlider::new(&mut strength, 0.0..=100.0)
+                    .step_by(1.0).suffix("%")
+                    .reset_to(crate::adjustment::default_manga_levels_strength() as f32)
+                    .accessibility_label("濃淡の自動補正"),
             );
             crate::ui_helpers::set_accessibility_label(&response, "濃淡の自動補正");
             if response.changed() {

@@ -1,6 +1,7 @@
 //! AI colorize widgets consume published availability and return setup requests.
 use crate::colorize::{ColorizeMethod, ColorizeParams};
 use crate::final_composite::{AiColorizeAvailability, AiColorizeAvailabilityKind};
+use crate::ui_helpers::PanelSlider;
 use eframe::egui;
 
 pub(crate) fn select_ai_method(
@@ -79,7 +80,12 @@ pub(crate) fn draw_controls(
             *changed = true;
         }
     });
-    let response = ui.add(egui::Slider::new(&mut params.ai_mix, 0..=200).suffix("%"));
+    let response = ui.add(
+        PanelSlider::new(&mut params.ai_mix, 0..=200)
+            .reset_to(100)
+            .accessibility_label("AI 着色の混ぜ具合")
+            .suffix("%"),
+    );
     crate::ui_helpers::set_accessibility_label(&response, "AI 着色の混ぜ具合");
     *changed |= response.changed();
     *dragging |= response.dragged();
