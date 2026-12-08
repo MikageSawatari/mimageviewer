@@ -124,6 +124,15 @@ fn exercise_numeric_inputs<S: Clone + 'static>(
     data: S,
     draw: impl Fn(&mut egui::Ui, &mut S) + 'static,
 ) -> NumericCoverage {
+    exercise_numeric_inputs_with_subeditors(case, data, draw, &[])
+}
+
+fn exercise_numeric_inputs_with_subeditors<S: Clone + 'static>(
+    case: &str,
+    data: S,
+    draw: impl Fn(&mut egui::Ui, &mut S) + 'static,
+    headers: &[&str],
+) -> NumericCoverage {
     let initial_data = data.clone();
     let mut harness = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
@@ -147,6 +156,7 @@ fn exercise_numeric_inputs<S: Clone + 'static>(
             },
         );
     harness.run_steps(3);
+    crate::local_adjust_effect_ui::slider_test_fixtures::open_subeditors(&mut harness, headers);
     let mut tested = HashSet::new();
     let mut coverage = NumericCoverage::default();
     loop {
@@ -414,12 +424,14 @@ fn panel_slider_all_adjustment_tabs_accept_each_character_with_preceding_ui_chan
 fn panel_slider_all_local_effects_accept_each_character_with_preceding_ui_changes() {
     let mut coverage = NumericCoverage::default();
     for (name, fixture) in crate::local_adjust_effect_ui::slider_test_fixtures::cases() {
-        coverage.extend(exercise_numeric_inputs(
+        let headers = fixture.headers_to_open();
+        coverage.extend(exercise_numeric_inputs_with_subeditors(
             &format!("local/{name}"),
             fixture,
             |ui, fixture| {
                 crate::local_adjust_effect_ui::slider_test_fixtures::draw(ui, fixture);
             },
+            headers,
         ));
     }
     coverage.assert_source_callsites(

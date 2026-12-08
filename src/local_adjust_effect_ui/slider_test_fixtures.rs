@@ -1,11 +1,18 @@
 //! Real effect parameter renderers used by the shared numeric-editor regression.
 
 use super::*;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 #[derive(Clone)]
 pub(crate) struct SliderFixture {
     layer: LocalAdjustmentLayer,
     expanded_headers: &'static [&'static str],
+}
+
+impl SliderFixture {
+    pub(crate) fn headers_to_open(&self) -> &'static [&'static str] {
+        self.expanded_headers
+    }
 }
 
 // One list constructs defaults and checks exhaustiveness when LocalEffect grows.
@@ -392,18 +399,46 @@ fn expanded_cases() -> Vec<(String, SliderFixture)> {
         .collect()
 }
 
-/// Draw the real panel with the subeditors selected by this case expanded.
+/// Open the headers that were actually rendered, using their recorded rectangles.
+/// Re-query after each click because expanding a body moves subsequent headers.
+pub(crate) fn open_subeditors<State: 'static>(
+    harness: &mut egui_kittest::Harness<'_, State>,
+    headers: &[&str],
+) {
+    for &header in headers {
+        {
+            let node =
+                harness.get_by_role_and_label(egui::accesskit::Role::DisclosureTriangle, header);
+            assert_eq!(
+                node.accesskit_node().data().is_expanded(),
+                Some(false),
+                "{header}: the fixture must start with this subeditor closed"
+            );
+            let rect = node.rect();
+            assert!(
+                rect.is_positive() && harness.ctx.content_rect().contains_rect(rect),
+                "{header}: the actual header must be clickable: {rect:?}"
+            );
+            // kittest queues pointer move/press/release at this actual node rect.
+            // The next run delivers those events to the real CollapsingHeader.
+            node.click();
+        }
+        harness.run();
+        assert_eq!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::DisclosureTriangle, header)
+                .accesskit_node()
+                .data()
+                .is_expanded(),
+            Some(true),
+            "{header}: the real click must open the subeditor"
+        );
+    }
+}
+
+/// Draw the real panel without writing egui's collapsing state from outside.
 /// The caller owns a stable Ui scope and the numeric-editor registry for each frame.
 pub(crate) fn draw(ui: &mut egui::Ui, fixture: &mut SliderFixture) -> EffectParamResponse {
-    for &header in fixture.expanded_headers {
-        // CollapsingHeader::new stores IdSalt::new(label), then begin passes
-        // that salt to make_persistent_id. A raw label seeds a different state.
-        let id = ui.make_persistent_id(egui::IdSalt::new(header));
-        let mut state =
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
-        state.set_open(true);
-        state.store(ui.ctx());
-    }
     draw_effect_params(
         ui,
         &mut fixture.layer,
@@ -419,9 +454,9 @@ pub(crate) fn draw(ui: &mut egui::Ui, fixture: &mut SliderFixture) -> EffectPara
 #[test]
 fn panel_slider_local_subeditor_cases_render_every_expanded_control() {
     use crate::ui_helpers::panel_slider::{
-        begin_panel_slider_recording, take_panel_slider_records,
+        PanelSliderRecord, begin_panel_slider_recording, take_panel_slider_records,
     };
-    for (name, mut fixture) in expanded_cases() {
+    for (name, fixture) in expanded_cases() {
         let expected = match &fixture.layer.effect {
             LocalEffect::RgbToneCurve(_) => 20,         // 4 curves x 5 points
             LocalEffect::ColorBalance(_) => 9,          // 3 ranges x 3 axes
@@ -431,26 +466,22 @@ fn panel_slider_local_subeditor_cases_render_every_expanded_control() {
             LocalEffect::ColorMixer(_) => 25,  // 8 bands x 3 axes + width
             _ => panic!("add a subeditor count assertion for {name}"),
         };
-        let ctx = egui::Context::default();
-        let mut records = Vec::new();
-        for _ in 0..2 {
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1000.0, 6000.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
+        let headers = fixture.headers_to_open();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1000.0, 6000.0))
+            .build_ui_state(
+                |ui, state: &mut (SliderFixture, Vec<PanelSliderRecord>)| {
                     ui.set_max_width(580.0);
                     begin_panel_slider_recording();
-                    draw(ui, &mut fixture);
-                    records = take_panel_slider_records();
+                    draw(ui, &mut state.0);
+                    state.1 = take_panel_slider_records();
                 },
-            )
-            .drop_without_applying_deltas();
-        }
+                (fixture, Vec::new()),
+            );
+        harness.run_steps(3);
+        open_subeditors(&mut harness, headers);
+        let records = &harness.state().1;
         assert_eq!(
             records.len(),
             expected,
