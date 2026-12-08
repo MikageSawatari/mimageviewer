@@ -1,6 +1,6 @@
 # 末尾でさらに送ると次のフォルダ・本へ進む設定 (§1.1023) 設計
 
-作成: 2026-12-08 (設計 = ClaudeCode Opus 5.5)。状態: 設計第 1 版 (実装前の独立レビュー待ち)。
+作成: 2026-12-08 (設計 = ClaudeCode Opus 5.5)。状態: 設計第 2 版 (実装前の独立レビュー第 1 回の指摘を反映、§12)。
 バックログ: [next-release-backlog.md §1.1023](next-release-backlog.md)。5ch 新スレ >>46 / >>48。
 
 関連: [manual-nav-wrap-plan.md](manual-nav-wrap-plan.md) (§1.400 手動前後移動ループ。本設計はその
@@ -154,8 +154,22 @@ fn finish_manual_page_navigation_at_edge(&mut self, ctx, fs_idx: usize, at_end: 
   2. 同 `FsPageNav::Delta` が移動先なしの分岐
   3. `try_navigate_native_video_fullscreen` の `FsPageNav::Boundary` 分岐 (`native_toast = true`)
   4. `apply_media_navigation_result` の `Manual` で移動先なし (landing が NativeVideo なら `native_toast = true`)
-  5. `finish_collection_navigation_without_target` の `Manual` (同上)
-  6. `finish_book_navigation_at_origin` (purpose `Next` → `at_end = true`、`Previous` → `false`)
+  5. `finish_collection_navigation_without_target` の `Manual` のうち、**今の要求が候補を使い切った
+     結果だけ** (同上)。target の失効・navigation authority の失効・削除・worker 開始失敗・取消など、
+     境界ではない終了は今の終了処理のまま router を通さない。実装担当は呼び出し元を区別する
+     (結果の種類を引数で渡す等。区別できる最小の形にする)。
+  6. 本の構成の許可待ちで、手動の前後移動が境界に当たった終端:
+     - 6a. `finish_book_navigation_at_origin` (折り返しで起点を再訪した終端。purpose `Next` →
+       `at_end = true`、`Previous` → `false`)
+     - 6b. **折り返さない手動の「次」の有限探索が尽きた終端** (`book_composition_permission.rs` の
+       Hidden 探索で次の候補が無い分岐)。今は `ContinueDfs` / `ArchiveBookList` / `close_fullscreen()`
+       へ進む。`AdvanceFolder` の選択中で、intent が手動の前後移動 (purpose `Next`、route が
+       `FullscreenNavigation` か連結読みの明示移動の route) のときだけ、router (`at_end = true`) へ渡す。
+       それ以外 (Stop / Wrap、purpose `Previous`、`FirstInBook`・`Explicit`・スライドショー・
+       ZIP DFS の継続など) は今の分岐のまま変えない。
+     - 6b を Stop の既定動作でも「末尾です」に変えることはしない (既定の動作を変えないため)。
+       今の「非表示の末尾で次を押すとページ一覧へ戻る / 閉じる」動作は、意図かどうかを本項目では
+       判断せず、別項目として統括へ報告する。
 - **呼び出さない (今の `Edge` のまま)**: Home / End の no-op (`fullscreen_boundary_jump_target`、
   native の Home/End no-op)、固定量ジャンプ (`FsFixedJump*`)、一覧順移動の端 (ListOrder scope)。
   これらは「さらに送る」操作ではない。`show_native_video_boundary_toast` の中に router を入れない
@@ -200,8 +214,10 @@ fn fullscreen_context_navigation_in_progress(&self) -> bool
 コメントで対応先を書く):
 
 - `fs_list_order_navigation_blocks_new_target()` (一覧順移動の準備中。Ctrl+↓ も拒否する)
-- 表示中の fullscreen navigation sequence がある (`fs_holdover_tex` の `navigation_sequence()` が
-  `Some`。`blocks_new_target` かどうかに関わらず。パスワード待ちを含む)
+- fullscreen navigation sequence が進行中 (`navigation_sequence()` が `Some` で、
+  `blocks_new_target()` が真、または target が `AwaitingPassword`)。表示保持のために残る終端の
+  phase (例: `RenditionFailed`、`blocks_new_target == false`) は進行中に数えない
+  (数えると、読み込みに失敗した後は境界送りが永久に効かなくなる)
 - `fs_nav_is_locked()` (表示待ち lock。Ctrl+↓ は `locked_fullscreen_folder_nav_request` で再投入する)
 - `folder_nav_pending.is_some()` (DFS worker 進行中。同種なら累積される)
 - コレクションの外側移動が進行中 (`accumulate_collection_outer_navigation` が合流する状態)
@@ -217,14 +233,48 @@ fn fullscreen_context_navigation_in_progress(&self) -> bool
   (移動中の追加入力を黙って捨てるのは既存の Ctrl+↓・ページ送りの drop と同じ方針)。
 - 何も積まない。移動先の本へ持ち越さない。
 
-これで成り立つこと:
+### 6.1 入口でも捨てる (`AdvanceFolder` の選択中だけ)
 
-- 最後のページで回したホイールの慣性 (数ティック) は、1 ティック目で本の移動を始め、残りは移動中に
-  届いて捨てられる。新しい本では、着地後に届いた入力から普通にページを送る。
+router の判定だけでは足りない。本の移動の進行中に届いた手動のページ入力が、router へ届く前に
+別の非同期要求を作るからである: コレクション直下では、ページ入力が sequence 判定より前に
+コレクションの Manual 要求を作り、進行中の外側移動 (`OuterFullscreen`) を置き換え得る。動画・音声の
+分岐 (`start_manual_media_navigation`) と音楽表示の前後ボタン (`music_navigate_file`) も、旧表示を起点に
+候補解決を始める。
+
+そこで `AdvanceFolder` の選択中は、**新しい手動のページ入力**を、コレクションの累積・要求作成、媒体の
+候補解決、ページめくり barrier への保留より前に、§6 と同じ述語で判定し、進行中なら捨てる
+(router の場合と同じくログだけ)。入口は次の 3 つ:
+
+1. `handle_fs_navigation_with_render_perf` の先頭 (close / Ctrl・兄弟・一覧順・マウスの文脈移動 /
+   jump_to を含まない、ページ入力だけの呼び出し。barrier 前の先行解決より前)
+2. `try_navigate_native_video_fullscreen` の先頭 (コレクション分岐・deferred delta の保存より前)
+3. `music_navigate_file` の先頭
+
+- 捨てないもの: 明示の Ctrl+↑↓・兄弟移動・一覧順移動・close・シーク (jump_to)、既に受け付けて
+  barrier が保留していた continuation の再投入。continuation の再投入が上の入口を通る場合は、
+  新しい入力と区別できる印 (既存の呼び出し元の区別) を使い、入口の判定から外す。実装担当は
+  continuation の再投入経路をコードで確認する。
+- `AdvanceFolder` 以外 (Stop / Wrap) では入口の判定をしない。既存の動作 (例: Ctrl+↓ の進行中に
+  コレクション直下でページ入力をすると、その入力が外側移動を置き換える) を変えないため。
+  `AdvanceFolder` では、境界のページ入力そのものが文脈移動になるので、文脈移動の進行中に届いた
+  ページ入力を「進行中の移動に属するもの」として一律に捨てる方が一貫する。
+- router 側の判定 (§6) は、非同期の完了時 (§5.2 の 4〜6) に状態が変わっていないかの再確認として残す。
+
+### 6.2 保証の範囲
+
+「1 入力 = 高々 1 歩」は**離散の入力イベント単位**の保証である。ジェスチャー全体 (ホイールの 1 回の
+回転、キーの押し続け) で 1 冊に限る保証ではない。
+
+- 最後のページで回したホイールの慣性 (数ティック) は、1 ティック目で本の移動を始め、移動中に届いた
+  ティックは捨てられる。ただし移動が速く終われば、同じ慣性の後続ティックは新しい本のページを送る。
+  新しい本が 1 ページだけなら、そのティックでさらに次の本へ進む (タイミング依存)。
 - キーを押し続けた場合は、着地後の次のリピートから新しい本のページを送る。その本の最後に達すると
   また次の本へ進む。これは「1 入力 = 高々 1 歩」の範囲で、入力の数だけ読み進めた結果である。
   (1 ページだけの本・フォルダが続く場合は、入力ごとに 1 冊ずつ進む。)
 - 明示の Ctrl+↓ は、本の移動中でも今までどおり積まれる (router の判定は Ctrl+↓ の入口を変えない)。
+- 既存の制約 (変えない): ページめくり barrier の continuation は flat 採用後に purpose `Explicit` で
+  許可判定に入る (manual-nav-wrap-plan.md §4.2)。演出中に入力した「次」の移動先が非表示になる
+  経路は 6b に届かず、今と同じ終わり方をする。
 
 ## 7. 先頭で「前」に送ったとき
 
@@ -262,6 +312,8 @@ fn fullscreen_context_navigation_in_progress(&self) -> bool
 - 環境設定のラジオが 3 つの選択それぞれで 2 つの bool を揃えて書く。(true, true) の状態で表示すると
   「次へ進む」が選ばれて見える。スナップショット更新 + 1 枚追加。
 - `settings_transfer` の往復・欠落・不正値・網羅トグル。環境設定の検索で新しい文言が引ける。
+- 取り込みは欠落項目を保持するので、旧版の書き出し (wrap = true、advance の鍵なし) を advance = true の
+  環境へ取り込むと `AdvanceFolder` のまま (wrap も true になる) ことを確認する。
 
 router (handler レベル。`handle_fs_navigation` / native / 非同期の完了関数を直接駆動する):
 - 単ページの最後で「次」+ AdvanceFolder → `folder_nav_pending` が `FolderNavMode::Fullscreen` で
@@ -275,8 +327,14 @@ router (handler レベル。`handle_fs_navigation` / native / 非同期の完了
 - 動画・音声: native 動画の `Boundary` 分岐、`apply_media_navigation_result` の Manual 移動先なし
   (Fullscreen / NativeVideo の両 landing) → 1 回だけ進む。native の境界 toast は出ない。
 - コレクション直下: Manual の移動先なし → Ctrl+↓ のコレクション経路 (list-origin) を 1 回だけ始める。
-- 本の構成: 後ろのページが全部非表示で起点へ戻る (purpose Next) → 進む。Previous → `Edge`。
+- 本の構成: 後ろのページが全部非表示で起点へ戻る (6a、purpose Next) → 進む。Previous → `Edge`。
+- 本の構成 6b: 最後の表示ページで「次」→ Checking → 残りが全部 Hidden → AdvanceFolder では進む。
+  Stop では今と同じ (`ArchiveBookList` / close)。`FirstInBook`・`Explicit`・ZIP DFS 継続の探索切れは
+  AdvanceFolder でも今と同じ。
+- コレクション 5: 候補を使い切った Manual → 進む。target 失効・authority 失効・worker 開始失敗の
+  Manual 終了 → 進まず今と同じ。
 - 非同期の 3 経路で、自分の要求の後始末の後に router が呼ばれ、捨てられずに 1 回だけ進む。
+- 読み込み失敗の終端 (`RenditionFailed` の sequence が残る状態) の後でも、境界送りで進める。
 
 受付 (状態遷移):
 - DFS 進行中 (`folder_nav_pending` あり) に境界入力を 5 回 → `pending_folder_nav_steps` は 0 のまま、
@@ -284,6 +342,10 @@ router (handler レベル。`handle_fs_navigation` / native / 非同期の完了
 - 表示待ち lock 中 / navigation sequence 中 / コレクションの外側移動の進行中 / スマートフォルダの
   staged step 中 / 一覧順移動の準備中 → それぞれ捨てる (述語の各項に 1 件)。
 - 同じ状態で明示の Ctrl+↓ は今までどおり累積される (既存テストの維持 + 1 件)。
+- 入口 (§6.1、実際の入力入口を通す): AdvanceFolder で本の移動の進行中に、
+  (a) コレクション直下のページ入力が外側移動を置き換えない、(b) 動画の前後移動が候補解決を始めない、
+  (c) 音楽表示の前後ボタンが候補解決を始めない、(d) 静止画のページ入力が barrier に保留されない。
+  Stop では (a) が今と同じ動作 (置き換える) のまま。
 
 文脈 (Ctrl+↓ への合流の確認。代表だけ):
 - Ctrl+F 中 → `NavNoOp(LocalFilterActive)`、DFS なし。
@@ -304,4 +366,18 @@ router (handler レベル。`handle_fs_navigation` / native / 非同期の完了
 
 ## 12. レビュー記録
 
-(実装前の独立レビュー後に追記する)
+### 設計レビュー第 1 回 (8c11b9b75)
+
+GPT-6.1 Sol / xhigh (read-only)、Codex session `01a25432-3b67-79b2-9126-af023e373b41`。
+ACCEPT WITH CHANGES (P1 0 / P2 3 / P3 1)。設計担当がコードで確かめ、全件採用した。
+
+- P2: 折り返さない「次」の非表示末尾は 6a に届かず、有限探索切れで閉じる / ページ一覧へ戻る
+  (`book_composition_permission.rs` の Hidden 探索の終端)。→ 6b として AdvanceFolder のときだけ router へ。
+  Stop の今の動作は変えず、別項目として報告する。
+- P2: router だけでは、移動中のページ入力がコレクション・媒体の早い入口で別要求を作る。
+  → §6.1 の入口判定 (AdvanceFolder のときだけ、3 入口)。
+- P2: コレクションの without_target には境界以外の終了も入る。→ 候補を使い切った結果だけ router へ。
+- P3: sequence の存在だけで判定すると `RenditionFailed` の終端で永久に拒否する。→ 進行中の phase だけ。
+- 保証の範囲 (イベント単位であること)、barrier continuation の既存制約、取り込み時の優先のテストを明記。
+- Detached: 「AGREE。mounted contextから既存Ctrl入口を再利用する構造的な機能追加であり、症状パッチでは
+  ありません。detached述語・viewport配送・mount/swapを変更しない範囲に合意します。」
