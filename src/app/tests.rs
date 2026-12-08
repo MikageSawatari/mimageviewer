@@ -14622,8 +14622,11 @@ fn details_order_drives_ai_prefetch_targets_and_indicator_directions() {
         .collect::<Vec<_>>();
     assert_eq!(targets_with_positions, vec![(2, 3), (0, 5), (3, 2)]);
 
+    let plan = app
+        .ai_prefetch_plan(4)
+        .expect("current image has a position");
     let indicator = app
-        .final_ai_prefetch_indicator(4)
+        .final_ai_prefetch_indicator(4, &plan)
         .expect("missing prefetch pages should keep the indicator visible");
     assert_eq!(indicator.behind, vec![FsPrefetchPageState::Missing]);
     assert_eq!(
@@ -66372,9 +66375,11 @@ ar{n}.png"
     fn final_ai_prefetch_indicator_is_none_when_no_targets() {
         let mut app = setup_app();
         let idx = push_image(&mut app, "C:/pics/only-one.jpg");
+        app.rebuild_visible_indices();
         // 1 枚だけなので前後 target は空
+        let plan = app.ai_prefetch_plan(idx).unwrap();
         assert!(
-            app.final_ai_prefetch_indicator(idx).is_none(),
+            app.final_ai_prefetch_indicator(idx, &plan).is_none(),
             "single-image folder => no prefetch indicator"
         );
     }
@@ -67537,9 +67542,12 @@ ar{n}.png"
     #[test]
     fn final_ai_prefetch_indicator_hidden_while_current_busy() {
         let mut app = setup_app();
+        app.settings.ai_upscale_prefetch_forward = 2;
+        app.settings.ai_upscale_prefetch_back = 0;
         let idx_cur = push_image(&mut app, "C:/pics/busy-cur.jpg");
         push_image(&mut app, "C:/pics/busy-next-1.jpg");
         push_image(&mut app, "C:/pics/busy-next-2.jpg");
+        app.rebuild_visible_indices();
 
         // 現在ページの final_ai_pending を仕込む
         let key = FinalAiKey {
@@ -67559,8 +67567,13 @@ ar{n}.png"
         let (pending, _cancel) = make_fake_final_ai_pending();
         app.final_ai_pending.insert(key, pending);
 
+        let plan = app.ai_prefetch_plan(idx_cur).unwrap();
         assert!(
-            app.final_ai_prefetch_indicator(idx_cur).is_none(),
+            !plan.targets.is_empty(),
+            "busy gate must be tested with actual targets"
+        );
+        assert!(
+            app.final_ai_prefetch_indicator(idx_cur, &plan).is_none(),
             "current page busy => hide prefetch indicator (avoid double-label)"
         );
     }

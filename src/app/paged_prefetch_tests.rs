@@ -179,7 +179,8 @@ fn paged_prefetch_indicator_places_a_reused_cover_ahead_of_the_reader() {
             .into(),
     );
     app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
-    let indicator = app.final_ai_prefetch_indicator(19).unwrap();
+    let plan = app.ai_prefetch_plan(19).unwrap();
+    let indicator = app.final_ai_prefetch_indicator(19, &plan).unwrap();
     assert!(indicator.behind.is_empty());
     assert_eq!(indicator.ahead, vec![FsPrefetchPageState::Missing; 2]);
 }

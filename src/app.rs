@@ -964,9 +964,9 @@ use metadata_ops::{
 };
 pub(crate) use metadata_ops::{FacetField, format_details_timestamp};
 pub(crate) use prefetch_policy::{
-    AllowReason, FinalEffectPrefetchAdmission, FsPrefetchIndicator, FsPrefetchPageState,
-    FsPrefetchSideDisplay, PREFETCH_BACKSTOP, PREFETCH_IDLE_THRESHOLD, PrefetchDecision,
-    build_fs_prefetch_indicator, decide_prefetch_allowed, fs_prefetch_page_state,
+    AiPrefetchPlan, AllowReason, FinalEffectPrefetchAdmission, FsPrefetchIndicator,
+    FsPrefetchPageState, FsPrefetchSideDisplay, PREFETCH_BACKSTOP, PREFETCH_IDLE_THRESHOLD,
+    PrefetchDecision, build_fs_prefetch_indicator, decide_prefetch_allowed, fs_prefetch_page_state,
     interleaved_prefetch_positions, interleaved_prefetch_targets, should_prefetch_final_effect,
 };
 #[cfg(test)]
@@ -90269,31 +90269,43 @@ impl App {
         keep
     }
 
-    /// AI 先読み対象の item_idx を前方優先（+1..+pf_forward, -1..-pf_back）で返す。
-    pub(crate) fn ai_prefetch_targets(&mut self, current_idx: usize) -> Vec<usize> {
-        if let Some(plan) = self.page_turn_prefetch_targets(
+    /// Producers and both status rows share the same positioned AI window.
+    pub(crate) fn ai_prefetch_plan(&mut self, current_idx: usize) -> Option<AiPrefetchPlan> {
+        let (current_position, targets) = if let Some(plan) = self.page_turn_prefetch_targets(
             current_idx,
             self.settings.ai_upscale_prefetch_forward,
             self.settings.ai_upscale_prefetch_back,
         ) {
-            return plan
-                .targets
-                .into_iter()
-                .map(|(_, idx)| idx)
-                .filter(|idx| !self.is_raw_page(*idx) || self.raw_pages.demand.contains_key(idx))
-                .collect();
-        }
-        let image_indices = self.collect_image_indices();
-        let Some(pos) = image_indices.iter().position(|&i| i == current_idx) else {
-            return Vec::new();
-        };
-        let n = image_indices.len();
-        let pf_back = self.settings.ai_upscale_prefetch_back;
-        let pf_forward = self.settings.ai_upscale_prefetch_forward;
-        interleaved_prefetch_targets(&image_indices, pos, n, pf_forward, pf_back)
+            (plan.current_position, plan.targets)
+        } else {
+            let image_indices = self.collect_image_indices();
+            let pos = image_indices.iter().position(|&idx| idx == current_idx)?;
+            let targets = interleaved_prefetch_positions(
+                pos,
+                image_indices.len(),
+                self.settings.ai_upscale_prefetch_forward,
+                self.settings.ai_upscale_prefetch_back,
+            )
             .into_iter()
-            .filter(|idx| !self.is_raw_page(*idx) || self.raw_pages.demand.contains_key(idx))
-            .collect()
+            .map(|pos| (pos, image_indices[pos]))
+            .collect();
+            (pos, targets)
+        };
+        let targets = targets
+            .into_iter()
+            .filter(|&(_, idx)| !self.is_raw_page(idx) || self.raw_pages.demand.contains_key(&idx))
+            .collect();
+        Some(AiPrefetchPlan {
+            current_position,
+            targets,
+        })
+    }
+
+    /// AI 先読み対象の item_idx を距離順・同距離では前方優先で返す。
+    pub(crate) fn ai_prefetch_targets(&mut self, current_idx: usize) -> Vec<usize> {
+        self.ai_prefetch_plan(current_idx)
+            .map(|plan| plan.targets.into_iter().map(|(_, idx)| idx).collect())
+            .unwrap_or_default()
     }
 
     /// AI アップスケールの先読み（表示中画像の前後）。
@@ -90432,49 +90444,26 @@ impl App {
     /// (= None)。現在ページの AI 処理が走っている間 (= `current_busy`) は表示を
     /// 隠して「AI 処理中」ラベルだけ見せる。
     pub(crate) fn final_ai_prefetch_indicator(
-        &mut self,
+        &self,
         fs_idx: usize,
+        plan: &AiPrefetchPlan,
     ) -> Option<FsPrefetchIndicator> {
-        let paged = self.page_turn_prefetch_targets(
-            fs_idx,
-            self.settings.ai_upscale_prefetch_forward,
-            self.settings.ai_upscale_prefetch_back,
-        );
-        let (current_pos, targets) = if let Some(plan) = paged {
-            (plan.current_position, plan.targets)
-        } else {
-            let image_indices = self.collect_image_indices();
-            let current_pos = image_indices.iter().position(|&idx| idx == fs_idx)?;
-            let targets = interleaved_prefetch_positions(
-                current_pos,
-                image_indices.len(),
-                self.settings.ai_upscale_prefetch_forward,
-                self.settings.ai_upscale_prefetch_back,
-            )
-            .into_iter()
-            .map(|pos| (pos, image_indices[pos]))
-            .collect();
-            (current_pos, targets)
-        };
         let active_indices: std::collections::HashSet<usize> = self
             .final_ai_pending
             .keys()
             .map(|key| key.edit_key.idx)
             .collect();
         let current_busy = active_indices.contains(&fs_idx);
-        let pages = targets
-            .into_iter()
-            .filter(|&(_, idx)| !self.is_raw_page(idx) || self.raw_pages.demand.contains_key(&idx))
-            .map(|(pos, idx)| {
-                (
-                    pos,
-                    fs_prefetch_page_state(
-                        self.is_idx_final_ai_done_or_skipped(idx),
-                        active_indices.contains(&idx),
-                    ),
-                )
-            });
-        build_fs_prefetch_indicator(current_pos, current_busy, pages)
+        let pages = plan.targets.iter().map(|&(pos, idx)| {
+            (
+                pos,
+                fs_prefetch_page_state(
+                    self.is_idx_final_ai_done_or_skipped(idx),
+                    active_indices.contains(&idx),
+                ),
+            )
+        });
+        build_fs_prefetch_indicator(plan.current_position, current_busy, pages)
     }
 
     /// Restore matching retained PDF AI pixels for upcoming actual occurrences.

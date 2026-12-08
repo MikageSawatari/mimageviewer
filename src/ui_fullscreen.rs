@@ -60324,7 +60324,15 @@ impl App {
                 .keys()
                 .any(|key| key.edit_key.idx != fs_idx);
 
-        let prefetch_indicator = self.final_ai_prefetch_indicator(fs_idx);
+        // Build the positioned AI window once per paint; both rows only project it.
+        let ai_prefetch_plan = self
+            .settings
+            .fullscreen_prefetch_status_visible
+            .then(|| self.ai_prefetch_plan(fs_idx))
+            .flatten();
+        let prefetch_indicator = ai_prefetch_plan
+            .as_ref()
+            .and_then(|plan| self.final_ai_prefetch_indicator(fs_idx, plan));
         let content = fs_ai_status_content(
             self.settings.fullscreen_processing_status_visible,
             self.settings.fullscreen_prefetch_status_visible,
@@ -60338,11 +60346,9 @@ impl App {
         );
         let ai_colorize_pending =
             display_stage == FsDisplayStage::Final && self.ai_colorize_display_pending(fs_idx);
-        let ai_colorize_indicator = self
-            .settings
-            .fullscreen_prefetch_status_visible
-            .then(|| self.ai_colorize_prefetch_indicator(fs_idx))
-            .flatten();
+        let ai_colorize_indicator = ai_prefetch_plan
+            .as_ref()
+            .and_then(|plan| self.ai_colorize_prefetch_indicator(fs_idx, plan));
         let any_busy = any_busy || ai_colorize_pending || ai_colorize_indicator.is_some();
         let mut lines: Vec<(String, egui::Color32)> = Vec::new();
         if self.settings.fullscreen_processing_status_visible && ai_colorize_pending {
@@ -100924,7 +100930,7 @@ mod tests {
         app.install_ai_colorize_service_for_draw_test(service.clone());
         app.settings.prefetch_forward = 3;
         app.settings.prefetch_back = 0;
-        app.settings.ai_upscale_prefetch_forward = 0;
+        app.settings.ai_upscale_prefetch_forward = 3;
         app.settings.ai_upscale_prefetch_back = 0;
         app.settings.fullscreen_processing_status_visible = false;
         for idx in 0..4 {
@@ -100989,6 +100995,96 @@ mod tests {
             let lines = paint(&mut app);
             assert!(lines.iter().any(|text| text == expected), "{lines:?}");
             assert!(!lines.iter().any(|text| text == absent), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn ai_colorize_prefetch_zero_ai_window_does_not_keep_status_busy() {
+        use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+        use crate::colorize::{ColorizeMethod, ColorizeMode};
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut app = crate::app::final_prepare::tests::app(&ctx);
+        app.settings.page_turn_animation_enabled = false;
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.prefetch_forward = 3;
+        app.settings.prefetch_back = 0;
+        app.settings.ai_upscale_prefetch_forward = 0;
+        app.settings.ai_upscale_prefetch_back = 0;
+        app.settings.fullscreen_prefetch_status_visible = true;
+        app.settings.fullscreen_processing_status_visible = true;
+        let (service, _) = test_ticket_for_test(TicketState::Waiting);
+        app.install_ai_colorize_service_for_draw_test(service);
+        for idx in 0..4 {
+            let mut params = crate::adjustment::AdjustParams::default();
+            params.colorize.method = ColorizeMethod::Ai;
+            params.colorize.mode = ColorizeMode::AllImages;
+            app.adjustment_page_params.insert(idx, params);
+        }
+        // Keep a completed status line visible: entering any_busy would clear
+        // done_at and prevent its ordinary automatic fade from starting.
+        let pixels = Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::GRAY));
+        app.erase_base_cache
+            .insert(0, crate::app::EraseBaseSource::raster(pixels));
+        app.mask_pages.insert(0);
+        assert!(app.fs_erase_complete(0));
+        for _ in 0..3 {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final)
+            });
+            let mut lines = Vec::new();
+            for shape in &output.shapes {
+                ai_status_text_lines(&shape.shape, &mut lines);
+            }
+            output.drop_without_applying_deltas();
+            assert!(!lines.iter().any(|text| text == "AI 着色"));
+            assert!(
+                app.ai_status_done_at.is_some(),
+                "zero AI window must not enter any_busy"
+            );
+        }
+    }
+
+    #[test]
+    fn ai_colorize_prefetch_status_builds_one_shared_plan_only_when_visible() {
+        use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+        use crate::colorize::{ColorizeMethod, ColorizeMode};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::final_prepare::tests::app(&ctx);
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.ai_upscale_prefetch_forward = 2;
+        app.settings.ai_upscale_prefetch_back = 1;
+        let (service, _) = test_ticket_for_test(TicketState::Waiting);
+        app.install_ai_colorize_service_for_draw_test(service);
+        for idx in 0..4 {
+            let mut params = crate::adjustment::AdjustParams::default();
+            params.colorize.method = ColorizeMethod::Ai;
+            params.colorize.mode = ColorizeMode::AllImages;
+            params.upscale_model = Some(
+                crate::ai::ModelKind::UpscaleRealEsrGeneralV3
+                    .as_str()
+                    .into(),
+            );
+            app.adjustment_page_params.insert(idx, params);
+        }
+        PREFETCH_UNIT_VISITS.set(0);
+        let plan = app.ai_prefetch_plan(0).unwrap();
+        let one_plan_visits = PREFETCH_UNIT_VISITS.get();
+        assert!(one_plan_visits > 0);
+        assert!(app.final_ai_prefetch_indicator(0, &plan).is_some());
+        assert!(app.ai_colorize_prefetch_indicator(0, &plan).is_some());
+        for visible in [true, false] {
+            app.settings.fullscreen_prefetch_status_visible = visible;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                PREFETCH_UNIT_VISITS.set(0);
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final);
+                assert_eq!(
+                    PREFETCH_UNIT_VISITS.get(),
+                    if visible { one_plan_visits } else { 0 },
+                    "each paint must share one plan, or build none when both rows are hidden",
+                );
+            })
+            .drop_without_applying_deltas();
         }
     }
 

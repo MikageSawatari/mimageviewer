@@ -1,4 +1,4 @@
-//! Value-only projection of the existing final-composite prefetch window.
+//! Value-only projection of the shared AI prefetch window.
 use super::*;
 
 impl App {
@@ -44,8 +44,9 @@ impl App {
     }
 
     pub(crate) fn ai_colorize_prefetch_indicator(
-        &mut self,
+        &self,
         fs_idx: usize,
+        plan: &AiPrefetchPlan,
     ) -> Option<FsPrefetchIndicator> {
         let params = self.effective_params(fs_idx);
         if self.post_filter_bypassed
@@ -57,32 +58,12 @@ impl App {
         {
             return None;
         }
-        let (current_pos, targets) = if let Some(source) = self.page_turn_prefetch_targets(
-            fs_idx,
-            self.settings.prefetch_forward,
-            self.settings.prefetch_back,
-        ) {
-            (source.current_position, source.targets)
-        } else {
-            let indices = self.collect_image_indices();
-            let current_pos = indices.iter().position(|&idx| idx == fs_idx)?;
-            let targets = interleaved_prefetch_positions(
-                current_pos,
-                indices.len(),
-                self.settings.prefetch_forward,
-                self.settings.prefetch_back,
-            )
-            .into_iter()
-            .map(|pos| (pos, indices[pos]))
-            .collect();
-            (current_pos, targets)
-        };
         build_fs_prefetch_indicator(
-            current_pos,
+            plan.current_position,
             false,
-            targets
-                .into_iter()
-                .map(|(pos, idx)| (pos, self.ai_colorize_prefetch_page_state(idx))),
+            plan.targets
+                .iter()
+                .map(|&(pos, idx)| (pos, self.ai_colorize_prefetch_page_state(idx))),
         )
     }
 }
