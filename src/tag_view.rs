@@ -13,6 +13,9 @@ use crate::archive_converter::ArchiveFormat;
 use crate::settings::TagDef;
 use crate::tags_db::TagSummary;
 
+#[cfg(test)]
+mod bench_1022;
+
 pub const TAG_VIEW_RESULT_LIMIT: usize = 10_000;
 pub(crate) const TAG_VIEW_FILTERED_KEY_SCAN_LIMIT: usize = 50_000;
 const TAG_VIEW_RECENT_LIMIT: usize = 20;
