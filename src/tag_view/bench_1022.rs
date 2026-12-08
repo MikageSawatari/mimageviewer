@@ -13,6 +13,8 @@
 //!
 //! 合成 DB は repo の外に置く。生成は既存の `tags.db` があると止まる。
 
+mod bench_1028;
+
 use super::*;
 use crate::auto_tags::{AutoTagIndexCache, AutoTagReadContext, AutoTagReadPolicy, TermMatchKind};
 use crate::tag_dictionary::TagDictionary;
