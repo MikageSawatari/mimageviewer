@@ -2,6 +2,12 @@
 
 use super::*;
 
+#[derive(Clone)]
+pub(crate) struct SliderFixture {
+    layer: LocalAdjustmentLayer,
+    expanded_headers: &'static [&'static str],
+}
+
 // One list constructs defaults and checks exhaustiveness when LocalEffect grows.
 macro_rules! effect_fixtures {
     ($($variant:ident),+ $(,)?) => {
@@ -133,7 +139,7 @@ effect_fixtures! {
 
 /// Every effect, plus states that expose conditional sliders or enable disabled ones.
 /// Each returned layer is independent and requires no file, worker, or GPU resource.
-pub(crate) fn cases() -> Vec<(String, LocalAdjustmentLayer)> {
+pub(crate) fn cases() -> Vec<(String, SliderFixture)> {
     let mut result: Vec<_> = defaults()
         .into_iter()
         .map(|(name, effect)| layer_case(format!("{name}/default"), effect))
@@ -320,42 +326,139 @@ pub(crate) fn cases() -> Vec<(String, LocalAdjustmentLayer)> {
             ..Default::default()
         }),
     );
+    result.extend(expanded_cases());
     result
 }
 
-fn layer_case(name: String, effect: LocalEffect) -> (String, LocalAdjustmentLayer) {
+fn layer_case(name: String, effect: LocalEffect) -> (String, SliderFixture) {
     let layer = LocalAdjustmentLayer::new(name.clone(), LocalMask::Full, effect);
-    (name, layer)
+    (
+        name,
+        SliderFixture {
+            layer,
+            expanded_headers: &[],
+        },
+    )
 }
 
-/// Draw the real panel with every collapsible group expanded before layout.
-/// The caller owns a stable Ui scope and the numeric-editor registry for each frame.
-pub(crate) fn draw(ui: &mut egui::Ui, layer: &mut LocalAdjustmentLayer) -> EffectParamResponse {
-    let mut headers = vec![
-        "全体",
-        "赤",
-        "緑",
-        "青",
-        "シャドウ",
-        "中間",
-        "ハイライト",
-        "シャドウ",
-        "中間",
-        "ハイライト",
-        "白黒の寄与率",
-        "赤出力",
-        "緑出力",
-        "青出力",
+/// Separate open subeditor cases preserve the default collapsed states above.
+fn expanded_cases() -> Vec<(String, SliderFixture)> {
+    let cases: [(&str, LocalEffect, &'static [&'static str]); 6] = [
+        (
+            "rgb-curves",
+            LocalEffect::RgbToneCurve(Default::default()),
+            &["全体", "赤", "緑", "青"],
+        ),
+        (
+            "balance-ranges",
+            LocalEffect::ColorBalance(Default::default()),
+            &["シャドウ", "中間", "ハイライト"],
+        ),
+        (
+            "grading-wheels",
+            LocalEffect::ThreeWayColorGrading(Default::default()),
+            &["シャドウ", "中間", "ハイライト"],
+        ),
+        (
+            "rgb-channels",
+            LocalEffect::ChannelMixer(ChannelMixerParams {
+                monochrome: false,
+                ..Default::default()
+            }),
+            &["赤出力", "緑出力", "青出力"],
+        ),
+        (
+            "mono-channel",
+            LocalEffect::ChannelMixer(ChannelMixerParams {
+                monochrome: true,
+                ..Default::default()
+            }),
+            &["白黒の寄与率"],
+        ),
+        (
+            "hsl-bands",
+            LocalEffect::ColorMixer(Default::default()),
+            &["赤", "橙/肌", "黄", "緑", "シアン", "青", "紫", "マゼンタ"],
+        ),
     ];
-    for index in 0..8 {
-        headers.push(color_mixer_band_label(index));
-    }
-    for header in headers {
-        let id = ui.make_persistent_id(header);
+    cases
+        .into_iter()
+        .map(|(state, effect, headers)| {
+            let (name, mut fixture) =
+                layer_case(format!("{}/expanded-{state}", effect_name(&effect)), effect);
+            fixture.expanded_headers = headers;
+            (name, fixture)
+        })
+        .collect()
+}
+
+/// Draw the real panel with the subeditors selected by this case expanded.
+/// The caller owns a stable Ui scope and the numeric-editor registry for each frame.
+pub(crate) fn draw(ui: &mut egui::Ui, fixture: &mut SliderFixture) -> EffectParamResponse {
+    for &header in fixture.expanded_headers {
+        // CollapsingHeader::new stores IdSalt::new(label), then begin passes
+        // that salt to make_persistent_id. A raw label seeds a different state.
+        let id = ui.make_persistent_id(egui::IdSalt::new(header));
         let mut state =
             egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
         state.set_open(true);
         state.store(ui.ctx());
     }
-    draw_effect_params(ui, layer, (1920, 1080), false, None, None, false, false)
+    draw_effect_params(
+        ui,
+        &mut fixture.layer,
+        (1920, 1080),
+        false,
+        None,
+        None,
+        false,
+        false,
+    )
+}
+
+#[test]
+fn panel_slider_local_subeditor_cases_render_every_expanded_control() {
+    use crate::ui_helpers::panel_slider::{
+        begin_panel_slider_recording, take_panel_slider_records,
+    };
+    for (name, mut fixture) in expanded_cases() {
+        let expected = match &fixture.layer.effect {
+            LocalEffect::RgbToneCurve(_) => 20,         // 4 curves x 5 points
+            LocalEffect::ColorBalance(_) => 9,          // 3 ranges x 3 axes
+            LocalEffect::ThreeWayColorGrading(_) => 10, // 3 wheels x 3 axes + balance
+            LocalEffect::ChannelMixer(params) if params.monochrome => 3,
+            LocalEffect::ChannelMixer(_) => 9, // 3 outputs x 3 inputs
+            LocalEffect::ColorMixer(_) => 25,  // 8 bands x 3 axes + width
+            _ => panic!("add a subeditor count assertion for {name}"),
+        };
+        let ctx = egui::Context::default();
+        let mut records = Vec::new();
+        for _ in 0..2 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 6000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_max_width(580.0);
+                    begin_panel_slider_recording();
+                    draw(ui, &mut fixture);
+                    records = take_panel_slider_records();
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(
+            records.len(),
+            expected,
+            "{name}: every selected subeditor must be drawn"
+        );
+        assert!(
+            records.iter().all(|record| record.enabled),
+            "{name}: all inputs must be enabled"
+        );
+    }
 }

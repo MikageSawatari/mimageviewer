@@ -413,12 +413,12 @@ fn panel_slider_all_adjustment_tabs_accept_each_character_with_preceding_ui_chan
 #[test]
 fn panel_slider_all_local_effects_accept_each_character_with_preceding_ui_changes() {
     let mut coverage = NumericCoverage::default();
-    for (name, layer) in crate::local_adjust_effect_ui::slider_test_fixtures::cases() {
+    for (name, fixture) in crate::local_adjust_effect_ui::slider_test_fixtures::cases() {
         coverage.extend(exercise_numeric_inputs(
             &format!("local/{name}"),
-            layer,
-            |ui, layer| {
-                crate::local_adjust_effect_ui::slider_test_fixtures::draw(ui, layer);
+            fixture,
+            |ui, fixture| {
+                crate::local_adjust_effect_ui::slider_test_fixtures::draw(ui, fixture);
             },
         ));
     }
