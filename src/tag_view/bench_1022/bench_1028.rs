@@ -32,6 +32,7 @@ use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ScoreFormat {
+    F64,
     F32,
     U8,
 }
@@ -40,13 +41,15 @@ impl ScoreFormat {
     fn from_env() -> Self {
         match std::env::var("MIV_1028_SCORE").as_deref() {
             Ok("u8") => Self::U8,
+            Ok("f64") => Self::F64,
             Ok("f32") | Err(_) => Self::F32,
-            Ok(other) => panic!("MIV_1028_SCORE={other} (f32 か u8)"),
+            Ok(other) => panic!("MIV_1028_SCORE={other} (f64・f32・u8)"),
         }
     }
 
     fn name(self) -> &'static str {
         match self {
+            Self::F64 => "f64",
             Self::F32 => "f32",
             Self::U8 => "u8",
         }
@@ -54,6 +57,7 @@ impl ScoreFormat {
 
     fn entry_len(self) -> usize {
         match self {
+            Self::F64 => 12,
             Self::F32 => 8,
             Self::U8 => 5,
         }
@@ -62,6 +66,7 @@ impl ScoreFormat {
     /// The score a reader sees after one store round trip.
     fn round_trip(self, score: f64) -> f64 {
         match self {
+            Self::F64 => score,
             Self::F32 => f64::from(score as f32),
             Self::U8 => f64::from(quantize_u8(score)) / 255.0,
         }
@@ -70,6 +75,7 @@ impl ScoreFormat {
     fn encode(self, out: &mut Vec<u8>, term_id: u32, score: f64) {
         out.extend_from_slice(&term_id.to_le_bytes());
         match self {
+            Self::F64 => out.extend_from_slice(&score.to_le_bytes()),
             Self::F32 => out.extend_from_slice(&(score as f32).to_le_bytes()),
             Self::U8 => out.push(quantize_u8(score)),
         }
@@ -80,6 +86,7 @@ impl ScoreFormat {
         blob.chunks_exact(self.entry_len()).map(move |entry| {
             let id = u32::from_le_bytes(entry[0..4].try_into().unwrap());
             let score = match self {
+                Self::F64 => f64::from_le_bytes(entry[4..12].try_into().unwrap()),
                 Self::F32 => f64::from(f32::from_le_bytes(entry[4..8].try_into().unwrap())),
                 Self::U8 => f64::from(entry[4]) / 255.0,
             };
@@ -843,6 +850,53 @@ fn read_one(
     .unwrap()
 }
 
+/// One item as the adopted design reads it for the panel: point query, then each
+/// term's name and category by primary key (no per-connection term cache), hidden
+/// names, the dictionary flag, and owned tag strings like `read_item` returns.
+fn read_one_db(
+    conn: &Connection,
+    format: ScoreFormat,
+    key: &str,
+    dictionary: &TagDictionary,
+    policy: &Policy,
+) -> Vec<(String, AutoTagCategory, f64)> {
+    let (floor, blob): (f64, Vec<u8>) = conn
+        .prepare_cached("SELECT score_floor, terms FROM auto_tag_items WHERE item_key = ?1")
+        .unwrap()
+        .query_row([key], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap();
+    let hidden: Vec<String> = conn
+        .prepare_cached("SELECT tag FROM auto_tag_hidden WHERE item_key = ?1")
+        .unwrap()
+        .query_map([key], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut term = conn
+        .prepare_cached("SELECT tag, category FROM auto_tag_terms WHERE term_id = ?1")
+        .unwrap();
+    let mut used = [0usize; 3];
+    let mut visible = Vec::new();
+    for (id, score) in format.decode(&blob) {
+        let (tag, category): (String, String) = term
+            .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        let category = AutoTagCategory::parse(&category).unwrap();
+        if accept(
+            category,
+            score,
+            hidden.contains(&tag),
+            dictionary.is_hidden_by_user(&tag),
+            floor,
+            policy,
+            &mut used,
+        ) {
+            visible.push((tag, category, score));
+        }
+    }
+    visible
+}
+
 /// Every item's stored entries, in stored order, for the equivalence sweep.
 struct Stored {
     keys: Vec<String>,
@@ -1078,6 +1132,12 @@ fn tag_store_1028_index() {
         sample
             .iter()
             .map(|key| read_one(&new_conn, format, key, &terms, &default_policy).len())
+            .sum::<usize>()
+    });
+    report.phase("new_read_one_db", "1000 items, names by term_id", || {
+        sample
+            .iter()
+            .map(|key| read_one_db(&new_conn, format, key, &dictionary, &default_policy).len())
             .sum::<usize>()
     });
     report.phase("legacy_read_item", "1000 items", || {
