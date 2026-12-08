@@ -1680,8 +1680,9 @@ mod tests {
         reader.execute_batch("BEGIN").unwrap();
         // No table read before this warm-cache hit: get_or_build itself must pin
         // the snapshot even when its policy/version check can reuse the index.
-        // Without its pinning SELECT, the cache hit reads no tables, and the
-        // writer's later commit would leak into this reader transaction.
+        // (Its SELECT pins it; so does PRAGMA main.data_version in the bundled
+        // SQLite, so this test checks the observable snapshot, not which
+        // statement pins it.)
         let warm_counts = cache
             .get_or_build(&reader, &ctx, || false)
             .unwrap()
