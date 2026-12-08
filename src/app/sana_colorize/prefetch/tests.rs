@@ -571,7 +571,7 @@ fn ai_colorize_retained_pdf_inference_stays_in_ai_window_and_matches_indicator()
     resume.send(()).unwrap();
     assert!(matches!(
         ticket.wait_blocking(&AtomicBool::new(false)),
-        Some(TicketState::Ready(_))
+        Ok(TicketState::Ready(_))
     ));
 }
 
