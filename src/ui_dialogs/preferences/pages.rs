@@ -32,6 +32,9 @@ use std::collections::{BTreeSet, HashSet};
 
 #[cfg(test)]
 pub(super) use crate::ui_dialogs::ref_board_settings::draw_hotkey_row as draw_ref_board_hotkey_row;
+#[cfg(test)]
+#[path = "pages/panel_slider_tests.rs"]
+mod panel_slider_tests;
 
 pub(super) fn draw_preferences_restore_position_setting(
     ui: &mut egui::Ui,
@@ -532,10 +535,12 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let label = ui.label("縦位置の微調整:");
             let response = ui
                 .add(
-                    egui::Slider::new(
+                    crate::ui_helpers::PanelSlider::new(
                         &mut state.settings.ui_font.vertical_adjust,
                         UI_FONT_VERTICAL_ADJUST_MIN..=UI_FONT_VERTICAL_ADJUST_MAX,
                     )
+                    .accessibility_label("縦位置の微調整:")
+                    .reset_to(0.0)
                     .suffix(" pt")
                     .step_by(0.25),
                 )
@@ -2084,9 +2089,13 @@ pub(super) fn page_slideshow(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.horizontal(|ui| {
             let label = ui.label("ページ送り間隔:");
             ui.add(
-                egui::Slider::new(&mut state.settings.slideshow_interval_secs, 0.5..=30.0)
-                    .suffix(" 秒")
-                    .fixed_decimals(1),
+                crate::ui_helpers::PanelSlider::new(
+                    &mut state.settings.slideshow_interval_secs,
+                    0.5..=30.0,
+                )
+                .accessibility_label("ページ送り間隔:")
+                .suffix(" 秒")
+                .fixed_decimals(1),
             )
             .labelled_by(label.id);
         });
@@ -2098,10 +2107,11 @@ pub(super) fn page_slideshow(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.horizontal(|ui| {
             let label = ui.label("待機時間:");
             ui.add(
-                egui::Slider::new(
+                crate::ui_helpers::PanelSlider::new(
                     &mut state.settings.slideshow_continuous_wait_secs,
                     0.1..=30.0,
                 )
+                .accessibility_label("待機時間:")
                 .suffix(" 秒")
                 .fixed_decimals(1),
             )
@@ -2110,10 +2120,11 @@ pub(super) fn page_slideshow(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.horizontal(|ui| {
             let label = ui.label("スクロール時間:");
             ui.add(
-                egui::Slider::new(
+                crate::ui_helpers::PanelSlider::new(
                     &mut state.settings.slideshow_continuous_scroll_secs,
                     0.0..=5.0,
                 )
+                .accessibility_label("スクロール時間:")
                 .suffix(" 秒")
                 .fixed_decimals(1),
             )
@@ -2122,10 +2133,11 @@ pub(super) fn page_slideshow(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.horizontal(|ui| {
             let label = ui.label("1回のスクロール量:");
             ui.add(
-                egui::Slider::new(
+                crate::ui_helpers::PanelSlider::new(
                     &mut state.settings.slideshow_continuous_scroll_percent,
                     1..=100,
                 )
+                .accessibility_label("1回のスクロール量:")
                 .suffix(" %"),
             )
             .labelled_by(label.id);
@@ -8034,10 +8046,11 @@ pub(super) fn page_gpu_memory(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.horizontal(|ui| {
             let label = ui.label("上限:");
             ui.add(
-                egui::Slider::new(
+                crate::ui_helpers::PanelSlider::new(
                     &mut s.gpu_memory_percent,
                     0..=crate::settings_transfer::stage1::GPU_MEMORY_PERCENT_MAX,
                 )
+                .accessibility_label("上限:")
                 .step_by(5.0)
                 .suffix(" %"),
             )
@@ -8492,13 +8505,16 @@ pub(super) fn page_ai_tagging(ui: &mut egui::Ui, state: &mut PreferencesState) {
 }
 
 fn auto_tag_threshold(ui: &mut egui::Ui, label: &str, value: &mut f32) {
+    let slider_label = label;
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(label);
         ui.add(
-            egui::Slider::new(
+            crate::ui_helpers::PanelSlider::new(
                 value,
                 settings::AUTO_TAG_THRESHOLD_MIN..=settings::AUTO_TAG_THRESHOLD_MAX,
             )
+            .id_salt(slider_label)
+            .accessibility_label(slider_label)
             .fixed_decimals(2)
             .step_by(0.01),
         )
@@ -8782,10 +8798,13 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
             let label = ui.label("時間しきい値 (decode + display の合計がこれ以上ならキャッシュ):");
             ui.add(
-                egui::Slider::new(
+                crate::ui_helpers::PanelSlider::new(
                     &mut s.cache_threshold_ms,
                     crate::settings_transfer::stage1::CACHE_THRESHOLD_MIN_MS
                         ..=crate::settings_transfer::stage1::CACHE_THRESHOLD_MAX_MS,
+                )
+                .accessibility_label(
+                    "時間しきい値 (decode + display の合計がこれ以上ならキャッシュ):",
                 )
                 .step_by(5.0)
                 .suffix(" ms"),
@@ -8802,13 +8821,14 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let mut size_mb = (s.cache_size_threshold_bytes as f64) / 1_000_000.0;
             if ui
                 .add(
-                    egui::Slider::new(
+                    crate::ui_helpers::PanelSlider::new(
                         &mut size_mb,
                         (crate::settings_transfer::stage1::CACHE_THRESHOLD_MIN_BYTES as f64
                             / 1_000_000.0)
                             ..=(crate::settings_transfer::stage1::CACHE_THRESHOLD_MAX_BYTES as f64
                                 / 1_000_000.0),
                     )
+                    .accessibility_label("サイズしきい値 (このサイズ以上は無条件キャッシュ):")
                     .step_by(0.5)
                     .suffix(" MB"),
                 )
@@ -9401,7 +9421,7 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ui.horizontal(|ui| {
                 let mut vol_pos = crate::settings::video_volume_linear_to_fader_pos(s.video_volume);
                 let response = ui.add(
-                    egui::Slider::new(&mut vol_pos, 0.0..=1.0)
+                    crate::ui_helpers::PanelSlider::new(&mut vol_pos, 0.0..=1.0)
                         .text("既定音量")
                         .show_value(false)
                         .clamping(egui::SliderClamping::Always),
@@ -12737,8 +12757,12 @@ pub(super) fn draw_page_turn_animation_setting(
             ui.spacing_mut().slider_width =
                 (row_width - label.rect.width() - ui.spacing().item_spacing.x - 80.0)
                     .clamp(40.0, 200.0);
-            ui.add(egui::Slider::new(duration_ms, 100..=600).suffix(" ms"))
-                .labelled_by(label.id);
+            ui.add(
+                crate::ui_helpers::PanelSlider::new(duration_ms, 100..=600)
+                    .accessibility_label("時間")
+                    .suffix(" ms"),
+            )
+            .labelled_by(label.id);
         });
     });
 }

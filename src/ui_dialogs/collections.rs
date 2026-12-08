@@ -4846,10 +4846,11 @@ impl App {
                     ui.separator();
                     ui.add_enabled(
                         !busy,
-                        egui::Slider::new(
+                        crate::ui_helpers::PanelSlider::new(
                             &mut state.thumb_tile_px,
                             COLLECTION_REORDER_MIN_TILE_PX..=COLLECTION_REORDER_MAX_TILE_PX,
                         )
+                        .id_salt("collection_reorder_thumb")
                         .text("サムネ"),
                     );
                     ui.separator();
@@ -6216,6 +6217,29 @@ mod tests {
             app.poll_collection_grid(&ctx);
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn panel_slider_g_collection_reorder_keeps_each_character_with_error_rows() {
+        let mut app = crate::app::setup_app_for_test();
+        app.collection_ui.reorder = Some(reorder_test_state(&[]));
+        crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows(
+            app,
+            "サムネ",
+            "125",
+            125.0,
+            |ui, app, row| {
+                app.collection_ui.reorder.as_mut().unwrap().phase = if row {
+                    CollectionReorderPhase::Error {
+                        message: "Fixture status".into(),
+                        conflict: true,
+                    }
+                } else {
+                    CollectionReorderPhase::Ready
+                };
+                app.draw_collection_reorder(ui.ctx());
+            },
+        );
     }
 
     fn reorder_test_state(names: &[&str]) -> CollectionReorderState {

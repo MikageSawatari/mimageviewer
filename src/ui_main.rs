@@ -12780,10 +12780,11 @@ impl App {
                         state.drag_insert_index = Some(src);
                     }
                     ui.separator();
-                    let slider = egui::Slider::new(
+                    let slider = crate::ui_helpers::PanelSlider::new(
                         &mut state.thumb_tile_px,
                         BOOK_REORDER_MIN_TILE_PX..=BOOK_REORDER_MAX_TILE_PX,
                     )
+                    .id_salt("book_reorder_thumb")
                     .text("サムネ");
                     ui.add_enabled(!busy, slider);
                     ui.separator();
@@ -18092,10 +18093,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
     fn draw_image_color_tolerance(&mut self, ui: &mut egui::Ui) -> bool {
         let mut tolerance = self.color_filter.tolerance;
         let response = ui.add(
-            egui::Slider::new(
+            crate::ui_helpers::PanelSlider::new(
                 &mut tolerance,
                 crate::color_search::MIN_TOLERANCE..=crate::color_search::MAX_TOLERANCE,
             )
+            .id_salt("color_search_tolerance")
             .text("許容範囲"),
         );
         // Slider returns its inner DragValue's id while the number has focus
@@ -28793,6 +28795,23 @@ mod book_append_target_tests {
 #[cfg(test)]
 mod book_reorder_drag_tests {
     use super::*;
+
+    #[test]
+    fn panel_slider_g_book_reorder_keeps_each_character_with_error_row_changes() {
+        let mut app = crate::app::setup_app_for_test();
+        // Empty entries keep this painter-only fixture free of thumbnail jobs.
+        app.book_reorder = Some(Box::new(reorder_state(&[], &[])));
+        crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows(
+            app,
+            "サムネ",
+            "120",
+            120.0,
+            |ui, app, row| {
+                app.book_reorder.as_mut().unwrap().error = row.then(|| "Fixture status".into());
+                app.draw_book_reorder(ui.ctx());
+            },
+        );
+    }
 
     fn reorder_entry(name: &str) -> crate::books::BookPageEntry {
         crate::books::BookPageEntry {
@@ -42242,5 +42261,24 @@ mod container_type_icon_hover_tests {
             assert!(app.requested.is_empty());
             assert!(matches!(app.thumbnails[0], ThumbnailState::Pending));
         }
+    }
+}
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
+
+    #[test]
+    fn panel_slider_g_color_tolerance_real_renderer_keeps_each_character() {
+        assert_numeric_entry_survives_conditional_rows(
+            crate::app::setup_app_for_test(),
+            "許容範囲",
+            "60.0",
+            60.0,
+            |ui, app, _| {
+                app.draw_image_color_tolerance(ui);
+            },
+        );
     }
 }

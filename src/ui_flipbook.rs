@@ -1488,14 +1488,18 @@ fn draw_controls(
             ui.spacing_mut().slider_width = width;
             if own_control_input(
                 ui.add(
-                    egui::Slider::from_get_set(0.0..=(state.frames.len() - 1) as f64, |value| {
-                        // A held pointer is reapplied even with no new events.
-                        // Corrective passes only display the frozen plan value.
-                        if accept_slider_input && let Some(value) = value {
-                            position = value as usize;
-                        }
-                        position as f64
-                    })
+                    crate::ui_helpers::PanelSlider::from_get_set(
+                        0.0..=(state.frames.len() - 1) as f64,
+                        |value| {
+                            // A held pointer is reapplied even with no new events.
+                            // Corrective passes only display the frozen plan value.
+                            if accept_slider_input && let Some(value) = value {
+                                position = value as usize;
+                            }
+                            position as f64
+                        },
+                    )
+                    .id_salt("flipbook_position")
                     .integer()
                     .show_value(false)
                     .text("位置"),
@@ -1837,4 +1841,51 @@ fn draw_flipbook_snapshot(ctx: &egui::Context, preparing: bool, ai: bool) {
 #[doc(hidden)]
 pub fn draw_flipbook_export_snapshot_fixture(ctx: &egui::Context, progress: bool) {
     export::draw_snapshot(ctx, progress);
+}
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::{
+        begin_panel_slider_recording, take_panel_slider_records,
+    };
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn panel_slider_g_flipbook_get_set_retains_hidden_editor_and_stable_identity() {
+        let now = Instant::now();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1000.0, 400.0))
+            .build_ui_state(
+                move |ui, state: &mut (Option<Session>, bool, Option<egui::Id>)| {
+                    begin_panel_slider_recording();
+                    if state.1 {
+                        ui.label("Conditional status");
+                    }
+                    let session = state
+                        .0
+                        .get_or_insert_with(|| ready_session_for_test(ui.ctx(), 8, now));
+                    draw_controls(ui, session, now, 0, true, &mut None);
+                    let records = take_panel_slider_records();
+                    let position = records.iter().find(|r| r.label == "位置").unwrap();
+                    assert!(position.reset_to.is_none());
+                    if let Some(id) = state.2 {
+                        assert_eq!(id, position.id);
+                    }
+                    state.2 = Some(position.id);
+                },
+                (None, false, None),
+            );
+        harness.run_steps(3);
+        harness.state_mut().1 = true;
+        harness.run_steps(2);
+        assert!(
+            harness
+                .query_by_role_and_label(egui::accesskit::Role::SpinButton, "位置")
+                .is_none()
+        );
+        // Position remains a rail-only integer control backed by the original get/set closure.
+        harness.get_by_role_and_label(egui::accesskit::Role::Slider, "位置");
+    }
 }

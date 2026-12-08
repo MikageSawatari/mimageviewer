@@ -739,11 +739,12 @@ fn set_page_spread_linked_margins(
     );
 }
 
-fn margin_slider(ui: &mut egui::Ui, label: &str, value: &mut f32) -> bool {
+fn margin_slider(ui: &mut egui::Ui, group: &str, label: &str, value: &mut f32) -> bool {
     let mut pct = (*value * 100.0).clamp(0.0, MAX_VIEW_TRIM_MARGIN * 100.0);
     let changed = ui
         .add(
-            egui::Slider::new(&mut pct, 0.0..=MAX_VIEW_TRIM_MARGIN * 100.0)
+            crate::ui_helpers::PanelSlider::new(&mut pct, 0.0..=MAX_VIEW_TRIM_MARGIN * 100.0)
+                .id_salt(("view_trim_margin", group, label))
                 .text(label)
                 .suffix(" %"),
         )
@@ -757,10 +758,10 @@ fn margin_slider(ui: &mut egui::Ui, label: &str, value: &mut f32) -> bool {
 fn margins_controls(ui: &mut egui::Ui, title: &str, margins: &mut ViewTrimMargins) -> bool {
     let mut changed = false;
     ui.label(egui::RichText::new(title).color(egui::Color32::from_gray(210)));
-    changed |= margin_slider(ui, "上", &mut margins.top);
-    changed |= margin_slider(ui, "下", &mut margins.bottom);
-    changed |= margin_slider(ui, "左", &mut margins.left);
-    changed |= margin_slider(ui, "右", &mut margins.right);
+    changed |= margin_slider(ui, title, "上", &mut margins.top);
+    changed |= margin_slider(ui, title, "下", &mut margins.bottom);
+    changed |= margin_slider(ui, title, "左", &mut margins.left);
+    changed |= margin_slider(ui, title, "右", &mut margins.right);
     *margins = margins.clamped();
     changed
 }
@@ -768,10 +769,10 @@ fn margins_controls(ui: &mut egui::Ui, title: &str, margins: &mut ViewTrimMargin
 fn linked_controls(ui: &mut egui::Ui, margins: &mut ViewTrimLinkedMargins) -> bool {
     let mut changed = false;
     ui.label(egui::RichText::new("見開き連動").color(egui::Color32::from_gray(210)));
-    changed |= margin_slider(ui, "上", &mut margins.top);
-    changed |= margin_slider(ui, "下", &mut margins.bottom);
-    changed |= margin_slider(ui, "中央側", &mut margins.inner);
-    changed |= margin_slider(ui, "外側", &mut margins.outer);
+    changed |= margin_slider(ui, "linked", "上", &mut margins.top);
+    changed |= margin_slider(ui, "linked", "下", &mut margins.bottom);
+    changed |= margin_slider(ui, "linked", "中央側", &mut margins.inner);
+    changed |= margin_slider(ui, "linked", "外側", &mut margins.outer);
     *margins = margins.clamped();
     changed
 }
@@ -1842,5 +1843,65 @@ impl App {
             self.view_trim_mode = false;
             ctx.request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
+
+    #[test]
+    fn panel_slider_g_trim_real_margin_groups_keep_each_character_and_distinct_ids() {
+        for linked in [false, true] {
+            for label in if linked {
+                ["上", "下", "中央側", "外側"]
+            } else {
+                ["上", "下", "左", "右"]
+            } {
+                let state = assert_numeric_entry_survives_conditional_rows(
+                    (ViewTrimMargins::default(), ViewTrimLinkedMargins::default()),
+                    label,
+                    "1.25",
+                    1.25,
+                    move |ui, state, _| {
+                        if linked {
+                            linked_controls(ui, &mut state.1);
+                        } else {
+                            margins_controls(ui, "左ページ", &mut state.0);
+                        }
+                    },
+                );
+                let actual = match (linked, label) {
+                    (true, "上") => state.1.top,
+                    (true, "下") => state.1.bottom,
+                    (true, "中央側") => state.1.inner,
+                    (true, _) => state.1.outer,
+                    (false, "上") => state.0.top,
+                    (false, "下") => state.0.bottom,
+                    (false, "左") => state.0.left,
+                    (false, _) => state.0.right,
+                };
+                assert!((actual - 0.0125).abs() < 1e-6);
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::ui_helpers::panel_slider::begin_panel_slider_recording();
+        ctx.run_ui(Default::default(), |ui| {
+            margins_controls(ui, "左ページ", &mut ViewTrimMargins::default());
+            margins_controls(ui, "右ページ", &mut ViewTrimMargins::default());
+        })
+        .drop_without_applying_deltas();
+        let records = crate::ui_helpers::panel_slider::take_panel_slider_records();
+        assert_eq!(records.len(), 8);
+        assert_eq!(
+            records
+                .iter()
+                .map(|r| r.id)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            8
+        );
+        assert!(records.iter().all(|r| r.reset_to.is_none()));
     }
 }

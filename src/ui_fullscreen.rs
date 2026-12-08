@@ -7224,10 +7224,10 @@ fn draw_fs_overflow_panel_row(
     }
 }
 
-fn draw_fs_slideshow_slider(
+fn draw_fs_slideshow_slider<N: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     label: &str,
-    slider: egui::Slider<'_>,
+    slider: crate::ui_helpers::PanelSlider<'_, N>,
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), FS_OVERFLOW_PANEL_ROW_HEIGHT),
@@ -7237,7 +7237,9 @@ fn draw_fs_slideshow_slider(
         ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 2.0))));
     row.spacing_mut().slider_width = (row.available_width() - 85.0).max(60.0);
     let label_response = row.label(label);
-    let response = row.add(slider).labelled_by(label_response.id);
+    let response = row
+        .add(slider.accessibility_label(label))
+        .labelled_by(label_response.id);
     #[cfg(test)]
     ui.ctx().data_mut(|data| {
         data.insert_temp(
@@ -7523,11 +7525,11 @@ fn draw_fs_overflow_panel_surface(
                             changed |= response.changed();
                             persist |= response.drag_stopped() || (response.changed() && !response.dragged());
                         };
-                        record(draw_fs_slideshow_slider(ui, "ページ送り間隔:", egui::Slider::new(&mut values.interval_secs, 0.5..=30.0).suffix(" 秒").fixed_decimals(1)));
+                        record(draw_fs_slideshow_slider(ui, "ページ送り間隔:", crate::ui_helpers::PanelSlider::new(&mut values.interval_secs, 0.5..=30.0).id_salt("fs_slideshow_interval").suffix(" 秒").fixed_decimals(1)));
                         draw_fs_slideshow_heading(ui, "連結読みスライドショー:");
-                        record(draw_fs_slideshow_slider(ui, "待機時間:", egui::Slider::new(&mut values.wait_secs, 0.1..=30.0).suffix(" 秒").fixed_decimals(1)));
-                        record(draw_fs_slideshow_slider(ui, "スクロール時間:", egui::Slider::new(&mut values.scroll_secs, 0.0..=5.0).suffix(" 秒").fixed_decimals(1)));
-                        record(draw_fs_slideshow_slider(ui, "1回のスクロール量:", egui::Slider::new(&mut values.scroll_percent, 1..=100).suffix(" %")));
+                        record(draw_fs_slideshow_slider(ui, "待機時間:", crate::ui_helpers::PanelSlider::new(&mut values.wait_secs, 0.1..=30.0).id_salt("fs_slideshow_wait").suffix(" 秒").fixed_decimals(1)));
+                        record(draw_fs_slideshow_slider(ui, "スクロール時間:", crate::ui_helpers::PanelSlider::new(&mut values.scroll_secs, 0.0..=5.0).id_salt("fs_slideshow_scroll_secs").suffix(" 秒").fixed_decimals(1)));
+                        record(draw_fs_slideshow_slider(ui, "1回のスクロール量:", crate::ui_helpers::PanelSlider::new(&mut values.scroll_percent, 1..=100).id_salt("fs_slideshow_scroll_percent").suffix(" %")));
                         draw_fs_slideshow_heading(ui, "フォルダの最後まで進んだら:");
                         for end_action in [SlideshowEndAction::LoopFolder, SlideshowEndAction::NextFolder, SlideshowEndAction::Stop] {
                             let selected = values.end_action == end_action;
@@ -109798,3 +109800,49 @@ mod operation_script_event_tests;
 
 #[cfg(test)]
 pub(crate) mod top_bar_name_tests;
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
+
+    #[test]
+    fn panel_slider_g_slideshow_real_surface_keeps_each_character() {
+        for (label, input, expected) in [
+            ("ページ送り間隔:", "1.20", 1.2),
+            ("待機時間:", "1.20", 1.2),
+            ("スクロール時間:", "1.20", 1.2),
+            ("1回のスクロール量:", "100", 100.0),
+        ] {
+            assert_numeric_entry_survives_conditional_rows(
+                FsSlideshowSettings::default(),
+                label,
+                input,
+                expected,
+                |ui, values, _| {
+                    let view = FsOverflowPanelView {
+                        state: FsOverflowPanelState::Slideshow,
+                        root_rows: Vec::new(),
+                        navigator_corner: Default::default(),
+                        reading_order: Default::default(),
+                        page_turn_animation: None,
+                        shift: Default::default(),
+                        music_note_color_scheme: Default::default(),
+                        composition_available: false,
+                        composition_managed: false,
+                        slideshow: *values,
+                    };
+                    let rect = egui::Rect::from_min_size(
+                        ui.next_widget_position(),
+                        egui::vec2(550.0, 700.0),
+                    );
+                    if let Some(FsOverflowPanelAction::SetSlideshow { values: next, .. }) =
+                        draw_fs_overflow_panel_surface(ui, rect, &view)
+                    {
+                        *values = next;
+                    }
+                },
+            );
+        }
+    }
+}

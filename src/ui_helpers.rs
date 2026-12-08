@@ -612,19 +612,19 @@ pub(crate) fn draw_bucket_source_controls(
     source: &mut crate::mask_db::BucketSource,
     tolerance: &mut f32,
 ) -> egui::Rect {
-    draw_bucket_source_controls_impl::<false>(ui, source, tolerance)
+    draw_bucket_source_controls_impl(ui, source, tolerance)
 }
 
-/// 補正パネルだけは共通の固定 id を持つ数値入力を使う。
+/// 補正パネルからの互換入口。バケツの全画面で同じ固定 id の数値入力を使う。
 pub(crate) fn draw_panel_bucket_source_controls(
     ui: &mut egui::Ui,
     source: &mut crate::mask_db::BucketSource,
     tolerance: &mut f32,
 ) -> egui::Rect {
-    draw_bucket_source_controls_impl::<true>(ui, source, tolerance)
+    draw_bucket_source_controls_impl(ui, source, tolerance)
 }
 
-fn draw_bucket_source_controls_impl<const PANEL: bool>(
+fn draw_bucket_source_controls_impl(
     ui: &mut egui::Ui,
     source: &mut crate::mask_db::BucketSource,
     tolerance: &mut f32,
@@ -650,21 +650,12 @@ fn draw_bucket_source_controls_impl<const PANEL: bool>(
         ],
         source,
     );
-    if PANEL {
-        ui.add_enabled(
-            *source == BucketSource::ImageColor,
-            PanelSlider::new(tolerance, 0.0..=255.0)
-                .text("色差の許容値")
-                .step_by(1.0),
-        );
-    } else {
-        ui.add_enabled(
-            *source == BucketSource::ImageColor,
-            egui::Slider::new(tolerance, 0.0..=255.0)
-                .text("色差の許容値")
-                .step_by(1.0),
-        );
-    }
+    ui.add_enabled(
+        *source == BucketSource::ImageColor,
+        PanelSlider::new(tolerance, 0.0..=255.0)
+            .text("色差の許容値")
+            .step_by(1.0),
+    );
     source_controls_rect
 }
 
@@ -681,7 +672,7 @@ pub(crate) fn draw_bucket_region_controls(
     outset: &mut f32,
     gap_tolerance: &mut f32,
 ) -> egui::Rect {
-    draw_bucket_region_controls_impl::<false>(ui, region, leak_stop, outset, gap_tolerance)
+    draw_bucket_region_controls_impl(ui, region, leak_stop, outset, gap_tolerance)
 }
 
 pub(crate) fn draw_panel_bucket_region_controls(
@@ -691,10 +682,10 @@ pub(crate) fn draw_panel_bucket_region_controls(
     outset: &mut f32,
     gap_tolerance: &mut f32,
 ) -> egui::Rect {
-    draw_bucket_region_controls_impl::<true>(ui, region, leak_stop, outset, gap_tolerance)
+    draw_bucket_region_controls_impl(ui, region, leak_stop, outset, gap_tolerance)
 }
 
-fn draw_bucket_region_controls_impl<const PANEL: bool>(
+fn draw_bucket_region_controls_impl(
     ui: &mut egui::Ui,
     region: &mut crate::mask_db::BucketRegion,
     leak_stop: &mut f32,
@@ -723,59 +714,31 @@ fn draw_bucket_region_controls_impl<const PANEL: bool>(
     );
     let region_controls_rect = first_row.union(second_row);
     if region.uses_leak_stop() {
-        let response = if PANEL {
-            ui.add(
-                PanelSlider::new(leak_stop, 0.0..=16.0)
-                    .text("漏れ止め")
-                    .step_by(0.1)
-                    .fixed_decimals(1),
-            )
-        } else {
-            ui.add(
-                egui::Slider::new(leak_stop, 0.0..=16.0)
-                    .text("漏れ止め")
-                    .step_by(0.1)
-                    .fixed_decimals(1),
-            )
-        };
+        let response = ui.add(
+            PanelSlider::new(leak_stop, 0.0..=16.0)
+                .text("漏れ止め")
+                .step_by(0.1)
+                .fixed_decimals(1),
+        );
         response.on_hover_text("細い線や小さな隙間から塗りが漏れるのを防ぎます。0 で無効。");
     }
-    let response = if PANEL {
-        ui.add(
-            PanelSlider::new(outset, 0.0..=8.0)
-                .text("はみ出し")
-                .step_by(0.1)
-                .fixed_decimals(1),
-        )
-    } else {
-        ui.add(
-            egui::Slider::new(outset, 0.0..=8.0)
-                .text("はみ出し")
-                .step_by(0.1)
-                .fixed_decimals(1),
-        )
-    };
+    let response = ui.add(
+        PanelSlider::new(outset, 0.0..=8.0)
+            .text("はみ出し")
+            .step_by(0.1)
+            .fixed_decimals(1),
+    );
     response.on_hover_text(
         "塗った範囲を外側へ広げます。縁のにじみを含めたいときに上げてください。図形では図形を広げます。",
     );
     if region.is_shape() {
-        let response = if PANEL {
-            ui.add(
-                PanelSlider::new(gap_tolerance, 0.0..=50.0)
-                    .text("隙間の許容")
-                    .step_by(1.0)
-                    .fixed_decimals(0)
-                    .suffix("%"),
-            )
-        } else {
-            ui.add(
-                egui::Slider::new(gap_tolerance, 0.0..=50.0)
-                    .text("隙間の許容")
-                    .step_by(1.0)
-                    .fixed_decimals(0)
-                    .suffix("%"),
-            )
-        };
+        let response = ui.add(
+            PanelSlider::new(gap_tolerance, 0.0..=50.0)
+                .text("隙間の許容")
+                .step_by(1.0)
+                .fixed_decimals(0)
+                .suffix("%"),
+        );
         response.on_hover_text(
             "図形の中に混ざってよい隙間の割合です。小さな穴は埋め、大きな隙間は埋めません。0 で穴埋めなし。",
         );

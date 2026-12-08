@@ -926,11 +926,11 @@ fn draw_native_video_adjustment_body(
                     if *scale_filter != crate::settings::VideoScaleFilter::OsDefault {
                         ui.add_space(4.0);
                         let response = ui.add(
-                            egui::Slider::new(
+                            crate::ui_helpers::PanelSlider::new(
                                 downscale_smoothing_percent,
                                 crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
                                     ..=crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MAX,
-                            )
+                            ).id_salt("video_downscale_smoothing")
                             .step_by(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_STEP as f64)
                             .suffix("%")
                             .text("縮小時のなめらかさ"),
@@ -1016,7 +1016,7 @@ fn draw_native_video_adjustment_body(
                         }).inner;
                         let mut percent = adjustments.creative_lut.strength * 100.0;
                         let response =
-                            ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix("%"))
+                            ui.add(crate::ui_helpers::PanelSlider::new(&mut percent, 0.0..=100.0).id_salt("video_lut_strength").reset_to(100.0).accessibility_label("適用量").suffix("%"))
                                 .labelled_by(strength_label.id);
                         if response.changed() {
                             adjustments.creative_lut.strength = percent / 100.0;
@@ -1114,7 +1114,12 @@ fn video_grade_slider(
         })
         .inner;
     let response = ui
-        .add(egui::Slider::new(value, range))
+        .add(
+            crate::ui_helpers::PanelSlider::new(value, range)
+                .id_salt(("video_grade", label))
+                .reset_to(default)
+                .accessibility_label(label),
+        )
         .labelled_by(label_response.id);
     *changed |= response.changed();
     *persist |= response.drag_stopped() || (response.changed() && !response.dragged());
@@ -10340,6 +10345,100 @@ pub(crate) mod tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
+
+    #[test]
+    fn panel_slider_g_native_video_real_tone_body_keeps_each_character_and_reset_rows() {
+        for (label, input, expected) in [
+            ("明るさ", "12.5", 12.5),
+            ("コントラスト", "12.5", 12.5),
+            ("ガンマ", "1.25", 1.25),
+            ("彩度", "12.5", 12.5),
+            ("色温度", "12.5", 12.5),
+            ("黒点", "123", 123.0),
+            ("白点", "123", 123.0),
+            ("中間点", "1.25", 1.25),
+        ] {
+            assert_numeric_entry_survives_conditional_rows(
+                crate::creative_lut::VideoAdjustments::default(),
+                label,
+                input,
+                expected,
+                move |ui, adjustments, row| {
+                    // Exercise the real conditional reset row ahead of later editors.
+                    if label != "明るさ" {
+                        adjustments.brightness = if row { 1.0 } else { 0.0 };
+                    }
+                    draw_native_video_adjustment_body(
+                        ui,
+                        egui::Rect::from_min_size(
+                            ui.next_widget_position(),
+                            egui::vec2(340.0, 1000.0),
+                        ),
+                        &mut NativeVideoAdjustmentTab::ColorTone,
+                        &[],
+                        adjustments,
+                        &mut crate::settings::VideoScaleFilter::Sharp,
+                        &mut 0,
+                        None,
+                        &mut Default::default(),
+                        &super::super::NativeVideoAnime4kStatus::Failed,
+                        &[],
+                        &mut Vec::new(),
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn panel_slider_g_native_video_filter_body_keeps_each_character() {
+        for (label, input, expected) in [
+            ("縮小時のなめらかさ", "100", 100.0),
+            ("適用量", "75.0", 75.0),
+        ] {
+            let mut adjustments = crate::creative_lut::VideoAdjustments::default();
+            adjustments.creative_lut.id = Some(uuid::Uuid::from_u128(1));
+            assert_numeric_entry_survives_conditional_rows(
+                (adjustments, 0_u32),
+                label,
+                input,
+                expected,
+                |ui, state, row| {
+                    let choices = [crate::creative_lut::CreativeLutChoice {
+                        id: uuid::Uuid::from_u128(1),
+                        name: "Fixture LUT".into(),
+                        path: "fixture.cube".into(),
+                        builtin: true,
+                        loaded: true,
+                        error: None,
+                    }];
+                    draw_native_video_adjustment_body(
+                        ui,
+                        egui::Rect::from_min_size(
+                            ui.next_widget_position(),
+                            egui::vec2(340.0, 1000.0),
+                        ),
+                        &mut NativeVideoAdjustmentTab::Filter,
+                        &[],
+                        &mut state.0,
+                        &mut crate::settings::VideoScaleFilter::Sharp,
+                        &mut state.1,
+                        row.then_some("Fixture status"),
+                        &mut Default::default(),
+                        &super::super::NativeVideoAnime4kStatus::Failed,
+                        &choices,
+                        &mut Vec::new(),
+                    );
+                },
+            );
         }
     }
 }
