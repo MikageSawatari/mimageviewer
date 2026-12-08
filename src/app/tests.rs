@@ -3810,6 +3810,10 @@ fn cold_dialog_owners_keep_app_stack_footprint_bounded() {
             "folder_order_reset_confirmation",
             field_size(|app| &app.folder_order_reset_confirmation),
         ),
+        (
+            "tag_view_search_service",
+            field_size(|app| &app.tag_view_search_service),
+        ),
     ] {
         println!("cold owner {name}={bytes}");
         assert_eq!(
@@ -98170,6 +98174,334 @@ mod file_operation_selection_tests {
 mod tag_view_navigation_tests {
     use super::phase_c_support::setup_app;
     use super::*;
+
+    #[test]
+    fn tag_view_current_request_disconnect_is_reported() {
+        let mut app = setup_app();
+        app.tag_view.active = true;
+        app.tag_view.query = "#猫".to_string();
+        app.tag_view.last_executed = "#猫".to_string();
+        let (sender, receiver) = mpsc::channel();
+        app.tag_view_pending = Some(crate::tag_view::TagViewPending::for_test(
+            Arc::new(AtomicBool::new(false)),
+            receiver,
+        ));
+        drop(sender);
+
+        app.poll_tag_view();
+
+        assert!(app.tag_view_pending.is_none());
+        assert_eq!(
+            app.tag_view.reject_message.as_deref(),
+            Some("タグ検索を実行できません。mIV を再起動してください。")
+        );
+        assert!(app.tag_view.active);
+        assert_eq!(app.tag_view.query, "#猫");
+    }
+
+    #[test]
+    fn tag_view_submit_failure_cancels_the_previous_request_and_is_reported() {
+        let mut app = setup_app();
+        let service = crate::tag_view::TagViewSearchService::new().unwrap();
+        service.reject_submits_for_test();
+        app.tag_view_search_service = Some(Box::new(Ok(service)));
+        app.tag_view.active = true;
+        app.tag_view.query = "#猫".to_string();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (_sender, receiver) = mpsc::channel();
+        app.tag_view_pending = Some(crate::tag_view::TagViewPending::for_test(
+            cancel.clone(),
+            receiver,
+        ));
+
+        app.execute_tag_view();
+
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(app.tag_view_pending.is_none());
+        assert_eq!(
+            app.tag_view.reject_message.as_deref(),
+            Some("タグ検索を実行できません。mIV を再起動してください。")
+        );
+        assert_eq!(app.tag_view.last_executed, "#猫");
+        assert!(matches!(
+            app.tag_view_search_service.as_deref(),
+            Some(Ok(_))
+        ));
+    }
+
+    #[test]
+    fn tag_view_startup_failure_is_retained_without_retrying() {
+        let mut app = setup_app();
+        assert!(app.tag_view_search_service.is_none());
+        app.tag_view_search_service = Some(Box::new(Err("worker creation failed".to_string())));
+        app.tag_view.active = true;
+
+        for query in ["#猫", "#犬"] {
+            app.tag_view.query = query.to_string();
+            app.execute_tag_view();
+
+            assert!(app.tag_view_pending.is_none());
+            assert_eq!(
+                app.tag_view.reject_message.as_deref(),
+                Some("タグ検索を実行できません。mIV を再起動してください。")
+            );
+            assert!(matches!(
+                app.tag_view_search_service.as_deref(),
+                Some(Err(error)) if error == "worker creation failed"
+            ));
+        }
+    }
+
+    #[test]
+    fn tag_search_1022_search_replaces_shutdown_service_before_and_after_worker_exit() {
+        struct RetiredWorker {
+            release: Option<mpsc::Sender<()>>,
+            completion: mpsc::Receiver<()>,
+        }
+        impl Drop for RetiredWorker {
+            fn drop(&mut self) {
+                self.release.take();
+                // The worker has been asked to stop. Also release its test gate
+                // and await connection closure when unwinding an assertion.
+                let _ = self
+                    .completion
+                    .recv_timeout(std::time::Duration::from_secs(15));
+            }
+        }
+
+        for finish_before_search in [false, true] {
+            let mut app = setup_app();
+            let db_path = app.tmp.path().join("tags.db");
+            {
+                let db = crate::tags_db::TagsDb::open_at(&db_path).unwrap();
+                db.connection()
+                    .execute(
+                        "INSERT INTO item_tags (item_key,tag,tag_key,applied_at)
+                     VALUES ('restart-fixture','restart_service','restart_service',1)",
+                        [],
+                    )
+                    .unwrap();
+            }
+            let (entered, ready) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let mut service =
+                crate::tag_view::TagViewSearchService::before_prepare_for_test(entered, gate);
+            let completion = service.take_completion_for_test();
+            app.tag_view_search_service = Some(Box::new(Ok(service)));
+            app.tag_view.active = true;
+            app.tag_view.query.clear();
+            app.execute_tag_view();
+            ready
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            let old = app
+                .tag_view_search_service
+                .as_deref()
+                .unwrap()
+                .as_ref()
+                .unwrap();
+            old.shutdown();
+            assert!(old.shutdown_requested());
+            assert!(!old.is_finished());
+            let mut retired = RetiredWorker {
+                release: Some(release),
+                completion,
+            };
+            if finish_before_search {
+                retired.release.take();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !app
+                    .tag_view_search_service
+                    .as_deref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .is_finished()
+                {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "old search did not finish"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+
+            app.execute_tag_view();
+            assert!(app.tag_view.reject_message.is_none());
+            assert!(
+                !app.tag_view_search_service
+                    .as_deref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .shutdown_requested()
+            );
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let result = loop {
+                match app.tag_view_pending.as_ref().unwrap().try_recv() {
+                    Ok(Ok(result)) => break result,
+                    Ok(Err(error)) => panic!("replacement search failed: {error}"),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        panic!("replacement search disconnected")
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "replacement search did not finish"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            assert!(
+                result
+                    .summaries
+                    .iter()
+                    .any(|summary| summary.tag_key == "restart_service")
+            );
+            if !finish_before_search {
+                assert!(
+                    matches!(
+                        retired.completion.try_recv(),
+                        Err(mpsc::TryRecvError::Empty)
+                    ),
+                    "new search returns while the old worker is still gated; no UI join"
+                );
+            }
+            app.tag_view_pending = None;
+            retired.release.take();
+            assert!(
+                matches!(
+                    retired
+                        .completion
+                        .recv_timeout(std::time::Duration::from_secs(10)),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                ),
+                "retired worker closed its connection"
+            );
+            // RetiredWorker is dropped before AppTestEnv. App::drop joins the new worker.
+        }
+    }
+
+    #[test]
+    fn tag_search_1022_import_stops_search_service_before_tag_writer_and_next_search_recreates_it()
+    {
+        let mut app = setup_app();
+        app.settings.write_rating_to_xmp = false;
+        let db_path = app.tmp.path().join("tags.db");
+        {
+            let db = crate::tags_db::TagsDb::open_at(&db_path).unwrap();
+            db.connection()
+                .execute(
+                    "INSERT INTO item_tags (item_key,tag,tag_key,applied_at)
+                 VALUES ('import-fixture','import_service','import_service',1)",
+                    [],
+                )
+                .unwrap();
+        }
+        let (entered, ready) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let service = crate::tag_view::TagViewSearchService::before_prepare_for_test(entered, gate);
+        app.tag_view_search_service = Some(Box::new(Ok(service)));
+        app.tag_view.active = true;
+        app.tag_view.query.clear();
+        app.execute_tag_view();
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        app.tag_write_handle = Some(crate::tag_write_worker::TagWriteHandle::spawn());
+
+        // Export does not retire the reader or its current pending search.
+        assert!(
+            !app.quiesce_metadata_transfer_context_writers(false)
+                .unwrap()
+        );
+        assert!(app.tag_view_pending.is_some());
+        assert!(app.quiesce_metadata_transfer_context_writers(true).unwrap());
+        assert!(app.tag_view_pending.is_none());
+        assert!(
+            !app.tag_view_search_service
+                .as_deref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .is_finished()
+        );
+        assert!(
+            matches!(
+                app.metadata_transfer_tag_db_release_state,
+                MetadataTransferTagDbReleaseState::Idle
+            ),
+            "reader finishes before tag writer release"
+        );
+        assert!(app.quiesce_metadata_transfer_context_writers(true).unwrap());
+        assert!(
+            app.tag_view.reject_message.is_none(),
+            "intentional drain is not a search failure"
+        );
+
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.quiesce_metadata_transfer_context_writers(true).unwrap() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "import readers/writer did not drain"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.tag_view_search_service.is_none());
+        assert!(app.tag_write_handle.as_ref().unwrap().db_released());
+        // Quiesce drains background owners. Production then transfers App's own
+        // idle connection to ImportWorkerResources and drops it on the import
+        // worker before switching journal mode. Mirror that separate handoff,
+        // as phase_a2_metadata_import_writer_notification_refreshes_synthetic_view does.
+        drop(app.tags_db.take().expect("App's idle tags.db connection"));
+        {
+            let import = rusqlite::Connection::open(&db_path).unwrap();
+            let mode: String = import
+                .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(
+                mode, "delete",
+                "all tags.db connections are closed before import"
+            );
+        }
+        // The real import worker reopens TagsDb (restoring WAL) before returning
+        // the connection to App and resuming the other readers/writer.
+        app.tags_db = Some(crate::tags_db::TagsDb::open_at(&db_path).unwrap());
+
+        app.resume_metadata_transfer_context_readers();
+        assert!(
+            app.tag_view_search_service.is_none(),
+            "resume does not restart search service"
+        );
+        app.execute_tag_view();
+        assert!(matches!(
+            app.tag_view_search_service.as_deref(),
+            Some(Ok(_))
+        ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let result = loop {
+            match app.tag_view_pending.as_ref().unwrap().try_recv() {
+                Ok(Ok(result)) => break result,
+                Ok(Err(error)) => panic!("recreated search failed: {error}"),
+                Err(mpsc::TryRecvError::Disconnected) => panic!("recreated search disconnected"),
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "recreated search did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(
+            result
+                .summaries
+                .iter()
+                .any(|summary| summary.tag_key == "import_service")
+        );
+        app.tag_view_pending = None;
+        // AppTestEnv retains its override/TempDir until App::drop joins the new reader.
+    }
 
     #[test]
     fn toolbar_same_exact_tag_closes_to_the_saved_normal_folder() {
