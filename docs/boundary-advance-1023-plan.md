@@ -1,0 +1,307 @@
+# 末尾でさらに送ると次のフォルダ・本へ進む設定 (§1.1023) 設計
+
+作成: 2026-12-08 (設計 = ClaudeCode Opus 5.5)。状態: 設計第 1 版 (実装前の独立レビュー待ち)。
+バックログ: [next-release-backlog.md §1.1023](next-release-backlog.md)。5ch 新スレ >>46 / >>48。
+
+関連: [manual-nav-wrap-plan.md](manual-nav-wrap-plan.md) (§1.400 手動前後移動ループ。本設計はその
+入口と対象集合をそのまま使う)、[fullscreen-navigation-consistency.md](fullscreen-navigation-consistency.md)、
+[list-order-book-navigation-plan.md](list-order-book-navigation-plan.md)、
+[detached-rework-plan.md](detached-rework-plan.md) §2 / §11。
+
+## 1. 要望と結論
+
+フルスクリーンで本 (ZIP / PDF / 変換書庫) やフォルダの**最後の表示単位にいるときに、さらに通常の
+ページ送り (ホイール・矢印キーなど) をすると、Ctrl+↓ と同じ「次のフォルダ・本」へ進む**設定を足す。
+最後のページを表示した瞬間ではなく、そこでさらに送った 1 回目で進む。既定は今と同じ「止まる」。
+
+- 設定は §1.400 の「前後移動」欄を、**1 つの 3 択**にする。
+  見出し「先頭 / 末尾でさらに送ったとき」:
+  1. **止まる** (既定。今と同じ。「先頭です / 末尾です」を案内)
+  2. **反対側の端へ移る (ループ)** (§1.400 と同じ)
+  3. **末尾から次のフォルダ・本へ進む** (本設定)
+- 進む先・着地・探索順は **Ctrl+↓ (`handle_fullscreen_ctrl_nav_context(.., forward = true, ..)`) と
+  完全に同じ**。新しい探索順を作らない。ZIP 内の階層・変換書庫の元パス・検索 / ★固定 / スマート
+  フォルダ / コレクション / 別ウィンドウなど、閲覧コンテキストごとの既存の規則と制限も Ctrl+↓ の
+  ものをそのまま使う (§5)。
+- 1 回の入力で進むのは**高々 1 冊** (または 1 表示単位)。本の移動が進行中の入力は、本の移動にも
+  ページ送りにも積まずに捨てる (§6)。
+- 先頭で「前」をさらに送ったときは**止まる** (案内を出す)。前の本へ戻る対称動作は入れない (§7)。
+
+## 2. 設計の簡素化 (CLAUDE.md「状態の組み合わせを減らす」)
+
+検討して採った手と、その理由:
+
+| 手 | 採否 | 理由 |
+| --- | --- | --- |
+| 停止 / ループ / 次の本を**相互排他の 1 つの選択**にする | 採用 | 「末尾の次」で起こせる動作は 1 つだけ。ループと本移動を同時に ON にした組み合わせを定義しなくて済む。実行時の読み口は 1 つの enum を返す関数だけにする (§3) |
+| 本の移動を**既存の Ctrl+↓ の入口へそのまま渡す** | 採用 | 探索順・停止条件・着地・読書位置・別ウィンドウ・検索中の no-op を新しく持たない。Ctrl+↓ と違う結果になる組み合わせが生まれない |
+| 境界の結果を**1 か所の router で決める** | 採用 | 境界は同期 (見開き / 分割 / 単ページ / 連結) と非同期 (動画・音声の候補解決、コレクション、本の構成の許可待ち) の 6 経路で見つかる。各経路は今「境界案内を出す」1 行を持つので、その 1 行を router 呼び出しに置き換えるだけにする。分岐を各経路へ散らさない |
+| 本の移動中の入力は**捨てる** (積まない・後で再生しない) | 採用 | 移動中に積むと、最後の表示単位で回ったホイールの慣性が何冊分にもなる。積んだ入力を新しい本へ持ち越すと、どのページに着くかが入力の速さで変わる。捨てれば「1 入力 = 高々 1 冊」が状態なしで成り立つ |
+| 前の本へ戻る対称動作 | 不採用 | 自然な着地は「前の本の最後のページ」だが、Ctrl+↑ は方向によらず先頭へ着地する設計 (連打で着地が揺れないため。consistency §3.2)。末尾着地の新しいモードを folder nav に足すことになる。Ctrl+↑ と End で代わりになる |
+| 1 回目は案内だけ出し、2 回目で進む (二段階) | 不採用 | 案内の表示中かどうかという状態が増える。境界案内を OFF にしている人には見えない待ちになる。キーリピート・ホイールの慣性はどうせ 2 回目に届くので、誤進行を防ぐ効果も小さい |
+| キーリピート・慣性スクロールでは本を越えない | 不採用 | 押し直し判定の状態が増え、ホイールには定義できない (§1.400 §13 と同じ判断)。利用者が明示的に選ぶ設定なので一律に扱う |
+| 本 (ZIP / PDF / 書庫) のときだけ進み、画像フォルダでは止まる | 不採用 | 「今が本か」の判定を足すことになり、Ctrl+↓ と対象が食い違う。画像フォルダで読む漫画にも同じく役立つ |
+
+まれな失敗 (次の本の読み込み失敗など) は既定の割り切りで扱う。新しい回復処理は持たず、Ctrl+↓ の
+既存の失敗時の動作 (案内・ログ) のままにする。
+
+## 3. 設定
+
+### 3.1 保存
+
+- 既存の `Settings::fullscreen_manual_nav_wrap: bool` (v4.x でリリース済み) は**そのまま残す**。
+  名前・意味・既定値を変えない。
+- 新しく `Settings::fullscreen_manual_nav_advance_folder: bool` (`#[serde(default)]`、既定 `false`)
+  を足す。新しい項目なので移行は不要 (旧設定に項目が無く既定 `false` = 今と同じ)。
+- 実行時の読み口は 1 つだけにする:
+
+```rust
+pub enum FsManualNavEndAction { Stop, Wrap, AdvanceFolder }
+impl Settings {
+    pub fn fullscreen_manual_nav_end_action(&self) -> FsManualNavEndAction {
+        if self.fullscreen_manual_nav_advance_folder { AdvanceFolder }
+        else if self.fullscreen_manual_nav_wrap { Wrap }
+        else { Stop }
+    }
+}
+```
+
+  - `App::manual_nav_wrap_enabled()` (§1.400 の単一の読み口) は
+    `end_action() == Wrap` を返すように変える。他のコードは 2 つの bool を直接読まない
+    (テストの設定書き込みを除く)。
+  - 両方 `true` の組み合わせ (設定の取り込みで起こり得る) は `AdvanceFolder` として解釈する。
+    環境設定の画面もその選択を表示し、利用者が選び直すと 2 つの bool を揃えて書く。
+- **enum の新項目 1 つにまとめなかった理由**: 設定 DB は項目ごとの key-value
+  (`settings_kv`) で、`fullscreen_manual_nav_wrap` はリリース済み。enum へ置き換えると DB の移行、
+  設定の書き出しファイル (旧版の書き出しには bool の鍵がある) の読み替え、旧版へ戻したときの扱いが
+  要る。bool を足すだけならどれも不要で、相互排他は上の読み口 1 つで守れる。
+
+### 3.2 環境設定の画面
+
+「表示 → 閲覧表示 → 前後移動」(`spread/manual-nav-wrap` の anchor) のチェックボックスを、
+ラジオボタン 3 つに置き換える。
+
+- 見出し: 「先頭 / 末尾でさらに送ったとき」
+- 「止まる」/「反対側の端へ移る (ループ)」/「末尾から次のフォルダ・本へ進む」
+- 小さい説明 (選択に応じて 1 行): ループは既存の 2 行の説明を維持。次へ進むは
+  「Ctrl+↓ と同じ順で、次のフォルダや本を開きます。先頭で前へ送ったときは止まります。」
+- 選択は `draw_fullscreen_manual_nav_wrap_setting(ui, &mut wrap, &mut advance)` で 2 つの bool に書く:
+  止まる = (false, false)、ループ = (true, false)、次へ = (false, true)。
+- 既存のスナップショット (`fullscreen_manual_nav_wrap_setting_*`) を更新し、次へ進むの選択状態も 1 枚足す。
+- 環境設定の検索索引 (`search_index.rs`) に、新しいラジオの文言と「次の本」「次のフォルダ」
+  「末尾」「進む」で引ける項目を足す。既存のループ設定の検索テストは維持する。
+
+### 3.3 設定の書き出し・読み込み
+
+`settings_transfer.rs` の項目表へ `fullscreen_manual_nav_advance_folder: bool` を
+「閲覧表示の末尾から次のフォルダ・本へ進む」として足す (網羅トグルテスト・往復・欠落・不正値)。
+`fullscreen_manual_nav_wrap` の行は変えない。
+
+### 3.4 キー操作・MCP・Remote
+
+- 新しい操作は足さない (既存の前後移動の意味を設定で変えるだけ)。`KeyAction`・keymap.ini は変わらない。
+- MCP の設定ツールに個別の対応表があれば同じ形で足す (無ければ不要。実装担当がコードで確認する)。
+- mIV Remote の Web UI は端末側で独自に前後移動しており (§1.400 §10 と同じ)、本設定は効かない。
+
+## 4. 対象にする入力 / しない入力
+
+**§1.400 の対象集合とまったく同じ**にする (manual-nav-wrap-plan.md §2)。境界の結果を変えるだけなので、
+§1.400 で前後移動の共通入口を通る入力が自動的に対象になり、通らない入力は対象外のまま。
+
+- 対象: ページ送りキー、ホイールによる前後移動、画面の左右クリック、HUD の前後ボタン、ゲームパッドの
+  前後移動、マウス割り当ての「次 / 前のページ」、動画・音声フルスクリーンの plain ↑↓ / ホイール /
+  前後ファイルボタン、音楽表示の前後ファイルボタン (フルスクリーン中)、コレクション直下の項目の前後移動。
+- 対象外 (今と同じ): Home / End、固定量ジャンプ、見開きの 1 ページずらし (nudge)、Ctrl+↑↓ などの
+  明示のフォルダ移動、シーク、ファイル名スタックのジャンプ、**連結読みのスクロール** (ホイールで
+  端までスクロールしても次の本へは進まない。連結読みで進むのは、項目をまたぐ明示の前後移動
+  (静止画単位の移動) が末尾に達したときだけ)、ズーム・パン中のホイール、スライドショーの自動送り
+  (独自の末尾動作 `slideshow_end_action`)、動画・音声の連続再生。
+- ページ内スクロールやズームのホイールは境界の producer に届かないので、本の移動にはならない。
+
+## 5. 構造
+
+### 5.1 「本当の末尾」は既存の境界判定のまま
+
+境界 (これ以上同じ一覧の中を進めない) は、既存の判定が見開き・分割・連結・非表示ページを考慮して
+決めている。本設計は判定を変えず、**判定が「境界」を返した後の結果だけ**を変える。
+
+| 表示 | 境界になる場所 (既存) |
+| --- | --- |
+| 単ページ | 前後移動対象の列 (Audio を含む) の最後の項目で「次」 (`FsPageNav::Delta` が `None` に解決) |
+| 見開き | 最後の表示単位で「次」 (`FsPageNav::Boundary`)。内部ページ index を見開きの中で動かさない |
+| 左右分割 | ステップ列の最後 (最後のページの読み終わり側) で「次」 (`StepMove::AtEnd` → `Boundary`) |
+| 連結読み | 静止画表示順の最後で、項目をまたぐ明示の「次」 |
+| 本の構成で後ろのページが非表示 | 許可待ち (Checking) の後、残りが全部非表示で起点へ戻る (`finish_book_navigation_at_origin`) |
+| 動画・音声 | 候補解決 (`apply_media_navigation_result` の Manual) が移動先なし |
+| コレクション直下 | 最新 prepared 順の解決が移動先なし (`finish_collection_navigation_without_target` の Manual) |
+
+### 5.2 router: 境界の結果を 1 か所で決める
+
+```rust
+/// 手動の前後移動が、今の一覧の先頭 / 末尾に当たったときの結果を決める唯一の場所。
+fn finish_manual_page_navigation_at_edge(&mut self, ctx, fs_idx: usize, at_end: bool, native_toast: bool)
+```
+
+- `at_end && end_action() == AdvanceFolder` のとき → §6 の受付判定を通れば
+  `handle_fullscreen_ctrl_nav_context(ctx, fs_idx, true, native_toast)` を呼ぶ。境界案内
+  (`FsBoundaryHint::Edge` / native の境界 toast) は作らない。受付判定で捨てたときは何もしない
+  (案内も出さない。§6)。
+- それ以外 (Stop / Wrap で折り返せなかった / 先頭で「前」) → 今と同じく境界案内を作る:
+  静止画は `FsBoundaryHint::Edge { scope: Page, at_end, .. }`、`native_toast` のときは
+  `show_native_video_boundary_toast(ctx, at_end)`。既存のログ行は呼び出し側に残してよい。
+- 呼び出し元 (今 `Edge` / native 境界 toast を作っている手動前後移動の境界 6 経路だけ):
+  1. `handle_fs_navigation_with_render_perf` の `FsPageNav::Boundary` 分岐
+  2. 同 `FsPageNav::Delta` が移動先なしの分岐
+  3. `try_navigate_native_video_fullscreen` の `FsPageNav::Boundary` 分岐 (`native_toast = true`)
+  4. `apply_media_navigation_result` の `Manual` で移動先なし (landing が NativeVideo なら `native_toast = true`)
+  5. `finish_collection_navigation_without_target` の `Manual` (同上)
+  6. `finish_book_navigation_at_origin` (purpose `Next` → `at_end = true`、`Previous` → `false`)
+- **呼び出さない (今の `Edge` のまま)**: Home / End の no-op (`fullscreen_boundary_jump_target`、
+  native の Home/End no-op)、固定量ジャンプ (`FsFixedJump*`)、一覧順移動の端 (ListOrder scope)。
+  これらは「さらに送る」操作ではない。`show_native_video_boundary_toast` の中に router を入れない
+  (Home/End からも呼ばれるため)。
+- ページめくり演出の除外記録 (`navigation_boundary`) と `update_fs_page_turn_burst_after_navigation`
+  の呼び出しは、各経路で今のまま router の前に残す (境界の診断であり、結果とは独立)。
+- 非同期の 4〜6 は、**その要求自身の pending / sequence / lock を片付けた後に** router を呼ぶ
+  (自分の残りを §6 の「進行中」と誤認して捨てないため)。実装担当は各経路で順序をコードで確認し、
+  必要なら router 呼び出しを片付けの後ろへ置く。既存の片付けの順序そのものは変えない。
+
+### 5.3 Ctrl+↓ に任せる部分 (本設計では何も足さない)
+
+router が呼んだ後は、Ctrl+↓ を押したときと同じ処理になる。主なもの:
+
+- 通常: 実フォルダの DFS (`FolderNavMode::Fullscreen`)、移動先の先頭 image-like (またはCtrl+↓ と同じ
+  読書位置の規則) に着地。ZIP 内の階層は `zip_nav_dfs_fullscreen` が先に ZIP 内の次の本へ進み、
+  端で ZIP を抜ける。変換書庫は `effective_folder()` (元パス) を起点にする。
+- 次が無い: Ctrl+↓ と同じ「次の画像・動画フォルダが見つかりません」(`NoImageFolder`)。
+- Ctrl+G 掘り下げ中 / Ctrl+S / スマートフォルダ / タグビュー / ★固定 / コレクション直下: それぞれの
+  スコープ内の次へ。
+- Ctrl+F 中 / サブフォルダ展開表示 / Ctrl+G・Ctrl+S の結果一覧 / 切り離した独立の動画・音声窓など、
+  Ctrl+↓ が移動しない場面: Ctrl+↓ と同じ no-op 案内 (例「Ctrl+F 検索中はフォルダ移動しません」) を出す。
+  「末尾です」の代わりに、なぜ進まないかが分かる案内になる。
+- スライドショー中に手動で送って境界に当たった場合: Ctrl+↓ と同じくスライドショーを止めて移動する。
+- 独立の detached 静止画窓: その窓の `DetachedPhysical` bundle の物理 DFS (main の検索・絞り込みを見ない)。
+
+## 6. 受付: 本の移動中の入力は捨てる (「何冊も飛ばさない」)
+
+Ctrl+↓ は、移動中の追加押下を**積む** (`pending_folder_nav_steps` の累積、コレクションの外側移動の累積、
+スマートフォルダの staged step の累積、表示待ち lock 中の `start_folder_nav` 再投入)。明示の Ctrl 連打で
+複数フォルダ進むための設計で、これは変えない。
+
+router から Ctrl+↓ を呼ぶときは**新しい要求として受け付けられる場合だけ**呼び、既存の要求へ合流する
+場合は呼ばずに捨てる。判定は 1 つの述語にまとめる:
+
+```rust
+/// Ctrl+↓ を今呼ぶと、新しい移動を始めずに進行中の移動へ合流 (または拒否) されるか。
+fn fullscreen_context_navigation_in_progress(&self) -> bool
+```
+
+真になる条件 (各項は `handle_fullscreen_ctrl_nav_context` の合流・拒否の入口に 1 対 1 で対応させ、
+コメントで対応先を書く):
+
+- `fs_list_order_navigation_blocks_new_target()` (一覧順移動の準備中。Ctrl+↓ も拒否する)
+- 表示中の fullscreen navigation sequence がある (`fs_holdover_tex` の `navigation_sequence()` が
+  `Some`。`blocks_new_target` かどうかに関わらず。パスワード待ちを含む)
+- `fs_nav_is_locked()` (表示待ち lock。Ctrl+↓ は `locked_fullscreen_folder_nav_request` で再投入する)
+- `folder_nav_pending.is_some()` (DFS worker 進行中。同種なら累積される)
+- コレクションの外側移動が進行中 (`accumulate_collection_outer_navigation` が合流する状態)
+- スマートフォルダの staged step が合流できる状態 (`staged_smart_fullscreen_ctrl_step_available()`)
+
+実装担当は `handle_fullscreen_ctrl_nav_context` と `accumulate_list_origin_fullscreen_navigation`、
+`start_folder_nav` を読み、**合流・累積・再投入の入口がこの一覧で漏れなく覆われているか**を確認する。
+漏れや過剰 (常に真になって機能しない条件) を見つけたら、述語を直す前に設計担当へ返す。
+
+この述語で捨てたとき:
+
+- 境界案内も no-op 案内も出さない。`note_fullscreen_nav_request_dropped()` と同じ扱いでログだけ残す
+  (移動中の追加入力を黙って捨てるのは既存の Ctrl+↓・ページ送りの drop と同じ方針)。
+- 何も積まない。移動先の本へ持ち越さない。
+
+これで成り立つこと:
+
+- 最後のページで回したホイールの慣性 (数ティック) は、1 ティック目で本の移動を始め、残りは移動中に
+  届いて捨てられる。新しい本では、着地後に届いた入力から普通にページを送る。
+- キーを押し続けた場合は、着地後の次のリピートから新しい本のページを送る。その本の最後に達すると
+  また次の本へ進む。これは「1 入力 = 高々 1 歩」の範囲で、入力の数だけ読み進めた結果である。
+  (1 ページだけの本・フォルダが続く場合は、入力ごとに 1 冊ずつ進む。)
+- 明示の Ctrl+↓ は、本の移動中でも今までどおり積まれる (router の判定は Ctrl+↓ の入口を変えない)。
+
+## 7. 先頭で「前」に送ったとき
+
+`AdvanceFolder` の選択中でも、先頭で「前」をさらに送ったときは「止まる」と同じく「先頭です」を
+案内する (ループもしない)。理由は §2 (前の本の末尾への着地は新しい着地モードが要る。Ctrl+↑ と End
+で代わりになる)。案内の文言 (Home / End / Ctrl+↑↓ の案内) は変えない。
+
+## 8. 複数窓 (F12 / detached)
+
+- 設定は全窓共通。router と述語は**操作した窓の mount 中 context の状態だけ**を読む。router は
+  `handle_fullscreen_ctrl_nav_context` を呼ぶだけで、どの context で何をするか (main / F12 で切り離した
+  main 所有の窓 / 独立 detached の物理順 / 動画・音声の独立窓の no-op) は既存の Ctrl+↓ の分岐が決める。
+- App に新しい状態 (bool / Option / pending) は足さない。detached 述語・viewport の生成 / 配送 / 寿命・
+  context の mount / swap には触れない。新しいのは「手動の前後移動の境界から既存の Ctrl+↓ の入口へ
+  入る」経路だけで、Ctrl+↓ は既に全窓で入力から呼ばれている。
+- CLAUDE.md「Detached viewer リワーク中のルール」: 上のとおり detached 述語 / viewport 経路を変えないが、
+  別ウィンドウの中で新しく Ctrl+↓ 相当の移動が起きるので、症状パッチではなく構造的な追加であることを
+  設計レビュー・実装レビューの双方で確認し、[detached-rework-plan.md](detached-rework-plan.md) §11 に記録する。
+- 既存の制約 (変えない): 動画・音声の候補解決は App 共通で、別の窓の解決を置き換え得る
+  (manual-nav-wrap-plan.md §7)。本設計はこの経路の完了時に router を呼ぶだけで、共通状態を足さない。
+
+## 9. 境界案内との関係
+
+- `AdvanceFolder` で実際に本の移動を始めたときは `FsBoundaryHint::Edge` を作らない。
+  移動しなかった (先頭での「前」・受付で捨てた以外の Stop 相当) ときは今と同じく作る。
+- 境界案内の表示設定 (`fullscreen_boundary_notice_visible`) とは独立。OFF でも本の移動は同じに起きる。
+- 「末尾です」の案内文 (`[Ctrl]+[↓] 次のフォルダへ`) は変えない (Stop / Wrap のときに出る)。
+
+## 10. テスト (状態遷移・handler レベル)
+
+設定:
+- 既定で `end_action() == Stop`、旧 JSON (項目なし) で `Stop`、新項目の JSON 往復。
+- 優先: (wrap, advance) = (true, true) → `AdvanceFolder`、(true, false) → `Wrap`。
+- `manual_nav_wrap_enabled()` が `AdvanceFolder` のとき `false`。
+- 環境設定のラジオが 3 つの選択それぞれで 2 つの bool を揃えて書く。(true, true) の状態で表示すると
+  「次へ進む」が選ばれて見える。スナップショット更新 + 1 枚追加。
+- `settings_transfer` の往復・欠落・不正値・網羅トグル。環境設定の検索で新しい文言が引ける。
+
+router (handler レベル。`handle_fs_navigation` / native / 非同期の完了関数を直接駆動する):
+- 単ページの最後で「次」+ AdvanceFolder → `folder_nav_pending` が `FolderNavMode::Fullscreen` で
+  forward の DFS を始め、`fs_boundary_hint` は `None`。Stop では `Edge { at_end: true }`、Wrap では
+  §1.400 の折り返しのまま。
+- 見開きの最後の表示単位 / 分割の最後のステップ (LTR・RTL) / 連結読みの明示の項目移動 → 同じく進む。
+  分割の最後のページの読み始め側 (まだ後半がある) では進まず、後半へ移る。
+- 連結読みのスクロール入力・Home / End・固定量ジャンプ・見開き nudge は AdvanceFolder でも今と同じ
+  (Home / End・固定量ジャンプは端で `Edge`)。
+- 先頭で「前」+ AdvanceFolder → `Edge { at_end: false }`、DFS は始まらない。
+- 動画・音声: native 動画の `Boundary` 分岐、`apply_media_navigation_result` の Manual 移動先なし
+  (Fullscreen / NativeVideo の両 landing) → 1 回だけ進む。native の境界 toast は出ない。
+- コレクション直下: Manual の移動先なし → Ctrl+↓ のコレクション経路 (list-origin) を 1 回だけ始める。
+- 本の構成: 後ろのページが全部非表示で起点へ戻る (purpose Next) → 進む。Previous → `Edge`。
+- 非同期の 3 経路で、自分の要求の後始末の後に router が呼ばれ、捨てられずに 1 回だけ進む。
+
+受付 (状態遷移):
+- DFS 進行中 (`folder_nav_pending` あり) に境界入力を 5 回 → `pending_folder_nav_steps` は 0 のまま、
+  `fs_boundary_hint` は変わらない。完了して新しい本に着地した後の入力は新しい本のページを送る。
+- 表示待ち lock 中 / navigation sequence 中 / コレクションの外側移動の進行中 / スマートフォルダの
+  staged step 中 / 一覧順移動の準備中 → それぞれ捨てる (述語の各項に 1 件)。
+- 同じ状態で明示の Ctrl+↓ は今までどおり累積される (既存テストの維持 + 1 件)。
+
+文脈 (Ctrl+↓ への合流の確認。代表だけ):
+- Ctrl+F 中 → `NavNoOp(LocalFilterActive)`、DFS なし。
+- ZIP 内の階層: ZIP 内の次の本へ (`zip_nav_dfs_fullscreen`)。
+- 次のフォルダが無い → Ctrl+↓ と同じ `NoImageFolder`。
+- 独立 detached 静止画窓で進む → その窓の bundle の DFS。main の `items` / `fullscreen_idx` /
+  `pending_folder_nav_steps` は変わらない (sibling context 不変)。
+- 切り離した独立の動画窓 → `NavNoOp(DetachedIndependent)`。
+
+## 11. 文書
+
+- マニュアル: `htdocs/mimageviewer/manual/fullscreen.html` (ループの説明の段落) と `settings.html`
+  (前後移動の行) を 3 択に書き換える。版固有の説明・実装用語は書かない。
+- 設計文書: [fullscreen-navigation-consistency.md](fullscreen-navigation-consistency.md) §2.2 と
+  §3.3 に本設定の一文、[manual-nav-wrap-plan.md](manual-nav-wrap-plan.md) §1 に本設定と相互排他である旨、
+  `docs/spec.md` の該当表、[detached-rework-plan.md](detached-rework-plan.md) §11。
+- CHANGELOG は統括が書く (本ブランチでは触らない)。
+
+## 12. レビュー記録
+
+(実装前の独立レビュー後に追記する)
