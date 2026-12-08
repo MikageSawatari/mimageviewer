@@ -514,6 +514,7 @@ preferences_policy! {
         top_bar_name_display: TopBarNameDisplay => ("上部バーの名前表示", |v, _raw| TopBarNameDisplay::all().contains(v), plain, plain);
         fullscreen_chrome_suppression: FullscreenChromeSuppression => ("全画面中の固定表示の一時抑制", |_, _| true, plain, plain);
         fullscreen_manual_nav_wrap: bool => ("閲覧表示の手動前後移動ループ", |_, _| true, plain, plain);
+        fullscreen_manual_nav_advance_folder: bool => ("閲覧表示の末尾から次のフォルダ・本へ進む", |_, _| true, plain, plain);
         fullscreen_boundary_notice_visible: bool => ("閲覧表示の境界通知", |_, _| true, plain, plain);
         fullscreen_processing_status_visible: bool => ("閲覧表示の処理状況", |_, _| true, plain, plain);
         fullscreen_prefetch_status_visible: bool => ("閲覧表示の先読み状況", |_, _| true, plain, plain);
@@ -1918,6 +1919,8 @@ mod tests {
             different_enum(&settings.top_bar_name_display, TopBarNameDisplay::all());
         settings.fullscreen_boundary_notice_visible = !settings.fullscreen_boundary_notice_visible;
         settings.fullscreen_manual_nav_wrap = !settings.fullscreen_manual_nav_wrap;
+        settings.fullscreen_manual_nav_advance_folder =
+            !settings.fullscreen_manual_nav_advance_folder;
         settings.fullscreen_processing_status_visible =
             !settings.fullscreen_processing_status_visible;
         settings.fullscreen_prefetch_status_visible = !settings.fullscreen_prefetch_status_visible;
@@ -3959,6 +3962,65 @@ mod tests {
                 assert_eq!(destination.fullscreen_manual_nav_wrap, enabled);
             }
         }
+    }
+
+    #[test]
+    fn boundary_advance_1023_transfer_roundtrip_missing_invalid_and_stage1() {
+        for enabled in [false, true] {
+            let source = Settings {
+                fullscreen_manual_nav_advance_folder: enabled,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            assert!(exported.issues.is_empty());
+            let mut destination = Settings {
+                fullscreen_manual_nav_advance_folder: !enabled,
+                ..Settings::default()
+            };
+            let report = parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert!(report.issues.is_empty());
+            assert_eq!(destination.fullscreen_manual_nav_advance_folder, enabled);
+            parse_preferences(INITIAL_V1)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.fullscreen_manual_nav_advance_folder, enabled);
+            let changes = json!({"fullscreen_manual_nav_advance_folder": !enabled});
+            let candidate = stage1_validate(&destination, changes.as_object().unwrap()).unwrap();
+            assert_eq!(candidate.fullscreen_manual_nav_advance_folder, !enabled);
+            let row = capture_stage1(&source, false, false)
+                .into_iter()
+                .find(|row| row.key == "fullscreen_manual_nav_advance_folder")
+                .unwrap();
+            assert_eq!(row.value, json!(enabled));
+            for invalid in [json!("true"), json!(1), Value::Null] {
+                let changes = json!({"fullscreen_manual_nav_advance_folder": invalid});
+                let parsed = parse_preferences(&document(changes.clone())).unwrap();
+                assert_eq!(parsed.issues.len(), 1);
+                parsed.apply_to(&mut destination);
+                assert_eq!(destination.fullscreen_manual_nav_advance_folder, enabled);
+                assert!(stage1_validate(&destination, changes.as_object().unwrap()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_import_legacy_wrap_preserves_advance_priority() {
+        let mut destination = Settings {
+            fullscreen_manual_nav_advance_folder: true,
+            ..Settings::default()
+        };
+        let report = parse_preferences(&document(json!({"fullscreen_manual_nav_wrap": true})))
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert!(destination.fullscreen_manual_nav_wrap);
+        assert!(destination.fullscreen_manual_nav_advance_folder);
+        assert_eq!(
+            destination.fullscreen_manual_nav_end_action(),
+            crate::settings::FsManualNavEndAction::AdvanceFolder
+        );
     }
 
     #[test]

@@ -1048,6 +1048,16 @@ pub enum FsSidePanelMode {
     Unknown,
 }
 
+/// 手動の前後移動が現在の一覧の先頭 / 末尾に達したときの動作。
+/// 保存済みの互換 bool は、この実効値を通して読む。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FsManualNavEndAction {
+    #[default]
+    Stop,
+    Wrap,
+    AdvanceFolder,
+}
+
 /// 画像・本の上部バーに表示する名前。未知の値は既存のフルパス表示へ戻す。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TopBarNameDisplay {
@@ -6271,6 +6281,9 @@ pub struct Settings {
     /// 手動の前後移動を現在の閲覧順の先頭 / 末尾で折り返す。
     #[serde(default)]
     pub fullscreen_manual_nav_wrap: bool,
+    /// 手動の「次」が末尾に達したら Ctrl+↓ と同じ次のフォルダ・本へ進む。
+    #[serde(default)]
+    pub fullscreen_manual_nav_advance_folder: bool,
     /// フルスクリーンで先頭 / 末尾に達したときの案内を表示する。
     #[serde(default = "default_true")]
     pub fullscreen_boundary_notice_visible: bool,
@@ -9003,6 +9016,7 @@ impl Default for Settings {
             top_bar_name_display: TopBarNameDisplay::default(),
             fullscreen_chrome_suppression: FullscreenChromeSuppression::default(),
             fullscreen_manual_nav_wrap: false,
+            fullscreen_manual_nav_advance_folder: false,
             fullscreen_boundary_notice_visible: true,
             fullscreen_processing_status_visible: true,
             fullscreen_prefetch_status_visible: true,
@@ -9836,6 +9850,17 @@ pub(crate) fn legacy_json_family_presence(data_dir: &Path) -> crate::settings_db
 // を使うので、`data_dir::get()` 経由のパス計算は不要になった。
 
 impl Settings {
+    /// 取り込みで両方が true になった場合は、次のフォルダ・本への移動を優先する。
+    pub fn fullscreen_manual_nav_end_action(&self) -> FsManualNavEndAction {
+        if self.fullscreen_manual_nav_advance_folder {
+            FsManualNavEndAction::AdvanceFolder
+        } else if self.fullscreen_manual_nav_wrap {
+            FsManualNavEndAction::Wrap
+        } else {
+            FsManualNavEndAction::Stop
+        }
+    }
+
     /// Resolve reading and column/row steps together, including unsanitized drafts.
     pub(crate) fn fullscreen_n_scroll_fractions(&self) -> (f32, f32) {
         let reading = self.fullscreen_n_scroll_step_percent.clamp(10, 100);
@@ -15146,6 +15171,52 @@ mod tests {
             let mut loaded: Settings = serde_json::from_value(value).unwrap();
             loaded.sanitize();
             assert_eq!(loaded.fullscreen_manual_nav_wrap, enabled);
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_end_action_defaults_and_legacy_json() {
+        let defaults = Settings::default();
+        assert!(!defaults.fullscreen_manual_nav_advance_folder);
+        assert_eq!(
+            defaults.fullscreen_manual_nav_end_action(),
+            FsManualNavEndAction::Stop
+        );
+        for (json, expected) in [
+            ("{}", FsManualNavEndAction::Stop),
+            (
+                r#"{"fullscreen_manual_nav_wrap":true}"#,
+                FsManualNavEndAction::Wrap,
+            ),
+        ] {
+            let mut loaded: Settings = serde_json::from_str(json).unwrap();
+            loaded.sanitize();
+            assert!(!loaded.fullscreen_manual_nav_advance_folder);
+            assert_eq!(loaded.fullscreen_manual_nav_end_action(), expected);
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_end_action_priority_and_json_roundtrip() {
+        for (wrap, advance, expected) in [
+            (false, false, FsManualNavEndAction::Stop),
+            (true, false, FsManualNavEndAction::Wrap),
+            (false, true, FsManualNavEndAction::AdvanceFolder),
+            (true, true, FsManualNavEndAction::AdvanceFolder),
+        ] {
+            let original = Settings {
+                fullscreen_manual_nav_wrap: wrap,
+                fullscreen_manual_nav_advance_folder: advance,
+                ..Settings::default()
+            };
+            assert_eq!(original.fullscreen_manual_nav_end_action(), expected);
+            let value = serde_json::to_value(&original).unwrap();
+            assert_eq!(value["fullscreen_manual_nav_advance_folder"], advance);
+            let mut loaded: Settings = serde_json::from_value(value).unwrap();
+            loaded.sanitize();
+            assert_eq!(loaded.fullscreen_manual_nav_wrap, wrap);
+            assert_eq!(loaded.fullscreen_manual_nav_advance_folder, advance);
+            assert_eq!(loaded.fullscreen_manual_nav_end_action(), expected);
         }
     }
 

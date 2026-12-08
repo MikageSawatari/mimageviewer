@@ -64513,6 +64513,21 @@ impl App {
         }
     }
 
+    /// Whether the mounted context owns an in-flight folder traversal worker.
+    pub(crate) fn folder_nav_in_flight(&self) -> bool {
+        self.folder_nav_pending.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_folder_nav_steps_for_test(&self) -> i32 {
+        self.pending_folder_nav_steps
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_folder_nav_mode_for_test(&self) -> &FolderNavMode {
+        &self.pending_folder_nav_mode
+    }
+
     pub(crate) fn cancel_pending_folder_nav(&mut self) {
         self.retire_book_deferred_open();
         if let Some(pending) = self.folder_nav_pending.take() {
@@ -105763,15 +105778,15 @@ impl App {
                     );
                 } else {
                     #[cfg(windows)]
-                    if matches!(landing, ManualMediaNavigationLanding::NativeVideo) {
-                        self.show_native_video_boundary_toast(ctx, delta > 0);
-                        return;
-                    }
-                    self.fs_boundary_hint = Some(crate::ui_fullscreen::FsBoundaryHint::Edge {
-                        scope: crate::ui_fullscreen::FsBoundaryEdgeScope::Page,
-                        at_end: delta > 0,
-                        at: std::time::Instant::now(),
-                    });
+                    let native_toast = matches!(landing, ManualMediaNavigationLanding::NativeVideo);
+                    #[cfg(not(windows))]
+                    let native_toast = false;
+                    self.finish_manual_page_navigation_at_edge(
+                        ctx,
+                        fs_idx,
+                        delta > 0,
+                        native_toast,
+                    );
                 }
             }
         }

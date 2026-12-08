@@ -105875,6 +105875,79 @@ mod smart_folder_transition_tests {
         }
     }
 
+    #[test]
+    fn boundary_advance_1023_staged_smart_drops_pages_but_ctrl_down_adds_one_book() {
+        let mut app = setup_app();
+        app.active_quick_folder_slot = None;
+        app.settings.sort_order = SortOrder::FileName;
+        app.settings.fullscreen_manual_nav_advance_folder = true;
+        let root = app.tmp.path().join("boundary-advance-smart");
+        let entries = (0..8)
+            .map(|index| root.join(format!("{index:02}")))
+            .collect::<Vec<_>>();
+        for folder in &entries {
+            std::fs::create_dir_all(folder).unwrap();
+            image::RgbImage::new(2, 2)
+                .save(folder.join("page.png"))
+                .unwrap();
+        }
+        let definition = definition("Boundary advance", root);
+        let id = definition.id;
+        app.settings.smart_folders = vec![definition];
+        let ctx = egui::Context::default();
+        app.open_smart_folder(id, false);
+        wait_for_smart_folder_idle(&mut app, &ctx, id);
+        app.open_staged_smart_folder_and_wait(&ctx, &entries[0]);
+        app.fullscreen_idx = Some(0);
+        app.handle_fullscreen_ctrl_nav_context(&ctx, 0, true, false);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let result = loop {
+            if let Some(result) = app.poll_folder_nav() {
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        app.apply_folder_nav_result(&ctx, result);
+        assert!(app.staged_smart_fullscreen_ctrl_step_available());
+        assert!(app.folder_nav_pending.is_none());
+        // Isolate the staged-step gate from the separate display-wait/sequence gates.
+        app.release_fs_nav_lock();
+        assert!(!app.fs_nav_is_locked());
+        assert!(!app.fs_navigation_sequence_blocks_new_target());
+        assert!(app.fullscreen_context_navigation_in_progress());
+        assert!(app.fullscreen_folder_navigation_in_progress());
+        let staged_sequence = app.smart_folder_transition_sequence;
+        for _ in 0..5 {
+            let nav = app.spread_page_nav(1);
+            app.handle_fs_navigation(&ctx, false, false, None, None, None, nav, None, 0);
+            assert!(app.staged_smart_fullscreen_ctrl_step_available());
+            assert_eq!(app.smart_folder_transition_sequence, staged_sequence);
+            assert_eq!(app.pending_folder_nav_steps, 0);
+            assert_eq!(app.effective_folder().as_ref(), Some(&entries[0]));
+            assert!(app.fs_boundary_hint.is_none());
+        }
+        // Async boundary completions use the router rather than the input-entry gate.
+        app.finish_manual_page_navigation_at_edge(&ctx, 0, true, false);
+        assert_eq!(app.smart_folder_transition_sequence, staged_sequence);
+        assert!(app.fs_boundary_hint.is_none());
+        app.handle_fs_navigation(
+            &ctx,
+            false,
+            false,
+            Some(1),
+            None,
+            None,
+            crate::ui_fullscreen::FsPageNav::None,
+            None,
+            0,
+        );
+        assert_eq!(app.smart_folder_transition_sequence, staged_sequence);
+        drain_smart_folder_nav(&mut app, &ctx);
+        assert_eq!(app.effective_folder().as_ref(), Some(&entries[2]));
+    }
+
     fn section1763_grid_key(app: &mut App, key: egui::Key) {
         let ctx = egui::Context::default();
         let modifiers = egui::Modifiers::CTRL;
