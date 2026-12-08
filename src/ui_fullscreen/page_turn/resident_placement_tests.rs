@@ -448,6 +448,7 @@ fn initial_placement_offered_incomplete_final_retains_until_completed_material_i
     app.final_ai_cache.insert(
         ai_key,
         crate::app::FinalAiEntry {
+            sana_input: None,
             info: Default::default(),
             diagnostic_metadata: None,
             canonical_dims: canonical,

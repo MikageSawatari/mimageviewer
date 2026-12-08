@@ -164,6 +164,21 @@ impl ViewerTextureCaches<'_> {
                     &entry.texture,
                     entry.texture_options.mipmap_mode.is_some(),
                 );
+                if let Some(fade) = &entry.ai_colorize_fade {
+                    accountant.add_texture(
+                        VramSubsystem::FinalCompositeCache,
+                        &fade.texture,
+                        entry.texture_options.mipmap_mode.is_some(),
+                    );
+                    if let Some(output) = &fade.scaled_output {
+                        accountant.add_texture_id(
+                            VramSubsystem::LanczosOutputs,
+                            output.texture_id(),
+                            output.size(),
+                            false,
+                        );
+                    }
+                }
             }
         }
         for (key, pending) in self.final_effect_pending {

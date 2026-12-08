@@ -1,0 +1,20 @@
+Sana Manga Coloring INT8 ONNX models
+Author / source: masterofaudio2077
+Original model: https://huggingface.co/masterofaudio2077/sana-manga-coloring
+Revision: f2ac5248c547f37df8846e6f774771b8b992b0e6
+ONNX INT8 export: https://huggingface.co/masterofaudio2077/sana-manga-coloring-onnx-int8
+Revision: 4ce79a17ba0d7d18936c6f444ad072ddb79a51d7
+License: Apache License, Version 2.0 (Apache-2.0); full text included as LICENSE.
+
+Modified by mImageViewer: in encode.onnx, head.onnx, blocks.onnx, out.onnx
+and decode.onnx, Reshape allowzero integer attributes were changed from 1 to 0
+for DirectML compatibility, using the same byte changes as ComiColorMate.
+The resulting graph hashes match the research-verified *.dml.onnx files.
+Weights, including encode.onnx.data and decode.onnx.data, were not changed.
+ComiColorMate compatibility reference: https://github.com/zufall-upon/ComiColorMate
+
+The source states that the model was trained on manga pages; the provenance
+of the training images is not publicly disclosed. Colors are AI estimates,
+not the original creator's correct or authoritative colors.
+Provided as is, without warranties; see LICENSE for applicable terms.
+mImageViewer's own MIT license is separate from the model license.

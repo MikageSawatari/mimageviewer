@@ -9,6 +9,7 @@ mod ai_size_limit_context_tests {
 
     fn ai_entry() -> FinalAiEntry {
         FinalAiEntry {
+            sana_input: None,
             diagnostic_metadata: None,
             canonical_dims: None,
             source_size: [4, 6],
@@ -77,6 +78,7 @@ mod ai_size_limit_context_tests {
         owner.continuous_page_transitions.insert(
             0,
             ContinuousPageTransition {
+                ai_applied: false,
                 texture: bridge,
                 items_generation: owner.items_generation,
             },
@@ -225,6 +227,7 @@ mod ai_size_limit_context_tests {
             bundle.final_effect_pending.insert(
                 final_key,
                 FinalEffectPending {
+                    ai_colorize_finish: None,
                     diagnostic: None,
                     pdf_metadata: None,
                     canonical_dims: None,
@@ -324,6 +327,7 @@ mod ai_size_limit_context_tests {
             assert!(
                 effect_tx
                     .send(FinalCompositeResult::Ready {
+                        ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
                         pixels: base.clone(),
                         elapsed_ms: 0.0,
                         timing: FinalCompositeTiming::default(),
@@ -6204,6 +6208,18 @@ impl App {
             password |= bundle.pdf_password_request.is_some();
         }
         (epub, password)
+    }
+
+    /// Read only existing AtRest payloads. Retiring contexts cannot request new display work.
+    pub(in crate::app) fn sana_colorize_parked_fullscreen_open(&self) -> bool {
+        self.viewer_contexts
+            .table
+            .slots
+            .values()
+            .any(|slot| match slot {
+                Slot::AtRest(bundle) => ContextRef::at_rest(bundle).fullscreen_idx().is_some(),
+                Slot::Retiring(_) => false,
+            })
     }
 
     /// Every context except the one currently projected onto `App`. See `ContextTable::other_ids`.

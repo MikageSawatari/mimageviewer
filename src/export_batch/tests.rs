@@ -1860,6 +1860,7 @@ fn item(filename: &str, dirname: &str) -> BatchExportItem {
             path: PathBuf::from("unused"),
         },
         edits: crate::books::BakedEditSnapshot {
+            ai_colorize: None,
             params: crate::adjustment::AdjustParams::default(),
             rotation: crate::rotation_db::Rotation::None,
             conceal: None,

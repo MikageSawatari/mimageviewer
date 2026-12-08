@@ -28,6 +28,9 @@ impl App {
         if let Some(publisher) = &publisher {
             self.ai_runtime_init
                 .install_diagnostic_checkpoint(publisher.clone());
+            if let Some(service) = self.sana_colorize.service() {
+                service.install_diagnostic_checkpoint(publisher.clone());
+            }
         }
         self.diagnostic_checkpoint = publisher;
         self.publish_diagnostic_display();
@@ -69,6 +72,7 @@ impl App {
             total: current.then(|| self.items.len().try_into().ok()).flatten(),
             upscale_model: upscale_model.map(Into::into),
             denoise_model: denoise_model.map(Into::into),
+            inference_model: None,
             // A configured backend is not evidence of the effective provider.
             backend: DiagnosticBackend::Unknown,
             source: dimensions(source),
@@ -221,6 +225,7 @@ mod tests {
         );
         let worker_activity = Arc::new(AtomicUsize::new(0));
         let job = AiJob {
+            sana_source: None,
             diagnostic: Some(diagnostic),
             canonical_dims: None,
             job_id: 7,
@@ -311,6 +316,7 @@ mod tests {
         app.final_ai_cache.insert(
             ai_key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: Some(metadata),
                 canonical_dims: None,

@@ -104,6 +104,7 @@ mod composite_tests {
 
     fn perf_identity_edits() -> crate::books::BakedEditSnapshot {
         crate::books::BakedEditSnapshot {
+            ai_colorize: None,
             params: crate::adjustment::AdjustParams::default(),
             rotation: crate::rotation_db::Rotation::None,
             conceal: None,
@@ -525,6 +526,20 @@ pub enum ExportComposite {
 }
 
 impl ExportComposite {
+    fn ai_colorize_export_lease(&self) -> Option<crate::ai::sana_colorize::service::ExportLease> {
+        let lease = |page: &ExportPageComposite| {
+            page.edits
+                .ai_colorize
+                .as_ref()
+                .and_then(|snapshot| snapshot.export_lease())
+        };
+        match self {
+            Self::PlaneView(_) => None,
+            Self::Single(page) => lease(page),
+            Self::Spread { left, right } => lease(left).or_else(|| lease(right)),
+        }
+    }
+
     pub(crate) fn output_size(&self, scale: ExportScale, fallback: [usize; 2]) -> [usize; 2] {
         match self {
             Self::PlaneView(request) => {
@@ -758,6 +773,7 @@ pub struct ExportPending {
 }
 
 pub fn spawn_export_worker(request: ExportRequest) -> Result<ExportPending, String> {
+    let ai_colorize_lease = request.composite.ai_colorize_export_lease();
     let total = request.entries.len();
     if total == 0 {
         return Err("エクスポートする項目がありません".to_string());
@@ -767,7 +783,10 @@ pub fn spawn_export_worker(request: ExportRequest) -> Result<ExportPending, Stri
     let worker_cancel = Arc::clone(&cancel);
     std::thread::Builder::new()
         .name("ctrl-e-export".into())
-        .spawn(move || run_export(request, worker_cancel, tx))
+        .spawn(move || {
+            let _ai_colorize_lease = ai_colorize_lease;
+            run_export(request, worker_cancel, tx)
+        })
         .map_err(|e| format!("エクスポート worker を開始できません: {e}"))?;
     Ok(ExportPending {
         origin: ExportOrigin::Single,

@@ -1,0 +1,1120 @@
+//! One worker owns all five Sana sessions. No inference or I/O holds queue locks.
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use crate::previous_run_diagnostics::checkpoint::{
+    CheckpointPublisher, DiagnosticBackend, JobStage, JobUpdate,
+};
+use eframe::egui;
+
+use super::AiColorizeResult;
+use super::disk::AiColorizeDiskCache;
+use super::input::SanaInput;
+use super::key::AiColorizeKey;
+use super::session::{SanaSessions, SessionLoadError};
+use super::tags::AiColorizeTags;
+
+const MEMORY_CAPACITY: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ClosedReason {
+    Checking,
+    NotInstalled,
+    RemovalPending,
+    ModeRestricted,
+    DirectMlUnavailable(String),
+    WorkerStopped,
+    Shutdown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SuspensionReason {
+    Remote,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    // The verified pack root is part of admission, so installation changes and
+    // acceptance become visible at the same queue-lock boundary.
+    Accepting(PathBuf),
+    Suspended(SuspensionReason),
+    Closed(ClosedReason),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Priority {
+    Display,
+    Background,
+}
+
+impl Priority {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Display => "display",
+            Self::Background => "background",
+        }
+    }
+}
+
+/// The viewport belongs to the subscriber captured at submission, never to the
+/// worker's current UI context. Every coalesced subscriber retains its own wake.
+#[derive(Clone)]
+pub(crate) struct Waker {
+    pub context: egui::Context,
+    pub viewport: egui::ViewportId,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum TicketState {
+    Waiting,
+    Ready(Arc<AiColorizeResult>),
+    Failed(String),
+    Cancelled(Admission),
+    Rejected(Admission),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WaitCancelled;
+
+struct TicketSlot {
+    // OnceLock makes UI observation lock-free and preserves Ready past LRU eviction.
+    terminal: OnceLock<TerminalPublication>,
+    wait_gate: Mutex<()>,
+    changed: Condvar,
+    waker: Option<Waker>,
+}
+
+/// State and publication time become observable through one atomic publication.
+struct TerminalPublication {
+    state: TicketState,
+    published_at: Instant,
+}
+
+impl TicketSlot {
+    fn new(waker: Option<Waker>) -> Arc<Self> {
+        Arc::new(Self {
+            terminal: OnceLock::new(),
+            wait_gate: Mutex::new(()),
+            changed: Condvar::new(),
+            waker,
+        })
+    }
+
+    /// Publish without invoking an egui callback. Queue transitions use this
+    /// while holding their lock so unwinding cannot strand a removed slot.
+    fn publish_terminal(&self, terminal: TicketState) -> bool {
+        let gate = self.wait_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let published = self
+            .terminal
+            .set(TerminalPublication {
+                state: terminal,
+                published_at: Instant::now(),
+            })
+            .is_ok();
+        drop(gate);
+        if published {
+            self.changed.notify_all();
+        }
+        published
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = &self.waker {
+            waker.context.request_repaint_of(waker.viewport);
+        }
+    }
+
+    fn complete(&self, terminal: TicketState) {
+        if self.publish_terminal(terminal) {
+            self.wake();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct AiColorizeTicket {
+    slot: Arc<TicketSlot>,
+    service: Weak<Shared>,
+    request_id: u64,
+}
+
+impl AiColorizeTicket {
+    /// Nonblocking, including while the worker is loading or publishing a result.
+    pub(crate) fn state(&self) -> TicketState {
+        self.slot
+            .terminal
+            .get()
+            .map(|terminal| terminal.state.clone())
+            .unwrap_or(TicketState::Waiting)
+    }
+
+    /// Publication on the service worker, including immediate terminal submits;
+    /// this is independent of when a UI first polls Ready.
+    pub(crate) fn terminal_published_at(&self) -> Option<Instant> {
+        self.slot
+            .terminal
+            .get()
+            .map(|terminal| terminal.published_at)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complete_for_test(&self, state: TicketState) {
+        self.slot.complete(state);
+    }
+
+    /// Worker-only wait. A raw AtomicBool cannot notify a Condvar, so a bounded
+    /// Condvar timeout observes caller cancellation even if inference is stalled.
+    /// Caller cancellation is local to this wait; it never publishes Cancelled
+    /// to sibling tickets (only admission transitions do that).
+    pub(crate) fn wait_blocking(&self, cancel: &AtomicBool) -> Result<TicketState, WaitCancelled> {
+        self.wait_with(cancel, || {})
+    }
+
+    fn wait_with(
+        &self,
+        cancel: &AtomicBool,
+        mut before_wait: impl FnMut(),
+    ) -> Result<TicketState, WaitCancelled> {
+        let mut gate = self
+            .slot
+            .wait_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(WaitCancelled);
+            }
+            if let Some(terminal) = self.slot.terminal.get() {
+                return Ok(terminal.state.clone());
+            }
+            before_wait();
+            gate = self
+                .slot
+                .changed
+                .wait_timeout(gate, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    pub(crate) fn promote(&self) {
+        if self.slot.terminal.get().is_some() {
+            return;
+        }
+        let Some(shared) = self.service.upgrade() else {
+            return;
+        };
+        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        promote(&mut state, self.request_id);
+        drop(state);
+        shared.changed.notify_one();
+    }
+}
+
+struct Request {
+    id: u64,
+    key: AiColorizeKey,
+    input: Arc<SanaInput>,
+    tags: AiColorizeTags,
+    priority: Priority,
+    subscribers: Vec<Weak<TicketSlot>>,
+}
+
+#[derive(Clone)]
+enum RunStop {
+    Live,
+    NoSubscribers,
+    Admission(Admission),
+    Publishing,
+}
+
+struct Active {
+    id: u64,
+    key: AiColorizeKey,
+    priority: Priority,
+    subscribers: Vec<Weak<TicketSlot>>,
+    stop: RunStop,
+}
+
+struct State {
+    admission: Admission,
+    revision: u64,
+    next_id: u64,
+    display: VecDeque<Request>,
+    background: VecDeque<Request>,
+    active: Option<Active>,
+    // MRU is the back. This is reuse storage, not a completion mailbox.
+    memory: VecDeque<(AiColorizeKey, Arc<AiColorizeResult>)>,
+    failed: HashMap<AiColorizeKey, String>,
+    sessions_wanted: bool,
+    export_leases: usize,
+    shutdown: bool,
+    worker_exited: bool,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+    disk: Option<AiColorizeDiskCache>,
+    activity: Arc<AtomicUsize>,
+    diagnostic_checkpoint: Mutex<Option<CheckpointPublisher>>,
+}
+
+/// The only injectable boundary. Tests can stop at individual step boundaries
+/// without a GPU, ORT initialization, sleeps, or access to the normal profile.
+pub(super) trait SanaRunner: Send + 'static {
+    fn load_sessions(&mut self, model_dir: &Path) -> Result<(), SessionLoadError>;
+    fn release_sessions(&mut self);
+    fn infer(
+        &mut self,
+        input: &SanaInput,
+        tags: AiColorizeTags,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<AiColorizeResult>, String>;
+    fn step_counts(&self) -> (usize, usize) {
+        (0, 0)
+    }
+}
+
+struct DirectMlRunner {
+    sessions: Option<SanaSessions>,
+}
+
+impl SanaRunner for DirectMlRunner {
+    fn load_sessions(&mut self, model_dir: &Path) -> Result<(), SessionLoadError> {
+        self.sessions = Some(SanaSessions::load(model_dir)?);
+        Ok(())
+    }
+    fn release_sessions(&mut self) {
+        self.sessions = None;
+    }
+    fn infer(
+        &mut self,
+        input: &SanaInput,
+        tags: AiColorizeTags,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<AiColorizeResult>, String> {
+        self.sessions
+            .as_mut()
+            .expect("sessions loaded by worker")
+            .infer(input, tags, cancelled)
+            .map_err(|e| e.to_string())
+    }
+    fn step_counts(&self) -> (usize, usize) {
+        self.sessions.as_ref().map_or((0, 0), |s| s.last_stats())
+    }
+}
+
+pub(crate) struct SanaColorizeService {
+    shared: Arc<Shared>,
+}
+
+/// One export operation keeps sessions across all of its pages. The guard owns
+/// shared worker state, not the service owner, so it never postpones shutdown.
+#[must_use]
+pub(crate) struct ExportLease {
+    shared: Arc<Shared>,
+}
+
+impl Drop for ExportLease {
+    fn drop(&mut self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.export_leases -= 1;
+        let last = state.export_leases == 0;
+        drop(state);
+        if last {
+            self.shared.changed.notify_all();
+        }
+    }
+}
+
+impl SanaColorizeService {
+    /// Construction only spawns a worker. Runtime initialization, disk access,
+    /// and all five session loads happen after its first live request is popped.
+    /// `activity` is the App's shared LocalAiActivityLease counter in stage B.
+    pub(crate) fn new(data_dir: &Path, activity: Arc<AtomicUsize>) -> std::io::Result<Self> {
+        Self::with_runner(
+            Box::new(DirectMlRunner { sessions: None }),
+            Some(AiColorizeDiskCache::new(data_dir)),
+            activity,
+        )
+    }
+
+    fn with_runner(
+        runner: Box<dyn SanaRunner>,
+        disk: Option<AiColorizeDiskCache>,
+        activity: Arc<AtomicUsize>,
+    ) -> std::io::Result<Self> {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                admission: Admission::Closed(ClosedReason::Checking),
+                revision: 0,
+                next_id: 0,
+                display: VecDeque::new(),
+                background: VecDeque::new(),
+                active: None,
+                memory: VecDeque::new(),
+                failed: HashMap::new(),
+                sessions_wanted: true,
+                export_leases: 0,
+                shutdown: false,
+                worker_exited: false,
+            }),
+            changed: Condvar::new(),
+            disk,
+            activity,
+            diagnostic_checkpoint: Mutex::new(None),
+        });
+        let worker = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("ai-colorize-worker".into())
+            .spawn(move || {
+                // This outer guard outlives run's runner, sessions and activity
+                // lease on both normal return and unwind.
+                let _exit = WorkerExitGuard(Arc::clone(&worker));
+                run(worker, runner);
+            })?;
+        Ok(Self { shared })
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .revision
+    }
+
+    pub(crate) fn admission(&self) -> Admission {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .admission
+            .clone()
+    }
+
+    pub(crate) fn admission_snapshot(&self) -> (Admission, u64) {
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.admission.clone(), state.revision)
+    }
+
+    /// Export-worker-only. Admission is the sole owner of Checking completion;
+    /// return its kind and revision at the same queue-lock boundary. A raw
+    /// cancellation flag cannot wake a Condvar, so observe it with the same
+    /// bounded wait used by tickets. Cancellation never changes admission.
+    pub(crate) fn wait_admission_blocking(
+        &self,
+        cancel: &AtomicBool,
+    ) -> Result<(Admission, u64), WaitCancelled> {
+        self.wait_admission_with(cancel, || {})
+    }
+
+    fn wait_admission_with(
+        &self,
+        cancel: &AtomicBool,
+        mut before_wait: impl FnMut(),
+    ) -> Result<(Admission, u64), WaitCancelled> {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(WaitCancelled);
+            }
+            if state.admission != Admission::Closed(ClosedReason::Checking) {
+                return Ok((state.admission.clone(), state.revision));
+            }
+            before_wait();
+            state = self
+                .shared
+                .changed
+                .wait_timeout(state, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// Acquire before the operation's first submit. Retention becomes effective
+    /// immediately under the same mutex as the worker's release decision.
+    pub(crate) fn export_lease(&self) -> ExportLease {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.export_leases = state
+            .export_leases
+            .checked_add(1)
+            .expect("Sana export lease count exhausted");
+        ExportLease {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    pub(crate) fn install_diagnostic_checkpoint(&self, publisher: CheckpointPublisher) {
+        *self
+            .shared
+            .diagnostic_checkpoint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(publisher);
+    }
+
+    /// Publish the stop before draining queues, then request active cancellation.
+    /// Does not wait on the UI thread. pending_count()/the activity counter stay
+    /// nonzero until the worker has reached a step boundary and finished; an
+    /// off-UI barrier can use wait_idle_blocking to wait for that third phase.
+    pub(crate) fn set_admission(&self, admission: Admission) {
+        let (slots, effective, revision) = {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            // A failed DirectML load is process-lifetime terminal, regardless of
+            // an App frame that was derived just before the failure publication.
+            if matches!(
+                state.admission,
+                Admission::Closed(ClosedReason::DirectMlUnavailable(_))
+            ) || state.shutdown
+                || state.admission == admission
+            {
+                return;
+            }
+            transition(&mut state, admission)
+        };
+        publish_cancelled(slots, &effective);
+        admission_event(&effective, revision.0, revision.1);
+        self.shared.changed.notify_all();
+    }
+
+    pub(crate) fn set_sessions_wanted(&self, wanted: bool) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.sessions_wanted = wanted;
+        drop(state);
+        self.shared.changed.notify_one();
+    }
+
+    /// UI-safe best-effort lookup; never waits on a contended queue lock.
+    pub(crate) fn lookup_memory(&self, key: AiColorizeKey) -> Option<Arc<AiColorizeResult>> {
+        let result = {
+            let mut state = self.shared.state.try_lock().ok()?;
+            memory_get(&mut state, key)
+        };
+        if result.is_some() {
+            cache_event(key, "memory");
+        }
+        result
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_memory_for_test(&self, key: AiColorizeKey, result: Arc<AiColorizeResult>) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        memory_put(&mut state, key, result);
+    }
+
+    /// Worker-only: reads/decompresses a lossless WebP and publishes it to the
+    /// reuse LRU. Never call this from an egui/UI thread.
+    pub(crate) fn lookup_disk(&self, key: AiColorizeKey) -> Option<Arc<AiColorizeResult>> {
+        let result = self.shared.disk.as_ref()?.lookup(key).map(Arc::new);
+        if let Some(result) = &result {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            memory_put(&mut state, key, Arc::clone(result));
+        }
+        cache_event(key, if result.is_some() { "disk" } else { "miss" });
+        result
+    }
+
+    pub(crate) fn submit(
+        &self,
+        key: AiColorizeKey,
+        input: Arc<SanaInput>,
+        tags: AiColorizeTags,
+        priority: Priority,
+        waker: Option<Waker>,
+    ) -> AiColorizeTicket {
+        let slot = TicketSlot::new(waker);
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ticket = AiColorizeTicket {
+            slot: Arc::clone(&slot),
+            service: Arc::downgrade(&self.shared),
+            request_id: 0,
+        };
+        // Admission precedes reuse: a late worker cannot bypass a Remote stop
+        // by hitting memory, and all stopped submissions have one meaning.
+        let immediate = if !matches!(state.admission, Admission::Accepting(_)) {
+            Some(TicketState::Rejected(state.admission.clone()))
+        } else if let Some(reason) = state.failed.get(&key) {
+            Some(TicketState::Failed(reason.clone()))
+        } else {
+            memory_get(&mut state, key).map(TicketState::Ready)
+        };
+        if let Some(immediate) = immediate {
+            let memory_hit = matches!(immediate, TicketState::Ready(_));
+            drop(state);
+            slot.complete(immediate);
+            if memory_hit {
+                cache_event(key, "memory");
+            }
+            return ticket;
+        }
+        // An abandoned active request can never be revived by a later submit.
+        if let Some(active) = &mut state.active
+            && active.key == key
+            && matches!(active.stop, RunStop::Live)
+        {
+            if has_subscribers(&active.subscribers) {
+                active.subscribers.push(Arc::downgrade(&slot));
+                ticket.request_id = active.id;
+                if priority == Priority::Display {
+                    active.priority = priority;
+                }
+                return ticket;
+            }
+            active.stop = RunStop::NoSubscribers;
+        }
+        for request in &mut state.display {
+            if request.key == key && has_subscribers(&request.subscribers) {
+                request.subscribers.push(Arc::downgrade(&slot));
+                ticket.request_id = request.id;
+                return ticket;
+            }
+        }
+        if let Some(request) = state
+            .background
+            .iter_mut()
+            .find(|r| r.key == key && has_subscribers(&r.subscribers))
+        {
+            request.subscribers.push(Arc::downgrade(&slot));
+            ticket.request_id = request.id;
+            if priority == Priority::Display {
+                promote(&mut state, ticket.request_id);
+            }
+            return ticket;
+        }
+        state.next_id = state
+            .next_id
+            .checked_add(1)
+            .expect("Sana request ID exhausted");
+        ticket.request_id = state.next_id;
+        let request = Request {
+            id: ticket.request_id,
+            key,
+            input,
+            tags,
+            priority,
+            subscribers: vec![Arc::downgrade(&slot)],
+        };
+        match priority {
+            Priority::Display => state.display.push_front(request),
+            Priority::Background => state.background.push_back(request),
+        }
+        drop(state);
+        self.shared.changed.notify_one();
+        ticket
+    }
+
+    /// Includes the cancelled active request until it exits the runner. Remote
+    /// observes this count alongside the shared activity lease.
+    pub(crate) fn pending_count(&self) -> usize {
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.display.len() + state.background.len() + usize::from(state.active.is_some())
+    }
+
+    /// Off-UI barrier wait; it never holds a lock needed by a running inference.
+    pub(crate) fn wait_idle_blocking(&self, cancel: &AtomicBool) -> bool {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.active.is_some() || !state.display.is_empty() || !state.background.is_empty() {
+            if cancel.load(Ordering::Acquire) {
+                return false;
+            }
+            state = self
+                .shared
+                .changed
+                .wait_timeout(state, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        !cancel.load(Ordering::Acquire)
+    }
+
+    /// App teardown explicitly closes the worker even while export operations
+    /// retain service Arcs. Never wait for those operations or join on the UI.
+    pub(crate) fn shutdown(&self) {
+        let (slots, admission) = {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.shutdown {
+                return;
+            }
+            state.shutdown = true;
+            let (slots, admission, _) =
+                transition(&mut state, Admission::Closed(ClosedReason::Shutdown));
+            (slots, admission)
+        };
+        publish_cancelled(slots, &admission);
+        self.shared.changed.notify_all(); // No UI join; worker releases sessions itself.
+    }
+}
+
+impl Drop for SanaColorizeService {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// App state-transition fixtures use an independent slot, so the test controls
+/// the exact publication boundary without starting inference or accessing files.
+#[cfg(test)]
+pub(crate) fn test_ticket_for_test(
+    state: TicketState,
+) -> (Arc<SanaColorizeService>, AiColorizeTicket) {
+    struct IdleRunner;
+    impl SanaRunner for IdleRunner {
+        fn load_sessions(&mut self, _: &Path) -> Result<(), SessionLoadError> {
+            Ok(())
+        }
+        fn release_sessions(&mut self) {}
+        fn infer(
+            &mut self,
+            _: &SanaInput,
+            _: AiColorizeTags,
+            _: &mut dyn FnMut() -> bool,
+        ) -> Result<Option<AiColorizeResult>, String> {
+            Err("state-transition fixture does not infer".into())
+        }
+    }
+    let service = Arc::new(
+        SanaColorizeService::with_runner(Box::new(IdleRunner), None, Arc::new(AtomicUsize::new(0)))
+            .expect("test worker"),
+    );
+    service.set_admission(Admission::Accepting(PathBuf::from(
+        "ai-colorize-test-models",
+    )));
+    let slot = TicketSlot::new(None);
+    if !matches!(state, TicketState::Waiting) {
+        slot.complete(state);
+    }
+    let ticket = AiColorizeTicket {
+        slot,
+        service: Arc::downgrade(&service.shared),
+        request_id: 0,
+    };
+    (service, ticket)
+}
+
+#[cfg(test)]
+pub(crate) fn ready_for_test(
+    result: AiColorizeResult,
+) -> (Arc<SanaColorizeService>, AiColorizeTicket) {
+    test_ticket_for_test(TicketState::Ready(Arc::new(result)))
+}
+
+/// Integration fixtures hold a real active request and its queued siblings at
+/// an inference boundary, without ORT, a GPU, files, or sleeps.
+#[cfg(test)]
+pub(crate) fn gated_service_for_test() -> (
+    Arc<SanaColorizeService>,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    struct GatedRunner {
+        entered: std::sync::mpsc::Sender<()>,
+        resume: std::sync::mpsc::Receiver<()>,
+    }
+    impl SanaRunner for GatedRunner {
+        fn load_sessions(&mut self, _: &Path) -> Result<(), SessionLoadError> {
+            Ok(())
+        }
+        fn release_sessions(&mut self) {}
+        fn infer(
+            &mut self,
+            input: &SanaInput,
+            _: AiColorizeTags,
+            cancelled: &mut dyn FnMut() -> bool,
+        ) -> Result<Option<AiColorizeResult>, String> {
+            self.entered.send(()).unwrap();
+            self.resume
+                .recv_timeout(Duration::from_secs(10))
+                .expect("test inference boundary released");
+            Ok((!cancelled()).then(|| AiColorizeResult {
+                w: input.w,
+                h: input.h,
+                rgb: vec![input.luma[0]; input.w * input.h * 3],
+            }))
+        }
+    }
+    let (entered, entered_rx) = std::sync::mpsc::channel();
+    let (resume, resume_rx) = std::sync::mpsc::channel();
+    let service = SanaColorizeService::with_runner(
+        Box::new(GatedRunner {
+            entered,
+            resume: resume_rx,
+        }),
+        None,
+        Arc::new(AtomicUsize::new(0)),
+    )
+    .expect("test worker");
+    (Arc::new(service), entered_rx, resume)
+}
+
+fn promote(state: &mut State, id: u64) {
+    if let Some(index) = state.background.iter().position(|r| r.id == id) {
+        let mut request = state.background.remove(index).expect("position exists");
+        request.priority = Priority::Display;
+        state.display.push_front(request);
+    } else if let Some(active) = &mut state.active
+        && active.id == id
+    {
+        active.priority = Priority::Display;
+    }
+}
+
+type Transition = (Vec<Weak<TicketSlot>>, Admission, (u64, usize));
+
+fn transition(state: &mut State, admission: Admission) -> Transition {
+    state.admission = admission.clone(); // Reject submissions before touching work.
+    state.revision = state
+        .revision
+        .checked_add(1)
+        .expect("Sana admission revision exhausted");
+    let cancelled =
+        state.display.len() + state.background.len() + usize::from(state.active.is_some());
+    let mut slots = Vec::new();
+    for request in state.display.drain(..).chain(state.background.drain(..)) {
+        for slot in request.subscribers.iter().filter_map(Weak::upgrade) {
+            slot.publish_terminal(TicketState::Cancelled(admission.clone()));
+        }
+        slots.extend(request.subscribers);
+    }
+    if let Some(active) = &mut state.active
+        && matches!(active.stop, RunStop::Live)
+    {
+        active.stop = RunStop::Admission(admission.clone());
+    }
+    (slots, admission, (state.revision, cancelled))
+}
+
+fn publish_cancelled(slots: Vec<Weak<TicketSlot>>, admission: &Admission) {
+    for slot in slots.into_iter().filter_map(|s| s.upgrade()) {
+        // Queue transitions may already have published under the queue lock;
+        // repaint callbacks always run after that lock is released.
+        slot.publish_terminal(TicketState::Cancelled(admission.clone()));
+        slot.wake();
+    }
+}
+
+struct WorkerExitGuard(Arc<Shared>);
+
+impl Drop for WorkerExitGuard {
+    fn drop(&mut self) {
+        let admission = Admission::Closed(ClosedReason::WorkerStopped);
+        let (slots, (revision, cancelled)) = {
+            let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.shutdown = true; // A stopped worker is never restarted or reopened.
+            let (mut slots, _, stamp) = transition(&mut state, admission.clone());
+            if let Some(active) = state.active.take() {
+                // Worker exit changes admission, so cancel rather than blame the model.
+                for slot in active.subscribers.iter().filter_map(Weak::upgrade) {
+                    slot.publish_terminal(TicketState::Cancelled(admission.clone()));
+                }
+                slots.extend(active.subscribers);
+            }
+            state.worker_exited = true;
+            (slots, stamp)
+        };
+        self.0.changed.notify_all();
+        admission_event(&admission, revision, cancelled);
+        crate::logger::log(format!(
+            "[AI colorize] worker stopped (panic={})",
+            std::thread::panicking()
+        ));
+        publish_cancelled(slots, &admission);
+    }
+}
+
+fn has_subscribers(subscribers: &[Weak<TicketSlot>]) -> bool {
+    subscribers.iter().any(|slot| slot.strong_count() != 0)
+}
+
+fn memory_get(state: &mut State, key: AiColorizeKey) -> Option<Arc<AiColorizeResult>> {
+    let index = state.memory.iter().position(|(k, _)| *k == key)?;
+    let entry = state.memory.remove(index)?;
+    let result = Arc::clone(&entry.1);
+    state.memory.push_back(entry);
+    Some(result)
+}
+
+fn memory_put(state: &mut State, key: AiColorizeKey, result: Arc<AiColorizeResult>) {
+    state.memory.retain(|(k, _)| *k != key);
+    state.memory.push_back((key, result));
+    while state.memory.len() > MEMORY_CAPACITY {
+        state.memory.pop_front();
+    }
+}
+
+fn cancelled(shared: &Shared, id: u64) -> bool {
+    let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(active) = &mut state.active else {
+        return true;
+    };
+    if active.id != id || !matches!(active.stop, RunStop::Live) {
+        return true;
+    }
+    if !has_subscribers(&active.subscribers) {
+        // Latch under the same lock as submit. Coalescing can never resurrect a
+        // request after the cancellation boundary committed to abandoning it.
+        active.stop = RunStop::NoSubscribers;
+        return true;
+    }
+    false
+}
+
+fn cache_event(key: AiColorizeKey, source: &str) {
+    crate::perf::event(
+        "ai_colorize",
+        "cache",
+        Some(&key.hex()),
+        0,
+        &[("source", source.into())],
+    );
+}
+
+fn admission_event(admission: &Admission, revision: u64, cancelled: usize) {
+    crate::perf::event(
+        "ai_colorize",
+        "admission",
+        None,
+        0,
+        &[
+            ("state", format!("{admission:?}").into()),
+            ("revision", revision.into()),
+            ("cancelled", cancelled.into()),
+        ],
+    );
+}
+
+fn diagnostic_stage(stage: JobStage, inferred: bool) {
+    crate::ai::diagnostic_observation::publish(JobUpdate {
+        stage,
+        backend: inferred.then_some(DiagnosticBackend::DirectMl),
+        ..JobUpdate::default()
+    });
+}
+
+fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
+    // This is the identity of the runner's current sessions, not a separate
+    // desired path. The desired pack is owned solely by Accepting admission.
+    let mut loaded: Option<PathBuf> = None;
+    loop {
+        let (request, model_dir) = {
+            let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if loaded.as_ref().is_some_and(|model_dir| {
+                    !(state.sessions_wanted || state.export_leases > 0)
+                        || match &state.admission {
+                            Admission::Accepting(current) => current != model_dir,
+                            Admission::Closed(_) => true,
+                            Admission::Suspended(_) => false,
+                        }
+                }) {
+                    drop(state);
+                    runner.release_sessions();
+                    loaded = None;
+                    state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                }
+                if state.shutdown {
+                    return;
+                }
+                if let Some(request) = state
+                    .display
+                    .pop_front()
+                    .or_else(|| state.background.pop_front())
+                {
+                    if !has_subscribers(&request.subscribers) {
+                        shared.changed.notify_all();
+                        continue;
+                    }
+                    let Admission::Accepting(model_dir) = &state.admission else {
+                        unreachable!("only accepting admission retains queued requests");
+                    };
+                    let model_dir = model_dir.clone();
+                    state.active = Some(Active {
+                        id: request.id,
+                        key: request.key,
+                        priority: request.priority,
+                        subscribers: request.subscribers.clone(),
+                        stop: RunStop::Live,
+                    });
+                    break (request, model_dir);
+                }
+                state = shared
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let activity = crate::LocalAiActivityLease::new(Arc::clone(&shared.activity));
+        let diagnostic_cancel = Arc::new(AtomicBool::new(false));
+        let diagnostic_job = shared
+            .diagnostic_checkpoint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|publisher| {
+                publisher.begin_ai_colorize_job(
+                    request.id,
+                    [request.input.w, request.input.h],
+                    Arc::clone(&diagnostic_cancel),
+                )
+            });
+        let _diagnostic_scope = crate::ai::diagnostic_observation::enter(diagnostic_job);
+        let mut check_cancel = || {
+            let stop = cancelled(&shared, request.id);
+            diagnostic_cancel.store(stop, Ordering::Release);
+            stop
+        };
+        // No native/runtime/I/O access for an already abandoned request.
+        let mut provider_failure = None;
+        let mut model_failure = None;
+        let mut inferred = false;
+        let mut inference_ms = 0.0;
+        let result = if check_cancel() {
+            Ok(None)
+        } else if let Some(result) = shared.disk.as_ref().and_then(|d| d.lookup(request.key)) {
+            cache_event(request.key, "disk");
+            Ok(Some(result))
+        } else {
+            cache_event(request.key, "miss");
+            if loaded.is_none() {
+                diagnostic_stage(JobStage::ModelLoad, false);
+                let load_started = Instant::now();
+                let load = runner.load_sessions(&model_dir);
+                crate::perf::event(
+                    "ai_colorize",
+                    "session_load",
+                    None,
+                    0,
+                    &[
+                        ("ms", (load_started.elapsed().as_secs_f64() * 1000.0).into()),
+                        ("success", load.is_ok().into()),
+                    ],
+                );
+                match load {
+                    Ok(()) => loaded = Some(model_dir),
+                    Err(SessionLoadError::DirectMlUnavailable(reason)) => {
+                        crate::logger::log(format!(
+                            "[AI colorize] DirectML session load failed: {reason}"
+                        ));
+                        provider_failure = Some(reason);
+                    }
+                    Err(SessionLoadError::Failed(reason)) => model_failure = Some(reason),
+                }
+            }
+            if let Some(reason) = model_failure {
+                Err(reason)
+            } else if provider_failure.is_some() || check_cancel() {
+                Ok(None)
+            } else {
+                inferred = true;
+                diagnostic_stage(JobStage::Inference, true);
+                let started = Instant::now();
+                let result = runner.infer(&request.input, request.tags, &mut check_cancel);
+                inference_ms = started.elapsed().as_secs_f64() * 1000.0;
+                result
+            }
+        };
+        if inferred {
+            let (full, skipped) = runner.step_counts();
+            let priority = {
+                let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                state
+                    .active
+                    .as_ref()
+                    .map_or(request.priority, |a| a.priority)
+            };
+            crate::perf::event(
+                "ai_colorize",
+                "infer",
+                Some(&request.key.hex()),
+                0,
+                &[
+                    ("w", request.input.w.into()),
+                    ("h", request.input.h.into()),
+                    ("full_steps", full.into()),
+                    ("skipped_steps", skipped.into()),
+                    ("ms", inference_ms.into()),
+                    ("priority", priority.label().into()),
+                ],
+            );
+        }
+        diagnostic_stage(JobStage::ResultWaiting, inferred);
+        // Store before terminal publication, without holding the queue mutex.
+        // A concurrent stop is resolved below; reusable content is admission independent.
+        if let Ok(Some(result)) = &result
+            && inferred
+            && !check_cancel()
+            && let Some(disk) = &shared.disk
+        {
+            disk.store(request.key, result);
+        }
+        let (slots, terminal, admission_cancel) = {
+            let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let admission_cancel = provider_failure.map(|reason| {
+                transition(
+                    &mut state,
+                    Admission::Closed(ClosedReason::DirectMlUnavailable(reason)),
+                )
+            });
+            let (stop, slots) = {
+                let active = state
+                    .active
+                    .as_mut()
+                    .expect("single worker owns active request");
+                (
+                    std::mem::replace(&mut active.stop, RunStop::Publishing),
+                    active.subscribers.clone(),
+                )
+            };
+            let terminal = match stop {
+                RunStop::Admission(reason) => Some(TicketState::Cancelled(reason)),
+                RunStop::NoSubscribers => None,
+                RunStop::Publishing => unreachable!("one publication per request"),
+                RunStop::Live => match result {
+                    Ok(Some(result)) => {
+                        let result = Arc::new(result);
+                        memory_put(&mut state, request.key, Arc::clone(&result));
+                        Some(TicketState::Ready(result))
+                    }
+                    Ok(None) => None, // No subscribers is cancellation, never failure.
+                    Err(reason) => {
+                        crate::logger::log(format!("[AI colorize] inference failed: {reason}"));
+                        state.failed.insert(request.key, reason.clone());
+                        Some(TicketState::Failed(reason))
+                    }
+                },
+            };
+            (slots, terminal, admission_cancel)
+        };
+        if let Some((slots, admission, (revision, count))) = admission_cancel {
+            publish_cancelled(slots, &admission);
+            admission_event(&admission, revision, count);
+        }
+        let terminal_stage = match &terminal {
+            Some(TicketState::Ready(_)) => JobStage::Completed,
+            Some(TicketState::Failed(_)) => JobStage::Failed,
+            _ => {
+                diagnostic_cancel.store(true, Ordering::Release);
+                JobStage::Discarded
+            }
+        };
+        if let Some(terminal) = terminal {
+            for slot in slots.into_iter().filter_map(|s| s.upgrade()) {
+                slot.complete(terminal.clone());
+            }
+        }
+        diagnostic_stage(terminal_stage, inferred);
+        drop(activity);
+        {
+            let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.active = None;
+        }
+        shared.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod sana_colorize_service_tests;

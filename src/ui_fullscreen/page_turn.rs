@@ -2891,7 +2891,13 @@ impl App {
         pages: &[PreparedPagedPage],
         white: Option<(egui::Rect, egui::Rect)>,
     ) -> Option<SubmittedUnitReceipt> {
-        self.submit_paged_display_unit_with_flat_crop(ctx, pages, white, FlatCropPaint::WithPage)
+        self.submit_paged_display_unit_with_flat_crop(
+            ctx,
+            pages,
+            white,
+            FlatCropPaint::WithPage,
+            false,
+        )
     }
 
     pub(super) fn submit_paged_display_unit_with_flat_crop(
@@ -2900,8 +2906,16 @@ impl App {
         pages: &[PreparedPagedPage],
         white: Option<(egui::Rect, egui::Rect)>,
         flat_crop: FlatCropPaint<'_>,
+        normal_colorize_paint: bool,
     ) -> Option<SubmittedUnitReceipt> {
-        self.submit_paged_display_unit_at_crop_phase(ctx, pages, white, flat_crop, presentation_now)
+        self.submit_paged_display_unit_at_crop_phase(
+            ctx,
+            pages,
+            white,
+            flat_crop,
+            normal_colorize_paint,
+            presentation_now,
+        )
     }
 
     pub(super) fn page_turn_submission_eligible(
@@ -2928,6 +2942,7 @@ impl App {
             pages,
             white,
             FlatCropPaint::WithPage,
+            false,
             clock,
         )
     }
@@ -2938,6 +2953,7 @@ impl App {
         pages: &[PreparedPagedPage],
         white: Option<(egui::Rect, egui::Rect)>,
         mut flat_crop: FlatCropPaint<'_>,
+        normal_colorize_paint: bool,
         clock: impl FnOnce() -> Instant,
     ) -> Option<SubmittedUnitReceipt> {
         if pages.is_empty() {
@@ -2953,7 +2969,15 @@ impl App {
         // OFF does no effect clock, snapshot/inventory work, geometry projection or input diagnostics.
         if !self.settings.page_turn_animation_enabled {
             for page in pages {
-                paint_flat_page_at_crop_phase(page, &mut flat_crop);
+                paint_flat_page_at_crop_phase_then(page, &mut flat_crop, || {
+                    self.paint_ai_colorize_normal_overlay(
+                        page.occurrence.idx,
+                        &page.resource,
+                        &page.transform,
+                        &page.painter,
+                        normal_colorize_paint,
+                    )
+                });
             }
             if let Some((rect, clip)) = white {
                 paint_white_companion(&pages[0].painter, rect, clip);
@@ -2981,7 +3005,15 @@ impl App {
         if !eligible {
             self.page_turn_presentation.cancel("ineligible_view");
             for page in pages {
-                paint_flat_page_at_crop_phase(page, &mut flat_crop);
+                paint_flat_page_at_crop_phase_then(page, &mut flat_crop, || {
+                    self.paint_ai_colorize_normal_overlay(
+                        page.occurrence.idx,
+                        &page.resource,
+                        &page.transform,
+                        &page.painter,
+                        normal_colorize_paint,
+                    )
+                });
             }
             if let Some((rect, clip)) = white {
                 paint_white_companion(&pages[0].painter, rect, clip);
@@ -3383,7 +3415,15 @@ impl App {
         }
         if !curl {
             for page in &unit.pages {
-                paint_flat_page_at_crop_phase(page, &mut flat_crop);
+                paint_flat_page_at_crop_phase_then(page, &mut flat_crop, || {
+                    self.paint_ai_colorize_normal_overlay(
+                        page.occurrence.idx,
+                        &page.resource,
+                        &page.transform,
+                        &page.painter,
+                        normal_colorize_paint,
+                    )
+                });
             }
             if let Some((rect, clip)) = white {
                 paint_white_companion(&unit.pages[0].painter, rect, clip);
@@ -3619,6 +3659,16 @@ pub(super) fn paint_flat_page_at_crop_phase(
     page: &PreparedPagedPage,
     phase: &mut FlatCropPaint<'_>,
 ) {
+    paint_flat_page_at_crop_phase_then(page, phase, || {});
+}
+
+/// The ordinary page owner may paint its entry-owned colour transition after
+/// the image, before crop/UI adornments. Auxiliary painters keep the empty hook.
+pub(super) fn paint_flat_page_at_crop_phase_then(
+    page: &PreparedPagedPage,
+    phase: &mut FlatCropPaint<'_>,
+    after_image: impl FnOnce(),
+) {
     paint_image_underlay(&page.painter, page.transform.paint_quad(), &page.underlay);
     #[cfg(test)]
     crate::app::paint_record_test_support::record_selected_paint_resource(
@@ -3627,6 +3677,7 @@ pub(super) fn paint_flat_page_at_crop_phase(
     );
     page.resource
         .paint_texture(&page.transform, &page.painter, egui::Color32::WHITE);
+    after_image();
     #[cfg(all(windows, feature = "test-script"))]
     crate::test_script::record_drawn_paint(
         &page.painter,
@@ -5575,6 +5626,9 @@ mod tests {
         app.final_composite_cache.insert(
             key,
             crate::app::FinalCompositeEntry {
+                ai_colorize: Default::default(),
+                ai_colorize_fade: None,
+                has_transparency: false,
                 display_basis: final_basis,
                 canonical_dims: None,
                 source_size: pixels.size,

@@ -763,6 +763,10 @@ pub(crate) fn apply_remote_adjustment_values(
         mimageviewer_ipc::RemoteAutoMode::MangaCleanup => crate::adjustment::AutoMode::MangaCleanup,
     });
     params.colorize = crate::colorize::ColorizeParams {
+        // The remote protocol edits LUT controls only. Preserve local AI choices.
+        method: params.colorize.method,
+        ai_mix: params.colorize.ai_mix,
+        ai_tags: params.colorize.ai_tags,
         mode: match colorize.mode {
             mimageviewer_ipc::RemoteColorizeMode::Disabled => {
                 crate::colorize::ColorizeMode::Disabled
@@ -839,6 +843,34 @@ pub(crate) fn apply_remote_adjustment_values(
 #[cfg(test)]
 mod adjustment_value_tests {
     use super::*;
+
+    #[test]
+    fn ai_colorize_remote_overlay_preserves_saved_method_mix_and_tags() {
+        for method in [
+            crate::colorize::ColorizeMethod::Ai,
+            crate::colorize::ColorizeMethod::Unknown,
+        ] {
+            let mut base = crate::adjustment::AdjustParams::default();
+            base.colorize.method = method;
+            base.colorize.ai_mix = 37;
+            base.colorize.ai_tags = crate::ai::sana_colorize::tags::AiColorizeTags {
+                mood: 2,
+                time_of_day: 3,
+                lighting: 4,
+                saturation: 1,
+                palette: 5,
+            };
+            let mut values = remote_adjustment_values(&base);
+            values.brightness = 12.0;
+            values.colorize.palette = mimageviewer_ipc::RemoteColorizePalette::LegacySkin;
+            let applied = apply_remote_adjustment_values(base.clone(), &values).unwrap();
+            assert_eq!(applied.colorize.method, method);
+            assert_eq!(applied.colorize.ai_mix, base.colorize.ai_mix);
+            assert_eq!(applied.colorize.ai_tags, base.colorize.ai_tags);
+            assert_eq!(applied.brightness, 12.0);
+            assert_eq!(remote_colorize_params(&applied.colorize), values.colorize);
+        }
+    }
 
     #[test]
     fn remote_colorize_default_matches_core_default() {

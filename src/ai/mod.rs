@@ -29,6 +29,7 @@ pub(crate) mod job_item_timing;
 pub mod model_footprint;
 pub mod model_manager;
 pub mod runtime;
+pub(crate) mod sana_colorize;
 pub mod tagger;
 pub mod tensorrt_builder;
 pub mod tensorrt_installer;

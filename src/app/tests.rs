@@ -9687,6 +9687,7 @@ fn single_folder_navigation_holdover(page_idx: usize, texture: egui::TextureHand
             singleton_placement: crate::displayed_image_transform::SingletonSpreadPlacement::Center,
             layout_projection: crate::app::FsDisplayUnitLayoutProjection::Canonical,
             pages: vec![FsDisplayUnitHoldoverPage {
+                ai_applied: false,
                 crop: None,
                 fit_scale_limits:
                     crate::displayed_image_transform::FullscreenFitScaleLimits::default(),
@@ -52515,6 +52516,7 @@ mod favorite_adjustment_defaults_tests {
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let mut edits = crate::books::BakedEditSnapshot {
+            ai_colorize: None,
             params: crate::adjustment::AdjustParams::default(),
             rotation: crate::rotation_db::Rotation::None,
             conceal: None,
@@ -54545,6 +54547,7 @@ mod favorite_adjustment_defaults_tests {
             3,
             ContinuousPageTransition {
                 texture: crate::gpu_lanczos::FullscreenPaintResource::direct(first),
+                ai_applied: false,
                 items_generation: first_generation,
             },
         );
@@ -54566,6 +54569,7 @@ mod favorite_adjustment_defaults_tests {
             9,
             ContinuousPageTransition {
                 texture: crate::gpu_lanczos::FullscreenPaintResource::direct(second),
+                ai_applied: false,
                 items_generation: second_generation,
             },
         );
@@ -57778,6 +57782,7 @@ mod pipeline_cache_refactor_tests {
                     app.final_ai_cache.insert(
                         key,
                         FinalAiEntry {
+                            sana_input: None,
                             info: Default::default(),
                             diagnostic_metadata: None,
                             canonical_dims: None,
@@ -57856,6 +57861,7 @@ mod pipeline_cache_refactor_tests {
                     crate::displayed_image_transform::SingletonSpreadPlacement::Center,
                 layout_projection: crate::app::FsDisplayUnitLayoutProjection::Canonical,
                 pages: vec![FsDisplayUnitHoldoverPage {
+                    ai_applied: false,
                     crop: None,
                     fit_scale_limits:
                         crate::displayed_image_transform::FullscreenFitScaleLimits::default(),
@@ -58125,6 +58131,7 @@ mod pipeline_cache_refactor_tests {
                 bg: 0,
             },
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -58951,6 +58958,7 @@ mod pipeline_cache_refactor_tests {
         app.final_ai_pending.insert(ai_key, pending);
         final_ai_tx
             .send(FinalAiResult::Ready {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic: None,
                 canonical_dims: None,
@@ -59003,6 +59011,7 @@ mod pipeline_cache_refactor_tests {
         let (final_effect_tx, final_effect_rx) = std::sync::mpsc::channel();
         final_effect_tx
             .send(FinalCompositeResult::Ready {
+                ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
                 pixels: Arc::clone(&complete_pixels),
                 elapsed_ms: 0.0,
                 timing: FinalCompositeTiming::default(),
@@ -59012,6 +59021,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59126,6 +59136,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59211,6 +59222,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59338,6 +59350,7 @@ mod pipeline_cache_refactor_tests {
         let items_generation = app.items_generation;
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(FinalCompositeResult::Ready {
+            ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
             pixels: Arc::clone(&provisional_pixels),
             elapsed_ms: 0.0,
             timing: FinalCompositeTiming::default(),
@@ -59346,6 +59359,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59388,6 +59402,7 @@ mod pipeline_cache_refactor_tests {
         ));
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(FinalCompositeResult::Ready {
+            ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
             pixels: complete_pixels,
             elapsed_ms: 0.0,
             timing: FinalCompositeTiming::default(),
@@ -59396,6 +59411,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -62166,6 +62182,7 @@ mod pipeline_cache_refactor_tests {
         let (pending, _c) = make_fake_final_ai_pending();
         app.final_ai_pending.insert(ready_key, pending);
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
@@ -62194,6 +62211,7 @@ mod pipeline_cache_refactor_tests {
         // (3) Unknown: pending に無い key の Ready → 捨てる (cache に入らない)
         let unknown_key = mk_key(2);
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
@@ -62312,6 +62330,7 @@ mod pipeline_cache_refactor_tests {
         };
         app.retained_final_ai_orphans.insert(key, 0);
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
@@ -62372,6 +62391,7 @@ mod pipeline_cache_refactor_tests {
         let (new_pending, _cancel) = make_fake_final_ai_pending_with_job_id(2);
         app.final_ai_pending.insert(key, new_pending);
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
@@ -62438,6 +62458,7 @@ mod pipeline_cache_refactor_tests {
         app.retained_final_ai_orphans.insert(key, 0);
         app.clear_retained_final_ai_cache("test_epoch_bump");
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
@@ -64094,6 +64115,7 @@ mod pipeline_cache_refactor_tests {
         app.final_effect_pending.insert(
             effect_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -64160,6 +64182,7 @@ mod pipeline_cache_refactor_tests {
             app.final_effect_pending.insert(
                 key,
                 FinalEffectPending {
+                    ai_colorize_finish: None,
                     diagnostic: None,
                     pdf_metadata: None,
                     canonical_dims: None,
@@ -64627,6 +64650,7 @@ mod pipeline_cache_refactor_tests {
         let result = crate::final_composite::execute_final_composite(
             Arc::clone(&monochrome),
             crate::final_composite::FinalCompositePlan {
+                ai_colorize: crate::final_composite::AiColorizeStage::NotApplicable,
                 adjust_before_effect: None,
                 smart_sharpen: 0,
                 colorize: params.colorize,
@@ -66241,6 +66265,7 @@ ar{n}.png"
         app.final_ai_cache.insert(
             base_key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -66394,6 +66419,7 @@ ar{n}.png"
         app.final_effect_pending.insert(
             final_key,
             FinalEffectPending {
+                ai_colorize_finish: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -67306,6 +67332,7 @@ ar{n}.png"
         app.final_ai_cache.insert(
             ai_key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -67356,6 +67383,7 @@ ar{n}.png"
         app.final_ai_cache.insert(
             dn_key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -82325,6 +82353,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     #[test]
     fn local_ai_remote_barrier_snapshot_names_every_closed_condition() {
         let snapshot = LocalAiRemoteBarrierSnapshot {
+            sana_colorize_pending: 0,
             mounted: MountedAiRemoteBarrierSnapshot {
                 final_ai_pending: 2,
                 erase_inpaint_pending: 1,
@@ -88653,6 +88682,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     target_idx: 0,
                     previous: FsDisplayUnitHoldover {
                         pages: vec![FsDisplayUnitHoldoverPage {
+                            ai_applied: false,
                             crop: None,
                             fit_scale_limits:
                                 crate::displayed_image_transform::FullscreenFitScaleLimits::default(
@@ -89563,6 +89593,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             );
         });
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,

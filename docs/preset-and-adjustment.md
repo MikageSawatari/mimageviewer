@@ -414,6 +414,26 @@ Levels (黒点/白点/中間調) → Gamma → Brightness/Contrast → Saturatio
 `AdjustParams` の一部として含まれる。カラー化自体の初期値は OFF。有効化したときは
 `MonochromeOnly` が初期選択となる。
 
+方式は `ColorizeMethod::Lut / Ai` (既定 Lut)。AI 着色は Sana Manga Coloring v1 の DirectML INT8 を使い、
+混ぜ具合 `ai_mix` は 0〜100% (既定 100%)、`ai_tags` は雰囲気・時間帯・光・彩度・配色の 5 項目 (既定はすべて「おまかせ」)。
+同じ `ColorizeParams` として個別・標準・補正スロット・カラー化専用スロットへ保存する。方式を切り替えても他方の値を保持する。
+近モノクロの適用判定は両方式で共通。LUT のパレット・濃さ・トーン変換の設定は AI の推論には使わない。
+
+AI の入力 `SanaInput` は worker が raw → 消しゴム → 補正レイヤー → 隠蔽加工の edit 結果から一度だけ作る。
+BT.709 輝度を上下 0.5% のレベル補正で正規化し、短辺 512 / 長辺 1536 以内を基準に 32 の倍数へ面積縮小する。
+色調補正や final AI の後から作り直さず、final AI・保持 cache・PDF 復元にも同じ入力を持ち回る。
+最終段ではスマートシャープ後の下地の輝度と alpha を保ち、AI 結果の色差を混ぜ具合に応じて合成してから Creative LUT → post_filter を通す。
+混ぜ具合 0% は下地の輝度を使った白黒になる。色は AI の推定であり、作品の正しい配色の復元を保証しない。
+
+高画質モード・導入済み追加モデル・DirectML が必要。CPU だけのセッションは作らず、TensorRT 選択中も DirectML を使う。
+利用不可・推論失敗は AI 着色なしで終端し、LUT で代用しない。Remote は着色せず、方式・混ぜ具合・タグの保存値を維持する。
+表示は NonBlocking、`BakeStage::DisplayAdjust` の書き出し・編集コピー・実体化は worker で Blocking とし、
+使えなかったページは既存の完了通知へ「AI 着色なし N 件」を足す。`Edits / Ai` の出力にはカラー化を含めない。
+モデルの導入・受付・セッション寿命は [非同期設計](async-architecture.md)、表示の待ち・仕上げ・フェードは
+[表示パイプライン §2.3](display-pipeline.md#23-表示テクスチャの優先順位-決定版)、正本と検証状況は [AI 着色計画](ai-colorize-1020-plan.md)。
+
+以下のパレット・濃さ・スクリーントーン濃淡変換は LUT 方式の処理である。
+
 - 標準パレット: `Legacy4Color` / `LegacySkin`。旧疑似カラーフィルタと同じ 256-entry LUT。
 - カスタムパレット: 2〜10 個の「RGB 色 + 強さ」制御点。隣接点の平均強度から区間長を求め、
   強度比を通る二次補間で 256-entry LUT を生成する。
@@ -467,7 +487,7 @@ texel トリムの退去候補からも除外し、遠方の raw を代わりに
 ページ単位の見開きでは、読み順先頭を現在ページとして相方が前方 1 枚目に入る。新規設定の
 既定は後方 2 / 前方 3 で、表紙なしの通常見開きなら直前・直後の表示単位を両ページとも対象にできる。
 v3.7.0 への更新では旧既定の前方 2 だけを一度 3 へ移行し、保存済みの後方値は変更しない。
-先読み開始時は白黒の provisional texture を
+LUT 方式の先読み開始時は白黒の provisional texture を
 GPU upload せず、完成結果だけを upload するため、完成済みページへの移動では白黒→カラーの
 差し替えを挟まない。先読み中の同じページを表示した場合は worker を
 cancel / 再起動せず表示用へ昇格し、ページ単位表示では対象 unit が揃うまで直前の表示 unit を
@@ -493,7 +513,8 @@ texture として unit の準備完了に使える。同じ unit の source relo
 `complete=false` の到着だけでは解放せず、`complete=true` の final composite を待つ。
 連結読みでは単一の nav holdover を使わず、keep-set 内のページごとに直前の表示済み
 カラー化 texture と items 世代を保持する。PDF の再読込や AI 再合成中もそのページだけは
-旧表示を続け、`complete=true` の差し替え先を GPU 登録した後に解放する。ページが keep-set を
+旧表示を続け、`complete=true` の差し替え先を GPU 登録した後に解放する。AI 着色済みの旧素材は、新素材の着色が Pending の間は保持する
+(詳細は [表示パイプライン §2.3](display-pipeline.md#23-表示テクスチャの優先順位-決定版))。ページが keep-set を
 外れた場合は raw / final cache と同時に破棄し、表示枚数が多い場合も VRAM 上限を迂回しない。
 サムネイル自体には適用しない。
 
@@ -829,6 +850,17 @@ final composite の `params_hash` から `colorize` / `creative_lut` / `post_fil
 | `retained_final_ai_cache` | `HashMap<RetainedFinalAiKey, RetainedFinalAiEntry>` | fullscreen session をまたいで保持する final AI entry。`metadata_cache_key(idx) + edit_size + color_ai_hash + bg` で識別し、PDF retained page cache と合算した枚数 / MiB の LRU で退去。PDF display job は session close / keep-set eviction 時に最大 1 件だけ retained store 目的で完走を許可できる |
 | PDF retained page cache | `HashMap<item_key, Raster \| FinalAi>` | PDF ページ専用の保持スロット。PDF レンダリング後は `Raster`、final AI 完了後は同じスロットを `FinalAi` に昇格するため、同一ページのラスタ結果とAI結果を二重保持しない。`FinalAi` は `pixels` と `used_upscale` を保持する。容量は `retained_final_ai_cache` と同じ設定枠に合算する。`FinalAi` hit 時は raw PDF レンダリングを待たずに final composite を直接復元できる |
 | `final_composite_cache` | `HashMap<FinalCompositeKey, FinalCompositeEntry>` | edit 結果に AdjustParams の色調、final AI、スマートシャープ、カラー化、Creative LUT、post_filter を適用した通常表示用テクスチャ |
+| Sana のメモリ結果 | サービス共有の 64 件 LRU | `AiColorizeKey` → モデル寸法の RGB 結果。viewer context や表示の世代には属さない |
+| Sana のディスク結果 | `<data_dir>/cache/ai-colorize/` の可逆 WebP、上限 1 GiB | メモリと同じ内容アドレス。読み書き・容量退去・全削除は worker I/O と共通 mutex で直列化 |
+
+AI 着色の推論結果の鍵は `sampler ID + model ID + 5 タグ + SanaInput の寸法と輝度の digest`。
+混ぜ具合・色調補正・拡大モデル・post_filter・受付 revision は含まないため、これらが変わっても推論結果を再利用できる。
+表示の `FinalCompositeKey` は従来の条件に加え、方式が AI の場合だけ利用可否 `(kind, revision)` を含む。
+SanaInput を持たない final AI を AI 方式で再利用しないよう、final AI の色調/AI ハッシュには AI 方式の入力保持ビットを含める
+(カラー化の入切によらず方式が Ai の間は立てる)。タグ・混ぜ具合はこの final AI ハッシュには含めない。
+`FinalCompositeEntry.complete` は AI 着色以外の完成、`EntryAiColorize` は着色の終端を別に表す。
+Pending は ticket と色差合成前の base を持ち、仕上げは base から Creative LUT・post_filter まで作り直すので、
+edit / final AI cache の退去に依存しない。画素出力・注釈下地・3D 写真の入力は `complete && 着色が終端` を必要とする。
 
 描画時 ([display-pipeline.md](display-pipeline.md) を参照) は:
 
@@ -1126,12 +1158,20 @@ Ctrl+E とキャプチャ保存は、補正レイヤーが有効なページで�
 導入・削除予約で鍵が変わり、別contextを直接リセットしない。「使わない」の場合は導入状態を含めない。
 結果の実モデル名・注記はlive/LRU/PDF保持とともに保持し、再表示時も同じ情報を使う。
 
+AI 着色の結果は内容アドレスで失効しない。以下は表示・編集の派生 cache の無効化表であり、Sana のメモリ/ディスク結果を
+同時に消す指示ではない。編集の内容・タグが変われば別の推論鍵を使い、同じ入力に戻れば以前の結果を再利用する。
+受付の変化は final composite の revision を進めて古い Pending を stale にするが、色の結果は保持する。
+容量退去・既存のキャッシュ全削除は保存結果を削除できる。実体化の指紋は AI 方式の DisplayAdjust だけ確定した利用可否の kind を含み、
+Ready で受付確定後に着色なしとなった出力は今回の受け渡しを完了しても再利用 cache へ登録しない (見開きは片側でも該当すれば登録しない)。
+
 **これを間違えると高確率でバグる**。変更する前に必ず以下を確認:
 
 | 変更された内容 | `edit_result_cache` | `final_ai_cache` / `final_composite_cache` | `thumb_adjust_tex` | pending |
 | --- | --- | --- | --- | --- |
 | 色系パラメータ変更* (ページ個別) | 残す | 該当 idx の final cache をクリア | 該当 idx のみクリア | final AI は該当 idx をキャンセル |
 | **final 専用項目 (ポストフィルタ / シャープ化) のみ変更** (ページ個別。パネル / T キー循環 / スロット / 見開きコピー) | 残す | 該当 idx の final **composite** のみクリア (`clear_final_stage_only_caches`)。**final AI cache / pending は保持** (AI 入力不変、Codex P1/P3 2026-06-10) | 触らない (サムネ非対象、`is_color_identity` にも不参加) | final AI は触らない |
+| AI 着色のタグ・混ぜ具合のみ変更 | 残す | 該当 idx の final composite を再生成。final AI は保持。Sana の結果は内容アドレスで失効せず、タグ変更は別鍵、混ぜ具合は同じ結果を再合成 | 触らない | 該当 final-effect を取消し、entry の ticket を解放。共有推論は他の購読者がいれば継続 |
+| AI 着色の利用可否・受付変更 | 残す | AI 方式の final composite の `(kind, revision)` が変化。旧 Pending を再利用しない。Sana の結果は保持 | 触らない | サービスが受付を止め、待ち行列・実行中を既存の取消境界で終端 |
 | AI モデル変更 (ページ個別) | 残す | 該当 idx の final cache / pending / failed をクリア | 触らない (サムネ非対象) | final AI をキャンセル |
 | 消しゴム/隠蔽加工/分析モードの入出 (`post_filter_bypassed` 切替) | 残す | 該当 idx の final cache のみクリア (`input_generation` は進めない) | 触らない | final AI は該当 idx をキャンセル |
 | 保存スロット読込 → 現ページに適用 | 残す | `clear_caches_for_param_change` で差分分類 (シャープのみなら final AI 保持) | 色調が変わるときだけ該当 idx をクリア | AI 設定が変われば final AI キャンセル |

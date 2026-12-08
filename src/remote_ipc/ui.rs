@@ -1182,7 +1182,7 @@ impl crate::app::App {
             crate::logger::log(format!(
                 "remote_ipc: local playback paused on session acquire media={media} slideshow={slideshow} animations={animations} continuous_pending={continuous}"
             ));
-            let mut resume_video_upscale = self.begin_local_ai_remote_barrier();
+            let mut resume_video_upscale = self.begin_local_ai_remote_barrier(ctx);
             if let Some(previous) = self.remote_session_ui.local_ai_lease.take() {
                 resume_video_upscale |= previous.resume_video_upscale;
                 crate::logger::log(format!(

@@ -218,7 +218,7 @@ BA-1 (rect 一致による HWND 誤同定) × BA-6 (placement 三重所有) の�
 | R2c | **完了** | placement は runtime 所有、settings は seed |
 | R2d | **完了** | live-park と active 復帰の直列化を実装済み |
 | R3 | **実質完了** | active session の `window_id` を ViewportId 決定で最優先し、passive も window_id 由来 |
-| R4 | **未完** | keepalive / holdover / backstop はあるが、deferred viewport 化と single render entry 化は未実施 |
+| R4 | **未完** | keepalive / holdover / backstop はあるが、deferred viewport 化と single render entry 化は未実施。park で holdover が消える件は §10 の未解決項目 |
 | CUT | **完了** | 現行は OFF=連動 1 窓、ON=独立複数窓。pin は撤去済み |
 
 完了済みの拡張と、後続 lifecycle 整理は次のとおり。
@@ -1453,10 +1453,298 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   「独立窓として複製する」明示操作として新規設計する。
 - **R4 の実施**: ステージ状態は §9.1 だけで管理する。deferred viewport 化と
   single render entry 化を行う場合は、BA-5 と BA-7 を同時に閉じる設計として扱う。
+- **未解決: park で旧表示の保持が消える (§1.1020 段 B から、2026-12-08)**: `pause_mounted_background_work_keep_current_frame` は
+  `fs_holdover_tex` と連結読みの `continuous_page_transitions` を無条件に捨てるため、旧表示の保持は mount 中だけ効く。
+  再ラスタ化・ソースの読み直しで旧素材を保持している最中に別窓へ切り替え、新しい素材の完成前に戻ると、保持は消えている。
+  AI 着色では白黒 → フェード、LUT のカラー化など他の最終効果でも同じく旧表示が戻らない既存の挙動。リワークで park の意味
+  (どの表示用の保持を park をまたいで context に残すか) を見直すときに扱う。凍結中のため §1.1020 では変えず、割り切りとして
+  §11 の同日の記録と [AI 着色計画](ai-colorize-1020-plan.md) §6.4 に記録した (統括了承)。
 
 ---
 
 ## 11. リワーク外からの変更記録
+
+### 2026-12-08: AI 着色の共有サービス・取得画面・通常描画の所有 (§1.1020 段 B1+B2)
+
+- 状態: `fbbdf502e..2224062b5` の B1+B2 を実装担当がソース監査した記録。
+  監査開始時の HEAD は `2224062b5d8e00171eeb3cc20004e9d35c96de3f`。以下の行参照はこのコミットを指す。
+  正本は [AI 着色計画](ai-colorize-1020-plan.md) §4.4・§6.3〜6.5・§7.3・§14。
+  §2 を読み、対象差分とその所有者・兄弟経路を確認した。独立レビューの判定・設計担当の合意を代筆する記録ではない。
+  この監査では cargo・テスト・製品 exe・GPU・ネットワークを実行せず、git の変更操作もしていない。
+- 触れた範囲 (変更した箇所と、根拠として読んだ既存経路を区別する):
+  1. **共有サービスと wanted** — `src/app.rs:20127` の `sana_colorize_addon`・`sana_colorize_setup`・
+     `sana_colorize` と constructor の初期化、`src/app/sana_colorize.rs` の `SanaColorizeApp`・
+     `derive_admission` (`:200`)・`reconcile_sana_colorize_service` (`:268`) を追加した。
+     サービスは App 共通の 1 個で、mount ごとに作り直さず bundle に入れない。
+     wanted は既存 `projected_viewer_session_open_for(SourceSwapOwnership::MountedContext)` (`src/app.rs:25552`) と
+     `sana_colorize_parked_fullscreen_open` (`src/app/viewer_context_registry.rs:6214`) の論理和。
+     後者は `Slot::AtRest` の既存 bundle を `ContextRef::at_rest` (`:3218`)・`ContextRef::fullscreen_idx` (`:3231`)
+     で読むだけで、`Slot::Retiring` は数えない。AtRest を mount・更新・取消せず、新しい表示処理を起動しない。
+     `SanaColorizeService::set_sessions_wanted` (`src/ai/sana_colorize/service.rs:422`) へ導出値が変わったときだけ伝える。
+     `sessions_wanted: Option<bool>` は共有推論セッションの通知済み値で、detached の生存状態の第二の所有者ではない。
+  2. **parked の前提として読んだ経路 (無変更)** — `ViewerContextBundle` (`src/app/viewer_context_registry.rs:2315`) の
+     `fullscreen_idx`、`build_viewer_context` (`:6644`)、`with_viewer_context_state` (`:6590`)、
+     `with_window_viewer_context` / `with_window_viewer_context_state` (`:6622` 付近)、
+     `ContextAsyncOwner::terminate_on_park` (`:3059`)、`App::update_active_viewer_context` (`src/app.rs:74177`)、
+     `poll_book_composition_service` (`src/app/book_composition_runtime.rs:742`) を確認した。
+     Building の descriptor open が `fs_nav_after_pdf_enumerate` を持ち `fullscreen_idx == None` のまま Commit / AtRest となる
+     既存経路はあるが、AtRest で新たに open を始める経路ではない。次の active pass は既存の mount 後に進む。
+     wanted はこの遅延意図を独自に数えず、指定どおり AtRest の `fullscreen_idx().is_some()` だけを読む。
+     `active_detached_context_is_at_rest` による active pass の条件、gamepad 配送前の mount と close-owner 取得も変えない。
+  3. **受付時の viewport と完了通知** — `ai_colorize_stage` / `bind_ai_colorize_wake`
+     (`src/app/sana_colorize.rs:324`・`:363`) は `page_turn_destination().viewport` を受付時に Waker に固定する。
+     既存 `final_prepare_wake` (`src/app/final_prepare.rs:241`) と同じ導出で、
+     `page_turn_destination` (`src/app/viewer_context_registry.rs:13066`) 本体は無変更。
+     同 helper が読む `detached_viewer_window_id`・`viewer_chrome_surface`・`fullscreen_viewport_id`・
+     `projected_viewer_context_id` の MainEmbedded=ROOT / Fullscreen / Detached(window_id) の区別を維持する。
+     `TicketSlot::publish_terminal` / `wake` / `complete` (`src/ai/sana_colorize/service.rs:106`・`:122`・`:128`) は
+     subscriber が保持した宛先へ通知し、worker の現在の viewport や mount 中の別 context へ付け替えない。
+     `spawn_final_effect_job` (`src/app.rs:97632`)、`spawn_prepared_final_job` (`src/app/final_prepare.rs:859`)、
+     `spawn_prepared_edit_job` (`src/app/prepared_edit.rs:1493`) が計画へ wake を結び付ける。
+     viewport の生成・Focus・raise・再生成ではなく、既存 producer の完了配送への参加である。
+  4. **仕上げの producer と採用** — `prefetch_retained_paged_composites` / `prefetch_final_effects`
+     (`src/app.rs:90465`・`:90586`)、`prefetch_next_final_unit` / `prefetch_previous_final_unit`
+     (`src/app/final_prepare.rs:458`・`:779`)、`ensure_final_composite_texture_impl` (`src/app.rs:97943`) から
+     `reconcile_ai_colorize_finishes` / `reconcile_ai_colorize_previous_finishes` /
+     `reconcile_ai_colorize_finishes_for_role` (`src/app/sana_colorize.rs:567`・`:576`・`:585`) を呼ぶ。
+     producer 境界だけで当該 context の Pending と終端 ticket を照合し、既存 final-effect owner に仕上げを置く。
+     `FinishTag` / `ai_colorize_finish_matches` は同じ entry の base の `Arc::ptr_eq` で採用先を確定する。
+     `collect_final_prepare_results` / `adopt_final_prepare_results` / `poll_final_effects`
+     (`src/app.rs:96974`・`:97053`・`:96967`) は結果を運び、別 Pending・別 context に採用しない。
+     `finish_started_frame` は既存投機処理と同じ ROOT 出力フレームの予算で、そのフレームを使い切った場合には
+     `request_repaint_of(page_turn_destination().viewport)` を追加している。「追加 repaint なし」とはしない。
+     これは予算で見送った仕事の次回配送で、detached の競合を再描画で隠す仕組みではない。
+     Next の current-presented 条件、Previous 専用 producer、既存 admission・容量判定を使い、parked 観測・receipt から起動しない。
+  5. **取得画面の owner と detached 述語への接続** — `SanaSetup` / `Dialog { owner, phase }` と
+     `modal_open` / `dialog_owner_context` / `modal_owner_context` (`src/ui_dialogs/sana_colorize_addon.rs:32`・`:42`・`:54`・`:57`)
+     が導入操作を所有する。`request_sana_colorize_setup` (`:95`) は呼出元 owner を 1 回だけ保持し、
+     `depth_modal_entry_waiting_for_transition` (`src/app/depth_dialog.rs:111`) の既存の切替受付を読む。
+     同 helper の `active_detached_transition_outstanding` (`src/app.rs:69941`) の判定本体は無変更。
+     `sana_colorize_dialog_in_mounted_viewer` / `sana_colorize_dialog_on_main` /
+     `sana_colorize_independent_modal_owner` (`src/app/depth_dialog.rs:73`・`:76`・`:80`) を追加し、
+     `depth_independent_modal_owned_by` (`:101`) に Sana の owner を加えた。この独立 modal 所有判定は意図的に拡張している。
+     これを読む既存 `accept_active_detached_window_close` (`src/app/viewport_retirement.rs:32`) の close 受付は
+     同じ window の context を mount して所有を確認する。`accept_viewport_close_request` (`:88`) の retirement 配送も無変更。
+     Sana の確認画面がその owner の close を止める機能登録で、独自の close 保留・再生成・retirement 状態は足さない。
+     既存 `viewer_context_live` / `depth_dialog_owner_surface` / `depth_dialog_in_mounted_viewer` (`:13`・`:26`・`:40`) と、
+     それらが読む `active_viewer_context_id`・`detached_active_window_alive_wanted` (`src/app.rs:69928`) は無変更。
+     owner が生存する独立 viewer ならその viewer、その他は既存規則で Main へ導く。新しい症状別 fallback ではない。
+     `modal_dialog_block_reason_filtered` (`src/app.rs:25305`) へ `ai_colorize_model_setup` を追加した。
+     `any_modal_dialog_open_for_fullscreen_keys` (`:25499`) と `handle_fs_navigation_with_operation`
+     (`src/ui_fullscreen.rs:48534`) / `handle_fs_navigation_with_list_order_operation` の既存 modal 判定・入力経路の実装は変えず、
+     登録した modal として効く。`fullscreen_root_input_for_frame` (`src/ui_fullscreen.rs:36069`) の root 入力配送も無変更。
+     `common_modal_dialog_open` が読む `modal_dialog_block_reason_filtered` には Sana / MangaJaNai とも登録済み。
+     今回の追補では `document_open_modal_admission_blocked` (`src/app.rs`) に
+     `sana_colorize_independent_modal_owner().is_some()` を、既存の depth / MangaJaNai と同じ形で追加する。
+     これにより独立 viewer 所有の Sana 確認画面も既存の document-open / passive activation 受付を止める。
+     Main の modal 登録と独立 owner の modal 全段階、Running / Done / Cancelled / Error および close 後の解除を
+     headless 回帰で検査する。新しい modal 状態や独自の入力配送・close 保留は作らない。
+  6. **取得画面を描く場所・入口・後始末** — `draw_adjustment_panel` / `draw_colorize_settings`
+     (`src/ui_adjustment_panel.rs:17159`・`:10120`) は不変 availability を `draw_method` / `draw_controls` /
+     `select_ai_method` (`src/ui_sana_colorize.rs:22`・`:67`・`:6`) に渡し、未導入なら設定を書かず setup 要求だけ返す。
+     `draw_adjustment_panel` は `Some(edit_request_owner_context())`、環境設定の
+     `page_sana_colorize_addon` (`src/ui_dialogs/preferences/pages.rs:8542`) →
+     `process_sana_colorize_preferences_requests` (`src/ui_dialogs/sana_colorize_addon.rs:160`) は `None` (Main) を渡す。
+     `show_preferences_dialog` (`src/ui_dialogs/preferences.rs:3712`) の `refresh_sana_colorize_preferences`・要求処理と
+     `PreferencesState` の行を追加した。
+     `update_frame` (`src/app.rs:107541`、Sana 呼出 `:108185`) は Main が blocked でなく fullscreen が無いときだけ Main 向けに描き、
+     `render_fullscreen_viewport_with_outcome` (`src/ui_fullscreen.rs:29395`、Sana 呼出 `:32231`) は mounted viewer 向けに描く。
+     両方が同じ owner-surface helper を使う。viewport の生成・root 入力の配送・window_id の導出は変えない。
+     `eframe::App::ui` (`src/app.rs:109494`) に `poll_sana_colorize_setup` と service reconcile を登録した。
+     `show_sana_colorize_setup` / `poll_sana_colorize_setup` / `sana_colorize_setup_event` (`src/ui_dialogs/sana_colorize_addon.rs:298`・`:200`・`:283`)
+     と `SanaSetup::close` / `Drop` (`:67`・`:78`) が段階と取消を所有する。Checking / Index / Confirm / ReaddConfirm /
+     RemoveConfirm は modal、Running / Done / Cancelled / Error は非 modal。close は index を取消して owner を捨て、
+     画面の Close は addon の取消も要求する。完了は通知だけで最初の選択を再実行しない。
+     `draw_dialog` (`:343`)・`draw_preferences` (`:417`) は値だけの描画で、独自 viewport を作らない。
+     polling 中の 100ms `request_repaint_after` と worker 完了 repaint は追加しているが、取得進捗の配送であり、
+     detached の順序判定・待機 grace・retry には使わない。
+  7. **entry の snapshot と bundle** — `EntryAiColorize` / `EntryAiColorizeSnapshot` / `snapshot` と相互変換
+     (`src/app/sana_colorize.rs`) は ticket・base・計測値と UI 側の描画事実を運ぶ。
+     `prepared_edit_input` / `execute` / `adopt_prepared_edit` (`src/app/prepared_edit.rs:1146`・`:267`・`:585`) は
+     Completed 入力に不変 snapshot を渡して戻し、UI の Cell を worker で共有しない。新しい App pending は持たない。
+     `ViewerContextBundle` の `final_composite_cache`・`final_effect_pending`・`continuous_page_transitions`・`fs_holdover_tex`
+     (`src/app/viewer_context_registry.rs:2705`・`:2706`・`:2589`・`:2636`) は既存のまま。
+     `empty` (`:3761`)・`swap_viewer_context_bundle` (`:4194`)・その分解 / swap 一覧・
+     `cancel_all_context_work` (`:3633`)・`Drop for ViewerContextBundle` (`:3703`) の製品コードは無変更。
+     ticket・fade・保持の由来は各 cache entry / holdover に入り、同じ既存 bundle と移譲・退役する。
+     registry 差分は前記の read-only wanted helper と既存テスト fixture の新項目だけで、共有サービスを swap しない。
+  8. **last_drawn・描画先フレーム・fade** — `paint_ai_colorize_normal_overlay` / `ai_colorize_paint_still_displays` /
+     `take_ai_colorize_fade` / `clean_ai_colorize_fades` (`src/app/sana_colorize/fade.rs:48`・`:161`・`:192`・`:242`) を追加した。
+     Pending の `last_drawn` は実際に描いた painter の `(ViewportId, cumulative_frame_nr_for(viewport))`、
+     `last_paint` は transform / clip / Native size / UV / 後段条件と表示帯の事実を持つ。
+     ensure・offer・receipt・比較・元表示・holdover・補助描画は通常描画の証拠を書かない。
+     採用時は `page_turn_destination().viewport` とその viewport 自身の累積フレームを比較し、ROOT のフレームで代用しない。
+     同じ表示帯にある実描画の当該フレームまたは直前フレームだけを使う。これは描画事実の有効範囲で、離散入力や detached
+     lifetime を ms の時間窓で推定するものではない。375ms は演出の長さだけで、正しさを待って決める settle 時間ではない。
+     entry が旧 texture と Native output の強参照を所有し、条件が変われば fade を終了、poll 時の cleanup で解放する。
+     fade 中は描画先への repaint を追加している。アニメーション配送であり、host-lost / activation の回避 repaint ではない。
+  9. **通常描画と paint owner** — `draw_fs_image_with_initial_placement` / `submit_fs_spread_prepared` /
+     `draw_fs_spread_page` (`src/ui_fullscreen.rs:49841`・`:56092`・`:57847`) から通常の画像直後だけ hook を呼ぶ。
+     `submit_paged_display_unit` / `submit_paged_display_unit_with_flat_crop` / `submit_paged_display_unit_at_crop_phase` /
+     `paint_flat_page_at_crop_phase` / `paint_flat_page_at_crop_phase_then`
+     (`src/ui_fullscreen/page_turn.rs:2888`・`:2903`・`:2950`・`:3658`・`:3667`) に通常描画の引数と after-image hook を加えた。
+     無効 / ineligible / flat 分岐でも画像→fade→crop/UI の順で、補助・captured・curl から通常描画の事実を作らない。
+     `draw_fs_continuous_reading_with_outcome` (`src/ui_fullscreen.rs:53516`) も既存のページ描画を使う。
+     `FsLanczosCache::take_ai_colorize_output` (`src/gpu_lanczos.rs:2670`) は page / source / Native output が一致する既存 allocation を
+     cache から移譲する。`retain_owner_for_fullscreen_paint_batch` (`:150`) の既存描画バッチ所有へ強参照を渡し、
+     cache 退去後も提出済み paint が使う allocation を保持する。描画先 viewport や入力経路の別 owner は作らない。
+  10. **旧カラー・代役・周辺 consumer** — `new_material_supersedes_held` / `material_ai_colorize_applied` /
+      `final_material_supersedes_held` / `release_continuous_transition_for_final` / `select_continuous_processed_material` /
+      `passthrough_ai_colorize_result` / `same_ai_colorize_result` (`src/app/sana_colorize/materials.rs:5` 以降)
+      は素材の状態・画素 identity を一か所で扱う。
+      `set_continuous_page_transition` / `observe_continuous_page_processed_texture` /
+      `capture_final_effect_source_reload_holdover` (`src/app.rs:93845`・`:93889`・`:93915`) と
+      `capture_fs_display_unit_page` / `final_effect_source_reload_holdover_for_draw` / `fs_fit_payload_for_idx`
+      (`src/ui_fullscreen.rs:13694`・`:13758`・`:34507`) に既存の旧素材を維持 / 解放する共通述語を接続した。
+      Pending の白黒で既存カラーを上書きしないという素材採用の意味で、detached 生存 guard や blanket reset ではない。
+      `ensure_passthrough_rendition_inner` / `cached_passthrough_material` (`src/app.rs:104191`・`:104446`) は解決済み結果だけを使い、
+      `resolve_pano_source` / `ensure_pano_upload` (`:103150`・`:103652`)・`try_paint_panorama` (`src/ui_fullscreen.rs:54614`) は
+      画素 Arc の identity も照合する。既存 context の素材 owner だけを変え、window identity は変えない。
+      `exact_complete_final_composite_pixels_entry` / `ai_colorize_pixels_pending` / `ensure_final_composite_input`
+      (`src/app.rs:98305`・`:98314`・`:98241`)、`resident_final_prepare_material` (`src/app/final_prepare.rs:150`)、
+      `resident_depth_prepare_material` / `depth_current_settled` / `advance_depth_next` (`src/app/depth_view.rs:828`・`:853`・`:1550`)、
+      `depth_page_progress` / `depth_comic_bake_pending` (`src/app/depth_progress.rs:10`・`:155`)、
+      `resolve_fs_processed_payload_and_depth` / `prepare_capture_pixel_job_with_output_crop_state` / `draw_fs_ai_status`
+      (`src/ui_fullscreen.rs:14080`・`:62155`・`:60258`) は画素消費の終端待ちと表示の完成を区別する。
+      同じ素材の型付き状態で待つもので、sleep・retry・viewport 再生成で成立させない。
+      段 B 全体の指摘への修正として、`detached_continuous_frozen_pages_for_snapshot` (`src/ui_fullscreen.rs:24212` 付近) の
+      非 analysis の素材選択も `select_continuous_processed_material` へ接続する。凍結は
+      `pause_viewer_context_for_handoff` (`src/app.rs:70115` の snapshot 構築 → `:70117` の pause) で park より先に行い、
+      snapshot 内の `detached_frozen_pages_for_snapshot` (`src/app.rs:74817`) は保持中の旧カラーを同じ述語で選べる。
+      paged は既存 `CapturedPagedDisplayUnit` の live で捕捉した資源を使うため、素材の選び直しは加えない。
+      park の寿命は無変更で、`pause_mounted_background_work_keep_current_frame` は既存どおり `fs_holdover_tex` と
+      `continuous_page_transitions` を捨てる。保持中に切り替えて仕上げの前に戻ったページは白黒 → フェードとなる。
+      park をまたぐ専用の保持は作らず、凍結中の park の意味も変えない (2026-12-08 設計担当判断、段 B レビュー P1)。
+      毎フレームの `ai_colorize_display_pending` と、同じ全件の鍵計算をしていた保持の照合・代役の結果選択・通常 paint の entry 選択は、
+      `ai_colorize_entry_candidates` に共有する既存 promotion と同形の候補鍵 lookup へ接続する。非対象なら鍵の hash 前に返し、
+      対象なら hash は 1 回、bg 候補の直接 lookup と entry 自身の source size の照合だけを行う。
+      汎用 exact helper、画素の消費・入力ロード抑止の呼出しは変えず、context の状態や寿命・admission の条件も足さない。
+  11. **全 context の VRAM 会計** — `ViewerTextureCaches::add_fullscreen_textures` (`src/app/vram_accounting.rs:141`) に
+      entry の fade が持つ managed texture と Native scaled output を加えた。
+      既存 `App::viewer_texture_caches` / `App::add_fullscreen_textures` / `add_other_viewer_textures` /
+      `vram_accounting_snapshot` (`:400`・`:427`・`:354`・`:479`) と
+      `ContextRef::texture_caches` / `with_viewer_context_ref` (`src/app/viewer_context_registry.rs:3280`・`:6438`) の経路は無変更。
+      mounted と AtRest の同じ cache view を read-only で数え、TextureId の既存重複排除を使う。
+      兄弟 context を mount・evict・取消せず、fade の強参照と提出済み paint の所有に会計を合わせる変更である。
+  12. **今回のレビュー指摘に対する追補 (上記固定コミット後の作業ツリー、実行未確認)** —
+      前回追補の `viewport_registration(id).is_some()` による存在確認の正当化は撤回し、
+      `paint_ai_colorize_normal_overlay` / `take_ai_colorize_fade` (`src/app/sana_colorize/fade.rs`) の両確認を撤去する。
+      根因は `83a03c012` / `2224062b5` の `take_ai_colorize_fade` が、実描画の viewport と現在の宛先を比較する前に
+      現在宛先の frame を読んでいた順序にある。旧回帰の wrong-viewport 分岐は ROOT だけを描き、未生成の fullscreen 宛先を
+      照会していた。修正は `viewport != page_turn_destination().viewport` を先に返し、一致した実描画先の frame だけを読む。
+      描画先の登録を新しく作ったり、未知の宛先に frame=0 を与えたりはしない。
+      `last_drawn` / `last_paint` と `AiColorizeFade` は `FinalCompositeEntry` (`src/app.rs:12556`) が所有する。
+      以下の open / switch / park / close / cancel / recreate の既存境界を追い、同じ宛先の有効な描画事実を残したまま
+      登録だけが失われる通常経路は確認できなかった。close 側の消去漏れも確認できず、新たな消去処理は足さない。
+
+      | 経路と確認箇所 (今回監査時の行) | 描画事実・fade・viewport の寿命 |
+      | --- | --- |
+      | 通常描画: `src/app/sana_colorize/fade.rs::paint_ai_colorize_normal_overlay`、`src/ui_fullscreen.rs:32359`・`:32370` | ROOT または実際の child viewport callback 内だけで描画事実を記録する。ensure / offer / receipt は作らない。 |
+      | mount / switch: `src/app/viewer_context_registry.rs:4194`・`:4868`、`src/app/depth_view.rs:1076` | cache 全体を既存 bundle と swap する。presentation 変更は素材を保持するが、旧描画先と新宛先が異なれば frame を読む前に拒否する。 |
+      | park / activation: `src/app/viewer_context_registry.rs:4109`、`src/app.rs:70103`・`:70161`・`:72160`、`src/ui_fullscreen.rs:26106`・`:26230` | park は cache を保持し、同じ window ID の viewport を passive renderer へ移譲する。`fs_holdover_tex` と連結読みの transition は park で既存どおり捨てる (旧カラーの保持は mount 中だけ)。passive は非表示時も各 ROOT pass で deferred viewport を登録し、activation は既存 context を mount する。 |
+      | 通常 close / main 復帰: `src/app.rs:88582`・`:88633`・`:89238`・`:89254`、`clear_all_final_pipeline_caches_for_session_close` (`:92675`) | context 所有の final cache を全削除して描画事実と fade を捨て、Native cache も消す。兄弟 context の資源には作用しない。 |
+      | detached close / Retiring / drop: `src/app.rs:70332`、`src/app/viewer_context_registry.rs:6992`・`:6917`・`:1338`・`:5931`・`:3703` | 所有 context の close を完遂してから Retiring を withdraw / drop する。bundle の field drop が残る entry と managed texture / Native Arc を解放する。viewport の terminal retirement (`src/app.rs:4185`) は既存 owner のまま。 |
+      | 初期 open の cancel: `src/app.rs:69687` | Preparing の lease に属する producer を取り消して Closing にする。通常 content の初描画前なので有効な `last_drawn` はまだ無い。 |
+      | recreate / embedded 復帰: `src/ui_fullscreen.rs:34984`・`:35033`・`:32359`・`:34948`、`src/app.rs:75991` | fullscreen の再生成は generation を進める。window ID が同じ detached の再生成は同じ pass に再 show する。embedded 復帰は先に ROOT へ描いてから旧 viewport を隠す。host-lost は HWND を捨てるだけで再生成しない。 |
+      | egui GC / 資源会計: `vendor/egui/src/context.rs:3550`、`src/app/vram_accounting.rs:167`・`:354` | 子 viewport は親 pass で未使用なら GC されるが、通常の passive 登録は続く。fade の managed texture と Native output は所有中の context の会計に入り、cache clear / bundle drop でその強参照がなくなる。 |
+
+      ROOT の実描画後に未生成の fullscreen 宛先へ切り替える回帰は、描画先不一致によって frame query 前に拒否する。
+      一方、描画事実を手で未登録 ID に書き換えたり、担当 renderer を省いて同一 ID を GC させたりする人工回帰は撤回する。
+      このように製品の寿命を飛ばした状態を、存在確認を残す根拠にはしない。
+      `promote_ai_colorize_for_display_at` / `ai_colorize_completion_events_at` / `ai_colorize_display_unit_pages` /
+      `reconcile_ai_colorize_finishes_for_role` (`src/app/sana_colorize.rs`) は現在表示 unit を基準に計時し、
+      unit から外れた entry の `display_requested_at` の Cell 値を捨てる。戻ったらその表示要求から新しく計時する。
+      これは計測値の寿命を実際の表示要求に合わせる処理で、ticket / pixels の reset・cancel や finish の受付条件にはしない。
+      当該 mounted context だけを処理し、parked context の計時・ticket・cache は触らない。
+- 変えないもの: detached の HWND 同定、rect 捕捉、host_lost / recreate、viewport の生成・退役・Focus・F12・park / resume、
+  placement の保存・同期、root / gamepad / キー / pointer の配送、context の mount / swap / close の所有者。
+  前記の「modal 所有への登録」「wanted の AtRest 読取り」「通常画像の after-image 描画・宛先への通知」は追加 / 変更した範囲であり、
+  それらまで「viewport / detached に一切触れていない」とは表現しない。
+- 実装担当の判断: 窓の症状に応じて条件を増やす変更ではなく、共有推論と viewer 固有素材の所有を分け、
+  要求時の宛先・採用元 base・実描画の事実をその所有境界で運ぶ構造的追加と判断する。§2 の各規則との関係は次のとおり。
+  (1) `find_visible_thread_window_matching_rect*` に条件・閾値・再試行を足さない。
+  (2) geometry から host_lost / viewport 再生成を起動しない。
+  (3) App へ新しい detached 用 bool / Option は足さない。共有機能 owner 3 個、Sana 内の共有セッション通知値とフレーム予算、
+  entry 内の ticket / fade / snapshot はそれぞれ機能・素材の所有で、detached lifecycle の重複表現ではない。
+  (4) placement の保存先・同期先・既定サイズ拒否を追加しない。
+  (5) service / ticket / base / destination / 実描画フレームを直接照合し、debounce / grace / settle / 物理キー level proxy は足さない。
+  375ms の演出と 100ms の取得進捗更新は前述の用途だけで、競合を吸収する時間窓ではない。
+  (6) 実機で新症状を観測していないので、実機症状に対する推測パッチは行わない。
+  (7) AI 着色計画の B1+B2 の機能登録・素材所有・消費側に範囲を限り、detached リワークの機構をついでに修理しない。
+  (8) 既存 detached テストを削除・弱体化しない。対象差分の既存 fixture には新項目の初期値を補うだけで、assertion の撤去はない。
+  素材 identity / owner / 実描画条件の検証は追加しているが、誤採用を作る境界で必要な不変条件であり、
+  窓の症状を guard・delay・retry・追加 repaint・reset・silent fallback で隠す条件ではない。
+- 回帰 (追加・更新ソースを確認、成功の記録ではない):
+  `ai_colorize_wanted_keeps_other_at_rest_fullscreen_after_one_viewer_closes` と
+  `ai_colorize_observation_preserves_parked_sibling_ticket_pixels_and_cache` (`src/app/sana_colorize/metrics_tests.rs:142`・`:179`) は
+  wanted と兄弟の ticket / pixels / cache の不変を検査する。
+  `ai_colorize_fade_uses_destination_viewport_frames_and_rejects_other_viewport_paint`、
+  `ai_colorize_fade_take_and_cleanup_do_not_mutate_parked_sibling`、
+  `ai_colorize_pending_actual_single_and_spread_draw_record_normal_paint`、
+  `ai_colorize_fade_vram_counts_old_managed_and_native_allocations_until_cleanup`
+  (`src/app/sana_colorize/fade/tests.rs:240`・`:422`・`:465`・`:372`) は viewport のフレーム・実描画・兄弟・所有資源を検査する。
+  `ai_colorize_finish_adoption_fades_only_the_page_actually_drawn_and_still_displayed` と
+  `ai_colorize_changed_base_rejects_old_ready_without_gpu_publication` (`src/app/sana_colorize/tests.rs:321`・`:367`) は採用境界を検査する。
+  `ai_colorize_setup_request_opens_without_mutating_saved_colorize`、`ai_colorize_setup_completion_does_not_select_method`、
+  `ai_colorize_setup_running_and_terminal_phases_are_nonmodal`、`ai_colorize_setup_close_cancels_only_index_request`
+  (`src/ui_dialogs/sana_colorize_addon.rs:622`・`:649`・`:670`・`:691`) は選択と導入操作・後始末の分離を検査する。
+  `ai_colorize_download_small_viewport_actions_are_visible_and_clickable` (`:504`) は小画面 100% / 200% の操作行を検査する。
+  snapshot fixture は `ai_colorize_panel_light` / `ai_colorize_panel_dark` / `ai_colorize_unavailable_dark`
+  (`src/ui_adjustment_panel.rs:10471`) と `ai_colorize_download_small_light` / `ai_colorize_preferences_dark`
+  (`src/ui_dialogs/sana_colorize_addon.rs:568`) の 5 枚。PNG の生成・目視・比較は共有 runner に残る。
+  `src/app/tests.rs` の既存 `final_ai_results_deferred_until_detached_context_is_mounted` と registry の既存回帰も保持した。
+  今回追補の fixture は製品と同じ `show_viewport_immediate` と headless renderer の登録を使う形へ変更した。
+  人工的な未登録 / GC 状態を使う旧 `ai_colorize_fade_missing_or_retired_destination_never_queries_its_frame` は撤回し、
+  `ai_colorize_fade_checks_destination_before_reading_its_frame` (`src/app/sana_colorize/fade/tests.rs`) に置換する。
+  ROOT を実描画してから未生成の fullscreen 宛先へ切り替え、描画先の不一致だけで frame query 前に拒否することを検査する。
+  同ファイルの `ai_colorize_fade_accepts_current_and_previous_destination_frame` は同じ宛先の当該 / 直前 frame を採用することを検査する。
+  `ai_colorize_fade_context_close_releases_owned_resources_without_changing_sibling` は通常 close と context retire の双方で、
+  所有 entry の描画事実・fade・旧 texture・Native 強参照・VRAM が解放され、兄弟の描画事実・cache・資源は変わらないことを
+  texture metadata・Native 弱参照・会計と照合する。新たな close-side の製品コード変更を正当化するテストではなく、既存の所有寿命の回帰である。
+  `src/ui_dialogs/sana_colorize_addon.rs` の追補は Main の common modal 登録と独立 owner の全 modal phase、
+  Running / Done / Cancelled / Error と close 後の document-open 受付の解除を検査する。
+  `ai_colorize_display_wait_is_discarded_when_finishing_after_leaving_page` /
+  `ai_colorize_display_wait_restarts_at_return_to_display_unit` (`src/app/sana_colorize/tests.rs`) は離脱・再表示の計時を検査する。
+  `ai_colorize_parked_ready_ticket_survives_lru_eviction_and_finishes_on_remount` (同ファイル) は実際の mount / park 後に
+  ticket を Ready にし、共有メモリ LRU の 64 件を押し出してから resume の producer / adoption を通す。
+  退避した A の結果採用と、兄弟 B の cache の画素 Arc / texture が変わらないことを検査する。これらもすべて未実行。
+  自動検証・viewer_context_audit・実機の結果はこの記録では主張せず、設計担当の runner と独立レビューへ引き継ぐ。
+- 合意: 設計担当 ClaudeCode と独立レビュー (GPT-6.1 Sol / xhigh、実装担当とは別の会話) の双方が、上の 1〜12 と段 B レビュー後の追補
+  (凍結画像の素材選択、viewer_context_audit の許可リスト) について、症状パッチではなく構造的な修正であることに合意した。
+  - 設計担当 (12 か所とも `fbbdf502e..3de4f05fd` の差分と該当コードを読んで判断した。いずれも guard・delay・retry・症状を隠す
+    追加 repaint・一括 reset・silent fallback・App の detached 用 bool/Option ではない):
+    1. wanted は `Slot::AtRest` の `fullscreen_idx` を読むだけで Retiring を数えず、サービスへは値の変化時だけ伝える。共有推論の要否を
+       既存の context 状態から導く構造で、detached の生存を別に持たない。
+    2. registry の製品コードの差分は読み取り専用の `sana_colorize_parked_fullscreen_open` だけ (他は既存テストの fixture の項目)。
+       app.rs の変更 54 関数に mount・park・activation・`terminate_on_park`・`update_active_viewer_context` は無い。
+    3. `bind_ai_colorize_wake` は既存 `final_prepare_wake` と同じ `page_turn_destination().viewport` を受付時に固定し、
+       完了は service がその宛先だけへ `request_repaint_of` する。完了配送への参加で、宛先の付け替えや再生成はしない。
+    4. 仕上げは producer 境界で既存の final-effect owner に置き、`FinishTag` の base `Arc::ptr_eq` で採用先を確定する。
+       予算で見送ったときの repaint は見送った仕事の次回配送で、detached の競合を隠すものではない。
+    5. 取得画面の登録 4 か所 (modal 一覧・document-open 受付・独立 modal 所有・Main 描画条件) は MangaJaNai と同じ形で
+       既存の判定に owner を足しただけで、判定本体・close 受付・retirement は変えていない。
+    6. 描く場所は depth・MangaJaNai と並ぶ既存の mounted viewer 向けの位置で、渡された ctx に描く。取得中の 100ms の再描画は
+       depth・MangaJaNai の取得画面と同じ進捗配送で、detached の順序判定には使わない。
+    7. snapshot は不変の値の写しで、worker から戻ると同じ context の cache の entry へ戻す。bundle の swap 一覧・取消・`Drop` は無変更。
+    8・12. fade は宛先 viewport の比較を frame の照会より先に行い、一致した実描画先の frame だけを読む。存在確認の guard を持たない。
+       取り出した旧 entry は直後の新 entry の登録で置き換わり、描画事実・fade・資源は所有 context の cache と一緒に消える。
+    9. 白黒の描画事実を書くフックは通常描画の経路にだけ `normal_colorize_paint = true` が渡り、補助の経路は false で何も書かない。
+       記録する viewport は実際に描いた painter のもの。Native 出力は cache から取り出して fade が単独で所有し、既存の描画バッチの
+       強参照で提出済みの描画まで保つ。
+    10. 保持の開始 (`set_continuous_page_transition`) と解放 (`observe_continuous_page_processed_texture`、source reload holdover の
+        target ready) が同じ述語 `final_material_supersedes_held` を使い、印 `ai_applied` は既存の保持の型に 1 項目足しただけ。
+        凍結画像の素材選択も同じ述語へ接続した。新しい保持の状態は作らない。
+    11. VRAM 会計は既存の context ごとの cache を数えるループの中で、その entry の fade の texture と Native 出力を足すだけで、
+        走査する範囲と数える context は変えていない。
+    park で保持が消える件は、park の意味を変えない割り切りとして §10 の未解決項目へ送った (統括了承)。
+  - 段 B 全体の独立レビュー (`759792471`、REVISE): 12 項目すべて「AGREE: structural, not a symptom patch」。例えば
+    12:「宛先比較を frame query より先に行う修正であり、存在確認 guard・代替 frame・再生成を追加していません。」
+    4:「producer 境界と既存 pending owner を使い、採用元 base を照合し、repaint はフレーム予算後の配送に限定しています。」
+    「§11 の『無変更』とする範囲は差分と一致し、記録から漏れた追加の detached／viewport 変更は見つかりません。」
+    指摘 (P1 凍結画像の素材選択、P1 park をまたぐ保持、P2 毎フレームの全件走査) は `3de4f05fd` で対応・記録した。
+  - 確認レビュー (`3de4f05fd`、ACCEPT、指摘なし):「凍結画像の素材選択 — snapshot の素材採用を既存の共通述語へ揃える変更で、
+    park の寿命や viewport 制御を変更していません。」「監査の許可リスト — AtRest を読む既存 query の署名だけを登録し、
+    監査条件を包括的に緩めていません。」「前回の12項目の構造判定に変更はありません。」
 
 ### 2026-12-07: native 動画の待ちの取り消しを停止に揃える (§1.1010)
 

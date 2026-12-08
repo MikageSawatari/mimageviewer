@@ -1,0 +1,845 @@
+//! Sana INT8 DirectML pack contract and GUI-owned, asynchronous lifecycle.
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+
+use crate::addon::{
+    AddonEvent, AddonKind, AddonOperation, FileKind, InstallProgress, ModelIndex, PackVerification,
+};
+
+pub const MODEL_ID: &str = "sana-colorize-v1-int8-dml";
+pub const LICENSE: &str = "Apache-2.0";
+pub const REMOVE_PENDING: &str = "REMOVE_PENDING";
+const KIND: AddonKind = AddonKind::SanaColorize;
+const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024 - 1;
+const MAX_TOTAL_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+pub const MODEL_FILES: [&str; 7] = [
+    "encode.onnx",
+    "encode.onnx.data",
+    "head.onnx",
+    "blocks.onnx",
+    "out.onnx",
+    "decode.onnx",
+    "decode.onnx.data",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Graph {
+    Encode,
+    Head,
+    Blocks,
+    Out,
+    Decode,
+}
+impl Graph {
+    pub const ALL: [Self; 5] = [
+        Self::Encode,
+        Self::Head,
+        Self::Blocks,
+        Self::Out,
+        Self::Decode,
+    ];
+    pub fn filename(self) -> &'static str {
+        match self {
+            Self::Encode => "encode.onnx",
+            Self::Head => "head.onnx",
+            Self::Blocks => "blocks.onnx",
+            Self::Out => "out.onnx",
+            Self::Decode => "decode.onnx",
+        }
+    }
+}
+
+pub fn addon_root() -> PathBuf {
+    crate::data_dir::get().join("addons").join("sana-colorize")
+}
+pub fn validate_index(index: &ModelIndex) -> Result<(), String> {
+    if index.schema != 1 || index.model_id != MODEL_ID {
+        return Err("Unsupported Sana Colorize index identity".into());
+    }
+    if index.files.len() != 9 {
+        return Err("Sana Colorize requires seven model files, LICENSE and NOTICE".into());
+    }
+    let mut names = HashSet::new();
+    let mut total = 0u64;
+    for file in &index.files {
+        crate::addon::validate_name_for_kind(KIND, &file.name)?;
+        crate::addon::validate_hash_for_kind(KIND, &file.sha256)?;
+        let expected = if MODEL_FILES.contains(&file.name.as_str()) {
+            FileKind::Model
+        } else if file.name == "LICENSE" {
+            FileKind::License
+        } else if file.name == "NOTICE" {
+            FileKind::Notice
+        } else {
+            return Err("Unexpected Sana Colorize filename".into());
+        };
+        if !names.insert(file.name.to_ascii_lowercase())
+            || file.kind != expected
+            || !file.parts.is_empty()
+            || file.license != LICENSE
+            || file.bytes == 0
+            || file.bytes > MAX_FILE_BYTES
+        {
+            return Err(
+                "Invalid Sana Colorize file kind, duplicate, parts, license or size".into(),
+            );
+        }
+        total = total
+            .checked_add(file.bytes)
+            .ok_or("Sana Colorize size overflow")?;
+    }
+    if total > MAX_TOTAL_BYTES {
+        return Err("Sana Colorize pack is too large".into());
+    }
+    Ok(())
+}
+
+/// Immutable paths from one verified pack. Cloning a snapshot never performs I/O.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledModels {
+    pub model_id: String,
+    pub bytes: u64,
+    root: PathBuf,
+}
+impl InstalledModels {
+    pub fn path(&self, graph: Graph) -> PathBuf {
+        self.root.join(graph.filename())
+    }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallationState {
+    Checking,
+    Installed(InstalledModels),
+    Missing,
+    RemovalPending,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub generation: u64,
+    pub state: InstallationState,
+}
+impl Snapshot {
+    #[cfg(test)]
+    pub(crate) fn installed_for_test(generation: u64) -> Self {
+        Self {
+            generation,
+            state: InstallationState::Installed(InstalledModels {
+                model_id: MODEL_ID.into(),
+                bytes: 0,
+                root: PathBuf::from("ai-colorize-test-models"),
+            }),
+        }
+    }
+
+    pub fn path(&self, graph: Graph) -> Option<PathBuf> {
+        match &self.state {
+            InstallationState::Installed(models) => Some(models.path(graph)),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone)]
+pub struct SnapshotSource {
+    shared: Arc<(Mutex<Arc<Snapshot>>, Condvar)>,
+    demand: mpsc::SyncSender<()>,
+    repaint: Arc<Mutex<Option<egui::Context>>>,
+}
+impl SnapshotSource {
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.shared
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    pub fn request_scan(&self) {
+        let _ = self.demand.try_send(());
+        if let Some(ctx) = self
+            .repaint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            ctx.request_repaint();
+        }
+    }
+    /// Worker only. UI keeps polling the owner and never waits for the startup scan.
+    pub fn wait_ready(&self, cancel: &AtomicBool) -> Option<Arc<Snapshot>> {
+        self.request_scan();
+        let (lock, changed) = &*self.shared;
+        let mut snapshot = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while matches!(snapshot.state, InstallationState::Checking) {
+            if cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            snapshot = changed
+                .wait_timeout(snapshot, std::time::Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        (!cancel.load(Ordering::Acquire)).then(|| snapshot.clone())
+    }
+}
+
+fn scan(
+    root: &Path,
+    cancel: &AtomicBool,
+    verification: PackVerification,
+) -> Result<InstallationState, String> {
+    match crate::addon::scan_pack(KIND, root, cancel, verification)? {
+        None => Ok(InstallationState::Missing),
+        Some((index, pack)) => Ok(InstallationState::Installed(InstalledModels {
+            model_id: index.model_id,
+            bytes: index.files.iter().map(|f| f.bytes).sum(),
+            root: pack,
+        })),
+    }
+}
+fn marker(root: &Path) -> Result<PathBuf, String> {
+    let path = root.join(REMOVE_PENDING);
+    crate::addon::reject_links_for_kind(KIND, &path)?;
+    Ok(path)
+}
+fn remove_file(path: &Path) -> Result<(), String> {
+    crate::addon::reject_links_for_kind(KIND, path)?;
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Remove Sana Colorize file: {e}")),
+    }
+}
+fn startup(root: &Path) -> Result<InstallationState, String> {
+    let pending = marker(root)?;
+    if !pending
+        .try_exists()
+        .map_err(|e| format!("Check Sana Colorize removal: {e}"))?
+    {
+        return Ok(
+            scan(root, &AtomicBool::new(false), PackVerification::FileSizes).unwrap_or_else(
+                |message| {
+                    crate::logger::log(format!(
+                        "[Sana Colorize addon] Startup pack check: {message}"
+                    ));
+                    InstallationState::Missing
+                },
+            ),
+        );
+    }
+    for name in ["active.json", "active.json.tmp"] {
+        remove_file(&root.join(name))?;
+    }
+    for name in ["packs", "downloads"] {
+        crate::addon::remove_tree(KIND, &root.join(name))?;
+    }
+    remove_file(&pending)?;
+    Ok(InstallationState::Missing)
+}
+fn reserve_removal(root: &Path) -> Result<InstallationState, String> {
+    let pending = marker(root)?;
+    std::fs::create_dir_all(root).map_err(|e| format!("Create Sana Colorize directory: {e}"))?;
+    std::fs::write(pending, b"1\n").map_err(|e| format!("Reserve Sana Colorize removal: {e}"))?;
+    Ok(InstallationState::RemovalPending)
+}
+fn readd(root: &Path, cancel: &AtomicBool) -> Result<InstallationState, String> {
+    remove_file(&marker(root)?)?;
+    scan(root, cancel, PackVerification::Sha256)
+}
+#[derive(Clone, Copy)]
+enum Task {
+    Startup,
+    Scan,
+    Install,
+    ReserveRemoval,
+    Readd,
+}
+enum Message {
+    Progress(InstallProgress),
+    Complete(InstallationState, AddonEvent),
+}
+struct Running {
+    task: Task,
+    rx: mpsc::Receiver<Message>,
+    cancel: Arc<AtomicBool>,
+}
+enum Worker {
+    Unstarted,
+    Idle,
+    Running(Running),
+}
+
+/// One GUI owner and at most one worker. Removal is reserved for the next startup.
+pub struct SanaColorizeAddon {
+    root: PathBuf,
+    source: SnapshotSource,
+    demand_rx: mpsc::Receiver<()>,
+    worker: Worker,
+    progress: InstallProgress,
+    #[cfg(test)]
+    _test_root: Option<tempfile::TempDir>,
+}
+impl Default for SanaColorizeAddon {
+    fn default() -> Self {
+        #[cfg(not(test))]
+        {
+            Self::new(addon_root())
+        }
+        #[cfg(test)]
+        {
+            let root = tempfile::tempdir().expect("Sana addon test root");
+            let mut owner = Self::new(root.path().join("sana-colorize"));
+            owner._test_root = Some(root);
+            owner
+        }
+    }
+}
+impl SanaColorizeAddon {
+    #[cfg(test)]
+    pub(crate) fn set_state_for_test(&mut self, state: InstallationState) {
+        self.publish(state);
+    }
+
+    /// Queue a startup receipt through the real poll path without starting an
+    /// installer, scanning files, or accessing the network.
+    #[cfg(test)]
+    pub(crate) fn queue_completion_for_test(&mut self, state: InstallationState) {
+        assert!(!matches!(self.worker, Worker::Running(_)));
+        assert!(matches!(self.snapshot().state, InstallationState::Checking));
+        let (tx, rx) = mpsc::channel();
+        tx.send(Message::Complete(state, AddonEvent::StatusChanged))
+            .unwrap();
+        self.worker = Worker::Running(Running {
+            task: Task::Startup,
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+    }
+
+    pub fn new(root: PathBuf) -> Self {
+        let (demand, demand_rx) = mpsc::sync_channel(1);
+        Self {
+            root,
+            source: SnapshotSource {
+                shared: Arc::new((
+                    Mutex::new(Arc::new(Snapshot {
+                        generation: 0,
+                        state: InstallationState::Checking,
+                    })),
+                    Condvar::new(),
+                )),
+                demand,
+                repaint: Default::default(),
+            },
+            demand_rx,
+            worker: Worker::Unstarted,
+            progress: InstallProgress::Idle,
+            #[cfg(test)]
+            _test_root: None,
+        }
+    }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.source.snapshot()
+    }
+    pub fn snapshot_source(&self) -> SnapshotSource {
+        self.source.clone()
+    }
+    pub fn set_repaint_context(&self, ctx: &egui::Context) {
+        *self
+            .source
+            .repaint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(ctx.clone());
+    }
+    pub fn progress(&self) -> &InstallProgress {
+        &self.progress
+    }
+    pub fn is_busy(&self) -> bool {
+        !matches!(self.worker, Worker::Idle)
+    }
+    pub fn operation(&self) -> AddonOperation {
+        match &self.worker {
+            Worker::Running(r) => match r.task {
+                Task::Install if r.cancel.load(Ordering::Relaxed) => AddonOperation::Cancelling,
+                Task::Install => AddonOperation::Installing,
+                Task::ReserveRemoval => AddonOperation::Removing,
+                _ => AddonOperation::None,
+            },
+            _ => AddonOperation::None,
+        }
+    }
+    fn publish(&mut self, state: InstallationState) {
+        let mut current = self
+            .source
+            .shared
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if current.state != state {
+            *current = Arc::new(Snapshot {
+                generation: current.generation + 1,
+                state,
+            });
+        }
+        self.source.shared.1.notify_all();
+    }
+    pub fn request_scan(&mut self) -> Result<(), String> {
+        if !matches!(self.snapshot().state, InstallationState::Checking) {
+            return Ok(());
+        }
+        let result = match self.worker {
+            Worker::Unstarted => self.start(Task::Startup),
+            Worker::Idle => self.start(Task::Scan),
+            Worker::Running(_) => Ok(()),
+        };
+        if result.is_err() {
+            self.publish(InstallationState::Missing);
+        }
+        result
+    }
+    fn ensure_idle(&self) -> Result<(), String> {
+        if matches!(self.worker, Worker::Idle) {
+            Ok(())
+        } else {
+            Err("Sana Colorize addon worker is busy".into())
+        }
+    }
+    pub fn rescan(&mut self) -> Result<(), String> {
+        self.ensure_idle()?;
+        if matches!(self.snapshot().state, InstallationState::RemovalPending) {
+            return Ok(());
+        }
+        self.start(Task::Scan)?;
+        self.publish(InstallationState::Checking);
+        Ok(())
+    }
+    pub fn start_install(&mut self) -> Result<(), String> {
+        self.ensure_idle()?;
+        let task = match self.snapshot().state {
+            InstallationState::RemovalPending => Task::Readd,
+            InstallationState::Missing => Task::Install,
+            InstallationState::Installed(_) => return Ok(()),
+            InstallationState::Checking => {
+                return Err("Sana Colorize verification is not complete".into());
+            }
+        };
+        self.start(task)?;
+        if matches!(task, Task::Readd) {
+            self.publish(InstallationState::Checking);
+        }
+        Ok(())
+    }
+    pub fn start_remove(&mut self) -> Result<(), String> {
+        self.ensure_idle()?;
+        self.start(Task::ReserveRemoval)?;
+        self.publish(InstallationState::RemovalPending);
+        Ok(())
+    }
+    pub fn cancel(&mut self) {
+        if let Worker::Running(r) = &self.worker {
+            if matches!(r.task, Task::Install) {
+                r.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    fn start(&mut self, task: Task) -> Result<(), String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let root = self.root.clone();
+        let source = self.source.clone();
+        let (tx, rx) = mpsc::sync_channel(8);
+        std::thread::Builder::new()
+            .name("sana-colorize-addon".into())
+            .spawn(move || {
+                let progress = |value| {
+                    let _ = tx.send(Message::Progress(value));
+                    if let Some(ctx) = source
+                        .repaint
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                    {
+                        ctx.request_repaint();
+                    }
+                };
+                let (state, event) = run_task(task, &root, &worker_cancel, &progress);
+                let _ = tx.send(Message::Complete(state, event));
+                if let Some(ctx) = source
+                    .repaint
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                {
+                    ctx.request_repaint();
+                }
+            })
+            .map_err(|e| format!("Start Sana Colorize worker: {e}"))?;
+        self.worker = Worker::Running(Running { task, rx, cancel });
+        if matches!(task, Task::Install) {
+            self.progress = InstallProgress::FetchingIndex;
+        }
+        Ok(())
+    }
+    fn apply_message(&mut self, message: Message) -> Option<AddonEvent> {
+        match message {
+            Message::Progress(value) => {
+                self.progress = value;
+                None
+            }
+            Message::Complete(state, event) => {
+                self.worker = Worker::Idle;
+                self.progress = InstallProgress::Idle;
+                self.publish(state);
+                Some(event)
+            }
+        }
+    }
+    pub fn poll(&mut self) -> Option<AddonEvent> {
+        if self.demand_rx.try_recv().is_ok() || matches!(self.worker, Worker::Unstarted) {
+            if let Err(message) = self.request_scan() {
+                self.worker = Worker::Idle;
+                return Some(log_error(message));
+            }
+        }
+        for _ in 0..16 {
+            let Worker::Running(running) = &self.worker else {
+                return None;
+            };
+            let result = running.rx.try_recv();
+            match result {
+                Ok(message) => {
+                    if let Some(event) = self.apply_message(message) {
+                        return Some(event);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let state = if matches!(running.task, Task::Startup | Task::ReserveRemoval) {
+                        InstallationState::RemovalPending
+                    } else {
+                        InstallationState::Missing
+                    };
+                    self.worker = Worker::Idle;
+                    self.progress = InstallProgress::Idle;
+                    self.publish(state);
+                    return Some(log_error(
+                        "Sana Colorize worker stopped unexpectedly".into(),
+                    ));
+                }
+            }
+        }
+        None
+    }
+}
+impl Drop for SanaColorizeAddon {
+    fn drop(&mut self) {
+        if let Worker::Running(running) = &self.worker {
+            running.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+fn log_error(message: String) -> AddonEvent {
+    crate::logger::log(format!("[Sana Colorize addon] {message}"));
+    AddonEvent::Error { message }
+}
+fn run_task(
+    task: Task,
+    root: &Path,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(InstallProgress),
+) -> (InstallationState, AddonEvent) {
+    let result = match task {
+        Task::Startup => startup(root),
+        Task::Scan => scan(root, cancel, PackVerification::Sha256),
+        Task::ReserveRemoval => reserve_removal(root),
+        Task::Readd => readd(root, cancel),
+        Task::Install => crate::addon::install_with_progress_for_kind(
+            KIND,
+            root,
+            &KIND.base_url(),
+            cancel,
+            progress,
+        )
+        .and_then(|_| scan(root, &AtomicBool::new(false), PackVerification::Sha256)),
+    };
+    match result {
+        Ok(state) => {
+            let event = match task {
+                Task::Install | Task::Readd if matches!(state, InstallationState::Installed(_)) => {
+                    AddonEvent::Installed {
+                        model_id: MODEL_ID.into(),
+                    }
+                }
+                Task::ReserveRemoval => AddonEvent::Removed,
+                _ => AddonEvent::StatusChanged,
+            };
+            (state, event)
+        }
+        Err(message) => {
+            let state = if matches!(task, Task::Startup | Task::ReserveRemoval) {
+                InstallationState::RemovalPending
+            } else {
+                InstallationState::Missing
+            };
+            let event = if message == KIND.cancelled() {
+                AddonEvent::Cancelled
+            } else {
+                log_error(message)
+            };
+            (state, event)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::addon::{ModelFile, ModelPart};
+    use sha2::{Digest, Sha256};
+    fn fixture() -> (ModelIndex, Vec<Vec<u8>>) {
+        let files: Vec<_> = MODEL_FILES
+            .into_iter()
+            .map(|name| (name, FileKind::Model))
+            .chain([("LICENSE", FileKind::License), ("NOTICE", FileKind::Notice)])
+            .collect();
+        let bodies: Vec<_> = files
+            .iter()
+            .map(|(name, _)| format!("fake {name}").into_bytes())
+            .collect();
+        (
+            ModelIndex {
+                schema: 1,
+                model_id: MODEL_ID.into(),
+                files: files
+                    .iter()
+                    .zip(&bodies)
+                    .map(|((name, kind), body)| ModelFile {
+                        name: (*name).into(),
+                        kind: *kind,
+                        bytes: body.len() as u64,
+                        sha256: format!("{:x}", Sha256::digest(body)),
+                        license: LICENSE.into(),
+                        parts: vec![],
+                    })
+                    .collect(),
+            },
+            bodies,
+        )
+    }
+    fn write_pack(root: &Path) -> (ModelIndex, PathBuf) {
+        let (index, bodies) = fixture();
+        let pack = root.join("packs").join(MODEL_ID);
+        std::fs::create_dir_all(&pack).unwrap();
+        for (file, body) in index.files.iter().zip(bodies) {
+            std::fs::write(pack.join(&file.name), body).unwrap();
+        }
+        std::fs::write(
+            pack.join(KIND.index_name()),
+            serde_json::to_vec(&index).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(pack.join("INSTALL_OK"), b"1\n").unwrap();
+        std::fs::write(
+            root.join("active.json"),
+            serde_json::to_vec(&serde_json::json!({"schema":1,"model_id":MODEL_ID})).unwrap(),
+        )
+        .unwrap();
+        (index, pack)
+    }
+    #[test]
+    fn index_rejects_identity_names_kinds_parts_license_hash_and_limits() {
+        let (index, _) = fixture();
+        validate_index(&index).unwrap();
+        let mut variants = vec![];
+        let mut c = index.clone();
+        c.schema = 2;
+        variants.push(c);
+        let mut c = index.clone();
+        c.model_id = "other".into();
+        variants.push(c);
+        let mut c = index.clone();
+        c.files.pop();
+        variants.push(c);
+        let mut c = index.clone();
+        let mut extra = c.files[0].clone();
+        extra.name = "extra.onnx".into();
+        c.files.push(extra);
+        variants.push(c);
+        let mut c = index.clone();
+        c.files[0].name = "../encode.onnx".into();
+        variants.push(c);
+        let mut c = index.clone();
+        c.files[0].name = "ENCODE.ONNX".into();
+        variants.push(c);
+        let mut c = index.clone();
+        c.files[1] = c.files[0].clone();
+        variants.push(c);
+        let mut c = index.clone();
+        c.files[0].kind = FileKind::License;
+        variants.push(c);
+        let mut c = index.clone();
+        c.files[0].license = "MIT".into();
+        variants.push(c);
+        let mut c = index.clone();
+        c.files[0].sha256 = "00".into();
+        variants.push(c);
+        let mut c = index.clone();
+        c.files[0].bytes = 0;
+        variants.push(c);
+        let mut c = index.clone();
+        c.files[0].bytes = MAX_FILE_BYTES + 1;
+        variants.push(c);
+        let mut c = index.clone();
+        c.files[0].bytes = MAX_FILE_BYTES;
+        c.files[1].bytes = MAX_FILE_BYTES;
+        variants.push(c);
+        let mut c = index.clone();
+        c.files[0].parts.push(ModelPart {
+            name: "a.part".into(),
+            bytes: 1,
+            sha256: "0".repeat(64),
+        });
+        variants.push(c);
+        for c in variants {
+            assert!(validate_index(&c).is_err(), "{c:?}");
+        }
+    }
+    #[test]
+    fn startup_checks_sizes_readd_checks_hashes_and_removal_waits_for_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sana");
+        let (index, pack) = write_pack(&root);
+        let cancel = AtomicBool::new(false);
+        assert!(matches!(
+            startup(&root).unwrap(),
+            InstallationState::Installed(_)
+        ));
+        let model = pack.join("encode.onnx");
+        std::fs::write(&model, vec![b'x'; index.files[0].bytes as usize]).unwrap();
+        assert!(matches!(
+            startup(&root).unwrap(),
+            InstallationState::Installed(_)
+        ));
+        assert!(scan(&root, &cancel, PackVerification::Sha256).is_err());
+        reserve_removal(&root).unwrap();
+        assert!(model.exists());
+        assert!(readd(&root, &cancel).is_err());
+        assert!(!root.join(REMOVE_PENDING).exists());
+        reserve_removal(&root).unwrap();
+        let sibling = dir.path().join("other");
+        std::fs::write(&sibling, b"keep").unwrap();
+        assert_eq!(startup(&root).unwrap(), InstallationState::Missing);
+        assert!(!pack.exists());
+        assert_eq!(std::fs::read(sibling).unwrap(), b"keep");
+    }
+    #[test]
+    fn startup_rejects_missing_sentinel_and_size_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (index, pack) = write_pack(dir.path());
+        std::fs::write(pack.join(&index.files[0].name), b"x").unwrap();
+        assert_eq!(startup(dir.path()).unwrap(), InstallationState::Missing);
+        std::fs::remove_file(pack.join("INSTALL_OK")).unwrap();
+        assert_eq!(startup(dir.path()).unwrap(), InstallationState::Missing);
+    }
+    fn wait(owner: &mut SanaColorizeAddon) -> AddonEvent {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        if let Some(event) = owner.poll() {
+            return event;
+        }
+        loop {
+            let Worker::Running(running) = &owner.worker else {
+                panic!("Sana addon worker is not running");
+            };
+            let message = running
+                .rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("Sana addon worker did not complete");
+            if let Some(event) = owner.apply_message(message) {
+                return event;
+            }
+        }
+    }
+    #[test]
+    fn owner_publishes_immutable_snapshots_and_keeps_removal_exclusive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, pack) = write_pack(dir.path());
+        let mut owner = SanaColorizeAddon::new(dir.path().to_owned());
+        let initial = owner.snapshot();
+        assert_eq!(initial.state, InstallationState::Checking);
+        assert!(matches!(wait(&mut owner), AddonEvent::StatusChanged));
+        let installed = owner.snapshot();
+        assert!(matches!(installed.state, InstallationState::Installed(_)));
+        assert_eq!(initial.state, InstallationState::Checking);
+        owner.request_scan().unwrap();
+        assert!(!owner.is_busy());
+        assert!(Arc::ptr_eq(&installed, &owner.snapshot()));
+        owner.start_remove().unwrap();
+        assert_eq!(owner.snapshot().state, InstallationState::RemovalPending);
+        assert!(owner.start_install().is_err());
+        assert!(owner.rescan().is_err());
+        assert!(matches!(installed.state, InstallationState::Installed(_)));
+        assert!(matches!(wait(&mut owner), AddonEvent::Removed));
+        assert!(pack.exists());
+        owner.start_install().unwrap();
+        assert_eq!(owner.snapshot().state, InstallationState::Checking);
+        assert!(matches!(wait(&mut owner), AddonEvent::Installed { .. }));
+        assert!(matches!(
+            owner.snapshot().state,
+            InstallationState::Installed(_)
+        ));
+        assert!(!dir.path().join(REMOVE_PENDING).exists());
+        assert!(owner.snapshot().generation > installed.generation);
+    }
+    #[test]
+    fn verification_reads_every_model_license_and_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let (index, pack) = write_pack(dir.path());
+        let (_, bodies) = fixture();
+        let cancel = AtomicBool::new(false);
+        for (file, body) in index.files.iter().zip(bodies) {
+            let path = pack.join(&file.name);
+            std::fs::write(&path, vec![b'x'; body.len()]).unwrap();
+            assert!(matches!(
+                startup(dir.path()).unwrap(),
+                InstallationState::Installed(_)
+            ));
+            assert!(
+                scan(dir.path(), &cancel, PackVerification::Sha256).is_err(),
+                "{} hash",
+                file.name
+            );
+            std::fs::write(&path, body).unwrap();
+        }
+        reserve_removal(dir.path()).unwrap();
+        assert!(matches!(
+            scan(dir.path(), &cancel, PackVerification::Sha256).unwrap(),
+            InstallationState::Installed(_)
+        ));
+        assert!(dir.path().join(REMOVE_PENDING).exists());
+    }
+    #[test]
+    fn worker_readiness_wait_observes_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = SanaColorizeAddon::new(dir.path().to_owned());
+        assert!(
+            owner
+                .snapshot_source()
+                .wait_ready(&AtomicBool::new(true))
+                .is_none()
+        );
+    }
+    #[test]
+    fn generic_owner_cannot_remove_sana_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        write_pack(dir.path());
+        let mut owner = crate::addon::ModelAddon::new_for_kind(KIND, dir.path().to_owned());
+        assert!(owner.start_remove().is_err());
+        assert!(dir.path().join("active.json").exists());
+    }
+}

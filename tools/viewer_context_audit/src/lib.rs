@@ -396,6 +396,10 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     // resources each at-rest or retiring bundle owns; no mount, swap or window ownership change.
     // Recorded in docs/detached-rework-plan.md "§1.969"; independent implementation review ACCEPT.
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn invalidate_ai_size_limit_in_parked_contexts (& mut self)",
+    // 1.1020: the shared AI-colorize service reads whether any at-rest bundle has a fullscreen
+    // index (Retiring excluded) to decide whether its sessions are wanted; read-only, no mount,
+    // swap or window ownership change. Recorded in docs/detached-rework-plan.md "§1.1020 段 B1+B2".
+    "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn sana_colorize_parked_fullscreen_open (& self) -> bool",
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn with_viewer_context_ref < R > (& self , id : ViewerContextId , f : impl FnOnce (ContextRef < '_ >) -> R ,) -> Option < R >",
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn bind_window (& mut self , id : ViewerContextId , window_id : u64 ,) -> Result < () , BindError >",
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn unbind_window (& mut self , window_id : u64) -> Option < ViewerContextId >",

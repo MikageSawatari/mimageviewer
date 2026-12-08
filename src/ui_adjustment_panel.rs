@@ -10122,6 +10122,8 @@ fn draw_colorize_settings(
     params: &mut AdjustParams,
     slots: &mut crate::colorize::ColorizePresetSlots,
     read_only_params: bool,
+    availability: &crate::final_composite::AiColorizeAvailability,
+    setup_requested: &mut bool,
 ) -> (bool, bool, bool) {
     use crate::colorize::{ColorizeControlPoint, ColorizeMode, ColorizePalette, ToneDensityMethod};
 
@@ -10150,10 +10152,7 @@ fn draw_colorize_settings(
             .unwrap_or(ColorizeMode::MonochromeOnly);
 
         let mut enabled = params.colorize.is_enabled();
-        if ui
-            .checkbox(&mut enabled, "モノクロ画像を階調カラー化")
-            .changed()
-        {
+        if ui.checkbox(&mut enabled, "カラー化を有効にする").changed() {
             params.colorize.mode = if enabled {
                 restore_mode
             } else {
@@ -10199,6 +10198,23 @@ fn draw_colorize_settings(
                 dragging |= dragged;
             }
 
+            ui.add_space(8.0);
+            *setup_requested |= crate::ui_sana_colorize::draw_method(
+                ui,
+                &mut params.colorize,
+                availability,
+                &mut changed,
+            );
+            if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+                crate::ui_sana_colorize::draw_controls(
+                    ui,
+                    &mut params.colorize,
+                    availability,
+                    &mut changed,
+                    &mut dragging,
+                );
+                return;
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label("濃さを整える");
@@ -10451,6 +10467,118 @@ fn draw_colorize_settings(
     (changed, dragging, settings_changed)
 }
 
+#[cfg(test)]
+mod ai_colorize_snapshot_tests {
+    use super::*;
+
+    /// The real colorize tab, with fixed values and no App, worker or model IO.
+    fn draw_ai_colorize_panel_fixture(
+        ui: &mut egui::Ui,
+        kind: crate::final_composite::AiColorizeAvailabilityKind,
+        customized: bool,
+    ) {
+        let mut params = AdjustParams::default();
+        params.colorize.mode = crate::colorize::ColorizeMode::MonochromeOnly;
+        params.colorize.method = crate::colorize::ColorizeMethod::Ai;
+        if customized {
+            params.colorize.ai_mix = 63;
+            params.colorize.ai_tags = crate::ai::sana_colorize::tags::AiColorizeTags {
+                mood: 7,
+                time_of_day: 4,
+                lighting: 8,
+                saturation: 3,
+                palette: 3,
+            };
+        }
+        let mut slots = crate::colorize::ColorizePresetSlots::default();
+        let availability = crate::final_composite::AiColorizeAvailability { kind, revision: 1 };
+        let mut setup_requested = false;
+        assert_eq!(
+            draw_colorize_settings(
+                ui,
+                &mut params,
+                &mut slots,
+                false,
+                &availability,
+                &mut setup_requested,
+            ),
+            (false, false, false)
+        );
+        assert!(!setup_requested);
+    }
+
+    mod gpu_tests {
+        use super::*;
+        use crate::final_composite::AiColorizeAvailabilityKind;
+        use crate::os_theme::ResolvedTheme;
+        use egui_kittest::kittest::Queryable;
+
+        #[test]
+        fn ai_colorize_panel_snapshot_light_and_dark() {
+            let mut snapshots = egui_kittest::SnapshotResults::default();
+            for (theme, customized, name) in [
+                (ResolvedTheme::Light, false, "ai_colorize_panel_light"),
+                (ResolvedTheme::Dark, true, "ai_colorize_panel_dark"),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(|ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                    })
+                    .with_size(egui::vec2(320.0, 600.0))
+                    .build_ui(move |ui| {
+                        // The harness applies its default (dark) theme after context setup,
+                        // so the theme is applied inside the frame (as in the collection snapshots).
+                        let ctx = ui.ctx().clone();
+                        crate::os_theme::apply_resolved(&ctx, theme);
+                        draw_ai_colorize_panel_fixture(
+                            ui,
+                            AiColorizeAvailabilityKind::Ready,
+                            customized,
+                        );
+                    });
+                harness.run();
+                assert_eq!(
+                    harness.ctx.global_style().visuals.dark_mode,
+                    theme == ResolvedTheme::Dark
+                );
+                for label in ["雰囲気", "時間帯", "光", "彩度", "配色"] {
+                    harness.get_by_label(label);
+                }
+                assert_eq!(
+                    harness
+                        .get_all_by_role(egui::accesskit::Role::ComboBox)
+                        .count(),
+                    5
+                );
+                harness.get_by_label("AI 着色の混ぜ具合");
+                harness.snapshot(name);
+                snapshots.extend(harness.take_snapshot_results());
+            }
+            snapshots.unwrap();
+        }
+
+        #[test]
+        fn ai_colorize_panel_unavailable_snapshot_dark() {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::os_theme::apply_resolved(ctx, ResolvedTheme::Dark);
+                })
+                .with_size(egui::vec2(320.0, 600.0))
+                .build_ui(|ui| {
+                    draw_ai_colorize_panel_fixture(
+                        ui,
+                        AiColorizeAvailabilityKind::ModeRestricted,
+                        true,
+                    );
+                });
+            harness.run();
+            harness.get_by_label("AI 着色は高画質モードで動きます。保存済みの設定は保持します。");
+            harness.snapshot("ai_colorize_unavailable_dark");
+        }
+    }
+}
+
 /// Display proofing lives outside AdjustParams and its page-edit result.
 fn draw_cvd_sim_controls(
     ui: &mut egui::Ui,
@@ -10511,6 +10639,8 @@ fn draw_sliders(
     manga_result: Option<crate::ai::upscale_selection::AiResultInfo>,
     manga_engine_hint: bool,
     manga_engine_preferences_requested: &mut bool,
+    ai_colorize_availability: &crate::final_composite::AiColorizeAvailability,
+    sana_setup_requested: &mut bool,
 ) -> (bool, bool, bool) {
     let mut changed = false;
     let mut dragging = false;
@@ -10907,7 +11037,14 @@ fn draw_sliders(
     }
 
     if *settings_tab == crate::settings::AdjustmentSettingsTab::Colorize {
-        let colorize_result = draw_colorize_settings(ui, params, colorize_slots, read_only_params);
+        let colorize_result = draw_colorize_settings(
+            ui,
+            params,
+            colorize_slots,
+            read_only_params,
+            ai_colorize_availability,
+            sana_setup_requested,
+        );
         changed |= colorize_result.0;
         dragging |= colorize_result.1;
         settings_changed |= colorize_result.2;
@@ -17588,6 +17725,8 @@ impl App {
 
         let mut manga_request = None;
         let mut manga_engine_preferences_requested = false;
+        let ai_colorize_availability = self.ai_colorize_availability();
+        let mut sana_setup_requested = false;
         let manga_engine_hint = crate::ui_mangajanai::trt_engine_hint_visible(
             self.settings.ai_backend.as_deref(),
             &self.mangajanai_addon.snapshot().state,
@@ -17758,6 +17897,8 @@ impl App {
                             manga_result,
                             manga_engine_hint,
                             &mut manga_engine_preferences_requested,
+                            &ai_colorize_availability,
+                            &mut sana_setup_requested,
                         );
 
                         // ── 全タブ共通操作 ──
@@ -17867,6 +18008,9 @@ impl App {
         }
         if manga_engine_preferences_requested {
             self.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::MangaAddon);
+        }
+        if sana_setup_requested {
+            self.request_sana_colorize_setup(ui.ctx(), Some(self.edit_request_owner_context()));
         }
         // モアレ抑制の強さ等の settings_changed は drag_stopped の release フレームでだけ立つ。
         // `was_dragging` まで除外するとその最終値を失うため、現在ドラッグ中かだけを見る。

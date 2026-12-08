@@ -570,6 +570,15 @@ pub(crate) fn spawn(
                 CacheMaintTask::DeleteAll => {
                     let report = crate::catalog::delete_all_cache_under_delete(&cache_dir);
                     catalog_error = report.error_message();
+                    // Sana results are rebuildable data under the same cache
+                    // root. Keep all traversal/deletion on this I/O worker.
+                    if let Err(error) = crate::ai::sana_colorize::disk::clear_at_cache_dir(&cache_dir) {
+                        crate::logger::log(&error);
+                        catalog_error = Some(match catalog_error {
+                            Some(previous) => format!("{previous}; {error}"),
+                            None => error,
+                        });
+                    }
                     // 通常経路: open 済みインスタンスがあれば clear_all (DELETE + VACUUM)。
                     // 失敗 / インスタンス None なら fallback で DB ファイルを物理削除する
                     // (Codex P2: DB 壊れ / ロックで「全削除」しても残らないように)。
@@ -884,6 +893,7 @@ mod tests {
                     bg: 0,
                 },
                 crate::app::RetainedFinalAiEntry {
+                    sana_input: None,
                     info: Default::default(),
                     canonical_dims: None,
                     pixels: std::sync::Arc::clone(&pixels),

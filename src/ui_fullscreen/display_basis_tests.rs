@@ -206,6 +206,7 @@ fn install_complete(
         app.final_ai_cache.insert(
             key,
             crate::app::FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims,

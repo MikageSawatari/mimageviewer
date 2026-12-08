@@ -59,6 +59,11 @@ enum PipelineDebugStageWork {
         note: String,
         pixels: Arc<egui::ColorImage>,
     },
+    AiColorizeResult {
+        name: String,
+        note: String,
+        result: Arc<crate::ai::sana_colorize::AiColorizeResult>,
+    },
     Adjustment {
         name: String,
         note: String,
@@ -274,7 +279,47 @@ impl App {
         self.add_erase_stages(idx, &mut page);
         self.add_local_adjust_stages(idx, &mut page);
         self.add_conceal_stages(idx, &mut page);
+        self.add_ai_colorize_stages(idx, &mut page);
         page
+    }
+
+    fn add_ai_colorize_stages(&self, idx: usize, page: &mut PipelineDebugPageWork) {
+        use crate::app::sana_colorize::EntryAiColorize;
+        let mut entries = self
+            .final_composite_cache
+            .iter()
+            .filter(|(key, _)| key.edit_key.idx == idx)
+            .collect::<Vec<_>>();
+        entries.sort_by_key(|(key, _)| (key.params_hash, key.bg));
+        if entries.is_empty() {
+            page.push_missing("79_ai_colorize", "final composite entry is not available");
+        }
+        for (number, (key, entry)) in entries.into_iter().enumerate() {
+            let state = match &entry.ai_colorize {
+                EntryAiColorize::NotApplicable => "not applicable".to_string(),
+                EntryAiColorize::Applied(result) => {
+                    page.stages.push(PipelineDebugStageWork::AiColorizeResult {
+                        name: format!("79_ai_colorize_{number:02}"),
+                        note: "applied Sana result at model resolution; final luminance comes from the base".into(),
+                        result: Arc::clone(result),
+                    });
+                    "applied".to_string()
+                }
+                EntryAiColorize::Pending { .. } => "pending".to_string(),
+                EntryAiColorize::Skipped(availability) => {
+                    format!("unavailable: {:?}", availability.kind)
+                }
+                EntryAiColorize::Failed(reason) => format!("failed: {reason}"),
+            };
+            page.push_image(
+                &format!("80_final_composite_{number:02}"),
+                &format!(
+                    "final composite key={key:?}; ai_colorize={state}; complete={}",
+                    entry.complete
+                ),
+                Arc::clone(&entry.pixels),
+            );
+        }
     }
 
     fn add_raw_stage(&self, idx: usize, page: &mut PipelineDebugPageWork) {
@@ -805,6 +850,19 @@ fn run_pipeline_debug_export(
                         missing: false,
                     }
                 }
+                PipelineDebugStageWork::AiColorizeResult { name, note, result } => {
+                    let output = egui::ColorImage::from_rgb([result.w, result.h], &result.rgb);
+                    let file = format!("{name}.png");
+                    save_color_image_png(&output, &page_dir.join(&file))?;
+                    written_count += 1;
+                    SavedStage {
+                        name,
+                        file: Some(format!("{}/{}", page.dir_name, file)),
+                        size: Some(output.size),
+                        note,
+                        missing: false,
+                    }
+                }
                 PipelineDebugStageWork::Adjustment {
                     name,
                     note,
@@ -813,11 +871,12 @@ fn run_pipeline_debug_export(
                     include_post_filter,
                 } => {
                     let adjusted = crate::adjustment::apply_adjustments_fast(&source, &params);
-                    let colorized = if include_post_filter && params.colorize.is_enabled() {
-                        crate::colorize::apply(&adjusted, &params.colorize)
-                    } else {
-                        adjusted
-                    };
+                    let colorized =
+                        if include_post_filter && debug_uses_lut_colorize(&params.colorize) {
+                            crate::colorize::apply(&adjusted, &params.colorize)
+                        } else {
+                            adjusted
+                        };
                     let output = if include_post_filter
                         && params.post_filter != crate::adjustment::PostFilter::None
                     {
@@ -852,7 +911,7 @@ fn run_pipeline_debug_export(
                         source
                     };
                     let adjusted = crate::adjustment::apply_adjustments_fast(&source, &params);
-                    let colorized = if params.colorize.is_enabled() {
+                    let colorized = if debug_uses_lut_colorize(&params.colorize) {
                         crate::colorize::apply(&adjusted, &params.colorize)
                     } else {
                         adjusted
@@ -1020,6 +1079,10 @@ fn run_pipeline_debug_export(
     })
 }
 
+fn debug_uses_lut_colorize(params: &crate::colorize::ColorizeParams) -> bool {
+    params.is_enabled() && params.method != crate::colorize::ColorizeMethod::Ai
+}
+
 fn save_color_image_png(img: &egui::ColorImage, path: &Path) -> Result<(), String> {
     let [w, h] = img.size;
     if w == 0 || h == 0 {
@@ -1058,6 +1121,20 @@ fn unix_ms_now() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_colorize_debug_recomposition_does_not_apply_lut_for_ai_method() {
+        let mut params = crate::colorize::ColorizeParams::default();
+        params.mode = crate::colorize::ColorizeMode::AllImages;
+        params.method = crate::colorize::ColorizeMethod::Ai;
+        assert!(!debug_uses_lut_colorize(&params));
+        params.method = crate::colorize::ColorizeMethod::Lut;
+        assert!(debug_uses_lut_colorize(&params));
+        params.method = crate::colorize::ColorizeMethod::Unknown;
+        assert!(debug_uses_lut_colorize(&params));
+        params.mode = crate::colorize::ColorizeMode::Disabled;
+        assert!(!debug_uses_lut_colorize(&params));
+    }
 
     #[test]
     fn mask_to_color_image_uses_black_and_white() {

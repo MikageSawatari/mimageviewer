@@ -1911,6 +1911,32 @@ fn start_materialize_launch_worker(
     owner_hwnd: Option<isize>,
     local_ai_activity: crate::app::LocalAiActivityLease,
 ) -> Result<ExternalMaterializePending, String> {
+    // Stack members resolve their actual params on the worker; retain the operation's service
+    // before the first page rather than acquiring and returning a guard for every materialize.
+    let page_service = |page: &crate::materializer::PageEditContext| {
+        (page.stage.includes_display_adjust()
+            && (page.load_page_params_from_db
+                || page.params.colorize.method == crate::colorize::ColorizeMethod::Ai))
+            .then(|| {
+                page.ai_materials
+                    .as_ref()
+                    .and_then(|materials| materials.sana.clone())
+            })
+            .flatten()
+    };
+    let ai_colorize_service =
+        operation
+            .targets
+            .iter()
+            .find_map(|target| match target.page_edits.as_ref()? {
+                crate::materializer::MaterializePageEdits::Single(page) => page_service(page),
+                crate::materializer::MaterializePageEdits::Spread { left, right } => {
+                    page_service(left).or_else(|| page_service(right))
+                }
+            });
+    let ai_colorize_lease = ai_colorize_service
+        .as_ref()
+        .map(|service| service.export_lease());
     let target_count = operation.target_count();
     let progress = Arc::new(MaterializeProgress::new(target_count));
     let progress_worker = Arc::clone(&progress);
@@ -1923,6 +1949,7 @@ fn start_materialize_launch_worker(
         .name("external-tool-materialize".to_string())
         .spawn(move || {
             let _local_ai_activity = local_ai_activity;
+            let _ai_colorize_lease = ai_colorize_lease;
             let completion = run_materialize_launch_operation(
                 operation,
                 &mut session,
@@ -3910,6 +3937,7 @@ mod tests {
             failures: Vec::new(),
             refreshes: Vec::new(),
             ai_notes: crate::ai::upscale_selection::AiNoteCounts {
+                ai_colorize_skipped: 0,
                 base_upscale: 2,
                 no_upscale: 1,
             },

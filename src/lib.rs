@@ -121,12 +121,14 @@ pub(crate) mod feedback;
 pub(crate) mod main_drop_target;
 pub mod mangajanai_addon;
 pub mod mangajanai_trt_addon;
+pub mod sana_colorize_addon;
 pub mod tag_dictionary;
 pub mod tagger_addon;
 pub mod transcript_db;
 pub(crate) mod transcript_display;
 pub(crate) mod transcript_display_cache;
 pub(crate) mod transcript_panel;
+pub mod ui_sana_colorize;
 #[doc(hidden)]
 pub use feedback::draw_ai_failure_feedback_snapshot_fixture;
 #[cfg(windows)]

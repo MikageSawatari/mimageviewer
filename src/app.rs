@@ -885,6 +885,8 @@ pub(crate) use viewer_context_registry::ViewerContextId;
 use viewer_context_registry::{BuildOutcome, ContextRef, RetireError, ViewerContextRegistry};
 pub(crate) mod comic_fonts;
 pub(crate) mod final_prepare;
+pub(crate) mod sana_colorize;
+use sana_colorize::{EntryAiColorize, FinishTag, SanaColorizeApp, same_ai_colorize_result};
 mod final_prepare_budget;
 mod final_prepare_cpu;
 mod mask_detect;
@@ -8462,6 +8464,11 @@ fn hash_adjust_color_ai_params(
         params.auto_mode.map(|mode| format!("{mode:?}")).hash(h);
         params.upscale_model.hash(h);
         params.denoise_model.hash(h);
+        // The Sana-input bit is fed only for AI colorize, so LUT/no-colorize keys keep
+        // the established stream (`mangajanai_hash_compatibility_and_availability_invalidation`).
+        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+            true.hash(h);
+        }
         ai_feature_mode.hash(h);
         size_limits.hash(h);
         // Overlay-independent settings do not consume the addon snapshot.
@@ -11306,6 +11313,7 @@ pub(crate) struct RetainedFinalAiKey {
 #[derive(Clone)]
 pub(crate) struct FinalAiEntry {
     pub(crate) diagnostic_metadata: Option<JobMetadata>,
+    pub(crate) sana_input: sana_colorize::SanaInputHandle,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) source_size: [usize; 2],
     pub(crate) pixels: Arc<egui::ColorImage>,
@@ -11314,6 +11322,7 @@ pub(crate) struct FinalAiEntry {
 }
 
 pub(crate) struct RetainedFinalAiEntry {
+    pub(crate) sana_input: sana_colorize::SanaInputHandle,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) pixels: Arc<egui::ColorImage>,
     pub(crate) used_upscale: bool,
@@ -11336,6 +11345,7 @@ pub(crate) enum RetainedPdfPageCacheKind {
         render_long_edge: u32,
     },
     FinalAi {
+        sana_input: sana_colorize::SanaInputHandle,
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
         info: crate::ai::upscale_selection::AiResultInfo,
@@ -11598,6 +11608,7 @@ impl Drop for FinalAiPending {
 
 pub(crate) enum FinalAiResult {
     Ready {
+        sana_input: sana_colorize::SanaInputHandle,
         diagnostic: Option<JobLease>,
         job_id: u64,
         key: FinalAiKey,
@@ -11646,6 +11657,7 @@ pub(crate) enum AiJobPriority {
 /// 「UI THREAD HANG (推論ロック飢餓)」の止血になる (旧 per-job spawn 設計では
 /// UI スレッドが `is_loaded` / `load_model` を呼んでロックを待っていた)。
 pub(crate) struct AiJob {
+    pub(crate) sana_source: Option<Arc<egui::ColorImage>>,
     pub(crate) diagnostic: Option<JobLease>,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) job_id: u64,
@@ -11698,6 +11710,7 @@ pub(crate) struct LocalAiRemoteBarrierSnapshot {
     local_adjust_segmentation_pending: bool,
     mask_detect_pending: bool,
     book_op_pending: bool,
+    sana_colorize_pending: usize,
     local_ai_activity: usize,
     trt_worker_starting: bool,
     video_upscale: Option<VideoUpscaleRemoteBarrierSnapshot>,
@@ -11712,6 +11725,7 @@ impl LocalAiRemoteBarrierSnapshot {
             && !self.mask_detect_pending
             && !self.local_adjust_segmentation_pending
             && !self.book_op_pending
+            && self.sana_colorize_pending == 0
             && self.local_ai_activity == 0
             && !self.trt_worker_starting
             && self
@@ -11755,6 +11769,12 @@ impl LocalAiRemoteBarrierSnapshot {
         }
         if self.local_ai_activity != 0 {
             blockers.push(format!("local_ai_activity={}", self.local_ai_activity));
+        }
+        if self.sana_colorize_pending != 0 {
+            blockers.push(format!(
+                "sana_colorize_pending={}",
+                self.sana_colorize_pending
+            ));
         }
         if self.trt_worker_starting {
             blockers.push("trt_worker_starting".to_owned());
@@ -12123,6 +12143,7 @@ fn finish_passthrough_rendition_perf_span(
 
 #[derive(Clone)]
 pub(crate) struct PassthroughRenditionEntry {
+    ai_colorize_result: Option<Arc<crate::ai::sana_colorize::AiColorizeResult>>,
     pub(crate) display_basis: crate::material_display_basis::MaterialDisplayBasis,
     /// Catalog-thumbnail pixels used to build this rendition. Pointer identity
     /// closes the independent thumbnail quality-upgrade lifetime without a
@@ -12151,21 +12172,26 @@ impl PassthroughRenditionCache {
         &self,
         key: FinalCompositeKey,
         source_pixels: &Arc<egui::ColorImage>,
+        ai_colorize_result: &Option<Arc<crate::ai::sana_colorize::AiColorizeResult>>,
     ) -> Option<PassthroughRenditionEntry> {
         self.entries
             .get(&key)
-            .filter(|entry| Arc::ptr_eq(&entry.source_pixels, source_pixels))
+            .filter(|entry| {
+                Arc::ptr_eq(&entry.source_pixels, source_pixels)
+                    && same_ai_colorize_result(&entry.ai_colorize_result, ai_colorize_result)
+            })
             .cloned()
     }
     fn get(
         &mut self,
         key: FinalCompositeKey,
         source_pixels: &Arc<egui::ColorImage>,
+        ai_colorize_result: &Option<Arc<crate::ai::sana_colorize::AiColorizeResult>>,
     ) -> Option<PassthroughRenditionEntry> {
-        let source_matches = self
-            .entries
-            .get(&key)
-            .is_some_and(|entry| Arc::ptr_eq(&entry.source_pixels, source_pixels));
+        let source_matches = self.entries.get(&key).is_some_and(|entry| {
+            Arc::ptr_eq(&entry.source_pixels, source_pixels)
+                && same_ai_colorize_result(&entry.ai_colorize_result, ai_colorize_result)
+        });
         if !source_matches {
             self.remove(&key);
             return None;
@@ -12536,6 +12562,9 @@ pub(crate) enum DisplayedFinalAiState {
 }
 
 pub(crate) struct FinalCompositeEntry {
+    pub(crate) ai_colorize: EntryAiColorize,
+    pub(crate) has_transparency: bool,
+    pub(crate) ai_colorize_fade: Option<Box<sana_colorize::AiColorizeFade>>,
     pub(crate) display_basis: crate::material_display_basis::MaterialDisplayBasis,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) source_size: [usize; 2],
@@ -12612,10 +12641,13 @@ impl FinalCompositeEntry {
         Self {
             canonical_dims,
             source_size,
+            has_transparency: pixels.pixels.iter().any(|pixel| pixel.a() != 255),
+            ai_colorize_fade: None,
             pixels,
             texture,
             texture_options,
             complete,
+            ai_colorize: Default::default(),
             ai_applied: None,
             display_basis,
         }
@@ -12719,6 +12751,7 @@ fn should_return_cached_final_composite(
 /// 保持する表示専用状態。idx と texture だけを別々に持つと一覧差し替え後の同じ idx に
 /// 誤適用できるため、所有する items 世代と一体で管理する。
 pub(crate) struct ContinuousPageTransition {
+    pub(crate) ai_applied: bool,
     pub(crate) texture: crate::gpu_lanczos::FullscreenPaintResource,
     pub(crate) items_generation: u64,
 }
@@ -12952,6 +12985,7 @@ pub(crate) struct CapturedPagedDisplayUnit {
 
 #[derive(Clone)]
 pub(crate) struct FsDisplayUnitHoldoverPage {
+    pub(crate) ai_applied: bool,
     /// Capture-time crop; the occurrence index may be reused by a new folder.
     pub(crate) crop: Option<crate::export_crop::CropSettings>,
     /// Capture-time occurrence retained for tracing and `fullscreen_page_layout` identity only.
@@ -13558,6 +13592,7 @@ pub(crate) struct ColorizeMonoSummary {
 }
 
 pub(crate) struct FinalEffectPending {
+    ai_colorize_finish: Option<FinishTag>,
     diagnostic: Option<JobLease>,
     pub(crate) pdf_metadata: Option<PdfPageMetadataSnapshot>,
     canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
@@ -13576,8 +13611,8 @@ pub(crate) struct FinalEffectPending {
 
 /// Build the low-resolution page-turn rendition synchronously on the UI thread.
 /// The order is the page-turn contract in display-pipeline §2.5.6:
-/// color adjustment -> colorize -> Creative LUT. Content edits, AI, sharpen and
-/// post filters stay outside this bounded thumbnail-sized path.
+/// color adjustment -> colorize -> Creative LUT. A resolved Sana result can be
+/// composed here, but edits, inference, sharpen and post filters stay outside.
 struct PassthroughRenditionPixels {
     /// None means every low-resolution effect was an identity and the catalog
     /// texture can be reused without an extra upload.
@@ -13590,6 +13625,7 @@ fn build_passthrough_rendition_pixels(
     params: &crate::adjustment::AdjustParams,
     creative_lut: Option<(crate::creative_lut::SharedCreativeLut, f32)>,
     colorize_applicable_override: Option<bool>,
+    ai_colorize_result: Option<&crate::ai::sana_colorize::AiColorizeResult>,
 ) -> PassthroughRenditionPixels {
     let mut pixels = if params.is_color_identity() {
         None
@@ -13603,7 +13639,15 @@ fn build_passthrough_rendition_pixels(
         colorize_applicable_override,
         colorize_source,
     );
-    if colorize_applied {
+    if colorize_applied && params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+        if let Some(result) = ai_colorize_result {
+            pixels = Some(crate::ai::sana_colorize::compose::compose(
+                colorize_source,
+                result,
+                params.colorize.ai_mix,
+            ));
+        }
+    } else if colorize_applied {
         let cancel = AtomicBool::new(false);
         pixels = crate::colorize::apply_applicable_with_cancel(
             colorize_source,
@@ -20088,6 +20132,9 @@ pub struct App {
     pub(crate) show_transcript_progress: bool,
     pub(crate) vlm_setup: Box<crate::ui_dialogs::vlm_addon::VlmSetup>,
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
+    pub(crate) sana_colorize_addon: crate::sana_colorize_addon::SanaColorizeAddon,
+    pub(crate) sana_colorize_setup: Box<crate::ui_dialogs::sana_colorize_addon::SanaSetup>,
+    sana_colorize: SanaColorizeApp,
     pub(crate) mangajanai_setup: Box<crate::ui_dialogs::mangajanai_addon::MangaSetup>,
     pub(crate) mangajanai_addon: Box<crate::mangajanai_addon::MangaJaNaiAddon>,
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
@@ -20961,6 +21008,10 @@ pub struct App {
 impl Drop for App {
     fn drop(&mut self) {
         self.ref_board_service.retire();
+        // Export workers may retain an Arc; application shutdown still closes admission now.
+        if let Some(service) = self.sana_colorize.service() {
+            service.shutdown();
+        }
         self.container_rating_state = Default::default();
         self.agent_permission_saver.take();
         self.retire_depth_export_for_exit();
@@ -22980,6 +23031,9 @@ impl App {
             show_transcript_progress: false,
             vlm_setup: Box::new(Default::default()),
             depth_setup: Default::default(),
+            sana_colorize_addon: Default::default(),
+            sana_colorize_setup: Default::default(),
+            sana_colorize: Default::default(),
             mangajanai_setup: Default::default(),
             mangajanai_addon: Default::default(),
             depth_export_operation: None,
@@ -25434,6 +25488,7 @@ impl App {
             self.editing_addon_install_state.is_some() => "editing_addon_install",
             self.vlm_setup.modal_open() => "vlm_model_setup",
             self.depth_setup.modal_open() => "depth_model_setup",
+            self.sana_colorize_setup.modal_open() => "ai_colorize_model_setup",
             self.mangajanai_setup.modal_open() => "mangajanai_model_setup",
             self.text_subdialog_open() => "text_subdialog",
         ];
@@ -46820,6 +46875,7 @@ impl App {
             || self.depth_export_dialog_open()
             || self.depth_independent_addon_modal_owner().is_some()
             || self.mangajanai_independent_modal_owner().is_some()
+            || self.sana_colorize_independent_modal_owner().is_some()
             || self.book_append_undo_in_progress()
             || self.image_folder_zip_operation.is_some()
             || self.composition_editor_modal_active()
@@ -89530,7 +89586,9 @@ impl App {
         }
     }
 
-    pub(crate) fn begin_local_ai_remote_barrier(&mut self) -> bool {
+    pub(crate) fn begin_local_ai_remote_barrier(&mut self, ctx: &egui::Context) -> bool {
+        // Close the single admission owner before a barrier can observe an idle queue.
+        self.reconcile_sana_colorize_service(ctx);
         if let Some(bridge) = self.remote_ai_execution_bridge() {
             bridge.set_background_mode(self.fs_transparent_bg_mode);
         }
@@ -89663,6 +89721,7 @@ impl App {
     /// worker が process 共通 owner の terminal を cancel-aware に待って受け取る。
     pub(crate) fn book_ai_materials(&self) -> crate::books::BookAiMaterials {
         crate::books::BookAiMaterials {
+            sana: self.sana_colorize.service().cloned(),
             manager: Arc::clone(&self.ai_model_manager),
             manga: crate::mangajanai_addon::AdmissionSnapshot::capture(
                 self.mangajanai_addon.snapshot_source(),
@@ -89712,6 +89771,10 @@ impl App {
             local_adjust_segmentation_pending: self.local_adjust_segmentation_pending.is_some(),
             mask_detect_pending: self.mask_detect.context.pending.is_some(),
             book_op_pending: self.book_op_pending.is_some() || self.book_structural_op.is_some(),
+            sana_colorize_pending: self
+                .sana_colorize
+                .service()
+                .map_or(0, |service| service.pending_count()),
             local_ai_activity: self.local_ai_activity.load(Ordering::Acquire),
             trt_worker_starting: self
                 .ai_runtime_init
@@ -90458,6 +90521,8 @@ impl App {
     /// This prepares a resident source even with an AI-inference budget of zero;
     /// all remaining CPU effects and the paced upload use the existing owner.
     fn prefetch_retained_paged_composites(&mut self, ctx: &egui::Context, current_idx: usize) {
+        self.reconcile_sana_colorize_service(ctx);
+        self.reconcile_ai_colorize_finishes(ctx, current_idx, None);
         let Some(source) = self.page_turn_prefetch_targets(
             current_idx,
             self.settings.prefetch_forward,
@@ -90506,6 +90571,12 @@ impl App {
                 &params,
                 self.resolved_creative_lut(&params),
                 entry.used_upscale,
+            );
+            plan.ai_colorize = self.ai_colorize_stage(
+                &params,
+                self.sana_ready_input(&entry.sana_input, &params),
+                Some(ctx),
+                false,
             );
             if self.post_filter_bypassed {
                 plan.colorize = Default::default();
@@ -90576,6 +90647,8 @@ impl App {
         current_idx: usize,
         continuous_prepare_set: Option<&std::collections::HashSet<usize>>,
     ) {
+        self.reconcile_sana_colorize_service(ctx);
+        self.reconcile_ai_colorize_finishes(ctx, current_idx, continuous_prepare_set);
         if self.post_filter_bypassed
             || self.final_effect_pending.values().any(|pending| {
                 pending.origin.is_legacy() && !pending.cancel.load(Ordering::Relaxed)
@@ -90629,10 +90702,16 @@ impl App {
                 }
                 if let Some(ai_key) = self.final_ai_key_for_pixels(edit_key, size, &params) {
                     if let Some(entry) = self.final_ai_cache.get(&ai_key).cloned() {
-                        let plan = build_final_composite_plan_after_ai(
+                        let mut plan = build_final_composite_plan_after_ai(
                             &params,
                             creative_lut,
                             entry.used_upscale,
+                        );
+                        plan.ai_colorize = self.ai_colorize_stage(
+                            &params,
+                            self.sana_ready_input(&entry.sana_input, &params),
+                            Some(ctx),
+                            false,
                         );
                         if self.spawn_final_effect_job(
                             ctx,
@@ -90708,10 +90787,11 @@ impl App {
                     (Arc::clone(&edit_pixels), false, adjust, None)
                 }
             };
-            let plan = if ai_disabled {
+            let mut plan = if ai_disabled {
                 build_final_composite_plan_without_ai(&params, creative_lut)
             } else {
                 FinalCompositePlan {
+                    ai_colorize: crate::final_composite::AiColorizeStage::NotApplicable,
                     adjust_before_effect,
                     smart_sharpen: params.effective_smart_sharpen(used_upscale),
                     colorize: params.colorize.clone(),
@@ -90720,6 +90800,12 @@ impl App {
                     post_filter: params.post_filter,
                 }
             };
+            plan.ai_colorize = self.ai_colorize_stage(
+                &params,
+                crate::final_composite::SanaInputSource::FromEdit(edit_pixels.clone()),
+                Some(ctx),
+                false,
+            );
             if self.spawn_final_effect_job(
                 ctx,
                 final_key,
@@ -90865,7 +90951,14 @@ impl App {
                 continue;
             }
             // prefetch 経路は戻り値不要 (composite を作らないので complete 判定がない)。
-            let _ = self.maybe_start_final_ai(idx, key, edit_pixels, params, false);
+            let _ = self.maybe_start_final_ai_with_sana_source(
+                idx,
+                key,
+                Arc::clone(&edit_pixels),
+                params,
+                false,
+                Some(edit_pixels),
+            );
         }
     }
 
@@ -93813,9 +93906,18 @@ impl App {
         texture: crate::gpu_lanczos::FullscreenPaintResource,
     ) {
         if self.continuous_page_transition_is_owned_here(idx) {
+            if self
+                .continuous_page_transitions
+                .get(&idx)
+                .is_some_and(|held| !self.final_material_supersedes_held(idx, held.ai_applied))
+            {
+                return;
+            }
+            let ai_applied = self.material_ai_colorize_applied(idx, texture.source_texture_id());
             self.continuous_page_transitions.insert(
                 idx,
                 ContinuousPageTransition {
+                    ai_applied,
                     texture,
                     items_generation: self.items_generation,
                 },
@@ -93852,7 +93954,12 @@ impl App {
             .current_comic_composite_texture(idx)
             .is_some_and(|comic| comic.id() == texture.id());
         let complete = comic_complete || self.final_composite_texture_is_complete(idx, texture);
-        if complete {
+        if complete
+            && self
+                .continuous_page_transitions
+                .get(&idx)
+                .is_none_or(|held| self.final_material_supersedes_held(idx, held.ai_applied))
+        {
             self.continuous_page_transitions.remove(&idx);
         } else {
             self.set_continuous_page_transition(idx, resource.clone());
@@ -93885,6 +93992,14 @@ impl App {
                 && (idx == fs_idx || self.displayed_spread_partner(fs_idx) == Some(idx))
                 && let Some(previous) = self.capture_fs_display_unit(fs_idx)
             {
+                if let Some(FsHoldover::FinalEffectSourceReload(held)) =
+                    self.fs_holdover_tex.as_deref()
+                    && held.previous.pages.iter().any(|page| {
+                        !self.final_material_supersedes_held(page.idx(), page.ai_applied)
+                    })
+                {
+                    return;
+                }
                 self.fs_holdover_tex = Some(Box::new(FsHoldover::FinalEffectSourceReload(
                     FinalEffectSourceReloadHoldover {
                         target_idx: fs_idx,
@@ -95125,13 +95240,14 @@ impl App {
         let page_key = self.retained_pdf_page_key_for(idx)?;
         let (final_key, _) = self.retained_pdf_final_ai_matches_current(idx)?;
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
-        let (pixels, used_upscale, info, edit_size, bytes, output_size) = {
+        let (pixels, used_upscale, info, sana_input, edit_size, bytes, output_size) = {
             let entry = self.retained_pdf_page_cache.get_mut(&page_key)?;
             entry.last_used = self.retained_final_ai_clock;
             let RetainedPdfPageCacheKind::FinalAi {
                 pixels,
                 used_upscale,
                 info,
+                sana_input,
                 edit_size,
                 ..
             } = &entry.kind
@@ -95142,6 +95258,7 @@ impl App {
                 Arc::clone(pixels),
                 *used_upscale,
                 *info,
+                sana_input.clone(),
                 *edit_size,
                 entry.bytes,
                 pixels.size,
@@ -95164,6 +95281,7 @@ impl App {
         Some((
             final_key,
             FinalAiEntry {
+                sana_input,
                 info,
                 diagnostic_metadata: None,
                 canonical_dims: self.canonical_source_dimensions(idx),
@@ -95217,19 +95335,26 @@ impl App {
             return None;
         }
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
-        let (pixels, used_upscale, info, bytes) = {
+        let (pixels, used_upscale, info, sana_input, bytes) = {
             let entry = self.retained_pdf_page_cache.get_mut(&page_key)?;
             entry.last_used = self.retained_final_ai_clock;
             let RetainedPdfPageCacheKind::FinalAi {
                 pixels,
                 used_upscale,
                 info,
+                sana_input,
                 ..
             } = &entry.kind
             else {
                 return None;
             };
-            (Arc::clone(pixels), *used_upscale, *info, entry.bytes)
+            (
+                Arc::clone(pixels),
+                *used_upscale,
+                *info,
+                sana_input.clone(),
+                entry.bytes,
+            )
         };
         crate::logger::log(format!(
             "[PDF] Retained page hit idx={idx} item={} kind=final_ai source={}x{} \
@@ -95245,6 +95370,7 @@ impl App {
             self.retained_pdf_page_cache_bytes(),
         ));
         Some(FinalAiEntry {
+            sana_input,
             info,
             diagnostic_metadata: None,
             canonical_dims: self.canonical_source_dimensions(idx),
@@ -95294,6 +95420,27 @@ impl App {
         used_upscale: bool,
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         info: crate::ai::upscale_selection::AiResultInfo,
+    ) -> bool {
+        self.insert_retained_pdf_final_ai_with_dimensions_and_sana(
+            idx,
+            retained_key,
+            pixels,
+            used_upscale,
+            canonical_dims,
+            info,
+            None,
+        )
+    }
+
+    fn insert_retained_pdf_final_ai_with_dimensions_and_sana(
+        &mut self,
+        idx: usize,
+        retained_key: RetainedFinalAiKey,
+        pixels: Arc<egui::ColorImage>,
+        used_upscale: bool,
+        canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
+        info: crate::ai::upscale_selection::AiResultInfo,
+        sana_input: sana_colorize::SanaInputHandle,
     ) -> bool {
         // Filed under the page it was computed for, which travels with the job, rather than under
         // whatever `idx` means by the time it lands. An upscale outlives the document it started
@@ -95361,6 +95508,7 @@ impl App {
                     canonical_dims,
                     metadata,
                     kind: RetainedPdfPageCacheKind::FinalAi {
+                        sana_input,
                         info,
                         pixels,
                         used_upscale,
@@ -96157,6 +96305,29 @@ impl App {
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         info: crate::ai::upscale_selection::AiResultInfo,
     ) -> bool {
+        self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
+            idx,
+            retained_key,
+            retained_epoch,
+            pixels,
+            used_upscale,
+            canonical_dims,
+            info,
+            None,
+        )
+    }
+
+    fn insert_retained_final_ai_with_key_and_dimensions_and_sana(
+        &mut self,
+        idx: usize,
+        retained_key: RetainedFinalAiKey,
+        retained_epoch: u64,
+        pixels: Arc<egui::ColorImage>,
+        used_upscale: bool,
+        canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
+        info: crate::ai::upscale_selection::AiResultInfo,
+        sana_input: sana_colorize::SanaInputHandle,
+    ) -> bool {
         let edit_size = retained_key.edit_size;
         if let Some((source, brightness)) = &retained_key.raw_source {
             if *brightness != self.settings.raw_brightness
@@ -96184,13 +96355,14 @@ impl App {
             return false;
         }
         if matches!(self.items.get(idx), Some(GridItem::PdfPage { .. })) {
-            let stored = self.insert_retained_pdf_final_ai_with_dimensions(
+            let stored = self.insert_retained_pdf_final_ai_with_dimensions_and_sana(
                 idx,
                 retained_key.clone(),
                 Arc::clone(&pixels),
                 used_upscale,
                 canonical_dims,
                 info,
+                sana_input,
             );
             if stored {
                 self.cancel_final_ai_pending_for_retained_key(&retained_key, "pdf_retained_store");
@@ -96234,6 +96406,7 @@ impl App {
             .insert(
                 retained_key,
                 RetainedFinalAiEntry {
+                    sana_input,
                     info,
                     canonical_dims,
                     pixels,
@@ -96286,13 +96459,14 @@ impl App {
         }
         let retained_key = self.retained_final_ai_key_for(idx, key, edit_size)?;
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
-        let (pixels, used_upscale, info, bytes, output_size) = {
+        let (pixels, used_upscale, info, sana_input, bytes, output_size) = {
             let entry = self.retained_final_ai_cache.get_mut(&retained_key)?;
             entry.last_used = self.retained_final_ai_clock;
             (
                 Arc::clone(&entry.pixels),
                 entry.used_upscale,
                 entry.info,
+                entry.sana_input.clone(),
                 entry.bytes,
                 entry.pixels.size,
             )
@@ -96310,6 +96484,7 @@ impl App {
         ));
         self.cancel_final_ai_pending_for_retained_key(&retained_key, "retained_hit");
         Some(FinalAiEntry {
+            sana_input,
             info,
             diagnostic_metadata: None,
             canonical_dims: self.canonical_source_dimensions(idx),
@@ -96518,16 +96693,31 @@ impl App {
     ) -> FinalCompositeKey {
         FinalCompositeKey {
             edit_key,
-            params_hash: hash_adjust_final_params(
-                params,
-                self.settings.ai_feature_mode,
-                self.post_filter_bypassed,
-                &self.mangajanai_addon.snapshot(),
-                self.ai_size_limit_key(params),
-            ),
+            params_hash: self.final_composite_params_hash(params),
             bg: self
                 .final_ai_key_for_pixels(edit_key, size, params)
                 .map_or(0, |key| key.bg),
+        }
+    }
+
+    fn final_composite_params_hash(&self, params: &crate::adjustment::AdjustParams) -> u64 {
+        #[cfg(test)]
+        sana_colorize::record_ai_colorize_params_hash_for_test();
+        let base = hash_adjust_final_params(
+            params,
+            self.settings.ai_feature_mode,
+            self.post_filter_bypassed,
+            &self.mangajanai_addon.snapshot(),
+            self.ai_size_limit_key(params),
+        );
+        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+            runtime_hash_with(|h| {
+                use std::hash::Hash;
+                base.hash(h);
+                self.ai_colorize_availability().hash(h);
+            })
+        } else {
+            base
         }
     }
 
@@ -96599,9 +96789,29 @@ impl App {
         &mut self,
         idx: usize,
         key: FinalAiKey,
+        source: Arc<egui::ColorImage>,
+        params: crate::adjustment::AdjustParams,
+        source_is_color_adjusted: bool,
+    ) -> bool {
+        let sana_source = (!source_is_color_adjusted).then(|| source.clone());
+        self.maybe_start_final_ai_with_sana_source(
+            idx,
+            key,
+            source,
+            params,
+            source_is_color_adjusted,
+            sana_source,
+        )
+    }
+
+    fn maybe_start_final_ai_with_sana_source(
+        &mut self,
+        idx: usize,
+        key: FinalAiKey,
         source_image: Arc<egui::ColorImage>,
         params: crate::adjustment::AdjustParams,
         source_is_color_adjusted: bool,
+        sana_source: Option<Arc<egui::ColorImage>>,
     ) -> bool {
         // Keep the composite provisional while remote owns the singleton runtime. The final
         // release reload retries this path before PC input is enabled.
@@ -96736,9 +96946,16 @@ impl App {
             )
         });
         if let Some(queue) = self.ai_job_queue.as_ref() {
+            let sana_source = if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+                sana_source
+                    .or_else(|| (!source_is_color_adjusted).then(|| Arc::clone(&source_image)))
+            } else {
+                None
+            };
             let adjust_before_ai =
                 (!source_is_color_adjusted && !params.is_color_identity()).then_some(params);
             queue.enqueue(AiJob {
+                sana_source,
                 diagnostic,
                 canonical_dims: self.canonical_source_dimensions(idx),
                 job_id,
@@ -96815,6 +97032,7 @@ impl App {
     /// Nonblocking receipt only. Ready pixels stay in their existing pending
     /// owner until admitted; the returned keys carry no result or resource.
     fn collect_final_prepare_results(&mut self) -> Vec<FinalCompositeKey> {
+        self.clean_ai_colorize_fades(std::time::Instant::now());
         #[cfg(test)]
         let _receipt_scope = final_prepare_tests::ReceiptScope::enter();
         if self.final_effect_pending.is_empty() {
@@ -96838,8 +97056,12 @@ impl App {
         };
         let mut completed = Vec::new();
         let mut disconnected = Vec::new();
+        let mut ai_colorize_deferred = Vec::new();
         for (&key, pending) in &mut self.final_effect_pending {
             if pending.origin.is_legacy() && !final_effect_is_admitted(&key) {
+                if pending.ai_colorize_finish.is_some() {
+                    ai_colorize_deferred.push(key);
+                }
                 // The worker retains its channel result. Once the paint source admits this page,
                 // a later poll consumes it without restarting the work.
                 continue;
@@ -96849,6 +97071,9 @@ impl App {
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => disconnected.push(key),
             }
+        }
+        for key in ai_colorize_deferred {
+            self.note_ai_colorize_finish_wait(key, false, true, false);
         }
         for key in disconnected {
             self.record_prepared_edit_disposition(
@@ -96898,6 +97123,17 @@ impl App {
         }
         let mut had_updates = false;
         for key in completed {
+            if self
+                .final_effect_pending
+                .get(&key)
+                .and_then(|pending| pending.ai_colorize_finish.as_ref())
+                .is_some_and(|tag| !self.ai_colorize_finish_matches(key, tag))
+            {
+                if let Some(pending) = self.final_effect_pending.remove(&key) {
+                    pending.cancel.store(true, Ordering::Relaxed);
+                }
+                continue;
+            }
             if self.adopt_prepared_edit(ctx, key, phase, false) {
                 continue;
             }
@@ -97033,6 +97269,7 @@ impl App {
                         pixels: ready.pixels,
                         elapsed_ms: ready.elapsed_ms,
                         timing: ready.timing,
+                        ai_colorize: ready.ai_colorize,
                     },
                     Some((ready.upload, ready.clamp_ms)),
                 ),
@@ -97040,6 +97277,7 @@ impl App {
             had_updates = true;
             match result {
                 FinalCompositeResult::Ready {
+                    ai_colorize,
                     pixels,
                     elapsed_ms,
                     timing,
@@ -97090,9 +97328,32 @@ impl App {
                         true,
                     );
                     diagnostic_stage(&pending.diagnostic, JobStage::Completed);
+                    if pending.ai_colorize_finish.is_some() {
+                        self.record_ai_colorize_finish_adopted(key);
+                    }
+                    if matches!(
+                        &ai_colorize,
+                        crate::final_composite::AiColorizeOutcome::Failed(_)
+                    ) && !pending.origin.is_prefetch()
+                    {
+                        self.show_feedback_warning(
+                            "AI 着色に失敗しました。このページは AI 着色なしで表示します".into(),
+                        );
+                    }
+                    let ai_colorize_fade = if matches!(
+                        &ai_colorize,
+                        crate::final_composite::AiColorizeOutcome::Applied(_)
+                    ) {
+                        self.take_ai_colorize_fade(ctx, key, timing.has_transparency)
+                    } else {
+                        None
+                    };
                     self.final_composite_cache.insert(
                         key,
                         FinalCompositeEntry {
+                            ai_colorize: ai_colorize.into(),
+                            has_transparency: timing.has_transparency,
+                            ai_colorize_fade,
                             display_basis,
                             texture_options: (if pending.nearest_sampler {
                                 egui::TextureOptions::NEAREST
@@ -97110,7 +97371,7 @@ impl App {
                     self.final_composite_cache
                         .record_colorize_applied(key, timing.colorize_applied);
                     if pending.output_complete {
-                        self.continuous_page_transitions.remove(&key.edit_key.idx);
+                        self.release_continuous_transition_for_final(key);
                     } else {
                         self.set_continuous_page_transition(
                             key.edit_key.idx,
@@ -97265,6 +97526,7 @@ impl App {
                         );
                     }
                 }
+                FinalCompositeResult::Cancelled if pending.ai_colorize_finish.is_some() => {}
                 FinalCompositeResult::Cancelled => {
                     self.final_composite_cache
                         .remove_with_drop_reason(&key, "worker_cancelled");
@@ -97299,7 +97561,32 @@ impl App {
         output_complete: bool,
         ai_applied: Option<FinalAiStages>,
     ) -> Option<egui::TextureHandle> {
+        let input = crate::final_composite::SanaInputSource::FromEdit(source.clone());
+        self.start_final_effect_worker_with_sana_input(
+            ctx,
+            key,
+            params,
+            source,
+            source_size,
+            output_complete,
+            ai_applied,
+            input,
+        )
+    }
+
+    fn start_final_effect_worker_with_sana_input(
+        &mut self,
+        ctx: &egui::Context,
+        key: FinalCompositeKey,
+        params: &crate::adjustment::AdjustParams,
+        source: Arc<egui::ColorImage>,
+        source_size: [usize; 2],
+        output_complete: bool,
+        ai_applied: Option<FinalAiStages>,
+        sana_input: crate::final_composite::SanaInputSource,
+    ) -> Option<egui::TextureHandle> {
         self.resolve_prepared_edit_for_display(ctx, key.edit_key.idx);
+        self.promote_ai_colorize_for_display(key);
         let reuse_prefetch = self
             .final_effect_pending
             .get(&key)
@@ -97339,6 +97626,7 @@ impl App {
         }
 
         let plan = FinalCompositePlan {
+            ai_colorize: self.ai_colorize_stage(params, sana_input, Some(ctx), true),
             adjust_before_effect: None,
             smart_sharpen: 0,
             colorize: params.colorize.clone(),
@@ -97407,11 +97695,12 @@ impl App {
         key: FinalCompositeKey,
         source: Arc<egui::ColorImage>,
         source_size: [usize; 2],
-        plan: FinalCompositePlan,
+        mut plan: FinalCompositePlan,
         output_complete: bool,
         prefetch: bool,
         ai_applied: Option<FinalAiStages>,
     ) -> bool {
+        self.bind_ai_colorize_wake(&mut plan, ctx, !prefetch);
         let nearest_sampler = plan.needs_nearest_sampler();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -97423,11 +97712,33 @@ impl App {
         };
         let diagnostic = self.diagnostic_post_ai(key, source_size, Arc::clone(&cancel));
         let worker_diagnostic = diagnostic.clone();
+        let finishing = matches!(
+            plan.ai_colorize,
+            crate::final_composite::AiColorizeStage::Finish { .. }
+        );
         let spawn_result = std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
                 let _diagnostic = DiagnosticEffectWorker::new(worker_diagnostic);
                 let result = execute_final_composite(source, plan, &worker_cancel);
+                if finishing {
+                    if let FinalCompositeResult::Ready {
+                        elapsed_ms, pixels, ..
+                    } = &result
+                    {
+                        crate::perf::event(
+                            "ai_colorize",
+                            "finish",
+                            None,
+                            0,
+                            &[
+                                ("ms", (*elapsed_ms).into()),
+                                ("pixels", pixels.pixels.len().into()),
+                                ("display", (!prefetch).into()),
+                            ],
+                        );
+                    }
+                }
                 diagnostic_stage(&_diagnostic.0, JobStage::FinalEffectPending);
                 let _ = tx.send(result);
             });
@@ -97466,6 +97777,7 @@ impl App {
                 self.final_effect_pending.insert(
                     key,
                     FinalEffectPending {
+                        ai_colorize_finish: None,
                         diagnostic,
                         pdf_metadata: self.current_pdf_page_metadata_snapshot(key.edit_key.idx),
                         canonical_dims: self.canonical_source_dimensions(key.edit_key.idx),
@@ -97533,6 +97845,7 @@ impl App {
         base_used_upscale: bool,
         info: crate::ai::upscale_selection::AiResultInfo,
         reason: &str,
+        sana_input: crate::final_composite::SanaInputSource,
     ) -> Option<egui::TextureHandle> {
         let perf_on = crate::perf::is_enabled();
         let build_start = perf_on.then(std::time::Instant::now);
@@ -97550,7 +97863,7 @@ impl App {
 
         let creative_lut_active = self.creative_lut_requires_final_effect(params);
         if !self.post_filter_bypassed && (params.colorize.is_enabled() || creative_lut_active) {
-            return self.start_final_effect_worker(
+            return self.start_final_effect_worker_with_sana_input(
                 ctx,
                 final_key,
                 params,
@@ -97558,6 +97871,7 @@ impl App {
                 edit_size,
                 complete,
                 Some(self.final_ai_result_stages(params, edit_size, base_used_upscale, info)),
+                sana_input,
             );
         }
 
@@ -97595,6 +97909,9 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                ai_colorize: Default::default(),
+                has_transparency: false,
+                ai_colorize_fade: None,
                 display_basis,
                 texture_options: tex_opts,
                 canonical_dims,
@@ -97651,6 +97968,7 @@ impl App {
         let (ai_key, edit_size) = self.retained_pdf_final_ai_matches_current(idx)?;
         let params = self.effective_params(idx).clone();
         let final_key = self.final_composite_key_for_pixels(ai_key.edit_key, edit_size, &params);
+        self.promote_ai_colorize_for_display(final_key);
         if let Some(entry) = self.final_composite_cache.get(&final_key) {
             if entry.complete {
                 return Some(entry.texture.clone());
@@ -97666,6 +97984,7 @@ impl App {
             self.final_ai_cache.insert(ai_key, entry.clone());
             entry
         };
+        let sana_input = self.sana_ready_input(&entry.sana_input, &params);
         self.build_final_composite_texture_from_base(
             ctx,
             idx,
@@ -97677,6 +97996,7 @@ impl App {
             entry.used_upscale,
             entry.info,
             "retained_pdf_final_ai",
+            sana_input,
         )
     }
 
@@ -97685,7 +98005,14 @@ impl App {
         ctx: &egui::Context,
         idx: usize,
     ) -> Option<egui::TextureHandle> {
+        self.reconcile_sana_colorize_service(ctx);
         self.resolve_prepared_edit_for_display(ctx, idx);
+        if let Some((key, _)) = self.exact_complete_final_composite_entry(idx) {
+            self.promote_ai_colorize_for_display(key);
+        }
+        if !self.fs_entry_is_animated(idx) {
+            self.reconcile_ai_colorize_finishes(ctx, self.fullscreen_idx.unwrap_or(idx), None);
+        }
         #[cfg(test)]
         final_prepare_tests::observe_lookup(self);
         self.poll_final_effects(ctx);
@@ -97748,6 +98075,7 @@ impl App {
                 pending_key.edit_key.idx == idx && !pending.cancel.load(Ordering::Relaxed)
             }) || self.remote_session_blocks_local_control()
                 || self.display_should_defer_final_ai(idx));
+        self.promote_ai_colorize_for_display(final_key);
         if let Some(entry) = self.final_composite_cache.get(&final_key) {
             let same_key_final_effect_pending = self.final_effect_pending.contains_key(&final_key);
             if should_return_cached_final_composite(
@@ -97780,6 +98108,12 @@ impl App {
         };
         let fc_adjust_ms = t_adjust0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
 
+        let sana_input = ai_ready
+            .as_ref()
+            .map(|entry| self.sana_ready_input(&entry.sana_input, &params))
+            .unwrap_or_else(|| {
+                crate::final_composite::SanaInputSource::FromEdit(edit_pixels.clone())
+            });
         let (base_pixels, complete, base_used_upscale, ai_applied) = match (ai_key, ai_ready) {
             (Some(_), Some(entry)) => (
                 entry.pixels,
@@ -97816,7 +98150,14 @@ impl App {
                     // 暫定 entry を返し続け、コピー / 書き出しが永久に待つ
                     // (Codex P2 第 2 ラウンド: 同フレーム内の failed 直接 insert や、
                     // runtime 初期化失敗 / モデル不在で何も立てずに return する経路)。
-                    self.maybe_start_final_ai(idx, key, Arc::clone(&adjusted), params.clone(), true)
+                    self.maybe_start_final_ai_with_sana_source(
+                        idx,
+                        key,
+                        Arc::clone(&adjusted),
+                        params.clone(),
+                        true,
+                        Some(Arc::clone(&edit_pixels)),
+                    )
                 };
                 (Arc::clone(&adjusted), !ai_will_arrive, false, None)
             }
@@ -97843,7 +98184,7 @@ impl App {
 
         let creative_lut_active = self.creative_lut_requires_final_effect(&params);
         if !self.post_filter_bypassed && (params.colorize.is_enabled() || creative_lut_active) {
-            return self.start_final_effect_worker(
+            return self.start_final_effect_worker_with_sana_input(
                 ctx,
                 final_key,
                 &params,
@@ -97851,6 +98192,7 @@ impl App {
                 edit_pixels.size,
                 complete,
                 ai_applied,
+                sana_input,
             );
         }
 
@@ -97905,6 +98247,9 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                ai_colorize: Default::default(),
+                has_transparency: false,
+                ai_colorize_fade: None,
                 display_basis,
                 texture_options: tex_opts,
                 canonical_dims,
@@ -97962,11 +98307,11 @@ impl App {
         Arc<egui::ColorImage>,
         crate::material_display_basis::MaterialDisplayBasis,
     )> {
-        if let Some((key, entry)) = self.exact_complete_final_composite_entry(idx) {
+        if let Some((key, entry)) = self.exact_complete_final_composite_pixels_entry(idx) {
             return Some((key, Arc::clone(&entry.pixels), entry.display_basis));
         }
         self.ensure_final_composite_material(ctx, idx)?;
-        self.exact_complete_final_composite_entry(idx)
+        self.exact_complete_final_composite_pixels_entry(idx)
             .map(|(key, entry)| (key, Arc::clone(&entry.pixels), entry.display_basis))
     }
 
@@ -97998,7 +98343,8 @@ impl App {
     }
 
     /// A completed live composite owns its pixels independently of raw/edit and
-    /// retained CPU caches. Display and pixel consumers share the same exact gate.
+    /// retained CPU caches. Display/loading/D3 use this gate; pixel consumers
+    /// additionally require a terminal AI-colorize state.
     fn exact_complete_final_composite_entry(
         &self,
         idx: usize,
@@ -98016,7 +98362,23 @@ impl App {
         })
     }
 
+    /// Pixel consumers wait for Sana's terminal rendition; display keeps its
+    /// independently complete white/black material while inference is pending.
+    pub(super) fn exact_complete_final_composite_pixels_entry(
+        &self,
+        idx: usize,
+    ) -> Option<(FinalCompositeKey, &FinalCompositeEntry)> {
+        self.exact_complete_final_composite_entry(idx)
+            .filter(|(_, entry)| entry.ai_colorize.is_terminal())
+    }
+
+    pub(crate) fn ai_colorize_pixels_pending(&self, idx: usize) -> bool {
+        self.exact_complete_final_composite_entry(idx)
+            .is_some_and(|(_, entry)| !entry.ai_colorize.is_terminal())
+    }
+
     pub(crate) fn exact_complete_final_pixels_available(&self, idx: usize) -> bool {
+        // Existing input-load suppression may use the display-only base.
         self.exact_complete_final_composite_entry(idx).is_some()
     }
 
@@ -98809,6 +99171,7 @@ impl App {
             diagnostic_stage(&result_diagnostic, JobStage::Adopting);
             match result {
                 FinalAiResult::Ready {
+                    sana_input,
                     diagnostic,
                     job_id,
                     key,
@@ -98823,6 +99186,7 @@ impl App {
                     diagnostic_stage(&diagnostic, JobStage::Adopting);
                     let pixels = Arc::new(image);
                     let entry = FinalAiEntry {
+                        sana_input: sana_input.clone(),
                         info,
                         diagnostic_metadata: diagnostic.as_ref().map(|lease| {
                             let mut metadata = lease.metadata();
@@ -98835,7 +99199,7 @@ impl App {
                         used_upscale,
                     };
                     let retained_stored = if let Some(retained_key) = retained_key {
-                        self.insert_retained_final_ai_with_key_and_dimensions(
+                        self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
                             key.edit_key.idx,
                             retained_key,
                             retained_epoch,
@@ -98843,6 +99207,7 @@ impl App {
                             used_upscale,
                             canonical_dims,
                             info,
+                            sana_input.clone(),
                         )
                     } else if live_pending {
                         let idx = key.edit_key.idx;
@@ -98851,7 +99216,7 @@ impl App {
                         } else if let Some(retained_key) =
                             self.retained_final_ai_key_for(idx, key, source_size)
                         {
-                            self.insert_retained_final_ai_with_key_and_dimensions(
+                            self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
                                 idx,
                                 retained_key,
                                 self.retained_final_ai_epoch,
@@ -98859,6 +99224,7 @@ impl App {
                                 used_upscale,
                                 canonical_dims,
                                 info,
+                                sana_input.clone(),
                             )
                         } else {
                             false
@@ -102850,7 +103216,10 @@ impl App {
         let source_key = self.metadata_cache_key(fs_idx)?;
         let bg = self.effective_upscale_bg_mode();
         let ai_effective = self.ai_will_apply_to(fs_idx);
-        let final_source = self.ensure_final_composite_pixels_with_key(ctx, fs_idx);
+        self.ensure_final_composite_material(ctx, fs_idx);
+        let final_source = self
+            .exact_complete_final_composite_entry(fs_idx)
+            .map(|(key, entry)| (key, Arc::clone(&entry.pixels)));
         let ai_cache_entry = if ai_effective {
             self.ai_upscale_cache.get(&(fs_idx, bg))
         } else {
@@ -103358,6 +103727,7 @@ impl App {
             .map(|u| {
                 u.source_key != resolution.source_key
                     || u.cache_key != resolution.cache_key
+                    || !Arc::ptr_eq(&u.source_pixels, &resolution.pixels)
                     || u.target_format != target_format
             })
             .unwrap_or(true);
@@ -103403,6 +103773,7 @@ impl App {
                 &queue,
                 resolution.source_key.clone(),
                 resolution.cache_key,
+                Arc::clone(&resolution.pixels),
                 w,
                 h,
                 &rgba,
@@ -103948,8 +104319,12 @@ impl App {
             source_pixels.size,
             &params,
         );
+        let ai_colorize_result = self.passthrough_ai_colorize_result(idx);
         let cache_lookup_t0 = start_passthrough_rendition_perf_span(perf.as_deref());
-        if let Some(entry) = self.passthrough_rendition_cache.get(key, &source_pixels) {
+        if let Some(entry) =
+            self.passthrough_rendition_cache
+                .get(key, &source_pixels, &ai_colorize_result)
+        {
             if let Some(perf_call) = perf_call.as_deref_mut() {
                 perf_call.cache_hit = Some(true);
                 perf_call.colorize_applied = Some(entry.colorize_applied);
@@ -104007,6 +104382,7 @@ impl App {
             &params,
             creative_lut,
             colorize_applicable_override,
+            ai_colorize_result.as_deref(),
         );
         finish_passthrough_rendition_perf_span(
             perf.as_deref_mut(),
@@ -104090,6 +104466,7 @@ impl App {
         self.passthrough_rendition_cache.insert(
             key,
             PassthroughRenditionEntry {
+                ai_colorize_result,
                 display_basis,
                 source_pixels,
                 source_coverage,
@@ -104146,8 +104523,9 @@ impl App {
             pixels.size,
             self.effective_params(idx),
         );
+        let ai_colorize_result = self.passthrough_ai_colorize_result(idx);
         self.passthrough_rendition_cache
-            .peek(key, pixels)
+            .peek(key, pixels, &ai_colorize_result)
             .filter(|entry| {
                 self.resolve_preview_coverage_for_display(idx, entry.source_coverage)
                     .is_ok()
@@ -107864,6 +108242,12 @@ impl App {
         {
             self.show_mangajanai_addon_dialog(ctx);
         }
+        if !main_viewer_blocked
+            && self.fullscreen_idx.is_none()
+            && self.sana_colorize_dialog_on_main()
+        {
+            self.show_sana_colorize_setup(ctx);
+        }
         // 編集用追加パック (フォント + 被写体分離モデル) のオンライン取得ダイアログ。
         // ⚠️ フルスクリーン中はフルスクリーンビューポート側 (ui_fullscreen.rs) で描画する
         //    (VST3 マネージャと同様。両ビューポートで描くと egui::Window の位置が二重管理に
@@ -109235,6 +109619,7 @@ impl eframe::App for App {
         self.poll_vlm_setup(ctx);
         self.poll_depth_setup(ctx);
         self.poll_manga_setup(ctx);
+        self.poll_sana_colorize_setup(ctx);
         #[cfg(windows)]
         self.poll_caption_job();
         self.poll_tagger_setup(ctx);
@@ -112077,6 +112462,9 @@ fn save_video_resume_position(
 fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     let _diagnostic_scope = crate::ai::diagnostic_observation::enter(job.diagnostic.clone());
     diagnostic_stage(&job.diagnostic, JobStage::ModelLoad);
+    let sana_input = job.sana_source.as_ref().map(|pixels| {
+        Arc::new(crate::ai::sana_colorize::input::SanaInput::from_edit_result(pixels))
+    });
     let job_id = job.job_id;
     let key = job.key;
     let manager = &job.manager;
@@ -112136,6 +112524,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     diagnostic_stage(&job.diagnostic, JobStage::ResultWaiting);
     match execution {
         Ok(output) => FinalAiResult::Ready {
+            sana_input,
             diagnostic: job.diagnostic.clone(),
             canonical_dims: job.canonical_dims,
             job_id,

@@ -1,5 +1,47 @@
 # 非同期・並列アーキテクチャ
 
+## AI 着色サービス (§1.1020)
+
+App 共通の `SanaColorizeService` は `Mutex + Condvar` の 2 列 (Display LIFO / Background FIFO) と常駐 `ai-colorize-worker` 1 本を持つ。
+同じ内容アドレスの要求を相乗りさせ、各購読者の ticket slot を `Weak` で持つ。slot の `OnceLock` に終端結果を公開し、
+UI の `state()` は待たない。ticket を全て落とした要求は step 境界で放棄し、後の同鍵要求は新しい要求になる。
+`promote()` は背景列から表示列の先頭へ移す。終端は受付時に固定した Context/ViewportId へ repaint する。
+サービスは context を書き換えず、停止中の context も entry の ticket から再開時に終端を読める。
+
+受付は `Accepting(pack_root) / Suspended(Remote) / Closed(reason)`。App の `derive_admission` が AI 機能モード・
+導入 snapshot・削除予約・DirectML 利用不可・Remote の状態から一か所で導出する。起動時は `Closed(Checking)`。
+`set_admission` は同じキューロックで受付を止め、revision を進め、待ち行列を Cancelled にする。
+実行中の ticket は step 境界まで Waiting を保ち、その境界で Cancelled になる。停止後の遅い submit は Rejected になり、
+入力作成中の worker から新しい要求が入り込まない。表示の利用可否 `(kind, revision)` を final composite の鍵へ入れるため、
+モードが元に戻っても旧 Cancelled entry は再利用されない。推論結果の内容アドレスには revision を入れない。
+DirectML provider の作成失敗は起動中固定の Closed、モデル・推論の失敗は鍵ごとの Failed として記録し、同じ起動中に再試行しない。
+
+セッションの作成・解放・推論とディスク I/O 中はキューロックを持たない。5 グラフの動的寸法 DirectML セッションは worker 専有で、
+CPU だけのセッションへの fallback はしない。App が mount 中の論理的オープンと parked の既存 `fullscreen_idx` から wanted を導出する。
+`DisplayAdjust` の 6 系統 (単体・一括書き出し、外部ツール、画像結合、編集コピー、本への追加) は、操作全体で RAII の `ExportLease` を持つ。
+最初の submit より前に同じ mutex の下で取得し、最後の guard の返却で worker を起こす。各ページでは取り直さない。
+`wanted=false && export_leases==0` の idle 境界で全セッションを解放し、Closed または pack の変更でも旧セッションを降ろす。
+lease は受付停止やアプリ終了を妨げず、UI で解放・join を待たない。
+
+書き出し worker は `BookAiColorizeSnapshot::resolve` から `wait_admission_blocking` を呼び、受付自身の Condvar で Checking の終わりを待つ。
+アドオン snapshot の確定を別に待たず、同じ確定値を実行と実体化指紋へ使う。着色は Background の Blocking ticket で待ち、
+取消・拒否・失敗の終端ならそのページを AI 着色なしとして既存の件数通知へ載せる (操作自体の取消は既存の全体取消)。
+再試行・受付の回復待ち・ページの書き直しはしない。編集コピーと本への追加も既存の非モーダル動作を保つ。
+
+導入完了の poll と `reconcile_sana_colorize_service` は `service_app_logic` で `service_remote_session` より前に進める。
+描画や取得画面の寿命に依存しないため、全窓をトレイへ隠しても Checking の確定と受付・解放が進む。
+Remote barrier の開始境界も同じ reconcile を呼び、受付を Suspended にしてから `pending_count` (表示列・背景列・実行中) を読む。
+`LocalAiRemoteBarrierSnapshot` はこの件数と共通 `LocalAiActivityLease` を静止条件と診断へ含める。解除後も中央の導出に従う。
+
+表示の仕上げは context の producer 境界で観測し、実行中の所有は既存 `final_effect_pending` だけに置く。
+同じ key の Pending と base の Arc 同一性を採用条件にし、表示への昇格と既存の取消・upload admission を共有する。
+詳細は [表示の完成度と仕上げ](display-pipeline.md#23-表示テクスチャの優先順位-決定版) を参照。
+App の `on_exit_inner` と `Drop` は、書き出し worker がサービスの Arc や lease を保持していても `service.shutdown()` を明示的に呼び、操作全体の終了待ちを追加せずに受付を閉じる。
+サービス破棄は停止を通知するだけで UI で join しない。worker の外側の終了 guard は正常終了・panic のどちらでも
+受付を `Closed(WorkerStopped)` に固定し、残る要求の ticket を Cancelled にする。活動 lease は run の unwind/return で先に解放し、
+guard が active と待ち行列を空にして Condvar と受付時の waker へ通知する。worker の再起動はしない。
+詳細と実装・検証記録は [AI 着色計画 §4・§7](ai-colorize-1020-plan.md#4-推論) を参照。
+
 ## 動画アップスケールの削除と開始の直列化 (§1.1001)
 
 中止後の処理は `VideoUpscaleAfterCancel` が所有し、明示削除では選択時のパスを保持する。

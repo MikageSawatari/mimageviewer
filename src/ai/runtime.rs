@@ -622,6 +622,12 @@ fn ensure_ort_initialized(requested: AiBackend) -> Result<&'static InitializedOr
     }
 }
 
+/// Worker-only environment access for Sana's independently owned sessions.
+/// Uses the same process initialization; no ModelSessions/LRU entry is created.
+pub(crate) fn sana_ort_environment() -> Result<&'static ort::environment::Environment, AiError> {
+    Ok(&ensure_ort_initialized(AiBackend::DirectMl)?.environment)
+}
+
 /// Canonical file identity, read only on workers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExternalModelKey {

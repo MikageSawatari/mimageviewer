@@ -39,6 +39,7 @@ impl App {
         diagnostic_stage(&diagnostic, JobStage::Adopting);
         match result {
             FinalAiResult::Ready {
+                sana_input,
                 canonical_dims,
                 retained_key,
                 retained_epoch,
@@ -49,7 +50,7 @@ impl App {
                 ..
             } => {
                 let retained_stored = retained_key.is_some_and(|retained_key| {
-                    self.insert_retained_final_ai_with_key_and_dimensions(
+                    self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
                         key.edit_key.idx,
                         retained_key,
                         retained_epoch,
@@ -57,6 +58,7 @@ impl App {
                         used_upscale,
                         canonical_dims,
                         info,
+                        sana_input,
                     )
                 });
                 diagnostic_stage(
@@ -183,6 +185,7 @@ mod tests {
 
     fn ready(key: FinalAiKey, job_id: u64) -> FinalAiResult {
         FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             job_id,
@@ -331,6 +334,7 @@ mod tests {
         app.retained_final_ai_orphans.insert(key, 12);
         assert!(!app.local_ai_remote_barrier_snapshot().is_quiesced());
         tx.send(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             job_id: 12,

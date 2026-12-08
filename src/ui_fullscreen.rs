@@ -54,6 +54,10 @@ pub(crate) enum SpreadPresentationPersistence {
     NotRemembered,
 }
 
+#[cfg(test)]
+mod ai_colorize_draw_tests;
+#[cfg(all(test, windows))]
+mod ai_colorize_frozen_tests;
 pub(crate) mod canonical_demand;
 mod compare_original;
 mod spread_step;
@@ -13717,6 +13721,7 @@ impl App {
             .map(|entry| entry.load_seq())
             .unwrap_or(0);
         Some(FsDisplayUnitHoldoverPage {
+            ai_applied: self.material_ai_colorize_applied(idx, texture.source_texture_id()),
             crop: self.prepared_single_page_crop(
                 idx,
                 source_size
@@ -13788,7 +13793,12 @@ impl App {
         }
 
         let target_unit_ready = target_pages.iter().all(|&idx| {
-            self.resolve_fs_display_tex(idx, true).is_some()
+            (self.resolve_fs_display_tex(idx, true).is_some()
+                && previous
+                    .pages
+                    .iter()
+                    .filter(|page| page.idx() == idx)
+                    .all(|held| self.final_material_supersedes_held(idx, held.ai_applied)))
                 || self.fs_page_load_state(idx) == crate::app::FsPageLoadState::LoadFailed
         });
         if target_unit_ready {
@@ -14089,6 +14099,8 @@ impl App {
             DepthSourceMaterial::NotYet(DepthSourceWait::OriginalHold)
         } else if self.fs_navigation_sequence_blocks_new_target() {
             DepthSourceMaterial::NotYet(DepthSourceWait::PageTransition)
+        } else if self.ai_colorize_pixels_pending(idx) {
+            DepthSourceMaterial::NotYet(DepthSourceWait::IncompleteComposite)
         } else if wait == Some(DepthSourceWait::AnnotationBake) {
             DepthSourceMaterial::NotYet(DepthSourceWait::AnnotationBake)
         } else {
@@ -24240,8 +24252,11 @@ impl App {
                 if self.analysis_mode {
                     self.resolve_original_preview_material(page.idx())
                 } else {
-                    self.vertical_reading_cached_processed_material(page.idx())
-                        .or_else(|| self.resolve_fs_display_material(page.idx(), true))
+                    self.select_continuous_processed_material(
+                        page.idx(),
+                        self.vertical_reading_cached_processed_material(page.idx())
+                            .or_else(|| self.resolve_fs_display_material(page.idx(), true)),
+                    )
                 }
             })
             .collect::<Vec<_>>();
@@ -32222,6 +32237,9 @@ impl App {
                     if self.depth_addon_dialog_in_mounted_viewer() {
                         self.show_depth_addon_dialog(ctx);
                     }
+                    if self.sana_colorize_dialog_in_mounted_viewer() {
+                        self.show_sana_colorize_setup(ctx);
+                    }
                     if self.mangajanai_addon_dialog_in_mounted_viewer() {
                         self.show_mangajanai_addon_dialog(ctx);
                     }
@@ -34497,8 +34515,13 @@ impl App {
     /// Physical originals are never reconstructed from page coordinates.
     fn fs_fit_payload_for_idx(&self, idx: usize) -> Option<FullscreenPaintPayload> {
         self.page_turn_held_resource(idx)
-            .or_else(|| self.resolve_fs_display_material(idx, false).map(Into::into))
-            .or_else(|| self.continuous_page_transition_texture(idx).map(Into::into))
+            .or_else(|| {
+                self.select_continuous_processed_material(
+                    idx,
+                    self.resolve_fs_display_material(idx, false),
+                )
+                .map(Into::into)
+            })
             .or_else(|| {
                 self.fs_thumbnail_resource_for_display(idx)
                     .ok()
@@ -50368,6 +50391,8 @@ impl App {
                     std::slice::from_ref(&page),
                     white,
                     flat_crop,
+                    matches!(layout_source, FsPageLayoutSource::CurrentItem)
+                        && !original_preview_active,
                 );
                 let presentation = receipt
                     .as_ref()
@@ -50402,7 +50427,16 @@ impl App {
                     );
                     white_painter.rect_filled(white_rect, 0.0, egui::Color32::WHITE);
                 }
-                page_turn::paint_flat_page_at_crop_phase(&page, &mut flat_crop);
+                page_turn::paint_flat_page_at_crop_phase_then(&page, &mut flat_crop, || {
+                    self.paint_ai_colorize_normal_overlay(
+                        page_idx,
+                        &page.resource,
+                        &page.transform,
+                        &page.painter,
+                        matches!(layout_source, FsPageLayoutSource::CurrentItem)
+                            && !original_preview_active,
+                    )
+                });
             }
             if fit_bbox.is_none()
                 && should_draw_fs_pixel_grid(pixel_grid_enabled, using_full_texture, zoom_pan)
@@ -53740,7 +53774,7 @@ impl App {
                 self.vertical_reading_cached_processed_material(page.idx())
             {
                 self.observe_continuous_page_processed_texture(page.idx(), &material);
-                Some(material)
+                self.select_continuous_processed_material(page.idx(), Some(material))
             } else if process_indices.contains(&page.idx())
                 && !self.continuous_page_waits_for_raw_development(page.idx())
             {
@@ -53773,7 +53807,7 @@ impl App {
                         // 実機で観測された固着を再発させないため次フレームでも解決を試す。
                         ContinuousProcessedAttempt::Unresolved
                     };
-                processed.or_else(|| self.continuous_page_transition_texture(page.idx()))
+                self.select_continuous_processed_material(page.idx(), processed)
             } else {
                 self.continuous_page_transition_texture(page.idx())
                     .or_else(|| self.resolve_fs_display_material(page.idx(), true))
@@ -54658,7 +54692,11 @@ impl App {
         let uploaded_ready = self
             .pano_uploaded
             .as_ref()
-            .map(|u| u.source_key == resolution.source_key && u.cache_key == resolution.cache_key)
+            .map(|u| {
+                u.source_key == resolution.source_key
+                    && u.cache_key == resolution.cache_key
+                    && std::sync::Arc::ptr_eq(&u.source_pixels, &resolution.pixels)
+            })
             .unwrap_or(false);
         if !uploaded_ready {
             return false;
@@ -56118,10 +56156,28 @@ impl App {
     ) -> FsNavigatorTextureSources {
         let mut submit = |pages: &[PreparedPagedPage]| {
             let receipt = if submit_final {
-                self.submit_paged_display_unit(ctx, pages, None)
+                self.submit_paged_display_unit_with_flat_crop(
+                    ctx,
+                    pages,
+                    None,
+                    page_turn::FlatCropPaint::WithPage,
+                    !captured,
+                )
             } else {
                 for page in pages {
-                    page_turn::paint_flat_page(page);
+                    page_turn::paint_flat_page_at_crop_phase_then(
+                        page,
+                        &mut page_turn::FlatCropPaint::WithPage,
+                        || {
+                            self.paint_ai_colorize_normal_overlay(
+                                page.occurrence.idx,
+                                &page.resource,
+                                &page.transform,
+                                &page.painter,
+                                !captured,
+                            )
+                        },
+                    );
                 }
                 None
             };
@@ -57885,7 +57941,19 @@ impl App {
             false,
         ) {
             Some(page) => {
-                page_turn::paint_flat_page(&page);
+                page_turn::paint_flat_page_at_crop_phase_then(
+                    &page,
+                    &mut page_turn::FlatCropPaint::WithPage,
+                    || {
+                        self.paint_ai_colorize_normal_overlay(
+                            idx,
+                            &page.resource,
+                            &page.transform,
+                            &page.painter,
+                            matches!(layout_source, FsPageLayoutSource::CurrentItem),
+                        )
+                    },
+                );
                 Some(page.transform)
             }
             None => {
@@ -60288,7 +60356,13 @@ impl App {
                 has_prefetch_indicator: prefetch_indicator.is_some(),
             },
         );
+        let ai_colorize_pending =
+            display_stage == FsDisplayStage::Final && self.ai_colorize_display_pending(fs_idx);
+        let any_busy = any_busy || ai_colorize_pending;
         let mut lines: Vec<(String, egui::Color32)> = Vec::new();
+        if self.settings.fullscreen_processing_status_visible && ai_colorize_pending {
+            lines.push(("AI 着色中".to_owned(), ui.visuals().warn_fg_color));
+        }
 
         if content.lines.contains(&FsAiStatusLine::Processing) {
             let label = self.ai_model_label(fs_idx, true);
@@ -62149,6 +62223,10 @@ impl App {
         // テキスト注釈 (comic) があれば最終 composite に焼き込んでから保存/コピー/比較する。
         // 注釈が無ければ素の final composite。Ctrl+E export (export_page_pixels_for_idx) と
         // 同じ経路にして「表示どおり保存/コピー/比較」する (Codex 監査 P0)。
+        if self.ai_colorize_pixels_pending(idx) {
+            self.ensure_final_composite_material(ctx, idx);
+            return Ok(CapturePixelJobPreparation::WaitingForSource);
+        }
         let pixels = match self.comic_composited_pixels_for_export(ctx, idx) {
             Some(p) => p,
             None => match self.ensure_final_composite_pixels(ctx, idx) {
@@ -62665,7 +62743,12 @@ impl App {
         // ページまで書き出せなくなる (レビュー N03)。実際に通すと決まった時点で runner が
         // 失敗にする (レビュー R14)。
         let materials = self.book_ai_materials();
-        let ai = if crate::books::stage_requests_ai(stage, &params, materials.policy.feature_mode) {
+        let ai_colorize = crate::books::book_ai_colorize_snapshot(stage, &params, Some(&materials));
+        let ai = if crate::books::stage_requests_dimension_ai(
+            stage,
+            &params,
+            materials.policy.feature_mode,
+        ) {
             self.ensure_ai_runtime();
             Some(crate::books::book_ai_snapshot(
                 materials,
@@ -62682,6 +62765,7 @@ impl App {
             .then(|| self.resolved_creative_lut(&params))
             .flatten();
         Ok(crate::books::BakedEditSnapshot {
+            ai_colorize,
             params,
             rotation,
             conceal,
@@ -74919,6 +75003,7 @@ mod tests {
         texture: egui::TextureHandle,
     ) -> FsDisplayUnitHoldoverPage {
         FsDisplayUnitHoldoverPage {
+            ai_applied: false,
             crop: None,
             fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
             fit_scale_limits: FullscreenFitScaleLimits::default(),
@@ -77128,6 +77213,7 @@ mod tests {
             singleton_placement: SingletonSpreadPlacement::Center,
             layout_projection: FsDisplayUnitLayoutProjection::Canonical,
             pages: vec![FsDisplayUnitHoldoverPage {
+                ai_applied: false,
                 crop: None,
                 fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
                 fit_scale_limits: FullscreenFitScaleLimits::default(),
@@ -78258,6 +78344,7 @@ mod tests {
             singleton_placement: SingletonSpreadPlacement::Center,
             layout_projection: FsDisplayUnitLayoutProjection::Canonical,
             pages: vec![FsDisplayUnitHoldoverPage {
+                ai_applied: false,
                 crop: None,
                 fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
                 fit_scale_limits: FullscreenFitScaleLimits::default(),
@@ -85008,6 +85095,7 @@ mod tests {
                     singleton_placement: SingletonSpreadPlacement::Center,
                     layout_projection: FsDisplayUnitLayoutProjection::Canonical,
                     pages: vec![FsDisplayUnitHoldoverPage {
+                        ai_applied: false,
                         crop: None,
                         fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
                         fit_scale_limits: FullscreenFitScaleLimits::default(),
@@ -85041,6 +85129,7 @@ mod tests {
                 singleton_placement: SingletonSpreadPlacement::Center,
                 layout_projection: FsDisplayUnitLayoutProjection::Canonical,
                 pages: vec![FsDisplayUnitHoldoverPage {
+                    ai_applied: false,
                     crop: None,
                     fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
                     fit_scale_limits: FullscreenFitScaleLimits::default(),
@@ -100456,6 +100545,7 @@ mod tests {
             app.final_ai_cache.insert(
                 key,
                 crate::app::FinalAiEntry {
+                    sana_input: None,
                     info: Default::default(),
                     diagnostic_metadata: None,
                     canonical_dims: None,
@@ -100642,6 +100732,7 @@ mod tests {
         app.final_ai_cache.insert(
             ai_key,
             crate::app::FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -100758,6 +100849,7 @@ mod tests {
         );
         let model = ModelKind::UpscaleMangaJaNai2x1500p;
         let info = AiResultInfo {
+            ai_colorize_skipped: false,
             upscale_size_limited: false,
             upscale_model: Some(model),
             manga_unavailable: None,
@@ -100797,6 +100889,7 @@ mod tests {
         );
         let base = ModelKind::UpscaleRealEsrGeneralV3;
         entry.ai_applied.as_mut().unwrap().info = AiResultInfo {
+            ai_colorize_skipped: false,
             upscale_size_limited: false,
             upscale_model: Some(base),
             manga_unavailable: Some(MangaUnavailable::NotInstalled),
@@ -100873,6 +100966,7 @@ mod tests {
             app.final_ai_cache.insert(
                 key,
                 crate::app::FinalAiEntry {
+                    sana_input: None,
                     info: Default::default(),
                     diagnostic_metadata: None,
                     canonical_dims: None,
@@ -101029,6 +101123,7 @@ mod tests {
             app.final_ai_cache.insert(
                 key,
                 crate::app::FinalAiEntry {
+                    sana_input: None,
                     info: Default::default(),
                     diagnostic_metadata: None,
                     canonical_dims: None,
@@ -101213,6 +101308,7 @@ mod tests {
         app.final_ai_cache.insert(
             key,
             crate::app::FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -102197,6 +102293,7 @@ mod specified_scale_consumer_tests {
             },
         );
         app.final_ai_result_backlog.push(FinalAiResult::Ready {
+            sana_input: None,
             info: Default::default(),
             diagnostic: None,
             canonical_dims: None,

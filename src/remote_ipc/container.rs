@@ -6027,11 +6027,12 @@ impl ContainerEngine {
             let lut = self
                 .resolve_remote_lut(prepared.lut_entry.as_ref())
                 .map_err(remote_ai_media_error)?;
-            let plan = crate::final_composite::build_final_composite_plan_after_ai(
+            let mut plan = crate::final_composite::build_final_composite_plan_after_ai(
                 &prepared.params,
                 lut.map(|lut| (lut, prepared.params.creative_lut.strength)),
                 used_upscale,
             );
+            plan.ai_colorize = remote_ai_colorize_stage();
             let mut pixels = match crate::final_composite::execute_final_composite(
                 native_pixels,
                 plan,
@@ -9433,12 +9434,15 @@ fn execute_remote_composite(
     cancel: &AtomicBool,
 ) -> Result<Arc<egui::ColorImage>, MediaError> {
     let creative_lut = lut.map(|lut| (lut, params.creative_lut.strength));
-    let plan = crate::final_composite::build_final_composite_plan_without_ai(params, creative_lut);
+    let mut plan =
+        crate::final_composite::build_final_composite_plan_without_ai(params, creative_lut);
+    plan.ai_colorize = remote_ai_colorize_stage();
     match crate::final_composite::execute_final_composite(source, plan, cancel) {
         crate::final_composite::FinalCompositeResult::Ready {
             pixels,
             elapsed_ms,
             timing,
+            ..
         } => {
             crate::logger::log(format!(
                 "remote_ipc: final_composite elapsed_ms={elapsed_ms:.1} adjust_ms={:.1} sharpen_ms={:.1} colorize_check_ms={:.1} colorize_apply_ms={:.1} colorize_applied={} creative_lut_ms={:.1} post_filter_ms={:.1}",
@@ -9457,6 +9461,15 @@ fn execute_remote_composite(
             "先読みは新しいページ要求に置き換えられました",
         )),
     }
+}
+
+fn remote_ai_colorize_stage() -> crate::final_composite::AiColorizeStage {
+    crate::final_composite::AiColorizeStage::Skipped(
+        crate::final_composite::AiColorizeAvailability {
+            kind: crate::final_composite::AiColorizeAvailabilityKind::Remote,
+            revision: 0,
+        },
+    )
 }
 
 #[derive(Debug)]
@@ -10554,6 +10567,35 @@ mod route_generation_tests;
 #[cfg(test)]
 pub(super) mod tests {
     include!("browser870_container_tests.rs");
+
+    #[test]
+    fn ai_colorize_remote_composite_skips_ai_without_using_saved_lut() {
+        let mut params = crate::adjustment::AdjustParams::default();
+        params.colorize.method = crate::colorize::ColorizeMethod::Ai;
+        params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+        let source = Arc::new(egui::ColorImage::new(
+            [2, 1],
+            vec![egui::Color32::from_gray(80), egui::Color32::from_gray(180)],
+        ));
+        let result = super::execute_remote_composite(
+            Arc::clone(&source),
+            &params,
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(result.pixels, source.pixels);
+        match super::remote_ai_colorize_stage() {
+            crate::final_composite::AiColorizeStage::Skipped(availability) => {
+                assert_eq!(
+                    availability.kind,
+                    crate::final_composite::AiColorizeAvailabilityKind::Remote
+                );
+                assert_eq!(availability.revision, 0);
+            }
+            _ => panic!("remote must mark AI colorize as unavailable"),
+        }
+    }
     fn audit_enumeration<T>(
         budget: Option<usize>,
         run: impl FnOnce() -> T,

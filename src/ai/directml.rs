@@ -405,6 +405,7 @@ fn register(builder: SessionBuilder, target: Target) -> Result<SessionBuilder, A
         .map_err(|e| AiError::ort_status(&e, format!("DirectML {target:?} registration: {e}")))
 }
 
+#[derive(Debug, PartialEq)]
 enum CommitFailure<E> {
     Provider(E),
     Model(E),
@@ -529,10 +530,230 @@ pub(super) fn create_session(
     result
 }
 
+/// A separate entry point for models which must never run in a CPU-only
+/// session. Compatibility retry retains the existing selected-GPU policy, but
+/// stops after ORT's default DirectML device. Existing callers keep their CPU
+/// fallback through `create_session`.
+// Stage A keeps the plain API for future callers; Sana also needs typed load errors.
+#[allow(dead_code)]
+pub(crate) fn create_session_directml_only(
+    environment: &Environment,
+    path: &Path,
+) -> Result<Session, AiError> {
+    create_session_directml_only_typed(environment, path).map_err(|error| match error {
+        DirectMlOnlyError::Provider(error) | DirectMlOnlyError::Model(error) => error,
+    })
+}
+
+/// Preserve the distinction at the session-creation boundary: an unusable
+/// provider closes Sana admission, whereas a missing/broken model fails only
+/// the current request. The plain entry point above retains its AiError API.
+#[derive(Debug)]
+pub(crate) enum DirectMlOnlyError {
+    Provider(AiError),
+    Model(AiError),
+}
+
+pub(crate) fn create_session_directml_only_typed(
+    environment: &Environment,
+    path: &Path,
+) -> Result<Session, DirectMlOnlyError> {
+    create_session_directml_only_profiled(environment, path, None)
+}
+
+/// Optional worker-side ORT profiling for the opt-in GPU regression. A prefix
+/// is supplied by the test, never inferred from the read-only model directory.
+/// Never use a CPU-only session. Allow small CPU nodes inside the DirectML EP:
+/// verified Sana graphs include nodes without DirectML kernels, so CPU EP fallback stays enabled.
+pub(crate) fn create_session_directml_only_profiled(
+    environment: &Environment,
+    path: &Path,
+    profile_prefix: Option<&Path>,
+) -> Result<Session, DirectMlOnlyError> {
+    let observed = std::cell::Cell::new(Target::Default);
+    let result = create_without_cpu_fallback(
+        selected_device_id(),
+        |settings| {
+            let mut builder = configured_session_builder(environment, settings)?;
+            if let Some(prefix) = profile_prefix {
+                builder = builder
+                    .with_profiling(prefix)
+                    .map_err(|e| AiError::ort_status(&e, format!("Sana profiling: {e}")))?;
+            }
+            if std::env::var_os("MIV_SANA_PLACEMENT_LOG").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            {
+                let id = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("sana");
+                builder = builder
+                    .with_log_id(id)
+                    .map_err(|e| AiError::ort_status(&e, format!("Sana log_id: {e}")))?
+                    .with_logger(std::sync::Arc::new(
+                        |level, _category, id, _location, message| {
+                            if level >= ort::logging::LogLevel::Warning
+                                || message.contains("placed on")
+                                || message.contains("Number of nodes")
+                                || message.contains("not assigned")
+                                || message.contains("Number of partitions")
+                                || message.contains("Memcpy")
+                                || message.contains("memcpy")
+                            {
+                                crate::logger::log(format!("[AI Sana ORT] [{id}] {message}"));
+                            }
+                        },
+                    ))
+                    .map_err(|e| AiError::ort_status(&e, format!("Sana logger: {e}")))?
+                    .with_log_level(ort::logging::LogLevel::Verbose)
+                    .map_err(|e| AiError::ort_status(&e, format!("Sana log_level: {e}")))?
+                    .with_log_verbosity(1)
+                    .map_err(|e| AiError::ort_status(&e, format!("Sana log_verbosity: {e}")))?;
+            }
+            Ok(builder)
+        },
+        |builder, target| {
+            observed.set(target);
+            register(builder, target)
+        },
+        |mut builder| {
+            builder.commit_from_file(path).map_err(|error| {
+                let is_provider = provider_initialization_failure(error.code(), error.message());
+                let detail = AiError::ort_status(
+                    &error,
+                    format!("Failed to load {}: {error}", path.display()),
+                );
+                if is_provider {
+                    CommitFailure::Provider(detail)
+                } else {
+                    CommitFailure::Model(detail)
+                }
+            })
+        },
+        crate::logger::log,
+    );
+    record_created_session(&result, true, observed.get(), &LAST_ROUTE);
+    result.map_err(|error| match error {
+        CommitFailure::Provider(error) => DirectMlOnlyError::Provider(error),
+        CommitFailure::Model(error) => DirectMlOnlyError::Model(error),
+    })
+}
+
+fn create_without_cpu_fallback<B, S, E: std::fmt::Display>(
+    selected: Option<i32>,
+    mut new_builder: impl FnMut(SessionSettings) -> Result<B, E>,
+    mut register: impl FnMut(B, Target) -> Result<B, E>,
+    mut commit: impl FnMut(B) -> Result<S, CommitFailure<E>>,
+    mut log: impl FnMut(String),
+) -> Result<S, CommitFailure<E>> {
+    let targets = selected
+        .map(Target::Selected)
+        .into_iter()
+        .chain([Target::Default]);
+    for target in targets {
+        let builder = new_builder(SESSION_SETTINGS).map_err(CommitFailure::Provider)?;
+        let result = match register(builder, target) {
+            Ok(builder) => commit(builder),
+            Err(error) => Err(CommitFailure::Provider(error)),
+        };
+        match result {
+            Ok(session) => {
+                log(format!(
+                    "[AI] DirectML-only session initialized: route={target:?}"
+                ));
+                return Ok(session);
+            }
+            Err(CommitFailure::Model(error)) => return Err(CommitFailure::Model(error)),
+            Err(CommitFailure::Provider(error)) if target == Target::Default => {
+                return Err(CommitFailure::Provider(error));
+            }
+            Err(CommitFailure::Provider(error)) => log(format!(
+                "[AI] DirectML-only {target:?} initialization failed: {error}; retrying ORT default once with fresh builder"
+            )),
+        }
+    }
+    unreachable!("ORT default attempt always returns")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn sana_colorize_directml_only_retries_default_with_fresh_settings_and_never_tries_cpu() {
+        for selected in [Some(2), None] {
+            let attempts = RefCell::new(Vec::new());
+            let created = Cell::new(0);
+            let result = create_without_cpu_fallback(
+                selected,
+                |settings| {
+                    assert_eq!(settings, SESSION_SETTINGS);
+                    created.set(created.get() + 1);
+                    Ok::<_, &str>(())
+                },
+                |(), target| {
+                    attempts.borrow_mut().push(target);
+                    assert_ne!(target, Target::Cpu);
+                    Err("provider unavailable")
+                },
+                |()| Ok(()),
+                |_| {},
+            );
+            assert_eq!(result, Err(CommitFailure::Provider("provider unavailable")));
+            let expected = if selected.is_some() {
+                vec![Target::Selected(2), Target::Default]
+            } else {
+                vec![Target::Default]
+            };
+            assert_eq!(*attempts.borrow(), expected);
+            assert_eq!(created.get(), expected.len());
+        }
+    }
+
+    #[test]
+    fn sana_colorize_directml_only_returns_model_error_without_retry() {
+        let attempts = RefCell::new(Vec::new());
+        let result = create_without_cpu_fallback(
+            Some(3),
+            |_| Ok::<_, &str>(()),
+            |(), target| {
+                attempts.borrow_mut().push(target);
+                Ok(())
+            },
+            |()| Err::<(), _>(CommitFailure::Model("invalid graph")),
+            |_| {},
+        );
+        assert_eq!(result, Err(CommitFailure::Model("invalid graph")));
+        assert_eq!(*attempts.borrow(), [Target::Selected(3)]);
+    }
+
+    #[test]
+    fn sana_colorize_directml_only_retries_provider_commit_failure_and_records_default_success() {
+        let attempts = RefCell::new(Vec::new());
+        let route = AtomicI64::new(-1);
+        let result = create_without_cpu_fallback(
+            Some(4),
+            |_| Ok::<_, &str>(Target::Cpu),
+            |fresh, target| {
+                assert_eq!(fresh, Target::Cpu);
+                attempts.borrow_mut().push(target);
+                Ok(target)
+            },
+            |target| {
+                if target == Target::Selected(4) {
+                    Err(CommitFailure::Provider("DML device initialization"))
+                } else {
+                    Ok(target)
+                }
+            },
+            |_| {},
+        );
+        assert_eq!(result, Ok(Target::Default));
+        assert_eq!(*attempts.borrow(), [Target::Selected(4), Target::Default]);
+        record_created_session(&result, true, Target::Default, &route);
+        assert_eq!(read_route(&route), RegistrationRoute::OrtDefault);
+    }
 
     fn adapter(id: u32) -> Adapter {
         Adapter {

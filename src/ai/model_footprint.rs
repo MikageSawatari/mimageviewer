@@ -7,6 +7,7 @@ use eframe::egui;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddonKind {
     MangaJaNai,
+    SanaColorize,
     Tagger,
     Depth,
     Editing,
@@ -17,6 +18,7 @@ pub enum AddonKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FootprintKey {
     Model(ModelKind),
+    SanaColorize,
     Tagger,
     Vlm,
     Asr,
@@ -230,6 +232,13 @@ fn table(key: FootprintKey) -> ModelFootprint {
             },
         },
         FootprintKey::Tagger => image(1162.0, 82.0, SQUARE),
+        // Research ort-trial, RTX 4090, DirectML INT8, 512x736, 20 steps.
+        // Resident increase is independent of the step-cache speed measurement.
+        FootprintKey::SanaColorize => measured(
+            7.7 * 1024.0,
+            PerImageMs(EstimateRange::single(700.0)),
+            "512×736、DirectML INT8、20 step、step キャッシュありでの目安です。キャッシュなしは約 1.2 秒です。初回の準備の時間は含みません。",
+        ),
         // Time: ClaudeCode / RTX4090 / Vulkan / 2026-11-02 / local-vlm-caption-plan.md §18.7 C9.
         // 1024px, v0-3 prompt + schema limits, transcription field included: median 1.59 s.
         // C9 has no recorded VRAM peak. Retain §18.1 C1r's 4.34 GiB whole-process
@@ -294,6 +303,7 @@ pub fn addon_entries(kind: AddonKind) -> &'static [(FootprintKey, &'static str)]
             ),
         ],
         AddonKind::Tagger => &[(Tagger, "AI タグ付け")],
+        AddonKind::SanaColorize => &[(SanaColorize, "AI 着色")],
         AddonKind::Depth => &[(Model(ModelKind::DepthDa3MonoLarge), "3D 写真")],
         AddonKind::Editing => &[
             (Model(ModelKind::InpaintMiGan), "消しゴム (MI-GAN)"),
@@ -452,6 +462,27 @@ pub(crate) fn assert_test_table_rendered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sana_colorize_footprint_preserves_measured_conditions() {
+        let entry = lookup_key(FootprintKey::SanaColorize);
+        assert_eq!(
+            entry.gpu_memory_mib,
+            Some(EstimateRange::single(7.7 * 1024.0))
+        );
+        assert_eq!(entry.machine_label, "RTX 4090");
+        let Some(ProcessingTime::PerImageMs(time)) = entry.processing else {
+            panic!("per-image estimate required");
+        };
+        assert_eq!(time, EstimateRange::single(700.0));
+        for condition in ["512×736", "DirectML INT8", "20 step", "1.2 秒"] {
+            assert!(entry.conditions.contains(condition));
+        }
+        assert_eq!(
+            addon_entries(AddonKind::SanaColorize),
+            &[(FootprintKey::SanaColorize, "AI 着色")]
+        );
+    }
 
     #[test]
     fn model_footprint_covers_models_addons_and_mode_permissions() {

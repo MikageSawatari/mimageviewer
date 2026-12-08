@@ -103,6 +103,129 @@ pub(super) fn annotation(app: &mut App, idx: usize) {
     app.comic_font_registry_loaded = true;
 }
 
+#[test]
+fn ai_colorize_pending_completed_input_waits_only_for_annotations() {
+    use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let (key, _) = app.seed_prepared_edit_entry_test(&ctx, 1, true);
+    let (_service, ticket) = test_ticket_for_test(TicketState::Waiting);
+    let base = app.final_composite_cache[&key].pixels.clone();
+    app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+        crate::final_composite::AiColorizeOutcome::Pending {
+            ticket,
+            base: base.clone(),
+        }
+        .into();
+    assert!(app.resident_final_prepare_material(&ctx, 1).is_some());
+    annotation(&mut app, 1);
+    assert!(app.prepared_edit_input(1).is_none());
+    assert!(app.resident_final_prepare_material(&ctx, 1).is_none());
+
+    // Missing lower stages may still be materialized while the completed
+    // monochrome final retains its ticket and authoritative pixels.
+    app.local_adjust_cache.clear();
+    app.edit_result_cache.clear();
+    let input = app.prepared_edit_input(1).unwrap();
+    assert!(input.local.is_some());
+    assert!(input.comic.is_none());
+    assert!(matches!(
+        input.final_input,
+        PreparedFinalInput::Completed { .. }
+    ));
+    let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert!(output.local.is_some());
+    assert!(Arc::ptr_eq(output.final_pixels.as_ref().unwrap(), &base));
+    assert!(!output.ai_colorize.is_terminal());
+    assert!(output.comic.is_none());
+
+    app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+        EntryAiColorize::Failed("finished without color".into());
+    let input = app.prepared_edit_input(1).unwrap();
+    assert!(input.comic.is_some());
+    let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert!(output.comic.is_some());
+}
+
+#[test]
+fn ai_colorize_pending_worker_never_bakes_annotations_before_finished_pixels() {
+    use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let (key, _) = app.seed_prepared_edit_entry_test(&ctx, 1, true);
+    annotation(&mut app, 1);
+    let mut input = app.prepared_edit_input(1).unwrap();
+    assert!(input.comic.is_some());
+    let (_service, ticket) = test_ticket_for_test(TicketState::Waiting);
+    let pending: EntryAiColorize = crate::final_composite::AiColorizeOutcome::Pending {
+        ticket: ticket.clone(),
+        base: app.final_composite_cache[&key].pixels.clone(),
+    }
+    .into();
+    let PreparedFinalInput::Completed { ai_colorize, .. } = &mut input.final_input else {
+        panic!("completed fixture")
+    };
+    *ai_colorize = pending.snapshot();
+    input.output = PreparedOutput::Final;
+    for completed in [false, true] {
+        if completed {
+            ticket.complete_for_test(TicketState::Failed("inference finished".into()));
+        }
+        let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+        assert!(output.final_pixels.is_some());
+        assert!(!output.ai_colorize.is_terminal());
+        assert!(output.comic.is_none());
+        assert!(
+            output.doc.is_none(),
+            "Pending does not hydrate an annotation document"
+        );
+    }
+}
+
+#[test]
+fn ai_colorize_prepared_final_preserves_transparency_metadata() {
+    for transparent in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        local(&mut app, 1, true);
+        let pixels = Arc::new(egui::ColorImage::filled(
+            app.current_raw_source_pixels(1).unwrap().size,
+            egui::Color32::from_rgba_unmultiplied(
+                255,
+                255,
+                255,
+                if transparent { 128 } else { 255 },
+            ),
+        ));
+        let texture = ctx.load_texture(
+            "ai-colorize-alpha",
+            pixels.clone(),
+            DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        );
+        app.bind_display_texture_identity(&texture, app.item_id(1));
+        let FsCacheEntry::Static {
+            pixels: source,
+            tex,
+            ..
+        } = app.fs_cache.get_mut(&1).unwrap()
+        else {
+            panic!("static source fixture")
+        };
+        *source = pixels;
+        *tex = texture;
+        let input = app.prepared_edit_input(1).unwrap();
+        let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(output.timing.has_transparency, transparent);
+        let key = install(&mut app, &ctx, input, output);
+        app.resolve_prepared_edit_for_display(&ctx, 1);
+        let entry = &app.final_composite_cache[&key];
+        assert_eq!(entry.has_transparency, transparent);
+        assert!(entry.ai_colorize_fade.is_none());
+    }
+}
+
 fn ready(app: &mut App, ctx: &egui::Context, input: PreparedEditInput) -> FinalCompositeKey {
     let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
     install(app, ctx, input, output)
@@ -135,6 +258,7 @@ fn install(
     app.final_effect_pending.insert(
         key,
         FinalEffectPending {
+            ai_colorize_finish: None,
             diagnostic: None,
             pdf_metadata: input.pdf,
             canonical_dims: input.canonical,
@@ -577,6 +701,7 @@ fn completed_erase_pixels_are_the_input_and_after_ai_does_not_reapply_adjustment
         app.final_ai_cache.insert(
             key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -1759,6 +1884,7 @@ fn mangajanai_ai_result(
     app.final_ai_cache.insert(
         key,
         FinalAiEntry {
+            sana_input: None,
             diagnostic_metadata: None,
             canonical_dims: None,
             source_size,

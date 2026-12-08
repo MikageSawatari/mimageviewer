@@ -1,7 +1,8 @@
-//! 静止画の最終合成で App / remote adapter が共有する純粋な解決・CPU 実行層。
+//! 静止画の最終合成で App / remote adapter が共有する解決・worker 実行層。
 //!
 //! source の選択・編集結果の materialize・final AI・cache / worker ownership・GPU upload は
-//! adapter 側の責務とし、この module は解決済みの CPU 段だけを受け持つ。
+//! adapter 側の責務とする。この module は解決済みの CPU 段と Sana サービスへの受付を
+//! worker 上で実行し、推論自体とセッションの所有は Sana サービスに任せる。
 
 use std::sync::{
     Arc,
@@ -9,6 +10,108 @@ use std::sync::{
 };
 
 use eframe::egui;
+
+use crate::ai::sana_colorize::{
+    AiColorizeResult,
+    input::SanaInput,
+    key::AiColorizeKey,
+    service::{
+        Admission, AiColorizeTicket, ClosedReason, Priority, SanaColorizeService, TicketState,
+        Waker,
+    },
+    tags::AiColorizeTags,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct AiColorizeAvailability {
+    pub(crate) kind: AiColorizeAvailabilityKind,
+    pub(crate) revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+pub(crate) enum AiColorizeAvailabilityKind {
+    Ready,
+    Checking,
+    NotInstalled,
+    RemovalPending,
+    DirectMlUnavailable(String),
+    ModeRestricted,
+    Suspended,
+    WorkerStopped,
+    Remote,
+}
+
+impl AiColorizeAvailability {
+    pub(crate) fn from_admission(admission: &Admission, revision: u64) -> Self {
+        let kind = match admission {
+            Admission::Accepting(_) => AiColorizeAvailabilityKind::Ready,
+            Admission::Suspended(_) => AiColorizeAvailabilityKind::Suspended,
+            Admission::Closed(reason) => match reason {
+                ClosedReason::Checking => AiColorizeAvailabilityKind::Checking,
+                ClosedReason::NotInstalled => AiColorizeAvailabilityKind::NotInstalled,
+                ClosedReason::RemovalPending => AiColorizeAvailabilityKind::RemovalPending,
+                ClosedReason::ModeRestricted => AiColorizeAvailabilityKind::ModeRestricted,
+                ClosedReason::DirectMlUnavailable(reason) => {
+                    AiColorizeAvailabilityKind::DirectMlUnavailable(reason.clone())
+                }
+                ClosedReason::WorkerStopped | ClosedReason::Shutdown => {
+                    AiColorizeAvailabilityKind::WorkerStopped
+                }
+            },
+        };
+        Self { kind, revision }
+    }
+}
+
+/// Input is always derived from pixels before tone correction and final AI.
+#[derive(Clone)]
+pub(crate) enum SanaInputSource {
+    Ready(Arc<SanaInput>),
+    FromEdit(Arc<egui::ColorImage>),
+    FromEditInWorker,
+}
+
+#[derive(Clone)]
+pub(crate) enum AiColorizeWait {
+    NonBlocking {
+        priority: Priority,
+        waker: Option<Waker>,
+    },
+    // Exported/copied pixels wait on the worker with their operation's cancellation token.
+    Blocking {
+        cancel: Arc<AtomicBool>,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) enum AiColorizeStage {
+    NotApplicable,
+    Run {
+        input: SanaInputSource,
+        tags: AiColorizeTags,
+        mix: u8,
+        service: Arc<SanaColorizeService>,
+        wait: AiColorizeWait,
+    },
+    Skipped(AiColorizeAvailability),
+    /// Finishing reuses the normal final-effect worker and never resubmits.
+    Finish {
+        result: Arc<AiColorizeResult>,
+        mix: u8,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) enum AiColorizeOutcome {
+    NotApplicable,
+    Applied(Arc<AiColorizeResult>),
+    Pending {
+        ticket: AiColorizeTicket,
+        base: Arc<egui::ColorImage>,
+    },
+    Skipped(AiColorizeAvailability),
+    Failed(String),
+}
 
 /// ページ個別、現在地の標準、global の順で有効パラメータを解決する。
 ///
@@ -63,6 +166,7 @@ pub(crate) struct FinalCompositePlan {
     /// AI の実行結果 (`used_upscale`) まで解決した有効強度。
     pub(crate) smart_sharpen: u8,
     pub(crate) colorize: crate::colorize::ColorizeParams,
+    pub(crate) ai_colorize: AiColorizeStage,
     /// 直前の rendition が出した適用可否。`MonochromeOnly` の判定は走査が重いので、
     /// 同じ画像で答えが出ているときは再計算しない (master の final effect と同じ規則)。
     pub(crate) colorize_applicable_override: Option<bool>,
@@ -74,6 +178,15 @@ pub(crate) struct FinalCompositePlan {
 impl FinalCompositePlan {
     pub(crate) fn needs_nearest_sampler(&self) -> bool {
         self.post_filter.needs_nearest_sampler()
+    }
+
+    /// Called on the edit worker, before tone correction or final AI transforms.
+    pub(crate) fn resolve_sana_input_from_edit(&mut self, edit: &Arc<egui::ColorImage>) {
+        if let AiColorizeStage::Run { input, .. } = &mut self.ai_colorize
+            && matches!(input, SanaInputSource::FromEditInWorker)
+        {
+            *input = SanaInputSource::Ready(Arc::new(SanaInput::from_edit_result(edit)));
+        }
     }
 }
 
@@ -104,6 +217,7 @@ pub(crate) fn build_final_composite_plan_without_ai(
         adjust_before_effect: (!params.is_color_identity()).then(|| params.clone()),
         smart_sharpen: params.effective_smart_sharpen(false),
         colorize: params.colorize.clone(),
+        ai_colorize: AiColorizeStage::NotApplicable,
         colorize_applicable_override: None,
         creative_lut,
         post_filter: params.post_filter,
@@ -122,6 +236,7 @@ pub(crate) fn build_final_composite_plan_after_ai(
         adjust_before_effect: None,
         smart_sharpen: params.effective_smart_sharpen(used_upscale),
         colorize: params.colorize.clone(),
+        ai_colorize: AiColorizeStage::NotApplicable,
         colorize_applicable_override: None,
         creative_lut,
         post_filter: params.post_filter,
@@ -133,6 +248,7 @@ pub(crate) enum FinalCompositeResult {
         pixels: Arc<egui::ColorImage>,
         elapsed_ms: f64,
         timing: FinalCompositeTiming,
+        ai_colorize: AiColorizeOutcome,
     },
     Cancelled,
 }
@@ -145,6 +261,8 @@ pub(crate) struct FinalCompositeTiming {
     pub(crate) colorize_apply_ms: f64,
     pub(crate) creative_lut_ms: f64,
     pub(crate) post_filter_ms: f64,
+    /// Computed once from the final worker output, never by the paint path.
+    pub(crate) has_transparency: bool,
     pub(crate) colorize_applied: bool,
     pub(crate) colorize_mode: crate::colorize::ColorizeMode,
     pub(crate) tone_method: crate::colorize::ToneDensityMethod,
@@ -202,20 +320,145 @@ pub(crate) fn execute_final_composite(
     );
     timing.colorize_check_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
     let stage_started = std::time::Instant::now();
-    let colorized = if timing.colorize_applied {
-        match crate::colorize::apply_applicable_with_cancel(&sharpened, &plan.colorize, cancel) {
-            Some(image) => Arc::new(image),
+    let (colorized, ai_colorize) = if matches!(&plan.ai_colorize, AiColorizeStage::Finish { .. })
+        || (timing.colorize_applied && plan.colorize.method == crate::colorize::ColorizeMethod::Ai)
+    {
+        match execute_ai_colorize_stage(Arc::clone(&sharpened), plan.ai_colorize, cancel) {
+            Some(result) => result,
             None => return FinalCompositeResult::Cancelled,
         }
+    } else if timing.colorize_applied {
+        let pixels =
+            match crate::colorize::apply_applicable_with_cancel(&sharpened, &plan.colorize, cancel)
+            {
+                Some(image) => Arc::new(image),
+                None => return FinalCompositeResult::Cancelled,
+            };
+        (pixels, AiColorizeOutcome::NotApplicable)
     } else {
-        sharpened
+        (sharpened, AiColorizeOutcome::NotApplicable)
     };
     timing.colorize_apply_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
+    finish_composite_tail(
+        colorized,
+        plan.creative_lut,
+        plan.post_filter,
+        ai_colorize,
+        started,
+        timing,
+        cancel,
+    )
+}
+
+/// Returns None only for caller cancellation. Terminal service stops remain a
+/// displayable white/black result with a terminal outcome, never a new request.
+fn execute_ai_colorize_stage(
+    base: Arc<egui::ColorImage>,
+    stage: AiColorizeStage,
+    cancel: &AtomicBool,
+) -> Option<(Arc<egui::ColorImage>, AiColorizeOutcome)> {
+    let (input, tags, mix, service, wait) = match stage {
+        AiColorizeStage::NotApplicable => return Some((base, AiColorizeOutcome::NotApplicable)),
+        AiColorizeStage::Skipped(availability) => {
+            return Some((base, AiColorizeOutcome::Skipped(availability)));
+        }
+        AiColorizeStage::Finish { result, mix } => {
+            let pixels = Arc::new(crate::ai::sana_colorize::compose::compose(
+                &base, &result, mix,
+            ));
+            return Some((pixels, AiColorizeOutcome::Applied(result)));
+        }
+        AiColorizeStage::Run {
+            input,
+            tags,
+            mix,
+            service,
+            wait,
+        } => (input, tags, mix, service, wait),
+    };
+    let input = match input {
+        SanaInputSource::Ready(input) => input,
+        SanaInputSource::FromEdit(edit) => Arc::new(SanaInput::from_edit_result(&edit)),
+        SanaInputSource::FromEditInWorker => {
+            return Some((
+                base,
+                AiColorizeOutcome::Failed(
+                    "AI colorize input was not resolved at the edit boundary".into(),
+                ),
+            ));
+        }
+    };
+    if cancel.load(Ordering::Relaxed)
+        || matches!(&wait, AiColorizeWait::Blocking { cancel } if cancel.load(Ordering::Acquire))
+    {
+        return None;
+    }
+    let key = AiColorizeKey::new(&input, tags, crate::sana_colorize_addon::MODEL_ID);
+    let (admission, revision) = service.admission_snapshot();
+    if !matches!(admission, Admission::Accepting(_)) {
+        return Some((
+            base,
+            AiColorizeOutcome::Skipped(AiColorizeAvailability::from_admission(
+                &admission, revision,
+            )),
+        ));
+    }
+    let cached = service
+        .lookup_memory(key)
+        .or_else(|| service.lookup_disk(key));
+    let outcome = if let Some(result) = cached {
+        AiColorizeOutcome::Applied(result)
+    } else {
+        let (priority, waker) = match &wait {
+            AiColorizeWait::NonBlocking { priority, waker } => (*priority, waker.clone()),
+            AiColorizeWait::Blocking { .. } => (Priority::Background, None),
+        };
+        let ticket = service.submit(key, input, tags, priority, waker);
+        // submit can synchronously publish Ready/Failed/Rejected. Only Waiting
+        // owns a Pending base; otherwise compose or terminate on this worker.
+        let state = match &wait {
+            AiColorizeWait::NonBlocking { .. } => ticket.state(),
+            AiColorizeWait::Blocking { cancel } => ticket.wait_blocking(cancel).ok()?,
+        };
+        match state {
+            TicketState::Ready(result) => AiColorizeOutcome::Applied(result),
+            TicketState::Waiting => AiColorizeOutcome::Pending {
+                ticket,
+                base: Arc::clone(&base),
+            },
+            TicketState::Failed(reason) => AiColorizeOutcome::Failed(reason),
+            TicketState::Cancelled(admission) | TicketState::Rejected(admission) => {
+                AiColorizeOutcome::Skipped(AiColorizeAvailability::from_admission(
+                    &admission,
+                    service.revision(),
+                ))
+            }
+        }
+    };
+    let pixels = if let AiColorizeOutcome::Applied(result) = &outcome {
+        Arc::new(crate::ai::sana_colorize::compose::compose(
+            &base, result, mix,
+        ))
+    } else {
+        base
+    };
+    Some((pixels, outcome))
+}
+
+fn finish_composite_tail(
+    colorized: Arc<egui::ColorImage>,
+    creative_lut: Option<(crate::creative_lut::SharedCreativeLut, f32)>,
+    post_filter: crate::adjustment::PostFilter,
+    ai_colorize: AiColorizeOutcome,
+    started: std::time::Instant,
+    mut timing: FinalCompositeTiming,
+    cancel: &AtomicBool,
+) -> FinalCompositeResult {
     if cancel.load(Ordering::Relaxed) {
         return FinalCompositeResult::Cancelled;
     }
     let stage_started = std::time::Instant::now();
-    let lut_applied = if let Some((lut, strength)) = plan.creative_lut {
+    let lut_applied = if let Some((lut, strength)) = creative_lut {
         Arc::new(crate::creative_lut::apply_to_color_image(
             &colorized, &lut, strength,
         ))
@@ -227,8 +470,8 @@ pub(crate) fn execute_final_composite(
         return FinalCompositeResult::Cancelled;
     }
     let stage_started = std::time::Instant::now();
-    let pixels = if plan.post_filter != crate::adjustment::PostFilter::None {
-        Arc::new(crate::post_filter::apply(&lut_applied, plan.post_filter))
+    let pixels = if post_filter != crate::adjustment::PostFilter::None {
+        Arc::new(crate::post_filter::apply(&lut_applied, post_filter))
     } else {
         lut_applied
     };
@@ -236,10 +479,12 @@ pub(crate) fn execute_final_composite(
     if cancel.load(Ordering::Relaxed) {
         FinalCompositeResult::Cancelled
     } else {
+        timing.has_transparency = pixels.pixels.iter().any(|pixel| pixel.a() != 255);
         FinalCompositeResult::Ready {
             pixels,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
             timing,
+            ai_colorize,
         }
     }
 }
@@ -247,6 +492,206 @@ pub(crate) fn execute_final_composite(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ai_colorize_plan() -> FinalCompositePlan {
+        let mut params = crate::adjustment::AdjustParams::default();
+        params.colorize.method = crate::colorize::ColorizeMethod::Ai;
+        params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+        build_final_composite_plan_without_ai(&params, None)
+    }
+
+    #[test]
+    fn ai_colorize_unconnected_or_skipped_stage_never_applies_lut() {
+        let source = Arc::new(egui::ColorImage::filled(
+            [2, 2],
+            egui::Color32::from_gray(110),
+        ));
+        let availability = AiColorizeAvailability {
+            kind: AiColorizeAvailabilityKind::Remote,
+            revision: 4,
+        };
+        for stage in [
+            AiColorizeStage::NotApplicable,
+            AiColorizeStage::Skipped(availability.clone()),
+        ] {
+            let mut plan = ai_colorize_plan();
+            plan.ai_colorize = stage;
+            let FinalCompositeResult::Ready {
+                pixels,
+                ai_colorize,
+                ..
+            } = execute_final_composite(Arc::clone(&source), plan, &AtomicBool::new(false))
+            else {
+                panic!("uncancelled skip");
+            };
+            assert!(Arc::ptr_eq(&pixels, &source));
+            assert!(matches!(
+                ai_colorize,
+                AiColorizeOutcome::NotApplicable | AiColorizeOutcome::Skipped(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn ai_colorize_worker_input_is_resolved_only_from_edit_boundary() {
+        let (service, _) =
+            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Waiting);
+        let edit = Arc::new(egui::ColorImage::filled(
+            [32, 32],
+            egui::Color32::from_gray(80),
+        ));
+        let different_source = Arc::new(egui::ColorImage::filled(
+            [32, 32],
+            egui::Color32::from_gray(210),
+        ));
+        let mut plan = ai_colorize_plan();
+        plan.ai_colorize = AiColorizeStage::Run {
+            input: SanaInputSource::FromEditInWorker,
+            tags: AiColorizeTags::default(),
+            mix: 100,
+            service,
+            wait: AiColorizeWait::NonBlocking {
+                priority: Priority::Background,
+                waker: None,
+            },
+        };
+        let FinalCompositeResult::Ready { ai_colorize, .. } =
+            execute_final_composite(different_source, plan.clone(), &AtomicBool::new(false))
+        else {
+            panic!("missing input is a terminal failure");
+        };
+        assert!(matches!(ai_colorize, AiColorizeOutcome::Failed(_)));
+        plan.resolve_sana_input_from_edit(&edit);
+        let AiColorizeStage::Run {
+            input: SanaInputSource::Ready(input),
+            ..
+        } = plan.ai_colorize
+        else {
+            panic!("worker resolves edit input");
+        };
+        assert_eq!(*input, SanaInput::from_edit_result(&edit));
+    }
+
+    #[test]
+    fn ai_colorize_finish_stage_matches_shared_finish_and_tail() {
+        let base = Arc::new(egui::ColorImage::filled(
+            [3, 2],
+            egui::Color32::from_gray(120),
+        ));
+        let result = Arc::new(AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![200, 30, 80],
+        });
+        let lut = Arc::new(
+            local_adjust_core::parse_cube_lut(
+                "LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n",
+                "ai-colorize-finish-invert",
+            )
+            .expect("valid test LUT"),
+        );
+        let mut plan = ai_colorize_plan();
+        plan.colorize.mode = crate::colorize::ColorizeMode::MonochromeOnly;
+        plan.colorize.tone_method = crate::colorize::ToneDensityMethod::Fast;
+        plan.colorize.tone_radius = 2.0;
+        plan.colorize_applicable_override = Some(true);
+        plan.creative_lut = Some((Arc::clone(&lut), 0.65));
+        plan.post_filter = crate::adjustment::PostFilter::WarmTone;
+        plan.ai_colorize = AiColorizeStage::Finish {
+            result: Arc::clone(&result),
+            mix: 63,
+        };
+        // Independent oracle keeps composition and both tail stages covered
+        // after removing the unused second finishing executor.
+        let colorized = crate::ai::sana_colorize::compose::compose(&base, &result, 63);
+        let lut_applied = crate::creative_lut::apply_to_color_image(&colorized, &lut, 0.65);
+        let expected = crate::post_filter::apply(&lut_applied, plan.post_filter);
+        let actual = execute_final_composite(base, plan, &AtomicBool::new(false));
+        let FinalCompositeResult::Ready {
+            pixels: actual,
+            ai_colorize: AiColorizeOutcome::Applied(actual_result),
+            timing,
+            ..
+        } = actual
+        else {
+            panic!("finish stage applies");
+        };
+        assert!(Arc::ptr_eq(&actual_result, &result));
+        assert_eq!(actual.pixels, expected.pixels);
+        assert!(timing.colorize_applied);
+        assert_eq!(
+            timing.colorize_mode,
+            crate::colorize::ColorizeMode::MonochromeOnly
+        );
+        assert_eq!(timing.tone_method, crate::colorize::ToneDensityMethod::Fast);
+        assert_eq!(timing.tone_radius, 2.0);
+        assert!(!timing.has_transparency);
+    }
+
+    #[test]
+    fn ai_colorize_final_worker_output_reports_transparency_for_immediate_and_finish() {
+        let result = Arc::new(AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![200, 30, 80],
+        });
+        for alpha in [255, 254, 0] {
+            for finishing in [false, true] {
+                for post_filter in [
+                    crate::adjustment::PostFilter::None,
+                    crate::adjustment::PostFilter::WarmTone,
+                ] {
+                    // Transparency is deliberately only in the last pixel.
+                    let mut source =
+                        egui::ColorImage::filled([3, 2], egui::Color32::from_gray(120));
+                    source.pixels[5] = egui::Color32::from_rgba_unmultiplied(120, 120, 120, alpha);
+                    let mut plan = ai_colorize_plan();
+                    plan.post_filter = post_filter;
+                    if finishing {
+                        plan.ai_colorize = AiColorizeStage::Finish {
+                            result: Arc::clone(&result),
+                            mix: 63,
+                        };
+                    }
+                    let FinalCompositeResult::Ready { pixels, timing, .. } =
+                        execute_final_composite(Arc::new(source), plan, &AtomicBool::new(false))
+                    else {
+                        panic!("uncancelled worker must complete");
+                    };
+                    assert_eq!(pixels.pixels[5].a(), alpha);
+                    assert_eq!(
+                        timing.has_transparency,
+                        alpha != 255,
+                        "alpha={alpha}, finishing={finishing}, filter={post_filter:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ai_colorize_blocking_caller_cancel_returns_cancelled() {
+        let (service, _) =
+            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Waiting);
+        let base = Arc::new(egui::ColorImage::filled(
+            [32, 32],
+            egui::Color32::from_gray(100),
+        ));
+        let mut plan = ai_colorize_plan();
+        plan.ai_colorize = AiColorizeStage::Run {
+            input: SanaInputSource::FromEdit(Arc::clone(&base)),
+            tags: AiColorizeTags::default(),
+            mix: 100,
+            service,
+            wait: AiColorizeWait::Blocking {
+                cancel: Arc::new(AtomicBool::new(true)),
+            },
+        };
+        assert!(matches!(
+            execute_final_composite(base, plan, &AtomicBool::new(false)),
+            FinalCompositeResult::Cancelled
+        ));
+    }
 
     fn params_with_brightness(brightness: f32) -> crate::adjustment::AdjustParams {
         crate::adjustment::AdjustParams {
@@ -366,6 +811,7 @@ mod tests {
             adjust_before_effect: Some(adjust.clone()),
             smart_sharpen: 37,
             colorize: colorize.clone(),
+            ai_colorize: AiColorizeStage::NotApplicable,
             colorize_applicable_override: None,
             creative_lut: Some((Arc::clone(&lut), 0.65)),
             post_filter: crate::adjustment::PostFilter::WarmTone,

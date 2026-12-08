@@ -1,0 +1,932 @@
+//! Shared Sana admission, context-local finishing, and value-only scheduling.
+use std::cell::Cell;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use super::*;
+use crate::ai::sana_colorize::service::{
+    Admission, AiColorizeTicket, ClosedReason, Priority, SanaColorizeService, SuspensionReason,
+    TicketState, Waker,
+};
+use crate::ai::sana_colorize::{AiColorizeResult, input::SanaInput};
+use crate::final_composite::{
+    AiColorizeAvailability, AiColorizeAvailabilityKind, AiColorizeOutcome, AiColorizeStage,
+    AiColorizeWait, SanaInputSource,
+};
+
+pub(super) type SanaInputHandle = Option<Arc<SanaInput>>;
+
+#[cfg(test)]
+thread_local! {
+    static AI_COLORIZE_PARAMS_HASH_CALLS: Cell<usize> = const { Cell::new(0) };
+    static AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn record_ai_colorize_params_hash_for_test() {
+    AI_COLORIZE_PARAMS_HASH_CALLS.with(|calls| calls.set(calls.get() + 1));
+}
+
+mod fade;
+pub(crate) use fade::{AiColorizeFade, AiColorizeLastPaint};
+mod materials;
+pub(super) use materials::same_ai_colorize_result;
+
+#[derive(Clone, Default)]
+pub(crate) enum EntryAiColorize {
+    #[default]
+    NotApplicable,
+    Applied(Arc<AiColorizeResult>),
+    Pending {
+        ticket: AiColorizeTicket,
+        base: Arc<egui::ColorImage>,
+        last_drawn: Cell<Option<(egui::ViewportId, u64)>>,
+        last_paint: Cell<Option<AiColorizeLastPaint>>,
+        display_requested_at: Cell<Option<Instant>>,
+        wait_reasons: Cell<FinishWaitReasons>,
+    },
+    Skipped(AiColorizeAvailability),
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FinishWaitReasons {
+    legacy_pending: bool,
+    page_turn: bool,
+    admission: bool,
+}
+
+/// Per-call measurements, never retained as scheduler state.
+#[derive(Default)]
+struct FinishScanCounts {
+    entries: usize,
+    key_checks: usize,
+    started: usize,
+}
+
+impl From<AiColorizeOutcome> for EntryAiColorize {
+    fn from(outcome: AiColorizeOutcome) -> Self {
+        match outcome {
+            AiColorizeOutcome::NotApplicable => Self::NotApplicable,
+            AiColorizeOutcome::Applied(result) => Self::Applied(result),
+            AiColorizeOutcome::Pending { ticket, base } => Self::Pending {
+                ticket,
+                base,
+                last_drawn: Cell::new(None),
+                last_paint: Cell::new(None),
+                display_requested_at: Cell::new(None),
+                wait_reasons: Cell::default(),
+            },
+            AiColorizeOutcome::Skipped(reason) => Self::Skipped(reason),
+            AiColorizeOutcome::Failed(reason) => Self::Failed(reason),
+        }
+    }
+}
+
+/// Immutable handoff to the edit worker. Presentation Cells stay on the UI side.
+#[derive(Clone)]
+pub(super) struct EntryAiColorizeSnapshot {
+    outcome: AiColorizeOutcome,
+    last_drawn: Option<(egui::ViewportId, u64)>,
+    last_paint: Option<AiColorizeLastPaint>,
+    display_requested_at: Option<Instant>,
+    wait_reasons: FinishWaitReasons,
+}
+
+impl Default for EntryAiColorizeSnapshot {
+    fn default() -> Self {
+        EntryAiColorize::NotApplicable.snapshot()
+    }
+}
+
+impl EntryAiColorize {
+    pub(crate) fn is_terminal(&self) -> bool {
+        !matches!(self, Self::Pending { .. })
+    }
+
+    pub(super) fn snapshot(&self) -> EntryAiColorizeSnapshot {
+        let (outcome, last_drawn, last_paint, display_requested_at, wait_reasons) = match self {
+            Self::NotApplicable => (
+                AiColorizeOutcome::NotApplicable,
+                None,
+                None,
+                None,
+                FinishWaitReasons::default(),
+            ),
+            Self::Applied(result) => (
+                AiColorizeOutcome::Applied(result.clone()),
+                None,
+                None,
+                None,
+                FinishWaitReasons::default(),
+            ),
+            Self::Skipped(reason) => (
+                AiColorizeOutcome::Skipped(reason.clone()),
+                None,
+                None,
+                None,
+                FinishWaitReasons::default(),
+            ),
+            Self::Failed(reason) => (
+                AiColorizeOutcome::Failed(reason.clone()),
+                None,
+                None,
+                None,
+                FinishWaitReasons::default(),
+            ),
+            Self::Pending {
+                ticket,
+                base,
+                last_drawn,
+                last_paint,
+                display_requested_at,
+                wait_reasons,
+            } => (
+                AiColorizeOutcome::Pending {
+                    ticket: ticket.clone(),
+                    base: base.clone(),
+                },
+                last_drawn.get(),
+                last_paint.get(),
+                display_requested_at.get(),
+                wait_reasons.get(),
+            ),
+        };
+        EntryAiColorizeSnapshot {
+            outcome,
+            last_drawn,
+            last_paint,
+            display_requested_at,
+            wait_reasons,
+        }
+    }
+}
+
+impl EntryAiColorizeSnapshot {
+    pub(super) fn is_terminal(&self) -> bool {
+        !matches!(self.outcome, AiColorizeOutcome::Pending { .. })
+    }
+}
+
+impl From<EntryAiColorizeSnapshot> for EntryAiColorize {
+    fn from(snapshot: EntryAiColorizeSnapshot) -> Self {
+        let entry = Self::from(snapshot.outcome);
+        if let Self::Pending {
+            last_drawn,
+            last_paint,
+            display_requested_at,
+            wait_reasons,
+            ..
+        } = &entry
+        {
+            last_drawn.set(snapshot.last_drawn);
+            last_paint.set(snapshot.last_paint);
+            display_requested_at.set(snapshot.display_requested_at);
+            wait_reasons.set(snapshot.wait_reasons);
+        }
+        entry
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct FinishTag {
+    pub(super) base_ptr: Arc<egui::ColorImage>,
+}
+
+#[derive(Default)]
+pub(super) struct SanaColorizeApp {
+    service: OnceLock<Result<Arc<SanaColorizeService>, String>>,
+    sessions_wanted: Option<bool>,
+    notified_stopped: bool,
+    // Same ROOT output-frame identity used by ordinary speculative admission.
+    finish_started_frame: Option<u64>,
+}
+
+impl SanaColorizeApp {
+    pub(super) fn service(&self) -> Option<&Arc<SanaColorizeService>> {
+        self.service.get().and_then(|result| result.as_ref().ok())
+    }
+}
+
+fn derive_admission(
+    mode: crate::settings::AiFeatureMode,
+    installation: &crate::sana_colorize_addon::InstallationState,
+    directml_unavailable: bool,
+    remote: bool,
+    current: &Admission,
+) -> Admission {
+    // Worker/provider termination is process-lifetime, even when a UI frame
+    // was computed just before the worker published its final transition.
+    if matches!(
+        current,
+        Admission::Closed(
+            ClosedReason::DirectMlUnavailable(_)
+                | ClosedReason::WorkerStopped
+                | ClosedReason::Shutdown
+        )
+    ) {
+        return current.clone();
+    }
+    if directml_unavailable {
+        return Admission::Closed(ClosedReason::DirectMlUnavailable(
+            "DirectML の対象 GPU がありません".into(),
+        ));
+    }
+    if mode != crate::settings::AiFeatureMode::HighQuality {
+        return Admission::Closed(ClosedReason::ModeRestricted);
+    }
+    use crate::sana_colorize_addon::InstallationState as I;
+    match installation {
+        I::Checking => Admission::Closed(ClosedReason::Checking),
+        I::Missing => Admission::Closed(ClosedReason::NotInstalled),
+        I::RemovalPending => Admission::Closed(ClosedReason::RemovalPending),
+        I::Installed(_) if remote => Admission::Suspended(SuspensionReason::Remote),
+        I::Installed(models) => Admission::Accepting(models.root().to_owned()),
+    }
+}
+
+fn directml_unavailable_for_admission() -> bool {
+    #[cfg(test)]
+    if let Some(unavailable) = AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE.with(Cell::get) {
+        return unavailable;
+    }
+    matches!(
+        crate::ai::runtime::directml::directml_adapter_display(),
+        crate::ai::runtime::directml::AdapterDisplayState::Unavailable
+    )
+}
+
+impl App {
+    #[cfg(test)]
+    pub(crate) fn install_ai_colorize_service_for_draw_test(
+        &mut self,
+        service: Arc<SanaColorizeService>,
+    ) {
+        assert!(self.sana_colorize.service.set(Ok(service)).is_ok());
+    }
+
+    pub(crate) fn ai_colorize_display_pending(&self, idx: usize) -> bool {
+        self.ai_colorize_entry_candidates(idx)
+            .into_iter()
+            .flatten()
+            .find(|(_, entry)| entry.complete)
+            .is_some_and(|(_, entry)| matches!(entry.ai_colorize, EntryAiColorize::Pending { .. }))
+    }
+
+    /// The AI-colorize paint/status observers share promotion's bounded lookup.
+    /// Validate against each entry's original input dimensions, not a thumbnail.
+    pub(in crate::app) fn ai_colorize_entry_candidates(
+        &self,
+        idx: usize,
+    ) -> [Option<(FinalCompositeKey, &FinalCompositeEntry)>; 2] {
+        let params = self.effective_params(idx);
+        if self.post_filter_bypassed
+            || !params.colorize.is_enabled()
+            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
+            || self.fs_entry_is_animated(idx)
+        {
+            return [None; 2];
+        }
+        let edit_key = self.current_edit_result_key(idx);
+        let params_hash = self.final_composite_params_hash(params);
+        let mut candidates = [None; 2];
+        for bg in 0..=u8::from(self.fs_transparent_bg_mode == 1) {
+            let key = FinalCompositeKey {
+                edit_key,
+                params_hash,
+                bg,
+            };
+            if let Some(entry) = self.final_composite_cache.get(&key)
+                && self
+                    .final_ai_key_for_pixels(edit_key, entry.source_size, params)
+                    .map_or(0, |ai| ai.bg)
+                    == bg
+                && self.display_texture_matches_page(&entry.texture, idx)
+            {
+                candidates[usize::from(bg)] = Some((key, entry));
+            }
+        }
+        candidates
+    }
+
+    pub(crate) fn ai_colorize_availability(&self) -> AiColorizeAvailability {
+        match self.sana_colorize.service.get() {
+            Some(Ok(service)) => {
+                let (admission, revision) = service.admission_snapshot();
+                AiColorizeAvailability::from_admission(&admission, revision)
+            }
+            Some(Err(_)) => AiColorizeAvailability {
+                kind: AiColorizeAvailabilityKind::WorkerStopped,
+                revision: 0,
+            },
+            None => AiColorizeAvailability {
+                kind: AiColorizeAvailabilityKind::Checking,
+                revision: 0,
+            },
+        }
+    }
+
+    pub(crate) fn reconcile_sana_colorize_service(&mut self, ctx: &egui::Context) {
+        let service = self
+            .sana_colorize
+            .service
+            .get_or_init(|| {
+                SanaColorizeService::new(
+                    &crate::data_dir::get(),
+                    Arc::clone(&self.local_ai_activity),
+                )
+                .map(|service| {
+                    let service = Arc::new(service);
+                    if let Some(publisher) = &self.diagnostic_checkpoint {
+                        service.install_diagnostic_checkpoint(publisher.clone());
+                    }
+                    service
+                })
+                .map_err(|error| {
+                    let message = error.to_string();
+                    crate::logger::log(format!("[AI colorize] worker start failed: {message}"));
+                    message
+                })
+            })
+            .as_ref()
+            .ok()
+            .cloned();
+        if let Some(service) = service {
+            let current = service.admission();
+            let next = derive_admission(
+                self.settings.ai_feature_mode,
+                &self.sana_colorize_addon.snapshot().state,
+                directml_unavailable_for_admission(),
+                self.remote_session_blocks_local_control(),
+                &current,
+            );
+            if current != next {
+                service.set_admission(next);
+            }
+            #[cfg(windows)]
+            let parked = self.sana_colorize_parked_fullscreen_open();
+            #[cfg(not(windows))]
+            let parked = false;
+            let wanted = self
+                .projected_viewer_session_open_for(SourceSwapOwnership::MountedContext)
+                || parked;
+            if self.sana_colorize.sessions_wanted != Some(wanted) {
+                service.set_sessions_wanted(wanted);
+                self.sana_colorize.sessions_wanted = Some(wanted);
+            }
+        }
+        let _ = ctx; // Repaint belongs to ticket subscribers and addon polling.
+    }
+
+    pub(super) fn ai_colorize_stage(
+        &self,
+        params: &crate::adjustment::AdjustParams,
+        input: SanaInputSource,
+        ctx: Option<&egui::Context>,
+        display: bool,
+    ) -> AiColorizeStage {
+        if self.post_filter_bypassed
+            || !params.colorize.is_enabled()
+            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
+        {
+            return AiColorizeStage::NotApplicable;
+        }
+        let availability = self.ai_colorize_availability();
+        if availability.kind != AiColorizeAvailabilityKind::Ready {
+            return AiColorizeStage::Skipped(availability);
+        }
+        let Some(service) = self.sana_colorize.service() else {
+            return AiColorizeStage::Skipped(availability);
+        };
+        AiColorizeStage::Run {
+            input,
+            tags: params.colorize.ai_tags,
+            mix: params.colorize.ai_mix,
+            service: Arc::clone(service),
+            wait: AiColorizeWait::NonBlocking {
+                priority: if display {
+                    Priority::Display
+                } else {
+                    Priority::Background
+                },
+                waker: ctx.map(|ctx| Waker {
+                    context: ctx.clone(),
+                    viewport: self.page_turn_destination().viewport,
+                }),
+            },
+        }
+    }
+
+    pub(super) fn bind_ai_colorize_wake(
+        &self,
+        plan: &mut FinalCompositePlan,
+        ctx: &egui::Context,
+        display: bool,
+    ) {
+        if let AiColorizeStage::Run { wait, .. } = &mut plan.ai_colorize {
+            *wait = AiColorizeWait::NonBlocking {
+                priority: if display {
+                    Priority::Display
+                } else {
+                    Priority::Background
+                },
+                waker: Some(Waker {
+                    context: ctx.clone(),
+                    viewport: self.page_turn_destination().viewport,
+                }),
+            };
+        }
+    }
+
+    /// The input-size bit makes a missing AfterAi input an invariant violation,
+    /// rather than silently using tone/upscaled pixels for Sana.
+    pub(super) fn sana_ready_input(
+        &self,
+        input: &SanaInputHandle,
+        params: &crate::adjustment::AdjustParams,
+    ) -> SanaInputSource {
+        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+            SanaInputSource::Ready(input.clone().expect("AI result key requires a Sana input"))
+        } else {
+            SanaInputSource::FromEditInWorker
+        }
+    }
+
+    pub(super) fn promote_ai_colorize_for_display(&mut self, key: FinalCompositeKey) {
+        self.promote_ai_colorize_for_display_at(key, Instant::now());
+    }
+
+    fn promote_ai_colorize_for_display_at(&mut self, key: FinalCompositeKey, now: Instant) {
+        self.notify_ai_colorize_display_skipped(key);
+        let Some(entry) = self.final_composite_cache.get(&key) else {
+            return;
+        };
+        let EntryAiColorize::Pending {
+            ticket,
+            base,
+            display_requested_at,
+            ..
+        } = &entry.ai_colorize
+        else {
+            return;
+        };
+        ticket.promote();
+        if self
+            .ai_colorize_display_unit_pages()
+            .contains(&key.edit_key.idx)
+        {
+            if display_requested_at.get().is_none() {
+                display_requested_at.set(Some(now));
+            }
+        } else {
+            display_requested_at.set(None);
+        }
+        if let Some(pending) = self.final_effect_pending.get_mut(&key)
+            && pending
+                .ai_colorize_finish
+                .as_ref()
+                .is_some_and(|tag| Arc::ptr_eq(&tag.base_ptr, base))
+        {
+            pending.origin.promote();
+        }
+    }
+
+    fn notify_ai_colorize_display_skipped(&mut self, key: FinalCompositeKey) {
+        if self.sana_colorize.notified_stopped || self.post_filter_bypassed {
+            return;
+        }
+        let Some(current) = self.fullscreen_idx else {
+            return;
+        };
+        let Some(entry) = self.final_composite_cache.get(&key) else {
+            return;
+        };
+        let EntryAiColorize::Skipped(availability) = &entry.ai_colorize else {
+            return;
+        };
+        let message = match &availability.kind {
+            AiColorizeAvailabilityKind::WorkerStopped => {
+                "AI 着色が停止しました。mIV を再起動すると再び使えます".to_owned()
+            }
+            AiColorizeAvailabilityKind::DirectMlUnavailable(reason) => {
+                format!("AI 着色を使えません: {reason}")
+            }
+            _ => return,
+        };
+        let idx = key.edit_key.idx;
+        let params = self.effective_params(idx);
+        if !params.colorize.is_enabled()
+            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
+            || key
+                != self.final_composite_key_for_pixels(
+                    self.current_edit_result_key(idx),
+                    entry.source_size,
+                    params,
+                )
+            || (idx != current
+                && (!self.reading_flow.is_paged()
+                    || !self
+                        .current_final_prepare_occurrences(current)
+                        .is_some_and(|pages| pages.iter().any(|page| page.idx == idx))))
+        {
+            return;
+        }
+        self.sana_colorize.notified_stopped = true;
+        self.show_feedback_warning(message);
+    }
+
+    fn promote_ai_colorize_display_page(&mut self, idx: usize) {
+        let keys = self
+            .ai_colorize_entry_candidates(idx)
+            .map(|candidate| candidate.map(|(key, _)| key));
+        for key in keys.into_iter().flatten() {
+            self.promote_ai_colorize_for_display(key);
+        }
+    }
+
+    pub(super) fn ai_colorize_finish_matches(
+        &self,
+        key: FinalCompositeKey,
+        tag: &FinishTag,
+    ) -> bool {
+        self.final_composite_cache.get(&key).is_some_and(|entry| {
+            matches!(&entry.ai_colorize,
+            EntryAiColorize::Pending { base, .. } if Arc::ptr_eq(base, &tag.base_ptr))
+        })
+    }
+
+    pub(super) fn record_ai_colorize_finish_adopted(&self, key: FinalCompositeKey) {
+        self.ai_colorize_completion_events(key, |kind, fields| {
+            crate::perf::event("ai_colorize", kind, None, self.input_seq, fields);
+        });
+    }
+
+    fn ai_colorize_completion_events(
+        &self,
+        key: FinalCompositeKey,
+        emit: impl FnMut(&str, &[(&str, serde_json::Value)]),
+    ) {
+        self.ai_colorize_completion_events_at(key, Instant::now(), emit);
+    }
+
+    fn ai_colorize_completion_events_at(
+        &self,
+        key: FinalCompositeKey,
+        now: Instant,
+        mut emit: impl FnMut(&str, &[(&str, serde_json::Value)]),
+    ) {
+        let Some(entry) = self.final_composite_cache.get(&key) else {
+            return;
+        };
+        let EntryAiColorize::Pending {
+            ticket,
+            display_requested_at,
+            wait_reasons,
+            ..
+        } = &entry.ai_colorize
+        else {
+            return;
+        };
+        let reasons = wait_reasons.get();
+        if let Some(started) = ticket.terminal_published_at() {
+            emit(
+                "ready_to_finish",
+                &[
+                    ("idx", key.edit_key.idx.into()),
+                    (
+                        "ms",
+                        (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
+                    ),
+                    ("legacy_pending", reasons.legacy_pending.into()),
+                    ("page_turn", reasons.page_turn.into()),
+                    ("admission_denied", reasons.admission.into()),
+                ],
+            );
+        }
+        if !self
+            .ai_colorize_display_unit_pages()
+            .contains(&key.edit_key.idx)
+        {
+            display_requested_at.set(None);
+        }
+        if let Some(started) = display_requested_at.get() {
+            emit(
+                "display_wait",
+                &[
+                    ("idx", key.edit_key.idx.into()),
+                    (
+                        "ms",
+                        (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
+                    ),
+                ],
+            );
+        }
+    }
+
+    /// Current display ownership, independent of which producer is polling.
+    /// Only the mounted context's entries are observed or changed.
+    fn ai_colorize_display_unit_pages(&self) -> Vec<usize> {
+        let Some(current) = self.fullscreen_idx else {
+            return Vec::new();
+        };
+        if self.reading_flow.is_paged() {
+            self.current_final_prepare_occurrences(current)
+                .map(|pages| pages.into_iter().map(|page| page.idx).collect())
+                .unwrap_or_else(|| vec![current])
+        } else {
+            let mut pages: Vec<_> = self
+                .fullscreen_page_layout
+                .displayed_pages()
+                .filter(|page| {
+                    page.transform
+                        .hit_rect
+                        .intersect(page.transform.viewport_rect)
+                        .is_positive()
+                })
+                .map(|page| page.transform.page_idx)
+                .collect();
+            if !pages.contains(&current) {
+                pages.push(current);
+            }
+            pages
+        }
+    }
+
+    /// Producer boundary only. Poll/receipt and parked-context observation never call this.
+    pub(super) fn reconcile_ai_colorize_finishes(
+        &mut self,
+        ctx: &egui::Context,
+        current: usize,
+        prepare: Option<&HashSet<usize>>,
+    ) {
+        self.reconcile_ai_colorize_finishes_for_role(ctx, current, prepare, None);
+    }
+
+    pub(super) fn reconcile_ai_colorize_previous_finishes(
+        &mut self,
+        ctx: &egui::Context,
+        current: usize,
+        unit: &final_prepare_cpu::FinalPrepareUnit,
+    ) {
+        self.reconcile_ai_colorize_finishes_for_role(ctx, current, None, Some(unit));
+    }
+
+    fn reconcile_ai_colorize_finishes_for_role(
+        &mut self,
+        ctx: &egui::Context,
+        current: usize,
+        prepare: Option<&HashSet<usize>>,
+        previous: Option<&final_prepare_cpu::FinalPrepareUnit>,
+    ) -> FinishScanCounts {
+        let scan_started = crate::perf::is_enabled().then(Instant::now);
+        let mut counts = FinishScanCounts::default();
+        self.prepare_final_demand_topologies();
+        let metric_display_pages = self.ai_colorize_display_unit_pages();
+        let display_pages: Vec<usize> = if self.reading_flow.is_paged() {
+            self.current_final_prepare_occurrences(current)
+                .map(|pages| pages.into_iter().map(|p| p.idx).collect())
+                .unwrap_or_else(|| vec![current])
+        } else {
+            vec![current]
+        };
+        for &idx in &display_pages {
+            self.promote_ai_colorize_display_page(idx);
+        }
+        let mut candidates: Vec<_> = self
+            .final_composite_cache
+            .iter()
+            .filter_map(|(key, entry)| {
+                counts.entries += 1;
+                if !entry.complete {
+                    return None;
+                }
+                let EntryAiColorize::Pending {
+                    ticket,
+                    display_requested_at,
+                    ..
+                } = &entry.ai_colorize
+                else {
+                    return None;
+                };
+                if !metric_display_pages.contains(&key.edit_key.idx) {
+                    display_requested_at.set(None);
+                }
+                if !matches!(
+                    ticket.state(),
+                    TicketState::Ready(_) | TicketState::Failed(_)
+                ) {
+                    return None;
+                }
+                if self.final_effect_pending.contains_key(key) {
+                    return None;
+                }
+                if previous
+                    .is_some_and(|unit| !unit.pages.iter().any(|page| page.idx == key.edit_key.idx))
+                {
+                    return None;
+                }
+                counts.key_checks += 1;
+                let params = self.effective_params(key.edit_key.idx);
+                (*key
+                    == self.final_composite_key_for_pixels(
+                        self.current_edit_result_key(key.edit_key.idx),
+                        entry.source_size,
+                        params,
+                    ))
+                .then_some(*key)
+            })
+            .collect();
+        candidates.sort_by_key(|key| {
+            (
+                if display_pages.contains(&key.edit_key.idx) {
+                    0
+                } else if prepare.is_some_and(|p| p.contains(&key.edit_key.idx)) {
+                    1
+                } else {
+                    2
+                },
+                key.edit_key.idx,
+            )
+        });
+        let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        for key in candidates {
+            let idx = key.edit_key.idx;
+            let display = display_pages.contains(&idx);
+            let (state, base) = match &self.final_composite_cache[&key].ai_colorize {
+                EntryAiColorize::Pending { ticket, base, .. } => (ticket.state(), base.clone()),
+                _ => continue,
+            };
+            let result = match state {
+                TicketState::Failed(reason) => {
+                    self.final_composite_cache
+                        .get_mut(&key)
+                        .unwrap()
+                        .ai_colorize = EntryAiColorize::Failed(reason);
+                    if display {
+                        self.show_feedback_warning(
+                            "AI 着色に失敗しました。このページは AI 着色なしで表示します".into(),
+                        );
+                    }
+                    continue;
+                }
+                TicketState::Ready(result) => result,
+                _ => continue,
+            };
+            let page_turn = !self
+                .final_prepare_work_admission(current)
+                .admits_backlog_upload(
+                    self.fs_navigation_rendition_target_pages(current)
+                        .is_some_and(|pages| pages.contains(&idx)),
+                );
+            let legacy_busy = self
+                .final_effect_pending
+                .values()
+                .any(|p| p.origin.is_legacy() && !p.cancel.load(Ordering::Relaxed));
+            let frame_busy = self.sana_colorize.finish_started_frame == Some(frame);
+            if page_turn || frame_busy || (!display && legacy_busy) {
+                self.note_ai_colorize_finish_wait(key, legacy_busy, page_turn, frame_busy);
+                if frame_busy {
+                    ctx.request_repaint_of(self.page_turn_destination().viewport);
+                }
+                continue;
+            }
+            let params = self.effective_params(idx).clone();
+            let entry = &self.final_composite_cache[&key];
+            let source_size = entry.source_size;
+            let ai_applied = entry.ai_applied;
+            let plan = FinalCompositePlan {
+                adjust_before_effect: None,
+                smart_sharpen: 0,
+                colorize: params.colorize.clone(),
+                colorize_applicable_override: Some(true),
+                ai_colorize: AiColorizeStage::Finish {
+                    result,
+                    mix: params.colorize.ai_mix,
+                },
+                creative_lut: self.resolved_creative_lut(&params),
+                post_filter: params.post_filter,
+            };
+            let next_unit = self
+                .d3_final_prepare_unit_at(current, crate::ui_fullscreen::FinalUnitPosition::Next)
+                .filter(|unit| unit.pages.iter().any(|page| page.idx == idx));
+            let previous_unit = self
+                .d3_final_prepare_unit_at(
+                    current,
+                    crate::ui_fullscreen::FinalUnitPosition::Previous,
+                )
+                .filter(|unit| unit.pages.iter().any(|page| page.idx == idx));
+            // Previous work starts only at the established Previous producer,
+            // after its owning final-output boundary has admitted it.
+            if !display && previous_unit.is_some() && previous.is_none() {
+                continue;
+            }
+            if !display && next_unit.is_some() && !self.next_unit_current_presented() {
+                self.note_ai_colorize_finish_wait(key, false, false, true);
+                continue;
+            }
+            let started = if display {
+                self.spawn_final_effect_job(
+                    ctx,
+                    key,
+                    base.clone(),
+                    source_size,
+                    plan,
+                    true,
+                    false,
+                    ai_applied,
+                )
+            } else if let Some(unit) = next_unit.or(previous_unit) {
+                self.spawn_prepared_final_job(
+                    ctx,
+                    key,
+                    base.clone(),
+                    source_size,
+                    plan,
+                    ai_applied,
+                    unit,
+                    &mut false,
+                )
+            } else {
+                let allow = should_prefetch_final_effect(
+                    self.reading_flow.is_paged(),
+                    &self.fs_vertical_cache_keep_set,
+                    idx,
+                    prepare.is_some_and(|set| set.contains(&idx)),
+                    self.continuous_reading_loaded_texels(),
+                    self.vram_pool_budget().fullscreen_watermarks().low_texels,
+                );
+                if allow == FinalEffectPrefetchAdmission::Allow {
+                    self.spawn_final_effect_job(
+                        ctx,
+                        key,
+                        base.clone(),
+                        source_size,
+                        plan,
+                        true,
+                        true,
+                        ai_applied,
+                    )
+                } else {
+                    false
+                }
+            };
+            if started {
+                counts.started += 1;
+                self.final_effect_pending
+                    .get_mut(&key)
+                    .unwrap()
+                    .ai_colorize_finish = Some(FinishTag { base_ptr: base });
+                self.sana_colorize.finish_started_frame = Some(frame);
+            } else {
+                self.note_ai_colorize_finish_wait(key, false, false, true);
+            }
+        }
+        if let Some(started) = scan_started {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            // Same slow-frame gate as finish_update_perf; successful work is
+            // also recorded so an ordinary finish has its scan cost attached.
+            if ms > 8.0 || counts.started > 0 {
+                crate::perf::event(
+                    "ai_colorize",
+                    "finish_scan",
+                    None,
+                    self.input_seq,
+                    &[
+                        ("entries", counts.entries.into()),
+                        ("key_checks", counts.key_checks.into()),
+                        ("started", counts.started.into()),
+                        ("ms", ms.into()),
+                    ],
+                );
+            }
+        }
+        counts
+    }
+
+    pub(super) fn note_ai_colorize_finish_wait(
+        &self,
+        key: FinalCompositeKey,
+        legacy: bool,
+        page_turn: bool,
+        admission: bool,
+    ) {
+        if let Some(entry) = self.final_composite_cache.get(&key)
+            && let EntryAiColorize::Pending { wait_reasons, .. } = &entry.ai_colorize
+        {
+            let mut reasons = wait_reasons.get();
+            reasons.legacy_pending |= legacy;
+            reasons.page_turn |= page_turn;
+            reasons.admission |= admission;
+            wait_reasons.set(reasons);
+        }
+    }
+}
+
+#[cfg(test)]
+mod c1_tests;
+#[cfg(test)]
+mod lookup_tests;
+#[cfg(test)]
+mod metrics_tests;
+#[cfg(test)]
+mod tests;
