@@ -860,6 +860,7 @@ fn read_one_db(
     key: &str,
     dictionary: &TagDictionary,
     policy: &Policy,
+    early_stop: bool,
 ) -> Vec<(String, AutoTagCategory, f64)> {
     // One read snapshot for the whole item, like `auto_tags::read_item`.
     let tx = conn.unchecked_transaction().unwrap();
@@ -881,7 +882,17 @@ fn read_one_db(
         .unwrap();
     let mut used = [0usize; 3];
     let mut visible = Vec::new();
+    // Entries are stored score-descending, so once a score is below every
+    // category's effective threshold no later entry can be accepted.
+    let lowest = policy
+        .thresholds
+        .iter()
+        .map(|threshold| threshold.max(floor.max(AUTO_TAG_SCORE_FLOOR)))
+        .fold(f64::INFINITY, f64::min);
     for (id, score) in format.decode(&blob) {
+        if early_stop && (score < lowest || (0..3).all(|i| used[i] >= policy.caps[i])) {
+            break;
+        }
         let (tag, category): (String, String) = term
             .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap();
@@ -1140,12 +1151,31 @@ fn tag_store_1028_index() {
             .map(|key| read_one(&new_conn, format, key, &terms, &default_policy).len())
             .sum::<usize>()
     });
-    report.phase("new_read_one_db", "1000 items, names by term_id", || {
-        sample
-            .iter()
-            .map(|key| read_one_db(&new_conn, format, key, &dictionary, &default_policy).len())
-            .sum::<usize>()
-    });
+    let mut counts = [0usize; 2];
+    for (slot, early_stop) in [(0, false), (1, true)] {
+        let label = if early_stop {
+            "1000 items, names by term_id, stop below threshold"
+        } else {
+            "1000 items, names by term_id"
+        };
+        counts[slot] = report.phase("new_read_one_db", label, || {
+            sample
+                .iter()
+                .map(|key| {
+                    read_one_db(
+                        &new_conn,
+                        format,
+                        key,
+                        &dictionary,
+                        &default_policy,
+                        early_stop,
+                    )
+                    .len()
+                })
+                .sum::<usize>()
+        });
+    }
+    assert_eq!(counts[0], counts[1], "打ち切りで見えるタグが変わった");
     report.phase("legacy_read_item", "1000 items", || {
         sample
             .iter()
