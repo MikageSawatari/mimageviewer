@@ -70,9 +70,10 @@ thread_local! {
 #[cfg(test)]
 use crate::final_composite::FinalCompositeTiming;
 use crate::final_composite::{
-    FinalCompositePlan, FinalCompositeResult, active_favorite_default_id_for_path,
-    build_final_composite_plan_after_ai, build_final_composite_plan_without_ai,
-    execute_final_composite, final_composite_colorize_applies, resolve_effective_params,
+    ColorizeApplicability, FinalCompositePlan, FinalCompositeResult,
+    active_favorite_default_id_for_path, build_final_composite_plan_after_ai,
+    build_final_composite_plan_without_ai, execute_final_composite,
+    final_composite_colorize_applicability, resolve_effective_params,
 };
 use crate::keymap::{
     CommandScope, EXTERNAL_TOOL_ACTIONS, KeyAction, LOCATION_NAVIGATION_ACTIONS,
@@ -963,9 +964,9 @@ use metadata_ops::{
 };
 pub(crate) use metadata_ops::{FacetField, format_details_timestamp};
 pub(crate) use prefetch_policy::{
-    AllowReason, FinalEffectPrefetchAdmission, FsPrefetchIndicator, FsPrefetchPageState,
-    FsPrefetchSideDisplay, PREFETCH_BACKSTOP, PREFETCH_IDLE_THRESHOLD, PrefetchDecision,
-    build_fs_prefetch_indicator, decide_prefetch_allowed, fs_prefetch_page_state,
+    AiPrefetchPlan, AllowReason, FinalEffectPrefetchAdmission, FsPrefetchIndicator,
+    FsPrefetchPageState, FsPrefetchSideDisplay, PREFETCH_BACKSTOP, PREFETCH_IDLE_THRESHOLD,
+    PrefetchDecision, build_fs_prefetch_indicator, decide_prefetch_allowed, fs_prefetch_page_state,
     interleaved_prefetch_positions, interleaved_prefetch_targets, should_prefetch_final_effect,
 };
 #[cfg(test)]
@@ -12155,7 +12156,7 @@ pub(crate) struct PassthroughRenditionEntry {
     /// MonochromeOnly applicability resolved from the rendition's adjusted
     /// pixels. The landing-page final worker reuses this exact decision so a
     /// thumbnail/full-resolution classifier disagreement cannot change color.
-    colorize_applied: bool,
+    colorize_applicability: ColorizeApplicability,
     pub(crate) texture: egui::TextureHandle,
 }
 
@@ -12235,13 +12236,16 @@ impl PassthroughRenditionCache {
             .any(|entry| entry.texture.id() == texture_id)
     }
 
-    fn colorize_applied_for_final(&self, key: FinalCompositeKey) -> Option<bool> {
+    fn colorize_applicability_for_final(
+        &self,
+        key: FinalCompositeKey,
+    ) -> Option<ColorizeApplicability> {
         self.lru
             .iter()
             .rev()
             .find(|candidate| final_effect_identity_matches(**candidate, key))
             .and_then(|candidate| self.entries.get(candidate))
-            .map(|entry| entry.colorize_applied)
+            .map(|entry| entry.colorize_applicability)
     }
 
     fn clear(&mut self) {
@@ -12411,10 +12415,6 @@ impl FinalCompositeDropTracker {
 #[derive(Default)]
 pub(crate) struct FinalCompositeCache {
     entries: std::collections::HashMap<FinalCompositeKey, FinalCompositeEntry>,
-    /// Actual worker classification for resident MonochromeOnly composites.
-    /// This lets a later pass-through rendition use the already-visible final
-    /// decision instead of independently classifying a rounded thumbnail.
-    colorize_applied: std::collections::HashMap<FinalCompositeKey, bool>,
     dropped: FinalCompositeDropTracker,
 }
 
@@ -12435,8 +12435,6 @@ impl FinalCompositeCache {
             }
             retain
         });
-        self.colorize_applied
-            .retain(|key, _| self.entries.contains_key(key));
         if dropped.is_empty() {
             return;
         }
@@ -12452,7 +12450,6 @@ impl FinalCompositeCache {
         reason: &'static str,
     ) -> Option<FinalCompositeEntry> {
         let removed = self.entries.remove(key);
-        self.colorize_applied.remove(key);
         if removed.as_ref().is_some_and(|entry| entry.complete) {
             self.dropped
                 .record_drop(*key, true, std::time::Instant::now(), reason);
@@ -12473,30 +12470,27 @@ impl FinalCompositeCache {
             }
         }
         self.entries.clear();
-        self.colorize_applied.clear();
     }
 
     fn observe_spawn(&mut self, key: FinalCompositeKey) -> Option<FinalEffectRecomputeObservation> {
         self.dropped.observe_spawn(key, std::time::Instant::now())
     }
 
-    fn record_colorize_applied(&mut self, key: FinalCompositeKey, applied: bool) {
-        self.colorize_applied.insert(key, applied);
-    }
-
-    fn colorize_applied_for_rendition(&self, key: FinalCompositeKey) -> Option<bool> {
+    fn colorize_applicability_for_rendition(
+        &self,
+        key: FinalCompositeKey,
+    ) -> Option<ColorizeApplicability> {
         self.entries
             .get(&key)
-            .and_then(|_| self.colorize_applied.get(&key).copied())
+            .and_then(|entry| entry.colorize_applicability)
             .or_else(|| {
                 self.entries
                     .iter()
                     .filter(|(candidate, _)| final_effect_identity_matches(**candidate, key))
-                    .filter_map(|(candidate, _)| {
-                        self.colorize_applied
-                            .get(candidate)
-                            .copied()
-                            .map(|applied| (candidate.edit_key.source_gen, applied))
+                    .filter_map(|(candidate, entry)| {
+                        entry
+                            .colorize_applicability
+                            .map(|decision| (candidate.edit_key.source_gen, decision))
                     })
                     .max_by_key(|(source_gen, _)| *source_gen)
                     .map(|(_, applied)| applied)
@@ -12562,6 +12556,7 @@ pub(crate) enum DisplayedFinalAiState {
 }
 
 pub(crate) struct FinalCompositeEntry {
+    pub(crate) colorize_applicability: Option<ColorizeApplicability>,
     pub(crate) ai_colorize: EntryAiColorize,
     pub(crate) has_transparency: bool,
     pub(crate) ai_colorize_fade: Option<Box<sana_colorize::AiColorizeFade>>,
@@ -12640,6 +12635,7 @@ impl FinalCompositeEntry {
             normal_raster_material_basis(texture.size(), source_size, canonical_dims, true);
         Self {
             canonical_dims,
+            colorize_applicability: None,
             source_size,
             has_transparency: pixels.pixels.iter().any(|pixel| pixel.a() != 255),
             ai_colorize_fade: None,
@@ -13617,14 +13613,14 @@ struct PassthroughRenditionPixels {
     /// None means every low-resolution effect was an identity and the catalog
     /// texture can be reused without an extra upload.
     pixels: Option<egui::ColorImage>,
-    colorize_applied: bool,
+    colorize_applicability: ColorizeApplicability,
 }
 
 fn build_passthrough_rendition_pixels(
     source: &egui::ColorImage,
     params: &crate::adjustment::AdjustParams,
     creative_lut: Option<(crate::creative_lut::SharedCreativeLut, f32)>,
-    colorize_applicable_override: Option<bool>,
+    colorize_applicable_override: Option<ColorizeApplicability>,
     ai_colorize_result: Option<&crate::ai::sana_colorize::AiColorizeResult>,
 ) -> PassthroughRenditionPixels {
     let mut pixels = if params.is_color_identity() {
@@ -13634,12 +13630,14 @@ fn build_passthrough_rendition_pixels(
     };
     let colorize_source = pixels.as_ref().unwrap_or(source);
     // 適用可否の規則は最終合成と同じ 1 か所に置く (final_composite)。
-    let colorize_applied = final_composite_colorize_applies(
+    let colorize_applicability = final_composite_colorize_applicability(
         &params.colorize,
         colorize_applicable_override,
         colorize_source,
     );
-    if colorize_applied && params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+    if colorize_applicability.applies
+        && params.colorize.method == crate::colorize::ColorizeMethod::Ai
+    {
         if let Some(result) = ai_colorize_result {
             pixels = Some(crate::ai::sana_colorize::compose::compose(
                 colorize_source,
@@ -13647,7 +13645,7 @@ fn build_passthrough_rendition_pixels(
                 params.colorize.ai_mix,
             ));
         }
-    } else if colorize_applied {
+    } else if colorize_applicability.applies {
         let cancel = AtomicBool::new(false);
         pixels = crate::colorize::apply_applicable_with_cancel(
             colorize_source,
@@ -13663,7 +13661,7 @@ fn build_passthrough_rendition_pixels(
     }
     PassthroughRenditionPixels {
         pixels,
-        colorize_applied,
+        colorize_applicability,
     }
 }
 
@@ -90309,31 +90307,43 @@ impl App {
         keep
     }
 
-    /// AI 先読み対象の item_idx を前方優先（+1..+pf_forward, -1..-pf_back）で返す。
-    pub(crate) fn ai_prefetch_targets(&mut self, current_idx: usize) -> Vec<usize> {
-        if let Some(plan) = self.page_turn_prefetch_targets(
+    /// Producers and both status rows share the same positioned AI window.
+    pub(crate) fn ai_prefetch_plan(&mut self, current_idx: usize) -> Option<AiPrefetchPlan> {
+        let (current_position, targets) = if let Some(plan) = self.page_turn_prefetch_targets(
             current_idx,
             self.settings.ai_upscale_prefetch_forward,
             self.settings.ai_upscale_prefetch_back,
         ) {
-            return plan
-                .targets
-                .into_iter()
-                .map(|(_, idx)| idx)
-                .filter(|idx| !self.is_raw_page(*idx) || self.raw_pages.demand.contains_key(idx))
-                .collect();
-        }
-        let image_indices = self.collect_image_indices();
-        let Some(pos) = image_indices.iter().position(|&i| i == current_idx) else {
-            return Vec::new();
-        };
-        let n = image_indices.len();
-        let pf_back = self.settings.ai_upscale_prefetch_back;
-        let pf_forward = self.settings.ai_upscale_prefetch_forward;
-        interleaved_prefetch_targets(&image_indices, pos, n, pf_forward, pf_back)
+            (plan.current_position, plan.targets)
+        } else {
+            let image_indices = self.collect_image_indices();
+            let pos = image_indices.iter().position(|&idx| idx == current_idx)?;
+            let targets = interleaved_prefetch_positions(
+                pos,
+                image_indices.len(),
+                self.settings.ai_upscale_prefetch_forward,
+                self.settings.ai_upscale_prefetch_back,
+            )
             .into_iter()
-            .filter(|idx| !self.is_raw_page(*idx) || self.raw_pages.demand.contains_key(idx))
-            .collect()
+            .map(|pos| (pos, image_indices[pos]))
+            .collect();
+            (pos, targets)
+        };
+        let targets = targets
+            .into_iter()
+            .filter(|&(_, idx)| !self.is_raw_page(idx) || self.raw_pages.demand.contains_key(&idx))
+            .collect();
+        Some(AiPrefetchPlan {
+            current_position,
+            targets,
+        })
+    }
+
+    /// AI 先読み対象の item_idx を距離順・同距離では前方優先で返す。
+    pub(crate) fn ai_prefetch_targets(&mut self, current_idx: usize) -> Vec<usize> {
+        self.ai_prefetch_plan(current_idx)
+            .map(|plan| plan.targets.into_iter().map(|(_, idx)| idx).collect())
+            .unwrap_or_default()
     }
 
     /// AI アップスケールの先読み（表示中画像の前後）。
@@ -90472,54 +90482,31 @@ impl App {
     /// (= None)。現在ページの AI 処理が走っている間 (= `current_busy`) は表示を
     /// 隠して「AI 処理中」ラベルだけ見せる。
     pub(crate) fn final_ai_prefetch_indicator(
-        &mut self,
+        &self,
         fs_idx: usize,
+        plan: &AiPrefetchPlan,
     ) -> Option<FsPrefetchIndicator> {
-        let paged = self.page_turn_prefetch_targets(
-            fs_idx,
-            self.settings.ai_upscale_prefetch_forward,
-            self.settings.ai_upscale_prefetch_back,
-        );
-        let (current_pos, targets) = if let Some(plan) = paged {
-            (plan.current_position, plan.targets)
-        } else {
-            let image_indices = self.collect_image_indices();
-            let current_pos = image_indices.iter().position(|&idx| idx == fs_idx)?;
-            let targets = interleaved_prefetch_positions(
-                current_pos,
-                image_indices.len(),
-                self.settings.ai_upscale_prefetch_forward,
-                self.settings.ai_upscale_prefetch_back,
-            )
-            .into_iter()
-            .map(|pos| (pos, image_indices[pos]))
-            .collect();
-            (current_pos, targets)
-        };
         let active_indices: std::collections::HashSet<usize> = self
             .final_ai_pending
             .keys()
             .map(|key| key.edit_key.idx)
             .collect();
         let current_busy = active_indices.contains(&fs_idx);
-        let pages = targets
-            .into_iter()
-            .filter(|&(_, idx)| !self.is_raw_page(idx) || self.raw_pages.demand.contains_key(&idx))
-            .map(|(pos, idx)| {
-                (
-                    pos,
-                    fs_prefetch_page_state(
-                        self.is_idx_final_ai_done_or_skipped(idx),
-                        active_indices.contains(&idx),
-                    ),
-                )
-            });
-        build_fs_prefetch_indicator(current_pos, current_busy, pages)
+        let pages = plan.targets.iter().map(|&(pos, idx)| {
+            (
+                pos,
+                fs_prefetch_page_state(
+                    self.is_idx_final_ai_done_or_skipped(idx),
+                    active_indices.contains(&idx),
+                ),
+            )
+        });
+        build_fs_prefetch_indicator(plan.current_position, current_busy, pages)
     }
 
     /// Restore matching retained PDF AI pixels for upcoming actual occurrences.
-    /// This prepares a resident source even with an AI-inference budget of zero;
-    /// all remaining CPU effects and the paced upload use the existing owner.
+    /// Non-inference effects can restore across the image prefetch window even
+    /// with zero AI budget. Sana inference stays within the shared AI window.
     fn prefetch_retained_paged_composites(&mut self, ctx: &egui::Context, current_idx: usize) {
         self.reconcile_sana_colorize_service(ctx);
         self.reconcile_ai_colorize_finishes(ctx, current_idx, None);
@@ -90537,12 +90524,18 @@ impl App {
         {
             return;
         }
+        let ai_targets: Vec<_> = self
+            .ai_prefetch_plan(current_idx)
+            .into_iter()
+            .flat_map(|plan| plan.targets.into_iter().map(|(_, idx)| idx))
+            .collect();
+        let ai_target_set: std::collections::HashSet<_> = ai_targets.iter().copied().collect();
         let mut targets = source
             .targets
             .into_iter()
             .map(|(_, idx)| idx)
             .collect::<Vec<_>>();
-        for idx in self.ai_prefetch_targets(current_idx) {
+        for idx in ai_targets {
             if !targets.contains(&idx) {
                 targets.push(idx);
             }
@@ -90562,6 +90555,21 @@ impl App {
             {
                 continue;
             }
+            let mut ai_colorize = self.ai_colorize_stage(
+                &params,
+                crate::final_composite::SanaInputSource::FromEditInWorker,
+                Some(ctx),
+                false,
+            );
+            // Decide before restoring/touching retained material: only the AI
+            // window may request inference; non-running stages retain old behavior.
+            if matches!(
+                &ai_colorize,
+                crate::final_composite::AiColorizeStage::Run { .. }
+            ) && !ai_target_set.contains(&idx)
+            {
+                continue;
+            }
             let Some((ai_key, entry, edit_size)) =
                 self.lookup_retained_pdf_final_ai(idx, "paged_source_prefetch")
             else {
@@ -90572,12 +90580,10 @@ impl App {
                 self.resolved_creative_lut(&params),
                 entry.used_upscale,
             );
-            plan.ai_colorize = self.ai_colorize_stage(
-                &params,
-                self.sana_ready_input(&entry.sana_input, &params),
-                Some(ctx),
-                false,
-            );
+            if let crate::final_composite::AiColorizeStage::Run { input, .. } = &mut ai_colorize {
+                *input = self.sana_ready_input(&entry.sana_input, &params);
+            }
+            plan.ai_colorize = ai_colorize;
             if self.post_filter_bypassed {
                 plan.colorize = Default::default();
                 plan.creative_lut = None;
@@ -97351,6 +97357,7 @@ impl App {
                     self.final_composite_cache.insert(
                         key,
                         FinalCompositeEntry {
+                            colorize_applicability: Some(timing.colorize_applicability),
                             ai_colorize: ai_colorize.into(),
                             has_transparency: timing.has_transparency,
                             ai_colorize_fade,
@@ -97368,8 +97375,6 @@ impl App {
                             ai_applied: pending.ai_applied,
                         },
                     );
-                    self.final_composite_cache
-                        .record_colorize_applied(key, timing.colorize_applied);
                     if pending.output_complete {
                         self.release_continuous_transition_for_final(key);
                     } else {
@@ -97636,7 +97641,7 @@ impl App {
             )
             .then(|| {
                 self.passthrough_rendition_cache
-                    .colorize_applied_for_final(key)
+                    .colorize_applicability_for_final(key)
             })
             .flatten(),
             creative_lut: (!self.post_filter_bypassed && !params.creative_lut.is_identity())
@@ -97909,6 +97914,7 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                colorize_applicability: None,
                 ai_colorize: Default::default(),
                 has_transparency: false,
                 ai_colorize_fade: None,
@@ -98247,6 +98253,7 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                colorize_applicability: None,
                 ai_colorize: Default::default(),
                 has_transparency: false,
                 ai_colorize_fade: None,
@@ -98375,6 +98382,41 @@ impl App {
     pub(crate) fn ai_colorize_pixels_pending(&self, idx: usize) -> bool {
         self.exact_complete_final_composite_entry(idx)
             .is_some_and(|(_, entry)| !entry.ai_colorize.is_terminal())
+    }
+
+    /// Read only the classification belonging to the panel's current page and effect key.
+    /// Loading/old renditions and thumbnail summaries must not become a second UI owner.
+    pub(crate) fn current_colorize_applicability(
+        &self,
+        idx: usize,
+    ) -> Option<ColorizeApplicability> {
+        let params = self.effective_params(idx);
+        if self.post_filter_bypassed
+            || self.fs_entry_is_animated(idx)
+            || params.colorize.mode != crate::colorize::ColorizeMode::MonochromeOnly
+        {
+            return None;
+        }
+        let edit_key = self.current_edit_result_key(idx);
+        let params_hash = self.final_composite_params_hash(params);
+        for bg in 0..=u8::from(self.fs_transparent_bg_mode == 1) {
+            let key = FinalCompositeKey {
+                edit_key,
+                params_hash,
+                bg,
+            };
+            if let Some(entry) = self.final_composite_cache.get(&key)
+                && self
+                    .final_ai_key_for_pixels(edit_key, entry.source_size, params)
+                    .map_or(0, |ai| ai.bg)
+                    == bg
+                && let Some(decision) = entry.colorize_applicability
+                && decision.p95_residual.is_some()
+            {
+                return Some(decision);
+            }
+        }
+        None
     }
 
     pub(crate) fn exact_complete_final_pixels_available(&self, idx: usize) -> bool {
@@ -104105,6 +104147,15 @@ impl App {
         idx: usize,
         params: &crate::adjustment::AdjustParams,
     ) -> Option<bool> {
+        self.known_monochrome_only_decision(idx, params)
+            .map(|decision| decision.applies)
+    }
+
+    pub(crate) fn known_monochrome_only_decision(
+        &self,
+        idx: usize,
+        params: &crate::adjustment::AdjustParams,
+    ) -> Option<ColorizeApplicability> {
         if !matches!(
             params.colorize.mode,
             crate::colorize::ColorizeMode::MonochromeOnly
@@ -104120,7 +104171,7 @@ impl App {
             .colorize_mono_summary_cache
             .get(&idx)
             .filter(|summary| summary.edit_key == edit_key)?;
-        Some(crate::colorize::is_near_monochrome_residual(
+        Some(ColorizeApplicability::monochrome(
             summary.p95_residual,
             params.colorize.mono_tolerance,
         ))
@@ -104327,7 +104378,7 @@ impl App {
         {
             if let Some(perf_call) = perf_call.as_deref_mut() {
                 perf_call.cache_hit = Some(true);
-                perf_call.colorize_applied = Some(entry.colorize_applied);
+                perf_call.colorize_applied = Some(entry.colorize_applicability.applies);
                 perf_call.pixel_buffer_generated_this_call = Some(false);
                 perf_call.texture_uploaded_this_call = Some(false);
             }
@@ -104366,12 +104417,13 @@ impl App {
         )
         .then(|| {
             self.final_composite_cache
-                .colorize_applied_for_rendition(key)
-                .or_else(|| self.known_monochrome_only_applicability(idx, &params))
+                .colorize_applicability_for_rendition(key)
+                .or_else(|| self.known_monochrome_only_decision(idx, &params))
         })
         .flatten();
         if let Some(perf_call) = perf_call.as_deref_mut() {
-            perf_call.colorize_applicable_override = colorize_applicable_override;
+            perf_call.colorize_applicable_override =
+                colorize_applicable_override.map(|decision| decision.applies);
             perf_call.creative_lut_applied = Some(creative_lut.is_some());
         }
         let build_pixels_t0 = start_passthrough_rendition_perf_span(perf.as_deref());
@@ -104418,11 +104470,11 @@ impl App {
                 ],
             );
         }
-        let colorize_applied = rendition.colorize_applied;
+        let colorize_applicability = rendition.colorize_applicability;
         let pixel_buffer_generated = rendition.pixels.is_some();
         let catalog_texture_reused = !pixel_buffer_generated && !from_edit_preview;
         if let Some(perf_call) = perf_call.as_deref_mut() {
-            perf_call.colorize_applied = Some(colorize_applied);
+            perf_call.colorize_applied = Some(colorize_applicability.applies);
             perf_call.pixel_buffer_generated_this_call = Some(pixel_buffer_generated);
             perf_call.catalog_texture_reused = Some(catalog_texture_reused);
             perf_call.texture_uploaded_this_call = Some(!catalog_texture_reused);
@@ -104471,7 +104523,7 @@ impl App {
                 source_pixels,
                 source_coverage,
                 _pixels: pixels,
-                colorize_applied,
+                colorize_applicability,
                 texture: texture.clone(),
             },
         );
@@ -104571,7 +104623,7 @@ impl App {
             .rev()
             .find(|key| key.edit_key.idx == idx)
             .and_then(|key| self.passthrough_rendition_cache.entries.get(key))
-            .map(|entry| entry.colorize_applied)
+            .map(|entry| entry.colorize_applicability.applies)
     }
 
     /// 一旦 `fs_upload_backlog` に積み、現在ページ + もう 1 枚だけ `ctx.load_texture` する。
@@ -112793,6 +112845,9 @@ pub(crate) mod source_texture_test_support;
 mod spread_shift_lifecycle_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod colorize_mono_entry_tests;
 
 #[cfg(test)]
 mod composition_detach_tests;

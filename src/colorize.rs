@@ -222,7 +222,7 @@ impl ColorizeParams {
     }
 
     pub fn sanitize(&mut self) {
-        self.ai_mix = self.ai_mix.min(100);
+        self.ai_mix = self.ai_mix.min(200);
         self.ai_tags.sanitize();
         self.mono_tolerance = self.mono_tolerance.clamp(1, 64);
         self.luminance_weight = self.luminance_weight.min(100);
@@ -1200,13 +1200,26 @@ mod tests {
             ..Default::default()
         };
         params.sanitize();
-        assert_eq!(params.ai_mix, 100);
+        assert_eq!(params.ai_mix, 200);
         assert_eq!(params.ai_tags.ids(), [0, 5, 0, 3, 0]);
         params.enable_with_palette(ColorizePalette::Custom);
         assert_eq!(params.method, ColorizeMethod::Lut);
         assert_eq!(params.mode, ColorizeMode::MonochromeOnly);
-        assert_eq!(params.ai_mix, 100);
+        assert_eq!(params.ai_mix, 200);
         assert_eq!(params.ai_tags.ids(), [0, 5, 0, 3, 0]);
+    }
+
+    #[test]
+    fn ai_colorize_mix_sanitize_preserves_zero_through_two_hundred() {
+        for mix in [0, 57, 100, 101, 150, 200, 201, 255] {
+            let mut params = ColorizeParams {
+                ai_mix: mix,
+                ..Default::default()
+            };
+            params.sanitize();
+            assert_eq!(params.ai_mix, mix.min(200));
+        }
+        assert_eq!(ColorizeParams::default().ai_mix, 100);
     }
 
     fn image(width: usize, height: usize, f: impl Fn(usize, usize) -> Color32) -> ColorImage {

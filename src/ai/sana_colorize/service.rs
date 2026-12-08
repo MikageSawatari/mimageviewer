@@ -250,6 +250,7 @@ struct State {
     memory: VecDeque<(AiColorizeKey, Arc<AiColorizeResult>)>,
     failed: HashMap<AiColorizeKey, String>,
     sessions_wanted: bool,
+    loading_sessions: bool,
     export_leases: usize,
     shutdown: bool,
     worker_exited: bool,
@@ -359,6 +360,7 @@ impl SanaColorizeService {
                 memory: VecDeque::new(),
                 failed: HashMap::new(),
                 sessions_wanted: true,
+                loading_sessions: false,
                 export_leases: 0,
                 shutdown: false,
                 worker_exited: false,
@@ -386,6 +388,19 @@ impl SanaColorizeService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .revision
+    }
+
+    pub(crate) fn is_loading_sessions(&self) -> bool {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .loading_sessions
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_loading_sessions_for_test(&self, loading: bool) {
+        set_loading_sessions(&self.shared, loading);
     }
 
     pub(crate) fn admission(&self) -> Admission {
@@ -803,6 +818,7 @@ impl Drop for WorkerExitGuard {
         let admission = Admission::Closed(ClosedReason::WorkerStopped);
         let (slots, (revision, cancelled)) = {
             let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.loading_sessions = false;
             state.shutdown = true; // A stopped worker is never restarted or reopened.
             let (mut slots, _, stamp) = transition(&mut state, admission.clone());
             if let Some(active) = state.active.take() {
@@ -822,6 +838,44 @@ impl Drop for WorkerExitGuard {
             std::thread::panicking()
         ));
         publish_cancelled(slots, &admission);
+    }
+}
+
+/// Loading is worker-owned; publish both edges through the same subscriber
+/// wakers as terminal results, always outside the queue mutex.
+struct SessionLoadingGuard(Arc<Shared>);
+
+impl SessionLoadingGuard {
+    fn new(shared: &Arc<Shared>) -> Self {
+        set_loading_sessions(shared, true);
+        Self(Arc::clone(shared))
+    }
+}
+
+impl Drop for SessionLoadingGuard {
+    fn drop(&mut self) {
+        set_loading_sessions(&self.0, false);
+    }
+}
+
+fn set_loading_sessions(shared: &Shared, loading: bool) {
+    let subscribers = {
+        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.loading_sessions == loading {
+            return;
+        }
+        state.loading_sessions = loading;
+        state
+            .active
+            .as_ref()
+            .map(|active| active.subscribers.clone())
+    };
+    for slot in subscribers
+        .into_iter()
+        .flatten()
+        .filter_map(|slot| slot.upgrade())
+    {
+        slot.wake();
     }
 }
 
@@ -981,7 +1035,9 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
             if loaded.is_none() {
                 diagnostic_stage(JobStage::ModelLoad, false);
                 let load_started = Instant::now();
+                let loading = SessionLoadingGuard::new(&shared);
                 let load = runner.load_sessions(&model_dir);
+                drop(loading);
                 crate::perf::event(
                     "ai_colorize",
                     "session_load",

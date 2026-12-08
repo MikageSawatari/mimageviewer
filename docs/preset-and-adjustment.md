@@ -415,9 +415,11 @@ Levels (黒点/白点/中間調) → Gamma → Brightness/Contrast → Saturatio
 `MonochromeOnly` が初期選択となる。
 
 方式は `ColorizeMethod::Lut / Ai` (既定 Lut)。AI 着色は Sana Manga Coloring v1 の DirectML INT8 を使い、
-混ぜ具合 `ai_mix` は 0〜100% (既定 100%)、`ai_tags` は雰囲気・時間帯・光・彩度・配色の 5 項目 (既定はすべて「おまかせ」)。
+混ぜ具合 `ai_mix` は 0〜200% (既定 100%)、`ai_tags` は雰囲気・時間帯・光・彩度・配色の 5 項目 (既定はすべて「おまかせ」)。
 同じ `ColorizeParams` として個別・標準・補正スロット・カラー化専用スロットへ保存する。方式を切り替えても他方の値を保持する。
 近モノクロの適用判定は両方式で共通。LUT のパレット・濃さ・トーン変換の設定は AI の推論には使わない。
+実判定の `ColorizeApplicability` (適用可否と p95) は summary override または final composite の判定から timing → entry へ渡す。
+パネルは現在の key に一致する entry の p95 だけを読み、画素を再走査しない。AllImages / Disabled の p95 は None とする。
 
 AI の入力 `SanaInput` は worker が raw → 消しゴム → 補正レイヤー → 隠蔽加工の edit 結果から一度だけ作る。
 BT.709 輝度を上下 0.5% のレベル補正で正規化し、短辺 512 / 長辺 1536 以内を基準に 32 の倍数へ面積縮小する。

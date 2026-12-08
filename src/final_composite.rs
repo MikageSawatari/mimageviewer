@@ -169,7 +169,7 @@ pub(crate) struct FinalCompositePlan {
     pub(crate) ai_colorize: AiColorizeStage,
     /// 直前の rendition が出した適用可否。`MonochromeOnly` の判定は走査が重いので、
     /// 同じ画像で答えが出ているときは再計算しない (master の final effect と同じ規則)。
-    pub(crate) colorize_applicable_override: Option<bool>,
+    pub(crate) colorize_applicable_override: Option<ColorizeApplicability>,
     /// 選択 id ではなく、adapter が解決済みの immutable LUT と強度。
     pub(crate) creative_lut: Option<(crate::creative_lut::SharedCreativeLut, f32)>,
     pub(crate) post_filter: crate::adjustment::PostFilter,
@@ -190,25 +190,45 @@ impl FinalCompositePlan {
     }
 }
 
-/// Build the final CPU plan when the adapter does not execute final AI.
-///
-/// App uses this for its non-AI route and remote always uses it in stage 1.
-/// Smart sharpen therefore follows `effective_smart_sharpen(false)`.
-/// `MonochromeOnly` の適用可否だけは呼び出し側の答えを優先する。走査が重く、同じ画像に対して
-/// 直前の rendition が既に出しているため。他のモードは常にこの場で判定する。
-pub(crate) fn final_composite_colorize_applies(
-    colorize: &crate::colorize::ColorizeParams,
-    applicable_override: Option<bool>,
-    source: &egui::ColorImage,
-) -> bool {
-    match colorize.mode {
-        crate::colorize::ColorizeMode::MonochromeOnly => {
-            applicable_override.unwrap_or_else(|| crate::colorize::should_apply(source, colorize))
+/// One classification, including the value that produced its decision.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ColorizeApplicability {
+    pub(crate) applies: bool,
+    /// The residual used by the classifier, absent when classification is unnecessary.
+    pub(crate) p95_residual: Option<f32>,
+}
+
+impl ColorizeApplicability {
+    pub(crate) fn monochrome(p95_residual: f32, tolerance: u8) -> Self {
+        Self {
+            applies: crate::colorize::is_near_monochrome_residual(p95_residual, tolerance),
+            p95_residual: Some(p95_residual),
         }
-        _ => crate::colorize::should_apply(source, colorize),
     }
 }
 
+/// Reuse a prior rendition's decision only for MonochromeOnly, preserving its residual.
+pub(crate) fn final_composite_colorize_applicability(
+    colorize: &crate::colorize::ColorizeParams,
+    applicable_override: Option<ColorizeApplicability>,
+    source: &egui::ColorImage,
+) -> ColorizeApplicability {
+    match colorize.mode {
+        crate::colorize::ColorizeMode::MonochromeOnly => applicable_override.unwrap_or_else(|| {
+            ColorizeApplicability::monochrome(
+                crate::colorize::near_monochrome_p95_residual(source),
+                colorize.mono_tolerance,
+            )
+        }),
+        _ => ColorizeApplicability {
+            applies: crate::colorize::should_apply(source, colorize),
+            p95_residual: None,
+        },
+    }
+}
+
+/// Build the final CPU plan when the adapter does not execute final AI.
+/// App and Remote both use the effective smart-sharpen strength without upscale.
 pub(crate) fn build_final_composite_plan_without_ai(
     params: &crate::adjustment::AdjustParams,
     creative_lut: Option<(crate::creative_lut::SharedCreativeLut, f32)>,
@@ -263,6 +283,8 @@ pub(crate) struct FinalCompositeTiming {
     pub(crate) post_filter_ms: f64,
     /// Computed once from the final worker output, never by the paint path.
     pub(crate) has_transparency: bool,
+    pub(crate) colorize_applicability: ColorizeApplicability,
+    /// Compatibility/performance observation of the decision above.
     pub(crate) colorize_applied: bool,
     pub(crate) colorize_mode: crate::colorize::ColorizeMode,
     pub(crate) tone_method: crate::colorize::ToneDensityMethod,
@@ -313,21 +335,23 @@ pub(crate) fn execute_final_composite(
         return FinalCompositeResult::Cancelled;
     }
     let stage_started = std::time::Instant::now();
-    timing.colorize_applied = final_composite_colorize_applies(
+    timing.colorize_applicability = final_composite_colorize_applicability(
         &plan.colorize,
         plan.colorize_applicable_override,
         &sharpened,
     );
+    timing.colorize_applied = timing.colorize_applicability.applies;
     timing.colorize_check_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
     let stage_started = std::time::Instant::now();
     let (colorized, ai_colorize) = if matches!(&plan.ai_colorize, AiColorizeStage::Finish { .. })
-        || (timing.colorize_applied && plan.colorize.method == crate::colorize::ColorizeMethod::Ai)
+        || (timing.colorize_applicability.applies
+            && plan.colorize.method == crate::colorize::ColorizeMethod::Ai)
     {
         match execute_ai_colorize_stage(Arc::clone(&sharpened), plan.ai_colorize, cancel) {
             Some(result) => result,
             None => return FinalCompositeResult::Cancelled,
         }
-    } else if timing.colorize_applied {
+    } else if timing.colorize_applicability.applies {
         let pixels =
             match crate::colorize::apply_applicable_with_cancel(&sharpened, &plan.colorize, cancel)
             {
@@ -594,7 +618,7 @@ mod tests {
         plan.colorize.mode = crate::colorize::ColorizeMode::MonochromeOnly;
         plan.colorize.tone_method = crate::colorize::ToneDensityMethod::Fast;
         plan.colorize.tone_radius = 2.0;
-        plan.colorize_applicable_override = Some(true);
+        plan.colorize_applicable_override = Some(ColorizeApplicability::monochrome(0.0, 12));
         plan.creative_lut = Some((Arc::clone(&lut), 0.65));
         plan.post_filter = crate::adjustment::PostFilter::WarmTone;
         plan.ai_colorize = AiColorizeStage::Finish {

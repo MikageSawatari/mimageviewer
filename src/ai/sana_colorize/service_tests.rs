@@ -3,6 +3,174 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 const FIXTURE_MODEL_ROOT: &str = "ai-colorize-test-models";
 
+#[derive(Clone, Copy)]
+enum LoadBoundaryOutcome {
+    Success,
+    ProviderFailure,
+    ModelFailure,
+    Panic,
+    Shutdown,
+}
+
+struct LoadBoundaryRunner {
+    entered: Sender<()>,
+    resume: Receiver<()>,
+    outcome: LoadBoundaryOutcome,
+}
+
+impl SanaRunner for LoadBoundaryRunner {
+    fn load_sessions(&mut self, _: &Path) -> Result<(), SessionLoadError> {
+        self.entered.send(()).unwrap();
+        self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
+        match self.outcome {
+            LoadBoundaryOutcome::Success | LoadBoundaryOutcome::Shutdown => Ok(()),
+            LoadBoundaryOutcome::ProviderFailure => Err(SessionLoadError::DirectMlUnavailable(
+                "fake unavailable".into(),
+            )),
+            LoadBoundaryOutcome::ModelFailure => {
+                Err(SessionLoadError::Failed("fake model failure".into()))
+            }
+            LoadBoundaryOutcome::Panic => panic!("injected session loading panic"),
+        }
+    }
+
+    fn release_sessions(&mut self) {}
+
+    fn infer(
+        &mut self,
+        input: &SanaInput,
+        _: AiColorizeTags,
+        _: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<AiColorizeResult>, String> {
+        self.entered.send(()).unwrap();
+        self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
+        Ok(Some(AiColorizeResult {
+            w: input.w,
+            h: input.h,
+            rgb: vec![100; input.w * input.h * 3],
+        }))
+    }
+}
+
+fn loading_observer(service: &SanaColorizeService) -> (Waker, Receiver<bool>) {
+    let context = egui::Context::default();
+    let shared = Arc::downgrade(&service.shared);
+    let (tx, rx) = mpsc::channel();
+    context.set_repaint_observer(move |_| {
+        if let Some(shared) = shared.upgrade() {
+            // The callback can observe the new value: neither load-edge nor
+            // terminal callbacks hold the service's queue mutex.
+            let loading = shared
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .loading_sessions;
+            let _ = tx.send(loading);
+        }
+    });
+    (
+        Waker {
+            context,
+            viewport: egui::ViewportId::ROOT,
+        },
+        rx,
+    )
+}
+
+#[test]
+fn ai_colorize_session_loading_edges_wake_active_and_coalesced_subscribers() {
+    for outcome in [
+        LoadBoundaryOutcome::Success,
+        LoadBoundaryOutcome::ProviderFailure,
+        LoadBoundaryOutcome::ModelFailure,
+        LoadBoundaryOutcome::Panic,
+        LoadBoundaryOutcome::Shutdown,
+    ] {
+        let (entered, events) = mpsc::channel();
+        let (resume, commands) = mpsc::channel();
+        let service = SanaColorizeService::with_runner(
+            Box::new(LoadBoundaryRunner {
+                entered,
+                resume: commands,
+                outcome,
+            }),
+            None,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap();
+        service.set_admission(accepting());
+        assert!(!service.is_loading_sessions());
+        let (waker, wakes) = loading_observer(&service);
+        let source = input(81);
+        let first = service.submit(
+            key(&source),
+            source.clone(),
+            AiColorizeTags::default(),
+            Priority::Display,
+            Some(waker),
+        );
+        events.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(service.is_loading_sessions());
+        assert!(wakes.recv_timeout(Duration::from_secs(10)).unwrap());
+        let (waker, sibling_wakes) = loading_observer(&service);
+        let sibling = service.submit(
+            key(&source),
+            source,
+            AiColorizeTags::default(),
+            Priority::Background,
+            Some(waker),
+        );
+        assert!(sibling_wakes.try_recv().is_err());
+        if matches!(outcome, LoadBoundaryOutcome::Shutdown) {
+            service.shutdown();
+        }
+        resume.send(()).unwrap();
+        assert!(!wakes.recv_timeout(Duration::from_secs(10)).unwrap());
+        assert!(!sibling_wakes.recv_timeout(Duration::from_secs(10)).unwrap());
+        assert!(!service.is_loading_sessions());
+        if matches!(outcome, LoadBoundaryOutcome::Success) {
+            events.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(matches!(first.state(), TicketState::Waiting));
+            resume.send(()).unwrap();
+        }
+        for ticket in [&first, &sibling] {
+            let state = ticket.wait_blocking(&AtomicBool::new(false)).unwrap();
+            match outcome {
+                LoadBoundaryOutcome::Success => assert!(matches!(state, TicketState::Ready(_))),
+                LoadBoundaryOutcome::ProviderFailure => assert!(matches!(
+                    state,
+                    TicketState::Cancelled(Admission::Closed(ClosedReason::DirectMlUnavailable(_)))
+                )),
+                LoadBoundaryOutcome::ModelFailure => {
+                    assert!(matches!(state, TicketState::Failed(_)))
+                }
+                LoadBoundaryOutcome::Panic => assert!(matches!(
+                    state,
+                    TicketState::Cancelled(Admission::Closed(ClosedReason::WorkerStopped))
+                )),
+                LoadBoundaryOutcome::Shutdown => assert!(matches!(
+                    state,
+                    TicketState::Cancelled(Admission::Closed(ClosedReason::Shutdown))
+                )),
+            }
+        }
+        service.shutdown();
+        let mut state = service
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        while !state.worker_exited {
+            state = service
+                .shared
+                .changed
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        assert!(!state.loading_sessions);
+    }
+}
+
 fn accepting() -> Admission {
     Admission::Accepting(PathBuf::from(FIXTURE_MODEL_ROOT))
 }

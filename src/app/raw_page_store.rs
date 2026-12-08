@@ -1106,6 +1106,7 @@ pub(crate) mod tests {
         app.final_composite_cache.insert(
             key,
             FinalCompositeEntry {
+                colorize_applicability: None,
                 ai_colorize: Default::default(),
                 ai_colorize_fade: None,
                 has_transparency: false,
@@ -2024,7 +2025,7 @@ pub(crate) mod tests {
                 source_pixels: pixels.clone(),
                 source_coverage: SourceCoverage::FullSource,
                 _pixels: pixels,
-                colorize_applied: false,
+                colorize_applicability: Default::default(),
                 texture: held.source_texture().clone(),
             },
         );
