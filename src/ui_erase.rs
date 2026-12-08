@@ -2745,10 +2745,10 @@ impl App {
                         );
                         let tone_tolerance_response = ui
                             .add(
-                                egui::Slider::new(
+                                crate::ui_helpers::PanelSlider::new(
                                     &mut self.settings.erase_inpaint_mono_tolerance,
                                     0..=64,
-                                )
+                                ).id_salt("erase_mono_tolerance")
                                 .text("色調の許容")
                                 .step_by(1.0),
                             )
@@ -2957,7 +2957,7 @@ impl App {
                                 self.erase_mask_size[0].max(self.erase_mask_size[1]) as f32
                                     / 20.0;
                             ui.add(
-                                egui::Slider::new(&mut self.erase_brush_radius, 1.0..=max_r)
+                                crate::ui_helpers::PanelSlider::new(&mut self.erase_brush_radius, 1.0..=max_r).id_salt("erase_brush_radius")
                                     .text("サイズ")
                                     .step_by(1.0),
                             );
@@ -2987,7 +2987,7 @@ impl App {
                                 self.erase_mask_size[0].max(self.erase_mask_size[1]) as f32
                                     / 20.0;
                             ui.add(
-                                egui::Slider::new(&mut self.erase_line_width, 1.0..=max_w)
+                                crate::ui_helpers::PanelSlider::new(&mut self.erase_line_width, 1.0..=max_w).id_salt("erase_line_width")
                                     .text("幅")
                                     .step_by(1.0),
                             );
@@ -6331,3 +6331,43 @@ mod section1445_slider_tests {
 #[cfg(test)]
 #[path = "ui_erase/mask_bucket_1673_tests.rs"]
 mod mask_bucket_1673_tests;
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
+
+    #[test]
+    fn panel_slider_g_erase_real_panel_keeps_each_character_in_all_numeric_modes() {
+        for (tool, label, input, expected) in [
+            (EraseTool::Select, "色調の許容", "032", 32.0),
+            (EraseTool::Brush, "サイズ", "125", 125.0),
+            (EraseTool::Line, "幅", "125", 125.0),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.erase_mode = true;
+            app.items = vec![
+                crate::grid_item::GridItem::Image(app.tmp.path().join("left.png")),
+                crate::grid_item::GridItem::Image(app.tmp.path().join("right.png")),
+            ];
+            app.fullscreen_idx = Some(0);
+            app.erase_tool = tool;
+            app.erase_mask_size = [4000, 4000];
+            assert_numeric_entry_survives_conditional_rows(
+                app,
+                label,
+                input,
+                expected,
+                |ui, app, row| {
+                    app.erase_spread_ctx = row.then_some(crate::app::PageEditSpreadPivot {
+                        saved_mode: crate::settings::SpreadMode::Ltr,
+                        pair: (0, 1),
+                        navigation_anchor_idx: 0,
+                    });
+                    let ctx = ui.ctx().clone();
+                    app.draw_erase_panel(ui, &ctx, ctx.content_rect());
+                },
+            );
+        }
+    }
+}

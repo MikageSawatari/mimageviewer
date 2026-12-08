@@ -551,7 +551,11 @@ fn show_detector_entries(
                             setting.threshold = custom.then_some(0.25);
                         }
                         if let Some(threshold) = &mut setting.threshold {
-                            ui.add(egui::Slider::new(threshold, 0.0..=1.0).text("閾値"));
+                            ui.add(
+                                crate::ui_helpers::PanelSlider::new(threshold, 0.0..=1.0)
+                                    .id_salt(("detector_threshold", &entry.name))
+                                    .text("閾値"),
+                            );
                         }
                     });
                 });
@@ -1254,10 +1258,10 @@ impl App {
                             });
                             }
                             if show_box_margin { let _margin = ui.add(
-                                egui::Slider::new(
+                                crate::ui_helpers::PanelSlider::new(
                                     &mut self.settings.mask_detect.margin_percent,
                                     0.0..=100.0,
-                                )
+                                ).id_salt("mask_box_margin")
                                 .text("箱の余白 (%)"),
                             )
                             .on_hover_text("幅・高さの指定割合を各辺の外側に足します");
@@ -1267,10 +1271,10 @@ impl App {
                             if self.settings.mask_detect.face_selected {
                             let _details = ui.collapsing("詳細", |ui| {
                                 let _threshold = ui.add(
-                                    egui::Slider::new(
+                                    crate::ui_helpers::PanelSlider::new(
                                         &mut self.settings.mask_detect.threshold,
                                         0.0..=1.0,
-                                    )
+                                    ).id_salt("mask_face_threshold")
                                     .text("閾値"),
                                 );
                                 #[cfg(test)]
@@ -1293,7 +1297,7 @@ impl App {
                             // Resolve again after detector-row controls, so a new
                             // selection is reflected in this same UI pass.
                             let (_, show_contour_margin) = mask_detect_margin_visibility(&self.mask_detect.catalog, &self.settings.mask_detect);
-                            if show_contour_margin { ui.add(egui::Slider::new(&mut self.settings.mask_detect.contour_margin_percent, 0.0..=5.0).text("輪郭の余白 (%)"))
+                            if show_contour_margin { ui.add(crate::ui_helpers::PanelSlider::new(&mut self.settings.mask_detect.contour_margin_percent, 0.0..=5.0).id_salt("mask_contour_margin").text("輪郭の余白 (%)"))
                                 .on_hover_text("元の画像の長辺に対する割合で太らせます (最小 2px)"); }
                             ui.horizontal_wrapped(|ui| {
                                 folder = ui.button("フォルダを開く").clicked();
@@ -1361,3 +1365,99 @@ mod lifecycle_tests;
 mod stage2_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
+
+    fn detector(name: &str, format: DetectorFormat) -> DetectorEntry {
+        DetectorEntry {
+            name: name.into(),
+            result: Ok(DetectorInfo {
+                key: crate::ai::runtime::ExternalModelKey {
+                    path: PathBuf::from(format!("{name}.onnx")),
+                    size: 1,
+                    modified: std::time::SystemTime::UNIX_EPOCH,
+                },
+                name: name.into(),
+                format,
+                names: vec!["class".into()],
+                thresholds: vec![0.25],
+                input_size: 640,
+                shape: None,
+                license: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn panel_slider_g_detector_threshold_survives_preceding_detector_expansion() {
+        let mut settings = crate::settings::MaskDetectSettings::default();
+        let target = settings.detectors.entry("target".into()).or_default();
+        target.selected = true;
+        target.threshold = Some(0.25);
+        let catalog = DetectorCatalogState::Ready(Ok(vec![
+            detector("preceding", DetectorFormat::UltralyticsDetect),
+            detector("target", DetectorFormat::UltralyticsSegment),
+        ]));
+        let result = assert_numeric_entry_survives_conditional_rows(
+            (catalog, settings),
+            "閾値",
+            ".750",
+            0.75,
+            |ui, state, row| {
+                ui.ctx()
+                    .memory_mut(|memory| memory.set_everything_is_visible(true));
+                state
+                    .1
+                    .detectors
+                    .entry("preceding".into())
+                    .or_default()
+                    .selected = row;
+                show_detector_entries(ui, &state.0, &mut state.1);
+            },
+        );
+        assert_eq!(result.1.detectors["target"].threshold, Some(0.75));
+    }
+
+    #[test]
+    fn panel_slider_g_mask_detect_real_dialog_keeps_each_character() {
+        for (label, input, expected) in [
+            ("箱の余白 (%)", "12.5", 12.5),
+            ("閾値", ".750", 0.75),
+            ("輪郭の余白 (%)", "1.25", 1.25),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.mask_detect.context.dialog = Some(MaskDetectTool::Conceal);
+            app.mask_detect.catalog = DetectorCatalogState::Ready(Ok(vec![detector(
+                "segment",
+                DetectorFormat::UltralyticsSegment,
+            )]));
+            app.settings.mask_detect.face_selected = true;
+            app.settings
+                .mask_detect
+                .detectors
+                .entry("segment".into())
+                .or_default()
+                .selected = true;
+            assert_numeric_entry_survives_conditional_rows(
+                app,
+                label,
+                input,
+                expected,
+                |ui, app, row| {
+                    ui.ctx()
+                        .memory_mut(|memory| memory.set_everything_is_visible(true));
+                    // License text precedes the detector's controls and contour margin.
+                    if let DetectorCatalogState::Ready(Ok(entries)) = &mut app.mask_detect.catalog
+                        && let Ok(info) = &mut entries[0].result
+                    {
+                        info.license = row.then(|| "fixture license".to_owned());
+                    }
+                    app.show_mask_detect_dialog(ui.ctx());
+                },
+            );
+        }
+    }
+}

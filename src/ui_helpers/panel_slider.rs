@@ -1,4 +1,4 @@
-//! Adjustment sliders share stable identity and rail-only reset behavior.
+//! All sliders in the main crate share stable identity and rail-only reset behavior.
 //! Numeric editing is delegated intact to egui (including the §1.445 get/set fix).
 use eframe::egui::{self, Widget};
 use std::ops::RangeInclusive;
@@ -7,9 +7,31 @@ use std::panic::Location;
 type Formatter<'a> = Box<dyn Fn(f64, RangeInclusive<usize>) -> String + 'a>;
 type Parser<'a> = Box<dyn Fn(&str) -> Option<f64> + 'a>;
 
+enum SliderValue<'a, N> {
+    Stored(&'a mut N),
+    GetSet(Box<dyn FnMut(Option<f64>) -> f64 + 'a>),
+}
+
+impl<N: egui::emath::Numeric> SliderValue<'_, N> {
+    fn get(&mut self) -> N {
+        match self {
+            Self::Stored(value) => **value,
+            Self::GetSet(value) => N::from_f64(value(None)),
+        }
+    }
+    fn set(&mut self, new_value: N) {
+        match self {
+            Self::Stored(value) => **value = new_value,
+            Self::GetSet(value) => {
+                value(Some(new_value.to_f64()));
+            }
+        }
+    }
+}
+
 #[must_use = "add the slider to a Ui"]
 pub(crate) struct PanelSlider<'a, N: egui::emath::Numeric> {
-    value: &'a mut N,
+    value: SliderValue<'a, N>,
     range: RangeInclusive<N>,
     source: &'static Location<'static>,
     id_salt: Option<egui::Id>,
@@ -23,15 +45,26 @@ pub(crate) struct PanelSlider<'a, N: egui::emath::Numeric> {
     suffix: String,
     formatter: Option<Formatter<'a>>,
     parser: Option<Parser<'a>>,
+    clamping: egui::SliderClamping,
+    show_value: bool,
+    integer: bool,
 }
 
 impl<'a, N: egui::emath::Numeric> PanelSlider<'a, N> {
     #[track_caller]
     pub(crate) fn new(value: &'a mut N, range: impl Into<RangeInclusive<N>>) -> Self {
+        Self::with_value(SliderValue::Stored(value), range.into(), Location::caller())
+    }
+
+    fn with_value(
+        value: SliderValue<'a, N>,
+        range: RangeInclusive<N>,
+        source: &'static Location<'static>,
+    ) -> Self {
         Self {
             value,
-            range: range.into(),
-            source: Location::caller(),
+            range,
+            source,
             id_salt: None,
             text: Default::default(),
             accessibility_label: None,
@@ -43,6 +76,9 @@ impl<'a, N: egui::emath::Numeric> PanelSlider<'a, N> {
             suffix: String::new(),
             formatter: None,
             parser: None,
+            clamping: egui::SliderClamping::Always,
+            show_value: true,
+            integer: false,
         }
     }
 
@@ -93,10 +129,36 @@ impl<'a, N: egui::emath::Numeric> PanelSlider<'a, N> {
         self.parser = Some(Box::new(value));
         self
     }
+    pub(crate) fn clamping(mut self, value: egui::SliderClamping) -> Self {
+        self.clamping = value;
+        self
+    }
+    pub(crate) fn show_value(mut self, value: bool) -> Self {
+        self.show_value = value;
+        self
+    }
+    pub(crate) fn integer(mut self) -> Self {
+        self.integer = true;
+        self
+    }
+}
+
+impl<'a> PanelSlider<'a, f64> {
+    #[track_caller]
+    pub(crate) fn from_get_set(
+        range: RangeInclusive<f64>,
+        value: impl FnMut(Option<f64>) -> f64 + 'a,
+    ) -> Self {
+        Self::with_value(
+            SliderValue::GetSet(Box::new(value)),
+            range,
+            Location::caller(),
+        )
+    }
 }
 
 impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
-    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+    fn ui(mut self, ui: &mut egui::Ui) -> egui::Response {
         let label = self
             .accessibility_label
             .as_deref()
@@ -130,10 +192,23 @@ impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
             .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
                 let rail_rect =
                     egui::Rect::from_min_size(ui.next_widget_position(), egui::vec2(width, height));
-                let mut slider = egui::Slider::new(&mut *self.value, self.range.clone())
-                    .text(self.text)
-                    .logarithmic(self.logarithmic)
-                    .smart_aim(self.smart_aim);
+                let mut slider = match &mut self.value {
+                    SliderValue::Stored(value) => {
+                        egui::Slider::new(&mut **value, self.range.clone())
+                    }
+                    SliderValue::GetSet(value) => egui::Slider::from_get_set(
+                        self.range.start().to_f64()..=self.range.end().to_f64(),
+                        value.as_mut(),
+                    ),
+                }
+                .text(self.text)
+                .logarithmic(self.logarithmic)
+                .smart_aim(self.smart_aim)
+                .clamping(self.clamping)
+                .show_value(self.show_value);
+                if self.integer {
+                    slider = slider.integer();
+                }
                 if let Some(step) = self.step {
                     slider = slider.step_by(step);
                 }
@@ -171,10 +246,13 @@ impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
                     .map(|_| ui.interact(rail_rect, id.with("rail_reset"), egui::Sense::CLICK));
                 if let (Some(reset), Some(default)) = (reset, self.reset_to)
                     && reset.double_clicked()
-                    && *self.value != default
+                    && self.value.get() != default
                 {
-                    *self.value = default;
-                    response.mark_changed();
+                    let previous = self.value.get();
+                    self.value.set(default);
+                    if self.value.get() != previous {
+                        response.mark_changed();
+                    }
                 }
                 if !label.is_empty() {
                     super::set_accessibility_label(&response, &label);
@@ -191,9 +269,11 @@ impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
                 rail_rect: _rail_rect,
                 handle_rect: _handle_rect,
                 range: self.range.start().to_f64()..=self.range.end().to_f64(),
-                value: self.value.to_f64(),
-                step: self.step.or_else(|| N::INTEGRAL.then_some(1.0)),
-                integral: N::INTEGRAL,
+                value: self.value.get().to_f64(),
+                step: self
+                    .step
+                    .or_else(|| (N::INTEGRAL || self.integer).then_some(1.0)),
+                integral: N::INTEGRAL || self.integer,
                 reset_to: self.reset_to.map(|value| value.to_f64()),
                 enabled: ui.is_enabled(),
                 source_file: self.source.file(),
@@ -357,3 +437,14 @@ fn sample_input<N: egui::emath::Numeric>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod general_tests;
+
+#[cfg(test)]
+mod input_test;
+#[cfg(test)]
+pub(crate) use input_test::assert_numeric_entry_survives_conditional_rows;
+
+#[cfg(test)]
+pub(crate) mod source_audit;

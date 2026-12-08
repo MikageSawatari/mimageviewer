@@ -120,10 +120,11 @@
   スクロールの要否の検査にはならない。監査と残件は
   [docs/calculated-panel-height-audit.md](calculated-panel-height-audit.md)。
 
-### 補正パネルのスライダー
+### 本体のスライダー
 
-補正パネル（カラー化・MangaJaNai・局所補正とマスク設定を含む）のスライダーは
-`crate::ui_helpers::PanelSlider` で描く。描画ファイルへ `egui::Slider` を直接追加しない。
+本体 crate の製品コード（補正パネル・環境設定・テキスト・消しゴム・動画上の UI など）の
+スライダーは `crate::ui_helpers::PanelSlider` で描く。名前は従来のままだが、本体全般の共通部品である。
+`egui::Slider` を部品の外へ直接追加しない。別 crate と vendor はこの規則の対象外。
 既存の ↩ ボタンは残し、同じ既定値を `.reset_to(...)` に渡す。つまみ・溝の
 ダブルクリックでも既定値へ戻り、数値欄のダブルクリックは数値の編集として扱う。
 個別の ↩ が無い欄には、ダブルクリックによるリセットを付けない。
@@ -136,10 +137,10 @@
 即時反映・丸め途中の入力文字列の保持を引き継ぐ。確定待ちやフォーカスの取り直しで回避しない。
 
 `ime_focus::tests::panel_sliders_use_the_shared_numeric_editor_or_are_explicitly_exempt` が
-対象の全ファイルで raw Slider（可視性修飾付き・別名・複数行の import も含む）と
-旧バケツ入口の参照を禁止する。例外は同ファイルの `RAW_PANEL_SLIDER_EXEMPTIONS` と
-`OLD_PANEL_BUCKET_EXEMPTIONS` に場所・件数・理由を登録する。
-部品内部と、消しゴムなど補正パネルの外だけで使う従来入口は区別する。
+`src/` の全製品コードで raw Slider（可視性修飾付き・別名・複数行の import も含む）を禁止する。
+テスト専用の項目・モジュールを除外し、部品内部の例外には場所・件数・理由を付ける。
+実装と除外の回帰は `src/ui_helpers/panel_slider/source_audit.rs` にある。
+バケツは従来入口と補正パネル入口のどちらも共通部品へ合流する。
 `panel_slider_all_adjustment_tabs_accept_each_character_with_preceding_ui_changes` と
 `panel_slider_all_local_effects_accept_each_character_with_preceding_ui_changes` は、実際の描画で
 部品が登録した全数値欄へ範囲に合う 3 桁以上を 1 字ずつ入力し、前の行の出入りを挟んでも
@@ -148,9 +149,17 @@
 先頭の `0` が下限を割る欄では `.250`）。外部変更による編集文字列の更新を、丸めの不具合と混同しない。
 `panel_slider_numeric_sample_avoids_released_cross_field_normalization` が旧 Slider と共通部品を比較し、
 `panel_slider_source_coverage_rejects_unrendered_reset_macro_invocations` と
-`panel_slider_source_audit_rejects_visible_alias_imports_and_old_bucket_entries` が検査自体の迂回を検査する。
+`panel_slider_source_audit_rejects_aliases_multiline_constructors_and_types` が検査自体の迂回を検査する。
 `panel_slider_knob_and_rail_double_click_reset_and_report_change`、
 `panel_slider_number_double_click_edits_without_reset` がリセットと数値編集の境界を検査する。
+
+補正パネル以外の実描画の入力回帰は
+`assert_numeric_entry_survives_conditional_rows` を使える。画面固有の条件付きの行も文字ごとに
+出し入れし、生成位置の固定・数値欄のフォーカス・最終値を検査する。環境設定では下書きの変更が
+live の設定へ漏れないことも検査する。同じ呼び出し位置と同じラベルを層や項目のループで
+繰り返すときは、`id_salt` に層の id または index を明示する。
+`from_get_set`・`integer`・`show_value`・`clamping` も egui へ転送し、コールバックによる
+受付の判定、数値欄の非表示、既存値を編集時だけ制限する挙動を変えない。
 
 ### IME 対応 (日本語入力) ⚠️ 重要
 設計・先行実機記録・移植検証は [IME 処理済みキーの計画](ime-process-keys-plan.md) を参照。

@@ -2812,10 +2812,10 @@ impl App {
                                             ConcealTool::Brush => {
                                                 let mut r = self.settings.conceal_brush_radius;
                                                 ui.add(
-                                                    egui::Slider::new(
+                                                    crate::ui_helpers::PanelSlider::new(
                                                         &mut r,
                                                         1.0..=long_edge / 5.0,
-                                                    )
+                                                    ).id_salt("conceal_brush_radius")
                                                     .text("ブラシ半径"),
                                                 );
                                                 self.settings.conceal_brush_radius = r;
@@ -2845,10 +2845,10 @@ impl App {
                                             | ConcealTool::HorizLine => {
                                                 let mut t = self.settings.conceal_line_width;
                                                 ui.add(
-                                                    egui::Slider::new(
+                                                    crate::ui_helpers::PanelSlider::new(
                                                         &mut t,
                                                         1.0..=long_edge / 5.0,
-                                                    )
+                                                    ).id_salt("conceal_line_width")
                                                     .text("線幅"),
                                                 );
                                                 self.settings.conceal_line_width = t;
@@ -2953,11 +2953,11 @@ impl App {
                                                 ) => {
                                                     let prev = m;
                                                     ui.add(
-                                                        egui::Slider::new(
+                                                        crate::ui_helpers::PanelSlider::new(
                                                             &mut m,
                                                             crate::conceal::TILE_RATIO_MIN
                                                                 ..=crate::conceal::TILE_RATIO_MAX,
-                                                        )
+                                                        ).id_salt("conceal_tile_ratio")
                                                         .step_by(
                                                             crate::conceal::TILE_RATIO_STEP as f64,
                                                         )
@@ -2985,11 +2985,11 @@ impl App {
                                                 crate::conceal::TileSizeMode::FixedPx(mut px) => {
                                                     let prev = px;
                                                     ui.add(
-                                                        egui::Slider::new(
+                                                        crate::ui_helpers::PanelSlider::new(
                                                             &mut px,
                                                             crate::conceal::TILE_FIXED_MIN
                                                                 ..=crate::conceal::TILE_FIXED_MAX,
-                                                        )
+                                                        ).id_salt("conceal_tile_px")
                                                         .text("px"),
                                                     );
                                                     if px != prev {
@@ -3046,7 +3046,7 @@ impl App {
                                                 self.settings.conceal_fill_opacity_percent;
                                             let prev_opacity = opacity;
                                             ui.add(
-                                                egui::Slider::new(&mut opacity, 1..=100)
+                                                crate::ui_helpers::PanelSlider::new(&mut opacity, 1..=100).id_salt("conceal_opacity")
                                                     .text("%")
                                                     .step_by(1.0),
                                             );
@@ -3093,7 +3093,7 @@ impl App {
                                                 self.settings.conceal_blur_radius_px;
                                             let prev = blur_radius;
                                             ui.add(
-                                                egui::Slider::new(&mut blur_radius, 5.0..=100.0)
+                                                crate::ui_helpers::PanelSlider::new(&mut blur_radius, 5.0..=100.0).id_salt("conceal_blur_radius")
                                                     .text("px")
                                                     .step_by(1.0),
                                             );
@@ -3537,3 +3537,90 @@ mod tests {
 #[cfg(test)]
 #[path = "ui_conceal/mask_bucket_1673_tests.rs"]
 mod mask_bucket_1673_tests;
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
+
+    #[test]
+    fn panel_slider_g_conceal_real_panel_keeps_each_character_in_all_numeric_modes() {
+        use crate::conceal::{ConcealType, TileSizeMode};
+        for (tool, kind, tile, label, input, expected) in [
+            (
+                ConcealTool::Brush,
+                ConcealType::Mosaic,
+                TileSizeMode::FixedPx(16),
+                "ブラシ半径",
+                "125",
+                125.0,
+            ),
+            (
+                ConcealTool::Line,
+                ConcealType::Mosaic,
+                TileSizeMode::FixedPx(16),
+                "線幅",
+                "125",
+                125.0,
+            ),
+            (
+                ConcealTool::Select,
+                ConcealType::Mosaic,
+                TileSizeMode::LongEdgeRatio(1.0),
+                "倍率",
+                "1.25",
+                1.25,
+            ),
+            (
+                ConcealTool::Select,
+                ConcealType::Mosaic,
+                TileSizeMode::FixedPx(16),
+                "px",
+                "128",
+                128.0,
+            ),
+            (
+                ConcealTool::Select,
+                ConcealType::WhiteFill,
+                TileSizeMode::FixedPx(16),
+                "%",
+                "100",
+                100.0,
+            ),
+            (
+                ConcealTool::Select,
+                ConcealType::Blur,
+                TileSizeMode::FixedPx(16),
+                "px",
+                "75.0",
+                75.0,
+            ),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.conceal_mode = true;
+            app.items = vec![
+                crate::grid_item::GridItem::Image(app.tmp.path().join("left.png")),
+                crate::grid_item::GridItem::Image(app.tmp.path().join("right.png")),
+            ];
+            app.fullscreen_idx = Some(0);
+            app.conceal_mask_size = [2000, 2000];
+            app.conceal_tool = tool;
+            app.settings.conceal_type = kind;
+            app.settings.conceal_mosaic_tile_mode = tile;
+            assert_numeric_entry_survives_conditional_rows(
+                app,
+                label,
+                input,
+                expected,
+                |ui, app, row| {
+                    app.conceal_spread_ctx = row.then_some(crate::app::PageEditSpreadPivot {
+                        saved_mode: crate::settings::SpreadMode::Ltr,
+                        pair: (0, 1),
+                        navigation_anchor_idx: 0,
+                    });
+                    app.draw_conceal_panel(ui.ctx(), ui.ctx().content_rect());
+                },
+            );
+        }
+    }
+}
