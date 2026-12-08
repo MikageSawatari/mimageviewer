@@ -1,3 +1,4 @@
+use crate::ui_helpers::PanelSlider;
 use eframe::egui::{self, Color32, ComboBox, Pos2, Sense};
 use local_adjust_core::*;
 
@@ -419,9 +420,9 @@ fn draw_rgb_color_control(
         let mut r = rgb[0] as i32;
         let mut g = rgb[1] as i32;
         let mut b = rgb[2] as i32;
-        let red = ui.add(egui::Slider::new(&mut r, 0..=255).text("R"));
-        let green = ui.add(egui::Slider::new(&mut g, 0..=255).text("G"));
-        let blue = ui.add(egui::Slider::new(&mut b, 0..=255).text("B"));
+        let red = ui.add(PanelSlider::new(&mut r, 0..=255).text("R"));
+        let green = ui.add(PanelSlider::new(&mut g, 0..=255).text("G"));
+        let blue = ui.add(PanelSlider::new(&mut b, 0..=255).text("B"));
         if red.changed() || green.changed() || blue.changed() {
             *rgb = [r as u8, g as u8, b as u8];
         }
@@ -713,7 +714,7 @@ fn preview_tone_curve_value(x: f32, points: [f32; 5]) -> f32 {
 fn draw_curve_point_sliders(ui: &mut egui::Ui, points: &mut [f32; 5]) -> bool {
     let mut changed = false;
     for (idx, label) in ["黒", "暗部", "中間", "明部", "白"].iter().enumerate() {
-        let response = ui.add(egui::Slider::new(&mut points[idx], 0.0..=1.0).text(*label));
+        let response = ui.add(PanelSlider::new(&mut points[idx], 0.0..=1.0).text(*label));
         changed |= response.changed();
         response.lab_hover_tip("左ほど暗部、右ほど明部の出力明るさです。");
     }
@@ -723,15 +724,15 @@ fn draw_curve_point_sliders(ui: &mut egui::Ui, points: &mut [f32; 5]) -> bool {
 fn draw_color_balance_range_sliders(ui: &mut egui::Ui, range: &mut ColorBalanceRange) -> bool {
     let mut changed = false;
     let cyan_red =
-        ui.add(egui::Slider::new(&mut range.cyan_red, -100.0..=100.0).text("シアン / 赤"));
+        ui.add(PanelSlider::new(&mut range.cyan_red, -100.0..=100.0).text("シアン / 赤"));
     changed |= cyan_red.changed();
     cyan_red.lab_hover_tip("負の値でシアン寄り、正の値で赤寄りにします。");
     let magenta_green =
-        ui.add(egui::Slider::new(&mut range.magenta_green, -100.0..=100.0).text("マゼンタ / 緑"));
+        ui.add(PanelSlider::new(&mut range.magenta_green, -100.0..=100.0).text("マゼンタ / 緑"));
     changed |= magenta_green.changed();
     magenta_green.lab_hover_tip("負の値でマゼンタ寄り、正の値で緑寄りにします。");
     let yellow_blue =
-        ui.add(egui::Slider::new(&mut range.yellow_blue, -100.0..=100.0).text("黄 / 青"));
+        ui.add(PanelSlider::new(&mut range.yellow_blue, -100.0..=100.0).text("黄 / 青"));
     changed |= yellow_blue.changed();
     yellow_blue.lab_hover_tip("負の値で黄寄り、正の値で青寄りにします。");
     changed
@@ -740,16 +741,16 @@ fn draw_color_balance_range_sliders(ui: &mut egui::Ui, range: &mut ColorBalanceR
 fn draw_color_grade_wheel_sliders(ui: &mut egui::Ui, wheel: &mut ColorGradeWheel) -> bool {
     let mut changed = false;
     let hue = ui.add(
-        egui::Slider::new(&mut wheel.hue_degrees, 0.0..=360.0)
+        PanelSlider::new(&mut wheel.hue_degrees, 0.0..=360.0)
             .text("色相")
             .suffix("°"),
     );
     changed |= hue.changed();
     hue.lab_hover_tip("この明るさ帯に足す色味です。彩度が0のときは色相だけでは変化しません。");
-    let saturation = ui.add(egui::Slider::new(&mut wheel.saturation, 0.0..=100.0).text("彩度"));
+    let saturation = ui.add(PanelSlider::new(&mut wheel.saturation, 0.0..=100.0).text("彩度"));
     changed |= saturation.changed();
     saturation.lab_hover_tip("色相で選んだ色味をどれだけ足すかを調整します。");
-    let luminance = ui.add(egui::Slider::new(&mut wheel.luminance, -100.0..=100.0).text("明るさ"));
+    let luminance = ui.add(PanelSlider::new(&mut wheel.luminance, -100.0..=100.0).text("明るさ"));
     changed |= luminance.changed();
     luminance.lab_hover_tip("この明るさ帯だけを明るく、または暗くします。");
     changed
@@ -757,13 +758,13 @@ fn draw_color_grade_wheel_sliders(ui: &mut egui::Ui, wheel: &mut ColorGradeWheel
 
 fn draw_channel_coeff_sliders(ui: &mut egui::Ui, coeffs: &mut [f32; 3]) -> bool {
     let mut changed = false;
-    let red = ui.add(egui::Slider::new(&mut coeffs[0], -200.0..=200.0).text("赤"));
+    let red = ui.add(PanelSlider::new(&mut coeffs[0], -200.0..=200.0).text("赤"));
     changed |= red.changed();
     red.lab_hover_tip("元画像の赤チャンネルをどれだけ混ぜるかです。100で等倍、0で不使用です。");
-    let green = ui.add(egui::Slider::new(&mut coeffs[1], -200.0..=200.0).text("緑"));
+    let green = ui.add(PanelSlider::new(&mut coeffs[1], -200.0..=200.0).text("緑"));
     changed |= green.changed();
     green.lab_hover_tip("元画像の緑チャンネルをどれだけ混ぜるかです。");
-    let blue = ui.add(egui::Slider::new(&mut coeffs[2], -200.0..=200.0).text("青"));
+    let blue = ui.add(PanelSlider::new(&mut coeffs[2], -200.0..=200.0).text("青"));
     changed |= blue.changed();
     blue.lab_hover_tip("元画像の青チャンネルをどれだけ混ぜるかです。負の値も使えます。");
     changed
@@ -806,10 +807,10 @@ fn draw_effect_center_controls(
     }
 
     let mut changed = false;
-    let center_x = ui.add(egui::Slider::new(&mut center[0], 0.0..=1.0).text("中心 X"));
+    let center_x = ui.add(PanelSlider::new(&mut center[0], 0.0..=1.0).text("中心 X"));
     changed |= center_x.changed();
     center_x.lab_hover_tip(x_tip);
-    let center_y = ui.add(egui::Slider::new(&mut center[1], 0.0..=1.0).text("中心 Y"));
+    let center_y = ui.add(PanelSlider::new(&mut center[1], 0.0..=1.0).text("中心 Y"));
     changed |= center_y.changed();
     center_y.lab_hover_tip(y_tip);
     changed
@@ -911,25 +912,25 @@ fn draw_tone_detail_effect_params(
                 }
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.brightness, -100.0..=100.0).text("明るさ"))
+                .add(PanelSlider::new(&mut params.brightness, -100.0..=100.0).text("明るさ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.contrast, -100.0..=100.0).text("コントラスト"))
+                .add(PanelSlider::new(&mut params.contrast, -100.0..=100.0).text("コントラスト"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.gamma, 0.2..=5.0).text("ガンマ"))
+                .add(PanelSlider::new(&mut params.gamma, 0.2..=5.0).text("ガンマ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.saturation, -100.0..=100.0).text("彩度"))
+                .add(PanelSlider::new(&mut params.saturation, -100.0..=100.0).text("彩度"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.vibrance, -100.0..=100.0).text("自然な彩度"))
+                .add(PanelSlider::new(&mut params.vibrance, -100.0..=100.0).text("自然な彩度"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.temperature, -100.0..=100.0).text("色温度"))
+                .add(PanelSlider::new(&mut params.temperature, -100.0..=100.0).text("色温度"))
                 .changed();
             let tint_response = ui.add(
-                egui::Slider::new(&mut params.tint, -100.0..=100.0)
+                PanelSlider::new(&mut params.tint, -100.0..=100.0)
                     .text("色かぶり補正")
                     .custom_formatter(|v, _| {
                         if v.abs() < 0.5 {
@@ -984,7 +985,7 @@ fn draw_tone_detail_effect_params(
             );
             for (idx, label) in ["黒", "暗部", "中間", "明部", "白"].iter().enumerate() {
                 changed |= ui
-                    .add(egui::Slider::new(&mut params.points[idx], 0.0..=1.0).text(*label))
+                    .add(PanelSlider::new(&mut params.points[idx], 0.0..=1.0).text(*label))
                     .changed();
             }
         }
@@ -1285,7 +1286,7 @@ fn draw_tone_detail_effect_params(
                     &mut cancel_rgb_pick,
                 );
             }
-            let density = ui.add(egui::Slider::new(&mut params.density, 0.0..=1.0).text("濃度"));
+            let density = ui.add(PanelSlider::new(&mut params.density, 0.0..=1.0).text("濃度"));
             changed |= density.changed();
             density.lab_hover_tip("フィルター色をどれだけ強くかぶせるかです。");
             let preserve = ui.checkbox(&mut params.preserve_luminosity, "明るさを保つ");
@@ -1293,7 +1294,7 @@ fn draw_tone_detail_effect_params(
             preserve.lab_hover_tip(
                 "ONにすると、色味だけを変えて元の明るさに近づけます。OFFではフィルター色の明暗も反映します。",
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からフォトフィルター後の色へどれだけ近づけるかです。");
         }
@@ -1435,7 +1436,7 @@ fn draw_tone_detail_effect_params(
                 changed |= draw_color_grade_wheel_sliders(ui, &mut params.highlights);
             });
             let balance =
-                ui.add(egui::Slider::new(&mut params.balance, -100.0..=100.0).text("バランス"));
+                ui.add(PanelSlider::new(&mut params.balance, -100.0..=100.0).text("バランス"));
             changed |= balance.changed();
             balance.lab_hover_tip(
                 "負の値でシャドウ寄り、正の値でハイライト寄りに効果範囲をずらします。",
@@ -1576,7 +1577,7 @@ fn draw_tone_detail_effect_params(
                 }
             });
             let target = ui.add(
-                egui::Slider::new(&mut params.target_hue_degrees, 0.0..=360.0)
+                PanelSlider::new(&mut params.target_hue_degrees, 0.0..=360.0)
                     .text("対象色相")
                     .suffix("°"),
             );
@@ -1585,26 +1586,26 @@ fn draw_tone_detail_effect_params(
                 "補正したい色の中心です。赤は0°、黄は60°、緑は120°、青は240°付近です。",
             );
             let range =
-                ui.add(egui::Slider::new(&mut params.range_degrees, 1.0..=90.0).text("範囲"));
+                ui.add(PanelSlider::new(&mut params.range_degrees, 1.0..=90.0).text("範囲"));
             changed |= range.changed();
             range.lab_hover_tip("この角度以内の色は強く補正します。小さいほど一点狙いになります。");
             let feather =
-                ui.add(egui::Slider::new(&mut params.feather_degrees, 0.0..=90.0).text("ぼかし"));
+                ui.add(PanelSlider::new(&mut params.feather_degrees, 0.0..=90.0).text("ぼかし"));
             changed |= feather.changed();
             feather.lab_hover_tip("範囲の外側へ、どれだけなだらかに効果を弱めるかです。");
             let hue = ui.add(
-                egui::Slider::new(&mut params.hue_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.hue_degrees, -180.0..=180.0)
                     .text("色相補正")
                     .suffix("°"),
             );
             changed |= hue.changed();
             hue.lab_hover_tip("対象色だけ色相をずらします。");
             let saturation =
-                ui.add(egui::Slider::new(&mut params.saturation, -100.0..=100.0).text("彩度"));
+                ui.add(PanelSlider::new(&mut params.saturation, -100.0..=100.0).text("彩度"));
             changed |= saturation.changed();
             saturation.lab_hover_tip("対象色だけ鮮やかさを増減します。");
             let lightness =
-                ui.add(egui::Slider::new(&mut params.lightness, -100.0..=100.0).text("明度"));
+                ui.add(PanelSlider::new(&mut params.lightness, -100.0..=100.0).text("明度"));
             changed |= lightness.changed();
             lightness.lab_hover_tip("対象色だけ明るさを増減します。");
         }
@@ -1694,27 +1695,25 @@ fn draw_tone_detail_effect_params(
                     .weak(),
             );
             let range =
-                ui.add(egui::Slider::new(&mut params.range_degrees, 1.0..=120.0).text("残す範囲"));
+                ui.add(PanelSlider::new(&mut params.range_degrees, 1.0..=120.0).text("残す範囲"));
             changed |= range.changed();
             range.lab_hover_tip("対象色として強く残す色相範囲です。小さいほど一点狙いになります。");
-            let feather = ui.add(
-                egui::Slider::new(&mut params.feather_degrees, 0.0..=120.0).text("境界ぼかし"),
-            );
+            let feather = ui
+                .add(PanelSlider::new(&mut params.feather_degrees, 0.0..=120.0).text("境界ぼかし"));
             changed |= feather.changed();
             feather.lab_hover_tip("対象色の外側へ、色残しをどれだけなだらかに弱めるかです。");
             let gray =
-                ui.add(egui::Slider::new(&mut params.gray_strength, 0.0..=1.0).text("グレー化"));
+                ui.add(PanelSlider::new(&mut params.gray_strength, 0.0..=1.0).text("グレー化"));
             changed |= gray.changed();
             gray.lab_hover_tip("対象色から外れた色を白黒へ寄せる強さです。");
             let saturation = ui.add(
-                egui::Slider::new(&mut params.selected_saturation, -80.0..=100.0)
+                PanelSlider::new(&mut params.selected_saturation, -80.0..=100.0)
                     .text("対象色の彩度"),
             );
             changed |= saturation.changed();
             saturation.lab_hover_tip("残した対象色だけ、鮮やかさを少し整えます。");
             let lightness = ui.add(
-                egui::Slider::new(&mut params.selected_lightness, -50.0..=50.0)
-                    .text("対象色の明度"),
+                PanelSlider::new(&mut params.selected_lightness, -50.0..=50.0).text("対象色の明度"),
             );
             changed |= lightness.changed();
             lightness.lab_hover_tip("残した対象色だけ、明るさを少し整えます。");
@@ -1867,43 +1866,43 @@ fn draw_tone_detail_effect_params(
                 .weak(),
             );
             let mut activates_effect = false;
-            let red = ui.add(egui::Slider::new(&mut params.red, -100.0..=100.0).text("赤の明るさ"));
+            let red = ui.add(PanelSlider::new(&mut params.red, -100.0..=100.0).text("赤の明るさ"));
             changed |= red.changed();
             activates_effect |= red.changed();
             red.lab_hover_tip("赤系の色を白黒変換したときの明るさです。");
             let yellow =
-                ui.add(egui::Slider::new(&mut params.yellow, -100.0..=100.0).text("黄の明るさ"));
+                ui.add(PanelSlider::new(&mut params.yellow, -100.0..=100.0).text("黄の明るさ"));
             changed |= yellow.changed();
             activates_effect |= yellow.changed();
             yellow.lab_hover_tip("黄系の色を白黒変換したときの明るさです。");
             let green =
-                ui.add(egui::Slider::new(&mut params.green, -100.0..=100.0).text("緑の明るさ"));
+                ui.add(PanelSlider::new(&mut params.green, -100.0..=100.0).text("緑の明るさ"));
             changed |= green.changed();
             activates_effect |= green.changed();
             green.lab_hover_tip("緑系の色を白黒変換したときの明るさです。");
             let cyan =
-                ui.add(egui::Slider::new(&mut params.cyan, -100.0..=100.0).text("シアンの明るさ"));
+                ui.add(PanelSlider::new(&mut params.cyan, -100.0..=100.0).text("シアンの明るさ"));
             changed |= cyan.changed();
             activates_effect |= cyan.changed();
             cyan.lab_hover_tip("シアン系の色を白黒変換したときの明るさです。");
             let blue =
-                ui.add(egui::Slider::new(&mut params.blue, -100.0..=100.0).text("青の明るさ"));
+                ui.add(PanelSlider::new(&mut params.blue, -100.0..=100.0).text("青の明るさ"));
             changed |= blue.changed();
             activates_effect |= blue.changed();
             blue.lab_hover_tip("青系の色を白黒変換したときの明るさです。");
             let magenta = ui.add(
-                egui::Slider::new(&mut params.magenta, -100.0..=100.0).text("マゼンタの明るさ"),
+                PanelSlider::new(&mut params.magenta, -100.0..=100.0).text("マゼンタの明るさ"),
             );
             changed |= magenta.changed();
             activates_effect |= magenta.changed();
             magenta.lab_hover_tip("マゼンタ系の色を白黒変換したときの明るさです。");
-            let contrast = ui
-                .add(egui::Slider::new(&mut params.contrast, -100.0..=100.0).text("コントラスト"));
+            let contrast =
+                ui.add(PanelSlider::new(&mut params.contrast, -100.0..=100.0).text("コントラスト"));
             changed |= contrast.changed();
             activates_effect |= contrast.changed();
             contrast.lab_hover_tip("白黒化した明暗のコントラストを調整します。");
             let tint =
-                ui.add(egui::Slider::new(&mut params.tint_strength, 0.0..=1.0).text("色調を足す"));
+                ui.add(PanelSlider::new(&mut params.tint_strength, 0.0..=1.0).text("色調を足す"));
             changed |= tint.changed();
             activates_effect |= tint.changed();
             tint.lab_hover_tip("白黒画像へセピアなどの色味を加える量です。");
@@ -1930,7 +1929,7 @@ fn draw_tone_detail_effect_params(
                 params.strength = 1.0;
                 changed = true;
             }
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からモノクロミキサー結果へ切り替える強さです。");
         }
@@ -1953,10 +1952,10 @@ fn draw_tone_detail_effect_params(
                 }
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.amount, -1.0..=1.0).text("量"))
+                .add(PanelSlider::new(&mut params.amount, -1.0..=1.0).text("量"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.radius_px, 1.0..=80.0).text("半径"))
+                .add(PanelSlider::new(&mut params.radius_px, 1.0..=80.0).text("半径"))
                 .changed();
         }
         LocalEffect::Texture(params) => {
@@ -1984,10 +1983,10 @@ fn draw_tone_detail_effect_params(
                     changed = true;
                 }
             });
-            let amount = ui.add(egui::Slider::new(&mut params.amount, -1.0..=1.0).text("量"));
+            let amount = ui.add(PanelSlider::new(&mut params.amount, -1.0..=1.0).text("量"));
             changed |= amount.changed();
             amount.lab_hover_tip("正で中くらいの細部を強め、負でざらつきを抑えます。");
-            let radius = ui.add(egui::Slider::new(&mut params.radius_px, 2.0..=40.0).text("半径"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius_px, 2.0..=40.0).text("半径"));
             changed |= radius.changed();
             radius.lab_hover_tip("拾う質感の大きさです。大きい値ほど広めの凹凸を対象にします。");
         }
@@ -2038,15 +2037,15 @@ fn draw_tone_detail_effect_params(
             );
             let amount = ui.add_enabled(
                 !params.detail_only,
-                egui::Slider::new(&mut params.amount, 0.0..=2.0).text("量"),
+                PanelSlider::new(&mut params.amount, 0.0..=2.0).text("量"),
             );
             changed |= amount.changed();
             amount.lab_hover_tip("ハイパス抽出をオーバーレイ合成する強さです。");
-            let radius = ui.add(egui::Slider::new(&mut params.radius_px, 1.0..=60.0).text("半径"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius_px, 1.0..=60.0).text("半径"));
             changed |= radius.changed();
             radius.lab_hover_tip("大きい値ほど広い輪郭、小さい値ほど細部を抽出します。");
-            let contrast = ui
-                .add(egui::Slider::new(&mut params.contrast, 0.25..=4.0).text("抽出コントラスト"));
+            let contrast =
+                ui.add(PanelSlider::new(&mut params.contrast, 0.25..=4.0).text("抽出コントラスト"));
             changed |= contrast.changed();
             contrast.lab_hover_tip("抽出したディテールを中間グレーからどれだけ離すかです。");
         }
@@ -2102,7 +2101,7 @@ fn draw_tone_detail_effect_params(
                 .weak(),
             );
             let radius = ui.add(
-                egui::Slider::new(&mut params.radius_px, 1.0..=80.0)
+                PanelSlider::new(&mut params.radius_px, 1.0..=80.0)
                     .text("分離半径")
                     .suffix("px"),
             );
@@ -2111,22 +2110,22 @@ fn draw_tone_detail_effect_params(
                 "低周波と質感を分ける大きさです。小さい値は細部、大きい値は広い色むらに効きます。",
             );
             let low_smoothing =
-                ui.add(egui::Slider::new(&mut params.low_smoothing, 0.0..=1.0).text("色むら均し"));
+                ui.add(PanelSlider::new(&mut params.low_smoothing, 0.0..=1.0).text("色むら均し"));
             changed |= low_smoothing.changed();
             low_smoothing.lab_hover_tip(
                 "低周波レイヤーをさらに均して、広めの色むらや明暗むらを目立ちにくくします。",
             );
             let detail_amount =
-                ui.add(egui::Slider::new(&mut params.detail_amount, 0.0..=2.0).text("質感量"));
+                ui.add(PanelSlider::new(&mut params.detail_amount, 0.0..=2.0).text("質感量"));
             changed |= detail_amount.changed();
             detail_amount
                 .lab_hover_tip("1.0で元の質感、下げると細かい質感を抑え、上げると細部を強めます。");
             let detail_contrast = ui.add(
-                egui::Slider::new(&mut params.detail_contrast, 0.25..=2.0).text("質感コントラスト"),
+                PanelSlider::new(&mut params.detail_contrast, 0.25..=2.0).text("質感コントラスト"),
             );
             changed |= detail_contrast.changed();
             detail_contrast.lab_hover_tip("抽出した質感の濃淡をどれだけ強く再合成するかです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("周波数分離で再合成した結果へ近づける強さです。");
         }
@@ -2163,10 +2162,10 @@ fn draw_tone_detail_effect_params(
                 }
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.shadows, -100.0..=100.0).text("シャドウ"))
+                .add(PanelSlider::new(&mut params.shadows, -100.0..=100.0).text("シャドウ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.highlights, -100.0..=100.0).text("ハイライト"))
+                .add(PanelSlider::new(&mut params.highlights, -100.0..=100.0).text("ハイライト"))
                 .changed();
         }
         LocalEffect::Dehaze(params) => {
@@ -2208,18 +2207,16 @@ fn draw_tone_detail_effect_params(
                 .weak(),
             );
             changed |= ui
-                .add(egui::Slider::new(&mut params.amount, 0.0..=1.0).text("量"))
+                .add(PanelSlider::new(&mut params.amount, 0.0..=1.0).text("量"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.radius_px, 0.0..=48.0).text("半径"))
+                .add(PanelSlider::new(&mut params.radius_px, 0.0..=48.0).text("半径"))
                 .changed();
             changed |= ui
-                .add(
-                    egui::Slider::new(&mut params.min_transmission, 0.10..=0.90).text("最小透過率"),
-                )
+                .add(PanelSlider::new(&mut params.min_transmission, 0.10..=0.90).text("最小透過率"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.saturation, -50.0..=50.0).text("彩度補正"))
+                .add(PanelSlider::new(&mut params.saturation, -50.0..=50.0).text("彩度補正"))
                 .changed();
         }
         _ => {
@@ -2287,7 +2284,7 @@ fn draw_focus_motion_effect_params(
                 }
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.radius_px, 0.0..=80.0).text("半径"))
+                .add(PanelSlider::new(&mut params.radius_px, 0.0..=80.0).text("半径"))
                 .changed();
         }
         LocalEffect::MotionBlur(params) => {
@@ -2334,18 +2331,18 @@ fn draw_focus_motion_effect_params(
                 .weak(),
             );
             let distance =
-                ui.add(egui::Slider::new(&mut params.distance_px, 0.0..=160.0).text("距離"));
+                ui.add(PanelSlider::new(&mut params.distance_px, 0.0..=160.0).text("距離"));
             changed |= distance.changed();
             distance
                 .lab_hover_tip("ぼかしを伸ばす長さです。値を大きくすると流れる幅が長くなります。");
             let angle = ui.add(
-                egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                     .text("角度")
                     .suffix("°"),
             );
             changed |= angle.changed();
             angle.lab_hover_tip("ぼかしの方向です。0°で横方向、90°で縦方向になります。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から移動ぼかし結果へどれだけ近づけるかです。");
         }
@@ -2452,29 +2449,29 @@ fn draw_focus_motion_effect_params(
                 }
             });
             let distance = ui.add(
-                egui::Slider::new(&mut params.distance_px, 0.0..=160.0)
+                PanelSlider::new(&mut params.distance_px, 0.0..=160.0)
                     .text("距離")
                     .suffix("px"),
             );
             changed |= distance.changed();
             distance.lab_hover_tip("流線を伸ばす長さです。");
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 0.0..=1.0).text("しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 0.0..=1.0).text("しきい値"));
             changed |= threshold.changed();
             threshold.lab_hover_tip("流線の起点として拾う明るさ・暗さ・輪郭の強さです。");
             let softness =
-                ui.add(egui::Slider::new(&mut params.softness, 0.001..=0.5).text("柔らかさ"));
+                ui.add(PanelSlider::new(&mut params.softness, 0.001..=0.5).text("柔らかさ"));
             changed |= softness.changed();
             softness.lab_hover_tip("しきい値付近の起点をどれだけなだらかに拾うかです。");
             let turbulence =
-                ui.add(egui::Slider::new(&mut params.turbulence, 0.0..=1.0).text("乱れ"));
+                ui.add(PanelSlider::new(&mut params.turbulence, 0.0..=1.0).text("乱れ"));
             changed |= turbulence.changed();
             turbulence.lab_hover_tip("流線の横揺れです。上げるほど風のムラが出ます。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から風/スピード結果へどれだけ近づけるかです。");
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("乱れのパターンを変えます。");
             params.seed = seed.max(0) as u32;
@@ -2580,7 +2577,7 @@ fn draw_focus_motion_effect_params(
             );
             if params.mode != SpeedLinesMode::Radial {
                 let angle = ui.add(
-                    egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                    PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                         .text("角度")
                         .suffix("°"),
                 );
@@ -2589,33 +2586,33 @@ fn draw_focus_motion_effect_params(
             }
             let mut line_count = params.line_count as i32;
             let line_count_response =
-                ui.add(egui::Slider::new(&mut line_count, 4..=240).text("線数"));
+                ui.add(PanelSlider::new(&mut line_count, 4..=240).text("線数"));
             changed |= line_count_response.changed();
             line_count_response.lab_hover_tip("生成する線の本数です。");
             params.line_count = line_count.clamp(4, 240) as u32;
             let line_width =
-                ui.add(egui::Slider::new(&mut params.line_width_px, 0.25..=24.0).text("線幅"));
+                ui.add(PanelSlider::new(&mut params.line_width_px, 0.25..=24.0).text("線幅"));
             changed |= line_width.changed();
             line_width.lab_hover_tip("1本あたりの太さです。");
-            let length = ui.add(egui::Slider::new(&mut params.length, 0.05..=1.0).text("線長"));
+            let length = ui.add(PanelSlider::new(&mut params.length, 0.05..=1.0).text("線長"));
             changed |= length.changed();
             length.lab_hover_tip("線をどれだけ長く伸ばすかです。");
             let inner =
-                ui.add(egui::Slider::new(&mut params.inner_radius, 0.0..=0.98).text("中心抜き"));
+                ui.add(PanelSlider::new(&mut params.inner_radius, 0.0..=0.98).text("中心抜き"));
             changed |= inner.changed();
             inner.lab_hover_tip("放射では中央の空白、平行では中央付近の弱まりを調整します。");
             let outer =
-                ui.add(egui::Slider::new(&mut params.outer_radius, 0.02..=1.0).text("外側範囲"));
+                ui.add(PanelSlider::new(&mut params.outer_radius, 0.02..=1.0).text("外側範囲"));
             changed |= outer.changed();
             outer.lab_hover_tip("線が出る外側の範囲です。");
             if params.outer_radius < params.inner_radius {
                 params.outer_radius = (params.inner_radius + 0.02).min(1.0);
             }
             let softness =
-                ui.add(egui::Slider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
+                ui.add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
             changed |= softness.changed();
             softness.lab_hover_tip("線の縁をぼかします。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から線色へどれだけ近づけるかです。");
             merge_rgb_color_response(
@@ -2631,7 +2628,7 @@ fn draw_focus_motion_effect_params(
                 &mut cancel_rgb_pick,
             );
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("線のばらつきパターンを変えます。");
             params.seed = seed.max(0) as u32;
@@ -2717,46 +2714,46 @@ fn draw_focus_motion_effect_params(
             );
             let mut ray_count = params.ray_count as i32;
             let ray_count_response =
-                ui.add(egui::Slider::new(&mut ray_count, 4..=240).text("分割数"));
+                ui.add(PanelSlider::new(&mut ray_count, 4..=240).text("分割数"));
             changed |= ray_count_response.changed();
             ray_count_response.lab_hover_tip(
                 "白黒に分ける放射方向の数です。多いほど細かいフラッシュになります。",
             );
             params.ray_count = ray_count.clamp(4, 240) as u32;
             let rotation = ui.add(
-                egui::Slider::new(&mut params.rotation_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.rotation_degrees, -180.0..=180.0)
                     .text("回転")
                     .suffix("°"),
             );
             changed |= rotation.changed();
             rotation.lab_hover_tip("白黒フラッシュの角度を回します。");
             let inner =
-                ui.add(egui::Slider::new(&mut params.inner_radius, 0.0..=0.98).text("中心抜き"));
+                ui.add(PanelSlider::new(&mut params.inner_radius, 0.0..=0.98).text("中心抜き"));
             changed |= inner.changed();
             inner.lab_hover_tip("中心付近を効果なしで残す範囲です。");
             let outer =
-                ui.add(egui::Slider::new(&mut params.outer_radius, 0.02..=1.0).text("外側範囲"));
+                ui.add(PanelSlider::new(&mut params.outer_radius, 0.02..=1.0).text("外側範囲"));
             changed |= outer.changed();
             outer.lab_hover_tip("フラッシュを出す外側の範囲です。");
             if params.outer_radius < params.inner_radius {
                 params.outer_radius = (params.inner_radius + 0.02).min(1.0);
             }
             let softness =
-                ui.add(egui::Slider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
+                ui.add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
             changed |= softness.changed();
             softness.lab_hover_tip("白黒の境界と内外のフェードを柔らかくします。");
             let white =
-                ui.add(egui::Slider::new(&mut params.white_amount, 0.0..=1.0).text("白の強さ"));
+                ui.add(PanelSlider::new(&mut params.white_amount, 0.0..=1.0).text("白の強さ"));
             changed |= white.changed();
             white.lab_hover_tip("白いくさびで明るくする量です。");
             let black =
-                ui.add(egui::Slider::new(&mut params.black_amount, 0.0..=1.0).text("黒の強さ"));
+                ui.add(PanelSlider::new(&mut params.black_amount, 0.0..=1.0).text("黒の強さ"));
             changed |= black.changed();
             black.lab_hover_tip("黒いくさびで暗くする量です。");
             let invert = ui.checkbox(&mut params.invert, "白黒を反転");
             changed |= invert.changed();
             invert.lab_hover_tip("白と黒の配置を入れ替えます。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からフラッシュ結果へどれだけ近づけるかです。");
         }
@@ -2871,16 +2868,16 @@ fn draw_focus_motion_effect_params(
             });
             if params.range_initialized {
                 let center_x =
-                    ui.add(egui::Slider::new(&mut params.center[0], 0.0..=1.0).text("中心 X"));
+                    ui.add(PanelSlider::new(&mut params.center[0], 0.0..=1.0).text("中心 X"));
                 changed |= center_x.changed();
                 center_x.lab_hover_tip("焦点帯または焦点円の中心位置です。");
                 let center_y =
-                    ui.add(egui::Slider::new(&mut params.center[1], 0.0..=1.0).text("中心 Y"));
+                    ui.add(PanelSlider::new(&mut params.center[1], 0.0..=1.0).text("中心 Y"));
                 changed |= center_y.changed();
                 center_y.lab_hover_tip("焦点帯または焦点円の中心位置です。");
                 if params.mode == TiltShiftMode::Linear {
                     let angle = ui.add(
-                        egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                        PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                             .text("奥行き方向")
                             .suffix("°"),
                     );
@@ -2889,22 +2886,22 @@ fn draw_focus_motion_effect_params(
                     let far_only = ui.checkbox(&mut params.far_only, "奥だけぼかす");
                     changed |= far_only.changed();
                     far_only.lab_hover_tip("ONにすると、焦点帯より奥側だけをぼかします。OFFでは手前と奥の両側をぼかします。");
-                    let focus_width = ui
-                        .add(egui::Slider::new(&mut params.focus_width, 0.0..=0.5).text("焦点幅"));
+                    let focus_width =
+                        ui.add(PanelSlider::new(&mut params.focus_width, 0.0..=0.5).text("焦点幅"));
                     changed |= focus_width.changed();
                     focus_width.lab_hover_tip("線形モードで、シャープに残す帯の幅です。");
                 } else {
-                    let rx = ui
-                        .add(egui::Slider::new(&mut params.radius[0], 0.02..=1.0).text("焦点 横"));
+                    let rx =
+                        ui.add(PanelSlider::new(&mut params.radius[0], 0.02..=1.0).text("焦点 横"));
                     changed |= rx.changed();
                     rx.lab_hover_tip("円形モードで、シャープに残す範囲の横半径です。");
-                    let ry = ui
-                        .add(egui::Slider::new(&mut params.radius[1], 0.02..=1.0).text("焦点 縦"));
+                    let ry =
+                        ui.add(PanelSlider::new(&mut params.radius[1], 0.02..=1.0).text("焦点 縦"));
                     changed |= ry.changed();
                     ry.lab_hover_tip("円形モードで、シャープに残す範囲の縦半径です。");
                 }
                 let falloff =
-                    ui.add(egui::Slider::new(&mut params.falloff, 0.02..=1.0).text("ぼかし境界"));
+                    ui.add(PanelSlider::new(&mut params.falloff, 0.02..=1.0).text("ぼかし境界"));
                 changed |= falloff.changed();
                 falloff
                     .lab_hover_tip("焦点範囲の外側で、ぼかしがどれだけなだらかに強くなるかです。");
@@ -2918,10 +2915,10 @@ fn draw_focus_motion_effect_params(
                 );
             }
             let max_radius =
-                ui.add(egui::Slider::new(&mut params.max_radius_px, 0.0..=80.0).text("最大半径"));
+                ui.add(PanelSlider::new(&mut params.max_radius_px, 0.0..=80.0).text("最大半径"));
             changed |= max_radius.changed();
             max_radius.lab_hover_tip("最もぼける場所で使うぼかし半径です。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からチルトシフト結果へどれだけ近づけるかです。");
         }
@@ -2997,12 +2994,12 @@ fn draw_focus_motion_effect_params(
                     changed = true;
                 }
             });
-            let radius = ui.add(egui::Slider::new(&mut params.radius_px, 0.0..=64.0).text("半径"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius_px, 0.0..=64.0).text("半径"));
             changed |= radius.changed();
             radius.lab_hover_tip("ぼかしの大きさです。値を大きくすると玉ボケも大きくなります。");
             if params.aperture != LensBlurAperture::Circular {
                 let rotation = ui.add(
-                    egui::Slider::new(&mut params.rotation_degrees, -180.0..=180.0)
+                    PanelSlider::new(&mut params.rotation_degrees, -180.0..=180.0)
                         .text("絞り回転")
                         .suffix("°"),
                 );
@@ -3010,19 +3007,18 @@ fn draw_focus_motion_effect_params(
                 rotation.lab_hover_tip("6角・8角の絞り形状の向きを回転します。");
             }
             let threshold = ui.add(
-                egui::Slider::new(&mut params.highlight_threshold, 0.50..=0.995)
+                PanelSlider::new(&mut params.highlight_threshold, 0.50..=0.995)
                     .text("明部しきい値"),
             );
             changed |= threshold.changed();
             threshold.lab_hover_tip(
                 "玉ボケとして膨らませる明るさのしきい値です。低いほど多くの明部が強調されます。",
             );
-            let boost = ui.add(
-                egui::Slider::new(&mut params.highlight_boost, 0.0..=3.0).text("明部ブースト"),
-            );
+            let boost = ui
+                .add(PanelSlider::new(&mut params.highlight_boost, 0.0..=3.0).text("明部ブースト"));
             changed |= boost.changed();
             boost.lab_hover_tip("しきい値を超えた明るい点を、ぼかし内でどれだけ強く扱うかです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からレンズぼかし結果へどれだけ近づけるかです。");
         }
@@ -3107,33 +3103,33 @@ fn draw_focus_motion_effect_params(
                 }
             });
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 0.50..=0.995).text("明部しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 0.50..=0.995).text("明部しきい値"));
             changed |= threshold.changed();
             threshold.lab_hover_tip(
                 "粒子を発生させる明るさのしきい値です。低いほど多くの点から出ます。",
             );
-            let density = ui.add(egui::Slider::new(&mut params.density, 0.0..=1.0).text("密度"));
+            let density = ui.add(PanelSlider::new(&mut params.density, 0.0..=1.0).text("密度"));
             changed |= density.changed();
             density.lab_hover_tip("候補セルの間隔を変え、粒子が出る数を調整します。");
-            let size = ui.add(egui::Slider::new(&mut params.size_px, 2.0..=96.0).text("サイズ"));
+            let size = ui.add(PanelSlider::new(&mut params.size_px, 2.0..=96.0).text("サイズ"));
             changed |= size.changed();
             size.lab_hover_tip("粒子ひとつあたりの大きさです。");
             let softness =
-                ui.add(egui::Slider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
+                ui.add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
             changed |= softness.changed();
             softness.lab_hover_tip("粒子の輪郭をどれだけ柔らかくするかです。");
             let brightness =
-                ui.add(egui::Slider::new(&mut params.brightness, 0.0..=2.0).text("明るさ"));
+                ui.add(PanelSlider::new(&mut params.brightness, 0.0..=2.0).text("明るさ"));
             changed |= brightness.changed();
             brightness.lab_hover_tip("生成した粒子の明るさです。");
             let color_strength =
-                ui.add(egui::Slider::new(&mut params.color_strength, 0.0..=1.0).text("元色反映"));
+                ui.add(PanelSlider::new(&mut params.color_strength, 0.0..=1.0).text("元色反映"));
             changed |= color_strength.changed();
             color_strength.lab_hover_tip("0では白い粒子、1では発生元の色を強く反映します。");
-            let seed = ui.add(egui::Slider::new(&mut params.seed, 0..=9999).text("seed"));
+            let seed = ui.add(PanelSlider::new(&mut params.seed, 0..=9999).text("seed"));
             changed |= seed.changed();
             seed.lab_hover_tip("粒子の揺らぎを変える値です。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像に対して玉ボケ粒子をどれだけ重ねるかです。");
         }
@@ -3217,36 +3213,36 @@ fn draw_focus_motion_effect_params(
                     }
                 }
             });
-            let density = ui.add(egui::Slider::new(&mut params.density, 0.0..=1.0).text("密度"));
+            let density = ui.add(PanelSlider::new(&mut params.density, 0.0..=1.0).text("密度"));
             changed |= density.changed();
             density.lab_hover_tip("汚れや水滴がどれだけ多く出るかです。");
-            let size = ui.add(egui::Slider::new(&mut params.size_px, 2.0..=128.0).text("サイズ"));
+            let size = ui.add(PanelSlider::new(&mut params.size_px, 2.0..=128.0).text("サイズ"));
             changed |= size.changed();
             size.lab_hover_tip("ほこりの粒、水滴、曇り筋の大きさです。");
-            let opacity = ui.add(egui::Slider::new(&mut params.opacity, 0.0..=1.0).text("濃さ"));
+            let opacity = ui.add(PanelSlider::new(&mut params.opacity, 0.0..=1.0).text("濃さ"));
             changed |= opacity.changed();
             opacity.lab_hover_tip("生成したレンズ汚れをどれだけ見せるかです。");
             let softness =
-                ui.add(egui::Slider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
+                ui.add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
             changed |= softness.changed();
             softness.lab_hover_tip("汚れや水滴の輪郭をどれだけ柔らかくするかです。");
             let highlight =
-                ui.add(egui::Slider::new(&mut params.highlight_response, 0.0..=1.0).text("光反応"));
+                ui.add(PanelSlider::new(&mut params.highlight_response, 0.0..=1.0).text("光反応"));
             changed |= highlight.changed();
             highlight.lab_hover_tip(
                 "明るい場所で汚れを目立たせる量です。値を上げると逆光や光源付近で出やすくなります。",
             );
             let distortion = ui.add_enabled(
                 params.mode != LensDirtMode::Dust,
-                egui::Slider::new(&mut params.distortion_px, 0.0..=32.0).text("屈折"),
+                PanelSlider::new(&mut params.distortion_px, 0.0..=32.0).text("屈折"),
             );
             changed |= distortion.changed();
             distortion
                 .lab_hover_tip("水滴や曇りで下の画像を少しずらす量です。ダストでは使いません。");
-            let seed = ui.add(egui::Slider::new(&mut params.seed, 0..=9999).text("seed"));
+            let seed = ui.add(PanelSlider::new(&mut params.seed, 0..=9999).text("seed"));
             changed |= seed.changed();
             seed.lab_hover_tip("汚れの配置やノイズを変える値です。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像に対してレンズ汚れをどれだけ重ねるかです。");
         }
@@ -3371,13 +3367,13 @@ fn draw_distort_effect_params(
             match params.mode {
                 RadialBlurMode::Zoom => {
                     let zoom =
-                        ui.add(egui::Slider::new(&mut params.zoom_px, 0.0..=160.0).text("距離"));
+                        ui.add(PanelSlider::new(&mut params.zoom_px, 0.0..=160.0).text("距離"));
                     changed |= zoom.changed();
                     zoom.lab_hover_tip("画像の端でどれだけ外向きにサンプルを伸ばすかです。");
                 }
                 RadialBlurMode::Spin => {
                     let spin = ui.add(
-                        egui::Slider::new(&mut params.spin_degrees, -180.0..=180.0)
+                        PanelSlider::new(&mut params.spin_degrees, -180.0..=180.0)
                             .text("回転角")
                             .suffix("°"),
                     );
@@ -3385,12 +3381,12 @@ fn draw_distort_effect_params(
                     spin.lab_hover_tip("画像の端でどれだけ回転方向にサンプルを広げるかです。符号で回転方向が変わります。");
                 }
             }
-            let samples = ui.add(egui::Slider::new(&mut params.samples, 3..=65).text("サンプル数"));
+            let samples = ui.add(PanelSlider::new(&mut params.samples, 3..=65).text("サンプル数"));
             changed |= samples.changed();
             samples.lab_hover_tip(
                 "ぼかしの滑らかさです。大きいほど滑らかですが再合成は重くなります。",
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から放射/回転ぼかし結果へどれだけ近づけるかです。");
         }
@@ -3472,18 +3468,18 @@ fn draw_distort_effect_params(
                 }
             });
             let amplitude =
-                ui.add(egui::Slider::new(&mut params.amplitude_px, -80.0..=80.0).text("振幅"));
+                ui.add(PanelSlider::new(&mut params.amplitude_px, -80.0..=80.0).text("振幅"));
             changed |= amplitude.changed();
             amplitude.lab_hover_tip(
                 "どれだけ大きく画素をずらすかです。符号を変えると揺れの向きが反転します。",
             );
             let wavelength =
-                ui.add(egui::Slider::new(&mut params.wavelength_px, 4.0..=240.0).text("波長"));
+                ui.add(PanelSlider::new(&mut params.wavelength_px, 4.0..=240.0).text("波長"));
             changed |= wavelength.changed();
             wavelength
                 .lab_hover_tip("波の間隔です。小さい値ほど細かく、大きい値ほどゆったり揺れます。");
             let phase = ui.add(
-                egui::Slider::new(&mut params.phase_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.phase_degrees, -180.0..=180.0)
                     .text("位相")
                     .suffix("°"),
             );
@@ -3501,7 +3497,7 @@ fn draw_distort_effect_params(
                     &mut set_effect_position_handles_visible,
                 );
             }
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からゆがみ結果へどれだけ近づけるかです。");
         }
@@ -3565,43 +3561,43 @@ fn draw_distort_effect_params(
                 .weak(),
             );
             let amplitude =
-                ui.add(egui::Slider::new(&mut params.amplitude_px, -80.0..=80.0).text("揺れ幅"));
+                ui.add(PanelSlider::new(&mut params.amplitude_px, -80.0..=80.0).text("揺れ幅"));
             changed |= amplitude.changed();
             amplitude.lab_hover_tip(
                 "横方向へどれだけ大きく揺らすかです。符号で揺れの向きが反転します。",
             );
             let wavelength =
-                ui.add(egui::Slider::new(&mut params.wavelength_px, 4.0..=240.0).text("揺れ間隔"));
+                ui.add(PanelSlider::new(&mut params.wavelength_px, 4.0..=240.0).text("揺れ間隔"));
             changed |= wavelength.changed();
             wavelength.lab_hover_tip(
                 "揺れの間隔です。小さい値ほど細かく、大きい値ほどゆったり揺れます。",
             );
             let rise = ui.add(
-                egui::Slider::new(&mut params.rise_px, -80.0..=80.0)
+                PanelSlider::new(&mut params.rise_px, -80.0..=80.0)
                     .text("上昇")
                     .suffix("px"),
             );
             changed |= rise.changed();
             rise.lab_hover_tip("正の値で下側の画素を上へ引き上げるように見せます。");
             let turbulence =
-                ui.add(egui::Slider::new(&mut params.turbulence, 0.0..=1.0).text("乱れ"));
+                ui.add(PanelSlider::new(&mut params.turbulence, 0.0..=1.0).text("乱れ"));
             changed |= turbulence.changed();
             turbulence.lab_hover_tip("揺れに斜め方向の細かな変化を混ぜます。");
             let blur = ui.add(
-                egui::Slider::new(&mut params.blur_px, 0.0..=12.0)
+                PanelSlider::new(&mut params.blur_px, 0.0..=12.0)
                     .text("にじみ")
                     .suffix("px"),
             );
             changed |= blur.changed();
             blur.lab_hover_tip("熱で輪郭が少しぼけるような柔らかさを加えます。");
             let phase = ui.add(
-                egui::Slider::new(&mut params.phase_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.phase_degrees, -180.0..=180.0)
                     .text("位相")
                     .suffix("°"),
             );
             changed |= phase.changed();
             phase.lab_hover_tip("揺れの開始位置をずらします。静止画の位置合わせ用です。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から陽炎結果へどれだけ近づけるかです。");
         }
@@ -3652,10 +3648,10 @@ fn draw_distort_effect_params(
                 .size(10.0)
                 .weak(),
             );
-            let amount = ui.add(egui::Slider::new(&mut params.amount, -1.0..=1.0).text("変形量"));
+            let amount = ui.add(PanelSlider::new(&mut params.amount, -1.0..=1.0).text("変形量"));
             changed |= amount.changed();
             amount.lab_hover_tip("正で魚眼/ふくらみ、負で中心へつまむ変形になります。");
-            let radius = ui.add(egui::Slider::new(&mut params.radius_px, 0.0..=800.0).text("半径"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius_px, 0.0..=800.0).text("半径"));
             changed |= radius.changed();
             radius.lab_hover_tip("効果の範囲です。0 のときは中心から画像の角までを使います。");
             changed |= draw_effect_center_controls(
@@ -3666,7 +3662,7 @@ fn draw_distort_effect_params(
                 effect_position_handles_visible,
                 &mut set_effect_position_handles_visible,
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から変形結果へどれだけ近づけるかです。");
         }
@@ -3718,13 +3714,13 @@ fn draw_distort_effect_params(
                 .weak(),
             );
             let angle = ui.add(
-                egui::Slider::new(&mut params.angle_degrees, -720.0..=720.0)
+                PanelSlider::new(&mut params.angle_degrees, -720.0..=720.0)
                     .text("回転量")
                     .suffix("°"),
             );
             changed |= angle.changed();
             angle.lab_hover_tip("中心で最大になる回転量です。符号を変えると渦の向きが反転します。");
-            let radius = ui.add(egui::Slider::new(&mut params.radius_px, 0.0..=800.0).text("半径"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius_px, 0.0..=800.0).text("半径"));
             changed |= radius.changed();
             radius.lab_hover_tip("効果の範囲です。0 のときは中心から画像の角までを使います。");
             changed |= draw_effect_center_controls(
@@ -3735,7 +3731,7 @@ fn draw_distort_effect_params(
                 effect_position_handles_visible,
                 &mut set_effect_position_handles_visible,
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から渦巻き結果へどれだけ近づけるかです。");
         }
@@ -3806,14 +3802,13 @@ fn draw_distort_effect_params(
             invert.lab_hover_tip(
                 "半径方向の対応を反転します。Tiny planet では地面側を中心へ寄せる用途に使います。",
             );
-            let radius =
-                ui.add(egui::Slider::new(&mut params.radius_px, 0.0..=1200.0).text("半径"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius_px, 0.0..=1200.0).text("半径"));
             changed |= radius.changed();
             radius.lab_hover_tip(
                 "円形変換に使う半径です。0 のときは中心から画像の角までを使います。",
             );
             let angle = ui.add(
-                egui::Slider::new(&mut params.angle_offset_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.angle_offset_degrees, -180.0..=180.0)
                     .text("角度オフセット")
                     .suffix("°"),
             );
@@ -3827,7 +3822,7 @@ fn draw_distort_effect_params(
                 effect_position_handles_visible,
                 &mut set_effect_position_handles_visible,
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から極座標変換結果へどれだけ近づけるかです。");
         }
@@ -3908,26 +3903,25 @@ fn draw_distort_effect_params(
                 }
             });
             let displacement = ui.add(
-                egui::Slider::new(&mut params.displacement_px, 0.0..=64.0)
+                PanelSlider::new(&mut params.displacement_px, 0.0..=64.0)
                     .text("変位量")
                     .suffix("px"),
             );
             changed |= displacement.changed();
             displacement.lab_hover_tip("サンプル位置を最大でどれだけずらすかです。");
             let scale = ui
-                .add(egui::Slider::new(&mut params.scale_px, 2.0..=240.0).text("テクスチャサイズ"));
+                .add(PanelSlider::new(&mut params.scale_px, 2.0..=240.0).text("テクスチャサイズ"));
             changed |= scale.changed();
             scale.lab_hover_tip(
                 "変位マップの大きさです。小さいほど細かく、大きいほど大きく歪みます。",
             );
-            let detail =
-                ui.add(egui::Slider::new(&mut params.detail, 0.0..=1.0).text("ディテール"));
+            let detail = ui.add(PanelSlider::new(&mut params.detail, 0.0..=1.0).text("ディテール"));
             changed |= detail.changed();
             detail.lab_hover_tip(
                 "すりガラスでは細かいノイズ量、波ガラスでは交差方向の波量として働きます。",
             );
             let angle = ui.add(
-                egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                     .text("角度")
                     .suffix("°"),
             );
@@ -3936,11 +3930,11 @@ fn draw_distort_effect_params(
                 "変位マップの向きを回します。波や面ガラスの流れを合わせるときに使います。",
             );
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("ノイズや面ガラスの模様を変えます。");
             params.seed = seed.max(0) as u32;
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からガラス変位結果へどれだけ近づけるかです。");
         }
@@ -3996,18 +3990,18 @@ fn draw_distort_effect_params(
                 .weak(),
             );
             let distortion =
-                ui.add(egui::Slider::new(&mut params.distortion, -1.0..=1.0).text("歪み補正"));
+                ui.add(PanelSlider::new(&mut params.distortion, -1.0..=1.0).text("歪み補正"));
             changed |= distortion.changed();
             distortion.lab_hover_tip("正で樽型歪みの補正、負で糸巻き歪みの補正です。");
             let vignette = ui.add(
-                egui::Slider::new(&mut params.vignette_correction, -1.0..=1.0).text("周辺減光補正"),
+                PanelSlider::new(&mut params.vignette_correction, -1.0..=1.0).text("周辺減光補正"),
             );
             changed |= vignette.changed();
             vignette.lab_hover_tip(
                 "正で周辺を持ち上げ、負で周辺を落とします。写真補正では正側を使います。",
             );
             let zoom =
-                ui.add(egui::Slider::new(&mut params.zoom, 0.0..=0.5).text("ズーム/切り抜き"));
+                ui.add(PanelSlider::new(&mut params.zoom, 0.0..=0.5).text("ズーム/切り抜き"));
             changed |= zoom.changed();
             zoom.lab_hover_tip("歪み補正で端が伸びるとき、少し拡大して端を切ります。");
             changed |= draw_effect_center_controls(
@@ -4018,7 +4012,7 @@ fn draw_distort_effect_params(
                 effect_position_handles_visible,
                 &mut set_effect_position_handles_visible,
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からレンズ補正結果へどれだけ近づけるかです。");
         }
@@ -4225,22 +4219,22 @@ pub(crate) fn draw_effect_params(
                 }
             });
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 0.0..=1.0).text("しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 0.0..=1.0).text("しきい値"));
             changed |= threshold.changed();
             threshold
                 .lab_hover_tip("線として拾うエッジの強さです。低いほど細かい差も線になります。");
             let softness =
-                ui.add(egui::Slider::new(&mut params.softness, 0.001..=0.5).text("柔らかさ"));
+                ui.add(PanelSlider::new(&mut params.softness, 0.001..=0.5).text("柔らかさ"));
             changed |= softness.changed();
             softness.lab_hover_tip("しきい値付近の線をどれだけなだらかに出すかです。");
             let thickness = ui.add(
-                egui::Slider::new(&mut params.thickness_px, 1.0..=8.0)
+                PanelSlider::new(&mut params.thickness_px, 1.0..=8.0)
                     .text("太さ")
                     .suffix("px"),
             );
             changed |= thickness.changed();
             thickness.lab_hover_tip("検出したエッジを周囲へ広げる量です。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から線画抽出結果へどれだけ近づけるかです。");
         }
@@ -4288,23 +4282,23 @@ pub(crate) fn draw_effect_params(
                 .size(10.0)
                 .weak(),
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip(
                 "元の線色から、周辺色を使った色トレス結果へどれだけ近づけるかです。",
             );
             let threshold =
-                ui.add(egui::Slider::new(&mut params.line_threshold, 0.02..=0.95).text("線の暗さ"));
+                ui.add(PanelSlider::new(&mut params.line_threshold, 0.02..=0.95).text("線の暗さ"));
             changed |= threshold.changed();
             threshold.lab_hover_tip(
                 "線として拾う暗さの上限です。上げると濃い中間色も線として扱います。",
             );
             let softness =
-                ui.add(egui::Slider::new(&mut params.softness, 0.001..=0.6).text("判定ぼかし"));
+                ui.add(PanelSlider::new(&mut params.softness, 0.001..=0.6).text("判定ぼかし"));
             changed |= softness.changed();
             softness.lab_hover_tip("線検出の境界をどれだけなだらかにするかです。");
             let sample_radius = ui.add(
-                egui::Slider::new(&mut params.sample_radius_px, 1.0..=64.0)
+                PanelSlider::new(&mut params.sample_radius_px, 1.0..=64.0)
                     .text("色サンプル半径")
                     .suffix("px"),
             );
@@ -4312,13 +4306,13 @@ pub(crate) fn draw_effect_params(
             sample_radius
                 .lab_hover_tip("線の周囲から下地色を拾う範囲です。大きいほど広い色になじみます。");
             let darkness =
-                ui.add(egui::Slider::new(&mut params.darkness, 0.0..=1.0).text("線の濃さ"));
+                ui.add(PanelSlider::new(&mut params.darkness, 0.0..=1.0).text("線の濃さ"));
             changed |= darkness.changed();
             darkness.lab_hover_tip(
                 "周辺色をどれだけ暗くして線色に使うかです。高いほど暗い線になります。",
             );
             let saturation =
-                ui.add(egui::Slider::new(&mut params.saturation, -1.0..=2.0).text("色の鮮やかさ"));
+                ui.add(PanelSlider::new(&mut params.saturation, -1.0..=2.0).text("色の鮮やかさ"));
             changed |= saturation.changed();
             saturation
                 .lab_hover_tip("色トレス後の線色の彩度です。負で控えめ、正で鮮やかになります。");
@@ -4400,7 +4394,7 @@ pub(crate) fn draw_effect_params(
                 }
             });
             let radius = ui.add(
-                egui::Slider::new(&mut params.radius_px, 0.0..=24.0)
+                PanelSlider::new(&mut params.radius_px, 0.0..=24.0)
                     .text("なじませ")
                     .suffix("px"),
             );
@@ -4408,21 +4402,21 @@ pub(crate) fn draw_effect_params(
             radius.lab_hover_tip(
                 "色を面としてなじませる量です。水彩では大きめ、鉛筆では小さめが向いています。",
             );
-            let edge = ui.add(egui::Slider::new(&mut params.edge_strength, 0.0..=1.0).text("輪郭"));
+            let edge = ui.add(PanelSlider::new(&mut params.edge_strength, 0.0..=1.0).text("輪郭"));
             changed |= edge.changed();
             edge.lab_hover_tip("輪郭や筆致をどれだけ強調するかです。");
             let texture =
-                ui.add(egui::Slider::new(&mut params.texture, 0.0..=1.0).text("紙目/筆致"));
+                ui.add(PanelSlider::new(&mut params.texture, 0.0..=1.0).text("紙目/筆致"));
             changed |= texture.changed();
             texture.lab_hover_tip("紙目ノイズや鉛筆のハッチング量です。");
-            let color = ui.add(egui::Slider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
+            let color = ui.add(PanelSlider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
             changed |= color.changed();
             color.lab_hover_tip("色の残し方です。鉛筆画では 0 にすると白黒寄りになります。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から絵画調結果へどれだけ近づけるかです。");
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("紙目や鉛筆線のパターンを変えます。");
             params.seed = seed.max(0) as u32;
@@ -4512,40 +4506,40 @@ pub(crate) fn draw_effect_params(
                 }
             });
             let length = ui.add(
-                egui::Slider::new(&mut params.length_px, 0.0..=72.0)
+                PanelSlider::new(&mut params.length_px, 0.0..=72.0)
                     .text("ストローク長")
                     .suffix("px"),
             );
             changed |= length.changed();
             length.lab_hover_tip("筆跡として色を引く長さです。");
             let radius = ui.add(
-                egui::Slider::new(&mut params.radius_px, 0.0..=12.0)
+                PanelSlider::new(&mut params.radius_px, 0.0..=12.0)
                     .text("幅")
                     .suffix("px"),
             );
             changed |= radius.changed();
             radius.lab_hover_tip("筆跡の横方向の揺れや幅です。");
             let angle = ui.add(
-                egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                     .text("角度")
                     .suffix("°"),
             );
             changed |= angle.changed();
             angle.lab_hover_tip("筆跡の方向です。");
-            let texture = ui.add(egui::Slider::new(&mut params.texture, 0.0..=1.0).text("筆致"));
+            let texture = ui.add(PanelSlider::new(&mut params.texture, 0.0..=1.0).text("筆致"));
             changed |= texture.changed();
             texture.lab_hover_tip("ドライ感、塗料の凹凸、ナイフ跡の強さです。");
-            let edge = ui.add(egui::Slider::new(&mut params.edge_strength, 0.0..=1.0).text("輪郭"));
+            let edge = ui.add(PanelSlider::new(&mut params.edge_strength, 0.0..=1.0).text("輪郭"));
             changed |= edge.changed();
             edge.lab_hover_tip("輪郭やストロークの硬さをどれだけ出すかです。");
-            let color = ui.add(egui::Slider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
+            let color = ui.add(PanelSlider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
             changed |= color.changed();
             color.lab_hover_tip("元の色の鮮やかさをどれだけ残すかです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から筆致結果へどれだけ近づけるかです。");
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("筆致テクスチャのパターンを変えます。");
             params.seed = seed.max(0) as u32;
@@ -4602,25 +4596,25 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let mut levels = params.levels as i32;
-            let levels_response = ui.add(egui::Slider::new(&mut levels, 2..=12).text("階調"));
+            let levels_response = ui.add(PanelSlider::new(&mut levels, 2..=12).text("階調"));
             changed |= levels_response.changed();
             levels_response.lab_hover_tip("色面の明るさを何段階にまとめるかです。");
             params.levels = levels.clamp(2, 12) as u8;
             let radius = ui.add(
-                egui::Slider::new(&mut params.radius_px, 0.0..=24.0)
+                PanelSlider::new(&mut params.radius_px, 0.0..=24.0)
                     .text("面のなじませ")
                     .suffix("px"),
             );
             changed |= radius.changed();
             radius
                 .lab_hover_tip("階調化の前に色をなじませる量です。大きいほど大きな面になります。");
-            let edge = ui.add(egui::Slider::new(&mut params.edge_strength, 0.0..=1.0).text("輪郭"));
+            let edge = ui.add(PanelSlider::new(&mut params.edge_strength, 0.0..=1.0).text("輪郭"));
             changed |= edge.changed();
             edge.lab_hover_tip("面の境界や元画像のエッジをどれだけ締めるかです。");
-            let color = ui.add(egui::Slider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
+            let color = ui.add(PanelSlider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
             changed |= color.changed();
             color.lab_hover_tip("元の色の鮮やかさをどれだけ残すかです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から切り絵結果へどれだけ近づけるかです。");
         }
@@ -4692,14 +4686,14 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let mut bands = params.bands as i32;
-            let bands_response = ui.add(egui::Slider::new(&mut bands, 2..=8).text("階調数"));
+            let bands_response = ui.add(PanelSlider::new(&mut bands, 2..=8).text("階調数"));
             changed |= bands_response.changed();
             bands_response.lab_hover_tip(
                 "明るさを何段階の面にまとめるかです。少ないほどセル塗りが強くなります。",
             );
             params.bands = bands.clamp(2, 8) as u8;
             let softness =
-                ui.add(egui::Slider::new(&mut params.softness, 0.0..=1.0).text("境界の柔らかさ"));
+                ui.add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("境界の柔らかさ"));
             changed |= softness.changed();
             softness.lab_hover_tip("0で硬いセル影、上げるほど帯境界をなめらかにつなぎます。");
             let preserve_hue = ui.checkbox(&mut params.preserve_hue, "色相を維持");
@@ -4708,7 +4702,7 @@ pub(crate) fn draw_effect_params(
                 "ONでは明度だけを段階化します。OFFではRGBも段階化し、よりグラフィックになります。",
             );
             let shadow_strength =
-                ui.add(egui::Slider::new(&mut params.shadow_tint_strength, 0.0..=1.0).text("影色"));
+                ui.add(PanelSlider::new(&mut params.shadow_tint_strength, 0.0..=1.0).text("影色"));
             changed |= shadow_strength.changed();
             shadow_strength.lab_hover_tip("暗い帯へ指定した影色を混ぜる量です。");
             merge_rgb_color_response(
@@ -4724,7 +4718,7 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             let light_strength =
-                ui.add(egui::Slider::new(&mut params.light_tint_strength, 0.0..=1.0).text("光色"));
+                ui.add(PanelSlider::new(&mut params.light_tint_strength, 0.0..=1.0).text("光色"));
             changed |= light_strength.changed();
             light_strength.lab_hover_tip("明るい帯へ指定した光色を混ぜる量です。");
             merge_rgb_color_response(
@@ -4740,10 +4734,10 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             let outline =
-                ui.add(egui::Slider::new(&mut params.outline_strength, 0.0..=1.0).text("段差線"));
+                ui.add(PanelSlider::new(&mut params.outline_strength, 0.0..=1.0).text("段差線"));
             changed |= outline.changed();
             outline.lab_hover_tip("明度帯の境界をどれだけ暗く締めるかです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からトゥーンシェード結果へどれだけ近づけるかです。");
         }
@@ -4799,23 +4793,23 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let angle = ui.add(
-                egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                     .text("角度")
                     .suffix("°"),
             );
             changed |= angle.changed();
             angle.lab_hover_tip("光が当たる方向です。180度変えると凹凸の向きが反転します。");
-            let depth = ui.add(egui::Slider::new(&mut params.depth, 0.0..=4.0).text("深さ"));
+            let depth = ui.add(PanelSlider::new(&mut params.depth, 0.0..=4.0).text("深さ"));
             changed |= depth.changed();
             depth.lab_hover_tip("明暗差をどれだけ浮き彫りの陰影へ変換するかです。");
             let contrast =
-                ui.add(egui::Slider::new(&mut params.contrast, -1.0..=1.0).text("コントラスト"));
+                ui.add(PanelSlider::new(&mut params.contrast, -1.0..=1.0).text("コントラスト"));
             changed |= contrast.changed();
             contrast.lab_hover_tip("エンボス陰影の硬さです。高いほど金属的に締まります。");
-            let color = ui.add(egui::Slider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
+            let color = ui.add(PanelSlider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
             changed |= color.changed();
             color.lab_hover_tip("0ではモノクロ、上げると元画像の色を浮き彫りに残します。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からエンボス結果へどれだけ近づけるかです。");
         }
@@ -4901,27 +4895,27 @@ pub(crate) fn draw_effect_params(
                 }
             });
             let size = ui.add(
-                egui::Slider::new(&mut params.cell_px, 1.0..=48.0)
+                PanelSlider::new(&mut params.cell_px, 1.0..=48.0)
                     .text("サイズ")
                     .suffix("px"),
             );
             changed |= size.changed();
             size.lab_hover_tip("結晶や点の大きさです。メゾチントでは粒の粗さとして働きます。");
-            let edge = ui.add(egui::Slider::new(&mut params.edge_strength, 0.0..=1.0).text("輪郭"));
+            let edge = ui.add(PanelSlider::new(&mut params.edge_strength, 0.0..=1.0).text("輪郭"));
             changed |= edge.changed();
             edge.lab_hover_tip("面や粒の境界、元画像の輪郭をどれだけ締めるかです。");
-            let color = ui.add(egui::Slider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
+            let color = ui.add(PanelSlider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
             changed |= color.changed();
             color.lab_hover_tip("0ではモノクロ寄り、上げると元画像の色を強く残します。");
             let randomness =
-                ui.add(egui::Slider::new(&mut params.randomness, 0.0..=1.0).text("ばらつき"));
+                ui.add(PanelSlider::new(&mut params.randomness, 0.0..=1.0).text("ばらつき"));
             changed |= randomness.changed();
             randomness.lab_hover_tip("セル位置や粒のランダムさです。下げると規則的になります。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から粒状スタイル結果へどれだけ近づけるかです。");
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("セルや粒の配置パターンを変えます。");
             params.seed = seed.max(0) as u32;
@@ -4982,28 +4976,28 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 0.0..=1.0).text("しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 0.0..=1.0).text("しきい値"));
             changed |= threshold.changed();
             threshold
                 .lab_hover_tip("反転を始める明るさです。上げるほどハイライトだけが反転します。");
             let softness =
-                ui.add(egui::Slider::new(&mut params.softness, 0.0..=0.5).text("柔らかさ"));
+                ui.add(PanelSlider::new(&mut params.softness, 0.0..=0.5).text("柔らかさ"));
             changed |= softness.changed();
             softness.lab_hover_tip("しきい値前後の反転をどれだけなだらかにするかです。");
             let inversion =
-                ui.add(egui::Slider::new(&mut params.inversion, 0.0..=1.0).text("反転量"));
+                ui.add(PanelSlider::new(&mut params.inversion, 0.0..=1.0).text("反転量"));
             changed |= inversion.changed();
             inversion.lab_hover_tip("明るいトーンを反対側へ折り返す量です。");
-            let color = ui.add(egui::Slider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
+            let color = ui.add(PanelSlider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
             changed |= color.changed();
             color.lab_hover_tip(
                 "0では白黒のトーン反転、上げるとRGBチャンネルごとの色ずれを残します。",
             );
             let contrast =
-                ui.add(egui::Slider::new(&mut params.contrast, -1.0..=1.0).text("コントラスト"));
+                ui.add(PanelSlider::new(&mut params.contrast, -1.0..=1.0).text("コントラスト"));
             changed |= contrast.changed();
             contrast.lab_hover_tip("反転後の明暗差を締めたり、柔らかくしたりします。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からソラリゼーション結果へどれだけ近づけるかです。");
         }
@@ -5079,38 +5073,38 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 0.0..=1.0).text("しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 0.0..=1.0).text("しきい値"));
             changed |= threshold.changed();
             threshold.lab_hover_tip("光らせる輪郭の強さです。上げるほど強い輪郭だけが残ります。");
             let softness =
-                ui.add(egui::Slider::new(&mut params.softness, 0.0..=0.5).text("柔らかさ"));
+                ui.add(PanelSlider::new(&mut params.softness, 0.0..=0.5).text("柔らかさ"));
             changed |= softness.changed();
             softness.lab_hover_tip("しきい値付近の輪郭をどれだけなだらかに出すかです。");
             let edge_width = ui.add(
-                egui::Slider::new(&mut params.edge_width_px, 1.0..=12.0)
+                PanelSlider::new(&mut params.edge_width_px, 1.0..=12.0)
                     .text("線幅")
                     .suffix("px"),
             );
             changed |= edge_width.changed();
             edge_width.lab_hover_tip("抽出した輪郭を広げる幅です。");
             let glow_radius = ui.add(
-                egui::Slider::new(&mut params.glow_radius_px, 0.0..=80.0)
+                PanelSlider::new(&mut params.glow_radius_px, 0.0..=80.0)
                     .text("光彩半径")
                     .suffix("px"),
             );
             changed |= glow_radius.changed();
             glow_radius.lab_hover_tip("輪郭の周囲へ広げる発光の大きさです。");
-            let edge_brightness = ui
-                .add(egui::Slider::new(&mut params.edge_brightness, 0.0..=3.0).text("線の明るさ"));
+            let edge_brightness =
+                ui.add(PanelSlider::new(&mut params.edge_brightness, 0.0..=3.0).text("線の明るさ"));
             changed |= edge_brightness.changed();
             edge_brightness.lab_hover_tip("輪郭線そのものの明るさです。");
             let glow_strength =
-                ui.add(egui::Slider::new(&mut params.glow_strength, 0.0..=3.0).text("光彩"));
+                ui.add(PanelSlider::new(&mut params.glow_strength, 0.0..=3.0).text("光彩"));
             changed |= glow_strength.changed();
             glow_strength.lab_hover_tip("ぼかした発光をどれだけ加えるかです。");
             ui.horizontal_wrapped(|ui| {
                 let hue = ui.add(
-                    egui::Slider::new(&mut params.hue_degrees, 0.0..=360.0)
+                    PanelSlider::new(&mut params.hue_degrees, 0.0..=360.0)
                         .text("色相")
                         .suffix("°"),
                 );
@@ -5126,15 +5120,14 @@ pub(crate) fn draw_effect_params(
                     egui::StrokeKind::Inside,
                 );
             });
-            let color = ui.add(egui::Slider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
+            let color = ui.add(PanelSlider::new(&mut params.color_amount, 0.0..=1.0).text("色量"));
             changed |= color.changed();
             color.lab_hover_tip("0では元画像の輪郭色、上げると指定したネオン色へ寄せます。");
-            let background = ui.add(
-                egui::Slider::new(&mut params.background_amount, 0.0..=1.0).text("背景を残す"),
-            );
+            let background = ui
+                .add(PanelSlider::new(&mut params.background_amount, 0.0..=1.0).text("背景を残す"));
             changed |= background.changed();
             background.lab_hover_tip("0では黒背景、上げると元画像を背景として残します。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からエッジ光彩結果へどれだけ近づけるかです。");
         }
@@ -5186,21 +5179,21 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let radius = ui.add(
-                egui::Slider::new(&mut params.radius_px, 1.0..=12.0)
+                PanelSlider::new(&mut params.radius_px, 1.0..=12.0)
                     .text("半径")
                     .suffix("px"),
             );
             changed |= radius.changed();
             radius.lab_hover_tip("色面をなじませる範囲です。大きいほど厚塗り風になります。");
             let saturation =
-                ui.add(egui::Slider::new(&mut params.saturation, -1.0..=1.0).text("彩度"));
+                ui.add(PanelSlider::new(&mut params.saturation, -1.0..=1.0).text("彩度"));
             changed |= saturation.changed();
             saturation.lab_hover_tip("油彩化した色面の鮮やかさです。");
             let contrast =
-                ui.add(egui::Slider::new(&mut params.contrast, -1.0..=1.0).text("コントラスト"));
+                ui.add(PanelSlider::new(&mut params.contrast, -1.0..=1.0).text("コントラスト"));
             changed |= contrast.changed();
             contrast.lab_hover_tip("油彩化した色面の明暗差を締めたり柔らかくしたりします。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から油彩結果へどれだけ近づけるかです。");
         }
@@ -5223,10 +5216,10 @@ pub(crate) fn draw_effect_params(
                 }
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.radius_px, 0.0..=80.0).text("半径"))
+                .add(PanelSlider::new(&mut params.radius_px, 0.0..=80.0).text("半径"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"))
                 .changed();
         }
         LocalEffect::Orton(params) => {
@@ -5281,7 +5274,7 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let radius = ui.add(
-                egui::Slider::new(&mut params.radius_px, 0.0..=160.0)
+                PanelSlider::new(&mut params.radius_px, 0.0..=160.0)
                     .text("半径")
                     .suffix("px"),
             );
@@ -5289,20 +5282,20 @@ pub(crate) fn draw_effect_params(
             radius.lab_hover_tip(
                 "重ねるボケコピーの半径です。大きいほど全体に柔らかく回り込みます。",
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からオートン効果へどれだけ近づけるかです。");
             let brightness =
-                ui.add(egui::Slider::new(&mut params.brightness, 0.0..=1.0).text("明るさ"));
+                ui.add(PanelSlider::new(&mut params.brightness, 0.0..=1.0).text("明るさ"));
             changed |= brightness.changed();
             brightness.lab_hover_tip("ボケコピーをどれだけ明るく持ち上げるかです。");
             let contrast =
-                ui.add(egui::Slider::new(&mut params.contrast, -1.0..=1.0).text("コントラスト"));
+                ui.add(PanelSlider::new(&mut params.contrast, -1.0..=1.0).text("コントラスト"));
             changed |= contrast.changed();
             contrast
                 .lab_hover_tip("ボケコピー側の明暗差です。正で締まり、負でさらに淡くなります。");
             let saturation =
-                ui.add(egui::Slider::new(&mut params.saturation, -1.0..=1.0).text("彩度"));
+                ui.add(PanelSlider::new(&mut params.saturation, -1.0..=1.0).text("彩度"));
             changed |= saturation.changed();
             saturation.lab_hover_tip("ボケコピー側の鮮やかさです。");
         }
@@ -5353,7 +5346,7 @@ pub(crate) fn draw_effect_params(
                 MosaicTileMode::LongEdgeRatio(multiplier) => {
                     let mut value = multiplier;
                     let response = ui.add(
-                        egui::Slider::new(&mut value, 0.25..=5.0)
+                        PanelSlider::new(&mut value, 0.25..=5.0)
                             .step_by(0.25)
                             .text("長辺比率"),
                     );
@@ -5366,7 +5359,7 @@ pub(crate) fn draw_effect_params(
                 }
                 MosaicTileMode::FixedPx(px) => {
                     let mut value = px as i32;
-                    let response = ui.add(egui::Slider::new(&mut value, 1..=200).text("固定px"));
+                    let response = ui.add(PanelSlider::new(&mut value, 1..=200).text("固定px"));
                     if response.changed() {
                         params.tile_mode = MosaicTileMode::FixedPx(value.max(1) as u32);
                         params.clear_legacy_block_px();
@@ -5457,17 +5450,17 @@ pub(crate) fn draw_effect_params(
                     changed = true;
                 }
             });
-            let amount = ui.add(egui::Slider::new(&mut params.amount, 0.0..=2.0).text("量"));
+            let amount = ui.add(PanelSlider::new(&mut params.amount, 0.0..=2.0).text("量"));
             changed |= amount.changed();
             amount
                 .lab_hover_tip("輪郭へ足し戻す強さです。上げすぎると白黒の縁が出やすくなります。");
-            let radius = ui.add(egui::Slider::new(&mut params.radius_px, 0.0..=12.0).text("半径"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius_px, 0.0..=12.0).text("半径"));
             changed |= radius.changed();
             radius.lab_hover_tip(
                 "輪郭として扱う幅です。小さい値は細部、大きい値は太い輪郭に効きます。",
             );
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 0.0..=64.0).text("しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 0.0..=64.0).text("しきい値"));
             changed |= threshold.changed();
             threshold.lab_hover_tip(
                 "小さな明暗差を無視する量です。値を上げるとノイズや微妙なざらつきに効きにくくなります。",
@@ -5513,24 +5506,24 @@ pub(crate) fn draw_effect_params(
                     changed = true;
                 }
             });
-            let amount = ui.add(egui::Slider::new(&mut params.amount, 0.0..=2.0).text("量"));
+            let amount = ui.add(PanelSlider::new(&mut params.amount, 0.0..=2.0).text("量"));
             changed |= amount.changed();
             amount.lab_hover_tip(
                 "輪郭に足し戻す強さです。通常のシャープよりエッジを選んで効きます。",
             );
-            let radius = ui.add(egui::Slider::new(&mut params.radius_px, 0.0..=16.0).text("半径"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius_px, 0.0..=16.0).text("半径"));
             changed |= radius.changed();
             radius.lab_hover_tip(
                 "復元する輪郭の幅です。細部は小さく、太い線や境界は大きめにします。",
             );
             let edge_threshold =
-                ui.add(egui::Slider::new(&mut params.edge_threshold, 0.0..=0.5).text("エッジ判定"));
+                ui.add(PanelSlider::new(&mut params.edge_threshold, 0.0..=0.5).text("エッジ判定"));
             changed |= edge_threshold.changed();
             edge_threshold.lab_hover_tip(
                 "どれだけ明暗差がある場所を輪郭として扱うかです。上げると平坦部に効きにくくなります。",
             );
             let halo =
-                ui.add(egui::Slider::new(&mut params.halo_suppression, 0.0..=1.0).text("フチ抑制"));
+                ui.add(PanelSlider::new(&mut params.halo_suppression, 0.0..=1.0).text("フチ抑制"));
             changed |= halo.changed();
             halo.lab_hover_tip("明るいフチや暗いフチが立ちすぎる方向の強調を抑えます。");
         }
@@ -5583,13 +5576,13 @@ pub(crate) fn draw_effect_params(
                     .weak(),
             );
             changed |= ui
-                .add(egui::Slider::new(&mut params.hue_degrees, -180.0..=180.0).text("色相"))
+                .add(PanelSlider::new(&mut params.hue_degrees, -180.0..=180.0).text("色相"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.saturation, -100.0..=100.0).text("彩度"))
+                .add(PanelSlider::new(&mut params.saturation, -100.0..=100.0).text("彩度"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.lightness, -100.0..=100.0).text("明度"))
+                .add(PanelSlider::new(&mut params.lightness, -100.0..=100.0).text("明度"))
                 .changed();
         }
         LocalEffect::ColorMixer(params) => {
@@ -5647,21 +5640,21 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let range_response =
-                ui.add(egui::Slider::new(&mut params.range_degrees, 8.0..=90.0).text("色帯の広さ"));
+                ui.add(PanelSlider::new(&mut params.range_degrees, 8.0..=90.0).text("色帯の広さ"));
             changed |= range_response.changed();
             range_response.lab_hover_tip("大きくすると隣の色にもなだらかに効果が広がります。");
             for (idx, band) in params.bands.iter_mut().enumerate() {
                 ui.collapsing(color_mixer_band_label(idx), |ui| {
                     let hue = ui
-                        .add(egui::Slider::new(&mut band.hue_degrees, -180.0..=180.0).text("色相"));
+                        .add(PanelSlider::new(&mut band.hue_degrees, -180.0..=180.0).text("色相"));
                     changed |= hue.changed();
                     hue.lab_hover_tip("この色帯だけ色相をずらします。");
-                    let saturation = ui
-                        .add(egui::Slider::new(&mut band.saturation, -100.0..=100.0).text("彩度"));
+                    let saturation =
+                        ui.add(PanelSlider::new(&mut band.saturation, -100.0..=100.0).text("彩度"));
                     changed |= saturation.changed();
                     saturation.lab_hover_tip("この色帯だけ鮮やかさを増減します。");
                     let lightness =
-                        ui.add(egui::Slider::new(&mut band.lightness, -100.0..=100.0).text("明度"));
+                        ui.add(PanelSlider::new(&mut band.lightness, -100.0..=100.0).text("明度"));
                     changed |= lightness.changed();
                     lightness.lab_hover_tip("この色帯だけ明るさを増減します。");
                 });
@@ -5735,7 +5728,7 @@ pub(crate) fn draw_effect_params(
                 changed = true;
             }
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
         }
         LocalEffect::CubeLut(params) => {
@@ -5755,7 +5748,7 @@ pub(crate) fn draw_effect_params(
                 .size(10.0)
                 .weak(),
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から LUT 変換後の色へどれだけ近づけるかです。");
         }
@@ -5798,10 +5791,10 @@ pub(crate) fn draw_effect_params(
                 .size(10.0)
                 .weak(),
             );
-            let levels = ui.add(egui::Slider::new(&mut params.levels, 2..=256).text("階調数"));
+            let levels = ui.add(PanelSlider::new(&mut params.levels, 2..=256).text("階調数"));
             changed |= levels.changed();
             levels.lab_hover_tip("値を小さくすると、使われる明るさの段数が減ってフラットになります。256でほぼ無加工です。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から階調を減らした色へどれだけ近づけるかです。");
         }
@@ -5907,12 +5900,12 @@ pub(crate) fn draw_effect_params(
                 }
                 changed = true;
             }
-            let dither = ui.add(egui::Slider::new(&mut params.dither, 0.0..=1.0).text("ディザ"));
+            let dither = ui.add(PanelSlider::new(&mut params.dither, 0.0..=1.0).text("ディザ"));
             changed |= dither.changed();
             dither.lab_hover_tip(
                 "Bayer ディザの強さです。0で硬い減色、上げると階調が網点で補われます。",
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からレトロ減色後の色へどれだけ近づけるかです。");
         }
@@ -5979,7 +5972,7 @@ pub(crate) fn draw_effect_params(
             }
             let mut activates_effect = false;
             let spacing = ui.add(
-                egui::Slider::new(&mut params.scanline_spacing_px, 2.0..=24.0)
+                PanelSlider::new(&mut params.scanline_spacing_px, 2.0..=24.0)
                     .text("走査線間隔")
                     .suffix("px"),
             );
@@ -5989,37 +5982,36 @@ pub(crate) fn draw_effect_params(
                 "暗い走査線の周期です。小さいほど細かく、値を大きくすると粗く見えます。",
             );
             let scanline =
-                ui.add(egui::Slider::new(&mut params.scanline_depth, 0.0..=1.0).text("走査線"));
+                ui.add(PanelSlider::new(&mut params.scanline_depth, 0.0..=1.0).text("走査線"));
             changed |= scanline.changed();
             activates_effect |= scanline.changed();
             scanline.lab_hover_tip("走査線で暗く落とす強さです。");
             let mask =
-                ui.add(egui::Slider::new(&mut params.mask_strength, 0.0..=1.0).text("RGBマスク"));
+                ui.add(PanelSlider::new(&mut params.mask_strength, 0.0..=1.0).text("RGBマスク"));
             changed |= mask.changed();
             activates_effect |= mask.changed();
             mask.lab_hover_tip("赤・緑・青のアパーチャマスクを重ねる強さです。");
-            let blur = ui.add(
-                egui::Slider::new(&mut params.horizontal_blur, 0.0..=1.0).text("ビームにじみ"),
-            );
+            let blur = ui
+                .add(PanelSlider::new(&mut params.horizontal_blur, 0.0..=1.0).text("ビームにじみ"));
             changed |= blur.changed();
             activates_effect |= blur.changed();
             blur.lab_hover_tip("水平方向へ少しにじませ、ブラウン管のビーム感を足します。");
-            let bloom = ui.add(egui::Slider::new(&mut params.bloom, 0.0..=1.0).text("グロー"));
+            let bloom = ui.add(PanelSlider::new(&mut params.bloom, 0.0..=1.0).text("グロー"));
             changed |= bloom.changed();
             activates_effect |= bloom.changed();
             bloom.lab_hover_tip("明るい部分を拾って、蛍光体のにじみのように足します。");
             let curvature =
-                ui.add(egui::Slider::new(&mut params.curvature, 0.0..=0.25).text("曲面歪み"));
+                ui.add(PanelSlider::new(&mut params.curvature, 0.0..=0.25).text("曲面歪み"));
             changed |= curvature.changed();
             activates_effect |= curvature.changed();
             curvature
                 .lab_hover_tip("画面をわずかに樽型へ曲げます。大きい値では四隅が黒くなります。");
             let brightness =
-                ui.add(egui::Slider::new(&mut params.brightness, 0.25..=2.5).text("明るさ補正"));
+                ui.add(PanelSlider::new(&mut params.brightness, 0.25..=2.5).text("明るさ補正"));
             changed |= brightness.changed();
             activates_effect |= brightness.changed();
             brightness.lab_hover_tip("走査線やマスクで落ちた明るさを補います。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からCRT表示風の結果へどれだけ近づけるかです。");
             if activates_effect && params.strength <= f32::EPSILON {
@@ -6070,7 +6062,7 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 0.0..=1.0).text("しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 0.0..=1.0).text("しきい値"));
             changed |= threshold.changed();
             threshold.lab_hover_tip(
                 "白にする明るさの境目です。値を大きくすると、より明るい部分だけが白になります。",
@@ -6078,7 +6070,7 @@ pub(crate) fn draw_effect_params(
             let invert = ui.checkbox(&mut params.invert, "反転");
             changed |= invert.changed();
             invert.lab_hover_tip("黒と白を入れ替えます。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から黒白化した結果へどれだけ近づけるかです。");
         }
@@ -6101,7 +6093,7 @@ pub(crate) fn draw_effect_params(
                 .size(10.0)
                 .weak(),
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から反転後の色へどれだけ近づけるかです。");
         }
@@ -6196,11 +6188,11 @@ pub(crate) fn draw_effect_params(
                 .size(10.0)
                 .weak(),
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像の色からダブルトーンの色へどれだけ近づけるかです。");
             let contrast = ui.add(
-                egui::Slider::new(&mut params.contrast, -100.0..=100.0).text("明暗コントラスト"),
+                PanelSlider::new(&mut params.contrast, -100.0..=100.0).text("明暗コントラスト"),
             );
             changed |= contrast.changed();
             contrast.lab_hover_tip("色を割り当てる前に明暗差を締めたり広げたりします。");
@@ -6244,7 +6236,7 @@ pub(crate) fn draw_effect_params(
                 .size(10.0)
                 .weak(),
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength
                 .lab_hover_tip("元画像からヒストグラム平坦化した結果へどれだけ近づけるかです。");
@@ -6345,11 +6337,11 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let strength_response =
-                ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+                ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength_response.changed();
             strength_response.lab_hover_tip("元の色からグラデーション色へ置き換える強さです。");
             let contrast_response = ui.add(
-                egui::Slider::new(&mut params.contrast, -100.0..=100.0).text("明暗コントラスト"),
+                PanelSlider::new(&mut params.contrast, -100.0..=100.0).text("明暗コントラスト"),
             );
             changed |= contrast_response.changed();
             contrast_response
@@ -6444,7 +6436,7 @@ pub(crate) fn draw_effect_params(
                     &mut cancel_rgb_pick,
                 );
                 let sample_radius = ui.add(
-                    egui::Slider::new(&mut params.sample_radius_px, 0.0..=32.0)
+                    PanelSlider::new(&mut params.sample_radius_px, 0.0..=32.0)
                         .text("スポイト半径")
                         .suffix(" px"),
                 );
@@ -6457,7 +6449,7 @@ pub(crate) fn draw_effect_params(
             match params.mode {
                 RepairMode::Surrounding => {
                     let search_radius = ui.add(
-                        egui::Slider::new(&mut params.search_radius_px, 8.0..=512.0)
+                        PanelSlider::new(&mut params.search_radius_px, 8.0..=512.0)
                             .text("探索半径")
                             .suffix(" px")
                             .logarithmic(true),
@@ -6575,7 +6567,7 @@ pub(crate) fn draw_effect_params(
             }
             if matches!(params.mode, RepairMode::Surrounding | RepairMode::Clone) {
                 let texture = ui.add(
-                    egui::Slider::new(&mut params.texture_strength, 0.0..=1.0)
+                    PanelSlider::new(&mut params.texture_strength, 0.0..=1.0)
                         .text("テクスチャ保持"),
                 );
                 changed |= texture.changed();
@@ -6583,7 +6575,7 @@ pub(crate) fn draw_effect_params(
                     "低いほど滑らかになじませ、高いほどコピー元の細かい質感を残します。",
                 );
                 let color_match = ui.add(
-                    egui::Slider::new(&mut params.color_match_strength, 0.0..=1.0)
+                    PanelSlider::new(&mut params.color_match_strength, 0.0..=1.0)
                         .text("色のなじみ"),
                 );
                 changed |= color_match.changed();
@@ -6723,7 +6715,7 @@ pub(crate) fn draw_effect_params(
                             &mut cancel_rgb_pick,
                         );
                         let midpoint = ui.add(
-                            egui::Slider::new(&mut params.midpoint, 0.01..=0.99).text("中間位置"),
+                            PanelSlider::new(&mut params.midpoint, 0.01..=0.99).text("中間位置"),
                         );
                         changed |= midpoint.changed();
                         midpoint.lab_hover_tip("グラデーション内で中間色が出る位置です。");
@@ -6742,12 +6734,12 @@ pub(crate) fn draw_effect_params(
                     );
                 }
                 let opacity =
-                    ui.add(egui::Slider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
+                    ui.add(PanelSlider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
                 changed |= opacity.changed();
                 opacity.lab_hover_tip("元画像から塗りつぶし色へどれだけ置き換えるかです。");
                 if params.shape == ColorOverlayShape::Linear {
                     let angle = ui.add(
-                        egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                        PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                             .text("角度")
                             .suffix("°"),
                     );
@@ -6761,15 +6753,15 @@ pub(crate) fn draw_effect_params(
                 }
                 if params.shape == ColorOverlayShape::Radial {
                     let center_x =
-                        ui.add(egui::Slider::new(&mut params.center[0], 0.0..=1.0).text("中心X"));
+                        ui.add(PanelSlider::new(&mut params.center[0], 0.0..=1.0).text("中心X"));
                     changed |= center_x.changed();
                     center_x.lab_hover_tip("円形グラデーション中心の横位置です。");
                     let center_y =
-                        ui.add(egui::Slider::new(&mut params.center[1], 0.0..=1.0).text("中心Y"));
+                        ui.add(PanelSlider::new(&mut params.center[1], 0.0..=1.0).text("中心Y"));
                     changed |= center_y.changed();
                     center_y.lab_hover_tip("円形グラデーション中心の縦位置です。");
                     let radius =
-                        ui.add(egui::Slider::new(&mut params.radius, 0.02..=2.0).text("半径"));
+                        ui.add(PanelSlider::new(&mut params.radius, 0.02..=2.0).text("半径"));
                     changed |= radius.changed();
                     radius.lab_hover_tip(
                         "中心色から終了色へ変わる範囲です。画像上をドラッグすると中心と半径を設定できます。",
@@ -6777,7 +6769,7 @@ pub(crate) fn draw_effect_params(
                 }
                 if params.shape != ColorOverlayShape::Solid {
                     let softness = ui
-                        .add(egui::Slider::new(&mut params.softness, 0.0..=1.0).text("なめらかさ"));
+                        .add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("なめらかさ"));
                     changed |= softness.changed();
                     softness.lab_hover_tip(
                         "グラデーションの変化を直線的にするか、なだらかにするかです。",
@@ -6884,8 +6876,7 @@ pub(crate) fn draw_effect_params(
                 &mut start_rgb_pick,
                 &mut cancel_rgb_pick,
             );
-            let opacity =
-                ui.add(egui::Slider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
+            let opacity = ui.add(PanelSlider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
             changed |= opacity.changed();
             opacity.lab_hover_tip("元画像からフレーム色へ置き換える強さです。");
             match params.mode {
@@ -6896,23 +6887,23 @@ pub(crate) fn draw_effect_params(
                     individual.lab_hover_tip("ONにすると上下左右のフレーム幅を個別に指定します。");
                     if params.use_individual_widths {
                         let top =
-                            ui.add(egui::Slider::new(&mut params.top_px, 0.0..=300.0).text("上"));
+                            ui.add(PanelSlider::new(&mut params.top_px, 0.0..=300.0).text("上"));
                         let right =
-                            ui.add(egui::Slider::new(&mut params.right_px, 0.0..=300.0).text("右"));
-                        let bottom = ui
-                            .add(egui::Slider::new(&mut params.bottom_px, 0.0..=300.0).text("下"));
+                            ui.add(PanelSlider::new(&mut params.right_px, 0.0..=300.0).text("右"));
+                        let bottom =
+                            ui.add(PanelSlider::new(&mut params.bottom_px, 0.0..=300.0).text("下"));
                         let left =
-                            ui.add(egui::Slider::new(&mut params.left_px, 0.0..=300.0).text("左"));
+                            ui.add(PanelSlider::new(&mut params.left_px, 0.0..=300.0).text("左"));
                         changed |=
                             top.changed() || right.changed() || bottom.changed() || left.changed();
                     } else {
                         let width =
-                            ui.add(egui::Slider::new(&mut params.width_px, 0.0..=300.0).text("幅"));
+                            ui.add(PanelSlider::new(&mut params.width_px, 0.0..=300.0).text("幅"));
                         changed |= width.changed();
                         width.lab_hover_tip("四辺に描くフレームの内側幅です。");
                     }
                     let softness = ui.add(
-                        egui::Slider::new(&mut params.softness_px, 0.0..=80.0).text("ぼかし境界"),
+                        PanelSlider::new(&mut params.softness_px, 0.0..=80.0).text("ぼかし境界"),
                     );
                     changed |= softness.changed();
                     softness.lab_hover_tip("フレーム内側の境界をどれだけ柔らかくするかです。");
@@ -6933,30 +6924,30 @@ pub(crate) fn draw_effect_params(
                         }
                     });
                     let aspect = ui.add(
-                        egui::Slider::new(&mut params.aspect_ratio, 1.0..=3.0).text("アスペクト"),
+                        PanelSlider::new(&mut params.aspect_ratio, 1.0..=3.0).text("アスペクト"),
                     );
                     changed |= aspect.changed();
                     aspect.lab_hover_tip(
                         "残したい中央領域の横:縦比です。現在の画像より横長なら上下、縦長なら左右に帯を描きます。",
                     );
                     let softness = ui.add(
-                        egui::Slider::new(&mut params.softness_px, 0.0..=80.0).text("ぼかし境界"),
+                        PanelSlider::new(&mut params.softness_px, 0.0..=80.0).text("ぼかし境界"),
                     );
                     changed |= softness.changed();
                     softness.lab_hover_tip("黒帯の境界をどれだけ柔らかくするかです。");
                 }
                 FrameMode::RoundedMatte => {
                     let inset = ui
-                        .add(egui::Slider::new(&mut params.width_px, 0.0..=200.0).text("内側余白"));
+                        .add(PanelSlider::new(&mut params.width_px, 0.0..=200.0).text("内側余白"));
                     changed |= inset.changed();
                     inset.lab_hover_tip("角丸で残す中央領域を内側へ縮める幅です。");
                     let radius = ui.add(
-                        egui::Slider::new(&mut params.corner_radius_px, 0.0..=300.0).text("角丸"),
+                        PanelSlider::new(&mut params.corner_radius_px, 0.0..=300.0).text("角丸"),
                     );
                     changed |= radius.changed();
                     radius.lab_hover_tip("中央領域の角丸半径です。");
                     let softness = ui.add(
-                        egui::Slider::new(&mut params.softness_px, 0.0..=80.0).text("ぼかし境界"),
+                        PanelSlider::new(&mut params.softness_px, 0.0..=80.0).text("ぼかし境界"),
                     );
                     changed |= softness.changed();
                     softness.lab_hover_tip("角丸マット境界をどれだけ柔らかくするかです。");
@@ -6964,7 +6955,7 @@ pub(crate) fn draw_effect_params(
             }
             let before_line_width = params.line_width_px;
             let line_width =
-                ui.add(egui::Slider::new(&mut params.line_width_px, 0.0..=32.0).text("内側ライン"));
+                ui.add(PanelSlider::new(&mut params.line_width_px, 0.0..=32.0).text("内側ライン"));
             if line_width.changed() {
                 if before_line_width <= f32::EPSILON
                     && params.line_width_px > f32::EPSILON
@@ -6990,7 +6981,7 @@ pub(crate) fn draw_effect_params(
                     &mut cancel_rgb_pick,
                 );
                 let line_opacity = ui.add(
-                    egui::Slider::new(&mut params.line_opacity, 0.0..=1.0).text("ライン不透明度"),
+                    PanelSlider::new(&mut params.line_opacity, 0.0..=1.0).text("ライン不透明度"),
                 );
                 changed |= line_opacity.changed();
                 line_opacity.lab_hover_tip("内側ラインの濃さです。");
@@ -7071,14 +7062,14 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             let width = ui.add(
-                egui::Slider::new(&mut params.width_px, 0.0..=64.0)
+                PanelSlider::new(&mut params.width_px, 0.0..=64.0)
                     .text("幅")
                     .suffix("px"),
             );
             changed |= width.changed();
             width.lab_hover_tip("マスク境界から作る線の太さです。0pxでは無効です。");
             let softness = ui.add(
-                egui::Slider::new(&mut params.softness_px, 0.0..=16.0)
+                PanelSlider::new(&mut params.softness_px, 0.0..=16.0)
                     .text("ぼかし")
                     .suffix("px"),
             );
@@ -7086,8 +7077,7 @@ pub(crate) fn draw_effect_params(
             softness.lab_hover_tip(
                 "線の縁を柔らかくします。ステッカー風は低め、発光前の下地は高めが向きます。",
             );
-            let opacity =
-                ui.add(egui::Slider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
+            let opacity = ui.add(PanelSlider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
             changed |= opacity.changed();
             opacity.lab_hover_tip("縁取り色を元画像へ重ねる強さです。");
         }
@@ -7159,26 +7149,26 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             let angle = ui.add(
-                egui::Slider::new(&mut params.light_angle_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.light_angle_degrees, -180.0..=180.0)
                     .text("光方向")
                     .suffix("°"),
             );
             changed |= angle.changed();
             angle.lab_hover_tip("0°で右側、90°で下側、-90°で上側の縁が光ります。");
             let width = ui.add(
-                egui::Slider::new(&mut params.width_px, 0.0..=64.0)
+                PanelSlider::new(&mut params.width_px, 0.0..=64.0)
                     .text("幅")
                     .suffix("px"),
             );
             changed |= width.changed();
             width.lab_hover_tip("境界から作るリムライトの太さです。0pxでは無効です。");
-            let falloff = ui.add(egui::Slider::new(&mut params.falloff, 0.0..=1.0).text("減衰"));
+            let falloff = ui.add(PanelSlider::new(&mut params.falloff, 0.0..=1.0).text("減衰"));
             changed |= falloff.changed();
             falloff.lab_hover_tip("リムライトの縁をどれだけなめらかに消すかです。");
-            let wrap = ui.add(egui::Slider::new(&mut params.wrap, 0.0..=1.0).text("回り込み"));
+            let wrap = ui.add(PanelSlider::new(&mut params.wrap, 0.0..=1.0).text("回り込み"));
             changed |= wrap.changed();
             wrap.lab_hover_tip("光方向から外れた境界にも、どれだけ光を回り込ませるかです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=2.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=2.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("輪郭光を元画像へ重ねる強さです。");
         }
@@ -7250,31 +7240,31 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             let radius = ui.add(
-                egui::Slider::new(&mut params.radius_px, 0.0..=64.0)
+                PanelSlider::new(&mut params.radius_px, 0.0..=64.0)
                     .text("幅")
                     .suffix("px"),
             );
             changed |= radius.changed();
             radius.lab_hover_tip("境界の内側へ入る影の幅です。0pxでは無効です。");
             let softness = ui.add(
-                egui::Slider::new(&mut params.softness_px, 0.0..=32.0)
+                PanelSlider::new(&mut params.softness_px, 0.0..=32.0)
                     .text("ぼかし")
                     .suffix("px"),
             );
             changed |= softness.changed();
             softness.lab_hover_tip("影の縁をなめらかにします。硬いセル影では低めにします。");
             let angle = ui.add(
-                egui::Slider::new(&mut params.direction_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.direction_degrees, -180.0..=180.0)
                     .text("影方向")
                     .suffix("°"),
             );
             changed |= angle.changed();
             angle.lab_hover_tip("0°で右側、90°で下側、-90°で上側の境界に影を寄せます。");
             let directionality =
-                ui.add(egui::Slider::new(&mut params.directionality, 0.0..=1.0).text("方向性"));
+                ui.add(PanelSlider::new(&mut params.directionality, 0.0..=1.0).text("方向性"));
             changed |= directionality.changed();
             directionality.lab_hover_tip("0で全周AO、1で指定方向の境界だけを強く暗くします。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("影色へ寄せる強さです。");
         }
@@ -7415,13 +7405,12 @@ pub(crate) fn draw_effect_params(
                     &mut cancel_rgb_pick,
                 );
             }
-            let opacity =
-                ui.add(egui::Slider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
+            let opacity = ui.add(PanelSlider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
             changed |= opacity.changed();
             opacity.lab_hover_tip("色面を合成した結果へどれだけ近づけるかです。");
             if params.shape == ColorOverlayShape::Linear {
                 let angle = ui.add(
-                    egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                    PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                         .text("角度")
                         .suffix("°"),
                 );
@@ -7435,14 +7424,14 @@ pub(crate) fn draw_effect_params(
             }
             if params.shape == ColorOverlayShape::Radial {
                 let center_x =
-                    ui.add(egui::Slider::new(&mut params.center[0], 0.0..=1.0).text("中心X"));
+                    ui.add(PanelSlider::new(&mut params.center[0], 0.0..=1.0).text("中心X"));
                 changed |= center_x.changed();
                 center_x.lab_hover_tip("円形グラデーション中心の横位置です。");
                 let center_y =
-                    ui.add(egui::Slider::new(&mut params.center[1], 0.0..=1.0).text("中心Y"));
+                    ui.add(PanelSlider::new(&mut params.center[1], 0.0..=1.0).text("中心Y"));
                 changed |= center_y.changed();
                 center_y.lab_hover_tip("円形グラデーション中心の縦位置です。");
-                let radius = ui.add(egui::Slider::new(&mut params.radius, 0.02..=2.0).text("半径"));
+                let radius = ui.add(PanelSlider::new(&mut params.radius, 0.02..=2.0).text("半径"));
                 changed |= radius.changed();
                 radius.lab_hover_tip(
                     "中心色から終了色へ変わる範囲です。画像上をドラッグすると中心と半径を設定できます。",
@@ -7450,7 +7439,7 @@ pub(crate) fn draw_effect_params(
             }
             if params.shape != ColorOverlayShape::Solid {
                 let softness =
-                    ui.add(egui::Slider::new(&mut params.softness, 0.0..=1.0).text("なめらかさ"));
+                    ui.add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("なめらかさ"));
                 changed |= softness.changed();
                 softness
                     .lab_hover_tip("グラデーションの変化を直線的にするか、なだらかにするかです。");
@@ -7539,7 +7528,7 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 0.05..=0.999).text("発光しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 0.05..=0.999).text("発光しきい値"));
             changed |= threshold.changed();
             threshold.lab_hover_tip(
                 "どの明るさ/鮮やかさから発光源として拾うかです。低いほど広く光ります。",
@@ -7567,43 +7556,43 @@ pub(crate) fn draw_effect_params(
                     &mut cancel_rgb_pick,
                 );
                 let tolerance = ui
-                    .add(egui::Slider::new(&mut params.source_tolerance, 0.0..=1.0).text("色許容"));
+                    .add(PanelSlider::new(&mut params.source_tolerance, 0.0..=1.0).text("色許容"));
                 changed |= tolerance.changed();
                 tolerance
                     .lab_hover_tip("発光源として拾う色の近さです。低いほど指定色だけに絞ります。");
                 let feather = ui.add(
-                    egui::Slider::new(&mut params.source_feather, 0.001..=1.0).text("色ぼかし"),
+                    PanelSlider::new(&mut params.source_feather, 0.001..=1.0).text("色ぼかし"),
                 );
                 changed |= feather.changed();
                 feather.lab_hover_tip("指定色の範囲境界をどれだけなだらかにするかです。");
             }
             let inner_radius = ui.add(
-                egui::Slider::new(&mut params.inner_radius_px, 0.0..=96.0)
+                PanelSlider::new(&mut params.inner_radius_px, 0.0..=96.0)
                     .text("芯の半径")
                     .suffix("px"),
             );
             changed |= inner_radius.changed();
             inner_radius.lab_hover_tip("光源の近くに出る強いにじみの半径です。");
             let outer_radius = ui.add(
-                egui::Slider::new(&mut params.outer_radius_px, 0.0..=180.0)
+                PanelSlider::new(&mut params.outer_radius_px, 0.0..=180.0)
                     .text("ハロー半径")
                     .suffix("px"),
             );
             changed |= outer_radius.changed();
             outer_radius.lab_hover_tip("周囲へ広く漂う外側の光の半径です。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=2.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=2.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("内側グローと外側ハローを元画像へ重ねる強さです。");
             let inner_amount =
-                ui.add(egui::Slider::new(&mut params.inner_amount, 0.0..=2.0).text("芯の強さ"));
+                ui.add(PanelSlider::new(&mut params.inner_amount, 0.0..=2.0).text("芯の強さ"));
             changed |= inner_amount.changed();
             inner_amount.lab_hover_tip("光源近くの強いグローの量です。");
             let outer_amount =
-                ui.add(egui::Slider::new(&mut params.outer_amount, 0.0..=2.0).text("ハロー量"));
+                ui.add(PanelSlider::new(&mut params.outer_amount, 0.0..=2.0).text("ハロー量"));
             changed |= outer_amount.changed();
             outer_amount.lab_hover_tip("外側へ広がる柔らかいハローの量です。");
             let glow_saturation =
-                ui.add(egui::Slider::new(&mut params.glow_saturation, -1.0..=2.0).text("光の彩度"));
+                ui.add(PanelSlider::new(&mut params.glow_saturation, -1.0..=2.0).text("光の彩度"));
             changed |= glow_saturation.changed();
             glow_saturation.lab_hover_tip("光輪の色をどれだけ鮮やかにするかです。");
             merge_rgb_color_response(
@@ -7619,7 +7608,7 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             let tint_strength =
-                ui.add(egui::Slider::new(&mut params.tint_strength, 0.0..=1.0).text("着色量"));
+                ui.add(PanelSlider::new(&mut params.tint_strength, 0.0..=1.0).text("着色量"));
             changed |= tint_strength.changed();
             tint_strength.lab_hover_tip("元の発光色から、着色で指定した色へどれだけ寄せるかです。");
             let screen_blend = ui.checkbox(&mut params.screen_blend, "スクリーン合成");
@@ -7671,29 +7660,28 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 0.0..=0.98).text("明部しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 0.0..=0.98).text("明部しきい値"));
             changed |= threshold.changed();
             threshold
                 .lab_hover_tip("光彩として拾う明るさです。低いほど広い範囲へ白い拡散が乗ります。");
             let radius = ui.add(
-                egui::Slider::new(&mut params.radius_px, 0.0..=120.0)
+                PanelSlider::new(&mut params.radius_px, 0.0..=120.0)
                     .text("拡散半径")
                     .suffix("px"),
             );
             changed |= radius.changed();
             radius.lab_hover_tip("抽出した明部をどれだけ広くにじませるかです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=2.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=2.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像へ拡散光彩を重ねる強さです。");
-            let white_mix =
-                ui.add(egui::Slider::new(&mut params.white_mix, 0.0..=1.0).text("白さ"));
+            let white_mix = ui.add(PanelSlider::new(&mut params.white_mix, 0.0..=1.0).text("白さ"));
             changed |= white_mix.changed();
             white_mix.lab_hover_tip("光彩をどれだけ白く漂わせるかです。");
-            let grain = ui.add(egui::Slider::new(&mut params.grain, 0.0..=1.0).text("粒状感"));
+            let grain = ui.add(PanelSlider::new(&mut params.grain, 0.0..=1.0).text("粒状感"));
             changed |= grain.changed();
             grain.lab_hover_tip("光彩と明部に加える粒状ノイズの量です。");
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("粒状ノイズのパターンを変えます。");
             params.seed = seed.max(0) as u32;
@@ -7727,13 +7715,13 @@ pub(crate) fn draw_effect_params(
                 }
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.threshold, 0.0..=0.98).text("明部しきい値"))
+                .add(PanelSlider::new(&mut params.threshold, 0.0..=0.98).text("明部しきい値"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.radius_px, 0.0..=120.0).text("半径"))
+                .add(PanelSlider::new(&mut params.radius_px, 0.0..=120.0).text("半径"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=2.0).text("強さ"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=2.0).text("強さ"))
                 .changed();
         }
         LocalEffect::Halation(params) => {
@@ -7796,22 +7784,22 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 0.05..=0.98).text("明部しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 0.05..=0.98).text("明部しきい値"));
             changed |= threshold.changed();
             threshold.lab_hover_tip(
                 "ハレーションの元になる明るさです。低いほど広い範囲からにじみます。",
             );
             let radius = ui.add(
-                egui::Slider::new(&mut params.radius_px, 0.0..=180.0)
+                PanelSlider::new(&mut params.radius_px, 0.0..=180.0)
                     .text("にじみ半径")
                     .suffix("px"),
             );
             changed |= radius.changed();
             radius.lab_hover_tip("暖色の白浮きをどれだけ広げるかです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=2.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=2.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像へハレーションを重ねる強さです。");
-            let warmth = ui.add(egui::Slider::new(&mut params.warmth, 0.0..=1.0).text("暖色寄せ"));
+            let warmth = ui.add(PanelSlider::new(&mut params.warmth, 0.0..=1.0).text("暖色寄せ"));
             changed |= warmth.changed();
             warmth.lab_hover_tip("光をどれだけ指定した暖色へ寄せるかです。");
             merge_rgb_color_response(
@@ -7827,7 +7815,7 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             let edge_bias =
-                ui.add(egui::Slider::new(&mut params.edge_bias, 0.0..=1.0).text("エッジ寄せ"));
+                ui.add(PanelSlider::new(&mut params.edge_bias, 0.0..=1.0).text("エッジ寄せ"));
             changed |= edge_bias.changed();
             edge_bias
                 .lab_hover_tip("0で明部全体、1に近づけるほど明暗境界を優先して白浮きを作ります。");
@@ -7891,21 +7879,21 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 0.0..=0.995).text("発光しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 0.0..=0.995).text("発光しきい値"));
             changed |= threshold.changed();
             threshold.lab_hover_tip("どの明るさから発光源として拾うかです。低いほど広く光ります。");
             let radius = ui.add(
-                egui::Slider::new(&mut params.radius_px, 0.0..=180.0)
+                PanelSlider::new(&mut params.radius_px, 0.0..=180.0)
                     .text("光の半径")
                     .suffix("px"),
             );
             changed |= radius.changed();
             radius.lab_hover_tip("色付きの光をどれだけ周囲へ広げるかです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=2.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=2.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("発光を元画像へ重ねる強さです。");
             let dodge =
-                ui.add(egui::Slider::new(&mut params.dodge_amount, 0.0..=1.0).text("覆い焼き量"));
+                ui.add(PanelSlider::new(&mut params.dodge_amount, 0.0..=1.0).text("覆い焼き量"));
             changed |= dodge.changed();
             dodge.lab_hover_tip("0で柔らかいスクリーン寄り、1で強い覆い焼き寄りになります。");
             merge_rgb_color_response(
@@ -7921,7 +7909,7 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             let color_strength =
-                ui.add(egui::Slider::new(&mut params.color_strength, 0.0..=1.0).text("着色量"));
+                ui.add(PanelSlider::new(&mut params.color_strength, 0.0..=1.0).text("着色量"));
             changed |= color_strength.changed();
             color_strength.lab_hover_tip("元の明部色から、指定した光色へどれだけ寄せるかです。");
         }
@@ -7979,22 +7967,22 @@ pub(crate) fn draw_effect_params(
             );
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut params.threshold, 0.0..=0.98)
+                    PanelSlider::new(&mut params.threshold, 0.0..=0.98)
                         .text("明部しきい値")
                         .fixed_decimals(3),
                 )
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.length_px, 1.0..=360.0).text("光芒長"))
+                .add(PanelSlider::new(&mut params.length_px, 1.0..=360.0).text("光芒長"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.decay, 0.0..=1.0).text("減衰"))
+                .add(PanelSlider::new(&mut params.decay, 0.0..=1.0).text("減衰"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=3.0).text("強さ"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=3.0).text("強さ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.warm_tint, 0.0..=1.0).text("暖色"))
+                .add(PanelSlider::new(&mut params.warm_tint, 0.0..=1.0).text("暖色"))
                 .changed();
         }
         LocalEffect::LensFlare(params) => {
@@ -8056,25 +8044,25 @@ pub(crate) fn draw_effect_params(
                 &mut set_effect_position_handles_visible,
             );
             changed |= ui
-                .add(egui::Slider::new(&mut params.radius_px, 4.0..=420.0).text("範囲"))
+                .add(PanelSlider::new(&mut params.radius_px, 4.0..=420.0).text("範囲"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=3.0).text("強さ"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=3.0).text("強さ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.core_strength, 0.0..=2.0).text("コア"))
+                .add(PanelSlider::new(&mut params.core_strength, 0.0..=2.0).text("コア"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.halo_strength, 0.0..=2.0).text("ハロー"))
+                .add(PanelSlider::new(&mut params.halo_strength, 0.0..=2.0).text("ハロー"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.ghost_strength, 0.0..=2.0).text("ゴースト"))
+                .add(PanelSlider::new(&mut params.ghost_strength, 0.0..=2.0).text("ゴースト"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.streak_strength, 0.0..=2.0).text("光条"))
+                .add(PanelSlider::new(&mut params.streak_strength, 0.0..=2.0).text("光条"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.warm_tint, 0.0..=1.0).text("暖色"))
+                .add(PanelSlider::new(&mut params.warm_tint, 0.0..=1.0).text("暖色"))
                 .changed();
         }
         LocalEffect::AnamorphicFlare(params) => {
@@ -8133,7 +8121,7 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let threshold = ui.add(
-                egui::Slider::new(&mut params.threshold, 0.0..=0.98)
+                PanelSlider::new(&mut params.threshold, 0.0..=0.98)
                     .text("明部しきい値")
                     .fixed_decimals(3),
             );
@@ -8142,20 +8130,20 @@ pub(crate) fn draw_effect_params(
                 "どの明るさからフレアの発生源として拾うかです。低いほど広く反応します。",
             );
             let length = ui.add(
-                egui::Slider::new(&mut params.length_px, 1.0..=480.0)
+                PanelSlider::new(&mut params.length_px, 1.0..=480.0)
                     .text("長さ")
                     .suffix("px"),
             );
             changed |= length.changed();
             length.lab_hover_tip("水平ストリークをどれだけ長く伸ばすかです。");
             let thickness = ui.add(
-                egui::Slider::new(&mut params.thickness_px, 0.0..=48.0)
+                PanelSlider::new(&mut params.thickness_px, 0.0..=48.0)
                     .text("太さ")
                     .suffix("px"),
             );
             changed |= thickness.changed();
             thickness.lab_hover_tip("横光を上下方向にどれだけぼかして太くするかです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=3.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=3.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("横光を元画像へ重ねる強さです。");
             merge_rgb_color_response(
@@ -8171,7 +8159,7 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             let color_strength =
-                ui.add(egui::Slider::new(&mut params.color_strength, 0.0..=1.0).text("着色量"));
+                ui.add(PanelSlider::new(&mut params.color_strength, 0.0..=1.0).text("着色量"));
             changed |= color_strength.changed();
             color_strength.lab_hover_tip("元の明部色から指定したフレア色へどれだけ寄せるかです。");
         }
@@ -8266,35 +8254,35 @@ pub(crate) fn draw_effect_params(
                 &mut start_rgb_pick,
                 &mut cancel_rgb_pick,
             );
-            let radius = ui.add(egui::Slider::new(&mut params.radius, 0.05..=1.6).text("範囲"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius, 0.05..=1.6).text("範囲"));
             changed |= radius.changed();
             radius.lab_hover_tip("光漏れが広がる範囲です。画像の対角線に対する比率です。");
             let intensity =
-                ui.add(egui::Slider::new(&mut params.intensity, 0.0..=2.0).text("明るさ"));
+                ui.add(PanelSlider::new(&mut params.intensity, 0.0..=2.0).text("明るさ"));
             changed |= intensity.changed();
             intensity.lab_hover_tip("光漏れ自体の明るさです。高いほど白く飛びやすくなります。");
-            let falloff = ui.add(egui::Slider::new(&mut params.falloff, 0.35..=6.0).text("減衰"));
+            let falloff = ui.add(PanelSlider::new(&mut params.falloff, 0.35..=6.0).text("減衰"));
             changed |= falloff.changed();
             falloff.lab_hover_tip("中心から離れたときの弱まり方です。低いほど広く残ります。");
-            let haze = ui.add(egui::Slider::new(&mut params.haze, 0.0..=1.0).text("ヘイズ"));
+            let haze = ui.add(PanelSlider::new(&mut params.haze, 0.0..=1.0).text("ヘイズ"));
             changed |= haze.changed();
             haze.lab_hover_tip("広い薄いかぶり光を足す量です。");
             let streak =
-                ui.add(egui::Slider::new(&mut params.streak_strength, 0.0..=1.0).text("漏れ筋"));
+                ui.add(PanelSlider::new(&mut params.streak_strength, 0.0..=1.0).text("漏れ筋"));
             changed |= streak.changed();
             streak.lab_hover_tip("斜めのフィルム漏れ筋を足す量です。");
             let angle = ui.add(
-                egui::Slider::new(&mut params.streak_angle_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.streak_angle_degrees, -180.0..=180.0)
                     .text("筋角度")
                     .suffix("°"),
             );
             changed |= angle.changed();
             angle.lab_hover_tip("漏れ筋の向きです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からライトリーク結果へどれだけ近づけるかです。");
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("漏れ筋や細かな揺らぎの乱数です。");
             params.seed = seed.max(0) as u32;
@@ -8390,34 +8378,34 @@ pub(crate) fn draw_effect_params(
                 &mut start_rgb_pick,
                 &mut cancel_rgb_pick,
             );
-            let radius = ui.add(egui::Slider::new(&mut params.radius, 0.05..=1.6).text("範囲"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius, 0.05..=1.6).text("範囲"));
             changed |= radius.changed();
             radius.lab_hover_tip("逆光ヘイズが広がる範囲です。画像の対角線に対する比率です。");
-            let falloff = ui.add(egui::Slider::new(&mut params.falloff, 0.35..=5.0).text("減衰"));
+            let falloff = ui.add(PanelSlider::new(&mut params.falloff, 0.35..=5.0).text("減衰"));
             changed |= falloff.changed();
             falloff.lab_hover_tip("光源から離れたときの弱まり方です。低いほど広く残ります。");
-            let haze = ui.add(egui::Slider::new(&mut params.haze, 0.0..=1.0).text("ヘイズ"));
+            let haze = ui.add(PanelSlider::new(&mut params.haze, 0.0..=1.0).text("ヘイズ"));
             changed |= haze.changed();
             haze.lab_hover_tip("薄い空気かぶりを足す量です。");
-            let glow = ui.add(egui::Slider::new(&mut params.glow, 0.0..=2.0).text("グロー"));
+            let glow = ui.add(PanelSlider::new(&mut params.glow, 0.0..=2.0).text("グロー"));
             changed |= glow.changed();
             glow.lab_hover_tip("明るい部分を中心にスクリーン合成で発光感を足す量です。");
             let shadow_lift =
-                ui.add(egui::Slider::new(&mut params.shadow_lift, 0.0..=1.0).text("影持ち上げ"));
+                ui.add(PanelSlider::new(&mut params.shadow_lift, 0.0..=1.0).text("影持ち上げ"));
             changed |= shadow_lift.changed();
             shadow_lift
                 .lab_hover_tip("暗部を光色で持ち上げ、逆光で黒つぶれしすぎないようにします。");
             let contrast = ui.add(
-                egui::Slider::new(&mut params.contrast_fade, 0.0..=1.0).text("コントラスト低下"),
+                PanelSlider::new(&mut params.contrast_fade, 0.0..=1.0).text("コントラスト低下"),
             );
             changed |= contrast.changed();
             contrast.lab_hover_tip("光源付近のコントラストを少し浅くして、空気感を出します。");
             let saturation =
-                ui.add(egui::Slider::new(&mut params.saturation_fade, 0.0..=1.0).text("彩度低下"));
+                ui.add(PanelSlider::new(&mut params.saturation_fade, 0.0..=1.0).text("彩度低下"));
             changed |= saturation.changed();
             saturation
                 .lab_hover_tip("光源付近の彩度を少し落として、もやの中にある見た目へ寄せます。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から逆光ヘイズ結果へどれだけ近づけるかです。");
         }
@@ -8501,25 +8489,24 @@ pub(crate) fn draw_effect_params(
                 }
             });
             let scale =
-                ui.add(egui::Slider::new(&mut params.scale_px, 8.0..=640.0).text("スケール"));
+                ui.add(PanelSlider::new(&mut params.scale_px, 8.0..=640.0).text("スケール"));
             changed |= scale.changed();
             scale.lab_hover_tip("ノイズの大きさです。大きいほど広くなだらかな霧になります。");
-            let detail = ui.add(egui::Slider::new(&mut params.detail, 0.0..=1.0).text("細部"));
+            let detail = ui.add(PanelSlider::new(&mut params.detail, 0.0..=1.0).text("細部"));
             changed |= detail.changed();
             detail.lab_hover_tip("細かい揺らぎを足します。雲では高め、薄霧では低めが向きます。");
-            let density = ui.add(egui::Slider::new(&mut params.density, 0.0..=1.0).text("密度"));
+            let density = ui.add(PanelSlider::new(&mut params.density, 0.0..=1.0).text("密度"));
             changed |= density.changed();
             density.lab_hover_tip("霧や雲が画面を覆う量です。");
             let contrast =
-                ui.add(egui::Slider::new(&mut params.contrast, 0.0..=1.0).text("コントラスト"));
+                ui.add(PanelSlider::new(&mut params.contrast, 0.0..=1.0).text("コントラスト"));
             changed |= contrast.changed();
             contrast.lab_hover_tip("雲の濃淡差です。霧では低めにすると自然です。");
             let height_fade =
-                ui.add(egui::Slider::new(&mut params.height_fade, -1.0..=1.0).text("上下フェード"));
+                ui.add(PanelSlider::new(&mut params.height_fade, -1.0..=1.0).text("上下フェード"));
             changed |= height_fade.changed();
             height_fade.lab_hover_tip("正の値で上側、負の値で下側に霧や雲を寄せます。");
-            let opacity =
-                ui.add(egui::Slider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
+            let opacity = ui.add(PanelSlider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
             changed |= opacity.changed();
             opacity.lab_hover_tip("元画像から霧/雲の色へどれだけ近づけるかです。");
             merge_rgb_color_response(
@@ -8535,7 +8522,7 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("霧や雲のパターンを変えます。");
             params.seed = seed.max(0) as u32;
@@ -8604,35 +8591,34 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let scale = ui.add(
-                egui::Slider::new(&mut params.scale_px, 8.0..=240.0)
+                PanelSlider::new(&mut params.scale_px, 8.0..=240.0)
                     .text("スケール")
                     .suffix("px"),
             );
             changed |= scale.changed();
             scale.lab_hover_tip("光網の大きさです。小さいほど細かい波紋になります。");
-            let intensity =
-                ui.add(egui::Slider::new(&mut params.intensity, 0.0..=2.0).text("光量"));
+            let intensity = ui.add(PanelSlider::new(&mut params.intensity, 0.0..=2.0).text("光量"));
             changed |= intensity.changed();
             intensity.lab_hover_tip("光網の明るさです。暗い場所ほど効果が見えやすくなります。");
             let contrast =
-                ui.add(egui::Slider::new(&mut params.contrast, 0.0..=1.0).text("網のコントラスト"));
+                ui.add(PanelSlider::new(&mut params.contrast, 0.0..=1.0).text("網のコントラスト"));
             changed |= contrast.changed();
             contrast.lab_hover_tip("光網の線をどれだけ細く強く出すかです。");
-            let tint = ui.add(egui::Slider::new(&mut params.tint, 0.0..=1.0).text("水色"));
+            let tint = ui.add(PanelSlider::new(&mut params.tint, 0.0..=1.0).text("水色"));
             changed |= tint.changed();
             tint.lab_hover_tip("光を白から水色へ寄せる量です。");
-            let depth = ui.add(egui::Slider::new(&mut params.depth, 0.0..=1.0).text("陰影"));
+            let depth = ui.add(PanelSlider::new(&mut params.depth, 0.0..=1.0).text("陰影"));
             changed |= depth.changed();
             depth.lab_hover_tip("光網の隙間を少し暗くして、水中の奥行きを足します。");
-            let phase = ui.add(egui::Slider::new(&mut params.phase, 0.0..=1.0).text("位相"));
+            let phase = ui.add(PanelSlider::new(&mut params.phase, 0.0..=1.0).text("位相"));
             changed |= phase.changed();
             phase.lab_hover_tip("光網の揺らぎ位置を変えます。静止画では模様違いとして使えます。");
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("光網パターンの乱数を変えます。");
             params.seed = seed.max(0) as u32;
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から水中コースティクス結果へどれだけ近づけるかです。");
         }
@@ -8714,32 +8700,31 @@ pub(crate) fn draw_effect_params(
                     .selectable_value(&mut params.mode, ParticleOverlayMode::Petals, "花びら")
                     .changed();
             });
-            let density = ui.add(egui::Slider::new(&mut params.density, 0.0..=1.0).text("密度"));
+            let density = ui.add(PanelSlider::new(&mut params.density, 0.0..=1.0).text("密度"));
             changed |= density.changed();
             density.lab_hover_tip("粒子の間隔です。高いほど画面内の粒子が増えます。");
             let size = ui.add(
-                egui::Slider::new(&mut params.size_px, 0.5..=24.0)
+                PanelSlider::new(&mut params.size_px, 0.5..=24.0)
                     .text("サイズ")
                     .suffix("px"),
             );
             changed |= size.changed();
             size.lab_hover_tip("雨筋の太さ、雪や花びらの大きさです。");
             let length = ui.add(
-                egui::Slider::new(&mut params.length_px, 0.0..=160.0)
+                PanelSlider::new(&mut params.length_px, 0.0..=160.0)
                     .text("長さ")
                     .suffix("px"),
             );
             changed |= length.changed();
             length.lab_hover_tip("雨筋の長さです。雪や花びらでは配置セルの向きだけに影響します。");
             let angle = ui.add(
-                egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                     .text("角度")
                     .suffix("°"),
             );
             changed |= angle.changed();
             angle.lab_hover_tip("粒子が落ちる方向です。90°で真下方向になります。");
-            let opacity =
-                ui.add(egui::Slider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
+            let opacity = ui.add(PanelSlider::new(&mut params.opacity, 0.0..=1.0).text("不透明度"));
             changed |= opacity.changed();
             opacity.lab_hover_tip("粒子自体の濃さです。");
             merge_rgb_color_response(
@@ -8755,11 +8740,11 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("粒子の配置を変えます。");
             params.seed = seed.max(0) as u32;
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から粒子オーバーレイ結果へどれだけ近づけるかです。");
         }
@@ -8839,29 +8824,28 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let bands =
-                ui.add(egui::Slider::new(&mut params.band_count, 1.0..=12.0).text("カーテン数"));
+                ui.add(PanelSlider::new(&mut params.band_count, 1.0..=12.0).text("カーテン数"));
             changed |= bands.changed();
             bands.lab_hover_tip("横方向に並ぶ光の帯の数です。");
             let scale = ui.add(
-                egui::Slider::new(&mut params.scale_px, 24.0..=480.0)
+                PanelSlider::new(&mut params.scale_px, 24.0..=480.0)
                     .text("幅")
                     .suffix("px"),
             );
             changed |= scale.changed();
             scale.lab_hover_tip("光の帯と揺らぎの大きさです。大きいほどゆったりします。");
-            let height = ui.add(egui::Slider::new(&mut params.height, 0.08..=1.0).text("高さ"));
+            let height = ui.add(PanelSlider::new(&mut params.height, 0.08..=1.0).text("高さ"));
             changed |= height.changed();
             height.lab_hover_tip("上側からどこまで光を伸ばすかです。");
-            let waviness =
-                ui.add(egui::Slider::new(&mut params.waviness, 0.0..=1.0).text("揺らぎ"));
+            let waviness = ui.add(PanelSlider::new(&mut params.waviness, 0.0..=1.0).text("揺らぎ"));
             changed |= waviness.changed();
             waviness.lab_hover_tip("光の帯をどれだけ波打たせるかです。");
             let softness =
-                ui.add(egui::Slider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
+                ui.add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
             changed |= softness.changed();
             softness.lab_hover_tip("帯の境界と縦方向フェードを柔らかくします。");
             let brightness =
-                ui.add(egui::Slider::new(&mut params.brightness, 0.0..=2.0).text("明るさ"));
+                ui.add(PanelSlider::new(&mut params.brightness, 0.0..=2.0).text("明るさ"));
             changed |= brightness.changed();
             brightness.lab_hover_tip("オーロラの発光量です。暗い背景ほど見えやすくなります。");
             merge_rgb_color_response(
@@ -8888,15 +8872,15 @@ pub(crate) fn draw_effect_params(
                 &mut start_rgb_pick,
                 &mut cancel_rgb_pick,
             );
-            let phase = ui.add(egui::Slider::new(&mut params.phase, 0.0..=1.0).text("位相"));
+            let phase = ui.add(PanelSlider::new(&mut params.phase, 0.0..=1.0).text("位相"));
             changed |= phase.changed();
             phase.lab_hover_tip("光の揺らぎ位置を変えます。静止画では模様違いとして使えます。");
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("光カーテンの乱数を変えます。");
             params.seed = seed.max(0) as u32;
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からオーロラ合成結果へどれだけ近づけるかです。");
         }
@@ -8967,22 +8951,21 @@ pub(crate) fn draw_effect_params(
                 effect_position_handles_visible,
                 &mut set_effect_position_handles_visible,
             );
-            let radius = ui.add(egui::Slider::new(&mut params.radius, 0.0..=1.0).text("半径"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius, 0.0..=1.0).text("半径"));
             changed |= radius.changed();
             radius.lab_hover_tip("明るい中心部の大きさです。");
-            let feather =
-                ui.add(egui::Slider::new(&mut params.feather, 0.001..=1.0).text("ぼかし"));
+            let feather = ui.add(PanelSlider::new(&mut params.feather, 0.001..=1.0).text("ぼかし"));
             changed |= feather.changed();
             feather.lab_hover_tip("中心から外側へのなだらかさです。");
-            let light = ui
-                .add(egui::Slider::new(&mut params.light_strength, -1.0..=2.0).text("中心明るさ"));
+            let light =
+                ui.add(PanelSlider::new(&mut params.light_strength, -1.0..=2.0).text("中心明るさ"));
             changed |= light.changed();
             light.lab_hover_tip("正の値で中心を明るく、負の値で中心を暗くします。");
             let shadow =
-                ui.add(egui::Slider::new(&mut params.shadow_strength, 0.0..=1.0).text("周辺影"));
+                ui.add(PanelSlider::new(&mut params.shadow_strength, 0.0..=1.0).text("周辺影"));
             changed |= shadow.changed();
             shadow.lab_hover_tip("スポット外側を暗く落とす強さです。");
-            let tint = ui.add(egui::Slider::new(&mut params.tint_strength, 0.0..=1.0).text("光色"));
+            let tint = ui.add(PanelSlider::new(&mut params.tint_strength, 0.0..=1.0).text("光色"));
             changed |= tint.changed();
             tint.lab_hover_tip("中心部へ指定色をどれだけ混ぜるかです。");
             merge_rgb_color_response(
@@ -9019,13 +9002,13 @@ pub(crate) fn draw_effect_params(
                 }
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, -1.0..=1.0).text("強さ"))
+                .add(PanelSlider::new(&mut params.strength, -1.0..=1.0).text("強さ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.radius, 0.0..=1.0).text("開始半径"))
+                .add(PanelSlider::new(&mut params.radius, 0.0..=1.0).text("開始半径"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.feather, 0.01..=1.0).text("ぼかし幅"))
+                .add(PanelSlider::new(&mut params.feather, 0.01..=1.0).text("ぼかし幅"))
                 .changed();
         }
         LocalEffect::FilmGrain(params) => {
@@ -9049,16 +9032,16 @@ pub(crate) fn draw_effect_params(
                 }
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.amount, 0.0..=1.0).text("量"))
+                .add(PanelSlider::new(&mut params.amount, 0.0..=1.0).text("量"))
                 .changed();
             let mut size = params.size_px as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut size, 1..=12).text("粒サイズ(px)"))
+                .add(PanelSlider::new(&mut size, 1..=12).text("粒サイズ(px)"))
                 .changed();
             params.size_px = size.max(1) as u32;
             let mut seed = params.seed as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut seed, 0..=9999).text("seed"))
+                .add(PanelSlider::new(&mut seed, 0..=9999).text("seed"))
                 .changed();
             params.seed = seed.max(0) as u32;
         }
@@ -9094,7 +9077,7 @@ pub(crate) fn draw_effect_params(
                 }
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.amount, 0.0..=1.0).text("量"))
+                .add(PanelSlider::new(&mut params.amount, 0.0..=1.0).text("量"))
                 .changed();
             let previous_distribution = params.distribution;
             ui.label("分布");
@@ -9120,7 +9103,7 @@ pub(crate) fn draw_effect_params(
             changed |= ui.checkbox(&mut params.monochrome, "単色ノイズ").changed();
             let mut seed = params.seed as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut seed, 0..=9999).text("seed"))
+                .add(PanelSlider::new(&mut seed, 0..=9999).text("seed"))
                 .changed();
             params.seed = seed.max(0) as u32;
         }
@@ -9137,7 +9120,7 @@ pub(crate) fn draw_effect_params(
                 }
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.offset_px, 0.0..=24.0).text("ずれ(px)"))
+                .add(PanelSlider::new(&mut params.offset_px, 0.0..=24.0).text("ずれ(px)"))
                 .changed();
         }
         LocalEffect::Anaglyph3d(params) => {
@@ -9237,7 +9220,7 @@ pub(crate) fn draw_effect_params(
                 activates_effect = true;
             }
             let disparity = ui.add(
-                egui::Slider::new(&mut params.disparity_px, 0.0..=96.0)
+                PanelSlider::new(&mut params.disparity_px, 0.0..=96.0)
                     .text("視差")
                     .suffix("px"),
             );
@@ -9246,7 +9229,7 @@ pub(crate) fn draw_effect_params(
             disparity
                 .lab_hover_tip("左右画像の総ずれ量です。大きいほど色分離と立体感が強くなります。");
             let angle = ui.add(
-                egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                     .text("方向")
                     .suffix("°"),
             );
@@ -9255,8 +9238,7 @@ pub(crate) fn draw_effect_params(
             angle.lab_hover_tip(
                 "視差をかける方向です。通常の3D風は0°、演出色ズレは斜めも使えます。",
             );
-            let luma_mix =
-                ui.add(egui::Slider::new(&mut params.luma_mix, 0.0..=1.0).text("明度化"));
+            let luma_mix = ui.add(PanelSlider::new(&mut params.luma_mix, 0.0..=1.0).text("明度化"));
             changed |= luma_mix.changed();
             activates_effect |= luma_mix.changed();
             luma_mix.lab_hover_tip(
@@ -9266,7 +9248,7 @@ pub(crate) fn draw_effect_params(
                 params.strength = 1.0;
                 changed = true;
             }
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からアナグリフ結果へ切り替える強さです。");
         }
@@ -9322,27 +9304,27 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let radius = ui.add(
-                egui::Slider::new(&mut params.radius_px, 1.0..=8.0)
+                PanelSlider::new(&mut params.radius_px, 1.0..=8.0)
                     .text("検出半径")
                     .suffix("px"),
             );
             changed |= radius.changed();
             radius.lab_hover_tip("周辺色と比較する距離です。太いフチには大きめが向きます。");
             let edge = ui.add(
-                egui::Slider::new(&mut params.edge_threshold, 0.0..=1.0).text("エッジしきい値"),
+                PanelSlider::new(&mut params.edge_threshold, 0.0..=1.0).text("エッジしきい値"),
             );
             changed |= edge.changed();
             edge.lab_hover_tip("どれだけ明暗差がある場所を色フチ候補にするかです。");
             let color = ui.add(
-                egui::Slider::new(&mut params.color_threshold, 0.0..=1.0).text("色フチしきい値"),
+                PanelSlider::new(&mut params.color_threshold, 0.0..=1.0).text("色フチしきい値"),
             );
             changed |= color.changed();
             color.lab_hover_tip("周辺より彩度がどれだけ高い場合に補正するかです。");
             let neutralize =
-                ui.add(egui::Slider::new(&mut params.neutralize, 0.0..=1.0).text("中和"));
+                ui.add(PanelSlider::new(&mut params.neutralize, 0.0..=1.0).text("中和"));
             changed |= neutralize.changed();
             neutralize.lab_hover_tip("検出した色フチをどれだけ無彩色へ寄せるかです。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から色フチ除去結果へどれだけ近づけるかです。");
         }
@@ -9409,32 +9391,32 @@ pub(crate) fn draw_effect_params(
             );
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut params.line_spacing_px, 2.0..=64.0)
+                    PanelSlider::new(&mut params.line_spacing_px, 2.0..=64.0)
                         .text("走査線間隔(px)"),
                 )
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.line_strength, 0.0..=1.0).text("走査線"))
+                .add(PanelSlider::new(&mut params.line_strength, 0.0..=1.0).text("走査線"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.jitter_px, 0.0..=48.0).text("行ずれ(px)"))
+                .add(PanelSlider::new(&mut params.jitter_px, 0.0..=48.0).text("行ずれ(px)"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.rgb_shift_px, 0.0..=24.0).text("RGBずれ(px)"))
+                .add(PanelSlider::new(&mut params.rgb_shift_px, 0.0..=24.0).text("RGBずれ(px)"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.block_strength, 0.0..=1.0).text("破損行"))
+                .add(PanelSlider::new(&mut params.block_strength, 0.0..=1.0).text("破損行"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.noise, 0.0..=1.0).text("ノイズ"))
+                .add(PanelSlider::new(&mut params.noise, 0.0..=1.0).text("ノイズ"))
                 .changed();
             let mut seed = params.seed as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut seed, 0..=9999).text("seed"))
+                .add(PanelSlider::new(&mut seed, 0..=9999).text("seed"))
                 .changed();
             params.seed = seed.max(0) as u32;
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
         }
         LocalEffect::Vhs(params) => {
@@ -9509,46 +9491,41 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             changed |= ui
-                .add(
-                    egui::Slider::new(&mut params.chroma_bleed_px, 0.0..=32.0).text("色にじみ(px)"),
-                )
+                .add(PanelSlider::new(&mut params.chroma_bleed_px, 0.0..=32.0).text("色にじみ(px)"))
+                .changed();
+            changed |= ui
+                .add(PanelSlider::new(&mut params.chroma_shift_px, -24.0..=24.0).text("色ずれ(px)"))
                 .changed();
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut params.chroma_shift_px, -24.0..=24.0).text("色ずれ(px)"),
-                )
-                .changed();
-            changed |= ui
-                .add(
-                    egui::Slider::new(&mut params.ghost_offset_px, 0.0..=64.0)
+                    PanelSlider::new(&mut params.ghost_offset_px, 0.0..=64.0)
                         .text("ゴースト距離(px)"),
                 )
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.ghost_strength, 0.0..=1.0).text("ゴースト"))
+                .add(PanelSlider::new(&mut params.ghost_strength, 0.0..=1.0).text("ゴースト"))
                 .changed();
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut params.tracking_strength, 0.0..=1.0)
-                        .text("トラッキング"),
+                    PanelSlider::new(&mut params.tracking_strength, 0.0..=1.0).text("トラッキング"),
                 )
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.scanline_strength, 0.0..=1.0).text("走査線"))
+                .add(PanelSlider::new(&mut params.scanline_strength, 0.0..=1.0).text("走査線"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.noise, 0.0..=1.0).text("ノイズ"))
+                .add(PanelSlider::new(&mut params.noise, 0.0..=1.0).text("ノイズ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.desaturation, 0.0..=1.0).text("退色"))
+                .add(PanelSlider::new(&mut params.desaturation, 0.0..=1.0).text("退色"))
                 .changed();
             let mut seed = params.seed as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut seed, 0..=9999).text("seed"))
+                .add(PanelSlider::new(&mut seed, 0..=9999).text("seed"))
                 .changed();
             params.seed = seed.max(0) as u32;
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
         }
         LocalEffect::DataMosh(params) => {
@@ -9627,7 +9604,7 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let block_size = ui.add(
-                egui::Slider::new(&mut params.block_size_px, 2.0..=128.0)
+                PanelSlider::new(&mut params.block_size_px, 2.0..=128.0)
                     .text("ブロック")
                     .suffix("px"),
             );
@@ -9636,55 +9613,55 @@ pub(crate) fn draw_effect_params(
                 "破損をまとめるブロックの大きさです。大きいほど粗い崩れになります。",
             );
             let displacement = ui.add(
-                egui::Slider::new(&mut params.displacement_px, 0.0..=128.0)
+                PanelSlider::new(&mut params.displacement_px, 0.0..=128.0)
                     .text("ずれ")
                     .suffix("px"),
             );
             changed |= displacement.changed();
             displacement.lab_hover_tip("ブロックが指定方向へ引きずられる距離です。");
             let direction = ui.add(
-                egui::Slider::new(&mut params.direction_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.direction_degrees, -180.0..=180.0)
                     .text("方向")
                     .suffix("°"),
             );
             changed |= direction.changed();
             direction.lab_hover_tip("ブロックずれとRGB分離の基準方向です。");
             let low =
-                ui.add(egui::Slider::new(&mut params.low_threshold, 0.0..=1.0).text("明るさ下限"));
+                ui.add(PanelSlider::new(&mut params.low_threshold, 0.0..=1.0).text("明るさ下限"));
             changed |= low.changed();
             low.lab_hover_tip(
                 "この明るさ以上を破損対象にします。上限より大きい場合は内部で入れ替えます。",
             );
             let high =
-                ui.add(egui::Slider::new(&mut params.high_threshold, 0.0..=1.0).text("明るさ上限"));
+                ui.add(PanelSlider::new(&mut params.high_threshold, 0.0..=1.0).text("明るさ上限"));
             changed |= high.changed();
             high.lab_hover_tip(
                 "この明るさ以下を破損対象にします。明部だけ、暗部だけの崩し分けに使えます。",
             );
-            let freeze = ui.add(egui::Slider::new(&mut params.freeze, 0.0..=1.0).text("フリーズ"));
+            let freeze = ui.add(PanelSlider::new(&mut params.freeze, 0.0..=1.0).text("フリーズ"));
             changed |= freeze.changed();
             freeze.lab_hover_tip(
                 "ブロック単位のずれが出る量です。上げるほど破損ブロックが増えます。",
             );
-            let smear = ui.add(egui::Slider::new(&mut params.smear, 0.0..=1.0).text("スメア"));
+            let smear = ui.add(PanelSlider::new(&mut params.smear, 0.0..=1.0).text("スメア"));
             changed |= smear.changed();
             smear.lab_hover_tip("ずれた方向へ色を引きずる量です。");
             let rgb = ui.add(
-                egui::Slider::new(&mut params.rgb_shift_px, 0.0..=32.0)
+                PanelSlider::new(&mut params.rgb_shift_px, 0.0..=32.0)
                     .text("RGBずれ")
                     .suffix("px"),
             );
             changed |= rgb.changed();
             rgb.lab_hover_tip("赤と青のチャンネルを逆方向へずらします。");
-            let noise = ui.add(egui::Slider::new(&mut params.noise, 0.0..=1.0).text("ノイズ"));
+            let noise = ui.add(PanelSlider::new(&mut params.noise, 0.0..=1.0).text("ノイズ"));
             changed |= noise.changed();
             noise.lab_hover_tip("デジタル破損らしい細かな色ノイズを足します。");
             let mut seed = params.seed as i32;
-            let seed_response = ui.add(egui::Slider::new(&mut seed, 0..=9999).text("seed"));
+            let seed_response = ui.add(PanelSlider::new(&mut seed, 0..=9999).text("seed"));
             changed |= seed_response.changed();
             seed_response.lab_hover_tip("破損パターンを切り替えます。");
             params.seed = seed.max(0) as u32;
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像からデータモッシュ結果へどれだけ近づけるかです。");
         }
@@ -9789,18 +9766,18 @@ pub(crate) fn draw_effect_params(
             changed |= params.order != previous_order;
 
             changed |= ui
-                .add(egui::Slider::new(&mut params.low_threshold, 0.0..=1.0).text("明るさ下限"))
+                .add(PanelSlider::new(&mut params.low_threshold, 0.0..=1.0).text("明るさ下限"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.high_threshold, 0.0..=1.0).text("明るさ上限"))
+                .add(PanelSlider::new(&mut params.high_threshold, 0.0..=1.0).text("明るさ上限"))
                 .changed();
             let mut max_segment = params.max_segment_px as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut max_segment, 2..=512).text("最大長(px)"))
+                .add(PanelSlider::new(&mut max_segment, 2..=512).text("最大長(px)"))
                 .changed();
             params.max_segment_px = max_segment.max(2) as u32;
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
         }
         LocalEffect::OldFilm(params) => {
@@ -9865,30 +9842,30 @@ pub(crate) fn draw_effect_params(
                     .weak(),
             );
             changed |= ui
-                .add(egui::Slider::new(&mut params.sepia, 0.0..=1.0).text("セピア"))
+                .add(PanelSlider::new(&mut params.sepia, 0.0..=1.0).text("セピア"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.fade, 0.0..=1.0).text("退色"))
+                .add(PanelSlider::new(&mut params.fade, 0.0..=1.0).text("退色"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.vignette, 0.0..=1.0).text("ビネット"))
+                .add(PanelSlider::new(&mut params.vignette, 0.0..=1.0).text("ビネット"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.grain, 0.0..=1.0).text("粒子"))
+                .add(PanelSlider::new(&mut params.grain, 0.0..=1.0).text("粒子"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.dust, 0.0..=1.0).text("ホコリ"))
+                .add(PanelSlider::new(&mut params.dust, 0.0..=1.0).text("ホコリ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.scratches, 0.0..=1.0).text("縦傷"))
+                .add(PanelSlider::new(&mut params.scratches, 0.0..=1.0).text("縦傷"))
                 .changed();
             let mut seed = params.seed as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut seed, 0..=9999).text("seed"))
+                .add(PanelSlider::new(&mut seed, 0..=9999).text("seed"))
                 .changed();
             params.seed = seed.max(0) as u32;
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
         }
         LocalEffect::Halftone(params) => {
@@ -9918,11 +9895,11 @@ pub(crate) fn draw_effect_params(
             );
             let mut cell = params.cell_px as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut cell, 2..=96).text("セル(px)"))
+                .add(PanelSlider::new(&mut cell, 2..=96).text("セル(px)"))
                 .changed();
             params.cell_px = cell.max(2) as u32;
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
         }
         LocalEffect::ScreenTone(params) => {
@@ -9996,22 +9973,22 @@ pub(crate) fn draw_effect_params(
                     .changed();
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.cell_px, 2.0..=128.0).text("セル(px)"))
+                .add(PanelSlider::new(&mut params.cell_px, 2.0..=128.0).text("セル(px)"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0).text("角度"))
+                .add(PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0).text("角度"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.density, 0.0..=1.0).text("濃度"))
+                .add(PanelSlider::new(&mut params.density, 0.0..=1.0).text("濃度"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.gradation, 0.0..=1.0).text("階調追従"))
+                .add(PanelSlider::new(&mut params.gradation, 0.0..=1.0).text("階調追従"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"))
+                .add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
         }
         LocalEffect::ColorHalftone(params) => {
@@ -10059,25 +10036,25 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             changed |= ui
-                .add(egui::Slider::new(&mut params.cell_px, 3.0..=160.0).text("セル(px)"))
+                .add(PanelSlider::new(&mut params.cell_px, 3.0..=160.0).text("セル(px)"))
                 .changed();
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut params.angle_offset_degrees, -180.0..=180.0)
+                    PanelSlider::new(&mut params.angle_offset_degrees, -180.0..=180.0)
                         .text("角度オフセット"),
                 )
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.dot_gain, -0.5..=0.5).text("ドット増減"))
+                .add(PanelSlider::new(&mut params.dot_gain, -0.5..=0.5).text("ドット増減"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.black_generation, 0.0..=1.0).text("黒版量"))
+                .add(PanelSlider::new(&mut params.black_generation, 0.0..=1.0).text("黒版量"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"))
+                .add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
         }
         LocalEffect::CmykPlateShift(params) => {
@@ -10136,35 +10113,35 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             let offset = ui.add(
-                egui::Slider::new(&mut params.offset_px, 0.0..=32.0)
+                PanelSlider::new(&mut params.offset_px, 0.0..=32.0)
                     .text("色版ずれ")
                     .suffix("px"),
             );
             changed |= offset.changed();
             offset.lab_hover_tip("シアン、マゼンタ、イエロー版をどれだけずらすかです。");
             let angle = ui.add(
-                egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                     .text("ずれ方向")
                     .suffix("°"),
             );
             changed |= angle.changed();
             angle.lab_hover_tip("シアン版がずれる方向です。ほかの色版は別方向へ散らします。");
             let black_offset = ui.add(
-                egui::Slider::new(&mut params.black_offset_px, -16.0..=16.0)
+                PanelSlider::new(&mut params.black_offset_px, -16.0..=16.0)
                     .text("黒版ずれ")
                     .suffix("px"),
             );
             changed |= black_offset.changed();
             black_offset.lab_hover_tip("黒版だけの追加ずれです。小さめにすると輪郭が締まります。");
             let black =
-                ui.add(egui::Slider::new(&mut params.black_generation, 0.0..=1.0).text("黒版量"));
+                ui.add(PanelSlider::new(&mut params.black_generation, 0.0..=1.0).text("黒版量"));
             changed |= black.changed();
             black.lab_hover_tip("暗部を黒版へどれだけ分担させるかです。");
             let gain =
-                ui.add(egui::Slider::new(&mut params.ink_gain, -0.35..=0.35).text("インク増減"));
+                ui.add(PanelSlider::new(&mut params.ink_gain, -0.35..=0.35).text("インク増減"));
             changed |= gain.changed();
             gain.lab_hover_tip("各版のインク量を増減します。正で濃く、負で淡くなります。");
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から版ズレ再合成結果へどれだけ近づけるかです。");
         }
@@ -10283,37 +10260,37 @@ pub(crate) fn draw_effect_params(
                 &mut cancel_rgb_pick,
             );
             changed |= ui
-                .add(egui::Slider::new(&mut params.ink_density, 0.0..=1.6).text("インク濃度"))
+                .add(PanelSlider::new(&mut params.ink_density, 0.0..=1.6).text("インク濃度"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.posterization, 0.0..=1.0).text("階調の荒さ"))
+                .add(PanelSlider::new(&mut params.posterization, 0.0..=1.0).text("階調の荒さ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.grain, 0.0..=1.0).text("粒状感"))
+                .add(PanelSlider::new(&mut params.grain, 0.0..=1.0).text("粒状感"))
                 .changed();
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut params.misregistration_px, 0.0..=32.0)
+                    PanelSlider::new(&mut params.misregistration_px, 0.0..=32.0)
                         .text("版ズレ")
                         .suffix("px"),
                 )
                 .changed();
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                    PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                         .text("ズレ方向")
                         .suffix("°"),
                 )
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.paper_texture, 0.0..=1.0).text("紙目"))
+                .add(PanelSlider::new(&mut params.paper_texture, 0.0..=1.0).text("紙目"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
             let mut seed = params.seed as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut seed, 0..=9999).text("seed"))
+                .add(PanelSlider::new(&mut seed, 0..=9999).text("seed"))
                 .changed();
             params.seed = seed.max(0) as u32;
         }
@@ -10419,42 +10396,42 @@ pub(crate) fn draw_effect_params(
             );
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut params.line_spacing_px, 2.0..=48.0)
+                    PanelSlider::new(&mut params.line_spacing_px, 2.0..=48.0)
                         .text("線間隔")
                         .suffix("px"),
                 )
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.line_width, 0.05..=1.0).text("線幅"))
+                .add(PanelSlider::new(&mut params.line_width, 0.05..=1.0).text("線幅"))
                 .changed();
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut params.angle_degrees, -180.0..=180.0)
+                    PanelSlider::new(&mut params.angle_degrees, -180.0..=180.0)
                         .text("線角度")
                         .suffix("°"),
                 )
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.crosshatch, 0.0..=1.0).text("クロス線"))
+                .add(PanelSlider::new(&mut params.crosshatch, 0.0..=1.0).text("クロス線"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.contour_strength, 0.0..=1.0).text("等高線"))
+                .add(PanelSlider::new(&mut params.contour_strength, 0.0..=1.0).text("等高線"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.tone_levels, 2.0..=16.0).text("階調数"))
+                .add(PanelSlider::new(&mut params.tone_levels, 2.0..=16.0).text("階調数"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.ink_density, 0.0..=1.8).text("インク濃度"))
+                .add(PanelSlider::new(&mut params.ink_density, 0.0..=1.8).text("インク濃度"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.paper_texture, 0.0..=1.0).text("紙目"))
+                .add(PanelSlider::new(&mut params.paper_texture, 0.0..=1.0).text("紙目"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
             let mut seed = params.seed as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut seed, 0..=9999).text("seed"))
+                .add(PanelSlider::new(&mut seed, 0..=9999).text("seed"))
                 .changed();
             params.seed = seed.max(0) as u32;
         }
@@ -10526,32 +10503,32 @@ pub(crate) fn draw_effect_params(
                 .weak(),
             );
             changed |= ui
-                .add(egui::Slider::new(&mut params.cell_px, 3.0..=96.0).text("網点セル(px)"))
+                .add(PanelSlider::new(&mut params.cell_px, 3.0..=96.0).text("網点セル(px)"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.dot_gain, -0.35..=0.45).text("ドット増減"))
+                .add(PanelSlider::new(&mut params.dot_gain, -0.35..=0.45).text("ドット増減"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.ink_bleed, 0.0..=1.0).text("インクにじみ"))
+                .add(PanelSlider::new(&mut params.ink_bleed, 0.0..=1.0).text("インクにじみ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.paper_age, 0.0..=1.0).text("紙の古さ"))
+                .add(PanelSlider::new(&mut params.paper_age, 0.0..=1.0).text("紙の古さ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.paper_texture, 0.0..=1.0).text("紙目"))
+                .add(PanelSlider::new(&mut params.paper_texture, 0.0..=1.0).text("紙目"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.contrast, -1.0..=1.0).text("印刷コントラスト"))
+                .add(PanelSlider::new(&mut params.contrast, -1.0..=1.0).text("印刷コントラスト"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.fade, 0.0..=1.0).text("退色"))
+                .add(PanelSlider::new(&mut params.fade, 0.0..=1.0).text("退色"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
             let mut seed = params.seed as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut seed, 0..=9999).text("seed"))
+                .add(PanelSlider::new(&mut seed, 0..=9999).text("seed"))
                 .changed();
             params.seed = seed.max(0) as u32;
         }
@@ -10626,23 +10603,23 @@ pub(crate) fn draw_effect_params(
                     .changed();
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.scale_px, 2.0..=96.0).text("スケール(px)"))
+                .add(PanelSlider::new(&mut params.scale_px, 2.0..=96.0).text("スケール(px)"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.depth, 0.0..=1.0).text("凹凸"))
+                .add(PanelSlider::new(&mut params.depth, 0.0..=1.0).text("凹凸"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.contrast, 0.0..=2.0).text("コントラスト"))
+                .add(PanelSlider::new(&mut params.contrast, 0.0..=2.0).text("コントラスト"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.warmth, -1.0..=1.0).text("紙色"))
+                .add(PanelSlider::new(&mut params.warmth, -1.0..=1.0).text("紙色"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強度"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強度"))
                 .changed();
             let mut seed = params.seed as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut seed, 0..=9999).text("seed"))
+                .add(PanelSlider::new(&mut seed, 0..=9999).text("seed"))
                 .changed();
             params.seed = seed.max(0) as u32;
         }
@@ -10707,7 +10684,7 @@ pub(crate) fn draw_effect_params(
             );
             let mut ray_count = params.ray_count as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut ray_count, 2..=12).text("光線本数"))
+                .add(PanelSlider::new(&mut ray_count, 2..=12).text("光線本数"))
                 .changed();
             if changed {
                 let mut normalized = ray_count.clamp(2, 12) as u32;
@@ -10717,21 +10694,21 @@ pub(crate) fn draw_effect_params(
                 params.ray_count = normalized.clamp(2, 12);
             }
             changed |= ui
-                .add(egui::Slider::new(&mut params.rotation_degrees, -180.0..=180.0).text("回転"))
+                .add(PanelSlider::new(&mut params.rotation_degrees, -180.0..=180.0).text("回転"))
                 .changed();
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut params.threshold, 0.90..=0.9999)
+                    PanelSlider::new(&mut params.threshold, 0.90..=0.9999)
                         .text("明部しきい値")
                         .fixed_decimals(4)
                         .smart_aim(false),
                 )
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.length_px, 1.0..=240.0).text("光線長"))
+                .add(PanelSlider::new(&mut params.length_px, 1.0..=240.0).text("光線長"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=3.0).text("強さ"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=3.0).text("強さ"))
                 .changed();
         }
         LocalEffect::DiffractionStarburst(params) => {
@@ -10799,34 +10776,34 @@ pub(crate) fn draw_effect_params(
             );
             let mut blade_count = params.blade_count as i32;
             changed |= ui
-                .add(egui::Slider::new(&mut blade_count, 3..=12).text("絞り羽根数"))
+                .add(PanelSlider::new(&mut blade_count, 3..=12).text("絞り羽根数"))
                 .changed();
             params.blade_count = blade_count.clamp(3, 12) as u32;
             changed |= ui
-                .add(egui::Slider::new(&mut params.rotation_degrees, -180.0..=180.0).text("回転"))
+                .add(PanelSlider::new(&mut params.rotation_degrees, -180.0..=180.0).text("回転"))
                 .changed();
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut params.threshold, 0.90..=0.9999)
+                    PanelSlider::new(&mut params.threshold, 0.90..=0.9999)
                         .text("明部しきい値")
                         .fixed_decimals(4)
                         .smart_aim(false),
                 )
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.length_px, 1.0..=360.0).text("光条長"))
+                .add(PanelSlider::new(&mut params.length_px, 1.0..=360.0).text("光条長"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.width_px, 0.4..=12.0).text("光条幅"))
+                .add(PanelSlider::new(&mut params.width_px, 0.4..=12.0).text("光条幅"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.halo_radius_px, 0.0..=96.0).text("点光源ハロー"))
+                .add(PanelSlider::new(&mut params.halo_radius_px, 0.0..=96.0).text("点光源ハロー"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.chromatic_shift, 0.0..=1.0).text("色ズレ"))
+                .add(PanelSlider::new(&mut params.chromatic_shift, 0.0..=1.0).text("色ズレ"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=3.0).text("強さ"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=3.0).text("強さ"))
                 .changed();
         }
         LocalEffect::EdgeSmooth(params) => {
@@ -10850,15 +10827,13 @@ pub(crate) fn draw_effect_params(
                 }
             });
             changed |= ui
-                .add(egui::Slider::new(&mut params.radius_px, 0.0..=8.0).text("半径"))
+                .add(PanelSlider::new(&mut params.radius_px, 0.0..=8.0).text("半径"))
                 .changed();
             changed |= ui
-                .add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"))
+                .add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"))
                 .changed();
             changed |= ui
-                .add(
-                    egui::Slider::new(&mut params.edge_threshold, 1.0..=120.0).text("境界しきい値"),
-                )
+                .add(PanelSlider::new(&mut params.edge_threshold, 1.0..=120.0).text("境界しきい値"))
                 .changed();
         }
         LocalEffect::Despeckle(params) => {
@@ -10896,18 +10871,18 @@ pub(crate) fn draw_effect_params(
                 .size(10.0)
                 .weak(),
             );
-            let radius = ui.add(egui::Slider::new(&mut params.radius_px, 1.0..=4.0).text("半径"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius_px, 1.0..=4.0).text("半径"));
             changed |= radius.changed();
             radius.lab_hover_tip(
                 "周囲を調べる範囲です。1px は白点・黒点、2px 以上は小さなゴミ向けです。",
             );
             let threshold =
-                ui.add(egui::Slider::new(&mut params.threshold, 1.0..=160.0).text("検出しきい値"));
+                ui.add(PanelSlider::new(&mut params.threshold, 1.0..=160.0).text("検出しきい値"));
             changed |= threshold.changed();
             threshold.lab_hover_tip(
                 "中心画素が周囲の中央値からどれだけ外れたら補修するかです。小さいほど多く補修します。",
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から補修後の色へどれだけ近づけるかです。");
         }
@@ -10943,12 +10918,12 @@ pub(crate) fn draw_effect_params(
                 .size(10.0)
                 .weak(),
             );
-            let radius = ui.add(egui::Slider::new(&mut params.radius_px, 0.0..=8.0).text("半径"));
+            let radius = ui.add(PanelSlider::new(&mut params.radius_px, 0.0..=8.0).text("半径"));
             changed |= radius.changed();
             radius.lab_hover_tip(
                 "中央値を取る範囲です。1pxは点ノイズ除去向け、大きい値は細部も消えやすくなります。",
             );
-            let strength = ui.add(egui::Slider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
+            let strength = ui.add(PanelSlider::new(&mut params.strength, 0.0..=1.0).text("強さ"));
             changed |= strength.changed();
             strength.lab_hover_tip("元画像から中央値処理後の色へどれだけ近づけるかです。");
         }
@@ -11028,3 +11003,6 @@ mod tests {
         assert!(!harness.ctx.global_style().visuals.dark_mode);
     }
 }
+
+#[cfg(test)]
+pub(crate) mod slider_test_fixtures;

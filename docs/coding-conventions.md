@@ -120,6 +120,32 @@
   スクロールの要否の検査にはならない。監査と残件は
   [docs/calculated-panel-height-audit.md](calculated-panel-height-audit.md)。
 
+### 補正パネルのスライダー
+
+補正パネル（カラー化・MangaJaNai・局所補正とマスク設定を含む）のスライダーは
+`crate::ui_helpers::PanelSlider` で描く。描画ファイルへ `egui::Slider` を直接追加しない。
+既存の ↩ ボタンは残し、同じ既定値を `.reset_to(...)` に渡す。つまみ・溝の
+ダブルクリックでも既定値へ戻り、数値欄のダブルクリックは数値の編集として扱う。
+個別の ↩ が無い欄には、ダブルクリックによるリセットを付けない。
+
+同部品は呼び出し位置とラベル（必要なら `.id_salt(...)`）から `make_persistent_id` で
+固定 id を作り、`UiBuilder::scope_id` で数値欄まで固定する。`push_id` だけでは親の
+自動カウンターが子 UI の unique id に混ざるため、前の説明行や ↩ の出入りで入力中の
+フォーカスを失う。繰り返し描く欄はラベルまたは明示の salt で区別し、値を id に含めない。
+数値の編集は既存の Slider に委ね、[§1.445](section445-stepped-slider-input.md) の
+即時反映・丸め途中の入力文字列の保持を引き継ぐ。確定待ちやフォーカスの取り直しで回避しない。
+
+`ime_focus::tests::panel_sliders_use_the_shared_numeric_editor_or_are_explicitly_exempt` が
+対象ファイルの raw Slider と import、および補正パネルから範囲外の旧バケツ入口を使うことを禁止する。
+例外は同ファイルの `RAW_PANEL_SLIDER_EXEMPTIONS` に場所・件数・理由を登録する。
+部品内部と、消しゴムなど補正パネルの外だけで使う従来入口は区別する。
+`panel_slider_all_adjustment_tabs_accept_each_character_with_preceding_ui_changes` と
+`panel_slider_all_local_effects_accept_each_character_with_preceding_ui_changes` は、実際の描画で
+部品が登録した全数値欄へ範囲に合う 3 桁以上を 1 字ずつ入力し、前の行の出入りを挟んでも
+値とフォーカスを保つことを検査する。生成位置との照合も行うため、新しい欄や分岐には描画ケースを足す。
+`panel_slider_knob_and_rail_double_click_reset_and_report_change`、
+`panel_slider_number_double_click_edits_without_reset` がリセットと数値編集の境界を検査する。
+
 ### IME 対応 (日本語入力) ⚠️ 重要
 設計・先行実機記録・移植検証は [IME 処理済みキーの計画](ime-process-keys-plan.md) を参照。
 TextEdit を含むダイアログで Enter / Escape を拾うときは **必ず専用ヘルパーを使う**こと。

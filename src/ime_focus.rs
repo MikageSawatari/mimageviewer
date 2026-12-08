@@ -1559,4 +1559,138 @@ mod tests {
             violations.join("\n")
         );
     }
+
+    struct RawPanelSliderExemption {
+        path: &'static str,
+        line_anchor: &'static str,
+        expected_occurrences: usize,
+        reason: &'static str,
+    }
+
+    const RAW_PANEL_SLIDER_EXEMPTIONS: &[RawPanelSliderExemption] = &[
+        RawPanelSliderExemption {
+            path: "src/ui_helpers.rs",
+            line_anchor: "new(tolerance, 0.0..=255.0)",
+            expected_occurrences: 1,
+            reason: "従来の塗りつぶし入口の許容値欄は対象外。補正パネルは draw_panel_bucket_source_controls を使用",
+        },
+        RawPanelSliderExemption {
+            path: "src/ui_helpers.rs",
+            line_anchor: "new(leak_stop, 0.0..=16.0)",
+            expected_occurrences: 1,
+            reason: "従来の塗りつぶし入口の漏れ止め欄は対象外。補正パネルは draw_panel_bucket_region_controls を使用",
+        },
+        RawPanelSliderExemption {
+            path: "src/ui_helpers.rs",
+            line_anchor: "new(outset, 0.0..=8.0)",
+            expected_occurrences: 1,
+            reason: "従来の塗りつぶし入口の拡張欄は対象外。補正パネルは draw_panel_bucket_region_controls を使用",
+        },
+        RawPanelSliderExemption {
+            path: "src/ui_helpers.rs",
+            line_anchor: "new(gap_tolerance, 0.0..=50.0)",
+            expected_occurrences: 1,
+            reason: "従来の塗りつぶし入口の隙間許容欄は対象外。補正パネルは draw_panel_bucket_region_controls を使用",
+        },
+        RawPanelSliderExemption {
+            path: "src/ui_helpers.rs",
+            line_anchor: "new(&mut slider_value, 0.0..=1.0)",
+            expected_occurrences: 1,
+            reason: "hover tip の位置を直接検証する低レベル slider test fixture",
+        },
+    ];
+
+    #[test]
+    fn panel_sliders_use_the_shared_numeric_editor_or_are_explicitly_exempt() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let mut exemption_matches = vec![0usize; RAW_PANEL_SLIDER_EXEMPTIONS.len()];
+        let mut violations = Vec::new();
+        for relative in [
+            "src/ui_adjustment_panel.rs",
+            "src/ui_sana_colorize.rs",
+            "src/ui_mangajanai.rs",
+            "src/local_adjust_effect_ui.rs",
+            "src/ui_helpers.rs",
+        ] {
+            let source = std::fs::read_to_string(manifest_dir.join(relative))
+                .expect("read panel source as UTF-8");
+            // Inspect complete use statements too: an alias must not hide a new
+            // raw slider from the constructor check below.
+            let mut import = String::new();
+            for (line_idx, line) in source.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or_default();
+                if relative == "src/ui_adjustment_panel.rs"
+                    && ["draw_bucket_source_controls", "draw_bucket_region_controls"]
+                        .iter()
+                        .any(|name| code.contains(name))
+                {
+                    violations.push(format!(
+                        "{relative}:{}: adjustment bucket controls must use draw_panel_bucket_*: {}",
+                        line_idx + 1,
+                        line.trim()
+                    ));
+                }
+                if code.trim_start().starts_with("use ") || !import.is_empty() {
+                    import.push_str(code);
+                    if code.contains(';') {
+                        if import
+                            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                            .any(|token| token == "Slider")
+                        {
+                            violations.push(format!(
+                                "{relative}:{}: raw Slider import: {}",
+                                line_idx + 1,
+                                import.trim()
+                            ));
+                        }
+                        import.clear();
+                    }
+                }
+                let compact: String = code.chars().filter(|ch| !ch.is_whitespace()).collect();
+                let is_raw_slider = compact.match_indices("Slider::new(").any(|(offset, _)| {
+                    offset == 0
+                        || !compact[..offset]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                });
+                if !is_raw_slider {
+                    continue;
+                }
+                let matches: Vec<usize> = RAW_PANEL_SLIDER_EXEMPTIONS
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, exemption)| {
+                        (exemption.path == relative
+                            && line.contains(exemption.line_anchor)
+                            && !exemption.reason.trim().is_empty())
+                        .then_some(idx)
+                    })
+                    .collect();
+                match matches.as_slice() {
+                    [idx] => exemption_matches[*idx] += 1,
+                    [] => violations.push(format!("{relative}:{}: {}", line_idx + 1, line.trim())),
+                    _ => violations.push(format!(
+                        "{relative}:{}: multiple raw Slider exemptions: {}",
+                        line_idx + 1,
+                        line.trim()
+                    )),
+                }
+            }
+        }
+        for (idx, exemption) in RAW_PANEL_SLIDER_EXEMPTIONS.iter().enumerate() {
+            assert_eq!(
+                exemption_matches[idx], exemption.expected_occurrences,
+                "raw panel Slider exemption no longer matches: {} / {} ({})",
+                exemption.path, exemption.line_anchor, exemption.reason
+            );
+        }
+        assert!(
+            violations.is_empty(),
+            "Panel numeric inputs must use crate::ui_helpers::PanelSlider. \
+             Raw Slider construction is owned by its component file; \
+             intentional exclusions need a counted, reasoned exemption:\n{}",
+            violations.join("\n")
+        );
+    }
 }
