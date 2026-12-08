@@ -505,121 +505,125 @@ fn tag_search_1022_measure() {
         "read_filtered_plan": plan,
     }));
 
-    for round in 1..=2 {
-        let label = format!("round{round}");
-        report.phase("tag_summaries", &label, || db.tag_summaries().len());
-        report.phase("sql_read_filtered_rows", &label, || {
-            let mut statement = conn
-                .prepare(&format!(
-                    "{READ_FILTERED_SQL} ORDER BY i.item_key, t.score DESC, t.tag ASC"
-                ))
-                .unwrap();
-            let mut rows = statement.query([]).unwrap();
-            let mut count = 0usize;
-            while let Some(row) = rows.next().unwrap() {
-                let _: String = row.get(0).unwrap();
-                let _: Option<String> = row.get(14).unwrap();
-                count += 1;
-            }
-            count
-        });
-        // 候補: しきい値未満の行は表示にも上限の消費にも関わらないので JOIN 条件で落とせる。
-        report.phase("sql_score_pushdown_rows", &label, || {
-            let sql = READ_FILTERED_SQL.replace(
-                "ON t.item_key = i.item_key",
-                "ON t.item_key = i.item_key AND t.score >= 0.35",
-            );
-            let mut statement = conn
-                .prepare(&format!(
-                    "{sql} ORDER BY i.item_key, t.score DESC, t.tag ASC"
-                ))
-                .unwrap();
-            let mut rows = statement.query([]).unwrap();
-            let mut count = 0usize;
-            while let Some(row) = rows.next().unwrap() {
-                let _: String = row.get(0).unwrap();
-                let _: Option<String> = row.get(14).unwrap();
-                count += 1;
-            }
-            count
-        });
-        report.phase(
-            "sql_tag_index_candidates",
-            &format!("{label} long_hair"),
-            || {
-                conn.query_row(
-                    "SELECT COUNT(DISTINCT item_key) FROM auto_item_tags
+    if !env_flag("MIV_1022_SKIP_EARLY") {
+        for round in 1..=2 {
+            let label = format!("round{round}");
+            report.phase("tag_summaries", &label, || db.tag_summaries().len());
+            report.phase("sql_read_filtered_rows", &label, || {
+                let mut statement = conn
+                    .prepare(&format!(
+                        "{READ_FILTERED_SQL} ORDER BY i.item_key, t.score DESC, t.tag ASC"
+                    ))
+                    .unwrap();
+                let mut rows = statement.query([]).unwrap();
+                let mut count = 0usize;
+                while let Some(row) = rows.next().unwrap() {
+                    let _: String = row.get(0).unwrap();
+                    let _: Option<String> = row.get(14).unwrap();
+                    count += 1;
+                }
+                count
+            });
+            // 候補: しきい値未満の行は表示にも上限の消費にも関わらないので JOIN 条件で落とせる。
+            report.phase("sql_score_pushdown_rows", &label, || {
+                let sql = READ_FILTERED_SQL.replace(
+                    "ON t.item_key = i.item_key",
+                    "ON t.item_key = i.item_key AND t.score >= 0.35",
+                );
+                let mut statement = conn
+                    .prepare(&format!(
+                        "{sql} ORDER BY i.item_key, t.score DESC, t.tag ASC"
+                    ))
+                    .unwrap();
+                let mut rows = statement.query([]).unwrap();
+                let mut count = 0usize;
+                while let Some(row) = rows.next().unwrap() {
+                    let _: String = row.get(0).unwrap();
+                    let _: Option<String> = row.get(14).unwrap();
+                    count += 1;
+                }
+                count
+            });
+            report.phase(
+                "sql_tag_index_candidates",
+                &format!("{label} long_hair"),
+                || {
+                    conn.query_row(
+                        "SELECT COUNT(DISTINCT item_key) FROM auto_item_tags
                  WHERE tag = 'long_hair' AND score >= 0.35",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
-                .unwrap()
-            },
-        );
-        report.phase("sql_distinct_tags_skip_scan", &label, || {
-            conn.prepare(
-                "WITH RECURSIVE t(tag) AS (
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap()
+                },
+            );
+            report.phase("sql_distinct_tags_skip_scan", &label, || {
+                conn.prepare(
+                    "WITH RECURSIVE t(tag) AS (
                    SELECT MIN(tag) FROM auto_item_tags
                    UNION ALL
                    SELECT (SELECT MIN(tag) FROM auto_item_tags WHERE tag > t.tag)
                    FROM t WHERE t.tag IS NOT NULL)
                  SELECT COUNT(tag) FROM t",
-            )
-            .unwrap()
-            .query_row([], |row| row.get::<_, i64>(0))
-            .unwrap()
-        });
-        let popular = report.phase("popular_tag_counts", &label, || {
-            crate::auto_tags::popular_tag_counts(conn, &context, TAG_VIEW_POPULAR_LIMIT).unwrap()
-        });
-        if round == 1 {
-            let top: Vec<_> = popular
-                .iter()
-                .take(5)
-                .map(|c| format!("{}={}", c.tag, c.count))
-                .collect();
-            report.record(serde_json::json!({"db": report.db, "phase": "popular_top", "top": top}));
-        }
-    }
-
-    for prefix in ["l", "long_h", "長"] {
-        report.phase("tag_counts_prefix_suggest", prefix, || {
-            crate::auto_tags::tag_counts(conn, &context, Some(prefix), 200)
-                .unwrap()
-                .len()
-        });
-    }
-
-    for query in QUERIES {
-        let requests = term_requests(query);
-        let matched = report.phase("match_terms_with_kinds", query, || {
-            crate::auto_tags::match_terms_with_kinds(conn, &requests, &context)
-                .unwrap()
-                .iter()
-                .map(|t| t.items.len())
-                .collect::<Vec<_>>()
-        });
-        report.record(serde_json::json!({
-            "db": report.db, "phase": "match_counts", "label": query, "per_request": matched,
-        }));
-        for sort in [TagViewSort::PathOrder, TagViewSort::AppliedAtDesc] {
-            let label = format!("{query} {sort:?}");
-            let rows = report.phase("select_tag_view_matches", &label, || {
-                select_tag_view_matches_with_context(
-                    &db,
-                    query,
-                    sort,
-                    TAG_VIEW_RESULT_LIMIT + 1,
-                    Some(&context),
                 )
-                .len()
+                .unwrap()
+                .query_row([], |row| row.get::<_, i64>(0))
+                .unwrap()
+            });
+            let popular = report.phase("popular_tag_counts", &label, || {
+                crate::auto_tags::popular_tag_counts(conn, &context, TAG_VIEW_POPULAR_LIMIT)
+                    .unwrap()
+            });
+            if round == 1 {
+                let top: Vec<_> = popular
+                    .iter()
+                    .take(5)
+                    .map(|c| format!("{}={}", c.tag, c.count))
+                    .collect();
+                report.record(
+                    serde_json::json!({"db": report.db, "phase": "popular_top", "top": top}),
+                );
+            }
+        }
+
+        for prefix in ["l", "long_h", "長"] {
+            report.phase("tag_counts_prefix_suggest", prefix, || {
+                crate::auto_tags::tag_counts(conn, &context, Some(prefix), 200)
+                    .unwrap()
+                    .len()
+            });
+        }
+
+        for query in QUERIES {
+            let requests = term_requests(query);
+            let matched = report.phase("match_terms_with_kinds", query, || {
+                crate::auto_tags::match_terms_with_kinds(conn, &requests, &context)
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.items.len())
+                    .collect::<Vec<_>>()
             });
             report.record(serde_json::json!({
-                "db": report.db, "phase": "select_rows", "label": label, "rows": rows,
+                "db": report.db, "phase": "match_counts", "label": query, "per_request": matched,
             }));
+            for sort in [TagViewSort::PathOrder, TagViewSort::AppliedAtDesc] {
+                let label = format!("{query} {sort:?}");
+                let rows = report.phase("select_tag_view_matches", &label, || {
+                    select_tag_view_matches_with_context(
+                        &db,
+                        query,
+                        sort,
+                        TAG_VIEW_RESULT_LIMIT + 1,
+                        Some(&context),
+                    )
+                    .len()
+                });
+                report.record(serde_json::json!({
+                    "db": report.db, "phase": "select_rows", "label": label, "rows": rows,
+                }));
+            }
         }
     }
-
     let visibility = crate::file_type_visibility::FileTypeVisibility::default();
     for query in [
         "",
