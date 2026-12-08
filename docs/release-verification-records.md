@@ -12,6 +12,23 @@
 
 ---
 
+## v5.16.0 (2026-12-09)
+
+- **対象**: §1.1023 (末尾から次のフォルダ・本へ進む)・§1.1022 (AI タグの検索の一覧の使い回しと入力途中の検索の停止)・§1.1021 (場所欄のメニューのサブメニューの行の説明)。
+- **配布ビルドの入力**: master `49987a57d` (版上げ `4564e8c52`・サイトマップ `5c9f1178d` の後、バックログの文書 §1.1029 の 2 commit だけ。製品のコードは `5c9f1178d` と同じ)。
+- **依存**: 今回も上げない (egui 0.38・PDFium 8193・Rust 1.100.1・mIV Sound の上流 v0.21.0 は見送り)。v5.15.0 から Cargo.lock は workspace の版番号だけ、vendor のソースは `vendor/egui` の `containers/tooltip.rs`・`response.rs` と `PATCHES.md` だけ (§1.1021)。VST3 host・Susie の変更なし (`-SkipVst3Bridge`)。
+- **panic.log**: 54 件 17 種すべて disposition あり (`check-panic-log.ps1` exit 0)。CI は緑。既知の問題は変更なし。
+- **自動テスト**: test-script 版の lib 全件 (`49987a57d`) は 24,300 件成功・121 件対象外 (1,169 秒)。実行中に §1.1029 の文書の commit が入ったため receipt は記録されなかったが、変わったのは文書だけなので結果は有効と判断した。配布ビルドの test-full (`49987a57d`) は通過して配布物の作成まで完了 (件数はターミナルの表示から流れて残っていない。途中の表示で 26,475 件中 25,264 件まで失敗なし)。版上げのとき、起動時の「重要な変更点」のスナップショット 2 枚を先に更新して目視した (v5.15.0 の漏れの再発なし)。
+- **ReleaseChecks (サブ PC 担当がターミナル パネルから実行)**: キット `relcheck-49987a57d-20261208-153628` (manifest `b44a14df…91c0`)、利用者の了承「夜間試験は今回はとめて、リリースを優先」(事前確認 1 回・本番 1 回・再試行なし。夜間試験のタスク `mIV Nightly S1` は利用者が無効にした)。**FAIL (exit 1)、利用者の判断で理由付きの FAIL として配布へ進めた** (利用者の言葉: 「理由付きで進める」)。
+  - 開始前の確認で、前面が管理者の PowerShell の窓 (利用者が夜間試験を止めたときの窓) で止めた。利用者が閉じた後、前面は Claude アプリ。負荷 19・8・14%。
+  - 事前確認 READY (RDP、1920×1200、DPI 96)。本番 run `release-checks-20261208-154640-14b737a9`: perf cached / uncached の raw pre_grid p95 が 0.342 / 0.350 ms (p50 0.183 / 0.188) で基準 0.3 ms を超えた。ほかの 7 ケース PASS。100 ms 超 0 件、unexplained 0 件。drawn <16 ms は従来どおり WARN のみ (RDP)。メイン PC の `Receive-ReleaseCheckResult.ps1` の照合でも同じ FAIL。
+  - 判断: v5.14.0 の記録で決めた比較の基準 (前の版のキット c651f3293 の 0.364 / 0.360 ms) と v5.15.0 (0.356 / 0.361 ms) より少し小さく、今回の版での悪化は無い。サブ PC の何が変わったかは引き続き未調査。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-09 01:56 完了): 単体exe・setup.exe・portable の exe は `signtool verify /pa` 成功。portable の各 PE も build-dist が署名と検証を実施、PE 依存の閉包 (vcrt-pe: portable 36 PE・installer 1 PE) と app icon の検査も通過。ProductVersion 5.16.0。SHA-256: `mimageviewer.exe` `806119fdca49d18e3ed18a9c80d0050dee34ce58344b3acd4f8a2aa24f07dae6` (651,587,160 bytes)、`mImageViewer_setup.exe` `e685d59b168c9499f3bfa352493dbe358f880f89ab445669423272fbd8444a7d` (286,603,120)、`mImageViewer_portable_v5.16.0.zip` `04889ce86c9d08214f7223e2e53b1bdfee5af89f8c81de5c83852f06808ad391` (340,616,147)、`mImageViewer_installer_v5.16.0.zip` `9fe026ffa769bcd82e178734ec779d78052301f75bc373f30c0eb756d984c940` (286,171,729)。
+- **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
+- **確認**: 利用者のインストーラ版の確認待ち。
+
+---
+
 ## v5.15.0 (2026-12-08)
 
 - **対象**: §1.999 (場所欄の階層ボタンと階層メニュー)・§1.1000 (「名前の一部を使う…」)・§1.1006 (上の帯の名前の表示 3 択)・§1.1015 (再頒布用 DirectML 1.15.4 の同梱と ONNX Runtime の利用状況の送信の停止)・§1.1004 (自動の縦横比の高速化)・§1.916 (4K の黒画面の短縮)・§1.984 / §1.1001 (動画アップスケールの失敗の詳細・MJPEG・同じ名前の作業フォルダ)・§1.1007 (パラパラ再生の書き出しダイアログを動かせる)・§1.1005 (RAR・7z・LZH の Ctrl+E の保存先と本棚の中への書き出しの拒否)・§1.418 (書庫のような名前のフォルダ)・§1.897 (ページ送りのキー)・§1.728 (大きさを変える角)。内部だけの変更は §1.988・§1.1010。
