@@ -1,6 +1,9 @@
 use super::*;
 use std::sync::mpsc::{self, Receiver, Sender};
 
+#[path = "idle_tests.rs"]
+mod ai_colorize_idle_tests;
+
 const FIXTURE_MODEL_ROOT: &str = "ai-colorize-test-models";
 
 #[derive(Clone, Copy)]
@@ -96,6 +99,7 @@ fn ai_colorize_session_loading_edges_wake_active_and_coalesced_subscribers() {
             }),
             None,
             Arc::new(AtomicUsize::new(0)),
+            SANA_SESSION_IDLE_RELEASE,
         )
         .unwrap();
         service.set_admission(accepting());
@@ -261,6 +265,14 @@ impl Harness {
     }
 
     fn with_admission(fail_load: bool, admission: Admission) -> Self {
+        Self::with_config(fail_load, admission, SANA_SESSION_IDLE_RELEASE)
+    }
+
+    fn with_idle_release(idle_release: Duration) -> Self {
+        Self::with_config(false, accepting(), idle_release)
+    }
+
+    fn with_config(fail_load: bool, admission: Admission, idle_release: Duration) -> Self {
         let (commands, rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         let activity = Arc::new(AtomicUsize::new(0));
@@ -272,6 +284,7 @@ impl Harness {
             }),
             None,
             Arc::clone(&activity),
+            idle_release,
         )
         .unwrap();
         service.set_admission(admission);
@@ -463,6 +476,7 @@ fn ai_colorize_executor_waiting_owns_the_shared_pre_tail_base() {
             }),
             None,
             Arc::new(AtomicUsize::new(0)),
+            SANA_SESSION_IDLE_RELEASE,
         )
         .unwrap(),
     );
@@ -526,6 +540,7 @@ fn ai_colorize_executor_disk_hit_applies_without_starting_inference() {
             }),
             Some(disk),
             Arc::new(AtomicUsize::new(0)),
+            SANA_SESSION_IDLE_RELEASE,
         )
         .unwrap(),
     );
@@ -656,7 +671,7 @@ fn ai_colorize_missing_install_later_loads_the_verified_pack_root() {
     h.expect(Event::Loaded(pack));
     h.expect(Event::Started(150));
     h.finish(&ticket);
-    h.service.set_sessions_wanted(false);
+    h.service.shutdown();
     h.expect(Event::Released);
 }
 
@@ -707,7 +722,7 @@ fn ai_colorize_pack_root_change_cancels_old_work_and_releases_before_loading_new
     h.expect(Event::Loaded(third_pack));
     h.expect(Event::Started(155));
     h.finish(&idle_replacement);
-    h.service.set_sessions_wanted(false);
+    h.service.shutdown();
     h.expect(Event::Released);
 }
 
@@ -879,26 +894,10 @@ fn sana_colorize_resume_before_cancel_boundary_does_not_reuse_old_ticket() {
 }
 
 #[test]
-fn sana_colorize_sessions_release_after_active_and_reload_on_next_request() {
-    let h = Harness::new(false);
-    let first = h.begin(60);
-    h.service.set_sessions_wanted(false);
-    assert!(!h.boundary()); // wanted=false does not cancel live work.
-    h.finish(&first);
-    h.expect(Event::Released);
-    h.service.set_sessions_wanted(true);
-    let second = h.submit(61, Priority::Display);
-    h.expect(loaded());
-    h.expect(Event::Started(61));
-    h.finish(&second);
-    h.service.set_sessions_wanted(false);
-    h.expect(Event::Released); // idle worker is woken to release immediately.
-}
-
-#[test]
 fn ai_colorize_export_lease_retains_sessions_before_submit_without_viewer() {
-    let h = Harness::new(false);
-    h.service.set_sessions_wanted(false);
+    // Every unprotected idle boundary would release immediately in this fixture.
+    // Keeping the same load across pages therefore proves the lease is effective.
+    let h = Harness::with_idle_release(Duration::ZERO);
     let lease = h.service.export_lease();
     let first = h.begin(130);
     h.finish(&first);
@@ -912,8 +911,7 @@ fn ai_colorize_export_lease_retains_sessions_before_submit_without_viewer() {
 
 #[test]
 fn ai_colorize_export_leases_release_only_after_last_guard_and_active_boundary() {
-    let h = Harness::new(false);
-    h.service.set_sessions_wanted(false);
+    let h = Harness::with_idle_release(Duration::ZERO);
     let first_lease = h.service.export_lease();
     let last_lease = h.service.export_lease();
     let first = h.begin(132);
@@ -929,7 +927,7 @@ fn ai_colorize_export_leases_release_only_after_last_guard_and_active_boundary()
 }
 
 #[test]
-fn ai_colorize_export_lease_return_preserves_viewer_wanted_sessions() {
+fn ai_colorize_export_lease_return_keeps_unexpired_idle_sessions() {
     let h = Harness::new(false);
     let lease = h.service.export_lease();
     let first = h.begin(134);
@@ -938,14 +936,13 @@ fn ai_colorize_export_lease_return_preserves_viewer_wanted_sessions() {
     let second = h.submit(135, Priority::Background);
     h.expect(Event::Started(135));
     h.finish(&second);
-    h.service.set_sessions_wanted(false);
+    h.service.shutdown();
     h.expect(Event::Released);
 }
 
 #[test]
 fn ai_colorize_export_lease_does_not_override_closed_or_changed_pack() {
     let h = Harness::new(false);
-    h.service.set_sessions_wanted(false);
     let _lease = h.service.export_lease();
     let first = h.begin(136);
     h.finish(&first);
@@ -1110,13 +1107,16 @@ fn ai_colorize_wait_admission_wakes_on_shutdown_while_checking() {
 }
 
 #[test]
-fn sana_colorize_closed_releases_sessions_even_when_wanted() {
+fn ai_colorize_closed_releases_sessions_before_idle_deadline() {
     let h = Harness::new(false);
     let first = h.begin(62);
     h.finish(&first);
     h.service
         .set_admission(Admission::Closed(ClosedReason::RemovalPending));
-    h.expect(Event::Released);
+    assert_eq!(
+        h.events.recv_timeout(Duration::from_secs(2)).unwrap(),
+        Event::Released
+    );
     assert!(matches!(
         h.submit(62, Priority::Display).state(),
         TicketState::Rejected(_)
@@ -1172,6 +1172,7 @@ fn sana_colorize_model_load_failure_fails_key_without_closing_admission() {
         Box::new(BrokenModel(loads.clone())),
         None,
         Arc::new(AtomicUsize::new(0)),
+        SANA_SESSION_IDLE_RELEASE,
     )
     .unwrap();
     service.set_admission(accepting());

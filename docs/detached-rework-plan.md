@@ -1464,6 +1464,18 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-08: AI 着色の保持期限を worker に集約 (§1.1020 段 E)
+
+- 利用者決定の固定 60 秒アイドル解放を、共有 service の worker が最後の推論終了・lease 数・admission だけで決める。
+  `src/app/sana_colorize.rs` の `sessions_wanted` と開閉からの導出、`src/app/viewer_context_registry.rs` の
+  `sana_colorize_parked_fullscreen_open`、対応する viewer context 監査 allowlist を削除した。
+- 全画面の状態を解放条件から外す所有境界の整理であり、detached の競合を隠す guard・時間窓・再試行は追加しない。
+  固定 60 秒は利用者が選んだモデル保持の仕様であり、viewport のタイミング調整には使わない。
+  `projected_viewer_session_open_for` 自体と、detached 述語、viewport の生成・退役、context の mount / swap、入力・終了経路は変更しない。
+  App 回帰は開閉・mount / park による service の参照・admission / revision と保持 ticket / 画素の同一性の不変を検査する。
+- 実装担当の判断: worker へ保持判断を集約して不要な開閉 query を削除する構造的な変更。§2 の 1〜8 の機構・禁止事項には変更を加えない。
+- 合意 (2026-12-08): 独立レビュー (GPT-6.1 Sol xhigh) が「全画面の観測をセッション寿命の判断から外し worker の所有境界へ集約する構造的な変更で、固定 60 秒は利用者指定の資源保持の仕様であり detached の競合を隠す時間窓ではない」に同意し ACCEPT。設計担当 (ClaudeCode) も同意する。
+
 ### 2026-12-08: AI 着色の共有サービス・取得画面・通常描画の所有 (§1.1020 段 B1+B2)
 
 - 状態: `fbbdf502e..2224062b5` の B1+B2 を実装担当がソース監査した記録。

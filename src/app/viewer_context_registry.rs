@@ -6210,18 +6210,6 @@ impl App {
         (epub, password)
     }
 
-    /// Read only existing AtRest payloads. Retiring contexts cannot request new display work.
-    pub(in crate::app) fn sana_colorize_parked_fullscreen_open(&self) -> bool {
-        self.viewer_contexts
-            .table
-            .slots
-            .values()
-            .any(|slot| match slot {
-                Slot::AtRest(bundle) => ContextRef::at_rest(bundle).fullscreen_idx().is_some(),
-                Slot::Retiring(_) => false,
-            })
-    }
-
     /// Every context except the one currently projected onto `App`. See `ContextTable::other_ids`.
     pub(in crate::app) fn other_viewer_context_ids(&self) -> Vec<ViewerContextId> {
         self.viewer_contexts.table.other_ids()

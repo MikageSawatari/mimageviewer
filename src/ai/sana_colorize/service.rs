@@ -18,6 +18,7 @@ use super::session::{SanaSessions, SessionLoadError};
 use super::tags::AiColorizeTags;
 
 const MEMORY_CAPACITY: usize = 64;
+const SANA_SESSION_IDLE_RELEASE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ClosedReason {
@@ -249,11 +250,19 @@ struct State {
     // MRU is the back. This is reuse storage, not a completion mailbox.
     memory: VecDeque<(AiColorizeKey, Arc<AiColorizeResult>)>,
     failed: HashMap<AiColorizeKey, String>,
-    sessions_wanted: bool,
     loading_sessions: bool,
     export_leases: usize,
     shutdown: bool,
     worker_exited: bool,
+    #[cfg(test)]
+    wait_observer: Option<std::sync::mpsc::Sender<WorkerWaitObservation>>,
+}
+
+#[cfg(test)]
+struct WorkerWaitObservation {
+    timeout: Option<Duration>,
+    idle_since: Option<Instant>,
+    revision: u64,
 }
 
 struct Shared {
@@ -341,6 +350,7 @@ impl SanaColorizeService {
             Box::new(DirectMlRunner { sessions: None }),
             Some(AiColorizeDiskCache::new(data_dir)),
             activity,
+            SANA_SESSION_IDLE_RELEASE,
         )
     }
 
@@ -348,6 +358,7 @@ impl SanaColorizeService {
         runner: Box<dyn SanaRunner>,
         disk: Option<AiColorizeDiskCache>,
         activity: Arc<AtomicUsize>,
+        idle_release: Duration,
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -359,11 +370,12 @@ impl SanaColorizeService {
                 active: None,
                 memory: VecDeque::new(),
                 failed: HashMap::new(),
-                sessions_wanted: true,
                 loading_sessions: false,
                 export_leases: 0,
                 shutdown: false,
                 worker_exited: false,
+                #[cfg(test)]
+                wait_observer: None,
             }),
             changed: Condvar::new(),
             disk,
@@ -377,7 +389,7 @@ impl SanaColorizeService {
                 // This outer guard outlives run's runner, sessions and activity
                 // lease on both normal return and unwind.
                 let _exit = WorkerExitGuard(Arc::clone(&worker));
-                run(worker, runner);
+                run(worker, runner, idle_release);
             })?;
         Ok(Self { shared })
     }
@@ -459,6 +471,8 @@ impl SanaColorizeService {
             .export_leases
             .checked_add(1)
             .expect("Sana export lease count exhausted");
+        drop(state);
+        self.shared.changed.notify_one();
         ExportLease {
             shared: Arc::clone(&self.shared),
         }
@@ -494,13 +508,6 @@ impl SanaColorizeService {
         publish_cancelled(slots, &effective);
         admission_event(&effective, revision.0, revision.1);
         self.shared.changed.notify_all();
-    }
-
-    pub(crate) fn set_sessions_wanted(&self, wanted: bool) {
-        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.sessions_wanted = wanted;
-        drop(state);
-        self.shared.changed.notify_one();
     }
 
     /// UI-safe best-effort lookup; never waits on a contended queue lock.
@@ -692,8 +699,13 @@ pub(crate) fn test_ticket_for_test(
         }
     }
     let service = Arc::new(
-        SanaColorizeService::with_runner(Box::new(IdleRunner), None, Arc::new(AtomicUsize::new(0)))
-            .expect("test worker"),
+        SanaColorizeService::with_runner(
+            Box::new(IdleRunner),
+            None,
+            Arc::new(AtomicUsize::new(0)),
+            SANA_SESSION_IDLE_RELEASE,
+        )
+        .expect("test worker"),
     );
     service.set_admission(Admission::Accepting(PathBuf::from(
         "ai-colorize-test-models",
@@ -760,6 +772,7 @@ pub(crate) fn gated_service_for_test() -> (
         }),
         None,
         Arc::new(AtomicUsize::new(0)),
+        SANA_SESSION_IDLE_RELEASE,
     )
     .expect("test worker");
     (Arc::new(service), entered_rx, resume)
@@ -948,21 +961,30 @@ fn diagnostic_stage(stage: JobStage, inferred: bool) {
     });
 }
 
-fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
+struct LoadedSessions {
+    model_dir: PathBuf,
+    idle_since: Instant,
+}
+
+fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Duration) {
     // This is the identity of the runner's current sessions, not a separate
     // desired path. The desired pack is owned solely by Accepting admission.
-    let mut loaded: Option<PathBuf> = None;
+    let mut loaded: Option<LoadedSessions> = None;
     loop {
         let (request, model_dir) = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if loaded.as_ref().is_some_and(|model_dir| {
-                    !(state.sessions_wanted || state.export_leases > 0)
+                if loaded.as_ref().is_some_and(|sessions| {
+                    state.shutdown
                         || match &state.admission {
-                            Admission::Accepting(current) => current != model_dir,
+                            Admission::Accepting(current) => current != &sessions.model_dir,
                             Admission::Closed(_) => true,
                             Admission::Suspended(_) => false,
                         }
+                        || (state.export_leases == 0
+                            && state.display.is_empty()
+                            && state.background.is_empty()
+                            && sessions.idle_since.elapsed() >= idle_release)
                 }) {
                     drop(state);
                     runner.release_sessions();
@@ -994,10 +1016,33 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
                     });
                     break (request, model_dir);
                 }
-                state = shared
-                    .changed
-                    .wait(state)
-                    .unwrap_or_else(|e| e.into_inner());
+                let timeout = (state.export_leases == 0)
+                    .then(|| {
+                        loaded.as_ref().map(|sessions| {
+                            idle_release.saturating_sub(sessions.idle_since.elapsed())
+                        })
+                    })
+                    .flatten();
+                #[cfg(test)]
+                if let Some(observer) = &state.wait_observer {
+                    let _ = observer.send(WorkerWaitObservation {
+                        timeout,
+                        idle_since: loaded.as_ref().map(|sessions| sessions.idle_since),
+                        revision: state.revision,
+                    });
+                }
+                state = if let Some(timeout) = timeout {
+                    shared
+                        .changed
+                        .wait_timeout(state, timeout)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0
+                } else {
+                    shared
+                        .changed
+                        .wait(state)
+                        .unwrap_or_else(|e| e.into_inner())
+                };
             }
         };
         let activity = crate::LocalAiActivityLease::new(Arc::clone(&shared.activity));
@@ -1049,7 +1094,14 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
                     ],
                 );
                 match load {
-                    Ok(()) => loaded = Some(model_dir),
+                    Ok(()) => {
+                        loaded = Some(LoadedSessions {
+                            model_dir,
+                            // Cancellation during setup may prevent a first infer.
+                            // Such an abandoned load still gets only one idle grace.
+                            idle_since: Instant::now(),
+                        })
+                    }
                     Err(SessionLoadError::DirectMlUnavailable(reason)) => {
                         crate::logger::log(format!(
                             "[AI colorize] DirectML session load failed: {reason}"
@@ -1068,6 +1120,10 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>) {
                 diagnostic_stage(JobStage::Inference, true);
                 let started = Instant::now();
                 let result = runner.infer(&request.input, request.tags, &mut check_cancel);
+                loaded
+                    .as_mut()
+                    .expect("inference requires loaded sessions")
+                    .idle_since = Instant::now();
                 inference_ms = started.elapsed().as_secs_f64() * 1000.0;
                 result
             }
