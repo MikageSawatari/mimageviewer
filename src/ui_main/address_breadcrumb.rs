@@ -1116,6 +1116,29 @@ impl MenuRowNavigation {
     }
 }
 
+/// Match Response::on_hover_text, including its AccessKit description/name policy.
+/// Only these menu rows opt out of the same-layer popup tooltip gate.
+fn menu_row_tooltip(response: &Response, text: &str) {
+    if response.ctx.has_accesskit_node(response.id) {
+        response.ctx.accesskit_node_builder(response.id, |node| {
+            if node.description().is_none() {
+                node.set_description(text);
+            }
+            if node.role() != egui::accesskit::Role::Label
+                && node.labelled_by().is_empty()
+                && node.label().is_none_or(str::is_empty)
+            {
+                node.set_label(text);
+            }
+        });
+    }
+    egui::Tooltip::for_enabled_in_popup(response).show(|ui| {
+        // Keep the same width and Label as Response::on_hover_text.
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.add(egui::Label::new(text));
+    });
+}
+
 fn draw_directory(
     ui: &mut Ui,
     dir: &Path,
@@ -1204,8 +1227,8 @@ fn draw_directory(
                             Some(selected),
                             entry.has_submenu,
                             row_height,
-                        )
-                        .on_hover_text(entry.path.to_string_lossy());
+                        );
+                        menu_row_tooltip(&response, &entry.path.to_string_lossy());
                         #[cfg(test)]
                         ui.ctx().data_mut(|data| {
                             data.insert_temp(
@@ -1367,8 +1390,8 @@ pub(crate) fn show(
                                 None,
                                 false,
                                 rows.row_height,
-                            )
-                            .on_hover_text(segment.path.to_string_lossy());
+                            );
+                            menu_row_tooltip(&response, &segment.path.to_string_lossy());
                             #[cfg(test)]
                             ui.ctx().data_mut(|data| {
                                 data.insert_temp(
@@ -3503,6 +3526,277 @@ mod tests {
             })
             .expect("show_rows must lay out the target row in this pass");
         h.ctx.read_response(id).expect("current row response")
+    }
+
+    fn tooltip_test_style(ctx: &egui::Context) {
+        ctx.global_style_mut(|style| {
+            style.interaction.tooltip_delay = 1.0;
+            style.interaction.tooltip_grace_time = 0.0;
+        });
+    }
+
+    fn tooltip_step_at<State>(h: &mut Harness<'_, State>, time: f64) {
+        // Harness defaults to 0.25 seconds per step (and one step per queued
+        // event). Use explicit RawInput.time for each single-event/empty step
+        // so sizing/hover settling cannot accidentally consume the delay.
+        h.input_mut().time = Some(time);
+        h.step();
+        assert!((h.ctx.input(|input| input.time) - time).abs() < 1e-6);
+    }
+
+    fn tooltip_hover_at<State>(h: &mut Harness<'_, State>, point: egui::Pos2) -> f64 {
+        let time = h.ctx.input(|input| input.time) + 0.01;
+        h.hover_at(point);
+        tooltip_step_at(h, time);
+        // A newly opened submenu must finish its invisible sizing pass too.
+        tooltip_step_at(h, time + 0.01);
+        tooltip_step_at(h, time + 0.02);
+        time
+    }
+
+    fn assert_tooltip_path_after_delay<State>(
+        h: &mut Harness<'_, State>,
+        hovered_at: f64,
+        path: &Path,
+    ) {
+        // Popup::show uses sizing_pass(!was_open_last_frame), and Area makes
+        // that pass invisible. The next pass lays out the measured tooltip;
+        // a third pass checks its final width/content, not is_tooltip_open().
+        for extra in [1.1, 1.11, 1.12] {
+            tooltip_step_at(h, hovered_at + extra);
+        }
+        assert!(h.query_by_label(path.to_string_lossy().as_ref()).is_some());
+    }
+
+    #[test]
+    fn breadcrumb_menu_folder_tooltip_waits_for_delay_with_submenu_open() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for truncated in [false, true] {
+            let (mut h, _tx) = menu_fixture(3, false);
+            tooltip_test_style(&h.ctx);
+            // Keep the hovered row outside the submenu's layer; narrow-window
+            // overlap/placement is covered by the existing geometry tests.
+            h.set_size(egui::vec2(1600.0, 400.0));
+            let name = if truncated {
+                "long folder name ".repeat(12).trim_end().to_owned()
+            } else {
+                "short".into()
+            };
+            let path = PathBuf::from("root").join(&name);
+            let listings = h.state_mut().listings.as_mut().unwrap();
+            let BreadcrumbListingState::Ready(root) =
+                &mut listings.by_dir.get_mut(Path::new("root")).unwrap().state
+            else {
+                panic!("ready fixture");
+            };
+            let previous_path = root.entries[0].path.clone();
+            root.entries[0].name = name.clone();
+            root.entries[0].path = path.clone();
+            let mut child = listings.by_dir.remove(&previous_path).unwrap();
+            let BreadcrumbListingState::Ready(ready) = &mut child.state else {
+                panic!("ready child fixture");
+            };
+            ready.entries[0].path = path.join("leaf.zip");
+            listings.by_dir.insert(path.clone(), child);
+            open_menu(&mut h);
+            let row = path_row(&h, &path);
+            let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+            let text_width = h.ctx.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(name.clone(), font, egui::Color32::WHITE)
+                    .size()
+                    .x
+            });
+            let available =
+                row.rect.width() - MENU_MARKER_WIDTH - ARROW_CELL_WIDTH - CELL_PADDING_X * 2.0;
+            assert_eq!(text_width > available, truncated);
+            let hovered_at = tooltip_hover_at(&mut h, row.rect.center());
+            tooltip_step_at(&mut h, hovered_at + 0.5);
+            assert!(
+                h.query_by_label("leaf.zip").is_some(),
+                "submenu must be visible"
+            );
+            let row = path_row(&h, &path);
+            assert!(row.hovered());
+            assert!(!row.is_tooltip_open());
+            assert!(!egui::Tooltip::should_show_tooltip(&row, true));
+            assert!(h.query_by_label(path.to_string_lossy().as_ref()).is_none());
+            assert_eq!(
+                h.get_by_label(&name)
+                    .accesskit_node()
+                    .description()
+                    .as_deref(),
+                path.to_str()
+            );
+            assert_tooltip_path_after_delay(&mut h, hovered_at, &path);
+            assert!(h.query_by_label("leaf.zip").is_some());
+            assert!(!egui::Tooltip::should_show_tooltip(
+                &path_row(&h, &path),
+                true
+            ));
+            assert_eq!(h.state().calls_on_ui, 0);
+        }
+    }
+
+    #[test]
+    fn breadcrumb_menu_leaf_tooltip_after_leaving_open_sibling_submenu() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(3, false);
+        tooltip_test_style(&h.ctx);
+        h.set_size(egui::vec2(1600.0, 400.0));
+        let path = PathBuf::from("root").join("child001");
+        let BreadcrumbListingState::Ready(ready) = &mut h
+            .state_mut()
+            .listings
+            .as_mut()
+            .unwrap()
+            .by_dir
+            .get_mut(Path::new("root"))
+            .unwrap()
+            .state
+        else {
+            panic!("ready fixture");
+        };
+        ready.entries[1].has_submenu = false;
+        open_menu(&mut h);
+        let folder = menu_row(&h, 0);
+        tooltip_hover_at(&mut h, folder.rect.center());
+        assert!(h.query_by_label("leaf.zip").is_some());
+        assert!(!egui::Tooltip::should_show_tooltip(&menu_row(&h, 0), true));
+
+        let hovered_at = h.ctx.input(|input| input.time) + 0.01;
+        h.hover_at(menu_row(&h, 1).rect.center());
+        tooltip_step_at(&mut h, hovered_at);
+        assert!(
+            !egui::Tooltip::should_show_tooltip(&menu_row(&h, 1), true),
+            "the sibling popup is still registered for this transition"
+        );
+        tooltip_step_at(&mut h, hovered_at + 0.5);
+        assert!(!menu_row(&h, 1).is_tooltip_open());
+        assert!(h.query_by_label(path.to_string_lossy().as_ref()).is_none());
+        assert_tooltip_path_after_delay(&mut h, hovered_at, &path);
+        assert!(menu_row(&h, 1).hovered());
+        assert_eq!(h.state().calls_on_ui, 0);
+    }
+
+    #[test]
+    fn breadcrumb_recursive_folder_tooltip_waits_for_delay_with_submenu_open() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(3, false);
+        tooltip_test_style(&h.ctx);
+        // Leave room for all three menu layers without covering their rows.
+        h.set_size(egui::vec2(1600.0, 400.0));
+        let parent = PathBuf::from("root").join("child000");
+        let path = parent.join("nested folder");
+        let listings = h.state_mut().listings.as_mut().unwrap();
+        let BreadcrumbListingState::Ready(ready) =
+            &mut listings.by_dir.get_mut(&parent).unwrap().state
+        else {
+            panic!("ready fixture");
+        };
+        ready.entries = vec![BreadcrumbEntry {
+            path: path.clone(),
+            name: "nested folder".into(),
+            has_submenu: true,
+        }];
+        listings.by_dir.insert(
+            path.clone(),
+            BreadcrumbListing {
+                seen_frame: 0,
+                state: BreadcrumbListingState::Ready(ReadyListing {
+                    entries: vec![BreadcrumbEntry {
+                        path: path.join("deep leaf.zip"),
+                        name: "deep leaf.zip".into(),
+                        has_submenu: false,
+                    }],
+                    scroll: MenuScrollState::default(),
+                }),
+            },
+        );
+        open_menu(&mut h);
+        let folder = menu_row(&h, 0);
+        tooltip_hover_at(&mut h, folder.rect.center());
+        assert!(h.query_by_label("nested folder").is_some());
+        let nested = path_row(&h, &path);
+        let hovered_at = tooltip_hover_at(&mut h, nested.rect.center());
+        tooltip_step_at(&mut h, hovered_at + 0.5);
+        assert!(h.query_by_label("deep leaf.zip").is_some());
+        assert_ne!(path_row(&h, &parent).layer_id, path_row(&h, &path).layer_id);
+        let row = path_row(&h, &path);
+        assert!(row.hovered());
+        assert!(!row.is_tooltip_open());
+        assert!(!egui::Tooltip::should_show_tooltip(&row, true));
+        assert!(h.query_by_label(path.to_string_lossy().as_ref()).is_none());
+        assert_tooltip_path_after_delay(&mut h, hovered_at, &path);
+        assert!(h.query_by_label("deep leaf.zip").is_some());
+        assert!(!egui::Tooltip::should_show_tooltip(
+            &path_row(&h, &path),
+            true
+        ));
+        assert_eq!(h.state().calls_on_ui, 0);
+    }
+
+    #[test]
+    fn breadcrumb_overflow_truncated_row_tooltip_has_no_default_popup_gate() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(0, false);
+        tooltip_test_style(&h.ctx);
+        let name = "long ancestor name ".repeat(12).trim_end().to_owned();
+        h.state_mut().segments = ["root", name.as_str(), "another ancestor", "current"]
+            .into_iter()
+            .scan(PathBuf::new(), |path, name| {
+                path.push(name);
+                Some(BreadcrumbSegment {
+                    path: path.clone(),
+                    name: name.into(),
+                    has_submenu: false,
+                })
+            })
+            .collect();
+        h.state_mut().listings = None;
+        let path = h.state().segments[1].path.clone();
+        h.run_steps(3);
+        h.get_by_label("…").click();
+        h.run_steps(3);
+        let (id, rect) = h
+            .ctx
+            .data(|data| {
+                data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
+                    "breadcrumb_test_overflow_row",
+                    &path,
+                )))
+            })
+            .unwrap();
+        let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+        let text_width = h.ctx.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(name.clone(), font, egui::Color32::WHITE)
+                .size()
+                .x
+        });
+        assert!(
+            text_width > rect.width(),
+            "the ancestor name must be truncated"
+        );
+        let hovered_at = tooltip_hover_at(&mut h, rect.center());
+        tooltip_step_at(&mut h, hovered_at + 0.5);
+        assert!(h.query_by_label(path.to_string_lossy().as_ref()).is_none());
+        assert!(!egui::Tooltip::should_show_tooltip(
+            &h.ctx.read_response(id).unwrap(),
+            true
+        ));
+        assert_tooltip_path_after_delay(&mut h, hovered_at, &path);
+        let row = h.ctx.read_response(id).unwrap();
+        assert!(row.hovered());
+        assert!(
+            egui::Tooltip::should_show_tooltip(&row, true),
+            "overflow registers its popup on the strip layer, not the rows' layer"
+        );
+        assert_eq!(h.state().calls_on_ui, 0);
     }
 
     fn scroll_layout(
