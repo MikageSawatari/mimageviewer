@@ -18468,6 +18468,8 @@ pub struct App {
         Option<Box<subfolder_expansion::SubfolderExpansionRestoreState>>,
     /// 非同期実行中のタグビュー検索 (Ctrl+T)。
     pub(crate) tag_view_pending: Option<crate::tag_view::TagViewPending>,
+    /// App が所有する単一の検索 worker。起動失敗も保持して自動再試行しない。
+    tag_view_search_service: Option<Box<Result<crate::tag_view::TagViewSearchService, String>>>,
     /// フルスクリーン画像の AI/EXIF/XMP メタデータを非同期読み込み中。
     /// `open_fullscreen` で spawn、`poll_metadata_load` で受信してキャッシュに投入。
     /// 旧 JPEG 全体読みで UI が 100ms 級にブロックしていた問題を解消する。
@@ -20950,6 +20952,16 @@ pub struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        if let Some(pending) = self.tag_view_pending.take() {
+            pending.cancel();
+        }
+        if let Some(Ok(service)) = self.tag_view_search_service.as_deref_mut() {
+            service.shutdown();
+            // AppTestEnv must retain its data-dir override and TempDir until the
+            // worker has released its captured database connection.
+            #[cfg(test)]
+            service.shutdown_and_join();
+        }
         self.container_rating_state = Default::default();
         self.agent_permission_saver.take();
         self.retire_depth_export_for_exit();
@@ -22373,6 +22385,7 @@ impl App {
             favsearch_pending: None,
             favsearch_subfolder_restore: None,
             tag_view_pending: None,
+            tag_view_search_service: None,
             metadata_pending: None,
             tag_prewarm_pending: None,
             tag_prewarm_queued: std::collections::HashSet::new(),
@@ -37702,13 +37715,40 @@ impl App {
         let data_dir = crate::data_dir::get();
         let query = self.tag_view.query.clone();
         let kind_filter = self.tag_view.kind_filter;
-        self.tag_view_pending = Some(crate::tag_view::spawn_tag_view_search(
-            data_dir,
-            query,
-            kind_filter,
-            self.settings.thumbnail_source_discovery_snapshot(),
-            self.auto_tag_read_context().map(Arc::new),
-        ));
+        let settings = self.settings.thumbnail_source_discovery_snapshot();
+        let auto_context = self.auto_tag_read_context().map(Arc::new);
+        if self
+            .tag_view_search_service
+            .as_deref()
+            .is_some_and(|service| {
+                service
+                    .as_ref()
+                    .is_ok_and(|service| service.shutdown_requested() || service.is_finished())
+            })
+        {
+            // Import's wait may have been cancelled before the old reader exited.
+            // Retire its handle without joining; this request gets a fresh owner.
+            self.tag_view_search_service = None;
+        }
+        let service = self.tag_view_search_service.get_or_insert_with(|| {
+            Box::new(
+                crate::tag_view::TagViewSearchService::new().map_err(|error| error.to_string()),
+            )
+        });
+        let submitted = match service.as_mut() {
+            Ok(service) => service.submit(data_dir, query, kind_filter, settings, auto_context),
+            Err(error) => Err(error.clone()),
+        };
+        match submitted {
+            Ok(pending) => self.tag_view_pending = Some(pending),
+            Err(error) => self.reject_tag_view_service_failure(&error),
+        }
+    }
+
+    fn reject_tag_view_service_failure(&mut self, error: &str) {
+        crate::logger::log(format!("tag view search service failed: {error}"));
+        self.tag_view.reject_message =
+            Some("タグ検索を実行できません。mIV を再起動してください。".to_string());
     }
 
     /// §1.476: whether an edit of the tag field must wait for an explicit submit.
@@ -37759,6 +37799,7 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.tag_view_pending = None;
+                self.reject_tag_view_service_failure("current request disconnected");
             }
         }
     }
@@ -54090,7 +54131,7 @@ impl App {
     }
 
     /// main / active detached / paused detachedの全context writerを静止させる。
-    /// importでは全contextのdrain後、App-globalなtag write workerの接続解放も待つ。
+    /// importでは検索serviceの終了後、App-globalなtag write workerの接続解放も待つ。
     /// `Ok(true)`の間はDB writerまたは接続解放ACKを待つため、転送workerを開始しない。
     pub(crate) fn quiesce_metadata_transfer_context_writers(
         &mut self,
@@ -54133,6 +54174,19 @@ impl App {
 
         if !release_tag_db_for_import {
             return Ok(busy);
+        }
+        if let Some(Ok(service)) = self.tag_view_search_service.as_deref() {
+            if let Some(pending) = self.tag_view_pending.take() {
+                pending.cancel();
+            }
+            service.shutdown();
+            // The reader owns its connection through every search stage. Poll
+            // actual thread completion before proceeding to the tag writer;
+            // shutdown publication alone does not prove the DB is closed.
+            if !service.is_finished() {
+                return Ok(true);
+            }
+            self.tag_view_search_service = None;
         }
         if busy {
             return Ok(true);

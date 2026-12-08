@@ -80,6 +80,14 @@ normal でも、単発の検索 1.3〜1.7 s に対し、同じ連続入力は最
   ログと利用者への表示 (`reject_message`) を出す。自動の再起動・再試行はしない (まれな失敗の割り切り)。置き換えた古い要求は
   App が既に pending を捨てているので poll の対象にならない (独立レビュー P2-3)。
 - worker は `tags.db` の接続を 1 本持ち続ける (`open_at` で開いた後は読むだけ。data dir が変わったら開き直す)。
+- **メタ情報インポートの接続解放 = service を終わらせる** (2026-12-08 設計担当決定)。
+  `App::quiesce_metadata_transfer_context_writers(true)` は tag writer の解放要求より前に、
+  現役 pending を取り消して service に終了を要求する。`JoinHandle::is_finished()` で worker の終了
+  (接続解放) を毎フレーム確認し、未終了なら `Ok(true)`、終了したら service を `None` にして既存の静止処理へ進む。
+  UI で join・待機はせず、期限・再試行・service の再開状態は足さない。
+  `resume_metadata_transfer_context_readers` では検索 service を触らず、次の `execute_tag_view` が遅延起動して索引を作り直す。
+  `execute_tag_view` は service が無い場合に加え、終了要求済みまたは worker 終了済みなら古い service を join せず捨てて新規起動してから submit する (待機取消後も同じ。古い worker は自律終了する)。
+  import はモーダルだが、自動再検索で接続が開くまれな場合は既存の「tags.db を使っている接続がある」エラーで import が止まる扱いとし、追加の仕組みは作らない。
 
 ### 3.2 見える AI タグの索引 (検索語に依らない部分を 1 回だけ読む)
 
@@ -119,7 +127,7 @@ normal でも、単発の検索 1.3〜1.7 s に対し、同じ連続入力は最
 - `AUTO_TAG_WRITES` の世代や行数・最大 rowid の指紋は使わない (プロセス外の書き手・削除と追加が同数のときを見落とす)。
 - AI タグ付けの最中は commit ごとに `data_version` が変わるので、その間の検索は毎回作り直す (big で約 5〜6 s の見込み。今の 30 s より短い)。
 - 設定・辞書の変更は今どおりタグビューを閉じる (auto-tagging-946-plan §4.3)。索引は文脈の不一致で次の検索時に作り直す。
-- メモリ: big で数十 MB の見込み (項目キー + 語の番号)。App の終了まで持つ。タグビューを閉じても捨てない (次に開くときの 5 s を避ける)。
+- メモリ: big で数十 MB の見込み (項目キー + 語の番号)。App の終了まで持つ (import の静止で service を終了するときは破棄)。タグビューを閉じても捨てない (次に開くときの 5 s を避ける)。
   捨てる場合との比較は独立レビューで判断をもらう。
 
 ### 3.4 索引を使わない呼び出し元も軽くする
@@ -147,6 +155,9 @@ normal でも、単発の検索 1.3〜1.7 s に対し、同じ連続入力は最
   checkpoint 後の値の不変は要求しない)。接続を開き直したら値が同じでも索引を捨てる。
 - worker: 実行中の検索は常に 1 本・未処理は 1 件以下、置き換えた要求は結果を送らない、service の終了で組み立て・照合・分類の
   どこでも止まる、現役の要求の切断と submit の失敗はログと表示を出す、テストは worker の終了を待ってから一時ディレクトリを捨てる。
+- import: 起動済みの検索 service の解放要求は worker が終わるまで busy、終了後は service を捨てて既存の静止処理へ進み、
+  tags.db を WAL→DELETE に切り替えられる。readers の resume では再起動せず、その後の検索で service が作り直される。
+  既存の `open_import_connection_names_held_tags_db_instead_of_raw_locked_error` の意味は変えない。
 - 計測 (同じ合成 DB、`bench_1022`): big で、索引ありの検索が 1 s 前後 (分類を含む)、組み立てが 6 s 前後、
   連続入力で最後のキーから結果までが組み立て 1 回分程度、取消から停止までが索引の後の処理の範囲。normal で今より遅くならない。
   normal の初回の組み立て・再検索・閉じて開き直した後、big の組み立て中のピークと保持するメモリを記録する。
@@ -158,6 +169,44 @@ normal でも、単発の検索 1.3〜1.7 s に対し、同じ連続入力は最
 - 報告者へ VACUUM・タグの削除・保存数の制限を求めることはしない (§1.1022 の方針)。
 
 ## 6. 記録
+
+- **import との衝突の解決 (2026-12-08 設計担当決定・実装済み、runner 検証待ち)**:
+  `metadata_transfer::switch_tags_to_rollback_journal` は WAL→DELETE のため tags.db の全接続解放を必要とし、
+  既存試験 `open_import_connection_names_held_tags_db_instead_of_raw_locked_error` も接続保持時の失敗を固定している。
+  §3.1 に「解放 = service を終了」を追記し、`App::quiesce_metadata_transfer_context_writers(true)` が
+  tag writer の解放要求より前に pending の取消・service の終了要求・スレッド終了の非同期確認を行うよう変更。
+  終了した service は `None` にし、readers の resume は変更せず、次の検索で新規起動する。
+  `TagViewSearchService::is_finished` は終了印ではなく thread の終了を確認し、UI の join・待機は追加していない。
+  App 回帰 `tag_search_1022_import_stops_search_service_before_tag_writer_and_next_search_recreates_it` は
+  実行中 reader の保持中の busy・writer 解放との順序・終了後の WAL→DELETE・次の検索の作り直しを検査する。
+  既存 import 接続保持試験は変更していない。実装担当の自己確認として既存経路と所有順序をソースで照合した。
+  - 待機取消後の残存 service も設計担当の追加決定に従い解決。`execute_tag_view` は
+    `shutdown_requested() || is_finished()` の service を join せず捨て、新規起動してから submit する。
+    worker 終了前・終了後の両方を `tag_search_1022_search_replaces_shutdown_service_before_and_after_worker_exit` で検査し、
+    旧 worker の終了前にも新しい検索結果が返ることと、テストの一時領域破棄前に旧接続が閉じることを確認する。
+    既存 submit 失敗の App 試験は直接の失敗注入へ変更し、起動失敗保持と切断表示の試験も維持した。
+    import の quiesce と readers の resume は追加変更していない。実行・検証結果は runner 待ち。
+- 2026-12-08 実装（自動検証・整形・性能の実測は設計担当の共有 runner 待ち）。
+  - `src/auto_tags.rs`: 行の可視判定を `accept_visible_tag` に集約し、既存読取と索引で共用。
+    3区分の補正済みしきい値の最小を JOIN の ON へ押し込み、未知区分と空の処理済み項目の契約を維持。
+    既存の照合・入力補完は英語名ごとに判定を記憶する。
+    `VisibleAutoTagIndex` が項目・語番号・正規化済み英日語・posting・人気タグを保持し、
+    `AutoTagIndexCache` が実表読取→data_version→文脈一致の検証・再構築を担当する。
+  - `src/tag_view.rs` / `src/tag_view/search_service.rs`: 自動の層の取得だけを差し替える共通 selector、
+    transaction 内の索引・手のタグの読取、transaction 外の分類・sidecar・結果準備を接続。
+    単一 worker・最新1件の枠、要求取消と終了の確認、接続変更時の索引破棄、テスト専用 join を実装。
+    比較用の one-shot 検索はテスト用に残した。
+  - `src/app.rs` / `src/app/tests.rs`: 遅延起動・起動失敗保持・submit、切断と submit 失敗のログ・表示、
+    Drop の終了通知とテスト時の接続解放待ちを実装。detached の述語・viewport 経路は変更していない。
+  - 回帰は `tag_search_1022_index_` / `tag_search_1022_pushdown_` / `tag_search_1022_worker_` と
+    App の `tag_view_` テストへ追加。固定期待値、ランダム合成の同値、実ファイル WAL の外部 commit・
+    snapshot 前後・checkpoint/TRUNCATE・同値 version での開き直し、要求置換と各段階の取消・終了を検査する。
+    §4 の NaN は §3.2 の説明どおり score の bind 試験にはせず、非有限しきい値の補正と +inf score を検査する。
+  - `src/tag_view/bench_1022.rs`: 旧区間を維持し、ignored `tag_search_1022_measure_indexed` に
+    組み立て、構築済み照合・分類、service 初回・再検索・閉じて開き直す相当、取消、150ms連続入力、保持作業セットを追加。
+    メモリ値は SQLite とアロケータも含むプロセス作業セットとして記録する。
+  - cargo・rustfmt・commit・実アプリ起動は実行していない。`git diff --check` と UI グリフ検査は成功。
+    性能の目標達成・自動テスト成功は未確認。独立レビューは設計担当が別の担当で行う。
 
 - 2026-12-08 設計の独立レビュー 1 回目 (gpt-6.1-sol / xhigh、read-only、基準 4490fca12): ACCEPT-WITH-CHANGES。
   P2-1 (押し込みで低スコアの未知区分のエラーが消える)・P2-2 (service の終了を全段階とテストの終了境界まで定義)・

@@ -7,11 +7,14 @@
 //! 計測 (結果は標準出力と MIV_1022_OUT の JSON Lines):
 //!   MIV_1022_DIR=<dir> [MIV_1022_OUT=<file>] [MIV_1022_BACKUP=1] [MIV_1022_SKIP_SLOW=1]
 //!     ... -E 'test(=tag_view::bench_1022::tag_search_1022_measure)'
+//! 索引・常駐 worker の計測 (旧経路を走らせず、同じ DB で比較できる):
+//!     ... -E 'test(=tag_view::bench_1022::tag_search_1022_measure_indexed)'
+//! メモリはプロセス全体の作業セット。保持量の差には SQLite・allocator の保持も含む。
 //!
 //! 合成 DB は repo の外に置く。生成は既存の `tags.db` があると止まる。
 
 use super::*;
-use crate::auto_tags::{AutoTagReadContext, AutoTagReadPolicy, TermMatchKind};
+use crate::auto_tags::{AutoTagIndexCache, AutoTagReadContext, AutoTagReadPolicy, TermMatchKind};
 use crate::tag_dictionary::TagDictionary;
 use rusqlite::params;
 use std::io::Write as _;
@@ -392,6 +395,7 @@ impl Report {
             .peak
             .load(Ordering::Relaxed)
             .max(working_set_bytes());
+        let after = working_set_bytes();
         self.record(serde_json::json!({
             "db": self.db,
             "phase": phase,
@@ -400,6 +404,7 @@ impl Report {
             "cpu_ms": cpu_ms.round(),
             "ws_before_mb": before / 1_048_576,
             "ws_peak_mb": peak / 1_048_576,
+            "ws_after_mb": after / 1_048_576,
         }));
         value
     }
@@ -742,5 +747,319 @@ fn tag_search_1022_measure() {
         let _ = std::fs::remove_file(&target);
         report.phase("backup_vacuum_into", "", || db.backup_to(&target).unwrap());
         let _ = std::fs::remove_file(&target);
+    }
+}
+
+/// 計測が失敗して panic しても、接続を閉じてから呼び出し元へ戻る。
+struct BenchService(TagViewSearchService);
+
+impl BenchService {
+    fn new() -> Self {
+        Self(TagViewSearchService::new().expect("検索 service を起動"))
+    }
+
+    fn submit(
+        &self,
+        dir: &Path,
+        query: &str,
+        settings: &crate::settings::Settings,
+        context: &Arc<AutoTagReadContext>,
+    ) -> TagViewPending {
+        self.0
+            .submit(
+                dir.to_owned(),
+                query.to_owned(),
+                TagViewKindFilter::All,
+                settings.clone(),
+                Some(Arc::clone(context)),
+            )
+            .expect("計測用要求の submit が成功")
+    }
+}
+
+impl Drop for BenchService {
+    fn drop(&mut self) {
+        self.0.shutdown_and_join();
+    }
+}
+
+/// 内側の Result も確認する。検索エラーを「結果が届いた」として成功時間に数えない。
+fn wait_service_result(pending: &TagViewPending) -> PreparedTagViewResult {
+    let started = Instant::now();
+    loop {
+        match pending.try_recv() {
+            Ok(Ok(result)) => return result,
+            Ok(Err(error)) => panic!("計測用検索が失敗: {error}"),
+            Err(mpsc::TryRecvError::Disconnected) => panic!("現役の計測用要求が切断"),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(600),
+            "検索が終わらない"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn record_retained_memory(report: &mut Report, label: &str, before: u64) {
+    let current = working_set_bytes();
+    report.record(serde_json::json!({
+        "db": report.db,
+        "phase": "retained_process_working_set",
+        "label": label,
+        "ws_before_bytes": before,
+        "ws_current_bytes": current,
+        "ws_delta_bytes": i128::from(current) - i128::from(before),
+        "scope": "process including SQLite and allocator; result rows already dropped",
+    }));
+}
+
+fn measure_service_cancel(
+    report: &mut Report,
+    service: &BenchService,
+    dir: &Path,
+    settings: &crate::settings::Settings,
+    context: &Arc<AutoTagReadContext>,
+    label: &str,
+    delay_ms: u64,
+) {
+    let (waited, outcome) = report.phase("service_cancel_latency", label, || {
+        let pending = service.submit(dir, "long_hair", settings, context);
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        // 小さな DB では取消前に完了するので、それを取消の停止時間と混ぜない。
+        match pending.try_recv() {
+            Ok(Ok(_)) => return (Duration::ZERO, "completed_before_cancel"),
+            Ok(Err(error)) => panic!("取消前の検索が失敗: {error}"),
+            Err(mpsc::TryRecvError::Disconnected) => panic!("取消前の要求が切断"),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        pending.cancel();
+        let cancelled_at = Instant::now();
+        loop {
+            match pending.try_recv() {
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return (cancelled_at.elapsed(), "cancelled_disconnected");
+                }
+                // cancel の直前に送信が済んだ場合は、完了との競合として記録する。
+                Ok(Ok(_)) => return (cancelled_at.elapsed(), "completed_racing_cancel"),
+                Ok(Err(error)) => panic!("取消要求が検索エラーを返した: {error}"),
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            assert!(
+                cancelled_at.elapsed() < Duration::from_secs(600),
+                "取消後に要求が終わらない"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    report.record(serde_json::json!({
+        "db": report.db,
+        "phase": "service_cancel_to_stop",
+        "label": label,
+        "cancel_after_ms": delay_ms,
+        "ms": waited.as_secs_f64() * 1000.0,
+        "outcome": outcome,
+        "boundary": "request sender dropped; service remains alive",
+    }));
+}
+
+fn measure_service_typing(
+    report: &mut Report,
+    service: &BenchService,
+    dir: &Path,
+    settings: &crate::settings::Settings,
+    context: &Arc<AutoTagReadContext>,
+    label: &str,
+) {
+    let (last_result_ms, entries, truncated) = report.phase("service_typing_burst", label, || {
+        let typed = "long_hair";
+        let mut previous: Option<TagViewPending> = None;
+        let mut last_key_at = Instant::now();
+        for end in 1..=typed.len() {
+            if let Some(pending) = previous.take() {
+                pending.cancel();
+            }
+            // 最後の送信の直前を起点にする (最終文字後の 150ms は加えない)。
+            last_key_at = Instant::now();
+            previous = Some(service.submit(dir, &typed[..end], settings, context));
+            if end < typed.len() {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+        let result = wait_service_result(previous.as_ref().unwrap());
+        assert_eq!(result.query, typed);
+        (
+            last_key_at.elapsed().as_secs_f64() * 1000.0,
+            result.rows.items.len(),
+            result.truncated,
+        )
+    });
+    report.record(serde_json::json!({
+        "db": report.db,
+        "phase": "service_typing_burst_detail",
+        "label": label,
+        "last_result_after_last_key_ms": last_result_ms,
+        "entries": entries,
+        "truncated": truncated,
+        "interval_ms": 150,
+    }));
+}
+
+#[test]
+#[ignore = "§1.1022 計測用: 合成 tags.db の索引・常駐 worker をアプリ起動なしで測る"]
+fn tag_search_1022_measure_indexed() {
+    let dir = bench_dir();
+    let db_path = dir.join("tags.db");
+    assert!(db_path.exists(), "{db_path:?} が無い (先に generate)");
+    let out = std::env::var("MIV_1022_OUT").ok().map(|path| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap()
+    });
+    let mut report = Report {
+        meter: Meter::start(),
+        out,
+        db: dir.display().to_string(),
+    };
+    let context = report.phase("dictionary_bundled", "indexed", bench_context);
+    let settings = crate::settings::Settings {
+        tag_view_sort: TagViewSort::AppliedAtDesc,
+        ..Default::default()
+    };
+
+    // 単体索引と service の保持を同時に測らない。cold は索引未構築を指し、OS cache ではない。
+    {
+        let db = crate::tags_db::TagsDb::open_at(&db_path).unwrap();
+        let mut cache = AutoTagIndexCache::default();
+        let before = working_set_bytes();
+        report.phase("auto_tag_index_build", "cold_cache", || {
+            let tx = db.connection().unchecked_transaction().unwrap();
+            cache.get_or_build(&tx, &context, || false).unwrap();
+            tx.commit().unwrap();
+        });
+        record_retained_memory(&mut report, "index_after_build", before);
+        {
+            let tx = db.connection().unchecked_transaction().unwrap();
+            let index = cache.get_or_build(&tx, &context, || false).unwrap();
+            report.phase("indexed_popular_tag_counts", "warm", || {
+                index.popular_tag_counts(TAG_VIEW_POPULAR_LIMIT)
+            });
+            for query in QUERIES {
+                let requests = term_requests(query);
+                let counts = report.phase("indexed_match_terms_with_kinds", query, || {
+                    index
+                        .match_terms_with_kinds(&requests, || false)
+                        .unwrap()
+                        .iter()
+                        .map(|term| term.items.len())
+                        .collect::<Vec<_>>()
+                });
+                report.record(serde_json::json!({
+                    "db": report.db,
+                    "phase": "indexed_match_counts",
+                    "label": query,
+                    "per_request": counts,
+                }));
+            }
+            tx.commit().unwrap();
+        }
+        for query in std::iter::once("").chain(QUERIES.iter().copied()) {
+            let (entries, truncated) = report.phase("run_tag_view_search_indexed", query, || {
+                let result = run_tag_view_search_indexed(
+                    &db,
+                    &mut cache,
+                    query,
+                    TagViewKindFilter::All,
+                    &settings,
+                    &|| false,
+                    &|| false,
+                    Some(&context),
+                )
+                .unwrap();
+                (result.entries.len(), result.truncated)
+            });
+            report.record(serde_json::json!({
+                "db": report.db,
+                "phase": "indexed_run_entries",
+                "label": query,
+                "entries": entries,
+                "truncated": truncated,
+                "includes": "snapshot validation, matching, manual layer, classification",
+            }));
+        }
+        record_retained_memory(&mut report, "index_after_warm_runs", before);
+    }
+
+    let context = Arc::new(context);
+    {
+        let before = working_set_bytes();
+        let service = BenchService::new();
+        for label in [
+            "cold_first_open",
+            "warm_research",
+            "close_reopen_equivalent",
+        ] {
+            let (entries, truncated) = report.phase("service_search", label, || {
+                let pending = service.submit(&dir, "long_hair", &settings, &context);
+                let result = wait_service_result(&pending);
+                (result.rows.items.len(), result.truncated)
+                // pending と結果をここで drop。閉じても App 所有 service は生存する。
+            });
+            report.record(serde_json::json!({
+                "db": report.db,
+                "phase": "service_entries",
+                "label": label,
+                "entries": entries,
+                "truncated": truncated,
+                "includes": "classification, sidecar discovery, prepared rows",
+            }));
+            record_retained_memory(&mut report, label, before);
+        }
+        for delay_ms in [20, 300, 1500] {
+            measure_service_cancel(
+                &mut report,
+                &service,
+                &dir,
+                &settings,
+                &context,
+                &format!("warm_cancel_after_{delay_ms}ms"),
+                delay_ms,
+            );
+        }
+        measure_service_typing(
+            &mut report,
+            &service,
+            &dir,
+            &settings,
+            &context,
+            "warm_long_hair@150ms",
+        );
+    }
+    {
+        let service = BenchService::new();
+        measure_service_cancel(
+            &mut report,
+            &service,
+            &dir,
+            &settings,
+            &context,
+            "cold_cancel_after_20ms_build_continues",
+            20,
+        );
+    }
+    {
+        let before = working_set_bytes();
+        let service = BenchService::new();
+        measure_service_typing(
+            &mut report,
+            &service,
+            &dir,
+            &settings,
+            &context,
+            "cold_long_hair@150ms",
+        );
+        record_retained_memory(&mut report, "cold_typing_service_retained", before);
     }
 }
