@@ -3152,13 +3152,13 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 553); // Includes the facet tag popup's display order, §1.998 image thumbnail filenames, §1.995 flipbook export options, and §1.1006 top-bar name display.
+        assert_eq!(entries.len(), 554); // Includes the facet tag popup's display order, §1.998 image thumbnail filenames, §1.995 flipbook export options, §1.1006 top-bar name display, and §1.1023 advance to the next folder or book.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            191 // §1.998 adds image thumbnail filenames; §1.1006 adds top-bar name display.
+            192 // §1.998 adds image thumbnail filenames; §1.1006 adds top-bar name display; §1.1023 adds advance to the next folder or book.
         );
         assert_eq!(
             entries
@@ -3238,7 +3238,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 189); // §1.1006 adds the top-bar name display preference.
+        assert_eq!(wire.len(), 190); // §1.1006 adds the top-bar name display preference; §1.1023 adds advance to the next folder or book.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);
