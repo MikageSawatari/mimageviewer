@@ -1560,6 +1560,15 @@ const TABLE: &[VersionHighlights] = &[
             },
         ],
     },
+    VersionHighlights {
+        version: "5.16.0",
+        must_read: &[],
+        highlights: &[HighlightItem {
+            title: "末尾から次の本へ進む",
+            body: "環境設定 → 閲覧表示 の「先頭 / 末尾でさらに送ったとき」で「末尾から次のフォルダ・本へ進む」を選ぶと、\
+                   最後のページでさらに送ったとき、Ctrl+↓ と同じ順で次のフォルダや本を開きます。",
+        }],
+    },
 ];
 
 #[cfg(test)]
