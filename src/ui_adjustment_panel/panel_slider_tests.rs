@@ -38,6 +38,15 @@ impl NumericCoverage {
     }
 
     fn assert_source_callsites(&self, path: &str, source: &str) {
+        let missing = self.missing_source_callsites(path, source);
+        assert!(
+            missing.is_empty(),
+            "production numeric callsites need an enabled rendered input case:\n{}",
+            missing.join("\n")
+        );
+    }
+
+    fn missing_source_callsites(&self, path: &str, source: &str) -> Vec<String> {
         let observed: HashSet<_> = self
             .tested
             .iter()
@@ -52,9 +61,8 @@ impl NumericCoverage {
             if line.contains("fn ") {
                 current_function = line;
             }
-            // macro expansion locations belong to the invocations, so the two
-            // shared macro bodies have no one-to-one source-line mapping. Their
-            // rendered controls are still individually discovered and exercised.
+            // A constructor in a macro definition is recorded at its invocation.
+            // Skip only the definition; each invocation below must be exercised.
             if macro_depth > 0 || line.trim_start().starts_with("macro_rules!") {
                 macro_depth += line.matches('{').count() as i32;
                 macro_depth -= line.matches('}').count() as i32;
@@ -71,7 +79,12 @@ impl NumericCoverage {
                 continue;
             }
             let tracked_mono_caller = line.contains("crate::ui_helpers::mono_tolerance_slider(");
-            if (constructor || tracked_mono_caller) && !observed.contains(&((index + 1) as u32)) {
+            let tracked_macro_caller = ["slider_with_reset!", "slider_log_with_reset!"]
+                .iter()
+                .any(|name| line.contains(name));
+            if (constructor || tracked_mono_caller || tracked_macro_caller)
+                && !observed.contains(&((index + 1) as u32))
+            {
                 missing.push(format!("{path}:{}: {}", index + 1, line.trim()));
             }
         }
@@ -81,12 +94,22 @@ impl NumericCoverage {
                 "the tracked Mono helper owns one constructor"
             );
         }
-        assert!(
-            missing.is_empty(),
-            "production numeric callsites need an enabled rendered input case:\n{}",
-            missing.join("\n")
-        );
+        missing
     }
+}
+
+#[test]
+fn panel_slider_source_coverage_rejects_unrendered_reset_macro_invocations() {
+    const PATH: &str = "src/ui_adjustment_panel.rs";
+    let source = "macro_rules! slider_with_reset {\n    () => { PanelSlider::new(value, range) };\n}\nslider_with_reset!(ui, value);\nslider_log_with_reset!(ui, value);\n";
+    let mut coverage = NumericCoverage::default();
+    assert_eq!(coverage.missing_source_callsites(PATH, source).len(), 2);
+    coverage.tested.insert((PATH, 4));
+    let missing = coverage.missing_source_callsites(PATH, source);
+    assert_eq!(missing.len(), 1);
+    assert!(missing[0].contains("slider_log_with_reset!"));
+    coverage.tested.insert((PATH, 5));
+    assert!(coverage.missing_source_callsites(PATH, source).is_empty());
 }
 
 fn same_numeric_editor(record: &PanelSliderRecord, rect: egui::Rect) -> bool {

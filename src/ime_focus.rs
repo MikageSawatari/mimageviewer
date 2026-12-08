@@ -1600,63 +1600,113 @@ mod tests {
         },
     ];
 
-    #[test]
-    fn panel_sliders_use_the_shared_numeric_editor_or_are_explicitly_exempt() {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let mut exemption_matches = vec![0usize; RAW_PANEL_SLIDER_EXEMPTIONS.len()];
-        let mut violations = Vec::new();
-        for relative in [
-            "src/ui_adjustment_panel.rs",
-            "src/ui_sana_colorize.rs",
-            "src/ui_mangajanai.rs",
-            "src/local_adjust_effect_ui.rs",
-            "src/ui_helpers.rs",
-        ] {
-            let source = std::fs::read_to_string(manifest_dir.join(relative))
-                .expect("read panel source as UTF-8");
-            // Inspect complete use statements too: an alias must not hide a new
-            // raw slider from the constructor check below.
-            let mut import = String::new();
-            for (line_idx, line) in source.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or_default();
-                if relative == "src/ui_adjustment_panel.rs"
-                    && ["draw_bucket_source_controls", "draw_bucket_region_controls"]
-                        .iter()
-                        .any(|name| code.contains(name))
+    const PANEL_SLIDER_SOURCES: &[&str] = &[
+        "src/ui_adjustment_panel.rs",
+        "src/ui_sana_colorize.rs",
+        "src/ui_mangajanai.rs",
+        "src/local_adjust_effect_ui.rs",
+        "src/ui_helpers.rs",
+    ];
+
+    const OLD_PANEL_BUCKET_ENTRIES: &[&str] =
+        &["draw_bucket_source_controls", "draw_bucket_region_controls"];
+
+    const OLD_PANEL_BUCKET_EXEMPTIONS: &[RawPanelSliderExemption] = &[
+        RawPanelSliderExemption {
+            path: "src/ui_helpers.rs",
+            line_anchor: "pub(crate) fn draw_bucket_source_controls(",
+            expected_occurrences: 1,
+            reason: "補正パネル外の消しゴム・伏せ字が使う既存 API の定義。新しい呼び出しは許可しない",
+        },
+        RawPanelSliderExemption {
+            path: "src/ui_helpers.rs",
+            line_anchor: "pub(crate) fn draw_bucket_region_controls(",
+            expected_occurrences: 1,
+            reason: "補正パネル外の消しゴム・伏せ字が使う既存 API の定義。新しい呼び出しは許可しない",
+        },
+        RawPanelSliderExemption {
+            path: "src/ui_helpers.rs",
+            line_anchor: "draw_bucket_source_controls(&mut child, &mut source, &mut 32.0);",
+            expected_occurrences: 1,
+            reason: "既存 assert_bucket_controls_fit の幅検査。消しゴム・伏せ字の従来 renderer の検証を保つ",
+        },
+        RawPanelSliderExemption {
+            path: "src/ui_helpers.rs",
+            line_anchor: "controls_rect = draw_bucket_region_controls(",
+            expected_occurrences: 1,
+            reason: "既存 assert_bucket_controls_fit の幅検査。消しゴム・伏せ字の従来 renderer の検証を保つ",
+        },
+    ];
+
+    #[derive(Default)]
+    struct PanelSliderSourceAudit {
+        raw_matches: [usize; 5],
+        // The old API definitions and its existing low-level layout fixture are
+        // counted exceptions. All other calls/imports are banned in every source.
+        old_matches: [usize; 4],
+        violations: Vec<String>,
+    }
+
+    impl PanelSliderSourceAudit {
+        fn inspect(&mut self, relative: &str, source: &str) {
+            let lines: Vec<_> = source.lines().collect();
+            let code = lines
+                .iter()
+                .map(|line| line.split("//").next().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let line_at =
+                |offset: usize| code[..offset].bytes().filter(|&byte| byte == b'\n').count();
+            // Match the use keyword wherever visibility/attributes put it, and
+            // collect through ';' so multiline grouped imports cannot hide aliases.
+            let imports = regex::Regex::new(r"\buse\s+[^;]*;").unwrap();
+            for import in imports.find_iter(&code) {
+                if import
+                    .as_str()
+                    .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                    .any(|token| token == "Slider")
                 {
-                    violations.push(format!(
+                    self.violations.push(format!(
+                        "{relative}:{}: raw Slider import: {}",
+                        line_at(import.start()) + 1,
+                        import.as_str()
+                    ));
+                }
+            }
+            for (line_idx, line) in lines.iter().enumerate() {
+                let code = line.split("//").next().unwrap_or_default();
+                for name in OLD_PANEL_BUCKET_ENTRIES {
+                    if !code
+                        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                        .any(|token| token == *name)
+                    {
+                        continue;
+                    }
+                    let matches: Vec<_> = OLD_PANEL_BUCKET_EXEMPTIONS
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, exemption)| {
+                            exemption.path == relative
+                                && code.contains(exemption.line_anchor)
+                                && !exemption.reason.trim().is_empty()
+                        })
+                        .map(|(idx, _)| idx)
+                        .collect();
+                    if let [idx] = matches.as_slice() {
+                        self.old_matches[*idx] += 1;
+                        continue;
+                    }
+                    self.violations.push(format!(
                         "{relative}:{}: adjustment bucket controls must use draw_panel_bucket_*: {}",
                         line_idx + 1,
                         line.trim()
                     ));
                 }
-                if code.trim_start().starts_with("use ") || !import.is_empty() {
-                    import.push_str(code);
-                    if code.contains(';') {
-                        if import
-                            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-                            .any(|token| token == "Slider")
-                        {
-                            violations.push(format!(
-                                "{relative}:{}: raw Slider import: {}",
-                                line_idx + 1,
-                                import.trim()
-                            ));
-                        }
-                        import.clear();
-                    }
-                }
-                let compact: String = code.chars().filter(|ch| !ch.is_whitespace()).collect();
-                let is_raw_slider = compact.match_indices("Slider::new(").any(|(offset, _)| {
-                    offset == 0
-                        || !compact[..offset]
-                            .chars()
-                            .next_back()
-                            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
-                });
-                if !is_raw_slider {
-                    continue;
-                }
+            }
+            let constructors = regex::Regex::new(r"\bSlider\s*::\s*new\s*\(").unwrap();
+            for constructor in constructors.find_iter(&code) {
+                let line_idx = line_at(constructor.start());
+                let line = lines[line_idx];
                 let matches: Vec<usize> = RAW_PANEL_SLIDER_EXEMPTIONS
                     .iter()
                     .enumerate()
@@ -1668,9 +1718,13 @@ mod tests {
                     })
                     .collect();
                 match matches.as_slice() {
-                    [idx] => exemption_matches[*idx] += 1,
-                    [] => violations.push(format!("{relative}:{}: {}", line_idx + 1, line.trim())),
-                    _ => violations.push(format!(
+                    [idx] => self.raw_matches[*idx] += 1,
+                    [] => self.violations.push(format!(
+                        "{relative}:{}: {}",
+                        line_idx + 1,
+                        line.trim()
+                    )),
+                    _ => self.violations.push(format!(
                         "{relative}:{}: multiple raw Slider exemptions: {}",
                         line_idx + 1,
                         line.trim()
@@ -1678,19 +1732,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn panel_sliders_use_the_shared_numeric_editor_or_are_explicitly_exempt() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let mut audit = PanelSliderSourceAudit::default();
+        assert_eq!(audit.raw_matches.len(), RAW_PANEL_SLIDER_EXEMPTIONS.len());
+        for relative in PANEL_SLIDER_SOURCES {
+            let source = std::fs::read_to_string(manifest_dir.join(relative))
+                .expect("read panel source as UTF-8");
+            audit.inspect(relative, &source);
+        }
         for (idx, exemption) in RAW_PANEL_SLIDER_EXEMPTIONS.iter().enumerate() {
             assert_eq!(
-                exemption_matches[idx], exemption.expected_occurrences,
+                audit.raw_matches[idx], exemption.expected_occurrences,
                 "raw panel Slider exemption no longer matches: {} / {} ({})",
                 exemption.path, exemption.line_anchor, exemption.reason
             );
         }
+        assert_eq!(audit.old_matches.len(), OLD_PANEL_BUCKET_EXEMPTIONS.len());
+        for (idx, exemption) in OLD_PANEL_BUCKET_EXEMPTIONS.iter().enumerate() {
+            assert_eq!(
+                audit.old_matches[idx], exemption.expected_occurrences,
+                "old bucket entry exemption no longer matches: {} / {} ({})",
+                exemption.path, exemption.line_anchor, exemption.reason
+            );
+        }
         assert!(
-            violations.is_empty(),
+            audit.violations.is_empty(),
             "Panel numeric inputs must use crate::ui_helpers::PanelSlider. \
              Raw Slider construction is owned by its component file; \
              intentional exclusions need a counted, reasoned exemption:\n{}",
-            violations.join("\n")
+            audit.violations.join("\n")
         );
+    }
+
+    #[test]
+    fn panel_slider_source_audit_rejects_visible_alias_imports_and_old_bucket_entries() {
+        for relative in PANEL_SLIDER_SOURCES {
+            for source in [
+                "pub(crate) use eframe::egui::Slider as X;",
+                "pub use eframe::egui::{\nSlider as X, Ui\n};",
+                "#[cfg(test)] pub(in crate::panel) use eframe::egui::Slider as X;",
+                "egui::Slider::\nnew(value, range);",
+                "crate::ui_helpers::draw_bucket_source_controls(ui, source, tolerance);",
+                "crate::ui_helpers::draw_bucket_region_controls(ui, region, leak, outset, gap);",
+                "pub(crate) use crate::ui_helpers::draw_bucket_source_controls as source;",
+                "use crate::ui_helpers::{\ndraw_bucket_region_controls as region\n};",
+            ] {
+                let mut audit = PanelSliderSourceAudit::default();
+                audit.inspect(relative, source);
+                assert!(
+                    !audit.violations.is_empty(),
+                    "{relative}: bypass was accepted: {source}"
+                );
+            }
+            let mut audit = PanelSliderSourceAudit::default();
+            audit.inspect(relative, "use crate::ui_helpers::PanelSlider;\nPanelSlider::new(value, range);\ncrate::ui_helpers::draw_panel_bucket_source_controls(ui, source, tolerance);");
+            assert!(
+                audit.violations.is_empty(),
+                "the common component must remain permitted"
+            );
+        }
+        let mut audit = PanelSliderSourceAudit::default();
+        audit.inspect("src/ui_helpers.rs", "pub(crate) fn draw_bucket_source_controls(\npub(crate) fn draw_bucket_region_controls(");
+        assert!(audit.violations.is_empty());
+        assert_eq!(audit.old_matches, [1, 1, 0, 0]);
     }
 }

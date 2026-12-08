@@ -126,7 +126,7 @@ impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
                 self.parser.as_deref(),
             )
         });
-        let (response, _rail_rect) = ui
+        let (response, _rail_rect, _handle_rect) = ui
             .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
                 let rail_rect =
                     egui::Rect::from_min_size(ui.next_widget_position(), egui::vec2(width, height));
@@ -149,7 +149,20 @@ impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
                 if let Some(parser) = self.parser {
                     slider = slider.custom_parser(parser);
                 }
+                #[cfg(test)]
+                let paint_start = sample.as_ref().map(|_| {
+                    ui.ctx().graphics(|graphics| {
+                        graphics
+                            .get(ui.layer_id())
+                            .map_or(0, |list| list.next_idx().0)
+                    })
+                });
                 let mut response = ui.add(slider);
+                #[cfg(test)]
+                let handle_rect =
+                    paint_start.and_then(|start| painted_handle_rect(ui, start, rail_rect));
+                #[cfg(not(test))]
+                let handle_rect = ();
                 // A click-only owner ABOVE the drag-only rail preserves both hits
                 // (egui::hit_test_on_close). It is non-focusable and excludes the
                 // number editor. SliderCore::desired_size defines this rail size.
@@ -166,7 +179,7 @@ impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
                 if !label.is_empty() {
                     super::set_accessibility_label(&response, &label);
                 }
-                (response, rail_rect)
+                (response, rail_rect, handle_rect)
             })
             .inner;
         #[cfg(test)]
@@ -176,6 +189,7 @@ impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
                 label,
                 rect: response.rect,
                 rail_rect: _rail_rect,
+                handle_rect: _handle_rect,
                 range: self.range.start().to_f64()..=self.range.end().to_f64(),
                 value: self.value.to_f64(),
                 step: self.step.or_else(|| N::INTEGRAL.then_some(1.0)),
@@ -200,6 +214,7 @@ pub(crate) struct PanelSliderRecord {
     pub(crate) label: String,
     pub(crate) rect: egui::Rect,
     pub(crate) rail_rect: egui::Rect,
+    pub(crate) handle_rect: Option<egui::Rect>,
     pub(crate) range: RangeInclusive<f64>,
     pub(crate) value: f64,
     pub(crate) step: Option<f64>,
@@ -235,6 +250,48 @@ fn record(value: PanelSliderRecord) {
     });
 }
 
+/// Inspect only this slider's fresh paint commands, before tessellation. egui's
+/// default handle is Rect, and themes can also select Circle. Neither the thin
+/// rail/fill nor the number field is a handle. Tests consume this geometry instead
+/// of assuming a particular shape in the frame's combined output.
+#[cfg(test)]
+fn painted_handle_rect(ui: &egui::Ui, start: usize, rail: egui::Rect) -> Option<egui::Rect> {
+    fn collect(shape: &egui::Shape, rail: egui::Rect, handles: &mut Vec<egui::Rect>) {
+        let rect = match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, rail, handles);
+                }
+                return;
+            }
+            egui::Shape::Circle(shape) => {
+                egui::Rect::from_center_size(shape.center, egui::Vec2::splat(2.0 * shape.radius))
+            }
+            egui::Shape::Rect(shape) => shape.rect,
+            _ => return,
+        };
+        if rail.contains(rect.center())
+            && rect.height() > rail.height() * 0.5
+            && rect.width() < rail.height() * 2.0
+        {
+            handles.push(rect);
+        }
+    }
+    ui.ctx().graphics(|graphics| {
+        let mut handles = Vec::new();
+        if let Some(list) = graphics.get(ui.layer_id()) {
+            for shape in list.all_entries().skip(start) {
+                collect(&shape.shape, rail, &mut handles);
+            }
+        }
+        assert!(
+            handles.len() <= 1,
+            "ambiguous slider handle paint: {handles:?}"
+        );
+        handles.pop()
+    })
+}
+
 #[cfg(test)]
 fn sample_input<N: egui::emath::Numeric>(
     range: &RangeInclusive<N>,
@@ -266,6 +323,15 @@ fn sample_input<N: egui::emath::Numeric>(
         .or_else(|| candidates.into_iter().find(allowed))
         .unwrap_or(min);
     let mut text = target.to_string();
+    // A leading zero would publish 0 before the decimal point is entered. Some
+    // released callers enforce a sibling-dependent lower bound AFTER Slider,
+    // which is a real external edit and correctly replaces DragValue's text.
+    // Start fractional inputs with '.' so their first parsed prefix is nonzero.
+    if text.starts_with("0.") {
+        text.remove(0);
+    } else if text.starts_with("-0.") {
+        text.remove(1);
+    }
     if text.contains('.') {
         while text.chars().filter(|ch| ch.is_ascii_digit()).count() < 3 {
             text.push('0');

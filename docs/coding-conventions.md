@@ -136,13 +136,19 @@
 即時反映・丸め途中の入力文字列の保持を引き継ぐ。確定待ちやフォーカスの取り直しで回避しない。
 
 `ime_focus::tests::panel_sliders_use_the_shared_numeric_editor_or_are_explicitly_exempt` が
-対象ファイルの raw Slider と import、および補正パネルから範囲外の旧バケツ入口を使うことを禁止する。
-例外は同ファイルの `RAW_PANEL_SLIDER_EXEMPTIONS` に場所・件数・理由を登録する。
+対象の全ファイルで raw Slider（可視性修飾付き・別名・複数行の import も含む）と
+旧バケツ入口の参照を禁止する。例外は同ファイルの `RAW_PANEL_SLIDER_EXEMPTIONS` と
+`OLD_PANEL_BUCKET_EXEMPTIONS` に場所・件数・理由を登録する。
 部品内部と、消しゴムなど補正パネルの外だけで使う従来入口は区別する。
 `panel_slider_all_adjustment_tabs_accept_each_character_with_preceding_ui_changes` と
 `panel_slider_all_local_effects_accept_each_character_with_preceding_ui_changes` は、実際の描画で
 部品が登録した全数値欄へ範囲に合う 3 桁以上を 1 字ずつ入力し、前の行の出入りを挟んでも
-値とフォーカスを保つことを検査する。生成位置との照合も行うため、新しい欄や分岐には描画ケースを足す。
+値とフォーカスを保つことを検査する。生成位置とリセットマクロの呼び出し位置も照合するため、新しい欄や分岐には描画ケースを足す。
+呼び出し側で兄弟値に合わせる欄は、入力途中もその制約を満たす文字列を選ぶ（例: `0.25` の
+先頭の `0` が下限を割る欄では `.250`）。外部変更による編集文字列の更新を、丸めの不具合と混同しない。
+`panel_slider_numeric_sample_avoids_released_cross_field_normalization` が旧 Slider と共通部品を比較し、
+`panel_slider_source_coverage_rejects_unrendered_reset_macro_invocations` と
+`panel_slider_source_audit_rejects_visible_alias_imports_and_old_bucket_entries` が検査自体の迂回を検査する。
 `panel_slider_knob_and_rail_double_click_reset_and_report_change`、
 `panel_slider_number_double_click_edits_without_reset` がリセットと数値編集の境界を検査する。
 

@@ -15,22 +15,14 @@ struct InputTest {
     knob: Option<egui::Pos2>,
 }
 
-fn collect_shapes(
-    shape: &egui::Shape,
-    rail: egui::Rect,
-    text: &mut Vec<String>,
-    knob: &mut Option<egui::Pos2>,
-) {
+fn collect_text(shape: &egui::Shape, text: &mut Vec<String>) {
     match shape {
         egui::Shape::Vec(shapes) => {
             for shape in shapes {
-                collect_shapes(shape, rail, text, knob);
+                collect_text(shape, text);
             }
         }
         egui::Shape::Text(shape) => text.push(shape.galley.job.text.clone()),
-        egui::Shape::Circle(shape) if rail.contains(shape.center) && shape.radius >= 4.0 => {
-            *knob = Some(shape.center)
-        }
         _ => {}
     }
 }
@@ -87,10 +79,14 @@ impl InputTest {
             },
         );
         self.text.clear();
-        self.knob = None;
-        let rail = self.record.as_ref().unwrap().rail_rect;
+        self.knob = self
+            .record
+            .as_ref()
+            .unwrap()
+            .handle_rect
+            .map(|rect| rect.center());
         for shape in &output.shapes {
-            collect_shapes(&shape.shape, rail, &mut self.text, &mut self.knob);
+            collect_text(&shape.shape, &mut self.text);
         }
         output.drop_without_applying_deltas();
     }
@@ -129,17 +125,25 @@ impl InputTest {
 
 #[test]
 fn panel_slider_knob_and_rail_double_click_reset_and_report_change() {
-    for on_knob in [true, false] {
-        let mut test = InputTest::new(Some(100));
-        let rail = test.record.as_ref().unwrap().rail_rect;
-        let pos = if on_knob {
-            test.knob.expect("the painted slider handle must be found")
-        } else {
-            egui::pos2(rail.right() - 10.0, rail.center().y)
-        };
-        test.double_click(pos);
-        assert_eq!(test.value, 100, "knob={on_knob}");
-        assert!(test.changed, "reset must reach adjustment bookkeeping");
+    for shape in [
+        egui::style::HandleShape::Circle,
+        egui::style::HandleShape::Rect { aspect_ratio: 0.75 },
+    ] {
+        for on_knob in [true, false] {
+            let mut test = InputTest::new(Some(100));
+            test.ctx
+                .all_styles_mut(|style| style.visuals.handle_shape = shape);
+            test.frame(Vec::new());
+            let rail = test.record.as_ref().unwrap().rail_rect;
+            let pos = if on_knob {
+                test.knob.expect("the painted slider handle must be found")
+            } else {
+                egui::pos2(rail.right() - 10.0, rail.center().y)
+            };
+            test.double_click(pos);
+            assert_eq!(test.value, 100, "knob={on_knob}");
+            assert!(test.changed, "reset must reach adjustment bookkeeping");
+        }
     }
 }
 
@@ -216,4 +220,108 @@ fn panel_slider_drag_still_reports_change_and_dragging() {
     assert!(test.dragged);
     assert!(test.changed);
     assert_ne!(test.value, 40);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ReleasedOuterConstraint {
+    RadialMask,
+    SpeedLines,
+}
+
+impl ReleasedOuterConstraint {
+    fn range(self) -> RangeInclusive<f32> {
+        match self {
+            Self::RadialMask => 0.0..=1.5,
+            Self::SpeedLines => 0.02..=1.0,
+        }
+    }
+
+    fn normalize(self, value: f32) -> f32 {
+        // The same caller-owned constraints exist before PanelSlider (89d2dc89f):
+        // draw_local_mask_editor and draw_focus_motion_effect_params respectively.
+        match self {
+            Self::RadialMask => value.max(0.1 + 0.001),
+            Self::SpeedLines if value < 0.16 => 0.16 + 0.02,
+            Self::SpeedLines => value,
+        }
+    }
+}
+
+fn enter_with_released_constraint(
+    case: ReleasedOuterConstraint,
+    shared: bool,
+    text: &str,
+) -> (f32, usize) {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut harness = crate::test_ui::builder()
+        .with_size(egui::vec2(400.0, 200.0))
+        .build_ui_state(
+            move |ui, state: &mut (f32, usize)| {
+                // Both original callsites are linear, with no step/custom formatter/parser.
+                // Keep layout fixed here: compare value handling, not the old auto-ID bug.
+                if shared {
+                    ui.add(PanelSlider::new(&mut state.0, case.range()).text("Outer"));
+                } else {
+                    ui.add(egui::Slider::new(&mut state.0, case.range()).text("Outer"));
+                }
+                let normalized = case.normalize(state.0);
+                if normalized != state.0 {
+                    state.1 += 1;
+                    state.0 = normalized;
+                }
+            },
+            (0.9_f32, 0_usize),
+        );
+    harness.run_steps(3);
+    harness
+        .get_by_role(egui::accesskit::Role::SpinButton)
+        .click();
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(1);
+    for character in text.chars() {
+        harness.event(egui::Event::Text(character.to_string()));
+        harness.run_steps(2);
+        assert!(
+            harness
+                .get_by_role(egui::accesskit::Role::SpinButton)
+                .is_focused()
+        );
+    }
+    *harness.state()
+}
+
+#[test]
+fn panel_slider_numeric_sample_avoids_released_cross_field_normalization() {
+    for case in [
+        ReleasedOuterConstraint::RadialMask,
+        ReleasedOuterConstraint::SpeedLines,
+    ] {
+        let old = enter_with_released_constraint(case, false, "0.25");
+        let shared = enter_with_released_constraint(case, true, "0.25");
+        assert!(
+            old.1 > 0,
+            "{case:?}: leading zero triggers the released constraint"
+        );
+        assert_ne!(
+            old.0, 0.25,
+            "the old renderer also replaces the interrupted text"
+        );
+        assert_eq!(
+            shared, old,
+            "{case:?}: migration preserves the released behavior"
+        );
+        let (text, target, custom) = sample_input::<f32>(&case.range(), None, None, None);
+        assert_eq!(text, ".250");
+        assert_eq!(target, 0.25);
+        assert!(!custom);
+        for shared in [false, true] {
+            let actual = enter_with_released_constraint(case, shared, &text);
+            assert_eq!(
+                actual,
+                (0.25, 0),
+                "{case:?}, shared={shared}: every parsed prefix is valid"
+            );
+        }
+    }
 }
