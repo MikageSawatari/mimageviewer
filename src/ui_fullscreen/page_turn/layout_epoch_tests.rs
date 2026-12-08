@@ -557,6 +557,140 @@ fn regression_1750_far_thumbnail_completing_retains_ready_and_commits_once() {
     }
 }
 
+#[test]
+fn boundary_advance_1023_ordinary_page_wait_keeps_page_and_source_shift_continuations() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for source_shift in [false, true] {
+        let _clock = TestClock::at(Instant::now());
+        let ctx = egui::Context::default();
+        let (mut app, _, _) = start(&ctx, SpreadMode::Single, false, false);
+        app.settings.fullscreen_manual_nav_advance_folder = true;
+        assert!(app.begin_fs_page_navigation_sequence(&ctx, 0, 1, false));
+        assert!(app.fullscreen_context_navigation_in_progress());
+        assert!(!app.fullscreen_folder_navigation_in_progress());
+        frame(&ctx, |ui, ctx| {
+            let operation = Some(ViewerOperationId::Pad {
+                batch: next_operation_batch(),
+                ordinal: 0,
+            });
+            if source_shift {
+                let mut action = FsKeyAction::default();
+                app.queue_spread_shift_action_for_frame(ctx, 1, 1, &mut action, operation);
+                assert!(action.page_nav.is_none());
+            } else {
+                app.handle_fs_navigation_with_operation(
+                    ctx,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    FsPageNav::Delta(1),
+                    None,
+                    1,
+                    operation,
+                );
+            }
+            assert_eq!(app.fullscreen_idx, Some(1));
+            assert!(matches!(&app.page_turn_presentation.state,
+                PresentationState::Completing { continuation: Some(command), .. }
+                if command.target_idx == 2));
+            assert!(!draw_observed(&mut app, ui, ctx).curl);
+            assert!(!app.commit_page_turn_continuation(ctx));
+        });
+        frame(&ctx, |_, ctx| {
+            assert!(
+                app.commit_page_turn_continuation(ctx),
+                "{}",
+                completion_debug(&app, ctx)
+            );
+            assert_eq!(app.fullscreen_idx, Some(2));
+            assert!(!app.commit_page_turn_continuation(ctx));
+            assert!(app.folder_nav_pending.is_none());
+            assert!(app.fs_boundary_hint.is_none());
+        });
+    }
+}
+
+#[test]
+fn boundary_advance_1023_split_source_shift_stays_deferred_until_flat_adoption() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for mode in [SpreadMode::SplitLtr, SpreadMode::SplitRtl] {
+        let _clock = TestClock::at(Instant::now());
+        let ctx = egui::Context::default();
+        // Split steps do not start a curl. A mode change while an ordinary curl
+        // is active still has a flat-adoption barrier, which owns the source shift.
+        let (mut app, _, _) = start(&ctx, SpreadMode::Single, false, false);
+        app.settings.fullscreen_manual_nav_advance_folder = true;
+        assert!(app.begin_fs_page_navigation_sequence(&ctx, 0, 1, false));
+        app.spread_mode = mode;
+        assert!(!app.fullscreen_folder_navigation_in_progress());
+        frame(&ctx, |ui, ctx| {
+            let mut action = FsKeyAction::default();
+            app.queue_spread_shift_action_for_frame(
+                ctx,
+                1,
+                1,
+                &mut action,
+                Some(ViewerOperationId::Pad {
+                    batch: next_operation_batch(),
+                    ordinal: 0,
+                }),
+            );
+            assert!(action.page_nav.is_none());
+            assert_eq!(app.fullscreen_idx, Some(1));
+            assert!(matches!(&app.page_turn_presentation.state,
+                PresentationState::Completing { continuation: Some(command), .. }
+                if command.target_idx == 2));
+            assert!(!draw_observed(&mut app, ui, ctx).curl);
+            assert!(!app.commit_page_turn_continuation(ctx));
+        });
+        frame(&ctx, |_, ctx| {
+            assert!(
+                app.commit_page_turn_continuation(ctx),
+                "{}",
+                completion_debug(&app, ctx)
+            );
+            assert_eq!(app.fullscreen_idx, Some(2));
+            assert!(app.folder_nav_pending.is_none());
+        });
+    }
+}
+
+#[test]
+fn boundary_advance_1023_folder_move_drops_new_still_input_before_barrier() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    let _clock = TestClock::at(Instant::now());
+    let ctx = egui::Context::default();
+    let (mut app, _, _) = start(&ctx, SpreadMode::Single, false, false);
+    app.settings.fullscreen_manual_nav_advance_folder = true;
+    app.fs_nav_locked_gen = Some(app.items_generation);
+    assert!(app.page_turn_barrier_active());
+    assert!(app.fullscreen_folder_navigation_in_progress());
+    app.handle_fs_navigation(
+        &ctx,
+        false,
+        false,
+        None,
+        None,
+        None,
+        FsPageNav::Delta(1),
+        None,
+        1,
+    );
+    assert!(matches!(
+        app.page_turn_presentation.state,
+        PresentationState::Turning { .. }
+    ));
+    assert_eq!(app.fullscreen_idx, Some(1));
+    assert!(app.pending_fs_page_turn_ready.is_none());
+    assert!(app.fs_boundary_hint.is_none());
+    assert_eq!(app.pending_folder_nav_steps, 0);
+}
+
 /// Unknown page 3 is portrait by the normal fallback. No resident source can
 /// shadow its subsequently arriving thumbnail dimensions.
 fn portrait_boundary_book(ctx: &egui::Context, app: &mut App) {

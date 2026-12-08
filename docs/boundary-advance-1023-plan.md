@@ -417,3 +417,88 @@ ACCEPT WITH CHANGES (P1 0 / P2 3 / P3 1)。設計担当がコードで確かめ�
 同じセッション。**ACCEPT** (指摘 0 件)。通常のページ送りの Display sequence は lock を設定せず barrier の保留を
 維持し、本移動は Display へ移った後も lock を保持するので入口の述語で検出できることを確認した。
 Detached: 「AGREE。既存mounted contextとCtrl入口を使う構造的追加であり、症状パッチではありません。」
+
+## 13. 実装引き継ぎ (2026-12-08、ビルド・テスト未実行)
+
+`claude/book-advance-1023` の本作業ツリーで実装。利用者の負荷管理の指定により、cargo は
+build / check / test / nextest / fmt を含め一切実行せず、commit もしていない。
+実装の独立レビュー・実機確認は未実施。設定/UI/転送と媒体/コレクション、context 回帰は
+限定した GPT-6.1 Sol / high の実装分担。親セッションのモデルは指定の Sol と一致していない。
+
+### 着手前の前提確認と実装境界
+
+- producer: `handle_fs_navigation_with_render_perf` の Boundary / Delta 失敗、
+  `try_navigate_native_video_fullscreen` の Boundary、`apply_media_navigation_result` の Manual、
+  コレクションの候補切れ、本の許可待ちの起点再訪/有限探索切れを照合した。
+  Home/End・固定量ジャンプ・一覧順・native toast 本体は変更しない。
+- 非同期の後始末: `poll_media_navigation_pending` は pending を take してから apply、
+  `poll_collection_navigation` は pending を take してから結果処理する。
+  コレクションの候補切れは `spawn_collection_navigation_preflight` の空候補と
+  Preflighting の `Ok(Ok(None))` だけを新 helper へ渡す。要求と navigation authority の現行性も照合する。
+  `poll_book_presentation_permission` は OpenPermission を take してから Hidden を解決する。
+  許可待ちは page sequence/lock の作成前なので、既存の後始末順序を変えず router を呼べる。
+  他の要求の lock を解除する処理は追加していない。
+- router 用述語の各項は、Ctrl handler の一覧順拒否・sequence 拒否・lock 再投入、
+  `start_folder_nav` の DFS 累積、`accumulate_list_origin_fullscreen_navigation` の
+  collection outer / Smart staged 合流へ対応するコメントを付けた。
+  `RenditionFailed` は進行中に数えず、AwaitingPassword は数える。
+- 入力入口は still handler / native handler / music handler の3か所で、AdvanceFolder のときだけ
+  狭い述語を使う。通常ページの Ordinary/Display は対象外。ゲームパッド・タッチ・マウス割り当て・HUD は
+  既存の still/native 入口へ合流する。native deferred delta は native 入口へ戻る。
+  `page_turn/barrier.rs::commit_page_turn_continuation` は着地処理を直接呼び、3入口を通らないので印を追加しない。
+- 6b は `purpose == Next` と `FullscreenNavigation | ContinuousSeek` の route、および
+  AdvanceFolder の組合せで限定した。FirstInBook / Explicit / Slideshow / ZipDfs は既存分岐を保持する。
+- detached 固有の述語・viewport の生成/配送/寿命・context mount/swap は変更していない。
+  mount 中の境界を既存 Ctrl 入口へ渡す構造的追加であり、症状パッチではないという実装担当の判断。
+  [detached 記録 §11](detached-rework-plan.md#11-リワーク外からの変更記録) も参照。
+
+### 検証の引き継ぎ
+
+- 実行済み: `python scripts/check_ui_glyphs.py` (危険グリフ0件)、`git diff --check`。
+- runner で新規回帰を流す nextest filter: `test(boundary_advance_1023)`。
+  既存ループを含めた関連回帰: `test(boundary_advance_1023) | test(manual_nav_wrap)`。
+- snapshot は既存 `fullscreen_manual_nav_wrap_setting_light_off` / `_dark_on` のテスト定義を3択へ更新し、
+  `_dark_advance` の定義を追加した。**既存PNG2枚の更新と新PNG1枚の生成・目視・比較は未実施**。
+  runner 側で `test(fullscreen_manual_nav_wrap_setting_tests)` の3枚を生成し、通常比較へ戻して検証する。
+- ビルド・テスト・fmt・検証バイナリ生成は設計担当の共有 runner へ引き継ぐ。成功の証拠はまだ無い。
+
+### 本項目で直していない既存の問題・制約
+
+- Stop で「次」の残りが Hidden のとき、有限探索切れは従来どおり ArchiveBookList / close になる。
+  既定動作の意図は本項目では判断せず、設計担当へ報告する。
+- barrier continuation の purpose は Explicit のまま。Hidden の先を探索する手動 Next へ変換しない。
+- 媒体候補 resolver/pending は App 共通のまま。別窓の媒体要求との置換を解消する変更はしていない。
+- backlog §1.1023 の「未着手」の履歴的な状態欄は、統括による進捗更新待ち。
+
+### 追加した回帰テスト一覧 (未実行)
+
+- `boundary_advance_1023_collection_only_current_candidate_exhaustion_starts_outer_move` - [src/app/collection_navigation.rs](../src/app/collection_navigation.rs)
+- `boundary_advance_1023_native_boundary_routes_once_and_keeps_previous_at_edge` - [src/app/native_video.rs](../src/app/native_video.rs)
+- `boundary_advance_1023_media_completion_takes_pending_before_both_landings_advance` - [src/app/native_video.rs](../src/app/native_video.rs)
+- `boundary_advance_1023_native_input_during_folder_move_starts_no_media_request` - [src/app/native_video.rs](../src/app/native_video.rs)
+- `boundary_advance_1023_staged_smart_drops_pages_but_ctrl_down_adds_one_book` - [src/app/tests.rs](../src/app/tests.rs)
+- `boundary_advance_1023_dfs_drops_five_page_events_but_ctrl_down_accumulates` - [src/app/tests/manual_nav_wrap.rs](../src/app/tests/manual_nav_wrap.rs)
+- `boundary_advance_1023_zip_hierarchy_uses_existing_ctrl_down_dfs` - [src/app/tests/manual_nav_wrap.rs](../src/app/tests/manual_nav_wrap.rs)
+- `boundary_advance_1023_no_next_folder_matches_ctrl_down_hint` - [src/app/tests/manual_nav_wrap.rs](../src/app/tests/manual_nav_wrap.rs)
+- `boundary_advance_1023_detached_independent_video_keeps_ctrl_down_noop` - [src/app/tests/manual_nav_wrap.rs](../src/app/tests/manual_nav_wrap.rs)
+- `boundary_advance_1023_detached_physical_dfs_keeps_main_sibling_unchanged` - [src/app/tests/manual_nav_wrap.rs](../src/app/tests/manual_nav_wrap.rs)
+- `boundary_advance_1023_hidden_tail_manual_next_completes_before_advancing` - [src/app/tests/manual_nav_wrap_book.rs](../src/app/tests/manual_nav_wrap_book.rs)
+- `boundary_advance_1023_origin_terminal_routes_next_but_previous_still_hints` - [src/app/tests/manual_nav_wrap_book.rs](../src/app/tests/manual_nav_wrap_book.rs)
+- `boundary_advance_1023_hidden_exhaustion_excludes_first_explicit_and_zip_dfs` - [src/app/tests/manual_nav_wrap_book.rs](../src/app/tests/manual_nav_wrap_book.rs)
+- `boundary_advance_1023_end_action_defaults_and_legacy_json` - [src/settings.rs](../src/settings.rs)
+- `boundary_advance_1023_end_action_priority_and_json_roundtrip` - [src/settings.rs](../src/settings.rs)
+- `boundary_advance_1023_transfer_roundtrip_missing_invalid_and_stage1` - [src/settings_transfer.rs](../src/settings_transfer.rs)
+- `boundary_advance_1023_import_legacy_wrap_preserves_advance_priority` - [src/settings_transfer.rs](../src/settings_transfer.rs)
+- `boundary_advance_1023_setting_snapshot_dark_advance` - [src/ui_dialogs/preferences/pages.rs](../src/ui_dialogs/preferences/pages.rs)
+- `boundary_advance_1023_setting_radios_preserve_other_policies_and_show_priority` - [src/ui_dialogs/preferences/pages.rs](../src/ui_dialogs/preferences/pages.rs)
+- `boundary_advance_1023_setting_is_searchable` - [src/ui_dialogs/preferences/search_index.rs](../src/ui_dialogs/preferences/search_index.rs)
+- `boundary_advance_1023_acceptance_distinguishes_page_wait_folder_wait_and_failed_rendition` - [src/ui_fullscreen/boundary_advance_1023_tests.rs](../src/ui_fullscreen/boundary_advance_1023_tests.rs)
+- `boundary_advance_1023_local_filter_uses_ctrl_down_noop_and_end_jump_keeps_edge` - [src/ui_fullscreen/boundary_advance_1023_tests.rs](../src/ui_fullscreen/boundary_advance_1023_tests.rs)
+- `boundary_advance_1023_single_end_actions_and_previous_edge` - [src/ui_fullscreen/boundary_advance_1023_tests.rs](../src/ui_fullscreen/boundary_advance_1023_tests.rs)
+- `boundary_advance_1023_spread_split_and_continuous_manual_end` - [src/ui_fullscreen/boundary_advance_1023_tests.rs](../src/ui_fullscreen/boundary_advance_1023_tests.rs)
+- `boundary_advance_1023_ordinary_page_wait_keeps_page_and_source_shift_continuations` - [src/ui_fullscreen/page_turn/layout_epoch_tests.rs](../src/ui_fullscreen/page_turn/layout_epoch_tests.rs)
+- `boundary_advance_1023_split_source_shift_stays_deferred_until_flat_adoption` - [src/ui_fullscreen/page_turn/layout_epoch_tests.rs](../src/ui_fullscreen/page_turn/layout_epoch_tests.rs)
+- `boundary_advance_1023_folder_move_drops_new_still_input_before_barrier` - [src/ui_fullscreen/page_turn/layout_epoch_tests.rs](../src/ui_fullscreen/page_turn/layout_epoch_tests.rs)
+- `boundary_advance_1023_music_input_during_folder_move_only_drops_in_advance_mode` - [src/ui_music_panels.rs](../src/ui_music_panels.rs)
+
+上記28件を `test(boundary_advance_1023)` で選択する。

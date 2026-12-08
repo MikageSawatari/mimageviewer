@@ -2375,6 +2375,19 @@ impl App {
                                 let demand = self.book_target_presentation_demand(target);
                                 self.begin_qualified_book_unit(intent, demand);
                             }
+                        } else if self.settings.fullscreen_manual_nav_end_action()
+                            == crate::settings::FsManualNavEndAction::AdvanceFolder
+                            && intent.purpose == BookTargetPurpose::Next
+                            && matches!(
+                                intent.route,
+                                BookTargetRoute::FullscreenNavigation { .. }
+                                    | BookTargetRoute::ContinuousSeek { .. }
+                            )
+                            && let Some(fs_idx) = self.fullscreen_idx
+                        {
+                            // This poll took its own OpenPermission before resolving Hidden.
+                            // No page sequence/lock has been started before permission admission.
+                            self.finish_manual_page_navigation_at_edge(ctx, fs_idx, true, false);
                         } else if let Some(continuation) = intent.route.zip_dfs_continuation() {
                             self.book_composition_permission.open =
                                 OpenPermission::ContinueDfs(continuation);
@@ -2419,11 +2432,12 @@ impl App {
             self.page_identity_index.resolve(origin)
                 == super::file_type_resume::PositionResolution::Restored(intent.idx)
         }) {
-            self.fs_boundary_hint = Some(crate::ui_fullscreen::FsBoundaryHint::Edge {
-                scope: crate::ui_fullscreen::FsBoundaryEdgeScope::Page,
-                at_end: intent.purpose == BookTargetPurpose::Next,
-                at: std::time::Instant::now(),
-            });
+            self.finish_manual_page_navigation_at_edge(
+                ctx,
+                self.fullscreen_idx.unwrap_or(intent.idx),
+                intent.purpose == BookTargetPurpose::Next,
+                false,
+            );
             ctx.request_repaint();
             return true;
         }

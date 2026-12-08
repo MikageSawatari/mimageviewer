@@ -1211,8 +1211,15 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
     entry!(
         "spread/manual-nav-wrap",
         SpreadMode,
-        "先頭 / 末尾で反対側の端へ移る (ループ)",
+        "先頭 / 末尾でさらに送ったとき",
         [
+            "反対側の端へ移る (ループ)",
+            "止まる",
+            "末尾から次のフォルダ・本へ進む",
+            "次の本",
+            "次のフォルダ",
+            "末尾",
+            "進む",
             "前後移動",
             "手動",
             "折り返し",
@@ -2767,6 +2774,24 @@ mod tests {
                 .into_iter()
                 .find(|entry| entry.anchor == "spread/manual-nav-wrap")
                 .expect("手動の前後移動ループ設定が検索できる");
+            assert_eq!(entry.page, PreferencesPage::SpreadMode);
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_setting_is_searchable() {
+        for query in [
+            "先頭 / 末尾でさらに送ったとき",
+            "止まる",
+            "末尾から次のフォルダ・本へ進む",
+            "次の本",
+            "次のフォルダ",
+            "末尾 進む",
+        ] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "spread/manual-nav-wrap")
+                .expect("手動の前後移動の末尾動作が検索できる");
             assert_eq!(entry.page, PreferencesPage::SpreadMode);
         }
     }

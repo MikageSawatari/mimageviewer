@@ -15743,6 +15743,15 @@ impl App {
         fs_idx: usize,
         base_delta: i32,
     ) -> bool {
+        if base_delta != 0
+            && self.settings.fullscreen_manual_nav_end_action()
+                == crate::settings::FsManualNavEndAction::AdvanceFolder
+            && self.fullscreen_folder_navigation_in_progress()
+        {
+            self.note_fullscreen_nav_request_dropped();
+            crate::logger::log("[NAV] native page input dropped during context navigation");
+            return false;
+        }
         if !self.native_video_target_admission_allowed(NativeVideoTargetAdmission::NewInput) {
             return false;
         }
@@ -15813,7 +15822,7 @@ impl App {
                 self.manual_nav_wrap_enabled(),
             ),
             crate::ui_fullscreen::FsPageNav::Boundary { at_end } => {
-                self.show_native_video_boundary_toast(ctx, at_end);
+                self.finish_manual_page_navigation_at_edge(ctx, fs_idx, at_end, true);
                 return false;
             }
             // 分割中の移動。ここに来るのは動画 / 音声を表示しているときで、動画は
@@ -17009,6 +17018,125 @@ mod deinterlace_routing_tests {
 mod manual_nav_wrap_native_media_tests {
     use super::*;
     use crate::ui_fullscreen::page_turn_submission_tests::ready_app;
+
+    #[test]
+    fn boundary_advance_1023_native_boundary_routes_once_and_keeps_previous_at_edge() {
+        for (advance, delta) in [(true, 1), (true, -1), (false, 1)] {
+            let ctx = egui::Context::default();
+            let mut app = ready_app(&ctx, crate::settings::SpreadMode::Ltr);
+            app.items = (0..4)
+                .map(|idx| GridItem::Video(app.tmp.path().join(format!("video-{idx}.mp4"))))
+                .collect();
+            app.current_folder = Some(app.tmp.path().to_path_buf());
+            app.settings.fullscreen_manual_nav_advance_folder = advance;
+            let current = if delta > 0 { 3 } else { 0 };
+            app.fullscreen_idx = Some(current);
+            assert!(matches!(
+                app.spread_page_nav(delta),
+                crate::ui_fullscreen::FsPageNav::Boundary { .. }
+            ));
+            app.navigate_native_video_fullscreen(&ctx, current, delta);
+            if advance && delta > 0 {
+                assert!(app.folder_nav_pending.is_some());
+                assert!(app.fs_boundary_hint.is_none());
+                for _ in 0..5 {
+                    app.navigate_native_video_fullscreen(&ctx, current, delta);
+                }
+                assert_eq!(app.pending_folder_nav_steps, 0);
+                assert!(app.native_video_deferred_nav_delta.is_none());
+                app.cancel_pending_folder_nav();
+            } else {
+                assert!(app.folder_nav_pending.is_none());
+                assert!(matches!(
+                    app.fs_boundary_hint,
+                    Some(crate::ui_fullscreen::FsBoundaryHint::Edge { at_end, .. })
+                        if at_end == (delta > 0)
+                ));
+            }
+            assert!(app.media_navigation_pending.is_none());
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_media_completion_takes_pending_before_both_landings_advance() {
+        for landing in [
+            ManualMediaNavigationLanding::Fullscreen,
+            ManualMediaNavigationLanding::NativeVideo,
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = crate::app::setup_app_for_test();
+            app.items = vec![GridItem::Video(app.tmp.path().join("last.mp4"))];
+            app.visible_indices = vec![0];
+            app.fullscreen_idx = Some(0);
+            app.current_folder = Some(app.tmp.path().to_path_buf());
+            app.settings.fullscreen_manual_nav_advance_folder = true;
+            let (request_tx, _request_rx) = std::sync::mpsc::channel();
+            let (result_tx, result_rx) = std::sync::mpsc::channel();
+            app.media_navigation_resolver = Some(MediaNavigationResolver {
+                request_tx,
+                result_rx,
+                next_request_id: 2,
+            });
+            app.media_navigation_pending = Some(MediaNavigationPending {
+                request_id: 1,
+                items_generation: app.items_generation,
+                input_seq: app.input_seq,
+                owner_window_id: app.current_media_navigation_owner(),
+                fullscreen_idx: Some(0),
+                source: "boundary_advance_1023",
+                action: MediaNavigationAction::Manual {
+                    fs_idx: 0,
+                    delta: 1,
+                    landing,
+                },
+                started_at: std::time::Instant::now(),
+            });
+            result_tx
+                .send(MediaNavigationResolverResponse {
+                    request_id: 1,
+                    result: MediaNavigationResolveResult {
+                        target_idx: None,
+                        missing: vec![],
+                    },
+                })
+                .unwrap();
+            app.poll_media_navigation_pending(&ctx);
+            assert!(app.media_navigation_pending.is_none());
+            assert!(app.folder_nav_pending.is_some());
+            assert!(app.fs_boundary_hint.is_none());
+            assert_eq!(app.pending_folder_nav_steps, 0);
+            app.poll_media_navigation_pending(&ctx);
+            assert_eq!(app.pending_folder_nav_steps, 0);
+            app.cancel_pending_folder_nav();
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_native_input_during_folder_move_starts_no_media_request() {
+        let ctx = egui::Context::default();
+        let mut app = ready_app(&ctx, crate::settings::SpreadMode::Single);
+        app.items = (0..4)
+            .map(|idx| GridItem::Video(app.tmp.path().join(format!("video-{idx}.mp4"))))
+            .collect();
+        app.settings.fullscreen_manual_nav_advance_folder = true;
+        app.fullscreen_idx = Some(0);
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        app.folder_nav_pending = Some(FolderNavPending {
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx: receiver,
+            forward: true,
+            mode: FolderNavMode::Fullscreen,
+        });
+        assert!(app.native_video_target_admission_allowed(NativeVideoTargetAdmission::NewInput));
+        assert!(!app.try_navigate_native_video_fullscreen(&ctx, 0, 1));
+        assert!(app.media_navigation_resolver.is_none());
+        assert!(app.media_navigation_pending.is_none());
+        assert!(app.native_video_deferred_nav_delta.is_none());
+        assert!(app.fs_boundary_hint.is_none());
+        assert!(app.folder_nav_pending.is_some());
+        assert_eq!(app.pending_folder_nav_steps, 0);
+        app.cancel_pending_folder_nav();
+    }
 
     #[test]
     fn manual_nav_wrap_native_media_wrap_uses_input_direction_and_one_required_match() {

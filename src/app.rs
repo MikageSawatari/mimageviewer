@@ -105709,15 +105709,15 @@ impl App {
                     );
                 } else {
                     #[cfg(windows)]
-                    if matches!(landing, ManualMediaNavigationLanding::NativeVideo) {
-                        self.show_native_video_boundary_toast(ctx, delta > 0);
-                        return;
-                    }
-                    self.fs_boundary_hint = Some(crate::ui_fullscreen::FsBoundaryHint::Edge {
-                        scope: crate::ui_fullscreen::FsBoundaryEdgeScope::Page,
-                        at_end: delta > 0,
-                        at: std::time::Instant::now(),
-                    });
+                    let native_toast = matches!(landing, ManualMediaNavigationLanding::NativeVideo);
+                    #[cfg(not(windows))]
+                    let native_toast = false;
+                    self.finish_manual_page_navigation_at_edge(
+                        ctx,
+                        fs_idx,
+                        delta > 0,
+                        native_toast,
+                    );
                 }
             }
         }

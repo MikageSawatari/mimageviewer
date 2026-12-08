@@ -14360,7 +14360,7 @@ impl App {
     /// buys is the difference between "a target is taking a moment" and "a target can no longer
     /// retire", which is otherwise invisible from outside - the 2026-08-14 report was 14 inputs
     /// over 21.8 seconds with nothing in the log to say they had been refused.
-    fn note_fullscreen_nav_request_dropped(&mut self) {
+    pub(crate) fn note_fullscreen_nav_request_dropped(&mut self) {
         let Some(sequence) = self
             .fs_holdover_tex
             .as_deref()
@@ -35562,7 +35562,8 @@ impl App {
     }
 
     pub(crate) fn manual_nav_wrap_enabled(&self) -> bool {
-        self.settings.fullscreen_manual_nav_wrap
+        self.settings.fullscreen_manual_nav_end_action()
+            == crate::settings::FsManualNavEndAction::Wrap
     }
 
     pub(crate) fn spread_page_nav_for_indices(
@@ -48039,6 +48040,91 @@ impl App {
         );
     }
 
+    /// Whether Ctrl+Down would join or reject an existing context navigation.
+    pub(crate) fn fullscreen_context_navigation_in_progress(&self) -> bool {
+        // handle_fullscreen_ctrl_nav_context rejects list-order preparation.
+        self.fs_list_order_navigation_blocks_new_target()
+            // handle_fullscreen_ctrl_nav_context rejects a live display sequence;
+            // password waits suspend that gate but still belong to the book move.
+            || self
+                .fs_holdover_tex
+                .as_deref()
+                .and_then(FsHoldover::navigation_sequence)
+                .is_some_and(|sequence| {
+                    sequence.blocks_new_target()
+                        || matches!(
+                            sequence.target,
+                            crate::app::FsNavigationSequenceTarget::AwaitingPassword { .. }
+                        )
+                })
+            // Its locked_fullscreen_folder_nav_request re-enters start_folder_nav.
+            || self.fs_nav_is_locked()
+            // start_folder_nav accumulates same-kind DFS requests.
+            || self.folder_nav_pending.is_some()
+            // accumulate_list_origin_fullscreen_navigation joins OuterFullscreen.
+            || self
+                .top_level_grid_view
+                .collection_outer_navigation_available(true)
+            // accumulate_list_origin_fullscreen_navigation joins a staged Smart step;
+            // its in-flight DFS branch is covered by folder_nav_pending above.
+            || self.staged_smart_fullscreen_ctrl_step_available()
+    }
+
+    /// Only book/folder moves, excluding an ordinary page's Display sequence.
+    pub(crate) fn fullscreen_folder_navigation_in_progress(&self) -> bool {
+        self.fs_list_order_navigation_blocks_new_target()
+            || self
+                .fs_holdover_tex
+                .as_deref()
+                .and_then(FsHoldover::navigation_sequence)
+                .is_some_and(|sequence| {
+                    matches!(
+                        sequence.target,
+                        crate::app::FsNavigationSequenceTarget::FolderItems { .. }
+                            | crate::app::FsNavigationSequenceTarget::AwaitingPassword { .. }
+                    )
+                })
+            || self.fs_nav_is_locked()
+            || self.folder_nav_pending.is_some()
+            || self
+                .top_level_grid_view
+                .collection_outer_navigation_available(true)
+            || self.staged_smart_fullscreen_ctrl_step_available()
+    }
+
+    /// The sole outcome router for a manual page step reaching an edge.
+    pub(crate) fn finish_manual_page_navigation_at_edge(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        at_end: bool,
+        native_toast: bool,
+    ) {
+        if at_end
+            && self.settings.fullscreen_manual_nav_end_action()
+                == crate::settings::FsManualNavEndAction::AdvanceFolder
+        {
+            if self.fullscreen_context_navigation_in_progress() {
+                self.note_fullscreen_nav_request_dropped();
+                crate::logger::log("[NAV] boundary advance dropped during context navigation");
+                return;
+            }
+            self.handle_fullscreen_ctrl_nav_context(ctx, fs_idx, true, native_toast);
+            return;
+        }
+        #[cfg(windows)]
+        if native_toast {
+            self.show_native_video_boundary_toast(ctx, at_end);
+            return;
+        }
+        let _ = native_toast;
+        self.fs_boundary_hint = Some(FsBoundaryHint::Edge {
+            scope: FsBoundaryEdgeScope::Page,
+            at_end,
+            at: std::time::Instant::now(),
+        });
+    }
+
     pub(crate) fn handle_fullscreen_ctrl_nav_context(
         &mut self,
         ctx: &egui::Context,
@@ -48593,6 +48679,24 @@ impl App {
             nav: page_nav,
             landing,
         } = page_nav;
+        // New page input belongs to the moving book. Barrier continuations land
+        // directly and never re-enter here; ordinary page display waits remain deferred.
+        if !close_fs
+            && !close_to_page_list
+            && ctrl_nav.is_none()
+            && sibling_nav.is_none()
+            && list_order_nav.is_none()
+            && mouse_nav.is_none()
+            && jump_to.is_none()
+            && !page_nav.is_none()
+            && self.settings.fullscreen_manual_nav_end_action()
+                == crate::settings::FsManualNavEndAction::AdvanceFolder
+            && self.fullscreen_folder_navigation_in_progress()
+        {
+            self.note_fullscreen_nav_request_dropped();
+            crate::logger::log("[NAV] page input dropped during folder navigation");
+            return;
+        }
         // Own manual navigation and slideshow timers at their common boundary.
         // Accepted OS close reaches teardown; the independent modal owner is
         // protected earlier by accept_active_detached_window_close.
@@ -49168,11 +49272,7 @@ impl App {
                     );
                 }
                 self.update_fs_page_turn_burst_after_navigation(ctx, fs_idx, None);
-                self.fs_boundary_hint = Some(FsBoundaryHint::Edge {
-                    scope: crate::ui_fullscreen::FsBoundaryEdgeScope::Page,
-                    at_end,
-                    at: std::time::Instant::now(),
-                });
+                self.finish_manual_page_navigation_at_edge(ctx, fs_idx, at_end, false);
                 crate::logger::log(format!(
                     "[NAV] display unit boundary: fs_idx={fs_idx}, at_end={at_end}, items={}, visible={}",
                     self.items.len(),
@@ -49314,11 +49414,7 @@ impl App {
                     );
                     self.update_fs_page_turn_burst_after_navigation(ctx, fs_idx, None);
                     // 境界到達: 中央にヒントを出す (nav_delta > 0 なら末尾)
-                    self.fs_boundary_hint = Some(FsBoundaryHint::Edge {
-                        scope: crate::ui_fullscreen::FsBoundaryEdgeScope::Page,
-                        at_end: nav_delta > 0,
-                        at: std::time::Instant::now(),
-                    });
+                    self.finish_manual_page_navigation_at_edge(ctx, fs_idx, nav_delta > 0, false);
                     crate::logger::log(format!(
                         "[NAV] adjacent_navigable_idx returned None: fs_idx={fs_idx}, delta={nav_delta}, items={}, visible={}",
                         self.items.len(),
@@ -109410,3 +109506,6 @@ mod operation_script_event_tests;
 
 #[cfg(test)]
 pub(crate) mod top_bar_name_tests;
+
+#[cfg(test)]
+mod boundary_advance_1023_tests;
