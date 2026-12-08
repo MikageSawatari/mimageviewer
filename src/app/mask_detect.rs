@@ -1370,6 +1370,7 @@ mod tests;
 mod panel_slider_g_tests {
     use super::*;
     use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     fn detector(name: &str, format: DetectorFormat) -> DetectorEntry {
         DetectorEntry {
@@ -1428,19 +1429,7 @@ mod panel_slider_g_tests {
             ("閾値", ".750", 0.75),
             ("輪郭の余白 (%)", "1.25", 1.25),
         ] {
-            let mut app = crate::app::setup_app_for_test();
-            app.mask_detect.context.dialog = Some(MaskDetectTool::Conceal);
-            app.mask_detect.catalog = DetectorCatalogState::Ready(Ok(vec![detector(
-                "segment",
-                DetectorFormat::UltralyticsSegment,
-            )]));
-            app.settings.mask_detect.face_selected = true;
-            app.settings
-                .mask_detect
-                .detectors
-                .entry("segment".into())
-                .or_default()
-                .selected = true;
+            let app = dialog_fixture();
             assert_numeric_entry_survives_conditional_rows(
                 app,
                 label,
@@ -1459,5 +1448,82 @@ mod panel_slider_g_tests {
                 },
             );
         }
+    }
+
+    fn dialog_fixture() -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        app.mask_detect.context.dialog = Some(MaskDetectTool::Conceal);
+        app.mask_detect.catalog = DetectorCatalogState::Ready(Ok(vec![detector(
+            "segment",
+            DetectorFormat::UltralyticsSegment,
+        )]));
+        app.settings.mask_detect.face_selected = true;
+        app.settings
+            .mask_detect
+            .detectors
+            .entry("segment".into())
+            .or_default()
+            .selected = true;
+        app
+    }
+
+    #[test]
+    fn panel_slider_g_mask_detect_contour_number_needs_scroll_before_pointer_click() {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1000.0, 2200.0))
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    ui.ctx()
+                        .memory_mut(|memory| memory.set_everything_is_visible(true));
+                    app.show_mask_detect_dialog(ui.ctx());
+                },
+                dialog_fixture(),
+            );
+        harness.run_steps(3);
+        let body = |ctx: &egui::Context| {
+            ctx.data(|data| {
+                data.get_temp::<crate::test_ui::scroll_layout::ScrollLayout>(egui::Id::unique(
+                    "mask_detect_body_layout",
+                ))
+                .unwrap()
+            })
+        };
+        let initial = body(&harness.ctx);
+        let editor =
+            harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "輪郭の余白 (%)");
+        assert!(
+            !initial.inner.contains(editor.rect().center()),
+            "the original fixture's numeric center must be below the real scroll viewport: {initial:?}"
+        );
+        editor.click();
+        harness.run_steps(2);
+        assert!(
+            !harness
+                .get_by_role_and_label(egui::accesskit::Role::SpinButton, "輪郭の余白 (%)")
+                .is_focused()
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::SpinButton, "輪郭の余白 (%)")
+            .scroll_to_me();
+        harness.run_steps(3);
+        let revealed = body(&harness.ctx);
+        let editor =
+            harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "輪郭の余白 (%)");
+        assert!(
+            revealed.offset.y > initial.offset.y,
+            "the real dialog body must scroll"
+        );
+        assert!(
+            revealed.inner.contains(editor.rect().center()),
+            "click must target the revealed numeric editor"
+        );
+        editor.click();
+        harness.run_steps(2);
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::SpinButton, "輪郭の余白 (%)")
+                .is_focused()
+        );
     }
 }

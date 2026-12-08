@@ -67,6 +67,35 @@ pub(crate) fn assert_numeric_entry_survives_conditional_rows<S: 'static>(
             1,
             "one real numeric editor must belong to {label}"
         );
+        // AccessKit exposes the full numeric rect even when its center is below
+        // a ScrollArea's clip. Reveal it before sending a real pointer click.
+        editors[0].scroll_to_me();
+    }
+    harness.run_steps(3);
+    // Scrolling changes screen coordinates, so neither the old record nor the
+    // old AccessKit node can supply the click position.
+    let record = harness
+        .state()
+        .records
+        .iter()
+        .find(|current| current.id == record.id)
+        .expect("revealing the editor must preserve its slider identity")
+        .clone();
+    {
+        let editors: Vec<_> = harness
+            .get_all_by_role(egui::accesskit::Role::SpinButton)
+            .filter(|node| {
+                record.rect.expand(1.0).contains(node.rect().center())
+                    && node.rect().left() >= record.rail_rect.right() - 1.0
+                    && node.rect().bottom() > record.rail_rect.top()
+                    && node.rect().top() < record.rail_rect.bottom()
+            })
+            .collect();
+        assert_eq!(
+            editors.len(),
+            1,
+            "one revealed numeric editor must belong to {label}"
+        );
         editors[0].click();
     }
     harness.run_steps(2);

@@ -1,5 +1,89 @@
 use super::*;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+#[test]
+fn panel_slider_clipped_number_requires_scroll_before_click_like_legacy_slider() {
+    for shared in [false, true] {
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(600.0, 600.0))
+            .build_ui_state(
+                move |ui, state: &mut (f32, egui::Rect)| {
+                    egui::Window::new("Detection settings")
+                        .default_pos(egui::pos2(60.0, 40.0))
+                        .default_width(380.0)
+                        .collapsible(false)
+                        .resizable(false)
+                        .show(ui.ctx(), |ui| {
+                            let body = egui::ScrollArea::vertical()
+                                .max_height(160.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for _ in 0..15 {
+                                        ui.label("Preceding detector controls");
+                                    }
+                                    // Before Stage G, mask_detect used this raw
+                                    // constructor/range, with no step/log/parser.
+                                    if shared {
+                                        ui.add(
+                                            PanelSlider::new(&mut state.0, 0.0..=5.0)
+                                                .text("Contour"),
+                                        );
+                                    } else {
+                                        ui.add(
+                                            egui::Slider::new(&mut state.0, 0.0..=5.0)
+                                                .text("Contour"),
+                                        );
+                                    }
+                                });
+                            state.1 = body.inner_rect;
+                        });
+                },
+                (0.6, egui::Rect::NOTHING),
+            );
+        harness.run_steps(3);
+        let editor = harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Contour");
+        assert!(
+            !harness.state().1.contains(editor.rect().center()),
+            "shared={shared}: fixture must clip the numeric center"
+        );
+        editor.click();
+        harness.run_steps(2);
+        assert!(
+            !harness
+                .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Contour")
+                .is_focused(),
+            "shared={shared}: a clipped pointer click must not focus"
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Contour")
+            .scroll_to_me();
+        harness.run_steps(3);
+        let editor = harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Contour");
+        assert!(
+            harness.state().1.contains(editor.rect().center()),
+            "shared={shared}: scroll must reveal the actual click point"
+        );
+        editor.click();
+        harness.run_steps(2);
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Contour")
+                .is_focused()
+        );
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        for character in "1.25".chars() {
+            harness.event(egui::Event::Text(character.to_string()));
+            harness.run_steps(2);
+            assert!(
+                harness
+                    .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Contour")
+                    .is_focused()
+            );
+        }
+        assert_eq!(harness.state().0, 1.25, "shared={shared}");
+    }
+}
 
 #[test]
 fn panel_slider_edits_clamping_keeps_outside_value_until_numeric_edit() {
@@ -19,7 +103,11 @@ fn panel_slider_edits_clamping_keeps_outside_value_until_numeric_edit() {
     assert_eq!(value, 100.0);
     let mut harness = crate::test_ui::builder().build_ui_state(
         |ui, value: &mut f32| {
-            ui.add(PanelSlider::new(value, 8.0..=400.0).clamping(egui::SliderClamping::Edits));
+            ui.add(
+                PanelSlider::new(value, 8.0..=400.0)
+                    .clamping(egui::SliderClamping::Edits)
+                    .text("Size"),
+            );
         },
         500.0_f32,
     );
@@ -58,11 +146,10 @@ fn panel_slider_get_set_integer_hidden_value_preserves_input_admission() {
         },
     );
     harness.run_steps(3);
-    assert_eq!(
+    assert!(
         harness
-            .get_all_by_role(egui::accesskit::Role::SpinButton)
-            .count(),
-        0
+            .query_by_role(egui::accesskit::Role::SpinButton)
+            .is_none()
     );
     harness
         .get_by_role_and_label(egui::accesskit::Role::Slider, "Position")
@@ -77,6 +164,11 @@ fn panel_slider_get_set_integer_hidden_value_preserves_input_admission() {
     harness.run_steps(2);
     assert_eq!(harness.state().position, 7);
     assert_eq!(harness.state().changes, 1);
+    assert!(
+        harness
+            .query_by_role(egui::accesskit::Role::SpinButton)
+            .is_none()
+    );
 }
 
 #[test]
