@@ -2244,3 +2244,125 @@ fn sequential_new_manifest_changed_settings_fails_before_decode_and_preserves_da
         assert_eq!(intermediate_file_bytes(&job), before);
     }
 }
+
+// Investigation for the 5ch report ">>60" (RGBA変換に失敗しました: input changed).
+// The RGBA scaler is created once per output segment from that segment's first
+// decoded frame. These fixtures change the decoded pixel format or the decoded
+// size in the middle of the stream (two MJPEG clips joined with stream copy).
+fn input_change_run(name: &str, frames_per_segment: u64) -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut job = fixture_job(dir.path(), name);
+    job.options.scale = VideoUpscaleScale::X4;
+    let decoded: Vec<_> = full_decode(&job.source_path)
+        .iter()
+        .map(|frame| (frame.format(), frame.width(), frame.height()))
+        .collect();
+    assert_eq!(decoded.len(), 12, "{name}: {decoded:?}");
+    assert_ne!(decoded[5], decoded[6], "{name}: {decoded:?}");
+    let upscale = |image: &DynamicImage, cancel: &Arc<AtomicBool>| nearest_upscale(image, cancel);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let notices = RefCell::new(Vec::new());
+    run_with(&job, frames_per_segment, &upscale, &cancel, &notices).map(|_| ())
+}
+
+fn input_change_error(name: &str, frames_per_segment: u64) -> String {
+    match input_change_run(name, frames_per_segment) {
+        Ok(()) => panic!("{name} unexpectedly completed"),
+        Err(error) => error,
+    }
+}
+
+#[test]
+fn investigation_input_changed_pixel_format_change_inside_segment_fails() {
+    let error = input_change_error("mjpeg-format-change.avi", 10);
+    assert!(error.starts_with("RGBA変換に失敗しました: "), "{error}");
+    assert!(
+        error.to_ascii_lowercase().contains("input changed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn investigation_input_changed_pixel_format_change_on_segment_boundary_succeeds() {
+    // The next segment builds a new scaler from its own first frame.
+    input_change_run("mjpeg-format-change.avi", 6).unwrap();
+}
+
+#[test]
+fn investigation_input_changed_size_change_inside_segment_fails() {
+    let error = input_change_error("mjpeg-size-change.avi", 10);
+    assert!(error.starts_with("RGBA変換に失敗しました: "), "{error}");
+    assert!(
+        error.to_ascii_lowercase().contains("input changed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn investigation_input_changed_size_change_on_segment_boundary_fails_on_job_size() {
+    let error = input_change_error("mjpeg-size-change.avi", 6);
+    assert_eq!(error, "AI output dimensions differ from job");
+}
+
+/// Rewrite one field of packet `packet` (1-based) SOF0 in a copy of the clean
+/// fixture. The packet still decodes without InvalidData, but with a different
+/// size or pixel format, as a damaged camera frame header could.
+fn damaged_sof_error(edit: impl Fn(&mut [u8])) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let mut job = fixture_job(dir.path(), "mjpeg-clean.avi");
+    job.options.scale = VideoUpscaleScale::X4;
+    let mut bytes = fs::read(&job.source_path).unwrap();
+    let packet = bytes
+        .windows(10)
+        .enumerate()
+        .filter(|(_, w)| &w[..4] == b"00dc" && w[8..10] == [0xff, 0xd8])
+        .map(|(i, _)| i + 8)
+        .nth(7)
+        .unwrap();
+    let sof = packet
+        + bytes[packet..]
+            .windows(2)
+            .position(|w| w == [0xff, 0xc0])
+            .unwrap();
+    edit(&mut bytes[sof + 2..]);
+    fs::write(&job.source_path, bytes).unwrap();
+    let decoded: Vec<_> = full_decode(&job.source_path)
+        .iter()
+        .map(|frame| (frame.format(), frame.width(), frame.height()))
+        .collect();
+    assert_eq!(decoded.len(), 30);
+    assert_ne!(decoded[6], decoded[7], "{decoded:?}");
+    assert_eq!(decoded[6], decoded[8], "{decoded:?}");
+    let upscale = |image: &DynamicImage, cancel: &Arc<AtomicBool>| nearest_upscale(image, cancel);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let notices = RefCell::new(Vec::new());
+    match run_with(&job, 10, &upscale, &cancel, &notices) {
+        Ok(_) => panic!("damaged SOF unexpectedly completed"),
+        Err(error) => error,
+    }
+}
+
+#[test]
+fn investigation_input_changed_damaged_sof_height_fails() {
+    // SOF0 segment: length(2) precision(1) height(2) width(2) ...
+    let error = damaged_sof_error(|sof| sof[3..5].copy_from_slice(&240_u16.to_be_bytes()));
+    assert!(error.starts_with("RGBA変換に失敗しました: "), "{error}");
+    assert!(
+        error.to_ascii_lowercase().contains("input changed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn investigation_input_changed_damaged_sof_sampling_fails() {
+    // First component sampling 0x22 (4:2:0) -> 0x21 (decoded as 4:2:2).
+    let error = damaged_sof_error(|sof| {
+        assert_eq!(sof[9], 0x22);
+        sof[9] = 0x21;
+    });
+    assert!(error.starts_with("RGBA変換に失敗しました: "), "{error}");
+    assert!(
+        error.to_ascii_lowercase().contains("input changed"),
+        "{error}"
+    );
+}
