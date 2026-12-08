@@ -113,37 +113,127 @@ fn ai_colorize_perf_completion_uses_ticket_publication_and_keeps_deferral_reason
 
 #[cfg(windows)]
 #[test]
-fn ai_colorize_wanted_keeps_other_at_rest_fullscreen_after_one_viewer_closes() {
+fn ai_colorize_fullscreen_mount_and_park_preserve_service_admission_and_ticket() {
     use crate::app::viewer_context_registry::BuildOutcome;
+    struct AdapterOverride(Option<bool>);
+    impl Drop for AdapterOverride {
+        fn drop(&mut self) {
+            AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE.with(|value| value.set(self.0));
+        }
+    }
+    let _adapter = AdapterOverride(
+        AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE.with(|value| value.replace(Some(false))),
+    );
     let ctx = egui::Context::default();
     let mut app = crate::app::final_prepare::tests::app(&ctx);
-    let (service, _) = test_ticket_for_test(TicketState::Waiting);
-    assert!(app.sana_colorize.service.set(Ok(service)).is_ok());
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+    app.sana_colorize_addon
+        .set_state_for_test(crate::sana_colorize_addon::Snapshot::installed_for_test(1).state);
+    let (service, ticket) = test_ticket_for_test(TicketState::Waiting);
+    assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
+    app.reconcile_sana_colorize_service(&ctx);
+    let snapshot = service.admission_snapshot();
+    assert!(matches!(snapshot.0, Admission::Accepting(_)));
+    let check_service = |owner: &App| {
+        assert!(Arc::ptr_eq(
+            owner.sana_colorize.service().unwrap(),
+            &service
+        ));
+        assert_eq!(service.admission_snapshot(), snapshot);
+    };
+    let base = Arc::new(egui::ColorImage::filled([32, 32], egui::Color32::GRAY));
+    let mut first_key = None;
     let first = app
-        .build_viewer_context("ai_colorize_wanted_first", |owner, _| {
+        .build_viewer_context("ai_colorize_lifetime_first", |owner, _| {
+            owner.items = vec![GridItem::Image("ai_colorize_lifetime.png".into())];
             owner.fullscreen_idx = Some(0);
+            let mut params = crate::adjustment::AdjustParams::default();
+            params.colorize.method = crate::colorize::ColorizeMethod::Ai;
+            params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+            owner.adjustment_page_params.insert(0, params);
+            let key = owner.final_composite_key_for_pixels(
+                owner.current_edit_result_key(0),
+                base.size,
+                owner.effective_params(0),
+            );
+            let texture = ctx.load_texture(
+                "ai_colorize_lifetime",
+                (*base).clone(),
+                DISPLAY_IMAGE_TEXTURE_OPTIONS,
+            );
+            let mut entry = FinalCompositeEntry::raster(
+                None,
+                base.size,
+                base.clone(),
+                texture,
+                DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                true,
+            );
+            entry.ai_colorize = AiColorizeOutcome::Pending {
+                ticket: ticket.clone(),
+                base: base.clone(),
+            }
+            .into();
+            owner.final_composite_cache.insert(key, entry);
+            first_key = Some(key);
+            owner.reconcile_sana_colorize_service(&ctx);
+            check_service(owner);
             BuildOutcome::Commit
         })
         .unwrap();
     let second = app
-        .build_viewer_context("ai_colorize_wanted_second", |owner, _| {
+        .build_viewer_context("ai_colorize_lifetime_second", |owner, _| {
             owner.fullscreen_idx = Some(0);
+            owner.reconcile_sana_colorize_service(&ctx);
+            check_service(owner);
             BuildOutcome::Commit
         })
         .unwrap();
-    app.fullscreen_idx = None;
-    app.reconcile_sana_colorize_service(&ctx);
-    assert_eq!(app.sana_colorize.sessions_wanted, Some(true));
-    app.with_viewer_context_state(first, |owner| {
-        owner.fullscreen_idx = None;
-        owner.reconcile_sana_colorize_service(&ctx);
-        assert_eq!(owner.sana_colorize.sessions_wanted, Some(true));
+    for fullscreen in [Some(0), None, Some(0), None] {
+        app.fullscreen_idx = fullscreen;
+        app.reconcile_sana_colorize_service(&ctx);
+        check_service(&app);
+        for id in [first, second] {
+            app.with_viewer_context_state(id, |owner| {
+                owner.fullscreen_idx = fullscreen;
+                owner.reconcile_sana_colorize_service(&ctx);
+                check_service(owner);
+            })
+            .unwrap();
+            check_service(&app);
+        }
+    }
+    let key = first_key.unwrap();
+    app.with_viewer_context_ref(first, |context| {
+        let caches = context.texture_caches();
+        let entry = &caches.final_composite_cache[&key];
+        assert!(Arc::ptr_eq(&entry.pixels, &base));
+        let EntryAiColorize::Pending {
+            ticket, base: kept, ..
+        } = &entry.ai_colorize
+        else {
+            panic!("mounted or parked ticket changed");
+        };
+        assert!(Arc::ptr_eq(kept, &base));
+        assert!(matches!(ticket.state(), TicketState::Waiting));
     })
     .unwrap();
-    app.with_viewer_context_state(second, |owner| {
-        owner.fullscreen_idx = None;
-        owner.reconcile_sana_colorize_service(&ctx);
-        assert_eq!(owner.sana_colorize.sessions_wanted, Some(false));
+    let result = Arc::new(AiColorizeResult {
+        w: 1,
+        h: 1,
+        rgb: vec![1, 2, 3],
+    });
+    ticket.complete_for_test(TicketState::Ready(result.clone()));
+    app.with_viewer_context_ref(first, |context| {
+        let caches = context.texture_caches();
+        let entry = &caches.final_composite_cache[&key];
+        let EntryAiColorize::Pending { ticket, .. } = &entry.ai_colorize else {
+            panic!("parked ticket lost");
+        };
+        let TicketState::Ready(kept) = ticket.state() else {
+            panic!("ticket slot replaced");
+        };
+        assert!(Arc::ptr_eq(&kept, &result));
     })
     .unwrap();
 }

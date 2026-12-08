@@ -197,7 +197,6 @@ pub(super) struct FinishTag {
 #[derive(Default)]
 pub(super) struct SanaColorizeApp {
     service: OnceLock<Result<Arc<SanaColorizeService>, String>>,
-    sessions_wanted: Option<bool>,
     notified_stopped: bool,
     // Same ROOT output-frame identity used by ordinary speculative admission.
     finish_started_frame: Option<u64>,
@@ -363,17 +362,6 @@ impl App {
             );
             if current != next {
                 service.set_admission(next);
-            }
-            #[cfg(windows)]
-            let parked = self.sana_colorize_parked_fullscreen_open();
-            #[cfg(not(windows))]
-            let parked = false;
-            let wanted = self
-                .projected_viewer_session_open_for(SourceSwapOwnership::MountedContext)
-                || parked;
-            if self.sana_colorize.sessions_wanted != Some(wanted) {
-                service.set_sessions_wanted(wanted);
-                self.sana_colorize.sessions_wanted = Some(wanted);
             }
         }
         let _ = ctx; // Repaint belongs to ticket subscribers and addon polling.

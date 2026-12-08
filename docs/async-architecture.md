@@ -17,10 +17,14 @@ UI の `state()` は待たない。ticket を全て落とした要求は step �
 DirectML provider の作成失敗は起動中固定の Closed、モデル・推論の失敗は鍵ごとの Failed として記録し、同じ起動中に再試行しない。
 
 セッションの作成・解放・推論とディスク I/O 中はキューロックを持たない。5 グラフの動的寸法 DirectML セッションは worker 専有で、
-CPU だけのセッションへの fallback はしない。App が mount 中の論理的オープンと parked の既存 `fullscreen_idx` から wanted を導出する。
+CPU だけのセッションへの fallback はしない。セッションの保持期限は worker だけが所有し、全画面の開閉や context の mount / park には依存しない。
 `DisplayAdjust` の 6 系統 (単体・一括書き出し、外部ツール、画像結合、編集コピー、本への追加) は、操作全体で RAII の `ExportLease` を持つ。
 最初の submit より前に同じ mutex の下で取得し、最後の guard の返却で worker を起こす。各ページでは取り直さない。
-`wanted=false && export_leases==0` の idle 境界で全セッションを解放し、Closed または pack の変更でも旧セッションを降ろす。
+最後の推論終了から固定 60 秒、新しい依頼が無く `export_leases==0` なら全セッションを解放する。
+成功・失敗・取消のどの場合も推論の戻りで時計を更新し、キャッシュの再利用では延長しない。
+ロード成功後に推論前で取り消された場合はロード完了を起点にする。lease 返却では数え直さず、期限を過ぎていればその時点で解放する。
+worker は依頼が無いとき、解放可能なセッションがあれば Condvar の期限待ち、なければ通常の通知待ちを使う。ポーリングはしない。
+Closed または pack の変更では既存の取消境界後に旧セッションを即時に降ろす。Suspended の扱いは変えない。
 lease は受付停止やアプリ終了を妨げず、UI で解放・join を待たない。
 
 書き出し worker は `BookAiColorizeSnapshot::resolve` から `wait_admission_blocking` を呼び、受付自身の Condvar で Checking の終わりを待つ。
