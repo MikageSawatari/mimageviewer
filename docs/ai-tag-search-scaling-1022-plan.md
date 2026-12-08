@@ -1,6 +1,6 @@
 # 大量の AI タグでのタグ検索の負荷 (§1.1022) — 計測と改善の設計
 
-- 状態: **設計確定 (独立レビュー 1 回目の指摘を反映)、実装中**、2026-12-08。担当: tag-search-1022 (Opus 5.5 設計・検収、実装 Codex Sol)。
+- 状態: **実装済み・関連テスト成功・改善前後を計測 (§7)、独立実装レビューの条件の試験補強を対応中**、2026-12-08。担当: tag-search-1022 (Opus 5.5 設計・検収、実装 Codex Sol)。
 - 正本の経緯・報告: [next-release-backlog §1.1022](next-release-backlog.md)。
 - 計測の道具: `src/tag_view/bench_1022.rs` (ignored test。合成 `tags.db` の生成と区間計測、アプリは起動しない)。
 
@@ -218,3 +218,55 @@ normal でも、単発の検索 1.3〜1.7 s に対し、同じ連続入力は最
   P2-1 (押し込みで低スコアの未知区分のエラーが消える)・P2-2 (service の終了を全段階とテストの終了境界まで定義)・
   P2-3 (現役要求の切断を無通知にしない)・P3 (未処理を 1 件の枠に) をすべて受け入れ、§3.1・§3.2・§3.3・§4 に反映した。
   `data_version` の方式・索引を App 終了まで持つ判断・手のタグだけの更新でも作り直す方針は、レビューで妥当とされた。
+
+## 7. 改善前後の計測 (同じ合成 DB、2026-12-08、メイン PC、dev-runtime profile)
+
+改善前は efb2a1dda の `tag_search_1022_measure`、改善後は 86d0e8b5f の `tag_search_1022_measure` (索引を使わない経路) と
+`tag_search_1022_measure_indexed` (索引・service)。DB は §1.1 の big (約 3.5 GB) と normal。結果の JSONL は
+リポジトリ外の `G:\home\mimageviewer-tmp\tag1022\{before,after}-*.jsonl`。時間は壁時計、CPU は `GetProcessTimes`。
+報告者の環境での観測ではない (合成 DB での計測)。
+
+### 7.1 タグビュー (App が使う service 経由)
+
+| 区間 | big 改善前 | big 改善後 | normal 改善前 | normal 改善後 |
+| --- | --- | --- | --- | --- |
+| 初めての検索 (索引の組み立てを含む) | 29〜32 s (毎回) | 7.6 s (初回だけ) | 1.4〜1.9 s (毎回) | 0.64 s (初回だけ) |
+| 2 回目以降の検索 (「long_hair」、分類・結果準備を含む) | 29〜32 s | 0.58 s | 1.4〜1.9 s | 0.32 s |
+| 閉じて開き直した後の検索 | 29〜32 s | 0.57 s | 1.4〜1.9 s | 0.28 s |
+| 取消から停止まで (索引の組み立て後) | 27〜28 s | 約 2 ms | 1.0〜1.3 s | 2〜5 ms |
+| 150ms 間隔の連続入力、最後のキーから結果まで (索引あり) | 462 s (9 本同時、CPU 4,050 s、ピーク 2.0 GB) | 0.57 s | 10.7〜11.5 s | 0.31 s |
+| 同上 (索引の組み立てから) | — | 6.8 s | — | 0.36 s |
+| 索引を保持するメモリ (プロセス作業セットの増分) | — | 約 72〜83 MB | — | 約 18〜26 MB |
+
+- 索引を組み立て中の取消は、組み立てを最後まで続ける (§3.1: 入力のたびに組み立てをやり直すと終わらないため、止めるのは
+  service の終了だけ)。big で組み立て中に取消した場合の停止までは 7.1 s (= 組み立て 1 回分)。
+- 索引の上での照合だけなら big で 1〜20 ms、人気タグは 0 ms。
+- 索引を直接呼ぶ `run_tag_view_search_indexed` (bench の単体区間) は big で 0.25〜2.0 s で、同じ「long_hair」が service 経由
+  (0.58 s) より遅い 1.96 s だった。CPU も 1.3 s 対 0.55 s。差の理由は調べていない (App は service 経由だけを使う)。
+- big の単体区間 `auto_tag_index_build cold_cache` は壁時計 109 s・CPU 32 s で、直後の service の初回 (7.6 s・CPU 7.6 s) と
+  大きく違う。CPU に対して壁時計が 77 s 長く、OS のファイルキャッシュに DB が無い状態での読み込み待ちと推定する (未確認。
+  計測の直前に別の重い処理が走っていた)。mIV の起動直後で OS のキャッシュが冷えていれば、初回の検索はこの程度かかり得る。
+  改善前はこれが検索のたびに起き得たのに対し、改善後は初回だけになる。
+
+### 7.2 索引を使わない経路 (Remote・MCP・入力補完)
+
+§3.4 の押し込みと照合結果の記憶だけが効く。取消の確認は従来どおり全件読みの中には無い。
+
+| 区間 | big 改善前 | big 改善後 | normal 改善前 | normal 改善後 |
+| --- | --- | --- | --- | --- |
+| `popular_tag_counts` | 12.8 s | 7.7 s | 0.49 s | 0.39〜0.41 s |
+| `match_terms_with_kinds` | 15.5〜18.5 s | 8.0〜9.4 s | 0.79〜1.03 s | 0.44〜0.54 s |
+| 入力補完 (`tag_counts` の前方一致) | 13.4〜13.6 s | 7.2〜7.8 s | 0.57〜0.58 s | 0.36〜0.42 s |
+| `run_tag_view_search` (one-shot) | 29〜32 s | 16.5〜17.8 s | 1.4〜1.9 s | 0.90〜1.5 s |
+| 取消から停止まで (one-shot) | 27〜28 s | 17.6〜18.1 s | 1.0〜1.3 s | 0.5〜0.8 s |
+
+normal のどの区間も改善前より遅くなっていない。
+
+### 7.3 自動テストと独立レビュー
+
+- 関連 filter `test(/tag_search_1022|auto_tags_|auto_tag_view|tag_view|metadata_transfer_quiesces_and_resumes_all_context_writer_handles|open_import_connection_|cold_dialog_owners_keep_app_stack_footprint_bounded/)`
+  で 116 件すべて成功 (86d0e8b5f、共有 runner)。lib 全件は master への取り込みの後に統括が流す。
+- 独立実装レビュー 1 回目 (gpt-6.1-sol / xhigh、read-only、基準 86d0e8b5f): ACCEPT-WITH-CHANGES。製品コードの指摘はなし
+  (意味の同値・接続単位の失効キー・transaction 外の分類・worker の置換と終了・import の drain・通知・Remote/MCP の
+  索引なし経路・UI の同期 I/O と join の追加なし、を確認)。条件は P2 の試験補強 1 件: snapshot 固定の回帰試験が試験自身で
+  先に表を読んでいて、本番の固定読み取りを消しても通ってしまう。

@@ -1678,13 +1678,15 @@ mod tests {
         reader.execute_batch("COMMIT").unwrap();
         let original_version = cache.cached.as_ref().unwrap().data_version;
         reader.execute_batch("BEGIN").unwrap();
-        reader
-            .query_row(
-                "SELECT item_key FROM main.auto_tag_items LIMIT 1",
-                [],
-                |_| Ok(()),
-            )
-            .unwrap();
+        // No table read before this warm-cache hit: get_or_build itself must pin
+        // the snapshot even when its policy/version check can reuse the index.
+        // Without its pinning SELECT, the cache hit reads no tables, and the
+        // writer's later commit would leak into this reader transaction.
+        let warm_counts = cache
+            .get_or_build(&reader, &ctx, || false)
+            .unwrap()
+            .popular_tag_counts(20);
+        assert_eq!(warm_counts.len(), 2);
         conn.execute_batch("BEGIN").unwrap();
         hide(conn, "one", "long_hair");
         conn.execute("INSERT INTO item_tags (item_key, tag, tag_key, applied_at) VALUES ('one', 'manual', 'manual', 9)", []).unwrap();
@@ -1694,9 +1696,8 @@ mod tests {
             .unwrap()
             .popular_tag_counts(20);
         assert_eq!(
-            counts.len(),
-            2,
-            "fixed snapshot still uses its old automatic layer"
+            counts, warm_counts,
+            "warm-cache lookup must pin the old automatic layer before the writer commits"
         );
         assert_eq!(
             cache.cached.as_ref().unwrap().data_version,
@@ -1710,7 +1711,12 @@ mod tests {
             0
         );
         reader.execute_batch("COMMIT").unwrap();
-        let counts = cached_counts(&mut cache, &reader, &ctx);
+        // Both updated layers must become visible in the next single snapshot.
+        reader.execute_batch("BEGIN").unwrap();
+        let counts = cache
+            .get_or_build(&reader, &ctx, || false)
+            .unwrap()
+            .popular_tag_counts(20);
         assert_eq!(counts.len(), 1);
         assert_eq!(counts[0].tag, "short_hair");
         assert_eq!(
@@ -1720,6 +1726,7 @@ mod tests {
                 .unwrap(),
             1
         );
+        reader.execute_batch("COMMIT").unwrap();
         // A manual-only commit must invalidate too, despite identical AI rows.
         let before_manual = cache.cached.as_ref().unwrap().data_version;
         conn.execute("DELETE FROM item_tags", []).unwrap();
