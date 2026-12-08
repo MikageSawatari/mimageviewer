@@ -97,9 +97,28 @@
 - データと報告者への配慮: タグの保存数を減らす、既存タグを削除する、再タグ付けや VACUUM を利用者に求めることは未決で、負荷対策として無断で実行・仕様変更しない。報告者の DB 提出や追加の大量処理を先に頼まず、開発側のデータで調査を進める。
 - 対外案内: [新スレ >>47](https://egg.5ch.io/test/read.cgi/software/1796204217/47) に返信済み (5ch 担当が再取得して確認、2026-12-08)。GPU 動作の改善報告と AI での分析へのお礼、具体的な調査の手掛かりとして開発側の AI に伝えられて助かることを説明。こちらでも大量の画像に AI タグを付けた環境を用意し、処理時間・CPU / メモリ使用状況を調べて改善すると回答。収録時期や特定の修正方法は約束していない。
 
-### 1.1021 場所の階層メニューで、サブメニューのある行にフルパスの説明が出ない (§1.999 の続き) — 未定 (2026-12-08)
+### 1.1021 場所の階層メニューで、サブメニューのある行にフルパスの説明が出ない (§1.999 の続き) — v5.16.0 予定 (2026-12-08)
 
-- 状態: **見出しを先に起票** (詳細は ui-requests-5150 セッションが追記)。v5.15.0 では見送り (統括判断 12-08: egui の tooltip・layer の判定を変える修正を公開直前に入れない)。
+- 状態: **実装済み・独立レビュー ACCEPT (branch `claude/tooltip-1021`、master へは未取り込み)**。v5.15.0 では見送り (統括判断 12-08: egui の tooltip・layer の判定を変える修正を公開直前に入れない)。
+  利用者決定 (12-08) で、§1.1022・§1.1023 と一緒に v5.16.0 に入れる。12-09 昼までに ACCEPT なら入れる (統括)。
+- 実装 (下の候補 1): vendor/egui に opt-in の `Tooltip::for_enabled_in_popup` と `Response::on_hover_text_in_popup` を足し、
+  同じ layer の popup による抑止だけを外した (遅延・grace・クリック/スクロール後の抑止・1 layer 1 tooltip は既定と共有。
+  既定の `should_show_tooltip`・`for_enabled`・`on_hover_text` の挙動は変えない。記録は `vendor/egui/PATCHES.md` §1.1021)。
+  場所欄の候補メニューの行・再帰サブメニューの行 (同じ `draw_directory`)・「…」メニューの行がこれを使う。
+  帯のセル・▶・履歴メニュー・エラー表示は既定のまま (メニューを開いている間は帯の説明を出さない)。
+  範囲は省略の有無に関係なく全行 (今までどおり)。別ウィンドウの述語・viewport 経路には触れない (場所欄は ROOT の本体ツールバーだけ)。
+- 「…」の行の切り分け (コード): overflow の popup は帯の layer に登録され、祖先行はサブメニューを開かないので、
+  行の layer に popup が登録される経路はない。この抑止には当たらない (テストで既定の判定でも遅延後に出ることを確認)。
+  サブ PC2 の v5150-999 の記録でも NG は ▶ メニューの手順 (§5-2) だけで、「…」の手順 (§5-6) は説明を確かめる手順ではなかった。
+- テスト: egui `containers::tooltip::tests::section1021_*` (2 件)、本体 `address_breadcrumb::tests::` の
+  `breadcrumb_menu_folder_tooltip_waits_for_delay_with_submenu_open`・`breadcrumb_menu_leaf_tooltip_after_leaving_open_sibling_submenu`・
+  `breadcrumb_recursive_folder_tooltip_waits_for_delay_with_submenu_open`・`breadcrumb_overflow_truncated_row_tooltip_has_no_default_popup_gate`。
+  前回の指摘どおり、時刻を step ごとに明示し、初回の不可視 sizing pass と幅の確定を経てからフルパスの本文で判定する。
+  結果 (72fe068a9、設計担当が共有 runner で実行): egui `section1021_|section1999_|containers::tooltip::` 5 件成功、
+  本体 `ui_main::address_breadcrumb::tests::|ui_history_field::breadcrumb_button_tests::|ui_snapshot::folder_address_breadcrumb` 69 件成功
+  (スナップショットの変更なし)。lib 全件は master 取り込み後に統括が流す。
+- 独立レビュー (GPT-6.1 Sol / xhigh、静的): ACCEPT、指摘なし。detached 述語・viewport 経路の変更なしも確認。
+- 実機の確認: 未。サブ PC での確認手順の下書きは統括へ渡した (共有ノート `tooltip-1021-subpc-brief-draft.md`)。
 - 観測 (サブ PC2 の Claude、master f4ae3b8f5、1920×1200・DPI 96): 場所の階層の三角から開く候補メニューで、
   行にマウスを重ねてもフルパスの説明が出ない。帯の階層ボタンでは出る。写真は
   `C:\home\mimageviewer-subpc\v5150-999\results-subpc2\999-5-2-*.png` (`999-5-2-longmenu-short-hover.png` は、
