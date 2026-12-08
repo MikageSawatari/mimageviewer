@@ -123,7 +123,9 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
 ### 5.1 いつ・どこで行うか
 
 - **起動時、画面 (egui) を作る前の段で 1 回**。`lib.rs` の起動の段 (`startup_operation`) に「AI タグの保存形式の更新」の段を足し、
-  データフォルダと単一起動の判定の後、App とすべての worker・Remote/MCP の受け口を作る前に行う。
+  データフォルダ・単一起動の判定・設定の読み込み (`Stage::Settings`) の後、コレクションの actor (`Stage::CollectionActor`)・
+  `remote_ipc::SharedReaders::open`・Remote/MCP の受け口 (`RemoteIpcServer::start`・`agent_ipc::Server::start`)・`eframe::run_native`
+  (App とすべての worker) より前に行う (2026-12-09 の `lib.rs` で、設定の読み込みは 1882 行、受け口は 2134 行以降)。
   - この時点では tags.db を開いている接続が mIV の中に 1 つも無い (別プロセスは tags.db を直接開かない。MCP・Remote は core への IPC)。
     したがって変換中の読み書きの割り込み (古い形式を読む worker、変換の途中に来る保存・改名・取り込み) が**構造的に起きない**。
   - 判定は「`auto_item_tags` の表が在るか」だけで、普段の起動では表が無いので数 ms で終わる (§1.2)。
@@ -133,7 +135,9 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
 
 ### 5.2 手順
 
-1. 変換の前に、変換前の `tags.db` を `tags.db.preupgrade-v5.17.0` に写す (checkpoint の後のファイルの複製。§10 で利用者の判断)。
+1. 変換の前に、変換前の `tags.db` を `tags.db.preupgrade-v<前の版>` に写す (§10 で利用者の判断)。名前と保持数は settings.db の版上げの
+   退避 (`settings.rs` の `settings.db.preupgrade-v<前の版>`、`db_backup::preupgrade_group_of` で 3 世代まで) と同じ規則にする。
+   tags.db にも過去に同じ名前の退避 (`tags.db.preupgrade-v3.2.0`) があり、`preupgrade_group_of("tags.db", ..)` の試験がある。
 2. `BEGIN IMMEDIATE` の 1 transaction:
    1. `auto_tag_items` を項目キーの順に、`auto_item_tags` を JOIN して読む。語に番号を振り (英語名 + 区分の組で初出の順)、
       項目ごとに列を作って `UPDATE auto_tag_items SET terms = ? WHERE item_key = ?`。

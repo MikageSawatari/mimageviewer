@@ -15,6 +15,9 @@
 //! - `auto_tag_items` に `terms BLOB` を足す (1 ファイル 1 行。列は「語の番号 u32 LE + 点数」を、
 //!   点数の降順 → 英語名の昇順に並べる)。点数は f32 LE (8 バイト / 語) か、u8 に量子化 (5 バイト / 語)。
 //! - `auto_item_tags` は消す。`auto_tag_hidden` はそのまま。日本語名は DB に書かない。
+//!
+//! 比較案 (MIV_1028_METHOD=norm): 整数の番号で正規化した「ファイルの番号・語の番号・点数」の行
+//! (`auto_tag_scores`、WITHOUT ROWID + 語の番号の索引)。索引と同値は `tag_store_1028_index_norm` で測る。
 
 use super::{Meter, Report, env_usize, working_set_bytes};
 use crate::auto_tags::{AUTO_TAG_SCORE_FLOOR, AutoTagCategory};
@@ -292,6 +295,7 @@ struct ConvertStats {
     insert_terms_ms: f64,
     drop_legacy_terms_ms: f64,
     swap_items_ms: f64,
+    create_index_ms: f64,
     commit_ms: f64,
 }
 
@@ -463,13 +467,22 @@ fn tag_store_1028_convert() {
     let src = env_path("MIV_1028_SRC");
     let dir = env_path("MIV_1028_DIR");
     std::fs::create_dir_all(&dir).unwrap();
-    let alter = std::env::var("MIV_1028_METHOD").as_deref() == Ok("alter");
-    let method = if alter { "alter" } else { "rebuild" };
+    let method_env = std::env::var("MIV_1028_METHOD").unwrap_or_default();
+    let alter = method_env == "alter";
+    let norm = method_env == "norm";
+    let method = if alter {
+        "alter"
+    } else if norm {
+        "norm"
+    } else {
+        "rebuild"
+    };
+    let score_label = if norm { "f64" } else { format.name() };
     let backup = std::env::var("MIV_1028_BACKUP").as_deref() == Ok("1");
-    let dest = dir.join(format!("tags-{}-{method}.db", format.name()));
+    let dest = dir.join(format!("tags-{score_label}-{method}.db"));
     assert!(!dest.exists(), "既存の {dest:?} は上書きしない");
     assert_eq!(file_len(&wal_path(&src)), 0, "元の WAL が空でない");
-    let mut report = new_report(format!("convert-{}-{method}", format.name()));
+    let mut report = new_report(format!("convert-{score_label}-{method}"));
     report.phase("copy", "source copy (not part of conversion)", || {
         std::fs::copy(&src, &dest).unwrap()
     });
@@ -509,7 +522,11 @@ fn tag_store_1028_convert() {
         std::fs::remove_file(&target).unwrap();
     }
     let stats = report.phase("convert", "one transaction", || {
-        convert(&mut conn, format, alter)
+        if norm {
+            convert_norm(&mut conn)
+        } else {
+            convert(&mut conn, format, alter)
+        }
     });
     let value = serde_json::json!({
         "db": report.db,
@@ -524,6 +541,7 @@ fn tag_store_1028_convert() {
         "insert_terms_ms": stats.insert_terms_ms.round(),
         "drop_legacy_terms_ms": stats.drop_legacy_terms_ms.round(),
         "swap_items_ms": stats.swap_items_ms.round(),
+        "create_index_ms": stats.create_index_ms.round(),
         "commit_ms": stats.commit_ms.round(),
         "tags_per_sample": tags_per_sample,
     });
@@ -535,7 +553,11 @@ fn tag_store_1028_convert() {
     });
     record_size(&mut report, "after_convert", &conn, &dest);
     report.phase("save_new_before_vacuum", &format!("{saves} items"), || {
-        new_saves(&mut conn, format, &samples)
+        if norm {
+            norm_saves(&mut conn, &samples)
+        } else {
+            new_saves(&mut conn, format, &samples)
+        }
     });
     report.phase("vacuum", "VACUUM", || {
         conn.execute_batch("VACUUM;").unwrap()
@@ -559,7 +581,11 @@ fn tag_store_1028_convert() {
         std::fs::remove_file(&target).unwrap();
     }
     report.phase("save_new", &format!("{saves} items"), || {
-        new_saves(&mut conn, format, &samples)
+        if norm {
+            norm_saves(&mut conn, &samples)
+        } else {
+            new_saves(&mut conn, format, &samples)
+        }
     });
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
         .unwrap();
@@ -1145,6 +1171,427 @@ fn tag_store_1028_index() {
             "label": label,
             "vs_current": diff(&current, &candidate, &terms),
             "vs_tagger": diff(&tagger, &candidate, &terms),
+        });
+        report.record(value);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 比較案: SQLite のまま整数の番号で正規化する (2026-12-09 統括の依頼。DuckDB 併用の調査の勧め)
+//
+// - `auto_tag_files(file_id INTEGER PRIMARY KEY, item_key TEXT UNIQUE)`: ファイルの番号 (パスは 1 回だけ)。
+// - `auto_tag_terms`: 列方式と同じ語の一覧。
+// - `auto_tag_scores(file_id, term_id, score REAL, PRIMARY KEY (file_id, term_id)) WITHOUT ROWID`
+//   + 索引 `auto_tag_scores_term(term_id)`。点数は今と同じ REAL (f64) なので丸めは無い。
+// - `auto_tag_items` (作成記録) はそのまま。実装するなら `file_id` を作成記録の主キーに入れる形になるが、
+//   計測では表を分け、dbstat の表ごとの大きさで `auto_tag_files` の分を見分ける。
+
+fn convert_norm(conn: &mut Connection) -> ConvertStats {
+    let mut stats = ConvertStats::default();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute_batch(
+        "CREATE TABLE auto_tag_terms (
+            term_id INTEGER PRIMARY KEY,
+            tag TEXT NOT NULL UNIQUE,
+            category TEXT NOT NULL
+         );
+         CREATE TABLE auto_tag_files (
+            file_id INTEGER PRIMARY KEY,
+            item_key TEXT NOT NULL UNIQUE
+         );
+         CREATE TABLE auto_tag_scores (
+            file_id INTEGER NOT NULL,
+            term_id INTEGER NOT NULL,
+            score REAL NOT NULL,
+            PRIMARY KEY (file_id, term_id)
+         ) WITHOUT ROWID;",
+    )
+    .unwrap();
+    let started = Instant::now();
+    stats.items = tx
+        .execute(
+            "INSERT INTO auto_tag_files (item_key) SELECT item_key FROM auto_tag_items ORDER BY item_key",
+            [],
+        )
+        .unwrap();
+    let mut term_ids: HashMap<String, (u32, String)> = HashMap::new();
+    {
+        let mut read = tx
+            .prepare(
+                "SELECT f.file_id, t.tag, t.category, t.score
+                 FROM auto_tag_files f JOIN auto_item_tags t ON t.item_key = f.item_key
+                 ORDER BY f.file_id",
+            )
+            .unwrap();
+        let mut insert = tx
+            .prepare("INSERT INTO auto_tag_scores (file_id, term_id, score) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        let mut rows = read.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let file_id: i64 = row.get(0).unwrap();
+            let tag: String = row.get(1).unwrap();
+            let category: String = row.get(2).unwrap();
+            let score: f64 = row.get(3).unwrap();
+            if score < AUTO_TAG_SCORE_FLOOR {
+                stats.below_floor += 1;
+            }
+            let next = term_ids.len() as u32 + 1;
+            let (id, known_category) = term_ids
+                .entry(tag)
+                .or_insert_with(|| (next, category.clone()));
+            if *known_category != category {
+                stats.category_conflicts += 1;
+            }
+            insert.execute(params![file_id, *id, score]).unwrap();
+            stats.entries += 1;
+        }
+    }
+    stats.read_encode_insert_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO auto_tag_terms (term_id, tag, category) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        for (tag, (id, category)) in &term_ids {
+            insert.execute(params![id, tag, category]).unwrap();
+        }
+    }
+    stats.terms = term_ids.len();
+    stats.insert_terms_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    tx.execute_batch("CREATE INDEX auto_tag_scores_term ON auto_tag_scores (term_id);")
+        .unwrap();
+    stats.create_index_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    tx.execute_batch("DROP TABLE auto_item_tags;").unwrap();
+    stats.drop_legacy_terms_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    tx.commit().unwrap();
+    stats.commit_ms = started.elapsed().as_secs_f64() * 1000.0;
+    stats
+}
+
+/// Normalized save: file number (add if new), delete the file's rows, one row per
+/// term, replace the creation record. One transaction per item like the worker.
+fn norm_saves(conn: &mut Connection, samples: &[SampleItem]) -> usize {
+    for sample in samples {
+        let tx = conn.transaction().unwrap();
+        let key = &sample.item[0];
+        tx.prepare_cached("INSERT OR IGNORE INTO auto_tag_files (item_key) VALUES (?1)")
+            .unwrap()
+            .execute([key])
+            .unwrap();
+        let file_id: i64 = tx
+            .prepare_cached("SELECT file_id FROM auto_tag_files WHERE item_key = ?1")
+            .unwrap()
+            .query_row([key], |row| row.get(0))
+            .unwrap();
+        tx.prepare_cached("DELETE FROM auto_tag_scores WHERE file_id = ?1")
+            .unwrap()
+            .execute([file_id])
+            .unwrap();
+        {
+            let mut add = tx
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO auto_tag_terms (tag, category) VALUES (?1, ?2)",
+                )
+                .unwrap();
+            let mut find = tx
+                .prepare_cached("SELECT term_id FROM auto_tag_terms WHERE tag = ?1")
+                .unwrap();
+            let mut insert = tx
+                .prepare_cached(
+                    "INSERT INTO auto_tag_scores (file_id, term_id, score) VALUES (?1, ?2, ?3)",
+                )
+                .unwrap();
+            for (tag, category, score) in &sample.tags {
+                add.execute(params![tag, category]).unwrap();
+                let id: u32 = find.query_row([tag], |row| row.get(0)).unwrap();
+                insert.execute(params![file_id, id, score]).unwrap();
+            }
+        }
+        tx.execute(
+            &format!(
+                "INSERT OR REPLACE INTO auto_tag_items ({ITEM_COLUMNS})
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"
+            ),
+            params_from_iter(sample.item.iter()),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    samples.len()
+}
+
+struct NormFile {
+    file_id: i64,
+    item_key: String,
+    created_at: i64,
+    floor: f64,
+}
+
+fn load_norm_files(conn: &Connection) -> Vec<NormFile> {
+    conn.prepare(
+        "SELECT f.file_id, i.item_key, i.created_at, i.score_floor
+         FROM auto_tag_files f JOIN auto_tag_items i ON i.item_key = f.item_key
+         ORDER BY f.file_id",
+    )
+    .unwrap()
+    .query_map([], |row| {
+        Ok(NormFile {
+            file_id: row.get(0)?,
+            item_key: row.get(1)?,
+            created_at: row.get(2)?,
+            floor: row.get(3)?,
+        })
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// Every file's rows in the stored order of the legacy SQL (score DESC, English tag
+/// ASC). The table is in (file_id, term_id) order, so each file is sorted here.
+fn for_each_norm_file(
+    conn: &Connection,
+    files: &[NormFile],
+    terms: &Terms,
+    mut visit: impl FnMut(usize, &[(u32, f64)]),
+) {
+    let position: HashMap<i64, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(position, file)| (file.file_id, position))
+        .collect();
+    let mut groups: Vec<Vec<(u32, f64)>> = vec![Vec::new(); files.len()];
+    let mut statement = conn
+        .prepare("SELECT file_id, term_id, score FROM auto_tag_scores ORDER BY file_id, term_id")
+        .unwrap();
+    let mut rows = statement.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        let file_id: i64 = row.get(0).unwrap();
+        if let Some(&at) = position.get(&file_id) {
+            groups[at].push((row.get(1).unwrap(), row.get(2).unwrap()));
+        }
+    }
+    for (at, group) in groups.iter_mut().enumerate() {
+        group.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| terms.tags[a.0 as usize].cmp(&terms.tags[b.0 as usize]))
+        });
+        visit(at, group);
+    }
+}
+
+fn build_index_norm(conn: &Connection, policy: &Policy, dictionary: &TagDictionary) -> ProtoIndex {
+    let tx = conn.unchecked_transaction().unwrap();
+    let terms = load_terms(&tx, dictionary);
+    let hidden = load_hidden(&tx, &terms);
+    let files = load_norm_files(&tx);
+    let mut word_of_term: Vec<Option<u32>> = vec![None; terms.tags.len()];
+    let mut index = ProtoIndex {
+        items: Vec::with_capacity(files.len()),
+        words: Vec::new(),
+        popular: Vec::new(),
+        visible: 0,
+    };
+    for_each_norm_file(&tx, &files, &terms, |at, entries| {
+        let file = &files[at];
+        let item_hidden = hidden.get(&file.item_key);
+        let mut used = [0usize; 3];
+        for &(id, score) in entries {
+            let id = id as usize;
+            let is_hidden = item_hidden.is_some_and(|ids| ids.contains(&(id as u32)));
+            if !accept(
+                terms.categories[id],
+                score,
+                is_hidden,
+                terms.user_hidden[id],
+                file.floor,
+                policy,
+                &mut used,
+            ) {
+                continue;
+            }
+            let word = *word_of_term[id].get_or_insert_with(|| {
+                let tag = &terms.tags[id];
+                index.words.push(ProtoWord {
+                    english: normalize_tag_key(tag),
+                    japanese: dictionary.japanese_name(tag).map(normalize_tag_key),
+                    items: Vec::new(),
+                });
+                (index.words.len() - 1) as u32
+            });
+            index.words[word as usize].items.push(at as u32);
+            index.visible += 1;
+        }
+    });
+    index.items = files
+        .into_iter()
+        .map(|file| ProtoItem {
+            item_key: file.item_key,
+            created_at: file.created_at,
+        })
+        .collect();
+    tx.commit().unwrap();
+    let mut popular: Vec<(String, usize)> = word_of_term
+        .iter()
+        .enumerate()
+        .filter_map(|(id, word)| {
+            word.map(|w| (terms.tags[id].clone(), index.words[w as usize].items.len()))
+        })
+        .collect();
+    popular.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    index.popular = popular;
+    index
+}
+
+fn read_one_norm(conn: &Connection, key: &str, terms: &Terms, policy: &Policy) -> Vec<u32> {
+    let floor: f64 = conn
+        .prepare_cached("SELECT score_floor FROM auto_tag_items WHERE item_key = ?1")
+        .unwrap()
+        .query_row([key], |row| row.get(0))
+        .unwrap();
+    let mut entries: Vec<(u32, f64)> = conn
+        .prepare_cached(
+            "SELECT s.term_id, s.score
+             FROM auto_tag_files f JOIN auto_tag_scores s ON s.file_id = f.file_id
+             WHERE f.item_key = ?1",
+        )
+        .unwrap()
+        .query_map([key], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    entries.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| terms.tags[a.0 as usize].cmp(&terms.tags[b.0 as usize]))
+    });
+    let hidden_ids: Vec<u32> = conn
+        .prepare_cached("SELECT tag FROM auto_tag_hidden WHERE item_key = ?1")
+        .unwrap()
+        .query_map([key], |row| row.get::<_, String>(0))
+        .unwrap()
+        .filter_map(|tag| terms.by_name.get(&tag.unwrap()).copied())
+        .collect();
+    let mut used = [0usize; 3];
+    entries
+        .into_iter()
+        .filter(|(id, score)| {
+            accept(
+                terms.categories[*id as usize],
+                *score,
+                hidden_ids.contains(id),
+                terms.user_hidden[*id as usize],
+                floor,
+                policy,
+                &mut used,
+            )
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+#[test]
+#[ignore = "§1.1028 計測用: 正規化案 (整数の行) の索引・読み取りを測り、旧形式と表示を比べる"]
+fn tag_store_1028_index_norm() {
+    let legacy_path = env_path("MIV_1028_SRC");
+    let new_path = env_path("MIV_1028_DB");
+    let mut report = new_report("index-norm".into());
+    let dictionary = Arc::new(TagDictionary::bundled(0));
+    let default_policy = Policy::uniform(0.35, [20, 3, 2]);
+    let new_conn = open_plain(&new_path);
+    let legacy_conn = open_plain(&legacy_path);
+
+    for round in 1..=2 {
+        let before = working_set_bytes();
+        let index = report.phase("norm_index_build", &format!("round{round}"), || {
+            build_index_norm(&new_conn, &default_policy, &dictionary)
+        });
+        let retained = working_set_bytes().saturating_sub(before);
+        let value = serde_json::json!({
+            "db": report.db,
+            "phase": "norm_index_memory",
+            "label": format!("round{round}"),
+            "retained_ws_mb": retained / 1_048_576,
+            "items": index.items.len(),
+            "words": index.words.len(),
+            "visible": index.visible,
+            "top3": index.popular.iter().take(3).cloned().collect::<Vec<_>>(),
+        });
+        report.record(value);
+    }
+
+    let terms = load_terms(&new_conn, &dictionary);
+    let files = load_norm_files(&new_conn);
+    let step = (files.len() / 1000).max(1);
+    let sample: Vec<&str> = files
+        .iter()
+        .step_by(step)
+        .take(1000)
+        .map(|file| file.item_key.as_str())
+        .collect();
+    report.phase("norm_read_one", "1000 items", || {
+        sample
+            .iter()
+            .map(|key| read_one_norm(&new_conn, key, &terms, &default_policy).len())
+            .sum::<usize>()
+    });
+
+    // 語の索引で「その語を持つファイル」を引くだけの時間 (表示の判定の前の候補)。
+    let mut popular_ids: Vec<(u32, usize)> = Vec::new();
+    {
+        let mut count = new_conn
+            .prepare("SELECT term_id, COUNT(*) FROM auto_tag_scores GROUP BY term_id ORDER BY 2 DESC LIMIT 3")
+            .unwrap();
+        let mut rows = count.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            popular_ids.push((row.get(0).unwrap(), row.get::<_, i64>(1).unwrap() as usize));
+        }
+    }
+    for (id, _) in &popular_ids {
+        let tag = terms.tags[*id as usize].clone();
+        report.phase("norm_term_lookup", &tag, || {
+            new_conn
+                .prepare_cached("SELECT file_id, score FROM auto_tag_scores WHERE term_id = ?1")
+                .unwrap()
+                .query_map([id], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+                })
+                .unwrap()
+                .count()
+        });
+    }
+
+    // 表示の同値 (点数は REAL のままなので、旧形式の生の値と一致するはず)。
+    let hidden = load_hidden(&new_conn, &terms);
+    let legacy_rows = load_legacy(&legacy_conn, &terms);
+    let mut norm_rows = Stored {
+        keys: Vec::new(),
+        floors: Vec::new(),
+        entries: Vec::new(),
+    };
+    for_each_norm_file(&new_conn, &files, &terms, |at, entries| {
+        norm_rows.keys.push(files[at].item_key.clone());
+        norm_rows.floors.push(files[at].floor);
+        norm_rows.entries.push(entries.to_vec());
+    });
+    assert_eq!(legacy_rows.keys, norm_rows.keys);
+    let identity = |score: f64| score;
+    for (label, policy) in [
+        ("t0.35", default_policy),
+        ("t0.50", Policy::uniform(0.5, [20, 3, 2])),
+        ("t0.35_caps5-1-1", Policy::uniform(0.35, [5, 1, 1])),
+    ] {
+        let candidate = visible_lists(&norm_rows, &terms, &hidden, &policy, None);
+        let current = visible_lists(&legacy_rows, &terms, &hidden, &policy, Some(&identity));
+        let value = serde_json::json!({
+            "db": report.db,
+            "phase": "equivalence",
+            "label": label,
+            "vs_current": diff(&current, &candidate, &terms),
         });
         report.record(value);
     }
