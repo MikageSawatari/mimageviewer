@@ -53,7 +53,7 @@ fn fixture() -> crate::app::AppTestEnvForTest {
     draft.ui_font_catalog_started = true;
     let (_sender, receiver) = std::sync::mpsc::channel();
     draft.ui_font_preview_rx = Some(receiver);
-    app.pref_state = Some(draft);
+    app.pref_state = Some(Box::new(draft));
     app
 }
 
