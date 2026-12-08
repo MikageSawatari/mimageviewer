@@ -18538,6 +18538,10 @@ mod mangajanai_panel_tests {
 }
 
 #[cfg(test)]
+#[path = "ui_adjustment_panel/numeric_input_tests.rs"]
+mod numeric_input_tests;
+
+#[cfg(test)]
 mod section1445_slider_tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
