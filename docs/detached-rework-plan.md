@@ -1474,7 +1474,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   `projected_viewer_session_open_for` 自体と、detached 述語、viewport の生成・退役、context の mount / swap、入力・終了経路は変更しない。
   App 回帰は開閉・mount / park による service の参照・admission / revision と保持 ticket / 画素の同一性の不変を検査する。
 - 実装担当の判断: worker へ保持判断を集約して不要な開閉 query を削除する構造的な変更。§2 の 1〜8 の機構・禁止事項には変更を加えない。
-- 合意: (独立レビューの後に設計担当が記入)
+- 合意 (2026-12-08): 独立レビュー (GPT-6.1 Sol xhigh) が「全画面の観測をセッション寿命の判断から外し worker の所有境界へ集約する構造的な変更で、固定 60 秒は利用者指定の資源保持の仕様であり detached の競合を隠す時間窓ではない」に同意し ACCEPT。設計担当 (ClaudeCode) も同意する。
 
 ### 2026-12-08: AI 着色の共有サービス・取得画面・通常描画の所有 (§1.1020 段 B1+B2)
 
