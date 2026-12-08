@@ -256,6 +256,28 @@ fn ai_colorize_idle_multiple_export_leases_hold_past_deadline_without_resetting_
 }
 
 #[test]
+fn ai_colorize_priority_changes_wake_idle_worker_without_resetting_session_clock() {
+    let h = IdleHarness::new(IDLE);
+    let lease = h.service.export_lease();
+    let ticket = h.begin(11);
+    h.complete(&ticket, Finish::Success);
+    let since = h.waiting(false, true).idle_since.unwrap();
+    let owner = ticket.priority().clone();
+    for priority in [Priority::Display, Priority::Background] {
+        // set itself takes the queue lock after the wait observation, placing
+        // the worker in Condvar::wait before notifying, without sleeps.
+        assert!(owner.set(priority));
+        assert!(!owner.set(priority));
+        let wait = h.waiting(false, true);
+        assert_eq!(wait.idle_since, Some(since));
+        assert_eq!(h.releases.load(Ordering::SeqCst), 0);
+    }
+    drop(lease);
+    h.idle_release(since);
+    assert_eq!(h.releases.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn ai_colorize_idle_early_lease_return_waits_only_for_remaining_deadline() {
     // Leave scheduler headroom for observing and returning the lease before expiry.
     let h = IdleHarness::new(Duration::from_secs(1));

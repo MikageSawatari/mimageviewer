@@ -1499,7 +1499,12 @@ impl App {
         let Some(mut input) = self.prepared_edit_input(idx) else {
             return false;
         };
-        self.bind_ai_colorize_wake(&mut input.plan, ctx, false);
+        let ai_colorize_priority = self
+            .bind_ai_colorize_wake(&mut input.plan, ctx, input.key)
+            .or_else(|| match &input.final_input {
+                PreparedFinalInput::Completed { ai_colorize, .. } => ai_colorize.priority(),
+                _ => None,
+            });
         let Some(bytes) = output_bytes(&input) else {
             return false;
         };
@@ -1640,6 +1645,7 @@ impl App {
             input.key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority,
                 diagnostic,
                 pdf_metadata: input.pdf,
                 canonical_dims: input.canonical,
@@ -1705,7 +1711,7 @@ mod ai_colorize_worker_tests {
             mix: 100,
             service,
             wait: AiColorizeWait::NonBlocking {
-                priority: crate::ai::sana_colorize::service::Priority::Background,
+                priority: crate::ai::sana_colorize::service::Priority::Background.into(),
                 waker: None,
             },
         };

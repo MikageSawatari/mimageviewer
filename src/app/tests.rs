@@ -59025,6 +59025,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59140,6 +59141,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59226,6 +59228,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59363,6 +59366,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -59415,6 +59419,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -64119,6 +64124,7 @@ mod pipeline_cache_refactor_tests {
             effect_key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -64186,6 +64192,7 @@ mod pipeline_cache_refactor_tests {
                 key,
                 FinalEffectPending {
                     ai_colorize_finish: None,
+                    ai_colorize_priority: None,
                     diagnostic: None,
                     pdf_metadata: None,
                     canonical_dims: None,
@@ -66429,6 +66436,7 @@ ar{n}.png"
             final_key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,

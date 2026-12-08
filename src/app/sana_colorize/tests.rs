@@ -5,6 +5,8 @@ use crate::app::final_prepare::{FinalEffectReady, FinalEffectReceiver, FinalEffe
 use crate::colorize::{ColorizeMethod, ColorizeMode};
 use std::time::Duration;
 
+mod priority_tests;
+
 fn fixture(
     ctx: &egui::Context,
     state: TicketState,

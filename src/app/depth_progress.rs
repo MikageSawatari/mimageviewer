@@ -690,6 +690,7 @@ mod tests {
             key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,

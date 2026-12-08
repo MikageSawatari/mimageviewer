@@ -38,7 +38,7 @@ impl SanaInput {
                     .round() as u8;
             }
         }
-        let (w, h) = model_dimensions(width, height);
+        let (w, h) = inference_dimensions(width, height);
         Self::from_luma(w, h, resize_area(&luma, width, height, w, h))
     }
 
@@ -77,6 +77,17 @@ pub fn model_dimensions(w: usize, h: usize) -> (usize, usize) {
         .min(1.0);
     let snap = |n: usize| ((n as f64 * scale / 32.0).round_ties_even().max(1.0) as usize) * 32;
     (snap(w), snap(h))
+}
+
+/// Keep common portrait/landscape pages at one token count for DirectML.
+/// The upstream Python sizing remains available unchanged in model_dimensions.
+pub fn inference_dimensions(w: usize, h: usize) -> (usize, usize) {
+    let (w, h) = model_dimensions(w, h);
+    match (w, h) {
+        (512, 704..=832) => (512, 768),
+        (704..=832, 512) => (768, 512),
+        dimensions => dimensions,
+    }
 }
 
 /// Exact rectangular pixel coverage (box/area), including noninteger ratios.
@@ -130,6 +141,73 @@ mod sana_colorize_input_tests {
         ] {
             assert_eq!(model_dimensions(w, h), expected, "{w}x{h}");
         }
+    }
+
+    #[test]
+    fn ai_colorize_inference_dimensions_normalize_only_common_page_shapes() {
+        for (long, expected) in [
+            (672, 672),
+            (704, 768),
+            (736, 768),
+            (768, 768),
+            (800, 768),
+            (832, 768),
+            (864, 864),
+            (1536, 1536),
+        ] {
+            assert_eq!(inference_dimensions(512, long), (512, expected));
+            assert_eq!(inference_dimensions(long, 512), (expected, 512));
+            assert_eq!(model_dimensions(512, long), (512, long));
+        }
+        for (source, expected) in [
+            ((0, 768), (0, 0)),
+            ((768, 0), (0, 0)),
+            ((512, 512), (512, 512)),
+            ((1, 1), (32, 32)),
+            ((1, 65536), (32, 1536)),
+            ((65536, 1), (1536, 32)),
+            ((480, 736), (480, 736)),
+            ((1000, 1438), (512, 768)),
+            ((1438, 1000), (768, 512)),
+            ((512, 687), (512, 672)),
+            ((512, 688), (512, 768)),
+            ((512, 848), (512, 768)),
+            ((512, 849), (512, 864)),
+            ((1000, 4000), (384, 1536)),
+            ((48, 80), (64, 64)),
+        ] {
+            assert_eq!(
+                inference_dimensions(source.0, source.1),
+                expected,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ai_colorize_input_digest_uses_normalized_dimensions_and_resized_pixels() {
+        let source = ColorImage::new(
+            [512, 736],
+            (0..512 * 736)
+                .map(|i| Color32::from_gray(if i / 512 < 368 { 0 } else { 255 }))
+                .collect(),
+        );
+        let input = SanaInput::from_edit_result(&source);
+        assert!(input.valid());
+        assert_eq!((input.w, input.h), (512, 768));
+        let mut expected_luma = vec![0; 512 * 384];
+        expected_luma.extend(vec![255; 512 * 384]);
+        assert_eq!(input, SanaInput::from_luma(512, 768, expected_luma));
+        assert_eq!(input, SanaInput::from_edit_result(&source));
+        assert_ne!(
+            input.digest,
+            SanaInput::from_luma(
+                512,
+                736,
+                source.pixels.iter().map(|pixel| pixel.r()).collect(),
+            )
+            .digest
+        );
     }
 
     #[test]

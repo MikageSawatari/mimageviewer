@@ -16,8 +16,8 @@ use crate::ai::sana_colorize::{
     input::SanaInput,
     key::AiColorizeKey,
     service::{
-        Admission, AiColorizeTicket, ClosedReason, Priority, SanaColorizeService, TicketState,
-        Waker,
+        Admission, AiColorizeTicket, ClosedReason, Priority, SanaColorizeService,
+        SubscriptionPriority, TicketState, Waker,
     },
     tags::AiColorizeTags,
 };
@@ -74,7 +74,7 @@ pub(crate) enum SanaInputSource {
 #[derive(Clone)]
 pub(crate) enum AiColorizeWait {
     NonBlocking {
-        priority: Priority,
+        priority: SubscriptionPriority,
         waker: Option<Waker>,
     },
     // Exported/copied pixels wait on the worker with their operation's cancellation token.
@@ -434,8 +434,8 @@ fn execute_ai_colorize_stage(
         AiColorizeOutcome::Applied(result)
     } else {
         let (priority, waker) = match &wait {
-            AiColorizeWait::NonBlocking { priority, waker } => (*priority, waker.clone()),
-            AiColorizeWait::Blocking { .. } => (Priority::Background, None),
+            AiColorizeWait::NonBlocking { priority, waker } => (priority.clone(), waker.clone()),
+            AiColorizeWait::Blocking { .. } => (service.priority_owner(Priority::Background), None),
         };
         let ticket = service.submit(key, input, tags, priority, waker);
         // submit can synchronously publish Ready/Failed/Rejected. Only Waiting
@@ -575,7 +575,7 @@ mod tests {
             mix: 100,
             service,
             wait: AiColorizeWait::NonBlocking {
-                priority: Priority::Background,
+                priority: Priority::Background.into(),
                 waker: None,
             },
         };

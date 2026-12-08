@@ -259,6 +259,7 @@ fn install(
         key,
         FinalEffectPending {
             ai_colorize_finish: None,
+            ai_colorize_priority: None,
             diagnostic: None,
             pdf_metadata: input.pdf,
             canonical_dims: input.canonical,

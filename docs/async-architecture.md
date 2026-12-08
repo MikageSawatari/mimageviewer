@@ -2,7 +2,12 @@
 
 ## AI 着色サービス (§1.1020)
 
-App 共通の `SanaColorizeService` は `Mutex + Condvar` の 2 列 (Display LIFO / Background FIFO) と常駐 `ai-colorize-worker` 1 本を持つ。
+App 共通の `SanaColorizeService` は `Mutex + Condvar` の投入順の 1 列と常駐 `ai-colorize-worker` 1 本を持つ。
+優先度は購読ごとの `SubscriptionPriority` が所有する。worker は次の取り出し境界で待ち依頼と生きた Weak ticket 購読を一度走査し、
+Display を先に、無ければ Background を、それぞれ FIFO で選ぶ。値の変更は列の移動や実行中の中断をせず、同じ queue mutex の境界で worker を起こす。
+最終合成の pending・計画・ticket・未採用の結果・entry は同じ持ち主を引き継ぎ、mounted context は自身の pending / cache だけを表示単位へ同期する。
+優先度の Arc だけでは購読の生存を延ばさず、別 context の同じ鍵の購読を降格しない。
+共通のセッション読み込みは 512×768 のゼロ入力で 5 グラフを各 1 回慣らしてから成功し、慣らしも `session_load` の計測に含む。
 同じ内容アドレスの要求を相乗りさせ、各購読者の ticket slot を `Weak` で持つ。slot の `OnceLock` に終端結果を公開し、
 UI の `state()` は待たない。ticket を全て落とした要求は step 境界で放棄し、後の同鍵要求は新しい要求になる。
 `promote()` は背景列から表示列の先頭へ移す。終端は受付時に固定した Context/ViewportId へ repaint する。

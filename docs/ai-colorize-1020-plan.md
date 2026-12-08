@@ -44,7 +44,7 @@ edit result (raw→erase→local→conceal、source 解像度、色調補正・A
   混ぜ具合は色差の倍率で、再推論しない。
 - **鍵は Sana の入力画素そのものから作る** (内容アドレス)。同じ入力なら viewer context・別ウィンドウ・再起動・書き出しのどこからでも
   同じ結果を使い回し、編集で入力が変われば自然に別の鍵になる。結果の失効処理を作らない (§4.2)。
-- **GPU の処理は 1 本の専用 worker** が受け持ち、表示 (LIFO) と背景 (先読み・書き出し、FIFO) の 2 列で並べる。
+- **GPU の処理は 1 本の専用 worker** が受け持つ。購読ごとの優先度を取り出し時に読み、表示を先に、背景 (先読み・書き出し) を後に、それぞれ投入順 (FIFO) で選ぶ (§15.6)。
   要求ごとの終端結果は **ticket 自身が持つ** (§4.3)。メモリの LRU とディスクの保存は再利用のためだけに使う。
 - **表示側は「AI 着色待ち」を final composite の entry の状態として持つ**。白黒は表示に使える素材として扱い
   (nav lock・表示単位の準備を止めない)、着色が届いたら entry 自身が仕上げの遷移を 1 回だけ所有する (§6)。
@@ -60,7 +60,7 @@ edit result (raw→erase→local→conceal、source 解像度、色調補正・A
 | 表示用の完成度 | `FinalCompositeEntry.complete`。直接の読み手 11 か所 (R1 #13) | 意味を変えず、AI 着色の状態を別に持つ (§6.2) |
 | 完成済みの早期 return | `app.rs:97273-97279` (worker の起動入口)、`:97617`・`:97657`・`:97716` | 仕上げの遷移はこの判定から独立させる (§6.3) |
 | 代役 | `PassthroughRenditionEntry.colorize_applied` は「MonochromeOnly の適用可否」で、着地点の worker が引き継ぐ (`app.rs:12134`・`:97307`) | 適用可否と AI 結果の有無を分ける (§6.6) |
-| final AI | `AiJobQueue` 1 本 (`app.rs:11822`)、Display LIFO / Prefetch FIFO | 同じ並べ方で、別の worker を作る (§4.3) |
+| final AI | `AiJobQueue` 1 本 (`app.rs:11822`)、Display LIFO / Prefetch FIFO | 別の worker。購読ごとの Display / Background を取り出し時に評価し、双方 FIFO (§4.3・§15.6) |
 | DirectML | `create_with_fallback` は最後に CPU を試す (`ai/directml.rs:442-486`) | CPU を含まない作成経路を足す (§4.4) |
 | 描画 | 拡大縮小は Native scaler の出力を描くことがある (`gpu_lanczos.rs:265`)。新しい source の解決で旧出力を外す (`:2371`) | フェードは旧出力を所有して描く (§6.5) |
 | VRAM の会計 | `vram_accounting.rs:160` は entry の現在の texture だけを数える | フェードの資源を会計に入れる (§6.5) |
@@ -177,8 +177,8 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
   - `submit(key, input, priority, waker)`: メモリに結果があれば `Ready` の ticket を返す。同じ鍵の要求が待ち行列・実行中にあれば
     **相乗り** (その要求の購読者に slot の `Weak` を足す)。無ければ新しい要求を積む。
   - ディスクの読み出しは `submit` の前に呼び出し側の worker が行う (`lookup_disk(key)`。UI スレッドは呼ばない)。
-  - `priority`: `Display` は表示列の先頭 (LIFO)、`Background` (先読み・書き出し) は背景列の末尾 (FIFO)。worker は表示列を先に取る。
-    `ticket.promote()` は背景列から表示列の先頭へ移す。
+  - `priority`: 購読ごとの持ち主に `Display` / `Background` を持つ。待ち依頼は 1 列で投入順を保ち、worker は生きた購読に Display がある依頼を先に、それぞれ FIFO で取る (§15.6)。
+    持ち主の値だけを更新し、実変化時に worker を起こす。列の間で依頼を移す操作は行わない。
   - `waker`: 要求の受付時に `egui::Context` + `ViewportId` を固定し (既存の `final_prepare_wake`、`final_prepare.rs:236` と同じ形)、
     終端で `request_repaint_of` を出す。書き出しは無し。
   - **取り消し**: ticket の Drop で slot が消える。購読者の `Weak` が全部切れた要求は、待ち行列なら取り出し時に捨て、実行中なら
@@ -306,7 +306,7 @@ Legacy の pending 中の先読みの停止 `app.rs:90541`・ページめくり�
 | --- | --- |
 | drop の診断 (`app.rs:12407`・`:12430`・`:12441`) | 今のまま |
 | 先読みの再利用 (`app.rs:90457`・`:90637`) | 白黒の再利用は可。仕上げの遷移 (§6.3) は止めない |
-| 表示 worker の再利用 (`app.rs:97276`)・PDF 復元と通常表示の再利用 (`:97617`・`:97716`) | 早期 return の**前**に `ticket.promote()` (表示中のページ)。仕上げはこの判定と独立に起動 (§6.3) |
+| 表示 worker の再利用 (`app.rs:97276`)・PDF 復元と通常表示の再利用 (`:97617`・`:97716`) | 早期 return の**前**に表示単位に合わせて購読の持ち主を更新 (§15.6)。仕上げはこの判定と独立に起動 (§6.3) |
 | current 完成 helper (`app.rs:97999`) を使う nav lock・RAW navigation・close-return (`ui_fullscreen.rs:15734`・`:12391`・`:14560`) | 今のまま (白黒で進めてよい) |
 | 見開きの settling・source reload の準備 (`ui_fullscreen.rs:56324`・`:13790`、素材の有無で判定) | 今の readiness のまま。旧カラーの保持だけ §6.4 の別判定 |
 | texture 完成 helper (`app.rs:97993`)・連結読みの transition の解放 (`app.rs:93816`・`:97074`、`prepared_edit.rs:945`) | §6.4 |
@@ -354,7 +354,7 @@ enum EntryAiColorize {
   `base_ptr` がその entry の `base` と一致する pending があれば、その `origin` を `promote()` する (CPU の完成物と予約は引き継ぐ)。
   昇格後の GPU 登録は通常表示の規則 (投機用の容量上限で断らない、`final_prepare_budget.rs:1` の方針) に従う。実装担当は、
   `DisplayPrepared` への昇格後の登録が OverBudget で止まらないことを確かめ、止まる経路があれば報告する。
-  `ticket.promote()` (推論の要求の昇格) とは別の操作で、両方を同じ箇所で行う。
+  購読の優先度の更新 (§15.6) とは別の操作で、両方を同じ箇所で行う。
 - 中身は `base` → 色差の合成 (§4.5) → Creative LUT → post_filter (計測は §6.1 の `ai_colorize/finish`)。edit result・final AI の cache が退去していても `base` だけで完結する。
   ticket が `Failed` のときは合成せず、entry を `EntryAiColorize::Failed` へ移すだけ (GPU 登録なし、pending も作らない)。
 - **取り込み**: 結果は既存の採用 (`adopt_final_prepare_results`、`app.rs:96850`、Legacy の receiver は `poll_final_effects`) を通り、
@@ -678,7 +678,7 @@ R1〜R3 の指摘のうち非同期の組み合わせに由来するものは主
 
 | 段 | 中身 | 関連テスト |
 | --- | --- | --- |
-| A | 推論の核: `directml::create_session_directml_only`、`src/ai/sana_colorize/` (SanaInput・鍵・サンプラー・色差の合成 §4.5・サービスの受付・待ち行列・相乗り・ticket・取り消し・メモリ LRU・ディスク保存・lease)、追加モデル (`AddonKind`・index 検証・作成の道具・ローカル配置の道具・`model_footprint`)、タグ ID の照合 | 純関数 (鍵の決定性・タグで変わり混ぜ具合で変わらない・縮小寸法の表・合成の輝度と黒白の無彩色・透過)、サービス (LIFO/FIFO・相乗り・昇格・購読者 0 で取り消し → 同じ鍵の再要求・失敗の記録・受付の停止の順序・遅れた submit が Rejected・受付の変化で revision が進み種別が戻っても戻らない・wanted=false かつ実行中なしで解放)、index 検証、道具の単体テスト。**GPU 試験** (`-Gpu`、研究フォルダのモデルを環境変数で渡し、無ければ skip): ort-trial の dump と同じ入力で出力が一致 (画素平均差 0.001 未満)・ノードの配置・step キャッシュ |
+| A | 推論の核: `directml::create_session_directml_only`、`src/ai/sana_colorize/` (SanaInput・鍵・サンプラー・色差の合成 §4.5・サービスの受付・待ち行列・相乗り・ticket・取り消し・メモリ LRU・ディスク保存・lease)、追加モデル (`AddonKind`・index 検証・作成の道具・ローカル配置の道具・`model_footprint`)、タグ ID の照合 | 純関数 (鍵の決定性・タグで変わり混ぜ具合で変わらない・縮小寸法の表・合成の輝度と黒白の無彩色・透過)、サービス (Display/Background FIFO・相乗り・昇格・購読者 0 で取り消し → 同じ鍵の再要求・失敗の記録・受付の停止の順序・遅れた submit が Rejected・受付の変化で revision が進み種別が戻っても戻らない・wanted=false かつ実行中なしで解放)、index 検証、道具の単体テスト。**GPU 試験** (`-Gpu`、研究フォルダのモデルを環境変数で渡し、無ければ skip): ort-trial の dump と同じ入力で出力が一致 (画素平均差 0.001 未満)・ノードの配置・step キャッシュ |
 | B | 設定と表示: `ColorizeParams` の 3 項目・`sanitize`・差分合成・書き手、計画の全入口への SanaInput (§4.1 の表、`AiJob.sana_source`、`FromEditInWorker`)、final AI の鍵のビット、受付の導出と revision の鍵への反映、セッションを持ち続けるかの導出、実行器の段、`EntryAiColorize`・仕上げの遷移・admission、`complete` の読み手の分類 (**着手前に一覧を報告**)、旧カラー保持の述語、`last_drawn`・フェード・資源の所有と VRAM 会計・描画条件 (素材の識別を除く) の変化での終了、画素の同一性・代役、補正パネルの UI (方式・混ぜ具合・5 プルダウン・利用可否・取得の画面)、AI 状態表示 | 状態遷移 (Pending → 仕上げ 1 回 → Applied、直前に白黒を描いていたときだけフェード・別ページへ移った後の完了はフェードなし、先読み・見開きの代役だけ描いたページはフェードなし、Skipped/Failed は終端、pending にある間は再起動しない、base が差し替わった後の古い結果は捨てる、`complete=false` は仕上げない、表示 unit の仕上げは D3 の容量上限で断られない、停止中 context の ticket が LRU の退去後も読める、高画質→低負荷→高画質で旧 entry が再利用されない、方式の切り替えで final AI の鍵が変わり PDF 保持・D3 が edit の経路へ落ちる)、代役が古い設定の Applied を使わない、代役は Pending の entry の ticket の結果を使わない (Applied だけ)、`ai_colorize/finish`・`ai_colorize/display_wait`・`ai_colorize/ready_to_finish` の計装、別ウィンドウ 1 つを閉じても他がフルスクリーンなら Sana を解放しない、保持 (source reload・連結読みで Pending が旧カラーを置き換えない)、画素出力が着色を待つ、パノラマ・代役の作り直し、別 context の不変 (観測が他 context の cache を変えない)、handler-level の UI テスト、serde、UI スナップショットの更新 |
 | C | 書き出し・コピー・指紋、リモートの保存値の引き継ぎと白黒、barrier、公開文書・設計文書 | 書き出しの Blocking の取り消し・Checking の確定待ち・使えないときの件数、リモートの値の変更で AI 項目が残る・スコープ切替で解除・リモートの合成は白黒、barrier の待ち件数、`check_site_cards.py`・`check_ui_glyphs.py` |
 
@@ -1079,9 +1079,8 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
 - 待ち方: worker は依頼が無いとき、読み込み済みなら「解放の期限まで」の `wait_timeout` で待ち、期限で起きて解放する。
   ポーリングの間隔を増やさない (期限まで 1 回の待ち)。依頼・lease・admission の変化は今どおり Condvar で起こす。
 - まれな失敗は既定の割り切り (ログ + 通知)。
-- 実装要点 (段 E): App の `sessions_wanted` と parked 全画面の専用 query・監査 allowlist を撤去し、開閉・mount / park で共有 service と ticket を変えない。
-  worker 専有の時計と固定 60 秒の定数で Condvar の期限待ちを行う。推論は成功・失敗・取消の戻りで時計を更新し、キャッシュ再利用や lease 返却では延長しない。
-  ロード成功後、推論に入る前に取消された場合だけロード完了を起点にし、推論未実施のセッションも保持し続けない。旧 §4.4 ほかの wanted 規則は本節で置き換える。
+
+---
 
 ### 15.6 1 ページ数秒かかる件: 推論の形をそろえる・表示を離れたページの優先度を下げる (2026-12-08、利用者決定「調べて直す」)
 
@@ -1133,3 +1132,22 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
   中断後の作り直しや再投入の状態を足すほどの得はないと判断する。先読みの順番の並べ直しも足さない
   (下がった依頼は Display の依頼の後に回るので、通り過ぎたページが次の見開きより先に選ばれることはなくなる)。
 - まれな失敗は既定の割り切り (ログ + 通知)。
+
+**実装記録 (段 H、ビルド・テストは設計担当の runner へ引き継ぎ)**:
+- `input.rs` の `inference_dimensions` は上流準拠の `model_dimensions` の後だけに適用する。`session.rs` の共通 load は
+  画素寸法 512×768 / 潜在寸法 16×24 / 384 tokens を区別したゼロ入力で 5 グラフを各 1 回慣らす。
+  idle 解放後も同じ経路を通り、失敗は load 失敗としてセッションを破棄する。`session_load` は慣らしを含む load 全体を測る。
+- `service.rs` は購読ごとの `SubscriptionPriority` と生きた `Weak<TicketSlot>` を読み、選択境界の単一走査で Display 優先・双方 FIFO にする。
+  clone / snapshot は同じ持ち主を引き継ぎ、相乗りの別 submit は別の持ち主を持つ。列の移動と `ticket.promote()` は撤去した。
+- `app/sana_colorize.rs`・`final_composite.rs` と 3 つの起動経路 (`app.rs` / `app/final_prepare.rs` / `app/prepared_edit.rs`) は
+  job の pending、計画、未採用の結果、entry へ同じ持ち主を渡す。Completed 入力も既存 ticket の持ち主を使う。
+  logic の既存受付同期、producer の境界と表示再利用の境界、job 作成時に、自分の pending P 件と cache C 件だけを走査する。
+  1 回の費用は O((P+C)×表示 unit のページ数)、画素・params hash・他 context・サービス全体の走査は無い。
+  `ai_colorize/priority_reconcile` に P・C・変更数・ms を記録する (変更あり、または 2ms 以上のとき)。実測は未実施。
+- 回帰は input / session / service / idle と `app/sana_colorize/tests/priority_tests.rs` に追加し、FIFO・相乗り・購読消滅・
+  worker 遅延中の降格・owner 同一性・兄弟 context 不変・表示時計の再開始を検査する。既存 fixture は新しい pending の項目だけ補った。
+  関連する LIFO の記述と `async-architecture.md`、公開マニュアルの大きさ・準備・待ち順の説明を更新した。
+  detached の述語・viewport・mount / park の製品経路は変更していない。追加の設計判断が必要な矛盾は見つからなかった。
+- 実装要点 (段 E): App の `sessions_wanted` と parked 全画面の専用 query・監査 allowlist を撤去し、開閉・mount / park で共有 service と ticket を変えない。
+  worker 専有の時計と固定 60 秒の定数で Condvar の期限待ちを行う。推論は成功・失敗・取消の戻りで時計を更新し、キャッシュ再利用や lease 返却では延長しない。
+  ロード成功後、推論に入る前に取消された場合だけロード完了を起点にし、推論未実施のセッションも保持し続けない。旧 §4.4 ほかの wanted 規則は本節で置き換える。
