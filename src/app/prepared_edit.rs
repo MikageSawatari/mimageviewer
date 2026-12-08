@@ -954,6 +954,7 @@ impl App {
             self.final_composite_cache.insert(
                 key,
                 FinalCompositeEntry {
+                    colorize_applicability: Some(out.timing.colorize_applicability),
                     has_transparency: out.timing.has_transparency,
                     ai_colorize_fade,
                     ai_colorize,
@@ -970,8 +971,6 @@ impl App {
                     },
                 },
             );
-            self.final_composite_cache
-                .record_colorize_applied(key, out.timing.colorize_applied);
             self.release_continuous_transition_for_final(key);
             self.comic_cache.remove(&idx);
         }

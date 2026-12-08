@@ -64625,13 +64625,13 @@ mod pipeline_cache_refactor_tests {
             app.final_composite_key_for_pixels(app.current_edit_result_key(idx), [8, 8], &params);
         let applicability = app
             .passthrough_rendition_cache
-            .colorize_applied_for_final(final_key);
-        assert_eq!(applicability, Some(false));
+            .colorize_applicability_for_final(final_key);
+        assert_eq!(applicability.map(|decision| decision.applies), Some(false));
         let mut edited_key = final_key;
         edited_key.edit_key.local_gen = edited_key.edit_key.local_gen.wrapping_add(1);
         assert_eq!(
             app.passthrough_rendition_cache
-                .colorize_applied_for_final(edited_key),
+                .colorize_applicability_for_final(edited_key),
             None,
             "an edit-generation change must not reuse a stale rendition classification"
         );
@@ -64720,7 +64720,11 @@ mod pipeline_cache_refactor_tests {
             ),
         );
         app.final_composite_cache
-            .record_colorize_applied(final_key, false);
+            .get_mut(&final_key)
+            .unwrap()
+            .colorize_applicability = Some(
+            crate::final_composite::ColorizeApplicability::monochrome(64.0, 12),
+        );
 
         let rendition = app
             .ensure_passthrough_rendition(&ctx, idx)

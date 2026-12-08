@@ -10117,6 +10117,32 @@ fn draw_colorize_preset_slots(
     (changed, settings_changed)
 }
 
+fn colorize_mono_status_text(
+    mode: crate::colorize::ColorizeMode,
+    decision: Option<crate::final_composite::ColorizeApplicability>,
+) -> Option<String> {
+    if mode != crate::colorize::ColorizeMode::MonochromeOnly {
+        return None;
+    }
+    let decision = decision?;
+    let p95 = decision.p95_residual?;
+    let mut text = format!("このページの色味: {:.0}", p95.ceil());
+    if !decision.applies {
+        text.push_str("\n(許容量を超えるため、カラー画像として扱い、カラー化していません)");
+    }
+    Some(text)
+}
+
+fn draw_colorize_mono_status(
+    ui: &mut egui::Ui,
+    mode: crate::colorize::ColorizeMode,
+    decision: Option<crate::final_composite::ColorizeApplicability>,
+) {
+    if let Some(text) = colorize_mono_status_text(mode, decision) {
+        ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
+    }
+}
+
 fn draw_colorize_settings(
     ui: &mut egui::Ui,
     params: &mut AdjustParams,
@@ -10124,6 +10150,7 @@ fn draw_colorize_settings(
     read_only_params: bool,
     availability: &crate::final_composite::AiColorizeAvailability,
     setup_requested: &mut bool,
+    mono_decision: Option<crate::final_composite::ColorizeApplicability>,
 ) -> (bool, bool, bool) {
     use crate::colorize::{ColorizeControlPoint, ColorizeMode, ColorizePalette, ToneDensityMethod};
 
@@ -10196,6 +10223,7 @@ fn draw_colorize_settings(
                 );
                 changed |= edited;
                 dragging |= dragged;
+                draw_colorize_mono_status(ui, params.colorize.mode, mono_decision);
             }
 
             ui.add_space(8.0);
@@ -10501,6 +10529,7 @@ mod ai_colorize_snapshot_tests {
                 false,
                 &availability,
                 &mut setup_requested,
+                None,
             ),
             (false, false, false)
         );
@@ -10579,6 +10608,10 @@ mod ai_colorize_snapshot_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "ui_adjustment_panel/colorize_mono_value_tests.rs"]
+mod colorize_mono_value_tests;
+
 /// Display proofing lives outside AdjustParams and its page-edit result.
 fn draw_cvd_sim_controls(
     ui: &mut egui::Ui,
@@ -10641,6 +10674,7 @@ fn draw_sliders(
     manga_engine_preferences_requested: &mut bool,
     ai_colorize_availability: &crate::final_composite::AiColorizeAvailability,
     sana_setup_requested: &mut bool,
+    mono_decision: Option<crate::final_composite::ColorizeApplicability>,
 ) -> (bool, bool, bool) {
     let mut changed = false;
     let mut dragging = false;
@@ -11044,6 +11078,7 @@ fn draw_sliders(
             read_only_params,
             ai_colorize_availability,
             sana_setup_requested,
+            mono_decision,
         );
         changed |= colorize_result.0;
         dragging |= colorize_result.1;
@@ -17726,6 +17761,7 @@ impl App {
         let mut manga_request = None;
         let mut manga_engine_preferences_requested = false;
         let ai_colorize_availability = self.ai_colorize_availability();
+        let colorize_mono_decision = self.current_colorize_applicability(fs_idx);
         let mut sana_setup_requested = false;
         let manga_engine_hint = crate::ui_mangajanai::trt_engine_hint_visible(
             self.settings.ai_backend.as_deref(),
@@ -17899,6 +17935,7 @@ impl App {
                             &mut manga_engine_preferences_requested,
                             &ai_colorize_availability,
                             &mut sana_setup_requested,
+                            colorize_mono_decision,
                         );
 
                         // ── 全タブ共通操作 ──

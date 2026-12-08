@@ -31,6 +31,7 @@ mod fade;
 pub(crate) use fade::{AiColorizeFade, AiColorizeLastPaint};
 mod materials;
 pub(super) use materials::same_ai_colorize_result;
+mod prefetch;
 
 #[derive(Clone, Default)]
 pub(crate) enum EntryAiColorize {
@@ -798,7 +799,7 @@ impl App {
                 adjust_before_effect: None,
                 smart_sharpen: 0,
                 colorize: params.colorize.clone(),
-                colorize_applicable_override: Some(true),
+                colorize_applicable_override: entry.colorize_applicability,
                 ai_colorize: AiColorizeStage::Finish {
                     result,
                     mix: params.colorize.ai_mix,

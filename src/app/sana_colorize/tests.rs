@@ -419,7 +419,10 @@ fn finish_plan(app: &App, result: Arc<AiColorizeResult>) -> FinalCompositePlan {
         adjust_before_effect: None,
         smart_sharpen: 0,
         colorize: app.effective_params(0).colorize.clone(),
-        colorize_applicable_override: Some(true),
+        colorize_applicable_override: Some(crate::final_composite::ColorizeApplicability {
+            applies: true,
+            p95_residual: None,
+        }),
         ai_colorize: AiColorizeStage::Finish {
             result,
             mix: app.effective_params(0).colorize.ai_mix,

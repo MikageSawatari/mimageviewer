@@ -27,7 +27,7 @@ pub fn compose(base: &ColorImage, result: &AiColorizeResult, mix: u8) -> ColorIm
                 == Some(result.rgb.len()),
         "invalid Sana result"
     );
-    let mix = f64::from(mix.min(100)) / 100.0;
+    let mix = f64::from(mix.min(200)) / 100.0;
     let pixels = base
         .pixels
         .par_iter()
@@ -81,6 +81,58 @@ fn bilinear(image: &AiColorizeResult, x: usize, y: usize, w: usize, h: usize) ->
 #[cfg(test)]
 mod sana_colorize_compose_tests {
     use super::*;
+
+    #[test]
+    fn ai_colorize_mix_two_hundred_increases_chroma_with_same_luminance() {
+        let base = ColorImage::filled([1, 1], Color32::from_gray(128));
+        let result = AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![150, 100, 110],
+        };
+        let full = compose(&base, &result, 100).pixels[0].to_array();
+        let double = compose(&base, &result, 200).pixels[0].to_array();
+        let chroma = |rgb: &[u8]| rgb.iter().max().unwrap() - rgb.iter().min().unwrap();
+        assert!(chroma(&double[..3]) > chroma(&full[..3]));
+        for pixel in [full, double] {
+            assert!(
+                (luminance([pixel[0].into(), pixel[1].into(), pixel[2].into()]) - 128.0).abs()
+                    <= 0.5
+            );
+            assert_eq!(pixel[3], 255);
+        }
+        assert_eq!(compose(&base, &result, 201), compose(&base, &result, 200));
+        assert_eq!(
+            compose(&base, &result, u8::MAX),
+            compose(&base, &result, 200)
+        );
+    }
+
+    #[test]
+    fn ai_colorize_mix_two_hundred_maps_gamut_without_channel_clipping() {
+        let base = ColorImage::filled([1, 1], Color32::from_gray(128));
+        let result = AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![240, 90, 30],
+        };
+        // Red reaches the boundary. Uniform chroma scaling keeps green and blue
+        // above zero; independently clipping Y + 2*d would give [255, 73, 0].
+        let pixel = compose(&base, &result, 200).pixels[0].to_array();
+        assert_eq!(pixel, [255, 99, 37, 255]);
+        assert!(
+            (luminance([pixel[0].into(), pixel[1].into(), pixel[2].into()]) - 128.0).abs() <= 0.5
+        );
+        for gray in [0, 16, 64, 128, 192, 240, 255] {
+            let base = ColorImage::filled([1, 1], Color32::from_gray(gray));
+            let pixel = compose(&base, &result, 200).pixels[0].to_array();
+            assert!(
+                (luminance([pixel[0].into(), pixel[1].into(), pixel[2].into()]) - f64::from(gray))
+                    .abs()
+                    <= 0.5
+            );
+        }
+    }
 
     #[test]
     fn gamut_mapping_keeps_luminance_and_black_white_neutral() {

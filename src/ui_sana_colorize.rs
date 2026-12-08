@@ -79,7 +79,7 @@ pub(crate) fn draw_controls(
             *changed = true;
         }
     });
-    let response = ui.add(egui::Slider::new(&mut params.ai_mix, 0..=100).suffix("%"));
+    let response = ui.add(egui::Slider::new(&mut params.ai_mix, 0..=200).suffix("%"));
     crate::ui_helpers::set_accessibility_label(&response, "AI 着色の混ぜ具合");
     *changed |= response.changed();
     *dragging |= response.dragged();
