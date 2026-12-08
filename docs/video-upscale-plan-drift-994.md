@@ -1090,3 +1090,62 @@ kittest も同じ lib target で、別 target や PNG の生成は不要 (今回
 - 既存の `video::upscale::` のテストがすべて通る (同じ大きさの変換の結果が変わっていないことの確認)。
 
 範囲外: SAR (画素の縦横比) は、今もアップスケールのジョブで扱っていない (`job.rs` に SAR の項目が無い)。途中で SAR が変わる動画も今回は扱わない。
+
+### 13.7 実装
+
+利用者決定 (2026-12-08): 再生と同じく、途中で大きさが違うフレームもジョブの大きさへ縦横比を保たずに引き伸ばす。
+§13.6 を次のとおり実装した。コンパイル・Rust テスト・実機確認は未実施で、共有ランナーでの検証は設計担当へ引き継ぐ。
+
+- `SourceRgbaConverter` が (画素形式・幅・高さ) と変換器を所有し、鍵が変わったフレームで作り直す。
+  RGBA の出力は常に `job.info.width` × `job.info.height`、フラグは従来と同じ BILINEAR。
+  `SegmentEncoder` ごとに持ち、区間の先頭が違う大きさでも同じ規則で処理する。
+  デコーダ・コーデックによる分岐は設けず、`AI output dimensions differ from job` の不変条件の検査は残した。
+- 初期化・実行のエラーは従来の「RGBA変換の初期化に失敗しました」「RGBA変換に失敗しました」で始め、
+  出力のフレーム番号 (0始まり)、入力の形式・幅・高さ、RGBA の出力幅・高さを添える。
+- `SourceFrameObservations` は逐次デコードのループで全受信フレームを観測する。
+  変化ログは `[VideoUpscale] source frame changed at frame {i}: {old} -> {new}`、最初の5回と100回ごと。
+  区間の作成自体では記録しないため、境界での変化も1回で、変化がなければログは増えない。
+- 大きさがジョブと違ったフレームを実行内で数え、終了時に1枚以上なら
+  「大きさの違うフレームが N 枚あったため、動画の大きさに合わせて引き伸ばしました」をログと通知に出す。
+  §12.2 と同様、再開でデコードし直した先頭部分も含み、途中で失敗した場合もその時点までを知らせる。
+  完了済み EOF の再利用ではデコードも通知もせず、数え直すデコードや永続項目は追加しない。
+  読めないフレームの補完通知と両方あるときは、補完通知を先に出す。
+- `processing_version` は1を維持し、定数のコメントに理由を追加した。
+  ジョブと同じ大きさのフレームの変換結果は従来と同じ。違う大きさを含む区間は従来必ず失敗していたため、
+  既存の完了区間は新しい処理でも有効な先頭部分になる (§12.6 と同じ考え方)。
+  元フレームの `frame_sha256` による再開照合、manifest・サイドカーの形式は変えない。
+- 簡素化: 既存の1本の逐次処理内で変換と観測を行うため、新しい非同期状態やモーダル制御は不要。
+  まれな失敗は割り切り (ログ + 通知)。回復・再試行の仕組みは足していない。
+- マニュアルの読めないフレームの説明の隣に、大きさを合わせて引き伸ばす説明を1文追加。
+  試料 README の調査用という説明を、修正後の回帰試験用へ変更した。
+
+変更・追加したテスト (lib、接頭辞 `video::upscale::job::sequential::tests::`、未実行):
+
+| 名前 | 確かめること |
+| --- | --- |
+| `mid_stream_pixel_format_change_inside_segment` | 区間10枚、形式だけの変化を最後まで処理、通知なし |
+| `mid_stream_pixel_format_change_on_segment_boundary` | 区間6枚、境界で形式だけが変わっても同じ結果、通知なし |
+| `mid_stream_size_change_inside_segment` | 区間10枚、大きさの変化を最後まで処理、6枚の引き伸ばし通知 |
+| `mid_stream_size_change_on_segment_boundary` | 区間6枚、先頭が違う大きさの区間も処理、6枚の通知 |
+| `mid_stream_damaged_sof_height` | 8枚目のSOF高さ480→240、区間10枚、30枚完了、1枚の通知、音声との長さ・時刻 |
+| `mid_stream_damaged_sof_sampling` | 8枚目のSOF間引き0x22→0x21、区間10枚、30枚完了、通知なし、音声との長さ・時刻 |
+| `mid_stream_size_change_resume_hashes_and_notice_counts` | 区間4枚で完了後、最初の1区間を残して再開。AI入力は通しの残りと一致、通知6枚。2区間を残す場合も、読み直す先頭の大きさ違い2枚を含めて6枚。完了済み再利用ではAIも通知もなし |
+| `mid_stream_size_change_and_unreadable_frame_notices` | 大きさ変化の試料の9枚目を読取不能にして、直前の画で補ったAI入力と両通知の順序 (補完1枚→引き伸ばし6枚) |
+
+最初の6件は `investigation_input_changed_*` を成功確認へ置き換えたもの。
+全件でAI入力の全フレームがジョブの大きさであること、独立した変換のハッシュ列と一致すること、
+出力の枚数・全フレームの大きさ・CFR時刻を検査する。
+オラクルは `full_decode` の各フレームを、新しく作った `scaling::Context` で
+RGBA・ジョブの大きさ・BILINEARへ変換する。補完との併用試験だけは、読めない位置を独立した正常復号の直前の画で置き換えてから変換する。
+共通の `assert_output` に全フレームの出力寸法の検査を追加し、従来の `rgba_image` の同寸法変換も維持した。
+すべて最近傍4倍をAIの代わりに使い、新しい試験の出力倍率もX4のまま。SOFの2件も途中で打ち切らない。
+実行時間は未計測 (目安は1件60秒程度)。
+
+共有ランナーでは先に `test(mid_stream_)`、その後に既存の `mjpeg_` と `material_roundtrip` を呼ぶ
+`sequential_variable_timing_mpeg2_48_frames`・`sequential_mid_gop_ts` なども含む
+`test(video::upscale::) | test(ui_dialogs::video_upscale::)` を実行する。
+実装担当は指示により、cargo build / check / test / nextest / clippy、確認用ビルド、製品exe起動、実機・GPU確認、commitを行っていない。
+
+実装担当が実行した確認: `cargo fmt` (引数なし、終了コード0)、
+`python scripts/check_ui_glyphs.py` (危険なグリフ0件)、`git diff --check` (空白エラーなし)。
+今回の差分の独立実装レビューは未実施。

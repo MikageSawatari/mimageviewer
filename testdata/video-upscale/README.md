@@ -77,8 +77,13 @@ against the bundled DLLs is left to the shared runner.
 
 ## mjpeg-format-change.avi / mjpeg-size-change.avi
 
-Investigation fixtures for the 5ch report ">>60" (`RGBA変換に失敗しました: Input changed`,
-`docs/video-upscale-plan-drift-994.md` section 13). Synthetic `testsrc2`, no audio.
+Regression fixtures for handling mid-stream pixel-format and size changes after
+the fix for the 5ch report ">>60" (`RGBA変換に失敗しました: Input changed`,
+`docs/video-upscale-plan-drift-994.md` section 13.7). Synthetic `testsrc2`, no audio.
+Tests compare every AI input with an independent BILINEAR conversion to the job
+size, check output dimensions and frame count, and cover segment boundaries,
+resume, and resize notices. The size-change fixture also supplies a temporary
+damaged-packet variant to check replacement and resize notice ordering.
 
 - `mjpeg-format-change.avi` (27,016 bytes, SHA-256 `9B7A1E9C8B8E78C6290194C642BF43161E4E4065E86B1B09160097E8089ED028`):
   six 160x120 yuvj420p frames, then six 160x120 yuvj422p frames.
