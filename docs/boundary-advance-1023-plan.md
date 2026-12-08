@@ -1,6 +1,6 @@
 # 末尾でさらに送ると次のフォルダ・本へ進む設定 (§1.1023) 設計
 
-作成: 2026-12-08 (設計 = ClaudeCode Opus 5.5)。状態: 設計第 3 版 (実装前の独立レビュー第 2 回の指摘を反映、§12)。
+作成: 2026-12-08 (設計 = ClaudeCode Opus 5.5)。状態: 設計確定 第 3 版 (実装前の独立レビュー 3 回、第 3 回で ACCEPT。§12)。
 バックログ: [next-release-backlog.md §1.1023](next-release-backlog.md)。5ch 新スレ >>46 / >>48。
 
 関連: [manual-nav-wrap-plan.md](manual-nav-wrap-plan.md) (§1.400 手動前後移動ループ。本設計はその
@@ -411,3 +411,9 @@ ACCEPT WITH CHANGES (P1 0 / P2 3 / P3 1)。設計担当がコードで確かめ�
 - P3: §2 と §5.1 の説明が 6b 追加前のままだった。→ 揃えた。
 - continuation は barrier から直接着地へ進み入口を通らないこと、native の deferred delta は既存入口へ再投入される
   ことをレビュー担当が確認した。Detached: AGREE を維持。
+
+### 設計レビュー第 3 回 (d7a8d989f)
+
+同じセッション。**ACCEPT** (指摘 0 件)。通常のページ送りの Display sequence は lock を設定せず barrier の保留を
+維持し、本移動は Display へ移った後も lock を保持するので入口の述語で検出できることを確認した。
+Detached: 「AGREE。既存mounted contextとCtrl入口を使う構造的追加であり、症状パッチではありません。」
