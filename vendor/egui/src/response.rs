@@ -819,13 +819,28 @@ impl Response {
     pub fn on_hover_text(self, text: impl Into<WidgetText>) -> Self {
         let text = text.into();
         self.describe_for_accessibility(text.text());
-        self.on_hover_ui(|ui| {
-            // Prevent `Area` auto-sizing from shrinking tooltips with dynamic content.
-            // See https://github.com/emilk/egui/issues/5167
-            ui.set_max_width(ui.spacing().tooltip_width);
+        self.on_hover_ui(|ui| Self::hover_text_contents(ui, text))
+    }
 
-            ui.add(crate::widgets::Label::new(text));
-        })
+    /// Show this text when hovering an enabled widget, even if its layer has an open popup.
+    ///
+    /// Use this for e.g. a menu row that opens a submenu on hover. Only the suppression
+    /// caused by an open popup in the same layer is bypassed; delay, hover, interaction,
+    /// accessibility, and all other tooltip rules match [`Self::on_hover_text`].
+    #[doc(alias = "tooltip")]
+    pub fn on_hover_text_in_popup(self, text: impl Into<WidgetText>) -> Self {
+        let text = text.into();
+        self.describe_for_accessibility(text.text());
+        Tooltip::for_enabled_in_popup(&self).show(|ui| Self::hover_text_contents(ui, text));
+        self
+    }
+
+    fn hover_text_contents(ui: &mut Ui, text: WidgetText) {
+        // Prevent `Area` auto-sizing from shrinking tooltips with dynamic content.
+        // See https://github.com/emilk/egui/issues/5167
+        ui.set_max_width(ui.spacing().tooltip_width);
+
+        ui.add(crate::widgets::Label::new(text));
     }
 
     /// Use the tooltip text as the accessible description of the widget,

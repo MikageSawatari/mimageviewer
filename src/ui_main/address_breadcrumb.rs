@@ -1116,29 +1116,6 @@ impl MenuRowNavigation {
     }
 }
 
-/// Match Response::on_hover_text, including its AccessKit description/name policy.
-/// Only these menu rows opt out of the same-layer popup tooltip gate.
-fn menu_row_tooltip(response: &Response, text: &str) {
-    if response.ctx.has_accesskit_node(response.id) {
-        response.ctx.accesskit_node_builder(response.id, |node| {
-            if node.description().is_none() {
-                node.set_description(text);
-            }
-            if node.role() != egui::accesskit::Role::Label
-                && node.labelled_by().is_empty()
-                && node.label().is_none_or(str::is_empty)
-            {
-                node.set_label(text);
-            }
-        });
-    }
-    egui::Tooltip::for_enabled_in_popup(response).show(|ui| {
-        // Keep the same width and Label as Response::on_hover_text.
-        ui.set_max_width(ui.spacing().tooltip_width);
-        ui.add(egui::Label::new(text));
-    });
-}
-
 fn draw_directory(
     ui: &mut Ui,
     dir: &Path,
@@ -1227,8 +1204,8 @@ fn draw_directory(
                             Some(selected),
                             entry.has_submenu,
                             row_height,
-                        );
-                        menu_row_tooltip(&response, &entry.path.to_string_lossy());
+                        )
+                        .on_hover_text_in_popup(entry.path.to_string_lossy());
                         #[cfg(test)]
                         ui.ctx().data_mut(|data| {
                             data.insert_temp(
@@ -1390,8 +1367,8 @@ pub(crate) fn show(
                                 None,
                                 false,
                                 rows.row_height,
-                            );
-                            menu_row_tooltip(&response, &segment.path.to_string_lossy());
+                            )
+                            .on_hover_text_in_popup(segment.path.to_string_lossy());
                             #[cfg(test)]
                             ui.ctx().data_mut(|data| {
                                 data.insert_temp(

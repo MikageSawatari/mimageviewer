@@ -7,11 +7,17 @@
 判定は内部の `should_show_tooltip_impl` で共有し、遅延・grace・スクロール後・クリック後・
 drag・hover・1 layer 1 tooltip・everything_is_visible 等は既定と同じ。
 公開 `should_show_tooltip` のシグネチャと挙動、`for_enabled`／`for_disabled` は変えない。
-mIV は場所欄の候補行・再帰サブメニュー行・「…」の祖先行だけで使い、帯と履歴は既定を保つ。
+`Response::on_hover_text_in_popup(text)` は既存の `describe_for_accessibility` を呼び、
+tooltip 幅と Label の組み立てを private helper で `on_hover_text` と共有する。
+`on_hover_text` の挙動は変えず、AccessKit の規則を本体へ複製しない。
+mIV は場所欄の候補行・再帰サブメニュー行・「…」の祖先行だけでこの Response API を使い、
+帯と履歴は既定を保つ。
 
 回帰は `containers::tooltip::tests::section1021_default_tooltip_stays_suppressed_with_open_popup`
 （実 popup を同じ layer に開き、既定は抑止、opt-in は遅延後に可視内容を表示）と
 `section1021_popup_tooltip_waits_for_delay`（opt-in でも遅延前は非表示）。
+両テストは Tooltip API と `Response::on_hover_text_in_popup` の両経路を検査し、
+遅延後の本文が可視の AccessKit ツリーにあることを確かめる。
 本体の `address_breadcrumb::tests::breadcrumb_*tooltip*` は長短のフォルダ行・兄弟の leaf・
 再帰・「…」の既定 gate を検査する。時刻を明示し、grace を 0 にして、初回の不可視 sizing pass
 と幅の確定を経たフルパス本文で確認する。cargo／テスト実行は設計担当の共有 runner 待ち。

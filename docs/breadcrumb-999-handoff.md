@@ -762,8 +762,10 @@ snapshot の新 baseline の生成・目視確認は完了。再比較は既存�
 - vendor/egui に opt-in `Tooltip::for_enabled_in_popup` を追加。同 layer の open popup による
   抑止だけを外し、遅延・grace・スクロール／クリック後・drag・hover・1 layer 1 tooltip 等は
   内部判定を共有する。公開 `should_show_tooltip` と既定 API の挙動は維持した。
-- 本体は `menu_row_tooltip` を候補／再帰の `draw_directory` と「…」の祖先行に適用。
-  `on_hover_text` と同じ tooltip 幅・Label と AccessKit の既存説明／名前を尊重する規則を保つ。
+- vendor/egui に `Response::on_hover_text_in_popup` を追加し、候補／再帰の `draw_directory` と
+  「…」の祖先行から呼ぶ。本体の helper は削除し、AccessKit の規則は既存の
+  `Response::describe_for_accessibility` を共有する。tooltip 幅・Label の組み立ても private helper で
+  `on_hover_text` と共有し、既定の挙動は変えない。本体テストの description の検査は維持する。
   省略の有無にかかわらず全行を対象とし、帯のセル／▶・履歴・エラー表示は変更しない。
 - コード上の切り分け: overflow の `Popup::menu` は帯の Response の layer に登録される。
   祖先行は別の popup Area layer にあり、`SubMenu::show` を呼ばないため、その行の layer に
@@ -779,7 +781,8 @@ snapshot の新 baseline の生成・目視確認は完了。再比較は既存�
   幅の確定を経たフルパス本文の可視性を分けて検査する。列挙は既存 fixture へ注入し UI 列挙 0 回も検査。
 - egui の追加回帰（`containers::tooltip::tests::`）:
   `section1021_default_tooltip_stays_suppressed_with_open_popup`、
-  `section1021_popup_tooltip_waits_for_delay`。
+  `section1021_popup_tooltip_waits_for_delay`。両テストを Tooltip API と
+  `Response::on_hover_text_in_popup` の両経路へ拡張し、遅延後の可視本文は AccessKit ツリーで検査する。
 - 設計担当の nextest filter: 本体は `test(ui_main::address_breadcrumb::tests::) and test(tooltip)`、
   egui は `test(containers::tooltip::tests::section1021_)`。周辺回帰は本体
   `test(ui_main::address_breadcrumb::tests::) or test(ui_history_field::breadcrumb_button_tests::)`、

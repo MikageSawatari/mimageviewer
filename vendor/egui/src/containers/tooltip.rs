@@ -507,8 +507,9 @@ mod tests {
     use super::*;
     use crate::{Event, Pos2, RawInput, vec2};
 
-    fn tooltip_with_open_popup(wait: f64) -> (bool, bool, bool) {
+    fn tooltip_with_open_popup(wait: f64, via_response: bool) -> (bool, bool, bool) {
         let ctx = Context::default();
+        ctx.enable_accesskit();
         ctx.global_style_mut(|style| {
             style.animation_time = 0.0;
             style.interaction.tooltip_delay = 1.0;
@@ -536,7 +537,9 @@ mod tests {
             } else {
                 vec![]
             };
-            ctx.run_ui(
+            let mut default_open = false;
+            let mut opted_in_open = false;
+            let output = ctx.run_ui(
                 RawInput {
                     time: Some(time),
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 480.0))),
@@ -556,19 +559,33 @@ mod tests {
                         }));
                         assert!(!Tooltip::should_show_tooltip(&row, true));
                     }
-                    let default = Tooltip::for_enabled(&row).show(|ui| ui.label("default"));
-                    let opted_in = Tooltip::for_enabled_in_popup(&row).show(|ui| {
-                        ui.label("full path");
-                        ui.is_visible()
-                    });
-                    result = (
-                        default.is_some(),
-                        opted_in.is_some(),
-                        opted_in.is_some_and(|output| output.inner),
-                    );
+                    default_open = Tooltip::for_enabled(&row)
+                        .show(|ui| ui.label("default"))
+                        .is_some();
+                    let row_id = row.id;
+                    if via_response {
+                        row.on_hover_text_in_popup("full path");
+                    } else {
+                        Tooltip::for_enabled_in_popup(&row).show(|ui| {
+                            ui.label("full path");
+                        });
+                    }
+                    opted_in_open =
+                        ctx.pass_state(|fs| fs.tooltips.widget_tooltips.contains_key(&row_id));
                 },
-            )
-            .drop_without_applying_deltas();
+            );
+            let visible = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .is_some_and(|update| {
+                    update.nodes.iter().any(|(_, node)| {
+                        node.role() == crate::accesskit::Role::Label
+                            && node.value() == Some("full path")
+                    })
+                });
+            result = (default_open, opted_in_open, visible);
+            output.drop_without_applying_deltas();
         }
         // Popup::show forces the first open pass to be an invisible Area sizing
         // pass. Two subsequent passes allow its measured width to settle and
@@ -578,11 +595,21 @@ mod tests {
 
     #[test]
     fn section1021_default_tooltip_stays_suppressed_with_open_popup() {
-        assert_eq!(tooltip_with_open_popup(1.1), (false, true, true));
+        for via_response in [false, true] {
+            assert_eq!(
+                tooltip_with_open_popup(1.1, via_response),
+                (false, true, true)
+            );
+        }
     }
 
     #[test]
     fn section1021_popup_tooltip_waits_for_delay() {
-        assert_eq!(tooltip_with_open_popup(0.5), (false, false, false));
+        for via_response in [false, true] {
+            assert_eq!(
+                tooltip_with_open_popup(0.5, via_response),
+                (false, false, false)
+            );
+        }
     }
 }
