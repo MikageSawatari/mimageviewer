@@ -139,13 +139,16 @@ impl Settings {
 
 ```rust
 /// 手動の前後移動が、今の一覧の先頭 / 末尾に当たったときの結果を決める唯一の場所。
-fn finish_manual_page_navigation_at_edge(&mut self, ctx, fs_idx: usize, at_end: bool, native_toast: bool)
+fn finish_manual_page_navigation_at_edge(&mut self, ctx, fs_idx: usize, at_end: bool, native_toast: bool) -> bool
 ```
 
 - `at_end && end_action() == AdvanceFolder` のとき → §6 の受付判定を通れば
   `handle_fullscreen_ctrl_nav_context(ctx, fs_idx, true, native_toast)` を呼ぶ。境界案内
   (`FsBoundaryHint::Edge` / native の境界 toast) は作らない。受付判定で捨てたときは何もしない
   (案内も出さない。§6)。
+- 戻り値は Ctrl+↓ の入口へ渡した場合だけ `true`、案内または進行中の drop は `false`。
+  native の Boundary 分岐はこの値を返し、`execute_video_key_action` が受理済みの本移動を
+  Rejected と報告しないようにする。他の同期・非同期呼び出し元は値を使わない。
 - それ以外 (Stop / Wrap で折り返せなかった / 先頭で「前」) → 今と同じく境界案内を作る:
   静止画は `FsBoundaryHint::Edge { scope: Page, at_end, .. }`、`native_toast` のときは
   `show_native_video_boundary_toast(ctx, at_end)`。既存のログ行は呼び出し側に残してよい。
@@ -344,6 +347,8 @@ router (handler レベル。`handle_fs_navigation` / native / 非同期の完了
 - 先頭で「前」+ AdvanceFolder → `Edge { at_end: false }`、DFS は始まらない。
 - 動画・音声: native 動画の `Boundary` 分岐、`apply_media_navigation_result` の Manual 移動先なし
   (Fullscreen / NativeVideo の両 landing) → 1 回だけ進む。native の境界 toast は出ない。
+- `execute_video_key_action` の Native / VideoNextFile: AdvanceFolder の末尾は Accepted で
+  forward の Fullscreen DFS を開始し、Stop の末尾と移動中の追加入力は従来どおり Rejected。
 - コレクション直下: Manual の移動先なし → Ctrl+↓ のコレクション経路 (list-origin) を 1 回だけ始める。
 - 本の構成: 後ろのページが全部非表示で起点へ戻る (6a、purpose Next) → 進む。Previous → `Edge`。
 - 本の構成 6b: 最後の表示ページで「次」→ Checking → 残りが全部 Hidden → AdvanceFolder では進む。
@@ -501,4 +506,6 @@ build / check / test / nextest / fmt を含め一切実行せず、commit もし
 - `boundary_advance_1023_folder_move_drops_new_still_input_before_barrier` - [src/ui_fullscreen/page_turn/layout_epoch_tests.rs](../src/ui_fullscreen/page_turn/layout_epoch_tests.rs)
 - `boundary_advance_1023_music_input_during_folder_move_only_drops_in_advance_mode` - [src/ui_music_panels.rs](../src/ui_music_panels.rs)
 
-上記28件を `test(boundary_advance_1023)` で選択する。
+- `boundary_advance_1023_video_next_file_reports_boundary_advance_as_accepted` - [src/app/native_video.rs](../src/app/native_video.rs)
+
+上記29件を `test(boundary_advance_1023)` で選択する。

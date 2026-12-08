@@ -15822,8 +15822,7 @@ impl App {
                 self.manual_nav_wrap_enabled(),
             ),
             crate::ui_fullscreen::FsPageNav::Boundary { at_end } => {
-                self.finish_manual_page_navigation_at_edge(ctx, fs_idx, at_end, true);
-                return false;
+                return self.finish_manual_page_navigation_at_edge(ctx, fs_idx, at_end, true);
             }
             // 分割中の移動。ここに来るのは動画 / 音声を表示しているときで、動画は
             // 分割されないので同じページ内の左右移動にはならない。念のため塞ぐ。
@@ -17018,6 +17017,59 @@ mod deinterlace_routing_tests {
 mod manual_nav_wrap_native_media_tests {
     use super::*;
     use crate::ui_fullscreen::page_turn_submission_tests::ready_app;
+
+    #[test]
+    fn boundary_advance_1023_video_next_file_reports_boundary_advance_as_accepted() {
+        for advance in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = ready_app(&ctx, crate::settings::SpreadMode::Ltr);
+            app.items = (0..4)
+                .map(|idx| GridItem::Video(app.tmp.path().join(format!("video-{idx}.mp4"))))
+                .collect();
+            app.current_folder = Some(app.tmp.path().to_path_buf());
+            app.settings.fullscreen_manual_nav_advance_folder = advance;
+            app.fullscreen_idx = Some(3);
+            assert!(matches!(
+                app.spread_page_nav(1),
+                crate::ui_fullscreen::FsPageNav::Boundary { at_end: true }
+            ));
+            let result = app.execute_video_key_action(
+                &ctx,
+                3,
+                KeyAction::VideoNextFile,
+                VideoKeyActionSurface::Native,
+            );
+            if advance {
+                assert!(matches!(result, VideoKeyActionResult::Accepted(_)));
+                let pending = app
+                    .folder_nav_pending
+                    .as_ref()
+                    .expect("fullscreen DFS started");
+                assert!(pending.forward);
+                assert!(matches!(&pending.mode, FolderNavMode::Fullscreen));
+                assert!(app.fs_boundary_hint.is_none());
+                assert!(matches!(
+                    app.execute_video_key_action(
+                        &ctx,
+                        3,
+                        KeyAction::VideoNextFile,
+                        VideoKeyActionSurface::Native,
+                    ),
+                    VideoKeyActionResult::Rejected
+                ));
+                assert_eq!(app.pending_folder_nav_steps, 0);
+                app.cancel_pending_folder_nav();
+            } else {
+                assert!(matches!(result, VideoKeyActionResult::Rejected));
+                assert!(app.folder_nav_pending.is_none());
+                assert!(matches!(
+                    app.fs_boundary_hint,
+                    Some(crate::ui_fullscreen::FsBoundaryHint::Edge { at_end: true, .. })
+                ));
+            }
+            assert!(app.media_navigation_pending.is_none());
+        }
+    }
 
     #[test]
     fn boundary_advance_1023_native_boundary_routes_once_and_keeps_previous_at_edge() {

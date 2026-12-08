@@ -48093,13 +48093,14 @@ impl App {
     }
 
     /// The sole outcome router for a manual page step reaching an edge.
+    /// Returns true only when dispatched to the existing Ctrl+Down entry point.
     pub(crate) fn finish_manual_page_navigation_at_edge(
         &mut self,
         ctx: &egui::Context,
         fs_idx: usize,
         at_end: bool,
         native_toast: bool,
-    ) {
+    ) -> bool {
         if at_end
             && self.settings.fullscreen_manual_nav_end_action()
                 == crate::settings::FsManualNavEndAction::AdvanceFolder
@@ -48107,15 +48108,15 @@ impl App {
             if self.fullscreen_context_navigation_in_progress() {
                 self.note_fullscreen_nav_request_dropped();
                 crate::logger::log("[NAV] boundary advance dropped during context navigation");
-                return;
+                return false;
             }
             self.handle_fullscreen_ctrl_nav_context(ctx, fs_idx, true, native_toast);
-            return;
+            return true;
         }
         #[cfg(windows)]
         if native_toast {
             self.show_native_video_boundary_toast(ctx, at_end);
-            return;
+            return false;
         }
         let _ = native_toast;
         self.fs_boundary_hint = Some(FsBoundaryHint::Edge {
@@ -48123,6 +48124,7 @@ impl App {
             at_end,
             at: std::time::Instant::now(),
         });
+        false
     }
 
     pub(crate) fn handle_fullscreen_ctrl_nav_context(
