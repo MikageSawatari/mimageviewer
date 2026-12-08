@@ -98450,6 +98450,11 @@ mod tag_view_navigation_tests {
         }
         assert!(app.tag_view_search_service.is_none());
         assert!(app.tag_write_handle.as_ref().unwrap().db_released());
+        // Quiesce drains background owners. Production then transfers App's own
+        // idle connection to ImportWorkerResources and drops it on the import
+        // worker before switching journal mode. Mirror that separate handoff,
+        // as phase_a2_metadata_import_writer_notification_refreshes_synthetic_view does.
+        drop(app.tags_db.take().expect("App's idle tags.db connection"));
         {
             let import = rusqlite::Connection::open(&db_path).unwrap();
             let mode: String = import
@@ -98460,6 +98465,9 @@ mod tag_view_navigation_tests {
                 "all tags.db connections are closed before import"
             );
         }
+        // The real import worker reopens TagsDb (restoring WAL) before returning
+        // the connection to App and resuming the other readers/writer.
+        app.tags_db = Some(crate::tags_db::TagsDb::open_at(&db_path).unwrap());
 
         app.resume_metadata_transfer_context_readers();
         assert!(

@@ -180,6 +180,12 @@ normal でも、単発の検索 1.3〜1.7 s に対し、同じ連続入力は最
   App 回帰 `tag_search_1022_import_stops_search_service_before_tag_writer_and_next_search_recreates_it` は
   実行中 reader の保持中の busy・writer 解放との順序・終了後の WAL→DELETE・次の検索の作り直しを検査する。
   既存 import 接続保持試験は変更していない。実装担当の自己確認として既存経路と所有順序をソースで照合した。
+  - 設計担当の runner 報告: ビルド成功、関連 filter は116件中115件成功。上記 App import 試験のみ
+    journal mode 切替で DatabaseBusy。原因は追加試験が quiesce 後の App 自身の idle `tags_db` 接続の
+    引渡し・破棄を省略したこと。本番は `advance_metadata_transfer_writer_wait` が接続を取り出し、
+    `start_import_worker_with_progress` が閉じてから import する。既存 App import 試験と同様に
+    `app.tags_db.take()` を閉じ、切替後は本番同様 `TagsDb::open_at` で再開するよう試験だけを修正した。
+    本番コード・busy timeout・retry は変更していない。修正後の試験は未実行で runner 待ち。
   - 待機取消後の残存 service も設計担当の追加決定に従い解決。`execute_tag_view` は
     `shutdown_requested() || is_finished()` の service を join せず捨て、新規起動してから submit する。
     worker 終了前・終了後の両方を `tag_search_1022_search_replaces_shutdown_service_before_and_after_worker_exit` で検査し、
