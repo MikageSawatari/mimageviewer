@@ -423,12 +423,27 @@ ACCEPT WITH CHANGES (P1 0 / P2 3 / P3 1)。設計担当がコードで確かめ�
 維持し、本移動は Display へ移った後も lock を保持するので入口の述語で検出できることを確認した。
 Detached: 「AGREE。既存mounted contextとCtrl入口を使う構造的追加であり、症状パッチではありません。」
 
-## 13. 実装引き継ぎ (2026-12-08、ビルド・テスト未実行)
+### 実装レビュー第 1 回 (84bbf5cba)
 
-`claude/book-advance-1023` の本作業ツリーで実装。利用者の負荷管理の指定により、cargo は
-build / check / test / nextest / fmt を含め一切実行せず、commit もしていない。
-実装の独立レビュー・実機確認は未実施。設定/UI/転送と媒体/コレクション、context 回帰は
-限定した GPT-6.1 Sol / high の実装分担。親セッションのモデルは指定の Sol と一致していない。
+設計レビューとは別の GPT-6.1 Sol / xhigh (read-only)。**ACCEPT WITH CHANGES** (P2 1 件)。
+P2: native 動画の Boundary 分岐が本移動を始めた後も `false` を返し、操作スクリプト経由の次ファイルが
+「実行できませんでした」と報告される。router が「境界の結果を受理したか」を返すようにし、
+native 分岐はその値を返す形に直した (733cb20d3、Codex P2 対応)。`execute_video_key_action` を通す
+回帰 `boundary_advance_1023_video_next_file_reports_boundary_advance_as_accepted` を追加した。
+Detached: 「AGREE。既存の mounted context と Ctrl+↓ 入口を再利用する構造的追加です。detached 述語、
+viewport の生成・配送・寿命、mount/swap は変更されず、App の bool/Option フィールドも追加されていません。」
+
+### 実装レビュー第 2 回 (733cb20d3)
+
+同じセッション。**ACCEPT** (P1 / P2 / P3 とも 0 件)。前回の P2 の解消と、追加テストが実際の
+`execute_video_key_action` を通して受理・DFS 開始・Stop と進行中の拒否を検証していることを確認した。
+Detached: AGREE を維持 (detached 述語・viewport・mount/swap・App 状態の追加なし)。
+
+## 13. 実装引き継ぎと検証 (2026-12-08)
+
+`claude/book-advance-1023` の作業ツリーで GPT-6.1 Sol / high が実装した (Codex は cargo を実行しない)。
+ビルド・テスト・fmt は設計担当が共有 runner で実行し、結果は下の「検証」に記録する。
+実装の独立レビューは §12 のとおり ACCEPT。実機確認は未実施 (サブ PC への依頼は統括が判断する)。
 
 ### 着手前の前提確認と実装境界
 
@@ -457,7 +472,17 @@ build / check / test / nextest / fmt を含め一切実行せず、commit もし
   mount 中の境界を既存 Ctrl 入口へ渡す構造的追加であり、症状パッチではないという実装担当の判断。
   [detached 記録 §11](detached-rework-plan.md#11-リワーク外からの変更記録) も参照。
 
-### 検証の引き継ぎ
+### 検証 (共有 runner、733cb20d3)
+
+- `cargo nextest run -p mimageviewer --lib -E 'test(boundary_advance_1023) | test(manual_nav_wrap)'`: 86 件成功。
+- snapshot: `fullscreen_manual_nav_wrap_setting_light_off` / `_dark_on` を 3 択の表示へ更新し、
+  `boundary_advance_1023_setting_snapshot_dark_advance` を追加した。3 枚とも目視で確認済み。
+  新しい snapshot は `.config/nextest.toml` の gpu group に入れた。
+- `.\scripts\build-dev.ps1 -PreserveRuntime`: 成功 (`target\dev-runtime\mimageviewer-core.exe`)。
+- 実装中に直したもの: テストからの private 参照 (accessor 追加・可視性)、Split の fixture
+  (設定 OFF でも同じ失敗をする fixture の誤り。採用済みの Split flat 表示から組み直した)。
+
+### 検証の引き継ぎ (実装時点の記録)
 
 - 実行済み: `python scripts/check_ui_glyphs.py` (危険グリフ0件)、`git diff --check`。
 - runner で新規回帰を流す nextest filter: `test(boundary_advance_1023)`。
@@ -475,7 +500,7 @@ build / check / test / nextest / fmt を含め一切実行せず、commit もし
 - 媒体候補 resolver/pending は App 共通のまま。別窓の媒体要求との置換を解消する変更はしていない。
 - backlog §1.1023 の「未着手」の履歴的な状態欄は、統括による進捗更新待ち。
 
-### 追加した回帰テスト一覧 (未実行)
+### 追加した回帰テスト一覧
 
 - `boundary_advance_1023_collection_only_current_candidate_exhaustion_starts_outer_move` - [src/app/collection_navigation.rs](../src/app/collection_navigation.rs)
 - `boundary_advance_1023_native_boundary_routes_once_and_keeps_previous_at_edge` - [src/app/native_video.rs](../src/app/native_video.rs)
