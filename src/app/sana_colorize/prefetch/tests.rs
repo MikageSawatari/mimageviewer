@@ -1,5 +1,5 @@
 use super::*;
-use crate::ai::sana_colorize::service::test_ticket_for_test;
+use crate::ai::sana_colorize::service::{gated_service_for_test, test_ticket_for_test};
 use crate::colorize::{ColorizeMethod, ColorizeMode};
 
 fn fixture(ctx: &egui::Context) -> (crate::app::AppTestEnvForTest, Arc<SanaColorizeService>) {
@@ -237,10 +237,25 @@ fn prepare_producer(app: &mut App) {
             Some(FsCacheEntry::Static { pixels, .. }) => pixels.size,
             _ => panic!("fixture requires resident sources"),
         };
-        let pixels = Arc::new(egui::ColorImage::filled(
+        // Four non-collinear hues in blocks (8px at 32x32), also keeping
+        // several hues in the tiny 4x6 PDF fixture. A flat tint is monochrome.
+        let pixels = Arc::new(egui::ColorImage::new(
             size,
-            egui::Color32::from_rgb(20, 80, 200),
+            (0..size[0] * size[1])
+                .map(
+                    |n| match ((n % size[0]) * 4 / size[0] + (n / size[0]) * 4 / size[1]) % 4 {
+                        0 => egui::Color32::RED,
+                        1 => egui::Color32::GREEN,
+                        2 => egui::Color32::BLUE,
+                        _ => egui::Color32::YELLOW,
+                    },
+                )
+                .collect(),
         ));
+        assert!(
+            !crate::colorize::should_apply(&pixels, &app.effective_params(idx).colorize),
+            "producer fixture must be outside MonochromeOnly at {size:?}"
+        );
         let key = app.current_edit_result_key(idx);
         app.edit_result_cache
             .insert(key, EditResultEntry::raster(pixels, None));
@@ -411,4 +426,189 @@ fn ai_colorize_prefetch_raw_demand_matches_producer_and_both_rows() {
             .keys()
             .any(|key| key.edit_key.idx == 0)
     );
+}
+
+fn retained_pdf_fixture(
+    ctx: &egui::Context,
+    service: &Arc<SanaColorizeService>,
+    method: ColorizeMethod,
+    mode: ColorizeMode,
+) -> crate::app::AppTestEnvForTest {
+    let mut app = crate::app::paged_prefetch_tests::pdf_book(ctx);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    app.fullscreen_idx = Some(0);
+    app.settings.prefetch_forward = 3;
+    app.settings.prefetch_back = 0;
+    app.settings.ai_upscale_prefetch_forward = 1;
+    app.settings.ai_upscale_prefetch_back = 0;
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+    app.settings.global_preset.upscale_model = Some(
+        crate::ai::ModelKind::UpscaleRealEsrGeneralV3
+            .as_str()
+            .into(),
+    );
+    app.settings.global_preset.colorize.method = method;
+    app.settings.global_preset.colorize.mode = mode;
+    app.sana_colorize_addon
+        .set_state_for_test(crate::sana_colorize_addon::Snapshot::installed_for_test(1).state);
+    assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
+    for idx in 1..=3 {
+        // These are intentionally grayscale ramps: MonochromeOnly must run
+        // coloring here, unlike the non-collinear fixture used by other tests.
+        let pixels = Arc::new(egui::ColorImage::new(
+            [32, 32],
+            (0..1024)
+                .map(|n| egui::Color32::from_gray(((n + idx * 31) % 256) as u8))
+                .collect(),
+        ));
+        let params = app.effective_params(idx).clone();
+        if mode == ColorizeMode::MonochromeOnly {
+            assert!(crate::colorize::should_apply(&pixels, &params.colorize));
+        }
+        let input =
+            (method == ColorizeMethod::Ai).then(|| Arc::new(SanaInput::from_edit_result(&pixels)));
+        let edit_key = app.current_edit_result_key(idx);
+        let ai_key = app
+            .final_ai_key_for_pixels(edit_key, pixels.size, &params)
+            .unwrap();
+        let retained = app
+            .retained_final_ai_key_for(idx, ai_key, pixels.size)
+            .unwrap();
+        let canonical = app.canonical_source_dimensions(idx);
+        assert!(app.insert_retained_pdf_final_ai_with_dimensions_and_sana(
+            idx,
+            retained,
+            pixels,
+            true,
+            canonical,
+            Default::default(),
+            input,
+        ));
+        app.fs_cache.remove(&idx);
+    }
+    app.reconcile_sana_colorize_service(ctx);
+    app
+}
+
+#[test]
+fn ai_colorize_retained_pdf_inference_stays_in_ai_window_and_matches_indicator() {
+    let _adapter = DirectMlAvailable::new();
+    let ctx = egui::Context::default();
+    let (service, entered, resume) = gated_service_for_test();
+    let mut app = retained_pdf_fixture(
+        &ctx,
+        &service,
+        ColorizeMethod::Ai,
+        ColorizeMode::MonochromeOnly,
+    );
+    assert!(app.settings.page_turn_animation_enabled);
+    let images = app.page_turn_prefetch_targets(0, 3, 0).unwrap();
+    assert_eq!(
+        images
+            .targets
+            .iter()
+            .map(|&(_, idx)| idx)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    let plan = app.ai_prefetch_plan(0).unwrap();
+    let displayed_targets: Vec<_> = plan.targets.iter().map(|&(_, idx)| idx).collect();
+    assert_eq!(displayed_targets, vec![1]);
+
+    app.prefetch_retained_paged_composites(&ctx, 0);
+    let requested: Vec<_> = app
+        .final_effect_pending
+        .keys()
+        .map(|key| key.edit_key.idx)
+        .collect();
+    assert_eq!(requested, displayed_targets);
+    crate::app::paged_prefetch_tests::complete_pending_composites(&mut app, &ctx);
+    entered
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("one-page inference requested");
+    assert_eq!(service.pending_count(), 1);
+    let key = *app
+        .final_composite_cache
+        .keys()
+        .find(|key| key.edit_key.idx == 1)
+        .unwrap();
+    let ticket = match &app.final_composite_cache[&key].ai_colorize {
+        EntryAiColorize::Pending { ticket, .. } => ticket.clone(),
+        _ => panic!("grayscale page must wait on the gated inference"),
+    };
+    for _ in 0..2 {
+        app.prefetch_retained_paged_composites(&ctx, 0);
+        assert!(
+            app.final_effect_pending.is_empty(),
+            "pages 2 and 3 must not be restored for inference"
+        );
+        assert_eq!(service.pending_count(), 1);
+    }
+    for idx in [2, 3] {
+        assert!(
+            app.retained_pdf_final_ai_matches_current(idx).is_some(),
+            "out-of-window result stays retained"
+        );
+        assert!(!app.final_ai_cache.keys().any(|key| key.edit_key.idx == idx));
+        assert!(
+            !app.final_composite_cache
+                .keys()
+                .any(|key| key.edit_key.idx == idx)
+        );
+    }
+    let indicator = app.ai_colorize_prefetch_indicator(0, &plan).unwrap();
+    assert!(indicator.behind.is_empty());
+    assert_eq!(indicator.ahead, vec![FsPrefetchPageState::Active]);
+    assert_eq!(
+        (
+            indicator.ready_count,
+            indicator.active_count,
+            indicator.missing_count
+        ),
+        (0, requested.len(), 0)
+    );
+    assert!(entered.try_recv().is_err());
+    resume.send(()).unwrap();
+    assert!(matches!(
+        ticket.wait_blocking(&AtomicBool::new(false)),
+        Some(TicketState::Ready(_))
+    ));
+}
+
+#[test]
+fn ai_colorize_retained_pdf_nonrunning_stages_preserve_image_window_restoration() {
+    let _adapter = DirectMlAvailable::new();
+    for (method, mode, stopped) in [
+        (ColorizeMethod::Lut, ColorizeMode::MonochromeOnly, false),
+        (ColorizeMethod::Ai, ColorizeMode::Disabled, false),
+        (ColorizeMethod::Ai, ColorizeMode::MonochromeOnly, true),
+    ] {
+        let ctx = egui::Context::default();
+        let (service, _) = test_ticket_for_test(TicketState::Waiting);
+        if stopped {
+            service.set_admission(Admission::Closed(ClosedReason::WorkerStopped));
+        }
+        let mut app = retained_pdf_fixture(&ctx, &service, method, mode);
+        assert_eq!(app.ai_prefetch_targets(0), vec![1]);
+        for idx in 1..=3 {
+            app.prefetch_retained_paged_composites(&ctx, 0);
+            assert_eq!(app.final_effect_pending.len(), 1);
+            let key = *app.final_effect_pending.keys().next().unwrap();
+            assert_eq!(
+                key.edit_key.idx, idx,
+                "non-running stage keeps the full image window"
+            );
+            crate::app::paged_prefetch_tests::complete_pending_composites(&mut app, &ctx);
+            let entry = &app.final_composite_cache[&key];
+            assert!(entry.complete);
+            if stopped {
+                assert!(matches!(entry.ai_colorize, EntryAiColorize::Skipped(_)));
+            } else {
+                assert!(matches!(entry.ai_colorize, EntryAiColorize::NotApplicable));
+            }
+        }
+        assert_eq!(service.pending_count(), 0);
+        app.prefetch_retained_paged_composites(&ctx, 0);
+        assert!(app.final_effect_pending.is_empty());
+    }
 }

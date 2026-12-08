@@ -90467,8 +90467,8 @@ impl App {
     }
 
     /// Restore matching retained PDF AI pixels for upcoming actual occurrences.
-    /// This prepares a resident source even with an AI-inference budget of zero;
-    /// all remaining CPU effects and the paced upload use the existing owner.
+    /// Non-inference effects can restore across the image prefetch window even
+    /// with zero AI budget. Sana inference stays within the shared AI window.
     fn prefetch_retained_paged_composites(&mut self, ctx: &egui::Context, current_idx: usize) {
         self.reconcile_sana_colorize_service(ctx);
         self.reconcile_ai_colorize_finishes(ctx, current_idx, None);
@@ -90486,12 +90486,18 @@ impl App {
         {
             return;
         }
+        let ai_targets: Vec<_> = self
+            .ai_prefetch_plan(current_idx)
+            .into_iter()
+            .flat_map(|plan| plan.targets.into_iter().map(|(_, idx)| idx))
+            .collect();
+        let ai_target_set: std::collections::HashSet<_> = ai_targets.iter().copied().collect();
         let mut targets = source
             .targets
             .into_iter()
             .map(|(_, idx)| idx)
             .collect::<Vec<_>>();
-        for idx in self.ai_prefetch_targets(current_idx) {
+        for idx in ai_targets {
             if !targets.contains(&idx) {
                 targets.push(idx);
             }
@@ -90511,6 +90517,21 @@ impl App {
             {
                 continue;
             }
+            let mut ai_colorize = self.ai_colorize_stage(
+                &params,
+                crate::final_composite::SanaInputSource::FromEditInWorker,
+                Some(ctx),
+                false,
+            );
+            // Decide before restoring/touching retained material: only the AI
+            // window may request inference; non-running stages retain old behavior.
+            if matches!(
+                &ai_colorize,
+                crate::final_composite::AiColorizeStage::Run { .. }
+            ) && !ai_target_set.contains(&idx)
+            {
+                continue;
+            }
             let Some((ai_key, entry, edit_size)) =
                 self.lookup_retained_pdf_final_ai(idx, "paged_source_prefetch")
             else {
@@ -90521,12 +90542,10 @@ impl App {
                 self.resolved_creative_lut(&params),
                 entry.used_upscale,
             );
-            plan.ai_colorize = self.ai_colorize_stage(
-                &params,
-                self.sana_ready_input(&entry.sana_input, &params),
-                Some(ctx),
-                false,
-            );
+            if let crate::final_composite::AiColorizeStage::Run { input, .. } = &mut ai_colorize {
+                *input = self.sana_ready_input(&entry.sana_input, &params);
+            }
+            plan.ai_colorize = ai_colorize;
             if self.post_filter_bypassed {
                 plan.colorize = Default::default();
                 plan.creative_lut = None;
