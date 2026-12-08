@@ -25,7 +25,7 @@
   - 判断: v5.14.0 の記録で決めた比較の基準 (12-06 10:38 に前の版のキット c651f3293 を流した 0.364 / 0.360 ms) とほぼ同じで、今回の版での悪化は無い。同じキットが 12-04 には 0.220 / 0.221 ms (画面は今と同じ 1920×1200) だったので、12-04〜12-06 10:38 の間にサブ PC の何かが変わった。Adobe Desktop Service が動き始めたのはその後で、止めた今回も 0.36 ms なので原因ではない。画面の大きさでもない。何が変わったかは未調査。
 - **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-08 13:36 完了): 単体exe・setup.exe・portable の exe は `signtool verify /pa` 成功。portable の各 PE も build-dist が署名と検証を実施、PE 依存の閉包 (vcrt-pe) と app icon の検査も通過。SHA-256: `mimageviewer.exe` `167d839b59caeea20c51f37b58466bd6dcc1aef2854e1fe94523c622f55daeff` (651,704,920 bytes)、`mImageViewer_setup.exe` `b546f675dae06aa72c609f5e92b61cd04de3866e76b873d1f4a6a85abeced6f9` (286,622,952)、`mImageViewer_portable_v5.15.0.zip` `62849a6e75a863b54862e6e797fcc1f4e98eb9c4e1b16ffa9c2aaa765e8840d6` (340,786,081)、`mImageViewer_installer_v5.15.0.zip` `f34ddefdd440a4cd024ee995fe97a934d67fcb69f350b0d295a5c00033d35b5b` (286,191,424)。
 - **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
-- **確認**: (利用者のインストーラ版での確認を待っている)
+- **確認**: 利用者がインストーラ版で確認 (2026-12-08 夕方、利用者の言葉: 「インストーラ確認しました。大丈夫そうです。公開作業をお願いします。」)。
 - **Microsoft Store**: (未定)
 - **公開**: (未)
 
