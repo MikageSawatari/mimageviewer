@@ -156,16 +156,35 @@
     <p class="page-desc">mImageViewer のバージョンごとの変更点をまとめています。最新版は<a href="../index.html#download">ダウンロードページ</a>から入手できます。</p>
 
     <div class="ver-tabs" role="tablist" aria-label="メジャー版" hidden>
-      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">18 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">19 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v4" aria-controls="v4" data-major="v4"><span class="ver-tab-name">v4</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v3" aria-controls="v3" data-major="v3"><span class="ver-tab-name">v3</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v2" aria-controls="v2" data-major="v2"><span class="ver-tab-name">v2</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v1" aria-controls="v1" data-major="v1"><span class="ver-tab-name">v1</span><span class="ver-tab-count">11 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v0" aria-controls="v0" data-major="v0"><span class="ver-tab-name">v0</span><span class="ver-tab-count">12 版</span></button>
-      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">91 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">92 版</span></button>
     </div>
 
     <section class="ver-group" id="v5">
+      <h2 id="v5.15.0">v5.15.0 <span class="ver-date">2026-12-08</span></h2>
+
+      <ul>
+        <li><strong>フォルダバーの場所欄を、階層ごとのボタンで表示するようにしました。</strong> 階層名をクリックするとその場所へ移動し、右の ▶ をクリックすると、その下のフォルダや ZIP・PDF・EPUB などをメニューから選べます。メニューのフォルダにマウスを重ねると、さらに下の候補が開きます。メニューはウィンドウの下端まで伸び、ホイール 1 回で Windows の設定の行数ぶん動きます。場所欄に入りきらない上の階層は「…」にまとまり、押すとそこから選べます。パスを入力するときは、階層ボタンの右の空いた部分をクリックすると、場所欄全体が入力欄に変わります。</li>
+        <li><strong>一覧の右クリックメニューに「名前の一部を使う…」を追加しました。</strong> 拡張子を除いた名前から文字を選び、Everything・アイテム検索・この場所の絞り込みの検索欄への入力、コピー、タグ付けに使えます。開いたときは名前全体が選ばれていて、空白や括弧で区切った語のボタンからも選べます。検索は自動では始まらず、検索欄で <kbd>Enter</kbd> を押すと検索します。キーは操作カスタマイズで割り当てられます（既定のキーはありません）。</li>
+        <li>画像・本の上部バーの名前を、「フルパス」（初期値）・「ファイル名のみ」・「ウィンドウ表示ではファイル名のみ」から選べるようにしました（環境設定 → 表示 → 閲覧表示の「上部バーの名前表示」）。どの設定でも、名前にマウスを重ねるとフルパスを確認できます。</li>
+        <li>AI の GPU 実行に使う DirectML を mImageViewer に同梱しました。Windows に入っている DirectML が古い PC で、AI が GPU を使えずに CPU で動き、遅くなることがある問題への対処です。</li>
+        <li>サムネイルの縦横比が「自動」のとき、フォルダを移動してから比率が切り替わるまでの待ち時間を短くしました。</li>
+        <li>一覧から 4K などの大きな動画を全画面で開いたとき、画面全体が黒くなる時間が短くなるようにしました。</li>
+        <li>動画アップスケールで失敗した行の分類の文字や進み具合のバーにマウスを重ねると、詳しい理由を表示するようにしました。詳細が残っていない場合は、その旨を表示します。一部の MJPEG 動画で途中に読めないフレームがあるときは、直前のフレームで補い、補った枚数を通知します。</li>
+        <li>パラパラ再生の書き出しの画面を、ほかの画面と同じく、タイトルバーのドラッグで動かし、枠のドラッグで大きさを変えられるようにしました。</li>
+        <li>画像のエクスポート（<kbd>Ctrl</kbd>+<kbd>E</kbd>）で、本棚の中（本棚のルート、本のフォルダ、その下のサブフォルダ）には書き出せないようにしました。パラパラ再生の書き出しと同じ決まりです。本の一覧には番号の付いた画像だけが並ぶため、書き出した画像が見えなくなるのを防ぎます。保存先は本棚の外を選んでください。</li>
+        <li>RAR・7z・LZH を開いているとき、画像のエクスポート（<kbd>Ctrl</kbd>+<kbd>E</kbd>）の「元と同じフォルダ」が、元の書庫のあるフォルダではなく内部の作業用フォルダを指していた問題を修正しました。</li>
+        <li>名前が「a.zip」「a.pdf」のように書庫や文書の拡張子で終わるふつうのフォルダが、書庫・文書と同じ扱いになっていた問題を修正しました。通常フォルダと同じ設定に従います。</li>
+        <li>拡張子だけ違う同じ名前の動画をアップスケールすると、片方の完了でもう片方の途中データが消えることがあった問題を修正しました。同じ名前の別の動画の途中データがあるときは、登録できないようにしました。先にそちらを完了するか、そちらで「この動画のアップスケールを削除」を行ってください。</li>
+        <li>紙めくりの演出中にメインウィンドウへ届いたキー操作が、閲覧に効かないことがあった問題を修正しました。</li>
+        <li>大きさを変えられる画面の右下の角をドラッグしたとき、大きさが変わらずに画面ごと動いてしまうことがあった問題を修正しました（マスクの選択の画面などで起きていました）。</li>
+      </ul>
+
       <h2 id="v5.14.0">v5.14.0 <span class="ver-date">2026-12-06</span></h2>
 
       <ul>
