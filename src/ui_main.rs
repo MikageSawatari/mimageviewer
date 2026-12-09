@@ -2256,7 +2256,6 @@ fn draw_facet_calendar_date_row(
         ui.add_enabled_ui(enabled, |ui| {
             let year = ui.add(
                 egui::DragValue::new(&mut value.year)
-                    .update_while_editing(false)
                     .range(1970..=9999)
                     .suffix("年"),
             );
@@ -2264,7 +2263,6 @@ fn draw_facet_calendar_date_row(
             crate::ui_helpers::set_accessibility_label_with(&year, || format!("{label} 年"));
             let month = ui.add(
                 egui::DragValue::new(&mut value.month)
-                    .update_while_editing(false)
                     .range(1..=12)
                     .suffix("月"),
             );
@@ -2272,7 +2270,6 @@ fn draw_facet_calendar_date_row(
             crate::ui_helpers::set_accessibility_label_with(&month, || format!("{label} 月"));
             let day = ui.add(
                 egui::DragValue::new(&mut value.day)
-                    .update_while_editing(false)
                     .range(1..=31)
                     .suffix("日"),
             );
@@ -2307,7 +2304,6 @@ pub(crate) fn draw_facet_size_value_row(
             let response = ui
                 .add(
                     egui::DragValue::new(&mut current.value)
-                        .update_while_editing(false)
                         .range(0..=u32::MAX)
                         .speed(1),
                 )
@@ -2353,7 +2349,6 @@ fn draw_facet_duration_value_row(
             let response = ui
                 .add(
                     egui::DragValue::new(&mut minutes)
-                        .update_while_editing(false)
                         .range(0..=u32::MAX)
                         .speed(1),
                 )
@@ -18057,30 +18052,18 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 let mut l = (l * 100.0).round() as i32;
                 let mut input_changed = false;
                 ui.horizontal(|ui| {
-                    let h_response = ui.add(
-                        egui::DragValue::new(&mut h)
-                            .update_while_editing(false)
-                            .range(0..=360)
-                            .prefix("H "),
-                    );
+                    let h_response =
+                        ui.add(egui::DragValue::new(&mut h).range(0..=360).prefix("H "));
                     crate::ui_helpers::set_accessibility_label(&h_response, "HSL H");
                     self.color_filter.input_has_focus |= h_response.has_focus();
                     input_changed |= h_response.changed();
-                    let s_response = ui.add(
-                        egui::DragValue::new(&mut s)
-                            .update_while_editing(false)
-                            .range(0..=100)
-                            .prefix("S "),
-                    );
+                    let s_response =
+                        ui.add(egui::DragValue::new(&mut s).range(0..=100).prefix("S "));
                     crate::ui_helpers::set_accessibility_label(&s_response, "HSL S");
                     self.color_filter.input_has_focus |= s_response.has_focus();
                     input_changed |= s_response.changed();
-                    let l_response = ui.add(
-                        egui::DragValue::new(&mut l)
-                            .update_while_editing(false)
-                            .range(0..=100)
-                            .prefix("L "),
-                    );
+                    let l_response =
+                        ui.add(egui::DragValue::new(&mut l).range(0..=100).prefix("L "));
                     crate::ui_helpers::set_accessibility_label(&l_response, "HSL L");
                     self.color_filter.input_has_focus |= l_response.has_focus();
                     input_changed |= l_response.changed();
@@ -42290,7 +42273,3 @@ mod panel_slider_g_tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "ui_main/numeric_commit_tests.rs"]
-pub(crate) mod numeric_commit_tests;

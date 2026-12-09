@@ -182,26 +182,22 @@ fn edit_source(
     match range {
         BandRange::Hz { low_hz, high_hz } => {
             ui.horizontal(|ui| {
-                let low = ui.add(
-                    egui::DragValue::new(low_hz)
-                        .update_while_editing(false)
-                        .range(1.0..=24_000.0)
-                        .speed(1.0)
-                        .suffix(" Hz 下限"),
-                );
-                #[cfg(test)]
-                crate::numeric_commit_tests::record("hz_low", 0, &low);
-                changed |= low.changed();
-                let high = ui.add(
-                    egui::DragValue::new(high_hz)
-                        .update_while_editing(false)
-                        .range(1.0..=24_000.0)
-                        .speed(1.0)
-                        .suffix(" Hz 上限"),
-                );
-                #[cfg(test)]
-                crate::numeric_commit_tests::record("hz_high", 0, &high);
-                changed |= high.changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(low_hz)
+                            .range(1.0..=24_000.0)
+                            .speed(1.0)
+                            .suffix(" Hz 下限"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(high_hz)
+                            .range(1.0..=24_000.0)
+                            .speed(1.0)
+                            .suffix(" Hz 上限"),
+                    )
+                    .changed();
             });
             if changed {
                 *low_hz = low_hz.clamp(1.0, 23_999.0);
@@ -301,22 +297,12 @@ fn edit_source(
     match calibration {
         BandCalibration::Manual => {
             ui.horizontal(|ui| {
-                let low = ui.add(
-                    egui::Slider::new(floor, 0.0..=0.999)
-                        .update_while_editing(false)
-                        .text("弱い側"),
-                );
-                #[cfg(test)]
-                crate::numeric_commit_tests::record("manual_floor", 0, &low);
-                changed |= low.changed();
-                let high = ui.add(
-                    egui::Slider::new(ceiling, 0.001..=1.0)
-                        .update_while_editing(false)
-                        .text("強い側"),
-                );
-                #[cfg(test)]
-                crate::numeric_commit_tests::record("manual_ceiling", 0, &high);
-                changed |= high.changed();
+                changed |= ui
+                    .add(egui::Slider::new(floor, 0.0..=0.999).text("弱い側"))
+                    .changed();
+                changed |= ui
+                    .add(egui::Slider::new(ceiling, 0.001..=1.0).text("強い側"))
+                    .changed();
             });
             ui.weak("手動調整中");
         }
@@ -325,26 +311,22 @@ fn edit_source(
             high_percentile,
         } => {
             ui.horizontal(|ui| {
-                let low = ui.add(
-                    egui::DragValue::new(low_percentile)
-                        .update_while_editing(false)
-                        .range(0.0..=99.0)
-                        .speed(0.1)
-                        .suffix("% 下限"),
-                );
-                #[cfg(test)]
-                crate::numeric_commit_tests::record("percent_low", 0, &low);
-                changed |= low.changed();
-                let high = ui.add(
-                    egui::DragValue::new(high_percentile)
-                        .update_while_editing(false)
-                        .range(1.0..=100.0)
-                        .speed(0.1)
-                        .suffix("% 上限"),
-                );
-                #[cfg(test)]
-                crate::numeric_commit_tests::record("percent_high", 0, &high);
-                changed |= high.changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(low_percentile)
+                            .range(0.0..=99.0)
+                            .speed(0.1)
+                            .suffix("% 下限"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(high_percentile)
+                            .range(1.0..=100.0)
+                            .speed(0.1)
+                            .suffix("% 上限"),
+                    )
+                    .changed();
             });
             if *high_percentile <= *low_percentile {
                 *high_percentile = (*low_percentile + 0.1).min(100.0);

@@ -48,7 +48,6 @@ pub(crate) struct PanelSlider<'a, N: egui::emath::Numeric> {
     clamping: egui::SliderClamping,
     show_value: bool,
     integer: bool,
-    update_while_editing: bool,
 }
 
 impl<'a, N: egui::emath::Numeric> PanelSlider<'a, N> {
@@ -80,7 +79,6 @@ impl<'a, N: egui::emath::Numeric> PanelSlider<'a, N> {
             clamping: egui::SliderClamping::Always,
             show_value: true,
             integer: false,
-            update_while_editing: true,
         }
     }
 
@@ -141,12 +139,6 @@ impl<'a, N: egui::emath::Numeric> PanelSlider<'a, N> {
     }
     pub(crate) fn integer(mut self) -> Self {
         self.integer = true;
-        self
-    }
-
-    /// Defer only keyboard numeric edits; rail/knob dragging remains immediate.
-    pub(crate) fn update_while_editing(mut self, update: bool) -> Self {
-        self.update_while_editing = update;
         self
     }
 }
@@ -213,7 +205,6 @@ impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
                 .logarithmic(self.logarithmic)
                 .smart_aim(self.smart_aim)
                 .clamping(self.clamping)
-                .update_while_editing(self.update_while_editing)
                 .show_value(self.show_value);
                 if self.integer {
                     slider = slider.integer();
@@ -285,7 +276,6 @@ impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
                 integral: N::INTEGRAL || self.integer,
                 reset_to: self.reset_to.map(|value| value.to_f64()),
                 enabled: ui.is_enabled(),
-                update_while_editing: self.update_while_editing,
                 source_file: self.source.file(),
                 source_line: self.source.line(),
                 custom_parser: sample.2,
@@ -311,7 +301,6 @@ pub(crate) struct PanelSliderRecord {
     pub(crate) integral: bool,
     pub(crate) reset_to: Option<f64>,
     pub(crate) enabled: bool,
-    pub(crate) update_while_editing: bool,
     pub(crate) source_file: &'static str,
     pub(crate) source_line: u32,
     pub(crate) custom_parser: bool,
@@ -454,8 +443,6 @@ mod general_tests;
 
 #[cfg(test)]
 mod input_test;
-#[cfg(test)]
-pub(crate) use input_test::assert_numeric_commit_transitions;
 #[cfg(test)]
 pub(crate) use input_test::assert_numeric_entry_survives_conditional_rows;
 

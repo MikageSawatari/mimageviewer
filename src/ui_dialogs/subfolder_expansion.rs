@@ -18,28 +18,22 @@ fn draw_calendar_date_row(ui: &mut egui::Ui, label: &str, date: &mut Option<Face
         ui.add_enabled_ui(enabled, |ui| {
             let response = ui.add(
                 egui::DragValue::new(&mut value.year)
-                    .update_while_editing(false)
                     .range(1970..=9999)
                     .suffix("年"),
             );
             crate::ui_helpers::set_accessibility_label_with(&response, || format!("{label} / 年"));
-            crate::ime_focus::track_drag_value_focus(&response);
             let response = ui.add(
                 egui::DragValue::new(&mut value.month)
-                    .update_while_editing(false)
                     .range(1..=12)
                     .suffix("月"),
             );
             crate::ui_helpers::set_accessibility_label_with(&response, || format!("{label} / 月"));
-            crate::ime_focus::track_drag_value_focus(&response);
             let response = ui.add(
                 egui::DragValue::new(&mut value.day)
-                    .update_while_editing(false)
                     .range(1..=31)
                     .suffix("日"),
             );
             crate::ui_helpers::set_accessibility_label_with(&response, || format!("{label} / 日"));
-            crate::ime_focus::track_drag_value_focus(&response);
         });
     });
     value.sanitize();
@@ -221,8 +215,6 @@ impl App {
         let mut selected_filter = previous_filter.clone();
         let mut execute = false;
         let mut cancel = false;
-        // Snapshot without consuming Enter. Numeric children commit first;
-        // execution and settings read the resulting values after their drawing.
         let enter_pressed = self.dialog_enter_pressed(ctx);
 
         let response =
@@ -290,7 +282,3 @@ impl App {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "subfolder_expansion/numeric_commit_tests.rs"]
-mod numeric_commit_tests;

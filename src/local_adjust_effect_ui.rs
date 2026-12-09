@@ -2601,11 +2601,8 @@ fn draw_focus_motion_effect_params(
                 ui.add(PanelSlider::new(&mut params.inner_radius, 0.0..=0.98).text("中心抜き"));
             changed |= inner.changed();
             inner.lab_hover_tip("放射では中央の空白、平行では中央付近の弱まりを調整します。");
-            let outer = ui.add(
-                PanelSlider::new(&mut params.outer_radius, 0.02..=1.0)
-                    .text("外側範囲")
-                    .update_while_editing(false),
-            );
+            let outer =
+                ui.add(PanelSlider::new(&mut params.outer_radius, 0.02..=1.0).text("外側範囲"));
             changed |= outer.changed();
             outer.lab_hover_tip("線が出る外側の範囲です。");
             if params.outer_radius < params.inner_radius {
@@ -2734,11 +2731,8 @@ fn draw_focus_motion_effect_params(
                 ui.add(PanelSlider::new(&mut params.inner_radius, 0.0..=0.98).text("中心抜き"));
             changed |= inner.changed();
             inner.lab_hover_tip("中心付近を効果なしで残す範囲です。");
-            let outer = ui.add(
-                PanelSlider::new(&mut params.outer_radius, 0.02..=1.0)
-                    .text("外側範囲")
-                    .update_while_editing(false),
-            );
+            let outer =
+                ui.add(PanelSlider::new(&mut params.outer_radius, 0.02..=1.0).text("外側範囲"));
             changed |= outer.changed();
             outer.lab_hover_tip("フラッシュを出す外側の範囲です。");
             if params.outer_radius < params.inner_radius {

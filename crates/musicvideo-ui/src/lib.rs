@@ -36,8 +36,6 @@ mod ime_tests;
 mod input_source_tests;
 #[cfg(test)]
 mod layout_tests;
-#[cfg(test)]
-mod numeric_commit_tests;
 
 pub use document::{DocumentSession, DocumentSessionId, EditGeneration, SaveCheckpoint};
 pub use keyframes::{
@@ -2382,15 +2380,13 @@ fn edit_gradient_stops(ui: &mut egui::Ui, stops: &mut GradientStops) -> bool {
     for (index, stop) in values.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
             ui.horizontal(|ui| {
-                let position = ui.add(
-                    egui::DragValue::new(&mut stop.position)
-                        .update_while_editing(false)
-                        .range(0.0..=1.0)
-                        .speed(0.01),
-                );
-                #[cfg(test)]
-                numeric_commit_tests::record("gradient_stop", index, &position);
-                changed |= position.changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut stop.position)
+                            .range(0.0..=1.0)
+                            .speed(0.01),
+                    )
+                    .changed();
                 changed |= edit_color(ui, "色", &mut stop.color);
                 if can_remove && ui.small_button("削除").clicked() {
                     remove = Some(index);
