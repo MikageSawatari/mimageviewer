@@ -494,6 +494,7 @@ fn checking_placeholder_cannot_pick_geometry_source_or_fit_reference() {
     app.settings.fullscreen_fit_mode = FullscreenFitMode::SpecifiedScale;
     let unit = ContinuousReadingUnitSpec {
         anchor_idx: 999,
+        reading_ranks: Vec::new(),
         presentation: Vec::new(),
         singleton_placement: SingletonSpreadPlacement::Center,
         slice: crate::page_split::PageSlice::Full,

@@ -110,11 +110,34 @@ fn rendered_pages(app: &App) -> Vec<usize> {
 }
 
 fn assert_one_scan_per_rendered_frame(mode: SpreadMode, flow: ReadingFlow, animation: bool) {
+    assert_one_scan_per_rendered_frame_in_order(mode, flow, animation, [3, 2, 1, 0]);
+}
+
+fn install_details_reading_order(app: &mut App, reading_order: [usize; 4]) {
+    app.settings.grid_view_mode = crate::settings::GridViewMode::Details;
+    app.details_order = reading_order.to_vec();
+    app.fullscreen_idx = Some(reading_order[0]);
+    app.viewer_navigation_caches.invalidate();
+    assert_eq!(app.current_reader_order(), reading_order.as_slice());
+}
+
+fn assert_one_scan_per_rendered_frame_in_order(
+    mode: SpreadMode,
+    flow: ReadingFlow,
+    animation: bool,
+    reading_order: [usize; 4],
+) {
     let _input = crate::key_input::lock_test_input();
     let ctx = egui::Context::default();
     install_fs_navigator_input_tracking(&ctx);
     let (mut app, _services, owners) = pending_app(&ctx, mode, flow);
     app.settings.page_turn_animation_enabled = animation;
+    install_details_reading_order(&mut app, reading_order);
+    if !flow.is_paged() && mode.is_spread() {
+        // Keep one spread visible and the next offscreen, so both row members
+        // are tested without weakening the retained-offscreen checks below.
+        app.fs_zoom = 1.2;
+    }
     let mut previous_values = None;
     for frame in 0..2 {
         app.begin_ai_colorize_priority_lookups_for_test();
@@ -149,12 +172,12 @@ fn assert_one_scan_per_rendered_frame(mode: SpreadMode, flow: ReadingFlow, anima
             pages.len() < owners.len(),
             "fixture must retain offscreen pages"
         );
-        if flow.is_paged() {
+        if flow.is_paged() || mode.is_spread() {
             assert_eq!(pages.len(), 2);
         } else {
             // Page fit gives height .45H, with zero gaps. Initial scroll is
-            // clamped to align page zero's top, so pages 0/1/2 intersect H and
-            // page three starts at 1.35H, outside the viewport.
+            // clamped to align the first page's top, so the first three reader
+            // positions intersect H and the fourth is outside the viewport.
             assert_eq!(pages.len(), 3);
         }
         for (idx, owner) in owners.iter().enumerate() {
@@ -168,8 +191,13 @@ fn assert_one_scan_per_rendered_frame(mode: SpreadMode, flow: ReadingFlow, anima
                 "priority must reflect the completed layout: frame={frame}, idx={idx}"
             );
         }
-        let mut reading = pages.clone();
-        reading.sort_unstable();
+        let reading: Vec<_> = reading_order
+            .iter()
+            .copied()
+            .filter(|idx| pages.contains(idx))
+            .collect();
+        assert_eq!(reading.len(), pages.len());
+        assert_eq!(&reading[..2], &reading_order[..2]);
         let values: Vec<_> = reading
             .iter()
             .map(|&idx| owners[idx].display_priority().unwrap())
@@ -252,31 +280,100 @@ fn ai_colorize_continuous_completed_layout_promotes_from_top_with_one_scan() {
 fn ai_colorize_continuous_rows_keep_reading_order_with_unequal_image_heights() {
     for mode in [SpreadMode::Rtl, SpreadMode::Ltr] {
         let viewport = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 400.0));
-        let make = |idx: usize| VerticalReadingPage {
-            occurrence: SpreadPageOccurrence::navigation(idx, idx / 2 * 2),
-            rect: egui::Rect::from_min_size(
-                egui::pos2(
-                    if idx % 2 == 0 { 200.0 } else { 0.0 },
-                    (idx / 2) as f32 * 160.0,
-                ),
-                egui::vec2(100.0, if idx % 2 == 0 { 120.0 } else { 20.0 }),
-            ),
-            content_bbox: None,
-            unit_id: (idx / 2) as u32,
-            singleton_placement: SingletonSpreadPlacement::Center,
-        };
-        let order = if mode == SpreadMode::Rtl {
-            [1, 0, 3, 2]
-        } else {
-            [0, 1, 2, 3]
-        };
-        let pages: Vec<_> = order.into_iter().map(make).collect();
+        let mut pages = Vec::new();
+        for (row, reading) in [[3, 1], [2, 0]].into_iter().enumerate() {
+            let composition =
+                SpreadDisplayComposition::from_navigation_pages(reading[0], &reading).unwrap();
+            let unit = ContinuousReadingUnitSpec::composition(composition, mode);
+            for (slot, &occurrence) in unit.presentation.iter().enumerate() {
+                let rank = unit.reading_rank_for(occurrence.idx);
+                pages.push(VerticalReadingPage {
+                    occurrence,
+                    rect: egui::Rect::from_min_size(
+                        egui::pos2(slot as f32 * 150.0, row as f32 * 160.0),
+                        egui::vec2(100.0, if rank == 0 { 120.0 } else { 20.0 }),
+                    ),
+                    content_bbox: None,
+                    unit_id: row as u32,
+                    reading_rank: rank,
+                    singleton_placement: SingletonSpreadPlacement::Center,
+                });
+            }
+        }
         assert_eq!(
-            ai_colorize_continuous_unit_pages(&pages, viewport, 0, 0),
-            vec![0, 1, 2, 3]
+            ai_colorize_continuous_unit_pages(&pages, viewport, 3, 0, 0),
+            vec![3, 1, 2, 0]
         );
-        // The old center-y ordering would select page 1 before page 0.
-        assert!(make(1).rect.center().y < make(0).rect.center().y);
+        // Both center-y and index ordering favor page 1 incorrectly.
+        assert!(
+            pages
+                .iter()
+                .find(|page| page.idx() == 1)
+                .unwrap()
+                .rect
+                .center()
+                .y
+                < pages
+                    .iter()
+                    .find(|page| page.idx() == 3)
+                    .unwrap()
+                    .rect
+                    .center()
+                    .y
+        );
+        let without_current: Vec<_> = pages
+            .iter()
+            .copied()
+            .filter(|page| page.idx() != 3)
+            .collect();
+        assert_eq!(
+            ai_colorize_continuous_unit_pages(&without_current, viewport, 3, 0, 0),
+            vec![3, 1, 2, 0]
+        );
+    }
+}
+
+#[test]
+fn ai_colorize_nonmonotonic_details_order_matches_spread_real_draw() {
+    crate::app::sana_colorize::with_ai_colorize_directml_available_for_test(|| {
+        for mode in [SpreadMode::Rtl, SpreadMode::Ltr] {
+            for order in [[3, 2, 1, 0], [2, 0, 3, 1]] {
+                assert_one_scan_per_rendered_frame_in_order(mode, ReadingFlow::Paged, false, order);
+            }
+        }
+    });
+}
+
+#[test]
+fn ai_colorize_nonmonotonic_details_order_matches_continuous_spread_real_draw() {
+    crate::app::sana_colorize::with_ai_colorize_directml_available_for_test(|| {
+        for mode in [SpreadMode::Rtl, SpreadMode::Ltr] {
+            for order in [[3, 2, 1, 0], [2, 0, 3, 1]] {
+                assert_one_scan_per_rendered_frame_in_order(
+                    mode,
+                    ReadingFlow::Vertical,
+                    false,
+                    order,
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn ai_colorize_continuous_reading_rank_survives_permission_projection() {
+    for mode in [SpreadMode::Rtl, SpreadMode::Ltr] {
+        let composition = SpreadDisplayComposition::from_navigation_pages(3, &[3, 2]).unwrap();
+        let unit = ContinuousReadingUnitSpec::composition(composition, mode);
+        for slot in 0..2 {
+            let mut allowed = [false; 2];
+            allowed[slot] = true;
+            let projected = unit.permitted_projection(&allowed).unwrap();
+            assert_eq!(projected.presentation.len(), 1);
+            assert_eq!(projected.reading_ranks.len(), 1);
+            let idx = unit.presentation[slot].idx;
+            assert_eq!(projected.reading_rank_for(idx), unit.reading_rank_for(idx));
+        }
     }
 }
 
@@ -288,6 +385,7 @@ fn ai_colorize_continuous_real_scroll_refreshes_retained_pages_from_top() {
         install_fs_navigator_input_tracking(&ctx);
         let (mut app, _services, owners) =
             pending_app(&ctx, SpreadMode::Single, ReadingFlow::Vertical);
+        install_details_reading_order(&mut app, [3, 2, 1, 0]);
         let mut previous = 0;
         for frame in 0..2 {
             if frame == 1 {
@@ -313,9 +411,9 @@ fn ai_colorize_continuous_real_scroll_refreshes_retained_pages_from_top() {
             assert_eq!(
                 pages,
                 if frame == 0 {
-                    vec![0, 1, 2]
+                    vec![3, 2, 1]
                 } else {
-                    vec![1, 2, 3]
+                    vec![2, 1, 0]
                 }
             );
             let values: Vec<_> = pages

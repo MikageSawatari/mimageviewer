@@ -1473,7 +1473,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 変えないもの: detached の述語、viewport の生成・移動・入力配送、mount / park の処理、`ViewerContextBundle` の入れ替え一覧。
 - 実装担当の判断: 世代の寿命を既存 cache の所有境界へ合わせ、部分更新を一つの queue mutex 境界へまとめる構造的変更。
   guard・時間窓・retry・追加 repaint・App の detached 用フラグは追加しない。§2 の1〜8の凍結機構を変更しない。
-- 合意: (独立レビューの後に設計担当が記入)
+- 合意: 独立レビュー (Sol xhigh) が ba052dc71 で構造的修正に同意。
 
 ### 2026-12-08: AI 着色の保持期限を worker に集約 (§1.1020 段 E)
 

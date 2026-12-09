@@ -11,8 +11,9 @@ items 世代と完成した表示ページの並びを照合し、変わった�
 Display が無ければ Background を FIFO で選ぶ。サービスはページ番号や画面の左右を判断しない。
 値の変更は列の移動や実行中の中断をせず、単位全体を一度の queue mutex 境界で更新して worker を一度だけ起こす。
 最終合成の pending・計画・ticket・未採用の結果・entry は同じ持ち主を引き継ぐ。mounted context は完成した表示計画からフレームごと 1 回、
-自身の pending / cache だけを表示単位へ同期する。ページ送りは既存の見開き構成、連結読みは配置計画の `unit_id` (段) と段内の読む順を使い、
+自身の pending / cache だけを表示単位へ同期する。ページ送りは既存の見開き構成、連結読みは配置計画の `unit_id` (段) と構成由来の `reading_rank` を使い、
 各ページの描画用 lookup 前に公開する。個別 lookup は優先度を変更しない。新規 job は未bindの持ち主を確定済みの世代・順位で初期化し、未確定ページは Background とする。
+画面順の `presentation` と並行する `ContinuousReadingUnitSpec::reading_ranks` が構成の読む順を保持し、許可投影・index remap 後も各配置ページへ引き継ぐ。idx の大小は読む順として使わない。
 優先度の Arc だけでは購読の生存を延ばさず、別 context の同じ鍵の購読を降格しない。
 共通のセッション読み込みは 512×768 のゼロ入力で 5 グラフを各 1 回慣らしてから成功し、慣らしも `session_load` の計測に含む。
 同じ内容アドレスの要求を相乗りさせ、各購読者の ticket slot を `Weak` で持つ。slot の `OnceLock` に終端結果を公開し、

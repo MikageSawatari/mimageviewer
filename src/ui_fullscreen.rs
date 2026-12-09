@@ -10505,6 +10505,8 @@ struct VerticalReadingPage {
     /// 通常見開きと同じ間隔合わせ (§1.154) をここで区別する必要がある。ページの並びだけでは
     /// 「隣は同じ unit の相方か、次の unit の 1 ページ目か」が分からない。
     unit_id: u32,
+    /// Reading position supplied by the composition, independent of screen side/index.
+    reading_rank: usize,
     singleton_placement: SingletonSpreadPlacement,
 }
 
@@ -10514,18 +10516,19 @@ fn ai_colorize_continuous_unit_pages(
     viewport: egui::Rect,
     current: usize,
     current_unit: usize,
+    current_reading_rank: usize,
 ) -> Vec<usize> {
     let mut ordered: Vec<_> = pages
         .iter()
         .filter(|page| page.rect.intersect(viewport).is_positive())
-        .map(|page| (page.unit_id, page.idx()))
+        .map(|page| (page.unit_id, page.reading_rank, page.idx()))
         .collect();
-    if !ordered.iter().any(|&(_, idx)| idx == current) {
-        ordered.push((current_unit as u32, current));
+    if !ordered.iter().any(|&(_, _, idx)| idx == current) {
+        ordered.push((current_unit as u32, current_reading_rank, current));
     }
-    ordered.sort_unstable();
+    ordered.sort_unstable_by_key(|&(unit, rank, _)| (unit, rank));
     let mut result = Vec::with_capacity(ordered.len());
-    for (_, idx) in ordered {
+    for (_, _, idx) in ordered {
         if !result.contains(&idx) {
             result.push(idx);
         }
@@ -10610,6 +10613,8 @@ impl ContinuousSpecifiedFitReference {
 pub(crate) struct ContinuousReadingUnitSpec {
     anchor_idx: usize,
     presentation: Vec<SpreadPageOccurrence>,
+    /// Parallel to screen-order presentation; retained through permission projection/remap.
+    reading_ranks: Vec<usize>,
     singleton_placement: SingletonSpreadPlacement,
     /// 分割中に、この段が元ページのどちら側か。分割していなければ `Full`。
     ///
@@ -10629,6 +10634,12 @@ impl ContinuousReadingUnitSpec {
             return None;
         }
         let mut result = self.clone();
+        result.reading_ranks = self
+            .reading_ranks
+            .iter()
+            .zip(allowed)
+            .filter_map(|(&rank, allowed)| allowed.then_some(rank))
+            .collect();
         result.presentation = self
             .presentation
             .iter()
@@ -10663,6 +10674,7 @@ impl ContinuousReadingUnitSpec {
     pub(crate) fn pages(anchor_idx: usize, pages: Vec<usize>) -> Self {
         Self {
             anchor_idx,
+            reading_ranks: (0..pages.len()).collect(),
             presentation: pages
                 .into_iter()
                 .map(|idx| SpreadPageOccurrence {
@@ -10677,9 +10689,21 @@ impl ContinuousReadingUnitSpec {
     }
 
     fn composition(composition: SpreadDisplayComposition, spread_mode: SpreadMode) -> Self {
+        let presentation = composition.pages_in_screen_order(spread_mode);
+        let reading_ranks = presentation
+            .iter()
+            .map(|page| {
+                composition
+                    .pages_in_reading_order()
+                    .iter()
+                    .position(|candidate| candidate == page)
+                    .expect("screen presentation contains the composition's occurrences")
+            })
+            .collect();
         Self {
             anchor_idx: composition.navigation_anchor_idx(),
-            presentation: composition.pages_in_screen_order(spread_mode),
+            presentation,
+            reading_ranks,
             singleton_placement: composition.singleton_placement(),
             slice: crate::page_split::PageSlice::Full,
         }
@@ -10689,6 +10713,7 @@ impl ContinuousReadingUnitSpec {
     fn half(anchor_idx: usize, slice: crate::page_split::PageSlice) -> Self {
         Self {
             anchor_idx,
+            reading_ranks: vec![0],
             presentation: vec![SpreadPageOccurrence {
                 idx: anchor_idx,
                 role: SpreadPageRole::Navigation,
@@ -10705,6 +10730,22 @@ impl ContinuousReadingUnitSpec {
                 .presentation
                 .iter()
                 .any(|page| page.role == SpreadPageRole::Navigation && page.idx == idx)
+    }
+
+    fn reading_rank_for(&self, idx: usize) -> usize {
+        self.presentation
+            .iter()
+            .position(|page| page.idx == idx)
+            .map(|position| self.reading_ranks[position])
+            // A retained current source outside a permitted projection follows
+            // that unit's confirmed slots; its index is never an ordering proxy.
+            .unwrap_or_else(|| {
+                self.reading_ranks
+                    .iter()
+                    .copied()
+                    .max()
+                    .map_or(0, |rank| rank + 1)
+            })
     }
 
     fn with_navigation_anchor(mut self, navigation_anchor_idx: usize) -> Option<Self> {
@@ -52811,6 +52852,7 @@ impl App {
                     rect,
                     content_bbox,
                     unit_id,
+                    reading_rank: units[list_pos].reading_rank_for(occurrence.idx),
                     singleton_placement: size.singleton_placement,
                 });
             }
@@ -52885,6 +52927,7 @@ impl App {
                     rect,
                     content_bbox,
                     unit_id,
+                    reading_rank: unit.reading_rank_for(occurrence.idx),
                     singleton_placement: size.singleton_placement,
                 });
             }
@@ -53626,8 +53669,13 @@ impl App {
         let current_pos =
             ContinuousReadingUnitSpec::position_for(&units, fs_idx, self.fullscreen_page_slice)
                 .unwrap_or(0);
-        let priority_pages =
-            ai_colorize_continuous_unit_pages(&pages, image_rect, fs_idx, current_pos);
+        let priority_pages = ai_colorize_continuous_unit_pages(
+            &pages,
+            image_rect,
+            fs_idx,
+            current_pos,
+            units[current_pos].reading_rank_for(fs_idx),
+        );
         self.commit_ai_colorize_display_unit_for_pages(&priority_pages);
         let admitted_sources = pages.iter().map(|page| page.idx()).collect::<HashSet<_>>();
         let pass_through_target_pages = matches!(
@@ -70241,6 +70289,7 @@ mod tests {
             rect,
             content_bbox: None,
             unit_id,
+            reading_rank: 0,
             singleton_placement: SingletonSpreadPlacement::Center,
         };
         // 表紙 1 枚 -> 見開き -> 見開き -> 端数 1 枚。
@@ -96073,6 +96122,7 @@ mod tests {
             ContinuousReadingUnitSpec::pages(1, vec![1, 2]),
             ContinuousReadingUnitSpec {
                 anchor_idx: 3,
+                reading_ranks: vec![0, 1],
                 presentation: vec![
                     SpreadPageOccurrence::navigation(3, 3),
                     SpreadPageOccurrence::final_cover_supplement(0, 3),
@@ -99501,6 +99551,7 @@ mod tests {
                 rect: egui::Rect::from_center_size(image_rect.center(), egui::vec2(80.0, 80.0)),
                 content_bbox: None,
                 unit_id: 0,
+                reading_rank: 0,
                 singleton_placement: SingletonSpreadPlacement::Center,
             },
             VerticalReadingPage {
@@ -99508,6 +99559,7 @@ mod tests {
                 rect: egui::Rect::from_center_size(egui::pos2(50.0, 120.0), egui::vec2(80.0, 80.0)),
                 content_bbox: None,
                 unit_id: 1,
+                reading_rank: 0,
                 singleton_placement: SingletonSpreadPlacement::Center,
             },
         ];
@@ -99532,6 +99584,7 @@ mod tests {
                 rect: egui::Rect::from_center_size(image_rect.center(), egui::vec2(80.0, 80.0)),
                 content_bbox: None,
                 unit_id: 0,
+                reading_rank: 0,
                 singleton_placement: SingletonSpreadPlacement::Center,
             },
             VerticalReadingPage {
@@ -99539,6 +99592,7 @@ mod tests {
                 rect: egui::Rect::from_center_size(egui::pos2(50.0, 120.0), egui::vec2(80.0, 80.0)),
                 content_bbox: None,
                 unit_id: 1,
+                reading_rank: 0,
                 singleton_placement: SingletonSpreadPlacement::Center,
             },
         ];
