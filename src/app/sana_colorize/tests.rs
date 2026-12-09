@@ -571,6 +571,8 @@ fn ai_colorize_continuous_ready_visible_pages_finish_serially_across_frames() {
     with_ai_colorize_directml_available_for_test(|| {
         let ctx = egui::Context::default();
         install_presentation(&ctx);
+        // Continuous drawing reads navigator input state at begin-pass.
+        crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
         let (mut app, service, ticket) = fixture(&ctx, TicketState::Waiting);
         app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
         app.native_video_in_window_active = true;
