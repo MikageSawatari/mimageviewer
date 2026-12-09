@@ -148,3 +148,83 @@
 | P3 | 期限前の完了・最後の反映・失敗後の `reading`・別の既存試験 (1020 行付近) | 受け入れ。§4 の 5〜9 |
 
 panic 等で結果を返さずに切断した場合の起床は保証されないが、まれな失敗として既定の割り切り (新しい回復の仕組みは足さない)。
+
+## 8. 実装記録
+
+2026-12-10、Codex 実装。自動検証・計測・独立実装レビュー・設計担当の検収は未実施。
+
+### 8.1 変更箇所と設計との差
+
+- `src/auto_tag_listing.rs`: 受信口の有無と stamp から `reading` を導出。製品用フィールドと `request` / `begin_request` / `poll` の採用規則は増減せず、要求のコメントを更新した。
+  `poll` の表の交換に `auto_tag_listing/table_swap` を追加し、旧表の破棄を含む `elapsed_ms` と新表の `rows` を記録する。perf 無効時は時計を読まない。
+  試験専用の要求番号 accessor と、既存の worker 送り口を使って要求・返答を同期的に制御する helper を追加した (DB 読取・worker thread の速度に依存しない)。
+- `src/app/auto_tag_listing.rs`: 表の poll・採用 → 書き込み数の確認 → 要求の順へ変更。同じ stamp の読み込み中は `Queued` を保って要求と時計の repaint を抑え、採用／失敗のフレームで後続 1 回を出せるようにした。
+  表示設定版の変更時の `clear` → 既存の一覧再ロードは、引き続き poll より先に処理する。公開に `auto_tag_listing/publish` を追加し、一覧の行数 `rows`・表示件数 `visible`・`elapsed_ms` を記録する。
+- `src/app/color_filter.rs`: 公開専用の `mark_color_filter_scope_dirty_for_metadata_publication` を追加。再照合の予約だけを行い、適用済み signature・確認・確認済みの範囲を保つ。他の入口は変更しない。
+- `src/app/auto_tag_listing/tests.rs`: 下記の状態遷移試験と、20 万件の画像パス・既存表を使う ignored 計測試験を追加。画像の実ファイルは作らず、一覧用の fixture にメタ情報と手のタグの空 cache を用意する。
+- `docs/async-architecture.md`: 一覧の AI タグの表の worker 行を追加。`docs/auto-tagging-946-plan.md` §4.10 と `docs/README.md` から本書へリンクした。
+- 設計の主要な前提と実装対象のコードに食い違いは無く、製品の挙動に設計との差は無い。計測試験は指定の区間に加え、詳細表示の再構築全体と `rebuild_details_order` 単独を分けて出力する。
+  detached 述語・viewport 経路、および `src/app.rs` の再構築本体は変更していない。新しい状態・worker・再試行の仕組みは追加していない。
+
+### 8.2 追加した試験
+
+`src/auto_tag_listing.rs::tests`:
+
+- `listing_refresh_1038_reading_tracks_receiver_and_stamp_lifetime`: 未要求 → 読み込み中 → 返答準備済み → 採用 → clear、異なる stamp の照会。
+- `listing_refresh_1038_changed_stamp_supersedes_inflight_read`: 世代・件数・表示設定版の変更、要求番号、旧送り口の切断、古い行の不採用と新しい行の採用。
+- `listing_refresh_1038_error_and_disconnect_end_reading_without_retry`: Err／切断の回収で reading が偽になり、旧表を保持、警告は 1 回、要求の自動再発行なし。
+
+`src/app/auto_tag_listing/tests.rs`:
+
+- `listing_refresh_1038_sustained_writes_adopt_new_generation_and_flush_last_write_once`: 新世代で件数 0 の状態から、書き込み完了数の増加と期限切れを繰り返す。要求番号が増えず受信口が残り、返答を採用すると件数が非 0 になり、同じフレームに後続 1 回だけを要求。最後の書き込みを後続で反映し、追加通知なしで Clean に止まる。修正前は途中で要求番号が増え、旧返答を採用できない。
+- `listing_refresh_1038_completion_without_writes_does_not_request_again`: 書き込みなしの採用、件数、Clean、要求番号不変、repaint 予約なし。
+- `listing_refresh_1038_queued_read_never_schedules_timer_before_or_after_deadline`: 読み込み中の Queued (期限前・期限後・32 件) で番号と受信口を保ち、repaint を予約しない。
+- `listing_refresh_1038_completion_before_deadline_keeps_queue_and_schedules_remaining_delay`: 期限前の採用では Queued を保ち、残り時間の ROOT repaint を 1 回予約。期限後に 1 回要求して Clean に戻す。
+- `listing_refresh_1038_generation_and_count_changes_replace_inflight_request`: 呼び出し側からの世代／件数変更、旧送り口の切断、新表の採用と件数。
+- `listing_refresh_1038_failure_or_disconnect_flushes_due_queue_once`: Err／切断を poll した同じフレームで、期限済み Queued を後続 1 回へ移す。旧表を保ち、後続の成功を採用して止まる。
+- `listing_refresh_1038_publication_keeps_applied_color_filter_and_confirmed_scope`: 同じ候補の公開直後も、青だけを表示し赤が見えるフレームを作らず、適用済み signature と確認済みの範囲を保つ。明示の条件変更では従来どおり外す。
+- `listing_refresh_1038_publication_keeps_confirmation_until_explicit_filter_change`: 公開で確認の範囲・未取得数・選択方針を保ち、明示の条件変更で確認を外す。
+- `listing_refresh_1038_measure_adoption_with_existing_table_and_details_sort` (`#[ignore]`): 200,000 行の既存表を同じ stamp の新表へ交換し、旧表の破棄込みの交換・一覧の再構築・区分件数・詳細表示での再構築と並べ替えの時間を `eprintln!` で出す。時間には assert せず、採用と件数・詳細ソートの有効性と実際の並びの変更を assert する。
+
+repaint の予約は既存の `egui::Context::set_repaint_observer` で観測する。期限切れの試験は `since` を進め、sleep を使わない。
+
+### 8.3 変更した既存試験と runner の filter
+
+- `listing_keys_are_bounded_and_reused_across_scroll_repaint_and_refresh` → `listing_refresh_1038_keys_stay_bounded_and_reused`:
+  同じ stamp の要求で旧送り口が切れる期待を、読み込み中は要求番号を保って返答を受け取り、採用後に 1 回だけ要求する期待へ変更。最初の要求から制御用送り口を使い、bounded なキーの準備と `Arc` の再利用も維持する。
+- 旧 1020 行付近の `automatic_notifications_coalesce_and_store_and_write_publications_refresh_main` → `listing_refresh_1038_notifications_and_store_writes_coalesce`:
+  期限切れだけでは旧送り口が切れず、返答の採用・件数の更新後に後続 1 回を出して Clean に戻ることへ変更。STORES と書き込み完了数からの Queued 遷移の確認も残す。
+- `automatic_filter_changes_invalidate_color_scope_and_schedule_reconciliation` → `listing_refresh_1038_explicit_filter_change_and_publication_color_scope`:
+  明示変更では従来の失効、表の採用では適用済み signature を保って公開用の再照合を予約する期待へ変更。
+- `display_revision_retires_old_read_and_reenters_the_existing_listing_loader` → `listing_refresh_1038_display_revision_retires_read_and_reloads_listing`:
+  既存の再ロードの期待に、読み込み中 → clear、要求番号不変と Clean の確認を追加。
+
+共有 runner への引き継ぎ (未実行):
+
+- 関連 lib: `-E 'test(listing_refresh_1038) | test(auto_tag_listing::tests) | test(content_category)'` (ignored は通常実行から除外)。
+- 計測: `-E 'test(listing_refresh_1038_measure)' --run-ignored only --no-capture` を 1 回実行し、結果を下の計測欄へ記録する。
+- 本体 lib 全件は設計どおり、統括が master への取り込み後に実行する。
+
+### 8.4 実行した静的確認・未実行の検証・判断待ち
+
+- 実行した静的確認: 変更した Rust 4 ファイルへ直接 `rustfmt --edition 2024` を実行し、整形後の `rustfmt --edition 2024 --check` と `git diff --check` が成功。差分で変更範囲と呼び出し順を確認した。
+- 未実行: cargo の build / check / test / nextest / clippy、共有 runner の関連 lib と本体 lib 全件、ignored 試験の実測、検証用バイナリのビルド、製品バイナリの起動と実機確認。今回の指示に従い、重いジョブは設計担当へ引き継ぐ。コミットはしていない。
+- 設計担当の判断待ち: 共有 runner でのコンパイル・試験結果、および 20 万件の採用費用が許容できるか。実測後の差分読みの要否と、§3 の入力補完の同型不具合候補は別項目として扱う。
+
+### 8.5 計測結果
+
+2026-12-10、設計担当が run-heavy で 1 回実行 (nextest、`dev` profile = 最適化なし。製品の release では短くなる)。20 万件・既存の表あり。
+
+| 区間 | 時間 |
+| --- | --- |
+| 表の交換 (古い表の破棄を含む、`AutoTagListing::poll`) | 94.6 ms |
+| `rebuild_visible_indices_for_metadata_publication` | 6.8 ms |
+| 区分の件数 (`facet_content_category_counts`) | 185.2 ms |
+| 詳細表示の並べ直しを含む作り直し (名前順) | 252.4 ms |
+| 並べ直しだけ | 234.2 ms |
+
+- 採用 1 回で UI スレッドにかかるのは、表の交換と見える項目の作り直しの約 0.1 秒 (詳細表示で並べ替え中ならさらに約 0.25 秒)。
+  読み直し 1 回は 9〜12 秒かかるので、採用は自動タグ付け中でも約 10 秒に 1 回で、引っかかりは小さく間隔も長い。許容する。
+- 区分の件数は区分のメニューを開いている間だけ計算する既存の経路で、今回の修正では変えていない
+  (修正前は表が採用されず件数が 0 だっただけ)。メニューを開いたままの毎フレームの費用が問題になれば、件数の保持を別項目にする。
+- 差分の読み直しは不要と判断した。

@@ -276,6 +276,7 @@
 | [global-search-progress-and-prompt-provenance-plan.md](global-search-progress-and-prompt-provenance-plan.md) | **§1.252 / §1.253 とも実装・自動検証・独立レビュー済み**。Ctrl+G の走査件数表示・デバウンス起床の再武装・検索中の描画間引き (§1.252) と、ComfyUI のワイルドカードテンプレートを索引しない typed provenance + INDEX_VERSION 10 の durable 再構築 (§1.253)。perf ログと索引実測 (58 GB / 79 万件) の出どころ付き |
 | [tag-catalog-redesign-plan.md](tag-catalog-redesign-plan.md) | `tags.db`、タグ facet、メタデータ転送を含む現行タグ機能の正本 |
 | [auto-tagging-946-plan.md](auto-tagging-946-plan.md) | §1.946 AI による自動タグ付けの正本 (モデルの比較・日本語の語彙・`tags.db` の自動の印、AT1a〜AT1d の実装・レビュー記録)。フォルダ対象・進捗の後続仕様は §1.978 |
+| [auto-tag-listing-refresh-1038-plan.md](auto-tag-listing-refresh-1038-plan.md) | §1.1038 一覧の AI タグの読み直し。読み込み中の受信口の保持と後続 1 回への集約、色の適用済み状態の保持、採用費用の計測。実装記録と未実行の検証は §8 |
 | [auto-tag-folder-978-plan.md](auto-tag-folder-978-plan.md) | §1.978 実装済み。設計・実装とも独立レビュー ACCEPT、本体 lib 全件成功、実機確認は未実施。AI タグ付け・AI 説明文の共有集計・確認、本は表紙だけ・普通のフォルダは再帰、子の実キーへの削除範囲展開、進捗窓の再表示・閉じる・実測の残り時間。§10 が runner 引継ぎ。§1.978a と §1.979 は別作業 |
 | [auto-tag-wait-979-plan.md](auto-tag-wait-979-plan.md) | §1.979 実装済み。AI タグ付け・AI 説明文で、App がキューの持ち主のまま最大 32 件を先に worker へ送る窓 (1 件ごとに UI のフレームを待たない)。worker の 1 件ごとの処理と待ちの計測 (通常ログの timing の行)。設計・実装とも独立レビュー ACCEPT、サブ PC の計測は直す前 §2.4・直した後 §2.5 (作る件の待ち ほぼ 0、流し直し 約 25〜40 倍速) |
 | [sidecar-metadata-ingest.md](sidecar-metadata-ingest.md) | サイドカー経由のメタデータ取り込み。**`tags.db` 移行前の記述が残っており内容更新待ち**。現行のタグ正本は上の tag-catalog-redesign-plan.md |
