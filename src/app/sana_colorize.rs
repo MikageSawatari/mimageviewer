@@ -805,9 +805,14 @@ impl App {
         let scan_started = crate::perf::is_enabled().then(Instant::now);
         let mut counts = FinishScanCounts::default();
         self.prepare_final_demand_topologies();
-        // Every displayed page finishes as LegacyDisplay, including a spread
-        // partner without animation and visible continuous-reading pages.
-        let display_pages = self.ai_colorize_display_unit_pages();
+        let metric_display_pages = self.ai_colorize_display_unit_pages();
+        // Paged display bypasses speculative admission for both spread pages.
+        // Continuous bands retain their ordinary admission except the anchor.
+        let display_pages = if self.reading_flow.is_paged() {
+            metric_display_pages.clone()
+        } else {
+            vec![current]
+        };
         for &idx in &display_pages {
             self.promote_ai_colorize_display_page(idx);
         }
@@ -827,7 +832,7 @@ impl App {
                 else {
                     return None;
                 };
-                if !display_pages.contains(&key.edit_key.idx) {
+                if !metric_display_pages.contains(&key.edit_key.idx) {
                     display_requested_at.set(None);
                 }
                 if !matches!(

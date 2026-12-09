@@ -50,14 +50,25 @@ fn install_pending(
     complete: bool,
     gray: u8,
 ) -> (FinalCompositeKey, Arc<egui::ColorImage>, egui::TextureId) {
+    install_pending_for_idx(app, ctx, 0, ticket, complete, gray)
+}
+
+fn install_pending_for_idx(
+    app: &mut App,
+    ctx: &egui::Context,
+    idx: usize,
+    ticket: AiColorizeTicket,
+    complete: bool,
+    gray: u8,
+) -> (FinalCompositeKey, Arc<egui::ColorImage>, egui::TextureId) {
     let base = Arc::new(egui::ColorImage::filled(
         [80, 120],
         egui::Color32::from_gray(gray),
     ));
     let key = app.final_composite_key_for_pixels(
-        app.current_edit_result_key(0),
+        app.current_edit_result_key(idx),
         base.size,
-        app.effective_params(0),
+        app.effective_params(idx),
     );
     let texture = ctx.load_texture(
         "ai_colorize_pending_base",
@@ -494,6 +505,157 @@ fn ai_colorize_waiting_ready_starts_one_finish_and_adopts_applied_once() {
     app.poll_final_effects(&ctx);
     assert!(app.final_effect_pending.is_empty());
     assert!(uploaded_texture_ids(&ctx).is_empty());
+}
+
+#[test]
+fn ai_colorize_spread_without_animation_fades_both_pages_after_actual_paint_and_adoption() {
+    use crate::ui_fullscreen::page_turn_submission_tests::{
+        draw_current_without_sources, frame, install_presentation,
+    };
+    with_ai_colorize_directml_available_for_test(|| {
+        let ctx = egui::Context::default();
+        install_presentation(&ctx);
+        let (mut app, _service, left_ticket) = fixture(&ctx, TicketState::Waiting);
+        let (_right_service, right_ticket) = test_ticket_for_test(TicketState::Waiting);
+        app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+        app.wgpu_render_state = None;
+        app.spread_mode = crate::settings::SpreadMode::Ltr;
+        app.settings.page_turn_animation_enabled = false;
+        app.reconcile_sana_colorize_service(&ctx);
+        let params = app.settings.global_preset.clone();
+        app.adjustment_page_params.insert(1, params);
+        let mut pages = Vec::new();
+        for (idx, ticket) in [(0, left_ticket), (1, right_ticket)] {
+            let (key, _, texture_id) =
+                install_pending_for_idx(&mut app, &ctx, idx, ticket.clone(), true, 120);
+            let texture = app.final_composite_cache[&key].texture.clone();
+            app.bind_display_texture_identity(&texture, app.item_id(idx));
+            pages.push((idx, key, texture_id, ticket));
+        }
+        for (idx, key, old_texture, ticket) in pages {
+            let _ = frame(&ctx, |ui, ctx| {
+                draw_current_without_sources(&mut app, ui, ctx);
+            });
+            assert!(app.fullscreen_page_layout.page_by_idx(0).is_some());
+            assert!(app.fullscreen_page_layout.page_by_idx(1).is_some());
+            assert!(app.current_final_prepare_occurrences(0).is_none());
+            let EntryAiColorize::Pending {
+                last_drawn,
+                last_paint,
+                ..
+            } = &app.final_composite_cache[&key].ai_colorize
+            else {
+                panic!("page {idx} must still display its uncoloured entry");
+            };
+            assert!(last_drawn.get().is_some());
+            assert!(last_paint.get().is_some());
+            ticket.complete_for_test(TicketState::Ready(result()));
+            app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+            receive_finish(&mut app, key);
+            app.poll_final_effects(&ctx);
+            let entry = &app.final_composite_cache[&key];
+            assert!(matches!(entry.ai_colorize, EntryAiColorize::Applied(_)));
+            let fade = entry
+                .ai_colorize_fade
+                .as_ref()
+                .unwrap_or_else(|| panic!("painted spread page {idx} must fade"));
+            assert_eq!(fade.texture.id(), old_texture);
+            assert_ne!(entry.texture.id(), old_texture);
+        }
+    });
+}
+
+#[test]
+fn ai_colorize_continuous_ready_visible_pages_finish_serially_across_frames() {
+    use crate::ui_fullscreen::page_turn_submission_tests::{frame, install_presentation};
+    with_ai_colorize_directml_available_for_test(|| {
+        let ctx = egui::Context::default();
+        install_presentation(&ctx);
+        let (mut app, service, ticket) = fixture(&ctx, TicketState::Waiting);
+        app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+        app.native_video_in_window_active = true;
+        app.reading_flow = crate::settings::ReadingFlow::Vertical;
+        app.spread_mode = crate::settings::SpreadMode::Single;
+        app.settings.page_turn_animation_enabled = false;
+        app.settings.fullscreen_fit_mode = crate::settings::FullscreenFitMode::Page;
+        app.settings.fullscreen_fit_no_upscale = false;
+        app.settings.fullscreen_fit_no_downscale = false;
+        app.settings.continuous_reading_gap_px = 0;
+        app.settings.prefetch_forward = 4;
+        app.settings.prefetch_back = 4;
+        app.settings.ai_upscale_prefetch_forward = 4;
+        app.settings.ai_upscale_prefetch_back = 4;
+        app.fs_zoom = 0.45;
+        app.reconcile_sana_colorize_service(&ctx);
+        let mut keys = Vec::new();
+        let mut services = Vec::new();
+        let mut tickets = Vec::new();
+        for idx in 0..4 {
+            let (page_service, page_ticket) = if idx == 0 {
+                (service.clone(), ticket.clone())
+            } else {
+                test_ticket_for_test(TicketState::Waiting)
+            };
+            let params = app.settings.global_preset.clone();
+            app.adjustment_page_params.insert(idx, params);
+            let (key, _, _) =
+                install_pending_for_idx(&mut app, &ctx, idx, page_ticket.clone(), true, 120);
+            let texture = app.final_composite_cache[&key].texture.clone();
+            app.bind_display_texture_identity(&texture, app.item_id(idx));
+            keys.push(key);
+            services.push(page_service);
+            tickets.push(page_ticket);
+        }
+        let _ = frame(&ctx, |ui, _| app.render_fullscreen_viewport(ui));
+        let visible = app.ai_colorize_display_unit_pages();
+        assert!(visible.contains(&0) && visible.contains(&1) && visible.contains(&2));
+        assert!(app.final_effect_pending.is_empty());
+        for ticket in &tickets {
+            ticket.complete_for_test(TicketState::Ready(result()));
+        }
+        let prepare: HashSet<_> = visible.iter().copied().collect();
+        for idx in 0..3 {
+            app.reconcile_ai_colorize_finishes(&ctx, 0, Some(&prepare));
+            assert_eq!(app.final_effect_pending.len(), 1);
+            let key = keys[idx];
+            assert!(
+                matches!(
+                    app.final_effect_pending[&key].origin,
+                    FinalEffectOrigin::LegacyDisplay if idx == 0
+                ) || matches!(
+                    app.final_effect_pending[&key].origin,
+                    FinalEffectOrigin::LegacyPrefetch if idx != 0
+                )
+            );
+            receive_finish(&mut app, key);
+            // Advance frames without adopting the pending result. Its Legacy
+            // ownership must block every other visible/prepare-band finish.
+            for _ in 0..2 {
+                let _ = frame(&ctx, |_, _| {});
+                app.reconcile_ai_colorize_finishes(&ctx, 0, Some(&prepare));
+                assert_eq!(app.final_effect_pending.len(), 1);
+                assert!(app.final_effect_pending.contains_key(&key));
+                for other_key in &keys[idx + 1..3] {
+                    let EntryAiColorize::Pending {
+                        ticket,
+                        display_requested_at,
+                        ..
+                    } = &app.final_composite_cache[other_key].ai_colorize
+                    else {
+                        panic!("remaining visible page must still await its finish");
+                    };
+                    assert_eq!(ticket.priority().get(), Priority::Display);
+                    assert!(display_requested_at.get().is_some());
+                }
+            }
+            app.poll_final_effects(&ctx);
+            assert!(app.final_effect_pending.is_empty());
+            assert!(matches!(
+                app.final_composite_cache[&key].ai_colorize,
+                EntryAiColorize::Applied(_)
+            ));
+        }
+    });
 }
 
 #[test]

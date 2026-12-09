@@ -343,7 +343,7 @@ enum EntryAiColorize {
   また候補になる (取り消しは設定・入力の無効化で起き、その多くは key 自体を変えるので、同じ key での再起動は稀)。
 - **採用の条件**: 結果を採用するのは、その時点の entry が同じ key の `Pending` で `base` が `Arc::ptr_eq(base_ptr)` のときだけ。entry が
   別の画素 (再合成された白黒・別の Applied) に置き換わっていたら結果を捨てる。旧 receiver が新しい entry を上書きすることは無い。
-- **起動の経路は役割で分ける** (R2 #3): 表示中の unit のページの仕上げは、**通常表示と同じ経路** (`app.rs:97428` 以降の Legacy の
+- **起動の経路は役割で分ける** (R2 #3): 表示中の unit (ページ送りは左右、連結読みは current) のページの仕上げは、**通常表示と同じ経路** (`app.rs:97428` 以降の Legacy の
   receiver、`FinalEffectOrigin::LegacyDisplay` と同じ扱い) で起動し、D3 の CPU 予約 (`final_prepare_cpu.rs:122` の 1 GiB の上限を含む) と
   GPU 登録の予算 (`final_prepare_budget.rs:578`) を通さない。upload は通常表示の pacing に乗る。連結読みの可視帯・準備帯・先読みの仕上げは、
   そのページの通常の合成がその役割で使う producer (D3、または既存の LegacyPrefetch) と同じ admission を通す。投機の側で容量の理由で
@@ -1132,7 +1132,9 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
   および持ち主ができたとき)。`pending.origin.promote()` は final effect の分類の変更で、Sana の購読の優先度とは別に扱う。
   `display_requested_at` (`display_wait` の計測) は依頼全体の優先度と分けて、context ごとの表示区間として今のまま持つ。
   ページ送りの表示単位は描画の既存 owner の構成を読み取りだけで参照し、演出用の先読み snapshot には依存しない。
-  単ページ・見開きとも描画と同じ構成、連結読みは可視ページ + current とし、仕上げの LegacyDisplay 分類・計測・利用不可の通知も共有する。
+  単ページ・見開きとも描画と同じ構成、連結読みは可視ページ + current とし、優先度・計測・利用不可の通知・フェードの所属判定で共有する。
+  仕上げの LegacyDisplay 対象はページ送りではこの表示単位、連結読みでは current のみとする。
+  連結読みの current 以外の可視帯・準備帯は §6.3 の従来の admission と Legacy pending 中の停止を維持する。
 - 状態の組み合わせを減らす検討: 走っている推論の中断と再開 (preemption) は採らない。表示が待つのは走っている 1 件の残りで、
   そろえた形のページなら約 1 秒、横長の 768×512 なら約 1.5〜1.8 秒、そろえない形なら約 4 秒になり得る (レビュー P3)。
   中断後の作り直しや再投入の状態を足すほどの得はないと判断する。先読みの順番の並べ直しも足さない
@@ -1162,6 +1164,9 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
 - 表示単位の修正: `ai_colorize_display_unit_pages` は既存の `peek_spread_display_composition_for_anchor` を読み、
   演出 OFF の見開き相方も Display として扱う。既存の逆引き index と有効性の照合を使い、一覧走査や単位の再構築はしない。
   実描画の演出 ON / OFF、再構築回数ゼロ、相方の仕上げの投機予算回避を回帰で検査する。
+- フェードもページ送りの所属判定を同じ helper に接続し、viewport・直前の描画・連結読みの scroll 照合は維持する。
+  仕上げの分類と計測の表示集合を分け、連結読みでは可視ページが Ready でも Legacy pending が残る間は次を起動しない。
+  演出なしの見開きの実描画から左右の採用・フェード、複数フレームをまたぐ連結読みの直列仕上げを回帰で検査する。
 - 実装要点 (段 E): App の `sessions_wanted` と parked 全画面の専用 query・監査 allowlist を撤去し、開閉・mount / park で共有 service と ticket を変えない。
   worker 専有の時計と固定 60 秒の定数で Condvar の期限待ちを行う。推論は成功・失敗・取消の戻りで時計を更新し、キャッシュ再利用や lease 返却では延長しない。
   ロード成功後、推論に入る前に取消された場合だけロード完了を起点にし、推論未実施のセッションも保持し続けない。旧 §4.4 ほかの wanted 規則は本節で置き換える。
