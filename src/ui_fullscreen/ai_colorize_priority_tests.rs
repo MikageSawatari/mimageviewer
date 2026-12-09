@@ -389,10 +389,14 @@ fn ai_colorize_continuous_real_scroll_refreshes_retained_pages_from_top() {
         let mut previous = 0;
         for frame in 0..2 {
             if frame == 1 {
-                app.fs_vertical_scroll = app
-                    .slideshow_scroll_range_cache
-                    .expect("completed continuous range")
-                    .2;
+                // The first paint may reanchor and retire its cached range.
+                // Use the same geometry fallback as slideshow scrolling, based
+                // on the current anchor rather than the previous paint's origin.
+                let current = app.fullscreen_idx.expect("continuous anchor");
+                let (_, end) = app
+                    .continuous_reading_scroll_range_for_idx(&ctx, current)
+                    .expect("scroll range for the current continuous anchor");
+                app.fs_vertical_scroll = end;
             }
             app.begin_ai_colorize_priority_lookups_for_test();
             let _output = crate::test_ui::headless_paint_output(ctx.run_pass(

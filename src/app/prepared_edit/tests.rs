@@ -105,6 +105,15 @@ pub(super) fn annotation(app: &mut App, idx: usize) {
 
 #[test]
 fn ai_colorize_completed_spawn_preserves_existing_subscription_owner_with_run_plan() {
+    assert_ai_colorize_completed_spawn_owner(true);
+}
+
+#[test]
+fn ai_colorize_completed_spawn_preserves_background_owner_before_unit_commit() {
+    assert_ai_colorize_completed_spawn_owner(false);
+}
+
+fn assert_ai_colorize_completed_spawn_owner(unit_committed: bool) {
     use crate::ai::sana_colorize::service::{Priority, TicketState, test_ticket_for_test};
     use crate::final_composite::{AiColorizeStage, AiColorizeWait};
 
@@ -161,9 +170,22 @@ fn ai_colorize_completed_spawn_preserves_existing_subscription_owner_with_run_pl
     assert_eq!(owner.get(), Priority::Background);
     app.fullscreen_idx = Some(1);
     app.prepare_final_demand_topologies();
+    if unit_committed {
+        // A completed display unit, not the individual Completed-input producer,
+        // owns promotion of the existing subscription.
+        app.commit_ai_colorize_display_unit_for_pages(&[1]);
+    }
+    let expected_priority = if unit_committed {
+        Priority::Display
+    } else {
+        Priority::Background
+    };
+    assert_eq!(owner.get(), expected_priority);
+    let expected_display = owner.display_priority();
     let unit = crate::app::final_prepare::tests::unit(&app, 1);
     assert!(app.spawn_prepared_edit_job(&ctx, 1, unit, &mut false));
-    assert_eq!(owner.get(), Priority::Display);
+    assert_eq!(owner.get(), expected_priority);
+    assert_eq!(owner.display_priority(), expected_display);
     let pending = &app.final_effect_pending[&key];
     assert!(
         pending
@@ -197,6 +219,8 @@ fn ai_colorize_completed_spawn_preserves_existing_subscription_owner_with_run_pl
     let output = ready.output.as_ref().unwrap();
     assert!(output.local.is_some());
     assert!(output.ai_colorize.priority().unwrap().ptr_eq(&owner));
+    assert_eq!(owner.get(), expected_priority);
+    assert_eq!(owner.display_priority(), expected_display);
     assert!(Arc::ptr_eq(output.final_pixels.as_ref().unwrap(), &base));
     assert!(matches!(ticket.state(), TicketState::Waiting));
 }
