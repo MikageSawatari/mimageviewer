@@ -1074,7 +1074,10 @@ pub fn draw_history_field_snapshot_fixture(ui: &mut egui::Ui, open: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
 
     struct Fixture {
         text: String,
