@@ -36,7 +36,6 @@
 {"file": "src/displayed_image_transform.rs", "lint": "dead_code", "message": "associated function `full` is never used", "count": 1}
 {"file": "src/key_input.rs", "lint": "dead_code", "message": "field `hwnd` is never read", "count": 1}
 {"file": "src/key_input.rs", "lint": "dead_code", "message": "field `sequence` is never read", "count": 1}
-{"file": "src/tag_view.rs", "lint": "dead_code", "message": "associated function `prepare` is never used", "count": 1}
 {"file": "src/ui_dialogs/collections.rs", "lint": "dead_code", "message": "variant `Manager` is never constructed", "count": 1}
 {"file": "src/ui_dialogs/collections.rs", "lint": "dead_code", "message": "variant `Relink` is never constructed", "count": 1}
 {"file": "src/ui_dialogs/collections.rs", "lint": "dead_code", "message": "variants `Name` and `ExportSnapshot` are never constructed", "count": 2}
