@@ -164,29 +164,115 @@ fn ai_colorize_display_order_changes_only_when_entering_display() {
     }
 }
 
+fn display_unit_owner(h: &Harness, generation: u64, rank: usize) -> SubscriptionPriority {
+    let owner = h.service.priority_owner(Priority::Background);
+    assert!(owner.set_display(DisplayPriority { generation, rank }));
+    owner
+}
+
 #[test]
 fn ai_colorize_new_display_spread_precedes_old_display_before_layout_commit() {
     let h = Harness::new(false);
     let running = h.begin(200);
-    let old_left = h.submit(201, Priority::Display);
-    let old_right = h.submit(202, Priority::Display);
-    let new_left = h.submit(203, Priority::Display);
-    let new_right = h.submit(204, Priority::Display);
+    let old_unit = next_display_generation();
+    let old_first = h.submit(201, display_unit_owner(&h, old_unit, 0));
+    let old_second = h.submit(202, display_unit_owner(&h, old_unit, 1));
+    let new_unit = next_display_generation();
+    let new_first = h.submit(203, display_unit_owner(&h, new_unit, 0));
+    let new_second = h.submit(204, display_unit_owner(&h, new_unit, 1));
     // C/D are published, but the frame's post-layout commit has not demoted
-    // A/B yet. Reusing an old Display owner must not make it newer again.
-    assert!(!old_left.priority().set(Priority::Display));
-    assert_eq!(old_left.priority().get(), Priority::Display);
-    assert_eq!(old_right.priority().get(), Priority::Display);
+    // A/B yet. Units sort newest first; within either unit reading order wins.
+    assert!(!old_first.priority().set_display(DisplayPriority {
+        generation: new_unit,
+        rank: 0,
+    }));
+    assert_eq!(
+        old_first.priority().display_priority().unwrap().generation,
+        old_unit
+    );
+    assert_eq!(old_second.priority().get(), Priority::Display);
     h.finish(&running);
     for (value, ticket) in [
-        (204, &new_right),
-        (203, &new_left),
-        (202, &old_right),
-        (201, &old_left),
+        (203, &new_first),
+        (204, &new_second),
+        (201, &old_first),
+        (202, &old_second),
     ] {
         h.expect(Event::Started(value));
         h.finish(ticket);
     }
+}
+
+#[test]
+fn ai_colorize_same_display_unit_reading_rank_wins_over_promotion_and_submit_order() {
+    let h = Harness::new(false);
+    let running = h.begin(240);
+    // Deliberately publish and promote the later page first, as a HashMap walk
+    // may do. Neither queue insertion nor mutation order defines the rank.
+    let second = h.submit(242, Priority::Background);
+    let first = h.submit(241, Priority::Background);
+    let unit = next_display_generation();
+    assert!(second.priority().set_display(DisplayPriority {
+        generation: unit,
+        rank: 1
+    }));
+    assert!(first.priority().set_display(DisplayPriority {
+        generation: unit,
+        rank: 0
+    }));
+    h.finish(&running);
+    for (value, ticket) in [(241, &first), (242, &second)] {
+        h.expect(Event::Started(value));
+        h.finish(ticket);
+    }
+}
+
+#[test]
+fn ai_colorize_display_unit_value_is_stable_until_background_transition() {
+    let owner = SubscriptionPriority::from(Priority::Background);
+    let first = DisplayPriority {
+        generation: next_display_generation(),
+        rank: 3,
+    };
+    assert!(owner.set_display(first));
+    let next = DisplayPriority {
+        generation: next_display_generation(),
+        rank: 0,
+    };
+    assert!(!owner.set_display(next));
+    assert_eq!(owner.display_priority(), Some(first));
+    assert!(!owner.set(Priority::Display));
+    assert_eq!(owner.display_priority(), Some(first));
+    assert!(owner.set(Priority::Background));
+    assert!(owner.set_display(next));
+    assert_eq!(owner.display_priority(), Some(next));
+    let diagnostic = SubscriptionPriority::diagnostic_owner();
+    assert!(!diagnostic.is_scheduling());
+    assert!(!diagnostic.set_display(next));
+    assert_eq!(diagnostic.display_priority(), None);
+}
+
+#[test]
+fn ai_colorize_shared_request_uses_best_live_unit_rank_and_ignores_dropped_vote() {
+    let h = Harness::new(false);
+    let running = h.begin(245);
+    let unit = next_display_generation();
+    let later_rank = h.submit(246, display_unit_owner(&h, unit, 2));
+    let competitor = h.submit(247, display_unit_owner(&h, unit, 1));
+    let best_rank = h.submit(246, display_unit_owner(&h, unit, 0));
+    assert_eq!(later_rank.request_id, best_rank.request_id);
+    // A newer rank in another context votes independently. Holding its owner
+    // after dropping its ticket must not retain that vote.
+    let dropped = h.submit(247, display_unit_owner(&h, next_display_generation(), 0));
+    let retained = dropped.priority().clone();
+    drop(dropped);
+    h.finish(&running);
+    h.expect(Event::Started(246));
+    h.finish(&best_rank);
+    h.expect(Event::Started(247));
+    h.finish(&competitor);
+    assert!(Arc::ptr_eq(&ready(&later_rank), &ready(&best_rank)));
+    assert_eq!(retained.get(), Priority::Display);
 }
 
 #[test]

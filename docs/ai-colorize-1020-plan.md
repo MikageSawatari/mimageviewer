@@ -177,7 +177,7 @@ pub struct AiColorizeTags { pub mood: u8, pub time_of_day: u8, pub lighting: u8,
   - `submit(key, input, priority, waker)`: メモリに結果があれば `Ready` の ticket を返す。同じ鍵の要求が待ち行列・実行中にあれば
     **相乗り** (その要求の購読者に slot の `Weak` を足す)。無ければ新しい要求を積む。
   - ディスクの読み出しは `submit` の前に呼び出し側の worker が行う (`lookup_disk(key)`。UI スレッドは呼ばない)。
-  - `priority`: 購読ごとの持ち主に `Display` / `Background` を持つ。待ち依頼は 1 列で投入順を保ち、worker は生きた Display 購読の最大番号が最も新しい依頼を先に取る。同番号と Background は投入順 (§15.6)。
+  - `priority`: 購読ごとの持ち主に `Display` / `Background` を持つ。待ち依頼は 1 列で投入順を保ち、worker は生きた Display 購読の新世代を先、同世代では読む順の小さい順位を先に取る。同値と Background は投入順 (§15.6)。
     持ち主の値だけを更新し、実変化時に worker を起こす。列の間で依頼を移す操作は行わない。
   - `waker`: 要求の受付時に `egui::Context` + `ViewportId` を固定し (既存の `final_prepare_wake`、`final_prepare.rs:236` と同じ形)、
     終端で `request_repaint_of` を出す。書き出しは無し。
@@ -1118,9 +1118,10 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
   ticket の購読・未採用の結果・最終合成の entry まで同じものを引き継ぐ。entry ができる前 (worker が遅れている間) の依頼も
   同じ持ち主で下げられる (レビュー P2: entry だけを走査すると、採用前に古い Display 指定で submit される依頼を取りこぼす)。
 - サービスは **次の依頼を選ぶ時点で**、各依頼の生きている購読の持ち主を読み、どれかが Display なら Display とみなす。
-  持ち主は Background → Display に変わったとき、プロセス全体で単調増加する番号を記録する。初期値が Display の持ち主にも作成時に番号を付ける。
-  Display → Display では番号を変えず、下げてから再び Display にすると新しい番号になる。依頼ごとの生きた Display 購読の最大番号が
-  最も新しい依頼を先に取り、同番号なら投入順、Display が無ければ Background を投入順に選ぶ。
+  持ち主は Background → Display に変わったとき、App から「表示単位の世代 + 単位内の読む順の順位」を受け取る。
+  context ごとの一つの持ち主が、表示ページの並びが変わるとプロセス全体の連番から新しい世代を取る。ジョブ作成とフレーム同期は同じ値を使う。
+  Display → Display では値を変えない。依頼ごとの生きた Display 購読の最優先値を比較し、新世代を先、同世代では小さい順位を先に取り、
+  同値なら投入順、Display が無ければ Background を投入順に選ぶ。service は idx を順序の判断に使わない。
   旧表示ページの降格前に新表示ページが submit されても、新しい表示の依頼が先になる。全件同期は描画後の 1 フレーム 1 回のままとし、
   待ち依頼数 + 購読数の単一走査で選ぶ。promote / 降格で依頼を列の間で動かす処理はやめる
   (優先度の正本は持ち主だけ)。持ち主の値が変わったら worker を起こすだけでよい。最後の Display 購読が drop した依頼も、
@@ -1145,7 +1146,7 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
 - `input.rs` の `inference_dimensions` は上流準拠の `model_dimensions` の後だけに適用する。`session.rs` の共通 load は
   画素寸法 512×768 / 潜在寸法 16×24 / 384 tokens を区別したゼロ入力で 5 グラフを各 1 回慣らす。
   idle 解放後も同じ経路を通り、失敗は load 失敗としてセッションを破棄する。`session_load` は慣らしを含む load 全体を測る。
-- `service.rs` は購読ごとの `SubscriptionPriority` と生きた `Weak<TicketSlot>` を読み、選択境界の単一走査で Display の最大番号が新しい依頼を優先する。同番号・Background は FIFO。
+- `service.rs` は購読ごとの `SubscriptionPriority` と生きた `Weak<TicketSlot>` を読み、選択境界の単一走査で Display の新世代・同世代の読む順を優先する。同値・Background は FIFO。
   clone / snapshot は同じ持ち主を引き継ぎ、相乗りの別 submit は別の持ち主を持つ。列の移動と `ticket.promote()` は撤去した。
 - `app/sana_colorize.rs`・`final_composite.rs` と 3 つの起動経路 (`app.rs` / `app/final_prepare.rs` / `app/prepared_edit.rs`) は
   job の pending、計画、未採用の結果、entry へ同じ持ち主を渡す。Completed 入力も既存 ticket の持ち主を使う。
@@ -1159,8 +1160,8 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
   detached の述語・viewport・mount / park の製品経路は変更していない。追加の設計判断が必要な矛盾は見つからなかった。
 - 修正記録: Completed 入力の job は計画の Run を bind する前に既存 snapshot の ticket owner を選ぶ。
   実 producer の pending / snapshot / 未採用結果の同一性と、見開き・連結読みのフレーム単位の全件同期回数を回帰で検査する。
-- 待ち順の修正: 優先度と Display 番号は 1 つの atomic (0 は Background) で公開し、同値更新では番号を進めない。
-  gate 付きの実サービスで、旧見開きが Display のままでも新しい表示が先に選ばれること、相乗りの最大番号と購読の生存を検査する。
+- 待ち順の修正: 優先度は世代と順位をまとめた `Mutex<Option<DisplayPriority>>` (None は Background) で公開し、同じ Display への更新では値を変えない。
+  gate 付きの実サービスで、旧見開きが Display のままでも新しい表示が先に選ばれること、相乗りの最優先値と購読の生存を検査する。
 - 表示単位の修正: `ai_colorize_display_unit_pages` は既存の `peek_spread_display_composition_for_anchor` を読み、
   演出 OFF の見開き相方も Display として扱う。既存の逆引き index と有効性の照合を使い、一覧走査や単位の再構築はしない。
   実描画の演出 ON / OFF、再構築回数ゼロ、相方の仕上げの投機予算回避を回帰で検査する。
@@ -1170,6 +1171,15 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
 - 実装要点 (段 E): App の `sessions_wanted` と parked 全画面の専用 query・監査 allowlist を撤去し、開閉・mount / park で共有 service と ticket を変えない。
   worker 専有の時計と固定 60 秒の定数で Condvar の期限待ちを行う。推論は成功・失敗・取消の戻りで時計を更新し、キャッシュ再利用や lease 返却では延長しない。
   ロード成功後、推論に入る前に取消された場合だけロード完了を起点にし、推論未実施のセッションも保持し続けない。旧 §4.4 ほかの wanted 規則は本節で置き換える。
+
+見開き内の待ち順 (2026-12-09、観測: 利用者の22時台の報告): 右から左の見開きで左ページが先に着色された。
+ページごとに Display 番号を配ると、後に作ったページや HashMap で後に訪れたページが先になるため、表示単位の世代と読む順の順位へ分けた。
+世代の持ち主は context 所有の `FinalCompositeCache` 内の `RefCell<AiColorizeDisplayUnitPriority>` に一つだけ置き、既存の cache と一緒に移動・破棄される。
+ジョブ公開前の個別同期と描画後の全件同期はこの持ち主を共有する。ページ送りは既存構成の読む順、縦の連結読みは描画済みの可視ページの位置で上から (同じ段はページ順) に順位を渡し、
+Display のまま残る購読の値は維持する。診断専用の持ち主は世代を取らず、記録も順序を変えない。フェード、detached の経路、推論中の処理は変更しない。
+サービスの選択は従来どおり待ち依頼 + 生きた購読の単一走査で、App の全件同期は1フレーム1回、自contextのpending/cacheだけを走査する。
+表示単位の照合はページ送りで最大2ページ、連結読みは既存の可視ページ上限内の照合・縦位置のソートだけで、全一覧やサービス全体の追加走査はしない。
+実サービスを gate した左右両方向のジョブ作成・先読みからの昇格、相乗り、世代の保持、連結読みの上からの順位と走査回数を回帰へ追加した。ビルド・実行は設計担当の runner へ引き継ぐ。
 
 AI 先読みの単位の修正 (2026-12-09): 統括と設計担当が読んだ利用者の試用 (`14c86b619`) の perf ログでは、演出 OFF の見開き・AI 前方 3 枚で
 次の次の見開きが投入されず、推論器に空き時間があった。`ai_prefetch_plan` が演出条件でページ単位の予備経路へ落ち、現在の相方が前方 1 枠を消費していた。

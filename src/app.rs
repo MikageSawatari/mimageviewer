@@ -12416,6 +12416,8 @@ impl FinalCompositeDropTracker {
 pub(crate) struct FinalCompositeCache {
     entries: std::collections::HashMap<FinalCompositeKey, FinalCompositeEntry>,
     dropped: FinalCompositeDropTracker,
+    // Travels with this context's existing cache owner, never the shared service.
+    ai_colorize_display_unit: std::cell::RefCell<sana_colorize::AiColorizeDisplayUnitPriority>,
 }
 
 impl FinalCompositeCache {

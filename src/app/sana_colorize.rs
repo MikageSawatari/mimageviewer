@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use super::*;
 use crate::ai::sana_colorize::service::{
-    Admission, AiColorizeTicket, ClosedReason, Priority, SanaColorizeService, SubscriptionPriority,
-    SuspensionReason, TicketState, Waker,
+    Admission, AiColorizeTicket, ClosedReason, DisplayPriority, Priority, SanaColorizeService,
+    SubscriptionPriority, SuspensionReason, TicketState, Waker, next_display_generation,
 };
 use crate::ai::sana_colorize::{AiColorizeResult, input::SanaInput};
 use crate::final_composite::{
@@ -15,6 +15,24 @@ use crate::final_composite::{
 };
 
 pub(super) type SanaInputHandle = Option<Arc<SanaInput>>;
+
+/// One generation for an ordered display unit, owned by its context's cache.
+#[derive(Default)]
+pub(super) struct AiColorizeDisplayUnitPriority {
+    pages: Vec<usize>,
+    generation: u64,
+}
+
+impl AiColorizeDisplayUnitPriority {
+    fn generation_for(&mut self, pages: &[usize]) -> u64 {
+        if self.pages != pages {
+            self.pages.clear();
+            self.pages.extend_from_slice(pages);
+            self.generation = next_display_generation();
+        }
+        self.generation
+    }
+}
 
 /// Called only at a finish worker boundary with perf enabled. Display is the
 /// mounted context's actual visible unit, independently of producer admission.
@@ -430,7 +448,7 @@ impl App {
         params: &crate::adjustment::AdjustParams,
         input: SanaInputSource,
         ctx: Option<&egui::Context>,
-        display: bool,
+        _display: bool,
     ) -> AiColorizeStage {
         if self.post_filter_bypassed
             || !params.colorize.is_enabled()
@@ -451,11 +469,9 @@ impl App {
             mix: params.colorize.ai_mix,
             service: Arc::clone(service),
             wait: AiColorizeWait::NonBlocking {
-                priority: service.priority_owner(if display {
-                    Priority::Display
-                } else {
-                    Priority::Background
-                }),
+                // bind_ai_colorize_wake supplies the context's generation and
+                // reading rank before this plan can publish its subscription.
+                priority: service.priority_owner(Priority::Background),
                 waker: ctx.map(|ctx| Waker {
                     context: ctx.clone(),
                     viewport: self.page_turn_destination().viewport,
@@ -569,13 +585,29 @@ impl App {
         idx: usize,
         owner: &SubscriptionPriority,
     ) -> Priority {
-        let priority = if self.ai_colorize_display_unit_pages().contains(&idx) {
+        let pages = self.ai_colorize_display_unit_pages();
+        if !owner.is_scheduling() {
+            // Diagnostic owners may update their trace, never allocate a generation.
+            let priority = if pages.contains(&idx) {
+                Priority::Display
+            } else {
+                Priority::Background
+            };
+            owner.set(priority);
+            return priority;
+        }
+        let generation = self
+            .final_composite_cache
+            .ai_colorize_display_unit
+            .borrow_mut()
+            .generation_for(&pages);
+        if let Some(rank) = pages.iter().position(|&page| page == idx) {
+            owner.set_display(DisplayPriority { generation, rank });
             Priority::Display
         } else {
+            owner.set(Priority::Background);
             Priority::Background
-        };
-        owner.set(priority);
-        priority
+        }
     }
 
     /// The input-size bit makes a missing AfterAi input an invariant violation,
@@ -653,17 +685,20 @@ impl App {
         AI_COLORIZE_PRIORITY_FULL_SCANS.with(|count| count.set(count.get() + 1));
         let started = crate::perf::is_enabled().then(Instant::now);
         let pages = self.ai_colorize_display_unit_pages();
-        let priority = |idx| {
-            if pages.contains(&idx) {
-                Priority::Display
-            } else {
-                Priority::Background
-            }
-        };
+        let generation = self
+            .final_composite_cache
+            .ai_colorize_display_unit
+            .borrow_mut()
+            .generation_for(&pages);
         let mut changed = 0_usize;
+        let mut display_owners: Vec<Vec<&SubscriptionPriority>> = vec![Vec::new(); pages.len()];
         for (key, pending) in &self.final_effect_pending {
             if let Some(owner) = &pending.ai_colorize_priority {
-                changed += usize::from(owner.set(priority(key.edit_key.idx)));
+                if let Some(rank) = pages.iter().position(|&idx| idx == key.edit_key.idx) {
+                    display_owners[rank].push(owner);
+                } else {
+                    changed += usize::from(owner.set(Priority::Background));
+                }
             }
         }
         for (key, entry) in self.final_composite_cache.iter() {
@@ -673,15 +708,26 @@ impl App {
                 ..
             } = &entry.ai_colorize
             {
-                let next = priority(key.edit_key.idx);
-                changed += usize::from(ticket.priority().set(next));
-                if next == Priority::Display {
+                let rank = pages.iter().position(|&idx| idx == key.edit_key.idx);
+                if let Some(rank) = rank {
+                    display_owners[rank].push(ticket.priority());
+                } else {
+                    changed += usize::from(ticket.priority().set(Priority::Background));
+                }
+                if rank.is_some() {
                     if display_requested_at.get().is_none() {
                         display_requested_at.set(Some(now));
                     }
                 } else {
                     display_requested_at.set(None);
                 }
+            }
+        }
+        // Publish the earliest page first, even if a woken worker selects a
+        // request before the whole layout commit returns. No second cache walk.
+        for (rank, owners) in display_owners.into_iter().enumerate() {
+            for owner in owners {
+                changed += usize::from(owner.set_display(DisplayPriority { generation, rank }));
             }
         }
         if let Some(started) = started {
@@ -857,7 +903,7 @@ impl App {
                 })
                 .unwrap_or_else(|| vec![current])
         } else {
-            let mut pages: Vec<_> = self
+            let mut drawn: Vec<_> = self
                 .fullscreen_page_layout
                 .displayed_pages()
                 .filter(|page| {
@@ -866,8 +912,21 @@ impl App {
                         .intersect(page.transform.viewport_rect)
                         .is_positive()
                 })
-                .map(|page| page.transform.page_idx)
                 .collect();
+            if self.reading_flow.is_vertical() {
+                // The layout owns the actual vertical order (which need not
+                // match item indices). A spread row breaks ties in reading order.
+                drawn.sort_by(|a, b| {
+                    a.transform
+                        .hit_rect
+                        .center()
+                        .y
+                        .total_cmp(&b.transform.hit_rect.center().y)
+                        .then_with(|| a.transform.page_idx.cmp(&b.transform.page_idx))
+                });
+            }
+            let mut pages: Vec<_> = drawn.iter().map(|page| page.transform.page_idx).collect();
+            pages.dedup();
             if !pages.contains(&current) {
                 pages.push(current);
             }

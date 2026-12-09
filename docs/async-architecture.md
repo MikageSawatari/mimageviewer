@@ -4,8 +4,10 @@
 
 App 共通の `SanaColorizeService` は `Mutex + Condvar` の投入順の 1 列と常駐 `ai-colorize-worker` 1 本を持つ。
 優先度は購読ごとの `SubscriptionPriority` が所有する。worker は次の取り出し境界で待ち依頼と生きた Weak ticket 購読を一度走査し、
-Display の購読ごとに、Display へ変わった時点のプロセス共通の単調増加番号を持つ。同じ Display への更新では番号を変えない。
-依頼ごとの生きた Display 購読の最大番号が最も新しいものを先に選び、同番号は投入順にする。Display が無ければ Background を FIFO で選ぶ。
+Display の購読は「表示単位の世代 + 単位内の読む順の順位」を持つ。context 所有の `FinalCompositeCache` 内の持ち主だけが、
+表示ページの並びが変わったときにプロセス共通の連番から世代を取得する。ジョブ作成とフレーム同期は同じ世代・順位を渡し、Display のままなら値を保つ。
+依頼ごとの生きた Display 購読のうち最優先の値を比較し、新世代を先、同世代では小さい順位を先、同値は投入順に選ぶ。
+Display が無ければ Background を FIFO で選ぶ。サービスはページ番号や画面の左右を判断しない。
 値の変更は列の移動や実行中の中断をせず、同じ queue mutex の境界で worker を起こす。
 最終合成の pending・計画・ticket・未採用の結果・entry は同じ持ち主を引き継ぐ。mounted context はレイアウト確定後にフレームごと 1 回、
 自身の pending / cache だけを表示単位へ同期し、個別ページの再利用・job 作成では対象の持ち主だけを更新する。

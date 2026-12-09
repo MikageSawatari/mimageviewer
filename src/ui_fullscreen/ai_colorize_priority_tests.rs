@@ -205,3 +205,60 @@ fn ai_colorize_spread_with_animation_keeps_both_display_owners_in_real_dispatche
         assert_one_scan_per_rendered_frame(SpreadMode::Ltr, ReadingFlow::Paged, true);
     });
 }
+
+#[test]
+fn ai_colorize_rtl_spread_real_dispatcher_scans_priorities_once_per_frame() {
+    crate::app::sana_colorize::with_ai_colorize_directml_available_for_test(|| {
+        assert_one_scan_per_rendered_frame(SpreadMode::Rtl, ReadingFlow::Paged, false);
+    });
+}
+
+#[test]
+fn ai_colorize_continuous_completed_layout_promotes_from_top_with_one_scan() {
+    crate::app::sana_colorize::with_ai_colorize_directml_available_for_test(|| {
+        let _input = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        install_fs_navigator_input_tracking(&ctx);
+        let (mut app, _services, owners) =
+            pending_app(&ctx, SpreadMode::Single, ReadingFlow::Vertical);
+        let _output = crate::test_ui::headless_paint_output(ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| ctx.root_ui(|root_ui| app.render_fullscreen_viewport(root_ui)),
+        ));
+        let pages = rendered_pages(&app);
+        assert_eq!(
+            pages,
+            vec![0, 1, 2],
+            "real continuous paint runs from top to bottom"
+        );
+        for owner in &owners {
+            owner.set(Priority::Background);
+        }
+        app.take_ai_colorize_priority_full_scans_for_test();
+        app.commit_ai_colorize_display_unit();
+        assert_eq!(app.take_ai_colorize_priority_full_scans_for_test(), 1);
+        let values: Vec<_> = pages
+            .iter()
+            .map(|&idx| owners[idx].display_priority().unwrap())
+            .collect();
+        for (rank, value) in values.iter().enumerate() {
+            assert_eq!(value.generation, values[0].generation);
+            assert_eq!(value.rank, rank);
+            if rank > 0 {
+                assert!(values[rank - 1] > *value);
+            }
+        }
+        assert_eq!(owners[3].get(), Priority::Background);
+        app.commit_ai_colorize_display_unit();
+        assert_eq!(app.take_ai_colorize_priority_full_scans_for_test(), 1);
+        for (&idx, value) in pages.iter().zip(values) {
+            assert_eq!(owners[idx].display_priority(), Some(value));
+        }
+    });
+}

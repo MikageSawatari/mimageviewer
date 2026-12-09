@@ -35,6 +35,130 @@ fn set_display(app: &mut App, idx: usize, now: Instant) {
 }
 
 #[test]
+fn ai_colorize_spread_reading_rank_survives_job_creation_and_prefetch_promotion() {
+    use crate::ai::sana_colorize::key::AiColorizeKey;
+    use crate::settings::SpreadMode;
+
+    for mode in [SpreadMode::Rtl, SpreadMode::Ltr] {
+        for prefetched in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, previous, _) = fixture(&ctx, TicketState::Waiting);
+            let (service, entered, resume) = gated_service_for_test();
+            service.set_admission(previous.admission());
+            app.sana_colorize.service.take();
+            assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
+            app.spread_mode = mode;
+            app.settings.page_turn_animation_enabled = false;
+            let params = app.settings.global_preset.clone();
+            app.adjustment_page_params.insert(1, params);
+
+            // Keep the real service occupied until both pages have subscribed.
+            let input = Arc::new(SanaInput {
+                w: 32,
+                h: 32,
+                luma: vec![231; 32 * 32],
+                digest: [231; 32],
+            });
+            let running_key = AiColorizeKey::new(
+                &input,
+                Default::default(),
+                crate::sana_colorize_addon::MODEL_ID,
+            );
+            let running = service.submit(
+                running_key,
+                input,
+                Default::default(),
+                Priority::Background,
+                None,
+            );
+            entered
+                .recv_timeout(Duration::from_secs(10))
+                .expect("running gate");
+            app.fullscreen_idx = Some(if prefetched { 2 } else { 0 });
+            app.prepare_final_demand_topologies();
+            let anchor = app.fullscreen_idx.unwrap();
+            app.spread_display_composition_for_anchor(anchor);
+            if !prefetched {
+                assert_eq!(app.ai_colorize_display_unit_pages(), vec![0, 1]);
+            }
+            let mut pages = Vec::new();
+            // Job creation uses reading order. Prefetch intentionally publishes
+            // backwards, so neither insertion nor HashMap iteration can decide.
+            for idx in if prefetched { [1, 0] } else { [0, 1] } {
+                let (key, source, size, plan, stages) =
+                    app.final_prepare_plan_from_resident(idx).unwrap();
+                let AiColorizeStage::Run { tags, .. } = &plan.ai_colorize else {
+                    panic!("Sana enabled");
+                };
+                let sana_key = AiColorizeKey::new(
+                    &SanaInput::from_edit_result(&source),
+                    *tags,
+                    crate::sana_colorize_addon::MODEL_ID,
+                );
+                assert!(
+                    app.spawn_final_effect_job(&ctx, key, source, size, plan, true, false, stages)
+                );
+                let owner = pending_priority(&app, key).clone();
+                receive_finish(&mut app, key);
+                let FinalEffectState::CpuReady(FinalEffectReady::Legacy(
+                    FinalCompositeResult::Ready {
+                        ai_colorize: AiColorizeOutcome::Pending { ticket, .. },
+                        ..
+                    },
+                )) = &app.final_effect_pending[&key].state
+                else {
+                    panic!("real producer must return a live subscription");
+                };
+                pages.push((idx, owner, ticket.clone(), sana_key));
+            }
+            if prefetched {
+                assert!(
+                    pages
+                        .iter()
+                        .all(|(_, owner, _, _)| owner.get() == Priority::Background)
+                );
+                app.poll_final_effects(&ctx);
+                app.fullscreen_idx = Some(0);
+                app.prepare_final_demand_topologies();
+                app.spread_display_composition_for_anchor(0);
+                assert_eq!(app.ai_colorize_display_unit_pages(), vec![0, 1]);
+                app.take_ai_colorize_priority_full_scans_for_test();
+                app.commit_ai_colorize_display_unit();
+                assert_eq!(app.take_ai_colorize_priority_full_scans_for_test(), 1);
+            }
+            pages.sort_by_key(|(idx, _, _, _)| *idx);
+            let first = pages[0].1.display_priority().unwrap();
+            let second = pages[1].1.display_priority().unwrap();
+            assert_eq!(
+                first.generation, second.generation,
+                "mode={mode:?}, prefetched={prefetched}"
+            );
+            assert_eq!((first.rank, second.rank), (0, 1));
+            // Reuse/another frame keeps the exact scheduling values.
+            app.commit_ai_colorize_display_unit();
+            assert_eq!(pages[0].1.display_priority(), Some(first));
+            assert_eq!(pages[1].1.display_priority(), Some(second));
+            resume.send(()).unwrap();
+            assert!(matches!(
+                running.wait_blocking(&AtomicBool::new(false)),
+                Ok(TicketState::Ready(_))
+            ));
+            for (_, _, ticket, sana_key) in &pages {
+                entered
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("page gate");
+                assert_eq!(service.active_key_for_test(), Some(*sana_key));
+                resume.send(()).unwrap();
+                assert!(matches!(
+                    ticket.wait_blocking(&AtomicBool::new(false)),
+                    Ok(TicketState::Ready(_))
+                ));
+            }
+        }
+    }
+}
+
+#[test]
 fn ai_colorize_pending_adoption_keeps_gated_pick_order_identical_with_perf_on_or_off() {
     use crate::ai::sana_colorize::key::AiColorizeKey;
 
@@ -399,11 +523,22 @@ fn ai_colorize_mounted_reconcile_preserves_sibling_cache_and_subscription_owner(
             .insert(0, owner.settings.global_preset.clone());
     });
     let started = Instant::now();
-    let (b_key, b_pixels, b_texture, b_count) = app
+    let (b_key, b_pixels, b_texture, b_count, b_generation) = app
         .with_owner_viewer_context(sibling, |owner| {
             let (key, pixels, texture) = install_pending(owner, &ctx, b_ticket, true, 180);
             owner.reconcile_ai_colorize_priorities_at(started);
-            (key, pixels, texture, owner.final_composite_cache.len())
+            let generation = owner
+                .final_composite_cache
+                .ai_colorize_display_unit
+                .borrow()
+                .generation;
+            (
+                key,
+                pixels,
+                texture,
+                owner.final_composite_cache.len(),
+                generation,
+            )
         })
         .unwrap();
     assert_eq!(b_owner.get(), Priority::Display);
@@ -417,6 +552,10 @@ fn ai_colorize_mounted_reconcile_preserves_sibling_cache_and_subscription_owner(
     app.with_viewer_context_ref(sibling, |context| {
         let cache = &context.texture_caches().final_composite_cache;
         assert_eq!(cache.len(), b_count);
+        assert_eq!(
+            cache.ai_colorize_display_unit.borrow().generation,
+            b_generation
+        );
         let entry = &cache[&b_key];
         assert!(Arc::ptr_eq(&entry.pixels, &b_pixels));
         assert_eq!(entry.texture.id(), b_texture);
