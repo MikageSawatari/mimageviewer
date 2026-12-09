@@ -6,6 +6,8 @@
 `-p mimageviewer` と `--workspace` で署名が変わらないよう、`App::on_exit` を
 引数なしに統一し、native の glow / wgpu 呼び出し元も揃える。終了時の GL context は
 workspace 内で使っていない。設計は [test-speed-report.md](../../docs/test-speed-report.md)。
+`Error` も `#[non_exhaustive]` にし、crate 外では glow の有無で増減する variant を
+ワイルドカード腕で扱えるようにする（feature 統合の有無による到達不能腕の警告も避ける）。
 
 ## §1.919: Native input timestamp lifetime and pass clock (2026-11-27)
 
