@@ -63,6 +63,7 @@
         <a href="image-combine.html">画像の結合</a>
         <a href="clipboard-capture.html">クリップボード取り込み</a>
         <a href="browser-integration.html">ブラウザ連携</a>
+        <a href="ref-board.html">付箋ボード</a>
         <a href="metadata-transfer.html">メタ情報の移行</a>
         <a href="external-tools.html">外部ツール連携</a>
         <a href="tags.html">タグ機能</a>
@@ -880,6 +881,28 @@
         </tbody>
       </table>
     </div>
+
+    <h2 id="ref-board">付箋ボード</h2>
+    <p>デスクトップに置いた付箋の上で使う操作です。「動かせる」状態で、クリックして前面にした付箋に効きます。付箋の中の操作は固定で、操作カスタマイズでは変更できません。一覧・画像フルスクリーンの「付箋にする」には、操作カスタマイズでキーを割り当てられます（既定のキーはありません）。</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>キー / 操作</th><th>動作</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>左ドラッグ / 辺・角のドラッグ</td><td>移動 / 縦横比を保って拡大・縮小</td></tr>
+          <tr><td>ホイール / <kbd>Ctrl</kbd>+ホイール</td><td>拡大・縮小 / 不透明度</td></tr>
+          <tr><td>中クリック</td><td>表示倍率と不透明度を 100% に戻す</td></tr>
+          <tr><td>矢印 / <kbd>Shift</kbd>+矢印</td><td>1 ピクセル / 10 ピクセル移動</td></tr>
+          <tr><td><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> / <kbd>4</kbd></td><td>左へ回転 / 右へ回転 / 左右反転 / 上下反転</td></tr>
+          <tr><td><kbd>C</kbd></td><td>切り抜き（<kbd>Enter</kbd> で確定、<kbd>Esc</kbd> で取り消し）</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+辺・角のドラッグ</td><td>その辺から切り抜き（ボタンを離すと確定、ドラッグ中の <kbd>Esc</kbd> で取り消し）</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd></td><td>見えている範囲をコピー / クリップボードの画像を付箋にする</td></tr>
+          <tr><td><kbd>Delete</kbd></td><td>付箋をボードから外す（確認なし）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>mImageViewer が前面にないときにも効くホットキー（メニュー、付箋を出す / 隠す、範囲を取り込む、見るだけ / 動かせる、前 / 次のボード）は、操作カスタマイズではなく「設定」→「付箋ボードの設定…」で割り当てます。詳しくは<a href="ref-board.html">付箋ボード</a>をご覧ください。</p>
 
     <div class="box info">
       <span class="box-icon">ℹ️</span>

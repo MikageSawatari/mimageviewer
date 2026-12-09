@@ -296,6 +296,7 @@ pub(super) fn stage1_key_error(key: &str, reason: &str) -> String {
     }
 }
 no_choices!(
+    crate::ref_board::hotkey_preferences::RefBoardHotkeys,
     FullscreenChromeSuppression,
     FullscreenSpecifiedScale,
     GridDisplayOrder,
@@ -994,6 +995,7 @@ pub(super) fn stage1_absolute_paths(
             "clipboard_capture_output_dir",
             &settings.clipboard_capture_output_dir,
         ),
+        ("ref_board_history_dir", &settings.ref_board_history_dir),
     ] {
         if changes.contains_key(key) && path.as_ref().is_some_and(|p| !absolute(p)) {
             return Err(format!("{key}: 絶対パスを指定してください"));
@@ -1109,6 +1111,125 @@ fn external_tool_lines(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn board_history_mcp_updates_use_the_common_preferences_merge_and_keep_path_local_to_transfer()
+    {
+        let mut settings = default_settings();
+        assert!(settings.ref_board_history_enabled);
+        let directory = std::env::temp_dir().join("miv-board-history-mcp");
+        let changes = Map::from_iter([
+            ("ref_board_history_enabled".into(), json!(false)),
+            ("ref_board_history_dir".into(), json!(directory)),
+        ]);
+        let candidate = stage1_validate(&settings, &changes).unwrap();
+        assert!(!candidate.ref_board_history_enabled);
+        assert_eq!(candidate.ref_board_history_dir, Some(directory));
+        assert!(
+            stage1_validate(
+                &settings,
+                &change("ref_board_history_dir", json!("relative/path"))
+            )
+            .is_err()
+        );
+        let exported = export_preferences(&candidate).unwrap();
+        let wire: Value = serde_json::from_str(&exported.json).unwrap();
+        assert_eq!(wire["preferences"]["ref_board_history_enabled"], false);
+        assert!(wire["preferences"].get("ref_board_history_dir").is_none());
+        parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut settings);
+        assert!(!settings.ref_board_history_enabled);
+        assert!(settings.ref_board_history_dir.is_none());
+    }
+    #[test]
+    fn ref_board_hotkeys_stage1_normalizes_legacy_without_relaxing_new_entries() {
+        let settings = default_settings();
+        let legacy = json!({"menu":"Ctrl+Shift+Alt+Z", "toggle_display":"none", "toggle_mode":"F13", "next_board":"F14", "previous_board":"none"});
+        let expected: crate::ref_board::hotkey_preferences::RefBoardHotkeys =
+            serde_json::from_value(legacy.clone()).unwrap();
+        let candidate = stage1_validate(&settings, &change("ref_board_hotkeys", legacy)).unwrap();
+        assert_eq!(candidate.ref_board_hotkeys, expected);
+        let canonical = serde_json::to_value(expected).unwrap();
+        for malformed in [
+            {
+                let mut raw = canonical.clone();
+                raw.as_object_mut().unwrap().remove("capture_region");
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"] = json!({"key":"F13"});
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"] = json!({"enabled":true});
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"]["enabled"] = json!("true");
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"]["key"] = json!("F12");
+                raw
+            },
+            json!({"menu":"F12", "toggle_display":"none", "toggle_mode":"none", "next_board":"none", "previous_board":"none"}),
+        ] {
+            assert!(stage1_validate(&settings, &change("ref_board_hotkeys", malformed)).is_err());
+        }
+    }
+
+    #[test]
+    fn ref_board_hotkeys_stage1_accepts_valid_values_and_rejects_invalid_values() {
+        let settings = default_settings();
+        let mut hotkeys = serde_json::to_value(&settings.ref_board_hotkeys).unwrap();
+        // Duplicates are allowed: there is deliberately no conflict detection.
+        for operation in [
+            "menu",
+            "toggle_display",
+            "toggle_mode",
+            "next_board",
+            "previous_board",
+        ] {
+            hotkeys[operation] = json!({"enabled":true, "key":"Ctrl+Shift+Alt+Z"});
+        }
+        let candidate =
+            stage1_validate(&settings, &change("ref_board_hotkeys", hotkeys.clone())).unwrap();
+        assert_eq!(
+            serde_json::to_value(candidate.ref_board_hotkeys).unwrap(),
+            hotkeys
+        );
+        for invalid in [
+            json!("A"),
+            json!("F12"),
+            json!("Ctrl+F12"),
+            json!("Ctrl+Unknown"),
+            json!(null),
+            json!(42),
+        ] {
+            for operation in [
+                "menu",
+                "toggle_display",
+                "toggle_mode",
+                "next_board",
+                "previous_board",
+            ] {
+                let mut invalid_hotkeys = hotkeys.clone();
+                invalid_hotkeys[operation]["key"] = invalid.clone();
+                assert!(
+                    stage1_validate(&settings, &change("ref_board_hotkeys", invalid_hotkeys))
+                        .is_err()
+                );
+            }
+        }
+        let mut incomplete = hotkeys;
+        incomplete.as_object_mut().unwrap().remove("menu");
+        assert!(stage1_validate(&settings, &change("ref_board_hotkeys", incomplete)).is_err());
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -1185,9 +1306,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 190); // §1.1006 adds the top-bar name display preference; §1.1023 adds advance to the next folder or book.
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 66);
-        assert_eq!(rows.len(), 249); // §1.1006 and §1.1023 each add one Preferences row.
+        assert_eq!(export.len(), 193); // §1.975 history and note border switches (history path is local); §1.1006 top-bar name display; §1.1023 advance to the next folder or book.
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 67);
+        assert_eq!(rows.len(), 253); // §1.975 switch, standalone board directory and note border; §1.1006 and §1.1023 each add one Preferences row.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1207,7 +1328,12 @@ mod tests {
         let index = include_str!("../ui_dialogs/preferences/search_index.rs");
         for (key, anchor) in STAGE1_MARKED_ANCHORS {
             assert!(keys.contains(key), "{key}");
-            assert!(index.contains(&format!("\"{anchor}\"")), "{key}: {anchor}");
+            let owner = if *key == "ref_board_history_dir" {
+                include_str!("../ui_dialogs/ref_board_settings.rs")
+            } else {
+                index
+            };
+            assert!(owner.contains(&format!("\"{anchor}\"")), "{key}: {anchor}");
         }
         // Marked anchors name real Preferences widgets/search entries. The
         // flipbook modal has no such widgets; its manual section lives in Grid.
@@ -2036,6 +2162,11 @@ mod tests {
                 .map(|choice| choice.value)
                 .collect::<Vec<_>>();
             match row.key.as_str() {
+                "ref_board_hotkeys" => {
+                    let mut hotkeys = settings.ref_board_hotkeys.clone();
+                    hotkeys.menu.set(crate::ref_board::hotkey::Hotkey::None);
+                    alternatives.push(json!(hotkeys));
+                }
                 "ai_backend" => alternatives.push(json!("directml")),
                 "auto_tag_threshold_general"
                 | "auto_tag_threshold_character"

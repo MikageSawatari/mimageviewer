@@ -27,7 +27,7 @@ use windows::{
 };
 
 const SHUTDOWN: u32 = WM_APP + 0x32b;
-const IMAGE_LIMIT: usize = 256 * 1024 * 1024;
+const IMAGE_LIMIT: usize = data::MAX_IMAGE_BYTES;
 const SMALL_LIMIT: usize = 64 * 1024;
 struct Sta;
 impl Sta {
@@ -218,14 +218,10 @@ impl Drop for ClipboardGuard {
 }
 fn copy_format(id: u32, limit: usize) -> Result<Vec<u8>, String> {
     let handle =
-        unsafe { GetClipboardData(id) }.map_err(|e| format!("GetClipboardData({id}): {e}"))?;
+        unsafe { GetClipboardData(id) }.map_err(|e| format!("GetClipboardData({id}): {e:?}"))?;
     let global = HGLOBAL(handle.0);
     let size = unsafe { GlobalSize(global) };
-    if size == 0 || size > limit {
-        return Err(format!(
-            "クリップボードのデータが空か、上限を超えています ({size} バイト)"
-        ));
-    }
+    validate_format_size(size, limit)?;
     let ptr = unsafe { GlobalLock(global) };
     if ptr.is_null() {
         return Err(format!("GlobalLock: {}", std::io::Error::last_os_error()));
@@ -233,6 +229,15 @@ fn copy_format(id: u32, limit: usize) -> Result<Vec<u8>, String> {
     let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), size) }.to_vec();
     let _ = unsafe { GlobalUnlock(global) };
     Ok(bytes)
+}
+
+fn validate_format_size(size: usize, limit: usize) -> Result<(), String> {
+    if size == 0 || size > limit {
+        return Err(format!(
+            "クリップボードのデータが空か、上限を超えています ({size} バイト)"
+        ));
+    }
+    Ok(())
 }
 fn format_id(entries: &[(u32, String)], name: &str) -> Option<u32> {
     entries
@@ -316,17 +321,62 @@ pub(super) fn read_manual(kind: data::ClipboardKind) -> Result<data::RawClipboar
     let _sta = Sta::new()?;
     for attempt in 0..=4 {
         match read_clipboard(ClipboardReadIntent::Manual(kind)) {
-            Ok(observation) => {
-                return match observation.data? {
-                    ObservedContent::Read(_, raw) => Ok(raw),
-                    ObservedContent::Skipped => Err("取り込める画像がありません".into()),
-                };
-            }
+            Ok(observation) => return observation_raw(observation),
             Err(error) if attempt == 4 => return Err(error),
             Err(_) => std::thread::sleep(Duration::from_millis([25, 50, 100, 250][attempt])),
         }
     }
     unreachable!()
+}
+
+/// One bounded open for callers already running on an initialized STA. Unlike
+/// the manual capture worker, this path does not initialize COM or wait/retry.
+/// Manual classification keeps files ahead of images and bypasses monitor-only
+/// exclusions; a clipboard without a selected image returns an error.
+pub(crate) fn read_image_once() -> Result<data::RawClipboardData, String> {
+    read_image_once_with(|| read_clipboard(ClipboardReadIntent::Manual(data::ClipboardKind::Image)))
+}
+
+/// Board worker only: preserve the one-shot read and release all native guards
+/// in the same STA. Never use read_manual's retry/sleep path here.
+pub(crate) fn read_board_image_once() -> Result<data::RawClipboardData, String> {
+    let _sta = Sta::new()?;
+    read_image_once()
+}
+
+fn observation_raw(observation: Observation) -> Result<data::RawClipboardData, String> {
+    match observation.data? {
+        ObservedContent::Read(_, raw) => Ok(raw),
+        ObservedContent::Skipped => Err("取り込める画像がありません".into()),
+    }
+}
+
+fn read_image_once_with(
+    read: impl FnOnce() -> Result<Observation, String>,
+) -> Result<data::RawClipboardData, String> {
+    let raw = observation_raw(read()?)?;
+    if raw.png.is_none() && raw.dib_v5.is_none() && raw.dib.is_none() {
+        return Err("クリップボードに画像がありません".into());
+    }
+    Ok(raw)
+}
+
+fn copy_image_formats(
+    entries: &[(u32, String)],
+    mut copy: impl FnMut(u32, usize) -> Result<Vec<u8>, String>,
+) -> Result<data::RawClipboardData, String> {
+    let mut raw = data::RawClipboardData::default();
+    for (name, target) in [
+        ("PNG", &mut raw.png),
+        ("CF_DIBV5", &mut raw.dib_v5),
+        ("CF_DIB", &mut raw.dib),
+    ] {
+        if let Some(id) = format_id(entries, name) {
+            *target = Some(copy(id, IMAGE_LIMIT)?);
+            break;
+        }
+    }
+    Ok(raw)
 }
 
 // The rejected observation uses the same sequence fence as an opened read.
@@ -425,7 +475,7 @@ fn requested_payload(
 fn read_clipboard(intent: ClipboardReadIntent<'_>) -> Result<Observation, String> {
     #[cfg(feature = "test-script")]
     super::diagnostics::reader_open_attempt();
-    unsafe { OpenClipboard(None) }.map_err(|e| format!("OpenClipboard: {e}"))?;
+    unsafe { OpenClipboard(None) }.map_err(|e| format!("OpenClipboard: {e:?}"))?;
     let guard = ClipboardGuard;
     let before = unsafe { GetClipboardSequenceNumber() };
     let mut origin_warnings = Vec::new();
@@ -480,16 +530,7 @@ fn read_clipboard(intent: ClipboardReadIntent<'_>) -> Result<Observation, String
         let kind = requested_payload(&formats, &intent);
         if kind == data::ClipboardKind::Image {
             // Copy only bounded bytes. Interpretation, URL parsing and decoding follow CloseClipboard.
-            for (name, target) in [
-                ("PNG", &mut raw.png),
-                ("CF_DIBV5", &mut raw.dib_v5),
-                ("CF_DIB", &mut raw.dib),
-            ] {
-                if let Some(id) = format_id(&entries, name) {
-                    *target = Some(copy_format(id, IMAGE_LIMIT)?);
-                    break;
-                }
-            }
+            raw = copy_image_formats(&entries, copy_format)?;
             for (name, target) in [
                 ("UniformResourceLocatorW", &mut raw.uri_w),
                 ("Chromium internal source URL", &mut raw.chromium_source),
@@ -1118,15 +1159,22 @@ mod tests {
     fn raw_payload_owner_preserves_manual_exclusion_bypass_and_automatic_image_precedence() {
         let mut request = read_request(11);
         Arc::make_mut(&mut request.snapshot).config.html = true;
-        for names in [
-            vec!["PNG", "ExcludeClipboardContentFromMonitorProcessing"],
-            vec!["PNG", "Object Descriptor"],
-            vec!["PNG", data::ORIGIN_FORMAT_NAME],
+        for (names, history_allowed, own_marker) in [
+            (
+                vec!["PNG", "ExcludeClipboardContentFromMonitorProcessing"],
+                None,
+                false,
+            ),
+            (vec!["PNG", "Clipboard Viewer Ignore"], None, false),
+            (vec!["PNG", "Object Descriptor"], None, false),
+            (vec!["PNG", "PowerPoint 12.0 Internal Shapes"], None, false),
+            (vec!["PNG", data::ORIGIN_FORMAT_NAME], None, true),
+            (vec!["PNG"], Some(false), false),
         ] {
             let formats = data::ClipboardFormats {
                 names: names.into_iter().map(str::to_owned).collect(),
-                own_marker: true,
-                history_allowed: Some(false),
+                own_marker,
+                history_allowed,
             };
             assert_eq!(
                 requested_payload(&formats, &ClipboardReadIntent::Automatic(&request)),
@@ -1176,6 +1224,120 @@ mod tests {
             ),
             data::ClipboardKind::Html
         );
+    }
+
+    #[test]
+    fn one_shot_image_read_calls_reader_once_and_reports_open_or_payload_errors() {
+        let attempts = std::cell::Cell::new(0);
+        let error = read_image_once_with(|| {
+            attempts.set(attempts.get() + 1);
+            Err("OpenClipboard: busy".into())
+        })
+        .unwrap_err();
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(error, "OpenClipboard: busy");
+
+        let error = read_image_once_with(|| {
+            attempts.set(attempts.get() + 1);
+            Ok(Observation {
+                before: 11,
+                after: 11,
+                observed_at: Instant::now(),
+                data: Err("over budget".into()),
+            })
+        })
+        .unwrap_err();
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(error, "over budget");
+    }
+
+    #[test]
+    fn one_shot_image_read_preserves_files_first_and_rejects_nonimage_payloads() {
+        for names in [
+            vec!["CF_HDROP", "PNG"],
+            vec!["FileGroupDescriptorW", "CF_DIBV5"],
+            vec!["Shell IDList Array", "CF_DIB"],
+            vec!["HTML Format"],
+            vec!["CF_UNICODETEXT"],
+        ] {
+            let formats = data::ClipboardFormats {
+                names: names.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            };
+            assert_eq!(
+                requested_payload(
+                    &formats,
+                    &ClipboardReadIntent::Manual(data::ClipboardKind::Image)
+                ),
+                data::ClipboardKind::Other
+            );
+            let observation = Observation {
+                before: 11,
+                after: 11,
+                observed_at: Instant::now(),
+                data: Ok(ObservedContent::Read(
+                    formats,
+                    data::RawClipboardData::default(),
+                )),
+            };
+            assert!(
+                read_image_once_with(|| Ok(observation))
+                    .unwrap_err()
+                    .contains("画像がありません")
+            );
+        }
+        let raw = read_image_once_with(|| {
+            Ok(Observation {
+                before: 11,
+                after: 11,
+                observed_at: Instant::now(),
+                data: Ok(ObservedContent::Read(
+                    data::ClipboardFormats::default(),
+                    data::RawClipboardData {
+                        dib: Some(vec![8]),
+                        ..Default::default()
+                    },
+                )),
+            })
+        })
+        .unwrap();
+        assert_eq!(raw.dib, Some(vec![8]));
+    }
+
+    #[test]
+    fn image_payload_copy_is_bounded_preferred_and_never_falls_back_on_error() {
+        let formats = [
+            (8, "CF_DIB".into()),
+            (17, "CF_DIBV5".into()),
+            (100, "pNg".into()),
+        ];
+        for (entries, expected) in [(&formats[..], 100), (&formats[..2], 17), (&formats[..1], 8)] {
+            let mut copied = Vec::new();
+            let raw = copy_image_formats(entries, |id, limit| {
+                assert_eq!(limit, data::MAX_IMAGE_BYTES);
+                copied.push(id);
+                Ok(vec![id as u8])
+            })
+            .unwrap();
+            assert_eq!(copied, [expected]);
+            assert_eq!(raw.png.is_some(), expected == 100);
+            assert_eq!(raw.dib_v5.is_some(), expected == 17);
+            assert_eq!(raw.dib.is_some(), expected == 8);
+
+            let mut copied = Vec::new();
+            assert_eq!(
+                copy_image_formats(entries, |id, _| {
+                    copied.push(id);
+                    Err("bad preferred format".into())
+                })
+                .unwrap_err(),
+                "bad preferred format"
+            );
+            assert_eq!(copied, [expected]);
+        }
+        assert!(validate_format_size(0, IMAGE_LIMIT).is_err());
+        assert!(validate_format_size(IMAGE_LIMIT, IMAGE_LIMIT).is_ok());
+        assert!(validate_format_size(IMAGE_LIMIT + 1, IMAGE_LIMIT).is_err());
     }
 
     #[test]

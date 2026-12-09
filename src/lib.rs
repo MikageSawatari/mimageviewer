@@ -331,6 +331,7 @@ pub mod fts_writer_dispatcher;
 pub mod gamepad;
 pub mod global_search;
 mod global_search_ui;
+pub(crate) mod ref_board;
 pub use global_search_ui::{
     draw_everything_progress_snapshot_fixture,
     draw_everything_search_disabled_menu_snapshot_fixture, draw_everything_search_snapshot_fixture,
@@ -571,6 +572,11 @@ pub use ui_dialogs::preferences::draw_favorite_view_state_settings_snapshot_fixt
 pub use ui_dialogs::preferences::draw_video_bar_visibility_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_video_thumbnail_indicator_settings_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_dialogs::ref_board_settings::{
+    draw_ref_board_hotkeys_registration_result_snapshot_fixture,
+    draw_ref_board_hotkeys_snapshot_fixture,
+};
 mod edit_preview;
 mod ui_erase;
 mod ui_folder_pane;
@@ -2269,6 +2275,17 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let diagnostic_checkpoint = session.diagnostics.publisher();
     let mut depth_export_owner = depth_export::DepthExportProcessOwner::default();
     let depth_export_workers = depth_export_owner.client();
+    let mut ref_board_owner = ref_board::service::RefBoardProcessOwner::start(
+        saved.ref_board_hotkeys.resolved(),
+        ref_board::preferences::RefBoardPreferences::from_settings(&saved).history(),
+        saved.ref_board_border_enabled,
+        Some(raw::RawDecodeContext::new(
+            Arc::clone(&raw_develop_executor),
+            saved.raw_brightness,
+        )),
+        saved.notification_duration,
+    );
+    let ref_board_service = ref_board_owner.client();
     #[cfg(test)]
     crate::test_gpu_group::assert_gpu_test_group();
     let run_result = eframe::run_native(
@@ -2348,6 +2365,8 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 )
             });
             app.depth_export_workers = Some(depth_export_workers);
+            ref_board_service.set_repaint_context(cc.egui_ctx.clone());
+            app.ref_board_service = ref_board_service;
             #[cfg(windows)]
             if native_input_listener_result.is_err() {
                 app.show_feedback_toast("ウィンドウの入力を開始できませんでした".to_owned());
@@ -2534,6 +2553,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             // Reap cancelled exports before any other potentially long shutdown drain.
             // The same outer cleanup covers normal close and run_native errors.
             depth_export_owner.shutdown_and_join();
+            ref_board_owner.shutdown_and_join();
             // Stop public admission before named-pipe workers, then close the only Remote collection
             // producer before joining the actor. The App normally completed its drain in on_exit; this
             // outer fallback also covers creator failure/panic and is deliberately idempotent.

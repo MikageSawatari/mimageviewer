@@ -967,6 +967,7 @@ impl crate::app::App {
                 ContextMenuSurface::Grid,
                 MenuCommand::CopyEditedImageToClipboard,
             ),
+            GridRefBoardPlaceImage => (ContextMenuSurface::Grid, MenuCommand::RefBoardPlaceImage),
             FsCopyFiles => (ContextMenuSurface::Fullscreen, MenuCommand::CopyFiles),
             FsCopyPath => (ContextMenuSurface::Fullscreen, MenuCommand::CopyPath),
             FsCopyFileName => (ContextMenuSurface::Fullscreen, MenuCommand::CopyFileName),
@@ -978,9 +979,16 @@ impl crate::app::App {
                 ContextMenuSurface::Fullscreen,
                 MenuCommand::CopyEditedImageToClipboard,
             ),
+            FsRefBoardPlaceImage => (
+                ContextMenuSurface::Fullscreen,
+                MenuCommand::RefBoardPlaceImage,
+            ),
             _ => return false,
         };
         if !self.grid_item_input_allowed() {
+            return false;
+        }
+        if action == FsRefBoardPlaceImage && !self.ref_board_image_key_target_available() {
             return false;
         }
         let idx = match surface {
@@ -1077,6 +1085,29 @@ impl crate::app::App {
                 self.execute_copy_key_action(ctx, action);
             }
         }
+        let action = if fullscreen {
+            FsRefBoardPlaceImage
+        } else {
+            GridRefBoardPlaceImage
+        };
+        if (!fullscreen || self.ref_board_image_key_target_available())
+            && self.keymap.consume_action_no_repeat(ctx, action)
+        {
+            self.execute_copy_key_action(ctx, action);
+        }
+    }
+
+    fn ref_board_image_key_target_available(&self) -> bool {
+        self.page_overview.session().is_none()
+            && self
+                .fullscreen_idx
+                .and_then(|idx| self.items.get(idx))
+                .is_some_and(|item| {
+                    matches!(
+                        item,
+                        GridItem::Image(_) | GridItem::ZipImage { .. } | GridItem::PdfPage { .. }
+                    )
+                })
     }
     pub(crate) fn capture_grid_context_menu_owner(&self, index: usize) -> GridContextMenuOwner {
         GridContextMenuOwner {
@@ -2346,6 +2377,15 @@ impl crate::app::App {
                 }
                 None
             }
+            MenuCommand::RefBoardPlaceImage => {
+                if let Some(idx) = target.item_index {
+                    self.request_ref_board_place(
+                        idx,
+                        target.surface == ContextMenuSurface::Fullscreen,
+                    );
+                }
+                None
+            }
             MenuCommand::CopyEditBundle => {
                 if let Some(idx) = target.item_index {
                     self.copy_page_edit_bundle(idx);
@@ -3049,12 +3089,12 @@ static CLIPBOARD_WRITE_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 次世代の seq を発行する。発行値が最新 (= CLIPBOARD_SEQ の現在値) かをチェックするには
 /// `CLIPBOARD_SEQ.load()` と比較する。
-fn bump_clipboard_seq() -> u64 {
+pub(crate) fn bump_clipboard_seq() -> u64 {
     CLIPBOARD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 /// `my_seq` がまだ最新なら true。古ければ false — 書き込みをスキップすべき合図。
-fn clipboard_seq_is_latest(my_seq: u64) -> bool {
+pub(crate) fn clipboard_seq_is_latest(my_seq: u64) -> bool {
     CLIPBOARD_SEQ.load(std::sync::atomic::Ordering::Relaxed) == my_seq
 }
 
@@ -3277,7 +3317,7 @@ pub fn copy_rgba_image_to_clipboard_async_seq(width: u32, height: u32, rgba: Vec
 /// 重い `to_rgba8` + ピクセル並べ替えは lock 外のローカルバッファで完結させ、
 /// mutex を握るのは OS クリップボード API 呼び出し区間に絞って他の writer を
 /// 不要に待たせない。
-fn set_image_to_clipboard(img: &image::DynamicImage, my_seq: u64) {
+pub(crate) fn set_image_to_clipboard(img: &image::DynamicImage, my_seq: u64) {
     let rgba = img.to_rgba8();
     let width = rgba.width();
     let height = rgba.height();
@@ -4853,6 +4893,10 @@ mod copy_action_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ref_board_key_tests.rs"]
+mod ref_board_key_tests;
 
 #[cfg(test)]
 mod raw_clipboard_tests {

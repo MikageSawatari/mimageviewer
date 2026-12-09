@@ -453,8 +453,7 @@ impl Materializer {
     pub fn session(&self) -> MaterializeSession {
         MaterializeSession {
             inner: Arc::clone(&self.inner),
-            databases: None,
-            raw: self.raw.clone(),
+            renderer: EditRenderer::new(self.raw.clone()),
         }
     }
 
@@ -522,6 +521,12 @@ impl EditDatabases {
 
 pub struct MaterializeSession {
     inner: Arc<MaterializerInner>,
+    renderer: EditRenderer,
+}
+
+/// Worker-only edit loading and pixel rendering, independent of temporary files,
+/// materializer generations, caches, and external-process launch ownership.
+pub(crate) struct EditRenderer {
     databases: Option<EditDatabases>,
     raw: Option<crate::raw::RawDecodeContext>,
 }
@@ -589,20 +594,10 @@ impl MaterializeSession {
         check_current(&self.inner, cancel, generation)?;
 
         let loaded_edits = if request.policy == MaterializePolicy::TempEdited {
-            match request.page_edits.as_ref() {
-                Some(MaterializePageEdits::Single(context)) => {
-                    Some(LoadedMaterializePageEdits::Single(
-                        self.load_page_edits(context, cancel, generation)?,
-                    ))
-                }
-                Some(MaterializePageEdits::Spread { left, right }) => {
-                    Some(LoadedMaterializePageEdits::Spread {
-                        left: self.load_page_edits(left, cancel, generation)?,
-                        right: self.load_page_edits(right, cancel, generation)?,
-                    })
-                }
-                None => None,
-            }
+            self.renderer
+                .load_edits(request.page_edits.as_ref(), cancel, &|| {
+                    check_current(&self.inner, cancel, generation)
+                })?
         } else {
             None
         };
@@ -624,22 +619,7 @@ impl MaterializeSession {
         // 常に miss させる** (`lookup_reusable` が `modified_ns.is_some()` を要求する)。
         // 左右 2 source の stamp を単一 source 用 cache key へ不完全に畳まず、見開きは
         // 当面つねに worker で decode・合成し直す。
-        let epub_read = if let MaterializeSource::PdfPage { pdf_path, .. } = &request.source {
-            if pdf_path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("epub"))
-            {
-                Some(
-                    crate::pdf_loader::resolve_read_target(pdf_path)
-                        .map_err(|error| format!("EPUB を読み取れません: {error:?}"))?,
-                )
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let epub_read = resolve_epub_read_target(&request.source)?;
         let source_stamp = if let Some(read) = epub_read.as_ref() {
             generation_file_stamp(read)?
         } else {
@@ -707,18 +687,12 @@ impl MaterializeSession {
                             ai_results: Vec::new(),
                         }
                     } else {
-                        let raw = self.raw.as_ref().map(|raw| {
-                            crate::raw::RawDecodeContext::new(
-                                Arc::clone(&raw.executor),
-                                request.raw_brightness,
-                            )
-                        });
-                        render_materialize_source(
+                        self.renderer.render_loaded(
                             &request.source,
                             loaded_edits.as_ref(),
                             pdf_render_long_edge,
+                            request.raw_brightness,
                             cancel,
-                            raw.as_ref(),
                             epub_read.as_ref(),
                         )?
                     };
@@ -748,17 +722,118 @@ impl MaterializeSession {
         Ok(prepared)
     }
 
+    #[cfg(test)]
     fn load_page_edits(
         &mut self,
         context: &PageEditContext,
         cancel: &Arc<AtomicBool>,
         generation: u64,
     ) -> Result<LoadedPageEdits, String> {
-        check_current(&self.inner, cancel, generation)?;
+        self.renderer.load_page_edits(context, cancel, &|| {
+            check_current(&self.inner, cancel, generation)
+        })
+    }
+}
+
+impl EditRenderer {
+    pub(crate) fn new(raw: Option<crate::raw::RawDecodeContext>) -> Self {
+        Self {
+            databases: None,
+            raw,
+        }
+    }
+
+    /// Load saved edits and render pixels on the calling worker. The caller owns
+    /// cancellation/supersession policy; its error is propagated without changes.
+    /// Video frames are rejected by the image decode path. No clipboard matte
+    /// or temporary-file encoding is applied here.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render(
+        &mut self,
+        source: &MaterializeSource,
+        page_edits: Option<&MaterializePageEdits>,
+        pdf_render_long_edge: u32,
+        raw_brightness: crate::raw::RawBrightness,
+        cancel: &Arc<AtomicBool>,
+        ensure_current: &dyn Fn() -> Result<(), String>,
+    ) -> Result<MaterializedPixels, String> {
+        ensure_current()?;
+        let edits = self.load_edits(page_edits, cancel, ensure_current)?;
+        let epub_read = resolve_epub_read_target(source)?;
+        let pixels = self.render_loaded(
+            source,
+            edits.as_ref(),
+            normalized_pdf_render_long_edge(pdf_render_long_edge),
+            raw_brightness,
+            cancel,
+            epub_read.as_ref(),
+        )?;
+        ensure_current()?;
+        Ok(pixels)
+    }
+
+    fn load_edits(
+        &mut self,
+        page_edits: Option<&MaterializePageEdits>,
+        cancel: &Arc<AtomicBool>,
+        ensure_current: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Option<LoadedMaterializePageEdits>, String> {
+        Ok(match page_edits {
+            Some(MaterializePageEdits::Single(context)) => {
+                Some(LoadedMaterializePageEdits::Single(self.load_page_edits(
+                    context,
+                    cancel,
+                    ensure_current,
+                )?))
+            }
+            Some(MaterializePageEdits::Spread { left, right }) => {
+                Some(LoadedMaterializePageEdits::Spread {
+                    left: self.load_page_edits(left, cancel, ensure_current)?,
+                    right: self.load_page_edits(right, cancel, ensure_current)?,
+                })
+            }
+            None => None,
+        })
+    }
+
+    // External materialization needs edits for its cache key before rendering.
+    // Reuse those edits and the stamp's EPUB read lease, without reloading either.
+    // It also keeps its original entry/post-render checks, so it must not call
+    // render() and add that wrapper's entry/post-render callback checks again.
+    #[allow(clippy::too_many_arguments)]
+    fn render_loaded(
+        &self,
+        source: &MaterializeSource,
+        edits: Option<&LoadedMaterializePageEdits>,
+        pdf_render_long_edge: u32,
+        raw_brightness: crate::raw::RawBrightness,
+        cancel: &Arc<AtomicBool>,
+        epub_read: Option<&crate::pdf_loader::ReadTarget>,
+    ) -> Result<MaterializedPixels, String> {
+        let raw = self.raw.as_ref().map(|raw| {
+            crate::raw::RawDecodeContext::new(Arc::clone(&raw.executor), raw_brightness)
+        });
+        render_materialize_source(
+            source,
+            edits,
+            pdf_render_long_edge,
+            cancel,
+            raw.as_ref(),
+            epub_read,
+        )
+    }
+
+    fn load_page_edits(
+        &mut self,
+        context: &PageEditContext,
+        cancel: &Arc<AtomicBool>,
+        ensure_current: &dyn Fn() -> Result<(), String>,
+    ) -> Result<LoadedPageEdits, String> {
+        ensure_current()?;
         if self.databases.is_none() {
             self.databases = Some(EditDatabases::open()?);
         }
-        check_current(&self.inner, cancel, generation)?;
+        ensure_current()?;
         let databases = self.databases.as_ref().expect("opened above");
         let key = &context.page_key;
         let stored_params = if context.load_page_params_from_db {
@@ -770,18 +845,18 @@ impl MaterializeSession {
             None
         };
         let (params, creative_lut) = baked_params_and_lut(context, stored_params);
-        check_current(&self.inner, cancel, generation)?;
+        ensure_current()?;
         let rotation = databases
             .rotation
             .get_key_checked(key)
             .map_err(|error| format!("回転データを読み取れません: {error}"))?
             .unwrap_or(crate::rotation_db::Rotation::None);
-        check_current(&self.inner, cancel, generation)?;
+        ensure_current()?;
         let erase_raw = databases
             .mask
             .get_full_checked(key)
             .map_err(|error| format!("消しゴムデータを読み取れません: {error}"))?;
-        check_current(&self.inner, cancel, generation)?;
+        ensure_current()?;
         let local_adjust = databases
             .local_adjust
             .get_layers_checked(key)
@@ -790,23 +865,23 @@ impl MaterializeSession {
             // v3.4.0 の master で BakedEditSnapshot::local_adjust が Arc 化された
             // (合成側で clone を避けるため)。ここも合わせる。
             .map(std::sync::Arc::new);
-        check_current(&self.inner, cancel, generation)?;
+        ensure_current()?;
         let conceal_raw = databases
             .conceal
             .get_full_checked(key)
             .map_err(|error| format!("隠蔽加工データを読み取れません: {error}"))?;
-        check_current(&self.inner, cancel, generation)?;
+        ensure_current()?;
         let comic_objects = databases
             .comic
             .get_checked(key)
             .map_err(|error| format!("注釈データを読み取れません: {error}"))?
             .filter(|objects| !objects.is_empty());
-        check_current(&self.inner, cancel, generation)?;
+        ensure_current()?;
         let export_crop = databases
             .crop
             .get_checked(key)
             .map_err(|error| format!("切り取りデータを読み取れません: {error}"))?;
-        check_current(&self.inner, cancel, generation)?;
+        ensure_current()?;
 
         let requires_composite = crate::books::page_requires_full_composite(
             &params,
@@ -912,12 +987,12 @@ impl MaterializeSession {
                 run,
             }
         });
-        check_current(&self.inner, cancel, generation)?;
+        ensure_current()?;
         let comic = if let Some(objects) = comic_objects {
-            check_current(&self.inner, cancel, generation)?;
+            ensure_current()?;
             let fonts = crate::comic_overlay::load_comic_fonts_for(&objects)
                 .ok_or_else(|| "テキスト注釈用フォントを読み取れません".to_string())?;
-            check_current(&self.inner, cancel, generation)?;
+            ensure_current()?;
             Some(crate::books::BookComicSnapshot {
                 objects,
                 fonts: Arc::new(fonts),
@@ -947,6 +1022,23 @@ impl MaterializeSession {
             fingerprint,
         })
     }
+}
+
+fn resolve_epub_read_target(
+    source: &MaterializeSource,
+) -> Result<Option<crate::pdf_loader::ReadTarget>, String> {
+    if let MaterializeSource::PdfPage { pdf_path, .. } = source {
+        if pdf_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("epub"))
+        {
+            return crate::pdf_loader::resolve_read_target(pdf_path)
+                .map(Some)
+                .map_err(|error| format!("EPUB を読み取れません: {error:?}"));
+        }
+    }
+    Ok(None)
 }
 
 fn virtual_page_refusal_message(source: &MaterializeSource) -> String {
@@ -1020,9 +1112,9 @@ fn copy_original_file(
 }
 
 #[derive(Debug)]
-struct MaterializedPixels {
-    image: egui::ColorImage,
-    ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
+pub(crate) struct MaterializedPixels {
+    pub(crate) image: egui::ColorImage,
+    pub(crate) ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
 }
 impl std::ops::Deref for MaterializedPixels {
     type Target = egui::ColorImage;
@@ -1983,6 +2075,274 @@ fn baked_params_and_lut(
 
 #[cfg(test)]
 mod tests {
+    fn edit_renderer_test_data() -> crate::data_dir::TestDataDirGuard {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        crate::adjustment_db::AdjustmentDb::open().unwrap();
+        crate::rotation_db::RotationDb::open().unwrap();
+        crate::mask_db::MaskDb::open().unwrap();
+        crate::local_adjust_db::LocalAdjustDb::open().unwrap();
+        crate::conceal_db::ConcealDb::open().unwrap();
+        crate::comic_db::ComicDb::open().unwrap();
+        crate::export_crop::CropDb::open().unwrap();
+        data
+    }
+
+    fn render_request_pixels(
+        renderer: &mut EditRenderer,
+        request: &MaterializeRequest,
+        cancel: &Arc<AtomicBool>,
+    ) -> MaterializedPixels {
+        renderer
+            .render(
+                &request.source,
+                request.page_edits.as_ref(),
+                request.pdf_render_long_edge,
+                request.raw_brightness,
+                cancel,
+                &|| Ok(()),
+            )
+            .unwrap()
+    }
+
+    fn assert_pixels_match_materialized_png(
+        root: &Path,
+        request: &MaterializeRequest,
+        cancel: &Arc<AtomicBool>,
+        pixels: &MaterializedPixels,
+    ) {
+        let manager = Materializer::new_at(root.to_path_buf(), 975, false);
+        let generation = manager.begin_generation();
+        let prepared = manager
+            .session()
+            .materialize(request, cancel, generation)
+            .unwrap();
+        let png = image::open(prepared.path()).unwrap().to_rgba8();
+        assert_eq!(
+            png.dimensions(),
+            (pixels.size[0] as u32, pixels.size[1] as u32)
+        );
+        assert_eq!(
+            png.as_raw(),
+            &crate::capture::color_image_to_rgba(&pixels.image)
+        );
+        assert_eq!(prepared.ai_results, pixels.ai_results);
+    }
+
+    #[test]
+    fn edit_renderer_single_pixels_match_temp_edited_png() {
+        let data = edit_renderer_test_data();
+        let path = data.path().join("single.png");
+        image::RgbaImage::from_pixel(2, 3, image::Rgba([40u8, 160, 220, 255]))
+            .save(&path)
+            .unwrap();
+        let zip = data.path().join("book.zip");
+        write_test_zip(&zip, "single.png", &std::fs::read(&path).unwrap());
+        let mut context = page_edit_context(
+            crate::adjustment::AdjustParams {
+                post_filter: crate::adjustment::PostFilter::Sepia,
+                ..Default::default()
+            },
+            crate::creative_lut::CreativeLutSnapshot::default(),
+            false,
+        );
+        context.page_key = "single".to_string();
+        crate::rotation_db::RotationDb::open()
+            .unwrap()
+            .set_key(&context.page_key, crate::rotation_db::Rotation::Cw90)
+            .unwrap();
+        let mut request = zip_request(&zip, "single.png");
+        request.policy = MaterializePolicy::TempEdited;
+        request.page_edits = Some(MaterializePageEdits::Single(context));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pixels = render_request_pixels(&mut EditRenderer::new(None), &request, &cancel);
+
+        assert_eq!(pixels.size, [3, 2], "worker-loaded rotation is applied");
+        assert_ne!(pixels.pixels[0], egui::Color32::from_rgb(40, 160, 220));
+        assert_pixels_match_materialized_png(
+            &data.path().join("materialized"),
+            &request,
+            &cancel,
+            &pixels,
+        );
+    }
+
+    #[test]
+    fn edit_renderer_spread_pixels_match_temp_edited_png() {
+        let data = edit_renderer_test_data();
+        let left_path = data.path().join("left.png");
+        let right_path = data.path().join("right.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([40u8, 160, 220, 255]))
+            .save(&left_path)
+            .unwrap();
+        image::RgbaImage::from_pixel(1, 3, image::Rgba([220u8, 40, 80, 255]))
+            .save(&right_path)
+            .unwrap();
+        let mut left = page_edit_context(
+            crate::adjustment::AdjustParams {
+                post_filter: crate::adjustment::PostFilter::Sepia,
+                ..Default::default()
+            },
+            crate::creative_lut::CreativeLutSnapshot::default(),
+            false,
+        );
+        left.page_key = "left".to_string();
+        left.stage = crate::bake_stage::BakeStage::Edits;
+        let mut right = left.clone();
+        right.page_key = "right".to_string();
+        right.stage = crate::bake_stage::BakeStage::DisplayAdjust;
+        let request = MaterializeRequest {
+            source: MaterializeSource::MergedSpread {
+                label: "spread".to_string(),
+                left: Box::new(MaterializeSource::File {
+                    path: left_path,
+                    image_page: true,
+                }),
+                right: Box::new(MaterializeSource::File {
+                    path: right_path,
+                    image_page: true,
+                }),
+            },
+            policy: MaterializePolicy::TempEdited,
+            page_edits: Some(MaterializePageEdits::Spread { left, right }),
+            pdf_render_long_edge: 0,
+            raw_brightness: crate::raw::RawBrightness::None,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pixels = render_request_pixels(&mut EditRenderer::new(None), &request, &cancel);
+
+        assert_eq!(pixels.size, [3, 3]);
+        assert_eq!(pixels.pixels[0], egui::Color32::from_rgb(40, 160, 220));
+        assert_ne!(pixels.pixels[2], egui::Color32::from_rgb(220, 40, 80));
+        assert_eq!(pixels.pixels[6], egui::Color32::TRANSPARENT);
+        assert_pixels_match_materialized_png(
+            &data.path().join("materialized"),
+            &request,
+            &cancel,
+            &pixels,
+        );
+    }
+
+    #[test]
+    fn edit_renderer_never_creates_or_touches_materializer_temp_directory() {
+        let data = edit_renderer_test_data();
+        let path = data.path().join("source.png");
+        image::RgbaImage::from_pixel(2, 3, image::Rgba([40u8, 160, 220, 255]))
+            .save(&path)
+            .unwrap();
+        let manager = Materializer::new_at(data.path().join("materialized"), 975, false);
+        let request = MaterializeRequest {
+            source: MaterializeSource::File {
+                path,
+                image_page: true,
+            },
+            policy: MaterializePolicy::TempEdited,
+            page_edits: Some(MaterializePageEdits::Single(page_edit_context(
+                Default::default(),
+                Default::default(),
+                false,
+            ))),
+            pdf_render_long_edge: 4096,
+            raw_brightness: crate::raw::RawBrightness::None,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut renderer = EditRenderer::new(None);
+        assert!(renderer.databases.is_none(), "DB connections open lazily");
+        render_request_pixels(&mut renderer, &request, &cancel);
+        assert!(renderer.databases.is_some());
+        assert!(!manager.inner.temp_root.exists());
+
+        std::fs::create_dir_all(&manager.inner.process_dir).unwrap();
+        let foreign = manager.inner.process_dir.join("foreign.png");
+        std::fs::write(&foreign, b"foreign file").unwrap();
+        let foreign_stamp = file_stamp(&foreign).unwrap();
+        let directory_modified = std::fs::metadata(&manager.inner.process_dir)
+            .unwrap()
+            .modified()
+            .unwrap();
+        render_request_pixels(&mut renderer, &request, &cancel);
+        drop(renderer);
+
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign file");
+        assert_eq!(file_stamp(&foreign).unwrap(), foreign_stamp);
+        assert_eq!(
+            std::fs::metadata(&manager.inner.process_dir)
+                .unwrap()
+                .modified()
+                .unwrap(),
+            directory_modified
+        );
+        assert_eq!(
+            std::fs::read_dir(&manager.inner.process_dir)
+                .unwrap()
+                .count(),
+            1
+        );
+        let state = manager.inner.state.lock().unwrap();
+        assert!(!state.initialized);
+        assert!(state.reserved.is_empty());
+        assert!(state.cache.is_empty());
+    }
+
+    #[test]
+    fn edit_renderer_propagates_caller_cancellation_during_database_loading() {
+        let _data = edit_renderer_test_data();
+        let edits = MaterializePageEdits::Single(page_edit_context(
+            Default::default(),
+            Default::default(),
+            true,
+        ));
+        let source = MaterializeSource::File {
+            path: PathBuf::from("must-not-decode.png"),
+            image_page: true,
+        };
+        let checks = std::cell::Cell::new(0);
+        let reads_before = crate::rotation_db::read_operations_for_test();
+        let error = EditRenderer::new(None)
+            .render(
+                &source,
+                Some(&edits),
+                4096,
+                crate::raw::RawBrightness::None,
+                &Arc::new(AtomicBool::new(false)),
+                &|| {
+                    checks.set(checks.get() + 1);
+                    // Entry, before/after DB open, after params, after rotation.
+                    if checks.get() == 5 {
+                        Err("board caller cancelled during DB loading".to_string())
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .unwrap_err();
+
+        assert_eq!(error, "board caller cancelled during DB loading");
+        assert_eq!(checks.get(), 5, "no later checkpoint is reached");
+        assert_eq!(
+            crate::rotation_db::read_operations_for_test() - reads_before,
+            2,
+            "read-only open and rotation SELECT both precede cancellation"
+        );
+    }
+
+    #[test]
+    fn edit_renderer_rejects_video_frames_without_decoding() {
+        let error = EditRenderer::new(None)
+            .render(
+                &MaterializeSource::VideoFrame {
+                    path: PathBuf::from("must-not-decode.mp4"),
+                    target_millis: 1234,
+                },
+                None,
+                4096,
+                crate::raw::RawBrightness::None,
+                &Arc::new(AtomicBool::new(false)),
+                &|| Ok(()),
+            )
+            .unwrap_err();
+        assert_eq!(error, "この対象は画像 decode 経路へ渡せません");
+    }
+
     #[test]
     fn mangajanai_size_limit_materializer_reuses_ready_color_noop_with_reason() {
         use crate::ai::upscale::AiProcessSizeLimit;

@@ -67,6 +67,7 @@ fade を含む。情報・成功の上限も同じ倍率（短い3.3秒、長い
 | 入口・用途 | 標準の基本時間 | 適用/例外 |
 | --- | --- | --- |
 | `show_feedback_toast` / warning / error | 本文長方式 | 適用。種別は発行元で明示 |
+| 付箋ボードの単一 NoticeWindow | 本文長方式 | Warning / Text で共通 owner が解決。App から渡された設定値を使い、native は解決済みの寿命だけ受け取る。フェード・hover 延長は加えない |
 | 面指定 `*_on` / `show_feedback_result_on` | 従来の1.2秒 | 適用。nativeの旧fadeも保持 |
 | `*_with_duration` / `*_on_with_duration` | 呼び出し元の指定秒数 | 適用。nativeのfade終端は倍率適用済みの旧1.8/2.5秒とlingerの大きい方 |
 | 索引 worker の再起動・失敗通知集約 | 5秒 | 警告として適用 |

@@ -20094,6 +20094,16 @@ pub struct App {
     pub(crate) mangajanai_addon: Box<crate::mangajanai_addon::MangaJaNaiAddon>,
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
+    pub(crate) ref_board_service: crate::ref_board::service::RefBoardService,
+    pub(crate) ref_board_manager: crate::ui_dialogs::ref_board::ManagerState,
+    pub(crate) ref_board_settings: Option<crate::ui_dialogs::ref_board_settings::SettingsDraft>,
+    pub(crate) ref_board_history_folder: crate::ui_dialogs::ref_board_settings::FolderUi,
+    pub(crate) ref_board_settings_writer: std::rc::Rc<
+        dyn Fn(
+            crate::settings::RefBoardPreferencesSaveJob,
+            crate::ref_board::service::RefBoardService,
+        ),
+    >,
     #[cfg(windows)]
     pub(crate) folder_target_request: Option<Box<folder_targets::FolderTargetRequest>>,
     #[cfg(windows)]
@@ -20952,6 +20962,7 @@ pub struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.ref_board_service.retire();
         if let Some(pending) = self.tag_view_pending.take() {
             pending.cancel();
         }
@@ -21120,6 +21131,7 @@ impl App {
     #[cfg(windows)]
     fn sync_clipboard_capture(&mut self, ctx: &egui::Context) {
         crate::clipboard_capture::start_default_destination_resolution(ctx);
+        crate::ref_board::image_history::start_default_destination_resolution(ctx);
         let Some(hwnd) = self.main_hwnd else {
             return;
         };
@@ -21338,6 +21350,10 @@ impl App {
     ) -> Self {
         settings.raw_develop_parallelism = settings.raw_develop_parallelism.clamp(1, 10);
         let raw_brightness_for_materializer = settings.raw_brightness;
+        let ref_board_hotkeys_for_service = settings.ref_board_hotkeys.resolved();
+        let ref_board_history_for_service =
+            crate::ref_board::preferences::RefBoardPreferences::from_settings(&settings).history();
+        let ref_board_border_for_service = settings.ref_board_border_enabled;
         // ポータブル配布物の VST3 bridge host が欠けている場合は
         // VST3 を強制 OFF にする。設定 DB に true が残っていても (例: 通常版の設定を流用)
         // ここで落とすことで、bridge 起動・動画 VST 経路・設定 UI のすべてが OFF に揃う。
@@ -22981,6 +22997,17 @@ impl App {
             mangajanai_addon: Default::default(),
             depth_export_operation: None,
             depth_export_workers: None,
+            ref_board_service: crate::ref_board::service::RefBoardService::inert_with_preferences(
+                ref_board_hotkeys_for_service,
+                ref_board_history_for_service,
+                ref_board_border_for_service,
+            ),
+            ref_board_manager: Default::default(),
+            ref_board_settings: None,
+            ref_board_history_folder: Default::default(),
+            ref_board_settings_writer: std::rc::Rc::new(
+                crate::ui_dialogs::ref_board_settings::start_save_worker,
+            ),
             #[cfg(windows)]
             folder_target_request: None,
             #[cfg(windows)]
@@ -25367,6 +25394,8 @@ impl App {
             self.show_toolbar_reset_confirm => "toolbar_reset_confirm",
             self.quick_folder_missing_prompt.is_some() => "quick_folder_missing",
             self.show_cache_manager => "cache_manager",
+            self.ref_board_manager_visible() => "ref_board_manager",
+            self.ref_board_settings.is_some() => "ref_board_settings",
             self.show_archive_cache_manager => "archive_cache_manager",
             self.show_epub_cache_manager => "epub_cache_manager",
             self.show_metadata_cleanup => "metadata_cleanup",
@@ -36803,15 +36832,26 @@ impl App {
                 use windows::Win32::Foundation::HWND;
                 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
                 let is_visible_now = unsafe { IsWindowVisible(HWND(hwnd_raw as *mut _)).as_bool() };
-                if is_visible_now && !self.window_visible {
-                    crate::logger::log(
-                        "tray: detected external ShowWindow — running sync_after_restore",
-                    );
-                    self.sync_after_restore(ctx);
-                } else if !is_visible_now && self.window_visible {
-                    self.window_visible = false;
-                    let keep_heartbeat_alive = self.ui_heartbeat_should_stay_active_while_hidden();
-                    crate::set_ui_heartbeat_suspended(
+                self.reconcile_main_window_visibility(ctx, is_visible_now);
+            }
+        }
+    }
+
+    pub(crate) fn reconcile_main_window_visibility(
+        &mut self,
+        ctx: &egui::Context,
+        is_visible_now: bool,
+    ) {
+        // Activation may have completed since the earlier frame poll.
+        // Consume using this exact sample before ordinary restore synchronization.
+        self.poll_ref_board_main_request_with_visibility(ctx, is_visible_now);
+        if is_visible_now && !self.window_visible {
+            crate::logger::log("tray: detected external ShowWindow — running sync_after_restore");
+            self.sync_after_restore(ctx);
+        } else if !is_visible_now && self.window_visible {
+            self.window_visible = false;
+            let keep_heartbeat_alive = self.ui_heartbeat_should_stay_active_while_hidden();
+            crate::set_ui_heartbeat_suspended(
                         !keep_heartbeat_alive,
                         if keep_heartbeat_alive {
                             "App::update heartbeat kept alive for active viewer session after external window hide"
@@ -36820,8 +36860,6 @@ impl App {
                         }
                         .to_string(),
                     );
-                }
-            }
         }
     }
 
@@ -107967,6 +108005,8 @@ impl App {
         self.show_omitted_entries_dialog(ctx);
         self.show_rotation_reset_confirm_dialog(ctx);
         self.show_folder_order_reset_confirm_dialog(ctx);
+        self.show_ref_board_manager(ctx);
+        self.show_ref_board_settings(ctx);
         self.show_reading_history_clear_confirm_dialog(ctx);
         self.show_cover_crop_dialog(ctx);
         let context_nav = self.show_context_menu(ctx);
@@ -109237,6 +109277,11 @@ impl eframe::App for App {
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(windows)]
+        let ref_board_main_visible = self.window_visible && !self.native_video_main_cloaked;
+        #[cfg(not(windows))]
+        let ref_board_main_visible = self.window_visible;
+        self.poll_ref_board_notifications(ctx, ref_board_main_visible);
+        #[cfg(windows)]
         if ctx.current_pass_index() == 0 {
             self.record_detached_host_placements_before_commands(ctx);
         }
@@ -109406,6 +109451,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.ref_board_service.retire();
         self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
         self.retire_depth_export_for_exit();
         #[cfg(windows)]

@@ -338,6 +338,9 @@ macro_rules! preferences_policy {
         fn parse_items(items: &Map<String, Value>) -> ParsedPreferences {
             let mut result = ParsedPreferences { accepted: Vec::new(), issues: Vec::new(), unknown_count: 0 };
             let mut items = items.clone();
+            if let Some(raw) = items.get_mut("ref_board_hotkeys") {
+                *raw = crate::ref_board::hotkey_preferences::RefBoardHotkeys::normalize_legacy(raw.take());
+            }
             if canonicalize_container_icon_kinds(&mut items).is_err() {
                 result.issues.push(issue("種類のアイコンで表示する項目"));
             }
@@ -572,6 +575,9 @@ preferences_policy! {
         book_nav_resume: ResumeMode => ("移動時の本の位置復元", |_, _| true, plain, plain);
         music_open_resume: ResumeMode => ("音声を開くときの位置復元", |_, _| true, plain, plain);
         music_nav_resume: ResumeMode => ("移動時の音声の位置復元", |_, _| true, plain, plain);
+        ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys => ("付箋ボードのホットキー", |v, _| v.is_valid(), plain, plain);
+        ref_board_history_enabled: bool => ("付箋画像の履歴を保存する", |_, _| true, plain, plain);
+        ref_board_border_enabled: bool => ("付箋に枠を表示する", |_, _| true, plain, plain);
     }
     prefs_export {
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -767,6 +773,7 @@ preferences_policy! {
         capture_output_dir => @prefs("キャプチャの保存先", "capture/folder", |_, _| true, plain, plain) "起動・保存・整理先の PC 固有パス";
         book_root => @prefs("本棚フォルダ", "book/root", |_, _| true, plain, plain) "起動・保存・整理先の PC 固有パス";
         clipboard_capture_output_dir => @prefs("クリップボード取り込みの保存先", "clipboard-capture/folder", |_, _| true, plain, plain) "起動・保存・整理先の PC 固有パス";
+        ref_board_history_dir => @prefs("付箋画像の履歴の保存先", "ref-board/history-folder", |_, _| true, plain, plain) "起動・保存・整理先の PC 固有パス";
         browser_view_output_dir => "起動・保存・整理先の PC 固有パス";
         browser_integration_enabled => "ブラウザ連携の登録は PC ごとの状態で、移行先を維持";
         active_book_name => "利用データ・登録先・履歴・検索対象";
@@ -945,6 +952,7 @@ preferences_policy! {
         audio_normalize_enabled => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         audio_normalize_target_lufs_milli => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         last_seen_version => "初回/学習/通知/保存版の内部記録";
+        ref_board_hotkey_hint_shown => "付箋ボードの初回案内の内部記録";
         whats_new_acknowledged_version => "初回/学習/通知/保存版の内部記録";
     }
 }
@@ -1097,6 +1105,145 @@ pub fn write_preferences(path: &Path, json: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ref_board_hotkeys_transfer_normalizes_legacy_without_relaxing_new_entries() {
+        let legacy = json!({"menu":"Ctrl+Shift+Alt+Z", "toggle_display":"none", "toggle_mode":"F13", "next_board":"F14", "previous_board":"none"});
+        let expected: crate::ref_board::hotkey_preferences::RefBoardHotkeys =
+            serde_json::from_value(legacy.clone()).unwrap();
+        let mut destination = Settings::default();
+        let report = parse_preferences(&document(json!({"ref_board_hotkeys":legacy})))
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        assert_eq!(report.accepted_count, 1);
+        assert_eq!(destination.ref_board_hotkeys, expected);
+        assert!(destination.ref_board_hotkeys.menu.enabled);
+        assert!(!destination.ref_board_hotkeys.toggle_display.enabled);
+        assert_eq!(
+            destination
+                .ref_board_hotkeys
+                .toggle_display
+                .effective()
+                .to_string(),
+            "Ctrl+Shift+Alt+X"
+        );
+        assert!(!destination.ref_board_hotkeys.capture_region.enabled);
+        let canonical = serde_json::to_value(expected).unwrap();
+        for malformed in [
+            {
+                let mut raw = canonical.clone();
+                raw.as_object_mut().unwrap().remove("capture_region");
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"] = json!({"key":"F13"});
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"] = json!({"enabled":true});
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"]["enabled"] = json!("true");
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"]["key"] = json!("F12");
+                raw
+            },
+            json!({"menu":"F12", "toggle_display":"none", "toggle_mode":"none", "next_board":"none", "previous_board":"none"}),
+        ] {
+            let before = destination.ref_board_hotkeys.clone();
+            let report = parse_preferences(&document(json!({"ref_board_hotkeys": malformed})))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(report.accepted_count, 0);
+            assert_eq!(report.issues.len(), 1);
+            assert_eq!(destination.ref_board_hotkeys, before);
+        }
+    }
+
+    #[test]
+    fn ref_board_hotkeys_transfer_roundtrip_and_rejects_invalid_values() {
+        let mut source = Settings::default();
+        source
+            .ref_board_hotkeys
+            .menu
+            .set("Alt+F13".parse().unwrap());
+        source
+            .ref_board_hotkeys
+            .toggle_display
+            .set("Ctrl+D9".parse().unwrap());
+        source
+            .ref_board_hotkeys
+            .toggle_mode
+            .set("Shift+M".parse().unwrap());
+        source
+            .ref_board_hotkeys
+            .next_board
+            .set("F1".parse().unwrap());
+        source
+            .ref_board_hotkeys
+            .previous_board
+            .set("Ctrl+F24".parse().unwrap());
+        let exported = export_preferences(&source).unwrap();
+        assert!(exported.issues.is_empty());
+        let wire: Value = serde_json::from_str(&exported.json).unwrap();
+        assert_eq!(
+            wire["preferences"]["ref_board_hotkeys"],
+            serde_json::to_value(&source.ref_board_hotkeys).unwrap()
+        );
+        assert!(
+            classifications()
+                .iter()
+                .any(|(key, reason)| *key == "ref_board_hotkeys" && reason.is_none())
+        );
+        let mut destination = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert_eq!(destination.ref_board_hotkeys, source.ref_board_hotkeys);
+        for invalid in [
+            json!("A"),
+            json!("D0"),
+            json!("F12"),
+            json!("Ctrl+F12"),
+            json!("Ctrl+Unknown"),
+            json!(null),
+            json!(42),
+        ] {
+            for operation in [
+                "menu",
+                "toggle_display",
+                "toggle_mode",
+                "next_board",
+                "previous_board",
+            ] {
+                let mut hotkeys = serde_json::to_value(&source.ref_board_hotkeys).unwrap();
+                hotkeys[operation]["key"] = invalid.clone();
+                let before = destination.ref_board_hotkeys.clone();
+                let report = parse_preferences(&document(json!({"ref_board_hotkeys": hotkeys})))
+                    .unwrap()
+                    .apply_to(&mut destination);
+                assert_eq!(report.accepted_count, 0);
+                assert_eq!(report.issues.len(), 1);
+                assert_eq!(report.unknown_count, 0);
+                assert_eq!(destination.ref_board_hotkeys, before);
+                let mut invalid_source = source.clone();
+                invalid_source.ref_board_hotkeys = serde_json::from_value(hotkeys).unwrap();
+                let rejected_export = export_preferences(&invalid_source).unwrap();
+                assert_eq!(rejected_export.issues.len(), 1);
+                let rejected: Value = serde_json::from_str(&rejected_export.json).unwrap();
+                assert!(rejected["preferences"].get("ref_board_hotkeys").is_none());
+            }
+        }
+    }
+
     #[test]
     fn video_margin_transfer_legacy_new_precedence_missing_invalid_and_export() {
         for (items, image, video, issues) in [
@@ -1287,6 +1434,40 @@ mod tests {
 
     fn document(items: Value) -> String {
         json!({"format": FORMAT, "format_version": 1, "preferences": items}).to_string()
+    }
+
+    #[test]
+    fn board_border_exports_imports_and_is_validated_for_mcp() {
+        let source = Settings {
+            ref_board_border_enabled: false,
+            ..Default::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        let mut destination = Settings::default();
+        assert!(
+            parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination)
+                .issues
+                .is_empty()
+        );
+        assert!(!destination.ref_board_border_enabled);
+        let values = json!({"ref_board_border_enabled": true});
+        assert!(
+            stage1_validate(&destination, values.as_object().unwrap())
+                .unwrap()
+                .ref_board_border_enabled
+        );
+        let rows = capture_stage1(&source, false, false);
+        assert!(rows.iter().any(|row| row.key == "ref_board_border_enabled"));
+        for invalid in [json!("false"), json!(1), Value::Null] {
+            let values = json!({"ref_board_border_enabled":invalid});
+            let report = parse_preferences(&document(values.clone()))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(report.accepted_count, 0);
+            assert!(stage1_validate(&destination, values.as_object().unwrap()).is_err());
+        }
     }
 
     #[test]
@@ -1551,6 +1732,10 @@ mod tests {
     }
     fn nondefault_source() -> Settings {
         let mut settings = Settings::default();
+        settings
+            .ref_board_hotkeys
+            .menu
+            .set(crate::ref_board::hotkey::Hotkey::None);
         settings.auto_tag_threshold_general = 0.6;
         settings.auto_tag_threshold_character = 0.7;
         settings.auto_tag_threshold_copyright = 0.8;
@@ -3152,23 +3337,29 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 554); // Includes the facet tag popup's display order, §1.998 image thumbnail filenames, §1.995 flipbook export options, §1.1006 top-bar name display, and §1.1023 advance to the next folder or book.
+        assert_eq!(entries.len(), 559); // Includes the facet tag popup's display order, §1.998 image thumbnail filenames, §1.995 flipbook export options, §1.1006 top-bar name display, §1.1023 advance to the next folder or book, and the §1.975 board preferences and image border.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            192 // §1.998 adds image thumbnail filenames; §1.1006 adds top-bar name display; §1.1023 adds advance to the next folder or book.
+            195 // §1.998 image thumbnail filenames, §1.1006 top-bar name display, §1.1023 advance to the next folder or book, and the §1.975 board hotkeys, history and border switches; the history directory remains local.
         );
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            362 // Includes the facet tag popup's display order and §1.995 flipbook export options.
+            364 // Includes the local history directory, the non-editable hint mark, the facet tag popup's display order and §1.995 flipbook export options.
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
+        assert!(
+            entries
+                .iter()
+                .any(|(key, reason)| *key == "ref_board_hotkey_hint_shown" && reason.is_some())
+        );
+        assert!(!wire_keys().contains(&"ref_board_hotkey_hint_shown"));
         assert!(
             entries
                 .iter()
@@ -3238,7 +3429,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 190); // §1.1006 adds the top-bar name display preference; §1.1023 adds advance to the next folder or book.
+        assert_eq!(wire.len(), 193); // §1.873 folder thumbnail layout; §1.970 application icon color; §1.975 board hotkeys, image-history and note border switches; §1.1006 top-bar name display; §1.1023 advance to the next folder or book.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);

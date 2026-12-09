@@ -166,18 +166,6 @@
 - agy の指摘 (未照合): egui 側だけを消費するので、Win32 側のキューの押下が残る。`docs/keymap-spec.md` の固定の入力の一覧に、テキスト注釈の削除は無い。同じ所の Esc も `consume_fixed_escape` を通っていない (候補 6)。
 - 着手時: `KeyAction` を足す (CLAUDE.md の手順どおり `ini_name`・`context`・`default_chords`・`ALL_ACTIONS`・`docs/keymap.ini.default`・ヘルプの表記まで)。既定のキーは変えない。出典 [keymap-redundancy-candidates-2026-12-agy.md](keymap-redundancy-candidates-2026-12-agy.md) の候補 1。
 
-### 1.1015 DirectML.dll を同梱せず OS の System32 のものに頼っているため、古い DirectML の PC で AI が CPU に落ちる (と見ている) — 新スレ >>38・>>40 (2026-12-07)
-
-- 状態: **v5.15.0 で出荷 (公開 2026-12-08)。>>38・>>40 の報告者の環境で直ったかの結果待ち。結果が出たら、この項目を消す。** 以前の状態: **master 取り込み済み、サブ PC2 で確認済み**。27ded3bdb (独立レビュー ACCEPT)、検査の走査範囲の修正 38b552363。lib 全件は 24,021 件成功、失敗した検査 4 件は修正後に 6 件とも成功。サブ PC2 の Claude が 12-08 00:44〜00:47 に確認 (master 7c3488a4a の build-dev): データフォルダに DirectML.dll 1.15.4 が展開され、AI 実行時の読み込み元はデータフォルダのもの (System32 ではない)、`DirectML session initialized: route=Selected(0)`、CPU に落ちない。サブ PC2 の System32 の DirectML は 1.15.6 で、古い DirectML の環境は再現していない (同梱が新しい System32 より優先されることは確認)。v5.15.0 に入れる方向 (利用者 2026-12-07「v5.15.0にいれられないか検討したいです」「明日昼までくらいまで開発すすめられるので、それまでに間に合わなければ延期を考えます」。先に記録した「次の版に入れる」は言い間違いと訂正があった)。ONNX Runtime のテレメトリ停止も同じ変更で入れた (利用者「ONNX Runtimeのテレメトリ停止も今回一緒にお願いします」)。再頒布用 DirectML の取得・検証と読み込み経路の確認は済み (下)。実装範囲・未実施の検証・公開文言の引き継ぎは [実装記録](directml-1015-implementation.md)。
-- 報告 (>>40 の報告者、RTX 4070 SUPER): AI タグ付けが遅い件で、環境設定の「最後に準備した AI モデルの GPU 設定 (DirectML)」が CPU。ログに `[AI] DirectML Selected(0) registration/session initialization failed: ... dml_provider_factory.cc(549) ... 887A0004` と、同じ行の `Default` の失敗、その後 CPU へ。メッセージの原文は「指定されたデバイス インターフェイスまたは機能レベルは、このシステムではサポートされていません」(報告者が文字化けを戻したもの)。
-- コードと公開情報の事実: 887A0004 は DXGI_ERROR_UNSUPPORTED。`DMLCreateDevice1` は、読み込んだ DirectML が要求された最低の機能レベルに対応していないときにこれを返す (Microsoft の API 説明)。mIV は DirectML.dll を同梱せず System32 のものを使う (`docs/native-dependencies.md`「DirectML.dll について」、`installer/readme.txt`)。同梱の ORT は `Microsoft.ML.OnnxRuntime.DirectML` 1.24.4 で、NuGet の依存は再頒布用の `Microsoft.AI.DirectML` 1.15.4。メイン PC の System32 の DirectML.dll は 1.15.6 (Insider 版の Windows)。mIV の画面は既定で DX12 で描くので、報告者の PC で D3D12 自体は動いている見込み (推測)。
-- 見立て (推測、報告者の DirectML.dll の版は未確認): 報告者の Windows の System32 の DirectML.dll が ORT 1.24 の要求より古く、DirectML の初期化が 2 回とも失敗して CPU に落ちている。ORT の該当行 (549 行) のソースは、GitHub の公開リポジトリが 404 で読めず未確認。
-- 直し方の候補: 再頒布用の DirectML.dll (1.15.4) を onnxruntime.dll と同じ場所に同梱し、それを確実に読み込ませる (ライセンス本文の確認・取得の許可・インストーラ・単体 exe 版・ポータブル版の内包・読み込み経路の検査が要る)。あわせて、DirectML が CPU に落ちたことを環境設定だけでなく利用者に見える形で知らせるかを検討する。
-- 準備 (2026-12-07、利用者の指示「取得して準備」): 再頒布用の `Microsoft.AI.DirectML` 1.15.4 を NuGet から取得 (`C:\home\mimageviewer-research\directml-2026-12\`、SHA512 は NuGet の公開目録と一致、x64 の `DirectML.dll` は 18,527,776 バイト・Microsoft の有効な署名・製品バージョン 1.15.4)。ライセンス (同梱の LICENSE.txt) は、機械学習の枠組みで作った Windows 向けアプリに組み込んでの配布を認め、単体での配布と注意書きの削除を禁じる。データ収集の条項があるので、製品ページと privacy.html の記載を確かめる。
-- 読み込み経路 (統括の確認用プログラムで確認、2026-12-07、メイン PC): onnxruntime.dll は DirectML.dll を遅延読み込みする。onnxruntime.dll と同じフォルダに DirectML.dll を置くと System32 より優先して読まれ、無ければ System32 のものが読まれた。mIV の onnxruntime.dll はインストーラ版・単体 exe 版ではデータフォルダ (`%APPDATA%\mimageviewer\`、`--data-dir` ならその場所) に展開され、ポータブル版では exe と同じフォルダにある。同梱するならそれぞれ同じ場所に置く。利用者が先に手で置いた DirectML.dll がある場合の扱いも決める。
-- 利用者の回避策 (未確認、報告者の環境では試していない): 上の DirectML.dll (x64) を、mIV を終了してから onnxruntime.dll と同じフォルダに置き、起動し直す。ログに `[AI] DirectML session initialized` が出れば GPU で動いている。
-- 報告者への確認 (調査方針を変えるもの 1 つ): System32 の DirectML.dll の製品バージョンと Windows のバージョン。1.15 より古ければ同梱で直る見込みが高く、1.15 以上なら別の原因 (ドライバ・D3D12) を調べる。
-
 ### 1.1014 RAR・7z・LZH を変換して開いているとき、一括エクスポート (Ctrl+E) の「フォルダ」の既定の保存先が内部の変換キャッシュのフォルダになる — v5.15.0 のサブ PC 確認から (2026-12-07)
 
 - 状態: **未着手 (見出しだけ先に起票)**。v5.14.0 にもある既存の挙動 (退行ではない)。
@@ -251,6 +239,7 @@
 ### 1.975 画像をフレームレスの窓でデスクトップの好きな場所に置き、ワークスペースとして保存・切り替える (資料ボード) — 利用者要望 (2026-12-02)
 
 - 状態: **設計確定 第 9 版 (2026-12-03、名前は「付箋ボード」、独立レビュー Codex Sol xhigh 9 回目で ACCEPT、利用者への質問はすべて回答済み)。実装は P0 から、v5.13.0 以降の予定 (利用者 2026-12-03 に実装の開始を了承、§1.967 の後)**。設計: [reference-board-975-plan.md](reference-board-975-plan.md) (他アプリの調査は §2、利用者への質問は §17)。
+- 試用 (2026-12-06、ブランチ `claude/fusen-975-impl`): 新しく置いた付箋の光 (1.6 秒、`4e6c140db`)・付箋の常時の枠 (既定 ON、設定で OFF、`1a5222df6`)・辺と角のつかみ幅 (`50e205e29`) は、利用者が試用版で確かめ「動作良さそう」と報告 (観測者: 利用者)。経緯は設計書 §14.21・§14.23。
 - 要望 (利用者): 画像をフレームレスの窓で、デスクトップの任意の場所 (サブモニターなど) に置く。表示する内容はワークスペースとして保存し、切り替えられる。
   - 想定の使い方: ゲーム A とゲーム B を遊ぶとき、それぞれの資料をサブモニターに出しておく。
   - 画像の一部を切り抜いて置く。必要に応じてワークスペースを切り替えたり、表示をオフにしたりする。

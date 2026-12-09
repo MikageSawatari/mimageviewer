@@ -161,6 +161,7 @@ impl App {
                         std::sync::Arc::clone(&self.activity_gate),
                         io_sem,
                         slot,
+                        self.ref_board_service.clone(),
                     );
                     if self.tray_controller.is_none() {
                         crate::logger::log(
@@ -300,6 +301,7 @@ impl App {
     /// バイパスできるため、マルチモニタ DPI 環境でも開閉でサイズが変わらない。
     pub(crate) fn hide_to_tray(&mut self, ctx: &egui::Context) {
         if !self.window_visible {
+            self.ref_board_service.cancel_open_main_request();
             return;
         }
         self.finish_ring_picker_before_persistence();
@@ -346,6 +348,10 @@ impl App {
             }
         }
 
+        // This explicit hide supersedes a request published during the frame,
+        // including one published while the native hide was in progress.
+        self.ref_board_service.cancel_open_main_request();
+
         // I/O throttle: 他アプリへの帯域影響を抑える
         if let Some(mgr) = self.indexer_init.as_ref() {
             mgr.set_io_throttled(true);
@@ -382,6 +388,11 @@ impl App {
     /// トレイスレッドの OpenRequested 経路と、外部 ShowWindow 検出経路 (アクティベーション
     /// リスナー等) の両方から呼ばれる。
     pub(crate) fn sync_after_restore(&mut self, ctx: &egui::Context) {
+        // A board request was published before native restore. Its visible-HWND
+        // poll owns PreserveForeground synchronization, including a racing tray event.
+        if self.ref_board_service.open_main_requested() {
+            return;
+        }
         self.sync_after_restore_with_policy(
             ctx,
             crate::window_activation::MainRestorePolicy::Activate,
