@@ -128,6 +128,7 @@ impl SubscriptionPriority {
         }))
     }
 
+    #[cfg(test)]
     pub(crate) fn is_scheduling(&self) -> bool {
         matches!(&self.0.priority, PriorityOwner::Scheduling(_))
     }
@@ -156,7 +157,7 @@ impl SubscriptionPriority {
         self.set_priority(priority, None)
     }
 
-    /// Display-to-Display keeps the original unit and rank, even across reuse.
+    /// A new unit replaces both values; repeated publication of that unit is stable.
     pub(crate) fn set_display(&self, display: DisplayPriority) -> bool {
         self.set_priority(Priority::Display, Some(display))
     }
@@ -173,7 +174,7 @@ impl SubscriptionPriority {
                 return false;
             }
         };
-        if self.get() == priority {
+        if !Self::would_update(order, priority, display) {
             return false;
         }
         let changed = if let Some(shared) = self.0.service.get().and_then(Weak::upgrade) {
@@ -295,14 +296,34 @@ impl SubscriptionPriority {
         }
     }
 
+    fn would_update(
+        order: &Mutex<Option<DisplayPriority>>,
+        priority: Priority,
+        display: Option<DisplayPriority>,
+    ) -> bool {
+        let order = order.lock().unwrap_or_else(|e| e.into_inner());
+        match (priority, *order, display) {
+            (Priority::Background, current, _) => current.is_some(),
+            (Priority::Display, None, _) => true,
+            (Priority::Display, Some(current), Some(next)) => next.generation > current.generation,
+            (Priority::Display, Some(_), None) => false,
+        }
+    }
+
     fn update(
         order: &Mutex<Option<DisplayPriority>>,
         priority: Priority,
         display: Option<DisplayPriority>,
     ) -> bool {
         let mut order = order.lock().unwrap_or_else(|e| e.into_inner());
-        if order.is_some() == (priority == Priority::Display) {
-            return false;
+        match (priority, *order, display) {
+            (Priority::Background, None, _) | (Priority::Display, Some(_), None) => return false,
+            (Priority::Display, Some(current), Some(next))
+                if next.generation <= current.generation =>
+            {
+                return false;
+            }
+            _ => {}
         }
         *order = match priority {
             Priority::Background => None,
@@ -853,6 +874,57 @@ impl SanaColorizeService {
         owner
     }
 
+    /// Publish a context's entire display unit at the worker's selection boundary.
+    /// Unbound job owners and diagnostic owners may be included before submit.
+    pub(crate) fn set_subscription_priorities(
+        &self,
+        updates: &[(&SubscriptionPriority, Option<DisplayPriority>)],
+    ) -> usize {
+        self.set_subscription_priorities_with(updates, |_| {})
+    }
+
+    fn set_subscription_priorities_with(
+        &self,
+        updates: &[(&SubscriptionPriority, Option<DisplayPriority>)],
+        mut after_update: impl FnMut(usize),
+    ) -> usize {
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = 0;
+        for (index, (owner, display)) in updates.iter().enumerate() {
+            if let PriorityOwner::Scheduling(order) = &owner.0.priority {
+                if let Some(bound) = owner.0.service.get() {
+                    assert!(
+                        bound.ptr_eq(&Arc::downgrade(&self.shared)),
+                        "a display unit belongs to one Sana service"
+                    );
+                }
+                changed += usize::from(SubscriptionPriority::update(
+                    order,
+                    if display.is_some() {
+                        Priority::Display
+                    } else {
+                        Priority::Background
+                    },
+                    *display,
+                ));
+            }
+            after_update(index);
+        }
+        drop(state);
+        // Telemetry never owns the queue lock or changes scheduling values.
+        if crate::perf::is_enabled() {
+            for (owner, display) in updates {
+                if let Some(trace) = owner.0.trace.get() {
+                    trace.display(display.is_some(), Instant::now());
+                }
+            }
+        }
+        if changed > 0 {
+            self.shared.changed.notify_one();
+        }
+        changed
+    }
+
     pub(crate) fn submit(
         &self,
         key: AiColorizeKey,
@@ -1026,15 +1098,23 @@ pub(crate) fn test_ticket_for_test(
     service.set_admission(Admission::Accepting(PathBuf::from(
         "ai-colorize-test-models",
     )));
+    let ticket = test_ticket_in_service_for_test(&service, state);
+    (service, ticket)
+}
+
+#[cfg(test)]
+pub(crate) fn test_ticket_in_service_for_test(
+    service: &SanaColorizeService,
+    state: TicketState,
+) -> AiColorizeTicket {
     let slot = TicketSlot::new(None, service.priority_owner(Priority::Background));
     if !matches!(state, TicketState::Waiting) {
         slot.complete(state);
     }
-    let ticket = AiColorizeTicket {
+    AiColorizeTicket {
         slot,
         request_id: 0,
-    };
-    (service, ticket)
+    }
 }
 
 #[cfg(test)]

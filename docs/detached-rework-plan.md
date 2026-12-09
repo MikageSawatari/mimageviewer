@@ -1464,6 +1464,17 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-09: AI 着色の完成単位と購読の一括公開 (§1.1020 段 H)
+
+- 状態: 実装済み、ビルド・回帰は設計担当の runner で確認待ち。
+- 触れた範囲: `FinalCompositeCache` 内の世代 owner に items 世代を含め、cache の終了で owner も終了する。
+  ページ送りの既存構成と連結読みの段付き配置計画が揃った境界から、その context の pending / cache の購読だけを一括公開する。
+  park / mount が既存 cache を移動して世代を保つこと、session-close が所有 context の世代を終了することをテストで読む。
+- 変えないもの: detached の述語、viewport の生成・移動・入力配送、mount / park の処理、`ViewerContextBundle` の入れ替え一覧。
+- 実装担当の判断: 世代の寿命を既存 cache の所有境界へ合わせ、部分更新を一つの queue mutex 境界へまとめる構造的変更。
+  guard・時間窓・retry・追加 repaint・App の detached 用フラグは追加しない。§2 の1〜8の凍結機構を変更しない。
+- 合意: (独立レビューの後に設計担当が記入)
+
 ### 2026-12-08: AI 着色の保持期限を worker に集約 (§1.1020 段 E)
 
 - 利用者決定の固定 60 秒アイドル解放を、共有 service の worker が最後の推論終了・lease 数・admission だけで決める。

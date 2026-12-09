@@ -10508,6 +10508,31 @@ struct VerticalReadingPage {
     singleton_placement: SingletonSpreadPlacement,
 }
 
+/// The layout's unit id is the row, independent of each image's height or paint order.
+fn ai_colorize_continuous_unit_pages(
+    pages: &[VerticalReadingPage],
+    viewport: egui::Rect,
+    current: usize,
+    current_unit: usize,
+) -> Vec<usize> {
+    let mut ordered: Vec<_> = pages
+        .iter()
+        .filter(|page| page.rect.intersect(viewport).is_positive())
+        .map(|page| (page.unit_id, page.idx()))
+        .collect();
+    if !ordered.iter().any(|&(_, idx)| idx == current) {
+        ordered.push((current_unit as u32, current));
+    }
+    ordered.sort_unstable();
+    let mut result = Vec::with_capacity(ordered.len());
+    for (_, idx) in ordered {
+        if !result.contains(&idx) {
+            result.push(idx);
+        }
+    }
+    result
+}
+
 impl VerticalReadingPage {
     fn idx(self) -> usize {
         self.occurrence.idx
@@ -30564,6 +30589,12 @@ impl App {
                         // ── 分析/補正モード: 見開き中は無効 ──
                         // 分析モードは画像エリアを左側に制限する（右パネルと重ならないよう）。
                         // 補正モードは左パネルを画像の上にオーバーレイする（画像位置は移動しない）。
+                        if !continuous {
+                            let pages: Vec<_> = if display_permission_allowed {
+                                display_composition.pages_in_reading_order().iter().map(|page| page.idx).collect()
+                            } else { Vec::new() };
+                            self.commit_ai_colorize_display_unit_for_pages(&pages);
+                        }
                         let compare_wipe_active = matches!(
                             self.compare_view_mode,
                             crate::app::CompareViewMode::Wipe { .. }
@@ -31007,9 +31038,9 @@ impl App {
                                 navigator_texture_sources.rebind_occurrences(&occurrences, || occurrences.first().and_then(|o| self.page_turn_unit_binding(o.navigation_anchor_idx)));
                             debug_assert_eq!(layout_rebound, sources_rebound);
                         }
-                        // All pages of this frame are known now. Synchronize
-                        // subscriptions once, independently of per-page reuse/jobs.
-                        self.commit_ai_colorize_display_unit();
+                        // Priority was published from the completed presentation
+                        // plan before per-page material lookup, never from this
+                        // incrementally populated painted layout.
                         fs_media_ms = media_t0.elapsed().as_secs_f64() * 1000.0;
 
                         let original_preview_visual_active = self.original_preview_visual_active_for_frame(
@@ -53595,6 +53626,9 @@ impl App {
         let current_pos =
             ContinuousReadingUnitSpec::position_for(&units, fs_idx, self.fullscreen_page_slice)
                 .unwrap_or(0);
+        let priority_pages =
+            ai_colorize_continuous_unit_pages(&pages, image_rect, fs_idx, current_pos);
+        self.commit_ai_colorize_display_unit_for_pages(&priority_pages);
         let admitted_sources = pages.iter().map(|page| page.idx()).collect::<HashSet<_>>();
         let pass_through_target_pages = matches!(
             page_turn_decision.paint_source(),

@@ -78,13 +78,18 @@ fn ai_colorize_spread_reading_rank_survives_job_creation_and_prefetch_promotion(
             app.prepare_final_demand_topologies();
             let anchor = app.fullscreen_idx.unwrap();
             app.spread_display_composition_for_anchor(anchor);
+            app.commit_ai_colorize_display_unit_for_pages(if prefetched {
+                &[2, 3]
+            } else {
+                &[0, 1]
+            });
             if !prefetched {
                 assert_eq!(app.ai_colorize_display_unit_pages(), vec![0, 1]);
             }
             let mut pages = Vec::new();
-            // Job creation uses reading order. Prefetch intentionally publishes
-            // backwards, so neither insertion nor HashMap iteration can decide.
-            for idx in if prefetched { [1, 0] } else { [0, 1] } {
+            // Always publish the later page first, opposite to the expected
+            // service order, including the real job-creation path.
+            for idx in [1, 0] {
                 let (key, source, size, plan, stages) =
                     app.final_prepare_plan_from_resident(idx).unwrap();
                 let AiColorizeStage::Run { tags, .. } = &plan.ai_colorize else {
@@ -123,7 +128,7 @@ fn ai_colorize_spread_reading_rank_survives_job_creation_and_prefetch_promotion(
                 app.spread_display_composition_for_anchor(0);
                 assert_eq!(app.ai_colorize_display_unit_pages(), vec![0, 1]);
                 app.take_ai_colorize_priority_full_scans_for_test();
-                app.commit_ai_colorize_display_unit();
+                app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
                 assert_eq!(app.take_ai_colorize_priority_full_scans_for_test(), 1);
             }
             pages.sort_by_key(|(idx, _, _, _)| *idx);
@@ -134,10 +139,19 @@ fn ai_colorize_spread_reading_rank_survives_job_creation_and_prefetch_promotion(
                 "mode={mode:?}, prefetched={prefetched}"
             );
             assert_eq!((first.rank, second.rank), (0, 1));
+            // An overlapping unit and return must refresh both subscriptions,
+            // including the page that never stopped being Display.
+            app.commit_ai_colorize_display_unit_for_pages(&[1, 2]);
+            app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+            let returned_first = pages[0].1.display_priority().unwrap();
+            let returned_second = pages[1].1.display_priority().unwrap();
+            assert!(returned_first.generation > first.generation);
+            assert_eq!(returned_first.generation, returned_second.generation);
+            assert_eq!((returned_first.rank, returned_second.rank), (0, 1));
             // Reuse/another frame keeps the exact scheduling values.
-            app.commit_ai_colorize_display_unit();
-            assert_eq!(pages[0].1.display_priority(), Some(first));
-            assert_eq!(pages[1].1.display_priority(), Some(second));
+            app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+            assert_eq!(pages[0].1.display_priority(), Some(returned_first));
+            assert_eq!(pages[1].1.display_priority(), Some(returned_second));
             resume.send(()).unwrap();
             assert!(matches!(
                 running.wait_blocking(&AtomicBool::new(false)),
@@ -259,6 +273,7 @@ fn ai_colorize_completion_metrics_discard_offscreen_interval_without_mutating_pr
     let (mut app, _service, ticket) = fixture(&ctx, TicketState::Ready(result()));
     app.spread_mode = crate::settings::SpreadMode::Single;
     let (key, _, _) = install_pending(&mut app, &ctx, ticket, true, 120);
+    app.commit_ai_colorize_display_unit_for_pages(&[0]);
     app.promote_ai_colorize_for_display(key);
     assert!(
         display_started_at(&app, key).is_some(),
@@ -318,6 +333,7 @@ fn ai_colorize_prepared_worker_submits_demoted_owner_after_display_moves() {
     app.sana_colorize.service.take();
     assert!(app.sana_colorize.service.set(Ok(service)).is_ok());
     app.spread_mode = crate::settings::SpreadMode::Single;
+    app.commit_ai_colorize_display_unit_for_pages(&[0]);
     let (key, source, size, plan, ai_applied) = app.final_prepare_plan_from_resident(0).unwrap();
     let AiColorizeStage::Run {
         wait: AiColorizeWait::NonBlocking { priority, .. },
@@ -374,6 +390,7 @@ fn ai_colorize_priority_owner_survives_real_submit_unadopted_result_snapshot_and
     app.sana_colorize.service.take();
     assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
     app.spread_mode = crate::settings::SpreadMode::Single;
+    app.commit_ai_colorize_display_unit_for_pages(&[0]);
     let (key, source, size, plan, ai_applied) = app.final_prepare_plan_from_resident(0).unwrap();
     let AiColorizeStage::Run {
         wait: AiColorizeWait::NonBlocking { priority, .. },
@@ -480,6 +497,306 @@ fn ai_colorize_cache_and_pending_share_priority_and_restart_only_current_display
             .ptr_eq(pending_priority(&app, pending_key))
     );
     assert_eq!(display_started_at(&app, cache_key), Some(returned));
+}
+
+fn install_unit_owners(
+    app: &mut App,
+    ctx: &egui::Context,
+    service: &SanaColorizeService,
+) -> Vec<SubscriptionPriority> {
+    (0..3)
+        .map(|idx| {
+            let ticket = crate::ai::sana_colorize::service::test_ticket_in_service_for_test(
+                service,
+                TicketState::Waiting,
+            );
+            let owner = ticket.priority().clone();
+            install_pending_for_idx(app, ctx, idx, ticket, true, 90 + idx as u8 * 30);
+            let pending_key = crate::app::final_prepare_tests::queued_final(app, idx);
+            app.final_effect_pending
+                .get_mut(&pending_key)
+                .unwrap()
+                .ai_colorize_priority = Some(owner.clone());
+            owner
+        })
+        .collect()
+}
+
+#[test]
+fn ai_colorize_overlapping_display_units_refresh_every_member_generation_and_rank() {
+    for mode in [
+        crate::settings::SpreadMode::Rtl,
+        crate::settings::SpreadMode::Ltr,
+    ] {
+        let ctx = egui::Context::default();
+        let (mut app, service, _) = fixture(&ctx, TicketState::Waiting);
+        app.spread_mode = mode;
+        let owners = install_unit_owners(&mut app, &ctx, &service);
+        app.commit_ai_colorize_display_unit_for_pages(&[0]);
+        let single = owners[0].display_priority().unwrap();
+        app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+        let first = owners[0].display_priority().unwrap();
+        let second = owners[1].display_priority().unwrap();
+        assert!(
+            first.generation > single.generation,
+            "[0] -> [0,1] refreshes retained page zero"
+        );
+        assert_eq!(first.generation, second.generation);
+        assert_eq!((first.rank, second.rank), (0, 1));
+        assert!(first > second);
+        app.commit_ai_colorize_display_unit_for_pages(&[1, 2]);
+        let retained = owners[1].display_priority().unwrap();
+        let entering = owners[2].display_priority().unwrap();
+        assert!(
+            retained.generation > first.generation,
+            "[0,1] -> [1,2] refreshes retained page one"
+        );
+        assert_eq!(retained.generation, entering.generation);
+        assert_eq!((retained.rank, entering.rank), (0, 1));
+        assert!(retained > entering, "one must precede two");
+        assert_eq!(owners[0].get(), Priority::Background);
+        app.commit_ai_colorize_display_unit_for_pages(&[1, 2]);
+        assert_eq!(owners[1].display_priority(), Some(retained));
+        assert_eq!(owners[2].display_priority(), Some(entering));
+    }
+}
+
+#[test]
+fn ai_colorize_individual_lookup_never_commits_partial_or_unknown_display_unit() {
+    let ctx = egui::Context::default();
+    let (mut app, service, _) = fixture(&ctx, TicketState::Waiting);
+    app.spread_mode = crate::settings::SpreadMode::Rtl;
+    let owners = install_unit_owners(&mut app, &ctx, &service);
+    let uncommitted = app
+        .final_composite_cache
+        .ai_colorize_display_unit
+        .borrow()
+        .generation;
+    assert_eq!(
+        app.sync_ai_colorize_page_priority(0, &owners[0]),
+        Priority::Background
+    );
+    assert_eq!(
+        app.final_composite_cache
+            .ai_colorize_display_unit
+            .borrow()
+            .generation,
+        uncommitted
+    );
+    assert_eq!(owners[0].get(), Priority::Background);
+    app.commit_ai_colorize_display_unit_for_pages(&[0]);
+    let prior = owners[0].display_priority().unwrap();
+    // Reading an as-yet incomplete composition must not allocate its own
+    // generation or promote a left page before the complete unit is known.
+    assert_eq!(
+        app.sync_ai_colorize_page_priority(1, &owners[1]),
+        Priority::Background
+    );
+    assert_eq!(owners[1].get(), Priority::Background);
+    assert_eq!(owners[0].display_priority(), Some(prior));
+    app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+    let complete = owners[0].display_priority().unwrap();
+    assert!(complete.generation > prior.generation);
+    assert_eq!(
+        owners[1].display_priority().unwrap().generation,
+        complete.generation
+    );
+    assert_eq!(
+        app.sync_ai_colorize_page_priority(1, &owners[1]),
+        Priority::Display
+    );
+    assert_eq!(owners[0].display_priority(), Some(complete));
+}
+
+#[test]
+fn ai_colorize_display_generation_identifies_book_and_ends_with_display_session() {
+    let ctx = egui::Context::default();
+    let (mut app, _, _) = fixture(&ctx, TicketState::Waiting);
+    app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+    let initial = app
+        .final_composite_cache
+        .ai_colorize_display_unit
+        .borrow()
+        .generation;
+    app.items_generation = app.items_generation.wrapping_add(1);
+    app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+    let replaced = app
+        .final_composite_cache
+        .ai_colorize_display_unit
+        .borrow()
+        .generation;
+    assert!(
+        replaced > initial,
+        "same indices in a different book need a new unit"
+    );
+    app.clear_all_final_pipeline_caches_for_session_close();
+    app.fullscreen_idx = None;
+    app.fullscreen_idx = Some(0);
+    app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+    let reopened = app
+        .final_composite_cache
+        .ai_colorize_display_unit
+        .borrow()
+        .generation;
+    assert!(
+        reopened > replaced,
+        "same book reopening must not reuse its ended display generation"
+    );
+}
+
+#[test]
+fn ai_colorize_left_first_lookup_does_not_publish_a_single_display_page() {
+    use crate::ai::sana_colorize::key::AiColorizeKey;
+    for mode in [
+        crate::settings::SpreadMode::Rtl,
+        crate::settings::SpreadMode::Ltr,
+    ] {
+        let ctx = egui::Context::default();
+        let (mut app, previous, _) = fixture(&ctx, TicketState::Waiting);
+        let (service, entered, resume) = gated_service_for_test();
+        service.set_admission(previous.admission());
+        app.sana_colorize.service.take();
+        assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
+        app.spread_mode = mode;
+        app.fullscreen_idx = Some(2);
+        app.commit_ai_colorize_display_unit_for_pages(&[2, 3]);
+        let submit = |marker: u8, owner: SubscriptionPriority| {
+            let input = Arc::new(SanaInput {
+                w: 32,
+                h: 32,
+                luma: vec![marker; 32 * 32],
+                digest: [marker; 32],
+            });
+            let key = AiColorizeKey::new(
+                &input,
+                Default::default(),
+                crate::sana_colorize_addon::MODEL_ID,
+            );
+            (
+                key,
+                service.submit(key, input, Default::default(), owner, None),
+            )
+        };
+        let (_, running) = submit(230, service.priority_owner(Priority::Background));
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("gate running inference");
+        let (right_key, right) = submit(231, service.priority_owner(Priority::Background));
+        let (left_key, left) = submit(232, service.priority_owner(Priority::Background));
+        let (left_entry_key, _, _) =
+            install_pending_for_idx(&mut app, &ctx, 1, left.clone(), true, 130);
+        install_pending_for_idx(&mut app, &ctx, 0, right.clone(), true, 110);
+        app.fullscreen_idx = Some(0);
+        app.prepare_final_demand_topologies();
+        app.spread_display_composition_for_anchor(0);
+        app.promote_ai_colorize_for_display(left_entry_key);
+        assert_eq!(
+            left.priority().get(),
+            Priority::Background,
+            "left-first lookup cannot expose only rank one as Display"
+        );
+        app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+        let value = right.priority().display_priority().unwrap();
+        assert_eq!(
+            value.generation,
+            left.priority().display_priority().unwrap().generation
+        );
+        assert_eq!(value.rank, 0);
+        resume.send(()).unwrap();
+        assert!(matches!(
+            running.wait_blocking(&AtomicBool::new(false)),
+            Ok(TicketState::Ready(_))
+        ));
+        for (key, ticket) in [(right_key, &right), (left_key, &left)] {
+            entered
+                .recv_timeout(Duration::from_secs(10))
+                .expect("next gate");
+            assert_eq!(service.active_key_for_test(), Some(key));
+            resume.send(()).unwrap();
+            assert!(matches!(
+                ticket.wait_blocking(&AtomicBool::new(false)),
+                Ok(TicketState::Ready(_))
+            ));
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn ai_colorize_display_generation_survives_park_and_sibling_mount_without_splitting_unit() {
+    let ctx = egui::Context::default();
+    let (mut app, service, _) = fixture(&ctx, TicketState::Waiting);
+    let owners = install_unit_owners(&mut app, &ctx, &service);
+    app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+    let a_values = [
+        owners[0].display_priority().unwrap(),
+        owners[1].display_priority().unwrap(),
+    ];
+    let a_generation = a_values[0].generation;
+    assert_eq!(a_values[1].generation, a_generation);
+    let sibling = app.build_window_context_for_test(1020311, |owner| {
+        owner.items = vec![GridItem::Image("ai_colorize_generation_sibling.png".into())];
+        owner.fullscreen_idx = Some(0);
+    });
+    let b_generation = app
+        .with_owner_viewer_context(sibling, |owner| {
+            owner.commit_ai_colorize_display_unit_for_pages(&[0]);
+            let before = owner
+                .final_composite_cache
+                .ai_colorize_display_unit
+                .borrow()
+                .generation;
+            owner.pause_mounted_background_work_keep_current_frame();
+            assert_eq!(
+                owner
+                    .final_composite_cache
+                    .ai_colorize_display_unit
+                    .borrow()
+                    .generation,
+                before
+            );
+            before
+        })
+        .unwrap();
+    assert!(b_generation > a_generation);
+    assert_eq!(
+        app.final_composite_cache
+            .ai_colorize_display_unit
+            .borrow()
+            .generation,
+        a_generation
+    );
+    app.pause_mounted_background_work_keep_current_frame();
+    assert_eq!(
+        app.final_composite_cache
+            .ai_colorize_display_unit
+            .borrow()
+            .generation,
+        a_generation
+    );
+    app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+    assert_eq!(owners[0].display_priority(), Some(a_values[0]));
+    assert_eq!(owners[1].display_priority(), Some(a_values[1]));
+    app.with_owner_viewer_context(sibling, |owner| {
+        owner.commit_ai_colorize_display_unit_for_pages(&[0]);
+        assert_eq!(
+            owner
+                .final_composite_cache
+                .ai_colorize_display_unit
+                .borrow()
+                .generation,
+            b_generation
+        );
+    })
+    .unwrap();
+    // After the sibling's newer unit, an overlapping A unit must still have
+    // one generation: B may not split retained page one from entering page two.
+    app.commit_ai_colorize_display_unit_for_pages(&[1, 2]);
+    let retained = owners[1].display_priority().unwrap();
+    let entering = owners[2].display_priority().unwrap();
+    assert!(retained.generation > b_generation);
+    assert_eq!(retained.generation, entering.generation);
+    assert_eq!((retained.rank, entering.rank), (0, 1));
 }
 
 #[cfg(windows)]

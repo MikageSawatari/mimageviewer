@@ -4,6 +4,7 @@
 use super::*;
 use crate::ai::sana_colorize::service::{
     Priority, SanaColorizeService, SubscriptionPriority, TicketState, test_ticket_for_test,
+    test_ticket_in_service_for_test,
 };
 
 fn pending_app(
@@ -53,16 +54,16 @@ fn pending_app(
     }
     let mut services = Vec::new();
     let mut owners = Vec::new();
+    let (service, first_ticket) = test_ticket_for_test(TicketState::Waiting);
+    app.install_ai_colorize_service_for_draw_test(service.clone());
+    app.reconcile_sana_colorize_service(ctx);
     for idx in 0..4 {
-        let (service, ticket) = test_ticket_for_test(TicketState::Waiting);
-        if idx == 0 {
-            app.install_ai_colorize_service_for_draw_test(service.clone());
-            // Fix admission/revision before hashing any entry. Subsequent
-            // per-page ensures reconcile against the same installed snapshot.
-            app.reconcile_sana_colorize_service(ctx);
-        }
+        let ticket = if idx == 0 {
+            first_ticket.clone()
+        } else {
+            test_ticket_in_service_for_test(&service, TicketState::Waiting)
+        };
         let owner = ticket.priority().clone();
-        owner.set(Priority::Display);
         let FsCacheEntry::Static { tex, pixels, .. } = app.fs_cache.get(&idx).unwrap() else {
             panic!("ready fixture has raster pages");
         };
@@ -87,7 +88,7 @@ fn pending_app(
         entry.ai_colorize =
             crate::final_composite::AiColorizeOutcome::Pending { ticket, base }.into();
         app.final_composite_cache.insert(key, entry);
-        services.push(service);
+        services.push(service.clone());
         owners.push(owner);
     }
     assert!(app.fullscreen_embedded_still_active());
@@ -114,14 +115,9 @@ fn assert_one_scan_per_rendered_frame(mode: SpreadMode, flow: ReadingFlow, anima
     install_fs_navigator_input_tracking(&ctx);
     let (mut app, _services, owners) = pending_app(&ctx, mode, flow);
     app.settings.page_turn_animation_enabled = animation;
+    let mut previous_values = None;
     for frame in 0..2 {
-        if frame == 1 {
-            // A repeated frame must synchronize again; no frame guard or stale
-            // ownership value may replace the final layout boundary.
-            for owner in &owners {
-                owner.set(Priority::Background);
-            }
-        }
+        app.begin_ai_colorize_priority_lookups_for_test();
         let output = crate::test_ui::headless_paint_output(ctx.run_pass(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -172,6 +168,38 @@ fn assert_one_scan_per_rendered_frame(mode: SpreadMode, flow: ReadingFlow, anima
                 "priority must reflect the completed layout: frame={frame}, idx={idx}"
             );
         }
+        let mut reading = pages.clone();
+        reading.sort_unstable();
+        let values: Vec<_> = reading
+            .iter()
+            .map(|&idx| owners[idx].display_priority().unwrap())
+            .collect();
+        for (rank, value) in values.iter().enumerate() {
+            assert_eq!(value.generation, values[0].generation);
+            assert_eq!(value.rank, rank, "completed unit's reading order");
+        }
+        if let Some(previous) = previous_values {
+            assert_eq!(values, previous);
+        }
+        previous_values = Some(values);
+        let observations = app.take_ai_colorize_priority_lookups_for_test();
+        assert!(
+            !observations.is_empty(),
+            "real material lookups after planning must run"
+        );
+        for (idx, planned, actual) in observations {
+            if pages.contains(&idx) {
+                assert_eq!(
+                    planned,
+                    owners[idx].display_priority(),
+                    "page {idx} changed generation while drawing"
+                );
+                assert_eq!(
+                    actual, planned,
+                    "page {idx} published a different priority from its completed plan"
+                );
+            }
+        }
 
         // Each ensure enters service reconciliation, finish production and
         // per-page promotion. Repeated individual reuse must not scan all jobs
@@ -216,49 +244,101 @@ fn ai_colorize_rtl_spread_real_dispatcher_scans_priorities_once_per_frame() {
 #[test]
 fn ai_colorize_continuous_completed_layout_promotes_from_top_with_one_scan() {
     crate::app::sana_colorize::with_ai_colorize_directml_available_for_test(|| {
+        assert_one_scan_per_rendered_frame(SpreadMode::Single, ReadingFlow::Vertical, false);
+    });
+}
+
+#[test]
+fn ai_colorize_continuous_rows_keep_reading_order_with_unequal_image_heights() {
+    for mode in [SpreadMode::Rtl, SpreadMode::Ltr] {
+        let viewport = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 400.0));
+        let make = |idx: usize| VerticalReadingPage {
+            occurrence: SpreadPageOccurrence::navigation(idx, idx / 2 * 2),
+            rect: egui::Rect::from_min_size(
+                egui::pos2(
+                    if idx % 2 == 0 { 200.0 } else { 0.0 },
+                    (idx / 2) as f32 * 160.0,
+                ),
+                egui::vec2(100.0, if idx % 2 == 0 { 120.0 } else { 20.0 }),
+            ),
+            content_bbox: None,
+            unit_id: (idx / 2) as u32,
+            singleton_placement: SingletonSpreadPlacement::Center,
+        };
+        let order = if mode == SpreadMode::Rtl {
+            [1, 0, 3, 2]
+        } else {
+            [0, 1, 2, 3]
+        };
+        let pages: Vec<_> = order.into_iter().map(make).collect();
+        assert_eq!(
+            ai_colorize_continuous_unit_pages(&pages, viewport, 0, 0),
+            vec![0, 1, 2, 3]
+        );
+        // The old center-y ordering would select page 1 before page 0.
+        assert!(make(1).rect.center().y < make(0).rect.center().y);
+    }
+}
+
+#[test]
+fn ai_colorize_continuous_real_scroll_refreshes_retained_pages_from_top() {
+    crate::app::sana_colorize::with_ai_colorize_directml_available_for_test(|| {
         let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         install_fs_navigator_input_tracking(&ctx);
         let (mut app, _services, owners) =
             pending_app(&ctx, SpreadMode::Single, ReadingFlow::Vertical);
-        let _output = crate::test_ui::headless_paint_output(ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 900.0),
-                )),
-                ..Default::default()
-            },
-            |ctx| ctx.root_ui(|root_ui| app.render_fullscreen_viewport(root_ui)),
-        ));
-        let pages = rendered_pages(&app);
-        assert_eq!(
-            pages,
-            vec![0, 1, 2],
-            "real continuous paint runs from top to bottom"
-        );
-        for owner in &owners {
-            owner.set(Priority::Background);
-        }
-        app.take_ai_colorize_priority_full_scans_for_test();
-        app.commit_ai_colorize_display_unit();
-        assert_eq!(app.take_ai_colorize_priority_full_scans_for_test(), 1);
-        let values: Vec<_> = pages
-            .iter()
-            .map(|&idx| owners[idx].display_priority().unwrap())
-            .collect();
-        for (rank, value) in values.iter().enumerate() {
-            assert_eq!(value.generation, values[0].generation);
-            assert_eq!(value.rank, rank);
-            if rank > 0 {
-                assert!(values[rank - 1] > *value);
+        let mut previous = 0;
+        for frame in 0..2 {
+            if frame == 1 {
+                app.fs_vertical_scroll = app
+                    .slideshow_scroll_range_cache
+                    .expect("completed continuous range")
+                    .2;
             }
-        }
-        assert_eq!(owners[3].get(), Priority::Background);
-        app.commit_ai_colorize_display_unit();
-        assert_eq!(app.take_ai_colorize_priority_full_scans_for_test(), 1);
-        for (&idx, value) in pages.iter().zip(values) {
-            assert_eq!(owners[idx].display_priority(), Some(value));
+            app.begin_ai_colorize_priority_lookups_for_test();
+            let _output = crate::test_ui::headless_paint_output(ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |ctx| ctx.root_ui(|root_ui| app.render_fullscreen_viewport(root_ui)),
+            ));
+            assert_eq!(app.take_ai_colorize_priority_full_scans_for_test(), 1);
+            let pages = rendered_pages(&app);
+            assert_eq!(
+                pages,
+                if frame == 0 {
+                    vec![0, 1, 2]
+                } else {
+                    vec![1, 2, 3]
+                }
+            );
+            let values: Vec<_> = pages
+                .iter()
+                .map(|&idx| owners[idx].display_priority().unwrap())
+                .collect();
+            assert!(values[0].generation > previous);
+            previous = values[0].generation;
+            for pair in values.windows(2) {
+                assert_eq!(pair[0].generation, pair[1].generation);
+                assert!(
+                    pair[0].rank < pair[1].rank,
+                    "scroll must not favor the new bottom page"
+                );
+            }
+            let lookups = app.take_ai_colorize_priority_lookups_for_test();
+            assert!(!lookups.is_empty());
+            for (idx, planned, actual) in lookups {
+                if pages.contains(&idx) {
+                    assert_eq!(actual, planned);
+                    assert_eq!(planned, owners[idx].display_priority());
+                }
+            }
         }
     });
 }

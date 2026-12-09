@@ -5,12 +5,14 @@
 App 共通の `SanaColorizeService` は `Mutex + Condvar` の投入順の 1 列と常駐 `ai-colorize-worker` 1 本を持つ。
 優先度は購読ごとの `SubscriptionPriority` が所有する。worker は次の取り出し境界で待ち依頼と生きた Weak ticket 購読を一度走査し、
 Display の購読は「表示単位の世代 + 単位内の読む順の順位」を持つ。context 所有の `FinalCompositeCache` 内の持ち主だけが、
-表示ページの並びが変わったときにプロセス共通の連番から世代を取得する。ジョブ作成とフレーム同期は同じ世代・順位を渡し、Display のままなら値を保つ。
+items 世代と完成した表示ページの並びを照合し、変わったときにプロセス共通の連番から世代を取得する。
+新世代は残る Display ページを含む単位全体へ配り直し、同世代の値は保つ。表示セッション終了では持ち主を終了し、park / mount では保持する。
 依頼ごとの生きた Display 購読のうち最優先の値を比較し、新世代を先、同世代では小さい順位を先、同値は投入順に選ぶ。
 Display が無ければ Background を FIFO で選ぶ。サービスはページ番号や画面の左右を判断しない。
-値の変更は列の移動や実行中の中断をせず、同じ queue mutex の境界で worker を起こす。
-最終合成の pending・計画・ticket・未採用の結果・entry は同じ持ち主を引き継ぐ。mounted context はレイアウト確定後にフレームごと 1 回、
-自身の pending / cache だけを表示単位へ同期し、個別ページの再利用・job 作成では対象の持ち主だけを更新する。
+値の変更は列の移動や実行中の中断をせず、単位全体を一度の queue mutex 境界で更新して worker を一度だけ起こす。
+最終合成の pending・計画・ticket・未採用の結果・entry は同じ持ち主を引き継ぐ。mounted context は完成した表示計画からフレームごと 1 回、
+自身の pending / cache だけを表示単位へ同期する。ページ送りは既存の見開き構成、連結読みは配置計画の `unit_id` (段) と段内の読む順を使い、
+各ページの描画用 lookup 前に公開する。個別 lookup は優先度を変更しない。新規 job は未bindの持ち主を確定済みの世代・順位で初期化し、未確定ページは Background とする。
 優先度の Arc だけでは購読の生存を延ばさず、別 context の同じ鍵の購読を降格しない。
 共通のセッション読み込みは 512×768 のゼロ入力で 5 グラフを各 1 回慣らしてから成功し、慣らしも `session_load` の計測に含む。
 同じ内容アドレスの要求を相乗りさせ、各購読者の ticket slot を `Weak` で持つ。slot の `OnceLock` に終端結果を公開し、
