@@ -13212,7 +13212,7 @@ impl App {
             &[
                 (
                     "context",
-                    format!("{:?}", self.projected_viewer_context_id()).into(),
+                    format!("{:?}", self.edit_request_owner_context()).into(),
                 ),
                 ("idx", serde_json::Value::from(idx as u64)),
                 (
@@ -33678,7 +33678,7 @@ impl App {
                 &[
                     (
                         "context",
-                        format!("{:?}", self.projected_viewer_context_id()).into(),
+                        format!("{:?}", self.edit_request_owner_context()).into(),
                     ),
                     ("idx", serde_json::Value::from(page.idx())),
                     (
