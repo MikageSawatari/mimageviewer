@@ -373,7 +373,9 @@ mod sana_colorize_compose_tests {
     fn ai_colorize_stage_i_impossible_chroma_range_uses_optimal_target_in_both_directions() {
         // Both ranges are empty. Include targets above/below midgray and
         // white, gray, black, plus the exact optimum and its neighbors.
-        for (d, target) in [([-400.0, 0.0, 100.0], 204.0), ([-100.0, 0.0, 400.0], 51.0)] {
+        let cases: [([f64; 3], f64); 2] =
+            [([-400.0, 0.0, 100.0], 204.0), ([-100.0, 0.0, 400.0], 51.0)];
+        for (d, target) in cases {
             for y in [0.0, 128.0, 255.0, target - 1.0, target, target + 1.0] {
                 let expected = target.clamp(y - 64.0, y);
                 assert_eq!(chroma_luminance(y, d), expected);
@@ -455,6 +457,11 @@ mod sana_colorize_compose_tests {
             h: 1,
             rgb: vec![150, 100, 110],
         };
+        // This fixture fits unchanged at both mixes (rule 1), so keeping
+        // luminance is still required even though other fixtures may move it.
+        for mix in [100, 200] {
+            assert!(fits_unchanged(base.pixels[0], [150.0, 100.0, 110.0], mix));
+        }
         let full = compose(&base, &result, 100).pixels[0].to_array();
         let double = compose(&base, &result, 200).pixels[0].to_array();
         let chroma = |rgb: &[u8]| rgb.iter().max().unwrap() - rgb.iter().min().unwrap();
@@ -481,19 +488,36 @@ mod sana_colorize_compose_tests {
             h: 1,
             rgb: vec![240, 90, 30],
         };
-        // Red reaches the boundary. Uniform chroma scaling keeps green and blue
-        // above zero; independently clipping Y + 2*d would give [255, 73, 0].
+        // At mix=200, d=[244.884,-55.116,-175.116] gives lo=175.116 >
+        // hi=10.116 (rule 0). The optimal Y'=106.320428... lies within
+        // [128-64,128], and one common scale 255/420 maps red/blue to 255/0.
         let pixel = compose(&base, &result, 200).pixels[0].to_array();
-        assert_eq!(pixel, [255, 99, 37, 255]);
-        assert!(
-            (luminance([pixel[0].into(), pixel[1].into(), pixel[2].into()]) - 128.0).abs() <= 0.5
-        );
+        assert_eq!(pixel, [255, 73, 0, 255]);
+        let darkening = 128.0 - luminance([pixel[0].into(), pixel[1].into(), pixel[2].into()]);
+        assert!(darkening > 0.0 && darkening <= MAX_WHITE_DARKENING + 0.5);
         let source = ColorImage::new([256, 1], (0..=255).map(Color32::from_gray).collect());
         let output = compose(&source, &result, 200);
+        // Y=128 happens to round to the same RGB as clipping at the old Y.
+        // Y=191 is budget-limited to Y'=127 and distinguishes uniform scaling
+        // from per-channel clipping, which would instead give [255,72,0].
+        assert_eq!(output.pixels[191].to_array(), [255, 98, 35, 255]);
+        let optimal_target: f64 = 255.0 * 175.116 / 420.0;
         for (gray, pixel) in output.pixels.iter().enumerate() {
-            let [r, g, b, _] = pixel.to_array();
+            let [r, g, b, a] = pixel.to_array();
             let change = luminance([r.into(), g.into(), b.into()]) - gray as f64;
             assert!((-MAX_WHITE_DARKENING - 0.5..=MAX_BLACK_BRIGHTENING + 0.5).contains(&change));
+            // Independent fixture arithmetic: each component must use the same
+            // in-gamut scale, with only the final half-level rounding error.
+            let y = optimal_target.clamp(gray as f64 - 64.0, gray as f64);
+            let scale = 1.0_f64.min((255.0 - y) / 244.884).min(y / 175.116);
+            for (channel, delta) in [244.884, -55.116, -175.116].into_iter().enumerate() {
+                let exact = y + scale * delta;
+                assert!(
+                    (f64::from(pixel.to_array()[channel]) - exact).abs() <= 0.5,
+                    "gray={gray}, channel={channel}, expected={exact}"
+                );
+            }
+            assert_eq!(a, 255);
         }
     }
 

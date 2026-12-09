@@ -1363,10 +1363,12 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 | テスト | 変更理由 |
 | --- | --- |
 | `gamut_mapping_keeps_luminance_and_black_white_neutral` → `ai_colorize_gamut_mapping_colors_white_and_keeps_black_with_bounded_luminance_change` | 白を無彩色に固定する仕様を撤去。黒の保持と丸めを含む移動上限を検査する |
-| `ai_colorize_mix_two_hundred_maps_gamut_without_channel_clipping` | Y=128 の既存 fixture は維持。全階調では輝度固定ではなく Δ の範囲を検査する |
+| `ai_colorize_mix_two_hundred_maps_gamut_without_channel_clipping` | AI=[240,90,30]・mix=200% は lo=175.116 > hi=10.116 で規則 0。Y=128 は約 106.32043 へ移り、固定期待を [255,73,0,255] に改める。輝度固定を撤去し、全階調で Δ の範囲と同一倍率による色差の縮小を検査する。Y=191 の [255,98,35,255] も固定し、単純な成分別クリップを区別する |
 | `component_rounding_is_within_half_a_level_of_gamut_reference` | 赤・青・マゼンタの Y=128 は規則 1 の範囲外で、明るさの移動により独立計算した RGB の期待が変わる。緑ともう一つの色の期待は維持 |
 | `ai_colorize_unconnected_or_skipped_stage_never_applies_lut` / `ai_colorize_finish_stage_matches_shared_finish_and_tail` / `executor_matches_the_pre_move_stage_order_pixel_for_pixel` | 画素の既存期待は維持し、後段へ入る前の統計・方式・状態の検査を追加 |
 | `colorize_mono_worker_and_summary_results_publish_their_residual_to_the_entry` | p95 の期待は維持し、通常 worker の統計が採用 entry へ届くことも検査 |
+
+規則 0 の期待の訂正に合わせ、compose の新旧テストを全件見直した。`ai_colorize_mix_two_hundred_increases_chroma_with_same_luminance` の AI=[150,100,110] は mix=100%・200% とも規則 1 であり、輝度固定の期待を維持し、その前提を assert する。原色・補色の 200% と成分丸めの固定期待は独立した数値計算で照合し、ほかに旧仕様の固定期待は見つからなかった。`old_pixel` / `old_compose` は規則 1 の比較・mix=0・性能比較に限る。Rust テストの実行は runner へ引き継ぐ。
 
 構造体の初期化・引数が増えた既存 fixture は未計測 None を明示し、以前の描画・入力の期待を維持する。
 表示・仕上げ・書き出しの共通化は `ai_colorize_waiting_ready_starts_one_finish_and_adopts_applied_once`、`ai_colorize_finish_stage_matches_shared_finish_and_tail`、`ai_colorize_export_ready_uses_pre_tone_edit_input_after_dimension_ai` の共通 compose 比較を継続する。代役も `build_passthrough_rendition_pixels` が同じ関数を呼ぶ。
