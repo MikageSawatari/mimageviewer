@@ -120,7 +120,7 @@
       本アプリは利用者の PC 上で動作するデスクトップアプリケーションです。
       <strong>開発者が利用者の個人情報を収集・送信・販売することはありません。</strong>
     </p>
-    <p style="font-size:0.85rem; color:#888;">最終更新日: 2026年12月2日</p>
+    <p style="font-size:0.85rem; color:#888;">最終更新日: 2026年12月8日</p>
   </section>
 
   <section>
@@ -424,6 +424,7 @@
     <p>AI 説明文は画像や本の表紙の内容と写っている文字を AI が文章にしたもので、正確とは限りません。利用者が明示的に作成を始めた対象だけを PC 内で処理し、説明文も PC 内に保存します。作成のために本の表紙を外部へ送信しません。<a href="manual/grid.html#ai-captions">作成方法を見る</a></p>
     <p>AI のタグと内容の区分は、画像や本の表紙の内容を PC 内の AI が推定したもので、正確とは限りません。利用者が明示的にタグ付けを始めた対象だけを PC 内で処理し、結果も PC 内に保存します。タグ付けのために画像や表紙を外部へ送信しません。<a href="manual/tags.html#ai-tags">使い方を見る</a></p>
     <p>文字起こしは、動画・音声ファイルの話し言葉を PC 内の AI が日本語の文字にしたもので、聞き違いや抜けがあります。利用者が明示的に作成を始めた対象だけを PC 内で処理し、文字起こしも PC 内に保存します。作成のために音声を外部へ送信しません。<a href="manual/grid.html#transcripts">作成方法を見る</a></p>
+    <p>AI を GPU で動かすため、Microsoft の DirectML（再頒布用のライブラリ）を同梱しています。Microsoft の使用許諾では、このライブラリが利用状況の情報を Microsoft へ送る場合があるとされています（<a href="https://aka.ms/privacy">Microsoft のプライバシーに関する声明</a>）。mImageViewer は、AI の実行に使う ONNX Runtime の利用状況の送信を無効にしています。</p>
     <p>AI アプリとの連携は別の機能です。有効にすると、上の「ネットワーク通信」に記載した情報が AI アプリの提供元へ送られます。</p>
   </section>
 
@@ -475,7 +476,7 @@
       mImageViewer ("the App") respects your privacy. The App is a desktop application that
       runs on your PC. <strong>The developer does not collect, transmit, or sell your personal information.</strong>
     </p>
-    <p style="font-size:0.85rem; color:#888;">Last updated: December 2, 2026</p>
+    <p style="font-size:0.85rem; color:#888;">Last updated: December 8, 2026</p>
   </section>
 
   <section>
@@ -753,6 +754,7 @@
     <p>AI captions describe images and book covers and transcribe visible text; they may be inaccurate. The App processes only targets for which you explicitly start caption generation, and saves captions on your PC. Book covers are not sent to external servers to generate captions. <a href="manual/grid.html#ai-captions">How to create captions</a></p>
     <p>AI tags and content categories are estimates that an AI on your PC makes from images and book covers; they may be inaccurate. The App processes only targets for which you explicitly start tagging, and saves the results on your PC. Images and covers are not sent to external servers for tagging. <a href="manual/tags.html#ai-tags">How to use AI tagging</a></p>
     <p>Transcripts are Japanese text that an AI on your PC produces from the speech in video and audio files; they may contain mishearings and omissions. The App processes only targets for which you explicitly start transcription, and saves transcripts on your PC. Audio is not sent to external servers to create transcripts. <a href="manual/grid.html#transcripts">How to create transcripts</a></p>
+    <p>To run AI on the GPU, the App bundles Microsoft DirectML (a redistributable library). Microsoft's license terms state that this library may send usage information to Microsoft (see the <a href="https://aka.ms/privacy">Microsoft Privacy Statement</a>). mImageViewer disables usage data collection in ONNX Runtime, which it uses to run AI.</p>
     <p>AI app integration is a separate feature. When enabled, the information listed under "Network communication" above is sent to the AI app's provider.</p>
   </section>
 

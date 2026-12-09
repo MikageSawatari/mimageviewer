@@ -18511,6 +18511,8 @@ pub struct App {
         Option<Box<subfolder_expansion::SubfolderExpansionRestoreState>>,
     /// 非同期実行中のタグビュー検索 (Ctrl+T)。
     pub(crate) tag_view_pending: Option<crate::tag_view::TagViewPending>,
+    /// App が所有する単一の検索 worker。起動失敗も保持して自動再試行しない。
+    tag_view_search_service: Option<Box<Result<crate::tag_view::TagViewSearchService, String>>>,
     /// フルスクリーン画像の AI/EXIF/XMP メタデータを非同期読み込み中。
     /// `open_fullscreen` で spawn、`poll_metadata_load` で受信してキャッシュに投入。
     /// 旧 JPEG 全体読みで UI が 100ms 級にブロックしていた問題を解消する。
@@ -21011,6 +21013,16 @@ impl Drop for App {
         if let Some(service) = self.sana_colorize.service() {
             service.shutdown();
         }
+        if let Some(pending) = self.tag_view_pending.take() {
+            pending.cancel();
+        }
+        if let Some(Ok(service)) = self.tag_view_search_service.as_deref_mut() {
+            service.shutdown();
+            // AppTestEnv must retain its data-dir override and TempDir until the
+            // worker has released its captured database connection.
+            #[cfg(test)]
+            service.shutdown_and_join();
+        }
         self.container_rating_state = Default::default();
         self.agent_permission_saver.take();
         self.retire_depth_export_for_exit();
@@ -22439,6 +22451,7 @@ impl App {
             favsearch_pending: None,
             favsearch_subfolder_restore: None,
             tag_view_pending: None,
+            tag_view_search_service: None,
             metadata_pending: None,
             tag_prewarm_pending: None,
             tag_prewarm_queued: std::collections::HashSet::new(),
@@ -37631,6 +37644,8 @@ impl App {
             pending.cancel();
         }
         self.tag_view.active = false;
+        self.tag_view.input_quiet = None;
+        self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
         self.tag_view.has_focus = false;
         self.tag_view.query.clear();
         self.tag_view.last_executed.clear();
@@ -37764,6 +37779,7 @@ impl App {
     }
 
     pub(crate) fn execute_tag_view(&mut self) {
+        self.tag_view.input_quiet = None;
         if !self.items_are_tag_view {
             // 子フォルダからの戻りや履歴経由の再入場も、専用の並びを優先する。
             self.reset_details_sort_to_toolbar();
@@ -37778,9 +37794,10 @@ impl App {
             .expect("tag result run exhausted");
         self.tag_view.last_executed = self.tag_view.query.clone();
         self.tag_view.last_executed_kind_filter = self.tag_view.kind_filter;
+        self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Running;
         self.tag_view.reject_message = None;
-        self.tag_view.truncated = false;
-        self.tag_view.result_count = 0;
+        // Counts describe the retained list until the next result is adopted.
+        // In particular, retiring this request must not leave a false zero count.
         self.tag_view.nav_stack.clear();
         if let Some(pending) = self.tag_view_pending.take() {
             pending.cancel();
@@ -37794,13 +37811,41 @@ impl App {
         let data_dir = crate::data_dir::get();
         let query = self.tag_view.query.clone();
         let kind_filter = self.tag_view.kind_filter;
-        self.tag_view_pending = Some(crate::tag_view::spawn_tag_view_search(
-            data_dir,
-            query,
-            kind_filter,
-            self.settings.thumbnail_source_discovery_snapshot(),
-            self.auto_tag_read_context().map(Arc::new),
-        ));
+        let settings = self.settings.thumbnail_source_discovery_snapshot();
+        let auto_context = self.auto_tag_read_context().map(Arc::new);
+        if self
+            .tag_view_search_service
+            .as_deref()
+            .is_some_and(|service| {
+                service
+                    .as_ref()
+                    .is_ok_and(|service| service.shutdown_requested() || service.is_finished())
+            })
+        {
+            // Import's wait may have been cancelled before the old reader exited.
+            // Retire its handle without joining; this request gets a fresh owner.
+            self.tag_view_search_service = None;
+        }
+        let service = self.tag_view_search_service.get_or_insert_with(|| {
+            Box::new(
+                crate::tag_view::TagViewSearchService::new().map_err(|error| error.to_string()),
+            )
+        });
+        let submitted = match service.as_mut() {
+            Ok(service) => service.submit(data_dir, query, kind_filter, settings, auto_context),
+            Err(error) => Err(error.clone()),
+        };
+        match submitted {
+            Ok(pending) => self.tag_view_pending = Some(pending),
+            Err(error) => self.reject_tag_view_service_failure(&error),
+        }
+    }
+
+    fn reject_tag_view_service_failure(&mut self, error: &str) {
+        self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
+        crate::logger::log(format!("tag view search service failed: {error}"));
+        self.tag_view.reject_message =
+            Some("タグ検索を実行できません。mIV を再起動してください。".to_string());
     }
 
     /// §1.476: whether an edit of the tag field must wait for an explicit submit.
@@ -37813,6 +37858,51 @@ impl App {
     /// a parked active media context, which this search neither retires nor closes.
     pub(crate) fn tag_view_edit_waits_for_submit(&self) -> bool {
         self.projected_viewer_session_open_for(SourceSwapOwnership::MountedContext)
+    }
+
+    /// Only field edits use the quiet period; explicit actions still execute directly.
+    pub(crate) fn edit_tag_view_input(&mut self, ctx: &egui::Context) {
+        if self.tag_view_edit_waits_for_submit() {
+            return;
+        }
+        self.retire_tag_view_request();
+        self.tag_view.input_quiet =
+            Some(crate::search_input_quiet::SearchInputQuietReservation::arm(
+                std::time::Duration::from_secs_f64(ctx.input(|i| i.time)),
+            ));
+    }
+
+    fn retire_tag_view_request(&mut self) {
+        if let Some(pending) = self.tag_view_pending.take() {
+            pending.cancel();
+            self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
+        }
+    }
+
+    /// Called after the tag field has processed this pass's edits and explicit actions.
+    pub(crate) fn poll_tag_view_input_quiet(&mut self, ctx: &egui::Context) {
+        use crate::search_input_quiet::SearchInputQuietPoll;
+        if !self.tag_view.active || self.tag_view_edit_waits_for_submit() {
+            self.tag_view.input_quiet = None;
+            return;
+        }
+        let composing = crate::ime_focus::ime_composition_unfinished(ctx);
+        let Some(reservation) = self.tag_view.input_quiet.as_mut() else {
+            return;
+        };
+        match reservation.poll(
+            std::time::Duration::from_secs_f64(ctx.input(|i| i.time)),
+            composing,
+        ) {
+            SearchInputQuietPoll::Wait(remaining) => ctx.request_repaint_after(remaining),
+            SearchInputQuietPoll::Composing => {}
+            SearchInputQuietPoll::Ready => {
+                self.tag_view.input_quiet = None;
+                if self.tag_view.input_needs_search() {
+                    self.execute_tag_view();
+                }
+            }
+        }
     }
 
     /// Re-run the executed tag search for an automatic refresh (tag rename/merge, cleanup).
@@ -37842,15 +37932,20 @@ impl App {
                     && result.kind_filter == self.tag_view.last_executed_kind_filter
                 {
                     self.apply_prepared_tag_view_result(result);
+                } else {
+                    self.tag_view.execution_status =
+                        crate::tag_view::TagViewExecutionStatus::Retired;
                 }
             }
             Ok(Err(msg)) => {
                 self.tag_view_pending = None;
+                self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
                 self.tag_view.reject_message = Some(msg);
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.tag_view_pending = None;
+                self.reject_tag_view_service_failure("current request disconnected");
             }
         }
     }
@@ -37865,6 +37960,7 @@ impl App {
 
     fn apply_prepared_tag_view_result(&mut self, result: crate::tag_view::PreparedTagViewResult) {
         if !result.rows.conditions.matches(&self.settings) {
+            self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             crate::logger::log("tag search result discarded: row conditions changed");
             return;
         }
@@ -37883,6 +37979,7 @@ impl App {
         // tag results, clearing it adopts the prepared empty list through the
         // same replacement below; only closing the tag view restores its origin.
         if result.query.trim().is_empty() && !self.items_are_tag_view {
+            self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
             return;
         }
 
@@ -38014,6 +38111,7 @@ impl App {
             );
         }
         self.items_are_tag_view = true;
+        self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
         self.tag_view_applied_times = applied_times;
         self.rebuild_visible_indices();
         if let Some(ascending) = retained_applied_at_sort {
@@ -39391,9 +39489,10 @@ impl App {
                 }
                 MainListRequestKind::CloseReturn => self.retire_close_returns_for_main_admission(),
                 MainListRequestKind::Tag => {
-                    if let Some(pending) = self.tag_view_pending.take() {
-                        pending.cancel();
-                    }
+                    // An admitted list replacement owns the surface even before
+                    // adoption. A draft must not search over that destination.
+                    self.tag_view.input_quiet = None;
+                    self.retire_tag_view_request();
                 }
                 MainListRequestKind::Native(owner) => match owner {
                     MainListRequestOwner::DriveJump if retained != Some(owner) => {
@@ -54183,7 +54282,7 @@ impl App {
     }
 
     /// main / active detached / paused detachedの全context writerを静止させる。
-    /// importでは全contextのdrain後、App-globalなtag write workerの接続解放も待つ。
+    /// importでは検索serviceの終了後、App-globalなtag write workerの接続解放も待つ。
     /// `Ok(true)`の間はDB writerまたは接続解放ACKを待つため、転送workerを開始しない。
     pub(crate) fn quiesce_metadata_transfer_context_writers(
         &mut self,
@@ -54226,6 +54325,20 @@ impl App {
 
         if !release_tag_db_for_import {
             return Ok(busy);
+        }
+        if let Some(Ok(service)) = self.tag_view_search_service.as_deref() {
+            if let Some(pending) = self.tag_view_pending.take() {
+                pending.cancel();
+                self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
+            }
+            service.shutdown();
+            // The reader owns its connection through every search stage. Poll
+            // actual thread completion before proceeding to the tag writer;
+            // shutdown publication alone does not prove the DB is closed.
+            if !service.is_finished() {
+                return Ok(true);
+            }
+            self.tag_view_search_service = None;
         }
         if busy {
             return Ok(true);
@@ -64550,6 +64663,21 @@ impl App {
         {
             self.clear_pending_folder_nav_steps();
         }
+    }
+
+    /// Whether the mounted context owns an in-flight folder traversal worker.
+    pub(crate) fn folder_nav_in_flight(&self) -> bool {
+        self.folder_nav_pending.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_folder_nav_steps_for_test(&self) -> i32 {
+        self.pending_folder_nav_steps
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_folder_nav_mode_for_test(&self) -> &FolderNavMode {
+        &self.pending_folder_nav_mode
     }
 
     pub(crate) fn cancel_pending_folder_nav(&mut self) {
@@ -106246,15 +106374,15 @@ impl App {
                     );
                 } else {
                     #[cfg(windows)]
-                    if matches!(landing, ManualMediaNavigationLanding::NativeVideo) {
-                        self.show_native_video_boundary_toast(ctx, delta > 0);
-                        return;
-                    }
-                    self.fs_boundary_hint = Some(crate::ui_fullscreen::FsBoundaryHint::Edge {
-                        scope: crate::ui_fullscreen::FsBoundaryEdgeScope::Page,
-                        at_end: delta > 0,
-                        at: std::time::Instant::now(),
-                    });
+                    let native_toast = matches!(landing, ManualMediaNavigationLanding::NativeVideo);
+                    #[cfg(not(windows))]
+                    let native_toast = false;
+                    self.finish_manual_page_navigation_at_edge(
+                        ctx,
+                        fs_idx,
+                        delta > 0,
+                        native_toast,
+                    );
                 }
             }
         }

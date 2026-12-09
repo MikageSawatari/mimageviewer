@@ -8,6 +8,7 @@
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
+| [ai-tag-search-scaling-1022-plan.md](ai-tag-search-scaling-1022-plan.md) | §1.1022 大量の AI タグ検索。見えるタグの索引・単一常駐 worker・snapshot と data_version の更新条件・同値試験・合成 DB の計測 |
 | [reference-board-975-plan.md](reference-board-975-plan.md) | §1.975 資料ボード。画像をフレームレスの窓でデスクトップに置き、ワークスペースとして保存・切り替える。他アプリ (PureRef・Snipaste・PixPin ほか) の調査、専用スレッドのネイティブ窓 (egui viewport・detached とは別)、取り込み時の複製の保存 (`ref_board.db`)、非破壊の切り抜き、配置 / 固定モード、利用者への質問。設計段階・未実装 |
 | [cvd-simulation-plan.md](cvd-simulation-plan.md) | §1.931 色覚の多様性の見え方シミュレーション。他ソフトの実装の調査 (変換モデル・線形 RGB・程度・表示だけか補正か)、LUT プリセット案との比較、推奨の表示だけの校正 (描く surface ごとの最後の pass)、利用者の判断事項。設計段階・未実装 |
 | [folder-manual-order-plan.md](folder-manual-order-plan.md) | §1.911 フォルダごとの手動順。単一 DB actor と記録索引、context 所有状態、物理一覧の resolver、ソート UI とリセット、サムネイルの並べ替えドラッグ、Remote の読取専用表示。実装記録は各段の小節 |
@@ -148,6 +149,7 @@
 | [local-adjust-testing.md](local-adjust-testing.md) | 部分補正レイヤーの回帰テスト、合成順、キャッシュ無効化を検証するとき |
 | [search-architecture.md](search-architecture.md) | 検索 / インデクサ / タグを触るとき。**Ctrl+S/F/G/R の経路、Everythingの共通Search ownership、インデクサパイプライン + DB 責任分離** |
 | [search-input-history-plan.md](search-input-history-plan.md) | §1.756 検索欄の入力履歴。4 種類各 20 件、確定・実行済み語での離脱、設定の保存・オフと全件消去、フォルダバーと共有する▼・IME-safe な固定キー、ログ・Remote・MCP の非公開境界。実装中 |
+| [search-consistency-1032-1033-plan.md](search-consistency-1032-1033-plan.md) | §1.1032・§1.1033 検索の入力・確定・開閉をそろえる方針案。Ctrl+F/S/G/T/R の今の動きの比較表、開始時点 (入力ごと/止まってから/Enter) をそろえる案 A〜C、入力を消すボタン・再押下の規則、§1.1028 後の worker で作る入力候補と部分一致。利用者の判断待ち・未実装 |
 | [search-from-item-plan.md](search-from-item-plan.md) | §1.690「名前で検索」。M1〜M8 が一覧1項目から既存3検索欄へ名前を入れる仕様・名前規則・受付・Enterまで待機する所有設計。付録Aは後の拡張案 |
 | [name-part-1000-plan.md](name-part-1000-plan.md) | §1.1000「名前の一部を使う…」。読み取り専用の名前の全文選択・任意範囲・語ボタン、既存3検索欄への入力だけの受け渡し、コピー、既存タグダイアログで利用者が確定する単一対象の受け渡し。対象制限・モーダルと選択の所有・既定未割り当ての GridUseNamePart |
 | [name-index-write-failure-plan.md](name-index-write-failure-plan.md) | §1.369 名前／コンテナ索引の書込失敗。レビュー反映・実装と検証記録。同じDBの起動中1回の通知／予約、通常UIへの配送、Full/watch/clearの共通出口、無害なno-opの維持 |

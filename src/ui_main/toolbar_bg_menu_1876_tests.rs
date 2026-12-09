@@ -50,8 +50,7 @@ fn harness(width: f32) -> Harness<'static, State> {
                     // render_toolbar saves this normal Ui style as folder_style
                     // before applying its compact toolbar-only style.
                     state.breadcrumb_input_minimum = address_breadcrumb::minimum_width(root, true)
-                        + crate::ui_history_field::reserved_width(root)
-                        + root.spacing().item_spacing.x;
+                        + crate::ui_history_field::BREADCRUMB_SUFFIX_WIDTH;
                     state.app.note_main_chrome_pointer_block_transition(&ctx);
                     state.app.render_toolbar(root);
                     state.toolbar_passes += 1;
@@ -315,12 +314,17 @@ fn breadcrumb_geometry_at(
         current.width() >= 32.0 - tolerance,
         "current minimum: {current:?}"
     );
-    assert!(history.width() >= crate::ui_history_field::SUFFIX_WIDTH - tolerance);
+    assert!(
+        (history.width() - crate::ui_history_field::BREADCRUMB_SUFFIX_WIDTH).abs() <= tolerance
+    );
     assert!(
         input.right() <= history.left() + tolerance,
         "{input:?} {history:?}"
     );
     assert!(input.y_range().intersects(history.y_range()));
+    assert!((input.right() - history.left()).abs() <= tolerance);
+    assert!((input.top() - history.top()).abs() <= tolerance);
+    assert!((input.height() - history.height()).abs() <= tolerance);
     if check_hits {
         for label in ["場所を入力", "入力履歴", "…", name.as_str()] {
             let (id, rect) = {

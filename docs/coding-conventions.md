@@ -33,6 +33,16 @@
   backend Endはraw Touch座標ではなく最後のcursor位置で相関する。barの完了click／保持区間はpress stamp順、
   non-rubber位置はopt-inのcontent配置前に確定する。[再修正・検証](scroll-661-investigation.md#implementation-review-revise)を参照。
 - **Mouse wheel**: `ctx.input_mut` で MouseWheel イベントを消費し、1行分に変換。
+  場所の階層表示の候補／再帰submenu／「…」／履歴だけは、Line単位をWindowsの
+  `SPI_GETWHEELSCROLLLINES` 行（`WHEEL_PAGESCROLL` は可視1ページ）へ換算する。
+  mIVのROOT入力前hookが直前の可視メニューrectと深さを使い、batch末尾のinteract位置を
+  含む最も深い対象を選ぶ。非zoomのLineへeguiと同じ修飾キーの軸変換を適用し、
+  y成分が0以外のイベントだけegui入力から取り除き、
+  対象のScrollArea offsetへ1 pass限りで直接加算・clampし、即時適用する縦Lineの平滑化残量は作らない。
+  横入力／Shiftでyが0になる入力、Point単位・zoom用modifier・対象外の入力は既定のegui処理を保つ。
+  未適用の移動量は次の記録／ROOT入力で捨てる。
+  スクロール完了後の `consume_popup_wheel_input` による背面への遮断も維持する。
+  別layerがメニューへ重なる場所のLine入力もメニュー宛てとして扱う。hookで暗黙のMemory／layer判定は読まない。
 - **Popup / menu wheel passthrough**: `menu_button` / `ComboBox` / popup 内に
   `ScrollArea` を置く場合、popup が開いている frame では `raw_scroll_delta` /
   `smooth_scroll_delta` / `Event::MouseWheel` を明示的に消費すること。これを忘れると

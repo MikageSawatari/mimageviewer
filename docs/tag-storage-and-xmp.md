@@ -11,6 +11,15 @@
 ([src/tag_write_worker.rs](../src/tag_write_worker.rs))。Tantivy 全文索引にも投影しない
 ([docs/tag-catalog-redesign-plan.md](tag-catalog-redesign-plan.md) D13「書き込み投影ゼロ」)。
 
+AI タグも同じ `tags.db` に保存する。`auto_tag_items` は作成記録と「語の番号 + f64 の点数」の
+`terms` 列を 1 ファイル 1 行で持ち、`auto_tag_terms(term_id, tag, category)` に英語名と区分を一度だけ置く。
+日本語名はメモリ上の辞書だけで持ち、外した語は `auto_tag_hidden` に名前と時刻で残す。
+旧形式の変換は起動時にほかの接続を作る前に行い、事前に `tags.db.preupgrade-v<前の版>` を退避する。
+退避は不要になったら削除してよい。古い版へ戻す場合は mIV を完全に終了して `tags.db` を退避で置き換える
+(手のタグ・外した語など、同じ DB 内のデータも退避時点へ戻る)。評価は別の `rating.db` にあるため、この置換では戻らない。
+AI タグをファイルへ書かない方針と、メタ情報の移行で使うファイル形式は変えない。
+保存形式・起動の所有境界と古い版との往復は [§1.1028](ai-tag-store-1028-plan.md) を参照。
+
 そのため:
 
 - **タグは他ソフトへ持ち出せない**。Lightroom / Bridge / digiKam / XnView MP でも、

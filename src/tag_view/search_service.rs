@@ -1,0 +1,602 @@
+//! One App-owned reader, one replaceable waiting request, one connection/cache.
+use super::*;
+use std::sync::{Condvar, Mutex};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SearchStage {
+    Build,
+    Match,
+    Classify,
+    Sidecars,
+    Prepare,
+}
+
+struct Request {
+    data_dir: PathBuf,
+    query: String,
+    kind_filter: TagViewKindFilter,
+    settings: crate::settings::Settings,
+    context: Option<Arc<crate::auto_tags::AutoTagReadContext>>,
+    cancel: Arc<AtomicBool>,
+    reply: mpsc::Sender<Result<PreparedTagViewResult, String>>,
+}
+
+#[cfg(test)]
+type Probe = Arc<dyn Fn(SearchStage, &dyn Fn() -> bool) + Send + Sync>;
+
+struct Shared {
+    waiting: Mutex<Option<Request>>,
+    wake: Condvar,
+    shutdown: AtomicBool,
+    #[cfg(test)]
+    probe: Option<Probe>,
+    #[cfg(test)]
+    reject_submit: AtomicBool,
+}
+
+impl Shared {
+    fn stopped(&self, stage: SearchStage, cancel: Option<&AtomicBool>) -> bool {
+        let check = || {
+            self.shutdown.load(Ordering::Relaxed)
+                || cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+        };
+        #[cfg(test)]
+        if let Some(probe) = &self.probe {
+            probe(stage, &check);
+        }
+        #[cfg(not(test))]
+        let _ = stage;
+        check()
+    }
+
+    fn shutdown(&self) {
+        // Serialize publication with taking/waiting/submitting so a wake cannot
+        // be lost and an exited worker can never accept a stranded request.
+        let mut waiting = self
+            .waiting
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.shutdown.store(true, Ordering::Relaxed);
+        waiting.take();
+        self.wake.notify_all();
+    }
+}
+
+// Also runs on unwind: current and queued receivers disconnect, future submit fails.
+struct WorkerExit(Arc<Shared>);
+impl Drop for WorkerExit {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+pub(crate) struct TagViewSearchService {
+    shared: Arc<Shared>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    #[cfg(test)]
+    completion: Option<mpsc::Receiver<()>>,
+}
+
+impl TagViewSearchService {
+    pub(crate) fn new() -> std::io::Result<Self> {
+        Self::start(Shared {
+            waiting: Mutex::new(None),
+            wake: Condvar::new(),
+            shutdown: AtomicBool::new(false),
+            #[cfg(test)]
+            probe: None,
+            #[cfg(test)]
+            reject_submit: AtomicBool::new(false),
+        })
+    }
+
+    fn start(shared: Shared) -> std::io::Result<Self> {
+        let shared = Arc::new(shared);
+        let worker_shared = Arc::clone(&shared);
+        #[cfg(test)]
+        let (finished, completion) = mpsc::channel::<()>();
+        let worker = std::thread::Builder::new()
+            .name("tag-view-search".into())
+            .spawn(move || {
+                #[cfg(test)]
+                let _finished = finished;
+                worker_loop(worker_shared);
+            })?;
+        Ok(Self {
+            shared,
+            worker: Some(worker),
+            #[cfg(test)]
+            completion: Some(completion),
+        })
+    }
+
+    pub(crate) fn submit(
+        &self,
+        data_dir: PathBuf,
+        query: String,
+        kind_filter: TagViewKindFilter,
+        settings: crate::settings::Settings,
+        context: Option<Arc<crate::auto_tags::AutoTagReadContext>>,
+    ) -> Result<TagViewPending, String> {
+        let mut waiting = self
+            .shared
+            .waiting
+            .lock()
+            .map_err(|_| "タグ検索 worker の要求枠を使えません".to_string())?;
+        if self.shared.shutdown.load(Ordering::Relaxed) {
+            return Err("タグ検索 worker が終了しました".into());
+        }
+        #[cfg(test)]
+        if self.shared.reject_submit.load(Ordering::Relaxed) {
+            return Err("injected tag view submit failure".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (reply, rx) = mpsc::channel();
+        // Assignment drops the replaced sender here, without waiting for the worker.
+        *waiting = Some(Request {
+            data_dir,
+            query,
+            kind_filter,
+            settings,
+            context,
+            cancel: Arc::clone(&cancel),
+            reply,
+        });
+        self.shared.wake.notify_one();
+        Ok(TagViewPending { cancel, rx })
+    }
+
+    pub(crate) fn shutdown(&self) {
+        self.shared.shutdown();
+    }
+
+    pub(crate) fn shutdown_requested(&self) -> bool {
+        self.shared.shutdown.load(Ordering::Relaxed)
+    }
+
+    /// Nonblocking completion check for import's frame-by-frame drain. Unlike
+    /// the shutdown flag, thread completion guarantees SQLite has been dropped.
+    pub(crate) fn is_finished(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_none_or(|worker| worker.is_finished())
+    }
+
+    /// Test isolation barrier: returns only after SQLite and the index are dropped.
+    #[cfg(test)]
+    pub(crate) fn shutdown_and_join(&mut self) {
+        self.shutdown();
+        if let Some(worker) = self.worker.take() {
+            worker.join().expect("tag view worker panicked");
+        }
+    }
+
+    /// Lets an App test wait for a retired, detached worker before TempDir drop.
+    #[cfg(test)]
+    pub(crate) fn take_completion_for_test(&mut self) -> mpsc::Receiver<()> {
+        self.completion
+            .take()
+            .expect("one completion observer per worker")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reject_submits_for_test(&self) {
+        self.shared.reject_submit.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    fn with_probe(probe: Probe) -> Self {
+        Self::start(Shared {
+            waiting: Mutex::new(None),
+            wake: Condvar::new(),
+            shutdown: AtomicBool::new(false),
+            probe: Some(probe),
+            reject_submit: AtomicBool::new(false),
+        })
+        .unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn before_prepare_for_test(
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    ) -> Self {
+        let first = AtomicBool::new(true);
+        let release = Mutex::new(release);
+        Self::with_probe(Arc::new(move |stage, _| {
+            if stage == SearchStage::Prepare && first.swap(false, Ordering::Relaxed) {
+                let _ = entered.send(());
+                // A deterministic in-flight reader for App's import drain test.
+                // Dropping the test sender releases it even during unwinding.
+                let _ = release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(10));
+            }
+        }))
+    }
+}
+
+impl Drop for TagViewSearchService {
+    fn drop(&mut self) {
+        self.shutdown();
+        // Dropping a JoinHandle detaches; production UI never waits for this reader.
+        self.worker.take();
+    }
+}
+
+fn worker_loop(shared: Arc<Shared>) {
+    let _exit = WorkerExit(Arc::clone(&shared));
+    let mut connection: Option<(PathBuf, crate::tags_db::TagsDb)> = None;
+    let mut cache = crate::auto_tags::AutoTagIndexCache::default();
+    loop {
+        let request = {
+            let mut waiting = shared.waiting.lock().expect("tag view request lock");
+            while waiting.is_none() && !shared.shutdown.load(Ordering::Relaxed) {
+                waiting = shared.wake.wait(waiting).expect("tag view request wait");
+            }
+            if shared.shutdown.load(Ordering::Relaxed) {
+                break;
+            }
+            waiting.take().expect("woken tag view request")
+        };
+        if request.cancel.load(Ordering::Relaxed) {
+            continue;
+        }
+        let stopped = |stage| shared.stopped(stage, Some(&request.cancel));
+        let result = (|| {
+            if connection
+                .as_ref()
+                .is_none_or(|(dir, _)| dir != &request.data_dir)
+            {
+                // data_version belongs to a connection, never compare across opens.
+                connection = None;
+                cache.reset();
+                if stopped(SearchStage::Match) {
+                    return Err("cancelled".into());
+                }
+                let db = crate::tags_db::TagsDb::open_at(&request.data_dir.join("tags.db"))
+                    .map_err(|error| format!("タグDBを開けません: {error}"))?;
+                connection = Some((request.data_dir.clone(), db));
+            }
+            let db = &connection.as_ref().expect("opened tag view DB").1;
+            let result = run_tag_view_search_indexed_at_stages(
+                db,
+                &mut cache,
+                &request.query,
+                request.kind_filter,
+                &request.settings,
+                &stopped,
+                &|| shared.stopped(SearchStage::Build, None),
+                request.context.as_deref(),
+            )?;
+            finish_result(result, &request.settings, &stopped)
+        })();
+        if !shared.shutdown.load(Ordering::Relaxed) && !request.cancel.load(Ordering::Relaxed) {
+            let _ = request.reply.send(result);
+        }
+    }
+}
+
+fn finish_result(
+    mut result: TagViewResult,
+    settings: &crate::settings::Settings,
+    stopped: &dyn Fn(SearchStage) -> bool,
+) -> Result<PreparedTagViewResult, String> {
+    check_search_stopped(&|| stopped(SearchStage::Sidecars))?;
+    let mut media_paths = Vec::new();
+    for entry in &result.entries {
+        check_search_stopped(&|| stopped(SearchStage::Sidecars))?;
+        if matches!(entry.kind, TagViewItemKind::Video | TagViewItemKind::Audio) {
+            media_paths.push(entry.path.clone());
+        }
+    }
+    let sidecars = crate::app::folder_scan::discover_aggregate_video_sidecars_while(
+        settings,
+        &media_paths,
+        64,
+        || !stopped(SearchStage::Sidecars),
+    )
+    .ok_or_else(|| "cancelled".to_string())?;
+    if sidecars.skipped_parents > 0 {
+        crate::logger::log(format!(
+            "tag sidecar discovery capped: scanned={} skipped={}",
+            sidecars.scanned_parents, sidecars.skipped_parents
+        ));
+    }
+    for (parent, error) in &sidecars.scan_errors {
+        check_search_stopped(&|| stopped(SearchStage::Sidecars))?;
+        crate::logger::log(format!(
+            "tag sidecar discovery failed {}: {error}",
+            parent.display()
+        ));
+    }
+    result.video_thumb_overrides = sidecars.by_video_path;
+    PreparedTagViewResult::prepare_while(result, settings, &|| stopped(SearchStage::Prepare))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ops::{Deref, DerefMut};
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    // Always close the connection before the test's TempDir, including assertions.
+    struct TestService(TagViewSearchService);
+    impl Deref for TestService {
+        type Target = TagViewSearchService;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+    impl DerefMut for TestService {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.0
+        }
+    }
+    impl Drop for TestService {
+        fn drop(&mut self) {
+            self.0.shutdown_and_join();
+        }
+    }
+
+    fn context() -> Arc<crate::auto_tags::AutoTagReadContext> {
+        Arc::new(crate::auto_tags::AutoTagReadContext::new(
+            Default::default(),
+            Arc::new(crate::tag_dictionary::TagDictionary::bundled(0)),
+        ))
+    }
+
+    fn fixture(dir: &Path, many_rows: bool) {
+        std::fs::create_dir_all(dir).unwrap();
+        let audio = dir.join("song.flac");
+        std::fs::write(&audio, b"audio").unwrap();
+        std::fs::write(dir.join("song.png"), b"sidecar").unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&dir.join("tags.db")).unwrap();
+        let key = crate::tags_db::item_key_for_path(&audio);
+        db.set_item_tags(&key, ["manual"], "test").unwrap();
+        db.connection()
+            .execute(
+                "INSERT INTO auto_tag_items (item_key,run_id,model_id,vocab_version,score_floor,
+             rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at)
+             VALUES (?1,1,'test','test',0.2,1,0,0,0,10)",
+                [&key],
+            )
+            .unwrap();
+        crate::auto_tag_store::test_insert_tag(db.connection(), &key, "blue_sky", "general", 0.9)
+            .unwrap();
+        if many_rows {
+            db.connection()
+                .execute_batch(
+                    "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<5000)
+                 INSERT INTO auto_tag_items (item_key,run_id,model_id,vocab_version,score_floor,
+                 rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at)
+                 SELECT 'fixture-' || x,1,'test','test',0.2,1,0,0,0,10 FROM n;",
+                )
+                .unwrap();
+            for n in 1..=5000 {
+                crate::auto_tag_store::test_insert_tag(
+                    db.connection(),
+                    &format!("fixture-{n}"),
+                    "filler",
+                    "general",
+                    0.9,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    fn submit(service: &TagViewSearchService, dir: &Path, query: &str) -> TagViewPending {
+        service
+            .submit(
+                dir.into(),
+                query.into(),
+                TagViewKindFilter::All,
+                Default::default(),
+                Some(context()),
+            )
+            .unwrap()
+    }
+
+    fn receive(pending: &TagViewPending) -> PreparedTagViewResult {
+        pending
+            .rx
+            .recv_timeout(Duration::from_secs(15))
+            .unwrap()
+            .unwrap()
+    }
+
+    // A probe blocks at an actual stop check, lets shutdown wake it via its stop
+    // callback, and bounds a failed test without leaving a worker using TempDir.
+    fn blocking_probe(
+        target: SearchStage,
+        occurrence: usize,
+    ) -> (Probe, mpsc::Receiver<()>, Arc<(Mutex<bool>, Condvar)>) {
+        let (entered, rx) = mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let worker_gate = Arc::clone(&gate);
+        let seen = AtomicUsize::new(0);
+        let probe = Arc::new(move |stage: SearchStage, stopped: &dyn Fn() -> bool| {
+            if stage != target || seen.fetch_add(1, Ordering::Relaxed) + 1 != occurrence {
+                return;
+            }
+            let _ = entered.send(());
+            let (lock, wake) = &*worker_gate;
+            let mut released = lock.lock().unwrap();
+            while !*released && !stopped() {
+                released = wake
+                    .wait_timeout(released, Duration::from_millis(5))
+                    .unwrap()
+                    .0;
+            }
+        });
+        (probe, rx, gate)
+    }
+
+    #[test]
+    fn tag_search_1022_worker_single_reader_replaces_one_waiting_request() {
+        let temp = tempfile::tempdir().unwrap();
+        fixture(temp.path(), false);
+        let (probe, entered, gate) = blocking_probe(SearchStage::Build, 2);
+        let mut service = TestService(TagViewSearchService::with_probe(probe));
+        let active = submit(&service, temp.path(), "b");
+        entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        active.cancel();
+        let replaced = submit(&service, temp.path(), "blue");
+        let latest = submit(&service, temp.path(), "blue_sky");
+        assert!(matches!(
+            replaced.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        {
+            let waiting = service.shared.waiting.lock().unwrap();
+            assert_eq!(waiting.as_ref().unwrap().query, "blue_sky");
+        }
+        // The running request retains the build despite cancellation, while the
+        // latest request cannot start on another thread or deliver prematurely.
+        assert!(matches!(active.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(matches!(latest.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        let result = receive(&latest);
+        assert_eq!(result.query, "blue_sky");
+        assert_eq!(result.rows.items.len(), 1);
+        assert!(matches!(
+            active.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        service.shutdown_and_join();
+        assert!(
+            service
+                .submit(
+                    temp.path().into(),
+                    "x".into(),
+                    TagViewKindFilter::All,
+                    Default::default(),
+                    None
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn tag_search_1022_worker_shutdown_stops_every_stage_and_closes_db() {
+        for (stage, occurrence) in [
+            (SearchStage::Build, 4), // 4,096-row check, after cache/build entry
+            (SearchStage::Match, 4),
+            (SearchStage::Classify, 2),
+            (SearchStage::Sidecars, 2),
+            (SearchStage::Prepare, 2),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            fixture(temp.path(), stage == SearchStage::Build);
+            let (probe, entered, _) = blocking_probe(stage, occurrence);
+            let mut service = TestService(TagViewSearchService::with_probe(probe));
+            let pending = submit(&service, temp.path(), "blue_sky");
+            entered
+                .recv_timeout(Duration::from_secs(15))
+                .unwrap_or_else(|error| panic!("did not reach {stage:?}: {error}"));
+            service.shutdown_and_join();
+            assert!(
+                matches!(pending.try_recv(), Err(mpsc::TryRecvError::Disconnected)),
+                "shutdown must not publish a partial {stage:?} result"
+            );
+            // Windows refuses this if SQLite still holds the connection open.
+            std::fs::rename(temp.path().join("tags.db"), temp.path().join("closed.db")).unwrap();
+        }
+    }
+
+    #[test]
+    fn tag_search_1022_worker_cancel_stops_every_request_stage() {
+        for stage in [
+            SearchStage::Match,
+            SearchStage::Classify,
+            SearchStage::Sidecars,
+            SearchStage::Prepare,
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            fixture(temp.path(), false);
+            let (probe, entered, _) = blocking_probe(stage, 2);
+            let service = TestService(TagViewSearchService::with_probe(probe));
+            let pending = submit(&service, temp.path(), "blue_sky");
+            entered.recv_timeout(Duration::from_secs(10)).unwrap();
+            pending.cancel();
+            assert!(
+                matches!(
+                    pending.rx.recv_timeout(Duration::from_secs(10)),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                ),
+                "{stage:?}"
+            );
+            // Cancellation retires a request, not its persistent worker.
+            assert_eq!(
+                receive(&submit(&service, temp.path(), "manual"))
+                    .rows
+                    .items
+                    .len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn tag_search_1022_worker_reuses_connection_observes_commits_and_reopens_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        fixture(&first, false);
+        fixture(&second, false);
+        let service = TestService(TagViewSearchService::new().unwrap());
+        assert_eq!(
+            receive(&submit(&service, &first, "blue_sky"))
+                .rows
+                .items
+                .len(),
+            1
+        );
+        let writer = crate::tags_db::TagsDb::open_at(&first.join("tags.db")).unwrap();
+        crate::auto_tag_store::test_set_tags(
+            writer.connection(),
+            &crate::tags_db::item_key_for_path(&first.join("song.flac")),
+            &[("red_sky", "general", 0.9)],
+        )
+        .unwrap();
+        assert!(
+            receive(&submit(&service, &first, "blue_sky"))
+                .rows
+                .items
+                .is_empty()
+        );
+        assert_eq!(
+            receive(&submit(&service, &first, "red_sky"))
+                .rows
+                .items
+                .len(),
+            1
+        );
+        // Both connections can have equal data_version; directory switches reset
+        // the cache unconditionally, including switching back to the earlier dir.
+        assert_eq!(
+            receive(&submit(&service, &second, "blue_sky"))
+                .rows
+                .items
+                .len(),
+            1
+        );
+        assert!(
+            receive(&submit(&service, &second, "red_sky"))
+                .rows
+                .items
+                .is_empty()
+        );
+        assert_eq!(
+            receive(&submit(&service, &first, "red_sky"))
+                .rows
+                .items
+                .len(),
+            1
+        );
+    }
+}

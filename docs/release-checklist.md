@@ -286,6 +286,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    更新後初回起動でユーザーに自動表示される (= ④ version-highlights、display-only、内部用語禁止)。
    操作・既定の変更が無いリリースでは追記不要。追記したら
    `cargo test --lib version_highlights::` でテーブルがパースできることを確認。
+   あわせて「重要な変更点」の起動時ダイアログのスナップショット (`tests/snapshots/startup_whats_new_1093x614.png`・`_1366x728.png`) も変わるので、`UPDATE_SNAPSHOTS=1` で `ui_snapshot::startup_dialogs_small_viewport` だけを流して更新し、目で確かめて同じコミットに入れる (v5.15.0 で漏れ、build-dist の全体テストで止まった)。
 6. `htdocs/` 以下 — 新機能がマニュアル・製品ページに反映されていることを確認
    - 製品ページのカードの長さを `python scripts/check_site_cards.py` で検査する (「製品ページのカードは短く保つ」)。
    - マニュアル左サイドバーを持つ通常ページ 35 ページでリンク一覧が揃っているか

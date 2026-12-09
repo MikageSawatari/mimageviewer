@@ -625,6 +625,11 @@ impl App {
     pub(super) fn render_search_and_metadata_results(&mut self, ctx: &egui::Context) {
         #[cfg(test)]
         super::egui037_connection_tests::observe("search_before", self, ctx);
+        // A reader can hide the main bars. Discard its draft reservation here too,
+        // so closing that reader later cannot accidentally submit the draft.
+        if !self.tag_view.active || self.tag_view_edit_waits_for_submit() {
+            self.tag_view.input_quiet = None;
+        }
         self.poll_search(ctx);
         self.poll_facet_name_debounce(ctx);
         self.poll_facet_name_cache(ctx);

@@ -492,12 +492,19 @@ mod tests {
                 "INSERT INTO auto_tag_items
             (item_key, run_id, model_id, vocab_version, score_floor, rating_general,
              rating_sensitive, rating_questionable, rating_explicit, created_at)
-            VALUES ('item', 1, 'test', 'test', 0.2, 1.0, 0.0, 0.0, 0.0, 1);
-            INSERT INTO auto_item_tags VALUES ('item', 'first', 'general', 0.95);
-            INSERT INTO auto_item_tags VALUES ('item', 'second', 'general', 0.85);
-            INSERT INTO auto_item_tags VALUES ('item', 'third', 'general', 0.75);",
+            VALUES ('item', 1, 'test', 'test', 0.2, 1.0, 0.0, 0.0, 0.0, 1);",
             )
             .unwrap();
+        crate::auto_tag_store::test_set_tags(
+            db.connection(),
+            "item",
+            &[
+                ("first", "general", 0.95),
+                ("second", "general", 0.85),
+                ("third", "general", 0.75),
+            ],
+        )
+        .unwrap();
         let dictionary = grouping_dictionary();
         let mut context = crate::auto_tags::AutoTagReadContext::new(
             crate::auto_tags::AutoTagReadPolicy::default(),

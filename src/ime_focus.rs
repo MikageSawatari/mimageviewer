@@ -11,8 +11,8 @@ use egui_ime::TextInputDiagnosticKeyPolicy;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub(crate) use egui_ime::{
-    focused_text_input, ime_composing_with_pending_events, ime_input_active_in_viewport,
-    recovering_text_input,
+    focused_text_input, ime_composing_with_pending_events, ime_composition_unfinished,
+    ime_input_active_in_viewport, recovering_text_input,
 };
 
 /// Install the shared pre-input ownership policies before the context's first pass.

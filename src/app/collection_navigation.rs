@@ -2718,7 +2718,7 @@ impl App {
                     CollectionNavigationTargetKind::OuterContainer,
                 );
             } else {
-                self.finish_collection_navigation_request_without_target(ctx, &request);
+                self.finish_collection_navigation_exhausted(ctx, &request);
             }
             return;
         }
@@ -3078,7 +3078,7 @@ impl App {
                                 CollectionNavigationTargetKind::OuterContainer,
                             );
                         } else {
-                            self.finish_collection_navigation_request_without_target(ctx, &request)
+                            self.finish_collection_navigation_exhausted(ctx, &request)
                         }
                     }
                     Ok(Err(CollectionPrepareError::Cancelled)) => {
@@ -4919,6 +4919,38 @@ impl App {
         }
     }
 
+    /// Only a current request that exhausted its finite candidates may cross the page edge.
+    /// Both callers have already taken their pending owner; Manual requests own no folder lock.
+    fn finish_collection_navigation_exhausted(
+        &mut self,
+        ctx: &egui::Context,
+        request: &CollectionNavigationRequest,
+    ) {
+        if let CollectionNavigationAction::Manual {
+            fs_idx,
+            delta,
+            landing,
+            ..
+        } = &request.action
+            && self.collection_navigation_request_is_current(request)
+            && request
+                .navigation
+                .as_ref()
+                .is_none_or(|navigation| self.main_list_navigation_is_current(navigation))
+        {
+            #[cfg(windows)]
+            let native_toast = matches!(landing, ManualMediaNavigationLanding::NativeVideo);
+            #[cfg(not(windows))]
+            let native_toast = {
+                let _ = landing;
+                false
+            };
+            self.finish_manual_page_navigation_at_edge(ctx, *fs_idx, *delta > 0, native_toast);
+        } else {
+            self.finish_collection_navigation_request_without_target(ctx, request);
+        }
+    }
+
     fn finish_collection_navigation_eof(&mut self, action: &CollectionNavigationAction) -> bool {
         match action {
             CollectionNavigationAction::VideoContinuousEof {
@@ -5134,6 +5166,195 @@ mod tests {
 
     mod scroll_landing_tests {
         include!("../ui_fullscreen/in_page_scroll/collection_scroll_tests.rs");
+    }
+
+    #[test]
+    fn boundary_advance_1023_collection_only_current_candidate_exhaustion_starts_outer_move() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        for outcome in [
+            "empty_candidates",
+            "exhausted",
+            "invalid_target",
+            "worker_error",
+            "stale",
+            "stale_authority",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let page = temp.path().join("page.png");
+            image::RgbImage::new(1, 1).save(&page).unwrap();
+            let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+            let created = recv(client.create_collection("boundary".into()).unwrap());
+            let added = recv(
+                client
+                    .add_batch(
+                        created.collection_id(),
+                        created.revision(),
+                        vec![
+                            crate::collection_store::CollectionRegistration::from_trusted_path(
+                                &page,
+                                CollectionResolvedKind::Image,
+                            )
+                            .unwrap(),
+                        ],
+                    )
+                    .unwrap(),
+            );
+            let prepared = prepare_snapshot(&added.snapshot);
+            app.top_level_grid_view.begin(
+                TopLevelGridSurface::Collection(CollectionGridIdentity {
+                    collection_id: prepared.collection_id,
+                }),
+                None,
+            );
+            app.apply_collection_grid_prepared(Arc::clone(&prepared), None);
+            app.fullscreen_idx = Some(0);
+            app.settings.fullscreen_manual_nav_advance_folder = true;
+            let mut request = manual_navigation_request(&mut app, 0);
+            let target_kind = request.action.target_kind();
+            if outcome == "empty_candidates" {
+                app.spawn_collection_navigation_preflight(
+                    &egui::Context::default(),
+                    request,
+                    client.subscribe().unwrap(),
+                    Arc::clone(&prepared),
+                    target_kind,
+                );
+            } else {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                match outcome {
+                    "exhausted" => sender.send(Ok(None)).unwrap(),
+                    "stale" => {
+                        request.origin.items_generation += 1;
+                        sender.send(Ok(None)).unwrap();
+                    }
+                    "stale_authority" => {
+                        let mut navigation = app.capture_main_list_navigation(
+                            crate::app::MainHistoryOperation::Restore { route: None },
+                            crate::app::MainListSourceProof::Row,
+                        );
+                        navigation.source_items_generation += 1;
+                        assert!(!app.main_list_navigation_is_current(&navigation));
+                        assert!(app.collection_navigation_request_is_current(&request));
+                        request.navigation = Some(navigation);
+                        sender.send(Ok(None)).unwrap();
+                    }
+                    "invalid_target" => {
+                        let mut target =
+                            prepared_target(&prepared.entries[0], CollectionResolvedKind::Image);
+                        target.entry_id = CollectionEntryId::new();
+                        sender
+                            .send(Ok(Some(CollectionNavigationPreflightReady {
+                                owner: crate::pdf_loader::LeasedEpubPath::try_new(page.clone())
+                                    .unwrap(),
+                                target,
+                                payload: CollectionNavigationPreflightPayload::Media,
+                                rejected: vec![],
+                            })))
+                            .unwrap();
+                    }
+                    "worker_error" => sender
+                        .send(Err(CollectionPrepareError::Io("fixture".into())))
+                        .unwrap(),
+                    _ => unreachable!(),
+                }
+                app.top_level_grid_view
+                    .set_collection_navigation_pending(Some(
+                        CollectionNavigationPending::Preflighting {
+                            request,
+                            watch: client.subscribe().unwrap(),
+                            prepared: Arc::clone(&prepared),
+                            target_kind,
+                            cancel: Arc::new(crate::pdf_loader::NavigationPreflightCancel::new()),
+                            receiver,
+                        },
+                    ));
+                app.poll_collection_navigation(&egui::Context::default());
+            }
+            if matches!(outcome, "empty_candidates" | "exhausted") {
+                assert!(
+                    matches!(
+                        app.top_level_grid_view
+                            .collection_navigation_pending_for_test()
+                            .and_then(CollectionNavigationPending::action),
+                        Some(CollectionNavigationAction::OuterFullscreen {
+                            forward: true,
+                            queued_steps: 0,
+                            ..
+                        })
+                    ),
+                    "{outcome} must start exactly one list-origin move after its own pending is taken"
+                );
+                assert!(app.fs_boundary_hint.is_none(), "{outcome}");
+                assert!(
+                    app.fs_nav_is_locked(),
+                    "the new outer request owns its lock"
+                );
+                if outcome == "empty_candidates" {
+                    let sequence = app.top_level_grid_view.collection_navigation_sequence();
+                    let ctx = egui::Context::default();
+                    app.handle_fs_navigation(
+                        &ctx,
+                        false,
+                        false,
+                        None,
+                        None,
+                        None,
+                        crate::ui_fullscreen::FsPageNav::Delta(1),
+                        None,
+                        0,
+                    );
+                    assert_eq!(
+                        app.top_level_grid_view.collection_navigation_sequence(),
+                        sequence
+                    );
+                    assert!(matches!(
+                        app.top_level_grid_view
+                            .collection_navigation_pending_for_test()
+                            .and_then(CollectionNavigationPending::action),
+                        Some(CollectionNavigationAction::OuterFullscreen {
+                            queued_steps: 0,
+                            ..
+                        })
+                    ));
+                    app.settings.fullscreen_manual_nav_advance_folder = false;
+                    app.handle_fs_navigation(
+                        &ctx,
+                        false,
+                        false,
+                        None,
+                        None,
+                        None,
+                        crate::ui_fullscreen::FsPageNav::Delta(1),
+                        None,
+                        0,
+                    );
+                    assert!(
+                        matches!(
+                            app.top_level_grid_view
+                                .collection_navigation_pending_for_test()
+                                .and_then(CollectionNavigationPending::action),
+                            Some(CollectionNavigationAction::Manual { .. })
+                        ),
+                        "Stop preserves the existing page-input replacement of an outer move"
+                    );
+                }
+            } else {
+                assert!(
+                    !app.top_level_grid_view.collection_navigation_pending(),
+                    "{outcome}"
+                );
+                assert!(
+                    matches!(
+                        app.fs_boundary_hint,
+                        Some(crate::ui_fullscreen::FsBoundaryHint::Edge { at_end: true, .. })
+                    ),
+                    "{outcome} preserves the existing non-exhaustion finish"
+                );
+                assert!(!app.fs_nav_is_locked(), "{outcome}");
+            }
+            app.cancel_collection_navigation_intent();
+            app.shutdown_collection_runtime_for_exit();
+        }
     }
 
     fn cancellation_slideshow_request(

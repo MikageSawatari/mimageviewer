@@ -1121,3 +1121,123 @@ fn manual_nav_wrap_permission_free_hidden_skip_keeps_other_routes_unchanged() {
         owner.shutdown_and_join();
     }
 }
+
+#[test]
+fn boundary_advance_1023_hidden_tail_manual_next_completes_before_advancing() {
+    for flow in [
+        crate::settings::ReadingFlow::Paged,
+        crate::settings::ReadingFlow::Vertical,
+    ] {
+        for advance in [false, true] {
+            let (mut env, ctx, owner) = fixture(SpreadMode::Single, &[1, 2, 3], None);
+            env.settings.fullscreen_manual_nav_wrap = false;
+            env.settings.fullscreen_manual_nav_advance_folder = advance;
+            env.current_folder = Some(env.tmp.path().to_path_buf());
+            env.reading_flow = flow;
+            env.fullscreen_idx = Some(0);
+            env.selected = Some(0);
+            navigate(&mut env, &ctx, 0, 1);
+            for idx in 1..4 {
+                assert!(matches!(&env.book_composition_permission.open,
+                    OpenPermission::Checking { intent, .. }
+                    if intent.idx == idx && intent.purpose == BookTargetPurpose::Next));
+                assert!(env.folder_nav_pending.is_none());
+                complete_current(&mut env, &ctx);
+            }
+            assert!(matches!(
+                env.book_composition_permission.open,
+                OpenPermission::Idle
+            ));
+            assert_eq!(env.folder_nav_pending.is_some(), advance);
+            if advance {
+                assert_eq!(env.fullscreen_idx, Some(0));
+                assert_eq!(env.pending_folder_nav_mode.perf_tag(), "fullscreen");
+                assert_eq!(env.pending_folder_nav_steps, 0);
+                assert!(env.fs_boundary_hint.is_none());
+                env.cancel_pending_folder_nav();
+            } else {
+                assert_eq!(
+                    env.fullscreen_idx, None,
+                    "Stop retains the existing hidden-tail close"
+                );
+            }
+            owner.shutdown_and_join();
+        }
+    }
+}
+
+#[test]
+fn boundary_advance_1023_origin_terminal_routes_next_but_previous_still_hints() {
+    for forward in [false, true] {
+        let current = if forward { 3 } else { 0 };
+        let hidden = (0..4)
+            .filter(|idx| *idx != current)
+            .map(|idx| idx as u32)
+            .collect::<Vec<_>>();
+        let (mut env, ctx, owner) = fixture(SpreadMode::Single, &hidden, None);
+        env.current_folder = Some(env.tmp.path().to_path_buf());
+        env.fullscreen_idx = Some(current);
+        env.selected = Some(current);
+        // The accepted wrap keeps its origin even if preferences change during Checking.
+        navigate(&mut env, &ctx, current, if forward { 1 } else { -1 });
+        env.settings.fullscreen_manual_nav_advance_folder = true;
+        for _ in 0..4 {
+            complete_current(&mut env, &ctx);
+        }
+        assert!(matches!(
+            env.book_composition_permission.open,
+            OpenPermission::Idle
+        ));
+        assert_eq!(env.fullscreen_idx, Some(current));
+        assert_eq!(env.folder_nav_pending.is_some(), forward);
+        if forward {
+            assert!(env.fs_boundary_hint.is_none());
+            assert_eq!(env.pending_folder_nav_steps, 0);
+            env.cancel_pending_folder_nav();
+        } else {
+            assert!(matches!(
+                env.fs_boundary_hint,
+                Some(crate::ui_fullscreen::FsBoundaryHint::Edge { at_end: false, .. })
+            ));
+        }
+        owner.shutdown_and_join();
+    }
+}
+
+#[test]
+fn boundary_advance_1023_hidden_exhaustion_excludes_first_explicit_and_zip_dfs() {
+    for kind in ["first", "explicit", "dfs", "slideshow"] {
+        let (mut env, ctx, owner) = fixture(SpreadMode::Single, &[3], None);
+        env.settings.fullscreen_manual_nav_wrap = false;
+        env.settings.fullscreen_manual_nav_advance_folder = true;
+        env.current_folder = Some(env.tmp.path().to_path_buf());
+        env.fullscreen_idx = Some(2);
+        navigate(&mut env, &ctx, 2, 1);
+        let OpenPermission::Checking { intent, .. } = &mut env.book_composition_permission.open
+        else {
+            panic!("expected permission before hidden exhaustion");
+        };
+        match kind {
+            "first" => intent.purpose = BookTargetPurpose::FirstInBook,
+            "explicit" => intent.purpose = BookTargetPurpose::Explicit,
+            "dfs" => {
+                intent.route =
+                    BookTargetRoute::ZipDfs(BookDfsContinuation::Navigation { forward: true })
+            }
+            "slideshow" => {
+                intent.route = BookTargetRoute::Slideshow { slice: None };
+                env.slideshow_playing = true;
+            }
+            _ => unreachable!(),
+        }
+        complete_current(&mut env, &ctx);
+        assert!(env.folder_nav_pending.is_none(), "{kind}");
+        if kind == "dfs" {
+            assert!(matches!(
+                env.book_composition_permission.open,
+                OpenPermission::ContinueDfs(_)
+            ));
+        }
+        owner.shutdown_and_join();
+    }
+}

@@ -94,48 +94,51 @@ fn read(
     schema: &str,
     key: &str,
 ) -> Result<Option<PortableAutoTags>, TransferError> {
-    let item = conn
+    let stored = conn
         .prepare_cached(&format!(
             "SELECT run_id,model_id,vocab_version,score_floor,mtime,size,cover_ref,rotation,
-        rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at
+        rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at,terms
         FROM {schema}.auto_tag_items WHERE item_key=?1"
         ))
         .map_err(db_error)?
         .query_row([key], |row| {
-            Ok(PortableAutoTagItem {
-                run_id: row.get(0)?,
-                model_id: row.get(1)?,
-                vocab_version: row.get(2)?,
-                score_floor: row.get(3)?,
-                mtime: row.get(4)?,
-                size: row.get(5)?,
-                cover_ref: row.get(6)?,
-                rotation: row.get(7)?,
-                rating_general: row.get(8)?,
-                rating_sensitive: row.get(9)?,
-                rating_questionable: row.get(10)?,
-                rating_explicit: row.get(11)?,
-                created_at: row.get(12)?,
-            })
+            Ok((
+                PortableAutoTagItem {
+                    run_id: row.get(0)?,
+                    model_id: row.get(1)?,
+                    vocab_version: row.get(2)?,
+                    score_floor: row.get(3)?,
+                    mtime: row.get(4)?,
+                    size: row.get(5)?,
+                    cover_ref: row.get(6)?,
+                    rotation: row.get(7)?,
+                    rating_general: row.get(8)?,
+                    rating_sensitive: row.get(9)?,
+                    rating_questionable: row.get(10)?,
+                    rating_explicit: row.get(11)?,
+                    created_at: row.get(12)?,
+                },
+                row.get::<_, Vec<u8>>(13)?,
+            ))
         })
         .optional()
         .map_err(db_error)?;
-    let mut stmt = conn
-        .prepare_cached(&format!(
-            "SELECT tag,category,score FROM {schema}.auto_item_tags WHERE item_key=?1 ORDER BY tag"
-        ))
-        .map_err(db_error)?;
-    let tags = stmt
-        .query_map([key], |row| {
-            Ok(PortableAutoTag {
-                tag: row.get(0)?,
-                category: row.get(1)?,
-                score: row.get(2)?,
+    let (item, mut tags) = if let Some((item, terms)) = stored {
+        let tags = crate::auto_tag_store::read(conn, schema, &terms)
+            .map_err(db_error)?
+            .into_iter()
+            .map(|tag| PortableAutoTag {
+                tag: tag.tag,
+                category: tag.category.as_str().to_owned(),
+                score: tag.score,
             })
-        })
-        .map_err(db_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(db_error)?;
+            .collect::<Vec<_>>();
+        (Some(item), tags)
+    } else {
+        (None, Vec::new())
+    };
+    // The portable format keeps its released English-name ordering and f64 scores.
+    tags.sort_by(|a, b| a.tag.cmp(&b.tag));
     let mut stmt = conn
         .prepare_cached(&format!(
             "SELECT tag,hidden_at FROM {schema}.auto_tag_hidden WHERE item_key=?1 ORDER BY tag"
@@ -172,11 +175,14 @@ pub(super) fn attach_metadata<F: FnMut(TransferProgress)>(
         return Ok(());
     }
     let conn = open_readonly(&path)?;
-    let tables: usize = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('auto_tag_items','auto_item_tags','auto_tag_hidden')", [], |row| row.get(0)).map_err(db_error)?;
-    // Released schemas have no automatic tables. A partial schema must fail,
+    let tables: usize = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('auto_tag_items','auto_tag_terms','auto_tag_hidden')", [], |row| row.get(0)).map_err(db_error)?;
+    // Schemas from before AI tagging have no automatic tables. A partial schema must fail,
     // preserving the previous bundle rather than silently dropping hidden rows.
     if tables == 0 {
         return Ok(());
+    }
+    if tables != 3 {
+        return Err(TransferError::Invalid("AIタグの保存先が不完全です".into()));
     }
     // Export is allowed during generation. Keep the three tables in one read
     // snapshot so a concurrent save cannot mix different inference runs.
@@ -207,6 +213,10 @@ pub(super) fn apply(
     // Ignore row order when comparing a bundle with canonical database order.
     let mut normalized = value.cloned();
     if let Some(value) = &mut normalized {
+        // Orphan terms were never visible and have no owning item row to store them.
+        if value.item.is_none() {
+            value.tags.clear();
+        }
         value.tags.sort_by(|a, b| a.tag.cmp(&b.tag));
         value.hidden.sort_by(|a, b| a.tag.cmp(&b.tag));
         if value.item.is_none() && value.tags.is_empty() && value.hidden.is_empty() {
@@ -216,29 +226,32 @@ pub(super) fn apply(
     if before == normalized {
         return Ok(false);
     }
-    for table in ["auto_item_tags", "auto_tag_items", "auto_tag_hidden"] {
+    for table in ["auto_tag_items", "auto_tag_hidden"] {
         conn.prepare_cached(&format!("DELETE FROM tags.{table} WHERE item_key=?1"))
             .map_err(db_error)?
             .execute([key])
             .map_err(db_error)?;
     }
-    let Some(value) = value else {
+    let Some(value) = normalized.as_ref() else {
         return Ok(true);
     };
     if let Some(item) = &value.item {
+        let tags = value
+            .tags
+            .iter()
+            .map(|tag| crate::auto_tag_store::StoredTag {
+                tag: tag.tag.clone(),
+                // Validation above accepts exactly the same three categories.
+                category: crate::tag_dictionary::AutoTagCategory::parse(&tag.category).unwrap(),
+                score: tag.score,
+            })
+            .collect::<Vec<_>>();
+        let terms = crate::auto_tag_store::encode(conn, "tags", &tags).map_err(db_error)?;
         conn.prepare_cached("INSERT INTO tags.auto_tag_items (item_key,run_id,model_id,vocab_version,score_floor,mtime,size,cover_ref,rotation,
-            rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)").map_err(db_error)?
+            rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at,terms)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)").map_err(db_error)?
             .execute(params![key,item.run_id,item.model_id,item.vocab_version,item.score_floor,item.mtime,item.size,item.cover_ref,item.rotation,
-                item.rating_general,item.rating_sensitive,item.rating_questionable,item.rating_explicit,item.created_at]).map_err(db_error)?;
-    }
-    for tag in &value.tags {
-        conn.prepare_cached(
-            "INSERT INTO tags.auto_item_tags (item_key,tag,category,score) VALUES (?1,?2,?3,?4)",
-        )
-        .map_err(db_error)?
-        .execute(params![key, tag.tag, tag.category, tag.score])
-        .map_err(db_error)?;
+                item.rating_general,item.rating_sensitive,item.rating_questionable,item.rating_explicit,item.created_at,terms]).map_err(db_error)?;
     }
     for hidden in &value.hidden {
         conn.prepare_cached(

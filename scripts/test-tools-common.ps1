@@ -477,6 +477,7 @@ $script:MivTypingProductPaths = @(
     'src/indexer_manager.rs',
     'src/search_index_db.rs',
     'src/tag_view.rs',
+    'src/search_input_quiet.rs',
     'src/tags_db.rs',
     'src/ui_dialogs/tag_apply.rs',
     'src/ui_dialogs/tag_editor.rs',

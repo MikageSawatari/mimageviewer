@@ -13259,16 +13259,18 @@ mod tests {
         ] {
             let key = crate::tags_db::item_key_for_path(&path);
             tags.connection().execute(
-                "INSERT INTO auto_tag_items VALUES (?1,1,'model','vocab',0.2,0,0,'',0,1,0,0,0,1)",
+                "INSERT INTO auto_tag_items (item_key,run_id,model_id,vocab_version,score_floor,mtime,size,cover_ref,rotation,rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at) VALUES (?1,1,'model','vocab',0.2,0,0,'',0,1,0,0,0,1)",
                 [&key],
             ).unwrap();
             for tag in ["one", "two"] {
-                tags.connection()
-                    .execute(
-                        "INSERT INTO auto_item_tags VALUES (?1,?2,'general',0.9)",
-                        params![key, tag],
-                    )
-                    .unwrap();
+                crate::auto_tag_store::test_insert_tag(
+                    tags.connection(),
+                    &key,
+                    tag,
+                    "general",
+                    0.9,
+                )
+                .unwrap();
             }
             tags.connection()
                 .execute("INSERT INTO auto_tag_hidden VALUES (?1,'hidden',1)", [&key])

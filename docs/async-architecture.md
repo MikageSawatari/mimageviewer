@@ -55,6 +55,51 @@ App の `on_exit_inner` と `Drop` は、書き出し worker がサービスの 
 guard が active と待ち行列を空にして Condvar と受付時の waker へ通知する。worker の再起動はしない。
 詳細と実装・検証記録は [AI 着色計画 §4・§7](ai-colorize-1020-plan.md#4-推論) を参照。
 
+## 大量の AI タグの検索（§1.1022、実装済み・runner 検証待ち）
+
+`App::tag_view_search_service` が最初の検索時に `TagViewSearchService` を起動し、
+タグビューを閉じても App 終了または import の静止まで保持する。service は `Mutex<Option<Request>> + Condvar`
+の差し替え可能な要求枠と単一 worker を所有する。実行中は最大1件、未処理は最大1件で、
+未処理の置換時には古い送信側をその場で破棄する。App は前の pending を従来どおり取り消す。
+§1.1032 のタグ欄の通常編集では、新しい要求を送る前に pending を取り消し受信口を捨てる。
+共通の入力待ち予約はUI側だけが所有し、workerの要求枠・索引・取消規約は変えない。
+閲覧中の編集は予約も退役もしない。実装と検証の記録は [入力方針 §11](search-consistency-1032-1033-plan.md#11-タグビューの入力待ちの実装記録-2026-12-09)。
+起動失敗は保持し、submit 失敗・現役 receiver の切断はログと `reject_message` で通知する。
+自動再起動・再試行はしない。
+
+worker は同じ data dir の `TagsDb::open_at` 接続1本と `AutoTagIndexCache` を持つ。
+明示読み取り transaction 内で main の実表を読んで snapshot を固定し、
+`PRAGMA main.data_version`、policy・settings_version の一致を確認して索引を再利用する。
+不一致なら、同じ transaction 内で `auto_tag_terms` と外した語を読み、`auto_tag_items.terms` の
+語の番号と f64 の点数を解いて共通可視判定を通し、`VisibleAutoTagIndex` を作り直す (§1.1028)。
+語の一覧は接続をまたいで常駐させず、索引の寿命と更新条件は変えない。
+手のタグの summaries・両層の照合・人気タグも同じ transaction 内で読み、分類の stat 前に閉じる。
+data dir 変更時には接続を閉じ、索引を無条件に捨てる。data_version を接続間で比較しない。
+リモート・MCP・入力補完は従来の索引なし API を使い、MCP の自動タグ拒否は SQL 前に判定する。
+
+索引の組み立ては4096行ごとに service 終了だけを確認し、後続入力で作り直し続けることを防ぐ。
+照合・両層の合成・分類・sidecar 探索・結果準備は要求取消と service 終了を確認し、取消結果を送らない。
+App の Drop は pending を取消し、service 終了を通知する。本番 UI は join しない。
+テストのみ `shutdown_and_join` で接続解放を待ち、`AppTestEnv` の保存先 override と一時領域をその後で破棄する。
+worker の異常終了でも終了印と未処理 sender の破棄を行い、以後の submit を拒否する。
+メタ情報インポートは `quiesce_metadata_transfer_context_writers(true)` で現役 pending を取り消し、
+tag writer の解放要求より前に検索 service を終了させる。`is_finished()` でスレッド終了まで busy を返し、
+接続が閉じた後で service を `None` にする。UI の join・待機や期限・再試行は追加しない。
+readers の resume では検索 service を触らず、次の検索が service と索引を作り直す。
+`execute_tag_view` は終了要求済み・終了済みの service も join せず差し替えるため、import の待機取消後も次の検索で新規起動する。古い worker は自律終了して接続を閉じる。
+import 中の自動再検索で接続が開くまれな場合は、既存の接続保持エラーで import が止まる扱いとする。
+設計・計測方法と未実施の検証は [正本 §3・§4・§6](ai-tag-search-scaling-1022-plan.md) を参照。
+
+## AI タグの保存形式の起動時更新 (§1.1028)
+
+設定の読み込み後、Collection actor・SharedReaders・Remote/MCP の受け口・App/worker の生成より前に、
+専用接続で旧表の有無を判定する。退避・1 transaction の変換・VACUUM は専用スレッド 1 本が所有する。
+1 秒を超えた場合の進捗は atomic の段階と件数で渡し、起動スレッドは Win32 の進捗窓のメッセージを回す。
+変換 worker の終了を受け取るまで次の起動段へ進まず、通常の UI や読み書きとの組み合わせを作らない。
+退避・変換に失敗したら通知してその起動を終え、未変換 DB をほかの接続で開かない。
+commit 後の checkpoint/VACUUM の失敗はログだけとし、再試行用の状態は持たない。
+詳細は [保存形式の設計 §5・§6](ai-tag-store-1028-plan.md)。
+
 ## 動画アップスケールの削除と開始の直列化 (§1.1001)
 
 中止後の処理は `VideoUpscaleAfterCancel` が所有し、明示削除では選択時のパスを保持する。

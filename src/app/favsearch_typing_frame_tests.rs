@@ -167,12 +167,17 @@ impl Fixture {
         for _ in 0..4 {
             self.run(vec![]);
         }
-        while self.app.favsearch_pending.is_some() || self.app.tag_view_pending.is_some() {
+        while self.app.favsearch_pending.is_some()
+            || self.app.tag_view_pending.is_some()
+            || (self.app.tag_view.input_quiet.is_some() && !self.app.ime_input_active(&self.ctx))
+        {
             assert!(
                 std::time::Instant::now() < deadline,
                 "favsearch never finished"
             );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            if self.app.favsearch_pending.is_some() || self.app.tag_view_pending.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             self.run(vec![]);
         }
         for _ in 0..6 {
@@ -335,24 +340,42 @@ fn tag_typing_frame_ascii_keeps_focus_on_initial_and_repeated_adoption() {
 fn tag_typing_frame_ime_keeps_composition_across_result_adoptions() {
     let _input = crate::key_input::lock_test_input();
     let mut f = tag_fixture();
+    let run = f.app.tag_view.run;
     f.run(preedit("\u{304b}"));
-    f.settle();
+    for _ in 0..30 {
+        f.run(vec![]);
+    }
     assert_eq!(f.app.tag_view.query, "\u{304b}");
-    assert_eq!(f.app.tag_view.result_count, 2);
+    assert_eq!(f.app.tag_view.run, run);
+    assert!(f.app.tag_view_pending.is_none());
     assert!(f.field_focused());
-    assert!(f.app.items_are_tag_view);
     f.run(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
         text: "\u{304b}\u{306a}".into(),
         active_range_chars: None,
     })]);
-    f.settle();
+    for _ in 0..30 {
+        f.run(vec![]);
+    }
     assert!(f.field_focused());
     assert_eq!(f.app.tag_view.query, "\u{304b}\u{306a}");
-    assert_eq!(f.app.tag_view.result_count, 1);
+    assert_eq!(f.app.tag_view.run, run);
     f.run(vec![egui::Event::Ime(egui::ImeEvent::Commit(
         "\u{304b}\u{306a}".into(),
     ))]);
+    assert_eq!(
+        f.app.tag_view.run, run,
+        "commit must not search immediately"
+    );
+    for _ in 0..16 {
+        f.run(vec![]);
+    }
+    assert_eq!(
+        f.app.tag_view.run, run,
+        "the full quiet period follows commit"
+    );
     f.settle();
+    assert_eq!(f.app.tag_view.run, run + 1);
+    assert_eq!(f.app.tag_view.result_count, 1);
     assert!(f.field_focused());
     assert_eq!(f.app.tag_view.query, "\u{304b}\u{306a}");
     assert!(!f.app.sidecar_restore_active());
@@ -539,6 +562,18 @@ fn tag_typing_frame_ascii_empty_field_keeps_tag_view_and_focus() {
 fn tag_typing_frame_ime_empty_composition_keeps_tag_view_and_focus() {
     let _input = crate::key_input::lock_test_input();
     let mut f = tag_fixture_with_origin_pages();
+    // Begin with adopted results; preedit must leave those results in place.
+    f.run(vec![text("a")]);
+    f.settle();
+    f.run(vec![egui::Event::Key {
+        key: egui::Key::A,
+        physical_key: Some(egui::Key::A),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    }]);
+    f.run(vec![key(egui::Key::A, false)]);
+    let run = f.app.tag_view.run;
     f.run(preedit("\u{304b}"));
     f.settle();
     assert!(f.app.items_are_tag_view);
@@ -548,6 +583,11 @@ fn tag_typing_frame_ime_empty_composition_keeps_tag_view_and_focus() {
         text: String::new(),
         active_range_chars: None,
     })]);
+    // Empty preedit ends composition in the shared IME policy (cancellation).
+    for _ in 0..16 {
+        f.run(vec![]);
+    }
+    assert_eq!(f.app.tag_view.run, run);
     f.settle();
     assert_empty_tag_result_list(&f);
     f.run(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
@@ -562,5 +602,47 @@ fn tag_typing_frame_ime_empty_composition_keeps_tag_view_and_focus() {
     f.settle();
     assert_eq!(f.app.tag_view.query, "\u{304b}\u{306a}");
     assert!(f.field_focused());
+    assert_eq!(
+        f.app.tag_view.result_count, 0,
+        "preedit keeps the empty adopted list"
+    );
+    f.run(vec![egui::Event::Ime(egui::ImeEvent::Commit(
+        "\u{304b}\u{306a}".into(),
+    ))]);
+    f.settle();
     assert_eq!(f.app.tag_view.result_count, 1);
+}
+
+#[test]
+fn tag_typing_frame_fast_three_edits_search_once_after_quiet() {
+    let _input = crate::key_input::lock_test_input();
+    let mut f = tag_fixture();
+    let run = f.app.tag_view.run;
+    for letter in ["a", "l", "p"] {
+        f.run(vec![text(letter)]);
+        assert_eq!(f.app.tag_view.run, run);
+        assert!(f.app.tag_view_pending.is_none());
+    }
+    f.settle();
+    assert_eq!(f.app.tag_view.run, run + 1);
+    assert_eq!(f.app.tag_view.last_executed, "alp");
+    assert_eq!(f.app.tag_view.result_count, 2);
+}
+
+#[test]
+fn tag_typing_frame_enter_consumes_quiet_reservation_once() {
+    let _input = crate::key_input::lock_test_input();
+    let mut f = tag_fixture();
+    let run = f.app.tag_view.run;
+    f.run(vec![text("alp")]);
+    assert!(f.app.tag_view.input_quiet.is_some());
+    f.run(vec![key(egui::Key::Enter, true)]);
+    assert_eq!(f.app.tag_view.run, run + 1);
+    assert!(f.app.tag_view.input_quiet.is_none());
+    f.run(vec![key(egui::Key::Enter, false)]);
+    f.settle();
+    for _ in 0..30 {
+        f.run(vec![]);
+    }
+    assert_eq!(f.app.tag_view.run, run + 1);
 }

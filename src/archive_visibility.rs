@@ -20,6 +20,51 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn trailing_nul_legacy_visibility_matches_decoded_members_and_directory_prefixes() {
+        use crate::zip_loader::test_support::raw_store_zip;
+        let guard = crate::data_dir::TestDataDirGuard::new();
+        let (source, cached) = legacy_conversion_fixture(guard.path());
+        let (cp932, _, errors) = encoding_rs::SHIFT_JIS.encode("表紙/日本.png\0");
+        assert!(!errors);
+        std::fs::write(
+            &cached,
+            raw_store_zip(
+                &[
+                    (b"chapter.zip/\0", b""),
+                    (b"chapter.zip/page.jpg\0", b"image"),
+                    (cp932.as_ref(), b"image"),
+                    (b"nested\\page.png\0", b"image"),
+                ],
+                false,
+            ),
+        )
+        .unwrap();
+        record_conversion_fixture(&source, &cached);
+        let policy = FileTypeVisibility {
+            excluded_extensions: ["zip".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut projection = ArchiveVisibilityProjection::new(&policy, &cancel);
+        for name in ["chapter.zip/page.jpg", "表紙/日本.png", "nested/page.png"] {
+            assert!(!projection.allows_member(&cached, name), "{name}");
+        }
+        for prefix in ["chapter.zip/", "表紙/", "nested/"] {
+            assert!(!projection.allows_item(&GridItem::ZipDir {
+                zip_path: cached.clone(),
+                dir_prefix: prefix.into(),
+                is_archive: false,
+                representative: None,
+            }));
+        }
+        assert!(projection.allows_member(&cached, "missing.png"));
+        assert_eq!(
+            projection.notice(),
+            Some(ArchiveVisibilityNotice::LegacyConvertedCache)
+        );
+    }
+
+    #[test]
     fn visibility_partial_manifest_with_uppercase_image_is_legacy_and_cancel_is_not() {
         let guard = crate::data_dir::TestDataDirGuard::new();
         let (source, cached) = legacy_conversion_fixture(guard.path());
@@ -533,16 +578,20 @@ impl<'a> ArchiveVisibilityProjection<'a> {
         let Ok(file) = std::fs::File::open(path) else {
             return ArchiveProjectionStatus::Unknown;
         };
-        let Ok(archive) = zip::ZipArchive::new(file) else {
+        let Ok(mut archive) = zip::ZipArchive::new(file) else {
             return ArchiveProjectionStatus::Unknown;
         };
         let mut known_members = HashSet::new();
         let mut known_prefixes = HashSet::new();
-        for member in archive.file_names() {
+        for index in 0..archive.len() {
             if self.cancel.load(Ordering::Relaxed) {
                 return ArchiveProjectionStatus::Unknown;
             }
-            known_members.insert(member.to_owned());
+            let Ok(entry) = archive.by_index_raw(index) else {
+                return ArchiveProjectionStatus::Unknown;
+            };
+            let member = crate::zip_loader::normalized_zip_entry_name(&entry);
+            known_members.insert(member.clone());
             for (offset, _) in member.match_indices('/') {
                 known_prefixes.insert(member[..=offset].to_owned());
             }

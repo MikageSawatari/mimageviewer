@@ -1758,6 +1758,29 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
     park の寿命や viewport 制御を変更していません。」「監査の許可リスト — AtRest を読む既存 query の署名だけを登録し、
     監査条件を包括的に緩めていません。」「前回の12項目の構造判定に変更はありません。」
 
+### 2026-12-08: 手動送りの末尾から既存の本移動へ渡す (§1.1023)
+
+- 範囲: 手動ページ移動の境界 router と、本移動中の受付を既存状態から読む2述語。
+  操作した窓の mount 中 context から既存 `handle_fullscreen_ctrl_nav_context` を呼ぶ。
+  detached 固有の述語、viewport の生成・配送・寿命、context の mount / swap は変更しない。
+- 実装担当の判断: 既存の文脈移動入口へ境界結果を集約する構造的な機能追加であり、症状パッチではない。
+  App に状態を追加せず、探索順・着地・文脈所有は既存の Ctrl+↓ に任せる。
+- 設計時の合意は [設計書 §12](boundary-advance-1023-plan.md#12-レビュー記録) の記録を参照。
+  実装の独立レビュー (GPT-6.1 Sol / xhigh、2 回、最終 ACCEPT) も「AGREE。既存の mounted context と
+  Ctrl+↓ 入口を再利用する構造的追加です。detached 述語、viewport の生成・配送・寿命、mount/swap は
+  変更されず、App の bool/Option フィールドも追加されていません。」と合意した (設計担当 ClaudeCode も同意)。
+  mounted DetachedPhysical の手動境界から DFS を始めても main の items / fullscreen_idx /
+  pending_folder_nav_steps を変えない handler 回帰を追加し、runner で成功した (733cb20d3)。実機確認は未実施。
+
+### 2026-12-08: §1.999 ROOTのメニュー入力の所有
+
+- 範囲: `MenuWheelInput::input_hook` のROOT判定と、ROOT明示のpopup ID／pointer／pass参照。
+  ROOTの場所欄メニュー向けLine入力だけを所有し、他viewportの入力は素通しする。
+  Memoryの実装・選択状態や、別ウィンドウの述語・生成・配送・寿命は変更しない。
+- 判断理由: 入力の所属をROOTへ明示して別viewportの直前passから独立させる構造的修正であり、症状パッチではない。
+  レビュー担当・設計担当ともこの判断に合意済み（統括から受領）。
+- 実装・回帰・検証待ちの詳細は [§1.999引き継ぎ文書](breadcrumb-999-handoff.md) を参照。
+
 ### 2026-12-07: native 動画の待ちの取り消しを停止に揃える (§1.1010)
 
 - 状態: 実装済み (3a096f61c)。関連 nextest 52 件が成功 (3a096f61c、設計担当が run-heavy で実行)、`cargo check --bin mimageviewer-core --features test-script` も成功。実行時の観測はまだ無い。

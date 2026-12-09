@@ -1952,6 +1952,103 @@ mod tests {
         assert_eq!(crate::auto_tags::AUTO_TAG_WRITES.sample(), auto_before);
     }
 
+    #[test]
+    fn auto_tag_cleanup_removes_result_rows_with_terms_and_keeps_dictionary() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let existing = temp.path().join("existing.jpg");
+        let missing = temp.path().join("missing.jpg");
+        std::fs::write(&existing, b"image").unwrap();
+        let db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+        let conn = db.connection();
+        let existing_key = crate::tags_db::item_key_for_path(&existing);
+        let missing_key = crate::tags_db::item_key_for_path(&missing);
+        for key in [&existing_key, &missing_key] {
+            conn.execute(
+                "INSERT INTO auto_tag_items (item_key, run_id, model_id, vocab_version, score_floor,
+                 rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at)
+                 VALUES (?1, 1, 'model', 'vocab', 0.2, 0.7, 0.1, 0.1, 0.1, 1)",
+                [key],
+            )
+            .unwrap();
+            crate::auto_tag_store::test_set_tags(
+                conn,
+                key,
+                &[
+                    ("general_tag", "general", 0.812345678901),
+                    ("character_tag", "character", 0.6),
+                ],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO auto_tag_hidden VALUES (?1, 'general_tag', 1)",
+            [&missing_key],
+        )
+        .unwrap();
+        let existing_terms: Vec<u8> = conn
+            .query_row(
+                "SELECT terms FROM auto_tag_items WHERE item_key = ?1",
+                [&existing_key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let scan = run_scan_at(
+            temp.path(),
+            Path::new(""),
+            &AtomicBool::new(false),
+            &progress(PHASE_SCANNING),
+        )
+        .unwrap();
+        assert_eq!(
+            scan.scanned_rows, 3,
+            "one result row per item plus exclusions"
+        );
+        assert_eq!(scan.orphan_total(), 2);
+        let report = run_delete_at(
+            temp.path(),
+            Path::new(""),
+            &scan,
+            &AtomicBool::new(false),
+            &progress(PHASE_DELETING),
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 2);
+        for table in ["auto_tag_items", "auto_tag_hidden"] {
+            assert_eq!(
+                conn.query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE item_key = ?1"),
+                    [&missing_key],
+                    |row| row.get::<_, usize>(0),
+                )
+                .unwrap(),
+                0
+            );
+        }
+        assert_eq!(
+            conn.query_row(
+                "SELECT terms FROM auto_tag_items WHERE item_key = ?1",
+                [&existing_key],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .unwrap(),
+            existing_terms
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM auto_tag_terms", [], |row| row
+                .get::<_, usize>(0))
+                .unwrap(),
+            2,
+            "cleanup preserves dictionary IDs used by surviving result rows"
+        );
+        assert_eq!(
+            crate::auto_tag_store::read(conn, "main", &existing_terms)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
     fn create_table(data_dir: &Path, descriptor: &StoreDescriptor) -> rusqlite::Connection {
         if descriptor.file == "book_composition.db" {
             crate::book_composition::initialize_database_at(&data_dir.join(descriptor.file))

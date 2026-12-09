@@ -494,8 +494,54 @@ fn typing_ctrl_t_zero() {
     tag_harness(true).type_text("rzz");
 }
 #[test]
+#[expect(
+    deprecated,
+    reason = "Windows winit still delivers Enabled/Disabled around composition"
+)]
 fn typing_ctrl_t_ime() {
-    tag_harness(false).compose_ime(&["k", "か", "かな"], "かな");
+    let mut h = tag_harness(false);
+    let since = probe::jobs().len();
+    let run = h.env.tag_view.run;
+    h.composition_start = Some(0);
+    for preedit in ["k", "か", "かな"] {
+        h.expected = preedit.into();
+        h.tick(vec![
+            egui::Event::Ime(egui::ImeEvent::Enabled),
+            egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: preedit.into(),
+                active_range_chars: None,
+            }),
+        ]);
+        h.assert_field();
+    }
+    // EpiIntegration supplies real time; cross the actual boundary once.
+    let deadline = Instant::now() + Duration::from_millis(310);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+        h.tick(Vec::new());
+        h.assert_field();
+        assert_eq!(h.env.tag_view.run, run);
+        assert!(h.env.tag_view_pending.is_none());
+    }
+    assert!(
+        !probe::jobs()
+            .iter()
+            .skip(since)
+            .any(|job| job.field == "tag-view")
+    );
+    h.composition_start = None;
+    h.tick(vec![egui::Event::Ime(egui::ImeEvent::Commit(
+        "かな".into(),
+    ))]);
+    assert_eq!(
+        h.env.tag_view.run, run,
+        "commit starts a fresh quiet period"
+    );
+    h.assert_field();
+    h.wait_result(since);
+    assert_eq!(h.env.tag_view.run, run + 1);
+    h.tick(vec![egui::Event::Ime(egui::ImeEvent::Disabled)]);
+    h.assert_field();
 }
 
 #[test]

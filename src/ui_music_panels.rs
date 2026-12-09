@@ -1140,6 +1140,15 @@ impl App {
     /// `open_fullscreen_from_fs_navigation`) をそのまま踏襲する。境界では中央にヒントを出す。
     /// `delta`: -1 = 前, +1 = 次。
     pub(crate) fn music_navigate_file(&mut self, ctx: &egui::Context, fs_idx: usize, delta: i32) {
+        if delta != 0
+            && self.settings.fullscreen_manual_nav_end_action()
+                == crate::settings::FsManualNavEndAction::AdvanceFolder
+            && self.fullscreen_folder_navigation_in_progress()
+        {
+            self.note_fullscreen_nav_request_dropped();
+            crate::logger::log("[NAV] music page input dropped during context navigation");
+            return;
+        }
         // ユーザー入力起点のナビなので input_seq を bump する (キーボード nav の "fs_key" と同様、
         // perf 帰属 / last_input_at ベースの idle 判定を今回の操作に紐付ける、Codex P3)。
         self.bump_input_seq("music_nav_file", Some(&format!("delta={delta}")));
@@ -3097,6 +3106,38 @@ pub fn draw_music_normalize_snapshot_fixture(ui: &mut egui::Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn boundary_advance_1023_music_input_during_folder_move_only_drops_in_advance_mode() {
+        for advance in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.items = (0..2)
+                .map(|idx| {
+                    crate::grid_item::GridItem::Audio(app.tmp.path().join(format!("{idx}.mp3")))
+                })
+                .collect();
+            app.visible_indices = vec![0, 1];
+            app.fullscreen_idx = Some(0);
+            app.settings.fullscreen_manual_nav_advance_folder = advance;
+            app.fs_nav_locked_gen = Some(app.items_generation);
+            let ctx = egui::Context::default();
+            if advance {
+                app.music_navigate_file(&ctx, 0, 1);
+                assert!(app.media_navigation_pending.is_none());
+                assert!(app.media_navigation_resolver.is_none());
+                assert!(app.fs_boundary_hint.is_none());
+            } else {
+                let (candidates, count, source) =
+                    app.capture_manual_media_request_for_test(|app| {
+                        app.music_navigate_file(&ctx, 0, 1);
+                    });
+                assert_eq!(candidates, vec![1]);
+                assert_eq!(count, 1);
+                assert_eq!(source, "music_window_manual");
+            }
+            assert!(app.fs_nav_is_locked());
+        }
+    }
+
     #[test]
     fn manual_nav_wrap_music_hud_sends_finite_rotated_candidates_with_the_setting() {
         for wrap in [false, true] {

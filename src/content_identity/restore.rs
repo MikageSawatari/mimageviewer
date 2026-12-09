@@ -1459,6 +1459,115 @@ mod tests {
     }
 
     #[test]
+    fn auto_tag_content_restore_copies_terms_and_keeps_dictionary_ids() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let data = tempfile::tempdir().unwrap();
+        let origin = data.path().join("original.png");
+        let target = data.path().join("copy.png");
+        std::fs::write(&origin, b"identical image bytes").unwrap();
+        std::fs::write(&target, b"identical image bytes").unwrap();
+        let original_key = crate::path_key::normalize_keep_drive(&origin);
+        let target_key = crate::path_key::normalize_keep_drive(&target);
+        let ledger = ContentIdentityDb::open_at(&data.path().join("content_identity.db")).unwrap();
+        for (path, role, edit_at) in [
+            (&origin, ObservationRole::RestorableContent, 10),
+            (&target, ObservationRole::DetectionCache, 0),
+        ] {
+            let metadata = std::fs::metadata(path).unwrap();
+            ledger
+                .upsert(
+                    &ContentIdentitySource::new(path, ContentKind::Image),
+                    &RecordedFileState {
+                        file_key: crate::path_key::normalize_keep_drive(path),
+                        size: metadata.len(),
+                        hashed_mtime: metadata_mtime(&metadata).unwrap(),
+                    },
+                    "head",
+                    "same-full-hash",
+                    edit_at,
+                    role,
+                )
+                .unwrap();
+        }
+        drop(ledger);
+        let db = crate::tags_db::TagsDb::open_at(&data.path().join("tags.db")).unwrap();
+        let conn = db.connection();
+        conn.execute(
+            "INSERT INTO auto_tag_items (item_key, run_id, model_id, vocab_version, score_floor,
+             rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at)
+             VALUES (?1, 7, 'model', 'vocab', 0.2, 0.7, 0.1, 0.1, 0.1, 9)",
+            [&original_key],
+        )
+        .unwrap();
+        crate::auto_tag_store::test_set_tags(
+            conn,
+            &original_key,
+            &[
+                ("same_name", "character", 0.812345678901),
+                ("other", "copyright", 0.7),
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO auto_tag_hidden VALUES (?1, 'same_name', 11)",
+            [&original_key],
+        )
+        .unwrap();
+        let original_terms: Vec<u8> = conn
+            .query_row(
+                "SELECT terms FROM auto_tag_items WHERE item_key = ?1",
+                [&original_key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let (candidate, source) = candidate(origin, target, ContentKind::Image, "same-full-hash");
+        let report = restore_candidates_at(
+            data.path(),
+            &[SelectedRestore { candidate, source }],
+            &[],
+            false,
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        for key in [&original_key, &target_key] {
+            let (run_id, terms): (i64, Vec<u8>) = conn
+                .query_row(
+                    "SELECT run_id, terms FROM auto_tag_items WHERE item_key = ?1",
+                    [key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(run_id, 7);
+            assert_eq!(
+                terms, original_terms,
+                "copy preserves every term ID and f64 score"
+            );
+            let tags = crate::auto_tag_store::read(conn, "main", &terms).unwrap();
+            assert_eq!(tags[0].tag, "same_name");
+            assert_eq!(
+                tags[0].category,
+                crate::auto_tags::AutoTagCategory::Character
+            );
+            assert_eq!(tags[0].score, 0.812345678901);
+            assert_eq!(
+                conn.query_row(
+                    "SELECT hidden_at FROM auto_tag_hidden WHERE item_key = ?1 AND tag = 'same_name'",
+                    [key],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+                11
+            );
+        }
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM auto_tag_terms", [], |row| row
+                .get::<_, usize>(0))
+                .unwrap(),
+            2,
+            "same-DB restoration must not recreate the dictionary"
+        );
+    }
+
+    #[test]
     fn restore_union_covers_sources_targets_virtual_families_and_declines() {
         use crate::pdf_loader::EpubPinCoverage;
 
@@ -2314,7 +2423,7 @@ mod tests {
 
         assert_eq!(
             one, 41,
-            "33 store copy (including combine recipes, paired automatic tag results and automatic tag exclusions) + 1 origin batch + 7 runtime reads (adjustment, mask, conceal, local adjustment, crop, comic and rotation)"
+            "33 store copy (including combine recipes, automatic tag result rows and automatic tag exclusions) + 1 origin batch + 7 runtime reads (adjustment, mask, conceal, local adjustment, crop, comic and rotation)"
         );
         assert_eq!(hundred, one, "DB open 回数を候補数に比例させない");
     }

@@ -342,6 +342,10 @@ fn section1708_pending_search_enter_is_submitted_before_the_grid_handler() {
         } else {
             app.tag_view.active = true;
             app.tag_view.focus_request = true;
+            app.tag_view.input_quiet =
+                Some(crate::search_input_quiet::SearchInputQuietReservation::arm(
+                    std::time::Duration::ZERO,
+                ));
         }
         let result = app.tmp.path().join("result");
         std::fs::create_dir(&result).unwrap();
@@ -371,6 +375,12 @@ fn section1708_pending_search_enter_is_submitted_before_the_grid_handler() {
             |edge| { edge.virtual_key == 0x0D }
         ));
         assert!(app.pending_text_input_focus.get().is_none());
+        if kind.is_none() {
+            assert!(
+                app.tag_view.input_quiet.is_none(),
+                "pending Enter consumes the quiet reservation"
+            );
+        }
         if kind == Some(Kind::Container) {
             assert!(app.favsearch.nav_stack.is_empty());
         }

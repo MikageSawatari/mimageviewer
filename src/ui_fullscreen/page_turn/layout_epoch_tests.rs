@@ -557,6 +557,184 @@ fn regression_1750_far_thumbnail_completing_retains_ready_and_commits_once() {
     }
 }
 
+#[test]
+fn boundary_advance_1023_ordinary_page_wait_keeps_page_and_source_shift_continuations() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for source_shift in [false, true] {
+        let _clock = TestClock::at(Instant::now());
+        let ctx = egui::Context::default();
+        let (mut app, _, _) = start(&ctx, SpreadMode::Single, false, false);
+        app.settings.fullscreen_manual_nav_advance_folder = true;
+        assert!(app.begin_fs_page_navigation_sequence(&ctx, 0, 1, false));
+        assert!(app.fullscreen_context_navigation_in_progress());
+        assert!(!app.fullscreen_folder_navigation_in_progress());
+        frame(&ctx, |ui, ctx| {
+            let operation = Some(ViewerOperationId::Pad {
+                batch: next_operation_batch(),
+                ordinal: 0,
+            });
+            if source_shift {
+                let mut action = FsKeyAction::default();
+                app.queue_spread_shift_action_for_frame(ctx, 1, 1, &mut action, operation);
+                assert!(action.page_nav.is_none());
+            } else {
+                app.handle_fs_navigation_with_operation(
+                    ctx,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    FsPageNav::Delta(1),
+                    None,
+                    1,
+                    operation,
+                );
+            }
+            assert_eq!(app.fullscreen_idx, Some(1));
+            assert!(matches!(&app.page_turn_presentation.state,
+                PresentationState::Completing { continuation: Some(command), .. }
+                if command.target_idx == 2));
+            assert!(!draw_observed(&mut app, ui, ctx).curl);
+            assert!(!app.commit_page_turn_continuation(ctx));
+        });
+        frame(&ctx, |_, ctx| {
+            assert!(
+                app.commit_page_turn_continuation(ctx),
+                "{}",
+                completion_debug(&app, ctx)
+            );
+            assert_eq!(app.fullscreen_idx, Some(2));
+            assert!(!app.commit_page_turn_continuation(ctx));
+            assert!(!app.folder_nav_in_flight());
+            assert!(app.fs_boundary_hint.is_none());
+        });
+    }
+}
+
+#[test]
+fn boundary_advance_1023_split_source_shift_stays_deferred_until_flat_adoption() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for mode in [SpreadMode::SplitLtr, SpreadMode::SplitRtl] {
+        for advance in [false, true] {
+            let _clock = TestClock::at(Instant::now());
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(false);
+            let (mut app, _, _) = start(&ctx, SpreadMode::Single, false, false);
+            app.settings.fullscreen_manual_nav_advance_folder = advance;
+            let PresentationState::Turning { offer, .. } = &app.page_turn_presentation.state else {
+                panic!("fixture starts a real turn");
+            };
+            let diagnostics = CompletionDiagnostics::from_offer(offer);
+            // A Single -> Split mode change retires the old unit; it cannot be the
+            // completion fixture. As in the existing completion-owner fixture, seed
+            // only the phase, using a real accepted flat with the current Split binding.
+            app.spread_mode = mode;
+            app.fullscreen_page_slice = if mode == SpreadMode::SplitLtr {
+                crate::page_split::PageSlice::Left
+            } else {
+                crate::page_split::PageSlice::Right
+            };
+            let viewport = app.page_turn_destination().viewport;
+            unit_frame(&ctx, viewport, |ui, ctx| {
+                draw_current(&mut app, ui, ctx);
+            });
+            let PresentationState::Flat(incoming) = &app.page_turn_presentation.state else {
+                panic!("mode change installs the Split flat");
+            };
+            assert!(incoming.evidence.was_accepted());
+            assert!(incoming.binding.matches_current(&app));
+            app.page_turn_presentation.state = PresentationState::Completing {
+                incoming: incoming.clone(),
+                completion: FlatCompletion::NeedFlat,
+                continuation: None,
+                diagnostics,
+            };
+            assert!(app.begin_fs_page_navigation_sequence(&ctx, 0, 1, false));
+            assert!(!app.fullscreen_folder_navigation_in_progress());
+            let mut flat = None;
+            unit_frame(&ctx, viewport, |ui, ctx| {
+                assert_eq!(ctx.viewport_id(), app.page_turn_destination().viewport);
+                let mut action = FsKeyAction::default();
+                app.queue_spread_shift_action_for_frame(
+                    ctx,
+                    1,
+                    1,
+                    &mut action,
+                    Some(ViewerOperationId::Pad {
+                        batch: next_operation_batch(),
+                        ordinal: 0,
+                    }),
+                );
+                assert!(action.page_nav.is_none());
+                assert_eq!(app.fullscreen_idx, Some(1));
+                assert!(matches!(&app.page_turn_presentation.state,
+                    PresentationState::Completing { continuation: Some(command), .. }
+                    if command.target_idx == 2));
+                let receipt = draw_observed(&mut app, ui, ctx);
+                assert!(!receipt.curl);
+                assert!(matches!(&app.page_turn_presentation.state,
+                    PresentationState::Completing { continuation: Some(command), .. }
+                    if command.target_idx == 2));
+                flat = Some(receipt);
+                assert!(!app.commit_page_turn_continuation(ctx));
+            });
+            let flat = flat.unwrap();
+            assert!(flat.was_accepted());
+            unit_frame(&ctx, viewport, |_, ctx| {
+                assert!(ctx.cumulative_frame_nr() > flat.frame());
+                app.service_final_prepare_before_lookup(ctx);
+                app.flush_submitted_page_turn_ready(ctx);
+                assert!(app.pending_fs_page_turn_ready.is_none());
+                assert!(!app.fs_navigation_sequence_blocks_new_target());
+                assert!(
+                    app.commit_page_turn_continuation(ctx),
+                    "{}",
+                    completion_debug(&app, ctx)
+                );
+                assert_eq!(app.fullscreen_idx, Some(2));
+                assert!(!app.page_turn_barrier_active());
+                assert!(!app.commit_page_turn_continuation(ctx));
+                assert!(!app.folder_nav_in_flight());
+            });
+        }
+    }
+}
+
+#[test]
+fn boundary_advance_1023_folder_move_drops_new_still_input_before_barrier() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    let _clock = TestClock::at(Instant::now());
+    let ctx = egui::Context::default();
+    let (mut app, _, _) = start(&ctx, SpreadMode::Single, false, false);
+    app.settings.fullscreen_manual_nav_advance_folder = true;
+    app.fs_nav_locked_gen = Some(app.items_generation);
+    assert!(app.page_turn_barrier_active());
+    assert!(app.fullscreen_folder_navigation_in_progress());
+    app.handle_fs_navigation(
+        &ctx,
+        false,
+        false,
+        None,
+        None,
+        None,
+        FsPageNav::Delta(1),
+        None,
+        1,
+    );
+    assert!(matches!(
+        app.page_turn_presentation.state,
+        PresentationState::Turning { .. }
+    ));
+    assert_eq!(app.fullscreen_idx, Some(1));
+    assert!(app.pending_fs_page_turn_ready.is_none());
+    assert!(app.fs_boundary_hint.is_none());
+    assert_eq!(app.pending_folder_nav_steps_for_test(), 0);
+}
+
 /// Unknown page 3 is portrait by the normal fallback. No resident source can
 /// shadow its subsequently arriving thumbnail dimensions.
 fn portrait_boundary_book(ctx: &egui::Context, app: &mut App) {

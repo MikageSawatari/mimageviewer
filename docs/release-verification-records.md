@@ -12,6 +12,62 @@
 
 ---
 
+## v5.17.0 (2026-12-09)
+
+- **対象**: §1.1028 (AI タグを 1 ファイル 1 行で持つ形への作り替えと、初回起動の変換)・§1.1032 (タグビューの検索を入力が約 0.3 秒止まってから行う)・§1.984 の続き (動画アップスケールの Input changed)・§1.1030 (UnifyZip の末尾 NUL 付き ZIP 名)・バージョン情報と製品ページの #mImageViewer の投稿のお願い。§1.1026 は入れず v6.0.0 へ延期 (利用者 2026-12-09。3 件のうち使っていない語の一覧は §1.1028 で消えた)。
+- **配布ビルドの入力**: master `a233557a2` (版上げ `9092c640c` とサイトマップの再生成の後)。
+- **依存**: 上げない。v5.16.0 から Cargo.lock・`rust-toolchain.toml`・`.cargo` の差分なし (workspace の版番号を除く)。VST3 host・mIV Sound の変更なし (`-SkipVst3Bridge`)。tantivy の検索には触れていないので bench は省略。
+- **panic.log**: 54 件 17 種すべて disposition あり (`check-panic-log.ps1` exit 0)。`cargo fmt --all --check` 成功。
+- **自動テスト**: 本体 lib 全件 (master `751558788`) 24,185 件成功・126 件対象外。test-script 版の lib 全件 (`a233557a2`) 24,369 件成功・126 件対象外 (1,065 秒)。配布ビルドの test-full (`a233557a2`) は通過して配布物の作成まで完了。
+- **ReleaseChecks (サブ PC 担当がターミナル パネルから実行、利用者了承 2026-12-09「サブPCで実行OK」、事前確認 1 回・本番 1 回・再試行なし)**: キット `relcheck-a233557a2-20261209-100109` (manifest `456334d9…6a58696`)。**FAIL (exit 1)、利用者の判断で理由付きの FAIL として配布へ進めた** (利用者の言葉: 「理由付きで進めてください」)。
+  - 始める前にサブ PC の Claude セッションでターミナル パネルのツールが使えなくなっていた。利用者が Claude アプリを再起動し Remote Control を ON にした後に戻った (観測者: サブ PC 担当)。
+  - 事前確認 READY (RDP、1920×1200、DPI 96)。本番 run `release-checks-20261209-100333-55ad00e7`: perf cached / uncached の raw pre_grid p95 が 0.342 / 0.348 ms (p50 0.182 / 0.186) で基準 0.3 ms を超えた。ほかの 7 ケース PASS。100 ms 超 0 件、unexplained 0 件。drawn <16 ms は従来どおり WARN のみ (RDP)。メイン PC の `Receive-ReleaseCheckResult.ps1` の照合でも同じ FAIL。
+  - 判断: v5.16.0 (0.342 / 0.350 ms) とほぼ同じで、比較の基準 (前の版のキット c651f3293 の 0.364 / 0.360 ms) より小さい。今回の版での悪化は無い。サブ PC の何が変わったかは引き続き未調査。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-09 20:45 完了): 単体exe・setup.exe・portable の exe は `signtool verify /pa` 成功。portable の各 PE も build-dist が署名と検証を実施、PE 依存の閉包 (vcrt-pe: portable 36 PE・installer 1 PE) と app icon の検査も通過。ProductVersion 5.17.0。SHA-256: `mimageviewer.exe` `52b137e8ab84bf73eefcf26bcf9b6b2efd237e63dd04e4c7312bf288f015fada` (651,047,000 bytes)、`mImageViewer_setup.exe` `f5dd099e403a5839b0de844840f65f3be049bade8dde476e0abcfafd3f80a98a` (286,489,544)、`mImageViewer_portable_v5.17.0.zip` `57d30ac705690cb1c805e2e413e8f2649886619cc536ad73a37b36c49af1354e` (340,576,866)、`mImageViewer_installer_v5.17.0.zip` `16f4954c1cfacdbe2f4cea69ed91c5b776cbfbef82ef375d3cdb2b62cb56fba2` (286,059,065)。
+- **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
+- **確認**: 利用者がインストーラ版で確認 (2026-12-09 夜、利用者の言葉: 「確認しました」)。§1.1032 の実機の確認はこれが初めて。
+- **公開** (2026-12-09 夜): タグ `v5.17.0` = `4dfb77ff0` (`a233557a2` に検証記録の文書だけを足したもの)。`git push origin v5.17.0 master:main` (pre-push の検査通過)。GitHub Release を latest で作成、本文は CHANGELOG の節、4 点の digest は上の SHA-256 と一致、`releases/latest/download/` の 3 点は 200。mikage.to は `deploy-site.ps1 -Apply` で 8 ファイル (サーバ側の SHA-256 一致、反映後の差分 0)、`verify-site.py` は 431 件中 430 件 OK (`.htaccess` の 403 のみ)。Bash から dry run を流すと日本語名の素材 15 件が new と出るが、文字コードの見え方の違いで、PowerShell からは出ない。
+- **Microsoft Store**: 出す (利用者 2026-12-09「パッケージ検証がおわったところで未送信でしたので、今回更新して送信しようとおもいます」。v5.16.0 の検証済みで未送信の申請を v5.17.0 に差し替える)。`upload-store-installer.ps1 -Version 5.17.0` で `https://dl.mikage.jp/mimageviewer/v5.17.0/mImageViewer_setup.exe` に上げ、200・リダイレクトなし・サイズ・SHA-256 の一致を確かめた。Partner Center の差し替えと送信は利用者。Vector の申請も利用者 (同日)。
+
+## v5.16.0 (2026-12-09)
+
+- **対象**: §1.1023 (末尾から次のフォルダ・本へ進む)・§1.1022 (AI タグの検索の一覧の使い回しと入力途中の検索の停止)・§1.1021 (場所欄のメニューのサブメニューの行の説明)。
+- **配布ビルドの入力**: master `49987a57d` (版上げ `4564e8c52`・サイトマップ `5c9f1178d` の後、バックログの文書 §1.1029 の 2 commit だけ。製品のコードは `5c9f1178d` と同じ)。
+- **依存**: 今回も上げない (egui 0.38・PDFium 8193・Rust 1.100.1・mIV Sound の上流 v0.21.0 は見送り)。v5.15.0 から Cargo.lock は workspace の版番号だけ、vendor のソースは `vendor/egui` の `containers/tooltip.rs`・`response.rs` と `PATCHES.md` だけ (§1.1021)。VST3 host・Susie の変更なし (`-SkipVst3Bridge`)。
+- **panic.log**: 54 件 17 種すべて disposition あり (`check-panic-log.ps1` exit 0)。CI は緑。既知の問題は変更なし。
+- **自動テスト**: test-script 版の lib 全件 (`49987a57d`) は 24,300 件成功・121 件対象外 (1,169 秒)。実行中に §1.1029 の文書の commit が入ったため receipt は記録されなかったが、変わったのは文書だけなので結果は有効と判断した。配布ビルドの test-full (`49987a57d`) は通過して配布物の作成まで完了 (件数はターミナルの表示から流れて残っていない。途中の表示で 26,475 件中 25,264 件まで失敗なし)。版上げのとき、起動時の「重要な変更点」のスナップショット 2 枚を先に更新して目視した (v5.15.0 の漏れの再発なし)。
+- **ReleaseChecks (サブ PC 担当がターミナル パネルから実行)**: キット `relcheck-49987a57d-20261208-153628` (manifest `b44a14df…91c0`)、利用者の了承「夜間試験は今回はとめて、リリースを優先」(事前確認 1 回・本番 1 回・再試行なし。夜間試験のタスク `mIV Nightly S1` は利用者が無効にした)。**FAIL (exit 1)、利用者の判断で理由付きの FAIL として配布へ進めた** (利用者の言葉: 「理由付きで進める」)。
+  - 開始前の確認で、前面が管理者の PowerShell の窓 (利用者が夜間試験を止めたときの窓) で止めた。利用者が閉じた後、前面は Claude アプリ。負荷 19・8・14%。
+  - 事前確認 READY (RDP、1920×1200、DPI 96)。本番 run `release-checks-20261208-154640-14b737a9`: perf cached / uncached の raw pre_grid p95 が 0.342 / 0.350 ms (p50 0.183 / 0.188) で基準 0.3 ms を超えた。ほかの 7 ケース PASS。100 ms 超 0 件、unexplained 0 件。drawn <16 ms は従来どおり WARN のみ (RDP)。メイン PC の `Receive-ReleaseCheckResult.ps1` の照合でも同じ FAIL。
+  - 判断: v5.14.0 の記録で決めた比較の基準 (前の版のキット c651f3293 の 0.364 / 0.360 ms) と v5.15.0 (0.356 / 0.361 ms) より少し小さく、今回の版での悪化は無い。サブ PC の何が変わったかは引き続き未調査。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-09 01:56 完了): 単体exe・setup.exe・portable の exe は `signtool verify /pa` 成功。portable の各 PE も build-dist が署名と検証を実施、PE 依存の閉包 (vcrt-pe: portable 36 PE・installer 1 PE) と app icon の検査も通過。ProductVersion 5.16.0。SHA-256: `mimageviewer.exe` `806119fdca49d18e3ed18a9c80d0050dee34ce58344b3acd4f8a2aa24f07dae6` (651,587,160 bytes)、`mImageViewer_setup.exe` `e685d59b168c9499f3bfa352493dbe358f880f89ab445669423272fbd8444a7d` (286,603,120)、`mImageViewer_portable_v5.16.0.zip` `04889ce86c9d08214f7223e2e53b1bdfee5af89f8c81de5c83852f06808ad391` (340,616,147)、`mImageViewer_installer_v5.16.0.zip` `9fe026ffa769bcd82e178734ec779d78052301f75bc373f30c0eb756d984c940` (286,171,729)。
+- **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
+- **確認**: 利用者がインストーラ版で確認 (2026-12-09 朝、利用者の言葉: 「インストーラ確認しました。公開作業をお願いします。」)。
+- **公開** (2026-12-09): 最初の push は pre-push の warning gate で止まった (§1.1022 の test からだけ呼ばれる `PreparedTagViewResult::prepare` の dead_code が 1 件増えた)。配布物は `49987a57d` から作って署名済みなので製品のコードは変えず、warning の基準に受け入れて理由をコミットした (`cfccf0292`。master で `#[cfg(test)]` に移して基準から外すのは残件)。タグ `v5.16.0` = `cfccf0292` (`49987a57d` から製品のコード・Cargo・vendor・installer の差分なし)。`git push origin v5.16.0 master:main` (pre-push の検査通過)。GitHub Release を latest で作成、本文は CHANGELOG の節 (1,197 bytes)、4 点の digest は上の SHA-256 と一致、`releases/latest/download/` の 3 点は 200 でサイズ一致。mikage.to は `deploy-site.ps1 -Apply` で 6 ファイル (サーバ側の SHA-256 一致)、`verify-site.py` は 431 件中 430 件 OK (`.htaccess` の 403 のみ)。
+- **Microsoft Store**: 今回は出さない (利用者「今回は出さない」)。
+- **Vector・X**: 利用者が Vector へ申請し、X に告知を投稿 (2026-12-09、利用者の言葉: 「Vector申請、Xポストしました。」)。
+
+---
+
+## v5.15.0 (2026-12-08)
+
+- **対象**: §1.999 (場所欄の階層ボタンと階層メニュー)・§1.1000 (「名前の一部を使う…」)・§1.1006 (上の帯の名前の表示 3 択)・§1.1015 (再頒布用 DirectML 1.15.4 の同梱と ONNX Runtime の利用状況の送信の停止)・§1.1004 (自動の縦横比の高速化)・§1.916 (4K の黒画面の短縮)・§1.984 / §1.1001 (動画アップスケールの失敗の詳細・MJPEG・同じ名前の作業フォルダ)・§1.1007 (パラパラ再生の書き出しダイアログを動かせる)・§1.1005 (RAR・7z・LZH の Ctrl+E の保存先と本棚の中への書き出しの拒否)・§1.418 (書庫のような名前のフォルダ)・§1.897 (ページ送りのキー)・§1.728 (大きさを変える角)。内部だけの変更は §1.988・§1.1010。
+- **配布ビルドの入力**: master `49142226d` (版上げ `11c613d93`・サイトマップ `3b165fc75` の後、起動時の「重要な変更点」のスナップショット 2 枚の更新 `63a908e0a` とチェックリストの 1 行だけ。製品のコードは `3b165fc75` と同じ)。
+- **依存**: 今回も上げない (egui 0.38・PDFium 8193・Rust 1.100.1・mIV Sound の上流は見送り、AVIF は最新)。v5.14.0 から Cargo.lock は workspace の版番号だけ、vendor のソースは `vendor/egui` の `menu.rs`・`window.rs` だけ。VST3 host・Susie の変更なし (`-SkipVst3Bridge`)。DirectML.dll は再頒布用 1.15.4 を新たに同梱 (SHA-256 `9C9E6D82…2DA1`、Microsoft の署名、`vendor/ort/DIRECTML_VERSION` = 1.15.4)。
+- **panic.log**: 54 件 17 種すべて disposition あり。CI は緑。既知の問題は変更なし。
+- **自動テスト**: test-script 版の lib 全件は 24,252 件成功・118 件対象外 (1,072 秒、receipt `target/test-lib-full/4eb22778…json`)。配布ビルドの test-full は 1 回目 (`3b165fc75`) が 26,427 件中 1 件失敗で止まった。`ui_snapshot::startup_dialogs_small_viewport` で、版上げで v5.15.0 の「重要な変更点」を足したのに、起動時ダイアログのスナップショットを更新していなかった (版上げの手順の漏れ。チェックリストに追記 `49142226d`)。2 枚を更新し、目視で 4 項目の表示を確かめた (`63a908e0a`)。2 回目 (`49142226d`) は全体テストを通過して配布物の作成まで完了 (件数はターミナルの表示から消えて残っていない)。
+- **ReleaseChecks (サブ PC 担当がターミナル パネルから実行)**: キット `relcheck-3b165fc75-20261208-014229` (manifest `fb1d9988…f39d`)、利用者の了承「今サブ PC で流す」(事前確認 1 回・本番 1 回・再試行なし)。**FAIL (exit 1)、利用者の判断で理由付きの FAIL として配布へ進めた** (利用者の言葉: 「理由付きで進める」)。
+  - 1 回目の開始前の確認で、Adobe Desktop Service (12-06 18:30 から動作) が前面かつ CPU を 1 コアぶん使い、負荷 39・31・49% で止めた。利用者がサブ PC 担当へ直接「まだいたら、終了させてしまって問題ありません」と伝え、サブ PC 担当がそのプロセスだけを終了。負荷 1・0・7%、前面は Claude アプリ。
+  - 事前確認 READY (RDP、1920×1200、DPI 96)。本番 run `release-checks-20261208-015124-c754d286`: perf cached / uncached の raw pre_grid p95 が 0.356 / 0.361 ms (p50 0.185 / 0.187) で基準 0.3 ms を超えた。ほかの 7 ケース PASS。100 ms 超 0 件、unexplained 0 件。drawn <16 ms は従来どおり WARN のみ (RDP)。メイン PC の `Receive-ReleaseCheckResult.ps1` の照合でも同じ FAIL。
+  - 判断: v5.14.0 の記録で決めた比較の基準 (12-06 10:38 に前の版のキット c651f3293 を流した 0.364 / 0.360 ms) とほぼ同じで、今回の版での悪化は無い。同じキットが 12-04 には 0.220 / 0.221 ms (画面は今と同じ 1920×1200) だったので、12-04〜12-06 10:38 の間にサブ PC の何かが変わった。Adobe Desktop Service が動き始めたのはその後で、止めた今回も 0.36 ms なので原因ではない。画面の大きさでもない。何が変わったかは未調査。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-08 13:36 完了): 単体exe・setup.exe・portable の exe は `signtool verify /pa` 成功。portable の各 PE も build-dist が署名と検証を実施、PE 依存の閉包 (vcrt-pe) と app icon の検査も通過。SHA-256: `mimageviewer.exe` `167d839b59caeea20c51f37b58466bd6dcc1aef2854e1fe94523c622f55daeff` (651,704,920 bytes)、`mImageViewer_setup.exe` `b546f675dae06aa72c609f5e92b61cd04de3866e76b873d1f4a6a85abeced6f9` (286,622,952)、`mImageViewer_portable_v5.15.0.zip` `62849a6e75a863b54862e6e797fcc1f4e98eb9c4e1b16ffa9c2aaa765e8840d6` (340,786,081)、`mImageViewer_installer_v5.15.0.zip` `f34ddefdd440a4cd024ee995fe97a934d67fcb69f350b0d295a5c00033d35b5b` (286,191,424)。
+- **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
+- **確認**: 利用者がインストーラ版で確認 (2026-12-08 夕方、利用者の言葉: 「インストーラ確認しました。大丈夫そうです。公開作業をお願いします。」)。
+- **Microsoft Store**: 今回は出す (利用者「前回のレビューが通っていたので申請しようと思います」)。`upload-store-installer.ps1 -Version 5.15.0` で R2 に配置 (`https://dl.mikage.jp/mimageviewer/v5.15.0/mImageViewer_setup.exe`、200・リダイレクトなし・サイズと SHA-256 一致)。プロパティは変えない (privacy.html の URL は同じで内容は公開済み、インストールと起動の仕方は変わらない)。利用者が Partner Center でパッケージ URL を差し替え、Package validation を開始 (2026-12-08)。クリーンな Windows での起動確認 (サブ PC の Claude が Windows Sandbox で、v5.12.0 と同じ wsb の版だけを変えて実行): install exit 0 (約 25 秒)、1 回目 300 秒・2 回目 120 秒とも窓が出て一覧のまま、responding=False 0 回、panic 無し。Sandbox は閉じた (vmmemWindowsSandbox 無し)。結果は `C:\home\mimageviewer-subpc\store5150\results\`。
+- **公開** (2026-12-08): タグ `v5.15.0` = `1546aacec` (インストーラ版の確認の記録の commit)。`git push origin v5.15.0 master:main` (pre-push の検査通過)。GitHub Release を latest で作成、本文は CHANGELOG の節 (4,664 bytes)、4 点の digest は上の SHA-256 と一致、`releases/latest/download/` の 3 点は 200 でサイズ一致。mikage.to は `deploy-site.ps1 -Apply` で 13 ファイル (サーバ側の SHA-256 一致)、`verify-site.py` は 431 件中 430 件 OK (`.htaccess` の 403 のみ)。
+
+---
+
 ## v5.14.0 (2026-12-06)
 
 - **対象**: §1.995 (チェックした画像のパラパラ再生、MP4・GIF の書き出し、AI 拡大)・§1.794 (未変換の EPUB の表紙サムネイル)・§1.1002 (3D パネルの表示切替ボタン)・§1.998 (サムネイルの下の画像のファイル名)・タグの絞り込みの並び順・「重なる本」の高速化・§1.941 (フォルダツリーの ▶)・§1.938 (複数ウィンドウの「一覧を開く」)・透明のコピー・MCP のタグのエラー・§1.723 (Esc の重複警告)・§1.991 ほか不具合の修正 (§1.872/§1.430・§1.896・§1.901・§1.748・表紙の切り出し)・§1.984 修正 A (動画アップスケールの古い途中データ)・§1.996 段1/段2 (警告の整理)

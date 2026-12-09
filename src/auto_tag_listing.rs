@@ -433,11 +433,17 @@ mod tests {
                 "INSERT INTO auto_tag_items
              (item_key, run_id, model_id, vocab_version, score_floor,
               rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at)
-             VALUES ('known', 1, 'test', 'test@1', 0.2, 0.8, 0.0, 0.0, 0.0, 1);
-             INSERT INTO auto_item_tags (item_key, tag, category, score)
-             VALUES ('known', 'long_hair', 'general', 0.9);",
+             VALUES ('known', 1, 'test', 'test@1', 0.2, 0.8, 0.0, 0.0, 0.0, 1);",
             )
             .unwrap();
+        crate::auto_tag_store::test_insert_tag(
+            database.connection(),
+            "known",
+            "long_hair",
+            "general",
+            0.9,
+        )
+        .unwrap();
         drop(database);
         let ui_thread = std::thread::current().id();
         let (observed_tx, observed_rx) = mpsc::channel();

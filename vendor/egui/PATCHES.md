@@ -1,5 +1,53 @@
 # egui 0.37.0 のローカル変更（段2a-1／2a-2／2a-3）
 
+## §1.1021: Opt-in tooltip in a layer with an open popup (2026-12-08)
+
+`Tooltip::for_enabled_in_popup(response)` を追加。同じ layer に開いた popup がある場合の
+抑止だけを外し、サブメニューを開いた menu 行でも説明を表示できるようにする。
+判定は内部の `should_show_tooltip_impl` で共有し、遅延・grace・スクロール後・クリック後・
+drag・hover・1 layer 1 tooltip・everything_is_visible 等は既定と同じ。
+公開 `should_show_tooltip` のシグネチャと挙動、`for_enabled`／`for_disabled` は変えない。
+`Response::on_hover_text_in_popup(text)` は既存の `describe_for_accessibility` を呼び、
+tooltip 幅と Label の組み立てを private helper で `on_hover_text` と共有する。
+`on_hover_text` の挙動は変えず、AccessKit の規則を本体へ複製しない。
+mIV は場所欄の候補行・再帰サブメニュー行・「…」の祖先行だけでこの Response API を使い、
+帯と履歴は既定を保つ。
+
+回帰は `containers::tooltip::tests::section1021_default_tooltip_stays_suppressed_with_open_popup`
+（実 popup を同じ layer に開き、既定は抑止、opt-in は遅延後に可視内容を表示）と
+`section1021_popup_tooltip_waits_for_delay`（opt-in でも遅延前は非表示）。
+両テストは Tooltip API と `Response::on_hover_text_in_popup` の両経路を検査し、
+遅延後の本文が可視の AccessKit ツリーにあることを確かめる。
+本体の `address_breadcrumb::tests::breadcrumb_*tooltip*` は長短のフォルダ行・兄弟の leaf・
+再帰・「…」の既定 gate を検査する。時刻を明示し、grace を 0 にして、初回の不可視 sizing pass
+と幅の確定を経たフルパス本文で確認する。cargo／テスト実行は設計担当の共有 runner 待ち。
+
+`vendor/upstream-provenance.json` と `vendor/import-upstream.py` は pristine upstream の
+inventory／取り込み手順として変更しない。上流更新時は本 API と回帰を一緒に移す。
+
+## §1.999: Opt-in sideways submenu placement (2026-12-08)
+
+`SubMenu::side_popup(anchor, outer_width)` を追加。呼び出し側が内容高から下端overflow分だけ
+上へずらしたanchorを渡し、eguiはRIGHT_START／LEFT_STARTだけを横幅で選ぶ。
+前passの高さがリサイズ前のままでもside選択を妨げないよう、`RectAlign::find_best_align`
+へ横幅と高さ0を渡してから選んだalignだけをPopupへ指定する。上下のalignは使わない。
+明示widthが保存済みwidthと1物理pixelを超えて異なるときだけsizing passを要求し、
+狭幅への変更中に古いwidthが親行の名前を覆う描画を見せない。widthが一致したら通常描画へ戻る。
+
+popupのanchorだけを差し替え、元の `button_response.rect` によるhover、clip、focus、
+キー進入、menu ownershipとclose処理は変えない。指定なしのSubMenuは既定の配置を維持する。
+mIVのパンくず候補でのみ使い、狭幅時の幅制限やviewport高の計算は本体が所有する。
+nativeと同じ行揃えには、呼出側が行anchorをframe上下余白の合計の半分だけ縦へ
+広げてからoverflowを補正し、横は行rectの左右を保つ。`section1999_side_popup_matches_native_row_alignment_and_gap`
+で、overflowがない先頭行と親行の上端、および既定SubMenuと横gapが一致することを検査する。
+回帰はeguiの `section1999_side_popup_keeps_hover_at_button`／
+`section1999_default_submenu_keeps_native_anchor` と、本体の `address_breadcrumb::tests::`
+（少数／多数／全高、左配置、狭幅、リサイズ、repaint停止）。cargo／実行結果は共有runner待ち。
+
+`vendor/upstream-provenance.json` と `vendor/import-upstream.py` はpristine upstreamの
+原本・SHA-256 inventory／取り込み手順なので変更しない。ローカル差分は本節と追跡済み
+`src/containers/menu.rs` に記録する。上流更新時にはopt-in APIと上記回帰を一緒に移す。
+
 ## §1.728: Resize grip hit area covers the painted grip (2026-12-07)
 
 角の resize handle は角を中心とする ±10 pt の正方形だったが、描画する grip は

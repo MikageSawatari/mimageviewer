@@ -92,7 +92,9 @@ pub(crate) mod auto_tag_display_cache;
 pub(crate) mod auto_tag_job;
 mod auto_tag_listing;
 mod auto_tag_panel;
+pub(crate) mod auto_tag_store;
 mod auto_tag_suggestions;
+pub(crate) mod auto_tag_upgrade;
 pub mod auto_tags;
 pub(crate) mod caption_display_cache;
 mod content_category_filter;
@@ -490,6 +492,7 @@ pub fn pin_companion_runtime() -> std::io::Result<Option<std::fs::File>> {
 pub(crate) mod mutation_fence;
 pub mod save_with_metadata;
 pub mod search_index_db;
+pub mod search_input_quiet;
 pub mod search_norm;
 pub mod search_query;
 pub(crate) mod search_request;
@@ -1895,6 +1898,24 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let settings_load_meta = settings_load.meta;
     emit_startup("settings_load", Some(t));
 
+    // No tags.db reader, writer, IPC endpoint or App exists yet. An unsuccessful
+    // conversion must end this startup before any new-format consumer can run.
+    let upgrade = startup_result(miv_startup::Stage::AutoTagUpgrade, "AutoTagUpgrade", || {
+        auto_tag_upgrade::run_startup(
+            &data_dir::get(),
+            settings_load_meta.previous_last_seen_version.as_deref(),
+        )
+    });
+    if let Err(error) = upgrade {
+        logger::log(format!("auto_tag_upgrade: {error}"));
+        entry_trace.finish(miv_startup::Outcome::Error);
+        exit_startup_with_notice(
+            2,
+            session,
+            Some(auto_tag_upgrade::FAILURE_NOTICE.to_owned()),
+        );
+    }
+
     // Scripted runs configure themselves here rather than by driving the preferences dialog. Not
     // present in a shipping binary, and refuses a profile that is not isolated.
     #[cfg(any(test, feature = "test-script"))]
@@ -3046,7 +3067,12 @@ pub use ui_dialogs::preferences::{
     draw_fullscreen_specified_scale_settings,
 };
 #[doc(hidden)]
-pub use ui_main::address_breadcrumb::draw_snapshot_fixture as draw_address_breadcrumb_snapshot_fixture;
+pub use ui_main::address_breadcrumb::{
+    draw_history_snapshot_fixture as draw_address_breadcrumb_history_snapshot_fixture,
+    draw_large_menu_snapshot_fixture as draw_address_breadcrumb_large_menu_snapshot_fixture,
+    draw_menu_snapshot_fixture as draw_address_breadcrumb_menu_snapshot_fixture,
+    draw_snapshot_fixture as draw_address_breadcrumb_snapshot_fixture,
+};
 pub use ui_main::draw_file_type_visibility_status_snapshot_fixture;
 
 pub(crate) mod archive_visibility;
