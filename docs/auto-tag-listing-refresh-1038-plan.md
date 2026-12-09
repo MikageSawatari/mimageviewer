@@ -1,6 +1,6 @@
 # §1.1038 一覧の AI タグの表の読み直しをまとめる (設計)
 
-状態: 設計 (2026-12-10、ClaudeCode)。独立レビュー待ち。v6.0.0 に間に合えば入れる。
+状態: 設計 (2026-12-10、ClaudeCode)。設計レビュー 1 回目 (Sol xhigh) は ACCEPT with changes、指摘は §7 で反映。v6.0.0 に間に合えば入れる。
 正本のバックログ: [next-release-backlog.md](next-release-backlog.md) §1.1038。
 
 ## 1. 観測と原因
@@ -64,6 +64,31 @@
 - 採用のたびに `rebuild_visible_indices_for_metadata_publication` と色の候補の失効が走る。小さい一覧では今も
   200 ms + 読み込み時間ごとに走っており、大きい一覧では約 10 秒ごとになる。
 
+### 2.5 色の絞り込み: 表の採用では適用済みの状態を外さない (設計レビュー 1 回目 P2-1)
+
+- 今は採用のたびに `mark_color_filter_scope_dirty_with_selection` が `applied_scope_signature`・`confirmation`・
+  `confirmed_large_scan_scope` を外す。外した直後の一覧の再構築では、`passes_color_filter_for_scope` が
+  `applied_scope_signature != 今の signature` で全件を通すので、次のフレームの `poll_color_scan` が適用し直すまで、
+  色で絞った一覧が一瞬全部見える。大きい確認の範囲も外れ、確認の案内が出直す。
+- 述語は既に「適用済みの signature と今の signature が同じときだけ絞る」作りなので、候補が変わったときに外す必要は無い
+  (変われば自動で全件を通し、`ensure_color_scan_for_current_scope_with_selection` が新しい範囲を扱う)。
+- 変更: AI タグの表の採用 (`publish_main_auto_tag_listing`) からは、`color_filter_scope_refresh_pending` を立てるだけの
+  入口 (例: `mark_color_filter_scope_dirty_for_metadata_publication`) を使い、適用済みの signature・確認・確認済みの範囲を保つ。
+  候補が同じなら、次のフレームの `ensure_*` は実行中の scan を続けるか、未取得 0 件で同じ signature を適用し直すだけになる。
+- 明示の操作 (`auto_tag_listing_filter_changed` など) とほかの呼び出し元は今の `mark_color_filter_scope_dirty*` のまま。
+- 割り切り: 区分・AI タグの条件が有効で、採用によって候補が実際に変わった場合は、今までどおり新しい範囲として扱う
+  (実行中の scan を取り消し、未取得が 2,000 件以上なら確認を出す)。取得済みの色は `palettes` に残るので、やり直しで失うのは
+  取り消した時点の実行中の分だけ。この組み合わせ (色 + 区分/AI タグ + 未取得の大きい一覧 + タグ付けの実行中) は珍しく、
+  範囲が変わったことは事実なので、確認を引き継ぐ仕組みは足さない。
+
+### 2.6 採用の UI 費用を測る (設計レビュー 1 回目 P2-3)
+
+- `publish_main_auto_tag_listing` の前後と、`AutoTagListing::poll` での表の交換 (古い表の破棄を含む) に `perf::event` を入れ、
+  利用者の perf ログで 20 万件のときの 1 回の時間を読めるようにする。
+- 計測用の試験 (`#[ignore]`、名前に `listing_refresh_1038_measure`) で、20 万件・既存の表ありの一覧に同じ stamp の表を採用させ、
+  表の交換、`rebuild_visible_indices_for_metadata_publication`、区分の件数、詳細表示での並べ直しのそれぞれの時間を出す。
+  設計担当が run-heavy で 1 回流し、結果を §8 に書く。許容できない時間なら、差分の読み直しなどを別項目として統括へ報告する。
+
 ## 3. 同じ読み手を使うほかの経路 (列挙)
 
 | 経路 | 読み方 | 置き換えの作りか | 対応 |
@@ -71,9 +96,9 @@
 | 内容の区分の件数・絞り込み (`content_category_bucket`・`facet_content_category_counts`) | 採用済みの表を毎回数える | 自分では読まない | 本修正で表が採用されるようになる |
 | AI タグの facet 件数 (`facet_auto_tag_counts`・`facet_counts`) | 採用済みの表から数えて保持。`rebuild_visible_indices_impl` で失効 | 自分では読まない | 同上。`requested_stamp` の照合は読み込み中も同じ stamp なので変わらない |
 | AI タグでの絞り込み (`passes_listing_tag_filter`) | 採用済みの表 | 同上 | 同上 |
-| 色の絞り込み (`color_filter`) | 採用のたびに `mark_color_filter_scope_dirty_with_selection`。同じ scope signature の実行中の scan は続ける (`ensure_color_scan_for_current_scope_with_selection`) | scope signature が同じなら置き換えない作り。ただし内容の区分の条件が有効だと、採用で候補が変わり signature が変わって scan をやり直す。大きい scan の確認 (`confirmed_large_scan_scope`) も採用のたびに外れ、確認の案内が出直す | 既存の挙動 (小さい一覧ではリリース済みの版でも 200 ms ごとに起きる)。本修正の範囲外として報告し、必要なら別項目 |
+| 色の絞り込み (`color_filter`) | 採用のたびに `mark_color_filter_scope_dirty_with_selection`。同じ scope signature の実行中の scan は続ける (`ensure_color_scan_for_current_scope_with_selection`) | scope signature が同じなら置き換えない作り。ただし採用のたびに適用済みの状態と確認が外れ、一瞬全件が見える。区分・AI タグの条件で候補が変われば scan をやり直す | §2.5 で、採用からは適用済みの状態を外さない。候補が実際に変わる場合は割り切り |
 | AI タグの表示 (`auto_tag_display`) | 項目ごとの cache、Changed のキーだけ失効 | いいえ | 変更なし |
-| AI タグの入力補完 (`auto_tag_suggestions`) | 入力と表示設定版で置き換え | 書き込みでは置き換えない | 変更なし |
+| AI タグの入力補完 (`auto_tag_suggestions`) | 入力と表示設定版で要求。`AutoTagSuggestionCache::invalidate` で受信口を捨てる | **はい**。タグ作成の 1 件ごとの Changed (`auto_tag_job.rs` → `on_auto_tags_changed` → `invalidate_tag_apply_suggestions`) で実行中の読み込みを捨て、同じ入力で出し直す。候補の読み込みが 1 件の作成より長いと、タグ付けの実行中は候補が出ないままになり得る (コードからの推定、未観測) | 本修正の範囲外。別の不具合候補として統括へ報告する |
 | タグビューの検索の索引 (`tag_view/search_service.rs`) | 次の検索のときに `data_version` を見て作り直す | 書き込みのたびには読まない | 変更なし |
 
 ## 4. 試験 (状態遷移)
@@ -88,8 +113,14 @@
 3. stamp が変わったら置き換える: 読み込み中に items_generation・件数・表示設定の版のどれかが変わったら、今までどおり
    新しい要求で置き換え、古い結果は採用しない (既存の試験を残し、読み込み中の場合を足す)。
 4. 読み込み中は時計で起こさない: 読み込み中で `Queued` のとき、`request_repaint_after` を予約しない。
-5. 既存の `listing_keys_are_bounded_and_reused_across_scroll_repaint_and_refresh` は「読み込み中の読み直しが置き換える」
-   ことを確かめているので、「読み終えた後に要求が出る」に直す。
+5. 期限前に読み終えた場合: 採用した後も `Queued` を保ち、残り時間の `request_repaint_after` を予約し、期限が来たら 1 回要求する。
+6. 最後の書き込みの後に通知が無くても、次の読み込みで反映され、その読み込みを採用した後は要求が止まる (`Clean`)。
+7. 失敗 (`Err`) と切断の poll の後は `reading` が偽になり、`Queued` で期限が来ていれば読み直しを 1 回出せる。
+8. 色 (§2.5): 色の絞り込みが適用済みで候補が変わらないとき、表の採用の直後の再構築でも色の絞り込みが効いたまま
+   (全件が見えるフレームが無い)。確認済みの範囲も保たれる。明示の条件変更 (`auto_tag_listing_filter_changed`) は今のまま外す。
+9. 既存の試験の更新: `listing_keys_are_bounded_and_reused_across_scroll_repaint_and_refresh` と、`src/app/auto_tag_listing/tests.rs`
+   の 1020 行付近の試験 (同じ stamp の読み込みが置き換えられ、旧送信口が切断されることを要求) は、新しい挙動に合わせて直す。
+10. 計測 (§2.6)。
 
 ## 5. 文書
 
@@ -101,5 +132,19 @@
 ## 6. 検証
 
 - lib: `test(listing_refresh_1038) | test(auto_tag_listing::tests) | test(content_category)` を run-heavy で流す。
+- 計測の試験 (§2.6) を 1 回流し、§8 に結果を書く。
 - 本体 lib 全件は統括が master への取り込みの後に流す。
 - 実機: 統括経由で、サブ展開した大きいフォルダでタグ付けを進めながら、区分の件数が約 10 秒ごとに増えることを利用者に確かめてもらう (未確認)。
+
+## 7. 設計レビュー 1 回目 (2026-12-10、GPT-6.1 Sol / xhigh、read-only、HEAD 88d5fcb93)
+
+判定: ACCEPT with changes。中核の原因と `needs_request || (due && !reading)`、§2.3 の取りこぼしの議論は妥当とされた。
+
+| 指摘 | 内容 | 対応 |
+| --- | --- | --- |
+| P2-1 | 色の絞り込みを範囲外とするのは不十分。採用のたびに適用済みの状態が外れ全件が見えるフレームが出る。候補が変われば scan の取り消しと確認に戻る | 受け入れ。§2.5 で、採用からは適用済みの状態を外さない。候補が実際に変わる場合は割り切り (理由も §2.5) |
+| P2-2 | 入力補完の列挙が誤り。Changed ごとに受信口を捨てるので同型の飢餓があり得る | 受け入れ。§3 を訂正し、別の不具合候補として統括へ報告する |
+| P2-3 | 20 万件での採用の UI 時間を検証計画に入れる | 受け入れ。§2.6 の perf event と計測の試験 |
+| P3 | 期限前の完了・最後の反映・失敗後の `reading`・別の既存試験 (1020 行付近) | 受け入れ。§4 の 5〜9 |
+
+panic 等で結果を返さずに切断した場合の起床は保証されないが、まれな失敗として既定の割り切り (新しい回復の仕組みは足さない)。
