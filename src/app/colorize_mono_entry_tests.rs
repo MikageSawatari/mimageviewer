@@ -51,6 +51,10 @@ fn colorize_mono_worker_and_summary_results_publish_their_residual_to_the_entry(
             )
         };
         let result = execute_final_composite(source.clone(), plan, &AtomicBool::new(false));
+        let FinalCompositeResult::Ready { timing, .. } = &result else {
+            panic!("uncancelled result");
+        };
+        let expected_stats = timing.colorize_stats.expect("measured even without perf");
         let key = app.final_composite_key_for_pixels(edit_key, source.size, &params);
         let (tx, rx) = mpsc::channel();
         assert!(tx.send(result).is_ok());
@@ -85,5 +89,7 @@ fn colorize_mono_worker_and_summary_results_publish_their_residual_to_the_entry(
             "summary={use_summary}"
         );
         assert_eq!(app.current_colorize_applicability(0), Some(expected));
+        assert_eq!(entry.colorize_stats, Some(expected_stats));
+        assert_eq!(app.current_colorize_stats(0), Some(expected_stats));
     }
 }

@@ -10152,6 +10152,21 @@ fn draw_colorize_mono_status(
     }
 }
 
+const LUT_COLORIZE_TONE_HINT: &str = "この画像には灰色の部分がほとんどないため、色がつきません。「スクリーントーン濃淡変換」を併用すると着色されやすくなります。";
+
+fn draw_colorize_lut_hint(
+    ui: &mut egui::Ui,
+    params: &crate::colorize::ColorizeParams,
+    stats: Option<crate::final_composite::ColorizeStatistics>,
+) {
+    if stats
+        .as_ref()
+        .is_some_and(|stats| crate::final_composite::should_suggest_tone_conversion(params, stats))
+    {
+        ui.add(egui::Label::new(egui::RichText::new(LUT_COLORIZE_TONE_HINT).weak()).wrap());
+    }
+}
+
 fn draw_colorize_settings(
     ui: &mut egui::Ui,
     params: &mut AdjustParams,
@@ -10160,6 +10175,7 @@ fn draw_colorize_settings(
     availability: &crate::final_composite::AiColorizeAvailability,
     setup_requested: &mut bool,
     mono_decision: Option<crate::final_composite::ColorizeApplicability>,
+    colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
 ) -> (bool, bool, bool) {
     use crate::colorize::{ColorizeControlPoint, ColorizeMode, ColorizePalette, ToneDensityMethod};
 
@@ -10508,6 +10524,9 @@ fn draw_colorize_settings(
     settings_changed |= slot_result.1;
 
     params.colorize.sanitize();
+    if !changed {
+        draw_colorize_lut_hint(ui, &params.colorize, colorize_stats);
+    }
     (changed, dragging, settings_changed)
 }
 
@@ -10545,6 +10564,7 @@ mod ai_colorize_snapshot_tests {
                 false,
                 &availability,
                 &mut setup_requested,
+                None,
                 None,
             ),
             (false, false, false)
@@ -10691,6 +10711,7 @@ fn draw_sliders(
     ai_colorize_availability: &crate::final_composite::AiColorizeAvailability,
     sana_setup_requested: &mut bool,
     mono_decision: Option<crate::final_composite::ColorizeApplicability>,
+    colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
 ) -> (bool, bool, bool) {
     let mut changed = false;
     let mut dragging = false;
@@ -11108,6 +11129,7 @@ fn draw_sliders(
             ai_colorize_availability,
             sana_setup_requested,
             mono_decision,
+            if changed { None } else { colorize_stats },
         );
         changed |= colorize_result.0;
         dragging |= colorize_result.1;
@@ -17795,6 +17817,11 @@ impl App {
         let mut manga_engine_preferences_requested = false;
         let ai_colorize_availability = self.ai_colorize_availability();
         let colorize_mono_decision = self.current_colorize_applicability(fs_idx);
+        let colorize_stats = (edit_params.colorize.is_enabled()
+            && edit_params.colorize.method == crate::colorize::ColorizeMethod::Lut
+            && edit_params == *self.effective_params(fs_idx))
+        .then(|| self.current_colorize_stats(fs_idx))
+        .flatten();
         let mut sana_setup_requested = false;
         let manga_engine_hint = crate::ui_mangajanai::trt_engine_hint_visible(
             self.settings.ai_backend.as_deref(),
@@ -17969,6 +17996,7 @@ impl App {
                             &ai_colorize_availability,
                             &mut sana_setup_requested,
                             colorize_mono_decision,
+                            colorize_stats,
                         );
 
                         // ── 全タブ共通操作 ──
@@ -18885,3 +18913,7 @@ mod adjust_scope_982_tests;
 #[cfg(test)]
 #[path = "ui_adjustment_panel/picker_corner_1728_tests.rs"]
 mod picker_corner_1728_tests;
+
+#[cfg(test)]
+#[path = "ui_adjustment_panel/colorize_statistics_tests.rs"]
+mod colorize_statistics_tests;

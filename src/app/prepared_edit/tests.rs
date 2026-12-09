@@ -2172,3 +2172,34 @@ fn mangajanai_preparing_one_context_does_not_change_sibling_prepared_result() {
     })
     .unwrap();
 }
+
+#[test]
+fn ai_colorize_statistics_prepared_worker_and_completed_reuse_preserve_adopted_measurements() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let params = app.adjustment_page_params.get_mut(&1).unwrap();
+    params.colorize.method = crate::colorize::ColorizeMethod::Lut;
+    params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+    let input = app.prepared_edit_input(1).expect("resident input");
+    let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+    let expected = output
+        .timing
+        .colorize_stats
+        .expect("prepared execution always measures");
+    assert!(expected.lut_applied);
+    let key = ready(&mut app, &ctx, input);
+    root_frame(&mut app, &ctx, key, 2001);
+    assert_eq!(
+        app.final_composite_cache[&key].colorize_stats,
+        Some(expected)
+    );
+    assert_eq!(app.current_colorize_stats(1), Some(expected));
+    let completed = app.prepared_edit_input(1).expect("completed input");
+    assert!(
+        matches!(&completed.final_input, PreparedFinalInput::Completed { colorize_stats: Some(value), .. } if *value == expected)
+    );
+    let pixels = app.final_composite_cache[&key].pixels.clone();
+    let output = execute(&completed, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert_eq!(output.timing.colorize_stats, Some(expected));
+    assert!(Arc::ptr_eq(output.final_pixels.as_ref().unwrap(), &pixels));
+}

@@ -2236,6 +2236,8 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
     warnings = list(getattr(events, "evidence_errors", []))
     annotated = []
     display_events = []
+    colorize_outputs = []
+    texture_transforms = []
     session = None
     session_count = 0
     for order, event in enumerate(events):
@@ -2246,6 +2248,10 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
             annotated.append((session, order, event))
         elif event.get("cat") == "fs" and event.get("kind") in ("paint", "continuous_draw"):
             display_events.append((session, order, event))
+        elif (event.get("cat"), event.get("kind")) == ("fs", "final_effect_worker"):
+            colorize_outputs.append((session, order, event))
+        elif event.get("kind") == "lanczos_regenerate" and event.get("cat") == "gpu":
+            texture_transforms.append((session, order, event))
     if annotated and any(segment is None for segment, _, _ in annotated):
         warnings.append("AI events without session.start: identities belong to a partial capture")
 
@@ -2367,7 +2373,8 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
     displayed = {}
     display_unknown = Counter()
     for segment, _, event in display_events:
-        context, idx, texture = event.get("context"), event.get("idx"), event.get("texture_id")
+        context, idx = event.get("context"), event.get("idx")
+        texture = event.get("source_texture_id", event.get("texture_id"))
         generation = event.get("items_generation")
         held = event.get("from_holdover") is True or event.get("source") == "holdover"
         valid_identity = (isinstance(context, str) and bool(context) and type(idx) is int and idx >= 0
@@ -2402,10 +2409,14 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
         # frames. Held material is visible evidence, not a current-demand entry.
         trace = target["trace_id"] if target else None
         bucket = (segment, str(context), str(idx), str(texture), str(generation),
-                  str(event.get("kind")), str(event.get("source")), held, status, trace)
+                  str(event.get("kind")), str(event.get("source")), held, status, trace,
+                  str(event.get("paint_texture_id")), str(event.get("paint_path")))
         if bucket not in displayed:
             displayed[bucket] = {"session": segment, "context": context, "idx": idx,
                                  "texture_id": texture, "items_generation": generation,
+                                 "source_texture_id": event.get("source_texture_id"),
+                                 "paint_texture_id": event.get("paint_texture_id"),
+                                 "paint_path": event.get("paint_path"),
                                  "kind": "display_observed", "source_kind": event["kind"],
                                  "source": event.get("source"), "held": held, "status": status,
                                  "trace_id": trace, "t": timestamp, "last_t": timestamp, "observations": 0}
@@ -2432,6 +2443,59 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
         page["timeline"].sort(key=timed)
     if display_unknown:
         warnings.append("Some draw receipts cannot be joined uniquely by session/context/idx/source texture/generation")
+
+    # This measures the colorization stage, not the later filters or the pixels
+    # ultimately presented. Never attach legacy worker rows using idx/time alone.
+    remaining_color = []
+    for segment, _, event in colorize_outputs:
+        row = observation(segment, event)
+        samples = event.get("colorize_samples")
+        samples = samples if type(samples) is int and 0 <= samples <= 65536 else None
+        metrics = {}
+        for field, maximum in (("colorize_mean_saturation", 255),
+                               ("colorize_colored_fraction", 1),
+                               ("colorize_midtone_fraction", 1)):
+            value = number(event.get(field))
+            metrics[field] = value if value is not None and value <= maximum else None
+        measurement = ("zero_valid_samples" if samples == 0 else
+                       "measured" if samples is not None and all(value is not None for value in metrics.values())
+                       else "unknown")
+        if measurement != "measured":
+            metrics = {field: None for field in metrics}
+        method = event.get("colorize_method")
+        ai_state = event.get("colorize_ai_state")
+        row.update(colorize_samples=samples, **metrics,
+                   colorize_method=method if method in ("ai", "lut") else None,
+                   colorize_ai_state=ai_state if ai_state in ("applied", "pending", "skipped", "failed", "not_applicable") else None,
+                   colorize_lut_applied=event.get("colorize_lut_applied") if type(event.get("colorize_lut_applied")) is bool else None,
+                   measurement_status=measurement,
+                   measurement_stage="after_colorize_before_creative_lut_and_post_filter",
+                   trace_id=None, page_join_status="unknown_identity")
+        context = event.get("colorize_context", event.get("context"))
+        row["page_context"] = context
+        idx, texture = event.get("idx"), event.get("texture_id")
+        generation = event.get("items_generation")
+        valid_identity = (isinstance(context, str) and bool(context) and type(idx) is int and idx >= 0
+                          and isinstance(texture, str) and bool(texture)
+                          and type(generation) is int and generation >= 0)
+        if segment is None:
+            row["page_join_status"] = "missing_session"
+        elif valid_identity:
+            candidates = [page for page in materials.get((segment, context, idx, texture), [])
+                          if page["items_generation"] == generation]
+            # If both producers expose an additional pipeline/key identity it
+            # must agree too. A Sana content digest is not a composite key.
+            candidates = [page for page in candidates if all(
+                field not in event or not any(field in item for item in page["timeline"])
+                or all(item[field] == event[field] for item in page["timeline"] if field in item)
+                for field in ("pipeline", "composite_key"))]
+            row["page_join_status"] = ("matched" if len(candidates) == 1 else
+                                       "ambiguous_material" if candidates else "no_matching_completion")
+            if len(candidates) == 1:
+                row["trace_id"] = candidates[0]["trace_id"]
+        remaining_color.append(row)
+    if any(row["page_join_status"] != "matched" for row in remaining_color):
+        warnings.append("Remaining-color worker observations without exact session/context/idx/output texture/generation remain unjoined")
 
     infer_rows = []
     idle_groups = defaultdict(list)
@@ -2498,6 +2562,10 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
                         "unattributed_events": dict(unattributed)},
             "pages": pages, "infer_rows": infer_rows, "idle_intervals": idle_intervals,
             "display_observations": list(displayed.values()),
+            "remaining_color": {"observations": remaining_color,
+                                "measurement_statuses": dict(Counter(row["measurement_status"] for row in remaining_color)),
+                                "page_join_statuses": dict(Counter(row["page_join_status"] for row in remaining_color))},
+            "texture_transforms": [observation(segment, event) for segment, _, event in texture_transforms],
             "idle_distribution": stats([row["ms"] for row in idle_intervals if row["complete"]]),
             "stage_rows": stage_rows,
             "wait_distribution": {**stats(waits), "by_route": {route: stats(values) for route, values in sorted(waits_by_route.items())},
@@ -2539,6 +2607,21 @@ def cmd_ai_colorize(events: list[dict], json_out: Path | None = None) -> None:
             print(f"  {row['kind']} session={row['session']} t={fmt_stat(_animation_number(row.get('t')))} "
                   f"ms={fmt_stat(_animation_number(row.get('ms')))} "
                   f"success={row.get('success', '-')} reason={row.get('reason', '-')}")
+    print("  remaining color: sampled after colorize, before Creative LUT/post filter; not final painted color")
+    for row in report["remaining_color"]["observations"]:
+        print(f"    session={row['session']} context={row['page_context']} idx={row.get('idx', '-')} "
+              f"texture={row.get('texture_id', '-')} method={row['colorize_method']} ai_state={row['colorize_ai_state']} "
+              f"lut_applied={row['colorize_lut_applied']} samples={row['colorize_samples']} "
+              f"measurement={row['measurement_status']} mean_saturation={fmt_stat(row['colorize_mean_saturation'])} "
+              f"colored_fraction={fmt_stat(row['colorize_colored_fraction'])} "
+              f"midtone_fraction={fmt_stat(row['colorize_midtone_fraction'])} page_join={row['page_join_status']}")
+    for row in report["display_observations"]:
+        if row["paint_path"] is not None or row["paint_texture_id"] is not None:
+            print(f"  paint path={row['paint_path']} source_texture={row['texture_id']} "
+                  f"paint_texture={row['paint_texture_id']} status={row['status']}")
+    for row in report["texture_transforms"]:
+        print(f"  lanczos session={row['session']} input_texture={row.get('input_texture_id', '-')} "
+              f"output_texture={row.get('output_texture_id', '-')}")
     wait = report["wait_distribution"]
     print(f"  display wait n={wait['n']} p50={fmt_stat(wait['p50_ms'])}ms "
           f"p95={fmt_stat(wait['p95_ms'])}ms max={fmt_stat(wait['max_ms'])}ms")

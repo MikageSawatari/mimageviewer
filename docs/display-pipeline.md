@@ -2216,6 +2216,12 @@ AI 待ちの `complete=false` final composite も表示専用の候補である�
 
 #### AI 着色の完成度・仕上げ (§1.1020)
 
+段 I の色差合成は白い画素にも AI 色差を乗せるため、明部の明るさを必要な分だけ最大 64 階調下げる。暗部を上げる量は 0 で、黒は黒のまま。
+縮めずに色差が収まる画素の演算順と丸めは旧実装のまま。詳細は [計画 §15.7](ai-colorize-1020-plan.md) を参照。
+階調カラー化の直後・Creative LUT/post filter 前の入力中間階調率と出力彩度を、worker が最大 65,536 点で常時計測する。
+`FinalCompositeTiming.colorize_stats` から entry が受け取り、Completed の編集準備でも引き継ぐ。補正パネルは今の key の採用済み統計だけを読み、画素を走査しない。
+
+
 `FinalCompositeEntry.complete` は AI 着色以外の段がすべて済んだことを表す。`EntryAiColorize` が
 `NotApplicable / Pending { ticket, base, last_drawn, last_paint, … } / Applied(result) / Skipped(reason) / Failed(reason)` を別に持ち、
 白黒の Pending も `complete=true` になる。`colorize_display_requires_final_effect` の gate は方式によらず維持し、

@@ -5627,6 +5627,7 @@ mod tests {
             key,
             crate::app::FinalCompositeEntry {
                 colorize_applicability: None,
+                colorize_stats: None,
                 ai_colorize: Default::default(),
                 ai_colorize_fade: None,
                 has_transparency: false,

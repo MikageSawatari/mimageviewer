@@ -10,7 +10,7 @@ import sys
 import unittest
 from unittest import mock
 
-from analyze_perf import analyze_ai_colorize, cmd_ai_colorize, cmd_colorize, main
+from analyze_perf import analyze_ai_colorize, cmd_ai_colorize, cmd_colorize, load_events, main
 from test_analyze_perf import writable_test_directory
 
 
@@ -49,7 +49,105 @@ def draw(t, kind="paint", context="main", idx=7, generation=2, texture="Managed(
                 items_generation=generation, texture_id=texture, **fields)
 
 
+def color_output(t=.5, **fields):
+    row = dict(t=t, cat="fs", kind="final_effect_worker", context="main", idx=7,
+               items_generation=2, texture_id="Managed(42)", colorize_samples=100,
+               colorize_mean_saturation=12.5, colorize_colored_fraction=.7,
+               colorize_midtone_fraction=.001, colorize_method="ai", colorize_ai_state="applied",
+               colorize_lut_applied=False)
+    return dict(row, **fields)
+
+
 class AiColorizeAnalysisTests(unittest.TestCase):
+    def test_remaining_color_jsonl_preserves_unknown_zero_and_stage_observations(self):
+        rows = [session()] + adopted_page() + [
+            dict(t=.3, cat="fs", kind="final_effect_worker", idx=7),
+            color_output(.4, texture_id="Managed(41)", colorize_ai_state="pending",
+                         colorize_samples=0, colorize_mean_saturation=None,
+                         colorize_colored_fraction=None, colorize_midtone_fraction=None),
+            color_output(),
+            color_output(.6, texture_id="Managed(43)", colorize_method="lut",
+                         colorize_ai_state="not_applicable", colorize_lut_applied=True),
+        ]
+        with writable_test_directory() as directory:
+            path = directory / "remaining-color.jsonl"
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            report = analyze_ai_colorize(load_events(path))
+        output = report["remaining_color"]["observations"]
+        self.assertEqual([row["measurement_status"] for row in output],
+                         ["unknown", "zero_valid_samples", "measured", "measured"])
+        self.assertIsNone(output[0]["colorize_colored_fraction"])
+        self.assertIsNone(output[1]["colorize_colored_fraction"])
+        self.assertEqual([row["colorize_ai_state"] for row in output],
+                         [None, "pending", "applied", "not_applicable"])
+        self.assertEqual([row["page_join_status"] for row in output],
+                         ["unknown_identity", "no_matching_completion", "matched", "no_matching_completion"])
+        self.assertEqual(output[2]["trace_id"], 1)
+        self.assertEqual(output[2]["colorize_mean_saturation"], 12.5)
+        self.assertEqual(output[2]["measurement_stage"], "after_colorize_before_creative_lut_and_post_filter")
+        self.assertTrue(output[3]["colorize_lut_applied"])
+        self.assertIsNone(report["pages"][0]["first_display_t"])
+
+    def test_remaining_color_never_joins_by_index_or_time_alone(self):
+        for changes in (dict(context="detached"), dict(context=1), dict(idx=8),
+                        dict(items_generation=3), dict(texture_id="Managed(99)"),
+                        dict(items_generation=None)):
+            with self.subTest(changes=changes):
+                report = analyze_ai_colorize([session()] + adopted_page() + [color_output(**changes)])
+                self.assertIsNone(report["remaining_color"]["observations"][0]["trace_id"])
+        report = analyze_ai_colorize([session()] + adopted_page() + [session(), color_output()])
+        self.assertEqual(report["remaining_color"]["observations"][0]["page_join_status"], "no_matching_completion")
+        report = analyze_ai_colorize([session()] + adopted_page(trace=1) + adopted_page(trace=2) + [color_output()])
+        self.assertEqual(report["remaining_color"]["observations"][0]["page_join_status"], "ambiguous_material")
+
+    def test_remaining_color_rejects_invalid_metrics_and_pipeline_mismatch(self):
+        for changes in (dict(colorize_samples=True), dict(colorize_samples=65537),
+                        dict(colorize_mean_saturation=float("nan")),
+                        dict(colorize_colored_fraction=1.1), dict(colorize_midtone_fraction=-1)):
+            with self.subTest(changes=changes):
+                report = analyze_ai_colorize([session(), color_output(**changes)])
+                row = report["remaining_color"]["observations"][0]
+                self.assertEqual(row["measurement_status"], "unknown")
+                self.assertIsNone(row["colorize_colored_fraction"])
+        rows = [session()] + adopted_page()
+        rows[-1].update(pipeline="edit", composite_key="adopted")
+        for changes in (dict(pipeline="legacy"), dict(composite_key="other")):
+            with self.subTest(changes=changes):
+                report = analyze_ai_colorize(rows + [color_output(**changes)])
+                self.assertEqual(report["remaining_color"]["observations"][0]["page_join_status"], "no_matching_completion")
+
+    def test_remaining_color_uses_explicit_ai_context_without_reinterpreting_worker_context(self):
+        rows = [session()] + adopted_page() + [color_output(context=17, colorize_context="main")]
+        row = analyze_ai_colorize(rows)["remaining_color"]["observations"][0]
+        self.assertEqual(row["context"], 17)
+        self.assertEqual(row["page_context"], "main")
+        self.assertEqual(row["page_join_status"], "matched")
+
+    def test_source_paint_and_lanczos_texture_ids_preserve_actual_path(self):
+        rows = [session()] + adopted_page() + [
+            dict(t=.8, cat="gpu", kind="lanczos_regenerate", input_texture_id="Managed(42)",
+                 output_texture_id="User(3)"),
+            draw(1, texture="User(3)", source_texture_id="Managed(42)",
+                 paint_texture_id="User(3)", paint_path="lanczos"),
+            draw(2, source_texture_id="Managed(42)", paint_texture_id="Managed(42)", paint_path="direct"),
+            draw(3, source_texture_id="Managed(42)", paint_texture_id="User(4)", paint_path="presentation"),
+        ]
+        report = analyze_ai_colorize(rows)
+        self.assertEqual(report["pages"][0]["first_display_t"], 1)
+        receipts = report["display_observations"]
+        self.assertEqual([row["paint_path"] for row in receipts], ["lanczos", "direct", "presentation"])
+        self.assertTrue(all(row["status"] == "observed" for row in receipts))
+        self.assertEqual(receipts[0]["paint_texture_id"], "User(3)")
+        self.assertEqual(report["texture_transforms"][0]["input_texture_id"], "Managed(42)")
+        self.assertNotIn("context", report["texture_transforms"][0])
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            cmd_ai_colorize(rows + [color_output()])
+        self.assertIn("before Creative LUT/post filter", stdout.getvalue())
+        self.assertIn("measurement=measured", stdout.getvalue())
+        self.assertIn("paint path=lanczos", stdout.getvalue())
+        self.assertIn("output_texture=User(3)", stdout.getvalue())
+
     def test_prefetch_adoption_then_exact_source_draw_records_first_display(self):
         report = analyze_ai_colorize([session()] + adopted_page() + [draw(2, source="final_composite")])
         result = report["pages"][0]

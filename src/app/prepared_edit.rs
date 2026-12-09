@@ -48,6 +48,7 @@ enum PreparedFinalInput {
     AfterAi(Arc<egui::ColorImage>, FinalAiStages),
     Completed {
         ai_colorize: super::sana_colorize::EntryAiColorizeSnapshot,
+        colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
         pixels: Arc<egui::ColorImage>,
         basis: crate::material_display_basis::MaterialDisplayBasis,
     },
@@ -332,10 +333,12 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
         PreparedFinalInput::Completed {
             pixels: source,
             ai_colorize,
+            colorize_stats,
             ..
         } => {
             pixels = source.clone();
             out.ai_colorize = ai_colorize.clone();
+            out.timing.colorize_stats = *colorize_stats;
         }
     }
     if matches!(input.output, PreparedOutput::Final) {
@@ -949,6 +952,7 @@ impl App {
             );
         }
         let texture = registration.final_texture.expect("registered final base");
+        let final_texture_id = texture.id();
         let base = out
             .final_pixels
             .unwrap_or_else(|| match &input.final_input {
@@ -988,6 +992,7 @@ impl App {
                 key,
                 FinalCompositeEntry {
                     colorize_applicability: Some(out.timing.colorize_applicability),
+                    colorize_stats: out.timing.colorize_stats,
                     has_transparency: out.timing.has_transparency,
                     ai_colorize_fade,
                     ai_colorize,
@@ -1036,32 +1041,38 @@ impl App {
         }
         self.invalidate_final_prepare_decision(ctx);
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "fs",
-                "final_effect_worker",
-                None,
-                self.input_seq,
-                &[
-                    ("request_id", pending.gpu_diagnostics.request_id().into()),
-                    (
-                        "context",
-                        self.projected_viewer_context_id().serial().into(),
-                    ),
-                    ("idx", idx.into()),
-                    ("pipeline", "edit".into()),
-                    ("worker", true.into()),
-                    ("display_takeover", display.into()),
-                    ("prefetch", (!display).into()),
-                    ("complete", true.into()),
-                    ("ms", (worker_ms + load_texture_ms).into()),
-                    ("worker_ms", worker_ms.into()),
-                    ("clamp_ms", out.clamp_ms.into()),
-                    ("load_texture_ms", load_texture_ms.into()),
-                    ("upload_ms", load_texture_ms.into()),
-                    ("w", base.size[0].into()),
-                    ("h", base.size[1].into()),
-                ],
-            );
+            let mut fields: Vec<(&'static str, serde_json::Value)> = vec![
+                ("request_id", pending.gpu_diagnostics.request_id().into()),
+                (
+                    "context",
+                    self.projected_viewer_context_id().serial().into(),
+                ),
+                ("idx", idx.into()),
+                ("pipeline", "edit".into()),
+                ("worker", true.into()),
+                ("display_takeover", display.into()),
+                ("prefetch", (!display).into()),
+                ("complete", true.into()),
+                ("ms", (worker_ms + load_texture_ms).into()),
+                ("worker_ms", worker_ms.into()),
+                ("clamp_ms", out.clamp_ms.into()),
+                ("load_texture_ms", load_texture_ms.into()),
+                ("upload_ms", load_texture_ms.into()),
+                ("w", base.size[0].into()),
+                ("h", base.size[1].into()),
+            ];
+            fields.extend([
+                (
+                    "colorize_context",
+                    format!("{:?}", self.projected_viewer_context_id()).into(),
+                ),
+                ("items_generation", self.items_generation.into()),
+                ("texture_id", format!("{:?}", final_texture_id).into()),
+            ]);
+            if let Some(stats) = out.timing.colorize_stats {
+                fields.extend(stats.perf_fields());
+            }
+            crate::perf::event("fs", "final_effect_worker", None, self.input_seq, &fields);
         }
         true
     }
@@ -1220,6 +1231,7 @@ impl App {
         let final_input = if let Some((_, entry)) = complete {
             PreparedFinalInput::Completed {
                 ai_colorize: entry.ai_colorize.snapshot(),
+                colorize_stats: entry.colorize_stats,
                 pixels: entry.pixels.clone(),
                 basis: entry.display_basis,
             }
@@ -1747,6 +1759,7 @@ mod ai_colorize_worker_tests {
         };
         input.final_input = PreparedFinalInput::Completed {
             ai_colorize: entry.snapshot(),
+            colorize_stats: None,
             pixels: Arc::clone(&pixels),
             basis: input.basis,
         };
