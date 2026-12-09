@@ -707,7 +707,7 @@ impl App {
         AI_COLORIZE_PRIORITY_LOOKUPS.with_borrow_mut(|records| records.take().unwrap_or_default())
     }
 
-    /// No service queue, params hashes or sibling contexts are visited here.
+    /// Only this context is synchronized; no params hashes or sibling caches are visited.
     #[cfg(test)]
     fn reconcile_ai_colorize_priorities_at(&self, now: Instant) {
         self.reconcile_ai_colorize_priorities_for_pages_at(
@@ -720,11 +720,30 @@ impl App {
         #[cfg(test)]
         AI_COLORIZE_PRIORITY_FULL_SCANS.with(|count| count.set(count.get() + 1));
         let started = crate::perf::is_enabled().then(Instant::now);
-        let generation = self
-            .final_composite_cache
-            .ai_colorize_display_unit
-            .borrow_mut()
-            .commit(self.items_generation, pages);
+        let (generation, new_unit) = {
+            let mut unit = self
+                .final_composite_cache
+                .ai_colorize_display_unit
+                .borrow_mut();
+            let previous = unit.generation;
+            let generation = unit.commit(self.items_generation, pages);
+            (generation, generation != previous)
+        };
+        // This is the one completed-layout boundary, including cached pages.
+        // A repaint of the same unit must not keep the shared model resident.
+        if new_unit
+            && !self.post_filter_bypassed
+            && pages.iter().any(|&idx| {
+                let params = self.effective_params(idx);
+                params.colorize.is_enabled()
+                    && params.colorize.method == crate::colorize::ColorizeMethod::Ai
+                    && !self.fs_entry_is_animated(idx)
+            })
+            && self.ai_colorize_availability().kind == AiColorizeAvailabilityKind::Ready
+            && let Some(service) = self.sana_colorize.service()
+        {
+            service.note_display_activity();
+        }
         let mut changed = 0_usize;
         let mut updates = Vec::new();
         for (key, pending) in &self.final_effect_pending {

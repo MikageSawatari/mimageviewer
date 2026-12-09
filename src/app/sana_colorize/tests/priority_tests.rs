@@ -889,3 +889,121 @@ fn ai_colorize_mounted_reconcile_preserves_sibling_cache_and_subscription_owner(
     })
     .unwrap();
 }
+
+#[test]
+fn ai_colorize_cached_display_activity_is_sent_only_for_new_enabled_ready_units() {
+    let ctx = egui::Context::default();
+    let (mut app, service, ticket) = fixture(&ctx, TicketState::Waiting);
+    let enabled = app.settings.global_preset.clone();
+    app.adjustment_page_params.insert(1, enabled);
+    // Complete material is already cached: there is no infer or finish producer.
+    let (key, _, _) = install_pending(&mut app, &ctx, ticket, true, 120);
+    app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+        EntryAiColorize::Applied(result());
+    assert_eq!(service.display_activity_calls_for_test(), 0);
+    app.commit_ai_colorize_display_unit_for_pages(&[0]);
+    assert_eq!(service.display_activity_calls_for_test(), 1);
+    for _ in 0..4 {
+        app.commit_ai_colorize_display_unit_for_pages(&[0]);
+    }
+    assert_eq!(
+        service.display_activity_calls_for_test(),
+        1,
+        "same-unit frames send zero messages"
+    );
+    app.commit_ai_colorize_display_unit_for_pages(&[1]);
+    assert_eq!(service.display_activity_calls_for_test(), 2);
+    app.commit_ai_colorize_display_unit_for_pages(&[0]);
+    assert_eq!(service.display_activity_calls_for_test(), 3);
+
+    let mut params = app.effective_params(0).clone();
+    params.colorize.mode = ColorizeMode::Disabled;
+    app.adjustment_page_params.insert(0, params.clone());
+    app.commit_ai_colorize_display_unit_for_pages(&[0, 1]); // Page 1 still has enabled AI settings.
+    assert_eq!(service.display_activity_calls_for_test(), 4);
+    app.commit_ai_colorize_display_unit_for_pages(&[0]);
+    assert_eq!(
+        service.display_activity_calls_for_test(),
+        4,
+        "disabled page sends nothing"
+    );
+    params.colorize.mode = ColorizeMode::AllImages;
+    params.colorize.method = ColorizeMethod::Lut;
+    app.adjustment_page_params.insert(0, params.clone());
+    app.items_generation = app.items_generation.wrapping_add(1);
+    app.commit_ai_colorize_display_unit_for_pages(&[0]);
+    assert_eq!(
+        service.display_activity_calls_for_test(),
+        4,
+        "LUT sends nothing"
+    );
+    params.colorize.method = ColorizeMethod::Ai;
+    app.adjustment_page_params.insert(0, params);
+    for admission in [
+        Admission::Suspended(SuspensionReason::Remote),
+        Admission::Closed(ClosedReason::ModeRestricted),
+    ] {
+        service.set_admission(admission);
+        app.items_generation = app.items_generation.wrapping_add(1);
+        app.commit_ai_colorize_display_unit_for_pages(&[0]);
+        assert_eq!(
+            service.display_activity_calls_for_test(),
+            4,
+            "not Ready sends nothing"
+        );
+    }
+}
+
+#[test]
+fn ai_colorize_display_activity_from_each_context_uses_shared_service() {
+    use crate::app::viewer_context_registry::BuildOutcome;
+    let ctx = egui::Context::default();
+    let (mut app, service, _) = fixture(&ctx, TicketState::Waiting);
+    app.commit_ai_colorize_display_unit_for_pages(&[0]);
+    let original_generation = app
+        .final_composite_cache
+        .ai_colorize_display_unit
+        .borrow()
+        .generation;
+    let initial_calls = service.display_activity_calls_for_test();
+    let other = app
+        .build_viewer_context("ai_colorize_display_activity", |owner, _| {
+            owner.items = vec![GridItem::Image("ai_colorize_activity.png".into())];
+            owner.fullscreen_idx = Some(0);
+            let mut params = crate::adjustment::AdjustParams::default();
+            params.colorize.method = ColorizeMethod::Ai;
+            params.colorize.mode = ColorizeMode::AllImages;
+            owner.adjustment_page_params.insert(0, params);
+            assert!(Arc::ptr_eq(
+                owner.sana_colorize.service().unwrap(),
+                &service
+            ));
+            owner.commit_ai_colorize_display_unit_for_pages(&[0]);
+            owner.commit_ai_colorize_display_unit_for_pages(&[0]);
+            BuildOutcome::Commit
+        })
+        .unwrap();
+    assert_eq!(service.display_activity_calls_for_test(), initial_calls + 1);
+    assert_eq!(
+        app.final_composite_cache
+            .ai_colorize_display_unit
+            .borrow()
+            .generation,
+        original_generation
+    );
+    app.commit_ai_colorize_display_unit_for_pages(&[0]);
+    assert_eq!(service.display_activity_calls_for_test(), initial_calls + 1);
+    app.with_viewer_context_state(other, |owner| {
+        owner.items_generation = owner.items_generation.wrapping_add(1);
+        owner.commit_ai_colorize_display_unit_for_pages(&[0]);
+    })
+    .unwrap();
+    assert_eq!(service.display_activity_calls_for_test(), initial_calls + 2);
+    assert_eq!(
+        app.final_composite_cache
+            .ai_colorize_display_unit
+            .borrow()
+            .generation,
+        original_generation
+    );
+}
