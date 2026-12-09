@@ -493,12 +493,14 @@ bash scripts/setup-ffmpeg.sh check     # 新しい版付きビルドがあるか
 ### バージョンを上げる場合
 
 FFmpeg メジャーが上がると DLL のメジャー番号が変わる (例: 7.x の `avcodec-61.dll` →
-8.x の `avcodec-62.dll`)。以下を **3 箇所すべて** 揃えて変更する:
+8.x の `avcodec-62.dll`)。以下を **すべて** 揃えて変更する
+(ほかに `rg avcodec-61` で出る launcher・scripts の箇所も同じ名前にする):
 
 - `scripts/setup-ffmpeg.sh` の `ASSET_GLOB` (例: `ffmpeg-n8.0*-win64-lgpl-shared-8.0.zip`)
-- `src/video/ffmpeg_loader.rs` の `include_bytes!` パスと `DLLS` 配列のファイル名
+- `src/video/ffmpeg_loader.rs` の `REQUIRED_DLLS` 配列のファイル名
 - `build.rs` の `vendor/ffmpeg/bin/avcodec-XX.dll` 等のチェックパス
-- `build.rs` の `/DELAYLOAD:avcodec-XX.dll` 等のリンカフラグ (DLL 名一致が必須)
+- `build.rs` の `DEBUG_DELAY_LOAD_DLLS` (debug の `/DELAYLOAD:avcodec-XX.dll` 等。DLL 名一致が必須)
+- `build/ffmpeg_delay_imports.rs` の `LIBRARIES` (debug で短形式 import library を作る DLL 名。古い名前のままだと debug ビルドが止まる)
 
 ### 動作確認
 
