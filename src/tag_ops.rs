@@ -1906,11 +1906,7 @@ mod tests {
         .unwrap();
         let mut requested = Vec::new();
         for tag in ["long_hair", "fashion", "too_long"] {
-            db.connection()
-                .execute(
-                    "INSERT INTO auto_item_tags VALUES (?1, ?2, 'general', 0.8)",
-                    rusqlite::params![&key, tag],
-                )
+            crate::auto_tag_store::test_insert_tag(db.connection(), &key, tag, "general", 0.8)
                 .unwrap();
             requested.push((
                 tag.into(),
@@ -2221,12 +2217,14 @@ mod tests {
                     ("long_hair", "general", 0.95),
                     ("blue_eyes", "character", 0.9),
                 ] {
-                    db.connection()
-                        .execute(
-                            "INSERT INTO auto_item_tags VALUES (?1, ?2, ?3, ?4)",
-                            rusqlite::params![key, tag, category, score],
-                        )
-                        .unwrap();
+                    crate::auto_tag_store::test_insert_tag(
+                        db.connection(),
+                        &key,
+                        tag,
+                        category,
+                        score,
+                    )
+                    .unwrap();
                 }
                 let dictionary_json = serde_json::json!({"format": 1, "vocab": "test", "entries": {
                     "long_hair": {"ja": first_name}, "blue_eyes": {"ja": second_name}

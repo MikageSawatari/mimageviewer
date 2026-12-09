@@ -92,7 +92,9 @@ pub(crate) mod auto_tag_display_cache;
 pub(crate) mod auto_tag_job;
 mod auto_tag_listing;
 mod auto_tag_panel;
+pub(crate) mod auto_tag_store;
 mod auto_tag_suggestions;
+pub(crate) mod auto_tag_upgrade;
 pub mod auto_tags;
 pub(crate) mod caption_display_cache;
 mod content_category_filter;
@@ -1886,6 +1888,24 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let mut saved = settings_load.settings;
     let settings_load_meta = settings_load.meta;
     emit_startup("settings_load", Some(t));
+
+    // No tags.db reader, writer, IPC endpoint or App exists yet. An unsuccessful
+    // conversion must end this startup before any new-format consumer can run.
+    let upgrade = startup_result(miv_startup::Stage::AutoTagUpgrade, "AutoTagUpgrade", || {
+        auto_tag_upgrade::run_startup(
+            &data_dir::get(),
+            settings_load_meta.previous_last_seen_version.as_deref(),
+        )
+    });
+    if let Err(error) = upgrade {
+        logger::log(format!("auto_tag_upgrade: {error}"));
+        entry_trace.finish(miv_startup::Outcome::Error);
+        exit_startup_with_notice(
+            2,
+            session,
+            Some(auto_tag_upgrade::FAILURE_NOTICE.to_owned()),
+        );
+    }
 
     // Scripted runs configure themselves here rather than by driving the preferences dialog. Not
     // present in a shipping binary, and refuses a profile that is not isolated.

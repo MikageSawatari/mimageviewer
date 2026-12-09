@@ -206,7 +206,7 @@ mod tests {
         assert!(env.auto_tag_display.contains_for_test("sibling"));
         assert!(env.caption_display.contains_for_test("manual-independent"));
         assert!(env.tag_apply_suggestion_key.is_none());
-        for table in ["auto_tag_items", "auto_item_tags", "auto_tag_hidden"] {
+        for table in ["auto_tag_items", "auto_tag_hidden"] {
             let descriptor = STORES.iter().find(|store| store.table == table).unwrap();
             let mut effects = StoreMutationEffects::default();
             effects.record_rows_changed(descriptor, 0);

@@ -1874,7 +1874,7 @@
           <tr><td>AI 説明文</td><td><code>%APPDATA%\mimageviewer\ai_caption.db</code></td><td>画像・本単位。説明文・画像内の文字・検索語を保存</td></tr>
           <tr><td>AI 説明文のモデル</td><td><code>%APPDATA%\mimageviewer\addons\vlm\</code></td><td>環境設定の「AI 説明文」から取得・削除</td></tr>
           <tr><td>3D 写真の追加モデル</td><td><code>%APPDATA%\mimageviewer\addons\depth\</code></td><td>環境設定の「3D 写真の追加モデル」から取得・削除。ポータブル版は <code>data\addons\depth\</code></td></tr>
-          <tr><td>タグ DB と世代バックアップ</td><td><code>%APPDATA%\mimageviewer\tags.db</code>、<code>tags.db.bak1</code> 〜 <code>tags.db.bak10</code></td><td>手で付けたタグと、AI が付けたタグ（確からしさ・内容の区分・タグ付けの記録・外した AI のタグ）を別の表に保存</td></tr>
+          <tr><td>タグ DB とバックアップ</td><td><code>%APPDATA%\mimageviewer\tags.db</code>、<code>tags.db.bak1</code> 〜 <code>tags.db.bak10</code>、<code>tags.db.preupgrade-v*</code></td><td>手で付けたタグと、AI が付けたタグ（確からしさ・内容の区分・タグ付けの記録・外した AI のタグ）を保存。保存形式を更新する前の退避は、不要になったら削除できます。以前のアプリに戻す場合や起動できない場合の復旧は、<a href="tags.html#ai-tags-data">タグの保存と持ち運び</a>を参照</td></tr>
           <tr><td>AI タグ付けの追加モデル</td><td><code>%APPDATA%\mimageviewer\addons\tagger\</code></td><td>環境設定の「AI タグ付け」から取得・削除。ポータブル版は <code>data\addons\tagger\</code></td></tr>
           <tr><td>AI タグの上書きの辞書</td><td><code>%APPDATA%\mimageviewer\tagger\ja-overrides.json</code></td><td>利用者が作るファイル。mImageViewer は読むだけで書き換えません。ポータブル版は <code>data\tagger\</code></td></tr>
           <tr><td>AI 説明文の実行用ファイル</td><td><code>%APPDATA%\mimageviewer\vlm\workers\</code></td><td>通常版で利用時に展開。ポータブル版では実行ファイルと同じ場所の同梱ファイルを使用</td></tr>

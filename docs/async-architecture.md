@@ -12,7 +12,9 @@
 worker は同じ data dir の `TagsDb::open_at` 接続1本と `AutoTagIndexCache` を持つ。
 明示読み取り transaction 内で main の実表を読んで snapshot を固定し、
 `PRAGMA main.data_version`、policy・settings_version の一致を確認して索引を再利用する。
-不一致なら共通可視判定を通して `VisibleAutoTagIndex` を作り直す。
+不一致なら、同じ transaction 内で `auto_tag_terms` と外した語を読み、`auto_tag_items.terms` の
+語の番号と f64 の点数を解いて共通可視判定を通し、`VisibleAutoTagIndex` を作り直す (§1.1028)。
+語の一覧は接続をまたいで常駐させず、索引の寿命と更新条件は変えない。
 手のタグの summaries・両層の照合・人気タグも同じ transaction 内で読み、分類の stat 前に閉じる。
 data dir 変更時には接続を閉じ、索引を無条件に捨てる。data_version を接続間で比較しない。
 リモート・MCP・入力補完は従来の索引なし API を使い、MCP の自動タグ拒否は SQL 前に判定する。
@@ -29,6 +31,16 @@ readers の resume では検索 service を触らず、次の検索が service �
 `execute_tag_view` は終了要求済み・終了済みの service も join せず差し替えるため、import の待機取消後も次の検索で新規起動する。古い worker は自律終了して接続を閉じる。
 import 中の自動再検索で接続が開くまれな場合は、既存の接続保持エラーで import が止まる扱いとする。
 設計・計測方法と未実施の検証は [正本 §3・§4・§6](ai-tag-search-scaling-1022-plan.md) を参照。
+
+## AI タグの保存形式の起動時更新 (§1.1028)
+
+設定の読み込み後、Collection actor・SharedReaders・Remote/MCP の受け口・App/worker の生成より前に、
+専用接続で旧表の有無を判定する。退避・1 transaction の変換・VACUUM は専用スレッド 1 本が所有する。
+1 秒を超えた場合の進捗は atomic の段階と件数で渡し、起動スレッドは Win32 の進捗窓のメッセージを回す。
+変換 worker の終了を受け取るまで次の起動段へ進まず、通常の UI や読み書きとの組み合わせを作らない。
+退避・変換に失敗したら通知してその起動を終え、未変換 DB をほかの接続で開かない。
+commit 後の checkpoint/VACUUM の失敗はログだけとし、再試行用の状態は持たない。
+詳細は [保存形式の設計 §5・§6](ai-tag-store-1028-plan.md)。
 
 ## 動画アップスケールの削除と開始の直列化 (§1.1001)
 

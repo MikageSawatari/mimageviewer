@@ -77,7 +77,7 @@ stages! {
     RuntimePath, RuntimeParentCreate, RuntimeCanonicalize, RuntimeLease,
     RuntimeExtractionLock, RuntimeVersionDir, AssetVerify, AssetHash, AssetWrite,
     AssetRename, EffeTuneInventory, EffeTuneReuse, EffeTunePublishLock,
-    EffeTuneExtract, EffeTuneHash, CoreSpawn, RuntimeHandoff
+    EffeTuneExtract, EffeTuneHash, CoreSpawn, RuntimeHandoff, AutoTagUpgrade
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

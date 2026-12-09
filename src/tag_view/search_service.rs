@@ -364,11 +364,7 @@ mod tests {
                 [&key],
             )
             .unwrap();
-        db.connection()
-            .execute(
-                "INSERT INTO auto_item_tags VALUES (?1,'blue_sky','general',0.9)",
-                [&key],
-            )
+        crate::auto_tag_store::test_insert_tag(db.connection(), &key, "blue_sky", "general", 0.9)
             .unwrap();
         if many_rows {
             db.connection()
@@ -376,12 +372,19 @@ mod tests {
                     "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<5000)
                  INSERT INTO auto_tag_items (item_key,run_id,model_id,vocab_version,score_floor,
                  rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at)
-                 SELECT 'fixture-' || x,1,'test','test',0.2,1,0,0,0,10 FROM n;
-                 INSERT INTO auto_item_tags (item_key,tag,category,score)
-                 SELECT item_key,'filler','general',0.9 FROM auto_tag_items
-                 WHERE item_key LIKE 'fixture-%';",
+                 SELECT 'fixture-' || x,1,'test','test',0.2,1,0,0,0,10 FROM n;",
                 )
                 .unwrap();
+            for n in 1..=5000 {
+                crate::auto_tag_store::test_insert_tag(
+                    db.connection(),
+                    &format!("fixture-{n}"),
+                    "filler",
+                    "general",
+                    0.9,
+                )
+                .unwrap();
+            }
         }
     }
 
@@ -554,10 +557,12 @@ mod tests {
             1
         );
         let writer = crate::tags_db::TagsDb::open_at(&first.join("tags.db")).unwrap();
-        writer
-            .connection()
-            .execute("UPDATE auto_item_tags SET tag='red_sky'", [])
-            .unwrap();
+        crate::auto_tag_store::test_set_tags(
+            writer.connection(),
+            &crate::tags_db::item_key_for_path(&first.join("song.flac")),
+            &[("red_sky", "general", 0.9)],
+        )
+        .unwrap();
         assert!(
             receive(&submit(&service, &first, "blue_sky"))
                 .rows

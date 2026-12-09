@@ -1197,8 +1197,8 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 | `similar_search_array.rs` | SQLiteから派生する不変base/deltaとsuperseded mask。BaseArrayのメモリは署名32byte配列とmetadata16byte配列に分離し、合計48byte/行を保つ。MIHは同じbaseの署名だけを走査し、hit時だけidentityを読む。similar.baseは1行48byteのitem ID・PDQ・品質・revisionとheaderの適用済みseqを保存する。ロード時にstore ID、hash/proxy/形式version、行数・ファイル長・item ID順序、本文SHA-256を検証する。DBの最新状態への追随は、その後の変更履歴適用が担う。変更履歴をdeltaへ適用し、更新/削除されたbase行をmaskする。compactionは新baseを非同期構築してcutoff後のdeltaを保ち、利用中snapshotを変更しない。旧rowid/key hash方式のsimilar.compactは移行前の形式で、現行検索には使わない |
 | `similar_db.rs` | 別バージョン検索の正本similar.db（schema 3）。明示AUTOINCREMENTのitem_id、revision、PDQ-256/品質、寸法・形式・保存場所を保持する。公開行の追加・署名更新・削除と同じtransactionでitem_changeへ変更連番を記録する。本のstaging/Complete公開、favorite OFFのpurge、prefill、ページ順修復を所有する。ページ順versionは変更履歴と別に管理される。base射影はCOUNTで確保したSoA BuilderへSQL行を直接詰め、BaseSearchRows（BaseArrayの公開名）を全件コピーなしで渡す |
 | `io_semaphore.rs` | `GlobalIoSemaphore` — UI / PDF / サムネ / インデクサ横断の I/O 同時実行制御 (Low/Normal/High) |
-| `tags_db.rs` | `%APPDATA%/mimageviewer/tags.db`。`item_tags(item_key, tag, tag_key, applied_at)` / `tag_item_state` / `tag_meta`。mIV タグの正本。最初のタグ書き込み前に `tags.db.bak1..bak10` の世代バックアップをローテート。設定 ON 時だけ `mimageviewer.dat` に実ファイルタグをバックアップし、import 同期状態はタグ用に独立管理する |
-| `auto_tags.rs` / `tag_dictionary.rs` / `auto_tag_job.rs` | §1.946 AT1a/AT1b。自動の3表と手のタグは独立し、唯一の読み取り層で許可・除外・しきい値・上限を適用する。型付き活動がモデル取得待ち・作成・停止・完了・消去を所有。Grid/ツールメニュー、設定の AI タグ付け、進捗窓へ接続する。表示設定と辞書は共通の版を進める。詳細は [AT1b 引き継ぎ](autotag-946-at1b-handoff.md) |
+| `tags_db.rs` | `%APPDATA%/mimageviewer/tags.db`。手のタグの `item_tags(item_key, tag, tag_key, applied_at)` / `tag_item_state` / `tag_meta` と、AI タグの `auto_tag_items` / `auto_tag_terms` / `auto_tag_hidden` を保存する mIV タグの正本。最初のタグ書き込み前に `tags.db.bak1..bak10` の世代バックアップをローテート。設定 ON 時だけ `mimageviewer.dat` に実ファイルの手のタグをバックアップし、import 同期状態はタグ用に独立管理する |
+| `auto_tags.rs` / `auto_tag_store.rs` / `tag_dictionary.rs` / `auto_tag_job.rs` | §1.946 AT1a/AT1b・§1.1028。`auto_tag_items.terms` に 1 ファイル 1 行で語の番号と f64 の点数を保存し、`auto_tag_terms` で英語名・区分を共有する。`auto_tag_hidden` と手のタグは独立し、唯一の読み取り層で許可・除外・しきい値・上限を適用する。日本語名は辞書だけで持つ。型付き活動がモデル取得待ち・作成・停止・完了・消去を所有。Grid/ツールメニュー、設定の AI タグ付け、進捗窓へ接続する。表示設定と辞書は共通の版を進める。詳細は [保存形式の設計](ai-tag-store-1028-plan.md)・[AT1b 引き継ぎ](autotag-946-at1b-handoff.md) |
 | `auto_tag_display_cache.rs` / `auto_tag_panel.rs` / `app/auto_tag_display.rs` | メタ情報パネルの自動タグは App 共通の worker キャッシュで読む。本は元の本のキーで読み、表紙は署名・回転との比較にだけ使う。設定版・項目の読み取り世代が一致する結果だけ採用し、変更通知のキーだけを失効する。外す・戻す・消去はタグ writer の FIFO に入り自動専用の結果を返し、コピーだけ手のタグの受付・Undo・完了処理を使う |
 | `tag_ops.rs` | UI からのタグ操作ファサード。6 種の実パス item を対象に all-or-nothing 付与/削除を決め、worker へ投入 |
 | `tag_write_worker.rs` | UI → tags.db 更新 worker。通常タグ操作ではメディア本体 / XMP サイドカー / Tantivy へ書き込まない |
@@ -1210,7 +1210,10 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 AND・時刻・重複除去・LIMIT を合わせて処理する。App が辞書・表示設定の不変 context を
 `SharedReaders` / `CollectionEngine` へ公開し、MCP だけが要求の許可を私有の写しへ当てる。
 `auto_tag_suggestions.rs` は入力補完の専用 worker と要求単位の receiver の寿命を所有する。
-メタ情報転送 v15 は保存した自動3表を運び、欠落・明示null・値ありを区別する。
+メタ情報転送 v15 は保存した作成記録・語・外した語を従来のファイル形式で運び、欠落・明示null・値ありを区別する。
+書き出しは列を名前と区分へ戻して英語名順、取り込みは取り込み先 DB の語の番号を引き直す。
+作成記録の無い語は捨て、外した語は残す。tags.db の初回変換は設定読込後・Collection actor/SharedReaders/Remote/MCP/App の生成前に
+専用 worker が退避・変換・VACUUM を所有し、起動スレッドは進捗窓のメッセージを回す。変換失敗は通知して起動を終了する。
 実装箇所・未実施の検証は [AT1c 引き継ぎ](autotag-946-at1c-handoff.md) を参照。
 
 `crates/capture-file` (`mimageviewer-capture-file`) は取り込みのファイル名・日時と月・

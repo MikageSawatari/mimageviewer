@@ -149,6 +149,66 @@ fn auto_tag_transfer_v15_raw_roundtrip_signature_and_noop() {
 }
 
 #[test]
+fn auto_tag_transfer_preserves_f64_and_remaps_database_local_terms() {
+    let setup = Setup::new();
+    let mut value = fixture();
+    value.tags[0].score = 0.80000002;
+    value.tags[1].score = 0.8;
+    // Give the destination different term IDs, including the same name in another category.
+    let mut other = fixture();
+    other.tags = vec![PortableAutoTag {
+        tag: "blue_sky".into(),
+        category: "copyright".into(),
+        score: 0.5,
+    }];
+    let conn = open_import_connection(&setup.destination).unwrap();
+    apply(&conn, "c:/outside/image.png", Some(&other)).unwrap();
+    drop(conn);
+    setup.save(&setup.source, Some(&value));
+    setup.export();
+    assert_eq!(setup.import().committed.auto_tags, 1);
+    let actual = setup.value().unwrap();
+    assert_eq!(actual, value);
+    assert_eq!(actual.tags[0].score.to_bits(), 0.80000002_f64.to_bits());
+    assert_eq!(setup.import().committed.auto_tags, 0);
+    let conn = Connection::open(setup.destination.join("tags.db")).unwrap();
+    let unrelated = read(&conn, "main", "c:/outside/image.png").unwrap();
+    assert_eq!(unrelated, Some(other));
+}
+
+#[test]
+fn auto_tag_transfer_orphan_terms_are_normalized_before_change_detection() {
+    for keep_hidden in [false, true] {
+        let setup = Setup::new();
+        setup.export();
+        let mut orphan = fixture();
+        orphan.item = None;
+        if !keep_hidden {
+            orphan.hidden.clear();
+        }
+        setup.rewrite(AUTO_TAG_FORMAT_VERSION, |entry| {
+            if entry.path == "image.png" {
+                entry.auto_tags = Some(Some(orphan.clone()));
+            }
+        });
+        let first = setup.import();
+        assert_eq!(first.failed_entries, 0);
+        assert_eq!(first.committed.auto_tags, usize::from(keep_hidden));
+        let mut expected = orphan;
+        expected.tags.clear();
+        assert_eq!(setup.value(), keep_hidden.then_some(expected));
+        let before_second = setup.value();
+        let second = setup.import();
+        assert_eq!(second.failed_entries, 0);
+        assert_eq!(second.committed.auto_tags, 0);
+        assert!(!second.committed.store_mutations.auto_tag_display_stale());
+        assert_eq!(setup.value(), before_second);
+        // `changed` describes sections present in the bundle, not actual writes.
+        assert!(second.changed.auto_tags);
+    }
+}
+
+#[test]
 fn auto_tag_transfer_missing_null_value_and_section_defaults() {
     let setup = Setup::new();
     setup.export();
@@ -332,6 +392,7 @@ fn auto_tag_transfer_item_rollback_preserves_all_three_tables_and_no_effect() {
     setup.save(&setup.source, Some(&fixture()));
     let mut previous = fixture();
     previous.item.as_mut().unwrap().model_id = "keep".into();
+    previous.tags[0].tag = "before_sky".into();
     setup.save(&setup.destination, Some(&previous));
     Connection::open(setup.destination.join("tags.db")).unwrap().execute_batch(
         "CREATE TRIGGER reject_auto_hidden BEFORE INSERT ON auto_tag_hidden BEGIN SELECT RAISE(ABORT,'test'); END;"
@@ -342,6 +403,42 @@ fn auto_tag_transfer_item_rollback_preserves_all_three_tables_and_no_effect() {
     assert_eq!(result.committed.auto_tags, 0);
     assert!(!result.committed.store_mutations.auto_tag_display_stale());
     assert_eq!(setup.value(), Some(previous));
+    let conn = Connection::open(setup.destination.join("tags.db")).unwrap();
+    let imported_terms: usize = conn
+        .query_row(
+            "SELECT COUNT(*) FROM auto_tag_terms WHERE tag='blue_sky'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        imported_terms, 0,
+        "failed item rolls back newly allocated terms too"
+    );
+}
+
+#[test]
+fn auto_tag_transfer_partial_schema_does_not_replace_previous_bundle() {
+    let setup = Setup::new();
+    setup.save(&setup.source, Some(&fixture()));
+    setup.export();
+    let before = read_bundle_manifest(&setup.root, &AtomicBool::new(false)).unwrap();
+    Connection::open(setup.source.join("tags.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE auto_tag_terms;")
+        .unwrap();
+    assert!(
+        export_at(
+            &setup.source,
+            &setup.root,
+            false,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .is_err()
+    );
+    let after = read_bundle_manifest(&setup.root, &AtomicBool::new(false)).unwrap();
+    assert_eq!(before.generation, after.generation);
 }
 
 #[test]

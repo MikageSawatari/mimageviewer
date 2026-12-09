@@ -1088,10 +1088,8 @@ mod tests {
             )
             .unwrap();
         for tag in tags {
-            db.connection().execute(
-                "INSERT INTO auto_item_tags (item_key,tag,category,score) VALUES (?1,?2,'general',0.9)",
-                rusqlite::params![key,tag],
-            ).unwrap();
+            crate::auto_tag_store::test_insert_tag(db.connection(), &key, tag, "general", 0.9)
+                .unwrap();
         }
     }
 
