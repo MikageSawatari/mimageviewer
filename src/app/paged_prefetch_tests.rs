@@ -186,14 +186,31 @@ fn paged_prefetch_indicator_places_a_reused_cover_ahead_of_the_reader() {
 }
 
 #[test]
-fn paged_prefetch_off_preserves_positional_targets_and_keep() {
+fn ai_colorize_paged_prefetch_off_keeps_ai_cover_unit_with_positional_source_loads() {
     let ctx = egui::Context::default();
     let mut app = pdf_book(&ctx);
+    assert_eq!(app.spread_mode, crate::settings::SpreadMode::LtrCover);
     app.settings.page_turn_animation_enabled = false;
-    assert_eq!(app.ai_prefetch_targets(19), vec![20]);
-    assert!(!app.compute_keep_set(19).contains(&0));
+    // AI keeps the current partner (20) and the complete next display unit
+    // (21 plus the reused cover 0), even with the animation disabled.
+    assert_eq!(app.ai_prefetch_targets(19), vec![20, 21, 0]);
+    let keep = app.compute_keep_set(19);
+    assert!(keep.contains(&0) && keep.contains(&21));
     app.update_prefetch_window(19);
-    assert!(!app.fs_cache.contains_key(&0));
+    assert!(app.fs_cache.contains_key(&0) && app.fs_cache.contains_key(&21));
+
+    // Source prefetch retains its released positional window: forward=1 only
+    // loads page 20. Retaining AI sources must not request missing 21 or 0.
+    assert!(app.page_turn_prefetch_targets(19, 1, 0).is_none());
+    for idx in [0, 21] {
+        app.fs_cache.remove(&idx);
+    }
+    app.update_prefetch_window(19);
+    assert!(app.fs_cache.contains_key(&20));
+    for idx in [0, 21] {
+        assert!(!app.fs_cache.contains_key(&idx));
+        assert!(!app.fs_pending.contains_key(&idx));
+    }
 }
 
 #[test]

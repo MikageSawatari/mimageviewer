@@ -67,25 +67,39 @@ impl Priority {
 pub(crate) struct SubscriptionPriority(Arc<SubscriptionPriorityInner>);
 
 struct SubscriptionPriorityInner {
-    // Zero is Background; a positive value is the process-wide Display order.
-    // One atomic publishes the class and its order together.
-    display_order: AtomicU64,
+    // Scheduling owns one atomic class/order; diagnostics owns no order.
+    priority: PriorityOwner,
     service: OnceLock<Weak<Shared>>,
+    trace: OnceLock<Arc<super::telemetry::PageTrace>>,
+}
+
+enum PriorityOwner {
+    Scheduling(AtomicU64),
+    Diagnostic,
 }
 
 impl From<Priority> for SubscriptionPriority {
     fn from(priority: Priority) -> Self {
         Self(Arc::new(SubscriptionPriorityInner {
-            display_order: AtomicU64::new(match priority {
+            priority: PriorityOwner::Scheduling(AtomicU64::new(match priority {
                 Priority::Display => NEXT_DISPLAY_ORDER.fetch_add(1, Ordering::Relaxed),
                 Priority::Background => 0,
-            }),
+            })),
             service: OnceLock::new(),
+            trace: OnceLock::new(),
         }))
     }
 }
 
 impl SubscriptionPriority {
+    pub(crate) fn diagnostic_owner() -> Self {
+        Self(Arc::new(SubscriptionPriorityInner {
+            priority: PriorityOwner::Diagnostic,
+            service: OnceLock::new(),
+            trace: OnceLock::new(),
+        }))
+    }
+
     pub(crate) fn get(&self) -> Priority {
         if self.display_order() != 0 {
             Priority::Display
@@ -95,31 +109,148 @@ impl SubscriptionPriority {
     }
 
     fn display_order(&self) -> u64 {
-        self.0.display_order.load(Ordering::Acquire)
+        match &self.0.priority {
+            PriorityOwner::Scheduling(order) => order.load(Ordering::Acquire),
+            PriorityOwner::Diagnostic => 0,
+        }
     }
 
     pub(crate) fn set(&self, priority: Priority) -> bool {
+        let order = match &self.0.priority {
+            PriorityOwner::Scheduling(order) => order,
+            PriorityOwner::Diagnostic => {
+                if crate::perf::is_enabled()
+                    && let Some(trace) = self.0.trace.get()
+                {
+                    trace.display(priority == Priority::Display, Instant::now());
+                }
+                return false;
+            }
+        };
         if self.get() == priority {
             return false;
         }
-        if let Some(shared) = self.0.service.get().and_then(Weak::upgrade) {
+        let changed = if let Some(shared) = self.0.service.get().and_then(Weak::upgrade) {
             // Serialize the predicate change with the worker's transition to
             // Condvar::wait, so notification cannot fall into that boundary.
             let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            let changed = self.update(priority);
+            let changed = Self::update(order, priority);
             drop(state);
             if changed {
                 shared.changed.notify_one();
             }
             changed
         } else {
-            self.update(priority)
+            Self::update(order, priority)
+        };
+        if changed && crate::perf::is_enabled() {
+            if let Some(trace) = self.0.trace.get() {
+                trace.display(priority == Priority::Display, Instant::now());
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn attach_page_trace(
+        &self,
+        idx: usize,
+        context: String,
+        composite_key: String,
+        items_generation: u64,
+        display: bool,
+    ) {
+        if crate::perf::is_enabled() {
+            self.0.trace.get_or_init(|| {
+                let trace = Arc::new(super::telemetry::PageTrace::new(
+                    idx,
+                    context,
+                    composite_key,
+                    items_generation,
+                    display,
+                    Instant::now(),
+                ));
+                trace.request();
+                trace
+            });
         }
     }
 
-    fn update(&self, priority: Priority) -> bool {
-        self.0
-            .display_order
+    pub(crate) fn perf_fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+        if crate::perf::is_enabled() {
+            if let Some(trace) = self.0.trace.get() {
+                let mut fields = trace.perf_fields();
+                fields.push(("priority", self.get().label().into()));
+                return fields;
+            }
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn record_page_complete(&self, outcome: &'static str, reason: Option<&str>) {
+        if matches!(&self.0.priority, PriorityOwner::Diagnostic) {
+            if crate::perf::is_enabled()
+                && let Some(trace) = self.0.trace.get()
+            {
+                trace.complete(outcome, reason);
+            }
+        } else {
+            self.record_page_complete_for_display(outcome, reason, self.get() == Priority::Display);
+        }
+    }
+
+    pub(crate) fn record_page_complete_for_display(
+        &self,
+        outcome: &'static str,
+        reason: Option<&str>,
+        display: bool,
+    ) {
+        if crate::perf::is_enabled() {
+            if let Some(trace) = self.0.trace.get() {
+                trace.display(display, Instant::now());
+                trace.complete(outcome, reason);
+            }
+        }
+    }
+
+    pub(crate) fn record_adopted_texture(&self, texture: egui::TextureId) {
+        if crate::perf::is_enabled() {
+            if let Some(trace) = self.0.trace.get() {
+                trace.adopted_texture(format!("{texture:?}"));
+            }
+        }
+    }
+
+    fn record_source(&self, key: AiColorizeKey, source: &'static str, request_id: u64) {
+        if crate::perf::is_enabled() {
+            if let Some(trace) = self.0.trace.get() {
+                trace.source(key.hex(), source, request_id);
+            }
+        }
+    }
+
+    fn record_submit(&self, key: AiColorizeKey, request_id: u64, coalesced: bool) {
+        if crate::perf::is_enabled() {
+            if let Some(trace) = self.0.trace.get() {
+                trace.submitted(key.hex(), request_id, coalesced, self.get().label());
+            } else {
+                crate::perf::event(
+                    "ai_colorize",
+                    "submit",
+                    Some(&key.hex()),
+                    0,
+                    &[
+                        ("request_id", request_id.into()),
+                        ("coalesced", coalesced.into()),
+                        ("priority", self.get().label().into()),
+                        ("display", (self.get() == Priority::Display).into()),
+                    ],
+                );
+            }
+        }
+    }
+
+    fn update(order: &AtomicU64, priority: Priority) -> bool {
+        order
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |order| {
                 if (order != 0) == (priority == Priority::Display) {
                     None
@@ -206,6 +337,20 @@ impl TicketSlot {
         drop(gate);
         if published {
             self.changed.notify_all();
+            if crate::perf::is_enabled() {
+                match &self.terminal.get().unwrap().state {
+                    TicketState::Failed(reason) => {
+                        self.priority.record_page_complete("failed", Some(reason))
+                    }
+                    TicketState::Cancelled(reason) => self
+                        .priority
+                        .record_page_complete("cancelled", Some(&format!("{reason:?}"))),
+                    TicketState::Rejected(reason) => self
+                        .priority
+                        .record_page_complete("unavailable", Some(&format!("{reason:?}"))),
+                    _ => {}
+                }
+            }
         }
         published
     }
@@ -219,6 +364,15 @@ impl TicketSlot {
     fn complete(&self, terminal: TicketState) {
         if self.publish_terminal(terminal) {
             self.wake();
+        }
+    }
+}
+
+impl Drop for TicketSlot {
+    fn drop(&mut self) {
+        if crate::perf::is_enabled() && self.terminal.get().is_none() {
+            self.priority
+                .record_page_complete("cancelled", Some("subscription_dropped"));
         }
     }
 }
@@ -586,12 +740,23 @@ impl SanaColorizeService {
 
     /// UI-safe best-effort lookup; never waits on a contended queue lock.
     pub(crate) fn lookup_memory(&self, key: AiColorizeKey) -> Option<Arc<AiColorizeResult>> {
+        self.lookup_memory_with_priority(key, None)
+    }
+
+    pub(crate) fn lookup_memory_with_priority(
+        &self,
+        key: AiColorizeKey,
+        priority: Option<&SubscriptionPriority>,
+    ) -> Option<Arc<AiColorizeResult>> {
         let result = {
             let mut state = self.shared.state.try_lock().ok()?;
             memory_get(&mut state, key)
         };
         if result.is_some() {
-            cache_event(key, "memory");
+            if let Some(priority) = priority {
+                priority.record_source(key, "memory", 0);
+            }
+            cache_event_for(key, "memory", 0, priority);
         }
         result
     }
@@ -605,12 +770,30 @@ impl SanaColorizeService {
     /// Worker-only: reads/decompresses a lossless WebP and publishes it to the
     /// reuse LRU. Never call this from an egui/UI thread.
     pub(crate) fn lookup_disk(&self, key: AiColorizeKey) -> Option<Arc<AiColorizeResult>> {
+        self.lookup_disk_with_priority(key, None)
+    }
+
+    pub(crate) fn lookup_disk_with_priority(
+        &self,
+        key: AiColorizeKey,
+        priority: Option<&SubscriptionPriority>,
+    ) -> Option<Arc<AiColorizeResult>> {
         let result = self.shared.disk.as_ref()?.lookup(key).map(Arc::new);
         if let Some(result) = &result {
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             memory_put(&mut state, key, Arc::clone(result));
         }
-        cache_event(key, if result.is_some() { "disk" } else { "miss" });
+        if result.is_some() {
+            if let Some(priority) = priority {
+                priority.record_source(key, "disk", 0);
+            }
+        }
+        cache_event_for(
+            key,
+            if result.is_some() { "disk" } else { "miss" },
+            0,
+            priority,
+        );
         result
     }
 
@@ -648,9 +831,14 @@ impl SanaColorizeService {
         if let Some(immediate) = immediate {
             let memory_hit = matches!(immediate, TicketState::Ready(_));
             drop(state);
+            slot.priority.record_submit(key, ticket.request_id, false);
+            if memory_hit {
+                slot.priority
+                    .record_source(key, "memory", ticket.request_id);
+            }
             slot.complete(immediate);
             if memory_hit {
-                cache_event(key, "memory");
+                cache_event_for(key, "memory", ticket.request_id, Some(&slot.priority));
             }
             return ticket;
         }
@@ -662,6 +850,7 @@ impl SanaColorizeService {
             if has_subscribers(&active.subscribers) {
                 active.subscribers.push(Arc::downgrade(&slot));
                 ticket.request_id = active.id;
+                slot.priority.record_submit(key, ticket.request_id, true);
                 return ticket;
             }
             active.stop = RunStop::NoSubscribers;
@@ -670,6 +859,7 @@ impl SanaColorizeService {
             if request.key == key && has_subscribers(&request.subscribers) {
                 request.subscribers.push(Arc::downgrade(&slot));
                 ticket.request_id = request.id;
+                slot.priority.record_submit(key, ticket.request_id, true);
                 return ticket;
             }
         }
@@ -686,6 +876,9 @@ impl SanaColorizeService {
             subscribers: vec![Arc::downgrade(&slot)],
         };
         state.queued.push_back(request);
+        // Publish correlation before waking the worker. Page identity is only
+        // diagnostic metadata on each subscription, never a queue predicate.
+        slot.priority.record_submit(key, ticket.request_id, false);
         drop(state);
         self.shared.changed.notify_one();
         ticket
@@ -696,6 +889,17 @@ impl SanaColorizeService {
     pub(crate) fn pending_count(&self) -> usize {
         let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         state.queued.len() + usize::from(state.active.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_key_for_test(&self) -> Option<AiColorizeKey> {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .as_ref()
+            .map(|active| active.key)
     }
 
     /// Off-UI barrier wait; it never holds a lock needed by a running inference.
@@ -946,8 +1150,12 @@ fn has_subscribers(subscribers: &[Weak<TicketSlot>]) -> bool {
 
 /// One pass over requests and their live subscriptions. Queue order never
 /// changes: newest Display transition wins, with submit FIFO for ties/background.
-fn pop_next(state: &mut State) -> Option<(Request, Priority)> {
+fn pop_next(
+    state: &mut State,
+    record_counts: bool,
+) -> Option<(Request, Priority, Option<(usize, usize)>)> {
     let mut selected: Option<(usize, u64)> = None;
+    let mut counts = record_counts.then_some((0_usize, 0_usize));
     let mut index = 0;
     state.queued.retain(|request| {
         let mut alive = false;
@@ -958,6 +1166,13 @@ fn pop_next(state: &mut State) -> Option<(Request, Priority)> {
         }
         if !alive {
             return false;
+        }
+        if let Some((display, background)) = &mut counts {
+            if display_order != 0 {
+                *display += 1;
+            } else {
+                *background += 1;
+            }
         }
         if selected.is_none_or(|(_, selected_order)| display_order > selected_order) {
             selected = Some((index, display_order));
@@ -971,10 +1186,17 @@ fn pop_next(state: &mut State) -> Option<(Request, Priority)> {
     } else {
         Priority::Background
     };
+    if let Some((display, background)) = &mut counts {
+        if priority == Priority::Display {
+            *display -= 1;
+        } else {
+            *background -= 1;
+        }
+    }
     state
         .queued
         .remove(index)
-        .map(|request| (request, priority))
+        .map(|request| (request, priority, counts))
 }
 
 fn memory_get(state: &mut State, key: AiColorizeKey) -> Option<Arc<AiColorizeResult>> {
@@ -1010,17 +1232,27 @@ fn cancelled(shared: &Shared, id: u64) -> bool {
     false
 }
 
-fn cache_event(key: AiColorizeKey, source: &str) {
-    crate::perf::event(
-        "ai_colorize",
-        "cache",
-        Some(&key.hex()),
-        0,
-        &[("source", source.into())],
-    );
+fn cache_event_for(
+    key: AiColorizeKey,
+    source: &str,
+    request_id: u64,
+    priority: Option<&SubscriptionPriority>,
+) {
+    if crate::perf::is_enabled() {
+        let mut fields = priority
+            .map(SubscriptionPriority::perf_fields)
+            .unwrap_or_default();
+        fields.retain(|(name, _)| *name != "request_id");
+        fields.push(("request_id", request_id.into()));
+        fields.push(("source", source.into()));
+        crate::perf::event("ai_colorize", "cache", Some(&key.hex()), 0, &fields);
+    }
 }
 
 fn admission_event(admission: &Admission, revision: u64, cancelled: usize) {
+    if !crate::perf::is_enabled() {
+        return;
+    }
     crate::perf::event(
         "ai_colorize",
         "admission",
@@ -1051,8 +1283,9 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
     // This is the identity of the runner's current sessions, not a separate
     // desired path. The desired pack is owned solely by Accepting admission.
     let mut loaded: Option<LoadedSessions> = None;
+    let mut idle = crate::perf::is_enabled().then(super::telemetry::WorkerIdle::default);
     loop {
-        let (request, model_dir, priority) = {
+        let (request, model_dir, priority, queued_counts) = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if loaded.as_ref().is_some_and(|sessions| {
@@ -1066,6 +1299,37 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                             && state.queued.is_empty()
                             && sessions.idle_since.elapsed() >= idle_release)
                 }) {
+                    if crate::perf::is_enabled() {
+                        let reason = if state.shutdown {
+                            "shutdown"
+                        } else if matches!(&state.admission, Admission::Closed(_)) {
+                            "closed"
+                        } else if matches!(&state.admission, Admission::Accepting(root) if loaded.as_ref().is_some_and(|sessions| &sessions.model_dir != root))
+                        {
+                            "pack_changed"
+                        } else {
+                            "idle_timeout"
+                        };
+                        if let Some(idle) = &mut idle {
+                            idle.end(
+                                Instant::now(),
+                                if state.shutdown {
+                                    "shutdown"
+                                } else {
+                                    "release"
+                                },
+                                None,
+                                super::telemetry::emit,
+                            );
+                        }
+                        crate::perf::event(
+                            "ai_colorize",
+                            "session_release",
+                            None,
+                            0,
+                            &[("reason", reason.into())],
+                        );
+                    }
                     drop(state);
                     runner.release_sessions();
                     loaded = None;
@@ -1075,21 +1339,36 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                     return;
                 }
                 let queued_before = state.queued.len();
-                if let Some((request, priority)) = pop_next(&mut state) {
+                if let Some((request, priority, queued_counts)) =
+                    pop_next(&mut state, crate::perf::is_enabled())
+                {
                     let Admission::Accepting(model_dir) = &state.admission else {
                         unreachable!("only accepting admission retains queued requests");
                     };
                     let model_dir = model_dir.clone();
+                    if let Some(idle) = &mut idle {
+                        idle.end(
+                            Instant::now(),
+                            "request",
+                            Some(request.id),
+                            super::telemetry::emit,
+                        );
+                    }
                     state.active = Some(Active {
                         id: request.id,
                         key: request.key,
                         subscribers: request.subscribers.clone(),
                         stop: RunStop::Live,
                     });
-                    break (request, model_dir, priority);
+                    break (request, model_dir, priority, queued_counts);
                 }
                 if queued_before != state.queued.len() {
                     shared.changed.notify_all();
+                }
+                if loaded.is_some() {
+                    if let Some(idle) = &mut idle {
+                        idle.begin(Instant::now(), super::telemetry::emit);
+                    }
                 }
                 let timeout = (state.export_leases == 0)
                     .then(|| {
@@ -1148,26 +1427,30 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
         let result = if check_cancel() {
             Ok(None)
         } else if let Some(result) = shared.disk.as_ref().and_then(|d| d.lookup(request.key)) {
-            cache_event(request.key, "disk");
+            cache_event_for(request.key, "disk", request.id, None);
             Ok(Some(result))
         } else {
-            cache_event(request.key, "miss");
+            cache_event_for(request.key, "miss", request.id, None);
             if loaded.is_none() {
                 diagnostic_stage(JobStage::ModelLoad, false);
                 let load_started = Instant::now();
                 let loading = SessionLoadingGuard::new(&shared);
                 let load = runner.load_sessions(&model_dir);
                 drop(loading);
-                crate::perf::event(
-                    "ai_colorize",
-                    "session_load",
-                    None,
-                    0,
-                    &[
-                        ("ms", (load_started.elapsed().as_secs_f64() * 1000.0).into()),
-                        ("success", load.is_ok().into()),
-                    ],
-                );
+                if crate::perf::is_enabled() {
+                    crate::perf::event(
+                        "ai_colorize",
+                        "session_load",
+                        Some(&request.key.hex()),
+                        0,
+                        &[
+                            ("request_id", request.id.into()),
+                            ("ms", (load_started.elapsed().as_secs_f64() * 1000.0).into()),
+                            ("success", load.is_ok().into()),
+                            ("includes_warmup", true.into()),
+                        ],
+                    );
+                }
                 match load {
                     Ok(()) => {
                         loaded = Some(LoadedSessions {
@@ -1203,8 +1486,9 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 result
             }
         };
-        if inferred {
+        if inferred && crate::perf::is_enabled() {
             let (full, skipped) = runner.step_counts();
+            let (queued_display, queued_background) = queued_counts.unwrap_or_default();
             crate::perf::event(
                 "ai_colorize",
                 "infer",
@@ -1217,6 +1501,10 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                     ("skipped_steps", skipped.into()),
                     ("ms", inference_ms.into()),
                     ("priority", priority.label().into()),
+                    ("display", (priority == Priority::Display).into()),
+                    ("request_id", request.id.into()),
+                    ("queued_display", queued_display.into()),
+                    ("queued_background", queued_background.into()),
                 ],
             );
         }
@@ -1282,6 +1570,13 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
         };
         if let Some(terminal) = terminal {
             for slot in slots.into_iter().filter_map(|s| s.upgrade()) {
+                if matches!(&terminal, TicketState::Ready(_)) {
+                    slot.priority.record_source(
+                        request.key,
+                        if inferred { "infer" } else { "disk" },
+                        request.id,
+                    );
+                }
                 slot.complete(terminal.clone());
             }
         }

@@ -16,6 +16,27 @@ use crate::final_composite::{
 
 pub(super) type SanaInputHandle = Option<Arc<SanaInput>>;
 
+/// Called only at a finish worker boundary with perf enabled. Display is the
+/// mounted context's actual visible unit, independently of producer admission.
+pub(super) fn ai_colorize_finish_fields(
+    owner: Option<&SubscriptionPriority>,
+    idx: usize,
+    display: bool,
+    elapsed_ms: f64,
+    pixels: usize,
+) -> Vec<(&'static str, serde_json::Value)> {
+    let mut fields = owner.map_or_else(Vec::new, SubscriptionPriority::perf_fields);
+    fields.retain(|(name, _)| !matches!(*name, "idx" | "display"));
+    fields.extend([
+        ("idx", idx.into()),
+        ("display", display.into()),
+        ("display_at", "finish_start".into()),
+        ("ms", elapsed_ms.into()),
+        ("pixels", pixels.into()),
+    ]);
+    fields
+}
+
 #[cfg(test)]
 thread_local! {
     static AI_COLORIZE_PARAMS_HASH_CALLS: Cell<usize> = const { Cell::new(0) };
@@ -185,6 +206,10 @@ impl EntryAiColorize {
 }
 
 impl EntryAiColorizeSnapshot {
+    pub(super) fn outcome(&self) -> &AiColorizeOutcome {
+        &self.outcome
+    }
+
     pub(super) fn is_terminal(&self) -> bool {
         !matches!(self.outcome, AiColorizeOutcome::Pending { .. })
     }
@@ -455,6 +480,11 @@ impl App {
                 viewport: self.page_turn_destination().viewport,
             });
             Some(priority.clone())
+        } else if matches!(plan.ai_colorize, AiColorizeStage::Skipped(_))
+            && crate::perf::is_enabled()
+        {
+            // Diagnostic lifetime only: no service subscription or queue binding.
+            Some(SubscriptionPriority::diagnostic_owner())
         } else {
             // Finishing owns the original subscription, not a new request.
             matches!(plan.ai_colorize, AiColorizeStage::Finish { .. })
@@ -469,6 +499,68 @@ impl App {
             self.sync_ai_colorize_page_priority(key.edit_key.idx, priority);
         }
         priority
+    }
+
+    pub(super) fn attach_ai_colorize_page_trace(
+        &self,
+        key: FinalCompositeKey,
+        owner: &SubscriptionPriority,
+    ) {
+        if crate::perf::is_enabled() {
+            owner.attach_page_trace(
+                key.edit_key.idx,
+                format!("{:?}", self.projected_viewer_context_id()),
+                format!("{key:?}"),
+                key.edit_key.items_generation,
+                self.ai_colorize_display_unit_pages()
+                    .contains(&key.edit_key.idx),
+            );
+        }
+    }
+
+    /// Publication, rather than producer completion, ends a successful page.
+    /// Pending white/black output keeps the original trace for its later finish.
+    pub(super) fn record_ai_colorize_page_complete(
+        &self,
+        key: FinalCompositeKey,
+        owner: Option<&SubscriptionPriority>,
+        outcome: &AiColorizeOutcome,
+        texture: &egui::TextureHandle,
+    ) {
+        if !crate::perf::is_enabled() {
+            return;
+        }
+        let Some(owner) = owner else {
+            return;
+        };
+        // Diagnostics observes the display unit; it must never promote the
+        // subscription or advance its scheduling order during adoption.
+        if matches!(outcome, AiColorizeOutcome::Pending { .. }) {
+            return;
+        }
+        let display = self
+            .ai_colorize_display_unit_pages()
+            .contains(&key.edit_key.idx);
+        match outcome {
+            AiColorizeOutcome::Applied(_) => {
+                owner.record_adopted_texture(texture.id());
+                owner.record_page_complete_for_display("applied", None, display);
+            }
+            AiColorizeOutcome::NotApplicable => {
+                owner.record_page_complete_for_display("not_applicable", None, display)
+            }
+            AiColorizeOutcome::Skipped(availability) => {
+                owner.record_page_complete_for_display(
+                    "unavailable",
+                    Some(&format!("{:?}", availability.kind)),
+                    display,
+                );
+            }
+            AiColorizeOutcome::Failed(reason) => {
+                owner.record_page_complete_for_display("failed", Some(reason), display)
+            }
+            AiColorizeOutcome::Pending { .. } => {}
+        }
     }
 
     /// Job creation/reuse only updates its own subscription; no cache walk.
@@ -672,6 +764,9 @@ impl App {
     }
 
     pub(super) fn record_ai_colorize_finish_adopted(&self, key: FinalCompositeKey) {
+        if !crate::perf::is_enabled() {
+            return;
+        }
         self.ai_colorize_completion_events(key, |kind, fields| {
             crate::perf::event("ai_colorize", kind, None, self.input_seq, fields);
         });
@@ -705,43 +800,47 @@ impl App {
         };
         let reasons = wait_reasons.get();
         if let Some(started) = ticket.terminal_published_at() {
-            emit(
-                "ready_to_finish",
-                &[
-                    ("idx", key.edit_key.idx.into()),
-                    (
-                        "ms",
-                        (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
-                    ),
-                    ("legacy_pending", reasons.legacy_pending.into()),
-                    ("page_turn", reasons.page_turn.into()),
-                    ("admission_denied", reasons.admission.into()),
-                ],
-            );
+            let mut fields = vec![
+                ("idx", key.edit_key.idx.into()),
+                (
+                    "ms",
+                    (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
+                ),
+                ("legacy_pending", reasons.legacy_pending.into()),
+                ("page_turn", reasons.page_turn.into()),
+                ("admission_denied", reasons.admission.into()),
+            ];
+            if crate::perf::is_enabled() {
+                fields.extend(ticket.priority().perf_fields());
+            }
+            emit("ready_to_finish", &fields);
         }
         if !self
             .ai_colorize_display_unit_pages()
             .contains(&key.edit_key.idx)
         {
+            // This clock belongs only to display_wait measurement. Discard an
+            // offscreen interval without changing the subscription or its order.
             display_requested_at.set(None);
         }
         if let Some(started) = display_requested_at.get() {
-            emit(
-                "display_wait",
-                &[
-                    ("idx", key.edit_key.idx.into()),
-                    (
-                        "ms",
-                        (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
-                    ),
-                ],
-            );
+            let mut fields = vec![
+                ("idx", key.edit_key.idx.into()),
+                (
+                    "ms",
+                    (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
+                ),
+            ];
+            if crate::perf::is_enabled() {
+                fields.extend(ticket.priority().perf_fields());
+            }
+            emit("display_wait", &fields);
         }
     }
 
     /// Current display ownership, independent of which producer is polling.
     /// Only the mounted context's entries are observed or changed.
-    fn ai_colorize_display_unit_pages(&self) -> Vec<usize> {
+    pub(super) fn ai_colorize_display_unit_pages(&self) -> Vec<usize> {
         let Some(current) = self.fullscreen_idx else {
             return Vec::new();
         };
@@ -882,6 +981,14 @@ impl App {
             };
             let result = match state {
                 TicketState::Failed(reason) => {
+                    if crate::perf::is_enabled()
+                        && let EntryAiColorize::Pending { ticket, .. } =
+                            &self.final_composite_cache[&key].ai_colorize
+                    {
+                        ticket
+                            .priority()
+                            .record_page_complete("failed", Some(&reason));
+                    }
                     self.final_composite_cache
                         .get_mut(&key)
                         .unwrap()

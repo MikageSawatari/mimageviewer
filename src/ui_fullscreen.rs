@@ -13210,6 +13210,10 @@ impl App {
             key.as_deref(),
             self.input_seq,
             &[
+                (
+                    "context",
+                    format!("{:?}", self.edit_request_owner_context()).into(),
+                ),
                 ("idx", serde_json::Value::from(idx as u64)),
                 (
                     "items_generation",
@@ -22644,7 +22648,23 @@ impl App {
         forward: usize,
         back: usize,
     ) -> Option<PagedPrefetchTargets> {
-        if !self.page_turn_prefetch_policy_enabled()
+        if !self.page_turn_prefetch_policy_enabled() {
+            return None;
+        }
+        self.paged_display_prefetch_targets(current_idx, forward, back)
+    }
+
+    /// Count complete display units using the ordinary cached navigation owner.
+    /// AI demand uses this without requiring a page-turn animation.
+    pub(crate) fn paged_display_prefetch_targets(
+        &mut self,
+        current_idx: usize,
+        forward: usize,
+        back: usize,
+    ) -> Option<PagedPrefetchTargets> {
+        if !self.reading_flow.is_paged()
+            || crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_some()
+            || self.remote_session_blocks_local_control()
             || !is_spread_pairable_item(self.items.get(current_idx))
         {
             return None;
@@ -33660,6 +33680,10 @@ impl App {
                 event_key.as_deref(),
                 entry_seq,
                 &[
+                    (
+                        "context",
+                        format!("{:?}", self.edit_request_owner_context()).into(),
+                    ),
                     ("idx", serde_json::Value::from(page.idx())),
                     (
                         "items_generation",

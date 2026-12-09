@@ -962,6 +962,19 @@ impl App {
         let test_registration = tests::attach_worker(&worker_cancel);
         let diagnostic = self.diagnostic_post_ai(key, source_size, Arc::clone(&cancel));
         let worker_diagnostic = diagnostic.clone();
+        // Denied admission never starts a page trace. Bind its metadata before
+        // the accepted worker can submit to the shared service.
+        if let Some(owner) = &ai_colorize_priority {
+            self.attach_ai_colorize_page_trace(key, owner);
+        }
+        let finish_display = crate::perf::is_enabled()
+            && finishing
+            && self
+                .ai_colorize_display_unit_pages()
+                .contains(&key.edit_key.idx);
+        let worker_ai_colorize_priority = crate::perf::is_enabled()
+            .then(|| ai_colorize_priority.clone())
+            .flatten();
         let spawn = std::thread::Builder::new()
             .name(format!("miv-final-prepare-{}", key.edit_key.idx))
             .spawn(move || {
@@ -1021,17 +1034,19 @@ impl App {
                     timing,
                 } = execute_final_composite(source, plan, &worker_cancel)
                 {
-                    if finishing {
+                    if finishing && crate::perf::is_enabled() {
                         crate::perf::event(
                             "ai_colorize",
                             "finish",
                             None,
                             0,
-                            &[
-                                ("ms", elapsed_ms.into()),
-                                ("pixels", pixels.pixels.len().into()),
-                                ("display", false.into()),
-                            ],
+                            &sana_colorize::ai_colorize_finish_fields(
+                                worker_ai_colorize_priority.as_ref(),
+                                key.edit_key.idx,
+                                finish_display,
+                                elapsed_ms,
+                                pixels.pixels.len(),
+                            ),
                         );
                     }
                     let started = std::time::Instant::now();
@@ -1129,6 +1144,12 @@ impl App {
                 true
             }
             Err(error) => {
+                if crate::perf::is_enabled()
+                    && !finishing
+                    && let Some(owner) = &ai_colorize_priority
+                {
+                    owner.record_page_complete("failed", Some("final_prepare_worker_spawn_failed"));
+                }
                 crate::logger::log(format!(
                     "[final-prepare] worker spawn failed idx={} error={error}",
                     key.edit_key.idx

@@ -88216,6 +88216,7 @@ impl App {
         if let Some(keep) = self.page_turn_prefetch_keep_set(current_idx) {
             keep_set = keep;
         }
+        self.extend_ai_spread_prefetch_keep_set(current_idx, &mut keep_set);
 
         // The final-cover supplement intentionally reuses page 0 far outside the last page's
         // positional prefetch window. Treat the actual presentation partner as display-critical
@@ -90305,16 +90306,42 @@ impl App {
         // Keep the distant front-cover source while it is attached to the final singleton.
         keep.extend(self.displayed_spread_partner(current_idx));
         keep.extend(self.raw_pages.demand.keys().copied());
+        self.extend_ai_spread_prefetch_keep_set(current_idx, &mut keep);
         keep
+    }
+
+    /// Retain the shared AI window even when animation's source keep policy is off.
+    /// This does not add source loads or change non-paged/split/remote lifetimes.
+    fn extend_ai_spread_prefetch_keep_set(
+        &mut self,
+        current_idx: usize,
+        keep: &mut HashSet<usize>,
+    ) {
+        if self.ai_spread_prefetch_without_animation_enabled() {
+            keep.extend(self.ai_prefetch_targets(current_idx));
+        }
+    }
+
+    fn ai_spread_prefetch_without_animation_enabled(&self) -> bool {
+        !self.settings.page_turn_animation_enabled
+            && self.reading_flow.is_paged()
+            && self.spread_mode.is_spread()
+            && crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_none()
+            && !self.remote_session_blocks_local_control()
     }
 
     /// Producers and both status rows share the same positioned AI window.
     pub(crate) fn ai_prefetch_plan(&mut self, current_idx: usize) -> Option<AiPrefetchPlan> {
-        let (current_position, targets) = if let Some(plan) = self.page_turn_prefetch_targets(
-            current_idx,
-            self.settings.ai_upscale_prefetch_forward,
-            self.settings.ai_upscale_prefetch_back,
-        ) {
+        let forward = self.settings.ai_upscale_prefetch_forward;
+        let back = self.settings.ai_upscale_prefetch_back;
+        let paged = if self.page_turn_prefetch_policy_enabled() {
+            self.page_turn_prefetch_targets(current_idx, forward, back)
+        } else if self.ai_spread_prefetch_without_animation_enabled() {
+            self.paged_display_prefetch_targets(current_idx, forward, back)
+        } else {
+            None
+        };
+        let (current_position, targets) = if let Some(plan) = paged {
             (plan.current_position, plan.targets)
         } else {
             let image_indices = self.collect_image_indices();
@@ -97083,6 +97110,21 @@ impl App {
             self.note_ai_colorize_finish_wait(key, false, true, false);
         }
         for key in disconnected {
+            if crate::perf::is_enabled()
+                && let Some(owner) = self
+                    .final_effect_pending
+                    .get(&key)
+                    .filter(|pending| {
+                        pending.ai_colorize_finish.is_none()
+                            && pending
+                                .state
+                                .edit_input()
+                                .is_none_or(|input| !input.reuses_completed_final())
+                    })
+                    .and_then(|pending| pending.ai_colorize_priority.as_ref())
+            {
+                owner.record_page_complete("failed", Some("final_effect_worker_disconnected"));
+            }
             self.record_prepared_edit_disposition(
                 key,
                 PreparedEditDisposition::Cancelled(PreparedEditCancel::WorkerDisconnected),
@@ -97355,6 +97397,12 @@ impl App {
                     } else {
                         None
                     };
+                    self.record_ai_colorize_page_complete(
+                        key,
+                        pending.ai_colorize_priority.as_ref(),
+                        &ai_colorize,
+                        &texture,
+                    );
                     self.final_composite_cache.insert(
                         key,
                         FinalCompositeEntry {
@@ -97722,12 +97770,23 @@ impl App {
             plan.ai_colorize,
             crate::final_composite::AiColorizeStage::Finish { .. }
         );
+        if let Some(owner) = &ai_colorize_priority {
+            self.attach_ai_colorize_page_trace(key, owner);
+        }
+        let finish_display = crate::perf::is_enabled()
+            && finishing
+            && self
+                .ai_colorize_display_unit_pages()
+                .contains(&key.edit_key.idx);
+        let worker_ai_colorize_priority = crate::perf::is_enabled()
+            .then(|| ai_colorize_priority.clone())
+            .flatten();
         let spawn_result = std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
                 let _diagnostic = DiagnosticEffectWorker::new(worker_diagnostic);
                 let result = execute_final_composite(source, plan, &worker_cancel);
-                if finishing {
+                if finishing && crate::perf::is_enabled() {
                     if let FinalCompositeResult::Ready {
                         elapsed_ms, pixels, ..
                     } = &result
@@ -97737,11 +97796,13 @@ impl App {
                             "finish",
                             None,
                             0,
-                            &[
-                                ("ms", (*elapsed_ms).into()),
-                                ("pixels", pixels.pixels.len().into()),
-                                ("display", (!prefetch).into()),
-                            ],
+                            &sana_colorize::ai_colorize_finish_fields(
+                                worker_ai_colorize_priority.as_ref(),
+                                key.edit_key.idx,
+                                finish_display,
+                                *elapsed_ms,
+                                pixels.pixels.len(),
+                            ),
                         );
                     }
                 }
@@ -97807,6 +97868,12 @@ impl App {
                 true
             }
             Err(error) => {
+                if crate::perf::is_enabled()
+                    && !finishing
+                    && let Some(owner) = &ai_colorize_priority
+                {
+                    owner.record_page_complete("failed", Some("final_effect_worker_spawn_failed"));
+                }
                 crate::logger::log(format!(
                     "[final-effect] worker spawn failed idx={} error={error}",
                     key.edit_key.idx

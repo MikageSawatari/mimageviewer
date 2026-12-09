@@ -80,6 +80,12 @@ pub(super) struct PreparedEditInput {
     basis: crate::material_display_basis::MaterialDisplayBasis,
 }
 
+impl PreparedEditInput {
+    pub(super) fn reuses_completed_final(&self) -> bool {
+        matches!(self.final_input, PreparedFinalInput::Completed { .. })
+    }
+}
+
 struct ComicInput {
     doc: Option<Vec<comic_core::AnnotationObject>>,
     path: PathBuf,
@@ -535,6 +541,21 @@ impl App {
                 .state
                 .receive();
             if received.is_err() {
+                if crate::perf::is_enabled()
+                    && matches!(&received, Err(mpsc::TryRecvError::Disconnected))
+                    && let Some(owner) = self
+                        .final_effect_pending
+                        .get(&key)
+                        .filter(|pending| {
+                            pending
+                                .state
+                                .edit_input()
+                                .is_some_and(|input| !input.reuses_completed_final())
+                        })
+                        .and_then(|pending| pending.ai_colorize_priority.as_ref())
+                {
+                    owner.record_page_complete("failed", Some("prepared_edit_worker_disconnected"));
+                }
                 self.cancel_final_effect_key(
                     key,
                     match received {
@@ -622,6 +643,12 @@ impl App {
         let out = match out {
             Ok(out) => out,
             Err(error) => {
+                if crate::perf::is_enabled()
+                    && !input.reuses_completed_final()
+                    && let Some(owner) = &pending.ai_colorize_priority
+                {
+                    owner.record_page_complete("failed", Some(error));
+                }
                 crate::logger::log(format!("[edit-prepare] idx={}: {error}", key.edit_key.idx));
                 self.cancel_final_effect_key(key, PreparedEditCancel::WorkerFailed);
                 self.show_feedback_toast("編集画像の先読みを完了できませんでした".to_owned());
@@ -942,6 +969,12 @@ impl App {
             )
         };
         if !matches!(input.final_input, PreparedFinalInput::Completed { .. }) {
+            self.record_ai_colorize_page_complete(
+                key,
+                pending.ai_colorize_priority.as_ref(),
+                out.ai_colorize.outcome(),
+                &texture,
+            );
             let ai_colorize: super::sana_colorize::EntryAiColorize = out.ai_colorize.into();
             let ai_colorize_fade = if matches!(
                 &ai_colorize,
@@ -1553,6 +1586,9 @@ impl App {
         let test_registration = final_prepare::tests::attach_worker(&worker_cancel);
         let diagnostic = self.diagnostic_post_ai(input.key, input.source_size, Arc::clone(&cancel));
         let worker_diagnostic = diagnostic.clone();
+        if let Some(owner) = &ai_colorize_priority {
+            self.attach_ai_colorize_page_trace(input.key, owner);
+        }
         let spawn = std::thread::Builder::new()
             .name(format!("miv-edit-prepare-{idx}"))
             .spawn(move || {
@@ -1619,6 +1655,12 @@ impl App {
                 }
             });
         if let Err(error) = spawn {
+            if crate::perf::is_enabled()
+                && !input.reuses_completed_final()
+                && let Some(owner) = &ai_colorize_priority
+            {
+                owner.record_page_complete("failed", Some("prepared_edit_worker_spawn_failed"));
+            }
             crate::logger::log(format!("[edit-prepare] spawn failed idx={idx}: {error}"));
             self.show_feedback_toast("編集画像の先読みを開始できませんでした".to_owned());
             return false;

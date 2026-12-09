@@ -35,6 +35,122 @@ fn set_display(app: &mut App, idx: usize, now: Instant) {
 }
 
 #[test]
+fn ai_colorize_pending_adoption_keeps_gated_pick_order_identical_with_perf_on_or_off() {
+    use crate::ai::sana_colorize::key::AiColorizeKey;
+
+    let mut orders = Vec::new();
+    for enabled in [false, true] {
+        orders.push(crate::perf::with_enabled_for_test(enabled, || {
+            let ctx = egui::Context::default();
+            let (mut app, previous_service, _unused_ticket) = fixture(&ctx, TicketState::Waiting);
+            let (service, entered, resume) = gated_service_for_test();
+            service.set_admission(previous_service.admission());
+            app.sana_colorize.service.take();
+            assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
+            app.spread_mode = crate::settings::SpreadMode::Single;
+            app.settings.page_turn_animation_enabled = false;
+            app.fullscreen_idx = Some(0);
+            let params = app.settings.global_preset.clone();
+            app.adjustment_page_params.insert(1, params);
+            let submit = |marker: u8, priority| {
+                let input = Arc::new(SanaInput {
+                    w: 32,
+                    h: 32,
+                    luma: vec![marker; 32 * 32],
+                    digest: [marker; 32],
+                });
+                let key = AiColorizeKey::new(
+                    &input,
+                    Default::default(),
+                    crate::sana_colorize_addon::MODEL_ID,
+                );
+                let ticket = service.submit(key, input, Default::default(), priority, None);
+                (key, ticket)
+            };
+            let (running_key, running) = submit(200, Priority::Background);
+            entered
+                .recv_timeout(Duration::from_secs(10))
+                .expect("running inference gated");
+
+            // A real prefetch worker returns its live ticket, still unadopted.
+            let (key, source, size, plan, stages) =
+                app.final_prepare_plan_from_resident(1).unwrap();
+            assert!(app.spawn_final_effect_job(&ctx, key, source, size, plan, true, true, stages));
+            let owner = pending_priority(&app, key).clone();
+            receive_finish(&mut app, key);
+            assert_eq!(owner.get(), Priority::Background);
+            let (competitor_key, competitor) = submit(201, Priority::Display);
+
+            // Move the logical display before its lookup/full priority sync.
+            // Poll adopts Pending pixels; diagnostics must not promote them.
+            app.fullscreen_idx = Some(1);
+            app.poll_final_effects(&ctx);
+            assert!(!app.final_effect_pending.contains_key(&key));
+            assert!(entry_ticket(&app, key).priority().ptr_eq(&owner));
+            assert_eq!(
+                owner.get(),
+                Priority::Background,
+                "perf={enabled} changed priority during Pending adoption"
+            );
+            let waiting = entry_ticket(&app, key).clone();
+
+            resume.send(()).unwrap();
+            assert!(matches!(
+                running.wait_blocking(&AtomicBool::new(false)),
+                Ok(TicketState::Ready(_))
+            ));
+            entered
+                .recv_timeout(Duration::from_secs(10))
+                .expect("next inference gated");
+            let first = service.active_key_for_test().unwrap();
+            assert_eq!(
+                first, competitor_key,
+                "existing Display request must win, perf={enabled}"
+            );
+            resume.send(()).unwrap();
+            assert!(matches!(
+                competitor.wait_blocking(&AtomicBool::new(false)),
+                Ok(TicketState::Ready(_))
+            ));
+            entered
+                .recv_timeout(Duration::from_secs(10))
+                .expect("background inference gated");
+            let second = service.active_key_for_test().unwrap();
+            assert_ne!(second, running_key);
+            assert_ne!(second, competitor_key);
+            resume.send(()).unwrap();
+            assert!(matches!(
+                waiting.wait_blocking(&AtomicBool::new(false)),
+                Ok(TicketState::Ready(_))
+            ));
+            vec![first, second]
+        }));
+    }
+    assert_eq!(orders[0], orders[1]);
+}
+
+#[test]
+fn ai_colorize_completion_metrics_discard_offscreen_interval_without_mutating_priority() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx, TicketState::Ready(result()));
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    let (key, _, _) = install_pending(&mut app, &ctx, ticket, true, 120);
+    app.promote_ai_colorize_for_display(key);
+    assert!(
+        display_started_at(&app, key).is_some(),
+        "display wait started"
+    );
+    app.fullscreen_idx = Some(1);
+    let mut events = Vec::new();
+    app.ai_colorize_completion_events_at(key, Instant::now(), |kind, _| {
+        events.push(kind.to_owned())
+    });
+    assert_eq!(events, vec!["ready_to_finish"]);
+    assert_eq!(display_started_at(&app, key), None);
+    assert_eq!(entry_ticket(&app, key).priority().get(), Priority::Display);
+}
+
+#[test]
 fn ai_colorize_pending_without_entry_demotes_before_next_display() {
     let ctx = egui::Context::default();
     let (mut app, service, _ticket) = fixture(&ctx, TicketState::Waiting);

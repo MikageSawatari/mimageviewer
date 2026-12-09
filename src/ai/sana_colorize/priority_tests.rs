@@ -2,6 +2,54 @@
 use super::*;
 
 #[test]
+fn ai_colorize_diagnostic_owner_never_changes_scheduling_priority_or_display_order() {
+    let owner = SubscriptionPriority::diagnostic_owner();
+    for priority in [Priority::Display, Priority::Background, Priority::Display] {
+        assert!(!owner.set(priority));
+        assert_eq!(owner.get(), Priority::Background);
+        assert_eq!(owner.display_order(), 0);
+    }
+}
+
+#[test]
+fn ai_colorize_pick_perf_counts_live_requests_not_coalesced_subscribers() {
+    let h = Harness::new(false);
+    let running = h.begin(150);
+    let background1 = h.submit(151, Priority::Background);
+    let display = h.submit(152, Priority::Display);
+    let joined = h.submit(152, Priority::Background);
+    let background2 = h.submit(153, Priority::Background);
+    let abandoned = h.submit(154, Priority::Display);
+    drop(abandoned);
+    let newest = h.submit(155, Priority::Display);
+    {
+        let mut state = h.service.shared.state.lock().unwrap();
+        let (request, priority, counts) = pop_next(&mut state, true).unwrap();
+        assert_eq!(request.id, newest.request_id);
+        assert_eq!(priority, Priority::Display);
+        assert_eq!(
+            counts,
+            Some((1, 2)),
+            "exclude selected, dead tickets and duplicate subscribers"
+        );
+        // The running fake inference is gated. Restore the selected tail so
+        // the real worker subsequently exercises this exact queue as well.
+        state.queued.push_back(request);
+    }
+    h.finish(&running);
+    for (value, ticket) in [
+        (155, &newest),
+        (152, &display),
+        (151, &background1),
+        (153, &background2),
+    ] {
+        h.expect(Event::Started(value));
+        h.finish(ticket);
+    }
+    assert!(Arc::ptr_eq(&ready(&display), &ready(&joined)));
+}
+
+#[test]
 fn sana_colorize_demoted_pages_follow_current_display_in_original_fifo() {
     let h = Harness::new(false);
     let first = h.begin(1);
