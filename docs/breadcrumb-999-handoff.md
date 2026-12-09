@@ -794,3 +794,97 @@ snapshot の新 baseline の生成・目視確認は完了。再比較は既存�
   コンパイル・追加回帰・周辺回帰・実機の確認は設計担当の共有 runner／検証へ引き継ぐ。
   実装側では直接 `rustfmt --edition 2024`、`git diff --check`、
   `python scripts/check_ui_glyphs.py`（dangerous glyph 0 件）の成功を確認した。
+
+## 追補: §1.1035 ドライブの ▶ (2026-12-10)
+
+worktree `G:\home\mimageviewer-drivemenu` / branch `claude/drive-menu-1035`。
+正本は [設計 r10 §12](breadcrumb-999-plan.md#12-11035-ドライブの--2026-12-10設計-r10)。
+実装とテスト定義を追加した段階で、コンパイル・テスト・PNG・独立実装レビューは未確認。
+実装担当のモデルが指定の GPT-6.1 Sol / high であることは確認できていない。
+
+### 変更ファイルと判断
+
+- `src/ui_main/address_breadcrumb.rs`: 常に帯の最も左の 14pt のセル、専用 popup ID、MainPopup の所有、型付き `Dir` / `Drives` の列挙キーと関数ポインタ経由の worker 取得、ドライブ行の再帰描画と計装、固定 fixture、単体・描画・メニュー・wheel 回帰。
+- `src/app/tests/address_breadcrumb_tests.rs`: 固定のルートのクリック／Enter から MainWorker の走査・採用までの回帰、既存の所有の4試験へ Drives を追加。
+- `src/lib.rs`: `draw_address_breadcrumb_drives_snapshot_fixture` の公開。
+- `tests/ui_snapshot.rs`: `folder_address_breadcrumb_drives_light` の定義。
+- `docs/spec.md`、`docs/ui-responsiveness.md`: 各1文の仕様と worker 境界の追記。
+- `docs/breadcrumb-999-plan.md` §12.7、本書: 実装と検証の引き継ぎ。
+
+両 dispatcher の `AddressBarNav::Breadcrumb` → Physical / MainWorker は既存の
+`app::tests::address_breadcrumb_tests::breadcrumb_dispatch_uses_address_enter_worker_route_at_both_dispatchers`
+を維持し、下記の filter に含める。新規の App 試験は実際のメニューの選択とこの経路の接続を検査する。
+
+設計変更はない。既存の `available_drives()` は `Vec<PathBuf>` を返すため、取得関数ポインタも
+`fn() -> Vec<PathBuf>` とした。独自の取得失敗処理は足さず、既存の worker 開始失敗・切断と
+`Failed` の表示を使う（失敗表示テストはエラーの注入）。最小幅が14pt増えることと、幅の境界で
+祖先が「…」へ入る／外側が早く折り返すコストは設計§12.5のとおり。
+detached・全画面・Remote の製品経路、マニュアルは編集していない。
+
+### 共有 runner の filter と未確認事項
+
+以下は設計担当への引き継ぎであり、実装担当は実行していない。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(ui_main::address_breadcrumb::tests::) | test(app::tests::address_breadcrumb_tests::) | test(ui_history_field::breadcrumb_button_tests::) | test(ui_main::section207_tests::) | test(ui_main::toolbar_bg_menu_1876_tests::) | test(app::tests::direct_navigation_worker_scan::)'
+cargo nextest run -p mimageviewer --test integration -E 'test(ui_snapshot::folder_address_breadcrumb)'
+```
+
+新規PNGは `folder_address_breadcrumb_drives_light`。既存の `folder_address_breadcrumb_light`、
+`folder_address_breadcrumb_history_{light,dark}`、`folder_address_breadcrumb_menu_light`、
+`folder_address_breadcrumb_submenu_light`、`folder_address_breadcrumb_menu_large_light` も先頭セル分を更新し、
+計7枚を目視した後、更新指定なしで比較する。新規 fixture は固定の C: / D: / E:（現在 E:）と、
+各 `Dir(root)` の空の Ready を注入し、App・実ドライブ・実列挙 worker を使わない。
+
+cargo の build/test/check/clippy・製品 exe 起動・git の commit/branch/reset/stash は依頼に従い未実行。
+検証バイナリも未作成。実機のクリック・キー・ネットワーク／リムーバブルドライブの応答性、
+perf の出力、snapshot の生成と目視は未確認。独立実装レビューは別担当が行う。
+実装側では `python scripts/check_ui_glyphs.py`（危険なグリフ0件）と `git diff --check` の成功を確認した。
+最終整形は `cargo fmt`（引数なし）を使う。作業中に別途変更されたマニュアルの差分には触れていない。
+
+### 追加・変更したテストの完全名
+
+以下の一覧はテスト定義の差分であり、成功の記録ではない。型付きキーだけに追従した既存テストも含む。
+
+Added (13):
+
+```text
+ui_main::address_breadcrumb::tests::breadcrumb_drives_request_calls_injected_provider_on_worker_and_builds_rows
+ui_main::address_breadcrumb::tests::breadcrumb_drives_cleanup_and_drop_cancel_pending_requests
+ui_main::address_breadcrumb::tests::breadcrumb_drives_worker_discards_result_cancelled_during_provider_call
+ui_main::address_breadcrumb::tests::breadcrumb_drives_pending_adoption_click_and_enter_navigate_and_close
+ui_main::address_breadcrumb::tests::breadcrumb_drives_loading_failure_and_empty_are_disabled_rows
+ui_main::address_breadcrumb::tests::breadcrumb_drives_closing_popup_cancels_unshown_pending_request
+ui_main::address_breadcrumb::tests::breadcrumb_drives_hover_and_right_open_dir_root_submenu
+ui_main::address_breadcrumb::tests::breadcrumb_drives_adoption_reveals_current_once_and_preserves_user_scroll
+ui_main::address_breadcrumb::tests::breadcrumb_drives_unc_and_verbatim_have_no_selected_row
+ui_main::address_breadcrumb::tests::breadcrumb_drives_cell_stays_left_of_overflow_at_small_200_percent_layout
+ui_main::address_breadcrumb::tests::breadcrumb_drives_line_and_point_wheel_scroll_only_the_open_menu
+app::tests::address_breadcrumb_tests::breadcrumb_drive_menu_selection_dispatches_physical_main_worker
+ui_snapshot::folder_address_breadcrumb_drives_light
+```
+
+Modified (20):
+
+```text
+ui_main::address_breadcrumb::tests::breadcrumb_new_request_enumerates_on_worker_instead_of_ui_thread
+ui_main::address_breadcrumb::tests::breadcrumb_menu_page_wheel_uses_final_nested_target_for_whole_batch
+ui_main::address_breadcrumb::tests::breadcrumb_menus_line_wheel_leaves_no_tail_on_all_close_routes
+ui_main::address_breadcrumb::tests::breadcrumb_menu_line_wheel_preserves_reveal_and_clamps
+ui_main::address_breadcrumb::tests::breadcrumb_menu_line_wheel_overlapping_submenu_uses_deepest_target
+ui_main::address_breadcrumb::tests::breadcrumb_menus_hidden_with_pointer_move_preserve_fresh_background_wheel
+ui_main::address_breadcrumb::tests::breadcrumb_menu_line_wheel_only_scrolls_hovered_nested_menu
+ui_main::address_breadcrumb::tests::breadcrumb_popup_owner_excludes_other_retained_popups
+ui_main::address_breadcrumb::tests::breadcrumb_menu_adopts_pending_result_without_ui_enumeration
+ui_main::address_breadcrumb::tests::breadcrumb_menu_loading_failure_and_empty_are_disabled_rows
+ui_main::address_breadcrumb::tests::breadcrumb_menu_folder_tooltip_waits_for_delay_with_submenu_open
+ui_main::address_breadcrumb::tests::breadcrumb_menu_leaf_tooltip_after_leaving_open_sibling_submenu
+ui_main::address_breadcrumb::tests::breadcrumb_recursive_folder_tooltip_waits_for_delay_with_submenu_open
+ui_main::address_breadcrumb::tests::breadcrumb_menu_hover_visible_and_partly_visible_rows_opens_submenu
+ui_main::address_breadcrumb::tests::breadcrumb_minimum_width_keeps_actual_controls_and_edit_region_inside_bar
+ui_main::address_breadcrumb::tests::breadcrumb_cleanup_cancels_only_unseen_requests_and_drop_cancels_rest
+app::tests::address_breadcrumb_tests::breadcrumb_opening_click_claims_same_batch_f12_delete_and_grid_shortcuts
+app::tests::address_breadcrumb_tests::breadcrumb_open_and_escape_same_batch_releases_owner_next_pass
+app::tests::address_breadcrumb_tests::breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus
+app::tests::address_breadcrumb_tests::breadcrumb_popups_block_independent_global_delete_and_grid_shortcut_entries
+```

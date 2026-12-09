@@ -798,6 +798,63 @@ fn breadcrumb_history_opens_without_edit_or_focus_reservation_and_navigates_rece
     assert_eq!(h.env.effective_folder(), Some(target));
 }
 
+#[test]
+fn breadcrumb_drive_menu_selection_dispatches_physical_main_worker() {
+    for enter in [false, true] {
+        let mut h = Frames::new();
+        h.env.active_quick_folder_slot = None;
+        let origin = h.env.current_folder.clone();
+        let target = h.env.tmp.path().join("fixed-drive-root");
+        std::fs::create_dir(&target).unwrap();
+        image::RgbImage::new(2, 2)
+            .save(target.join("page.png"))
+            .unwrap();
+        h.env.breadcrumb_listings = Some(
+            crate::ui_main::address_breadcrumb::drive_listings_for_test(vec![target.clone()]),
+        );
+        let rect = h.button_rect("ドライブ");
+        h.tick(click(rect.center(), egui::PointerButton::Primary));
+        // The opening pass is the popup's sizing pass; read rows from a laid-out pass.
+        h.tick(Vec::new());
+        assert!(egui::Popup::is_any_open(&h.ctx));
+        let (row_id, row_rect) = h
+            .ctx
+            .data(|data| {
+                data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
+                    "breadcrumb_test_row",
+                    &target,
+                )))
+            })
+            .unwrap();
+        let before = folder_scan::caller_scan_count_for_test();
+        if enter {
+            h.ctx.memory_mut(|memory| memory.request_focus(row_id));
+            h.tick(Vec::new());
+            assert!(h.ctx.memory(|memory| memory.has_focus(row_id)));
+            h.tick(key_pair(egui::Key::Enter, egui::Modifiers::NONE));
+        } else {
+            h.tick(click(row_rect.center(), egui::PointerButton::Primary));
+        }
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert_eq!(folder_scan::caller_scan_count_for_test(), before);
+        assert_eq!(h.env.current_folder, origin);
+        assert!(h.env.direct_navigation_scan_pending());
+        assert!(h.env.address_breadcrumb_edit.is_none());
+        assert!(h.env.pending_text_input_focus.get().is_none());
+        h.env.finish_direct_navigation_scan_for_test();
+        h.env.finish_page_identity_preparation_for_test();
+        assert_eq!(h.env.effective_folder(), Some(target.clone()));
+        assert_eq!(h.env.address, target.to_string_lossy());
+        assert!(
+            h.env
+                .items
+                .iter()
+                .any(|item| matches!(item, GridItem::Image(_)))
+        );
+        assert_eq!(folder_scan::caller_scan_count_for_test(), before);
+    }
+}
+
 fn breadcrumb_popup_opener(menu: &str) -> (Frames, egui::Rect) {
     let mut h = Frames::new();
     let mut folder = h.env.current_folder.clone().unwrap();
@@ -821,6 +878,7 @@ fn breadcrumb_popup_opener(menu: &str) -> (Frames, egui::Rect) {
     }
     let label = match menu {
         "history" => "入力履歴".to_owned(),
+        "drives" => "ドライブ".to_owned(),
         "children" => format!(
             "子の場所: {}",
             folder.file_name().unwrap().to_string_lossy()
@@ -828,6 +886,12 @@ fn breadcrumb_popup_opener(menu: &str) -> (Frames, egui::Rect) {
         "overflow" => "…".to_owned(),
         _ => unreachable!(),
     };
+    if menu == "drives" {
+        h.env.breadcrumb_listings =
+            Some(crate::ui_main::address_breadcrumb::drive_listings_for_test(
+                vec![h.env.tmp.path().join("fixed-drive")],
+            ));
+    }
     let rect = h.button_rect(&label);
     (h, rect)
 }
@@ -857,7 +921,7 @@ fn unfocused_breadcrumb_popup(menu: &str) -> Frames {
 #[test]
 fn breadcrumb_opening_click_claims_same_batch_f12_delete_and_grid_shortcuts() {
     use crate::keymap::{Chord, KeyAction as Action, KeyName};
-    for menu in ["history", "children", "overflow"] {
+    for menu in ["history", "children", "overflow", "drives"] {
         for (action, key, name, modifiers) in [
             (
                 Action::ToggleDetachedViewerMode,
@@ -934,7 +998,7 @@ fn breadcrumb_opening_click_claims_same_batch_f12_delete_and_grid_shortcuts() {
 
 #[test]
 fn breadcrumb_open_and_escape_same_batch_releases_owner_next_pass() {
-    for menu in ["history", "children", "overflow"] {
+    for menu in ["history", "children", "overflow", "drives"] {
         let (mut h, rect) = breadcrumb_popup_opener(menu);
         let selected = h.env.selected;
         let folder = h.env.current_folder.clone();
@@ -1000,7 +1064,7 @@ fn breadcrumb_history_pick_and_key_same_batch_releases_owner_next_pass() {
 
 #[test]
 fn breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus() {
-    for menu in ["history", "children", "overflow"] {
+    for menu in ["history", "children", "overflow", "drives"] {
         let mut h = unfocused_breadcrumb_popup(menu);
         let folder = h.env.current_folder.clone().unwrap();
         h.env.keymap = crate::keymap::Keymap::from_ini_str("[Grid]\nGridOpenSelected = F24\n");
@@ -1042,7 +1106,7 @@ fn breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus() {
 #[test]
 fn breadcrumb_popups_block_independent_global_delete_and_grid_shortcut_entries() {
     use crate::keymap::{Chord, KeyAction as Action, KeyName};
-    for menu in ["history", "children", "overflow"] {
+    for menu in ["history", "children", "overflow", "drives"] {
         let mut h = unfocused_breadcrumb_popup(menu);
         let mut bindings = crate::keymap::KeymapSettings::default();
         bindings.set_override_chords(Action::GridCombineSelection, vec![Chord::key(KeyName::F23)]);

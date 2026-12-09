@@ -267,3 +267,12 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 - スナップショット: 既存の階層ボタンの PNG は ▶ の分だけ変わるので更新して目視する。ドライブの一覧を開いた状態の 1 枚 (`folder_address_breadcrumb_drives_light`、差し替えた一覧 `C:`・`D:`・`E:` で `E:` が今の場所) を足す。
 - テストの fixture は、ドライブ一覧の取得を差し替えるだけでなく、各ドライブのルートの `Dir(root)` にも空か固定の `Ready` を入れておき、hover・→ でルートの子を開いても実 worker・実ドライブに触れないようにする (設計レビュー r1 の P3)。
 - `python scripts/check_ui_glyphs.py`。
+
+### 12.7 実装記録（2026-12-10、共有 runner 検証待ち）
+
+- `address_breadcrumb.rs` の帯の先頭に専用 popup ID のドライブセルを追加し、`minimum_width` は 14pt 増、`show` はそのセルを先に引いて `fit_widths` を呼ぶ。表示条件と `AddressBarNav::Breadcrumb` からの既存 dispatch は変更していない。
+- `BreadcrumbListingKey::{Dir, Drives}` で要求を分け、取得関数ポインタは既定の `known_folders::available_drives` を worker 内でだけ呼ぶ。取消確認・結果の採用・可視行の描画・閉鎖時の破棄は既存 owner を共用する。`nav/breadcrumb_list` は label / kind が `drives`、ドライブ行の `nav/breadcrumb_open` は source が `drives`。
+- 所有・ホイールの既存のパラメータ試験に Drives を追加した。worker の呼出 thread・取消後の送信抑止、空／失敗、採用時 reveal、選択、hover／→ の `Dir(root)`、UNC／verbatim、小画面200%を追加。App では固定のルート行を選び、既存の MainWorker 走査と採用まで検査する定義を追加した。
+- snapshot は固定の `C:` / `D:` / `E:` と各 `Dir(root)` の空の Ready を注入した `folder_address_breadcrumb_drives_light` を追加。PNG の生成・既存画像の更新・目視・通常比較は設計担当の共有 runner が行う。
+- 設計の変更なし。コード上の補足: `available_drives()` は `Result` でなく `Vec<PathBuf>` を返すため関数ポインタも `fn() -> Vec<PathBuf>` とした。取得に独自のエラー分類は加えず、失敗表示は既存の worker 開始失敗／切断と `Failed` state を使い、テストではエラーを注入する。
+- 変更ファイル・テストの完全名・runner filter・未確認事項は [§1.1035 引き継ぎ](breadcrumb-999-handoff.md#追補-11035-ドライブの--2026-12-10) に記録する。実装担当は依頼どおり cargo の build/test/check/clippy・製品起動・git の commit/branch/reset/stash を実行しない。独立実装レビューは別担当へ引き継ぐ。
