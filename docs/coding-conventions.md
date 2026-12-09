@@ -134,7 +134,9 @@
 自動カウンターが子 UI の unique id に混ざるため、前の説明行や ↩ の出入りで入力中の
 フォーカスを失う。繰り返し描く欄はラベルまたは明示の salt で区別し、値を id に含めない。
 数値の編集は既存の Slider に委ね、[§1.445](section445-stepped-slider-input.md) の
-即時反映・丸め途中の入力文字列の保持を引き継ぐ。確定待ちやフォーカスの取り直しで回避しない。
+即時反映・丸め途中の入力文字列の保持を原則として引き継ぐ。id の不安定さや丸めの不具合を、確定待ちやフォーカスの取り直しで回避しない。
+例外は利用者が指定した §1.1031 の14か所だけで、隣接値の制約・swap・sort・RGB変換によって編集文字列が置換される数値欄に
+`.update_while_editing(false)` を渡す。既定はtrueのまま。Enter / focus out で1回だけモデルへ書き、Escで取消し、ドラッグは即時反映する。
 
 `ime_focus::tests::panel_sliders_use_the_shared_numeric_editor_or_are_explicitly_exempt` が
 `src/` の全製品コードで raw Slider（可視性修飾付き・別名・複数行の import も含む）を禁止する。
@@ -145,9 +147,9 @@
 `panel_slider_all_local_effects_accept_each_character_with_preceding_ui_changes` は、実際の描画で
 部品が登録した全数値欄へ範囲に合う 3 桁以上を 1 字ずつ入力し、前の行の出入りを挟んでも
 値とフォーカスを保つことを検査する。生成位置とリセットマクロの呼び出し位置も照合するため、新しい欄や分岐には描画ケースを足す。
-呼び出し側で兄弟値に合わせる欄は、入力途中もその制約を満たす文字列を選ぶ（例: `0.25` の
-先頭の `0` が下限を割る欄では `.250`）。外部変更による編集文字列の更新を、丸めの不具合と混同しない。
-`panel_slider_numeric_sample_avoids_released_cross_field_normalization` が旧 Slider と共通部品を比較し、
+外部変更による編集文字列の更新を、丸めの不具合と混同しない。指定された確定時反映の欄では、打鍵中のモデル不変を検査し、Enter後に結果を検査する。
+`panel_slider_numeric_commit_defers_cross_field_normalization_until_enter` がraw Sliderと共通部品の「0.25」を比較し、
+`numeric_commit_local_masks_and_effects_defer_each_digit_and_commit_once` が実描画の制約・Esc・blur・changedの1回性を検査する。
 `panel_slider_source_coverage_rejects_unrendered_reset_macro_invocations` と
 `panel_slider_source_audit_rejects_aliases_multiline_constructors_and_types` が検査自体の迂回を検査する。
 `panel_slider_knob_and_rail_double_click_reset_and_report_change`、

@@ -269,10 +269,24 @@ fn exercise_numeric_inputs_with_subeditors<S: Clone + 'static>(
             .iter()
             .find(|current| current.id == record.id)
             .expect("the edited slider remains rendered");
+        if !record.update_while_editing {
+            assert!(
+                (current.value - record.value).abs() <= 1e-5,
+                "{detail}: deferred numeric input must preserve its value while typing"
+            );
+            harness.key_press(egui::Key::Enter);
+            harness.run_steps(2);
+        }
+        let current = harness
+            .state()
+            .records
+            .iter()
+            .find(|current| current.id == record.id)
+            .unwrap();
         let tolerance = 1e-5 * record.sample_value.abs().max(1.0);
         assert!(
             (current.value - record.sample_value).abs() <= tolerance,
-            "{detail}: typing {:?} must immediately store {}, actual {}",
+            "{detail}: editing {:?} must store {} at its configured commit boundary, actual {}",
             record.sample_input,
             record.sample_value,
             current.value

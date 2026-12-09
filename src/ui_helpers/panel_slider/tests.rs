@@ -9,6 +9,7 @@ struct InputTest {
     preceding_row: bool,
     changed: bool,
     dragged: bool,
+    update_while_editing: bool,
     frame: u64,
     record: Option<PanelSliderRecord>,
     text: Vec<String>,
@@ -38,6 +39,7 @@ impl InputTest {
             preceding_row: false,
             changed: false,
             dragged: false,
+            update_while_editing: true,
             frame: 0,
             record: None,
             text: Vec::new(),
@@ -67,6 +69,7 @@ impl InputTest {
                     ui.label("Before");
                 }
                 let mut slider = PanelSlider::new(&mut self.value, 0..=200)
+                    .update_while_editing(self.update_while_editing)
                     .accessibility_label("Value")
                     .step_by(self.step);
                 if let Some(default) = self.default {
@@ -223,12 +226,12 @@ fn panel_slider_drag_still_reports_change_and_dragging() {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum ReleasedOuterConstraint {
+enum OuterConstraint {
     RadialMask,
     SpeedLines,
 }
 
-impl ReleasedOuterConstraint {
+impl OuterConstraint {
     fn range(self) -> RangeInclusive<f32> {
         match self {
             Self::RadialMask => 0.0..=1.5,
@@ -247,8 +250,8 @@ impl ReleasedOuterConstraint {
     }
 }
 
-fn enter_with_released_constraint(
-    case: ReleasedOuterConstraint,
+fn enter_with_committed_constraint(
+    case: OuterConstraint,
     shared: bool,
     text: &str,
 ) -> (f32, usize) {
@@ -260,9 +263,17 @@ fn enter_with_released_constraint(
                 // Both original callsites are linear, with no step/custom formatter/parser.
                 // Keep layout fixed here: compare value handling, not the old auto-ID bug.
                 if shared {
-                    ui.add(PanelSlider::new(&mut state.0, case.range()).text("Outer"));
+                    ui.add(
+                        PanelSlider::new(&mut state.0, case.range())
+                            .text("Outer")
+                            .update_while_editing(false),
+                    );
                 } else {
-                    ui.add(egui::Slider::new(&mut state.0, case.range()).text("Outer"));
+                    ui.add(
+                        egui::Slider::new(&mut state.0, case.range())
+                            .text("Outer")
+                            .update_while_editing(false),
+                    );
                 }
                 let normalized = case.normalize(state.0);
                 if normalized != state.0 {
@@ -287,41 +298,50 @@ fn enter_with_released_constraint(
                 .get_by_role(egui::accesskit::Role::SpinButton)
                 .is_focused()
         );
+        assert_eq!(
+            *harness.state(),
+            (0.9, 0),
+            "{case:?}: no normalization while typing"
+        );
     }
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
     *harness.state()
 }
 
 #[test]
-fn panel_slider_numeric_sample_avoids_released_cross_field_normalization() {
-    for case in [
-        ReleasedOuterConstraint::RadialMask,
-        ReleasedOuterConstraint::SpeedLines,
-    ] {
-        let old = enter_with_released_constraint(case, false, "0.25");
-        let shared = enter_with_released_constraint(case, true, "0.25");
-        assert!(
-            old.1 > 0,
-            "{case:?}: leading zero triggers the released constraint"
-        );
-        assert_ne!(
-            old.0, 0.25,
-            "the old renderer also replaces the interrupted text"
-        );
-        assert_eq!(
-            shared, old,
-            "{case:?}: migration preserves the released behavior"
-        );
-        let (text, target, custom) = sample_input::<f32>(&case.range(), None, None, None);
-        assert_eq!(text, ".250");
-        assert_eq!(target, 0.25);
-        assert!(!custom);
+fn panel_slider_numeric_commit_defers_cross_field_normalization_until_enter() {
+    for case in [OuterConstraint::RadialMask, OuterConstraint::SpeedLines] {
         for shared in [false, true] {
-            let actual = enter_with_released_constraint(case, shared, &text);
+            let actual = enter_with_committed_constraint(case, shared, "0.25");
             assert_eq!(
                 actual,
                 (0.25, 0),
-                "{case:?}, shared={shared}: every parsed prefix is valid"
+                "{case:?}, shared={shared}: only the completed 0.25 is normalized"
             );
         }
     }
+}
+
+#[test]
+fn panel_slider_numeric_commit_false_preserves_immediate_rail_drag() {
+    let mut test = InputTest::new(Some(100));
+    test.update_while_editing = false;
+    test.frame(Vec::new());
+    let start = test.knob.expect("painted handle");
+    test.frame(vec![
+        egui::Event::PointerMoved(start),
+        egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    test.frame(vec![egui::Event::PointerMoved(
+        start + egui::vec2(45.0, 0.0),
+    )]);
+    assert!(test.dragged);
+    assert!(test.changed);
+    assert_ne!(test.value, 40);
 }

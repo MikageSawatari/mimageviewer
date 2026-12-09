@@ -9427,8 +9427,20 @@ fn local_adjust_slider(
 
 fn draw_range_mask_sliders(ui: &mut egui::Ui, mask: &mut local_adjust_core::RangeMask) -> bool {
     let mut changed = false;
-    changed |= local_adjust_slider(ui, &mut mask.min, 0.0..=1.0, "下限");
-    changed |= local_adjust_slider(ui, &mut mask.max, 0.0..=1.0, "上限");
+    changed |= ui
+        .add(
+            PanelSlider::new(&mut mask.min, 0.0..=1.0)
+                .text("下限")
+                .update_while_editing(false),
+        )
+        .changed();
+    changed |= ui
+        .add(
+            PanelSlider::new(&mut mask.max, 0.0..=1.0)
+                .text("上限")
+                .update_while_editing(false),
+        )
+        .changed();
     changed |= local_adjust_slider(ui, &mut mask.feather, 0.0..=1.0, "範囲ぼかし");
     if mask.max < mask.min {
         std::mem::swap(&mut mask.min, &mut mask.max);
@@ -9517,8 +9529,20 @@ fn draw_local_mask_editor(
                 changed |= local_adjust_slider(ui, &mut mask.center[1], 0.0..=1.0, "中心 Y");
                 changed |= local_adjust_slider(ui, &mut mask.inner_radius, 0.0..=1.5, "内側 横");
                 changed |= local_adjust_slider(ui, &mut mask.inner_radius_y, 0.0..=1.5, "内側 縦");
-                changed |= local_adjust_slider(ui, &mut mask.outer_radius, 0.0..=1.5, "外側 横");
-                changed |= local_adjust_slider(ui, &mut mask.outer_radius_y, 0.0..=1.5, "外側 縦");
+                changed |= ui
+                    .add(
+                        PanelSlider::new(&mut mask.outer_radius, 0.0..=1.5)
+                            .text("外側 横")
+                            .update_while_editing(false),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        PanelSlider::new(&mut mask.outer_radius_y, 0.0..=1.5)
+                            .text("外側 縦")
+                            .update_while_editing(false),
+                    )
+                    .changed();
                 mask.outer_radius = mask.outer_radius.max(mask.inner_radius + 0.001);
                 mask.outer_radius_y = mask.outer_radius_y.max(mask.inner_radius_y + 0.001);
             }
@@ -18577,6 +18601,9 @@ mod numeric_input_tests;
 #[cfg(test)]
 #[path = "ui_adjustment_panel/panel_slider_tests.rs"]
 mod panel_slider_tests;
+
+#[cfg(test)]
+mod numeric_commit_tests;
 
 #[cfg(test)]
 mod section1445_slider_tests {
