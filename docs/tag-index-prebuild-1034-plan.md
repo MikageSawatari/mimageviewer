@@ -1,6 +1,6 @@
 # タグビューの索引の事前組み立て (§1.1034) と検索 service の寿命の後始末 (§1.1026 の 1・2) — 設計
 
-- 状態: **設計中 (独立レビュー前)**、2026-12-09。担当: tag-index-1034 (ClaudeCode Opus 5.5 設計・検収、実装 Codex Sol)。
+- 状態: **設計 ACCEPT (独立レビュー 4 回目、2026-12-09)。段 A・段 C を実装中、段 B は利用者の判断待ち**。担当: tag-index-1034 (ClaudeCode Opus 5.5 設計・検収、実装 Codex Sol)。
   ブランチ `claude/tag-index-1034` (worktree `G:\home\mimageviewer-tagindex1034`)。
 - 正本の経緯: [next-release-backlog §1.1034・§1.1026](next-release-backlog.md)。
 - 前提の設計: [§1.1022 タグ検索の負荷](ai-tag-search-scaling-1022-plan.md) (常駐 worker・索引・更新条件)、
@@ -378,3 +378,4 @@ TagViewSearchOwner
 - 2026-12-09 設計の独立レビュー 3 回目 (同じ session、基準 b85e584a1): ACCEPT-WITH-CHANGES。2 回目の P2-1・P2-3 は閉じた。
   P2 (重なっても比べるサムネイルの要求が出ないことがある) → (b) を 1,000 枚以上のフォルダで未表示の範囲へ進める手順にし、
   区間の中と対照の両方に `enqueue`→`ready` の標本がある回だけを成立とした。
+- 2026-12-09 設計の独立レビュー 4 回目 (同じ session、基準 49209e0e0): **ACCEPT**。3 回目の P2 は閉じ、新たな穴は無し。
