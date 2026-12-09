@@ -1148,9 +1148,12 @@ Delay Import Directory が空のまま作られて動かなかった」という
   - `wgpu`: `default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"]`（今の既定から、Windows で使わない
     `metal`・`webgpu` と、`gles` を外す）。
   - dev-dependencies の `eframe` は変えない（テストでは `egui_kittest` が `gles` を残すので、変えても効果が無い）。
-- `vendor/eframe/src/epi.rs`: `App::on_exit` を `glow` の有無によらず `fn on_exit(&mut self)` にする。`native/glow_integration.rs` は
-  `app.on_exit()` を呼ぶ（GL の context を終了時に渡す機能は、ワークスペースの誰も使っていない）。本体の `src/app.rs` の `on_exit` も
-  `(&mut self)` にする。`vendor/eframe` は mIV が手を入れている写しなので、変更点を注釈に残す。
+- `vendor/eframe/src/epi.rs`: `App::on_exit` を `glow` の有無によらず `fn on_exit(&mut self)` にする。呼び出し元も引数なしに揃える:
+  `native/glow_integration.rs`（`app.on_exit(Some(gl))`）と `native/wgpu_integration.rs`（`#[cfg(feature = "glow")]` の
+  `self.app.on_exit(None)` と、無いときの `self.app.on_exit()` の分岐をまとめる）。GL の context を終了時に渡す機能は、
+  ワークスペースの誰も使っていない。本体は `src/app.rs` の `on_exit` と、テストの直接の呼び出し 5 か所
+  （`src/browser_integration/tests.rs` 4 か所、`src/depth_export/tests.rs` 1 か所。今は `on_exit(…, None)`）を引数なしにする
+  （Sol の設計レビュー P1）。`vendor/eframe` は mIV が手を入れている写しなので、変更を `vendor/eframe/PATCHES.md` に記録する。
 - 製品の描画は wgpu で、`src/wgpu_backend_policy.rs` が DX12 と Vulkan だけを要求している（GL は要求していない）ので、描画の経路は変わらない。
   変わるのは、GL の backend が製品に組み込まれなくなることと、`opengl32.dll` を読み込まなくなること。
 - 確かめ方: `build-release.ps1 -PreserveRuntime` で作った `mimageviewer-core.exe` の `dumpbin /dependents` に `opengl32.dll` が無いこと
@@ -1160,15 +1163,20 @@ Delay Import Directory が空のまま作られて動かなかった」という
 
 - `build.rs` で、Windows ターゲットかつ `build_output_paths::profile_dir_from_out_dir` の名前が `debug` のときだけ、
   `cargo:rustc-link-arg=/DELAYLOAD:<dll>` と `cargo:rustc-link-arg=delayimp.lib` を出す。test プロファイルは `target\debug` に出るので
-  lib の単体テスト実行体に効く。`release`・`dev-runtime`（`build-dev.ps1`）・portable は変えない。`cargo:rustc-link-arg` は package の
-  全 target に効くので、debug の bin（`target\debug\mimageviewer-core.exe` など）も遅延読み込みになる（開発用なので許容）。
+  lib の単体テスト実行体に効く。`release`（配布用の portable を含む）と `dev-runtime`（`build-dev.ps1`）は変えない。
+  `cargo:rustc-link-arg` は package の全 target に効くので、debug の bin（`target\debug\mimageviewer-core.exe` など）・統合テスト・
+  `--features test-script` や `--features portable` の debug ビルドも遅延読み込みになる（どれも開発用なので許容）。
 - 遅延読み込みにする DLL: FFmpeg 6 本、`opengl32`（テストでは `egui_kittest` の `gles` で残るため）、`dxgi`・`d3d12`・`d3d11`・
   `dcomp`・`d3dcompiler_47`、`comctl32`・`comdlg32`・`propsys`・`uxtheme`・`dwmapi`・`setupapi`・`userenv`・`pdh`・`shell32`・`ole32`・`oleaut32`。
 - 通常の import のまま残す DLL: `kernel32`・`ntdll`・`api-ms-win-*`（遅延読み込みにできない、または std が起動直後に使う）、
   `bcryptprimitives`・`bcrypt`（std の乱数）、`advapi32`・`user32`・`gdi32`・`imm32`・`ws2_32`・`crypt32`・`shlwapi`・`PSAPI`
   （安いか、ほかのシステム DLL が読み込むので効果が小さい）。一覧は計測で調整してよい。
-- `src/video/ffmpeg_loader.rs` は挙動を変えない（上の 4.）。冒頭と `build.rs` の「`/DELAYLOAD` は動かなかった」という注釈を、
-  link.exe 時代の話で今は debug だけ使っている、という内容に直す。
+- `src/video/ffmpeg_loader.rs` は挙動を変えない（上の 4.）。冒頭と `build.rs` の「`/DELAYLOAD` は動かなかった」という注釈、
+  [native-dependencies.md](native-dependencies.md) の FFmpeg の節の同じ説明を、link.exe 時代の話で今は debug だけ使っている、という
+  内容に直す（Sol の設計レビュー P3）。
+- 遅延読み込みの DLL は最初の呼び出しのときに探すので、`src/ai/runtime.rs` が実行時に `SetDllDirectoryW` と `PATH` を変えた後なら、
+  探す場所がそれに影響される（通常の import は起動時の状態で探す）。テストでは FFmpeg の DLL が `target\debug` にしか無く、
+  `SetDllDirectoryW` の先（AI の runtime）に同名の DLL は置かれないので、結果は変わらない見込み（未確認。debug に限る理由の 1 つ）。
 - 確かめ方: テスト実行体の `dumpbin /dependents` で上の DLL が delay load の欄に移ったこと。前と同じ計測（空のテスト直列 60 件、
   12 並列 240 件、標準出力の時刻での内訳）で前後を比べる。
 
@@ -1181,5 +1189,8 @@ Delay Import Directory が空のまま作られて動かなかった」という
 
 ### 検証
 
-Cargo.toml・build.rs・vendor の eframe は共有の土台なので、ブランチで lib 全件を 1 回流す（run-heavy `-FullTest`）。加えて
-`ui_snapshot`、GPU（`test-group gpu`）と動画の関連テスト、`cargo check --workspace`（`glow` が統合された形で `on_exit` が通ること）。
+Cargo.toml・build.rs・vendor の eframe は共有の土台なので、ブランチで lib 全件を 1 回流す（run-heavy `-FullTest`、`test-lib-full.ps1`）。
+加えて `ui_snapshot`、GPU（`test-group gpu`）と動画の関連テスト。最終確認に `scripts/test-full.ps1` を流す（`--workspace` で
+`glow` が統合された形と、vendor の単独 graph を含む。lib 全件の成功記録は再利用してよい。Sol の設計レビュー P2）。
+案 1 で `opengl32.dll` が外れるのは core（`mimageviewer-core.exe`）だけで、別の Cargo 呼び出しで作る動画編集 exe
+（`crates/musicvideo-editor`、独自の `eframe` の `wgpu` 既定）には残る（今回は対象外）。
