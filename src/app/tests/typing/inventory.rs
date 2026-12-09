@@ -277,7 +277,7 @@ const EXEMPTIONS: &[Entry] = &[
         "src/ui_dialogs/fav_add.rs",
         "&mut self.fav_add_name_input",
         1,
-        "お気に入り表示名。確定時に保存する",
+        "お気に入り表示名 (show_singleline)。開いたとき全選択し、確定時に保存する",
     ),
     exempt(
         "src/ui_dialogs/favorites_editor.rs",

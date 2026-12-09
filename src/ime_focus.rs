@@ -522,6 +522,64 @@ pub(crate) fn request_singleline_focus(response: &egui::Response) {
     observe_helper_widget(&response.ctx, response.id);
 }
 
+/// Visibility and the one-shot initial selection share one App-owned state.
+/// This avoids a separate visibility bool / pending-focus bool combination.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TextInputDialogState {
+    #[default]
+    Closed,
+    AwaitingFocus,
+    Open,
+}
+
+impl TextInputDialogState {
+    pub(crate) fn open(&mut self) {
+        *self = Self::AwaitingFocus;
+    }
+
+    pub(crate) fn close(&mut self) {
+        *self = Self::Closed;
+    }
+
+    pub(crate) fn is_open(self) -> bool {
+        self != Self::Closed
+    }
+}
+
+/// Apply the opening selection only when the caller can actually focus the field.
+/// Call after `show_singleline`; normal focus recovery never rearms this request.
+/// If composition already owns this field, consume without moving its range or
+/// re-requesting focus (egui focus requests interrupt composition). Otherwise
+/// leave the request pending until focus can be acquired outside composition.
+pub(crate) fn select_all_on_dialog_open(
+    output: &mut egui::widgets::text_edit::TextEditOutput,
+    dialog: &mut TextInputDialogState,
+    can_focus: bool,
+) {
+    if *dialog != TextInputDialogState::AwaitingFocus || !can_focus {
+        return;
+    }
+    if ime_input_active(&output.response.ctx) {
+        if output.response.has_focus() {
+            *dialog = TextInputDialogState::Open;
+        }
+        return;
+    }
+    request_singleline_focus(&output.response);
+    *dialog = TextInputDialogState::Open;
+    output
+        .state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(output.galley.text().chars().count()),
+        )));
+    output
+        .state
+        .clone()
+        .store(&output.response.ctx, output.response.id);
+}
+
 /// Register the same text-input contract when activation precedes editor layout.
 pub(crate) fn request_singleline_focus_id(ctx: &egui::Context, id: egui::Id) {
     begin_pass_diagnostics(ctx);

@@ -604,7 +604,7 @@ fn shape_undo_text_ime_popup_modal_owners_keep_history_and_keys() {
                     assert!(egui::Popup::is_any_open(&ctx));
                 }
                 if blocker == "modal" {
-                    app.show_open_folder_dialog = true;
+                    app.open_folder_dialog.open();
                 }
                 let mut raw = history_key_input(key, modifiers);
                 if blocker == "ime" {

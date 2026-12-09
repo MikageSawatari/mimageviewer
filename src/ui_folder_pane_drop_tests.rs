@@ -613,7 +613,7 @@ fn folder_tree_drop_menu_blocks_grid_shortcut_phase_and_resumes_after_escape() {
                 test.app.checked.is_empty(),
                 "{key:?} must not select grid items"
             );
-            assert!(!test.app.show_open_folder_dialog);
+            assert!(!test.app.open_folder_dialog.is_open());
             assert!(test.app.settings.folder_tree_pane_visible);
             assert_eq!(test.app.folder_pane.has_focus, tree_focused);
             assert!(egui::Popup::is_id_open(

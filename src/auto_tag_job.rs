@@ -589,7 +589,7 @@ mod tests {
         app.auto_tag = Some(Box::new(AutoTagActivity::Removing {
             phase: AutoTagRemovalPhase::Deleting,
         }));
-        app.show_open_folder_dialog = true;
+        app.open_folder_dialog.open();
         assert_eq!(
             app.auto_tag_creation_disabled_reason(false),
             Some("AI のタグの消去を処理しています。終わってから選んでください")

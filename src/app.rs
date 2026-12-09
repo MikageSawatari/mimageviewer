@@ -17884,7 +17884,7 @@ pub struct App {
     pub(crate) rating_xmp_hydration: crate::tag_prewarm::XmpRatingHydration,
 
     // ── お気に入り追加ダイアログ (名称入力 + 自動インデックス選択) ─────
-    pub(crate) show_fav_add_dialog: bool,
+    pub(crate) fav_add_dialog: crate::ime_focus::TextInputDialogState,
     pub(crate) fav_add_name_input: String,
     pub(crate) fav_add_target: Option<PathBuf>,
     pub(crate) fav_add_error: Option<String>,
@@ -17931,7 +17931,7 @@ pub struct App {
         Option<Box<subfolder_expansion::SubfolderExpansionRestoreState>>,
 
     // ── フォルダを開く ダイアログ (アドレスバーを隠したとき用) ───
-    pub(crate) show_open_folder_dialog: bool,
+    pub(crate) open_folder_dialog: crate::ime_focus::TextInputDialogState,
     pub(crate) open_folder_input: String,
     /// フォルダを開くダイアログのエラーメッセージ
     pub(crate) open_folder_error: Option<String>,
@@ -22158,7 +22158,7 @@ impl App {
             tag_write_handle: None,
             rating_write_handle: None,
             rating_xmp_hydration: crate::tag_prewarm::XmpRatingHydration::default(),
-            show_fav_add_dialog: false,
+            fav_add_dialog: crate::ime_focus::TextInputDialogState::default(),
             fav_add_name_input: String::new(),
             fav_add_target: None,
             fav_add_error: None,
@@ -22178,7 +22178,7 @@ impl App {
             global_search_subfolder_restore: None,
             tag_view: crate::tag_view::TagViewState::default(),
             tag_view_subfolder_restore: None,
-            show_open_folder_dialog: false,
+            open_folder_dialog: crate::ime_focus::TextInputDialogState::default(),
             open_folder_input: String::new(),
             open_folder_error: None,
             show_new_folder_dialog: false,
@@ -25357,8 +25357,8 @@ impl App {
             // dialogs made it hold every key while open, including the Esc that closes it, and
             // made a right-click stop closing the image for no visible reason. It dismisses
             // itself on the next input instead (v3.0.0, before release).
-            self.show_fav_add_dialog => "fav_add",
-            self.show_open_folder_dialog => "open_folder",
+            self.fav_add_dialog.is_open() => "fav_add",
+            self.open_folder_dialog.is_open() => "open_folder",
             self.show_subfolder_expansion_dialog => "subfolder_expansion_dialog",
             // Native name dialogs stop App::update while their OS modal loop is
             // active. Keep only the queued-launch flags here so the triggering

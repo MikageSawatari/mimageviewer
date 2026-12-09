@@ -20,7 +20,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
     ) -> Option<PathBuf> {
-        if !self.show_open_folder_dialog {
+        if !self.open_folder_dialog.is_open() {
             return None;
         }
 
@@ -56,10 +56,15 @@ impl App {
                     &mut output,
                     &mut self.open_folder_input,
                 );
+                let can_focus = output.response.has_focus() || ui.memory(|m| m.focused().is_none());
+                crate::ime_focus::select_all_on_dialog_open(
+                    &mut output,
+                    &mut self.open_folder_dialog,
+                    can_focus,
+                );
                 let resp = output.response;
-                // 初回フォーカス
-                if !resp.has_focus() && !ui.memory(|m| m.focused().is_some()) {
-                    resp.request_focus();
+                if !resp.has_focus() && can_focus && !crate::ime_focus::ime_input_active(ctx) {
+                    crate::ime_focus::request_singleline_focus(&resp);
                 }
                 // Enter で決定（フォーカス中 or フォーカスを失った瞬間）
                 if enter_pressed && (resp.has_focus() || resp.lost_focus()) {
@@ -105,7 +110,7 @@ impl App {
                 if p.exists() {
                     if let Some(resolved) = crate::folder_tree::resolve_openable_path(&p) {
                         result = Some(resolved);
-                        self.show_open_folder_dialog = false;
+                        self.open_folder_dialog.close();
                         self.open_folder_input.clear();
                         self.open_folder_error = None;
                     } else {
@@ -117,7 +122,7 @@ impl App {
                 }
             }
         } else if cancel || !open {
-            self.show_open_folder_dialog = false;
+            self.open_folder_dialog.close();
             self.open_folder_input.clear();
             self.open_folder_error = None;
         }
@@ -159,7 +164,7 @@ mod ime_handler_tests {
                 "committed-tag".to_owned()
             }
             Dialog::OpenFolder => {
-                env.show_open_folder_dialog = true;
+                env.open_folder_dialog.open();
                 env.open_folder_input.clear();
                 target.to_string_lossy().to_string()
             }
@@ -258,7 +263,7 @@ mod ime_handler_tests {
             }
             Dialog::OpenFolder => {
                 assert!(
-                    !app.show_open_folder_dialog,
+                    !app.open_folder_dialog.is_open(),
                     "{dialog:?}, {key:?}, same_pass={same_pass}"
                 );
                 assert_eq!(
@@ -327,5 +332,159 @@ mod ime_handler_tests {
         for same_pass in [true, false] {
             run_committed_dialog_key(Dialog::Password, egui::Key::Escape, same_pass);
         }
+    }
+}
+
+#[cfg(test)]
+mod select_all_on_open_tests {
+    use super::*;
+    use egui::text::{CCursor, CCursorRange};
+
+    type Harness = egui_kittest::Harness<'static, crate::app::AppTestEnvForTest>;
+    const INITIAL: &str = "C:\\日本語\\フォルダ";
+
+    fn harness(text: &str) -> Harness {
+        let mut app = crate::app::setup_app_for_test();
+        app.open_folder_input = text.to_owned();
+        app.open_folder_dialog.open();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::ime_focus::install_ime_input_policy(ctx);
+            })
+            .with_size(egui::vec2(1000.0, 760.0))
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    app.update_ime_state(ui.ctx());
+                    let _ = app.show_open_folder_dialog_window(ui.ctx());
+                },
+                app,
+            );
+        harness.run();
+        harness
+    }
+
+    fn field_id(harness: &Harness) -> egui::Id {
+        harness
+            .ctx
+            .memory(|memory| memory.focused())
+            .expect("dialog field has focus")
+    }
+
+    fn range(harness: &Harness, id: egui::Id) -> std::ops::Range<usize> {
+        let range = egui::TextEdit::load_state(&harness.ctx, id)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap()
+            .as_sorted_char_range();
+        range.start.0..range.end.0
+    }
+
+    fn put_caret(harness: &Harness, id: egui::Id, index: usize) {
+        let mut state = egui::TextEdit::load_state(&harness.ctx, id).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(index))));
+        state.store(&harness.ctx, id);
+    }
+
+    #[test]
+    fn open_folder_section1037_reopen_selects_all_retained_cursor_in_chars() {
+        use egui_kittest::kittest::Queryable;
+        // Exercise external close, Escape, cancel and the titlebar close button.
+        for close in 0..4 {
+            let mut h = harness(INITIAL);
+            let id = field_id(&h);
+            put_caret(&h, id, 3);
+            match close {
+                0 => h.state_mut().open_folder_dialog.close(),
+                1 => {
+                    h.input_mut().events = vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: Some(egui::Key::Escape),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                }
+                2 => h.get_by_label("キャンセル").click(),
+                _ => h.get_by_label("Close window").click(),
+            }
+            h.run();
+            assert!(!h.state().open_folder_dialog.is_open());
+            // Closing the Window does not remove TextEditState from egui.
+            assert_eq!(range(&h, id), 3..3);
+            h.state_mut().open_folder_input = INITIAL.to_owned();
+            h.state_mut().open_folder_dialog.open();
+            h.run();
+            assert_eq!(field_id(&h), id);
+            assert_ne!(INITIAL.len(), INITIAL.chars().count());
+            assert_eq!(range(&h, id), 0..INITIAL.chars().count());
+        }
+    }
+
+    #[test]
+    fn open_folder_section1037_typing_replaces_selected_default() {
+        let mut h = harness(INITIAL);
+        h.input_mut().events = vec![egui::Event::Text("置換".to_owned())];
+        h.step();
+        assert_eq!(h.state().open_folder_input, "置換");
+    }
+
+    #[test]
+    fn open_folder_section1037_later_frames_preserve_moved_caret() {
+        let mut h = harness(INITIAL);
+        let id = field_id(&h);
+        put_caret(&h, id, 3);
+        h.step();
+        assert_eq!(range(&h, id), 3..3);
+        h.input_mut().events = vec![egui::Event::Key {
+            key: egui::Key::ArrowLeft,
+            physical_key: Some(egui::Key::ArrowLeft),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        h.step();
+        h.run();
+        assert_eq!(field_id(&h), id);
+        assert_eq!(range(&h, id), 2..2);
+    }
+
+    #[test]
+    fn open_folder_section1037_empty_default_has_zero_caret() {
+        let h = harness("");
+        assert_eq!(range(&h, field_id(&h)), 0..0);
+    }
+
+    #[test]
+    fn open_folder_section1037_composition_preserves_range_without_late_selection() {
+        let mut h = harness(INITIAL);
+        let id = field_id(&h);
+        put_caret(&h, id, 3);
+        h.state_mut().open_folder_dialog.open();
+        h.input_mut().events = vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "仮".to_owned(),
+            active_range_chars: None,
+        })];
+        h.step();
+        assert!(h.state().ime_input_active(&h.ctx));
+        assert_eq!(range(&h, id), 3..4);
+        assert_eq!(
+            h.state().open_folder_dialog,
+            crate::ime_focus::TextInputDialogState::Open
+        );
+        h.input_mut().events = vec![egui::Event::Ime(egui::ImeEvent::Commit("確定".to_owned()))];
+        h.step();
+        h.run();
+        assert_eq!(range(&h, id), 5..5);
+        let expected: String = INITIAL
+            .chars()
+            .take(3)
+            .chain("確定".chars())
+            .chain(INITIAL.chars().skip(3))
+            .collect();
+        assert_eq!(h.state().open_folder_input, expected);
     }
 }

@@ -41,7 +41,11 @@ fn edit_history_root_routed_undo_redo_survives_focus_loss_but_modal_still_blocks
     for modal in [false, true] {
         let mut app = crate::app::setup_app_for_test();
         seed_history(&mut app);
-        app.show_open_folder_dialog = modal;
+        if modal {
+            app.open_folder_dialog.open();
+        } else {
+            app.open_folder_dialog.close();
+        }
         let ctx = egui::Context::default();
         for (key, modifiers, expected) in [
             (egui::Key::Z, egui::Modifiers::CTRL, 0),
@@ -101,7 +105,11 @@ fn edit_history_root_modeless_vst3_panel_keeps_fullscreen_undo_redo() {
         app.fullscreen_idx = Some(0);
         app.viewer_presentation = ViewerPresentation::MainWindow;
         app.show_vst3_manager = true;
-        app.show_open_folder_dialog = modal;
+        if modal {
+            app.open_folder_dialog.open();
+        } else {
+            app.open_folder_dialog.close();
+        }
         let ctx = egui::Context::default();
         for (key, modifiers, expected) in [
             (egui::Key::Z, egui::Modifiers::CTRL, 0),
