@@ -74,3 +74,36 @@ CLI decoding of the clean input returns six 640x480 frames while reporting
 two-field packets. Rust tests check the decoded height and alternating field
 lines, and require an error without replacement on the damaged input. Execution
 against the bundled DLLs is left to the shared runner.
+
+## mjpeg-format-change.avi / mjpeg-size-change.avi
+
+Regression fixtures for handling mid-stream pixel-format and size changes after
+the fix for the 5ch report ">>60" (`RGBA変換に失敗しました: Input changed`,
+`docs/video-upscale-plan-drift-994.md` section 13.7). Synthetic `testsrc2`, no audio.
+Tests compare every AI input with an independent BILINEAR conversion to the job
+size, check output dimensions and frame count, and cover segment boundaries,
+resume, and resize notices. The size-change fixture also supplies a temporary
+damaged-packet variant to check replacement and resize notice ordering.
+
+- `mjpeg-format-change.avi` (27,016 bytes, SHA-256 `9B7A1E9C8B8E78C6290194C642BF43161E4E4065E86B1B09160097E8089ED028`):
+  six 160x120 yuvj420p frames, then six 160x120 yuvj422p frames.
+- `mjpeg-size-change.avi` (19,910 bytes, SHA-256 `05EE7E2C8B409A6CA4F8F10DCDBEFD0A56D677B8461AF1B761616E7943E3F2D9`):
+  six 160x120 frames, then six 80x60 frames.
+
+Both are two MJPEG clips at 30000/1001 fps joined with stream copy. Regenerate with FFmpeg CLI 9.0.2
+from this directory (a different FFmpeg build may produce different bytes):
+
+```powershell
+New-Item -ItemType Directory gen-tmp | Out-Null
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=160x120:rate=30000/1001" -frames:v 6 -c:v mjpeg -q:v 31 -pix_fmt yuvj420p -threads:v 1 gen-tmp/a.avi
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=160x120:rate=30000/1001" -frames:v 6 -c:v mjpeg -q:v 31 -pix_fmt yuvj422p -threads:v 1 gen-tmp/b.avi
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=80x60:rate=30000/1001" -frames:v 6 -c:v mjpeg -q:v 31 -pix_fmt yuvj420p -threads:v 1 gen-tmp/c.avi
+Set-Content gen-tmp/l1.txt "file 'a.avi'`nfile 'b.avi'"
+Set-Content gen-tmp/l2.txt "file 'a.avi'`nfile 'c.avi'"
+ffmpeg -hide_banner -loglevel error -n -f concat -safe 0 -i gen-tmp/l1.txt -c copy mjpeg-format-change.avi
+ffmpeg -hide_banner -loglevel error -n -f concat -safe 0 -i gen-tmp/l2.txt -c copy mjpeg-size-change.avi
+Remove-Item -Recurse gen-tmp
+```
+
+The damaged-SOF variants (packet 8 height 480 -> 240, or first-component sampling 0x22 -> 0x21)
+are made inside the tests from a copy of `mjpeg-clean.avi`, so no extra binary fixture is needed.

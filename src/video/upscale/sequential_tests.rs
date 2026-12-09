@@ -465,18 +465,23 @@ fn full_decode(path: &Path) -> Vec<ffmpeg::frame::Video> {
 }
 
 fn rgba_image(frame: &ffmpeg::frame::Video) -> DynamicImage {
+    rgba_image_at_size(frame, frame.width(), frame.height())
+}
+
+/// Independent oracle: a fresh scaler for each frame, without the production
+/// converter's cached key or segment lifetime.
+fn rgba_image_at_size(frame: &ffmpeg::frame::Video, width: u32, height: u32) -> DynamicImage {
     let mut scaler = ffmpeg::software::scaling::Context::get(
         frame.format(),
         frame.width(),
         frame.height(),
         ffmpeg::format::Pixel::RGBA,
-        frame.width(),
-        frame.height(),
+        width,
+        height,
         ffmpeg::software::scaling::flag::Flags::BILINEAR,
     )
     .unwrap();
-    let mut rgba =
-        ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, frame.width(), frame.height());
+    let mut rgba = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, width, height);
     scaler.run(frame, &mut rgba).unwrap();
     dynamic_image_from_rgba_frame(&rgba).unwrap()
 }
@@ -623,6 +628,11 @@ fn assert_output(job: &VideoUpscaleJob, expected_count: usize, expected_ids: Opt
         .pts()
         .expect("first output PTS");
     for (index, frame) in frames.iter().enumerate() {
+        assert_eq!(
+            (frame.width(), frame.height()),
+            job.info.output_size(job.options.scale),
+            "output dimensions at frame {index}"
+        );
         let pts = frame.pts().expect("output PTS") - origin;
         let actual = pts as f64 * tb.numerator() as f64 / tb.denominator() as f64;
         let expected = index as f64 * job.info.fps_den as f64 / job.info.fps_num as f64;
@@ -809,6 +819,7 @@ fn material_roundtrip(name: &str) {
         &|_, _| panic!("completed video invoked AI"),
         &cancel,
         &VideoUpscaleProgressShared::new(None),
+        &mut SourceFrameObservations::default(),
     )
     .unwrap();
     run_with(
@@ -902,6 +913,7 @@ fn synthetic_encode(
         &nearest_upscale,
         &Arc::new(AtomicBool::new(false)),
         &VideoUpscaleProgressShared::new(None),
+        &mut SourceFrameObservations::default(),
     )
 }
 
@@ -1455,6 +1467,7 @@ fn sequential_restart_after_a_gap_replaces_tail_instead_of_counting_it() {
         },
         &Arc::new(AtomicBool::new(false)),
         &progress,
+        &mut SourceFrameObservations::default(),
     )
     .unwrap();
     assert_eq!(progress.rate_base_frames.load(Ordering::Relaxed), 3);
@@ -1632,6 +1645,7 @@ fn skip_pause(cancel_at_pause: bool) {
             },
             &worker_cancel,
             &worker_progress,
+            &mut SourceFrameObservations::default(),
         );
         drop(source);
         (result, manifest)
@@ -1719,6 +1733,7 @@ fn sequential_cancel_in_the_middle_of_resume_skip_does_not_wait_for_boundary() {
         &|_, _| panic!("resume skip invoked AI"),
         &cancel,
         &VideoUpscaleProgressShared::new(None),
+        &mut SourceFrameObservations::default(),
     );
     drop(source);
     assert!(result.is_err());
@@ -2243,4 +2258,247 @@ fn sequential_new_manifest_changed_settings_fails_before_decode_and_preserves_da
         assert!(notices.is_empty());
         assert_eq!(intermediate_file_bytes(&job), before);
     }
+}
+
+// Regression for the 5ch report ">>60" (RGBA変換に失敗しました: input changed).
+// Every AI input must match an independent, per-frame BILINEAR conversion to
+// the job size, including changes inside a segment and on its first frame.
+fn assert_mid_stream_run(
+    job: &VideoUpscaleJob,
+    frames_per_segment: u64,
+    expected_count: usize,
+    resized_frames: usize,
+) -> Vec<String> {
+    let decoded = full_decode(&job.source_path);
+    assert_eq!(decoded.len(), expected_count);
+    assert_eq!(
+        decoded
+            .iter()
+            .filter(|frame| frame.width() != job.info.width || frame.height() != job.info.height)
+            .count(),
+        resized_frames
+    );
+    let expected: Vec<_> = decoded
+        .iter()
+        .map(|frame| image_hash(&rgba_image_at_size(frame, job.info.width, job.info.height)))
+        .collect();
+    let observed = RefCell::new(Vec::new());
+    let upscale = |image: &DynamicImage, cancel: &Arc<AtomicBool>| {
+        assert_eq!(
+            (image.width(), image.height()),
+            (job.info.width, job.info.height)
+        );
+        observed.borrow_mut().push(image_hash(image));
+        nearest_upscale(image, cancel)
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let notices = RefCell::new(Vec::new());
+    run_with(job, frames_per_segment, &upscale, &cancel, &notices).unwrap();
+    assert_eq!(*observed.borrow(), expected);
+    assert_resize_notices(&notices.borrow(), resized_frames);
+    assert_output(job, expected_count, None);
+    expected
+}
+
+fn assert_resize_notices(notices: &[String], resized_frames: usize) {
+    if resized_frames == 0 {
+        assert!(notices.is_empty(), "{notices:?}");
+    } else {
+        assert_eq!(
+            notices,
+            &[format!(
+                "大きさの違うフレームが {resized_frames} 枚あったため、動画の大きさに合わせて引き伸ばしました"
+            )]
+        );
+    }
+}
+
+fn mid_stream_fixture(name: &str, frames_per_segment: u64, resized_frames: usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut job = fixture_job(dir.path(), name);
+    job.options.scale = VideoUpscaleScale::X4;
+    let decoded: Vec<_> = full_decode(&job.source_path)
+        .iter()
+        .map(|frame| (frame.format(), frame.width(), frame.height()))
+        .collect();
+    assert_eq!(decoded.len(), 12, "{name}: {decoded:?}");
+    assert_ne!(decoded[5], decoded[6], "{name}: {decoded:?}");
+    assert_mid_stream_run(&job, frames_per_segment, 12, resized_frames);
+}
+
+#[test]
+fn mid_stream_pixel_format_change_inside_segment() {
+    mid_stream_fixture("mjpeg-format-change.avi", 10, 0);
+}
+
+#[test]
+fn mid_stream_pixel_format_change_on_segment_boundary() {
+    mid_stream_fixture("mjpeg-format-change.avi", 6, 0);
+}
+
+#[test]
+fn mid_stream_size_change_inside_segment() {
+    mid_stream_fixture("mjpeg-size-change.avi", 10, 6);
+}
+
+#[test]
+fn mid_stream_size_change_on_segment_boundary() {
+    mid_stream_fixture("mjpeg-size-change.avi", 6, 6);
+}
+
+/// Rewrite one field of packet 8 (1-based) SOF0 in a copy of the clean
+/// fixture. The packet still decodes without InvalidData, but with a different
+/// size or pixel format, as a damaged camera frame header could.
+fn damaged_sof_roundtrip(resized_frames: usize, edit: impl Fn(&mut [u8])) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut job = fixture_job(dir.path(), "mjpeg-clean.avi");
+    job.options.scale = VideoUpscaleScale::X4;
+    let mut bytes = fs::read(&job.source_path).unwrap();
+    let packet = bytes
+        .windows(10)
+        .enumerate()
+        .filter(|(_, w)| &w[..4] == b"00dc" && w[8..10] == [0xff, 0xd8])
+        .map(|(i, _)| i + 8)
+        .nth(7)
+        .unwrap();
+    let sof = packet
+        + bytes[packet..]
+            .windows(2)
+            .position(|w| w == [0xff, 0xc0])
+            .unwrap();
+    edit(&mut bytes[sof + 2..]);
+    fs::write(&job.source_path, bytes).unwrap();
+    let decoded: Vec<_> = full_decode(&job.source_path)
+        .iter()
+        .map(|frame| (frame.format(), frame.width(), frame.height()))
+        .collect();
+    assert_eq!(decoded.len(), 30);
+    assert_ne!(decoded[6], decoded[7], "{decoded:?}");
+    assert_eq!(decoded[6], decoded[8], "{decoded:?}");
+    assert_mid_stream_run(&job, 10, 30, resized_frames);
+    assert_mjpeg_audio_video_duration(&job);
+}
+
+#[test]
+fn mid_stream_damaged_sof_height() {
+    // SOF0 segment: length(2) precision(1) height(2) width(2) ...
+    damaged_sof_roundtrip(1, |sof| sof[3..5].copy_from_slice(&240_u16.to_be_bytes()));
+}
+
+#[test]
+fn mid_stream_damaged_sof_sampling() {
+    // First component sampling 0x22 (4:2:0) -> 0x21 (decoded as 4:2:2).
+    damaged_sof_roundtrip(0, |sof| {
+        assert_eq!(sof[9], 0x22);
+        sof[9] = 0x21;
+    });
+}
+
+#[test]
+fn mid_stream_size_change_resume_hashes_and_notice_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut job = fixture_job(dir.path(), "mjpeg-size-change.avi");
+    job.options.scale = VideoUpscaleScale::X4;
+    let expected = assert_mid_stream_run(&job, 4, 12, 6);
+    let path = manifest_path_for(&job.source_path);
+    let completed = JobManifest::load(&path).unwrap();
+    assert!(completed.plan_is_complete(&work_dir_for(&job.source_path)));
+    assert_eq!(completed.segments.len(), 3);
+    let observed = RefCell::new(Vec::new());
+    let upscale = |image: &DynamicImage, cancel: &Arc<AtomicBool>| {
+        assert_eq!(
+            (image.width(), image.height()),
+            (job.info.width, job.info.height)
+        );
+        observed.borrow_mut().push(image_hash(image));
+        nearest_upscale(image, cancel)
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let notices = RefCell::new(Vec::new());
+    // First keep just the first segment, as in material_roundtrip. Then keep
+    // two: the skipped prefix itself contains two different-sized frames.
+    for keep in [1, 2] {
+        let mut manifest = JobManifest::load(&path).unwrap();
+        let reused = manifest.segments[..keep]
+            .iter()
+            .map(|entry| entry.output_frame_count as usize)
+            .sum::<usize>();
+        manifest.segments.truncate(keep);
+        manifest.segments[keep - 1].eof = Some(false);
+        manifest.save_atomic(&path).unwrap();
+        observed.borrow_mut().clear();
+        notices.borrow_mut().clear();
+        run_with(&job, 4, &upscale, &cancel, &notices).unwrap();
+        assert_eq!(&*observed.borrow(), &expected[reused..]);
+        assert_resize_notices(&notices.borrow(), 6);
+        assert_output(&job, 12, None);
+    }
+    notices.borrow_mut().clear();
+    run_with(
+        &job,
+        4,
+        &|_, _| panic!("complete retry invoked AI"),
+        &cancel,
+        &notices,
+    )
+    .unwrap();
+    assert!(
+        notices.borrow().is_empty(),
+        "complete EOF reuse must not decode or notify again"
+    );
+}
+
+#[test]
+fn mid_stream_size_change_and_unreadable_frame_notices() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut job = fixture_job(dir.path(), "mjpeg-size-change.avi");
+    job.options.scale = VideoUpscaleScale::X4;
+    let mut oracle = full_decode(&job.source_path);
+    assert_eq!(oracle.len(), 12);
+    // Packet 9 is already in the smaller half; replacing it keeps six frames
+    // of the different size, and exercises both notices in the same run.
+    oracle[8] = reference_video_frame(&oracle[7]).unwrap();
+    let expected: Vec<_> = oracle
+        .iter()
+        .map(|frame| image_hash(&rgba_image_at_size(frame, job.info.width, job.info.height)))
+        .collect();
+    let mut bytes = fs::read(&job.source_path).unwrap();
+    let chunk = bytes
+        .windows(10)
+        .enumerate()
+        .filter(|(_, w)| &w[..4] == b"00dc" && w[8..10] == [0xff, 0xd8])
+        .map(|(i, _)| i)
+        .nth(8)
+        .unwrap();
+    let size = u32::from_le_bytes(bytes[chunk + 4..chunk + 8].try_into().unwrap()) as usize;
+    let start = chunk + 8;
+    bytes[start..start + size.min(600)].fill(0);
+    fs::write(&job.source_path, bytes).unwrap();
+    let observed = RefCell::new(Vec::new());
+    let upscale = |image: &DynamicImage, cancel: &Arc<AtomicBool>| {
+        assert_eq!(
+            (image.width(), image.height()),
+            (job.info.width, job.info.height)
+        );
+        observed.borrow_mut().push(image_hash(image));
+        nearest_upscale(image, cancel)
+    };
+    let notices = RefCell::new(Vec::new());
+    run_with(
+        &job,
+        10,
+        &upscale,
+        &Arc::new(AtomicBool::new(false)),
+        &notices,
+    )
+    .unwrap();
+    assert_eq!(*observed.borrow(), expected);
+    assert_eq!(
+        &*notices.borrow(),
+        &[
+            "読めないフレームが 1 枚あったため、直前のフレームで補いました",
+            "大きさの違うフレームが 6 枚あったため、動画の大きさに合わせて引き伸ばしました",
+        ]
+    );
+    assert_output(&job, 12, None);
 }
