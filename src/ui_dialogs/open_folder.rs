@@ -480,6 +480,65 @@ mod select_all_on_open_tests {
     }
 
     #[test]
+    fn open_folder_section1037_pointer_click_immediate_arrow_keeps_focus_after_pass() {
+        let mut h = harness_with_other_field(INITIAL, true);
+        let id = field_id(&h);
+        h.state_mut().open_folder_dialog.close();
+        let other_id = egui::Id::unique("section1037_other_field");
+        crate::ime_focus::request_singleline_focus_id(&h.ctx, other_id);
+        h.run();
+        h.state_mut().open_folder_dialog.open();
+        h.run();
+        assert_eq!(field_id(&h), other_id);
+        assert_eq!(
+            h.state().open_folder_dialog,
+            crate::ime_focus::TextInputDialogState::AwaitingFocus
+        );
+
+        let pos = caret_position(&h, id, 3);
+        // Both edges belong to one input frame; a separate release frame would
+        // give TextEdit another pass to install its arrow filter and hide the bug.
+        h.input_mut().events = vec![
+            egui::Event::PointerMoved(pos),
+            pointer(pos, true),
+            pointer(pos, false),
+        ];
+        h.step();
+        assert_eq!(field_id(&h), id);
+        assert_eq!(range(&h, id), 3..3);
+        assert_eq!(
+            h.state().open_folder_dialog,
+            crate::ime_focus::TextInputDialogState::Open
+        );
+
+        // No idle/run/release frame between the click and this arrow.
+        h.input_mut().events = vec![egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: Some(egui::Key::ArrowDown),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        h.step();
+        // Inspect Memory after ctx.run_ui has finished, including end-pass.
+        assert_eq!(field_id(&h), id);
+        let end = INITIAL.chars().count(); // egui moves Down to the single row's end.
+        assert_eq!(range(&h, id), end..end);
+        assert_eq!(h.state().open_folder_input, INITIAL);
+
+        h.input_mut().events = vec![egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: Some(egui::Key::ArrowDown),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        h.step();
+        assert_eq!(field_id(&h), id);
+        assert_eq!(range(&h, id), end..end);
+    }
+
+    #[test]
     fn open_folder_section1037_other_field_pointer_press_preserves_caret_and_inserts() {
         run_pointer_activation(false);
     }

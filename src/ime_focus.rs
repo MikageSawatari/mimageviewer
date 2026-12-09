@@ -576,6 +576,8 @@ pub(crate) fn select_all_on_dialog_open(
         || response.dragged()
         || (response.hovered() && response.ctx.input(|input| input.pointer.any_pressed()));
     if response.has_focus() && pointer_activation {
+        // TextEdit's pointer focus has no initial arrow filter yet.
+        request_singleline_focus(response);
         *dialog = TextInputDialogState::Open;
         return;
     }
