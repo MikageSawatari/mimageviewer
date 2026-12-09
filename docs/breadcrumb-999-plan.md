@@ -270,6 +270,8 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 
 ### 12.7 実装記録（2026-12-10、共有 runner 検証待ち）
 
+- 独立レビュー r1 の P2 対応: `src/app.rs` の変換対象判定を `format = Some` → ファイル種別の順にし、分岐結果を保ったまま拡張子なしのフォルダ・ドライブルートで不要な UI 属性取得と `PathIsFile` span を省いた（`Some` なら従来と同じ種別判定、`None` なら従来も今回も分岐しない）。App のクリック／Enter 試験に属性取得回数不変を追加し、親フォルダ復帰試験は `PathIsFile` の段が無いことへ追従、後段の属性取得は `auto_fullscreen` が真のときだけで通常の場所欄・パンくずは `false` を渡すため変更していない（今回のコンパイル・テストは未実行）。
+
 - `address_breadcrumb.rs` の帯の先頭に専用 popup ID のドライブセルを追加し、`minimum_width` は 14pt 増、`show` はそのセルを先に引いて `fit_widths` を呼ぶ。表示条件と `AddressBarNav::Breadcrumb` からの既存 dispatch は変更していない。
 - `BreadcrumbListingKey::{Dir, Drives}` で要求を分け、取得関数ポインタは既定の `known_folders::available_drives` を worker 内でだけ呼ぶ。取消確認・結果の採用・可視行の描画・閉鎖時の破棄は既存 owner を共用する。`nav/breadcrumb_list` は label / kind が `drives`、ドライブ行の `nav/breadcrumb_open` は source が `drives`。
 - 所有・ホイールの既存のパラメータ試験に Drives を追加した。worker の呼出 thread・取消後の送信抑止、空／失敗、採用時 reveal、選択、hover／→ の `Dir(root)`、UNC／verbatim、小画面200%を追加。App では固定のルート行を選び、既存の MainWorker 走査と採用まで検査する定義を追加した。

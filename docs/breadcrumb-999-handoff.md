@@ -797,6 +797,8 @@ snapshot の新 baseline の生成・目視確認は完了。再比較は既存�
 
 ## 追補: §1.1035 ドライブの ▶ (2026-12-10)
 
+独立レビュー r1 の P2 修正: `src/app.rs` は変換対象の拡張子がある場合だけ種別の補完と `PathIsFile` span を評価する順へ変更し、分岐の結果を変えずにドライブルート等の UI 属性取得を省いた（後段の `pending_auto_fs_open` は通常の場所欄・パンくずの `auto_fullscreen=false` で属性取得せず、変更なし）。`app::tests::address_breadcrumb_tests::breadcrumb_drive_menu_selection_dispatches_physical_main_worker` はクリック／Enter の両方で選択前後と採用後の属性取得回数不変を追加し、`app::tests::close_nav_801::close_nav_801_inference_sessions_held_does_not_block_pdf_return_handler` は拡張子なしの親で `PathIsFile` の段が無いことへ追従したため、既存の下記 filter に `test(app::tests::close_nav_801::)` も加える（ビルド・テストは未実行）。
+
 worktree `G:\home\mimageviewer-drivemenu` / branch `claude/drive-menu-1035`。
 正本は [設計 r10 §12](breadcrumb-999-plan.md#12-11035-ドライブの--2026-12-10設計-r10)。
 実装とテスト定義を追加した段階で、コンパイル・テスト・PNG・独立実装レビューは未確認。

@@ -827,6 +827,7 @@ fn breadcrumb_drive_menu_selection_dispatches_physical_main_worker() {
             })
             .unwrap();
         let before = folder_scan::caller_scan_count_for_test();
+        let probes_before = crate::folder_tree::navigation_path_probe_count_for_test();
         if enter {
             h.ctx.memory_mut(|memory| memory.request_focus(row_id));
             h.tick(Vec::new());
@@ -837,6 +838,10 @@ fn breadcrumb_drive_menu_selection_dispatches_physical_main_worker() {
         }
         assert!(!egui::Popup::is_any_open(&h.ctx));
         assert_eq!(folder_scan::caller_scan_count_for_test(), before);
+        assert_eq!(
+            crate::folder_tree::navigation_path_probe_count_for_test(),
+            probes_before
+        );
         assert_eq!(h.env.current_folder, origin);
         assert!(h.env.direct_navigation_scan_pending());
         assert!(h.env.address_breadcrumb_edit.is_none());
@@ -852,6 +857,10 @@ fn breadcrumb_drive_menu_selection_dispatches_physical_main_worker() {
                 .any(|item| matches!(item, GridItem::Image(_)))
         );
         assert_eq!(folder_scan::caller_scan_count_for_test(), before);
+        assert_eq!(
+            crate::folder_tree::navigation_path_probe_count_for_test(),
+            probes_before
+        );
     }
 }
 
