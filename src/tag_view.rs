@@ -323,6 +323,7 @@ pub(crate) struct PreparedTagViewResult {
 }
 
 impl PreparedTagViewResult {
+    #[cfg(test)]
     pub(crate) fn prepare(result: TagViewResult, settings: &crate::settings::Settings) -> Self {
         Self::prepare_while(result, settings, &|| false)
             .expect("unconditional tag result preparation")

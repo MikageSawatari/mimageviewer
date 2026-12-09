@@ -7,6 +7,8 @@ use std::io::Read;
 // Kept at 1 for the 1.984 MJPEG frame fill: data written before the fill
 // always stops before the first undecodable packet, so it stays a valid
 // prefix of the new decode (section 12.6).
+// Same-size RGBA conversion is unchanged; segments with different-sized frames
+// previously failed, so completed segments remain a valid prefix (section 13.7).
 const PROCESSING_VERSION: u32 = 1;
 pub(super) type FrameUpscaler<'a> =
     dyn Fn(&DynamicImage, &Arc<AtomicBool>) -> Result<egui::ColorImage, String> + 'a;
@@ -468,6 +470,7 @@ pub(super) fn run_segmented_video_only(
     progress: &VideoUpscaleProgressShared,
     notify: &dyn Fn(String),
 ) -> Result<FinalizeResult, String> {
+    let mut source_frames = SourceFrameObservations::default();
     let result = (|| {
         // Repeat the run-entry check here as well: tests and internal callers
         // must not create directories or rewrite another source's manifest.
@@ -526,6 +529,7 @@ pub(super) fn run_segmented_video_only(
             upscale,
             cancel,
             progress,
+            &mut source_frames,
         )?;
         finalize_segments(job, &manifest, &work_dir, final_part_path, cancel)
     })();
@@ -539,7 +543,140 @@ pub(super) fn run_segmented_video_only(
             source.replaced_frames
         ));
     }
+    if source_frames.resized_frames > 0 {
+        let message = format!(
+            "大きさの違うフレームが {} 枚あったため、動画の大きさに合わせて引き伸ばしました",
+            source_frames.resized_frames
+        );
+        crate::logger::log(format!("[VideoUpscale] {message}"));
+        notify(message);
+    }
     result
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SourceFrameFormat {
+    pixel: ffmpeg::format::Pixel,
+    width: u32,
+    height: u32,
+}
+
+impl SourceFrameFormat {
+    fn of(frame: &ffmpeg::frame::Video) -> Self {
+        Self {
+            pixel: frame.format(),
+            width: frame.width(),
+            height: frame.height(),
+        }
+    }
+}
+
+impl std::fmt::Display for SourceFrameFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(descriptor) = self.pixel.descriptor() {
+            write!(f, "{}", descriptor.name())?;
+        } else {
+            write!(f, "{:?}", self.pixel)?;
+        }
+        write!(f, " {}x{}", self.width, self.height)
+    }
+}
+
+/// Per decode run, including the reusable prefix; independent of encoder lifetime.
+#[derive(Default)]
+struct SourceFrameObservations {
+    previous: Option<SourceFrameFormat>,
+    changes: u64,
+    resized_frames: u64,
+}
+
+impl SourceFrameObservations {
+    fn observe(&mut self, frame: &ffmpeg::frame::Video, index: u64, width: u32, height: u32) {
+        let current = SourceFrameFormat::of(frame);
+        if let Some(previous) = self.previous {
+            if previous != current {
+                self.changes += 1;
+                if self.changes <= 5 || self.changes % 100 == 0 {
+                    crate::logger::log(format!(
+                        "[VideoUpscale] source frame changed at frame {index}: {previous} -> {current}"
+                    ));
+                }
+            }
+        }
+        self.previous = Some(current);
+        if current.width != width || current.height != height {
+            self.resized_frames += 1;
+        }
+    }
+}
+
+/// Normalizes every source frame to the job's fixed AI input dimensions.
+struct SourceRgbaConverter {
+    input: SourceFrameFormat,
+    width: u32,
+    height: u32,
+    scaler: ffmpeg::software::scaling::Context,
+}
+
+impl SourceRgbaConverter {
+    fn new(
+        frame: &ffmpeg::frame::Video,
+        index: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        let input = SourceFrameFormat::of(frame);
+        let scaler = Self::create_scaler(input, index, width, height)?;
+        Ok(Self {
+            input,
+            width,
+            height,
+            scaler,
+        })
+    }
+
+    fn create_scaler(
+        input: SourceFrameFormat,
+        index: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<ffmpeg::software::scaling::Context, String> {
+        ffmpeg::software::scaling::Context::get(
+            input.pixel,
+            input.width,
+            input.height,
+            ffmpeg::format::Pixel::RGBA,
+            width,
+            height,
+            ffmpeg::software::scaling::flag::Flags::BILINEAR,
+        )
+        .map_err(|e| {
+            format!(
+                "RGBA変換の初期化に失敗しました (frame {index}, {input} -> RGBA {width}x{height}): {e}"
+            )
+        })
+    }
+
+    fn convert(
+        &mut self,
+        frame: &ffmpeg::frame::Video,
+        index: u64,
+    ) -> Result<ffmpeg::frame::Video, String> {
+        let input = SourceFrameFormat::of(frame);
+        if self.input != input {
+            self.scaler = Self::create_scaler(input, index, self.width, self.height)?;
+            self.input = input;
+        }
+        let mut rgba =
+            ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, self.width, self.height);
+        self.scaler.run(frame, &mut rgba).map_err(|e| {
+            format!(
+                "RGBA変換に失敗しました (frame {index}, {input} -> RGBA {}x{}): {e}",
+                self.width, self.height
+            )
+        })?;
+        Ok(rgba)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -553,6 +690,7 @@ fn encode_sequential_frames(
     upscale: &FrameUpscaler<'_>,
     cancel: &Arc<AtomicBool>,
     progress: &VideoUpscaleProgressShared,
+    source_frames: &mut SourceFrameObservations,
 ) -> Result<(), String> {
     let prefix = manifest.reusable_segments(&work_dir)?;
     let skip_frames = prefix.frames;
@@ -574,6 +712,7 @@ fn encode_sequential_frames(
     let mut segment_index = reusable.len() as u32;
     let mut encoder: Option<SegmentEncoder> = None;
     while let Some(frame) = next_frame()? {
+        source_frames.observe(&frame, frame_index, job.info.width, job.info.height);
         check_cancel(cancel)?;
         if frame_index < skip_frames {
             let segment = &reusable[skip_segment];
@@ -672,7 +811,7 @@ fn commit_segment(
 struct SegmentEncoder {
     output: ffmpeg::format::context::Output,
     encoder: ffmpeg::encoder::Video,
-    rgba_scaler: ffmpeg::software::scaling::Context,
+    rgba_converter: SourceRgbaConverter,
     encode_scaler: ffmpeg::software::scaling::Context,
     stream_index: usize,
     encoder_time_base: ffmpeg::Rational,
@@ -700,16 +839,8 @@ impl SegmentEncoder {
         let _ = fs::remove_file(&part_path);
         let (out_w, out_h) = job.info.output_size(job.options.scale);
         let encoder_format = job.options.quality.pixel_format();
-        let rgba_scaler = ffmpeg::software::scaling::Context::get(
-            frame.format(),
-            frame.width(),
-            frame.height(),
-            ffmpeg::format::Pixel::RGBA,
-            frame.width(),
-            frame.height(),
-            ffmpeg::software::scaling::flag::Flags::BILINEAR,
-        )
-        .map_err(|e| format!("RGBA変換の初期化に失敗しました: {e}"))?;
+        let rgba_converter =
+            SourceRgbaConverter::new(frame, start, job.info.width, job.info.height)?;
         let encode_scaler = ffmpeg::software::scaling::Context::get(
             ffmpeg::format::Pixel::RGBA,
             out_w,
@@ -769,7 +900,7 @@ impl SegmentEncoder {
         Ok(Self {
             output,
             encoder,
-            rgba_scaler,
+            rgba_converter,
             encode_scaler,
             stream_index,
             encoder_time_base,
@@ -793,11 +924,9 @@ impl SegmentEncoder {
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), String> {
         check_cancel(cancel)?;
-        let mut rgba =
-            ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, frame.width(), frame.height());
-        self.rgba_scaler
-            .run(frame, &mut rgba)
-            .map_err(|e| format!("RGBA変換に失敗しました: {e}"))?;
+        let rgba = self
+            .rgba_converter
+            .convert(frame, self.start + self.count)?;
         let input = dynamic_image_from_rgba_frame(&rgba)?;
         let upscaled = upscale(&input, cancel)?;
         check_cancel(cancel)?;

@@ -156,16 +156,24 @@
     <p class="page-desc">mImageViewer のバージョンごとの変更点をまとめています。最新版は<a href="../index.html#download">ダウンロードページ</a>から入手できます。</p>
 
     <div class="ver-tabs" role="tablist" aria-label="メジャー版" hidden>
-      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">19 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">20 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v4" aria-controls="v4" data-major="v4"><span class="ver-tab-name">v4</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v3" aria-controls="v3" data-major="v3"><span class="ver-tab-name">v3</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v2" aria-controls="v2" data-major="v2"><span class="ver-tab-name">v2</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v1" aria-controls="v1" data-major="v1"><span class="ver-tab-name">v1</span><span class="ver-tab-count">11 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v0" aria-controls="v0" data-major="v0"><span class="ver-tab-name">v0</span><span class="ver-tab-count">12 版</span></button>
-      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">92 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">93 版</span></button>
     </div>
 
     <section class="ver-group" id="v5">
+      <h2 id="v5.16.0">v5.16.0 <span class="ver-date">2026-12-09</span></h2>
+
+      <ul>
+        <li><strong>本やフォルダの最後のページでさらにページを送ったとき、次の本やフォルダへ進めるようにしました。</strong> 環境設定 → 閲覧表示 の「先頭 / 末尾でさらに送ったとき」で「末尾から次のフォルダ・本へ進む」を選ぶと、最後の表示単位でホイールや矢印キーなどでさらに送ったとき、<kbd>Ctrl</kbd>+<kbd>↓</kbd> と同じ順で次のフォルダや本を開きます。最後のページを表示しただけでは移動しません。先頭で前へ送ったときは止まります。初期値は今までどおり「止まる」です。</li>
+        <li>AI タグを大量に付けたあと、タグビューの検索で CPU とメモリを大きく使い、操作が重くなることがあった問題を改善しました。最初の検索で作った AI タグの一覧を、タグが変わるまで使い回します。文字を入力している途中の検索は、次の入力ですぐに止めます。</li>
+        <li>フォルダバーの場所欄のメニューで、サブメニューが開いている行にマウスを重ねても、フルパスの説明が出なかった問題を修正しました。</li>
+      </ul>
+
       <h2 id="v5.15.0">v5.15.0 <span class="ver-date">2026-12-08</span></h2>
 
       <ul>
