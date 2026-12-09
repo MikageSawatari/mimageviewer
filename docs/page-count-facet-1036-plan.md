@@ -182,10 +182,11 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
     **4 ms 以下** (60 fps の 1 フレームの 1/4)。`#[ignore]` の計測試験 (`page_facet_1036_counts_bench`) を足し、
     設計担当が run-heavy の release テストで測って実装記録に残す。メニューを開いた最初のフレームの集計に
     `perf::event("facet", "page_count_counts")` (候補件数・ms) を 1 件記録し、利用者の環境でも確かめる。
-  - 超えたら: 件数を「メニューを開いた時点と、`rebuild_visible_indices` が走った時点」でだけ計算して持ち回る
-    (`rebuild_visible_indices` で進む revision と証明の bit を key にする)。証明の後に値が変わるのは identity の変化
-    だけで、そのときは §6.1 が `rebuild_visible_indices` を呼ぶので、この key で足りる。基準内なら持ち回りは作らない
-    (状態を増やさない)。
+  - 超えたら: 件数を「メニューを開いた時点と、key が変わった時点」でだけ計算して持ち回る。key は
+    (`rebuild_visible_indices` で進む revision、証明の `page_count` の bit、証明の `page_count_identity`)。
+    ページ数の条件が無いときは、identity の変化でも取り直しの完了でも再投影は走らないので、revision だけでは
+    古い件数が残る (r3 P2)。証明の identity を key に入れることで、取り直しの完了 (新しい identity の証明) で
+    必ず計算し直す。基準内なら持ち回りは作らない (状態を増やさない)。
   計測は既存の `details_meta/listing_meta_scan_complete` (page_count) と details-meta の区間でも行う。
 **大きな PDF・RAR のフォルダでの実測は、利用者の perf ログで確かめる** (エージェントは
   製品を起動しない)。
@@ -284,7 +285,8 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
   全行が落ちる。
 - 複数 context: park / mount / fork / drop で cache・証明・pending が所有 context に残り、兄弟の context を
   変えない (既存の viewer_context_registry の試験に page_count の facet の場合を足す)。
-- 件数: 1 回の集計で候補一覧を 1 回だけ作り、6 区分の件数が区分ごとに数えた結果と一致する。
+- 件数: 1 回の集計で候補一覧を 1 回だけ作り、6 区分の件数が区分ごとに数えた結果と一致する。持ち回りを作った
+  場合は、ページ数の条件なしでメニューを開いたまま identity が変わり、取り直しが完了すると件数が新しい値になる。
 - スマートフォルダへ追加する時の「無視される条件」にページ数が出る。
 - 数え方の一致 (§11 の 3): 同じ画像フォルダ (本として扱う設定 OFF を含む) と ZIP・PDF について、絞り込みの判定・
   サムネイルのバッジ (`thumbnail_page_count_text`)・ページ数順の値 (`listing_page_count_for_item`) が同じ
@@ -324,3 +326,8 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
 - P2-4 件数の費用 → §7 (10 万行で 4 ms 以下を合格の基準、超えたら持ち回り。`pool_revision()` は RwLock なので
   単位ごとに 1 回)。
 - P3 §12 のドライブ一覧の旧記述 → 直した。
+
+### 14.3 r3 (同じ session、2026-12-10): REVISE
+
+- P2 §7 の件数の持ち回り (基準を超えたときの対策) の key が、条件なしで identity が変わった後の取り直しで古い件数を
+  残す → key に証明の `page_count_identity` を入れた。試験を §12 に足した。r2 の指摘はすべて解消と確認された。
