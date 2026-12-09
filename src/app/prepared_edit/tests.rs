@@ -2177,10 +2177,15 @@ fn mangajanai_preparing_one_context_does_not_change_sibling_prepared_result() {
 fn ai_colorize_statistics_prepared_worker_and_completed_reuse_preserve_adopted_measurements() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
+    local(&mut app, 1, true);
     let params = app.adjustment_page_params.get_mut(&1).unwrap();
     params.colorize.method = crate::colorize::ColorizeMethod::Lut;
     params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
     let input = app.prepared_edit_input(1).expect("resident input");
+    assert!(
+        input.local.is_some(),
+        "the fixture includes a lower local stage"
+    );
     let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
     let expected = output
         .timing
@@ -2194,12 +2199,28 @@ fn ai_colorize_statistics_prepared_worker_and_completed_reuse_preserve_adopted_m
         Some(expected)
     );
     assert_eq!(app.current_colorize_stats(1), Some(expected));
-    let completed = app.prepared_edit_input(1).expect("completed input");
+    // A fully materialized page has no further prepared work. Evict only its
+    // rebuildable lower caches, retaining the accepted final entry and its key,
+    // so the real producer must rehydrate local pixels using Completed input.
+    assert!(app.prepared_edit_input(1).is_none());
+    let local_key = app.current_local_adjust_key(1);
+    assert!(app.local_adjust_cache.remove(&local_key).is_some());
+    assert!(app.edit_result_cache.remove(&key.edit_key).is_some());
+    let completed = app
+        .prepared_edit_input(1)
+        .expect("completed local rehydration input");
+    assert_eq!(completed.key, key);
+    assert!(completed.local.is_some());
+    assert!(matches!(completed.output, PreparedOutput::Final));
     assert!(
         matches!(&completed.final_input, PreparedFinalInput::Completed { colorize_stats: Some(value), .. } if *value == expected)
     );
     let pixels = app.final_composite_cache[&key].pixels.clone();
     let output = execute(&completed, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert!(
+        output.local.is_some(),
+        "the missing lower stage was rebuilt"
+    );
     assert_eq!(output.timing.colorize_stats, Some(expected));
     assert!(Arc::ptr_eq(output.final_pixels.as_ref().unwrap(), &pixels));
 }

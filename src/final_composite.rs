@@ -798,6 +798,16 @@ mod tests {
                 waker: None,
             },
         };
+        // Final-effect executors require the caller's pre-tone edit input to
+        // be resolved, just as the real edit worker does before executing.
+        plan.resolve_sana_input_from_edit(&base);
+        assert!(matches!(
+            &plan.ai_colorize,
+            AiColorizeStage::Run {
+                input: SanaInputSource::Ready(_),
+                ..
+            }
+        ));
         let FinalCompositeResult::Ready {
             timing,
             ai_colorize,
@@ -835,6 +845,16 @@ mod tests {
                 cancel: Arc::new(AtomicBool::new(false)),
             },
         };
+        // Final-effect executors require the caller's pre-tone edit input to
+        // be resolved, just as the real edit worker does before executing.
+        plan.resolve_sana_input_from_edit(&base);
+        assert!(matches!(
+            &plan.ai_colorize,
+            AiColorizeStage::Run {
+                input: SanaInputSource::Ready(_),
+                ..
+            }
+        ));
         let FinalCompositeResult::Ready {
             timing,
             ai_colorize,
@@ -845,7 +865,11 @@ mod tests {
         };
         let stats = timing.colorize_stats.unwrap();
         assert_eq!(stats.ai_state, ColorizeAiState::Failed);
-        assert!(matches!(ai_colorize, AiColorizeOutcome::Failed(_)));
+        assert!(
+            matches!(ai_colorize, AiColorizeOutcome::Failed(reason)
+            if reason == "state-transition fixture does not infer"),
+            "Failed must come from the inference runner, not an unresolved input"
+        );
         assert!(!stats.lut_applied);
     }
 
