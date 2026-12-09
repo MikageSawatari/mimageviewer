@@ -268,15 +268,8 @@ pub trait App {
     /// If you need to abort an exit check `ctx.input(|i| i.viewport().close_requested())`
     /// and respond with [`egui::ViewportCommand::CancelClose`].
     ///
-    /// To get a [`glow`] context you need to compile with the `glow` feature flag,
-    /// and run eframe with the glow backend.
-    #[cfg(feature = "glow")]
-    fn on_exit(&mut self, _gl: Option<&glow::Context>) {}
-
-    /// Called once on shutdown, after [`Self::save`].
-    ///
-    /// If you need to abort an exit use [`Self::on_close_event`].
-    #[cfg(not(feature = "glow"))]
+    /// This hook has the same signature for all renderer features and does not
+    /// receive a graphics context.
     fn on_exit(&mut self) {}
 
     // ---------

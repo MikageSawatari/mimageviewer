@@ -1,5 +1,12 @@
 # eframe 0.37.0 のローカル変更（段2c-1）
 
+## 起動固定費: Renderer-independent App::on_exit (2026-12-09)
+
+本体が glow を有効にしなくなった後も、workspace の feature 統合では glow が有効になる。
+`-p mimageviewer` と `--workspace` で署名が変わらないよう、`App::on_exit` を
+引数なしに統一し、native の glow / wgpu 呼び出し元も揃える。終了時の GL context は
+workspace 内で使っていない。設計は [test-speed-report.md](../../docs/test-speed-report.md)。
+
 ## §1.919: Native input timestamp lifetime and pass clock (2026-11-27)
 
 Windows の内部 msg hook は利用者の event_loop_builder より先に設定する。

@@ -339,11 +339,17 @@ bash scripts/setup-susie-worker.sh
 動画インライン再生 (フルスクリーンで MP4 / MKV / MOV / AVI / WMV / MPG / MPEG /
 HEVC / AV1 を再生する) のために、FFmpeg の **LGPL shared build** を vendor に置く。
 
-⚠️ **配布形態はランチャー方式**。`ffmpeg-the-third` は MSVC import library 経由で
+⚠️ **配布形態はランチャー方式**。製品 (release / dev-runtime 等) の `ffmpeg-the-third` は MSVC import library 経由で
 通常リンクされ、Windows ローダが exe ロード時 (= Rust コードが走るより前) に DLL を
 解決するため、PDFium / ONNX Runtime のような「include_bytes! → APPDATA 展開」方式は
-直接の本体には適用できない (ローダの解決タイミングに間に合わない)。`/DELAYLOAD` も
-rustc 経由の link.exe で機能しない (Delay Import Directory が空のまま、原因未解明)。
+直接の本体には適用できない (ローダの解決タイミングに間に合わない)。当時の rustc 経由の
+link.exe では `/DELAYLOAD` の Delay Import Directory が空だったが、現在の rust-lld では動作する。
+`build.rs` は Windows ターゲットで出力 profile ディレクトリ名が `debug` のときだけ、FFmpeg 6 DLL と
+一部のシステム DLL を遅延読み込みにして、テストごとのプロセス固定費を減らす。
+製品は通常 import とランチャーの配置を維持し、FFmpeg DLL の欠落時に exe ロード自体が失敗する
+挙動は変えない。debug では最初の呼び出し時に標準検索順で DLL を探すため、テスト用 DLL は
+引き続き `setup-test-dlls.ps1` で `target/debug/` (Cargo / nextest が PATH に加える場所) に置く。
+設計と計測は [test-speed-report.md](test-speed-report.md) を参照。
 
 そこで **launcher が core・remote service・EPUB converter・MCP adapter・music-video editor・browser native host・FFmpeg DLL・VC runtime・mIV Sound bundle を内包する構成**で「単体 exe 配布」を実現している:
 

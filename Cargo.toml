@@ -413,13 +413,16 @@ mimageviewer-capture-file = { path = "crates/capture-file" }
 mimageviewer-browser-host = { path = "crates/browser-host" }
 mimageviewer-browser-view-ipc = { path = "crates/browser-view-ipc" }
 miv-startup = { path = "crates/startup-diagnostics" }
-eframe = { version = "0.37.0", features = ["wgpu", "glow"] }
+# GL backend は使わず、wgpu_backend_policy.rs が DX12 | VULKAN だけを要求する。
+# opengl32.dll の終了待ちを避けるため、eframe / egui-wgpu / wgpu の既定 feature から
+# glow / gles を入れない (docs/test-speed-report.md)。dev-dependencies は別途維持する。
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wgpu_no_default_features"] }
 egui = "0.37.0"
 egui-ime = { path = "crates/egui-ime" }
-egui-wgpu = "0.37.0"
+egui-wgpu = { version = "0.37.0", default-features = false }
 # 静止画縮小・比較・パノラマと native presenter の HUD overlay に使う。
-# eframe[wgpu] / egui-wgpu が使う版に揃える。動画本体は D3D11 native presenter。
-wgpu = "30"
+# eframe[wgpu_no_default_features] / egui-wgpu が使う版に揃える。動画本体は D3D11 native presenter。
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"] }
 pollster = "0.4"
 image = { version = "0.25", features = ["jpeg", "png", "webp", "bmp", "gif"] }
 qrcode = { version = "0.14", default-features = false }

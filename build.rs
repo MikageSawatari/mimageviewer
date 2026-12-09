@@ -116,6 +116,9 @@ fn main() {
     // クロスコンパイル時にターゲット判定として機能しない。ターゲット側の
     // CARGO_CFG_TARGET_OS 環境変数で実行時判定する。
     let target_is_windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    if target_is_windows {
+        emit_debug_delay_load();
+    }
 
     // native presenter のシェーダは **すべてビルド時に FXC で DXBC 化する**。
     //
@@ -171,8 +174,11 @@ fn main() {
     // 経緯: 当初 `include_bytes!` → APPDATA 展開で本体に直接埋め込もうとしたが、
     // `ffmpeg-the-third` は MSVC import library 経由なので Windows ローダが
     // exe ロード時点 (Rust コードが走るより前) に DLL を解決する必要があり間に
-    // 合わない。`/DELAYLOAD` も rustc 経由の link.exe で Delay Import Directory が
-    // 空のまま生成される問題があり機能せず、最終的にランチャー方式に切り替えた。
+    // 合わない。当時の rustc 経由の link.exe では `/DELAYLOAD` の Delay Import
+    // Directory が空だったが、現在の rust-lld では動作する。debug だけはテストごとの
+    // プロセス固定費を減らすため遅延読み込みにする (emit_debug_delay_load 参照)。
+    // 製品 (release / dev-runtime 等) は通常 import とランチャーの配置を維持し、
+    // FFmpeg DLL が欠けていれば exe のロード自体が失敗する挙動を変えない。
 
     // ↑と同じく Windows ターゲット限定 (cfg は HOST 判定なので実行時ガードも併用)。
     #[cfg(target_os = "windows")]
@@ -207,6 +213,63 @@ fn main() {
             eprintln!("winresource compile error: {e}");
         }
     }
+}
+
+// 通常 import のまま残す DLL:
+// kernel32 / ntdll / api-ms-win-* は遅延読み込み不可、または std が起動直後に使う。
+// bcryptprimitives / bcrypt は std の乱数用。advapi32 / user32 / gdi32 / imm32 /
+// ws2_32 / crypt32 / shlwapi / PSAPI は安いか他のシステム DLL が読み込むため効果が小さい。
+const DEBUG_DELAY_LOAD_DLLS: &[&str] = &[
+    "avcodec-61.dll",
+    "avformat-61.dll",
+    "avutil-59.dll",
+    "avfilter-10.dll",
+    "swscale-8.dll",
+    "swresample-5.dll",
+    "opengl32.dll",
+    "dxgi.dll",
+    "d3d12.dll",
+    "d3d11.dll",
+    "dcomp.dll",
+    "d3dcompiler_47.dll",
+    "comctl32.dll",
+    "comdlg32.dll",
+    "propsys.dll",
+    "uxtheme.dll",
+    "dwmapi.dll",
+    "setupapi.dll",
+    "userenv.dll",
+    "pdh.dll",
+    "shell32.dll",
+    "ole32.dll",
+    "oleaut32.dll",
+];
+
+fn emit_debug_delay_load() {
+    // cargo:rustc-link-arg-tests は lib の単体テスト実行体には届かず、.drectve に
+    // 埋めた /DELAYLOAD は rust-lld が拒否する (docs/test-speed-report.md)。
+    // 全 target に効く rustc-link-arg を、OUT_DIR の profile 名が debug のときだけ出す。
+    // test / dev は対象だが、release / dev-runtime / release-debuginfo 等は対象外。
+    // FFmpeg を含む製品の通常 import と DLL 欠落時の挙動は維持する。
+    let Some(out_dir) = std::env::var_os("OUT_DIR") else {
+        println!("cargo:warning=Skipping debug delay-load: OUT_DIR is not set");
+        return;
+    };
+    let out_dir = std::path::PathBuf::from(out_dir);
+    let profile_dir = match build_output_paths::profile_dir_from_out_dir(&out_dir, "mimageviewer") {
+        Ok(profile_dir) => profile_dir,
+        Err(error) => {
+            println!("cargo:warning=Skipping debug delay-load: {error}");
+            return;
+        }
+    };
+    if profile_dir.file_name() != Some("debug".as_ref()) {
+        return;
+    }
+    for dll in DEBUG_DELAY_LOAD_DLLS {
+        println!("cargo:rustc-link-arg=/DELAYLOAD:{dll}");
+    }
+    println!("cargo:rustc-link-arg=delayimp.lib");
 }
 
 fn check_release_vlm_worker_identity() {
