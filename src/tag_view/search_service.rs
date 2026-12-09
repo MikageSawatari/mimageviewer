@@ -2,9 +2,27 @@
 use super::*;
 use std::sync::{Condvar, Mutex};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SearchIndex {
+    #[default]
+    None,
+    Built,
+    Reused,
+}
+
+impl SearchIndex {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Built => "built",
+            Self::Reused => "reused",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SearchMetrics {
-    pub(super) index_built: bool,
+    pub(super) index: SearchIndex,
     pub(super) build_ms: f64,
     pub(super) match_ms: f64,
     pub(super) classify_ms: f64,
@@ -31,10 +49,7 @@ impl SearchMetrics {
             None,
             0,
             &[
-                (
-                    "index",
-                    serde_json::json!(if self.index_built { "built" } else { "reused" }),
-                ),
+                ("index", serde_json::json!(self.index.as_str())),
                 ("build_ms", serde_json::json!(self.build_ms)),
                 ("match_ms", serde_json::json!(self.match_ms)),
                 ("classify_ms", serde_json::json!(self.classify_ms)),
@@ -434,7 +449,10 @@ mod tests {
         let db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
         let context = context();
         let mut cache = crate::auto_tags::AutoTagIndexCache::default();
-        for expected_built in [true, false] {
+        for (expected_index, expected_label) in [
+            (SearchIndex::Built, "built"),
+            (SearchIndex::Reused, "reused"),
+        ] {
             let mut metrics = SearchMetrics::default();
             let result = run_tag_view_search_indexed_at_stages(
                 &db,
@@ -448,7 +466,40 @@ mod tests {
                 &mut metrics,
             )
             .unwrap();
-            assert_eq!(metrics.index_built, expected_built);
+            assert_eq!(metrics.index, expected_index);
+            assert_eq!(metrics.index.as_str(), expected_label);
+            assert_eq!(result.entries.len(), 1);
+        }
+    }
+
+    #[test]
+    fn tag_search_1034_search_metrics_report_none_without_context() {
+        let temp = tempfile::tempdir().unwrap();
+        fixture(temp.path(), false);
+        let db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+        let context = context();
+        let mut cache = crate::auto_tags::AutoTagIndexCache::default();
+        let mut metrics = SearchMetrics::default();
+        // Even an existing cache and a previous request's metrics must not turn
+        // a manual-only search into a reported index reuse.
+        for (context, expected_label) in [
+            (None, "none"),
+            (Some(context.as_ref()), "built"),
+            (None, "none"),
+        ] {
+            let result = run_tag_view_search_indexed_at_stages(
+                &db,
+                &mut cache,
+                "manual",
+                TagViewKindFilter::All,
+                &Default::default(),
+                &|_| false,
+                &|| false,
+                context,
+                &mut metrics,
+            )
+            .unwrap();
+            assert_eq!(metrics.index.as_str(), expected_label);
             assert_eq!(result.entries.len(), 1);
         }
     }

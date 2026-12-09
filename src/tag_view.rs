@@ -643,7 +643,11 @@ fn run_tag_view_search_indexed_at_stages(
         .transpose()
         .map_err(|error| format!("AI タグを読めません: {error}"))?;
     metrics.build_ms = SearchMetrics::elapsed(build_start);
-    metrics.index_built = index.is_some_and(|(_, built)| built);
+    metrics.index = match index {
+        None => search_service::SearchIndex::None,
+        Some((_, true)) => search_service::SearchIndex::Built,
+        Some((_, false)) => search_service::SearchIndex::Reused,
+    };
     let index = index.map(|(index, _)| index);
     let match_start = SearchMetrics::start();
     check_search_stopped(&|| stopped(Match))?;

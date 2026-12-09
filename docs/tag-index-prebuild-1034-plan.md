@@ -315,7 +315,7 @@ TagViewSearchOwner
   (`terms_ms` 語の一覧の読み込み、`hidden_ms` 外した語の表、`step_ms` SQLite の行の取り出しの合計、残りが要素の処理) を足す (agy の計測の抜けの指摘)。
 - 追加: `tag_view/index_warm` を warm 1 回につき 1 件 (worker 側)。`outcome` (`built` / `reused` / `aborted` / `no_ai_tags` / `failed`)、`gate_ms` (ActivityGate の待ち)、
   `build_ms`、組み立てを始めた時刻と終えた時刻 (perf の `t` と同じ基準。前面の event との重なりを後で計算するため)、鍵 (`settings_version`・完了の回数)。
-- 追加: `tag_view/search_ready` を検索 1 回につき 1 件 (worker 側)。`index` (`reused` / `built`)、`build_ms`、`match_ms`・`classify_ms`・`sidecars_ms`・`prepare_ms` (`SearchStage` ごと)、`worker_ms` (要求を取り出してから送るまで)。
+- 追加: `tag_view/search_ready` を検索 1 回につき 1 件 (worker 側)。`index` (`none` / `reused` / `built`、`none` は文脈なしで索引を取得しなかった検索)、`build_ms`、`match_ms`・`classify_ms`・`sidecars_ms`・`prepare_ms` (`SearchStage` ごと)、`worker_ms` (要求を取り出してから送るまで)。
 - 追加: `tag_view/search_adopted` を検索 1 回につき 1 件 (App 側)。`execute_tag_view` で送ってから `poll_tag_view` で結果を採用するまでの `ms` (枠での待ち・
   前の組み立ての待ちを含む、利用者が待った時間)。独立レビュー 1 回目の P2-3 (worker 内の時間だけでは枠の待ちが落ちる) を反映。
 
@@ -501,7 +501,8 @@ TagViewSearchOwner
   旧 `tag_search_1022_search_replaces_shutdown_service_before_and_after_worker_exit` は、import による意図的終了の後の
   再作成を調べる前者へ置換。手放した worker を次の import が待つことも検査する。
   `tag_search_1022_import_stops_search_service_before_tag_writer_and_next_search_recreates_it` は保持する。
-  テストの終了処理は全 worker を join してから、予期しない panic を試験失敗として検出する。
+  テストでは終了済みの退役 worker も `retire_for_import` で捨てる前に join し、その回に除去する全件の結果から
+  予期しない panic を試験失敗として検出する。残る現役・退役 worker は `shutdown_all` で全件 join してから同様に検査する。
   既に assertion の巻き戻し中の場合だけ二重 panic を避ける。
 - 判断: 古い実装指示の `Box<str>` ではなく、後続の指示と §3.2 に従って連結キーにした。
   App の低頻度 owner をポインタ 1 個分に保つ既存試験に従い、App の field は `Box<TagViewSearchOwner>` とする。
@@ -510,3 +511,8 @@ TagViewSearchOwner
   製品の `Failed` に追加の保持・回復機構は足さない。panic 試験は completion の切断を待ってから一時領域を捨てる。
 - 利用者の指定により cargo (build/check/test/fmt/clippy)・アプリ起動・実測・コミットは未実施。
   コンパイル・試験結果・段 A の変更後の性能は未確認。設計担当の共有実行枠で検証する。
+- 実装の独立レビュー 1 回目の P3 2 件への対応: `search_ready.index` を `none`/`built`/`reused` の型で区別し、
+  `tag_search_1034_search_metrics_report_none_without_context` を追加。
+  終了済み退役 worker の削除前の test-only join について
+  `tag_search_1034_retired_worker_panic_is_checked_before_removal` を追加。
+  今回も cargo・製品起動・コミットは未実施で、コンパイル・試験結果は未確認。§7.4 の実測は変更していない。

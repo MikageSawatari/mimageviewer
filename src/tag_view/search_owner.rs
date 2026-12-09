@@ -75,7 +75,23 @@ impl TagViewSearchOwner {
             service.shutdown();
             self.retired.push(service);
         }
-        self.retired.retain(|service| !service.is_finished());
+        #[cfg(test)]
+        let mut panicked = false;
+        self.retired.retain_mut(|service| {
+            if !service.is_finished() {
+                return true;
+            }
+            #[cfg(test)]
+            {
+                panicked |= !service.join_for_test();
+            }
+            false
+        });
+        #[cfg(test)]
+        assert!(
+            !panicked || std::thread::panicking(),
+            "retired tag view worker panicked before removal"
+        );
         !self.retired.is_empty()
     }
 
@@ -151,5 +167,61 @@ impl TagViewSearchOwner {
             Current::Running { service } => service.take_completion_for_test(),
             _ => panic!("a running test service is required"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tag_search_1034_retired_worker_panic_is_checked_before_removal() {
+        struct OwnerFixture(TagViewSearchOwner);
+        impl Drop for OwnerFixture {
+            fn drop(&mut self) {
+                self.0.shutdown_all();
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut service = TagViewSearchService::panic_for_test();
+        let completion = service.take_completion_for_test();
+        // Drop the owner before TempDir, even if a timeout assertion fails.
+        let mut owner = OwnerFixture(TagViewSearchOwner::for_test(Ok(service)));
+        let _pending = owner
+            .0
+            .submit(
+                temp.path().into(),
+                String::new(),
+                TagViewKindFilter::All,
+                Default::default(),
+                None,
+            )
+            .unwrap();
+        assert!(matches!(
+            completion.recv_timeout(std::time::Duration::from_secs(15)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !owner.0.service_for_test().unwrap().is_finished() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // Isolate removal of a finished retired reader from crash observation.
+        let Current::Running { service } = std::mem::take(&mut owner.0.current) else {
+            unreachable!()
+        };
+        owner.0.retired.push(service);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.0.retire_for_import(&mut None);
+        }));
+        assert!(
+            result.is_err(),
+            "removing a panicked reader must fail the test"
+        );
+        assert!(
+            owner.0.retired.is_empty(),
+            "finished handles must be removed"
+        );
     }
 }
