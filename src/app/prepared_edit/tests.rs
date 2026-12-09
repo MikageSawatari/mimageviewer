@@ -118,7 +118,7 @@ fn ai_colorize_completed_spawn_preserves_existing_subscription_owner_with_run_pl
     params.colorize.method = crate::colorize::ColorizeMethod::Ai;
     params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
     let (service, ticket) = test_ticket_for_test(TicketState::Waiting);
-    assert!(app.sana_colorize.service.set(Ok(service)).is_ok());
+    assert!(app.sana_colorize.install_service_for_test(service));
     let owner = ticket.priority().clone();
     let input = app.prepared_edit_input(1).expect("missing local stage");
     let key = input.key;

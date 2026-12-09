@@ -234,6 +234,11 @@ impl SanaColorizeApp {
     pub(super) fn service(&self) -> Option<&Arc<SanaColorizeService>> {
         self.service.get().and_then(|result| result.as_ref().ok())
     }
+
+    #[cfg(test)]
+    pub(crate) fn install_service_for_test(&self, service: Arc<SanaColorizeService>) -> bool {
+        self.service.set(Ok(service)).is_ok()
+    }
 }
 
 fn derive_admission(

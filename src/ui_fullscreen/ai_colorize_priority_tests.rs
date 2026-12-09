@@ -63,7 +63,7 @@ fn pending_app(
         }
         let owner = ticket.priority().clone();
         owner.set(Priority::Display);
-        let FsCacheEntry::Static { tex, pixels, .. } = &app.fs_cache[&idx] else {
+        let FsCacheEntry::Static { tex, pixels, .. } = app.fs_cache.get(&idx).unwrap() else {
             panic!("ready fixture has raster pages");
         };
         let texture = tex.clone();
