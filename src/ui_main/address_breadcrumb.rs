@@ -309,7 +309,8 @@ pub(crate) fn menu_row(
 
 /// Minimum for the outer folder-tail layout, excluding its history suffix.
 pub(crate) fn minimum_width(ui: &Ui, last_is_real_folder: bool) -> f32 {
-    text_cell_width(ui, "…")
+    ARROW_CELL_WIDTH
+        + text_cell_width(ui, "…")
         + CURRENT_MIN_WIDTH
         + if last_is_real_folder {
             ARROW_CELL_WIDTH
@@ -378,6 +379,33 @@ struct BreadcrumbEntry {
     has_submenu: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum BreadcrumbListingKey {
+    Dir(PathBuf),
+    Drives,
+}
+
+impl BreadcrumbListingKey {
+    #[cfg(test)]
+    fn test_id(&self, label: &str) -> egui::Id {
+        match self {
+            Self::Dir(path) => egui::Id::unique((label, path)),
+            Self::Drives => egui::Id::unique((label, "drives")),
+        }
+    }
+}
+
+fn drive_entries(roots: Vec<PathBuf>) -> Vec<BreadcrumbEntry> {
+    roots
+        .into_iter()
+        .map(|path| BreadcrumbEntry {
+            name: segments(&path, true)[0].name.clone(),
+            path,
+            has_submenu: true,
+        })
+        .collect()
+}
+
 struct ReadyListing {
     entries: Vec<BreadcrumbEntry>,
     scroll: MenuScrollState,
@@ -424,7 +452,8 @@ impl Drop for BreadcrumbListing {
 pub(crate) struct BreadcrumbListings {
     options: FolderTreeOptions,
     show_hidden_files: bool,
-    by_dir: HashMap<PathBuf, BreadcrumbListing>,
+    by_dir: HashMap<BreadcrumbListingKey, BreadcrumbListing>,
+    available_drives: fn() -> Vec<PathBuf>,
 }
 
 impl BreadcrumbListings {
@@ -433,11 +462,12 @@ impl BreadcrumbListings {
             options: options.clone(),
             show_hidden_files,
             by_dir: HashMap::new(),
+            available_drives: crate::known_folders::available_drives,
         }
     }
 
-    fn request(&mut self, ctx: &egui::Context, path: &Path, depth: usize) {
-        if self.by_dir.contains_key(path) {
+    fn request(&mut self, ctx: &egui::Context, key: &BreadcrumbListingKey, depth: usize) {
+        if self.by_dir.contains_key(key) {
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -445,49 +475,56 @@ impl BreadcrumbListings {
         let worker_cancel = cancel.clone();
         let options = self.options.clone();
         let show_hidden = self.show_hidden_files;
-        let worker_path = path.to_path_buf();
+        let worker_key = key.clone();
+        let available_drives = self.available_drives;
         let ctx = ctx.clone();
         let spawn = std::thread::Builder::new()
             .name("breadcrumb-scan".into())
             .spawn(move || {
                 let started = Instant::now();
-                let result = crate::folder_tree::sorted_nav_candidates_listing(
-                    &worker_path,
-                    options,
-                    show_hidden,
-                    Some(&worker_cancel),
-                )
-                .map(|entries| {
-                    entries
-                        .into_iter()
-                        .map(|(path, has_submenu)| {
-                            let name = path
-                                .file_name()
-                                .unwrap_or(path.as_os_str())
-                                .to_string_lossy()
-                                .into_owned();
-                            BreadcrumbEntry {
-                                path,
-                                name,
-                                has_submenu,
-                            }
+                let result = match &worker_key {
+                    BreadcrumbListingKey::Drives => Ok(drive_entries(available_drives())),
+                    BreadcrumbListingKey::Dir(worker_path) => {
+                        crate::folder_tree::sorted_nav_candidates_listing(
+                            &worker_path,
+                            options,
+                            show_hidden,
+                            Some(&worker_cancel),
+                        )
+                        .map(|entries| {
+                            entries
+                                .into_iter()
+                                .map(|(path, has_submenu)| {
+                                    let name = path
+                                        .file_name()
+                                        .unwrap_or(path.as_os_str())
+                                        .to_string_lossy()
+                                        .into_owned();
+                                    BreadcrumbEntry {
+                                        path,
+                                        name,
+                                        has_submenu,
+                                    }
+                                })
+                                .collect::<Vec<_>>()
                         })
-                        .collect::<Vec<_>>()
-                })
-                .map_err(|error| error.to_string());
+                        .map_err(|error| error.to_string())
+                    }
+                };
+                let (label, kind) = match &worker_key {
+                    BreadcrumbListingKey::Dir(path) => (path.to_string_lossy(), "dir"),
+                    BreadcrumbListingKey::Drives => ("drives".into(), "drives"),
+                };
                 if let Err(error) = &result
                     && !worker_cancel.load(Ordering::Relaxed)
                 {
-                    crate::logger::log(format!(
-                        "nav/breadcrumb_list: {}: {error}",
-                        worker_path.display()
-                    ));
+                    crate::logger::log(format!("nav/breadcrumb_list: {}: {error}", label));
                 }
                 if crate::perf::is_enabled() {
                     crate::perf::event(
                         "nav",
                         "breadcrumb_list",
-                        Some(&worker_path.to_string_lossy()),
+                        Some(&label),
                         0,
                         &[
                             ("count", result.as_ref().map_or(0, Vec::len).into()),
@@ -495,6 +532,7 @@ impl BreadcrumbListings {
                             ("ok", result.is_ok().into()),
                             ("cancelled", worker_cancel.load(Ordering::Relaxed).into()),
                             ("depth", depth.into()),
+                            ("kind", kind.into()),
                         ],
                     );
                 }
@@ -511,7 +549,7 @@ impl BreadcrumbListings {
             }
         };
         self.by_dir.insert(
-            path.to_path_buf(),
+            key.clone(),
             BreadcrumbListing {
                 seen_frame: 0,
                 state,
@@ -563,6 +601,10 @@ fn overflow_popup_id() -> egui::Id {
     egui::Id::unique("address_breadcrumb_overflow_popup")
 }
 
+fn drives_popup_id() -> egui::Id {
+    egui::Id::unique("address_breadcrumb_drives_popup")
+}
+
 /// The retained ID is the top-level menu ID even while SubMenu::open(bool)
 /// draws descendants. Existing listing requests identify its physical owner;
 /// no popup registry or extra stored ownership flag is needed.
@@ -574,15 +616,16 @@ pub(crate) fn owns_root_popup(ctx: &egui::Context, listings: Option<&BreadcrumbL
         return false;
     };
     id == overflow_popup_id()
+        || id == drives_popup_id()
         || id
             == crate::ui_history_field::breadcrumb_popup_id(egui::Id::unique(
                 "folder_address_input",
             ))
         || listings.is_some_and(|listings| {
-            listings
-                .by_dir
-                .keys()
-                .any(|path| id == children_popup_id(path))
+            listings.by_dir.keys().any(|key| match key {
+                BreadcrumbListingKey::Dir(path) => id == children_popup_id(path),
+                BreadcrumbListingKey::Drives => false,
+            })
         })
 }
 
@@ -1118,22 +1161,25 @@ impl MenuRowNavigation {
 
 fn draw_directory(
     ui: &mut Ui,
-    dir: &Path,
+    key: &BreadcrumbListingKey,
     segments: &[BreadcrumbSegment],
     listings: &mut BreadcrumbListings,
     depth: usize,
     navigation: &mut Option<PathBuf>,
     size: MenuSize,
 ) {
-    listings.request(ui.ctx(), dir, depth);
+    listings.request(ui.ctx(), key, depth);
     // Keep the parent entry locally while recursively drawing children. No
     // reference into the map survives an insertion or child-menu render.
-    let mut listing = listings.by_dir.remove(dir).unwrap();
+    let mut listing = listings.by_dir.remove(key).unwrap();
     listing.seen_frame = ui.ctx().cumulative_pass_nr();
-    let next = segments
-        .windows(2)
-        .find(|pair| crate::folder_tree::path_eq(&pair[0].path, dir))
-        .map(|pair| &pair[1].path);
+    let next = match key {
+        BreadcrumbListingKey::Drives => segments.first().map(|segment| &segment.path),
+        BreadcrumbListingKey::Dir(dir) => segments
+            .windows(2)
+            .find(|pair| crate::folder_tree::path_eq(&pair[0].path, dir))
+            .map(|pair| &pair[1].path),
+    };
     let row_height = menu_row_height(ui, "".into());
     let row_stride = row_height + ui.spacing().item_spacing.y;
     if let BreadcrumbListingState::Pending { rx, .. } = &listing.state {
@@ -1175,13 +1221,20 @@ fn draw_directory(
             .on_hover_text(error.as_str());
         }
         BreadcrumbListingState::Ready(ready) if ready.entries.is_empty() => {
-            ui.add_enabled(false, egui::Button::new("フォルダがありません").truncate());
+            let empty = match key {
+                BreadcrumbListingKey::Drives => "ドライブがありません",
+                BreadcrumbListingKey::Dir(_) => "フォルダがありません",
+            };
+            ui.add_enabled(false, egui::Button::new(empty).truncate());
         }
         BreadcrumbListingState::Ready(ready) => {
             let count = ready.entries.len();
             let (area, mut rows) = ready.scroll.begin(
                 ui,
-                egui::IdSalt::new(("breadcrumb_scroll", dir)),
+                match key {
+                    BreadcrumbListingKey::Dir(dir) => egui::IdSalt::new(("breadcrumb_scroll", dir)),
+                    BreadcrumbListingKey::Drives => egui::IdSalt::new("breadcrumb_drives_scroll"),
+                },
                 count,
                 size.max_height,
             );
@@ -1221,7 +1274,14 @@ fn draw_directory(
                                     input.consume_key(egui::Modifiers::NONE, Key::Enter);
                                 });
                             }
-                            record_open(&entry.path, "menu");
+                            record_open(
+                                &entry.path,
+                                if matches!(key, BreadcrumbListingKey::Drives) {
+                                    "drives"
+                                } else {
+                                    "menu"
+                                },
+                            );
                             *navigation = Some(entry.path.clone());
                             ui.close();
                             return;
@@ -1234,7 +1294,8 @@ fn draw_directory(
                             // Scrolling the row wholly out of view stops drawing
                             // its open submenu, closing that branch of the menu.
                             if submenu_response.rect.is_positive() {
-                                let count = listings.by_dir.get(&entry.path).map_or(1, |listing| {
+                                let child_key = BreadcrumbListingKey::Dir(entry.path.clone());
+                                let count = listings.by_dir.get(&child_key).map_or(1, |listing| {
                                     match &listing.state {
                                         BreadcrumbListingState::Ready(ready) => {
                                             ready.entries.len().max(1)
@@ -1249,7 +1310,7 @@ fn draw_directory(
                                         layout_menu_contents(ui, |ui| {
                                             draw_directory(
                                                 ui,
-                                                &entry.path,
+                                                &child_key,
                                                 segments,
                                                 listings,
                                                 depth + 1,
@@ -1266,11 +1327,11 @@ fn draw_directory(
             #[cfg(test)]
             ui.ctx().data_mut(|data| {
                 data.insert_temp(
-                    egui::Id::unique(("breadcrumb_test_scroll_layout", dir)),
+                    key.test_id("breadcrumb_test_scroll_layout"),
                     crate::test_ui::scroll_layout::ScrollLayout::from_output(&output),
                 );
                 data.insert_temp(
-                    egui::Id::unique(("breadcrumb_test_scroll", dir)),
+                    key.test_id("breadcrumb_test_scroll"),
                     (
                         output.state.clamped_offset().y,
                         output.inner_rect,
@@ -1282,7 +1343,7 @@ fn draw_directory(
             ready.scroll.finish(rows, &output);
         }
     }
-    listings.by_dir.insert(dir.to_path_buf(), listing);
+    listings.by_dir.insert(key.clone(), listing);
 }
 
 pub(crate) struct BreadcrumbOutput {
@@ -1319,11 +1380,44 @@ pub(crate) fn show(
             }
         })
         .collect();
-    let layout = fit_widths(&widths, &arrows, available, gap, overflow_width);
+    let layout = fit_widths(
+        &widths,
+        &arrows,
+        available - arrow_width,
+        gap,
+        overflow_width,
+    );
     let mut navigation = None;
     let mut edit_response = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
+        let drives = strip_cell(ui, arrow_width, "ドライブ");
+        let popup_id = drives_popup_id();
+        let popup = menu_popup(ui, &drives, popup_id, |ui, size| {
+            let active =
+                listings.get_or_insert_with(|| BreadcrumbListings::new(options, show_hidden_files));
+            draw_directory(
+                ui,
+                &BreadcrumbListingKey::Drives,
+                segments,
+                active,
+                0,
+                &mut navigation,
+                size,
+            );
+        });
+        if popup.is_some() {
+            crate::wheel_input::consume_popup_wheel_input(ui.ctx());
+        }
+        let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+        paint_strip_cell(ui, &drives, open, false, false);
+        paint_triangle(
+            ui,
+            drives.rect.center(),
+            open,
+            cell_text_color(ui, &drives, open),
+        );
+        drives.on_hover_text("ドライブ");
         if layout.first_visible > 0 {
             let state_id = ui.next_auto_id().with("breadcrumb_overflow_scroll_state");
             let previous = ui
@@ -1456,7 +1550,7 @@ pub(crate) fn show(
                             });
                             draw_directory(
                                 ui,
-                                &segment.path,
+                                &BreadcrumbListingKey::Dir(segment.path.clone()),
                                 segments,
                                 active,
                                 0,
@@ -1578,6 +1672,48 @@ pub fn draw_large_menu_snapshot_fixture(ui: &mut Ui) {
     draw_menu_snapshot_with_count(ui, 60);
 }
 
+fn ready_listing(entries: Vec<BreadcrumbEntry>) -> BreadcrumbListing {
+    BreadcrumbListing {
+        seen_frame: 0,
+        state: BreadcrumbListingState::Ready(ReadyListing {
+            entries,
+            scroll: MenuScrollState::default(),
+        }),
+    }
+}
+
+/// Fixed roots and their children: neither opening nor hovering starts I/O.
+#[cfg(test)]
+pub(crate) fn drive_listings_for_test(roots: Vec<PathBuf>) -> BreadcrumbListings {
+    fixed_drive_listings(roots)
+}
+
+fn fixed_drive_listings(roots: Vec<PathBuf>) -> BreadcrumbListings {
+    let mut listings = BreadcrumbListings::new(&FolderTreeOptions::default(), false);
+    for root in &roots {
+        listings.by_dir.insert(
+            BreadcrumbListingKey::Dir(root.clone()),
+            ready_listing(Vec::new()),
+        );
+    }
+    listings.by_dir.insert(
+        BreadcrumbListingKey::Drives,
+        ready_listing(drive_entries(roots)),
+    );
+    listings
+}
+
+/// Real drive menu renderer, with deterministic roots and no filesystem access.
+pub fn draw_drives_snapshot_fixture(ui: &mut Ui) {
+    let parts = segments(Path::new(r"E:\Pictures\旅行"), true);
+    let listings = fixed_drive_listings([r"C:\", r"D:\", r"E:\"].map(PathBuf::from).to_vec());
+    let popup_id = drives_popup_id();
+    if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
+        egui::Popup::open_id(ui.ctx(), popup_id);
+    }
+    draw_snapshot_bar(ui, &parts, &mut Some(listings));
+}
+
 fn draw_menu_snapshot_with_count(ui: &mut Ui, extra_folders: usize) {
     let parent = PathBuf::from(r"C:\Pictures\shelf");
     let parts = segments(&parent.join("beta"), true);
@@ -1618,9 +1754,14 @@ fn draw_menu_snapshot_with_count(ui: &mut Ui, extra_folders: usize) {
         } else {
             Vec::new()
         };
-        listings.by_dir.insert(entry.path.clone(), ready(children));
+        listings.by_dir.insert(
+            BreadcrumbListingKey::Dir(entry.path.clone()),
+            ready(children),
+        );
     }
-    listings.by_dir.insert(parent.clone(), ready(entries));
+    listings
+        .by_dir
+        .insert(BreadcrumbListingKey::Dir(parent.clone()), ready(entries));
     let popup_id = children_popup_id(&parent);
     if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
         egui::Popup::open_id(ui.ctx(), popup_id);
@@ -1635,6 +1776,410 @@ mod tests {
         Harness,
         kittest::{NodeT, Queryable},
     };
+
+    #[test]
+    fn breadcrumb_drives_request_calls_injected_provider_on_worker_and_builds_rows() {
+        fn roots() -> Vec<PathBuf> {
+            assert_eq!(std::thread::current().name(), Some("breadcrumb-scan"));
+            vec![PathBuf::from(r"C:\"), PathBuf::from(r"E:\")]
+        }
+        let ctx = egui::Context::default();
+        let mut listings = BreadcrumbListings::new(&FolderTreeOptions::default(), false);
+        listings.available_drives = roots;
+        listings.request(&ctx, &BreadcrumbListingKey::Drives, 0);
+        let BreadcrumbListingState::Pending { rx, .. } =
+            &listings.by_dir[&BreadcrumbListingKey::Drives].state
+        else {
+            panic!("worker did not start");
+        };
+        let entries = rx
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            entries.iter().map(|entry| &entry.path).collect::<Vec<_>>(),
+            [&PathBuf::from(r"C:\"), &PathBuf::from(r"E:\")]
+        );
+        assert!(entries.iter().all(|entry| entry.has_submenu));
+        #[cfg(windows)]
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["C:", "E:"]
+        );
+    }
+
+    #[test]
+    fn breadcrumb_drives_cleanup_and_drop_cancel_pending_requests() {
+        for drop_owner in [false, true] {
+            let (tx, rx) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut listings = BreadcrumbListings::new(&FolderTreeOptions::default(), false);
+            listings.by_dir.insert(
+                BreadcrumbListingKey::Drives,
+                BreadcrumbListing {
+                    seen_frame: 0,
+                    state: BreadcrumbListingState::Pending {
+                        cancel: cancel.clone(),
+                        rx,
+                    },
+                },
+            );
+            let mut owner = Some(listings);
+            if drop_owner {
+                drop(owner);
+            } else {
+                cleanup(&mut owner, 1);
+                assert!(owner.is_none());
+            }
+            assert!(cancel.load(Ordering::Relaxed));
+            assert!(tx.send(Ok(Vec::new())).is_err());
+        }
+    }
+
+    #[test]
+    fn breadcrumb_drives_worker_discards_result_cancelled_during_provider_call() {
+        type Signals = (mpsc::Sender<()>, mpsc::Receiver<()>);
+        static SIGNALS: std::sync::Mutex<Option<Signals>> = std::sync::Mutex::new(None);
+        fn roots() -> Vec<PathBuf> {
+            assert_eq!(std::thread::current().name(), Some("breadcrumb-scan"));
+            let (entered, release) = SIGNALS.lock().unwrap().take().unwrap();
+            entered.send(()).unwrap();
+            release
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .unwrap();
+            vec![PathBuf::from(r"C:\")]
+        }
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *SIGNALS.lock().unwrap() = Some((entered_tx, release_rx));
+        let mut listings = BreadcrumbListings::new(&FolderTreeOptions::default(), false);
+        listings.available_drives = roots;
+        listings.request(&egui::Context::default(), &BreadcrumbListingKey::Drives, 0);
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .unwrap();
+        let BreadcrumbListingState::Pending { rx, cancel } =
+            &listings.by_dir[&BreadcrumbListingKey::Drives].state
+        else {
+            panic!("worker did not start");
+        };
+        cancel.store(true, Ordering::Relaxed);
+        release_tx.send(()).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(std::time::Duration::from_secs(15)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    fn drives_fixture(
+        pending: bool,
+    ) -> (
+        Harness<'static, MenuFixture>,
+        mpsc::Sender<Result<Vec<BreadcrumbEntry>, String>>,
+    ) {
+        let roots = [r"C:\", r"D:\", r"E:\"].map(PathBuf::from).to_vec();
+        let mut listings = fixed_drive_listings(roots);
+        let (tx, rx) = mpsc::channel();
+        if pending {
+            listings
+                .by_dir
+                .get_mut(&BreadcrumbListingKey::Drives)
+                .unwrap()
+                .state = BreadcrumbListingState::Pending {
+                cancel: Arc::new(AtomicBool::new(false)),
+                rx,
+            };
+        }
+        let h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, 400.0))
+            .build_ui_state(
+                draw_menu_fixture,
+                MenuFixture {
+                    segments: segments(Path::new(r"E:\Pictures"), true),
+                    listings: Some(listings),
+                    picked: Vec::new(),
+                    calls_on_ui: 0,
+                    wheel_after: false,
+                    bar_top: 0.0,
+                },
+            );
+        (h, tx)
+    }
+
+    #[test]
+    fn breadcrumb_drives_pending_adoption_click_and_enter_navigate_and_close() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for enter in [false, true] {
+            let (mut h, tx) = drives_fixture(true);
+            h.get_by_label("ドライブ").click();
+            h.run_steps(3);
+            assert!(owns_root_popup(&h.ctx, h.state().listings.as_ref()));
+            assert_eq!(
+                egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT),
+                Some(drives_popup_id())
+            );
+            assert!(h.query_by_label("読み込み中…").is_some());
+            tx.send(Ok(drive_entries(
+                [r"C:\", r"D:\", r"E:\"].map(PathBuf::from).to_vec(),
+            )))
+            .unwrap();
+            h.run_steps(3);
+            let target = PathBuf::from(r"D:\");
+            let response = path_row(&h, &target);
+            assert!(response.enabled() && response.sense.senses_click());
+            #[cfg(windows)]
+            assert_eq!(
+                h.get_all_by_label("E:")
+                    .filter(|node| node.accesskit_node().toggled()
+                        == Some(egui::accesskit::Toggled::True))
+                    .count(),
+                1
+            );
+            if enter {
+                h.ctx.memory_mut(|memory| memory.request_focus(response.id));
+                h.key_press(Key::Enter);
+                h.step();
+            } else {
+                click_wheel_test_point(&mut h, response.rect.center());
+            }
+            assert_eq!(h.state().picked, [target]);
+            assert!(!egui::Popup::is_any_open(&h.ctx));
+            assert!(h.state().listings.is_none());
+            assert!(!owns_root_popup(&h.ctx, None));
+            assert_eq!(h.state().calls_on_ui, 0);
+        }
+    }
+
+    #[test]
+    fn breadcrumb_drives_loading_failure_and_empty_are_disabled_rows() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for failed in [false, true] {
+            let (mut h, tx) = drives_fixture(true);
+            h.get_by_label("ドライブ").click();
+            h.run_steps(3);
+            assert!(h.get_by_label("読み込み中…").accesskit_node().is_disabled());
+            tx.send(if failed {
+                Err("test denied".into())
+            } else {
+                Ok(Vec::new())
+            })
+            .unwrap();
+            h.run_steps(3);
+            let label = if failed {
+                "開けません: test denied"
+            } else {
+                "ドライブがありません"
+            };
+            assert!(h.get_by_label(label).accesskit_node().is_disabled());
+            assert!(h.state().picked.is_empty());
+            assert_eq!(h.state().calls_on_ui, 0);
+        }
+    }
+
+    #[test]
+    fn breadcrumb_drives_closing_popup_cancels_unshown_pending_request() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, tx) = drives_fixture(true);
+        let BreadcrumbListingState::Pending { cancel, .. } =
+            &h.state().listings.as_ref().unwrap().by_dir[&BreadcrumbListingKey::Drives].state
+        else {
+            panic!("pending fixture");
+        };
+        let cancel = cancel.clone();
+        h.get_by_label("ドライブ").click();
+        h.run_steps(3);
+        assert!(owns_root_popup(&h.ctx, h.state().listings.as_ref()));
+        assert!(!cancel.load(Ordering::Relaxed));
+        h.key_press(Key::Escape);
+        h.step();
+        h.run_steps(2);
+        let pass = h.ctx.cumulative_pass_nr();
+        cleanup(&mut h.state_mut().listings, pass);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert!(h.state().listings.is_none());
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(tx.send(Ok(Vec::new())).is_err());
+        assert!(!owns_root_popup(&h.ctx, None));
+    }
+
+    #[test]
+    fn breadcrumb_drives_hover_and_right_open_dir_root_submenu() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for keyboard in [false, true] {
+            let (mut h, _tx) = drives_fixture(false);
+            let root = PathBuf::from(r"D:\");
+            h.state_mut().listings.as_mut().unwrap().by_dir.insert(
+                BreadcrumbListingKey::Dir(root.clone()),
+                ready_listing(vec![BreadcrumbEntry {
+                    path: root.join("leaf.zip"),
+                    name: "leaf.zip".into(),
+                    has_submenu: false,
+                }]),
+            );
+            h.get_by_label("ドライブ").click();
+            h.run_steps(3);
+            let row = path_row(&h, &root);
+            if keyboard {
+                h.ctx.memory_mut(|memory| memory.request_focus(row.id));
+                h.key_press(Key::ArrowRight);
+                h.step();
+            } else {
+                h.hover_at(row.rect.center());
+            }
+            h.run_steps(4);
+            assert!(h.query_by_label("leaf.zip").is_some());
+            assert_eq!(
+                h.state().listings.as_ref().unwrap().by_dir
+                    [&BreadcrumbListingKey::Dir(root.clone())]
+                    .seen_frame,
+                h.state().listings.as_ref().unwrap().by_dir[&BreadcrumbListingKey::Drives]
+                    .seen_frame
+            );
+            assert_eq!(
+                egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT),
+                Some(drives_popup_id())
+            );
+            assert!(h.state().picked.is_empty());
+            h.get_by_label("leaf.zip").click();
+            h.run_steps(2);
+            assert_eq!(h.state().picked, [root.join("leaf.zip")]);
+            assert!(!egui::Popup::is_any_open(&h.ctx));
+            assert_eq!(h.state().calls_on_ui, 0);
+        }
+    }
+
+    #[test]
+    fn breadcrumb_drives_adoption_reveals_current_once_and_preserves_user_scroll() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, tx) = menu_fixture_at(80, true, None, 400.0);
+        h.set_size(egui::vec2(1093.0, 614.0));
+        let current = PathBuf::from("root").join("child079");
+        let fixture = h.state_mut();
+        fixture.segments = vec![BreadcrumbSegment {
+            path: current.clone(),
+            name: "current drive".into(),
+            has_submenu: false,
+        }];
+        let listings = fixture.listings.as_mut().unwrap();
+        let listing = listings
+            .by_dir
+            .remove(&BreadcrumbListingKey::Dir(PathBuf::from("root")))
+            .unwrap();
+        listings
+            .by_dir
+            .insert(BreadcrumbListingKey::Drives, listing);
+        h.get_by_label("ドライブ").click();
+        h.run_steps(3);
+        tx.send(Ok(menu_children(80))).unwrap();
+        h.run_steps(3);
+        let scroll = |h: &Harness<'_, MenuFixture>| -> (f32, egui::Rect, std::ops::Range<usize>) {
+            h.ctx
+                .data(|data| {
+                    data.get_temp(BreadcrumbListingKey::Drives.test_id("breadcrumb_test_scroll"))
+                })
+                .unwrap()
+        };
+        let initial = scroll(&h);
+        assert!(initial.0 > 0.0);
+        assert!(
+            initial
+                .1
+                .expand(1.0 / h.ctx.pixels_per_point())
+                .contains_rect(path_row(&h, &current).rect)
+        );
+        assert_eq!(
+            h.get_by_label("child079").accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        h.hover_at(initial.1.center());
+        h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(3);
+        inject_wheel(&mut h, egui::MouseWheelUnit::Line, 3.0);
+        let moved = scroll(&h).0;
+        assert!(moved < initial.0);
+        h.run_steps(5);
+        assert_eq!(scroll(&h).0, moved);
+        assert_eq!(h.state().calls_on_ui, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn breadcrumb_drives_unc_and_verbatim_have_no_selected_row() {
+        let _input = crate::key_input::lock_test_input();
+        for path in [r"\\server\share\album", r"\\?\E:\Pictures"] {
+            let (mut h, _tx) = drives_fixture(false);
+            h.state_mut().segments = segments(Path::new(path), true);
+            h.get_by_label("ドライブ").click();
+            h.run_steps(3);
+            for label in ["C:", "D:", "E:"] {
+                assert_eq!(
+                    h.get_by_label(label).accesskit_node().toggled(),
+                    Some(egui::accesskit::Toggled::False)
+                );
+            }
+            let (offset, _, _): (f32, egui::Rect, std::ops::Range<usize>) = h
+                .ctx
+                .data(|data| {
+                    data.get_temp(BreadcrumbListingKey::Drives.test_id("breadcrumb_test_scroll"))
+                })
+                .unwrap();
+            assert_eq!(offset, 0.0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn breadcrumb_drives_cell_stays_left_of_overflow_at_small_200_percent_layout() {
+        let _input = crate::key_input::lock_test_input();
+        for (path, folder, overflow) in [
+            (r"E:\Pictures", true, false),
+            (
+                r"E:\long ancestor one\long ancestor two\long ancestor three\long ancestor four\current",
+                true,
+                true,
+            ),
+            (r"\\server\share\album", true, false),
+            (r"E:\Pictures\book.zip", false, false),
+        ] {
+            let parts = segments(Path::new(path), folder);
+            let current_name = parts.last().unwrap().name.clone();
+            let mut h = wheel_close_fixture("candidate");
+            h.set_size(egui::vec2(1093.0, 614.0));
+            h.state_mut().segments = parts;
+            h.ctx.set_zoom_factor(2.0);
+            h.run_steps(4);
+            let drives = h.get_by_label("ドライブ").rect();
+            assert_eq!(drives.width(), ARROW_CELL_WIDTH);
+            for cell in h.get_all_by_role(egui::accesskit::Role::Button) {
+                assert!(h.ctx.content_rect().contains_rect(cell.rect()));
+                assert!(cell.rect().left() >= drives.left());
+            }
+            if overflow {
+                assert!(drives.right() <= h.get_by_label("…").rect().left());
+            }
+            assert!(h.get_by_label("場所を入力").rect().width() >= INPUT_MIN_WIDTH);
+            for label in ["ドライブ", "場所を入力", "入力履歴", &current_name] {
+                let cell = h.get_by_label(label);
+                assert!(!cell.accesskit_node().is_disabled());
+                assert!(
+                    cell.accesskit_node()
+                        .data()
+                        .supports_action(egui::accesskit::Action::Click)
+                );
+            }
+            h.get_by_label(&current_name).click();
+            h.run_steps(2);
+            assert_eq!(h.state().picked, [PathBuf::from(path)]);
+        }
+    }
 
     #[test]
     fn breadcrumb_strip_cells_touch_and_share_toolbar_height_at_fractional_scales() {
@@ -1826,12 +2371,13 @@ mod tests {
         let ctx = egui::Context::default();
         let before = crate::folder_tree::breadcrumb_listing_call_count_for_test();
         let mut listings = BreadcrumbListings::new(&FolderTreeOptions::default(), false);
-        listings.request(&ctx, dir.path(), 0);
+        let key = BreadcrumbListingKey::Dir(dir.path().to_path_buf());
+        listings.request(&ctx, &key, 0);
         assert_eq!(
             crate::folder_tree::breadcrumb_listing_call_count_for_test(),
             before
         );
-        let BreadcrumbListingState::Pending { rx, .. } = &listings.by_dir[dir.path()].state else {
+        let BreadcrumbListingState::Pending { rx, .. } = &listings.by_dir[&key].state else {
             panic!("worker did not start");
         };
         let entries = rx
@@ -2000,7 +2546,7 @@ mod tests {
         // to enumerate disk or create an actual listing worker.
         for child in &children {
             listings.by_dir.insert(
-                child.path.clone(),
+                BreadcrumbListingKey::Dir(child.path.clone()),
                 BreadcrumbListing {
                     seen_frame: 0,
                     state: BreadcrumbListingState::Ready(ReadyListing {
@@ -2032,7 +2578,7 @@ mod tests {
             })
         };
         listings.by_dir.insert(
-            root.clone(),
+            BreadcrumbListingKey::Dir(root.clone()),
             BreadcrumbListing {
                 seen_frame: 0,
                 state,
@@ -2210,7 +2756,7 @@ mod tests {
                 .as_mut()
                 .unwrap()
                 .by_dir
-                .get_mut(&child)
+                .get_mut(&BreadcrumbListingKey::Dir(child.clone()))
                 .unwrap()
                 .state
             else {
@@ -2269,7 +2815,13 @@ mod tests {
     }
 
     fn wheel_close_fixture(kind: &str) -> Harness<'static, MenuFixture> {
-        let (listings, _tx) = menu_listings(300, false);
+        let (mut listings, _tx) = menu_listings(300, false);
+        if kind == "drives" {
+            listings.by_dir.insert(
+                BreadcrumbListingKey::Drives,
+                ready_listing(menu_children(300)),
+            );
+        }
         let parts = if kind == "overflow" {
             (0..80)
                 .map(|row| BreadcrumbSegment {
@@ -2385,16 +2937,61 @@ mod tests {
     }
 
     #[test]
+    fn breadcrumb_drives_line_and_point_wheel_scroll_only_the_open_menu() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for unit in [egui::MouseWheelUnit::Line, egui::MouseWheelUnit::Point] {
+            let mut h = wheel_close_fixture("drives");
+            h.get_by_label("ドライブ").click();
+            h.run_steps(3);
+            h.ctx.plugin::<MenuWheelInput>().lock().lines_override = Some(3);
+            let target = *h
+                .ctx
+                .plugin::<MenuWheelInput>()
+                .lock()
+                .targets
+                .iter()
+                .find(|target| target.layer.id == drives_popup_id())
+                .unwrap();
+            h.hover_at(egui::pos2(
+                target.rect.left() + 20.0,
+                target.rect.center().y,
+            ));
+            h.run_steps(3);
+            inject_wheel(&mut h, unit, -1.0);
+            let (offset, _, _): (f32, egui::Rect, std::ops::Range<usize>) = h
+                .ctx
+                .data(|data| {
+                    data.get_temp(BreadcrumbListingKey::Drives.test_id("breadcrumb_test_scroll"))
+                })
+                .unwrap();
+            let expected = if unit == egui::MouseWheelUnit::Line {
+                3.0 * target.row_stride
+            } else {
+                1.0
+            };
+            assert!((offset - expected).abs() < 0.02);
+            let (background, _): (f32, egui::Rect) = h
+                .ctx
+                .data(|data| data.get_temp(egui::Id::unique("wheel_test_background")))
+                .unwrap();
+            assert_eq!(background, 0.0);
+            assert!(!h.state().wheel_after);
+        }
+    }
+
+    #[test]
     fn breadcrumb_menus_line_wheel_leaves_no_tail_on_all_close_routes() {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
-        for kind in ["candidate", "overflow", "history"] {
+        for kind in ["candidate", "overflow", "history", "drives"] {
             for close in [
                 "row", "escape", "outside", "toggle", "switch", "location", "hidden",
             ] {
                 let mut h = wheel_close_fixture(kind);
                 let opener = match kind {
                     "candidate" => "子の場所: root",
+                    "drives" => "ドライブ",
                     "overflow" => "…",
                     _ => "入力履歴",
                 };
@@ -2457,22 +3054,34 @@ mod tests {
                             h.step();
                             None
                         } else {
-                            let (_, viewport, mut drawn) = if kind == "candidate" {
-                                menu_scroll(&h)
-                            } else {
-                                h.ctx
+                            let (_, viewport, mut drawn) =
+                                if kind == "candidate" || kind == "drives" {
+                                    if kind == "drives" {
+                                        h.ctx
+                                            .data(|data| {
+                                                data.get_temp(
+                                                    BreadcrumbListingKey::Drives
+                                                        .test_id("breadcrumb_test_scroll"),
+                                                )
+                                            })
+                                            .unwrap()
+                                    } else {
+                                        menu_scroll(&h)
+                                    }
+                                } else {
+                                    h.ctx
                                     .data(|data| {
                                         data.get_temp::<(f32, egui::Rect, std::ops::Range<usize>)>(
                                             egui::Id::unique("breadcrumb_test_overflow_scroll"),
                                         )
                                     })
                                     .unwrap()
-                            };
+                                };
                             // Offscreen ancestors retain their previous temp
                             // rect. Restrict both menus to this pass's rows and
                             // read the current response, including its clip.
                             let (response, path) = drawn.find_map(|row| {
-                                let (response, path) = if kind == "candidate" {
+                                let (response, path) = if kind == "candidate" || kind == "drives" {
                                     (menu_row(&h, row), PathBuf::from("root").join(format!("child{row:03}")))
                                 } else {
                                     let path = h.state().segments[row].path.clone();
@@ -2849,7 +3458,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .by_dir
-            .get_mut(Path::new("root"))
+            .get_mut(&BreadcrumbListingKey::Dir(PathBuf::from("root")))
             .unwrap()
             .state
         else {
@@ -2881,7 +3490,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .by_dir
-            .get_mut(&child)
+            .get_mut(&BreadcrumbListingKey::Dir(child.clone()))
             .unwrap()
             .state
         else {
@@ -2926,11 +3535,12 @@ mod tests {
     fn breadcrumb_menus_hidden_with_pointer_move_preserve_fresh_background_wheel() {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
-        for kind in ["candidate", "overflow", "history"] {
+        for kind in ["candidate", "overflow", "history", "drives"] {
             for fresh_wheel in [false, true] {
                 let mut h = wheel_close_fixture(kind);
                 let opener = match kind {
                     "candidate" => "子の場所: root",
+                    "drives" => "ドライブ",
                     "overflow" => "…",
                     _ => "入力履歴",
                 };
@@ -3061,7 +3671,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .by_dir
-            .get_mut(&child)
+            .get_mut(&BreadcrumbListingKey::Dir(child.clone()))
             .unwrap()
             .state
         else {
@@ -3213,6 +3823,7 @@ mod tests {
             for (id, owned) in [
                 (children_popup_id(Path::new("root")), true),
                 (overflow_popup_id(), true),
+                (drives_popup_id(), true),
                 (
                     crate::ui_history_field::breadcrumb_popup_id(egui::Id::unique(
                         "folder_address_input",
@@ -3440,7 +4051,9 @@ mod tests {
         open_menu(&mut h);
         assert!(h.query_by_label("child000").is_some());
         assert!(matches!(
-            h.state().listings.as_ref().unwrap().by_dir[Path::new("root")].state,
+            h.state().listings.as_ref().unwrap().by_dir
+                [&BreadcrumbListingKey::Dir(PathBuf::from("root"))]
+                .state,
             BreadcrumbListingState::Ready(_)
         ));
         assert_eq!(h.state().calls_on_ui, 0);
@@ -3457,7 +4070,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .by_dir
-            .get_mut(Path::new("root"))
+            .get_mut(&BreadcrumbListingKey::Dir(PathBuf::from("root")))
             .unwrap()
             .state = BreadcrumbListingState::Pending {
             cancel: Arc::new(AtomicBool::new(false)),
@@ -3562,20 +4175,28 @@ mod tests {
             };
             let path = PathBuf::from("root").join(&name);
             let listings = h.state_mut().listings.as_mut().unwrap();
-            let BreadcrumbListingState::Ready(root) =
-                &mut listings.by_dir.get_mut(Path::new("root")).unwrap().state
+            let BreadcrumbListingState::Ready(root) = &mut listings
+                .by_dir
+                .get_mut(&BreadcrumbListingKey::Dir(PathBuf::from("root")))
+                .unwrap()
+                .state
             else {
                 panic!("ready fixture");
             };
             let previous_path = root.entries[0].path.clone();
             root.entries[0].name = name.clone();
             root.entries[0].path = path.clone();
-            let mut child = listings.by_dir.remove(&previous_path).unwrap();
+            let mut child = listings
+                .by_dir
+                .remove(&BreadcrumbListingKey::Dir(previous_path.clone()))
+                .unwrap();
             let BreadcrumbListingState::Ready(ready) = &mut child.state else {
                 panic!("ready child fixture");
             };
             ready.entries[0].path = path.join("leaf.zip");
-            listings.by_dir.insert(path.clone(), child);
+            listings
+                .by_dir
+                .insert(BreadcrumbListingKey::Dir(path.clone()), child);
             open_menu(&mut h);
             let row = path_row(&h, &path);
             let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
@@ -3630,7 +4251,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .by_dir
-            .get_mut(Path::new("root"))
+            .get_mut(&BreadcrumbListingKey::Dir(PathBuf::from("root")))
             .unwrap()
             .state
         else {
@@ -3669,8 +4290,11 @@ mod tests {
         let parent = PathBuf::from("root").join("child000");
         let path = parent.join("nested folder");
         let listings = h.state_mut().listings.as_mut().unwrap();
-        let BreadcrumbListingState::Ready(ready) =
-            &mut listings.by_dir.get_mut(&parent).unwrap().state
+        let BreadcrumbListingState::Ready(ready) = &mut listings
+            .by_dir
+            .get_mut(&BreadcrumbListingKey::Dir(parent.clone()))
+            .unwrap()
+            .state
         else {
             panic!("ready fixture");
         };
@@ -3680,7 +4304,7 @@ mod tests {
             has_submenu: true,
         }];
         listings.by_dir.insert(
-            path.clone(),
+            BreadcrumbListingKey::Dir(path.clone()),
             BreadcrumbListing {
                 seen_frame: 0,
                 state: BreadcrumbListingState::Ready(ReadyListing {
@@ -3899,7 +4523,7 @@ mod tests {
         let listings = h.state_mut().listings.as_mut().unwrap();
         for entry in &entries {
             listings.by_dir.insert(
-                entry.path.clone(),
+                BreadcrumbListingKey::Dir(entry.path.clone()),
                 BreadcrumbListing {
                     seen_frame: 0,
                     state: BreadcrumbListingState::Ready(ReadyListing {
@@ -3913,7 +4537,11 @@ mod tests {
                 },
             );
         }
-        listings.by_dir.get_mut(&parent).unwrap().state = BreadcrumbListingState::Pending {
+        listings
+            .by_dir
+            .get_mut(&BreadcrumbListingKey::Dir(parent.clone()))
+            .unwrap()
+            .state = BreadcrumbListingState::Pending {
             cancel: Arc::new(AtomicBool::new(false)),
             rx,
         };
@@ -4767,7 +5395,7 @@ mod tests {
                     .as_mut()
                     .unwrap()
                     .by_dir
-                    .get_mut(Path::new("root"))
+                    .get_mut(&BreadcrumbListingKey::Dir(PathBuf::from("root")))
                     .unwrap()
                     .state
                 else {
@@ -5002,6 +5630,18 @@ mod tests {
                     |root_ui| {
                         egui::CentralPanel::default().show(root_ui, |ui| {
                             let width = minimum_width(ui, last_is_real_folder) + extra_width;
+                            let previous_minimum = text_cell_width(ui, "…")
+                                + CURRENT_MIN_WIDTH
+                                + if last_is_real_folder {
+                                    ARROW_CELL_WIDTH
+                                } else {
+                                    0.0
+                                }
+                                + INPUT_MIN_WIDTH;
+                            assert_eq!(
+                                minimum_width(ui, last_is_real_folder) - previous_minimum,
+                                ARROW_CELL_WIDTH
+                            );
                             ui.set_width(width);
                             let bar = ui.available_rect_before_wrap();
                             let parts: Vec<_> = (0..8)
@@ -5062,7 +5702,7 @@ mod tests {
         let live_cancel = Arc::new(AtomicBool::new(false));
         let mut active = BreadcrumbListings::new(&FolderTreeOptions::default(), false);
         active.by_dir.insert(
-            PathBuf::from("stale"),
+            BreadcrumbListingKey::Dir(PathBuf::from("stale")),
             BreadcrumbListing {
                 seen_frame: 8,
                 state: BreadcrumbListingState::Pending {
@@ -5072,7 +5712,7 @@ mod tests {
             },
         );
         active.by_dir.insert(
-            PathBuf::from("live"),
+            BreadcrumbListingKey::Dir(PathBuf::from("live")),
             BreadcrumbListing {
                 seen_frame: 9,
                 state: BreadcrumbListingState::Pending {

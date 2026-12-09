@@ -1244,6 +1244,44 @@ fn folder_address_breadcrumb_menu_light() {
 }
 
 #[test]
+fn folder_address_breadcrumb_drives_light() {
+    snapshot_with_theme_options(
+        "folder_address_breadcrumb_drives_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        mimageviewer::settings::TextContrast::Standard,
+        egui::vec2(800.0, 400.0),
+        Some(8),
+        |ui| {
+            ui.ctx().global_style_mut(|style| style.animation_time = 0.0);
+            mimageviewer::draw_address_breadcrumb_drives_snapshot_fixture(ui);
+        },
+        |harness| {
+            harness.event(egui::Event::PointerGone);
+            harness.run_steps(3);
+            assert_breadcrumb_history_suffix(harness);
+            for label in ["ドライブ", "C:", "D:"] {
+                assert!(
+                    harness
+                        .ctx
+                        .content_rect()
+                        .contains_rect(harness.get_by_label(label).rect())
+                );
+            }
+            assert_eq!(harness.get_all_by_label("E:").count(), 2);
+            assert_eq!(
+                harness
+                    .get_all_by_label("E:")
+                    .filter(|node| node.accesskit_node().toggled()
+                        == Some(egui::accesskit::Toggled::True))
+                    .count(),
+                1
+            );
+            assert!(harness.query_by_label("読み込み中…").is_none());
+        },
+    );
+}
+
+#[test]
 fn folder_address_breadcrumb_submenu_light() {
     breadcrumb_menu_snapshot("folder_address_breadcrumb_submenu_light", true);
 }

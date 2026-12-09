@@ -33409,17 +33409,17 @@ impl App {
             .extension()
             .and_then(|e| e.to_str())
             .and_then(crate::archive_converter::ArchiveFormat::from_extension);
-        if classified_kind
-            .unwrap_or_else(|| {
-                let _span = CloseNavSpan::new(CloseNavStage::PathIsFile);
-                if crate::folder_tree::navigation_path_is_file(&path) {
-                    OpenPathKind::File
-                } else {
-                    OpenPathKind::Directory
-                }
-            })
-            .is_file()
-            && let Some(format) = format
+        if let Some(format) = format
+            && classified_kind
+                .unwrap_or_else(|| {
+                    let _span = CloseNavSpan::new(CloseNavStage::PathIsFile);
+                    if crate::folder_tree::navigation_path_is_file(&path) {
+                        OpenPathKind::File
+                    } else {
+                        OpenPathKind::Directory
+                    }
+                })
+                .is_file()
         {
             if self.settings.archive_file_handling_ignores_convertible() {
                 self.pending_auto_fs_open = false;
