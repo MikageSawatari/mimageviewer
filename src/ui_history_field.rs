@@ -861,18 +861,18 @@ pub(crate) fn show_singleline(
         .filter(|_| clear_visible)
     {
         ctx.data_mut(|data| data.insert_temp(clear_rect_id, rect));
-        let response = ui
-            .push_id(id.with("clear_input"), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-                    ui.add_enabled(
-                        clear_enabled,
-                        egui::Button::new("×").frame(false).min_size(rect.size()),
-                    )
-                })
-                .inner
-            })
-            .inner;
+        // TextEdit's suffix already owns this space. A normal push_id scope
+        // starts at the parent's next item and adds an unmeasured item gap.
+        let mut clear_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(id.with("clear_input"))
+                .max_rect(rect),
+        );
+        clear_ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+        let response = clear_ui.add_enabled(
+            clear_enabled,
+            egui::Button::new("×").frame(false).min_size(rect.size()),
+        );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, clear_enabled, "入力を消す")
         });
@@ -1347,6 +1347,51 @@ mod tests {
             },
         ]);
         h.step();
+    }
+
+    #[test]
+    fn search_clear_suffix_does_not_allocate_an_extra_parent_item_gap() {
+        for history in [false, true] {
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(400.0, 100.0))
+                .build_ui_state(
+                    move |ui, (clear, field, occupied): &mut (bool, egui::Rect, egui::Rect)| {
+                        ui.horizontal(|ui| {
+                            let output = ui.add_enabled_ui(true, |ui| {
+                                show_singleline(
+                                    ui,
+                                    &mut "下書き".to_owned(),
+                                    None,
+                                    field_id(),
+                                    &[],
+                                    HistoryFieldOptions {
+                                        visible: history,
+                                        clear_input: *clear,
+                                        ..Default::default()
+                                    },
+                                    |edit| edit.desired_width(220.0).hint_text("検索欄"),
+                                )
+                            });
+                            *field = output.inner.text.response.rect;
+                            *occupied = output.response.rect;
+                            ui.label("後続");
+                        });
+                    },
+                    (false, egui::Rect::NOTHING, egui::Rect::NOTHING),
+                );
+            h.run();
+            let baseline = (h.state().1, h.state().2);
+            h.state_mut().0 = true;
+            h.run();
+            assert_eq!((h.state().1, h.state().2), baseline, "history={history}");
+            assert!((h.state().2.right() - h.state().1.right()).abs() <= 0.5);
+            assert!(
+                h.state()
+                    .1
+                    .contains_rect(h.get_by_label("入力を消す").rect())
+            );
+        }
     }
 
     #[test]

@@ -791,3 +791,6 @@ S/F/T の欄内 × と「閉じる」は headless の要素 / 矩形 / フォー
 `src/app/tests/everything_select_1691.rs`、`src/app/tests/typing/search.rs`、`src/global_search_ui.rs`、`src/ui_history_field.rs` の試験部分に限定した。
 今回実行した直接の rustfmt (7 ファイル)、`git diff --check` は成功、UI glyph 検査は危険文字 0 件で成功。
 cargo・試験実行・製品起動・コミットは行わず、修正後の成否は設計担当の runner に引き継ぐ。
+
+- 2026-12-10 固定欄の狭幅: 欄内 × は suffix が既に幅を所有しているのに、外側の `push_id` が親の次項目にも間隔を確保していた。親の幅を占有しない child で描き、外側ボタンを実描画と同じ Body で測定し、操作群を確保した残りの入力幅へ収める。
+- 非空の 4 欄・「未適用」「検索」「解除」の窓 / セクション内収容を 1120 / 720 / 360 / 240 pt で検査するよう既存回帰を強化し、suffix の有無で親の占有幅が変わらない回帰を追加。cargo / 試験実行・PNG 更新は未実施。

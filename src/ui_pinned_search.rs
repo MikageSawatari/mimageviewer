@@ -141,8 +141,9 @@ pub fn draw_pinned_search(
         PinnedSearchState::Running => "検索中",
         _ => "",
     };
+    // egui's default ButtonStyle uses Body for the actual button atoms.
     let button_width =
-        |text| text_width(text, egui::TextStyle::Button) + ui.spacing().button_padding.x * 2.0;
+        |text| text_width(text, egui::TextStyle::Body) + ui.spacing().button_padding.x * 2.0;
     let controls = text_width(kind.label(), egui::TextStyle::Body)
         + gap
         + button_width("解除")

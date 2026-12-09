@@ -666,7 +666,8 @@ mod production_tests {
     };
     #[test]
     fn section1409_production_toolbar_keeps_folder_and_four_fields_inside_rows() {
-        for width in [1120.0, 720.0, 360.0] {
+        use egui_kittest::kittest::Queryable;
+        for width in [1120.0, 720.0, 360.0, 240.0] {
             let mut app = super::super::setup_app_for_test();
             app.settings.show_toolbar_folder_tree_button = false;
             app.settings.show_toolbar_effetune = false;
@@ -684,6 +685,22 @@ mod production_tests {
             app.settings.show_toolbar_search_local = true;
             app.settings.show_toolbar_search_metadata = true;
             app.settings.show_toolbar_search_everything = true;
+            // Exercise nonempty suffixes, an Edited status and Everything's
+            // submit button, as in the narrow toolbar snapshot.
+            app.favsearch.query = "写真集".into();
+            app.search_query = "旅行".into();
+            app.global_search.metadata_draft = "青空".into();
+            app.global_search.everything_draft = "ext:jpg".into();
+            app.global_search.active = true;
+            app.global_search.done = true;
+            app.global_search.accepted = SearchAccepted::Metadata {
+                applied: Some(crate::global_search_ui::MetadataAppliedSpec {
+                    query: "曇り".into(),
+                    filters: app.global_search.filters.clone(),
+                }),
+            };
+            app.items_are_global_search_view = true;
+            assert_eq!(app.pinned_search_state(Kind::Metadata), State::Edited);
             let app = Rc::new(RefCell::new(app));
             let render = app.clone();
             let fonts = Cell::new(false);
@@ -721,6 +738,33 @@ mod production_tests {
                     }
                 });
             harness.run();
+            let bounds = harness.ctx.content_rect().expand(0.5);
+            let app = app.borrow();
+            // The geometry contract also applies to the released × label.
+            let close_label = if harness.query_all_by_label("解除").next().is_some() {
+                "解除"
+            } else {
+                "×"
+            };
+            assert_eq!(
+                harness.get_all_by_label(close_label).count(),
+                Kind::ALL.len()
+            );
+            assert_eq!(harness.get_all_by_label("未適用").count(), 1);
+            assert_eq!(harness.get_all_by_label("検索").count(), 1);
+            for label in [close_label, "未適用", "検索"] {
+                for node in harness.get_all_by_label(label) {
+                    let rect = node.rect();
+                    assert!(bounds.contains_rect(rect), "{width} {label} {rect:?}");
+                    assert!(
+                        app.toolbar_section_anchors.iter().any(|(id, section)| {
+                            Kind::ALL.iter().any(|kind| kind.section() == *id)
+                                && section.expand(0.5).contains_rect(rect)
+                        }),
+                        "{width} {label} outside its search section: {rect:?}"
+                    );
+                }
+            }
         }
     }
     #[test]
