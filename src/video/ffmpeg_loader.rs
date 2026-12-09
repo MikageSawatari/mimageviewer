@@ -25,7 +25,7 @@
 //! `Copy-Item vendor/ffmpeg/bin/*.dll target/release/` で同じ配置を再現する。
 //!
 //! 製品では exe ロード時、debug では最初の呼び出し時に Windows ローダが DLL を解決する。
-//! FFmpeg のモジュールが必要な処理は `ensure_modules_loaded` を通り、debug でも6本の解決を保証する。
+//! FFmpeg のモジュールが必要な処理は `ensure_modules_loaded` を通り、debug でも6本の読み込みを保証する。
 //! 本モジュールはその保証に加えて「DLL が exe と同じ場所にあるか」を確認してログに出す。
 //! debug のテストでは DLL が exe の隣ではなく PATH 上の `target/debug/` にあってもよく、
 //! 標準の DLL 検索順は変えない。
@@ -41,33 +41,26 @@ const REQUIRED_DLLS: &[&str] = &[
     "swresample-5.dll",
 ];
 
-#[cfg(miv_debug_delay_load)]
-unsafe extern "system" {
-    // MSVC delayimp.h: HRESULT WINAPI __HrLoadAllImportsForDll(LPCSTR szDll).
-    fn __HrLoadAllImportsForDll(sz_dll: *const std::ffi::c_char) -> i32;
-}
-
 /// Ok を返した後は、製品・debug のどちらでも FFmpeg 6 DLL がプロセスに読み込まれている。
 ///
-/// debug は既存の delay helper で全 import を解決し、成功・失敗を一度だけ保持する。
+/// debug は標準検索順の LoadLibraryW で読み込み、DLL 欠落を SEH ではなく Err として返す。
+/// 成功・失敗は一度だけ保持し、後続の delay helper も同名の読み込み済みモジュールを使う。
 /// 製品では Windows ローダが解決済みなので何もしない。
 pub(crate) fn ensure_modules_loaded() -> Result<(), String> {
     #[cfg(miv_debug_delay_load)]
     {
+        use windows::Win32::System::LibraryLoader::LoadLibraryW;
+        use windows::core::PCWSTR;
+
         static RESOLVED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
         RESOLVED
             .get_or_init(|| {
                 for name in REQUIRED_DLLS {
-                    let name_c = std::ffi::CString::new(*name).expect("static DLL name has no NUL");
-                    // SAFETY: name_c is a live NUL-terminated DLL name. delayimp.lib owns
-                    // resolution and binding, using the executable's delay import table.
-                    let result = unsafe { __HrLoadAllImportsForDll(name_c.as_ptr()) };
-                    if result < 0 {
-                        return Err(format!(
-                            "cannot resolve FFmpeg DLL {name}: HRESULT 0x{:08X}",
-                            result as u32
-                        ));
-                    }
+                    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+                    // SAFETY: wide is a live NUL-terminated DLL name; use the standard search order.
+                    let _module = unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) }
+                        .map_err(|error| format!("cannot load FFmpeg DLL {name}: {error}"))?;
+                    // FreeLibrary は呼ばず、参照をプロセス終了まで保持する。
                 }
                 Ok(())
             })
@@ -83,7 +76,7 @@ pub(crate) fn ensure_modules_loaded() -> Result<(), String> {
 ///
 /// 製品では Windows ローダが exe ロード時点で DLL を解決済み
 /// (DLL が見つからなければ exe ロード自体に失敗してこの関数は呼ばれない)。debug では
-/// `ensure_modules_loaded` で6本を解決し、失敗は Err として返す。その後に配置をログへ出す。
+/// `ensure_modules_loaded` で6本を読み込み、失敗は Err として返す。その後に配置をログへ出す。
 pub fn init() -> Result<PathBuf, String> {
     ensure_modules_loaded()?;
     let exe_dir = std::env::current_exe()
@@ -115,7 +108,7 @@ mod tests {
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::core::PCWSTR;
 
-        super::ensure_modules_loaded().expect("resolve all FFmpeg delay imports");
+        super::ensure_modules_loaded().expect("load all FFmpeg modules");
         super::ensure_modules_loaded().expect("repeated resolution must succeed");
         for name in super::REQUIRED_DLLS {
             let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();

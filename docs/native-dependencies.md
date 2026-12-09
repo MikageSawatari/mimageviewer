@@ -352,7 +352,8 @@ debug では DLL の export から短形式 `.lib` を `OUT_DIR` 内に生成し
 挙動は変えない。debug では最初の呼び出し時に標準検索順で DLL を探すため、テスト用 DLL は
 引き続き `setup-test-dlls.ps1` で `target/debug/` (Cargo / nextest が PATH に加える場所) に置く。
 FFmpeg のモジュールが読み込み済みである必要がある処理は `ffmpeg_loader::ensure_modules_loaded` を通す。
-debug では delay helper で6本の全 import を一度だけ解決し、`init()` と fingerprint の入口でもこの保証を使う。
+debug では標準検索順の `LoadLibraryW` で6本を読み込み、DLL 欠落を遅延ロードの SEH ではなく Err として返す。
+成功・失敗を一度だけ保持し、`init()` と fingerprint の入口でもこの保証を使う。参照はプロセス終了まで保持する。
 設計と計測は [test-speed-report.md](test-speed-report.md) を参照。
 
 そこで **launcher が core・remote service・EPUB converter・MCP adapter・music-video editor・browser native host・FFmpeg DLL・VC runtime・mIV Sound bundle を内包する構成**で「単体 exe 配布」を実現している:
