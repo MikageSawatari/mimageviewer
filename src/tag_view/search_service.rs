@@ -2,6 +2,50 @@
 use super::*;
 use std::sync::{Condvar, Mutex};
 
+#[derive(Default)]
+pub(super) struct SearchMetrics {
+    pub(super) index_built: bool,
+    pub(super) build_ms: f64,
+    pub(super) match_ms: f64,
+    pub(super) classify_ms: f64,
+    sidecars_ms: f64,
+    prepare_ms: f64,
+}
+
+impl SearchMetrics {
+    pub(super) fn start() -> Option<std::time::Instant> {
+        crate::perf::is_enabled().then(std::time::Instant::now)
+    }
+
+    pub(super) fn elapsed(start: Option<std::time::Instant>) -> f64 {
+        start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0)
+    }
+
+    fn ready(&self, worker_start: Option<std::time::Instant>) {
+        if !crate::perf::is_enabled() {
+            return;
+        }
+        crate::perf::event(
+            "tag_view",
+            "search_ready",
+            None,
+            0,
+            &[
+                (
+                    "index",
+                    serde_json::json!(if self.index_built { "built" } else { "reused" }),
+                ),
+                ("build_ms", serde_json::json!(self.build_ms)),
+                ("match_ms", serde_json::json!(self.match_ms)),
+                ("classify_ms", serde_json::json!(self.classify_ms)),
+                ("sidecars_ms", serde_json::json!(self.sidecars_ms)),
+                ("prepare_ms", serde_json::json!(self.prepare_ms)),
+                ("worker_ms", serde_json::json!(Self::elapsed(worker_start))),
+            ],
+        );
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SearchStage {
     Build,
@@ -118,6 +162,7 @@ impl TagViewSearchService {
         settings: crate::settings::Settings,
         context: Option<Arc<crate::auto_tags::AutoTagReadContext>>,
     ) -> Result<TagViewPending, String> {
+        let submitted_at = std::time::Instant::now();
         let mut waiting = self
             .shared
             .waiting
@@ -143,10 +188,14 @@ impl TagViewSearchService {
             reply,
         });
         self.shared.wake.notify_one();
-        Ok(TagViewPending { cancel, rx })
+        Ok(TagViewPending {
+            cancel,
+            rx,
+            submitted_at,
+        })
     }
 
-    pub(crate) fn shutdown(&self) {
+    pub(super) fn shutdown(&self) {
         self.shared.shutdown();
     }
 
@@ -162,13 +211,17 @@ impl TagViewSearchService {
             .is_none_or(|worker| worker.is_finished())
     }
 
-    /// Test isolation barrier: returns only after SQLite and the index are dropped.
+    /// Test isolation barrier. Return success so the owner can join every reader
+    /// before reporting an unexpected worker panic as a test failure.
     #[cfg(test)]
-    pub(crate) fn shutdown_and_join(&mut self) {
-        self.shutdown();
+    pub(super) fn join_for_test(&mut self) -> bool {
         if let Some(worker) = self.worker.take() {
-            worker.join().expect("tag view worker panicked");
+            if worker.join().is_err() {
+                crate::logger::log("tag view worker panicked during test teardown");
+                return false;
+            }
         }
+        true
     }
 
     /// Lets an App test wait for a retired, detached worker before TempDir drop.
@@ -215,6 +268,15 @@ impl TagViewSearchService {
             }
         }))
     }
+
+    #[cfg(test)]
+    pub(crate) fn panic_for_test() -> Self {
+        Self::with_probe(Arc::new(|stage, _| {
+            if stage == SearchStage::Prepare {
+                panic!("injected tag view worker panic");
+            }
+        }))
+    }
 }
 
 impl Drop for TagViewSearchService {
@@ -240,6 +302,8 @@ fn worker_loop(shared: Arc<Shared>) {
             }
             waiting.take().expect("woken tag view request")
         };
+        let worker_start = SearchMetrics::start();
+        let mut metrics = SearchMetrics::default();
         if request.cancel.load(Ordering::Relaxed) {
             continue;
         }
@@ -269,10 +333,14 @@ fn worker_loop(shared: Arc<Shared>) {
                 &stopped,
                 &|| shared.stopped(SearchStage::Build, None),
                 request.context.as_deref(),
+                &mut metrics,
             )?;
-            finish_result(result, &request.settings, &stopped)
+            finish_result(result, &request.settings, &stopped, &mut metrics)
         })();
         if !shared.shutdown.load(Ordering::Relaxed) && !request.cancel.load(Ordering::Relaxed) {
+            if result.is_ok() {
+                metrics.ready(worker_start);
+            }
             let _ = request.reply.send(result);
         }
     }
@@ -282,7 +350,9 @@ fn finish_result(
     mut result: TagViewResult,
     settings: &crate::settings::Settings,
     stopped: &dyn Fn(SearchStage) -> bool,
+    metrics: &mut SearchMetrics,
 ) -> Result<PreparedTagViewResult, String> {
+    let sidecars_start = SearchMetrics::start();
     check_search_stopped(&|| stopped(SearchStage::Sidecars))?;
     let mut media_paths = Vec::new();
     for entry in &result.entries {
@@ -312,32 +382,41 @@ fn finish_result(
         ));
     }
     result.video_thumb_overrides = sidecars.by_video_path;
-    PreparedTagViewResult::prepare_while(result, settings, &|| stopped(SearchStage::Prepare))
+    metrics.sidecars_ms = SearchMetrics::elapsed(sidecars_start);
+    let prepare_start = SearchMetrics::start();
+    let result =
+        PreparedTagViewResult::prepare_while(result, settings, &|| stopped(SearchStage::Prepare));
+    metrics.prepare_ms = SearchMetrics::elapsed(prepare_start);
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ops::{Deref, DerefMut};
+    use std::ops::Deref;
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
     // Always close the connection before the test's TempDir, including assertions.
-    struct TestService(TagViewSearchService);
+    struct TestService(TagViewSearchOwner);
+    impl TestService {
+        fn new(service: TagViewSearchService) -> Self {
+            Self(TagViewSearchOwner::for_test(Ok(service)))
+        }
+
+        fn shutdown_and_join(&mut self) {
+            self.0.shutdown_all();
+        }
+    }
     impl Deref for TestService {
         type Target = TagViewSearchService;
         fn deref(&self) -> &Self::Target {
-            &self.0
-        }
-    }
-    impl DerefMut for TestService {
-        fn deref_mut(&mut self) -> &mut Self::Target {
-            &mut self.0
+            self.0.service_for_test().unwrap()
         }
     }
     impl Drop for TestService {
         fn drop(&mut self) {
-            self.0.shutdown_and_join();
+            self.0.shutdown_all();
         }
     }
 
@@ -346,6 +425,32 @@ mod tests {
             Default::default(),
             Arc::new(crate::tag_dictionary::TagDictionary::bundled(0)),
         ))
+    }
+
+    #[test]
+    fn tag_search_1034_search_metrics_report_built_then_reused_index() {
+        let temp = tempfile::tempdir().unwrap();
+        fixture(temp.path(), false);
+        let db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+        let context = context();
+        let mut cache = crate::auto_tags::AutoTagIndexCache::default();
+        for expected_built in [true, false] {
+            let mut metrics = SearchMetrics::default();
+            let result = run_tag_view_search_indexed_at_stages(
+                &db,
+                &mut cache,
+                "blue_sky",
+                TagViewKindFilter::All,
+                &Default::default(),
+                &|_| false,
+                &|| false,
+                Some(&context),
+                &mut metrics,
+            )
+            .unwrap();
+            assert_eq!(metrics.index_built, expected_built);
+            assert_eq!(result.entries.len(), 1);
+        }
     }
 
     fn fixture(dir: &Path, many_rows: bool) {
@@ -440,7 +545,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         fixture(temp.path(), false);
         let (probe, entered, gate) = blocking_probe(SearchStage::Build, 2);
-        let mut service = TestService(TagViewSearchService::with_probe(probe));
+        let mut service = TestService::new(TagViewSearchService::with_probe(probe));
         let active = submit(&service, temp.path(), "b");
         entered.recv_timeout(Duration::from_secs(10)).unwrap();
         active.cancel();
@@ -493,7 +598,7 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             fixture(temp.path(), stage == SearchStage::Build);
             let (probe, entered, _) = blocking_probe(stage, occurrence);
-            let mut service = TestService(TagViewSearchService::with_probe(probe));
+            let mut service = TestService::new(TagViewSearchService::with_probe(probe));
             let pending = submit(&service, temp.path(), "blue_sky");
             entered
                 .recv_timeout(Duration::from_secs(15))
@@ -519,7 +624,7 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             fixture(temp.path(), false);
             let (probe, entered, _) = blocking_probe(stage, 2);
-            let service = TestService(TagViewSearchService::with_probe(probe));
+            let service = TestService::new(TagViewSearchService::with_probe(probe));
             let pending = submit(&service, temp.path(), "blue_sky");
             entered.recv_timeout(Duration::from_secs(10)).unwrap();
             pending.cancel();
@@ -548,7 +653,7 @@ mod tests {
         let second = temp.path().join("second");
         fixture(&first, false);
         fixture(&second, false);
-        let service = TestService(TagViewSearchService::new().unwrap());
+        let service = TestService::new(TagViewSearchService::new().unwrap());
         assert_eq!(
             receive(&submit(&service, &first, "blue_sky"))
                 .rows

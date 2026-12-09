@@ -2,12 +2,13 @@
 //!
 //! MIV_1034_DB=<checkpointed, new-format tags.db copy>
 //! MIV_1034_OUT=<JSONL file, appended> MIV_1034_LABEL=before|after
+//! MIV_1034_SCAN_FIRST=ordered|unordered (default: ordered)
 //! cargo nextest run -p mimageviewer --lib --cargo-profile dev-runtime
 //!   --run-ignored only --no-capture
 //!   -E 'test(=tag_view::bench_1022::bench_1034::tag_index_1034_build)'
 //!
 //! Three runs in one process; fresh connections/index/cache each run.
-//! Each run: terms_load, scan4_ordered, scan4_unordered, scan15_decode, then
+//! Each run: terms_load, the two scan4 phases (SCAN_FIRST first), scan15_decode, then
 //! popular_tag_counts, visible_index_build, get_or_build_first/reused.
 //! Cold filesystem-cache conditions are prepared externally; no cache flushing.
 //! Connection open, dictionary parse, statistics and JSON output are not timed.
@@ -257,6 +258,7 @@ fn index_stats(index: &VisibleAutoTagIndex) -> serde_json::Value {
 fn record(
     out: &mut File,
     label: &str,
+    scan_first: &str,
     phase: &str,
     run: usize,
     mut measurement: serde_json::Value,
@@ -264,6 +266,7 @@ fn record(
 ) {
     let fields = measurement.as_object_mut().unwrap();
     fields.insert("label".into(), label.into());
+    fields.insert("scan_first".into(), scan_first.into());
     fields.insert("phase".into(), phase.into());
     fields.insert("run".into(), run.into());
     for key in ["rows", "terms_bytes", "elements"] {
@@ -284,6 +287,17 @@ fn tag_index_1034_build() {
     uri.set_query(Some("mode=ro&immutable=1"));
     let label = std::env::var("MIV_1034_LABEL").expect("set MIV_1034_LABEL");
     assert!(!label.is_empty(), "MIV_1034_LABEL must not be empty");
+    let scan_first = std::env::var("MIV_1034_SCAN_FIRST").unwrap_or_else(|_| "ordered".into());
+    let mut scans = [
+        ("scan4_ordered", SCAN4_ORDERED),
+        ("scan4_unordered", SCAN4_UNORDERED),
+        ("scan15_decode", SCAN15_DECODE),
+    ];
+    match scan_first.as_str() {
+        "ordered" => {}
+        "unordered" => scans.swap(0, 1),
+        other => panic!("MIV_1034_SCAN_FIRST={other}; expected ordered or unordered"),
+    }
     let mut out = open_output(&env_path("MIV_1034_OUT"), &db);
 
     for run in 1..=3 {
@@ -306,6 +320,7 @@ fn tag_index_1034_build() {
             record(
                 &mut out,
                 &label,
+                &scan_first,
                 "terms_load",
                 run,
                 measurement,
@@ -313,11 +328,7 @@ fn tag_index_1034_build() {
             );
         }
 
-        for (phase, sql) in [
-            ("scan4_ordered", SCAN4_ORDERED),
-            ("scan4_unordered", SCAN4_UNORDERED),
-            ("scan15_decode", SCAN15_DECODE),
-        ] {
+        for (phase, sql) in scans {
             let mut conn = open_readonly(&uri);
             let measurement = Measurement::start(&meter);
             let tx = conn.transaction().unwrap();
@@ -333,7 +344,15 @@ fn tag_index_1034_build() {
             if run == 1 {
                 stats["query_plan"] = serde_json::json!(query_plan(&conn, sql));
             }
-            record(&mut out, &label, phase, run, measurement, &stats);
+            record(
+                &mut out,
+                &label,
+                &scan_first,
+                phase,
+                run,
+                measurement,
+                &stats,
+            );
         }
 
         {
@@ -355,6 +374,7 @@ fn tag_index_1034_build() {
             record(
                 &mut out,
                 &label,
+                &scan_first,
                 "popular_tag_counts",
                 run,
                 measurement,
@@ -372,6 +392,7 @@ fn tag_index_1034_build() {
             record(
                 &mut out,
                 &label,
+                &scan_first,
                 "visible_index_build",
                 run,
                 measurement,
@@ -391,6 +412,7 @@ fn tag_index_1034_build() {
                 record(
                     &mut out,
                     &label,
+                    &scan_first,
                     phase,
                     run,
                     measurement,

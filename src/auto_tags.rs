@@ -4,6 +4,7 @@
 //! permission, per-item exclusions, thresholds and category caps are applied
 //! before matching, counting or limiting. Hand-written tags are never read here.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
@@ -18,6 +19,10 @@ use crate::tags_db::normalize_tag_key;
 #[cfg(test)]
 #[path = "auto_tags/store_1028_tests.rs"]
 mod store_1028_tests;
+
+#[cfg(test)]
+#[path = "auto_tags/store_1034_tests.rs"]
+mod store_1034_tests;
 
 pub const AUTO_TAG_SCORE_FLOOR: f64 = 0.2;
 
@@ -511,14 +516,13 @@ impl std::fmt::Display for AutoTagIndexError {
 impl std::error::Error for AutoTagIndexError {}
 
 struct IndexedAutoItem {
-    item_key: String,
     created_at: i64,
 }
 
 struct IndexedAutoWord {
     english: String,
     japanese: Option<String>,
-    items: Vec<usize>,
+    items: Vec<u32>,
 }
 
 /// Worker-owned, immutable visible automatic layer for one SQLite snapshot and
@@ -529,6 +533,8 @@ pub struct VisibleAutoTagIndex {
     /// preserve the read API's empty outer result, even for nonempty requests.
     allowed: bool,
     items: Vec<IndexedAutoItem>,
+    item_keys: String,
+    item_key_starts: Vec<u32>,
     words: Vec<IndexedAutoWord>,
     popular: Vec<AutoTagCount>,
 }
@@ -545,7 +551,7 @@ impl VisibleAutoTagIndex {
             return Ok(Self::default());
         }
         check_index_stop(&stop)?;
-        let _span = ReadSpan::new("visible_index_build", context.settings_version);
+        let mut span = ReadSpan::new("visible_index_build", context.settings_version);
         // Direct callers and the cache share the same coherent read snapshot.
         let snapshot = conn
             .is_autocommit()
@@ -556,51 +562,117 @@ impl VisibleAutoTagIndex {
             allowed: true,
             ..Self::default()
         };
-        let mut word_ids = HashMap::<String, usize>::new();
+        let measuring = crate::perf::is_enabled();
+        let terms_start = measuring.then(Instant::now);
+        let vocabulary = TermTable::load(conn, context)?;
+        let terms_ms = terms_start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0);
+        let hidden_start = measuring.then(Instant::now);
+        let hidden = load_hidden(conn, None, &mut || check_index_stop(&stop))?;
+        let hidden_ms = hidden_start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0);
+        let mut word_ids = HashMap::<String, u32>::new();
         let mut counts = Vec::<AutoTagCount>::new();
-        visit_filtered(
-            conn,
-            None,
-            context,
-            || check_index_stop(&stop),
-            |item| {
-                let item_id = index.items.len();
-                let created_at = item.record.created_at;
-                index.items.push(IndexedAutoItem {
-                    item_key: item.item_key,
-                    created_at,
-                });
-                for tag in item.tags {
-                    let word_id = *word_ids.entry(tag.tag.clone()).or_insert_with(|| {
-                        let id = index.words.len();
-                        index.words.push(IndexedAutoWord {
-                            english: normalize_tag_key(&tag.tag),
-                            japanese: context
-                                .dictionary
-                                .japanese_name(&tag.tag)
-                                .map(normalize_tag_key),
-                            items: Vec::new(),
-                        });
-                        counts.push(AutoTagCount {
-                            tag: tag.tag,
-                            category: tag.category,
-                            count: 0,
-                            last_created_at: created_at,
-                        });
-                        id
-                    });
-                    index.words[word_id].items.push(item_id);
-                    let count = &mut counts[word_id];
+        let mut statement = conn.prepare(
+            "SELECT item_key,score_floor,created_at,terms FROM auto_tag_items ORDER BY item_key",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut step_ms = 0.0;
+        let mut visited = 0;
+        loop {
+            let step_start = measuring.then(Instant::now);
+            let row = rows.next()?;
+            if let Some(start) = step_start {
+                step_ms += start.elapsed().as_secs_f64() * 1000.0;
+            }
+            let Some(row) = row else { break };
+            check_index_stop(&stop)?;
+            let item_id =
+                checked_index_len(index.items.len(), 1, "too many automatic tag items")? - 1;
+            let item_key = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            let end = checked_index_len(
+                index.item_keys.len(),
+                item_key.len(),
+                "automatic tag item keys exceed u32",
+            )?;
+            index.item_key_starts.push(index.item_keys.len() as u32);
+            index.item_keys.push_str(item_key);
+            debug_assert_eq!(index.item_keys.len(), end as usize);
+            let created_at = row.get(2)?;
+            index.items.push(IndexedAutoItem { created_at });
+            visit_visible_terms(
+                conn,
+                row.get_ref(3)?.as_blob().map_err(rusqlite::Error::from)?,
+                Some(&vocabulary),
+                hidden_for_item(&hidden, item_key),
+                row.get(1)?,
+                context,
+                &mut visited,
+                &mut || check_index_stop(&stop),
+                |_, entry, _| {
+                    let word_id = match entry.word_id.get() {
+                        Some(id) => id,
+                        None => {
+                            let next = checked_index_len(
+                                index.words.len(),
+                                1,
+                                "too many automatic tag words",
+                            )? - 1;
+                            let id = *word_ids.entry(entry.term.tag.clone()).or_insert_with(|| {
+                                index.words.push(IndexedAutoWord {
+                                    english: normalize_tag_key(&entry.term.tag),
+                                    japanese: context
+                                        .dictionary
+                                        .japanese_name(&entry.term.tag)
+                                        .map(normalize_tag_key),
+                                    items: Vec::new(),
+                                });
+                                counts.push(AutoTagCount {
+                                    tag: entry.term.tag.clone(),
+                                    category: entry.term.category,
+                                    count: 0,
+                                    last_created_at: created_at,
+                                });
+                                next
+                            });
+                            entry.word_id.set(Some(id));
+                            id
+                        }
+                    };
+                    index.words[word_id as usize].items.push(item_id);
+                    let count = &mut counts[word_id as usize];
                     count.count += 1;
                     count.last_created_at = count.last_created_at.max(created_at);
-                }
-                Ok(())
-            },
-        )?;
+                    Ok::<_, AutoTagIndexError>(())
+                },
+            )?;
+        }
+        for word in &mut index.words {
+            word.items.shrink_to_fit();
+        }
+        index.item_keys.shrink_to_fit();
+        index.item_key_starts.shrink_to_fit();
         check_index_stop(&stop)?;
         counts.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
         check_index_stop(&stop)?;
         index.popular = counts;
+        if measuring {
+            span.extras = vec![
+                ("items", index.items.len().into()),
+                (
+                    "visible_terms",
+                    index
+                        .words
+                        .iter()
+                        .map(|word| word.items.len())
+                        .sum::<usize>()
+                        .into(),
+                ),
+                ("words", index.words.len().into()),
+                ("estimated_heap_bytes", index.estimated_heap_bytes().into()),
+                ("terms_ms", terms_ms.into()),
+                ("hidden_ms", hidden_ms.into()),
+                ("step_ms", step_ms.into()),
+            ];
+        }
         Ok(index)
     }
 
@@ -642,7 +714,7 @@ impl VisibleAutoTagIndex {
                                 check_index_stop(&stop)?;
                             }
                             visited += 1;
-                            matched[item_id] = true;
+                            matched[item_id as usize] = true;
                         }
                     }
                 }
@@ -654,7 +726,7 @@ impl VisibleAutoTagIndex {
                 }
                 if matched[item_id] {
                     items.push(AutoTagTermMatch {
-                        item_key: item.item_key.clone(),
+                        item_key: self.item_key(item_id).to_owned(),
                         created_at: item.created_at,
                     });
                 }
@@ -670,9 +742,18 @@ impl VisibleAutoTagIndex {
     }
 }
 
-#[cfg(test)]
 impl VisibleAutoTagIndex {
+    fn item_key(&self, id: usize) -> &str {
+        let start = self.item_key_starts[id] as usize;
+        let end = self
+            .item_key_starts
+            .get(id + 1)
+            .map_or(self.item_keys.len(), |&n| n as usize);
+        &self.item_keys[start..end]
+    }
+
     /// Counts for the §1.1034 benchmark, without cloning postings or names.
+    #[cfg(test)]
     pub(crate) fn benchmark_counts(&self) -> (usize, usize, usize) {
         (
             self.items.len(),
@@ -691,11 +772,8 @@ impl VisibleAutoTagIndex {
         }
 
         vec_bytes(&self.items)
-            + self
-                .items
-                .iter()
-                .map(|item| item.item_key.capacity())
-                .sum::<usize>()
+            + self.item_keys.capacity()
+            + vec_bytes(&self.item_key_starts)
             + vec_bytes(&self.words)
             + self
                 .words
@@ -752,8 +830,19 @@ impl AutoTagIndexCache {
         context: &AutoTagReadContext,
         stop: impl Fn() -> bool,
     ) -> Result<&VisibleAutoTagIndex, AutoTagIndexError> {
+        self.get_or_build_with_status(conn, context, stop)
+            .map(|(index, _)| index)
+    }
+
+    /// Return whether this call built a replacement, for worker instrumentation.
+    pub fn get_or_build_with_status(
+        &mut self,
+        conn: &Connection,
+        context: &AutoTagReadContext,
+        stop: impl Fn() -> bool,
+    ) -> Result<(&VisibleAutoTagIndex, bool), AutoTagIndexError> {
         if !context.policy.allowed() {
-            return Ok(&self.denied);
+            return Ok((&self.denied, false));
         }
         check_index_stop(&stop)?;
         if conn.is_autocommit() {
@@ -782,11 +871,14 @@ impl AutoTagIndexCache {
                 index,
             });
         }
-        Ok(&self
-            .cached
-            .as_ref()
-            .expect("built or validated above")
-            .index)
+        Ok((
+            &self
+                .cached
+                .as_ref()
+                .expect("built or validated above")
+                .index,
+            !valid,
+        ))
     }
 }
 
@@ -1060,7 +1152,7 @@ fn minimum_threshold(context: &AutoTagReadContext, score_floor: f64) -> f64 {
 /// The single visibility/cap boundary shared by full records and the compact
 /// index. Rows arrive in descending score, then ascending English-tag order.
 fn accept_visible_tag(
-    tag: &str,
+    dictionary_hidden: bool,
     category: AutoTagCategory,
     score: f64,
     hidden: Option<i64>,
@@ -1070,7 +1162,7 @@ fn accept_visible_tag(
 ) -> bool {
     let floor = score_floor.max(AUTO_TAG_SCORE_FLOOR);
     if hidden.is_some()
-        || context.dictionary.is_hidden_by_user(tag)
+        || dictionary_hidden
         || !score.is_finite()
         || score < context.policy.thresholds.for_category(category).max(floor)
         || used[category.index()] >= context.policy.caps.for_category(category)
@@ -1120,26 +1212,12 @@ fn visit_filtered<E: From<rusqlite::Error>>(
         .map(|keys| format!(" WHERE item_key IN ({})", vec!["?"; keys.len()].join(",")))
         .unwrap_or_default();
     let vocabulary = if keys.is_none() {
-        Some(crate::auto_tag_store::load_terms(conn, "main")?)
+        Some(TermTable::load(conn, context)?)
     } else {
         None
     };
-    let mut hidden = HashMap::<String, HashMap<String, i64>>::new();
-    let mut statement = conn.prepare(&format!(
-        "SELECT item_key,tag,hidden_at FROM auto_tag_hidden{key_clause}"
-    ))?;
-    let mut rows = statement.query(params_from_iter(keys.unwrap_or(&[]).iter()))?;
+    let hidden = load_hidden(conn, keys, &mut check)?;
     let mut visited = 0usize;
-    while let Some(row) = rows.next()? {
-        if visited % 4096 == 0 {
-            check()?;
-        }
-        visited += 1;
-        hidden
-            .entry(row.get(0)?)
-            .or_default()
-            .insert(row.get(1)?, row.get(2)?);
-    }
     let mut statement = conn.prepare(&format!(
         "SELECT item_key,run_id,model_id,vocab_version,score_floor,mtime,size,cover_ref,rotation,created_at,
                 rating_general,rating_sensitive,rating_questionable,rating_explicit,terms
@@ -1172,52 +1250,199 @@ fn visit_filtered<E: From<rusqlite::Error>>(
             hidden_tags: Vec::new(),
         };
         let blob: Vec<u8> = row.get(14)?;
-        let entries = crate::auto_tag_store::decode(&blob)?;
-        let exclusions = hidden.get(&item.item_key);
-        let minimum = minimum_threshold(context, item.record.score_floor);
-        let mut used = [0usize; 3];
-        for (position, &(id, score)) in entries.iter().enumerate() {
-            if visited % 4096 == 0 {
-                check()?;
-            }
-            visited += 1;
-            // Validate every ID even past a cutoff: corrupt storage remains an
-            // error for the whole read, never a partially successful display.
-            if keys.is_some()
-                && ((score.is_finite() && score < minimum)
-                    || caps_filled(used, context.policy.caps))
-            {
-                crate::auto_tag_store::validate_ids(conn, "main", &entries[position..])?;
-                break;
-            }
-            let term = if let Some(vocabulary) = &vocabulary {
-                vocabulary
-                    .get(&id)
-                    .cloned()
-                    .ok_or_else(|| crate::auto_tag_store::missing_term(id))?
-            } else {
-                crate::auto_tag_store::read_term(conn, "main", id)?
-            };
-            let hidden_at = exclusions.and_then(|hidden| hidden.get(&term.tag)).copied();
-            if accept_visible_tag(
-                &term.tag,
-                term.category,
-                score,
-                hidden_at,
-                item.record.score_floor,
-                context,
-                &mut used,
-            ) {
+        visit_visible_terms(
+            conn,
+            &blob,
+            vocabulary.as_ref(),
+            hidden_for_item(&hidden, &item.item_key),
+            item.record.score_floor,
+            context,
+            &mut visited,
+            &mut check,
+            |_, entry, score| {
                 item.tags.push(AutoTag {
-                    tag: term.tag,
-                    category: term.category,
+                    tag: entry.term.tag.clone(),
+                    category: entry.term.category,
                     score,
                 });
-            }
-        }
+                Ok(())
+            },
+        )?;
         emit(item)?;
     }
     Ok(())
+}
+
+/// Prepared once per vocabulary entry; only build assigns a word number.
+struct PreparedTerm {
+    term: crate::auto_tag_store::Term,
+    dictionary_hidden: bool,
+    word_id: Cell<Option<u32>>,
+}
+
+impl PreparedTerm {
+    fn new(term: crate::auto_tag_store::Term, context: &AutoTagReadContext) -> Self {
+        Self {
+            dictionary_hidden: context.dictionary.is_hidden_by_user(&term.tag),
+            term,
+            word_id: Cell::new(None),
+        }
+    }
+}
+
+/// Sparse IDs must not make the dense allocation proportional to the ID range.
+enum TermTable {
+    Dense(Vec<Option<PreparedTerm>>),
+    Sparse(HashMap<u32, PreparedTerm>),
+}
+
+impl TermTable {
+    fn load(conn: &Connection, context: &AutoTagReadContext) -> rusqlite::Result<Self> {
+        let terms = crate::auto_tag_store::load_terms(conn, "main")?;
+        let max_id = terms.keys().copied().max().unwrap_or(0) as usize;
+        let cutoff = terms.len().saturating_mul(4).saturating_add(65_536);
+        if max_id > cutoff {
+            Ok(Self::Sparse(
+                terms
+                    .into_iter()
+                    .map(|(id, term)| (id, PreparedTerm::new(term, context)))
+                    .collect(),
+            ))
+        } else {
+            let mut table: Vec<_> = (0..=max_id).map(|_| None).collect();
+            for (id, term) in terms {
+                table[id as usize] = Some(PreparedTerm::new(term, context));
+            }
+            Ok(Self::Dense(table))
+        }
+    }
+
+    fn get(&self, id: u32) -> Option<&PreparedTerm> {
+        match self {
+            Self::Dense(table) => table.get(id as usize).and_then(Option::as_ref),
+            Self::Sparse(table) => table.get(&id),
+        }
+    }
+}
+
+type HiddenTags = HashMap<String, HashMap<String, i64>>;
+
+fn load_hidden<E: From<rusqlite::Error>>(
+    conn: &Connection,
+    keys: Option<&[String]>,
+    check: &mut impl FnMut() -> Result<(), E>,
+) -> Result<HiddenTags, E> {
+    let key_clause = keys
+        .map(|keys| format!(" WHERE item_key IN ({})", vec!["?"; keys.len()].join(",")))
+        .unwrap_or_default();
+    let mut hidden = HiddenTags::new();
+    let mut statement = conn.prepare(&format!(
+        "SELECT item_key,tag,hidden_at FROM auto_tag_hidden{key_clause}"
+    ))?;
+    let mut rows = statement.query(params_from_iter(keys.unwrap_or(&[]).iter()))?;
+    let mut visited = 0usize;
+    while let Some(row) = rows.next()? {
+        if visited % 4096 == 0 {
+            check()?;
+        }
+        visited += 1;
+        hidden
+            .entry(row.get(0)?)
+            .or_default()
+            .insert(row.get(1)?, row.get(2)?);
+    }
+    Ok(hidden)
+}
+
+fn hidden_for_item<'a>(hidden: &'a HiddenTags, item_key: &str) -> Option<&'a HashMap<String, i64>> {
+    if hidden.is_empty() {
+        None
+    } else {
+        hidden.get(item_key)
+    }
+}
+
+/// The sole element traversal for full reads, requested keys and index builds.
+/// Cutoffs skip visibility work, but never the storage validity contract.
+#[allow(clippy::too_many_arguments)]
+fn visit_visible_terms<E: From<rusqlite::Error>>(
+    conn: &Connection,
+    blob: &[u8],
+    vocabulary: Option<&TermTable>,
+    exclusions: Option<&HashMap<String, i64>>,
+    score_floor: f64,
+    context: &AutoTagReadContext,
+    visited: &mut usize,
+    check: &mut impl FnMut() -> Result<(), E>,
+    mut emit: impl FnMut(u32, &PreparedTerm, f64) -> Result<(), E>,
+) -> Result<(), E> {
+    let minimum = minimum_threshold(context, score_floor);
+    let mut used = [0usize; 3];
+    let mut cutoff = false;
+    let mut entries = crate::auto_tag_store::borrow_entries(blob)?;
+    while let Some((id, score)) = entries.next() {
+        if *visited % 4096 == 0 {
+            check()?;
+        }
+        *visited += 1;
+        cutoff = cutoff
+            || (score.is_finite() && score < minimum)
+            || caps_filled(used, context.policy.caps);
+        if cutoff {
+            if let Some(table) = vocabulary {
+                if table.get(id).is_none() {
+                    return Err(crate::auto_tag_store::missing_term(id).into());
+                }
+            } else {
+                let rest: Vec<_> = std::iter::once((id, score)).chain(entries).collect();
+                crate::auto_tag_store::validate_ids(conn, "main", &rest)?;
+                break;
+            }
+            continue;
+        }
+        let owned;
+        let entry = if let Some(table) = vocabulary {
+            table
+                .get(id)
+                .ok_or_else(|| crate::auto_tag_store::missing_term(id))?
+        } else {
+            owned = PreparedTerm::new(crate::auto_tag_store::read_term(conn, "main", id)?, context);
+            &owned
+        };
+        let hidden_at = exclusions
+            .and_then(|hidden| hidden.get(&entry.term.tag))
+            .copied();
+        if accept_visible_tag(
+            entry.dictionary_hidden,
+            entry.term.category,
+            score,
+            hidden_at,
+            score_floor,
+            context,
+            &mut used,
+        ) {
+            emit(id, entry, score)?;
+        }
+    }
+    Ok(())
+}
+
+fn checked_index_len(current: usize, additional: usize, message: &str) -> rusqlite::Result<u32> {
+    current
+        .checked_add(additional)
+        .and_then(|len| u32::try_from(len).ok())
+        .ok_or_else(|| index_capacity_error(message))
+}
+
+fn index_capacity_error(message: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        0,
+        rusqlite::types::Type::Integer,
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            message.to_owned(),
+        )),
+    )
 }
 
 fn caps_filled(used: [usize; 3], caps: AutoTagCaps) -> bool {
@@ -1250,6 +1475,7 @@ struct ReadSpan {
     kind: &'static str,
     version: u64,
     start: Instant,
+    extras: Vec<(&'static str, serde_json::Value)>,
 }
 
 impl ReadSpan {
@@ -1258,19 +1484,19 @@ impl ReadSpan {
             kind,
             version,
             start: Instant::now(),
+            extras: Vec::new(),
         }
     }
 }
 
 impl Drop for ReadSpan {
     fn drop(&mut self) {
-        crate::perf::event(
-            "auto_tags",
-            self.kind,
-            None,
-            self.version,
-            &[("ms", (self.start.elapsed().as_secs_f64() * 1000.0).into())],
-        );
+        if !crate::perf::is_enabled() {
+            return;
+        }
+        self.extras
+            .push(("ms", (self.start.elapsed().as_secs_f64() * 1000.0).into()));
+        crate::perf::event("auto_tags", self.kind, None, self.version, &self.extras);
     }
 }
 

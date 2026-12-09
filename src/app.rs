@@ -18469,7 +18469,7 @@ pub struct App {
     /// 非同期実行中のタグビュー検索 (Ctrl+T)。
     pub(crate) tag_view_pending: Option<crate::tag_view::TagViewPending>,
     /// App が所有する単一の検索 worker。起動失敗も保持して自動再試行しない。
-    tag_view_search_service: Option<Box<Result<crate::tag_view::TagViewSearchService, String>>>,
+    tag_view_search_service: Box<crate::tag_view::TagViewSearchOwner>,
     /// フルスクリーン画像の AI/EXIF/XMP メタデータを非同期読み込み中。
     /// `open_fullscreen` で spawn、`poll_metadata_load` で受信してキャッシュに投入。
     /// 旧 JPEG 全体読みで UI が 100ms 級にブロックしていた問題を解消する。
@@ -20955,13 +20955,7 @@ impl Drop for App {
         if let Some(pending) = self.tag_view_pending.take() {
             pending.cancel();
         }
-        if let Some(Ok(service)) = self.tag_view_search_service.as_deref_mut() {
-            service.shutdown();
-            // AppTestEnv must retain its data-dir override and TempDir until the
-            // worker has released its captured database connection.
-            #[cfg(test)]
-            service.shutdown_and_join();
-        }
+        self.tag_view_search_service.shutdown_all();
         self.container_rating_state = Default::default();
         self.agent_permission_saver.take();
         self.retire_depth_export_for_exit();
@@ -22385,7 +22379,7 @@ impl App {
             favsearch_pending: None,
             favsearch_subfolder_restore: None,
             tag_view_pending: None,
-            tag_view_search_service: None,
+            tag_view_search_service: Default::default(),
             metadata_pending: None,
             tag_prewarm_pending: None,
             tag_prewarm_queued: std::collections::HashSet::new(),
@@ -37721,28 +37715,13 @@ impl App {
         let kind_filter = self.tag_view.kind_filter;
         let settings = self.settings.thumbnail_source_discovery_snapshot();
         let auto_context = self.auto_tag_read_context().map(Arc::new);
-        if self
-            .tag_view_search_service
-            .as_deref()
-            .is_some_and(|service| {
-                service
-                    .as_ref()
-                    .is_ok_and(|service| service.shutdown_requested() || service.is_finished())
-            })
-        {
-            // Import's wait may have been cancelled before the old reader exited.
-            // Retire its handle without joining; this request gets a fresh owner.
-            self.tag_view_search_service = None;
-        }
-        let service = self.tag_view_search_service.get_or_insert_with(|| {
-            Box::new(
-                crate::tag_view::TagViewSearchService::new().map_err(|error| error.to_string()),
-            )
-        });
-        let submitted = match service.as_mut() {
-            Ok(service) => service.submit(data_dir, query, kind_filter, settings, auto_context),
-            Err(error) => Err(error.clone()),
-        };
+        let submitted = self.tag_view_search_service.submit(
+            data_dir,
+            query,
+            kind_filter,
+            settings,
+            auto_context,
+        );
         match submitted {
             Ok(pending) => self.tag_view_pending = Some(pending),
             Err(error) => self.reject_tag_view_service_failure(&error),
@@ -37835,11 +37814,27 @@ impl App {
         };
         match pending.try_recv() {
             Ok(Ok(result)) => {
+                let submitted_at = pending.submitted_at();
                 self.tag_view_pending = None;
                 if result.query == self.tag_view.last_executed
                     && result.kind_filter == self.tag_view.last_executed_kind_filter
                 {
                     self.apply_prepared_tag_view_result(result);
+                    if crate::perf::is_enabled()
+                        && self.tag_view.execution_status
+                            == crate::tag_view::TagViewExecutionStatus::Adopted
+                    {
+                        crate::perf::event(
+                            "tag_view",
+                            "search_adopted",
+                            None,
+                            0,
+                            &[(
+                                "ms",
+                                serde_json::json!(submitted_at.elapsed().as_secs_f64() * 1000.0),
+                            )],
+                        );
+                    }
                 } else {
                     self.tag_view.execution_status =
                         crate::tag_view::TagViewExecutionStatus::Retired;
@@ -37853,6 +37848,7 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.tag_view_pending = None;
+                self.tag_view_search_service.request_disconnected();
                 self.reject_tag_view_service_failure("current request disconnected");
             }
         }
@@ -54233,19 +54229,15 @@ impl App {
         if !release_tag_db_for_import {
             return Ok(busy);
         }
-        if let Some(Ok(service)) = self.tag_view_search_service.as_deref() {
-            if let Some(pending) = self.tag_view_pending.take() {
-                pending.cancel();
-                self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
-            }
-            service.shutdown();
-            // The reader owns its connection through every search stage. Poll
-            // actual thread completion before proceeding to the tag writer;
-            // shutdown publication alone does not prove the DB is closed.
-            if !service.is_finished() {
-                return Ok(true);
-            }
-            self.tag_view_search_service = None;
+        let had_pending = self.tag_view_pending.is_some();
+        let search_busy = self
+            .tag_view_search_service
+            .retire_for_import(&mut self.tag_view_pending);
+        if had_pending {
+            self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
+        }
+        if search_busy {
+            return Ok(true);
         }
         if busy {
             return Ok(true);

@@ -71,6 +71,8 @@ normal でも、単発の検索 1.3〜1.7 s に対し、同じ連続入力は最
 
 ### 3.1 タグビュー検索を 1 本の常駐 worker にする (取消と同時実行の問題を構造で消す)
 
+持ち主の型・import 退役の保持・異常終了後に再作成しない現行規則は [§1.1034 段 C §5](tag-index-prebuild-1034-plan.md#5-段-c-検索-service-の持ち主をまとめる-11026-の-12) を参照 (以下は §1.1022 当時の記録)。
+
 - App が `TagViewSearchService` を 1 つ持つ (最初の検索で起動、App の破棄で終わる)。`execute_tag_view` は今と同じく前の
   `TagViewPending` を取り消し、新しい要求を service へ送る。
 - 要求は**差し替え可能な 1 件の枠** (`Mutex<Option<Request>> + Condvar`) に置く。新しい要求は未処理の要求を置き換え、

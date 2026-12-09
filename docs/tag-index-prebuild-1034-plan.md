@@ -445,3 +445,47 @@ TagViewSearchOwner
   区間の中と対照の両方に `enqueue`→`ready` の標本がある回だけを成立とした。
 - 2026-12-09 設計の独立レビュー 4 回目 (同じ session、基準 49209e0e0): **ACCEPT**。3 回目の P2 は閉じ、新たな穴は無し。
 - 2026-12-09 agy (Gemini 4 Neon high、読み取り専用、統括経由、基準 3d9a0ce0a) の高速化の案を設計担当がコードと DB で照合した。事実: 1-1 (語の一覧の表・辞書の判定の前計算)、1-2 (4 列の専用の読み取り・借用の BLOB。ただし今の列は 11 ではなく 15 列で、使わないのが 11 列)、1-4 (外した語の表が空なら照会しない・キーを 1 本に)、計測の抜け (冷えた/温まった・内訳・EXPLAIN・検索の段ごと・ページキャッシュ) → §3.1・§3.2・§4.6・§7 に採用。一部誤り: 1-3 (外部の並べ替えは起きず、キー順と rowid 順はほぼ揃っている) → 今は採らず計測で判断。誤り: 2-2 (開いた時点の組み立ては今の動作) → §4.1.1。2-1 は状態が増えるので採らない。CSR (1-4 の後半) は採らない。
+
+### 11.1 段 A・段 C の実装 (2026-12-10、Codex、検証待ち)
+
+- 段 A: `src/auto_tag_store.rs` の借用 codec を `decode` と共有し、`src/auto_tags.rs` に
+  dense/sparse の `TermTable`、可視要素の共通走査、4 列の索引専用読み取り、`u32` postings と連結キーを実装。
+  既存読み取り API の形と 15 列の SQL、人気の最初の区分、transaction/data_version の更新条件は維持する。
+  `visible_index_build` に件数・保持 heap 推計・`terms_ms`/`hidden_ms`/`step_ms` を追加。
+  perf 無効時は追加の行ごとの計時と推計を行わない。
+- 段 C: `src/tag_view/search_owner.rs` の `TagViewSearchOwner` に現役・失敗・import 退役を集約し、
+  `src/app.rs` の検索投入・切断・import 静止・Drop を接続。`src/tag_view/search_service.rs` と
+  `src/tag_view.rs` に `search_ready`/`search_adopted` の計装を追加。
+  `src/app/tests.rs` と service 単体試験、`src/tag_view/bench_1022.rs` の終了処理を持ち主の終了経路に合わせた。
+  段 B の要求・鍵・待機・事前組み立ては実装していない。
+- 計測試験: `src/tag_view/bench_1022/bench_1034.rs` に `MIV_1034_SCAN_FIRST`
+  (`ordered` 既定 / `unordered`) と各行の `scan_first` を追加。冷えた状態の準備は引き続きプロセス外で行う。
+  heap 推計は新しい保持形式でも「Vec 容量 × 要素サイズ + 文字列の確保容量」の規則を維持する。
+- 段 A の追加試験 (`src/auto_tags/store_1034_tests.rs`):
+  `tag_index_1034_cutoff_keeps_exact_minimum_and_nonfinite_order`、
+  `tag_index_1034_cutoff_keeps_exact_category_caps_and_tie_order`、
+  `tag_index_1034_same_english_name_counts_and_first_category_are_preserved`、
+  `tag_index_1034_dense_sparse_boundary_hidden_empty_and_present_are_equivalent`、
+  `tag_index_1034_missing_id_after_threshold_or_caps_cutoff_remains_error`、
+  `tag_index_1034_cache_reports_build_then_reuse_and_old_api_remains_compatible`、
+  `tag_index_1034_borrowed_codec_preserves_bits_and_rejects_partial_entries`、
+  `tag_index_1034_u32_item_count_and_key_byte_boundaries_are_checked`、
+  `tag_index_1034_concatenated_keys_keep_empty_and_utf8_boundaries`。
+- 段 C の追加試験 (`src/app/tests.rs`):
+  `tag_search_1034_cancelled_import_keeps_old_reader_until_next_import_finishes`、
+  `tag_search_1034_worker_panic_is_not_restarted_after_poll_or_unobserved_import`、
+  `tag_search_1034_app_drop_joins_retired_and_current_readers`。
+  `src/tag_view/search_service.rs` に
+  `tag_search_1034_search_metrics_report_built_then_reused_index` も追加。
+  旧 `tag_search_1022_search_replaces_shutdown_service_before_and_after_worker_exit` は、import による意図的終了の後の
+  再作成を調べる前者へ置換。手放した worker を次の import が待つことも検査する。
+  `tag_search_1022_import_stops_search_service_before_tag_writer_and_next_search_recreates_it` は保持する。
+  テストの終了処理は全 worker を join してから、予期しない panic を試験失敗として検出する。
+  既に assertion の巻き戻し中の場合だけ二重 panic を避ける。
+- 判断: 古い実装指示の `Box<str>` ではなく、後続の指示と §3.2 に従って連結キーにした。
+  App の低頻度 owner をポインタ 1 個分に保つ既存試験に従い、App の field は `Box<TagViewSearchOwner>` とする。
+  panic の unwind では receiver の切断が DB 解放より先に起こり得るが、既存の import は
+  journal mode 切替失敗時にログと明示エラーで安全に停止する。まれな失敗の既定方針に従い、
+  製品の `Failed` に追加の保持・回復機構は足さない。panic 試験は completion の切断を待ってから一時領域を捨てる。
+- 利用者の指定により cargo (build/check/test/fmt/clippy)・アプリ起動・実測・コミットは未実施。
+  コンパイル・試験結果・段 A の変更後の性能は未確認。設計担当の共有実行枠で検証する。

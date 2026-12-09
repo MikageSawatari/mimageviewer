@@ -57,20 +57,24 @@ pub(crate) fn ensure_schema(conn: &Connection, schema: &str) -> rusqlite::Result
 }
 
 pub(crate) fn decode(blob: &[u8]) -> rusqlite::Result<Vec<(u32, f64)>> {
+    Ok(borrow_entries(blob)?.collect())
+}
+
+/// Borrow SQLite's BLOB for the duration of its row; never allocate per entry.
+pub(crate) fn borrow_entries(
+    blob: &[u8],
+) -> rusqlite::Result<impl ExactSizeIterator<Item = (u32, f64)> + Clone + '_> {
     if blob.len() % 12 != 0 {
         return Err(invalid(
             "automatic tag terms length is not a multiple of 12",
         ));
     }
-    Ok(blob
-        .chunks_exact(12)
-        .map(|chunk| {
-            (
-                u32::from_le_bytes(chunk[..4].try_into().expect("four-byte ID")),
-                f64::from_le_bytes(chunk[4..].try_into().expect("eight-byte score")),
-            )
-        })
-        .collect())
+    Ok(blob.chunks_exact(12).map(|chunk| {
+        (
+            u32::from_le_bytes(chunk[..4].try_into().expect("four-byte ID")),
+            f64::from_le_bytes(chunk[4..].try_into().expect("eight-byte score")),
+        )
+    }))
 }
 
 pub(crate) fn encode_entries(entries: impl IntoIterator<Item = (u32, f64)>) -> Vec<u8> {
