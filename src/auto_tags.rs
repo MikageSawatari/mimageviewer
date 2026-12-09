@@ -670,6 +670,51 @@ impl VisibleAutoTagIndex {
     }
 }
 
+#[cfg(test)]
+impl VisibleAutoTagIndex {
+    /// Counts for the §1.1034 benchmark, without cloning postings or names.
+    pub(crate) fn benchmark_counts(&self) -> (usize, usize, usize) {
+        (
+            self.items.len(),
+            self.words.iter().map(|word| word.items.len()).sum(),
+            self.words.len(),
+        )
+    }
+
+    /// Retained heap allocations only: Vec capacity times element size, plus
+    /// each owned string's allocation. Excludes the inline index, allocator
+    /// bookkeeping, temporary build maps, SQLite and the shared dictionary.
+    /// Keep this accounting rule when the storage representation changes in A.
+    pub(crate) fn estimated_heap_bytes(&self) -> usize {
+        fn vec_bytes<T>(values: &Vec<T>) -> usize {
+            values.capacity() * std::mem::size_of::<T>()
+        }
+
+        vec_bytes(&self.items)
+            + self
+                .items
+                .iter()
+                .map(|item| item.item_key.capacity())
+                .sum::<usize>()
+            + vec_bytes(&self.words)
+            + self
+                .words
+                .iter()
+                .map(|word| {
+                    word.english.capacity()
+                        + word.japanese.as_ref().map_or(0, String::capacity)
+                        + vec_bytes(&word.items)
+                })
+                .sum::<usize>()
+            + vec_bytes(&self.popular)
+            + self
+                .popular
+                .iter()
+                .map(|count| count.tag.capacity())
+                .sum::<usize>()
+    }
+}
+
 fn check_index_stop(stop: &impl Fn() -> bool) -> Result<(), AutoTagIndexError> {
     if stop() {
         Err(AutoTagIndexError::Stopped)
