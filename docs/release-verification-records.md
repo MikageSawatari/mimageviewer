@@ -26,6 +26,8 @@
 - **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-09 20:45 完了): 単体exe・setup.exe・portable の exe は `signtool verify /pa` 成功。portable の各 PE も build-dist が署名と検証を実施、PE 依存の閉包 (vcrt-pe: portable 36 PE・installer 1 PE) と app icon の検査も通過。ProductVersion 5.17.0。SHA-256: `mimageviewer.exe` `52b137e8ab84bf73eefcf26bcf9b6b2efd237e63dd04e4c7312bf288f015fada` (651,047,000 bytes)、`mImageViewer_setup.exe` `f5dd099e403a5839b0de844840f65f3be049bade8dde476e0abcfafd3f80a98a` (286,489,544)、`mImageViewer_portable_v5.17.0.zip` `57d30ac705690cb1c805e2e413e8f2649886619cc536ad73a37b36c49af1354e` (340,576,866)、`mImageViewer_installer_v5.17.0.zip` `16f4954c1cfacdbe2f4cea69ed91c5b776cbfbef82ef375d3cdb2b62cb56fba2` (286,059,065)。
 - **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
 - **確認**: 利用者がインストーラ版で確認 (2026-12-09 夜、利用者の言葉: 「確認しました」)。§1.1032 の実機の確認はこれが初めて。
+- **公開** (2026-12-09 夜): タグ `v5.17.0` = `4dfb77ff0` (`a233557a2` に検証記録の文書だけを足したもの)。`git push origin v5.17.0 master:main` (pre-push の検査通過)。GitHub Release を latest で作成、本文は CHANGELOG の節、4 点の digest は上の SHA-256 と一致、`releases/latest/download/` の 3 点は 200。mikage.to は `deploy-site.ps1 -Apply` で 8 ファイル (サーバ側の SHA-256 一致、反映後の差分 0)、`verify-site.py` は 431 件中 430 件 OK (`.htaccess` の 403 のみ)。Bash から dry run を流すと日本語名の素材 15 件が new と出るが、文字コードの見え方の違いで、PowerShell からは出ない。
+- **Microsoft Store**: 今回は出さない。
 
 ## v5.16.0 (2026-12-09)
 
