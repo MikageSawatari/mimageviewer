@@ -3,6 +3,9 @@
 use crate::app::App;
 use eframe::egui;
 
+const X_POST_INVITATION: &str = "使ってみた感想や便利な使い方を、ハッシュタグ #mImageViewer を付けて X に投稿してもらえると嬉しいです。";
+const X_HASHTAG_URL: &str = "https://x.com/hashtag/mImageViewer";
+
 const EGUI_LICENSE_MIT: &str = include_str!("../../vendor/egui-wgpu/LICENSE-MIT");
 const EGUI_LICENSE_APACHE: &str = include_str!("../../vendor/egui-wgpu/LICENSE-APACHE");
 const PDFIUM_LICENSE: &str = include_str!("../../PDFIUM-LICENSE.txt");
@@ -199,6 +202,9 @@ impl App {
                     ui.label(format!("v{}", env!("CARGO_PKG_VERSION")));
                     ui.add_space(8.0);
                     ui.label("© 2025 Mikage Sawatari");
+                    ui.add_space(8.0);
+                    ui.add(egui::Label::new(X_POST_INVITATION).wrap());
+                    ui.hyperlink_to("#mImageViewer の投稿を見る", X_HASHTAG_URL);
                 });
 
                 ui.add_space(12.0);
@@ -490,6 +496,15 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn x_post_invitation_and_hashtag_url_match_approved_values() {
+        assert_eq!(
+            super::X_POST_INVITATION,
+            "使ってみた感想や便利な使い方を、ハッシュタグ #mImageViewer を付けて X に投稿してもらえると嬉しいです。"
+        );
+        assert_eq!(super::X_HASHTAG_URL, "https://x.com/hashtag/mImageViewer");
+    }
+
     mod gpu_tests {
         #[test]
         fn auto_tag_model_credits_snapshot_light_and_dark() {
