@@ -376,6 +376,171 @@ fn ai_colorize_prefetch_plain_window_matches_producer_and_upscale() {
 }
 
 #[test]
+fn ai_colorize_prefetch_spread_animation_off_matches_on_units_and_shared_rows() {
+    let _adapter = DirectMlAvailable::new();
+    let ctx = egui::Context::default();
+    for mode in [
+        crate::settings::SpreadMode::Ltr,
+        crate::settings::SpreadMode::Rtl,
+    ] {
+        let mut app = crate::app::paged_prefetch_tests::pdf_book(&ctx);
+        app.spread_mode = mode;
+        app.fullscreen_idx = Some(6);
+        app.settings.ai_upscale_prefetch_forward = 3;
+        app.settings.ai_upscale_prefetch_back = 2;
+        prepare_producer(&mut app);
+        app.reconcile_sana_colorize_service(&ctx);
+        let animated = app.page_turn_prefetch_targets(6, 3, 2).unwrap();
+        assert_eq!(
+            animated.targets,
+            vec![(3, 7), (4, 8), (4, 9), (2, 4), (2, 5), (5, 10), (5, 11)]
+        );
+        app.settings.page_turn_animation_enabled = false;
+        assert!(app.page_turn_prefetch_targets(6, 3, 2).is_none());
+        let plan = app.ai_prefetch_plan(6).unwrap();
+        assert_eq!(plan.current_position, animated.current_position);
+        assert_eq!(plan.targets, animated.targets);
+        crate::ui_fullscreen::reset_native_topology_work_counts_for_test();
+        crate::ui_fullscreen::reset_nav_indices_build_count_for_test();
+        for _ in 0..16 {
+            assert_eq!(app.ai_prefetch_plan(6).unwrap().targets, plan.targets);
+        }
+        assert_eq!(
+            crate::ui_fullscreen::native_topology_work_counts_for_test(),
+            [0; 5]
+        );
+        assert_eq!(crate::ui_fullscreen::nav_indices_build_count_for_test(), 0);
+        assert_both_rows_use_plan(&mut app, 6, &plan);
+        assert_producer_uses_plan(&mut app, &ctx, 6, &plan);
+        let keep = app.compute_keep_set(6);
+        assert!(plan.targets.iter().all(|(_, idx)| keep.contains(idx)));
+        app.evict_final_pipeline_cache(6);
+        for &(_, idx) in &plan.targets {
+            assert!(app.exact_complete_final_composite_entry(idx).is_some());
+        }
+    }
+}
+
+#[test]
+fn ai_colorize_prefetch_single_page_animation_off_preserves_page_window() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::paged_prefetch_tests::pdf_book(&ctx);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    app.fullscreen_idx = Some(6);
+    app.settings.ai_upscale_prefetch_forward = 3;
+    app.settings.ai_upscale_prefetch_back = 2;
+    let expected = vec![(7, 7), (5, 5), (8, 8), (4, 4), (9, 9)];
+    assert_eq!(app.ai_prefetch_plan(6).unwrap().targets, expected);
+    app.settings.page_turn_animation_enabled = false;
+    let plan = app.ai_prefetch_plan(6).unwrap();
+    assert_eq!(plan.current_position, 6);
+    assert_eq!(plan.targets, expected);
+}
+
+#[test]
+fn ai_colorize_prefetch_split_and_continuous_keep_page_fallback() {
+    let ctx = egui::Context::default();
+    for (mode, flow) in [
+        (
+            crate::settings::SpreadMode::SplitLtr,
+            crate::settings::ReadingFlow::Paged,
+        ),
+        (
+            crate::settings::SpreadMode::Ltr,
+            crate::settings::ReadingFlow::Vertical,
+        ),
+    ] {
+        let (mut app, _) = fixture(&ctx);
+        app.spread_mode = mode;
+        app.reading_flow = flow;
+        app.fullscreen_idx = Some(1);
+        app.settings.ai_upscale_prefetch_forward = 2;
+        app.settings.ai_upscale_prefetch_back = 1;
+        assert!(app.paged_display_prefetch_targets(1, 2, 1).is_none());
+        let plan = app.ai_prefetch_plan(1).unwrap();
+        assert_eq!(plan.current_position, 1);
+        assert_eq!(plan.targets, vec![(2, 2), (0, 0), (3, 3)]);
+    }
+}
+
+#[test]
+fn ai_colorize_prefetch_animation_off_submits_two_spreads_and_retains_shared_window() {
+    let _adapter = DirectMlAvailable::new();
+    let ctx = egui::Context::default();
+    let (service, entered, resume) = gated_service_for_test();
+    let mut app = crate::app::paged_prefetch_tests::pdf_book(&ctx);
+    assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
+    app.spread_mode = crate::settings::SpreadMode::Ltr;
+    app.fullscreen_idx = Some(6);
+    app.settings.page_turn_animation_enabled = false;
+    app.settings.ai_upscale_prefetch_forward = 3;
+    app.settings.ai_upscale_prefetch_back = 2;
+    prepare_producer(&mut app);
+    let mut digests = std::collections::HashSet::new();
+    for idx in 0..app.items.len() {
+        app.adjustment_page_params
+            .get_mut(&idx)
+            .unwrap()
+            .colorize
+            .mode = ColorizeMode::AllImages;
+        // Shift ramp positions, not brightness: density normalization removes
+        // brightness offsets. Each page must retain its own key after levels.
+        let pixels = Arc::new(egui::ColorImage::new(
+            [4, 6],
+            (0..24)
+                .map(|n| egui::Color32::from_gray((((n + idx) % 24) * 10) as u8))
+                .collect(),
+        ));
+        assert!(digests.insert(SanaInput::from_edit_result(&pixels).digest));
+        let key = app.current_edit_result_key(idx);
+        app.edit_result_cache
+            .insert(key, EditResultEntry::raster(pixels, None));
+    }
+    app.reconcile_sana_colorize_service(&ctx);
+    let plan = app.ai_prefetch_plan(6).unwrap();
+    assert_eq!(app.ai_prefetch_targets(6), vec![7, 8, 9, 4, 5, 10, 11]);
+    let mut tickets = Vec::new();
+    for &(_, idx) in &plan.targets {
+        app.prefetch_final_effects(&ctx, 6, None);
+        assert_eq!(app.final_effect_pending.len(), 1);
+        let key = *app.final_effect_pending.keys().next().unwrap();
+        assert_eq!(key.edit_key.idx, idx);
+        crate::app::paged_prefetch_tests::complete_pending_composites(&mut app, &ctx);
+        let EntryAiColorize::Pending { ticket, .. } = &app.final_composite_cache[&key].ai_colorize
+        else {
+            panic!("page {idx} must have submitted a live Sana subscription");
+        };
+        tickets.push(ticket.clone());
+        assert_eq!(service.pending_count(), tickets.len());
+    }
+    entered
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("first inference gated");
+    // Source retention and final-cache cancellation must include the same AI
+    // window, although image prefetch remains at its original one-page setting.
+    app.update_prefetch_window(6);
+    app.evict_final_pipeline_cache(6);
+    assert_eq!(service.pending_count(), plan.targets.len());
+    for &(_, idx) in &plan.targets {
+        assert!(app.fs_cache.contains_key(&idx));
+        assert!(app.exact_complete_final_composite_entry(idx).is_some());
+    }
+    let indicator = app.ai_colorize_prefetch_indicator(6, &plan).unwrap();
+    assert_eq!(indicator.ahead, vec![FsPrefetchPageState::Active; 4]);
+    assert_eq!(indicator.behind, vec![FsPrefetchPageState::Active; 2]);
+    // Shutdown cancels the queue; release only the one running fake inference.
+    service.shutdown();
+    resume.send(()).unwrap();
+    for ticket in tickets {
+        assert!(matches!(
+            ticket.wait_blocking(&AtomicBool::new(false)),
+            Ok(TicketState::Cancelled(_))
+        ));
+    }
+    assert!(entered.try_recv().is_err());
+}
+
+#[test]
 fn ai_colorize_prefetch_paged_window_matches_producer_and_upscale() {
     let _adapter = DirectMlAvailable::new();
     let ctx = egui::Context::default();

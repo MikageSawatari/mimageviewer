@@ -88178,6 +88178,7 @@ impl App {
         if let Some(keep) = self.page_turn_prefetch_keep_set(current_idx) {
             keep_set = keep;
         }
+        self.extend_ai_spread_prefetch_keep_set(current_idx, &mut keep_set);
 
         // The final-cover supplement intentionally reuses page 0 far outside the last page's
         // positional prefetch window. Treat the actual presentation partner as display-critical
@@ -90267,12 +90268,29 @@ impl App {
         // Keep the distant front-cover source while it is attached to the final singleton.
         keep.extend(self.displayed_spread_partner(current_idx));
         keep.extend(self.raw_pages.demand.keys().copied());
+        self.extend_ai_spread_prefetch_keep_set(current_idx, &mut keep);
         keep
+    }
+
+    /// Retain the shared AI window even when animation's source keep policy is off.
+    /// This does not add source loads or change non-paged/split/remote lifetimes.
+    fn extend_ai_spread_prefetch_keep_set(
+        &mut self,
+        current_idx: usize,
+        keep: &mut HashSet<usize>,
+    ) {
+        if self.reading_flow.is_paged()
+            && self.spread_mode.is_spread()
+            && crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_none()
+            && !self.remote_session_blocks_local_control()
+        {
+            keep.extend(self.ai_prefetch_targets(current_idx));
+        }
     }
 
     /// Producers and both status rows share the same positioned AI window.
     pub(crate) fn ai_prefetch_plan(&mut self, current_idx: usize) -> Option<AiPrefetchPlan> {
-        let (current_position, targets) = if let Some(plan) = self.page_turn_prefetch_targets(
+        let (current_position, targets) = if let Some(plan) = self.paged_display_prefetch_targets(
             current_idx,
             self.settings.ai_upscale_prefetch_forward,
             self.settings.ai_upscale_prefetch_back,
