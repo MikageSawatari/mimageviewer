@@ -702,3 +702,20 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
   この試験は `run_startup` の失敗を検査するもので、lib.rs の診断 trace の収録結果までは検査しない。
 - cargo・製品 exe・実プロファイル・commit/push は今回も使用しない。直接 rustfmt による構文解析/整形と差分空白検査のみを行い、
   今回の修正後の実行結果とは区別する。
+
+### 11.2 検証と独立レビュー (設計担当、2026-12-09)
+
+- コンパイル (`cargo test -p mimageviewer --lib --profile dev-runtime --no-run`): 成功、追加の警告なし。
+- 関連テスト (`test(/tag_store_1028|auto_tag|auto_tags::|tags_db::|tag_search_1022|tag_view::|tag_ops::|tag_write_worker::|metadata_transfer|rename_key_migration::|metadata_cleanup::|content_identity::|remote_ipc::collections|export_reads_only_metadata_for_enumerated_items|batch_restore_database_opens|db_backup::/)`):
+  1 往復目 723 件中 2 件失敗 (どちらも試験の fixture) → 2 往復目の後 727 件成功 → 3 往復目の後 727 件成功。`miv-startup` 37 件成功。lib 全件は流していない (master への取り込みの後に統括が流す)。
+- 独立レビュー (Codex gpt-6.1-sol / xhigh / read-only、実装とは別の会話 `01a2589c`):
+  - 1 回目 (基準 `84517c56d`、ACCEPT-WITH-CHANGES): P2 進捗の窓の HWND を winit の process DPI 設定より前に作る (2 往復目の設計担当の判断の誤り)
+    → 窓を作る直前に winit と同じ順で process を PMv2 に設定 (3 往復目)。P3 変換の段の失敗が診断記録で成功になる → `startup_result`。どちらも採用。
+  - 2 回目 (基準 `a8b1532e8`): 指摘なし、**ACCEPT**。
+- 一覧の実経路の計測 (§10 の 8、`tag_store_1028_bulk_read`、メイン PC、dev-runtime、400 件単位の `read_items_bulk` を 1 万件、温まった状態で 3 回ずつ交互):
+  | DB | 旧形式 (v5.16 の読み方) | 新しい形式 | 結果の一致 |
+  | --- | --- | --- | --- |
+  | big (10 万項目・1,000 万行) | 872〜965 ms | 679〜698 ms | 1 万件の要約が完全一致 (見えるタグ 205,995) |
+  | normal (1 万項目・40 万行) | 367〜456 ms | 332〜431 ms | 完全一致 (206,079) |
+  どちらの規模でも今より遅くならなかったので、一括読み取りの読み方は替えない (§1.6・§10 の 8 の条件)。冷えたディスクの読み込みと画面の時間は含まない。
+  参考: この試験の準備 (合成 DB の複写 + 製品の変換。退避の複写・変換・VACUUM を含む) は big で 38.1 s、normal で 1.0 s。複写と変換を分けて測っていない。
