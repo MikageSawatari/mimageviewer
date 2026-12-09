@@ -922,7 +922,8 @@ Auto比率の★一覧では、同じ保存helperが `TopLevelGridView` の★�
      以前は画像として読めなかったため NUL 付きの既存キーの移行は不要で、legacy rename は
      NUL 除去自体では作らず、従来の CP932 復号差分だけを残す。
      病的な名前衝突に新しい処理は足さない。既存どおり生名の完全一致が優先し、復号名だけで
-     衝突する場合はキャッシュありで末尾 index、キーなし走査で先頭 index を決定的に選ぶ。
+     衝突する場合はキャッシュあり (バッチハンドルを含む) で末尾 index、キーなし走査で
+     先頭 index を決定的に選ぶ。
    - **v0.7.0 以降: 外側 ZIP 内の .zip エントリは再帰展開され**、
      entry_name は "chapters/ch01.zip/page01.jpg" のように親 ZIP 名を含む
      パスになる。内側 ZIP バイト列は zip_loader 内の LRU キャッシュ (256MB) に
@@ -981,6 +982,10 @@ Remote 候補の探索/解決/取得は、`open_archive_with_key` で外側の r
 reader clone だけで目次を再解析しないが、内側 bytes が残っていても目次が8書庫 LRU から退避していれば
 外側目次を一度再解析する。先頭画像名取得も共有 template 経由とし、既存の毎回の目次解析を再利用可能にする。
 ナビゲーション時の `clear_nested_cache()` はメモリ解放のために残し、更新検証の根拠にはしない。
+
+バッチハンドル (`ZipArchiveHandle::Zip`) も同じ取得結果の reader と slot key を保持し、
+全体読み・prefix 読みで復号名 index を共有する。CP932 名や末尾 NUL 名でも、各ページで
+キーなしの線形走査を繰り返さない (初回に構築し、キャッシュ内にある間は O(1) で解決する)。
 
 ### 2.2 PDF を開く (`App::load_pdf_as_folder`)
 

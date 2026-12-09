@@ -470,8 +470,8 @@ type DiskZipArchive = zip::ZipArchive<PositionedFileReader>;
 /// Request reader and the identity of its selected directory slot are one acquisition.
 /// Nested bytes and decoded-name indices must use this key, without another path stat.
 /// This does not make the directory cache's existing stat/file-open interval atomic.
-struct OpenedArchive {
-    archive: DiskZipArchive,
+pub struct OpenedArchive {
+    pub(crate) archive: DiskZipArchive,
     key: ArchiveCacheKey,
 }
 
@@ -986,6 +986,8 @@ fn has_japanese_or_fullwidth_chars(s: &str) -> bool {
 /// archive_converter の変換出力)。経路ごとに生 `entry.name()` を使うと、
 /// 直接閲覧と変換キャッシュでエントリ名がずれて per-page キーが割れる。
 pub(crate) fn decode_zip_entry_name(raw: &[u8], fallback_name: &str) -> String {
+    #[cfg(test)]
+    ZIP_NAME_DECODE_COUNT.with(|count| count.set(count.get() + 1));
     let mut decoded = if let Ok(s) = std::str::from_utf8(raw) {
         s.to_owned()
     } else {
@@ -3408,10 +3410,19 @@ fn decoded_name_index<R: Read + Seek>(
     Err(entry_not_found(entry_name))
 }
 
+#[cfg(test)]
+thread_local! {
+    // Thread-local so unrelated tests cannot contribute to a lookup's work count.
+    static ZIP_NAME_DECODE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DECODED_NAME_INDEX_BUILD_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn build_decoded_name_index_map<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     cancel: Option<&AtomicBool>,
 ) -> std::io::Result<std::collections::HashMap<String, usize>> {
+    #[cfg(test)]
+    DECODED_NAME_INDEX_BUILD_COUNT.with(|count| count.set(count.get() + 1));
     let mut map = std::collections::HashMap::with_capacity(archive.len());
     for i in 0..archive.len() {
         if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
@@ -3452,7 +3463,7 @@ fn entry_not_found(entry_name: &str) -> std::io::Error {
 /// このハンドルは**外側 ZIP のみ**を保持する。ネストパスを読む場合は
 /// `read_entry_bytes` を使い、関数側でネスト境界を解釈させること。
 pub enum ZipArchiveHandle {
-    Zip(DiskZipArchive),
+    Zip(OpenedArchive),
     Rar(PathBuf),
 }
 
@@ -3464,7 +3475,7 @@ pub fn open_archive(zip_path: &Path) -> std::io::Result<ZipArchiveHandle> {
         return Ok(ZipArchiveHandle::Rar(zip_path.to_path_buf()));
     }
     ARCHIVE_DIRECTORY_CACHE
-        .open_archive(zip_path, None)
+        .open_archive_with_key(zip_path, None)
         .map(ZipArchiveHandle::Zip)
 }
 
@@ -3475,9 +3486,15 @@ pub fn read_entry_from_archive(
     entry_name: &str,
 ) -> std::io::Result<Vec<u8>> {
     match archive {
-        ZipArchiveHandle::Zip(archive) => {
-            // ZIP バッチハンドルはパスを保持しないため index キャッシュなし。
-            read_by_name(archive, entry_name, None, None)
+        ZipArchiveHandle::Zip(opened) => {
+            // Keep the directory slot's identity across the entire batch. CP932
+            // and trailing-NUL names miss the crate's raw-name fast path.
+            read_by_name(
+                &mut opened.archive,
+                entry_name,
+                Some(opened.key.clone()),
+                None,
+            )
         }
         ZipArchiveHandle::Rar(path) => crate::rar_loader::read_entry_bytes(path, entry_name),
     }
@@ -3498,9 +3515,13 @@ pub fn read_entry_prefix_from_archive(
 ) -> std::io::Result<Vec<u8>> {
     match archive {
         // 名前解決は `read_entry_from_archive` と同じ段を通す。
-        ZipArchiveHandle::Zip(archive) => {
-            read_prefix_by_name(archive, entry_name, None, limit, None)
-        }
+        ZipArchiveHandle::Zip(opened) => read_prefix_by_name(
+            &mut opened.archive,
+            entry_name,
+            Some(opened.key.clone()),
+            limit,
+            None,
+        ),
         // RAR は部分読みの経路を持たない。全体を読んで先頭だけ使う。
         ZipArchiveHandle::Rar(path) => crate::rar_loader::read_entry_bytes(path, entry_name),
     }
@@ -3803,8 +3824,8 @@ mod tests {
         // 列挙側が返す名前 (= 復号後) で引く。生名とは別物。
         let mut archive = open_archive(&zip_path).unwrap();
         let listed = match &mut archive {
-            ZipArchiveHandle::Zip(archive) => {
-                normalized_zip_entry_name(&archive.by_index(0).unwrap())
+            ZipArchiveHandle::Zip(opened) => {
+                normalized_zip_entry_name(&opened.archive.by_index(0).unwrap())
             }
             ZipArchiveHandle::Rar(_) => unreachable!(),
         };

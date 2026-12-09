@@ -756,8 +756,8 @@ pub(super) fn read_zip_directory_identity(
     cancel: &AtomicBool,
 ) -> std::io::Result<Option<ZipDirectoryIdentity>> {
     match crate::zip_loader::open_archive(path)? {
-        crate::zip_loader::ZipArchiveHandle::Zip(archive) => {
-            read_zip_directory_impl(archive, prefix, cancel)
+        crate::zip_loader::ZipArchiveHandle::Zip(opened) => {
+            read_zip_directory_impl(opened.archive, prefix, cancel)
         }
         crate::zip_loader::ZipArchiveHandle::Rar(_) => Err(std::io::ErrorKind::InvalidInput.into()),
     }
@@ -871,8 +871,8 @@ fn read_zip_with_leaf_bytes(
     read_leaf_bytes: bool,
 ) -> std::io::Result<ZipRead> {
     match crate::zip_loader::open_archive(path)? {
-        crate::zip_loader::ZipArchiveHandle::Zip(archive) => {
-            read_zip_member_impl(archive, member, cancel, read_leaf_bytes)
+        crate::zip_loader::ZipArchiveHandle::Zip(opened) => {
+            read_zip_member_impl(opened.archive, member, cancel, read_leaf_bytes)
         }
         crate::zip_loader::ZipArchiveHandle::Rar(_) => Err(std::io::ErrorKind::InvalidInput.into()),
     }

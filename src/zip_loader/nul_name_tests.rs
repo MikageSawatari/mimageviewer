@@ -1,6 +1,84 @@
 use super::test_support::{png, raw_store_zip};
 use super::*;
 
+fn assert_batch_reads_build_decoded_name_index_once(cp932: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let image = png(7, 5);
+    let names: Vec<_> = (0..32)
+        .map(|index| {
+            if cp932 {
+                format!("表紙/{index:03}.png")
+            } else {
+                format!("nested/{index:03}.png")
+            }
+        })
+        .collect();
+    let raw_names: Vec<_> = names
+        .iter()
+        .map(|name| {
+            if cp932 {
+                let (raw, _, errors) = encoding_rs::SHIFT_JIS.encode(name);
+                assert!(!errors);
+                raw.into_owned()
+            } else {
+                let mut raw = name.as_bytes().to_vec();
+                raw.push(0);
+                raw
+            }
+        })
+        .collect();
+    let entries: Vec<_> = raw_names
+        .iter()
+        .map(|name| (name.as_slice(), image.as_slice()))
+        .collect();
+    // Each API must be able to seed the shared index, then reuse it through
+    // the other API and a second pass on the same batch handle.
+    for prefix_first in [false, true] {
+        let path = dir.path().join(format!("batch-{prefix_first}.zip"));
+        std::fs::write(&path, raw_store_zip(&entries, !cp932)).unwrap();
+        let mut batch = open_archive(&path).unwrap();
+        let builds_before = DECODED_NAME_INDEX_BUILD_COUNT.with(|count| count.get());
+        let decodes_before = ZIP_NAME_DECODE_COUNT.with(|count| count.get());
+        for _ in 0..2 {
+            for name in names.iter().rev() {
+                if prefix_first {
+                    assert_eq!(
+                        read_entry_prefix_from_archive(&mut batch, name, 8).unwrap(),
+                        image[..8]
+                    );
+                }
+                assert_eq!(read_entry_from_archive(&mut batch, name).unwrap(), image);
+                if !prefix_first {
+                    assert_eq!(
+                        read_entry_prefix_from_archive(&mut batch, name, 8).unwrap(),
+                        image[..8]
+                    );
+                }
+            }
+        }
+        // Counting both builds and actual decodes distinguishes one full scan
+        // from the old keyless path (zero builds, a new linear scan per read).
+        assert_eq!(
+            DECODED_NAME_INDEX_BUILD_COUNT.with(|count| count.get()) - builds_before,
+            1
+        );
+        assert_eq!(
+            ZIP_NAME_DECODE_COUNT.with(|count| count.get()) - decodes_before,
+            names.len()
+        );
+    }
+}
+
+#[test]
+fn trailing_nul_batch_reads_build_decoded_name_index_once() {
+    assert_batch_reads_build_decoded_name_index_once(false);
+}
+
+#[test]
+fn cp932_batch_reads_build_decoded_name_index_once() {
+    assert_batch_reads_build_decoded_name_index_once(true);
+}
+
 #[test]
 fn trailing_nul_names_enumerate_read_and_materialize_without_legacy_renames() {
     let dir = tempfile::tempdir().unwrap();
@@ -249,10 +327,17 @@ fn trailing_nul_collisions_reuse_existing_deterministic_name_resolution() {
                     b"exact"
                 );
             } else {
-                // Existing map insert is last-wins; existing keyless scan is first-wins.
+                // Batch handles now share the last-wins map with individual reads.
                 assert_eq!(read_entry_bytes(path, "a.png").unwrap(), b"last");
                 assert_eq!(
                     read_entry_from_archive(&mut batch, "a.png").unwrap(),
+                    b"last"
+                );
+                // Memory-only archives still use the existing first-wins scan.
+                let mut keyless =
+                    zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
+                assert_eq!(
+                    read_by_name(&mut keyless, "a.png", None, None).unwrap(),
                     b"first"
                 );
             }
