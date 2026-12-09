@@ -1,6 +1,6 @@
 # ファセットバーの「ページ数」の絞り込み (§1.1036)
 
-- 状態: **設計 (第 2 版、2026-12-10。設計レビュー r1 の REVISE を反映、§14)**。v6.0.0 に間に合えば入れる (利用者 2026-12-10「v6 に間に合えば」)。
+- 状態: **設計 (第 3 版、2026-12-10。設計レビュー r1・r2 の REVISE を反映、§14)**。v6.0.0 に間に合えば入れる (利用者 2026-12-10「v6 に間に合えば」)。
 - 担当: 設計・検収 = ClaudeCode Opus 5.5 / high、実装 = Codex GPT-6.1 Sol / high、独立レビュー = Sol / xhigh。
 - ブランチ: `claude/page-facet-1036` (worktree `G:\home\mimageviewer-pagefacet`、master `b6626187f` から)。
 - 関連: [長さの並べ替え・絞り込み (§1.762)](media-duration-sort-filter-plan.md) §5・§6、
@@ -122,27 +122,46 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
   条件は効き続ける)。
 - 長さとページ数の絞り込みを同時に使うと、1 つの session が両方の要件を持つ (既存の union)。
 
-### 6.1 証明の鮮度 (設計レビュー r1 P2-1)
+### 6.1 証明の鮮度 (設計レビュー r1 P2-1、r2 P2-1〜P2-3 で改訂)
 
 今の証明は一覧の世代と件数だけを見る (`ListingMetaScanProof::matches`)。一方、ページ数の値の正しさは
-判定設定 (`image_folder_page_count_options` の fingerprint と Susie の `pool_revision`) と PDF ごとの資格情報の
-revision にも依る。一覧を install し直さずにこれらが変わると、証明は有効なまま、メモリには古い判定の値が残る
-(段階取得は個別に取り直すが、証明済みなので `completed.page_count` は偽で、絞り込みの再投影が起きない)。
+判定設定 (`image_folder_page_count_options` の fingerprint と Susie の `pool_revision`) と保存済み PDF パスワードにも
+依る。一覧を install し直さずにこれらが変わると、証明は有効なまま、メモリには古い判定の値が残る。
+変更は別ウィンドウで起きることもあり、cache・証明・pending は viewer context ごとに持つ
+(`src/app/viewer_context_registry.rs` 4600 行付近) ので、変更した経路から全 context へ知らせる形は取りこぼしやすい。
 
-- 証明に、`page_count` を証明したときの判定設定の identity (`fingerprint`・`pool_revision`) を持たせる
-  (`ListingMetaScanProof` に `page_count_config: Option<(i64, u64)>` 相当。session の snapshot も開始時の値を運ぶ。
-  完了時に開始時と今の identity が違えば `page_count` を証明しない)。
-- `page_count` の証明の有効性は、世代・件数に加えて identity が今の値と一致すること。`pool_revision` は毎回比べる
-  (atomic の読み取り)。設定由来の fingerprint は毎フレーム計算しない: 証明の時点で記録し、設定を適用する経路
-  (環境設定の OK・設定の取り込み等、`image_folder_page_count_options` の入力を変える経路) で fingerprint が変わった
-  ときに `page_count` の証明だけを外す。その経路が既に一覧を install し直しているなら証明は既に消えるので、
-  実装時に経路ごとに確認して台帳に残す。
-- 保存済み PDF パスワードの変更 (`invalidate_details_pdf_page_count`、`src/app.rs` 80282 行付近): メモリの値を
-  消すのに加えて、証明の `page_count` だけを外す (長さ・AI の証明は保つ。汎用の
-  `invalidate_details_meta_requirements` で全部消さない)。その PDF だけが取り直しになり (ほかは記録で満たされる)、
-  完了で `completed.page_count` が立って再投影される。
+**規則: ページ数の判定の identity を、各 context の metadata の持ち主が poll ごとに 1 回だけ取り、証明と照合する。**
+設定の適用経路ごとに失効を書かない。
+
+- `PageCountIdentity { fingerprint: i64, pool_revision: u64, pdf_configuration_revision: u64 }`。
+  `fingerprint`・`pool_revision` は `image_folder_page_count_options` と同じ値、`pdf_configuration_revision` は
+  `PdfPasswordStore::configuration_revision()` (`src/pdf_passwords.rs` 239 行付近。保存・削除で進むことを実装時に
+  確かめる。進まない経路があれば報告)。worker へ渡す `DetailsPageCountConfig` と**同じ snapshot から**作る。
+- 証明: `ListingMetaScanProof` に `page_count_identity: Option<PageCountIdentity>` を足す。共通の `matches()`
+  (一覧の世代・件数) は変えず、フィールドごとの有効性を分ける: `page_count` は「`matches()` かつ
+  `page_count_identity` が今の identity と一致」のときだけ証明済み。長さ・AI は今のまま。
+- session の snapshot (`listing_meta_scan`) も開始時の identity を運ぶ。
+- 結合 (`complete_listing_meta_scan`): `scan.requirements.page_count` が真で、scan の identity が今の identity と
+  一致するときだけ、`page_count` を証明し identity を scan のものにする。scan の identity が古いときは、その scan の
+  `page_count` だけを採らない (長さ・AI は採る)。`page_count` を含まない scan の完了では、既存の有効な
+  `page_count` と identity をそのまま保つ (`..scan` で identity を `None` に上書きしない)。
+- 照合の場所: details-meta の poll の先頭 (今の `unproven_listing_meta_requirements()` を計算する直前、
+  `Disabled` で早く戻る分岐よりも前、`src/app.rs` 78861 行付近)。identity を 1 回取り (`pool_revision()` は
+  `RwLock::read`、fingerprint は設定の hash なので、行ごと・判定ごとには取らない)、
+  - 証明の `page_count` があって identity が違えば、**`page_count` と identity だけを外す** (長さ・AI の証明と
+    停止状態は保つ)。外したとき、ページ数の条件が有効なら `rebuild_visible_indices()` を 1 回呼ぶ
+    (証明済み→未証明の遷移で、条件を素通しにした表示へ戻す。r2 P2-2)。
+  - 動いている session の identity が今と違えば、既存の `pool_revision` の照合と同じく session を取り消して
+    `NotRequested` へ戻す (同じ識別で古い資格情報の session が再び証明するのを防ぐ。今の `pool_revision` の比較を
+    identity の比較へ広げる)。
+  - 照合は mount されて poll される context で起き、park 中の context は再び mount されて最初の poll で照合される。
+- 判定・件数 (`page_count_facet_ready()`) は証明の bit だけを見る (identity を行ごとに取らない)。identity の変化から
+  次の poll までの最大 1 フレームは古い判定のまま。
+- 保存済み PDF パスワードの変更 (`invalidate_details_pdf_page_count`、`src/app.rs` 80282 行付近) は今のまま
+  (メモリの値の削除と `invalidate_details_meta_requirements()` による旧 session の取消。後者は証明を消さない)。
+  証明の失効は poll の照合が `pdf_configuration_revision` の変化から行う。
 - EPUB の変換世代は一覧の世代で表され、既存の証明の照合で失効する (追加の扱いは要らない)。
-- この変更はページ数順の証明にも効く (判定設定が変わった後、ページ数順の全件取得も取り直す)。並べ替えは
+- この変更はページ数順の証明にも効く (判定の identity が変わった後、ページ数順の全件取得も取り直す)。並べ替えは
   自動では並べ直さない規則のままなので、見た目の変化は無い。
 
 ## 7. 費用 (見立て、未計測)
@@ -154,14 +173,21 @@ revision にも依る。一覧を install し直さずにこれらが変わる�
 - 集約一覧 (Ctrl+G 等) では親フォルダごとの catalog を開く (既存の `ContainerCatalogCache`)。
 - パスワードの要る PDF は資格情報の入力を求めず、保存済みのパスワードで開けなければ `Unavailable` (落ちる)。
 - 未変換の EPUB は変換を始めないので値が付かず、ページ数の条件が有効な間は落ちる。マニュアルに書く。
-- UI スレッドの費用 (設計レビュー r1 P2-3): 判定と件数はメモリの値を読むだけ (I/O なし) だが、件数はメニューを
-  開いている間の毎フレームに走る。長さの今の実装は区分ごとに候補一覧 (`facet_candidate_indices`、全件の他条件
-  判定と `Vec` の構築) を作り直すので、6 区分で同じ形にすると 6 倍になる。ページ数は**候補一覧を 1 回だけ作り、
-  1 回の走査で全区分の件数を数える** (`facet_page_count_counts() -> [usize; 6]`、範囲指定の行は件数を出さない)。
-  メニューを開いた最初のフレームの集計に `perf::event("facet", "page_count_counts")` (候補件数・ms) を 1 件記録する
-  (毎フレームは記録しない)。合成の大量一覧 (例: 10 万行) で 1 回の集計が 1 走査であることを試験で確かめる。
-  revision による件数の再利用は、計測で必要になってから足す (長さの件数も同じ形のまま)。
-  計測は既存の `details_meta/listing_meta_scan_complete` (page_count) と details-meta の区間でも行う。**大きな PDF・RAR のフォルダでの実測は、利用者の perf ログで確かめる** (エージェントは
+- UI スレッドの費用 (設計レビュー r1 P2-3、r2 P2-4): 判定と件数はメモリの値を読むだけ (I/O なし) だが、件数は
+  メニューを開いている間の毎フレームに走る。長さの今の実装は区分ごとに候補一覧 (`facet_candidate_indices`、全件の
+  他条件判定と `Vec` の構築) を作り直すので、6 区分で同じ形にすると 6 倍になる。ページ数は**候補一覧を 1 回だけ
+  作り、1 回の走査で全区分の件数を数える** (`facet_page_count_counts() -> [usize; 6]`、範囲指定の行は件数を
+  出さない)。readiness・identity は集計・投影の単位で 1 回だけ取る。
+  - 合格の基準: 合成の 10 万行の一覧 (本と画像が半々、ほかの絞り込みなし) で、1 回の集計が release 構成で
+    **4 ms 以下** (60 fps の 1 フレームの 1/4)。`#[ignore]` の計測試験 (`page_facet_1036_counts_bench`) を足し、
+    設計担当が run-heavy の release テストで測って実装記録に残す。メニューを開いた最初のフレームの集計に
+    `perf::event("facet", "page_count_counts")` (候補件数・ms) を 1 件記録し、利用者の環境でも確かめる。
+  - 超えたら: 件数を「メニューを開いた時点と、`rebuild_visible_indices` が走った時点」でだけ計算して持ち回る
+    (`rebuild_visible_indices` で進む revision と証明の bit を key にする)。証明の後に値が変わるのは identity の変化
+    だけで、そのときは §6.1 が `rebuild_visible_indices` を呼ぶので、この key で足りる。基準内なら持ち回りは作らない
+    (状態を増やさない)。
+  計測は既存の `details_meta/listing_meta_scan_complete` (page_count) と details-meta の区間でも行う。
+**大きな PDF・RAR のフォルダでの実測は、利用者の perf ログで確かめる** (エージェントは
   製品を起動しない)。
 
 ## 8. 設定・永続データ
@@ -238,15 +264,18 @@ revision にも依る。一覧を install し直さずにこれらが変わる�
   分類表の検査が通る。
 - 取得: メニューを開くと全件計画に `page_count` が入る・プリセットが有効なら install 後も入る・install で
   `page_count_facet_requested` が preset の有無へ戻る・ページ数だけの要求で動画 probe / AI / 日時 / 寸法を
-  増やさない・長さと同時に使うと 1 つの session が両方を持つ・ドライブ一覧で本を数えない (0 件で証明が立つ)。
+  増やさない・長さと同時に使うと 1 つの session が両方を持つ・ドライブ一覧では証明を作らず worker を起こさず facet の側で即時に扱う。
 - 判定: 証明前は条件を適用しない (全部通す)・証明後に区分で絞る・完了時に `rebuild_visible_indices` が走る・
   画像 / 動画 / Unavailable / 0 / スタックセルは落ちる・ZipDir は木の値で判定・件数は自分の field を無視した
   候補から数える・削除 / 追加で証明が失効して取り直す (既存の proof 試験に page_count の facet の場合を足す)。
 - 停止: 証明済みの条件は停止中も効き、未証明の条件だけが素通しになる (証明済み / 未証明を混ぜた停止・再開)。
-- 鮮度 (§6.1): 証明の後に Susie の `pool_revision` が変わると `page_count` だけが未証明に戻り、全件取得で
-  取り直して再投影される・判定設定の fingerprint を変える設定の適用で同じ・保存済み PDF パスワードの変更で
-  `page_count` だけが外れて長さ・AI の証明は残る・session の途中で identity が変わったら `page_count` を
-  証明しない。
+- 鮮度 (§6.1): 証明の後に `pool_revision`・fingerprint・`pdf_configuration_revision` のどれかが変わると、次の
+  poll で `page_count` と identity だけが外れ (長さ・AI の証明と停止状態は残る)、条件が有効なら再投影されて
+  素通しになり、全件取得で取り直して再び絞られる・失効の後、取り直しの完了前に停止しても、未証明のページ数の
+  条件だけが素通しのまま・session の途中で identity が変わったら取り消され、その scan の `page_count` は証明しない・
+  `page_count` を含まない scan (長さだけ等) の完了で、既存の有効な `page_count` の証明と identity が消えない・
+  別ウィンドウでパスワードを保存した後、元の context を mount すると最初の poll で失効する
+  (`invalidate_details_pdf_page_count` は mount 中の context にしか作用しない)。
 - 同時要求: 長さ facet + ページ数 facet + ページ数順を同時に使う、途中で要件を足す / 減らす。
 - 集約一覧 (Ctrl+G 相当・コレクションのどれか 1 つ) で、表示列・バッジが OFF でも、表示集合の外の行と、別の親
   フォルダの本まで実際に取得し、証明が立つこと (要件が立つだけで終わらせない)。ページ数順の
@@ -284,3 +313,14 @@ revision にも依る。一覧を install し直さずにこれらが変わる�
 - P3-1 ダウングレードの説明が版番号のゲートと矛盾 → §8。
 - P3-2 停止時の規則 → §6 (証明済みの条件は保つ)。
 - 追加の試験 (鮮度・同時要求・集約一覧の実取得・ドライブ一覧・複数 context) → §12。
+
+### 14.2 r2 (同じ session、2026-12-10): REVISE
+
+- P2-1 設定・PDF パスワードの変更による失効が別 context に届かない → §6.1 を「各 context の poll で identity を
+  1 回照合」に改めた (設定の適用経路ごとの失効は書かない)。identity に `pdf_configuration_revision` を入れた。
+- P2-2 失効時の再投影 → §6.1 (外した時点で条件が有効なら `rebuild_visible_indices` を 1 回)。
+- P2-3 identity を足した証明の結合規則 → §6.1 (ページ数を証明した scan の identity だけを採る。含まない scan は
+  既存を保つ。`matches()` とフィールドごとの有効性を分ける。`invalidate_details_meta_requirements` の説明を訂正)。
+- P2-4 件数の費用 → §7 (10 万行で 4 ms 以下を合格の基準、超えたら持ち回り。`pool_revision()` は RwLock なので
+  単位ごとに 1 回)。
+- P3 §12 のドライブ一覧の旧記述 → 直した。
