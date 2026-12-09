@@ -826,3 +826,11 @@ cargo・試験実行・製品起動・コミットは行わず、修正後の成
 直接の rustfmt (変更した Rust 8 ファイル)、`git diff --check`、`python scripts/check_ui_glyphs.py` は成功 (危険文字 0 件)。cargo・試験実行・製品起動・コミット・PNG 更新は行っていない。
 
 - 2026-12-10 release＋Enter の失敗 1 件は、`Harness::key_press` が作る次の key-release frame では空欄の × ID が消えるのに述語を照会していた試験の観測位置の誤り。製品は変更せず、実 pointer-release pass の Enter 到着・描画前の × 所有・欄の操作所有 / click を記録し、消去 1 回・Submit 0 回・履歴選択なし・フォーカス維持を検査する。
+
+#### 実装の独立レビュー (Codex GPT-6.1 Sol / xhigh / read-only、実装担当とは別の thread `01a25b7d-f46e-7150-9c3d-101fd1919053`)
+
+- 1 回目 (`52def63cb`): REVISE、P2×2 (欄内 × の操作所有を矩形の重なりで判定し前面の履歴行のクリックを横取りする、固定欄の予約 poll が同じ pass の条件変更・手動更新より先で二重実行する)。
+  `5e2602cee` で修正 (実 widget への press / capture / release で所有、poll をその pass の処理の後の 1 か所に集約)。`a7ac210d1` は試験の観測点の修正 (製品コード不変)。
+- 2 回目 (`a7ac210d1`): **ACCEPT、残る指摘なし**。消費・破棄後の 1 回の再描画は予約が有から無へ変わったときだけで、症状パッチに当たらないとの所見。
+  閲覧中の編集を確定点へ集める変更が構造的修正であることへの同意を維持 (記録は detached-rework-plan.md §11)。
+- 実機確認: 未実施 (エージェントは製品を起動しない)。
