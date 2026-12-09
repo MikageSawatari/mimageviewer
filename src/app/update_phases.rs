@@ -1241,7 +1241,7 @@ impl App {
                     .as_ref()
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_default();
-                self.show_open_folder_dialog = true;
+                self.open_folder_dialog.open();
             }
         }
 

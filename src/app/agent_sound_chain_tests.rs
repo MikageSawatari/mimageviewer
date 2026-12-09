@@ -116,7 +116,7 @@ fn sound_chain_ui_admission_rechecks_live_permission_startup_dialogs_and_remote(
                     ErrorCode::Busy
                 }
                 "fav-add" => {
-                    app.show_fav_add_dialog = true;
+                    app.fav_add_dialog.open();
                     ErrorCode::Busy
                 }
                 "fav-edit" => {

@@ -11089,7 +11089,7 @@ impl App {
                                                     .as_ref()
                                                     .map(|p| p.to_string_lossy().to_string())
                                                     .unwrap_or_default();
-                                                self.show_open_folder_dialog = true;
+                                                self.open_folder_dialog.open();
                                                 ui.close();
                                             }
                                         }
@@ -11232,7 +11232,7 @@ impl App {
                                                     self.fav_add_name_input = default_name;
                                                     self.fav_add_target = Some(folder);
                                                     self.fav_add_error = None;
-                                                    self.show_fav_add_dialog = true;
+                                                    self.fav_add_dialog.open();
                                                 }
                                                 ui.close();
                                             }
@@ -19685,7 +19685,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             self.fav_add_name_input = default_name;
                             self.fav_add_target = Some(folder);
                             self.fav_add_error = None;
-                            self.show_fav_add_dialog = true;
+                            self.fav_add_dialog.open();
                         }
                     }
                     FavoriteButtonClick::Edit => {

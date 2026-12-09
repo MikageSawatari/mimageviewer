@@ -1,8 +1,7 @@
 //! お気に入り追加ダイアログと、画面・AI が共有するお気に入りの確定処理。
 //!
 //! お気に入りに現在のフォルダを追加する際に、表示名を入力させるための
-//! 小さなモーダルダイアログ。`App` の `show_fav_add_dialog` フラグが
-//! true のときだけ描画される。
+//! 小さなモーダルダイアログ。`App` の `fav_add_dialog` が開いているときだけ描画される。
 //!
 //! `update()` から `self.show_fav_add_dialog_window(ctx)` で呼ばれる。
 
@@ -111,7 +110,7 @@ impl App {
     }
 
     pub(crate) fn show_fav_add_dialog_window(&mut self, ctx: &egui::Context) {
-        if !self.show_fav_add_dialog {
+        if !self.fav_add_dialog.is_open() {
             return;
         }
 
@@ -143,19 +142,23 @@ impl App {
                     let field_label = ui.label("表示名 (ツールバーやメニューに表示される名前):");
                     ui.add_space(2.0);
 
-                    let resp = crate::ime_focus::add_singleline(
+                    let mut output = crate::ime_focus::show_singleline(
                         ui,
                         &mut self.fav_add_name_input,
                         None,
                         |edit| edit.desired_width(f32::INFINITY),
-                    )
-                    .labelled_by(field_label.id);
-                    // 初回フォーカス
-                    if !resp.has_focus()
-                        && ctx.input(|i| i.focused)
-                        && !ui.memory(|m| m.focused().is_some())
-                    {
-                        resp.request_focus();
+                    );
+                    output.response.response = output.response.response.labelled_by(field_label.id);
+                    let can_focus = ctx.input(|i| i.focused)
+                        && (output.response.has_focus() || ui.memory(|m| m.focused().is_none()));
+                    crate::ime_focus::select_all_on_dialog_open(
+                        &mut output,
+                        &mut self.fav_add_dialog,
+                        can_focus,
+                    );
+                    let resp = output.response;
+                    if !resp.has_focus() && can_focus && !crate::ime_focus::ime_input_active(ctx) {
+                        crate::ime_focus::request_singleline_focus(&resp);
                     }
                     // Enter で決定 (IME 変換中は dialog_enter_pressed が false を返す)
                     if resp.lost_focus() && enter_pressed {
@@ -236,7 +239,7 @@ impl App {
                 };
                 match self.commit_favorite_add(self.fav_add_name_input.clone(), target, flags) {
                     Ok(_) => {
-                        self.show_fav_add_dialog = false;
+                        self.fav_add_dialog.close();
                         self.fav_add_name_input.clear();
                         self.fav_add_target = None;
                         self.fav_add_error = None;
@@ -260,7 +263,7 @@ impl App {
                 self.fav_add_error = Some("追加対象のフォルダが不明です。".to_string());
             }
         } else if cancel || !open || escape_pressed {
-            self.show_fav_add_dialog = false;
+            self.fav_add_dialog.close();
             self.fav_add_name_input.clear();
             self.fav_add_target = None;
             self.fav_add_error = None;
@@ -418,7 +421,7 @@ mod favorite_commit_tests {
         app.fav_add_name_input = "  Dialog Favorite  ".into();
         app.fav_add_auto_index_structure = true;
         app.fav_add_auto_index_metadata = true;
-        app.show_fav_add_dialog = true;
+        app.fav_add_dialog.open();
         let mut harness = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(900.0, 700.0))
@@ -440,7 +443,7 @@ mod favorite_commit_tests {
         );
         assert!(favorite.auto_index_metadata && favorite.auto_index_structure);
         assert_eq!(app.cc.checked, [false]);
-        assert!(!app.show_fav_add_dialog);
+        assert!(!app.fav_add_dialog.is_open());
         assert!(app.fav_add_target.is_none());
         assert!(app.fav_add_name_input.is_empty());
         assert!(!app.fav_add_auto_index_metadata && !app.fav_add_auto_index_structure);
@@ -479,5 +482,373 @@ mod favorite_commit_tests {
         assert!(!app.settings.favorites[0].auto_index_structure);
         assert!(app.settings.favorites[0].auto_index_similar);
         assert!(app.settings.favorites[0].auto_index_thumbs);
+    }
+}
+
+#[cfg(test)]
+mod select_all_on_open_tests {
+    use super::*;
+    use egui::text::{CCursor, CCursorRange};
+
+    type Harness = egui_kittest::Harness<'static, crate::app::AppTestEnvForTest>;
+    const INITIAL: &str = "日本語フォルダ";
+
+    fn harness(text: &str) -> Harness {
+        harness_with_other_field(text, false)
+    }
+
+    fn harness_with_other_field(text: &str, other_field: bool) -> Harness {
+        let mut app = crate::app::setup_app_for_test();
+        app.fav_add_target = Some(app.tmp.path().join("favorite"));
+        app.fav_add_name_input = text.to_owned();
+        app.fav_add_dialog.open();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::ime_focus::install_ime_input_policy(ctx);
+            })
+            .with_size(egui::vec2(1000.0, 760.0))
+            .build_ui_state(
+                move |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    app.update_ime_state(ui.ctx());
+                    if other_field {
+                        let label = ui.label("Other field");
+                        crate::ime_focus::add_singleline(
+                            ui,
+                            &mut app.open_folder_input,
+                            None,
+                            |edit| edit.id(egui::Id::unique("section1037_other_field")),
+                        )
+                        .labelled_by(label.id);
+                    }
+                    app.show_fav_add_dialog_window(ui.ctx());
+                },
+                app,
+            );
+        harness.run();
+        harness
+    }
+
+    fn field_id(harness: &Harness) -> egui::Id {
+        harness
+            .ctx
+            .memory(|memory| memory.focused())
+            .expect("dialog field has focus")
+    }
+
+    fn range(harness: &Harness, id: egui::Id) -> std::ops::Range<usize> {
+        let range = egui::TextEdit::load_state(&harness.ctx, id)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap()
+            .as_sorted_char_range();
+        range.start.0..range.end.0
+    }
+
+    fn put_caret(harness: &Harness, id: egui::Id, index: usize) {
+        let mut state = egui::TextEdit::load_state(&harness.ctx, id).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(index))));
+        state.store(&harness.ctx, id);
+    }
+
+    fn caret_position(h: &Harness, id: egui::Id, index: usize) -> egui::Pos2 {
+        // Use the actual painted galley, including TextEdit's inset.
+        let text = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == INITIAL => Some(text),
+                _ => None,
+            })
+            .expect("dialog text is painted");
+        let caret = text.galley.pos_from_cursor(CCursor::new(index));
+        let pos = text.pos + caret.center().to_vec2();
+        assert!(h.ctx.read_response(id).unwrap().rect.contains(pos));
+        pos
+    }
+
+    fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn run_pointer_activation(other_field: bool, drag: bool) {
+        let mut h = harness_with_other_field(INITIAL, other_field);
+        let id = field_id(&h);
+        h.state_mut().fav_add_dialog.close();
+        if other_field {
+            crate::ime_focus::request_singleline_focus_id(
+                &h.ctx,
+                egui::Id::unique("section1037_other_field"),
+            );
+        } else {
+            h.input_mut().focused = false;
+            h.input_mut().events = vec![egui::Event::WindowFocused(false)];
+        }
+        h.run();
+        h.state_mut().fav_add_dialog.open();
+        h.run();
+        assert_eq!(
+            h.state().fav_add_dialog,
+            crate::ime_focus::TextInputDialogState::AwaitingFocus,
+        );
+        if other_field {
+            assert_eq!(field_id(&h), egui::Id::unique("section1037_other_field"));
+        }
+
+        let start = caret_position(&h, id, 3);
+        let end = caret_position(&h, id, if drag { 5 } else { 3 });
+        h.input_mut().focused = true;
+        h.input_mut().events = if other_field {
+            Vec::new()
+        } else {
+            vec![egui::Event::WindowFocused(true)]
+        };
+        h.input_mut()
+            .events
+            .extend([egui::Event::PointerMoved(start), pointer(start, true)]);
+        h.step();
+        // Assert before release: TextEdit moves the caret on the press itself.
+        assert!(h.ctx.input(|input| input.pointer.primary_down()));
+        assert_eq!(field_id(&h), id);
+        assert_eq!(range(&h, id), 3..3);
+        assert_eq!(
+            h.state().fav_add_dialog,
+            crate::ime_focus::TextInputDialogState::Open
+        );
+        if drag {
+            h.input_mut().events = vec![egui::Event::PointerMoved(end)];
+            h.step();
+            assert_eq!(range(&h, id), 3..5);
+        }
+        h.input_mut().events = vec![pointer(end, false)];
+        h.step();
+        assert_eq!(range(&h, id), 3..if drag { 5 } else { 3 });
+        h.input_mut().events = vec![egui::Event::Text("X".to_owned())];
+        h.step();
+        h.run();
+        let expected: String = INITIAL
+            .chars()
+            .take(3)
+            .chain("X".chars())
+            .chain(INITIAL.chars().skip(if drag { 5 } else { 3 }))
+            .collect();
+        assert_eq!(h.state().fav_add_name_input, expected);
+        assert_eq!(range(&h, id), 4..4);
+    }
+
+    #[test]
+    fn fav_add_section1037_inactive_pointer_press_preserves_caret_and_inserts() {
+        run_pointer_activation(false, false);
+    }
+
+    #[test]
+    fn fav_add_section1037_pointer_click_immediate_arrow_keeps_focus_after_pass() {
+        let mut h = harness_with_other_field(INITIAL, true);
+        let id = field_id(&h);
+        h.state_mut().fav_add_dialog.close();
+        let other_id = egui::Id::unique("section1037_other_field");
+        crate::ime_focus::request_singleline_focus_id(&h.ctx, other_id);
+        h.run();
+        h.state_mut().fav_add_dialog.open();
+        h.run();
+        assert_eq!(field_id(&h), other_id);
+        assert_eq!(
+            h.state().fav_add_dialog,
+            crate::ime_focus::TextInputDialogState::AwaitingFocus
+        );
+
+        let pos = caret_position(&h, id, 3);
+        // Both edges belong to one input frame; a separate release frame would
+        // give TextEdit another pass to install its arrow filter and hide the bug.
+        h.input_mut().events = vec![
+            egui::Event::PointerMoved(pos),
+            pointer(pos, true),
+            pointer(pos, false),
+        ];
+        h.step();
+        assert_eq!(field_id(&h), id);
+        assert_eq!(range(&h, id), 3..3);
+        assert_eq!(
+            h.state().fav_add_dialog,
+            crate::ime_focus::TextInputDialogState::Open
+        );
+
+        // No idle/run/release frame between the click and this arrow.
+        h.input_mut().events = vec![egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: Some(egui::Key::ArrowDown),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        h.step();
+        // Inspect Memory after ctx.run_ui has finished, including end-pass.
+        assert_eq!(field_id(&h), id);
+        let end = INITIAL.chars().count(); // egui moves Down to the single row's end.
+        assert_eq!(range(&h, id), end..end);
+        assert_eq!(h.state().fav_add_name_input, INITIAL);
+
+        h.input_mut().events = vec![egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: Some(egui::Key::ArrowDown),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        h.step();
+        assert_eq!(field_id(&h), id);
+        assert_eq!(range(&h, id), end..end);
+    }
+
+    #[test]
+    fn fav_add_section1037_other_field_pointer_press_preserves_caret_and_inserts() {
+        run_pointer_activation(true, false);
+    }
+
+    #[test]
+    fn fav_add_section1037_other_field_pointer_drag_preserves_selection() {
+        run_pointer_activation(true, true);
+    }
+
+    #[test]
+    fn fav_add_section1037_reopen_selects_all_retained_cursor_in_chars() {
+        use egui_kittest::kittest::Queryable;
+        // Exercise external close, Escape, cancel and the titlebar close button.
+        for close in 0..4 {
+            let mut h = harness(INITIAL);
+            let id = field_id(&h);
+            put_caret(&h, id, 3);
+            match close {
+                0 => h.state_mut().fav_add_dialog.close(),
+                1 => {
+                    h.input_mut().events = vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: Some(egui::Key::Escape),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                }
+                2 => h.get_by_label("キャンセル").click(),
+                _ => h.get_by_label("Close window").click(),
+            }
+            h.run();
+            assert!(!h.state().fav_add_dialog.is_open());
+            // Closing the Window does not remove TextEditState from egui.
+            assert_eq!(range(&h, id), 3..3);
+            h.state_mut().fav_add_name_input = INITIAL.to_owned();
+            let target = h.state().tmp.path().join("favorite");
+            h.state_mut().fav_add_target = Some(target);
+            h.state_mut().fav_add_dialog.open();
+            h.run();
+            assert_eq!(field_id(&h), id);
+            assert_ne!(INITIAL.len(), INITIAL.chars().count());
+            assert_eq!(range(&h, id), 0..INITIAL.chars().count());
+        }
+    }
+
+    #[test]
+    fn fav_add_section1037_typing_replaces_selected_default() {
+        let mut h = harness(INITIAL);
+        h.input_mut().events = vec![egui::Event::Text("置換".to_owned())];
+        h.step();
+        assert_eq!(h.state().fav_add_name_input, "置換");
+    }
+
+    #[test]
+    fn fav_add_section1037_later_frames_preserve_moved_caret() {
+        let mut h = harness(INITIAL);
+        let id = field_id(&h);
+        put_caret(&h, id, 3);
+        h.step();
+        assert_eq!(range(&h, id), 3..3);
+        h.input_mut().events = vec![egui::Event::Key {
+            key: egui::Key::ArrowLeft,
+            physical_key: Some(egui::Key::ArrowLeft),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        h.step();
+        h.run();
+        assert_eq!(field_id(&h), id);
+        assert_eq!(range(&h, id), 2..2);
+    }
+
+    #[test]
+    fn fav_add_section1037_empty_default_has_zero_caret() {
+        let h = harness("");
+        assert_eq!(range(&h, field_id(&h)), 0..0);
+    }
+
+    #[test]
+    fn fav_add_section1037_composition_preserves_range_without_late_selection() {
+        let mut h = harness(INITIAL);
+        let id = field_id(&h);
+        put_caret(&h, id, 3);
+        h.state_mut().fav_add_dialog.open();
+        h.input_mut().events = vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "仮".to_owned(),
+            active_range_chars: None,
+        })];
+        h.step();
+        assert!(h.state().ime_input_active(&h.ctx));
+        assert_eq!(range(&h, id), 3..4);
+        assert_eq!(
+            h.state().fav_add_dialog,
+            crate::ime_focus::TextInputDialogState::Open
+        );
+        h.input_mut().events = vec![egui::Event::Ime(egui::ImeEvent::Commit("確定".to_owned()))];
+        h.step();
+        h.run();
+        assert_eq!(range(&h, id), 5..5);
+        let expected: String = INITIAL
+            .chars()
+            .take(3)
+            .chain("確定".chars())
+            .chain(INITIAL.chars().skip(3))
+            .collect();
+        assert_eq!(h.state().fav_add_name_input, expected);
+    }
+
+    #[test]
+    fn fav_add_section1037_inactive_open_waits_for_window_focus_once() {
+        let mut h = harness(INITIAL);
+        let id = field_id(&h);
+        put_caret(&h, id, 3);
+        h.state_mut().fav_add_dialog.close();
+        h.run();
+        h.input_mut().focused = false;
+        h.input_mut().events = vec![egui::Event::WindowFocused(false)];
+        h.state_mut().fav_add_dialog.open();
+        h.step();
+        h.step();
+        assert_eq!(
+            h.state().fav_add_dialog,
+            crate::ime_focus::TextInputDialogState::AwaitingFocus
+        );
+        assert_eq!(range(&h, id), 3..3);
+
+        h.input_mut().focused = true;
+        h.input_mut().events = vec![egui::Event::WindowFocused(true)];
+        h.step();
+        assert_eq!(field_id(&h), id);
+        assert_eq!(range(&h, id), 0..INITIAL.chars().count());
+        assert_eq!(
+            h.state().fav_add_dialog,
+            crate::ime_focus::TextInputDialogState::Open
+        );
+        put_caret(&h, id, 2);
+        h.run();
+        assert_eq!(range(&h, id), 2..2);
     }
 }

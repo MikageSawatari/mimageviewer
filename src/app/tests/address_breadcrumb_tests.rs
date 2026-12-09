@@ -1128,7 +1128,7 @@ fn breadcrumb_popups_block_independent_global_delete_and_grid_shortcut_entries()
             assert_eq!(h.env.current_folder, folder);
             assert_eq!(h.env.items_generation, generation);
             assert!(h.env.checked.is_empty());
-            assert!(!h.env.show_open_folder_dialog);
+            assert!(!h.env.open_folder_dialog.is_open());
             assert!(!h.env.show_delete_confirm);
             assert!(!h.env.show_search_bar && !h.env.global_search.active);
             assert!(!h.env.combine_dialog_modal());
@@ -1216,7 +1216,7 @@ fn existing_file_menu_preserves_unfocused_open_folder_and_delete_shortcuts() {
             "{action:?}: preserve pre-1.999 dispatch"
         );
         assert_eq!(
-            h.env.show_open_folder_dialog,
+            h.env.open_folder_dialog.is_open(),
             action == KeyAction::GlobalOpenFolder
         );
         assert_eq!(h.env.show_delete_confirm, action == KeyAction::GridDelete);

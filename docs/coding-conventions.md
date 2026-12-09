@@ -53,6 +53,8 @@
   `suppress_menu_button_wheel_passthrough` とツールバー ComboBox の open guard。
 
 ### ダイアログ (egui::Window)
+- **既定値の入った文字欄**: 開いたときは `ime_focus::select_all_on_dialog_open` で全選択する。
+  表示と初回要求は `TextInputDialogState` にまとめ、自動フォーカス時に一度だけ全選択する。利用者の押下・クリック・ドラッグで取得した場合は範囲を保持して要求を消費し、IME 変換中の範囲は触らない。
 - **テーマと文字色の所有境界**: 通常 UI の配色は `os_theme::apply_resolved_with_contrast`
   が Light / Dark 両 Style をまとめて所有する。通常文字・補足文字・警告・エラーは
   `ui.visuals().text_color()` / `weak_text_color()` / `warn_fg_color` / `error_fg_color` を使い、

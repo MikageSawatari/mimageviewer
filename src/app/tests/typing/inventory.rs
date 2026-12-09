@@ -277,7 +277,13 @@ const EXEMPTIONS: &[Entry] = &[
         "src/ui_dialogs/fav_add.rs",
         "&mut self.fav_add_name_input",
         1,
-        "お気に入り表示名。確定時に保存する",
+        "お気に入り表示名 (show_singleline)。開いたとき全選択し、確定時に保存する",
+    ),
+    exempt(
+        "src/ui_dialogs/fav_add.rs",
+        "&mut app.open_folder_input",
+        1,
+        "section1037 handler test fixture: another focused field defers initial selection",
     ),
     exempt(
         "src/ui_dialogs/favorites_editor.rs",
@@ -290,6 +296,12 @@ const EXEMPTIONS: &[Entry] = &[
         "&mut self.open_folder_input",
         1,
         "場所を開くダイアログ。確定時だけ移動する",
+    ),
+    exempt(
+        "src/ui_dialogs/open_folder.rs",
+        "&mut app.fav_add_name_input",
+        1,
+        "section1037 handler test fixture: another focused field defers initial selection",
     ),
     exempt(
         "src/ui_dialogs/pdf_password.rs",
