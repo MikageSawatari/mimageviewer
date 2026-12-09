@@ -272,7 +272,7 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
 
 ### 5.1 いつ・どこで行うか
 
-- **起動時、画面 (egui) を作る前の段で 1 回**。`lib.rs` の起動の段 (`startup_operation`) に「AI タグの保存形式の更新」の段を足し、
+- **起動時、画面 (egui) を作る前の段で 1 回**。`lib.rs` の起動の段 (`startup_result`) に「AI タグの保存形式の更新」の段を足し、
   データフォルダ・単一起動の判定・設定の読み込み (`Stage::Settings`) の後、コレクションの actor (`Stage::CollectionActor`)・
   `remote_ipc::SharedReaders::open`・Remote/MCP の受け口 (`RemoteIpcServer::start`・`agent_ipc::Server::start`)・`eframe::run_native`
   (App とすべての worker) より前に行う (2026-12-09 の `lib.rs` で、設定の読み込みは 1882 行、受け口は 2134 行以降)。
@@ -661,12 +661,14 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
   `AdjustWindowRectExForDpi` で外枠を加える。`SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS)` の
   `lfMessageFont` からフォントを作り、窓と子を破棄した後で `DeleteObject` する。
   共用できる起動時の message-font helper は無かったため、この小さな窓の所有者内に置いた。
-- DPI の追加点検: 現行は winit 0.30.13 の EventLoop 作成時に初めて process の PMv2 を設定するため、
-  それより前の進捗窓では DPI unaware の可能性がある。窓作成中だけ thread の PMv2 を適用して元に戻す
-  guard をこの窓の実装内へ加え、DPI 取得と窓・フォントの作成時の文脈を揃えた。
-  設計担当の判断 (2026-12-09): process の PMv2 初期化は前倒ししない。進捗の窓は `run_startup` が戻る前に破棄され
-  (`ProgressWindow` の drop)、winit が process の設定を行う時点ではこの窓の HWND は残っていない。thread の文脈は窓の作成の間だけで、
-  process の DPI 設定は変えないので、winit の初期化の前提は今と同じ。
+- DPI の追加点検: winit 0.30.13 の EventLoop 作成より前に進捗窓を出すため、その時点で process の DPI 設定が必要。
+  2 往復目の設計担当の「窓を破棄するので process 設定は前倒ししない」という判断は誤りだった (3 往復目に訂正)。
+  [Windows の契約](https://learn.microsoft.com/en-us/windows/win32/hidpi/setting-the-default-dpi-awareness-for-a-process) は
+  最初の HWND より前に process の DPI を設定することであり、窓の破棄でこの順序の制約は解除されない。
+  `ProgressWindow::create` の先頭で、winit の `become_dpi_aware` と同じく
+  `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`、失敗時に `PER_MONITOR_AWARE` の順で試す。
+  既に設定済みなどの失敗は winit と同様に無視する。後続 winit は同じ process 設定を試みて既設定のままとなる。
+  `ThreadDpiContext` は削除。process の設定は窓を作るときだけで、窓を出さない普段の起動は従来どおり winit が設定する。
 - この往復の変更ファイルは上記 6 ソースと本書。cargo・製品 exe・実プロファイル・commit/push は今回も使用しない。
   直接 rustfmt の構文解析/整形、差分空白検査、3 fixture の実 SQL を 15 列 schema のメモリ SQLite で実行して
   空の `terms` が既定で入ることの確認を行った。Rust 試験と実装の独立レビューは未実施。
@@ -680,3 +682,23 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
 | `test(/auto_tag_transfer_orphan_terms_are_normalized_before_change_detection/)` | 同名の既存試験の実変更/失効/保存値の確認を修正 |
 | `test(/auto_tag_upgrade_backup|auto_tag_upgrade_old_version_roundtrip/)` | 既存 `auto_tag_upgrade_backup_failure_removes_partial_copy_and_preserves_original` の注入先を一時名へ変更。新規 `auto_tag_upgrade_backup_overwrites_interrupted_temp_and_publishes_only_complete_copy`、`auto_tag_upgrade_backup_publish_failure_never_overwrites_snapshot_or_changes_database`。既存の退避不変/旧版往復も対象 |
 | `test(/auto_tag_upgrade_window_geometry/)` | 新規 `auto_tag_upgrade_window_geometry_scales_client_and_label_at_96_144_192_dpi`、`auto_tag_upgrade_window_geometry_uses_96_dpi_when_dpi_is_unavailable` |
+
+**3 往復目 (基準 `84517c56d`、2026-12-09)**
+
+- 設計担当から、基準の関連試験 727 件すべて成功と報告を受けた。別会話の独立レビュー 1 回目の P2/P3 を採用し、
+  この往復で修正した。これは基準への検証/レビューであり、今回の修正差分はまだコンパイル/試験/独立再レビューを受けていない。
+- P2: 上の DPI の判断を訂正し、`src/auto_tag_upgrade_window.rs` の窓作成の先頭で process の PMv2 → PMv1 を試す。
+  winit 0.30.13 の registry ソースの順番と、windows 0.61.3 の API 署名を照合した。
+  thread 文脈の guard と関連 import を削除し、窓/フォントの DPI 拡大とリソースの所有は維持する。
+- P3: `src/lib.rs` の `AutoTagUpgrade` の呼び出しだけを `startup_operation` から既存の `startup_result` へ変更。
+  `Err` は段自体の `Outcome::Error`、`Ok` は `Outcome::Ok` になる。通知・起動終了の経路は維持する。
+  `miv_startup::span(Lane::Core, ..)` は内部で `watch_handle(CoreStartup)` を取得して `watched_optional` を呼び、
+  AutoTagUpgrade は watch の許可対象なので、`startup_result` でも従来の watch が維持される。
+  `startup_operation` の明示的な再指定は同じ watch なら何もしない実装であり、共通 helper や他の段の挙動は変更しない。
+- 変更ファイル: `src/auto_tag_upgrade_window.rs`、`src/lib.rs`、本書のみ。
+- 試験の追加/変更は無し。process DPI の設定は試験プロセス全体を変更するため単体試験では実行せず、
+  既存の純粋な geometry 試験 2 本 (`test(/auto_tag_upgrade_window_geometry/)`) を継続する。
+  既存の起動失敗通知/終了の試験は `test(/auto_tag_upgrade_stage_propagates_failure_for_startup_notice_and_exit/)`。
+  この試験は `run_startup` の失敗を検査するもので、lib.rs の診断 trace の収録結果までは検査しない。
+- cargo・製品 exe・実プロファイル・commit/push は今回も使用しない。直接 rustfmt による構文解析/整形と差分空白検査のみを行い、
+  今回の修正後の実行結果とは区別する。

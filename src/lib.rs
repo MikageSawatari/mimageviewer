@@ -1891,7 +1891,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
 
     // No tags.db reader, writer, IPC endpoint or App exists yet. An unsuccessful
     // conversion must end this startup before any new-format consumer can run.
-    let upgrade = startup_operation(miv_startup::Stage::AutoTagUpgrade, "AutoTagUpgrade", || {
+    let upgrade = startup_result(miv_startup::Stage::AutoTagUpgrade, "AutoTagUpgrade", || {
         auto_tag_upgrade::run_startup(
             &data_dir::get(),
             settings_load_meta.previous_last_seen_version.as_deref(),

@@ -8,9 +8,9 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{
-                AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT,
+                AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem,
-                SetThreadDpiAwarenessContext, SystemParametersInfoForDpi,
+                SetProcessDpiAwarenessContext, SystemParametersInfoForDpi,
             },
             WindowsAndMessaging::*,
         },
@@ -19,30 +19,6 @@ use windows::{
 };
 
 use super::Progress;
-
-/// Startup precedes winit's DPI setup. Apply awareness only while querying DPI
-/// and creating this window, then restore the caller even if creation fails.
-struct ThreadDpiContext(DPI_AWARENESS_CONTEXT);
-
-impl ThreadDpiContext {
-    fn enter() -> Result<Self, String> {
-        let previous =
-            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        if previous.0.is_null() {
-            return Err(format!(
-                "SetThreadDpiAwarenessContext: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        Ok(Self(previous))
-    }
-}
-
-impl Drop for ThreadDpiContext {
-    fn drop(&mut self) {
-        let _ = unsafe { SetThreadDpiAwarenessContext(self.0) };
-    }
-}
 
 #[derive(Debug, PartialEq, Eq)]
 struct Geometry {
@@ -145,10 +121,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
 
 impl ProgressWindow {
     pub(super) fn create(progress: Arc<Progress>) -> Result<Self, String> {
-        // HWNDs retain their creation context; Windows automatically applies it
-        // when invoking their wndproc, so this guard need not outlive create().
-        // https://learn.microsoft.com/windows/win32/hidpi/high-dpi-improvements-for-desktop-applications
-        let _dpi = ThreadDpiContext::enter()?;
+        // Establish the process default before the first HWND. Match winit
+        // 0.30.13's PMv2 -> PMv1 order and ignore already-configured failures.
+        // Ordinary startups that never create this window leave setup to winit.
+        if unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
+            .is_err()
+        {
+            let _ =
+                unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE) };
+        }
         let module = unsafe { GetModuleHandleW(None) }.map_err(|error| error.to_string())?;
         let class = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
