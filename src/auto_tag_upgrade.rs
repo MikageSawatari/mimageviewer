@@ -30,6 +30,17 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
+    /// Read-only observation for tests/benchmarks. The counters are sampled
+    /// independently, not as one atomic state; phase uses the UI's ordering.
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> (u8, u64, u64) {
+        (
+            self.phase.load(Ordering::Acquire),
+            self.completed.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+
     fn phase(&self, phase: u8) {
         self.phase.store(phase, Ordering::Release);
     }
