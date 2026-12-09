@@ -165,22 +165,25 @@ fn load_case(
     let zip_path = directory.join(format!("{name}.zip"));
     if zip_path.is_file() {
         let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip_path)?)?;
-        let mut names: Vec<_> = archive
-            .file_names()
-            .filter(|name| {
-                Path::new(name)
+        let mut names = Vec::new();
+        for index in 0..archive.len() {
+            let entry = archive.by_index_raw(index)?;
+            let name = crate::zip_loader::normalized_zip_entry_name(&entry);
+            if crate::zip_loader::zip_name_is_file(&name)
+                && Path::new(&name)
                     .file_stem()
                     .is_some_and(|stem| stem == "000_cover")
-            })
-            .map(str::to_owned)
-            .collect();
+            {
+                names.push((name, index));
+            }
+        }
         names.sort();
-        let leaf = names
+        let (leaf, leaf_index) = names
             .into_iter()
             .next()
             .ok_or("ZIP has no 000_cover entry")?;
         let mut bytes = Vec::new();
-        archive.by_name(&leaf)?.read_to_end(&mut bytes)?;
+        archive.by_index(leaf_index)?.read_to_end(&mut bytes)?;
         let reference = crate::thumb_loader::apply_exif_orientation_from_bytes(
             image::load_from_memory(&bytes)?,
             &bytes,
@@ -195,7 +198,7 @@ fn load_case(
             let mut generated = zip::ZipWriter::new(std::fs::File::create(&decode_path)?);
             for index in 0..archive.len() {
                 let entry = archive.by_index(index)?;
-                if entry.name() == leaf {
+                if index == leaf_index {
                     let format = image::ImageFormat::from_path(&leaf)?;
                     let mut encoded = std::io::Cursor::new(Vec::new());
                     if format == image::ImageFormat::Jpeg {
@@ -961,6 +964,47 @@ fn synthetic_zip_pages(
         archive.write_all(png.get_ref())?;
     }
     archive.finish()?;
+    Ok(())
+}
+
+#[test]
+fn trailing_nul_zip_evaluation_selects_and_reencodes_canonical_cover()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::zip_loader::test_support::{png, raw_store_zip};
+    let _data = crate::data_dir::TestDataDirGuard::new();
+    let target = std::env::current_dir()?.join("target");
+    std::fs::create_dir_all(&target)?;
+    let temp = tempfile::Builder::new()
+        .prefix("cover-nul-eval-")
+        .tempdir_in(target)?;
+    let cover = png(14, 10);
+    let body = png(7, 10);
+    std::fs::write(
+        temp.path().join("nul.zip"),
+        raw_store_zip(
+            &[
+                (b"000_cover.png/\0", b""),
+                (b"nested\\000_cover.png\0", &cover),
+                (b"nested\\page.png\0", &body),
+            ],
+            true,
+        ),
+    )?;
+    let truth = Truth {
+        front: None,
+        front_y: None,
+        ltr: false,
+        page_aspect: None,
+        saved_rotation: 0,
+    };
+    for reencode in [false, true] {
+        let mut mode = synthetic_decode_mode(false);
+        mode.reencode_input = reencode;
+        let loaded = load_case(temp.path(), "nul", &truth, &mode, temp.path())?;
+        assert_eq!(loaded.zip_leaf.as_deref(), Some("nested/000_cover.png"));
+        assert_eq!(loaded.original_dims, (14, 10));
+        assert_eq!((loaded.image.width(), loaded.image.height()), (14, 10));
+    }
     Ok(())
 }
 

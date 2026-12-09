@@ -815,7 +815,7 @@ fn zip_directory_entry_identity(
     let raw = entry.name_raw();
     let current = crate::zip_loader::zip_entry_name(entry);
     let current_name = current.replace('\\', "/");
-    let legacy_name = entry.name().replace('\\', "/");
+    let legacy_name = crate::zip_loader::legacy_zip_entry_name(entry);
     if !current_name.starts_with(prefix) && !legacy_name.starts_with(prefix) {
         return None;
     }
@@ -823,7 +823,7 @@ fn zip_directory_entry_identity(
     // zip 2.x exposes the legacy spelling decoded as UTF-8 (including Unicode
     // path extras), or CP437, which maps exactly one character per raw byte.
     let legacy_utf8 = String::from_utf8_lossy(raw) == entry.name();
-    let current_cp932 = utf8.is_none() && current != entry.name();
+    let current_cp932 = utf8.is_none() && current_name != legacy_name;
     // Match one raw boundary in both spellings. CP932's trail byte 0x5c is a
     // legacy backslash, so normalized legacy and current component counts can
     // differ (e.g. 表/inner/). Never truncate both by the same component count.
@@ -934,12 +934,13 @@ fn read_zip_index<R: Read + Seek>(
     // Raw metadata is inspected before constructing a decompressor or reserving
     // the member's declared size. Actual reads get an independent hard cap.
     let entry = archive.by_index_raw(index).map_err(std::io::Error::other)?;
-    if entry.is_dir() {
+    let name = crate::zip_loader::normalized_zip_entry_name(&entry);
+    if !crate::zip_loader::zip_name_is_file(&name) {
         return Err(std::io::ErrorKind::NotFound.into());
     }
     let mut result = ZipRead {
-        name: crate::zip_loader::zip_entry_name(&entry).replace('\\', "/"),
-        legacy_name: entry.name().replace('\\', "/"),
+        name,
+        legacy_name: crate::zip_loader::legacy_zip_entry_name(&entry),
         size: Some(entry.size()),
         modified: entry.last_modified().and_then(zip_milliseconds),
         bytes: None,

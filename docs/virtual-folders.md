@@ -914,6 +914,15 @@ Auto比率の★一覧では、同じ保存helperが `TopLevelGridView` の★�
    - 日本語 Windows ツール由来で UTF-8 flag が立たず CP932 の raw filename を持つ ZIP は、
      `zip` crate 既定の CP437 decode では文字化けするため、列挙・先頭画像・読み戻しの
      共通 helper で UTF-8 → CP932 → crate 既定名の順に解釈する。
+   - 末尾 NUL 互換 (§1.1030): `decode_zip_entry_name` の復号後に、末尾の連続する
+     U+0000 だけを除去する。途中の NUL は保持し、除去後が空の名前は画像対象にしない。
+     区切り正規化後の名前でディレクトリを判定 (`nested/\0` → `nested/`) し、通常ファイル
+     限定の経路では従来どおり symlink を除外する。読み戻しは既存の復号名 → 元 index
+     キャッシュを共有する。ページのメタ・サムネイル・ピン・読書位置のキーは NUL なしになる。
+     以前は画像として読めなかったため NUL 付きの既存キーの移行は不要で、legacy rename は
+     NUL 除去自体では作らず、従来の CP932 復号差分だけを残す。
+     病的な名前衝突に新しい処理は足さない。既存どおり生名の完全一致が優先し、復号名だけで
+     衝突する場合はキャッシュありで末尾 index、キーなし走査で先頭 index を決定的に選ぶ。
    - **v0.7.0 以降: 外側 ZIP 内の .zip エントリは再帰展開され**、
      entry_name は "chapters/ch01.zip/page01.jpg" のように親 ZIP 名を含む
      パスになる。内側 ZIP バイト列は zip_loader 内の LRU キャッシュ (256MB) に
