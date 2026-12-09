@@ -355,7 +355,7 @@ TagViewSearchOwner
 ### 7.3 実測: 段 A の前 (2026-12-09、f35f7c873)
 
 - 条件: メイン PC、`tag_index_1034_build` (dev-runtime profile)、run-heavy 経由 (BelowNormal、別の重いジョブ 1 本と並走)。
-  DB は `robocopy /J` の写しで、1 回目が冷えた状態、2・3 回目が温まった状態。結果は `G:\home\mimageviewer-tmp	ag1034\{big,user}.jsonl` (`label=before`)。
+  DB は `robocopy /J` の写しで、1 回目が冷えた状態、2・3 回目が温まった状態。結果は `G:\home\mimageviewer-tmp\tag1034\{big,user}.jsonl` (`label=before`)。
 - 値 (ms。1 回目 / 2 回目 / 3 回目):
 
 | 区間 | 合成 big (10 万項目) | 利用者の退避 (36.8 万項目) |
