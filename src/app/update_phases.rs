@@ -622,6 +622,15 @@ impl App {
         if !self.tag_view.active || self.tag_view_edit_waits_for_submit() {
             self.tag_view.input_quiet = None;
         }
+        if !self.favsearch.active || self.tag_view_edit_waits_for_submit() {
+            self.favsearch.input_quiet = None;
+        }
+        if !self.global_search.active
+            || self.global_search.source != crate::global_search_ui::SearchSource::Metadata
+            || self.tag_view_edit_waits_for_submit()
+        {
+            self.global_search.input_quiet = None;
+        }
         self.poll_search(ctx);
         self.poll_facet_name_debounce(ctx);
         self.poll_facet_name_cache(ctx);
@@ -723,7 +732,6 @@ impl App {
         self.ensure_folder_rating_counter();
         self.poll_folder_rating_counts();
         // Ctrl+G (docs §10.4): debounce 後に spawn、streaming 受信 → items 更新
-        self.poll_global_search_debounce(ctx);
         self.poll_global_search_events(ctx);
         if self.global_search.is_searching() {
             // Ctrl+G の検索そのものもインタラクティブ操作として扱う。
@@ -1200,7 +1208,7 @@ impl App {
         {
             let ctrl_t = self.keymap.pressed_action(ctx, KeyAction::GridTagView);
             if ctrl_t {
-                self.toggle_tag_view();
+                self.open_tag_search_shortcut(ctx);
             }
         }
 

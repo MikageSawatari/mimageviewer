@@ -1042,7 +1042,7 @@ impl App {
             return Some("検索結果の確定後にお試しください (Ctrl+F)");
         }
         // Ctrl+S (= favsearch) の dirty / pending
-        if self.favsearch_pending.is_some() {
+        if self.favsearch_pending.is_some() || self.favsearch.input_quiet.is_some() {
             return Some("検索結果の確定後にお試しください (Ctrl+S)");
         }
         if self.favsearch.active && self.favsearch.query != self.favsearch.last_executed {

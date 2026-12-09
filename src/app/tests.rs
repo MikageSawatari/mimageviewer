@@ -8188,6 +8188,10 @@ fn phase_b_query_change_discards_old_stream_and_prepare() {
     let stream = phase_b_search_stream(&mut app, &ctx);
     app.global_search.metadata_draft = "old query".into();
     app.global_search.last_executed = "old query".into();
+    app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+        query: app.global_search.last_executed.clone(),
+        filters: app.global_search.filters.clone(),
+    };
     app.rebuild_items_from_global_search();
     stream.send(phase_b_search_batch(&first, 1)).unwrap();
     stream
@@ -31050,6 +31054,10 @@ mod phase_c_folder_nav_history_tests {
         );
         app.global_search.metadata_draft = "book".into();
         app.global_search.last_executed = "book".into();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         assert_eq!(
             app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
                 book,
@@ -31071,6 +31079,10 @@ mod phase_c_folder_nav_history_tests {
         // The actual query-change/reset boundary owns re-entry even with the same text.
         app.reset_global_search_for_query_change(&ctx);
         app.global_search.last_executed = "book".into();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         assert!(!app.main_list_navigation_is_current(&navigation));
         assert!(
             app.top_level_grid_view
@@ -38166,6 +38178,10 @@ mod phase_c_drill_address_tests {
 
         app.global_search.active = true;
         app.global_search.last_executed = "グルグル".to_string();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.accumulate_hit(&GlobalHit {
             kind: crate::fts_index::IndexKind::Image,
             path: format!(
@@ -38247,6 +38263,10 @@ mod phase_c_drill_address_tests {
         let mut app = setup_app();
         app.global_search.active = true;
         app.global_search.last_executed = "グルグル".to_string();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.accumulate_hit(&GlobalHit {
             kind: crate::fts_index::IndexKind::Pdf,
             path: "d:/scansnap/a.pdf".to_string(),
@@ -38288,6 +38308,10 @@ mod phase_c_drill_address_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "glasses -genshin".to_string();
         app.global_search.last_executed = app.global_search.metadata_draft.clone();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.done = false;
         app.items_are_global_search_view = true;
         let tx = install_search_receiver(&mut app);
@@ -38361,6 +38385,10 @@ mod phase_c_drill_address_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "glasses".to_string();
         app.global_search.last_executed = app.global_search.metadata_draft.clone();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.aggregate = true;
         app.global_search.aggregate_auto = false;
         app.items_are_global_search_view = true;
@@ -38400,7 +38428,9 @@ mod phase_c_drill_address_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "glasses".to_string();
         app.global_search.last_executed.clear();
-        app.global_search.last_change_at = Some(std::time::Instant::now());
+        app.global_search.input_quiet = Some(
+            crate::search_input_quiet::SearchInputQuietReservation::arm(std::time::Duration::ZERO),
+        );
 
         let ctx = egui::Context::default();
         settle_repaint_state(&ctx);
@@ -38424,6 +38454,10 @@ mod phase_c_drill_address_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "glasses".to_string();
         app.global_search.last_executed = app.global_search.metadata_draft.clone();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.done = false;
         let _tx = install_search_receiver(&mut app);
 
@@ -38452,6 +38486,10 @@ mod phase_c_drill_address_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "glasses".to_string();
         app.global_search.last_executed = app.global_search.metadata_draft.clone();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.done = false;
         let tx = install_search_receiver(&mut app);
         for page in 1..=8 {
@@ -100869,6 +100907,10 @@ mod smart_folder_transition_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "test".into();
         app.global_search.last_executed = "test".into();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.top_level_grid_view
             .replace_surface(TopLevelGridSurface::Search(TopLevelSearchView::Global));
         app.items = vec![GridItem::Image(row.clone())];
@@ -101177,6 +101219,10 @@ mod smart_folder_transition_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "result".into();
         app.global_search.last_executed = "result".into();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         let row = app.tmp.path().join("result.jpg");
         app.items = vec![GridItem::Image(row.clone())];
         app.selected = Some(0);
@@ -102393,6 +102439,10 @@ mod smart_folder_transition_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "test".into();
         app.global_search.last_executed = "test".into();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.top_level_grid_view.replace_surface(
             crate::app::top_level_grid_view::TopLevelGridSurface::Search(
                 crate::app::top_level_grid_view::TopLevelSearchView::Global,

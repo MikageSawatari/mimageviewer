@@ -453,7 +453,7 @@ mod tests {
                     blocker.install(&mut app);
                 }
                 harness.run();
-                click(&mut harness, "\u{d7}");
+                click(&mut harness, "閉じる");
                 assert_eq!(
                     app.borrow().global_search.active,
                     blocker.blocked(),

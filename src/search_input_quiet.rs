@@ -5,7 +5,7 @@ use std::time::Duration;
 
 pub const SEARCH_INPUT_QUIET_MS: u64 = 300;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchInputQuietReservation {
     Waiting { deadline: Duration },
     Composing,

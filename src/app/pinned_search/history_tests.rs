@@ -127,6 +127,10 @@ fn executed(app: &mut App, ctx: &egui::Context, kind: Kind, query: &str) {
         }
         Kind::Metadata => {
             app.global_search.last_executed = query.into();
+            app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+                query: app.global_search.last_executed.clone(),
+                filters: app.global_search.filters.clone(),
+            };
             app.global_search.accepted = SearchAccepted::Metadata {
                 applied: Some(MetadataAppliedSpec {
                     query: query.into(),
@@ -494,6 +498,31 @@ fn section1756_search_input_history_unexecuted_draft_departure_is_not_recorded()
                 0,
                 "{kind:?}/{pinned}"
             );
+        }
+    }
+}
+
+#[test]
+fn section1032_search_input_history_quiet_departure_records_draft_and_keeps_reservation() {
+    for pinned in [false, true] {
+        for kind in [Kind::Container, Kind::Metadata] {
+            let mut app = crate::app::setup_app_for_test();
+            configure_surface(&mut app, pinned);
+            let ctx = context();
+            executed(&mut app, &ctx, kind, "previous");
+            *app.search_draft_mut(kind) = "draft before 300 ms".into();
+            app.handle_pinned_search_actions(&ctx, vec![Action::Edited(kind)]);
+            let field = input(kind, pinned);
+            remember_focused(&mut app, &ctx, field);
+            depart(&mut app, &ctx, field, false);
+            assert_eq!(
+                app.settings.search_input_history.entries(kind),
+                ["draft before 300 ms"]
+            );
+            assert!(match kind {
+                Kind::Container => app.favsearch.input_quiet.is_some(),
+                _ => app.global_search.input_quiet.is_some(),
+            });
         }
     }
 }

@@ -600,3 +600,166 @@ v6.0.0 には「間に合えば入れる」(利用者 2026-12-09)。
 
 所見: 準備中で受け付けない実行は予約を残す例外を先に判定し、それ以外の受け付けた確定点は実行が不要でも予約を消費する。準備中の Enter で予約が無い場合は、
 期限到来の状態の予約を作る。閲覧中の編集を確定点へ集めることが構造的修正である (症状パッチではない) との合意は維持された。
+
+設計レビュー 3 回目 (同 thread、`f3c3ab510` の文書が対象): **ACCEPT、残る指摘なし**。この版で実装へ進む。
+
+### 12.11 実装記録 (2026-12-09、検証 runner への引き継ぎ)
+
+#### 配置と不変条件
+
+- (A) Ctrl+S は `FavSearchState::input_quiet` と、タグビューと同じ `TagViewExecutionStatus` を持つ。
+  `favsearch_input_edited` が前の要求を退役し、`poll_favsearch_input_quiet` が §11 と同じ合成可能な時計・IME 判定で発火する。
+  採用済みの一覧・件数は次の採用まで残す。退役した語への打ち戻し・空欄でも再実行でき、受理した Submit は実行不要でも予約を消費する。
+- Ctrl+G は `GlobalSearchState::input_quiet` へ置換し、`metadata_run: MetadataAppliedSpec` が受け付けた query / filters を所有する。
+  stream の投影、再投影、採用の照合、applied spec はこの条件を読み、下書きの編集に依存しない。
+  `is_searching()` は予約・未完了の run から導く。Enter / 入力履歴の選択は `submit_global_search` で直ちに 1 run を準備する (同じ語でも再実行)。
+  索引の準備中は期限到来の予約を保ち、準備後の poll で 1 回だけ実行する。
+- 文字編集と種類 / お気に入り / OR の確定を分けた。S/G の一時バーは同 pass の編集後・件数描画前、固定欄は action 処理後に poll する。
+  toolbar からは実際に固定されている検索だけ poll する。一時バーを先行 poll しない。期限と Esc が重なる pass は発火せず、終了受付で予約を捨てる。
+- `MainListRequestKind` の共通退役に S の予約 / pending と G の予約を加えた。S の実行は `MainListRequestOwner::Favorite` を渡し、自分を退役させない。
+  結果の採用は既存の採用経路を保つ。別の一覧の受付、子への移動、子からの戻り、閉じる、検索 / source の切り替えで予約を捨てる。
+  S の予約中は snapshot も未確定として拒否し、打ち戻し中に古い一覧へ別の検索名を付けない。
+- 自動更新は `reload_top_level_grid_for_auto_tag_change` と `refresh_executed_{favsearch,global_search,tag_view}` に集めた。
+  実行済みの条件を使い、下書き・予約を保存する。物理の子の自動更新は既存の loader を使い、同じ場所の下書き予約を保存する。
+  手動更新・S/T の並べ替えは下書きで実行して予約を消費する。G の並べ替え / drill の戻りと Everything は保持結果の再投影を維持する。
+- (B) `tag_view_edit_waits_for_submit()` の定義は変えず、S/G/T で共用した。閲覧中の編集は下書きだけで、要求を退役させず、G の旧結果も捨てない。
+  描画されない pass の予約破棄も `render_search_and_metadata_results` で行う。detached / viewport の遷移や述語へ条件を足していない。
+- (C) `ui_history_field::show_singleline` の `clear_input` で 9 欄の suffix を共用する。× → ▼ の順、非空かつ使用可能な欄だけ表示し、
+  viewport の未終了の変換中は無効。× は編集としてフォーカスを戻し、`ClearInput` と既存の解除 `Clear` を分ける。
+  press / hold / release の間は Enter / 履歴選択 / 離脱記録から排他にする。一時バー・タグビューの外側は「閉じる」、固定欄は「解除」。
+  固定欄の controls は「解除」を実測し、欄内の suffix 幅を外側へ二重加算しない。
+- (D) `open_search_shortcut` / `open_tag_search_shortcut` が編集所有を先に調べ、所有中はフォーカス予約と全選択だけで return する。
+  5 検索のキーとメニューを接続し、origin の受け渡し・一覧の退役・子の履歴・予約・run を変えない。
+  ツールバーのタグ「検索」、ピン留めの同じタグの再クリック、語を指定する入口、KeyAction と既定キーは維持した。
+- 入力履歴の離脱は既存の viewport / 連続 pass / 編集所有 / Esc 条件を保ち、S/G の予約が残る下書きを記録する。
+  閲覧中の未確定下書き・source 変更・解除・欄内 × の一時的なフォーカス移動を離脱記録へ流さない。
+
+#### 設計との照合で判断した点
+
+- 明示的な AI タグ表示設定の変更は `auto_tag_display_settings_changed(ContextChange::Revised)` がタグビューを閉じる既存経路であり、
+  §12.10 の自動検知 (`auto_tag_listing` → reload) とは別である。この終了動作とマニュアルの説明は維持した。
+- 索引準備中に閲覧中の Enter を押した場合も予約の型は共通の `Waiting` のままである。
+  直後の閲覧中 poll は §12.4 の破棄規則を適用する。明示確定だけを閲覧中に保存する別の状態は加えていない。
+  通常の一覧上では §12.9 のとおり準備完了後に 1 回実行する。両規則が重なる場合の優先は設計担当の確認事項として残す。
+- `SearchInputQuietReservation` の待ち方は変えていない。回帰試験で予約の不変を比較するため `PartialEq / Eq` だけ追加した。
+- 受付・採用の構造は §12.9 に従って変更し、detached の症状を隠す guard / delay / retry は追加していない。
+  実装後の双方の合意は設計担当が別途記録する。
+
+#### 追加した試験 (未実行)
+
+すべて実行結果ではなく、今回追加した試験名である。入力待ちの handler 試験は `RawInput.time` / `Duration` を進め、
+300 ms を待つための実 sleep を使わない。既存の worker / 実フレーム typing ハーネスの完了待ちはそのまま使う。
+
+`src/app/tests/search_consistency_1032.rs`:
+
+- `section1032_container_metadata_burst_paste_replace_backspace_wait_once_on_both_surfaces`
+- `section1032_container_metadata_ime_commit_and_cancel_restart_full_wait`
+- `section1032_container_edit_retires_old_result_and_backtracking_resubmits_even_empty`
+- `section1032_container_replacement_discards_waiting_and_started_requests`
+- `section1032_viewing_edits_preserve_requests_rows_and_drop_previous_reservation`
+- `section1032_repress_all_searches_only_focuses_selects_and_preserves_owned_state`
+- `section1032_container_noop_submit_consumes_wait_and_automatic_refresh_preserves_it`
+- `section1032_container_close_switch_and_inactive_poll_discard_wait`
+- `section1032_temporary_edit_at_deadline_runs_after_toolbar_without_old_word_execution`
+- `section1032_container_child_back_discards_draft_reservation_before_deadline`
+- `section1032_escape_at_deadline_discards_without_starting_on_both_surfaces`
+- `section1032_container_backtracking_wait_cannot_snapshot_retired_request_as_displayed_rows`
+
+`src/global_search_ui.rs`:
+
+- `section1032_global_quiet_rearms_and_runs_once_for_both_input_surfaces`
+- `section1032_global_ime_commit_and_cancel_restart_the_full_quiet_period`
+- `section1032_global_enter_bypasses_wait_and_prepares_one_run_including_same_query`
+- `section1032_global_startup_enter_keeps_elapsed_reservation_until_ready_once`
+- `section1032_global_viewer_edit_keeps_run_and_results_and_discards_prior_wait`
+- `section1032_global_stream_and_reprojection_apply_run_conditions_after_draft_changes`
+- `section1032_global_source_close_and_drill_return_discard_reservations`
+- `section1032_global_automatic_refresh_preserves_draft_filters_and_reservation`
+- `section1032_global_empty_edit_finishes_without_a_search_producer`
+- `section1032_global_repeated_open_preserves_request_hits_drill_and_reservation`
+- `section1032_global_automatic_refresh_reprojects_everything_without_metadata_execution`
+
+共有欄・履歴:
+
+- `search_clear_suffix_hides_empty_disabled_and_preserves_field_geometry`
+- `search_clear_press_release_batched_enter_history_and_pending_focus_are_exclusive`
+- `search_clear_disabled_for_viewport_composition_and_unfinished_focus_loss`
+- `search_clear_disabled_while_another_field_owns_viewport_composition`
+- `search_clear_eight_pinned_and_temporary_entries_keep_session_origin_and_edit_timing`
+- `search_clear_tag_entry_keeps_session_and_reserves_empty_edit`
+- `everything_clear_edits_only_and_keeps_the_field_focused_with_batched_enter`
+- `section1032_search_input_history_quiet_departure_records_draft_and_keeps_reservation`
+
+#### 既存試験の更新 (未実行)
+
+- `favsearch_typing_frame_tests`: `favsearch_typing_frame_{unpinned,pinned}_{ascii,ime}`、
+  `favsearch_typing_frame_letters_do_not_trigger_grid_rotation_or_pin`、`favsearch_typing_frame_zero_results_and_empty_query_keep_focus` の
+  共通 settle / IME の期待を変更。既存の採用後のフォーカス・文字・空欄の検査は残した。
+- `typing::search`: `typing_ctrl_{s,g}_{pinned_ascii,temporary_ascii,bars_zero,bars_ime}` の共通待ちと IME の期待を変更。
+  T の描画を共有部品へ移したため inventory の直接描画登録だけ削除し、`typing_ctrl_t_*` の試験自体は残した。
+- `section1409_edits_enter_once_preserve_origin_and_use_existing_execution_timing`、
+  `section1409_reopening_pinned_metadata_does_not_rearm_an_old_debounce` は S の待ち / G の準備中予約を確認する形へ変更。
+- `search_name_normal_local_and_metadata_repress_selects_all` は旧 `search_name_normal_local_and_metadata_open_preserve_collapsed_selection` を改め、
+  同じ開く操作で全文を選ぶ期待へ変更。
+- `global_search_label_name_prefill_waits_for_enter_then_shows_running_and_completed_query`、
+  `global_search_label_ordinary_ctrl_g_edit_waits_for_debounce_before_showing_query`、
+  `search_name_three_targets_pinned_and_temporary_focus_select_and_wait_for_enter`、
+  `search_name_metadata_active_completed_waiting_and_running_queries_reject_prefill`、
+  `search_name_new_metadata_draft_converges_without_repeated_projection_rejections`、
+  `search_name_snapshot_retires_completed_search_before_prefill_sort_and_enter` の旧時刻 / Enter の期待を更新。
+- `section1032_tag_explicit_execution_consumes_but_automatic_refresh_keeps_reservation` は旧 `section1032_tag_non_input_execution_consumes_quiet_reservation` を改め、
+  自動更新では予約が残り、その後に下書きが発火する期待へ変更。
+- `section1032_tag_menu_kind_and_close_consume_quiet_reservation`、
+  `tag_empty_results_escape_and_close_button_restore_saved_folder_and_expansion`、
+  `main_chrome_global_search_close_clicks_follow_common_modal_ownership`、`everything_search_bar_not_responding_narrow_dark`、
+  `everything_search_bar_snapshot` の外側ボタン名を更新。
+- `is_searching_uses_reservation_and_run_without_reading_the_draft` は旧下書き依存の期待を置換。
+- G の run 条件を作る共通 fixture を更新。直接 last_executed を設定する既存試験も条件を明示した:
+  `phase_b_query_change_discards_old_stream_and_prepare`、`section1339_search_query_reentry_retires_pending_copied_open`、
+  `address_shows_breadcrumb_after_opening_pdf_in_drilled`、`aggregated_address_shows_hit_count_not_raw_path`、
+  `streaming_progress_is_grouped_in_address_and_removed_after_done`、`aggregated_streaming_address_shows_received_hits_before_rating_prepare`、
+  `pending_search_without_events_uses_delayed_backstop`、`search_event_backlog_requests_immediate_drain_continuation`、
+  `staged_smart_search_return_keeps_results_until_root_adoption`、`staged_smart_history_cancel_keeps_search_rows_and_history`、
+  `staged_smart_folder_superseded_child_keeps_new_folder_navigation`、`release_checks_search_observation_waits_for_rated_batch_adoption`、
+  `visibility_search_notice_keeps_nonterminal_search_active`。
+  `debounce_owner_rearms_a_delayed_repaint_each_pass`、入力履歴・右クリックメニュー・名前の一部の既存 fixture も共通予約型へ移した。
+
+#### PNG 更新の引き継ぎ
+
+`tests/ui_snapshot.rs` で描画の変わる PNG は次の 6 枚。今回は生成・更新していない:
+
+- `toolbar_pinned_search_light.png`
+- `toolbar_pinned_search_narrow_dark.png`
+- `toolbar_pinned_search_history_light.png`
+- `everything_search_bar_light.png`
+- `everything_search_bar_dark.png`
+- `everything_search_bar_narrow_dark.png`
+
+加えて `src/global_search_ui/everything/ui.rs` の `everything_search_bar_not_responding_narrow_dark.png` も変わる。
+履歴だけの共有 fixture は `clear_input: false` の既定を保つので、`search_history_popup_{light,dark}.png` とアドレス履歴 PNG は変更対象にしない。
+S/F/T の欄内 × と「閉じる」は headless の要素 / 矩形 / フォーカス回帰で追加しており、既存 PNG の専用 fixture はない。
+
+#### 変更ファイル
+
+- 本体: `src/app.rs`、`src/app/auto_tag_listing.rs`、`src/app/pinned_search.rs`、`src/app/snapshot_ops.rs`、
+  `src/app/top_level_grid_view.rs`、`src/app/update_phases.rs`、`src/global_search_ui.rs`、
+  `src/global_search_ui/everything.rs`、`src/global_search_ui/everything/ui.rs`、`src/search_input_quiet.rs`、
+  `src/ui_history_field.rs`、`src/ui_main.rs`、`src/ui_pinned_search.rs`。
+- 回帰 / fixture: `src/app/favsearch_typing_frame_tests.rs`、`src/app/main_chrome.rs`、
+  `src/app/pinned_search/history_tests.rs`、`src/app/release_checks.rs`、`src/app/tests.rs`、
+  `src/app/tests/file_type_visibility_fixes.rs`、`src/app/tests/prepared_search_adoption.rs`、
+  `src/app/tests/search_consistency_1032.rs` (新規)、`src/app/tests/search_request.rs`、`src/app/tests/tag_applied_at.rs`、
+  `src/app/tests/typing/inventory.rs`、`src/app/tests/typing/search.rs`、`src/ui_dialogs/context_menu.rs`、
+  `src/ui_dialogs/name_part/tests.rs`、`tests/ui_snapshot.rs`。
+- 文書: 本書、`docs/search-architecture.md`、`docs/keymap-spec.md`、`docs/tag-catalog-redesign-plan.md`、
+  `docs/search-input-history-plan.md`、`docs/detached-rework-plan.md`。
+- マニュアル: `htdocs/mimageviewer/manual/` の `search.html`、`tags.html`、`grid.html`、`settings.html`、`shortcuts.html`、`tut-search.html`。
+
+#### 今回実行した検査と未実施
+
+- 変更 Rust の `rustfmt --edition 2024 --config skip_children=true <file>` を直接実行して成功。
+  `tests/ui_snapshot.rs` も直接整形を実行したが、既存の無関係な整形差分を残さず、今回のボタン名変更だけを残した。
+- `git diff --check`: 成功。
+- `python scripts/check_ui_glyphs.py`: 成功 (`ok: no dangerous glyphs found in UI strings.`)。
+- 指示により cargo (build / check / test / nextest / clippy)、試験の実行、製品の起動、コミットは行っていない。
+  コンパイル・試験の成否、実機、PNG の更新 / 目視は未確認。検証用バイナリの作成も cargo 禁止のため未実施。

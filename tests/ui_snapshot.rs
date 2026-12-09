@@ -2084,7 +2084,7 @@ fn everything_search_bar_snapshot(
         mimageviewer::draw_everything_search_snapshot_fixture,
         |harness| {
             let viewport = harness.ctx.content_rect();
-            for label in ["検索", "×"] {
+            for label in ["検索", "閉じる"] {
                 assert!(
                     viewport.contains_rect(harness.get_by_label(label).rect()),
                     "{name}: {label} outside viewport"

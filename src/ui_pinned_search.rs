@@ -64,6 +64,7 @@ pub enum PinnedSearchAction {
     Edited(PinnedSearchKind),
     Submit(PinnedSearchKind),
     Clear(PinnedSearchKind),
+    ClearInput(PinnedSearchKind),
     Focused(PinnedSearchKind),
     Picked(PinnedSearchKind, usize),
     RequestFocus(PinnedSearchKind),
@@ -144,7 +145,7 @@ pub fn draw_pinned_search(
         |text| text_width(text, egui::TextStyle::Button) + ui.spacing().button_padding.x * 2.0;
     let controls = text_width(kind.label(), egui::TextStyle::Body)
         + gap
-        + button_width("×")
+        + button_width("解除")
         + if kind == PinnedSearchKind::Everything {
             gap + button_width("検索")
         } else {
@@ -213,6 +214,7 @@ pub fn draw_pinned_search(
                                         history.unwrap_or_default(),
                                         crate::ui_history_field::HistoryFieldOptions {
                                             visible: history.is_some(),
+                                            clear_input: true,
                                             availability: enabled,
                                             focus_pending,
                                             ..Default::default()
@@ -259,13 +261,17 @@ pub fn draw_pinned_search(
                                             &mut output,
                                             draft,
                                         );
-                                    if output.response.changed() || changed {
+                                    if history_output.clear_clicked {
+                                        actions.push(PinnedSearchAction::ClearInput(kind));
+                                    } else if output.response.changed() || changed {
                                         actions.push(PinnedSearchAction::Edited(kind));
                                     }
                                     if output.response.has_focus() {
                                         actions.push(PinnedSearchAction::Focused(kind));
                                     }
-                                    if let Some(index) = history_output.picked {
+                                    if history_output.clear_interacting {
+                                        // Clearing is an edit, including a batched Enter.
+                                    } else if let Some(index) = history_output.picked {
                                         actions.push(PinnedSearchAction::Picked(kind, index));
                                     } else if history_output.submit_requested
                                         || owns_submit && output.response.lost_focus() && enter
@@ -307,7 +313,7 @@ pub fn draw_pinned_search(
                             submit = Some(response);
                         }
                         let response = ui
-                            .add_enabled(enabled.is_ok(), egui::Button::new("×"))
+                            .add_enabled(enabled.is_ok(), egui::Button::new("解除"))
                             .on_hover_text("検索条件を解除");
                         if response.clicked() {
                             actions.push(PinnedSearchAction::Clear(kind));

@@ -11119,8 +11119,7 @@ impl App {
                                             let response = ui.add_enabled(availability.is_ok(), egui::Button::new(&local_search_menu_label));
                                             let response = if let Err(reason) = availability { response.on_disabled_hover_text(reason) } else { response };
                                             if response.clicked() {
-                                                // 相互排他は open_local_metadata_search 内で (Ctrl+S/Ctrl+G を閉じる)
-                                                self.open_local_metadata_search();
+                                                self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Local);
                                                 ui.close();
                                             }
                                         }
@@ -11178,7 +11177,7 @@ impl App {
                                         MenuCommandId::GlobalEverythingSearch => {
                                             let label = self.keymap.menu_command_label(MenuCommandId::GlobalEverythingSearch);
                                             if crate::global_search_ui::everything_search_menu_button(ui, &label, self.everything_search_entry_availability()).clicked() {
-                                                self.open_everything_search();
+                                                self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Everything);
                                                 ui.close();
                                             }
                                         }
@@ -11245,21 +11244,20 @@ impl App {
                                         }
                                         MenuCommandId::FavoritesFavSearch => {
                                             if ui.button(&fav_search_menu_label).clicked() {
-                                                self.open_favsearch();
+                                                self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Container);
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::FavoritesMetadataSearch => {
                                             if ui.button(&metadata_search_menu_label).clicked() {
-                                                // 相互排他は toggle_global_search 内で
-                                                self.toggle_global_search();
+                                                self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Metadata);
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::GlobalEverythingSearch => {
                                             let label = self.keymap.menu_command_label(MenuCommandId::GlobalEverythingSearch);
                                             if crate::global_search_ui::everything_search_menu_button(ui, &label, self.everything_search_entry_availability()).clicked() {
-                                                self.open_everything_search();
+                                                self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Everything);
                                                 ui.close();
                                             }
                                         }
@@ -11787,7 +11785,7 @@ impl App {
                                             }
                                             MenuCommandId::TagsTagView => {
                                                 if ui.button(&tag_view_menu_label).clicked() {
-                                                    self.open_tag_view();
+                                                    self.open_tag_search_shortcut(ui.ctx());
                                                     ui.close();
                                                 }
                                             }
@@ -14959,6 +14957,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         // 次フレームのドラッグ並べ替え drop 計算用に、今フレームの可視セクション矩形を格納。
         self.toolbar_section_anchors = current_section_anchors;
         self.handle_pinned_search_actions(ctx, pinned_actions);
+        let search_escape_pending = !self.any_dialog_open() && self.dialog_escape_pressed(ctx);
+        if self.settings.show_toolbar_search_container && !search_escape_pending {
+            self.poll_favsearch_input_quiet(ctx);
+        }
+        if self.settings.show_toolbar_search_metadata && !search_escape_pending {
+            self.poll_global_search_debounce(ctx);
+        }
 
         if toolbar_combo_popup_open {
             consume_popup_wheel_input(ctx);
@@ -19522,6 +19527,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                     ui, address_id, &history_entries,
                                                     crate::ui_history_field::HistoryFieldOptions {
                                                         visible: history,
+                                                        clear_input: false,
                                                         availability: Ok(()),
                                                         min_popup_width: Some((ctx.content_rect().width() * 0.72).clamp(560.0, 1100.0)),
                                                         monospace: true,
@@ -19543,6 +19549,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                 &history_entries,
                                                 crate::ui_history_field::HistoryFieldOptions {
                                                     visible: self.settings.show_address_bar_history_menu,
+                                                    clear_input: false,
                                                     availability: if search_active { Err("検索中は履歴メニューを使用できません") } else { Ok(()) },
                                                     min_popup_width: Some((ctx.content_rect().width() * 0.72).clamp(560.0, 1100.0)),
                                                     monospace: true,
@@ -19795,6 +19802,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.settings.search_input_history.entries(crate::ui_pinned_search::PinnedSearchKind::Local),
                     crate::ui_history_field::HistoryFieldOptions {
                         visible: self.settings.save_search_input_history,
+                        clear_input: true,
                         availability: history_availability,
                         focus_pending,
                         ..Default::default()
@@ -19829,12 +19837,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 self.search_has_focus = response.has_focus();
 
                 // Enter で検索実行 (IME 変換確定の Enter は除外)
-                if picked.is_some() || history_output.submit_requested || (response.lost_focus() && enter_pressed) {
+                if !history_output.clear_interacting && (picked.is_some() || history_output.submit_requested || (response.lost_focus() && enter_pressed)) {
                     self.submit_search_input(ctx, crate::ui_pinned_search::PinnedSearchKind::Local, response.id);
                 }
 
-                // × ボタン
-                if ui.small_button("×").hover_tip("検索を閉じる").clicked() {
+                if ui.small_button("閉じる").hover_tip("検索を閉じる").clicked() {
                     self.close_local_search(ctx);
                 }
 
@@ -19963,7 +19970,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             );
 
         let mut close_requested = false;
-        let mut query_changed = false;
+        let mut filter_changed = false;
         let mut submit_requested = false;
 
         let history_availability =
@@ -19988,6 +19995,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             .entries(crate::ui_pinned_search::PinnedSearchKind::Container),
                         crate::ui_history_field::HistoryFieldOptions {
                             visible: self.settings.save_search_input_history,
+                            clear_input: true,
                             availability: history_availability,
                             focus_pending,
                             ..Default::default()
@@ -20032,19 +20040,23 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
                     self.favsearch.has_focus = response.has_focus();
 
-                    // 入力が変わるたびに即座に検索を再実行 (小規模 DB 前提)
                     if response.changed() || menu_changed {
-                        query_changed = true;
+                        self.favsearch_input_edited(ctx);
                     }
                     // Enter で確定的に再実行 (IME 変換確定の Enter は除外)
-                    if picked.is_some()
-                        || history_output.submit_requested
-                        || (response.lost_focus() && enter_pressed)
+                    if !history_output.clear_interacting
+                        && (picked.is_some()
+                            || history_output.submit_requested
+                            || (response.lost_focus() && enter_pressed))
                     {
                         submit_requested = true;
                     }
 
-                    if ui.small_button("×").hover_tip("検索を閉じる").clicked() {
+                    if ui
+                        .small_button("閉じる")
+                        .hover_tip("検索を閉じる")
+                        .clicked()
+                    {
                         close_requested = true;
                     }
                 }
@@ -20079,7 +20091,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     if next != current {
                         self.favsearch.favorite_filter = next;
                         // ドロップダウン変更は即再実行。クエリが空なら execute_favsearch が早期 return する。
-                        query_changed = true;
+                        filter_changed = true;
                         // last_executed と現 query が一致していても再実行するよう last_executed を空に倒す。
                         self.favsearch.last_executed.clear();
                     }
@@ -20116,17 +20128,24 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     crate::ui_helpers::set_accessibility_label(&named_combo.response, "種別");
                     if next != current {
                         self.favsearch.kind_filter = next;
-                        query_changed = true;
+                        filter_changed = true;
                         self.favsearch.last_executed.clear();
                     }
                 }
 
                 if crate::ui_helpers::or_mode_checkbox(ui, &mut self.favsearch.or_mode) {
-                    query_changed = true;
+                    filter_changed = true;
                     self.favsearch.last_executed.clear();
                 }
 
-                if self.favsearch_pending.is_some() {
+                if !close_requested
+                    && !submit_requested
+                    && !filter_changed
+                    && (self.any_dialog_open() || !self.dialog_escape_pressed(ctx))
+                {
+                    self.poll_favsearch_input_quiet(ctx);
+                }
+                if self.favsearch_pending.is_some() || self.favsearch.input_quiet.is_some() {
                     ui.separator();
                     ui.label(
                         egui::RichText::new("検索中...")
@@ -20152,7 +20171,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if submit_requested {
             let kind = crate::ui_pinned_search::PinnedSearchKind::Container;
             self.submit_search_input(ctx, kind, kind.temporary_id());
-        } else if query_changed && self.favsearch.query != self.favsearch.last_executed {
+        } else if filter_changed {
             self.execute_favsearch();
         }
     }
@@ -20180,10 +20199,17 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             ui.horizontal_wrapped(|ui| {
                 ui.label("タグビュー:");
                 let query_before_edit = self.tag_view.query.clone();
-                let mut output = crate::ime_focus::show_singleline(
+                let field_output = crate::ui_history_field::show_singleline(
                     ui,
                     &mut self.tag_view.query,
                     Some(&mut self.tag_view.focus_request),
+                    Self::tag_search_input_id(),
+                    &[],
+                    crate::ui_history_field::HistoryFieldOptions {
+                        visible: false,
+                        clear_input: true,
+                        ..Default::default()
+                    },
                     |edit| {
                         edit.id(Self::tag_search_input_id())
                             .hint_text("#タグ")
@@ -20191,6 +20217,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             .min_size(egui::vec2(260.0, 20.0))
                     },
                 );
+                let mut output = field_output.text;
                 let menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
                     ui,
                     &mut output,
@@ -20203,7 +20230,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 {
                     self.edit_tag_view_input(ctx);
                 }
-                if response.lost_focus() && enter_pressed {
+                if !field_output.clear_interacting && response.lost_focus() && enter_pressed {
                     self.submit_tag_search_input(ctx, response.id);
                 }
                 let (pinned, recent, popular) =
@@ -20223,8 +20250,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 );
 
                 if ui
-                    .small_button("×")
-                    .hover_tip("タグビューを閉じる")
+                    .small_button("閉じる")
+                    .hover_tip("検索を閉じる")
                     .clicked()
                 {
                     close_requested = true;

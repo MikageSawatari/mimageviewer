@@ -8512,7 +8512,7 @@ mod search_by_name_menu_tests {
         assert!(app.search_pending.is_none());
         assert!(app.search_filter.is_none());
         assert!(app.global_search.pending.is_none());
-        assert!(app.global_search.last_change_at.is_none());
+        assert!(app.global_search.input_quiet.is_none());
         if kind == Kind::Metadata {
             assert!(!app.global_search.is_searching());
         }
@@ -9031,7 +9031,7 @@ mod search_by_name_menu_tests {
             app.global_search.metadata_draft.clone(),
             app.global_search.everything_draft.clone(),
             app.global_search.last_executed.clone(),
-            app.global_search.last_change_at,
+            app.global_search.input_quiet,
             app.global_search.done,
             app.global_search.drill.clone(),
             app.items_are_global_search_view,
@@ -9086,7 +9086,7 @@ mod search_by_name_menu_tests {
                     app.global_search.metadata_draft.clone(),
                     app.global_search.everything_draft.clone(),
                     app.global_search.last_executed.clone(),
-                    app.global_search.last_change_at,
+                    app.global_search.input_quiet,
                     app.global_search.done,
                     app.global_search.drill.clone(),
                     app.items_are_global_search_view,

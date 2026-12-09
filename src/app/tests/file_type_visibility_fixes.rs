@@ -1201,6 +1201,10 @@ fn visibility_search_notice_keeps_nonterminal_search_active() {
     app.global_search.active = true;
     app.global_search.metadata_draft = "pages".into();
     app.global_search.last_executed = "pages".into();
+    app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+        query: app.global_search.last_executed.clone(),
+        filters: app.global_search.filters.clone(),
+    };
     app.global_search.done = false;
     let (tx, rx) = crossbeam_channel::unbounded();
     app.global_search.pending = Some(

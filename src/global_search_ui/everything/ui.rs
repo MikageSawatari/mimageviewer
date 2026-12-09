@@ -51,6 +51,7 @@ pub(super) struct EverythingControls {
     pub(super) has_focus: bool,
     pub(super) lost_focus: bool,
     pub(super) focus_requested: bool,
+    pub(super) clear_interacting: bool,
 }
 
 pub(super) fn draw_everything_controls(
@@ -76,7 +77,8 @@ pub(super) fn draw_everything_controls(
                     .x
             }) + ui.spacing().button_padding.x * 2.0
         };
-        let reserved = button_width("検索") + button_width("×") + ui.spacing().item_spacing.x * 3.0;
+        let reserved =
+            button_width("検索") + button_width("閉じる") + ui.spacing().item_spacing.x * 3.0;
         let width = (ui.available_width() - reserved).clamp(80.0, 420.0);
         // The caller latch requests opening focus; recovery retries belong to
         // the helper. Explicit requests preserve an active preedit selection.
@@ -91,6 +93,7 @@ pub(super) fn draw_everything_controls(
                 visible: history.is_some(),
                 availability,
                 focus_pending,
+                clear_input: true,
                 ..Default::default()
             },
             |edit| {
@@ -101,6 +104,7 @@ pub(super) fn draw_everything_controls(
         );
         let mut output = history_output.text;
         controls.focus_requested = history_output.focus_requested;
+        controls.clear_interacting = history_output.clear_interacting;
         controls.send = history_output.submit_requested;
         if select_query {
             let range = egui::text::CCursorRange::two(
@@ -120,7 +124,11 @@ pub(super) fn draw_everything_controls(
             controls.send = true;
         }
         controls.send |= ui.button("検索").clicked();
-        controls.close = ui.small_button("×").on_hover_text("検索を閉じる").clicked();
+        controls.send &= !controls.clear_interacting;
+        controls.close = ui
+            .small_button("閉じる")
+            .on_hover_text("検索を閉じる")
+            .clicked();
     });
     draw_everything_hint(ui);
     controls
@@ -316,11 +324,78 @@ mod tests {
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         for label in [
             "検索",
-            "×",
+            "閉じる",
+            "入力を消す",
             crate::everything_ipc::EverythingError::NotResponding.user_message(),
         ] {
             assert!(viewport.contains_rect(harness.get_by_label(label).rect()));
         }
         harness.snapshot("everything_search_bar_not_responding_narrow_dark");
+    }
+
+    #[test]
+    fn everything_clear_edits_only_and_keeps_the_field_focused_with_batched_enter() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        #[derive(Default)]
+        struct State {
+            query: String,
+            focus: bool,
+            sends: usize,
+            closes: usize,
+            focused: bool,
+        }
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ime_focus::install_ime_input_policy(ctx);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
+            .with_size(egui::vec2(640.0, 220.0))
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let controls = super::draw_everything_controls(
+                        ui,
+                        &mut state.query,
+                        &mut state.focus,
+                        Some(&[]),
+                        Ok(()),
+                        false,
+                    );
+                    state.sends += usize::from(controls.send);
+                    state.closes += usize::from(controls.close);
+                    state.focused = ui.ctx().memory(|memory| {
+                        memory.has_focus(
+                            crate::ui_pinned_search::PinnedSearchKind::Everything.temporary_id(),
+                        )
+                    });
+                },
+                State {
+                    query: "draft".into(),
+                    focus: true,
+                    ..Default::default()
+                },
+            );
+        h.run_steps(3);
+        let pos = h.get_by_label("入力を消す").rect().center();
+        for pressed in [true, false] {
+            h.key_press(egui::Key::Enter);
+            h.input_mut().events.extend([
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            h.step();
+        }
+        h.run_steps(2);
+        assert!(h.state().query.is_empty());
+        assert!(h.state().focused);
+        assert_eq!(h.state().sends, 0);
+        assert_eq!(h.state().closes, 0);
+        assert!(h.query_by_label("入力を消す").is_none());
+        h.get_by_label("閉じる");
     }
 }

@@ -1,7 +1,8 @@
-//! A helper-managed single-line editor with an explicitly opened history list.
+//! A helper-managed single-line editor with history and search-input clearing.
 //!
 //! The caller owns the entries and submission. A `picked` result replaces the
 //! caller's ordinary Enter handling and must use its normal submit/claim path.
+//! Clearing keeps the editor active and returns an exclusive edit gesture.
 
 use egui::widgets::text_edit::TextEditOutput;
 use egui::{Context, Id, Key};
@@ -19,6 +20,8 @@ pub fn reserved_width(ui: &egui::Ui) -> f32 {
 #[derive(Clone, Copy)]
 pub(crate) struct HistoryFieldOptions {
     pub visible: bool,
+    /// Search-only editing affordance; location fields keep their existing suffix.
+    pub clear_input: bool,
     /// Disables only the history affordance, leaving the editor usable.
     pub availability: Result<(), &'static str>,
     pub tooltip: &'static str,
@@ -32,6 +35,7 @@ impl Default for HistoryFieldOptions {
     fn default() -> Self {
         Self {
             visible: true,
+            clear_input: false,
             availability: Ok(()),
             tooltip: "入力履歴",
             min_popup_width: None,
@@ -46,6 +50,9 @@ pub(crate) struct HistoryFieldOutput {
     pub picked: Option<usize>,
     pub focus_requested: bool,
     pub submit_requested: bool,
+    pub clear_clicked: bool,
+    /// Press, hold and release belong to editing, never submission or departure.
+    pub clear_interacting: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -534,10 +541,40 @@ fn arrow_rect_key(viewport: egui::ViewportId, owner: Id) -> Id {
     owner.with(("history_field_arrow_rect", viewport))
 }
 
+fn clear_rect_key(viewport: egui::ViewportId, owner: Id) -> Id {
+    owner.with(("search_field_clear_rect", viewport))
+}
+
+/// The existing suffix geometry lets pre-layout focus routing recognize the
+/// edit gesture as well. No submit/IME recovery terminal is invoked by clearing.
+pub(crate) fn clear_interaction_for(ctx: &Context, owner: Id) -> bool {
+    if crate::ime_focus::ime_composition_unfinished(ctx) {
+        return false;
+    }
+    let Some(rect) =
+        ctx.data(|data| data.get_temp::<egui::Rect>(clear_rect_key(ctx.viewport_id(), owner)))
+    else {
+        return false;
+    };
+    ctx.input(|input| {
+        let pointer = &input.pointer;
+        (pointer.button_pressed(egui::PointerButton::Primary)
+            || pointer.button_released(egui::PointerButton::Primary)
+            || pointer.primary_down())
+            && (pointer.press_origin().is_some_and(|pos| rect.contains(pos))
+                || pointer.interact_pos().is_some_and(|pos| rect.contains(pos)))
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn arrow_rect_for_test(ctx: &Context, owner: Id) -> egui::Rect {
     let key = arrow_rect_key(ctx.viewport_id(), owner);
     ctx.data(|data| data.get_temp(key)).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn clear_rect_for_test(ctx: &Context, owner: Id) -> Option<egui::Rect> {
+    ctx.data(|data| data.get_temp(clear_rect_key(ctx.viewport_id(), owner)))
 }
 
 fn state(ctx: &Context) -> Option<HistoryPopupState> {
@@ -662,19 +699,30 @@ fn consume_wheel(ctx: &Context) {
     crate::wheel_input::consume_popup_wheel_input(ctx);
 }
 
-pub(crate) fn show_singleline<'text>(
+pub(crate) fn show_singleline(
     ui: &mut egui::Ui,
-    text: &'text mut String,
+    text: &mut String,
     focus_request: Option<&mut bool>,
     id: Id,
     entries: &[String],
     options: HistoryFieldOptions,
-    configure: impl FnOnce(egui::TextEdit<'text>) -> egui::TextEdit<'text>,
+    configure: impl for<'text> FnOnce(egui::TextEdit<'text>) -> egui::TextEdit<'text>,
 ) -> HistoryFieldOutput {
     let ctx = ui.ctx().clone();
     retire(&ctx);
     let pass = ctx.cumulative_pass_nr();
     let enabled = ui.is_enabled() && options.visible && options.availability.is_ok();
+    let clear_visible = options.clear_input && ui.is_enabled() && !text.is_empty();
+    let clear_enabled = clear_visible && !crate::ime_focus::ime_composition_unfinished(&ctx);
+    let clear_rect_id = clear_rect_key(ctx.viewport_id(), id);
+    let pointer = ctx.pointer_interact_pos();
+    let clear_interacting = clear_enabled && clear_interaction_for(&ctx, id);
+    if clear_interacting {
+        // Own the complete gesture before history navigation or TextEdit can
+        // interpret a batched Enter as submission. This never ends the editor.
+        close(&ctx);
+        consume_key(&ctx, Key::Enter);
+    }
     // A different popup owns its input until it closes. Retirement alone must
     // not let the same pass's Down immediately reopen the history beneath it.
     let may_open = enabled && !egui::Popup::is_any_open(&ctx) && ctx.input(|input| input.focused);
@@ -695,7 +743,6 @@ pub(crate) fn show_singleline<'text>(
     }
     let was_open = current.is_some();
     let ime_active = crate::ime_focus::ime_input_active(&ctx);
-    let pointer = ctx.pointer_interact_pos();
     let outside_pointer = ctx.input(|input| input.pointer.any_pressed())
         && pointer.is_some_and(|pos| {
             // read_response calls get_response, which can surrender focus on
@@ -715,7 +762,8 @@ pub(crate) fn show_singleline<'text>(
         && enabled
         && !outside_pointer
         && crate::ime_focus::activate_reserved_focus(ui, id);
-    let pending_enter = requesting_focus && !ime_active && plain_key(&ctx, Key::Enter);
+    let pending_enter =
+        requesting_focus && !clear_interacting && !ime_active && plain_key(&ctx, Key::Enter);
     let editing = !ime_active && has_edit_intent(&ctx, id);
     if editing && current.is_some() {
         close(&ctx);
@@ -725,7 +773,7 @@ pub(crate) fn show_singleline<'text>(
     let mut moved_highlight = false;
     let has_focus = ctx.memory(|memory| memory.has_focus(id));
     let mut request = focus_request.is_some_and(std::mem::take) && !requesting_focus;
-    if may_open && has_focus && !ime_active && !editing {
+    if may_open && has_focus && !ime_active && !editing && !clear_interacting {
         if plain_key(&ctx, Key::ArrowDown) {
             consume_key(&ctx, Key::ArrowDown);
             moved_highlight = true;
@@ -777,7 +825,7 @@ pub(crate) fn show_singleline<'text>(
     let pointer_on_popup = current.is_some()
         && pointer.and_then(|pos| ctx.layer_id_at(pos))
             == Some(egui::LayerId::new(egui::Order::Foreground, popup_id(id)));
-    let surrender = (pointer_on_arrow || pointer_on_popup).then(|| {
+    let surrender = (pointer_on_arrow || pointer_on_popup || clear_interacting).then(|| {
         let previous = ctx.options(|options| options.input_options.surrender_focus_on);
         ctx.options_mut(|options| {
             options.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never
@@ -788,18 +836,73 @@ pub(crate) fn show_singleline<'text>(
         }
     });
     let atom_id = egui::IdSalt::new("history_field_arrow");
+    let clear_atom_id = egui::IdSalt::new("search_field_clear");
     let arrow_size = egui::vec2(SUFFIX_WIDTH, ui.text_style_height(&egui::TextStyle::Body));
-    let output = crate::ime_focus::show_singleline(ui, text, Some(&mut request), |edit| {
+    let mut suffix = egui::Atoms::default();
+    if clear_visible {
+        suffix.push_right(egui::Atom::custom(clear_atom_id, arrow_size));
+    }
+    if options.visible {
+        suffix.push_right(egui::Atom::custom(atom_id, arrow_size));
+    }
+    let mut output = crate::ime_focus::show_singleline(ui, text, Some(&mut request), |edit| {
         let edit = configure(edit).id(id);
-        if options.visible {
-            edit.suffix(egui::Atom::custom(atom_id, arrow_size))
+        if clear_visible || options.visible {
+            edit.suffix(suffix)
         } else {
             edit
         }
     });
     drop(surrender);
+    let mut clear_clicked = false;
+    if let Some(rect) = output
+        .response
+        .rect(clear_atom_id)
+        .filter(|_| clear_visible)
+    {
+        ctx.data_mut(|data| data.insert_temp(clear_rect_id, rect));
+        let response = ui
+            .push_id(id.with("clear_input"), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+                    ui.add_enabled(
+                        clear_enabled,
+                        egui::Button::new("×").frame(false).min_size(rect.size()),
+                    )
+                })
+                .inner
+            })
+            .inner;
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, clear_enabled, "入力を消す")
+        });
+        clear_clicked = response.clicked();
+        response
+            .on_hover_text("入力を消す")
+            .on_disabled_hover_text("入力を消す");
+    } else {
+        ctx.data_mut(|data| data.remove::<egui::Rect>(clear_rect_id));
+    }
+    if clear_interacting || clear_clicked {
+        picked = None;
+        current = None;
+        close(&ctx);
+        crate::ime_focus::request_singleline_focus(&output.response);
+    }
+    if clear_clicked {
+        text.clear();
+        let range = egui::text::CCursorRange::one(egui::text::CCursor::new(0));
+        output.state.cursor.set_char_range(Some(range));
+        output.state.clone().store(&ctx, id);
+        output.cursor_range = Some(range);
+        output.response.mark_changed();
+    }
     // lost_focus only covers prior passes, not acquisition and submit in one pass.
-    let submit_requested = pending_enter && picked.is_none() && !output.response.has_focus();
+    let submit_requested = pending_enter
+        && !clear_interacting
+        && !clear_clicked
+        && picked.is_none()
+        && !output.response.has_focus();
 
     let mut arrow_clicked = false;
     let mut focus_requested = false;
@@ -815,7 +918,7 @@ pub(crate) fn show_singleline<'text>(
             })
             .inner;
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "入力履歴"));
-        arrow_clicked = response.clicked() && may_open;
+        arrow_clicked = response.clicked() && may_open && !clear_interacting && !clear_clicked;
         response
             .on_hover_text(options.tooltip)
             .on_disabled_hover_text(options.availability.err().unwrap_or(options.tooltip));
@@ -937,6 +1040,8 @@ pub(crate) fn show_singleline<'text>(
         picked,
         focus_requested,
         submit_requested,
+        clear_clicked,
+        clear_interacting: clear_interacting || clear_clicked,
     }
 }
 
@@ -988,6 +1093,8 @@ mod tests {
         wheel_after: bool,
         discard_pick: bool,
         popup_click_focus: Vec<bool>,
+        cleared: usize,
+        departed: usize,
     }
 
     fn field_id() -> Id {
@@ -1157,7 +1264,13 @@ mod tests {
                             );
                             state.rect = output.text.response.rect;
                             state.request_focus |= output.focus_requested;
-                            if let Some(index) = output.picked {
+                            state.cleared += usize::from(output.clear_clicked);
+                            if output.text.response.lost_focus() && !output.clear_interacting {
+                                state.departed += 1;
+                            }
+                            if output.clear_interacting {
+                                // Clear is ordinary editing, never a submit terminal.
+                            } else if let Some(index) = output.picked {
                                 state.picked.push(index);
                                 crate::keyboard_input::claim_text_input_submit(&ctx, field_id());
                                 if state.discard_pick {
@@ -1205,6 +1318,8 @@ mod tests {
                     wheel_after: false,
                     discard_pick: false,
                     popup_click_focus: Vec::new(),
+                    cleared: 0,
+                    departed: 0,
                 },
             )
     }
@@ -1229,6 +1344,148 @@ mod tests {
             },
         ]);
         h.step();
+    }
+
+    #[test]
+    fn search_clear_suffix_hides_empty_disabled_and_preserves_field_geometry() {
+        for history in [false, true] {
+            let mut h = harness(true);
+            h.state_mut().options.clear_input = true;
+            h.state_mut().options.visible = history;
+            h.run_steps(3);
+            let field = h.state().rect;
+            let clear = h.get_by_label("入力を消す").rect();
+            assert!(field.contains_rect(clear));
+            if history {
+                let arrow = h.get_by_label("入力履歴").rect();
+                assert!(clear.right() <= arrow.left());
+            }
+            h.state_mut().text.clear();
+            h.run_steps(2);
+            assert!(h.query_by_label("入力を消す").is_none());
+            assert_eq!(h.state().rect, field);
+            h.state_mut().text = "another draft".into();
+            h.state_mut().enabled = false;
+            h.run_steps(2);
+            assert!(h.query_by_label("入力を消す").is_none());
+        }
+    }
+
+    #[test]
+    fn search_clear_press_release_batched_enter_history_and_pending_focus_are_exclusive() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for pending in [false, true] {
+            let mut h = harness(!pending);
+            h.state_mut().options.clear_input = true;
+            h.run_steps(3);
+            if pending {
+                h.state_mut().options.focus_pending = true;
+            } else {
+                key(&mut h, Key::ArrowDown);
+                assert!(popup(&h).is_some());
+            }
+            let clear = h.get_by_label("入力を消す").rect().center();
+            h.key_press(Key::Enter);
+            pointer(&mut h, clear, true);
+            assert!(h.state().focused);
+            assert_eq!(h.state().text, "draft");
+            assert!(popup(&h).is_none());
+            h.key_press(Key::Enter);
+            pointer(&mut h, clear, false);
+            h.run_steps(2);
+            assert!(h.state().text.is_empty());
+            assert_eq!(h.state().cleared, 1);
+            assert_eq!(h.state().submitted, 0);
+            assert_eq!(h.state().departed, 0);
+            assert!(h.state().picked.is_empty());
+            assert!(h.state().focused);
+        }
+    }
+
+    #[test]
+    #[expect(
+        deprecated,
+        reason = "Windows IME still supplies Enabled before Preedit"
+    )]
+    fn search_clear_disabled_for_viewport_composition_and_unfinished_focus_loss() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(true);
+        h.state_mut().options.clear_input = true;
+        h.run_steps(3);
+        h.event(egui::Event::Ime(egui::ImeEvent::Enabled));
+        h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "変換".into(),
+            active_range_chars: None,
+        }));
+        h.step();
+        assert!(h.get_by_label("入力を消す").accesskit_node().is_disabled());
+        let before = h.state().text.clone();
+        let clear = h.get_by_label("入力を消す").rect().center();
+        pointer(&mut h, clear, true);
+        pointer(&mut h, clear, false);
+        assert_eq!(h.state().text, before);
+        assert_eq!(h.state().cleared, 0);
+        h.ctx
+            .memory_mut(|memory| memory.surrender_focus(field_id()));
+        h.run_steps(2);
+        assert!(crate::ime_focus::ime_composition_unfinished(&h.ctx));
+        assert!(h.get_by_label("入力を消す").accesskit_node().is_disabled());
+        h.event(egui::Event::Ime(egui::ImeEvent::Disabled));
+        h.run_steps(2);
+        assert!(!h.get_by_label("入力を消す").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn search_clear_disabled_while_another_field_owns_viewport_composition() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let other_id = Id::unique("other_composing_field");
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ime_focus::install_ime_input_policy(ctx);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
+            .build_ui_state(
+                move |ui, (other, draft, focus): &mut (String, String, bool)| {
+                    show_singleline(
+                        ui,
+                        other,
+                        Some(focus),
+                        other_id,
+                        &[],
+                        HistoryFieldOptions {
+                            visible: false,
+                            ..Default::default()
+                        },
+                        |edit| edit.id(other_id),
+                    );
+                    show_singleline(
+                        ui,
+                        draft,
+                        None,
+                        field_id(),
+                        &[],
+                        HistoryFieldOptions {
+                            visible: false,
+                            clear_input: true,
+                            ..Default::default()
+                        },
+                        |edit| edit.desired_width(280.0),
+                    );
+                },
+                (String::new(), "keep draft".into(), true),
+            );
+        h.run_steps(3);
+        h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "変換".into(),
+            active_range_chars: None,
+        }));
+        h.step();
+        assert!(h.ctx.memory(|memory| memory.has_focus(other_id)));
+        assert!(h.get_by_label("入力を消す").accesskit_node().is_disabled());
+        assert_eq!(h.state().1, "keep draft");
     }
 
     #[test]

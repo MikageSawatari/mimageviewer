@@ -130,9 +130,9 @@ query/result一覧はmIVの永続データ・診断ログへ残さず、通常op
 タグビューの入力は `search_input_quiet::SearchInputQuietReservation` で300 msの入力停止を待ち、
 IME変換中は保留して確定・取消後に待ち直す (§1.1032)。編集時に旧 `tag_view_pending` を取り消し受信口を捨てる。
 `last_executed` は従来の実行identityとして保持し、`TagViewExecutionStatus` で採用済み・実行中・退役を区別する。
-退役した語への打ち戻しも検索し、一覧と件数は次の採用まで残す。Enter・一覧▼・種類変更と入力外の実行は予約を消費する。
-閲覧中の編集は予約も退役もしない。Ctrl+S・Ctrl+Gの動作は変えない。実装と検証の記録は
-[入力方針 §11](search-consistency-1032-1033-plan.md#11-タグビューの入力待ちの実装記録-2026-12-09) に記す。
+退役した語への打ち戻しも検索し、一覧と件数は次の採用まで残す。Enter・一覧▼・種類変更などの確定は予約を消費し、自動更新は保持する (§1.8)。
+閲覧中の編集は予約も退役もしない。Ctrl+S・Ctrl+G も下の §1.8 と同じ規則を使う。
+実装の設計と記録は [入力方針 §12](search-consistency-1032-1033-plan.md) に記す。
 
 [tag-catalog-redesign-plan.md](tag-catalog-redesign-plan.md) 参照。現行の mIV タグ正本は
 `tags.db` で、Ctrl+G/Ctrl+F の全文検索ソースには混ぜない。`SourceKind::Tags` と
@@ -156,20 +156,21 @@ facet のタグ値は表示 `#タグ` ではなく、`tags.db` と同じ `tag_ke
 4欄はそれぞれ既定OFFの任意セクション。`ui_pinned_search` が単一入力・幅計測・描画操作、
 `app/pinned_search` が受付・開始/切替・明示消去・Escを所有する。
 入力/表示結果/終了先は `edit_owner / applied_owner / closable_owner` として既存stateから導く。
-開始は `ensure_search_session` に集約する。LocalはEnter、Containerは編集で即検索、Metadataは
-既存変更処理とdebounce、EverythingはSubmitのみ。表示/focusだけでは開始しない。
-固定時のshortcutは既存受付後、pending text-input focusでその欄へ移す。
+開始は `ensure_search_session` に集約する。Local / Everything は Submit、Container / Metadata は
+閲覧中でなければ 300 ms の入力停止後、閲覧中は明示確定で検索する (§1.8)。表示/focusだけでは開始しない。
+固定時のshortcutも既存受付を使い、その欄へフォーカスを移して全文を選択する。
 
-G/Rは `metadata_draft / everything_draft` を個別に持ち、wish比較はMetadata draft、
-Everything採用はimmutable submittedを参照する。`SearchAccepted::Metadata { applied }` は
+G/Rは `metadata_draft / everything_draft` を個別に持ち、Metadata の stream・wish比較・再投影・採用は
+実行を受け付けた run の query / filters、Everything採用はimmutable submittedを参照する。`SearchAccepted::Metadata { applied }` は
 採用時のquery/filtersを保持し、source切替後もアドレスと適用表示の正本となる。
 `applied`はOptionであり、正常Batch/正常Doneで成立を確認したrunの一覧採用時だけSomeを公開する。
 未検証/拒否/失敗はNoneとし、成立した0件の結果と区別する。
-終了/切替/install/Snapshotでは固定ONのdraftを保持し、×のみが対象draftを明示消去する。
+終了/切替/install/Snapshotでは固定ONのdraftを保持し、外の「解除」が検索終了と対象draftの明示消去を行う。
+欄内の「×」は入力だけを消す編集で、検索終了ではない (§1.8)。
 Smart Folderの一覧退避は非固定のtemporary queryのみを所有し、固定Local draftをtake/復元しない。
 非同期の再適用も検索条件と現在入力を分け、入力を上書きしない。
-固定OFFの終了時消去は維持する。固定欄の×/Escは適用結果の終了、未送信入力先から保持結果への復帰、
-非active欄の順に所有確認する。一時バーのEscは従来の×と同じ共通検索終了・元一覧復帰とする。全バーのEscは描画前の入力ownerを捕捉し、描画後の単一routerが
+固定OFFの終了時消去は維持する。固定欄の解除/Escは適用結果の終了、未送信入力先から保持結果への復帰、
+非active欄の順に所有確認する。一時バーのEscは「閉じる」と同じ共通検索終了・元一覧復帰とする。全バーのEscは描画前の入力ownerを捕捉し、描画後の単一routerが
 消費する。初回未送信/取消後/PhysicalChildにもclosable ownerで終了先を持つ。
 詳細な幅・フォーカス・簡素化の判断は [ツールバー計画 §2.5](toolbar-customization-plan.md#25-検索欄の個別固定-1409)。
 
@@ -217,6 +218,37 @@ Metadata / Local は Metadata / Everything の検索セッション中（入力�
 Esc・×・閉じるは無変更で閉じ、Enter は既定の操作を実行しない。
 新しい worker・永続データ・検索の照会経路は追加しない。語の区切りと選択の規則は
 [設計 §3](name-part-1000-plan.md#3-設計)を参照。
+
+### 1.8 入力・確定・開閉の共通契約 (§1.1032)
+
+正本は [入力方針 §12](search-consistency-1032-1033-plan.md) (補足は §12.9、§12.10 の順に優先)。
+
+- Ctrl+S / Ctrl+G / Ctrl+T は `SearchInputQuietReservation` を検索ごとに1つ持ち、一時バーと固定欄で共有する。
+  入力停止 300 ms 後に実行し、viewport の未終了の IME 変換中は発火させず、確定・取消の終端後から待ち直す。
+  Enter・履歴▼の選択・一覧▼・種類 / 対象 / OR 等の変更は即時確定。Ctrl+F / Ctrl+R は従来どおり Submit のみ。
+- S の編集は旧要求を取消して `Retired` にし、一覧と件数は次の採用まで保持する。退役した語への打ち戻しでも検索する。
+  G の編集は旧結果と drill を通常の reset で破棄して予約する。空の語は S では空の一覧を採用し、G では検索を発行しない。
+- main context の閲覧 (開き直し待ちを含む) があるときは、3検索とも下書きだけを編集する。予約・旧要求の退役・G の結果破棄を行わない。
+  既存 `tag_view_edit_waits_for_submit()` の定義を変えず共用する。予約後の閲覧開始は予約を捨て、閲覧終了だけでは検索しない。
+  明示確定後の閲覧の扱いは各検索の既存採用経路に任せる。使えない閲覧面で欄を有効にする変更はない。
+- 受け付けた確定点は、同条件で実行不要な場合も予約を消費する。G の索引準備中だけは未受付として期限到来の予約を保持し、準備完了後に1回実行する。
+  準備中の Enter で予約が無ければ期限到来の予約を作る。新しい timer / worker / retry は持たない。
+- 閉じる・検索 / source の切替・実際の一覧移動の受付は予約を捨てる。共通の一覧置換境界は S の未採用要求も退役させ、
+  子へ移動した後の遅着で上書きしない。S 自身の実行・採用は自分を退役させない。S / T の子からの戻りも予約を捨てる。
+- 手動の更新は下書きを確定して予約を消費する。S / T の並べ替えも同じ。G の並べ替え・drill の戻りは保持済み hits と run の条件で再投影し、
+  新しい検索にしない。同じ一覧の再投影は予約を保持する。Everything の submitted / dataset と既存の投影条件は変えない。
+- AI タグの一覧の変化の検知、タグの改名・統合・cleanup 後の自動再検索だけは実行済みの条件を使い、下書きと予約を保持する。
+  手動の更新と同じ入口で下書きを確定させない。T の `refresh_executed_tag_view()` も予約を消費しない。
+  表示設定の明示変更による `auto_tag_display.rs` の `close_tag_view()` は別の入口であり、従来どおり終了する。
+- G の query / filters は実行受付時の run を正本とし、下書きは次の受付だけに使う。stream・再投影・採用・`MetadataAppliedSpec` は run を読む。
+  検索中表示も下書きの非空ではなく、予約・実行中 run・完了状態から導く。
+- 5検索の shortcut と同じメニュー項目は、既に自分が編集 owner なら入場・戻り先移譲より前にフォーカス + 全選択だけで返す。
+  一覧・結果・子からの戻り・予約・実行中要求を変更しない。自分の欄の入力中は同じ shortcut を受け付けない規則を保つ。
+  タグのツールバー「検索」、語を指定する入口、ピン留めタグの同タグ再クリックによる終了は従来どおり。
+- 一時4欄・固定4欄・タグ欄の計9欄に、共有部品の内側「×」(入力を消す) を置く。非空かつ利用可能な欄に表示し、
+  viewport に未終了の IME 変換がある間は無効にする。文字 → × → 履歴▼の順に suffix の幅を確保する。
+  × は下書きを空にして欄へフォーカスを戻す編集であり、Submit / 履歴選択 / 履歴の離脱記録とは排他。戻り先を変えない。
+  外の終了ボタンは一時・タグ欄では「閉じる」、固定欄では「解除」。Esc の所有と履歴一覧の先閉じは従来どおり。
 
 ## 2. モジュールマップ
 
@@ -900,7 +932,7 @@ UI (render_favsearch_bar)
   `VideoFile` を弾くので、旧バージョン由来の VideoFile 行が残っていても結果に出ない。
 - バインド順は include → exclude → favorite_roots → kind。
 
-§1.708: 入力変更ごとの検索を維持し、Enterは検索確定と結果一覧への移動として受け取る。
+§1.708 / §1.1032: 入力変更は §1.8 の予約へ渡し、Enterは待たずに検索確定と結果一覧への移動として受け取る。
 一時/常設欄とfocus予約中の入力は共通Submit ownerへ渡す。確定した同viewportのegui/native Enterを
 同時消費して、TextEditのfocus解放後に同じbackend frameのlayout再passでGridOpenSelectedへ漏らさない。
 TextInput ownerが所有した同viewportのnative入力群は同時に終端し、R等の文字・clipboard・native-onlyキーも
@@ -915,7 +947,7 @@ Submitのegui/native入力消費を呼ばない。Metadata/Everything共用latch
 終端し、typed予約はROOT＋発行元widget IDを照合する。他widget/viewport/別contextの予約は保持する。
 同routeの後着batch/再投影や既存viewerのページ移動では、新しく発行した入力予約を終了しない。
 子で再び入力を開いた明示Submitの仕様、失敗/取消/stale時の元入力は維持する。
-F/G/Tの確定も同じ所有規則（Tは即検索timing維持）を使い、IME/他widget focus・予約を優先する。
+F/G/Tの確定も同じ所有規則を使い、IME/他widget focus・予約を優先する。
 
 Tantivy は通さない。SQLite LIKE の方が対象件数 (フォルダ構造の粒度) に対して
 速く、実装もシンプル。
@@ -1245,9 +1277,9 @@ Mutex を横取りし、先に待ち始めたスレッドが秒単位で待た�
 
 | 対象 | 発火元 | シグナル |
 | --- | --- | --- |
-| Ctrl+G ワーカー | UI (クエリ変更 / フィルタ変更 / バー閉じ / folder 切替) | `GlobalSearchHandle.cancel: Arc<AtomicBool>`。Handle drop でも自動で立つ |
+| Ctrl+G ワーカー | UI (閲覧外の入力変更 / 明示確定 / バー閉じ / folder 切替。閲覧中の下書き編集は除く) | `GlobalSearchHandle.cancel: Arc<AtomicBool>`。Handle drop でも自動で立つ |
 | Ctrl+F ワーカー | UI (同上) | `SearchPending.cancel` |
-| Ctrl+S ワーカー | UI (同上) | `FavSearchPending.cancel` |
+| Ctrl+S ワーカー | UI (閲覧外の入力変更 / 明示確定 / バー閉じ / 一覧置換の受付。閲覧中の下書き編集は除く) | `FavSearchPending.cancel` |
 | IndexerSupervisor (全体) | `IndexerManager::sync_with_favorites` で auto_index_metadata=false に変更、または App drop | `SupervisorHandle.stop()` → cancel + watcher drop + thread join (最大 ~250ms) |
 | NameIndexSupervisor | 同上 | 同構造 |
 | Ingest / Walker 内部 | supervisor cancel | 各ループの checkpoint で `Ordering::Relaxed` read |

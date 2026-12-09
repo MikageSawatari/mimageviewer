@@ -1124,7 +1124,7 @@ fn section1032_tag_menu_kind_and_close_consume_quiet_reservation() {
     harness.state_mut().items_are_tag_view = true;
     harness.state_mut().tag_view.result_count = 1;
     arm(harness.state_mut());
-    harness.get_by_label("×").click();
+    harness.get_by_label("閉じる").click();
     harness.run();
     assert!(!harness.state().tag_view.active);
     assert!(harness.state().tag_view.input_quiet.is_none());
@@ -1135,7 +1135,7 @@ fn section1032_tag_menu_kind_and_close_consume_quiet_reservation() {
 }
 
 #[test]
-fn section1032_tag_non_input_execution_consumes_quiet_reservation() {
+fn section1032_tag_explicit_execution_consumes_but_automatic_refresh_keeps_reservation() {
     let _input = crate::key_input::lock_test_input();
     for action in ["refresh", "open", "sort", "back", "toolbar-retired"] {
         let (mut app, ctx) = tag_quiet_fixture();
@@ -1169,7 +1169,11 @@ fn section1032_tag_non_input_execution_consumes_quiet_reservation() {
         }
         assert!(app.tag_view.active, "{action}");
         assert_eq!(app.tag_view.run, run + 1, "{action}");
-        assert!(app.tag_view.input_quiet.is_none(), "{action}");
+        assert_eq!(
+            app.tag_view.input_quiet.is_some(),
+            action == "refresh",
+            "{action}"
+        );
         wait_for_tag_result(&mut app);
         assert_eq!(app.tag_view.query, "#ab", "{action}");
         assert_eq!(
@@ -1177,7 +1181,11 @@ fn section1032_tag_non_input_execution_consumes_quiet_reservation() {
             if action == "refresh" { "#a" } else { "#ab" }
         );
         tag_bar_frame_after(&mut app, &ctx, vec![], 0.5);
-        assert_eq!(app.tag_view.run, run + 1, "{action}");
+        assert_eq!(
+            app.tag_view.run,
+            run + if action == "refresh" { 2 } else { 1 },
+            "{action}"
+        );
     }
 }
 

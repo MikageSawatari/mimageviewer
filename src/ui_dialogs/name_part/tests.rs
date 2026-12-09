@@ -157,7 +157,7 @@ fn assert_draft_only(h: &Harness<'_, State>, target: Kind, expected: &str) {
     assert!(app.search_pending.is_none());
     assert!(app.search_filter.is_none());
     assert!(app.global_search.pending.is_none());
-    assert!(app.global_search.last_change_at.is_none());
+    assert!(app.global_search.input_quiet.is_none());
     assert!(app.global_search.last_executed.is_empty());
     assert!(!app.global_search.is_searching());
     assert!(h.state().copied.is_empty());

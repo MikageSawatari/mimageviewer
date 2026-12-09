@@ -1,7 +1,7 @@
 //! Ctrl+G グローバルメタ検索の UI + 状態管理 (docs/archive/search-metadata/search-expansion-design.md §10.3)。
 //!
 //! - 状態: `GlobalSearchState` (App が所有)
-//! - キーバインド: Ctrl+G で toggle
+//! - キーバインド: Ctrl+G で開く / 入力欄へ移る
 //! - トップパネル: クエリ入力 + 進捗バッジ
 //! - streaming 受信: `poll_events()` が SearchStreamEvent を try_recv で消費、
 //!   ContainerHit に集約、items を再構築
@@ -412,8 +412,6 @@ fn search_scope_kinds(kind: Option<IndexKind>) -> Option<Vec<IndexKind>> {
     })
 }
 
-/// クエリ入力後、検索実行までの debounce 間隔 (既存 Ctrl+F と揃える)。
-const DEBOUNCE_MS: u64 = crate::search_input_quiet::SEARCH_INPUT_QUIET_MS;
 /// 1 フレームで消費するイベント数の上限 (UI ブロックを防ぐ)。
 const MAX_EVENTS_PER_FRAME: usize = 8;
 /// ContainerHit の再ソート間隔 (チラつき防止、docs §10.4.3)。
@@ -735,6 +733,8 @@ pub struct GlobalSearchState {
     pub everything_draft: String,
     /// 最後に実行したクエリ (変更検知用)
     pub last_executed: String,
+    /// Accepted metadata request; drafts never identify streamed or retained hits.
+    pub(crate) metadata_run: MetadataAppliedSpec,
     /// Changes on every new search intent, including the debounce interval.
     pub run_sequence: u64,
     /// Immutable policy of the run that produced the retained hits and aggregates.
@@ -743,8 +743,8 @@ pub struct GlobalSearchState {
     pub focus_request: bool,
     /// TextEdit がフォーカスを持っているか (他キーバインドが取らないようにするため)
     pub has_focus: bool,
-    /// 入力が変わった時刻 (debounce 用)
-    pub last_change_at: Option<Instant>,
+    /// Shared by the temporary bar and the pinned input.
+    pub input_quiet: Option<crate::search_input_quiet::SearchInputQuietReservation>,
     /// 最後に結果をソートし直した時刻
     pub last_sort_at: Option<Instant>,
     /// 起動中の検索
@@ -830,11 +830,12 @@ impl Default for GlobalSearchState {
             metadata_draft: String::new(),
             everything_draft: String::new(),
             last_executed: String::new(),
+            metadata_run: MetadataAppliedSpec::default(),
             run_sequence: 0,
             visibility: Default::default(),
             focus_request: false,
             has_focus: false,
-            last_change_at: None,
+            input_quiet: None,
             last_sort_at: None,
             pending: None,
             page_edit_prepare: None,
@@ -927,10 +928,10 @@ impl GlobalSearchState {
             return matches!(self.pending, Some(SearchProducer::Everything { .. }));
         }
         self.active
-            && !self.done
-            && self.reject_message.is_none()
-            && !self.metadata_draft.trim().is_empty()
-            && (self.pending.is_some() || self.metadata_draft != self.last_executed)
+            && (self.input_quiet.is_some()
+                || (!self.done
+                    && self.reject_message.is_none()
+                    && (self.pending.is_some() || !self.metadata_run.query.trim().is_empty())))
     }
 
     /// 実効ビューを `aggregate` / `drill` から導出する (§4.3.1)。
@@ -967,6 +968,7 @@ impl GlobalSearchState {
         // SearchHandle は Drop で cancel するので、take() だけで OK
         self.pending = None;
         self.page_edit_prepare = None;
+        self.metadata_run = MetadataAppliedSpec::default();
         self.accepted = SearchAccepted::Metadata { applied: None };
         self.containers.clear();
         self.all_hits.clear();
@@ -3008,16 +3010,16 @@ impl App {
         );
     }
 
-    /// Ctrl+G を押したときのエントリ (open or close toggle)。
+    /// Ctrl+G opens the input; repeating it preserves the search session.
     pub(crate) fn toggle_global_search(&mut self) {
-        if self.global_search.active && self.global_search.source == SearchSource::Metadata {
-            self.close_global_search();
-        } else {
-            self.open_global_search();
-        }
+        self.open_global_search();
     }
 
     pub(crate) fn open_global_search(&mut self) {
+        if self.edit_owner(crate::ui_pinned_search::PinnedSearchKind::Metadata) {
+            self.global_search.focus_request = true;
+            return;
+        }
         if self.global_search.active {
             self.switch_search_source(SearchSource::Metadata);
             return;
@@ -3026,7 +3028,7 @@ impl App {
         let transferred_origin = self.take_origin_for_search_entry(crate::app::SearchMode::Global);
         self.global_search.active = true;
         self.global_search.source = SearchSource::Metadata;
-        self.global_search.last_change_at = None;
+        self.global_search.input_quiet = None;
         // A retained draft is idle until edited/submitted. Empty legacy sessions
         // keep their existing initial state; neither case publishes applied conditions.
         if !self.global_search.metadata_draft.is_empty() {
@@ -3111,7 +3113,7 @@ impl App {
         // 検索ビューを抜けたあとに SMB 越しの fs::metadata が裏で走り続けるのを止める。
         self.global_search.mtime_lookup_pending = None;
         self.global_search.active = false;
-        self.global_search.last_change_at = None;
+        self.global_search.input_quiet = None;
         self.global_search.has_focus = false;
         // Ctrl+G 中に 0 で埋めたキャッシュを破棄して、復帰先フォルダの実値を再計算させる。
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
@@ -3127,6 +3129,7 @@ impl App {
         self.clear_search_draft_on_end(crate::ui_pinned_search::PinnedSearchKind::Metadata);
         self.clear_search_draft_on_end(crate::ui_pinned_search::PinnedSearchKind::Everything);
         self.global_search.last_executed.clear();
+        self.global_search.metadata_run = MetadataAppliedSpec::default();
         self.global_search.reject_message = None;
         self.global_search.tag_bridge_suggestions.clear();
         self.global_search.done = false;
@@ -3155,30 +3158,53 @@ impl App {
         crate::app::top_level_grid_view::TopLevelGridOrigin { restore, route }
     }
 
-    /// debounce 経過チェック + 新クエリがあれば検索 spawn (App::update から毎フレーム呼ぶ)。
+    /// Poll after this pass's edits; composition blocks and restarts the quiet period.
     pub(crate) fn poll_global_search_debounce(&mut self, ctx: &egui::Context) {
-        if !self.global_search.active || self.global_search.source != SearchSource::Metadata {
+        use crate::search_input_quiet::SearchInputQuietPoll;
+        if !self.global_search.active
+            || self.global_search.source != SearchSource::Metadata
+            || self.tag_view_edit_waits_for_submit()
+        {
+            self.global_search.input_quiet = None;
             return;
         }
-        // クエリが変わっていないならスキップ
-        if self.global_search.metadata_draft == self.global_search.last_executed {
-            return;
-        }
-        // debounce: 最後の変更から DEBOUNCE_MS 経過するまで待つ
-        let Some(t) = self.global_search.last_change_at else {
+        let composing = crate::ime_focus::ime_composition_unfinished(ctx);
+        let Some(reservation) = self.global_search.input_quiet.as_mut() else {
             return;
         };
-        let debounce = Duration::from_millis(DEBOUNCE_MS);
-        let elapsed = t.elapsed();
-        if elapsed < debounce {
-            // request_repaint_after はこの pass だけの要求なので、期限に達するまで
-            // poll owner が毎 pass 再武装する。
-            ctx.request_repaint_after(debounce - elapsed);
+        match reservation.poll(Duration::from_secs_f64(ctx.input(|i| i.time)), composing) {
+            SearchInputQuietPoll::Wait(remaining) => ctx.request_repaint_after(remaining),
+            SearchInputQuietPoll::Composing => {}
+            SearchInputQuietPoll::Ready => {
+                let _section = crate::perf::stall::PollSection::start(
+                    crate::perf::stall::PollPart::SearchDebounce,
+                );
+                self.spawn_global_search(ctx);
+            }
+        }
+    }
+
+    /// An explicit submit bypasses the quiet period and prepares exactly one run.
+    pub(crate) fn submit_global_search(&mut self, ctx: &egui::Context) {
+        if !self.indexer_init.is_terminal() {
+            self.reserve_global_search_until_ready(ctx, true);
             return;
         }
-        let _section =
-            crate::perf::stall::PollSection::start(crate::perf::stall::PollPart::SearchDebounce);
+        self.global_search.input_quiet = None;
         self.spawn_global_search(ctx);
+    }
+
+    fn reserve_global_search_until_ready(&mut self, ctx: &egui::Context, submit: bool) {
+        // An unaccepted request keeps its elapsed reservation. Enter makes it due
+        // immediately; the common viewer rule may still discard that reservation.
+        if submit || self.global_search.input_quiet.is_none() {
+            self.global_search.input_quiet = Some(
+                crate::search_input_quiet::SearchInputQuietReservation::Waiting {
+                    deadline: Duration::from_secs_f64(ctx.input(|i| i.time)),
+                },
+            );
+        }
+        self.global_search.reject_message = Some("検索の準備中".to_string());
     }
 
     fn restart_search_page_edit_prepare(&mut self, ctx: &egui::Context) -> bool {
@@ -3209,6 +3235,37 @@ impl App {
         self.spawn_global_search_with_refresh(ctx, true);
     }
 
+    /// Automatic updates refresh the accepted conditions without submitting the draft.
+    pub(crate) fn refresh_executed_global_search(&mut self, ctx: &egui::Context) {
+        if let Some(dataset) = self.everything_dataset_for_reprojection() {
+            self.request_everything_view_build_with_survivors(dataset, None);
+            return;
+        }
+        if self.global_search.source != SearchSource::Metadata
+            || matches!(
+                self.global_search.accepted,
+                SearchAccepted::Everything { .. }
+            )
+            || self.global_search.metadata_run.query.trim().is_empty()
+            || !self.indexer_init.is_terminal()
+        {
+            return;
+        }
+        let draft = std::mem::replace(
+            &mut self.global_search.metadata_draft,
+            self.global_search.metadata_run.query.clone(),
+        );
+        let filters = std::mem::replace(
+            &mut self.global_search.filters,
+            self.global_search.metadata_run.filters.clone(),
+        );
+        let reservation = self.global_search.input_quiet.take();
+        self.spawn_global_search_with_refresh(ctx, true);
+        self.global_search.metadata_draft = draft;
+        self.global_search.filters = filters;
+        self.global_search.input_quiet = reservation;
+    }
+
     fn spawn_global_search_with_refresh(&mut self, ctx: &egui::Context, refresh: bool) {
         // Indexerのreadinessとは独立した、保存設定だけのフィルター健全化。
         // 準備中も削除済み/対象外のfavoriteを解除し、表示と検索scopeを一致させる。
@@ -3222,11 +3279,16 @@ impl App {
             &ownership,
         );
         if !self.indexer_init.is_terminal() {
-            self.global_search.reject_message = Some("検索の準備中".to_string());
+            self.reserve_global_search_until_ready(ctx, false);
             return;
         }
-        if self.global_search.metadata_draft != self.global_search.last_executed {
+        self.global_search.input_quiet = None;
+        if !refresh || self.global_search.metadata_draft != self.global_search.last_executed {
             self.retire_main_list_requests_for_surface_switch();
+        }
+        if !refresh {
+            self.move_grid_cursor(None, crate::app::GridCursorIntent::Automatic);
+            self.grid_scroll.set_position(0.0);
         }
         self.retire_search_accepted();
         if refresh {
@@ -3234,15 +3296,24 @@ impl App {
         } else {
             self.global_search.reset_for_new_query();
         }
+        self.global_search.metadata_run = MetadataAppliedSpec {
+            query: self.global_search.metadata_draft.clone(),
+            filters: self.global_search.filters.clone(),
+        };
+        self.global_search.last_executed = self.global_search.metadata_run.query.clone();
         self.global_search.visibility = self.settings.file_type_visibility.clone();
         if !self.restart_search_page_edit_prepare(ctx) {
             return;
         }
-        self.global_search.last_executed = self.global_search.metadata_draft.clone();
+        if self.global_search.metadata_run.query.trim().is_empty() {
+            self.global_search.done = true;
+            self.rebuild_items_from_global_search();
+            return;
+        }
         if let Some(db) = self.tags_db.as_ref() {
             self.global_search.tag_bridge_suggestions = tag_bridge_suggestions_for_query(
                 db,
-                &self.global_search.metadata_draft,
+                &self.global_search.metadata_run.query,
                 GLOBAL_SEARCH_TAG_BRIDGE_LIMIT,
             );
         }
@@ -3256,9 +3327,9 @@ impl App {
         };
 
         let scope = crate::global_search::SearchScope {
-            kinds: search_scope_kinds(self.global_search.filters.kind),
-            target: self.global_search.filters.target.clone(),
-            mode: self.global_search.filters.or_mode.into(),
+            kinds: search_scope_kinds(self.global_search.metadata_run.filters.kind),
+            target: self.global_search.metadata_run.filters.target.clone(),
+            mode: self.global_search.metadata_run.filters.or_mode.into(),
             ignore_epub: self.settings.epub_file_handling_ignores_epub(),
             ignore_archives: self.settings.archive_file_handling_ignores_convertible(),
             visibility: self.global_search.visibility.clone(),
@@ -3271,7 +3342,7 @@ impl App {
             repaint_ctx.request_repaint_of(egui::ViewportId::ROOT);
         });
         let handle = mgr.spawn_search(
-            self.global_search.metadata_draft.clone(),
+            self.global_search.metadata_run.query.clone(),
             favs,
             scope,
             Some(wake),
@@ -3594,7 +3665,8 @@ impl App {
                     let mut same_surface = self.global_search.active
                         && wish.run_sequence == self.global_search.run_sequence
                         && self.search_projection_is_current(&wish)
-                        && wish.filters == self.global_search.filters
+                        && (matches!(wish.source, SearchProjection::Metadata)
+                            || wish.filters == self.global_search.filters)
                         && wish.visibility == self.settings.file_type_visibility
                         && wish.visibility == self.global_search.visibility
                         && wish.context == self.virtual_list_context_id()
@@ -3668,8 +3740,9 @@ impl App {
                         // validation facts here: Done can precede the initial empty Ready,
                         // so the earlier view wish must not freeze an unvalidated outcome.
                         let metadata_applied = (matches!(wish.source, SearchProjection::Metadata)
+                            && !wish.query.trim().is_empty()
                             && self.global_search.reject_message.is_none()
-                            && self.global_search.last_executed == wish.query
+                            && self.global_search.metadata_run.query == wish.query
                             && (self.global_search.done || prepare.raw_batch_sequence > 0))
                             .then(|| MetadataAppliedSpec {
                                 query: wish.query.clone(),
@@ -3938,6 +4011,10 @@ impl App {
     pub(crate) fn begin_search_page_edit_prepare_for_test(&mut self, ctx: &egui::Context) {
         self.global_search.active = true;
         self.global_search.last_executed = "test".into();
+        self.global_search.metadata_run = MetadataAppliedSpec {
+            query: "test".into(),
+            filters: self.global_search.filters.clone(),
+        };
         self.global_search.page_edit_prepare = Some(
             SearchPageEditPrepare::spawn(
                 ctx,
@@ -4247,8 +4324,8 @@ impl App {
                 adoption,
                 sequence: prepare.next_sequence,
                 run_sequence: self.global_search.run_sequence,
-                query: self.global_search.metadata_draft.clone(),
-                filters: self.global_search.filters.clone(),
+                query: self.global_search.metadata_run.query.clone(),
+                filters: self.global_search.metadata_run.filters.clone(),
                 visibility: self.global_search.visibility.clone(),
                 source_generation: self.items_generation,
                 context,
@@ -4881,6 +4958,7 @@ impl App {
                         visible: self.settings.save_search_input_history,
                         availability: history_availability,
                         focus_pending,
+                        clear_input: true,
                         ..Default::default()
                     },
                     |edit| {
@@ -4912,10 +4990,11 @@ impl App {
                 if response.changed() || menu_changed {
                     query_changed = true;
                 }
-                if picked.is_some() || history_output.submit_requested || (response.lost_focus() && enter_pressed) {
+                if !history_output.clear_interacting
+                    && (picked.is_some() || history_output.submit_requested || (response.lost_focus() && enter_pressed)) {
                     submit_requested = true;
                 }
-                if ui.small_button("×").on_hover_text("検索を閉じる").clicked() {
+                if ui.small_button("閉じる").on_hover_text("検索を閉じる").clicked() {
                     close_requested = true;
                 }
 
@@ -5053,6 +5132,21 @@ impl App {
                     }
                 }
 
+                if !close_requested && !drill_back {
+                    if filter_changed {
+                        self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
+                        self.spawn_global_search(ctx);
+                    } else if submit_requested {
+                        let kind = crate::ui_pinned_search::PinnedSearchKind::Metadata;
+                        self.submit_search_input(ctx, kind, kind.temporary_id());
+                    } else if query_changed {
+                        self.reset_global_search_for_query_change(ctx);
+                    }
+                    if self.any_dialog_open() || !self.dialog_escape_pressed(ctx) {
+                        self.poll_global_search_debounce(ctx);
+                    }
+                }
+
                 // 進捗/結果バッジ。操作群の一番右側に置き、表示テキストの実測幅だけを
                 // 確保する。長い警告だけは上限幅で省略し、hover に全文を出す。
                 let status = if let Some(msg) = &self.global_search.reject_message {
@@ -5135,21 +5229,6 @@ impl App {
             self.open_tag_view_for_tag(&tag);
             return;
         }
-        if filter_changed {
-            self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
-            // ドロップダウン変更は debounce せず即座に再実行する
-            // (ユーザーの操作は明示的なので待つ必要がない)
-            if !self.global_search.metadata_draft.trim().is_empty() {
-                self.global_search.last_executed.clear(); // 強制再実行
-                self.spawn_global_search(ctx);
-            }
-        }
-        if submit_requested {
-            let kind = crate::ui_pinned_search::PinnedSearchKind::Metadata;
-            self.submit_search_input(ctx, kind, kind.temporary_id());
-        } else if query_changed {
-            self.reset_global_search_for_query_change(ctx);
-        }
         if sort_changed {
             // ソート変更はクエリ再実行不要 — items を並べ替えるだけ。
             self.rebuild_items_from_global_search();
@@ -5161,10 +5240,16 @@ impl App {
     }
 
     pub(crate) fn reset_global_search_for_query_change(&mut self, ctx: &egui::Context) {
+        if self.tag_view_edit_waits_for_submit() {
+            return;
+        }
         self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
         self.global_search.run_sequence = self.global_search.run_sequence.wrapping_add(1);
         self.retire_main_list_requests_for_surface_switch();
-        self.global_search.last_change_at = Some(Instant::now());
+        self.global_search.input_quiet =
+            Some(crate::search_input_quiet::SearchInputQuietReservation::arm(
+                Duration::from_secs_f64(ctx.input(|i| i.time)),
+            ));
         // Codex P3 対応: クエリが変わったら drill state を即リセットし、
         // 旧検索の pending / containers / all_hits も直ちに破棄してから空の
         // 一覧ビューとして rebuild する (debounce 完了までの間、旧結果で
@@ -5194,14 +5279,16 @@ impl App {
         // selected / scroll もここで「ユーザー未操作」状態へ戻す。
         self.move_grid_cursor(None, crate::app::GridCursorIntent::Automatic);
         self.grid_scroll.set_position(0.0);
-        // query == last_executed でも debounce → spawn を必ず再走させる。
-        // そうしないと、Enter 2 連打で旧検索が cancel されたあと
-        // poll_global_search_debounce が「クエリが変わっていない」と判定して
-        // 新 spawn を skip し、結果 0 件のまま固着する。
+        // The retired execution no longer identifies these empty rows. The reservation
+        // owns the next acceptance, including editing A -> B -> A before its deadline.
         self.global_search.last_executed.clear();
+        self.global_search.metadata_run = MetadataAppliedSpec::default();
+        self.global_search.reject_message = None;
         self.restart_search_page_edit_prepare(ctx);
         self.rebuild_items_from_global_search();
-        ctx.request_repaint_after(Duration::from_millis(DEBOUNCE_MS));
+        ctx.request_repaint_after(Duration::from_millis(
+            crate::search_input_quiet::SEARCH_INPUT_QUIET_MS,
+        ));
     }
 }
 
@@ -6025,6 +6112,398 @@ pub(crate) mod tests {
         }
     }
 
+    fn section1032_ready_indexer(app: &mut crate::app::AppTestEnvForTest) {
+        let data = app.tmp.path().join("section1032-index");
+        app.indexer_init = crate::app::IndexerInit::Ready(
+            crate::indexer_manager::IndexerManager::new_at(
+                &data,
+                &[],
+                crate::settings::IndexerSpeedProfile::default(),
+                Arc::clone(&app.activity_gate),
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+    }
+
+    fn section1032_begin(ctx: &egui::Context, millis: u64, events: Vec<egui::Event>) {
+        ctx.begin_pass(egui::RawInput {
+            time: Some(millis as f64 / 1000.0),
+            events,
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn section1032_global_quiet_rearms_and_runs_once_for_both_input_surfaces() {
+        for pinned in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.show_toolbar_search_metadata = pinned;
+            section1032_ready_indexer(&mut app);
+            app.open_global_search();
+            let ctx = egui::Context::default();
+            section1032_begin(&ctx, 0, vec![]);
+            app.global_search.metadata_draft = "first".into();
+            app.reset_global_search_for_query_change(&ctx);
+            assert!(app.global_search.is_searching());
+            ctx.end_pass().drop_without_applying_deltas();
+
+            section1032_begin(&ctx, 250, vec![]);
+            app.global_search.metadata_draft = "final".into();
+            app.reset_global_search_for_query_change(&ctx);
+            let edited = app.global_search.run_sequence;
+            ctx.end_pass().drop_without_applying_deltas();
+            section1032_begin(&ctx, 549, vec![]);
+            app.poll_global_search_debounce(&ctx);
+            assert_eq!(app.global_search.run_sequence, edited);
+            assert!(app.global_search.pending.is_none());
+            ctx.end_pass().drop_without_applying_deltas();
+
+            section1032_begin(&ctx, 551, vec![]);
+            app.poll_global_search_debounce(&ctx);
+            assert_eq!(app.global_search.run_sequence, edited.wrapping_add(1));
+            assert_eq!(app.global_search.metadata_run.query, "final");
+            assert!(matches!(
+                app.global_search.pending,
+                Some(SearchProducer::Metadata(_))
+            ));
+            assert!(app.global_search.input_quiet.is_none());
+            app.poll_global_search_debounce(&ctx);
+            assert_eq!(app.global_search.run_sequence, edited.wrapping_add(1));
+            ctx.end_pass().drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn section1032_global_ime_commit_and_cancel_restart_the_full_quiet_period() {
+        for terminal in [
+            egui::ImeEvent::Commit("確定".into()),
+            egui::ImeEvent::Disabled,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            section1032_ready_indexer(&mut app);
+            app.open_global_search();
+            let ctx = egui::Context::default();
+            crate::ime_focus::install_ime_input_policy(&ctx);
+            section1032_begin(
+                &ctx,
+                0,
+                vec![
+                    egui::Event::Ime(egui::ImeEvent::Enabled),
+                    egui::Event::Ime(egui::ImeEvent::Preedit {
+                        text: "か".into(),
+                        active_range_chars: None,
+                    }),
+                ],
+            );
+            app.global_search.metadata_draft = "か".into();
+            app.reset_global_search_for_query_change(&ctx);
+            app.poll_global_search_debounce(&ctx);
+            let edited = app.global_search.run_sequence;
+            ctx.end_pass().drop_without_applying_deltas();
+            section1032_begin(&ctx, 1000, vec![]);
+            app.poll_global_search_debounce(&ctx);
+            assert_eq!(app.global_search.run_sequence, edited);
+            assert!(app.global_search.pending.is_none());
+            ctx.end_pass().drop_without_applying_deltas();
+
+            section1032_begin(&ctx, 1100, vec![egui::Event::Ime(terminal)]);
+            app.poll_global_search_debounce(&ctx);
+            assert_eq!(app.global_search.run_sequence, edited);
+            ctx.end_pass().drop_without_applying_deltas();
+            section1032_begin(&ctx, 1399, vec![]);
+            app.poll_global_search_debounce(&ctx);
+            assert!(app.global_search.pending.is_none());
+            ctx.end_pass().drop_without_applying_deltas();
+            section1032_begin(&ctx, 1401, vec![]);
+            app.poll_global_search_debounce(&ctx);
+            assert_eq!(app.global_search.run_sequence, edited.wrapping_add(1));
+            assert!(app.global_search.input_quiet.is_none());
+            ctx.end_pass().drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn section1032_global_enter_bypasses_wait_and_prepares_one_run_including_same_query() {
+        let mut app = crate::app::setup_app_for_test();
+        section1032_ready_indexer(&mut app);
+        app.open_global_search();
+        let ctx = egui::Context::default();
+        section1032_begin(&ctx, 0, vec![]);
+        app.global_search.metadata_draft = "accepted".into();
+        app.reset_global_search_for_query_change(&ctx);
+        let edited = app.global_search.run_sequence;
+        let old_prepare = app.search_prepare_cancel_for_test();
+        app.submit_global_search(&ctx);
+        assert!(old_prepare.load(Ordering::Relaxed));
+        assert_eq!(app.global_search.run_sequence, edited.wrapping_add(1));
+        assert_eq!(app.global_search.metadata_run.query, "accepted");
+        assert!(app.global_search.input_quiet.is_none());
+        app.poll_global_search_debounce(&ctx);
+        assert_eq!(app.global_search.run_sequence, edited.wrapping_add(1));
+        app.submit_global_search(&ctx);
+        assert_eq!(app.global_search.run_sequence, edited.wrapping_add(2));
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn section1032_global_startup_enter_keeps_elapsed_reservation_until_ready_once() {
+        let mut app = crate::app::setup_app_for_test();
+        app.indexer_init = crate::app::IndexerInit::NotStarted;
+        app.open_global_search();
+        app.global_search.metadata_draft = "accepted".into();
+        let ctx = egui::Context::default();
+        section1032_begin(&ctx, 500, vec![]);
+        let before = app.global_search.run_sequence;
+        app.submit_global_search(&ctx);
+        assert_eq!(app.global_search.run_sequence, before);
+        assert!(matches!(
+            app.global_search.input_quiet,
+            Some(crate::search_input_quiet::SearchInputQuietReservation::Waiting { deadline })
+                if deadline == Duration::from_millis(500)
+        ));
+        app.poll_global_search_debounce(&ctx);
+        assert_eq!(app.global_search.run_sequence, before);
+        assert!(app.global_search.page_edit_prepare.is_none());
+        ctx.end_pass().drop_without_applying_deltas();
+        section1032_begin(&ctx, 800, vec![]);
+        app.poll_global_search_debounce(&ctx);
+        assert!(matches!(
+            app.global_search.input_quiet,
+            Some(crate::search_input_quiet::SearchInputQuietReservation::Waiting { deadline })
+                if deadline == Duration::from_millis(500)
+        ));
+        section1032_ready_indexer(&mut app);
+        app.poll_global_search_debounce(&ctx);
+        assert_eq!(app.global_search.run_sequence, before.wrapping_add(1));
+        assert_eq!(app.global_search.metadata_run.query, "accepted");
+        assert!(app.global_search.input_quiet.is_none());
+        app.poll_global_search_debounce(&ctx);
+        assert_eq!(app.global_search.run_sequence, before.wrapping_add(1));
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn section1032_global_viewer_edit_keeps_run_and_results_and_discards_prior_wait() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let _stream = section1409_metadata_stream(&mut app, &ctx, "accepted");
+        let hit = GlobalHit {
+            kind: IndexKind::Image,
+            path: "C:/fixture/accepted.jpg".into(),
+            score: 1.0,
+            mtime: 0,
+            file_size: None,
+            stars: 0,
+        };
+        app.global_search.accumulate_hit(&hit);
+        app.items = vec![GridItem::Image(PathBuf::from(&hit.path))];
+        app.fullscreen_idx = Some(0);
+        assert!(app.tag_view_edit_waits_for_submit());
+        let run = app.global_search.run_sequence;
+        let prepare = app.search_prepare_cancel_for_test();
+        app.global_search.input_quiet = Some(
+            crate::search_input_quiet::SearchInputQuietReservation::arm(Duration::ZERO),
+        );
+        app.global_search.metadata_draft.clear();
+        app.reset_global_search_for_query_change(&ctx);
+        assert_eq!(app.global_search.run_sequence, run);
+        assert_eq!(app.global_search.metadata_run.query, "accepted");
+        assert_eq!(app.global_search.all_hits.len(), 1);
+        assert!(app.global_search.pending.is_some());
+        assert!(!prepare.load(Ordering::Relaxed));
+        app.poll_global_search_debounce(&ctx);
+        assert!(app.global_search.input_quiet.is_none());
+        assert!(app.global_search.is_searching());
+        app.fullscreen_idx = None;
+        app.poll_global_search_debounce(&ctx);
+        assert_eq!(app.global_search.run_sequence, run);
+        assert_eq!(app.global_search.all_hits.len(), 1);
+    }
+
+    #[test]
+    fn section1032_global_stream_and_reprojection_apply_run_conditions_after_draft_changes() {
+        for pinned in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.show_toolbar_search_metadata = pinned;
+            let ctx = egui::Context::default();
+            let path = app.tmp.path().join("accepted.png");
+            image::RgbImage::new(2, 3).save(&path).unwrap();
+            let stream = section1409_metadata_stream(&mut app, &ctx, "accepted");
+            let run = app.global_search.metadata_run.clone();
+            app.global_search.metadata_draft = "unsubmitted".into();
+            app.global_search.filters.or_mode = !run.filters.or_mode;
+            stream
+                .send(SearchStreamEvent::Batch {
+                    hits: vec![caption_book_hit(&path, IndexKind::Image, 0)],
+                    scanned_candidates: 1,
+                    valid_hits: 1,
+                    visibility_notice: None,
+                })
+                .unwrap();
+            stream
+                .send(SearchStreamEvent::Done {
+                    truncated: false,
+                    reason: DoneReason::Complete,
+                })
+                .unwrap();
+            section1409_settle_metadata(&mut app, &ctx, |app| {
+                app.items.len() == 1
+                    && matches!(
+                        &app.global_search.accepted,
+                        SearchAccepted::Metadata { applied: Some(applied) } if *applied == run
+                    )
+            });
+            app.global_search.sort_mode = ContainerSortMode::Name;
+            app.rebuild_items_from_global_search();
+            section1409_settle_metadata(&mut app, &ctx, |app| app.items.len() == 1);
+            assert_eq!(app.global_search.metadata_draft, "unsubmitted");
+            assert!(matches!(
+                &app.global_search.accepted,
+                SearchAccepted::Metadata { applied: Some(applied) } if *applied == run
+            ));
+        }
+    }
+
+    #[test]
+    fn section1032_global_source_close_and_drill_return_discard_reservations() {
+        for action in ["source", "close", "drill_return"] {
+            let mut app = crate::app::setup_app_for_test();
+            app.open_global_search();
+            app.global_search.input_quiet = Some(
+                crate::search_input_quiet::SearchInputQuietReservation::arm(Duration::ZERO),
+            );
+            match action {
+                "source" => app.switch_search_source(SearchSource::Everything),
+                "close" => {
+                    app.dismiss_global_search_without_restore();
+                }
+                _ => {
+                    app.global_search.drill = Some(DrillState {
+                        container_root: PathBuf::from("C:/fixture"),
+                        current_path: PathBuf::from("C:/fixture/child"),
+                        is_zip: false,
+                    });
+                    app.drill_back_one_level();
+                }
+            }
+            assert!(app.global_search.input_quiet.is_none(), "{action}");
+            let run = app.global_search.run_sequence;
+            let ctx = egui::Context::default();
+            section1032_begin(&ctx, 1000, vec![]);
+            app.poll_global_search_debounce(&ctx);
+            assert_eq!(app.global_search.run_sequence, run, "{action}");
+            ctx.end_pass().drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn section1032_global_automatic_refresh_preserves_draft_filters_and_reservation() {
+        let mut app = crate::app::setup_app_for_test();
+        section1032_ready_indexer(&mut app);
+        let ctx = egui::Context::default();
+        section1032_begin(&ctx, 0, vec![]);
+        app.open_global_search();
+        app.global_search.metadata_draft = "accepted".into();
+        app.submit_global_search(&ctx);
+        let run = app.global_search.metadata_run.clone();
+        app.global_search.metadata_draft = "unsubmitted".into();
+        app.global_search.filters.or_mode = !run.filters.or_mode;
+        app.global_search.input_quiet = Some(
+            crate::search_input_quiet::SearchInputQuietReservation::arm(Duration::ZERO),
+        );
+        let reservation = app.global_search.input_quiet;
+        let before = app.global_search.run_sequence;
+        app.refresh_executed_global_search(&ctx);
+        assert_eq!(app.global_search.run_sequence, before.wrapping_add(1));
+        assert_eq!(app.global_search.metadata_run, run);
+        assert_eq!(app.global_search.metadata_draft, "unsubmitted");
+        assert_eq!(app.global_search.filters.or_mode, !run.filters.or_mode);
+        assert_eq!(app.global_search.input_quiet, reservation);
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn section1032_global_empty_edit_finishes_without_a_search_producer() {
+        let mut app = crate::app::setup_app_for_test();
+        section1032_ready_indexer(&mut app);
+        app.open_global_search();
+        let ctx = egui::Context::default();
+        section1032_begin(&ctx, 0, vec![]);
+        app.global_search.metadata_draft.clear();
+        app.reset_global_search_for_query_change(&ctx);
+        assert!(app.global_search.is_searching());
+        ctx.end_pass().drop_without_applying_deltas();
+        section1032_begin(&ctx, 301, vec![]);
+        app.poll_global_search_debounce(&ctx);
+        assert!(app.global_search.input_quiet.is_none());
+        assert!(app.global_search.pending.is_none());
+        assert!(app.global_search.done);
+        assert!(!app.global_search.is_searching());
+        assert!(app.global_search.metadata_run.query.is_empty());
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn section1032_global_repeated_open_preserves_request_hits_drill_and_reservation() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let _stream = section1409_metadata_stream(&mut app, &ctx, "accepted");
+        app.global_search.drill = Some(DrillState {
+            container_root: PathBuf::from("C:/fixture"),
+            current_path: PathBuf::from("C:/fixture/child"),
+            is_zip: false,
+        });
+        app.global_search.input_quiet = Some(
+            crate::search_input_quiet::SearchInputQuietReservation::arm(Duration::ZERO),
+        );
+        let reservation = app.global_search.input_quiet;
+        let run = app.global_search.run_sequence;
+        let prepare = app.search_prepare_cancel_for_test();
+        let view = app.global_search.view();
+        app.toggle_global_search();
+        app.open_global_search();
+        assert!(app.global_search.active);
+        assert!(app.global_search.focus_request);
+        assert_eq!(app.global_search.run_sequence, run);
+        assert_eq!(app.global_search.input_quiet, reservation);
+        assert_eq!(app.global_search.view(), view);
+        assert!(app.global_search.pending.is_some());
+        assert!(!prepare.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn section1032_global_automatic_refresh_reprojects_everything_without_metadata_execution() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let path = app.tmp.path().join("everything-retained.png");
+        image::RgbImage::new(2, 3).save(&path).unwrap();
+        let dataset = everything::tests::dataset(vec![GridItem::Image(path)]);
+        everything::tests::adopt(&mut app, &ctx, "everything accepted", Arc::clone(&dataset));
+        app.global_search.metadata_run.query = "retained metadata".into();
+        app.global_search.everything_draft = "everything draft".into();
+        let before = app.global_search.run_sequence;
+        app.refresh_executed_global_search(&ctx);
+        assert_eq!(app.global_search.run_sequence, before);
+        assert_eq!(app.global_search.everything_draft, "everything draft");
+        assert!(matches!(
+            &app.global_search.accepted,
+            SearchAccepted::Everything { dataset: accepted, .. }
+                if Arc::ptr_eq(accepted, &dataset)
+        ));
+        assert!(matches!(
+            app.global_search
+                .page_edit_prepare
+                .as_ref()
+                .and_then(|p| p.desired.as_ref()),
+            Some(SearchViewWish {
+                source: SearchProjection::Everything { .. },
+                ..
+            })
+        ));
+        assert!(app.global_search.pending.is_none());
+    }
+
     fn section1409_metadata_stream(
         app: &mut App,
         ctx: &egui::Context,
@@ -6034,6 +6513,11 @@ pub(crate) mod tests {
         app.global_search.metadata_draft = query.into();
         app.reset_global_search_for_query_change(ctx);
         app.global_search.last_executed = query.into();
+        app.global_search.metadata_run = MetadataAppliedSpec {
+            query: query.into(),
+            filters: app.global_search.filters.clone(),
+        };
+        app.global_search.input_quiet = None;
         app.global_search.last_sort_at = None;
         let (tx, rx) = crossbeam_channel::unbounded();
         app.global_search.pending = Some(SearchProducer::Metadata(SearchHandle {
@@ -8181,19 +8665,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn is_searching_includes_debounce_wait_but_not_done_or_empty() {
+    fn is_searching_uses_reservation_and_run_without_reading_the_draft() {
+        use crate::search_input_quiet::SearchInputQuietReservation;
         let mut state = GlobalSearchState::default();
         state.active = true;
         assert!(!state.is_searching());
 
-        state.metadata_draft = "グルグル".to_string();
-        state.last_change_at = Some(Instant::now());
-        state.last_executed.clear();
+        state.metadata_draft = "draft".into();
+        assert!(!state.is_searching(), "an unsubmitted draft is idle");
+        state.input_quiet = Some(SearchInputQuietReservation::arm(Duration::ZERO));
         assert!(state.is_searching());
+        state.input_quiet = None;
+        assert!(
+            !state.is_searching(),
+            "discarding the reservation ends the wait"
+        );
 
-        state.last_executed = state.metadata_draft.clone();
-        assert!(!state.is_searching());
-
+        state.metadata_run.query = "accepted".into();
+        state.metadata_draft.clear();
+        assert!(
+            state.is_searching(),
+            "clearing a draft cannot hide a running request"
+        );
         state.done = true;
         assert!(!state.is_searching());
     }
