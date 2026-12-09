@@ -135,6 +135,7 @@ impl Fixture {
                     },
                 );
                 app.post_render_sidecar_restore(ctx);
+                app.poll_search_input_quiet_after_actions(ctx);
             },
         )
         .drop_without_applying_deltas();

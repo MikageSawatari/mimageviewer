@@ -541,29 +541,41 @@ fn arrow_rect_key(viewport: egui::ViewportId, owner: Id) -> Id {
     owner.with(("history_field_arrow_rect", viewport))
 }
 
-fn clear_rect_key(viewport: egui::ViewportId, owner: Id) -> Id {
-    owner.with(("search_field_clear_rect", viewport))
+#[derive(Clone, Copy)]
+struct ClearButton {
+    id: Id,
+    #[cfg(test)]
+    rect: egui::Rect,
 }
 
-/// The existing suffix geometry lets pre-layout focus routing recognize the
-/// edit gesture as well. No submit/IME recovery terminal is invoked by clearing.
+fn clear_button_key(viewport: egui::ViewportId, owner: Id) -> Id {
+    owner.with(("search_field_clear_button", viewport))
+}
+
+/// Share egui's actual suffix-button ownership with pre-layout focus routing.
+/// Geometry alone must not claim a press on a foreground history row.
 pub(crate) fn clear_interaction_for(ctx: &Context, owner: Id) -> bool {
     if crate::ime_focus::ime_composition_unfinished(ctx) {
         return false;
     }
-    let Some(rect) =
-        ctx.data(|data| data.get_temp::<egui::Rect>(clear_rect_key(ctx.viewport_id(), owner)))
+    let Some(button) =
+        ctx.data(|data| data.get_temp::<ClearButton>(clear_button_key(ctx.viewport_id(), owner)))
     else {
         return false;
     };
-    ctx.input(|input| {
-        let pointer = &input.pointer;
-        (pointer.button_pressed(egui::PointerButton::Primary)
-            || pointer.button_released(egui::PointerButton::Primary)
-            || pointer.primary_down())
-            && (pointer.press_origin().is_some_and(|pos| rect.contains(pos))
-                || pointer.interact_pos().is_some_and(|pos| rect.contains(pos)))
-    })
+    let Some(response) = ctx.read_response(button.id).filter(egui::Response::enabled) else {
+        return false;
+    };
+    // Edge owners include releases whose click was cancelled; the live Response
+    // owns held input. Both are computed by egui with its layer/modal hit test.
+    ctx.pointer_button_targets()
+        .iter()
+        .any(|(_, pointer_button, _, target, eligible)| {
+            *pointer_button == egui::PointerButton::Primary
+                && *target == Some(button.id)
+                && *eligible
+        })
+        || (response.is_pointer_button_down_on() && ctx.input(|input| input.pointer.primary_down()))
 }
 
 #[cfg(test)]
@@ -574,7 +586,10 @@ pub(crate) fn arrow_rect_for_test(ctx: &Context, owner: Id) -> egui::Rect {
 
 #[cfg(test)]
 pub(crate) fn clear_rect_for_test(ctx: &Context, owner: Id) -> Option<egui::Rect> {
-    ctx.data(|data| data.get_temp(clear_rect_key(ctx.viewport_id(), owner)))
+    ctx.data(|data| {
+        data.get_temp::<ClearButton>(clear_button_key(ctx.viewport_id(), owner))
+            .map(|button| button.rect)
+    })
 }
 
 fn state(ctx: &Context) -> Option<HistoryPopupState> {
@@ -714,7 +729,7 @@ pub(crate) fn show_singleline(
     let enabled = ui.is_enabled() && options.visible && options.availability.is_ok();
     let clear_visible = options.clear_input && ui.is_enabled() && !text.is_empty();
     let clear_enabled = clear_visible && !crate::ime_focus::ime_composition_unfinished(&ctx);
-    let clear_rect_id = clear_rect_key(ctx.viewport_id(), id);
+    let clear_button_state_id = clear_button_key(ctx.viewport_id(), id);
     let pointer = ctx.pointer_interact_pos();
     let clear_interacting = clear_enabled && clear_interaction_for(&ctx, id);
     if clear_interacting {
@@ -860,7 +875,6 @@ pub(crate) fn show_singleline(
         .rect(clear_atom_id)
         .filter(|_| clear_visible)
     {
-        ctx.data_mut(|data| data.insert_temp(clear_rect_id, rect));
         // TextEdit's suffix already owns this space. A normal push_id scope
         // starts at the parent's next item and adds an unmeasured item gap.
         let mut clear_ui = ui.new_child(
@@ -873,6 +887,16 @@ pub(crate) fn show_singleline(
             clear_enabled,
             egui::Button::new("×").frame(false).min_size(rect.size()),
         );
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                clear_button_state_id,
+                ClearButton {
+                    id: response.id,
+                    #[cfg(test)]
+                    rect,
+                },
+            );
+        });
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, clear_enabled, "入力を消す")
         });
@@ -881,7 +905,7 @@ pub(crate) fn show_singleline(
             .on_hover_text("入力を消す")
             .on_disabled_hover_text("入力を消す");
     } else {
-        ctx.data_mut(|data| data.remove::<egui::Rect>(clear_rect_id));
+        ctx.data_mut(|data| data.remove::<ClearButton>(clear_button_state_id));
     }
     if clear_interacting || clear_clicked {
         picked = None;
@@ -1439,8 +1463,14 @@ mod tests {
             assert!(h.state().focused);
             assert_eq!(h.state().text, "draft");
             assert!(popup(&h).is_none());
+            assert!(clear_interaction_for(&h.ctx, field_id()));
+            h.step();
+            assert!(clear_interaction_for(&h.ctx, field_id()));
+            assert!(h.state().focused);
+            assert_eq!(h.state().text, "draft");
             h.key_press(Key::Enter);
             pointer(&mut h, clear, false);
+            assert!(clear_interaction_for(&h.ctx, field_id()));
             h.run_steps(2);
             assert!(h.state().text.is_empty());
             assert_eq!(h.state().cleared, 1);
@@ -1449,6 +1479,123 @@ mod tests {
             assert!(h.state().picked.is_empty());
             assert!(h.state().focused);
         }
+    }
+
+    #[test]
+    fn search_clear_behind_history_row_does_not_capture_its_split_press_release() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        struct Overlap {
+            front: String,
+            rear: String,
+            focus_front: bool,
+            picked: Vec<usize>,
+            rear_claimed: bool,
+            rear_focus_requested: bool,
+            rear_changed: bool,
+            rear_focused: bool,
+        }
+        let front_id = Id::unique("overlapping_history_front");
+        let rear_id = Id::unique("overlapping_history_rear");
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ime_focus::install_ime_input_policy(ctx);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
+            .with_size(egui::vec2(400.0, 240.0))
+            .build_ui_state(
+                move |ui, state: &mut Overlap| {
+                    let front = show_singleline(
+                        ui,
+                        &mut state.front,
+                        Some(&mut state.focus_front),
+                        front_id,
+                        &["履歴から選ぶ".to_owned()],
+                        HistoryFieldOptions::default(),
+                        |edit| edit.desired_width(280.0).hint_text("前面の入力欄"),
+                    );
+                    if let Some(picked) = front.picked {
+                        state.picked.push(picked);
+                        crate::keyboard_input::claim_text_input_submit(ui.ctx(), front_id);
+                    }
+                    // App's focus/submit routing also asks before drawing this field.
+                    state.rear_claimed |= clear_interaction_for(ui.ctx(), rear_id);
+                    let rear = show_singleline(
+                        ui,
+                        &mut state.rear,
+                        None,
+                        rear_id,
+                        &[],
+                        HistoryFieldOptions {
+                            visible: false,
+                            clear_input: true,
+                            ..Default::default()
+                        },
+                        |edit| edit.desired_width(280.0).hint_text("背面の入力欄"),
+                    );
+                    state.rear_claimed |= rear.clear_interacting;
+                    state.rear_focus_requested |= rear.focus_requested;
+                    state.rear_changed |= rear.text.response.changed() || rear.clear_clicked;
+                    state.rear_focused |= rear.text.response.has_focus();
+                },
+                Overlap {
+                    front: "前面の下書き".into(),
+                    rear: "背面の下書き".into(),
+                    focus_front: true,
+                    picked: Vec::new(),
+                    rear_claimed: false,
+                    rear_focus_requested: false,
+                    rear_changed: false,
+                    rear_focused: false,
+                },
+            );
+        h.run_steps(3);
+        h.key_press(Key::ArrowDown);
+        h.run_steps(3);
+        let row = h.get_by_label("履歴から選ぶ").rect();
+        let clear = clear_rect_for_test(&h.ctx, rear_id).unwrap();
+        let overlap = row.intersect(clear);
+        assert!(
+            overlap.is_positive(),
+            "history row must cover the rear clear button: {row:?} {clear:?}"
+        );
+        let pos = overlap.center();
+        assert_eq!(
+            h.ctx.layer_id_at(pos),
+            Some(egui::LayerId::new(
+                egui::Order::Foreground,
+                popup_id(front_id)
+            ))
+        );
+        h.event(egui::Event::PointerMoved(pos));
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        assert!(is_open_for(&h.ctx, front_id));
+        assert!(h.state().picked.is_empty());
+        assert!(!h.state().rear_claimed && !h.state().rear_focused);
+        h.step(); // Holding the foreground row cannot acquire the rear button.
+        assert!(is_open_for(&h.ctx, front_id));
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.run_steps(2);
+        assert_eq!(h.state().picked, [0]);
+        assert!(!is_open_for(&h.ctx, front_id));
+        assert_eq!(h.state().front, "前面の下書き");
+        assert_eq!(h.state().rear, "背面の下書き");
+        assert!(!h.state().rear_claimed);
+        assert!(!h.state().rear_focus_requested);
+        assert!(!h.state().rear_changed);
+        assert!(!h.state().rear_focused);
     }
 
     #[test]

@@ -133,6 +133,9 @@ IME変換中は保留して確定・取消後に待ち直す (§1.1032)。編集
 退役した語への打ち戻しも検索し、一覧と件数は次の採用まで残す。Enter・一覧▼・種類変更などの確定は予約を消費し、自動更新は保持する (§1.8)。
 閲覧中の編集は予約も退役もしない。Ctrl+S・Ctrl+G も下の §1.8 と同じ規則を使う。
 実装の設計と記録は [入力方針 §12](search-consistency-1032-1033-plan.md) に記す。
+S/G/T の入力待ちの poll は描画内では行わず、共通の `poll_search_input_quiet_after_actions` で
+その pass の編集・確定・Esc・一覧移動・ダイアログの処理後に各検索を 1 回調べる。
+後続の条件変更や手動更新が先に予約を消費するため、期限との重なりで旧条件の要求は作らない。
 
 [tag-catalog-redesign-plan.md](tag-catalog-redesign-plan.md) 参照。現行の mIV タグ正本は
 `tags.db` で、Ctrl+G/Ctrl+F の全文検索ソースには混ぜない。`SourceKind::Tags` と

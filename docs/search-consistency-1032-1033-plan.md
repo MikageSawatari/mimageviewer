@@ -614,8 +614,9 @@ v6.0.0 には「間に合えば入れる」(利用者 2026-12-09)。
   stream の投影、再投影、採用の照合、applied spec はこの条件を読み、下書きの編集に依存しない。
   `is_searching()` は予約・未完了の run から導く。Enter / 入力履歴の選択は `submit_global_search` で直ちに 1 run を準備する (同じ語でも再実行)。
   索引の準備中は期限到来の予約を保ち、準備後の poll で 1 回だけ実行する。
-- 文字編集と種類 / お気に入り / OR の確定を分けた。S/G の一時バーは同 pass の編集後・件数描画前、固定欄は action 処理後に poll する。
-  toolbar からは実際に固定されている検索だけ poll する。一時バーを先行 poll しない。期限と Esc が重なる pass は発火せず、終了受付で予約を捨てる。
+- 文字編集と種類 / お気に入り / OR の確定を分けた。S/G/T の予約 poll は一時バー・固定欄の描画から分離し、
+  `poll_search_input_quiet_after_actions` を pass の編集・確定・Esc・一覧移動・ダイアログ処理後に 1 回呼ぶ (下記 2026-12-10 の修正)。
+  期限と確定が重なれば確定点が予約を消費し、期限と Esc / 移動が重なれば終了 / 移動の受付で予約を捨てる。
 - `MainListRequestKind` の共通退役に S の予約 / pending と G の予約を加えた。S の実行は `MainListRequestOwner::Favorite` を渡し、自分を退役させない。
   結果の採用は既存の採用経路を保つ。別の一覧の受付、子への移動、子からの戻り、閉じる、検索 / source の切り替えで予約を捨てる。
   S の予約中は snapshot も未確定として拒否し、打ち戻し中に古い一覧へ別の検索名を付けない。
@@ -807,3 +808,19 @@ cargo・試験実行・製品起動・コミットは行わず、修正後の成
   ui_history_field|global_search|search_request|search_clear|search_name|everything|main_chrome|prepared_search|file_type_visibility_fixes|history_tests|
   tag_applied_at|snapshot_ops|top_level_grid|release_checks|name_part|context_menu|keymap`) のうち、更新前のスナップショット 1 件を除き全件成功。
   スナップショット更新後は lib の該当 1 件と統合試験 `ui_snapshot::` 302 件が成功。本体 lib の全件は master 取り込み後に統括が流す。
+
+#### 2026-12-10 操作所有と poll の追補
+
+- 欄内 × は保存矩形との重なりで前面の履歴行への操作も取得していた。実 × widget の ID と egui の press / capture / release の配布先を正本にし、2 欄の重なりで press / release を分けても履歴選択だけが 1 回成立する回帰を追加した。
+- 固定欄の poll が同 pass の条件変更・手動更新より早く旧条件の要求を作っていた。S/G/T を全 UI・Esc・移動処理後の共通 poll に集約し、消費 / 破棄の表示と最初の worker poll を次の描画へ引き継ぐ。待機中の再武装・IME・閲覧中 / 非 active の破棄規則は維持する。
+
+追加した回帰 (試験実行は設計担当の runner へ引き継ぐ):
+
+- `ui_history_field::tests::search_clear_behind_history_row_does_not_capture_its_split_press_release`
+- `section1032_deadline_and_bar_condition_click_start_only_the_final_request_after_toolbar` (S/G の OR・お気に入り・種類を実クリック)
+- `section1032_deadline_and_toolbar_refresh_click_start_one_draft_request` (S/G の更新を実クリック)
+- `section1032_late_quiet_poll_rearms_each_pass_and_wakes_owner_after_deadline`
+- `section1032_tag_deadline_waits_for_late_viewer_entry`
+
+既存の消去中 Enter・期限と編集 / Esc の重なり・閲覧中・非 active・IME の試験は残し、描画を組む fixture を共通 poll の位置へ合わせた。
+直接の rustfmt (変更した Rust 8 ファイル)、`git diff --check`、`python scripts/check_ui_glyphs.py` は成功 (危険文字 0 件)。cargo・試験実行・製品起動・コミット・PNG 更新は行っていない。

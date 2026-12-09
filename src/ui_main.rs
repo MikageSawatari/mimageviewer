@@ -14957,13 +14957,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         // 次フレームのドラッグ並べ替え drop 計算用に、今フレームの可視セクション矩形を格納。
         self.toolbar_section_anchors = current_section_anchors;
         self.handle_pinned_search_actions(ctx, pinned_actions);
-        let search_escape_pending = !self.any_dialog_open() && self.dialog_escape_pressed(ctx);
-        if self.settings.show_toolbar_search_container && !search_escape_pending {
-            self.poll_favsearch_input_quiet(ctx);
-        }
-        if self.settings.show_toolbar_search_metadata && !search_escape_pending {
-            self.poll_global_search_debounce(ctx);
-        }
 
         if toolbar_combo_popup_open {
             consume_popup_wheel_input(ctx);
@@ -20138,13 +20131,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.favsearch.last_executed.clear();
                 }
 
-                if !close_requested
-                    && !submit_requested
-                    && !filter_changed
-                    && (self.any_dialog_open() || !self.dialog_escape_pressed(ctx))
-                {
-                    self.poll_favsearch_input_quiet(ctx);
-                }
                 if self.favsearch_pending.is_some() || self.favsearch.input_quiet.is_some() {
                     ui.separator();
                     ui.label(
@@ -20275,15 +20261,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     }
                 }
 
-                // Poll after this pass's field/menu input, before projecting its
-                // status. Closing and explicit choices own the reservation instead.
-                if !close_requested
-                    && (self.any_dialog_open() || !escape_pressed)
-                    && clicked_tag.is_none()
-                    && !filter_changed
-                {
-                    self.poll_tag_view_input_quiet(ctx);
-                }
                 if self.tag_view_pending.is_some() || self.tag_view.input_quiet.is_some() {
                     ui.separator();
                     ui.label(

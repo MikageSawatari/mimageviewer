@@ -5142,9 +5142,6 @@ impl App {
                     } else if query_changed {
                         self.reset_global_search_for_query_change(ctx);
                     }
-                    if self.any_dialog_open() || !self.dialog_escape_pressed(ctx) {
-                        self.poll_global_search_debounce(ctx);
-                    }
                 }
 
                 // 進捗/結果バッジ。操作群の一番右側に置き、表示テキストの実測幅だけを

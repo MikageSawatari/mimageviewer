@@ -37826,7 +37826,7 @@ impl App {
         }
     }
 
-    /// Called after the tag field has processed this pass's edits and explicit actions.
+    /// Called by the shared post-action phase, after edits, commits and navigation.
     pub(crate) fn poll_tag_view_input_quiet(&mut self, ctx: &egui::Context) {
         use crate::search_input_quiet::SearchInputQuietPoll;
         if !self.tag_view.active || self.tag_view_edit_waits_for_submit() {
@@ -109510,6 +109510,7 @@ impl eframe::App for App {
         crate::test_script::finish_action_pass(ctx);
         self.post_render_favorite_writes(ctx);
         self.render_update_external_tool_checkpoint(ctx);
+        self.poll_search_input_quiet_after_actions(ctx);
         self.maximize_startup_window_after_visible_commit(ctx, frame);
         if !self.indexer_init.overlay_active() && self.fullscreen_idx.is_some() {
             if let Some(watch) = miv_startup::watch_handle(miv_startup::WatchSlot::NormalPresent) {

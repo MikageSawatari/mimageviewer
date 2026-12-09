@@ -2600,6 +2600,35 @@ impl App {
         )
     }
 
+    /// Quiet deadlines commit only after all of this pass's input and navigation.
+    /// Renderers must not poll: a later toolbar/bar action can consume or discard
+    /// the same reservation. Each search keeps its existing discard/IME/timer policy.
+    pub(crate) fn poll_search_input_quiet_after_actions(&mut self, ctx: &egui::Context) {
+        let reserved = [
+            self.favsearch.input_quiet.is_some(),
+            self.global_search.input_quiet.is_some(),
+            self.tag_view.input_quiet.is_some(),
+        ];
+        self.poll_favsearch_input_quiet(ctx);
+        self.poll_global_search_debounce(ctx);
+        self.poll_tag_view_input_quiet(ctx);
+        let remaining = [
+            self.favsearch.input_quiet.is_some(),
+            self.global_search.input_quiet.is_some(),
+            self.tag_view.input_quiet.is_some(),
+        ];
+        if reserved
+            .into_iter()
+            .zip(remaining)
+            .any(|(before, after)| before && !after)
+        {
+            // The bars/grid and the ordinary pending-work repaint phase have
+            // already run. Publish the consumed/discarded status (or synchronous
+            // empty result), then let the normal worker polling own repainting.
+            ctx.request_repaint();
+        }
+    }
+
     pub(super) fn render_main_bars(
         &mut self,
         ui: &mut egui::Ui,
