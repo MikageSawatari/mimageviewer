@@ -1219,3 +1219,58 @@ Cargo.toml・build.rs・vendor の eframe は共有の土台なので、ブラ�
 `glow` が統合された形と、vendor の単独 graph を含む。lib 全件の成功記録は再利用してよい。Sol の設計レビュー P2）。
 案 1 で `opengl32.dll` が外れるのは core（`mimageviewer-core.exe`）だけで、別の Cargo 呼び出しで作る動画編集 exe
 （`crates/musicvideo-editor`、独自の `eframe` の `wgpu` 既定）には残る（今回は対象外）。
+
+## 起動の固定費を減らした結果（2026-12-10、案 1・案 2）
+
+ブランチ `claude/test-startup-cost`（設計・検収 = ClaudeCode、実装 = Codex GPT-6.1 Sol high、独立レビュー = 別の Sol xhigh）。
+コミットは `f4a632a0b`（案 1・案 2 の本体）、`3e7cbf365`（`eframe::Error` の glow 専用 variant）、
+`e788eeb32`（FFmpeg の短形式 import library）、`d38fb850b`・`8a7dcad67`（文書）、
+`d89bd637d`・`15e3489c1`（FFmpeg の読み込み保証）。
+
+### 計測（前後、同じ方法）
+
+lib テスト実行体の空に近いテスト 1 件（`bake_stage::tests::the_default_is_the_shallow_stage_that_shipped`）を、
+直列 60 回と 12 並列 240 回で起動した。計測は設計担当（ClaudeCode）。
+
+| 指標 | 変更前 | 途中（FFmpeg 以外を遅延） | 変更後（23 本を遅延） |
+| --- | --- | --- | --- |
+| 直列 p50（p10, p90） | 90.06ms（81.08, 104.44） | 30.68ms | 17.74ms（17.03, 25.15） |
+| 12 並列 p50（p10, p90） | 98.0ms（90.72, 108.54） | 58.14ms | 30.91ms（23.4, 37.31） |
+| 内訳 wall / 最初の行まで / 終了 | 84.37 / 26.26 / 57.39ms | 28.49 / 21.08 / 6.79ms | 18.21 / 12.9 / 4.84ms |
+| page fault | 5492 | — | 3169 |
+| ピーク working set | 19.0MB | 15.5MB | 10.4MB |
+
+「途中」は FFmpeg の import library が長形式で通常 import に残っていた段階（上の追補）。
+終了時間の 57ms → 5ms は、主に `opengl32.dll` の終了待ちがなくなった分。
+
+### 実行体の import（dumpbin、設計担当が確認）
+
+- debug の lib テスト実行体: `DEBUG_DELAY_LOAD_DLLS` の 23 本がすべて Delay Import にあり、通常 Import にない。
+  `egui_kittest` が test ビルドで wgpu の gles を残すため `opengl32.dll` はテスト実行体からは外れず、遅延読み込みで外している。
+- ブランチで作った release の `mimageviewer-core.exe`: `opengl32.dll` がなく、Delay Import もない（FFmpeg 等は通常 import のまま）。
+  master の release の core には `opengl32.dll` がある。
+- `build-release.ps1 -PreserveRuntime` は、利用者の同じ版の mIV が起動中だったため止まった（停止はしていない）。
+  代わりに release の 6 本を run-heavy から直接 `cargo build --release` で作った。launcher は作っていない（製品の exe は起動していない）。
+
+### 途中で見つかったこと
+
+- `--workspace` では resolver の feature 統合で eframe の `glow` が有効になり、`App::on_exit` の形と `eframe::Error` の
+  variant が変わる。`on_exit` を feature に依存しない形にし、`eframe::Error` を `#[non_exhaustive]` にして
+  `run_native_failure.rs` は wildcard で受ける（`3e7cbf365`）。
+- FFmpeg の長形式 import library は `/DELAYLOAD` を黙って無視される（上の追補、`e788eeb32`）。
+- lib 全件で `video::upscale::job` の 38 件が失敗した（`cannot locate loaded FFmpeg DLL avfilter-10.dll`）。
+  動画アップスケールの fingerprint が `GetModuleHandleW` で 6 本を探し、「プロセス開始時に読み込み済み」を前提にしていた。
+  `ffmpeg_loader::ensure_modules_loaded` に読み込み保証を集め、`init()` と fingerprint の入口で通す（`d89bd637d`）。
+  独立レビューの P2（`__HrLoadAllImportsForDll` は DLL 欠落で SEH を投げ Err にならない）を受けて `LoadLibraryW` にした（`15e3489c1`）。
+  ほかに 23 本の事前読み込みを前提とする箇所は、実装担当と独立レビューの両方の検索で見つからなかった。
+
+### テスト（run-heavy、設計担当が実行）
+
+- `3e7cbf365`+`e788eeb32` の時点の lib 全件と test-full: 失敗は上の `video::upscale::job` だけ（test-full で 27123 件中 38 件）。
+- `d89bd637d`: `video::upscale::` と `video::ffmpeg_loader::` の 141 件が成功。
+- `15e3489c1`: test-full（`--workspace`、ui_snapshot・GPU・動画を含む）は PASS（workspace の nextest 27124 件すべて成功、doctest と vendor の egui・epaint・egui-winit・egui-wgpu・eframe の wgpu / glow の各 graph も成功）。
+
+### レビュー
+
+独立レビュー（Sol xhigh）は実装 `f4a632a0b`〜`e788eeb32` に ACCEPT（P3 1 件は `8a7dcad67` で対応）、
+`d89bd637d` に P2 1 件で REJECT、`15e3489c1` で解消を確認して ACCEPT。
