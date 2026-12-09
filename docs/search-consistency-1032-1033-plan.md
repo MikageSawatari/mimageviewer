@@ -1,6 +1,6 @@
 # 検索の入力・確定・開閉をそろえる方針案 (§1.1032・§1.1033)
 
-- 状態: **タグビューの入力待ちだけ実装済み (未 merge・コンパイル/テスト/独立レビュー待ち)**。ほかの方針 (Ctrl+S・Ctrl+G をそろえる、入力を消すボタン、再押下の統一) は v6 以降に回し、§8 の判断点はその時にあらためて相談する (2026-12-09 利用者決定)。2026-12-09 作成 (search-spec-1032 セッション、ClaudeCode Opus 5.5)。実装記録は §11。
+- 状態: **タグビューの入力待ちだけ実装済み (関連テスト成功・独立レビュー ACCEPT、未 merge・実機未確認)**。ほかの方針 (Ctrl+S・Ctrl+G をそろえる、入力を消すボタン、再押下の統一) は v6 以降に回し、§8 の判断点はその時にあらためて相談する (2026-12-09 利用者決定)。2026-12-09 作成 (search-spec-1032 セッション、ClaudeCode Opus 5.5)。実装記録は §11。
 - 対象: タグビュー (Ctrl+T・ツールバーの「検索」・ピン留めタグのボタン) と、Ctrl+S (コンテナ検索)・Ctrl+F (現在地フィルタ)・
   Ctrl+G (アイテム検索)。Ctrl+R (Everything) は比較のために表へ入れるが、変える対象にはしない。
 - 要望の出どころ: [バックログ §1.1032・§1.1033](next-release-backlog.md) (5ch 新スレ >>72、観測者は報告者)。
@@ -381,7 +381,7 @@
   連続入力、確定/取消、Enter/一覧▼/種類、queued結果の退役、2種類の打ち戻し/空欄、閲覧への遷移、
   Esc/×/dismiss、件数、入力外の実行とツールバーtoggleを追加した。実Appの `typing_ctrl_t_ime` と予約focusのEnter試験も更新した。
   合成時刻の試験は300 msを実sleepせず進める。実App harnessは既存の実時計を維持する。
-- 検証: 利用者の指示でcargoによるコンパイル・check・test・clippy、確認用ビルド、製品起動、コミットは行わない。
+- 検証: 実装担当 (Codex) は指示書によりcargoによるコンパイル・check・test・clippy、確認用ビルド、製品起動、コミットを行わない。
   初回実装時点の型検査・テスト実行・独立レビュー・実機確認はClaudeCodeの共有実行枠へ引き継いだ。
   引数なしの `cargo fmt` を1回実行して成功。`python scripts/check_ui_glyphs.py` は違反0、`git diff --check` も成功した。
 - 独立レビュー1回目の指摘2件 (P2) に対応:
@@ -395,5 +395,10 @@
      Commit・空preedit・Disabledの終端イベント後から300 ms待つ。共有IME状態、ショートカット用の既存判定は変更しない。
   回帰として子フォルダ移動、スマートフォルダ復元の2経路、フォーカス喪失中の未確定と確定後の待ちを追加した。
   egui-imeの単体試験はROOT/子viewport、focusイベント/RawInput、3種類の終端を確認する。
-  元コミット `2ded2a6c9` の関連265件成功はClaudeCodeによる実行結果の利用者報告であり、今回の修正後の検証結果ではない。
-  今回のコンパイル・テスト・修正後レビューは未実施で、共有実行枠へ引き継ぐ。
+  検証 (ClaudeCode、run-heavy 経由の nextest): `2ded2a6c9` で関連 265 件、修正 `4bceebe3f` で egui-ime 37 件と本体の関連 537 件
+  (filter `section1032|section1476|tag_typing_frame|search_input_quiet|tag_view|typing::|section1708|auto_tag_display|pinned_search|
+  favsearch_typing_frame|search_submit|ime_focus|smart_folder|smart_search`) が全件成功。本体 lib の全件は master 取り込み後に統括が流す。
+- 独立レビュー (Codex GPT-6.1 Sol / xhigh、実装担当とは別の会話): 1 回目 REJECT (上の P2 2 件)、2 回目 (`4bceebe3f`) ACCEPT・指摘なし。
+  2 回目の所見: 終端イベントが届かないままフォーカスが戻った場合も、通常の Enter は既存の `ime_input_active` 判定を通って検索できる
+  (ソース上の確認で、直接のテストは無い)。
+- 実機確認: 未実施 (エージェントは製品を起動しない)。

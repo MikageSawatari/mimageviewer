@@ -131,7 +131,7 @@ query/result一覧はmIVの永続データ・診断ログへ残さず、通常op
 IME変換中は保留して確定・取消後に待ち直す (§1.1032)。編集時に旧 `tag_view_pending` を取り消し受信口を捨てる。
 `last_executed` は従来の実行identityとして保持し、`TagViewExecutionStatus` で採用済み・実行中・退役を区別する。
 退役した語への打ち戻しも検索し、一覧と件数は次の採用まで残す。Enter・一覧▼・種類変更と入力外の実行は予約を消費する。
-閲覧中の編集は予約も退役もしない。Ctrl+S・Ctrl+Gの動作は変えない。実装と未検証の記録は
+閲覧中の編集は予約も退役もしない。Ctrl+S・Ctrl+Gの動作は変えない。実装と検証の記録は
 [入力方針 §11](search-consistency-1032-1033-plan.md#11-タグビューの入力待ちの実装記録-2026-12-09) に記す。
 
 [tag-catalog-redesign-plan.md](tag-catalog-redesign-plan.md) 参照。現行の mIV タグ正本は
