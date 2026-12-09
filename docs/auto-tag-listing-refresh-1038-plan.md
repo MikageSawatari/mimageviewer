@@ -235,3 +235,4 @@ repaint の予約は既存の `egui::Context::set_repaint_observer` で観測す
 
 - P1・P2 なし。P3 1 件 (本節の検証状態の記述が古い) を受け入れ、§8 冒頭と §8.4 を更新した。
 - 判定: ACCEPT with changes。
+- 再確認 (同じレビュー担当、HEAD 09552b7e1): P3 解消、追加指摘なし。最終判定 ACCEPT。
