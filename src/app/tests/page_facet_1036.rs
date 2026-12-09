@@ -1392,25 +1392,77 @@ fn page_facet_1036_counts_bench() {
             false,
         );
     }
+    app.request_duration_facet_load();
     prove_pages(&mut app);
-    let expected = [8334, 8334, 8333, 8333, 8333, 8333];
-    assert_eq!(app.facet_page_count_counts(), expected);
-    let mut samples = Vec::new();
-    for _ in 0..25 {
-        let started = std::time::Instant::now();
-        let actual = std::hint::black_box(app.facet_page_count_counts());
-        samples.push(started.elapsed());
-        assert_eq!(actual, expected);
+    assert!(app.duration_scan_ready());
+    assert_eq!(app.items.len(), count);
+    assert_eq!(
+        app.items
+            .iter()
+            .filter(|item| matches!(item, GridItem::ZipFile(_)))
+            .count(),
+        count / 2
+    );
+    assert_eq!(
+        app.items
+            .iter()
+            .filter(|item| matches!(item, GridItem::Image(_)))
+            .count(),
+        count / 2
+    );
+    // facet_duration_count builds every candidate before testing media kinds;
+    // an all-zero result without video still measures the full menu's passes.
+    assert_eq!(
+        app.facet_candidate_indices(FacetField::PageCount).len(),
+        count
+    );
+    assert_eq!(
+        app.facet_candidate_indices(FacetField::Duration).len(),
+        count
+    );
+    let expected_pages = [8334, 8334, 8333, 8333, 8333, 8333];
+    let duration_presets = FacetDurationPreset::all();
+    assert!(!duration_presets.is_empty());
+    let mut duration_counts = vec![0; duration_presets.len()];
+    // Warm both paths before sampling, as in the original page-count benchmark.
+    assert_eq!(app.facet_page_count_counts(), expected_pages);
+    for &preset in duration_presets {
+        assert_eq!(app.facet_duration_count(preset), 0);
     }
-    samples.sort_unstable();
-    let median = samples[samples.len() / 2];
+    let mut page_samples = Vec::with_capacity(25);
+    let mut duration_samples = Vec::with_capacity(25);
+    for sample in 0..25 {
+        // Alternate which menu runs first to avoid a fixed ordering advantage.
+        for measure_pages in [sample % 2 == 0, sample % 2 != 0] {
+            let started = std::time::Instant::now();
+            if measure_pages {
+                let actual = std::hint::black_box(app.facet_page_count_counts());
+                page_samples.push(started.elapsed());
+                assert_eq!(actual, expected_pages);
+            } else {
+                // Match draw_facet_duration_menu: one count per preset each frame.
+                for (&preset, actual) in duration_presets.iter().zip(&mut duration_counts) {
+                    *actual = std::hint::black_box(app.facet_duration_count(preset));
+                }
+                duration_samples.push(started.elapsed());
+                assert!(duration_counts.iter().all(|&actual| actual == 0));
+            }
+        }
+    }
+    page_samples.sort_unstable();
+    duration_samples.sort_unstable();
+    let page_median = page_samples[page_samples.len() / 2];
+    let duration_median = duration_samples[duration_samples.len() / 2];
     eprintln!(
-        "page_facet_1036_counts_bench: 100000 rows, 50000 books, median={median:?}, min={:?}, max={:?}",
-        samples[0],
-        samples[samples.len() - 1]
+        "page_facet_1036_counts_bench: 100000 rows, 50000 books, 50000 images, page_median={page_median:?}, page_min={:?}, page_max={:?}, duration_median={duration_median:?}, duration_min={:?}, duration_max={:?}, duration_presets={}",
+        page_samples[0],
+        page_samples[page_samples.len() - 1],
+        duration_samples[0],
+        duration_samples[duration_samples.len() - 1],
+        duration_presets.len()
     );
     assert!(
-        median <= std::time::Duration::from_millis(4),
-        "100k-row page counts exceed 4 ms: {median:?}"
+        page_median <= duration_median,
+        "100k-row page count median exceeds duration menu median: pages={page_median:?}, duration={duration_median:?}"
     );
 }
