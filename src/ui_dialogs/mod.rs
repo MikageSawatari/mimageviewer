@@ -42,6 +42,8 @@ pub(crate) mod favorites_editor;
 pub mod file_organize;
 mod first_setup;
 mod folder_order_reset;
+pub(crate) mod ref_board;
+pub(crate) mod ref_board_settings;
 #[doc(hidden)]
 pub use first_setup::draw_first_setup_dialog;
 #[cfg(windows)]

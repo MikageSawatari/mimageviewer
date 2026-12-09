@@ -57,6 +57,43 @@ worker が manifest／サイドカーの持ち主を読み、削除または保�
 まれな読取／削除失敗はログと通知で扱い、再試行や回復用の状態は追加しない。
 詳細は [動画アップスケール計画 §12](video-upscale-plan-drift-994.md)。
 
+## 付箋ボードの実行時と worker (§1.975 P2c-1、今回のビルド・テスト・独立レビュー未実施)
+
+`ref_board/store_worker.rs` の 1 本の FIFO actor が `ref_board.db` を開き、SQLite と画像の
+縮小・hash・WebP 符号化 / 復号を行う。追加は transaction 内で容量と既存画像を調べ、拒否を符号化より先に行う。
+要求ごとの reply channel へ型付きの応答を送った後、要求の wake callback を呼ぶ。
+clone した `StoreClient` は共通の受付口だけを使い、`retire` は全送り口の受付停止だけを行う。
+`StoreWorker` はプロセス外側が持つ join owner とし、UI 終了後の `shutdown_and_join` で
+受け付け済みの要求をすべて処理する。応答回収を join の条件にしない。
+書き込み失敗後は変更停止・読み取り継続、panic 後は利用不能の応答だけを返す。再試行・再起動はしない。
+`lib.rs` の `RefBoardProcessOwner` が store を起動し、最初の summary 応答 callback が
+保存済み Shown または有効なホットキーを条件に board を起動する。それ以外は最初の service コマンドで遅延起動する。
+起動設定は owner に渡し、確定後の設定は `install_preferences_settings` から送る。
+全キーが「なし」の未起動 service は設定を保持するだけで、board を起こさない。
+board は Per-Monitor V2/STA の専用 USER32 owner。message-only 制御窓を作ってから HWND を公開し、
+起床・store 応答は channel とその窓への PostMessageW を使う。reducer の状態を確定してから効果を実行し、
+TrackPopupMenu/EndMenu を含む USER32 呼び出し中に reducer を借用しない。callback panic は付箋機能だけを停止する。
+App は snapshot を読むだけで、通知を毎フレームログに残す (表示は P2c-2)。
+
+遅延起動する準備 worker は一つの FIFO。`PlacementMaterial` を既存 `EditRenderer` に渡し、
+取消世代の ensure_current と decode 用 cancel を共有する。準備結果は宛先を保ったまま board から store へ送り、
+store の応答 callback が ACK を解放するまで次の結果を出さない。RGBA が無制限 channel に積み上がらない。
+App の on_exit/Drop は service の retire (受付停止・準備取消) だけ。run_native の後で owner が
+Shutdown を reducer に通して board を join、準備 worker を止めて join、store の受け付け済み書き込みを drain して join する。
+準備取消と画像追加の store 受付は短い共有境界で直列化し、retire 後の準備結果は追加しない。
+付箋窓の host は本段では空実装。公開 API と検証用 filter は [設計書 §14.3](reference-board-975-plan.md#143-p2c-1-の実装-2026-12-03ビルドテスト独立レビュー未実施) を参照。
+
+P2b-0 の契約では、効果中の外部入力は FIFO へ保留し、その効果が同期的に生んだ window event は
+次の外部入力と保存継続より前に一件ずつ適用する。表示用デコードは専用の応答経路と未回収一件の slot を持ち、
+隠す/切り替えで表示世代を進めても古い応答の回収まで次を発行しない。コピーの clipboard 世代は採用時に予約する。
+native-free の seam と未実行の検証 filter は [設計書 §14.5](reference-board-975-plan.md#145-p2b-0-契約の実装-2026-12-03ビルドテスト独立レビュー未実施) を参照。
+
+P2b-1 の Windows 経路は `item_host` とハッシュ共有 D2D/DComp renderer に接続する。
+window effect の翻訳は native-free の WindowModel/WindowOp、入力・描画再生成の判断は reducer が持つ。
+失ったデバイスの再生成は同じ CloseAll/LoadBoard 境界で一回に限る。通知は App の可視状態 AtomicBool と
+単一の文言 owner を使い、board の通知窓は同じ owner thread に置く。実装記録と未確認項目は
+[設計書 §14.6](reference-board-975-plan.md#146-p2b-1-付箋の窓と描画-2026-12-03ビルドテスト独立レビュー未実施) を参照。
+
 ## フォルダサムネイルの 4 枚表示（§1.873）
 
 既存の thumbnail heavy-I/O worker が、代表選定で得た同じディレクトリの並べ替え済み先頭最大 4 件を縮小デコードし、EXIF と保存回転を各枠へ反映して透明な 2×2 の 1 枚へ合成・保存する。RAW は埋め込みプレビューだけを使い、追加走査・書庫展開・PDF 描画・UI の同期 I/O は足さない。枠の失敗は空いた位置を保ち、全失敗または取消は保存しない。キャッシュでは既存 proof に加えて各枠・元ディレクトリ・回転・実効の本棚を照合する。回転 snapshot は画素と共に Loaded まで運び、UI はメモリのみで採用直前・保持復元・回転変更を照合し、古い画素を既存の破棄／再要求へ戻す。SourcePixels と Finalized の 2 つの終端、request ID・世代・予約・context の所有は既存経路を維持し、設定変更は一覧の読み直しに乗せる。Remote は要求時点の sort・深さ・layout・本棚設定・種類設定の snapshot を生成と inflight 同一性の両方に用いる。詳細は [設計](folder-grid-preview-873-plan.md)。

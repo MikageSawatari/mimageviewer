@@ -57,7 +57,7 @@ OS の挙動に関する記述は Microsoft の文書からの推論であり、
 | 非破壊の切り抜き (元画像 + 矩形) | PureRef・BeeRef | §7。PixPin の破壊的な切り抜きは採らない |
 | ホイール = 拡大、Ctrl+ホイール = 不透明度、中クリック = 元に戻す、矢印 = 1px / Shift+矢印 = 10px、1〜4 = 回転・反転 | ShareX・Snipaste・PixPin で共通 | 付箋の固定入力 (§9.1) |
 | クリック透過を戻す入口を、付箋の外に必ず置く | Snipaste (グローバルキーで全部の透過を解除) | 見るだけの解除の入口 (§8) |
-| 画面外に出た窓を勝手に動かさない | Snipaste v2.10.4 | 保存した位置は書き換えず、見えない窓だけ一時的に主モニターへ置く (§11) |
+| 画面外に出た窓を勝手に動かさない | Snipaste v2.10.4 | 自動では動かさず、画面外にあることを知らせ、メニューの「引き寄せる」「集める」で画面内へ移す (§11.1) |
 | 名前付きの配置の保存と、外からの呼び出し | PowerToys Workspaces・Snipaste のコマンドライン | 名前付きボード。コマンドラインからの切り替えは後の段階 |
 
 | 取り入れない | 理由 |
@@ -72,7 +72,7 @@ OS の挙動に関する記述は Microsoft の文書からの推論であり、
 | 用語 | 意味 |
 | --- | --- |
 | 付箋ボード | この機能全体の名前。メニューは「ツール → 付箋ボード」 |
-| 付箋 | 1 枚の画像 (またはその切り抜き) を表示する、フレームレスの窓 1 つ。一覧・全画面の「付箋にする」で作る |
+| 付箋 | 1 枚の画像 (またはその切り抜き) を表示する窓 1 つ。OS標準のタイトルバーは付けず、画像の内側に枠を既定表示する (設定で消せる、§14.23)。一覧・全画面の「付箋にする」で作る |
 | ボード | 名前の付いた付箋の集まり (他アプリの「グループ」「ワークスペース」に当たる)。付箋の位置・大きさ・切り抜き・回転・不透明度を含む。「ボードを切り替え」で入れ替える |
 | 表示中のボード | 今デスクトップに出ているボード。**同時に出すのは 1 つだけ** (§5.2) |
 | 動かせる / 見るだけ | 付箋ボード全体の操作の状態。「動かせる」は移動・切り抜きができる。「見るだけ」はクリックが下の窓へ通り抜け、付箋は操作を受けず前面にもならない (§8) |
@@ -83,7 +83,7 @@ OS の挙動に関する記述は Microsoft の文書からの推論であり、
 
 ### 段階 B1 (最初に出す範囲)
 
-- 付箋: フレームレス・常に手前 (ボードごとの設定)・移動・拡大縮小・回転 (90 度単位)・反転・不透明度・切り抜き (非破壊)・複製・ボードから外す。
+- 付箋: 画像内側の枠 (既定オン、設定で消せる)・常に手前 (ボードごとの設定)・移動・拡大縮小・回転 (90 度単位)・反転・不透明度・切り抜き (非破壊)・複製・ボードから外す。
 - 取り込み: mIV の一覧・全画面から「付箋にする」(既存の「編集を反映した画像をコピー」と同じ画像)、付箋へのファイルのドロップ、付箋での Ctrl+V。
 - ボード: 作成・名前の変更・削除・切り替え・表示のオン/オフ・「動かせる」/「見るだけ」の切り替え。
   入口はメインの「ツール」メニューの「付箋ボード」と、付箋の右クリックメニュー。
@@ -166,13 +166,31 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 - board スレッドは App の状態 (ViewerContext、items、Settings) を読まない。必要な値はコマンドに入れて渡す。
 - 付箋は **owner なしの top-level 窓** (`WS_POPUP`)。メインの最小化・トレイ格納・全画面・detached に連動しない。
   タスクバーには出さない (`WS_EX_TOOLWINDOW`)。窓が多いボードでタスクバーが埋まるのを避ける。
+- 通常のボードの表示では、全 HWND を作ってから Z の高い順に配置する。最上段を HWND_TOP、以下はすでに置いた直上 HWND の直下とし、
+  それぞれ位置を決めてから SW_SHOWNOACTIVATE で見せる。常に手前の再適用は下から HWND_TOPMOST、解除は下から HWND_NOTOPMOST を維持する。
+  どちらも帯の先頭へ順に挿入するため、最後に置く高い Z の付箋が手前になる。表示時にはフォーカスを移さない。
+  常に手前でないボードは、mIV が前面でないと Windows の制限により前面の窓のすぐ下に出る。
+  手前へ並べたいときは「付箋を手前に出す」(§8) を選ぶか「常に手前」を使う。一時的な topmost の付け外しはしない。
+- **見えている通知は、付箋ボードの窓の中で一番上**。付箋の WM_WINDOWPOSCHANGED で SWP_NOZORDER が無いときだけ、
+  Driver → Platform → NoticeWindow::keep_on_top へ直接届ける。OS の有効化と効果による Z 変更のきっかけをここへ一本化し、Raised 応答を待たない。
+  host / engine は借用しない。通知は可視時だけ HWND_TOPMOST / NOMOVE / NOSIZE / NOACTIVATE を適用する (§14.12)。
+- **マウスの有効化 (= OS の前面化) は reducer の Raise と共通の受付判断に従う**。左・右・中の down / ダブルクリックは、
+  対象が存在し、表示準備済み・動かせる・書込み可・描画可・Idle・非 modal のとき有効化と Raise を許す。
+  切り抜き中は編集対象だけ有効化と Raise を許す。開始後に非同期の追加で別の付箋が上に来る場合もあるため、編集対象への押下でも Raise を要求する。
+  すでに最上段なら store は同じ z を返す。他の付箋・X ボタンは不可。
+  Driver の同期問い合わせが借用不可/効果実行中の場合も MA_NOACTIVATE とする。ペン・タッチ等の押し以外のメッセージは既定処理を維持する。
+  右のメニューは release 時に開き、別のメニュー用 HWND が foreground / TrackPopupMenu を所有する。通常の選択終了で復帰条件を満たすと、右押しで有効化した付箋へ戻る。
+  切り抜き開始を選んだ場合は、復帰先に依存せず開始効果で編集対象を明示的に有効化する (§7)。
 
 #### 起動・起床・終了の契約
 
 - 起動時、App は store worker を起こし、store worker が DB を開いて表示状態を 1 回読む (DB の cold open を UI スレッドで行わない。[ui-responsiveness.md §4](ui-responsiveness.md))。
   表示状態が `Shown(ws)` のとき、または有効な OS 全体のホットキーが 1 つでもあるとき (メニューのキーは既定で割り当てるので、通常はこちら) に board スレッドを起動する。
   それ以外は、利用者が付箋ボードを初めて操作したときに起動する。board スレッドは起動しても、付箋を出すまでは制御窓とメニュー用の窓だけを持つ。
+  ツールの「付箋ボード」サブメニュー・ボードの管理を開くことも初回の操作に含み、開いたときだけ `EnsureStarted` を送る。表示状態と保存は変えず、読み込み中は「読み込み中…」を表示する。
   描画デバイス・準備 worker は付箋を初めて出す・置くときに作る。store worker は起動時の 1 回の読み取りのために常に起動する。
+  P2c-1 では `run` の `RefBoardProcessOwner` が store を起こし、`LoadSummary` の応答後の callback が起動条件を判定する。
+  board 自身の `LoadSummary` が届くまで状態コマンドを FIFO で保留し、制御窓の公開前に送られたコマンドも初回の drain で処理する。
 - **送り口は 1 つ**: App・トレイ・store 応答のどれも `RefBoardService::send` (clone 可能) を使う。`send` は board スレッドが未起動なら起動を始め
   (待たない)、コマンドを channel に入れる。トレイのスレッドも App を経由せずにこれを呼ぶ。トレイの callback は送るだけで、結果を待たない。
 - board スレッドは最初に **message-only の制御窓** (`HWND_MESSAGE`) を作ってからハンドルを公開する。起床は制御窓への `PostMessageW` で行う。
@@ -203,14 +221,14 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 
 ### 5.5 描画 (スパイク S1 で決める)
 
-付箋に必要なのは、画像の一部 (切り抜き) を回転・反転して窓の大きさへ拡大縮小し、不透明度を掛けて表示することだけ。
+付箋は画像の一部 (切り抜き) を回転・反転して窓の大きさへ拡大縮小し、画像内側の枠と合わせて不透明度を掛けて表示する (§14.23)。
 
 | 方式 | 長所 | 短所 |
 | --- | --- | --- |
 | (a) `WS_EX_LAYERED` + `UpdateLayeredWindow` (CPU で拡大縮小した premultiplied BGRA) | 透過・クリック透過・不透明度が OS の標準の組み合わせ。D3D 不要 | 大きな窓のリサイズ中に CPU の拡大縮小が追いつかない恐れ。高品質な縮小を worker に出すと「途中は粗い画」の 2 段構えになる |
 | (b) DirectComposition + Direct2D (`WS_EX_NOREDIRECTIONBITMAP`) | GPU で拡大縮小・不透明度。リサイズ中も 1 段で滑らか。mIV は動画で DComp を使っている | DComp の描画先が layered window であることは Microsoft の文書で許容されているが、`WS_EX_NOREDIRECTIONBITMAP` を含む組み合わせでのクリック透過は未確認 |
 
-推奨は (b)。S1 で確かめ、成立しなければ (a)。
+推奨は (b)。S1 で確かめ、成立しなければ (a)。**S1 の結果で (b) に決めた (2026-12-03、§15.1)。**
 
 #### メモリ
 
@@ -260,6 +278,13 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
   - **既存の「編集を反映した画像をコピー」は載せ替えない** (時点の意味が変わり、`edited_clipboard_copy_tests.rs` が保証する「準備後の crop の変更が旧要求に入らない」を保てなくなるため)。
     コピーの UI スレッドでの DB 読み出しは今からある課題として別のバックログ項目にする。
   - 実装の最初の単位 (P0) で、外部ツールへの受け渡しの捕捉の型のうちどれを共有するかをコードで確定し、その単位だけで独立レビューを受ける。
+    P0 の共通入口は `materializer::EditRenderer::render` とし、既存の `MaterializeSource`・
+    `MaterializePageEdits`・`PageEditContext` をそのまま使う。焼き込む段は `PageEditContext::stage`、
+    RAW 明るさと PDF 長辺は `render` の引数で渡し、戻り値は `ColorImage` と AI 結果を持つ
+    `MaterializedPixels` とする。部品は遅延 read-only DB 接続と RAW decode 文脈だけを所有し、
+    継続確認は呼び出し側の関数で行う。外部ツールは cache 判定前の読み込み済み編集と
+    stamp に使った EPUB read target を内部経路へ渡し、読み直しや確認位置の変更を避ける。
+    P0 のビルド・テストは設計担当の共有ランナーで行い、付箋ボード側の呼び出しは後続段階とする。
 - **宛先と寿命 (要求ごとの相関)**: 既存のコピーは新しい要求で古い要求を取り消す (最後の 1 件だけ) が、付箋ボードでは**連続して置いた分をすべて置く**。
   準備は 1 本の worker が受付順に処理する (並列に大きなバッファを積み上げない)。
   - board スレッドが要求を受け付けた時点で、要求 ID・置き先のボード・置く位置を決めて捕捉する。
@@ -275,9 +300,24 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 
 ### 6.2 付箋へのドロップ・貼り付け
 
-- エクスプローラーからの画像ファイルのドロップ: board スレッドの drop target が受け、パスだけを store worker へ渡し、store worker が mIV の通常の画像デコーダで読む。
-  ドロップした位置に置く (宛先はドロップした時点の表示中のボード。§6.1 と同じ相関)。フォルダ・ZIP・PDF・動画のドロップは B1 では受け付けない (理由を通知する)。
-- 付箋で Ctrl+V: クリップボードの画像 (DIB / PNG) を取り込む。DIB の解釈はクリップボード取り込み (`clipboard_capture/data.rs`) と共有する。
+- 元ファイルのない Clipboard は、§14.19 の履歴設定が有効なら、展開結果を現在の token 下で採用した点で履歴保存が成立する。
+  元寸法の RGBA を store と共有し、deliver → 履歴 PNG の保存 → ACK 待ちの順。同点より後の配置取消・store の通常拒否は履歴を取り消さない。
+  Edited / File / Duplicate は対象外。範囲の取り込み A は確定時の設定・日時を Kind::Capture として同じ履歴経路へ渡す (§14.20)。
+
+- エクスプローラーからの画像ファイルのドロップ: board スレッドの drop target がパスだけを準備 worker へ渡す。
+  ファイル属性と対応拡張子は準備 worker で検査し、画像ごとの Place を reducer が最終受付した後、同じ worker が
+  `image_decode::decode` (RAW は worker の RAW 文脈) で読む。既存の一覧・全画面の素材と同じ FIFO・世代取消・store への ACK を使う。
+  store worker は保存画像の符号化・復号と DB を担当する。IDataObject は board の STA から出さない。
+  ドロップ時の表示元 {workspace, ticket} を保ち、少しずつずらした後で保存寸法・倍率による窓全体を受付時の作業領域内へ収める。
+  フォルダ・ZIP・PDF・動画・非対応ファイルは置かず、混在していても除外の通知は drop 一回につき一回とする。
+- 付箋で Ctrl+V: ReadClipboard 効果内で一回だけ開き、PNG / DIBV5 / DIB を上限つきで読む (再試行・sleep なし)。
+  board ごとに貼り付けは一件だけ進行できる。reducer が ReadClipboard を受け付けた時点から配置の成功・拒否・失敗・取消までを
+  要求 ID で所有し、その間の Ctrl+V は debug ログだけで捨てる (通知・保留・次回への予約はしない)。native の自動リピートも捨てる。
+  読み取ったバイト列はその要求の資源所有者だけが保持し、準備 FIFO の clipboard 素材は Weak 参照にする。
+  取消時は ACK 待ちのキューから消費されるのを待たずに所有を解放する。ファイル drop のパス列・FIFO は変えない。
+  既存の手動読み取りと形式優先順・分類を共有し、画像のない clipboard は通知する。
+  バイト列の復号は準備 worker で `clipboard_capture/data.rs` の RGBA helper を使い、既存の取り込み wrapper も同じ helper を使う。
+  読み取り中に届いた切り替え等の入力は、捕捉した origin を持つ Place より先に処理する。置く位置はマウスの位置とし、drop と同じ収め方を使う。
 - **見るだけの間はドロップを受け付けない** (drop target の受け口で拒否する)。切り抜きの編集中もドロップ・貼り付けを受け付けない。
 - ブラウザからの画像のドロップ (URL) は B1 では扱わない (通信を伴うため。§12 のプライバシーの記述を変えずに済む)。
 
@@ -296,10 +336,16 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 
 - 付箋は常に「見せている範囲の画像全体」と同じ形をしている (窓の中で画像を動かすパン・余白はない)。
   窓の大きさ = 見せている範囲 × 表示倍率。これにより「窓の大きさ」と「画像の表示倍率・位置」を別々に持たない。
+  メモは画像の窓を拡張せず、下側の同じ幅の owned GDI 窓に表示する。本文・幅・DPI の変更時だけ折り返しを再計測し、
+  最大 6 行 (超過時の最後の行は「…」)。画像の不透明度を引き継ぎ、常に layered / transparent / NOACTIVATE。
+  画面外判定・引き寄せ・集めるは画像の rect だけで決める。編集と組の Z 順は §14.17。
 - **切り抜きは非破壊** (PureRef・BeeRef と同じ)。保存した画像はそのままで、付箋ごとに「元画像のどの範囲を見せるか」を
   正規化座標 (回転・反転の前の元画像基準) で持つ。「切り抜きを戻す」でいつでも全体に戻せる。
 - 切り抜きの操作 (動かせる状態だけ):
   1. 右クリックメニューの「切り抜く」または <kbd>C</kbd> で、その付箋が切り抜きの編集に入る (`Gesture::Cropping`)。
+     **編集対象の付箋がキーボードフォーカスを持つ**ことを開始時に直接満たすため、reducer は Raise → BeginCrop の後に FocusItem を出す。
+     native は対象 HWND を SetForegroundWindow で有効化する。メニュー終了時の前面窓への復帰より後に実行し、失敗はログのみ (再試行・遅延なし)。
+     右 down と up が異なる付箋に届く場合もあるため、押しやメニューの入口で対象が有効化済みと仮定しない。
      窓は一時的に元画像の全体を同じ倍率で表示し、今の範囲を枠で示す (全体が作業領域からはみ出すなら、作業領域に収まるまで一時的に縮める)。
      この一時的な表示の位置・大きさは保存しない (§11 の「保存する配置」と「今の窓の矩形」の区別)。
   2. 枠の中のドラッグで移動、辺・角のドラッグで大きさを変える。枠の外のドラッグで新しい範囲を作る。
@@ -308,7 +354,22 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
   4. <kbd>Esc</kbd> で取消。入る前の窓の矩形に戻す。§5.2-6 の「まず取り消す」場面 (隠す・切り替え・見るだけへの切り替え・削除・終了・DPI の変更) でも取消になる。
      予期しない capture の喪失は、枠のドラッグだけを戻し、切り抜きの編集は続く (§5.2-6)。
   5. 切り抜きの編集中は、その窓でも他の窓でも移動・回転・削除・貼り付け・ドロップを受け付けない (§5.2-6)。
+     編集対象以外の付箋の項目メニューも、他の局所的な編集操作と同じく無通知で拒否し、編集中の状態を保つ。
+     編集対象の項目メニューは従来どおり受け付け、開く前に編集を取り消す。変更停止後のコピー用メニューの受付は維持する。
+- **Ctrl+辺・角の左ドラッグ**でも、表示範囲を非破壊で変更できる。C 編集へは入れず、`Resizing` の通常 / 切り抜きの種類を押下時に確定する。
+  Ctrl を途中で離しても切り替えず、内側の Ctrl+押しは移動のまま。回転・反転前の元画像軸で、選択された辺だけを更新する。
+  同じ DPI の区間では画像の画面上の位置・倍率と反対辺を固定する。全体画像の外へ出さず、元画像 1 px・表示 1 物理 px を下限にし、
+  全画像でも 1 物理 px に満たない軸は全体の上限を優先する。既存の小さい crop を押しただけで拡げない。
+  `geometry::drag_crop` を C 編集と共有し (C 編集の最小値は従来の元画像 1 px)、通常の crop 済み窓からは `reset_crop` 相当の全体矩形を導いて逆変換する。
+  新原点は旧原点 + (新旧 transformed_bounds の原点差) × scale。窓だけを後から拡げない。
+  DPI 通知では通常リサイズと同じ suggested 矩形を採用し、窓・anchor・基準 crop を現在値へ再基準化する。取消用 crop・窓・monitor は保持する。
+  左 UP で `CollectPlacement(Crop)` を通して crop・配置を同時保存する。途中と取消では保存しない。
+  Esc は Idle のキー受付より前で移動 / リサイズを取り消す。capture 喪失・見るだけ・隠す・切替・受理したボード削除・終了も共通取消で戻す。
+  個別 RemoveItem はドラッグ中には引き続き拒否する。capture 喪失では他の窓の capture を解放せず、復元後の monitor は既存の保存しない再照会で確認する。
 - 同じ画像から別の範囲を切り抜いた付箋を複数作れる (「複製」してから切り抜く)。画像は重複保存しない。
+- 「切り抜きを戻す」は、**直前に見えていた範囲を画面上の同じ位置に残し、表示倍率も保つ**。
+  回転・反転後の crop 原点 × 現在倍率だけ全体窓の原点を戻し、work area へ収め直さない。
+  SetWindow の後の CollectPlacement(Crop) で、crop と位置を一緒に保存する。全体表示中なら何もしない。
 - 回転は 90 度単位 (左右)、反転は左右・上下。自由角度の回転は B1 では行わない (窓が矩形のまま、角の透明な余白を作らないため)。
 - 不透明度は窓ごとの値 (10〜100%、Ctrl+ホイールで 5% 刻み)。見るだけの間も同じ値で表示する。
 
@@ -317,12 +378,18 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 | | 動かせる状態 | 見るだけ |
 | --- | --- | --- |
 | マウス | 移動・拡大縮小・右クリックメニュー・切り抜き | **クリックは下の窓へ通り抜ける** (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) |
-| 前面化 | クリックした付箋が前面になり、キーを受ける | 前面にならない (`WS_EX_NOACTIVATE`)。ゲームなどのフォーカスを奪わない |
+| 一時表示 | 乗った付箋に明暗の二重線。gesture 中は対象から枠を導く。端・角では即時に「Ctrl+ドラッグ: 切り抜き」のヒント | 枠・ヒントを表示しない |
+| 前面化 | 左・右・中押しで reducer が Raise を受け付ける付箋が有効化され、キーを受ける。切り抜き中は編集対象だけ、X は不可 | クリックでは前面にならない (`WS_EX_NOACTIVATE`)。「付箋を手前に出す」を明示した場合は最上段を有効化する |
 | ドロップ | 受け付ける | 受け付けない |
 | 戻す入口 | — | 付箋ボードのホットキーのメニュー (§9.3)、直接のホットキー (割り当てた場合)、メインのメニュー、トレイのメニュー (トレイ常駐時) |
 
-- 付箋を出す・動かす (表示のオン・切り替え・起動時の復元・画面外からの一時的な置き直し) ときは、どちらのモードでも前面化しない
-  (`SW_SHOWNOACTIVATE`、位置の変更は `SWP_NOACTIVATE`)。ゲームなど、今前面にあるアプリのフォーカスを付箋ボードの操作で奪わない。
+- 付箋を出す・動かす (表示のオン・切り替え・起動時の復元・画面外の付箋の引き寄せ・集める) ときは、どちらのモードでも前面化しない
+  (`SW_SHOWNOACTIVATE`、位置の変更は `SWP_NOACTIVATE`)。これらの表示・配置操作で、今前面にあるアプリのフォーカスを奪わない。
+- ホットキーのメニュー・メインのツールの付箋ボード・トレイに **「付箋を手前に出す」** を置く。
+  表示準備済み・通常帯 (常に手前 OFF)・付箋 1 枚以上のときだけ表示し、他のときは灰色ではなく非表示にする。
+  明示の前面化操作なので、最上段を SetForegroundWindow で有効にした後、残りを確定 Z の高い順に直上 HWND の直下へ置く。
+  動かせる/見るだけの両方、変更停止中でも使える保存しない表示操作とする。gesture は「集める」と同じく先に取り消す。
+  Z・位置・倍率・常に手前・表示状態は保存しない。項目メニューや直接のホットキーには追加しない。
 - 「動かせる」→「見るだけ」の切り替えでは、先に進行中の操作を取り消す (§5.2-6)。
 
 「見るだけ」は「ゲーム中に資料を見るだけ」の状態。付箋を誤ってクリックしてゲームのフォーカスが外れるのを防ぐ。
@@ -330,9 +397,20 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 「見るだけ」にした直後は、付箋の近くに前面を奪わない短い通知を出し、戻し方 (ホットキーの名前、またはトレイ) をその場で示す。
 初めて「見るだけ」にしたとき、ホットキーが未割り当て・登録できなかった場合は、通知でその旨と環境設定の場所を案内する。
 
+hover は reducer の対象 ItemId + 座標の観測一つから導き、native は Move / Leave の配送先を報告するだけとする。
+遅れた別項目の Leave では解除せず、gesture 中はその対象に枠を保つ。メニュー中の hover は保留しない。
+メニュー終了・capture 終了・取消の後、窓操作と同期通知が終わった時点で一度ポインターを再照合する。
+hint は非有効化・クリック透過の GDI 別窓とし、表示の待ち時間はない。通知とは状態を共有せず、「ヒント → 通知」の順に置き直す。
+二重枠は preview を使わず、旧・新の枠対象だけを再描画する。変化のない Move で付箋を再描画しない。
+端・ヒント・切り抜きのつまみは、DPIごとのOSのサイズ変更枠＋余白を共用する。角は辺の帯の内側で各辺に沿って16論理pxまで取り、
+画像の外へ判定を広げない。小さい付箋では半分までに抑える (§14.22)。
+
 ## 9. 入力 (keymap)
 
 ### 9.1 付箋の固定入力 (動かせる状態)
+
+メモは右クリックメニューから開く。EDIT 内は Ctrl+Enter / 欄外押下 / focus 喪失で確定、Esc で取消。
+Enter 単独は改行、IME 変換中の Enter / Esc は EDIT に任せる。編集モーダルと UTF-16 上限・取消順序は §14.17。
 
 ShareX・Snipaste・PixPin で共通の型 (§2.3) に合わせる。
 
@@ -340,9 +418,11 @@ ShareX・Snipaste・PixPin で共通の型 (§2.3) に合わせる。
 | --- | --- |
 | 左ドラッグ | 窓を移動 |
 | 辺・角のドラッグ | 縦横比を保って拡大縮小 |
+| <kbd>Ctrl</kbd>+辺・角の左ドラッグ | 見せる範囲を変更。押した時の Ctrl で種類を固定し、UP で crop・配置を同時保存 |
+| <kbd>Esc</kbd> (移動 / リサイズ中) | 押す前の crop・窓・monitor へ取消 |
 | ホイール | カーソル位置を中心に拡大縮小 (1 ノッチ約 10%) |
 | <kbd>Ctrl</kbd>+ホイール | 不透明度 (5% 刻み) |
-| 中クリック | 表示倍率 100% (画像の 1 px = 画面の 1 物理 px)・不透明度 100% に戻す |
+| 中クリック | 有効化・前面化して、表示倍率 100% (画像の 1 px = 画面の 1 物理 px)・不透明度 100% に戻す |
 | 矢印 / <kbd>Shift</kbd>+矢印 | 1 px / 10 px 移動 |
 | <kbd>1</kbd> / <kbd>2</kbd> | 左 / 右へ 90 度回転 |
 | <kbd>3</kbd> / <kbd>4</kbd> | 左右反転 / 上下反転 |
@@ -350,9 +430,11 @@ ShareX・Snipaste・PixPin で共通の型 (§2.3) に合わせる。
 | <kbd>Ctrl</kbd>+<kbd>C</kbd> | 見えている範囲の画像をクリップボードへコピー |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd> | クリップボードの画像を新しい付箋として置く |
 | <kbd>Delete</kbd> | この付箋をボードから外す (確認なし。どのボードからも使われなくなった画像は DB からも消える) |
-| 右クリック | メニュー (切り抜く・切り抜きを戻す・回転・反転・不透明度・複製・コピー・外す・常に手前・見るだけにする・ボードの切り替え・付箋ボードを隠す) |
+| 右クリック | 押したときに有効化・前面化し、離したときにメニュー (切り抜く・切り抜きを戻す・回転・反転・不透明度・複製・コピー・外す・常に手前・見るだけにする・ボードの切り替え・付箋ボードを隠す) |
 
 - 右クリックとダブルクリックには「閉じる」を割り当てない (§2.3)。
+- 有効化と Raise は §5.3 の同じ読み取り専用判断を使い、拒否時は MA_NOACTIVATE で入力自体は捨てない。
+  C / メニューからの切り抜き開始は、Idle のうちに Raise を出してから Cropping に遷移する。
 - **付箋の中の操作は、付箋ボード専用の固定入力** とし、`KeyAction` に入れない。
   付箋は egui の窓ではなく、本体の keymap の配送経路 (egui の入力・native video の VK 判定) を通らない。
   音楽ビデオエディタ (別 exe) と同じく、付箋の固定入力として [keymap-spec.md](keymap-spec.md) に理由とともに記録する。
@@ -371,11 +453,17 @@ ShareX・Snipaste・PixPin で共通の型 (§2.3) に合わせる。
 ### 9.3 OS 全体のホットキー (利用者決定 2026-12-02)
 
 mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類を用意する。
+入口とホットキーの見直し C (§14.18) により、既定は全操作無効。保存用の候補キーは Z / X / C / V / A / S とする。
+旧文字列の有効な割当は引き継ぎ、無効化したキーも候補を保持する。以下は C 適用後の仕様。
 
 | 種類 | 既定 | 押したときの動作 |
 | --- | --- | --- |
-| **付箋ボードのメニュー** | **<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>** (利用者決定 2026-12-03、Q14。M = mIV、修飾キーを全部押すので覚えやすい) | マウスの位置に小さなメニューを出す: 付箋を隠す / 出す (<kbd>H</kbd>)、見るだけにする / 動かせるようにする (<kbd>M</kbd>)、ボードの一覧 (<kbd>1</kbd>〜<kbd>9</kbd> で選ぶ)。1 文字キーで選べるので、慣れれば「ホットキー → H」の 2 打で操作できる |
-| **直接のホットキー** | **割り当てなし** | 付箋を出す / 隠す、見るだけ / 動かせるを切り替える、次のボード、前のボード。メニューを出さずにすぐ実行する。**前面のアプリからフォーカスを奪わない** |
+| **付箋ボードのメニュー** | **無効** (候補 Ctrl+Shift+Alt+Z) | 先頭の押せない「mImageViewer 付箋ボード」、設定、区切り線、引き寄せ・集める・手前へ (Ready と件数・topmost の条件)、出す / 隠す、モード、区切り線、ボード一覧 (0 件なら押せない表示)、区切り線、管理。生成アクセスキーはなし。登録成功した操作だけ右側にキーを出す |
+| **直接のホットキー** | **全操作無効** (候補 Ctrl+Shift+Alt+X / V / A / S) | 付箋を出す / 隠す、見るだけ / 動かせるを切り替える、前 / 次のボード。メニューを出さずにすぐ実行する。**前面のアプリからフォーカスを奪わない**。取り込みの候補 C は A 実装まで灰色・未登録 |
+
+`board_menu_items(snapshot)` が native / ツール両メニューの項目・順・条件・登録結果由来のキー表示を一括で決める。
+ツール側は見出しだけ省き、native 側はボード名の & を && にエスケープしてキーをタブ右寄せにする。
+未読込・利用不可でも設定は常に表示し、board の操作部分だけを状態表示に置き換える。「範囲を取り込む」は共通定義に出し、reducer の受付表で有効・無効を決める (§14.20)。選択キーは付けない。capture_region は既定無効、保存候補 Ctrl+Shift+Alt+C、有効なら OS 登録する。
 
 #### メニューの窓と前面
 - メニューは前面化が必要なので、出している間は前面のアプリからフォーカスが移る。排他的な全画面のゲームはフォーカスの移動で最小化されることがあるので、
@@ -383,8 +471,19 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - board スレッドは、制御窓 (message-only。前面にできない) とは別に、**前面化できるメニュー用の top-level 窓** (`WS_POPUP`、`WS_EX_TOOLWINDOW`、
   見えない大きさ) を 1 つ持つ。`WM_HOTKEY` を受けたら、そのときの前面の窓を覚え、メニュー用の窓を `SetForegroundWindow` してから `TrackPopupMenu` を出す
   (ホットキーの処理の中では前面化が許される)。`Empty` / `Hidden` / 見るだけの間も同じ窓を使う。
-- メニューを閉じた後、**メニュー用の窓がまだ前面で、覚えた窓がまだ有効なときだけ** 1 回だけ前面を戻す。外側のクリックや Alt+Tab で利用者が別の窓を選んで
+- 通常の項目・キャンセル・付箋の右クリックメニューでは、メニューを閉じた後、**メニュー用の窓がまだ前面で、覚えた窓がまだ有効なときだけ** 1 回だけ前面を戻す。外側のクリックや Alt+Tab で利用者が別の窓を選んで
   閉じた場合は、その選択を取り消さない。戻せなくても再試行しない。
+- 「ボードの管理…」「付箋ボードの設定…」は前の窓へ戻さず、メニュー用の窓を隠す前に共通の `activate_main_window` へ前面を渡す。
+  `TrackPopupMenu` の戻り値は復帰・hide の前に `MenuSelection::Board(Command) / OpenMain(Manager | Settings) / None` へ解決する。
+  本番入口は `Driver::open_menu`。App 向け操作を board の Command にしないため、書き込み停止中も管理画面への入口は残る。
+- App は main HWND・既存と同じ `PlacementSlot`・Context が揃った後、一つの `MainWindowTarget` として service に登録する。
+  board はその値を短い lock で clone して解放し、要求の単一 AtomicU8 (0 / Manager / Settings) を公開してから activate、最後に ROOT へ repaint を要求する。
+  未登録・前面化の拒否は製品ログのみで、待機・再試行はしない。
+- 新しい明示的なメイン窓の hide は、未消費の管理要求を取り消す。activate 直後にも実 HWND が非表示ならログを残して取り消す。
+  単なる非表示の観測は取消とせず、activate 前の App が先行した間は要求を保つ。タイマー・待機・再試行は加えない。
+- App は要求を peek し、実際の main HWND が可視になってから `swap(0)` で一度消費する。トレイの後処理・外部 ShowWindow 検出の通常復元より先に `PreserveForeground` で復元を同期する。
+  既存の同じ画面の draft (管理の Name / Delete、設定の hotkeys) は保持し、ほかの共通 modal / Remote 中は消費して開かず、通知・保留はしない。
+  受け付けたらメイン所有の通常全画面だけを既存の終了経路で閉じ、要求された画面を開く。F12 の状態・寿命には触れない。
 
 #### メニューと手の操作の所有
 - 付箋ボードの native modal loop (ホットキーのメニュー・付箋の右クリックメニュー) は**同時に 1 つだけ**。開く前に進行中の手の操作 (`Gesture`) を取り消して capture を放す。
@@ -392,7 +491,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
   終了の要求は、`EndMenu` でメニューを先に閉じてから通常の状態遷移へ渡す。メニューを重ねて出さない。
 
 #### 設定の置き場所 (利用者決定 2026-12-03)
-- **ホットキーは「操作カスタマイズ」(keymap) に入れず、環境設定の「付箋ボード」の専用の設定にする**。
+- **ホットキーは「操作カスタマイズ」(keymap) に入れず、独立の「設定 > 付箋ボードの設定…」で編集する** (C、§14.18)。環境設定の旧ページは撤去する。
   mIV の外でも効くキーは、mIV の中の操作 (`KeyAction`) とは入力の経路も意味も違うため。`KeyAction` / `KeyContext` は追加しない。
   [keymap-spec.md](keymap-spec.md) の「固定入力 / KeyAction 対象外の整理」に、OS 全体のホットキーを専用の設定にした理由を記録する。
 - 値は `Settings` の付箋ボード用の項目 (5 つの操作それぞれの「なし / 修飾キー + キー」) に持つ。ほかの環境設定と同じく、OK で確定し、
@@ -404,7 +503,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
   Windows は版ごとに Win の組み合わせを足している。例: Win+M = すべて最小化、Win+Shift+M = 戻す、Win+Alt+M = マイクの切り替え。[Windows のショートカット一覧](https://support.microsoft.com/en-us/help/12445/windows-keyboard-shortcuts)) と、英字 A〜Z、上段の数字 0〜9 (修飾キーが 1 つ以上必要)、F1〜F11・F13〜F24 (修飾なしでも可)。
   **F12 は修飾の有無にかかわらず選べない** (OS の予約)。記号・JIS 固有のキー・テンキー・Enter などは選べない (配列で意味が変わる、同じ VK に複数の物理キーが当たるため)。
 - **有効な設定値は「なし」か、上の規則を満たす組み合わせだけ**とする (型: `なし | (修飾キーの組, キー)`、検証の関数を 1 つ持つ)。
-  - 環境設定の画面: 英数字を選んでいる間は、最後に残った修飾キーのチェックを外せない。修飾キーが無い状態で英数字に切り替えたら Ctrl を付ける。
+  - 独立の設定画面: 英数字を選んでいる間は、最後に残った修飾キーのチェックを外せない。修飾キーが無い状態で英数字に切り替えたら Ctrl を付ける。
   - 設定の取り込み (`settings_transfer`): 既存の値の検証に同じ関数を加え、規則に合わない値は取り込まない (既存の検証の失敗と同じ扱い)。
     書き出しの分類 (`settings_transfer` の網羅的な分類) に、付箋ボードのホットキーを環境設定の項目として明示的に加える。
   - MCP の設定変更 (`set_settings`): 既存の `stage1_validate` で同じ関数を使って拒否する。通常の環境設定の確定 (`apply_preferences_dialog`) と同じ経路を通る。
@@ -412,6 +511,17 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
   - 重複・競合の検出はしない (§9.3「競合は検出しない」)。
 - `Settings` の全体差し替え: ホットキーは環境設定が編集する値なので、`overwrite_non_preferences_from` の移送対象に加えない。board は登録の結果を公開するだけで、設定値を書き戻さない。
 - 設定の世代の復元は、既存どおり mIV の終了後の次回起動で反映される。起動時にも同じ送信の処理を呼ぶので、復元した設定もそこで登録される。
+
+#### P2a の設定側の実装 (2026-12-03)
+
+以下は当時の実装記録。文字列保存・旧ページ・既定キー・移行なしの扱いは C (§14.18) で更新した。
+
+- `Settings.ref_board_hotkeys` は `menu` / `toggle_display` / `toggle_mode` / `next_board` / `previous_board` の文字列を持つ JSON オブジェクトとして、既存の `settings_kv` に保存する。`none` や `Ctrl+Shift+Alt+Z` など、解析・検証と既定値は `hotkey.rs` に集約したまま使う。未リリースなので移行なし。
+- 保存用の `StoredHotkey` は元の JSON を保持し、不正な値を読み込んだらログへ記録する。有効値の取得時だけその操作を `Hotkey::None` として扱い、単なる画面の表示や別の設定の保存では元の値を書き換えない。取り込み・MCP は同じ解析と検証で項目全体を拒否する。
+- 「起動と連携 → タスクトレイ常駐」の次に「付箋ボード」を配置。修飾キーと一覧による 5 行の編集・検索を追加。`overwrite_non_preferences_from` の移送対象にはしない。
+- 転送の環境設定分類を共用し、MCP の既存 `stage1_validate` → `apply_preferences_dialog` を使う。新しい値型の Stage1 表示用の trait 実装は追加するが、独立した検証経路は作らない。
+- 追加テストの filter は lib の `ref_board_hotkeys`。関連する既存の網羅性・所有境界テストは `settings_transfer::` と `ui_dialogs::preferences::search_index::tests::`。integration の `ui_snapshot::ref_board_hotkeys_preferences_light` / `ui_snapshot::ref_board_hotkeys_preferences_dark` は `UPDATE_SNAPSHOTS=1` で初回 PNG を作り、目視確認する。
+- 実装担当は指示に従い cargo のビルド・テストと PNG の作成・更新を実行しない。独立レビューとテストの実行は設計担当へ引き継ぐ。OS への登録、board / App の配線、登録結果の表示はこの段階に含めない。
 
 #### 競合は検出しない (利用者決定 2026-12-03)
 - **付箋ボードのホットキーは mIV の操作 (操作カスタマイズの割り当て) より優先する**。OS 全体のホットキーは mIV が前面のときも OS に先に取られるので、
@@ -422,8 +532,8 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
   他のアプリの中だけのショートカット (Word の脚注の挿入など) は、mIV のホットキーに取られて使えなくなる。これも設定欄の説明に書く。
 
 #### 送信・登録・結果の表示
-- App は、`Settings` の確定 (起動時の読み込み・環境設定の OK・設定の取り込みと復元・MCP の設定変更。すべて同じ反映の経路) のたびに、
-  付箋ボードのホットキーの設定を `RefBoardService::send` で board へ送る。設定がすべて「なし」で board が未起動なら、送るだけで board を起動しない。
+- 起動時は `lib.rs` で読み込み済みのホットキー設定を owner に渡し、起動判定に使い、board を起動するときの最初のコマンドにする (世代の復元は次回起動で反映)。
+- 確定時は `install_preferences_settings` の 1 か所 (環境設定 OK・取り込み後の OK・MCP) から送り、service は同じ値を省略する。共通境界は新設せず、すべて「なし」で未起動なら設定の保持だけで起動しない (設計担当判断 2026-12-03)。
 - 登録の状態は board が所有する。新しい設定を受けたら、古い登録をすべて `UnregisterHotKey` してから新しい設定を `RegisterHotKey` (`MOD_NOREPEAT`) で登録する。
 - 結果 (操作ごとの登録の成否と、そのときのキー) は board の公開 snapshot に載せる。環境設定の「付箋ボード」は、今の設定のキーと一致する結果だけを表示する。
 - 登録に失敗したときは、**前面を奪わない通知** (メインが見えていればそのトースト、見えていなければ付箋ボードの通知) で知らせ、設定欄に「登録できません」と出し、
@@ -439,13 +549,30 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
      **受け付け済みの書き込みをすべて書き終えて**から終わる (join)。UI の pass の中では待たない。
   3. これはまれな失敗への備えではなく、「ドラッグを離した直後に終了した」という通常の操作で配置を失わないための順序である。
      再試行や終了をまたぐ回復は作らない。App が結果を回収することを終了の条件にしない。
+  P2c-1 の `retire` は準備世代の取消と store への画像追加の受付を同じ短い境界で直列化する。
+  owner は `Command::Shutdown` → board join → 準備 worker join → store の受付停止・drain・join の順を守る。
+  準備 worker が待つ ACK は store 応答 callback が解放するので、board が終了しても受け付け済み書き込みの完了を妨げない。
 - 次回の起動では、前回の表示状態が `Shown(ws)` ならそのボードを表示する。設定は設けない (Q5)。
 - メインをトレイに格納しても付箋はそのまま (owner なしの窓なので)。
 - メインの窓を閉じたときにプロセスが終わる設定 (トレイ常駐 OFF) では、付箋も消える。
   付箋が出ている間はメインを閉じてもトレイへ格納する案があるが、既存の「閉じる」の挙動を変えるので Q4 で決める。
-- トレイのメニュー (トレイ常駐時) に「付箋ボードを表示 / 隠す」「動かせるようにする」を加える。トレイのスレッドは App を経由せず、
-  `RefBoardService::send` (clone) から board へ直接送る (メインが隠れている間も遅れない。board が未起動ならここで起動が始まる。§5.3)。
-  ボードの一覧はトレイに出さない (トレイのメニューは今は固定の 3 項目で、動的な一覧を作る仕組みがない)。
+- トレイのメニュー (トレイ常駐時) に「付箋ボードを表示 / 隠す」「動かせるようにする」と、条件に合うときだけ「付箋を手前に出す」を置く。トレイのスレッドは App を経由せず、
+  `RefBoardService::send_from(..., NoticeSource::Board)` (clone) から board へ直接送る (メインが隠れている間も遅れない。board が未起動ならここで起動が始まる。§5.3)。
+  ボードの一覧はトレイに出さない。「手前に出す」だけ、トレイの既存のループで最新の snapshot に応じて insert/remove する。
+- **通知先は操作を行った場所で決める**。メイン内の「付箋にする」・ツール・管理・環境設定は MainWindow、付箋の入力・drop/paste・項目メニュー・
+  board のホットキーメニュー・トレイ・直接キーは Board。起動・描画復旧・セッション停止など操作に依存しないものは Background とする。
+  MainWindow / Background の通常通知はメインが表示中かつ非最小化なら toast、それ以外は board の非アクティブ通知窓。
+  Board の通知はメインの状態に関係なく board 窓だけに出す。App のログは全通知で残す。
+  付箋入力の通知は対象の付箋の近く、drop/paste の後続は受付位置、メニュー・直接キーはカーソルのモニターを使う。
+  既存の OffscreenItems / ViewOnly の案内は常に board 窓とする契約を維持する。
+  出どころは遅延命令・同期効果結果・準備/保存の応答にも持ち越し、通知先の判断は `notices::plan` に集約する。App の toast も同じ判断を使う。
+- board の通知窓の時間は `feedback::resolve_timing(notification_duration, Warning, text, FeedbackTiming::Text).seconds` を使う。
+  App が起動時・環境設定の適用時・poll 時に service へ設定値を渡し、driver が通知を出す時点で秒数を解決して native へ渡す。
+  新しい通知は本文と期限を置き換える。フェードや hover 延長は加えず、App 側 toast の時間は変えない。
+  通知はクリック透過させず、窓が受けた左/右/中/X の DOWN は記録だけし、UP は記録の有無によらず消去する。いずれも DefWindowProc へ渡さず、X は TRUE を返す。
+  入力を捨てる hook と capture は使わない。期限後も記録したボタンが押されていれば 100ms 後に見直し、どれも押されていなければ消去する。
+  物理の押下状態は SM_SWAPBUTTON に従い論理へ変換する。新通知への置換で記録を保ち、消去時に空にする。
+  期限前の WM_TIMER は残り時間 (ms 切上げ・最低 1ms) で置き直す。通知外での解放は下の窓へ届き得る制限を受け入れ、前面・フォーカスを変えない (§14.12)。
 
 ## 11. 複数モニター・DPI
 
@@ -453,15 +580,27 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - **「保存する配置」と「今の窓の矩形」を分ける**。
   - 保存する配置: 左上の位置 (仮想デスクトップの物理 px)、表示倍率 (画像 1 px あたりの物理 px)、そのときのモニターの識別 (デバイス名と作業領域) と DPI。
     窓の大きさは「切り抜き範囲 × 表示倍率」から求め、別に保存しない (大きさの正本を 1 つにする)。
-  - 今の窓の矩形: 保存する配置から求めるが、画面外からの一時的な置き直し・切り抜き中の全体表示では一時的に違う値になる。
-  - **保存する配置が変わるのは、利用者の操作の確定 (移動・拡大縮小・切り抜き・中クリック) だけ**。不透明度・回転などの変更は、その列だけを保存し、配置の列を書かない。
-- 復元時は**保存した物理 px の位置と倍率をそのまま使う** (同じ画面構成なら同じ見え方)。
-  保存した矩形がどのモニターの作業領域とも重ならない窓 (モニターを外した等) だけ、**主モニターの作業領域に一時的に置く**。
-  保存した配置は書き換えず、利用者がその窓を動かしたときに初めて新しい配置を保存する。
-  モニターを戻してから表示し直す (切り替え・隠して出す・再起動) と元の位置に出る
-  (Snipaste が v2.10.4 で「画面外の画像を自動で動かさない」に変えた理由と同じ。§2.2)。
-  モニター構成ごとに位置を覚える仕組みは作らない。
-- 表示中にモニターが外れた (`WM_DISPLAYCHANGE`) ときも同じ規則で、見えなくなった窓だけを一時的に置き直す。
+  - 今の窓の矩形: 保存する配置から求めるが、切り抜き中の全体表示と DPI の変更 (下) では一時的に違う値になる。
+  - **保存する配置が変わるのは、利用者の操作の確定 (移動・拡大縮小・切り抜き・中クリック・下の「引き寄せる」「集める」) だけ**。不透明度・回転などの変更は、その列だけを保存し、配置の列を書かない。
+- 復元時は**保存した物理 px の位置と倍率をそのまま使う** (同じ画面構成なら同じ見え方)。モニター構成ごとに位置を覚える仕組みは作らない。
+
+### 11.1 画面外の付箋 (利用者決定 2026-12-03、第 9 版の「一時的に置き直す」を置き換え)
+
+ディスプレイの電源の入り切り・解像度や配置の変更で、付箋が画面外に出ることがある。
+**付箋は自動では動かさず、画面外にあることを知らせ、利用者の操作で画面内へ移す**。第 9 版までの「どのモニターとも重ならない窓だけ主モニターへ一時的に置く」は廃止した
+(端が数 px だけかかる窓を救えない、主モニターの中央に重なって積まれる、「保存する配置」と違う「仮の位置」という状態が増える、の 3 点。Snipaste v2.10.4 の「自動では動かさず、トレイの『画面外の画像を戻す』で呼び戻す」と同じ形。§2.2)。
+
+- **「画面外」の判定 (述語を 1 つだけ持つ)**: 今の窓の矩形が、**どのモニターの作業領域とも、縦横それぞれ 48 px (そのモニターの DPI で換算。窓の方が小さければ窓の幅・高さ) 以上重ならない**とき。
+  判定は geometry の純粋な関数 1 つで行い、通知・メニューの件数・引き寄せの対象のすべてがこれを使う。モニターの一覧は判定のたびに OS から取り直す (覚えておかない)。
+- **知らせる**: 表示 (起動時の復元・表示のオン・切り替え) の直後と、表示中の `WM_DISPLAYCHANGE` の後に、画面外の付箋があれば、前面を奪わない短い通知を
+  マウスのあるモニターに出す (「画面外に付箋が N 枚あります。付箋ボードのメニューから引き寄せられます」と、メニューのキーの名前)。同じ表示の間に件数が増えたときだけ出し直す。
+- **ホットキーのメニュー** (§9.3) と **ツールメニューの「付箋ボード」** に、画面外の付箋が 1 枚以上あるときだけ「**画面外の付箋を引き寄せる (N 枚)**」を先頭に出す (ホットキーのメニューでは &G)。
+- **引き寄せる**: 画面外の付箋だけを、**マウスのあるモニターの作業領域**へ移す。倍率は変えず、作業領域より大きい付箋だけ収まるまで縮める。
+  作業領域の左上から少しずつずらして並べ (重ならないとは限らない。ずらし幅は実装で決める)、**新しい配置として保存する** (利用者の操作の確定。元の位置には戻せない)。
+- **すべての付箋をこの画面に集める**: 電源を切っても Windows に残るモニター (HDMI のテレビなど) の上の付箋は「画面内」と判定され、検出できない。
+  そのため、ホットキーのメニューとツールメニューに「**すべての付箋をこの画面に集める**」を常に置く (表示中のボードに付箋が 1 枚以上あるとき。&A)。表示中のボードの**すべての**付箋を、引き寄せると同じ規則でマウスのあるモニターへ移して保存する。元の配置には戻せない (確認は出さない。Delete と同じ扱い。Q10)。
+- どちらの操作も、進行中の手の操作を先に取り消してから行う (§5.2-6)。見るだけの間も使える (位置を変えるだけで、モードは変えない)。隠している間・付箋の無いときは項目を出さない。
+- 置いた画像 (§6.1)・ドロップ (§6.2) は、受付時のモニターの作業領域の中に置くので画面外にならない。
 - 付箋を DPI の違うモニターへ動かしたときは、OS が示す矩形 (`WM_DPICHANGED` の推奨矩形) を今の窓の矩形として使い、見た目の大きさを保つ。
   利用者のドラッグ中に起きた DPI の変更では、ドラッグを取り消さず、推奨矩形を新しい基準にして続け、確定で新しい配置 (新しいモニター・DPI・倍率) として保存する。
   切り抜きの編集中に DPI が変わったら、切り抜きを取り消してから通常の DPI の処理をする (座標の基準の付け替えを作らない。§5.2-6)。
@@ -498,21 +637,37 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 
 ## 14. 永続データ
 
-- 新しい保存先 `ref_board.db` (data-dir 直下)。**未リリースの新しい保存先なので移行は不要**。`PRAGMA user_version = 1` で版を持つ。
-  - 版の確認: `user_version` が 0 (新規) なら表を作って 1 にする。1 ならそのまま使う。**それ以外 (新しい版の mIV が作った等) なら書き換えず、
+- 新しい保存先 `ref_board.db` (data-dir 直下)。未リリースだが試用データを保持するため、メモ追加は **1 → 2 の最小の ALTER** とする。
+  - 版の確認: `user_version` が 0 (新規) なら表を作って 2 にする。1 は `memo TEXT NOT NULL DEFAULT ''` の ADD COLUMN と版更新を同じ transaction で行う。2 はそのまま使う。**それ以外 (新しい版の mIV が作った等) なら書き換えず、
     読み取りもせず、そのセッションは付箋ボードを使えないと通知する** (原本を残す)。
   - `auto_vacuum = INCREMENTAL` は**表を作る前に**設定する。画像を消したあとに store worker が `PRAGMA incremental_vacuum(N)` で上限付きで領域を返す。
 - 表 (案):
   - `workspaces(id INTEGER PRIMARY KEY AUTOINCREMENT, name, sort_order, topmost, created_ms, updated_ms)` … ID は再利用しない (§5.2-1)
   - `images(hash TEXT PRIMARY KEY, width, height, has_alpha, webp BLOB, source_label, created_ms)`
   - `items(id INTEGER PRIMARY KEY, workspace_id REFERENCES workspaces(id) ON DELETE CASCADE, image_hash REFERENCES images(hash),
-    x, y, scale, monitor_device, monitor_work_rect, dpi, rotation, flip_h, flip_v, crop_l, crop_t, crop_r, crop_b, opacity, z, created_ms, updated_ms)`
-  - `state(key PRIMARY KEY, value)` … 表示状態 (`empty` / `hidden:<id>` / `shown:<id>`)、操作の状態 (動かせる / 見るだけ)
+    x, y, scale, monitor_device, monitor_work_rect, dpi, rotation, flip_h, flip_v, crop_l, crop_t, crop_r, crop_b, opacity, z, created_ms, updated_ms, memo TEXT NOT NULL DEFAULT '')`
+  - `state(key PRIMARY KEY, value)` … 表示・選択の希望 (`empty` / `hidden:<id>` / `shown:<id>`)、操作の状態 (動かせる / 見るだけ)
   - `PRAGMA foreign_keys = ON`。
+- **保存した表示値は「選択の希望」であり、ボードの有無を保証する値ではない**。
+  未回収の作成応答を残して終了すると、ボードが存在していても `empty` が保存される場合がある。
+  `Store::load_summary` は、同じ読み込み transaction のボード一覧に対して次の規則で補正して返す (**DB は書き換えない**):
+  - `Shown(ws)` / `Hidden(ws)` の `ws` が存在するなら、表示 / 非表示を含めてそのまま返す。
+  - 選択が無い、存在しない ID を指す、欠落・未知の保存値を既定の `Empty` として読んだ場合は、
+    ボードがあれば `ORDER BY sort_order,id` の先頭の `Hidden`、無ければ `Empty` を返す。
+  - reducer の初期値には、この補正済み snapshot の表示値と一覧を一緒に渡す。
+    起動時の `Empty` はボードが無い場合だけとなる。未回収の作成応答の待ち合わせは行わない。
+  - **表示状態の書き込みの所有者は reducer だけ**。store の `create_workspace` / `delete_workspace` は表示状態を決めず、
+    `state.display_state` を書き換えない。作成・削除後の選択は reducer が決め、`SaveDisplay` を store worker の
+    `SetDisplayState` / `Store::set_display_state` で実行する (新規 DB の初期値 `empty` の表作成を除く)。
+  - `Summary.display_state` は `DisplayRestore::Stored(value) / Corrected(value)` とし、解決済みの値と起動時の保存義務を 1 つの値で渡す。
+    `load_summary` 自体は書かない。補正済みの場合だけ、reducer の `new` が初期効果として `SaveDisplay` を 1 回返す。
+    初期効果は次のコマンドを受け付ける前に実行する。保存値と一致している場合は初期化で保存を出さない。
+    欠落・未知値・表記の差も含め、保存した文字列と補正後の正規表記が違う場合は `Corrected` とする。
 - **transaction の単位**:
   - 画像を置く: 合計の上限の検査 (§5.5)、`images` への追加 (同じハッシュがあれば追加しない)、`items` への追加を 1 つの transaction で行う。
   - 付箋を外す: `items` の削除と、その画像がどの `items` からも参照されなくなった場合の `images` の削除を 1 つの transaction で行う。
-  - ボードの削除: `workspaces` の削除 (items は cascade)、参照されなくなった `images` の削除、`state` の更新を 1 つの transaction で行う。
+  - ボードの削除: `workspaces` の削除 (items は cascade) と、参照されなくなった `images` の削除を 1 つの transaction で行う。
+    表示状態の保存は reducer の別の `SaveDisplay` 要求だけで行い、この transaction には含めない。
   - 「参照されていない」の判定は、**表示中か否かに関係なく、すべてのボードの `items`** を基準にする (SQL の `NOT EXISTS`)。
   - 変更は行・列の単位で書く。**ボード全体を書き直す保存はしない** (読めなかった行を含まない写しで上書きしないため)。
 - 書き込みは store worker 1 本が受付順に行う。UI スレッド・board スレッドは待たない (終了時の drain だけは §10)。
@@ -522,12 +677,3167 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 まれな失敗は割り切り (ログ + 通知)。具体的には:
 
 - DB を開けない・読めない・版が違う: 原本を残し、そのセッションは付箋ボードを使えないと通知する。勝手に作り直さない。
-- 書き込みの失敗: ログと通知。再試行しない。**そのセッションは付箋ボードの変更の受付を止める** (表示・隠す・切り替えだけはできる)。
+- 書き込みの失敗: ログと通知。再試行しない。**そのセッションは付箋ボードの変更の受付を止める** (以下の操作だけは実行時の状態を変えられる)。
+  停止後も表示・隠す・表示の切り替え・ボードの切り替え (次/前を含む)・見るだけ/動かせるの切り替え・メニューの開閉を許し、保存の効果は出さない。それ以外の変更は拒否して「変更を止めています」と通知する (設計担当判断 2026-12-03)。
   既存の DB の内容と、表示中の付箋はそのまま。commit 済みの内容は残る。失敗した操作と、通知の時点で書き込み待ちだった操作の保存は保証されない。
   失敗の後も操作を続けられるようにすると、たとえばボードの作成の失敗の後に続く画像の追加も保存されないなど、失われる範囲を説明しきれないため。
   この割り切りで足りるかは Q12 で利用者に確認する (利用者が作ったデータに関わるため)。
 - 画像の BLOB が読めない付箋: 窓は出し、「画像を読めません」を表示する。行を消さない。
 - board スレッド・store worker が落ちた: そのセッションは付箋ボードを使えないと通知する。自動で再起動しない (§5.3)。
+
+### 14.1 P1a の実装記録 (2026-12-03、対象テスト 27 件成功、独立レビュー ACCEPT)
+
+`src/ref_board/` に保存層だけを追加した。App・board スレッド・UI・Settings・materializer からの
+呼び出しはまだ無い。`src/lib.rs` の変更はモジュール登録 1 行だけ。未リリースのため移行なし。
+以下は P1a 実装時の記録。作成・削除時の store の自動選択と対応テストは、第 4 回の確認レビュー修正 (§14.2) で置き換えた。
+
+| ファイル | crate 内に公開する型・関数 |
+| --- | --- |
+| `mod.rs` | `model` / `image_codec` / `store` / `store_worker` の登録 |
+| `model.rs` | `WorkspaceId`、`ItemId`、`ImageHash` (小文字 hex の Display / FromStr)、`DisplayState`、`OperationMode`、`Placement`、`Rotation90` (TryFrom)、`NormRect`、`ItemView`、`Workspace`、`ItemRow`、`ImageMeta`、追加用の `NewItem`、BLOB と metadata の `StoredImage`、一覧の `Summary`。`Placement` / `NormRect` / `ItemView` に `is_valid` |
+| `image_codec.rs` | `MAX_LONG_EDGE`、`image_hash`、`limit_long_edge`、`encode_lossless_webp`、`decode_webp`、`prepare_image` |
+| `store.rs` | `DB_NAME`、`StoreError`、`StoreResult`、`AddItemResult`、`Store::{open, open_at, load_summary, load_items, load_image, create_workspace, rename_workspace, set_topmost, delete_workspace, add_item, duplicate_item, remove_item, update_placement, update_view, set_z, set_display_state, set_operation_mode}` |
+| `store_worker.rs` | `Request` / `Response`、`DecodedImage`、`WorkerError` / `WorkerResult`、`StoreWorker::{start, start_at, client, shutdown_and_join}`、clone 可能な `StoreClient::{send, retire}` |
+
+設計との対応:
+
+- §5.4: 最初の管理作成は `Hidden(new)`。選択中の削除は残りの作成順の先頭の `Hidden`、最後なら `Empty`。選択外の削除は表示状態を変えない。
+- §5.5: 追加 transaction 内で宛先の全 item に対する画像の `EXISTS` を使い、ハッシュごとに `width * height * 4` を 1 回数える。`OverBudget` / `WorkspaceMissing` は通常の結果で変更停止にしない。
+- §6.3: 所有権を渡された RGBA を worker 内で長辺 8192 へ縮小し、寸法の little-endian u32 と RGBA を SHA-256 に入力、lossless WebP を保存する。`LoadImage` は BLOB、`DecodeImage` は worker で復号した RGBA を返す。
+- §10: sender を共通の受付 lock 内だけに置き、`retire` で全 clone の受付を止める。受信側は切断後も FIFO の残りを処理し、外側の owner が join する。応答の回収・ACK を終了条件にしない。
+- §11 / §14: 配置と view と z はそれぞれの列だけを更新する。`monitor_work_rect` は `[left,top,right,bottom]` の JSON TEXT。操作の状態は `movable` / `view_only`。
+- §14: 既存ファイルを最初に read-only で版検査し、未知版には read/write 接続・WAL 設定を行わない。新規は表作成前に INCREMENTAL を設定。画像の掃除は全ボードの参照を基準に同一 transaction で行い、削除後の領域返却は最大 128 ページ。DB 書き込み失敗後は `ChangesStopped` を返し、読み取りだけ続ける。符号化・入力検証の失敗は DB 書き込み失敗と区別する。panic 後は `Unavailable` を返し続ける。
+
+追加テスト (設計担当が共有ランナーで実行し 27 件成功。DB fixture は一時ディレクトリだけを使用):
+
+- `model::tests::hash_text_is_canonical_lowercase`
+- `model::tests::normalized_crop_rejects_empty_outside_and_nonfinite_bounds`
+- `image_codec::tests::hash_includes_dimensions_and_pixels`
+- `image_codec::tests::long_edge_limit_only_shrinks_above_8192_and_preserves_aspect`
+- `image_codec::tests::lossless_webp_roundtrip_preserves_alpha`
+- `store::tests::new_database_has_version_incremental_vacuum_wal_and_foreign_keys`
+- `store::tests::unknown_version_preserves_original_bytes_schema_rows_and_pragmas`
+- `store::tests::workspace_ids_never_reused_and_deleted_destination_writes_nothing`
+- `store::tests::delete_selected_shown_or_hidden_selects_first_remaining_hidden`
+- `store::tests::delete_unselected_workspace_preserves_display_state`
+- `store::tests::image_gc_uses_all_boards_and_last_item_removes_image`
+- `store::tests::budget_counts_unique_board_images_and_refusal_is_atomic`
+- `store::tests::placement_view_and_z_updates_preserve_other_columns`
+- `store::tests::unknown_state_values_use_defaults_without_rewriting`
+- `store::tests::failed_item_insert_rolls_back_new_image`
+- `store::tests::failed_workspace_delete_rolls_back_items_images_and_state`
+- `store::tests::workspace_properties_and_mode_roundtrip_after_reopen`
+- `store_worker::tests::requests_execute_fifo_and_shutdown_drains_accepted_writes`
+- `store_worker::tests::retire_stops_all_clones_but_keeps_accepted_requests`
+- `store_worker::tests::write_failure_stops_queued_changes_but_reads_continue`
+- `store_worker::tests::normal_add_refusals_do_not_stop_changes`
+- `store_worker::tests::reply_is_sent_before_wake_and_disconnected_recipients_do_not_block_drain`
+- `store_worker::tests::panic_disables_session_and_replies_to_remaining_requests`
+- `store_worker::tests::open_panic_and_wake_panic_disable_session_without_restart`
+- `store_worker::tests::unknown_version_is_typed_and_preserved_by_worker`
+- `store_worker::tests::open_failure_is_reported_without_recreating_path`
+- `store_worker::tests::image_prepare_and_decode_run_through_worker`
+
+設計担当が実行する filter (各名前には先頭に `ref_board::` が付く):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+実装者は指示に従い `cargo fmt` だけを実行し、cargo のビルド・テスト、アプリの起動、コミットは行わない。
+指示と衝突する既存コードの前提は見つかっていない。上の TEXT 表現、内部 API の返却型、縮小フィルタ
+(`fast_resize` の Lanczos3)、領域返却のページ数は P1a の実装上の選択である。
+
+P1a の独立レビュー (2026-12-03、Codex `gpt-6.1-sol` / xhigh / read-only、実装者とは別のセッション、`5bc3b4f5f` に対して): **ACCEPT** (P1・P2 なし)。
+App とつなぐ段階 (P2 以降) への申し送り:
+
+- 画像の RGBA を上限のない channel にためない (準備の worker から store worker へは 1 件ずつ渡す)。ボードの容量を超える画像は、符号化の前に断れるようにする (今は拒否される画像も先に符号化する)。
+- 任意のテストの補強 (P3): 未知の版の保持を、WAL 形式の DB (checkpoint 前の WAL に未知の `user_version` がある場合を含む) でも確かめる。
+
+### 14.2 P1b の実装記録 (2026-12-03、ref_board のテストすべて成功、独立レビュー 5 回目で ACCEPT)
+
+純粋な reducer・幾何・ホットキーの値とテストを追加した。App・Win32・UI・Settings・DB の
+呼び出しと board スレッドの接続は無い。P1a の保存用 `model::DisplayState` は変更せず、
+`board_state::RuntimeDisplayState` が `Shown { workspace, phase: Loading(ticket) | Ready }` を持ち、
+`saved()` で保存用に投影する。§5.2 の単一表示・単一 Gesture・単一 modal owner を採り、
+メニュー中の割り込みの組み合わせは `Open / Closing` と終了通知で除く。時間窓は使わない。
+
+実装の一覧 (いずれも crate 内向け):
+
+| ファイル | 公開した型・関数 |
+| --- | --- |
+| `src/ref_board/board_state.rs` | `Ticket`、`ShownPhase`、`RuntimeDisplayState` (`saved` / `selected`)、`Monitor` (`work_area`)、`Drag`、`CropDrag`、`CropEdit`、`Gesture`、`MenuOwner`、`ModalState`、`RequestId`、`PlaceSource`、`PlacePosition`、`PlaceRequest`、`AcceptedPlacement`、`CreationReason`、`AddResult`、`DirectHotkey`、`Command`、`Event`、`Notification`、`Effect`、`RunState`、`BoardState` (`new` / `reduce` / `display` / `mode` / `gesture` / `modal` / `run_state` / `workspaces`)、`Transition` |
+| `src/ref_board/board_state_tests.rs` | reducer の状態遷移テスト (公開 API なし) |
+| `src/ref_board/model.rs` | `DisplayRestore::{Stored, Corrected}` と `resolved`。`Summary.display_state` に補正結果と起動時の保存義務を持たせる |
+| `src/ref_board/geometry.rs` | `Point`、`Rect` (`is_valid` / `overlaps`)、`ImageSize`、`WindowGeometry` (`is_valid`)、`CropSession`。`transformed_bounds` / `window_geometry` / `initial_placement` / `zoom_at` / `wheel_zoom` / `actual_size` / `wheel_opacity` / `enter_crop` / `commit_crop` / `cancel_crop` / `relocate_offscreen` / `dpi_changed` |
+| `src/ref_board/hotkey.rs` | `Key` (`ALL` / `virtual_key` / `is_function`、Display / FromStr)、`Modifiers` (`NONE` / `new` / `ctrl` / `shift` / `alt`)、`Hotkey` (`registration`、Display / FromStr)、`HotkeyError`、`validate`、`Hotkeys` (Default / `any_enabled`) |
+| `src/ref_board/mod.rs` | `board_state` / `geometry` / `hotkey` の登録とモジュール説明 |
+
+reducer が所有する状態:
+
+- 表示: `Empty / Hidden(ws) / Shown { workspace, phase }`。読み込み応答は現在の `Loading(ticket)` と宛先の両方が一致するときだけ採用する。
+- 操作モード: P1a の `OperationMode::Movable / ViewOnly`。
+- 手の操作: `Idle / Moving(Drag) / Resizing(Drag) / Cropping { edit, drag: Option<CropDrag> }`。
+  開始前と現在の窓の矩形を保持するが、保存する配置を途中で更新しない。
+- native modal loop: `None / Open { owner, deferred } / Closing { owner, deferred }`。
+  owner は `Hotkey / Item(id)`。終了待ち中の繰り返しのキーで `CloseMenu` を重ねない。
+- 初回の配置用ボード作成: 内部 `CreationState::Idle / Placing { ticket, intent, requests }`。
+  連続要求はすべて保持し、作成応答で宛先を同じ作成 ID に束縛する。
+  `DisplayIntent::Show / Hide` に最新の表示意図を保持し、Hide の後に Place を受けた場合は表示する。
+- 終了: `Running / Stopped`。停止後の応答・入力を無視する。
+- 作成順のボード ID 一覧と単調増加 ticket。選択外ボードの削除は現在の `Loading` の ticket を差し替えない。
+- 表示の保存: 初期値は `load_summary` の `DisplayRestore` から復元し、`Corrected` なら初期効果で 1 回保存する。以後は `reduce` がイベント処理前後の保存用の値を比較し、
+  変わったら効果の末尾に必ず `SaveDisplay` を出す。作成・削除の暗黙の保存処理には依存しない。
+
+効果の一覧 (実行するのは後続段階の adapter):
+
+- 表示: `CloseAllItems`、`LoadBoard`、`CreateWindows`、`CreateItemWindow`、`SaveDisplay`。
+- モード・ボード管理・取り込み: `ApplyMode`、`SaveMode`、`CreateWorkspace`、`DeleteWorkspace`、`PreparePlacement`、`Notify`。
+- 一時表示・手の操作: `SetWindow`、`PreviewCrop`、`RebaseDrag`、`AcquireCapture`、`ReleaseCapture`。
+- メニュー: `OpenMenu`、`CloseMenu`、`DispatchDeferred`。
+- 確定時の保存: `SavePlacement`、`ApplyView`、`SaveView`、`SaveCrop`、`RemoveItem`。
+  view だけの変更に配置の値は含めない。切り抜きの確定は view と配置を一緒に引き渡す。
+- 終了: `CancelPreparation`、`DrainStoreAndStop` (受付済みの store 書き込みを取り消さない)。
+
+adapter の契約・実装上の判断:
+
+- **必ず返された状態を先に据え、効果を順番に実行する**。`ReleaseCapture` の同期通知は遷移後の状態が受ける。
+  `MenuClosed` が返す `DispatchDeferred` は、新しい channel コマンドより先に、一件ごとの `reduce` → 状態の設置 → 効果の実行で配送する。
+  複数イベントを先に reduce して効果だけをまとめると、古い capture 解放が後の Gesture を取り消すため禁止。
+- `PlaceRequest::id` は service 内で一意にし、受付時の位置・モニターと `AcceptedPlacement` の宛先を準備・追加応答まで変えずに運ぶ。
+  Loaded/Added の画像・行の payload は adapter が所有し、reducer は ID の採否だけを決める。
+  App から置く要求は「見るだけ」でも受ける。切り抜き中の付箋への貼り付け・ドロップは拒否する。
+- 変換順は元画像の軸で反転してから時計回りに回転。切り抜き確定時の「同じ位置」は変換後の枠の左上を基準とする。
+  一時縮小から元の倍率に戻すときに両辺を同時には固定できないため、この点を固定する。
+  編集へ入るときは旧枠の左上を合わせ、その位置から作業領域の四辺までの余裕で一時倍率を求める。
+  左上を固定したまま全画像が収まる正の倍率が存在しない場合だけ、作業領域に収まる倍率・原点へ移す。
+  この場合の一時移動・縮小は保存しない。取消は元の矩形へ戻す。
+- DPI は推奨矩形をそのまま採用し、回転・切り抜き後の画像幅で倍率を求める (OS の高さの丸め差を許す)。
+  移動・サイズ変更中は `RebaseDrag` でポインターの基準も更新する。DPI・画面外の一時移動では配置を保存しない。
+- ホットキーの保存表記は `none` または `Ctrl+Shift+Alt+Z` 形式。数字は上段と明示する `D0`〜`D9`。
+  修飾順の違いは読めるが、書き出しは Ctrl → Shift → Alt に統一。大小文字違い・空白・重複修飾・対象外のキーは拒否する。
+- 指示と衝突する P1a の前提は見つかっていない。Settings の保存・転送、実登録、スレッドの起床、画像の画素、store の終了 drain の実動作は P1b の接続対象外。
+
+設計節と当初追加したテストの対応 (各名前の前に `ref_board::` が付く。初版の 37 件は設計担当が共有ランナーで実行し成功。以下は修正後の名前で、今回の修正後は未実行):
+
+| 設計節 | テスト名 (`board_state::tests::` から) |
+| --- | --- |
+| §5.2-1・§5.3 表示・復元 | `display_switch_hide_and_restore_close_then_load_with_new_tickets` |
+| §5.2-1・§6.1 相関 | `stale_a_b_a_loads_and_adds_during_loading_are_discarded`、`add_reply_uses_accepted_destination_after_switch_or_hide_without_reshowing`、`multiple_placements_keep_every_request_and_ready_reply_creates_each_window`、`hidden_placement_shows_at_acceptance_but_not_on_later_reply`、`deleted_destination_replies_are_discarded_and_live_refusals_notify` |
+| §5.4・§6.1 作成・削除 | `empty_placement_creates_board_one_once_then_shows_and_prepares_all`、`hide_during_initial_creation_prevents_reshow_and_creation_failure_can_be_retried`、`management_creation_and_selected_or_unselected_deletion_follow_store_order`、`unselected_delete_keeps_current_loading_ticket_and_hidden_load_never_reopens` |
+| §5.2-6・§7・§8 Gesture | `hide_switch_view_only_delete_shutdown_and_menu_cancel_each_gesture_before_effects`、`one_gesture_and_crop_blocks_other_items_mutations_paste_and_drop`、`view_only_rejects_paste_drop_and_item_operations_but_main_can_place`、`normal_drag_commit_saves_once_and_own_capture_changed_is_noop`、`unexpected_capture_loss_restores_move_resize_and_only_active_crop_drag`、`crop_drag_release_preserves_edit_and_confirm_is_only_crop_save`、`drop_captures_position_and_monitor_and_main_place_does_not_interrupt_crop` |
+| §5.2-6・§11 DPI | `dpi_rebases_move_resize_and_commits_new_monitor_but_cancels_crop_first` |
+| §9.3 modal 所有 | `menus_defer_commands_and_store_replies_until_matching_close`、`menu_key_direct_hotkeys_and_shutdown_close_menu_before_processing`、`closing_menu_emits_end_once_and_replays_fifo_across_another_menu`、`deferred_replay_preserves_each_capture_transition_boundary` |
+| §9.1・§11 保存の列 | `view_changes_never_save_placement_and_middle_click_commits_both` |
+| §5.3・§6.1・§10 終了 | `shutdown_cancels_preparation_drains_accepted_writes_and_ignores_late_events` |
+
+幾何 (`geometry::tests::` から、§6.1・§7・§9.1・§11):
+
+- `quarter_turns_swap_dimensions_and_flips_precede_rotation`
+- `initial_size_fits_one_third_and_never_upscales`
+- `wheel_preserves_cursor_source_point_and_middle_resets_scale_and_opacity`
+- `crop_entry_preserves_frame_and_cancel_restores_original`
+- `crop_commit_preserves_frame_origin_and_restores_scale_for_all_transforms`
+- `offscreen_relocation_is_temporary_and_partial_overlap_stays`
+- `dpi_uses_exact_suggested_rect_and_rotated_crop_width`
+- `invalid_geometry_is_rejected`
+
+ホットキー (`hotkey::tests::` から、§9.3・§16):
+
+- `defaults_assign_only_ctrl_shift_alt_z_menu`
+- `validation_requires_modifiers_only_for_letters_and_digits`
+- `registration_maps_native_numbers_and_always_disables_repeat`
+- `all_allowed_keys_and_modifier_combinations_roundtrip`
+- `invalid_text_reserved_and_layout_dependent_keys_are_rejected`
+
+設計担当の実行用 filter (既存の P1a も含む):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+実装担当は指示に従って `cargo fmt` のみを実行する。ビルド・テスト・アプリ起動・コミットは行わない。
+初版 (`e63eb41fc`) の ref_board 計 64 件の成功は設計担当が報告。以下の修正後のビルド・テスト・再レビュー・検収は未確認。
+
+#### P1b 独立レビュー指摘への修正 (2026-12-03、64090e392 に反映。以下は実装時の記録)
+
+別担当の独立レビューで出た 4 件と推奨 1 件を、設計担当の確認と修正方針に従って対応した。
+Win32・App・Settings・DB の呼び出しや保存用の型は変更していない。
+
+1. **削除要求時に宛先を失効させる (P2、§5.4・§6.1)**。
+   `DeleteWorkspace` の受付時に ID を一覧から外し、選択中なら残りの先頭の `Hidden`、無ければ `Empty` にする。
+   初期一覧は store の `ORDER BY sort_order,id` 順を受け取り、作成応答は FIFO 順に末尾へ追加し、削除は `retain` で順序を保つ。
+   表示入口はこの一覧にある ID だけを受ける。Place は更新済みの選択に束縛し、削除済み宛先への追加応答は
+   `Added / WorkspaceMissing / OverBudget` のどれでも捨てる。存続中の宛先の通常拒否だけ通知する。
+   `WorkspaceDeleted` は確認だけとし、応答内の古い一覧で後の削除・作成・選択・読み込み ticket を上書きしない。
+   受付時に無効な組み合わせを除けるため、削除中の状態は追加していない。
+   追加テスト (`board_state::tests::`):
+   `delete_request_retires_selected_board_before_reply`、
+   `delete_last_board_rejects_old_display_and_placement_destination_before_reply`、
+   `delete_confirmations_cannot_restore_removed_boards_or_reset_later_selection`。
+   既存の `management_creation_and_selected_or_unselected_deletion_follow_store_order` を受付時の遷移と順序の検証へ更新し、
+   `deleted_destination_and_budget_refusals_only_notify` は `deleted_destination_replies_are_discarded_and_live_refusals_notify` へ改名・更新した。
+2. **切り抜き開始時の原点を考慮して倍率を求める (P2、§7)**。
+   旧範囲の左上から四辺までの利用可能距離を、それぞれ全画像の左・右・上・下に必要な長さで割り、
+   その最小値と元の倍率の小さい方を一時倍率にする。正の倍率で固定できない場合だけ位置をずらす。
+   幅 800 / crop 0.25〜0.75 / x=100 の例は一時倍率 0.5 となり、無変更の確定で元の矩形と倍率へ戻す。
+   追加テスト (`geometry::tests::`):
+   `crop_entry_near_left_edge_reduces_scale_before_moving_frame`、
+   `unchanged_crop_at_all_screen_edges_restores_rect_and_scale_with_rotation_and_flips`、
+   `crop_entry_moves_only_when_no_positive_anchored_scale_can_fit`。
+   左・右・上・下の各端、全 4 回転、左右・上下反転の全 4 組を計算で検証する。
+3. **初回作成待ちの最新の表示意図を保持する (P2、§6.1)**。
+   `CreationState::Placing` に内部 enum `DisplayIntent::Show / Hide` を持たせ、Hide は Hide、Place は Show にする。
+   Show と表示トグルも同じ意図を更新する。作成応答の相関には ticket を使うが、表示可否には ticket の新旧を流用しない。
+   作成応答では意図に従って表示 / Hidden を選び、どちらでも保留要求をすべて同じ新ボードへ送る。
+   追加テスト (`board_state::tests::`):
+   `initial_creation_place_hide_place_shows_and_preserves_both_requests`、
+   `pending_creation_show_and_toggle_use_latest_display_intent`。
+   Place①→Hide→Place② と Place①→Hide の両方、および Show / トグルの同等入口を検証する。
+4. **極小 crop の寸法と計算結果を検証する (P3、§7・§11)**。
+   幅・高さは反転前の差から計算し、回転の原点も左右 / 上下の元の境界から求める。
+   反転後の境界の差や、大きな座標から極小の幅を引く計算で寸法を失わない。
+   変換後の矩形、DPI・画面外の一時配置の計算結果は有限かつ寸法・倍率が正である場合だけ返す。
+   追加テスト (`geometry::tests::`):
+   `tiny_crops_keep_positive_dimensions_through_flips_and_rotation`、
+   `geometry_rejects_overflowed_or_underflowed_scale_and_rect`。
+   全回転・反転、最小の正の f64 を含む crop、倍率の無限大・ゼロと寸法の underflow を検証する。
+5. **実行時の型名を明示 (推奨)**。
+   `board_state::DisplayState` を `RuntimeDisplayState` に改名し、保存用 `model::DisplayState` と違って
+   読み込み ticket を所有することを型の直前に 1 行で記載した。
+
+新規テストは 10 件 (P1b 全体 47 件、P1a を含む ref_board 全体 74 件)。追加・更新したテストは実装担当では実行していない。
+設計担当は上の `cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'` で実行する。
+実装担当の確認は `cargo fmt` と差分の点検まで。今回の修正に対する独立レビューの判定は別担当が行う。
+
+#### P1b 確認レビューの表示保存不整合への修正 (2026-12-03、未コミット・ビルドとテスト未実行)
+
+`64090e392` の確認レビューで、未回収の管理作成応答がある場合に実行時の選択と保存値が食い違う P2 を、
+設計担当が確認した。`[A], Hidden(A)` から `CreateWorkspace(B) → DeleteWorkspace(A) → Hide` を受けた後、
+B の作成応答で `Empty → Hidden(B)` へ移る経路に `SaveDisplay` が無かった。
+
+表示状態の書き換え経路 (表示・切り替え・隠す・読み込み応答・選択中の削除・管理作成応答・配置用作成応答) を洗い出した。
+保存効果の不足は選択中の削除と管理作成応答にあり、保存効果の生成を各 handler から `reduce` の出口へ集約した。
+不変条件は **イベント処理前後で `display().saved()` が変わったら、末尾に必ず `SaveDisplay` を 1 件出す**。
+先行する作成・削除の store 側の暗黙の状態更新より後に明示保存する。投影が変わらない `Loading → Ready`、
+同じボードの再読み込み、作成待ちの表示意図だけの変更、古い応答では保存を出さない。
+初期 snapshot は読み込み時に選択の希望を補正した値から復元する。第 4 回の修正により、補正があれば reducer が初期効果として 1 回保存する (下記)。Deleting の状態は追加していない。
+
+テスト用 `assert_display_save` helper は、初期 snapshot の保存値を起点に、効果列の最後の `SaveDisplay` を追い、
+イベントごとの実行時の投影値との一致を検査する。既存の board_state の全イベント配送を `reduce_checked` に通して
+帰納的な 1 ステップの一致を検査し、次の新規テストでは保存値をイベント列全体にわたって引き継ぐ。
+
+- `board_state::tests::late_management_creation_after_delete_and_hide_saves_selected_board`:
+  報告の入力列と遅い作成・削除応答でイベントごとの一致を検査する。保存効果は `Empty` → `Hidden(B)` の順となり、
+  最後の保存値と実行時の状態が両方 `Hidden(B)` になる。
+- `board_state::tests::display_save_effects_follow_projection_changes_in_major_event_sequences`:
+  既存テストの主要な入力列 (表示・読み込み・配置・隠す・切り替え・選択外 / 選択中の削除、
+  初回の Place① → Hide → Place② → 作成応答、隠したままの作成応答) を通し、各イベント後の最後の保存値を検査する。
+  投影が変わったイベントだけ保存が 1 件、かつ末尾に出ることも検査する。
+
+新規テストは 2 件 (P1b 全体 49 件、P1a を含む ref_board 全体 76 件)。実装担当はビルド・テスト・コミットを行わない。
+並行作業の `Cargo.toml` と `src/bin/ref_board_probe.rs`・その下位モジュールは変更せず、整形は変更した reducer とテストだけに
+`rustfmt --edition 2024 src/ref_board/board_state.rs src/ref_board/board_state_tests.rs` を直接実行する。
+設計担当の実行用 filter は従来と同じ:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+今回の変更後のビルド・テスト・独立レビューの判定は未確認。
+
+#### P1b 第 3 回の確認レビュー: 通常終了時の選択の希望 (2026-12-03、以下は第 3 回の実装時の記録)
+
+未回収の作成応答があるまま `[A], Hidden(A) → CreateWorkspace(B) → DeleteWorkspace(A) → Shutdown` を受けると、
+store が B を作り、A を削除して `Hidden(B)` にした後、reducer の `SaveDisplay(Empty)` が保存される P2 を設計担当が確認した。
+終了した reducer は作成応答を採用しないので、応答時の明示保存だけでは閉じられなかった。
+
+§14 のとおり保存値を「選択の希望」とし、存在との整合は読み込み snapshot で決める。
+`store.rs` に内部関数 `resolve_display_state` を追加し、`load_summary` と `delete_workspace` で共有した。
+存在する選択は表示 / 非表示を維持し、それ以外は作成順の先頭の `Hidden`、ボード無しなら `Empty` を返す。
+読み込みは同じ transaction の中で補正し、DB の保存値を書き換えない。削除の自動遷移はこの関数の結果を保存する。
+
+`BoardState::new` は渡された値から初期化する作りを維持し、引数とコメントに補正済みの表示値を渡す契約を明示した。
+store の返値を実際に渡すテストで、補正後の `Hidden(B)` は非表示、存在する `Shown(ws)` は読み込み中として起動することと、
+初期化による `SaveDisplay` が無いことを検査する。応答の待ち合わせ・Deleting 状態・Win32 / App の接続は追加していない。
+
+追加テスト (`store::tests::`):
+
+- `shutdown_before_creation_reply_resolves_fifo_saved_empty_to_remaining_board`:
+  reducer に報告の入力列を渡し、作成応答を捨てたまま、受け付けた効果を一時 DB の store へ FIFO で適用する。
+  生の保存値が `Empty` のままでも、再オープン後の `load_summary` とその snapshot から作る reducer は `Hidden(B)` になることを検査する。
+- `summary_resolves_empty_missing_and_unknown_selection_without_rewriting`:
+  ボード有り / 無しのそれぞれで、empty・存在しない shown / hidden・未知値・キー欠落を検査する。
+  ボード有りでは `sort_order` の優先と `id` の同順位の順を検査する。SQLite の `query_only=ON` で読み込み中の書き込みを禁止し、
+  保存値が補正前の値のままであることも検査する。
+- `summary_preserves_existing_shown_or_hidden_selection_without_rewriting`:
+  存在する先頭以外の選択の shown / hidden と操作モードを保持し、補正済み snapshot からの初期化と保存値の非更新を検査する。
+
+新規テストは 3 件 (ref_board 全体 79 件)。実装担当では実行していない。
+変更した `store.rs` と `board_state.rs` だけ `rustfmt --edition 2024` で整形する。ビルド・テスト・アプリ起動・コミットは行わない。
+設計担当の実行用 filter は従来と同じ:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+今回の変更後のビルド・テスト・独立レビューの判定は未確認。
+
+#### P1b 第 4 回の確認レビュー: 表示状態の書き込みを reducer に集約 (2026-12-03、未コミット・ビルドとテスト未実行)
+
+B が存在し、生の保存値が `Empty` のとき、読み込みは `Hidden(B)` を返すが、管理作成 C が生の `Empty` を見て
+`Hidden(C)` を書く P2 を設計担当が確認した。選択を決める書き込みを store と reducer がそれぞれ持っていたことが原因で、
+§14 の所有規則に一本化した。store の作成・削除から表示行の更新を取り除き、解決関数は読み込みだけで使う。
+表作成時の既定値以外、表示状態を書く store の入口は `set_display_state` だけとなり、reducer の `SaveDisplay` を実行する。
+
+従来の初期化は補正後の値しか受け取らず、保存義務を判定できなかったため、pure model に enum
+`DisplayRestore::Stored(DisplayState) / Corrected(DisplayState)` を追加した。`Summary.display_state` と `BoardState::new` は
+この型を使う。既存の 3 引数の初期化の形は維持し、追加の bool・pending・応答待ちは作らない。
+保存した文字列と補正後の正規表記を比較し、異なる場合だけ `Corrected` を返す。
+読み込みは常に非更新で、reducer が `Corrected` を受けた初期効果に `SaveDisplay` を 1 件加える。
+既存の保存値と一致する `Stored` は保存不要。初期効果を実行してから次のコマンドを受ける。
+
+第 1〜3 回の削除応答待ち・作成応答前の終了・各イベントの保存効果の回帰テストは残した。
+既存の純粋なイベントテストの初期 fixture は `DisplayRestore::Stored` を明示する helper を使い、
+store の補正テストは読み込みが書かないことに加えて、reducer の初期保存効果を検査するよう更新した。
+
+追加テスト:
+
+- `store::tests::corrected_startup_then_management_creation_preserves_original_selection_on_reload`:
+  生の `Empty` と B がある DB を読み、起動時の `SaveDisplay(Hidden(B))` を実行する。
+  C の管理作成とその応答の後も実行時・保存値・再読み込みが B を選び、再起動時の追加保存が不要になることを検査する。
+- `store::tests::create_and_delete_workspaces_never_write_display_state`:
+  表示行の INSERT / UPDATE / DELETE を SQLite trigger で拒否し、Empty / Hidden / Shown の各値で作成・選択中削除・最後の削除が成功し、
+  生の保存値が一切変わらないことを検査する。
+- `board_state::tests::startup_correction_emits_one_save_then_events_keep_the_single_writer_invariant`:
+  補正された Empty / Hidden / Shown の初期化で一回だけ保存を出し、次のイベントでも従来の保存効果の不変条件が成り立つことを検査する。
+
+方針に合わせて書き換えた P1a のテスト:
+
+- `delete_selected_shown_or_hidden_selects_first_remaining_hidden` →
+  `delete_selected_keeps_preference_while_summary_resolves_remaining_board`。
+  選択の移動を store の書き込みで行う旧期待を除き、削除後も生の保存値は不変、読み込みだけが残りの先頭 / Empty を返すことを検査する。
+- `failed_workspace_delete_rolls_back_items_images_and_state` →
+  `failed_workspace_delete_rolls_back_items_and_images_without_touching_display`。
+  表示行を書かない削除では state 更新の失敗を注入できないため、画像行の削除失敗を注入する。
+  workspace・cascade した item・画像の rollback と、生の表示保存値の不変を引き続き検査する。
+
+新規テストは 3 件。第 1〜3 回の回帰テストは維持した。実装担当では実行していない。
+変更した ref_board のファイルだけ `rustfmt --edition 2024` で整形する。cargo・ビルド・テスト・コミットは実行しない。
+settings・preferences・ui_snapshot・Win32・App の変更は無い。設計担当の実行用 filter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+今回の変更後のビルド・テスト・独立レビューの判定は未確認。
+
+P1b の独立レビュー (2026-12-03、Codex `gpt-6.1-sol` / xhigh / read-only、実装者とは別のセッション): 1 回目 REJECT (削除の応答待ち・画面端の切り抜き・作成待ちの表示の意図・極小の crop)、
+2〜4 回目 REJECT (いずれも作成・削除と表示状態の保存の組み合わせによる、実行時と保存値の食い違い)、5 回目 **ACCEPT** (`7c6daa248`)。
+2〜4 回目は同じ原因 (表示状態を store と reducer の 2 か所で決めていた) だったので、4 回目の修正で**表示状態を書くのは reducer の `SaveDisplay` だけ**にし、
+store は行の変更と読み込み時の正しだけを行う形に改めた (§14)。
+
+### 14.3 P2c-1 の実装 (2026-12-03、ビルド・テスト・独立レビュー未実施)
+
+実装担当は本単位では cargo のビルド・テスト・check 類を実行せず、`cargo fmt` のみを実行する。
+コミットと htdocs の変更は行わない。ここで成功・ACCEPT としている過去の記録は今回の検証結果ではない。
+
+| ファイル | 接続・公開 API (crate 内向け) |
+| --- | --- |
+| `src/ref_board/service.rs` | `RefBoardProcessOwner::start/client/shutdown_and_join`、clone 可能な `RefBoardService::send/snapshot/set_repaint_context/drain_notifications/retire/next_request_id`。`ServiceCommand`、`RefBoardSnapshot`、`Availability`、`RefBoardNotification`、`HotkeyAction`、`HotkeyRegistration` |
+| `src/ref_board/board_thread.rs`・`board_native.rs` | reducer の効果実行、制御窓とメニュー窓、STA・Per-Monitor V2、callback の panic 境界。`ItemWindowHost` は本段では空の実装。読み込み行は ticket ごとに adapter が持ち、メニューで遅延した応答も reducer が採用した時にだけ host に渡す |
+| `src/ref_board/hotkey_runtime.rs` | `HotkeyRegistrar` による OS 登録の差し替え、純粋なメニューの項目と Command 対応。`MenuLoop` も差し替え可能 |
+| `src/ref_board/prepare_worker.rs` | `PlacementMaterial { source, page_edits, pdf_render_long_edge, raw_brightness, source_label }`。`EditRenderer::render` の実引数に合わせ、`MergedSpread` も既存の合成器を使う。単一 FIFO・世代取消・store 応答まで次の結果を出さない ACK |
+| `src/ref_board/board_state.rs` | adapter が持つ素材・読み込み行の寿命照合用に `pending_placements` と `deferred_loads` を追加。表示状態の決定は引き続き reducer のみ |
+| `src/ref_board/store.rs`・`store_worker.rs` | `add_rgba_item`。縮小・hash 後、同じ transaction で宛先と unique-image 容量を調べてから符号化する。既存 BLOB は再利用。`SaveCrop` は `UpdateCrop` 1 要求で view/placement を同時保存。保存形式・予算規則は変更しない |
+| `src/ref_board/image_codec.rs` | `limited_dimensions` を縮小と初期配置で共用し、配置の倍率を保存後の寸法に合わせる (board では縮小を実行しない) |
+| `src/app.rs`・`src/lib.rs`・`src/ui_dialogs/preferences.rs` | run が owner を保持し App へ service を渡す。App の生成用 service は起動しない。確定設定のホットキー送信、毎フレームの通知ログ、on_exit/Drop の retire |
+| `src/ref_board/board_thread_tests.rs`・各部品内 tests・`src/ui_dialogs/preferences/ref_board_tests.rs` | 遅延起動・取消・panic・保存 drain・効果順序・古い ticket・modal の再入と遅延 payload・登録結果・メニューの項目・符号化前の拒否・App の送信を追加 |
+
+設計担当が実行する filter (今回追加分を含む。**実装担当は未実行**):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/) | test(/ref_board_hotkeys_startup_and_preferences_ok_publish_without_starting_test_board/)'
+```
+
+今回追加したテストは本物の Win32 窓・`RegisterHotKey`・desktop 入力を使わない。
+service の actor テストは headless 経路と一時 DB、効果テストは記録 host と実際の store worker、
+準備テストは差し替え renderer と ACK、メニューの再入テストは差し替え `MenuLoop` を使う。
+
+P2c-2 は `next_request_id` で採った一意な `PlaceRequest::id`・受付時のモニター/位置と
+`PlacementMaterial` を `ServiceCommand::Place` に渡す。通知の UI 表示・登録結果の設定キー照合・KeyAction・管理画面・トレイは未実装。
+P2b は `ItemWindowHost` の空実装を置換し、付箋の HWND・描画・capture・ドロップ/貼り付けを担当する。
+本段で付箋の窓を出すことはなく、起動条件を満たすと制御窓・メニュー窓とホットキーだけが有効になる。
+
+#### P2c-1 追加: 画面外の付箋の検出と手動回収 (2026-12-03、今回のビルド・テスト未実行)
+
+設計担当から、基点 `f054f3466` は wake の `FnOnce` 化と `try_update` への変更後にテスト 358 件成功との報告を受けた。
+以下はその後の追加であり、上の成功に含まれない。この追加に対する独立レビュー結果は受け取っていない。
+§11.1 の設計文は変更していない。以前の節にある一時配置と `relocate_offscreen` の記録は旧実装の履歴であり、現行は次の実装に置き換える。
+
+- `geometry.rs`: `relocate_offscreen` とそのテスト・呼び出しを除去。`is_offscreen(Rect, &[(Rect, dpi)])` に
+  各モニターの 48 px の縦横の重なりを集約し、件数と回収対象の両方がこれを使う。
+  `ItemWindowGeometry` と `arrange_windows` は純粋な値/計算。倍率を保ち、作業領域を超える分だけ縮小する。
+  左上から 24 logical px (対象モニターの DPI 換算) ずつずらし、16 位置で折り返す。各窓が作業領域内に収まるようずらし幅を制限する。
+- `board_state.rs`: `RecallOffscreen` / `GatherAll` は表示済みの間だけ受け付け、見るだけモードでも使える。
+  先に Gesture の取消を確定し、取消の `SetWindow` / `ReleaseCapture` の後の `CollectArrangement` 効果で
+  **今の矩形を取り直す**。切り抜きの一時矩形や取消前のドラッグ位置を回収・保存の基準にしないための順序である。
+  別の待ち状態・worker は足さず、取得した値を `ArrangeItems` コマンドで、新しい channel 入力より先に reducer に戻す。
+  ボード/ticket と Idle を照合し、対象の選択・配置の計算・`SetWindow` / `SavePlacement` を reducer が決める。
+- `board_thread.rs`: `ItemWindowHost::current_windows` は現在の物理矩形と倍率を安定した順で返す (空の host は空の一覧)。
+  `ScreenSource` が毎回のモニター一覧とカーソルのモニターを供給し、テストは差し替える。
+  snapshot の `shown_item_count` / `offscreen_item_count` は host の値から更新する。
+  `OffscreenNotices::observe/reset` は同じ表示期間で通知済みの最大件数を超えたときだけ件数を返す純粋な状態判定。
+  非表示・切り替えの `CloseAllItems` でリセットし、再び表示した場合は改めて知らせる。
+- `board_native.rs` / 新設 `board_screens.rs`: `CreateWindows` の直後と `WM_DISPLAYCHANGE` 後に調べて通知を判定する。
+  message-only 窓は broadcast を受けないため、非表示の間も生きている top-level のメニュー窓で `WM_DISPLAYCHANGE` を受ける。
+  メニューを開く直前と窓の効果の後にも件数を更新するが、これらだけでは通知を出し直さない。
+  モニターを覚える cache は持たず、EnumDisplayMonitors / GetMonitorInfoW / GetDpiForMonitor / MonitorFromPoint は薄い関数に置く。
+- `service.rs` / `hotkey_runtime.rs`: `ServiceCommand::RecallOffscreen/GatherAll`、通知 `OffscreenItems { count }` を追加。
+  表示済みで付箋がある場合だけ A を出し、画面外があれば件数付きの G を先頭に出す。H/M とボードの選択は保つ。
+  メニュー ID は H=1、M=2、G=3、A=4、ボード=5 以降として衝突を避ける。
+
+追加テスト (いずれも Win32 窓・実際のモニター/カーソルに触れず、未実行): geometry の 48 px の境界・混在 DPI・小さな窓・
+同じモニターで縦横を満たすこと・配置の倍率/縮小/ずらし、reducer の各 Gesture の取消順・対象と保存・見るだけ・
+非表示/読み込み中/古い ticket の拒否・メニューの遅延、host と差し替えた ScreenSource による毎回の再取得・
+表示直後/構成変更の件数と通知・自動では動かさないこと・取消後の矩形の使用・実際の store worker への新配置の保存、
+G/A の件数・アクセラレータ・Command 対応・表示条件。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::geometry::tests::/) | test(/ref_board::board_state::tests::/) | test(/ref_board::board_thread::tests::/) | test(/ref_board::hotkey_runtime::tests::/)'
+```
+
+P2b は実 host の `current_windows` と窓の効果を実装し、`OffscreenItems` をマウスのモニターへ非アクティブ表示する。
+通知文に使うメニューのキーは snapshot のホットキーから取る。P2c-2 のツールメニューも同じ snapshot の件数と service コマンドを使う。
+この段の実 host は空なので、製品で実際に付箋が移動したことや通知が表示されたことは確認していない。
+
+#### P2c-1 独立レビュー P2/P3 への対応 (2026-12-03、今回のビルド・テスト未実行)
+
+設計担当から、別の Codex による `f054f3466` の独立レビューは **REJECT**、変更停止後の受付 (P2) と
+本番の driver を通らない再入テスト (P3) の指摘があったと伝達された。以下はその指摘と設計担当の上記の判断への実装であり、
+今回の差分に対する再レビューの結果はまだ受け取っていない。画面外の追加と合わせて未ビルド・未テスト。
+
+- `BoardState` が `ChangeState::Writable / Stopped` を所有し、`Event::ChangesStopped` はメニューの modal 中でも直ちに適用する。
+  手の操作を取り消し、未完了のボード作成用の取り込み要求と準備 worker を取り消す。許可は reducer の共通入口だけで決める。
+  メニューに遅延済みのコマンドも再投入時に同じ判定を通る。表示・モード・メニューは継続できるが、`SaveDisplay` / `SaveMode` は出さない。
+- 名前の変更と常に手前を store へ直接送る分岐をやめ、reducer の Command/Effect に移した。
+  準備済み画像も `CompletePreparation` → `StorePreparedPlacement` を通す。RGBA と ACK は adapter が所有し、
+  拒否/取消で捨てたときにも ACK を解放する。board は snapshot の停止表示から独自の受付条件を導かない。
+  ホットキーの設定は Settings 側の確定値の適用であり、付箋 DB の変更とは分け、従来どおり受け取る。
+- 新設 `board_driver.rs` に本番の `Driver::drive` / `execute` とメニュー・ホットキー・効果の実行を集約した。
+  ネイティブ側は message-only HWND、PostMessage、STA、OS のメニュー/登録/終了だけを担当する。
+  headless の経路も同じ driver を使い、別の効果実行器を持たない。メニューの呼び出し中は engine を借用しない。
+- 新設 `board_driver_tests.rs` は OS のメニューと登録を差し替え、**本番と同じ drive/execute のメニュー呼び出しの中から再入**する。
+  channel の起床、実際の store worker の応答 (属性の更新・古い読み込み ticket)、メニューのキー、直接のキー、終了を注入し、
+  閉じる通知前に状態を適用しないこと・EndMenu・遅延再投入・Shutdown・窓を古い応答で作り直さないことを検査する。
+  従来の独自 Harness から直接 `run_hotkey_menu` を呼ぶテストはこのテストへ置き換えた。
+- reducer の拒否表と保存なしの許可表、modal 中の即時停止・遅延済み削除の拒否、実 DB の書き込み失敗後の受付と
+  表示/モードの非永続化、準備済み画像の拒否と ACK の解放を追加した。再試行・復旧処理は追加していない。
+
+設計担当の実行用 filter (画面外の追加・今回の P2/P3 対応を含む。実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+今回の追加テストは Win32 の窓・本物の RegisterHotKey・desktop 入力を使わない。実装担当は cargo fmt のみを実行し、
+ビルド・テスト・アプリ起動・コミット・htdocs の変更は行わない。
+
+#### P2c-1 第 2 回レビューの P2/P3 への対応 (2026-12-03、今回のビルド・テスト未実行)
+
+設計担当から、基点 `15e247769` の ref_board 133 件成功、第 2 回の独立レビューは **REJECT**、
+前回の 2 件は解消し、新たに配置取得の失敗通知 (P2) とスパイクと製品の menu filter の差 (P3) が指摘されたとの報告を受けた。
+以下はその後の差分であり、133 件の成功に含まれない。今回の差分の再レビュー結果はまだ受け取っていない。
+
+- `board_driver.rs` / `service.rs`: 引き寄せ・集約のモニター一覧/カーソルのモニターの取得が失敗したら、
+  エラーをログに残し `RefBoardNotification::PlacementFailed` を App へ送る。移動・保存・再試行・復旧処理はしない。
+  メニューの初期化 (hook 導入を含む) が失敗した場合も `MenuFailed` を通知して閉じる。
+- `board_native.rs`: 製品の `TrackPopupMenu` に board スレッド専用の `WH_MSGFILTER` を接続。
+  `MenuMessageFilter` は RAII でメニューの期間だけ保持し、終了/取消/panic の unwind で解除する。
+  hook を付けられなかった場合は、filter なしでメニューを出すことはせず失敗を返す。
+  callback 本体は `catch_unwind` で囲み、panic は既存の driver の利用不能・終了経路へ渡す。
+- `hotkey_runtime.rs` / `board_driver.rs`: `menu_hotkey_input` は hook code、宛先窓、メッセージ、ID から
+  driver へ渡す `HotkeyAction` を返す純粋な判定。`MSGF_MENU` 内の board の制御窓への既知の `WM_HOTKEY` だけを消費し、
+  その他は `CallNextHookEx` へ渡す。捕捉したキーは通常の WndProc と同じ `dispatch_hotkey` へ送り、消費済みを返して二重配送を防ぐ。
+  reducer の `CloseMenu` → `EndMenu` → `MenuClosed` → 遅延コマンドの処理の順序は変更しない。
+- `board_thread::MenuMessageFilter::install` を P2b の付箋の右クリックメニューにも公開した (Windows の board スレッドからだけ使う)。
+  item host は同じ guard を `TrackPopupMenu` と対にし、既存契約どおり `CloseMenu(Item)` で `EndMenu` する。
+  試作のコードは参照/共有せず、製品内で実装する。
+- テスト: 差し替えた `ScreenSource` の一覧取得/カーソル取得それぞれの Err に対し、引き寄せ/集約が通知を 1 回送り、
+  状態・窓・保存を変えず、取得を再試行しないことを本番 driver で検査する。
+  純粋な filter 判定は menu code/制御窓/WM_HOTKEY/既知 ID の境界と、他の窓・メッセージ・ID の素通しを検査する。
+  既存のメニュー中の再入テストもこの判定 → `dispatch_hotkey` を通す。メニュー初期化の失敗通知も検査する。
+  OS の hook の導入・実際の窓/入力の試験は追加していない。
+
+設計担当の実行用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::board_thread::driver::tests::/) | test(/ref_board::hotkey_runtime::tests::/)'
+```
+
+全体の回帰には既存の `test(/ref_board::/)` を使う。実装担当は cargo fmt のみを実行し、ビルド・テスト・アプリ起動・コミット・htdocs 編集は行わない。
+
+### 14.4 P2c-2 App の UI 接続 (2026-12-03、ビルド・テスト・独立レビュー未実施)
+
+実装担当が P2c-1 の未起動時の一覧取得口の不足を報告し、設計担当から今回の範囲へ
+`ServiceCommand::EnsureStarted` を含める判断を受けた。以下はその判断と
+[実装指示書](brief-fusen-975-p2c2.md) に基づく実装記録であり、実行結果・レビュー結果ではない。
+
+- `service.rs`: `EnsureStarted` は受付境界で起動だけを要求し、reducer へ配送しない。
+  snapshot の本番の書き手は引き続き board だけ。起動時の store callback から一覧を公開する経路は追加しない。
+- `external_tool.rs`: 初版では `materialize_request_snapshots(stage)` を外部ツールと付箋で共有
+  (独立レビュー後、下記 P2 対応でメモリ上の設定捕捉だけを共有する形へ修正)。
+  外部ツールは従来の `bake_stage_external_tool`、付箋は `bake_stage_clipboard` を渡す。
+  付箋の対象と見開き・拒否条件は既存コピーに合わせるが、コピーの準備は呼ばず変更もしない。
+  UI で source・有効補正・素材を捕捉し、保存済み編集・crop・フォントは既存準備 worker が読む。
+- `keymap.rs`・`context_menu_model.rs`・`context_menu.rs`: Grid / FsImage の既定なし Press 操作と
+  「付箋にする」を追加。既存の入力受付位置を使い、動画・音声・ページ一覧へ配送しない。
+  F12 では呼び出し時に mount 済みの context を使い、新しい切替経路は追加しない。
+- `ui_tools_menu.rs`・`ui_main.rs`・新設 `ui_dialogs/ref_board.rs`: snapshot からサブメニュー・管理画面を描く。
+  サブメニューと管理画面を開くとき各1回だけ起動を要求し、未読込では操作や一覧を描かない。
+  管理画面の状態は閉じる・一覧・名前の下書き・削除確認だけで、一覧や変更結果の楽観的な写しは持たない。
+  名前は IME helper、Enter / Escape は dialog helper を使う。共通 modal 登録は detached 計画 §11 に記録した。
+  カーソルのモニターは既存の軽い Win32 query を共有し、取り込みごとの位置・ID・素材を `Place` へ送る。
+  表示素材の予算には §5.5 の初期値 2 GiB を渡す。容量の実測と実際の付箋描画の検証は未実施。
+- 通知はメインが可視で最小化されていないときだけ、既存トーストの MainWindow 面へ出す。
+  非表示時はログだけで、画面外通知と「見るだけ」直後の案内は作らない。
+- 環境設定は毎描画で確定済みキーと snapshot の登録結果を照合し、該当する失敗だけを表示。
+  下書きや PreferencesState へ登録結果の写しを保持しない。既存の結果なし snapshot fixture は維持した。
+- `tray.rs`・`tray_integration.rs`: service の clone をトレイスレッドへ渡し、表示切替と
+  `SetMode(Movable)` を直接送る。App の更新やイベント採用を待たない。
+
+追加したテストは未実行。設計担当用の lib filter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board/) | test(/ui_tools_menu::/) | test(/context_menu_model::/) | test(/keymap::tests::/) | test(/external_tool::tests::/) | test(/edited_clipboard_copy::/) | test(/search_nav_entry_inventory/) | test(/typing_singleline_helpers_have_exactly_one_test_or_reason/) | test(/raw_text_edits_are_ime_aware_or_explicitly_exempt/)'
+```
+
+取り込みの画素比較は `ref_board_placement_pixels_match_edited_copy_` の3件で、
+本番の App 捕捉→準備 worker と、既存コピーの準備→Ctrl+E と共通の合成器を比較する。
+段ごと・単ページ/見開き・不透明/部分透明/ノイズ除去だけを、既存の偽 AI worker で検査する。
+`EnsureStarted` は headless の実起動・保存監査と FIFO 非配送、UI は開閉時の送信回数・読込中・
+snapshot 採用・コマンド・modal・1093×614 の操作位置、トレイは本番と同じ送信 closure を検査する。
+
+integration の環境設定 snapshot filter:
+
+```powershell
+cargo nextest run -p mimageviewer --test integration -E 'test(/ui_snapshot::ref_board_hotkeys_preferences/)'
+```
+
+`UPDATE_SNAPSHOTS` が必要なのは、新規の
+`ref_board_hotkeys_preferences_registration_result_light` と、項目が増える既存 lib の
+`ui_tools_menu::tests::tools_menu_snapshot_dark_and_light` (`tools_menu_dark` / `tools_menu_light`)。
+PNG は生成・更新していない。従来の `ref_board_hotkeys_preferences_light/dark` は結果なしのまま比較する。
+
+P2b への申し送り: 付箋の HWND・描画・ドロップ・貼り付け・付箋メニューは引き続き未実装。
+`OffscreenItems` と「見るだけ」直後の通知は board 側で前面を奪わず表示する。
+P2c-2 で付箋の表示・実機の操作を確認したという意味ではない。
+
+変更・追加ファイル (この単位):
+
+| 範囲 | ファイル |
+| --- | --- |
+| UI 配線 | `src/app.rs`、`src/ui_main.rs`、`src/ui_tools_menu.rs`、`src/ui_dialogs/mod.rs`、新規 `src/ui_dialogs/ref_board.rs`、`src/ui_dialogs/context_menu.rs` |
+| 操作定義 | `src/keymap.rs`、`src/context_menu_model.rs`、`docs/keymap.ini.default`、`src/app/search_nav_entry_inventory_tests.rs` |
+| 捕捉・service | `src/external_tool.rs`、`src/ref_board/board_native.rs`、`src/ref_board/board_thread.rs`、`src/ref_board/service.rs`、`src/ref_board/mod.rs`、`src/ref_board/prepare_worker.rs` |
+| 環境設定 | `src/ui_dialogs/preferences.rs`、`src/ui_dialogs/preferences/pages.rs`、`src/ui_dialogs/preferences/ref_board_tests.rs`、`src/lib.rs`、`tests/ui_snapshot.rs` |
+| トレイ | `src/tray.rs`、`src/tray_integration.rs` |
+| 回帰テスト | 新規 `src/ref_board/placement_pixels_tests.rs`、新規 `src/ui_dialogs/ref_board_tests.rs`、新規 `src/ui_dialogs/ref_board_key_tests.rs`、`src/app/tests/typing/inventory.rs` |
+| 設計・仕様 | 本書、`docs/detached-rework-plan.md`、`docs/keymap-spec.md`、`docs/key-customization-impl-plan.md`、`docs/ui-responsiveness.md` |
+
+#### P2c-2 テストコンパイル指摘への修正 (2026-12-03、修正後のコンパイル未実施)
+
+設計担当から、`resolve_visible_spread_output_pair` を `pub(crate)` にして core bin の
+`cargo check` が通り、lib のテストコンパイルでは11件のエラーが出たと報告を受けた。
+その可視性変更は保持し、今回の実装担当はビルド・テストを実行していない。
+
+- `ref_board_key_tests.rs`: 存在しない `Context::run` を既存の `run_ui` へ置換。
+  closure では `ui.ctx()` を使い、出力は既存の流儀で `drop_without_applying_deltas` する。
+- `ref_board_tests.rs`: 存在しない `build_state` を `build_ui_state` へ置換し、
+  `Ui` から Context を渡す。名前の代入は明示的に `String` を作る `to_owned` にした。
+  `app.tmp` のパスは `install_new_items` の前に作り、`AppTestEnv` の DerefMut による
+  receiver 借用と wrapper の `tmp` 参照の衝突を解消する。
+- `search_nav_entry_inventory_tests.rs`: `ToolsRefBoard` は検索・閲覧の場所を変えないため、
+  他のツール管理画面と同じ `MenuEntry::NoLocationChange` の明示的な一覧へ追加した。
+- `ui_tools_menu.rs` / `ui_main.rs`: service を渡す本番入口を `draw_with_ref_board` とし、
+  既存の4引数 `draw` は同じ描画本体を呼ぶ headless テスト用入口として保つ。
+  これにより既存の `image_combine_eligibility_tests.rs` を変更せずに引数追加の影響を解消する。
+  提示ログの E0502 は同ファイルではなく、新規 `ref_board_tests.rs` のパス構築箇所であった。
+
+今回の修正後のビルド・テスト・独立レビュー結果は未受領。PNG・htdocs・コミットの変更は行わない。
+
+#### P2c-2 初回テスト失敗への修正 (2026-12-03、修正後は未実行)
+
+設計担当から、テストのコンパイルは通り、838件中5件が失敗したと報告を受けた。
+以下はその失敗への修正であり、修正後の成功結果はまだ受け取っていない。
+
+- context menu の Grid の Image / ZipImage / PdfPage の期待値へ、編集済みコピー直後の
+  「付箋にする」を追加。Fullscreen の同3種類には明示的な全ラベル一覧を追加した。
+  全13種類・両面・チェックの有無の組で、付箋は単一の画像/ページだけに1回出ること、
+  動画・音声・フォルダ等には出ないことと順序を検査する。
+- キーの非消費テストは、その pass の keyboard owner を登録していなかった。
+  `keymap_owner_blocks_shortcuts` が未登録を fail-closed にするため、後からの消費による
+  検査も false となり、「入力が消費された」とは判断できないテストだった。
+  既存テストと同じ Fullscreen の `ApplicationShortcut` owner を登録し、
+  割当・処理前後の F13 入力の存在・後続の1回の消費・service 送信なしを検査する。
+  本番は画像対象/ページ一覧の判定を消費前に行っており、この件で本番の配送条件は変えていない。
+- 名前欄の表示ラベルを TextInput の response に `labelled_by` で結び付けた。
+  IME テストは accessible name で欄を検索し、アクセシビリティ検査を有効のまま保つ。
+- 既定 keymap の不一致2件は設計担当が `UPDATE_KEYMAP_DEFAULT=1` で再生成する。
+  今回 `docs/keymap.ini.default` は編集しない。
+
+今回もビルド・テスト・PNG作成・コミットは実行していない。
+
+#### P2c-2 独立レビュー P2/P3 への対応 (2026-12-03、修正後のビルド・テスト未実行)
+
+利用者から、`5e6d89271` で設計担当の関連840件とスナップショット確認が成功し、
+独立レビューは **ACCEPT WITH CHANGES** (P2/P3 各1件) だったと報告を受けた。
+名前欄の `Response` を明示的に clone してから `labelled_by` を呼ぶ設計担当の修正は保持する。
+以下の修正後については、成功結果・確認レビュー結果をまだ受け取っていない。
+
+- **P2 (受付からの同期 DB 読み出し)**: 外部ツールの `ExternalRequestSnapshots.spread` は、
+  描画済みレイアウトが無ければ通常の見開き構成を解決し、回転キャッシュが未準備なら
+  `RotationDb::get_many` へ到達することをコードで確認した。
+  `materialize_settings_snapshots` へ設定・AI/LUT のメモリ上の捕捉だけを分離し、付箋はこれを使用する。
+  付箋の `prepare_ref_board_material` は `&self` で、全画面は新しい
+  `peek_visible_spread_output_pair` から描画済みの組を優先して取得する。
+  レイアウトが無い場合も既存の読み取り専用 resolver で、現行の navigation / unit token / 回転世代 /
+  完全性の証明を検査するだけとし、ナビ列・見開き・回転を構築しない。
+  連結読みでは表示と同じ静止画ナビ列の token を使う。組が未確定なら
+  「表示の準備ができてから付箋にしてください」と拒否し、単ページへの暗黙の切替はしない。
+  描画済みの単ページと末尾の補助表紙の除外は保ち、コピー・外部ツールの既存 resolver / 捕捉の結果は変えない。
+  mounted context のメモリを読むだけで、新しい viewport 配送・状態 owner・DB 読み出しは追加しない。
+- **P3 (回収項目の順序)**: `draw_board_menu` で引き寄せ・集めるを表示/モード/ボード一覧より前へ移動。
+  引き寄せは画面外ありのとき先頭、集めるは画面外0枚でも表示中の付箋があれば先頭群に常設する。
+  非表示・空ボードの非表示条件と、見るだけの間の利用を保つ (§11.1)。
+
+追加したテスト (すべて `ui_dialogs::ref_board::tests::`、未実行):
+
+- `ref_board_fullscreen_capture_refuses_unprepared_spread_without_database_reads`:
+  実 rotation DB を持ち、描画・見開き・回転キャッシュが無い条件で、拒否文言・送信なし・モニター捕捉なし・
+  回転 DB 読取回数不変を検査。同状態の Grid 受付も DB を読まないことを検査する。
+  その後、従来 resolver は同じ fixture で DB を読んで組を解決できることを確かめ、未準備条件を証明する。
+- `ref_board_fullscreen_capture_uses_prepared_spread_without_database_reads`:
+  単位準備後の LTR/RTL・ページ/縦連結で、回転 DB 読取回数を増やさず見開きの素材を `Place` へ送ることを検査。
+- `ref_board_fullscreen_capture_uses_painted_pair_and_excludes_cover_supplement`:
+  通常の組と異なる描画済みペアを、ナビ/回転キャッシュが無くても優先し、補助表紙は出力へ含めないことを検査。
+- `ref_board_menu_recovery_actions_precede_display_mode_and_boards`:
+  動かせる/見るだけ、画面外あり/0枚で、実 renderer の widget 矩形から項目順を検査。
+
+`cargo fmt` と UI 文字検査は成功。ビルド・テスト・コミット・PNG 作成・htdocs 変更は行っていない。
+
+### 14.5 P2b-0 契約の実装 (2026-12-03、ビルド・テスト・独立レビュー未実施)
+
+第 5 版の `brief-fusen-975-p2b.md` の P2b-0 だけを対象とした実装記録。
+以下は初回実装時点の記録で、その時点では本段のレビュー結果は受け取っていなかった。第 1 回の対応は本節末尾に記す。
+実物の付箋窓・描画デバイス・drop target・
+クリップボードの読み取りは追加していない。Windows の製品経路は `NullItemWindowHost` のまま。
+既存の記録 host と、差し替えた host / ScreenSource / MenuLoop を使う headless の経路を保つ。
+
+| ファイル | 変更 |
+| --- | --- |
+| `src/ref_board/board_state.rs`・新設 `board_input.rs` | reducer の `ShownItem`、意図入力、読み取り専用問い合わせ、capture token、配置保存の継続、表示元の照合、保存と native 適用の分離 |
+| `src/ref_board/geometry.rs`・新設 `window_order.rs` | DPI 換算の辺・角の当たり判定、縦横比を保つリサイズ、切り抜き preview の座標、確定した z 順から insert-after と topmost の付け直し順への対応 |
+| `src/ref_board/board_thread.rs`・`board_driver.rs`・`board_screens.rs`・`service.rs` | 採用時だけの行の受け渡し、外部入力 FIFO と同期 window event の結果、共通のメニュー区間、最終矩形のモニター取得、コピーの予約、表示素材の専用応答経路、受付待ち入力の件数 |
+| `src/ref_board/model.rs`・`store.rs`・`store_worker.rs` | JOIN した画像寸法、追加・複製の完全な行、transaction 内の z 採番と前面化、複製の DPI 換算のずらし、表示専用デコードと worker 内の縮小、固定した画像・view・seq からのコピー |
+| 新設 `src/ref_board/display_materials.rs`・`mod.rs` | 未回収 1 件の表示要求、世代とハッシュの照合、画像単位の失敗、z 順で同じ画像を一度だけ数える純粋な容量判定、共有 `DISPLAY_BUDGET_BYTES` |
+| `src/ui_dialogs/context_menu.rs`・`src/ui_dialogs/ref_board.rs` | 共通 clipboard 世代の予約・照合と書き込み helper を crate 内へ公開、追加時の予算を board 側の同一定数から読む |
+| 新設 `src/ref_board/board_contract_tests.rs`・既存 `board_state_tests.rs` / `board_thread_tests.rs` / `board_driver_tests.rs`・store / worker / geometry 内 tests | 本番 drive / execute を通す契約テストと既存テストの契約変更への追従 |
+| `src/ref_board/prepare_worker.rs`・`placement_pixels_tests.rs` | 既存の本体取り込み要求へ `origin: None` を明記。素材・取消・ACK の経路は維持 |
+
+crate 内の契約:
+
+- `ShownItem::from_row` と `BoardState::shown_items / z_order / origin` が、現在の窓と保存配置を分けて持つ。
+  `ItemRow::image_size` は `items JOIN images` の値で、スキーマは変更していない。
+  現在のモニターも ShownItem に保持し、DPI 変更後の意図入力に古い保存配置の DPI を使わない。
+  別ボードの削除だけでは、表示を続けるボードの ticket を更新しない。
+- `Command::PointerDown / PointerMove / PointerUp / Wheel / Key / Raise / Duplicate / CopyItem / ItemMenu` が native の入口。
+  `ItemKey` は矢印・1〜4・C/V・Delete・Enter/Escape のキーを表し、Ctrl+C と C の違いも reducer が解釈する。
+  メニューの位置は `MenuOwner::Item { item, point }` に含める。旧 `BeginMove / DragTo / CropTo` などは
+  reducer 内の計算の呼び先と既存の状態テスト用に残すが、native が値を計算して渡す入口としては使わない。
+- `CaptureToken` は取得ごとに発行する。`Drag` は取消元 `original` と DPI 変更後の計算基準 `baseline` を分ける。
+  切り抜きは各 `CropDrag` が token を所有する。native にドラッグの基準を所有させる `RebaseDrag` 効果は廃止した。
+- `Driver::dispatch_event` は通常の FIFO、`Driver::window_event` は効果中に同期的に発生した窓の通知用。
+  `ItemWindowHost::execute(effect, driver)` は engine を借用せずに callback を報告できる seam。
+  効果の実行が終わってから結果を一件ずつ reducer と効果実行へ戻し、その後で元の継続・次の外部入力へ進む。
+  メニューだけはこの保留区間の外で `Platform::show_menu` / `MenuLoop` を呼ぶ。
+  Hotkey / Item のどちらも同じ経路で EndMenu・選択・遅延イベント・MenuClosed を扱う。
+- `CollectPlacement { item, kind }` → `ScreenSource::monitor_for` → `SaveCurrentPlacement` が保存の唯一の継続。
+  `PlacementSave::Crop` は最終の窓と確定 view から `SaveCrop` → `UpdateCrop` の一回の書き込みを作る。
+  矢印・ホイール・中クリック・ドラッグ・切り抜き・引き寄せ/集めるをこの順序へ統一した。
+- `SaveTopmost` は store、`ApplyTopmost` は表示中のボードの host だけへ送る。
+  `RemoveItem` と `CloseItem`、`BeginCropPreview / PreviewCrop / EndCropPreview` も分けた。
+  引き寄せ/集めるの窓を変えた後は、常に手前のボードにだけ `ReapplyTopmost` を一回送る。
+- z の入力欄を `NewItem` から除去し、`Request::SetZ` も廃止した。
+  追加・複製・`RaiseItem` の採番は store transaction だけで行う。
+  前面化は毎回 store へ送り、`Raised` の確定値で reducer が更新してから `ApplyZOrder` を出す。
+  host の直前に `ItemWindowHost::order` で reducer の確定した下から上の順を渡す。
+  `window_order::insert_after` の Item は対象の直上の窓である。
+- コピーは reducer の採用直後の adapter で `bump_clipboard_seq` を呼び、`Action::CopyImage` に
+  `{ image_hash, view, seq }` を固定する。実行を待つ間に本体のコピーが来ても古い予約のままである。
+  store worker が範囲・元画像軸の反転・回転を適用し、短い worker から既存の書き込み helper を呼ぶ。
+  `Platform::copy_image` はテストで差し替え、native clipboard に触れずに検査する。
+- Ctrl+V は `CollectClipboard(origin)` の直後、次の外部入力より前に driver が共通の要求 ID と
+  `ScreenSource::cursor_position / cursor_monitor` を取得し、reducer の継続で
+  `ReadClipboard { request, origin, position }` を確定する。本段の host は記録するだけで読み取りはしない。
+  Drop / Paste の `PlaceRequest::origin` は最終受付でも照合する。本体からの入力は None で送り、採用時に宛先と ticket を固定する。
+- `BoardState::cursor_for / accepts_external_input` は状態を変更しない。
+  driver は効果中・借用不可・未処理入力/継続ありの問い合わせには矢印/拒否を返す。
+- `DisplayMaterials` の未回収 slot は `CloseAllItems` でも回収まで残すので、切り替えを繰り返しても RGBA が積み上がらない。
+  `Platform::decode_display` は本番では store へ専用の要求/応答 channel を作り、テストでは応答を保留できる。
+  `Input::Display` / `Response::DisplayImage` は通常の `Engine::reply` の読み取り失敗経路へ流さない。
+  壊れた画像はそのハッシュの Failed、worker 全体の利用不能は従来の停止経路とする。
+  DecodedImage の meta は保存時の寸法のまま、rgba だけが表示上限へ縮む。
+
+設計担当が実行する filter (実装担当は実行していない):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/)'
+```
+
+今回の driver 契約テストだけを先に確認する場合:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::board_thread::driver::contracts::/)'
+```
+
+テストは同期 callback と外部 FIFO の順序、取得ごとの token、同じ切り抜き編集内の繰り返しドラッグ、
+Move/Up と矢印・集約・切り抜き確定時の DPI と保存の一致、連続入力、生成モード・topmost、
+両メニューの再入と選択順、追加・複製行の遅延/再投入/不採用、取り込み元の不一致、
+z の確定順と再読み込み、コピーの予約時点と本体側コピーの優先、表示の未回収上限/世代/失敗/容量を対象とする。
+実窓・GPU・デスクトップ入力・clipboard の読み書きはテストで使わない。
+
+P2b-1 への申し送り:
+
+1. 空 host を native 実装へ置き換える際も、判断は reducer と上記の意図/問い合わせに残す。
+   `CreateWindows / CreateItemWindow` の mode / topmost を生成時から適用し、`CloseItem` で最後の画像参照を解放する。
+2. host が取得した capture token を保持し、自己解放で同期的に届くものを含む `WM_CAPTURECHANGED` を
+   `window_event(CaptureLost { token })` で渡す。効果中の `WM_DPICHANGED` も同じ結果経路を使う。
+   その他の外部入力は `dispatch_event`、GetData のような pump 区間には engine/host の借用を持ち込まない。
+3. host は `order` の確定順と `window_order` を使い、生成・ApplyZOrder では直上を insert-after にし、
+   常に手前の生成時と `ReapplyTopmost` では下から順に一回ずつ付け直す。
+4. `maximum_bitmap_size` に実デバイスの上限、`material` に Loading / Ready / Failed / OverBudget / Released の
+   適用を接続する。素材を自己判断で再要求したり、独自のデコード待ち列を作ったりしない。
+5. `BeginCropPreview / PreviewCrop / EndCropPreview` を描画へ接続する。
+   実物の入力と項目別メニューの一覧は P2b-2、ReadClipboard の読み取りと drop target は P2b-3 の担当。
+   §6.2 の準備 worker への記述変更も P2b-3 で行う。
+
+`Cargo.toml` の feature 追加はない。`cargo fmt` と `git diff --check` は成功。
+ビルド・テスト・製品起動・PNG 作成・コミット・htdocs の変更は行っていない。
+
+#### 独立レビュー第 1 回への対応 (2026-12-03、修正後のビルド・テスト未実施)
+
+設計担当から、初回実装 `2a813e2b0` はビルド成功・関連 533 件成功、別 Codex / xhigh の独立レビューは
+**REJECT (P1 一件・P2 二件)**、三件とも修正方針に合意済みと伝達された。533 件の既存証跡を再利用し、
+今回の修正後のビルド・テストと再レビューは未実施。
+
+- **追加応答の採用**: `Added` は宛先 workspace が現在 Ready なら採用する。外部の Drop/Paste の
+  `Place` 受付に使う origin/ticket の条件を、保存完了後の追加応答へ持ち込まない。
+  Hidden・別 workspace・Loading の応答を採用しない条件は維持する。
+- **preview 開始の順序**: `BeginCropPreview` を開始時の `SetWindow` より先に適用する。
+  同期 DPI 結果の取消が `EndCropPreview` を出した後に、古い開始効果が残らない順序にした。
+- **切り抜き中の DPI 取消**: 新設 `geometry::cancel_crop_for_dpi` が元の crop の位置を
+  推奨 preview 矩形内で求め、編集前倍率 × 新旧 DPI 比と元の view を `window_geometry` に渡す。
+  一時縮小した preview の倍率・縦横比を通常窓へ流用せず、保存列も変更しない。
+
+変更ファイルは `board_state.rs`・`geometry.rs`・`board_contract_tests.rs`・`prepare_worker.rs`・`service.rs` と本節。
+準備 renderer の差し替えには既存 `PrepareWorker::start_with` の ref_board 内公開と、
+テスト限定の `replace_prepare_worker_for_test` を使う。描画状態を記録する fake host と合わせ、次の三件は
+本番 `Driver::drive/execute` を通る (実窓・PNG・native clipboard は使わない):
+
+- `prepared_add_creates_its_window_after_a_b_a_has_finished_loading`: 準備 worker を止めて Ready の A→B→A を完了し、解放後の追加行・窓・adapter の解放を確認。
+- `synchronous_dpi_during_crop_start_leaves_host_and_reducer_in_normal_display`: 開始時の SetWindow に DPI を注入し、reducer が Idle、host が通常表示で終わることを確認。
+- `crop_dpi_cancel_restores_original_aspect_and_scale_at_the_suggested_crop_position`: 元画像と縦横比が異なる crop、一時縮小した preview、0/90 度回転で、取消後の矩形・倍率・位置と保存値の不変を確認。
+
+設計担当の追加・影響範囲の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/prepared_add_creates_its_window_after_a_b_a_has_finished_loading/) | test(/synchronous_dpi_during_crop_start/) | test(/crop_dpi_cancel_restores_original_aspect/) | test(/dpi_rebases_move_resize_and_commits_new_monitor/)'
+```
+
+実装担当の検証コマンドは `cargo fmt` のみ。ビルド・テスト・コミットは行わない。
+
+#### 独立レビュー第 2 回への対応 (2026-12-03、修正後のビルド・テスト未実施)
+
+設計担当から、第 1 回修正 `6685aa934` の関連 536 件成功と、独立レビュー第 2 回の
+**REJECT (P2 一件)**、修正方針への合意を受け取った。536 件の既存証跡を再利用し、今回の修正後の検証・再レビューは未実施。
+
+- `board_state.rs`: DPI による切り抜き取消は Idle への遷移・preview 終了・capture 解放だけを行い、
+  計算済みの最終矩形を一回適用する。旧位置への SetWindow を出さず、旧→新モニターの再往復による DPI 通知と再拡縮を防ぐ。
+  Esc / `CancelGesture` および他の通常取消の元矩形への復元は変更しない。
+- `board_contract_tests.rs`: fake host が各 cross-monitor SetWindow で PMv2 相当の線形拡縮した DPI 通知を返すようにし、
+  本番 driver の最初のモニター移動から全ての同期結果を処理するテストを追加。通知が最初の一回だけで、
+  preview 終了後は capture 解放と最終矩形一回のみ、倍率 1.5 のまま・保存値不変であることを検査する。
+  Esc と通常取消が元矩形を復元する本番 driver テストも追加し、`board_state_tests.rs` の DPI 取消の効果列を更新した。
+
+設計担当の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/dpi_crop_cancel_applies_only_final_window_with_chained_monitor_notifications/) | test(/normal_crop_cancels_still_restore_original_window/) | test(/dpi_rebases_move_resize_and_commits_new_monitor/) | test(/synchronous_dpi_during_crop_start/) | test(/crop_dpi_cancel_restores_original_aspect/)'
+```
+
+実装担当の検証コマンドは `cargo fmt` のみ。ビルド・テスト・コミットは行わない。
+
+### 14.6 P2b-1 付箋の窓と描画 (2026-12-03、ビルド・テスト・独立レビュー未実施)
+
+設計担当から P2b-0 (`2a813e2b0`・`6685aa934`・`50991bfed`) の独立レビュー第 3 回 ACCEPT を受領した。
+その契約上に P2b-1 だけを実装した記録であり、以下の変更のビルド・テスト・独立レビュー・実機確認は未実施。
+P2b-2 のマウス/キー/項目別メニュー、P2b-3 の drop target/clipboard 読み取りは追加していない。
+
+| ファイル | 変更と crate 内 API |
+| --- | --- |
+| 新設 `src/ref_board/item_window.rs` | `WindowModel` が採用済み行・確定 order・適用する view/preview/素材状態を保持し、Effect → `WindowOp` の列に翻訳する記録層。入力受付・Gesture・z 採番の判断を持たない |
+| 新設 `src/ref_board/item_host.rs` | `board_thread::native::item_host::NativeItemHost`。owner なしの HWND と描画面を所有し、WindowOp を実行。`current_windows` は適用済みの物理整数矩形・倍率を確定 z 順で返す |
+| 新設 `src/ref_board/item_render.rs`・`render_plan.rs` | `Device / ItemSurface / RenderScene` と純粋な `render_plan`。D3D11→DXGI→D2D/DComp、ハッシュ共有ビットマップ、DWrite、crop/反転/回転/倍率/不透明度と preview の座標・枠外の暗幕 |
+| 新設 `src/ref_board/notices.rs`・`notice_native.rs` | 文言と `plan` による振り分け、単一の `NoticeWindow`。共通 Warning/Text 方式のタイマー・最新通知への置換・非アクティブの GDI 描画 (固定 8 秒は §14.12 で廃止) |
+| `src/ref_board/board_native.rs`・`board_screens.rs` | Windows 経路を空 host から NativeItemHost に接続、NativePlatform が通知窓を所有。Win32 失敗ログにエラーコードを含める |
+| `src/ref_board/board_state.rs`・`board_driver.rs`・`board_thread.rs` | host の失敗 receipt → reducer、描画再生成の close/load 境界、通知 Action の配送と位置取得。`ItemWindowHost::take_failure`、Platform の `notice` seam |
+| `src/ref_board/service.rs`・`src/ui_dialogs/ref_board.rs` | App が毎 poll で可視状態の AtomicBool を一回更新。`RefBoardNotification::app_message / message` を共用し、App と board の各受け口へ一回ずつ通知を送る |
+| `src/ref_board/mod.rs`・`Cargo.toml` | モジュール接続、Windows feature `Win32_Graphics_DirectWrite` のみ追加 (crate/version・配布 DLL の追加なし) |
+| `board_contract_tests.rs`・`board_driver_tests.rs`・`board_thread_tests.rs`・新設層内 tests | 効果列・素材の最終参照・生成時 style・確定 z 順・描画変換・通知・描画再生成と既存 headless 経路の追従 |
+
+窓と描画の契約:
+
+- 全 HWND を非表示で生成してから表示/位置付けするため、insert-after が参照する「直上」の窓は生成済みである。
+  通常のボードでは確定順の直上 HWND、最上位は HWND_TOP。常に手前では、生成時から WS_EX_TOPMOST を付け、
+  表示後に確定順の下から各 HWND へ HWND_TOPMOST を一回ずつ適用する。
+  `ApplyZOrder` は §14.5 の `window_order::insert_after`、`ReapplyTopmost` は同じ下から上の順を使う。
+- `WindowStyle` は TOOLWINDOW / NOREDIRECTIONBITMAP と生成時の mode/topmost を明示する。
+  ViewOnly は LAYERED / TRANSPARENT / NOACTIVATE と全体 alpha=255 を適用し、Movable への復帰で外す。
+  style 変更は FRAMECHANGED、全位置変更は NOACTIVATE。位置だけの変更は NOZORDER。
+- WndProc は HWND ごとの安定した Box と Weak<Driver> だけを持つ。`WM_DPICHANGED` と capture token の
+  `WM_CAPTURECHANGED` は `Driver::window_event` へ報告し、host/engine を再入借用しない。
+  `WM_SETCURSOR` は本段では矢印。DComp の保持面を使うので WM_PAINT は検証のみで描画 host を再入しない。
+  callback panic は既存 fail/終了経路へ渡す。DestroyWindow 前に userdata を切り離して寿命を保護する。
+- デバイスは最初の実付箋生成で一度だけ作り、最後の付箋を閉じても保持する。CloseAll は窓・素材を解放する。
+  窓の寸法自体は既存 geometry の結果を使う。surface は client 寸法をデバイス上限内へ一様に縮小し、
+  描画の縮小と DComp visual の逆拡大で元の窓を満たす (端数は surface の確保だけ外側へ丸める)。
+  ビットマップはハッシュに一個、worker で縮小した RGBA を消費して BGRA premultiplied に変換し、upload 後は CPU 画素を保持しない。
+- 補間は D2D の `HIGH_QUALITY_CUBIC`。物理 96 DPI / pixel unit で描画し、全体 opacity は DComp の effect group に一回適用する。
+  正規化 crop と source 軸の反転→時計回り回転を使うため、worker 縮小後も同じ範囲になる。
+  preview は全体画像・四辺の暗幕・1px 枠。Loading は薄い灰色、Failed/OverBudget は共有の placeholder 文言を
+  DirectWrite (Yu Gothic、グレースケール) で出す。
+- デコードの発行は既存 DisplayMaterials だけが行う。実デバイスの最大ビットマップ寸法と 8192 の小さい方を
+  worker 要求に使い、未回収一件・表示世代・同一画像一回の予算判定を保つ。
+  `CloseItem` の最後の参照で GPU 素材も解放し、後の Released 応答は二重に所有しない。
+- 描画失敗の判断は reducer の `RenderRecovery` に集約した。最初の device lost は既存の `begin_show` 境界で
+  CloseAll → ResetRenderer → LoadBoard と進み、保存状態を切り替えず一回だけ再生成する。
+  それも失敗した場合、または通常の作成/適用失敗はログと通知を出し、そのセッションの描画だけを停止する。
+  store と管理は停止しない。以後の表示切り替えで再生成を繰り返さない。
+
+通知の契約:
+
+- `service::notify` は App 通知と `Input::Notice` へ各一回送り、Engine は `Action::Notice` へ渡すだけで再通知しない。
+  メイン可視 AtomicBool は App だけが書き、board が読み取る。§14.12 で通知時間の設定値の配送も追加した。
+- Offscreen はカーソルのモニター、ViewOnly は表示中の付箋の近く (無ければカーソルのモニター) へ常に通知する。
+  修正2 (§14.11) で通常通知は操作元による振り分けに変更した。MainWindow / Background だけ可視状態による toast / board の切り替えを使い、
+  Board の操作はメインが奥に隠れていても必ず board 窓へ出す。App はログを残し、board に出す通知を toast にも出すことはしない。
+  メニュー/直接キーの案内には board の成功した登録だけを使い、無効/登録失敗時はツール・トレイ・環境設定を案内する。
+- 通知 HWND は TOOLWINDOW / NOACTIVATE / TOPMOST / LAYERED、全体 alpha=255、SW_SHOWNOACTIVATE。
+  TRANSPARENT は §14.12 で外した。窓が受けた左/右/中/X の DOWN は記録、UP は消去。DefWindowProc へ流さない (X は TRUE)。
+  第 5 回で通知の hook を完全に撤去し、入力を一切捨てない。capture も使わず、前面・フォーカスを変えない。
+  新通知は本文と共通 Warning/Text 方式の期限を置き換え、ボタン記録は維持する。消去時は記録を空にする。
+  古い queued WM_TIMER や期限前の WM_TIMER は残り時間で再設定し、期限後も記録したボタンが押されていれば 100ms 後に見直す。
+  見えている間は全付箋より上を保ち、付箋の WM_WINDOWPOSCHANGED (SWP_NOZORDER 無し) だけをきっかけに置き直す (§5.3 / §14.12)。
+
+設計担当の実行用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/)'
+```
+
+最初の絞り込みには `test(/ref_board::item_window::tests::/)`、`test(/ref_board::render_plan::tests::/)`、
+`test(/ref_board::item_render::tests::/)`、`test(/ref_board::notices::tests::/)`、
+`test(/rendering_loss_reloads_once/)`、`test(/non_device_loss_render_failure/)`、
+`test(/notice_transport_publishes_once/)` を使える。これらは native 窓・実デバイス・desktop 入力を使わない。
+UI 文言を追加したため、設計担当側で `python scripts/check_ui_glyphs.py` も実行する。
+
+P2b-2 への申し送りと実機だけで確認する項目:
+
+1. item WndProc の DPI/capture/cursor と Weak<Driver> を使い、マウス・キーは意図で `dispatch_event` へ渡す。
+   ItemWindowHost を callback から借用しない。ダブルクリック用 CS_DBLCLKS と固定キーの記録は P2b-2 で追加する。
+2. 項目別メニューも既存 Platform/MenuLoop と MessageFilter を使う。ReadClipboard/drop target は P2b-3 のまま。
+3. 実機では初回復元 ViewOnly の click-through、Movable 復帰、透明な穴の入力、生成/再表示で前面を奪わないこと、
+   通常/常に手前の z 順と引き寄せ後の付け直し、混在 DPI の同期通知/最終矩形、DComp の surface 更新、
+   画像の向き/alpha/crop/拡大時の補間、preview、DirectWrite の表示と読みやすさを確認する。
+4. GDI 通知の非アクティブ・通知内での解放による消去と通知外解放の既知の制限 (§14.12 案 B')・DPI/作業領域内の位置・置換/消去・登録失敗時の案内、
+   メイン/トレイ状態での通知先、実デバイス上限/大きい窓と VRAM、デバイス喪失時の再生成は未確認。
+
+`cargo fmt` は成功。この単位ではビルド・テスト・UI 文字検査・実機起動・検証バイナリ作成・PNG 作成・コミット・htdocs の変更を行っていない。
+検証バイナリと実機確認は設計担当のビルド・テスト後の担当である。
+
+#### 独立レビュー第1回への対応 (2026-12-03、修正後のビルド・テスト未実施)
+
+設計担当から、P2b-1 のコミット済み実装は関連 552 件成功、独立レビューは **ACCEPT WITH CHANGES (P2 三件)**、
+三件とも修正方針に合意済みと伝達された。552 件は修正前の証跡であり、今回差分のテスト・再レビュー・実機確認は未実施。
+
+- `render_plan.rs`・`item_render.rs`: `SurfacePlan` で窓 geometry と surface の解像度を分離した。
+  初回生成と resize の両方でデバイス上限へ一様に縮小し、D2D の描画縮小と DComp visual の逆拡大を組み合わせる。
+  crop/回転/反転/preview/文字にも同じ倍率を適用し、通常の拡大で surface 上限を超えて描画停止しない。
+  小さい fake 上限を使う記録テストで上限を跨ぐ拡大・縮小と描画/visual の対応を検査する。
+- `notices.rs`・`notice_native.rs`: 通知の生成スタイルに LAYERED を追加し、
+  `SetLayeredWindowAttributes(255, LWA_ALPHA)` と TRANSPARENT を適用する。`HTTRANSPARENT` への依存を撤去した。
+  純粋な生成契約のテストを追加。別プロセスへクリックが届くことは上記の実機項目で確認する。
+- `board_driver.rs`・`board_thread.rs`・`board_state.rs`: `Action::RefreshItemMonitors(origin)` の継続から、
+  host の現在矩形を `ScreenSource::monitor_for` で照会し、`Event::MonitorsResolved` を効果結果として返す。
+  CreateWindows / CreateItemWindow の同期イベントとそれに伴う効果の後、および WM_DISPLAYCHANGE で実行する。
+  reducer は現在の origin に一致する結果だけを採用し、ShownItem の runtime monitor だけを更新する。
+  保存配置・復元倍率・窓矩形は更新しない。`board_contract_tests.rs` は保存 DPI と現在 DPI が異なる復元、
+  同一 DPI の作業領域変更と crop、生成時の同期 DPI 結果の後の照会、個別追加の各窓を本番 Driver::drive/execute で検査する。
+  `board_thread_tests.rs` は Action の追加に追従した。
+
+今回の Cargo feature 追加はない。P2b-2 は新しい入力の前に完了するこの継続と runtime monitor を使い、
+保存モニター情報を現在の DPI/作業領域として使わない。実機では上限を超える大きい窓の描画・preview・文字・VRAM と、
+表示構成変更後の crop と混在 DPI、別プロセスへの通知のクリック透過を確認する。
+
+設計担当の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::render_plan::tests::/) | test(/bounded_surface_transform/) | test(/notice_style_is_layered/) | test(/restored_item_uses_current_monitor/) | test(/display_change_updates_runtime_work_area/) | test(/creation_monitor_query_follows/) | test(/created_item_refreshes_runtime_monitors/)'
+```
+
+`cargo fmt` は成功。今回差分のビルド・テスト・コミットは行っていない。
+
+#### 独立レビュー第2回への対応 (2026-12-03、修正後のビルド・テスト未実施)
+
+設計担当から、第1回修正 `2acf8c6b8` の関連 560 件成功と、独立レビュー第2回の
+**ACCEPT WITH CHANGES (P2 二件)**、提案どおりの修正への合意を受け取った。
+560 件は修正前の証跡であり、今回差分のテスト・再レビュー・実機確認は未実施。
+
+- `render_plan.rs`・`item_render.rs`: `SurfacePlan::begin_draw` の操作列を実描画と記録層で共用する。
+  identity 変換で atlas offset を加えた整数の確保矩形を clip → 全域を透明 Clear → clip 解除、
+  その後に縮小 client の変換と clip を適用する。端数寸法・非ゼロ offset の記録テストは
+  実行順に clip を target 座標へ固定し、Clear が端数余白を含む確保全域に及ぶことを検査する。
+- `board_state.rs`・`board_driver.rs`: 通常取消の復元 SetWindow (および自己 capture 解放) の後に
+  `Effect::CollectItemMonitors(origin)` を発行する。CaptureLost による移動/拡大縮小の復元後も同じ継続を通す。
+  driver は同期結果の処理後に現在矩形を再照会し、既存 MonitorsResolved で runtime monitor だけを更新する。
+  配置・倍率の保存は行わない。`board_state_tests.rs`・`board_thread_tests.rs` は効果の追加に追従した。
+- `board_contract_tests.rs`: 本番 Driver::drive/execute で、同一 DPI の作業領域変更後の
+  移動/拡大縮小の CancelGesture と CaptureLost、切り抜きの Key(Escape) を検査する。
+  復元後の矩形による再照会・runtime monitor・保存行の不変・次の切り抜きの作業領域を確認する。
+  現行契約で Key(Escape) は切り抜き用なので、移動/拡大縮小は既存 CancelGesture の入口を使用し、入力仕様を拡張していない。
+
+設計担当の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/surface_setup_clears_integer_allocation/) | test(/cancel_gesture_requeries_current_monitor/) | test(/capture_lost_requeries_current_monitor/) | test(/escape_crop_cancel_requeries_current_monitor/) | test(/ref_board::board_state::tests::/) | test(/ref_board::board_thread::tests::/)'
+```
+
+Cargo feature 追加はない。実機での端の描画・クリック透過は引き続き未確認。
+`cargo fmt` は成功。今回差分のビルド・テスト・コミットは行っていない。
+
+### 14.7 P2b-2 動かせる状態の入力・切り抜き・項目メニュー (2026-12-03、ビルド・テスト・独立レビュー未実施)
+
+設計担当から P2b-1 最終 `88e7a6b51` の独立レビュー第3回 ACCEPT と関連 564 件成功を受領した。
+以下はその上の P2b-2 差分であり、修正後のビルド・テスト・独立レビュー・実機確認は未実施。
+P2b-3 の Ctrl+V / drop target / clipboard 読み取りは接続していない。
+
+#### 契約の追加 (設計担当の追加決定)
+
+当初、項目メニューの「切り抜きを戻す」と不透明度指定に対応する意図が無く、SetView にメニュー生成時の
+view を載せると遅延した回転などを上書きするため停止・報告した。設計担当の追加指示を受け、次を reducer に追加した。
+
+- `Command::ResetCrop(item)`・`SetOpacity { item, opacity }`: 採用時の最新 ShownItem.view から対象の値だけを変え、
+  既存 SetView と同じ can_edit / ChangesStopped の境界で扱う。不透明度は ApplyView / SaveView を出す。
+  ResetCrop は当初左上を固定して配置列を保存しなかったが、修正 1 (§14.10) で見えていた範囲の画面位置と倍率を保つ形へ変更した。
+  SetWindow / ApplyView の後、CollectPlacement(Crop) で最新の crop と位置を一緒に保存する。
+- 全項目を採用時の意図にする指示に合わせ、`ToggleItemTopmost(item)` も追加した。
+  最新の表示項目が属する現在のボードとその topmost から切り替える。メニューに反転済み bool を保持しない。
+  回転/反転は Key の意図、複製/コピー/外すは既存の意図、見るだけ/隠すは明示 SetMode(ViewOnly) / Hide、
+  ボードの選択は Switch(id)。チェック状態・無効表示だけをメニュー生成時に求め、view/倍率/反転後の値を予約しない。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| 新設 `src/ref_board/item_input.rs`・`mod.rs` | `InputState::commands(Message)` の純粋なメッセージ→意図変換。signed 座標、固定 VK、Ctrl 有無別のホイール端数を HWND ごとに保持。左押下は PointerDown だけを送り、前面化は reducer が決める (下記レビュー対応) |
+| `src/ref_board/item_host.rs` | CS_DBLCLKS、client→screen 座標、マウス/キー/右クリックの配送、cursor_for → 標準カーソル。callback 用値は dispatch 前にコピーし、閉窓後の WindowData に触れない。capture token 経路を維持 |
+| `src/ref_board/board_state.rs`・新設 `board_item_menu.rs` | 上記の追加意図、純粋な `BoardState::item_menu_entries`。不透明度とボード一覧は submenu、編集中/見るだけ/変更停止の表示条件と各選択の対応 |
+| `src/ref_board/hotkey_runtime.rs` | `MenuAction` が Command / Disabled / Submenu / Separator を分ける。menu_command は選択可能な leaf を再帰的に検索。ホットキーメニューの既存 id は維持 |
+| `src/ref_board/board_driver.rs`・`board_native.rs` | MenuOwner に応じて一覧と位置を選び、同じ DriverMenu → NativeMenu → TrackPopupMenu + MenuMessageFilter を使う。Driver::menu_owner は値の写しだけを返し、engine/host の借用を modal loop へ持ち込まない。submenu の寿命は成功時だけ親 HMENU へ移譲 |
+| `src/ref_board/render_plan.rs`・`item_render.rs` | `RenderPlan::crop_overlay(dpi, grips)` → CropOverlayOp を実描画と記録テストで共用。暗幕・二色の枠・辺/角8つのつまみ。OSのサイズ変更枠＋余白のhit領域の内側へ描き、小範囲では縮小 (§14.22で固定6 logical pxを置換)。RenderScene.dpi は GetDpiForWindow から渡す |
+| `src/ref_board/store_worker.rs` | 既存 CopyItem の decode→source crop→source 軸の反転→時計回り回転→予約 seq の writer を継続使用。private な clipboard sink 注入で同じ actor を検査。opacity は画素へ適用しない |
+| `board_state_tests.rs`・`board_contract_tests.rs`・各層内 tests | 新意図の採用時 merge/gate/配置不変、項目メニューの再入と deferred rotation 後の ResetCrop/SetOpacity、最新 topmost/copy、入力変換、描画操作列、実 worker の画素と seq |
+| `docs/keymap-spec.md` | 「固定入力 / KeyAction 対象外の整理」に付箋内の固定入力と専用 HWND / Gesture 所有の理由を追記 |
+
+コピーの OS 書き込みは既存の共有 helper を再利用し、予約 seq を新しく取り直さない。
+worker の画素テストは crop/全回転×全反転/4 opacity の64要求を RGBA 全成分で比較し、writer の受領 seq も確認する。
+最終 OS 形式は従来の24-bit CF_DIB のままなので、ここでの alpha の検査は writer に渡す RGBA に対するもの。
+枠の位置は geometry::transformed_bounds の正規化結果を共有し、反射時の極小 crop の寸法を失わないようにした。
+描画面の上限制御・整数の確保全域の先行 Clear・visual の逆拡大は §14.6 のままである。
+
+設計担当の実行用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::item_input::tests::/) | test(/ref_board::board_state::item_menu::tests::/) | test(/reset_crop_and_set_opacity/) | test(/item_menu_/) | test(/crop_overlay_/) | test(/ref_board::store_worker::tests::copy_/) | test(/display_and_copy_are_read_only_when_changes_have_stopped/)'
+```
+
+関連全体は引き続き `test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/)`。
+本番 driver の項目メニューテストは実窓・native clipboard を使わず、MenuLoop / ScreenSource / recording host を差し替える。
+既存の両 menu owner 再入テストは、項目側の「隠す」を明示 Hide とするため、先行 Hide 後にも隠れたままであることへ更新した。
+
+P2b-3 への申し送り:
+
+1. item_input は VK_V を配送しない。Ctrl+V を接続する際は既存 Key(V) → CollectClipboard(origin) の継続へ渡し、
+   native 側で受付や宛先を判断しない。clipboard の読み取り・OLE drop は本段に追加していない。
+2. WindowData の Weak<Driver> / capture token と、effect result の先行処理を維持する。追加のメニュー loop を作らない。
+3. コピーは固定した hash/view/seq を worker へ送る既存経路を使い、貼り付けの追加で新しいコピー世代を発行しない。
+
+実機だけで確認する項目 (未実施):
+
+- 左押下の前面化と確定 z、透明部分の入力、辺/角の標準カーソル、ドラッグ・capture 喪失と混在 DPI の同期通知/最終配置。
+- ホイール/高解像度ホイール・Ctrl 不透明度、中クリック、固定キー、見るだけへの往復、Ctrl+V がまだ動作しないこと。
+- 切り抜きの暗幕・枠・つまみの視認性と hit の対応、Enter/ダブルクリック/Esc、作業領域への一時縮小、DPI 取消、surface 上限超過時の描画。
+- 項目メニューの表示位置・submenu・disabled/checked、ホットキーで EndMenu、Esc/外側クリック/Alt+Tab 後の前面復帰と背後へのクリック。
+- コピーの実 clipboard 書き込みと他アプリでの貼り付け、メイン側の新しいコピーとの競合 (新しい予約が勝つこと)。
+
+Cargo feature の追加はない。`cargo fmt` は成功。利用可能な Python で `python scripts/check_ui_glyphs.py` を実行し、
+`ok: no dangerous glyphs found in UI strings.` (exit 0) を確認した。
+ビルド・テスト・製品起動・検証バイナリ作成・PNG 作成・コミット・htdocs の編集は行っていない。
+
+#### 独立レビューへの対応: 左押下の Raise 重複 (2026-12-03、修正後のビルド・テスト未実施)
+
+設計担当から `4d01d49ae` の独立レビュー **ACCEPT WITH CHANGES (P3 一件)** と、native / reducer の
+二重 Raise の指摘を受領した。今回差分のビルド・テスト・再レビューは未実施。
+削除前の経路を確認した結果は次のとおり (件数は今回修正後の RaiseItem、以前は通常の hit 内だけ二重だった)。
+
+| 左押下の状態・経路 | RaiseItem | 受付点 |
+| --- | --- | --- |
+| Ready / Movable / Writable / Idle の通常押下・辺/角・通常ダブルクリック | 1 | Gesture の開始前 |
+| 同じ状態で hit Outside / 非有限座標による早期 return | 1 | 旧 native Raise は point を検査しなかったため、hit 検査の前に採用する |
+| Moving / Resizing 中の再押下 | 0 | 既存 can_edit により拒否 |
+| Cropping の枠内・辺/角・新しい範囲・editor 外・別項目・既に枠を drag 中 | 0 | 旧 native Raise も can_edit により拒否されていた |
+| Cropping のダブルクリック確定・早期 return | 0 | 編集の確定後に新たな Raise を出さない |
+| ChangesStopped / ViewOnly / Hidden / Loading / Stopped / 描画停止 / 存在しない項目 | 0 | 共通の受付と既存 Raise の条件を維持 |
+| menu-open / closing | 即時 0、再生時に上記条件で判定 | 遅延させた PointerDown の採用時に一回だけ判断 |
+
+「前面化する押下を変えない」に従い、Cropping 中の従来 0 件を 1 件へ増やしていない。
+`item_input.rs` は左押下/左ダブルクリックを PointerDown 一件だけに変更し、変換テストの二重配送の期待を修正した。
+`board_input.rs` はその左押下の入口 (全早期 return より前) に既存 Command::Raise の採用を集約し、
+通常 hit 後の二度目の呼び出しを削除した。中クリックの前面化を増やさず、Raise 自体の条件も変更しない。
+
+`board_state_tests.rs` は上記の通常・Outside・double click・gesture・停止・menu 再生の分岐を検査する。
+`board_contract_tests.rs` は入力変換 → 本番 Driver::drive/execute → 実 store worker を通し、
+通常/辺/Outside と両メッセージで Request::RaiseItem が一件、ApplyZOrder も一件であることを確認するテストを追加した。
+Cropping の枠・つまみ・新規範囲・editor 外・確定、移動/拡大縮小中、ChangesStopped、menu 再生も検査する。
+`store_worker.rs` にテスト限定の `start_at_observing_requests` を追加し、worker が実際に受け取る Request を数える。
+通常経路の observer は no-op であり、store の採番や受付・host の動作は変更していない。
+
+設計担当の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/pointer_messages_preserve_points_and_leave_raising/) | test(/left_press_raise_/) | test(/translated_.*left_press/)'
+```
+
+`cargo fmt` は成功。今回差分のビルド・テスト・コミットは行っていない。
+
+設計担当の追記 (2026-12-04): この修正は `41b418511` でコミット。関連 filter (ref_board・ui_dialogs::ref_board・
+context_menu・clipboard・keymap) で 804 件成功。独立レビュー第 2 回は **ACCEPT** (追加の指摘なし。Cropping 中 0 件・
+拒否条件・中クリック・メニュー中の再判定が維持されていることを確認)。実機での確認は未実施。
+
+### 14.8 P2b-3 ドロップと貼り付け (2026-12-04、ビルド・テスト・実機確認未実施)
+
+P2b-2 (`4d01d49ae`・`41b418511`、完了記録 `935253186`) の上に実装した。
+以下の差分は実装担当によるビルド・テスト・実機確認を行っていない。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| 新設 `src/ref_board/item_drop.rs`・`item_host.rs` | 各 HWND の `Registration` が RegisterDragDrop / RevokeDragDrop を所有。STA / 非 agile IDropTarget は Weak<Driver> と drag 中の形式の有無だけを持つ。HWND userdata の破棄より先に revoke |
+| 新設 `src/ref_board/drop_input.rs`・`mod.rs` | 純粋な accepts_copy、accepts_file (path / directory / image support の事実)、staggered_point。COPY の送り手マスク・CF_HDROP・reducer の origin 問い合わせが揃ったときだけ COPY |
+| `src/ref_board/prepare_worker.rs` | `PlacementMaterial::{Edited(EditedPlacementMaterial), File(PathBuf), Clipboard(Weak<RawClipboardData>)}` (レビュー対応で clipboard の資源所有を PreparationControl に移した)。file / clipboard constructor、source_label、同じ素材 dispatch の FileDecoder 差し替え seam。通常画像は image_decode::decode と向き補正、RAW は worker の RawDecodeContext、clipboard は共有 RGBA helper |
+| `src/ref_board/service.rs`・`board_thread.rs` | lazy な worker 起動を共用し、同じ FIFO に inspect_drop を送る。型付き InspectDrop job が属性/対応形式の検査結果だけを DropPathsReady として board へ返す。実画像の Prepare job の取消・ACK は従来どおり |
+| `src/ref_board/board_driver.rs`・`board_native.rs` | place_drop_paths、monitor_at、Platform::read_clipboard seam。GetData/clipboard の pump 前に捕捉した origin を最後まで保ち、外部入力の FIFO で素材付き Place を送り、reducer の最終照合を通す。NativePlatform は一回読み取りだけを呼ぶ |
+| `src/ref_board/geometry.rs`・`board_thread.rs::prepared` | clamp_initial_placement が保存後の寸法・view・倍率で窓全体を求め、ずらし後の原点を work area に収める。永続化/ HWND の整数丸めに余白を取り、必要な場合だけ一様に縮小。サイズの正本は window_geometry |
+| `src/clipboard_capture/data.rs` | decode_image_rgba を共有。既存 decode_image wrapper は元 PNG / content hash / origin と DIB からの PNG 符号化を維持。PNG > DIBV5 > DIB、上限、優先形式の失敗時に fallback しない規則は同じ |
+| `src/clipboard_capture/native.rs`・`mod.rs` | read_image_once は一回の OpenClipboard と有界のバイト列コピーだけ。共有 read_clipboard / copy_image_formats / observation_raw を用い、board で read_manual / STA の再初期化 / sleep / retry を使わない。既存 read_manual の STA・再試行と自動監視の除外は維持 |
+| `src/ref_board/item_input.rs`・`docs/keymap-spec.md` | Ctrl+V → Key(V) を接続し、固定入力の記録を更新。Ctrl なしの V・IME のキーは処理しない |
+| `src/ref_board/notices.rs` | DropFilesSkipped の文言を一元化。混在 drop の非対応項目を一回だけ通知し、App/board への振り分けは既存の規則を使う |
+| `src/external_tool.rs`・`placement_pixels_tests.rs`・`board_driver_tests.rs`・`src/ui_dialogs/ref_board_tests.rs` | 一覧/全画面の既存の5フィールドを Edited の中へそのまま移す。編集合成・ページ/RAW設定・元の pixel 比較は変更しない |
+| `board_contract_tests.rs`・`board_thread_tests.rs`・各層内 tests | 実素材と本番 driver、共有 decode/read、属性検査、cancel/FIFO/ACK、stagger/fit の検査と既存 harness の追従 |
+
+実装時の判断:
+
+- CF_HDROP にはパスしかなく、フォルダ名が画像の拡張子を持つ場合も除外する必要がある。
+  また既存の対応拡張子判定は Susie の初期化を待つ場合がある。board で filesystem / plugin 待ちをせず、
+  既存準備 worker の同じ FIFO に InspectDrop を置いた。別の検査スレッド群や I/O 待ち状態を native に追加しない。
+  検査結果の accepted paths だけに連番を付けて Place を送り、skipped は batch ごとに一回通知する。
+  callback は取消 token の with_current 内で queue へ送るだけとし、cancel と配送の順を確定する。
+- Drop の入口で origin と monitor を捕捉し、GetData の前後に engine/host を借用しない。
+  IDataObject / STGMEDIUM は board 内で解放する。画像ファイル名だけが worker へ渡る。
+  処理中の Switch / Hide / crop / mode / ChangesStopped は既存の最終 Place 受付が判定し、origin を取り直さない。
+- clipboard の明示読み取りは既存 Manual(Image) と同じ分類を使う (CF_HDROP/files が画像より優先)。
+  画像のない場合はその場で通知する。自動監視の除外・手動と自動の差・画像形式の優先順は変更していない。
+  PNG/DIB の復号とファイルの復号は worker だけで行い、read が pump した入力を素材の Place より先に処理する。
+- 各ファイルの初期位置は20 logical pxずつずらし、その後に clamp する。右下で複数の原点が同じになる場合も、
+  受付時の work area から窓がはみ出さない条件を優先する。通常の initial_placement の倍率は保つ。
+
+設計担当の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::drop_input::tests::/) | test(/ref_board::prepare_worker::tests::/) | test(/paste_/) | test(/drop_batch_real_/) | test(/drop_get_data_switch_/) | test(/incoming_staggered_window_/) | test(/clipboard_capture::data::tests::/) | test(/clipboard_capture::native::tests::/) | test(/ref_board::placement_pixels_tests::/) | test(/ui_dialogs::ref_board::tests::/)'
+```
+
+関連全体は `test(/ref_board::/) | test(/clipboard_capture::/) | test(/ui_dialogs::ref_board::tests::/)`。
+実 driver テストは in-memory DIB と一時 BMP ファイルを用い、実 clipboard / OLE の実窓には触れない。
+GetData 相当の切り替えと clipboard effect 内の再入、A→B→A の古い ticket、実 File/Clipboard 素材、
+accepted file 順・除外通知一回・右下の保存矩形、復号前の gates、OpenClipboard/no-image の一回通知を検査する。
+
+実機でのみ確認する項目:
+
+- Explorer の複数画像/RAW、混在するフォルダ (画像拡張子を持つ名前を含む)・ZIP/PDF/動画/非対応ファイル、notice 一回。
+- MOVE/LINK のみを許す送り手、URL drag の拒否、見るだけで下のアプリへ届くこと、作成/破棄時の登録と revoke。
+- GetData が遅延する送り手での切り替え/非表示と最終受付、負座標・混在 DPI・右下でのずらしと収まり。
+- 他アプリの PNG / DIBV5 / DIB の Ctrl+V、clipboard 競合時に retry しないこと、crop/見るだけ/変更停止中の拒否。
+- 既存 clipboard 取り込みの監視除外・保存・参照元、画像の向き/alpha、既存の一覧/全画面からの編集合成の維持。
+
+Cargo.toml の feature 追加はない。`cargo fmt` は成功。
+利用可能な Python で `python scripts/check_ui_glyphs.py` を実行し、`ok: no dangerous glyphs found in UI strings.` (exit 0) を確認した。
+ビルド・テスト・製品起動・検証バイナリ作成・PNG ファイル作成・コミット・htdocs の編集は行っていない。
+
+#### 独立レビュー第1回への対応 (貼り付けの保持量)
+
+ACK 待ち中の Ctrl+V で clipboard のバイト列が準備 FIFO に蓄積する指摘に対応した。
+設計担当の決定どおり、byte budget の予約・返却・読取後のサイズ調整ではなく、board ごとに一件だけ進行させる。
+連打を保留しないので、入力の予約状態や複数要求の容量計算を増やさずに読み取り回数自体を制限できる。
+
+- `board_state.rs` / `board_input.rs`: `PasteState::{Idle, InFlight(RequestId)}` が受付の正本。
+  `paste_request()`、`Event::PasteFinished(id)`、`Effect::ReleaseClipboard(id)` を追加した。
+  完了・取消は一致する ID のみ Idle にし、Release を一回だけ出す。古い ID や Drop/Main の完了は新しい貼り付けを解除しない。
+  busy 時の Key(V, Ctrl) / ReadClipboard はメニューへの保留より前に debug ログだけで捨てる。
+  最終 Place と CompletePreparation も現在の paste ID を照合する。コピー・drop の受付は維持する。
+- `board_driver.rs` / `board_thread.rs` / `service.rs`: 終了を以下の経路から reducer へ返す。
+  読み取り効果の実行前にも現在 ID を照合する。read が入力を pump した場合の FIFO 順序は維持する。
+  Added / PasteFinished の終了処理と準備失敗はメニューの終了待ちで延命させない。
+
+| 終了経路 | ID の終了・解放 |
+| --- | --- |
+| store の Added / OverBudget / WorkspaceMissing | Added の source と ID が一致したとき終了 (窓を採用するかどうかとは独立) |
+| clipboard の open/read 失敗・画像なし | 読み取り効果の結果で PasteFinished。既存の失敗通知は一回 |
+| 最終 Place の origin / mode / gesture による拒否 | reducer が一致 ID を終了。素材の拒否・重複 ID も adapter から終了を返す |
+| 復号失敗・準備中の panic・配置 geometry 不成立 | prepared の失敗から PasteFinished。ACK は従来どおり drop で返る |
+| worker 起動 / send 失敗・素材や prepared の欠落・store 不在 / エラー | adapter が要求 ID の PasteFinished を返す。ChangesStopped 等の既存経路は維持 |
+| switch / hide / 対象 board 削除 / 再読込・ChangesStopped・Shutdown・描画不可 | reducer が ticket 更新または停止と一緒に終了。driver cleanup でも残る ID を終了 |
+| 準備世代の無効化・service の retire / unavailable | PreparationControl の取消で資源を解放し、所有していた ID の PasteFinished を mutex の外から配送 |
+
+- `prepare_worker.rs`: `PreparationControl::{begin_clipboard, store_clipboard, release_clipboard}` は
+  reducer が受け付けた一件の資源だけを所有する (第二の受付判定ではない)。Reading / Bytes の型付き状態で
+  原本の Arc を一つだけ持ち、キューの `Clipboard` は Weak にした。取消で原本を即座に解放するので、
+  古い store ACK が止まっていても取消と次回貼り付けの繰り返しでバイト列を蓄積しない。
+  実行中の単一 decoder が既に upgrade した原本は復号から戻るまで残り得るが、取消済みの結果は配送しない。
+  世代・FIFO・ACK・既存の Edited/File 素材は従来どおり。
+- `item_input.rs` / `item_host.rs`: WM_KEYDOWN の Ctrl+V は lParam bit 30 が立っていれば純粋な入力変換で消費する。
+  reducer 単体の gate でも連打は抑制でき、他のキーのリピートは維持する。
+- テスト変更: `board_contract_tests.rs` は本番 Driver::drive/execute と実 PrepareWorker を使い、store の AddItem を
+  ACK 前で止めて 100 回の Ctrl+V とメニュー中の 20 回を送り、clipboard read 一回・素材一件・保持バイト数 / strong count を検査する。
+  世代取消後の再受付中に古い PasteFinished / 実 Added が届いても解除しないこと、読み取り・復号・最終受付・配置・store の失敗と
+  switch/hide/reload/delete/停止/終了/描画/cleanup の解放を検査する。
+  `board_state_tests.rs` は ID/source、Release 一回、メニュー前の終了、各取消と再受付、copy/drop の維持を検査する。
+  `prepare_worker.rs` 内 tests は ACK 待ちキューの解放、mutex 外の取消通知と stale ID、復号前後の取消を検査する。
+  `item_input.rs` 内 tests は bit 30 と他の入力の維持、`board_thread_tests.rs` は Release 効果の実行に追従した。
+
+設計担当の確認用 filter (この対応のビルド・テストは実装担当未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/paste_/) | test(/ref_board::prepare_worker::tests::/) | test(/ref_board::board_thread::tests::/)'
+```
+
+関連全体の filter は上記 §14.8 と同じ。Cargo.toml の変更はない。
+実 clipboard の長押し・連打、読取中の切り替え・hide、遅い復号 / store ACK 待ち中の取消は実機確認項目とする。
+この対応では `cargo fmt` と UI glyph 検査が成功。ビルド・テスト・製品起動・コミットは実行していない。
+
+設計担当の追記 (2026-12-04): P2b-3 本体は `7db95644f` (関連 823 件成功)、独立レビュー第 1 回は **ACCEPT WITH CHANGES (P2 一件: 貼り付けのバイト列の無制限な蓄積)**。
+設計担当は、バイト量の予約ではなく「処理中の貼り付けは 1 件まで」を選んだ (所有者を 1 つにし、状態の組み合わせを減らすため)。
+この対応は `bf2bffa39` でコミット、関連 filter (ref_board・ui_dialogs::ref_board・context_menu・clipboard・keymap) で 845 件成功。
+独立レビュー第 2 回は **ACCEPT** (追加の指摘なし。終了経路ごとの一回の解除、古い完了の無視、`begin_clipboard` の assert に合法な順序で到達しないこと、
+`on_invalidated` がロック外で channel への投入だけをすること、Weak 化の妥当性、Edited / File の経路の維持を確認)。
+残る一時的な重複は「実行中の decoder が取得済みの旧ペイロード + 新しい 1 件」まで。実機での確認は未実施。
+
+### 14.9 起動時のクラッシュ (通知窓の空文字列の DrawTextW)
+
+2026-12-04、設計担当が隔離 data-dir / cdb で起動直後の AV を確認 (サブ PC も 2/2)。
+未表示の NoticeWindow に WM_PAINT が届き、初期値 `Vec<u16>::new()` のポインター `0x2` を
+DrawTextW が参照した。Rust の catch_unwind で捕まる panic ではない。
+
+- `notice_native.rs`: `draw_text(HDC, &mut [u16], &mut RECT, DRAW_TEXT_FORMAT)` を唯一の DrawTextW 境界にした。
+  空なら API を呼ばず高さ 0 を返し、paint / show の計測が共用する。空の描画は背景だけで、
+  計測後の margin / max(1)、非空文字列の戻り値 0 だけをエラーにする規則は維持。生成時期・所有者は変更しない。
+- `item_drop.rs`: 監査で、外部 IDataObject の HGLOBAL をサイズ未確認で DragQueryFileW に渡す箇所を確認した。
+  `paths_from_global` で DROPFILES ヘッダーより小さいブロック (0 / null を含む) を Shell 呼出前に拒否し、
+  既存の drop 失敗経路へ返す。通常のパス取得・受付の判断は変更しない。
+- Win32 回帰テスト (未実行):
+  `ref_board::notice_native::tests::hidden_notice_window_paints_empty_text_synchronously` は実 NoticeWindow をテストスレッドで
+  非表示生成し、SendMessageW(WM_PAINT) で同期配送する。描画 helper を通過した回数、戻り値、on_panic 未呼出、非表示継続を確認して破棄する。
+  `ref_board::notice_native::tests::draw_text_empty_and_nonempty_buffers_on_memory_dc` は CreateCompatibleDC(None) を使い、
+  空文字列の通常 / DT_CALCRECT、高さが正の非空計測を検査する。DC は RAII で DeleteDC する。
+  `ref_board::board_thread::native::item_host::item_drop::tests::empty_drop_hglobal_is_rejected_before_shell_queries` は null と実 GlobalAlloc(0) を検査・解放する。
+  いずれも表示・focus・sleep・実 clipboard / OLE ループ・D3D デバイスを使わず並列実行できる。
+
+空 / 0 の監査: ref_board 全体、master から変更した clipboard_capture の data/mod/native、drop/copy の委譲先を確認した。
+追加の不正な空データ境界は上記 CF_HDROP の HGLOBAL。パス出力は長さ検査 + 終端分の確保、clipboard は GlobalSize の 0/上限検査と null lock の拒否、
+メニュー/窓タイトルは NUL 付き、DComp/D2D の面と画素は正寸法の入口検査、D2D の文字は非空リテラルで守られている。
+既存 clipboard popup の文字は全 variant が非空、既存 WIC は正寸法/stride を検査してから CopyPixels、既存 clipboard writer は非空 DIB と固定 nonce を渡す。
+契約参照: [DrawTextW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawtextw)、
+[CF_HDROP](https://learn.microsoft.com/en-us/windows/win32/shell/clipboard#cf_hdrop)、
+[DragQueryFileW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-dragqueryfilew)、
+[GlobalLock](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-globallock)。
+対象内に SetWindowTextW / UpdateLayeredWindow / CreateDIBSection / GDI CreateBitmap / D2D CopyFromMemory / WIC の直接呼出はない。
+clipboard の PNG / DIB 復号は既存 CPU デコーダを共有。既存委譲先は変更していない。
+任意の壊れた DROPFILES の offset / 終端全体の検証を追加したものではない。
+
+設計担当の確認用 filter (実装担当未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::notice_native::tests::/) | test(/ref_board::board_thread::native::item_host::item_drop::tests::/)'
+```
+
+`cargo fmt` 成功。ビルド・テスト・製品起動・コミットは行っていない。Cargo feature の追加はない。
+
+#### 独立レビュー 1 回目への対応
+
+- `notice_native.rs` / `item_host.rs`: 登録前に `Box::into_raw` で取り出したポインターを、それぞれ
+  `WindowStateOwner` / `WindowDataOwner` が単独で RAII 所有する形にした。登録中は Box を保持・再借用せず、
+  show・capture・テストの読み取りも同じ raw pointer を使う。WndProc は GWLP_USERDATA に登録した値だけを参照する。
+  通知窓は userdata 切離し→DestroyWindow→所有フィールドの Drop で Box::from_raw を一回、付箋窓はその前に OLE 登録を解除する。
+  作成失敗も所有ガードで回収し、DestroyWindow 失敗時も先に userdata を切り離す既存の扱いを維持した。
+  非表示 WM_PAINT テストには登録値の一致と、破棄後に callback の Rc 参照が残らない検査を加えた。
+- `item_drop.rs`: `short_drop_hglobal_is_rejected_before_shell_queries` を追加。
+  GlobalAlloc(4) の実 GlobalSize が `0 < size < size_of::<DROPFILES>()` であることを確認してから拒否を検査し、RAII で解放する。
+  drop テストの完全修飾名 / filter も実際の module 階層へ訂正した。`draw_text` の空文字列条件は変更していない。
+- この対応の cargo コマンドは `cargo fmt` のみ実行し成功。ビルド・テスト・製品起動・コミットは行っていない。
+
+#### 設計担当の記録 (2026-12-04)
+
+- 再現: 設計担当がメイン PC で、隔離 data-dir と cdb で同じビルドを 1 回起動し、4 秒で同じ形で落ちることを確認した
+  (スレッド "ref-board"、user32!DrawTextW+0xf62、rdi=0x2)。サブ PC の 2 回 (統括経由の報告、+0x246b2) と同じ命令。
+- 回帰テストの有効性: 空文字列の判定を一時的に外した状態で、notice の 2 件が 0xc0000005 で ABORT し、
+  判定を戻すと通ることを設計担当が 1 回だけ確認した (一時的な切り替えはコミットに含まない)。
+- 関連テスト (ref_board / ui_dialogs::ref_board / context_menu / clipboard / keymap の filter): 1 回目の修正後 848 件、
+  レビュー 1 回目への対応後 849 件、すべて成功。
+- 独立レビュー: 1 回目 ACCEPT WITH CHANGES (P2: WndProc 用データの Box の aliasing、P3: 短い HGLOBAL のテスト)、
+  2 回目 ACCEPT (追加の指摘なし)。
+- 修正後のビルドの起動は、まだ実機で確認していない。
+
+### 14.10 修正 1: 通常ボードの再表示・押下による有効化・切り抜きを戻す位置 (2026-12-04)
+
+指示書 `docs/brief-fusen-975-fix1.md` を読み、指摘の前提を現行コードで確認した。前提との食い違いはなかった。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| `src/ref_board/item_window.rs` | 通常の create は全 HWND 作成後、上から Position → Show。reassert / NormalBand の下からの順は維持し、理由をコメント化 |
+| `src/ref_board/item_input.rs` / `item_host.rs` | 第2回では mouse_press_button(lParam) が HIWORD をボタンへ変換し、Driver::press_activates から reducer へ同期問い合わせする。偽なら MA_NOACTIVATE。右・中の down / ダブルも PointerDown を一件送る |
+| `src/ref_board/geometry.rs` | reset_crop(size, view, window) は transformed_bounds の原点を現在倍率で引き、全体の window_geometry を作る。倍率維持、fit/clamp なし |
+| `src/ref_board/board_state.rs` | ResetCrop は最新 ShownItem を採用し、SetWindow / ApplyView / CollectPlacement(Crop)。can_edit gate を維持、crop が既定なら何もしない |
+| `board_state_tests.rs` / `board_contract_tests.rs` | 新しい保存契約・full crop の no-op・各 gate、本番 Driver と store の配置保存、メニュー中の遅延回転との両立を検査 |
+
+右クリックメニューは NativePlatform::show_menu が常に `self.menu` を owner にし、NativeMenu がその HWND を foreground にしてから
+TrackPopupMenu を呼ぶことを確認した。メニュー HWND の有効化は付箋に依存しないが、第2回では右押し時に付箋を有効化して、
+終了後の foreground の戻し先も対象の付箋にする。見るだけは layered/transparent/NOACTIVATE、topmost は独立の帯指定である。
+初回の「右・中・X を一律に有効化しない」は第2回の決定で撤回し、共通の受付判断による左・右・中の Raise を採用した。
+
+追加テスト (いずれも未実行):
+
+- `item_window::tests`: normal_create_positions_top_to_bottom_before_showing_each_item、
+  normal_create_z_ops_raise_all_items_above_foreign_window_from_arbitrary_orders、
+  single_item_create_keeps_its_confirmed_insert_after_and_other_bands_keep_ascending_order。
+  Z 模擬は他アプリ F を途中に挟む等の 6 初期順と production の op 列だけを受け取り、Top / 直上 HWND への挿入を再現する。
+- `item_input::tests::mouse_activate_decodes_buttons_and_leaves_pointer_and_other_messages_default`: 左・右・中・X の押下/ダブルをボタンへ変換。
+  up・移動・WM_POINTERDOWN (0x0246)・0 は未分類の既定側、HIWORD / hit-test の分離を検査する (第2回で旧抑止テストを置換)。
+- `geometry::tests`: reset_crop_preserves_visible_screen_rect_for_all_rotations_and_flips、
+  reset_crop_rejects_invalid_geometry_and_full_view_preserves_window。4 回転 × 左右/上下反転 × 3 倍率で同じ画面矩形を検査する。
+- `board_state::tests`: reset_crop_noops_for_full_view_and_keeps_edit_gates_for_cropped_views、
+  reset_crop_placement_continuation_saves_crop_and_new_position_together。
+  既存テストを reset_crop_preserves_visible_region_and_opacity_only_saves_view に改名して契約を更新した。
+- `board_thread::driver::contracts::reset_crop_driver_saves_expanded_window_and_preserves_visible_region_without_fitting`:
+  実 store を使い、画面外へ広がる解除後も元の範囲・倍率を保ち crop/位置を保存する。本番 driver の既存のメニュー遅延回転テストも更新した。
+
+設計担当の確認用 filter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::item_window::tests::/) | test(/ref_board::item_input::tests::/) | test(/reset_crop/) | test(/item_menu_view_intents/)'
+```
+
+関連全体は `test(/ref_board::/)`。`cargo fmt` は成功。ビルド・テスト・製品起動・コミットは行っていない。Cargo feature の追加はない。
+実機で未確認: 通常ボードの隠す→出すで全枚が他アプリより上へそろうことと表示時のちらつき、最上位/通常の往復、
+左・右・中の有効化と確定 Z の一致、切り抜き中の他付箋/X の有効化抑止、右メニュー後の Enter/Esc、見るだけの透過、解除後の見える範囲と再起動後の保存配置。
+
+#### 修正 1 第2回: 有効化と Raise の受付をそろえる
+
+指示書末尾の第2回を確認し、HEAD 021acb2db と Monitor::placement の pub(super) 化を確認した。前提との食い違いはなかった。
+
+- `board_input.rs` / `board_state.rs`: 読み取り専用の press_admission を一つ置き、拒否 / Raise(origin) / 編集対象を返す。
+  BoardState::press_activates と Command::Raise が同じ判断を使う。既存 can_edit の gesture 以外の条件は edits_available に抽出して共用する。
+  この回では編集対象の例外を「有効化可、追加の Raise なし」とした (第3回で撤回、下記参照)。切り抜き開始は session を作れたときだけ
+  Raise → BeginCrop の順で出す。左・右・中押しは同じ受付を通り、右は移動/実寸化をせず、release 時にメニューを出す。
+- `board_driver.rs` / `item_host.rs` / `item_input.rs`: Driver::press_activates は cursor_for と同じ読み取り専用 seam。
+  未初期化・panic・効果実行中・engine 借用不可は偽。WndProc は分類できた押しだけ問い合わせ、偽なら MA_NOACTIVATE、真なら DefWindowProc。
+  X は reducer が拒否し、ペン/タッチ等は分類せず既定処理へ通す。中ダブルは実寸化へ送り、切り抜きのダブル確定は左だけにする。
+- `board_native.rs` は変更せず経路を確認した。OS の右押し有効化 → PointerDown/Raise → 右 up の項目メニュー →
+  GetForegroundWindow が付箋を記憶 → メニュー用 HWND の foreground / TrackPopupMenu → 付箋へ戻してから StartCrop を採用する順である。
+  source 上は Enter/Esc の対象が付箋になる。実際の focus / キー配送は実機で未確認。
+- `docs/keymap-spec.md` の固定入力の行も、左・右・中の共通の有効化/前面化へ更新した。
+
+追加・置換テスト (未実行、すべて ref_board 配下):
+
+- `board_state::tests::press_activation_table_matches_raise_admission_with_crop_editor_exception` (第3回で改名・契約更新): 左・右・中・X と通常/通常帯/編集対象/別付箋/
+  見るだけ/Loading/Hidden/変更停止/描画停止/終了/modal/移動・拡大中を照合。Idle の有効化と Raise の一致、編集対象の例外を検査。
+- `board_state::tests::start_crop_raises_while_idle_before_preview_from_key_and_menu`: C とメニュー遅延採用が Raise → preview → SetWindow の順になること。
+- `item_input::tests::right_and_middle_presses_send_one_intent_and_only_right_up_opens_menu`: down/double は PointerDown 一件、右 up だけ ItemMenu。
+- `board_thread::driver::contracts::translated_right_and_middle_presses_raise_once_and_activation_follows_reducer`: 本番 driver/store の RaiseItem と ApplyZOrder が一件。
+- 同 `activation_query_is_read_only_and_fails_closed_during_effects_and_borrows`: 読み取りだけでは store 要求なし、借用中/効果中は拒否。
+- 同 `right_menu_crop_raises_editor_and_blocks_another_items_activation_and_raise`: 右押しと crop 開始で計二件、編集対象が確定 Z の最上段、
+  他付箋の左押しは有効化不可・Raise なし、Esc で編集終了。この回で維持した crop 中の追加 Raise なしの期待値は第3回で更新した。
+
+設計担当の確認用 filter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::item_input::tests::/) | test(/press_activation/) | test(/start_crop_raises/) | test(/activation_query/) | test(/right_menu_crop/) | test(/translated_/)'
+```
+
+関連全体は `test(/ref_board::/)`。引数なしの `cargo fmt` 成功。ビルド・テスト・製品起動・コミットは行っていない。
+
+#### 修正 1 第3回: 編集中の別付箋のメニュー拒否・編集対象の Raise
+
+指示書末尾の第3回と HEAD 794bdf5c7 の実装を確認した。前提との食い違いはなかった。
+
+- `src/ref_board/board_state.rs`: ItemMenu は Cropping 中の編集対象以外を、open_menu による編集取消より前に無通知で拒否する。
+  他の局所編集の拒否も無通知であることを確認した。編集対象のメニューは従来どおり。press_admission 全体は流用せず、変更停止後のコピーを残す理由をコメント化した。
+- `src/ref_board/board_input.rs`: PressAdmission::CropEditor を削除し、編集中の対象も Raise(origin) を返す。
+  有効化と Raise は例外なしに同じ受付判断を使い、左・右・中押しで Raise を一件要求する。start_crop は引き続き Idle を必要とし、Raise → BeginCrop の順を保つ。
+- store の raise_item は最上段なら同じ z を返すこと、Event::Raised は z と ApplyZOrder だけを扱い、Gesture・view・配置に触れないことを確認した。
+  native 側の効果・明示の有効化は追加していない。§5.3 / §7-5 と keymap の固定入力説明を現在の契約に合わせた。
+
+追加テスト (未実行):
+
+- `ref_board::board_state::tests::crop_other_item_menu_is_silently_rejected_but_editor_and_stopped_menus_remain`:
+  別付箋メニューの無通知拒否、編集対象メニュー、変更停止後のメニュー受付。
+- 同 `crop_raised_reply_preserves_session_crop_and_drag`: 同じ z・新しい z・z なしの応答で編集状態を保つ。
+- `ref_board::board_thread::driver::contracts::translated_other_item_right_click_during_crop_preserves_editor_and_keeps_menu_closed`:
+  右 down → up を入力変換と本番 driver へ通し、編集中/枠ドラッグ中とも有効化不可・Raise なし・メニューなし・編集維持を検査する。変更停止後はコピー用メニューを開ける。
+- 同 `crop_editor_press_after_async_added_raises_and_preserves_drag`:
+  実 store の非同期 Added で別付箋が上に来た後、対象の左押しで RaiseItem 一件と ApplyZOrder 一件を確認し、対象を最上段へ戻す。
+  応答後も session・crop・drag を維持し、最上段での再押下では保存 z が増えないことを検査する。
+
+既存テストも契約更新・改名: `press_activation_table_matches_raise_admission_including_crop_editor`、
+`cropping_left_presses_raise_editor_before_frame_handle_and_confirm_returns`、
+`translated_cropping_left_presses_raise_once_before_frame_handles_and_confirm`。
+`start_crop_raises_while_idle_before_preview_from_key_and_menu` は編集中の明示 Raise も検査する。
+
+設計担当の確認用 filter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/crop_/) | test(/press_activation/) | test(/start_crop_raises/) | test(/right_menu_crop/)'
+```
+
+関連全体は `test(/ref_board::/)`。引数なしの `cargo fmt` 成功。ビルド・テスト・製品起動・コミットは行っていない。
+実機の有効化・foreground 復帰・Enter/Esc 配送、非同期追加後や capture 中の native Z 順は未確認。
+
+#### 修正 1 第4回: 切り抜き開始時に編集対象へフォーカスを渡す
+
+指示書末尾の第4回と HEAD c50bb3bf9 のコードを確認した。前提との食い違いはなかった。
+右 down=A / up=B では右押しの capture がなく、ItemMenu(B) の終了で A へ戻り得る。
+入口ごとの有効化制限では閉じなかったため、§7 に編集対象のキーボードフォーカスの不変条件を明記し、開始効果で直接実現する。
+第3回の別付箋 ItemMenu 拒否は維持し、同回の「明示の有効化は追加しない」は今回の決定で変更する。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| `src/ref_board/board_state.rs` / `board_input.rs` | Effect::FocusItem(ItemId) を追加。受理した start_crop の Raise → BeginCrop の後に一件発行する。拒否経路は発行しない |
+| `src/ref_board/item_window.rs` | WindowModel::effect が存在する窓の FocusItem を WindowOp::Focus(ItemId) へ変換。未作成/破棄済みは op なし |
+| `src/ref_board/item_host.rs` | WindowOp::Focus を対象 HWND の SetForegroundWindow で実行。偽は warn ログだけ、描画障害扱いや再試行はしない |
+| `src/ref_board/board_state_tests.rs` / `board_contract_tests.rs` | C/メニューの受理・拒否と効果順、別付箋への右 release の回帰検査 |
+
+実行順は source で確認した。NativeMenu::show は TrackPopupMenu 後、previous への復帰とメニュー窓の hide を終えてから return する。
+Driver::open_menu はその return 後に選択を Command として渡し、MenuClosed で遅延された StartCrop を採用する。
+FocusItem は既存の Action::Effect / ItemWindowHost::execute 経路を使い、previous への復帰より後に実行される。逆順の開始経路は見つからなかった。
+
+追加・更新テスト (未実行):
+
+- `ref_board::board_thread::driver::contracts::crop_entry_focuses_target_from_cross_item_right_menu_and_key`:
+  入力変換から右 down=A / up=B を通し、B のメニュー選択後に本番 driver/store で Raise、BeginCropPreview → SetWindow → FocusItem(B) を確認。
+  メニュー中は FocusItem なし、C からも同じ効果、B の Cropping と確定 Z の最上段、および B 宛て Esc による取消を検査する。
+- `ref_board::item_window::tests::crop_focus_effect_maps_to_existing_window_without_changing_presentation`:
+  作成済み窓だけ Focus op へ変換し、preview・view・窓矩形を変えず、破棄後は op が出ないことを検査する。
+- 既存 `press_activation_table_matches_raise_admission_including_crop_editor` は start_crop の受理時だけ FocusItem が一件出ることも検査。
+  `start_crop_raises_while_idle_before_preview_from_key_and_menu` は FocusItem を含む開始効果の順序へ期待値を更新した。
+
+テストが使う Command / Effect / WindowOp / 既存 helper・メソッドは定義と照合した。新しい名前は本変更で定義した FocusItem / Focus だけで、SetCrop は追加していない。
+確認用 nextest filter: `test(/crop_entry_focuses/) | test(/crop_focus_effect/) | test(/press_activation/) | test(/start_crop_raises/)`。
+関連全体は `test(/ref_board::/)`。引数なしの `cargo fmt` と `git diff --check` は成功。ビルド・テスト・製品起動・コミットは行っていない。
+実機で未確認: SetForegroundWindow の成立、右 down/up が別付箋の場合のメニュー終了後の有効化・Enter/Esc 配送、混在 DPI / topmost の Z 順。
+
+
+**設計担当の記録 (2026-12-04)**: 関連テスト (`ref_board::` ほか filter、計 870 件) は c698d62a9 で全件成功。修正前の create (下から順) に戻すと Z 順のテスト 2 件が落ちることを確認した。独立レビュー (Codex xhigh) は 1〜3 回目が ACCEPT WITH CHANGES (右押しを有効化しない案で切り抜きにキーが届かない → 有効化を reducer の前面化の受付にそろえる → 切り抜き中の別の付箋のメニューを拒否・編集対象も Raise → 右 down/up が別の付箋のときのフォーカス → 明示の FocusItem)、4 回目 (c698d62a9) で ACCEPT。実機確認はサブ PC の fusen975-p3 で行う。
+
+### 14.11 修正 2: 通知先と「付箋を手前に出す」
+
+#### §1 通知先を操作した場所で決める
+
+指示書 `docs/brief-fusen-975-fix2.md` を全文読み、この §1 の実装時点では §2 は予約のまま変更していない (後の §2 実装は下記)。
+観測された問題は、付箋への混在 drop の DropFilesSkipped が、他アプリの奥にある非最小化のメインの toast に送られたこと。
+main_visible は「表示中・非最小化」であり、他アプリに覆われているかは分からない。指示の前提とコードの食い違いはなかった。
+
+出どころは通知の種類から推測せず、操作の入口から運ぶ。`NoticeSource::{MainWindow, Board, Item(ItemId), Placement(Point), Background}` の
+Item / Placement は Board 分類で、位置の指定も兼ねる。MainWindow / Board / Background の三分類を増やす状態ではない。
+`SourcedNotice` を App / board の両受け口へ一回ずつ送り、`notices::plan` と、それを呼ぶ `notices::toast` が表示先を決める。
+ウィンドウの可視性や foreground を調べる新しい経路・待ち・再試行は足していない。
+
+全通知発生元の分類 (通常通知の M は「メイン可視・非最小化なら toast、他は board」、B は「常に board、toast なし」):
+
+| 通知 | 発生元 | 分類 | 出す場所 |
+| --- | --- | --- | --- |
+| InputRejected | reducer の Place / ReadClipboard / RejectInput / ArrangeItems / 項目操作の受付拒否 | 元の操作を継承: MainWindow または Board | M / B |
+| ChangesStopped (Board 版も同じ) | reducer の停止後の変更拒否、store 書込み失敗後の ChangesStopped | 拒否/失敗した操作を継承 | M / B |
+| WorkspaceMissing / OverBudget | reducer の Added 応答。PlaceRequest を保存の応答まで保持 | Main の「付箋にする」は MainWindow、drop/paste は Board | M / B (drop/paste は受付位置) |
+| CreationFailed | reducer の WorkspaceCreationFailed (管理の作成 / 最初の取り込み) | 作成を起こした操作を継承 | M / B |
+| RenderingRestarted / RenderingUnavailable | host 障害 → RenderingFailed → reducer | Background | M |
+| PreparationFailed | service.prepare の worker 起動/送信失敗、prepared の decode/配置計算失敗 | PlaceRequest の Main / Drop / Paste から分類 | M / B (drop/paste は受付位置) |
+| PreparationFailed | Driver ReadClipboard の open/画像なし/読取失敗 | Board (対象 Item) | B (対象付箋の近く) |
+| PreparationFailed | Engine の Copied 応答の失敗 (画素準備/clipboard 書込み) | コピーを起こした操作を保存応答まで継承 | B (項目コピーは対象付箋の近く) |
+| PlacementFailed | item WndProc の ClientToScreen / DPI モニター取得 | Board (対象 Item) | B (対象付箋の近く) |
+| PlacementFailed | drop の monitor_at / IDataObject::GetData | Board (drop 位置) | B |
+| PlacementFailed | Driver の CollectPlacement / CollectClipboard / CollectArrangement | 効果を起こした操作を継承 | M / B |
+| DropFilesSkipped | InspectDrop 後の DropPathsReady (一 drop 一通知) | Board (drop 位置) | B |
+| MenuFailed | DriverMenu の item / hotkey メニュー失敗 | Board (item または cursor) | B |
+| HotkeyFailed | 起動時 ApplyHotkeys の登録失敗 | Background | M |
+| HotkeyFailed | 環境設定から確定した ApplyHotkeys の登録失敗 | MainWindow | M |
+| Unavailable | store/board の起動・読取・panic・機能停止、Driver.fail の即時表示 | Background | M |
+| OffscreenItems | Engine.refresh_windows の表示直後 / WM_DISPLAYCHANGE 監視 | Background、既存の専用案内 | 常に board (cursor monitor) |
+| ViewOnly | Driver の ApplyMode(ViewOnly) | 操作元を継承、既存の専用案内 | 常に board (ShownItem) |
+| App の capture/monitor エラー (RefBoardNotification は作らない) | request_ref_board_place_with_monitor の素材採取失敗 | MainWindow | 既存の App エラー表示 |
+
+Main 内の入口は `ui_dialogs/ref_board.rs` の一覧/ビューアの取り込み・ツール・管理と `preferences.rs` の確定設定。
+トレイの同じ ServiceCommand だけは明示の Board で送る。native のキー/マウス、項目メニュー、ホットキーは reducer Command / MenuOwner から分類する。
+出どころが分からない実入口は見つからなかった。Offscreen / ViewOnly の専用案内と、App のログの文言は従来どおり。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| `src/ref_board/notices.rs` | NoticeSource / SourcedNotice、source を受ける plan、App の toast。通常通知は三分類と位置を使い、専用案内は維持 |
+| `src/ref_board/service.rs` | send は MainWindow、send_from は明示の入口用。notify_from / drain_notices で出どころを運ぶ。既存テスト用 drain_notifications は通知本体を返す |
+| `src/ref_board/board_state.rs` | Event::WithNoticeSource と展開 helper。通知/効果の判断は変更せず、modal の保留にも出どころを残す。保留素材/行/読み込みの抽出は envelope 内を参照 |
+| `src/ref_board/board_thread.rs` / `board_driver.rs` | Action / Input の出どころ envelope、submit_from / execute_store_effect_from。worker 応答・同期継続・メニュー選択まで継承し、host へ渡す Effect 自体は従来どおり |
+| `src/ref_board/hotkey_runtime.rs` / `item_host.rs` / `item_drop.rs` | 設定/起動の登録失敗、item/drop の配置失敗に出どころを渡す |
+| `src/tray.rs` / `src/ui_dialogs/ref_board.rs` | トレイの Board 指定、App は全件ログ + 共通判断で toast を選ぶ |
+| `board_contract_tests.rs` / `board_thread_tests.rs` / `ui_dialogs/ref_board_tests.rs` | 記録通知・source の回帰検査、既存 headless interpreter とテスト API の追従 |
+
+追加テスト (未実行):
+
+- `ref_board::notices::tests::producer_classification_and_delivery_table_matches_operation_origin`: 上表の入口群と Main / Board / Background、通常通知全種類を、main 可視/非可視双方で照合。
+- `ref_board::board_thread::driver::contracts::board_drop_paste_and_rejected_item_notifications_stay_on_board_when_main_visible`: drop の除外・Ctrl+V の失敗・ViewOnly になった後の読取継続拒否を本番 Driver 経由で検査し、board 窓の計画/位置と toast 抑止を照合。
+- 同 `main_add_failure_uses_toast_or_board_according_to_main_visibility`: メインの追加の保存応答で WorkspaceMissing、可視なら toast のみ、非可視なら board のみ。
+- 同 `notice_source_survives_menu_deferral_and_async_store_failure`: 同じメニュー中に来た Main / Item の拒否が別々の出どころを保つ。実 store worker のコピー画素準備失敗が応答後も出どころを保持する (無効 crop で clipboard 書込み前に失敗)。
+- `ui_dialogs::ref_board::tests::ref_board_operation_origin_prevents_board_notices_from_becoming_main_toasts`: App の実 poll を通し、board 通知が toast に出ず Main 通知だけ可視時に出ること。
+
+確認用 nextest filter: `test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/) | test(/tray::tests::/)`。
+追加5テストの名前と、使用する型・Command / Event / Request / Response / NoticeSource の variant・helper/API の定義を静的に照合した。
+Command / Event の分類が全 variant を列挙していることも照合した。引数なしの `cargo fmt` と `git diff --check` は成功。
+新しい UI 文言・Cargo feature の追加はない。ビルド・テスト・製品起動・コミットは行っていない。独立レビューの結果は記録していない。
+実機で未確認: メインが他アプリの奥の場合の混在 drop / Ctrl+V の board 通知、複数モニターの item/drop 位置、メニュー/トレイ/直接キーの通知位置と非アクティブ動作。
+
+##### §1 独立レビューの P3 への対応: 未起動からのホットキー有効化
+
+`send_from` が Dormant から起動するとき、初回 ApplyHotkeys に操作元が付かず Background になる経路を修正した。
+`service.rs::start_locked` は NoticeSource を受け取り、初回入力にも渡す。send_from は受け取った操作元を渡し、
+通常のアプリ起動 (`startup_summary`) は Background を明示する。
+追加テスト `ref_board::service::tests::dormant_preferences_hotkey_enable_preserves_source_and_startup_is_background` は、
+全キー無効・Dormant → 環境設定と同じ send(ApplyHotkeys) → 初回登録、を headless の実起動経路で通す。
+既存の不正 Chord 検証を失敗注入に使い、通知が MainWindow になることと、通常起動では Background になることを確認するテストである。
+実 Win32 の登録競合・窓・sleep には依存しない。テスト名と使用 API は定義を照合。引数なしの cargo fmt と git diff --check は成功。ビルド・テスト・コミットは未実施。
+
+#### §2 「付箋を手前に出す」(案 A)
+
+指示書 §2 と、メニュー・確定 Z・WindowOp の実装を確認した。前提との食い違いはなかった。
+通常の表示を繰り返す代わりに、利用者が明示して選ぶ操作を追加する。
+メニューの「集める」は非表示時に隠れていたため、新項目も無効表示ではなく非表示を採用した。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| `src/ref_board/board_state.rs` / `board_input.rs` | Command / Effect の BringToFront、共通の bring_to_front_available。準備済み・通常帯・1枚以上で受理し、gesture の取消後に効果を出す。不受理は無通知の no-op。snapshot の読み取り用に is_topmost を crate 内へ公開 |
+| `src/ref_board/service.rs` / `board_thread.rs` | ServiceCommand::BringToFront、snapshot.can_bring_to_front。snapshot の topmost は保存応答待ちの DB メタデータではなく現在の reducer の値を写す。初期プロパティ採用後にも snapshot を同期する |
+| `src/ref_board/board_driver.rs` / `item_window.rs` | BringToFront 実行前に最新の確定 order を host へ渡す。WindowModel は Focus(最上段) → Position(残りを上から、InsertAfter::Item(直上))。create と同じ front / insert_after を共用する |
+| `src/ref_board/hotkey_runtime.rs` | 条件に合うときだけ「付箋を手前に出す (&F)」。新しい command ID は5、ボード選択 ID は6から。F は既存 G/A/H/M/数字と重ならない |
+| `src/ui_dialogs/ref_board.rs` | ツールメニューは同じ snapshot 判断から表示し、ServiceCommand を送る |
+| `src/tray.rs` | 同じ snapshot 判断で一項目を insert/remove、イベントは Board source で service へ直接送る。App の更新を待たず既存ループで反映。native menu 更新の失敗は一度ログに残し、更新を再試行しない |
+| `src/ref_board/notices.rs` | 新 Command の出どころ分類を Board 命令に追加。メインの service は MainWindow、トレイ/ホットキーメニューは Board を継承。新たな通知は作らない |
+| `board_state_tests.rs` / `board_contract_tests.rs` / `item_window.rs` tests / `ui_dialogs/ref_board_tests.rs` / tray tests | 共通受付・保存なし・順序・同じ命令への配送と既存IDの期待値を検査 |
+
+実行順は、NativeMenu::show が previous への復帰と hide を終えて return → Driver::open_menu が選択と MenuClosed を投入 →
+遅延命令の採用 → BringToFront 効果、であることを確認した。Focus は既存の WindowOp::Focus / SetForegroundWindow を使い、
+失敗は既存どおりログだけ。その後の Position は NOMOVE / NOSIZE / NOACTIVATE。topmost 化・RaiseItem・保存要求は出さない。
+
+判断の補足: 書き込み停止後も使える「表示操作」として扱い、ChangesStopped の表示/モード/メニュー用 gate に加えた。
+指示の受付条件には mode 制限がないため、見るだけでも明示操作として受理する。切り抜き中は GatherAll と同じ取消、メニューからなら open_menu 時の取消を使う。
+前面を推測した待ち・再試行、別の直接ホットキー、項目メニュー、htdocs は追加/変更していない。
+
+追加テスト (未実行):
+
+- `ref_board::board_state::tests::bring_to_front_admission_matches_snapshot_menu_and_never_saves`:
+  Ready/Hidden/Loading × 通常/常に手前 × 0/1/3枚 × 切り抜き有無を共通判断とメニューに照合。取消の後に効果、確定 Z 維持・保存効果なし、見るだけ/変更停止も検査。
+- `ref_board::item_window::tests::bring_to_front_focuses_before_positioning_siblings_above_foreign_window`:
+  Focus → 直上 HWND の順を production の op から再現。F が一番上・付箋が奥でばらばらの3初期順から全枚が確定順で F より上へ来る。
+  Position を先・Focus を最後に入れ替えると期待順にならないこと、0枚/1枚の op と窓矩形維持も検査する。
+- `ref_board::board_thread::driver::contracts::bring_to_front_uses_same_non_saving_driver_path_from_service_and_hotkey_menu`:
+  本番 Driver と実 store で service / メニューの選択が同じ効果になる。メニュー中の効果なし・最新 order の適用・保存行と Raise 件数の不変、
+  topmost 変更をメニュー中に遅延させた場合の再判定も検査する。
+- `ui_dialogs::ref_board::tests::ref_board_bring_to_front_tools_entry_matches_snapshot_and_sends_service_intent`:
+  モード両方と表示/通常帯/枚数/Loading の条件、非表示、クリック時の ServiceCommand を検査。
+- 既存 `tray::tests::ref_board_tray_menu_handler_sends_directly_to_service` に第三の command を追加。
+
+設計担当の nextest filter: `test(/bring_to_front/) | test(/ref_board_tray_menu_handler/)`。
+関連全体は `test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/) | test(/tray::tests::/)`。
+追加4テストと更新したトレイテストの名前・使用する型/variant/helper は定義と静的照合した。
+トレイの Menu::items/insert/remove、Clone、Result と復帰処理は Cargo.lock に一致する tray-icon 0.20.1 / muda 0.16.1 のローカル source で確認した。
+トレイ側に previous への明示の復帰処理はなく、board のホットキーメニューは previous 復帰後に効果を実行する。
+引数なしの `cargo fmt`・`git diff --check`、新 UI 文字列の `python scripts/check_ui_glyphs.py` は成功。
+ビルド・テスト・製品起動・コミットは行っていない。独立レビューの結果は記録していない。
+実機で未確認: メニュー復帰後の foreground 権限・全枚の順序、見るだけでの明示有効化、トレイの条件付き項目、他アプリをクリックした後の通常窓としての重なり。
+
+**設計担当の記録 (2026-12-04)**: 独立レビュー (Codex xhigh) は 1 回目 (ed327a7c3、§1) が ACCEPT WITH CHANGES (P3: 未起動のボードを環境設定から有効にしたとき、初回登録の通知の出どころが Background になる。表示先は同じで見た目の退行はなし) → 38339a486 で対応。2 回目 (§1 の対応と §2 の d31b8b96d、HEAD 38339a486) は指摘なしで ACCEPT。その後、テストだけの修正 2 件 (7468e4286: エンジンの action を見るテストが出どころの包みを通して見る。becc9e91c: 切り抜き取消のテストで、編集中の押下による Raise の非同期応答を記録の前に落ち着かせる) を入れた。関連テスト (`ref_board::`・`ui_dialogs::ref_board::tests::`・`context_menu::`・`clipboard`・`keymap::`・`tray::` の filter、計 885 件) は becc9e91c で全件成功。実機確認はサブ PC の fusen975-p4 (becc9e91c) で行う。
+
+### 14.12 修正 3: 通知の重なり順・表示時間・クリック消去 (2026-12-04)
+
+指示書: `docs/brief-fusen-975-fix3.md` §1〜§3 と第 2〜5 回。現行の通知入力は以下の第 5 回 (案 B') を正本とする。
+混在 drop 後の付箋追加だけでなく OS の有効化でも通知が全付箋より上になるようにし、通知時間を共通方式へそろえ、クリックを非透過とする。
+メモ窓の追加後は、その WM_WINDOWPOSCHANGED (SWP_NOZORDER なし) も同じ「ヒント → 通知」の置き直しへ接続する (§14.17)。
+
+#### 第 5 回: 案 B' (利用者決定、2026-12-04)
+
+p5 (7e7fb861d) で、通知の UP だけを WH_MOUSE_LL で捨てた後に GetAsyncKeyState が押下のままになり、デスクトップ全体のクリックが効かなくなった。
+入力を捨てると非同期のキー状態にも反映されないため、DOWN を通して UP だけを捨てる設計を撤去する。
+第 4 回案 A を取りやめた理由は、指示書に記された Sol の設計レビューの REJECT 5 件:
+同じボタンの DOWN の重なり、10 秒の上限が通常の長押しで対を崩す、hook 時間切れで対を保証できない、
+矩形だけの判定が他アプリの最上位窓/メニューのクリックを奪う、通知の出し直しと消す指示の非同期の順序。
+利用者の選択で **hook をやめ、入力を一切捨てない** 案 B' とする。専用スレッドや合成入力は作らない。
+
+`notice_native.rs` の MouseHook / HookError、登録/解除・TLS Weak、照合タイマー、post と私用メッセージ、解除口の差替えをすべて削除した。
+`notice_input.rs` の BeforeRelease / AfterRelease、Hook / Reconcile / Stop、swallow / install / uninstall と旧 hook の全テストも撤去。
+状態は board スレッドの既存 WindowState にあるボタン記録 (左/右/中/X1/X2) だけ。raw state の単一所有と空文字列 DrawTextW の防護は維持する。
+
+| 純粋な関数 / 入力 | 判断と native の処理 |
+| --- | --- |
+| `button_message` / 窓の DOWN | 記録へ追加。消さない。窓手続きで完結し DefWindowProc へ流さない (X は TRUE) |
+| `button_message` / 窓の UP | 記録の有無によらず消す。消去時は記録を全て空にし、表示タイマーを止める。DefWindowProc へ流さないので右 UP から WM_CONTEXTMENU を作らない |
+| `timer_action` / now < expires | `Rearm(残り ms)`。`timer_millis` で ms 切上げ・最低 1ms。最初の lifetime をもう一周期待たない |
+| `timer_action` / 期限後・記録したボタンのどれかが押下中 | `Recheck(100ms)`。消さず、同じ表示タイマーで見直す |
+| `timer_action` / 期限後・記録したボタンが全て非押下 | `Hide`。消去して記録を空にし、タイマー停止 |
+| `logical_buttons_from_physical` | GetAsyncKeyState の high bit を SM_SWAPBUTTON で論理の左右に変換。中/X1/X2 は不変 |
+
+新通知は本文と expires を更新し、ボタンの記録は空にしない。古い通知の queued WM_TIMER が届いても新しい期限の残り時間へ再設定する。
+期限前の WM_TIMER を無視して繰返し lifetime 全体を待っていたことが、約 2 倍 (p5 の 5,852ms) まで残った原因であり、残り ms の再設定で直す。
+通知の期限だけに HIDE_TIMER を使い、常時の照合タイマーは持たない。失敗は製品 logger に残す。SetTimer 失敗は従来どおり隠して終了し、再試行しない。
+WM_MOUSEACTIVATE は MA_NOACTIVATE、WS_EX_TRANSPARENT なし、capture なし。通知の Z 置き直しと共通 Warning/Text の寿命・App からの設定配送は変えない。
+
+残る制限 (利用者が受け入れた範囲): 通知の上で押したまま外へ動かして離すと、前面でない窓は外の UP を受け取れず、その場所の窓へ UP だけが届く。
+右ボタンなら下の窓の右クリックメニューが開くことがある。通知は、表示期限後に記録したボタンが離れていれば消える。
+また、通知の上で左右を両方押して左だけ離すと、その UP で通知が消えるため、その後の右 UP はポインターを動かさなくても下の窓へ届き、右クリックメニューが開くことがある。
+第 2 回の「押す操作が配送される前の順序」と、同期処理表の hook 遅れを防ぐという前提は **該当しなくなった**。
+board の同期処理を修正 4 で worker へ出す / perf::event で見えるようにする予定は、応答性改善としてそのまま残す。
+
+追加テスト (実装担当は未実行):
+
+- `ref_board::notice_input::tests::notice_buttons_record_down_and_dismiss_on_immediate_up`
+- `ref_board::notice_input::tests::notice_timer_rearms_remaining_time_and_preserves_replacement_deadline`
+- `ref_board::notice_input::tests::notice_timer_rechecks_recorded_held_buttons_and_hides_after_release`
+- `ref_board::notice_input::tests::notice_timer_converts_swapped_buttons_and_preserves_middle_and_x`
+- `ref_board::notice_native::tests::notice_window_buttons_record_down_and_hide_on_up_without_activation`
+
+前の notice_input の hook 向けテスト全 11 件と、native の hook 向けテスト 3 件を撤去した (下の当時の記録を参照)。
+SendMessageW はゼロ面積の実 HWND へ同期送信し、左/右/中/X1/X2 の DOWN では可視、直後の UP で消去、記録無し UP、X の TRUE と MA_NOACTIVATE を確認する。
+実 hook / 実入力 / 前面操作は使わない。既存の空文字列描画・寿命・設定配送・製品ログ経路・Z 変更のテストは残す。
+今回の変更は `notice_input.rs`・`notice_native.rs`・`notices.rs` と本計画書。cargo は引数なし fmt のみで、ビルド・テスト・実機は設計担当へ引き継ぐ。
+未確認: 押したまま期限を迎えた実時間、通知外での解放と他プロセスのメニュー、複数ボタンを押して片方だけ離す実入力、左右入れ替え/X ボタン/タッチの実入力。指示の前提との食い違いは見つかっていない。
+
+Sol レビュー 6 回目: ACCEPT WITH CHANGES (P3 2 件)、本対応。複数ボタンの残る制限を追記し、WM_TIMER の効果実行を `handle_hide_timer` へ切り出した。
+時刻・押下状態・SetTimer・hide・製品 logger の送り口を差し替えて、WndProc と同じ関数を検査する。native は既存の hide を渡し、記録クリア・KillTimer・ShowWindow の処理を重複させない。
+追加テスト (実装担当は未実行):
+
+- `ref_board::notice_native::tests::hide_timer_rearms_latest_deadline_without_hiding`
+- `ref_board::notice_native::tests::hide_timer_rechecks_held_buttons_without_clearing_record`
+- `ref_board::notice_native::tests::hide_timer_hides_clears_record_and_stops_timer_after_release`
+- `ref_board::notice_native::tests::hide_timer_set_timer_failure_logs_and_hides`
+
+実入力・待機なしで最新期限の残り ms / 100ms の再設定と非消去、解放後の消去・記録クリア・既存 hide によるタイマー停止、失敗時のログ→消去を検査する。
+消去系のテストはゼロ面積の実 HWND と登録したタイマーを使い、hide 後の KillTimer が失敗することから停止済みを確認する (経過時間は測らない)。
+
+Sol の確認 (83f4af201): **ACCEPT**、P1〜P3 の新規指摘なし。WndProc と 4 テストが同じ `handle_hide_timer` を通り、期限前は押下状態を読まない・SetTimer 失敗時はログ→消去の順が切り出し前と同じことを確認。
+設計担当の検証 (83f4af201): 関連テスト (ref_board::・ui_dialogs::ref_board・context_menu・clipboard・keymap・tray・feedback) 908 件成功、build-dev 成功 (いずれも run-heavy)。実機の確認はサブ PC のキット p6 で行う。
+
+#### 第 2〜3 回への対応 (廃止した通知 hook 方式の記録)
+
+以下は当時の設計・実装の履歴であり、通知入力については第 5 回で上記の案 B' へ置き換えた。Z 変更の WM_WINDOWPOSCHANGED 経路は現行でも維持する。
+
+束の外の OS 有効化も同じ入口で扱うため、`changes_z` と `run_ops`、束の最後の置き直しを撤去した。
+`item_host::item_proc` の **WM_WINDOWPOSCHANGED かつ SWP_NOZORDER 無し** の一か所から、
+WindowData の Weak<Driver> を upgrade → Driver::keep_notice_on_top → Platform → NativePlatform → NoticeWindow と運ぶ。
+host / engine を借用せず、効果中の同期通知・store の Raised が未着の間も即時に置き直す。
+DefWindowProcW による通常の WM_SIZE / WM_MOVE は維持する。通知自身の SetWindowPos は付箋の通知を発生させないので循環しない。
+keep_on_top は可視時だけ HWND_TOPMOST / NOMOVE / NOSIZE / NOACTIVATE。失敗はログだけ。
+
+前面でない窓の SetCapture は通知外や期限切れ後の UP を守れず、複数ボタンも最初の解放で漏れるため、通知の capture 処理を撤去した。
+純粋な `notice_input::transition` は「未押下 / 最初の解放前の集合 / 最初の解放後の集合」と入力から以下を返す。
+
+| 入力 | 集合・指示 |
+| --- | --- |
+| 通知の左/右/中 DOWN | 集合へ追加。空から増えたときだけ install |
+| 集合にあるボタンの UP | swallow、集合から除去。最初の UP だけ hide、空になれば uninstall |
+| 集合にあるボタンの再 DOWN | 取りこぼした UP の証拠として集合から除去し、DOWN は通す。空になれば uninstall |
+| 押下状態の照合 / 終了 | 押されていないボタンを除去 / 全退役。空になれば uninstall / 終了は常に uninstall |
+| 移動・ホイール・集合に無いボタン・その他 | 変更せず通す |
+
+WindowState の単一 `Rc<MouseHook>` が集合と HHOOK を所有する。board thread の TLS は発見用の Weak だけを持ち、第二の状態を持たない。
+WndProc の DOWN は純粋な遷移後に SetWindowsHookExW(WH_MOUSE_LL, ..., None, 0)。最終 UP 後の解除メッセージ待ちに新たな DOWN が来ても二重登録しない。
+hook は TLS の短い borrow を終えて Rc を取得し、Cell の集合をコピーして純粋関数で更新、必要時だけ通知 HWND へ MOUSE_RELEASED を post する。
+集合にある UP は戻り値 1、他は CallNextHookEx。通知窓・WindowState・host・engine の借用や描画・hide・Unhook は hook 内で行わない。
+post 側で最初の UP の hide、集合が今も空なら UnhookWindowsHookEx。古い解除 post は新しい押下の hook を外さない。
+USER32 呼出しをまたいで RefCell / &mut state は保持しない。hook 登録中に解放/破棄が再入した場合も、戻った HHOOK を空状態なら解除する。
+通知の破棄・board 終了は hook と集合を退役させてから userdata 切離し・DestroyWindow・raw state 解放。
+期限切れ/置換は集合を退役させない。登録/解除/post の失敗はログのみで、再試行・回復状態は足さない。
+WM_MOUSEACTIVATE は MA_NOACTIVATE。SetForegroundWindow / SetFocus / SetActiveWindow は通知から呼ばない。
+
+#### R2-2 の追加条件への対応 (2026-12-04)
+
+解除判断は同じ `notice_input::transition` に集約した。捨てるのは集合にある同じボタンの UP だけ。
+再 DOWN・移動・ホイール・他ボタンは CallNextHookEx、キーボードの hook は入れない。
+WH_MOUSE_LL の callback では判定・Cell 更新・post のみを行い、post 失敗/例外のログも callback 外の窓処理へ持ち越す。
+hook 登録成功時だけ独立の HOOK_TIMER (250ms) を入れ、通常の WM_TIMER で GetAsyncKeyState の high bit を照合する。
+照合では `logical_buttons_from_physical` が SM_SWAPBUTTON に従い物理の左右を論理へ変換する (hook 外)。`swapped_button_reconciliation_keeps_held_logical_buttons_and_releases_them` で入れ替え有無の保持・解放と中ボタン不変を検査する。
+通知を隠す HIDE_TIMER とは別で、通知が消えても所有ボタンがある間は続け、hook 解除時に KillTimer する。
+通知の置き直しや再試行のためのタイマーではない。登録失敗はエラーコード付きログを残して退役し、UP が下へ届き得ることはまれな失敗として割り切る。
+照合タイマーの登録失敗もログを残して hook を外し、無期限の入力 hook を残さない。再登録や別方式への切替はしない。
+
+| hook を外す経路 | 純粋な入力・判断 | native の実行場所 |
+| --- | --- | --- |
+| 1. 全部離して集合が空 | Hook(所有 UP) → swallow、最終ボタンで uninstall | post した MOUSE_RELEASED で、今も空なら解除 |
+| 2. 通知窓の破棄 / board 停止 / アプリ終了 | Stop → 全退役・uninstall (解除 post 待ちの空集合も対象) | NoticeWindow の Drop / WM_NCDESTROY。HHOOK を take して解除を一回だけ行う |
+| 3. UP が hook に来ない | Reconcile { down } → 非押下の所有ボタンを除去、空なら uninstall | 登録中だけの 250ms WM_TIMER。空なら解除し、解除成功を一行ログに残す |
+| 4. 所有ボタンの DOWN が再度来る | Hook(所有 DOWN) → そのボタンを除去・DOWN は通す、空なら uninstall | hook から post、通常の窓処理で解除。新しい DOWN の受付後なら古い解除 post で新しい所有を消さない |
+
+経路 3/4 は所有の取り消しだけを行い、通知の消去指示は実際に受けた最初の所有 UP に限定する。
+第 3 回 (p5 の即時クリック): 通知窓の WM_L/R/MBUTTONUP を NoticeUp として hook の UP と同じ transition へ通し、重複 UP / Idle の UP は何もしない。
+経路 3 の扱いは第 3 回で変更し、BeforeRelease の非押下を検出した場合だけ hide して AfterRelease / Idle へ進む。純粋な遷移の 4 テストと、実 hook 無しの SendMessageW による通知窓 UP のテストを追加 (未実行)。
+空集合を処理する post が失敗しても、登録中のタイマーが空集合を回収する。待ち・ロック・ログの書き出しは callback 内で行わない。
+UnhookWindowsHookEx の口を差し替えられる小さな seam を追加し、実 hook を入れず破棄時の解除回数を検査する。
+
+追加テスト (未実行):
+
+- `ref_board::notice_input::tests::all_owned_releases_remove_hook_only_after_last_button` (経路 1)
+- `ref_board::notice_input::tests::teardown_always_requests_hook_removal_including_pending_cleanup` (経路 2)
+- `ref_board::notice_input::tests::reconciliation_removes_missing_releases_and_unhooks_only_when_empty` (経路 3)
+- `ref_board::notice_input::tests::repeated_owned_down_passes_and_removes_only_that_button` (経路 4)
+- `ref_board::notice_native::tests::notice_destroy_unhooks_once_through_substituted_api` (実通知窓 Drop、解除口の差替え)
+
+既存の通過表テストにもキーボード相当・X ボタンを加え、所有 DOWN の変化だけは新テストで別途照合する。
+今回の変更ファイルは `notice_input.rs`・`notice_native.rs` と本計画書。前提との食い違いは見つかっていない。
+
+| ファイル | 第 2 回の変更 / API |
+| --- | --- |
+| `src/ref_board/item_host.rs` / `board_native.rs` | item_proc の Z 変更通知と、テスト用の hidden item HWND seam |
+| `src/ref_board/board_driver.rs` | keep_notice_on_top の呼出し契約を native 事実へ更新 |
+| `src/ref_board/item_window.rs` | changes_z / run_ops と旧 op 表テストを削除 |
+| `src/ref_board/notice_input.rs` / `mod.rs` | 新設の純粋な押下集合の遷移 |
+| `src/ref_board/notice_native.rs` | Rc<Cell> の hook owner、TLS Weak、hook callback と post 処理。capture と旧テストを撤去 |
+| `src/ref_board/notices.rs` | 通知 style のコメントを hook に更新 (style は 0x08080088 を維持) |
+| `src/ref_board/board_contract_tests.rs` | 旧 batch / 模擬 Z 検査を実 item WndProc + 本番 driver に置換。Raise store 応答を gate で保留 |
+
+時間の配送 (初回実装から維持): `src/lib.rs` の saved.notification_duration → owner::start → service の Mutex snapshot。
+`src/ui_dialogs/preferences.rs::install_preferences_settings` と `ref_board.rs::poll_ref_board_notifications` が確定した App の値を更新する。
+driver の `notices::lifetime` が `feedback::resolve_timing(setting, Warning, text, Text).seconds` を解決し、native は Duration の期限・タイマーだけを扱う。
+固定 8 秒・フェード・hover 延長はない。App toast の方式も変更しない。共通の適用対象は `docs/notification-duration-policy.md` に記載。
+
+追加したテスト (実装担当は未実行):
+
+- `ref_board::board_thread::driver::contracts::native_z_fact_reasserts_notice_during_effect_before_raised_reply`
+  — store の Raise を保留し、本番 driver の SetWindow 実行中、host / engine を借用したまま hidden item HWND へ WM_WINDOWPOSCHANGED を同期送信。
+  NOZORDER ありは不呼出し、無しだけ即時置き直し。OS 有効化相当の事実に Raised の到着を要しない。
+- `ref_board::notice_input::tests::notice_down_installs_once_and_only_owned_releases_are_swallowed`
+  — 左/右/中、install、対象外の UP / 移動 / ホイールの通過、最終 UP の uninstall。
+- `ref_board::notice_input::tests::first_release_hides_but_other_held_buttons_survive_expiry_and_outside_release`
+  — 右 DOWN → 左 DOWN → 左 UP は hide するが右は残り、右 UP も捨ててから uninstall。二度目の hide は出さない。
+- `ref_board::notice_native::tests::notice_release_post_hides_and_expiry_preserves_owned_buttons_without_capture`
+  — 実 hook 無し、ゼロ面積の実 HWND へ私用メッセージと期限切れを同期配送。MA_NOACTIVATE、最初の解放で hide、期限切れ後の集合維持、
+  古い解除メッセージ前の新押下の保護、破棄時の退役。hook adapter の post seam で再入しても更新を上書きしない。
+
+外したテスト:
+
+- `z_changing_window_op_table_and_batch_completion_reassert_notice_once`
+- `visible_notice_is_reasserted_after_create_raise_focus_topmost_and_bring_batches`
+- `notice_buttons_dismiss_on_release_capture_loss_and_expiry_keeps_held_capture`
+
+共通時間・初期設定配送・環境設定適用後の driver 通知・style の既存テストは維持する。
+設計担当用 nextest filter: `test(/ref_board::/) or test(/ui_dialogs::ref_board::tests::/)`。
+追加テストの Command / Effect / 型 / Win32 API は定義と照合した。実装担当は引数なし cargo fmt と差分チェックのみ実施し、ビルド・テスト・コミット・実入力は行っていない。
+指示書の前提との食い違いは見つかっていない。
+未確認: 実 topmost 帯と有効化時の重なり、他プロセスを前面にしたまま通知外/期限切れ後/複数ボタンの UP を漏らさないこと、
+WH_MOUSE_LL の実登録・解除・OS 時間切れの挙動。実 hook / SendInput を使う自動テストは追加しない。
+
+**設計担当の記録 (2026-12-04): 押す操作が配送される前の順序 (既知の制限、統括の判断)**
+
+第 2 回に記録した hook 登録前 / 別ボタンの DOWN 処理前の配送順序の制限は、第 5 回で通知 hook を撤去したため該当しなくなった。
+現行の制限は上記 B' の通知外 UP の配送であり、入力を捨てて防ぐ方式は使わない。
+
+board スレッドの同期処理 (修正 4 実装後、2026-12-05。実機の時間計測・ビルド・テストは未実施。第 5 回で hook 遅れの前提は該当しなくなり、応答性改善として実装。詳細・kind 一覧は §14.15):
+
+| 処理 | 場所 | 扱い |
+| --- | --- | --- |
+| 1. Ctrl+V のクリップボード読み取り | `clipboard_read.rs` → `clipboard_capture::read_board_image_once` | **短命 STA worker へ移した**。prepare FIFO と独立。取消では解放しない単一 permit。`clipboard_read` を個別計測 |
+| 2. 表示用の premultiply と CreateBitmap | `store_worker.rs::DecodeDisplay` → `display_pixels.rs` / `item_render.rs::upload` | **premultiply は縮小後の store worker へ移した** (`display_premultiply`)。転送は D2D context を持つ board に残す (`bitmap_upload`) |
+| 3. ドロップの IDataObject::GetData | `item_drop.rs` | OLE の取り決めで board に残す。`drop_get_data` を個別計測 |
+| 4. D2D / DComp の EndDraw・Commit | `item_render.rs` | 窓を持つスレッドの描画として残す。`d2d_end_draw` / `dcomp_end_draw` / `commit` を 1 秒窓へ集計 |
+| 5. Device::new (D3D / D2D / DComp / DWrite) | `item_render.rs::Device::new` | board 所有の GPU / 描画資源の初期化として残す。`device_new` を個別計測 |
+| 6. サーフェスの作成・作り直し | `item_render.rs::new_surface` | board 所有の DComp 資源として残す。`surface` を 1 秒窓へ集計 |
+| 7. DComp / D2D の BeginDraw | `item_render.rs` | board 所有の描画として残す。両 API を `begin_draw` へ加算し 1 秒窓へ集計 |
+| 8. CreateWindows 等の窓作成・初回描画の束 | `item_host.rs::run` | HWND と描画を所有する board に残す。`window_create_batch` に合計 ms と作成試行数を個別記録 |
+| 9. ドロップの QueryGetData・ReleaseStgMedium・パス取り出し | `item_drop.rs` | OLE の取り決めで board に残す。`drop_query_data` / `drop_release_medium` / `drop_paths` を個別計測 |
+| 10. 通知のフォント・DrawText の計測 / paint | `notice_native.rs::show` / `paint` | GDI 窓所有の board に残す。show は `notice_show`、paint は `notice_paint` の 1 秒集計 |
+| 11. ヒント窓のフォント計測・paint | `hint_native.rs` | GDI 窓所有の board に残す。DPI ごとの計測を `hint_measure`、描画を `hint_paint` の 1 秒窓へ集計 |
+| 12. メモのフォント・折り返し・paint | `memo_native.rs` / `memo::LayoutCache` | GDI 窓所有の board に残す。本文・幅・DPI の変更時だけ最大 1000 UTF-16 単位を計測、paint を `memo_paint` の 1 秒窓へ集計 (§14.17) |
+| 13. 範囲の取り込み | `capture_read.rs` / `capture_acquire.rs` / `capture_overlay.rs` | DXGI の作成・取得・Map・回転を短命 worker で行う。board は結果を待たず、静止 DIB とモニターごとの窓を一度準備して使い回す。取得の内訳とメニュー表示までを個別計測 (§14.20) |
+
+store・準備・デコードは worker で、board スレッドでファイル I/O・DB 処理を行わず、worker の完了を待たない (外部の COM 呼び出しは表のとおり)。
+
+**ログ経路の統一 (2026-12-04)**: ref_board の log:: マクロ 42 か所 (debug を含む) を、`[RefBoard]` で始まる `crate::logger::log` に統一した。
+ProductDiagnostics は依存ライブラリ向けのままで filter を変更しない。第 5 回で通知 hook 自体を撤去した。ログは非同期の製品 sink へ送る。
+`ref_board::logging_tests::production_board_diagnostics_use_product_logger_instead_of_log_macros` はソースを読み、テスト専用ファイル・cfg(test) の項目を除いてマクロの再導入を検査する。
+既存の log:: 出力を直接検査する ref_board テストは見つかっていない。追加テストは未実行で、実装担当の cargo 実行は fmt のみ。
+
+**設計担当の記録 (2026-12-04): 修正 3 の独立レビューと検証**
+
+独立レビュー (Codex xhigh): 1 回目 (2858ee8fb) ACCEPT WITH CHANGES (P2 3 件: OS の有効化が置き直しを通らない、前面でない窓の SetCapture の制限、複数ボタンで離す操作が漏れる)
+→ 306fc15e8・423efc1db (WM_WINDOWPOSCHANGED への集約、押している間だけの WH_MOUSE_LL、統括の条件の外す経路 1〜4)。
+2 回目 ACCEPT WITH CHANGES (P2: 左右入れ替えの設定、P2: 押す操作が配送される前の順序) → 6b82e977c (SM_SWAPBUTTON の変換)。配送前の順序は統括の判断で上の既知の制限とした。
+3 回目 ACCEPT WITH CHANGES (P2: ref_board の `log::` マクロが製品のロガーで捨てられていた、以前からの問題。P3 2 件: 同期処理の表の漏れ、制限の記述) → 6e153cb81。
+4 回目は P1・P2 なし、P3 1 件 (貼り付け中のキーの繰り返しが毎回ログに出る) → 7e7fb861d でログを外した。
+ビルドで `dangerous_implicit_autorefs` が 1 件出たので、設計担当が明示の参照に直した (7e7fb861d)。
+関連テスト (`ref_board::`・`ui_dialogs::ref_board::tests::`・`context_menu::`・`clipboard`・`keymap::`・`tray::`・`feedback::` の filter、計 908 件) は 7e7fb861d で全件成功。build-dev 済み。
+実機確認はサブ PC の fusen975-p5 (7e7fb861d) で行う。実際の hook・他プロセスへの入力の配送・重なり順は実機で未確認。
+
+### 14.13 ホットキーメニューからボードの管理を開く (2026-12-04)
+
+指示書 [brief-fusen-975-hotkey-manager.md](brief-fusen-975-hotkey-manager.md) 全文を読み、§7 の確定事項を適用した。
+メニューの M と一覧の間、一覧と「ボードの管理… (&B)」の間に区切り線を置く。B は H/M/G/A/F/1〜9 と重複せず、0 件でも管理を表示する。
+
+- `src/ref_board/hotkey_runtime.rs`・`board_driver.rs`・`board_native.rs`: 共通の `MenuSelection` と終了操作 `finish_menu_selection`。
+  本番 Driver → NativeMenu は TrackPopupMenu 後、復帰・hide 前に選択を解決する。OpenManager だけ前の窓へ戻さず activate → hide。
+  Board / None は条件付き復帰 → hide。native の MF_GRAYED 判定も OpenManager を有効とする。未使用の `run_hotkey_menu` は削除した。
+- `src/ref_board/service.rs`・`src/app/update_phases.rs`: App は HWND・同じ PlacementSlot・Context を一値で登録。
+  lock / engine / host の借用を保持せず、要求 1 ビット公開 → 共通 activate → `request_repaint_of(ROOT)` の順に渡す。
+  消費は swap(false)。未登録・前面化失敗はログのみ、再試行・queue・世代を追加しない。
+- `src/app.rs`・`src/app/logic_service.rs`・`src/ui_dialogs/ref_board.rs`: 外部復元検出・TrayEvent より先に要求を poll する。
+  PreserveForeground で同期してから一か所で受付し、Name / Delete は保持、他 modal / Remote は消費して拒否 (通知なし)。
+  通常全画面は既存 `close_fullscreen_to_completion` (非 Windows は close_fullscreen) で閉じてから管理を開く。
+  既存の detached 所有判定を読むだけで、述語・viewport・context の寿命管理は変更していない。
+- テスト: `src/ref_board/board_contract_tests.rs`・`board_driver_tests.rs`・`src/ui_dialogs/ref_board_tests.rs`。
+  `src/tray.rs` の既存 cfg(test) constructor を crate 内へ公開し、実際の OpenRequested 後処理との重複を検査する。
+  保持中の media と他 modal がある復元も、disconnected player を使い、Focus を出さず media を保つことを検査する。
+  §9.3 と `docs/keymap-spec.md` にメニューの並び・固定アクセスキーを記録した。Cargo.toml の変更なし。
+
+追加したテスト (完全名、未実行):
+
+- `ref_board::hotkey_runtime::tests::manager_menu_separators_zero_boards_and_access_keys_are_unambiguous`
+- `ref_board::service::tests::manager_request_publishes_before_activation_consumes_once_and_wakes_root`
+- `ref_board::board_thread::driver::contracts::manager_hotkey_menu_activates_before_hide_without_restoring_even_when_changes_stop`
+- `ref_board::board_thread::driver::contracts::board_item_and_cancelled_menus_restore_before_hide_without_manager_request`
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_consumes_requests_and_preserves_name_and_delete`
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_discards_requests_during_other_modal_or_remote`
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_closes_main_fullscreen_and_preserves_f12`
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_restore_precedes_and_survives_tray_open_postprocessing`
+
+既存 `ref_board::hotkey_runtime::tests::menu_models_cover_visibility_modes_zero_one_nine_and_ten_boards` は新しい並びへ更新し、
+`board_driver_tests.rs` の fake MenuLoop は新しい選択解決境界に対応した。
+統括用 nextest filter: `test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/) | test(/tray::/) | test(/tray_integration::/) | test(/window_activation::/)`。
+
+前提の食い違い: §1〜§6 の未使用 run_hotkey_menu / 全画面案は §7 で訂正済みであり、その確定経路を使用。新たな矛盾は見つかっていない。
+ビルド・テスト・実機確認・独立レビューは未実施。cargo は引数なし fmt のみ。
+`python scripts/check_ui_glyphs.py` は成功 (危険な UI グリフ 0 件)。
+実機で要確認: 0 件 / 通常 / 書き込み停止中のメニュー、ゲーム等から管理へ前面を渡すこと、トレイ・最小化からの復元、
+通常全画面の終了、F12 の保持、既存 modal / Remote 中の動作、前面化を OS が拒否した場合のログと非再試行。
+
+#### Sol 実装レビューへの対応 (2026-12-04)
+
+設計担当から c12c23da2 の Sol 実装レビュー **ACCEPT WITH CHANGES (P2 1 件)** を受領した。
+公開直後・activate 前の App が要求を消費して復元済みとし、非表示の照合で戻された後、通常復元が保持中 media に Focus を出せる指摘への対応。
+
+- `service.rs` の要求 peek を本番へ公開し、`ui_dialogs/ref_board.rs` は実 HWND が可視になるまで要求を残す。
+  要求がある場合だけ IsWindowVisible を 1 回呼ぶ。従来の ui 冒頭の重複 poll は外し、service フェーズで TrayEvent より先に poll する。
+- `app.rs` の既存 IsWindowVisible の結果は `reconcile_main_window_visibility` へ渡す。同じ可視サンプルで要求を先に採用するため、
+  service poll 後に可視化された場合も通常復元へ漏れない。`tray_integration.rs::sync_after_restore` は要求が残る間は通常同期をせず、
+  可視確認後の PreserveForeground 同期へ任せる。公開 → activate → hide と復元後の ROOT repaint は変更せず、タイマー・再試行・待機は追加しない。
+- 追加テスト `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_waits_for_native_visibility_during_activation_without_media_focus` は
+  activate 差替え中に App の先行 poll → 非表示の実ハンドラー照合 → TrayEvent → 可視化 → 再 poll / 照合を通す。
+  他 modal・disconnected media の保持、要求の未消費 / 消費、Focus と通知が出ないことを検査する。
+  既存の管理入口 4 テストは可視状態差替え口へ合わせ、トレイ併用テストのソース順検査も共通照合の先行採用を検査する形へ更新した。
+- `board_contract_tests.rs` の未解決 menu_command 8 か所は `menu_selection` と `MenuSelection::Board` の完全一致検査へ更新した。
+  対象の完全名 (prefix は `ref_board::board_thread::driver::contracts::`):
+  `bring_to_front_uses_same_non_saving_driver_path_from_service_and_hotkey_menu`、
+  `right_menu_crop_raises_editor_and_blocks_another_items_activation_and_raise`、
+  `crop_entry_focuses_target_from_cross_item_right_menu_and_key`、
+  `item_menu_reset_crop_and_opacity_preserve_rotation_deferred_before_selection`、
+  `item_menu_topmost_toggle_uses_state_after_deferred_changes`、
+  `item_menu_filtered_hotkey_ends_the_common_loop_before_replaying_selection`、
+  `item_menu_copy_reserves_latest_deferred_view_at_adoption`。
+  ref_board の全テストモジュールを検索し、残る menu_command の使用にはローカル import / 定義があることを確認した。
+
+設計担当の報告では core の cargo check は成功、lib テストのコンパイルは上記 8 件で失敗。本対応のビルド・テスト・実機確認は未実施で、cargo は fmt のみ。
+前面移譲・トレイ復元と media の実機 Focus は引き続き未確認。本対応に対する再レビュー結果は未受領。
+
+#### Sol 再確認への対応: hide による要求の失効 (2026-12-04)
+
+設計担当から f38126f74 の Sol 再確認 **ACCEPT WITH CHANGES** を受領した。前回の P2 は解消、新しい P2 1 件
+(新たな明示 hide 後にも要求が残り、通常のトレイ復元で管理画面が開く) への対応。
+
+`RefBoardService::cancel_open_manager_request` は同じ要求 1 ビットを取り消す。main HWND の明示 hide を検索し、次の全経路へ接続した。
+
+| メイン窓を隠す経路 | 取消の位置 |
+| --- | --- |
+| `tray_integration.rs::hide_to_tray` (通常 close のトレイ退避、保持済み close の継続、test-script の HideToTray) | SW_HIDE の直後。App が既に非表示と判断している早期 return でも取り消す |
+| `tray.rs` の `do_quit` (終了用の DWM cloak → SW_SHOWNOACTIVATE → WM_CLOSE) | 終了要求の入口で取り消す |
+| `single_instance.rs::spawn_activation_listener` の shutdown event (インストーラからの終了用 cloak) | shutdown の入口で取り消す。App の登録側から同じ service を渡す |
+
+main HWND・PlacementSlot・Context の service 登録は最初の App フレームで行い、eframe の初回表示完了より先になり得る。
+そのため登録済み・初期表示前にも管理要求が存在し得る。初期の非表示そのものは利用者の明示 hide ではなく、App の poll は可視になるまで要求を残す。
+ただし board の activate 直後にも実 HWND が非表示なら、上記の完了処理でログとともに破棄する。
+`reconcile_main_window_visibility(false)` は観測だけなので取り消さない (activate 前の先行 poll を保つ)。
+最小化は IsWindowVisible 上の hide ではない。付箋・通知・clipboard popup・全画面 / detached 子 viewport の hide はメイン窓を隠す経路ではない。
+detached の述語・viewport の寿命管理は変更していない。
+
+動画 presenter / backdrop の準備中に行う技術的な cloak は明示 hide ではないため、取消対象に含めない (c48bacd6b の取消追加は後述の Sol 確認への対応で撤去)。
+
+board 側の `MainWindowTarget::activate` / `Platform::activate_main` は、共通 activate の直後の IsWindowVisible の標本を返す。
+service はその標本が false なら製品 logger に記録して要求を取り消し、ROOT repaint を要求する。
+公開 → activate → hide の順は維持し、完了時に要求を再公開しない。待機・タイマー・再試行・新しい状態のフィールドは追加しない。
+
+設計担当から lib テストの private 型エラー 2 件を受領した。イベント送信が必要なテストには
+`TrayController::controller_with_events_for_test() -> (Self, Sender<TrayEvent>)` を用意し、`new_for_test` は private に戻した。
+`TrayCommand` / Receiver を crate 外のテストモジュールへ露出させない。新しい入口・既存 constructor は cfg(test) 内で、TrayEvent は既存の public 型を使用する。
+
+追加テスト (未実行):
+
+- `ref_board::service::tests::manager_activation_still_hidden_cancels_request_and_allows_fresh_request`
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_explicit_hide_cancels_request_before_normal_tray_restore`
+
+既存テストの更新:
+
+- `ref_board::service::tests::manager_request_publishes_before_activation_consumes_once_and_wakes_root` (可視標本を返す fake)
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_waits_for_native_visibility_during_activation_without_media_focus` (同上・private 型を露出しない controller)
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_restore_precedes_and_survives_tray_open_postprocessing` (同じ controller)
+- その他の管理入口の共通 fixture・本番 Driver の recording Platform も、activate 後の可視標本に対応。
+
+追加テストは要求公開 → 明示 hide → 非表示 poll / 照合 → 通常 TrayEvent 復元で管理画面が開かず、復元も抑止されないこと、
+既に非表示の場合の取消、新しい要求の再受付、activate 後の非表示の取消、hide による取消後に完了側が再公開しないことを検査する。
+型・可視性・全 request_open_manager_with / activate_main / constructor の使用箇所を検索して照合した。
+本対応のビルド・テスト・実機確認は未実施。cargo は fmt のみ。本対応に対する再レビュー結果は未受領。
+実機での native activate / hide・DWM cloak・終了との前後関係とログは未確認。
+
+#### Sol 確認への対応: 技術的 cloak と初期非表示の区別 (2026-12-04)
+
+設計担当から c48bacd6b の Sol 確認 **ACCEPT WITH CHANGES (P2 1 件・P3 1 件)** を受領した。前回の P2 は解消。
+今回の P2 は描画準備の技術的 cloak による正当な管理要求の取消、P3 は service 登録時点についての誤記。
+
+- `src/app/native_video.rs`: 技術的な `sync_native_video_main_cloak` から要求取消を外した。
+  有効化の呼出し元は `app.rs` の native 動画移行と main backdrop の presenter 待ちの 2 系統で、利用者が明示的に隠す操作ではない。
+  この区別をコメントへ記録し、明示的な `hide_to_tray`・トレイ終了・single-instance の終了での取消は維持した。
+  `sync_native_video_main_cloak_with` は本番の処理を共用し、テストでは HWND の入力と DWM 呼出しだけを差し替える。
+- 上の表・初期表示の記述を訂正した。登録済み・初期表示前にも要求は存在し得る。
+  単なる初期非表示・非表示の観測と、新たな明示 hide を区別する。activate 直後の非表示の完了処理は変更しない。
+- 追加テスト: `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_technical_video_cloak_preserves_request_and_opens_manager`。
+  要求公開 → 本番 cloak 成功処理 (DWM のみ fake) → 要求保持 → poll → 通常全画面の既存終了経路 → 管理画面表示を検査する。
+  テストは cfg(windows) で、実 HWND / DWM / 製品 exe は操作しない。
+
+型・可視性・cfg(windows) と新旧 cloak 呼出し元を検索・定義読みで照合した。ビルド・テスト・実機確認は未実施、cargo は fmt のみ。
+初期表示と要求公開の実際の前後関係、presenter 準備中の DWM cloak と管理画面の表示は実機未確認。本対応の再レビュー結果は未受領。
+
+### 14.14 Ctrl+端ドラッグの切り抜き・端のヒント・hover 枠 (2026-12-05)
+
+[指示書](brief-fusen-975-ctrl-crop-hover.md) 全文を読み、§7 の 1〜9 を優先して実装した。新たな前提矛盾は見つかっていない。
+detached の述語・viewport・寿命管理には変更なし。初回実装時点では独立レビュー・ビルド・テスト・実機確認は未実施 (受領後の対応は本節末尾)。
+
+端・角の固定6 logical pxの判定は、§14.22でDPIごとのOS枠幅と辺に沿う16 logical pxの角へ変更した。hint・C編集・Ctrl編集・つまみは同じ値を使う。
+
+- `src/ref_board/board_state.rs`・`board_input.rs`: `Gesture::Resizing(Drag, ResizeKind)`。
+  切り抜きの種類だけ original / baseline crop を持ち、DPI で baseline のみ再基準化する。
+  Esc を Idle のキー gate より前に処理し、共通 restore_drag が crop・窓・monitor を復元する。
+  capture 喪失では ReleaseCapture を出さず、個別 RemoveItem は従来どおり拒否。確定の CollectPlacement(Crop) は本番の保存継続を使う。
+- `geometry.rs`: source_hit / drag_crop / edge_crop_from。C 編集の元画像軸での更新を共有する。
+  Ctrl の下限は元画像 / 表示の各 1 px と全体上限で解決し、既存の小さい crop は元の幅・高さを下限にして勝手に拡げない。
+  crop に一致する窓を純粋関数で返し、窓だけを広げない。画像位置・反対辺・同じ DPI 区間の scale を保つ。
+- `item_input.rs`・`item_host.rs`: Move / Leave に ItemId を付け、TrackMouseEvent(TME_LEAVE) を登録する。
+  reducer は PointerObservation 一つから枠対象・端・ヒントを導出する。メニュー中の Move / Leave は保留せず捨て、遅れた別項目の Leave は無視する。
+  gesture 中は対象から枠を導出 (C 編集も対象の外枠)。hint は Idle の端だけ。ChangesStopped・描画停止・編集開始等で消す。
+- `board_driver.rs`・`board_thread.rs`・`board_native.rs`: CollectPointer はウィンドウ操作と同期結果の処理後に実行し、
+  GetCursorPos / WindowFromPoint を各 1 回、host の HWND → ItemId 写像を通して PointerObserved を返す。
+  USER32 呼出し中に host / engine を借用しない。メニュー終了後と capture 終了 / 取消後に静止したポインターも再照合する。
+- 新規 `pointer_feedback.rs`・`hint_native.rs`: board 所有の GDI hint 1 窓。layered / transparent / noactivate / toolwindow、alpha 255。
+  固定文言と font / 計測を DPI ごとに保持し、Move ごとに作り直さない。通知の timer・クリック状態は共有しない。
+  Box::into_raw の単一 owner を使い、teardown は userdata 解除 → DestroyWindow → 一度だけ解放。
+  hint_rect と overlay_order は純粋関数。「ヒント → 通知」の可視なものだけを、非有効化で topmost に置き直す。
+  既存の item Z 変更経路と hint 表示から共通経路へ入り、hint 自身の Z 変更では再帰しない。`notice_native.rs` はこの順序の後段となる。
+- `item_window.rs`・`render_plan.rs`・`item_render.rs`: applied border を独立に保持し、旧・新の対象だけを再描画する。
+  二重 stroke のみを既存描画の末尾へ加え、preview・source crop・shade・handles・素材要求を変更しない。
+  変化のない Move は付箋を描き直さない。Cargo.toml の feature 追加なし (既存 GDI / USER32 / input 機能を使用)。
+- 文書: §7・§8・§9.1 と keymap-spec の固定入力を更新。新しい KeyAction は追加しない。
+
+追加したテストの完全名 (未実行):
+
+```text
+ref_board::geometry::tests::ctrl_edge_crop_preserves_source_origin_for_all_edges_rotations_and_flips
+ref_board::geometry::tests::ctrl_edge_crop_minimum_handles_tiny_crops_low_scale_and_click_without_motion
+ref_board::board_state::tests::hover_observation_owns_border_hint_and_ignores_late_leave_and_unchanged_moves
+ref_board::board_state::tests::hover_clears_for_modes_lifecycle_render_stop_and_c_editor_but_tracks_drag_owner
+ref_board::board_thread::driver::contracts::ctrl_edge_input_driver_latches_modifiers_and_commits_crop_with_placement
+ref_board::board_thread::driver::contracts::ctrl_edge_driver_cancel_exits_restore_crop_window_monitor_and_capture_ownership
+ref_board::board_thread::driver::contracts::ctrl_edge_click_without_motion_preserves_existing_tiny_crop_and_plain_drag_escape_works
+ref_board::board_thread::driver::contracts::ctrl_edge_synchronous_dpi_rebases_crop_then_saves_final_state_or_cancels
+ref_board::board_thread::driver::contracts::hover_driver_reconciles_stationary_pointer_after_menu_capture_end_and_cancel
+ref_board::item_window::tests::hover_border_redraws_only_changes_without_preview_or_material_requests
+ref_board::render_plan::tests::hover_border_recording_is_two_dpi_strokes_without_crop_preview_or_handles
+ref_board::pointer_feedback::tests::hint_styles_and_overlay_order_are_nonactivating_layered_and_notice_last
+```
+
+既存テストの型 / 入力変更に伴う更新 (完全名):
+
+```text
+ref_board::item_input::tests::pointer_messages_preserve_points_and_leave_raising_to_reducer
+ref_board::board_state::tests::dpi_rebases_move_resize_and_commits_new_monitor_but_cancels_crop_first
+ref_board::board_state::tests::deferred_replay_preserves_each_capture_transition_boundary
+ref_board::board_thread::driver::contracts::native_z_fact_reasserts_notice_during_effect_before_raised_reply
+ref_board::board_thread::driver::contracts::translated_left_press_does_not_raise_again_during_drag_or_after_changes_stop
+ref_board::board_thread::driver::contracts::display_change_updates_runtime_work_area_only_and_crop_uses_it
+ref_board::board_thread::driver::contracts::delayed_capture_loss_cannot_cancel_a_resize_queued_after_release
+ref_board::board_thread::driver::contracts::each_crop_frame_drag_has_its_own_capture_and_loss_restores_only_that_drag
+ref_board::board_thread::driver::contracts::synchronous_dpi_result_precedes_a_pointer_up_queued_during_set_window
+ref_board::board_thread::driver::contracts::crop_commit_persists_crop_and_post_effect_dpi_placement_together
+ref_board::board_thread::driver::contracts::item_intents_use_latest_geometry_and_view_for_every_operation
+ref_board::board_thread::driver::contracts::crop_dpi_cancel_restores_original_aspect_and_scale_at_the_suggested_crop_position
+ref_board::board_thread::driver::contracts::normal_crop_cancels_still_restore_original_window
+```
+
+古い保存 / capture の完全列 snapshot は、一時表示の効果だけを別記録 / 射影する test fixture に更新した。
+表示効果の完全列は raw reduce と WindowModel / 描画 recording の追加テストで、再照合の継続は本番 Driver の追加テストで検査する。
+旧 snapshot の保存・capture・replay の順序の検査は維持する。`board_driver_tests.rs` の recording host も border を別記録にする。
+
+統括用 nextest filter: `test(/ref_board::/)`。実装担当の cargo 実行は引数なし fmt のみ。
+`python scripts/check_ui_glyphs.py` は成功 (危険な UI グリフ 0 件)。型・可視性・import・cfg・旧 variant / 関数の参照を検索し、
+新しい Win32 API はローカル windows 0.61.3 の生成済み binding の定義とも照合した。
+未確認: 別プロセスへの hint のクリック透過、混在 DPI の crop / 枠 / hint、capture の実際の受渡しと mouse leave、
+白黒・透明・低不透明度画像の二重線、GDI の font / 計測 / 表示位置、hint → notice の実 OS Z 順とフォーカス維持。
+
+#### 独立レビュー第1回への対応 (c1cb0ed19)
+
+Sol / xhigh の指摘 P2 3 件を該当コードで照合し、いずれも確認して修正した。本対応の再レビュー結果は未受領。
+
+- DPI 再基準化後の Ctrl 切り抜き: `geometry.rs` の `source_point_unclamped` で画像外も逆変換し、
+  移動量を保持したまま `drag_crop` で最終 crop を制限する。C 編集用 `source_point` の入力位置の clamp は従来のまま。
+  軸の逆変換 (`source_axes`) と crop 更新は共有する。既存の本番 Driver DPI テストへ次 Move の crop 変化量・反対辺・倍率の検査を追加した。
+- メニュー終了: `board_state.rs` の `MenuClosed` は deferred 列の末尾へ `Event::ReconcilePointer` を追加する。
+  Driver が各操作の効果・同期結果を処理してから、末尾のイベントが `CollectPointer` を発行する。追加の pending フラグ・待機・再試行はない。
+  `notices.rs` ではこの内部継続を Background に分類する。本番 Driver テストは「切り抜きを戻す」とその同期 DPI 結果の後の recording host の窓矩形で照合する。
+- ヒント: reducer の `EdgeHint` は point のみとし、`board_driver.rs` の効果実行時にその point を `ScreenSource::monitor_for` へ渡す。
+  取得した作業領域・DPI を `board_native.rs` → `hint_native.rs` に渡す。native 表示時には screen / engine / host の借用を保持しない。
+  付箋の runtime monitor・窓・保存配置は変更しない。本番 Driver テストで 2 画面をまたぐ同じ付箋の両端 (96 / 144 DPI) と配置を検査する。
+- `board_contract_tests.rs` の fake Platform は照合時のホスト矩形とヒント用 monitor を観測できるようにし、
+  `board_state_tests.rs` はメニュー終了の再照合が deferred 列の末尾にあることを検査する。
+
+追加テスト (完全名、未実行):
+
+```text
+ref_board::geometry::tests::ctrl_edge_crop_uses_unclamped_delta_while_editor_positions_stay_clamped
+ref_board::board_thread::driver::contracts::menu_hover_reconciliation_follows_reset_crop_and_its_synchronous_window_results
+ref_board::board_thread::driver::contracts::spanning_item_hint_uses_each_pointer_monitor_and_dpi_without_changing_placement
+```
+
+検査を追加・更新した既存テスト:
+
+```text
+ref_board::board_thread::driver::contracts::ctrl_edge_synchronous_dpi_rebases_crop_then_saves_final_state_or_cancels
+ref_board::board_state::tests::hover_clears_for_modes_lifecycle_render_stop_and_c_editor_but_tracks_drag_owner
+```
+
+統括用 nextest filter は `test(/ref_board::/)`。実装担当は引数なし `cargo fmt` のみ実行し、ビルド・テスト・コミットはしない。
+新しい型・関数・trait の可視性、cfg と全呼出しを grep / コード読みで照合した。今回 UI 文言の変更はない。
+実際の混在 DPI とヒントのクリック透過・Z 順は引き続き実機未確認。
+
+### 14.15 修正 4: board の同期処理の削減と perf (2026-12-05)
+
+[指示書](brief-fusen-975-fix4-board-thread-work.md) と [設計レビュー原文](brief-fusen-975-fix4-sol-design-review.md) を全文読み、§7 を優先して実装した。
+§3 の「PasteState で物理読み取りも 1 本に制限できる」「見るだけで取消」は §7 の訂正どおり扱う。
+実要求名 `DecodeDisplay` も §7 と一致。新たな前提矛盾なし。detached / App の取り込み動作は変更していない。
+初回実装時点では独立レビュー・ビルド・テスト・実機計測は未実施。受領したレビューへの対応は本節末尾。
+
+| §7 | 実装と所有境界 |
+| --- | --- |
+| 1. prepare と独立の単一読み取り | 新設 `clipboard_read.rs` の ReadGate / ReadPermit。Driver が permit を取得し、短命 worker が実読み取りの終了まで所有。取消は permit を外さない。占有時は保留せず、通常の失敗完了で通知 + PasteFinished。join / retry / 他スレッドからの CloseClipboard は追加しない |
+| 2. worker は送信だけ | `service.rs` の BoardReply は Weak<Shared>。worker が持つのは要求・PreparationControl / token・Weak の返信口・permit。invalidated callback も Weak にし、Shared / egui Context を保持する循環を作らない。送信不能なら ID 一致の資源だけ解放 |
+| 3. STA | `clipboard_capture/native.rs::read_board_image_once` の中で STA → 既存の bounded read_image_once 1 回 → STA 解放。read_manual の retry / sleep は使わない。ファイル優先・形式優先・サイズ cap・native guard の解放は既存の読み取りのまま |
+| 4. 完了と現在性 | `Input::ClipboardRead` → Engine の Action → 本番 Driver。起動失敗・読み取り失敗・panic・store_clipboard の None も同じ FIFO。成功は既存 Weak material のみを返す。token と paste ID を照合し、失効済み結果は通知しない。最終 Place の stale ID は modal / ChangesStopped の受付より前に無通知で捨てる。request / origin / 位置 / 通知元を維持 |
+| 5. 見るだけ | SetMode は既存どおり gesture だけ取消。読み取り中の PasteState は残し、見るだけの結果は最終受付で拒否、Movable に戻っていれば継続 |
+| 6. 表示専用型 | 新設 `display_pixels.rs::DisplayPixels`。DecodeDisplay が縮小後に BGRA premultiply。元の metadata / hash と実寸法を別に返す。upload は hash・寸法・長さ・pitch・device 上限を検査して CreateBitmap するだけ。DecodedImage / CopyItem の RGBA、display の単一要求・世代・予算は変更なし |
+| 7. perf | 新設 `board_perf.rs`。低頻度は個別、高頻度は board 共通 TLS の 1 秒窓。記録時に終了時刻で窓を進め、制御窓の WM_TIMER (perf 有効時だけ SetTimer) は入力がない場合の flush、通常終了の Session drop は端数の flush を担当。Span は collector の借用を持たず API 後に加算。無効時は is_enabled の先で clock / extras 構築を行わない。数値による抑制なし |
+| 8. テスト | fake Platform が ReadJob を保持し任意の順で completion を送り、本番 drive / execute と既存の実 prepare / store worker へ戻す。新規の競合検査は実入力・sleep・実時間の判定を使わない。perf の時計・出力は thread-local の test scope に注入 |
+
+変更ファイル:
+
+- 新設 `src/ref_board/clipboard_read.rs`、`display_pixels.rs`、`board_perf.rs`。
+- `board_driver.rs`、`board_thread.rs`、`board_state.rs`、`service.rs`、`prepare_worker.rs`、`notices.rs`、`mod.rs`: 非同期開始・返信・現在性と資源の所有。
+- `store_worker.rs`、`item_render.rs`、`item_host.rs`: 表示専用 pixels の受渡しと変換の移動、GPU / 窓作成の計測。
+- `board_native.rs`、`item_drop.rs`、`notice_native.rs`、`hint_native.rs`: timer と API 計測。
+- `src/clipboard_capture/native.rs` / `mod.rs`: board worker 用 STA 入口のみ追加。既存 App の取り込み・read_manual の処理は変更しない。
+- `board_contract_tests.rs`、`board_state_tests.rs`、`board_thread_tests.rs`: fake の開始 / 完了経路・追加終端・新しい型に合わせた既存検査。
+- 本計画書 §14.12 の同期処理表を上記の実施結果に更新。Cargo feature の追加なし。
+
+perf はカテゴリ `ref_board`。個別 kind 一覧 (すべて ms、0 ms も記録):
+
+| kind | 場所 / 追加欄 |
+| --- | --- |
+| `clipboard_read` | 短命 worker (STA を含む)。`result`: ok / error / panic |
+| `display_premultiply` | store worker。`pixels`: 実画素数 |
+| `bitmap_upload` | CreateBitmap を含む upload |
+| `device_new` | D3D / D2D / DComp / DWrite の初期化 |
+| `window_create_batch` | 初回描画・後続の表示 / Z 操作を含む窓作成の束全体。`windows`: 作成の試行数 |
+| `drop_get_data` | IDataObject::GetData |
+| `drop_query_data` | IDataObject::QueryGetData |
+| `drop_release_medium` | ReleaseStgMedium |
+| `drop_paths` | HGLOBAL の検証・DragQueryFileW・パス一覧の取り出し |
+| `notice_show` | フォント・計測・配置・表示の合計 |
+| `history_save` | §14.19。prepare worker での保存開始→公開。encode_ms / write_ms / publish_ms / pixels / result を個別に記録 |
+
+高頻度の kind は `board_window` 1 つ。`stages` の各段に count / sum_ms / max_ms を記録し、`final` は通常終了時の端数を示す。
+段の名前は `surface`、`begin_draw` (DComp / D2D 両方)、`d2d_end_draw`、`dcomp_end_draw`、`commit`、`notice_paint`、`hint_measure`、`hint_paint`、`memo_paint` (§14.17 で追加)。
+各 paint / drive を区切りとする出力はしない。段のない空窓は記録しない。API が長く timer 配送が遅れた場合も、記録時に終了時刻で窓を進めて分離し、待機や追加の retry はしない。
+
+計上規則: Runtime 作成時を T0 とする固定の半開区間 `[T0 + n秒, T0 + (n+1)秒)`。
+境界をまたぐ処理は count・全所要時間を終了時刻の区間へ計上し、分割しない。境界ちょうどの終了は次の区間に属する。
+記録時は旧窓を取り出して次の該当窓へ進めてから加算する。空窓を飛ばしても T0 からの 1 秒の格子はずらさない。
+timer は完了した窓を flush し、終了時は完了窓を `final=false`、残る端数を `final=true` で flush する。出力は collector の借用を解放してから行う。
+
+追加 / 移動したテストの完全名 (未実行):
+
+```text
+ref_board::board_thread::driver::contracts::clipboard_read_completion_is_async_and_preserves_request_position_origin_and_source
+ref_board::board_thread::driver::contracts::clipboard_read_permit_survives_cancel_and_rejects_new_starts_without_spawning
+ref_board::board_thread::driver::contracts::clipboard_read_retired_failure_is_silent_before_paste_finished_is_adopted
+ref_board::board_thread::driver::contracts::clipboard_success_then_switch_then_final_place_is_silent_and_does_not_add_items
+ref_board::board_thread::driver::contracts::stale_clipboard_success_and_failure_preserve_new_id_bytes_and_paste_state
+ref_board::board_thread::driver::contracts::clipboard_completion_during_menu_uses_the_common_deferred_placement_path
+ref_board::board_thread::driver::contracts::clipboard_read_view_only_result_rejects_but_return_to_movable_continues
+ref_board::board_thread::driver::contracts::detached_clipboard_read_does_not_keep_shared_alive_and_releases_bytes_without_receiver
+ref_board::board_thread::driver::contracts::board_perf_window_spans_multiple_production_drives_and_external_paint_then_flushes_on_exit
+ref_board::board_thread::driver::contracts::clipboard_worker_panic_uses_the_same_terminal_completion_and_releases_the_permit
+ref_board::board_thread::driver::contracts::clipboard_read_without_owned_resource_finishes_silently_and_accepts_next_read
+ref_board::board_state::tests::stale_paste_place_is_silent_before_menu_deferral_and_change_stop_admission
+ref_board::store_worker::tests::display_worker_returns_validated_premultiplied_bgra_and_keeps_copy_rgba_unchanged
+ref_board::display_pixels::tests::upload_conversion_premultiplies_alpha_and_swaps_only_color_axes
+ref_board::display_pixels::tests::native_upload_only_consumes_validated_display_bytes_without_converting_them
+ref_board::board_perf::tests::fixed_window_combines_drives_and_external_paint_and_flushes_the_final_partial_window
+ref_board::board_perf::tests::disabled_spans_do_not_read_a_clock_or_construct_extras
+ref_board::board_perf::tests::individual_kinds_emit_without_a_duration_threshold
+```
+
+旧 `item_render::tests::upload_conversion_premultiplies_alpha_and_swaps_only_color_axes` は変換の所有先 display_pixels へ移動。
+既存の `paste_final_place_requires_busy_identity_and_rechecks_edit_and_origin` は終了済み ID の無通知破棄を検査する。
+`one_gesture_and_crop_blocks_other_items_mutations_paste_and_drop` / `view_only_rejects_paste_drop_and_item_operations_but_main_can_place` は、有効な paste ID を受付済みの状態を経て、最終受付の拒否と資源の解放を検査する。
+`display_decode_downscales_only_pixels_and_failures_do_not_stop_writes` は専用型の実寸法・pitch と元の metadata を検査する。
+
+統括用 nextest filter: `test(/ref_board::/) | test(/clipboard_capture::/)`。
+実装担当の cargo は引数なし fmt のみ。型・関数・trait の可視性、cfg、enum の追加、旧 API / 型の参照、WM_TIMER 等の定数の import をコードで照合した。
+起動失敗 / 占有 / panic のエラー文字列は既存の PreparationFailed で表示する。`python scripts/check_ui_glyphs.py` は成功 (危険な UI グリフ 0 件)。
+未確認: コンパイル・テスト、遅延描画を行う他アプリからの実読み取り、実 GPU の表示 / alpha、実 perf ログの時間と負荷。
+
+#### 独立レビュー第1回への対応 (a86ad7d96)
+
+Sol / xhigh の P2 1 件・P3 1 件をコードで確認し、両方に対応した。本対応の再レビュー結果は未受領。
+
+- P2: `board_perf.rs` の Span は終了時刻と所要時間を同じ時計標本から取り、record に渡す。
+  record / timer / 終了のすべてが同じ Window::advance を使い、借用を解放してから旧窓を出力する。
+  上記の終了側への全量計上規則をコードの module コメントにも記載した。
+  偽時計で timer を遅らせ、0.2秒 / 1.2秒の標本、境界をまたぐ処理、境界ちょうど、複数の空窓、元の 1 秒格子を検査する。
+  record の境界更新と timer flush の両方で、出力先から再入しても collector を借用できることを検査する。
+- P3: `clipboard_read.rs` に spawn_with を設け、スレッド生成の呼出しだけを差し替える。
+  本番の Builder::spawn も同じ失敗分岐を通す。テストは渡された closure を実行せず破棄して Err を返し、
+  permit の再取得、Input::ClipboardRead の失敗・通知元、本番 Driver による通知 / PasteFinished / 資源解放と次の受付を検査する。
+  既存の fake が直接 finish(Err) を呼ぶテストは共通終端の検査として維持する。
+
+追加テストの完全名 (未実行):
+
+```text
+ref_board::board_perf::tests::delayed_tick_separates_end_time_windows_and_charges_crossing_span_to_its_end
+ref_board::board_perf::tests::exact_boundary_and_skipped_empty_windows_preserve_the_original_second_grid
+ref_board::board_perf::tests::rollover_and_timer_output_release_the_collector_before_reentrant_samples
+ref_board::board_thread::driver::contracts::clipboard_spawn_failure_drops_the_body_and_uses_the_production_terminal_path
+```
+
+filter: `test(/ref_board::board_perf::/) | test(/ref_board::board_thread::driver::contracts::(clipboard_|board_perf_)/)`。
+実装担当の cargo は引数なし fmt のみ。ビルド・テスト・コミットは行わない。今回 UI 文言・Win32 定数 / import の変更なし。
+
+### 14.16 切り抜きドラッグ中の中間描画の除去 (2026-12-05)
+
+`brief-fusen-975-crop-flicker.md` §7 に従う実装記録。利用者の「cropでドラッグする際、中身がちらつく」という報告に対し、
+新 crop を旧窓サイズで描いて Commit する中間状態をコードで確認した。報告との因果関係・実機の改善は未確認。
+本対応の独立レビュー結果は未受領。
+
+変更ファイルと内部 API:
+
+- `draw_batch.rs` (新規): 描画側の `DirtyItems` は ItemId の集合だけを所有する。
+  `Target` / `run` / `flush` は native と recording host で共有し、flush 時に `Frame` の最新 snapshot を取得する。
+  `physical` は既存 native の整数化を移したもの (窓 geometry の規則は変更しない)。
+- `item_window.rs`: `WindowModel::frame` が最新 view / preview / border / 素材状態と、host から渡された適用済み物理寸法・DPI をまとめる。
+- `item_host.rs`: Redraw / Create を dirty にし、各 surface の描画をまとめる。CloseItem は当該 ID、CloseAllItems / ResetRenderer は全 dirty を破棄する。
+- `item_render.rs`: `Device::draw` は EndDraw と visual の更新まで。全 dirty の描画後に `Device::commit` を 1 回だけ呼ぶ (既存 Commit の perf はここで計測)。
+- `board_thread.rs` / `board_driver.rs`: host の `has_pending_draws` / `flush_draws` / `discard_draws` と `Action::FlushDrawing` を追加。
+  通常 flush も共通 executor を通り、engine の借用を外して `executing = true` で描画する。
+- `mod.rs` / `board_thread_tests.rs`: module 登録と既存 harness の Action 対応。
+- `board_contract_tests.rs` / 新規 `board_draw_contract_tests.rs`: 本番 Driver と WindowModel、native と同じ draw_batch を通す記録層。
+  既存 effect 列とは別に、実際の描画 snapshot・窓操作・Commit の順を記録する。
+
+§7 の各確定事項への対応:
+
+| 項目 | 実装 |
+| --- | --- |
+| 1 dirty の単一所有 | host 描画側の集合。保存するのは ID だけ。flush 時に最新状態を読み、破棄される窓は描かない |
+| 2 三つの確定点 | キュー排出後・メニュー直前・初回 Show 直前。Show / Position / topmost の既存順序は維持。WM_PAINT / timer / depth フラグは加えない |
+| 3 executor・同期結果・終端 | 通常とメニュー前の flush は共通 execute。DPI / HostFailure の結果とその効果を先に処理し、新たな dirty があれば確定点まで進める。メニュー前は OpenMenu を継続として戻す。stop / panic / cleanup は破棄 |
+| 4 Commit 分離 | 各 dirty の EndDraw 後、共有 device へ 1 回 Commit。失敗した束は捨て、既存の一度だけの再生成 / 描画停止へ渡す |
+| 5 変更しない規則 | surface・gesture・座標・capture・保存は変更しない。WndProc は host / engine を借り直さず、同期結果を報告する |
+| 6 surface 再利用 | 今回は見送り。既存の surface 作成 perf を維持 |
+| 7 窓固定案 | 不採用。全画像 HWND への切替なし。SurfacePlan の既存上限制御は維持 |
+| 8 同型の入口 | Ctrl Move / 取消 / capture 喪失、C 開始 / 枠変更 / 確定 / 取消 / DPI 取消、回転、ResetCrop、ResetActualSize、border と view の同時変更を同じ確定点へ集約。material も dirty。refresh_windows は照会のみ、cleanup は破棄のみ |
+| 9 回帰検査 | 本番 drive / execute と共有集約処理で最終 snapshot、回数、Commit 順序、再入、失敗を検査するテストを追加 (未実行) |
+
+追加テストの完全名:
+
+```text
+ref_board::board_thread::driver::contracts::drawing::ctrl_edge_moves_and_border_updates_draw_only_the_final_crop_and_applied_window
+ref_board::board_thread::driver::contracts::drawing::crop_lifecycle_rotation_reset_and_dpi_cancel_present_only_the_final_snapshot
+ref_board::board_thread::driver::contracts::drawing::initial_draw_commit_precedes_show_and_material_completion_flushes_without_showing_again
+ref_board::board_thread::driver::contracts::drawing::menu_entry_flushes_crop_cancellation_and_reentrant_menu_drive_flushes_materials
+ref_board::board_thread::driver::contracts::drawing::all_dirty_surfaces_finish_before_the_single_device_commit
+ref_board::board_thread::driver::contracts::drawing::synchronous_window_dpi_results_are_rendered_once_at_the_final_physical_size
+ref_board::board_thread::driver::contracts::drawing::flush_reentry_collects_dpi_before_queued_input_and_reaches_a_stable_frame
+ref_board::board_thread::driver::contracts::drawing::drawing_failure_uses_existing_terminal_or_single_rebuild_policy_without_commit
+ref_board::board_thread::driver::contracts::drawing::dirty_items_are_discarded_by_close_reset_stop_panic_and_cleanup_without_drawing
+```
+
+統括用 nextest filter: 追加分 `test(/ref_board::board_thread::driver::contracts::drawing::/)`、関連全体 `test(/ref_board::/)`。
+実装担当の cargo は引数なし `cargo fmt` のみ。ビルド・テスト・コミットは行わない。型・可視性・cfg・Action の match と呼出しをコードで照合。
+UI 文言・Win32 定数の追加なし。前提とコードの食い違いなし。
+未確認: コンパイル・テスト、実 GPU / DWM 上の Ctrl 切り抜き・C 編集・通常 resize の見え方と perf。
+Win32 の rect と DComp の中身の同時反映は保証しない。残るずれは今回の中間描画の除去とは分けて実機で判断する。
+
+**左辺・上辺の Ctrl 切り抜きのちらつき (2026-12-06、見送り)。** 利用者の試用 (`a53cbdc9a`) で「右下をもってリサイズするとちらつかないが、左上だとちらつく」と報告された
+(利用者は「複雑な実装にしてまで回避する必要はない、簡単に直せないなら現状でよい」)。コードでは、位置と大きさは `WindowOp::SetWindow` の 1 回の `SetWindowPos` で変え、
+描画と Commit は本節の修正で付箋 1 枚につき 1 回になっている。残る原因は `brief-fusen-975-crop-flicker.md` §2.2 のとおり、窓の rect (win32k → DWM) と
+DComp の中身 (surface の作り直し・描画・Commit) が別経路で DWM に届き、同じ合成フレームに揃う保証がないこと。左辺・上辺では窓の原点が動くため、ずれた 1 フレームで
+古い中身が新しい原点に描かれて画像が跳ねて見え、右下では原点が動かないので目立たない。小さく直せる余地 (更新の束ね) はもう無く、残る手は
+ドラッグ中に窓を固定する (§3.3、新しい状態と hit test・DPI の規則が増える)、反映を待つ (`DwmFlush` / commit 完了待ち = 症状パッチ)、surface の作り直しを減らす (§3.2、
+ずれを縮めるだけで同期は保証しない) のいずれかで、どれも利用者の言う「簡単に直せる」範囲を超えるため、現状のままとする。
+
+### 14.17 B: 付箋のメモ (2026-12-06)
+
+正本 `brief-fusen-975-capture-and-memo.md` §4・§5〜6・§9 と設計レビュー原文を読み、§9 を優先した実装記録。
+今回の範囲は B のみ。A の取得・overlay・ホットキー・CaptureSelect の処理は追加しない。
+実装担当のビルド・テストは未実施、独立レビュー結果も未受領。
+
+設計と所有:
+
+- **§9.1**: `ModalState::Open / Closing` は従来のメニュー deferred 専用のまま。
+  新しい `ModalState::Reject(RejectModal::MemoEdit(Edit { item, session }))` には deferred を持たせず、新規のキー・メニュー・ドラッグ・追加・削除を拒否する。
+  `Event::ExternalCommand` を service/App の境界に置き、Hide / Switch / ViewOnly / 削除 / 終了は先に編集を取り消す。
+  メニューで deferred になった外部命令も型を維持する。受付済み paste の Place、CompletePreparation、保存継続と応答、Added / Duplicated / Raised は既存 FIFO で進める。
+  material / row / ACK の既存 adapter 保持を変えない。失効は既存 origin / ticket / token とセッション ID で判定する。
+- **§9.4**: `memo_native::MemoWindow` は画像 HWND を owner にした GDI popup。表示用は常に
+  `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、DComp / NOREDIRECTIONBITMAP はコピーしない。
+  暗色 0x2b2b2b・文字 0xf5f5f5、9pt の DPI フォント、不透明度は画像 view と同じ alpha。
+  `memo::LayoutCache` の本文・物理幅・DPI が変わる時だけ折り返しを計測する。最大 6 行、超過の最後の行は「…」。
+  表示用メモの位置は Frame の適用済み画像 rect の x / bottom / width。編集欄は下記の第1回対応で作業領域内へ配置する。
+  §14.16 の dirty / flush 境界で追従し、毎 Move の全文計測は行わない。
+  store の z は ItemId のまま。`window_order::pair` は上側の組の **画像** の直下に下側のメモ、その直下に画像を置く。
+  Create / Raise / Focus / NormalBand / topmost 再適用 / BringToFront と、編集窓から表示用メモへ戻す時にも同じ組を使う。
+  メモの WM_WINDOWPOSCHANGED も「ヒント → 通知」の共通置き直しへ接続する。
+- **§9.5**: 「メモを書く… / メモを編集…」「メモを消す」は item menu の intent。
+  メニューの previous 復帰・hide が終わってから Raise の要求 → editor popup の表示 → SetForegroundWindow → EDIT の SetFocus。
+  本文の下書きは EDIT のみが所有する。高さ 6 行、ES_MULTILINE / ES_AUTOVSCROLL / ES_WANTRETURN、EM_SETLIMITTEXT = 1000 UTF-16 単位。
+  Ctrl+Enter / focus 喪失 / 欄外押下で確定、Esc は取消、空なら消去。
+  欄外押下は CollectMemoText の明示的な継続で確定し、ドラッグ命令へ再配送しない。
+  reducer は終了状態を先に確定し、EndMemoEdit で窓を閉じる。古い focus 通知は同じ付箋を開き直した場合も session 不一致で無視する。
+  EDIT の focus 通知は `Driver::post_memo_finished` → enqueue / wake のみで、WndProc 内から drive / 保存 / 破棄 / 再有効化を行わない。
+  本文の取得 / 編集窓の作成失敗も session 付き MemoFailed を post し、現行セッションだけ取消と既存の PreparationFailed 通知へ進める。
+  GetWindowTextW の正当な空文字列と API 失敗は LastError で区別し、失敗を空本文として保存しない。
+  native の登録データは Box::into_raw 由来の RAII owner。subclass と GWLP_USERDATA を外し、DestroyWindow の試行後に一度だけ解放する。
+  default procedure の再入中の取消でも参照が残らないよう、callback の不変データと paint のフォントは一時的な Rc を保持し、paint は先に行の snapshot を取る。
+- **IME 未確定文字列**: composing 中の Enter / Esc は EDIT の既定処理へ渡す。
+  focus 喪失は DefSubclassProc の後に GetWindowTextW で本文を取る。既定の IME / EDIT が本文へ反映した文字だけを保存し、
+  preedit の取得・強制確定・合成キー送信はしない。欄外確定でも EDIT 本文にまだ反映されていない preedit は保存せず、窓を閉じると破棄される。
+- **§9.6**: `items.memo TEXT NOT NULL DEFAULT ''` を ALTER で足し、user_version 1→2 を同じ store transaction で更新。
+  新規 DB も 2。readonly の事前検査は 2 を許し、未知版には従来どおり書き込まない。
+  UpdateMemo / SaveMemo は専用 SQL。遅れた UpdateView / Placement / Crop は本文を上書きしない。Duplicate は本文もコピー、削除は行ごと。
+- **perf / 表示寿命**: `memo_paint` を §14.15 と同じ 1 秒窓集計へ追加。フォントと計測は小さい上限付きの GDI 処理として board に残す。
+  Hide / 削除 / switch / cleanup では画像と同じ CloseItem / CloseAllItems で解放。見るだけでも表示は維持し入力は透過。
+  画面外判定・引き寄せ・集める・保存 placement にメモの rect を混ぜない。
+
+変更ファイル:
+
+- 新規 `memo.rs` (型・固定キー判定・折り返しと cache・rect)、`memo_native.rs` (GDI / EDIT / RAII)、`board_memo_contract_tests.rs` (本番 Driver の契約検査)。
+- `board_state.rs` / `board_driver.rs` / `board_thread.rs` / `notices.rs`: 拒否モーダル、外部入力の型、編集・通知元・保存の継続。
+- `item_window.rs` / `draw_batch.rs` / `item_host.rs` / `window_order.rs` / `board_item_menu.rs` / `board_perf.rs` / `mod.rs`: Frame と窓・組の順序・menu・perf。
+- `model.rs` / `store.rs` / `store_worker.rs`: 列、移行、読み書き、複製。
+- `board_contract_tests.rs` / `board_state_tests.rs` / `display_materials.rs`: recording の編集資源・計測・組の操作記録と既存 fixture の列追加。
+- 本計画書 §7・§14・§14.12・§14.17、`keymap-spec.md` の固定入力。Cargo.toml の feature 追加なし。detached / App / htdocs は変更しない。
+
+§9.7 / §5 の B に対する追加テスト (完全名、未実行):
+
+```text
+ref_board::memo::tests::wrapping_caps_six_lines_and_uses_ellipsis_without_splitting_unicode
+ref_board::memo::tests::ime_keys_remain_with_edit_and_geometry_uses_applied_image_only
+ref_board::window_order::tests::memo_pairs_keep_lower_memos_below_the_upper_image_in_each_band
+ref_board::store::tests::memo_migration_preserves_trial_items_and_dedicated_writes_survive_late_geometry_saves
+ref_board::board_thread::driver::contracts::memos::menu_selection_restores_previous_then_hides_before_raise_and_editor_creation
+ref_board::board_thread::driver::contracts::memos::ctrl_enter_focus_loss_outside_press_escape_and_empty_commit_use_the_same_session_owner
+ref_board::board_thread::driver::contracts::memos::rejecting_memo_modal_drops_new_commands_without_replaying_them_after_commit
+ref_board::board_thread::driver::contracts::memos::stale_focus_after_cancel_and_reopen_cannot_close_or_save_the_new_editor
+ref_board::board_thread::driver::contracts::memos::external_cancel_and_focus_loss_follow_fifo_without_resurrecting_closed_resources
+ref_board::board_thread::driver::contracts::memos::accepted_clipboard_read_and_real_prepare_continue_during_memo_edit_until_store_ack
+ref_board::board_thread::driver::contracts::memos::clipboard_completion_deferred_by_menu_is_retained_when_the_selection_opens_memo_edit
+ref_board::board_thread::driver::contracts::memos::cancelling_memo_and_switching_invalidates_old_paste_but_worker_completion_releases_resources
+ref_board::board_thread::driver::contracts::memos::memo_follows_applied_rect_crop_rotation_resize_and_dpi_with_cached_measurement
+ref_board::board_thread::driver::contracts::memos::duplicate_raise_focus_normal_band_topmost_and_bring_front_expand_image_memo_pairs
+ref_board::board_thread::driver::contracts::memos::cleanup_cancels_edit_state_before_releasing_editor_and_display_resources
+ref_board::board_thread::driver::contracts::memos::memo_read_or_create_failure_cancels_without_saving_empty_and_stale_failure_is_silent
+```
+
+Driver テストは既存の本番 drive / execute、WindowModel、共有 draw_batch / LayoutCache / pair、実 store / prepare worker を通し、
+effect 列だけでなく編集資源の寿命・本文・物理 rect・計測回数・組の操作列・ACK 中の所有を検査する。
+幅 257 のような端数と異 DPI の追従も検査する。A の 8192 縮小・取得中の検査は今回は範囲外。
+
+追加分 nextest filter: `test(/ref_board::.*memo/) | test(/ref_board::window_order::tests::memo_pairs/)`。
+関連全体: `test(/ref_board::/)`。型・関数・可視性・cfg・追加 enum と match・Win32 定数の import は grep と読みで照合した。
+実装担当の cargo は引数なし fmt のみ。UI glyph lint は成功 (危険な UI グリフなし)。ビルド・テスト・製品起動・コミットは行わない。
+未確認: コンパイルと自動テスト、実 EDIT / 日本語 IME (focus / composition / Ctrl+Enter / Esc)、実 HWND の owned popup / topmost の組の順序、
+クリック透過、混在 DPI / 画面下端、GDI の色と折り返し、実 perf。まれな API 失敗はログ・既存通知で終端し、待機・再試行は追加しない。
+
+#### 独立レビュー指摘とコンパイル指摘への対応 (2026-12-06)
+
+Sol の P2 3 件を該当コードで確認し、コンパイル指摘と併せて対応した。本対応のビルド・テストは実装担当では未実施。
+
+- **dangerous_implicit_autorefs**: `memo_native.rs` の raw State 経由の Rc<Font> / Rc<Callbacks> 読み出しを、
+  明示的なフィールド参照にした。HFONT / Edit の copy までの短い参照で、State 全体の参照を USER32 呼出しにまたがって保持しない。
+  subclass の callback guard を clone する箇所も同様に明示した。grep で他の raw フィールド読みも照合した。
+- **Raise 未確定時の前面化**: WindowModel は Focus / メモ開始で受理済み Raise の表示意図を前へ反映する。
+  native の Focus とメモ開始は `front_band` (Top / Topmost) で組を配置し、直後に古い `insertion` へ戻さない。
+  その後のメモの表示復帰なども、この表示上の順序を使う。store の z 採番と Raised による確定は維持する。
+  メモのない C 編集も検査対象。テストは store の Raise を RAII gate で保留し、回答前の Focus / 組の配置を検査する。
+- **確定クリックの全体の消費**: native の左・右・中 UP は `PointerReleased` の事実として reducer へ渡す。
+  `RejectModal::MemoEdit → MemoCommitClick → ConsumedClick` が、確定に使った押下から対応する解放までを単一所有する。
+  Click は押下先 ItemId・button・CaptureToken を持ち、既存 AcquireCapture を使う。本文取得の効果は必ず同期の終端結果を返し、queued UP より先に採用する。
+  編集窓を閉じても UP をメニュー / ドラッグへ再利用しない。対応 UP / capture 喪失 / 外部取消 / cleanup で状態を先に進め、ReleaseCapture を出す。
+  古い token は無視する。新しい同ボタンの Down は独立の押下として扱い、read-only の activation 判断も同じ受付へ揃える。
+  通常の右 UP から ItemMenu への変換は reducer で行う。下記の再確認対応で、メニュー用に受理した右 Down と対応する UP だけを採用する。
+- **編集欄の可視位置**: Driver が host の適用済み画像 rect から ScreenSource の現在 monitor を解決し、`ItemWindowHost::begin_memo` へ渡す。
+  `memo::editor_rect` は下に収まれば下、次に上、最後に work area 内へ clamp する。幅 / 高さが作業領域より大きければ編集欄だけ収め、EDIT の autoscroll を使う。
+  描画確定点での編集欄の追従も現在 monitor を照会する。表示用メモは従来の x / bottom / width のまま。
+  付箋の rect・monitor・保存 placement は編集欄のために変えず、編集欄の配置状態も保存しない。
+
+追加テスト (本番 Driver と入力変換、未実行):
+
+```text
+ref_board::board_thread::driver::contracts::memos::focus_and_memo_place_the_accepted_raise_at_front_before_store_reply_without_old_z_restore
+ref_board::board_thread::driver::contracts::memos::outside_commit_consumes_left_right_and_middle_releases_across_items_then_accepts_next_click
+ref_board::board_thread::driver::contracts::memos::memo_editor_is_visible_at_bottom_narrow_and_mixed_dpi_starts_without_moving_saved_image_or_display_memo
+ref_board::board_thread::driver::contracts::memos::consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_without_reopening_menu
+```
+
+更新 / 改名: `ref_board::item_input::tests::right_and_middle_presses_and_releases_remain_facts_for_reducer_adoption`、
+`ref_board::item_input::tests::pointer_messages_preserve_points_and_leave_raising_to_reducer`、既存の欄外確定テスト。
+recording host も native と同じ WindowModel の前面化と monitor 付き開始、editor_rect を通す。
+下端・幅4px・保存 DPI と現在 DPI が異なる開始・狭い work area で、編集 rect の可視範囲と保存不変を検査する。
+
+filter: `test(/ref_board::board_thread::driver::contracts::memos::/) | test(/ref_board::item_input::/) | test(/ref_board::item_window::/)`。
+関連全体は `test(/ref_board::/)`。cargo は引数なし fmt のみ、コミットなし。新しい Win32 定数 WM_MBUTTONUP は WindowsAndMessaging の既存 glob import とローカル binding の定義を照合した。
+未確認: コンパイル・テスト、実 HWND の前面化と capture / 解放、実機の混在 DPI / work area / IME。
+
+#### クリック消費の再確認と関連テスト失敗への対応 (2026-12-06)
+
+- **受理した右押下だけをメニューへ変換**: reducer の `RightMenuPress` は Idle / Accepted (origin・押下先 ItemId) の二択とする。
+  消費中の状態や capture 喪失時の例外は増やさず、受理していない右 UP を捨てる構造を選んだ。
+  メモ確定に使った押下、および左を保持中に拒否した右押下は記録しない。capture 喪失後に遅れて来た UP もメニューにならない。
+  新しい右 Down は、拒否する場合も含めて以前の未解放の記録を置き換える。UP は記録を一度だけ取り出し、現在 origin と押下先の生存、解放先のメニュー受付を確認する。
+  Down=A / UP=B は B のメニューを開く既存動作を保つ。hide / switch / mode 変更 / メニュー開始 / メモ開始では記録を失効させる。
+  既存の MemoCommitClick / ConsumedClick は確定に使ったクリック全体と capture の所有者として残し、左保持中の別ボタンの押下を再配送しない。
+- **変更停止中のコピー**: 右 Down のメニュー受付と右 UP の ItemMenu への正規化を、変更停止時の命令受付より前に行う。
+  停止中の Down は Raise や拒否通知を出さず、コピー用メニューの押下だけを受理する。Down と UP の間で停止してもコピーを保つ。
+  Menu 中の押下・解放は従来どおり事実として deferred に残し、メニュー終了後に一度だけ採用する。
+- **Menu 中の貼り付けの素材保持**: `Engine::command` が素材付き Place まで ExternalCommand に包んでいたため、
+  deferred の Command::Place を所有の根拠とする adapter が素材を破棄していた。
+  Place は受付済み素材の継続なので正規の Event::Command(Command::Place) に戻し、外部の表示・取消操作とは producer で分ける。
+  FIFO と既存 pending_placements の保持規則を変えず、メニューでメモ編集を選んだ場合も準備・Added まで進める。
+  既存テストの deferred の期待は維持し、実素材の保持と最終解放も検査する。
+- **Raise 順序テストの観測先**: Raise は Driver が store に送る効果で、host の effect 記録には到達しない。
+  編集開始前の fake-host 境界から実 store の FIFO barrier で送信を確認し、previous 復帰 → hide → Raise 要求 → 編集欄作成の期待を維持した。
+  barrier の待機はテストだけで、本番への待機・遅延・再試行は追加しない。
+
+変更ファイル: `board_state.rs`、`board_input.rs`、`board_thread.rs`、`board_contract_tests.rs`、`board_memo_contract_tests.rs`、
+本計画書 §14.17、`keymap-spec.md` の固定入力の説明。新しい Win32 API / 定数・Cargo feature・UI 文言は追加しない。
+
+追加テスト (入力変換 → 本番 Driver、未実行):
+
+```text
+ref_board::board_thread::driver::contracts::memos::unaccepted_right_release_stays_inert_after_capture_loss_and_rejected_two_button_chord
+ref_board::board_thread::driver::contracts::memos::missing_right_up_is_replaced_by_next_down_and_a_rejected_down_cannot_reuse_old_acceptance
+ref_board::board_thread::driver::contracts::memos::stopped_right_down_up_keeps_copy_menu_and_release_target_without_raise_or_mutation_notice
+```
+
+更新テスト (完全名):
+
+```text
+ref_board::board_thread::driver::contracts::memos::consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_without_reopening_menu
+ref_board::board_thread::driver::contracts::memos::menu_selection_restores_previous_then_hides_before_raise_and_editor_creation
+ref_board::board_thread::driver::contracts::memos::clipboard_completion_deferred_by_menu_is_retained_when_the_selection_opens_memo_edit
+ref_board::board_thread::driver::contracts::clipboard_completion_during_menu_uses_the_common_deferred_placement_path
+```
+
+nextest filter: `test(/ref_board::board_thread::driver::contracts::memos::/) | test(/ref_board::board_thread::driver::contracts::clipboard_completion_during_menu_uses_the_common_deferred_placement_path/)`。
+関連全体は `test(/ref_board::/)`。cargo は引数なし fmt のみ。型・関数・import・cfg と既存の右 Down / UP テストをソースで照合した。
+未確認: コンパイル・自動テスト、実 HWND の入力 / capture 喪失とメニュー、実機のメモ編集 / IME。コミットなし。
+
+#### 押下先の削除と ItemId 再利用への対応 (2026-12-06)
+
+`items.id` は AUTOINCREMENT なしの INTEGER PRIMARY KEY なので、最大 ID を削除すると次の追加で再利用される。
+削除は board の ticket を変えず、受付済みの paste も継続するため、UP 時の origin・ID 存在検査だけでは別の付箋への引継ぎを防げなかった。
+`RemoveItem` の受付時、削除対象と一致する `RightMenuPress::Accepted` を、shown からの除去と store / host 効果より前に Idle へ戻す。
+他の付箋を削除した場合は、その押下の記録を保つ。状態・世代・待機・再試行は追加しない。
+
+ItemId を持つ一時状態の終了経路も確認した。追加の同型欠陥は見つからず、右押下以外の本番コードは変更しない。
+
+| 一時状態 | RemoveItem | ボード切替・ワークスペース削除 |
+| --- | --- | --- |
+| メニュー用の右押下 | 本対応で、削除を受理した押下先だけ失効 | 表示先の退役時の既存 next_ticket で失効。未表示の workspace の削除では現在の付箋を退役させない |
+| MemoEdit / MemoCommitClick / ConsumedClick | 外部 RemoveItem は既存 cancel_memo で先に session / click を終了し、EndMemoEdit / ReleaseCapture を出す。編集中の新しい内部削除操作は拒否する | 外部 Switch / DeleteWorkspace なども既存 cancel_memo を通る。古い focus は単調増加する session、capture 通知は token で区別 |
+| 移動・拡縮・切り抜きの gesture / capture | 削除の受付は can_edit (= Gesture::Idle) の時だけなので、保持中の gesture を残して削除する経路はない | 既存 cancel_gesture が窓の退役前に状態を終了する |
+| hover / 端のヒントの pointer.item | reduce 共通処理が、shown に存在しなくなった ID の観測を同じ遷移で消す | Loading / Hidden / Empty への遷移でも共通処理で消す |
+| host の編集・画像・メモの資源 | CloseItem で当該 ItemId の WindowModel / 窓 / 編集資源を破棄 | CloseAllItems で破棄。古い編集 session を新しい同 ID の窓へ採用しない |
+
+回帰テストは、受付済み clipboard read を保留 → 右 Down → native Delete → 実 store の削除 → read を完了 → 実 prepare / store で同じ ID を追加、
+の順に進める。実際の ID 再利用・異なる画像 hash・ticket 不変を確認し、遅い UP ではメニューなし、次の通常クリックでメニューありを検査する。
+同じテストで MemoEdit / ConsumedClick を外部削除した後の ID 再利用と古い focus / capture 通知も検査する。
+既存の確定クリックの終了テストには、外部 RemoveItem / Switch / DeleteWorkspace を追加した。
+
+変更ファイル: `board_state.rs`、`board_memo_contract_tests.rs`、本計画書 §14.17。
+
+追加テスト (完全名、未実行):
+
+```text
+ref_board::board_thread::driver::contracts::memos::removed_item_owners_do_not_follow_reused_store_id_into_late_paste
+ref_board::board_thread::driver::contracts::memos::removing_another_item_preserves_the_accepted_right_press
+```
+
+拡張テスト: `ref_board::board_thread::driver::contracts::memos::consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_without_reopening_menu`。
+既存の `external_cancel_and_focus_loss_follow_fifo_without_resurrecting_closed_resources` も session の取消と focus 到着の両順序を検査する。
+nextest filter: `test(/ref_board::board_thread::driver::contracts::memos::/)`。関連全体: `test(/ref_board::/)`。
+cargo は引数なし fmt のみ。ビルド・テスト・実機確認・コミットは行わない。追加の型・関数・可視性・cfg・入力定数は定義と照合する。
+
+### 14.18 入口とホットキーの見直し C (2026-12-06)
+
+正本 `brief-fusen-975-entry-and-hotkeys.md` §1〜6・§9 と設計レビュー原文を読み、§9 と今回の利用者指示を優先した。
+指示書 §5 の記録番号は §14.19 だが、今回の依頼どおり本節を §14.18 とする。A の取り込み処理・D の履歴設定は追加しない。
+付箋ボードは未リリースだが試用版の利用者の保存済み割当があるため、一律初期化は行わない。
+
+| §9 | 実装 |
+| --- | --- |
+| 9.1 保存 | 操作ごとの HotkeyEntry は enabled と StoredHotkey の key。保存用の候補は Ctrl+Shift+Alt+Z / X / C / V / A / S、既定はすべて無効。runtime Hotkeys::default も全て None。旧文字列は各 entry の読み込み分岐で有効に引き継ぎ、旧 none は無効＋候補へ。不正 key は生 JSON と enabled を保持、壊れた entry はその操作だけ既定へ。capture_region は runtime の型へ渡さず OS 登録しない |
+| 9.2 起動 | 有効キーまたは保存済み Shown の従来条件、ツール submenu を開いた時の EnsureStarted を維持。設定を開くだけでは service を起動しない。キーを全無効にしても起動済み board を Dormant に戻さない |
+| 9.3 共通メニュー | board_menu_items(snapshot) が全項目・順・Ready/件数/topmost/availability の条件・登録成功したキー表示を所有。描画側は判断しない。生成アクセスキーを撤去、ボード名の & は raw のまま持ち native 側だけ && にする。見出しは native だけ。設定は未読込/使用不可でも表示。取り込み項目は追加しない |
+| 9.4 設定画面 | SettingsDraft { hotkeys: RefBoardHotkeys } だけを App が持つ。D の項目を後でこの型へ足せる。既存キー選択部品の wheel 終端・修飾キー検証を移設し、各行に有効 checkbox と登録状態を追加。取り込み行全体は無効。結果は操作・試したキー・Win32 error_code に対応し、draft が違えば OK で登録する表示。OK は install_preferences_settings 経由で保存と ApplyHotkeys、取消は両方なし。旧環境設定ページ・検索 anchor は撤去し、転送/MCP の項目と既存の確定経路は残す |
+| 9.5 OpenMain | None / Manager / Settings を AtomicU8 の一所有枠にする。native menu は選択解決 → 公開 → activate → owner hide。App は可視の同一標本で swap(0)、トレイの後処理より先に PreserveForeground。同じ画面の draft を保持し、別 modal / Remote は消費して拒否。明示 hide・終了・activate 直後の非表示による取消を共通化し、技術的 cloak は取り消さない。通常全画面の既存終了経路を共用し、detached の述語・寿命・viewport 経路は変更しない |
+| 9.6 初回案内 | reducer が成功した Added を処理した時だけ ItemAdded 効果。Driver は service に未消費の事実を通知し、App の遅延 poll まで coalesce する。board に案内済みの印は置かない。App は RAM の ref_board_hotkey_hint_shown を先に立て、案内を一度だけ既存の通知経路へ出す。poll から Settings::save を呼ばない |
+| 9.7 ボタンなし | FirstItemHint の文言を notices.rs へ集約。既存の native / toast の表示先判定を通し、通知の入力とクリック消去を変更しない |
+| 9.8 ツールからの取り込み | 今回は A の処理・項目を追加しない。将来の実装場所は共通メニュー関数。最小化・hide・DwmFlush・取得処理は追加しない |
+| 9.9 見るだけの案内 | 頻度は維持。必ずツール/トレイでの戻し方を案内し、登録に成功したキーだけ添える。設定先の文言を独立画面へ更新 |
+| 9.10 テスト | 下記の pure・登録層・本番 Driver/prepare/store・App・実 UI のテストを追加/移設。コンパイルと実行は設計担当へ引継ぎ |
+
+設定画面は default_pos、既存 visual の文字/警告色、common_modal_dialog_open、dialog_enter_pressed / dialog_escape_pressed を使う。
+本文を ScrollArea に入れ、OK / キャンセルは外に置く。1093×614 での操作矩形の検査を追加した。
+「設定」メニューには SettingsRefBoard を加え、ツール内の選択も型付きで同じ App の入口へ渡す。新しい KeyAction・既定のキー割当は追加しない。
+
+印は Settings::overwrite_non_preferences_from と install_preferences_settings で live 側を保ち、転送/MCP の網羅的な分類でも内部記録として編集対象外にする。
+終了は既存 on_exit_inner → persist_window_state_and_flush(ProcessIsStopping) → Settings::save の通常保存を通る。
+案内の印には新しい保存 worker・保存待ち・再試行を加えない。強制終了で未保存なら次回もう一度だけ案内する。
+MCP/設定転送のキー値の検証は従来の完全な値の検証を維持し、新しい entry 形式のテストへ更新した。
+
+変更ファイル:
+
+- `src/ref_board/board_menu.rs` (新規共通定義)、`hotkey.rs` / `hotkey_preferences.rs` / `hotkey_preferences_tests.rs` (新規テスト分離)、`hotkey_runtime.rs`。
+- `src/ref_board/service.rs` / `board_native.rs` / `board_driver.rs` / `board_state.rs` / `notices.rs` / `mod.rs`、`board_contract_tests.rs` / `board_state_tests.rs`。
+- `src/ui_dialogs/ref_board_settings.rs` / `ref_board_settings_tests.rs` (新規)、`ref_board.rs` / `ref_board_tests.rs` / `mod.rs`。
+- `src/ui_dialogs/preferences.rs` / `preferences/pages.rs` / `preferences/search_index.rs` / `preferences/ref_board_tests.rs`: 旧ページ撤去、共通の確定経路は維持、キー部品とその UI テストは新画面へ移設、wheel の部品テストは維持。
+- `src/settings.rs` / `settings_db.rs` / `settings_transfer.rs` / `settings_transfer/stage1.rs`: 新保存形式、案内の内部印と分類、旧ページの存在しない anchor の撤去。
+- `src/app.rs` / `app/logic_service.rs` / `ui_main.rs` / `ui_tools_menu.rs` / `keymap.rs` / `lib.rs`: App の所有・poll・設定メニュー・fixture の公開先。
+- `src/single_instance.rs` / `tray.rs` / `tray_integration.rs`: 既存の取消・復元抑止を OpenMain の両種類へ一般化。
+- 本計画書 §9.3 / §14.18、`docs/keymap-spec.md`。Cargo.toml の features 追加なし。htdocs と detached の実装は変更しない。
+
+追加テスト (完全名、未実行):
+
+```text
+ref_board::hotkey_preferences::tests::defaults_disabled_candidates_roundtrip_and_unimplemented_capture_never_resolves
+ref_board::hotkey_preferences::tests::legacy_assignments_and_none_are_read_per_entry_without_resetting_siblings
+ref_board::hotkey_preferences::tests::invalid_key_raw_values_survive_and_malformed_entries_alone_use_defaults
+ref_board::board_menu::tests::shortcuts_use_only_successful_snapshot_registrations_and_capture_is_absent
+ref_board::board_menu::tests::disabled_entries_and_unimplemented_capture_never_reach_os_registration
+ref_board::board_thread::driver::contracts::successful_added_facts_survive_delayed_app_poll_and_exclude_load_duplicate_and_failure
+ui_dialogs::ref_board::tests::first_added_hint_is_app_owned_once_and_preferences_ok_cannot_roll_back_the_mark
+ui_dialogs::ref_board::tests::open_main_both_kinds_share_visibility_hide_modal_remote_and_fullscreen_rules
+ui_dialogs::ref_board::tests::tools_menu_uses_shared_rows_for_availability_loading_modes_and_literal_ampersands
+ui_dialogs::ref_board_settings::tests::registration_results_follow_draft_key_enabled_and_attempted_operation
+ui_dialogs::ref_board_settings::tests::settings_open_preserves_draft_and_does_not_start_board_cancel_does_not_apply
+ui_dialogs::ref_board_settings::tests::settings_controls_and_footer_fit_small_window_and_ok_applies_enabled_key
+ui_dialogs::ref_board_settings::tests::same_open_main_settings_request_keeps_draft_and_manager_request_does_not_replace_it
+ui_tools_menu::tests::board_settings_entry_routes_to_the_settings_menu_command_even_before_board_load
+```
+
+移設テストの新しい完全名:
+
+```text
+ui_dialogs::ref_board_settings::tests::ref_board_hotkeys_ui_cannot_remove_last_modifier_for_letters_or_digits
+ui_dialogs::ref_board_settings::tests::ref_board_hotkeys_ui_adds_ctrl_when_selecting_alphanumeric_without_modifiers
+ui_dialogs::ref_board_settings::tests::ref_board_hotkeys_ui_render_and_cancel_retain_invalid_saved_value
+```
+
+更新/改名: `ref_board::hotkey::tests::runtime_defaults_are_all_disabled`、
+`ref_board::board_thread::driver::contracts::open_main_hotkey_menu_activates_requested_kind_before_hide_without_restoring`、
+既存の起動・登録失敗・メニュー並び・見るだけ案内・DB/転送/MCP の設定試験。
+Added の既存 reducer 試験は窓を作らない場合にも新しい事実通知だけを検査するよう更新し、窓の採用条件を維持した。
+
+nextest 関連 filter: `test(/ref_board/) | test(/settings_transfer::/) | test(/ui_tools_menu::/) | test(/keymap::/)`。
+UI snapshot の更新対象: `ref_board_hotkeys_preferences_light` / `ref_board_hotkeys_preferences_dark` /
+`ref_board_hotkeys_preferences_registration_result_light` (既存の fixture 名は保ち、独立設定の部品へ差替え)。
+設計担当が `UPDATE_SNAPSHOTS=1` で更新する。実装担当は PNG を生成/更新しない。
+
+未確認: コンパイル・自動テスト・snapshot の更新、実 RegisterHotKey の競合理由、実 HWND の activate/可視化/前面復帰、
+小画面・高倍率・IME・native/egui メニューの実表示と通知。cargo は引数なし fmt のみ、製品起動・ビルド・テスト・コミットなし。
+UI glyph lint と型・可視性・cfg・呼出し元・登録定数の静的な照合を行う。レビュー結果は記録しない。
+
+#### C のコンパイルエラー・独立レビュー指摘・画面調整への対応 (2026-12-06)
+
+- `search_nav_entry_inventory_tests` の網羅的 match に `SettingsRefBoard = NoLocationChange` を追加した。
+  `MenuCommandId::ALL`、stable name の保存/読戻し、catalog、メニューの描画/dispatch、関連一覧を検索し、他の欠落は見つからなかった。
+- 旧文字列の変換は `RefBoardHotkeys::normalize_legacy` 一つへ集約し、通常ロードと転送/MCP の厳密検証の前で共用する。
+  旧 5 操作が全て文字列のときだけ、旧形式にない capture_region を既定で補う。新 object の欠落/不正な enabled/key は従来どおり拒否し、
+  invalid な旧キーも厳密検証では拒否する。通常ロードでの原文保持・操作単位の既定化は維持する。
+- 独立設定の OK は RAM の共通確定と ApplyHotkeys の要求後、`RefBoardHotkeySaveJob` を worker へ渡す。
+  Settings 全体は渡さず hotkeys 1 キーだけを保存し、既存 `SETTINGS_WRITE_GATE`・初回バックアップ・保存抑止を共用する。
+  新しい partial 要求があれば旧要求を捨て、後続の通常の全設定保存が成功済みなら、その保存が live の確定値 (またはその後の値) を含むため旧 partial を捨てる。
+  どちらの判定も書込み gate 内で行う。partial は full-save 世代を進めず、無関係の未保存項目を保存済みと扱わない。
+  data_dir と既存 settings-family の世代も捕捉し、worker が read lease を取った後で照合する。同じパスへの復元後にも古い要求は書かない。
+  UI は disk の gate を取らず、worker の待ち合わせ/再試行をしない。生成/起動/書込みの失敗は製品 logger と既存 App 通知へ一度だけ返して終端する。
+  App の書込み実行 adapter を試験で差し替え、実 job と DB の処理を待機なしで検査する。
+- ComboBox の描画前の focus と popup の開始/終了 pass を観測し、その Enter を親の OK に使わない。
+  ポインターでの明示 OK と OK 自身に focus を移した後の Enter は適用する。popup の Escape はダイアログの取消へ重ねない。
+- 無効行の状態文は空にし、状態行は常に同じ 1 行分を確保する。狭い幅では省略し hover で全文を出す。
+  1409 は「ほかのソフトが同じキーを使っています」、他のコードは「登録できません (エラー N)」。
+  元の「競合は検出しません」は keymap との比較を行わない意味だったため「mIV のキー操作との重なりは確かめません」へ限定した。
+  操作名は左揃えの固定幅列とする。
+
+今回の変更ファイル: `src/app.rs`、`src/app/search_nav_entry_inventory_tests.rs`、`src/ref_board/hotkey_preferences.rs`、
+`src/settings.rs`、`src/settings_db.rs`、`src/settings_transfer.rs`、`src/settings_transfer/stage1.rs`、
+`src/ui_dialogs/ref_board_settings.rs`、`src/ui_dialogs/ref_board_settings_tests.rs`、本節。
+Cargo.toml の feature 変更なし。新しい Win32 定数・native 呼出し・detached への変更なし。
+
+追加テスト (完全名、実行は設計担当):
+
+```text
+app::search_nav_entry_inventory_tests::ref_board_settings_menu_inventory_does_not_change_location
+settings_transfer::tests::ref_board_hotkeys_transfer_normalizes_legacy_without_relaxing_new_entries
+settings_transfer::stage1::tests::ref_board_hotkeys_stage1_normalizes_legacy_without_relaxing_new_entries
+settings::tests::ref_board_hotkey_worker_orders_partial_commits_against_newer_partial_and_full_saves
+settings::tests::ref_board_hotkey_worker_rejects_suppression_and_invalidated_settings_family
+ui_dialogs::ref_board_settings::tests::keyboard_combo_open_select_and_close_keep_draft_until_explicit_ok
+ui_dialogs::ref_board_settings::tests::settings_ok_commits_ram_and_registration_then_queues_hotkey_only_worker_save
+ui_dialogs::ref_board_settings::tests::registration_messages_and_fixed_left_columns_keep_disabled_rows_stable
+```
+
+nextest filter: `test(/ref_board/) | test(/settings_transfer::/) | test(/app::search_nav_entry_inventory_tests::/)`。
+既存の独立設定 UI 試験は保存実行 adapter だけを差し替え、RAM/ApplyHotkeys の検査を維持する。
+更新が必要な snapshot は `ref_board_hotkeys_preferences_light`、`ref_board_hotkeys_preferences_dark`、
+`ref_board_hotkeys_preferences_registration_result_light`。PNG の更新は設計担当へ引継ぐ。
+未確認: コンパイル・テスト実行・実際の OS 登録失敗表示・IME・小画面/高 DPI の実表示。
+実装担当の cargo 実行は引数なし fmt だけ。レビューの判定は本対応で記録しない。
+
+#### C 再確認: 保存失敗の通知と関連テストの修正 (2026-12-06)
+
+- 実際の保存要求生成・worker 起動・書込みの失敗は、共通 `save_failed` →
+  `RefBoardService::notify_settings_save_failed` → 既存の App 通知 poll へ返す。
+  文言「付箋ボードの設定を保存できませんでした」は notices.rs だけが持ち、出どころは MainWindow。
+  RAM/登録の巻き戻し・再試行・途中状態の保持は加えない。要求は各終端で一度だけ通知する。
+- `RefBoardHotkeySaveJob::capture` は元の SettingsDbError を返す。設定復元中の capture と worker の lease 受付拒否は
+  世代不一致と同じ失効として無通知で終える。正常保存・新要求による置換・後続の全設定保存済みも無通知のまま。
+  thread spawn だけを差し替えられる境界で、実際の起動失敗分岐と worker の DB 書込み失敗から App の toast までを検査する。
+  mutex の poison は共有テスト状態を壊さず、実 OK と同じ submit_save へ型付きエラーを注入して検査する。
+
+報告された失敗の判断:
+
+| テスト/箇所 | 判断と修正 |
+| --- | --- |
+| successful_added_facts… | 試験の補助 worker を途中で Drop すると PreparationControl が永久 retire する。再利用できるという試験の準備が誤り。一つの live worker で最初に予算拒否、次に二つの成功を処理する。Loaded/複製/失敗の除外・App poll 遅延・成功の coalesce の検査は維持 |
+| production_driver_handles_modal… | runtime 既定の menu=None は §9.1 どおり。試験の設定不足。開始時と modal 内の ApplyHotkeys の両方で menu/toggle_mode を明示的に有効にし、同じ登録→解除→再登録の列を検査 |
+| all_settings_fields_are_classified | 新しい印は既に内部記録として分類済みで、分類漏れではない。固定期待値が古い。総数 548、転送対象外 361 に更新し、印が対象外で wire に含まれないことも明示して検査 |
+| registration_messages… | 空行の min_size だけでは Label のフォント丸めによる高さ増加を防げず、0.2px でも後続行が動く実装の不具合。親へ固定矩形を先に確保し、独立した子 Ui 内に状態文を描く。矩形の厳密比較は緩めない |
+| open_main_both_kinds… | 明示トレイ hide はそれ自身の既存契約で plain still fullscreen を閉じる。OpenMain が取消されたら必ず保持、という試験の期待が誤り。hide の場合だけ終了を期待し、modal/Remote/activate 失敗/retire の保持・Focus を出さない検査は維持。FullOutput は post-assert 前に処理し、失敗時の TexturesDelta の二重 panic を防ぐ |
+
+今回の変更ファイル: `src/ui_dialogs/ref_board_settings.rs` / `_tests.rs`、`src/ui_dialogs/ref_board_tests.rs`、
+`src/app.rs`、`src/settings.rs`、`src/settings_transfer.rs`、`src/ref_board/service.rs` / `notices.rs`、
+`src/ref_board/board_contract_tests.rs` / `board_driver_tests.rs`、本節。既存の担当者による PNG 更新は変更しない。
+
+追加テスト (完全名、未実行):
+
+```text
+ui_dialogs::ref_board_settings::tests::save_job_creation_failure_notifies_app_once_without_starting_worker
+ui_dialogs::ref_board_settings::tests::save_worker_spawn_failure_notifies_app_once_without_running_job
+ui_dialogs::ref_board_settings::tests::save_worker_database_write_failure_notifies_app_once_and_keeps_live_commit
+ui_dialogs::ref_board_settings::tests::save_success_supersession_and_restore_invalidation_do_not_notify
+```
+
+上表の 5 件と `ref_board::notices::tests::producer_classification_and_delivery_table_matches_operation_origin` も更新。
+nextest filter: `test(/ref_board/) | test(/settings_transfer::/)`。
+型・可視性・cfg・呼出し元を静的に照合。新しい Win32 定数/Cargo features はなし。
+実装担当は引数なし cargo fmt と UI glyph 検査だけを実行し、ビルド・テスト・製品起動・コミットは行わない。
+未確認: コンパイルと自動試験、実機での保存失敗通知・画面の表示。レビュー判定はここでは記録しない。
+
+### 14.19 元ファイルのない付箋画像の履歴保存 D (2026-12-06)
+
+正本 `brief-fusen-975-image-history.md` 全文と設計レビュー原文を読み、§9 を優先した。
+A の取り込み・履歴の自動削除・undo は実装しない。前提の食い違いは見つからなかった。
+
+| §9 | 実装と所有境界 |
+| --- | --- |
+| 9.1 対象 | ClipboardMaterial は従来の Weak<RawClipboardData> と受付 metadata を持つ。PlacementMaterial::history の一か所で対象を選ぶ。Edited / File は常に None、Duplicate は prepare 自体を通らない。Capture の種類は予約済みで、A の素材を作るときにこの対象選択へ足す |
+| 9.2 画素 | decode は従来の RGBA を返し、採用前に Arc 化。PreparedPlacement → store Request::AddItem まで同じ Arc<RgbaImage>。store は Borrow で小さい画像を借り、8192 超だけ既存と同じ FIR Lanczos3 で縮小する。コピー用/表示用の型と画素は変更しない。履歴は常に RGBA PNG とし、RGB 変換用の全画素コピーを作らない |
+| 9.3 成立点 | token.with_current の短い判定で、資源が生存し render が成功したときだけ History Job を作る。Job は request と Arc だけで token / ACK / 読み取り permit を持たない。ロック解放後に deliver → 履歴保存 → 元の ACK receiver 待ち → 次の仕事。成立前の取消は保存せず、成立後の retire・配置取消・通常拒否は履歴に影響しない |
+| 9.4 設定と固定 | Config::Disabled / Enabled(Destination::Default または Explicit) で未解決と無効を区別。ReadClipboard の受付効果で snapshot と地方時を捕捉し、Completion → Clipboard material → Place → prepare へ同じ metadata を運ぶ。App は非同期 cache のみ参照。既存 DestinationResolution を別 instance として共有し、待つのは prepare の保存部分だけ。ApplyHistory は service の metadata 更新で、Dormant を起動しない。process owner は初期 Summary callback より先に設定。環境設定/MCP/復元は既存 install_preferences_settings で ApplyHistory → ApplyHotkeys |
+| 9.5 ファイル | 既定は capture の既定フォルダ / 付箋。受付日時から月 YYYY-MM と YYYYMMDD-HHMMSS-mmm-paste.png を作る。保存時の時刻の再取得はしない。月内に .miv-ref-board-history-*.part を一意に作成し、PNG stream.finish・writer.finish (IEND)・flush の成功後に persist_noclobber。衝突時だけ同じ part で -2 / -3… を試す。他の失敗では戻り、自分の tempfile の Drop だけで消す。Clipboard の .miv-clipboard- 清掃とは分離 |
+| 9.6 失敗 | prepare worker が製品 logger に記録し、Weak の BoardReply から HistorySaveFailed を Source::Board で一度通知。配置の Result / ChangesStopped には変換しない。終了後の通知先消失は無視して終端。新しい待機/再試行/巻戻し/履歴清掃は追加しない |
+| 9.7 FIFO / perf | 履歴の完了と ACK の両方を終えるまで Clipboard・Edited・File・drop 検査の次の仕事は始めない。遅い保存先では小さい画像でも後続を遅らせる初版の選択。board は I/O を行わず通常の入力を処理できる。個別 perf event ref_board / history_save は ms (保存開始→公開)、encode_ms (PNG 処理から write 時間を引いたもの)、write_ms (write/flush)、publish_ms、元 pixels、result を記録。無効時は clock / extras を作らない |
+| 9.8 UI / 保存 | draft は RefBoardPreferences { hotkeys, history_enabled, history_dir }。既定は履歴 true / dir None。選択・既定に戻す・フォルダを開くを追加し、テキストでパスを入力させない。open は既存 Clipboard と同様に worker で is_dir → Explorer、無ければ作らず画面内で案内する。OK の部分保存は 3 項目を同じ transaction で保存する RefBoardPreferencesSaveJob。C の write gate / revision / full-save 世代 / family epoch / バックアップ / 失敗通知の規則を維持する。キャンセルと再要求で draft を取り違えない |
+| 9.9 検査 | 下記の本番 Driver・実 prepare/store・ファイル・設定画面の試験を追加。時刻とディスク境界を差替え、実入力・sleep・実際のピクチャへの保存は使わない |
+
+圧縮の選択: png 0.18.1 の Fast は fdeflate 0.3.7 の finish の write error を unwrap する経路へ届くため、
+streaming DEFLATE level 1 を明示する。速さ優先を保ち、末尾書込みの失敗を Result として伝える。
+メモリ上の PNG Vec は作らず、64 KiB 単位でファイルへ流す。
+
+最大保持量 (既存上限を変更しない):
+
+- board Clipboard read の入力は優先された一形式だけで最大 **256 MiB**。受付は一件、キューの material は Weak のまま。
+- Clipboard の展開上限は縦横 **32768**、RGBA 合計 **1 GiB**。履歴と store は一つの Arc を共有するので、この元画素の全体コピーはない。
+- store の縮小画像は最大 **8192×8192×4 = 256 MiB**。小さい画像なら追加の縮小画素はゼロ。
+- 履歴 PNG encoder は 3 行 (元画像の幅×4×3、最大 **384 KiB**) と **64 KiB** の chunk、DEFLATE の固定作業域を持つ。
+  PNG 全体分の buffer や RGB 全画素は持たない。入力+保有 raster の上限は **1.5 GiB**、これに上記 **448 KiB + DEFLATE 作業域**が加わる。
+  デコーダ内部 (RGB→RGBA などの既存の一時領域)、既存 FIR の中間 buffer、WebP codec の作業領域/圧縮出力、通常の表示 cache/DB は別。
+  これは保有画素と本機能の buffer の上限であり、プロセス全体のピーク実測値ではない。元画素は履歴と store の最終参照がなくなった時点で解放する。
+
+設定転送: enabled は転送対象、dir は他の保存先と同じ PC 固有パスとして自動転送しない。MCP は絶対パスを指定できる。
+MCP の保存先 anchor は環境設定の撤去済みページに戻さず、独立画面の実際の `ref-board/history-folder` UI scope を所有先にする。
+Stage1 の全 anchor 検査も、その 1 項目だけ独立画面のソースを照合する。分類は 550 項目 (転送対象 188 / 対象外 362)。
+
+変更ファイル:
+
+- 新設 `src/ref_board/image_history.rs` / `image_history_tests.rs`、`preferences.rs`、`board_history_contract_tests.rs`。
+- `src/ref_board/prepare_worker.rs`、`clipboard_read.rs`、`service.rs`、`board_driver.rs`、`board_thread.rs`、`store.rs`、`store_worker.rs`、`board_perf.rs`、`notices.rs`、`mod.rs`。
+- `src/ref_board/board_contract_tests.rs`、`board_thread_tests.rs`、`placement_pixels_tests.rs`: 元画素 Arc の受渡し・fake clock / store observer。
+- `src/settings.rs`、`settings_db.rs`、`settings_transfer.rs`、`settings_transfer/stage1.rs`: 2 設定の追加と 3 項目の順序付き部分保存、分類と MCP。
+- `src/clipboard_capture/mod.rs`: 既存の非同期 DestinationResolution の可視性だけを広げ、read/capture/clean の動作は維持。
+- `src/app.rs`、`src/lib.rs`、`src/ui_dialogs/preferences.rs`、`ref_board_settings.rs` / `_tests.rs`、`src/known_folders.rs`: 起動前適用、共通確定、draft/場所/存在確認と UI。
+- 本計画書 §6.2 / §14.19。Cargo.toml の features 追加なし。htdocs・detached・A の実装は変更しない。
+
+追加テスト (完全名、未実行):
+
+```text
+ref_board::image_history::tests::streaming_png_preserves_original_dimensions_alpha_and_accepted_month
+ref_board::image_history::tests::collisions_protect_existing_files_and_history_parts_are_not_clipboard_cleanup_targets
+ref_board::image_history::tests::png_finish_and_publication_errors_remove_only_the_owned_part
+ref_board::image_history::tests::disabled_and_unresolved_default_are_distinct_and_capture_kind_is_reserved
+ref_board::image_history::tests::default_resolution_is_shared_but_only_worker_waits_without_touching_real_pictures
+ref_board::image_history::tests::history_perf_event_contains_total_encode_write_publish_time_and_pixel_count
+ref_board::board_thread::driver::contracts::histories::history_metadata_is_frozen_at_reducer_acceptance_before_the_read_action_executes
+ref_board::board_thread::driver::contracts::histories::disabled_history_skips_io_and_enabled_history_survives_normal_store_budget_refusal
+ref_board::board_thread::driver::contracts::histories::paste_history_keeps_acceptance_destination_time_and_original_pixels_through_read_and_prepare
+ref_board::board_thread::driver::contracts::histories::history_blocks_next_prepare_even_after_ack_but_board_commands_stay_responsive
+ref_board::board_thread::driver::contracts::histories::completed_history_still_waits_for_store_ack_before_the_next_prepare
+ref_board::board_thread::driver::contracts::histories::cancellation_before_adoption_never_saves_but_retire_after_adoption_keeps_the_history_job
+ref_board::board_thread::driver::contracts::histories::history_failure_is_one_board_notice_and_does_not_fail_the_placed_item_or_stop_changes
+ref_board::prepare_worker::tests::only_clipboard_material_creates_history_and_excluded_jobs_do_not_create_directories
+ref_board::store::tests::shared_small_raster_is_borrowed_and_only_oversize_allocates_resize_pixels
+ref_board::service::tests::history_preferences_are_installed_before_start_and_never_start_a_hidden_dormant_board
+known_folders::tests::board_history_locations_require_enabled_and_resolved_destination_and_never_change_remote
+ui_dialogs::ref_board_settings::tests::history_folder_ui_distinguishes_unresolved_default_from_nonexistent_explicit_folder_without_creating_it
+ui_dialogs::ref_board_settings::tests::history_preferences_cancel_and_ok_apply_all_fields_without_starting_board_and_queue_partial_save
+settings::tests::board_preferences_partial_save_orders_all_fields_and_rolls_back_together_on_failure
+settings_transfer::stage1::tests::board_history_mcp_updates_use_the_common_preferences_merge_and_keep_path_local_to_transfer
+```
+
+nextest filter: `test(/ref_board/) | test(/known_folders::/) | test(/settings_transfer::/) | test(/settings::tests::board_preferences_/)`。
+既存の分類・Stage1 件数/anchor・C の部分保存・原画比較・store AddItem 試験も新しい契約へ合わせた。
+UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hotkeys_preferences_dark`、
+`ref_board_hotkeys_preferences_registration_result_light`。更新は設計担当、実装担当は PNG を生成しない。
+未確認: コンパイル・テスト実行・snapshot 更新、実機のフォルダ選択/Explorer/既定フォルダ、遅い保存先での待ち時間とプロセスピークメモリ。
+実装担当は引数なし cargo fmt と UI glyph 検査だけを実行し、製品起動・ビルド・テスト・コミットは行わない。レビュー判定は記録しない。
+
+### 14.20 画面の一部を取り込む A (2026-12-06)
+
+正本 capture-and-memo §9、entry-and-hotkeys §9、image-history §9 の順で適用した。
+前提の食い違いは見つからなかった。B/C/D の実装記録は当時の記録として残す。
+本節により C の capture_region の未登録・未実装表示と、D の Capture 予約を実装済みに更新する。
+
+| 契約 | 実装 |
+| --- | --- |
+| 9.0.1 / 9.2 入口 | 直接ホットキーは取得完了後に初めて重ね窓を前面化する。Hidden の画像窓も最初のフレームを所有するまで表示しない。native メニューは毎回取得してから表示し、選択時に限りその画像を使う。Tools は ServiceCommand::CaptureRegion の採用後に取得する。共通 board_menu_items が項目・有効状態・登録済みショートカットを作る。runtime hotkey ID 1〜5 は維持し、CaptureRegion を 6 とした |
+| 9.1 モーダル | RejectModal::CaptureSelect(Session) は Menu の deferred と別。Session は要求 ID・固定した Origin・取得元・Destination/Acquiring/Selecting と選択の anchor/output を持つ。利用者の新しい入力は再実行せず拒否し、受付済みの Place / CompletePreparation / Added / 保存応答は FIFO を通す。MemoEdit / 消費済みクリック中も確定済み Capture の Place を継続として通す |
+| 9.2 受付 | 下表の capture_available が直接入口・両メニューの共通判断。Service の要求 ID を効果結果として予約し、開始時の宛先を固定。Empty では store worker に作成を依頼してその応答の board だけを採用する。外部 Hide/Switch/終了等では状態を先に取消し、遅い取得・座標・失敗を捨てる。メニューは取得待ちから native 表示中まで論理的に Open。外部 Hide/Switch は従来どおり deferred に保持し、取得結果到着時・Capture 選択時に共通の reducer 観測で画像を失効させ、MenuClosed 後に外部操作を適用する |
+| 9.3 画素・所有 | PreparationControl の一枠を RasterResource とし、Clipboard の読取/bytes と Capture の読取/Desktop を型で分ける。確定した material は Weak Desktop・output・物理 rect・履歴 metadata のみ。要求 ID が一致する終端だけが資源を解放する。取得 worker は別の単一 permit・Weak BoardReply・現在性 token。論理取消では permit を解放せず、worker の終了で解放する |
+| メニューの一時画像 | prefetch は配置依頼ではなく、取得結果 → native メニューのローカル Arc として保持する。Clipboard が処理中でもメニューの事前取得は行うが、Capture の選択は受付表で無効。取り込みを選んだ場合だけ adapter の要求 ID 付き seed を経て共有資源枠へ移す。それ以外はメニュー終了で最後の参照を落とし、worker/FIFO/deferred に置かない。seed は採用・拒否・取消・cleanup で解放する |
+| 9.3 DXGI | adapter ごとに D3D11 device、output ごとに duplication を作り、worker 内だけで取得・解放する。DuplicateOutput 後、出力ごとの一つの 1000ms の期限内で AcquireNextFrame を呼ぶ。各待機は残り時間以下・最大250ms。全体の世代に加え、直接取り込みは capture_is_current(request)、メニューは当該 MenuSession の寿命を、列挙・各待機の前後・読出し・出力間・完了で共通の判定から確認する。LastPresentTime != 0 の frame だけを読み、0 は texture を読まず ReleaseFrame して次を待つ。WAIT_TIMEOUT も期限内だけ継続し、期限切れ・他のエラーは取得失敗。期限延長・duplication の再作成はしない。BGRA8 UNORM 以外は拒否し、別方式へ切り替えない。RowPitch・rotation・負座標は純粋関数で検査。取得前後の output rect/rotation を照合し、取得後の WM_DISPLAYCHANGE でも選択/事前取得中のメニューを取り消す |
+| 9.3 重ね窓 | モニター全面の物理 rect は rcWork と別の CaptureRect。GDI の静止 DIB を一度作り、旧・新選択の暗部/画像/1px白枠が変わる領域だけを無効化する。初回を含む描画は rcPaint サイズの一時メモリ DC/bitmap で完成させ、窓 DC へ最後に一度だけ転送する。native は物理座標の Down/Move/Up/Cancel/構成変更/失敗を post するだけで、WndProc 内で drive しない。CaptureSelect の開始効果で通知とヒントを実際に隠し、選択中の新しい通知も表示しない。受付済み Added/Raised が topmost の画像・メモを作る場合も、既存の WM_WINDOWPOSCHANGED の置き直し境界で選択中の Capture overlay を最上位へ戻す (focus は変更しない)。論理終了は即時。押下を所有する native 入力窓は共通の Draining 寿命へ移し、対応 UP を処理してから破棄する (第2回の対応参照) |
+| 9.3 確定・配置 | 開始モニターの半開 rect 内で選択を clamp。Esc・右ボタンの解放・ゼロ面積は取消。左右 DOWN では確定/取消による窓の破棄を行わず、UP を overlay が処理してから post する。確定後、prepare worker で選択部分だけ BGRA→RGBA とし、PNG を経由しない。Driver が選択中心を範囲内の整数画素へfloorしてから現モニター情報を固定する。PlacePosition::Capture は選択左上を staggered_point の index 1 (20 logical px、144 DPI なら30 physical px) で右下にずらし、clamp_initial_placement でその作業領域へ収める。通常は物理1:1、作業領域より大きい場合だけ縮め、1/3への初期縮小は通さない。8192 超は従来の store 縮小と等方 scale を用い、他辺の丸め誤差を許す |
+| D との接続 | CaptureUp の採用効果を adapter が受けた時点で設定・地方時・Kind::Capture を固定する。prepare の現在 token 下で展開成功を採用し、元 RGBA の Arc を store と履歴で共有する。deliver → 保存 → ACK の順は D のまま。キャンセルした選択・メニューの未使用画像は履歴にならない |
+| 失敗 | 取得・overlay 作成/描画・prepare の失敗は製品 logger と既存 PreparationFailed 通知を一度出して終端。取消と失効は無通知。新しい再試行・遅延・board/App の待機・方式の fallback は加えない。失効した native callback の失敗も新しい要求へ通知しない。取得返信も既存の NoticeSource を運び、Tools の取得失敗は MainWindow、ホットキー/選択画面の失敗は Board へ通知する |
+
+受付表 (メニューは表示用の snapshot へ写し、採用時にも reducer が再判定):
+
+| 状態 | Capture の受付 |
+| --- | --- |
+| Empty | 受理。宛先を一つ作成して固定 |
+| Hidden | 受理。取得後に同じ board を表示 |
+| Shown / Loading / Ready | 受理。同じ選択先と ticket を固定 |
+| ViewOnly | 受理。付箋にする Main Place と同じ。操作モードは変えない |
+| ChangesStopped / 描画不可 / 終了済み | 拒否 |
+| Clipboard/Capture の共有資源が使用中、別の拒否モーダル、gesture 中、board 作成中 | 拒否。追加キューは作らない |
+
+メモリ上限 (確保前に寸法・乗算・全出力の合計を検査):
+
+- 取得する各辺は最大 32768、全出力の CPU BGRA 合計は **256 MiB**。
+- 追加作業域は **256 MiB**。GPU staging は一出力ずつ作り、論理寸法を事前検査する。driver の RowPitch は Map 後に判明するため、Mapped slice を作る前に pitch×height が 256 MiB 以下か検査する。GPU driver 自体の内部確保量をこの値で保証するものではない。
+- overlay の静止 DIB の合計は最大 **256 MiB**。暗色の全画素コピーを常駐させない。各 paint の合成バッファは rcPaint の幅×高さだけ一時確保し、paint 終了・失敗で解放する (初回は一モニター全面になり得るが、モニターごとの2枚目は保持しない)。CPU Desktop の256 MiB上限は変えない。選択の確定では overlay を先に破棄する。
+- 切出し RGBA は最大 **256 MiB**、store の縮小画素は最大 **256 MiB**。元 RGBA は履歴と store で同じ Arc。Capture 自身の保有 raster は prepare/store/history の重なりで最大 **768 MiB** (Desktop + 選択 RGBA + 縮小)。PNG の最大 384 KiB 行 buffer + 64 KiB chunk + DEFLATE 作業域は §14.19 と同じ。
+- メニュー事前取得は Clipboard と共存できるため、D の上限に CPU Desktop と一出力の staging が加わり得る。通常の表示 cache・DB・decoder/FIR/WebP・GPU driver 内部領域を含むプロセス全体のピークではない。実測は未実施。
+
+perf (category `ref_board`、無効時は計測用の時計を取得しない。取得期限用の時計は常に使う):
+
+| kind | 値 / 区間 |
+| --- | --- |
+| capture_acquire | ReadJob 全体、ms / result |
+| capture_acquire_total | DXGI 関数全体、elapsed_us |
+| capture_enumerate / capture_device_new / capture_duplication_new | 列挙 / adapter device / output duplication の elapsed_us |
+| capture_frame_acquire | 出力ごとの画像 frame 待機全体の elapsed_us、wait_count (AcquireNextFrame 呼出回数)、empty_frames (LastPresentTime == 0)、timeouts (WAIT_TIMEOUT)。失敗・取消でも記録 |
+| capture_readback | 採用した画像 frame の staging・Map・回転読出しの elapsed_us |
+| capture_menu | 取得開始 → TrackPopupMenu 直前 (メニュー作成・前面化を含む) の ms。取得の各内訳と併読する |
+| history_save | D と共通。確定した選択 RGBA の保存時間・画素数 |
+
+変更ファイルは新設 capture_state.rs / board_capture.rs / capture_pixels.rs / capture_acquire.rs /
+capture_overlay.rs / capture_read.rs / capture_resource_tests.rs / board_capture_contract_tests.rs、
+既存の reducer・Driver・Engine・PreparationControl・service・geometry・notices・perf・hotkey・共通メニュー、
+設定画面/Tools とそのテスト、keymap-spec、本計画書。Cargo features は追加しない。
+既存の Win32_Graphics_Direct3D / Direct3D11 / Dxgi / Dxgi_Common / Gdi を使う。
+
+追加/更新テストの完全名は下記。テストは未実行。
+
+```text
+ref_board::capture_pixels::tests::rotations_remove_row_padding_and_preserve_channels
+ref_board::capture_pixels::tests::desktop_and_staging_caps_are_checked_before_copy
+ref_board::capture_pixels::tests::negative_monitor_coordinates_and_half_open_selection
+ref_board::capture_read::tests::canceled_capture_retains_permit_until_worker_body_exits
+ref_board::capture_read::tests::stale_completion_drops_pixels_and_does_not_notify
+ref_board::capture_read::tests::capture_spawn_failure_drops_body_and_its_permit
+ref_board::prepare_worker::capture_resource_tests::capture_resource_is_one_typed_owner_and_release_is_request_scoped
+ref_board::prepare_worker::capture_resource_tests::capture_cancel_releases_pixels_before_callback_and_callback_runs_outside_lock
+ref_board::prepare_worker::capture_resource_tests::capture_crops_physical_negative_coordinates_directly_to_rgba
+ref_board::prepare_worker::capture_resource_tests::queued_capture_releases_pixels_while_an_older_store_ack_is_blocked
+ref_board::prepare_worker::capture_resource_tests::confirmed_capture_history_shares_only_the_selected_rgba
+ref_board::board_thread::driver::contracts::captures::all_three_capture_entrances_use_the_real_prepare_and_store_with_offset_large_selection
+ref_board::board_thread::driver::contracts::captures::native_menu_waits_for_the_acquired_frame_and_discards_unused_pixels_on_exit
+ref_board::board_thread::driver::contracts::captures::selection_rejects_new_input_without_replaying_it_after_cancel
+ref_board::board_thread::driver::contracts::captures::canceled_acquisition_keeps_physical_permit_and_late_reply_cannot_restore_selection
+ref_board::board_thread::driver::contracts::captures::paste_and_capture_share_admission_and_retirement_drops_late_pixels
+ref_board::board_thread::driver::contracts::captures::external_switch_cancels_selecting_snapshot_and_stale_coordinates_are_ignored
+ref_board::board_thread::driver::contracts::captures::capture_admission_table_is_shared_by_hotkey_native_menu_and_tools
+ref_board::board_thread::driver::contracts::captures::zero_size_capture_selection_and_acquisition_failure_never_add_or_save
+ref_board::board_thread::driver::contracts::captures::external_hide_and_switch_during_menu_acquisition_or_selection_drop_the_snapshot
+ref_board::board_thread::driver::contracts::captures::hidden_board_is_not_shown_until_the_first_frame_is_owned
+ref_board::board_thread::driver::contracts::captures::display_changes_before_menu_display_inside_menu_and_during_selection_invalidate_capture
+ref_board::board_thread::driver::contracts::captures::accepted_main_placement_store_reply_progresses_during_capture_selection
+ref_board::board_thread::driver::contracts::captures::capture_select_hides_feedback_and_native_failure_notifies_once_but_stale_failure_is_silent
+ref_board::board_thread::driver::contracts::captures::capture_worker_spawn_failure_or_panic_finishes_once_and_allows_the_next_request
+ref_board::geometry::capture_tests::capture_offsets_one_step_at_physical_scale_on_normal_and_negative_monitors
+ref_board::geometry::capture_tests::capture_store_resize_preserves_uniform_scale_before_work_area_fitting
+ref_board::board_menu::tests::shortcuts_use_only_successful_snapshot_registrations_including_capture
+ref_board::board_menu::tests::only_enabled_capture_reaches_os_registration
+ref_board::board_menu::tests::capture_row_uses_shared_admission_and_service_command_after_settings_separator
+ref_board::hotkey_runtime::tests::native_capture_selection_uses_snapshot_admission_and_successful_shortcut
+ref_board::hotkey_runtime::tests::manager_menu_separators_zero_boards_and_access_keys_are_unambiguous
+ref_board::hotkey_runtime::tests::menu_models_cover_visibility_modes_zero_one_nine_and_ten_boards
+ref_board::hotkey_runtime::tests::menu_filter_routes_only_board_hotkeys_in_menu_context
+ref_board::hotkey_runtime::tests::recovery_menu_entries_use_counts_g_a_and_stable_command_ids_in_both_modes
+ref_board::hotkey_preferences::tests::defaults_disabled_candidates_roundtrip_and_enabled_capture_resolves
+ui_dialogs::ref_board::tests::capture_tools_entry_uses_shared_admission_and_dispatches_service_intent
+ui_dialogs::ref_board::tests::ref_board_menu_commands_and_counts_are_derived_from_snapshot
+ui_dialogs::ref_board_settings::tests::capture_hotkey_settings_cancel_preserves_live_and_ok_registers_enabled_candidate
+ui_dialogs::ref_board_settings::tests::registration_results_follow_draft_key_enabled_and_attempted_operation
+ui_dialogs::ref_board_settings::tests::registration_messages_and_fixed_left_columns_keep_disabled_rows_stable
+ref_board::board_thread::driver::contracts::captures::confirmed_capture_placement_and_store_reply_continue_when_memo_edit_opens_before_delivery
+ref_board::board_thread::driver::contracts::captures::capture_acquisition_failure_preserves_tools_or_board_notice_source_across_worker_reply
+```
+
+nextest filter: `test(/ref_board/)`。
+UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hotkeys_preferences_dark`、
+`ref_board_hotkeys_preferences_registration_result_light`。更新は設計担当が行い、実装担当は PNG を生成しない。
+
+未確認: コンパイル・テスト実行、実機 DXGI (GPU/ゲーム/保護された内容/HDR/回転/混在 DPI)、
+実際のメニュー遅延・選択の focus/Z 順・GDI 描画・メモリのピーク。
+HDR の色/明るさは保証しない。保護された内容は黒くなる場合がある。複数出力の取得時刻は同期しない。
+重ね窓の前面化で排他全画面ゲームが最小化され得る旨を設定画面にも明記した。
+公開マニュアル・privacy 等は別担当の公開文書更新時に反映する。htdocs と detached は変更しない。
+実装担当は引数なし cargo fmt、glyph 検査、ソース/差分の静的確認だけを行い、ビルド・テスト・製品起動・コミットは行わない。
+
+#### 独立レビュー第1回への対応・関連テスト失敗の修正
+
+- 右 DOWN の Cancel post が通常の右 UP を下の窓へ漏らす指摘は実装の不具合だった。
+  `capture_input::pointer_message` / `PointerMessage::fact` / `event` を本番 WndProc と契約テストで共有する。
+  右 DOWN は処理済みとして返すだけ、右 UP で Cancel を post し、双方を DefWindowProc に渡さない。
+  左 DOWN は anchor の事実だけ、左 UP が確定またはゼロ面積取消の事実であり、この順序も同じ共通経路で検査する。
+- 失敗1はテストの fixture 前提の誤り。store が作る board は topmost=true のため BringToFront は存在しない。
+  常にある ToggleMode を「取り込み以外の選択」とし、未使用画像の最後の参照がメニュー終了で消える検査は維持した。
+- 失敗2は cleanup の実装の退行。mouse capture と画面取り込みの名前の衝突ではなく、
+  reducer が生成した ReleaseCapture まで actions.clear で捨てたことが原因。
+  通常の作業は破棄しつつ、その解放効果は本番 execute (同期通知の収集 guard 付き) で一度実行してから窓を閉じる。
+  既存メモテストの cleanup 経路へ WM_CAPTURECHANGED 相当を注入し、解放の実行回数も検査する。
+- 失敗3/4は外部 Hide を一律に Closing へ変えた実装の退行。
+  §9.1 の既存 Menu 契約を維持し、取得待ちも native 表示中も Open として入力・応答を deferred に保持する。
+  `menu_capture_is_current` は deferred の外部終了を読む reducer の共通観測であり、追加 pending フラグはない。
+  表示前なら画像を捨てて MenuClosed へ、表示中ならメニュー終了時に画像と Capture 選択を捨て、既存 deferred の外部操作を適用する。
+  ChangesStopped は取得待ちでも即座に適用し、失効した返信で MenuClosed を配送して既存 deferred を終える。
+  既存2テストの Open/deferred/書込み停止の期待は変更していない。
+- 設計担当の board_menu.rs の matches! 修正と、更新済み3スナップショットを保持した。
+  新しい UI 文言・Cargo feature はない。引数なし cargo fmt とソース確認のみで、ビルド・テスト・コミットは行わない。
+
+追加テストの完全名 (未実行):
+
+```text
+ref_board::capture_input::tests::button_downs_are_handled_without_finishing_and_ups_produce_terminal_facts
+ref_board::capture_input::tests::pointer_message_constants_match_the_wndproc_user32_messages
+ref_board::board_thread::driver::contracts::captures::right_cancel_message_translation_keeps_overlays_through_down_and_destroys_after_up
+ref_board::board_thread::driver::contracts::captures::left_confirm_and_zero_area_message_translation_keep_overlays_until_up
+ref_board::board_thread::driver::contracts::captures::prefetch_wait_keeps_menu_open_defers_input_and_applies_write_stop_immediately
+```
+
+既存の失敗4件と併せて `test(/ref_board/)` で検査する。
+型・名前・cfg と Win32 定数の import をソースで照合。実 Win32 のクリック配送・窓の寿命は実機未確認。
+
+#### 独立レビュー第2回への対応
+
+P2 2件をコードで確認し、次の所有境界で修正した。
+
+1. **論理取消と native 入力窓の寿命**
+   - reducer は Esc / 外部 Hide / Switch 等を受理した時点で従来どおり selection と資源を取消す。
+     各入口には待機や特別な pending 分岐を加えず、共通 EndCapture が native lease を退役させる。
+   - 共通の `capture_input::InputLifetime` は `Selecting(buttons)` / `Draining(buttons)` の一つの値。
+     左右 DOWN とも SetCapture を使い、所有したボタンの集合を同じ窓群で持つ。
+     UP は取り消された selection へ再配送せず、最後の所有 UP を処理してから完了だけを post する。
+     複数ボタンの押下や、完了 post 後に同じ窓へ届いた新たな DOWN も同じ所有に含める。
+   - `CaptureInputFinished(request)` は入力窓の資源だけの終端。NativePlatform は要求 ID と現在の
+     Draining/押下ゼロを照合し、engine/platform の借用と WndProc の外で HWND を破棄する。
+     古い入力完了は新しい選択を取消さない。OS が捕捉を別窓へ移した場合は native の所有を終了し、
+     reducer には UP/確定を偽造せず取消を配送する。再捕捉・入力の再配送はしない。
+   - overlay は DIB の作成後に CPU Desktop Arc を保持しない。取消時の CPU 画素は従来どおり即時解放し、
+     UP 待ちの入力窓が必要な GDI DIB はその native 寿命まで残す (一組最大256 MiB、次の選択窓群と共存し得る)。
+     最終的な board thread の破棄では native 所有物も破棄し、入力を待って終了を止める仕組みは加えない。
+2. **未表示メニューと取得 worker の寿命**
+   - Driver が一つの型付き `MenuSession { request, owner, phase: Acquiring | Native }` を所有する。
+     取得待ちも reducer の Menu は Open のまま、入力を deferred に保持し、ChangesStopped は即時適用する。
+   - Acquiring 中の CloseMenu は EndMenu を呼ばず、即時 MenuClosed を効果結果として配送する。
+     外部終了の deferred も同じ取得所有を終了させ、Shutdown を含む後続の遷移は worker を待たない。
+     Native 中の CloseMenu は従来どおり EndMenu を呼び、TrackPopupMenu の復帰で閉じる。
+   - CPU 画像の返信も失効終端 `MenuReadClosed(request)` も ID で照合する。
+     古い成功・失敗・失効返信は次のメニューを閉じず、画像と通知を残さない。
+     実処理 permit は ReadJob に残して worker の終了時だけ解放する。追加の期限・再試行・回復処理はない。
+
+追加テスト (本番 Driver/execute と共通の入力寿命判断を使用、未実行):
+
+```text
+ref_board::capture_input::tests::retired_left_and_right_presses_keep_native_ownership_until_up
+ref_board::capture_input::tests::draining_button_chords_and_new_down_before_disposal_extend_the_same_owner
+ref_board::board_thread::driver::contracts::captures::lifetimes::logical_cancel_releases_selection_immediately_but_keeps_left_and_right_input_windows_until_up
+ref_board::board_thread::driver::contracts::captures::lifetimes::retired_input_up_and_disposal_never_affect_a_new_capture_session
+ref_board::board_thread::driver::contracts::captures::lifetimes::retiring_input_handles_chords_and_new_down_before_queued_disposal_without_click_delivery
+ref_board::board_thread::driver::contracts::captures::prefetch_menu_key_closes_immediately_and_replays_deferred_input_while_read_job_lives
+ref_board::board_thread::driver::contracts::captures::prefetch_shutdown_stops_immediately_while_read_job_keeps_its_physical_permit
+ref_board::board_thread::driver::contracts::captures::canceled_prefetch_success_or_invalid_terminal_cannot_close_a_newer_busy_native_menu
+```
+
+既存の取得中の外部 Hide/Switch テストも、ReadJob を解放する前の論理終了を検査するよう強化。
+Win32 定数・型・メソッド名・cfg と変更した Action/Input の全分岐をソースで確認する。
+filter は `test(/ref_board/)`。cargo は引数なし fmt だけとし、ビルド・テスト・製品起動・コミットは行わない。
+追加 UI 文言と Cargo feature はない。実 Win32 の mouse capture・UP 配送・focus は実機未確認。
+
+#### 試用での真っ黒 (2026-12-06)
+
+試用版 `5ae870d3f` の利用者から、複数モニターの選択画面と保存画像がすべて黒いと報告された。
+設計担当の開発機 (RTX 4090、3出力) での raw DXGI 計測では、全出力の最初の frame が
+LastPresentTime=0 / AccumulatedFrames=0、BGR・alpha とも0 (0.07〜0.8ms)、
+2回目は LastPresentTime!=0 で正しい画像 (2.8〜6ms) だった。静止後は250msの WAIT_TIMEOUT も起こり得た。
+これは設計担当の計測値であり、本修正で実測した値ではない。
+
+従来の「AcquireNextFrame は一度だけ」は、画像更新のない frame を読んでいた設計の誤り。
+`capture_frame_wait::wait_for_desktop` を本番 DXGI と偽時計の共通待機境界とし、
+出力ごとの固定1000ms以内で LastPresentTime!=0 の frame だけを採用する。
+空 frame は texture を読まず解放し、timeout は残り期限内だけ待つ。取得した frame は取消・期限切れ・
+読出し失敗・unwind を含め一度だけ解放する。ReleaseFrame 自体の失敗も再試行しない。
+期限切れは既存の取得失敗 (製品 logger + PreparationFailed 通知一度) に渡し、黒い代替画像を返さない。
+正当な黒いデスクトップ画像は画素値で拒否せず、frame 情報だけで判断する。
+overlay・入力・reducer・permit/Weak 返信口は変更していない。
+
+変更ファイル: `capture_acquire.rs`、新規 `capture_frame_wait.rs`、`mod.rs`、本節。
+一時的な raw DXGI 診断 `capture_probe_tests.rs` とそのモジュール登録を削除した。
+代わりに本番 acquire を通す ignore 診断を置き、テストスレッドの DPI を PMv2 にして元へ戻す。
+診断は矩形・寸法・非ゼロ BGR 画素数・平均 BGR だけを出力し、画像の保存や画素列の出力はしない。
+
+追加テスト (未実行):
+
+```text
+ref_board::capture_frame_wait::tests::empty_then_image_reads_only_the_image_and_releases_each_acquired_frame_once
+ref_board::capture_frame_wait::tests::empty_then_timeout_then_image_succeeds_without_restarting_the_budget
+ref_board::capture_frame_wait::tests::only_empty_frames_or_timeouts_until_deadline_fail_without_reading_pixels
+ref_board::capture_frame_wait::tests::cancellation_during_wait_releases_an_acquired_frame_and_does_not_wait_again
+ref_board::capture_frame_wait::tests::access_lost_is_immediate_and_does_not_reacquire_or_release_an_unacquired_frame
+ref_board::capture_frame_wait::tests::remaining_budget_caps_each_wait_and_late_image_is_released_without_reading
+ref_board::capture_frame_wait::tests::read_failure_unwind_and_release_failure_never_release_twice
+ref_board::capture_acquire::tests::production_capture_reports_nonzero_desktop_image_statistics
+```
+
+通常の nextest filter: `test(/ref_board::capture_frame_wait::/)`。
+実機診断は ignore のままとし、設計担当が明示的に実行する場合だけ
+`--run-ignored only -E 'test(ref_board::capture_acquire::tests::production_capture_reports_nonzero_desktop_image_statistics)'`
+を指定する。実装担当は引数なし cargo fmt と静的確認のみ。ビルド・テスト・実機診断・コミットは未実施。
+
+#### 黒画像修正の独立レビュー指摘への対応: 要求単位の取消
+
+`e14f739c7` の指摘を確認した。世代だけの確認では、Hide による資源枠解放やメニュー終了後も
+frame 待機を続け得た。`capture_read::Completion::ensure_current` に要求の判定を集約し、
+`ReadJob::run` → 本番 `capture_acquire::acquire` → 共通 `wait_for_desktop` へ同じ判定を渡す。
+DXGI を差し替える Source から現在性の責務を外し、偽 Source でも本番の要求判定を通す。
+直接取り込みは既存 `capture_is_current(request)`、メニューは `MenuSlot` 内の当該セッションが
+一つだけ所有する寿命の Weak で判定する。metadata のコピーや worker の Completion clone は寿命を延ばさない。
+同じ要求の Acquiring→Native では寿命を維持し、終了・置換・cleanup・所有者の破棄で失効する。
+古い要求の終端は引き続き要求 ID で照合し、新しいメニューを閉じない。
+PreparationControl 全体の cancel は代用しない。取消後は取得済み frame を一度解放して終了し、
+次の Acquire・読出し・別出力へ進まない。permit は論理取消時でなく ReadJob の実処理終了で解放する。
+
+変更: `capture_acquire.rs` / `capture_frame_wait.rs` / `capture_read.rs`、寿命を渡す `board_driver.rs`、
+該当契約テストと既存 driver テストの `is_menu()` 呼出し、本節。追加の UI 文言・Cargo feature はない。
+追加テスト (未実行):
+
+```text
+ref_board::capture_read::tests::released_capture_request_stops_before_read_without_canceling_a_new_reservation
+ref_board::capture_read::tests::closed_menu_request_stops_before_read_without_canceling_an_existing_reservation
+ref_board::board_thread::driver::contracts::captures::direct_capture_hide_cancels_the_production_frame_wait_without_invalidating_the_preparation_generation
+ref_board::board_thread::driver::contracts::captures::menu_key_hide_and_switch_cancel_the_production_frame_wait_without_releasing_its_permit_early
+```
+
+既存 `ref_board::board_thread::driver::contracts::captures::canceled_prefetch_success_or_invalid_terminal_cannot_close_a_newer_busy_native_menu`
+にも、新しいメニュー内で旧要求の現在性が復活しない検査を追加した。
+nextest filter: `test(/ref_board::capture_read::/) | test(/ref_board::capture_frame_wait::/) | test(/ref_board::board_thread::driver::contracts::captures::/) | test(/ref_board::board_thread::driver::tests::/)`。
+引数なし cargo fmt と静的確認のみ実施し、ビルド・テスト・実 DXGI・コミットは行わない。
+
+#### 選択画面のちらつき (2026-12-06)
+
+利用者の試用 `a53cbdc9a` で、複数モニターの範囲選択中に画面下部が黒くなるちらつきが報告された。
+コード上も、毎変更で全モニター全面を無効化し、窓 DC へ黒塗り→全面暗転→選択画像→白枠を
+直接書く経路だった。途中の黒い状態が DWM の合成に入るという設計担当の見立てと整合する。
+合成途中を実機で観測したものではなく、今回も再現・改善の実測は未実施。
+
+- 純粋関数 `capture_overlay_paint::selection_damage` は、旧・新の選択を各モニターへ投影し、
+  暗部・画像・内側1px白枠の見た目の分類が変わる部分を重ならない矩形へまとめる。
+  選択/枠の境界だけを分割する固定規模の計算で、全画素を走査しない。
+  両方とも交わらないモニター・同じ投影は無効化しない。背景消去も要求しない。
+- `PaintPlan` の同じ操作列を本番 GDI とテストで使う。`PAINTSTRUCT.rcPaint` (clientとの共通部分) と
+  同じサイズの一時互換 bitmap/DC で黒塗り・暗転・選択・白枠を合成し、最後の一回の BitBlt のみ窓 DC に送る。
+  初回全面描画も同じ経路。部分描画の source 座標は rcPaint の原点を足し、枠は元の選択矩形を保って
+  バッファ DC で clip する (先に枠矩形を切ると無効化境界へ偽の白線ができるため)。
+- 常駐する静止 DIB は従来どおり一枚/モニター。一時バッファは paint の局所所有とし、作成途中・描画失敗も
+  既存 Bitmap の RAII で選択解除・DeleteObject・DeleteDC する。合成途中の失敗では窓 DC に転送しない。
+  失敗は従来どおり製品 logger + Failed の post とし、遅延・タイマー・追加 repaint・待機・fallback は足さない。
+  WM_ERASEBKGND、入力・reducer・取得・付箋の配置と枠は変更していない。
+- DPI/座標の読み合わせ: board の窓作成前にスレッドを PMv2 にし、取得した全面物理 rect の x/y/width/height を
+  CreateWindowExW と SetWindowPos にそのまま使っている。今回に関係する座標の不整合は見つからなかった。
+  3840×2160・縦2160×3840・1920×1200 と負の原点で、描画計画が物理寸法を保持するテストを追加した。
+  同期処理表の「13. 範囲の取り込み」の静止 DIB を一度準備して使い回す説明とは矛盾しないため、その行は維持する。
+
+変更ファイル: `capture_overlay.rs`、新規 `capture_overlay_paint.rs`、`mod.rs`、本節。
+追加テスト (未実行。native の3件も画面へ窓を出さず、メモリ DC だけで本番 compose を検査):
+
+```text
+ref_board::capture_overlay_paint::tests::damage_covers_appearance_growth_shrink_move_and_removal_without_unchanged_pixels
+ref_board::capture_overlay_paint::tests::damage_skips_untouched_monitors_and_handles_negative_origins_and_clipped_edges
+ref_board::capture_overlay_paint::tests::damage_includes_old_frame_becoming_interior_and_one_pixel_selection_edges
+ref_board::capture_overlay_paint::tests::paint_composes_offscreen_and_presents_once_for_initial_and_partial_paints
+ref_board::capture_overlay_paint::tests::partial_paint_uses_source_offset_and_original_outline_without_a_false_clip_border
+ref_board::capture_overlay_paint::tests::physical_landscape_portrait_monitor_sizes_and_partial_buffer_sizes_are_preserved
+ref_board::capture_overlay::tests::buffered_paint_preserves_outside_pixels_and_samples_nonzero_damage_origin
+ref_board::capture_overlay::tests::partial_buffer_paint_does_not_turn_the_damage_boundary_into_a_selection_frame
+ref_board::capture_overlay::tests::composition_failure_does_not_publish_a_partially_drawn_buffer
+```
+
+nextest filter: `test(/ref_board::capture_overlay_paint::/) | test(/ref_board::capture_overlay::/)`。
+引数なし cargo fmt とソース/差分の静的確認のみ実施する。ビルド・テスト・製品起動・コミットは行わない。
+未確認: 実機の混在 DPI/複数モニターでのちらつきの改善、GDI の描画・メモリ/時間の実測。
+追加の UI 文言と Cargo feature はない。
+
+#### 取り込み後の置き方 (2026-12-06、利用者決定)
+
+利用者の「元の画面と重なり、何が起きたか認識しづらい」という報告を受け、選択左上から右下へ
+ドロップの1段分ずらして置く案を採用した。同じ位置へ重ねる動作がなくなることは説明済み。
+「同じ位置のまま最初のクリックまで枠を出す」案は、付箋ごとの未クリック状態と、隠す・切替・
+見るだけ・削除との状態の組み合わせが増えるため採らない。
+
+- `PlacePosition::ExactRect` を `Capture { rect, monitor }` へ変更。rect は元の選択範囲を保持し、
+  monitor は選択中心で取得した作業領域とDPIをそのまま運ぶ。
+- `geometry::capture_placement_origin` は `drop_input::staggered_point` の index 1 を共用する。
+  `capture_placement` は8192保存後も元の物理寸法になる等方倍率を求め、その原点・倍率を
+  ドロップ/貼り付けと同じ `clamp_initial_placement` へ渡す。通常は同じ大きさ、右下端では位置を戻し、
+  作業領域より大きい場合だけ縮める。全作業領域に近い選択ではずれが残らない場合もある。
+- 通知も共通のずらした原点を基準とする (ドロップ同様、最終clamp前の点)。保存するモニター・DPIと
+  画像の8192保存規則・履歴画素は変更しない。選択画面の描画・入力・取得には触れない。
+- 変更: `board_state.rs` / `board_driver.rs` / `board_thread.rs` / `geometry.rs` / `notices.rs`、
+  `board_capture_contract_tests.rs`、本節とマニュアル `htdocs/mimageviewer/manual/ref-board.html`。
+  マニュアルの置き方一覧・取り込みの導入と手順を、右下へのずらしと画面内への調整の説明へ更新。
+
+追加/変更テスト (未実行):
+
+```text
+ref_board::geometry::capture_tests::capture_offsets_one_step_at_physical_scale_on_normal_and_negative_monitors
+ref_board::geometry::capture_tests::capture_placement_clamps_edges_and_shrinks_only_if_larger_than_work_area
+ref_board::geometry::capture_tests::capture_store_resize_preserves_uniform_scale_before_work_area_fitting
+ref_board::notices::tests::capture_notice_sources_use_the_shared_offset_origin
+ref_board::board_thread::driver::contracts::captures::all_three_capture_entrances_use_the_real_prepare_and_store_with_offset_large_selection
+ref_board::board_thread::driver::contracts::captures::capture_placement_staggers_fits_and_preserves_physical_size_on_dpi_and_negative_monitors
+```
+
+本番Driver・prepare/store workerを通し、通常・端・大き過ぎる選択・負座標・144 DPIの30px移動・
+8192超の縮小を検査する。既存の3入口の履歴テストも、元の画像・共有所有・履歴日時の検査を保ったまま
+新しい位置の期待へ更新し、実際の選択中心を含むモニターをfake ScreenSourceへ渡す。
+nextest filter: `test(/ref_board::geometry::capture_tests::/) | test(/ref_board::notices::tests::/) | test(/ref_board::board_thread::driver::contracts::captures::/)`。
+引数なし cargo fmt とソース/差分の静的確認のみ。ビルド・テスト・実機確認・コミットは未実施。
+UI文字列とCargo featureの変更はなく、glyph検査は不要。実機での置き方の見え方は未確認。
+
+##### 置き方の独立レビュー指摘への対応: 境界の1px選択
+
+`3c873043e` の指摘をコードで確認した。右端/下端1pxの小数中心をそのまま問い合わせると、
+NativeScreens の RECT 四捨五入で隣の画面のDPI・作業領域を選び、その画面へ付箋を移してしまう。
+取り込みの PrepareCapture でだけ中心のx/yをfloorし、選択の半開矩形内の整数1px矩形で問い合わせる。
+`monitor_at` 自体や NativeScreens の丸めは変更しない。
+
+本番Driver・prepare/storeを通す回帰テストでは、NativeScreensと同じ丸めをする2画面のScreenSourceを使用。
+左右/上下の隣接、96/144 DPIの両順序、負座標の境界を検査し、問い合わせが範囲内の整数画素であること、
+採用したモニター・保存DPI/作業領域・ずらしとclamp後の位置・等倍の大きさを確認する。
+他の Driver::monitor_at の呼出しは item_drop の整数POINTL由来で、同じ小数中心の問題は見つからなかった。
+選択画面・取得・他のモニター問い合わせ・マニュアルは変更しない。
+
+変更: `board_driver.rs`、`board_capture_contract_tests.rs`、本節。
+追加テスト (未実行):
+
+```text
+ref_board::board_thread::driver::contracts::captures::right_edge_one_pixel_capture_keeps_its_monitor_with_adjacent_mixed_dpi_screens
+ref_board::board_thread::driver::contracts::captures::bottom_edge_one_pixel_capture_keeps_its_monitor_with_adjacent_mixed_dpi_screens
+```
+
+nextest filter: `test(/ref_board::board_thread::driver::contracts::captures::/)`。
+引数なし cargo fmt と静的確認のみ。ビルド・テスト・実機確認・コミットは未実施。
+
+### 14.21 新しい付箋の光 (2026-12-06)
+
+利用者の「白い背景では取り込み後の付箋が分かりづらい」という報告を受け、対象を取り込みだけでなく
+新規の Main / Drop / Paste / Capture すべてとした。前提確認では「見るだけ」はsurfaceを保持する既存経路だったため、
+設計担当が次のとおり訂正した。他の契約は既存のAdded・描画束・DCompの所有に接続できた。
+
+**見るだけへの ApplyMode → Style では光に何もしない。surfaceとvisualを保持し、通常どおり消えていく。**
+
+| 境界 | 実装 |
+| --- | --- |
+| 作成印 | Event::Added / AddResult::Added から表示済みReadyの宛先へ作る既存経路だけで Effect::CreateItemWindow の flash を立てる。WindowModel が WindowOp::Create へ運ぶ。Duplicateはfalse、CreateWindowsは常にfalse。復元・再表示・切替・device再作成で再開しない。BoardStateのフィールドは増やさない |
+| 所有 | ItemSurface が item_flash::Flash を一つ所有。Off / Armed / Running の描画専用寿命。最初のReadyの通常描画が成功してから一度だけ開始し、Loadingでは待つ。Failed/OverBudgetは印を消費して終わる。本文・入力・hit test・保存・Z・モードに使わない |
+| 光 | Deviceで共有する暗色と固定アクセント色 (金色) の1×1 surfaceを各一つだけ持つ。最大8本の辺visualへ伸ばし、合計4 logical pxをDPIで物理pxへ変換する。外側1/4が暗線、内側3/4がアクセント。小さな窓では内側へ収まるよう細くする。付箋全体サイズの透明surfaceを追加しない |
+| 座標/opacity | 既存root visualの子へ付ける。親のSurfacePlanの拡大を相殺する座標で細線を置き、device上限で縮小したsurfaceでも物理的な太さを保つ。既存item opacity effectの下なので、画像と光を一緒に利用者の不透明度へ従わせ、重なりへ別々のalphaを掛けない |
+| 時間 | CreateAnimation / AddCubic / Endで最初の0.4秒はopacity 1、次の1.2秒で滑らかに0へ落とし (試用で当初の0.15秒+0.8秒は短いとされ、2026-12-06に延長)、最終値は0。既存draw_batchのCommit一回へ同梱する。board側のtimer・毎フレーム描画・追加Commitはない |
+| 終端 | 次にそのitemが描かれたとき、開始から1600ms以上、または窓/割当surfaceの寸法・倍率が変われば取り外す。終端後は再開しない。描画がなければopacity 0のvisualが残ってよい。隠す・切替・削除・Close/stop/cleanup・描画reset/device lostではitemとともに捨てる |
+| 失敗 | 光の作成・animation・取り外しの失敗は製品loggerへ一行、印を消費し光なしで継続。HostFailureや描画再生成へ変換しない。作成はitemの子へ付ける直前まで局所所有とし、失敗時に部分的な枠を見せない。小surfaceもBeginDraw/EndDrawを対にする。通常画像/Commitの失敗方針は既存のまま |
+| perf | ref_board / item_flash。光の作成を一件ずつ、既存Spanのmsにelapsed_usとstripsを付ける。無効時は計測用時計・extrasを作らない。光の描画完了後の通常Commitを別に増やさない |
+
+**光る時間の延長と利用者の確認 (2026-12-06)。** 試用版 `1a5222df6` で利用者が「光る時間はもう少し長いほうがいいかもしれません」と報告した。保持を0.15→0.4秒、消えるまでを0.8→1.2秒 (合計0.95→1.6秒) に延ばした (`4e6c140db`)。利用者が試用版 `4e6c140db` で確かめ、「光る時間の動作良さそうです」と報告した (観測者: 利用者、統括経由)。同じ試用で、§14.23の常時の枠と辺・角のつかみ幅 (`50e205e29`) も「動作良さそう」と報告されている (観測者: 利用者、試用版 `1a5222df6`)。
+
+時間変化をアプリのtimerで毎フレーム描く案は、boardのCPUと他の付箋の描画へ影響するため採らない。
+付箋ごとの光をreducerへ持つ案は、入力・モード・隠す/切替等との状態の組み合わせが増えるため採らない。
+待機中の光のためのboard CPUはほぼ0 (別の理由でitemを描くときだけ寿命を確認)。合成側の追加は細いvisual最大8本と親、
+animation/effectの固定個数。GPUの追加画素領域は共有の1×1 surface二つだけで、4K全面の常駐コピーは作らない。
+COM/visual・driver/atlasの割当オーバーヘッドは別で、実機のGPUメモリ使用量は未測定。
+
+変更ファイル:
+
+- 新規 `src/ref_board/item_flash.rs`: 共通の寿命と二色の辺配置。
+- `board_state.rs` / `item_window.rs`: Addedの作成印のみ。既存の窓の作成順・表示・Z・スタイルの操作列は維持。
+- `item_host.rs` / `item_render.rs`: 印の受渡し、item/deviceの所有とDCompの実行。
+- `board_perf.rs` / `mod.rs`: kindとモジュール。
+- `board_contract_tests.rs` / `board_draw_contract_tests.rs`: 記録hostで同じFlash寿命を実行し、fake時計とvisual所有ガードを検査。
+- `board_state_tests.rs` / `item_window.rs`の既存テスト: 作成印の期待を明示。
+- 本節、`htdocs/mimageviewer/manual/ref-board.html`: 対象の4つの置き方で枠が短く光る説明。
+
+追加テスト (未実行):
+
+```text
+ref_board::item_flash::tests::thin_two_colour_strips_stay_inside_small_large_and_downscaled_windows
+ref_board::item_flash::tests::bounded_surface_counter_transform_keeps_flash_thickness_in_client_pixels
+ref_board::item_flash::tests::surface_size_change_ends_flash_even_when_client_size_is_unchanged
+ref_board::item_flash::tests::failed_or_overbudget_material_consumes_the_arm_without_clock_or_visual_work
+ref_board::board_thread::driver::contracts::drawing::new_added_sources_flash_once_in_the_first_ready_batch_after_loading
+ref_board::board_thread::driver::contracts::drawing::already_ready_shared_material_flashes_in_the_creation_draw_before_show
+ref_board::board_thread::driver::contracts::drawing::restore_switch_show_duplicate_and_device_recreation_never_arm_flash
+ref_board::board_thread::driver::contracts::drawing::flash_expires_only_on_the_next_draw_and_mode_changes_do_not_touch_it
+ref_board::board_thread::driver::contracts::drawing::changing_item_dimensions_removes_a_running_flash_without_restarting
+ref_board::board_thread::driver::contracts::drawing::hide_switch_delete_shutdown_cleanup_and_render_reset_drop_flash_with_the_item
+ref_board::board_thread::driver::contracts::drawing::flash_creation_or_animation_failure_is_cosmetic_one_shot_and_image_still_commits
+ref_board::board_thread::driver::contracts::drawing::failed_display_material_does_not_start_a_creation_flash
+```
+
+nextest filter: `test(/ref_board::item_flash::/) | test(/ref_board::board_thread::driver::contracts::drawing::/) | test(/ref_board::item_window::/) | test(/ref_board::board_state::tests::/) | test(/ref_board::board_perf::/)`。
+本番Driverとdraw_batchを通し、最初のReadyの束で一度だけ作成・一回のCommit、failed material、復元/再作成の除外、
+fake時刻による次の描画での終端、mode保持、itemと一緒の資源解放、光の失敗を画像失敗にしないことを検査する。
+実DComp API/animation・白/暗背景での見え方・混在DPIの太さ・opacityとの合成・GPU費用は実機未確認。
+追加のCargo feature・アプリUI文字列はない。引数なしcargo fmtと静的確認のみ行い、ビルド・テスト・製品起動・コミットはしない。
+
+### 14.22 つかみ幅 (2026-12-06)
+
+利用者がOS相当のつかみ幅への変更を選択した。既存の固定6 logical pxの辺・6×6の角を確認し、
+窓の形・配置・入力の受付・保存の規則は維持して、内側の判定だけを変更した。
+
+- `geometry.rs`: `GripMetrics`を値として受けるhit_test。辺はOS値のx/y、角は辺の帯の内側で各辺に沿う16 logical px。
+  小さい付箋は共通GripLayoutで辺幅を各寸法の3分の1までに抑えて中央領域を残し、角の長さは辺中央のつまみに入る手前までに制限する。
+- `board_screens.rs`・`board_thread.rs`: ScreenSource::grip_metrics(dpi)。nativeはGetSystemMetricsForDpiの
+  SM_CXSIZEFRAME / SM_CYSIZEFRAMEそれぞれにSM_CXPADDEDBORDERを足す。失敗・不正値は製品loggerに一行残し、
+  96 DPIで8px (通常の4+4) 相当へ明示的に置換する。6pxへの退行を避け、OS既定相当の操作幅を保つため。
+  padding=0は有効。native-free sourceや取得前の値も同じ想定値を使う。
+- `board_driver.rs`・`board_state.rs`: 生成後・画面構成の照合でDPIごとに取得し、GripMetricsResolvedとしてreducerへ返す。
+  WM_DPICHANGEDでも同期結果/FIFOのそれぞれでDPI結果より先に採用する。値の所有者はBoardStateのDPI表一つ。
+- `board_input.rs`: カーソル・C編集・Ctrl編集・hintのhit_testへ同じ表の値を渡す。
+  C編集は描画された物理枠でhitした辺をsource_hitで元画像軸へ戻す。source_pointのclampは変更しない。
+- `draw_batch.rs`・`item_window.rs`・`item_host.rs`・`item_render.rs`・`render_plan.rs`:
+  描画束のFrameへ同じ採用済みの値を渡し、つまみはx/yの幅を保った内側の矩形として描く。小さい枠でも内側の線がはみ出さない。
+  `notices.rs`は新しい観測結果をBackgroundに分類するだけ。Cargo feature・UI文字列・メモのコードの変更はない。
+
+画像の外へ判定を広げる案は「窓の形=画像の形」が崩れるため不採用。
+**メモの上の枠は見送り (2026-12-06、利用者決定)。** 利用者の要望は「メモの右下でリサイズしようとしても反応がなく気づきづらいので、メモの上でも画像の枠を出す」だった。表示中のメモはクリック透過 (§9.4、`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`) で、メモ窓はマウスの移動を受け取れない。出すにはメモのクリック透過をやめる (メモの上のクリックが背後のアプリへ通らなくなり、メモ上のクリックの動作も新たに決める必要がある) か、全体のマウスフック・定期的な位置確認で観測するしかなく、後者は費用に見合わない。§14.23 の常時の枠 (既定オン) が画像の縁に引かれ、画像とメモの境目とリサイズできる右下の角が常に見えるので、利用者は「見送る」を選んだ。メモはクリック透過のまま変えない。
+
+追加テスト (native-free、本番Driver・入力変換・描画束を含む):
+
+```text
+ref_board::geometry::tests::grip_metrics_use_os_widths_and_sixteen_logical_pixel_inside_corners
+ref_board::geometry::tests::grip_metrics_cap_small_items_and_preserve_the_move_centre
+ref_board::geometry::tests::grip_metrics_missing_or_invalid_system_values_use_expected_windows_frame
+ref_board::render_plan::tests::crop_handles_use_resolved_anisotropic_grips_inside_the_same_hit_regions
+ref_board::board_thread::driver::contracts::grips::resolved_os_grips_drive_cursors_hints_ctrl_crop_and_c_editor_handles
+ref_board::board_thread::driver::contracts::grips::dpi_result_adopts_new_os_grips_before_the_resized_frame_is_drawn
+ref_board::board_thread::driver::contracts::grips::headless_source_without_os_metrics_uses_the_same_expected_frame_for_input_and_drawing
+```
+
+既存geometryの境界とrender_planのつまみ位置・寸法の期待も新しい幅へ更新した。
+`ref_board::board_thread::driver::contracts::cursor_boundaries_are_dpi_scaled_and_queries_do_not_mutate_the_reducer`も、
+144 DPIの辺の境界を9pxから12pxへ変更し、縦座標は新しい角の24px範囲を避けた中央で検査する。
+nextest filter: `test(/ref_board::geometry::/) | test(/ref_board::render_plan::/) | test(/ref_board::board_thread::driver::contracts::/)`。
+引数なしcargo fmtと型・呼出し・cfg・Win32 importの静的確認のみ。ビルド・テスト・コミットは行わない。
+実OSの設定値、混在DPIの操作感、つまみの見え方は実機未確認。
+
+#### つかみ幅の独立レビュー指摘への対応
+
+17×17 (96 DPI) / 25×25 (144 DPI)で整数座標の移動領域がなくなる指摘と、幅30の上辺中央つまみが角になる指摘をコードで確認した。
+`geometry.rs`のGripLayout / GripAxisへ辺幅・中央つまみの位置・角の制限を集約し、hit_testとcrop_handlesが同じ計算結果を使う。
+辺幅の上限を寸法の3分の1とし、中央領域と3つのつまみの並びを確保する。接する区間は左/上側の終端を中央へ、
+中央の終端を右/下側へ割り当てる半開区間で共有する (再確認で訂正、下記)。C編集の位置clamp、OS値の取得・DPI表・入力受付は変更しない。
+`item_host.rs`は親モジュールを誤って参照していたGripMetricsを、crate::ref_board::geometryから明示importする。
+
+追加テスト:
+
+```text
+ref_board::geometry::tests::small_grip_layout_reserves_integer_move_pixels_between_edge_bands
+ref_board::render_plan::tests::narrow_crop_middle_handles_reserve_their_whole_integer_area_for_one_edge
+ref_board::board_thread::driver::contracts::grips::small_items_start_moving_from_integer_pixels_at_96_and_144_dpi
+ref_board::board_thread::driver::contracts::grips::narrow_c_editor_handle_integer_pixels_keep_the_exact_drag_direction
+```
+
+既存crop_handles_use_resolved_anisotropic_grips_inside_the_same_hit_regionsも、つまみ中心の「いずれかのEdge」から、
+つまみ内の整数画素すべての正確な辺フラグへ強化した。本番Driverでは整数座標のDown/Move/Upから移動・保存まで、
+および各C編集つまみのDown/Upとdrag.hitまで検査する。型・可視性・呼出しを静的確認し、cargoは引数なしfmtのみ。
+nextest filter: `test(/ref_board::geometry::/) | test(/ref_board::render_plan::/) | test(/ref_board::board_thread::driver::contracts::grips::/)`。
+ビルド・テスト・実機確認・コミットは未実施。
+
+#### 再確認: 側ごとの境界と記録hostの照会
+
+39abf6ed5の関連548件中4件の失敗と、右/下のつまみ開始点が抜ける指摘をコードで確認した。
+
+- cancel_gesture_requeries_current_monitor_after_restoring_move_and_resize / capture_lost_requeries_current_monitor_after_restoring_move_and_resize /
+  escape_crop_cancel_requeries_current_monitor_without_savingの3件は記録hostの不具合。
+  前回のRecordingPresentation::frameへのdriver.monitor_for追加が描画ごとの余分な照会になっていた。
+  本番Presentation::frameはGetDpiForWindowを使い、ScreenSourceを照会しない。記録hostは採用済みShownItem.monitor.dpiを読む形にし、
+  取消後の照会1回という期待は維持する。つかみ幅の取得側へ追加のモニター照会やキャッシュは足さない。
+- crop_handles_use_resolved_anisotropic_grips_inside_the_same_hit_regionsの失敗とP2は判定の不具合。
+  GripAxisが左/上と右/下を同じdistance < middleで判定していたため、接する右/下側の開始点が抜けていた。
+  GripIntervalのnear / middle / farの半開区間をGripLayout内で確定し、crop_handlesもその始点・長さで描く。
+  右/下はfar.startを含め、角の延長もmiddle.endからとする。左/上はmiddle.startを含めない。
+  寸法に端数があっても区間が重ならないようにし、描く座標と同じ平行移動済みの端点でhitを比較する。
+  既存のつまみ内整数画素の正確な辺フラグという期待は維持し、18×18も追加する。
+
+追加テスト:
+
+```text
+ref_board::geometry::tests::grip_layout_assigns_touching_boundaries_to_middle_then_far
+ref_board::board_thread::driver::contracts::grips::capped_c_editor_far_handle_starts_resize_only_right_or_bottom
+ref_board::board_thread::driver::contracts::redraw_uses_adopted_runtime_dpi_without_another_monitor_query
+```
+
+本番Driverでは18×18 / 96 DPIの(12,9)・(9,12)、36×36 / 144 DPIの右/下つまみ始点から、
+入力変換→Down→Moveで正確なdrag.hitと対象の辺だけのcrop変化を検査する。取消の3件は期待を変更せず再実行対象。
+nextest filter: `test(/ref_board::/)`。cargoは引数なしfmtのみ。ビルド・テスト・実機確認・コミットは未実施。
+
+### 14.23 付箋の枠 (2026-12-06、要件変更)
+
+白い背景の切り抜き画像では付箋を識別しにくいという試用結果を受け、利用者が「既定は枠あり・設定で消せる」を選択した。
+当初のボーダーレスは要件変更とし、画像内側の描画だけで実現する。比較表の他製品・当初の要望の引用は履歴として変更しない。
+前提確認では既存の描画op、dirty→一回の束、設定の部分保存へ接続でき、矛盾は見つからなかった。
+
+- `render_plan.rs`のpermanent_border_overlayは暗い外線＋明るい内線を各1 logical px、既存の黒/白の不透明brushで描く。
+  合計は短辺の半分以下に抑え、極小でも外へ出ない。RenderPlan::overlaysで常時枠→crop overlay→既存hoverの順を一本化する。
+  Cのpreview中だけ常時枠を省く。Ctrl切り抜き・移動・リサイズ中は描く。flashは既存の子visualのままで、その上に重なる。
+  画像のsurfaceに描くので同じopacity effectが掛かる。メモのGDI窓には描かない。
+- `service.rs`のborder_enabled AtomicBoolが生きた表示値の唯一の所有者。初期値をstartup summaryより前に設定する。
+  ApplyBorderはDormantを起動せず、同値では何もしない。稼働中はRedrawItemsで存在するitemをdirtyにするだけ。
+  Frameはその表示値のsnapshotを読む。reducerのstate、gesture、入力、Z、保存された配置/view/memoは変更しない。
+- Settings.ref_board_border_enabledは既定true。未リリース機能なので移行は追加せず、欠落時のserde既定値で扱う。
+  RefBoardPreferencesのdraft・install・同じworkerの部分保存トランザクションへ含め、write gate / revision / full save generationを維持する。
+  共通のinstall_preferences_settingsからApplyHistoryと並んで送るので、設定の復元・取り込み・MCPも同じ適用経路。
+  転送分類とMCPの列に追加し、総数551・転送対象189へ更新した。
+- 設定画面に「付箋に枠を表示する」を追加。既存のスクロール領域と固定OK/取消を使う。
+  公開マニュアルの導入・設定の説明、settings.htmlの入口、製品カードの「枠のない」を現仕様へ更新する。
+
+外側の枠や影は「窓の形=画像の形」が崩れるので不採用。メモを含む付箋全体の枠は、別窓にまたがる描画と高さ・開閉・編集の組み合わせが増えるので不採用。
+追加のtimer・worker・GPU資源・再試行はない。既存の光・つかみ幅・メモのhover・取り込みの処理には変更を加えない。
+
+追加・変更テスト:
+
+```text
+ref_board::render_plan::tests::permanent_border_is_two_inside_lines_scaled_for_dpi_and_tiny_clients
+ref_board::render_plan::tests::permanent_border_precedes_hover_and_is_suppressed_only_by_c_preview
+ref_board::board_thread::driver::contracts::permanent_border_changes_redraw_each_item_once_without_mutating_the_reducer
+ref_board::service::tests::border_updates_keep_dormant_board_unstarted_and_initial_value_is_retained
+ui_dialogs::ref_board_settings::tests::permanent_border_draft_cancel_ok_worker_save_and_live_driver_redraw
+settings::tests::board_border_defaults_on_when_absent_and_round_trips
+settings::tests::board_preferences_partial_save_orders_all_fields_and_rolls_back_together_on_failure
+settings_transfer::tests::board_border_exports_imports_and_is_validated_for_mcp
+settings_transfer::tests::all_settings_fields_are_classified
+```
+
+UIのテストは下書き・取消では描画も保存もなく、OK後は本番Driver/executeと実draw_batchで1枚につき1回の再描画を確認する。
+捕捉した本物の部分保存jobを実行し、settings DBから再読出しする。複数itemの束・見るだけ・Hidden→Show・C編集の保持もDriverで検査する。
+nextest filter: `test(/ref_board::/) | test(/ui_dialogs::ref_board_settings::/) | test(/settings::tests::board_/) | test(/settings_transfer::/)`。
+設定snapshotはref_board_hotkeys_preferences_light / dark / registration_result_lightの3枚が変わる。PNG生成・更新は設計担当が行う。
+Cargo feature追加なし。glyph検査は危険文字0、site-card検査は59件・上限超過0。
+引数なしcargo fmtと静的確認のみ。ビルド・テスト・実機確認・コミットは未実施。
+実機では混在DPIの太さ、白/黒/透明画像での見え方、opacity・hover・flashとの合成を確認する必要がある。
 
 ## 15. 実装前のスパイク (未確認事項)
 
@@ -539,6 +3849,35 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 | S4 | board スレッドの drop target (STA、`OleInitialize`) がエクスプローラーからのドロップを受けられるか。見るだけの間に拒否できるか | 必須 |
 
 スパイクは使い捨ての試作 (`src/bin/` の probe) で行い、製品の mIV は起動しない。実機での確認は利用者またはサブ PC で行う。
+
+### 15.1 スパイクの結果と判断 (2026-12-03)
+
+観測者: サブ PC2 の Claude (S4 のドロップ 4 回と layered の「Z メニュー中の X」は利用者が手で操作)。環境は Win11 Pro 26H2、モニター 1 台 (1920×1080・DPI 96)。
+結果の正本は `C:\home\mimageviewer-subpc\fusen975\results\notes.md` (ログ・Z 順の記録・写真を含む)。
+
+| 観測 | 判断 |
+| --- | --- |
+| S1: 両方式とも、半透明・穴・不透明の描画、表示 / 隠すで前面を奪わないこと、「見るだけ」のクリック透過 (3 往復)、ドラッグ・ホイールが成立。dcomp の `GetMaximumBitmapSize` は 16384 | **描画は §5.5 (b) DirectComposition + Direct2D を採る**。表示用の素材の上限は 8192 のまま (§5.5) |
+| 「動かせる」状態で画像の透明な穴をクリック: dcomp は付箋が受け、layered は下の窓へ素通し | dcomp の挙動を仕様にする (透明な部分を掴んでも動かせる。「動かせる」の間は付箋の矩形全体が付箋の入力) |
+| 「動かせる」状態のクリックで付箋が前面を取る (`WA_CLICKACTIVE`) | §8 のとおり (動かせる状態ではクリックした付箋がキーを受ける)。変更なし |
+| 付箋が別の仮想デスクトップにも表示される (owner なし + `WS_EX_TOOLWINDOW`、dcomp で観測) | **利用者決定 2026-12-03: すべての仮想デスクトップに出す仕様にする**。見たくないときは「付箋を隠す」。マニュアルに書く。窓の作りは変えない |
+| dcomp で 1 回: Z メニューで隠した後に C で出すと、付箋がメモ帳 (topmost でない) の下に回った。Z 順の記録では、メモ帳が付箋だけでなく Claude アプリの topmost の窓よりも上にあった。C の再操作では戻らず、クリックした付箋だけ戻った。layered では 1 回試して起きなかった | OS が背面のアプリを topmost の窓より上に置いた状態と見られ、付箋だけの問題ではない (原因は未確認。メモ帳は Alt のアクセスキーの吹き出しを多数出していた)。**付箋を出すとき (表示のオン・切り替え・起動時の復元・引き寄せ・集める) は、「常に手前」のボードの付箋に `SetWindowPos(HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)` を表示の手順の一部としてかける** (再試行ではない)。これで戻るかを S5 で確かめる。定期的に前面へ出し直す仕組みは作らない。戻らない場合は既知の制限 (付箋をクリックするか、隠して出す) としてマニュアルに書く |
+| S3: メニューの選択・Esc・外側のクリックのどれで閉じても前面が背面のアプリへ戻った。外側のクリックはそのまま背面のアプリにも届いた (TrackPopupMenu の通常の動作)。メニュー中も制御窓は起きていた。Z メニュー中の X は `msgfilter → EndMenu → menu_closed → command` の順。右クリックメニュー中の X はメニューが閉じた後に処理された | §9.3 のとおり。**付箋の右クリックメニューにも、ホットキーのメニューと同じ message filter (メニュー中の付箋ボードのホットキーで `EndMenu` してから処理) を付ける** (P2b) |
+| 二重起動でホットキーの登録が `0x80070581` (既に登録済み)。ログの日本語のエラー文字列が化けた | 製品のログには Win32 のエラー番号を必ず残し、文字列は UTF-8 で書く |
+| S4: dcomp の「動かせる」ではエクスプローラーからのドロップが届いた。両方式の「見るだけ」では付箋に何も届かず、下のアプリへ素通しした。layered の「動かせる」はドロップの記録が無かった (位置は未確認) | dcomp を採るので layered の件は追わない。「見るだけ」の間に付箋の下のアプリへドロップが届くのは、クリック透過と同じ意味で正しい (§6.2 の「受け付けない」を満たす) |
+| 速いドラッグへの追従: 観測ツールでは dcomp の方が遅れて見えた (ツールの都合で断定できない) | S5 で利用者の手で確かめる |
+| S2 (ゲームの手前に出続けるか)・DPI の違うモニター・コンソールの Ctrl+C | 未確認。S2 は §15 の判断どおり保証しない (既知の制限としてマニュアルに書く)。DPI は実装後の実機確認で見る |
+
+**S5 (追加の確認、2026-12-03)**: 観測者はサブ PC2 の Claude (エクスプローラーの条件とドラッグは利用者が手で操作)。リモートデスクトップ経由、モニター 1 台。結果の正本は `C:\home\mimageviewer-subpc\fusen975\s5\results\notes.md`。
+
+| 観測 | 判断 |
+| --- | --- |
+| 「Z で隠す → C」を dcomp + メモ帳 5 回・dcomp + エクスプローラー 6 回・layered + メモ帳 3 回・layered + エクスプローラー 4 回・dcomp + メモ帳 + `--show-topmost` 5 回。**見えない回は 0 回**で、Z 順のログでも付箋は常に前面の窓より手前・topmost だった。付け直し (`--show-topmost`) の 18 回はすべて成功 | S1 の 1 回は再現せず、原因は未確認のまま。**§15.1 の判断 (付箋を出すときに `HWND_TOPMOST` を付け直す手順を入れる) は変えない** (副作用が無く、手順は 1 回の `SetWindowPos`)。定期的な出し直しは作らない。起きた場合の戻し方 (付箋をクリック / 隠して出す) をマニュアルに書く |
+| 利用者の手でのドラッグ: layered は「少しぎこちない」、dcomp は「layered より少し良く、必ずドラッグできた。ときどき引っかかる」。位置の更新の間隔は layered が中央値 14 ms・最大 346 ms、dcomp が中央値 13 ms・最大 285 ms で、どちらも 100 ms を超える空きが 8〜9 回 | 両方式で同じ程度の空きがあり、リモートデスクトップの入力によるものか描画によるものかは区別できていない (未確認)。**DComp の採用は変えず、スパイクではこれ以上追わない**。P2b の実装後、利用者のローカルの画面での実機確認 (通常の検証用ビルド) でドラッグの追従を見る項目に入れ、引っかかる場合はその時点の perf の計測で原因を分ける |
+
+修正 1 (§14.10、サブ PC 再試験 dcf32e6a0 の指摘): 通常ボードの再表示は「上から位置を決めてから見せる」に変更した。
+常に手前の HWND_TOPMOST 再適用は従来どおり下から行う。切り抜きを戻す位置も修正し、第2回では押下の有効化を reducer の Raise 受付と統一した。
+ここまでのスパイクの観測記録はそのまま残す。今回の修正版の実機確認は未実施。
 
 ## 16. 検証計画 (実装時)
 
@@ -554,6 +3893,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - 起床: 起動前に送ったコマンド、右クリックメニュー表示中に送ったコマンドが失われないこと。トレイからの最初の操作で board が起動すること。
 - Gesture: 異 DPI のモニターへのドラッグが取り消されずに確定で保存されること。自分で capture を放したときに切り抜きの編集が終わらないこと。
 - 合計の上限: 上限を超える追加が保存されずに通知されること。
+- 画面外 (§11.1): 48 px の判定の境界 (DPI 換算・窓が小さい場合)、引き寄せが画面外の付箋だけを動かして保存し倍率を保つこと、集めるがすべてを動かすこと、作業領域より大きい付箋だけ縮むこと、メニューの項目と件数、通知が件数の増えたときだけ出ること。
 - 終了: ドラッグを離した直後・画像を置いた直後の終了で、受け付け済みの書き込みが DB に残ること。準備中の要求は置かれないこと。
 - 取り込みの画素: 既存の「編集を反映した画像をコピー」と同じ画素になること (既存テスト `edited_clipboard_pixels_match_ctrl_e_and_batch_for_each_stage_single_and_spread` と同じ形)。
   透明なし・部分的な透明・AI 拡大あり (透明が残らない)・ノイズ除去だけ (透明が残る)・見開きの各場合。既存のコピーのテストは変更しない。
@@ -570,7 +3910,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 | # | 質問 | 選択肢 (推奨が先) | 影響する節 |
 | --- | --- | --- | --- |
 | Q1 | 機能の名前 | 「資料ボード」/ 「ピン留め」/ ほかの名前 | 全体・UI 文言 |
-| Q2 | 窓の型 | **1 画像 = 1 枠なしの窓** (Snipaste・PixPin 型) / 1 窓の中に複数の画像を並べるキャンバス型 (PureRef 型) を B1 から | §3・§4・§7 |
+| Q2 | 窓の型 | **1 画像 = 1 窓、画像内側の枠は既定オン** (§14.23で要件変更) / 1 窓の中に複数の画像を並べるキャンバス型 (PureRef 型) を B1 から | §3・§4・§7 |
 | Q3 | 資料ボードに置く画像 | **置いた時点の複製を mIV の中に保存** (元ファイルを移動・削除しても残る。ZIP・PDF・補正の結果もそのまま。その分ディスクを使う) / 元ファイルを参照する (容量は増えないが、移動・削除・改名で表示できなくなる。ZIP・PDF・補正の結果は扱いが複雑になる) | §5.2-3・§6・§14 |
 | Q4 | 資料窓を出したまま mIV の窓を閉じたとき (トレイ常駐が OFF の場合) | **mIV と一緒に資料窓も閉じ、次に mIV を起動したときに戻す** (今の「閉じる」の挙動を変えない) / 資料窓が出ている間は、閉じてもトレイへ格納する / mIV を閉じても資料窓だけ残す (別プロセスになり、作りと更新の手順が重くなる) | §5.1・§10 |
 | Q5 | 起動時に前回の表示を戻すか | **常に戻す (設定なし)** / 設定で選べるようにする / 戻さない | §10 |
@@ -593,12 +3933,13 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 | Q5 | 推奨どおり (起動時に前回の表示を常に戻す。設定なし) |
 | Q1 (2 回目、決定) | **付箋ボード** (1 枚 = 付箋、集まり = ボード)。利用者の案「付箋」と「ボード切り替えが分かりやすい」を合わせた |
 | Q6 | **最初の版に入れる**。ホットキー 1 つで小さなメニューを出す形、**既定で割り当てる**。加えて、フォーカスを奪うと困るゲーム (全画面表示のアプリなど) のために、各操作を直接実行するホットキーを**既定なし**で操作カスタマイズから割り当てられるようにする (§9.3) |
-| Q14 (2026-12-03) | メニューのキーの既定は **Ctrl+Shift+Alt+M**。第 8 回のレビューで既知の重なりが見つかった (Premiere の「すべてのマーカーを消去」、Excel の Python の結果表示の切り替え。各社の公式のショートカット一覧)。競合は利用者の責任とする決定どおり、既定はこのまま |
+| Q14 (2026-12-03) | メニューのキーの既定は **Ctrl+Shift+Alt+Z** (最初は Ctrl+Shift+Alt+M と決めたが、第 8 回のレビューで Premiere の「すべてのマーカーを消去」と重なると分かり、利用者が変更)。Ctrl+Shift+Alt+英字を主要なアプリの公式の一覧で調べた結果 (共有ノート `ref-board-975-hotkey-conflicts.md`): N 7 件、H 7 件、M 6 件、F 3 件、Q・Z 0 件 (調べた範囲で見つからなかっただけで、空いている証明ではない)。どの文字も Lightroom Classic・After Effects・Illustrator のどれかとは重なりやすい |
 | Q6 追補 (2026-12-03) | ホットキーは操作カスタマイズではなく**専用の設定**にする。**mIV の操作より優先し、競合は検出しない** (普段使わない修飾キーの組み合わせを選ぶ前提で、競合は利用者の責任) |
 | Q7 | 操作の状態の名前は **「見るだけ」/「動かせる」**。戻す入口はホットキーのメニュー・直接のホットキー・メインのメニュー・トレイ (§8)。マウスを載せて待つと一時的に解除する入口は作らない |
 | Q8〜Q10 | 推奨どおり (常に手前はワークスペースごと、コピーと同じ焼き込みの段、Delete は確認しない) |
 | Q11 | 縮めてよい。**上限は mIV と同じ 8192 px** (§6.3 を変更) |
 | Q12・Q13 | 推奨どおり (保存に失敗したらそのセッションは変更を止める、合計の上限を置き超える追加は置かない) |
+| 追加 (2026-12-03、画面外の付箋) | ディスプレイの電源の入り切りなどで付箋が画面外に出たときのために、**自動では動かさず、知らせて手動で引き寄せる** (引き寄せた位置は保存)。検出できない場合 (電源を切っても Windows に残るモニター) のために「すべての付箋をこの画面に集める」も置く。ホットキーのメニューに画面外の付箋があることを表示する (§11.1) |
 
 ## 18. 独立レビューの記録
 

@@ -1741,6 +1741,17 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   `cfg(not(windows))` の本番呼び出しがある `apply_jump_to_physical_folder_ready`。これらは基準ファイル
   (`scripts/warning-baseline.txt`) に残し、リワーク側で整理する。
 
+### 2026-12-03: 付箋ボードの管理画面を共通 modal に登録 (§1.975 P2c-2)
+
+`App::modal_dialog_block_reason_filtered` に、実際に管理画面を描く状態を返す
+`ref_board_manager_visible()` を追加した。これにより `common_modal_dialog_open` を使う
+メイン・全画面の背面入力と既存 detached 窓の起動可否が同じ管理画面の表示状態に従う。
+これはブリーフ §2 / 付箋計画 §13 で設計担当が認めた構造的な追加であり、
+detached の症状への条件追加ではない。viewport・mount/swap・detached 独自の述語は変更していない。
+F12 からの「付箋にする」は既存の入力受付位置で mount 済みの context を捕捉するだけとした。
+管理画面の一覧は service snapshot のみを読み、App に一覧の写しを追加しない。
+共通 modal の登録を検査する headless テストを追加したが、今回のビルド・テストと独立レビューは未実施。
+
 ### 2026-12-04: 合成フォルダサムネイルの回転失効を非マウント owner にも適用（§1.873 P2-1）
 
 - `app/cover_rotation.rs` のマウント中の保持素材の照合と、

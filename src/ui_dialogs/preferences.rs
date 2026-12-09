@@ -187,6 +187,8 @@ mod hover_809;
 #[cfg(test)]
 mod hover_perf;
 mod pages;
+#[cfg(test)]
+mod ref_board_tests;
 mod search_index;
 mod transfer;
 
@@ -2930,6 +2932,7 @@ impl App {
     }
 
     pub(crate) fn install_preferences_settings(&mut self, mut settings: Settings) {
+        settings.ref_board_hotkey_hint_shown = self.settings.ref_board_hotkey_hint_shown;
         // This is the accepted boundary, before executor reconfiguration,
         // reader-policy changes, settings replacement, or index submission.
         let books_root_changed = self.settings.books_root_path() != settings.books_root_path();
@@ -2989,6 +2992,21 @@ impl App {
         self.ai_runtime_init
             .set_upscale_resident_limit(settings.ai_upscale_resident_limit);
         *self.settings = settings;
+        self.ref_board_service
+            .set_notification_duration(self.settings.notification_duration);
+        self.ref_board_service
+            .send(crate::ref_board::service::ServiceCommand::ApplyHistory(
+                crate::ref_board::preferences::RefBoardPreferences::from_settings(&self.settings)
+                    .history(),
+            ));
+        self.ref_board_service
+            .send(crate::ref_board::service::ServiceCommand::ApplyBorder(
+                self.settings.ref_board_border_enabled,
+            ));
+        self.ref_board_service
+            .send(crate::ref_board::service::ServiceCommand::ApplyHotkeys(
+                self.settings.ref_board_hotkeys.resolved(),
+            ));
         self.apply_auto_tag_display_settings();
         if !self.settings.preferences_restore_position {
             self.preferences_view_position = PreferencesViewPosition::default();

@@ -1175,6 +1175,43 @@ impl SettingsDb {
         Ok(())
     }
 
+    /// One accepted board commit is atomic; never replace unrelated settings.
+    pub(crate) fn save_ref_board_preferences(
+        &self,
+        preferences: &crate::ref_board::preferences::RefBoardPreferences,
+    ) -> Result<(), SettingsDbError> {
+        let mut inner = self.inner.lock().map_err(|_| SettingsDbError::Poisoned)?;
+        if !existing_bootstrap_marker_present(&inner.conn)?
+            || !singleton_endpoint_marker_present(&inner.conn)?
+        {
+            return Err(SettingsDbError::SaveSuppressed);
+        }
+        read_singleton_endpoint_settings(&inner.conn)?;
+        let tx = inner.conn.transaction()?;
+        for (key, value) in [
+            (
+                "ref_board_hotkeys",
+                serde_json::to_string(&preferences.hotkeys)?,
+            ),
+            (
+                "ref_board_history_enabled",
+                serde_json::to_string(&preferences.history_enabled)?,
+            ),
+            (
+                "ref_board_border_enabled",
+                serde_json::to_string(&preferences.border_enabled)?,
+            ),
+            (
+                "ref_board_history_dir",
+                serde_json::to_string(&preferences.history_dir)?,
+            ),
+        ] {
+            tx.execute("INSERT INTO settings_kv(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,value])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// `Settings` を全テーブルに書き出す。
     ///
     /// rotation には触れない (= bootstrap save と user save 両方が共有)。
@@ -4611,6 +4648,30 @@ pub(crate) struct SettingsFamilyReadLease {
     _not_send: PhantomData<std::rc::Rc<()>>,
 }
 
+/// Identity of the admitted settings family, including same-path restore/reset.
+/// Capture is metadata-only; acquire the actual read lease on the worker thread.
+#[derive(Clone, Copy)]
+pub(crate) struct SettingsFamilyEpoch(u64);
+
+impl SettingsFamilyEpoch {
+    pub(crate) fn capture() -> Result<Self, SettingsDbError> {
+        let state = settings_family_access()
+            .0
+            .lock()
+            .map_err(|_| SettingsDbError::Poisoned)?;
+        if state.phase != SettingsFamilyAccessPhase::Active {
+            return Err(SettingsDbError::SettingsFamilyQuiescing);
+        }
+        Ok(Self(state.next_generation))
+    }
+
+    pub(crate) fn is_current(self) -> bool {
+        settings_family_access().0.lock().is_ok_and(|state| {
+            state.phase == SettingsFamilyAccessPhase::Active && state.next_generation == self.0
+        })
+    }
+}
+
 impl Drop for SettingsFamilyReadLease {
     fn drop(&mut self) {
         let became_zero = SETTINGS_FAMILY_READ_DEPTH.with(|depth| {
@@ -7719,6 +7780,91 @@ mod tests {
             .apply_to(&mut startup_snapshot);
 
         assert!(!startup_snapshot.video_thumb_use_sidecar_image);
+    }
+
+    #[test]
+    fn ref_board_hotkeys_db_defaults_roundtrip_and_invalid_values_are_retained() {
+        use crate::ref_board::hotkey::{Hotkey, Hotkeys};
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        assert_eq!(
+            db.load_into_settings()
+                .unwrap()
+                .ref_board_hotkeys
+                .resolved(),
+            Hotkeys::default()
+        );
+        let mut settings = Settings::default();
+        settings
+            .ref_board_hotkeys
+            .toggle_display
+            .set("F13".parse().unwrap());
+        settings.ref_board_hotkeys.toggle_display.enabled = true;
+        db.save_full(&settings).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().ref_board_hotkeys,
+            settings.ref_board_hotkeys
+        );
+        let mut raw = serde_json::to_value(&settings.ref_board_hotkeys).unwrap();
+        raw["menu"]["key"] = serde_json::json!("F12");
+        let raw_text = raw.to_string();
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "UPDATE settings_kv SET value = ?1 WHERE key = 'ref_board_hotkeys'",
+                [&raw_text],
+            )
+            .unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.ref_board_hotkeys.resolved().menu, Hotkey::None);
+        assert_eq!(
+            loaded.ref_board_hotkeys.resolved().toggle_display,
+            "F13".parse().unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&loaded.ref_board_hotkeys).unwrap(),
+            raw
+        );
+        // Even an unrelated subsequent save retains the invalid original value.
+        db.save_full(&loaded).unwrap();
+        let saved: String = db
+            .inner
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "SELECT value FROM settings_kv WHERE key = 'ref_board_hotkeys'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
+            raw
+        );
+        let legacy = serde_json::json!({"menu":"Ctrl+Shift+Alt+Z", "toggle_display":"none", "toggle_mode":{"broken":true}});
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "UPDATE settings_kv SET value=?1 WHERE key='ref_board_hotkeys'",
+                [legacy.to_string()],
+            )
+            .unwrap();
+        let legacy = db.load_into_settings().unwrap().ref_board_hotkeys;
+        assert!(legacy.menu.enabled);
+        assert_eq!(legacy.resolved().menu.to_string(), "Ctrl+Shift+Alt+Z");
+        assert!(!legacy.toggle_display.enabled);
+        assert_eq!(
+            legacy.toggle_display.effective().to_string(),
+            "Ctrl+Shift+Alt+X"
+        );
+        assert_eq!(
+            legacy.toggle_mode,
+            crate::ref_board::hotkey_preferences::RefBoardHotkeys::default().toggle_mode
+        );
     }
 
     #[test]

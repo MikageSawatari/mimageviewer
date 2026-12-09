@@ -22,7 +22,9 @@ pub(crate) struct ToolsMenuState<'a> {
 fn group(command: MenuCommandId) -> Option<u8> {
     use MenuCommandId::*;
     match command {
-        ConvertToZip | ToolsCombineImages | ToolsFlipbook | ToolsCombineReopen => Some(0),
+        ConvertToZip | ToolsCombineImages | ToolsFlipbook | ToolsCombineReopen | ToolsRefBoard => {
+            Some(0)
+        }
         ToolsCreateAiCaptions
         | ToolsShowCaptionProgress
         | ToolsCreateAutoTags
@@ -34,11 +36,29 @@ fn group(command: MenuCommandId) -> Option<u8> {
     }
 }
 
+/// Preserve the existing headless menu entry point for tests unrelated to the board.
+#[cfg(test)]
 pub(crate) fn draw(
     ui: &mut egui::Ui,
     commands: &[MenuCommandId],
     keymap: &Keymap,
     state: ToolsMenuState<'_>,
+) -> Option<MenuCommandId> {
+    draw_with_ref_board(
+        ui,
+        commands,
+        keymap,
+        state,
+        &crate::ref_board::service::RefBoardService::inert(),
+    )
+}
+
+pub(crate) fn draw_with_ref_board(
+    ui: &mut egui::Ui,
+    commands: &[MenuCommandId],
+    keymap: &Keymap,
+    state: ToolsMenuState<'_>,
+    ref_board: &crate::ref_board::service::RefBoardService,
 ) -> Option<MenuCommandId> {
     let mut previous_group = None;
     let mut clicked = None;
@@ -50,6 +70,22 @@ pub(crate) fn draw(
             ui.separator();
         }
         previous_group = Some(current_group);
+        if command == MenuCommandId::ToolsRefBoard {
+            if let Some(kind) = crate::ui_dialogs::ref_board::draw_tools_submenu(
+                ui,
+                keymap.menu_command_label(command),
+                ref_board,
+            ) {
+                clicked = Some(match kind {
+                    crate::ref_board::service::OpenMain::Manager => command,
+                    crate::ref_board::service::OpenMain::Settings => {
+                        MenuCommandId::SettingsRefBoard
+                    }
+                });
+                ui.close();
+            }
+            continue;
+        }
         let reason = match command {
             MenuCommandId::ConvertToZip => (!state.convert_enabled).then_some(
                 "RAR/CBR/7z/CB7/LZH/LHA ファイルを選択してください (スペースキーで複数選択可)",
@@ -233,6 +269,7 @@ mod tests {
                 ToolsCombineImages,
                 ToolsFlipbook,
                 ToolsCombineReopen,
+                ToolsRefBoard,
                 ToolsCreateAiCaptions,
                 ToolsShowCaptionProgress,
                 ToolsCreateAutoTags,
@@ -247,6 +284,7 @@ mod tests {
         assert_eq!(
             commands.iter().copied().map(group).collect::<Vec<_>>(),
             [
+                Some(0),
                 Some(0),
                 Some(0),
                 Some(0),
@@ -269,6 +307,49 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn board_settings_entry_routes_to_the_settings_menu_command_even_before_board_load() {
+        let service = crate::ref_board::service::RefBoardService::inert();
+        let keymap = Keymap::from_settings(&KeymapSettings::default());
+        let spec = crate::keymap::menu_command_spec(MenuCommandId::SettingsRefBoard).unwrap();
+        assert_eq!(spec.parent, TopMenuId::Settings);
+        assert!(spec.action.is_none());
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                move |ui, selected| {
+                    if let Some(command) = draw_with_ref_board(
+                        ui,
+                        &[MenuCommandId::ToolsRefBoard],
+                        &keymap,
+                        ToolsMenuState {
+                            convert_enabled: false,
+                            combine_disabled_reason: None,
+                            flipbook_disabled_reason: None,
+                            combine_reopen_disabled_reason: None,
+                            caption_disabled_reason: None,
+                            auto_tag_disabled_reason: None,
+                            caption_progress_available: false,
+                            auto_tag_progress_available: false,
+                            transcript_disabled_reason: None,
+                            transcript_progress_available: false,
+                            video_selected: false,
+                        },
+                        &service,
+                    ) {
+                        *selected = Some(command);
+                    }
+                },
+                None,
+            );
+        h.run_steps(2);
+        h.get_by_label("付箋ボード").click();
+        h.run_steps(2);
+        h.get_by_label("付箋ボードの設定…").click();
+        h.run_steps(2);
+        assert_eq!(*h.state(), Some(MenuCommandId::SettingsRefBoard));
     }
 
     fn harness(state: ToolsMenuState<'static>, dark: bool) -> egui_kittest::Harness<'static> {
@@ -337,6 +418,7 @@ mod tests {
                     MenuCommandId::ToolsCombineImages
                     | MenuCommandId::ToolsFlipbook
                     | MenuCommandId::ToolsCombineReopen
+                    | MenuCommandId::ToolsRefBoard
                     | MenuCommandId::ToolsCreateAutoTags => true,
                     MenuCommandId::ToolsCreateAiCaptions
                     | MenuCommandId::ToolsCreateTranscripts => caption,

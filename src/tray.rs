@@ -47,6 +47,7 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 
 use crate::activity_gate::ActivityGate;
 use crate::io_semaphore::GlobalIoSemaphore;
+use crate::ref_board::service::RefBoardService;
 
 /// Win32 `WINDOWPLACEMENT` の保存スナップショット。hide 直前にキャプチャし、
 /// restore 時に `SetWindowPlacement` に戻す。マルチモニタ DPI 環境で eframe/winit が
@@ -185,8 +186,9 @@ impl TrayController {
     ///   `ShowWindow` / `SetForegroundWindow` / `PostMessageW(WM_CLOSE)` で直接操作する。
     /// - `activity_gate`: 一時停止トグルを即座に適用するため共有
     /// - `io_sem`: 任意。トレイ常駐中の I/O throttle 制御用
+    /// - `ref_board_service`: App の更新を待たずに付箋ボードへ操作を送る clone
     #[cfg(windows)]
-    pub fn start(
+    pub(crate) fn start(
         icon_rgba: Vec<u8>,
         icon_w: u32,
         icon_h: u32,
@@ -195,6 +197,7 @@ impl TrayController {
         activity_gate: Arc<ActivityGate>,
         io_sem: Option<Arc<GlobalIoSemaphore>>,
         placement_slot: PlacementSlot,
+        ref_board_service: RefBoardService,
     ) -> Option<Self> {
         let (event_tx, event_rx) = bounded::<TrayEvent>(16);
         let (cmd_tx, cmd_rx) = bounded::<TrayCommand>(16);
@@ -228,6 +231,7 @@ impl TrayController {
                     pause_checked_th,
                     resident_media_wake_enabled_th,
                     resident_media_wake_pending_th,
+                    ref_board_service,
                 );
             })
             .ok()?;
@@ -245,7 +249,7 @@ impl TrayController {
     }
 
     #[cfg(not(windows))]
-    pub fn start(
+    pub(crate) fn start(
         _: Vec<u8>,
         _: u32,
         _: u32,
@@ -254,6 +258,7 @@ impl TrayController {
         _: Arc<ActivityGate>,
         _: Option<Arc<GlobalIoSemaphore>>,
         _: PlacementSlot,
+        _: RefBoardService,
     ) -> Option<Self> {
         None
     }
@@ -373,6 +378,11 @@ impl TrayController {
         let (controller, _commands, _events) = Self::new_for_test();
         controller
     }
+
+    pub(crate) fn controller_with_events_for_test() -> (Self, Sender<TrayEvent>) {
+        let (controller, _commands, events) = Self::new_for_test();
+        (controller, events)
+    }
 }
 
 /// 起動時に固定したアイコンを返す。トレイの OFF/ON でも現在の設定は読み直さない。
@@ -394,6 +404,48 @@ impl Drop for TrayController {
 // Windows 実装
 // ---------------------------------------------------------------------------
 
+/// The tray's board actions are independent of the hidden main window's update loop.
+/// Keep the production event handler callable without creating a native menu in tests.
+#[cfg(windows)]
+fn ref_board_menu_event_handler(
+    service: RefBoardService,
+    toggle_display_id: tray_icon::menu::MenuId,
+    movable_id: tray_icon::menu::MenuId,
+    bring_id: tray_icon::menu::MenuId,
+) -> impl Fn(&tray_icon::menu::MenuEvent) -> bool + Send + Sync + 'static {
+    move |event| {
+        let command = if event.id == toggle_display_id {
+            crate::ref_board::service::ServiceCommand::ToggleDisplay
+        } else if event.id == movable_id {
+            crate::ref_board::service::ServiceCommand::SetMode(
+                crate::ref_board::model::OperationMode::Movable,
+            )
+        } else if event.id == bring_id {
+            crate::ref_board::service::ServiceCommand::BringToFront
+        } else {
+            return false;
+        };
+        if !service.send_from(command, crate::ref_board::notices::NoticeSource::Board) {
+            crate::logger::log("tray: ref board command was not accepted");
+        }
+        true
+    }
+}
+
+#[cfg(windows)]
+fn sync_ref_board_bring_menu(
+    menu: &tray_icon::menu::Menu,
+    item: &tray_icon::menu::MenuItem,
+    snapshot: &crate::ref_board::service::RefBoardSnapshot,
+) -> tray_icon::menu::Result<()> {
+    let present = menu.items().iter().any(|entry| entry.id() == item.id());
+    match (snapshot.can_bring_to_front(), present) {
+        (true, false) => menu.insert(item, 4),
+        (false, true) => menu.remove(item),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn run_tray_thread(
@@ -412,6 +464,7 @@ fn run_tray_thread(
     pause_checked: Arc<AtomicBool>,
     resident_media_wake_enabled: Arc<AtomicBool>,
     resident_media_wake_pending: Arc<AtomicBool>,
+    ref_board_service: RefBoardService,
 ) {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -435,15 +488,20 @@ fn run_tray_thread(
         }
     };
 
-    // メニュー構造: 開く / ✓ 常駐時のスキャンを一時停止 / ── / 終了
+    // ボード一覧は持たず、表示と操作モードだけを service に直接送る。
     let menu = Menu::new();
     let item_open = MenuItem::new("開く", true, None);
     let item_pause = CheckMenuItem::new("常駐時のスキャンを一時停止", true, false, None);
+    let item_ref_board_toggle = MenuItem::new("付箋ボードを表示 / 隠す", true, None);
+    let item_ref_board_movable = MenuItem::new("動かせるようにする", true, None);
+    let mut item_ref_board_bring = Some(MenuItem::new("付箋を手前に出す (&F)", true, None));
     let item_sep = PredefinedMenuItem::separator();
     let item_quit = MenuItem::new("終了", true, None);
     for (r, name) in [
         (menu.append(&item_open), "open"),
         (menu.append(&item_pause), "pause"),
+        (menu.append(&item_ref_board_toggle), "ref_board_toggle"),
+        (menu.append(&item_ref_board_movable), "ref_board_movable"),
         (menu.append(&item_sep), "sep"),
         (menu.append(&item_quit), "quit"),
     ] {
@@ -455,6 +513,12 @@ fn run_tray_thread(
     let open_id: MenuId = item_open.id().clone();
     let pause_id: MenuId = item_pause.id().clone();
     let quit_id: MenuId = item_quit.id().clone();
+    let handle_ref_board_event = ref_board_menu_event_handler(
+        ref_board_service.clone(),
+        item_ref_board_toggle.id().clone(),
+        item_ref_board_movable.id().clone(),
+        item_ref_board_bring.as_ref().unwrap().id().clone(),
+    );
 
     // CheckMenuItem (Rc<...> を含み !Send) は MenuEvent 用の 'static + Send closure に
     // 持ち込めないので、checkmark の現状態を Send+Sync な AtomicBool (TrayController から
@@ -495,9 +559,11 @@ fn run_tray_thread(
     // windows still use the existing DWM cloak / WM_CLOSE / on_exit path.
     let do_quit = {
         let quit_flag = Arc::clone(&quit_flag);
+        let ref_board_service = ref_board_service.clone();
         let event_tx = event_tx.clone();
         let ctx = egui_ctx.clone();
         move || {
+            ref_board_service.cancel_open_main_request();
             quit_flag.store(true, Ordering::SeqCst);
             let hwnd = make_hwnd(hwnd_raw);
             // 常に eframe の通常 close 経路を通って on_exit / Drop を走らせる。
@@ -555,6 +621,9 @@ fn run_tray_thread(
         let pause_checked = Arc::clone(&pause_checked);
         MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
             crate::logger::log(format!("tray: MenuEvent id={:?}", ev.id));
+            if handle_ref_board_event(&ev) {
+                return;
+            }
             if ev.id == open_id {
                 do_show_window();
             } else if ev.id == pause_id {
@@ -600,7 +669,7 @@ fn run_tray_thread(
 
     // 左クリックでメニューは出さない (直接ウィンドウ復帰)。右クリックだけメニュー表示。
     let tray = match TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
+        .with_menu(Box::new(menu.clone()))
         .with_menu_on_left_click(false)
         .with_tooltip("mImageViewer")
         .with_icon(icon)
@@ -625,6 +694,18 @@ fn run_tray_thread(
     let mut resident_media_wake_post_failed = false;
     while !shutdown.load(Ordering::Relaxed) {
         iter = iter.wrapping_add(1);
+
+        // Share the existing tray-thread cadence; do not depend on App updates.
+        // The menu owns its inserted item; no second visibility flag is cached.
+        if let Some(item) = &item_ref_board_bring {
+            if let Err(error) =
+                sync_ref_board_bring_menu(&menu, item, &ref_board_service.snapshot())
+            {
+                crate::logger::log(format!("tray: bring menu update failed: {error}"));
+                // A rare native menu failure is logged once, never retried.
+                item_ref_board_bring = None;
+            }
+        }
 
         // Win32 メッセージポンプ (メニュー表示・クリック処理のために必須)。
         unsafe {
@@ -711,6 +792,53 @@ fn run_tray_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn ref_board_tray_menu_handler_sends_directly_to_service() {
+        use crate::ref_board::{model::OperationMode, service::ServiceCommand};
+        use tray_icon::menu::{MenuEvent, MenuId};
+
+        let service = RefBoardService::inert();
+        let toggle_display_id = MenuId::new("ref_board_toggle");
+        let movable_id = MenuId::new("ref_board_movable");
+        let bring_id = MenuId::new("ref_board_bring");
+        let handler = ref_board_menu_event_handler(
+            service.clone(),
+            toggle_display_id.clone(),
+            movable_id.clone(),
+            bring_id.clone(),
+        );
+
+        // No App update, native menu, or window is needed to deliver either action.
+        assert!(handler(&MenuEvent {
+            id: toggle_display_id,
+        }));
+        assert!(handler(&MenuEvent { id: movable_id }));
+        assert!(handler(&MenuEvent { id: bring_id }));
+        let commands = service.take_commands_for_test();
+        assert!(matches!(
+            commands.as_slice(),
+            [
+                ServiceCommand::ToggleDisplay,
+                ServiceCommand::SetMode(OperationMode::Movable),
+                ServiceCommand::BringToFront
+            ]
+        ));
+        assert!(!service.started_for_test());
+
+        assert!(!handler(&MenuEvent {
+            id: MenuId::new("open"),
+        }));
+        assert!(service.take_commands_for_test().is_empty());
+
+        // A stale tray clone cannot keep accepting after process shutdown begins.
+        service.retire();
+        assert!(handler(&MenuEvent {
+            id: MenuId::new("ref_board_toggle"),
+        }));
+        assert!(service.take_commands_for_test().is_empty());
+    }
 
     /// `set_paused_check` は **atomic を即時更新してから** command を送信すること。
     /// 順序が逆転すると、command 送信〜tray スレッドの 50ms ポーリング待機の間に

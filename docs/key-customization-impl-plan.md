@@ -11,6 +11,11 @@ ZipDir も同じ操作を受け付ける。`GridOpenSelectedAsPage` だけを複
 処理したキーは egui / native の両経路で消費する。詳細は [キー仕様](keymap-spec.md#パラパラ再生-1995) と
 [パラパラ再生の設計](flipbook-995-plan.md) §9。
 
+§1.975 P2c-2: `GridRefBoardPlaceImage` / `FsRefBoardPlaceImage` を Grid / FsImage の
+Press・既定なしで追加。ini 名・説明・ALL_ACTIONS・context / trigger / default・既定ini・
+既存キー受付位置と右クリックの共通配送を揃える。動画・音声・ページ一覧には配送しない。
+リング等や Global の表示切替は追加しない。詳細は [キー仕様](keymap-spec.md#付箋にする-1975-p2c-2)。
+
 §1.978: `ToolsShowAutoTagProgress`（「AI のタグ付けの作成状況」）を
 `ToolsCreateAutoTags` の直後に置く。メニューだけの操作（`action: None`）で、
 KeyAction・既定キーは追加しない。表示・非表示・順序の編集は既存メニューと同じ。

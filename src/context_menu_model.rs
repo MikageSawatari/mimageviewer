@@ -70,6 +70,7 @@ pub enum ContextMenuItemId {
     CopyPageName,
     CopyImageToClipboard,
     CopyEditedImageToClipboard,
+    RefBoardPlaceImage,
     CopyEditBundle,
     PasteEditBundle,
     BulkPasteEditBundle,
@@ -121,6 +122,7 @@ impl ContextMenuItemId {
         Self::CopyPageName,
         Self::CopyImageToClipboard,
         Self::CopyEditedImageToClipboard,
+        Self::RefBoardPlaceImage,
         Self::CopyEditBundle,
         Self::PasteEditBundle,
         Self::BulkPasteEditBundle,
@@ -172,6 +174,7 @@ impl ContextMenuItemId {
             Self::CopyPageName => "CopyPageName",
             Self::CopyImageToClipboard => "CopyImageToClipboard",
             Self::CopyEditedImageToClipboard => "CopyEditedImageToClipboard",
+            Self::RefBoardPlaceImage => "RefBoardPlaceImage",
             Self::CopyEditBundle => "CopyEditBundle",
             Self::PasteEditBundle => "PasteEditBundle",
             Self::BulkPasteEditBundle => "BulkPasteEditBundle",
@@ -241,6 +244,7 @@ impl ContextMenuItemId {
             Self::CopyPageName => "ページ名をコピー",
             Self::CopyImageToClipboard => "画像をクリップボードにコピー",
             Self::CopyEditedImageToClipboard => "編集を反映した画像をコピー",
+            Self::RefBoardPlaceImage => "付箋にする",
             Self::CopyEditBundle => "編集内容をコピー",
             Self::PasteEditBundle => "編集内容を貼り付け",
             Self::BulkPasteEditBundle => "編集内容をまとめて貼り付け",
@@ -293,6 +297,7 @@ impl ContextMenuItemId {
             MenuCommand::CopyRepresentativePath => Self::CopyRepresentativePath,
             MenuCommand::CopyImageToClipboard => Self::CopyImageToClipboard,
             MenuCommand::CopyEditedImageToClipboard => Self::CopyEditedImageToClipboard,
+            MenuCommand::RefBoardPlaceImage => Self::RefBoardPlaceImage,
             MenuCommand::CopyEditBundle => Self::CopyEditBundle,
             MenuCommand::PasteEditBundle => Self::PasteEditBundle,
             MenuCommand::BulkPasteEditBundle => Self::BulkPasteEditBundle,
@@ -988,6 +993,7 @@ pub enum MenuCommand {
     CopyRepresentativePath,
     CopyImageToClipboard,
     CopyEditedImageToClipboard,
+    RefBoardPlaceImage,
     CopyEditBundle,
     PasteEditBundle,
     BulkPasteEditBundle,
@@ -1724,6 +1730,9 @@ pub(crate) fn item_copy_command(
         CopyEditedImageToClipboard if !has_checked && kind.supports_page_edits() => {
             Some(CopyEditedImageToClipboard)
         }
+        RefBoardPlaceImage if !has_checked && kind.supports_page_edits() => {
+            Some(RefBoardPlaceImage)
+        }
         _ => None,
     }
 }
@@ -2044,6 +2053,9 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
             MenuCommand::CopyEditedImageToClipboard,
             "編集を反映した画像をコピー",
         ));
+    }
+    if item_copy_command(input.kind, false, MenuCommand::RefBoardPlaceImage).is_some() {
+        copy_group.push(item(MenuCommand::RefBoardPlaceImage, "付箋にする"));
     }
     if input.kind.supports_page_edits() {
         copy_group.push(item(MenuCommand::CopyEditBundle, "編集内容をコピー"));
@@ -3793,6 +3805,7 @@ mod tests {
                     "ファイル名をコピー",
                     "画像をクリップボードにコピー",
                     "編集を反映した画像をコピー",
+                    "付箋にする",
                     "編集内容をコピー",
                     "編集内容を貼り付け",
                     "編集内容をリセット…",
@@ -3949,6 +3962,7 @@ mod tests {
                     "ファイル名をコピー",
                     "画像をクリップボードにコピー",
                     "編集を反映した画像をコピー",
+                    "付箋にする",
                     "編集内容をコピー",
                     "編集内容を貼り付け",
                     "編集内容をリセット…",
@@ -3973,6 +3987,7 @@ mod tests {
                     "パスをコピー",
                     "ページ名をコピー",
                     "編集を反映した画像をコピー",
+                    "付箋にする",
                     "編集内容をコピー",
                     "編集内容を貼り付け",
                     "編集内容をリセット…",
@@ -4029,6 +4044,117 @@ mod tests {
         ];
         for (kind, expected) in cases {
             assert_labels(input(kind, ContextMenuSurface::Grid), expected);
+        }
+    }
+
+    #[test]
+    fn every_image_page_kind_has_a_stable_fullscreen_label_set() {
+        for (kind, expected) in [
+            (
+                ContextMenuItemKind::Image,
+                &[
+                    "切り取り",
+                    "コピー",
+                    "名前の変更…",
+                    "パスをコピー",
+                    "ファイル名をコピー",
+                    "画像をクリップボードにコピー",
+                    "編集を反映した画像をコピー",
+                    "付箋にする",
+                    "編集内容をコピー",
+                    "編集内容を貼り付け",
+                    "編集内容をリセット…",
+                    "左に回転 (L)",
+                    "右に回転 (R)",
+                    "アプリケーションで開く…",
+                    "外部ツールの設定…",
+                ][..],
+            ),
+            (
+                ContextMenuItemKind::ZipImage,
+                &[
+                    "パスをコピー",
+                    "ファイル名をコピー",
+                    "画像をクリップボードにコピー",
+                    "編集を反映した画像をコピー",
+                    "付箋にする",
+                    "編集内容をコピー",
+                    "編集内容を貼り付け",
+                    "編集内容をリセット…",
+                    "左に回転 (L)",
+                    "右に回転 (R)",
+                    "アプリケーションで開く…",
+                    "外部ツールの設定…",
+                ][..],
+            ),
+            (
+                ContextMenuItemKind::PdfPage,
+                &[
+                    "パスをコピー",
+                    "ページ名をコピー",
+                    "編集を反映した画像をコピー",
+                    "付箋にする",
+                    "編集内容をコピー",
+                    "編集内容を貼り付け",
+                    "編集内容をリセット…",
+                    "左に回転 (L)",
+                    "右に回転 (R)",
+                    "アプリケーションで開く…",
+                    "外部ツールの設定…",
+                ][..],
+            ),
+        ] {
+            assert_labels(input(kind, ContextMenuSurface::Fullscreen), expected);
+        }
+    }
+
+    #[test]
+    fn ref_board_place_entry_is_only_offered_for_single_images_on_each_surface() {
+        for kind in [
+            ContextMenuItemKind::Image,
+            ContextMenuItemKind::ZipImage,
+            ContextMenuItemKind::PdfPage,
+            ContextMenuItemKind::Video,
+            ContextMenuItemKind::Audio,
+            ContextMenuItemKind::Folder,
+            ContextMenuItemKind::ZipFile,
+            ContextMenuItemKind::PdfFile,
+            ContextMenuItemKind::ConvertibleArchive,
+            ContextMenuItemKind::Stack,
+            ContextMenuItemKind::ZipDir,
+            ContextMenuItemKind::SearchContainer,
+            ContextMenuItemKind::CollectionPlaceholder,
+        ] {
+            for surface in [ContextMenuSurface::Grid, ContextMenuSurface::Fullscreen] {
+                for checked in [false, true] {
+                    let mut case = input(kind, surface);
+                    case.has_checked = checked;
+                    case.checked_count = usize::from(checked);
+                    let actual = labels(&build_context_menu(&case));
+                    let expected = !checked
+                        && matches!(
+                            kind,
+                            ContextMenuItemKind::Image
+                                | ContextMenuItemKind::ZipImage
+                                | ContextMenuItemKind::PdfPage
+                        );
+                    assert_eq!(
+                        actual
+                            .iter()
+                            .filter(|label| label.as_str() == "付箋にする")
+                            .count(),
+                        usize::from(expected),
+                        "{kind:?}/{surface:?}/checked={checked}"
+                    );
+                    if expected {
+                        let copy = actual
+                            .iter()
+                            .position(|label| label == "編集を反映した画像をコピー")
+                            .unwrap();
+                        assert_eq!(actual[copy + 1], "付箋にする");
+                    }
+                }
+            }
         }
     }
 
@@ -4581,6 +4707,7 @@ mod tests {
                 "CopyFileName",
                 "CopyImageToClipboard",
                 "CopyEditedImageToClipboard",
+                "RefBoardPlaceImage",
                 "CopyEditBundle",
                 "PasteEditBundle",
                 "|",

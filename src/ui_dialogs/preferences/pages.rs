@@ -30,6 +30,9 @@ use crate::settings::{
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 
+#[cfg(test)]
+pub(super) use crate::ui_dialogs::ref_board_settings::draw_hotkey_row as draw_ref_board_hotkey_row;
+
 pub(super) fn draw_preferences_restore_position_setting(
     ui: &mut egui::Ui,
     settings: &mut Settings,

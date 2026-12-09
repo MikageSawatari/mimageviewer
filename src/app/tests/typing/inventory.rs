@@ -100,6 +100,12 @@ const INPUT_TESTS: &[Entry] = &[
 
 const EXEMPTIONS: &[Entry] = &[
     exempt(
+        "src/ui_dialogs/ref_board.rs",
+        "show_singleline(ui, text,",
+        1,
+        "付箋ボードの名前。入力中は検索や保存をせず、保存ボタンでだけ送信する",
+    ),
+    exempt(
         "src/app/page_edit_grid_tests.rs",
         "show_singleline(ui, &mut text,",
         2,
