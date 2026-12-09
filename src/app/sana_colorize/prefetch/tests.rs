@@ -438,6 +438,62 @@ fn ai_colorize_prefetch_single_page_animation_off_preserves_page_window() {
 }
 
 #[test]
+fn ai_colorize_prefetch_single_page_mixed_media_preserves_forward_first_without_animation() {
+    let mut app = single_page_mixed_media_app();
+    let plan = app.ai_prefetch_plan(1).unwrap();
+    assert_eq!(plan.current_position, 1);
+    assert_eq!(
+        plan.targets,
+        vec![(2, 3), (0, 0)],
+        "image C precedes image A"
+    );
+    // The released animation path still measures unit distance across video.
+    app.settings.page_turn_animation_enabled = true;
+    assert_eq!(
+        app.ai_prefetch_plan(1).unwrap().targets,
+        vec![(0, 0), (3, 3)]
+    );
+}
+
+fn single_page_mixed_media_app() -> crate::app::AppTestEnvForTest {
+    // Start cold: the larger producer fixture builds units during setup.
+    let mut app = crate::app::setup_app_for_test();
+    app.items = vec![
+        GridItem::Image("G:/ai-colorize-test/a.png".into()),
+        GridItem::Image("G:/ai-colorize-test/b.png".into()),
+        GridItem::Video("G:/ai-colorize-test/movie.mp4".into()),
+        GridItem::Image("G:/ai-colorize-test/c.png".into()),
+    ];
+    app.visible_indices = vec![0, 1, 2, 3];
+    app.fullscreen_idx = Some(1);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    app.reading_flow = crate::settings::ReadingFlow::Paged;
+    app.settings.page_turn_animation_enabled = false;
+    app.settings.ai_upscale_prefetch_forward = 1;
+    app.settings.ai_upscale_prefetch_back = 1;
+    app
+}
+
+#[test]
+fn ai_colorize_prefetch_cold_single_page_does_not_build_units_or_extend_spread_keep() {
+    let mut app = single_page_mixed_media_app();
+    crate::ui_fullscreen::reset_spread_display_units_build_count_for_test();
+    crate::ui_fullscreen::reset_nav_indices_build_count_for_test();
+    assert_eq!(app.ai_prefetch_targets(1), vec![3, 0]);
+    let mut keep = std::collections::HashSet::new();
+    app.extend_ai_spread_prefetch_keep_set(1, &mut keep);
+    assert!(
+        keep.is_empty(),
+        "single-page retention must keep its released policy"
+    );
+    assert_eq!(
+        crate::ui_fullscreen::spread_display_units_build_count_for_test(),
+        0
+    );
+    assert_eq!(crate::ui_fullscreen::nav_indices_build_count_for_test(), 0);
+}
+
+#[test]
 fn ai_colorize_prefetch_split_and_continuous_keep_page_fallback() {
     let ctx = egui::Context::default();
     for (mode, flow) in [

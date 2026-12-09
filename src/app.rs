@@ -90279,22 +90279,31 @@ impl App {
         current_idx: usize,
         keep: &mut HashSet<usize>,
     ) {
-        if self.reading_flow.is_paged()
-            && self.spread_mode.is_spread()
-            && crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_none()
-            && !self.remote_session_blocks_local_control()
-        {
+        if self.ai_spread_prefetch_without_animation_enabled() {
             keep.extend(self.ai_prefetch_targets(current_idx));
         }
     }
 
+    fn ai_spread_prefetch_without_animation_enabled(&self) -> bool {
+        !self.settings.page_turn_animation_enabled
+            && self.reading_flow.is_paged()
+            && self.spread_mode.is_spread()
+            && crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_none()
+            && !self.remote_session_blocks_local_control()
+    }
+
     /// Producers and both status rows share the same positioned AI window.
     pub(crate) fn ai_prefetch_plan(&mut self, current_idx: usize) -> Option<AiPrefetchPlan> {
-        let (current_position, targets) = if let Some(plan) = self.paged_display_prefetch_targets(
-            current_idx,
-            self.settings.ai_upscale_prefetch_forward,
-            self.settings.ai_upscale_prefetch_back,
-        ) {
+        let forward = self.settings.ai_upscale_prefetch_forward;
+        let back = self.settings.ai_upscale_prefetch_back;
+        let paged = if self.page_turn_prefetch_policy_enabled() {
+            self.page_turn_prefetch_targets(current_idx, forward, back)
+        } else if self.ai_spread_prefetch_without_animation_enabled() {
+            self.paged_display_prefetch_targets(current_idx, forward, back)
+        } else {
+            None
+        };
+        let (current_position, targets) = if let Some(plan) = paged {
             (plan.current_position, plan.targets)
         } else {
             let image_indices = self.collect_image_indices();
