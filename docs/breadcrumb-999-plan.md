@@ -3,7 +3,7 @@
 - 状態: 設計 r9 (2026-12-08)。利用者判断 Q1〜Q3 はすべて決定 (§8)。Sol の設計レビュー r1 (ACCEPT WITH CHANGES、P2 7 件・P3 1 件) と確認レビュー r2 (ACCEPT WITH CHANGES、P2 4 件: 編集開始の手順・初回フォーカスの矢印保護・キーの持ち主・メニューの ↑↓ の競合) と r3 確認 (ACCEPT WITH CHANGES、P2 1 件: 文字入力のフォーカス契約の登録) を r5 までに反映済み。
 - r6 は独立実装レビュー r1 の P2 2件と利用者の修正方針を反映し、フォールバック入力のフォーカス保持と「…」の仮想行のキー移動を明確化した。
 - r7 は stage 4 の60%上限撤廃と初回↓／祖先属性、トップレベルを下向きだけにする変更。r8のstage 5は共有runnerで関連lib 204件・ui_snapshot 302件・warning gate成功と受領。r9は利用者の「上へずらして全部見せる」を反映し、子だけviewport全高を上限にして左右へ配置、下端overflow分だけ上へずらす。トップレベルの規則は維持する。今回のコンパイル／テスト／PNG確認は未実施。実装記録は §11、全ファイル・テスト名・実行 filter は [引き継ぎ](breadcrumb-999-handoff.md)。
-- r10 (2026-12-10) は §1.1035 のドライブの ▶ を §12 に追記 (階層ボタンの左端にドライブの一覧のメニュー)。設計レビュー前。
+- r10 (2026-12-10) は §1.1035 のドライブの ▶ を §12 に追記 (階層ボタンの左端にドライブの一覧のメニュー)。Sol の設計レビュー r1 (ACCEPT WITH CHANGES、P2 1 件: Drives の入口の所有・wheel の試験、P3 3 件: fixture の `Dir(root)` の注入・失敗通知の文言・幅のコストの見積もり) を反映済み。
 - 要件の正本: [next-release-backlog.md §1.999](next-release-backlog.md)。ZipPla は操作仕様の参考だけで、コードは使わない (§9)。
 - 関係する文書: [ui-responsiveness.md §4](ui-responsiveness.md#4-新機能追加時のチェックリスト)、[virtual-folders.md](virtual-folders.md)、[ui-sync-853-plan.md](ui-sync-853-plan.md) (直接移動の worker)、[folder-tree-children-indicator-plan.md](folder-tree-children-indicator-plan.md) (左ツリーの子フォルダ列挙)。
 
@@ -233,7 +233,7 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 
 - ▶ を押すと、ドライブの一覧を候補メニュー (§2.5) と同じ描き方で出す。行は `C:` のようにドライブ名 (`segments` の最初の階層と同じ表示名)、hover はルートのパス (`C:\`)。今の場所のドライブ (`segments[0].path` と `path_eq` で一致する行) を強調し、`Ready` の採用時に 1 回だけその行が見える位置にする (§2.5 と同じ)。UNC・verbatim prefix で一致する行が無いときは強調せず先頭から。
 - 各ドライブ行は実フォルダの行と同じに扱う (`has_submenu = true`)。hover / → でそのドライブのルートの候補をサブメニューで開き (§2.5 の候補メニューと同じ列挙・規則)、左クリック・Enter でそのドライブのルートへ移動する。サブメニューの規則 (深さ・配置・キー・wheel) は §2.5 のまま。
-- 選んだパスは §2.6 と同じ `AddressBarNav::Breadcrumb(root)` で返し、`dispatch_address_input_with_scan_route(Physical, MainWorker)` に渡す。メディアの無い CD ドライブや切断されたネットワークドライブを選んだときは、場所欄に `E:\` と入力して Enter したのと同じ既存の「見つかりません」の扱いになる。「場所▼」のドライブ行が使う `resolve_folder_bar_nav_path` (UI スレッドで `is_file` 等を呼ぶ) は通らない。
+- 選んだパスは §2.6 と同じ `AddressBarNav::Breadcrumb(root)` で返し、`dispatch_address_input_with_scan_route(Physical, MainWorker)` に渡す。メディアの無い CD ドライブや切断されたネットワークドライブを選んだときは、他の階層ボタンの移動と同じく、MainWorker の走査の失敗として既存の通知「フォルダを読み取れませんでした」(`src/app.rs` の `scan_error_message`) になる (場所欄の Enter は先に UI で同期の resolver を通して「場所が見つかりません」を出すが、パンくずの移動はその前処理を通らない。§2.6 から同じ)。UI での事前確認や新しい失敗処理は足さない。「場所▼」のドライブ行が使う `resolve_folder_bar_nav_path` (UI スレッドで `is_file` 等を呼ぶ) は通らない。
 - 所有: 専用の retained popup ID (`address_breadcrumb_drives_popup`) を `show_owned_menu` で開き、`owns_root_popup` にこの ID を足す (「…」の ID と同じく固定 ID を直接比べる)。§2.5 の MainPopup の所有・キーの規則をそのまま受ける。
 - 空の一覧は「ドライブがありません」、失敗は「開けません: <理由>」、待ち中は「読み込み中…」(§2.5 と同じ無効な行)。
 
@@ -254,7 +254,7 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 
 ### 12.5 今の使い方との違い
 
-- 階層ボタンの表示で、ドライブ名が 14pt 右へずれる。場所欄の最小幅が 14pt 増え、外側の折り返しの切り替わる幅がその分だけ変わる。これまで帯の左端をクリックするとドライブのルートへ移動したが、その位置は ▶ (メニュー) になる。ほかの操作・キー・入力への切り替えは変わらない。不便になる変更ではないと判断し、利用者への事前相談はしない (統括へは報告する)。
+- 階層ボタンの表示で、ドライブ名が 14pt 右へずれる。場所欄の最小幅が 14pt 増え、外側の折り返しの切り替わる幅がその分だけ変わる。これまで帯の左端をクリックするとドライブのルートへ移動したが、その位置は ▶ (メニュー) になる。幅の境界付近では、これまで帯に見えていた祖先の階層が 1 つ「…」へ入り、そこへの移動に 1 操作増える場合がある。また外側の折り返し (Inline → NewRow) が 14pt 早く起きる幅では、ツールバーが 1 行増えて一覧の表示高さがその分減る。ほかの操作・キー・入力への切り替えは変わらない。どれも小さく、ドライブを 1 操作で替えられる利点の方が大きいと判断し、利用者への事前相談はしない (このコストは統括へ報告する。設計レビュー r1 の P3)。
 
 ### 12.6 検証 (追加分)
 
@@ -263,5 +263,7 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 - メニュー: ▶ のクリックで開き (owns_root_popup が true)、Pending→Ready、今のドライブの行が強調され採用時に見える。行の左クリック・Enter が `navigation = Some(root)` を返し全メニューを閉じる。hover・→ でルートの子のサブメニューが開く (`Dir(root)` の要求)。閉じると Drives の要求が取り消される。
 - App: メニューのドライブ行の選択が `AddressBarNav::Breadcrumb(root)` になり、Enter と同じ Physical / MainWorker の要求を出す。
 - 回帰: §1.999 の既存のパンくずのテスト (幅・メニュー・所有・wheel・キー) を期待を弱めずに通す。位置で押している検査は ▶ の分だけ追従させる。
+- 所有・wheel (設計レビュー r1 の P2): 既存のパラメータ化された所有・wheel の試験 (`src/app/tests/address_breadcrumb_tests.rs` の history / children / overflow の 3 種、`src/ui_main/address_breadcrumb.rs` の wheel の試験) に `drives` を加える。開くクリックと同じ RawInput の Delete / F12 等が背面へ届かない、未フォーカスで開いた間も所有を保つ、閉じた後に所有を返す、Line / Point の wheel が背面の一覧へ流れない、を受入条件とする。
 - スナップショット: 既存の階層ボタンの PNG は ▶ の分だけ変わるので更新して目視する。ドライブの一覧を開いた状態の 1 枚 (`folder_address_breadcrumb_drives_light`、差し替えた一覧 `C:`・`D:`・`E:` で `E:` が今の場所) を足す。
+- テストの fixture は、ドライブ一覧の取得を差し替えるだけでなく、各ドライブのルートの `Dir(root)` にも空か固定の `Ready` を入れておき、hover・→ でルートの子を開いても実 worker・実ドライブに触れないようにする (設計レビュー r1 の P3)。
 - `python scripts/check_ui_glyphs.py`。
