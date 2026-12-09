@@ -596,7 +596,13 @@ fn ai_colorize_continuous_ready_visible_pages_finish_serially_across_frames() {
             let (page_service, page_ticket) = if idx == 0 {
                 (service.clone(), ticket.clone())
             } else {
-                test_ticket_for_test(TicketState::Waiting)
+                (
+                    service.clone(),
+                    crate::ai::sana_colorize::service::test_ticket_in_service_for_test(
+                        &service,
+                        TicketState::Waiting,
+                    ),
+                )
             };
             let params = app.settings.global_preset.clone();
             app.adjustment_page_params.insert(idx, params);

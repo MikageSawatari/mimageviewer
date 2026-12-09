@@ -12416,6 +12416,8 @@ impl FinalCompositeDropTracker {
 pub(crate) struct FinalCompositeCache {
     entries: std::collections::HashMap<FinalCompositeKey, FinalCompositeEntry>,
     dropped: FinalCompositeDropTracker,
+    // Travels with this context's existing cache owner, never the shared service.
+    ai_colorize_display_unit: std::cell::RefCell<sana_colorize::AiColorizeDisplayUnitPriority>,
 }
 
 impl FinalCompositeCache {
@@ -12470,6 +12472,9 @@ impl FinalCompositeCache {
             }
         }
         self.entries.clear();
+        // Clearing the final pipeline ends its completed display-unit identity.
+        // Park only moves this cache and does not enter this lifetime boundary.
+        *self.ai_colorize_display_unit.get_mut() = Default::default();
     }
 
     fn observe_spawn(&mut self, key: FinalCompositeKey) -> Option<FinalEffectRecomputeObservation> {

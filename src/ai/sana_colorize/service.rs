@@ -19,7 +19,32 @@ use super::tags::AiColorizeTags;
 
 const MEMORY_CAPACITY: usize = 64;
 const SANA_SESSION_IDLE_RELEASE: Duration = Duration::from_secs(60);
-static NEXT_DISPLAY_ORDER: AtomicU64 = AtomicU64::new(1);
+static NEXT_DISPLAY_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// One display unit shares a generation; its reading order breaks ties.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DisplayPriority {
+    pub generation: u64,
+    pub rank: usize,
+}
+
+impl Ord for DisplayPriority {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.generation
+            .cmp(&other.generation)
+            .then_with(|| other.rank.cmp(&self.rank))
+    }
+}
+
+impl PartialOrd for DisplayPriority {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub(crate) fn next_display_generation() -> u64 {
+    NEXT_DISPLAY_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ClosedReason {
@@ -67,23 +92,26 @@ impl Priority {
 pub(crate) struct SubscriptionPriority(Arc<SubscriptionPriorityInner>);
 
 struct SubscriptionPriorityInner {
-    // Scheduling owns one atomic class/order; diagnostics owns no order.
+    // Scheduling publishes generation and rank together; diagnostics owns no order.
     priority: PriorityOwner,
     service: OnceLock<Weak<Shared>>,
     trace: OnceLock<Arc<super::telemetry::PageTrace>>,
 }
 
 enum PriorityOwner {
-    Scheduling(AtomicU64),
+    Scheduling(Mutex<Option<DisplayPriority>>),
     Diagnostic,
 }
 
 impl From<Priority> for SubscriptionPriority {
     fn from(priority: Priority) -> Self {
         Self(Arc::new(SubscriptionPriorityInner {
-            priority: PriorityOwner::Scheduling(AtomicU64::new(match priority {
-                Priority::Display => NEXT_DISPLAY_ORDER.fetch_add(1, Ordering::Relaxed),
-                Priority::Background => 0,
+            priority: PriorityOwner::Scheduling(Mutex::new(match priority {
+                Priority::Display => Some(DisplayPriority {
+                    generation: next_display_generation(),
+                    rank: 0,
+                }),
+                Priority::Background => None,
             })),
             service: OnceLock::new(),
             trace: OnceLock::new(),
@@ -100,22 +128,41 @@ impl SubscriptionPriority {
         }))
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_scheduling(&self) -> bool {
+        matches!(&self.0.priority, PriorityOwner::Scheduling(_))
+    }
+
     pub(crate) fn get(&self) -> Priority {
-        if self.display_order() != 0 {
+        if self.display_priority().is_some() {
             Priority::Display
         } else {
             Priority::Background
         }
     }
 
-    fn display_order(&self) -> u64 {
+    pub(crate) fn display_priority(&self) -> Option<DisplayPriority> {
         match &self.0.priority {
-            PriorityOwner::Scheduling(order) => order.load(Ordering::Acquire),
-            PriorityOwner::Diagnostic => 0,
+            PriorityOwner::Scheduling(order) => *order.lock().unwrap_or_else(|e| e.into_inner()),
+            PriorityOwner::Diagnostic => None,
         }
     }
 
+    #[cfg(test)]
+    fn display_order(&self) -> u64 {
+        self.display_priority().map_or(0, |value| value.generation)
+    }
+
     pub(crate) fn set(&self, priority: Priority) -> bool {
+        self.set_priority(priority, None)
+    }
+
+    /// A new unit replaces both values; repeated publication of that unit is stable.
+    pub(crate) fn set_display(&self, display: DisplayPriority) -> bool {
+        self.set_priority(Priority::Display, Some(display))
+    }
+
+    fn set_priority(&self, priority: Priority, display: Option<DisplayPriority>) -> bool {
         let order = match &self.0.priority {
             PriorityOwner::Scheduling(order) => order,
             PriorityOwner::Diagnostic => {
@@ -127,21 +174,21 @@ impl SubscriptionPriority {
                 return false;
             }
         };
-        if self.get() == priority {
+        if !Self::would_update(order, priority, display) {
             return false;
         }
         let changed = if let Some(shared) = self.0.service.get().and_then(Weak::upgrade) {
-            // Serialize the predicate change with the worker's transition to
-            // Condvar::wait, so notification cannot fall into that boundary.
+            // Queue then owner is the same lock order as selection. Serialize
+            // the change with Condvar::wait so notification cannot be lost.
             let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            let changed = Self::update(order, priority);
+            let changed = Self::update(order, priority, display);
             drop(state);
             if changed {
                 shared.changed.notify_one();
             }
             changed
         } else {
-            Self::update(order, priority)
+            Self::update(order, priority, display)
         };
         if changed && crate::perf::is_enabled() {
             if let Some(trace) = self.0.trace.get() {
@@ -249,19 +296,43 @@ impl SubscriptionPriority {
         }
     }
 
-    fn update(order: &AtomicU64, priority: Priority) -> bool {
-        order
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |order| {
-                if (order != 0) == (priority == Priority::Display) {
-                    None
-                } else {
-                    Some(match priority {
-                        Priority::Display => NEXT_DISPLAY_ORDER.fetch_add(1, Ordering::Relaxed),
-                        Priority::Background => 0,
-                    })
-                }
-            })
-            .is_ok()
+    fn would_update(
+        order: &Mutex<Option<DisplayPriority>>,
+        priority: Priority,
+        display: Option<DisplayPriority>,
+    ) -> bool {
+        let order = order.lock().unwrap_or_else(|e| e.into_inner());
+        match (priority, *order, display) {
+            (Priority::Background, current, _) => current.is_some(),
+            (Priority::Display, None, _) => true,
+            (Priority::Display, Some(current), Some(next)) => next.generation > current.generation,
+            (Priority::Display, Some(_), None) => false,
+        }
+    }
+
+    fn update(
+        order: &Mutex<Option<DisplayPriority>>,
+        priority: Priority,
+        display: Option<DisplayPriority>,
+    ) -> bool {
+        let mut order = order.lock().unwrap_or_else(|e| e.into_inner());
+        match (priority, *order, display) {
+            (Priority::Background, None, _) | (Priority::Display, Some(_), None) => return false,
+            (Priority::Display, Some(current), Some(next))
+                if next.generation <= current.generation =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        *order = match priority {
+            Priority::Background => None,
+            Priority::Display => Some(display.unwrap_or_else(|| DisplayPriority {
+                generation: next_display_generation(),
+                rank: 0,
+            })),
+        };
+        true
     }
 
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
@@ -803,6 +874,57 @@ impl SanaColorizeService {
         owner
     }
 
+    /// Publish a context's entire display unit at the worker's selection boundary.
+    /// Unbound job owners and diagnostic owners may be included before submit.
+    pub(crate) fn set_subscription_priorities(
+        &self,
+        updates: &[(&SubscriptionPriority, Option<DisplayPriority>)],
+    ) -> usize {
+        self.set_subscription_priorities_with(updates, |_| {})
+    }
+
+    fn set_subscription_priorities_with(
+        &self,
+        updates: &[(&SubscriptionPriority, Option<DisplayPriority>)],
+        mut after_update: impl FnMut(usize),
+    ) -> usize {
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = 0;
+        for (index, (owner, display)) in updates.iter().enumerate() {
+            if let PriorityOwner::Scheduling(order) = &owner.0.priority {
+                if let Some(bound) = owner.0.service.get() {
+                    assert!(
+                        bound.ptr_eq(&Arc::downgrade(&self.shared)),
+                        "a display unit belongs to one Sana service"
+                    );
+                }
+                changed += usize::from(SubscriptionPriority::update(
+                    order,
+                    if display.is_some() {
+                        Priority::Display
+                    } else {
+                        Priority::Background
+                    },
+                    *display,
+                ));
+            }
+            after_update(index);
+        }
+        drop(state);
+        // Telemetry never owns the queue lock or changes scheduling values.
+        if crate::perf::is_enabled() {
+            for (owner, display) in updates {
+                if let Some(trace) = owner.0.trace.get() {
+                    trace.display(display.is_some(), Instant::now());
+                }
+            }
+        }
+        if changed > 0 {
+            self.shared.changed.notify_one();
+        }
+        changed
+    }
+
     pub(crate) fn submit(
         &self,
         key: AiColorizeKey,
@@ -976,15 +1098,23 @@ pub(crate) fn test_ticket_for_test(
     service.set_admission(Admission::Accepting(PathBuf::from(
         "ai-colorize-test-models",
     )));
+    let ticket = test_ticket_in_service_for_test(&service, state);
+    (service, ticket)
+}
+
+#[cfg(test)]
+pub(crate) fn test_ticket_in_service_for_test(
+    service: &SanaColorizeService,
+    state: TicketState,
+) -> AiColorizeTicket {
     let slot = TicketSlot::new(None, service.priority_owner(Priority::Background));
     if !matches!(state, TicketState::Waiting) {
         slot.complete(state);
     }
-    let ticket = AiColorizeTicket {
+    AiColorizeTicket {
         slot,
         request_id: 0,
-    };
-    (service, ticket)
+    }
 }
 
 #[cfg(test)]
@@ -1149,26 +1279,27 @@ fn has_subscribers(subscribers: &[Weak<TicketSlot>]) -> bool {
 }
 
 /// One pass over requests and their live subscriptions. Queue order never
-/// changes: newest Display transition wins, with submit FIFO for ties/background.
+/// changes: newest display unit wins, then earliest reading rank. Exact ties
+/// and Background requests retain submit FIFO.
 fn pop_next(
     state: &mut State,
     record_counts: bool,
 ) -> Option<(Request, Priority, Option<(usize, usize)>)> {
-    let mut selected: Option<(usize, u64)> = None;
+    let mut selected: Option<(usize, Option<DisplayPriority>)> = None;
     let mut counts = record_counts.then_some((0_usize, 0_usize));
     let mut index = 0;
     state.queued.retain(|request| {
         let mut alive = false;
-        let mut display_order = 0;
+        let mut display_order = None;
         for slot in request.subscribers.iter().filter_map(Weak::upgrade) {
             alive = true;
-            display_order = display_order.max(slot.priority.display_order());
+            display_order = display_order.max(slot.priority.display_priority());
         }
         if !alive {
             return false;
         }
         if let Some((display, background)) = &mut counts {
-            if display_order != 0 {
+            if display_order.is_some() {
                 *display += 1;
             } else {
                 *background += 1;
@@ -1181,7 +1312,7 @@ fn pop_next(
         true
     });
     let (index, display_order) = selected?;
-    let priority = if display_order != 0 {
+    let priority = if display_order.is_some() {
         Priority::Display
     } else {
         Priority::Background
