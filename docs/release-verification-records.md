@@ -26,6 +26,7 @@
 - **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-09 01:56 完了): 単体exe・setup.exe・portable の exe は `signtool verify /pa` 成功。portable の各 PE も build-dist が署名と検証を実施、PE 依存の閉包 (vcrt-pe: portable 36 PE・installer 1 PE) と app icon の検査も通過。ProductVersion 5.16.0。SHA-256: `mimageviewer.exe` `806119fdca49d18e3ed18a9c80d0050dee34ce58344b3acd4f8a2aa24f07dae6` (651,587,160 bytes)、`mImageViewer_setup.exe` `e685d59b168c9499f3bfa352493dbe358f880f89ab445669423272fbd8444a7d` (286,603,120)、`mImageViewer_portable_v5.16.0.zip` `04889ce86c9d08214f7223e2e53b1bdfee5af89f8c81de5c83852f06808ad391` (340,616,147)、`mImageViewer_installer_v5.16.0.zip` `9fe026ffa769bcd82e178734ec779d78052301f75bc373f30c0eb756d984c940` (286,171,729)。
 - **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
 - **確認**: 利用者がインストーラ版で確認 (2026-12-09 朝、利用者の言葉: 「インストーラ確認しました。公開作業をお願いします。」)。
+- **公開** (2026-12-09): 最初の push は pre-push の warning gate で止まった (§1.1022 の test からだけ呼ばれる `PreparedTagViewResult::prepare` の dead_code が 1 件増えた)。配布物は `49987a57d` から作って署名済みなので製品のコードは変えず、warning の基準に受け入れて理由をコミットした (`cfccf0292`。master で `#[cfg(test)]` に移して基準から外すのは残件)。タグ `v5.16.0` = `cfccf0292` (`49987a57d` から製品のコード・Cargo・vendor・installer の差分なし)。`git push origin v5.16.0 master:main` (pre-push の検査通過)。GitHub Release を latest で作成、本文は CHANGELOG の節 (1,197 bytes)、4 点の digest は上の SHA-256 と一致、`releases/latest/download/` の 3 点は 200 でサイズ一致。mikage.to は `deploy-site.ps1 -Apply` で 6 ファイル (サーバ側の SHA-256 一致)、`verify-site.py` は 431 件中 430 件 OK (`.htaccess` の 403 のみ)。
 
 ---
 
