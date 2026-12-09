@@ -1,6 +1,6 @@
 # ファセットバーの「ページ数」の絞り込み (§1.1036)
 
-- 状態: **設計 (第 1 版、2026-12-10)**。v6.0.0 に間に合えば入れる (利用者 2026-12-10「v6 に間に合えば」)。
+- 状態: **設計 (第 2 版、2026-12-10。設計レビュー r1 の REVISE を反映、§14)**。v6.0.0 に間に合えば入れる (利用者 2026-12-10「v6 に間に合えば」)。
 - 担当: 設計・検収 = ClaudeCode Opus 5.5 / high、実装 = Codex GPT-6.1 Sol / high、独立レビュー = Sol / xhigh。
 - ブランチ: `claude/page-facet-1036` (worktree `G:\home\mimageviewer-pagefacet`、master `b6626187f` から)。
 - 関連: [長さの並べ替え・絞り込み (§1.762)](media-duration-sort-filter-plan.md) §5・§6、
@@ -47,8 +47,11 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
 - **証明が立つまでページ数の条件だけを適用しない** (長さと同じ。利用者決定 §1.762 §9-4 と同じ体験)。
   取得中にページ数の分からない本を一時的に隠して、取得が進むたびに一覧が増減する組み合わせを作らない。
 - 値は表示 (詳細列・バッジ) と同じ accessor で読む。並べ替え用の「fingerprint が一致する値だけ」の accessor
-  (`listing_page_count_for_item`) は使わない。全件取得は fingerprint の合わない値を取り直すので、証明が
-  立った後は両者が一致する。表示と絞り込みで別の値を見る組み合わせを作らない。
+  (`listing_page_count_for_item`) は使わない。表示と絞り込みで別の値を見る組み合わせを作らない。
+  そのかわり、**証明の `page_count` が「その証明を作ったときのページ数の判定設定」でだけ有効**になるようにし
+  (§6.1)、証明が有効な間はメモリの値がすべて今の判定設定で取り直し済みであることを保つ。判定設定が変わったら
+  `page_count` だけを未証明に戻し、既存の全件取得で取り直す。値が変わるたびに再投影する印を足す案は、
+  取得の経路ごとに印を立てる場所が増えるので採らない。
 - 取得中のモーダル化は採らない (長さと同じ。一覧はすぐ出し、停止・再開できる)。
 - まれな失敗 (catalog が開けない・読めない等) は既定の割り切り (ログ + 通知)。取得の失敗は `Unavailable` で、
   ページ数の条件が有効な間は落ちる。
@@ -87,10 +90,14 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
 - 画像フォルダは「画像のみのフォルダを本として扱う」の ON/OFF に関わらず、画像の枚数で数える
   (詳細列・バッジ・ページ数順と同じ。§1.883 §7 の利用者決定 2)。本でない普通のフォルダ (画像が無い等) は落ちる。
 - ZIP の中の書庫 (`ZipDir`、`is_archive`) は ZIP の木の値で判定する (取得は要らない)。
-- **ドライブ一覧** (`items_are_drive_list`): バッジと同じく対象外。全体取得の対象からドライブ一覧の行を除き
-  (0 件の計画で証明が立つ)、判定では全部落ちる。ドライブのルートを数える I/O をしない。
-  ページ数順の取得経路が既にドライブ一覧をどう扱っているかを実装時に確認し、同じ述語を使う
-  (新しい分岐を足す前に既存の述語で済むかを見る)。
+- **ドライブ一覧** (`items_are_drive_list`): バッジと同じく対象外で、**取得は要らない**。今のコードでは
+  ドライブ一覧の details-meta は常に `Disabled` (`details_lazy_columns_visible()` が偽、`src/app.rs` 79219 行付近) で、
+  証明は立たない。そこで取得の仕組みに 0 件の証明を作らせるのではなく、facet の側で即時に扱う:
+  `page_counts_wanted()` の facet の項はドライブ一覧では偽 (要求を出さない)、`page_count_facet_ready()` =
+  `items_are_drive_list || page_count_scan_ready()` をメニュー・判定の「適用してよいか」に使い、ドライブ一覧では
+  件数 0・有効な条件では全行不一致とする。ドライブ行は `Folder` なので `details_item_supports_page_count` では
+  除けない点に注意する (判定は `items_are_drive_list` で先に落とす)。details-meta のドライブ除外は変えない。
+  (長さの絞り込みもドライブ一覧で「準備中」のままになる同型の問題があるが、範囲外として報告だけする。)
 - `ignore` の規則・件数 (`facet_candidate_indices(FacetField::PageCount)`) は長さと同じ。
   `FacetField::PageCount` を足す。
 
@@ -110,8 +117,33 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
   AI・日時・寸法を増やさない (既存の §1.835 / §1.883 の規則のまま)。
 - `finish_details_lazy_session`: `completed.page_count && facet_filter.page_count_preset.is_some()` のときも
   `rebuild_visible_indices()`。
-- 停止 / 再開は既存の details-meta の停止をそのまま使う。停止中はページ数の条件を適用しない (未証明のため)。
+- 停止 / 再開は既存の details-meta の停止をそのまま使う。**停止中も証明済みの条件は保ち、未証明の条件だけを
+  適用しない** (既存の証明保持の契約のまま。例: ページ数順で取得済みの後に長さの取得を停止しても、ページ数の
+  条件は効き続ける)。
 - 長さとページ数の絞り込みを同時に使うと、1 つの session が両方の要件を持つ (既存の union)。
+
+### 6.1 証明の鮮度 (設計レビュー r1 P2-1)
+
+今の証明は一覧の世代と件数だけを見る (`ListingMetaScanProof::matches`)。一方、ページ数の値の正しさは
+判定設定 (`image_folder_page_count_options` の fingerprint と Susie の `pool_revision`) と PDF ごとの資格情報の
+revision にも依る。一覧を install し直さずにこれらが変わると、証明は有効なまま、メモリには古い判定の値が残る
+(段階取得は個別に取り直すが、証明済みなので `completed.page_count` は偽で、絞り込みの再投影が起きない)。
+
+- 証明に、`page_count` を証明したときの判定設定の identity (`fingerprint`・`pool_revision`) を持たせる
+  (`ListingMetaScanProof` に `page_count_config: Option<(i64, u64)>` 相当。session の snapshot も開始時の値を運ぶ。
+  完了時に開始時と今の identity が違えば `page_count` を証明しない)。
+- `page_count` の証明の有効性は、世代・件数に加えて identity が今の値と一致すること。`pool_revision` は毎回比べる
+  (atomic の読み取り)。設定由来の fingerprint は毎フレーム計算しない: 証明の時点で記録し、設定を適用する経路
+  (環境設定の OK・設定の取り込み等、`image_folder_page_count_options` の入力を変える経路) で fingerprint が変わった
+  ときに `page_count` の証明だけを外す。その経路が既に一覧を install し直しているなら証明は既に消えるので、
+  実装時に経路ごとに確認して台帳に残す。
+- 保存済み PDF パスワードの変更 (`invalidate_details_pdf_page_count`、`src/app.rs` 80282 行付近): メモリの値を
+  消すのに加えて、証明の `page_count` だけを外す (長さ・AI の証明は保つ。汎用の
+  `invalidate_details_meta_requirements` で全部消さない)。その PDF だけが取り直しになり (ほかは記録で満たされる)、
+  完了で `completed.page_count` が立って再投影される。
+- EPUB の変換世代は一覧の世代で表され、既存の証明の照合で失効する (追加の扱いは要らない)。
+- この変更はページ数順の証明にも効く (判定設定が変わった後、ページ数順の全件取得も取り直す)。並べ替えは
+  自動では並べ直さない規則のままなので、見た目の変化は無い。
 
 ## 7. 費用 (見立て、未計測)
 
@@ -122,28 +154,42 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
 - 集約一覧 (Ctrl+G 等) では親フォルダごとの catalog を開く (既存の `ContainerCatalogCache`)。
 - パスワードの要る PDF は資格情報の入力を求めず、保存済みのパスワードで開けなければ `Unavailable` (落ちる)。
 - 未変換の EPUB は変換を始めないので値が付かず、ページ数の条件が有効な間は落ちる。マニュアルに書く。
-- UI スレッドの費用: 判定と件数はメモリの値を読むだけ (I/O なし)。件数はメニューを開いている間の毎フレーム、
-  区分 4 つ × 候補行 (長さの件数と同じ形)。`docs/ui-responsiveness.md` §4 の追加項目は無い見込み
-  (新しい I/O 経路を足さない)。計測は既存の `details_meta/listing_meta_scan_complete` (page_count) と
-  details-meta の区間で行う。**大きな PDF・RAR のフォルダでの実測は、利用者の perf ログで確かめる** (エージェントは
+- UI スレッドの費用 (設計レビュー r1 P2-3): 判定と件数はメモリの値を読むだけ (I/O なし) だが、件数はメニューを
+  開いている間の毎フレームに走る。長さの今の実装は区分ごとに候補一覧 (`facet_candidate_indices`、全件の他条件
+  判定と `Vec` の構築) を作り直すので、6 区分で同じ形にすると 6 倍になる。ページ数は**候補一覧を 1 回だけ作り、
+  1 回の走査で全区分の件数を数える** (`facet_page_count_counts() -> [usize; 6]`、範囲指定の行は件数を出さない)。
+  メニューを開いた最初のフレームの集計に `perf::event("facet", "page_count_counts")` (候補件数・ms) を 1 件記録する
+  (毎フレームは記録しない)。合成の大量一覧 (例: 10 万行) で 1 回の集計が 1 走査であることを試験で確かめる。
+  revision による件数の再利用は、計測で必要になってから足す (長さの件数も同じ形のまま)。
+  計測は既存の `details_meta/listing_meta_scan_complete` (page_count) と details-meta の区間でも行う。**大きな PDF・RAR のフォルダでの実測は、利用者の perf ログで確かめる** (エージェントは
   製品を起動しない)。
 
 ## 8. 設定・永続データ
 
 - `FacetFilter.page_count_preset: Option<FacetPageCountPreset>` (`#[serde(default)]`)。`settings.facet_filter`
   と同じく保存する。`is_active()`・`clear()`・`sanitize` (`sanitized()`) に足す。
-  - 新しい field なので、v5.17.0 以前は未知の field として無視する (`FacetFilter` に `deny_unknown_fields` は無い)。
-    `Range` を含む値も field ごと無視されるので、サイズの `size_extended_stash` のような退避は要らない。
+  - 新しい field なので、v5.17.0 以前の serde は未知の field として無視する (`FacetFilter` に `deny_unknown_fields`
+    は無い)。`Range` を含む値も field ごと無視されるので、サイズの `size_extended_stash` のような退避は要らない。
+  - ただし settings.db をそのまま旧版で開く通常のダウングレードには、既存の版番号のゲート (保存元の `app_version`
+    が新しければ deserialize の前に `Incompatible`、`src/settings_db.rs` 701・2012 行付近) が先に効く。この境界は
+    この変更で新しく生じるものではなく、変えない。JSON を旧版が読んで保存した場合は、新しい区分・ボタン・marker が
+    失われる (設定全体は壊れない)。新しい退避 carrier やゲートの変更は足さない。
   - 新しい版が旧設定を読むと `None`。移行コードは要らない (field の追加だけ)。
 - `ToolbarFacetFilterItem::PageCount` (ラベル「ページ数」、`all()` の並びは `Duration` の直後)。
-  旧版は `#[serde(other)] Unknown` として読み、表示しない (旧版が保存すると項目は消える。長さを足したときと同じ)。
+  旧版の serde は `#[serde(other)] Unknown` として読み、表示しない (旧版が保存すると項目は消える。長さを足したとき
+  と同じ。上の版番号のゲートの説明も同じ)。
 - ツールバーの既定への補完 (→ §11 問 2): 長さと同じ marker 方式。`toolbar_facet_page_count_options_migrated`
   (`#[serde(default)]`、新規の既定は true)。保存済みの一覧が「ページ数を足す前の既定」(今の既定 = 長さ入り) と
   完全に一致するときだけ、一回限りで既定へ置き換える。変更済みの一覧はそのまま (利用者は右クリックで足せる)。
   - marker は環境設定ダイアログの OK で live 値を引き継ぐ箇所 (`toolbar_facet_duration_options_migrated` の隣、
     `src/settings.rs` 12116 行付近) と、設定の引き継ぎ (`src/settings_transfer.rs` の分類表、856 行付近) に足す。
   - `NameFilter` の stash と同じ比較の作法 (stash を消費せず sanitize 後と同じ候補で比べる) を守る。
+  - 補完 helper は長さの `migrate_toolbar_facet_duration_options` の 2 つの入口 (`src/settings.rs` 10019・10909 行
+    付近) と、bootstrap の保存判定 (11084 行付近) の全部に足す。新規の既定 (9190 行付近) は true。
 - 対象のデータは未リリース (新しい field と新しい値) で、既存の field の意味は変えない。
+- `FacetFilter::clear()` は `Default` の代入なので個別の追加は要らない。設定の転送 (`settings_transfer`) は
+  `facet_filter` 全体を既存どおり扱い、追加が要るのは marker の分類だけ。MCP の `get_settings` は転送対象の設定
+  だけを返し、`facet_filter` は公開していない (`src/app/agent_settings.rs` 80 行付近) ので変更しない。
 
 ## 9. UI
 
@@ -166,8 +212,7 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
 - Remote: 絞り込みバーが無く、`FacetFilter` を wire に載せていない (`src/remote_ipc` に `duration_preset` の
   参照は無い)。変更しない。
 - キー: 絞り込みのメニューに対応する `KeyAction` は無い (長さにも無い)。追加しない。
-- MCP: `get_settings` 等が `facet_filter` を返しているかを実装時に確認する。返していれば新しい field が出るだけで、
-  説明文に「長さ」の記載があれば同じ箇所にページ数を足す。
+- MCP: `get_settings` は `facet_filter` を返していない (§8)。変更しない。
 
 ## 11. 利用者の決定 (2026-12-10、統括経由)
 
@@ -196,10 +241,21 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
   増やさない・長さと同時に使うと 1 つの session が両方を持つ・ドライブ一覧で本を数えない (0 件で証明が立つ)。
 - 判定: 証明前は条件を適用しない (全部通す)・証明後に区分で絞る・完了時に `rebuild_visible_indices` が走る・
   画像 / 動画 / Unavailable / 0 / スタックセルは落ちる・ZipDir は木の値で判定・件数は自分の field を無視した
-  候補から数える・停止中は適用しない・削除 / 追加で証明が失効して取り直す (既存の proof 試験に page_count の
-  facet の場合を足す)。
-- 集約一覧 (Ctrl+G 相当・コレクションのどれか 1 つ) で facet の要件が立ち、ページ数順の `lazy_metric_allowed`
-  に依らないこと。
+  候補から数える・削除 / 追加で証明が失効して取り直す (既存の proof 試験に page_count の facet の場合を足す)。
+- 停止: 証明済みの条件は停止中も効き、未証明の条件だけが素通しになる (証明済み / 未証明を混ぜた停止・再開)。
+- 鮮度 (§6.1): 証明の後に Susie の `pool_revision` が変わると `page_count` だけが未証明に戻り、全件取得で
+  取り直して再投影される・判定設定の fingerprint を変える設定の適用で同じ・保存済み PDF パスワードの変更で
+  `page_count` だけが外れて長さ・AI の証明は残る・session の途中で identity が変わったら `page_count` を
+  証明しない。
+- 同時要求: 長さ facet + ページ数 facet + ページ数順を同時に使う、途中で要件を足す / 減らす。
+- 集約一覧 (Ctrl+G 相当・コレクションのどれか 1 つ) で、表示列・バッジが OFF でも、表示集合の外の行と、別の親
+  フォルダの本まで実際に取得し、証明が立つこと (要件が立つだけで終わらせない)。ページ数順の
+  `lazy_metric_allowed` に依らないこと。
+- ドライブ一覧: poll を繰り返しても worker を起こさず、「準備中」や再開できない状態にならず、件数 0・条件有効で
+  全行が落ちる。
+- 複数 context: park / mount / fork / drop で cache・証明・pending が所有 context に残り、兄弟の context を
+  変えない (既存の viewer_context_registry の試験に page_count の facet の場合を足す)。
+- 件数: 1 回の集計で候補一覧を 1 回だけ作り、6 区分の件数が区分ごとに数えた結果と一致する。
 - スマートフォルダへ追加する時の「無視される条件」にページ数が出る。
 - 数え方の一致 (§11 の 3): 同じ画像フォルダ (本として扱う設定 OFF を含む) と ZIP・PDF について、絞り込みの判定・
   サムネイルのバッジ (`thumbnail_page_count_text`)・ページ数順の値 (`listing_page_count_for_item`) が同じ
@@ -216,3 +272,15 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
 - [details-view-and-filter-plan.md](details-view-and-filter-plan.md) の facet の一覧、`docs/README.md` の索引に
   この設計書を足す。
 - 通信・データ保存・権限は変えないので、privacy と「安心して使えます」は変更なし。
+
+## 14. 設計レビュー
+
+### 14.1 r1 (Sol xhigh、2026-12-10、session `01a25b99-e953-7bc3-9c83-296c3d52c34f`): REVISE
+
+- P2-1 証明後のページ数の更新で再投影されない → §3・§6.1 (証明に判定設定の identity を持たせ、変わったら
+  `page_count` だけ未証明に戻す。PDF パスワード変更も `page_count` だけ外す)。
+- P2-2 ドライブ一覧では 0 件の証明が立たない → §5 (facet 側で即時に扱う)。
+- P2-3 毎フレームの件数集計 → §7 (候補一覧 1 回・1 走査で全区分、最初のフレームだけ perf event)。
+- P3-1 ダウングレードの説明が版番号のゲートと矛盾 → §8。
+- P3-2 停止時の規則 → §6 (証明済みの条件は保つ)。
+- 追加の試験 (鮮度・同時要求・集約一覧の実取得・ドライブ一覧・複数 context) → §12。
