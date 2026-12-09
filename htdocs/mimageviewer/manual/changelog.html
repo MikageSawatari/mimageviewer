@@ -156,16 +156,26 @@
     <p class="page-desc">mImageViewer のバージョンごとの変更点をまとめています。最新版は<a href="../index.html#download">ダウンロードページ</a>から入手できます。</p>
 
     <div class="ver-tabs" role="tablist" aria-label="メジャー版" hidden>
-      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">20 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">21 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v4" aria-controls="v4" data-major="v4"><span class="ver-tab-name">v4</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v3" aria-controls="v3" data-major="v3"><span class="ver-tab-name">v3</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v2" aria-controls="v2" data-major="v2"><span class="ver-tab-name">v2</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v1" aria-controls="v1" data-major="v1"><span class="ver-tab-name">v1</span><span class="ver-tab-count">11 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v0" aria-controls="v0" data-major="v0"><span class="ver-tab-name">v0</span><span class="ver-tab-count">12 版</span></button>
-      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">93 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">94 版</span></button>
     </div>
 
     <section class="ver-group" id="v5">
+      <h2 id="v5.17.0">v5.17.0 <span class="ver-date">2026-12-09</span></h2>
+
+      <ul>
+        <li><strong>AI タグを大量に付けた環境で、タグのデータが小さくなり、タグビューの最初の検索と AI タグ付けの保存が速くなりました。</strong> AI タグを、ファイルごとに 1 行にまとめて保存する形式に変えました。v5.17.0 を初めて起動したときに、画面を開く前に 1 回だけ保存形式を更新します。AI タグが多いと数十秒かかることがあり、その間は進み具合を表示します（途中で取り消すことはできません）。更新前の内容は、同じデータフォルダに <code>tags.db.preupgrade-v&lt;前の版&gt;</code> として残します。以前の版に戻すと、AI タグが空に見えます。戻し方は、マニュアルの「タグの保存と持ち運び」をご覧ください。</li>
+        <li>タグビューで、入力が少し（約 0.3 秒）止まってから検索するようにしました。日本語入力の変換中は検索せず、確定してから少し待って検索します。<kbd>Enter</kbd>・「一覧▼」の選択・種類の変更では、今までどおりすぐ検索します。文字を打つたびに検索と一覧の作り直しが繰り返されることがなくなります。</li>
+        <li>動画アップスケールで、途中でフレームの大きさや形式が変わる動画が失敗していた問題を修正しました。大きさの違うフレームは動画の大きさに合わせて引き伸ばし、その枚数を完了時に通知します。</li>
+        <li>UnifyZip Unicode 版で、7-zip32.dll を使わずに無圧縮で作った ZIP を開くと、中の画像が表示されない問題に対応しました。</li>
+        <li>バージョン情報の画面と製品ページに、ハッシュタグ #mImageViewer を付けて感想や使い方を投稿していただくお願いを載せました。</li>
+      </ul>
+
       <h2 id="v5.16.0">v5.16.0 <span class="ver-date">2026-12-09</span></h2>
 
       <ul>
