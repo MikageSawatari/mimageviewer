@@ -1108,3 +1108,78 @@ Delay Import Directory が空のまま作られて動かなかった」という
   12-09 20:21 の release ビルドも `opengl32.dll`・`dcomp.dll`・FFmpeg を通常の import で持つ
   （`dumpbin /dependents`）ので、終了時に同じ待ちが入る見込みだが、未確認。
 - 計測用の小さな exe とスクリプト、生の記録（`runs*.jsonl`）は統括の scratchpad にあり、リポジトリには入れていない。
+
+## 起動の固定費を減らす設計（2026-12-09、案 1・案 2）
+
+上の計測をもとに agy が出した案（記録は [agy-cli-usage.md §18](agy-cli-usage.md)）のうち、利用者の決定（2026-12-09 深夜「両方進めて」）で
+案 1・案 2 を進める。案 1 は製品の exe の中身が変わることを説明したうえでの承認。
+
+### agy の主張を確かめた結果
+
+コードと `cargo tree -e features`・`dumpbin` で確かめた（ビルドはしていない）。
+
+1. **`gles` の有効化元（agy の確信度「中」の懸念が当たった）。** 本体の `wgpu = "30"`（既定 feature）、`eframe` の `wgpu` →
+   `egui-wgpu/default` → `wgpu/default`、dev-dependencies の `eframe`（既定 feature）に加えて、**`egui_kittest` 0.37.0 が
+   `wgpu` を `default-features = false, features = ["std","metal","dx12","vulkan","gles"]` で直接持つ**。テストのビルドでは
+   本体の feature をどう変えても `gles` が残り、テスト実行体から `opengl32.dll` は feature だけでは外せない。
+2. **`glow` と `App::on_exit`（agy の見落とし）。** ワークスペースでは `crates/vst3-host-tester`（`glow` だけ）と
+   `tools/comic_lab`・`tools/local_adjust_lab`（`wgpu` と `glow`）も `eframe` の `glow` を有効にしている。`test-full.ps1` の
+   `cargo nextest run --workspace` では feature が統合され、本体の `eframe` も `glow` が有効になる。`vendor/eframe/src/epi.rs` の
+   `App::on_exit` は `glow` の有無で引数が変わる（`(&mut self, _gl: Option<&glow::Context>)` / `(&mut self)`）ので、agy の案どおり
+   本体の `on_exit` から `_gl` を消すだけでは、`-p mimageviewer` のビルドと `--workspace` のビルドのどちらかでコンパイルが通らない。
+   ワークスペース内で `on_exit` を実装しているのは本体だけ（`crates/`・`tools/` に無い）。
+3. **データの import。** FFmpeg の bindings には `static` が 8 個（`av_aes_size` など）あるが、テスト実行体（12-09 19:42）と
+   製品の release（12-09 20:21）の `dumpbin /imports` には 1 つも無い。システム DLL のデータの import の有無はリンク時に確かめる
+   （遅延読み込みにできないものがあれば `rust-lld` が止まるはず。未確認）。
+4. **FFmpeg の入口（agy の案は採らない）。** FFmpeg を使うファイルは `src` に 49 個、`ffmpeg_loader::init()` の呼び出しは 4 か所
+   （`video/mod.rs`・`video/avio_progress.rs`・`video/upscale/job.rs` の 2 か所）。agy の「`init()` を厳しくし、exe と同じフォルダから
+   明示的に読み込む」は入口を覆えない。さらに、テスト実行体は `target\debug\build\mimageviewer\<hash>\out\` にあり、FFmpeg の DLL は
+   `target\debug\`（nextest が PATH に足す）にあるので、exe と同じフォルダに限るとテストが壊れる。遅延読み込みでも DLL の探し方は
+   通常の import と同じ標準の検索順なので、案 2 を debug に限るなら `init()` は変えない（注釈だけ直す）。
+5. `delayimp.lib` は、検索パスを足さなくても `rust-lld` が見つける（`cargo:rustc-link-arg` で渡す小さな crate で確認）。
+
+### 案 1: 製品の exe から `opengl32.dll` を外す（全プロファイル）
+
+- 本体の `Cargo.toml` `[dependencies]`:
+  - `eframe`: `default-features = false`。`features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wgpu_no_default_features"]`
+    （今の既定から、Windows で意味の無いもの（`wayland`・`x11`・`web_screen_reader`・`winit/default`）と、`egui-wgpu/default` を引く
+    `wgpu` を外し、`glow` を外す。`winit` の `rwh_06` は `eframe` 自身が指定している）。
+  - `egui-wgpu`: `default-features = false`（`winit`・`capture` は `eframe` が有効にする）。
+  - `wgpu`: `default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"]`（今の既定から、Windows で使わない
+    `metal`・`webgpu` と、`gles` を外す）。
+  - dev-dependencies の `eframe` は変えない（テストでは `egui_kittest` が `gles` を残すので、変えても効果が無い）。
+- `vendor/eframe/src/epi.rs`: `App::on_exit` を `glow` の有無によらず `fn on_exit(&mut self)` にする。`native/glow_integration.rs` は
+  `app.on_exit()` を呼ぶ（GL の context を終了時に渡す機能は、ワークスペースの誰も使っていない）。本体の `src/app.rs` の `on_exit` も
+  `(&mut self)` にする。`vendor/eframe` は mIV が手を入れている写しなので、変更点を注釈に残す。
+- 製品の描画は wgpu で、`src/wgpu_backend_policy.rs` が DX12 と Vulkan だけを要求している（GL は要求していない）ので、描画の経路は変わらない。
+  変わるのは、GL の backend が製品に組み込まれなくなることと、`opengl32.dll` を読み込まなくなること。
+- 確かめ方: `build-release.ps1 -PreserveRuntime` で作った `mimageviewer-core.exe` の `dumpbin /dependents` に `opengl32.dll` が無いこと
+  （製品の exe は起動しない）。`cargo tree -e features -i glutin_wgl_sys` が `-p mimageviewer`（dev を除く）で空になること。
+
+### 案 2: debug のビルドだけ遅延読み込みにする（`build.rs`）
+
+- `build.rs` で、Windows ターゲットかつ `build_output_paths::profile_dir_from_out_dir` の名前が `debug` のときだけ、
+  `cargo:rustc-link-arg=/DELAYLOAD:<dll>` と `cargo:rustc-link-arg=delayimp.lib` を出す。test プロファイルは `target\debug` に出るので
+  lib の単体テスト実行体に効く。`release`・`dev-runtime`（`build-dev.ps1`）・portable は変えない。`cargo:rustc-link-arg` は package の
+  全 target に効くので、debug の bin（`target\debug\mimageviewer-core.exe` など）も遅延読み込みになる（開発用なので許容）。
+- 遅延読み込みにする DLL: FFmpeg 6 本、`opengl32`（テストでは `egui_kittest` の `gles` で残るため）、`dxgi`・`d3d12`・`d3d11`・
+  `dcomp`・`d3dcompiler_47`、`comctl32`・`comdlg32`・`propsys`・`uxtheme`・`dwmapi`・`setupapi`・`userenv`・`pdh`・`shell32`・`ole32`・`oleaut32`。
+- 通常の import のまま残す DLL: `kernel32`・`ntdll`・`api-ms-win-*`（遅延読み込みにできない、または std が起動直後に使う）、
+  `bcryptprimitives`・`bcrypt`（std の乱数）、`advapi32`・`user32`・`gdi32`・`imm32`・`ws2_32`・`crypt32`・`shlwapi`・`PSAPI`
+  （安いか、ほかのシステム DLL が読み込むので効果が小さい）。一覧は計測で調整してよい。
+- `src/video/ffmpeg_loader.rs` は挙動を変えない（上の 4.）。冒頭と `build.rs` の「`/DELAYLOAD` は動かなかった」という注釈を、
+  link.exe 時代の話で今は debug だけ使っている、という内容に直す。
+- 確かめ方: テスト実行体の `dumpbin /dependents` で上の DLL が delay load の欄に移ったこと。前と同じ計測（空のテスト直列 60 件、
+  12 並列 240 件、標準出力の時刻での内訳）で前後を比べる。
+
+### 状態の組み合わせと失敗の扱い
+
+- 案 2 は debug だけなので、製品の DLL の欠落時の挙動（exe の読み込み自体が失敗する）は変わらない。debug で DLL が欠けた場合は、
+  最初の呼び出しで遅延読み込みの例外（`0xC06D007E`）になる。開発環境だけの話で、`setup-test-dlls.ps1` が DLL を置くので割り切る
+  （ログと通知の仕組みは足さない）。
+- 案 1 は feature を減らすだけで、実行時の分岐は増えない。
+
+### 検証
+
+Cargo.toml・build.rs・vendor の eframe は共有の土台なので、ブランチで lib 全件を 1 回流す（run-heavy `-FullTest`）。加えて
+`ui_snapshot`、GPU（`test-group gpu`）と動画の関連テスト、`cargo check --workspace`（`glow` が統合された形で `on_exit` が通ること）。
