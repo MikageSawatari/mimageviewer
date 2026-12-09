@@ -60,7 +60,10 @@ fn pending(
     let (priority_tx, _priority_rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision(),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision(),
+            ..app.current_page_count_identity()
+        },
         scan_scope: scope,
         listing_meta_scan: (scope == DetailsMetaScanScope::AllRequirements
             && app.whole_listing_meta_scan_wanted())

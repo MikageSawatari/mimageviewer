@@ -335,3 +335,166 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
 ### 14.4 r4 (同じ session、2026-12-10): ACCEPT
 
 - r3 P2 の解消を確認、新しい指摘なし。
+
+## 15. 実装記録 (2026-12-10、実行検証待ち)
+
+### 15.1 変更箇所
+
+| ファイル | 変更 |
+| --- | --- |
+| `src/settings.rs` | `FacetPageCountPreset`、`FacetFilter`、toolbar 項目、marker と補完の両入口・bootstrap 保存判定・環境設定 OK の live carry、型・互換・移行・DB 再読込試験 |
+| `src/settings_transfer.rs` | marker の分類、分類件数、転送対象外の試験 |
+| `src/app.rs` | requested の宣言・初期化・install reset、poll の identity 照合、pending の identity 所有、worker と同じ snapshot、完了時再投影、facet 判定 |
+| `src/app/duration_metadata.rs` | 要求・readiness・判定・候補一覧 1 回 / 1 走査の件数、identity を持つ scan / proof と部分結合 |
+| `src/app/metadata_ops.rs` | `FacetField::PageCount` |
+| `src/ui_main.rs` | 長さと共用の整数入力部品、ページ数メニュー・chip・dispatch・最初の集計だけの perf、純描画 fixture と UI handler 試験 |
+| `src/ui_dialogs/smart_folder_editor.rs` | 無視される条件と試験 |
+| `src/lib.rs`、`tests/ui_snapshot.rs` | fixture の export と snapshot 試験登録。PNG は作成・更新していない |
+| `src/app/tests/page_facet_1036.rs`、`src/app/tests.rs` | 回帰・計測試験と module 登録 |
+| `src/app/viewer_context_registry.rs` | 既存 proof fixture の identity、park / mount / fork / drop の回帰試験のみ。製品の detached 述語・viewport 経路は変更していない |
+| `src/app/tests/duration_762.rs`、`page_badge_883.rs`、`page_sort_883.rs`、`facet_835/proof.rs`、`facet_835/visible_requirements.rs` | pending fixture・planner 呼出の型変更への追随。旧計画が設定変更をまたいで続く試験は今回の取消規則へ更新 |
+| `htdocs/mimageviewer/manual/grid.html`、`htdocs/mimageviewer/index.html` | 対象・区分・両端を含む範囲・取得待ち・停止・未変換 EPUB / 開けない PDF の扱い、スマートフォルダに保存しない条件、製品の機能一覧 |
+| `docs/details-view-and-filter-plan.md`、`docs/spec.md`、`docs/README.md`、本書 | facet 一覧・設定仕様・索引・実装記録 |
+
+### 15.2 §6.1 設定適用経路の台帳
+
+fingerprint の入力は `folder_scan::image_page_recognition_fingerprint_with_pool` の
+`file_type_visibility`、`skip_image_if_video_exists`、`same_name_folder_book`、
+`skip_archive_if_zip_exists`、`skip_epub_if_pdf_exists`、`show_hidden_files`、
+`skip_duplicate_images`、書庫 / EPUB の Ignore 判定、`susie_enabled`、`image_ext_priority`、
+ネイティブ / Susie の拡張子集合。自動で画像フォルダを本として開く設定は入力に含めない。
+
+| 適用入口 | 既存の一覧 install / 再読込 | 今回の扱い |
+| --- | --- | --- |
+| 起動の設定読込・bootstrap (`Settings::load_with_recovery` / `apply_load_time_migrations`) | 新しい App / 一覧。以前の proof はない | field の既定と toolbar 補完。schema は変更なし |
+| 環境設定の各 draft 入力 → `commit_preferences_dialog` → `install_preferences_settings` (`ui_dialogs/preferences.rs`) | ファイル種類は `apply_file_type_visibility_change`、同名・優先拡張子・書庫・EPUB・隠し項目等は `reload_current_folder_preserving_override`。fullscreen 中は `pending_reload` へ遅延。park 中の兄弟一覧を一括 install しない | mounted context の次の poll で照合。再 install 済みなら元から proof はない |
+| 環境設定の取り込み (`ui_dialogs/preferences/transfer.rs`) | 取り込み時は draft のみ。OK で上記と同じ適用 | 専用の失効処理を足さない |
+| MCP `set_settings` (`app/agent_settings.rs`) | 検証後に headless draft を作り、同じ `commit_preferences_dialog` を通る | 同じ poll。MCP の公開設定項目は変更なし |
+| Susie enabled / parallel の環境設定 OK | `susie_loader::reload` とフォルダ再読込を要求。pool の非同期置換完了はそれより後にもなる | `pool_revision` を fingerprint と一緒に照合 |
+| Susie ページ「プラグインを再読み込み」 (`ui_dialogs/preferences/pages.rs`) | **一覧 install / 再読込なし**。draft の enabled / parallel で pool reload | poll の照合で page_count だけ失効。pool は `PoolState::replace` の採用時だけ revision が進む |
+| 書庫変換の「次回から確認しない」 (`archive_convert.rs`) | Ask → Convert を live 保存して変換開始。この設定変更自体では install しない | Ignore か否かは変わらず fingerprint 不変。変換後の一覧世代は既存規則 |
+| EPUB 変換の「次回から確認しない」 (`epub_convert.rs`) | Ask → Convert を live 保存、同上 | 同上 |
+| 設定の復元・完全リセット (`settings_restore.rs`) | 成功後に終了し再起動。live の proof を保つ設定差替ではない | 次の App に proof を持ち越さない |
+| PDF 保存パスワード (`app.rs` の PDF 保存)、PasswordRequired 後の削除 | 通常は一覧 install なし。既存 `invalidate_details_pdf_page_count` がメモリの値を削除し旧 session を取消 | `configuration_revision` の変化を poll が検知して page_count だけ失効 |
+| 削除完了の `purged_pdf_password_paths` | 削除処理の一覧更新に加え、App の store に `remove` を適用 | live revision も進む。park された proof も再 mount 後の poll で照合 |
+| 改名の `rename_key_migration::migrate_pdf_password` | 別に `load()` した store で旧 → 新の `set` / `remove` / `save`。改名完了は context の rehydrate / 一覧更新経路を通るが、App の password store の差替はしない | **既存の境界として設計担当へ報告**。この別 store の revision は App の identity には伝わらない。今回、改名・context 更新経路には手を加えていない |
+
+`PdfPasswordStore::set` は DPAPI 暗号化成功時、`remove` は保存済み行が実際に消えたときに
+`bump_credential_revision` を通り、パス単位と全体の revision がともに進む。
+失敗した保存や存在しない行の削除では進まない。削除 worker の `purge_paths_at` は別 store の
+entries を直接削除するが、完了時に上表の live `remove` が行われる。改名の別 store の制限は上表のとおり。
+
+照合は `Disabled` より前、poll の先頭で options / identity を 1 回取得して行う。
+その poll で新しい session を始めるときも同じ options を worker 設定へ渡し、planner・完了処理は
+捕捉済み identity を使う。行ごと・件数の区分ごとに identity を計算しない。
+pending の従来の `pool_revision` を `PageCountIdentity` に置き換え、別の pending 状態は追加していない。
+読み取りだけで兄弟 context の cache / proof / pending を変更しない。
+
+### 15.3 設計との差・既存の問題・検収で判断する点
+
+- 製品動作の設計変更はない。整数の範囲入力は長さの部品を単位付き helper に分けて共用した。
+  snapshot は長さとは別の純描画 fixture と 1 枚の登録にした。
+- 1 回の集計は候補一覧を 1 回だけ作り、各候補のページ数を 1 回読んで 6 区分を数える。
+  メニューを開いた最初の集計だけ `facet/page_count_counts` に candidates と ms を記録する。
+  4 ms の計測は未実施なので、件数を持ち回る状態は追加していない。基準を超えたら §7 の key で
+  持ち回る案の適用が必要か、設計担当が計測結果から判断する。
+- 長さの絞り込みがドライブ一覧で「準備中」のままになる既存の問題は修正していない。
+- PDF 改名時の別 store → App の資格情報同期は上表の既存の制限。設計担当に今回の範囲との
+  切り分けを判断してほしい。未確認の実行結果や、実装の独立レビュー結果は記録していない。
+
+### 15.4 試験と runner 向け filter
+
+新設・今回の契約へ更新した試験名はすべて `page_facet_1036` を含む。
+lib の通常試験 34 件、ignored 計測 1 件、integration snapshot 1 件を定義した。
+新しい lib 試験の中心は `src/app/tests/page_facet_1036.rs` (通常 22 件と計測 1 件)。
+pool の変更は古い identity の注入、PDF の変更は既存の test 用 revision 更新 API でも検査する。
+設定・PDF の実 revision 変化を poll する試験もあり、UI handler と context 所有の試験は別に定義した。
+候補構築の実呼出回数を数える hook は増やさず、単一候補構築のコードと、候補件数・独立集計との一致で確認する。
+
+設計担当向け実行例 (この実装作業では実行していない):
+
+```powershell
+cargo test -p mimageviewer --lib page_facet_1036
+cargo test -p mimageviewer --test integration page_facet_1036_bar_narrow_dark
+cargo test -p mimageviewer --release --lib page_facet_1036_counts_bench -- --ignored --nocapture
+```
+
+関連する既存 filter: `duration_762`、`facet_835`、`page_sort_883`、`page_badge_883`、
+`duration_presets`、`duration_toolbar`、`transfer_classification`。
+PNG の生成・目視と通常比較は設計担当が行う。
+
+### 15.5 自分が実行した静的確認と未実行の検証
+
+- 直接の `rustfmt --edition 2024 --config skip_children=true` と `--check`:
+  本体・lib 試験等の変更 16 ファイルで成功 (cargo は使っていない)。
+- `rustfmt --edition 2024 --check tests/ui_snapshot.rs`: exit 1。既存の snapshot / manual_figures の
+  未整形箇所を検出。HEAD と変更後の snapshot ソースを同じ rustfmt に通し、整形差分が同じ
+  20 ブロックであることを比較確認した。追加試験による整形差分はない。無関係な整形は含めない。
+- `python scripts/check_ui_glyphs.py`: 成功、危険な glyph 0。
+- `python scripts/check_site_cards.py`: 成功、60 カード・超過 0。
+- `git diff --check`: 成功 (最終差分で確認)。
+- 未実行: cargo の build / check / test / nextest / clippy、コンパイルと全回帰試験、release の
+  10 万行・4 ms 計測、実データの perf、PNG の作成・更新・目視・比較、製品起動、実機確認、
+  検証バイナリ作成、実装の独立レビュー。コミットしていない。
+
+以下に今回の試験名をファイル別に列挙する。
+
+`src/app/tests/page_facet_1036.rs`:
+
+- `page_facet_1036_menu_requests_all_books_without_other_metadata_or_sort_permission`
+- `page_facet_1036_aggregate_search_worker_counts_hidden_books_from_distinct_parents`
+- `page_facet_1036_install_restores_request_from_preset_including_empty_range`
+- `page_facet_1036_first_menu_request_retires_old_requirements_and_reopening_is_idempotent`
+- `page_facet_1036_finished_proves_then_reprojects_and_ignore_preserves_other_facets`
+- `page_facet_1036_value_predicate_excludes_missing_unavailable_zero_media_and_stack`
+- `page_facet_1036_counts_ignore_own_field_and_match_independent_bucket_queries`
+- `page_facet_1036_counts_bucket_inclusive_boundaries_and_recompute_after_new_identity`
+- `page_facet_1036_display_sort_and_filter_share_zip_pdf_folder_values_with_book_mode_off`
+- `page_facet_1036_drive_rows_are_immediately_ready_zero_and_never_start_worker`
+- `page_facet_1036_zipdir_uses_tree_instead_of_stale_lazy_value`
+- `page_facet_1036_membership_add_delete_invalidates_and_reproves_cached_listing`
+- `page_facet_1036_unproven_page_condition_passes_through_during_stop_then_resume_applies`
+- `page_facet_1036_proven_pages_survive_duration_stop_and_only_unproven_duration_passes`
+- `page_facet_1036_proven_duration_survives_page_stop_and_only_unproven_pages_pass`
+- `page_facet_1036_fingerprint_poll_invalidates_only_pages_preserving_stop_and_other_proofs`
+- `page_facet_1036_pool_revision_poll_invalidates_only_pages_preserving_stop_and_other_proofs`
+- `page_facet_1036_pdf_revision_poll_invalidates_only_pages_preserving_stop_and_other_proofs`
+- `page_facet_1036_actual_settings_and_pdf_revision_changes_are_detected_before_disabled_return`
+- `page_facet_1036_stale_scan_rejects_only_pages_and_duration_completion_keeps_page_identity`
+- `page_facet_1036_changed_identity_cancels_pending_and_drops_late_finished_for_each_component`
+- `page_facet_1036_simultaneous_duration_facet_pages_and_sort_share_one_plan_and_change_requirements`
+- `page_facet_1036_counts_bench`
+
+`src/app/viewer_context_registry.rs`:
+
+- `page_facet_1036_park_mount_password_change_invalidates_only_mounted_page_proof`
+- `page_facet_1036_pending_cache_proof_follow_context_and_fork_starts_empty`
+
+`src/app/tests/page_badge_883.rs`:
+
+- `page_facet_1036_planning_retires_recognition_snapshot_when_identity_changes`
+
+`src/settings.rs`:
+
+- `page_facet_1036_preset_boundaries_and_labels`
+- `page_facet_1036_ranges_sanitize_activity_and_wire_compatibility`
+- `page_facet_1036_toolbar_migrates_only_untouched_defaults_once`
+- `page_facet_1036_preferences_ok_carries_live_marker_list_and_filter`
+- `page_facet_1036_marker_and_range_survive_settings_db_reload`
+
+`src/settings_transfer.rs`:
+
+- `page_facet_1036_marker_and_filter_remain_local_settings`
+
+`src/ui_main.rs`:
+
+- `page_facet_1036_menu_stops_and_resumes_the_metadata_owner`
+- `page_facet_1036_menu_selects_presets_and_inclusive_range`
+
+`src/ui_dialogs/smart_folder_editor.rs`:
+
+- `page_facet_1036_smart_folder_reports_only_effective_ignored_page_counts`
+
+`tests/ui_snapshot.rs`:
+
+- `page_facet_1036_bar_narrow_dark`

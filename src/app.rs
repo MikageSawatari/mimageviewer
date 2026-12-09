@@ -702,7 +702,7 @@ pub(crate) mod listing_sort;
 mod media_metadata_mutation;
 pub(crate) mod metadata_import_refresh;
 mod metadata_ops;
-use duration_metadata::{ListingMetaRequirements, ListingMetaScanProof};
+use duration_metadata::{ListingMetaRequirements, ListingMetaScanProof, PageCountIdentity};
 mod pin_materialization;
 pub(crate) use metadata_ops::{probe_image_dims_from_bytes, tag_item_path};
 
@@ -8125,7 +8125,7 @@ enum DetailsMetaScanScope {
 
 struct DetailsMetaPending {
     scan_scope: DetailsMetaScanScope,
-    pool_revision: u64,
+    page_count_identity: PageCountIdentity,
     // Whole-listing work carries the requirements it must finish; a bounded
     // VisibleStage cannot publish a whole-listing qualification of its own.
     listing_meta_scan: Option<ListingMetaScanProof>,
@@ -8311,6 +8311,28 @@ struct DetailsPageCountConfig {
     pool_revision: u64,
     image_folder_options: Option<crate::app::folder_scan::ImageFolderPageCountOptions>,
     pdf_passwords: crate::pdf_passwords::PdfPasswordStore,
+}
+
+impl DetailsPageCountConfig {
+    fn from_snapshot(
+        options: folder_scan::ImageFolderPageCountOptions,
+        passwords: &crate::pdf_passwords::PdfPasswordStore,
+    ) -> Self {
+        Self {
+            fingerprint: options.fingerprint,
+            pool_revision: options.pool_revision,
+            image_folder_options: Some(options),
+            pdf_passwords: passwords.clone(),
+        }
+    }
+
+    fn identity(&self) -> PageCountIdentity {
+        PageCountIdentity {
+            fingerprint: self.fingerprint,
+            pool_revision: self.pool_revision,
+            pdf_configuration_revision: self.pdf_passwords.configuration_revision(),
+        }
+    }
 }
 
 /// None from the accessor means not fetched; Unavailable is a completed absence.
@@ -18525,6 +18547,7 @@ pub struct App {
     /// AI モデル/生成ツール facet をユーザーが開いたか、条件が有効なときに遅延メタを読む。
     pub(crate) ai_model_facet_requested: bool,
     pub(crate) duration_facet_requested: bool,
+    pub(crate) page_count_facet_requested: bool,
     /// facet filter の適用元。場所変更時の一時解除 / 復元判定に使う。
     pub(crate) facet_navigation: FacetNavigationState,
     /// facet filter の階層別退避: ZIP/PDF/フォルダなどのコンテナを絞り込みで見つけて
@@ -22425,6 +22448,7 @@ impl App {
             listing_meta_scan_proof: None,
             ai_model_facet_requested: false,
             duration_facet_requested: false,
+            page_count_facet_requested: false,
             facet_navigation: FacetNavigationState::default(),
             facet_name_input,
             facet_name_has_focus: false,
@@ -49693,6 +49717,7 @@ impl App {
         self.details_lazy_visible_revision = self.details_lazy_visible_revision.wrapping_add(1);
         self.ai_model_facet_requested = self.facet_ai_filter_active();
         self.duration_facet_requested = self.settings.facet_filter.duration_preset.is_some();
+        self.page_count_facet_requested = self.settings.facet_filter.page_count_preset.is_some();
         self.listing_meta_scan_proof = None;
         self.details_image_dims_state =
             if self.details_any_lazy_columns_enabled() || self.whole_listing_meta_scan_wanted() {
@@ -78755,11 +78780,25 @@ impl App {
         failed: usize,
         listing_meta_scan: Option<ListingMetaScanProof>,
     ) {
-        let completed = self.complete_listing_meta_scan(listing_meta_scan);
+        self.finish_details_lazy_session_for_identity(
+            failed,
+            listing_meta_scan,
+            self.current_page_count_identity(),
+        );
+    }
+
+    fn finish_details_lazy_session_for_identity(
+        &mut self,
+        failed: usize,
+        listing_meta_scan: Option<ListingMetaScanProof>,
+        identity: PageCountIdentity,
+    ) {
+        let completed = self.complete_listing_meta_scan_for_identity(listing_meta_scan, identity);
         self.details_image_dims_state = LazyColumnState::Ready { failed };
         self.prune_details_lazy_meta_cache();
         if (completed.ai && self.facet_ai_filter_active())
             || (completed.duration && self.settings.facet_filter.duration_preset.is_some())
+            || (completed.page_count && self.settings.facet_filter.page_count_preset.is_some())
         {
             self.rebuild_visible_indices();
         }
@@ -78858,9 +78897,16 @@ impl App {
                 crate::perf::stall::PollPart::DetailsMeta,
             );
         }
+        let page_count_options = folder_scan::image_folder_page_count_options(&self.settings);
+        let page_count_identity = PageCountIdentity {
+            fingerprint: page_count_options.fingerprint,
+            pool_revision: page_count_options.pool_revision,
+            pdf_configuration_revision: self.pdf_passwords.configuration_revision(),
+        };
+        self.refresh_page_count_proof_identity(page_count_identity);
         let unproven = self.unproven_listing_meta_requirements();
         if self.details_meta_pending.as_ref().is_some_and(|pending| {
-            pending.pool_revision != crate::susie_loader::pool_revision()
+            pending.page_count_identity != page_count_identity
                 || pending
                     .listing_meta_scan
                     .is_some_and(|scan| !scan.matches(self))
@@ -78924,14 +78970,17 @@ impl App {
                 crate::perf::stall::PollPart::DetailsMeta,
             );
             self.details_lazy_visible_revision = self.details_lazy_visible_revision.wrapping_add(1);
-            self.start_details_meta_load_for_scope(ctx, DetailsMetaScanScope::VisibleStage);
+            self.start_details_meta_load_for_scope_with_options(
+                ctx,
+                DetailsMetaScanScope::VisibleStage,
+                page_count_options.clone(),
+            );
         }
 
         // 大きく scroll して可視近傍が移ったら、全件 plan / worker を作り直さず、現在の
         // 可視 target だけを priority queue へ差し込む。idle gate は従来どおり共有する。
         if self.details_meta_pending.is_some() {
-            let page_count_fingerprint =
-                crate::app::folder_scan::image_page_recognition_fingerprint(&self.settings);
+            let page_count_fingerprint = page_count_identity.fingerprint;
             let current_visible_order: Vec<usize> = self
                 .details_meta_visible_order()
                 .into_iter()
@@ -79067,7 +79116,7 @@ impl App {
             }
         }
 
-        self.advance_details_meta_target_plan(ctx);
+        self.advance_details_meta_target_plan(ctx, page_count_identity);
 
         let mut disconnected = false;
         loop {
@@ -79092,18 +79141,8 @@ impl App {
             let Some(event) = event else {
                 break;
             };
-            // A replacement can happen after this poll began or after the worker sent an
-            // Item. Drop the receiver together with the session; never publish its proof.
-            if self.details_meta_pending.as_ref().is_some_and(|pending| {
-                pending.pool_revision != crate::susie_loader::pool_revision()
-            }) {
-                if let Some(pending) = self.details_meta_pending.take() {
-                    pending.cancel.store(true, Ordering::Relaxed);
-                }
-                self.details_image_dims_state = LazyColumnState::NotRequested;
-                ctx.request_repaint();
-                break;
-            }
+            // This poll uses one recognition snapshot. A concurrent pool change
+            // retires this session on the next poll (or the worker's Stale event).
             match event {
                 DetailsMetaEvent::Stale { generation } if generation == self.items_generation => {
                     if let Some(pending) = self.details_meta_pending.take() {
@@ -79153,7 +79192,11 @@ impl App {
                                 failed,
                             };
                         } else {
-                            self.finish_details_lazy_session(failed, listing_meta_scan);
+                            self.finish_details_lazy_session_for_identity(
+                                failed,
+                                listing_meta_scan,
+                                page_count_identity,
+                            );
                         }
                     } else {
                         self.details_image_dims_state = LazyColumnState::NotRequested;
@@ -79177,7 +79220,11 @@ impl App {
                 &mut details_perf_section,
                 crate::perf::stall::PollPart::DetailsMeta,
             );
-            self.start_details_meta_load(ctx);
+            self.start_details_meta_load_for_scope_with_options(
+                ctx,
+                DetailsMetaScanScope::AllRequirements,
+                page_count_options,
+            );
         }
     }
 
@@ -79719,6 +79766,16 @@ impl App {
         ctx: &egui::Context,
         scan_scope: DetailsMetaScanScope,
     ) {
+        let options = folder_scan::image_folder_page_count_options(&self.settings);
+        self.start_details_meta_load_for_scope_with_options(ctx, scan_scope, options);
+    }
+
+    fn start_details_meta_load_for_scope_with_options(
+        &mut self,
+        ctx: &egui::Context,
+        scan_scope: DetailsMetaScanScope,
+        options: folder_scan::ImageFolderPageCountOptions,
+    ) {
         if self.details_meta_pending.is_some() {
             return;
         }
@@ -79735,9 +79792,6 @@ impl App {
         let generation = self.items_generation;
         let ai_facet_load = self.ai_model_facet_should_load();
         let whole_listing_load = self.whole_listing_meta_scan_wanted();
-        let listing_meta_scan = (scan_scope == DetailsMetaScanScope::AllRequirements
-            && whole_listing_load)
-            .then(|| self.listing_meta_scan_snapshot());
         let selection_info_only = self.selection_info_only_lazy_load();
         let load_all_page_counts = self.settings.grid_view_mode
             == crate::settings::GridViewMode::Details
@@ -79753,15 +79807,11 @@ impl App {
             && !self.settings.details_show_video_codec;
         // ページ認識規則・フォルダ用拡張子列・暗号化PDF資格情報はジョブ単位で1回だけ
         // snapshot 化する。target ごとの Vec clone / UI thread DPAPI 復号を避ける。
-        let image_folder_options =
-            crate::app::folder_scan::image_folder_page_count_options(&self.settings);
-        let page_count_config = DetailsPageCountConfig {
-            fingerprint: image_folder_options.fingerprint,
-            pool_revision: image_folder_options.pool_revision,
-            image_folder_options: Some(image_folder_options),
-            pdf_passwords: self.pdf_passwords.clone(),
-        };
-        let pool_revision = page_count_config.pool_revision;
+        let page_count_config = DetailsPageCountConfig::from_snapshot(options, &self.pdf_passwords);
+        let page_count_identity = page_count_config.identity();
+        let listing_meta_scan = (scan_scope == DetailsMetaScanScope::AllRequirements
+            && whole_listing_load)
+            .then(|| self.listing_meta_scan_snapshot_for_identity(page_count_identity));
         let (order, visible_near) = if listing_meta_scan.is_some() {
             (
                 DetailsMetaScanOrder::WholeListing {
@@ -79807,7 +79857,7 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         self.details_meta_pending = Some(DetailsMetaPending {
             scan_scope,
-            pool_revision,
+            page_count_identity,
             listing_meta_scan,
             visible_revision: self.details_lazy_visible_revision,
             selection_target_key: self.selection_info_lazy_target_key(),
@@ -79832,12 +79882,16 @@ impl App {
                 scan_started_at: crate::perf::is_enabled().then(std::time::Instant::now),
             }),
         });
-        self.advance_details_meta_target_plan(ctx);
+        self.advance_details_meta_target_plan(ctx, page_count_identity);
     }
 
     /// 全件対象の遅延列でも target 構築を 1 frame の予算内で進める。
     /// Explicit は selection / 可視 page-count の小集合なので従来どおり同一 frame で完了する。
-    fn advance_details_meta_target_plan(&mut self, ctx: &egui::Context) {
+    fn advance_details_meta_target_plan(
+        &mut self,
+        ctx: &egui::Context,
+        current_identity: PageCountIdentity,
+    ) {
         let Some(pending) = self.details_meta_pending.take() else {
             return;
         };
@@ -79847,7 +79901,7 @@ impl App {
         }
         let DetailsMetaPending {
             scan_scope,
-            pool_revision,
+            page_count_identity,
             listing_meta_scan,
             visible_revision,
             selection_target_key,
@@ -79858,8 +79912,7 @@ impl App {
         let DetailsMetaPendingPhase::Planning(mut plan) = phase else {
             unreachable!();
         };
-        let page_count_fingerprint =
-            crate::app::folder_scan::image_page_recognition_fingerprint(&self.settings);
+        let page_count_fingerprint = page_count_identity.fingerprint;
         let requirements = listing_meta_scan.map_or_else(
             || self.listing_meta_requirements(),
             |scan| scan.requirements.union(self.listing_meta_requirements()),
@@ -79871,7 +79924,7 @@ impl App {
                 if order_revision != self.details_order_revision
         );
         if plan.generation != self.items_generation
-            || pool_revision != crate::susie_loader::pool_revision()
+            || page_count_identity != current_identity
             || visible_revision != self.details_lazy_visible_revision
             || order_stale
         {
@@ -80042,7 +80095,7 @@ impl App {
             };
             self.details_meta_pending = Some(DetailsMetaPending {
                 scan_scope,
-                pool_revision,
+                page_count_identity,
                 listing_meta_scan,
                 visible_revision,
                 selection_target_key,
@@ -80057,7 +80110,7 @@ impl App {
         self.launch_details_meta_worker(
             ctx,
             scan_scope,
-            pool_revision,
+            page_count_identity,
             listing_meta_scan,
             visible_revision,
             selection_target_key,
@@ -80070,29 +80123,26 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         scan_scope: DetailsMetaScanScope,
-        pool_revision: u64,
+        page_count_identity: PageCountIdentity,
         listing_meta_scan: Option<ListingMetaScanProof>,
         visible_revision: u64,
         selection_target_key: Option<String>,
         cancel: Arc<AtomicBool>,
         plan: DetailsMetaTargetPlan,
     ) {
-        if pool_revision != crate::susie_loader::pool_revision() {
-            cancel.store(true, Ordering::Relaxed);
-            self.details_image_dims_state = LazyColumnState::NotRequested;
-            ctx.request_repaint();
-            return;
-        }
         let target_count = plan.visible_targets.len() + plan.background_targets.len();
         if plan.total == 0 || target_count == 0 {
-            self.finish_details_lazy_session(plan.cached_failed, listing_meta_scan);
+            self.finish_details_lazy_session_for_identity(
+                plan.cached_failed,
+                listing_meta_scan,
+                page_count_identity,
+            );
             return;
         }
 
         // target plan 中に scroll した場合も、起動時点の可視範囲を worker の先頭へ差し込む。
         // 元の background target は idx bitmap で重複排除され、全件走査 cursor は巻き戻さない。
-        let page_count_fingerprint =
-            crate::app::folder_scan::image_page_recognition_fingerprint(&self.settings);
+        let page_count_fingerprint = page_count_identity.fingerprint;
         let current_visible_order: Vec<usize> = self
             .details_meta_visible_order()
             .into_iter()
@@ -80256,7 +80306,7 @@ impl App {
 
         self.details_meta_pending = Some(DetailsMetaPending {
             scan_scope,
-            pool_revision,
+            page_count_identity,
             listing_meta_scan,
             visible_revision,
             selection_target_key,
@@ -81892,6 +81942,18 @@ impl App {
                 .duration_preset
                 .filter(|preset| preset.is_effective())
             && !self.duration_matches_preset(idx, preset)
+        {
+            return false;
+        }
+
+        if ignore != Some(FacetField::PageCount)
+            && self.page_count_facet_ready()
+            && let Some(preset) = self
+                .settings
+                .facet_filter
+                .page_count_preset
+                .filter(|preset| preset.is_effective())
+            && !self.page_count_matches_preset(idx, preset)
         {
             return false;
         }

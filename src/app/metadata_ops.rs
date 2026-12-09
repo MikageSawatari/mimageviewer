@@ -118,6 +118,7 @@ pub(crate) enum FacetField {
     Date,
     Size,
     Duration,
+    PageCount,
     Edits,
 }
 

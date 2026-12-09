@@ -370,6 +370,12 @@ impl App {
         if let Some(preset) = facet.duration_preset.filter(|preset| preset.is_effective()) {
             ignored_conditions.push(format!("長さ: {}", preset.label()));
         }
+        if let Some(preset) = facet
+            .page_count_preset
+            .filter(|preset| preset.is_effective())
+        {
+            ignored_conditions.push(format!("ページ数: {}", preset.label()));
+        }
         if !facet.ai_models.is_empty() {
             ignored_conditions.push(format!(
                 "AIモデル: {}",
@@ -1058,6 +1064,49 @@ fn normalize_smart_folder_definition_text(definition: &mut crate::settings::Smar
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_facet_1036_smart_folder_reports_only_effective_ignored_page_counts() {
+        use crate::settings::FacetPageCountPreset;
+
+        let mut app = crate::app::setup_app_for_test();
+        let definition = SmartFolderDefinition::new("ページ数の確認");
+        let id = definition.id;
+        app.settings.smart_folders.push(definition);
+        app.items_are_subfolder_expansion_view = true;
+        app.subfolder_expansion_roots = vec![PathBuf::from(r"C:\page_facet_1036")];
+        for (preset, expected) in [
+            (
+                FacetPageCountPreset::Pages21To50,
+                Some("ページ数: 21〜50ページ"),
+            ),
+            (
+                FacetPageCountPreset::Range {
+                    min: Some(21),
+                    max: Some(100),
+                },
+                Some("ページ数: 21〜100ページ"),
+            ),
+            (
+                FacetPageCountPreset::Range {
+                    min: None,
+                    max: None,
+                },
+                None,
+            ),
+        ] {
+            app.settings.facet_filter.page_count_preset = Some(preset);
+            app.begin_add_current_smart_folder_rule(id);
+            let draft = app.smart_folder_rule_draft.as_ref().expect("rule draft");
+            let page_conditions: Vec<_> = draft
+                .ignored_conditions
+                .iter()
+                .filter(|condition| condition.starts_with("ページ数:"))
+                .map(String::as_str)
+                .collect();
+            assert_eq!(page_conditions, expected.into_iter().collect::<Vec<_>>());
+        }
+    }
 
     #[test]
     fn rule_summary_distinguishes_recursive_video_rule() {
