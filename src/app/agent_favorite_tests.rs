@@ -153,7 +153,7 @@ fn agent_favorite_add_defaults_and_trimmed_names_persist_and_explain_manual_remo
         assert!(notice.contains(&result.path));
         assert!(notice.contains(message));
         assert!(app.pref_state.is_none());
-        assert!(!app.show_fav_add_dialog);
+        assert!(!app.fav_add_dialog.is_open());
     }
 }
 
@@ -405,7 +405,7 @@ fn agent_favorite_permission_startup_modal_and_hidden_draft_refuse_before_mutati
                 ErrorCode::Busy
             }
             "fav-add" => {
-                app.show_fav_add_dialog = true;
+                app.fav_add_dialog.open();
                 ErrorCode::Busy
             }
             "fav-edit" => {
@@ -468,7 +468,7 @@ fn agent_favorite_queued_write_rechecks_live_admission_without_opening_or_activa
             "permission" => app.settings.agent_allow_settings = false,
             "level" => app.settings.agent_level = AgentLevel::Disabled,
             "startup" => app.initialized = false,
-            "modal" => app.show_fav_add_dialog = true,
+            "modal" => app.fav_add_dialog.open(),
             "remote" => acquire_remote(&session),
             "allowed" => {}
             _ => unreachable!(),

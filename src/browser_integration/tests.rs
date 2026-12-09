@@ -903,11 +903,11 @@ mod gpu_tests {
                 );
                 backend.update_logic_only(&mut app.app, close_input());
                 assert!(backend.should_close());
-                eframe::App::on_exit(&mut app.app, None);
+                eframe::App::on_exit(&mut app.app);
             } else {
                 assert_eq!(app.browser_integration.close, None);
                 // Final exit must return while the read-only worker is held.
-                eframe::App::on_exit(&mut app.app, None);
+                eframe::App::on_exit(&mut app.app);
                 proceed_tx.send(()).unwrap();
             }
             completed_rx
@@ -1164,7 +1164,7 @@ mod gpu_tests {
             assert_eq!(saved_selection(), target);
             backend.update_logic_only(&mut app.app, close_input());
             assert!(backend.should_close());
-            eframe::App::on_exit(&mut app.app, None);
+            eframe::App::on_exit(&mut app.app);
             assert_eq!(
                 saved_selection(),
                 target,
@@ -1201,7 +1201,7 @@ mod gpu_tests {
         );
         await_worker(&mut app.browser_integration);
         assert!(!app.settings.browser_integration_enabled);
-        eframe::App::on_exit(&mut app.app, None);
+        eframe::App::on_exit(&mut app.app);
         assert_eq!(saved_selection(), target);
         assert!(
             fake.persisted.lock().unwrap().is_empty(),

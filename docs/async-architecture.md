@@ -62,15 +62,18 @@ guard が active と待ち行列を空にして Condvar と受付時の waker �
 
 ## 大量の AI タグの検索（§1.1022、実装済み・runner 検証待ち）
 
-`App::tag_view_search_service` が最初の検索時に `TagViewSearchService` を起動し、
-タグビューを閉じても App 終了または import の静止まで保持する。service は `Mutex<Option<Request>> + Condvar`
+`App::tag_view_search_service` の `TagViewSearchOwner` が最初の検索時に `TagViewSearchService` を起動し、
+タグビューを閉じても App 終了または import の静止まで保持する (§1.1034 段 C)。持ち主は
+`current = None | Running { service } | Failed(String)` と、import のために終了を頼んだ service の
+`retired` を持つ。終了処理を除く各操作の先頭で現役 service の終了を観測し、異常終了なら `Failed` を保持する。
+service は `Mutex<Option<Request>> + Condvar`
 の差し替え可能な要求枠と単一 worker を所有する。実行中は最大1件、未処理は最大1件で、
 未処理の置換時には古い送信側をその場で破棄する。App は前の pending を従来どおり取り消す。
 §1.1032 のタグ欄の通常編集では、新しい要求を送る前に pending を取り消し受信口を捨てる。
 共通の入力待ち予約はUI側だけが所有し、workerの要求枠・索引・取消規約は変えない。
 閲覧中の編集は予約も退役もしない。実装と検証の記録は [入力方針 §11](search-consistency-1032-1033-plan.md#11-タグビューの入力待ちの実装記録-2026-12-09)。
-起動失敗は保持し、submit 失敗・現役 receiver の切断はログと `reject_message` で通知する。
-自動再起動・再試行はしない。
+起動失敗・submit 失敗・現役 receiver の切断は `Failed` とし、ログと `reject_message` で通知する。
+`execute_tag_view` は `None` のときだけ作成し、`Failed` を自動再起動・再試行しない。
 
 worker は同じ data dir の `TagsDb::open_at` 接続1本と `AutoTagIndexCache` を持つ。
 明示読み取り transaction 内で main の実表を読んで snapshot を固定し、
@@ -84,14 +87,16 @@ data dir 変更時には接続を閉じ、索引を無条件に捨てる。data_
 
 索引の組み立ては4096行ごとに service 終了だけを確認し、後続入力で作り直し続けることを防ぐ。
 照合・両層の合成・分類・sidecar 探索・結果準備は要求取消と service 終了を確認し、取消結果を送らない。
-App の Drop は pending を取消し、service 終了を通知する。本番 UI は join しない。
-テストのみ `shutdown_and_join` で接続解放を待ち、`AppTestEnv` の保存先 override と一時領域をその後で破棄する。
+App の Drop は pending を取消し、持ち主の `shutdown_all` で現役と `retired` の全 service に終了を通知する。
+本番 UI は join しない。テストのみ全 worker の接続解放を待ち、`AppTestEnv` の保存先 override と
+一時領域をその後で破棄する。panic を注入する試験は、失敗を観測して手放す worker の完了も fixture で待つ。
 worker の異常終了でも終了印と未処理 sender の破棄を行い、以後の submit を拒否する。
-メタ情報インポートは `quiesce_metadata_transfer_context_writers(true)` で現役 pending を取り消し、
-tag writer の解放要求より前に検索 service を終了させる。`is_finished()` でスレッド終了まで busy を返し、
-接続が閉じた後で service を `None` にする。UI の join・待機や期限・再試行は追加しない。
-readers の resume では検索 service を触らず、次の検索が service と索引を作り直す。
-`execute_tag_view` は終了要求済み・終了済みの service も join せず差し替えるため、import の待機取消後も次の検索で新規起動する。古い worker は自律終了して接続を閉じる。
+メタ情報インポートは `quiesce_metadata_transfer_context_writers(true)` の `retire_for_import` で
+最初に異常終了を観測し、現役 pending を取り消して service に終了を頼み、`retired` へ移して `current` を
+`None` にする。tag writer の解放要求より前に `retired` 全件の `is_finished()` を確認し、残っていれば
+busy を返す。UI の join・待機や期限・再試行は追加しない。
+readers の resume では検索 service を触らず、その後の検索は `None` の場合だけ service と索引を作り直す。
+import の待機取消後に新規検索を始めても古い worker は `retired` に残り、次の import もその終了を待つ。
 import 中の自動再検索で接続が開くまれな場合は、既存の接続保持エラーで import が止まる扱いとする。
 設計・計測方法と未実施の検証は [正本 §3・§4・§6](ai-tag-search-scaling-1022-plan.md) を参照。
 
@@ -1449,6 +1454,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | 自動タグの表示 (§1.946 AT1b) | `App::auto_tag_display` → `AutoTagDisplayCache`、要求／結果channel | App共通lazy worker1本、最大512件 | DB・画像署名・表紙・回転はworkerで読む。元の本のキーと比較用の表紙を区別し、epoch・項目の要求世代・表示設定版を照合し、Changed通知のキーだけを失効する。別項目の保存では読み取りを捨てない。読み取り中の回転も対象キーで失効する。clearは説明文と同じ入口、STORESとChangedも接続。終了時はchannelを閉じ、UIはjoinしない |
 | 自動タグの編集 (§1.946 AT1b) | 既存 `tag_write_worker` のFIFO | 手のタグと同じwriter1本 | HideAuto・RestoreAuto・RemoveAutoRangeはAUTO_TAG_WRITESだけを進め、自動専用channelで変更キーと消去終端を返す。CopyAutoToManualは要求時に手のタグ受付・Undo登録を済ませ、実行時に自動の行とhiddenを再確認しDeltaへ渡す。自動専用結果を手のcache・サイドカー・Undo・件数集計へ流さない。改名は両方の結果を回収するまで待つ |
 | AI 説明文の表示 (V1-4a / V1-4b) | bundle外の `App::caption_display` → 説明文専用worker、要求／結果channel | App全体でlazy起動の1本、cache最大512件 | 物理画像・本の表示開始時にread-only SELECTと署名／表紙の解決を送り、root pollで `epoch`／`gen` が一致する結果だけ採用する。再入場の読み直し中は以前の値を表示し、同じ表示中は送り直さない。workerは完了時にrepaintを要求し、終了はchannelを閉じるだけでUIはjoinしない。詳細は下の §3.2.4 |
+| 自動タグの一覧の表 (§1.946 AT1d、§1.1038) | `MainAutoTagListing` → `AutoTagListing`、要求／結果channel | Main 所有の lazy worker 1 本 | 一覧のキーを UI で 1 フレーム最大 2,048 件ずつ準備し、不変 `Arc` で渡す。DB の一括読みは worker 上。世代・件数・表示設定版と要求番号が一致した結果だけを採用する。同じ stamp の読み込み中は受信口を保ち、書き込み通知を既存の `Refresh::Queued` にため、採用を先に poll してから期限／32 件の条件で後続 1 回を要求する。読み込み中は時計の repaint を予約せず、worker が成功・失敗とも Main を起こす。stamp 変更は置換し、表示設定版の変更は既存の一覧再ロードへ戻す。採用は色候補の再照合だけを予約し、適用済み signature と確認を保つ。表の交換 (旧表の破棄を含む) と公開の行数・時間を perf へ記録する。終了時は channel を閉じ、UI は join しない。詳細は [設計・実装記録](auto-tag-listing-refresh-1038-plan.md) |
 | 自動タグの入力補完 (§1.946 AT1c) | `auto_tag_suggestions.rs` → 専用worker、要求／結果channel | App共通lazy worker1本 | 入力と表示設定版をキーに、不変の辞書contextで英語・日本語を照合する。キューの古い入力は読み始める前にまとめ、失効・入力変更・版変更では受信口を捨てる。同じ版の作成・外す・戻す・消去・取り込みも既存の候補失効経路を通る。到着前は手の候補だけ表示。UIのDB読み取りを増やさず、終了時はchannelを閉じる |
 | ローカル AI 説明文の推論 | 別 exe `mimageviewer-vlm.exe --serve` + `ai::vlm_worker::VlmWorkerClient` + stdin writer / stdout reader / stderr logger | client ごとに子 1 本、要求は直列 1 件 | EPUB と共通の `job_process` が suspended 起動 → kill-on-close Job 割当 → resume を行い、HANDLE_LIST でその子の標準入出力だけを継承する。16MiB 上限の u32 LE 枠に JSON 長・JSON・RGB8 を格納する。ジョブスレッドだけが呼び、hello 30秒・load 120秒・初回caption 120秒・以降60秒で待つ。image_failure は続行、fatal/不正枠/切断/期限超過は Job を kill して client を退役し、再起動しない。通常の中止は現在の1件の完了後に shutdown、アプリ終了は共有 kill handle で即停止。UI で join しない。GPU の判定は --list-devices を必要時に worker スレッドで1回実行し、最大の専用 VRAM のアダプター・LUID・総量・Vulkan 対応を起動中だけ保持する。詳細は [計画 §21](local-vlm-caption-plan.md#213-v1-1-の設計) |
 | HTML 画像の取得・選択保存 | `std::thread` (`clipboard-fetch-0`〜`3`) + bounded result channel、session 最終解放後の短命 `clipboard-fetch-cleanup` | App 所有サービスごとに固定 4 worker | 起動時の一時ルート清掃、ページ区分と session 固有 Agent の準備、上限付き取得・ヘッダ寸法検査・原本ハッシュ・縮小画像準備、選択済み原本の背景保存を共通 queue で処理する。ダイアログごとに原本予算 2 GiB、画像ごとに実読取 64 MiB。保存 worker は自動 intent だけ月別保存先の背景解決を待ち、手動 intent は現在の実フォルダ直下へ保存する。最後の fetch / save owner 解放後に一時フォルダを背景削除する |

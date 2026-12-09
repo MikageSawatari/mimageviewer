@@ -22,8 +22,9 @@ use crate::keymap::{KeyAction, Keymap, MenuCommandId, TopMenuId, resolve_menu_la
 use crate::settings::{
     DetailsColumnId, DetailsColumnWidth, DetailsRowStyle, DetailsSelectionBarMode,
     DetailsSizeDisplayMode, DetailsSortKey, FacetCalendarDate, FacetDatePreset,
-    FacetDurationPreset, FacetEditFlag, FacetItemKind, FacetSizePreset, FacetSizeUnit,
-    FacetSizeValue, FacetTagMode, FacetTagSort, GridClickSelectionMode, GridViewMode,
+    FacetDurationPreset, FacetEditFlag, FacetItemKind, FacetPageCountPreset, FacetSizePreset,
+    FacetSizeUnit, FacetSizeValue, FacetTagMode, FacetTagSort, GridClickSelectionMode,
+    GridViewMode,
 };
 use crate::tag_view::{TagViewMenuChoice, tag_view_menu_sections};
 
@@ -2129,6 +2130,72 @@ fn facet_duration_chip_label(preset: FacetDurationPreset) -> String {
     format!("長さ:{}", preset.label())
 }
 
+fn facet_page_count_menu_label(preset: Option<FacetPageCountPreset>) -> String {
+    facet_menu_label(
+        crate::settings::ToolbarFacetFilterItem::PageCount.label(),
+        usize::from(preset.is_some()),
+    )
+}
+
+fn facet_page_count_chip_label(preset: FacetPageCountPreset) -> String {
+    format!("ページ数:{}", preset.label())
+}
+
+/// Stateless page-count facet bar sample sharing the production labels and widgets.
+#[doc(hidden)]
+pub fn draw_page_count_facet_bar_snapshot_fixture(ui: &mut egui::Ui) -> (egui::Rect, egui::Rect) {
+    use crate::settings::{SortOrder, ToolbarFacetFilterItem as FI};
+
+    let preset = FacetPageCountPreset::Range {
+        min: Some(21),
+        max: Some(100),
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("絞り込み:").small());
+        for item in [
+            FI::Kind,
+            FI::Ext,
+            FI::Rating,
+            FI::Date,
+            FI::Size,
+            FI::Duration,
+        ] {
+            let _ = egui::containers::menu::MenuButton::new(facet_menu_label(item.label(), 0))
+                .config(sticky_facet_menu_config())
+                .ui(ui, |ui| {
+                    ui.label("すべて");
+                });
+        }
+        let (page_count, _) =
+            egui::containers::menu::MenuButton::new(facet_page_count_menu_label(Some(preset)))
+                .config(sticky_facet_menu_config())
+                .ui(ui, |ui| {
+                    ui.label(preset.label());
+                });
+        ui.separator();
+        facet_chip(ui, facet_page_count_chip_label(preset));
+        let _ = ui.small_button("全解除");
+        ui.label(filtered_count_label(120, 25));
+        let selected = SortOrder::PageCountAsc.short_label();
+        let sort = facet_sort_slot(ui, selected, false, |ui| {
+            let label = ui.label("ソート:");
+            let combo = grid_sort_combo(
+                ui,
+                true,
+                selected.to_owned(),
+                "page_facet_1036_bar_snapshot_sort",
+                300.0,
+                |ui| {
+                    let _ = ui.selectable_label(true, selected);
+                },
+            );
+            label.rect.union(combo.response.rect)
+        });
+        (page_count.rect, sort)
+    })
+    .inner
+}
+
 /// Stateless duration-facet bar sample using the production labels, menu widgets,
 /// active chip, count text and right-aligned sort slot. Returns the duration and sort bounds.
 #[doc(hidden)]
@@ -2340,24 +2407,35 @@ fn draw_facet_duration_value_row(
     value: &mut Option<u32>,
     default: u32,
 ) -> bool {
+    draw_facet_integer_value_row(ui, label, "分", relation, value, default)
+}
+
+fn draw_facet_integer_value_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    unit: &str,
+    relation: &str,
+    value: &mut Option<u32>,
+    default: u32,
+) -> bool {
     let before = *value;
     let mut enabled = value.is_some();
-    let mut minutes = value.unwrap_or(default);
+    let mut current = value.unwrap_or(default);
     ui.horizontal(|ui| {
         let label_response = ui.checkbox(&mut enabled, label);
         ui.add_enabled_ui(enabled, |ui| {
             let response = ui
                 .add(
-                    egui::DragValue::new(&mut minutes)
+                    egui::DragValue::new(&mut current)
                         .range(0..=u32::MAX)
                         .speed(1),
                 )
                 .labelled_by(label_response.id);
             crate::ime_focus::track_drag_value_focus(&response);
-            ui.label(format!("分 {relation}"));
+            ui.label(format!("{unit} {relation}"));
         });
     });
-    *value = enabled.then_some(minutes);
+    *value = enabled.then_some(current);
     *value != before
 }
 
@@ -10465,6 +10543,109 @@ mod fixed_sort_control_tests {
     }
 
     #[test]
+    fn page_facet_1036_menu_stops_and_resumes_the_metadata_owner() {
+        let mut app = crate::app::setup_app_for_test();
+        app.page_count_facet_requested = true;
+        app.details_image_dims_state = LazyColumnState::Loading { done: 0, total: 1 };
+        let app = Rc::new(RefCell::new(app));
+        let render_app = Rc::clone(&app);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui(move |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    render_app.borrow_mut().draw_facet_page_count_menu(ui);
+                });
+            });
+        harness.run();
+        harness.get_by_label("ページ数").click();
+        harness.run_steps(3);
+        harness.get_by_label("停止").click();
+        harness.run_steps(3);
+        assert_eq!(
+            app.borrow().details_image_dims_state,
+            LazyColumnState::Cancelled
+        );
+        assert!(
+            harness
+                .get_by_label("ページ数の読み込みを停止中")
+                .rect()
+                .is_positive()
+        );
+        harness.get_by_label("再開").click();
+        harness.run_steps(3);
+        assert_eq!(
+            app.borrow().details_image_dims_state,
+            LazyColumnState::NotRequested
+        );
+    }
+
+    #[test]
+    fn page_facet_1036_menu_selects_presets_and_inclusive_range() {
+        let mut app = crate::app::setup_app_for_test();
+        app.items_are_drive_list = true;
+        let app = Rc::new(RefCell::new(app));
+        let render_app = Rc::clone(&app);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(600.0, 500.0))
+            .build_ui(move |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    render_app.borrow_mut().draw_facet_page_count_menu(ui);
+                });
+            });
+        harness.run();
+        harness.get_by_label("ページ数").click();
+        harness.run();
+        assert!(app.borrow().page_count_facet_requested);
+        harness.get_by_label("11〜20ページ (0)").click();
+        harness.run();
+        assert_eq!(
+            app.borrow().settings.facet_filter.page_count_preset,
+            Some(FacetPageCountPreset::Pages11To20)
+        );
+        harness.get_by_label("ページ数 (1)").click();
+        harness.run();
+        harness.get_by_label("範囲指定").click();
+        harness.run();
+        assert_eq!(
+            app.borrow().settings.facet_filter.page_count_preset,
+            Some(FacetPageCountPreset::Range {
+                min: None,
+                max: None
+            })
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "下限")
+            .click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "上限")
+            .click();
+        harness.run();
+        let preset = app
+            .borrow()
+            .settings
+            .facet_filter
+            .page_count_preset
+            .unwrap();
+        assert_eq!(
+            preset,
+            FacetPageCountPreset::Range {
+                min: Some(1),
+                max: Some(100)
+            }
+        );
+        assert!(preset.matches_pages(100));
+        assert!(!preset.matches_pages(101));
+        assert!(harness.get_by_label("ページ 以上").rect().is_positive());
+        assert!(harness.get_by_label("ページ 以下").rect().is_positive());
+        harness.get_by_label("すべて").click();
+        harness.run();
+        assert_eq!(app.borrow().settings.facet_filter.page_count_preset, None);
+    }
+
+    #[test]
     fn collection_sort_dropdown_disables_rating_without_writing_collection() {
         use crate::collection_store::CollectionStoreRuntime;
         use crate::settings::{SortOrder, ToolbarSectionDisplay};
@@ -11089,7 +11270,7 @@ impl App {
                                                     .as_ref()
                                                     .map(|p| p.to_string_lossy().to_string())
                                                     .unwrap_or_default();
-                                                self.show_open_folder_dialog = true;
+                                                self.open_folder_dialog.open();
                                                 ui.close();
                                             }
                                         }
@@ -11119,8 +11300,7 @@ impl App {
                                             let response = ui.add_enabled(availability.is_ok(), egui::Button::new(&local_search_menu_label));
                                             let response = if let Err(reason) = availability { response.on_disabled_hover_text(reason) } else { response };
                                             if response.clicked() {
-                                                // 相互排他は open_local_metadata_search 内で (Ctrl+S/Ctrl+G を閉じる)
-                                                self.open_local_metadata_search();
+                                                self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Local);
                                                 ui.close();
                                             }
                                         }
@@ -11178,7 +11358,7 @@ impl App {
                                         MenuCommandId::GlobalEverythingSearch => {
                                             let label = self.keymap.menu_command_label(MenuCommandId::GlobalEverythingSearch);
                                             if crate::global_search_ui::everything_search_menu_button(ui, &label, self.everything_search_entry_availability()).clicked() {
-                                                self.open_everything_search();
+                                                self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Everything);
                                                 ui.close();
                                             }
                                         }
@@ -11232,7 +11412,7 @@ impl App {
                                                     self.fav_add_name_input = default_name;
                                                     self.fav_add_target = Some(folder);
                                                     self.fav_add_error = None;
-                                                    self.show_fav_add_dialog = true;
+                                                    self.fav_add_dialog.open();
                                                 }
                                                 ui.close();
                                             }
@@ -11245,21 +11425,20 @@ impl App {
                                         }
                                         MenuCommandId::FavoritesFavSearch => {
                                             if ui.button(&fav_search_menu_label).clicked() {
-                                                self.open_favsearch();
+                                                self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Container);
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::FavoritesMetadataSearch => {
                                             if ui.button(&metadata_search_menu_label).clicked() {
-                                                // 相互排他は toggle_global_search 内で
-                                                self.toggle_global_search();
+                                                self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Metadata);
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::GlobalEverythingSearch => {
                                             let label = self.keymap.menu_command_label(MenuCommandId::GlobalEverythingSearch);
                                             if crate::global_search_ui::everything_search_menu_button(ui, &label, self.everything_search_entry_availability()).clicked() {
-                                                self.open_everything_search();
+                                                self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Everything);
                                                 ui.close();
                                             }
                                         }
@@ -11790,7 +11969,7 @@ impl App {
                                             }
                                             MenuCommandId::TagsTagView => {
                                                 if ui.button(&tag_view_menu_label).clicked() {
-                                                    self.open_tag_view();
+                                                    self.open_tag_search_shortcut(ui.ctx());
                                                     ui.close();
                                                 }
                                             }
@@ -16551,6 +16730,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             non_place_facet_changed |= changed;
                             facet_changed |= changed;
                         }
+                        FI::PageCount => {
+                            let changed = self.draw_facet_page_count_menu(ui);
+                            non_place_facet_changed |= changed;
+                            facet_changed |= changed;
+                        }
                         FI::Edit => {
                             let changed = self.draw_facet_edit_menu(ui);
                             non_place_facet_changed |= changed;
@@ -17727,6 +17911,120 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         changed
     }
 
+    fn draw_facet_page_count_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let measured_id = ui.make_persistent_id("page_facet_1036_counts_measured");
+        let (menu_response, menu_inner) = egui::containers::menu::MenuButton::new(
+            facet_page_count_menu_label(self.settings.facet_filter.page_count_preset),
+        )
+        .config(sticky_facet_menu_config())
+        .ui(ui, |ui| {
+            prepare_facet_menu_popup(ui);
+            self.request_page_count_facet_load();
+            if !self.page_count_facet_ready() {
+                ui.ctx().request_repaint();
+                match self.details_image_dims_state {
+                    LazyColumnState::Cancelled => {
+                        ui.label("ページ数の読み込みを停止中");
+                        if ui.small_button("再開").clicked() {
+                            self.resume_details_meta_loading();
+                        }
+                    }
+                    LazyColumnState::Loading { .. } | LazyColumnState::Reconciling { .. } => {
+                        ui.label(
+                            self.lazy_metric_loading_text(crate::settings::LazyMetric::PageCount)
+                                .unwrap_or_else(|| "ページ数を読み込み中".to_string()),
+                        );
+                        if ui.small_button("停止").clicked() {
+                            self.cancel_details_meta_loading();
+                        }
+                    }
+                    _ => {
+                        ui.label("ページ数を読み込み準備中");
+                    }
+                }
+                return;
+            }
+            // Measure the first aggregation of each opening, including when a
+            // pending scan becomes ready while the menu remains open.
+            let first_counts = !ui
+                .ctx()
+                .data(|data| data.get_temp::<bool>(measured_id).unwrap_or(false));
+            let counts = if first_counts && crate::perf::is_enabled() {
+                let started = std::time::Instant::now();
+                let (counts, candidates) = self.facet_page_count_counts_with_candidates();
+                crate::perf::event(
+                    "facet",
+                    "page_count_counts",
+                    None,
+                    self.input_seq,
+                    &[
+                        ("candidates", serde_json::Value::from(candidates)),
+                        (
+                            "ms",
+                            serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
+                        ),
+                    ],
+                );
+                counts
+            } else {
+                self.facet_page_count_counts()
+            };
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(measured_id, true));
+            let current = self.settings.facet_filter.page_count_preset;
+            if ui.selectable_label(current.is_none(), "すべて").clicked() {
+                self.active_facet_filter_mut().page_count_preset = None;
+                changed = true;
+                ui.close();
+            }
+            ui.separator();
+            for (&preset, count) in FacetPageCountPreset::all().iter().zip(counts) {
+                if ui
+                    .selectable_label(
+                        current == Some(preset),
+                        format!("{} ({count})", preset.label()),
+                    )
+                    .clicked()
+                {
+                    self.active_facet_filter_mut().page_count_preset = Some(preset);
+                    changed = true;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            let range_selected = matches!(current, Some(FacetPageCountPreset::Range { .. }));
+            if ui.selectable_label(range_selected, "範囲指定").clicked() {
+                if !range_selected {
+                    self.active_facet_filter_mut().page_count_preset =
+                        Some(FacetPageCountPreset::Range {
+                            min: None,
+                            max: None,
+                        });
+                }
+                changed = true;
+            }
+            if let Some(FacetPageCountPreset::Range { mut min, mut max }) =
+                self.settings.facet_filter.page_count_preset
+            {
+                let mut range_changed =
+                    draw_facet_integer_value_row(ui, "下限", "ページ", "以上", &mut min, 1);
+                range_changed |=
+                    draw_facet_integer_value_row(ui, "上限", "ページ", "以下", &mut max, 100);
+                if range_changed {
+                    self.active_facet_filter_mut().page_count_preset =
+                        Some(FacetPageCountPreset::Range { min, max }.sanitized());
+                    changed = true;
+                }
+            }
+        });
+        if menu_inner.is_none() {
+            ui.ctx().data_mut(|data| data.remove::<bool>(measured_id));
+        }
+        suppress_menu_button_wheel_passthrough(ui.ctx(), &menu_response);
+        changed
+    }
+
     fn draw_facet_edit_menu(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
         let label = facet_menu_label("状態", self.settings.facet_filter.edits.len());
@@ -18247,6 +18545,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         }
         if let Some(preset) = filter.duration_preset {
             facet_chip(ui, facet_duration_chip_label(preset));
+        }
+        if let Some(preset) = filter.page_count_preset {
+            facet_chip(ui, facet_page_count_chip_label(preset));
         }
         if !filter.edits.is_empty() {
             let mut values = filter
@@ -19533,6 +19834,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                     ui, address_id, &history_entries,
                                                     crate::ui_history_field::HistoryFieldOptions {
                                                         visible: history,
+                                                        clear_input: false,
                                                         availability: Ok(()),
                                                         min_popup_width: Some((ctx.content_rect().width() * 0.72).clamp(560.0, 1100.0)),
                                                         monospace: true,
@@ -19554,6 +19856,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                 &history_entries,
                                                 crate::ui_history_field::HistoryFieldOptions {
                                                     visible: self.settings.show_address_bar_history_menu,
+                                                    clear_input: false,
                                                     availability: if search_active { Err("検索中は履歴メニューを使用できません") } else { Ok(()) },
                                                     min_popup_width: Some((ctx.content_rect().width() * 0.72).clamp(560.0, 1100.0)),
                                                     monospace: true,
@@ -19687,7 +19990,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             self.fav_add_name_input = default_name;
                             self.fav_add_target = Some(folder);
                             self.fav_add_error = None;
-                            self.show_fav_add_dialog = true;
+                            self.fav_add_dialog.open();
                         }
                     }
                     FavoriteButtonClick::Edit => {
@@ -19806,6 +20109,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.settings.search_input_history.entries(crate::ui_pinned_search::PinnedSearchKind::Local),
                     crate::ui_history_field::HistoryFieldOptions {
                         visible: self.settings.save_search_input_history,
+                        clear_input: true,
                         availability: history_availability,
                         focus_pending,
                         ..Default::default()
@@ -19840,12 +20144,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 self.search_has_focus = response.has_focus();
 
                 // Enter で検索実行 (IME 変換確定の Enter は除外)
-                if picked.is_some() || history_output.submit_requested || (response.lost_focus() && enter_pressed) {
+                if !history_output.clear_interacting && (picked.is_some() || history_output.submit_requested || (response.lost_focus() && enter_pressed)) {
                     self.submit_search_input(ctx, crate::ui_pinned_search::PinnedSearchKind::Local, response.id);
                 }
 
-                // × ボタン
-                if ui.small_button("×").hover_tip("検索を閉じる").clicked() {
+                if ui.small_button("閉じる").hover_tip("検索を閉じる").clicked() {
                     self.close_local_search(ctx);
                 }
 
@@ -19974,7 +20277,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             );
 
         let mut close_requested = false;
-        let mut query_changed = false;
+        let mut filter_changed = false;
         let mut submit_requested = false;
 
         let history_availability =
@@ -19999,6 +20302,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             .entries(crate::ui_pinned_search::PinnedSearchKind::Container),
                         crate::ui_history_field::HistoryFieldOptions {
                             visible: self.settings.save_search_input_history,
+                            clear_input: true,
                             availability: history_availability,
                             focus_pending,
                             ..Default::default()
@@ -20043,19 +20347,23 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
                     self.favsearch.has_focus = response.has_focus();
 
-                    // 入力が変わるたびに即座に検索を再実行 (小規模 DB 前提)
                     if response.changed() || menu_changed {
-                        query_changed = true;
+                        self.favsearch_input_edited(ctx);
                     }
                     // Enter で確定的に再実行 (IME 変換確定の Enter は除外)
-                    if picked.is_some()
-                        || history_output.submit_requested
-                        || (response.lost_focus() && enter_pressed)
+                    if !history_output.clear_interacting
+                        && (picked.is_some()
+                            || history_output.submit_requested
+                            || (response.lost_focus() && enter_pressed))
                     {
                         submit_requested = true;
                     }
 
-                    if ui.small_button("×").hover_tip("検索を閉じる").clicked() {
+                    if ui
+                        .small_button("閉じる")
+                        .hover_tip("検索を閉じる")
+                        .clicked()
+                    {
                         close_requested = true;
                     }
                 }
@@ -20090,7 +20398,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     if next != current {
                         self.favsearch.favorite_filter = next;
                         // ドロップダウン変更は即再実行。クエリが空なら execute_favsearch が早期 return する。
-                        query_changed = true;
+                        filter_changed = true;
                         // last_executed と現 query が一致していても再実行するよう last_executed を空に倒す。
                         self.favsearch.last_executed.clear();
                     }
@@ -20127,17 +20435,17 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     crate::ui_helpers::set_accessibility_label(&named_combo.response, "種別");
                     if next != current {
                         self.favsearch.kind_filter = next;
-                        query_changed = true;
+                        filter_changed = true;
                         self.favsearch.last_executed.clear();
                     }
                 }
 
                 if crate::ui_helpers::or_mode_checkbox(ui, &mut self.favsearch.or_mode) {
-                    query_changed = true;
+                    filter_changed = true;
                     self.favsearch.last_executed.clear();
                 }
 
-                if self.favsearch_pending.is_some() {
+                if self.favsearch_pending.is_some() || self.favsearch.input_quiet.is_some() {
                     ui.separator();
                     ui.label(
                         egui::RichText::new("検索中...")
@@ -20163,7 +20471,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if submit_requested {
             let kind = crate::ui_pinned_search::PinnedSearchKind::Container;
             self.submit_search_input(ctx, kind, kind.temporary_id());
-        } else if query_changed && self.favsearch.query != self.favsearch.last_executed {
+        } else if filter_changed {
             self.execute_favsearch();
         }
     }
@@ -20191,10 +20499,17 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             ui.horizontal_wrapped(|ui| {
                 ui.label("タグビュー:");
                 let query_before_edit = self.tag_view.query.clone();
-                let mut output = crate::ime_focus::show_singleline(
+                let field_output = crate::ui_history_field::show_singleline(
                     ui,
                     &mut self.tag_view.query,
                     Some(&mut self.tag_view.focus_request),
+                    Self::tag_search_input_id(),
+                    &[],
+                    crate::ui_history_field::HistoryFieldOptions {
+                        visible: false,
+                        clear_input: true,
+                        ..Default::default()
+                    },
                     |edit| {
                         edit.id(Self::tag_search_input_id())
                             .hint_text("#タグ")
@@ -20202,6 +20517,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             .min_size(egui::vec2(260.0, 20.0))
                     },
                 );
+                let mut output = field_output.text;
                 let menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
                     ui,
                     &mut output,
@@ -20214,7 +20530,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 {
                     self.edit_tag_view_input(ctx);
                 }
-                if response.lost_focus() && enter_pressed {
+                if !field_output.clear_interacting && response.lost_focus() && enter_pressed {
                     self.submit_tag_search_input(ctx, response.id);
                 }
                 let (pinned, recent, popular) =
@@ -20234,8 +20550,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 );
 
                 if ui
-                    .small_button("×")
-                    .hover_tip("タグビューを閉じる")
+                    .small_button("閉じる")
+                    .hover_tip("検索を閉じる")
                     .clicked()
                 {
                     close_requested = true;
@@ -20259,15 +20575,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     }
                 }
 
-                // Poll after this pass's field/menu input, before projecting its
-                // status. Closing and explicit choices own the reservation instead.
-                if !close_requested
-                    && (self.any_dialog_open() || !escape_pressed)
-                    && clicked_tag.is_none()
-                    && !filter_changed
-                {
-                    self.poll_tag_view_input_quiet(ctx);
-                }
                 if self.tag_view_pending.is_some() || self.tag_view.input_quiet.is_some() {
                     ui.separator();
                     ui.label(

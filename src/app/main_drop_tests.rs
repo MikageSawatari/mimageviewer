@@ -40,7 +40,7 @@ fn main_drop_tree_paste_menu_keyboard_owner_survives_early_close_and_resumes_nex
             assert!(app.handle_keyboard(ctx).is_none());
             app.input_main_grid_shortcuts(ctx, false);
             assert!(!app.folder_pane.has_focus);
-            assert!(!app.show_open_folder_dialog);
+            assert!(!app.open_folder_dialog.is_open());
         },
     )
     .drop_without_applying_deltas();
@@ -63,7 +63,7 @@ fn main_drop_tree_paste_menu_keyboard_owner_survives_early_close_and_resumes_nex
             ));
             assert!(app.handle_keyboard(ctx).is_none());
             app.input_main_grid_shortcuts(ctx, false);
-            assert!(app.show_open_folder_dialog);
+            assert!(app.open_folder_dialog.is_open());
         },
     )
     .drop_without_applying_deltas();

@@ -13,8 +13,8 @@ fn absolute_logs_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
     std::path::absolute(data_dir.join("logs"))
 }
 
-/// Classification and wording have no side effects. Both renderers are enabled
-/// in Cargo.toml; native-only variants follow eframe/egui-wgpu's target cfgs.
+/// Classification and wording have no side effects. The app uses wgpu;
+/// native-only variants follow eframe/egui-wgpu's target cfgs.
 #[cfg(test)]
 fn run_native_failure_report(error: &eframe::Error, logs_dir_display: &str) -> FailureReport {
     report_with_gpu(error, logs_dir_display, &Default::default())
@@ -31,13 +31,6 @@ fn report_with_gpu(
         eframe::Error::Winit(cause) => ("Winit", true, Some(cause)),
         #[cfg(not(target_arch = "wasm32"))]
         eframe::Error::WinitEventLoop(cause) => ("WinitEventLoop", false, Some(cause)),
-        #[cfg(not(target_arch = "wasm32"))]
-        eframe::Error::Glutin(cause) => ("Glutin", false, Some(cause)),
-        #[cfg(not(target_arch = "wasm32"))]
-        eframe::Error::NoGlutinConfigs(_, cause) => {
-            ("NoGlutinConfigs", false, Some(cause.as_ref()))
-        }
-        eframe::Error::OpenGL(cause) => ("OpenGL", false, Some(cause)),
         eframe::Error::Wgpu(cause) => {
             let (kind, inner): (&str, Option<&dyn Error>) = match cause {
                 #[cfg(windows)]
@@ -66,6 +59,8 @@ fn report_with_gpu(
             };
             (kind, true, inner)
         }
+        // The app does not use GL, so glow-only errors cannot occur here.
+        _ => ("Other", false, None),
     };
     // eframe::Error does not expose source(). Transparent WgpuError variants
     // may also skip their contained error, so start from the explicit payload.
@@ -834,8 +829,8 @@ mod tests {
                 "WinitEventLoop",
             ),
             (
-                eframe::Error::OpenGL("painter failed".to_owned().into()),
-                "OpenGL",
+                eframe::Error::AppCreation(Box::new(std::io::Error::other("app creation failed"))),
+                "AppCreation",
             ),
         ] {
             let report = run_native_failure_report(&error, "C:\\app\\logs");

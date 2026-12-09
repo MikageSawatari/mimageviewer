@@ -446,6 +446,7 @@ fn section1476_tag_bar_ime_composition_keeps_viewer_of_final_result() {
             |ctx| {
                 app.update_ime_state(ctx);
                 ctx.root_ui(|root| app.render_tag_view_bar(root));
+                app.poll_search_input_quiet_after_actions(ctx);
             },
         );
         let _ = crate::test_ui::headless_paint_output(output);
@@ -496,6 +497,7 @@ fn tag_bar_frame_after(app: &mut App, ctx: &egui::Context, events: Vec<egui::Eve
         |ctx| {
             app.update_ime_state(ctx);
             ctx.root_ui(|root| app.render_tag_view_bar(root));
+            app.poll_search_input_quiet_after_actions(ctx);
         },
     );
     let _ = crate::test_ui::headless_paint_output(output);
@@ -700,6 +702,7 @@ fn section1476_tag_bar_menu_and_kind_selection_search_immediately_while_viewing(
                 }
                 app.update_ime_state(&ctx);
                 app.render_tag_view_bar(root);
+                app.poll_search_input_quiet_after_actions(&ctx);
             },
             app,
         );
@@ -1022,6 +1025,38 @@ fn section1032_tag_viewer_edits_neither_arm_nor_retire_and_drop_existing_reserva
 }
 
 #[test]
+fn section1032_tag_deadline_waits_for_late_viewer_entry() {
+    let _input = crate::key_input::lock_test_input();
+    let (mut app, ctx) = tag_quiet_fixture();
+    replace_tag_bar_text(&mut app, &ctx, "#ab");
+    let run = app.tag_view.run;
+    let now = ctx.input(|input| input.time) + 0.301;
+    ctx.begin_pass(egui::RawInput {
+        time: Some(now),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 700.0),
+        )),
+        ..Default::default()
+    });
+    app.update_ime_state(&ctx);
+    ctx.root_ui(|root| {
+        app.render_toolbar(root);
+        app.render_tag_view_bar(root);
+    });
+    assert_eq!(app.tag_view.run, run, "drawing is not the commit boundary");
+    assert!(app.tag_view.input_quiet.is_some());
+    // Grid input can start a reader after the search bars have been drawn.
+    app.open_fullscreen(0, HistoryTrigger::UserChosen);
+    assert!(app.tag_view_edit_waits_for_submit());
+    app.poll_search_input_quiet_after_actions(&ctx);
+    assert!(app.tag_view.input_quiet.is_none());
+    assert_eq!(app.tag_view.run, run);
+    assert!(app.tag_view_pending.is_none());
+    ctx.end_pass().drop_without_applying_deltas();
+}
+
+#[test]
 fn section1032_tag_close_and_dismiss_discard_quiet_reservation() {
     let _input = crate::key_input::lock_test_input();
     for dismiss in [false, true] {
@@ -1065,6 +1100,7 @@ fn section1032_tag_menu_kind_and_close_consume_quiet_reservation() {
                 }
                 app.update_ime_state(&ctx);
                 app.render_tag_view_bar(root);
+                app.poll_search_input_quiet_after_actions(&ctx);
             },
             app,
         );
@@ -1124,7 +1160,7 @@ fn section1032_tag_menu_kind_and_close_consume_quiet_reservation() {
     harness.state_mut().items_are_tag_view = true;
     harness.state_mut().tag_view.result_count = 1;
     arm(harness.state_mut());
-    harness.get_by_label("×").click();
+    harness.get_by_label("閉じる").click();
     harness.run();
     assert!(!harness.state().tag_view.active);
     assert!(harness.state().tag_view.input_quiet.is_none());
@@ -1135,7 +1171,7 @@ fn section1032_tag_menu_kind_and_close_consume_quiet_reservation() {
 }
 
 #[test]
-fn section1032_tag_non_input_execution_consumes_quiet_reservation() {
+fn section1032_tag_explicit_execution_consumes_but_automatic_refresh_keeps_reservation() {
     let _input = crate::key_input::lock_test_input();
     for action in ["refresh", "open", "sort", "back", "toolbar-retired"] {
         let (mut app, ctx) = tag_quiet_fixture();
@@ -1169,7 +1205,11 @@ fn section1032_tag_non_input_execution_consumes_quiet_reservation() {
         }
         assert!(app.tag_view.active, "{action}");
         assert_eq!(app.tag_view.run, run + 1, "{action}");
-        assert!(app.tag_view.input_quiet.is_none(), "{action}");
+        assert_eq!(
+            app.tag_view.input_quiet.is_some(),
+            action == "refresh",
+            "{action}"
+        );
         wait_for_tag_result(&mut app);
         assert_eq!(app.tag_view.query, "#ab", "{action}");
         assert_eq!(
@@ -1177,7 +1217,11 @@ fn section1032_tag_non_input_execution_consumes_quiet_reservation() {
             if action == "refresh" { "#a" } else { "#ab" }
         );
         tag_bar_frame_after(&mut app, &ctx, vec![], 0.5);
-        assert_eq!(app.tag_view.run, run + 1, "{action}");
+        assert_eq!(
+            app.tag_view.run,
+            run + if action == "refresh" { 2 } else { 1 },
+            "{action}"
+        );
     }
 }
 

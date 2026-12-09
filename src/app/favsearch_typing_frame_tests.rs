@@ -135,6 +135,7 @@ impl Fixture {
                     },
                 );
                 app.post_render_sidecar_restore(ctx);
+                app.poll_search_input_quiet_after_actions(ctx);
             },
         )
         .drop_without_applying_deltas();
@@ -168,6 +169,8 @@ impl Fixture {
             self.run(vec![]);
         }
         while self.app.favsearch_pending.is_some()
+            || (self.app.favsearch.input_quiet.is_some()
+                && !crate::ime_focus::ime_composition_unfinished(&self.ctx))
             || self.app.tag_view_pending.is_some()
             || (self.app.tag_view.input_quiet.is_some() && !self.app.ime_input_active(&self.ctx))
         {
@@ -243,6 +246,8 @@ fn ime_case(pinned: bool) {
     );
     f.run(preedit("k"));
     f.settle();
+    assert!(f.app.favsearch.last_executed.is_empty());
+    assert!(f.app.favsearch_pending.is_none());
     assert!(
         f.field_focused(),
         "pinned={pinned}: the field keeps focus during a composition"
@@ -266,9 +271,19 @@ fn ime_case(pinned: bool) {
         f.app.favsearch.query, "かな",
         "pinned={pinned}: the composition replaced its own preedit"
     );
+    assert!(f.app.favsearch.last_executed.is_empty());
+    assert!(f.app.favsearch_pending.is_none());
     f.run(vec![egui::Event::Ime(egui::ImeEvent::Commit(
         "かな".into(),
     ))]);
+    assert!(f.app.favsearch.last_executed.is_empty());
+    for _ in 0..16 {
+        f.run(vec![]);
+    }
+    assert!(
+        f.app.favsearch.last_executed.is_empty(),
+        "commit waits a full quiet period"
+    );
     f.settle();
     assert_eq!(f.app.favsearch.query, "かな", "pinned={pinned}");
     assert!(f.field_focused(), "pinned={pinned}");

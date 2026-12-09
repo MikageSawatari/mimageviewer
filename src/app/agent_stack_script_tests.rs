@@ -71,7 +71,7 @@ fn stack_script_ui_admission_rechecks_live_permission_modal_preferences_and_remo
                 Some(ErrorCode::Busy)
             }
             "fav-add" => {
-                app.show_fav_add_dialog = true;
+                app.fav_add_dialog.open();
                 Some(ErrorCode::Busy)
             }
             "fav-edit" => {

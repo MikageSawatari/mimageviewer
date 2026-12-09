@@ -197,6 +197,7 @@
 | [detached-book-page-overview-plan.md](detached-book-page-overview-plan.md) | **§1.340 R5双方合意、PDF／EPUB接続と最終修正は独立ACCEPT、自動検証補完済み**。既定Oの通常fullscreen／メイン内／detachedページ一覧、通常ページ移動・Grid同期、active／passive所有、bounded demandと取消。§1.377の既存owner-scoped APIへ接続。full 1回の環境／fixture／回帰修正と補完実数、確認buildは§20。構成白紙adapterは§1.242未統合、実機受入は未完了。先行履歴は§17／§19 |
 | [detached-rework-ship-checklist.md](detached-rework-ship-checklist.md) | 現行リワーク出荷前 smoke matrix (F/W/V/P/R 系)。独立静止画窓の Ctrl 物理フォルダ移動と configurable 右クリックを含む |
 | [details-view-and-filter-plan.md](details-view-and-filter-plan.md) | **Ph1〜Ph4 + Ph5 画像/動画/作成日時遅延列まで実装済み**。ファイル選択画面の詳細表示モード (サムネ無しで名前/サイズ/日付＋★/タグ/編集フラグを行表示) ＋ Excel オートフィルタ風スマートフィルタの設計。現状は列セクションの詳細切替、右クリック列表示メニュー、`details_order` による列ヘッダ 3 トグルソート、種類/拡張子/場所/★/タグ/日付/サイズ/状態の共通 `FacetFilter`、遅延列 worker / 進捗表示、作成日時列、画像解像度列、長さ/動画解像度/コーデック列まで実装済み (長さ・コーデックは音声も対応)。場所は元ファイル/元コンテナの親フォルダで、製本フォルダは `本棚 > 本名` 表記。場所条件は移動で解除される非永続の一時条件。EXIF/PDF/アーカイブ系の追加遅延列は後続 |
+| [page-count-facet-1036-plan.md](page-count-facet-1036-plan.md) | §1.1036 ページ数の絞り込み。6 区分と範囲指定、長さと共有の全件取得・証明、判定設定と PDF 資格情報の鮮度、設定の一回補完。実装記録は §15、コンパイル・試験・計測・PNG は設計担当の runner で検証待ち |
 | [file-organize-destinations-plan.md](file-organize-destinations-plan.md) | **実装済み (レビュー前)**。固定整理先の登録、Shell によるコピー・移動と実機確認 |
 | [shell-file-operations-context-menu-plan.md](shell-file-operations-context-menu-plan.md) | **一部実装済み**。Windows Shell の `IFileOperation` とネイティブ右クリックメニューへ寄せるファイル整理機能の実装計画。A/B クイックフォルダ、実/仮想項目の native 右クリックメニュー、rename、delete-to-recycle は実装済み。copy/move/drop の `IFileOperation` 化は後続 |
 | [context-menu-unification-plan.md](context-menu-unification-plan.md) | **Phase A/B 実装済み**。実項目・仮想項目で共通の native 右クリックメニュー、mIV 項目の単一定義、混在選択の拒否、Windows 項目の遅延サブメニューと併記設定の正本 |
@@ -276,6 +277,7 @@
 | [global-search-progress-and-prompt-provenance-plan.md](global-search-progress-and-prompt-provenance-plan.md) | **§1.252 / §1.253 とも実装・自動検証・独立レビュー済み**。Ctrl+G の走査件数表示・デバウンス起床の再武装・検索中の描画間引き (§1.252) と、ComfyUI のワイルドカードテンプレートを索引しない typed provenance + INDEX_VERSION 10 の durable 再構築 (§1.253)。perf ログと索引実測 (58 GB / 79 万件) の出どころ付き |
 | [tag-catalog-redesign-plan.md](tag-catalog-redesign-plan.md) | `tags.db`、タグ facet、メタデータ転送を含む現行タグ機能の正本 |
 | [auto-tagging-946-plan.md](auto-tagging-946-plan.md) | §1.946 AI による自動タグ付けの正本 (モデルの比較・日本語の語彙・`tags.db` の自動の印、AT1a〜AT1d の実装・レビュー記録)。フォルダ対象・進捗の後続仕様は §1.978 |
+| [auto-tag-listing-refresh-1038-plan.md](auto-tag-listing-refresh-1038-plan.md) | §1.1038 一覧の AI タグの読み直し。読み込み中の受信口の保持と後続 1 回への集約、色の適用済み状態の保持、採用費用の計測。実装記録と未実行の検証は §8 |
 | [auto-tag-folder-978-plan.md](auto-tag-folder-978-plan.md) | §1.978 実装済み。設計・実装とも独立レビュー ACCEPT、本体 lib 全件成功、実機確認は未実施。AI タグ付け・AI 説明文の共有集計・確認、本は表紙だけ・普通のフォルダは再帰、子の実キーへの削除範囲展開、進捗窓の再表示・閉じる・実測の残り時間。§10 が runner 引継ぎ。§1.978a と §1.979 は別作業 |
 | [auto-tag-wait-979-plan.md](auto-tag-wait-979-plan.md) | §1.979 実装済み。AI タグ付け・AI 説明文で、App がキューの持ち主のまま最大 32 件を先に worker へ送る窓 (1 件ごとに UI のフレームを待たない)。worker の 1 件ごとの処理と待ちの計測 (通常ログの timing の行)。設計・実装とも独立レビュー ACCEPT、サブ PC の計測は直す前 §2.4・直した後 §2.5 (作る件の待ち ほぼ 0、流し直し 約 25〜40 倍速) |
 | [sidecar-metadata-ingest.md](sidecar-metadata-ingest.md) | サイドカー経由のメタデータ取り込み。**`tags.db` 移行前の記述が残っており内容更新待ち**。現行のタグ正本は上の tag-catalog-redesign-plan.md |

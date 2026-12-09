@@ -218,8 +218,16 @@ impl App {
             self.main_auto_tag_listing.reader.clear();
             self.main_auto_tag_listing.refresh = Refresh::Clean;
             self.main_auto_tag_listing.facet_counts = None;
-            self.reload_top_level_grid(ctx);
+            self.reload_top_level_grid_for_auto_tag_change(ctx);
             return;
+        }
+
+        let (adopted, warning) = self.main_auto_tag_listing.reader.poll(stamp);
+        if let Some(error) = warning {
+            self.show_feedback_warning(format!("一覧の AI タグを読み込めませんでした: {error}"));
+        }
+        if adopted {
+            self.publish_main_auto_tag_listing();
         }
 
         let now = Instant::now();
@@ -229,7 +237,8 @@ impl App {
             self.main_auto_tag_listing.refresh.queue(now);
         }
         if self.main_auto_tag_listing.reader.needs_request(stamp)
-            || self.main_auto_tag_listing.refresh.due(now)
+            || (self.main_auto_tag_listing.refresh.due(now)
+                && !self.main_auto_tag_listing.reader.reading(stamp))
         {
             if let Some(keys) = self.prepare_main_auto_tag_listing_keys(ctx, stamp) {
                 self.main_auto_tag_listing.refresh = Refresh::Clean;
@@ -245,24 +254,37 @@ impl App {
                     ));
                 }
             }
-        } else if let Refresh::Queued { since, .. } = &self.main_auto_tag_listing.refresh {
+        } else if !self.main_auto_tag_listing.reader.reading(stamp)
+            && let Refresh::Queued { since, .. } = &self.main_auto_tag_listing.refresh
+        {
             ctx.request_repaint_after(REFRESH_DELAY.saturating_sub(now.duration_since(*since)));
-        }
-        let (adopted, warning) = self.main_auto_tag_listing.reader.poll(stamp);
-        if let Some(error) = warning {
-            self.show_feedback_warning(format!("一覧の AI タグを読み込めませんでした: {error}"));
-        }
-        if adopted {
-            self.publish_main_auto_tag_listing();
         }
     }
 
     /// Table adoption and its queued color reconciliation share the same intent.
     fn publish_main_auto_tag_listing(&mut self) {
-        self.mark_color_filter_scope_dirty_with_selection(
-            VisibleSelectionPolicy::MetadataPublication,
-        );
+        let started = crate::perf::is_enabled().then(Instant::now);
+        self.mark_color_filter_scope_dirty_for_metadata_publication();
         self.rebuild_visible_indices_for_metadata_publication(false);
+        if let Some(started) = started {
+            crate::perf::event(
+                "auto_tag_listing",
+                "publish",
+                None,
+                0,
+                &[
+                    ("rows", serde_json::Value::from(self.items.len())),
+                    (
+                        "visible",
+                        serde_json::Value::from(self.visible_indices.len()),
+                    ),
+                    (
+                        "elapsed_ms",
+                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
+                    ),
+                ],
+            );
+        }
     }
 
     /// Explicit UI predicate edits retain ordinary membership/scroll handling.

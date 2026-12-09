@@ -666,10 +666,11 @@ impl Drop for SusieWorkerPool {
 // グローバルシングルトン (設定から起動時に初期化)
 // ─────────────────────────────────────────────────────────────────
 
-/// Pool and recognition revision are published under the same lock.
+/// Pool, sorted recognition extensions and revision are published under the same lock.
 /// INIT_GENERATION tracks operations, including builds that never publish.
 struct PoolState {
     pool: Arc<SusieWorkerPool>,
+    recognition_extensions: Arc<[String]>,
     revision: u64,
 }
 
@@ -677,16 +678,23 @@ impl PoolState {
     fn empty() -> Self {
         Self {
             pool: Arc::new(empty_pool()),
+            recognition_extensions: Arc::from([]),
             revision: 0,
         }
     }
 
     fn replace(&mut self, pool: SusieWorkerPool) -> Arc<SusieWorkerPool> {
+        // Build the immutable recognition data once at publication, never per UI poll.
+        self.recognition_extensions = pool.extensions().into();
         self.revision = self
             .revision
             .checked_add(1)
             .expect("Susie pool revision overflow");
         std::mem::replace(&mut self.pool, Arc::new(pool))
+    }
+
+    fn recognition_snapshot(&self) -> (Arc<[String]>, u64) {
+        (Arc::clone(&self.recognition_extensions), self.revision)
     }
 }
 
@@ -873,6 +881,19 @@ pub fn pool_snapshot() -> (Option<Arc<SusieWorkerPool>>, u64) {
         let state = lock.read().unwrap_or_else(|e| e.into_inner());
         (Some(Arc::clone(&state.pool)), state.revision)
     })
+}
+
+/// Memory-only recognition data and revision, without retaining worker ownership.
+/// Releasing this snapshot can never become responsible for joining pool workers.
+pub fn recognition_snapshot() -> (Arc<[String]>, u64) {
+    POOL.get().map_or_else(
+        || (Arc::from([]), 0),
+        |lock| {
+            lock.read()
+                .unwrap_or_else(|e| e.into_inner())
+                .recognition_snapshot()
+        },
+    )
 }
 
 /// Revision of the published recognition rules; never starts workers.
@@ -1619,6 +1640,61 @@ fn parse_decode_response(data: &[u8]) -> std::io::Result<image::DynamicImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_facet_1036_recognition_snapshot_is_sorted_and_does_not_retain_pool() {
+        let lock = RwLock::new(PoolState::empty());
+        {
+            let state = lock.read().unwrap();
+            let (extensions, revision) = state.recognition_snapshot();
+            assert!(extensions.is_empty());
+            assert_eq!(revision, 0);
+            assert_eq!(Arc::strong_count(&state.pool), 1);
+        }
+        let mut pool = empty_pool();
+        for extension in ["xyz", "mag", "abc"] {
+            pool.extensions.insert(extension.to_owned());
+        }
+        drop(lock.write().unwrap().replace(pool));
+        let (extensions, revision) = {
+            let state = lock.read().unwrap();
+            let before = Arc::strong_count(&state.pool);
+            let snapshot = state.recognition_snapshot();
+            let second = state.recognition_snapshot();
+            assert_eq!(Arc::strong_count(&state.pool), before);
+            assert!(Arc::ptr_eq(&snapshot.0, &second.0));
+            snapshot
+        };
+        assert_eq!(&*extensions, ["abc", "mag", "xyz"]);
+        assert_eq!(revision, 1);
+        assert_eq!(Arc::strong_count(&lock.read().unwrap().pool), 1);
+    }
+
+    #[test]
+    fn page_facet_1036_old_recognition_snapshot_drops_no_pool_after_replacement() {
+        let lock = RwLock::new(PoolState::empty());
+        let mut pool = empty_pool();
+        pool.extensions.insert("mag".into());
+        drop(lock.write().unwrap().replace(pool));
+        let (old_pool, snapshot) = {
+            let state = lock.read().unwrap();
+            (Arc::downgrade(&state.pool), state.recognition_snapshot())
+        };
+        let previous = lock.write().unwrap().replace(empty_pool());
+        assert_eq!(Arc::strong_count(&previous), 1);
+        drop(previous);
+        // The publishing owner already destroyed the old pool, although a UI snapshot lives.
+        assert!(old_pool.upgrade().is_none());
+        assert_eq!(&*snapshot.0, ["mag"]);
+        assert_eq!(snapshot.1, 1);
+        let state = lock.read().unwrap();
+        let (current_extensions, current_revision) = state.recognition_snapshot();
+        assert!(current_extensions.is_empty());
+        assert_eq!(current_revision, 2);
+        let before = Arc::strong_count(&state.pool);
+        drop(snapshot);
+        assert_eq!(Arc::strong_count(&state.pool), before);
+    }
 
     #[test]
     fn pool_replacement_publishes_revision_with_the_pool() {

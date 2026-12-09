@@ -1668,7 +1668,7 @@ mod tests {
             if owner == "text" {
                 app.search_has_focus = true;
             } else if owner == "modal" {
-                app.show_open_folder_dialog = true;
+                app.open_folder_dialog.open();
             }
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(|ctx| {

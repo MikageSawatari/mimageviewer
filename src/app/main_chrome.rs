@@ -185,7 +185,7 @@ mod tests {
             });
         for blocker in BLOCKERS {
             blocker.install(&mut app.borrow_mut());
-            app.borrow_mut().show_open_folder_dialog = false;
+            app.borrow_mut().open_folder_dialog.close();
             harness.run();
             click(&mut harness, "modal test favorite");
             let expected = if blocker.blocked() {
@@ -205,7 +205,7 @@ mod tests {
                 click(&mut harness, &open_label);
             }
             assert_eq!(
-                app.borrow().show_open_folder_dialog,
+                app.borrow().open_folder_dialog.is_open(),
                 !blocker.blocked(),
                 "menu: {blocker:?}"
             );
@@ -230,7 +230,7 @@ mod tests {
             });
         for blocker in [Blocker::Delete, Blocker::Preferences, Blocker::Archive] {
             Blocker::None.install(&mut app.borrow_mut());
-            app.borrow_mut().show_open_folder_dialog = false;
+            app.borrow_mut().open_folder_dialog.close();
             egui::Popup::close_all(&harness.ctx);
             harness.run();
             click(&mut harness, crate::keymap::TopMenuId::File.label());
@@ -243,7 +243,7 @@ mod tests {
                 click(&mut harness, &open_label);
             }
             assert!(
-                !app.borrow().show_open_folder_dialog,
+                !app.borrow().open_folder_dialog.is_open(),
                 "preopened menu dispatched behind {blocker:?}"
             );
         }
@@ -453,7 +453,7 @@ mod tests {
                     blocker.install(&mut app);
                 }
                 harness.run();
-                click(&mut harness, "\u{d7}");
+                click(&mut harness, "閉じる");
                 assert_eq!(
                     app.borrow().global_search.active,
                     blocker.blocked(),

@@ -118,6 +118,7 @@ pub(crate) enum FacetField {
     Date,
     Size,
     Duration,
+    PageCount,
     Edits,
 }
 
@@ -666,6 +667,7 @@ fn run_details_meta_load_inner(
     let mut priority_targets = std::collections::VecDeque::new();
     let mut visible_targets = std::collections::VecDeque::from(visible_targets);
     let mut background_targets = std::collections::VecDeque::from(background_targets);
+    let mut page_count_targets_requested = false;
     let mut done = initial_done;
     let mut failed = initial_failed;
     let mut ai_targets = 0usize;
@@ -729,6 +731,7 @@ fn run_details_meta_load_inner(
         // priority duplicate と元の background target が同じ field を要求しても 1 回だけ処理する。
         // page-count のように後から追加された field は同じ idx でも落とさず差分だけ処理する。
         processed[target.idx].merge(requested_fields);
+        page_count_targets_requested |= target.load_page_count;
 
         let mut created_at = None;
         let mut ai_metadata_checked = false;
@@ -1144,7 +1147,7 @@ fn run_details_meta_load_inner(
                 }
             };
         }
-        if ensure_page_count_revision(&page_count_config).is_err() {
+        if page_count_targets_requested && ensure_page_count_revision(&page_count_config).is_err() {
             return finish_stale_details_session(generation, &tx);
         }
         if tx
@@ -1181,7 +1184,7 @@ fn run_details_meta_load_inner(
     if cancel.load(Ordering::Relaxed) {
         return DetailsMetaWorkerExit::Cancelled(DetailsMetaCancelReason::BeforeFinished);
     }
-    if ensure_page_count_revision(&page_count_config).is_err() {
+    if page_count_targets_requested && ensure_page_count_revision(&page_count_config).is_err() {
         return finish_stale_details_session(generation, &tx);
     }
     if let Some(t0) = worker_t0 {
@@ -3768,6 +3771,48 @@ mod tests {
             events[0],
             DetailsMetaEvent::Stale { generation: 81 }
         ));
+    }
+
+    #[test]
+    fn page_facet_1036_worker_without_pages_completes_with_unrelated_stale_pool_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache_dir = temp.path().join("cache");
+        let mut config = archive_details_config(Default::default());
+        config.pool_revision = config.pool_revision.wrapping_add(1);
+        // The queue helper requests metadata with no source I/O and no pages.
+        let target = no_io_details_target(0);
+        assert!(!target.load_page_count);
+        let (tx, rx) = mpsc::channel();
+        run_details_meta_load(
+            1036,
+            vec![target],
+            Vec::new(),
+            0,
+            0,
+            1,
+            cache_dir.clone(),
+            crate::catalog::CatalogAccess::for_cache_dir(&cache_dir).admit(),
+            Arc::new(crate::io_semaphore::GlobalIoSemaphore::new(1)),
+            Arc::new(AtomicBool::new(false)),
+            tx,
+            mpsc::channel().1,
+            config,
+        );
+        let events: Vec<_> = rx.into_iter().collect();
+        assert!(events.iter().any(|event| matches!(event,
+            DetailsMetaEvent::Item { loaded, .. } if loaded.ai_metadata && !loaded.page_count)));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            DetailsMetaEvent::Finished {
+                generation: 1036,
+                failed: 0
+            }
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, DetailsMetaEvent::Stale { .. }))
+        );
     }
 
     #[test]

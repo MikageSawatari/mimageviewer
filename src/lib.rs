@@ -627,9 +627,11 @@ pub use ui_main::draw_details_icons_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_main::draw_details_name_colors_snapshot_fixture;
 #[doc(hidden)]
-pub use ui_main::draw_duration_facet_bar_snapshot_fixture;
-#[doc(hidden)]
 pub use ui_main::draw_tag_view_choice_menu_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_main::{
+    draw_duration_facet_bar_snapshot_fixture, draw_page_count_facet_bar_snapshot_fixture,
+};
 mod ui_metadata_panel;
 #[doc(hidden)]
 pub use ui_metadata_panel::{
@@ -3068,6 +3070,7 @@ pub use ui_dialogs::preferences::{
 };
 #[doc(hidden)]
 pub use ui_main::address_breadcrumb::{
+    draw_drives_snapshot_fixture as draw_address_breadcrumb_drives_snapshot_fixture,
     draw_history_snapshot_fixture as draw_address_breadcrumb_history_snapshot_fixture,
     draw_large_menu_snapshot_fixture as draw_address_breadcrumb_large_menu_snapshot_fixture,
     draw_menu_snapshot_fixture as draw_address_breadcrumb_menu_snapshot_fixture,

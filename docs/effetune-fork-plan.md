@@ -1340,3 +1340,11 @@ portable zip実物の生成・内容確認、署名あり配布とVirusTotal (�
   sitemap `--check` **220 URL一致**、`check_site_cards.py` **53枚・超過0**、`git diff --check` **成功**。
   既存134 HTMLの650 IDに欠落なし。新snapshotの日本語原文30ファイル・LICENSE・4画像は参照元とバイト一致。
   変更したテキストはUTF-8 BOMなし・改行混在なし。コミット後のsitemapの日付確定は設計担当へ引き継ぐ。
+
+## 22. 上流の VST 3 の読み込み (デスクトップ版 v2.21.0) の扱い (2026-12-10 決定)
+
+- 調査 (担当セッションがコードと差分を読んだもの、ビルド・実行は無し): `C:\home\mimageviewer-research\effetune-021\survey.md` (repo の外)。
+- 上流のデスクトップ版 v2.21.0 の「インストール済みの VST 3 を処理の流れに入れる」機能は、Electron の main (`electron/plugin-host-*.cjs`) とネイティブ音声エンジンが起こす別プロセス (`native/audio-engine/plugin-host/`) で作られている。プラグイン版 (Mixwright、mIV Sound の直接の上流) の画面には入口 (`window.electronAPI.pluginHostV1`) が無く、0.21.0 へ上げても mIV Sound で VST 3 は使えるようにならない。
+- mIV は同じ役割をユーザー VST チェーン (`crates/vst3-host` の bridge) で持っている。違いは順序だけ (mIV は「ユーザー VST → mIV Sound」で固定)。
+- **利用者の決定 (2026-12-10): 今のまま** (利用者の言葉「今のままで」)。上流のホストを派生版へ移植しない。ユーザー VST の前後の位置の設定も、今は起票しない。
+- 0.21.0 への更新 (Just Intonation・Headphone EQ の複数測定の合成・IR Reverb の安定化・診断情報の保存) は VST とは別件。試し merge で 14 ファイル 25 か所の衝突、手間は §21 と同程度。入れる版は未定 (v6.1 以降)。

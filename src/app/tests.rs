@@ -8188,6 +8188,10 @@ fn phase_b_query_change_discards_old_stream_and_prepare() {
     let stream = phase_b_search_stream(&mut app, &ctx);
     app.global_search.metadata_draft = "old query".into();
     app.global_search.last_executed = "old query".into();
+    app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+        query: app.global_search.last_executed.clone(),
+        filters: app.global_search.filters.clone(),
+    };
     app.rebuild_items_from_global_search();
     stream.send(phase_b_search_batch(&first, 1)).unwrap();
     stream
@@ -10493,7 +10497,11 @@ fn install_snapshot_details_pending(
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision(),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision(),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
@@ -31054,6 +31062,10 @@ mod phase_c_folder_nav_history_tests {
         );
         app.global_search.metadata_draft = "book".into();
         app.global_search.last_executed = "book".into();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         assert_eq!(
             app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
                 book,
@@ -31075,6 +31087,10 @@ mod phase_c_folder_nav_history_tests {
         // The actual query-change/reset boundary owns re-entry even with the same text.
         app.reset_global_search_for_query_change(&ctx);
         app.global_search.last_executed = "book".into();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         assert!(!app.main_list_navigation_is_current(&navigation));
         assert!(
             app.top_level_grid_view
@@ -38170,6 +38186,10 @@ mod phase_c_drill_address_tests {
 
         app.global_search.active = true;
         app.global_search.last_executed = "グルグル".to_string();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.accumulate_hit(&GlobalHit {
             kind: crate::fts_index::IndexKind::Image,
             path: format!(
@@ -38251,6 +38271,10 @@ mod phase_c_drill_address_tests {
         let mut app = setup_app();
         app.global_search.active = true;
         app.global_search.last_executed = "グルグル".to_string();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.accumulate_hit(&GlobalHit {
             kind: crate::fts_index::IndexKind::Pdf,
             path: "d:/scansnap/a.pdf".to_string(),
@@ -38292,6 +38316,10 @@ mod phase_c_drill_address_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "glasses -genshin".to_string();
         app.global_search.last_executed = app.global_search.metadata_draft.clone();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.done = false;
         app.items_are_global_search_view = true;
         let tx = install_search_receiver(&mut app);
@@ -38365,6 +38393,10 @@ mod phase_c_drill_address_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "glasses".to_string();
         app.global_search.last_executed = app.global_search.metadata_draft.clone();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.aggregate = true;
         app.global_search.aggregate_auto = false;
         app.items_are_global_search_view = true;
@@ -38404,7 +38436,9 @@ mod phase_c_drill_address_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "glasses".to_string();
         app.global_search.last_executed.clear();
-        app.global_search.last_change_at = Some(std::time::Instant::now());
+        app.global_search.input_quiet = Some(
+            crate::search_input_quiet::SearchInputQuietReservation::arm(std::time::Duration::ZERO),
+        );
 
         let ctx = egui::Context::default();
         settle_repaint_state(&ctx);
@@ -38428,6 +38462,10 @@ mod phase_c_drill_address_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "glasses".to_string();
         app.global_search.last_executed = app.global_search.metadata_draft.clone();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.done = false;
         let _tx = install_search_receiver(&mut app);
 
@@ -38456,6 +38494,10 @@ mod phase_c_drill_address_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "glasses".to_string();
         app.global_search.last_executed = app.global_search.metadata_draft.clone();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.done = false;
         let tx = install_search_receiver(&mut app);
         for page in 1..=8 {
@@ -79871,7 +79913,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let (_event_tx, event_rx) = mpsc::channel();
         let (priority_tx, _priority_rx) = mpsc::channel();
         app.details_meta_pending = Some(DetailsMetaPending {
-            pool_revision: crate::susie_loader::pool_revision(),
+            page_count_identity: PageCountIdentity {
+                pool_revision: crate::susie_loader::pool_revision(),
+                ..app.current_page_count_identity()
+            },
+            page_count_targets_requested: false,
             scan_scope: DetailsMetaScanScope::AllRequirements,
             listing_meta_scan: None,
             visible_revision: app.details_lazy_visible_revision,
@@ -98253,6 +98299,10 @@ mod tag_view_navigation_tests {
         );
         assert!(app.tag_view.active);
         assert_eq!(app.tag_view.query, "#猫");
+        assert!(app.tag_view_search_service.failure_for_test().is_some());
+        app.execute_tag_view();
+        assert!(app.tag_view_pending.is_none());
+        assert!(app.tag_view_search_service.service_for_test().is_none());
     }
 
     #[test]
@@ -98260,7 +98310,8 @@ mod tag_view_navigation_tests {
         let mut app = setup_app();
         let service = crate::tag_view::TagViewSearchService::new().unwrap();
         service.reject_submits_for_test();
-        app.tag_view_search_service = Some(Box::new(Ok(service)));
+        app.tag_view_search_service =
+            Box::new(crate::tag_view::TagViewSearchOwner::for_test(Ok(service)));
         app.tag_view.active = true;
         app.tag_view.query = "#猫".to_string();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -98279,17 +98330,16 @@ mod tag_view_navigation_tests {
             Some("タグ検索を実行できません。mIV を再起動してください。")
         );
         assert_eq!(app.tag_view.last_executed, "#猫");
-        assert!(matches!(
-            app.tag_view_search_service.as_deref(),
-            Some(Ok(_))
-        ));
+        assert!(app.tag_view_search_service.failure_for_test().is_some());
     }
 
     #[test]
     fn tag_view_startup_failure_is_retained_without_retrying() {
         let mut app = setup_app();
-        assert!(app.tag_view_search_service.is_none());
-        app.tag_view_search_service = Some(Box::new(Err("worker creation failed".to_string())));
+        assert!(app.tag_view_search_service.is_none_for_test());
+        app.tag_view_search_service = Box::new(crate::tag_view::TagViewSearchOwner::for_test(Err(
+            "worker creation failed".to_string(),
+        )));
         app.tag_view.active = true;
 
         for query in ["#猫", "#犬"] {
@@ -98301,141 +98351,191 @@ mod tag_view_navigation_tests {
                 app.tag_view.reject_message.as_deref(),
                 Some("タグ検索を実行できません。mIV を再起動してください。")
             );
-            assert!(matches!(
-                app.tag_view_search_service.as_deref(),
-                Some(Err(error)) if error == "worker creation failed"
-            ));
+            assert!(
+                app.tag_view_search_service.failure_for_test() == Some("worker creation failed")
+            );
         }
     }
 
     #[test]
-    fn tag_search_1022_search_replaces_shutdown_service_before_and_after_worker_exit() {
-        struct RetiredWorker {
-            release: Option<mpsc::Sender<()>>,
-            completion: mpsc::Receiver<()>,
-        }
-        impl Drop for RetiredWorker {
-            fn drop(&mut self) {
-                self.release.take();
-                // The worker has been asked to stop. Also release its test gate
-                // and await connection closure when unwinding an assertion.
-                let _ = self
-                    .completion
-                    .recv_timeout(std::time::Duration::from_secs(15));
-            }
-        }
-
+    fn tag_search_1034_cancelled_import_keeps_old_reader_until_next_import_finishes() {
         for finish_before_search in [false, true] {
             let mut app = setup_app();
+            app.settings.write_rating_to_xmp = false;
             let db_path = app.tmp.path().join("tags.db");
-            {
-                let db = crate::tags_db::TagsDb::open_at(&db_path).unwrap();
-                db.connection()
-                    .execute(
-                        "INSERT INTO item_tags (item_key,tag,tag_key,applied_at)
-                     VALUES ('restart-fixture','restart_service','restart_service',1)",
-                        [],
-                    )
-                    .unwrap();
-            }
             let (entered, ready) = mpsc::channel();
             let (release, gate) = mpsc::channel();
-            let mut service =
+            let service =
                 crate::tag_view::TagViewSearchService::before_prepare_for_test(entered, gate);
-            let completion = service.take_completion_for_test();
-            app.tag_view_search_service = Some(Box::new(Ok(service)));
+            app.tag_view_search_service =
+                Box::new(crate::tag_view::TagViewSearchOwner::for_test(Ok(service)));
             app.tag_view.active = true;
-            app.tag_view.query.clear();
             app.execute_tag_view();
             ready
                 .recv_timeout(std::time::Duration::from_secs(10))
                 .unwrap();
-            let old = app
-                .tag_view_search_service
-                .as_deref()
-                .unwrap()
-                .as_ref()
-                .unwrap();
-            old.shutdown();
-            assert!(old.shutdown_requested());
-            assert!(!old.is_finished());
-            let mut retired = RetiredWorker {
-                release: Some(release),
-                completion,
-            };
+            app.tag_write_handle = Some(crate::tag_write_worker::TagWriteHandle::spawn());
+            assert!(app.quiesce_metadata_transfer_context_writers(true).unwrap());
+            assert!(app.tag_view_search_service.is_none_for_test());
+            assert_eq!(app.tag_view_search_service.retired_for_test().len(), 1);
+            // Cancelling the wait resumes readers but cannot release the old reader's owner.
+            app.resume_metadata_transfer_context_readers();
             if finish_before_search {
-                retired.release.take();
+                release.send(()).unwrap();
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                while !app
-                    .tag_view_search_service
-                    .as_deref()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .is_finished()
-                {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "old search did not finish"
-                    );
+                while !app.tag_view_search_service.retired_for_test()[0].is_finished() {
+                    assert!(std::time::Instant::now() < deadline);
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
             }
-
             app.execute_tag_view();
-            assert!(app.tag_view.reject_message.is_none());
-            assert!(
-                !app.tag_view_search_service
-                    .as_deref()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .shutdown_requested()
-            );
+            assert!(app.tag_view_search_service.service_for_test().is_some());
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            let result = loop {
+            loop {
                 match app.tag_view_pending.as_ref().unwrap().try_recv() {
-                    Ok(Ok(result)) => break result,
+                    Ok(Ok(_)) => break,
                     Ok(Err(error)) => panic!("replacement search failed: {error}"),
                     Err(mpsc::TryRecvError::Disconnected) => {
                         panic!("replacement search disconnected")
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "replacement search did not finish"
-                );
+                assert!(std::time::Instant::now() < deadline);
                 std::thread::sleep(std::time::Duration::from_millis(5));
-            };
-            assert!(
-                result
-                    .summaries
-                    .iter()
-                    .any(|summary| summary.tag_key == "restart_service")
-            );
+            }
             if !finish_before_search {
                 assert!(
-                    matches!(
-                        retired.completion.try_recv(),
-                        Err(mpsc::TryRecvError::Empty)
-                    ),
-                    "new search returns while the old worker is still gated; no UI join"
+                    !app.tag_view_search_service.retired_for_test()[0].is_finished(),
+                    "new search completes while the old reader is still gated"
                 );
+                assert!(
+                    app.quiesce_metadata_transfer_context_writers(true).unwrap(),
+                    "second import must still wait for the old reader"
+                );
+                assert!(matches!(
+                    app.metadata_transfer_tag_db_release_state,
+                    MetadataTransferTagDbReleaseState::Idle
+                ));
+                // The new reader can exit, but the old gated one still owns its connection.
+                assert!(app.quiesce_metadata_transfer_context_writers(true).unwrap());
+                release.send(()).unwrap();
             }
-            app.tag_view_pending = None;
-            retired.release.take();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while app.quiesce_metadata_transfer_context_writers(true).unwrap() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(app.tag_view_search_service.retired_for_test().is_empty());
+            assert!(app.tag_write_handle.as_ref().unwrap().db_released());
+            drop(app.tags_db.take());
+            let import = rusqlite::Connection::open(&db_path).unwrap();
+            let mode: String = import
+                .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(mode, "delete");
+        }
+    }
+
+    // Failed service handles are intentionally not retained by the product owner.
+    // A panic fixture waits for thread exit before AppTestEnv removes its TempDir.
+    struct PanicWorkerCompletion(mpsc::Receiver<()>);
+    impl Drop for PanicWorkerCompletion {
+        fn drop(&mut self) {
             assert!(
                 matches!(
-                    retired
-                        .completion
-                        .recv_timeout(std::time::Duration::from_secs(10)),
+                    self.0.recv_timeout(std::time::Duration::from_secs(15)),
                     Err(mpsc::RecvTimeoutError::Disconnected)
                 ),
-                "retired worker closed its connection"
+                "panic worker did not close its DB"
             );
-            // RetiredWorker is dropped before AppTestEnv. App::drop joins the new worker.
         }
+    }
+
+    #[test]
+    fn tag_search_1034_worker_panic_is_not_restarted_after_poll_or_unobserved_import() {
+        for first_observer in ["search", "poll", "import"] {
+            let mut app = setup_app();
+            let mut service = crate::tag_view::TagViewSearchService::panic_for_test();
+            let _completion = PanicWorkerCompletion(service.take_completion_for_test());
+            app.tag_view_search_service =
+                Box::new(crate::tag_view::TagViewSearchOwner::for_test(Ok(service)));
+            app.tag_view.active = true;
+            app.execute_tag_view();
+            // This does not observe the exit through the owner: import must be
+            // the first operation to classify an already-finished worker.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !app
+                .tag_view_search_service
+                .service_for_test()
+                .unwrap()
+                .is_finished()
+            {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if first_observer == "import" {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while app.quiesce_metadata_transfer_context_writers(true).unwrap() {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                app.resume_metadata_transfer_context_readers();
+            } else if first_observer == "poll" {
+                app.poll_tag_view();
+                assert!(app.tag_view.reject_message.is_some());
+            }
+            if first_observer != "search" {
+                assert!(app.tag_view_search_service.failure_for_test().is_some());
+            }
+            assert!(app.tag_view_search_service.retired_for_test().is_empty());
+            for query in ["#cat", "#dog"] {
+                app.tag_view.query = query.into();
+                app.execute_tag_view();
+                assert!(app.tag_view_pending.is_none());
+                assert!(app.tag_view_search_service.failure_for_test().is_some());
+                assert!(app.tag_view_search_service.service_for_test().is_none());
+                assert_eq!(
+                    app.tag_view.reject_message.as_deref(),
+                    Some("タグ検索を実行できません。mIV を再起動してください。")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tag_search_1034_app_drop_joins_retired_and_current_readers() {
+        let mut app = setup_app();
+        let (entered, ready) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let mut service =
+            crate::tag_view::TagViewSearchService::before_prepare_for_test(entered, gate);
+        let old_completion = service.take_completion_for_test();
+        app.tag_view_search_service =
+            Box::new(crate::tag_view::TagViewSearchOwner::for_test(Ok(service)));
+        app.tag_view.active = true;
+        app.execute_tag_view();
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert!(app.quiesce_metadata_transfer_context_writers(true).unwrap());
+        app.resume_metadata_transfer_context_readers();
+        app.execute_tag_view();
+        let current_completion = app.tag_view_search_service.take_completion_for_test();
+        assert_eq!(app.tag_view_search_service.retired_for_test().len(), 1);
+        // Keep the old reader gated until App::drop has stopped the current
+        // worker. Drop must then join the old reader before TempDir removal.
+        std::thread::scope(|scope| {
+            let release_after_current_exit = scope.spawn(move || {
+                let _ = current_completion.recv_timeout(std::time::Duration::from_secs(15));
+                drop(release);
+            });
+            drop(app);
+            release_after_current_exit.join().unwrap();
+        });
+        assert!(matches!(
+            old_completion.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
     }
 
     #[test]
@@ -98457,7 +98557,8 @@ mod tag_view_navigation_tests {
         let (entered, ready) = mpsc::channel();
         let (release, gate) = mpsc::channel();
         let service = crate::tag_view::TagViewSearchService::before_prepare_for_test(entered, gate);
-        app.tag_view_search_service = Some(Box::new(Ok(service)));
+        app.tag_view_search_service =
+            Box::new(crate::tag_view::TagViewSearchOwner::for_test(Ok(service)));
         app.tag_view.active = true;
         app.tag_view.query.clear();
         app.execute_tag_view();
@@ -98474,14 +98575,7 @@ mod tag_view_navigation_tests {
         assert!(app.tag_view_pending.is_some());
         assert!(app.quiesce_metadata_transfer_context_writers(true).unwrap());
         assert!(app.tag_view_pending.is_none());
-        assert!(
-            !app.tag_view_search_service
-                .as_deref()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .is_finished()
-        );
+        assert!(!app.tag_view_search_service.retired_for_test()[0].is_finished());
         assert!(
             matches!(
                 app.metadata_transfer_tag_db_release_state,
@@ -98504,7 +98598,7 @@ mod tag_view_navigation_tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(app.tag_view_search_service.is_none());
+        assert!(app.tag_view_search_service.is_none_for_test());
         assert!(app.tag_write_handle.as_ref().unwrap().db_released());
         // Quiesce drains background owners. Production then transfers App's own
         // idle connection to ImportWorkerResources and drops it on the import
@@ -98527,14 +98621,11 @@ mod tag_view_navigation_tests {
 
         app.resume_metadata_transfer_context_readers();
         assert!(
-            app.tag_view_search_service.is_none(),
+            app.tag_view_search_service.is_none_for_test(),
             "resume does not restart search service"
         );
         app.execute_tag_view();
-        assert!(matches!(
-            app.tag_view_search_service.as_deref(),
-            Some(Ok(_))
-        ));
+        assert!(app.tag_view_search_service.service_for_test().is_some());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let result = loop {
             match app.tag_view_pending.as_ref().unwrap().try_recv() {
@@ -100925,6 +101016,10 @@ mod smart_folder_transition_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "test".into();
         app.global_search.last_executed = "test".into();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.top_level_grid_view
             .replace_surface(TopLevelGridSurface::Search(TopLevelSearchView::Global));
         app.items = vec![GridItem::Image(row.clone())];
@@ -101233,6 +101328,10 @@ mod smart_folder_transition_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "result".into();
         app.global_search.last_executed = "result".into();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         let row = app.tmp.path().join("result.jpg");
         app.items = vec![GridItem::Image(row.clone())];
         app.selected = Some(0);
@@ -102449,6 +102548,10 @@ mod smart_folder_transition_tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "test".into();
         app.global_search.last_executed = "test".into();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.top_level_grid_view.replace_surface(
             crate::app::top_level_grid_view::TopLevelGridSurface::Search(
                 crate::app::top_level_grid_view::TopLevelSearchView::Global,
@@ -107385,6 +107488,13 @@ mod smart_folder_transition_tests {
             app.open_smart_folder(id, false);
             assert!(app.favsearch.active);
             assert!(app.smart_folder_transition.is_some());
+            let transition = std::ptr::from_ref(app.smart_folder_transition.as_deref().unwrap());
+            let prepare = app
+                .smart_folder_prepare_pending
+                .as_ref()
+                .map(std::ptr::from_ref);
+            let transition_sequence = app.smart_folder_transition_sequence;
+            let switch_sequence = app.quick_folder_switch_sequence;
             match incoming {
                 SearchMode::LocalMeta => app.open_local_metadata_search(),
                 SearchMode::Favsearch => app.open_favsearch(),
@@ -107392,6 +107502,37 @@ mod smart_folder_transition_tests {
                 SearchMode::TagView => app.open_tag_view(),
             }
 
+            if matches!(incoming, SearchMode::Favsearch) {
+                // Smart keeps the Search editor until adoption. Re-pressing its
+                // own entry is focus-only (§12.6), even with a navigation pending.
+                assert_eq!(
+                    std::ptr::from_ref(app.smart_folder_transition.as_deref().unwrap()),
+                    transition
+                );
+                assert_eq!(
+                    app.smart_folder_prepare_pending
+                        .as_ref()
+                        .map(std::ptr::from_ref),
+                    prepare
+                );
+                assert_eq!(app.smart_folder_transition_sequence, transition_sequence);
+                assert_eq!(app.quick_folder_switch_sequence, switch_sequence);
+                assert!(app.favsearch.focus_request);
+                assert_eq!(app.favsearch.saved_folder.as_ref(), Some(&normal));
+                let ctx = egui::Context::default();
+                wait_for_smart_folder_idle(&mut app, &ctx, id);
+                assert!(!app.favsearch.active);
+                assert!(app.items_are_smart_folder_view);
+                assert_eq!(
+                    app.current_folder,
+                    Some(crate::app::smart_folder::smart_folder_synthetic_path(id))
+                );
+                assert_eq!(
+                    app.folder_history_back_target(),
+                    Some(&FolderNavHistoryTarget::Path(normal))
+                );
+                continue;
+            }
             assert!(app.smart_folder_transition.is_none());
             assert!(app.smart_folder_prepare_pending.is_none());
             match incoming {
@@ -107401,10 +107542,7 @@ mod smart_folder_transition_tests {
                     assert_eq!(app.current_folder.as_ref(), Some(&normal));
                 }
                 SearchMode::Favsearch => {
-                    assert_eq!(app.favsearch.saved_folder.as_ref(), Some(&normal));
-                    app.close_favsearch();
-                    super::phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut app);
-                    assert_eq!(app.current_folder.as_ref(), Some(&normal));
+                    unreachable!("the same editor preserves the pending Smart request")
                 }
                 SearchMode::Global => {
                     assert_eq!(app.global_search.saved_folder.as_ref(), Some(&normal));
@@ -110238,7 +110376,11 @@ fn details_lazy_session_stays_active_between_consecutive_page_count_jobs() {
     .unwrap();
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision(),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision(),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
@@ -110660,7 +110802,11 @@ fn leaving_page_count_sort_cancels_full_load_and_returns_to_staged_loading() {
     let (_tx, rx) = std::sync::mpsc::channel();
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision(),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision(),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
@@ -110752,7 +110898,11 @@ fn changing_lazy_columns_discards_old_finished_event_and_requeues_new_requiremen
     .expect("queue old Finished event");
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision(),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision(),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: old_revision,
@@ -115092,7 +115242,11 @@ fn install_fake_media_duration_pending(app: &mut App) -> Arc<AtomicBool> {
     let (_tx, rx) = mpsc::channel();
     let (priority_tx, _priority_rx) = mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision(),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision(),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: app
             .whole_listing_meta_scan_wanted()
@@ -119186,6 +119340,7 @@ fn detached_backend_hwnd_reuse_retires_host_claim_and_reseeds_same_handle() {
 mod duration_762;
 mod facet_835;
 mod page_badge_883;
+mod page_facet_1036;
 mod page_sort_883;
 
 #[path = "tests/prepared_search_adoption.rs"]

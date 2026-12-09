@@ -85,7 +85,11 @@ fn close_nav_801_inference_sessions_held_does_not_block_pdf_return_handler() {
     );
     let events = capture.events();
     assert!(!events.contains(&TestEvent::Attempt(WaitSite::AiSessions)));
-    assert!(events.contains(&TestEvent::Stage(Stage::PathIsFile, Outcome::Complete)));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Stage(Stage::PathIsFile, _)))
+    );
     assert!(events.contains(&TestEvent::Stage(Stage::ScanDirectory, Outcome::Complete)));
     assert!(events.contains(&TestEvent::Stage(Stage::DirectOpen, Outcome::Classifying)));
     assert!(events.contains(&TestEvent::Stage(Stage::LoadClaimed, Outcome::Loaded)));

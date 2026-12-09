@@ -127,6 +127,10 @@ fn executed(app: &mut App, ctx: &egui::Context, kind: Kind, query: &str) {
         }
         Kind::Metadata => {
             app.global_search.last_executed = query.into();
+            app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+                query: app.global_search.last_executed.clone(),
+                filters: app.global_search.filters.clone(),
+            };
             app.global_search.accepted = SearchAccepted::Metadata {
                 applied: Some(MetadataAppliedSpec {
                     query: query.into(),
@@ -182,6 +186,20 @@ fn section1756_search_input_history_keyboard_pick_uses_each_actual_search_render
             configure_surface(&mut app, pinned);
             let ctx = context();
             app.ensure_search_session(kind);
+            if kind == Kind::Metadata {
+                // This case observes an accepted execution, rather than a submit
+                // retained while startup is still preparing the index (§12.9.3).
+                app.indexer_init = crate::app::IndexerInit::Ready(
+                    crate::indexer_manager::IndexerManager::new_at(
+                        &app.tmp.path().join("history-pick-index"),
+                        &[],
+                        crate::settings::IndexerSpeedProfile::default(),
+                        Arc::clone(&app.activity_gate),
+                        Vec::new(),
+                    )
+                    .unwrap(),
+                );
+            }
             let chosen = if kind == Kind::Everything {
                 "picked history query\0"
             } else {
@@ -256,11 +274,19 @@ fn section1756_search_input_history_keyboard_pick_uses_each_actual_search_render
                         "pick must execute exactly one local request"
                     );
                 }
-                Kind::Metadata => assert_eq!(
-                    app.global_search.run_sequence,
-                    global_sequence + 1,
-                    "pick must schedule exactly one metadata request"
-                ),
+                Kind::Metadata => {
+                    assert_eq!(
+                        app.global_search.run_sequence,
+                        global_sequence + 1,
+                        "pick must schedule exactly one metadata request"
+                    );
+                    assert_eq!(app.global_search.last_executed, chosen);
+                    assert!(app.global_search.input_quiet.is_none());
+                    assert!(matches!(
+                        app.global_search.pending,
+                        Some(SearchProducer::Metadata(_))
+                    ));
+                }
                 Kind::Everything => {
                     assert!(app.global_search.reject_message.is_some());
                     assert!(
@@ -285,6 +311,59 @@ fn section1756_search_input_history_keyboard_pick_uses_each_actual_search_render
             assert!(!ctx.memory(|memory| memory.has_focus(field.id())));
             end(&ctx);
         }
+    }
+}
+
+#[test]
+fn section1032_search_input_history_pick_while_preparing_waits_then_executes_once() {
+    for pinned in [false, true] {
+        let _input = crate::key_input::lock_test_input();
+        let mut app = crate::app::setup_app_for_test();
+        configure_surface(&mut app, pinned);
+        let ctx = context();
+        app.ensure_search_session(Kind::Metadata);
+        assert!(!app.indexer_init.is_terminal());
+        let chosen = "history selected during startup";
+        app.settings
+            .search_input_history
+            .record(Kind::Metadata, chosen);
+        begin(&mut app, &ctx, Default::default());
+        render_search(&mut app, &ctx, Kind::Metadata, pinned);
+        end(&ctx);
+        begin(&mut app, &ctx, key_input(egui::Key::ArrowDown));
+        render_search(&mut app, &ctx, Kind::Metadata, pinned);
+        end(&ctx);
+        let run = app.global_search.run_sequence;
+        begin(&mut app, &ctx, key_input(egui::Key::Enter));
+        render_search(&mut app, &ctx, Kind::Metadata, pinned);
+        assert_eq!(app.global_search.metadata_draft, chosen);
+        assert_eq!(app.global_search.run_sequence, run);
+        assert!(app.global_search.pending.is_none());
+        assert!(app.global_search.page_edit_prepare.is_none());
+        assert!(matches!(app.global_search.input_quiet,
+            Some(crate::search_input_quiet::SearchInputQuietReservation::Waiting { deadline })
+                if deadline <= std::time::Duration::from_secs_f64(ctx.input(|input| input.time))));
+        assert!(!ctx.input(|input| input.key_pressed(egui::Key::Enter)));
+        assert_eq!(
+            app.settings.search_input_history.entries(Kind::Metadata),
+            [chosen]
+        );
+        end(&ctx);
+
+        app.indexer_init = crate::app::IndexerInit::Unavailable;
+        begin(&mut app, &ctx, Default::default());
+        app.poll_global_search_debounce(&ctx);
+        assert_eq!(app.global_search.run_sequence, run.wrapping_add(1));
+        assert_eq!(app.global_search.last_executed, chosen);
+        assert!(app.global_search.input_quiet.is_none());
+        app.poll_global_search_debounce(&ctx);
+        render_search(&mut app, &ctx, Kind::Metadata, pinned);
+        assert_eq!(app.global_search.run_sequence, run.wrapping_add(1));
+        assert_eq!(
+            app.settings.search_input_history.entries(Kind::Metadata),
+            [chosen]
+        );
+        end(&ctx);
     }
 }
 
@@ -494,6 +573,31 @@ fn section1756_search_input_history_unexecuted_draft_departure_is_not_recorded()
                 0,
                 "{kind:?}/{pinned}"
             );
+        }
+    }
+}
+
+#[test]
+fn section1032_search_input_history_quiet_departure_records_draft_and_keeps_reservation() {
+    for pinned in [false, true] {
+        for kind in [Kind::Container, Kind::Metadata] {
+            let mut app = crate::app::setup_app_for_test();
+            configure_surface(&mut app, pinned);
+            let ctx = context();
+            executed(&mut app, &ctx, kind, "previous");
+            *app.search_draft_mut(kind) = "draft before 300 ms".into();
+            app.handle_pinned_search_actions(&ctx, vec![Action::Edited(kind)]);
+            let field = input(kind, pinned);
+            remember_focused(&mut app, &ctx, field);
+            depart(&mut app, &ctx, field, false);
+            assert_eq!(
+                app.settings.search_input_history.entries(kind),
+                ["draft before 300 ms"]
+            );
+            assert!(match kind {
+                Kind::Container => app.favsearch.input_quiet.is_some(),
+                _ => app.global_search.input_quiet.is_some(),
+            });
         }
     }
 }

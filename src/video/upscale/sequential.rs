@@ -343,6 +343,7 @@ fn loaded_dll_path(name: &str) -> Result<PathBuf, String> {
 }
 
 pub(super) fn ffmpeg_fingerprint(cancel: &Arc<AtomicBool>) -> Result<String, String> {
+    crate::video::ffmpeg_loader::ensure_modules_loaded()?;
     let mut combined = Sha256::new();
     for name in [
         "avcodec-61.dll",

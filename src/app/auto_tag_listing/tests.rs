@@ -71,11 +71,473 @@ fn images(app: &mut App, root: &Path, count: usize) {
     );
 }
 
+fn listing_refresh_1038_observe_repaints(
+    ctx: &egui::Context,
+) -> std::sync::mpsc::Receiver<egui::RequestRepaintInfo> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    ctx.set_repaint_observer(move |info| {
+        let _ = tx.send(info);
+    });
+    rx
+}
+
+fn listing_refresh_1038_expire_queue(app: &mut App) {
+    let Refresh::Queued { since, .. } = &mut app.main_auto_tag_listing.refresh else {
+        panic!("expected queued writes");
+    };
+    *since = Instant::now() - REFRESH_DELAY;
+}
+
 #[test]
-fn listing_keys_are_bounded_and_reused_across_scroll_repaint_and_refresh() {
+fn listing_refresh_1038_sustained_writes_adopt_new_generation_and_flush_last_write_once() {
     let mut env = crate::app::setup_app_for_test();
     let root = env.tmp.path().to_path_buf();
     let app = &mut env.app;
+    images(app, &root, 2);
+    seed(app, vec![Some(row(4, &[])); 2]);
+    let previous_generation = app.items_generation;
+    images(app, &root.join("new-generation"), 2);
+    assert_ne!(app.items_generation, previous_generation);
+    let next_reply = app
+        .main_auto_tag_listing
+        .reader
+        .intercept_requests_for_test();
+    let ctx = egui::Context::default();
+    let repaint = listing_refresh_1038_observe_repaints(&ctx);
+    app.poll_main_auto_tag_listing(&ctx);
+    let first = next_reply();
+    let stamp = app.auto_tag_listing_stamp(0);
+    let number = app.main_auto_tag_listing.reader.request_number_for_test();
+    assert_eq!(app.facet_content_category_counts(), [0; 5]);
+    let key = app.auto_tag_listing_key(0).unwrap();
+    for changes in 1..=5 {
+        drop(crate::auto_tags::AUTO_TAG_WRITES.begin_for_key(&key));
+        app.poll_main_auto_tag_listing(&ctx);
+        listing_refresh_1038_expire_queue(app);
+        app.poll_main_auto_tag_listing(&ctx);
+        assert_eq!(
+            app.main_auto_tag_listing.reader.request_number_for_test(),
+            number
+        );
+        assert!(app.main_auto_tag_listing.reader.reading(stamp));
+        assert!(matches!(app.main_auto_tag_listing.refresh,
+            Refresh::Queued { changes: count, .. } if count == changes));
+        assert_eq!(app.facet_content_category_counts(), [0; 5]);
+        assert!(
+            repaint.try_iter().next().is_none(),
+            "a read completion owns the wakeup"
+        );
+    }
+    // This succeeds only if none of the faster writes dropped the receiver.
+    first
+        .send(Ok(rows(app, vec![Some(row(1, &[])), None])))
+        .unwrap();
+    app.poll_main_auto_tag_listing(&ctx);
+    assert_eq!(app.facet_content_category_counts(), [1, 1, 0, 0, 0]);
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number + 1
+    );
+    assert!(matches!(app.main_auto_tag_listing.refresh, Refresh::Clean));
+    assert!(app.main_auto_tag_listing.reader.reading(stamp));
+    let final_reply = next_reply();
+    // No further write or Changed notification: this follow-up contains the last write.
+    final_reply
+        .send(Ok(rows(app, vec![Some(row(1, &[])), Some(row(2, &[]))])))
+        .unwrap();
+    app.poll_main_auto_tag_listing(&ctx);
+    assert_eq!(app.facet_content_category_counts(), [0, 1, 1, 0, 0]);
+    assert!(!app.main_auto_tag_listing.reader.reading(stamp));
+    assert!(matches!(app.main_auto_tag_listing.refresh, Refresh::Clean));
+    for _ in 0..3 {
+        app.poll_main_auto_tag_listing(&ctx);
+    }
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number + 1
+    );
+    assert!(repaint.try_iter().next().is_none());
+}
+
+#[test]
+fn listing_refresh_1038_completion_without_writes_does_not_request_again() {
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    images(app, &root, 1);
+    let next_reply = app
+        .main_auto_tag_listing
+        .reader
+        .intercept_requests_for_test();
+    let ctx = egui::Context::default();
+    let repaint = listing_refresh_1038_observe_repaints(&ctx);
+    app.poll_main_auto_tag_listing(&ctx);
+    let reply = next_reply();
+    let number = app.main_auto_tag_listing.reader.request_number_for_test();
+    reply.send(Ok(rows(app, vec![None]))).unwrap();
+    app.poll_main_auto_tag_listing(&ctx);
+    assert_eq!(app.facet_content_category_counts(), [1, 0, 0, 0, 0]);
+    assert!(
+        !app.main_auto_tag_listing
+            .reader
+            .reading(app.auto_tag_listing_stamp(0))
+    );
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number
+    );
+    assert!(matches!(app.main_auto_tag_listing.refresh, Refresh::Clean));
+    assert!(repaint.try_iter().next().is_none());
+}
+
+#[test]
+fn listing_refresh_1038_queued_read_never_schedules_timer_before_or_after_deadline() {
+    // Before the deadline, after the deadline, and at the batch threshold.
+    for trigger in 0..3 {
+        let mut env = crate::app::setup_app_for_test();
+        let root = env.tmp.path().to_path_buf();
+        let app = &mut env.app;
+        images(app, &root, 1);
+        let stamp = app.auto_tag_listing_stamp(0);
+        let reply = app
+            .main_auto_tag_listing
+            .reader
+            .controlled_request_for_test(stamp);
+        let number = app.main_auto_tag_listing.reader.request_number_for_test();
+        app.main_auto_tag_listing.refresh.queue(Instant::now());
+        let changes = if trigger == 2 { REFRESH_BATCH } else { 1 };
+        if let Refresh::Queued { changes: count, .. } = &mut app.main_auto_tag_listing.refresh {
+            *count = changes;
+        }
+        if trigger == 1 {
+            listing_refresh_1038_expire_queue(app);
+        }
+        let ctx = egui::Context::default();
+        let repaint = listing_refresh_1038_observe_repaints(&ctx);
+        app.poll_main_auto_tag_listing(&ctx);
+        assert!(repaint.try_iter().next().is_none());
+        assert!(app.main_auto_tag_listing.reader.reading(stamp));
+        assert_eq!(
+            app.main_auto_tag_listing.reader.request_number_for_test(),
+            number
+        );
+        assert!(matches!(app.main_auto_tag_listing.refresh,
+            Refresh::Queued { changes: count, .. } if count == changes));
+        reply.send(Ok(rows(app, vec![None]))).unwrap();
+    }
+}
+
+#[test]
+fn listing_refresh_1038_completion_before_deadline_keeps_queue_and_schedules_remaining_delay() {
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    images(app, &root, 1);
+    let next_reply = app
+        .main_auto_tag_listing
+        .reader
+        .intercept_requests_for_test();
+    let stamp = app.auto_tag_listing_stamp(0);
+    let reply = app
+        .main_auto_tag_listing
+        .reader
+        .controlled_request_for_test(stamp);
+    let number = app.main_auto_tag_listing.reader.request_number_for_test();
+    reply.send(Ok(rows(app, vec![Some(row(1, &[]))]))).unwrap();
+    app.main_auto_tag_listing.refresh.queue(Instant::now());
+    let ctx = egui::Context::default();
+    let repaint = listing_refresh_1038_observe_repaints(&ctx);
+    app.poll_main_auto_tag_listing(&ctx);
+    assert_eq!(app.facet_content_category_counts(), [0, 1, 0, 0, 0]);
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number
+    );
+    assert!(!app.main_auto_tag_listing.reader.reading(stamp));
+    assert!(matches!(
+        app.main_auto_tag_listing.refresh,
+        Refresh::Queued { changes: 1, .. }
+    ));
+    let scheduled = repaint.try_iter().collect::<Vec<_>>();
+    assert_eq!(scheduled.len(), 1);
+    assert_eq!(scheduled[0].viewport_id, egui::ViewportId::ROOT);
+    assert!(scheduled[0].delay > Duration::ZERO && scheduled[0].delay <= REFRESH_DELAY);
+    listing_refresh_1038_expire_queue(app);
+    app.poll_main_auto_tag_listing(&ctx);
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number + 1
+    );
+    assert!(matches!(app.main_auto_tag_listing.refresh, Refresh::Clean));
+    assert!(app.main_auto_tag_listing.reader.reading(stamp));
+    let _followup = next_reply();
+    app.poll_main_auto_tag_listing(&ctx);
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number + 1
+    );
+    assert!(repaint.try_iter().next().is_none());
+}
+
+#[test]
+fn listing_refresh_1038_generation_and_count_changes_replace_inflight_request() {
+    for new_generation in [false, true] {
+        let mut env = crate::app::setup_app_for_test();
+        let root = env.tmp.path().to_path_buf();
+        let app = &mut env.app;
+        images(app, &root, 1);
+        let next_reply = app
+            .main_auto_tag_listing
+            .reader
+            .intercept_requests_for_test();
+        let stamp = app.auto_tag_listing_stamp(0);
+        let old = app
+            .main_auto_tag_listing
+            .reader
+            .controlled_request_for_test(stamp);
+        let number = app.main_auto_tag_listing.reader.request_number_for_test();
+        if new_generation {
+            images(app, &root.join("replacement"), 2);
+        } else {
+            app.items.push(GridItem::Image(root.join("appended.png")));
+            app.image_metas.push(Some((17, 23)));
+            app.thumbnails.push(ThumbnailState::Pending);
+            app.rating_cache.insert(1, 0);
+        }
+        let current = app.auto_tag_listing_stamp(0);
+        app.poll_main_auto_tag_listing(&egui::Context::default());
+        assert_eq!(
+            app.main_auto_tag_listing.reader.request_number_for_test(),
+            number + 1
+        );
+        assert!(!app.main_auto_tag_listing.reader.reading(stamp));
+        assert!(app.main_auto_tag_listing.reader.reading(current));
+        assert!(old.send(Ok(HashMap::new())).is_err());
+        let reply = next_reply();
+        reply
+            .send(Ok(rows(app, vec![None, Some(row(2, &[]))])))
+            .unwrap();
+        app.poll_main_auto_tag_listing(&egui::Context::default());
+        assert_eq!(app.facet_content_category_counts(), [1, 0, 1, 0, 0]);
+        assert_eq!(
+            app.main_auto_tag_listing.reader.request_number_for_test(),
+            number + 1
+        );
+    }
+}
+
+#[test]
+fn listing_refresh_1038_failure_or_disconnect_flushes_due_queue_once() {
+    for disconnected in [false, true] {
+        let mut env = crate::app::setup_app_for_test();
+        let root = env.tmp.path().to_path_buf();
+        let app = &mut env.app;
+        images(app, &root, 1);
+        seed(app, vec![Some(row(1, &[]))]);
+        let next_reply = app
+            .main_auto_tag_listing
+            .reader
+            .intercept_requests_for_test();
+        let stamp = app.auto_tag_listing_stamp(0);
+        let reply = app
+            .main_auto_tag_listing
+            .reader
+            .controlled_request_for_test(stamp);
+        let number = app.main_auto_tag_listing.reader.request_number_for_test();
+        app.main_auto_tag_listing.refresh.queue(Instant::now());
+        listing_refresh_1038_expire_queue(app);
+        if !disconnected {
+            reply
+                .send(Err("listing_refresh_1038 read failed".into()))
+                .unwrap();
+        }
+        drop(reply);
+        app.poll_main_auto_tag_listing(&egui::Context::default());
+        assert_eq!(
+            app.main_auto_tag_listing.reader.request_number_for_test(),
+            number + 1
+        );
+        assert!(app.main_auto_tag_listing.reader.reading(stamp));
+        assert!(matches!(app.main_auto_tag_listing.refresh, Refresh::Clean));
+        assert_eq!(app.facet_content_category_counts(), [0, 1, 0, 0, 0]);
+        let followup = next_reply();
+        followup
+            .send(Ok(rows(app, vec![Some(row(2, &[]))])))
+            .unwrap();
+        app.poll_main_auto_tag_listing(&egui::Context::default());
+        assert_eq!(app.facet_content_category_counts(), [0, 0, 1, 0, 0]);
+        assert!(!app.main_auto_tag_listing.reader.reading(stamp));
+        assert_eq!(
+            app.main_auto_tag_listing.reader.request_number_for_test(),
+            number + 1
+        );
+        assert!(matches!(app.main_auto_tag_listing.refresh, Refresh::Clean));
+    }
+}
+
+#[test]
+fn listing_refresh_1038_publication_keeps_applied_color_filter_and_confirmed_scope() {
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    images(app, &root, 2);
+    seed(app, vec![Some(row(1, &["sky"])); 2]);
+    let blue = [64, 128, 255];
+    app.color_filter.set_query_rgb(blue);
+    app.color_filter.enabled = true;
+    for (idx, rgb) in [blue, [255, 0, 0]].into_iter().enumerate() {
+        app.color_filter.palettes.insert(
+            app.items[idx].perf_key(),
+            crate::color_search::PaletteEntry {
+                mtime: 17,
+                file_size: 23,
+                palette: crate::color_search::extract_palette_from_rgb_samples(&[rgb]),
+            },
+        );
+    }
+    let scope = app.color_current_scope_signature().unwrap();
+    app.color_filter.applied_scope_signature = Some(scope);
+    app.color_filter.confirmed_large_scan_scope = Some(scope);
+    app.rebuild_visible_indices();
+    assert_eq!(app.visible_indices, [0]);
+    let stamp = app.auto_tag_listing_stamp(0);
+    let reply = app
+        .main_auto_tag_listing
+        .reader
+        .controlled_request_for_test(stamp);
+    reply
+        .send(Ok(rows(app, vec![Some(row(2, &["forest"])); 2])))
+        .unwrap();
+    app.poll_main_auto_tag_listing(&egui::Context::default());
+    assert_eq!(app.color_current_scope_signature(), Some(scope));
+    assert_eq!(app.color_filter.applied_scope_signature, Some(scope));
+    assert_eq!(app.color_filter.confirmed_large_scan_scope, Some(scope));
+    assert_eq!(
+        app.visible_indices,
+        [0],
+        "publication must not expose the red image for one frame"
+    );
+    assert_eq!(
+        app.color_filter_scope_refresh_pending,
+        Some(VisibleSelectionPolicy::MetadataPublication)
+    );
+    assert_eq!(app.facet_content_category_counts(), [0, 0, 2, 0, 0]);
+    app.auto_tag_listing_filter_changed();
+    assert!(app.color_filter.applied_scope_signature.is_none());
+    assert!(app.color_filter.confirmed_large_scan_scope.is_none());
+    assert_eq!(
+        app.color_filter_scope_refresh_pending,
+        Some(VisibleSelectionPolicy::General)
+    );
+}
+
+#[test]
+fn listing_refresh_1038_publication_keeps_confirmation_until_explicit_filter_change() {
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    images(app, &root, 2);
+    seed(app, vec![None; 2]);
+    app.color_filter.enabled = true;
+    let scope = app.color_current_scope_signature().unwrap();
+    app.color_filter.confirmation = Some(crate::color_search::ColorScanConfirmation {
+        scope_signature: scope,
+        missing: 2,
+        selection_policy: VisibleSelectionPolicy::General,
+    });
+    let stamp = app.auto_tag_listing_stamp(0);
+    let reply = app
+        .main_auto_tag_listing
+        .reader
+        .controlled_request_for_test(stamp);
+    reply
+        .send(Ok(rows(app, vec![Some(row(1, &[])); 2])))
+        .unwrap();
+    app.poll_main_auto_tag_listing(&egui::Context::default());
+    assert_eq!(app.color_current_scope_signature(), Some(scope));
+    let confirmation = app.color_filter.confirmation.as_ref().unwrap();
+    assert_eq!(confirmation.scope_signature, scope);
+    assert_eq!(confirmation.missing, 2);
+    assert_eq!(
+        confirmation.selection_policy,
+        VisibleSelectionPolicy::General
+    );
+    assert_eq!(
+        app.color_filter_scope_refresh_pending,
+        Some(VisibleSelectionPolicy::MetadataPublication)
+    );
+    app.auto_tag_listing_filter_changed();
+    assert!(app.color_filter.confirmation.is_none());
+    assert_eq!(
+        app.color_filter_scope_refresh_pending,
+        Some(VisibleSelectionPolicy::General)
+    );
+}
+
+#[test]
+#[ignore = "200,000-row listing adoption measurement; run on the shared runner"]
+fn listing_refresh_1038_measure_adoption_with_existing_table_and_details_sort() {
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    let count = 200_000;
+    // Paths and cached metadata suffice; no image files or real tags DB reads.
+    images(app, &root, count);
+    app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
+    seed(app, vec![Some(row(1, &["sky"])); count]);
+    app.rebuild_visible_indices_for_metadata_publication(false);
+    assert_eq!(app.facet_content_category_counts(), [0, count, 0, 0, 0]);
+    let stamp = app.auto_tag_listing_stamp(0);
+    let replacement = rows(app, vec![Some(row(2, &["forest"])); count]);
+    let reply = app
+        .main_auto_tag_listing
+        .reader
+        .controlled_request_for_test(stamp);
+    reply.send(Ok(replacement)).unwrap();
+    let started = Instant::now();
+    let adopted = app.main_auto_tag_listing.reader.poll(stamp);
+    let swap = started.elapsed();
+    assert_eq!(adopted, (true, None));
+    let started = Instant::now();
+    app.rebuild_visible_indices_for_metadata_publication(false);
+    let rebuild = started.elapsed();
+    let started = Instant::now();
+    let counts = app.facet_content_category_counts();
+    let facet = started.elapsed();
+    assert_eq!(counts, [0, 0, count, 0, 0]);
+    app.settings.grid_view_mode = crate::settings::GridViewMode::Details;
+    app.settings.details_sort_key = crate::settings::DetailsSortKey::Name;
+    app.settings.details_sort_ascending = false;
+    assert!(app.details_header_sort_active());
+    let started = Instant::now();
+    app.rebuild_visible_indices_for_metadata_publication(false);
+    let details_rebuild = started.elapsed();
+    assert!(app.details_header_sort_active());
+    assert_eq!(app.details_order.len(), count);
+    assert_ne!(
+        app.details_order, app.visible_indices,
+        "the configured detail sort must actually run"
+    );
+    let started = Instant::now();
+    app.rebuild_details_order();
+    let details_sort = started.elapsed();
+    eprintln!(
+        "listing_refresh_1038_measure rows={count} table_swap_including_old_drop={swap:?} \
+         rebuild_visible_indices_for_metadata_publication={rebuild:?} \
+         facet_content_category_counts={facet:?} \
+         details_metadata_rebuild_including_sort={details_rebuild:?} details_sort_only={details_sort:?}"
+    );
+}
+
+#[test]
+fn listing_refresh_1038_keys_stay_bounded_and_reused() {
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    let next_reply = app
+        .main_auto_tag_listing
+        .reader
+        .intercept_requests_for_test();
     let count = KEYS_PER_FRAME * 2 + 1;
     images(app, &root, count);
     let ctx = egui::Context::default();
@@ -116,19 +578,26 @@ fn listing_keys_are_bounded_and_reused_across_scroll_repaint_and_refresh() {
         assert!(Arc::ptr_eq(&original, keys));
     }
     let stamp = app.auto_tag_listing_stamp(0);
-    let old = app
-        .main_auto_tag_listing
-        .reader
-        .controlled_request_for_test(stamp);
+    let old = next_reply();
+    let number = app.main_auto_tag_listing.reader.request_number_for_test();
     app.main_auto_tag_listing.refresh = Refresh::Queued {
         since: Instant::now() - REFRESH_DELAY,
         changes: 1,
     };
     app.poll_main_auto_tag_listing(&ctx);
-    assert!(
-        old.send(Ok(HashMap::new())).is_err(),
-        "refresh was submitted"
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number
     );
+    assert!(app.main_auto_tag_listing.reader.reading(stamp));
+    old.send(Ok(HashMap::new())).unwrap();
+    app.poll_main_auto_tag_listing(&ctx);
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number + 1
+    );
+    assert!(matches!(app.main_auto_tag_listing.refresh, Refresh::Clean));
+    let _refresh_reply = next_reply();
     let ListingKeys::Ready { keys, .. } = &app.main_auto_tag_listing.keys else {
         panic!("a DB refresh must reuse the listing's immutable keys");
     };
@@ -999,10 +1468,14 @@ fn listing_growth_requeries_without_flashing_confirmed_missing_rows() {
 }
 
 #[test]
-fn automatic_notifications_coalesce_and_store_and_write_publications_refresh_main() {
+fn listing_refresh_1038_notifications_and_store_writes_coalesce() {
     let mut env = crate::app::setup_app_for_test();
     let root = env.tmp.path().to_path_buf();
     let app = &mut env.app;
+    let next_reply = app
+        .main_auto_tag_listing
+        .reader
+        .intercept_requests_for_test();
     images(app, &root, 1);
     seed(app, vec![None]);
     let stamp = app.auto_tag_listing_stamp(0);
@@ -1017,14 +1490,23 @@ fn automatic_notifications_coalesce_and_store_and_write_publications_refresh_mai
         app.main_auto_tag_listing.refresh,
         Refresh::Queued { .. }
     ));
-    // No sleeps: advance just the batching clock, then confirm the old read
-    // lost its receiver even though the listing generation did not change.
+    // Advancing the batching clock must retain the in-flight same-stamp read.
     app.main_auto_tag_listing.refresh = Refresh::Queued {
         since: Instant::now() - REFRESH_DELAY,
         changes: 1,
     };
     app.poll_main_auto_tag_listing(&egui::Context::default());
-    assert!(old.send(Ok(HashMap::new())).is_err());
+    let number = app.main_auto_tag_listing.reader.request_number_for_test();
+    assert!(app.main_auto_tag_listing.reader.reading(stamp));
+    old.send(Ok(rows(app, vec![Some(row(1, &[]))]))).unwrap();
+    app.poll_main_auto_tag_listing(&egui::Context::default());
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number + 1
+    );
+    assert!(matches!(app.main_auto_tag_listing.refresh, Refresh::Clean));
+    assert_eq!(app.facet_content_category_counts(), [0, 1, 0, 0, 0]);
+    let _refresh_reply = next_reply();
     assert_eq!(app.items_generation, stamp.generation);
 
     let descriptor = crate::rename_key_migration::STORES
@@ -1049,7 +1531,7 @@ fn automatic_notifications_coalesce_and_store_and_write_publications_refresh_mai
 }
 
 #[test]
-fn automatic_filter_changes_invalidate_color_scope_and_schedule_reconciliation() {
+fn listing_refresh_1038_explicit_filter_change_and_publication_color_scope() {
     let mut env = crate::app::setup_app_for_test();
     let root = env.tmp.path().to_path_buf();
     let app = &mut env.app;
@@ -1073,7 +1555,7 @@ fn automatic_filter_changes_invalidate_color_scope_and_schedule_reconciliation()
         .controlled_request_for_test(stamp);
     reply.send(Ok(values)).unwrap();
     app.poll_main_auto_tag_listing(&egui::Context::default());
-    assert!(app.color_filter.applied_scope_signature.is_none());
+    assert_eq!(app.color_filter.applied_scope_signature, Some(18));
     assert_eq!(
         app.color_filter_scope_refresh_pending,
         Some(VisibleSelectionPolicy::MetadataPublication)
@@ -1081,7 +1563,7 @@ fn automatic_filter_changes_invalidate_color_scope_and_schedule_reconciliation()
 }
 
 #[test]
-fn display_revision_retires_old_read_and_reenters_the_existing_listing_loader() {
+fn listing_refresh_1038_display_revision_retires_read_and_reloads_listing() {
     let mut env = crate::app::setup_app_for_test();
     let root = env.tmp.path().to_path_buf();
     let app = &mut env.app;
@@ -1097,12 +1579,20 @@ fn display_revision_retires_old_read_and_reenters_the_existing_listing_loader() 
         .main_auto_tag_listing
         .reader
         .controlled_request_for_test(stamp);
+    assert!(app.main_auto_tag_listing.reader.reading(stamp));
+    let number = app.main_auto_tag_listing.reader.request_number_for_test();
     app.settings.auto_tag_threshold_general = 0.7;
     app.apply_auto_tag_display_settings();
     assert_eq!(app.auto_tag_read_context().unwrap().settings_version, 1);
     app.poll_main_auto_tag_listing(&egui::Context::default());
     assert!(old.send(Ok(HashMap::new())).is_err());
     assert!(app.main_auto_tag_listing.reader.requested_stamp().is_none());
+    assert!(!app.main_auto_tag_listing.reader.reading(stamp));
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number
+    );
+    assert!(matches!(app.main_auto_tag_listing.refresh, Refresh::Clean));
     // Reloading a physical listing first enters the existing history preflight;
     // the direct-navigation scan slot does not own this initial phase.
     let Some(crate::app::HistoryNavigationTransition::Physical(request)) =

@@ -14,6 +14,7 @@
 //! 合成 DB は repo の外に置く。生成は既存の `tags.db` があると止まる。
 
 mod bench_1028;
+mod bench_1034;
 
 use super::*;
 use crate::auto_tags::{AutoTagIndexCache, AutoTagReadContext, AutoTagReadPolicy, TermMatchKind};
@@ -800,15 +801,16 @@ fn tag_search_1022_measure() {
 }
 
 /// 計測が失敗して panic しても、接続を閉じてから呼び出し元へ戻る。
-struct BenchService(TagViewSearchService);
+struct BenchService(TagViewSearchOwner);
 
 impl BenchService {
     fn new() -> Self {
-        Self(TagViewSearchService::new().expect("検索 service を起動"))
+        let service = TagViewSearchService::new().expect("検索 service を起動");
+        Self(TagViewSearchOwner::for_test(Ok(service)))
     }
 
     fn submit(
-        &self,
+        &mut self,
         dir: &Path,
         query: &str,
         settings: &crate::settings::Settings,
@@ -828,7 +830,7 @@ impl BenchService {
 
 impl Drop for BenchService {
     fn drop(&mut self) {
-        self.0.shutdown_and_join();
+        self.0.shutdown_all();
     }
 }
 
@@ -865,7 +867,7 @@ fn record_retained_memory(report: &mut Report, label: &str, before: u64) {
 
 fn measure_service_cancel(
     report: &mut Report,
-    service: &BenchService,
+    service: &mut BenchService,
     dir: &Path,
     settings: &crate::settings::Settings,
     context: &Arc<AutoTagReadContext>,
@@ -914,7 +916,7 @@ fn measure_service_cancel(
 
 fn measure_service_typing(
     report: &mut Report,
-    service: &BenchService,
+    service: &mut BenchService,
     dir: &Path,
     settings: &crate::settings::Settings,
     context: &Arc<AutoTagReadContext>,
@@ -1049,7 +1051,7 @@ fn tag_search_1022_measure_indexed() {
     let context = Arc::new(context);
     {
         let before = working_set_bytes();
-        let service = BenchService::new();
+        let mut service = BenchService::new();
         for label in [
             "cold_first_open",
             "warm_research",
@@ -1074,7 +1076,7 @@ fn tag_search_1022_measure_indexed() {
         for delay_ms in [20, 300, 1500] {
             measure_service_cancel(
                 &mut report,
-                &service,
+                &mut service,
                 &dir,
                 &settings,
                 &context,
@@ -1084,7 +1086,7 @@ fn tag_search_1022_measure_indexed() {
         }
         measure_service_typing(
             &mut report,
-            &service,
+            &mut service,
             &dir,
             &settings,
             &context,
@@ -1092,10 +1094,10 @@ fn tag_search_1022_measure_indexed() {
         );
     }
     {
-        let service = BenchService::new();
+        let mut service = BenchService::new();
         measure_service_cancel(
             &mut report,
-            &service,
+            &mut service,
             &dir,
             &settings,
             &context,
@@ -1105,10 +1107,10 @@ fn tag_search_1022_measure_indexed() {
     }
     {
         let before = working_set_bytes();
-        let service = BenchService::new();
+        let mut service = BenchService::new();
         measure_service_typing(
             &mut report,
-            &service,
+            &mut service,
             &dir,
             &settings,
             &context,

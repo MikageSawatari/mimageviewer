@@ -703,7 +703,7 @@ pub(crate) mod listing_sort;
 mod media_metadata_mutation;
 pub(crate) mod metadata_import_refresh;
 mod metadata_ops;
-use duration_metadata::{ListingMetaRequirements, ListingMetaScanProof};
+use duration_metadata::{ListingMetaRequirements, ListingMetaScanProof, PageCountIdentity};
 mod pin_materialization;
 pub(crate) use metadata_ops::{probe_image_dims_from_bytes, tag_item_path};
 
@@ -1618,6 +1618,7 @@ pub(crate) enum DirectNavigationPurpose {
 /// This is an admission argument, not another pending state or source-generation guard.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MainListRequestOwner {
+    Favorite,
     DriveJump,
     Classification,
     Physical,
@@ -1637,6 +1638,8 @@ enum MainListRequestKind {
     UnresolvedOpen,
     CloseReturn,
     Tag,
+    Favorite,
+    GlobalInput,
     Native(MainListRequestOwner),
     Bookmark,
     DirectDocument,
@@ -1648,12 +1651,14 @@ enum MainListRequestKind {
 
 impl MainListRequestKind {
     // Preserve the existing retirement order, including unconditional native cleanup.
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 21] = [
         Self::PaneClose,
         Self::GridTraversal,
         Self::UnresolvedOpen,
         Self::CloseReturn,
         Self::Tag,
+        Self::Favorite,
+        Self::GlobalInput,
         Self::Native(MainListRequestOwner::DriveJump),
         Self::Native(MainListRequestOwner::Classification),
         Self::Native(MainListRequestOwner::Physical),
@@ -8128,7 +8133,10 @@ enum DetailsMetaScanScope {
 
 struct DetailsMetaPending {
     scan_scope: DetailsMetaScanScope,
-    pool_revision: u64,
+    page_count_identity: PageCountIdentity,
+    // Sticky across Planning and priority additions: Loading no longer owns
+    // its target list, so it must retain whether that list requested pages.
+    page_count_targets_requested: bool,
     // Whole-listing work carries the requirements it must finish; a bounded
     // VisibleStage cannot publish a whole-listing qualification of its own.
     listing_meta_scan: Option<ListingMetaScanProof>,
@@ -8137,6 +8145,16 @@ struct DetailsMetaPending {
     normal_target_keys: HashSet<String>,
     cancel: Arc<AtomicBool>,
     phase: DetailsMetaPendingPhase,
+}
+
+impl DetailsMetaPending {
+    fn page_count_identity_stale(&self, current: PageCountIdentity) -> bool {
+        (self.page_count_targets_requested
+            || self
+                .listing_meta_scan
+                .is_some_and(|scan| scan.requirements.page_count))
+            && self.page_count_identity != current
+    }
 }
 
 enum DetailsMetaPendingPhase {
@@ -8314,6 +8332,28 @@ struct DetailsPageCountConfig {
     pool_revision: u64,
     image_folder_options: Option<crate::app::folder_scan::ImageFolderPageCountOptions>,
     pdf_passwords: crate::pdf_passwords::PdfPasswordStore,
+}
+
+impl DetailsPageCountConfig {
+    fn from_snapshot(
+        options: folder_scan::ImageFolderPageCountOptions,
+        passwords: &crate::pdf_passwords::PdfPasswordStore,
+    ) -> Self {
+        Self {
+            fingerprint: options.fingerprint,
+            pool_revision: options.pool_revision,
+            image_folder_options: Some(options),
+            pdf_passwords: passwords.clone(),
+        }
+    }
+
+    fn identity(&self) -> PageCountIdentity {
+        PageCountIdentity {
+            fingerprint: self.fingerprint,
+            pool_revision: self.pool_revision,
+            pdf_configuration_revision: self.pdf_passwords.configuration_revision(),
+        }
+    }
 }
 
 /// None from the accessor means not fetched; Unavailable is a completed absence.
@@ -14358,6 +14398,12 @@ pub(crate) struct FavSearchState {
     pub query: String,
     /// 最後に検索した文字列 (query が変化したかの判定用)
     pub last_executed: String,
+    pub execution_status: crate::tag_view::TagViewExecutionStatus,
+    pub input_quiet: Option<crate::search_input_quiet::SearchInputQuietReservation>,
+    /// Conditions of the accepted execution; automatic refresh never submits the draft.
+    pub last_executed_favorite_filter: Option<uuid::Uuid>,
+    pub last_executed_or_mode: bool,
+    pub last_executed_kind_filter: Option<crate::search_index_db::IndexKind>,
     /// TextEdit にフォーカスを要求するフラグ (1 フレームだけ true)
     pub focus_request: bool,
     /// TextEdit がフォーカスを持っているか
@@ -14380,6 +14426,12 @@ pub(crate) struct FavSearchState {
 }
 
 impl FavSearchState {
+    pub fn input_needs_search(&self) -> bool {
+        self.execution_status == crate::tag_view::TagViewExecutionStatus::Retired
+            || self.query != self.last_executed
+            || !self.nav_stack.is_empty()
+    }
+
     /// 検索結果リストを表示している状態か (検索バーを開いていて、まだどこにも潜っていない)。
     pub fn on_results_grid(&self) -> bool {
         self.active && self.nav_stack.is_empty()
@@ -17932,7 +17984,7 @@ pub struct App {
     pub(crate) rating_xmp_hydration: crate::tag_prewarm::XmpRatingHydration,
 
     // ── お気に入り追加ダイアログ (名称入力 + 自動インデックス選択) ─────
-    pub(crate) show_fav_add_dialog: bool,
+    pub(crate) fav_add_dialog: crate::ime_focus::TextInputDialogState,
     pub(crate) fav_add_name_input: String,
     pub(crate) fav_add_target: Option<PathBuf>,
     pub(crate) fav_add_error: Option<String>,
@@ -17979,7 +18031,7 @@ pub struct App {
         Option<Box<subfolder_expansion::SubfolderExpansionRestoreState>>,
 
     // ── フォルダを開く ダイアログ (アドレスバーを隠したとき用) ───
-    pub(crate) show_open_folder_dialog: bool,
+    pub(crate) open_folder_dialog: crate::ime_focus::TextInputDialogState,
     pub(crate) open_folder_input: String,
     /// フォルダを開くダイアログのエラーメッセージ
     pub(crate) open_folder_error: Option<String>,
@@ -18517,7 +18569,7 @@ pub struct App {
     /// 非同期実行中のタグビュー検索 (Ctrl+T)。
     pub(crate) tag_view_pending: Option<crate::tag_view::TagViewPending>,
     /// App が所有する単一の検索 worker。起動失敗も保持して自動再試行しない。
-    tag_view_search_service: Option<Box<Result<crate::tag_view::TagViewSearchService, String>>>,
+    tag_view_search_service: Box<crate::tag_view::TagViewSearchOwner>,
     /// フルスクリーン画像の AI/EXIF/XMP メタデータを非同期読み込み中。
     /// `open_fullscreen` で spawn、`poll_metadata_load` で受信してキャッシュに投入。
     /// 旧 JPEG 全体読みで UI が 100ms 級にブロックしていた問題を解消する。
@@ -18573,6 +18625,7 @@ pub struct App {
     /// AI モデル/生成ツール facet をユーザーが開いたか、条件が有効なときに遅延メタを読む。
     pub(crate) ai_model_facet_requested: bool,
     pub(crate) duration_facet_requested: bool,
+    pub(crate) page_count_facet_requested: bool,
     /// facet filter の適用元。場所変更時の一時解除 / 復元判定に使う。
     pub(crate) facet_navigation: FacetNavigationState,
     /// facet filter の階層別退避: ZIP/PDF/フォルダなどのコンテナを絞り込みで見つけて
@@ -21021,13 +21074,7 @@ impl Drop for App {
         if let Some(pending) = self.tag_view_pending.take() {
             pending.cancel();
         }
-        if let Some(Ok(service)) = self.tag_view_search_service.as_deref_mut() {
-            service.shutdown();
-            // AppTestEnv must retain its data-dir override and TempDir until the
-            // worker has released its captured database connection.
-            #[cfg(test)]
-            service.shutdown_and_join();
-        }
+        self.tag_view_search_service.shutdown_all();
         self.container_rating_state = Default::default();
         self.agent_permission_saver.take();
         self.retire_depth_export_for_exit();
@@ -22213,7 +22260,7 @@ impl App {
             tag_write_handle: None,
             rating_write_handle: None,
             rating_xmp_hydration: crate::tag_prewarm::XmpRatingHydration::default(),
-            show_fav_add_dialog: false,
+            fav_add_dialog: crate::ime_focus::TextInputDialogState::default(),
             fav_add_name_input: String::new(),
             fav_add_target: None,
             fav_add_error: None,
@@ -22233,7 +22280,7 @@ impl App {
             global_search_subfolder_restore: None,
             tag_view: crate::tag_view::TagViewState::default(),
             tag_view_subfolder_restore: None,
-            show_open_folder_dialog: false,
+            open_folder_dialog: crate::ime_focus::TextInputDialogState::default(),
             open_folder_input: String::new(),
             open_folder_error: None,
             show_new_folder_dialog: false,
@@ -22456,7 +22503,7 @@ impl App {
             favsearch_pending: None,
             favsearch_subfolder_restore: None,
             tag_view_pending: None,
-            tag_view_search_service: None,
+            tag_view_search_service: Default::default(),
             metadata_pending: None,
             tag_prewarm_pending: None,
             tag_prewarm_queued: std::collections::HashSet::new(),
@@ -22480,6 +22527,7 @@ impl App {
             listing_meta_scan_proof: None,
             ai_model_facet_requested: false,
             duration_facet_requested: false,
+            page_count_facet_requested: false,
             facet_navigation: FacetNavigationState::default(),
             facet_name_input,
             facet_name_has_focus: false,
@@ -25415,8 +25463,8 @@ impl App {
             // dialogs made it hold every key while open, including the Esc that closes it, and
             // made a right-click stop closing the image for no visible reason. It dismisses
             // itself on the next input instead (v3.0.0, before release).
-            self.show_fav_add_dialog => "fav_add",
-            self.show_open_folder_dialog => "open_folder",
+            self.fav_add_dialog.is_open() => "fav_add",
+            self.open_folder_dialog.is_open() => "open_folder",
             self.show_subfolder_expansion_dialog => "subfolder_expansion_dialog",
             // Native name dialogs stop App::update while their OS modal loop is
             // active. Keep only the queued-launch flags here so the triggering
@@ -33420,17 +33468,17 @@ impl App {
             .extension()
             .and_then(|e| e.to_str())
             .and_then(crate::archive_converter::ArchiveFormat::from_extension);
-        if classified_kind
-            .unwrap_or_else(|| {
-                let _span = CloseNavSpan::new(CloseNavStage::PathIsFile);
-                if crate::folder_tree::navigation_path_is_file(&path) {
-                    OpenPathKind::File
-                } else {
-                    OpenPathKind::Directory
-                }
-            })
-            .is_file()
-            && let Some(format) = format
+        if let Some(format) = format
+            && classified_kind
+                .unwrap_or_else(|| {
+                    let _span = CloseNavSpan::new(CloseNavStage::PathIsFile);
+                    if crate::folder_tree::navigation_path_is_file(&path) {
+                        OpenPathKind::File
+                    } else {
+                        OpenPathKind::Directory
+                    }
+                })
+                .is_file()
         {
             if self.settings.archive_file_handling_ignores_convertible() {
                 self.pending_auto_fs_open = false;
@@ -37315,6 +37363,10 @@ impl App {
     /// お気に入り検索バーを開く (メニューや Ctrl+S から呼ばれる)。
     /// 他の検索バー (Ctrl+F / Ctrl+G) が開いていれば閉じて相互排他を保つ。
     pub(crate) fn open_favsearch(&mut self) {
+        if self.edit_owner(crate::ui_pinned_search::PinnedSearchKind::Container) {
+            self.favsearch.focus_request = true;
+            return;
+        }
         let fallback_origin = self.current_folder.clone();
         let transferred_origin = self.take_origin_for_search_entry(SearchMode::Favsearch);
         self.favsearch.active = true;
@@ -37381,16 +37433,32 @@ impl App {
     }
 
     pub(crate) fn toggle_tag_view(&mut self) {
+        self.open_tag_view();
+    }
+
+    pub(crate) fn open_tag_search_shortcut(&mut self, ctx: &egui::Context) {
         if self.tag_view.active {
-            self.close_tag_view();
-        } else {
-            self.open_tag_view();
+            self.tag_view.focus_request = true;
+            let widget = Self::tag_search_input_id();
+            self.claim_pending_text_input_focus(
+                ctx.viewport_id(),
+                widget,
+                ctx.cumulative_pass_nr(),
+            );
+            crate::search_request::request_select_all(ctx, widget, &self.tag_view.query);
+            ctx.request_repaint();
+            return;
         }
+        self.toggle_tag_view();
     }
 
     /// Ctrl+F のローカルメタデータ検索バーを開く。
     /// 他の検索バーが開いていれば閉じる (相互排他)。
     pub(crate) fn open_local_metadata_search(&mut self) {
+        if self.edit_owner(crate::ui_pinned_search::PinnedSearchKind::Local) {
+            self.search_focus_request = true;
+            return;
+        }
         let transferred_origin = self.take_origin_for_search_entry(SearchMode::LocalMeta);
         let restore_smart_folder = transferred_origin.as_ref().is_some_and(|origin| {
             origin
@@ -37533,6 +37601,8 @@ impl App {
     ) -> top_level_grid_view::TopLevelGridOrigin {
         self.cancel_pending_folder_nav();
         self.favsearch.active = false;
+        self.favsearch.input_quiet = None;
+        self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
         self.favsearch.has_focus = false;
         self.clear_search_draft_on_end(crate::ui_pinned_search::PinnedSearchKind::Container);
         self.favsearch.last_executed.clear();
@@ -37818,28 +37888,13 @@ impl App {
         let kind_filter = self.tag_view.kind_filter;
         let settings = self.settings.thumbnail_source_discovery_snapshot();
         let auto_context = self.auto_tag_read_context().map(Arc::new);
-        if self
-            .tag_view_search_service
-            .as_deref()
-            .is_some_and(|service| {
-                service
-                    .as_ref()
-                    .is_ok_and(|service| service.shutdown_requested() || service.is_finished())
-            })
-        {
-            // Import's wait may have been cancelled before the old reader exited.
-            // Retire its handle without joining; this request gets a fresh owner.
-            self.tag_view_search_service = None;
-        }
-        let service = self.tag_view_search_service.get_or_insert_with(|| {
-            Box::new(
-                crate::tag_view::TagViewSearchService::new().map_err(|error| error.to_string()),
-            )
-        });
-        let submitted = match service.as_mut() {
-            Ok(service) => service.submit(data_dir, query, kind_filter, settings, auto_context),
-            Err(error) => Err(error.clone()),
-        };
+        let submitted = self.tag_view_search_service.submit(
+            data_dir,
+            query,
+            kind_filter,
+            settings,
+            auto_context,
+        );
         match submitted {
             Ok(pending) => self.tag_view_pending = Some(pending),
             Err(error) => self.reject_tag_view_service_failure(&error),
@@ -37884,7 +37939,7 @@ impl App {
         }
     }
 
-    /// Called after the tag field has processed this pass's edits and explicit actions.
+    /// Called by the shared post-action phase, after edits, commits and navigation.
     pub(crate) fn poll_tag_view_input_quiet(&mut self, ctx: &egui::Context) {
         use crate::search_input_quiet::SearchInputQuietPoll;
         if !self.tag_view.active || self.tag_view_edit_waits_for_submit() {
@@ -37915,12 +37970,17 @@ impl App {
     /// The field may hold an unsubmitted word while a reader is open (§1.476). An automatic
     /// refresh is not a submit, so it searches the executed word and keeps the draft.
     pub(crate) fn refresh_executed_tag_view(&mut self) {
+        let reservation = self.tag_view.input_quiet.take();
+        let draft_kind = self.tag_view.kind_filter;
+        self.tag_view.kind_filter = self.tag_view.last_executed_kind_filter;
         let draft = std::mem::replace(
             &mut self.tag_view.query,
             self.tag_view.last_executed.clone(),
         );
         self.execute_tag_view();
         self.tag_view.query = draft;
+        self.tag_view.kind_filter = draft_kind;
+        self.tag_view.input_quiet = reservation;
     }
 
     pub(crate) fn poll_tag_view(&mut self) {
@@ -37932,11 +37992,27 @@ impl App {
         };
         match pending.try_recv() {
             Ok(Ok(result)) => {
+                let submitted_at = pending.submitted_at();
                 self.tag_view_pending = None;
                 if result.query == self.tag_view.last_executed
                     && result.kind_filter == self.tag_view.last_executed_kind_filter
                 {
                     self.apply_prepared_tag_view_result(result);
+                    if crate::perf::is_enabled()
+                        && self.tag_view.execution_status
+                            == crate::tag_view::TagViewExecutionStatus::Adopted
+                    {
+                        crate::perf::event(
+                            "tag_view",
+                            "search_adopted",
+                            None,
+                            0,
+                            &[(
+                                "ms",
+                                serde_json::json!(submitted_at.elapsed().as_secs_f64() * 1000.0),
+                            )],
+                        );
+                    }
                 } else {
                     self.tag_view.execution_status =
                         crate::tag_view::TagViewExecutionStatus::Retired;
@@ -37950,6 +38026,7 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.tag_view_pending = None;
+                self.tag_view_search_service.request_disconnected();
                 self.reject_tag_view_service_failure("current request disconnected");
             }
         }
@@ -38324,17 +38401,86 @@ impl App {
         ))
     }
 
+    /// An edit retires only this request. The adopted rows/count remain visible.
+    pub(crate) fn favsearch_input_edited(&mut self, ctx: &egui::Context) {
+        if self.tag_view_edit_waits_for_submit() {
+            return;
+        }
+        self.retire_favsearch_request();
+        self.favsearch.input_quiet =
+            Some(crate::search_input_quiet::SearchInputQuietReservation::arm(
+                std::time::Duration::from_secs_f64(ctx.input(|i| i.time)),
+            ));
+    }
+
+    fn retire_favsearch_request(&mut self) {
+        if let Some(pending) = self.favsearch_pending.take() {
+            pending.cancel.store(true, Ordering::Relaxed);
+            self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
+        }
+    }
+
+    pub(crate) fn poll_favsearch_input_quiet(&mut self, ctx: &egui::Context) {
+        use crate::search_input_quiet::SearchInputQuietPoll;
+        if !self.favsearch.active || self.tag_view_edit_waits_for_submit() {
+            self.favsearch.input_quiet = None;
+            return;
+        }
+        let Some(reservation) = self.favsearch.input_quiet.as_mut() else {
+            return;
+        };
+        match reservation.poll(
+            std::time::Duration::from_secs_f64(ctx.input(|i| i.time)),
+            crate::ime_focus::ime_composition_unfinished(ctx),
+        ) {
+            SearchInputQuietPoll::Wait(remaining) => ctx.request_repaint_after(remaining),
+            SearchInputQuietPoll::Composing => {}
+            SearchInputQuietPoll::Ready => {
+                self.favsearch.input_quiet = None;
+                if self.favsearch.input_needs_search() {
+                    self.execute_favsearch();
+                }
+            }
+        }
+    }
+
+    /// Automatic refresh is not a submit: keep the draft and its quiet reservation.
+    pub(crate) fn refresh_executed_favsearch(&mut self) {
+        let reservation = self.favsearch.input_quiet.take();
+        let query = std::mem::replace(
+            &mut self.favsearch.query,
+            self.favsearch.last_executed.clone(),
+        );
+        let favorite = self.favsearch.favorite_filter;
+        let kind = self.favsearch.kind_filter;
+        let or_mode = self.favsearch.or_mode;
+        self.favsearch.favorite_filter = self.favsearch.last_executed_favorite_filter;
+        self.favsearch.kind_filter = self.favsearch.last_executed_kind_filter;
+        self.favsearch.or_mode = self.favsearch.last_executed_or_mode;
+        self.execute_favsearch();
+        self.favsearch.query = query;
+        self.favsearch.favorite_filter = favorite;
+        self.favsearch.kind_filter = kind;
+        self.favsearch.or_mode = or_mode;
+        self.favsearch.input_quiet = reservation;
+    }
+
     /// 現在のクエリで検索を実行し、結果をグリッドに反映する。
     /// お気に入り検索 (Ctrl+S) をバックグラウンドスレッドで開始する。
     /// SQLite FTS クエリは通常数 ms だが、インデックスが大きいと数十〜数百 ms に
     /// 達し UI を止め得る。結果は `poll_favsearch` で受信する。
     pub(crate) fn execute_favsearch(&mut self) {
-        if self.favsearch.query != self.favsearch.last_executed
-            || !self.favsearch.nav_stack.is_empty()
-        {
-            self.retire_main_list_requests_for_surface_switch();
+        self.favsearch.input_quiet = None;
+        if self.favsearch.input_needs_search() {
+            self.retire_main_list_requests_for_surface_switch_retaining(Some(
+                MainListRequestOwner::Favorite,
+            ));
         }
         self.favsearch.last_executed = self.favsearch.query.clone();
+        self.favsearch.last_executed_favorite_filter = self.favsearch.favorite_filter;
+        self.favsearch.last_executed_kind_filter = self.favsearch.kind_filter;
+        self.favsearch.last_executed_or_mode = self.favsearch.or_mode;
+        self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Running;
         let query = self.favsearch.query.trim().to_string();
         self.favsearch.nav_stack.clear();
 
@@ -38350,6 +38496,7 @@ impl App {
         }
 
         let Some(db) = self.search_index_db.clone() else {
+            self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             return;
         };
         // §19.7: favorite_filter で単一お気に入りに絞り込む。
@@ -38364,6 +38511,7 @@ impl App {
                 self.favsearch.favorite_filter = None;
             }
         }
+        self.favsearch.last_executed_favorite_filter = self.favsearch.favorite_filter;
         let fav_roots: Vec<PathBuf> = match self.favsearch.favorite_filter {
             Some(id) => self
                 .settings
@@ -38444,10 +38592,12 @@ impl App {
             Ok(Err(e)) => {
                 crate::logger::log(format!("favsearch query failed: {e}"));
                 self.favsearch_pending = None;
+                self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.favsearch_pending = None;
+                self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             }
         }
     }
@@ -38464,6 +38614,7 @@ impl App {
 
     fn apply_prepared_favsearch_results(&mut self, prepared: FavSearchPreparedResults) {
         if !prepared.rows.conditions.matches(&self.settings) {
+            self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             crate::logger::log("favorite search result discarded: row conditions changed");
             return;
         }
@@ -38548,6 +38699,7 @@ impl App {
             Some(page_identity_index),
         );
         self.update_favsearch_address();
+        self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
         #[cfg(test)]
         crate::ime_focus::typing_probe::job(
             "container",
@@ -39401,7 +39553,10 @@ impl App {
                     self.pending_return_to_parent.has_accepted_request()
                 }
                 MainListRequestKind::Tag => self.tag_view_pending.is_some(),
+                MainListRequestKind::Favorite => self.favsearch_pending.is_some(),
+                MainListRequestKind::GlobalInput => false,
                 MainListRequestKind::Native(owner) => match owner {
+                    MainListRequestOwner::Favorite => self.favsearch_pending.is_some(),
                     MainListRequestOwner::DriveJump => self.drive_jump_pending(),
                     MainListRequestOwner::Classification => self
                         .top_level_grid_view
@@ -39493,6 +39648,15 @@ impl App {
                     self.cancel_unresolved_open_for_navigation(explicit_request);
                 }
                 MainListRequestKind::CloseReturn => self.retire_close_returns_for_main_admission(),
+                MainListRequestKind::Favorite
+                    if retained != Some(MainListRequestOwner::Favorite) =>
+                {
+                    self.favsearch.input_quiet = None;
+                    self.retire_favsearch_request();
+                }
+                MainListRequestKind::GlobalInput => {
+                    self.global_search.input_quiet = None;
+                }
                 MainListRequestKind::Tag => {
                     // An admitted list replacement owns the surface even before
                     // adoption. A draft must not search over that destination.
@@ -39555,13 +39719,20 @@ impl App {
     /// Existing quick-folder sequence is the common switch epoch. Same-owner row publication
     /// never calls this boundary; a reselect/query switch does, even if its path is unchanged.
     pub(crate) fn retire_main_list_requests_for_surface_switch(&mut self) {
+        self.retire_main_list_requests_for_surface_switch_retaining(None);
+    }
+
+    fn retire_main_list_requests_for_surface_switch_retaining(
+        &mut self,
+        retained: Option<MainListRequestOwner>,
+    ) {
         self.move_grid_cursor(self.selected, GridCursorIntent::ExplicitKeep);
         if !self.main_folder_history_available() {
             return;
         }
         self.quick_folder_switch_sequence = self.quick_folder_switch_sequence.wrapping_add(1);
         self.retire_bookmark_browser_build_for_current_context();
-        self.retire_replaced_main_list_requests(None);
+        self.retire_replaced_main_list_requests(retained);
         self.cancel_pending_folder_nav();
     }
 
@@ -49753,6 +49924,7 @@ impl App {
         self.details_lazy_visible_revision = self.details_lazy_visible_revision.wrapping_add(1);
         self.ai_model_facet_requested = self.facet_ai_filter_active();
         self.duration_facet_requested = self.settings.facet_filter.duration_preset.is_some();
+        self.page_count_facet_requested = self.settings.facet_filter.page_count_preset.is_some();
         self.listing_meta_scan_proof = None;
         self.details_image_dims_state =
             if self.details_any_lazy_columns_enabled() || self.whole_listing_meta_scan_wanted() {
@@ -54331,19 +54503,15 @@ impl App {
         if !release_tag_db_for_import {
             return Ok(busy);
         }
-        if let Some(Ok(service)) = self.tag_view_search_service.as_deref() {
-            if let Some(pending) = self.tag_view_pending.take() {
-                pending.cancel();
-                self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
-            }
-            service.shutdown();
-            // The reader owns its connection through every search stage. Poll
-            // actual thread completion before proceeding to the tag writer;
-            // shutdown publication alone does not prove the DB is closed.
-            if !service.is_finished() {
-                return Ok(true);
-            }
-            self.tag_view_search_service = None;
+        let had_pending = self.tag_view_pending.is_some();
+        let search_busy = self
+            .tag_view_search_service
+            .retire_for_import(&mut self.tag_view_pending);
+        if had_pending {
+            self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
+        }
+        if search_busy {
+            return Ok(true);
         }
         if busy {
             return Ok(true);
@@ -56379,6 +56547,7 @@ impl App {
         }
         if let Some(p) = self.favsearch_pending.take() {
             p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
         }
         self.global_search.pending = None;
         let stack = self.capture_stack_deletion();
@@ -78815,11 +78984,25 @@ impl App {
         failed: usize,
         listing_meta_scan: Option<ListingMetaScanProof>,
     ) {
-        let completed = self.complete_listing_meta_scan(listing_meta_scan);
+        self.finish_details_lazy_session_for_identity(
+            failed,
+            listing_meta_scan,
+            self.current_page_count_identity(),
+        );
+    }
+
+    fn finish_details_lazy_session_for_identity(
+        &mut self,
+        failed: usize,
+        listing_meta_scan: Option<ListingMetaScanProof>,
+        identity: PageCountIdentity,
+    ) {
+        let completed = self.complete_listing_meta_scan_for_identity(listing_meta_scan, identity);
         self.details_image_dims_state = LazyColumnState::Ready { failed };
         self.prune_details_lazy_meta_cache();
         if (completed.ai && self.facet_ai_filter_active())
             || (completed.duration && self.settings.facet_filter.duration_preset.is_some())
+            || (completed.page_count && self.settings.facet_filter.page_count_preset.is_some())
         {
             self.rebuild_visible_indices();
         }
@@ -78918,9 +79101,11 @@ impl App {
                 crate::perf::stall::PollPart::DetailsMeta,
             );
         }
+        let page_count_identity = self.current_page_count_identity();
+        self.refresh_page_count_proof_identity(page_count_identity);
         let unproven = self.unproven_listing_meta_requirements();
         if self.details_meta_pending.as_ref().is_some_and(|pending| {
-            pending.pool_revision != crate::susie_loader::pool_revision()
+            pending.page_count_identity_stale(page_count_identity)
                 || pending
                     .listing_meta_scan
                     .is_some_and(|scan| !scan.matches(self))
@@ -78984,14 +79169,21 @@ impl App {
                 crate::perf::stall::PollPart::DetailsMeta,
             );
             self.details_lazy_visible_revision = self.details_lazy_visible_revision.wrapping_add(1);
-            self.start_details_meta_load_for_scope(ctx, DetailsMetaScanScope::VisibleStage);
+            self.start_details_meta_load_for_scope_with_options(
+                ctx,
+                DetailsMetaScanScope::VisibleStage,
+                folder_scan::image_folder_page_count_options_with_identity(
+                    &self.settings,
+                    page_count_identity.fingerprint,
+                    page_count_identity.pool_revision,
+                ),
+            );
         }
 
         // 大きく scroll して可視近傍が移ったら、全件 plan / worker を作り直さず、現在の
         // 可視 target だけを priority queue へ差し込む。idle gate は従来どおり共有する。
         if self.details_meta_pending.is_some() {
-            let page_count_fingerprint =
-                crate::app::folder_scan::image_page_recognition_fingerprint(&self.settings);
+            let page_count_fingerprint = page_count_identity.fingerprint;
             let current_visible_order: Vec<usize> = self
                 .details_meta_visible_order()
                 .into_iter()
@@ -79059,7 +79251,18 @@ impl App {
                     })
                     .collect();
                 let priority_count = priority_targets.len();
-                if let Some(pending) = self.details_meta_pending.as_mut() {
+                let stale_page_priority =
+                    priority_targets.iter().any(|target| target.load_page_count)
+                        && self.details_meta_pending.as_mut().is_some_and(|pending| {
+                            pending.page_count_targets_requested = true;
+                            pending.page_count_identity_stale(page_count_identity)
+                        });
+                if stale_page_priority {
+                    if let Some(pending) = self.details_meta_pending.take() {
+                        pending.cancel.store(true, Ordering::Relaxed);
+                    }
+                    self.details_image_dims_state = LazyColumnState::NotRequested;
+                } else if let Some(pending) = self.details_meta_pending.as_mut() {
                     pending.normal_target_keys = current_visible;
                     if selection_changed {
                         pending.selection_target_key = selection_key;
@@ -79075,7 +79278,7 @@ impl App {
                         }
                     }
                 }
-                if crate::perf::is_enabled() {
+                if !stale_page_priority && crate::perf::is_enabled() {
                     crate::perf::event(
                         "details_meta",
                         "priority_update",
@@ -79127,7 +79330,7 @@ impl App {
             }
         }
 
-        self.advance_details_meta_target_plan(ctx);
+        self.advance_details_meta_target_plan(ctx, page_count_identity);
 
         let mut disconnected = false;
         loop {
@@ -79152,18 +79355,8 @@ impl App {
             let Some(event) = event else {
                 break;
             };
-            // A replacement can happen after this poll began or after the worker sent an
-            // Item. Drop the receiver together with the session; never publish its proof.
-            if self.details_meta_pending.as_ref().is_some_and(|pending| {
-                pending.pool_revision != crate::susie_loader::pool_revision()
-            }) {
-                if let Some(pending) = self.details_meta_pending.take() {
-                    pending.cancel.store(true, Ordering::Relaxed);
-                }
-                self.details_image_dims_state = LazyColumnState::NotRequested;
-                ctx.request_repaint();
-                break;
-            }
+            // This poll uses one recognition snapshot. A concurrent pool change
+            // retires this session on the next poll (or the worker's Stale event).
             match event {
                 DetailsMetaEvent::Stale { generation } if generation == self.items_generation => {
                     if let Some(pending) = self.details_meta_pending.take() {
@@ -79213,7 +79406,11 @@ impl App {
                                 failed,
                             };
                         } else {
-                            self.finish_details_lazy_session(failed, listing_meta_scan);
+                            self.finish_details_lazy_session_for_identity(
+                                failed,
+                                listing_meta_scan,
+                                page_count_identity,
+                            );
                         }
                     } else {
                         self.details_image_dims_state = LazyColumnState::NotRequested;
@@ -79237,7 +79434,15 @@ impl App {
                 &mut details_perf_section,
                 crate::perf::stall::PollPart::DetailsMeta,
             );
-            self.start_details_meta_load(ctx);
+            self.start_details_meta_load_for_scope_with_options(
+                ctx,
+                DetailsMetaScanScope::AllRequirements,
+                folder_scan::image_folder_page_count_options_with_identity(
+                    &self.settings,
+                    page_count_identity.fingerprint,
+                    page_count_identity.pool_revision,
+                ),
+            );
         }
     }
 
@@ -79782,6 +79987,19 @@ impl App {
         if self.details_meta_pending.is_some() {
             return;
         }
+        let options = folder_scan::image_folder_page_count_options(&self.settings);
+        self.start_details_meta_load_for_scope_with_options(ctx, scan_scope, options);
+    }
+
+    fn start_details_meta_load_for_scope_with_options(
+        &mut self,
+        ctx: &egui::Context,
+        scan_scope: DetailsMetaScanScope,
+        options: folder_scan::ImageFolderPageCountOptions,
+    ) {
+        if self.details_meta_pending.is_some() {
+            return;
+        }
         #[cfg(test)]
         crate::ime_focus::typing_probe::job(
             "details-meta-session",
@@ -79795,9 +80013,6 @@ impl App {
         let generation = self.items_generation;
         let ai_facet_load = self.ai_model_facet_should_load();
         let whole_listing_load = self.whole_listing_meta_scan_wanted();
-        let listing_meta_scan = (scan_scope == DetailsMetaScanScope::AllRequirements
-            && whole_listing_load)
-            .then(|| self.listing_meta_scan_snapshot());
         let selection_info_only = self.selection_info_only_lazy_load();
         let load_all_page_counts = self.settings.grid_view_mode
             == crate::settings::GridViewMode::Details
@@ -79813,15 +80028,11 @@ impl App {
             && !self.settings.details_show_video_codec;
         // ページ認識規則・フォルダ用拡張子列・暗号化PDF資格情報はジョブ単位で1回だけ
         // snapshot 化する。target ごとの Vec clone / UI thread DPAPI 復号を避ける。
-        let image_folder_options =
-            crate::app::folder_scan::image_folder_page_count_options(&self.settings);
-        let page_count_config = DetailsPageCountConfig {
-            fingerprint: image_folder_options.fingerprint,
-            pool_revision: image_folder_options.pool_revision,
-            image_folder_options: Some(image_folder_options),
-            pdf_passwords: self.pdf_passwords.clone(),
-        };
-        let pool_revision = page_count_config.pool_revision;
+        let page_count_config = DetailsPageCountConfig::from_snapshot(options, &self.pdf_passwords);
+        let page_count_identity = page_count_config.identity();
+        let listing_meta_scan = (scan_scope == DetailsMetaScanScope::AllRequirements
+            && whole_listing_load)
+            .then(|| self.listing_meta_scan_snapshot_for_identity(page_count_identity));
         let (order, visible_near) = if listing_meta_scan.is_some() {
             (
                 DetailsMetaScanOrder::WholeListing {
@@ -79867,7 +80078,8 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         self.details_meta_pending = Some(DetailsMetaPending {
             scan_scope,
-            pool_revision,
+            page_count_identity,
+            page_count_targets_requested: false,
             listing_meta_scan,
             visible_revision: self.details_lazy_visible_revision,
             selection_target_key: self.selection_info_lazy_target_key(),
@@ -79892,12 +80104,16 @@ impl App {
                 scan_started_at: crate::perf::is_enabled().then(std::time::Instant::now),
             }),
         });
-        self.advance_details_meta_target_plan(ctx);
+        self.advance_details_meta_target_plan(ctx, page_count_identity);
     }
 
     /// 全件対象の遅延列でも target 構築を 1 frame の予算内で進める。
     /// Explicit は selection / 可視 page-count の小集合なので従来どおり同一 frame で完了する。
-    fn advance_details_meta_target_plan(&mut self, ctx: &egui::Context) {
+    fn advance_details_meta_target_plan(
+        &mut self,
+        ctx: &egui::Context,
+        current_identity: PageCountIdentity,
+    ) {
         let Some(pending) = self.details_meta_pending.take() else {
             return;
         };
@@ -79907,7 +80123,8 @@ impl App {
         }
         let DetailsMetaPending {
             scan_scope,
-            pool_revision,
+            page_count_identity,
+            mut page_count_targets_requested,
             listing_meta_scan,
             visible_revision,
             selection_target_key,
@@ -79918,8 +80135,7 @@ impl App {
         let DetailsMetaPendingPhase::Planning(mut plan) = phase else {
             unreachable!();
         };
-        let page_count_fingerprint =
-            crate::app::folder_scan::image_page_recognition_fingerprint(&self.settings);
+        let page_count_fingerprint = page_count_identity.fingerprint;
         let requirements = listing_meta_scan.map_or_else(
             || self.listing_meta_requirements(),
             |scan| scan.requirements.union(self.listing_meta_requirements()),
@@ -79931,7 +80147,9 @@ impl App {
                 if order_revision != self.details_order_revision
         );
         if plan.generation != self.items_generation
-            || pool_revision != crate::susie_loader::pool_revision()
+            || ((page_count_targets_requested
+                || listing_meta_scan.is_some_and(|scan| scan.requirements.page_count))
+                && page_count_identity != current_identity)
             || visible_revision != self.details_lazy_visible_revision
             || order_stale
         {
@@ -79953,6 +80171,13 @@ impl App {
                 requirements,
                 page_count_fingerprint,
             ) {
+                page_count_targets_requested |= target.load_page_count;
+                if page_count_targets_requested && page_count_identity != current_identity {
+                    cancel.store(true, Ordering::Relaxed);
+                    self.details_image_dims_state = LazyColumnState::NotRequested;
+                    ctx.request_repaint();
+                    return;
+                }
                 if let Some(existing) = plan
                     .visible_targets
                     .iter_mut()
@@ -80027,6 +80252,21 @@ impl App {
             {
                 continue;
             }
+            let allow_page_count = plan.load_all_page_counts || plan.visible_near.contains(&idx);
+            let whole_listing_only = listing_meta_scan.is_some()
+                && self.visible_indices.binary_search(&idx).is_err()
+                && self.selection_info_lazy_target_idx() != Some(idx);
+            page_count_targets_requested |= page_count
+                && (requirements.page_count
+                    || (!whole_listing_only
+                        && allow_page_count
+                        && self.lazy_load_page_count_for_idx(idx)));
+            if page_count_targets_requested && page_count_identity != current_identity {
+                cancel.store(true, Ordering::Relaxed);
+                self.details_image_dims_state = LazyColumnState::NotRequested;
+                ctx.request_repaint();
+                return;
+            }
             if let Some(meta) = self.details_lazy_meta_for_idx(idx)
                 && self.details_lazy_meta_satisfies_idx_with_fingerprint(
                     idx,
@@ -80056,10 +80296,8 @@ impl App {
             if let Some(target) = self.details_meta_target_for_idx_with_requirements(
                 idx,
                 &plan.visible_near,
-                plan.load_all_page_counts || plan.visible_near.contains(&idx),
-                listing_meta_scan.is_some()
-                    && self.visible_indices.binary_search(&idx).is_err()
-                    && self.selection_info_lazy_target_idx() != Some(idx),
+                allow_page_count,
+                whole_listing_only,
                 requirements,
                 page_count_fingerprint,
             ) {
@@ -80102,7 +80340,8 @@ impl App {
             };
             self.details_meta_pending = Some(DetailsMetaPending {
                 scan_scope,
-                pool_revision,
+                page_count_identity,
+                page_count_targets_requested,
                 listing_meta_scan,
                 visible_revision,
                 selection_target_key,
@@ -80117,7 +80356,9 @@ impl App {
         self.launch_details_meta_worker(
             ctx,
             scan_scope,
-            pool_revision,
+            page_count_identity,
+            page_count_targets_requested,
+            current_identity,
             listing_meta_scan,
             visible_revision,
             selection_target_key,
@@ -80130,29 +80371,28 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         scan_scope: DetailsMetaScanScope,
-        pool_revision: u64,
+        page_count_identity: PageCountIdentity,
+        mut page_count_targets_requested: bool,
+        current_identity: PageCountIdentity,
         listing_meta_scan: Option<ListingMetaScanProof>,
         visible_revision: u64,
         selection_target_key: Option<String>,
         cancel: Arc<AtomicBool>,
         plan: DetailsMetaTargetPlan,
     ) {
-        if pool_revision != crate::susie_loader::pool_revision() {
-            cancel.store(true, Ordering::Relaxed);
-            self.details_image_dims_state = LazyColumnState::NotRequested;
-            ctx.request_repaint();
-            return;
-        }
         let target_count = plan.visible_targets.len() + plan.background_targets.len();
         if plan.total == 0 || target_count == 0 {
-            self.finish_details_lazy_session(plan.cached_failed, listing_meta_scan);
+            self.finish_details_lazy_session_for_identity(
+                plan.cached_failed,
+                listing_meta_scan,
+                page_count_identity,
+            );
             return;
         }
 
         // target plan 中に scroll した場合も、起動時点の可視範囲を worker の先頭へ差し込む。
         // 元の background target は idx bitmap で重複排除され、全件走査 cursor は巻き戻さない。
-        let page_count_fingerprint =
-            crate::app::folder_scan::image_page_recognition_fingerprint(&self.settings);
+        let page_count_fingerprint = page_count_identity.fingerprint;
         let current_visible_order: Vec<usize> = self
             .details_meta_visible_order()
             .into_iter()
@@ -80181,6 +80421,15 @@ impl App {
                 )
             })
             .collect();
+        page_count_targets_requested |= initial_priority_targets
+            .iter()
+            .any(|target| target.load_page_count);
+        if page_count_targets_requested && page_count_identity != current_identity {
+            cancel.store(true, Ordering::Relaxed);
+            self.details_image_dims_state = LazyColumnState::NotRequested;
+            ctx.request_repaint();
+            return;
+        }
         let normal_target_keys = initial_priority_targets
             .iter()
             .map(|target| target.key.clone())
@@ -80316,7 +80565,8 @@ impl App {
 
         self.details_meta_pending = Some(DetailsMetaPending {
             scan_scope,
-            pool_revision,
+            page_count_identity,
+            page_count_targets_requested,
             listing_meta_scan,
             visible_revision,
             selection_target_key,
@@ -81952,6 +82202,18 @@ impl App {
                 .duration_preset
                 .filter(|preset| preset.is_effective())
             && !self.duration_matches_preset(idx, preset)
+        {
+            return false;
+        }
+
+        if ignore != Some(FacetField::PageCount)
+            && self.page_count_facet_ready()
+            && let Some(preset) = self
+                .settings
+                .facet_filter
+                .page_count_preset
+                .filter(|preset| preset.is_effective())
+            && !self.page_count_matches_preset(idx, preset)
         {
             return false;
         }
@@ -109927,6 +110189,7 @@ impl eframe::App for App {
         crate::test_script::finish_action_pass(ctx);
         self.post_render_favorite_writes(ctx);
         self.render_update_external_tool_checkpoint(ctx);
+        self.poll_search_input_quiet_after_actions(ctx);
         self.maximize_startup_window_after_visible_commit(ctx, frame);
         if !self.indexer_init.overlay_active() && self.fullscreen_idx.is_some() {
             if let Some(watch) = miv_startup::watch_handle(miv_startup::WatchSlot::NormalPresent) {
@@ -109961,7 +110224,7 @@ impl eframe::App for App {
         crate::test_script::publish_tail(ctx, self.test_script_snapshot(ctx));
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.ref_board_service.retire();
         self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
         self.retire_depth_export_for_exit();

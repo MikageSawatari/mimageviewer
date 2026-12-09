@@ -1923,6 +1923,92 @@ impl FacetDurationPreset {
     }
 }
 
+/// 本と画像フォルダのページ数条件。下限・上限ともに含む。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FacetPageCountPreset {
+    Upto10,
+    Pages11To20,
+    Pages21To50,
+    Pages51To100,
+    Pages101To200,
+    Over200,
+    Range { min: Option<u32>, max: Option<u32> },
+}
+
+impl FacetPageCountPreset {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Upto10,
+            Self::Pages11To20,
+            Self::Pages21To50,
+            Self::Pages51To100,
+            Self::Pages101To200,
+            Self::Over200,
+        ]
+    }
+
+    pub fn label(self) -> String {
+        let preset = self.sanitized();
+        let (min, max) = preset.range_pages();
+        match preset {
+            Self::Upto10 => format!("〜{}ページ", max.unwrap()),
+            Self::Range {
+                min: None,
+                max: None,
+            } => "範囲指定".to_string(),
+            Self::Range {
+                min: None,
+                max: Some(max),
+            } => format!("{max}ページ以下"),
+            _ => match max {
+                Some(max) => format!("{min}〜{max}ページ"),
+                None => format!("{min}ページ以上"),
+            },
+        }
+    }
+
+    pub fn is_effective(self) -> bool {
+        !matches!(
+            self.sanitized(),
+            Self::Range {
+                min: None,
+                max: None
+            }
+        )
+    }
+
+    pub fn range_pages(self) -> (u32, Option<u32>) {
+        match self.sanitized() {
+            Self::Upto10 => (1, Some(10)),
+            Self::Pages11To20 => (11, Some(20)),
+            Self::Pages21To50 => (21, Some(50)),
+            Self::Pages51To100 => (51, Some(100)),
+            Self::Pages101To200 => (101, Some(200)),
+            Self::Over200 => (201, None),
+            Self::Range { min, max } => (min.unwrap_or(1), max),
+        }
+    }
+
+    pub fn matches_pages(self, pages: u32) -> bool {
+        let (min, max) = self.range_pages();
+        pages > 0 && pages >= min && max.is_none_or(|max| pages <= max)
+    }
+
+    pub fn sanitized(self) -> Self {
+        match self {
+            Self::Range { min, max } => {
+                let mut min = min.filter(|value| *value > 0);
+                let mut max = max.filter(|value| *value > 0);
+                if min.zip(max).is_some_and(|(min, max)| min > max) {
+                    std::mem::swap(&mut min, &mut max);
+                }
+                Self::Range { min, max }
+            }
+            preset => preset,
+        }
+    }
+}
+
 #[derive(
     serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash,
 )]
@@ -2039,6 +2125,8 @@ pub struct FacetFilter {
     #[serde(default)]
     pub duration_preset: Option<FacetDurationPreset>,
     #[serde(default)]
+    pub page_count_preset: Option<FacetPageCountPreset>,
+    #[serde(default)]
     pub edits: std::collections::BTreeSet<FacetEditFlag>,
     #[serde(default, alias = "ai_adjustment_include_descendants")]
     pub edit_include_descendants: bool,
@@ -2142,6 +2230,9 @@ impl FacetFilter {
             || self
                 .duration_preset
                 .is_some_and(FacetDurationPreset::is_effective)
+            || self
+                .page_count_preset
+                .is_some_and(FacetPageCountPreset::is_effective)
             || !self.edits.is_empty()
     }
 
@@ -2366,6 +2457,7 @@ pub enum ToolbarFacetFilterItem {
     Date,
     Size,
     Duration,
+    PageCount,
     Edit,
     Color,
     NameFilter,
@@ -2390,6 +2482,7 @@ impl ToolbarFacetFilterItem {
             Self::Date,
             Self::Size,
             Self::Duration,
+            Self::PageCount,
             Self::Edit,
             Self::Color,
             Self::NameFilter,
@@ -2410,6 +2503,7 @@ impl ToolbarFacetFilterItem {
             Self::Date => "日付",
             Self::Size => "サイズ",
             Self::Duration => "長さ",
+            Self::PageCount => "ページ数",
             Self::Edit => "状態",
             Self::Color => "画像色",
             Self::NameFilter => "ファイル名",
@@ -6645,6 +6739,9 @@ pub struct Settings {
     /// 旧既定の絞り込みボタンだけに長さを一度追加する。
     #[serde(default)]
     pub(crate) toolbar_facet_duration_options_migrated: bool,
+    /// 長さ入りの旧既定の絞り込みボタンだけにページ数を一度追加する。
+    #[serde(default)]
+    pub(crate) toolbar_facet_page_count_options_migrated: bool,
     /// `NameFilter` の位置を旧版が無視できる追加フィールドへ退避する保存用キャリア。
     /// `usize::MAX` は明示的な非表示、`None` はこの項目が無かった旧設定を表す。
     /// 実行時の正は `toolbar_facet_filter_items` 側で、保存用 clone だけがこの値を持つ。
@@ -9188,6 +9285,7 @@ impl Default for Settings {
             toolbar_sort_page_count_options_migrated: true,
             toolbar_facet_filter_items: default_toolbar_facet_filter_items(),
             toolbar_facet_duration_options_migrated: true,
+            toolbar_facet_page_count_options_migrated: true,
             toolbar_facet_name_filter_index_stash: None,
             facet_name_filter_width: FacetNameFilterWidth::default(),
             toolbar_section_order: Vec::new(),
@@ -10017,6 +10115,7 @@ pub(crate) fn apply_load_time_migrations(settings: &mut Settings) {
     settings.migrate_toolbar_sort_duration_options();
     settings.migrate_toolbar_sort_page_count_options();
     settings.migrate_toolbar_facet_duration_options();
+    settings.migrate_toolbar_facet_page_count_options();
     settings.migrate_toolbar_folder_section();
     settings.sanitize();
 }
@@ -10830,6 +10929,43 @@ impl Settings {
         true
     }
 
+    fn migrate_toolbar_facet_page_count_options(&mut self) -> bool {
+        if self.toolbar_facet_page_count_options_migrated {
+            return false;
+        }
+        const LEGACY_DEFAULT: [ToolbarFacetFilterItem; 13] = [
+            ToolbarFacetFilterItem::Kind,
+            ToolbarFacetFilterItem::Ext,
+            ToolbarFacetFilterItem::Place,
+            ToolbarFacetFilterItem::AiModel,
+            ToolbarFacetFilterItem::AiTool,
+            ToolbarFacetFilterItem::Rating,
+            ToolbarFacetFilterItem::Tags,
+            ToolbarFacetFilterItem::Date,
+            ToolbarFacetFilterItem::Size,
+            ToolbarFacetFilterItem::Duration,
+            ToolbarFacetFilterItem::Edit,
+            ToolbarFacetFilterItem::Color,
+            ToolbarFacetFilterItem::NameFilter,
+        ];
+        // 長さの移行と同様、stash は消費せず sanitize 後の候補を比較する。
+        let mut items = self.toolbar_facet_filter_items.clone();
+        if !items.contains(&ToolbarFacetFilterItem::NameFilter) {
+            match self.toolbar_facet_name_filter_index_stash {
+                Some(TOOLBAR_NAME_FILTER_HIDDEN_STASH) => {}
+                Some(index) => {
+                    items.insert(index.min(items.len()), ToolbarFacetFilterItem::NameFilter)
+                }
+                None => items.push(ToolbarFacetFilterItem::NameFilter),
+            }
+        }
+        if items == LEGACY_DEFAULT {
+            self.toolbar_facet_filter_items = default_toolbar_facet_filter_items();
+        }
+        self.toolbar_facet_page_count_options_migrated = true;
+        true
+    }
+
     fn migrate_toolbar_folder_section(&mut self) -> bool {
         if self.toolbar_folder_section_migrated {
             return false;
@@ -10908,6 +11044,8 @@ impl Settings {
             settings.migrate_toolbar_sort_page_count_options();
         let toolbar_facet_duration_options_migrated =
             settings.migrate_toolbar_facet_duration_options();
+        let toolbar_facet_page_count_options_migrated =
+            settings.migrate_toolbar_facet_page_count_options();
         let toolbar_folder_section_migrated = settings.migrate_toolbar_folder_section();
         settings.sanitize();
         let legacy_keymap_ini_path = data_dir.join("keymap.ini");
@@ -11082,6 +11220,7 @@ impl Settings {
             || toolbar_sort_duration_options_migrated
             || toolbar_sort_page_count_options_migrated
             || toolbar_facet_duration_options_migrated
+            || toolbar_facet_page_count_options_migrated
             || toolbar_folder_section_migrated
             || legacy_keymap_import.changed
             || version_marker_changed
@@ -11917,6 +12056,10 @@ impl Settings {
             .facet_filter
             .duration_preset
             .map(FacetDurationPreset::sanitized);
+        self.facet_filter.page_count_preset = self
+            .facet_filter
+            .page_count_preset
+            .map(FacetPageCountPreset::sanitized);
         // 保存時に退避した種類フィルタの Audio を kinds へ戻す (v2.2.0 ダウングレード互換、
         // `FacetFilter::kind_audio_stash` のコメント参照)。
         self.facet_filter.restore_kind_audio_after_load();
@@ -12114,6 +12257,8 @@ impl Settings {
         self.toolbar_sort_page_count_options_migrated =
             src.toolbar_sort_page_count_options_migrated;
         self.toolbar_facet_duration_options_migrated = src.toolbar_facet_duration_options_migrated;
+        self.toolbar_facet_page_count_options_migrated =
+            src.toolbar_facet_page_count_options_migrated;
         self.toolbar_facet_filter_items = std::mem::take(&mut src.toolbar_facet_filter_items);
         self.toolbar_facet_name_filter_index_stash =
             src.toolbar_facet_name_filter_index_stash.take();
@@ -21092,6 +21237,243 @@ mod tests {
     }
 
     #[test]
+    fn page_facet_1036_preset_boundaries_and_labels() {
+        use FacetPageCountPreset as P;
+        let expected = [
+            (P::Upto10, 1, Some(10), "〜10ページ"),
+            (P::Pages11To20, 11, Some(20), "11〜20ページ"),
+            (P::Pages21To50, 21, Some(50), "21〜50ページ"),
+            (P::Pages51To100, 51, Some(100), "51〜100ページ"),
+            (P::Pages101To200, 101, Some(200), "101〜200ページ"),
+            (P::Over200, 201, None, "201ページ以上"),
+        ];
+        assert_eq!(P::all(), expected.map(|(preset, ..)| preset));
+        for (preset, min, max, label) in expected {
+            assert_eq!(preset.range_pages(), (min, max));
+            assert_eq!(preset.label(), label);
+            assert!(preset.is_effective());
+            assert!(!preset.matches_pages(0));
+            assert!(!preset.matches_pages(min - 1));
+            assert!(preset.matches_pages(min));
+            if let Some(max) = max {
+                assert!(preset.matches_pages(max));
+                assert!(!preset.matches_pages(max + 1));
+            } else {
+                assert!(preset.matches_pages(u32::MAX));
+            }
+            assert_eq!(
+                serde_json::from_str::<P>(&serde_json::to_string(&preset).unwrap()).unwrap(),
+                preset
+            );
+        }
+        for pages in 1..=201 {
+            assert_eq!(
+                P::all()
+                    .iter()
+                    .filter(|preset| preset.matches_pages(pages))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn page_facet_1036_ranges_sanitize_activity_and_wire_compatibility() {
+        use FacetPageCountPreset as P;
+        for (min, max, expected_min, expected_max, label, active) in [
+            (
+                Some(100),
+                Some(21),
+                Some(21),
+                Some(100),
+                "21〜100ページ",
+                true,
+            ),
+            (Some(21), None, Some(21), None, "21ページ以上", true),
+            (None, Some(20), None, Some(20), "20ページ以下", true),
+            (Some(0), Some(20), None, Some(20), "20ページ以下", true),
+            (Some(21), Some(0), Some(21), None, "21ページ以上", true),
+            (Some(1), Some(1), Some(1), Some(1), "1〜1ページ", true),
+            (Some(0), Some(0), None, None, "範囲指定", false),
+            (None, None, None, None, "範囲指定", false),
+        ] {
+            let preset = P::Range { min, max };
+            let sanitized = P::Range {
+                min: expected_min,
+                max: expected_max,
+            };
+            assert_eq!(preset.sanitized(), sanitized);
+            assert_eq!(preset.label(), label);
+            assert_eq!(preset.is_effective(), active);
+            assert!(!preset.matches_pages(0));
+            let lower = expected_min.unwrap_or(1);
+            assert!(preset.matches_pages(lower));
+            if lower > 1 {
+                assert!(!preset.matches_pages(lower - 1));
+            }
+            if let Some(upper) = expected_max {
+                assert!(preset.matches_pages(upper));
+                assert!(!preset.matches_pages(upper + 1));
+            }
+            let mut settings = Settings {
+                facet_filter: FacetFilter {
+                    page_count_preset: Some(preset),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert_eq!(settings.facet_filter.is_active(), active);
+            settings.sanitize();
+            assert_eq!(settings.facet_filter.page_count_preset, Some(sanitized));
+            let wire = serde_json::to_string(&settings.facet_filter).unwrap();
+            assert_eq!(
+                serde_json::from_str::<FacetFilter>(&wire).unwrap(),
+                settings.facet_filter
+            );
+            settings.facet_filter.clear();
+            assert_eq!(settings.facet_filter.page_count_preset, None);
+            assert!(!settings.facet_filter.is_active());
+        }
+        let legacy: FacetFilter =
+            serde_json::from_str(r#"{"duration_preset":"Minutes1To10"}"#).unwrap();
+        assert_eq!(legacy.page_count_preset, None);
+        #[derive(serde::Deserialize)]
+        struct PreviousFacetFilter {
+            duration_preset: Option<FacetDurationPreset>,
+        }
+        for preset in P::all().iter().copied().chain([P::Range {
+            min: Some(21),
+            max: Some(100),
+        }]) {
+            let filter = FacetFilter {
+                page_count_preset: Some(preset),
+                ..legacy.clone()
+            };
+            let previous: PreviousFacetFilter =
+                serde_json::from_str(&serde_json::to_string(&filter).unwrap()).unwrap();
+            assert_eq!(previous.duration_preset, legacy.duration_preset);
+        }
+        assert!(
+            P::Range {
+                min: Some(u32::MAX),
+                max: None
+            }
+            .matches_pages(u32::MAX)
+        );
+    }
+
+    #[test]
+    fn page_facet_1036_toolbar_migrates_only_untouched_defaults_once() {
+        let defaults = default_toolbar_facet_filter_items();
+        let duration_index = defaults
+            .iter()
+            .position(|item| *item == ToolbarFacetFilterItem::Duration)
+            .unwrap();
+        assert_eq!(
+            defaults[duration_index + 1],
+            ToolbarFacetFilterItem::PageCount
+        );
+        assert!(Settings::default().toolbar_facet_page_count_options_migrated);
+        let legacy: Vec<_> = defaults
+            .iter()
+            .copied()
+            .filter(|item| *item != ToolbarFacetFilterItem::PageCount)
+            .collect();
+        for stashed in [false, true] {
+            let mut settings: Settings = serde_json::from_value(serde_json::json!({
+                "toolbar_facet_filter_items": legacy,
+                "toolbar_facet_duration_options_migrated": true,
+            }))
+            .unwrap();
+            assert!(!settings.toolbar_facet_page_count_options_migrated);
+            if stashed {
+                settings.stash_toolbar_name_filter_for_persist();
+            }
+            let stash = settings.toolbar_facet_name_filter_index_stash;
+            assert!(settings.migrate_toolbar_facet_page_count_options());
+            assert_eq!(settings.toolbar_facet_name_filter_index_stash, stash);
+            settings.sanitize();
+            assert_eq!(settings.toolbar_facet_filter_items, defaults);
+            settings.toolbar_facet_filter_items = legacy.clone();
+            assert!(!settings.migrate_toolbar_facet_page_count_options());
+            assert_eq!(settings.toolbar_facet_filter_items, legacy);
+        }
+        for items in [
+            vec![],
+            vec![ToolbarFacetFilterItem::Size],
+            legacy.iter().copied().rev().collect(),
+            legacy
+                .iter()
+                .copied()
+                .filter(|item| *item != ToolbarFacetFilterItem::NameFilter)
+                .collect(),
+        ] {
+            let mut settings = Settings {
+                toolbar_facet_filter_items: items.clone(),
+                toolbar_facet_page_count_options_migrated: false,
+                ..Default::default()
+            };
+            settings.stash_toolbar_name_filter_for_persist();
+            apply_load_time_migrations(&mut settings);
+            assert!(settings.toolbar_facet_page_count_options_migrated);
+            assert_eq!(settings.toolbar_facet_filter_items, items);
+        }
+        let mut shared: Settings = serde_json::from_value(serde_json::json!({
+            "toolbar_facet_filter_items": legacy,
+            "toolbar_facet_duration_options_migrated": true,
+        }))
+        .unwrap();
+        apply_load_time_migrations(&mut shared);
+        assert_eq!(shared.toolbar_facet_filter_items, defaults);
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        enum PreviousToolbarFacetFilterItem {
+            Duration,
+            #[serde(other)]
+            Unknown,
+        }
+        assert_eq!(
+            serde_json::from_str::<Vec<PreviousToolbarFacetFilterItem>>(
+                r#"["Duration","PageCount"]"#
+            )
+            .unwrap(),
+            vec![
+                PreviousToolbarFacetFilterItem::Duration,
+                PreviousToolbarFacetFilterItem::Unknown
+            ]
+        );
+    }
+
+    #[test]
+    fn page_facet_1036_preferences_ok_carries_live_marker_list_and_filter() {
+        let mut draft = Settings::default();
+        let mut live = Settings {
+            toolbar_facet_filter_items: vec![
+                ToolbarFacetFilterItem::PageCount,
+                ToolbarFacetFilterItem::Duration,
+            ],
+            toolbar_facet_page_count_options_migrated: false,
+            facet_filter: FacetFilter {
+                page_count_preset: Some(FacetPageCountPreset::Over200),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        draft.overwrite_non_preferences_from(&mut live);
+        assert!(!draft.toolbar_facet_page_count_options_migrated);
+        assert_eq!(
+            draft.toolbar_facet_filter_items,
+            [
+                ToolbarFacetFilterItem::PageCount,
+                ToolbarFacetFilterItem::Duration
+            ]
+        );
+        assert_eq!(
+            draft.facet_filter.page_count_preset,
+            Some(FacetPageCountPreset::Over200)
+        );
+    }
+
+    #[test]
     fn duration_presets_boundaries_ranges_and_legacy_json() {
         for (preset, min, max) in [
             (FacetDurationPreset::Under1Minute, 0, Some(60)),
@@ -21265,7 +21647,12 @@ mod tests {
     fn duration_facet_toolbar_migration_respects_name_filter_stash_and_customization() {
         let legacy = default_toolbar_facet_filter_items()
             .into_iter()
-            .filter(|item| *item != ToolbarFacetFilterItem::Duration)
+            .filter(|item| {
+                !matches!(
+                    item,
+                    ToolbarFacetFilterItem::Duration | ToolbarFacetFilterItem::PageCount
+                )
+            })
             .collect::<Vec<_>>();
         let mut old: Settings =
             serde_json::from_value(serde_json::json!({ "toolbar_facet_filter_items": legacy }))
@@ -21277,8 +21664,12 @@ mod tests {
             old.toolbar_facet_filter_items,
             default_toolbar_facet_filter_items()
         );
-        old.toolbar_facet_filter_items
-            .retain(|item| *item != ToolbarFacetFilterItem::Duration);
+        old.toolbar_facet_filter_items.retain(|item| {
+            !matches!(
+                item,
+                ToolbarFacetFilterItem::Duration | ToolbarFacetFilterItem::PageCount
+            )
+        });
         assert!(!old.migrate_toolbar_facet_duration_options());
         assert_eq!(old.toolbar_facet_filter_items, legacy);
         for items in [
@@ -21952,13 +22343,80 @@ mod tests {
     }
 
     #[test]
+    fn page_facet_1036_marker_and_range_survive_settings_db_reload() {
+        let _env = setup_backup_env();
+        let mut old = Settings::default();
+        old.toolbar_facet_filter_items
+            .retain(|item| *item != ToolbarFacetFilterItem::PageCount);
+        old.toolbar_facet_page_count_options_migrated = false;
+        old.facet_filter.page_count_preset = Some(FacetPageCountPreset::Range {
+            min: Some(21),
+            max: Some(100),
+        });
+        old.save();
+
+        reset_backup_state_for_test();
+        let mut loaded = Settings::load();
+        assert_eq!(
+            loaded.toolbar_facet_filter_items,
+            default_toolbar_facet_filter_items()
+        );
+        assert!(loaded.toolbar_facet_page_count_options_migrated);
+        assert_eq!(
+            loaded.facet_filter.page_count_preset,
+            old.facet_filter.page_count_preset
+        );
+        // bootstrap の書き戻しで marker が永続化され、同じ移行が再実行されない。
+        let persisted = crate::settings_db::with_db(|db| db.load_into_settings())
+            .unwrap()
+            .unwrap();
+        assert!(persisted.toolbar_facet_page_count_options_migrated);
+        // DB の行は保存用の形 (NameFilter を位置 stash へ退避した一覧) で比べる。
+        let mut loaded_persist_form = loaded.clone();
+        loaded_persist_form.stash_toolbar_name_filter_for_persist();
+        assert_eq!(
+            persisted.toolbar_facet_filter_items,
+            loaded_persist_form.toolbar_facet_filter_items
+        );
+        assert_eq!(
+            persisted.toolbar_facet_name_filter_index_stash,
+            loaded_persist_form.toolbar_facet_name_filter_index_stash
+        );
+        assert!(
+            persisted
+                .toolbar_facet_filter_items
+                .contains(&ToolbarFacetFilterItem::PageCount)
+        );
+
+        loaded
+            .toolbar_facet_filter_items
+            .retain(|item| *item != ToolbarFacetFilterItem::PageCount);
+        loaded.save();
+        reset_backup_state_for_test();
+        let hidden = Settings::load();
+        assert!(hidden.toolbar_facet_page_count_options_migrated);
+        assert_eq!(
+            hidden.toolbar_facet_filter_items,
+            loaded.toolbar_facet_filter_items
+        );
+        assert_eq!(
+            hidden.facet_filter.page_count_preset,
+            loaded.facet_filter.page_count_preset
+        );
+    }
+
+    #[test]
     fn toolbar_duration_markers_survive_settings_db_reload_without_restoring_hidden_options() {
         let _env = setup_backup_env();
         let mut old = Settings::default();
         old.toolbar_sort_items
             .retain(|sort| sort.lazy_metric().is_none());
-        old.toolbar_facet_filter_items
-            .retain(|item| *item != ToolbarFacetFilterItem::Duration);
+        old.toolbar_facet_filter_items.retain(|item| {
+            !matches!(
+                item,
+                ToolbarFacetFilterItem::Duration | ToolbarFacetFilterItem::PageCount
+            )
+        });
         old.toolbar_sort_duration_options_migrated = false;
         old.toolbar_sort_page_count_options_migrated = false;
         old.toolbar_facet_duration_options_migrated = false;

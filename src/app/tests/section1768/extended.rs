@@ -29,7 +29,11 @@ struct MenuFixture {
 impl MenuFixture {
     fn new(surface: Surface) -> Self {
         let mut env = crate::app::setup_app_for_test();
-        env.show_open_folder_dialog = matches!(surface, Surface::OpenFolder);
+        if matches!(surface, Surface::OpenFolder) {
+            env.open_folder_dialog.open();
+        } else {
+            env.open_folder_dialog.close();
+        }
         env.open_folder_input = "keep this path".into();
         env.settings.toolbar_section_order = vec![crate::settings::ToolbarSectionId::Folder];
         env.settings.folder_tree_pane_visible = matches!(surface, Surface::FolderAddress);
@@ -200,12 +204,12 @@ fn section1768_open_folder_retained_menu_escape_then_parent_escape() {
     fixture.open_menu();
     fixture.frame(vec![key(Key::Escape, true, Modifiers::NONE)]);
     assert!(!fixture.menu_open());
-    assert!(fixture.env.show_open_folder_dialog);
+    assert!(fixture.env.open_folder_dialog.is_open());
     assert_eq!(fixture.env.open_folder_input, "keep this path");
     assert!(!fixture.escape_after);
     fixture.frame(vec![key(Key::Escape, false, Modifiers::NONE)]);
     fixture.frame(vec![key(Key::Escape, true, Modifiers::NONE)]);
-    assert!(!fixture.env.show_open_folder_dialog);
+    assert!(!fixture.env.open_folder_dialog.is_open());
     assert!(fixture.env.open_folder_input.is_empty());
 }
 
@@ -218,7 +222,7 @@ fn section1768_open_folder_fresh_menu_and_escape_close_parent_without_orphan() {
         pointer(pos, false),
         key(Key::Escape, true, Modifiers::NONE),
     ]);
-    assert!(!fixture.env.show_open_folder_dialog);
+    assert!(!fixture.env.open_folder_dialog.is_open());
     assert!(!fixture.menu_open());
     assert!(!egui::Popup::is_any_open(&fixture.ctx));
 }
@@ -378,13 +382,13 @@ fn section1768_composing_menu_preserves_native_escape_and_parent() {
     )]);
     fixture.frame(vec![]);
     assert!(fixture.menu_open(), "IME owns native-only Escape");
-    assert!(fixture.env.show_open_folder_dialog);
+    assert!(fixture.env.open_folder_dialog.is_open());
     assert!(crate::key_input::pressed_key_down(
         egui::ViewportId::ROOT,
         |edge| edge.virtual_key == 0x1B
     ));
     fixture.frame(vec![key(Key::Escape, true, Modifiers::NONE)]);
-    assert!(fixture.env.show_open_folder_dialog);
+    assert!(fixture.env.open_folder_dialog.is_open());
     assert!(
         fixture.escape_after,
         "menu helper must not claim IME's egui Escape"

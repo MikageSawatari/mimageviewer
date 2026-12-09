@@ -313,7 +313,8 @@ fn facet_835_ordinary_columns_resume_after_cancelled_rating_or_size_projection_c
             .as_ref()
             .is_some_and(|pending| matches!(pending.phase, DetailsMetaPendingPhase::Planning(_)))
         {
-            env.advance_details_meta_target_plan(&ctx);
+            let identity = env.current_page_count_identity();
+            env.advance_details_meta_target_plan(&ctx, identity);
             assert!(Instant::now() < deadline, "ordinary column planner stalled");
         }
         let pending = env

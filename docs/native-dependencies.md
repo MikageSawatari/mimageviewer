@@ -339,11 +339,22 @@ bash scripts/setup-susie-worker.sh
 動画インライン再生 (フルスクリーンで MP4 / MKV / MOV / AVI / WMV / MPG / MPEG /
 HEVC / AV1 を再生する) のために、FFmpeg の **LGPL shared build** を vendor に置く。
 
-⚠️ **配布形態はランチャー方式**。`ffmpeg-the-third` は MSVC import library 経由で
+⚠️ **配布形態はランチャー方式**。製品 (release / dev-runtime 等) の `ffmpeg-the-third` は MSVC import library 経由で
 通常リンクされ、Windows ローダが exe ロード時 (= Rust コードが走るより前) に DLL を
 解決するため、PDFium / ONNX Runtime のような「include_bytes! → APPDATA 展開」方式は
-直接の本体には適用できない (ローダの解決タイミングに間に合わない)。`/DELAYLOAD` も
-rustc 経由の link.exe で機能しない (Delay Import Directory が空のまま、原因未解明)。
+直接の本体には適用できない (ローダの解決タイミングに間に合わない)。当時の rustc 経由の
+link.exe では `/DELAYLOAD` の Delay Import Directory が空だったが、現在の rust-lld では動作する。
+`build.rs` は Windows ターゲットで出力 profile ディレクトリ名が `debug` のときだけ、FFmpeg 6 DLL と
+一部のシステム DLL を遅延読み込みにして、テストごとのプロセス固定費を減らす。
+FFmpeg の vendor `.lib` は MinGW 長形式のため `/DELAYLOAD` だけでは通常 import に残る。
+debug では DLL の export から短形式 `.lib` を `OUT_DIR` 内に生成して優先し、生成失敗はビルドエラーにする（vendor 原本は変更しない）。
+製品は通常 import とランチャーの配置を維持し、FFmpeg DLL の欠落時に exe ロード自体が失敗する
+挙動は変えない。debug では最初の呼び出し時に標準検索順で DLL を探すため、テスト用 DLL は
+引き続き `setup-test-dlls.ps1` で `target/debug/` (Cargo / nextest が PATH に加える場所) に置く。
+FFmpeg のモジュールが読み込み済みである必要がある処理は `ffmpeg_loader::ensure_modules_loaded` を通す。
+debug では標準検索順の `LoadLibraryW` で6本を読み込み、DLL 欠落を遅延ロードの SEH ではなく Err として返す。
+成功・失敗を一度だけ保持し、`init()` と fingerprint の入口でもこの保証を使う。参照はプロセス終了まで保持する。
+設計と計測は [test-speed-report.md](test-speed-report.md) を参照。
 
 そこで **launcher が core・remote service・EPUB converter・MCP adapter・music-video editor・browser native host・FFmpeg DLL・VC runtime・mIV Sound bundle を内包する構成**で「単体 exe 配布」を実現している:
 
@@ -485,12 +496,14 @@ bash scripts/setup-ffmpeg.sh check     # 新しい版付きビルドがあるか
 ### バージョンを上げる場合
 
 FFmpeg メジャーが上がると DLL のメジャー番号が変わる (例: 7.x の `avcodec-61.dll` →
-8.x の `avcodec-62.dll`)。以下を **3 箇所すべて** 揃えて変更する:
+8.x の `avcodec-62.dll`)。以下を **すべて** 揃えて変更する
+(ほかに `rg avcodec-61` で出る launcher・scripts の箇所も同じ名前にする):
 
 - `scripts/setup-ffmpeg.sh` の `ASSET_GLOB` (例: `ffmpeg-n8.0*-win64-lgpl-shared-8.0.zip`)
-- `src/video/ffmpeg_loader.rs` の `include_bytes!` パスと `DLLS` 配列のファイル名
+- `src/video/ffmpeg_loader.rs` の `REQUIRED_DLLS` 配列のファイル名
 - `build.rs` の `vendor/ffmpeg/bin/avcodec-XX.dll` 等のチェックパス
-- `build.rs` の `/DELAYLOAD:avcodec-XX.dll` 等のリンカフラグ (DLL 名一致が必須)
+- `build.rs` の `DEBUG_DELAY_LOAD_DLLS` (debug の `/DELAYLOAD:avcodec-XX.dll` 等。DLL 名一致が必須)
+- `build/ffmpeg_delay_imports.rs` の `LIBRARIES` (debug で短形式 import library を作る DLL 名。古い名前のままだと debug ビルドが止まる)
 
 ### 動作確認
 

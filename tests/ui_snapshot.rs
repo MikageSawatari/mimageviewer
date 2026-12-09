@@ -1244,6 +1244,44 @@ fn folder_address_breadcrumb_menu_light() {
 }
 
 #[test]
+fn folder_address_breadcrumb_drives_light() {
+    snapshot_with_theme_options(
+        "folder_address_breadcrumb_drives_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        mimageviewer::settings::TextContrast::Standard,
+        egui::vec2(800.0, 400.0),
+        Some(8),
+        |ui| {
+            ui.ctx().global_style_mut(|style| style.animation_time = 0.0);
+            mimageviewer::draw_address_breadcrumb_drives_snapshot_fixture(ui);
+        },
+        |harness| {
+            harness.event(egui::Event::PointerGone);
+            harness.run_steps(3);
+            assert_breadcrumb_history_suffix(harness);
+            for label in ["ドライブ", "C:", "D:"] {
+                assert!(
+                    harness
+                        .ctx
+                        .content_rect()
+                        .contains_rect(harness.get_by_label(label).rect())
+                );
+            }
+            assert_eq!(harness.get_all_by_label("E:").count(), 2);
+            assert_eq!(
+                harness
+                    .get_all_by_label("E:")
+                    .filter(|node| node.accesskit_node().toggled()
+                        == Some(egui::accesskit::Toggled::True))
+                    .count(),
+                1
+            );
+            assert!(harness.query_by_label("読み込み中…").is_none());
+        },
+    );
+}
+
+#[test]
 fn folder_address_breadcrumb_submenu_light() {
     breadcrumb_menu_snapshot("folder_address_breadcrumb_submenu_light", true);
 }
@@ -2084,7 +2122,7 @@ fn everything_search_bar_snapshot(
         mimageviewer::draw_everything_search_snapshot_fixture,
         |harness| {
             let viewport = harness.ctx.content_rect();
-            for label in ["検索", "×"] {
+            for label in ["検索", "閉じる"] {
                 assert!(
                     viewport.contains_rect(harness.get_by_label(label).rect()),
                     "{name}: {label} outside viewport"
@@ -4772,6 +4810,35 @@ fn duration_facet_bar_snapshot(name: &str, width: f32) {
             assert!(
                 !duration.intersects(sort),
                 "sort overlaps the duration facet"
+            );
+            assert!(
+                (sort.right() - ui.max_rect().right()).abs() < 1.0,
+                "sort must remain aligned to the right: {sort:?}"
+            );
+        },
+    );
+}
+
+#[test]
+fn page_facet_1036_bar_narrow_dark() {
+    snapshot_with_theme_contrast_and_size(
+        "page_facet_1036_bar_narrow_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        mimageviewer::settings::TextContrast::Standard,
+        egui::vec2(320.0, 240.0),
+        |ui| {
+            let (page_count, sort) = mimageviewer::draw_page_count_facet_bar_snapshot_fixture(ui);
+            assert!(
+                ui.clip_rect().contains_rect(page_count),
+                "page-count facet is clipped: {page_count:?}"
+            );
+            assert!(
+                ui.clip_rect().contains_rect(sort),
+                "sort control is clipped: {sort:?}"
+            );
+            assert!(
+                !page_count.intersects(sort),
+                "sort overlaps the page-count facet"
             );
             assert!(
                 (sort.right() - ui.max_rect().right()).abs() < 1.0,

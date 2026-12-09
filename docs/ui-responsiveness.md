@@ -144,7 +144,12 @@ AI 側の読取り・コンパイル・結果待ちは agent worker に留める
 サムネイルのページ数は可視 + 先読み範囲だけを既存 details-meta worker で数え、
 既存 catalog の記録を再利用する。UI は最後のメモリ値を読むだけで I/O をしない。
 判定設定の fingerprint と EPUB の一覧世代は取り直しだけに使い、その間も最後の値を表示する。
-Susie のプール差し替えでは旧 session を破棄して NotRequested に戻し、完了の証明は立てない。
+Susie のプール差し替えではページ数を取得・証明する旧 session を破棄して NotRequested に戻し、完了の証明は立てない。
+ページ数の identity は公開済みのソート済み拡張子 `Arc<[String]>` と revision を同時に読み、設定を借用して
+計算する。毎 poll で pool 本体の Arc・設定のコピー・拡張子のコピーやソートを作らず、旧 pool の最後の参照を
+UI が解放して終了待ちを引き受ける経路を作らない。worker 用の設定コピーは session 開始時だけ作る。
+長さ・AI 等だけの session は無関係な identity 変化で再計画せず、可視バッジや選択情報のページ数を
+途中追加した session は、その依存を pending に保持して照合する (§1.1036 実装レビュー r1 対応、検証待ち)。
 RAR と画像フォルダの走査にも job の取消を伝える。
 ZipDir の数は build / project 時に集計済みの ZipTree ノードが所有し、UI では prefix の深さだけで読む。
 ZipDir は取得需要にも worker target にも含めない。
@@ -829,7 +834,7 @@ Blocking ticket で着色の結果か終端を待つ。どちらも Condvar と�
 仕上げの観測には `finish_scan` (走査 entry 数・鍵照合数・開始数・ms) もあり、完了待ちの時間と UI 側の探索費用を分けて判断する。
 実測・レビュー・実機確認の進行は [AI 着色計画](ai-colorize-1020-plan.md) の記録を参照。
 
-場所欄の階層ボタン (§1.999) は、場所のパス文字列と既存の一覧・列挙要求の種別だけから描き、UI ではフォルダ列挙・属性取得をしない。矢印のメニューやサブメニューを開いたときだけ短命の `breadcrumb-scan` worker が Ctrl+→ と共通の候補判定と隠し属性の除外を使って列挙する。UI は `try_recv` と可視行だけの `ScrollArea::show_rows` で結果を描き、読み込み中・失敗・空を表示する。ROOT の描画末尾でその描画に無かったメニューの要求を取り消し、全画面・モーダル等で場所欄を描かない場合も残さない。古い結果はキャッシュせず、閉じると捨て、worker の完了や join を待たない。`nav/breadcrumb_list` に件数・ms・成否・取消・深さ、`nav/breadcrumb_open` に移動の入口を記録する。設計と検証状況は [場所の階層ボタン](breadcrumb-999-plan.md) を参照。
+場所欄の階層ボタン (§1.999) は、場所のパス文字列と既存の一覧・列挙要求の種別だけから描き、UI ではフォルダ列挙・属性取得をしない。矢印のメニューやサブメニューを開いたときだけ短命の `breadcrumb-scan` worker が Ctrl+→ と共通の候補判定と隠し属性の除外を使って列挙する。左端のドライブの ▶（§1.1035）も同じ worker 上で `known_folders::available_drives()` を取得し、`Drives` の要求と `Dir(root)` の子の要求を型で分け、UI ではドライブの応答を待たない。UI は `try_recv` と可視行だけの `ScrollArea::show_rows` で結果を描き、読み込み中・失敗・空を表示する。ROOT の描画末尾でその描画に無かったメニューの要求を取り消し、全画面・モーダル等で場所欄を描かない場合も残さない。古い結果はキャッシュせず、閉じると捨て、worker の完了や join を待たない。`nav/breadcrumb_list` に件数・ms・成否・取消・深さ、`nav/breadcrumb_open` に移動の入口を記録する。設計と検証状況は [場所の階層ボタン](breadcrumb-999-plan.md) を参照。
 
 AI 連携 (MCP) の許可の保存 (§1.988、実装済み・検証待ち) は、`commit_agent_permissions` でメモリ上の `Settings` と `SettingsDb::live_agent_permission` (SQLite ロックと分離したメモリ専用ロック) を即時更新し、次の MCP 要求と実行中応答の再照合へ新しい許可と epoch をすぐ反映する。SQLite への書き込みは `App` がダイアログ寿命から独立して所有する単一 worker (`AgentPermissionSaver`、`agent-permission-save` スレッド、`Mutex + Condvar` の最新値スロット) へ委譲し、UI スレッドでの同期 I/O・`SettingsDb::inner` 待ち・`SETTINGS_WRITE_GATE` 待ち・終了時 join を行わない。worker は `save_browser_integration_worker` と同じ枠組みの `save_agent_permission_worker` 経由で `SETTINGS_WRITE_GATE` を取り、後続変更や終了で古くなった要求をゲート内でスキップしてから 9 キーだけを 1 transaction で保存する (`SAVE_GENERATION` は進めず、初回バックアップと保存抑止方針を維持)。終了時は `Settings::save()` より前に saver を閉じて旧要求の上書きを防ぐ。まれな書き込み失敗・worker 切断はログと警告トーストのみで終え、再試行・自動ロールバック・UI 同期 fallback は行わない (ダイアログを閉じた後も root の poll で通知を拾う)。`agent/permission_save` に所要 `ms` と成否 `ok` を記録する。コンパイル・自動テスト・実機計測は統括での確認待ち。
 

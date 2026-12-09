@@ -1461,7 +1461,7 @@ fn folder_dialog_case(kind: usize, menu: Option<MenuCommandId>) {
         .drop_without_applying_deltas();
     }
     assert!(
-        app.show_open_folder_dialog,
+        app.open_folder_dialog.is_open(),
         "{menu:?}: actual command must show the folder dialog"
     );
     app.open_folder_input = target.to_string_lossy().into_owned();

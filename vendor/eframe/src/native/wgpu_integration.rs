@@ -779,10 +779,6 @@ impl WgpuWinitRunning<'_> {
         ctx.on_exit();
         self.save();
 
-        #[cfg(feature = "glow")]
-        self.app.on_exit(None);
-
-        #[cfg(not(feature = "glow"))]
         self.app.on_exit();
 
         super::viewport_lifecycle::finish_pending_retirements(&ctx, &mut self.shared);

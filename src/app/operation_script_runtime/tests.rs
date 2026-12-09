@@ -1670,7 +1670,11 @@ fn unavailable_input_rejects_before_evaluation_without_a_notice() {
     for blocked in 0..3 {
         app.address_has_focus = blocked == 0;
         app.erase_mode = blocked == 1;
-        app.show_open_folder_dialog = blocked == 2;
+        if blocked == 2 {
+            app.open_folder_dialog.open();
+        } else {
+            app.open_folder_dialog.close();
+        }
         assert!(matches!(
             app.run_script_slot(&ctx, 1, ScriptInputSurface::Grid, false),
             ScriptRunResult::Grid {
@@ -1685,7 +1689,7 @@ fn unavailable_input_rejects_before_evaluation_without_a_notice() {
     }
     app.address_has_focus = false;
     app.erase_mode = false;
-    app.show_open_folder_dialog = false;
+    app.open_folder_dialog.close();
     let metadata = std::sync::Arc::new(
         crate::page_overview::PageOverviewMetadata::new([
             crate::page_overview::PageOverviewEntry {

@@ -630,6 +630,15 @@ impl App {
         if !self.tag_view.active || self.tag_view_edit_waits_for_submit() {
             self.tag_view.input_quiet = None;
         }
+        if !self.favsearch.active || self.tag_view_edit_waits_for_submit() {
+            self.favsearch.input_quiet = None;
+        }
+        if !self.global_search.active
+            || self.global_search.source != crate::global_search_ui::SearchSource::Metadata
+            || self.tag_view_edit_waits_for_submit()
+        {
+            self.global_search.input_quiet = None;
+        }
         self.poll_search(ctx);
         self.poll_facet_name_debounce(ctx);
         self.poll_facet_name_cache(ctx);
@@ -731,7 +740,6 @@ impl App {
         self.ensure_folder_rating_counter();
         self.poll_folder_rating_counts();
         // Ctrl+G (docs §10.4): debounce 後に spawn、streaming 受信 → items 更新
-        self.poll_global_search_debounce(ctx);
         self.poll_global_search_events(ctx);
         if self.global_search.is_searching() {
             // Ctrl+G の検索そのものもインタラクティブ操作として扱う。
@@ -1208,7 +1216,7 @@ impl App {
         {
             let ctrl_t = self.keymap.pressed_action(ctx, KeyAction::GridTagView);
             if ctrl_t {
-                self.toggle_tag_view();
+                self.open_tag_search_shortcut(ctx);
             }
         }
 
@@ -1241,7 +1249,7 @@ impl App {
                     .as_ref()
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_default();
-                self.show_open_folder_dialog = true;
+                self.open_folder_dialog.open();
             }
         }
 
@@ -2598,6 +2606,35 @@ impl App {
             keyboard_nav_from_fullscreen_close,
             fullscreen_root_input,
         )
+    }
+
+    /// Quiet deadlines commit only after all of this pass's input and navigation.
+    /// Renderers must not poll: a later toolbar/bar action can consume or discard
+    /// the same reservation. Each search keeps its existing discard/IME/timer policy.
+    pub(crate) fn poll_search_input_quiet_after_actions(&mut self, ctx: &egui::Context) {
+        let reserved = [
+            self.favsearch.input_quiet.is_some(),
+            self.global_search.input_quiet.is_some(),
+            self.tag_view.input_quiet.is_some(),
+        ];
+        self.poll_favsearch_input_quiet(ctx);
+        self.poll_global_search_debounce(ctx);
+        self.poll_tag_view_input_quiet(ctx);
+        let remaining = [
+            self.favsearch.input_quiet.is_some(),
+            self.global_search.input_quiet.is_some(),
+            self.tag_view.input_quiet.is_some(),
+        ];
+        if reserved
+            .into_iter()
+            .zip(remaining)
+            .any(|(before, after)| before && !after)
+        {
+            // The bars/grid and the ordinary pending-work repaint phase have
+            // already run. Publish the consumed/discarded status (or synchronous
+            // empty result), then let the normal worker polling own repainting.
+            ctx.request_repaint();
+        }
     }
 
     pub(super) fn render_main_bars(

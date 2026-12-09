@@ -340,7 +340,7 @@ fn depth_export_process_exit_reaps_partial_files_after_on_exit_and_app_drop() {
                 drop(job);
                 drop(app.take());
             } else {
-                eframe::App::on_exit(&mut **app.as_mut().unwrap(), None);
+                eframe::App::on_exit(&mut **app.as_mut().unwrap());
                 assert!(
                     cancel.load(Ordering::Relaxed),
                     "on_exit must signal the live worker"
