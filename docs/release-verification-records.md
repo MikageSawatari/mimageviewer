@@ -27,7 +27,7 @@
 - **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
 - **確認**: 利用者がインストーラ版で確認 (2026-12-09 夜、利用者の言葉: 「確認しました」)。§1.1032 の実機の確認はこれが初めて。
 - **公開** (2026-12-09 夜): タグ `v5.17.0` = `4dfb77ff0` (`a233557a2` に検証記録の文書だけを足したもの)。`git push origin v5.17.0 master:main` (pre-push の検査通過)。GitHub Release を latest で作成、本文は CHANGELOG の節、4 点の digest は上の SHA-256 と一致、`releases/latest/download/` の 3 点は 200。mikage.to は `deploy-site.ps1 -Apply` で 8 ファイル (サーバ側の SHA-256 一致、反映後の差分 0)、`verify-site.py` は 431 件中 430 件 OK (`.htaccess` の 403 のみ)。Bash から dry run を流すと日本語名の素材 15 件が new と出るが、文字コードの見え方の違いで、PowerShell からは出ない。
-- **Microsoft Store**: 今回は出さない。
+- **Microsoft Store**: 出すかは利用者の判断待ち。
 
 ## v5.16.0 (2026-12-09)
 
