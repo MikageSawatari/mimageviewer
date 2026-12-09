@@ -94,7 +94,11 @@ fn pending(
     let (priority_tx, _priority_rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision().wrapping_add(u64::from(stale_pool)),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision().wrapping_add(u64::from(stale_pool)),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: false,
         scan_scope: scope,
         listing_meta_scan: (scope == DetailsMetaScanScope::AllRequirements)
             .then(|| app.listing_meta_scan_snapshot()),
@@ -430,7 +434,7 @@ fn page_sort_883_stale_susie_or_worker_event_restarts_without_false_proof_or_use
             DetailsMetaPendingPhase::Planning(_)
         ));
         assert_eq!(
-            replacement.pool_revision,
+            replacement.page_count_identity.pool_revision,
             crate::susie_loader::pool_revision()
         );
         assert!(

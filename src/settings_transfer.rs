@@ -854,6 +854,7 @@ preferences_policy! {
         toolbar_sort_duration_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_sort_page_count_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_facet_duration_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        toolbar_facet_page_count_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_facet_filter_items => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_facet_name_filter_index_stash => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         facet_name_filter_width => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
@@ -3337,7 +3338,7 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 559); // Includes the facet tag popup's display order, §1.998 image thumbnail filenames, §1.995 flipbook export options, §1.1006 top-bar name display, §1.1023 advance to the next folder or book, and the §1.975 board preferences and image border.
+        assert_eq!(entries.len(), 560); // Includes the facet tag popup's display order, §1.998 image thumbnail filenames, §1.995 flipbook export options, §1.1006 top-bar name display, §1.1023 advance to the next folder or book, the §1.975 board preferences and image border, and the §1.1036 page-count facet marker.
         assert_eq!(
             entries
                 .iter()
@@ -3350,7 +3351,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            364 // Includes the local history directory, the non-editable hint mark, the facet tag popup's display order and §1.995 flipbook export options.
+            365 // Includes the local history directory, the non-editable hint mark, the facet tag popup's display order, §1.995 flipbook export options and the §1.1036 page-count facet marker.
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -4385,6 +4386,37 @@ mod tests {
             .unwrap()
             .apply_to(&mut destination);
         assert!(destination.cache_book_cover_only);
+    }
+
+    #[test]
+    fn page_facet_1036_marker_and_filter_remain_local_settings() {
+        let key = "toolbar_facet_page_count_options_migrated";
+        assert!(
+            classifications()
+                .iter()
+                .any(|(candidate, reason)| *candidate == key && reason.is_some())
+        );
+        assert!(!wire_keys().contains(&key));
+        let mut destination = Settings {
+            toolbar_facet_page_count_options_migrated: false,
+            facet_filter: crate::settings::FacetFilter {
+                page_count_preset: Some(crate::settings::FacetPageCountPreset::Over200),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let exported = export_preferences(&destination).unwrap();
+        let value: Value = serde_json::from_str(&exported.json).unwrap();
+        assert!(value["preferences"].get(key).is_none());
+        assert!(value["preferences"].get("facet_filter").is_none());
+        let before = destination.clone();
+        parse_preferences(&document(json!({
+            "toolbar_facet_page_count_options_migrated": true,
+            "facet_filter": { "page_count_preset": "Upto10" }
+        })))
+        .unwrap()
+        .apply_to(&mut destination);
+        assert_excluded_unchanged(&before, &destination);
     }
 
     #[test]

@@ -161,7 +161,8 @@ fn hold_real_finished(app: &mut App, ctx: &egui::Context) -> HeldFinished {
         .as_ref()
         .is_some_and(|pending| matches!(pending.phase, DetailsMetaPendingPhase::Planning(_)))
     {
-        app.advance_details_meta_target_plan(ctx);
+        let identity = app.current_page_count_identity();
+        app.advance_details_meta_target_plan(ctx, identity);
         assert!(Instant::now() < planning_deadline, "planner did not finish");
     }
     // Swap only the delivery receiver, retaining the real pending scope, captured

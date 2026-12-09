@@ -1,14 +1,23 @@
 //! Whole-listing requirements and completion belong to the metadata session.
 use super::*;
 use crate::settings::{
-    FacetDurationPreset, LazyMetric, ListingDuration, ListingPageCount, ListingSortMetadata,
+    FacetDurationPreset, FacetPageCountPreset, LazyMetric, ListingDuration, ListingPageCount,
+    ListingSortMetadata,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PageCountIdentity {
+    pub(crate) fingerprint: i64,
+    pub(crate) pool_revision: u64,
+    pub(crate) pdf_configuration_revision: u64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ListingMetaScanProof {
     pub(crate) generation: u64,
     pub(crate) items_len: usize,
     pub(crate) requirements: ListingMetaRequirements,
+    pub(crate) page_count_identity: Option<PageCountIdentity>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,7 +75,7 @@ impl App {
     /// Capture the recognition identity with the request, never on a scan worker.
     pub(super) fn listing_page_count_facts_fingerprint(&self) -> Option<i64> {
         self.listing_may_sort_by_page_count()
-            .then(|| folder_scan::image_folder_page_count_options(&self.settings).fingerprint)
+            .then(|| folder_scan::image_page_recognition_identity(&self.settings).0)
     }
 
     // Match the destination owner before adoption, without publishing a surface change.
@@ -155,8 +164,11 @@ impl App {
     }
 
     pub(crate) fn page_counts_wanted(&self) -> bool {
-        self.settings.sort_order.lazy_metric() == Some(LazyMetric::PageCount)
-            && self.listing_sort_capabilities().lazy_metric_allowed
+        (!self.items_are_drive_list
+            && (self.page_count_facet_requested
+                || self.settings.facet_filter.page_count_preset.is_some()))
+            || (self.settings.sort_order.lazy_metric() == Some(LazyMetric::PageCount)
+                && self.listing_sort_capabilities().lazy_metric_allowed)
     }
 
     pub(super) fn whole_listing_meta_scan_wanted(&self) -> bool {
@@ -171,6 +183,34 @@ impl App {
 
     pub(crate) fn page_count_scan_ready(&self) -> bool {
         self.proven_listing_meta_requirements().page_count
+    }
+
+    pub(crate) fn page_count_facet_ready(&self) -> bool {
+        self.items_are_drive_list || self.page_count_scan_ready()
+    }
+
+    pub(super) fn current_page_count_identity(&self) -> PageCountIdentity {
+        let (fingerprint, pool_revision) =
+            folder_scan::image_page_recognition_identity(&self.settings);
+        PageCountIdentity {
+            fingerprint,
+            pool_revision,
+            pdf_configuration_revision: self.pdf_passwords.configuration_revision(),
+        }
+    }
+
+    /// Poll owns freshness. Predicates read only the proof bit, never hash settings per row.
+    pub(super) fn refresh_page_count_proof_identity(&mut self, identity: PageCountIdentity) {
+        if let Some(proof) = self.listing_meta_scan_proof.as_mut()
+            && proof.requirements.page_count
+            && proof.page_count_identity != Some(identity)
+        {
+            proof.requirements.page_count = false;
+            proof.page_count_identity = None;
+            if self.settings.facet_filter.page_count_preset.is_some() {
+                self.rebuild_visible_indices();
+            }
+        }
     }
 
     pub(crate) fn listing_meta_requirements(&self) -> ListingMetaRequirements {
@@ -205,24 +245,54 @@ impl App {
             .without(self.proven_listing_meta_requirements())
     }
 
+    #[cfg(test)]
     pub(super) fn listing_meta_scan_snapshot(&self) -> ListingMetaScanProof {
+        self.listing_meta_scan_snapshot_for_identity(self.current_page_count_identity())
+    }
+
+    pub(super) fn listing_meta_scan_snapshot_for_identity(
+        &self,
+        identity: PageCountIdentity,
+    ) -> ListingMetaScanProof {
+        let requirements = self.listing_meta_requirements();
         ListingMetaScanProof {
             generation: self.items_generation,
             items_len: self.items.len(),
-            requirements: self.listing_meta_requirements(),
+            requirements,
+            page_count_identity: requirements.page_count.then_some(identity),
         }
     }
 
+    #[cfg(test)]
     pub(super) fn complete_listing_meta_scan(
         &mut self,
         scan: Option<ListingMetaScanProof>,
     ) -> ListingMetaRequirements {
+        self.complete_listing_meta_scan_for_identity(scan, self.current_page_count_identity())
+    }
+
+    pub(super) fn complete_listing_meta_scan_for_identity(
+        &mut self,
+        scan: Option<ListingMetaScanProof>,
+        identity: PageCountIdentity,
+    ) -> ListingMetaRequirements {
         let Some(scan) = scan.filter(|scan| scan.matches(self)) else {
             return ListingMetaRequirements::default();
         };
+        self.refresh_page_count_proof_identity(identity);
         let previous = self.proven_listing_meta_requirements();
+        let mut accepted = scan.requirements;
+        accepted.page_count &= scan.page_count_identity == Some(identity);
+        let page_count_identity = if accepted.page_count {
+            scan.page_count_identity
+        } else {
+            self.listing_meta_scan_proof
+                .filter(|proof| proof.matches(self) && proof.requirements.page_count)
+                .and_then(|proof| proof.page_count_identity)
+        };
         self.listing_meta_scan_proof = Some(ListingMetaScanProof {
-            requirements: previous.union(scan.requirements),
+            requirements: previous.union(accepted),
+            page_count_identity,
             ..scan
         });
         crate::perf::event(
@@ -237,19 +307,25 @@ impl App {
                     serde_json::Value::from(scan.requirements.duration),
                 ),
                 ("ai", serde_json::Value::from(scan.requirements.ai)),
-                (
-                    "page_count",
-                    serde_json::Value::from(scan.requirements.page_count),
-                ),
+                ("page_count", serde_json::Value::from(accepted.page_count)),
             ],
         );
-        scan.requirements.without(previous)
+        accepted.without(previous)
     }
 
     pub(crate) fn request_duration_facet_load(&mut self) {
         if !self.duration_facet_requested {
             self.duration_facet_requested = true;
             if !self.duration_scan_ready() {
+                self.invalidate_details_meta_requirements();
+            }
+        }
+    }
+
+    pub(crate) fn request_page_count_facet_load(&mut self) {
+        if !self.page_count_facet_requested {
+            self.page_count_facet_requested = true;
+            if !self.page_count_facet_ready() {
                 self.invalidate_details_meta_requirements();
             }
         }
@@ -466,5 +542,39 @@ impl App {
             .into_iter()
             .filter(|&idx| self.duration_matches_preset(idx, preset))
             .count()
+    }
+
+    pub(super) fn page_count_matches_preset(
+        &self,
+        idx: usize,
+        preset: FacetPageCountPreset,
+    ) -> bool {
+        !self.items_are_drive_list
+            && matches!(self.details_page_count_value(idx), Some(PageCountValue::Known(n))
+                if n > 0 && preset.matches_pages(n))
+    }
+
+    pub(crate) fn facet_page_count_counts(&mut self) -> [usize; 6] {
+        self.facet_page_count_counts_with_candidates().0
+    }
+
+    /// One candidate projection and one value lookup per row for all six buckets.
+    pub(crate) fn facet_page_count_counts_with_candidates(&mut self) -> ([usize; 6], usize) {
+        if self.items_are_drive_list || !self.page_count_facet_ready() {
+            return ([0; 6], 0);
+        }
+        let candidates = self.facet_candidate_indices(FacetField::PageCount);
+        let mut counts = [0; 6];
+        for &idx in &candidates {
+            if let Some(PageCountValue::Known(n)) = self.details_page_count_value(idx)
+                && n > 0
+                && let Some(bucket) = FacetPageCountPreset::all()
+                    .iter()
+                    .position(|preset| preset.matches_pages(n))
+            {
+                counts[bucket] += 1;
+            }
+        }
+        (counts, candidates.len())
     }
 }

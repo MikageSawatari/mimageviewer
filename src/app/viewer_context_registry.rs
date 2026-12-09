@@ -344,6 +344,7 @@ mod duration_762_context_tests {
     fn duration_762_proof_and_cache_follow_mount_park_and_drop_without_sibling_changes() {
         let mut app = crate::app::setup_app_for_test();
         let proof = ListingMetaScanProof {
+            page_count_identity: None,
             generation: app.items_generation,
             items_len: app.items.len(),
             requirements: ListingMetaRequirements {
@@ -358,6 +359,7 @@ mod duration_762_context_tests {
         let mut sibling = ViewerContextBundle::empty();
         sibling.set_items_generation(app.items_generation.wrapping_add(1));
         let sibling_proof = ListingMetaScanProof {
+            page_count_identity: None,
             generation: sibling.items_generation,
             items_len: sibling.items.len(),
             requirements: ListingMetaRequirements {
@@ -387,6 +389,7 @@ mod duration_762_context_tests {
     fn duration_762_fork_keeps_source_proof_and_starts_without_metadata_proof() {
         let mut app = crate::app::setup_app_for_test();
         let proof = ListingMetaScanProof {
+            page_count_identity: None,
             generation: app.items_generation,
             items_len: app.items.len(),
             requirements: ListingMetaRequirements {
@@ -419,6 +422,7 @@ mod duration_762_context_tests {
         let mut sibling = ViewerContextBundle::empty();
         sibling.set_items_generation(app.items_generation.wrapping_add(1));
         let sibling_proof = ListingMetaScanProof {
+            page_count_identity: None,
             generation: sibling.items_generation,
             items_len: sibling.items.len(),
             requirements: source_proof.requirements,
@@ -450,6 +454,99 @@ mod duration_762_context_tests {
         assert_eq!(app.listing_meta_scan_proof, Some(source_proof));
         drop(fork);
         assert!(app.duration_scan_ready() && app.ai_model_facet_ready());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod page_facet_1036_context_tests {
+    use super::*;
+
+    #[test]
+    fn page_facet_1036_park_mount_password_change_invalidates_only_mounted_page_proof() {
+        let mut app = crate::app::setup_app_for_test();
+        app.page_count_facet_requested = true;
+        app.duration_facet_requested = true;
+        app.ai_model_facet_requested = true;
+        app.settings.facet_filter.page_count_preset =
+            Some(crate::settings::FacetPageCountPreset::Upto10);
+        let proof = app.listing_meta_scan_snapshot();
+        app.complete_listing_meta_scan(Some(proof));
+        app.details_image_dims_state = LazyColumnState::Cancelled;
+        app.details_lazy_meta
+            .insert("parked-book".into(), DetailsLazyMeta::default());
+        let mut parked = ViewerContextBundle::empty();
+        app.swap_viewer_context_bundle(&mut parked);
+        app.pdf_passwords
+            .bump_credential_revision_for_test(Path::new("C:/test/other-window.pdf"));
+        assert_eq!(parked.listing_meta_scan_proof, Some(proof));
+        assert!(parked.details_lazy_meta.contains_key("parked-book"));
+        app.swap_viewer_context_bundle(&mut parked);
+        app.poll_details_meta_load(&egui::Context::default());
+        let refreshed = app.listing_meta_scan_proof.unwrap();
+        assert!(!refreshed.requirements.page_count);
+        assert!(refreshed.page_count_identity.is_none());
+        assert!(refreshed.requirements.duration && refreshed.requirements.ai);
+        assert_eq!(app.details_image_dims_state, LazyColumnState::Cancelled);
+        assert!(app.details_lazy_meta.contains_key("parked-book"));
+        assert!(parked.listing_meta_scan_proof.is_none());
+        drop(parked);
+        assert_eq!(app.listing_meta_scan_proof, Some(refreshed));
+    }
+
+    #[test]
+    fn page_facet_1036_pending_cache_proof_follow_context_and_fork_starts_empty() {
+        let mut app = crate::app::setup_app_for_test();
+        app.page_count_facet_requested = true;
+        let proof = app.listing_meta_scan_snapshot();
+        app.complete_listing_meta_scan(Some(proof));
+        app.details_lazy_meta
+            .insert("source-book".into(), DetailsLazyMeta::default());
+        let (tx, rx) = mpsc::channel();
+        let (priority_tx, _priority_rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.details_meta_pending = Some(DetailsMetaPending {
+            page_count_targets_requested: false,
+            scan_scope: DetailsMetaScanScope::AllRequirements,
+            page_count_identity: app.current_page_count_identity(),
+            listing_meta_scan: Some(proof),
+            visible_revision: app.details_lazy_visible_revision,
+            selection_target_key: None,
+            normal_target_keys: HashSet::new(),
+            cancel: Arc::clone(&cancel),
+            phase: DetailsMetaPendingPhase::Loading { rx, priority_tx },
+        });
+        let mut sibling = ViewerContextBundle::empty();
+        sibling
+            .details_lazy_meta
+            .insert("sibling-book".into(), DetailsLazyMeta::default());
+        app.swap_viewer_context_bundle(&mut sibling);
+        assert!(app.details_meta_pending.is_none());
+        assert!(app.listing_meta_scan_proof.is_none());
+        assert!(sibling.details_meta_pending.is_some());
+        assert_eq!(sibling.listing_meta_scan_proof, Some(proof));
+        assert!(!cancel.load(Ordering::Relaxed));
+        app.swap_viewer_context_bundle(&mut sibling);
+        drop(sibling);
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert_eq!(app.listing_meta_scan_proof, Some(proof));
+        assert!(app.details_lazy_meta.contains_key("source-book"));
+        assert!(!app.details_lazy_meta.contains_key("sibling-book"));
+        let fork = app.split_current_context_preserving_main_grid();
+        assert!(fork.details_meta_pending.is_none());
+        assert!(fork.listing_meta_scan_proof.is_none());
+        assert!(fork.details_lazy_meta.is_empty());
+        assert_eq!(app.listing_meta_scan_proof, Some(proof));
+        assert!(app.details_meta_pending.is_some());
+        drop(fork);
+        app.cancel_details_meta_loading();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(
+            tx.send(DetailsMetaEvent::Finished {
+                generation: app.items_generation,
+                failed: 0,
+            })
+            .is_err()
+        );
     }
 }
 

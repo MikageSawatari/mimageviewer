@@ -10492,7 +10492,11 @@ fn install_snapshot_details_pending(
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision(),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision(),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
@@ -79818,7 +79822,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let (_event_tx, event_rx) = mpsc::channel();
         let (priority_tx, _priority_rx) = mpsc::channel();
         app.details_meta_pending = Some(DetailsMetaPending {
-            pool_revision: crate::susie_loader::pool_revision(),
+            page_count_identity: PageCountIdentity {
+                pool_revision: crate::susie_loader::pool_revision(),
+                ..app.current_page_count_identity()
+            },
+            page_count_targets_requested: false,
             scan_scope: DetailsMetaScanScope::AllRequirements,
             listing_meta_scan: None,
             visible_revision: app.details_lazy_visible_revision,
@@ -110182,7 +110190,11 @@ fn details_lazy_session_stays_active_between_consecutive_page_count_jobs() {
     .unwrap();
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision(),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision(),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
@@ -110604,7 +110616,11 @@ fn leaving_page_count_sort_cancels_full_load_and_returns_to_staged_loading() {
     let (_tx, rx) = std::sync::mpsc::channel();
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision(),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision(),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
@@ -110696,7 +110712,11 @@ fn changing_lazy_columns_discards_old_finished_event_and_requeues_new_requiremen
     .expect("queue old Finished event");
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision(),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision(),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: old_revision,
@@ -115036,7 +115056,11 @@ fn install_fake_media_duration_pending(app: &mut App) -> Arc<AtomicBool> {
     let (_tx, rx) = mpsc::channel();
     let (priority_tx, _priority_rx) = mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision(),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision(),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: app
             .whole_listing_meta_scan_wanted()
@@ -119130,6 +119154,7 @@ fn detached_backend_hwnd_reuse_retires_host_claim_and_reseeds_same_handle() {
 mod duration_762;
 mod facet_835;
 mod page_badge_883;
+mod page_facet_1036;
 mod page_sort_883;
 
 #[path = "tests/prepared_search_adoption.rs"]

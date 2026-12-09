@@ -473,8 +473,12 @@ fn assert_stale_session_restarts(stale_pool_revision: bool) {
     let (priority_tx, _priority_rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     app.details_meta_pending = Some(DetailsMetaPending {
-        pool_revision: crate::susie_loader::pool_revision()
-            .wrapping_add(u64::from(stale_pool_revision)),
+        page_count_identity: PageCountIdentity {
+            pool_revision: crate::susie_loader::pool_revision()
+                .wrapping_add(u64::from(stale_pool_revision)),
+            ..app.current_page_count_identity()
+        },
+        page_count_targets_requested: true,
         scan_scope: DetailsMetaScanScope::VisibleStage,
         listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
@@ -504,7 +508,7 @@ fn assert_stale_session_restarts(stale_pool_revision: bool) {
         .as_ref()
         .expect("stale sessions automatically restart");
     assert_eq!(
-        replacement.pool_revision,
+        replacement.page_count_identity.pool_revision,
         crate::susie_loader::pool_revision()
     );
     assert!(!Arc::ptr_eq(&replacement.cancel, &cancel));
@@ -569,7 +573,7 @@ fn page_badge_883_preference_toggle_cancels_old_requirements_but_keeps_values() 
 }
 
 #[test]
-fn page_badge_883_planning_keeps_one_recognition_snapshot_until_next_job() {
+fn page_facet_1036_planning_retires_recognition_snapshot_when_identity_changes() {
     let mut app = fixture();
     let count = DETAILS_META_TARGET_SCAN_BUDGET_PER_FRAME * 2 + 1;
     let root = app.tmp.path().join("snapshot-books");
@@ -597,7 +601,10 @@ fn page_badge_883_planning_keeps_one_recognition_snapshot_until_next_job() {
             .unwrap();
         assert_eq!(plan.page_count_config.fingerprint, options.fingerprint);
         assert_eq!(plan.page_count_config.pool_revision, options.pool_revision);
-        assert_eq!(pending.pool_revision, options.pool_revision);
+        assert_eq!(
+            pending.page_count_identity.pool_revision,
+            options.pool_revision
+        );
         (
             plan.page_count_config.fingerprint,
             options.pool_revision,
@@ -612,13 +619,13 @@ fn page_badge_883_planning_keeps_one_recognition_snapshot_until_next_job() {
     app.settings.show_hidden_files = !app.settings.show_hidden_files;
     let changed = crate::app::folder_scan::image_page_recognition_fingerprint(&app.settings);
     assert_ne!(original.0, changed);
-    app.advance_details_meta_target_plan(&ctx);
-    assert_eq!(
-        snapshot(&app),
-        original,
-        "an in-flight job owns its original options and fingerprint"
+    let identity = app.current_page_count_identity();
+    app.advance_details_meta_target_plan(&ctx, identity);
+    assert!(
+        app.details_meta_pending.is_none(),
+        "changed identity retires the old plan"
     );
-    app.invalidate_details_meta_requirements();
+    assert_eq!(app.details_image_dims_state, LazyColumnState::NotRequested);
     app.start_details_meta_load(&ctx);
     let replacement = snapshot(&app);
     assert_eq!(replacement.0, changed);

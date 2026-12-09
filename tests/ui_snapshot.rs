@@ -4782,6 +4782,35 @@ fn duration_facet_bar_snapshot(name: &str, width: f32) {
 }
 
 #[test]
+fn page_facet_1036_bar_narrow_dark() {
+    snapshot_with_theme_contrast_and_size(
+        "page_facet_1036_bar_narrow_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        mimageviewer::settings::TextContrast::Standard,
+        egui::vec2(320.0, 240.0),
+        |ui| {
+            let (page_count, sort) = mimageviewer::draw_page_count_facet_bar_snapshot_fixture(ui);
+            assert!(
+                ui.clip_rect().contains_rect(page_count),
+                "page-count facet is clipped: {page_count:?}"
+            );
+            assert!(
+                ui.clip_rect().contains_rect(sort),
+                "sort control is clipped: {sort:?}"
+            );
+            assert!(
+                !page_count.intersects(sort),
+                "sort overlaps the page-count facet"
+            );
+            assert!(
+                (sort.right() - ui.max_rect().right()).abs() < 1.0,
+                "sort must remain aligned to the right: {sort:?}"
+            );
+        },
+    );
+}
+
+#[test]
 fn cut_item_appearance_light() {
     snapshot_with_theme_at_size(
         "cut_item_appearance_light",
