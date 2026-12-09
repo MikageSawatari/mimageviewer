@@ -70,8 +70,14 @@ impl AutoTagListing {
         self.requested_stamp() != Some(stamp)
     }
 
-    /// Every explicit request supersedes the previous one, even for the same
-    /// stamp. A refresh retains known rows (including known missing records).
+    pub(crate) fn reading(&self, stamp: ListingStamp) -> bool {
+        self.last_request
+            .as_ref()
+            .is_some_and(|last| last.identity.stamp == stamp && last.response.is_some())
+    }
+
+    /// Callers must not request a refresh while the same stamp is being read.
+    /// A refresh retains known rows (including known missing records).
     pub(crate) fn request(
         &mut self,
         ctx: &egui::Context,
@@ -162,11 +168,28 @@ impl AutoTagListing {
         }
         match result {
             Ok(rows) => {
+                let started = crate::perf::is_enabled().then(std::time::Instant::now);
+                let row_count = rows.len();
                 self.table = Some(ListingTable {
                     generation: current.generation,
                     settings_version: current.settings_version,
                     rows,
                 });
+                if let Some(started) = started {
+                    crate::perf::event(
+                        "auto_tag_listing",
+                        "table_swap",
+                        None,
+                        self.next_request,
+                        &[
+                            ("rows", serde_json::Value::from(row_count)),
+                            (
+                                "elapsed_ms",
+                                serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
+                            ),
+                        ],
+                    );
+                }
                 (true, None)
             }
             Err(error) => {
@@ -181,6 +204,27 @@ impl AutoTagListing {
     pub(crate) fn clear(&mut self) {
         self.last_request = None;
         self.table = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn request_number_for_test(&self) -> u64 {
+        self.next_request
+    }
+
+    /// Hold submitted work without a thread or database I/O. Each call takes
+    /// the next request's reply port, so tests can finish reads deterministically.
+    #[cfg(test)]
+    pub(crate) fn intercept_requests_for_test(
+        &mut self,
+    ) -> Box<dyn Fn() -> mpsc::Sender<ReadResult>> {
+        let (sender, requests) = mpsc::channel::<ReadRequest>();
+        self.worker = Some(sender);
+        Box::new(move || {
+            requests
+                .try_recv()
+                .expect("expected listing request")
+                .response
+        })
     }
 
     #[cfg(test)]
@@ -420,6 +464,93 @@ mod tests {
         assert_eq!(listing.row(10, "known"), Some(&Some(row())));
         assert!(!listing.needs_request(stamp()));
         assert_eq!(listing.poll(stamp()), (false, None));
+    }
+
+    #[test]
+    fn listing_refresh_1038_reading_tracks_receiver_and_stamp_lifetime() {
+        let mut listing = AutoTagListing::default();
+        assert!(!listing.reading(stamp()));
+        let reply = listing.controlled_request_for_test(stamp());
+        assert!(listing.reading(stamp()));
+        assert!(!listing.reading(ListingStamp {
+            items_len: 3,
+            ..stamp()
+        }));
+        reply.send(Ok(HashMap::new())).unwrap();
+        // A ready reply still owns its receiver until poll consumes it.
+        assert!(listing.reading(stamp()));
+        assert_eq!(listing.poll(stamp()), (true, None));
+        assert!(!listing.reading(stamp()));
+        let reply = listing.controlled_request_for_test(stamp());
+        listing.clear();
+        assert!(!listing.reading(stamp()));
+        assert!(reply.send(Ok(HashMap::new())).is_err());
+    }
+
+    #[test]
+    fn listing_refresh_1038_changed_stamp_supersedes_inflight_read() {
+        for current in [
+            ListingStamp {
+                generation: 11,
+                ..stamp()
+            },
+            ListingStamp {
+                items_len: 3,
+                ..stamp()
+            },
+            ListingStamp {
+                settings_version: 1,
+                ..stamp()
+            },
+        ] {
+            let mut listing = AutoTagListing::default();
+            let old = listing.controlled_request_for_test(stamp());
+            assert!(listing.reading(stamp()));
+            assert!(listing.needs_request(current));
+            let number = listing.request_number_for_test();
+            let reply = listing.controlled_request_for_test(current);
+            assert_eq!(listing.request_number_for_test(), number + 1);
+            assert!(!listing.reading(stamp()));
+            assert!(listing.reading(current));
+            assert!(
+                old.send(Ok(HashMap::from([("old".into(), Some(row()))])))
+                    .is_err()
+            );
+            assert_eq!(listing.poll(current), (false, None));
+            reply
+                .send(Ok(HashMap::from([("current".into(), Some(row()))])))
+                .unwrap();
+            assert_eq!(listing.poll(current), (true, None));
+            assert_eq!(listing.row(current.generation, "old"), None);
+            assert_eq!(
+                listing.row(current.generation, "current"),
+                Some(&Some(row()))
+            );
+            assert!(!listing.reading(current));
+        }
+    }
+
+    #[test]
+    fn listing_refresh_1038_error_and_disconnect_end_reading_without_retry() {
+        for disconnected in [false, true] {
+            let mut listing = AutoTagListing::default();
+            listing.seed_for_test(stamp(), HashMap::from([("known".into(), Some(row()))]));
+            let reply = listing.controlled_request_for_test(stamp());
+            let number = listing.request_number_for_test();
+            if !disconnected {
+                reply.send(Err("read failed".into())).unwrap();
+            }
+            drop(reply);
+            assert!(listing.reading(stamp()));
+            let (adopted, warning) = listing.poll(stamp());
+            assert!(!adopted);
+            assert!(warning.is_some());
+            assert!(!listing.reading(stamp()));
+            assert!(!listing.needs_request(stamp()));
+            assert_eq!(listing.row(10, "known"), Some(&Some(row())));
+            assert_eq!(listing.poll(stamp()), (false, None));
+            assert_eq!(listing.request_number_for_test(), number);
+        }
     }
 
     #[test]

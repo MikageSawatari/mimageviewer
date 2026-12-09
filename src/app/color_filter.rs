@@ -171,6 +171,15 @@ impl App {
         self.mark_color_filter_scope_dirty_with_selection(VisibleSelectionPolicy::General);
     }
 
+    /// Passive metadata publication can leave the candidate scope unchanged.
+    /// Keep its applied filter and confirmation until reconciliation checks it.
+    pub(crate) fn mark_color_filter_scope_dirty_for_metadata_publication(&mut self) {
+        if self.color_filter.enabled {
+            self.color_filter_scope_refresh_pending =
+                Some(VisibleSelectionPolicy::MetadataPublication);
+        }
+    }
+
     pub(crate) fn mark_color_filter_scope_dirty_with_selection(
         &mut self,
         selection_policy: VisibleSelectionPolicy,
