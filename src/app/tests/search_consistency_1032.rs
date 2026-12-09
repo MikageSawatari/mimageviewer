@@ -115,7 +115,7 @@ fn section1032_container_metadata_burst_paste_replace_backspace_wait_once_on_bot
                 pinned,
                 0.20,
                 vec![
-                    key(egui::Key::A, egui::Modifiers::CTRL),
+                    key(egui::Key::A, egui::Modifiers::COMMAND),
                     egui::Event::Text("finalx".into()),
                 ],
             );
@@ -458,10 +458,26 @@ fn section1032_temporary_edit_at_deadline_runs_after_toolbar_without_old_word_ex
         ctx.end_pass().drop_without_applying_deltas();
         assert_eq!(app.search_draft(kind), "oldnew");
         assert!(executed(&app, kind).is_empty());
-        assert_eq!(app.global_search.run_sequence, run);
+        // A metadata edit retires the old stream/prepare identity immediately.
+        // An erroneous pre-edit toolbar execution would advance it a second time.
+        let edited_run = if kind == Kind::Metadata {
+            run.wrapping_add(1)
+        } else {
+            run
+        };
+        assert_eq!(app.global_search.run_sequence, edited_run);
+        assert!(app.global_search.pending.is_none());
         assert!(quiet(&app, kind).is_some());
         frame(&mut app, &ctx, kind, false, 0.612, vec![]);
         assert_eq!(executed(&app, kind), "oldnew");
+        assert_eq!(
+            app.global_search.run_sequence,
+            if kind == Kind::Metadata {
+                edited_run.wrapping_add(1)
+            } else {
+                edited_run
+            }
+        );
     }
 }
 

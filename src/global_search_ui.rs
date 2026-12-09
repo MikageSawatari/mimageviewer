@@ -6511,19 +6511,29 @@ pub(crate) mod tests {
     ) -> crossbeam_channel::Sender<SearchStreamEvent> {
         app.open_global_search();
         app.global_search.metadata_draft = query.into();
-        app.reset_global_search_for_query_change(ctx);
+        // This fixture admits a run with a synthetic producer, not a field edit.
+        // As in spawn_global_search_with_refresh, capture the accepted conditions
+        // before creating the prepare owner and its first projection wish.
+        app.retire_main_list_requests_for_surface_switch();
+        app.move_grid_cursor(None, crate::app::GridCursorIntent::Automatic);
+        app.grid_scroll.set_position(0.0);
+        app.retire_search_accepted();
+        app.global_search.reset_for_new_query();
         app.global_search.last_executed = query.into();
         app.global_search.metadata_run = MetadataAppliedSpec {
             query: query.into(),
             filters: app.global_search.filters.clone(),
         };
         app.global_search.input_quiet = None;
+        app.global_search.visibility = app.settings.file_type_visibility.clone();
         app.global_search.last_sort_at = None;
+        assert!(app.restart_search_page_edit_prepare(ctx));
         let (tx, rx) = crossbeam_channel::unbounded();
         app.global_search.pending = Some(SearchProducer::Metadata(SearchHandle {
             cancel: Arc::new(AtomicBool::new(false)),
             rx,
         }));
+        app.rebuild_items_from_global_search();
         tx
     }
 
@@ -6642,6 +6652,16 @@ pub(crate) mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(2));
             }
+            let prepare = app.global_search.page_edit_prepare.as_ref().unwrap();
+            let Some(SearchPrepareOutput::Ready(wish, prepared)) = &prepare.held_ready_for_test
+            else {
+                panic!("expected the initial unvalidated run projection");
+            };
+            assert_eq!(wish.query, "previous valid");
+            assert_eq!(wish.filters, app.global_search.metadata_run.filters);
+            assert_eq!(wish.run_sequence, app.global_search.run_sequence);
+            assert_eq!(prepare.desired.as_ref().unwrap().sequence, wish.sequence);
+            assert!(prepared.items.is_empty());
             previous
                 .send(SearchStreamEvent::Done {
                     truncated: false,

@@ -763,3 +763,31 @@ S/F/T の欄内 × と「閉じる」は headless の要素 / 矩形 / フォー
 - `python scripts/check_ui_glyphs.py`: 成功 (`ok: no dangerous glyphs found in UI strings.`)。
 - 指示により cargo (build / check / test / nextest / clippy)、試験の実行、製品の起動、コミットは行っていない。
   コンパイル・試験の成否、実機、PNG の更新 / 目視は未確認。検証用バイナリの作成も cargo 禁止のため未実施。
+
+#### 検証で見つかった 12 件と原因・修正 (2026-12-10)
+
+設計担当が `579d20fe3` をコンパイルし nextest で関連 2,043 件を実行、13 件失敗と報告した
+(`target/su/test1.log`)。以下はそのうち依頼された 12 件の静的調査と修正であり、修正後の実行結果ではない。
+`everything_search_bar_not_responding_narrow_dark` の PNG 更新は設計担当が行うため触っていない。
+製品コードに変更はなく、入力・fixture・観測対象と、新規則に反する旧期待を修正した。
+
+| # | 試験 | 原因・修正 |
+| --- | --- | --- |
+| 1 | `section1032_container_metadata_burst_paste_replace_backspace_wait_once_on_both_surfaces` | 合成 Ctrl+A の `Modifiers::CTRL` には egui が全選択に使う `command` がなく、置換せず追記していた。`Modifiers::COMMAND` に修正し、置換後 `final`・期限前未実行・期限後 1 回の期待を維持。 |
+| 2 | `section1032_temporary_edit_at_deadline_runs_after_toolbar_without_old_word_execution` | G の `run_sequence` は検索開始だけでなく編集時の旧 stream / prepare 退役でも進む。§12.3 の退役 1 回と発火時の実行 1 回を別に検査。期限の pass で旧語未実行・producer 無しも検査し、toolbar の先行実行なら失敗する期待を保つ。 |
+| 3 | `section1756_search_input_history_keyboard_pick_uses_each_actual_search_renderer_once` | fixture の索引は `NotStarted` で、§12.9.3 に従って履歴選択を保留していた。実行 1 回を観測する元試験は使い捨ての準備済み索引を用意し、query・producer・予約消費も検査。準備中の実際の履歴選択は別試験を追加し、期限到来予約の保持→準備の終端後に受付 1 回を検査。 |
+| 4 | `section1691_click_caret_matches_painted_text` | 未クリップの galley 座標を入力欄全体の矩形で判定したため、新しい × の場所を可視文字としてクリックし、入力を消していた。実際の TextShape の paint clip を使用し、suffix との非重複・可視文字クリック後の入力不変・検査 0 件の禁止を追加。caret の期待位置は維持。古い pass の galley も持ち越さない。 |
+| 5 | `search_entry_takes_origin_from_cancelled_smart_folder_open` | Smart の採用前は元の検索が編集 owner のまま。同じ S の再押下で Smart を取り消す旧期待は §12.6 / §12.9.5 と矛盾する。S の枝だけ要求 identity / 連番 / origin の保持→実際の Smart 採用・S 終了・戻り先の維持まで検査。他の検索への切り替えは従来の取消・origin 移譲の期待を維持。 |
+| 6 | `search_clear_eight_pinned_and_temporary_entries_keep_session_origin_and_edit_timing` | probe は `details-meta-session` 等も共有しているのに、全種類の `Started` を禁止していた。さらに実時間の frame では操作中に合法な 300 ms 発火が起こり得た。gesture の時計を合成値へ固定し、全検索 job の開始禁止、Submit 無し、履歴・origin 不変、S/G の正確な 300 ms 予約と producer 無しを検査。ログに job 名が無いため、実際に失敗した `Started` の種類は未特定。 |
+| 7 | `search_clear_disabled_while_another_field_owns_viewport_composition` | fixture の 2 つの TextEdit に読み上げ名がなく、accessibility check で停止していた。両欄に hint を付け、別欄の変換中に × が無効・下書き不変という期待は維持。 |
+| 8 | `global_search_label_streamed_unapplied_rows_survive_everything_switch_without_draft` | 共通 fixture が空の run で最初の投影 wish を作り、その後 query / filters を変更していたため正しく拒否された。run 条件を先に確定してから prepare / 投影を作る順序へ修正し、最初の空一覧の採用と切り替え後の出所表示の期待は維持。 |
+| 9 | `global_search_label_unapplied_physical_child_keeps_metadata_breadcrumb_on_everything_switch` | 同じ fixture の旧 wish 拒否で初回一覧を採用できなかった。上記の順序修正で対処し、物理の子と検索の breadcrumb 保持の期待は維持。 |
+| 10 | `page_edit_920_metadata_stream_saves_before_snapshot_check_and_reprepares_badges` | 同じ fixture の不整合で最初の Batch を採用できなかった。上記の順序修正で対処し、保存・snapshot・badge 再準備の期待は維持。 |
+| 11 | `section1032_global_stream_and_reprojection_apply_run_conditions_after_draft_changes` | 同じ fixture が run A を設定する前に空条件の wish を要求し、A の Batch / Done を採用できなかった。run A を先に確定し、下書き B の変更後も A の結果と applied spec を採用する元の期待を維持。 |
+| 12 | `section1409_metadata_only_validated_results_publish_applied_conditions` | 同じ fixture の旧 wish が正常 Done 後も拒否され続けた。順序修正に加え、最初の保留 wish が受付済み query / filters / run / 最新 sequence と一致し、まだ空の投影であることを早期検査。正常・拒否・未検証の採用判定と timeout は維持。 |
+
+準備中の履歴回帰として `section1032_search_input_history_pick_while_preparing_waits_then_executes_once` を追加した。
+12 件の修正は `src/app/tests/search_consistency_1032.rs`、`src/app/pinned_search/history_tests.rs`、`src/app/tests.rs`、
+`src/app/tests/everything_select_1691.rs`、`src/app/tests/typing/search.rs`、`src/global_search_ui.rs`、`src/ui_history_field.rs` の試験部分に限定した。
+今回実行した直接の rustfmt (7 ファイル)、`git diff --check` は成功、UI glyph 検査は危険文字 0 件で成功。
+cargo・試験実行・製品起動・コミットは行わず、修正後の成否は設計担当の runner に引き継ぐ。

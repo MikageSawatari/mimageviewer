@@ -107379,6 +107379,13 @@ mod smart_folder_transition_tests {
             app.open_smart_folder(id, false);
             assert!(app.favsearch.active);
             assert!(app.smart_folder_transition.is_some());
+            let transition = std::ptr::from_ref(app.smart_folder_transition.as_deref().unwrap());
+            let prepare = app
+                .smart_folder_prepare_pending
+                .as_ref()
+                .map(std::ptr::from_ref);
+            let transition_sequence = app.smart_folder_transition_sequence;
+            let switch_sequence = app.quick_folder_switch_sequence;
             match incoming {
                 SearchMode::LocalMeta => app.open_local_metadata_search(),
                 SearchMode::Favsearch => app.open_favsearch(),
@@ -107386,6 +107393,37 @@ mod smart_folder_transition_tests {
                 SearchMode::TagView => app.open_tag_view(),
             }
 
+            if matches!(incoming, SearchMode::Favsearch) {
+                // Smart keeps the Search editor until adoption. Re-pressing its
+                // own entry is focus-only (§12.6), even with a navigation pending.
+                assert_eq!(
+                    std::ptr::from_ref(app.smart_folder_transition.as_deref().unwrap()),
+                    transition
+                );
+                assert_eq!(
+                    app.smart_folder_prepare_pending
+                        .as_ref()
+                        .map(std::ptr::from_ref),
+                    prepare
+                );
+                assert_eq!(app.smart_folder_transition_sequence, transition_sequence);
+                assert_eq!(app.quick_folder_switch_sequence, switch_sequence);
+                assert!(app.favsearch.focus_request);
+                assert_eq!(app.favsearch.saved_folder.as_ref(), Some(&normal));
+                let ctx = egui::Context::default();
+                wait_for_smart_folder_idle(&mut app, &ctx, id);
+                assert!(!app.favsearch.active);
+                assert!(app.items_are_smart_folder_view);
+                assert_eq!(
+                    app.current_folder,
+                    Some(crate::app::smart_folder::smart_folder_synthetic_path(id))
+                );
+                assert_eq!(
+                    app.folder_history_back_target(),
+                    Some(&FolderNavHistoryTarget::Path(normal))
+                );
+                continue;
+            }
             assert!(app.smart_folder_transition.is_none());
             assert!(app.smart_folder_prepare_pending.is_none());
             match incoming {
@@ -107395,10 +107433,7 @@ mod smart_folder_transition_tests {
                     assert_eq!(app.current_folder.as_ref(), Some(&normal));
                 }
                 SearchMode::Favsearch => {
-                    assert_eq!(app.favsearch.saved_folder.as_ref(), Some(&normal));
-                    app.close_favsearch();
-                    super::phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut app);
-                    assert_eq!(app.current_folder.as_ref(), Some(&normal));
+                    unreachable!("the same editor preserves the pending Smart request")
                 }
                 SearchMode::Global => {
                     assert_eq!(app.global_search.saved_folder.as_ref(), Some(&normal));

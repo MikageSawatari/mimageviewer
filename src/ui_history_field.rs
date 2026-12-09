@@ -1462,7 +1462,7 @@ mod tests {
                             visible: false,
                             ..Default::default()
                         },
-                        |edit| edit.id(other_id),
+                        |edit| edit.id(other_id).hint_text("別の入力欄"),
                     );
                     show_singleline(
                         ui,
@@ -1475,7 +1475,7 @@ mod tests {
                             clear_input: true,
                             ..Default::default()
                         },
-                        |edit| edit.desired_width(280.0),
+                        |edit| edit.desired_width(280.0).hint_text("検索の入力欄"),
                     );
                 },
                 (String::new(), "keep draft".into(), true),
