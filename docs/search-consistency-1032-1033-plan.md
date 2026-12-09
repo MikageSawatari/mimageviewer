@@ -794,3 +794,16 @@ cargo・試験実行・製品起動・コミットは行わず、修正後の成
 
 - 2026-12-10 固定欄の狭幅: 欄内 × は suffix が既に幅を所有しているのに、外側の `push_id` が親の次項目にも間隔を確保していた。親の幅を占有しない child で描き、外側ボタンを実描画と同じ Body で測定し、操作群を確保した残りの入力幅へ収める。
 - 非空の 4 欄・「未適用」「検索」「解除」の窓 / セクション内収容を 1120 / 720 / 360 / 240 pt で検査するよう既存回帰を強化し、suffix の有無で親の占有幅が変わらない回帰を追加。cargo / 試験実行・PNG 更新は未実施。
+
+#### 設計担当の判断 (2026-12-10)
+
+- 閲覧中かつ索引の準備中の Enter (上の「両規則が重なる場合」): 準備中の Enter は「検索の準備中」を表示し、閲覧中の破棄規則で予約は残らない。
+  準備が終わったらもう一度 Enter を押す、で割り切る (起動直後の索引の準備と、本体の一覧が使える閲覧と、その間の Enter が重なる狭い組み合わせ。
+  表示が出るので黙っては失われない。確定済みの予約を閲覧中だけ別に保存する状態は足さない。CLAUDE.md の「まれな失敗は既定で割り切る」と状態を減らす方針)。
+- UI スナップショット 7 枚 (`toolbar_pinned_search_{light,narrow_dark,history_light}`・`everything_search_bar_{light,dark,narrow_dark,not_responding_narrow_dark}`) を
+  更新し目視した。1 回目の更新で狭い幅の固定欄の「解除」が窓の端で切れていたので、実装担当が幅の計算を直した (上の追記)。
+- 検証 (設計担当、run-heavy 経由): `254af5c44` で本体 lib の関連 2045 件 (filter は `section1032|section1476|section1409|section1708|tag_typing_frame|
+  favsearch_typing_frame|search_input_quiet|tag_view|typing::|auto_tag_display|auto_tag_listing|pinned_search|search_submit|ime_focus|smart_folder|smart_search|
+  ui_history_field|global_search|search_request|search_clear|search_name|everything|main_chrome|prepared_search|file_type_visibility_fixes|history_tests|
+  tag_applied_at|snapshot_ops|top_level_grid|release_checks|name_part|context_menu|keymap`) のうち、更新前のスナップショット 1 件を除き全件成功。
+  スナップショット更新後は lib の該当 1 件と統合試験 `ui_snapshot::` 302 件が成功。本体 lib の全件は master 取り込み後に統括が流す。
