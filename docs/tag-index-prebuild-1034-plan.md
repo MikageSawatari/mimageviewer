@@ -1,6 +1,6 @@
 # タグビューの索引の事前組み立て (§1.1034) と検索 service の寿命の後始末 (§1.1026 の 1・2) — 設計
 
-- 状態: **設計 ACCEPT (独立レビュー 4 回目、2026-12-09)。段 A・段 C を実装中、段 B は利用者の判断待ち**。担当: tag-index-1034 (ClaudeCode Opus 5.5 設計・検収、実装 Codex Sol)。
+- 状態: **設計 ACCEPT (独立レビュー 4 回目、2026-12-09)。段 A・段 C は実装の独立レビュー 3 回目で ACCEPT (2026-12-10、0841a10a0)。段 B は実測を見て利用者が判断 (未実装)**。担当: tag-index-1034 (ClaudeCode Opus 5.5 設計・検収、実装 Codex Sol)。
   ブランチ `claude/tag-index-1034` (worktree `G:\home\mimageviewer-tagindex1034`)。
 - 正本の経緯: [next-release-backlog §1.1034・§1.1026](next-release-backlog.md)。
 - 前提の設計: [§1.1022 タグ検索の負荷](ai-tag-search-scaling-1022-plan.md) (常駐 worker・索引・更新条件)、
@@ -490,7 +490,7 @@ TagViewSearchOwner
 - 2026-12-09 設計の独立レビュー 4 回目 (同じ session、基準 49209e0e0): **ACCEPT**。3 回目の P2 は閉じ、新たな穴は無し。
 - 2026-12-09 agy (Gemini 4 Neon high、読み取り専用、統括経由、基準 3d9a0ce0a) の高速化の案を設計担当がコードと DB で照合した。事実: 1-1 (語の一覧の表・辞書の判定の前計算)、1-2 (4 列の専用の読み取り・借用の BLOB。ただし今の列は 11 ではなく 15 列で、使わないのが 11 列)、1-4 (外した語の表が空なら照会しない・キーを 1 本に)、計測の抜け (冷えた/温まった・内訳・EXPLAIN・検索の段ごと・ページキャッシュ) → §3.1・§3.2・§4.6・§7 に採用。一部誤り: 1-3 (外部の並べ替えは起きず、キー順と rowid 順はほぼ揃っている) → 今は採らず計測で判断。誤り: 2-2 (開いた時点の組み立ては今の動作) → §4.1.1。2-1 は状態が増えるので採らない。CSR (1-4 の後半) は採らない。
 
-### 11.1 段 A・段 C の実装 (2026-12-10、Codex、検証待ち)
+### 11.1 段 A・段 C の実装 (2026-12-10、Codex、実装の独立レビュー ACCEPT)
 
 - 段 A: `src/auto_tag_store.rs` の借用 codec を `decode` と共有し、`src/auto_tags.rs` に
   dense/sparse の `TermTable`、可視要素の共通走査、4 列の索引専用読み取り、`u32` postings と連結キーを実装。
@@ -540,3 +540,13 @@ TagViewSearchOwner
   終了済み退役 worker の削除前の test-only join について
   `tag_search_1034_retired_worker_panic_is_checked_before_removal` を追加。
   今回も cargo・製品起動・コミットは未実施で、コンパイル・試験結果は未確認。§7.4 の実測は変更していない。
+
+### 11.2 実装の検証と独立レビュー (2026-12-10、設計担当)
+
+- 関連の試験 (nextest、dev-runtime profile、run-heavy 経由、filter `test(/auto_tags::|auto_tag_store::|tag_view::|tag_search_(1022|1034)_|tag_view_.*failure|metadata_transfer_context|open_import_connection_/)`):
+  93d283aa9 で 67 件、8afe4003d で 69 件 (P3 対応の 2 件を含む) がすべて成功。本体 lib の全件は統括が master への取り込みの後に流す。
+- 実装の独立レビュー (Codex gpt-6.1-sol / xhigh / read-only、session `01a25b87`):
+  - 1 回目 (基準 93d283aa9): ACCEPT-WITH-CHANGES。P1・P2 なし。P3 2 件 (索引を使わない検索も `index=reused`、終わった退役 worker を試験でも join しない) → 8afe4003d。
+  - 2 回目 (基準 8afe4003d): ACCEPT-WITH-CHANGES。P3 2 件は閉じた。P2 (§7.4 の冷えた組み立ての値が走査の後の値)・P3 (normal の前後と組み立ての内訳が無い) → 0841a10a0 (計測の試験に `build`・`MIV_1034_PERF`、§7.4 を訂正、normal は未測定と明記)。
+  - 3 回目 (基準 0841a10a0): **ACCEPT**。前回の指摘は閉じ、新たな P1〜P3 は無し。perf の event と内訳の行の対応・§7.4 の数字と JSONL の一致を照合。
+    冷えた状態で目安 1.5 s を少し超えること (利用者の規模で 1.6〜2.2 s) は、§8 の規則どおり内訳を記録して段 B の判断へ返す扱いで、段 A を受け入れてよいと判断。
