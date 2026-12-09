@@ -202,6 +202,8 @@ class AiColorizeAnalysisTests(unittest.TestCase):
         self.assertEqual(intervals[0], dict(start_t=.1, end_t=.2, ms=100, complete=True))
         self.assertEqual(intervals[1]["start_t"], .9)
         self.assertFalse(intervals[1]["complete"])
+        self.assertEqual(report["pages"][0]["display_requested_t"], .9)
+        self.assertEqual(report["pages"][0]["first_display_requested_t"], .1)
         self.assertEqual(report["wait_distribution"]["max_ms"], 100)
 
     def test_ready_before_display_has_no_synthetic_zero_wait(self):
@@ -209,6 +211,25 @@ class AiColorizeAnalysisTests(unittest.TestCase):
         self.assertEqual(report["summary"]["applied"], 1)
         self.assertEqual(report["wait_distribution"]["n"], 0)
         self.assertIsNone(report["wait_distribution"]["p50_ms"])
+
+    def test_completion_display_timestamp_ignores_first_and_later_intervals(self):
+        rows = [session(), page(.1, "page_request", display=True),
+                page(.1, "display_begin", display=True), page(.2, "display_end", ms=100),
+                page(.9, "display_begin", display=True),
+                page(1, "page_complete", route="infer", outcome="applied", display_ms=100),
+                page(1.1, "display_end", ms=200), page(2, "display_begin", display=True)]
+        result = analyze_ai_colorize(rows)["pages"][0]
+        self.assertEqual(result["display_requested_t"], .9)
+        self.assertEqual(result["first_display_requested_t"], .1)
+        self.assertEqual(result["display_ms"], 100)
+
+    def test_prefetch_completion_has_no_active_display_request_timestamp(self):
+        rows = [session(), page(.1, "page_request", display=True),
+                page(.1, "display_begin", display=True), page(.2, "display_end", ms=100),
+                page(1, "page_complete", route="disk", outcome="applied", display_ms=None)]
+        result = analyze_ai_colorize(rows)["pages"][0]
+        self.assertIsNone(result["display_requested_t"])
+        self.assertEqual(result["first_display_requested_t"], .1)
 
     def test_only_explicit_idle_intervals_are_counted_and_load_is_not_idle(self):
         rows = [session(), event(1, "infer", request_id=1, ms=200),

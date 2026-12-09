@@ -2308,6 +2308,7 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
                               if (request_id := identity(event.get("request_id"))) is not None})
         intervals = []
         opened = None
+        completion_display_start = None
         for event in rows:
             if event.get("kind") == "display_begin":
                 if opened is not None:
@@ -2322,6 +2323,8 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
                 if opened is None:
                     warnings.append(f"Page {segment}/{context}/{trace}: display_end without begin")
                 opened = None
+            elif event is completion:
+                completion_display_start = number(opened.get("t")) if opened else None
         if opened is not None:
             # Adoption ends the measured wait, not necessarily the display subscription.
             intervals.append({"start_t": number(opened.get("t")), "end_t": None,
@@ -2335,8 +2338,9 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
                 "completed_t": number(completion.get("t")),
                 "texture_id": completion.get("texture_id"),
                 "items_generation": completion.get("items_generation"),
-                "display_requested_t": next((number(event.get("t")) for event in rows
-                                             if event.get("kind") == "display_begin"), None),
+                "display_requested_t": completion_display_start if display_ms is not None else None,
+                "first_display_requested_t": next((number(event.get("t")) for event in rows
+                                                   if event.get("kind") == "display_begin"), None),
                 "first_display_t": None, "display_observation_status": "unknown", "display_observations": [],
                 "route": route, "outcome": outcome, "complete": valid,
                 "applied": valid and outcome == "applied" and route in ("infer", "disk", "memory"),
@@ -2513,7 +2517,8 @@ def cmd_ai_colorize(events: list[dict], json_out: Path | None = None) -> None:
         print(f"  page session={page['session']} context={page['context']} trace={page['trace_id']} idx={page['idx']} "
               f"requests={page['request_ids']} route={page['route']} outcome={page['outcome']} complete={page['complete']} "
               f"request_ms={fmt_stat(page['request_ms'])} display_ms={fmt_stat(page['display_ms'])} "
-              f"display_requested_t={fmt_stat(page['display_requested_t'])} first_display_t={fmt_stat(page['first_display_t'])} "
+              f"display_requested_t={fmt_stat(page['display_requested_t'])} "
+              f"first_display_requested_t={fmt_stat(page['first_display_requested_t'])} first_display_t={fmt_stat(page['first_display_t'])} "
               f"display_observation={page['display_observation_status']}")
         for event in page["timeline"]:
             print(f"    t={fmt_stat(_animation_number(event.get('t')))} {event['kind']} request_id={event.get('request_id', '-')} "

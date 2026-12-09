@@ -1210,9 +1210,14 @@ viewer の idx を持たない単独のサービス利用は request_id / key �
 成功を ticket の Ready 公開だけでは数えず、仕上げまで採用して初めて applied とする。停止・破棄は成功へ読み替えない。
 `request_ms` は最初の job 要求から、`display_ms` は今の表示要求区間の開始から (先読み中なら null)、`ms` は display_ms があればそれ、なければ request_ms。
 表示を離れて戻った場合は新しい表示要求区間から測る。ロード・慣らし・解放を空き時間と混ぜず、空き区間は明示した begin/end だけから数える。
+記録は表示状態を診断値として trace に渡すだけで、購読の優先度・Display 番号・worker の待機状態を変えない。
+Pending 採用では診断の完了処理も行わず、優先度の更新は既存の producer / 表示単位の境界だけが所有する。
+利用不可の診断専用 owner は型で scheduling owner と区別し、表示番号を持たず、サービスを起こさない。計測の読み手も entry の表示待ち時計を書き換えない。
 新しい項目の文字列・配列は perf 有効時だけ組み、購読の遷移以外で毎フレームのイベントを増やさない。
 
 解析は `python scripts/analyze_perf.py <jsonl> ai-colorize [--json-out <file>]`。
 ページの要求・表示要求・完了経路・待ち時間、request ごとの推論と待ち件数、明示した空き区間、表示待ち分布を出す。
 採用後の実描画は session/context/idx/texture_id と世代が一致した既存の描画イベントだけで結び、holdover・世代違い・複数 trace の曖昧性・旧ログの欠落を時刻の近さで埋めない。
 先読みで完了したページの表示要求時刻と実描画時刻は別に示す。既存の `colorize` 等のサブコマンドの出力は変えない。
+解析の `display_requested_t` は完了時に開いていた表示要求区間の開始 (display_ms と同じ区間) とし、最初の表示要求は `first_display_requested_t` に別に残す。
+先読み中の完了や区間の証拠が欠けた場合に、最初の表示要求や時刻の差から補わない。perf ON / OFF の実採用と gate 付きサービスの選択順、再表示の完了区間を回帰で検査する。

@@ -484,7 +484,7 @@ impl App {
             && crate::perf::is_enabled()
         {
             // Diagnostic lifetime only: no service subscription or queue binding.
-            Some(SubscriptionPriority::from(Priority::Background))
+            Some(SubscriptionPriority::diagnostic_owner())
         } else {
             // Finishing owns the original subscription, not a new request.
             matches!(plan.ai_colorize, AiColorizeStage::Finish { .. })
@@ -512,6 +512,8 @@ impl App {
                 format!("{:?}", self.projected_viewer_context_id()),
                 format!("{key:?}"),
                 key.edit_key.items_generation,
+                self.ai_colorize_display_unit_pages()
+                    .contains(&key.edit_key.idx),
             );
         }
     }
@@ -531,18 +533,32 @@ impl App {
         let Some(owner) = owner else {
             return;
         };
-        self.sync_ai_colorize_page_priority(key.edit_key.idx, owner);
+        // Diagnostics observes the display unit; it must never promote the
+        // subscription or advance its scheduling order during adoption.
+        if matches!(outcome, AiColorizeOutcome::Pending { .. }) {
+            return;
+        }
+        let display = self
+            .ai_colorize_display_unit_pages()
+            .contains(&key.edit_key.idx);
         match outcome {
             AiColorizeOutcome::Applied(_) => {
                 owner.record_adopted_texture(texture.id());
-                owner.record_page_complete("applied", None);
+                owner.record_page_complete_for_display("applied", None, display);
             }
-            AiColorizeOutcome::NotApplicable => owner.record_page_complete("not_applicable", None),
+            AiColorizeOutcome::NotApplicable => {
+                owner.record_page_complete_for_display("not_applicable", None, display)
+            }
             AiColorizeOutcome::Skipped(availability) => {
-                owner
-                    .record_page_complete("unavailable", Some(&format!("{:?}", availability.kind)));
+                owner.record_page_complete_for_display(
+                    "unavailable",
+                    Some(&format!("{:?}", availability.kind)),
+                    display,
+                );
             }
-            AiColorizeOutcome::Failed(reason) => owner.record_page_complete("failed", Some(reason)),
+            AiColorizeOutcome::Failed(reason) => {
+                owner.record_page_complete_for_display("failed", Some(reason), display)
+            }
             AiColorizeOutcome::Pending { .. } => {}
         }
     }
@@ -748,6 +764,9 @@ impl App {
     }
 
     pub(super) fn record_ai_colorize_finish_adopted(&self, key: FinalCompositeKey) {
+        if !crate::perf::is_enabled() {
+            return;
+        }
         self.ai_colorize_completion_events(key, |kind, fields| {
             crate::perf::event("ai_colorize", kind, None, self.input_seq, fields);
         });
@@ -796,13 +815,11 @@ impl App {
             }
             emit("ready_to_finish", &fields);
         }
-        if !self
+        if self
             .ai_colorize_display_unit_pages()
             .contains(&key.edit_key.idx)
+            && let Some(started) = display_requested_at.get()
         {
-            display_requested_at.set(None);
-        }
-        if let Some(started) = display_requested_at.get() {
             let mut fields = vec![
                 ("idx", key.edit_key.idx.into()),
                 (

@@ -67,20 +67,24 @@ impl Priority {
 pub(crate) struct SubscriptionPriority(Arc<SubscriptionPriorityInner>);
 
 struct SubscriptionPriorityInner {
-    // Zero is Background; a positive value is the process-wide Display order.
-    // One atomic publishes the class and its order together.
-    display_order: AtomicU64,
+    // Scheduling owns one atomic class/order; diagnostics owns no order.
+    priority: PriorityOwner,
     service: OnceLock<Weak<Shared>>,
     trace: OnceLock<Arc<super::telemetry::PageTrace>>,
+}
+
+enum PriorityOwner {
+    Scheduling(AtomicU64),
+    Diagnostic,
 }
 
 impl From<Priority> for SubscriptionPriority {
     fn from(priority: Priority) -> Self {
         Self(Arc::new(SubscriptionPriorityInner {
-            display_order: AtomicU64::new(match priority {
+            priority: PriorityOwner::Scheduling(AtomicU64::new(match priority {
                 Priority::Display => NEXT_DISPLAY_ORDER.fetch_add(1, Ordering::Relaxed),
                 Priority::Background => 0,
-            }),
+            })),
             service: OnceLock::new(),
             trace: OnceLock::new(),
         }))
@@ -88,6 +92,14 @@ impl From<Priority> for SubscriptionPriority {
 }
 
 impl SubscriptionPriority {
+    pub(crate) fn diagnostic_owner() -> Self {
+        Self(Arc::new(SubscriptionPriorityInner {
+            priority: PriorityOwner::Diagnostic,
+            service: OnceLock::new(),
+            trace: OnceLock::new(),
+        }))
+    }
+
     pub(crate) fn get(&self) -> Priority {
         if self.display_order() != 0 {
             Priority::Display
@@ -97,10 +109,24 @@ impl SubscriptionPriority {
     }
 
     fn display_order(&self) -> u64 {
-        self.0.display_order.load(Ordering::Acquire)
+        match &self.0.priority {
+            PriorityOwner::Scheduling(order) => order.load(Ordering::Acquire),
+            PriorityOwner::Diagnostic => 0,
+        }
     }
 
     pub(crate) fn set(&self, priority: Priority) -> bool {
+        let order = match &self.0.priority {
+            PriorityOwner::Scheduling(order) => order,
+            PriorityOwner::Diagnostic => {
+                if crate::perf::is_enabled()
+                    && let Some(trace) = self.0.trace.get()
+                {
+                    trace.display(priority == Priority::Display, Instant::now());
+                }
+                return false;
+            }
+        };
         if self.get() == priority {
             return false;
         }
@@ -108,14 +134,14 @@ impl SubscriptionPriority {
             // Serialize the predicate change with the worker's transition to
             // Condvar::wait, so notification cannot fall into that boundary.
             let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            let changed = self.update(priority);
+            let changed = Self::update(order, priority);
             drop(state);
             if changed {
                 shared.changed.notify_one();
             }
             changed
         } else {
-            self.update(priority)
+            Self::update(order, priority)
         };
         if changed && crate::perf::is_enabled() {
             if let Some(trace) = self.0.trace.get() {
@@ -131,6 +157,7 @@ impl SubscriptionPriority {
         context: String,
         composite_key: String,
         items_generation: u64,
+        display: bool,
     ) {
         if crate::perf::is_enabled() {
             self.0.trace.get_or_init(|| {
@@ -139,7 +166,7 @@ impl SubscriptionPriority {
                     context,
                     composite_key,
                     items_generation,
-                    self.get() == Priority::Display,
+                    display,
                     Instant::now(),
                 ));
                 trace.request();
@@ -160,9 +187,26 @@ impl SubscriptionPriority {
     }
 
     pub(crate) fn record_page_complete(&self, outcome: &'static str, reason: Option<&str>) {
+        if matches!(&self.0.priority, PriorityOwner::Diagnostic) {
+            if crate::perf::is_enabled()
+                && let Some(trace) = self.0.trace.get()
+            {
+                trace.complete(outcome, reason);
+            }
+        } else {
+            self.record_page_complete_for_display(outcome, reason, self.get() == Priority::Display);
+        }
+    }
+
+    pub(crate) fn record_page_complete_for_display(
+        &self,
+        outcome: &'static str,
+        reason: Option<&str>,
+        display: bool,
+    ) {
         if crate::perf::is_enabled() {
             if let Some(trace) = self.0.trace.get() {
-                trace.display(self.get() == Priority::Display, Instant::now());
+                trace.display(display, Instant::now());
                 trace.complete(outcome, reason);
             }
         }
@@ -205,9 +249,8 @@ impl SubscriptionPriority {
         }
     }
 
-    fn update(&self, priority: Priority) -> bool {
-        self.0
-            .display_order
+    fn update(order: &AtomicU64, priority: Priority) -> bool {
+        order
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |order| {
                 if (order != 0) == (priority == Priority::Display) {
                     None
@@ -846,6 +889,17 @@ impl SanaColorizeService {
     pub(crate) fn pending_count(&self) -> usize {
         let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         state.queued.len() + usize::from(state.active.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_key_for_test(&self) -> Option<AiColorizeKey> {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .as_ref()
+            .map(|active| active.key)
     }
 
     /// Off-UI barrier wait; it never holds a lock needed by a running inference.

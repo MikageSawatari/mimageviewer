@@ -33,6 +33,24 @@ pub(crate) mod stall;
 mod wait_witness;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+std::thread_local! {
+    static ENABLED_FOR_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Scope instrumentation to the calling test thread without changing another
+/// test's logger or the worker's scheduling state.
+#[cfg(test)]
+pub(crate) fn with_enabled_for_test<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ENABLED_FOR_TEST.with(|value| value.set(self.0));
+        }
+    }
+    let _restore = Restore(ENABLED_FOR_TEST.with(|value| value.replace(Some(enabled))));
+    run()
+}
 static START: OnceLock<Instant> = OnceLock::new();
 
 /// 直近何世代分の perf log を残すか。`perf_events.jsonl` (現在) +
@@ -166,6 +184,10 @@ pub(crate) fn rotate_logs(log_dir: &std::path::Path) -> std::io::Result<()> {
 /// ホットパスで先頭に挟むチェック関数。
 #[inline]
 pub fn is_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(enabled) = ENABLED_FOR_TEST.with(|value| value.get()) {
+        return enabled;
+    }
     ENABLED.load(Ordering::Relaxed)
 }
 

@@ -2,6 +2,16 @@
 use super::*;
 
 #[test]
+fn ai_colorize_diagnostic_owner_never_changes_scheduling_priority_or_display_order() {
+    let owner = SubscriptionPriority::diagnostic_owner();
+    for priority in [Priority::Display, Priority::Background, Priority::Display] {
+        assert!(!owner.set(priority));
+        assert_eq!(owner.get(), Priority::Background);
+        assert_eq!(owner.display_order(), 0);
+    }
+}
+
+#[test]
 fn ai_colorize_pick_perf_counts_live_requests_not_coalesced_subscribers() {
     let h = Harness::new(false);
     let running = h.begin(150);
