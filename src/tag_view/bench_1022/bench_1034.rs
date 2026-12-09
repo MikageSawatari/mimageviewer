@@ -2,7 +2,8 @@
 //!
 //! MIV_1034_DB=<checkpointed, new-format tags.db copy>
 //! MIV_1034_OUT=<JSONL file, appended> MIV_1034_LABEL=before|after
-//! MIV_1034_SCAN_FIRST=ordered|unordered (default: ordered)
+//! MIV_1034_SCAN_FIRST=ordered|unordered|build (default: ordered)
+//! MIV_1034_PERF=<optional dedicated perf JSONL path, separate from DB and OUT>
 //! cargo nextest run -p mimageviewer --lib --cargo-profile dev-runtime
 //!   --run-ignored only --no-capture
 //!   -E 'test(=tag_view::bench_1022::bench_1034::tag_index_1034_build)'
@@ -10,7 +11,17 @@
 //! Three runs in one process; fresh connections/index/cache each run.
 //! Each run: terms_load, the two scan4 phases (SCAN_FIRST first), scan15_decode, then
 //! popular_tag_counts, visible_index_build, get_or_build_first/reused.
+//! With SCAN_FIRST=build, visible_index_build runs first, before terms_load;
+//! the rest follows ordered mode, without another visible_index_build that run.
 //! Cold filesystem-cache conditions are prepared externally; no cache flushing.
+//! For a cold build, prepare a fresh fixture externally and use SCAN_FIRST=build.
+//! PERF enables product instrumentation only when explicitly set. After all runs,
+//! the writer is drained and build events are paired in call order with direct
+//! builds and get_or_build_first; a count mismatch fails the test. Their terms_ms,
+//! hidden_ms, step_ms and ms are appended to OUT as *_breakdown phases.
+//! Perf instrumentation reads the clock for every row: use PERF runs only for
+//! breakdowns, never for before/after wall-clock comparisons. Without PERF,
+//! instrumentation stays disabled and no breakdown rows are appended.
 //! Connection open, dictionary parse, statistics and JSON output are not timed.
 //! Timings include BEGIN/API/COMMIT, with a separate transaction for each API.
 //! The two cache calls share one connection/cache, across the transaction end.
@@ -150,7 +161,7 @@ fn open_readonly(uri: &url::Url) -> Connection {
     conn
 }
 
-fn open_output(path: &Path, db: &Path) -> File {
+fn checked_output_path(path: &Path, db: &Path) -> PathBuf {
     let absolute = std::path::absolute(path).unwrap();
     let resolved = if absolute.exists() {
         absolute.canonicalize().unwrap()
@@ -178,10 +189,14 @@ fn open_output(path: &Path, db: &Path) -> File {
             "MIV_1034_OUT must not be the source DB or its WAL/SHM"
         );
     }
+    resolved
+}
+
+fn open_output(path: &Path, db: &Path) -> File {
     OpenOptions::new()
         .create(true)
         .append(true)
-        .open(resolved)
+        .open(checked_output_path(path, db))
         .unwrap()
 }
 
@@ -255,6 +270,65 @@ fn index_stats(index: &VisibleAutoTagIndex) -> serde_json::Value {
     })
 }
 
+fn measure_index_build(
+    uri: &url::Url,
+    context: &AutoTagReadContext,
+    meter: &Meter,
+) -> (serde_json::Value, serde_json::Value) {
+    let mut conn = open_readonly(uri);
+    let measurement = Measurement::start(meter);
+    let tx = conn.transaction().unwrap();
+    let index = VisibleAutoTagIndex::build(&tx, context, || false).unwrap();
+    tx.commit().unwrap();
+    let measurement = measurement.finish(meter);
+    (measurement, index_stats(&index))
+}
+
+fn append_build_breakdowns(
+    out: &mut File,
+    label: &str,
+    scan_first: &str,
+    perf_path: &Path,
+    builds: &[(&str, usize)],
+) {
+    assert!(crate::log_writer::shutdown_until(
+        Instant::now() + std::time::Duration::from_secs(5)
+    ));
+    let contents = std::fs::read_to_string(perf_path).unwrap();
+    let events: Vec<serde_json::Value> = contents
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|event| event["cat"] == "auto_tags" && event["kind"] == "visible_index_build")
+        .collect();
+    assert_eq!(
+        events.len(),
+        builds.len(),
+        "visible_index_build event count must match all measured build calls"
+    );
+    for (event, &(phase, run)) in events.iter().zip(builds) {
+        let mut breakdown = serde_json::Map::new();
+        for key in ["terms_ms", "hidden_ms", "step_ms", "ms"] {
+            let value = event
+                .get(key)
+                .unwrap_or_else(|| panic!("missing {key} in {event}"));
+            assert!(
+                value.as_f64().is_some_and(|ms| ms.is_finite() && ms >= 0.0),
+                "invalid {key} in {event}"
+            );
+            breakdown.insert(key.into(), value.clone());
+        }
+        record(
+            out,
+            label,
+            scan_first,
+            &format!("{phase}_breakdown"),
+            run,
+            breakdown.into(),
+            &serde_json::json!({}),
+        );
+    }
+}
+
 fn record(
     out: &mut File,
     label: &str,
@@ -294,17 +368,50 @@ fn tag_index_1034_build() {
         ("scan15_decode", SCAN15_DECODE),
     ];
     match scan_first.as_str() {
-        "ordered" => {}
+        "ordered" | "build" => {}
         "unordered" => scans.swap(0, 1),
-        other => panic!("MIV_1034_SCAN_FIRST={other}; expected ordered or unordered"),
+        other => panic!("MIV_1034_SCAN_FIRST={other}; expected ordered, unordered or build"),
     }
-    let mut out = open_output(&env_path("MIV_1034_OUT"), &db);
+    let out_path = checked_output_path(&env_path("MIV_1034_OUT"), &db);
+    let perf_path = std::env::var_os("MIV_1034_PERF")
+        .map(|path| checked_output_path(&PathBuf::from(path), &db));
+    if let Some(path) = &perf_path {
+        assert!(
+            !path
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&out_path.to_string_lossy()),
+            "MIV_1034_PERF must be separate from MIV_1034_OUT"
+        );
+        crate::perf::init_with_path(true, None, Some(path.clone()));
+        assert!(
+            crate::perf::is_enabled(),
+            "MIV_1034_PERF could not be enabled"
+        );
+    }
+    let mut out = open_output(&out_path, &db);
+    let mut builds = Vec::new();
 
     for run in 1..=3 {
         let policy = AutoTagReadPolicy::from_settings(&Settings::default());
         let dictionary = Arc::new(TagDictionary::bundled(policy.settings_version));
         let context = AutoTagReadContext::new(policy, dictionary);
         let meter = Meter::start();
+
+        if scan_first == "build" {
+            if perf_path.is_some() {
+                builds.push(("visible_index_build", run));
+            }
+            let (measurement, stats) = measure_index_build(&uri, &context, &meter);
+            record(
+                &mut out,
+                &label,
+                &scan_first,
+                "visible_index_build",
+                run,
+                measurement,
+                &stats,
+            );
+        }
 
         {
             let mut conn = open_readonly(&uri);
@@ -382,13 +489,11 @@ fn tag_index_1034_build() {
             );
         }
 
-        {
-            let mut conn = open_readonly(&uri);
-            let measurement = Measurement::start(&meter);
-            let tx = conn.transaction().unwrap();
-            let index = VisibleAutoTagIndex::build(&tx, &context, || false).unwrap();
-            tx.commit().unwrap();
-            let measurement = measurement.finish(&meter);
+        if scan_first != "build" {
+            if perf_path.is_some() {
+                builds.push(("visible_index_build", run));
+            }
+            let (measurement, stats) = measure_index_build(&uri, &context, &meter);
             record(
                 &mut out,
                 &label,
@@ -396,7 +501,7 @@ fn tag_index_1034_build() {
                 "visible_index_build",
                 run,
                 measurement,
-                &index_stats(&index),
+                &stats,
             );
         }
 
@@ -404,6 +509,9 @@ fn tag_index_1034_build() {
             let mut conn = open_readonly(&uri);
             let mut cache = AutoTagIndexCache::default();
             for phase in ["get_or_build_first", "get_or_build_reused"] {
+                if perf_path.is_some() && phase == "get_or_build_first" {
+                    builds.push((phase, run));
+                }
                 let measurement = Measurement::start(&meter);
                 let tx = conn.transaction().unwrap();
                 let index = cache.get_or_build(&tx, &context, || false).unwrap();
@@ -420,5 +528,8 @@ fn tag_index_1034_build() {
                 );
             }
         }
+    }
+    if let Some(path) = &perf_path {
+        append_build_breakdowns(&mut out, &label, &scan_first, path, &builds);
     }
 }
