@@ -27,6 +27,7 @@
 - **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
 - **確認**: 利用者がインストーラ版で確認 (2026-12-09 朝、利用者の言葉: 「インストーラ確認しました。公開作業をお願いします。」)。
 - **公開** (2026-12-09): 最初の push は pre-push の warning gate で止まった (§1.1022 の test からだけ呼ばれる `PreparedTagViewResult::prepare` の dead_code が 1 件増えた)。配布物は `49987a57d` から作って署名済みなので製品のコードは変えず、warning の基準に受け入れて理由をコミットした (`cfccf0292`。master で `#[cfg(test)]` に移して基準から外すのは残件)。タグ `v5.16.0` = `cfccf0292` (`49987a57d` から製品のコード・Cargo・vendor・installer の差分なし)。`git push origin v5.16.0 master:main` (pre-push の検査通過)。GitHub Release を latest で作成、本文は CHANGELOG の節 (1,197 bytes)、4 点の digest は上の SHA-256 と一致、`releases/latest/download/` の 3 点は 200 でサイズ一致。mikage.to は `deploy-site.ps1 -Apply` で 6 ファイル (サーバ側の SHA-256 一致)、`verify-site.py` は 431 件中 430 件 OK (`.htaccess` の 403 のみ)。
+- **Microsoft Store**: 今回は出さない (利用者「今回は出さない」)。
 
 ---
 
