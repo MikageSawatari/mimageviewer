@@ -37552,6 +37552,8 @@ impl App {
             pending.cancel();
         }
         self.tag_view.active = false;
+        self.tag_view.input_quiet = None;
+        self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
         self.tag_view.has_focus = false;
         self.tag_view.query.clear();
         self.tag_view.last_executed.clear();
@@ -37685,6 +37687,7 @@ impl App {
     }
 
     pub(crate) fn execute_tag_view(&mut self) {
+        self.tag_view.input_quiet = None;
         if !self.items_are_tag_view {
             // 子フォルダからの戻りや履歴経由の再入場も、専用の並びを優先する。
             self.reset_details_sort_to_toolbar();
@@ -37699,9 +37702,10 @@ impl App {
             .expect("tag result run exhausted");
         self.tag_view.last_executed = self.tag_view.query.clone();
         self.tag_view.last_executed_kind_filter = self.tag_view.kind_filter;
+        self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Running;
         self.tag_view.reject_message = None;
-        self.tag_view.truncated = false;
-        self.tag_view.result_count = 0;
+        // Counts describe the retained list until the next result is adopted.
+        // In particular, retiring this request must not leave a false zero count.
         self.tag_view.nav_stack.clear();
         if let Some(pending) = self.tag_view_pending.take() {
             pending.cancel();
@@ -37746,6 +37750,7 @@ impl App {
     }
 
     fn reject_tag_view_service_failure(&mut self, error: &str) {
+        self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
         crate::logger::log(format!("tag view search service failed: {error}"));
         self.tag_view.reject_message =
             Some("タグ検索を実行できません。mIV を再起動してください。".to_string());
@@ -37761,6 +37766,51 @@ impl App {
     /// a parked active media context, which this search neither retires nor closes.
     pub(crate) fn tag_view_edit_waits_for_submit(&self) -> bool {
         self.projected_viewer_session_open_for(SourceSwapOwnership::MountedContext)
+    }
+
+    /// Only field edits use the quiet period; explicit actions still execute directly.
+    pub(crate) fn edit_tag_view_input(&mut self, ctx: &egui::Context) {
+        if self.tag_view_edit_waits_for_submit() {
+            return;
+        }
+        self.retire_tag_view_request();
+        self.tag_view.input_quiet =
+            Some(crate::search_input_quiet::SearchInputQuietReservation::arm(
+                std::time::Duration::from_secs_f64(ctx.input(|i| i.time)),
+            ));
+    }
+
+    fn retire_tag_view_request(&mut self) {
+        if let Some(pending) = self.tag_view_pending.take() {
+            pending.cancel();
+            self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
+        }
+    }
+
+    /// Called after the tag field has processed this pass's edits and explicit actions.
+    pub(crate) fn poll_tag_view_input_quiet(&mut self, ctx: &egui::Context) {
+        use crate::search_input_quiet::SearchInputQuietPoll;
+        if !self.tag_view.active || self.tag_view_edit_waits_for_submit() {
+            self.tag_view.input_quiet = None;
+            return;
+        }
+        let composing = self.ime_input_active(ctx);
+        let Some(reservation) = self.tag_view.input_quiet.as_mut() else {
+            return;
+        };
+        match reservation.poll(
+            std::time::Duration::from_secs_f64(ctx.input(|i| i.time)),
+            composing,
+        ) {
+            SearchInputQuietPoll::Wait(remaining) => ctx.request_repaint_after(remaining),
+            SearchInputQuietPoll::Composing => {}
+            SearchInputQuietPoll::Ready => {
+                self.tag_view.input_quiet = None;
+                if self.tag_view.input_needs_search() {
+                    self.execute_tag_view();
+                }
+            }
+        }
     }
 
     /// Re-run the executed tag search for an automatic refresh (tag rename/merge, cleanup).
@@ -37790,10 +37840,14 @@ impl App {
                     && result.kind_filter == self.tag_view.last_executed_kind_filter
                 {
                     self.apply_prepared_tag_view_result(result);
+                } else {
+                    self.tag_view.execution_status =
+                        crate::tag_view::TagViewExecutionStatus::Retired;
                 }
             }
             Ok(Err(msg)) => {
                 self.tag_view_pending = None;
+                self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
                 self.tag_view.reject_message = Some(msg);
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -37814,6 +37868,7 @@ impl App {
 
     fn apply_prepared_tag_view_result(&mut self, result: crate::tag_view::PreparedTagViewResult) {
         if !result.rows.conditions.matches(&self.settings) {
+            self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             crate::logger::log("tag search result discarded: row conditions changed");
             return;
         }
@@ -37832,6 +37887,7 @@ impl App {
         // tag results, clearing it adopts the prepared empty list through the
         // same replacement below; only closing the tag view restores its origin.
         if result.query.trim().is_empty() && !self.items_are_tag_view {
+            self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
             return;
         }
 
@@ -37963,6 +38019,7 @@ impl App {
             );
         }
         self.items_are_tag_view = true;
+        self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
         self.tag_view_applied_times = applied_times;
         self.rebuild_visible_indices();
         if let Some(ascending) = retained_applied_at_sort {
@@ -39340,9 +39397,7 @@ impl App {
                 }
                 MainListRequestKind::CloseReturn => self.retire_close_returns_for_main_admission(),
                 MainListRequestKind::Tag => {
-                    if let Some(pending) = self.tag_view_pending.take() {
-                        pending.cancel();
-                    }
+                    self.retire_tag_view_request();
                 }
                 MainListRequestKind::Native(owner) => match owner {
                     MainListRequestOwner::DriveJump if retained != Some(owner) => {
@@ -54178,6 +54233,7 @@ impl App {
         if let Some(Ok(service)) = self.tag_view_search_service.as_deref() {
             if let Some(pending) = self.tag_view_pending.take() {
                 pending.cancel();
+                self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             }
             service.shutdown();
             // The reader owns its connection through every search stage. Poll

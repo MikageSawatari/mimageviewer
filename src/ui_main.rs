@@ -15095,6 +15095,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if self.tag_view.active
             && self.tag_view.query == query
             && self.tag_view.last_executed == query
+            && !self.tag_view.input_needs_search()
         {
             self.close_tag_view();
         } else {
@@ -20163,13 +20164,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             && crate::keyboard_input::text_input_owns_submit(ctx, Self::tag_search_input_id());
         if !self.tag_view.active {
             self.tag_view.has_focus = false;
+            self.tag_view.input_quiet = None;
             return;
         }
 
         let escape_pressed = self.dialog_escape_pressed(ctx);
 
         let mut close_requested = false;
-        let mut query_changed = false;
         let mut filter_changed = false;
         let mut clicked_tag: Option<String> = None;
 
@@ -20178,6 +20179,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label("タグビュー:");
+                let query_before_edit = self.tag_view.query.clone();
                 let mut output = crate::ime_focus::show_singleline(
                     ui,
                     &mut self.tag_view.query,
@@ -20197,12 +20199,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 let response = output.response;
 
                 self.tag_view.has_focus = response.has_focus();
+                if (response.changed() || menu_changed) && self.tag_view.query != query_before_edit
+                {
+                    self.edit_tag_view_input(ctx);
+                }
                 if response.lost_focus() && enter_pressed {
                     self.submit_tag_search_input(ctx, response.id);
-                }
-
-                if response.changed() || menu_changed {
-                    query_changed = true;
                 }
                 let (pinned, recent, popular) =
                     tag_view_menu_sections(&self.tag_view.summaries, &self.settings.tags);
@@ -20242,12 +20244,20 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     crate::ui_helpers::set_accessibility_label(&named_combo.response, "種類");
                     if next != current {
                         self.tag_view.kind_filter = next;
-                        self.tag_view.last_executed.clear();
                         filter_changed = true;
                     }
                 }
 
-                if self.tag_view_pending.is_some() {
+                // Poll after this pass's field/menu input, before projecting its
+                // status. Closing and explicit choices own the reservation instead.
+                if !close_requested
+                    && (self.any_dialog_open() || !escape_pressed)
+                    && clicked_tag.is_none()
+                    && !filter_changed
+                {
+                    self.poll_tag_view_input_quiet(ctx);
+                }
+                if self.tag_view_pending.is_some() || self.tag_view.input_quiet.is_some() {
                     ui.separator();
                     ui.label(
                         egui::RichText::new("検索中...")
@@ -20261,7 +20271,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             .size(11.0)
                             .color(ui.visuals().error_fg_color),
                     );
-                } else if !self.tag_view.last_executed.trim().is_empty() {
+                } else if !self.tag_view.last_executed.trim().is_empty()
+                    && (self.items_are_tag_view
+                        || self.tag_view.execution_status
+                            != crate::tag_view::TagViewExecutionStatus::Retired)
+                {
+                    // An initial request can be retired before any tag list exists.
+                    // Its count does not describe the retained physical origin.
                     ui.separator();
                     let suffix = if self.tag_view.truncated {
                         " 件以上"
@@ -20281,8 +20297,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let tag_selected = clicked_tag.is_some();
         if let Some(tag) = clicked_tag {
             self.tag_view.query = tag;
-            // 一覧▼の選択は同じ語でも検索し直す (出荷済みの再検索の操作)。
-            self.tag_view.last_executed.clear();
         }
 
         if !self.any_dialog_open() && escape_pressed {
@@ -20293,14 +20307,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.close_tag_view();
             return;
         }
-        // 閲覧中は途中の語で結果を置き換えず、明示選択か Enter で確定する。
-        // Enter は共通の submit_tag_search_input が所有する。
-        if (tag_selected
-            || filter_changed
-            || (query_changed && !self.tag_view_edit_waits_for_submit()))
-            && (self.tag_view.query != self.tag_view.last_executed
-                || self.tag_view.kind_filter != self.tag_view.last_executed_kind_filter)
-        {
+        // 一覧▼は同じ語でも検索し直す。Enter は共通 submit が所有する。
+        if tag_selected || filter_changed {
             self.execute_tag_view();
         }
     }

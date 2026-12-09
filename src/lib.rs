@@ -489,6 +489,7 @@ pub fn pin_companion_runtime() -> std::io::Result<Option<std::fs::File>> {
 pub(crate) mod mutation_fence;
 pub mod save_with_metadata;
 pub mod search_index_db;
+pub mod search_input_quiet;
 pub mod search_norm;
 pub mod search_query;
 pub(crate) mod search_request;

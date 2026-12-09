@@ -237,6 +237,16 @@ impl TagViewKindFilter {
     }
 }
 
+/// Validity of last_executed, which remains the identity of the last request
+/// for addresses, refreshes and existing search consumers even after retirement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TagViewExecutionStatus {
+    #[default]
+    Adopted,
+    Running,
+    Retired,
+}
+
 #[derive(Default)]
 pub(crate) struct TagViewState {
     pub active: bool,
@@ -247,12 +257,14 @@ pub(crate) struct TagViewState {
     /// プロセス内だけで保持する session-local 選択。Settings / DB には永続化しない。
     pub kind_filter: TagViewKindFilter,
     pub last_executed_kind_filter: TagViewKindFilter,
+    pub execution_status: TagViewExecutionStatus,
+    pub input_quiet: Option<crate::search_input_quiet::SearchInputQuietReservation>,
     pub focus_request: bool,
     pub has_focus: bool,
     pub saved_folder: Option<PathBuf>,
     pub nav_stack: Vec<PathBuf>,
-    // NOTE: favsearch と違い「結果パスの保持」フィールドは持たない。result_count が
-    // 件数表示の正本で、ナビは通常グリッドの items を直接使う (write-only の
+    // NOTE: favsearch と違い「結果パスの保持」フィールドは持たない。result_count は
+    // 採用済み一覧の件数で、次の採用まで保持する。ナビは通常グリッドの items を直接使う (write-only の
     // Vec<PathBuf> clone を 10k 件分払っていた dead state を v1.4.0 レビューで削除)。
     pub summaries: Vec<TagSummary>,
     pub auto_summaries: Vec<crate::auto_tags::AutoTagCount>,
@@ -262,6 +274,12 @@ pub(crate) struct TagViewState {
 }
 
 impl TagViewState {
+    pub fn input_needs_search(&self) -> bool {
+        self.execution_status == TagViewExecutionStatus::Retired
+            || self.query != self.last_executed
+            || self.kind_filter != self.last_executed_kind_filter
+    }
+
     /// 「今まさに結果グリッド (またはタグブラウザ) を表示中」か。
     ///
     /// `FavSearchState::on_results_grid` と**同じ意味論** (`nav_stack.is_empty()`) に

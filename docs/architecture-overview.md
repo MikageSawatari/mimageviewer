@@ -1174,6 +1174,7 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 | モジュール | 役割 |
 | --- | --- |
 | `search_query.rs` | 検索クエリのトークナイザ + マッチャ (AND / OR / NOT / `"..."` フレーズ、`MatchMode`)。Ctrl+S/F/G共通、Everythingは通さない |
+| `search_input_quiet.rs` | 検索欄共通の300 ms定数・時刻を外から渡す待ち予約。タグビューだけ予約を使用し、変換中は保留、確定・取消後に待ち直す。Ctrl+Gは定数だけ参照し既存動作を維持 |
 | `search_request.rs` | 既存検索欄の渡し先と文字列、項目の名前生成、入力欄 id に結び付いた全選択の一時印。新しい永続データは持たない |
 | `app/search_request.rs` | 一覧の「名前で検索」と3つの Grid KeyAction の共通受付・入力受け渡し。既存セッションを開き、Enterまで検索を実行しない |
 | `search_norm.rs` | `normalize_for_match` — ingest / クエリ / post-filter で共有する唯一の正規化関数 (lowercase) |

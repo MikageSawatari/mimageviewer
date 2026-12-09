@@ -413,7 +413,7 @@ fn search_scope_kinds(kind: Option<IndexKind>) -> Option<Vec<IndexKind>> {
 }
 
 /// クエリ入力後、検索実行までの debounce 間隔 (既存 Ctrl+F と揃える)。
-const DEBOUNCE_MS: u64 = 300;
+const DEBOUNCE_MS: u64 = crate::search_input_quiet::SEARCH_INPUT_QUIET_MS;
 /// 1 フレームで消費するイベント数の上限 (UI ブロックを防ぐ)。
 const MAX_EVENTS_PER_FRAME: usize = 8;
 /// ContainerHit の再ソート間隔 (チラつき防止、docs §10.4.3)。
