@@ -824,3 +824,5 @@ cargo・試験実行・製品起動・コミットは行わず、修正後の成
 
 既存の消去中 Enter・期限と編集 / Esc の重なり・閲覧中・非 active・IME の試験は残し、描画を組む fixture を共通 poll の位置へ合わせた。
 直接の rustfmt (変更した Rust 8 ファイル)、`git diff --check`、`python scripts/check_ui_glyphs.py` は成功 (危険文字 0 件)。cargo・試験実行・製品起動・コミット・PNG 更新は行っていない。
+
+- 2026-12-10 release＋Enter の失敗 1 件は、`Harness::key_press` が作る次の key-release frame では空欄の × ID が消えるのに述語を照会していた試験の観測位置の誤り。製品は変更せず、実 pointer-release pass の Enter 到着・描画前の × 所有・欄の操作所有 / click を記録し、消去 1 回・Submit 0 回・履歴選択なし・フォーカス維持を検査する。

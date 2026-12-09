@@ -1103,6 +1103,14 @@ mod tests {
         kittest::{NodeT, Queryable},
     };
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct ClearReleaseObservation {
+        enter_before_field: bool,
+        owned_before_field: bool,
+        field_interacting: bool,
+        clear_clicked: bool,
+    }
+
     struct Fixture {
         text: String,
         entries: Vec<String>,
@@ -1122,6 +1130,7 @@ mod tests {
         popup_click_focus: Vec<bool>,
         cleared: usize,
         departed: usize,
+        clear_releases: Vec<ClearReleaseObservation>,
     }
 
     fn field_id() -> Id {
@@ -1278,6 +1287,10 @@ mod tests {
                     let enter =
                         plain_key(&ctx, Key::Enter) && !crate::ime_focus::ime_input_active(&ctx);
                     let owned = crate::keyboard_input::text_input_owns_submit(&ctx, field_id());
+                    let clear_released = ctx
+                        .input(|input| input.pointer.button_released(egui::PointerButton::Primary));
+                    let clear_owned_before =
+                        clear_released && clear_interaction_for(&ctx, field_id());
                     if state.show {
                         ui.add_enabled_ui(state.enabled, |ui| {
                             let output = show_singleline(
@@ -1289,6 +1302,14 @@ mod tests {
                                 state.options,
                                 |edit| edit.desired_width(280.0).hint_text("Search"),
                             );
+                            if clear_released {
+                                state.clear_releases.push(ClearReleaseObservation {
+                                    enter_before_field: enter,
+                                    owned_before_field: clear_owned_before,
+                                    field_interacting: output.clear_interacting,
+                                    clear_clicked: output.clear_clicked,
+                                });
+                            }
                             state.rect = output.text.response.rect;
                             state.request_focus |= output.focus_requested;
                             state.cleared += usize::from(output.clear_clicked);
@@ -1347,6 +1368,7 @@ mod tests {
                     popup_click_focus: Vec::new(),
                     cleared: 0,
                     departed: 0,
+                    clear_releases: Vec::new(),
                 },
             )
     }
@@ -1470,7 +1492,21 @@ mod tests {
             assert_eq!(h.state().text, "draft");
             h.key_press(Key::Enter);
             pointer(&mut h, clear, false);
-            assert!(clear_interaction_for(&h.ctx, field_id()));
+            // key_press queues Enter press/release in separate frames. Inspect
+            // the actual pointer-release pass: by the following key-release
+            // frame the empty field has already removed its suffix and its ID.
+            assert_eq!(
+                h.state().clear_releases,
+                [ClearReleaseObservation {
+                    enter_before_field: true,
+                    owned_before_field: true,
+                    field_interacting: true,
+                    clear_clicked: true,
+                }]
+            );
+            assert!(h.state().text.is_empty());
+            assert_eq!(h.state().cleared, 1);
+            assert_eq!(h.state().submitted, 0);
             h.run_steps(2);
             assert!(h.state().text.is_empty());
             assert_eq!(h.state().cleared, 1);
