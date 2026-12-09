@@ -56,16 +56,20 @@
 
 ### 1.1030 UnifyZip Unicode版の本体・無圧縮で作られた ZIP の末尾 NUL 付きファイル名を読めるようにする — 5ch 新スレ >>65 (2026-12-09)
 
-- 状態: **対応方針決定・未実装、v5.17.0 に入れる (利用者決定 2026-12-09「1030を5.17.0にいれ」)**。利用者が「ツール側の不具合を説明し、mIV 側に互換処理を追加する」と返信済み (2026-12-09)。報告者への追加確認待ちにはしない。
+- 状態: **実装済み・独立レビュー ACCEPT (ブランチ claude/unifyzip-nul-1030、master 未取り込み)**。v5.17.0 に入れる (利用者決定 2026-12-09「1030を5.17.0にいれ」)。利用者が「ツール側の不具合を説明し、mIV 側に互換処理を追加する」と返信済み (2026-12-09)。報告者への追加確認待ちにはしない。
+- 実装: 共通デコーダで末尾 NUL のみ除去し、列挙・先頭画像・階層/入れ子 ZIP・読み戻し/復号名 index・Remote・auto cover の名前とディレクトリ判定を統一。
+  ZIP 入力の変換器 (事前集計/進捗/出力検証を含む)・legacy 非表示判定・MCP 項目情報・表紙評価ツールも共通解釈に揃え、NUL 除去だけの legacy rename は抑止。
+  テスト内生成 ZIP の回帰を追加 (13 件)。関連 filter の nextest 549 件が成功 (2026-12-09、共有ランナー経由。zip_loader・zip_tree・archive_converter・archive_visibility・item_info・表紙評価・remote_ipc::container・ページ構成編集)。実画面・報告者の書庫での確認は未実施。
+- 独立レビュー (GPT-6.1 Sol / xhigh、2026-12-09): 1 回目 REJECT (P2: `open_archive` のバッチハンドルがキャッシュキーを持たず、末尾 NUL・CP932 名で Remote の寸法取得とページ構成編集がページごとに全走査して O(N²))。ハンドルに目次 slot の `ArchiveCacheKey` を持たせ、既存の復号名 index を共有して解消 (Codex P2 対応)。2 回目 ACCEPT (追加指摘なし)。
 - 報告: [新スレ >>65](https://egg.5ch.io/test/read.cgi/software/1796204217/65)。「UnifyZip Unicode版で処理 (7zip.dll を使わない設定) した ZIP が開けない」。調査対象は [公式配布の v2.28a9](https://github.com/tekkui/unifyzip/releases/tag/v2.28a9)。無料で入手でき、ソースも公開されている。「DLL を使わない」は ZIP の作成方法の指定で、元の書庫の展開には 7-zip32.dll を使う。
 - 原因 (ソースと配布版の出力で確認): 本体の無圧縮 ZIP 作成処理 (`Zip.cpp` の `ZipWriter::closeSub`) が、ファイル名の長さに `String::GetUtf8Length()` の値を使う。この関数は `WideCharToMultiByte(CP_UTF8, ..., -1, ...)` の戻り値をそのまま返すため、終端 NUL も数える。その長さでローカルヘッダと中央ディレクトリへ名前を書き、`001.png` が `001.png\0`、ディレクトリも `nested/\0` になる。
 - 規格上の位置付け: [ZIP 仕様書](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) §4.4.1.2 は、文字列の長さを別に記録するため NUL 終端しないと定める。[Windows API の仕様](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-widechartomultibyte) でも `-1` を渡す場合は終端を含む長さが返る。今回の書き出しは UnifyZip 側の不具合と判断し、mIV の ZIP 規格違反の修正ではなく、既存書庫を読めるようにする互換性改善として扱う。
-- mIV 側の経路: `src/zip_loader.rs` の `decode_zip_entry_name` は UTF-8 名をそのまま返し、`normalized_zip_entry_name` も区切り文字の変換だけを行う。`lowercase_ext` が `png\0` を返すため、列挙・先頭画像の取得などで画像対象から外れる。画像データを復号できない問題ではない。
+- 修正前の mIV 側の経路: `src/zip_loader.rs` の `decode_zip_entry_name` は UTF-8 名をそのまま返し、`normalized_zip_entry_name` も区切り文字の変換だけを行っていた。`lowercase_ext` が `png\0` を返すため、列挙・先頭画像の取得などで画像対象から外れていた。画像データを復号できない問題ではない。
 - 非対話の検証 (担当: この 5ch 対応セッション、2026-12-09): 公式の UnifyZip.exe と 7-zip32.dll 9.22.00.02 を隔離フォルダへ置き、英数字名・日本語名・下位フォルダの PNG 計 3 枚を含む使い捨て ZIP を処理した。mIV と同じ `zip = 2.4.2` と同等の拡張子判定で、本体・無圧縮だけ 0/3 枚、本体・Deflate と DLL・無圧縮では 3/3 枚を画像と認識した。各画像は CRC 検査付きで読み出せ、PNG のシグネチャも保持していた。通常版 mIV は起動しておらず、実画面での再現と報告者の書庫での確認は未実施。
 - 再現条件の注意: 配布版で本体を使う設定は `Compress7Zip=0`、DLL は `1` (公式説明書の表は逆。ソースと実際の出力で照合)。本体・無圧縮は `CompressLevel=0`、比較した圧縮ありは `9`。検証時は `PreCheck=0` として処理済み判定を無効にした。実データには適用せずコピーを使う。
 - 実装方針: ZIP の名前を扱う共通の境界で末尾 NUL への互換対応を行い、列挙・サムネイル・階層移動・画像の読み出し・エントリ検索で名前の解釈を揃える。拡張子判定だけの修正では終えない。元の ZIP や画像を書き換える必要はなく、利用者に書庫の作り直しを求めない。
 - 着手時の確認: 末尾 NUL と途中の NUL を区別し、途中の NUL 以降を無条件に切り捨てない。名前を揃えた際の衝突、元エントリへの正しい参照、ディレクトリ判定、既存のページごとのメタ情報のキーへの影響を確認する。通常の ZIP・CP932 名・本体 Deflate・DLL 作成の ZIP が変わらないことも回帰試験に含める。
-- 検証資料 (ローカルの ignored `target/`、未コミット): `target/unifyzip-65/run-stored/test.zip` が再現用、`run-deflate/test.zip` と `run-dll/test.zip` が比較用。`probe-results.txt` に結果、`probe/` に確認用 Rust プログラム、`source/` に v2.28a9 の調査用ソース、各 `run-*/UnifyZip.ini` に実行条件を置いた。mIV の製品コードはまだ変更していない。
+- 原因調査時の検証資料 (調査 worktree の ignored `target/`、未コミット): `target/unifyzip-65/run-stored/test.zip` が再現用、`run-deflate/test.zip` と `run-dll/test.zip` が比較用。`probe-results.txt` に結果、`probe/` に確認用 Rust プログラム、`source/` に v2.28a9 の調査用ソース、各 `run-*/UnifyZip.ini` に実行条件を置いた。この調査時点では mIV の製品コードは変更していなかった。
 
 ### 1.1028 AI タグの保存形式を 1 ファイル 1 行の番号の列に変え、タグビューの最初の検索の待ちと tags.db の大きさを減らす — v5.17.0 (2026-12-08)
 

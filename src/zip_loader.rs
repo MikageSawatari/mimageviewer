@@ -470,8 +470,8 @@ type DiskZipArchive = zip::ZipArchive<PositionedFileReader>;
 /// Request reader and the identity of its selected directory slot are one acquisition.
 /// Nested bytes and decoded-name indices must use this key, without another path stat.
 /// This does not make the directory cache's existing stat/file-open interval atomic.
-struct OpenedArchive {
-    archive: DiskZipArchive,
+pub struct OpenedArchive {
+    pub(crate) archive: DiskZipArchive,
     key: ArchiveCacheKey,
 }
 
@@ -986,24 +986,52 @@ fn has_japanese_or_fullwidth_chars(s: &str) -> bool {
 /// archive_converter の変換出力)。経路ごとに生 `entry.name()` を使うと、
 /// 直接閲覧と変換キャッシュでエントリ名がずれて per-page キーが割れる。
 pub(crate) fn decode_zip_entry_name(raw: &[u8], fallback_name: &str) -> String {
-    if let Ok(s) = std::str::from_utf8(raw) {
-        return s.to_string();
-    }
-
-    let (decoded, _, had_errors) = encoding_rs::SHIFT_JIS.decode(raw);
-    if !had_errors && has_japanese_or_fullwidth_chars(&decoded) {
-        return decoded.into_owned();
-    }
-
-    fallback_name.to_string()
+    #[cfg(test)]
+    ZIP_NAME_DECODE_COUNT.with(|count| count.set(count.get() + 1));
+    let mut decoded = if let Ok(s) = std::str::from_utf8(raw) {
+        s.to_owned()
+    } else {
+        let (decoded, _, had_errors) = encoding_rs::SHIFT_JIS.decode(raw);
+        if !had_errors && has_japanese_or_fullwidth_chars(&decoded) {
+            decoded.into_owned()
+        } else {
+            fallback_name.to_owned()
+        }
+    };
+    // Length-delimited names may contain terminators. Preserve embedded NULs;
+    // only the trailing run is outside the interpreted ZIP name.
+    decoded.truncate(zip_name_without_terminators(&decoded).len());
+    decoded
 }
 
 pub(crate) fn zip_entry_name(entry: &zip::read::ZipFile<'_>) -> String {
     decode_zip_entry_name(entry.name_raw(), entry.name())
 }
 
-fn normalized_zip_entry_name(entry: &zip::read::ZipFile<'_>) -> String {
+pub(crate) fn normalized_zip_entry_name(entry: &zip::read::ZipFile<'_>) -> String {
     zip_entry_name(entry).replace('\\', "/")
+}
+
+/// Interpret file/directory status after ZIP name decoding. Empty (including
+/// all-NUL) names are invalid; both supported separators mark directories.
+pub(crate) fn zip_name_is_file(name: &str) -> bool {
+    !name.is_empty() && !name.ends_with('/') && !name.ends_with('\\')
+}
+
+/// Preserve zip crate's normal-file restriction while interpreting the name
+/// through our decoder rather than its raw final character.
+pub(crate) fn zip_entry_is_file(entry: &zip::read::ZipFile<'_>, name: &str) -> bool {
+    zip_name_is_file(name) && !entry.is_symlink()
+}
+
+/// Old per-page spellings differ only by CP932 decoding, never NUL trimming:
+/// trailing-NUL entries were never images, so there are no old keys to migrate.
+pub(crate) fn legacy_zip_entry_name(entry: &zip::read::ZipFile<'_>) -> String {
+    zip_name_without_terminators(entry.name()).replace('\\', "/")
+}
+
+fn zip_name_without_terminators(name: &str) -> &str {
+    name.trim_end_matches('\0')
 }
 
 /// エントリ名から拡張子を小文字で取り出す。
@@ -1606,10 +1634,10 @@ fn remote_metadata_indices<R: Read + Seek>(
         let Ok(entry) = archive.by_index_raw(index) else {
             continue;
         };
-        if !entry.is_file() || !remote_readable_zip_metadata(&entry) {
+        let name = normalized_zip_entry_name(&entry);
+        if !zip_entry_is_file(&entry, &name) || !remote_readable_zip_metadata(&entry) {
             continue;
         }
-        let name = normalized_zip_entry_name(&entry);
         if should_ignore(&name) {
             continue;
         }
@@ -1943,9 +1971,10 @@ pub fn resolve_remote_image_candidate(
             let entry = archive
                 .by_index_raw(index)
                 .map_err(|error| zip_error_to_io(error, Some(cancel)))?;
-            if entry.is_file() && remote_readable_zip_metadata(&entry) {
+            let name = normalized_zip_entry_name(&entry);
+            if zip_entry_is_file(&entry, &name) && remote_readable_zip_metadata(&entry) {
                 return Ok(RemoteImageCandidate {
-                    entry_name: normalized_zip_entry_name(&entry),
+                    entry_name: name,
                     cursor: RemoteArchiveCandidateCursor::Zip(vec![index]),
                 });
             }
@@ -2002,7 +2031,7 @@ pub(crate) fn resolve_direct_raw_prefetch_candidate(
         .map_err(|error| zip_error_to_io(error, Some(cancel)))?;
     let name = normalized_zip_entry_name(&entry);
     let size = entry.size();
-    if !entry.is_file()
+    if !zip_entry_is_file(&entry, &name)
         || !remote_readable_zip_metadata(&entry)
         || !crate::raw_format::is_raw_path(Path::new(&name))
         || size > 256 * 1024 * 1024
@@ -2096,13 +2125,14 @@ fn resolve_remote_nested_candidate<R: Read + Seek>(
     let entry = archive
         .by_index_raw(index)
         .map_err(|error| zip_error_to_io(error, Some(cancel)))?;
-    if !entry.is_file() || !remote_readable_zip_metadata(&entry) {
+    let name = normalized_zip_entry_name(&entry);
+    if !zip_entry_is_file(&entry, &name) || !remote_readable_zip_metadata(&entry) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "ZIP entry is not readable",
         ));
     }
-    let full_name = format!("{prefix}{}", normalized_zip_entry_name(&entry));
+    let full_name = format!("{prefix}{name}");
     indices.push(index);
     drop(entry);
     if parts.len() == 1 {
@@ -2265,10 +2295,10 @@ pub fn prefetch_may_select_raw_without_extraction(
         let Ok(entry) = archive.by_index(index) else {
             continue;
         };
-        if !entry.is_file() {
+        let name = normalized_zip_entry_name(&entry);
+        if !zip_entry_is_file(&entry, &name) {
             continue;
         }
-        let name = normalized_zip_entry_name(&entry);
         if should_ignore(&name) {
             continue;
         }
@@ -2350,10 +2380,10 @@ fn enumerate_recursive_with_limits<R: Read + Seek>(
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
         };
-        if !entry.is_file() {
+        let name = normalized_zip_entry_name(&entry);
+        if !zip_entry_is_file(&entry, &name) {
             continue;
         }
-        let name = normalized_zip_entry_name(&entry);
         if should_ignore(&name) {
             continue;
         }
@@ -2363,7 +2393,7 @@ fn enumerate_recursive_with_limits<R: Read + Seek>(
         let full_name = format!("{prefix}{name}");
         // v1.3.x までの entry_name (zip crate の CP437 デコード)。CP932 名 ZIP では
         // 新デコード名と異なり、その差分がリリース済み per-page キーの移行対象になる。
-        let legacy_name = entry.name().replace('\\', "/");
+        let legacy_name = legacy_zip_entry_name(&entry);
         let legacy_full = format!("{legacy_prefix}{legacy_name}");
         if is_image_ext(&ext) {
             if legacy_full != full_name {
@@ -2603,10 +2633,10 @@ fn first_image_recursive<R: Read + Seek>(
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
         };
-        if !entry.is_file() {
+        let name = normalized_zip_entry_name(&entry);
+        if !zip_entry_is_file(&entry, &name) {
             continue;
         }
-        let name = normalized_zip_entry_name(&entry);
         if should_ignore(&name) {
             continue;
         }
@@ -2748,10 +2778,10 @@ fn read_first_image_recursive<R: Read + Seek>(
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
         };
-        if !entry.is_file() {
+        let name = normalized_zip_entry_name(&entry);
+        if !zip_entry_is_file(&entry, &name) {
             continue;
         }
-        let name = normalized_zip_entry_name(&entry);
         if should_ignore(&name) {
             continue;
         }
@@ -3090,10 +3120,10 @@ pub(crate) fn read_cover_auto_page_samples(
                 SampleRead::Read(_) => unreachable!("an error cannot contain sample bytes"),
             },
         };
-        if entry.is_dir() {
+        let name = normalized_zip_entry_name(&entry);
+        if !zip_name_is_file(&name) {
             continue;
         }
-        let name = normalized_zip_entry_name(&entry);
         names.push((name, entry.size()));
     }
     let selected = select_archive_samples(names, leaf_entry, prefix);
@@ -3380,10 +3410,19 @@ fn decoded_name_index<R: Read + Seek>(
     Err(entry_not_found(entry_name))
 }
 
+#[cfg(test)]
+thread_local! {
+    // Thread-local so unrelated tests cannot contribute to a lookup's work count.
+    static ZIP_NAME_DECODE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DECODED_NAME_INDEX_BUILD_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn build_decoded_name_index_map<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     cancel: Option<&AtomicBool>,
 ) -> std::io::Result<std::collections::HashMap<String, usize>> {
+    #[cfg(test)]
+    DECODED_NAME_INDEX_BUILD_COUNT.with(|count| count.set(count.get() + 1));
     let mut map = std::collections::HashMap::with_capacity(archive.len());
     for i in 0..archive.len() {
         if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
@@ -3424,7 +3463,7 @@ fn entry_not_found(entry_name: &str) -> std::io::Error {
 /// このハンドルは**外側 ZIP のみ**を保持する。ネストパスを読む場合は
 /// `read_entry_bytes` を使い、関数側でネスト境界を解釈させること。
 pub enum ZipArchiveHandle {
-    Zip(DiskZipArchive),
+    Zip(OpenedArchive),
     Rar(PathBuf),
 }
 
@@ -3436,7 +3475,7 @@ pub fn open_archive(zip_path: &Path) -> std::io::Result<ZipArchiveHandle> {
         return Ok(ZipArchiveHandle::Rar(zip_path.to_path_buf()));
     }
     ARCHIVE_DIRECTORY_CACHE
-        .open_archive(zip_path, None)
+        .open_archive_with_key(zip_path, None)
         .map(ZipArchiveHandle::Zip)
 }
 
@@ -3447,9 +3486,15 @@ pub fn read_entry_from_archive(
     entry_name: &str,
 ) -> std::io::Result<Vec<u8>> {
     match archive {
-        ZipArchiveHandle::Zip(archive) => {
-            // ZIP バッチハンドルはパスを保持しないため index キャッシュなし。
-            read_by_name(archive, entry_name, None, None)
+        ZipArchiveHandle::Zip(opened) => {
+            // Keep the directory slot's identity across the entire batch. CP932
+            // and trailing-NUL names miss the crate's raw-name fast path.
+            read_by_name(
+                &mut opened.archive,
+                entry_name,
+                Some(opened.key.clone()),
+                None,
+            )
         }
         ZipArchiveHandle::Rar(path) => crate::rar_loader::read_entry_bytes(path, entry_name),
     }
@@ -3470,9 +3515,13 @@ pub fn read_entry_prefix_from_archive(
 ) -> std::io::Result<Vec<u8>> {
     match archive {
         // 名前解決は `read_entry_from_archive` と同じ段を通す。
-        ZipArchiveHandle::Zip(archive) => {
-            read_prefix_by_name(archive, entry_name, None, limit, None)
-        }
+        ZipArchiveHandle::Zip(opened) => read_prefix_by_name(
+            &mut opened.archive,
+            entry_name,
+            Some(opened.key.clone()),
+            limit,
+            None,
+        ),
         // RAR は部分読みの経路を持たない。全体を読んで先頭だけ使う。
         ZipArchiveHandle::Rar(path) => crate::rar_loader::read_entry_bytes(path, entry_name),
     }
@@ -3494,6 +3543,14 @@ pub fn entry_basename(entry_name: &str) -> &str {
         None => entry_name,
     }
 }
+
+#[cfg(test)]
+#[path = "zip_loader/test_support.rs"]
+pub(crate) mod test_support;
+
+#[cfg(test)]
+#[path = "zip_loader/nul_name_tests.rs"]
+mod nul_name_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3767,8 +3824,8 @@ mod tests {
         // 列挙側が返す名前 (= 復号後) で引く。生名とは別物。
         let mut archive = open_archive(&zip_path).unwrap();
         let listed = match &mut archive {
-            ZipArchiveHandle::Zip(archive) => {
-                normalized_zip_entry_name(&archive.by_index(0).unwrap())
+            ZipArchiveHandle::Zip(opened) => {
+                normalized_zip_entry_name(&opened.archive.by_index(0).unwrap())
             }
             ZipArchiveHandle::Rar(_) => unreachable!(),
         };
@@ -5045,82 +5102,12 @@ mod tests {
         assert_eq!(cache.parse_count(), 1);
     }
 
-    fn crc32(data: &[u8]) -> u32 {
-        let mut crc = 0xffff_ffff_u32;
-        for &byte in data {
-            crc ^= byte as u32;
-            for _ in 0..8 {
-                if crc & 1 == 1 {
-                    crc = (crc >> 1) ^ 0xedb8_8320;
-                } else {
-                    crc >>= 1;
-                }
-            }
-        }
-        !crc
-    }
-
-    fn push_u16(out: &mut Vec<u8>, value: u16) {
-        out.extend_from_slice(&value.to_le_bytes());
-    }
-
-    fn push_u32(out: &mut Vec<u8>, value: u32) {
-        out.extend_from_slice(&value.to_le_bytes());
-    }
-
-    /// UTF-8 flag を立てず、任意の raw filename bytes を持つ STORE ZIP を作る。
     fn write_raw_name_store_zip(path: &Path, raw_name: &[u8], data: &[u8]) {
-        let crc = crc32(data);
-        let size = data.len() as u32;
-        let name_len = raw_name.len() as u16;
-        let mut out = Vec::new();
-
-        let local_offset = out.len() as u32;
-        push_u32(&mut out, 0x0403_4b50);
-        push_u16(&mut out, 20); // version needed
-        push_u16(&mut out, 0); // general purpose bit flag: no UTF-8 flag
-        push_u16(&mut out, 0); // stored
-        push_u16(&mut out, 0); // mod time
-        push_u16(&mut out, 0); // mod date
-        push_u32(&mut out, crc);
-        push_u32(&mut out, size);
-        push_u32(&mut out, size);
-        push_u16(&mut out, name_len);
-        push_u16(&mut out, 0); // extra len
-        out.extend_from_slice(raw_name);
-        out.extend_from_slice(data);
-
-        let central_offset = out.len() as u32;
-        push_u32(&mut out, 0x0201_4b50);
-        push_u16(&mut out, 20); // version made by
-        push_u16(&mut out, 20); // version needed
-        push_u16(&mut out, 0);
-        push_u16(&mut out, 0);
-        push_u16(&mut out, 0);
-        push_u16(&mut out, 0);
-        push_u32(&mut out, crc);
-        push_u32(&mut out, size);
-        push_u32(&mut out, size);
-        push_u16(&mut out, name_len);
-        push_u16(&mut out, 0); // extra len
-        push_u16(&mut out, 0); // comment len
-        push_u16(&mut out, 0); // disk start
-        push_u16(&mut out, 0); // internal attrs
-        push_u32(&mut out, 0); // external attrs
-        push_u32(&mut out, local_offset);
-        out.extend_from_slice(raw_name);
-        let central_size = out.len() as u32 - central_offset;
-
-        push_u32(&mut out, 0x0605_4b50);
-        push_u16(&mut out, 0);
-        push_u16(&mut out, 0);
-        push_u16(&mut out, 1);
-        push_u16(&mut out, 1);
-        push_u32(&mut out, central_size);
-        push_u32(&mut out, central_offset);
-        push_u16(&mut out, 0);
-
-        std::fs::write(path, out).unwrap();
+        std::fs::write(
+            path,
+            test_support::raw_store_zip(&[(raw_name, data)], false),
+        )
+        .unwrap();
     }
 
     #[test]

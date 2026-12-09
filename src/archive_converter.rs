@@ -521,10 +521,10 @@ fn scan_summary_zip(path: &Path, cancel: &AtomicBool) -> Result<ArchiveImageSumm
         let Ok(entry) = archive.by_index_raw(i) else {
             continue;
         };
-        if !entry.is_file() {
+        let name = crate::zip_loader::normalized_zip_entry_name(&entry);
+        if !crate::zip_loader::zip_entry_is_file(&entry, &name) {
             continue;
         }
-        let name = entry.name().replace('\\', "/");
         if should_ignore_entry(&name) {
             continue;
         }
@@ -716,11 +716,11 @@ fn verify_output_zip(
                 )));
             }
         };
-        if !entry.is_file() || !is_image_entry(entry.name()) {
+        let name = crate::zip_loader::normalized_zip_entry_name(&entry);
+        if !crate::zip_loader::zip_entry_is_file(&entry, &name) || !is_image_entry(&name) {
             continue;
         }
         image_count = image_count.saturating_add(1);
-        let name = entry.name().to_string();
         if let Err(e) = std::io::copy(&mut entry, &mut std::io::sink()) {
             return Err(output_verification_error(format!(
                 "{name} を最後まで読み取れません: {e}"
@@ -1132,13 +1132,20 @@ fn expand_zip<R: Read + Seek>(
     depth: u32,
 ) -> Result<(), ConvertError> {
     // 進捗分母: この階層の直下画像数 (central directory のみで安価)。
-    let expected = archive
-        .file_names()
-        .filter(|raw| {
-            let name = raw.replace('\\', "/");
-            !name.ends_with('/') && !should_ignore_entry(&name) && is_image_entry(&name)
-        })
-        .count() as u32;
+    let mut expected = 0u32;
+    for index in 0..archive.len() {
+        ctx.check_cancel()?;
+        let Ok(entry) = archive.by_index_raw(index) else {
+            continue;
+        };
+        let name = crate::zip_loader::normalized_zip_entry_name(&entry);
+        if crate::zip_loader::zip_entry_is_file(&entry, &name)
+            && !should_ignore_entry(&name)
+            && is_image_entry(&name)
+        {
+            expected += 1;
+        }
+    }
     ctx.add_expected(expected);
 
     for i in 0..archive.len() {
@@ -1153,15 +1160,14 @@ fn expand_zip<R: Read + Seek>(
             }
             Err(_) => continue,
         };
-        if !entry.is_file() {
-            continue;
-        }
         // CP932 名は zip_loader と同じデコーダで解釈する。生 entry.name() (CP437
         // mojibake) のまま出力 ZIP に書くと、直接閲覧 (zip_loader 経由) と変換
         // キャッシュでエントリ名が割れ、キャッシュに mojibake 名が永続化する。
         let raw_name = crate::zip_loader::zip_entry_name(&entry);
         let normalized = raw_name.replace('\\', "/");
-        if should_ignore_entry(&normalized) {
+        if !crate::zip_loader::zip_entry_is_file(&entry, &normalized)
+            || should_ignore_entry(&normalized)
+        {
             continue;
         }
         let Some(name) = normalize_entry_name(&raw_name) else {
@@ -1586,6 +1592,81 @@ fn expand_lzh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trailing_nul_zip_summary_conversion_progress_and_verification_share_names() {
+        use crate::zip_loader::test_support::{png, raw_store_zip};
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("nul.zip");
+        let dst = dir.path().join("converted.zip");
+        let image = png(7, 5);
+        let inner = raw_store_zip(&[(b"page.png\0", &image)], true);
+        let bytes = raw_store_zip(
+            &[
+                (b"nested/\0", b""),
+                ("nested/表紙.png\0".as_bytes(), &image),
+                (b"inner.zip\0", &inner),
+            ],
+            true,
+        );
+        std::fs::write(&src, &bytes).unwrap();
+        let summary = scan_summary(&src, ArchiveFormat::Zip).unwrap();
+        assert_eq!(summary.image_count, 1);
+        assert_eq!(summary.nested_archive_count, 1);
+        let cancel = AtomicBool::new(false);
+        // The output verifier also accepts length-delimited input spellings.
+        verify_output_zip(&src, 1, &cancel).unwrap();
+        let progress = std::cell::RefCell::new(Vec::new());
+        let record = |value| progress.borrow_mut().push(value);
+        let converted = convert_to_zip_with_password(
+            &src,
+            &dst,
+            ArchiveFormat::Zip,
+            None,
+            &cancel,
+            Some(&record),
+            ConvertOptions {
+                verify: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(converted.image_count, 2);
+        let progress = progress.borrow();
+        let last = progress.last().unwrap();
+        assert_eq!(last.files_done, 2);
+        assert_eq!(last.files_total, 2);
+        let mut output = crate::zip_loader::open_archive(&dst).unwrap();
+        for name in ["nested/表紙.png", "inner.zip/page.png"] {
+            assert_eq!(
+                crate::zip_loader::read_entry_from_archive(&mut output, name).unwrap(),
+                image
+            );
+        }
+        verify_output_zip(&dst, 2, &cancel).unwrap();
+        assert_eq!(std::fs::read(&src).unwrap(), bytes);
+
+        let (cp932_name, _, errors) = encoding_rs::SHIFT_JIS.encode("表紙/日本.png\0");
+        assert!(!errors);
+        let cp932_src = dir.path().join("cp932-nul.zip");
+        let cp932_dst = dir.path().join("cp932-converted.zip");
+        std::fs::write(
+            &cp932_src,
+            raw_store_zip(&[(cp932_name.as_ref(), &image)], false),
+        )
+        .unwrap();
+        assert_eq!(
+            scan_summary(&cp932_src, ArchiveFormat::Zip)
+                .unwrap()
+                .image_count,
+            1
+        );
+        verify_output_zip(&cp932_src, 1, &cancel).unwrap();
+        convert_to_zip(&cp932_src, &cp932_dst, ArchiveFormat::Zip, &cancel, None).unwrap();
+        let entries = crate::zip_loader::enumerate_image_entries_detailed(&cp932_dst).unwrap();
+        assert_eq!(entries.entries[0].entry_name, "表紙/日本.png");
+        assert!(entries.legacy_renames.is_empty());
+    }
 
     #[test]
     fn cancelled_summary_scan_short_circuits_every_supported_format() {

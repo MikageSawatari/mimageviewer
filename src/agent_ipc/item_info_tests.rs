@@ -2,6 +2,61 @@ use super::*;
 use std::io::Write;
 
 #[test]
+fn trailing_nul_zip_item_and_directory_identities_have_no_nul_legacy_alias() {
+    use crate::zip_loader::test_support::raw_store_zip;
+    let image = png(&[]);
+    let inner = raw_store_zip(&[(b"page.png\0", &image)], true);
+    let bytes = raw_store_zip(
+        &[
+            (b"nested/\0", b""),
+            ("nested/表紙.png\0".as_bytes(), &image),
+            (b"inner.zip\0", &inner),
+        ],
+        true,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nul.zip");
+    std::fs::write(&path, &bytes).unwrap();
+    let cancel = AtomicBool::new(false);
+    for name in ["nested/表紙.png", "inner.zip/page.png"] {
+        let result = read_zip(&path, name, &cancel).unwrap();
+        assert_eq!(result.name, name);
+        assert_eq!(result.legacy_name, name);
+        assert_eq!(result.bytes.unwrap(), image);
+        let identity = read_zip_identity(&path, name, &cancel).unwrap();
+        assert_eq!(identity.name, name);
+        assert_eq!(identity.legacy_name, name);
+        assert!(identity.bytes.is_none());
+    }
+    for prefix in ["nested/", "inner.zip/"] {
+        let identity = read_zip_directory_identity(&path, prefix, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(identity.name, prefix);
+        assert_eq!(identity.legacy_name, prefix);
+    }
+    let error = read_zip(&path, "nested/", &cancel).err().unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+
+    // CP932 directory boundaries (including the 0x5c trail byte in 表) keep
+    // their legacy encoding alias, without gaining a NUL alias.
+    let (encoded, _, errors) = encoding_rs::SHIFT_JIS.encode("表紙/日本.png\0");
+    assert!(!errors);
+    let cp932 = raw_store_zip(&[(encoded.as_ref(), &image)], false);
+    let mut archive = zip::ZipArchive::new(Cursor::new(&cp932)).unwrap();
+    let entry = archive.by_index_raw(0).unwrap();
+    let identity = zip_directory_entry_identity(&entry, "表紙/").unwrap();
+    assert_eq!(identity.name, "表紙/");
+    assert_ne!(identity.name, identity.legacy_name);
+    assert!(!identity.legacy_name.contains('\0'));
+    drop(entry);
+    let result = read_zip_member(archive, "表紙/日本.png", &cancel).unwrap();
+    assert_eq!(result.name, "表紙/日本.png");
+    assert_ne!(result.legacy_name, result.name);
+    assert!(!result.legacy_name.contains('\0'));
+}
+
+#[test]
 fn description_budget_shrinks_generation_sidecar_post_media_then_caption() {
     let f = super::super::tests::Fixture::new();
     let mut output = read(
