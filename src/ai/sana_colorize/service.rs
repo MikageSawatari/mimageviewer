@@ -552,6 +552,13 @@ struct State {
     failed: HashMap<AiColorizeKey, String>,
     loading_sessions: bool,
     export_leases: usize,
+    // Only the worker writes the loaded-session descriptor and its idle clock.
+    // Sharing the descriptor under the queue lock lets activity ignore unloaded
+    // sessions without waking a worker that has no retention deadline.
+    loaded_sessions: Option<LoadedSessions>,
+    display_activity_at: Option<Instant>,
+    #[cfg(test)]
+    display_activity_calls: usize,
     shutdown: bool,
     worker_exited: bool,
     #[cfg(test)]
@@ -671,6 +678,10 @@ impl SanaColorizeService {
                 failed: HashMap::new(),
                 loading_sessions: false,
                 export_leases: 0,
+                loaded_sessions: None,
+                display_activity_at: None,
+                #[cfg(test)]
+                display_activity_calls: 0,
                 shutdown: false,
                 worker_exited: false,
                 #[cfg(test)]
@@ -699,6 +710,37 @@ impl SanaColorizeService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .revision
+    }
+
+    /// A completed display unit changed while AI colorization was enabled.
+    /// This is an activity message, never a request to load or infer. Its event
+    /// time is consumed by the worker, the sole writer of the retention clock.
+    pub(crate) fn note_display_activity(&self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(test)]
+        {
+            state.display_activity_calls += 1;
+        }
+        if state.shutdown
+            || !matches!(&state.admission, Admission::Accepting(_))
+            || state.loaded_sessions.is_none()
+        {
+            return;
+        }
+        state.display_activity_at = Some(Instant::now());
+        // Inference will consume the message on its way back, and an export
+        // lease already prevents expiry. Only a possible deadline wait needs
+        // waking. The queue lock makes publishing and Condvar::wait atomic.
+        let wake = state.active.is_none() && state.queued.is_empty() && state.export_leases == 0;
+        drop(state);
+        if wake {
+            self.shared.changed.notify_one();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn display_activity_calls_for_test(&self) -> usize {
+        self.shared.state.lock().unwrap().display_activity_calls
     }
 
     pub(crate) fn is_loading_sessions(&self) -> bool {
@@ -1214,6 +1256,8 @@ impl Drop for WorkerExitGuard {
         let (slots, (revision, cancelled)) = {
             let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
             state.loading_sessions = false;
+            state.loaded_sessions = None;
+            state.display_activity_at = None;
             state.shutdown = true; // A stopped worker is never restarted or reopened.
             let (mut slots, _, stamp) = transition(&mut state, admission.clone());
             if let Some(active) = state.active.take() {
@@ -1411,15 +1455,20 @@ struct LoadedSessions {
 }
 
 fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Duration) {
-    // This is the identity of the runner's current sessions, not a separate
-    // desired path. The desired pack is owned solely by Accepting admission.
-    let mut loaded: Option<LoadedSessions> = None;
+    // The runner and its retention clock are worker-owned. The descriptor is
+    // under the queue lock so display activity cannot race a release decision.
     let mut idle = crate::perf::is_enabled().then(super::telemetry::WorkerIdle::default);
     loop {
         let (request, model_dir, priority, queued_counts) = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if loaded.as_ref().is_some_and(|sessions| {
+                if let Some(at) = state.display_activity_at.take()
+                    && let Some(sessions) = state.loaded_sessions.as_mut()
+                {
+                    // A message during inference must not rewind its later end.
+                    sessions.idle_since = sessions.idle_since.max(at);
+                }
+                if state.loaded_sessions.as_ref().is_some_and(|sessions| {
                     state.shutdown
                         || match &state.admission {
                             Admission::Accepting(current) => current != &sessions.model_dir,
@@ -1435,7 +1484,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                             "shutdown"
                         } else if matches!(&state.admission, Admission::Closed(_)) {
                             "closed"
-                        } else if matches!(&state.admission, Admission::Accepting(root) if loaded.as_ref().is_some_and(|sessions| &sessions.model_dir != root))
+                        } else if matches!(&state.admission, Admission::Accepting(root) if state.loaded_sessions.as_ref().is_some_and(|sessions| &sessions.model_dir != root))
                         {
                             "pack_changed"
                         } else {
@@ -1461,9 +1510,9 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                             &[("reason", reason.into())],
                         );
                     }
+                    state.loaded_sessions = None;
                     drop(state);
                     runner.release_sessions();
-                    loaded = None;
                     state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 }
                 if state.shutdown {
@@ -1496,14 +1545,14 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 if queued_before != state.queued.len() {
                     shared.changed.notify_all();
                 }
-                if loaded.is_some() {
+                if state.loaded_sessions.is_some() {
                     if let Some(idle) = &mut idle {
                         idle.begin(Instant::now(), super::telemetry::emit);
                     }
                 }
                 let timeout = (state.export_leases == 0)
                     .then(|| {
-                        loaded.as_ref().map(|sessions| {
+                        state.loaded_sessions.as_ref().map(|sessions| {
                             idle_release.saturating_sub(sessions.idle_since.elapsed())
                         })
                     })
@@ -1512,7 +1561,10 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 if let Some(observer) = &state.wait_observer {
                     let _ = observer.send(WorkerWaitObservation {
                         timeout,
-                        idle_since: loaded.as_ref().map(|sessions| sessions.idle_since),
+                        idle_since: state
+                            .loaded_sessions
+                            .as_ref()
+                            .map(|sessions| sessions.idle_since),
                         revision: state.revision,
                     });
                 }
@@ -1562,7 +1614,11 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
             Ok(Some(result))
         } else {
             cache_event_for(request.key, "miss", request.id, None);
-            if loaded.is_none() {
+            let needs_load = {
+                let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.loaded_sessions.is_none()
+            };
+            if needs_load {
                 diagnostic_stage(JobStage::ModelLoad, false);
                 let load_started = Instant::now();
                 let loading = SessionLoadingGuard::new(&shared);
@@ -1584,7 +1640,11 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 }
                 match load {
                     Ok(()) => {
-                        loaded = Some(LoadedSessions {
+                        shared
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .loaded_sessions = Some(LoadedSessions {
                             model_dir,
                             // Cancellation during setup may prevent a first infer.
                             // Such an abandoned load still gets only one idle grace.
@@ -1609,11 +1669,16 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 diagnostic_stage(JobStage::Inference, true);
                 let started = Instant::now();
                 let result = runner.infer(&request.input, request.tags, &mut check_cancel);
-                loaded
+                let finished_at = Instant::now();
+                shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .loaded_sessions
                     .as_mut()
                     .expect("inference requires loaded sessions")
-                    .idle_since = Instant::now();
-                inference_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    .idle_since = finished_at;
+                inference_ms = finished_at.duration_since(started).as_secs_f64() * 1000.0;
                 result
             }
         };

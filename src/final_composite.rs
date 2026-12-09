@@ -11,6 +11,12 @@ use std::sync::{
 
 use eframe::egui;
 
+#[path = "colorize_statistics.rs"]
+mod colorize_statistics;
+pub(crate) use colorize_statistics::{
+    ColorizeAiState, ColorizeStatistics, should_suggest_tone_conversion,
+};
+
 use crate::ai::sana_colorize::{
     AiColorizeResult,
     input::SanaInput,
@@ -286,6 +292,8 @@ pub(crate) struct FinalCompositeTiming {
     pub(crate) colorize_applicability: ColorizeApplicability,
     /// Compatibility/performance observation of the decision above.
     pub(crate) colorize_applied: bool,
+    /// Colorize-stage pixels only, before Creative LUT and post filters.
+    pub(crate) colorize_stats: Option<ColorizeStatistics>,
     pub(crate) colorize_mode: crate::colorize::ColorizeMode,
     pub(crate) tone_method: crate::colorize::ToneDensityMethod,
     pub(crate) tone_radius: f32,
@@ -343,6 +351,7 @@ pub(crate) fn execute_final_composite(
     timing.colorize_applied = timing.colorize_applicability.applies;
     timing.colorize_check_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
     let stage_started = std::time::Instant::now();
+    let mut lut_applied = false;
     let (colorized, ai_colorize) = if matches!(&plan.ai_colorize, AiColorizeStage::Finish { .. })
         || (timing.colorize_applicability.applies
             && plan.colorize.method == crate::colorize::ColorizeMethod::Ai)
@@ -358,10 +367,19 @@ pub(crate) fn execute_final_composite(
                 Some(image) => Arc::new(image),
                 None => return FinalCompositeResult::Cancelled,
             };
+        lut_applied = true;
         (pixels, AiColorizeOutcome::NotApplicable)
     } else {
-        (sharpened, AiColorizeOutcome::NotApplicable)
+        (Arc::clone(&sharpened), AiColorizeOutcome::NotApplicable)
     };
+    timing.colorize_stats = Some(ColorizeStatistics::measure(
+        &sharpened,
+        &colorized,
+        plan.colorize.method,
+        ColorizeAiState::from(&ai_colorize),
+        lut_applied,
+    ));
+    drop(sharpened);
     timing.colorize_apply_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
     finish_composite_tail(
         colorized,
@@ -547,12 +565,17 @@ mod tests {
             let FinalCompositeResult::Ready {
                 pixels,
                 ai_colorize,
+                timing,
                 ..
             } = execute_final_composite(Arc::clone(&source), plan, &AtomicBool::new(false))
             else {
                 panic!("uncancelled skip");
             };
             assert!(Arc::ptr_eq(&pixels, &source));
+            let stats = timing.colorize_stats.expect("skipped stages are measured");
+            assert_eq!(stats.method, crate::colorize::ColorizeMethod::Ai);
+            assert_eq!(stats.ai_state, ColorizeAiState::from(&ai_colorize));
+            assert!(!stats.lut_applied);
             assert!(matches!(
                 ai_colorize,
                 AiColorizeOutcome::NotApplicable | AiColorizeOutcome::Skipped(_)
@@ -632,6 +655,13 @@ mod tests {
         // Independent oracle keeps composition and both tail stages covered
         // after removing the unused second finishing executor.
         let colorized = crate::ai::sana_colorize::compose::compose(&base, &result, 63);
+        let expected_stats = ColorizeStatistics::measure(
+            &base,
+            &colorized,
+            crate::colorize::ColorizeMethod::Ai,
+            ColorizeAiState::Applied,
+            false,
+        );
         let lut_applied = crate::creative_lut::apply_to_color_image(&colorized, &lut, 0.65);
         let expected = crate::post_filter::apply(&lut_applied, plan.post_filter);
         let actual = execute_final_composite(base, plan, &AtomicBool::new(false));
@@ -646,6 +676,7 @@ mod tests {
         };
         assert!(Arc::ptr_eq(&actual_result, &result));
         assert_eq!(actual.pixels, expected.pixels);
+        assert_eq!(timing.colorize_stats, Some(expected_stats));
         assert!(timing.colorize_applied);
         assert_eq!(
             timing.colorize_mode,
@@ -719,6 +750,169 @@ mod tests {
             execute_final_composite(base, plan, &AtomicBool::new(false)),
             FinalCompositeResult::Cancelled
         ));
+    }
+
+    #[test]
+    fn colorize_statistics_are_computed_with_perf_disabled_and_before_post_filter() {
+        crate::perf::with_enabled_for_test(false, || {
+            assert!(!crate::perf::is_enabled());
+            let source = Arc::new(egui::ColorImage::filled(
+                [3, 2],
+                egui::Color32::from_gray(128),
+            ));
+            let mut params = crate::adjustment::AdjustParams::default();
+            params.post_filter = crate::adjustment::PostFilter::WarmTone;
+            let plan = build_final_composite_plan_without_ai(&params, None);
+            let FinalCompositeResult::Ready { pixels, timing, .. } =
+                execute_final_composite(source, plan, &AtomicBool::new(false))
+            else {
+                panic!("uncancelled worker must complete");
+            };
+            let stats = timing.colorize_stats.expect("perf disabled still measures");
+            assert_eq!(stats.valid_samples, 6);
+            assert_eq!(stats.mean_saturation, Some(0.0));
+            assert_eq!(stats.colored_fraction, Some(0.0));
+            assert_eq!(stats.midtone_fraction, Some(1.0));
+            assert_eq!(stats.ai_state, ColorizeAiState::NotApplicable);
+            assert!(!stats.lut_applied);
+            assert!(pixels.pixels.iter().any(|pixel| pixel.r() != pixel.b()));
+        });
+    }
+
+    #[test]
+    fn colorize_statistics_applied_ai_counts_new_color_on_pure_black() {
+        let base = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::BLACK));
+        let mut plan = ai_colorize_plan();
+        plan.ai_colorize = AiColorizeStage::Finish {
+            result: Arc::new(AiColorizeResult {
+                w: 1,
+                h: 1,
+                rgb: vec![255, 0, 0],
+            }),
+            mix: 100,
+        };
+        let FinalCompositeResult::Ready {
+            pixels,
+            timing,
+            ai_colorize,
+            ..
+        } = execute_final_composite(base, plan, &AtomicBool::new(false))
+        else {
+            panic!("uncancelled black-page finish");
+        };
+        assert!(matches!(ai_colorize, AiColorizeOutcome::Applied(_)));
+        assert!(
+            pixels
+                .pixels
+                .iter()
+                .all(|pixel| pixel.r() > pixel.g() && pixel.r() > pixel.b())
+        );
+        let stats = timing.colorize_stats.expect("black-page color is measured");
+        assert_eq!(stats.valid_samples, 4);
+        assert_eq!(stats.ai_state, ColorizeAiState::Applied);
+        assert_eq!(stats.method, crate::colorize::ColorizeMethod::Ai);
+        assert_eq!(stats.midtone_fraction, Some(0.0));
+        assert_eq!(stats.colored_fraction, Some(1.0));
+        assert!(
+            stats
+                .mean_saturation
+                .is_some_and(|saturation| saturation >= 8.0)
+        );
+        assert!(!stats.lut_applied);
+    }
+
+    #[test]
+    fn colorize_statistics_distinguish_pending_and_failed_ai_without_lut_fallback() {
+        let base = Arc::new(egui::ColorImage::filled(
+            [32, 32],
+            egui::Color32::from_gray(100),
+        ));
+        let (gated, entered, resume) = crate::ai::sana_colorize::service::gated_service_for_test();
+        gated.set_admission(Admission::Accepting("colorize-statistics-fixture".into()));
+        let mut plan = ai_colorize_plan();
+        plan.ai_colorize = AiColorizeStage::Run {
+            input: SanaInputSource::FromEditInWorker,
+            tags: Default::default(),
+            mix: 100,
+            service: Arc::clone(&gated),
+            wait: AiColorizeWait::NonBlocking {
+                priority: Priority::Background.into(),
+                waker: None,
+            },
+        };
+        // Final-effect executors require the caller's pre-tone edit input to
+        // be resolved, just as the real edit worker does before executing.
+        plan.resolve_sana_input_from_edit(&base);
+        assert!(matches!(
+            &plan.ai_colorize,
+            AiColorizeStage::Run {
+                input: SanaInputSource::Ready(_),
+                ..
+            }
+        ));
+        let FinalCompositeResult::Ready {
+            timing,
+            ai_colorize,
+            ..
+        } = execute_final_composite(base.clone(), plan, &AtomicBool::new(false))
+        else {
+            panic!("uncancelled pending result");
+        };
+        let stats = timing.colorize_stats.unwrap();
+        assert_eq!(stats.ai_state, ColorizeAiState::Pending);
+        assert!(!stats.lut_applied);
+        let AiColorizeOutcome::Pending { ticket, .. } = ai_colorize else {
+            panic!("gated inference remains pending");
+        };
+        entered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        resume.send(()).unwrap();
+        assert!(matches!(
+            ticket.wait_blocking(&AtomicBool::new(false)).unwrap(),
+            TicketState::Ready(_)
+        ));
+
+        let (failing, _) =
+            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Waiting);
+        let mut plan = ai_colorize_plan();
+        plan.ai_colorize = AiColorizeStage::Run {
+            input: SanaInputSource::FromEditInWorker,
+            tags: Default::default(),
+            mix: 100,
+            service: failing,
+            // Wait for the fixture runner's failure; a racing nonblocking peek
+            // could legitimately still return Pending instead of Failed.
+            wait: AiColorizeWait::Blocking {
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+        };
+        // Final-effect executors require the caller's pre-tone edit input to
+        // be resolved, just as the real edit worker does before executing.
+        plan.resolve_sana_input_from_edit(&base);
+        assert!(matches!(
+            &plan.ai_colorize,
+            AiColorizeStage::Run {
+                input: SanaInputSource::Ready(_),
+                ..
+            }
+        ));
+        let FinalCompositeResult::Ready {
+            timing,
+            ai_colorize,
+            ..
+        } = execute_final_composite(base, plan, &AtomicBool::new(false))
+        else {
+            panic!("failed inference is a terminal output");
+        };
+        let stats = timing.colorize_stats.unwrap();
+        assert_eq!(stats.ai_state, ColorizeAiState::Failed);
+        assert!(
+            matches!(ai_colorize, AiColorizeOutcome::Failed(reason)
+            if reason == "state-transition fixture does not infer"),
+            "Failed must come from the inference runner, not an unresolved input"
+        );
+        assert!(!stats.lut_applied);
     }
 
     fn params_with_brightness(brightness: f32) -> crate::adjustment::AdjustParams {
@@ -856,6 +1050,13 @@ mod tests {
             )
             .expect("uncancelled colorize"),
         );
+        let expected_stats = ColorizeStatistics::measure(
+            &sharpened,
+            &colorized,
+            crate::colorize::ColorizeMethod::Lut,
+            ColorizeAiState::NotApplicable,
+            true,
+        );
         let lut_applied = Arc::new(crate::creative_lut::apply_to_color_image(
             &colorized, &lut, 0.65,
         ));
@@ -866,6 +1067,7 @@ mod tests {
             panic!("uncancelled executor must complete");
         };
         assert!(timing.colorize_applied);
+        assert_eq!(timing.colorize_stats, Some(expected_stats));
         assert_eq!(pixels.size, expected.size);
         assert_eq!(pixels.pixels, expected.pixels);
     }

@@ -2,7 +2,7 @@
 
 ## AI 着色 (§1.1020)
 
-`ai::sana_colorize` が編集直後の輝度入力の内容アドレス、5 項目のタグ、決定的な Sana v1 サンプラー、輝度と alpha を保つ色差合成を持つ。
+`ai::sana_colorize` が編集直後の輝度入力の内容アドレス、5 項目のタグ、決定的な Sana v1 サンプラー、alpha と規則 1 の輝度を保ち、明部の暗化を最大 64 階調・暗部の明化を最大 16 階調許す色差合成を持つ (段 I)。
 App に一つの `SanaColorizeService` の単一 worker が 5 つの動的寸法 DirectML セッションを専有し、既存の `ModelSessions` の LRU には入れない。
 受付・revision・待ち行列・相乗りを同じ所有者で確定し、終端結果は ticket が保持する。結果の再利用は 64 件のメモリ LRU と
 `cache/ai-colorize/` の可逆 WebP (上限 1 GiB) で行う。既存キャッシュ全削除の I/O worker はこの保存結果も削除する。
@@ -10,7 +10,7 @@ App に一つの `SanaColorizeService` の単一 worker が 5 つの動的寸法
 `sana_colorize_addon` が追加モデルの不変 snapshot と起動時確認・取得後の全 hash 検証・次回起動時の削除を所有する。
 
 `app/sana_colorize` は共有サービスの受付を導出し、context 所有の final entry と既存 pending map で着色の仕上げを進める。
-セッションは worker が最後の推論終了から固定 60 秒、依頼も書き出し lease も無ければ解放し、全画面の開閉には依存しない。
+セッションは worker が最後の推論終了または着色有効・Ready の表示単位の変化から固定 60 秒、依頼も書き出し lease も無ければ解放し、全画面の開閉には依存しない。
 `complete` と着色の終端を分け、遅れたページは他の最終段を済ませた白黒を描き、表示中の仕上げ完了時だけフェードする。
 旧カラー保持・画素出力の終端待ち・代役とパノラマの画素同一性もこの状態を使う。導入画面・補正パネル・設定への接続を持つ。
 `DisplayAdjust` の書き出し・編集コピー・実体化・本への追加は worker で受付の確定と着色を待ち、操作全体の lease がセッションを保持する。

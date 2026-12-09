@@ -71,6 +71,10 @@ fn observe_waits(service: &SanaColorizeService) -> Receiver<WorkerWaitObservatio
 
 impl IdleHarness {
     fn new(idle: Duration) -> Self {
+        Self::with_disk(idle, None)
+    }
+
+    fn with_disk(idle: Duration, disk: Option<AiColorizeDiskCache>) -> Self {
         let (events_tx, events) = mpsc::channel();
         let (finish, finish_rx) = mpsc::channel();
         let releases = Arc::new(AtomicUsize::new(0));
@@ -80,7 +84,7 @@ impl IdleHarness {
                 finish: finish_rx,
                 releases: releases.clone(),
             }),
-            None,
+            disk,
             Arc::new(AtomicUsize::new(0)),
             idle,
         )
@@ -441,4 +445,184 @@ fn ai_colorize_idle_cancelled_session_load_expires_without_first_inference() {
         }
     };
     assert!(released.recv_timeout(GUARD).unwrap().duration_since(since) >= IDLE);
+}
+
+#[test]
+fn ai_colorize_idle_cached_display_changes_extend_deadline_until_reading_stops() {
+    // Use the existing injectable deadline, not a production 60-second wait.
+    let temp = tempfile::tempdir().unwrap();
+    let disk = AiColorizeDiskCache::new(temp.path());
+    let disk_key = key(&input(25));
+    disk.store(
+        disk_key,
+        &AiColorizeResult {
+            w: 32,
+            h: 32,
+            rgb: vec![125; 32 * 32 * 3],
+        },
+    );
+    let h = IdleHarness::with_disk(Duration::from_secs(1), Some(disk));
+    let first = h.begin(21);
+    h.complete(&first, Finish::Success);
+    let initial = h.waiting(true, true).idle_since.unwrap();
+    let mut previous = initial;
+    for value in [21, 25, 21, 25, 21, 25] {
+        h.quiet_for(IDLE * 2);
+        if value == 25 {
+            // Force the real worker disk-hit path, rather than its memory LRU.
+            h.service
+                .shared
+                .state
+                .lock()
+                .unwrap()
+                .memory
+                .retain(|(key, _)| *key != disk_key);
+        }
+        let cached = h.submit(value, None);
+        assert!(matches!(
+            cached.wait_blocking(&AtomicBool::new(false)).unwrap(),
+            TicketState::Ready(_)
+        ));
+        // A display-unit commit, rather than the cache lookup, is the activity.
+        h.service.note_display_activity();
+        let since = loop {
+            let wait = h.waiting(true, true);
+            if wait.idle_since.unwrap() > previous {
+                break wait.idle_since.unwrap();
+            }
+        };
+        assert!(since > previous);
+        previous = since;
+        assert_eq!(h.releases.load(Ordering::SeqCst), 0);
+    }
+    assert!(previous.duration_since(initial) >= h.idle);
+    // No more page operations: the deadline is not refreshed by repaints.
+    h.idle_release(previous);
+    h.waiting(false, false);
+    assert_eq!(h.releases.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn ai_colorize_idle_display_activity_ignores_unloaded_and_stopped_admission() {
+    for admission in [
+        Admission::Suspended(SuspensionReason::Remote),
+        Admission::Closed(ClosedReason::ModeRestricted),
+    ] {
+        let h = IdleHarness::new(SANA_SESSION_IDLE_RELEASE);
+        h.waiting(false, false);
+        h.service.note_display_activity();
+        assert!(
+            h.service
+                .shared
+                .state
+                .lock()
+                .unwrap()
+                .display_activity_at
+                .is_none()
+        );
+        assert!(
+            h.events.try_recv().is_err(),
+            "activity must never load sessions"
+        );
+        let _lease = h.service.export_lease();
+        let first = h.begin(22);
+        h.complete(&first, Finish::Success);
+        let since = h.waiting(false, true).idle_since.unwrap();
+        let closed = matches!(admission, Admission::Closed(_));
+        h.service.set_admission(admission);
+        h.waiting(false, !closed);
+        h.service.note_display_activity();
+        let state = h.service.shared.state.lock().unwrap();
+        assert!(state.display_activity_at.is_none());
+        if let Some(loaded) = &state.loaded_sessions {
+            assert_eq!(loaded.idle_since, since);
+        }
+    }
+}
+
+#[test]
+fn ai_colorize_idle_export_cache_reuse_does_not_refresh_clock() {
+    let h = IdleHarness::new(IDLE);
+    let lease = h.service.export_lease();
+    let first = h.begin(23);
+    h.complete(&first, Finish::Success);
+    let since = h.waiting(false, true).idle_since.unwrap();
+    h.quiet_for(IDLE * 2);
+    // An export may acquire another operation lease and reuse cached output.
+    // Neither action is a display-unit activity message.
+    let other_lease = h.service.export_lease();
+    let cached = h.submit(23, None);
+    assert!(matches!(cached.state(), TicketState::Ready(_)));
+    assert_eq!(h.service.display_activity_calls_for_test(), 0);
+    assert_eq!(
+        h.service
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .loaded_sessions
+            .as_ref()
+            .unwrap()
+            .idle_since,
+        since
+    );
+    drop(other_lease);
+    h.returned_expired_lease(lease);
+    h.idle_release(since);
+}
+
+#[test]
+fn ai_colorize_idle_activity_during_lease_keeps_event_time_until_return() {
+    let h = IdleHarness::new(IDLE);
+    let lease = h.service.export_lease();
+    let first = h.begin(24);
+    h.complete(&first, Finish::Success);
+    let since = h.waiting(false, true).idle_since.unwrap();
+    h.service.note_display_activity();
+    let at = {
+        let state = h.service.shared.state.lock().unwrap();
+        // A Condvar may wake spuriously; consumption still uses the event time.
+        state
+            .display_activity_at
+            .unwrap_or_else(|| state.loaded_sessions.as_ref().unwrap().idle_since)
+    };
+    assert!(at >= since);
+    h.quiet_for(IDLE * 2);
+    assert_eq!(h.releases.load(Ordering::SeqCst), 0);
+    h.returned_expired_lease(lease);
+    // Processing the queued message must not start a fresh minute now.
+    h.idle_release(at);
+    assert_eq!(h.releases.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn ai_colorize_idle_display_message_during_inference_does_not_rewind_completion_clock() {
+    let h = IdleHarness::new(IDLE);
+    let _lease = h.service.export_lease();
+    let ticket = h.begin(26);
+    h.service.note_display_activity();
+    let at = h
+        .service
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .display_activity_at
+        .unwrap();
+    h.quiet_for(IDLE * 2); // The gated inference is still running, without sleeps.
+    h.complete(&ticket, Finish::Success);
+    let since = h.waiting(false, true).idle_since.unwrap();
+    assert!(
+        since > at,
+        "the later inference completion owns the deadline"
+    );
+    assert!(
+        h.service
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .display_activity_at
+            .is_none()
+    );
 }

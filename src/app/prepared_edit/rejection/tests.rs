@@ -68,6 +68,7 @@ fn typed_preflight_reports_the_first_broken_proof_and_bool_uses_the_same_result(
                     PreparedEditReject::NormalizationRequired => input.local = None,
                     PreparedEditReject::FinalBaseChanged => {
                         input.final_input = PreparedFinalInput::Completed {
+                            colorize_stats: None,
                             ai_colorize: Default::default(),
                             pixels: input.source.clone(),
                             basis: input.basis,

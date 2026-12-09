@@ -13040,12 +13040,23 @@ impl App {
                     // scale_branch field. Splitting the name would let a log query written for
                     // one branch report zero for another and read as "nothing was generated" -
                     // which is how the upscale path was found to be dead in the first place.
+                    let mut fields = stats.perf_fields();
+                    fields.extend([
+                        (
+                            "input_texture_id",
+                            format!("{:?}", resource.source_texture_id()).into(),
+                        ),
+                        (
+                            "output_texture_id",
+                            format!("{:?}", prepared.paint_texture_id()).into(),
+                        ),
+                    ]);
                     crate::perf::event(
                         "gpu",
                         "lanczos_regenerate",
                         key.as_deref(),
                         self.input_seq,
-                        &stats.perf_fields(),
+                        &fields,
                     );
                 }
                 crate::gpu_lanczos::LanczosPerfEvent::UpscaleLimitFallback(stats) => {
@@ -13256,10 +13267,15 @@ impl App {
     /// `key` is resolved the same way `trace_fs_texture_choice` resolves it - through the holdover
     /// if this texture is one the holdover owns - so a slot drawing a held page from another
     /// document names that document rather than the one on screen.
-    fn trace_fs_continuous_page_draw(&self, idx: usize, texture: Option<&egui::TextureHandle>) {
+    fn trace_fs_continuous_page_draw(
+        &self,
+        idx: usize,
+        resource: Option<&FullscreenPaintResource>,
+    ) {
         if !crate::perf::is_enabled() {
             return;
         }
+        let texture = resource.map(FullscreenPaintResource::source_texture);
         let held_page = texture.and_then(|texture| {
             self.fs_holdover_tex
                 .as_deref()
@@ -13286,6 +13302,19 @@ impl App {
                     serde_json::Value::from(self.items_generation),
                 ),
                 ("from_holdover", serde_json::Value::from(from_holdover)),
+                (
+                    "source_texture_id",
+                    resource
+                        .map(|r| format!("{:?}", r.source_texture_id()))
+                        .into(),
+                ),
+                (
+                    "paint_texture_id",
+                    resource
+                        .map(|r| format!("{:?}", r.paint_texture_id()))
+                        .into(),
+                ),
+                ("paint_path", resource.map(fs_paint_resource_path).into()),
                 (
                     "texture_id",
                     texture
@@ -20675,10 +20704,27 @@ impl FsPaintGeometrySignature {
     }
 }
 
+fn fs_paint_resource_path(resource: &FullscreenPaintResource) -> &'static str {
+    if matches!(resource, FullscreenPaintResource::Lanczos { .. }) {
+        "lanczos"
+    } else {
+        "direct"
+    }
+}
+
+fn fs_paint_payload_path(payload: &FullscreenPaintPayload) -> &'static str {
+    match payload {
+        FullscreenPaintPayload::NormalResource(resource) => fs_paint_resource_path(resource),
+        FullscreenPaintPayload::PresentationMaterial(_) => "presentation",
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FsPaintPageSignature {
     idx: usize,
     texture_id: egui::TextureId,
+    paint_texture_id: egui::TextureId,
+    paint_path: &'static str,
     geometry: FsPaintGeometrySignature,
 }
 
@@ -20699,7 +20745,11 @@ fn fs_paint_page_changed_from_previous(
                 .pages
                 .iter()
                 .find(|page| page.idx == current.idx && page.texture_id == current.texture_id)
-                .is_none_or(|previous| current.geometry.differs_from(previous.geometry))
+                .is_none_or(|previous| {
+                    current.paint_texture_id != previous.paint_texture_id
+                        || current.paint_path != previous.paint_path
+                        || current.geometry.differs_from(previous.geometry)
+                })
     })
 }
 
@@ -33681,9 +33731,17 @@ impl App {
                     .fullscreen_page_layout
                     .page_by_occurrence(page.occurrence)
                     .map(|displayed| displayed.transform);
+                let payload = &sources
+                    .pages
+                    .iter()
+                    .find(|source| source.occurrence == page.occurrence)
+                    .expect("traced source")
+                    .resource;
                 let signature = FsPaintPageSignature {
                     idx: page.idx(),
                     texture_id: page.texture_id,
+                    paint_texture_id: payload.paint_texture_id(),
+                    paint_path: fs_paint_payload_path(payload),
                     geometry: FsPaintGeometrySignature::from_transform(transform),
                 };
                 (page, signature)
@@ -33705,9 +33763,17 @@ impl App {
                         .fullscreen_page_layout
                         .page_by_occurrence(page.occurrence)
                         .map(|displayed| displayed.transform);
+                    let payload = &sources
+                        .pages
+                        .iter()
+                        .find(|source| source.occurrence == page.occurrence)
+                        .expect("traced source")
+                        .resource;
                     FsPaintPageSignature {
                         idx: page.idx(),
                         texture_id: page.texture_id,
+                        paint_texture_id: payload.paint_texture_id(),
+                        paint_path: fs_paint_payload_path(payload),
                         geometry: FsPaintGeometrySignature::from_transform(transform),
                     }
                 })
@@ -33763,6 +33829,12 @@ impl App {
                     ),
                     ("mode", serde_json::Value::from(decision.perf_label())),
                     ("source", serde_json::Value::from(page.source)),
+                    ("source_texture_id", format!("{:?}", page.texture_id).into()),
+                    (
+                        "paint_texture_id",
+                        format!("{:?}", signature.paint_texture_id).into(),
+                    ),
+                    ("paint_path", signature.paint_path.into()),
                     (
                         "texture_id",
                         serde_json::Value::from(format!("{:?}", page.texture_id)),
@@ -54097,12 +54169,7 @@ impl App {
                     );
                     painter.rect_filled(white_rect, 0.0, egui::Color32::WHITE);
                 }
-                self.trace_fs_continuous_page_draw(
-                    page.idx(),
-                    draw_tex
-                        .as_ref()
-                        .map(crate::gpu_lanczos::FullscreenPaintResource::source_texture),
-                );
+                self.trace_fs_continuous_page_draw(page.idx(), draw_tex.as_ref());
                 if crate::perf::is_enabled()
                     && let Some(handle) = draw_tex.as_ref()
                     && self
@@ -77941,11 +78008,15 @@ mod tests {
                 FsPaintPageSignature {
                     idx: 2,
                     texture_id: texture_a,
+                    paint_texture_id: texture_a,
+                    paint_path: "direct",
                     geometry,
                 },
                 FsPaintPageSignature {
                     idx: 3,
                     texture_id: texture_b,
+                    paint_texture_id: texture_b,
+                    paint_path: "direct",
                     geometry,
                 },
             ],
@@ -77957,6 +78028,8 @@ mod tests {
             FsPaintPageSignature {
                 idx: 3,
                 texture_id: texture_b,
+                paint_texture_id: texture_b,
+                paint_path: "direct",
                 geometry,
             },
         ));
@@ -77966,6 +78039,8 @@ mod tests {
             FsPaintPageSignature {
                 idx: 4,
                 texture_id: texture_a,
+                paint_texture_id: texture_a,
+                paint_path: "direct",
                 geometry,
             },
         ));
@@ -77975,6 +78050,8 @@ mod tests {
             FsPaintPageSignature {
                 idx: 2,
                 texture_id: texture_b,
+                paint_texture_id: texture_b,
+                paint_path: "direct",
                 geometry,
             },
         ));
@@ -77984,6 +78061,8 @@ mod tests {
             FsPaintPageSignature {
                 idx: 2,
                 texture_id: texture_a,
+                paint_texture_id: texture_a,
+                paint_path: "direct",
                 geometry,
             },
         ));
@@ -77993,6 +78072,8 @@ mod tests {
             FsPaintPageSignature {
                 idx: 2,
                 texture_id: texture_a,
+                paint_texture_id: texture_a,
+                paint_path: "direct",
                 geometry: FsPaintGeometrySignature {
                     draw_rect: Some([34.0, 70.0, 194.0, 243.0]),
                     scale_x: Some(0.6127),
@@ -78006,6 +78087,8 @@ mod tests {
             FsPaintPageSignature {
                 idx: 2,
                 texture_id: texture_a,
+                paint_texture_id: texture_a,
+                paint_path: "direct",
                 geometry: FsPaintGeometrySignature {
                     draw_rect: Some([52.1, 69.9, 158.1, 242.9]),
                     scale_x: Some(0.5005),
@@ -110065,3 +110148,70 @@ mod ai_colorize_priority_tests;
 
 #[cfg(test)]
 mod boundary_advance_1023_tests;
+
+#[cfg(test)]
+mod ai_colorize_stage_i_paint_tests {
+    use super::*;
+
+    #[test]
+    fn ai_colorize_paint_signature_tracks_resampled_identity_and_presentation_path() {
+        let original = FsPaintPageSignature {
+            idx: 0,
+            texture_id: egui::TextureId::Managed(7),
+            paint_texture_id: egui::TextureId::User(8),
+            paint_path: "lanczos",
+            geometry: FsPaintGeometrySignature::from_transform(None),
+        };
+        let previous = FsPaintDisplayUnitSignature {
+            items_generation: 3,
+            pages: vec![original],
+        };
+        assert!(!fs_paint_page_changed_from_previous(
+            Some(&previous),
+            3,
+            original
+        ));
+        assert!(fs_paint_page_changed_from_previous(
+            Some(&previous),
+            3,
+            FsPaintPageSignature {
+                paint_texture_id: egui::TextureId::User(9),
+                ..original
+            }
+        ));
+        assert!(fs_paint_page_changed_from_previous(
+            Some(&previous),
+            3,
+            FsPaintPageSignature {
+                paint_path: "presentation",
+                ..original
+            }
+        ));
+        assert_eq!(
+            previous.pages,
+            vec![original],
+            "diagnostic reads do not mutate the previous paint"
+        );
+    }
+
+    #[test]
+    fn ai_colorize_paint_resource_ids_and_paths_are_read_only() {
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture(
+            "ai-colorize-paint-ids",
+            egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let direct = FullscreenPaintResource::direct(texture.clone());
+        assert_eq!(fs_paint_resource_path(&direct), "direct");
+        let payload: FullscreenPaintPayload = direct.clone().into();
+        assert_eq!(fs_paint_payload_path(&payload), "direct");
+        assert_eq!(payload.source_texture_id(), texture.id());
+        assert_eq!(payload.paint_texture_id(), texture.id());
+        let presentation =
+            FullscreenPaintPayload::PresentationMaterial(direct.capture_presentation(&ctx));
+        assert_eq!(fs_paint_payload_path(&presentation), "presentation");
+        assert_eq!(presentation.paint_texture_id(), direct.paint_texture_id());
+        assert_eq!(direct.source_texture_id(), texture.id());
+    }
+}

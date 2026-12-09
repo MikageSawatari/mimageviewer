@@ -12602,6 +12602,7 @@ pub(crate) enum DisplayedFinalAiState {
 
 pub(crate) struct FinalCompositeEntry {
     pub(crate) colorize_applicability: Option<ColorizeApplicability>,
+    pub(crate) colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
     pub(crate) ai_colorize: EntryAiColorize,
     pub(crate) has_transparency: bool,
     pub(crate) ai_colorize_fade: Option<Box<sana_colorize::AiColorizeFade>>,
@@ -12681,6 +12682,7 @@ impl FinalCompositeEntry {
         Self {
             canonical_dims,
             colorize_applicability: None,
+            colorize_stats: None,
             source_size,
             has_transparency: pixels.pixels.iter().any(|pixel| pixel.a() != 255),
             ai_colorize_fade: None,
@@ -97802,6 +97804,7 @@ impl App {
                         key,
                         FinalCompositeEntry {
                             colorize_applicability: Some(timing.colorize_applicability),
+                            colorize_stats: timing.colorize_stats,
                             ai_colorize: ai_colorize.into(),
                             has_transparency: timing.has_transparency,
                             ai_colorize_fade,
@@ -97940,39 +97943,45 @@ impl App {
                             timing.tone_radius,
                             [width, height],
                         );
-                        crate::perf::event(
-                            "fs",
-                            "final_effect_worker",
-                            None,
-                            0,
-                            &[
-                                ("ms", (elapsed_ms + upload_ms).into()),
-                                ("worker_ms", elapsed_ms.into()),
-                                ("upload_ms", upload_ms.into()),
-                                ("clamp_ms", clamp_ms.into()),
-                                ("load_texture_ms", load_texture_ms.into()),
-                                ("adjust_ms", timing.adjust_ms.into()),
-                                ("sharpen_ms", timing.sharpen_ms.into()),
-                                ("colorize_check_ms", timing.colorize_check_ms.into()),
-                                ("colorize_apply_ms", timing.colorize_apply_ms.into()),
-                                ("creative_lut_ms", timing.creative_lut_ms.into()),
-                                ("post_filter_ms", timing.post_filter_ms.into()),
-                                ("colorize_applied", timing.colorize_applied.into()),
-                                ("colorize_mode", colorize_mode.into()),
-                                ("tone_method", tone_method.into()),
-                                ("tone_radius", f64::from(timing.tone_radius).into()),
-                                (
-                                    "effective_tone_radius",
-                                    f64::from(effective_tone_radius).into(),
-                                ),
-                                ("prefetch", pending.origin.is_prefetch().into()),
-                                ("complete", pending.output_complete.into()),
-                                ("w", (width as u64).into()),
-                                ("h", (height as u64).into()),
-                                ("idx", (key.edit_key.idx as u64).into()),
-                                ("worker", true.into()),
-                            ],
-                        );
+                        let mut fields: Vec<(&'static str, serde_json::Value)> = vec![
+                            ("ms", (elapsed_ms + upload_ms).into()),
+                            ("worker_ms", elapsed_ms.into()),
+                            ("upload_ms", upload_ms.into()),
+                            ("clamp_ms", clamp_ms.into()),
+                            ("load_texture_ms", load_texture_ms.into()),
+                            ("adjust_ms", timing.adjust_ms.into()),
+                            ("sharpen_ms", timing.sharpen_ms.into()),
+                            ("colorize_check_ms", timing.colorize_check_ms.into()),
+                            ("colorize_apply_ms", timing.colorize_apply_ms.into()),
+                            ("creative_lut_ms", timing.creative_lut_ms.into()),
+                            ("post_filter_ms", timing.post_filter_ms.into()),
+                            ("colorize_applied", timing.colorize_applied.into()),
+                            ("colorize_mode", colorize_mode.into()),
+                            ("tone_method", tone_method.into()),
+                            ("tone_radius", f64::from(timing.tone_radius).into()),
+                            (
+                                "effective_tone_radius",
+                                f64::from(effective_tone_radius).into(),
+                            ),
+                            ("prefetch", pending.origin.is_prefetch().into()),
+                            ("complete", pending.output_complete.into()),
+                            ("w", (width as u64).into()),
+                            ("h", (height as u64).into()),
+                            ("idx", (key.edit_key.idx as u64).into()),
+                            ("worker", true.into()),
+                        ];
+                        fields.extend([
+                            (
+                                "colorize_context",
+                                format!("{:?}", self.projected_viewer_context_id()).into(),
+                            ),
+                            ("items_generation", self.items_generation.into()),
+                            ("texture_id", format!("{:?}", texture.id()).into()),
+                        ]);
+                        if let Some(stats) = timing.colorize_stats {
+                            fields.extend(stats.perf_fields());
+                        }
+                        crate::perf::event("fs", "final_effect_worker", None, 0, &fields);
                     }
                 }
                 FinalCompositeResult::Cancelled if pending.ai_colorize_finish.is_some() => {}
@@ -98379,6 +98388,7 @@ impl App {
             final_key,
             FinalCompositeEntry {
                 colorize_applicability: None,
+                colorize_stats: None,
                 ai_colorize: Default::default(),
                 has_transparency: false,
                 ai_colorize_fade: None,
@@ -98718,6 +98728,7 @@ impl App {
             final_key,
             FinalCompositeEntry {
                 colorize_applicability: None,
+                colorize_stats: None,
                 ai_colorize: Default::default(),
                 has_transparency: false,
                 ai_colorize_fade: None,
@@ -98846,6 +98857,35 @@ impl App {
     pub(crate) fn ai_colorize_pixels_pending(&self, idx: usize) -> bool {
         self.exact_complete_final_composite_entry(idx)
             .is_some_and(|(_, entry)| !entry.ai_colorize.is_terminal())
+    }
+
+    /// Adopted color measurements for exactly the panel page's current final key.
+    /// No thumbnail, stale rendition, or unadopted worker result is evidence.
+    pub(crate) fn current_colorize_stats(
+        &self,
+        idx: usize,
+    ) -> Option<crate::final_composite::ColorizeStatistics> {
+        let params = self.effective_params(idx);
+        if self.post_filter_bypassed || self.fs_entry_is_animated(idx) {
+            return None;
+        }
+        let edit_key = self.current_edit_result_key(idx);
+        let params_hash = self.final_composite_params_hash(params);
+        for bg in 0..=u8::from(self.fs_transparent_bg_mode == 1) {
+            let key = FinalCompositeKey {
+                edit_key,
+                params_hash,
+                bg,
+            };
+            if let Some(entry) = self.final_composite_cache.get(&key)
+                && entry.complete
+                && self.final_composite_key_for_pixels(edit_key, entry.source_size, params) == key
+                && let Some(stats) = entry.colorize_stats
+            {
+                return Some(stats);
+            }
+        }
+        None
     }
 
     /// Read only the classification belonging to the panel's current page and effect key.
