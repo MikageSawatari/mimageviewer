@@ -1180,3 +1180,192 @@ fn section1032_tag_non_input_execution_consumes_quiet_reservation() {
         assert_eq!(app.tag_view.run, run + 1, "{action}");
     }
 }
+
+#[test]
+fn section1032_tag_child_navigation_discards_quiet_reservation() {
+    let _input = crate::key_input::lock_test_input();
+    let (mut app, ctx) = tag_quiet_fixture();
+    let folder = app
+        .items
+        .iter()
+        .find_map(|item| match item {
+            GridItem::Folder(path) => Some(path.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let page = folder.join("inside.png");
+    image::RgbImage::new(2, 3).save(&page).unwrap();
+    replace_tag_bar_text(&mut app, &ctx, "#ab");
+    assert!(app.tag_view.input_quiet.is_some());
+    let run = app.tag_view.run;
+    assert!(app.start_physical_history_transition(
+        PhysicalHistoryIntent::Navigation {
+            replay: None,
+            auto_fullscreen: false
+        },
+        folder.clone(),
+        StartupListIntent::ExplicitList,
+    ));
+    assert!(
+        app.tag_view.input_quiet.is_none(),
+        "admission must consume the draft reservation"
+    );
+    // Do not adopt the child yet: the expired reservation must not retire its request.
+    tag_bar_frame_after(&mut app, &ctx, vec![], 0.5);
+    assert_eq!(app.tag_view.run, run);
+    app.finish_physical_navigation_for_test();
+    assert!(app.tag_view.active);
+    assert!(!app.items_are_tag_view);
+    assert_eq!(app.current_folder.as_ref(), Some(&folder));
+    assert_eq!(app.items, vec![GridItem::Image(page)]);
+    let items = app.items.clone();
+    tag_bar_frame_after(&mut app, &ctx, vec![], 0.5);
+    assert_eq!(app.tag_view.run, run);
+    assert!(app.tag_view_pending.is_none());
+    assert_eq!(app.items, items);
+    assert_eq!(app.current_folder.as_ref(), Some(&folder));
+}
+
+fn settle_tag_quiet_smart_folder(app: &mut App, ctx: &egui::Context, id: uuid::Uuid) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        app.poll_sidecar_restore(ctx);
+        app.poll_smart_folder(ctx);
+        if app.items_are_smart_folder_view
+            && app.current_smart_folder_id == Some(id)
+            && app.smart_folder_pending.is_none()
+            && app.smart_folder_prepare_pending.is_none()
+            && app.smart_folder_transition.is_none()
+            && !app.sidecar_restore_active()
+        {
+            app.finish_page_identity_preparation_for_test();
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Smart return did not settle"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn section1032_tag_smart_return_discards_quiet_reservation_before_adoption() {
+    let _input = crate::key_input::lock_test_input();
+    for reuse_snapshot in [true, false] {
+        let (mut app, ctx) = tag_quiet_fixture();
+        app.close_tag_view();
+        app.finish_physical_navigation_for_test();
+        let source = app.current_folder.clone().unwrap();
+        let mut definition = crate::settings::SmartFolderDefinition::new("quiet return");
+        definition.rules.push(crate::settings::SmartFolderRule::new(
+            source,
+            true,
+            Default::default(),
+        ));
+        let id = definition.id;
+        app.settings.smart_folders.push(definition);
+        app.open_smart_folder(id, false);
+        settle_tag_quiet_smart_folder(&mut app, &ctx, id);
+        let smart_items = app.items.clone();
+        assert!(!smart_items.is_empty());
+        let smart_location = app.current_folder.clone();
+        app.open_tag_view_for_tag("a");
+        wait_for_tag_result(&mut app);
+        assert!(matches!(
+            app.top_level_grid_view.return_to(),
+            Some(top_level_grid_view::TopLevelGridRestore::SmartFolder(_))
+        ));
+        replace_tag_bar_text(&mut app, &ctx, "#ab");
+        assert!(app.tag_view.input_quiet.is_some());
+        if !reuse_snapshot {
+            // A changed scan rule forces the other return route (root scan),
+            // rather than re-preparing the resident root snapshot.
+            let extra_source = app.tmp.path().join("smart-extra");
+            std::fs::create_dir(&extra_source).unwrap();
+            app.settings
+                .smart_folders
+                .iter_mut()
+                .find(|definition| definition.id == id)
+                .unwrap()
+                .rules
+                .push(crate::settings::SmartFolderRule::new(
+                    extra_source,
+                    true,
+                    Default::default(),
+                ));
+        }
+        let run = app.tag_view.run;
+        app.close_tag_view();
+        assert!(app.tag_view.active, "dismiss must wait for Smart adoption");
+        assert!(app.smart_folder_transition.is_some());
+        assert!(
+            app.tag_view.input_quiet.is_none(),
+            "Smart admission must discard the reservation"
+        );
+        // Hold adoption past the deadline, proving that the pending close wins.
+        tag_bar_frame_after(&mut app, &ctx, vec![], 0.5);
+        assert_eq!(app.tag_view.run, run);
+        assert!(app.smart_folder_transition.is_some());
+        settle_tag_quiet_smart_folder(&mut app, &ctx, id);
+        assert!(!app.tag_view.active);
+        assert_eq!(app.items, smart_items);
+        assert_eq!(app.current_folder, smart_location);
+        tag_bar_frame_after(&mut app, &ctx, vec![], 0.5);
+        assert_eq!(app.tag_view.run, run);
+        assert!(app.tag_view_pending.is_none());
+        assert!(app.items_are_smart_folder_view);
+        assert_eq!(app.current_smart_folder_id, Some(id));
+    }
+}
+
+#[test]
+fn section1032_tag_unfocused_preedit_waits_for_terminal_and_full_quiet_period() {
+    let _input = crate::key_input::lock_test_input();
+    let (mut app, ctx) = tag_quiet_fixture();
+    replace_tag_bar_text(&mut app, &ctx, "");
+    let run = app.tag_view.run;
+    tag_bar_frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "a".into(),
+            active_range_chars: None,
+        })],
+    );
+    assert_eq!(app.tag_view.query, "a");
+    assert!(crate::ime_focus::ime_composition_unfinished(&ctx));
+    tag_bar_frame(&mut app, &ctx, vec![egui::Event::WindowFocused(false)]);
+    assert!(!app.ime_input_active(&ctx));
+    assert!(crate::ime_focus::ime_composition_unfinished(&ctx));
+    for _ in 0..2 {
+        tag_bar_frame_after(&mut app, &ctx, vec![], 0.5);
+        assert_eq!(
+            app.tag_view.run, run,
+            "unfocused preedit must not start a search"
+        );
+        assert!(app.tag_view_pending.is_none());
+        assert!(app.tag_view.input_quiet.is_some());
+        assert_eq!(app.tag_view.query, "a");
+    }
+    tag_bar_frame(
+        &mut app,
+        &ctx,
+        vec![
+            egui::Event::WindowFocused(true),
+            egui::Event::Ime(egui::ImeEvent::Commit("ab".into())),
+        ],
+    );
+    assert!(!crate::ime_focus::ime_composition_unfinished(&ctx));
+    assert_eq!(app.tag_view.query, "ab");
+    assert_eq!(app.tag_view.run, run, "commit must not search immediately");
+    tag_bar_frame_after(&mut app, &ctx, vec![], 0.299);
+    assert_eq!(app.tag_view.run, run);
+    tag_bar_frame_after(&mut app, &ctx, vec![], 0.002);
+    assert_eq!(app.tag_view.run, run + 1);
+    wait_for_tag_result(&mut app);
+    assert_eq!(app.tag_view.last_executed, "ab");
+    assert_eq!(app.tag_view.result_count, 1);
+    tag_bar_frame_after(&mut app, &ctx, vec![], 0.5);
+    assert_eq!(app.tag_view.run, run + 1);
+}

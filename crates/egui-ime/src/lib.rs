@@ -268,6 +268,23 @@ pub fn ime_input_active(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the current viewport has composition awaiting a terminal IME event.
+///
+/// Unlike [`ime_input_active`], this remains true after window focus loss, until
+/// Commit, empty Preedit or Disabled ends the composition. Search-input waits
+/// must not treat unfocused preedit as committed text. This is a read-only
+/// projection; shortcut gates continue to use `ime_input_active`.
+pub fn ime_composition_unfinished(ctx: &egui::Context) -> bool {
+    let viewport_id = ctx.viewport_id();
+    ctx.with_plugin(|plugin: &mut ImeInputPlugin| {
+        plugin
+            .viewports
+            .get(&viewport_id)
+            .is_some_and(|state| *state != ImeFocusState::Inactive)
+    })
+    .unwrap_or(false)
+}
+
 /// Read IME activity for an explicitly selected viewport without consuming its
 /// event queue or changing its composition state.
 ///

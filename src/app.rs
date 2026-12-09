@@ -37794,7 +37794,7 @@ impl App {
             self.tag_view.input_quiet = None;
             return;
         }
-        let composing = self.ime_input_active(ctx);
+        let composing = crate::ime_focus::ime_composition_unfinished(ctx);
         let Some(reservation) = self.tag_view.input_quiet.as_mut() else {
             return;
         };
@@ -39397,6 +39397,9 @@ impl App {
                 }
                 MainListRequestKind::CloseReturn => self.retire_close_returns_for_main_admission(),
                 MainListRequestKind::Tag => {
+                    // An admitted list replacement owns the surface even before
+                    // adoption. A draft must not search over that destination.
+                    self.tag_view.input_quiet = None;
                     self.retire_tag_view_request();
                 }
                 MainListRequestKind::Native(owner) => match owner {

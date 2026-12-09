@@ -359,7 +359,8 @@
   `Waiting { deadline }` / `Composing` の1状態を持ち、変換終了時は文字が変わらなくても300 msを待ち直す。
   捨てる操作は呼出側の `Option` を `None` にする。タグビューは `TagViewState::input_quiet` の1つだけを所有する。
 - UI境界: `render_tag_view_bar` がそのpassの編集を処理してから、件数を描く前に予約をpollする。
-  期限まで毎pass `request_repaint_after(remaining)` を再武装する。IMEは既存のviewport別 `ime_input_active` を読む。
+  期限まで毎pass `request_repaint_after(remaining)` を再武装する。IMEはviewport別 `ime_composition_unfinished` を読み、
+  フォーカス喪失中の終端イベント待ちも未確定として保留する。ショートカット用 `ime_input_active` の意味は変えない。
   Enterは `submit_tag_search_input` (予約focusの `route_pending_search_submit` も同じ)、一覧▼・種類変更は直接実行し、
   `execute_tag_view` がどの入口からも予約を消費する。閉じる・dismiss・非active時には捨てる。
 - 不変条件A: `last_executed` / 種類は従来どおり最後の実行identityとして残し、
@@ -381,5 +382,18 @@
   Esc/×/dismiss、件数、入力外の実行とツールバーtoggleを追加した。実Appの `typing_ctrl_t_ime` と予約focusのEnter試験も更新した。
   合成時刻の試験は300 msを実sleepせず進める。実App harnessは既存の実時計を維持する。
 - 検証: 利用者の指示でcargoによるコンパイル・check・test・clippy、確認用ビルド、製品起動、コミットは行わない。
-  型検査・テスト実行・独立レビュー・実機確認はClaudeCodeの共有実行枠へ引き継ぐ。レビュー結果は未取得。
+  初回実装時点の型検査・テスト実行・独立レビュー・実機確認はClaudeCodeの共有実行枠へ引き継いだ。
   引数なしの `cargo fmt` を1回実行して成功。`python scripts/check_ui_glyphs.py` は違反0、`git diff --check` も成功した。
+- 独立レビュー1回目の指摘2件 (P2) に対応:
+  1. 一覧の置き換えを受け付ける共通境界 `retire_replaced_main_list_requests_with_startup_intent` の
+     `MainListRequestKind::Tag` で入力待ちの予約も捨てる。編集側の `retire_tag_view_request` は要求だけを退役させ、編集で予約し直す。
+     結果から子フォルダへ移動した後に予約が発火して一覧を戻さない。
+     スマートフォルダへの検索終了の復元も、`begin_smart_search_return_navigation` からsnapshot再準備・root再走査の
+     どちらも同じ境界を通るため、復元要求を受け付けた時点で予約を破棄する。`close_tag_view` に重複した破棄は足さない。
+  2. `egui-ime::ime_composition_unfinished(ctx)` を読み取り専用で追加し、タグビューの待ち判定へ接続した。
+     現在viewportの `Composing` と `UnfocusedComposition` はどちらもtrueとし、フォーカスを失っただけでは検索しない。
+     Commit・空preedit・Disabledの終端イベント後から300 ms待つ。共有IME状態、ショートカット用の既存判定は変更しない。
+  回帰として子フォルダ移動、スマートフォルダ復元の2経路、フォーカス喪失中の未確定と確定後の待ちを追加した。
+  egui-imeの単体試験はROOT/子viewport、focusイベント/RawInput、3種類の終端を確認する。
+  元コミット `2ded2a6c9` の関連265件成功はClaudeCodeによる実行結果の利用者報告であり、今回の修正後の検証結果ではない。
+  今回のコンパイル・テスト・修正後レビューは未実施で、共有実行枠へ引き継ぐ。

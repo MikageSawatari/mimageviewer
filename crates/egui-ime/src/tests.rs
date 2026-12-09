@@ -203,6 +203,70 @@ fn current_viewport_ime_update_still_tracks_root_composition() {
 #[test]
 #[allow(
     deprecated,
+    reason = "Disabled is a Windows composition cancellation terminal"
+)]
+fn ime_composition_unfinished_survives_focus_loss_until_terminal() {
+    for viewport in [
+        egui::ViewportId::ROOT,
+        egui::ViewportId::from_hash_of("unfinished-ime"),
+    ] {
+        for event_only in [false, true] {
+            for terminal in [
+                egui::ImeEvent::Commit("確定".into()),
+                egui::ImeEvent::Preedit {
+                    text: String::new(),
+                    active_range_chars: None,
+                },
+                egui::ImeEvent::Disabled,
+            ] {
+                let ctx = test_context();
+                ctx.begin_pass(viewport_raw_input(viewport, vec![]));
+                assert!(!ime_composition_unfinished(&ctx));
+                ctx.end_pass().drop_without_applying_deltas();
+                establish_composition(&ctx, viewport);
+                ctx.begin_pass(viewport_raw_input(viewport, vec![]));
+                assert!(ime_composition_unfinished(&ctx));
+                assert!(ime_input_active(&ctx));
+                ctx.end_pass().drop_without_applying_deltas();
+                let mut input = viewport_raw_input(viewport, vec![]);
+                if event_only {
+                    input.events.push(egui::Event::WindowFocused(false));
+                } else {
+                    input.focused = false;
+                }
+                ctx.begin_pass(input);
+                assert!(
+                    !ime_input_active(&ctx),
+                    "shortcut policy must remain unchanged"
+                );
+                let before = ctx.input(|input| input.events.clone());
+                assert!(ime_composition_unfinished(&ctx));
+                assert!(ime_composition_unfinished(&ctx));
+                assert_eq!(ctx.input(|input| input.events.clone()), before);
+                ctx.end_pass().drop_without_applying_deltas();
+                // Regaining focus alone does not confirm or cancel the preedit.
+                ctx.begin_pass(viewport_raw_input(
+                    viewport,
+                    vec![egui::Event::WindowFocused(true)],
+                ));
+                assert!(!ime_input_active(&ctx));
+                assert!(ime_composition_unfinished(&ctx));
+                ctx.end_pass().drop_without_applying_deltas();
+                ctx.begin_pass(viewport_raw_input(
+                    viewport,
+                    vec![egui::Event::Ime(terminal)],
+                ));
+                assert!(!ime_composition_unfinished(&ctx));
+                assert!(!ime_input_active(&ctx));
+                ctx.end_pass().drop_without_applying_deltas();
+            }
+        }
+    }
+}
+
+#[test]
+#[allow(
+    deprecated,
     reason = "Exercise legacy Enabled/Disabled compatibility notifications retained for Windows cancellation"
 )]
 fn pending_native_events_project_without_mutating_plugin_state() {
