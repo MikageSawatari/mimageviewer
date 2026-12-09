@@ -7,6 +7,10 @@
 //! 変換 (旧形式の複製 → 旧形式の保存 → 変換 → checkpoint → VACUUM → 新形式の保存):
 //!   MIV_1028_SRC=<旧形式 tags.db> MIV_1028_DIR=<作業 dir> MIV_1028_SCORE=f32|u8 [MIV_1028_OUT=<jsonl>]
 //!     <lib test exe> tag_view::bench_1022::bench_1028::tag_store_1028_convert --exact --ignored --nocapture
+//! 製品の起動変換 (一時コピーの時間と upgrade の時間を分け、進捗を 20 ms ごとに観測):
+//!   MIV_1028_SRC=<旧形式の合成 tags.db> [MIV_1028_OUT=<jsonl、追記>]
+//!   cargo nextest run -p mimageviewer --lib --cargo-profile dev-runtime --run-ignored only
+//!     --no-capture -E 'test(=tag_view::bench_1022::bench_1028::tag_store_1028_product_upgrade)'
 //! 索引・1 件の読み取り・量子化の同値 (変換後の DB と元の旧形式 DB を比べる):
 //!   MIV_1028_SRC=<旧形式 tags.db> MIV_1028_DB=<変換後 tags.db> MIV_1028_SCORE=f32|u8 ...
 //!     <lib test exe> tag_view::bench_1022::bench_1028::tag_store_1028_index --exact --ignored --nocapture
@@ -28,8 +32,8 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ScoreFormat {
@@ -189,6 +193,123 @@ fn open_legacy_readonly(path: &Path) -> Connection {
     )
     .unwrap();
     conn
+}
+
+#[test]
+#[ignore = "1028 product startup upgrade timing: MIV_1028_SRC synthetic legacy tags.db only"]
+fn tag_store_1028_product_upgrade() {
+    let source = env_path("MIV_1028_SRC").canonicalize().unwrap();
+    let source_bytes = std::fs::metadata(&source).unwrap().len();
+    let wal_bytes = match std::fs::metadata(wal_path(&source)) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => panic!("cannot inspect the synthetic source WAL: {error}"),
+    };
+    assert_eq!(
+        wal_bytes, 0,
+        "checkpoint the synthetic source before copying it"
+    );
+    if let Ok(out) = std::env::var("MIV_1028_OUT") {
+        assert_ne!(
+            Path::new(&out).canonicalize().ok().as_ref(),
+            Some(&source),
+            "MIV_1028_OUT must not append to the source DB"
+        );
+    }
+    let mut report = new_report("product-upgrade".to_owned());
+    let destination = tempfile::tempdir().unwrap();
+    let path = destination.path().join("tags.db");
+    report.phase("copy", "synthetic source to temporary tags.db only", || {
+        std::fs::copy(&source, &path).unwrap()
+    });
+
+    let progress = crate::auto_tag_upgrade::Progress::default();
+    let (outcome, upgrade_return_ms, final_snapshot, samples) = std::thread::scope(|scope| {
+        // Spawn before starting the clock; neither thread creation nor joining
+        // the observer belongs to the product upgrade duration.
+        let (start_tx, start_rx) = mpsc::channel::<Instant>();
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let progress = &progress;
+        let observer = scope.spawn(move || {
+            let started = start_rx.recv().unwrap();
+            let mut samples = Vec::new();
+            while let Err(mpsc::RecvTimeoutError::Timeout) =
+                stop_rx.recv_timeout(Duration::from_millis(20))
+            {
+                let snapshot = progress.snapshot();
+                samples.push((started.elapsed().as_millis(), snapshot));
+            }
+            samples
+        });
+        let started = Instant::now();
+        start_tx.send(started).unwrap();
+        // Direct isolated entry point: no app startup, native window, or
+        // data-dir/profile resolution. Includes the product backup and VACUUM.
+        let outcome = crate::auto_tag_upgrade::upgrade(destination.path(), None, progress);
+        let upgrade_return_ms = started.elapsed().as_millis();
+        let final_snapshot = progress.snapshot();
+        stop_tx.send(()).unwrap();
+        let samples = observer.join().unwrap();
+        (outcome, upgrade_return_ms, final_snapshot, samples)
+    });
+    let mut milestones = [None; 5];
+    // A timeout may race with return. Ignore samples taken after return and
+    // include the final stable snapshot at the recorded return time instead.
+    for (ms, (phase, completed, total)) in samples
+        .into_iter()
+        .filter(|(ms, _)| *ms <= upgrade_return_ms)
+        .chain(std::iter::once((upgrade_return_ms, final_snapshot)))
+    {
+        let observed = [
+            phase == 1,
+            phase == 2,
+            completed >= 1,
+            total > 0 && completed == total,
+            phase == 3,
+        ];
+        for (milestone, observed) in milestones.iter_mut().zip(observed) {
+            if observed {
+                milestone.get_or_insert(ms);
+            }
+        }
+    }
+    report.record(serde_json::json!({
+        "db": report.db,
+        "phase": "product_upgrade",
+        "ms": upgrade_return_ms,
+        "phase_1_ms": milestones[0],
+        "phase_2_ms": milestones[1],
+        "first_completed_ms": milestones[2],
+        "all_completed_ms": milestones[3],
+        "phase_3_ms": milestones[4],
+        "upgrade_return_ms": upgrade_return_ms,
+        "sample_interval_ms": 20,
+        "timing_note": "first observed times, not exact transitions; null = unobserved; final snapshot at return included; scheduler delays may exceed 20 ms",
+        "final_snapshot": final_snapshot,
+        "outcome": format!("{outcome:?}"),
+        "source_bytes": source_bytes,
+        "after_bytes": std::fs::metadata(&path).unwrap().len(),
+        "after_wal_bytes": file_len(&wal_path(&path)),
+    }));
+    assert_eq!(
+        outcome.unwrap(),
+        crate::auto_tag_upgrade::UpgradeOutcome::Converted
+    );
+
+    // Post-upgrade queries are outside the timed interval. In a synthetic
+    // legacy-only fixture these match converted items/tags/terms in the log;
+    // total_items also includes creation records without legacy tag rows.
+    let conn =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    report.record(serde_json::json!({
+        "db": report.db,
+        "phase": "product_upgrade_counts",
+        "items": final_snapshot.1,
+        "total_items": stat(&conn, "SELECT COUNT(*) FROM auto_tag_items"),
+        "tag_rows": stat(&conn, "SELECT COALESCE(SUM(length(terms) / 12), 0) FROM auto_tag_items"),
+        "terms": stat(&conn, "SELECT COUNT(*) FROM auto_tag_terms"),
+    }));
+    record_size(&mut report, "after_product_upgrade", &conn, &path);
 }
 
 const ITEM_COLUMNS: &str =

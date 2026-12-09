@@ -20,6 +20,11 @@ mod window;
 
 pub(crate) const FAILURE_NOTICE: &str = "AI タグの保存形式を更新できませんでした。\n空き容量を確かめて、もう一度 mIV を起動してください (詳細はログ)。";
 const BACKUP_COPY_TEMP: &str = "tags.db.upgrade-copy.tmp";
+// LEFT JOIN keeps items as the outer loop; only the item-key index orders the
+// stream. Score/name ordering is bounded to one item's rows in Rust.
+const LEGACY_ROWS_SQL: &str = "SELECT i.item_key,t.tag,t.category,t.score
+     FROM auto_tag_items i LEFT JOIN auto_item_tags t ON t.item_key=i.item_key
+     ORDER BY i.item_key";
 
 #[derive(Default)]
 pub(crate) struct Progress {
@@ -30,6 +35,17 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
+    /// Read-only observation for tests/benchmarks. The counters are sampled
+    /// independently, not as one atomic state; phase uses the UI's ordering.
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> (u8, u64, u64) {
+        (
+            self.phase.load(Ordering::Acquire),
+            self.completed.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+
     fn phase(&self, phase: u8) {
         self.phase.store(phase, Ordering::Release);
     }
@@ -37,11 +53,18 @@ impl Progress {
     fn label(&self) -> String {
         match self.phase.load(Ordering::Acquire) {
             1 => "退避しています".to_owned(),
-            2 => format!(
-                "変換しています {} / {} 件",
-                self.completed.load(Ordering::Relaxed),
-                self.total.load(Ordering::Relaxed)
-            ),
+            2 => {
+                let total = self.total.load(Ordering::Acquire);
+                if total == 0 {
+                    "変換しています".to_owned()
+                } else {
+                    format!(
+                        "変換しています {} / {} 件",
+                        self.completed.load(Ordering::Relaxed),
+                        total
+                    )
+                }
+            }
             _ => "整理しています".to_owned(),
         }
     }
@@ -119,7 +142,9 @@ enum FaultPoint {
     BackupCopy,
     BackupPublish,
     Schema,
+    FirstItemWritten,
     ItemWritten,
+    BeforeDrop,
     BeforeCommit,
     CheckpointAfterCommit,
     Vacuum,
@@ -260,6 +285,7 @@ fn upgrade_with_fault(
     conn.close()
         .map_err(|(_, error)| format!("close before backup: {error}"))?;
     backup(&path, data_dir, old_version, fault)?;
+    progress.phase(2);
     let mut conn = open(&path)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -267,7 +293,6 @@ fn upgrade_with_fault(
     let counts = convert(&tx, progress, fault).map_err(|error| format!("convert: {error}"))?;
     fault(FaultPoint::BeforeCommit)?;
     tx.commit().map_err(|error| error.to_string())?;
-    progress.phase(3);
     // After commit the conversion is complete: maintenance errors are diagnostic
     // only, and must neither abort startup nor invent a retry state.
     if let Err(error) =
@@ -289,11 +314,10 @@ fn upgrade_with_fault(
         .map(|metadata| metadata.len())
         .unwrap_or(0);
     log(&format!(
-        "converted items={}, tags={}, terms={}, discarded orphan={}, unknown category={}, elapsed_ms={}, bytes={before_size}->{after_size}",
+        "converted items={}, tags={}, terms={}, unknown category={}, elapsed_ms={}, bytes={before_size}->{after_size}",
         counts.items,
         counts.tags,
         counts.terms,
-        counts.orphans,
         counts.unknown,
         started.elapsed().as_millis()
     ));
@@ -305,8 +329,17 @@ struct Counts {
     items: u64,
     tags: u64,
     terms: usize,
-    orphans: u64,
     unknown: u64,
+}
+
+fn sort_legacy_entries(entries: &mut [(String, String, f64)]) {
+    entries.sort_by(|a, b| {
+        b.2.partial_cmp(&a.2)
+            // SQLite's REAL NOT NULL excludes NaN. Keep a consistent order
+            // even for an unexpected NaN so sorting cannot panic.
+            .unwrap_or_else(|| a.2.is_nan().cmp(&b.2.is_nan()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
 }
 
 fn convert(
@@ -316,75 +349,113 @@ fn convert(
 ) -> Result<Counts, String> {
     crate::auto_tag_store::ensure_schema(conn, "main").map_err(|error| error.to_string())?;
     fault(FaultPoint::Schema)?;
-    let sql = || -> rusqlite::Result<Counts> {
+    let mut sql = || -> Result<Counts, String> {
         let mut terms = HashMap::new();
         let mut max_id = 0_u32;
         {
-            let mut query = conn.prepare("SELECT term_id,tag,category FROM auto_tag_terms")?;
-            let mut rows = query.query([])?;
-            while let Some(row) = rows.next()? {
-                let id: u32 = row.get(0)?;
+            let mut query = conn
+                .prepare("SELECT term_id,tag,category FROM auto_tag_terms")
+                .map_err(|error| error.to_string())?;
+            let mut rows = query.query([]).map_err(|error| error.to_string())?;
+            while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+                let id: u32 = row.get(0).map_err(|error| error.to_string())?;
                 max_id = max_id.max(id);
-                terms.insert((row.get::<_, String>(1)?, row.get::<_, String>(2)?), id);
+                terms.insert(
+                    (
+                        row.get::<_, String>(1).map_err(|error| error.to_string())?,
+                        row.get::<_, String>(2).map_err(|error| error.to_string())?,
+                    ),
+                    id,
+                );
             }
         }
-        let mut counts = Counts {
-            orphans: conn.query_row("SELECT COUNT(*) FROM auto_item_tags t WHERE NOT EXISTS (SELECT 1 FROM auto_tag_items i WHERE i.item_key=t.item_key)", [], |row| row.get(0))?,
-            ..Default::default()
+        let mut counts = Counts::default();
+        let total: u64 = conn.query_row("SELECT COUNT(*) FROM auto_tag_items i WHERE EXISTS (SELECT 1 FROM auto_item_tags t WHERE t.item_key=i.item_key)", [], |row| row.get(0)).map_err(|error| error.to_string())?;
+        progress.total.store(total, Ordering::Release);
+        let mut query = conn
+            .prepare(LEGACY_ROWS_SQL)
+            .map_err(|error| error.to_string())?;
+        let mut rows = query.query([]).map_err(|error| error.to_string())?;
+        let mut update = conn
+            .prepare("UPDATE auto_tag_items SET terms=?1 WHERE item_key=?2")
+            .map_err(|error| error.to_string())?;
+        let mut insert = conn
+            .prepare("INSERT INTO auto_tag_terms(term_id,tag,category) VALUES(?1,?2,?3)")
+            .map_err(|error| error.to_string())?;
+        let mut write_item = |key: &str, entries: &mut Vec<(String, String, f64)>| {
+            sort_legacy_entries(entries);
+            let tag_count = entries.len() as u64;
+            let mut encoded = Vec::with_capacity(entries.len());
+            // Assign IDs after sorting too, preserving the old SQL's first
+            // appearance order and existing IDs when returning from an old app.
+            for (tag, category, score) in entries.drain(..) {
+                let term_key = (tag, category);
+                let id = if let Some(id) = terms.get(&term_key) {
+                    *id
+                } else {
+                    max_id = max_id
+                        .checked_add(1)
+                        .ok_or_else(|| rusqlite::Error::InvalidQuery.to_string())?;
+                    insert
+                        .execute(params![max_id, term_key.0, term_key.1])
+                        .map_err(|error| error.to_string())?;
+                    terms.insert(term_key, max_id);
+                    max_id
+                };
+                encoded.push((id, score));
+            }
+            let blob = crate::auto_tag_store::encode_entries(encoded);
+            update
+                .execute(params![blob, key])
+                .map_err(|error| error.to_string())?;
+            counts.items += 1;
+            counts.tags += tag_count;
+            progress.completed.store(counts.items, Ordering::Relaxed);
+            if counts.items == 1 {
+                fault(FaultPoint::FirstItemWritten)?;
+            }
+            Ok::<(), String>(())
         };
-        let total: u64 = conn.query_row("SELECT COUNT(*) FROM auto_tag_items i WHERE EXISTS (SELECT 1 FROM auto_item_tags t WHERE t.item_key=i.item_key)", [], |row| row.get(0))?;
-        progress.total.store(total, Ordering::Relaxed);
-        progress.phase(2);
-        let mut query = conn.prepare("SELECT i.item_key,t.tag,t.category,t.score FROM auto_tag_items i JOIN auto_item_tags t ON t.item_key=i.item_key ORDER BY i.item_key,t.score DESC,t.tag ASC")?;
-        let mut rows = query.query([])?;
-        let mut update = conn.prepare("UPDATE auto_tag_items SET terms=?1 WHERE item_key=?2")?;
-        let mut insert =
-            conn.prepare("INSERT INTO auto_tag_terms(term_id,tag,category) VALUES(?1,?2,?3)")?;
         let mut key: Option<String> = None;
         let mut entries = Vec::new();
-        while let Some(row) = rows.next()? {
-            let row_key: String = row.get(0)?;
+        let mut unknown = 0;
+        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+            let row_key: String = row.get(0).map_err(|error| error.to_string())?;
             if key.as_ref().is_some_and(|key| key != &row_key) {
-                let blob = crate::auto_tag_store::encode_entries(entries.iter().copied());
-                update.execute(params![blob, key])?;
-                counts.items += 1;
-                progress.completed.store(counts.items, Ordering::Relaxed);
-                entries.clear();
+                write_item(key.take().as_deref().expect("current item"), &mut entries)?;
             }
+            let Some(tag) = row
+                .get::<_, Option<String>>(1)
+                .map_err(|error| error.to_string())?
+            else {
+                // No legacy rows: leave this item's existing blob untouched.
+                continue;
+            };
             key = Some(row_key);
-            let tag: String = row.get(1)?;
-            let category: String = row.get(2)?;
+            let category: String = row.get(2).map_err(|error| error.to_string())?;
             if AutoTagCategory::parse(&category).is_none() {
-                counts.unknown += 1;
+                unknown += 1;
                 continue;
             }
-            let term_key = (tag, category);
-            let id = if let Some(id) = terms.get(&term_key) {
-                *id
-            } else {
-                max_id = max_id.checked_add(1).ok_or(rusqlite::Error::InvalidQuery)?;
-                insert.execute(params![max_id, term_key.0, term_key.1])?;
-                terms.insert(term_key, max_id);
-                max_id
-            };
-            // Already sorted by SQLite BINARY tag order, preserving the old API.
-            // Writing this fixed representation avoids a term query per old row.
-            entries.push((id, row.get::<_, f64>(3)?));
-            counts.tags += 1;
+            entries.push((
+                tag,
+                category,
+                row.get(3).map_err(|error| error.to_string())?,
+            ));
         }
-        if key.is_some() {
-            let blob = crate::auto_tag_store::encode_entries(entries.iter().copied());
-            update.execute(params![blob, key])?;
-            counts.items += 1;
+        if let Some(key) = key {
+            write_item(&key, &mut entries)?;
         }
-        progress.completed.store(counts.items, Ordering::Relaxed);
+        counts.unknown = unknown;
         counts.terms = terms.len();
         Ok(counts)
     };
     // Faults are injected within the same transaction, including after schema or
     // item changes. Production supplies a no-op hook; no persistent fault flags.
-    let counts = sql().map_err(|error| error.to_string())?;
+    let counts = sql()?;
     fault(FaultPoint::ItemWritten)?;
+    progress.phase(3);
+    fault(FaultPoint::BeforeDrop)?;
     conn.execute_batch("DROP TABLE auto_item_tags")
         .map_err(|error| error.to_string())?;
     Ok(counts)
@@ -585,6 +656,180 @@ mod tests {
         );
         assert!(!exists(&conn, "auto_item_tags"));
         assert_eq!(migrate(dir.path()), UpgradeOutcome::Unchanged);
+    }
+
+    #[test]
+    fn auto_tag_upgrade_stream_plan_uses_item_index_without_global_sort() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = fixture(dir.path());
+        legacy::save(&conn, "image", &[("tag", "general", 0.9)]).unwrap();
+        legacy::save(&conn, "empty", &[]).unwrap();
+        crate::auto_tag_store::ensure_schema(&conn, "main").unwrap();
+        // Uses the same bundled SQLite and SQL as the product conversion.
+        let details: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {LEGACY_ROWS_SQL}"))
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            !details.iter().any(|detail| detail.contains("TEMP B-TREE")),
+            "global sort returned: {details:?}"
+        );
+        let loops: Vec<&str> = details
+            .iter()
+            .map(String::as_str)
+            .filter(|detail| detail.starts_with("SCAN ") || detail.starts_with("SEARCH "))
+            .collect();
+        assert_eq!(loops.len(), 2, "unexpected query loops: {details:?}");
+        assert!(
+            loops[0].starts_with("SCAN i "),
+            "items must lead: {details:?}"
+        );
+        assert!(
+            loops[1].starts_with("SEARCH t ")
+                && loops[1].contains("item_key=?")
+                && loops[1].contains("LEFT-JOIN"),
+            "legacy rows must use an item-key lookup: {details:?}"
+        );
+    }
+
+    #[test]
+    fn auto_tag_upgrade_rust_order_matches_legacy_sql_for_real_scores_and_binary_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = fixture(dir.path());
+        let input = [
+            ("zero-A", "general", -0.0),
+            ("zero-Z", "general", 0.0),
+            ("é", "character", 0.8),
+            ("z", "general", 0.8),
+            ("A", "copyright", 0.8),
+            ("a", "general", 0.8),
+            ("Ä", "general", 0.8),
+            ("positive-infinity", "general", f64::INFINITY),
+            ("negative-infinity", "general", f64::NEG_INFINITY),
+            ("negative", "general", -0.5),
+        ];
+        legacy::save(&conn, "image", &input).unwrap();
+        let expected: Vec<(String, String, f64)> = conn
+            .prepare(
+                "SELECT t.tag,t.category,t.score
+                 FROM auto_tag_items i JOIN auto_item_tags t ON t.item_key=i.item_key
+                 ORDER BY i.item_key,t.score DESC,t.tag ASC",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let mut sorted: Vec<_> = input
+            .iter()
+            .map(|(tag, category, score)| (tag.to_string(), category.to_string(), *score))
+            .collect();
+        // The in-memory input retains -0.0 even if SQLite normalizes its sign.
+        assert!(sorted[0].2.is_sign_negative());
+        sort_legacy_entries(&mut sorted);
+        assert_eq!(sorted, expected);
+        drop(conn);
+        assert_eq!(migrate(dir.path()), UpgradeOutcome::Converted);
+        let conn = Connection::open(dir.path().join("tags.db")).unwrap();
+        let expected_tags: Vec<_> = expected
+            .iter()
+            .map(|(tag, category, score)| {
+                (
+                    tag.clone(),
+                    AutoTagCategory::parse(category).unwrap(),
+                    *score,
+                )
+            })
+            .collect();
+        assert_eq!(tags(&conn, "image"), expected_tags);
+        let assigned: Vec<(String, String)> = conn
+            .prepare("SELECT tag,category FROM auto_tag_terms ORDER BY term_id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            assigned,
+            expected
+                .into_iter()
+                .map(|(tag, category, _)| (tag, category))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn auto_tag_upgrade_rust_order_handles_unexpected_nan_without_panicking() {
+        let mut entries = vec![
+            ("nan-z".into(), "general".into(), f64::NAN),
+            ("zero-A".into(), "general".into(), -0.0),
+            ("positive".into(), "general".into(), f64::INFINITY),
+            ("nan-a".into(), "general".into(), -f64::NAN),
+            ("zero-Z".into(), "general".into(), 0.0),
+            ("negative".into(), "general".into(), f64::NEG_INFINITY),
+        ];
+        sort_legacy_entries(&mut entries);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|(tag, _, _)| tag.as_str())
+                .collect::<Vec<_>>(),
+            ["positive", "zero-A", "zero-Z", "negative", "nan-a", "nan-z"]
+        );
+    }
+
+    #[test]
+    fn auto_tag_upgrade_progress_counts_only_legacy_items_and_cleans_up_before_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = fixture(dir.path());
+        legacy::save(&conn, "a-empty", &[]).unwrap();
+        legacy::save(&conn, "b-first", &[("tag", "general", 0.9)]).unwrap();
+        legacy::save(&conn, "c-empty", &[]).unwrap();
+        legacy::save(&conn, "d-unknown", &[("bad", "future", 0.9)]).unwrap();
+        legacy::save(&conn, "e-last", &[("other", "character", 0.8)]).unwrap();
+        conn.execute_batch("INSERT INTO auto_item_tags VALUES('orphan','alone','general',0.9)")
+            .unwrap();
+        drop(conn);
+        let progress = Progress::default();
+        let mut first = 0;
+        let mut before_drop = false;
+        let outcome = upgrade_with_fault(dir.path(), None, &progress, &mut |point| {
+            match point {
+                FaultPoint::Schema => {
+                    assert_eq!(progress.snapshot(), (2, 0, 0));
+                    assert_eq!(progress.label(), "変換しています");
+                }
+                FaultPoint::FirstItemWritten => {
+                    first += 1;
+                    assert_eq!(progress.snapshot(), (2, 1, 3));
+                    assert_eq!(progress.label(), "変換しています 1 / 3 件");
+                }
+                FaultPoint::ItemWritten => assert_eq!(progress.snapshot(), (2, 3, 3)),
+                FaultPoint::BeforeDrop => {
+                    before_drop = true;
+                    assert_eq!(progress.snapshot(), (3, 3, 3));
+                    assert_eq!(progress.label(), "整理しています");
+                }
+                FaultPoint::BeforeCommit
+                | FaultPoint::CheckpointAfterCommit
+                | FaultPoint::Vacuum => {
+                    assert_eq!(progress.snapshot(), (3, 3, 3));
+                }
+                _ => {}
+            }
+            Ok(())
+        });
+        assert_eq!(outcome.unwrap(), UpgradeOutcome::Converted);
+        assert_eq!(first, 1);
+        assert!(before_drop);
+        let conn = Connection::open(dir.path().join("tags.db")).unwrap();
+        assert!(blob(&conn, "a-empty").is_empty());
+        assert!(blob(&conn, "c-empty").is_empty());
+        assert!(blob(&conn, "d-unknown").is_empty());
+        assert_eq!(tags(&conn, "e-last").len(), 1);
     }
 
     #[test]
@@ -824,7 +1069,9 @@ mod tests {
     fn auto_tag_upgrade_conversion_failures_roll_back_schema_rows_and_file_size() {
         for failure in [
             FaultPoint::Schema,
+            FaultPoint::FirstItemWritten,
             FaultPoint::ItemWritten,
+            FaultPoint::BeforeDrop,
             FaultPoint::BeforeCommit,
         ] {
             let dir = tempfile::tempdir().unwrap();
