@@ -109713,7 +109713,7 @@ impl eframe::App for App {
         crate::test_script::publish_tail(ctx, self.test_script_snapshot(ctx));
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.ref_board_service.retire();
         self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
         self.retire_depth_export_for_exit();

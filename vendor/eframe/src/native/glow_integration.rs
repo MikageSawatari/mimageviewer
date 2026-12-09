@@ -575,7 +575,7 @@ impl WinitApp for GlowWinitApp<'_> {
                 running.app.as_mut(),
                 Some(&running.glutin.borrow().window(ViewportId::ROOT)),
             );
-            running.app.on_exit(Some(running.painter.borrow().gl()));
+            running.app.on_exit();
             super::viewport_lifecycle::finish_pending_retirements(
                 &ctx,
                 &mut GlowChildCloseBackend {

@@ -527,6 +527,7 @@ pub fn run_ui_native(
 
 /// The different problems that can occur when trying to run `eframe`.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Something went wrong in user code when creating the app.
     AppCreation(Box<dyn core::error::Error + Send + Sync>),

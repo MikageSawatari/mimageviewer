@@ -1003,3 +1003,274 @@ v5.8.0の配布ビルドで、全体テストのビルドがコミットの上�
 - 全体ゲート（`test-full.ps1`、上記を含むブランチ）: PASS（2026-11-26 23:55〜11-27 00:30、run-heavy `-FullTest`、`-SuppressCrashDialogs`、HEAD 0a905e354）。全体2,055秒（34分15秒）。
   workspace段のビルドは冷えた状態から12分30秒（`CARGO_BUILD_JOBS=8` を表示）、nextest 23,038件成功・112件skip（計23,150件、照合した一覧と一致）、
   doctest成功、vendor 6 graph成功（新しいgpu groupの式がどのgraphでも設定エラーにならない）。
+
+## テスト 1 件ごとの起動の固定費（2026-12-09）
+
+本体 lib テストは nextest で 1 件ずつ別プロセスに分けて流している。12-05 の集計では、lib 全件のうち
+「どのテストにも付く起動の固定費」を p10 × 件数 ≈ 3,300 秒（テスト時間の合計の約 26%）と見積もった
+（計測ではなく推定）。この節では、その中身を計測して内訳を出す。agy（Antigravity CLI）に最適化案を
+頼む依頼文は [agy-requests/test-startup-cost.md](agy-requests/test-startup-cost.md)。
+
+### 条件と手段
+
+- 計測は 2026-12-09 22:38〜23:19、メイン PC（論理 CPU 24）。重い処理の共有 runner（`run-heavy.ps1`）を
+  通して流した（BelowNormal 優先度、TEMP は `G:\home\mimageviewer-tmp`。lib 全件と同じ条件）。
+  lib 全件は流していない。別セッションの lib 全件が走っている間は、runner の決まりどおりに待ってから測った。
+- 対象: 既存のテスト実行体 `target\debug\build\mimageviewer\69ce9d0ad6482e7d\out\mimageviewer-69ce9d0ad6482e7d.exe`
+  （12-09 19:42 のビルド、24,311 件。新たにはビルドしていない）。製品の exe は起動していない。
+- nextest を通さず、nextest が 1 件ごとにするのと同じ形（`<exe> --exact <名前> --nocapture`、
+  `target\debug` を PATH の先頭）で直接起動した。親（Python）が起動から終了までの時間、標準出力の
+  最初と最後の行の時刻、プロセスの CPU 時間・page fault・読み取り I/O を記録した。
+  起動前の待ち・nextest 自身の処理（job object、出力の受け取り）はこの計測に入らない。
+- 中身が空のテスト: `bake_stage::tests::the_default_is_the_shallow_stage_that_shipped`（`assert_eq!` が 1 つだけ）。
+- 比べるための小さな exe（scratchpad で `rustc` を直接呼んで作った。本体はコンパイルしていない）:
+  `hello.exe`（何もしない）、`many.exe`（中身が空のテスト 24,400 件だけの libtest）、
+  `dllload.exe`（引数の DLL を順に `LoadLibraryExW` するだけ。終了を `TerminateProcess` で
+  飛ばす形も用意した）。
+- 管理者権限が要る ETW のカーネル記録（WPR・xperf）と Process Monitor は使っていない。
+  依存 DLL は `dumpbin /dependents` と `/imports` で、読み込みと終了にかかる時間は上の比較で切り分けた。
+
+### 結果
+
+| 計測 | 件数・並列 | 時間の中央値 |
+| --- | --- | --- |
+| 空のテスト（テスト実行体） | 60 件・直列 | **83.9ms**（p10 81.1 / p90 91.7） |
+| 同上 | 240 件・12 並列 | **120.9ms**（p10 103.7 / p90 161.0） |
+| 一致するテストが無い名前（テストを 1 件も走らせない） | 40 件・直列 | 83.3ms |
+| `hello.exe` | 50 件・直列 / 240 件・12 並列 | 8.1ms / 24.0ms |
+| `many.exe`（libtest + 24,400 件） | 40 件・直列 / 240 件・12 並列 | 11.4ms / 20.2ms |
+| 900MB のテスト実行体を写像だけ（`DONT_RESOLVE_DLL_REFERENCES`） | 30 件・直列 | 8.4ms（写像そのものは 1.2〜1.9ms） |
+| テスト実行体と同じ 36 本の DLL を読み込むだけ | 30 件・直列 / 240 件・12 並列 | 89.5ms / 110.9ms |
+
+- テストの中身・libtest がテスト一覧（2.4 万件）を作って絞る処理・900MB の実行体の写像は、どれも数 ms で、
+  固定費のほとんどは **起動時に読み込む DLL** から来ている。読み取り I/O は全計測で 0（すべてキャッシュから）。
+- lib 全件の junit（12-09 19:13 開始の全件、24,369 件）では、同じテストが 0.137 秒、ほかの中身の小さいテストも
+  0.138〜0.186 秒だった。全件の p10 は 0.128 秒、最小は 0.089 秒。直接起動した 12 並列の 121ms に、
+  nextest 自身の処理と全件実行中の負荷が足されたものと読める（nextest 側の内訳は測っていない）。
+
+**標準出力の時刻で分けた内訳**（直列、30〜40 件の中央値）:
+
+| 対象 | 起動〜最初の行 | 本体 | 最後の行〜終了 | 合計 |
+| --- | --- | --- | --- | --- |
+| 空のテスト（テスト実行体） | 35.6ms | 0.6ms | **59.7ms** | 96.3ms |
+| `many.exe`（libtest だけ） | 11.7ms | 0.3ms | 2.3ms | 14.6ms |
+| `dllload` 36 本、普通に終了 | 9.5ms | 29.3ms | **56.1ms** | 94.9ms |
+| `dllload` 36 本、`TerminateProcess` で終了 | 9.4ms | 27.8ms | 4.1ms | 41.5ms |
+| `dllload` `opengl32.dll` だけ | 6.5ms | 5.0ms | **53.6ms** | 65.3ms |
+| `dllload` `USER32.dll` だけ | 6.5ms | 2.1ms | 2.5ms | 11.2ms |
+
+- **最大の要因は `opengl32.dll` の終了処理（約 51ms）。** 読み込んでおくだけで、プロセスの終了に約 51ms
+  かかる。最小 53.06ms・中央値 53.56ms・最大 58.64ms（30 件）とばらつきが小さく、処理の重さより、
+  決まった長さの待ちに見える（理由は調べていない）。12 並列でも、`opengl32` を読み込んだプロセスは
+  普通に終わると 71.9ms、`TerminateProcess` で終えると 29.3ms で、差の約 43ms が残った。
+  テスト実行体の「最後の行〜終了」59.7ms は、この 51ms とほかの DLL の終了処理（数 ms）でほぼ説明できる
+  （テスト実行体そのものを変えての確認ではなく、同じ DLL を読み込んだ別プロセスでの観測からの推定）。
+- `opengl32.dll` から取り込んでいるのは `wgl*` の 5 関数（`wglCreateContext` など）。Cargo.lock では
+  `wgpu-hal`（`glow`・`glutin_wgl_sys`）と、`eframe` → `glutin`（`glutin_wgl_sys`）の 2 経路がある。`wgpu` 30 の既定 feature に `gles` があり、
+  本体は `eframe` の `glow` feature も有効にしている（`Cargo.toml`）。一方、製品の描画は wgpu で
+  （`eframe` の既定の renderer は、`glow` と `wgpu` の両方が有効なとき wgpu）、`src/wgpu_backend_policy.rs` が
+  要求する backend は DX12 と Vulkan だけで、GL は要求していない（コードの読みから。実行時の確認はない）。
+- **2 番目は起動時の DLL の読み込み（約 24ms）。** テスト実行体の「起動〜最初の行」35.6ms は、libtest だけの
+  exe より約 24ms 長い。順に読み込んだときの時間は FFmpeg 6 本の合計が約 19ms（最初の `avutil-59.dll` が
+  依存込みで約 9ms）、システム DLL は 1 本 0.5〜1.6ms（`dcomp`・`dxgi`・`opengl32`・`comctl32`・
+  `d3dcompiler_47`・`d3d11`・`d3d12` など）。遅延読み込み（delay load）の DLL は 1 本も無い。
+  36 本のうち 1 関数しか使わない DLL が多い（`dxgi`・`d3d12`・`d3d11`・`dcomp`・`d3dcompiler_47`・
+  `comdlg32`・`userenv`・`PSAPI`）。
+- page fault は空のテストで約 5,500 回（`hello.exe` は約 1,060 回）、working set の最大は 19MB。
+
+**全件への影響の見積もり**（推定。改善したものを全件で測ってはいない）:
+`opengl32` の終了処理（12 並列で約 43ms）× 24,369 件 ≈ 1,050 秒（テスト時間の合計 12,374 秒の約 8.5%）。
+12 並列で割ると約 90 秒（全件の nextest の 1,065 秒の約 8%）。起動時の DLL の読み込み（約 24ms）を全部
+無くせた場合の上限は、同じ計算で約 50 秒。この 2 つで、12-05 の推定の固定費 3,300 秒のおよそ半分にあたる。
+残り（プロセスの生成、libtest、nextest 自身の処理、全件実行中の負荷による伸び）は、この計測では分けていない。
+
+### 遅延読み込み（`/DELAYLOAD`）について確かめたこと
+
+`src/video/ffmpeg_loader.rs` と `build.rs` の注釈に、「`/DELAYLOAD` は rustc 経由の link.exe では
+Delay Import Directory が空のまま作られて動かなかった」という過去の記録がある。今のリンカは `rust-lld`
+（`.cargo/config.toml`）なので、scratchpad の小さな exe で確かめ直した（本体のビルドは変えていない）:
+
+- `rust-lld` に `-C link-arg=/DELAYLOAD:opengl32.dll -C link-arg=delayimp.lib` を渡すと、delay load の表が作られ、
+  呼び出しも解決した。import library 経由の `#[link]` と、`raw-dylib`（`windows` crate の方式）の両方で同じだった。
+  `delayimp.lib` は MSVC の `lib\x64` にある。
+- `cargo:rustc-link-arg-tests` は統合テスト（`tests/`）の実行体にだけ効き、**lib の単体テスト実行体には効かなかった**
+  （`dumpbin /dependents` で確かめた。製品の bin にも効かない）。
+- `#[cfg(test)]` の static を `.drectve` 節に置いて lib テストにだけ `/DELAYLOAD` を渡す方法は、
+  `rust-lld` が「`/DELAYLOAD: is not allowed in .drectve`」で拒否した。
+- したがって、lib の単体テスト実行体にだけ遅延読み込みを付ける方法は、まだ見つかっていない。
+  `cargo:rustc-link-arg`（全 target）にすると、製品の exe の読み込み方も変わる。
+
+### 分からなかったこと
+
+- `opengl32.dll` の終了処理が約 50ms かかる理由（OS の DLL の中なので、ETW なしでは見られない）。
+- nextest 自身の 1 件あたりの処理時間（今回の 121ms と junit の 0.13〜0.14 秒の差の内訳）。
+- 製品（`mimageviewer-core.exe`）の起動と終了で同じ時間がかかっているか（製品は起動していない）。
+  12-09 20:21 の release ビルドも `opengl32.dll`・`dcomp.dll`・FFmpeg を通常の import で持つ
+  （`dumpbin /dependents`）ので、終了時に同じ待ちが入る見込みだが、未確認。
+- 計測用の小さな exe とスクリプト、生の記録（`runs*.jsonl`）は統括の scratchpad にあり、リポジトリには入れていない。
+
+## 起動の固定費を減らす設計（2026-12-09、案 1・案 2）
+
+上の計測をもとに agy が出した案（記録は [agy-cli-usage.md §18](agy-cli-usage.md)）のうち、利用者の決定（2026-12-09 深夜「両方進めて」）で
+案 1・案 2 を進める。案 1 は製品の exe の中身が変わることを説明したうえでの承認。
+
+### agy の主張を確かめた結果
+
+コードと `cargo tree -e features`・`dumpbin` で確かめた（ビルドはしていない）。
+
+1. **`gles` の有効化元（agy の確信度「中」の懸念が当たった）。** 本体の `wgpu = "30"`（既定 feature）、`eframe` の `wgpu` →
+   `egui-wgpu/default` → `wgpu/default`、dev-dependencies の `eframe`（既定 feature）に加えて、**`egui_kittest` 0.37.0 が
+   `wgpu` を `default-features = false, features = ["std","metal","dx12","vulkan","gles"]` で直接持つ**。テストのビルドでは
+   本体の feature をどう変えても `gles` が残り、テスト実行体から `opengl32.dll` は feature だけでは外せない。
+2. **`glow` と `App::on_exit`（agy の見落とし）。** ワークスペースでは `crates/vst3-host-tester`（`glow` だけ）と
+   `tools/comic_lab`・`tools/local_adjust_lab`（`wgpu` と `glow`）も `eframe` の `glow` を有効にしている。`test-full.ps1` の
+   `cargo nextest run --workspace` では feature が統合され、本体の `eframe` も `glow` が有効になる。`vendor/eframe/src/epi.rs` の
+   `App::on_exit` は `glow` の有無で引数が変わる（`(&mut self, _gl: Option<&glow::Context>)` / `(&mut self)`）ので、agy の案どおり
+   本体の `on_exit` から `_gl` を消すだけでは、`-p mimageviewer` のビルドと `--workspace` のビルドのどちらかでコンパイルが通らない。
+   ワークスペース内で `on_exit` を実装しているのは本体だけ（`crates/`・`tools/` に無い）。
+3. **データの import。** FFmpeg の bindings には `static` が 8 個（`av_aes_size` など）あるが、テスト実行体（12-09 19:42）と
+   製品の release（12-09 20:21）の `dumpbin /imports` には 1 つも無い。システム DLL のデータの import の有無はリンク時に確かめる
+   （遅延読み込みにできないものがあれば `rust-lld` が止まるはず。未確認）。
+4. **FFmpeg の入口（agy の案は採らない）。** FFmpeg を使うファイルは `src` に 49 個、`ffmpeg_loader::init()` の呼び出しは 4 か所
+   （`video/mod.rs`・`video/avio_progress.rs`・`video/upscale/job.rs` の 2 か所）。agy の「`init()` を厳しくし、exe と同じフォルダから
+   明示的に読み込む」は入口を覆えない。さらに、テスト実行体は `target\debug\build\mimageviewer\<hash>\out\` にあり、FFmpeg の DLL は
+   `target\debug\`（nextest が PATH に足す）にあるので、exe と同じフォルダに限るとテストが壊れる。遅延読み込みでも DLL の探し方は
+   通常の import と同じ標準の検索順なので、案 2 を debug に限るなら `init()` は変えない（注釈だけ直す）。
+5. `delayimp.lib` は、検索パスを足さなくても `rust-lld` が見つける（`cargo:rustc-link-arg` で渡す小さな crate で確認）。
+
+### 案 1: 製品の exe から `opengl32.dll` を外す（全プロファイル）
+
+- 本体の `Cargo.toml` `[dependencies]`:
+  - `eframe`: `default-features = false`。`features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wgpu_no_default_features"]`
+    （今の既定から、Windows で意味の無いもの（`wayland`・`x11`・`web_screen_reader`・`winit/default`）と、`egui-wgpu/default` を引く
+    `wgpu` を外し、`glow` を外す。`winit` の `rwh_06` は `eframe` 自身が指定している）。
+  - `egui-wgpu`: `default-features = false`（`winit`・`capture` は `eframe` が有効にする）。
+  - `wgpu`: `default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"]`（今の既定から、Windows で使わない
+    `metal`・`webgpu` と、`gles` を外す）。
+  - dev-dependencies の `eframe` は変えない（テストでは `egui_kittest` が `gles` を残すので、変えても効果が無い）。
+- `vendor/eframe/src/epi.rs`: `App::on_exit` を `glow` の有無によらず `fn on_exit(&mut self)` にする。呼び出し元も引数なしに揃える:
+  `native/glow_integration.rs`（`app.on_exit(Some(gl))`）と `native/wgpu_integration.rs`（`#[cfg(feature = "glow")]` の
+  `self.app.on_exit(None)` と、無いときの `self.app.on_exit()` の分岐をまとめる）。GL の context を終了時に渡す機能は、
+  ワークスペースの誰も使っていない。本体は `src/app.rs` の `on_exit` と、テストの直接の呼び出し 5 か所
+  （`src/browser_integration/tests.rs` 4 か所、`src/depth_export/tests.rs` 1 か所。今は `on_exit(…, None)`）を引数なしにする
+  （Sol の設計レビュー P1）。`vendor/eframe` は mIV が手を入れている写しなので、変更を `vendor/eframe/PATCHES.md` に記録する。
+- 製品の描画は wgpu で、`src/wgpu_backend_policy.rs` が DX12 と Vulkan だけを要求している（GL は要求していない）ので、描画の経路は変わらない。
+  変わるのは、GL の backend が製品に組み込まれなくなることと、`opengl32.dll` を読み込まなくなること。
+- 確かめ方: `build-release.ps1 -PreserveRuntime` で作った `mimageviewer-core.exe` の `dumpbin /dependents` に `opengl32.dll` が無いこと
+  （製品の exe は起動しない）。`cargo tree -e features -i glutin_wgl_sys` が `-p mimageviewer`（dev を除く）で空になること。
+
+### 案 2: debug のビルドだけ遅延読み込みにする（`build.rs`）
+
+- `build.rs` で、Windows ターゲットかつ `build_output_paths::profile_dir_from_out_dir` の名前が `debug` のときだけ、
+  `cargo:rustc-link-arg=/DELAYLOAD:<dll>` と `cargo:rustc-link-arg=delayimp.lib` を出す。test プロファイルは `target\debug` に出るので
+  lib の単体テスト実行体に効く。`release`（配布用の portable を含む）と `dev-runtime`（`build-dev.ps1`）は変えない。
+  `cargo:rustc-link-arg` は package の全 target に効くので、debug の bin（`target\debug\mimageviewer-core.exe` など）・統合テスト・
+  `--features test-script` や `--features portable` の debug ビルドも遅延読み込みになる（どれも開発用なので許容）。
+- 遅延読み込みにする DLL: FFmpeg 6 本、`opengl32`（テストでは `egui_kittest` の `gles` で残るため）、`dxgi`・`d3d12`・`d3d11`・
+  `dcomp`・`d3dcompiler_47`、`comctl32`・`comdlg32`・`propsys`・`uxtheme`・`dwmapi`・`setupapi`・`userenv`・`pdh`・`shell32`・`ole32`・`oleaut32`。
+- 通常の import のまま残す DLL: `kernel32`・`ntdll`・`api-ms-win-*`（遅延読み込みにできない、または std が起動直後に使う）、
+  `bcryptprimitives`・`bcrypt`（std の乱数）、`advapi32`・`user32`・`gdi32`・`imm32`・`ws2_32`・`crypt32`・`shlwapi`・`PSAPI`
+  （安いか、ほかのシステム DLL が読み込むので効果が小さい）。一覧は計測で調整してよい。
+- `src/video/ffmpeg_loader.rs` は挙動を変えない（上の 4.）。冒頭と `build.rs` の「`/DELAYLOAD` は動かなかった」という注釈、
+  [native-dependencies.md](native-dependencies.md) の FFmpeg の節の同じ説明を、link.exe 時代の話で今は debug だけ使っている、という
+  内容に直す（Sol の設計レビュー P3）。
+- 遅延読み込みの DLL は最初の呼び出しのときに探すので、`src/ai/runtime.rs` が実行時に `SetDllDirectoryW` と `PATH` を変えた後なら、
+  探す場所がそれに影響される（通常の import は起動時の状態で探す）。テストでは FFmpeg の DLL が `target\debug` にしか無く、
+  `SetDllDirectoryW` の先（AI の runtime）に同名の DLL は置かれないので、結果は変わらない見込み（未確認。debug に限る理由の 1 つ）。
+- 確かめ方: テスト実行体の `dumpbin /dependents` で上の DLL が delay load の欄に移ったこと。前と同じ計測（空のテスト直列 60 件、
+  12 並列 240 件、標準出力の時刻での内訳）で前後を比べる。
+
+#### FFmpeg の import library の形式（2026-12-10 追補）
+
+設計担当（ClaudeCode）が `3e7cbf365` の lib テスト実行体を調べた結果、システム DLL 17 本は delay load に移ったが、FFmpeg 6 本は通常 import に残った。
+`vendor/ffmpeg/lib/*.lib` は MinGW dlltool の長形式で、通常オブジェクトの `.idata$*` が直接 import を作る。
+rust-lld が遅延読み込みに変換するのは短形式の import header だけなので、長形式は `/DELAYLOAD` を指定しても黙って通常 import になる。
+FFmpeg 6 本だけで直列約 19ms の読み込みがある（設計担当の計測）。
+
+debug のときだけ `FFMPEG_DIR/bin` の PE export table を読み、`OUT_DIR/ffmpeg-delay-imp` に `.def` と同名の短形式 `.lib` を生成する。
+`RUSTC --print sysroot` で得た toolchain の `lib/rustlib/<HOST>/bin/rust-lld.exe` を `-flavor link -lib -machine:x64` で使い、
+非実行セクションの export は `DATA`、forwarder は通常の名前付き export として出す。
+この package の `cargo:rustc-link-search` が依存側より先に並ぶことと、小さな crate で FFmpeg が delay load に移り呼び出せることは設計担当が確認済み。
+vendor のファイルと製品のリンク入力は変更しない。DLL の読み取り・PE 解析・生成に失敗したら理由と復旧手順を出してビルドを止める。
+
+遅延読み込みを指定したときだけ `miv_debug_delay_load` cfg を出す。
+`video::ffmpeg_loader::tests::debug_delay_load_contains_ffmpeg_and_opengl_without_normal_imports` は実行中のテスト exe の PE を読み、
+FFmpeg 6 本と `opengl32.dll` が Delay Import Directory にあり、通常の Import Directory にないことを確かめる。
+この追加実装のビルドとテストは設計担当が run-heavy で確認する（実装担当は未実行）。
+
+FFmpeg の6本が読み込み済みである必要がある処理は `ffmpeg_loader::ensure_modules_loaded` を通す。
+debug では標準検索順の `LoadLibraryW` で6本を読み込み、DLL 欠落を遅延ロードの SEH ではなく Err として返す。
+成功・失敗を一度だけ保持し、FreeLibrary は呼ばずプロセス終了まで参照を保持する。後続の delay helper は同名の読み込み済みモジュールを使う。
+`init()` と fingerprint の入口で呼び、製品では通常 import による解決済み状態をそのまま使う。
+`video::ffmpeg_loader::tests::debug_delay_load_resolves_all_ffmpeg_modules` が6本の `GetModuleHandleW` 成功と繰り返し呼び出しを確認する。
+
+### 状態の組み合わせと失敗の扱い
+
+- 案 2 は debug だけなので、製品の DLL の欠落時の挙動（exe の読み込み自体が失敗する）は変わらない。debug の FFmpeg は
+  `init()` / `ensure_modules_loaded()` で読み込み、DLL 欠落等は名前とエラーを含む Err にする（再試行・代替ロードはしない）。
+  DLL が存在しても export が欠けていれば、debug では呼び出し箇所で遅延読み込みの例外になる（製品では exe ロード時に失敗する）。これは許容する。
+  この入口を通さず未解決の遅延 import を直接呼べば、DLL 欠落でも例外になり得る。テスト用 DLL は `setup-test-dlls.ps1` が置く。
+- 案 1 は feature を減らすだけで、実行時の分岐は増えない。
+
+### 検証
+
+Cargo.toml・build.rs・vendor の eframe は共有の土台なので、ブランチで lib 全件を 1 回流す（run-heavy `-FullTest`、`test-lib-full.ps1`）。
+加えて `ui_snapshot`、GPU（`test-group gpu`）と動画の関連テスト。最終確認に `scripts/test-full.ps1` を流す（`--workspace` で
+`glow` が統合された形と、vendor の単独 graph を含む。lib 全件の成功記録は再利用してよい。Sol の設計レビュー P2）。
+案 1 で `opengl32.dll` が外れるのは core（`mimageviewer-core.exe`）だけで、別の Cargo 呼び出しで作る動画編集 exe
+（`crates/musicvideo-editor`、独自の `eframe` の `wgpu` 既定）には残る（今回は対象外）。
+
+## 起動の固定費を減らした結果（2026-12-10、案 1・案 2）
+
+ブランチ `claude/test-startup-cost`（設計・検収 = ClaudeCode、実装 = Codex GPT-6.1 Sol high、独立レビュー = 別の Sol xhigh）。
+コミットは `f4a632a0b`（案 1・案 2 の本体）、`3e7cbf365`（`eframe::Error` の glow 専用 variant）、
+`e788eeb32`（FFmpeg の短形式 import library）、`d38fb850b`・`8a7dcad67`（文書）、
+`d89bd637d`・`15e3489c1`（FFmpeg の読み込み保証）。
+
+### 計測（前後、同じ方法）
+
+lib テスト実行体の空に近いテスト 1 件（`bake_stage::tests::the_default_is_the_shallow_stage_that_shipped`）を、
+直列 60 回と 12 並列 240 回で起動した。計測は設計担当（ClaudeCode）。
+
+| 指標 | 変更前 | 途中（FFmpeg 以外を遅延） | 変更後（23 本を遅延） |
+| --- | --- | --- | --- |
+| 直列 p50（p10, p90） | 90.06ms（81.08, 104.44） | 30.68ms | 17.74ms（17.03, 25.15） |
+| 12 並列 p50（p10, p90） | 98.0ms（90.72, 108.54） | 58.14ms | 30.91ms（23.4, 37.31） |
+| 内訳 wall / 最初の行まで / 終了 | 84.37 / 26.26 / 57.39ms | 28.49 / 21.08 / 6.79ms | 18.21 / 12.9 / 4.84ms |
+| page fault | 5492 | — | 3169 |
+| ピーク working set | 19.0MB | 15.5MB | 10.4MB |
+
+「途中」は FFmpeg の import library が長形式で通常 import に残っていた段階（上の追補）。
+終了時間の 57ms → 5ms は、主に `opengl32.dll` の終了待ちがなくなった分。
+
+### 実行体の import（dumpbin、設計担当が確認）
+
+- debug の lib テスト実行体: `DEBUG_DELAY_LOAD_DLLS` の 23 本がすべて Delay Import にあり、通常 Import にない。
+  `egui_kittest` が test ビルドで wgpu の gles を残すため `opengl32.dll` はテスト実行体からは外れず、遅延読み込みで外している。
+- ブランチで作った release の `mimageviewer-core.exe`: `opengl32.dll` がなく、Delay Import もない（FFmpeg 等は通常 import のまま）。
+  master の release の core には `opengl32.dll` がある。
+- `build-release.ps1 -PreserveRuntime` は、利用者の同じ版の mIV が起動中だったため止まった（停止はしていない）。
+  代わりに release の 6 本を run-heavy から直接 `cargo build --release` で作った。launcher は作っていない（製品の exe は起動していない）。
+
+### 途中で見つかったこと
+
+- `--workspace` では resolver の feature 統合で eframe の `glow` が有効になり、`App::on_exit` の形と `eframe::Error` の
+  variant が変わる。`on_exit` を feature に依存しない形にし、`eframe::Error` を `#[non_exhaustive]` にして
+  `run_native_failure.rs` は wildcard で受ける（`3e7cbf365`）。
+- FFmpeg の長形式 import library は `/DELAYLOAD` を黙って無視される（上の追補、`e788eeb32`）。
+- lib 全件で `video::upscale::job` の 38 件が失敗した（`cannot locate loaded FFmpeg DLL avfilter-10.dll`）。
+  動画アップスケールの fingerprint が `GetModuleHandleW` で 6 本を探し、「プロセス開始時に読み込み済み」を前提にしていた。
+  `ffmpeg_loader::ensure_modules_loaded` に読み込み保証を集め、`init()` と fingerprint の入口で通す（`d89bd637d`）。
+  独立レビューの P2（`__HrLoadAllImportsForDll` は DLL 欠落で SEH を投げ Err にならない）を受けて `LoadLibraryW` にした（`15e3489c1`）。
+  ほかに 23 本の事前読み込みを前提とする箇所は、実装担当と独立レビューの両方の検索で見つからなかった。
+
+### テスト（run-heavy、設計担当が実行）
+
+- `3e7cbf365`+`e788eeb32` の時点の lib 全件と test-full: 失敗は上の `video::upscale::job` だけ（test-full で 27123 件中 38 件）。
+- `d89bd637d`: `video::upscale::` と `video::ffmpeg_loader::` の 141 件が成功。
+- `15e3489c1`: test-full（`--workspace`、ui_snapshot・GPU・動画を含む）は PASS（workspace の nextest 27124 件すべて成功、doctest と vendor の egui・epaint・egui-winit・egui-wgpu・eframe の wgpu / glow の各 graph も成功）。
+
+### レビュー
+
+独立レビュー（Sol xhigh）は実装 `f4a632a0b`〜`e788eeb32` に ACCEPT（P3 1 件は `8a7dcad67` で対応）、
+`d89bd637d` に P2 1 件で REJECT、`15e3489c1` で解消を確認して ACCEPT。
