@@ -2,7 +2,7 @@
 
 ## AI 着色 (§1.1020)
 
-`ai::sana_colorize` が編集直後の輝度入力の内容アドレス、5 項目のタグ、決定的な Sana v1 サンプラー、alpha と規則 1 の輝度を保ち、明部の暗化を最大 64 階調許す色差合成を持つ (段 I)。
+`ai::sana_colorize` が編集直後の輝度入力の内容アドレス、5 項目のタグ、決定的な Sana v1 サンプラー、alpha と規則 1 の輝度を保ち、明部の暗化を最大 64 階調・暗部の明化を最大 16 階調許す色差合成を持つ (段 I)。
 App に一つの `SanaColorizeService` の単一 worker が 5 つの動的寸法 DirectML セッションを専有し、既存の `ModelSessions` の LRU には入れない。
 受付・revision・待ち行列・相乗りを同じ所有者で確定し、終端結果は ticket が保持する。結果の再利用は 64 件のメモリ LRU と
 `cache/ai-colorize/` の可逆 WebP (上限 1 GiB) で行う。既存キャッシュ全削除の I/O worker はこの保存結果も削除する。

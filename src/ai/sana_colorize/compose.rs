@@ -4,13 +4,13 @@ use eframe::egui::{Color32, ColorImage};
 use rayon::prelude::*;
 
 const WEIGHTS: [f64; 3] = [0.2126, 0.7152, 0.0722];
-// Bounds apply before RGB rounding. Black ink remains black.
+// Bounds apply before RGB rounding; both white and black can carry AI chroma.
 const MAX_WHITE_DARKENING: f64 = 64.0;
-const MAX_BLACK_BRIGHTENING: f64 = 0.0;
+const MAX_BLACK_BRIGHTENING: f64 = 16.0;
 
 /// Preserve alpha and move base luminance only as far as needed (and allowed)
 /// to fit AI chroma, then shrink chroma uniformly to the largest in-gamut scale.
-/// A zero mix emits base luma; black ink remains black.
+/// A zero mix emits base luma; white and black may shift within the bounds above.
 pub fn compose(base: &ColorImage, result: &AiColorizeResult, mix: u8) -> ColorImage {
     let [w, h] = base.size;
     if w == 0 || h == 0 {
@@ -264,7 +264,8 @@ mod sana_colorize_compose_tests {
     }
 
     #[test]
-    fn ai_colorize_stage_i_binary_white_receives_ai_chroma_while_black_ink_stays_zero() {
+    fn ai_colorize_stage_i_binary_black_and_white_receive_ai_chroma_with_bounded_luminance_change()
+    {
         let base = ColorImage::new([2, 1], vec![Color32::BLACK, Color32::WHITE]);
         for rgb in [[255, 0, 0], [0, 255, 0], [0, 0, 255], [20, 210, 123]] {
             let result = AiColorizeResult {
@@ -274,10 +275,17 @@ mod sana_colorize_compose_tests {
             };
             for mix in [1, 25, 100, 200] {
                 let output = compose(&base, &result, mix);
-                assert_eq!(output.pixels[0], Color32::BLACK);
-                let [r, g, b, a] = output.pixels[1].to_array();
-                assert!(r.max(g).max(b) > r.min(g).min(b));
-                assert_eq!(a, 255);
+                for (index, pixel) in output.pixels.iter().enumerate() {
+                    let [r, g, b, a] = pixel.to_array();
+                    assert!(r.max(g).max(b) > r.min(g).min(b));
+                    let y = luminance([r.into(), g.into(), b.into()]);
+                    if index == 0 {
+                        assert!(y > 0.0 && y <= MAX_BLACK_BRIGHTENING + 0.5);
+                    } else {
+                        assert!(255.0 - y <= MAX_WHITE_DARKENING + 0.5);
+                    }
+                    assert_eq!(a, 255);
+                }
             }
         }
     }
@@ -321,13 +329,13 @@ mod sana_colorize_compose_tests {
             [3, 1],
             [0, 128, 255].into_iter().map(Color32::from_gray).collect(),
         );
-        for (rgb, middle, white) in [
-            ([255, 0, 0], [255, 12, 12], [255, 174, 174]),
-            ([0, 255, 0], [0, 179, 0], [30, 255, 30]),
-            ([0, 0, 255], [49, 49, 255], [186, 186, 255]),
-            ([0, 255, 255], [0, 163, 163], [0, 255, 255]),
-            ([255, 0, 255], [255, 0, 255], [255, 166, 255]),
-            ([255, 255, 0], [138, 138, 0], [255, 255, 0]),
+        for (rgb, black, middle, white) in [
+            ([255, 0, 0], [75, 0, 0], [255, 12, 12], [255, 174, 174]),
+            ([0, 255, 0], [0, 22, 0], [0, 201, 0], [30, 255, 30]),
+            ([0, 0, 255], [0, 0, 222], [49, 49, 255], [186, 186, 255]),
+            ([0, 255, 255], [0, 20, 20], [0, 183, 183], [0, 255, 255]),
+            ([255, 0, 255], [56, 0, 56], [255, 0, 255], [255, 166, 255]),
+            ([255, 255, 0], [17, 17, 0], [155, 155, 0], [255, 255, 0]),
         ] {
             let result = AiColorizeResult {
                 w: 1,
@@ -335,7 +343,19 @@ mod sana_colorize_compose_tests {
                 rgb: rgb.to_vec(),
             };
             let output = compose(&base, &result, 200);
-            assert_eq!(output.pixels[0], Color32::BLACK);
+            // Mix=200 makes each of these chroma ranges empty (rule 0).
+            let color = rgb.map(f64::from);
+            let cy = luminance(color);
+            let d = color.map(|component| (component - cy) * 2.0);
+            assert!(-d[0].min(d[1]).min(d[2]) > 255.0 - d[0].max(d[1]).max(d[2]));
+            let target = chroma_luminance(0.0, d);
+            assert!(target > 0.0 && target <= MAX_BLACK_BRIGHTENING);
+            assert_eq!(
+                output.pixels[0],
+                Color32::from_rgb(black[0], black[1], black[2])
+            );
+            let black_y = luminance(black.map(f64::from));
+            assert!(black_y > 0.0 && black_y <= MAX_BLACK_BRIGHTENING + 0.5);
             assert_eq!(
                 output.pixels[1],
                 Color32::from_rgb(middle[0], middle[1], middle[2])
@@ -354,17 +374,12 @@ mod sana_colorize_compose_tests {
         for y in [20.0, 20.0 + epsilon, 215.0 - epsilon, 215.0] {
             assert_eq!(chroma_luminance(y, d).to_bits(), y.to_bits());
         }
-        assert_eq!(chroma_luminance(20.0 - epsilon, d), 20.0 - epsilon);
+        assert_eq!(chroma_luminance(20.0 - epsilon, d), 20.0);
         assert_eq!(chroma_luminance(215.0 + epsilon, d), 215.0);
         assert_eq!(chroma_luminance(255.0, d), 215.0);
         let single = [-100.0, 0.0, 155.0]; // lo = hi = 100.
-        for (y, expected) in [
-            (0.0, 0.0),
-            (99.0, 99.0),
-            (100.0, 100.0),
-            (101.0, 100.0),
-            (255.0, 191.0),
-        ] {
+        for y in [0.0, 99.0, 100.0, 101.0, 255.0] {
+            let expected = 100.0_f64.clamp(y - MAX_WHITE_DARKENING, y + MAX_BLACK_BRIGHTENING);
             assert_eq!(chroma_luminance(y, single), expected);
         }
     }
@@ -377,8 +392,16 @@ mod sana_colorize_compose_tests {
             [([-400.0, 0.0, 100.0], 204.0), ([-100.0, 0.0, 400.0], 51.0)];
         for (d, target) in cases {
             for y in [0.0, 128.0, 255.0, target - 1.0, target, target + 1.0] {
-                let expected = target.clamp(y - 64.0, y);
+                let expected = target.clamp(y - MAX_WHITE_DARKENING, y + MAX_BLACK_BRIGHTENING);
                 assert_eq!(chroma_luminance(y, d), expected);
+            }
+            // The empty-range optimum is above black: only the allowed amount
+            // of brightening is available, even though the target is far away.
+            assert_eq!(chroma_luminance(0.0, d), target.min(MAX_BLACK_BRIGHTENING));
+            assert!(chroma_luminance(0.0, d) > 0.0);
+            for y in [0.0, 128.0, 255.0] {
+                let shift = chroma_luminance(y, d) - y;
+                assert!((-MAX_WHITE_DARKENING..=MAX_BLACK_BRIGHTENING).contains(&shift));
             }
         }
     }
@@ -396,7 +419,10 @@ mod sana_colorize_compose_tests {
         let darkening = 255.0 - luminance([pixel[0].into(), pixel[1].into(), pixel[2].into()]);
         assert!(darkening > MAX_WHITE_DARKENING);
         assert!(darkening <= MAX_WHITE_DARKENING + 0.5);
-        assert_eq!(chroma_luminance(255.0, [-182.376, 72.624, -182.376]), 191.0);
+        assert_eq!(
+            chroma_luminance(255.0, [-182.376, 72.624, -182.376]),
+            72.624_f64.clamp(255.0 - MAX_WHITE_DARKENING, 255.0),
+        );
     }
 
     #[test]
@@ -423,6 +449,12 @@ mod sana_colorize_compose_tests {
             h: 768,
             rgb: (0..512 * 768 * 3).map(|_| next_byte(&mut seed)).collect(),
         };
+        eprintln!(
+            "stage_i_compose_bounds white_darkening={} black_brightening={}",
+            MAX_WHITE_DARKENING, MAX_BLACK_BRIGHTENING
+        );
+        // The old reference intentionally has no luminance movement. Both paths
+        // keep the same binary fixture; no assertion requires black to match.
         // Warm both paths and Rayon before taking alternating measurements.
         drop(black_box(old_compose(&base, &result, 100)));
         drop(black_box(compose(&base, &result, 100)));
@@ -490,7 +522,8 @@ mod sana_colorize_compose_tests {
         };
         // At mix=200, d=[244.884,-55.116,-175.116] gives lo=175.116 >
         // hi=10.116 (rule 0). The optimal Y'=106.320428... lies within
-        // [128-64,128], and one common scale 255/420 maps red/blue to 255/0.
+        // the allowed luminance interval, and one common scale 255/420 maps
+        // red/blue to 255/0.
         let pixel = compose(&base, &result, 200).pixels[0].to_array();
         assert_eq!(pixel, [255, 73, 0, 255]);
         let darkening = 128.0 - luminance([pixel[0].into(), pixel[1].into(), pixel[2].into()]);
@@ -508,7 +541,10 @@ mod sana_colorize_compose_tests {
             assert!((-MAX_WHITE_DARKENING - 0.5..=MAX_BLACK_BRIGHTENING + 0.5).contains(&change));
             // Independent fixture arithmetic: each component must use the same
             // in-gamut scale, with only the final half-level rounding error.
-            let y = optimal_target.clamp(gray as f64 - 64.0, gray as f64);
+            let y = optimal_target.clamp(
+                gray as f64 - MAX_WHITE_DARKENING,
+                gray as f64 + MAX_BLACK_BRIGHTENING,
+            );
             let scale = 1.0_f64.min((255.0 - y) / 244.884).min(y / 175.116);
             for (channel, delta) in [244.884, -55.116, -175.116].into_iter().enumerate() {
                 let exact = y + scale * delta;
@@ -522,7 +558,7 @@ mod sana_colorize_compose_tests {
     }
 
     #[test]
-    fn ai_colorize_gamut_mapping_colors_white_and_keeps_black_with_bounded_luminance_change() {
+    fn ai_colorize_gamut_mapping_colors_black_and_white_with_bounded_luminance_change() {
         let source = ColorImage::new([256, 1], (0..=255).map(Color32::from_gray).collect());
         for rgb in [
             [255, 0, 0],
@@ -538,12 +574,14 @@ mod sana_colorize_compose_tests {
             };
             for mix in [0, 1, 25, 50, 100] {
                 let output = compose(&source, &result, mix);
-                assert_eq!(output.pixels[0], Color32::BLACK);
                 if mix == 0 {
+                    assert_eq!(output.pixels[0], Color32::BLACK);
                     assert_eq!(output.pixels[255], Color32::WHITE);
                 } else {
-                    let [r, g, b, _] = output.pixels[255].to_array();
-                    assert!(r.max(g).max(b) > r.min(g).min(b));
+                    for index in [0, 255] {
+                        let [r, g, b, _] = output.pixels[index].to_array();
+                        assert!(r.max(g).max(b) > r.min(g).min(b));
+                    }
                 }
                 for (index, pixel) in output.pixels.iter().enumerate() {
                     let [r, g, b, _] = pixel.to_srgba_unmultiplied();
@@ -636,10 +674,10 @@ mod sana_colorize_compose_tests {
         let base = ColorImage::filled([1, 1], Color32::from_gray(128));
         for (rgb, exact) in [
             ([255, 0, 0], [255.0, 12.429514859029723, 12.429514859029723]),
-            ([0, 255, 0], [0.0, 178.9709172259508, 0.0]),
+            ([0, 255, 0], [0.0, 201.34228187919464, 0.0]),
             ([0, 0, 255], [49.13666738521233, 49.13666738521233, 255.0]),
             ([255, 0, 255], [255.0, 0.0, 255.0]),
-            ([20, 210, 123], [0.0, 169.68475753638944, 91.98700013814798]),
+            ([20, 210, 123], [0.0, 190.0, 103.0]),
         ] {
             let result = AiColorizeResult {
                 w: 1,

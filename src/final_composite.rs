@@ -780,6 +780,48 @@ mod tests {
     }
 
     #[test]
+    fn colorize_statistics_applied_ai_counts_new_color_on_pure_black() {
+        let base = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::BLACK));
+        let mut plan = ai_colorize_plan();
+        plan.ai_colorize = AiColorizeStage::Finish {
+            result: Arc::new(AiColorizeResult {
+                w: 1,
+                h: 1,
+                rgb: vec![255, 0, 0],
+            }),
+            mix: 100,
+        };
+        let FinalCompositeResult::Ready {
+            pixels,
+            timing,
+            ai_colorize,
+            ..
+        } = execute_final_composite(base, plan, &AtomicBool::new(false))
+        else {
+            panic!("uncancelled black-page finish");
+        };
+        assert!(matches!(ai_colorize, AiColorizeOutcome::Applied(_)));
+        assert!(
+            pixels
+                .pixels
+                .iter()
+                .all(|pixel| pixel.r() > pixel.g() && pixel.r() > pixel.b())
+        );
+        let stats = timing.colorize_stats.expect("black-page color is measured");
+        assert_eq!(stats.valid_samples, 4);
+        assert_eq!(stats.ai_state, ColorizeAiState::Applied);
+        assert_eq!(stats.method, crate::colorize::ColorizeMethod::Ai);
+        assert_eq!(stats.midtone_fraction, Some(0.0));
+        assert_eq!(stats.colored_fraction, Some(1.0));
+        assert!(
+            stats
+                .mean_saturation
+                .is_some_and(|saturation| saturation >= 8.0)
+        );
+        assert!(!stats.lut_applied);
+    }
+
+    #[test]
     fn colorize_statistics_distinguish_pending_and_failed_ai_without_lut_fallback() {
         let base = Arc::new(egui::ColorImage::filled(
             [32, 32],
