@@ -97072,6 +97072,21 @@ impl App {
             self.note_ai_colorize_finish_wait(key, false, true, false);
         }
         for key in disconnected {
+            if crate::perf::is_enabled()
+                && let Some(owner) = self
+                    .final_effect_pending
+                    .get(&key)
+                    .filter(|pending| {
+                        pending.ai_colorize_finish.is_none()
+                            && pending
+                                .state
+                                .edit_input()
+                                .is_none_or(|input| !input.reuses_completed_final())
+                    })
+                    .and_then(|pending| pending.ai_colorize_priority.as_ref())
+            {
+                owner.record_page_complete("failed", Some("final_effect_worker_disconnected"));
+            }
             self.record_prepared_edit_disposition(
                 key,
                 PreparedEditDisposition::Cancelled(PreparedEditCancel::WorkerDisconnected),
@@ -97344,6 +97359,12 @@ impl App {
                     } else {
                         None
                     };
+                    self.record_ai_colorize_page_complete(
+                        key,
+                        pending.ai_colorize_priority.as_ref(),
+                        &ai_colorize,
+                        &texture,
+                    );
                     self.final_composite_cache.insert(
                         key,
                         FinalCompositeEntry {
@@ -97711,12 +97732,23 @@ impl App {
             plan.ai_colorize,
             crate::final_composite::AiColorizeStage::Finish { .. }
         );
+        if let Some(owner) = &ai_colorize_priority {
+            self.attach_ai_colorize_page_trace(key, owner);
+        }
+        let finish_display = crate::perf::is_enabled()
+            && finishing
+            && self
+                .ai_colorize_display_unit_pages()
+                .contains(&key.edit_key.idx);
+        let worker_ai_colorize_priority = crate::perf::is_enabled()
+            .then(|| ai_colorize_priority.clone())
+            .flatten();
         let spawn_result = std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
                 let _diagnostic = DiagnosticEffectWorker::new(worker_diagnostic);
                 let result = execute_final_composite(source, plan, &worker_cancel);
-                if finishing {
+                if finishing && crate::perf::is_enabled() {
                     if let FinalCompositeResult::Ready {
                         elapsed_ms, pixels, ..
                     } = &result
@@ -97726,11 +97758,13 @@ impl App {
                             "finish",
                             None,
                             0,
-                            &[
-                                ("ms", (*elapsed_ms).into()),
-                                ("pixels", pixels.pixels.len().into()),
-                                ("display", (!prefetch).into()),
-                            ],
+                            &sana_colorize::ai_colorize_finish_fields(
+                                worker_ai_colorize_priority.as_ref(),
+                                key.edit_key.idx,
+                                finish_display,
+                                *elapsed_ms,
+                                pixels.pixels.len(),
+                            ),
                         );
                     }
                 }
@@ -97796,6 +97830,12 @@ impl App {
                 true
             }
             Err(error) => {
+                if crate::perf::is_enabled()
+                    && !finishing
+                    && let Some(owner) = &ai_colorize_priority
+                {
+                    owner.record_page_complete("failed", Some("final_effect_worker_spawn_failed"));
+                }
                 crate::logger::log(format!(
                     "[final-effect] worker spawn failed idx={} error={error}",
                     key.edit_key.idx

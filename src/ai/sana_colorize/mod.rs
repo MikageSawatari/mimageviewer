@@ -10,6 +10,7 @@ pub(crate) mod sampler;
 pub(crate) mod service;
 pub(crate) mod session;
 pub(crate) mod tags;
+pub(crate) mod telemetry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AiColorizeResult {

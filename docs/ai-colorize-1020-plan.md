@@ -1178,3 +1178,41 @@ AI 先読みの単位の修正 (2026-12-09): 統括と設計担当が読んだ�
 演出 OFF の単ページは動画を除いた静止画順 (前方優先) を維持し、cold 状態でも単位を構築しない。画像・動画の混在順と構築回数ゼロを回帰で検査する。
 元画像の演出用先読みは既存の条件を維持し、見開きの保持・退去による取消には同じ AI 計画を加える。分割・リモート操作中・連結読み・単位を作れない場合は従来の予備経路を保つ。
 既存の navigation / unit cache と逆引きを共用し、warm 状態の再構築・全一覧比較・位置の線形走査がゼロである回帰と、実 producer から 2 見開き先への Sana submit・保持・状態表示の一致を検査する。
+
+#### perf のページ相関と空き区間 (2026-12-09)
+
+ページの診断情報は既存の購読の優先度の持ち主にだけ付け、サービスの選択条件には使わない。
+実際に job を受け付けた境界で `trace_id` を採番し、`context`・`idx`・`items_generation`・`composite_key` と最初の要求時刻を固定する。
+admission に断られた試行では作らず、ticket の clone / Completed 入力 / 仕上げは同じ trace を引き継ぐ。
+サービスの相乗りは request が 1 つでも trace は購読ごとに別なので、`request_id` と `submit` で複数のページへ結ぶ。
+Sana の内容アドレスは `key`。直ちに終わる submit と、submit 前のキャッシュ読みには request_id が無いので 0 とし、ページは trace_id で結ぶ。
+viewer の idx を持たない単独のサービス利用は request_id / key だけを出し、idx を推定しない。
+
+| cat / kind | 境界 | 項目 (共通の t / tid / seq を除く) |
+| --- | --- | --- |
+| `ai_colorize/page_request` (新設) | job の admission 後・worker 起動前、trace ごと 1 回 | `trace_id`, `context`, `idx`, `items_generation`, `composite_key`, `request_id` (初期値 0), `display` |
+| `ai_colorize/display_begin`, `display_end` (新設) | 購読の表示優先度が変化したときだけ。最初から Display なら request とともに begin | ページの共通項目、解決後の `key`。end はその表示要求区間の `ms` |
+| `ai_colorize/submit` (新設) | サービスへの投入・相乗り・即時終端、購読ごと 1 回 | `key`, `request_id`, `coalesced`, `priority` (display/background), `display`。viewer の購読ならページの共通項目 |
+| `ai_colorize/cache` (拡張) | メモリ / ディスク照会 | `key`, `source` (memory/disk/miss), `request_id`。購読を渡した照会なら `trace_id`, `context`, `idx`, `items_generation`, `display`, `priority` も出す。単独の照会は request_id=0 の未相関情報 |
+| `ai_colorize/infer` (拡張) | 推論が戻ったとき (失敗・取消を含む) | `key`, `request_id`, `priority`, `display`, `queued_display`, `queued_background`, `w`, `h`, `full_steps`, `skipped_steps`, `ms` |
+| `ai_colorize/finish` (拡張) | 色差合成の CPU worker が戻ったとき | `idx`, `display`, `display_at=finish_start`, `ms`, `pixels`。購読があればページの共通項目・`key`, `priority` (emit 時の購読値) |
+| `ai_colorize/page_complete` (新設) | 成功は最終出力の採用、失敗・取消・受付不可は終端、trace ごと 1 回 | ページの共通項目、`key` (解決済みなら), `route`, `outcome`, `reason` (あれば), `ms`, `request_ms`, `display_ms`。成功は採用した source の `texture_id` も出す |
+| `ai_colorize/ready_to_finish`, `display_wait` (拡張) | 既存の仕上げ採用の計測 | 従来の `idx`, `ms` と理由を維持し、trace があれば `trace_id`, `context`, `items_generation`, `request_id`, `key`, `display`, `priority` を足す |
+| `ai_colorize/worker_idle_begin` (新設) | 読み込み済みで生きた待ち要求が無くなり、worker が待ちへ入るとき | `idle_id`, `state=loaded`。lease の通知等で起きても同じ空き区間では重ねて出さない |
+| `ai_colorize/worker_idle_end` (新設) | 次の要求を取り出す / 解放へ移る / shutdown のとき | `idle_id`, `ms`, `reason` (request/release/shutdown), `request_id` (request のときだけ) |
+| `ai_colorize/session_load` (拡張) | 共通のロード・5 グラフの慣らしが戻ったとき | `key`, `request_id`, `ms`, `success`, `includes_warmup=true` |
+| `ai_colorize/session_release` (新設) | 読み込み済みセッションの解放へ移るとき | `reason` (idle_timeout/closed/pack_changed/shutdown) |
+| `fs/paint`, `fs/continuous_draw` (項目だけ拡張) | 既存の描画計測のまま | `context` を追加。既存の `idx`, `items_generation`, source の `texture_id` と合わせ、採用後の実描画へ厳密に結ぶ。新しい描画イベントや走査は足さない |
+
+`infer` の優先度と待ち件数は **取り出し時点** の値で、待ち件数は取り出した request を除く生きた request 数 (購読数ではない)。
+`finish.display` は起動時の実表示単位の snapshot であり、完了時の表示を意味しない。同イベントの priority は emit 時の購読値なので、途中で表示を離れた場合は異なり得る。
+`page_complete.route` は成功なら infer/disk/memory、その他は failed/cancelled/unavailable/not_applicable。
+成功を ticket の Ready 公開だけでは数えず、仕上げまで採用して初めて applied とする。停止・破棄は成功へ読み替えない。
+`request_ms` は最初の job 要求から、`display_ms` は今の表示要求区間の開始から (先読み中なら null)、`ms` は display_ms があればそれ、なければ request_ms。
+表示を離れて戻った場合は新しい表示要求区間から測る。ロード・慣らし・解放を空き時間と混ぜず、空き区間は明示した begin/end だけから数える。
+新しい項目の文字列・配列は perf 有効時だけ組み、購読の遷移以外で毎フレームのイベントを増やさない。
+
+解析は `python scripts/analyze_perf.py <jsonl> ai-colorize [--json-out <file>]`。
+ページの要求・表示要求・完了経路・待ち時間、request ごとの推論と待ち件数、明示した空き区間、表示待ち分布を出す。
+採用後の実描画は session/context/idx/texture_id と世代が一致した既存の描画イベントだけで結び、holdover・世代違い・複数 trace の曖昧性・旧ログの欠落を時刻の近さで埋めない。
+先読みで完了したページの表示要求時刻と実描画時刻は別に示す。既存の `colorize` 等のサブコマンドの出力は変えない。

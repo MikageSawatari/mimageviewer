@@ -2,6 +2,71 @@ use super::*;
 use crate::ai::sana_colorize::service::test_ticket_for_test;
 
 #[test]
+fn ai_colorize_finish_reporting_uses_visible_continuous_pages_including_prefetch_origin() {
+    use crate::displayed_image_transform::{
+        DisplayedImageTransform, DisplayedImageTransformInput, FullscreenFitScaleLimits,
+        FullscreenPageLayoutKind, RectPixelFit, ResolvedDisplayPlacement,
+    };
+
+    let ctx = egui::Context::default();
+    let mut app = crate::app::final_prepare::tests::app(&ctx);
+    app.take_ai_colorize_priority_full_scans_for_test();
+    app.fullscreen_idx = Some(0);
+    app.reading_flow = crate::settings::ReadingFlow::Vertical;
+    app.fullscreen_page_layout
+        .begin(FullscreenPageLayoutKind::Continuous);
+    for (idx, pan_y) in [(1, 0.0), (2, 1000.0)] {
+        app.fullscreen_page_layout.push(
+            DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+                page_idx: idx,
+                viewport_rect: egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                ),
+                source_size: egui::vec2(80.0, 120.0),
+                texture_size: egui::vec2(80.0, 120.0),
+                rotation: Default::default(),
+                free_rotation_rad: 0.0,
+                content_bbox: None,
+                fit_mode: crate::fullscreen_specified_scale::FullscreenFitInput::Legacy(
+                    crate::settings::FullscreenFitMode::Page,
+                ),
+                fit_scale_limits: FullscreenFitScaleLimits::default(),
+                pixels_per_point: 1.0,
+                placement: ResolvedDisplayPlacement::Normal {
+                    zoom_pan: Some((1.0, egui::vec2(0.0, pan_y))),
+                },
+                pixel_fit: RectPixelFit::Texels,
+            })
+            .unwrap(),
+        );
+    }
+    let pages = app.ai_colorize_display_unit_pages();
+    assert!(
+        pages.contains(&0),
+        "anchor remains displayed before layout catches up"
+    );
+    assert!(
+        pages.contains(&1),
+        "visible non-anchor has a prefetch producer"
+    );
+    assert!(
+        !pages.contains(&2),
+        "offscreen prepared page is not displayed"
+    );
+    for (idx, expected) in [(0, true), (1, true), (2, false)] {
+        let fields: HashMap<_, _> =
+            ai_colorize_finish_fields(None, idx, pages.contains(&idx), 12.0, 9600)
+                .into_iter()
+                .collect();
+        assert_eq!(fields["idx"], idx);
+        assert_eq!(fields["display"], expected);
+        assert_eq!(fields["display_at"], "finish_start");
+    }
+    assert_eq!(app.take_ai_colorize_priority_full_scans_for_test(), 0);
+}
+
+#[test]
 fn ai_colorize_admission_has_one_derivation_and_preserves_process_lifetime_stops() {
     use crate::sana_colorize_addon::{InstallationState as I, Snapshot};
     use crate::settings::AiFeatureMode as M;

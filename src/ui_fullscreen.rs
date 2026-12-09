@@ -13210,6 +13210,10 @@ impl App {
             key.as_deref(),
             self.input_seq,
             &[
+                (
+                    "context",
+                    format!("{:?}", self.projected_viewer_context_id()).into(),
+                ),
                 ("idx", serde_json::Value::from(idx as u64)),
                 (
                     "items_generation",
@@ -33672,6 +33676,10 @@ impl App {
                 event_key.as_deref(),
                 entry_seq,
                 &[
+                    (
+                        "context",
+                        format!("{:?}", self.projected_viewer_context_id()).into(),
+                    ),
                     ("idx", serde_json::Value::from(page.idx())),
                     (
                         "items_generation",

@@ -427,9 +427,13 @@ fn execute_ai_colorize_stage(
             )),
         ));
     }
+    let trace_priority = match &wait {
+        AiColorizeWait::NonBlocking { priority, .. } => Some(priority),
+        AiColorizeWait::Blocking { .. } => None,
+    };
     let cached = service
-        .lookup_memory(key)
-        .or_else(|| service.lookup_disk(key));
+        .lookup_memory_with_priority(key, trace_priority)
+        .or_else(|| service.lookup_disk_with_priority(key, trace_priority));
     let outcome = if let Some(result) = cached {
         AiColorizeOutcome::Applied(result)
     } else {
