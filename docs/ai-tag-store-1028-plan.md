@@ -292,7 +292,10 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
    退避 (`settings.rs` の `settings.db.preupgrade-v<前の版>`、`db_backup::preupgrade_group_of` で 3 世代まで) と同じ規則にする。
    tags.db にも過去に同じ名前の退避 (`tags.db.preupgrade-v3.2.0`) があり、`preupgrade_group_of("tags.db", ..)` の試験がある。
    - 写し方: 専用の接続で `PRAGMA wal_checkpoint(TRUNCATE)` を行い、結果が「完了 (busy 0・WAL 0 ページ)」で WAL ファイルが 0 バイトであることを
-     確かめてから接続を閉じ、`tags.db` を 1 ファイルだけ複写する (`std::fs::copy`)。この時点で tags.db を開いている接続は無いので
+     確かめてから接続を閉じ、`tags.db` を同じフォルダの一時名 `tags.db.upgrade-copy.tmp` へ複写し (`std::fs::copy`)、
+     複写完了後に既存先を上書きしない rename で本来の退避名へ移す。一時名は退避の刈り込み対象にしない。
+     前回の残った一時名は複写で上書きし、複写/公開の失敗では一時名を消す。本来の退避名が既に在れば複写しない。
+     この時点で tags.db を開いている接続は無いので
      checkpoint は必ず完了し、複写は一貫した内容になる。確かめられなければ失敗として扱う (§5.3)。
      `VACUUM INTO` (settings.db の退避の方法) は報告者の規模で 19 s かかるので使わない (§1.7)。複写は 3.4 GB の読み書きで、
      計測の複写 (OS のキャッシュが温かい) は 1〜2 s。キャッシュが冷えていればディスクの速さで決まる (HDD なら 30 s 程度の見積もり、未計測)。
@@ -318,7 +321,7 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
 ### 5.3 失敗したとき (まれな失敗の割り切り)
 
 - 退避 (手順 1) と変換 (手順 2 の 1 transaction) の失敗 (ディスクフル・DB の異常・強制終了) では、DB は変換前のまま
-  (退避の途中なら複写先の半端なファイルを消す)。ログを書き、**その起動を終える**: 今のデータフォルダの初期化の失敗と同じ経路
+  (退避の途中なら一時名の半端なファイルを消す。強制終了で一時名が残っても、次回の複写で上書きする)。ログを書き、**その起動を終える**: 今のデータフォルダの初期化の失敗と同じ経路
   (`lib.rs` の `exit_startup_with_notice` → `data_dir::show_fatal_messagebox`) で「AI タグの保存形式を更新できませんでした。
   空き容量を確かめて、もう一度 mIV を起動してください (詳細はログ)」を出して終了する。次の起動でやり直す。
 - 画面・App・worker・受け口はまだ 1 つも作っていないので、終了で止めるものは無い。未変換の DB は、新しい版のどの経路からも開かれない (§3.4)。
@@ -629,12 +632,51 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
 
 - 本書の決定記録に「tags.db を退避へ戻すと評価も戻る」とあるが、現行コードの ★評価は別の `rating.db`。
   実装を変更せず、マニュアルと現行説明を「手のタグ・外した AI タグなど tags.db 内は戻る、★評価は変わらない」と訂正した。
-- 同名の退避を維持する指定と最終名への `std::fs::copy` に従った。通常の copy エラーは半端な先を消す。
-  複写中にプロセス自体を強制終了した場合は cleanup を実行できず、未完了の同名退避が残り次回は既存扱いで飛ばす限界がある。
-  元の DB は変換前だが、その場合の退避の有効性まで保証していない。今回、自動復旧や一時ファイル公開方式への設計変更は入れていない。
+- 退避は 2 往復目の検収指示に従い、一時名へ複写してから既存先を上書きしない rename で公開する方式へ変更した (§5.2)。
 - cargo (build/test/check/fmt/clippy すべて)・製品 exe 起動・実プロファイルへのアクセス・commit/push は指示に従い一切実施していない。
   `rustfmt` を変更ファイルへ直接実行した構文解析/整形、`git diff --check`、UI glyph の Python 検査 (0 件) のみ。
   これはコンパイル成功や試験合格の証拠ではない。検証ビルドも作っていない。
 - 一覧 400 件の実経路/変換/索引の実測、全自動検証、Win32 窓の表示確認は残る。
   一覧実測が旧形式より遅い場合の語彙一括読取への切替 (§1.6) は、実測前に選ばず設計担当へ引き継ぐ。
 - 実装の独立レビューは受けていない。設計の過去 ACCEPT を実装の検収と混同しない。
+
+**2 往復目 (基準 `3a5d325fa`、2026-12-09)**
+
+- 設計担当から、基準のコンパイルは警告の追加なし、関連試験 723 件は 721 成功/2 失敗と報告を受けた。
+  以下はその後の修正であり、修正後のコンパイル/試験はまだ実行していない。
+- MCP 試験の失敗は試験 fixture の列指定なし `INSERT ... SELECT` が旧 14 列のままだったため。
+  `src/agent_ipc/auto_tag_tests.rs` に列指定を加え、`terms` は既定の空列として新しい語を入れる。
+  全体検索で残っていた列指定なし VALUES fixture (`src/auto_tag_display_cache.rs`、`src/auto_tag_suggestions.rs`) も
+  列指定へ揃えた。旧版往復試験の全列コピーも、実 schema から列挙したコピー先列を明示する。
+- 孤立語の取り込み試験の失敗も試験側。本番 `auto_tag_transfer::apply` は既に語の破棄を比較前の正規化へ適用し、
+  2 回目の `committed.auto_tags` は 0。`ImportSummary.changed` は bundle に含まれる節であり、実変更ではない
+  (`manifest.sections.changed()` で設定)。`src/metadata_transfer/auto_tag_transfer/tests.rs` の試験は
+  「実変更数 0・表示失効なし・保存値不変」を確認し、節がある `changed.auto_tags` は true とする。
+  取り込み結果の UI も `summary.committed.auto_tags` を表示する。本番の転送処理は変更しない。
+- `src/auto_tag_upgrade.rs`: 最終名の予約をやめ、`tags.db.upgrade-copy.tmp` へ複写後に
+  既存 `archive_converter::replace_file_atomic(..., true)` で公開する。Windows は REPLACE_EXISTING なしの MoveFileExW。
+  複写中の強制終了では退避名が現れず、次回の複写は残った一時名を上書きする。通常の複写/公開の失敗は一時名を削除し、
+  元の DB と既存の最終名を変更しない。新しい退避の公開後だけ従来の刈り込みを行う。
+- `src/auto_tag_upgrade_window.rs`: DPI に合わせて client 領域/子要素/余白を拡大し、
+  `AdjustWindowRectExForDpi` で外枠を加える。`SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS)` の
+  `lfMessageFont` からフォントを作り、窓と子を破棄した後で `DeleteObject` する。
+  共用できる起動時の message-font helper は無かったため、この小さな窓の所有者内に置いた。
+- DPI の追加点検: 現行は winit 0.30.13 の EventLoop 作成時に初めて process の PMv2 を設定するため、
+  それより前の進捗窓では DPI unaware の可能性がある。窓作成中だけ thread の PMv2 を適用して元に戻す
+  guard をこの窓の実装内へ加え、DPI 取得と窓・フォントの作成時の文脈を揃えた。
+  設計担当の判断 (2026-12-09): process の PMv2 初期化は前倒ししない。進捗の窓は `run_startup` が戻る前に破棄され
+  (`ProgressWindow` の drop)、winit が process の設定を行う時点ではこの窓の HWND は残っていない。thread の文脈は窓の作成の間だけで、
+  process の DPI 設定は変えないので、winit の初期化の前提は今と同じ。
+- この往復の変更ファイルは上記 6 ソースと本書。cargo・製品 exe・実プロファイル・commit/push は今回も使用しない。
+  直接 rustfmt の構文解析/整形、差分空白検査、3 fixture の実 SQL を 15 列 schema のメモリ SQLite で実行して
+  空の `terms` が既定で入ることの確認を行った。Rust 試験と実装の独立レビューは未実施。
+
+この往復で追加/変更した試験と filter (`cargo nextest run -p mimageviewer --lib -E '<filter>'`、実行は設計担当):
+
+| filter | 試験 |
+| --- | --- |
+| `test(/mcp_auto_tag_list_names_select_one_english_term_with_duplicate_japanese_labels/)` | 同名の既存試験の fixture を修正 |
+| `test(/auto_tag_display_reads_book_key_and_compares_cover_signature_reference_and_rotation|auto_tag_suggestions_worker_matches_english_and_japanese_and_returns_display_name/)` | 列指定に揃えた既存 fixture の利用試験 |
+| `test(/auto_tag_transfer_orphan_terms_are_normalized_before_change_detection/)` | 同名の既存試験の実変更/失効/保存値の確認を修正 |
+| `test(/auto_tag_upgrade_backup|auto_tag_upgrade_old_version_roundtrip/)` | 既存 `auto_tag_upgrade_backup_failure_removes_partial_copy_and_preserves_original` の注入先を一時名へ変更。新規 `auto_tag_upgrade_backup_overwrites_interrupted_temp_and_publishes_only_complete_copy`、`auto_tag_upgrade_backup_publish_failure_never_overwrites_snapshot_or_changes_database`。既存の退避不変/旧版往復も対象 |
+| `test(/auto_tag_upgrade_window_geometry/)` | 新規 `auto_tag_upgrade_window_geometry_scales_client_and_label_at_96_144_192_dpi`、`auto_tag_upgrade_window_geometry_uses_96_dpi_when_dpi_is_unavailable` |

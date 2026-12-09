@@ -19,6 +19,7 @@ use crate::auto_tags::AutoTagCategory;
 mod window;
 
 pub(crate) const FAILURE_NOTICE: &str = "AI タグの保存形式を更新できませんでした。\n空き容量を確かめて、もう一度 mIV を起動してください (詳細はログ)。";
+const BACKUP_COPY_TEMP: &str = "tags.db.upgrade-copy.tmp";
 
 #[derive(Default)]
 pub(crate) struct Progress {
@@ -116,6 +117,7 @@ pub(crate) fn run_startup(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FaultPoint {
     BackupCopy,
+    BackupPublish,
     Schema,
     ItemWritten,
     BeforeCommit,
@@ -178,33 +180,37 @@ fn backup(
         "tags.db.preupgrade-v{}",
         crate::settings::safe_version_label(old_version.unwrap_or("unknown"))
     ));
-    // Reserve without overwriting an earlier snapshot, including a racing creator.
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&target)
-    {
-        Ok(reservation) => drop(reservation),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+    match std::fs::metadata(&target) {
+        Ok(_) => {
             log(&format!(
                 "backup already exists; copy skipped: {}",
                 target.display()
             ));
             return Ok(());
         }
-        Err(error) => return Err(format!("reserve backup {}: {error}", target.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("inspect backup {}: {error}", target.display())),
     }
+    // A stopped process may leave this scratch file. It is never a retained
+    // backup and copy replaces it; only the completed copy receives the final name.
+    let temporary = data_dir.join(BACKUP_COPY_TEMP);
     let copied = (|| {
         fault(FaultPoint::BackupCopy)?;
-        std::fs::copy(path, &target)
-            .map_err(|error| format!("copy backup {}: {error}", target.display()))?;
+        std::fs::copy(path, &temporary)
+            .map_err(|error| format!("copy backup {}: {error}", temporary.display()))?;
+        fault(FaultPoint::BackupPublish)?;
+        // This helper uses MoveFileExW without REPLACE_EXISTING on Windows.
+        crate::archive_converter::replace_file_atomic(&temporary, &target, true)
+            .map_err(|error| format!("publish backup {}: {error}", target.display()))?;
         Ok(())
     })();
     if let Err(error) = copied {
-        if let Err(cleanup) = std::fs::remove_file(&target) {
+        if let Err(cleanup) = std::fs::remove_file(&temporary)
+            && cleanup.kind() != std::io::ErrorKind::NotFound
+        {
             log(&format!(
                 "remove incomplete backup {}: {cleanup}",
-                target.display()
+                temporary.display()
             ));
         }
         return Err(error);
@@ -670,7 +676,12 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(",");
-        conn.execute_batch(&format!("INSERT INTO auto_tag_items SELECT {copied} FROM auto_tag_items WHERE item_key='keep'; UPDATE auto_tag_items SET item_key='renamed' WHERE item_key='keep'")).unwrap();
+        let destinations = columns
+            .iter()
+            .map(|name| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        conn.execute_batch(&format!("INSERT INTO auto_tag_items ({destinations}) SELECT {copied} FROM auto_tag_items WHERE item_key='keep'; UPDATE auto_tag_items SET item_key='renamed' WHERE item_key='keep'")).unwrap();
         legacy::save(
             &conn,
             "replace",
@@ -715,13 +726,15 @@ mod tests {
         let path = dir.path().join("tags.db");
         let before = std::fs::read(&path).unwrap();
         let target = dir.path().join("tags.db.preupgrade-v5.16.0");
+        let temporary = dir.path().join(BACKUP_COPY_TEMP);
         let result = upgrade_with_fault(
             dir.path(),
             Some("5.16.0"),
             &Progress::default(),
             &mut |point| {
                 if point == FaultPoint::BackupCopy {
-                    std::fs::write(&target, b"partial").unwrap();
+                    std::fs::write(&temporary, b"partial").unwrap();
+                    assert!(!target.exists(), "an incomplete copy has no backup name");
                     Err("injected copy failure".into())
                 } else {
                     Ok(())
@@ -730,7 +743,81 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(!target.exists());
+        assert!(!temporary.exists());
         assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn auto_tag_upgrade_backup_overwrites_interrupted_temp_and_publishes_only_complete_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = fixture(dir.path());
+        legacy::save(&conn, "image", &[("tag", "general", 0.9)]).unwrap();
+        drop(conn);
+        let path = dir.path().join("tags.db");
+        let before = std::fs::read(&path).unwrap();
+        let target = dir.path().join("tags.db.preupgrade-v5.16.0");
+        let temporary = dir.path().join(BACKUP_COPY_TEMP);
+        std::fs::write(&temporary, b"interrupted old copy").unwrap();
+        assert!(crate::db_backup::preupgrade_group_of("tags.db", BACKUP_COPY_TEMP).is_none());
+        let mut observed_complete_copy = false;
+        let result = upgrade_with_fault(
+            dir.path(),
+            Some("5.16.0"),
+            &Progress::default(),
+            &mut |point| {
+                if point == FaultPoint::BackupPublish {
+                    assert!(!target.exists());
+                    assert_eq!(std::fs::read(&temporary).unwrap(), before);
+                    observed_complete_copy = true;
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap(), UpgradeOutcome::Converted);
+        assert!(observed_complete_copy);
+        assert_eq!(std::fs::read(target).unwrap(), before);
+        assert!(!temporary.exists());
+    }
+
+    #[test]
+    fn auto_tag_upgrade_backup_publish_failure_never_overwrites_snapshot_or_changes_database() {
+        for competing_snapshot in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let conn = fixture(dir.path());
+            legacy::save(&conn, "image", &[("tag", "general", 0.9)]).unwrap();
+            drop(conn);
+            let path = dir.path().join("tags.db");
+            let before = std::fs::read(&path).unwrap();
+            let target = dir.path().join("tags.db.preupgrade-v5.16.0");
+            let temporary = dir.path().join(BACKUP_COPY_TEMP);
+            let result = upgrade_with_fault(
+                dir.path(),
+                Some("5.16.0"),
+                &Progress::default(),
+                &mut |point| {
+                    if point == FaultPoint::BackupPublish {
+                        assert!(!target.exists());
+                        assert_eq!(std::fs::read(&temporary).unwrap(), before);
+                        if competing_snapshot {
+                            // Exercise the real no-replace publish, even though
+                            // startup has only one producer and cannot race normally.
+                            std::fs::write(&target, b"first snapshot").unwrap();
+                        } else {
+                            return Err("injected publish failure".into());
+                        }
+                    }
+                    Ok(())
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(path).unwrap(), before);
+            assert!(!temporary.exists());
+            if competing_snapshot {
+                assert_eq!(std::fs::read(target).unwrap(), b"first snapshot");
+            } else {
+                assert!(!target.exists());
+            }
+        }
     }
 
     #[test]

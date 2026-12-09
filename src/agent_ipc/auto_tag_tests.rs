@@ -171,6 +171,8 @@ fn mcp_auto_tag_list_names_select_one_english_term_with_duplicate_japanese_label
     db.connection()
         .execute(
             "INSERT INTO auto_tag_items
+             (item_key,run_id,model_id,vocab_version,score_floor,mtime,size,cover_ref,rotation,
+              rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at)
              SELECT ?1,run_id,model_id,vocab_version,score_floor,mtime,size,cover_ref,rotation,
                     rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at
                FROM auto_tag_items WHERE item_key=?2",

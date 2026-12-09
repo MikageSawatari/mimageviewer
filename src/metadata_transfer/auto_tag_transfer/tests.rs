@@ -197,10 +197,14 @@ fn auto_tag_transfer_orphan_terms_are_normalized_before_change_detection() {
         let mut expected = orphan;
         expected.tags.clear();
         assert_eq!(setup.value(), keep_hidden.then_some(expected));
+        let before_second = setup.value();
         let second = setup.import();
         assert_eq!(second.failed_entries, 0);
         assert_eq!(second.committed.auto_tags, 0);
-        assert!(!second.changed.auto_tags);
+        assert!(!second.committed.store_mutations.auto_tag_display_stale());
+        assert_eq!(setup.value(), before_second);
+        // `changed` describes sections present in the bundle, not actual writes.
+        assert!(second.changed.auto_tags);
     }
 }
 
