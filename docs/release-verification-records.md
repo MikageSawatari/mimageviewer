@@ -12,6 +12,21 @@
 
 ---
 
+## v5.17.0 (2026-12-09)
+
+- **対象**: §1.1028 (AI タグを 1 ファイル 1 行で持つ形への作り替えと、初回起動の変換)・§1.1032 (タグビューの検索を入力が約 0.3 秒止まってから行う)・§1.984 の続き (動画アップスケールの Input changed)・§1.1030 (UnifyZip の末尾 NUL 付き ZIP 名)・バージョン情報と製品ページの #mImageViewer の投稿のお願い。§1.1026 は入れず v6.0.0 へ延期 (利用者 2026-12-09。3 件のうち使っていない語の一覧は §1.1028 で消えた)。
+- **配布ビルドの入力**: master `a233557a2` (版上げ `9092c640c` とサイトマップの再生成の後)。
+- **依存**: 上げない。v5.16.0 から Cargo.lock・`rust-toolchain.toml`・`.cargo` の差分なし (workspace の版番号を除く)。VST3 host・mIV Sound の変更なし (`-SkipVst3Bridge`)。tantivy の検索には触れていないので bench は省略。
+- **panic.log**: 54 件 17 種すべて disposition あり (`check-panic-log.ps1` exit 0)。`cargo fmt --all --check` 成功。
+- **自動テスト**: 本体 lib 全件 (master `751558788`) 24,185 件成功・126 件対象外。test-script 版の lib 全件 (`a233557a2`) 24,369 件成功・126 件対象外 (1,065 秒)。配布ビルドの test-full (`a233557a2`) は通過して配布物の作成まで完了。
+- **ReleaseChecks (サブ PC 担当がターミナル パネルから実行、利用者了承 2026-12-09「サブPCで実行OK」、事前確認 1 回・本番 1 回・再試行なし)**: キット `relcheck-a233557a2-20261209-100109` (manifest `456334d9…6a58696`)。**FAIL (exit 1)、利用者の判断で理由付きの FAIL として配布へ進めた** (利用者の言葉: 「理由付きで進めてください」)。
+  - 始める前にサブ PC の Claude セッションでターミナル パネルのツールが使えなくなっていた。利用者が Claude アプリを再起動し Remote Control を ON にした後に戻った (観測者: サブ PC 担当)。
+  - 事前確認 READY (RDP、1920×1200、DPI 96)。本番 run `release-checks-20261209-100333-55ad00e7`: perf cached / uncached の raw pre_grid p95 が 0.342 / 0.348 ms (p50 0.182 / 0.186) で基準 0.3 ms を超えた。ほかの 7 ケース PASS。100 ms 超 0 件、unexplained 0 件。drawn <16 ms は従来どおり WARN のみ (RDP)。メイン PC の `Receive-ReleaseCheckResult.ps1` の照合でも同じ FAIL。
+  - 判断: v5.16.0 (0.342 / 0.350 ms) とほぼ同じで、比較の基準 (前の版のキット c651f3293 の 0.364 / 0.360 ms) より小さい。今回の版での悪化は無い。サブ PC の何が変わったかは引き続き未調査。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-09 20:45 完了): 単体exe・setup.exe・portable の exe は `signtool verify /pa` 成功。portable の各 PE も build-dist が署名と検証を実施、PE 依存の閉包 (vcrt-pe: portable 36 PE・installer 1 PE) と app icon の検査も通過。ProductVersion 5.17.0。SHA-256: `mimageviewer.exe` `52b137e8ab84bf73eefcf26bcf9b6b2efd237e63dd04e4c7312bf288f015fada` (651,047,000 bytes)、`mImageViewer_setup.exe` `f5dd099e403a5839b0de844840f65f3be049bade8dde476e0abcfafd3f80a98a` (286,489,544)、`mImageViewer_portable_v5.17.0.zip` `57d30ac705690cb1c805e2e413e8f2649886619cc536ad73a37b36c49af1354e` (340,576,866)、`mImageViewer_installer_v5.17.0.zip` `16f4954c1cfacdbe2f4cea69ed91c5b776cbfbef82ef375d3cdb2b62cb56fba2` (286,059,065)。
+- **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
+- **確認**: 利用者がインストーラ版で確認 (2026-12-09 夜、利用者の言葉: 「確認しました」)。§1.1032 の実機の確認はこれが初めて。
+
 ## v5.16.0 (2026-12-09)
 
 - **対象**: §1.1023 (末尾から次のフォルダ・本へ進む)・§1.1022 (AI タグの検索の一覧の使い回しと入力途中の検索の停止)・§1.1021 (場所欄のメニューのサブメニューの行の説明)。
