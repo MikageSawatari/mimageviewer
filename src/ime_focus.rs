@@ -548,6 +548,8 @@ impl TextInputDialogState {
 
 /// Apply the opening selection only when the caller can actually focus the field.
 /// Call after `show_singleline`; normal focus recovery never rearms this request.
+/// Pointer activation consumes the request without overriding TextEdit's caret
+/// or drag selection, including the press frame before a click is completed.
 /// If composition already owns this field, consume without moving its range or
 /// re-requesting focus (egui focus requests interrupt composition). Otherwise
 /// leave the request pending until focus can be acquired outside composition.
@@ -563,6 +565,18 @@ pub(crate) fn select_all_on_dialog_open(
         if output.response.has_focus() {
             *dialog = TextInputDialogState::Open;
         }
+        return;
+    }
+    let response = &output.response;
+    // Match TextEdit's press-time interaction as well as completed clicks and
+    // captured drags. Hover alone (e.g. OS focus returning) is not activation.
+    let pointer_activation = response.is_pointer_button_down_on()
+        || response.clicked()
+        || response.drag_started()
+        || response.dragged()
+        || (response.hovered() && response.ctx.input(|input| input.pointer.any_pressed()));
+    if response.has_focus() && pointer_activation {
+        *dialog = TextInputDialogState::Open;
         return;
     }
     request_singleline_focus(&output.response);

@@ -344,6 +344,10 @@ mod select_all_on_open_tests {
     const INITIAL: &str = "C:\\日本語\\フォルダ";
 
     fn harness(text: &str) -> Harness {
+        harness_with_other_field(text, false)
+    }
+
+    fn harness_with_other_field(text: &str, other_field: bool) -> Harness {
         let mut app = crate::app::setup_app_for_test();
         app.open_folder_input = text.to_owned();
         app.open_folder_dialog.open();
@@ -354,8 +358,18 @@ mod select_all_on_open_tests {
             })
             .with_size(egui::vec2(1000.0, 760.0))
             .build_ui_state(
-                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                move |ui, app: &mut crate::app::AppTestEnvForTest| {
                     app.update_ime_state(ui.ctx());
+                    if other_field {
+                        let label = ui.label("Other field");
+                        crate::ime_focus::add_singleline(
+                            ui,
+                            &mut app.fav_add_name_input,
+                            None,
+                            |edit| edit.id(egui::Id::unique("section1037_other_field")),
+                        )
+                        .labelled_by(label.id);
+                    }
                     let _ = app.show_open_folder_dialog_window(ui.ctx());
                 },
                 app,
@@ -387,6 +401,92 @@ mod select_all_on_open_tests {
             .cursor
             .set_char_range(Some(CCursorRange::one(CCursor::new(index))));
         state.store(&harness.ctx, id);
+    }
+
+    fn caret_position(h: &Harness, id: egui::Id, index: usize) -> egui::Pos2 {
+        // Use the actual painted galley, including TextEdit's inset.
+        let text = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == INITIAL => Some(text),
+                _ => None,
+            })
+            .expect("dialog text is painted");
+        let caret = text.galley.pos_from_cursor(CCursor::new(index));
+        let pos = text.pos + caret.center().to_vec2();
+        assert!(h.ctx.read_response(id).unwrap().rect.contains(pos));
+        pos
+    }
+
+    fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn run_pointer_activation(drag: bool) {
+        let mut h = harness_with_other_field(INITIAL, true);
+        let id = field_id(&h);
+        h.state_mut().open_folder_dialog.close();
+        crate::ime_focus::request_singleline_focus_id(
+            &h.ctx,
+            egui::Id::unique("section1037_other_field"),
+        );
+        h.run();
+        h.state_mut().open_folder_dialog.open();
+        h.run();
+        assert_eq!(
+            h.state().open_folder_dialog,
+            crate::ime_focus::TextInputDialogState::AwaitingFocus,
+        );
+        assert_eq!(field_id(&h), egui::Id::unique("section1037_other_field"));
+
+        let start = caret_position(&h, id, 3);
+        let end = caret_position(&h, id, if drag { 5 } else { 3 });
+        h.input_mut().events = vec![egui::Event::PointerMoved(start), pointer(start, true)];
+        h.step();
+        // Assert before release: TextEdit moves the caret on the press itself.
+        assert!(h.ctx.input(|input| input.pointer.primary_down()));
+        assert_eq!(field_id(&h), id);
+        assert_eq!(range(&h, id), 3..3);
+        assert_eq!(
+            h.state().open_folder_dialog,
+            crate::ime_focus::TextInputDialogState::Open
+        );
+        if drag {
+            h.input_mut().events = vec![egui::Event::PointerMoved(end)];
+            h.step();
+            assert_eq!(range(&h, id), 3..5);
+        }
+        h.input_mut().events = vec![pointer(end, false)];
+        h.step();
+        assert_eq!(range(&h, id), 3..if drag { 5 } else { 3 });
+        h.input_mut().events = vec![egui::Event::Text("X".to_owned())];
+        h.step();
+        h.run();
+        let expected: String = INITIAL
+            .chars()
+            .take(3)
+            .chain("X".chars())
+            .chain(INITIAL.chars().skip(if drag { 5 } else { 3 }))
+            .collect();
+        assert_eq!(h.state().open_folder_input, expected);
+        assert_eq!(range(&h, id), 4..4);
+    }
+
+    #[test]
+    fn open_folder_section1037_other_field_pointer_press_preserves_caret_and_inserts() {
+        run_pointer_activation(false);
+    }
+
+    #[test]
+    fn open_folder_section1037_other_field_pointer_drag_preserves_selection() {
+        run_pointer_activation(true);
     }
 
     #[test]
