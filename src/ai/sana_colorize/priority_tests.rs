@@ -30,10 +30,10 @@ fn sana_colorize_same_key_subscribers_have_independent_priority_owners() {
     left_context.priority().set(Priority::Background);
     assert_eq!(right_context.priority().get(), Priority::Display);
     h.finish(&first);
-    h.expect(Event::Started(11));
-    h.finish(&right_context);
     h.expect(Event::Started(12));
     h.finish(&later);
+    h.expect(Event::Started(11));
+    h.finish(&right_context);
     assert!(Arc::ptr_eq(&ready(&left_context), &ready(&right_context)));
 }
 
@@ -72,17 +72,124 @@ fn sana_colorize_last_display_ticket_drop_removes_its_vote_despite_retained_owne
 }
 
 #[test]
-fn sana_colorize_reupgrade_uses_submit_fifo_instead_of_priority_change_order() {
+fn sana_colorize_reupgrade_uses_newest_display_transition_order() {
     let h = Harness::new(false);
     let first = h.begin(30);
     let older = h.submit(31, Priority::Display);
     let newer = h.submit(32, Priority::Background);
     let displayed = h.submit(33, Priority::Display);
     older.priority().set(Priority::Background);
-    newer.priority().set(Priority::Display);
     older.priority().set(Priority::Display);
+    newer.priority().set(Priority::Display);
     h.finish(&first);
-    for (value, ticket) in [(31, &older), (32, &newer), (33, &displayed)] {
+    for (value, ticket) in [(32, &newer), (31, &older), (33, &displayed)] {
+        h.expect(Event::Started(value));
+        h.finish(ticket);
+    }
+}
+
+#[test]
+fn ai_colorize_display_order_changes_only_when_entering_display() {
+    let h = Harness::new(false);
+    for owner in [
+        SubscriptionPriority::from(Priority::Background),
+        h.service.priority_owner(Priority::Background),
+    ] {
+        assert_eq!(owner.display_order(), 0);
+        assert!(!owner.set(Priority::Background));
+        assert!(owner.set(Priority::Display));
+        let first = owner.display_order();
+        assert!(first > 0);
+        let clone = owner.clone();
+        assert_eq!(clone.display_order(), first);
+        assert!(!clone.set(Priority::Display));
+        assert_eq!(owner.display_order(), first);
+        let other = SubscriptionPriority::from(Priority::Display);
+        assert!(other.display_order() > first);
+        assert!(owner.set(Priority::Background));
+        assert_eq!(owner.display_order(), 0);
+        assert!(clone.set(Priority::Display));
+        assert!(owner.display_order() > other.display_order());
+        let reentered = owner.display_order();
+        assert!(!owner.set(Priority::Display));
+        assert_eq!(owner.display_order(), reentered);
+    }
+}
+
+#[test]
+fn ai_colorize_new_display_spread_precedes_old_display_before_layout_commit() {
+    let h = Harness::new(false);
+    let running = h.begin(200);
+    let old_left = h.submit(201, Priority::Display);
+    let old_right = h.submit(202, Priority::Display);
+    let new_left = h.submit(203, Priority::Display);
+    let new_right = h.submit(204, Priority::Display);
+    // C/D are published, but the frame's post-layout commit has not demoted
+    // A/B yet. Reusing an old Display owner must not make it newer again.
+    assert!(!old_left.priority().set(Priority::Display));
+    assert_eq!(old_left.priority().get(), Priority::Display);
+    assert_eq!(old_right.priority().get(), Priority::Display);
+    h.finish(&running);
+    for (value, ticket) in [
+        (204, &new_right),
+        (203, &new_left),
+        (202, &old_right),
+        (201, &old_left),
+    ] {
+        h.expect(Event::Started(value));
+        h.finish(ticket);
+    }
+}
+
+#[test]
+fn ai_colorize_coalesced_contexts_use_maximum_live_display_order() {
+    let h = Harness::new(false);
+    let running = h.begin(210);
+    let old_context = h.submit(211, Priority::Display);
+    let competitor = h.submit(212, Priority::Display);
+    let new_context = h.submit(211, Priority::Display);
+    assert_eq!(old_context.request_id, new_context.request_id);
+    assert!(!old_context.priority().ptr_eq(new_context.priority()));
+    assert!(old_context.priority().display_order() < competitor.priority().display_order());
+    assert!(new_context.priority().display_order() > competitor.priority().display_order());
+    h.finish(&running);
+    h.expect(Event::Started(211));
+    h.finish(&new_context);
+    h.expect(Event::Started(212));
+    h.finish(&competitor);
+    assert!(Arc::ptr_eq(&ready(&old_context), &ready(&new_context)));
+}
+
+#[test]
+fn ai_colorize_dropped_newest_display_subscriber_no_longer_votes_its_order() {
+    let h = Harness::new(false);
+    let running = h.begin(220);
+    let old_context = h.submit(221, Priority::Display);
+    let competitor = h.submit(222, Priority::Display);
+    let new_context = h.submit(221, Priority::Display);
+    let retained_owner = new_context.priority().clone();
+    drop(new_context);
+    assert!(retained_owner.display_order() > competitor.priority().display_order());
+    h.finish(&running);
+    h.expect(Event::Started(222));
+    h.finish(&competitor);
+    h.expect(Event::Started(221));
+    h.finish(&old_context);
+}
+
+#[test]
+fn ai_colorize_equal_display_order_preserves_submit_fifo() {
+    let h = Harness::new(false);
+    let running = h.begin(230);
+    let owner = h.service.priority_owner(Priority::Display);
+    let first = h.submit(231, owner.clone());
+    let second = h.submit(232, owner);
+    assert_eq!(
+        first.priority().display_order(),
+        second.priority().display_order()
+    );
+    h.finish(&running);
+    for (value, ticket) in [(231, &first), (232, &second)] {
         h.expect(Event::Started(value));
         h.finish(ticket);
     }

@@ -730,7 +730,7 @@ fn ai_colorize_pack_root_change_cancels_old_work_and_releases_before_loading_new
 }
 
 #[test]
-fn sana_colorize_display_and_background_fifo_and_shared_request() {
+fn sana_colorize_newest_display_then_background_fifo_and_shared_request() {
     let h = Harness::new(false);
     let first = h.begin(1);
     let bg1 = h.submit(2, Priority::Background);
@@ -741,7 +741,7 @@ fn sana_colorize_display_and_background_fifo_and_shared_request() {
     assert_eq!(display2.request_id, shared.request_id);
     assert_eq!(h.service.pending_count(), 5);
     h.finish(&first);
-    for (value, ticket) in [(4, &display1), (5, &display2), (2, &bg1), (3, &bg2)] {
+    for (value, ticket) in [(5, &display2), (4, &display1), (2, &bg1), (3, &bg2)] {
         h.expect(Event::Started(value));
         h.finish(ticket);
     }

@@ -1,7 +1,7 @@
 //! One worker owns all five Sana sessions. No inference or I/O holds queue locks.
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use super::tags::AiColorizeTags;
 
 const MEMORY_CAPACITY: usize = 64;
 const SANA_SESSION_IDLE_RELEASE: Duration = Duration::from_secs(60);
+static NEXT_DISPLAY_ORDER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ClosedReason {
@@ -66,14 +67,19 @@ impl Priority {
 pub(crate) struct SubscriptionPriority(Arc<SubscriptionPriorityInner>);
 
 struct SubscriptionPriorityInner {
-    display: AtomicBool,
+    // Zero is Background; a positive value is the process-wide Display order.
+    // One atomic publishes the class and its order together.
+    display_order: AtomicU64,
     service: OnceLock<Weak<Shared>>,
 }
 
 impl From<Priority> for SubscriptionPriority {
     fn from(priority: Priority) -> Self {
         Self(Arc::new(SubscriptionPriorityInner {
-            display: AtomicBool::new(priority == Priority::Display),
+            display_order: AtomicU64::new(match priority {
+                Priority::Display => NEXT_DISPLAY_ORDER.fetch_add(1, Ordering::Relaxed),
+                Priority::Background => 0,
+            }),
             service: OnceLock::new(),
         }))
     }
@@ -81,31 +87,50 @@ impl From<Priority> for SubscriptionPriority {
 
 impl SubscriptionPriority {
     pub(crate) fn get(&self) -> Priority {
-        if self.0.display.load(Ordering::Acquire) {
+        if self.display_order() != 0 {
             Priority::Display
         } else {
             Priority::Background
         }
     }
 
+    fn display_order(&self) -> u64 {
+        self.0.display_order.load(Ordering::Acquire)
+    }
+
     pub(crate) fn set(&self, priority: Priority) -> bool {
         if self.get() == priority {
             return false;
         }
-        let display = priority == Priority::Display;
         if let Some(shared) = self.0.service.get().and_then(Weak::upgrade) {
             // Serialize the predicate change with the worker's transition to
             // Condvar::wait, so notification cannot fall into that boundary.
             let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            let changed = self.0.display.swap(display, Ordering::AcqRel) != display;
+            let changed = self.update(priority);
             drop(state);
             if changed {
                 shared.changed.notify_one();
             }
             changed
         } else {
-            self.0.display.swap(display, Ordering::AcqRel) != display
+            self.update(priority)
         }
+    }
+
+    fn update(&self, priority: Priority) -> bool {
+        self.0
+            .display_order
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |order| {
+                if (order != 0) == (priority == Priority::Display) {
+                    None
+                } else {
+                    Some(match priority {
+                        Priority::Display => NEXT_DISPLAY_ORDER.fetch_add(1, Ordering::Relaxed),
+                        Priority::Background => 0,
+                    })
+                }
+            })
+            .is_ok()
     }
 
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
@@ -920,32 +945,32 @@ fn has_subscribers(subscribers: &[Weak<TicketSlot>]) -> bool {
 }
 
 /// One pass over requests and their live subscriptions. Queue order never
-/// changes when owners are updated: both priority classes retain submit FIFO.
+/// changes: newest Display transition wins, with submit FIFO for ties/background.
 fn pop_next(state: &mut State) -> Option<(Request, Priority)> {
-    let mut selected = None;
+    let mut selected: Option<(usize, u64)> = None;
     let mut index = 0;
     state.queued.retain(|request| {
         let mut alive = false;
-        let mut priority = Priority::Background;
+        let mut display_order = 0;
         for slot in request.subscribers.iter().filter_map(Weak::upgrade) {
             alive = true;
-            if slot.priority.get() == Priority::Display {
-                priority = Priority::Display;
-            }
+            display_order = display_order.max(slot.priority.display_order());
         }
         if !alive {
             return false;
         }
-        if selected.is_none()
-            || (priority == Priority::Display
-                && matches!(selected, Some((_, Priority::Background))))
-        {
-            selected = Some((index, priority));
+        if selected.is_none_or(|(_, selected_order)| display_order > selected_order) {
+            selected = Some((index, display_order));
         }
         index += 1;
         true
     });
-    let (index, priority) = selected?;
+    let (index, display_order) = selected?;
+    let priority = if display_order != 0 {
+        Priority::Display
+    } else {
+        Priority::Background
+    };
     state
         .queued
         .remove(index)
