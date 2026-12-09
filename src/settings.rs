@@ -22371,9 +22371,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(persisted.toolbar_facet_page_count_options_migrated);
+        // DB の行は保存用の形 (NameFilter を位置 stash へ退避した一覧) で比べる。
+        let mut loaded_persist_form = loaded.clone();
+        loaded_persist_form.stash_toolbar_name_filter_for_persist();
         assert_eq!(
             persisted.toolbar_facet_filter_items,
-            loaded.toolbar_facet_filter_items
+            loaded_persist_form.toolbar_facet_filter_items
+        );
+        assert_eq!(
+            persisted.toolbar_facet_name_filter_index_stash,
+            loaded_persist_form.toolbar_facet_name_filter_index_stash
+        );
+        assert!(
+            persisted
+                .toolbar_facet_filter_items
+                .contains(&ToolbarFacetFilterItem::PageCount)
         );
 
         loaded
