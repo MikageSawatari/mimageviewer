@@ -281,6 +281,9 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
   - 判定は「`auto_item_tags` の表が在るか」だけで、普段の起動では表が無いので数 ms で終わる (§1.2)。
 - 変換が長い場合 (表に行があり、段が 1 秒を超えた場合) は、小さな進捗の窓 (Win32 の素の窓。egui の前なので egui は使えない) に
   「AI タグの保存形式を更新しています」と段階 (退避 → 変換 n / N 件 → 整理) を出す。取消はできない (途中でやめる理由が無く、取消の経路を持たない)。
+  - 退避が終わった直後に「変換しています」へ切り替える。対象の総数が分かるまでは件数を出さず、分かったら「変換しています n / N 件」にする。
+    件数は旧表に行がある項目だけで、最初の項目を書いた時点から進む。旧表を消す前に「整理しています」へ切り替え、
+    DROP・commit・checkpoint・VACUUM の間はその表示にする。窓を出す条件 (1 秒超かつ phase 0 以外) は変えない。
   - 所有者: **変換 (退避・変換・VACUUM のすべて) は専用のスレッド 1 本で行い、起動のスレッドは窓を作ってメッセージを回しながら、
     そのスレッドの終了を待つ**。進捗は原子的な数 (段階と件数) で渡し、窓はタイマーで読んで描き直す。長い SQL や複写の間も窓は応答する。
     起動のスレッドはスレッドの終了 (成功・失敗) を受け取ってから窓を閉じ、次の段へ進む。App・worker を待たせる単純化はそのまま。
@@ -300,19 +303,26 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
      `VACUUM INTO` (settings.db の退避の方法) は報告者の規模で 19 s かかるので使わない (§1.7)。複写は 3.4 GB の読み書きで、
      計測の複写 (OS のキャッシュが温かい) は 1〜2 s。キャッシュが冷えていればディスクの速さで決まる (HDD なら 30 s 程度の見積もり、未計測)。
    - 接続を閉じてから複写するのは、Windows の SQLite が開いている接続の範囲ロック (1 GB の位置) で、ファイル全体の読み取りが失敗し得るため。
+   - 退避の完了後、接続を開き直す前に phase 2 (変換) にする。総数を求める間は「変換しています」だけを出す。
 2. `BEGIN IMMEDIATE` の 1 transaction:
    1. 語の一覧 `auto_tag_terms` が在れば全部読み、`(tag, category)` → 番号の対応を作る (古い版から戻った DB では、変換済みの列がこの番号を使っている。
       既存の番号は変えず、同じ組は同じ番号を使い、無い組だけ足す)。無ければ作る。`terms` 列が無ければ足す。
-   2. `auto_tag_items` を項目キーの順に、`auto_item_tags` を JOIN して読む。無い組に番号を振り (英語名 + 区分の組で初出の順、既存の最大の次から)、
-      項目ごとに列を作って `UPDATE auto_tag_items SET terms = ? WHERE item_key = ?`。
+   2. `auto_tag_items` を外側にした `LEFT JOIN auto_item_tags` と `ORDER BY i.item_key` で、主キー順に 1 本で流し読みする。
+      旧表は項目キーの主キーの前方一致で引き、全体の点数順の並べ替えは行わない (bundled SQLite のクエリプランを試験で監視)。
+      各項目の中だけ Rust で点数の降順 → 英語名のバイト順 (`str` の比較) に並べる。点数は `partial_cmp` を使い、
+      `-0.0` と `0.0` は同点として英語名で並べる。±inf も旧 SQL と同じ順にする。旧表の `REAL NOT NULL` に NaN は入らないが、
+      想定外に渡されても並べ替えで panic しないよう NaN 同士は英語名順、ほかの点数より後ろへ置く。
+      この順に無い組へ番号を振り (英語名 + 区分の組で初出の順、既存の最大の次から)、語の表へ入れ、
+      項目ごとに列を作って `UPDATE auto_tag_items SET terms = ? WHERE item_key = ?`。語の番号を振る順も従来の SQL と同じに保つ。
       - **`auto_item_tags` に行がある項目だけ** 列を作り直す。行が無い項目の列は今の値のまま (§5.6 の古い版から戻ったときの合わせ方)。
-   3. 足した語を `auto_tag_terms` に入れる。
-   4. `DROP TABLE auto_item_tags` (索引も消える)。
+      - 総数は項目側の `EXISTS` による主キーの引きで求める。未知の区分だけを持つ項目も 1 件として空の列を作り、完了件数へ含める。
+   3. 全項目の書き込み後に phase 3 (整理) へ切り替え、`DROP TABLE auto_item_tags` (索引も消える)。commit 以後もこの段を維持する。
 3. `COMMIT` → `PRAGMA wal_checkpoint(TRUNCATE)`。
 4. `VACUUM` → `PRAGMA wal_checkpoint(TRUNCATE)` (§5.4)。
 5. ログ (件数・語数・時間・前後の大きさ) と、起動後の通知 (「AI タグの保存形式を更新しました」は出さない。失敗のときだけ出す)。
 
-- 作成記録の無い語の行 (孤立行) は表示されないので、変換で捨てる (件数をログに出す)。
+- 作成記録の無い語の行 (孤立行) は項目側からの読み取りに現れず、旧表と一緒に捨てる。件数のために旧表全体を走査する `COUNT ... WHERE NOT EXISTS` は行わず、
+  孤立行の件数はログから外す。作った項目数・変換した語の行数・語数・捨てた未知の区分の行数をログに出す。
 - 未知の区分の行も捨てる (件数をログに出す、§2)。変換を失敗させると、毎回の起動で同じ失敗を繰り返すため。
 - `score_floor` 未満の行もそのまま変換する (今も表示はされないが、消すと意味が変わるかを考えなくて済む)。
 - 変換は保存の世代 `AUTO_TAG_WRITES` を進める必要が無い (この時点で読み手がいない)。世代バックアップ (`begin_worker_writes`) も呼ばない
@@ -719,3 +729,36 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
   | normal (1 万項目・40 万行) | 367〜456 ms | 332〜431 ms | 完全一致 (206,079) |
   どちらの規模でも今より遅くならなかったので、一括読み取りの読み方は替えない (§1.6・§10 の 8 の条件)。冷えたディスクの読み込みと画面の時間は含まない。
   参考: この試験の準備 (合成 DB の複写 + 製品の変換。退避の複写・変換・VACUUM を含む) は big で 38.1 s、normal で 1.0 s。複写と変換を分けて測っていない。
+
+### 11.3 2026-12-09 案 A: 起動変換の流し読みと進捗の段 (基準 `112440b6b`)
+
+- 利用者決定 (統括経由): 「案Aでおねがいします。」。製品の読み方を試作と同じ項目順の流し読みにし、各項目の中を Rust で並べる。
+- 観測者 **サブ PC2**: 3.5 GB の合成 DB (10 万項目・1,000 万行) で変換に **47.9 秒・42.5 秒**かかり、
+  「0 / 100027 件」が約 14 秒止まって見えた。これはサブ PC2 の観測であり、今回の修正後の計測ではない。
+- 設計担当がコード・ログ・CPU の記録・クエリプランを突き合わせた原因: 旧 JOIN の `ORDER BY i.item_key,t.score DESC,t.tag ASC` は
+  `SCAN t` + `USE TEMP B-TREE FOR ORDER BY` となり、1,000 万行を並べ終えるまで 1 行目が返らない。
+  その前の孤立行の `COUNT ... WHERE NOT EXISTS` も旧表全体を走査し、その間の表示は退避のままだった。
+  また、整理への切り替えが commit の後なので、DROP・commit 中は件数が完了した表示のままだった。
+- 修正: 項目側の主キー順の `LEFT JOIN` にし、項目内だけ `partial_cmp` と英語名のバイト順で並べてから語の番号を引く/足す。
+  旧行のない項目の列・既存番号・未知の区分の破棄・transaction と失敗の扱いは維持する。孤立行は数えずに捨てる。
+  退避の直後に変換 (総数が分かるまで件数なし)、DROP の直前に整理へ切り替える (§5.1・§5.2)。
+- 追加試験 (`auto_tag_upgrade::tests::`、まとめて `test(/auto_tag_upgrade/)`):
+  - `auto_tag_upgrade_stream_plan_uses_item_index_without_global_sort`: 製品と同じ SQL を bundled SQLite の `EXPLAIN QUERY PLAN` に通し、
+    TEMP B-TREE がなく、項目の SCAN → 旧表の項目キーの SEARCH / LEFT-JOIN の順であること。
+  - `auto_tag_upgrade_rust_order_matches_legacy_sql_for_real_scores_and_binary_names`: ±inf・同点・符号の違うゼロ・大文字小文字・非 ASCII の順を旧 SQL と比較し、
+    製品変換後の語と点数・語の番号を振る順も確認する。
+  - `auto_tag_upgrade_rust_order_handles_unexpected_nan_without_panicking`: 想定外の NaN でも並べ替えが panic しないこと。
+  - `auto_tag_upgrade_progress_counts_only_legacy_items_and_cleans_up_before_drop`: 総数が分かる前の表示、最初の項目を書いた時の phase 2 / 完了 1、
+    DROP 直前から整理の phase 3、旧行なし・未知の区分・孤立行を含めた総数の意味を確認する。
+  - 既存 `auto_tag_upgrade_conversion_failures_roll_back_schema_rows_and_file_size` に最初の書き込み直後 / DROP 直前の注入を追加。
+    既存の同値・旧版往復・失敗の試験の意味は維持する。
+- 同じ入力を `tag_store_1028_product_upgrade` (`112440b6b` で追加済み) で前後に測る。入力は `MIV_1028_SRC`、出力は任意の `MIV_1028_OUT`。
+  一時コピーだけを変換し、コピー時間と製品 upgrade (退避・変換・整理) の時間を分け、20 ms 間隔の進捗観測を記録する。
+
+| 計測 | 変更前 | 変更後 |
+| --- | --- | --- |
+| 一時コピーの時間 | (設計担当が記入) | (設計担当が記入) |
+| 製品 upgrade の時間 | (設計担当が記入) | (設計担当が記入) |
+| phase 1 / phase 2 / 最初の完了 / 全件完了 / phase 3 / 戻りの時刻 | (設計担当が記入) | (設計担当が記入) |
+
+- この往復では cargo・製品 exe・実プロファイル・commit/push を使わない。修正後のコンパイル・試験・計測と独立レビューは未実施。
