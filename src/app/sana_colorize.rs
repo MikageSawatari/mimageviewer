@@ -815,11 +815,15 @@ impl App {
             }
             emit("ready_to_finish", &fields);
         }
-        if self
+        if !self
             .ai_colorize_display_unit_pages()
             .contains(&key.edit_key.idx)
-            && let Some(started) = display_requested_at.get()
         {
+            // This clock belongs only to display_wait measurement. Discard an
+            // offscreen interval without changing the subscription or its order.
+            display_requested_at.set(None);
+        }
+        if let Some(started) = display_requested_at.get() {
             let mut fields = vec![
                 ("idx", key.edit_key.idx.into()),
                 (

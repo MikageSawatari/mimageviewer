@@ -1212,7 +1212,8 @@ viewer の idx を持たない単独のサービス利用は request_id / key �
 表示を離れて戻った場合は新しい表示要求区間から測る。ロード・慣らし・解放を空き時間と混ぜず、空き区間は明示した begin/end だけから数える。
 記録は表示状態を診断値として trace に渡すだけで、購読の優先度・Display 番号・worker の待機状態を変えない。
 Pending 採用では診断の完了処理も行わず、優先度の更新は既存の producer / 表示単位の境界だけが所有する。
-利用不可の診断専用 owner は型で scheduling owner と区別し、表示番号を持たず、サービスを起こさない。計測の読み手も entry の表示待ち時計を書き換えない。
+利用不可の診断専用 owner は型で scheduling owner と区別し、表示番号を持たず、サービスを起こさない。
+計測専用の `display_requested_at` は、表示単位を離れた後の採用でも区間を捨てる。snapshot には引き継ぐが、推論の順序・優先度・Display 番号には使わない。
 新しい項目の文字列・配列は perf 有効時だけ組み、購読の遷移以外で毎フレームのイベントを増やさない。
 
 解析は `python scripts/analyze_perf.py <jsonl> ai-colorize [--json-out <file>]`。

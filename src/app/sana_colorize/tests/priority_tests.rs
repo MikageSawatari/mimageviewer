@@ -130,20 +130,23 @@ fn ai_colorize_pending_adoption_keeps_gated_pick_order_identical_with_perf_on_or
 }
 
 #[test]
-fn ai_colorize_completion_metrics_observe_offscreen_state_without_mutating_entry() {
+fn ai_colorize_completion_metrics_discard_offscreen_interval_without_mutating_priority() {
     let ctx = egui::Context::default();
     let (mut app, _service, ticket) = fixture(&ctx, TicketState::Ready(result()));
     app.spread_mode = crate::settings::SpreadMode::Single;
     let (key, _, _) = install_pending(&mut app, &ctx, ticket, true, 120);
     app.promote_ai_colorize_for_display(key);
-    let started = display_started_at(&app, key).expect("display wait started");
+    assert!(
+        display_started_at(&app, key).is_some(),
+        "display wait started"
+    );
     app.fullscreen_idx = Some(1);
     let mut events = Vec::new();
     app.ai_colorize_completion_events_at(key, Instant::now(), |kind, _| {
         events.push(kind.to_owned())
     });
     assert_eq!(events, vec!["ready_to_finish"]);
-    assert_eq!(display_started_at(&app, key), Some(started));
+    assert_eq!(display_started_at(&app, key), None);
     assert_eq!(entry_ticket(&app, key).priority().get(), Priority::Display);
 }
 
