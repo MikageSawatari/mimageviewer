@@ -1445,10 +1445,19 @@ pub(crate) struct ImageFolderPageCountOptions {
 pub(crate) fn image_folder_page_count_options(
     settings: &crate::settings::Settings,
 ) -> ImageFolderPageCountOptions {
+    let (fingerprint, pool_revision) = image_page_recognition_identity(settings);
+    image_folder_page_count_options_with_identity(settings, fingerprint, pool_revision)
+}
+
+/// Construct worker options from the recognition identity already captured for its session.
+pub(crate) fn image_folder_page_count_options_with_identity(
+    settings: &crate::settings::Settings,
+    fingerprint: i64,
+    pool_revision: u64,
+) -> ImageFolderPageCountOptions {
     // Page-count metadata is independent of auto-opening image-only folders.
     // Even when auto-open is disabled, image-only child folders should expose
     // the same background-loaded page count as ZIP and PDF containers.
-    let (pool, pool_revision) = crate::susie_loader::pool_snapshot();
     ImageFolderPageCountOptions {
         file_type_visibility: settings.file_type_visibility.clone(),
         include_convertible_archives: !settings.archive_file_handling_ignores_convertible(),
@@ -1456,11 +1465,7 @@ pub(crate) fn image_folder_page_count_options(
         show_hidden_files: settings.show_hidden_files,
         skip_duplicate_images: settings.skip_duplicate_images,
         image_ext_priority: settings.image_ext_priority.clone(),
-        fingerprint: image_page_recognition_fingerprint_with_pool(
-            settings,
-            crate::folder_tree::SUPPORTED_EXTENSIONS,
-            pool.as_deref(),
-        ),
+        fingerprint,
         pool_revision,
     }
 }
@@ -1469,24 +1474,35 @@ pub(crate) fn image_folder_page_count_options(
 /// ネイティブ対応拡張子、Susie の有効/無効と対応拡張子集合も identity に含め、
 /// 形式追加やプラグイン構成変更後に古いページ数を恒久再利用しない。
 pub(crate) fn image_page_recognition_fingerprint(settings: &crate::settings::Settings) -> i64 {
-    image_page_recognition_fingerprint_with_native_extensions(
-        settings,
-        crate::folder_tree::SUPPORTED_EXTENSIONS,
+    image_page_recognition_identity(settings).0
+}
+
+/// Capture recognition identity without cloning settings, extensions or a worker-pool Arc.
+pub(crate) fn image_page_recognition_identity(settings: &crate::settings::Settings) -> (i64, u64) {
+    let (extensions, revision) = crate::susie_loader::recognition_snapshot();
+    (
+        image_page_recognition_fingerprint_with_extensions(
+            settings,
+            crate::folder_tree::SUPPORTED_EXTENSIONS,
+            &extensions,
+        ),
+        revision,
     )
 }
 
+#[cfg(test)]
 fn image_page_recognition_fingerprint_with_native_extensions(
     settings: &crate::settings::Settings,
     native_extensions: &[&str],
 ) -> i64 {
-    let (pool, _) = crate::susie_loader::pool_snapshot();
-    image_page_recognition_fingerprint_with_pool(settings, native_extensions, pool.as_deref())
+    let (extensions, _) = crate::susie_loader::recognition_snapshot();
+    image_page_recognition_fingerprint_with_extensions(settings, native_extensions, &extensions)
 }
 
-fn image_page_recognition_fingerprint_with_pool(
+fn image_page_recognition_fingerprint_with_extensions(
     settings: &crate::settings::Settings,
     native_extensions: &[&str],
-    pool: Option<&crate::susie_loader::SusieWorkerPool>,
+    sorted_susie_extensions: &[String],
 ) -> i64 {
     // 永続 cache 用の決定的 FNV-1a。拡張子以外の判定規則を変えたときは version bytes を上げる。
     let mut hash = 0xcbf29ce484222325u64;
@@ -1521,11 +1537,9 @@ fn image_page_recognition_fingerprint_with_pool(
         mix(extension.as_bytes());
         mix(&[0]);
     }
-    if let Some(pool) = pool {
-        for extension in pool.extensions() {
-            mix(extension.as_bytes());
-            mix(&[0]);
-        }
+    for extension in sorted_susie_extensions {
+        mix(extension.as_bytes());
+        mix(&[0]);
     }
     i64::from_ne_bytes(hash.to_ne_bytes())
 }
@@ -2925,6 +2939,83 @@ pub(crate) mod signature_tests {
 #[cfg(test)]
 mod page_count_tests {
     use super::*;
+
+    #[test]
+    fn page_facet_1036_recognition_fingerprint_preserves_legacy_cache_values() {
+        // Preserve the pre-snapshot byte stream independently of the production mixing helper.
+        fn legacy_fingerprint(
+            settings: &crate::settings::Settings,
+            native_extensions: &[&str],
+            pool_extensions: &[String],
+        ) -> i64 {
+            let mut bytes = b"image-folder-page-count-v2\0".to_vec();
+            bytes.extend(settings.file_type_visibility.fingerprint().to_le_bytes());
+            bytes.extend([
+                u8::from(settings.skip_image_if_video_exists),
+                settings.same_name_folder_book as u8,
+                u8::from(settings.skip_archive_if_zip_exists),
+                u8::from(settings.skip_epub_if_pdf_exists),
+                u8::from(settings.show_hidden_files),
+                u8::from(settings.skip_duplicate_images),
+                u8::from(!settings.archive_file_handling_ignores_convertible()),
+                u8::from(!settings.epub_file_handling_ignores_epub()),
+                u8::from(settings.susie_enabled),
+            ]);
+            bytes.extend(b"native-image-extensions\0");
+            for extension in native_extensions {
+                bytes.extend(extension.as_bytes());
+                bytes.push(0);
+            }
+            bytes.extend(b"image-extension-priority\0");
+            for extension in &settings.image_ext_priority {
+                bytes.extend(extension.as_bytes());
+                bytes.push(0);
+            }
+            let mut extensions = pool_extensions.to_vec();
+            extensions.sort();
+            for extension in extensions {
+                bytes.extend(extension.as_bytes());
+                bytes.push(0);
+            }
+            let hash = bytes.into_iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+            });
+            i64::from_ne_bytes(hash.to_ne_bytes())
+        }
+        let default = crate::settings::Settings::default();
+        let mut changed = default.clone();
+        changed.skip_image_if_video_exists = !default.skip_image_if_video_exists;
+        changed.skip_archive_if_zip_exists = !default.skip_archive_if_zip_exists;
+        changed.skip_epub_if_pdf_exists = !default.skip_epub_if_pdf_exists;
+        changed.show_hidden_files = !default.show_hidden_files;
+        changed.skip_duplicate_images = !default.skip_duplicate_images;
+        changed.susie_enabled = !default.susie_enabled;
+        changed.image_ext_priority.reverse();
+        for settings in [&default, &changed] {
+            for native in [
+                crate::folder_tree::SUPPORTED_EXTENSIONS,
+                &["jpg", "png"][..],
+            ] {
+                for pool_extensions in [vec![], vec!["xyz".to_owned(), "abc".to_owned()]] {
+                    let expected = legacy_fingerprint(settings, native, &pool_extensions);
+                    let mut published = pool_extensions;
+                    published.sort();
+                    assert_eq!(
+                        image_page_recognition_fingerprint_with_extensions(
+                            settings, native, &published
+                        ),
+                        expected
+                    );
+                    let options =
+                        image_folder_page_count_options_with_identity(settings, expected, 7);
+                    assert_eq!(options.fingerprint, expected);
+                    assert_eq!(options.pool_revision, 7);
+                    assert_eq!(options.file_type_visibility, settings.file_type_visibility);
+                    assert_eq!(options.image_ext_priority, settings.image_ext_priority);
+                }
+            }
+        }
+    }
 
     #[test]
     fn epub_is_paged_grid_item_and_same_name_pdf_wins_only_when_enabled() {

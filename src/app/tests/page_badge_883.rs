@@ -478,6 +478,7 @@ fn assert_stale_session_restarts(stale_pool_revision: bool) {
                 .wrapping_add(u64::from(stale_pool_revision)),
             ..app.current_page_count_identity()
         },
+        page_count_targets_requested: true,
         scan_scope: DetailsMetaScanScope::VisibleStage,
         listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,

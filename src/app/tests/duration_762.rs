@@ -64,6 +64,7 @@ fn pending(
             pool_revision: crate::susie_loader::pool_revision(),
             ..app.current_page_count_identity()
         },
+        page_count_targets_requested: false,
         scan_scope: scope,
         listing_meta_scan: (scope == DetailsMetaScanScope::AllRequirements
             && app.whole_listing_meta_scan_wanted())

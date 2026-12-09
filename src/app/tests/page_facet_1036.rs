@@ -102,6 +102,7 @@ fn pending(app: &mut App) -> (Arc<AtomicBool>, mpsc::Sender<DetailsMetaEvent>) {
     let cancel = Arc::new(AtomicBool::new(false));
     app.details_meta_pending = Some(DetailsMetaPending {
         page_count_identity: app.current_page_count_identity(),
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: Some(app.listing_meta_scan_snapshot()),
         visible_revision: app.details_lazy_visible_revision,
@@ -978,6 +979,385 @@ fn page_facet_1036_simultaneous_duration_facet_pages_and_sort_share_one_plan_and
         }
     );
     app.cancel_details_meta_loading();
+}
+
+// P3: identity changes concern only sessions that request or prove pages.
+fn duration_only_plan_fixture() -> phase_c_support::AppTestEnv {
+    let mut app = fixture();
+    let count = DETAILS_META_TARGET_SCAN_BUDGET_PER_FRAME * 4 + 1;
+    let root = app.tmp.path().join("identity-duration-only");
+    let mut items = (0..count)
+        .map(|idx| GridItem::Image(root.join(format!("{idx}.jpg"))))
+        .collect::<Vec<_>>();
+    items[0] = GridItem::Video(root.join("duration.mp4"));
+    items[1] = GridItem::ZipFile(root.join("visible-book.zip"));
+    items[count - 1] = GridItem::ZipFile(root.join("late-book.zip"));
+    app.install_new_items(items, vec![Some((100, 2048)); count]);
+    app.duration_facet_requested = true;
+    app.visible_indices = (0..count).collect();
+    app.details_tag_prewarm_indices = vec![0];
+    app.keep_set = HashSet::from([0]);
+    app
+}
+
+fn select_page_tooltip(app: &mut App, idx: usize) {
+    app.settings.selection_info_display_mode = SelectionInfoDisplayMode::Tooltip;
+    app.settings.thumb_tooltip_show_page_count = true;
+    app.settings.thumb_tooltip_show_created = false;
+    app.settings.thumb_tooltip_show_image_dimensions = false;
+    app.settings.thumb_tooltip_show_video_duration = false;
+    app.settings.thumb_tooltip_show_video_dimensions = false;
+    app.settings.thumb_tooltip_show_video_codec = false;
+    app.selected = Some(idx);
+    assert_eq!(app.selection_info_lazy_target_idx(), Some(idx));
+}
+
+fn make_pending_page_identity_stale(app: &mut App, component: usize) {
+    let stale = stale_identity(app.current_page_count_identity(), component);
+    let pending = app.details_meta_pending.as_mut().unwrap();
+    pending.page_count_identity = stale;
+    if let Some(scan) = pending.listing_meta_scan.as_mut()
+        && scan.requirements.page_count
+    {
+        scan.page_count_identity = Some(stale);
+    }
+    if let DetailsMetaPendingPhase::Planning(plan) = &mut pending.phase {
+        // Keep the synthetic old request and its worker configuration coherent.
+        match component {
+            0 => {
+                plan.page_count_config.fingerprint = stale.fingerprint;
+                plan.page_count_config
+                    .image_folder_options
+                    .as_mut()
+                    .unwrap()
+                    .fingerprint = stale.fingerprint;
+            }
+            1 => {
+                plan.page_count_config.pool_revision = stale.pool_revision;
+                plan.page_count_config
+                    .image_folder_options
+                    .as_mut()
+                    .unwrap()
+                    .pool_revision = stale.pool_revision;
+            }
+            2 => plan
+                .page_count_config
+                .pdf_passwords
+                .bump_credential_revision_for_test(Path::new("synthetic-old-password.pdf")),
+            _ => unreachable!(),
+        }
+        assert_eq!(plan.page_count_config.identity(), stale);
+    }
+}
+
+fn hold_pending_as_loading(
+    app: &mut App,
+) -> (
+    mpsc::Sender<DetailsMetaEvent>,
+    mpsc::Receiver<Vec<DetailsMetaTarget>>,
+) {
+    let (tx, rx) = mpsc::channel();
+    let (priority_tx, priority_rx) = mpsc::channel();
+    // Planning has not launched a worker. Keep its ownership and qualifications,
+    // but hold a deterministic Loading receiver instead of racing native probes.
+    app.details_meta_pending.as_mut().unwrap().phase =
+        DetailsMetaPendingPhase::Loading { rx, priority_tx };
+    (tx, priority_rx)
+}
+
+#[test]
+fn page_facet_1036_duration_only_loading_ignores_all_three_identity_changes_and_finishes() {
+    for component in 0..3 {
+        let mut app = duration_only_plan_fixture();
+        let (cancel, tx) = pending(&mut app);
+        assert!(
+            !app.details_meta_pending
+                .as_ref()
+                .unwrap()
+                .page_count_targets_requested
+        );
+        assert!(
+            !app.details_meta_pending
+                .as_ref()
+                .unwrap()
+                .listing_meta_scan
+                .unwrap()
+                .requirements
+                .page_count
+        );
+        make_pending_page_identity_stale(&mut app, component);
+        tx.send(DetailsMetaEvent::Progress {
+            generation: app.items_generation,
+            done: 2,
+            total: 7,
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        app.poll_details_meta_load(&ctx);
+        assert!(
+            !cancel.load(Ordering::Relaxed),
+            "unrelated identity component {component}"
+        );
+        let pending = app
+            .details_meta_pending
+            .as_ref()
+            .expect("same Loading session");
+        assert!(Arc::ptr_eq(&pending.cancel, &cancel));
+        assert!(!pending.page_count_targets_requested);
+        assert_eq!(
+            app.details_image_dims_state,
+            LazyColumnState::Loading { done: 2, total: 7 }
+        );
+        tx.send(DetailsMetaEvent::Finished {
+            generation: app.items_generation,
+            failed: 0,
+        })
+        .unwrap();
+        app.poll_details_meta_load(&ctx);
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(app.details_meta_pending.is_none());
+        assert!(app.duration_scan_ready());
+        assert!(!app.page_count_scan_ready());
+    }
+}
+
+#[test]
+fn page_facet_1036_duration_only_planning_keeps_cursor_for_all_three_identity_changes() {
+    for component in 0..3 {
+        let mut app = duration_only_plan_fixture();
+        let ctx = egui::Context::default();
+        app.start_details_meta_load(&ctx);
+        let pending = app.details_meta_pending.as_ref().unwrap();
+        assert!(!pending.page_count_targets_requested);
+        assert!(!pending.listing_meta_scan.unwrap().requirements.page_count);
+        let cancel = Arc::clone(&pending.cancel);
+        let DetailsMetaPendingPhase::Planning(plan) = &pending.phase else {
+            panic!("bounded plan");
+        };
+        let previous_cursor = plan.order.scanned();
+        make_pending_page_identity_stale(&mut app, component);
+        app.poll_details_meta_load(&ctx);
+        assert!(
+            !cancel.load(Ordering::Relaxed),
+            "unrelated identity component {component}"
+        );
+        let pending = app.details_meta_pending.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&pending.cancel, &cancel));
+        assert!(!pending.page_count_targets_requested);
+        let DetailsMetaPendingPhase::Planning(plan) = &pending.phase else {
+            panic!("still bounded");
+        };
+        assert!(
+            plan.order.scanned() > previous_cursor,
+            "existing cursor must advance"
+        );
+        assert_eq!(plan.scan_slices, 2);
+        app.cancel_details_meta_loading();
+    }
+}
+
+fn assert_visible_page_demand_cancels_stale_identity(selection: bool, loading: bool) {
+    for component in 0..3 {
+        let mut app = duration_only_plan_fixture();
+        if selection {
+            select_page_tooltip(&mut app, 1);
+        } else {
+            app.settings.thumb_show_page_count = true;
+            app.details_tag_prewarm_indices = vec![1];
+            app.keep_set = HashSet::from([1]);
+        }
+        let ctx = egui::Context::default();
+        app.start_details_meta_load(&ctx);
+        let pending = app.details_meta_pending.as_ref().unwrap();
+        assert!(
+            !pending.listing_meta_scan.unwrap().requirements.page_count,
+            "duration proof only"
+        );
+        assert!(
+            pending.page_count_targets_requested,
+            "actual visible page target must own freshness"
+        );
+        let DetailsMetaPendingPhase::Planning(plan) = &pending.phase else {
+            panic!("bounded plan");
+        };
+        assert!(
+            plan.visible_targets
+                .iter()
+                .any(|target| target.idx == 1 && target.load_page_count)
+        );
+        let cancel = Arc::clone(&pending.cancel);
+        let held_loading = loading.then(|| hold_pending_as_loading(&mut app));
+        make_pending_page_identity_stale(&mut app, component);
+        app.poll_details_meta_load(&ctx);
+        assert!(
+            cancel.load(Ordering::Relaxed),
+            "component {component}, selection={selection}, loading={loading}"
+        );
+        assert!(!app.page_count_scan_ready());
+        let replacement = app
+            .details_meta_pending
+            .as_ref()
+            .expect("fresh bounded plan");
+        assert!(!Arc::ptr_eq(&replacement.cancel, &cancel));
+        assert_eq!(
+            replacement.page_count_identity,
+            app.current_page_count_identity()
+        );
+        assert!(replacement.page_count_targets_requested);
+        if let Some((tx, priority_rx)) = held_loading {
+            assert!(
+                tx.send(DetailsMetaEvent::Finished {
+                    generation: app.items_generation,
+                    failed: 0
+                })
+                .is_err()
+            );
+            assert!(matches!(
+                priority_rx.try_recv(),
+                Err(mpsc::TryRecvError::Disconnected)
+            ));
+        }
+        app.cancel_details_meta_loading();
+    }
+}
+
+#[test]
+fn page_facet_1036_badge_page_targets_cancel_stale_planning_without_page_proof_requirement() {
+    assert_visible_page_demand_cancels_stale_identity(false, false);
+}
+
+#[test]
+fn page_facet_1036_badge_page_targets_cancel_stale_loading_without_page_proof_requirement() {
+    assert_visible_page_demand_cancels_stale_identity(false, true);
+}
+
+#[test]
+fn page_facet_1036_selection_page_targets_cancel_stale_planning_without_page_proof_requirement() {
+    assert_visible_page_demand_cancels_stale_identity(true, false);
+}
+
+#[test]
+fn page_facet_1036_selection_page_targets_cancel_stale_loading_without_page_proof_requirement() {
+    assert_visible_page_demand_cancels_stale_identity(true, true);
+}
+
+#[test]
+fn page_facet_1036_first_page_target_in_later_plan_slice_rejects_stale_configuration() {
+    for selection in [false, true] {
+        for component in 0..3 {
+            let mut app = duration_only_plan_fixture();
+            let ctx = egui::Context::default();
+            app.start_details_meta_load(&ctx);
+            let pending = app.details_meta_pending.as_ref().unwrap();
+            assert!(!pending.page_count_targets_requested);
+            let cancel = Arc::clone(&pending.cancel);
+            make_pending_page_identity_stale(&mut app, component);
+            if selection {
+                select_page_tooltip(&mut app, 1);
+            } else {
+                app.settings.thumb_show_page_count = true;
+                // This book is in the next scan slice. Isolate plan admission
+                // from the separate poll-time priority admission exercised below.
+                let idx = DETAILS_META_TARGET_SCAN_BUDGET_PER_FRAME + 1;
+                let path = app.tmp.path().join("newly-visible-book.zip");
+                app.items[idx] = GridItem::ZipFile(path);
+                let DetailsMetaPendingPhase::Planning(plan) =
+                    &mut app.details_meta_pending.as_mut().unwrap().phase
+                else {
+                    unreachable!();
+                };
+                plan.visible_near.insert(idx);
+            }
+            let current_identity = app.current_page_count_identity();
+            app.advance_details_meta_target_plan(&ctx, current_identity);
+            assert!(
+                cancel.load(Ordering::Relaxed),
+                "first page target must reject component {component}"
+            );
+            assert!(app.details_meta_pending.is_none());
+            assert_eq!(app.details_image_dims_state, LazyColumnState::NotRequested);
+            assert!(!app.page_count_scan_ready());
+        }
+    }
+}
+
+#[test]
+fn page_facet_1036_late_priority_page_request_never_reaches_a_stale_duration_worker() {
+    for component in 0..3 {
+        let mut app = duration_only_plan_fixture();
+        app.settings.thumb_show_page_count = true;
+        let (cancel, _unused_tx) = pending(&mut app);
+        let (tx, priority_rx) = hold_pending_as_loading(&mut app);
+        make_pending_page_identity_stale(&mut app, component);
+        assert!(
+            !app.details_meta_pending
+                .as_ref()
+                .unwrap()
+                .page_count_targets_requested
+        );
+        app.details_tag_prewarm_indices = vec![1];
+        app.keep_set = HashSet::from([1]);
+        app.poll_details_meta_load(&egui::Context::default());
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(
+            matches!(
+                priority_rx.try_recv(),
+                Err(mpsc::TryRecvError::Disconnected)
+            ),
+            "old worker must receive no stale page target"
+        );
+        assert!(
+            tx.send(DetailsMetaEvent::Finished {
+                generation: app.items_generation,
+                failed: 0
+            })
+            .is_err()
+        );
+        let replacement = app
+            .details_meta_pending
+            .as_ref()
+            .expect("fresh bounded plan");
+        assert_eq!(
+            replacement.page_count_identity,
+            app.current_page_count_identity()
+        );
+        assert!(replacement.page_count_targets_requested);
+        app.cancel_details_meta_loading();
+    }
+}
+
+#[test]
+fn page_facet_1036_late_priority_page_request_stickily_qualifies_loading_for_identity_checks() {
+    for component in 0..3 {
+        let mut app = duration_only_plan_fixture();
+        app.settings.thumb_show_page_count = true;
+        let (cancel, _unused_tx) = pending(&mut app);
+        let (_tx, priority_rx) = hold_pending_as_loading(&mut app);
+        app.details_tag_prewarm_indices = vec![1];
+        app.keep_set = HashSet::from([1]);
+        let ctx = egui::Context::default();
+        app.poll_details_meta_load(&ctx);
+        assert!(!cancel.load(Ordering::Relaxed));
+        let requested = priority_rx.try_recv().expect("fresh priority page request");
+        assert!(
+            requested
+                .iter()
+                .any(|target| target.idx == 1 && target.load_page_count)
+        );
+        let pending = app.details_meta_pending.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&pending.cancel, &cancel));
+        assert!(pending.page_count_targets_requested);
+        assert!(!pending.listing_meta_scan.unwrap().requirements.page_count);
+        // Even after visibility moves away, the old worker still owns that page
+        // request. Its sticky flag cannot be inferred from the current viewport.
+        app.details_tag_prewarm_indices = vec![0];
+        app.keep_set = HashSet::from([0]);
+        make_pending_page_identity_stale(&mut app, component);
+        app.poll_details_meta_load(&ctx);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(!app.page_count_scan_ready());
+        app.cancel_details_meta_loading();
+    }
 }
 
 #[test]

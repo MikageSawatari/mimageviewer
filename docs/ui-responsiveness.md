@@ -144,7 +144,12 @@ AI 側の読取り・コンパイル・結果待ちは agent worker に留める
 サムネイルのページ数は可視 + 先読み範囲だけを既存 details-meta worker で数え、
 既存 catalog の記録を再利用する。UI は最後のメモリ値を読むだけで I/O をしない。
 判定設定の fingerprint と EPUB の一覧世代は取り直しだけに使い、その間も最後の値を表示する。
-Susie のプール差し替えでは旧 session を破棄して NotRequested に戻し、完了の証明は立てない。
+Susie のプール差し替えではページ数を取得・証明する旧 session を破棄して NotRequested に戻し、完了の証明は立てない。
+ページ数の identity は公開済みのソート済み拡張子 `Arc<[String]>` と revision を同時に読み、設定を借用して
+計算する。毎 poll で pool 本体の Arc・設定のコピー・拡張子のコピーやソートを作らず、旧 pool の最後の参照を
+UI が解放して終了待ちを引き受ける経路を作らない。worker 用の設定コピーは session 開始時だけ作る。
+長さ・AI 等だけの session は無関係な identity 変化で再計画せず、可視バッジや選択情報のページ数を
+途中追加した session は、その依存を pending に保持して照合する (§1.1036 実装レビュー r1 対応、検証待ち)。
 RAR と画像フォルダの走査にも job の取消を伝える。
 ZipDir の数は build / project 時に集計済みの ZipTree ノードが所有し、UI では prefix の深さだけで読む。
 ZipDir は取得需要にも worker target にも含めない。

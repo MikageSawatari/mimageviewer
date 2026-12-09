@@ -505,6 +505,7 @@ mod page_facet_1036_context_tests {
         let (priority_tx, _priority_rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.details_meta_pending = Some(DetailsMetaPending {
+            page_count_targets_requested: false,
             scan_scope: DetailsMetaScanScope::AllRequirements,
             page_count_identity: app.current_page_count_identity(),
             listing_meta_scan: Some(proof),

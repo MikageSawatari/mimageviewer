@@ -75,7 +75,7 @@ impl App {
     /// Capture the recognition identity with the request, never on a scan worker.
     pub(super) fn listing_page_count_facts_fingerprint(&self) -> Option<i64> {
         self.listing_may_sort_by_page_count()
-            .then(|| folder_scan::image_folder_page_count_options(&self.settings).fingerprint)
+            .then(|| folder_scan::image_page_recognition_identity(&self.settings).0)
     }
 
     // Match the destination owner before adoption, without publishing a surface change.
@@ -190,10 +190,11 @@ impl App {
     }
 
     pub(super) fn current_page_count_identity(&self) -> PageCountIdentity {
-        let options = folder_scan::image_folder_page_count_options(&self.settings);
+        let (fingerprint, pool_revision) =
+            folder_scan::image_page_recognition_identity(&self.settings);
         PageCountIdentity {
-            fingerprint: options.fingerprint,
-            pool_revision: options.pool_revision,
+            fingerprint,
+            pool_revision,
             pdf_configuration_revision: self.pdf_passwords.configuration_revision(),
         }
     }

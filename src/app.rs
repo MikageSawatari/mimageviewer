@@ -8126,6 +8126,9 @@ enum DetailsMetaScanScope {
 struct DetailsMetaPending {
     scan_scope: DetailsMetaScanScope,
     page_count_identity: PageCountIdentity,
+    // Sticky across Planning and priority additions: Loading no longer owns
+    // its target list, so it must retain whether that list requested pages.
+    page_count_targets_requested: bool,
     // Whole-listing work carries the requirements it must finish; a bounded
     // VisibleStage cannot publish a whole-listing qualification of its own.
     listing_meta_scan: Option<ListingMetaScanProof>,
@@ -8134,6 +8137,16 @@ struct DetailsMetaPending {
     normal_target_keys: HashSet<String>,
     cancel: Arc<AtomicBool>,
     phase: DetailsMetaPendingPhase,
+}
+
+impl DetailsMetaPending {
+    fn page_count_identity_stale(&self, current: PageCountIdentity) -> bool {
+        (self.page_count_targets_requested
+            || self
+                .listing_meta_scan
+                .is_some_and(|scan| scan.requirements.page_count))
+            && self.page_count_identity != current
+    }
 }
 
 enum DetailsMetaPendingPhase {
@@ -78897,16 +78910,11 @@ impl App {
                 crate::perf::stall::PollPart::DetailsMeta,
             );
         }
-        let page_count_options = folder_scan::image_folder_page_count_options(&self.settings);
-        let page_count_identity = PageCountIdentity {
-            fingerprint: page_count_options.fingerprint,
-            pool_revision: page_count_options.pool_revision,
-            pdf_configuration_revision: self.pdf_passwords.configuration_revision(),
-        };
+        let page_count_identity = self.current_page_count_identity();
         self.refresh_page_count_proof_identity(page_count_identity);
         let unproven = self.unproven_listing_meta_requirements();
         if self.details_meta_pending.as_ref().is_some_and(|pending| {
-            pending.page_count_identity != page_count_identity
+            pending.page_count_identity_stale(page_count_identity)
                 || pending
                     .listing_meta_scan
                     .is_some_and(|scan| !scan.matches(self))
@@ -78973,7 +78981,11 @@ impl App {
             self.start_details_meta_load_for_scope_with_options(
                 ctx,
                 DetailsMetaScanScope::VisibleStage,
-                page_count_options.clone(),
+                folder_scan::image_folder_page_count_options_with_identity(
+                    &self.settings,
+                    page_count_identity.fingerprint,
+                    page_count_identity.pool_revision,
+                ),
             );
         }
 
@@ -79048,7 +79060,18 @@ impl App {
                     })
                     .collect();
                 let priority_count = priority_targets.len();
-                if let Some(pending) = self.details_meta_pending.as_mut() {
+                let stale_page_priority =
+                    priority_targets.iter().any(|target| target.load_page_count)
+                        && self.details_meta_pending.as_mut().is_some_and(|pending| {
+                            pending.page_count_targets_requested = true;
+                            pending.page_count_identity_stale(page_count_identity)
+                        });
+                if stale_page_priority {
+                    if let Some(pending) = self.details_meta_pending.take() {
+                        pending.cancel.store(true, Ordering::Relaxed);
+                    }
+                    self.details_image_dims_state = LazyColumnState::NotRequested;
+                } else if let Some(pending) = self.details_meta_pending.as_mut() {
                     pending.normal_target_keys = current_visible;
                     if selection_changed {
                         pending.selection_target_key = selection_key;
@@ -79064,7 +79087,7 @@ impl App {
                         }
                     }
                 }
-                if crate::perf::is_enabled() {
+                if !stale_page_priority && crate::perf::is_enabled() {
                     crate::perf::event(
                         "details_meta",
                         "priority_update",
@@ -79223,7 +79246,11 @@ impl App {
             self.start_details_meta_load_for_scope_with_options(
                 ctx,
                 DetailsMetaScanScope::AllRequirements,
-                page_count_options,
+                folder_scan::image_folder_page_count_options_with_identity(
+                    &self.settings,
+                    page_count_identity.fingerprint,
+                    page_count_identity.pool_revision,
+                ),
             );
         }
     }
@@ -79766,6 +79793,9 @@ impl App {
         ctx: &egui::Context,
         scan_scope: DetailsMetaScanScope,
     ) {
+        if self.details_meta_pending.is_some() {
+            return;
+        }
         let options = folder_scan::image_folder_page_count_options(&self.settings);
         self.start_details_meta_load_for_scope_with_options(ctx, scan_scope, options);
     }
@@ -79858,6 +79888,7 @@ impl App {
         self.details_meta_pending = Some(DetailsMetaPending {
             scan_scope,
             page_count_identity,
+            page_count_targets_requested: false,
             listing_meta_scan,
             visible_revision: self.details_lazy_visible_revision,
             selection_target_key: self.selection_info_lazy_target_key(),
@@ -79902,6 +79933,7 @@ impl App {
         let DetailsMetaPending {
             scan_scope,
             page_count_identity,
+            mut page_count_targets_requested,
             listing_meta_scan,
             visible_revision,
             selection_target_key,
@@ -79924,7 +79956,9 @@ impl App {
                 if order_revision != self.details_order_revision
         );
         if plan.generation != self.items_generation
-            || page_count_identity != current_identity
+            || ((page_count_targets_requested
+                || listing_meta_scan.is_some_and(|scan| scan.requirements.page_count))
+                && page_count_identity != current_identity)
             || visible_revision != self.details_lazy_visible_revision
             || order_stale
         {
@@ -79946,6 +79980,13 @@ impl App {
                 requirements,
                 page_count_fingerprint,
             ) {
+                page_count_targets_requested |= target.load_page_count;
+                if page_count_targets_requested && page_count_identity != current_identity {
+                    cancel.store(true, Ordering::Relaxed);
+                    self.details_image_dims_state = LazyColumnState::NotRequested;
+                    ctx.request_repaint();
+                    return;
+                }
                 if let Some(existing) = plan
                     .visible_targets
                     .iter_mut()
@@ -80020,6 +80061,21 @@ impl App {
             {
                 continue;
             }
+            let allow_page_count = plan.load_all_page_counts || plan.visible_near.contains(&idx);
+            let whole_listing_only = listing_meta_scan.is_some()
+                && self.visible_indices.binary_search(&idx).is_err()
+                && self.selection_info_lazy_target_idx() != Some(idx);
+            page_count_targets_requested |= page_count
+                && (requirements.page_count
+                    || (!whole_listing_only
+                        && allow_page_count
+                        && self.lazy_load_page_count_for_idx(idx)));
+            if page_count_targets_requested && page_count_identity != current_identity {
+                cancel.store(true, Ordering::Relaxed);
+                self.details_image_dims_state = LazyColumnState::NotRequested;
+                ctx.request_repaint();
+                return;
+            }
             if let Some(meta) = self.details_lazy_meta_for_idx(idx)
                 && self.details_lazy_meta_satisfies_idx_with_fingerprint(
                     idx,
@@ -80049,10 +80105,8 @@ impl App {
             if let Some(target) = self.details_meta_target_for_idx_with_requirements(
                 idx,
                 &plan.visible_near,
-                plan.load_all_page_counts || plan.visible_near.contains(&idx),
-                listing_meta_scan.is_some()
-                    && self.visible_indices.binary_search(&idx).is_err()
-                    && self.selection_info_lazy_target_idx() != Some(idx),
+                allow_page_count,
+                whole_listing_only,
                 requirements,
                 page_count_fingerprint,
             ) {
@@ -80096,6 +80150,7 @@ impl App {
             self.details_meta_pending = Some(DetailsMetaPending {
                 scan_scope,
                 page_count_identity,
+                page_count_targets_requested,
                 listing_meta_scan,
                 visible_revision,
                 selection_target_key,
@@ -80111,6 +80166,8 @@ impl App {
             ctx,
             scan_scope,
             page_count_identity,
+            page_count_targets_requested,
+            current_identity,
             listing_meta_scan,
             visible_revision,
             selection_target_key,
@@ -80124,6 +80181,8 @@ impl App {
         ctx: &egui::Context,
         scan_scope: DetailsMetaScanScope,
         page_count_identity: PageCountIdentity,
+        mut page_count_targets_requested: bool,
+        current_identity: PageCountIdentity,
         listing_meta_scan: Option<ListingMetaScanProof>,
         visible_revision: u64,
         selection_target_key: Option<String>,
@@ -80171,6 +80230,15 @@ impl App {
                 )
             })
             .collect();
+        page_count_targets_requested |= initial_priority_targets
+            .iter()
+            .any(|target| target.load_page_count);
+        if page_count_targets_requested && page_count_identity != current_identity {
+            cancel.store(true, Ordering::Relaxed);
+            self.details_image_dims_state = LazyColumnState::NotRequested;
+            ctx.request_repaint();
+            return;
+        }
         let normal_target_keys = initial_priority_targets
             .iter()
             .map(|target| target.key.clone())
@@ -80307,6 +80375,7 @@ impl App {
         self.details_meta_pending = Some(DetailsMetaPending {
             scan_scope,
             page_count_identity,
+            page_count_targets_requested,
             listing_meta_scan,
             visible_revision,
             selection_target_key,

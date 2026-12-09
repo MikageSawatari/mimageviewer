@@ -136,7 +136,11 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
 - `PageCountIdentity { fingerprint: i64, pool_revision: u64, pdf_configuration_revision: u64 }`。
   `fingerprint`・`pool_revision` は `image_folder_page_count_options` と同じ値、`pdf_configuration_revision` は
   `PdfPasswordStore::configuration_revision()` (`src/pdf_passwords.rs` 239 行付近。保存・削除で進むことを実装時に
-  確かめる。進まない経路があれば報告)。worker へ渡す `DetailsPageCountConfig` と**同じ snapshot から**作る。
+  確かめる。進まない経路があれば報告)。pool の公開時にソート済み拡張子の `Arc<[String]>` を併せて保持し、
+  `recognition_snapshot()` から拡張子と revision を同じ読取ロックで取る。identity はこの拡張子列と
+  `&Settings` から設定・文字列の複製やソートなしで計算し、**pool 本体の Arc を UI に渡さない**。
+  worker へ渡す `DetailsPageCountConfig` の設定コピーは走査開始時だけ作り、poll が捕捉した
+  fingerprint / revision と同じ定義・同じ snapshot を使う。永続 cache の fingerprint の byte 列は変えない。
 - 証明: `ListingMetaScanProof` に `page_count_identity: Option<PageCountIdentity>` を足す。共通の `matches()`
   (一覧の世代・件数) は変えず、フィールドごとの有効性を分ける: `page_count` は「`matches()` かつ
   `page_count_identity` が今の identity と一致」のときだけ証明済み。長さ・AI は今のまま。
@@ -146,14 +150,16 @@ ZIP の中の書庫) と画像フォルダをページ数の区分で絞り込�
   `page_count` だけを採らない (長さ・AI は採る)。`page_count` を含まない scan の完了では、既存の有効な
   `page_count` と identity をそのまま保つ (`..scan` で identity を `None` に上書きしない)。
 - 照合の場所: details-meta の poll の先頭 (今の `unproven_listing_meta_requirements()` を計算する直前、
-  `Disabled` で早く戻る分岐よりも前、`src/app.rs` 78861 行付近)。identity を 1 回取り (`pool_revision()` は
-  `RwLock::read`、fingerprint は設定の hash なので、行ごと・判定ごとには取らない)、
+  `Disabled` で早く戻る分岐よりも前、`src/app.rs` 78861 行付近)。軽量な recognition snapshot から identity を
+  1 回取り (行ごと・判定ごとには取らない)、
   - 証明の `page_count` があって identity が違えば、**`page_count` と identity だけを外す** (長さ・AI の証明と
     停止状態は保つ)。外したとき、ページ数の条件が有効なら `rebuild_visible_indices()` を 1 回呼ぶ
     (証明済み→未証明の遷移で、条件を素通しにした表示へ戻す。r2 P2-2)。
-  - 動いている session の identity が今と違えば、既存の `pool_revision` の照合と同じく session を取り消して
-    `NotRequested` へ戻す (同じ識別で古い資格情報の session が再び証明するのを防ぐ。今の `pool_revision` の比較を
-    identity の比較へ広げる)。
+  - **ページ数を取得・証明する session だけ**、identity が今と違えば取り消して `NotRequested` へ戻す。
+    全件要件に `page_count` を含む session と、可視バッジ・詳細列・選択情報などのページ数 target を
+    要求した session が対象。長さ・AI 等だけの session は fingerprint / pool / PDF の identity 変化で取り消さない。
+    途中で初めてページ数 target を加えるときも、旧 snapshot が stale なら旧 worker のキューへ送る前に取り消す。
+    target を worker へ移した後や表示範囲が移った後も、すでに要求したページ数への依存は完了まで保持する。
   - 照合は mount されて poll される context で起き、park 中の context は再び mount されて最初の poll で照合される。
 - 判定・件数 (`page_count_facet_ready()`) は証明の bit だけを見る (identity を行ごとに取らない)。identity の変化から
   次の poll までの最大 1 フレームは古い判定のまま。
@@ -498,3 +504,79 @@ PNG の生成・目視と通常比較は設計担当が行う。
 `tests/ui_snapshot.rs`:
 
 - `page_facet_1036_bar_narrow_dark`
+
+### 15.6 実装レビュー r1 対応 (2026-12-10、実行検証待ち)
+
+今回の差分は `e4d2721ef` からの修正。以下は変更内容と実装者の静的確認であり、
+修正後の独立レビューの判定ではない。cargo とコミットは実行していない。
+
+- **P2: pool 本体と認識情報の所有権を分けた。** `PoolState::replace` は pool と一緒にソート済みの
+  `Arc<[String]>` を公開し、`recognition_snapshot()` は拡張子列と revision だけを同じ読み取りロックで返す。
+  `image_page_recognition_identity(&Settings)` はその列を借用して、従来と同じ順番・同じ byte 列の
+  FNV fingerprint を作る。設定・拡張子文字列のコピーやソート、pool 本体の Arc 取得を poll に持ち込まない。
+  永続 cache の fingerprint の値・版は変更していない。
+- `poll_details_meta_load`、`current_page_count_identity`、`listing_page_count_facts_fingerprint` と既存の
+  `image_page_recognition_fingerprint*` を軽量経路にそろえた。重い options のコピーは session の開始時だけにし、
+  poll から開始する場合は捕捉済みの fingerprint / revision で `image_folder_page_count_options_with_identity` を作る。
+  走査開始の helper も既存 pending があれば options を作る前に戻る。
+  これらの経路から `pool_snapshot()` に届く呼出はなく、worker の pool 使用経路は維持する。
+- **P3: 取消条件をページ数の依存に限定した。** 全件 scan の `requirements.page_count` と、実際のページ数
+  target 需要を保持する `DetailsMetaPending.page_count_targets_requested` のどちらかが真の場合だけ照合する。
+  後者は target の配列を worker に移した後も必要な依存の要約であり、新しい読み込み状態や worker ではない。
+  Planning・初期 priority・途中の priority 追加で真になったら session の完了まで保持する。
+  バッジ、詳細列、選択情報のページ数が同じ pending に乗ることを target 生成コードで確認し、
+  途中で最初のページ数を加える場合も stale な config なら旧キューへ送る前に取り消す。
+- 長さ・AI 等だけの session は identity の 3 項の変更では取り消さない。worker の Item / Finished 前にも
+  無条件の pool revision チェックがあったため、実際にページ数を処理した session に限って実行する形にした。
+  ページ数の取得自体に対する既存の revision チェックは維持する。
+- §6.1 の規則、`docs/ui-responsiveness.md` と `docs/architecture-overview.md` の所有・費用の説明を更新した。
+  その他の変更ファイルは `src/app.rs`、`src/app/duration_metadata.rs`、`src/app/folder_scan.rs`、
+  `src/app/metadata_ops.rs`、`src/susie_loader.rs` と、pending fixture を持つ
+  `src/app/tests.rs`、`src/app/tests/duration_762.rs`、`src/app/tests/page_badge_883.rs`、
+  `src/app/tests/page_facet_1036.rs`、`src/app/tests/page_sort_883.rs`、`src/app/viewer_context_registry.rs`。
+  detached の述語・viewport の製品経路は変更していない。
+
+追加試験 (全 13 件、すべて `page_facet_1036` filter に含まれる):
+
+`src/susie_loader.rs`:
+
+- `page_facet_1036_recognition_snapshot_is_sorted_and_does_not_retain_pool`
+- `page_facet_1036_old_recognition_snapshot_drops_no_pool_after_replacement`
+
+`src/app/folder_scan.rs`:
+
+- `page_facet_1036_recognition_fingerprint_preserves_legacy_cache_values`
+
+`src/app/metadata_ops.rs`:
+
+- `page_facet_1036_worker_without_pages_completes_with_unrelated_stale_pool_identity`
+
+`src/app/tests/page_facet_1036.rs`:
+
+- `page_facet_1036_duration_only_loading_ignores_all_three_identity_changes_and_finishes`
+- `page_facet_1036_duration_only_planning_keeps_cursor_for_all_three_identity_changes`
+- `page_facet_1036_badge_page_targets_cancel_stale_planning_without_page_proof_requirement`
+- `page_facet_1036_badge_page_targets_cancel_stale_loading_without_page_proof_requirement`
+- `page_facet_1036_selection_page_targets_cancel_stale_planning_without_page_proof_requirement`
+- `page_facet_1036_selection_page_targets_cancel_stale_loading_without_page_proof_requirement`
+- `page_facet_1036_first_page_target_in_later_plan_slice_rejects_stale_configuration`
+- `page_facet_1036_late_priority_page_request_never_reaches_a_stale_duration_worker`
+- `page_facet_1036_late_priority_page_request_stickily_qualifies_loading_for_identity_checks`
+
+pool 試験は global pool を変更せず、local `PoolState` の差し替えと snapshot 解放を制御し、
+`Arc::strong_count` と `Weak` で旧 pool の寿命が認識 snapshot から独立していることを検査する。
+従来 byte 列の独立した実装と軽量 fingerprint を同じ設定・拡張子で比較する試験も追加した。
+P3 の Loading は receiver / priority キューを保持する合成 session、Planning は実 planner の
+cursor と target で検査し、pool 世代に依存しない実 worker の完了は `metadata_ops` の試験で検査する。
+
+実装者が今回実行した確認:
+
+- `rustfmt --edition 2024 --config skip_children=true` と対象 11 Rust ファイルの `--check`: 成功。
+- `python scripts/check_ui_glyphs.py`: 成功、危険な glyph 0。
+- `git diff --check`: 成功。
+
+未実行: cargo build / check / test / nextest / clippy、追加・既存の回帰試験、release 計測、製品起動・実機検証。
+PNG は変更していない。設計担当向けの filter は `page_facet_1036` を第一に、既存の
+`pool_replacement_publishes_revision_with_the_pool`、`page_count_revision_change_during_enumeration_never_writes_catalog`、
+`stale_page_count_worker_emits_no_item_or_finished_proof`、`page_badge_883`、`page_sort_883`、`duration_762`、`facet_835`。
+この追加試験では native Susie プラグインや実プロセスの終了時間を測っていない。

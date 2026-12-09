@@ -10496,6 +10496,7 @@ fn install_snapshot_details_pending(
             pool_revision: crate::susie_loader::pool_revision(),
             ..app.current_page_count_identity()
         },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
@@ -79825,6 +79826,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 pool_revision: crate::susie_loader::pool_revision(),
                 ..app.current_page_count_identity()
             },
+            page_count_targets_requested: false,
             scan_scope: DetailsMetaScanScope::AllRequirements,
             listing_meta_scan: None,
             visible_revision: app.details_lazy_visible_revision,
@@ -110192,6 +110194,7 @@ fn details_lazy_session_stays_active_between_consecutive_page_count_jobs() {
             pool_revision: crate::susie_loader::pool_revision(),
             ..app.current_page_count_identity()
         },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
@@ -110617,6 +110620,7 @@ fn leaving_page_count_sort_cancels_full_load_and_returns_to_staged_loading() {
             pool_revision: crate::susie_loader::pool_revision(),
             ..app.current_page_count_identity()
         },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
@@ -110712,6 +110716,7 @@ fn changing_lazy_columns_discards_old_finished_event_and_requeues_new_requiremen
             pool_revision: crate::susie_loader::pool_revision(),
             ..app.current_page_count_identity()
         },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: None,
         visible_revision: old_revision,
@@ -115055,6 +115060,7 @@ fn install_fake_media_duration_pending(app: &mut App) -> Arc<AtomicBool> {
             pool_revision: crate::susie_loader::pool_revision(),
             ..app.current_page_count_identity()
         },
+        page_count_targets_requested: false,
         scan_scope: DetailsMetaScanScope::AllRequirements,
         listing_meta_scan: app
             .whole_listing_meta_scan_wanted()
