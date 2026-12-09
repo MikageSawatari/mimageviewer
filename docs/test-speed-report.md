@@ -1198,11 +1198,16 @@ vendor のファイルと製品のリンク入力は変更しない。DLL の読
 FFmpeg 6 本と `opengl32.dll` が Delay Import Directory にあり、通常の Import Directory にないことを確かめる。
 この追加実装のビルドとテストは設計担当が run-heavy で確認する（実装担当は未実行）。
 
+FFmpeg の6本が読み込み済みである必要がある処理は `ffmpeg_loader::ensure_modules_loaded` を通す。
+debug では `__HrLoadAllImportsForDll` で各 DLL の全 import を解決し、成功・HRESULT 付きの失敗を一度だけ保持する。
+`init()` と fingerprint の入口で呼び、製品では通常 import による解決済み状態をそのまま使う。
+`video::ffmpeg_loader::tests::debug_delay_load_resolves_all_ffmpeg_modules` が6本の `GetModuleHandleW` 成功と繰り返し呼び出しを確認する。
+
 ### 状態の組み合わせと失敗の扱い
 
-- 案 2 は debug だけなので、製品の DLL の欠落時の挙動（exe の読み込み自体が失敗する）は変わらない。debug で DLL が欠けた場合は、
-  最初の呼び出しで遅延読み込みの例外（`0xC06D007E`）になる。開発環境だけの話で、`setup-test-dlls.ps1` が DLL を置くので割り切る
-  （ログと通知の仕組みは足さない）。
+- 案 2 は debug だけなので、製品の DLL の欠落時の挙動（exe の読み込み自体が失敗する）は変わらない。debug の FFmpeg は
+  `init()` / `ensure_modules_loaded()` で解決し、DLL 欠落等は名前と HRESULT を含む Err にする（再試行・代替ロードはしない）。
+  この入口を通さず未解決の遅延 import を直接呼べば、従来どおり遅延読み込みの例外になり得る。テスト用 DLL は `setup-test-dlls.ps1` が置く。
 - 案 1 は feature を減らすだけで、実行時の分岐は増えない。
 
 ### 検証

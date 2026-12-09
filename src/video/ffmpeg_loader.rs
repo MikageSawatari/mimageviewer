@@ -24,10 +24,11 @@
 //! 開発時に直接 `target/release/mimageviewer-core.exe` を起動したい場合は
 //! `Copy-Item vendor/ffmpeg/bin/*.dll target/release/` で同じ配置を再現する。
 //!
-//! 本モジュールは「DLL が exe と同じ場所にあるか」を確認してログに出すだけ
-//! (実体ロードは Windows ローダが行う。製品では exe ロード時、debug では最初の呼び出し時)。
+//! 製品では exe ロード時、debug では最初の呼び出し時に Windows ローダが DLL を解決する。
+//! FFmpeg のモジュールが必要な処理は `ensure_modules_loaded` を通り、debug でも6本の解決を保証する。
+//! 本モジュールはその保証に加えて「DLL が exe と同じ場所にあるか」を確認してログに出す。
 //! debug のテストでは DLL が exe の隣ではなく PATH 上の `target/debug/` にあってもよく、
-//! 本モジュールの挙動は変えない。
+//! 標準の DLL 検索順は変えない。
 
 use std::path::PathBuf;
 
@@ -40,12 +41,51 @@ const REQUIRED_DLLS: &[&str] = &[
     "swresample-5.dll",
 ];
 
+#[cfg(miv_debug_delay_load)]
+unsafe extern "system" {
+    // MSVC delayimp.h: HRESULT WINAPI __HrLoadAllImportsForDll(LPCSTR szDll).
+    fn __HrLoadAllImportsForDll(sz_dll: *const std::ffi::c_char) -> i32;
+}
+
+/// Ok を返した後は、製品・debug のどちらでも FFmpeg 6 DLL がプロセスに読み込まれている。
+///
+/// debug は既存の delay helper で全 import を解決し、成功・失敗を一度だけ保持する。
+/// 製品では Windows ローダが解決済みなので何もしない。
+pub(crate) fn ensure_modules_loaded() -> Result<(), String> {
+    #[cfg(miv_debug_delay_load)]
+    {
+        static RESOLVED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+        RESOLVED
+            .get_or_init(|| {
+                for name in REQUIRED_DLLS {
+                    let name_c = std::ffi::CString::new(*name).expect("static DLL name has no NUL");
+                    // SAFETY: name_c is a live NUL-terminated DLL name. delayimp.lib owns
+                    // resolution and binding, using the executable's delay import table.
+                    let result = unsafe { __HrLoadAllImportsForDll(name_c.as_ptr()) };
+                    if result < 0 {
+                        return Err(format!(
+                            "cannot resolve FFmpeg DLL {name}: HRESULT 0x{:08X}",
+                            result as u32
+                        ));
+                    }
+                }
+                Ok(())
+            })
+            .clone()
+    }
+    #[cfg(not(miv_debug_delay_load))]
+    {
+        Ok(())
+    }
+}
+
 /// 動画再生プレイヤー作成時に呼ぶ。冪等。
 ///
-/// ここでの作業はログ出力のみ。製品では Windows ローダが exe ロード時点で DLL を解決済み
+/// 製品では Windows ローダが exe ロード時点で DLL を解決済み
 /// (DLL が見つからなければ exe ロード自体に失敗してこの関数は呼ばれない)。debug では
-/// 遅延読み込みにより最初の FFmpeg 呼び出し時に標準検索順で解決する。
+/// `ensure_modules_loaded` で6本を解決し、失敗は Err として返す。その後に配置をログへ出す。
 pub fn init() -> Result<PathBuf, String> {
+    ensure_modules_loaded()?;
     let exe_dir = std::env::current_exe()
         .map_err(|e| format!("current_exe failed: {e}"))?
         .parent()
@@ -69,6 +109,22 @@ mod tests {
     use std::collections::BTreeSet;
     use std::fs::File;
     use std::io::{Read, Seek, SeekFrom};
+
+    #[test]
+    fn debug_delay_load_resolves_all_ffmpeg_modules() {
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::core::PCWSTR;
+
+        super::ensure_modules_loaded().expect("resolve all FFmpeg delay imports");
+        super::ensure_modules_loaded().expect("repeated resolution must succeed");
+        for name in super::REQUIRED_DLLS {
+            let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            assert!(
+                unsafe { GetModuleHandleW(PCWSTR(wide.as_ptr())) }.is_ok(),
+                "FFmpeg DLL {name} must be mapped after resolution"
+            );
+        }
+    }
 
     fn u16_at(bytes: &[u8], offset: usize) -> u16 {
         u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
