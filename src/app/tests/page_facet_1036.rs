@@ -1377,7 +1377,7 @@ fn page_facet_1036_counts_bench() {
                 if idx % 2 == 0 {
                     GridItem::ZipFile(path.with_extension("zip"))
                 } else {
-                    GridItem::Image(path.with_extension("png"))
+                    GridItem::Video(path.with_extension("mp4"))
                 }
             })
             .collect(),
@@ -1390,6 +1390,23 @@ fn page_facet_1036_counts_bench() {
             idx,
             Some([10, 20, 50, 100, 200, 201][(idx / 2) % 6]),
             false,
+        );
+    }
+    for idx in (1..count).step_by(2) {
+        let key = app.details_lazy_cache_key(idx).unwrap();
+        let (source_mtime, source_size) = app.image_metas[idx].unwrap();
+        app.details_lazy_meta.insert(
+            key,
+            DetailsLazyMeta {
+                source_mtime,
+                source_size,
+                media: DetailsMediaMeta::Read(DetailsVideoProbe {
+                    duration_secs: Some([30.0, 300.0, 1800.0, 7200.0][(idx / 2) % 4]),
+                    dims: None,
+                    codec: None,
+                }),
+                ..Default::default()
+            },
         );
     }
     app.request_duration_facet_load();
@@ -1406,12 +1423,12 @@ fn page_facet_1036_counts_bench() {
     assert_eq!(
         app.items
             .iter()
-            .filter(|item| matches!(item, GridItem::Image(_)))
+            .filter(|item| matches!(item, GridItem::Video(_)))
             .count(),
         count / 2
     );
-    // facet_duration_count builds every candidate before testing media kinds;
-    // an all-zero result without video still measures the full menu's passes.
+    // Both menus build all candidates and read metadata for half of the rows.
+    // Duration must perform the cache-key allocation and lookup for each preset.
     assert_eq!(
         app.facet_candidate_indices(FacetField::PageCount).len(),
         count
@@ -1421,13 +1438,16 @@ fn page_facet_1036_counts_bench() {
         count
     );
     let expected_pages = [8334, 8334, 8333, 8333, 8333, 8333];
+    let expected_durations = [12_500; 4];
     let duration_presets = FacetDurationPreset::all();
-    assert!(!duration_presets.is_empty());
+    assert_eq!(duration_presets.len(), expected_durations.len());
+    assert!(expected_pages.iter().all(|&count| count > 0));
+    assert!(expected_durations.iter().all(|&count| count > 0));
     let mut duration_counts = vec![0; duration_presets.len()];
     // Warm both paths before sampling, as in the original page-count benchmark.
     assert_eq!(app.facet_page_count_counts(), expected_pages);
-    for &preset in duration_presets {
-        assert_eq!(app.facet_duration_count(preset), 0);
+    for (&preset, &expected) in duration_presets.iter().zip(&expected_durations) {
+        assert_eq!(app.facet_duration_count(preset), expected);
     }
     let mut page_samples = Vec::with_capacity(25);
     let mut duration_samples = Vec::with_capacity(25);
@@ -1445,7 +1465,7 @@ fn page_facet_1036_counts_bench() {
                     *actual = std::hint::black_box(app.facet_duration_count(preset));
                 }
                 duration_samples.push(started.elapsed());
-                assert!(duration_counts.iter().all(|&actual| actual == 0));
+                assert_eq!(duration_counts, expected_durations);
             }
         }
     }
@@ -1454,7 +1474,7 @@ fn page_facet_1036_counts_bench() {
     let page_median = page_samples[page_samples.len() / 2];
     let duration_median = duration_samples[duration_samples.len() / 2];
     eprintln!(
-        "page_facet_1036_counts_bench: 100000 rows, 50000 books, 50000 images, page_median={page_median:?}, page_min={:?}, page_max={:?}, duration_median={duration_median:?}, duration_min={:?}, duration_max={:?}, duration_presets={}",
+        "page_facet_1036_counts_bench: 100000 rows, 50000 books, 50000 videos, page_median={page_median:?}, page_min={:?}, page_max={:?}, duration_median={duration_median:?}, duration_min={:?}, duration_max={:?}, duration_presets={}",
         page_samples[0],
         page_samples[page_samples.len() - 1],
         duration_samples[0],
