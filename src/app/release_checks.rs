@@ -343,6 +343,10 @@ mod tests {
         app.global_search.active = true;
         app.global_search.metadata_draft = "needle".into();
         app.global_search.last_executed = "needle".into();
+        app.global_search.metadata_run = crate::global_search_ui::MetadataAppliedSpec {
+            query: app.global_search.last_executed.clone(),
+            filters: app.global_search.filters.clone(),
+        };
         app.global_search.hold_metadata_rated_batch_for_test(hits);
         app.global_search.done = true;
         let before = app.release_check_observation(&ctx).value;

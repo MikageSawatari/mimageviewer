@@ -114,9 +114,7 @@ fn global_search_label_name_prefill_waits_for_enter_then_shows_running_and_compl
         });
         app.update_ime_state(&ctx);
         draw(&mut app, &ctx, Kind::Metadata, pinned);
-        assert!(app.global_search.last_change_at.is_some());
-        app.global_search.last_change_at = Some(Instant::now() - Duration::from_secs(2));
-        app.poll_global_search_debounce(&ctx);
+        assert!(app.global_search.input_quiet.is_none());
         assert!(matches!(
             app.global_search.pending,
             Some(SearchProducer::Metadata(_))
@@ -373,13 +371,17 @@ fn global_search_label_ordinary_ctrl_g_edit_waits_for_debounce_before_showing_qu
             Kind::Metadata,
         )],
     );
-    assert!(app.global_search.last_change_at.is_some());
+    assert!(app.global_search.input_quiet.is_some());
     assert!(app.global_search.pending.is_none());
     assert_eq!(
         app.global_search_location_label().as_deref(),
         Some("🌐 アイテム検索")
     );
-    app.global_search.last_change_at = Some(Instant::now() - Duration::from_secs(2));
+    app.global_search.input_quiet = Some(
+        crate::search_input_quiet::SearchInputQuietReservation::Waiting {
+            deadline: Duration::ZERO,
+        },
+    );
     app.poll_global_search_debounce(&ctx);
     assert!(matches!(
         app.global_search.pending,
@@ -439,7 +441,7 @@ fn search_name_three_targets_pinned_and_temporary_focus_select_and_wait_for_ente
             draw(&mut app, &ctx, kind, pinned);
             match kind {
                 Kind::Local => assert!(app.search_pending.is_some() || app.search_filter.is_some()),
-                Kind::Metadata => assert!(app.global_search.last_change_at.is_some()),
+                Kind::Metadata => assert!(app.global_search.input_quiet.is_some()),
                 Kind::Everything => assert!(matches!(
                     app.global_search.pending,
                     Some(SearchProducer::Everything { .. })
@@ -492,7 +494,7 @@ fn search_name_reinjects_into_open_unfocused_fields_and_selects_each_time() {
 }
 
 #[test]
-fn search_name_normal_local_and_metadata_open_preserve_collapsed_selection() {
+fn search_name_normal_local_and_metadata_repress_selects_all() {
     for pinned in [false, true] {
         for kind in [Kind::Local, Kind::Metadata] {
             let mut app = super::super::setup_app_for_test();
@@ -515,16 +517,14 @@ fn search_name_normal_local_and_metadata_open_preserve_collapsed_selection() {
             app.search_has_focus = false;
             app.global_search.has_focus = false;
             ctx.begin_pass(egui::RawInput::default());
-            // The temporary Ctrl+G shortcut remains a toggle; the retained input
-            // is reopened using its existing close/open transaction.
-            if !pinned && kind == Kind::Metadata {
-                app.toggle_global_search();
-                app.global_search.metadata_draft = "previous".into();
-            }
             app.open_search_shortcut(&ctx, kind);
             draw(&mut app, &ctx, kind, pinned);
             let range = selection(&ctx, id);
-            assert_eq!(range.start, range.end, "{kind:?}, pinned={pinned}");
+            assert_eq!(
+                range,
+                egui::text::CharIndex(0)..egui::text::CharIndex(8),
+                "{kind:?}, pinned={pinned}"
+            );
             end(&ctx);
         }
     }
@@ -578,8 +578,12 @@ fn search_name_metadata_active_completed_waiting_and_running_queries_reject_pref
             assert_eq!(applied.query, "test");
             app.global_search.pending = None;
             app.global_search.done = phase == 0;
-            let last_change = (phase != 0).then(|| Instant::now() - Duration::from_secs(2));
-            app.global_search.last_change_at = last_change;
+            let last_change = (phase != 0).then_some(
+                crate::search_input_quiet::SearchInputQuietReservation::Waiting {
+                    deadline: Duration::ZERO,
+                },
+            );
+            app.global_search.input_quiet = last_change;
             let (_tx, rx) = crossbeam_channel::unbounded();
             let cancel = Arc::new(AtomicBool::new(false));
             if phase == 2 {
@@ -606,7 +610,7 @@ fn search_name_metadata_active_completed_waiting_and_running_queries_reject_pref
             app.handle_keyboard(&ctx);
             assert_eq!(app.global_search.metadata_draft, "test");
             assert_eq!(app.global_search.last_executed, "test");
-            assert_eq!(app.global_search.last_change_at, last_change);
+            assert_eq!(app.global_search.input_quiet, last_change);
             assert_eq!(app.global_search.run_sequence, run);
             assert_eq!(app.global_search.done, phase == 0);
             assert_eq!(app.global_search.is_searching(), searching);
@@ -653,7 +657,7 @@ fn search_name_new_metadata_draft_converges_without_repeated_projection_rejectio
             app.poll_global_search_debounce(&ctx);
             assert!(app.global_search.page_edit_prepare.is_none());
             assert!(app.global_search.pending.is_none());
-            assert!(app.global_search.last_change_at.is_none());
+            assert!(app.global_search.input_quiet.is_none());
             assert!(app.global_search.last_executed.is_empty());
             assert!(!app.global_search.is_searching());
             assert!(app.global_search.done);
@@ -675,10 +679,8 @@ fn search_name_new_metadata_draft_converges_without_repeated_projection_rejectio
         });
         app.update_ime_state(&ctx);
         draw(&mut app, &ctx, Kind::Metadata, pinned);
-        assert!(app.global_search.last_change_at.is_some());
+        assert!(app.global_search.input_quiet.is_none());
         assert_ne!(app.global_search.run_sequence, run);
-        app.global_search.last_change_at = Some(Instant::now() - Duration::from_secs(2));
-        app.poll_global_search_debounce(&ctx);
         assert_eq!(app.global_search.last_executed, "new draft");
         end(&ctx);
     }
@@ -825,7 +827,7 @@ fn search_name_snapshot_retires_completed_search_before_prefill_sort_and_enter()
                 assert!(app.global_search.page_edit_prepare.is_none());
                 assert!(app.global_search.pending.is_none());
                 assert!(app.global_search.last_executed.is_empty());
-                assert!(app.global_search.last_change_at.is_none());
+                assert!(app.global_search.input_quiet.is_none());
                 assert!(!app.global_search.is_searching());
                 assert!(app.items.iter().all(|item| fixed.contains(item)));
             }
@@ -842,9 +844,7 @@ fn search_name_snapshot_retires_completed_search_before_prefill_sort_and_enter()
             });
             app.update_ime_state(&ctx);
             draw(&mut app, &ctx, Kind::Metadata, pinned);
-            assert!(app.global_search.last_change_at.is_some());
-            app.global_search.last_change_at = Some(Instant::now() - Duration::from_secs(2));
-            app.poll_global_search_debounce(&ctx);
+            assert!(app.global_search.input_quiet.is_none());
             assert_eq!(
                 app.global_search.source,
                 crate::global_search_ui::SearchSource::Metadata

@@ -982,7 +982,7 @@ fn tag_empty_results_escape_and_close_button_restore_saved_folder_and_expansion(
             if escape {
                 harness.key_press(egui::Key::Escape);
             } else {
-                harness.get_by_label("×").click();
+                harness.get_by_label("閉じる").click();
             }
             harness.run();
             let app = harness.state_mut();

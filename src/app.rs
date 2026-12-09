@@ -1615,6 +1615,7 @@ pub(crate) enum DirectNavigationPurpose {
 /// This is an admission argument, not another pending state or source-generation guard.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MainListRequestOwner {
+    Favorite,
     DriveJump,
     Classification,
     Physical,
@@ -1634,6 +1635,8 @@ enum MainListRequestKind {
     UnresolvedOpen,
     CloseReturn,
     Tag,
+    Favorite,
+    GlobalInput,
     Native(MainListRequestOwner),
     Bookmark,
     DirectDocument,
@@ -1645,12 +1648,14 @@ enum MainListRequestKind {
 
 impl MainListRequestKind {
     // Preserve the existing retirement order, including unconditional native cleanup.
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 21] = [
         Self::PaneClose,
         Self::GridTraversal,
         Self::UnresolvedOpen,
         Self::CloseReturn,
         Self::Tag,
+        Self::Favorite,
+        Self::GlobalInput,
         Self::Native(MainListRequestOwner::DriveJump),
         Self::Native(MainListRequestOwner::Classification),
         Self::Native(MainListRequestOwner::Physical),
@@ -14345,6 +14350,12 @@ pub(crate) struct FavSearchState {
     pub query: String,
     /// 最後に検索した文字列 (query が変化したかの判定用)
     pub last_executed: String,
+    pub execution_status: crate::tag_view::TagViewExecutionStatus,
+    pub input_quiet: Option<crate::search_input_quiet::SearchInputQuietReservation>,
+    /// Conditions of the accepted execution; automatic refresh never submits the draft.
+    pub last_executed_favorite_filter: Option<uuid::Uuid>,
+    pub last_executed_or_mode: bool,
+    pub last_executed_kind_filter: Option<crate::search_index_db::IndexKind>,
     /// TextEdit にフォーカスを要求するフラグ (1 フレームだけ true)
     pub focus_request: bool,
     /// TextEdit がフォーカスを持っているか
@@ -14367,6 +14378,12 @@ pub(crate) struct FavSearchState {
 }
 
 impl FavSearchState {
+    pub fn input_needs_search(&self) -> bool {
+        self.execution_status == crate::tag_view::TagViewExecutionStatus::Retired
+            || self.query != self.last_executed
+            || !self.nav_stack.is_empty()
+    }
+
     /// 検索結果リストを表示している状態か (検索バーを開いていて、まだどこにも潜っていない)。
     pub fn on_results_grid(&self) -> bool {
         self.active && self.nav_stack.is_empty()
@@ -37293,6 +37310,10 @@ impl App {
     /// お気に入り検索バーを開く (メニューや Ctrl+S から呼ばれる)。
     /// 他の検索バー (Ctrl+F / Ctrl+G) が開いていれば閉じて相互排他を保つ。
     pub(crate) fn open_favsearch(&mut self) {
+        if self.edit_owner(crate::ui_pinned_search::PinnedSearchKind::Container) {
+            self.favsearch.focus_request = true;
+            return;
+        }
         let fallback_origin = self.current_folder.clone();
         let transferred_origin = self.take_origin_for_search_entry(SearchMode::Favsearch);
         self.favsearch.active = true;
@@ -37359,16 +37380,32 @@ impl App {
     }
 
     pub(crate) fn toggle_tag_view(&mut self) {
+        self.open_tag_view();
+    }
+
+    pub(crate) fn open_tag_search_shortcut(&mut self, ctx: &egui::Context) {
         if self.tag_view.active {
-            self.close_tag_view();
-        } else {
-            self.open_tag_view();
+            self.tag_view.focus_request = true;
+            let widget = Self::tag_search_input_id();
+            self.claim_pending_text_input_focus(
+                ctx.viewport_id(),
+                widget,
+                ctx.cumulative_pass_nr(),
+            );
+            crate::search_request::request_select_all(ctx, widget, &self.tag_view.query);
+            ctx.request_repaint();
+            return;
         }
+        self.toggle_tag_view();
     }
 
     /// Ctrl+F のローカルメタデータ検索バーを開く。
     /// 他の検索バーが開いていれば閉じる (相互排他)。
     pub(crate) fn open_local_metadata_search(&mut self) {
+        if self.edit_owner(crate::ui_pinned_search::PinnedSearchKind::Local) {
+            self.search_focus_request = true;
+            return;
+        }
         let transferred_origin = self.take_origin_for_search_entry(SearchMode::LocalMeta);
         let restore_smart_folder = transferred_origin.as_ref().is_some_and(|origin| {
             origin
@@ -37511,6 +37548,8 @@ impl App {
     ) -> top_level_grid_view::TopLevelGridOrigin {
         self.cancel_pending_folder_nav();
         self.favsearch.active = false;
+        self.favsearch.input_quiet = None;
+        self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
         self.favsearch.has_focus = false;
         self.clear_search_draft_on_end(crate::ui_pinned_search::PinnedSearchKind::Container);
         self.favsearch.last_executed.clear();
@@ -37862,7 +37901,7 @@ impl App {
         }
     }
 
-    /// Called after the tag field has processed this pass's edits and explicit actions.
+    /// Called by the shared post-action phase, after edits, commits and navigation.
     pub(crate) fn poll_tag_view_input_quiet(&mut self, ctx: &egui::Context) {
         use crate::search_input_quiet::SearchInputQuietPoll;
         if !self.tag_view.active || self.tag_view_edit_waits_for_submit() {
@@ -37893,12 +37932,17 @@ impl App {
     /// The field may hold an unsubmitted word while a reader is open (§1.476). An automatic
     /// refresh is not a submit, so it searches the executed word and keeps the draft.
     pub(crate) fn refresh_executed_tag_view(&mut self) {
+        let reservation = self.tag_view.input_quiet.take();
+        let draft_kind = self.tag_view.kind_filter;
+        self.tag_view.kind_filter = self.tag_view.last_executed_kind_filter;
         let draft = std::mem::replace(
             &mut self.tag_view.query,
             self.tag_view.last_executed.clone(),
         );
         self.execute_tag_view();
         self.tag_view.query = draft;
+        self.tag_view.kind_filter = draft_kind;
+        self.tag_view.input_quiet = reservation;
     }
 
     pub(crate) fn poll_tag_view(&mut self) {
@@ -38302,17 +38346,86 @@ impl App {
         ))
     }
 
+    /// An edit retires only this request. The adopted rows/count remain visible.
+    pub(crate) fn favsearch_input_edited(&mut self, ctx: &egui::Context) {
+        if self.tag_view_edit_waits_for_submit() {
+            return;
+        }
+        self.retire_favsearch_request();
+        self.favsearch.input_quiet =
+            Some(crate::search_input_quiet::SearchInputQuietReservation::arm(
+                std::time::Duration::from_secs_f64(ctx.input(|i| i.time)),
+            ));
+    }
+
+    fn retire_favsearch_request(&mut self) {
+        if let Some(pending) = self.favsearch_pending.take() {
+            pending.cancel.store(true, Ordering::Relaxed);
+            self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
+        }
+    }
+
+    pub(crate) fn poll_favsearch_input_quiet(&mut self, ctx: &egui::Context) {
+        use crate::search_input_quiet::SearchInputQuietPoll;
+        if !self.favsearch.active || self.tag_view_edit_waits_for_submit() {
+            self.favsearch.input_quiet = None;
+            return;
+        }
+        let Some(reservation) = self.favsearch.input_quiet.as_mut() else {
+            return;
+        };
+        match reservation.poll(
+            std::time::Duration::from_secs_f64(ctx.input(|i| i.time)),
+            crate::ime_focus::ime_composition_unfinished(ctx),
+        ) {
+            SearchInputQuietPoll::Wait(remaining) => ctx.request_repaint_after(remaining),
+            SearchInputQuietPoll::Composing => {}
+            SearchInputQuietPoll::Ready => {
+                self.favsearch.input_quiet = None;
+                if self.favsearch.input_needs_search() {
+                    self.execute_favsearch();
+                }
+            }
+        }
+    }
+
+    /// Automatic refresh is not a submit: keep the draft and its quiet reservation.
+    pub(crate) fn refresh_executed_favsearch(&mut self) {
+        let reservation = self.favsearch.input_quiet.take();
+        let query = std::mem::replace(
+            &mut self.favsearch.query,
+            self.favsearch.last_executed.clone(),
+        );
+        let favorite = self.favsearch.favorite_filter;
+        let kind = self.favsearch.kind_filter;
+        let or_mode = self.favsearch.or_mode;
+        self.favsearch.favorite_filter = self.favsearch.last_executed_favorite_filter;
+        self.favsearch.kind_filter = self.favsearch.last_executed_kind_filter;
+        self.favsearch.or_mode = self.favsearch.last_executed_or_mode;
+        self.execute_favsearch();
+        self.favsearch.query = query;
+        self.favsearch.favorite_filter = favorite;
+        self.favsearch.kind_filter = kind;
+        self.favsearch.or_mode = or_mode;
+        self.favsearch.input_quiet = reservation;
+    }
+
     /// 現在のクエリで検索を実行し、結果をグリッドに反映する。
     /// お気に入り検索 (Ctrl+S) をバックグラウンドスレッドで開始する。
     /// SQLite FTS クエリは通常数 ms だが、インデックスが大きいと数十〜数百 ms に
     /// 達し UI を止め得る。結果は `poll_favsearch` で受信する。
     pub(crate) fn execute_favsearch(&mut self) {
-        if self.favsearch.query != self.favsearch.last_executed
-            || !self.favsearch.nav_stack.is_empty()
-        {
-            self.retire_main_list_requests_for_surface_switch();
+        self.favsearch.input_quiet = None;
+        if self.favsearch.input_needs_search() {
+            self.retire_main_list_requests_for_surface_switch_retaining(Some(
+                MainListRequestOwner::Favorite,
+            ));
         }
         self.favsearch.last_executed = self.favsearch.query.clone();
+        self.favsearch.last_executed_favorite_filter = self.favsearch.favorite_filter;
+        self.favsearch.last_executed_kind_filter = self.favsearch.kind_filter;
+        self.favsearch.last_executed_or_mode = self.favsearch.or_mode;
+        self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Running;
         let query = self.favsearch.query.trim().to_string();
         self.favsearch.nav_stack.clear();
 
@@ -38328,6 +38441,7 @@ impl App {
         }
 
         let Some(db) = self.search_index_db.clone() else {
+            self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             return;
         };
         // §19.7: favorite_filter で単一お気に入りに絞り込む。
@@ -38342,6 +38456,7 @@ impl App {
                 self.favsearch.favorite_filter = None;
             }
         }
+        self.favsearch.last_executed_favorite_filter = self.favsearch.favorite_filter;
         let fav_roots: Vec<PathBuf> = match self.favsearch.favorite_filter {
             Some(id) => self
                 .settings
@@ -38422,10 +38537,12 @@ impl App {
             Ok(Err(e)) => {
                 crate::logger::log(format!("favsearch query failed: {e}"));
                 self.favsearch_pending = None;
+                self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.favsearch_pending = None;
+                self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             }
         }
     }
@@ -38442,6 +38559,7 @@ impl App {
 
     fn apply_prepared_favsearch_results(&mut self, prepared: FavSearchPreparedResults) {
         if !prepared.rows.conditions.matches(&self.settings) {
+            self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             crate::logger::log("favorite search result discarded: row conditions changed");
             return;
         }
@@ -38526,6 +38644,7 @@ impl App {
             Some(page_identity_index),
         );
         self.update_favsearch_address();
+        self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
         #[cfg(test)]
         crate::ime_focus::typing_probe::job(
             "container",
@@ -39379,7 +39498,10 @@ impl App {
                     self.pending_return_to_parent.has_accepted_request()
                 }
                 MainListRequestKind::Tag => self.tag_view_pending.is_some(),
+                MainListRequestKind::Favorite => self.favsearch_pending.is_some(),
+                MainListRequestKind::GlobalInput => false,
                 MainListRequestKind::Native(owner) => match owner {
+                    MainListRequestOwner::Favorite => self.favsearch_pending.is_some(),
                     MainListRequestOwner::DriveJump => self.drive_jump_pending(),
                     MainListRequestOwner::Classification => self
                         .top_level_grid_view
@@ -39471,6 +39593,15 @@ impl App {
                     self.cancel_unresolved_open_for_navigation(explicit_request);
                 }
                 MainListRequestKind::CloseReturn => self.retire_close_returns_for_main_admission(),
+                MainListRequestKind::Favorite
+                    if retained != Some(MainListRequestOwner::Favorite) =>
+                {
+                    self.favsearch.input_quiet = None;
+                    self.retire_favsearch_request();
+                }
+                MainListRequestKind::GlobalInput => {
+                    self.global_search.input_quiet = None;
+                }
                 MainListRequestKind::Tag => {
                     // An admitted list replacement owns the surface even before
                     // adoption. A draft must not search over that destination.
@@ -39533,13 +39664,20 @@ impl App {
     /// Existing quick-folder sequence is the common switch epoch. Same-owner row publication
     /// never calls this boundary; a reselect/query switch does, even if its path is unchanged.
     pub(crate) fn retire_main_list_requests_for_surface_switch(&mut self) {
+        self.retire_main_list_requests_for_surface_switch_retaining(None);
+    }
+
+    fn retire_main_list_requests_for_surface_switch_retaining(
+        &mut self,
+        retained: Option<MainListRequestOwner>,
+    ) {
         self.move_grid_cursor(self.selected, GridCursorIntent::ExplicitKeep);
         if !self.main_folder_history_available() {
             return;
         }
         self.quick_folder_switch_sequence = self.quick_folder_switch_sequence.wrapping_add(1);
         self.retire_bookmark_browser_build_for_current_context();
-        self.retire_replaced_main_list_requests(None);
+        self.retire_replaced_main_list_requests(retained);
         self.cancel_pending_folder_nav();
     }
 
@@ -56357,6 +56495,7 @@ impl App {
         }
         if let Some(p) = self.favsearch_pending.take() {
             p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
         }
         self.global_search.pending = None;
         let stack = self.capture_stack_deletion();
@@ -109547,6 +109686,7 @@ impl eframe::App for App {
         crate::test_script::finish_action_pass(ctx);
         self.post_render_favorite_writes(ctx);
         self.render_update_external_tool_checkpoint(ctx);
+        self.poll_search_input_quiet_after_actions(ctx);
         self.maximize_startup_window_after_visible_commit(ctx, frame);
         if !self.indexer_init.overlay_active() && self.fullscreen_idx.is_some() {
             if let Some(watch) = miv_startup::watch_handle(miv_startup::WatchSlot::NormalPresent) {

@@ -55,12 +55,6 @@ const INPUT_TESTS: &[Entry] = &[
         "typing_history_popup_edit_keeps_field",
     ),
     tested(
-        "src/ui_main.rs",
-        "&mut self.tag_view.query",
-        1,
-        "typing_ctrl_t_ascii",
-    ),
-    tested(
         "src/ui_dialogs/tag_apply.rs",
         "&mut self.tag_apply_input",
         1,

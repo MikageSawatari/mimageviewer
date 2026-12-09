@@ -13,6 +13,10 @@ mod submit_tests;
 #[path = "pinned_search/history_tests.rs"]
 mod history_tests;
 
+#[cfg(test)]
+#[path = "tests/search_consistency_1032.rs"]
+mod consistency_tests;
+
 impl From<SearchSource> for Kind {
     fn from(source: SearchSource) -> Self {
         match source {
@@ -102,7 +106,8 @@ mod tests {
         assert!(app.search_pending.is_none());
         app.favsearch.query = "container".into();
         app.handle_pinned_search_actions(&ctx, vec![Action::Edited(Kind::Container)]);
-        assert_eq!(app.favsearch.last_executed, "container");
+        assert!(app.favsearch.last_executed.is_empty());
+        assert!(app.favsearch.input_quiet.is_some());
         let origin = app.favsearch.saved_folder.clone();
         app.favsearch
             .results_paths
@@ -117,10 +122,10 @@ mod tests {
         app.global_search.metadata_draft = "metadata".into();
         app.handle_pinned_search_actions(&ctx, vec![Action::Submit(Kind::Metadata)]);
         assert!(app.edit_owner(Kind::Metadata));
-        assert!(app.global_search.last_change_at.is_some());
+        assert!(app.global_search.input_quiet.is_some());
         assert!(
             app.global_search.pending.is_none(),
-            "Enter follows debounce"
+            "index preparation retains the explicit submit as a ready reservation"
         );
         assert_eq!(app.search_query, "local");
         assert_eq!(app.favsearch.query, "container");
@@ -303,12 +308,12 @@ mod tests {
         let ctx = egui::Context::default();
         app.global_search.metadata_draft = "old draft".into();
         app.handle_pinned_search_actions(&ctx, vec![Action::Edited(Kind::Metadata)]);
-        assert!(app.global_search.last_change_at.is_some());
+        assert!(app.global_search.input_quiet.is_some());
         app.close_global_search();
         app.ensure_search_session(Kind::Metadata);
         app.poll_global_search_debounce(&ctx);
         assert_eq!(app.global_search.metadata_draft, "old draft");
-        assert!(app.global_search.last_change_at.is_none());
+        assert!(app.global_search.input_quiet.is_none());
         assert!(app.global_search.pending.is_none());
         assert!(!app.global_search.is_searching());
     }
@@ -661,7 +666,8 @@ mod production_tests {
     };
     #[test]
     fn section1409_production_toolbar_keeps_folder_and_four_fields_inside_rows() {
-        for width in [1120.0, 720.0, 360.0] {
+        use egui_kittest::kittest::Queryable;
+        for width in [1120.0, 720.0, 360.0, 240.0] {
             let mut app = super::super::setup_app_for_test();
             app.settings.show_toolbar_folder_tree_button = false;
             app.settings.show_toolbar_effetune = false;
@@ -679,6 +685,22 @@ mod production_tests {
             app.settings.show_toolbar_search_local = true;
             app.settings.show_toolbar_search_metadata = true;
             app.settings.show_toolbar_search_everything = true;
+            // Exercise nonempty suffixes, an Edited status and Everything's
+            // submit button, as in the narrow toolbar snapshot.
+            app.favsearch.query = "写真集".into();
+            app.search_query = "旅行".into();
+            app.global_search.metadata_draft = "青空".into();
+            app.global_search.everything_draft = "ext:jpg".into();
+            app.global_search.active = true;
+            app.global_search.done = true;
+            app.global_search.accepted = SearchAccepted::Metadata {
+                applied: Some(crate::global_search_ui::MetadataAppliedSpec {
+                    query: "曇り".into(),
+                    filters: app.global_search.filters.clone(),
+                }),
+            };
+            app.items_are_global_search_view = true;
+            assert_eq!(app.pinned_search_state(Kind::Metadata), State::Edited);
             let app = Rc::new(RefCell::new(app));
             let render = app.clone();
             let fonts = Cell::new(false);
@@ -716,6 +738,33 @@ mod production_tests {
                     }
                 });
             harness.run();
+            let bounds = harness.ctx.content_rect().expand(0.5);
+            let app = app.borrow();
+            // The geometry contract also applies to the released × label.
+            let close_label = if harness.query_all_by_label("解除").next().is_some() {
+                "解除"
+            } else {
+                "×"
+            };
+            assert_eq!(
+                harness.get_all_by_label(close_label).count(),
+                Kind::ALL.len()
+            );
+            assert_eq!(harness.get_all_by_label("未適用").count(), 1);
+            assert_eq!(harness.get_all_by_label("検索").count(), 1);
+            for label in [close_label, "未適用", "検索"] {
+                for node in harness.get_all_by_label(label) {
+                    let rect = node.rect();
+                    assert!(bounds.contains_rect(rect), "{width} {label} {rect:?}");
+                    assert!(
+                        app.toolbar_section_anchors.iter().any(|(id, section)| {
+                            Kind::ALL.iter().any(|kind| kind.section() == *id)
+                                && section.expand(0.5).contains_rect(rect)
+                        }),
+                        "{width} {label} outside its search section: {rect:?}"
+                    );
+                }
+            }
         }
     }
     #[test]
@@ -826,9 +875,8 @@ impl App {
             Kind::Container => {
                 self.favsearch.focus_request = false;
                 self.favsearch.has_focus = false;
-                if self.favsearch.query != self.favsearch.last_executed
-                    || !self.favsearch.nav_stack.is_empty()
-                {
+                self.favsearch.input_quiet = None;
+                if self.favsearch.input_needs_search() {
                     self.execute_favsearch();
                 }
             }
@@ -836,7 +884,7 @@ impl App {
                 self.global_search.focus_request = false;
                 self.global_search.has_focus = false;
                 match kind {
-                    Kind::Metadata => self.reset_global_search_for_query_change(ctx),
+                    Kind::Metadata => self.submit_global_search(ctx),
                     _ => self.send_everything_search(ctx),
                 }
             }
@@ -893,6 +941,17 @@ impl App {
     /// A real widget or its recovery claim wins over a not-yet-drawn search reservation.
     pub(crate) fn route_pending_search_submit(&mut self, ctx: &egui::Context) -> bool {
         self.keyboard_owner_for_pass(ctx);
+        let reserved_widget = self
+            .pending_text_input_focus
+            .get()
+            .filter(|claim| claim.viewport == ctx.viewport_id())
+            .map(|claim| claim.widget_id)
+            .or_else(|| self.temporary_search_focus_reservation());
+        if reserved_widget
+            .is_some_and(|widget| crate::ui_history_field::clear_interaction_for(ctx, widget))
+        {
+            return false;
+        }
         if crate::ui_history_field::owns_pending_focus(ctx) {
             return false;
         }
@@ -987,6 +1046,7 @@ impl App {
         };
         if pass.checked_add(1) != Some(ctx.cumulative_pass_nr())
             || ctx.memory(|memory| memory.has_focus(input.id()))
+            || crate::ui_history_field::clear_interaction_for(ctx, input.id())
             || !self.edit_owner(input.kind())
         {
             return;
@@ -997,10 +1057,16 @@ impl App {
             Kind::Local => self
                 .submitted_local_search()
                 .is_some_and(|sent| sent.query == draft),
-            Kind::Container => self.favsearch.last_executed == draft,
+            Kind::Container => {
+                self.favsearch.last_executed == draft
+                    || (self.favsearch.input_quiet.is_some()
+                        && !self.tag_view_edit_waits_for_submit())
+            }
             Kind::Metadata => {
                 self.global_search.source == crate::global_search_ui::SearchSource::Metadata
-                    && self.global_search.last_executed == draft
+                    && (self.global_search.last_executed == draft
+                        || (self.global_search.input_quiet.is_some()
+                            && !self.tag_view_edit_waits_for_submit()))
             }
             Kind::Everything => self.submitted_everything_query() == Some(draft),
         };
@@ -1112,6 +1178,26 @@ impl App {
         ctx.request_repaint();
     }
     pub(crate) fn open_search_shortcut(&mut self, ctx: &egui::Context, kind: Kind) {
+        if self.edit_owner(kind) {
+            let widget = if kind.pinned(&self.settings) {
+                kind.input_id()
+            } else {
+                kind.temporary_id()
+            };
+            self.claim_pending_text_input_focus(
+                ctx.viewport_id(),
+                widget,
+                ctx.cumulative_pass_nr(),
+            );
+            match kind {
+                Kind::Local => self.search_focus_request = true,
+                Kind::Container => self.favsearch.focus_request = true,
+                Kind::Metadata | Kind::Everything => self.global_search.focus_request = true,
+            }
+            crate::search_request::request_select_all(ctx, widget, self.search_draft(kind));
+            ctx.request_repaint();
+            return;
+        }
         // An ordinary reopen must not revive a prefill selection from a field
         // that was closed or switched away before its first draw.
         if matches!(kind, Kind::Local | Kind::Metadata) {
@@ -1139,7 +1225,9 @@ impl App {
     pub(crate) fn pinned_search_state(&self, kind: Kind) -> State {
         let running = match kind {
             Kind::Local => self.search_pending.is_some(),
-            Kind::Container => self.favsearch_pending.is_some(),
+            Kind::Container => {
+                self.favsearch_pending.is_some() || self.favsearch.input_quiet.is_some()
+            }
             Kind::Metadata => {
                 self.global_search.source == SearchSource::Metadata
                     && self.global_search.is_searching()
@@ -1174,6 +1262,7 @@ impl App {
         for action in actions {
             let kind = match action {
                 Action::Edited(kind)
+                | Action::ClearInput(kind)
                 | Action::Submit(kind)
                 | Action::Clear(kind)
                 | Action::Focused(kind)
@@ -1191,7 +1280,7 @@ impl App {
                     self.end_search_input(ctx, kind);
                     self.search_draft_mut(kind).clear();
                 }
-                Action::Edited(_) if kind == Kind::Everything => {}
+                Action::Edited(_) | Action::ClearInput(_) if kind == Kind::Everything => {}
                 Action::Submit(_) => {
                     self.submit_search_input(ctx, kind, kind.input_id());
                 }
@@ -1207,7 +1296,7 @@ impl App {
                         self.submit_search_input(ctx, kind, kind.input_id());
                     }
                 }
-                Action::Edited(_) => {
+                Action::Edited(_) | Action::ClearInput(_) => {
                     self.ensure_search_session(kind);
                     // An edit already owns focus. Entry latches must not refocus it on redraw.
                     match kind {
@@ -1218,9 +1307,7 @@ impl App {
                     match kind {
                         Kind::Local => {}
                         Kind::Container => {
-                            if self.favsearch.query != self.favsearch.last_executed {
-                                self.execute_favsearch();
-                            }
+                            self.favsearch_input_edited(ctx);
                         }
                         Kind::Metadata => self.reset_global_search_for_query_change(ctx),
                         Kind::Everything => self.send_everything_search(ctx),

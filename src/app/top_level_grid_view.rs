@@ -1572,6 +1572,42 @@ impl super::App {
             })
     }
 
+    /// An AI-tag settings revision refreshes executed conditions, never the draft.
+    pub(crate) fn reload_top_level_grid_for_auto_tag_change(&mut self, ctx: &egui::Context) {
+        if !self.current_grid_reload_is_physical() {
+            match self.top_level_grid_view.surface() {
+                TopLevelGridSurface::Search(TopLevelSearchView::Global) => {
+                    self.refresh_executed_global_search(ctx);
+                    return;
+                }
+                TopLevelGridSurface::Search(TopLevelSearchView::Favorite) => {
+                    self.refresh_executed_favsearch();
+                    return;
+                }
+                TopLevelGridSurface::Search(TopLevelSearchView::Tag) => {
+                    self.refresh_executed_tag_view();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // A physical child is refreshed through its existing loader. It is the
+        // same location, so automatic maintenance must not submit/lose its draft.
+        let favorite_wait = self.favsearch.input_quiet.take();
+        let global_wait = self.global_search.input_quiet.take();
+        let tag_wait = self.tag_view.input_quiet.take();
+        self.reload_top_level_grid(ctx);
+        if self.favsearch.active {
+            self.favsearch.input_quiet = favorite_wait;
+        }
+        if self.global_search.active {
+            self.global_search.input_quiet = global_wait;
+        }
+        if self.tag_view.active {
+            self.tag_view.input_quiet = tag_wait;
+        }
+    }
+
     /// 現在の最上位一覧を、その surface が所有する再入場経路で更新する。
     pub(crate) fn reload_top_level_grid(&mut self, ctx: &egui::Context) {
         let surface = self.top_level_grid_view.surface().clone();

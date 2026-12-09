@@ -15,8 +15,8 @@ struct Frames {
     modifiers: egui::Modifiers,
     query: &'static str,
     copied: Vec<String>,
-    /// The field's own galley and where it was painted in the latest pass.
-    painted: Option<(egui::Pos2, std::sync::Arc<egui::Galley>)>,
+    /// The field's galley, paint origin and actual text clip in the latest pass.
+    painted: Option<(egui::Pos2, std::sync::Arc<egui::Galley>, egui::Rect)>,
     labels: Vec<(String, egui::Rect)>,
     #[cfg(windows)]
     _input: crate::key_input::TestInputGuard,
@@ -71,6 +71,7 @@ impl Frames {
             }
         }
         self.labels.clear();
+        self.painted = None;
         for clipped in &output.shapes {
             visit_text(&clipped.shape, &mut |shape| {
                 let text = shape.galley.text();
@@ -79,7 +80,7 @@ impl Frames {
                     shape.galley.rect.translate(shape.pos.to_vec2()),
                 ));
                 if text == self.query {
-                    self.painted = Some((shape.pos, shape.galley.clone()));
+                    self.painted = Some((shape.pos, shape.galley.clone(), clipped.clip_rect));
                 }
             });
         }
@@ -130,7 +131,7 @@ impl Frames {
 
     /// Screen x of the boundary before char `index`, where the field painted it.
     fn painted_x(&self, index: usize) -> f32 {
-        let (pos, galley) = self.painted.as_ref().expect("query galley was not painted");
+        let (pos, galley, _) = self.painted.as_ref().expect("query galley was not painted");
         pos.x
             + galley
                 .pos_from_cursor(egui::text::CCursor::new(index))
@@ -361,6 +362,7 @@ fn section1691_click_caret_matches_painted_text() {
         let id = bar.id();
         let count = LONG.chars().count();
         let mut mismatches = Vec::new();
+        let mut checked = 0;
         for index in (0..count).step_by(3) {
             for fraction in [0.25_f32, 0.75] {
                 if unfocused {
@@ -369,13 +371,31 @@ fn section1691_click_caret_matches_painted_text() {
                 }
                 let left = frames.painted_x(index);
                 let x = left + (frames.painted_x(index + 1) - left) * fraction;
-                if x <= rect.left() + 1.0 || x >= rect.right() - 1.0 {
-                    continue; // scrolled out of the visible text
+                let pos = egui::pos2(x, rect.center().y);
+                let text_clip = frames.painted.as_ref().unwrap().2;
+                let clear = crate::ui_history_field::clear_rect_for_test(&frames.ctx, id)
+                    .expect("nonempty search has a clear suffix");
+                assert!(
+                    !text_clip.intersects(clear),
+                    "{bar:?}: query paint clip overlaps the clear suffix: {text_clip:?} {clear:?}"
+                );
+                if env.settings.save_search_input_history {
+                    let history = crate::ui_history_field::arrow_rect_for_test(&frames.ctx, id);
+                    assert!(
+                        !text_clip.intersects(history),
+                        "{bar:?}: query paint clip overlaps the history suffix: {text_clip:?} {history:?}"
+                    );
                 }
-                frames.click(
-                    &mut env,
-                    egui::pos2(x, rect.center().y),
-                    egui::PointerButton::Primary,
+                if !text_clip.contains(pos) {
+                    // The field rect also contains clear/history suffixes. The
+                    // unabridged galley extends beneath them but is not painted there.
+                    continue;
+                }
+                checked += 1;
+                frames.click(&mut env, pos, egui::PointerButton::Primary);
+                assert_eq!(
+                    env.global_search.everything_draft, LONG,
+                    "{bar:?}: clicking visible text must not activate a suffix"
                 );
                 let expected = index + usize::from(fraction > 0.5);
                 if frames.range(id) != Some((expected, expected)) {
@@ -383,6 +403,7 @@ fn section1691_click_caret_matches_painted_text() {
                 }
             }
         }
+        assert!(checked > 0, "{bar:?}: no visible glyph clicks were checked");
         assert!(mismatches.is_empty(), "{bar:?}: {mismatches:?}");
     }
 }

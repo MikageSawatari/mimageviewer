@@ -218,7 +218,7 @@ impl App {
             self.main_auto_tag_listing.reader.clear();
             self.main_auto_tag_listing.refresh = Refresh::Clean;
             self.main_auto_tag_listing.facet_counts = None;
-            self.reload_top_level_grid(ctx);
+            self.reload_top_level_grid_for_auto_tag_change(ctx);
             return;
         }
 

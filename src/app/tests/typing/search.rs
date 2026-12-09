@@ -255,10 +255,185 @@ fn ascii_case(kind: Kind, pinned: bool, absent: bool) {
     harness(kind, pinned, absent).type_text(if absent { "rzz" } else { "alp" });
 }
 
+fn clear_field<A: Adapter>(h: &mut Harness<A>) {
+    // EpiIntegration supplies real time. Freeze only this gesture so a busy
+    // runner cannot legitimately expire its 300 ms reservation before assertions.
+    let gesture_time = h.ctx.input(|input| input.time);
+    h.ctx.on_begin_pass(
+        "search clear gesture clock",
+        Arc::new(move |ui| ui.ctx().input_mut(|input| input.time = gesture_time)),
+    );
+    let previous_submits = probe::take_submits();
+    assert!(
+        previous_submits.is_empty(),
+        "typing must not submit: {previous_submits:?}"
+    );
+    let clear = crate::ui_history_field::clear_rect_for_test(&h.ctx, h.id)
+        .expect("nonempty enabled search has a clear suffix")
+        .center();
+    h.tick(vec![egui::Event::PointerMoved(clear), pointer(clear, true)]);
+    h.assert_field();
+    h.expected.clear();
+    h.tick(vec![
+        egui::Event::PointerMoved(clear),
+        pointer(clear, false),
+        key(egui::Key::Enter, true, egui::Modifiers::NONE),
+    ]);
+    h.tick(vec![key(egui::Key::Enter, false, egui::Modifiers::NONE)]);
+    assert_eq!(h.ctx.input(|input| input.time), gesture_time);
+    h.assert_field();
+    assert!(crate::ui_history_field::clear_rect_for_test(&h.ctx, h.id).is_none());
+    let submits = probe::take_submits();
+    assert!(submits.is_empty(), "clear must not submit: {submits:?}");
+}
+
+#[test]
+fn search_clear_eight_pinned_and_temporary_entries_keep_session_origin_and_edit_timing() {
+    use crate::app::top_level_grid_view::TopLevelGridRestore;
+    for kind in Kind::ALL {
+        for pinned in [false, true] {
+            let mut h = harness(kind, pinned, false);
+            h.type_text("alp");
+            let folder = h.env.current_folder.clone();
+            let origin = h.env.top_level_grid_view.return_to().and_then(|restore| {
+                if let TopLevelGridRestore::Folder(path) = restore {
+                    Some(path.clone())
+                } else {
+                    None
+                }
+            });
+            let history = h.env.settings.search_input_history.entries(kind).to_vec();
+            let previous_submitted = h.env.global_search.last_executed.clone();
+            let since = probe::jobs().len();
+            clear_field(&mut h);
+            assert!(h.env.edit_owner(kind));
+            assert_eq!(h.env.current_folder, folder);
+            assert_eq!(
+                h.env.top_level_grid_view.return_to().and_then(|restore| {
+                    if let TopLevelGridRestore::Folder(path) = restore {
+                        Some(path.clone())
+                    } else {
+                        None
+                    }
+                }),
+                origin
+            );
+            assert_eq!(h.env.settings.search_input_history.entries(kind), history);
+            // Listing metadata/facet workers share this probe and may still
+            // start for the adopted rows. Clearing must start no search producer.
+            let jobs = probe::jobs();
+            let new_jobs = &jobs[since..];
+            assert!(
+                !new_jobs.iter().any(|job| {
+                    matches!(job.field, "container" | "metadata" | "tag-view")
+                        && job.outcome == Outcome::Started
+                }),
+                "{kind:?} pinned={pinned}: unexpected search after clear: {new_jobs:?}"
+            );
+            let expected_reservation =
+                Some(crate::search_input_quiet::SearchInputQuietReservation::arm(
+                    Duration::from_secs_f64(h.ctx.input(|input| input.time)),
+                ));
+            match kind {
+                Kind::Container => {
+                    assert_eq!(h.env.favsearch.input_quiet, expected_reservation);
+                    assert!(h.env.favsearch_pending.is_none());
+                    assert_eq!(h.env.favsearch.last_executed, "alp");
+                }
+                Kind::Metadata => {
+                    assert_eq!(h.env.global_search.input_quiet, expected_reservation);
+                    assert!(h.env.global_search.pending.is_none());
+                    assert!(h.env.global_search.last_executed.is_empty());
+                }
+                Kind::Local => {
+                    assert!(h.env.search_pending.is_none());
+                    assert!(h.env.search_filter.is_none());
+                }
+                Kind::Everything => {
+                    assert!(h.env.global_search.input_quiet.is_none());
+                    assert!(h.env.global_search.pending.is_none());
+                    assert_eq!(h.env.global_search.last_executed, previous_submitted);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn search_clear_tag_entry_keeps_session_and_reserves_empty_edit() {
+    let mut h = tag_harness(false);
+    h.type_text("alp");
+    let run = h.env.tag_view.run;
+    let origin = h.env.tag_view.saved_folder.clone();
+    clear_field(&mut h);
+    assert!(h.env.tag_view.active);
+    assert_eq!(h.env.tag_view.saved_folder, origin);
+    assert_eq!(h.env.tag_view.run, run);
+    assert!(h.env.tag_view.input_quiet.is_some());
+}
+
+#[expect(
+    deprecated,
+    reason = "Windows winit still supplies Enabled/Disabled around composition"
+)]
 fn ime_case(kind: Kind, pinned: bool) {
     // Keep every nonempty preedit a prefix that has a matching fixture row.
     // The physical Process presses consumed by Windows IME are not sent.
-    harness(kind, pinned, false).compose_ime(&["k", "か", "かな"], "かな");
+    let mut h = harness(kind, pinned, false);
+    if !matches!(kind, Kind::Container | Kind::Metadata) {
+        h.compose_ime(&["k", "か", "かな"], "かな");
+        return;
+    }
+    let since = probe::jobs().len();
+    h.composition_start = Some(0);
+    for preedit in ["k", "か", "かな"] {
+        h.expected = preedit.into();
+        h.tick(vec![
+            egui::Event::Ime(egui::ImeEvent::Enabled),
+            egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: preedit.into(),
+                active_range_chars: None,
+            }),
+        ]);
+        h.assert_field();
+    }
+    let deadline = Instant::now() + Duration::from_millis(310);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+        h.tick(Vec::new());
+        h.assert_field();
+        match kind {
+            Kind::Container => {
+                assert!(h.env.favsearch.last_executed.is_empty());
+                assert!(h.env.favsearch_pending.is_none());
+            }
+            Kind::Metadata => {
+                assert!(h.env.global_search.last_executed.is_empty());
+                assert!(h.env.global_search.pending.is_none());
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert!(
+        !probe::jobs()
+            .iter()
+            .skip(since)
+            .any(|job| Some(job.field) == h.adapter.job())
+    );
+    h.composition_start = None;
+    h.tick(vec![egui::Event::Ime(egui::ImeEvent::Commit(
+        "かな".into(),
+    ))]);
+    h.assert_field();
+    assert!(
+        !probe::jobs()
+            .iter()
+            .skip(since)
+            .any(|job| Some(job.field) == h.adapter.job())
+    );
+    h.wait_result(since);
+    h.tick(vec![egui::Event::Ime(egui::ImeEvent::Disabled)]);
+    h.assert_field();
 }
 
 #[test]

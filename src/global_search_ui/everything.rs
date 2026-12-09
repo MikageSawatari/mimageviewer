@@ -274,7 +274,7 @@ impl App {
         self.clear_search_draft_on_end(self.global_search.source.into());
         self.global_search.source = source;
         self.global_search.last_executed.clear();
-        self.global_search.last_change_at = None;
+        self.global_search.input_quiet = None;
         self.global_search.done = true; // Source selection alone has no unfinished query.
         self.global_search.reject_message = None;
         self.global_search.focus_request = true;
@@ -469,7 +469,8 @@ impl App {
         match &wish.source {
             SearchProjection::Metadata => {
                 self.global_search.source == SearchSource::Metadata
-                    && wish.query == self.global_search.metadata_draft
+                    && wish.query == self.global_search.metadata_run.query
+                    && wish.filters == self.global_search.metadata_run.filters
             }
             SearchProjection::Everything { submitted, .. } => match &self.global_search.pending {
                 Some(SearchProducer::Everything {
@@ -723,7 +724,7 @@ impl App {
                     self.claim_pending_text_input_focus(ctx.viewport_id(), crate::ui_pinned_search::PinnedSearchKind::Everything.temporary_id(), ctx.cumulative_pass_nr());
                 }
                 self.global_search.has_focus |= controls.has_focus;
-                send = controls.send || controls.lost_focus && enter;
+                send = !controls.clear_interacting && (controls.send || controls.lost_focus && enter);
                 close = controls.close;
                 } else { ui::draw_everything_hint(ui); }
                 if self.everything_has_physical_child() { back = ui.button("← 結果へ戻る").clicked(); }
