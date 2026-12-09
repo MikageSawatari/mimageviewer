@@ -1003,3 +1003,108 @@ v5.8.0の配布ビルドで、全体テストのビルドがコミットの上�
 - 全体ゲート（`test-full.ps1`、上記を含むブランチ）: PASS（2026-11-26 23:55〜11-27 00:30、run-heavy `-FullTest`、`-SuppressCrashDialogs`、HEAD 0a905e354）。全体2,055秒（34分15秒）。
   workspace段のビルドは冷えた状態から12分30秒（`CARGO_BUILD_JOBS=8` を表示）、nextest 23,038件成功・112件skip（計23,150件、照合した一覧と一致）、
   doctest成功、vendor 6 graph成功（新しいgpu groupの式がどのgraphでも設定エラーにならない）。
+
+## テスト 1 件ごとの起動の固定費（2026-12-09）
+
+本体 lib テストは nextest で 1 件ずつ別プロセスに分けて流している。12-05 の集計では、lib 全件のうち
+「どのテストにも付く起動の固定費」を p10 × 件数 ≈ 3,300 秒（テスト時間の合計の約 26%）と見積もった
+（計測ではなく推定）。この節では、その中身を計測して内訳を出す。agy（Antigravity CLI）に最適化案を
+頼む依頼文は [agy-requests/test-startup-cost.md](agy-requests/test-startup-cost.md)。
+
+### 条件と手段
+
+- 計測は 2026-12-09 22:38〜23:19、メイン PC（論理 CPU 24）。重い処理の共有 runner（`run-heavy.ps1`）を
+  通して流した（BelowNormal 優先度、TEMP は `G:\home\mimageviewer-tmp`。lib 全件と同じ条件）。
+  lib 全件は流していない。別セッションの lib 全件が走っている間は、runner の決まりどおりに待ってから測った。
+- 対象: 既存のテスト実行体 `target\debug\build\mimageviewer\69ce9d0ad6482e7d\out\mimageviewer-69ce9d0ad6482e7d.exe`
+  （12-09 19:42 のビルド、24,311 件。新たにはビルドしていない）。製品の exe は起動していない。
+- nextest を通さず、nextest が 1 件ごとにするのと同じ形（`<exe> --exact <名前> --nocapture`、
+  `target\debug` を PATH の先頭）で直接起動した。親（Python）が起動から終了までの時間、標準出力の
+  最初と最後の行の時刻、プロセスの CPU 時間・page fault・読み取り I/O を記録した。
+  起動前の待ち・nextest 自身の処理（job object、出力の受け取り）はこの計測に入らない。
+- 中身が空のテスト: `bake_stage::tests::the_default_is_the_shallow_stage_that_shipped`（`assert_eq!` が 1 つだけ）。
+- 比べるための小さな exe（scratchpad で `rustc` を直接呼んで作った。本体はコンパイルしていない）:
+  `hello.exe`（何もしない）、`many.exe`（中身が空のテスト 24,400 件だけの libtest）、
+  `dllload.exe`（引数の DLL を順に `LoadLibraryExW` するだけ。終了を `TerminateProcess` で
+  飛ばす形も用意した）。
+- 管理者権限が要る ETW のカーネル記録（WPR・xperf）と Process Monitor は使っていない。
+  依存 DLL は `dumpbin /dependents` と `/imports` で、読み込みと終了にかかる時間は上の比較で切り分けた。
+
+### 結果
+
+| 計測 | 件数・並列 | 時間の中央値 |
+| --- | --- | --- |
+| 空のテスト（テスト実行体） | 60 件・直列 | **83.9ms**（p10 81.1 / p90 91.7） |
+| 同上 | 240 件・12 並列 | **120.9ms**（p10 103.7 / p90 161.0） |
+| 一致するテストが無い名前（テストを 1 件も走らせない） | 40 件・直列 | 83.3ms |
+| `hello.exe` | 50 件・直列 / 240 件・12 並列 | 8.1ms / 24.0ms |
+| `many.exe`（libtest + 24,400 件） | 40 件・直列 / 240 件・12 並列 | 11.4ms / 20.2ms |
+| 900MB のテスト実行体を写像だけ（`DONT_RESOLVE_DLL_REFERENCES`） | 30 件・直列 | 8.4ms（写像そのものは 1.2〜1.9ms） |
+| テスト実行体と同じ 36 本の DLL を読み込むだけ | 30 件・直列 / 240 件・12 並列 | 89.5ms / 110.9ms |
+
+- テストの中身・libtest がテスト一覧（2.4 万件）を作って絞る処理・900MB の実行体の写像は、どれも数 ms で、
+  固定費のほとんどは **起動時に読み込む DLL** から来ている。読み取り I/O は全計測で 0（すべてキャッシュから）。
+- lib 全件の junit（12-09 19:13 開始の全件、24,369 件）では、同じテストが 0.137 秒、ほかの中身の小さいテストも
+  0.138〜0.186 秒だった。全件の p10 は 0.128 秒、最小は 0.089 秒。直接起動した 12 並列の 121ms に、
+  nextest 自身の処理と全件実行中の負荷が足されたものと読める（nextest 側の内訳は測っていない）。
+
+**標準出力の時刻で分けた内訳**（直列、30〜40 件の中央値）:
+
+| 対象 | 起動〜最初の行 | 本体 | 最後の行〜終了 | 合計 |
+| --- | --- | --- | --- | --- |
+| 空のテスト（テスト実行体） | 35.6ms | 0.6ms | **59.7ms** | 96.3ms |
+| `many.exe`（libtest だけ） | 11.7ms | 0.3ms | 2.3ms | 14.6ms |
+| `dllload` 36 本、普通に終了 | 9.5ms | 29.3ms | **56.1ms** | 94.9ms |
+| `dllload` 36 本、`TerminateProcess` で終了 | 9.4ms | 27.8ms | 4.1ms | 41.5ms |
+| `dllload` `opengl32.dll` だけ | 6.5ms | 5.0ms | **53.6ms** | 65.3ms |
+| `dllload` `USER32.dll` だけ | 6.5ms | 2.1ms | 2.5ms | 11.2ms |
+
+- **最大の要因は `opengl32.dll` の終了処理（約 51ms）。** 読み込んでおくだけで、プロセスの終了に約 51ms
+  かかる。最小 53.06ms・中央値 53.56ms・最大 58.64ms（30 件）とばらつきが小さく、処理の重さより、
+  決まった長さの待ちに見える（理由は調べていない）。12 並列でも、`opengl32` を読み込んだプロセスは
+  普通に終わると 71.9ms、`TerminateProcess` で終えると 29.3ms で、差の約 43ms が残った。
+  テスト実行体の「最後の行〜終了」59.7ms は、この 51ms とほかの DLL の終了処理（数 ms）でほぼ説明できる
+  （テスト実行体そのものを変えての確認ではなく、同じ DLL を読み込んだ別プロセスでの観測からの推定）。
+- `opengl32.dll` から取り込んでいるのは `wgl*` の 5 関数（`wglCreateContext` など）。Cargo.lock では
+  `wgpu-hal`（`glow`・`glutin_wgl_sys`）と、`eframe` → `glutin`（`glutin_wgl_sys`）の 2 経路がある。`wgpu` 30 の既定 feature に `gles` があり、
+  本体は `eframe` の `glow` feature も有効にしている（`Cargo.toml`）。一方、製品の描画は wgpu で
+  （`eframe` の既定の renderer は、`glow` と `wgpu` の両方が有効なとき wgpu）、`src/wgpu_backend_policy.rs` が
+  要求する backend は DX12 と Vulkan だけで、GL は要求していない（コードの読みから。実行時の確認はない）。
+- **2 番目は起動時の DLL の読み込み（約 24ms）。** テスト実行体の「起動〜最初の行」35.6ms は、libtest だけの
+  exe より約 24ms 長い。順に読み込んだときの時間は FFmpeg 6 本の合計が約 19ms（最初の `avutil-59.dll` が
+  依存込みで約 9ms）、システム DLL は 1 本 0.5〜1.6ms（`dcomp`・`dxgi`・`opengl32`・`comctl32`・
+  `d3dcompiler_47`・`d3d11`・`d3d12` など）。遅延読み込み（delay load）の DLL は 1 本も無い。
+  36 本のうち 1 関数しか使わない DLL が多い（`dxgi`・`d3d12`・`d3d11`・`dcomp`・`d3dcompiler_47`・
+  `comdlg32`・`userenv`・`PSAPI`）。
+- page fault は空のテストで約 5,500 回（`hello.exe` は約 1,060 回）、working set の最大は 19MB。
+
+**全件への影響の見積もり**（推定。改善したものを全件で測ってはいない）:
+`opengl32` の終了処理（12 並列で約 43ms）× 24,369 件 ≈ 1,050 秒（テスト時間の合計 12,374 秒の約 8.5%）。
+12 並列で割ると約 90 秒（全件の nextest の 1,065 秒の約 8%）。起動時の DLL の読み込み（約 24ms）を全部
+無くせた場合の上限は、同じ計算で約 50 秒。この 2 つで、12-05 の推定の固定費 3,300 秒のおよそ半分にあたる。
+残り（プロセスの生成、libtest、nextest 自身の処理、全件実行中の負荷による伸び）は、この計測では分けていない。
+
+### 遅延読み込み（`/DELAYLOAD`）について確かめたこと
+
+`src/video/ffmpeg_loader.rs` と `build.rs` の注釈に、「`/DELAYLOAD` は rustc 経由の link.exe では
+Delay Import Directory が空のまま作られて動かなかった」という過去の記録がある。今のリンカは `rust-lld`
+（`.cargo/config.toml`）なので、scratchpad の小さな exe で確かめ直した（本体のビルドは変えていない）:
+
+- `rust-lld` に `-C link-arg=/DELAYLOAD:opengl32.dll -C link-arg=delayimp.lib` を渡すと、delay load の表が作られ、
+  呼び出しも解決した。import library 経由の `#[link]` と、`raw-dylib`（`windows` crate の方式）の両方で同じだった。
+  `delayimp.lib` は MSVC の `lib\x64` にある。
+- `cargo:rustc-link-arg-tests` は統合テスト（`tests/`）の実行体にだけ効き、**lib の単体テスト実行体には効かなかった**
+  （`dumpbin /dependents` で確かめた。製品の bin にも効かない）。
+- `#[cfg(test)]` の static を `.drectve` 節に置いて lib テストにだけ `/DELAYLOAD` を渡す方法は、
+  `rust-lld` が「`/DELAYLOAD: is not allowed in .drectve`」で拒否した。
+- したがって、lib の単体テスト実行体にだけ遅延読み込みを付ける方法は、まだ見つかっていない。
+  `cargo:rustc-link-arg`（全 target）にすると、製品の exe の読み込み方も変わる。
+
+### 分からなかったこと
+
+- `opengl32.dll` の終了処理が約 50ms かかる理由（OS の DLL の中なので、ETW なしでは見られない）。
+- nextest 自身の 1 件あたりの処理時間（今回の 121ms と junit の 0.13〜0.14 秒の差の内訳）。
+- 製品（`mimageviewer-core.exe`）の起動と終了で同じ時間がかかっているか（製品は起動していない）。
+  12-09 20:21 の release ビルドも `opengl32.dll`・`dcomp.dll`・FFmpeg を通常の import で持つ
+  （`dumpbin /dependents`）ので、終了時に同じ待ちが入る見込みだが、未確認。
+- 計測用の小さな exe とスクリプト、生の記録（`runs*.jsonl`）は統括の scratchpad にあり、リポジトリには入れていない。
