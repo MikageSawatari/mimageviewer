@@ -69,6 +69,7 @@ pub(crate) fn queued_final(app: &mut App, idx: usize) -> FinalCompositeKey {
         key,
         FinalEffectPending {
             ai_colorize_finish: None,
+            ai_colorize_priority: None,
             diagnostic: None,
             pdf_metadata: None,
             canonical_dims: None,

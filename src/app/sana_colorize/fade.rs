@@ -161,10 +161,7 @@ impl App {
             return false;
         }
         if self.reading_flow.is_paged() {
-            self.current_final_prepare_occurrences(current)
-                .map_or(idx == current, |pages| {
-                    pages.iter().any(|page| page.idx == idx)
-                })
+            self.ai_colorize_display_unit_pages().contains(&idx)
         } else {
             // Changing anchor/scroll before the next draw retires the old visible
             // band. Unchanged paint geometry supplies its actual visible pages.

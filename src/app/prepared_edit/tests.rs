@@ -104,6 +104,104 @@ pub(super) fn annotation(app: &mut App, idx: usize) {
 }
 
 #[test]
+fn ai_colorize_completed_spawn_preserves_existing_subscription_owner_with_run_plan() {
+    use crate::ai::sana_colorize::service::{Priority, TicketState, test_ticket_for_test};
+    use crate::final_composite::{AiColorizeStage, AiColorizeWait};
+
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    local(&mut app, 1, true);
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+    app.sana_colorize_addon
+        .set_state_for_test(crate::sana_colorize_addon::Snapshot::installed_for_test(1).state);
+    let params = app.adjustment_page_params.get_mut(&1).unwrap();
+    params.colorize.method = crate::colorize::ColorizeMethod::Ai;
+    params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+    let (service, ticket) = test_ticket_for_test(TicketState::Waiting);
+    assert!(app.sana_colorize.install_service_for_test(service));
+    let owner = ticket.priority().clone();
+    let input = app.prepared_edit_input(1).expect("missing local stage");
+    let key = input.key;
+    let base = input.source.clone();
+    let texture = ctx.load_texture(
+        "ai-colorize-completed-owner",
+        base.clone(),
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+    );
+    let mut entry = FinalCompositeEntry::raster(
+        input.canonical,
+        input.source_size,
+        base.clone(),
+        texture,
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        true,
+    );
+    entry.ai_colorize = crate::final_composite::AiColorizeOutcome::Pending {
+        ticket: ticket.clone(),
+        base: base.clone(),
+    }
+    .into();
+    app.final_composite_cache.insert(key, entry);
+
+    let input = app
+        .prepared_edit_input(1)
+        .expect("completed local rehydration");
+    let PreparedFinalInput::Completed { ai_colorize, .. } = &input.final_input else {
+        panic!("the existing final entry must supply its snapshot");
+    };
+    assert!(ai_colorize.priority().unwrap().ptr_eq(&owner));
+    let AiColorizeStage::Run {
+        wait: AiColorizeWait::NonBlocking { priority, .. },
+        ..
+    } = &input.plan.ai_colorize
+    else {
+        panic!("AI Ready must derive a Run plan even for a completed input");
+    };
+    assert!(!priority.ptr_eq(&owner));
+    assert_eq!(owner.get(), Priority::Background);
+    app.fullscreen_idx = Some(1);
+    app.prepare_final_demand_topologies();
+    let unit = crate::app::final_prepare::tests::unit(&app, 1);
+    assert!(app.spawn_prepared_edit_job(&ctx, 1, unit, &mut false));
+    assert_eq!(owner.get(), Priority::Display);
+    let pending = &app.final_effect_pending[&key];
+    assert!(
+        pending
+            .ai_colorize_priority
+            .as_ref()
+            .unwrap()
+            .ptr_eq(&owner)
+    );
+    let FinalEffectState::Computing(FinalEffectReceiver::Edited { input, .. }) = &pending.state
+    else {
+        panic!("the real edit producer must retain its input snapshot");
+    };
+    assert!(matches!(
+        &input.plan.ai_colorize,
+        AiColorizeStage::Run { .. }
+    ));
+    let PreparedFinalInput::Completed { ai_colorize, .. } = &input.final_input else {
+        panic!("the spawned input must retain the completed snapshot");
+    };
+    assert!(ai_colorize.priority().unwrap().ptr_eq(&owner));
+
+    assert_eq!(
+        crate::app::final_prepare::tests::wait_ready(&mut app, 1),
+        key
+    );
+    let FinalEffectState::CpuReady(FinalEffectReady::Edited(ready)) =
+        &app.final_effect_pending[&key].state
+    else {
+        panic!("the completed result must remain unadopted");
+    };
+    let output = ready.output.as_ref().unwrap();
+    assert!(output.local.is_some());
+    assert!(output.ai_colorize.priority().unwrap().ptr_eq(&owner));
+    assert!(Arc::ptr_eq(output.final_pixels.as_ref().unwrap(), &base));
+    assert!(matches!(ticket.state(), TicketState::Waiting));
+}
+
+#[test]
 fn ai_colorize_pending_completed_input_waits_only_for_annotations() {
     use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
 
@@ -259,6 +357,7 @@ fn install(
         key,
         FinalEffectPending {
             ai_colorize_finish: None,
+            ai_colorize_priority: None,
             diagnostic: None,
             pdf_metadata: input.pdf,
             canonical_dims: input.canonical,

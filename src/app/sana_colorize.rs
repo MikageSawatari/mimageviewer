@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use super::*;
 use crate::ai::sana_colorize::service::{
-    Admission, AiColorizeTicket, ClosedReason, Priority, SanaColorizeService, SuspensionReason,
-    TicketState, Waker,
+    Admission, AiColorizeTicket, ClosedReason, Priority, SanaColorizeService, SubscriptionPriority,
+    SuspensionReason, TicketState, Waker,
 };
 use crate::ai::sana_colorize::{AiColorizeResult, input::SanaInput};
 use crate::final_composite::{
@@ -20,11 +20,25 @@ pub(super) type SanaInputHandle = Option<Arc<SanaInput>>;
 thread_local! {
     static AI_COLORIZE_PARAMS_HASH_CALLS: Cell<usize> = const { Cell::new(0) };
     static AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+    static AI_COLORIZE_PRIORITY_FULL_SCANS: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
 pub(super) fn record_ai_colorize_params_hash_for_test() {
     AI_COLORIZE_PARAMS_HASH_CALLS.with(|calls| calls.set(calls.get() + 1));
+}
+
+#[cfg(test)]
+pub(crate) fn with_ai_colorize_directml_available_for_test<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE.with(|value| value.set(self.0));
+        }
+    }
+    let _restore =
+        Restore(AI_COLORIZE_DIRECTML_UNAVAILABLE_OVERRIDE.with(|value| value.replace(Some(false))));
+    run()
 }
 
 mod fade;
@@ -105,6 +119,13 @@ impl EntryAiColorize {
         !matches!(self, Self::Pending { .. })
     }
 
+    fn priority(&self) -> Option<SubscriptionPriority> {
+        match self {
+            Self::Pending { ticket, .. } => Some(ticket.priority().clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn snapshot(&self) -> EntryAiColorizeSnapshot {
         let (outcome, last_drawn, last_paint, display_requested_at, wait_reasons) = match self {
             Self::NotApplicable => (
@@ -167,6 +188,13 @@ impl EntryAiColorizeSnapshot {
     pub(super) fn is_terminal(&self) -> bool {
         !matches!(self.outcome, AiColorizeOutcome::Pending { .. })
     }
+
+    pub(super) fn priority(&self) -> Option<SubscriptionPriority> {
+        match &self.outcome {
+            AiColorizeOutcome::Pending { ticket, .. } => Some(ticket.priority().clone()),
+            _ => None,
+        }
+    }
 }
 
 impl From<EntryAiColorizeSnapshot> for EntryAiColorize {
@@ -205,6 +233,11 @@ pub(super) struct SanaColorizeApp {
 impl SanaColorizeApp {
     pub(super) fn service(&self) -> Option<&Arc<SanaColorizeService>> {
         self.service.get().and_then(|result| result.as_ref().ok())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_service_for_test(&self, service: Arc<SanaColorizeService>) -> bool {
+        self.service.set(Ok(service)).is_ok()
     }
 }
 
@@ -393,11 +426,11 @@ impl App {
             mix: params.colorize.ai_mix,
             service: Arc::clone(service),
             wait: AiColorizeWait::NonBlocking {
-                priority: if display {
+                priority: service.priority_owner(if display {
                     Priority::Display
                 } else {
                     Priority::Background
-                },
+                }),
                 waker: ctx.map(|ctx| Waker {
                     context: ctx.clone(),
                     viewport: self.page_turn_destination().viewport,
@@ -410,21 +443,47 @@ impl App {
         &self,
         plan: &mut FinalCompositePlan,
         ctx: &egui::Context,
-        display: bool,
-    ) {
-        if let AiColorizeStage::Run { wait, .. } = &mut plan.ai_colorize {
-            *wait = AiColorizeWait::NonBlocking {
-                priority: if display {
-                    Priority::Display
-                } else {
-                    Priority::Background
-                },
-                waker: Some(Waker {
-                    context: ctx.clone(),
-                    viewport: self.page_turn_destination().viewport,
-                }),
-            };
+        key: FinalCompositeKey,
+    ) -> Option<SubscriptionPriority> {
+        let priority = if let AiColorizeStage::Run {
+            wait: AiColorizeWait::NonBlocking { priority, waker },
+            ..
+        } = &mut plan.ai_colorize
+        {
+            *waker = Some(Waker {
+                context: ctx.clone(),
+                viewport: self.page_turn_destination().viewport,
+            });
+            Some(priority.clone())
+        } else {
+            // Finishing owns the original subscription, not a new request.
+            matches!(plan.ai_colorize, AiColorizeStage::Finish { .. })
+                .then(|| {
+                    self.final_composite_cache
+                        .get(&key)
+                        .and_then(|entry| entry.ai_colorize.priority())
+                })
+                .flatten()
+        };
+        if let Some(priority) = &priority {
+            self.sync_ai_colorize_page_priority(key.edit_key.idx, priority);
         }
+        priority
+    }
+
+    /// Job creation/reuse only updates its own subscription; no cache walk.
+    pub(super) fn sync_ai_colorize_page_priority(
+        &self,
+        idx: usize,
+        owner: &SubscriptionPriority,
+    ) -> Priority {
+        let priority = if self.ai_colorize_display_unit_pages().contains(&idx) {
+            Priority::Display
+        } else {
+            Priority::Background
+        };
+        owner.set(priority);
+        priority
     }
 
     /// The input-size bit makes a missing AfterAi input an invariant violation,
@@ -447,6 +506,13 @@ impl App {
 
     fn promote_ai_colorize_for_display_at(&mut self, key: FinalCompositeKey, now: Instant) {
         self.notify_ai_colorize_display_skipped(key);
+        if let Some(owner) = self
+            .final_effect_pending
+            .get(&key)
+            .and_then(|pending| pending.ai_colorize_priority.as_ref())
+        {
+            self.sync_ai_colorize_page_priority(key.edit_key.idx, owner);
+        }
         let Some(entry) = self.final_composite_cache.get(&key) else {
             return;
         };
@@ -459,11 +525,9 @@ impl App {
         else {
             return;
         };
-        ticket.promote();
-        if self
-            .ai_colorize_display_unit_pages()
-            .contains(&key.edit_key.idx)
-        {
+        let display = self.sync_ai_colorize_page_priority(key.edit_key.idx, ticket.priority())
+            == Priority::Display;
+        if display {
             if display_requested_at.get().is_none() {
                 display_requested_at.set(Some(now));
             }
@@ -480,13 +544,80 @@ impl App {
         }
     }
 
+    /// The complete frame's page layout is the one bulk priority boundary.
+    /// Per-page producers and speculative work must never call this method.
+    pub(crate) fn commit_ai_colorize_display_unit(&self) {
+        self.reconcile_ai_colorize_priorities_at(Instant::now());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_ai_colorize_priority_full_scans_for_test(&self) -> usize {
+        AI_COLORIZE_PRIORITY_FULL_SCANS.with(|count| count.replace(0))
+    }
+
+    /// No service queue, params hashes or sibling contexts are visited here.
+    fn reconcile_ai_colorize_priorities_at(&self, now: Instant) {
+        #[cfg(test)]
+        AI_COLORIZE_PRIORITY_FULL_SCANS.with(|count| count.set(count.get() + 1));
+        let started = crate::perf::is_enabled().then(Instant::now);
+        let pages = self.ai_colorize_display_unit_pages();
+        let priority = |idx| {
+            if pages.contains(&idx) {
+                Priority::Display
+            } else {
+                Priority::Background
+            }
+        };
+        let mut changed = 0_usize;
+        for (key, pending) in &self.final_effect_pending {
+            if let Some(owner) = &pending.ai_colorize_priority {
+                changed += usize::from(owner.set(priority(key.edit_key.idx)));
+            }
+        }
+        for (key, entry) in self.final_composite_cache.iter() {
+            if let EntryAiColorize::Pending {
+                ticket,
+                display_requested_at,
+                ..
+            } = &entry.ai_colorize
+            {
+                let next = priority(key.edit_key.idx);
+                changed += usize::from(ticket.priority().set(next));
+                if next == Priority::Display {
+                    if display_requested_at.get().is_none() {
+                        display_requested_at.set(Some(now));
+                    }
+                } else {
+                    display_requested_at.set(None);
+                }
+            }
+        }
+        if let Some(started) = started {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            if changed > 0 || ms >= 2.0 {
+                crate::perf::event(
+                    "ai_colorize",
+                    "priority_reconcile",
+                    None,
+                    self.input_seq,
+                    &[
+                        ("pending", self.final_effect_pending.len().into()),
+                        ("entries", self.final_composite_cache.len().into()),
+                        ("changed", changed.into()),
+                        ("ms", ms.into()),
+                    ],
+                );
+            }
+        }
+    }
+
     fn notify_ai_colorize_display_skipped(&mut self, key: FinalCompositeKey) {
         if self.sana_colorize.notified_stopped || self.post_filter_bypassed {
             return;
         }
-        let Some(current) = self.fullscreen_idx else {
+        if self.fullscreen_idx.is_none() {
             return;
-        };
+        }
         let Some(entry) = self.final_composite_cache.get(&key) else {
             return;
         };
@@ -512,11 +643,7 @@ impl App {
                     entry.source_size,
                     params,
                 )
-            || (idx != current
-                && (!self.reading_flow.is_paged()
-                    || !self
-                        .current_final_prepare_occurrences(current)
-                        .is_some_and(|pages| pages.iter().any(|page| page.idx == idx))))
+            || !self.ai_colorize_display_unit_pages().contains(&idx)
         {
             return;
         }
@@ -619,8 +746,16 @@ impl App {
             return Vec::new();
         };
         if self.reading_flow.is_paged() {
-            self.current_final_prepare_occurrences(current)
-                .map(|pages| pages.into_iter().map(|page| page.idx).collect())
+            // Read the drawing owner's indexed composition, not the optional
+            // animation/depth prefetch snapshot. Never rebuild navigation here.
+            self.peek_spread_display_composition_for_anchor(current)
+                .map(|composition| {
+                    composition
+                        .pages_in_reading_order()
+                        .iter()
+                        .map(|page| page.idx)
+                        .collect()
+                })
                 .unwrap_or_else(|| vec![current])
         } else {
             let mut pages: Vec<_> = self
@@ -671,10 +806,10 @@ impl App {
         let mut counts = FinishScanCounts::default();
         self.prepare_final_demand_topologies();
         let metric_display_pages = self.ai_colorize_display_unit_pages();
-        let display_pages: Vec<usize> = if self.reading_flow.is_paged() {
-            self.current_final_prepare_occurrences(current)
-                .map(|pages| pages.into_iter().map(|p| p.idx).collect())
-                .unwrap_or_else(|| vec![current])
+        // Paged display bypasses speculative admission for both spread pages.
+        // Continuous bands retain their ordinary admission except the anchor.
+        let display_pages = if self.reading_flow.is_paged() {
+            metric_display_pages.clone()
         } else {
             vec![current]
         };

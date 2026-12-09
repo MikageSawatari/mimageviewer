@@ -1,7 +1,7 @@
 //! One worker owns all five Sana sessions. No inference or I/O holds queue locks.
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use super::tags::AiColorizeTags;
 
 const MEMORY_CAPACITY: usize = 64;
 const SANA_SESSION_IDLE_RELEASE: Duration = Duration::from_secs(60);
+static NEXT_DISPLAY_ORDER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ClosedReason {
@@ -60,6 +61,91 @@ impl Priority {
     }
 }
 
+/// One subscriber's priority, shared from job creation through its final entry.
+/// Keeping this owner alone never keeps a service subscription alive.
+#[derive(Clone)]
+pub(crate) struct SubscriptionPriority(Arc<SubscriptionPriorityInner>);
+
+struct SubscriptionPriorityInner {
+    // Zero is Background; a positive value is the process-wide Display order.
+    // One atomic publishes the class and its order together.
+    display_order: AtomicU64,
+    service: OnceLock<Weak<Shared>>,
+}
+
+impl From<Priority> for SubscriptionPriority {
+    fn from(priority: Priority) -> Self {
+        Self(Arc::new(SubscriptionPriorityInner {
+            display_order: AtomicU64::new(match priority {
+                Priority::Display => NEXT_DISPLAY_ORDER.fetch_add(1, Ordering::Relaxed),
+                Priority::Background => 0,
+            }),
+            service: OnceLock::new(),
+        }))
+    }
+}
+
+impl SubscriptionPriority {
+    pub(crate) fn get(&self) -> Priority {
+        if self.display_order() != 0 {
+            Priority::Display
+        } else {
+            Priority::Background
+        }
+    }
+
+    fn display_order(&self) -> u64 {
+        self.0.display_order.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set(&self, priority: Priority) -> bool {
+        if self.get() == priority {
+            return false;
+        }
+        if let Some(shared) = self.0.service.get().and_then(Weak::upgrade) {
+            // Serialize the predicate change with the worker's transition to
+            // Condvar::wait, so notification cannot fall into that boundary.
+            let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = self.update(priority);
+            drop(state);
+            if changed {
+                shared.changed.notify_one();
+            }
+            changed
+        } else {
+            self.update(priority)
+        }
+    }
+
+    fn update(&self, priority: Priority) -> bool {
+        self.0
+            .display_order
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |order| {
+                if (order != 0) == (priority == Priority::Display) {
+                    None
+                } else {
+                    Some(match priority {
+                        Priority::Display => NEXT_DISPLAY_ORDER.fetch_add(1, Ordering::Relaxed),
+                        Priority::Background => 0,
+                    })
+                }
+            })
+            .is_ok()
+    }
+
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn bind(&self, shared: &Arc<Shared>) {
+        let bound = self.0.service.get_or_init(|| Arc::downgrade(shared));
+        assert!(
+            bound.ptr_eq(&Arc::downgrade(shared)),
+            "a Sana subscription priority belongs to one service"
+        );
+    }
+}
+
 /// The viewport belongs to the subscriber captured at submission, never to the
 /// worker's current UI context. Every coalesced subscriber retains its own wake.
 #[derive(Clone)]
@@ -86,6 +172,7 @@ struct TicketSlot {
     wait_gate: Mutex<()>,
     changed: Condvar,
     waker: Option<Waker>,
+    priority: SubscriptionPriority,
 }
 
 /// State and publication time become observable through one atomic publication.
@@ -95,12 +182,13 @@ struct TerminalPublication {
 }
 
 impl TicketSlot {
-    fn new(waker: Option<Waker>) -> Arc<Self> {
+    fn new(waker: Option<Waker>, priority: SubscriptionPriority) -> Arc<Self> {
         Arc::new(Self {
             terminal: OnceLock::new(),
             wait_gate: Mutex::new(()),
             changed: Condvar::new(),
             waker,
+            priority,
         })
     }
 
@@ -138,7 +226,6 @@ impl TicketSlot {
 #[derive(Clone)]
 pub(crate) struct AiColorizeTicket {
     slot: Arc<TicketSlot>,
-    service: Weak<Shared>,
     request_id: u64,
 }
 
@@ -201,17 +288,8 @@ impl AiColorizeTicket {
         }
     }
 
-    pub(crate) fn promote(&self) {
-        if self.slot.terminal.get().is_some() {
-            return;
-        }
-        let Some(shared) = self.service.upgrade() else {
-            return;
-        };
-        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        promote(&mut state, self.request_id);
-        drop(state);
-        shared.changed.notify_one();
+    pub(crate) fn priority(&self) -> &SubscriptionPriority {
+        &self.slot.priority
     }
 }
 
@@ -220,7 +298,6 @@ struct Request {
     key: AiColorizeKey,
     input: Arc<SanaInput>,
     tags: AiColorizeTags,
-    priority: Priority,
     subscribers: Vec<Weak<TicketSlot>>,
 }
 
@@ -235,7 +312,6 @@ enum RunStop {
 struct Active {
     id: u64,
     key: AiColorizeKey,
-    priority: Priority,
     subscribers: Vec<Weak<TicketSlot>>,
     stop: RunStop,
 }
@@ -244,8 +320,7 @@ struct State {
     admission: Admission,
     revision: u64,
     next_id: u64,
-    display: VecDeque<Request>,
-    background: VecDeque<Request>,
+    queued: VecDeque<Request>,
     active: Option<Active>,
     // MRU is the back. This is reuse storage, not a completion mailbox.
     memory: VecDeque<(AiColorizeKey, Arc<AiColorizeResult>)>,
@@ -365,8 +440,7 @@ impl SanaColorizeService {
                 admission: Admission::Closed(ClosedReason::Checking),
                 revision: 0,
                 next_id: 0,
-                display: VecDeque::new(),
-                background: VecDeque::new(),
+                queued: VecDeque::new(),
                 active: None,
                 memory: VecDeque::new(),
                 failed: HashMap::new(),
@@ -540,19 +614,26 @@ impl SanaColorizeService {
         result
     }
 
+    pub(crate) fn priority_owner(&self, priority: Priority) -> SubscriptionPriority {
+        let owner = SubscriptionPriority::from(priority);
+        owner.bind(&self.shared);
+        owner
+    }
+
     pub(crate) fn submit(
         &self,
         key: AiColorizeKey,
         input: Arc<SanaInput>,
         tags: AiColorizeTags,
-        priority: Priority,
+        priority: impl Into<SubscriptionPriority>,
         waker: Option<Waker>,
     ) -> AiColorizeTicket {
-        let slot = TicketSlot::new(waker);
+        let priority = priority.into();
+        priority.bind(&self.shared);
+        let slot = TicketSlot::new(waker, priority);
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut ticket = AiColorizeTicket {
             slot: Arc::clone(&slot),
-            service: Arc::downgrade(&self.shared),
             request_id: 0,
         };
         // Admission precedes reuse: a late worker cannot bypass a Remote stop
@@ -581,31 +662,16 @@ impl SanaColorizeService {
             if has_subscribers(&active.subscribers) {
                 active.subscribers.push(Arc::downgrade(&slot));
                 ticket.request_id = active.id;
-                if priority == Priority::Display {
-                    active.priority = priority;
-                }
                 return ticket;
             }
             active.stop = RunStop::NoSubscribers;
         }
-        for request in &mut state.display {
+        for request in &mut state.queued {
             if request.key == key && has_subscribers(&request.subscribers) {
                 request.subscribers.push(Arc::downgrade(&slot));
                 ticket.request_id = request.id;
                 return ticket;
             }
-        }
-        if let Some(request) = state
-            .background
-            .iter_mut()
-            .find(|r| r.key == key && has_subscribers(&r.subscribers))
-        {
-            request.subscribers.push(Arc::downgrade(&slot));
-            ticket.request_id = request.id;
-            if priority == Priority::Display {
-                promote(&mut state, ticket.request_id);
-            }
-            return ticket;
         }
         state.next_id = state
             .next_id
@@ -617,13 +683,9 @@ impl SanaColorizeService {
             key,
             input,
             tags,
-            priority,
             subscribers: vec![Arc::downgrade(&slot)],
         };
-        match priority {
-            Priority::Display => state.display.push_front(request),
-            Priority::Background => state.background.push_back(request),
-        }
+        state.queued.push_back(request);
         drop(state);
         self.shared.changed.notify_one();
         ticket
@@ -633,13 +695,13 @@ impl SanaColorizeService {
     /// observes this count alongside the shared activity lease.
     pub(crate) fn pending_count(&self) -> usize {
         let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.display.len() + state.background.len() + usize::from(state.active.is_some())
+        state.queued.len() + usize::from(state.active.is_some())
     }
 
     /// Off-UI barrier wait; it never holds a lock needed by a running inference.
     pub(crate) fn wait_idle_blocking(&self, cancel: &AtomicBool) -> bool {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        while state.active.is_some() || !state.display.is_empty() || !state.background.is_empty() {
+        while state.active.is_some() || !state.queued.is_empty() {
             if cancel.load(Ordering::Acquire) {
                 return false;
             }
@@ -710,13 +772,12 @@ pub(crate) fn test_ticket_for_test(
     service.set_admission(Admission::Accepting(PathBuf::from(
         "ai-colorize-test-models",
     )));
-    let slot = TicketSlot::new(None);
+    let slot = TicketSlot::new(None, service.priority_owner(Priority::Background));
     if !matches!(state, TicketState::Waiting) {
         slot.complete(state);
     }
     let ticket = AiColorizeTicket {
         slot,
-        service: Arc::downgrade(&service.shared),
         request_id: 0,
     };
     (service, ticket)
@@ -778,18 +839,6 @@ pub(crate) fn gated_service_for_test() -> (
     (Arc::new(service), entered_rx, resume)
 }
 
-fn promote(state: &mut State, id: u64) {
-    if let Some(index) = state.background.iter().position(|r| r.id == id) {
-        let mut request = state.background.remove(index).expect("position exists");
-        request.priority = Priority::Display;
-        state.display.push_front(request);
-    } else if let Some(active) = &mut state.active
-        && active.id == id
-    {
-        active.priority = Priority::Display;
-    }
-}
-
 type Transition = (Vec<Weak<TicketSlot>>, Admission, (u64, usize));
 
 fn transition(state: &mut State, admission: Admission) -> Transition {
@@ -798,10 +847,9 @@ fn transition(state: &mut State, admission: Admission) -> Transition {
         .revision
         .checked_add(1)
         .expect("Sana admission revision exhausted");
-    let cancelled =
-        state.display.len() + state.background.len() + usize::from(state.active.is_some());
+    let cancelled = state.queued.len() + usize::from(state.active.is_some());
     let mut slots = Vec::new();
-    for request in state.display.drain(..).chain(state.background.drain(..)) {
+    for request in state.queued.drain(..) {
         for slot in request.subscribers.iter().filter_map(Weak::upgrade) {
             slot.publish_terminal(TicketState::Cancelled(admission.clone()));
         }
@@ -896,6 +944,39 @@ fn has_subscribers(subscribers: &[Weak<TicketSlot>]) -> bool {
     subscribers.iter().any(|slot| slot.strong_count() != 0)
 }
 
+/// One pass over requests and their live subscriptions. Queue order never
+/// changes: newest Display transition wins, with submit FIFO for ties/background.
+fn pop_next(state: &mut State) -> Option<(Request, Priority)> {
+    let mut selected: Option<(usize, u64)> = None;
+    let mut index = 0;
+    state.queued.retain(|request| {
+        let mut alive = false;
+        let mut display_order = 0;
+        for slot in request.subscribers.iter().filter_map(Weak::upgrade) {
+            alive = true;
+            display_order = display_order.max(slot.priority.display_order());
+        }
+        if !alive {
+            return false;
+        }
+        if selected.is_none_or(|(_, selected_order)| display_order > selected_order) {
+            selected = Some((index, display_order));
+        }
+        index += 1;
+        true
+    });
+    let (index, display_order) = selected?;
+    let priority = if display_order != 0 {
+        Priority::Display
+    } else {
+        Priority::Background
+    };
+    state
+        .queued
+        .remove(index)
+        .map(|request| (request, priority))
+}
+
 fn memory_get(state: &mut State, key: AiColorizeKey) -> Option<Arc<AiColorizeResult>> {
     let index = state.memory.iter().position(|(k, _)| *k == key)?;
     let entry = state.memory.remove(index)?;
@@ -971,7 +1052,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
     // desired path. The desired pack is owned solely by Accepting admission.
     let mut loaded: Option<LoadedSessions> = None;
     loop {
-        let (request, model_dir) = {
+        let (request, model_dir, priority) = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if loaded.as_ref().is_some_and(|sessions| {
@@ -982,8 +1063,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                             Admission::Suspended(_) => false,
                         }
                         || (state.export_leases == 0
-                            && state.display.is_empty()
-                            && state.background.is_empty()
+                            && state.queued.is_empty()
                             && sessions.idle_since.elapsed() >= idle_release)
                 }) {
                     drop(state);
@@ -994,15 +1074,8 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 if state.shutdown {
                     return;
                 }
-                if let Some(request) = state
-                    .display
-                    .pop_front()
-                    .or_else(|| state.background.pop_front())
-                {
-                    if !has_subscribers(&request.subscribers) {
-                        shared.changed.notify_all();
-                        continue;
-                    }
+                let queued_before = state.queued.len();
+                if let Some((request, priority)) = pop_next(&mut state) {
                     let Admission::Accepting(model_dir) = &state.admission else {
                         unreachable!("only accepting admission retains queued requests");
                     };
@@ -1010,11 +1083,13 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                     state.active = Some(Active {
                         id: request.id,
                         key: request.key,
-                        priority: request.priority,
                         subscribers: request.subscribers.clone(),
                         stop: RunStop::Live,
                     });
-                    break (request, model_dir);
+                    break (request, model_dir, priority);
+                }
+                if queued_before != state.queued.len() {
+                    shared.changed.notify_all();
                 }
                 let timeout = (state.export_leases == 0)
                     .then(|| {
@@ -1130,13 +1205,6 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
         };
         if inferred {
             let (full, skipped) = runner.step_counts();
-            let priority = {
-                let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                state
-                    .active
-                    .as_ref()
-                    .map_or(request.priority, |a| a.priority)
-            };
             crate::perf::event(
                 "ai_colorize",
                 "infer",

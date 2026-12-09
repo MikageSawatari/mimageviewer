@@ -4,6 +4,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 #[path = "idle_tests.rs"]
 mod ai_colorize_idle_tests;
 
+#[path = "priority_tests.rs"]
+mod ai_colorize_priority_tests;
+
 const FIXTURE_MODEL_ROOT: &str = "ai-colorize-test-models";
 
 #[derive(Clone, Copy)]
@@ -296,7 +299,7 @@ impl Harness {
         }
     }
 
-    fn submit(&self, value: u8, priority: Priority) -> AiColorizeTicket {
+    fn submit(&self, value: u8, priority: impl Into<SubscriptionPriority>) -> AiColorizeTicket {
         let input = input(value);
         self.service.submit(
             key(&input),
@@ -389,7 +392,7 @@ fn ai_colorize_executor_plan(
         mix: 100,
         service,
         wait: AiColorizeWait::NonBlocking {
-            priority: Priority::Background,
+            priority: Priority::Background.into(),
             waker: None,
         },
     };
@@ -727,7 +730,7 @@ fn ai_colorize_pack_root_change_cancels_old_work_and_releases_before_loading_new
 }
 
 #[test]
-fn sana_colorize_lifo_fifo_and_shared_request() {
+fn sana_colorize_newest_display_then_background_fifo_and_shared_request() {
     let h = Harness::new(false);
     let first = h.begin(1);
     let bg1 = h.submit(2, Priority::Background);
@@ -748,7 +751,7 @@ fn sana_colorize_lifo_fifo_and_shared_request() {
 }
 
 #[test]
-fn sana_colorize_active_coalescing_and_promote_background_to_display_head() {
+fn sana_colorize_active_coalescing_and_owner_upgrade_prioritizes_background() {
     let h = Harness::new(false);
     let first = h.begin(10);
     let active_join = h.submit(10, Priority::Display);
@@ -756,7 +759,7 @@ fn sana_colorize_active_coalescing_and_promote_background_to_display_head() {
     let older = h.submit(11, Priority::Background);
     let promoted = h.submit(12, Priority::Background);
     let display = h.submit(13, Priority::Display);
-    promoted.promote();
+    promoted.priority().set(Priority::Display);
     h.finish(&first);
     for (value, ticket) in [(12, &promoted), (13, &display), (11, &older)] {
         h.expect(Event::Started(value));

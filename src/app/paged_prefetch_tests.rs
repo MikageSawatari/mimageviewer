@@ -493,6 +493,7 @@ fn paged_prefetch_reconcile_warm_and_poll_preserve_sibling_cache_and_channels() 
             effect_key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,

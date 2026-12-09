@@ -356,6 +356,7 @@ fn d3_4_legacy_computing_display_promotes_original_receiver_without_blocking() {
             key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
@@ -423,6 +424,7 @@ fn d3_4_incomplete_legacy_display_keeps_the_ordinary_quality_producer_path() {
                     key,
                     FinalEffectPending {
                         ai_colorize_finish: None,
+                        ai_colorize_priority: None,
                         diagnostic: None,
                         pdf_metadata: None,
                         canonical_dims: None,

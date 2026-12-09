@@ -1,0 +1,285 @@
+//! Subscription owners are shared with jobs, while only live tickets vote.
+use super::*;
+
+#[test]
+fn sana_colorize_demoted_pages_follow_current_display_in_original_fifo() {
+    let h = Harness::new(false);
+    let first = h.begin(1);
+    let left = h.submit(2, Priority::Display);
+    let right = h.submit(3, Priority::Display);
+    let current = h.submit(4, Priority::Display);
+    let background = h.submit(5, Priority::Background);
+    assert!(left.priority().set(Priority::Background));
+    assert!(right.priority().set(Priority::Background));
+    h.finish(&first);
+    for (value, ticket) in [(4, &current), (2, &left), (3, &right), (5, &background)] {
+        h.expect(Event::Started(value));
+        h.finish(ticket);
+    }
+}
+
+#[test]
+fn sana_colorize_same_key_subscribers_have_independent_priority_owners() {
+    let h = Harness::new(false);
+    let first = h.begin(10);
+    let left_context = h.submit(11, Priority::Display);
+    let right_context = h.submit(11, Priority::Display);
+    assert_eq!(left_context.request_id, right_context.request_id);
+    assert!(!left_context.priority().ptr_eq(right_context.priority()));
+    let later = h.submit(12, Priority::Display);
+    left_context.priority().set(Priority::Background);
+    assert_eq!(right_context.priority().get(), Priority::Display);
+    h.finish(&first);
+    h.expect(Event::Started(12));
+    h.finish(&later);
+    h.expect(Event::Started(11));
+    h.finish(&right_context);
+    assert!(Arc::ptr_eq(&ready(&left_context), &ready(&right_context)));
+}
+
+#[test]
+fn sana_colorize_all_live_display_owners_demoted_make_shared_request_background() {
+    let h = Harness::new(false);
+    let first = h.begin(13);
+    let first_context = h.submit(14, Priority::Display);
+    let second_context = h.submit(14, Priority::Display);
+    let current = h.submit(15, Priority::Display);
+    first_context.priority().set(Priority::Background);
+    second_context.priority().set(Priority::Background);
+    h.finish(&first);
+    h.expect(Event::Started(15));
+    h.finish(&current);
+    h.expect(Event::Started(14));
+    h.finish(&first_context);
+    assert!(Arc::ptr_eq(&ready(&first_context), &ready(&second_context)));
+}
+
+#[test]
+fn sana_colorize_last_display_ticket_drop_removes_its_vote_despite_retained_owner() {
+    let h = Harness::new(false);
+    let first = h.begin(20);
+    let background = h.submit(21, Priority::Background);
+    let display = h.submit(21, Priority::Display);
+    let retained_owner = display.priority().clone();
+    let current = h.submit(22, Priority::Display);
+    drop(display);
+    assert_eq!(retained_owner.get(), Priority::Display);
+    h.finish(&first);
+    h.expect(Event::Started(22));
+    h.finish(&current);
+    h.expect(Event::Started(21));
+    h.finish(&background);
+}
+
+#[test]
+fn sana_colorize_reupgrade_uses_newest_display_transition_order() {
+    let h = Harness::new(false);
+    let first = h.begin(30);
+    let older = h.submit(31, Priority::Display);
+    let newer = h.submit(32, Priority::Background);
+    let displayed = h.submit(33, Priority::Display);
+    older.priority().set(Priority::Background);
+    older.priority().set(Priority::Display);
+    newer.priority().set(Priority::Display);
+    h.finish(&first);
+    for (value, ticket) in [(32, &newer), (31, &older), (33, &displayed)] {
+        h.expect(Event::Started(value));
+        h.finish(ticket);
+    }
+}
+
+#[test]
+fn ai_colorize_display_order_changes_only_when_entering_display() {
+    let h = Harness::new(false);
+    for owner in [
+        SubscriptionPriority::from(Priority::Background),
+        h.service.priority_owner(Priority::Background),
+    ] {
+        assert_eq!(owner.display_order(), 0);
+        assert!(!owner.set(Priority::Background));
+        assert!(owner.set(Priority::Display));
+        let first = owner.display_order();
+        assert!(first > 0);
+        let clone = owner.clone();
+        assert_eq!(clone.display_order(), first);
+        assert!(!clone.set(Priority::Display));
+        assert_eq!(owner.display_order(), first);
+        let other = SubscriptionPriority::from(Priority::Display);
+        assert!(other.display_order() > first);
+        assert!(owner.set(Priority::Background));
+        assert_eq!(owner.display_order(), 0);
+        assert!(clone.set(Priority::Display));
+        assert!(owner.display_order() > other.display_order());
+        let reentered = owner.display_order();
+        assert!(!owner.set(Priority::Display));
+        assert_eq!(owner.display_order(), reentered);
+    }
+}
+
+#[test]
+fn ai_colorize_new_display_spread_precedes_old_display_before_layout_commit() {
+    let h = Harness::new(false);
+    let running = h.begin(200);
+    let old_left = h.submit(201, Priority::Display);
+    let old_right = h.submit(202, Priority::Display);
+    let new_left = h.submit(203, Priority::Display);
+    let new_right = h.submit(204, Priority::Display);
+    // C/D are published, but the frame's post-layout commit has not demoted
+    // A/B yet. Reusing an old Display owner must not make it newer again.
+    assert!(!old_left.priority().set(Priority::Display));
+    assert_eq!(old_left.priority().get(), Priority::Display);
+    assert_eq!(old_right.priority().get(), Priority::Display);
+    h.finish(&running);
+    for (value, ticket) in [
+        (204, &new_right),
+        (203, &new_left),
+        (202, &old_right),
+        (201, &old_left),
+    ] {
+        h.expect(Event::Started(value));
+        h.finish(ticket);
+    }
+}
+
+#[test]
+fn ai_colorize_coalesced_contexts_use_maximum_live_display_order() {
+    let h = Harness::new(false);
+    let running = h.begin(210);
+    let old_context = h.submit(211, Priority::Display);
+    let competitor = h.submit(212, Priority::Display);
+    let new_context = h.submit(211, Priority::Display);
+    assert_eq!(old_context.request_id, new_context.request_id);
+    assert!(!old_context.priority().ptr_eq(new_context.priority()));
+    assert!(old_context.priority().display_order() < competitor.priority().display_order());
+    assert!(new_context.priority().display_order() > competitor.priority().display_order());
+    h.finish(&running);
+    h.expect(Event::Started(211));
+    h.finish(&new_context);
+    h.expect(Event::Started(212));
+    h.finish(&competitor);
+    assert!(Arc::ptr_eq(&ready(&old_context), &ready(&new_context)));
+}
+
+#[test]
+fn ai_colorize_dropped_newest_display_subscriber_no_longer_votes_its_order() {
+    let h = Harness::new(false);
+    let running = h.begin(220);
+    let old_context = h.submit(221, Priority::Display);
+    let competitor = h.submit(222, Priority::Display);
+    let new_context = h.submit(221, Priority::Display);
+    let retained_owner = new_context.priority().clone();
+    drop(new_context);
+    assert!(retained_owner.display_order() > competitor.priority().display_order());
+    h.finish(&running);
+    h.expect(Event::Started(222));
+    h.finish(&competitor);
+    h.expect(Event::Started(221));
+    h.finish(&old_context);
+}
+
+#[test]
+fn ai_colorize_equal_display_order_preserves_submit_fifo() {
+    let h = Harness::new(false);
+    let running = h.begin(230);
+    let owner = h.service.priority_owner(Priority::Display);
+    let first = h.submit(231, owner.clone());
+    let second = h.submit(232, owner);
+    assert_eq!(
+        first.priority().display_order(),
+        second.priority().display_order()
+    );
+    h.finish(&running);
+    for (value, ticket) in [(231, &first), (232, &second)] {
+        h.expect(Event::Started(value));
+        h.finish(ticket);
+    }
+}
+
+#[test]
+fn sana_colorize_job_owner_demotion_before_submit_is_retained_by_ticket_clones() {
+    let h = Harness::new(false);
+    let first = h.begin(40);
+    let owner = h.service.priority_owner(Priority::Display);
+    assert!(owner.set(Priority::Background));
+    assert!(!owner.set(Priority::Background));
+    let delayed = h.submit(41, owner.clone());
+    let cloned = delayed.clone();
+    assert!(owner.ptr_eq(delayed.priority()));
+    assert!(owner.ptr_eq(cloned.priority()));
+    assert_eq!(delayed.priority().get(), Priority::Background);
+    let current = h.submit(42, Priority::Display);
+    h.finish(&first);
+    h.expect(Event::Started(42));
+    h.finish(&current);
+    h.expect(Event::Started(41));
+    h.finish(&delayed);
+    assert!(Arc::ptr_eq(&ready(&delayed), &ready(&cloned)));
+    assert!(cloned.priority().set(Priority::Display));
+    assert_eq!(owner.get(), Priority::Display);
+}
+
+#[test]
+fn sana_colorize_retained_priority_does_not_keep_abandoned_queued_request_alive() {
+    let h = Harness::new(false);
+    let first = h.begin(50);
+    let abandoned = h.submit(51, Priority::Display);
+    let abandoned_id = abandoned.request_id;
+    let retained_owner = abandoned.priority().clone();
+    drop(abandoned);
+    let replacement = h.submit(51, Priority::Background);
+    assert_ne!(replacement.request_id, abandoned_id);
+    let current = h.submit(52, Priority::Display);
+    h.finish(&first);
+    h.expect(Event::Started(52));
+    h.finish(&current);
+    h.expect(Event::Started(51));
+    h.finish(&replacement);
+    assert!(h.service.wait_idle_blocking(&AtomicBool::new(false)));
+    assert!(h.events.try_recv().is_err());
+    assert_eq!(retained_owner.get(), Priority::Display);
+}
+
+#[test]
+fn sana_colorize_retained_priority_does_not_keep_abandoned_active_request_alive() {
+    let h = Harness::new(false);
+    let active = h.begin(60);
+    let retained_owner = active.priority().clone();
+    drop(active);
+    assert!(h.boundary());
+    assert!(h.service.wait_idle_blocking(&AtomicBool::new(false)));
+    assert_eq!(retained_owner.get(), Priority::Background);
+    assert!(h.events.try_recv().is_err());
+}
+
+#[test]
+fn sana_colorize_owner_demotion_does_not_preempt_running_inference() {
+    let h = Harness::new(false);
+    let active = h.submit(70, Priority::Display);
+    h.expect(loaded());
+    h.expect(Event::Started(70));
+    let next = h.submit(71, Priority::Display);
+    active.priority().set(Priority::Background);
+    assert!(!h.boundary());
+    assert!(matches!(active.state(), TicketState::Waiting));
+    assert!(h.events.try_recv().is_err());
+    h.finish(&active);
+    h.expect(Event::Started(71));
+    h.finish(&next);
+}
+
+#[test]
+fn sana_colorize_unbound_priority_updates_before_submission_and_binds_same_owner() {
+    let h = Harness::new(false);
+    let first = h.begin(80);
+    let owner = SubscriptionPriority::from(Priority::Display);
+    assert!(owner.set(Priority::Background));
+    let delayed = h.submit(81, owner.clone());
+    assert!(owner.ptr_eq(delayed.priority()));
+    assert_eq!(delayed.priority().get(), Priority::Background);
+    let current = h.submit(82, Priority::Display);
+    h.finish(&first);
+    h.expect(Event::Started(82));
+    h.finish(&current);
+    h.expect(Event::Started(81));
+    h.finish(&delayed);
+}

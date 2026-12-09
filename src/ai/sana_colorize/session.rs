@@ -60,6 +60,64 @@ fn extract(outputs: &SessionOutputs<'_>, index: usize, graph: &str) -> Result<Ho
     })
 }
 
+/// Each graph receives zeros at its real inference input shapes. In particular,
+/// the transformer uses batch two and flattened tokens, while the VAE uses
+/// batch one and spatial latents. This is one graph pass, not a sampler run.
+struct WarmupInputs {
+    bw: HostTensor,
+    latent: HostTensor,
+    latent2: HostTensor,
+    feat2: HostTensor,
+    hidden: HostTensor,
+    enc: HostTensor,
+    temb: HostTensor,
+    emb_t: HostTensor,
+    t: HostTensor,
+    ink: HostTensor,
+    tag_shape: Vec<i64>,
+    tag_ids: Vec<i64>,
+}
+
+impl WarmupInputs {
+    fn new() -> Self {
+        let zeros = |shape: &[i64]| HostTensor {
+            shape: shape.to_vec(),
+            data: vec![0.; shape.iter().map(|&n| n as usize).product()],
+        };
+        let (h, w) = (768, 512);
+        let (lh, lw) = (h / 32, w / 32);
+        Self {
+            bw: zeros(&[1, 3, h, w]),
+            latent: zeros(&[1, 32, lh, lw]),
+            latent2: zeros(&[2, 32, lh, lw]),
+            feat2: zeros(&[2, 64, lh, lw]),
+            hidden: zeros(&[2, lh * lw, 1152]),
+            enc: zeros(&[2, 5, 1152]),
+            temb: zeros(&[2, 6912]),
+            emb_t: zeros(&[2, 1152]),
+            t: zeros(&[2]),
+            ink: zeros(&[1]),
+            tag_shape: vec![2, 5],
+            tag_ids: vec![0; 10],
+        }
+    }
+}
+
+/// Keep readiness at the load boundary: callers never receive unwarmed sessions,
+/// and every newly loaded set is warmed, including profiled verification loads.
+fn finish_loading<S>(
+    mut sessions: S,
+    mut run: impl FnMut(&mut S, Graph, &WarmupInputs) -> Result<(), AiError>,
+) -> Result<S, SessionLoadError> {
+    let inputs = WarmupInputs::new();
+    for graph in Graph::ALL {
+        run(&mut sessions, graph, &inputs).map_err(|error| {
+            SessionLoadError::Failed(format!("Sana {} warmup: {error}", graph.filename()))
+        })?;
+    }
+    Ok(sessions)
+}
+
 impl SanaSessions {
     /// Worker only. Uses the process's existing ORT environment (including when
     /// the normal upscale backend is TensorRT), and never initializes another.
@@ -98,14 +156,46 @@ impl SanaSessions {
             ));
             result
         };
-        Ok(Self {
-            encode: load(&paths[0])?,
-            head: load(&paths[1])?,
-            blocks: load(&paths[2])?,
-            out: load(&paths[3])?,
-            decode: load(&paths[4])?,
-            last_stats: (0, 0),
-        })
+        finish_loading(
+            Self {
+                encode: load(&paths[0])?,
+                head: load(&paths[1])?,
+                blocks: load(&paths[2])?,
+                out: load(&paths[3])?,
+                decode: load(&paths[4])?,
+                last_stats: (0, 0),
+            },
+            Self::run_warmup_graph,
+        )
+    }
+
+    fn run_warmup_graph(&mut self, graph: Graph, input: &WarmupInputs) -> Result<(), AiError> {
+        let result = match graph {
+            Graph::Encode => self.encode.run(ort::inputs!["bw" => tensor(&input.bw)?]),
+            Graph::Head => {
+                let ids = Tensor::from_array((input.tag_shape.clone(), input.tag_ids.clone()))
+                    .map_err(|e| AiError::ort_status(&e, format!("Sana warmup tag IDs: {e}")))?;
+                self.head.run(ort::inputs![
+                    "z_t" => tensor(&input.latent2)?, "z_bw" => tensor(&input.latent2)?,
+                    "feat" => tensor(&input.feat2)?, "t" => tensor(&input.t)?, "tag_ids" => ids,
+                ])
+            }
+            Graph::Blocks => self.blocks.run(ort::inputs![
+                "h0" => tensor(&input.hidden)?, "feat" => tensor(&input.feat2)?,
+                "enc" => tensor(&input.enc)?, "temb" => tensor(&input.temb)?,
+            ]),
+            Graph::Out => self.out.run(ort::inputs![
+                "hn" => tensor(&input.hidden)?, "emb_t" => tensor(&input.emb_t)?,
+                "feat" => tensor(&input.feat2)?,
+            ]),
+            Graph::Decode => self.decode.run(ort::inputs![
+                "z" => tensor(&input.latent)?, "bw" => tensor(&input.bw)?,
+                "ink" => tensor(&input.ink)?,
+            ]),
+        };
+        result
+            .map(|_| ())
+            .map_err(|e| AiError::ort_status(&e, format!("Sana {} warmup: {e}", graph.filename())))
     }
 
     pub fn last_stats(&self) -> (usize, usize) {
@@ -252,6 +342,75 @@ impl SanaSessions {
         }
         rgb.expect_shape(&[1, 3, h, w], "decode output")?;
         Ok(Some(rgb))
+    }
+}
+
+#[cfg(test)]
+mod warmup_tests {
+    use super::*;
+
+    #[test]
+    fn ai_colorize_every_load_runs_all_graphs_once_at_portrait_shape_with_zero_inputs() {
+        for _ in 0..2 {
+            let graphs = finish_loading(Vec::new(), |graphs, graph, input| {
+                graphs.push(graph);
+                for (tensor, shape) in [
+                    (&input.bw, vec![1, 3, 768, 512]),
+                    (&input.latent, vec![1, 32, 24, 16]),
+                    (&input.latent2, vec![2, 32, 24, 16]),
+                    (&input.feat2, vec![2, 64, 24, 16]),
+                    (&input.hidden, vec![2, 384, 1152]),
+                    (&input.enc, vec![2, 5, 1152]),
+                    (&input.temb, vec![2, 6912]),
+                    (&input.emb_t, vec![2, 1152]),
+                    (&input.t, vec![2]),
+                    (&input.ink, vec![1]),
+                ] {
+                    tensor.expect_shape(&shape, "warmup fixture")?;
+                    assert!(tensor.data.iter().all(|&value| value == 0.));
+                }
+                assert_eq!(input.tag_shape, [2, 5]);
+                assert_eq!(input.tag_ids, vec![0i64; 10]);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(graphs, Graph::ALL);
+        }
+    }
+
+    #[test]
+    fn ai_colorize_warmup_failure_fails_load_and_drops_sessions_without_running_later_graphs() {
+        use std::cell::{Cell, RefCell};
+        struct FakeSessions<'a>(&'a Cell<bool>);
+        impl Drop for FakeSessions<'_> {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+        for failed in Graph::ALL {
+            let dropped = Cell::new(false);
+            let visited = RefCell::new(Vec::new());
+            let result = finish_loading(FakeSessions(&dropped), |_, graph, _| {
+                visited.borrow_mut().push(graph);
+                if graph == failed {
+                    Err(AiError::ImageProcessing("fake graph failure".into()))
+                } else {
+                    Ok(())
+                }
+            });
+            let Err(SessionLoadError::Failed(message)) = result else {
+                panic!("warmup failure must fail session loading");
+            };
+            assert!(message.contains(failed.filename()));
+            assert!(message.contains("fake graph failure"));
+            assert!(dropped.get());
+            let count = Graph::ALL
+                .iter()
+                .position(|&graph| graph == failed)
+                .unwrap()
+                + 1;
+            assert_eq!(*visited.borrow(), Graph::ALL[..count]);
+        }
     }
 }
 

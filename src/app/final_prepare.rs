@@ -867,7 +867,7 @@ impl App {
         unit: FinalPrepareUnit,
         reclaim_attempted: &mut bool,
     ) -> bool {
-        self.bind_ai_colorize_wake(&mut plan, ctx, false);
+        let ai_colorize_priority = self.bind_ai_colorize_wake(&mut plan, ctx, key);
         let finishing = matches!(
             plan.ai_colorize,
             crate::final_composite::AiColorizeStage::Finish { .. }
@@ -1104,6 +1104,7 @@ impl App {
                     key,
                     FinalEffectPending {
                         ai_colorize_finish: None,
+                        ai_colorize_priority,
                         diagnostic,
                         pdf_metadata: self.current_pdf_page_metadata_snapshot(key.edit_key.idx),
                         canonical_dims: self.canonical_source_dimensions(key.edit_key.idx),

@@ -59,6 +59,7 @@ fn colorize_mono_worker_and_summary_results_publish_their_residual_to_the_entry(
             key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,

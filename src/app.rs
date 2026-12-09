@@ -13589,6 +13589,7 @@ pub(crate) struct ColorizeMonoSummary {
 
 pub(crate) struct FinalEffectPending {
     ai_colorize_finish: Option<FinishTag>,
+    ai_colorize_priority: Option<crate::ai::sana_colorize::service::SubscriptionPriority>,
     diagnostic: Option<JobLease>,
     pub(crate) pdf_metadata: Option<PdfPageMetadataSnapshot>,
     canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
@@ -97705,7 +97706,7 @@ impl App {
         prefetch: bool,
         ai_applied: Option<FinalAiStages>,
     ) -> bool {
-        self.bind_ai_colorize_wake(&mut plan, ctx, !prefetch);
+        let ai_colorize_priority = self.bind_ai_colorize_wake(&mut plan, ctx, key);
         let nearest_sampler = plan.needs_nearest_sampler();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -97783,6 +97784,7 @@ impl App {
                     key,
                     FinalEffectPending {
                         ai_colorize_finish: None,
+                        ai_colorize_priority,
                         diagnostic,
                         pdf_metadata: self.current_pdf_page_metadata_snapshot(key.edit_key.idx),
                         canonical_dims: self.canonical_source_dimensions(key.edit_key.idx),

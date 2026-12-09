@@ -1499,7 +1499,18 @@ impl App {
         let Some(mut input) = self.prepared_edit_input(idx) else {
             return false;
         };
-        self.bind_ai_colorize_wake(&mut input.plan, ctx, false);
+        let ai_colorize_priority = match &input.final_input {
+            // Completed inputs bypass the executor, so the existing ticket is
+            // authoritative even when the newly derived plan would run Sana.
+            PreparedFinalInput::Completed { ai_colorize, .. } => {
+                let priority = ai_colorize.priority();
+                if let Some(priority) = &priority {
+                    self.sync_ai_colorize_page_priority(idx, priority);
+                }
+                priority
+            }
+            _ => self.bind_ai_colorize_wake(&mut input.plan, ctx, input.key),
+        };
         let Some(bytes) = output_bytes(&input) else {
             return false;
         };
@@ -1640,6 +1651,7 @@ impl App {
             input.key,
             FinalEffectPending {
                 ai_colorize_finish: None,
+                ai_colorize_priority,
                 diagnostic,
                 pdf_metadata: input.pdf,
                 canonical_dims: input.canonical,
@@ -1705,7 +1717,7 @@ mod ai_colorize_worker_tests {
             mix: 100,
             service,
             wait: AiColorizeWait::NonBlocking {
-                priority: crate::ai::sana_colorize::service::Priority::Background,
+                priority: crate::ai::sana_colorize::service::Priority::Background.into(),
                 waker: None,
             },
         };
