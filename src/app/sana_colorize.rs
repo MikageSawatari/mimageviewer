@@ -615,9 +615,9 @@ impl App {
         if self.sana_colorize.notified_stopped || self.post_filter_bypassed {
             return;
         }
-        let Some(current) = self.fullscreen_idx else {
+        if self.fullscreen_idx.is_none() {
             return;
-        };
+        }
         let Some(entry) = self.final_composite_cache.get(&key) else {
             return;
         };
@@ -643,11 +643,7 @@ impl App {
                     entry.source_size,
                     params,
                 )
-            || (idx != current
-                && (!self.reading_flow.is_paged()
-                    || !self
-                        .current_final_prepare_occurrences(current)
-                        .is_some_and(|pages| pages.iter().any(|page| page.idx == idx))))
+            || !self.ai_colorize_display_unit_pages().contains(&idx)
         {
             return;
         }
@@ -750,8 +746,16 @@ impl App {
             return Vec::new();
         };
         if self.reading_flow.is_paged() {
-            self.current_final_prepare_occurrences(current)
-                .map(|pages| pages.into_iter().map(|page| page.idx).collect())
+            // Read the drawing owner's indexed composition, not the optional
+            // animation/depth prefetch snapshot. Never rebuild navigation here.
+            self.peek_spread_display_composition_for_anchor(current)
+                .map(|composition| {
+                    composition
+                        .pages_in_reading_order()
+                        .iter()
+                        .map(|page| page.idx)
+                        .collect()
+                })
                 .unwrap_or_else(|| vec![current])
         } else {
             let mut pages: Vec<_> = self
@@ -801,14 +805,9 @@ impl App {
         let scan_started = crate::perf::is_enabled().then(Instant::now);
         let mut counts = FinishScanCounts::default();
         self.prepare_final_demand_topologies();
-        let metric_display_pages = self.ai_colorize_display_unit_pages();
-        let display_pages: Vec<usize> = if self.reading_flow.is_paged() {
-            self.current_final_prepare_occurrences(current)
-                .map(|pages| pages.into_iter().map(|p| p.idx).collect())
-                .unwrap_or_else(|| vec![current])
-        } else {
-            vec![current]
-        };
+        // Every displayed page finishes as LegacyDisplay, including a spread
+        // partner without animation and visible continuous-reading pages.
+        let display_pages = self.ai_colorize_display_unit_pages();
         for &idx in &display_pages {
             self.promote_ai_colorize_display_page(idx);
         }
@@ -828,7 +827,7 @@ impl App {
                 else {
                     return None;
                 };
-                if !metric_display_pages.contains(&key.edit_key.idx) {
+                if !display_pages.contains(&key.edit_key.idx) {
                     display_requested_at.set(None);
                 }
                 if !matches!(

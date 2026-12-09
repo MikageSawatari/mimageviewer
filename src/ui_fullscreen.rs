@@ -22464,7 +22464,7 @@ impl App {
 
     /// Read the ordinary composition from its installed navigation/unit owners.
     /// Missing topology/complete-list proof is unknown; never build it here.
-    fn peek_spread_display_composition_for_anchor(
+    pub(crate) fn peek_spread_display_composition_for_anchor(
         &self,
         anchor_idx: usize,
     ) -> Option<SpreadDisplayComposition> {

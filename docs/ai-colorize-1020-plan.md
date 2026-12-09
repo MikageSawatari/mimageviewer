@@ -1131,6 +1131,8 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
   (`ai_colorize_display_unit_pages`) に無いものを Background に、あるものを Display にする (表示単位が変わったとき、
   および持ち主ができたとき)。`pending.origin.promote()` は final effect の分類の変更で、Sana の購読の優先度とは別に扱う。
   `display_requested_at` (`display_wait` の計測) は依頼全体の優先度と分けて、context ごとの表示区間として今のまま持つ。
+  ページ送りの表示単位は描画の既存 owner の構成を読み取りだけで参照し、演出用の先読み snapshot には依存しない。
+  単ページ・見開きとも描画と同じ構成、連結読みは可視ページ + current とし、仕上げの LegacyDisplay 分類・計測・利用不可の通知も共有する。
 - 状態の組み合わせを減らす検討: 走っている推論の中断と再開 (preemption) は採らない。表示が待つのは走っている 1 件の残りで、
   そろえた形のページなら約 1 秒、横長の 768×512 なら約 1.5〜1.8 秒、そろえない形なら約 4 秒になり得る (レビュー P3)。
   中断後の作り直しや再投入の状態を足すほどの得はないと判断する。先読みの順番の並べ直しも足さない
@@ -1157,6 +1159,9 @@ v6 試用版 (`v6-trial` 5c3eb27d6) を使った利用者の指摘から、次�
   実 producer の pending / snapshot / 未採用結果の同一性と、見開き・連結読みのフレーム単位の全件同期回数を回帰で検査する。
 - 待ち順の修正: 優先度と Display 番号は 1 つの atomic (0 は Background) で公開し、同値更新では番号を進めない。
   gate 付きの実サービスで、旧見開きが Display のままでも新しい表示が先に選ばれること、相乗りの最大番号と購読の生存を検査する。
+- 表示単位の修正: `ai_colorize_display_unit_pages` は既存の `peek_spread_display_composition_for_anchor` を読み、
+  演出 OFF の見開き相方も Display として扱う。既存の逆引き index と有効性の照合を使い、一覧走査や単位の再構築はしない。
+  実描画の演出 ON / OFF、再構築回数ゼロ、相方の仕上げの投機予算回避を回帰で検査する。
 - 実装要点 (段 E): App の `sessions_wanted` と parked 全画面の専用 query・監査 allowlist を撤去し、開閉・mount / park で共有 service と ticket を変えない。
   worker 専有の時計と固定 60 秒の定数で Condvar の期限待ちを行う。推論は成功・失敗・取消の戻りで時計を更新し、キャッシュ再利用や lease 返却では延長しない。
   ロード成功後、推論に入る前に取消された場合だけロード完了を起点にし、推論未実施のセッションも保持し続けない。旧 §4.4 ほかの wanted 規則は本節で置き換える。

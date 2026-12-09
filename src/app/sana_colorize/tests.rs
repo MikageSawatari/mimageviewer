@@ -586,6 +586,96 @@ fn ai_colorize_failed_ticket_is_terminal_without_gpu_registration() {
 }
 
 #[test]
+fn ai_colorize_display_unit_reads_drawing_composition_without_rebuilding_navigation() {
+    for animation in [false, true] {
+        for mode in [
+            crate::settings::SpreadMode::Single,
+            crate::settings::SpreadMode::Ltr,
+            crate::settings::SpreadMode::Rtl,
+        ] {
+            let ctx = egui::Context::default();
+            let (mut app, _service, _ticket) = fixture(&ctx, TicketState::Waiting);
+            app.spread_mode = mode;
+            app.settings.page_turn_animation_enabled = animation;
+            let composition = app.spread_display_composition_for_anchor(0);
+            let expected: Vec<_> = composition
+                .pages_in_reading_order()
+                .iter()
+                .map(|page| page.idx)
+                .collect();
+            assert_eq!(expected.len(), if mode.is_spread() { 2 } else { 1 });
+            if !animation {
+                assert!(app.current_final_prepare_occurrences(0).is_none());
+            }
+            crate::ui_fullscreen::reset_nav_indices_build_count_for_test();
+            crate::ui_fullscreen::reset_spread_display_units_build_count_for_test();
+            for _ in 0..32 {
+                assert_eq!(app.ai_colorize_display_unit_pages(), expected);
+            }
+            assert_eq!(crate::ui_fullscreen::nav_indices_build_count_for_test(), 0);
+            assert_eq!(
+                crate::ui_fullscreen::spread_display_units_build_count_for_test(),
+                0
+            );
+        }
+    }
+}
+
+#[test]
+fn ai_colorize_spread_partner_finish_bypasses_speculative_budgets_with_or_without_animation() {
+    let _vram = crate::app::vram_accounting::DetectedVramForTest::new(1);
+    for animation in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, ticket) = fixture(&ctx, TicketState::Ready(result()));
+        app.spread_mode = crate::settings::SpreadMode::Ltr;
+        app.settings.page_turn_animation_enabled = animation;
+        app.settings.gpu_memory_percent = 100;
+        let params = app.settings.global_preset.clone();
+        app.adjustment_page_params.insert(1, params);
+        let composition = app.spread_display_composition_for_anchor(0);
+        assert_eq!(
+            composition
+                .pages_in_reading_order()
+                .iter()
+                .map(|page| page.idx)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        let (anchor_key, base, _) = install_pending(&mut app, &ctx, ticket, true, 120);
+        let entry = app.final_composite_cache.remove(&anchor_key).unwrap();
+        let partner_key = app.final_composite_key_for_pixels(
+            app.current_edit_result_key(1),
+            base.size,
+            app.effective_params(1),
+        );
+        app.final_composite_cache.insert(partner_key, entry);
+        let unit = crate::app::final_prepare::tests::unit(&app, 3);
+        let (permit, reservation) = app
+            .final_prepare_cpu
+            .try_start(unit, 1024 * 1024 * 1024, app.final_prepare_wake(&ctx))
+            .expect("reserve all speculative CPU capacity");
+        assert!(matches!(
+            app.admit_final_prepare_registration(base.size, egui::TextureOptions::LINEAR),
+            crate::app::final_prepare_budget::FinalPrepareGpuAdmission::OverBudget
+        ));
+        app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+        assert!(matches!(
+            app.final_effect_pending[&partner_key].origin,
+            FinalEffectOrigin::LegacyDisplay
+        ));
+        receive_finish(&mut app, partner_key);
+        app.poll_final_effects(&ctx);
+        assert!(matches!(
+            app.final_composite_cache[&partner_key].ai_colorize,
+            EntryAiColorize::Applied(_)
+        ));
+        assert_eq!(app.final_prepare_cpu.reserved_bytes(), 1024 * 1024 * 1024);
+        drop((permit, reservation));
+        assert_eq!(app.final_prepare_cpu.reserved_bytes(), 0);
+    }
+}
+
+#[test]
 fn ai_colorize_display_finish_bypasses_full_speculative_cpu_and_vram_budgets() {
     let _vram = crate::app::vram_accounting::DetectedVramForTest::new(1);
     let ctx = egui::Context::default();

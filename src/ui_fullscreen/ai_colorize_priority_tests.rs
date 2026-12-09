@@ -108,11 +108,12 @@ fn rendered_pages(app: &App) -> Vec<usize> {
         .collect()
 }
 
-fn assert_one_scan_per_rendered_frame(mode: SpreadMode, flow: ReadingFlow) {
+fn assert_one_scan_per_rendered_frame(mode: SpreadMode, flow: ReadingFlow, animation: bool) {
     let _input = crate::key_input::lock_test_input();
     let ctx = egui::Context::default();
     install_fs_navigator_input_tracking(&ctx);
     let (mut app, _services, owners) = pending_app(&ctx, mode, flow);
+    app.settings.page_turn_animation_enabled = animation;
     for frame in 0..2 {
         if frame == 1 {
             // A repeated frame must synchronize again; no frame guard or stale
@@ -187,13 +188,20 @@ fn assert_one_scan_per_rendered_frame(mode: SpreadMode, flow: ReadingFlow) {
 #[test]
 fn ai_colorize_spread_real_dispatcher_scans_priorities_once_per_frame() {
     crate::app::sana_colorize::with_ai_colorize_directml_available_for_test(|| {
-        assert_one_scan_per_rendered_frame(SpreadMode::Ltr, ReadingFlow::Paged);
+        assert_one_scan_per_rendered_frame(SpreadMode::Ltr, ReadingFlow::Paged, false);
     });
 }
 
 #[test]
 fn ai_colorize_continuous_real_dispatcher_scans_priorities_once_per_frame() {
     crate::app::sana_colorize::with_ai_colorize_directml_available_for_test(|| {
-        assert_one_scan_per_rendered_frame(SpreadMode::Single, ReadingFlow::Vertical);
+        assert_one_scan_per_rendered_frame(SpreadMode::Single, ReadingFlow::Vertical, false);
+    });
+}
+
+#[test]
+fn ai_colorize_spread_with_animation_keeps_both_display_owners_in_real_dispatcher() {
+    crate::app::sana_colorize::with_ai_colorize_directml_available_for_test(|| {
+        assert_one_scan_per_rendered_frame(SpreadMode::Ltr, ReadingFlow::Paged, true);
     });
 }
