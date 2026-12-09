@@ -42,10 +42,11 @@
 
 ### 1.1030 UnifyZip Unicode版の本体・無圧縮で作られた ZIP の末尾 NUL 付きファイル名を読めるようにする — 5ch 新スレ >>65 (2026-12-09)
 
-- 状態: **実装済み (ブランチ claude/unifyzip-nul-1030)、独立レビュー待ち**。v5.17.0 に入れる (利用者決定 2026-12-09「1030を5.17.0にいれ」)。利用者が「ツール側の不具合を説明し、mIV 側に互換処理を追加する」と返信済み (2026-12-09)。報告者への追加確認待ちにはしない。
+- 状態: **実装済み・独立レビュー ACCEPT (ブランチ claude/unifyzip-nul-1030、master 未取り込み)**。v5.17.0 に入れる (利用者決定 2026-12-09「1030を5.17.0にいれ」)。利用者が「ツール側の不具合を説明し、mIV 側に互換処理を追加する」と返信済み (2026-12-09)。報告者への追加確認待ちにはしない。
 - 実装: 共通デコーダで末尾 NUL のみ除去し、列挙・先頭画像・階層/入れ子 ZIP・読み戻し/復号名 index・Remote・auto cover の名前とディレクトリ判定を統一。
   ZIP 入力の変換器 (事前集計/進捗/出力検証を含む)・legacy 非表示判定・MCP 項目情報・表紙評価ツールも共通解釈に揃え、NUL 除去だけの legacy rename は抑止。
-  テスト内生成 ZIP の回帰を追加 (11 件)。関連 filter の 261 件が成功 (2026-12-09、共有ランナー経由の nextest)。実画面・報告者の書庫での確認は未実施。
+  テスト内生成 ZIP の回帰を追加 (13 件)。関連 filter の nextest 549 件が成功 (2026-12-09、共有ランナー経由。zip_loader・zip_tree・archive_converter・archive_visibility・item_info・表紙評価・remote_ipc::container・ページ構成編集)。実画面・報告者の書庫での確認は未実施。
+- 独立レビュー (GPT-6.1 Sol / xhigh、2026-12-09): 1 回目 REJECT (P2: `open_archive` のバッチハンドルがキャッシュキーを持たず、末尾 NUL・CP932 名で Remote の寸法取得とページ構成編集がページごとに全走査して O(N²))。ハンドルに目次 slot の `ArchiveCacheKey` を持たせ、既存の復号名 index を共有して解消 (Codex P2 対応)。2 回目 ACCEPT (追加指摘なし)。
 - 報告: [新スレ >>65](https://egg.5ch.io/test/read.cgi/software/1796204217/65)。「UnifyZip Unicode版で処理 (7zip.dll を使わない設定) した ZIP が開けない」。調査対象は [公式配布の v2.28a9](https://github.com/tekkui/unifyzip/releases/tag/v2.28a9)。無料で入手でき、ソースも公開されている。「DLL を使わない」は ZIP の作成方法の指定で、元の書庫の展開には 7-zip32.dll を使う。
 - 原因 (ソースと配布版の出力で確認): 本体の無圧縮 ZIP 作成処理 (`Zip.cpp` の `ZipWriter::closeSub`) が、ファイル名の長さに `String::GetUtf8Length()` の値を使う。この関数は `WideCharToMultiByte(CP_UTF8, ..., -1, ...)` の戻り値をそのまま返すため、終端 NUL も数える。その長さでローカルヘッダと中央ディレクトリへ名前を書き、`001.png` が `001.png\0`、ディレクトリも `nested/\0` になる。
 - 規格上の位置付け: [ZIP 仕様書](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) §4.4.1.2 は、文字列の長さを別に記録するため NUL 終端しないと定める。[Windows API の仕様](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-widechartomultibyte) でも `-1` を渡す場合は終端を含む長さが返る。今回の書き出しは UnifyZip 側の不具合と判断し、mIV の ZIP 規格違反の修正ではなく、既存書庫を読めるようにする互換性改善として扱う。
