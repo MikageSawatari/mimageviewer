@@ -15,7 +15,9 @@ use crate::tags_db::TagSummary;
 
 #[cfg(test)]
 mod bench_1022;
+mod search_owner;
 mod search_service;
+pub(crate) use search_owner::TagViewSearchOwner;
 pub(crate) use search_service::TagViewSearchService;
 
 pub const TAG_VIEW_RESULT_LIMIT: usize = 10_000;
@@ -294,6 +296,7 @@ impl TagViewState {
 }
 
 pub(crate) struct TagViewPending {
+    submitted_at: std::time::Instant,
     cancel: Arc<AtomicBool>,
     rx: mpsc::Receiver<Result<PreparedTagViewResult, String>>,
 }
@@ -304,7 +307,15 @@ impl TagViewPending {
         cancel: Arc<AtomicBool>,
         rx: mpsc::Receiver<Result<PreparedTagViewResult, String>>,
     ) -> Self {
-        Self { cancel, rx }
+        Self {
+            cancel,
+            rx,
+            submitted_at: std::time::Instant::now(),
+        }
+    }
+
+    pub(crate) fn submitted_at(&self) -> std::time::Instant {
+        self.submitted_at
     }
 
     pub fn cancel(&self) {
@@ -505,7 +516,11 @@ pub(crate) fn spawn_tag_view_search(
             }
         })
         .ok();
-    TagViewPending { cancel, rx }
+    TagViewPending {
+        cancel,
+        rx,
+        submitted_at: std::time::Instant::now(),
+    }
 }
 
 #[cfg(test)]
@@ -598,6 +613,7 @@ fn run_tag_view_search_indexed(
         &|_| cancel(),
         shutdown,
         context,
+        &mut search_service::SearchMetrics::default(),
     )
 }
 
@@ -610,7 +626,9 @@ fn run_tag_view_search_indexed_at_stages(
     stopped: &dyn Fn(search_service::SearchStage) -> bool,
     shutdown: &dyn Fn() -> bool,
     context: Option<&crate::auto_tags::AutoTagReadContext>,
+    metrics: &mut search_service::SearchMetrics,
 ) -> Result<TagViewResult, String> {
+    use search_service::SearchMetrics;
     use search_service::SearchStage::{Classify, Match};
     let transaction = db
         .connection()
@@ -619,10 +637,19 @@ fn run_tag_view_search_indexed_at_stages(
     // get_or_build pins main's snapshot by reading a real table, then reads
     // main.data_version. Manual summaries and matches below share that snapshot.
     // Only service shutdown interrupts building; typing must not starve the cache.
+    let build_start = SearchMetrics::start();
     let index = context
-        .map(|context| cache.get_or_build(&transaction, context, shutdown))
+        .map(|context| cache.get_or_build_with_status(&transaction, context, shutdown))
         .transpose()
         .map_err(|error| format!("AI タグを読めません: {error}"))?;
+    metrics.build_ms = SearchMetrics::elapsed(build_start);
+    metrics.index = match index {
+        None => search_service::SearchIndex::None,
+        Some((_, true)) => search_service::SearchIndex::Built,
+        Some((_, false)) => search_service::SearchIndex::Reused,
+    };
+    let index = index.map(|(index, _)| index);
+    let match_start = SearchMetrics::start();
     check_search_stopped(&|| stopped(Match))?;
     let summaries = db.tag_summaries();
     let auto_summaries = index
@@ -666,8 +693,10 @@ fn run_tag_view_search_indexed_at_stages(
     transaction
         .commit()
         .map_err(|error| format!("タグDBを読めません: {error}"))?;
+    metrics.match_ms = SearchMetrics::elapsed(match_start);
     // No filesystem work or request wait is allowed to hold the DB snapshot.
-    classify_tag_view_matches(
+    let classify_start = SearchMetrics::start();
+    let result = classify_tag_view_matches(
         query,
         kind_filter,
         settings.tag_view_sort,
@@ -677,7 +706,9 @@ fn run_tag_view_search_indexed_at_stages(
         matches,
         scan_limit,
         &|| stopped(Classify),
-    )
+    );
+    metrics.classify_ms = SearchMetrics::elapsed(classify_start);
+    result
 }
 
 /// Transaction-free classification shared by one-shot comparison and indexed searches.
