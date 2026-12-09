@@ -293,13 +293,15 @@ mod tests {
     fn auto_tag_suggestions_worker_matches_english_and_japanese_and_returns_display_name() {
         let data = crate::data_dir::TestDataDirGuard::new();
         let db = crate::tags_db::TagsDb::open_at(&data.path().join("tags.db")).unwrap();
-        db.connection().execute("INSERT INTO auto_tag_items VALUES ('item',1,'model','vocab',0.2,0,0,'',0,0.1,0.8,0.2,0.1,1)", []).unwrap();
-        db.connection()
-            .execute(
-                "INSERT INTO auto_item_tags VALUES ('item','long_hair','general',0.9)",
-                [],
-            )
-            .unwrap();
+        db.connection().execute("INSERT INTO auto_tag_items VALUES ('item',1,'model','vocab',0.2,0,0,'',0,0.1,0.8,0.2,0.1,1,x'')", []).unwrap();
+        crate::auto_tag_store::test_insert_tag(
+            db.connection(),
+            "item",
+            "long_hair",
+            "general",
+            0.9,
+        )
+        .unwrap();
         let mut cache = AutoTagSuggestionCache::default();
         for input in ["long", "長い"] {
             cache

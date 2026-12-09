@@ -753,11 +753,7 @@ mod tests {
              VALUES (?1, 1, 'model', 'vocab', 0.2, 0.9, 0.1, 0.0, 0.0, 42)", [key],
         ).unwrap();
         for tag in ["long_hair", "blue_eyes"] {
-            db.connection()
-                .execute(
-                    "INSERT INTO auto_item_tags VALUES (?1, ?2, 'general', 0.8)",
-                    rusqlite::params![key, tag],
-                )
+            crate::auto_tag_store::test_insert_tag(db.connection(), &key, tag, "general", 0.8)
                 .unwrap();
         }
     }

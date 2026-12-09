@@ -586,7 +586,7 @@ mod tests {
         signature: FileSignature,
         cover_ref: &str,
     ) {
-        conn.execute("INSERT INTO auto_tag_items VALUES (?1,1,'model','vocab',0.2,?2,?3,?4,0,0.1,0.8,0.2,0.1,1)",
+        conn.execute("INSERT INTO auto_tag_items VALUES (?1,1,'model','vocab',0.2,?2,?3,?4,0,0.1,0.8,0.2,0.1,1,x'')",
             rusqlite::params![key, signature.mtime_ms, signature.size as i64, cover_ref]).unwrap();
     }
 

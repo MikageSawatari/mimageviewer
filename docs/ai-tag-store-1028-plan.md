@@ -1,7 +1,7 @@
 # AI タグの保存形式を 1 ファイル 1 行にする (§1.1028) — 計測と設計
 
-- 状態: **設計段階 (製品コードは未着手)**、2026-12-08。担当: tag-store-1028 (ClaudeCode Opus 5.5 設計)。
-  計測の試作 (ignored test) と設計の独立レビューの後、利用者の判断 (§10) を待って実装する。
+- 状態: **実装追加・コンパイル/試験/実測/実装の独立レビュー待ち**、2026-12-09。担当: tag-store-1028 (ClaudeCode Opus 5.5 設計、Codex 実装)。
+  利用者決定 (§10.0) に沿った実装と試験を追加。今回の実装担当には cargo の全実行が禁止されており、実行結果はまだ無い (§11.1)。
 - 正本の経緯: [next-release-backlog §1.1028](next-release-backlog.md)。前提の設計: [§1.1022 タグ検索の負荷](ai-tag-search-scaling-1022-plan.md)、
   [§1.946 AI タグ付け](auto-tagging-946-plan.md)、[タグの保存先](tag-storage-and-xmp.md)。
 - 計測の道具: `src/tag_view/bench_1022/bench_1028.rs` (ignored test。アプリは起動しない。§1.1022 の合成 DB を複製して変換する)。
@@ -356,7 +356,8 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
   旧表が空なら表を消すだけ。変換は起動の最初の段で行い、失敗すればその起動を終えるので (§5.3)、変換の前に新しい形式で読み書きされることは無い。
 - 古い版でエクスポートすると、変換済みの項目の AI タグは空で書き出される (古い版の制限として利用者へ案内する、§10)。
 - 退避 (§5.2 の 1) を残せば、古い版へ戻す人はそれを `tags.db` に戻すことで変換前の AI タグを読める (2026-12-09 利用者決定の案 A。
-  手順はマニュアルに書く: mIV を終了 → `tags.db` を退避で置き換える。手のタグ・評価なども更新した時点に戻る。退避は版上げ 3 回分まで残る)。
+  手順はマニュアルに書く: mIV を終了 → `tags.db` を退避で置き換える。手のタグ・外した AI タグなども退避時点に戻る。
+  ★評価は別の `rating.db` なので変わらない。退避は作成時に 3 世代へ刈るが、後の版上げだけでは消えず、不要になったら削除してよい)。
 
 ## 6. 状態の組み合わせを減らす検討 (CLAUDE.md の既定)
 
@@ -402,7 +403,7 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
 - [architecture-overview.md](architecture-overview.md) の `tags_db.rs` / `auto_tags.rs` の行: 表の名前を直す。
 - [auto-tag-folder-978-plan.md](auto-tag-folder-978-plan.md): 削除の対象の展開 (`expand_auto_tag_folder_keys`) が旧 2 表を走査する説明を、新しい 2 表に直す。
 - 公開文書: 機能は変わらない。マニュアル (`tags.html` の「保存と持ち運び」、`settings.html` のデータの一覧の tags.db の行) に、変換前の退避と
-  それを戻す手順 (mIV を終了 → `tags.db` を退避で置き換える。手のタグ・評価なども更新した時点に戻る。不要になったら削除してよい) を書く (§10.0 の 3)。
+  それを戻す手順 (mIV を終了 → `tags.db` を退避で置き換える。手のタグ・外した AI タグなども退避時点に戻る。★評価は別保存で変わらない。不要になったら削除してよい) を書く (§10.0 の 3)。
 - 更新履歴 (公開作業のときに統括が書く。下書き): 「AI のタグの保存形式を作り替え、タグの多いライブラリで tags.db を大幅に小さくし、タグビューの準備と
   AI タグ付けの保存を速くしました。AI のタグを多く使っている場合、更新後の初回の起動に時間がかかります。更新前の tags.db は
   `tags.db.preupgrade-v<前の版>` として残ります。以前の版に戻すと AI のタグが空に見えます。戻す場合はマニュアルの手順で退避を戻してください。」
@@ -540,3 +541,100 @@ ALTER TABLE auto_tag_items ADD COLUMN terms BLOB NOT NULL DEFAULT x'';
     一時 DB の領域 (未計測の見積もり、TEMP フォルダ) を分けた。復旧の仕組みは足さない。
   - P3 §10 の 8 が f64 の世代バックアップの時間を断定していた → f32 の実測 0.59 s と f64 の見積もりに分けた。
 - 2026-12-09: 独立レビュー 7 回目 (基準 `06c03db88`): 指摘なし、**ACCEPT** (設計と計測の記載)。実装時の一覧の実経路の計測と、§10 の利用者の判断は引き続き要る。
+
+### 11.1 実装 (Codex、2026-12-09、基準 `78c1225bc`)
+
+**実装の要点**
+
+- `auto_tag_store.rs` に schema の語彙/列追加、u32 LE + f64 LE の符号化・復号、語彙の読取を集約。
+  保存・取り込みは点数降順/英語名昇順、同じ英語名の重複を拒否する。語彙は削除しない。
+  通常の `TagsDb::init_schema` は旧表を作らない。
+- `auto_tags::visit_filtered` を全件・指定キー・索引で共有し、可視判定は既存 `accept_visible_tag` だけを通す。
+  指定キーは補正後の実効しきい値の最小/採用済みの区分ごとの数で打ち切る。非有限の点数はしきい値で打ち切らない。
+  打ち切った末尾も番号の存在だけは主キーでまとめて検査し、列の長さ異常/未知番号を全読取エラーとして残す。
+  全件は同じ transaction で語彙/外した語を読み、索引から `IndexedAutoItem::words` を除いた。
+- 共通読取の内部結果は item_key 順の `BTreeMap`。同英語名・別区分を集計するときの「最初に見た区分」を
+  索引と同じ item_key 順に揃える (旧内部 `HashMap::into_values` の順に依存させない)。公開の bulk API は従来どおり `HashMap`。
+- 保存は同じ transaction で語彙を引く/足す/符号化し、作成記録と列を 1 行 REPLACE。
+  外す/手のタグへのコピーは現在の列の英語名で存在を確かめる。「戻す」は列や作成記録を読まず、外した記録を条件なしで消す。
+  削除/フォルダ対象の展開は作成記録と外した語の 2 表。手のタグと世代の分担は維持。
+- 改名の対 2 表 special と旧表記述子を除去。DestinationWins/本の SourceWins/コピー/掃除/内容同一性の復元は
+  `auto_tag_items` の全列を扱う既存の汎用処理で列も一緒に移動する。STORES は 37 → 36、復元対象は 34 → 33。
+- `PortableAutoTags` の形は維持。書き出しは英語名順・保存した f64、取り込みは取り込み先の語彙番号で列を作る。
+  作成記録の無い語の破棄を比較前の正規化にも当て、同じ取り込みの 2 回目が変更なしになる。
+- 起動は Settings 直後、CollectionActor/SharedReaders/Remote/MCP/App より前の `Stage::AutoTagUpgrade`。
+  `SettingsLoadMeta.previous_last_seen_version` は基準コードに既にあるため再利用し、`safe_version_label` を crate 内公開にした。
+  専用 thread が判定/退避/変換/整理を所有し、起動 thread は 1 秒後に取消なしの Win32 窓を作りメッセージを回す。
+  起動失敗は既存 `exit_startup_with_notice` へ渡す。
+- 旧表の有無だけで判定。空の旧表は DROP だけ。非空なら checkpoint 完了/WAL 空を確認・接続を閉じて退避を複写。
+  同名はログして保存済みの退避を維持し、新規作成時だけ既存の 3 世代刈り込みを呼ぶ。
+  1 immediate transaction で既存番号を引き継ぎ、旧行のある項目だけ列を更新し、孤立/未知区分を数えて破棄、旧表 DROP/COMMIT。
+  COMMIT 後は checkpoint/VACUUM/checkpoint の失敗をログだけにし、世代バックアップも書込 epoch も進めない。
+- 旧形式を作る DDL/保存 helper は `auto_tag_upgrade::legacy` (test のみ) に集約。
+  既存の直接 INSERT 試験は新 `auto_tag_store::test_insert_tag/test_set_tags` へ移した。
+  旧形式の孤立語は新形式では作れないため、通常経路の fixture は作成記録に列を持たせ、孤立語破棄は変換試験で検査する。
+  ignored の旧計測/試作は残し、旧 API の SQL を凍結した test adapter と製品変換済みの別コピーで比較する。
+
+**変更したファイル** (すべて未コミット)
+
+- 新規: `src/auto_tag_store.rs`、`src/auto_tag_upgrade.rs`、`src/auto_tag_upgrade_window.rs`、`src/auto_tags/store_1028_tests.rs`。
+- 本番経路: `src/auto_tags.rs`、`src/tags_db.rs`、`src/ai/auto_tag_job_worker.rs`、`src/rename_key_migration.rs`、
+  `src/metadata_transfer/auto_tag_transfer.rs`、`src/lib.rs`、`src/settings.rs`、`crates/startup-diagnostics/src/lib.rs`。
+- 既存試験の移行/追加: `src/content_identity/restore.rs`、`src/metadata_cleanup.rs`、`src/metadata_transfer.rs`、
+  `src/metadata_transfer/auto_tag_transfer/tests.rs`、`src/agent_ipc/auto_tag_tests.rs`、`src/remote_ipc/collections.rs`、
+  `src/app/auto_tag_display.rs`、`src/auto_tag_display_cache.rs`、`src/auto_tag_listing.rs`、`src/auto_tag_panel.rs`、
+  `src/auto_tag_suggestions.rs`、`src/tag_ops.rs`、`src/tag_write_worker.rs`、`src/tag_view.rs`、`src/tag_view/search_service.rs`。
+- 計測: `src/tag_view/bench_1022.rs`、`src/tag_view/bench_1022/bench_1028.rs`。
+- 文書: 本書、§8 の 7 文書 (`ai-tag-search-scaling-1022-plan.md`、`async-architecture.md`、`ui-responsiveness.md`、
+  `tag-storage-and-xmp.md`、`auto-tagging-946-plan.md`、`architecture-overview.md`、`auto-tag-folder-978-plan.md`)、
+  `htdocs/mimageviewer/manual/tags.html#ai-tags-data`、`htdocs/mimageviewer/manual/settings.html`。
+  マニュアルは退避の用途/終了・現在の DB と WAL/SHM の保管・退避コピーによる復元/削除してよいことを説明。
+  製品ページ/プライバシーの保存先・通信の記述は現行のまま正しく、変更しなかった。CHANGELOG は触っていない。
+
+**追加/更新した受入試験と実行 filter** (全件未実行)
+
+共通の実行形は `cargo nextest run -p mimageviewer --lib -E '<filter>'`。設計担当の実行枠で実施する。
+
+| 対象 | filter | 追加/名前を更新した試験 |
+| --- | --- | --- |
+| 符号化 | `test(/tag_store_1028_codec/)` | `tag_store_1028_codec_preserves_f64_and_score_name_order`、`tag_store_1028_codec_rejects_broken_lengths_ids_and_duplicate_names` |
+| 全消費者の旧形式同値/打ち切り/破損 | `test(/auto_tags::store_1028_tests::/)` | `tag_store_1028_migration_matches_legacy_visibility_for_every_consumer`、`tag_store_1028_cutoff_matches_full_scan_randomized_policy_matrix`、`tag_store_1028_corruption_propagates_through_all_read_consumers` |
+| 空の処理済み記録/打ち切り末尾の未知番号 | `test(/tag_store_1028_empty_record/)` | `tag_store_1028_empty_record_and_unknown_id_errors_survive_cutoff` (旧 unknown-category 試験を新形式のエラーへ移行) |
+| 外す/戻す/コピー/消す/展開/schema/backup | `test(/tags_db::tests::auto_tag_|tag_store_1028_restore/)` | `tag_store_1028_restore_is_unconditional_and_copy_checks_current_raw_terms`、`auto_tag_range_failure_rolls_back_result_and_hidden_tables` (改名)。他の既存 auto_tag 試験も新形式へ移行 |
+| 転送 | `test(/auto_tag_transfer/)` | `auto_tag_transfer_preserves_f64_and_remaps_database_local_terms`、`auto_tag_transfer_orphan_terms_are_normalized_before_change_detection`、`auto_tag_transfer_partial_schema_does_not_replace_previous_bundle`。既存 raw roundtrip/rollback 等も維持 |
+| 改名/コピー/本/掃除/同一性復元 | `test(/rename_key_migration::tests::auto_tag_|auto_tag_cleanup_removes|auto_tag_content_restore|batch_restore_database_opens/)` | `auto_tag_cleanup_removes_result_rows_with_terms_and_keeps_dictionary`、`auto_tag_content_restore_copies_terms_and_keeps_dictionary_ids`。既存 DestinationWins/SourceWins/copy も列込みへ更新 |
+| 保存・一覧・パネル・補完・MCP/Remote 等 | `test(/auto_tag_|tag_search_1022|export_reads_only_metadata_for_enumerated_items/)` | 旧直接 INSERT fixture を更新。関連既存試験もこの filter に含む |
+
+起動変換は `test(/auto_tag_upgrade/)` で次の 12 本:
+
+- `auto_tag_upgrade_missing_db_and_missing_table_are_noops`
+- `auto_tag_upgrade_empty_table_only_drops_legacy_schema`
+- `auto_tag_upgrade_preserves_f64_order_metadata_hidden_and_empty_records`
+- `auto_tag_upgrade_discards_orphans_and_unknown_categories_without_deleting_items`
+- `auto_tag_upgrade_backup_is_standalone_and_existing_snapshot_is_never_overwritten`
+- `auto_tag_upgrade_old_version_roundtrip_preserves_ids_siblings_and_all_column_copies`
+- `auto_tag_upgrade_backup_failure_removes_partial_copy_and_preserves_original`
+- `auto_tag_upgrade_conversion_failures_roll_back_schema_rows_and_file_size`
+- `auto_tag_upgrade_postcommit_maintenance_failure_does_not_fail_startup`
+- `auto_tag_upgrade_stage_propagates_failure_for_startup_notice_and_exit`
+- `auto_tag_upgrade_prunes_only_its_preupgrade_snapshots_after_new_backup`
+- `auto_tag_upgrade_does_not_publish_write_epochs_or_rotate_session_backups`
+
+一覧の実経路の追加 ignored 計測は `tag_view::bench_1022::bench_1028::tag_store_1028_bulk_read`。
+`MIV_1028_SRC=<旧形式の合成 tags.db>`、任意の `MIV_1028_OUT` / `MIV_1028_BULK_ITEMS` (既定 10000) を指定し、
+`cargo nextest run -p mimageviewer --lib --cargo-profile dev-runtime --run-ignored only --no-capture -E 'test(=tag_view::bench_1022::bench_1028::tag_store_1028_bulk_read)'`。
+元の合成 DB は変更せず、一時コピーを製品変換し、同じキー/設定・400 件単位で旧/新の summary 一致を確認してから 3 回ずつ交互に測る。
+
+**仕様の前提の食い違い・未検証/限界**
+
+- 本書の決定記録に「tags.db を退避へ戻すと評価も戻る」とあるが、現行コードの ★評価は別の `rating.db`。
+  実装を変更せず、マニュアルと現行説明を「手のタグ・外した AI タグなど tags.db 内は戻る、★評価は変わらない」と訂正した。
+- 同名の退避を維持する指定と最終名への `std::fs::copy` に従った。通常の copy エラーは半端な先を消す。
+  複写中にプロセス自体を強制終了した場合は cleanup を実行できず、未完了の同名退避が残り次回は既存扱いで飛ばす限界がある。
+  元の DB は変換前だが、その場合の退避の有効性まで保証していない。今回、自動復旧や一時ファイル公開方式への設計変更は入れていない。
+- cargo (build/test/check/fmt/clippy すべて)・製品 exe 起動・実プロファイルへのアクセス・commit/push は指示に従い一切実施していない。
+  `rustfmt` を変更ファイルへ直接実行した構文解析/整形、`git diff --check`、UI glyph の Python 検査 (0 件) のみ。
+  これはコンパイル成功や試験合格の証拠ではない。検証ビルドも作っていない。
+- 一覧 400 件の実経路/変換/索引の実測、全自動検証、Win32 窓の表示確認は残る。
+  一覧実測が旧形式より遅い場合の語彙一括読取への切替 (§1.6) は、実測前に選ばず設計担当へ引き継ぐ。
+- 実装の独立レビューは受けていない。設計の過去 ACCEPT を実装の検収と混同しない。

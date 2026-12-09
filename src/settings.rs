@@ -9529,7 +9529,7 @@ fn preupgrade_path(main: &Path, prev_version: &str) -> PathBuf {
 
 /// バージョン文字列をファイル名に埋めても安全な形にする。
 /// `[A-Za-z0-9._-]` 以外は `_` に置換、空文字は "unknown"。
-fn safe_version_label(v: &str) -> String {
+pub(crate) fn safe_version_label(v: &str) -> String {
     let cleaned: String = v
         .chars()
         .map(|c| {

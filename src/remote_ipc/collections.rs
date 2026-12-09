@@ -3178,9 +3178,8 @@ mod tests {
                 [&key],
             )
             .unwrap();
-        db.connection().execute(
-            "INSERT INTO auto_item_tags (item_key,tag,category,score) VALUES (?1,'blue_sky','general',0.9)", [&key],
-        ).unwrap();
+        crate::auto_tag_store::test_insert_tag(db.connection(), &key, "blue_sky", "general", 0.9)
+            .unwrap();
         let dictionary = crate::tag_dictionary::TagDictionary::from_json(
             r#"{"format":1,"vocab":"test@1","entries":{"blue_sky":{"cat":"general","ja":"青空"}}}"#
                 .as_bytes(),

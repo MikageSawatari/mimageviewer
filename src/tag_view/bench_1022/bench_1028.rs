@@ -1,6 +1,7 @@
 //! §1.1028: AI タグの新しい保存形式 (1 ファイル 1 行の「語の番号 + 点数」の列) の試作と計測 (ignored test)。
 //!
-//! アプリは起動しない。製品コードは変えず、変換・読み取り・保存をこのファイルの中だけで試作する。
+//! アプリは起動しない。試作の変換・読み取り・保存はこのファイル内に残し、
+//! 製品 API との比較には旧 DB を別に複製・製品変換した一時 DB を使う。
 //! 旧形式の合成 DB は §1.1022 の `tag_search_1022_generate` で作ったものを**複製して**使う (元は書き換えない)。
 //!
 //! 変換 (旧形式の複製 → 旧形式の保存 → 変換 → checkpoint → VACUUM → 新形式の保存):
@@ -162,13 +163,25 @@ fn record_size(report: &mut Report, label: &str, conn: &Connection, path: &Path)
     report.record(value);
 }
 
-/// Same pragmas as `TagsDb::apply_pragmas`, without `init_schema` (which would recreate
-/// the dropped legacy table in this prototype).
+/// Same pragmas as `TagsDb::apply_pragmas`, without current schema initialization.
+/// Prototype files can contain f32/u8 blobs rather than the product f64 codec.
 fn open_plain(path: &Path) -> Connection {
     let conn = Connection::open(path).unwrap();
     let _: String = conn
         .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
         .unwrap();
+    conn.execute_batch(
+        "PRAGMA synchronous = NORMAL;
+         PRAGMA wal_autocheckpoint = 1000;
+         PRAGMA busy_timeout = 5000;",
+    )
+    .unwrap();
+    conn
+}
+
+fn open_legacy_readonly(path: &Path) -> Connection {
+    let conn =
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     conn.execute_batch(
         "PRAGMA synchronous = NORMAL;
          PRAGMA wal_autocheckpoint = 1000;
@@ -1083,10 +1096,13 @@ fn tag_store_1028_index() {
     let mut report = new_report(format!("index-{}", format.name()));
     let dictionary = Arc::new(TagDictionary::bundled(0));
     let default_policy = Policy::uniform(0.35, [20, 3, 2]);
+    let production_dir = report.phase("production_fixture", "copy + product migration", || {
+        super::production_copy(&legacy_path)
+    });
+    let production_conn = open_plain(&production_dir.path().join("tags.db"));
     let new_conn = open_plain(&new_path);
-    // Reads only. A plain connection (not read-only flags) so a WAL database without
-    // a -wal file opens; nothing is written to the source.
-    let legacy_conn = open_plain(&legacy_path);
+    // The original fixture is read-only; current APIs use the migrated copy.
+    let legacy_conn = open_legacy_readonly(&legacy_path);
 
     // 1. 新形式から索引を組み立てる (2 回)。保持メモリは作業セットの差。
     for round in 1..=2 {
@@ -1125,14 +1141,18 @@ fn tag_store_1028_index() {
         report.record(value);
     }
 
-    // 2. 比較用に、同じプロセスで今の索引 (旧形式) も組み立てる。
+    // 2. Build the current product index on a separately migrated copy.
     let context = super::bench_context();
-    report.phase("legacy_index_build", "VisibleAutoTagIndex::build", || {
-        crate::auto_tags::VisibleAutoTagIndex::build(&legacy_conn, &context, || false)
-            .unwrap()
-            .popular_tag_counts(3)
-            .len()
-    });
+    report.phase(
+        "production_index_build",
+        "VisibleAutoTagIndex::build (f64)",
+        || {
+            crate::auto_tags::VisibleAutoTagIndex::build(&production_conn, &context, || false)
+                .unwrap()
+                .popular_tag_counts(3)
+                .len()
+        },
+    );
 
     // 3. 1 件の読み取り (情報パネル相当) を 1,000 件。
     let terms = load_terms(&new_conn, &dictionary);
@@ -1180,7 +1200,7 @@ fn tag_store_1028_index() {
         sample
             .iter()
             .map(|key| {
-                crate::auto_tags::read_item(&legacy_conn, key, &context)
+                legacy_read::read_item(&legacy_conn, key, &context)
                     .unwrap()
                     .map_or(0, |item| item.tags.len())
             })
@@ -1188,7 +1208,7 @@ fn tag_store_1028_index() {
     });
 
     // 4. 表示の同値。比べ方は 3 通り:
-    //    production: 今の read_items_bulk (旧形式) と、このファイルの判定 (旧形式の生の値) — 判定の写しの検査。
+    //    production: frozen legacy reader vs the legacy-row visibility mirror; also assert current API equality.
     //    current:    旧形式の生の値 (合成 DB は f64) と、新形式の値。
     //    tagger:     本物の AI タグ付けの値 (f32 を f64 に広げたもの) を模して、旧形式の値を f32 に丸めたものと、新形式の値。
     let hidden = load_hidden(&new_conn, &terms);
@@ -1211,8 +1231,13 @@ fn tag_store_1028_index() {
     report.record(value);
 
     let check_keys: Vec<String> = legacy_rows.keys.iter().step_by(50).cloned().collect();
-    let production =
-        crate::auto_tags::read_items_bulk(&legacy_conn, &check_keys, &context).unwrap();
+    let production = legacy_read::read_items_bulk(&legacy_conn, &check_keys, &context).unwrap();
+    let current_production =
+        crate::auto_tags::read_items_bulk(&production_conn, &check_keys, &context).unwrap();
+    assert_eq!(
+        production, current_production,
+        "product migration must preserve legacy summaries"
+    );
     let identity = |score: f64| score;
     let mirrored = visible_lists(
         &legacy_rows,
@@ -1599,7 +1624,7 @@ fn tag_store_1028_index_norm() {
     let dictionary = Arc::new(TagDictionary::bundled(0));
     let default_policy = Policy::uniform(0.35, [20, 3, 2]);
     let new_conn = open_plain(&new_path);
-    let legacy_conn = open_plain(&legacy_path);
+    let legacy_conn = open_legacy_readonly(&legacy_path);
 
     for round in 1..=2 {
         let before = working_set_bytes();
@@ -1690,5 +1715,329 @@ fn tag_store_1028_index_norm() {
             "vs_current": diff(&current, &candidate, &terms),
         });
         report.record(value);
+    }
+}
+
+/// The listing's real 400-key read route, not the prototype's read-one loop.
+/// Both readers see the same keys/settings and build full AutoItemSummary values.
+/// Setup/upgrade and the equality check are outside the timed warm rounds.
+#[test]
+#[ignore = "1028 bulk performance: MIV_1028_SRC synthetic legacy tags.db only"]
+fn tag_store_1028_bulk_read() {
+    let source = env_path("MIV_1028_SRC");
+    let mut report = new_report("bulk-production-f64-vs-legacy".to_owned());
+    let production = report.phase("production_fixture", "copy + product migration", || {
+        super::production_copy(&source)
+    });
+    let legacy_conn = open_legacy_readonly(&source);
+    let production_conn = open_plain(&production.path().join("tags.db"));
+    let context = super::bench_context();
+    let all_keys: Vec<String> = legacy_conn
+        .prepare("SELECT item_key FROM auto_tag_items ORDER BY item_key")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let count = env_usize("MIV_1028_BULK_ITEMS", 10_000).max(1);
+    let stride = (all_keys.len() / count).max(1);
+    let keys: Vec<String> = all_keys
+        .iter()
+        .step_by(stride)
+        .take(count)
+        .cloned()
+        .collect();
+    assert!(!keys.is_empty(), "the synthetic fixture must have items");
+    let mut visible = 0usize;
+    for batch in keys.chunks(400) {
+        let before = legacy_read::read_items_bulk(&legacy_conn, batch, &context).unwrap();
+        let after = crate::auto_tags::read_items_bulk(&production_conn, batch, &context).unwrap();
+        assert_eq!(
+            before, after,
+            "full summary equality for each listing batch"
+        );
+        visible += after.values().map(|item| item.tags.len()).sum::<usize>();
+    }
+    report.record(serde_json::json!({
+        "db": report.db,
+        "phase": "bulk_equivalence",
+        "items": keys.len(),
+        "visible_tags": visible,
+        "batch_size": 400,
+        "legacy_reader": "frozen v5.16 SQL/materialization/snapshot; perf-only span omitted",
+        "new_reader": "production auto_tags::read_items_bulk after production migration",
+        "source_unchanged": true,
+    }));
+    // Alternate ordering after the equality pass has warmed both DBs. These are
+    // warm repeated-read timings, not cold disk I/O or application UI latency.
+    for round in 0..3 {
+        for use_legacy in if round % 2 == 0 {
+            [true, false]
+        } else {
+            [false, true]
+        } {
+            let phase = if use_legacy {
+                "legacy_read_items_bulk_400"
+            } else {
+                "production_read_items_bulk_400"
+            };
+            let tags = report.phase(phase, &format!("warm round{}", round + 1), || {
+                keys.chunks(400)
+                    .map(|batch| {
+                        let items = if use_legacy {
+                            legacy_read::read_items_bulk(&legacy_conn, batch, &context)
+                        } else {
+                            crate::auto_tags::read_items_bulk(&production_conn, batch, &context)
+                        }
+                        .unwrap();
+                        items.values().map(|item| item.tags.len()).sum::<usize>()
+                    })
+                    .sum::<usize>()
+            });
+            assert_eq!(tags, visible);
+        }
+    }
+}
+
+// Frozen pre-1028 reader from 78c1225bc (v5.16). Keep the SQL, row materialization,
+// chunk size and transaction boundary for old/new performance comparisons.
+// Only private policy helpers are expressed through public fields, and the
+// perf-only ReadSpan is omitted. This module never runs in the application.
+mod legacy_read {
+    use super::*;
+    use crate::auto_tags::{
+        AutoItem, AutoItemSummary, AutoTag, AutoTagHidden, AutoTagRatings, AutoTagReadContext,
+        AutoTagRecord, read_snapshot,
+    };
+
+    fn threshold(context: &AutoTagReadContext, category: AutoTagCategory) -> f64 {
+        let thresholds = context.policy.thresholds;
+        let value = match category {
+            AutoTagCategory::General => thresholds.general,
+            AutoTagCategory::Character => thresholds.character,
+            AutoTagCategory::Copyright => thresholds.copyright,
+        };
+        if value.is_finite() {
+            value.clamp(AUTO_TAG_SCORE_FLOOR, 0.95)
+        } else {
+            0.35
+        }
+    }
+
+    fn cap(context: &AutoTagReadContext, category: AutoTagCategory) -> usize {
+        let caps = context.policy.caps;
+        match category {
+            AutoTagCategory::General => caps.general,
+            AutoTagCategory::Character => caps.character,
+            AutoTagCategory::Copyright => caps.copyright,
+        }
+    }
+
+    pub fn read_item(
+        conn: &Connection,
+        item_key: &str,
+        context: &AutoTagReadContext,
+    ) -> rusqlite::Result<Option<AutoItem>> {
+        if context.policy.ai_visible == Some(false) {
+            return Ok(None);
+        }
+        read_snapshot(conn, |conn| {
+            let keys = [item_key.to_owned()];
+            let mut items = read_filtered(conn, Some(&keys), context)?;
+            let Some(mut item) = items.remove(item_key) else {
+                return Ok(None);
+            };
+            let mut statement = conn.prepare(
+                "SELECT tag, hidden_at FROM auto_tag_hidden WHERE item_key = ?1 ORDER BY tag",
+            )?;
+            item.hidden_tags = statement
+                .query_map([item_key], |row| {
+                    Ok(AutoTagHidden {
+                        tag: row.get(0)?,
+                        hidden_at: row.get(1)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(Some(item))
+        })
+    }
+
+    /// Worker-only. Reads only requested keys, using bounded parameter batches in
+    /// one SQLite read snapshot; duplicate input keys do not duplicate items.
+    pub fn read_items_bulk(
+        conn: &Connection,
+        keys: &[String],
+        context: &AutoTagReadContext,
+    ) -> rusqlite::Result<HashMap<String, AutoItemSummary>> {
+        if context.policy.ai_visible == Some(false) || keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+        read_snapshot(conn, |conn| {
+            let mut result = HashMap::new();
+            for keys in keys.chunks(400) {
+                result.extend(read_filtered(conn, Some(keys), context)?.into_iter().map(
+                    |(key, item)| {
+                        (
+                            key,
+                            AutoItemSummary {
+                                ratings: item.ratings,
+                                tags: item.tags,
+                            },
+                        )
+                    },
+                ));
+            }
+            Ok(result)
+        })
+    }
+
+    // Unknown categories must survive the score pushdown so their existing read
+    // error is preserved, even when hidden or below every display threshold.
+    const FILTERED_TAG_JOINS: &str = "LEFT JOIN auto_item_tags t ON t.item_key = i.item_key
+       AND (t.score >= ?1 OR t.category NOT IN ('general','character','copyright'))
+     LEFT JOIN auto_tag_hidden h ON h.item_key = t.item_key AND h.tag = t.tag";
+
+    fn minimum_threshold(context: &AutoTagReadContext) -> f64 {
+        [
+            AutoTagCategory::General,
+            AutoTagCategory::Character,
+            AutoTagCategory::Copyright,
+        ]
+        .into_iter()
+        .map(|category| threshold(context, category))
+        .fold(f64::INFINITY, f64::min)
+    }
+
+    fn parse_category(category: &str, column: usize) -> rusqlite::Result<AutoTagCategory> {
+        AutoTagCategory::parse(category).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                column,
+                rusqlite::types::Type::Text,
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("unknown automatic tag category: {category}"),
+                )),
+            )
+        })
+    }
+
+    /// The single visibility/cap boundary shared by full records and the compact
+    /// index. Rows arrive in descending score, then ascending English-tag order.
+    fn accept_visible_tag(
+        tag: &str,
+        category: AutoTagCategory,
+        score: f64,
+        hidden: Option<i64>,
+        score_floor: f64,
+        context: &AutoTagReadContext,
+        used: &mut [usize; 3],
+    ) -> bool {
+        let floor = score_floor.max(AUTO_TAG_SCORE_FLOOR);
+        if hidden.is_some()
+            || context.dictionary.is_hidden_by_user(tag)
+            || !score.is_finite()
+            || score < threshold(context, category).max(floor)
+            || used[category.index()] >= cap(context, category)
+        {
+            return false;
+        }
+        used[category.index()] += 1;
+        true
+    }
+
+    /// Query matching and LIMIT follow visibility/caps, never changing cap membership.
+    /// Persisted categories remain valid independently of the dictionary.
+    fn read_filtered(
+        conn: &Connection,
+        keys: Option<&[String]>,
+        context: &AutoTagReadContext,
+    ) -> rusqlite::Result<HashMap<String, AutoItem>> {
+        let mut sql = format!(
+            "SELECT i.item_key, i.run_id, i.model_id, i.vocab_version, i.score_floor,
+                i.mtime, i.size, i.cover_ref, i.rotation, i.created_at,
+                i.rating_general, i.rating_sensitive, i.rating_questionable, i.rating_explicit,
+                t.tag, t.category, t.score, h.hidden_at
+         FROM auto_tag_items i {FILTERED_TAG_JOINS}",
+        );
+        if let Some(keys) = keys {
+            if keys.is_empty() {
+                return Ok(HashMap::new());
+            }
+            sql.push_str(" WHERE i.item_key IN (");
+            sql.push_str(&vec!["?"; keys.len()].join(","));
+            sql.push(')');
+        }
+        // Score ties have a deterministic English-tag tiebreaker, shared by every
+        // read route so cap membership cannot depend on query or row iteration order.
+        sql.push_str(" ORDER BY i.item_key, t.score DESC, t.tag ASC");
+        let mut statement = conn.prepare(&sql)?;
+        let parameters = std::iter::once(rusqlite::types::Value::Real(minimum_threshold(context)))
+            .chain(
+                keys.unwrap_or(&[])
+                    .iter()
+                    .cloned()
+                    .map(rusqlite::types::Value::Text),
+            );
+        let mut rows = statement.query(params_from_iter(parameters))?;
+        let mut items: HashMap<String, AutoItem> = HashMap::new();
+        let mut current_key = String::new();
+        let mut used = [0usize; 3];
+        while let Some(row) = rows.next()? {
+            let item_key: String = row.get(0)?;
+            if item_key != current_key {
+                current_key.clone_from(&item_key);
+                used = [0; 3];
+            }
+            if !items.contains_key(&item_key) {
+                items.insert(
+                    item_key.clone(),
+                    AutoItem {
+                        item_key: item_key.clone(),
+                        record: AutoTagRecord {
+                            run_id: row.get(1)?,
+                            model_id: row.get(2)?,
+                            vocab_version: row.get(3)?,
+                            score_floor: row.get(4)?,
+                            mtime: row.get(5)?,
+                            size: row.get(6)?,
+                            cover_ref: row.get(7)?,
+                            rotation: row.get(8)?,
+                            created_at: row.get(9)?,
+                        },
+                        ratings: AutoTagRatings {
+                            general: row.get(10)?,
+                            sensitive: row.get(11)?,
+                            questionable: row.get(12)?,
+                            explicit: row.get(13)?,
+                        },
+                        tags: Vec::new(),
+                        hidden_tags: Vec::new(),
+                    },
+                );
+            }
+            let item = items.get_mut(&item_key).expect("inserted above");
+            let Some(tag) = row.get::<_, Option<String>>(14)? else {
+                continue;
+            };
+            let category = parse_category(&row.get::<_, String>(15)?, 15)?;
+            let score = row.get(16)?;
+            if !accept_visible_tag(
+                &tag,
+                category,
+                score,
+                row.get(17)?,
+                item.record.score_floor,
+                context,
+                &mut used,
+            ) {
+                continue;
+            }
+            item.tags.push(AutoTag {
+                tag,
+                category,
+                score,
+            });
+        }
+        Ok(items)
     }
 }

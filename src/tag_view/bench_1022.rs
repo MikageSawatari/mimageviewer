@@ -1,6 +1,6 @@
 //! §1.1022: 大量の AI タグでのタグ検索を、アプリを起動せずに測る道具 (ignored test)。
 //!
-//! 生成 (スキーマは `TagsDb::open_at` の本物の初期化、行は AI タグ付けの保存と同じ SQL):
+//! Generation preserves the historical row schema via auto_tag_upgrade::legacy::init_schema.
 //!   MIV_1022_DIR=<dir> MIV_1022_ITEMS=100000 MIV_1022_TAGS=90 MIV_1022_KEYLEN=100 MIV_1022_FILES=1
 //!   cargo nextest run -p mimageviewer --lib --cargo-profile dev-runtime --run-ignored only
 //!     --no-capture -E 'test(=tag_view::bench_1022::tag_search_1022_generate)'
@@ -76,6 +76,32 @@ fn env_flag(name: &str) -> bool {
 
 fn bench_dir() -> PathBuf {
     PathBuf::from(std::env::var("MIV_1022_DIR").expect("MIV_1022_DIR を指定する"))
+}
+
+/// Make the current API's input without changing the historical source DB.
+/// The caller retains the TempDir until all benchmark readers/workers stop.
+fn production_copy(source: &Path) -> tempfile::TempDir {
+    let mut wal_name = source.as_os_str().to_os_string();
+    wal_name.push("-wal");
+    let wal = PathBuf::from(wal_name);
+    let wal_size = match std::fs::metadata(&wal) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => panic!("cannot inspect the synthetic source WAL: {error}"),
+    };
+    assert_eq!(
+        wal_size, 0,
+        "checkpoint the synthetic source before copying it"
+    );
+    let destination = tempfile::tempdir().unwrap();
+    std::fs::copy(source, destination.path().join("tags.db")).unwrap();
+    crate::auto_tag_upgrade::upgrade(
+        destination.path(),
+        None,
+        &crate::auto_tag_upgrade::Progress::default(),
+    )
+    .unwrap();
+    destination
 }
 
 struct Rng(u64);
@@ -170,10 +196,23 @@ fn tag_search_1022_generate() {
     let db_path = dir.join("tags.db");
     assert!(!db_path.exists(), "既存の {db_path:?} は上書きしない");
     let started = Instant::now();
-    let mut db = crate::tags_db::TagsDb::open_at(&db_path).unwrap();
-    db.connection()
-        .execute_batch("PRAGMA synchronous = OFF; PRAGMA cache_size = -524288;")
-        .unwrap();
+    let mut conn = rusqlite::Connection::open(&db_path).unwrap();
+    crate::auto_tag_upgrade::legacy::init_schema(&conn).unwrap();
+    // Frozen manual-layer schema used by the 2026-12-08 fixture. Do not use
+    // current TagsDb initialization, which creates the new terms column.
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF; PRAGMA cache_size = -524288;
+         CREATE TABLE item_tags (
+            item_key TEXT NOT NULL, tag TEXT NOT NULL, tag_key TEXT NOT NULL,
+            applied_at INTEGER NOT NULL, PRIMARY KEY(item_key, tag_key));
+         CREATE INDEX idx_item_tags_tagkey ON item_tags(tag_key);
+         CREATE TABLE tag_item_state (
+            item_key TEXT PRIMARY KEY, decided_at INTEGER NOT NULL, source TEXT NOT NULL);
+         CREATE TABLE tag_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE tag_sidecar_sync (
+            folder_key TEXT PRIMARY KEY, sidecar_mtime INTEGER NOT NULL);",
+    )
+    .unwrap();
     let mut rng = Rng(0x1022);
     let [general, character, copyright] = vocabulary(&mut rng);
     let general_zipf = Zipf::new(general.len(), 1.05);
@@ -184,7 +223,6 @@ fn tag_search_1022_generate() {
     let base_time = 1_764_000_000_i64;
     let mut written_rows = 0usize;
     for chunk_start in (0..items).step_by(2_000) {
-        let conn = db.connection_mut();
         let tx = conn.transaction().unwrap();
         {
             let mut tag_stmt = tx.prepare(SAVE_TAG_SQL).unwrap();
@@ -292,10 +330,9 @@ fn tag_search_1022_generate() {
             );
         }
     }
-    db.connection()
-        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
         .unwrap();
-    drop(db);
+    drop(conn);
     let size = std::fs::metadata(&db_path).unwrap().len();
     println!(
         "[1022] done items={items} rows={written_rows} size_mb={:.1} bytes_per_item={:.0} secs={:.1}",
@@ -482,12 +519,20 @@ fn tag_search_1022_measure() {
     };
     let size = std::fs::metadata(&db_path).unwrap().len();
     let context = report.phase("dictionary_bundled", "", bench_context);
-    let db = report.phase("open_at", "", || {
+    let production = report.phase("production_fixture", "copy + product migration", || {
+        production_copy(&db_path)
+    });
+    let legacy_conn =
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let dir = production.path().to_path_buf();
+    let db_path = dir.join("tags.db");
+    let db = report.phase("open_at", "production clone", || {
         crate::tags_db::TagsDb::open_at(&db_path).unwrap()
     });
     let conn = db.connection();
-    let stat = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
-    let plan: Vec<String> = conn
+    let stat = |sql: &str| -> i64 { legacy_conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+    let plan: Vec<String> = legacy_conn
         .prepare(&format!(
             "EXPLAIN QUERY PLAN {READ_FILTERED_SQL} ORDER BY i.item_key, t.score DESC, t.tag ASC"
         ))
@@ -517,7 +562,7 @@ fn tag_search_1022_measure() {
             let label = format!("round{round}");
             report.phase("tag_summaries", &label, || db.tag_summaries().len());
             report.phase("sql_read_filtered_rows", &label, || {
-                let mut statement = conn
+                let mut statement = legacy_conn
                     .prepare(&format!(
                         "{READ_FILTERED_SQL} ORDER BY i.item_key, t.score DESC, t.tag ASC"
                     ))
@@ -537,7 +582,7 @@ fn tag_search_1022_measure() {
                     "ON t.item_key = i.item_key",
                     "ON t.item_key = i.item_key AND t.score >= 0.35",
                 );
-                let mut statement = conn
+                let mut statement = legacy_conn
                     .prepare(&format!(
                         "{sql} ORDER BY i.item_key, t.score DESC, t.tag ASC"
                     ))
@@ -555,27 +600,29 @@ fn tag_search_1022_measure() {
                 "sql_tag_index_candidates",
                 &format!("{label} long_hair"),
                 || {
-                    conn.query_row(
-                        "SELECT COUNT(DISTINCT item_key) FROM auto_item_tags
+                    legacy_conn
+                        .query_row(
+                            "SELECT COUNT(DISTINCT item_key) FROM auto_item_tags
                  WHERE tag = 'long_hair' AND score >= 0.35",
-                        [],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .unwrap()
+                            [],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .unwrap()
                 },
             );
             report.phase("sql_distinct_tags_skip_scan", &label, || {
-                conn.prepare(
-                    "WITH RECURSIVE t(tag) AS (
+                legacy_conn
+                    .prepare(
+                        "WITH RECURSIVE t(tag) AS (
                    SELECT MIN(tag) FROM auto_item_tags
                    UNION ALL
                    SELECT (SELECT MIN(tag) FROM auto_item_tags WHERE tag > t.tag)
                    FROM t WHERE t.tag IS NOT NULL)
                  SELECT COUNT(tag) FROM t",
-                )
-                .unwrap()
-                .query_row([], |row| row.get::<_, i64>(0))
-                .unwrap()
+                    )
+                    .unwrap()
+                    .query_row([], |row| row.get::<_, i64>(0))
+                    .unwrap()
             });
             let popular = report.phase("popular_tag_counts", &label, || {
                 crate::auto_tags::popular_tag_counts(conn, &context, TAG_VIEW_POPULAR_LIMIT)
@@ -925,6 +972,11 @@ fn tag_search_1022_measure_indexed() {
         out,
         db: dir.display().to_string(),
     };
+    let production = report.phase("production_fixture", "copy + product migration", || {
+        production_copy(&db_path)
+    });
+    let dir = production.path().to_path_buf();
+    let db_path = dir.join("tags.db");
     let context = report.phase("dictionary_bundled", "indexed", bench_context);
     let settings = crate::settings::Settings {
         tag_view_sort: TagViewSort::AppliedAtDesc,

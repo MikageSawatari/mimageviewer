@@ -401,15 +401,18 @@ fn save(
     }
     let key = crate::tags_db::item_key_for_path(&source.item_path);
     let _write = crate::auto_tags::AUTO_TAG_WRITES.begin_for_key(&key);
-    tx.execute("DELETE FROM auto_item_tags WHERE item_key=?1", [&key])?;
-    for tag in &output.tags {
-        if f64::from(tag.score) >= SCORE_FLOOR {
-            tx.execute(
-                "INSERT INTO auto_item_tags(item_key,tag,category,score) VALUES(?1,?2,?3,?4)",
-                params![key, tag.tag, tag.category.as_str(), tag.score],
-            )?;
-        }
-    }
+    let tags = output
+        .tags
+        .iter()
+        .filter(|tag| f64::from(tag.score) >= SCORE_FLOOR)
+        .map(|tag| crate::auto_tag_store::StoredTag {
+            tag: tag.tag.clone(),
+            category: crate::tag_dictionary::AutoTagCategory::parse(tag.category.as_str())
+                .expect("tagger category is a stored category"),
+            score: f64::from(tag.score),
+        })
+        .collect::<Vec<_>>();
+    let terms = crate::auto_tag_store::encode(&tx, "main", &tags)?;
     let created_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -417,8 +420,8 @@ fn save(
     tx.execute(
         "INSERT OR REPLACE INTO auto_tag_items
         (item_key,run_id,model_id,vocab_version,score_floor,mtime,size,cover_ref,rotation,
-         rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at)
-         VALUES(?1,?2,?3,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+         rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at,terms)
+         VALUES(?1,?2,?3,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
         params![
             key,
             run_id,
@@ -432,7 +435,8 @@ fn save(
             output.ratings[1],
             output.ratings[2],
             output.ratings[3],
-            created_at
+            created_at,
+            terms
         ],
     )?;
     if cancel.load(Ordering::Acquire) {
@@ -548,11 +552,16 @@ mod tests {
                 [&key],
             )
             .unwrap();
-        db.connection()
-            .execute(
-                "INSERT INTO auto_item_tags VALUES(?1,'old','general',0.9)",
-                [&key],
-            )
+        // Seed a previous inference; terms cannot exist without its record.
+        save(
+            db.connection_mut(),
+            &source,
+            1,
+            &output(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        crate::auto_tag_store::test_set_tags(db.connection(), &key, &[("old", "general", 0.9)])
             .unwrap();
         assert_eq!(
             save(
@@ -565,14 +574,12 @@ mod tests {
             .unwrap(),
             AutoTagOutcome::Created
         );
-        let tags: Vec<String> = db
-            .connection()
-            .prepare("SELECT tag FROM auto_item_tags ORDER BY tag")
+        let mut tags: Vec<String> = crate::auto_tag_store::test_read_tags(db.connection(), &key)
             .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
+            .into_iter()
+            .map(|tag| tag.tag)
+            .collect();
+        tags.sort();
         assert_eq!(tags, ["hidden_hair", "long_hair"]);
         let read = |table: &str| {
             db.connection()

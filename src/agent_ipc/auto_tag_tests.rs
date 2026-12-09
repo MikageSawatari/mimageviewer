@@ -39,11 +39,7 @@ fn seed(f: &Fixture) -> (std::path::PathBuf, String) {
         ("series", "copyright", 0.8),
         ("hidden", "general", 0.99),
     ] {
-        db.connection()
-            .execute(
-                "INSERT INTO auto_item_tags (item_key,tag,category,score) VALUES (?1,?2,?3,?4)",
-                rusqlite::params![key, tag, category, score],
-            )
+        crate::auto_tag_store::test_insert_tag(db.connection(), &key, tag, category, score)
             .unwrap();
     }
     db.connection()
@@ -166,12 +162,12 @@ fn mcp_auto_tag_list_names_select_one_english_term_with_duplicate_japanese_label
     image::RgbaImage::new(2, 3).save(&sky_path).unwrap();
     let sky_key = crate::tags_db::item_key_for_path(&sky_path);
     let db = crate::tags_db::TagsDb::open().unwrap();
-    db.connection()
-        .execute(
-            "DELETE FROM auto_item_tags WHERE item_key=?1 AND tag<>'blue_sky'",
-            [&blue_key],
-        )
-        .unwrap();
+    crate::auto_tag_store::test_set_tags(
+        db.connection(),
+        &blue_key,
+        &[("blue_sky", "general", 0.9)],
+    )
+    .unwrap();
     db.connection()
         .execute(
             "INSERT INTO auto_tag_items
@@ -181,11 +177,7 @@ fn mcp_auto_tag_list_names_select_one_english_term_with_duplicate_japanese_label
             rusqlite::params![sky_key, blue_key],
         )
         .unwrap();
-    db.connection()
-        .execute(
-            "INSERT INTO auto_item_tags VALUES (?1,'sky','general',0.9)",
-            [&sky_key],
-        )
+    crate::auto_tag_store::test_insert_tag(db.connection(), &sky_key, "sky", "general", 0.9)
         .unwrap();
     drop(db);
 
