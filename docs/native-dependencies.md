@@ -346,6 +346,8 @@ HEVC / AV1 を再生する) のために、FFmpeg の **LGPL shared build** を 
 link.exe では `/DELAYLOAD` の Delay Import Directory が空だったが、現在の rust-lld では動作する。
 `build.rs` は Windows ターゲットで出力 profile ディレクトリ名が `debug` のときだけ、FFmpeg 6 DLL と
 一部のシステム DLL を遅延読み込みにして、テストごとのプロセス固定費を減らす。
+FFmpeg の vendor `.lib` は MinGW 長形式のため `/DELAYLOAD` だけでは通常 import に残る。
+debug では DLL の export から短形式 `.lib` を `OUT_DIR` 内に生成して優先し、生成失敗はビルドエラーにする（vendor 原本は変更しない）。
 製品は通常 import とランチャーの配置を維持し、FFmpeg DLL の欠落時に exe ロード自体が失敗する
 挙動は変えない。debug では最初の呼び出し時に標準検索順で DLL を探すため、テスト用 DLL は
 引き続き `setup-test-dlls.ps1` で `target/debug/` (Cargo / nextest が PATH に加える場所) に置く。

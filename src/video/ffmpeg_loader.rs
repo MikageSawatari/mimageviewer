@@ -63,3 +63,126 @@ pub fn init() -> Result<PathBuf, String> {
     crate::logger::log(format!("ffmpeg DLLs expected at {}", exe_dir.display()));
     Ok(exe_dir)
 }
+
+#[cfg(all(test, miv_debug_delay_load))]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs::File;
+    use std::io::{Read, Seek, SeekFrom};
+
+    fn u16_at(bytes: &[u8], offset: usize) -> u16 {
+        u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+    }
+
+    fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    }
+
+    fn read_at(file: &mut File, offset: u64, bytes: &mut [u8]) {
+        file.seek(SeekFrom::Start(offset))
+            .expect("seek test executable PE");
+        file.read_exact(bytes)
+            .expect("read test executable PE range");
+    }
+
+    // Read only headers, descriptors and bounded DLL names; the executable can exceed 1 GB.
+    fn imported_dlls(file: &mut File, directory_index: usize) -> BTreeSet<String> {
+        let mut dos = [0; 64];
+        read_at(file, 0, &mut dos);
+        assert_eq!(&dos[..2], b"MZ");
+        let pe = u64::from(u32_at(&dos, 0x3c));
+        let mut header = [0; 24];
+        read_at(file, pe, &mut header);
+        assert_eq!(&header[..4], b"PE\0\0");
+        let mut optional = vec![0; u16_at(&header, 20) as usize];
+        read_at(file, pe + 24, &mut optional);
+        assert_eq!(u16_at(&optional, 0), 0x20b, "expected PE32+");
+        assert!(u32_at(&optional, 108) as usize > directory_index);
+        let mut sections = vec![0; u16_at(&header, 6) as usize * 40];
+        read_at(file, pe + 24 + optional.len() as u64, &mut sections);
+        let rva_location = |rva: u32| -> (u64, usize) {
+            let headers_size = u32_at(&optional, 60);
+            if rva < headers_size {
+                return (u64::from(rva), (headers_size - rva) as usize);
+            }
+            for section in sections.chunks_exact(40) {
+                let start = u32_at(section, 12);
+                let raw_size = u32_at(section, 16);
+                if let Some(delta) = rva.checked_sub(start).filter(|delta| *delta < raw_size) {
+                    let offset = u64::from(u32_at(section, 20)) + u64::from(delta);
+                    return (offset, (raw_size - delta) as usize);
+                }
+            }
+            panic!("import RVA {rva:#x} is outside file-backed sections");
+        };
+        let directory = 112 + directory_index * 8;
+        let rva = u32_at(&optional, directory);
+        let size = u32_at(&optional, directory + 4) as usize;
+        if rva == 0 {
+            assert_eq!(size, 0);
+            return BTreeSet::new();
+        }
+        let delayed = directory_index == 13;
+        let stride = if delayed { 32 } else { 20 };
+        let (descriptor_offset, available) = rva_location(rva);
+        assert!(size <= available, "import directory exceeds its section");
+        let mut names = BTreeSet::new();
+        let mut terminated = false;
+        for index in 0..size / stride {
+            let mut buffer = [0; 32];
+            let descriptor = &mut buffer[..stride];
+            read_at(
+                file,
+                descriptor_offset + (index * stride) as u64,
+                descriptor,
+            );
+            if descriptor.iter().all(|&b| b == 0) {
+                terminated = true;
+                break;
+            }
+            if delayed {
+                assert_eq!(
+                    u32_at(descriptor, 0) & 1,
+                    1,
+                    "delay descriptor must use RVAs"
+                );
+            }
+            let name_rva = u32_at(descriptor, if delayed { 4 } else { 12 });
+            let (name_offset, available) = rva_location(name_rva);
+            let mut name_buffer = [0; 256];
+            let name = &mut name_buffer[..available.min(256)];
+            read_at(file, name_offset, name);
+            let end = name
+                .iter()
+                .position(|&b| b == 0)
+                .expect("unterminated DLL name");
+            names.insert(
+                std::str::from_utf8(&name[..end])
+                    .unwrap()
+                    .to_ascii_lowercase(),
+            );
+        }
+        assert!(terminated, "missing import descriptor terminator");
+        names
+    }
+
+    #[test]
+    fn debug_delay_load_contains_ffmpeg_and_opengl_without_normal_imports() {
+        let exe = std::env::current_exe().expect("test executable path");
+        let mut file = File::open(&exe).expect("open test executable PE");
+        let normal = imported_dlls(&mut file, 1);
+        let delayed = imported_dlls(&mut file, 13);
+        for dll in super::REQUIRED_DLLS.iter().copied().chain(["opengl32.dll"]) {
+            assert!(
+                delayed.contains(dll),
+                "{dll} is not delay-loaded in {}",
+                exe.display()
+            );
+            assert!(
+                !normal.contains(dll),
+                "{dll} is still normally imported in {}",
+                exe.display()
+            );
+        }
+    }
+}

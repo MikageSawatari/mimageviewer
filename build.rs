@@ -3,12 +3,15 @@
 mod app_icon_palette;
 #[path = "crates/launcher/src/build_output_paths.rs"]
 mod build_output_paths;
+#[path = "build/ffmpeg_delay_imports.rs"]
+mod ffmpeg_delay_imports;
 #[path = "config/miv-sound.rs"]
 mod miv_sound_config;
 #[path = "build/still_image_shaders.rs"]
 mod still_image_shaders;
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(miv_debug_delay_load)");
     println!("cargo:rerun-if-changed=src/app_icon_palette.rs");
     println!("cargo:rerun-if-changed=tools/make_icon.py");
     for icon in app_icon_palette::APP_ICON_PALETTE {
@@ -177,6 +180,8 @@ fn main() {
     // 合わない。当時の rustc 経由の link.exe では `/DELAYLOAD` の Delay Import
     // Directory が空だったが、現在の rust-lld では動作する。debug だけはテストごとの
     // プロセス固定費を減らすため遅延読み込みにする (emit_debug_delay_load 参照)。
+    // FFmpeg の MinGW 長形式 .lib は対象にならないため、debug では DLL の export から
+    // rust-lld 用の短形式 .lib を OUT_DIR に生成し、元の .lib より先に検索する。
     // 製品 (release / dev-runtime 等) は通常 import とランチャーの配置を維持し、
     // FFmpeg DLL が欠けていれば exe のロード自体が失敗する挙動を変えない。
 
@@ -266,10 +271,18 @@ fn emit_debug_delay_load() {
     if profile_dir.file_name() != Some("debug".as_ref()) {
         return;
     }
+    ffmpeg_delay_imports::generate(&out_dir).unwrap_or_else(|error| {
+        panic!(
+            "Cannot generate debug FFmpeg delay-load import libraries: {error}\n\
+             Recovery: restore the six x64 FFmpeg DLLs with scripts/setup-ffmpeg.sh, \
+             check FFMPEG_DIR, and use a Rust toolchain containing rust-lld.exe."
+        )
+    });
     for dll in DEBUG_DELAY_LOAD_DLLS {
         println!("cargo:rustc-link-arg=/DELAYLOAD:{dll}");
     }
     println!("cargo:rustc-link-arg=delayimp.lib");
+    println!("cargo:rustc-cfg=miv_debug_delay_load");
 }
 
 fn check_release_vlm_worker_identity() {

@@ -1180,6 +1180,24 @@ Delay Import Directory が空のまま作られて動かなかった」という
 - 確かめ方: テスト実行体の `dumpbin /dependents` で上の DLL が delay load の欄に移ったこと。前と同じ計測（空のテスト直列 60 件、
   12 並列 240 件、標準出力の時刻での内訳）で前後を比べる。
 
+#### FFmpeg の import library の形式（2026-12-10 追補）
+
+統括が `3e7cbf365` の lib テスト実行体を調べた結果、システム DLL 17 本は delay load に移ったが、FFmpeg 6 本は通常 import に残った。
+`vendor/ffmpeg/lib/*.lib` は MinGW dlltool の長形式で、通常オブジェクトの `.idata$*` が直接 import を作る。
+rust-lld が遅延読み込みに変換するのは短形式の import header だけなので、長形式は `/DELAYLOAD` を指定しても黙って通常 import になる。
+FFmpeg 6 本だけで直列約 19ms の読み込みがある（統括の計測）。
+
+debug のときだけ `FFMPEG_DIR/bin` の PE export table を読み、`OUT_DIR/ffmpeg-delay-imp` に `.def` と同名の短形式 `.lib` を生成する。
+`RUSTC --print sysroot` で得た toolchain の `lib/rustlib/<HOST>/bin/rust-lld.exe` を `-flavor link -lib -machine:x64` で使い、
+非実行セクションの export は `DATA`、forwarder は通常の名前付き export として出す。
+この package の `cargo:rustc-link-search` が依存側より先に並ぶことと、小さな crate で FFmpeg が delay load に移り呼び出せることは統括が確認済み。
+vendor のファイルと製品のリンク入力は変更しない。DLL の読み取り・PE 解析・生成に失敗したら理由と復旧手順を出してビルドを止める。
+
+遅延読み込みを指定したときだけ `miv_debug_delay_load` cfg を出す。
+`video::ffmpeg_loader::tests::debug_delay_load_contains_ffmpeg_and_opengl_without_normal_imports` は実行中のテスト exe の PE を読み、
+FFmpeg 6 本と `opengl32.dll` が Delay Import Directory にあり、通常の Import Directory にないことを確かめる。
+この追加実装のビルドとテストは統括の run-heavy で確認する（実装担当は未実行）。
+
 ### 状態の組み合わせと失敗の扱い
 
 - 案 2 は debug だけなので、製品の DLL の欠落時の挙動（exe の読み込み自体が失敗する）は変わらない。debug で DLL が欠けた場合は、
