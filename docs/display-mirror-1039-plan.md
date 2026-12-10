@@ -1,6 +1,6 @@
 # 左右反転表示と動画の回転 (§1.1039) 設計
 
-- 状態: 設計 r3 (2026-12-10、ClaudeCode Opus 5.5)。r1・r2 は独立レビュー (Sol xhigh) で REJECT (r1: P1×6・P2×2・P3×1、r2: P1×4・P2×2)、r3 で全件に対応。紙めくりの制限 (§2.1) は利用者の判断待ち。
+- 状態: 設計 r4 (2026-12-10、ClaudeCode Opus 5.5)。r1〜r3 は独立レビュー (Sol xhigh) で REJECT (r1: P1×6・P2×2・P3×1、r2: P1×4・P2×2、r3: P1×1・P2×1・P3×1)、r4 で全件に対応。紙めくりの制限 (§2.1) は統括の仮決定・利用者の確認待ち。
 - 版: v6.0.0 に間に合えば入れる (利用者 2026-12-10「v6 に間に合えば」)。締め切りは 12-12 (土) 昼の実装レビュー ACCEPT。
 - バックログ: [next-release-backlog.md §1.1039](next-release-backlog.md)
 - 関連: [display-pipeline.md §2.4](display-pipeline.md#24-変換の合成順序)、[video-architecture.md 表示行列](video-architecture.md#表示行列-回転反転-補正)、
@@ -24,6 +24,7 @@
   名前の例: `App::display_mirror: crate::display_mirror::DisplayMirror`。
 - **保存しない**。起動時は常に OFF。設定ファイル・DB・セッション復元・操作スクリプトの保存対象に入れない。
 - ON の間は、どの画像・動画も、どの閲覧ウィンドウ (メイン・F12 の別ウィンドウ・always-new 窓) でも反転して表示する。
+  例外は F12 の非アクティブ窓の凍結した画像で、凍結した時点の向きのまま描き、その窓を操作すると今の向きになる (§6)。
   viewer context ごとには持たない (context の切り替え・退役で状態を移す処理を作らないため。CLAUDE.md「設計の簡素化」)。
 - 読み手は `App::display_mirror_for_view(...)` のような helper 1 つから引く。描画・入力・presenter への送信は
   すべてこの helper の値を使い、別の場所で `bool` を複製しない。
@@ -42,7 +43,8 @@ presenter への送信が同じ答えを使う。窓ごとの判定はその窓�
 | 魚眼・板の傾け (PlaneView)、3D 写真 (Depth) | 独自 shader の `rotate_uv` を持つ。v6.0.0 では反転を足さない (将来の拡張点として記録) |
 
 **紙めくり (ページめくりのアニメーション) は、反転が効いている間は使わない** (r2、状態の組み合わせを減らすため。
-**利用者の判断待ち**: 統括経由で確認中 (2026-12-10)。承認されなければ紙めくりにも反転を通す設計に戻す)。
+**仮決定 (統括、2026-12-10)・利用者の確認待ち**: 利用者が外出中のため統括が仮に決定。既存の使い方は変わらず
+(反転を OFF にすれば元どおり)、新機能の範囲を狭めるだけという判断。利用者の確認で違う判断が出たら、紙めくりにも反転を通す設計に戻す)。
 
 - 判定は 1 つの述語 `page_turn_allowed_with_display_mirror()` (反転が効いていない) にまとめ、次の 2 か所で使う:
   1. `page_turn_view_eligible` (src/ui_fullscreen/page_turn.rs)。自由回転中に紙めくりを使わない既存の扱いと同じ位置・同じ形。
@@ -114,9 +116,14 @@ F12 の非アクティブ窓の凍結した画は例外で、§6 のとおり凍
 
 - geometry に `with_display_mirror(mirror_x: bool)` を 1 つ用意し、保持した transform を使う境界で必ず通す。
   軸は保持している paint rect から導く (§3.2。位置・大きさは保持したものをそのまま使う)。
-- 保持の同一性の比較 (例: `same_page_turn_view` のような手書きの比較、captured layout の再利用条件) に反転を含めるかは、
-  再束縛で描き直せるなら含めない (位置・大きさは反転で変わらないため)。紙めくりは §2.1 で反転中は使わないので、
-  `same_page_turn_view` には触れない。
+- 保持の同一性の比較 (captured layout の再利用条件など) に反転を含めるかは、再束縛で描き直せるなら含めない
+  (位置・大きさは反転で変わらないため)。
+- **例外: 紙めくりの保持素材** (r4、レビュー r3 の指摘 1)。紙めくりの仕上げ (`Completing`) は、反転 ON で描いた通常ページも
+  `refresh_page_turn_completion_pages` で `Completing.incoming` に記録し、`page_turn_bind_prepared` は旧 transform ごと写す。
+  反転を OFF に戻した直後にこれを採用すると、反転した向きのまま再採用される。そこで `same_page_turn_view`
+  (src/ui_fullscreen/page_turn/binding.rs) に `mirror_x` の一致を足し、保持した transform と今回の transform の `mirror_x` が
+  違えば保持素材を採用しない (既存の不一致のときの経路に乗る)。§2.1 の「反転中は使わない」と合わせて、紙めくりは
+  反転の向きが変わった保持を決して再採用しない。
 - 反転の切り替え・除外表示への出入りでは、保持を捨てる・作り直す処理を足さない (再束縛で同じ frame から正しく描けるため)。
 
 ### 3.4 生成箇所ごとの値
@@ -125,7 +132,8 @@ F12 の非アクティブ窓の凍結した画は例外で、§6 のとおり凍
 | --- | --- |
 | 通常の単ページ、見開き・連結読み (`fs_spread_page_transform_input`)、Z ズーム、ナビゲータの縮小図、holdover / captured の再束縛 | `display_mirror_effective_for` の値 |
 | **`canonical_demand.rs` (次ページの GPU 準備・準備完了の判定に使う可視 ROI)** | **実描画と同じ値** (r1 の分類を訂正。レビュー r1 の指摘 4。片側だけ clip される見開きで、実描画と準備の ROI・準備キーが一致することをテストで固定する) |
-| F12 の別ウィンドウ・always-new 窓の画像 (detached の snapshot・非アクティブ窓の直接描画) | その窓の context の事実で決めた同じ helper の値 (§6) |
+| F12 の別ウィンドウ・always-new 窓の画像: アクティブな窓の通常描画、および snapshot を作る時点 | その窓の所有 context の事実で決めた同じ helper の値 (§6) |
+| F12 の非アクティブ窓の凍結した画の描画 (`paint_source_region` の直接描画) | snapshot に記録した値 (作った時点の実効値。素材・ROI と対になる描画時点の記録で、第二の操作状態ではない。§6) |
 | 比較 (`Rotation::None` で作る箇所)、360 度、PlaneView・Depth の独自経路、類似プレビュー | false |
 | 書き出し・エクスポート (`app/depth_export.rs`、書き出し用の `export_input`)、キャプチャの出力画素 | false (出力は常に元の向き) |
 | キャプチャ範囲の選択 (capture region) | 範囲を選ぶ写像は**表示と同じ値** (反転して見えている所を選んだら、その source 範囲を取る)。出力画素は反転しない |
@@ -160,7 +168,7 @@ presenter が表示に合成している ([video-architecture.md](video-architec
   1. `stream_orientation`: ストリームの向き (今の `self.orientation`)。`set_video_geometry`・フレームの `frame.orientation`・
      作り直し時の再適用は、**この生の値だけ**を書く。合成済みの値をここへ書かない (再合成しない保存契約)。
   2. `source_user_rotation`: その source の利用者の回転 (§4.2)。
-  3. `display_mirror`: 反転が効いているか (§4.3)。
+  3. `display_mirror`: 利用者の反転の要求値 (§4.3。360 度表示中も保持する)。実効値は `effective_orientation` が決める。
 - 向きを使う全ての箇所は `effective_orientation(stream)` の 1 helper を通す: `present` (7052 付近)、`present_reusing_surface` の比較、
   surface swap、`video_scale_preparation_plan`、`copy_frame_into_backbuffer`、`set_video_geometry` が transform を更新する箇所、
   presenter 作り直し時の初期化。360 度の経路では利用者の回転・反転を合成しない (helper の中で 1 か所で判定する)。
@@ -274,15 +282,16 @@ presenter が表示に合成している ([video-architecture.md](video-architec
 ## 6. F12 の別ウィンドウ (detached) と凍結ルール
 
 - 画像: detached の snapshot も `DisplayedImageTransform` の入力を作り、非アクティブ窓は `paint_source_region` を直接呼ぶ。
-  どちらも §3.2 の必須の引数・必須フィールドでコンパイルが通らなくなるので、その窓の context の事実で決めた
-  `display_mirror_effective_for` の値を渡す。
+  どちらも §3.2 の必須の引数・必須フィールドでコンパイルが通らなくなる。値は「snapshot を作る時点は所有 context の実効値
+  (`display_mirror_effective_for`)、凍結した画を描くときは snapshot に記録した値、アクティブになって通常描画へ戻ったら現在の値」。
   detached 用の新しい bool・状態・時間窓・placement の経路・viewport の作り直し・キャッシュの一括破棄は作らない (憲法 §2 の 2〜5)。
 - **非アクティブ窓の凍結した画は、凍結した時点の向きのまま描く** (r3、レビュー r2 の指摘 5)。凍結した画は、フォーカスが
   ほかの窓へ移った時点 (`take_detached_snapshot_for_activation`) に、所有 context がその時点の ROI で素材を準備して焼いたもの。
   凍結した窓だけ反転の切り替えに追従させるには、所有 context で新しい ROI の素材を準備し直す境界が要り、組み合わせが増える。
   そこで snapshot は作った時点の `mirror_x` を記録し、描くときもその値を使う (再束縛しない)。窓がアクティブになれば通常の描画に戻り、
   その時点の向きで描かれる。snapshot を作り直す既存の契機 (大きさの変更など) があれば、そのときの向きで作られる。
-  マニュアルには「ほかのウィンドウは、次に操作したときに反映されます」と書く。
+  マニュアルには「別ウィンドウで表示中の画像は、そのウィンドウを次に操作したときに反映されます」と書く
+  (動画はすべてのウィンドウですぐ反映されるので含めない)。
 - 反転の切り替えで、表示中の全 viewport の再描画を要求する (色覚シミュレーションの切り替えと同じ `request_repaint_of` の巡回)。
   アクティブな窓・メインは次の frame から新しい向きで描く。
 - 動画: detached も同じ `NativeRenderCore` を使う。§4.3 の全 context への送信と作り直し時の再送で効く。detached 固有の処理は足さない。
@@ -304,7 +313,7 @@ presenter が表示に合成している ([video-architecture.md](video-architec
 | keymap / handler | `FsDisplayMirrorToggle` の ini 名・文脈・既定なし・`ALL_ACTIONS`・ini 既定ファイルの一致。全画面の handler と native 動画のキー転送でトグルされる。native 動画のヘルプ一覧に出る (明示追加)。`VideoRotateCw/Ccw` の既定キー (R / Shift+R) が FsVideo・FsCommon・Global・全画面のほかの文脈と衝突しない (衝突検査のテスト)。動画の全画面で `FsRotateCw/Ccw` が処理されない |
 | 幾何 (期待座標で固定) | 非対称な source の点・bbox・clip に対して、**往復ではなく期待する画面座標・source 座標を直接書く** (独立した誤りが往復で相殺されないように)。回転 0/90/180/270 × 反転 × 自由回転 × trim bbox × 見開きの左右の枠 × 分割ページ。paint rect・hit rect・fit・パンが反転で変わらない。可視 ROI (GPU Lanczos)・canonical demand の ROI と準備キーが、片側だけ clip される見開きで実描画と一致する。部分 coverage の描画位置 |
 | 再束縛 | holdover・captured (白紙 companion 付きを含む) で、切り替え後の最初の frame から新しい反転で描かれる。見開きで `translated_by` で動かしたページの軸が動かした後の paint rect の中心になる (期待座標)。F12 の非アクティブ窓の凍結した画は凍結した時点の向きのまま描かれ、アクティブにすると今の向きになる |
-| 紙めくり | 反転中は `page_turn_view_eligible` が偽、保持素材を採用しない、`collect_canonical_demand` が `Ineligible`。`Turning` / `Offered` / 設定 OFF の `Completing` の各状態から反転を切り替えると既存の取消・確定に乗る。canonical demand の ROI の幾何は紙めくりと切り離した純粋な幾何テストで、実描画と一致することを確かめる |
+| 紙めくり | 反転中は `page_turn_view_eligible` が偽、保持素材を採用しない、**設定 OFF の `Completing` → 反転 ON の通常ページが記録される → completion の退役前に反転 OFF、の往復で反転した保持が再採用されない** (`same_page_turn_view` の `mirror_x` 比較)、`collect_canonical_demand` が `Ineligible`。`Turning` / `Offered` / 設定 OFF の `Completing` の各状態から反転を切り替えると既存の取消・確定に乗る。canonical demand の ROI の幾何は紙めくりと切り離した純粋な幾何テストで、実描画と一致することを確かめる |
 | ルーペ | 画像の中央・左右端・画像外・部分素材で、ルーペの中の画素と背景の位置が画面の見た目と一致する |
 | 動画の向き | `VideoOrientation` の合成表 (8×8)、横反転・時計回り 90 度の定数の行列、`effective_orientation` が全ての読み取り箇所で同じ値、`set_video_geometry` と後着の VideoInfo が利用者の指定を消さない、利用者の指定だけの変更で LegacySource の DComp transform が更新される (surface 寸法が変わらない場合、一時停止中・再生中の両方)、DisplayResolved で準備が捨てられ描き直される、presenter 作り直しで値が残る、360 の経路で利用者の指定が入らず、360 度表示中に切り替えて抜けると反転が効く、全 context (複数窓) へ送られる |
 | 動画の回転の配送 (段 2) | 回転の違う動画間の通常 open・fast-swap・遅延切り替えで、新しい source の最初のフレームから正しい回転。古い `source_epoch` 宛ての回転が新 source に当たらない。一時停止 + 後着 VideoInfo + presenter 作り直し |
