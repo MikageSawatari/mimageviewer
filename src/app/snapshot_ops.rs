@@ -673,7 +673,9 @@ impl App {
                         runtime
                     })
                 });
-        self.vst3_deferred_media_open = self.vst3_deferred_media_open.and_then(&remap);
+        self.vst3_deferred_media_open = self
+            .vst3_deferred_media_open
+            .and_then(|request| request.remap(&remap));
         self.remap_video_seek_strip_for_snapshot(
             &swap.old_to_new,
             swap.opened_media_path.as_deref(),
@@ -3743,6 +3745,154 @@ mod tests {
         app.visible_indices = (0..app.items.len()).collect();
         app.current_folder = Some(PathBuf::from(r"E:\test"));
         app
+    }
+
+    #[cfg(windows)]
+    fn display_mirror_1039_snapshot_entry_app() -> AppTestEnvForTest {
+        let mut app = test_app_with_items(Vec::new());
+        app.items = vec![
+            GridItem::Video(app.tmp.path().join("removed-entry.mp4")),
+            GridItem::Video(app.tmp.path().join("retained-entry.mp4")),
+        ];
+        app.thumbnails = vec![ThumbnailState::Pending; 2];
+        app.image_metas = vec![None; 2];
+        app.visible_indices = vec![0, 1];
+        app.settings.video_in_window_mode = false;
+        app.settings.detached_viewer_enabled = false;
+        app.settings.video_hw_decode = false;
+        app.settings.audio_normalize_enabled = false;
+        app.main_hwnd = Some(0);
+        app.display_mirror.0 = true;
+        app
+    }
+
+    #[cfg(windows)]
+    fn assert_display_mirror_1039_snapshot_followup_has_no_entry(app: &mut App) {
+        app.audio_plugin_migration = Default::default();
+        app.close_fullscreen();
+        assert!(app.fullscreen_idx.is_none());
+        assert!(!app.fs_open_intent_from_grid.is_from_grid());
+        let (_, mut opens) =
+            crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
+                app.open_fullscreen(0, crate::app::HistoryTrigger::UserChosen);
+            });
+        assert_eq!(opens.len(), 1);
+        let probe = opens
+            .remove(0)
+            .native_probe
+            .expect("follow-up native output");
+        assert!(
+            probe.drain_toasts().is_empty(),
+            "a non-grid open must not inherit the discarded snapshot target's entry"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn display_mirror_1039_snapshot_vst_target_removal_retires_entry_and_preserves_next_grid() {
+        for future_grid in [false, true] {
+            let mut app = display_mirror_1039_snapshot_entry_app();
+            let (migration, _tx) = crate::effetune::startup::StartupMigration::pending_for_test();
+            app.audio_plugin_migration = migration;
+            app.fs_open_intent_from_grid = true.into();
+            let (_, opens) =
+                crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
+                    app.open_fullscreen(0, crate::app::HistoryTrigger::UserChosen);
+                });
+            assert!(opens.is_empty(), "VST startup must retain the open request");
+            let request = app.vst3_deferred_media_open.expect("admitted VST wait");
+            assert_eq!(request.idx, 0);
+            assert!(request.open_intent.is_viewer_entry());
+            assert!(!app.fs_open_intent_from_grid.is_from_grid());
+
+            // Exercise the platform remap boundary itself. The outer snapshot preparation
+            // closes a missing reader earlier; that close must not mask this retirement.
+            let old_to_new = HashMap::from([(1, 0)]);
+            let swap = SnapshotViewerIndexSwap {
+                policy: ViewerIndexSwapPolicy::Snapshot,
+                old_items_generation: app.items_generation,
+                old_fullscreen_idx: 0,
+                new_fullscreen_idx: 0,
+                old_to_new,
+                preserved_fs_page: None,
+                opened_media_path: None,
+                current_owns_global_media_indices: true,
+                restart_marker_thumb_decode: None,
+                last_sync_stamp_new_idx: None,
+                last_sync_stamp_existed: false,
+            };
+            app.items.remove(0);
+            app.thumbnails.remove(0);
+            app.image_metas.remove(0);
+            app.visible_indices = vec![0];
+            app.fs_open_intent_from_grid = future_grid.into();
+            app.finish_snapshot_windows_media_index_swap(&swap);
+
+            assert!(app.vst3_deferred_media_open.is_none());
+            assert_eq!(app.fs_open_intent_from_grid.is_from_grid(), future_grid);
+            assert!(!app.fs_open_intent_from_grid.is_viewer_entry());
+            app.consume_deferred_vst3_media_open_in_all_contexts(|_, _, _| {
+                panic!("removed snapshot target must not resume")
+            });
+            if !future_grid {
+                assert_display_mirror_1039_snapshot_followup_has_no_entry(&mut app);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn display_mirror_1039_snapshot_native_target_removal_retires_entry_and_preserves_next_grid() {
+        for future_grid in [false, true] {
+            let mut app = display_mirror_1039_snapshot_entry_app();
+            let (migration, _tx) = crate::effetune::startup::StartupMigration::pending_for_test();
+            app.audio_plugin_migration = migration;
+            app.fs_open_intent_from_grid = true.into();
+            let (_, opens) =
+                crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
+                    app.open_fullscreen(0, crate::app::HistoryTrigger::UserChosen);
+                });
+            assert!(opens.is_empty(), "VST startup must retain the open request");
+            app.consume_deferred_vst3_media_open_in_all_contexts(|owner, idx, intent| {
+                let GridItem::Video(path) = owner.items[idx].clone() else {
+                    panic!("video target")
+                };
+                assert!(
+                    owner.defer_native_video_open_until_detached_host(
+                        idx, &path, intent, None, false,
+                    )
+                );
+            });
+            assert!(app.vst3_deferred_media_open.is_none());
+            assert!(
+                app.native_video_open_pending
+                    .as_ref()
+                    .expect("host wait owns the admitted request")
+                    .from_grid
+                    .is_viewer_entry()
+            );
+            assert!(!app.fs_open_intent_from_grid.is_from_grid());
+
+            app.items.remove(0);
+            app.thumbnails.remove(0);
+            app.image_metas.remove(0);
+            app.visible_indices = vec![0];
+            app.fs_open_intent_from_grid = future_grid.into();
+            app.remap_snapshot_native_pending_indices(&HashMap::from([(1, 0)]));
+
+            assert!(app.native_video_open_pending.is_none());
+            assert_eq!(app.fs_open_intent_from_grid.is_from_grid(), future_grid);
+            assert!(!app.fs_open_intent_from_grid.is_viewer_entry());
+            app.poll_native_video_open_pending_with_readiness(
+                &egui::Context::default(),
+                |_| true,
+                || 0,
+                |_, _, _| panic!("removed snapshot target must not resume"),
+            );
+            if !future_grid {
+                assert_display_mirror_1039_snapshot_followup_has_no_entry(&mut app);
+            }
+        }
     }
 
     #[test]

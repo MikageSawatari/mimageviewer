@@ -19,6 +19,7 @@ fn cover_input(texture: Vec2, canvas: Vec2, ppp: f32) -> PlaneCoverInput {
     let unit = Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.));
     PlaneCoverInput::Single(PlaneSingleCoverInput {
         transform: DisplayedImageTransformInput {
+            mirror_x: false,
             page_idx: 0,
             viewport_rect: Rect::from_min_size(Pos2::ZERO, canvas),
             source_size: texture,

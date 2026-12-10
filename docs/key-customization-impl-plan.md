@@ -913,6 +913,10 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
 - FsListOrderPrev/Next `Ctrl+Shift+↑/↓` (P): 最後に通常フォルダ / Everything 結果一覧から本を開いたときの一覧順。同じ scope の本だけで使用。準備中は受付拒否、累積なし
 - FsToggleWindowMode `F11` (P)。native 動画経路では App 側 keymap の effective chord を
   presenter へ転送する global snapshot に載せる。
+- FsDisplayMirrorToggle は FsCommon / Press、既定キーなし (§1.1039)。ini 名も同名、説明は
+  「画像・動画を左右反転して表示する」。静止画・native 動画・F12 の閲覧で保存しない全体の表示状態を
+  切り替える。native 動画のキー転送とヘルプに対応し、IME・文字入力・モーダルの既存の抑止を守る。
+  ページ一覧 (L2) の許可リストには含めない。
 - レーティングは専用 `[Rating]` グループの `RatingItem*` / `RatingContainer*` / `RatingBookPreferred*` を共有する。
 - BrowserBack/Forward、マウス戻る/進むは
   `Settings.ring_shortcuts` の固定入力レイヤーで扱う。戻る/進むは環境設定「マウスボタン」で
@@ -998,6 +1002,10 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
 - VideoFrameStepBack/Fwd `Ctrl+Shift+←/→` (P)
 - VideoSeekStart `W` / VideoVolumeUp/Down `Shift+↑/↓` / VideoNextFile `↓` / VideoPrevFile `↑`
 - VideoMute `M` / VideoLoop `L` / VideoMarkerPrev `J` / VideoMarkerNext `K`
+- VideoRotateCw `R` / VideoRotateCcw `Shift+R` (FsVideo / Press、§1.1039)。動画の再生画面を
+  右 / 左へ90度回転し、既存の画像回転と同じ保存経路を使う。native キー転送とヘルプは
+  FsVideo の実効割り当てに追従する。画像用 FsRotateCw `R` / FsRotateCcw `L` は
+  FsImage 専用として動画で消費しない。右クリックは既存の回転IDを共用し、動画用Actionのキーを表示する。
 - VideoPin `P` / VideoPerfOverlay `F` / VideoTileMode `S` / VideoBookmark `B`
 - VideoCapture `Ctrl+S`
 - FsToggleWindowMode `F11` (P、FsCommon。動画 native presenter 経路も同じ Action の

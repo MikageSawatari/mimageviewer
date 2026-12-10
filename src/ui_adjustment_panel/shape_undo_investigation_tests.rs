@@ -40,6 +40,7 @@ fn setup(ctx: &egui::Context) -> (crate::app::AppTestEnvForTest, DisplayedImageT
         },
     );
     let transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         page_idx: 0,
         viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0)),
         source_size: egui::vec2(32.0, 32.0),

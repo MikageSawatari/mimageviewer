@@ -792,7 +792,7 @@ pub(super) fn register(engine: &mut Engine, bridge: RunnerBridge) {
     engine.register_fn("release_check_pin", move |path: ImmutableString| -> Result<(),Box<EvalAltResult>> {
         let path = fixture_path(path.as_str()).map_err(rhai_error)?;
         // Normal capture/encode/DB producers run on this worker, never the UI thread.
-        let frame = crate::video::screenshot::capture_frame(&path,0.5).map_err(|e|rhai_error(e.to_string()))?;
+        let frame = crate::video::screenshot::capture_frame(&path,0.5,crate::rotation_db::Rotation::None).map_err(|e|rhai_error(e.to_string()))?;
         let webp = webp::Encoder::from_rgba(&frame.rgba,frame.width,frame.height).encode(75.0);
         let db = crate::video_pins::VideoPinDb::open().map_err(|e|rhai_error(e.to_string()))?;
         db.set_pin(&path,0.5,&webp).map_err(|e|rhai_error(e.to_string()))?;

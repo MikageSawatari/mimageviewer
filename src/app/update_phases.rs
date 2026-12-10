@@ -799,7 +799,11 @@ impl App {
         // 「(インデックス更新中)」をサフィックスに付け、検索結果が不完全である
         // 可能性をユーザーに示唆する (notify-rs の watcher 待ちだけなら付けない)。
         let location = self.main_window_location_label();
-        let title = main_window_title(location.as_deref(), self.any_indexer_in_full_scan());
+        let title = main_window_title(
+            location.as_deref(),
+            self.any_indexer_in_full_scan(),
+            self.display_mirror.0 && self.main_window_is_browsing(),
+        );
         // タイトルが変わったときだけ送信する (2026-05-10 修正)。
         // 無条件に send_viewport_cmd(Title(...)) すると egui 内部の `request_repaint_of`
         // が毎フレーム発火し、App::update が 60fps で回り続けて他アプリ FPS を奪う。

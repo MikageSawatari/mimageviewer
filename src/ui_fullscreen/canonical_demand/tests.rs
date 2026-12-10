@@ -560,3 +560,16 @@ fn canonical_native_demand_does_not_read_cold_rotation_or_detect_margins() {
         );
     });
 }
+
+#[test]
+fn display_mirror_1039_canonical_demand_is_ineligible_while_mirroring() {
+    let ctx = egui::Context::default();
+    let mut app = ready_app(&ctx, SpreadMode::Single);
+    app.display_mirror.0 = true;
+    super::super::page_turn_submission_tests::frame(&ctx, |ui, ctx| {
+        assert_eq!(
+            app.collect_next_canonical_demand(ctx, view(ui)),
+            Err(CanonicalDemandUnavailable::Ineligible)
+        );
+    });
+}

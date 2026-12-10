@@ -9,6 +9,7 @@ fn full_uv() -> Rect {
 }
 fn transform(canvas: Rect, ppp: f32) -> DisplayedImageTransform {
     DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         page_idx: 0,
         viewport_rect: canvas,
         source_size: Vec2::new(64., 48.),
@@ -624,6 +625,7 @@ fn plane_locked_snapshot_preserves_displayed_fill_and_gpu_pixels_for_copy_and_ex
         );
         assert!(fixed > 0.);
         let shrunk = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+            mirror_x: false,
             page_idx: 0,
             viewport_rect: canvas,
             source_size: Vec2::new(64., 48.),
@@ -869,6 +871,7 @@ fn plane_gpu_partial_material_roi_trim_and_quarter_rotation_match_cpu() {
         crate::rotation_db::Rotation::Cw90,
     ] {
         let t = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+            mirror_x: false,
             page_idx: 0,
             viewport_rect: canvas,
             source_size: Vec2::new(64., 48.),
@@ -993,6 +996,7 @@ fn plane_gpu_fill_has_no_background_with_partial_trim_rotation_and_offcenter_len
             let material = PlaneMaterial::with_description(base.copy.clone(), description);
             let resolve = |zoom, pan, pixel_fit| {
                 DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+                    mirror_x: false,
                     page_idx: 0,
                     viewport_rect: canvas,
                     source_size,
@@ -1133,6 +1137,7 @@ fn plane_gpu_extreme_aspects_use_drawn_quad_for_fill_and_identity() {
             for angle in [0.0_f32, std::f32::consts::FRAC_PI_2] {
                 let cover = PlaneCoverInput::Single(PlaneSingleCoverInput {
                     transform: DisplayedImageTransformInput {
+                        mirror_x: false,
                         page_idx: 0,
                         viewport_rect: canvas,
                         source_size,
@@ -1311,6 +1316,7 @@ fn plane_callback_and_output_request_keep_copy_alive_after_state_is_dropped() {
 
 fn spread_page_transform(rect: Rect, free_rotation_rad: f32) -> DisplayedImageTransform {
     DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         page_idx: 0,
         viewport_rect: rect,
         source_size: Vec2::new(64., 48.),

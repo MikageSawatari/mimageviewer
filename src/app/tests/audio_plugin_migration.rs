@@ -183,7 +183,7 @@ fn migration_terminal_without_downstream_loader_resumes_video_and_audio_after_si
                 GridItem::Video(path)
             }];
             app.fullscreen_idx = Some(0);
-            app.vst3_deferred_media_open = Some(0);
+            app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(0, FsGridOpenIntent::None));
             app.activate_sidecar_restore_modal_for_test(folder);
             tx.send(if succeeded {
                 Ok(crate::effetune::migration::MigrationOutcome::NotApplicable)
@@ -194,16 +194,23 @@ fn migration_terminal_without_downstream_loader_resumes_video_and_audio_after_si
             let ctx = egui::Context::default();
             app.poll_audio_plugin_migration(&ctx);
             assert!(app.audio_plugin_migration.waiting());
-            assert_eq!(app.vst3_deferred_media_open, Some(0));
+            assert_eq!(
+                app.vst3_deferred_media_open.map(|request| request.idx),
+                Some(0)
+            );
             app.sidecar_restore = None; // The existing recovery owner settled.
             app.poll_audio_plugin_migration(&ctx);
             assert!(!app.media_startup_load_pending());
             assert_eq!(
-                app.vst3_deferred_media_open, None,
+                app.vst3_deferred_media_open.map(|request| request.idx),
+                None,
                 "no later loader will deliver another completion"
             );
             app.poll_audio_plugin_migration(&ctx);
-            assert_eq!(app.vst3_deferred_media_open, None);
+            assert_eq!(
+                app.vst3_deferred_media_open.map(|request| request.idx),
+                None
+            );
         }
     }
 }

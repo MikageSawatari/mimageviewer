@@ -3673,6 +3673,8 @@ mod tests {
             in_main_window: true,
             audio_only: false,
             video_canvas_color: [0, 0, 0],
+            display_mirror: false,
+            user_rotation: crate::rotation_db::Rotation::None,
             display_color_transform: None,
         }
     }
@@ -3824,6 +3826,8 @@ mod tests {
             in_main_window: true,
             audio_only: false,
             video_canvas_color: [0, 0, 0],
+            display_mirror: false,
+            user_rotation: crate::rotation_db::Rotation::None,
             display_color_transform: None,
         };
         let pump = spawn_native_window_pump(NativeWindowPumpSpawn {
@@ -3919,6 +3923,7 @@ mod tests {
                                 detached: None,
                             },
                             video_canvas_color: [0, 0, 0],
+                            user_rotation: crate::rotation_db::Rotation::None,
                             display_color_transform: None,
                             scale_filter: crate::settings::VideoScaleFilter::OsDefault,
                             downscale_smoothing_percent: 0,

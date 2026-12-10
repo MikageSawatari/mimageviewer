@@ -541,6 +541,7 @@ fn paint_sns_split_preview_frame(
         full_rect,
         crate::rotation_db::Rotation::None,
         0.0,
+        None,
         source_uv_rect,
         egui::Color32::WHITE,
     );
@@ -1534,6 +1535,7 @@ mod tests {
             let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
             let transform = DisplayedImageTransform::resolve(
                 crate::displayed_image_transform::DisplayedImageTransformInput {
+                    mirror_x: false,
                     pixel_fit: crate::displayed_image_transform::RectPixelFit::Texels,
                     page_idx: 0,
                     viewport_rect: viewport,

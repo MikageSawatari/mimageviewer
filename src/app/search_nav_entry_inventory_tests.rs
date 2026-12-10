@@ -469,6 +469,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | FsCompareDiff
         | FsRotateCw
         | FsRotateCcw
+        | FsDisplayMirrorToggle
         | FsImageAnalysis
         | FsZoomMode
         | FsScrubZoomHold
@@ -612,6 +613,8 @@ fn key_entry(action: KeyAction) -> Entry {
         | VideoVolumeDown
         | VideoMute
         | VideoLoop
+        | VideoRotateCw
+        | VideoRotateCcw
         | VideoMarkerPrev
         | VideoMarkerNext
         | VideoPin

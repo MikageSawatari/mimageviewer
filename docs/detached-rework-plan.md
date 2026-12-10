@@ -1769,6 +1769,51 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
     park の寿命や viewport 制御を変更していません。」「監査の許可リスト — AtRest を読む既存 query の署名だけを登録し、
     監査条件を包括的に緩めていません。」「前回の12項目の構造判定に変更はありません。」
 
+### 2026-12-10: 動画の反転入場通知をopen情報で配送する (§1.1039)
+
+- 原因と変更の詳細は [左右反転設計 §10.10](display-mirror-1039-plan.md#1010-実装レビュー-r1-への対応)。
+  player作成前に発行した通知がnativeへ届かないため、既存の `fs_open_intent_from_grid` を
+  `FsGridOpenIntent::{None, Grid, ViewerEntry}` にし、新規入場の事実も同じone-shot ownerへ含める。
+  新しいAppのbool/Option・detached専用の通知待ち状態は追加しない。
+- registryの退避項目は同じfieldの型だけを置換した。既存の初期化・分解・swap・restore・dropを使い、
+  通常open・起動待ち・decoder/host待ちの先でplayer/outputが採用されたとき通知する。
+  従来の一覧起点の判定は `is_from_grid()` というbool射影に置き換え、条件・順序・割当・focus・
+  mount・viewport生成/退役の規則は維持する。既存のcancel/close/resetは同じownerを空にする。
+- これは入場という離散的な事実を、そのopenを所有する既存情報で配送する修正。
+  時間窓・追加repaint・リトライ・存在しないplayerへの通知再送ループは追加しない。
+  source切替のdecoder数は既存poll内の読み取りを引数化しただけで、同じatomic値・判定・所有gateを使う。
+- 終了境界の追補: [左右反転設計 §10.11](display-mirror-1039-plan.md#1011-実装レビュー-r2-への対応)。
+  VST要求の `idx` とAppへ戻した入場情報が別々に退役していたため、既存fieldの型を
+  `DeferredMediaOpen { idx, open_intent }` にまとめた。bundleは要求全体を退避・復元し、
+  通常close、無効要求破棄、items/snapshotの対象削除、context退役で要求とEntryを同時に退役させる。
+  通常openとparkedの対象採用は共通のmounted要求退役を通し、同じindexへの再openも旧要求を置換する。
+  nativeのdecoder/host待ちは同じcontext IDで所有を判定し、close・discard・source swap・timeout・
+  target不一致・remap欠落で既存要求とEntryが一緒に消える。VST/nativeの成功時はloadへ直接intentを渡し、
+  Appの未受理Gridスロットへ戻さない。別contextの要求と未受理Gridは保持する。
+  起動復元・sidecar・archive/EPUB・folder/collection/media候補解決の待機は入場受理前でEntryを持たない。
+  追加のpending field、detached述語、viewport生成/退役条件の変更はない。
+
+### 2026-12-10: 左右反転の表示入力 (§1.1039 段1)
+
+- 正本: [左右反転設計](display-mirror-1039-plan.md) §6。変更はsnapshot入力と捕捉時のmirror_x、
+  非アクティブ画像の直接描画の引数、保持transformの再束縛、全contextの動画出力への要求配送、全viewportの再描画要求。
+- 共通幾何と既存context投影の所有境界に必須の反転入力を足す構造変更として実装。
+  凍結画像は捕捉時の素材・ROI・向きを一組で維持し、操作で通常描画へ戻ると現在の実効値を使う。
+  凍結ページの既存uv_rectにはtrim/splitのsource範囲を記録し、直接描画のpaint rectから鏡映軸を求める。
+- detached専用の操作状態・時間窓・placement経路・viewport再生成・一括cache破棄は追加しない。
+  タイトルと既存のactivation/close/mount判定は変更しない。
+- 合意: 設計レビュー (GPT-6.1 Sol / xhigh、r1〜r4、最終 ACCEPT `03a5064ff`) は「共通幾何と既存の context 投影境界を
+  拡張する変更は、症状パッチではなく構造変更である」という主張に同意し、設計担当 ClaudeCode も同意 (着手前)。
+- 合意 (実装): 独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、実装担当とは別のセッション `01a25de4-cf30-7803-818b-2b4f4717bd0a`、
+  対象 `master...4eacafb63` = 段1 `d7faee99e`・段2 `192f906c1`・r1 対応 `4bfd23ba8`・r2 対応 `4eacafb63`) は r1 REJECT (P1×2・P2×1)、
+  r2 REJECT (P1×1)、r3 ACCEPT (指摘なし)。凍結ルールについて r1〜r3 の各回で同意。r3 のレビュー担当の言葉:
+  「構造的修正に同意します。detached の変更は既存要求と context の所有境界を整えるもので、§11 の記録範囲内です。」
+  r1 では「共有幾何への必須入力、保持値の再束縛、凍結値の保持、context ごとの出力配送は構造変更であり、…症状パッチではありません。」
+  設計担当 ClaudeCode も同意する。関連テストは設計担当が共有 runner で実行し、最後の 6,864 件が全件成功。
+  本体 lib 全件は統括が v6-trial への取り込み後に実行する (共有の土台の例外による)。
+- コレクション直下画像の fresh/resume 共用入口はグリッド意図を持たないため、F12 の新しい窓で開いたときの入場通知は出ない。
+  通知の判定から Opening/Resuming を読む新しい依存は §6 の範囲を超えるため足さず、既知の制限とした (設計担当の判断)。
+
 ### 2026-12-09: 検索の入力と確定の境界を Ctrl+S / Ctrl+G / Ctrl+T で共用する (§1.1032)
 
 - 設計の正本: [検索の入力・確定・開閉 §12](search-consistency-1032-1033-plan.md) (補足は §12.9、§12.10 の順に優先)。

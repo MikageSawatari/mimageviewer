@@ -235,6 +235,7 @@ mod dcomp_presenter_test;
 pub mod delete_worker;
 pub mod details_name_colors;
 pub mod diagnostics;
+mod display_mirror;
 mod displayed_image_transform;
 mod double_click_time;
 pub mod dupe;

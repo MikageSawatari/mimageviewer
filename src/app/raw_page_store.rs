@@ -1891,6 +1891,7 @@ pub(crate) mod tests {
             };
             let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
             let geometry = DisplayedImageGeometry::resolve(DisplayedImageGeometryInput {
+                mirror_x: false,
                 viewport_rect: viewport,
                 source_size: basis.layout_size,
                 texture_size: material.full_source_size_vec2(),

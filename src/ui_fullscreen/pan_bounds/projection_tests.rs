@@ -82,6 +82,7 @@ fn layout(
         let n = usize::from(rect == rects.right_rect);
         resolve_fs_transform_in_layout_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: n,
                 viewport_rect: viewport,
                 source_size: sizes[n],

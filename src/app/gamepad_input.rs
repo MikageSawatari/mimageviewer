@@ -10638,7 +10638,7 @@ impl App {
                 }
                 self.bump_input_seq_for_item("gamepad_grid_open", idx);
 
-                self.fs_open_intent_from_grid = true;
+                self.fs_open_intent_from_grid = true.into();
                 self.open_fullscreen(idx, crate::app::HistoryTrigger::UserChosen);
                 None
             }

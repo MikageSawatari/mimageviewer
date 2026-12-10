@@ -330,6 +330,7 @@ pub enum BookPageSource {
     VideoFrame {
         path: PathBuf,
         target_secs: f64,
+        user_rotation: crate::rotation_db::Rotation,
         basename: String,
         format: crate::capture::CaptureFormat,
         jpeg_matte: crate::capture::JpegMatte,
@@ -1903,11 +1904,12 @@ fn write_source(
         BookPageSource::VideoFrame {
             path,
             target_secs,
+            user_rotation,
             format,
             jpeg_matte,
             ..
         } => {
-            let frame = crate::video::screenshot::capture_frame(&path, target_secs)
+            let frame = crate::video::screenshot::capture_frame(&path, target_secs, user_rotation)
                 .map_err(|e| format!("動画フレーム取得に失敗しました: {e}"))?;
             crate::capture::save_rgba_exact_with_matte(
                 dest,

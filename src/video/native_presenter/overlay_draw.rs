@@ -4751,6 +4751,8 @@ fn draw_native_more_popup(
     current: crate::settings::VideoDeinterlaceMode,
     detached_viewer_on: bool,
     detached_viewer_shortcut: Option<&str>,
+    display_mirror_on: bool,
+    display_mirror_shortcut: Option<&str>,
     popup_open: &mut bool,
     popup_rect_out: &mut Option<egui::Rect>,
     commands: &mut Vec<NativeOverlayCommand>,
@@ -4772,12 +4774,17 @@ fn draw_native_more_popup(
     let detached_label = ctx.fonts_mut(|fonts| {
         fonts.layout_no_wrap(detached_label, detached_font.clone(), egui::Color32::WHITE)
     });
+    let mirror_label = native_label_with_shortcut("左右反転", display_mirror_shortcut);
+    let mirror_label = ctx.fonts_mut(|fonts| {
+        fonts.layout_no_wrap(mirror_label, detached_font.clone(), egui::Color32::WHITE)
+    });
     let popup_size = egui::vec2(
         (note.size().x + 24.0)
             .max(detached_label.size().x + 72.0)
+            .max(mirror_label.size().x + 72.0)
             .max(180.0)
             .min((full_rect.width() - 16.0).max(180.0)),
-        64.0 + 4.0 * NATIVE_MORE_POPUP_ROW_HEIGHT + 12.0 + note.size().y + 12.0,
+        64.0 + 5.0 * NATIVE_MORE_POPUP_ROW_HEIGHT + 12.0 + note.size().y + 12.0,
     );
     let popup_rect = native_panorama_projection_popup_rect(
         full_rect,
@@ -4810,7 +4817,7 @@ fn draw_native_more_popup(
                 ("その他の機能", 16.0, 11.0),
                 (
                     "デインターレース",
-                    46.0 + NATIVE_MORE_POPUP_ROW_HEIGHT,
+                    46.0 + 2.0 * NATIVE_MORE_POPUP_ROW_HEIGHT,
                     13.0,
                 ),
             ] {
@@ -4858,6 +4865,39 @@ fn draw_native_more_popup(
             }
             if response.clicked() {
                 commands.push(NativeOverlayCommand::ToggleDetachedViewerMode);
+                *popup_open = false;
+            }
+            let mirror_rect = native_more_popup_display_mirror_row_rect(rect);
+            let response = ui.interact(
+                mirror_rect,
+                egui::Id::unique("native_video_display_mirror"),
+                egui::Sense::click(),
+            );
+            draw_overlay_button_bg(painter, mirror_rect, response.hovered(), display_mirror_on);
+            let label_rect = egui::Rect::from_min_max(
+                mirror_rect.min + egui::vec2(8.0, 0.0),
+                mirror_rect.max - egui::vec2(48.0, 0.0),
+            );
+            painter.with_clip_rect(label_rect).galley(
+                egui::pos2(
+                    label_rect.left(),
+                    mirror_rect.center().y - mirror_label.size().y / 2.0,
+                ),
+                mirror_label.clone(),
+                ui.visuals().text_color(),
+            );
+            painter.text(
+                egui::pos2(mirror_rect.right() - 8.0, mirror_rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                if display_mirror_on { "ON" } else { "OFF" },
+                detached_font.clone(),
+                ui.visuals().text_color(),
+            );
+            if response.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if response.clicked() {
+                commands.push(NativeOverlayCommand::ToggleDisplayMirror);
                 *popup_open = false;
             }
             for (row, &mode) in crate::settings::VideoDeinterlaceMode::all()
@@ -4923,9 +4963,14 @@ pub(super) fn native_more_popup_detached_row_rect(rect: egui::Rect) -> egui::Rec
     )
 }
 
+pub(super) fn native_more_popup_display_mirror_row_rect(rect: egui::Rect) -> egui::Rect {
+    native_more_popup_detached_row_rect(rect)
+        .translate(egui::vec2(0.0, NATIVE_MORE_POPUP_ROW_HEIGHT))
+}
+
 pub(super) fn native_more_popup_row_rect(rect: egui::Rect, row: usize) -> egui::Rect {
     egui::Rect::from_min_size(
-        rect.min + egui::vec2(4.0, 64.0 + (row + 1) as f32 * NATIVE_MORE_POPUP_ROW_HEIGHT),
+        rect.min + egui::vec2(4.0, 96.0 + (row + 1) as f32 * NATIVE_MORE_POPUP_ROW_HEIGHT),
         egui::vec2(rect.width() - 8.0, NATIVE_MORE_POPUP_ROW_HEIGHT - 4.0),
     )
 }
@@ -5439,6 +5484,8 @@ pub(super) fn draw_native_top_bar(
             }),
             metadata.is_some_and(|metadata| metadata.detached_viewer_on),
             metadata.and_then(|metadata| metadata.shortcuts.detached_viewer.as_deref()),
+            metadata.is_some_and(|metadata| metadata.display_mirror_on),
+            metadata.and_then(|metadata| metadata.shortcuts.display_mirror.as_deref()),
             more_popup_open,
             more_popup_rect_out,
             commands,
@@ -8710,6 +8757,7 @@ pub(crate) mod tests {
             deinterlace_mode: crate::settings::VideoDeinterlaceMode::Auto,
             deinterlace_manual: false,
             detached_viewer_on: false,
+            display_mirror_on: false,
             last_present_path: crate::video::decoder::PresentPathSnapshot::Gpu,
             deinterlace_status: crate::video::decoder::DeinterlaceStatusSnapshot::Inactive,
             interlace_detected: false,
@@ -10183,6 +10231,7 @@ pub(crate) mod tests {
         );
         metadata.deinterlace_mode = crate::settings::VideoDeinterlaceMode::On;
         metadata.deinterlace_manual = true;
+        metadata.display_mirror_on = true;
         metadata.shortcuts.detached_viewer = Some("F12".into());
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(540.0, 330.0))
@@ -10327,6 +10376,8 @@ pub(crate) mod tests {
                                     full,
                                     button_rect,
                                     crate::settings::VideoDeinterlaceMode::On,
+                                    false,
+                                    None,
                                     false,
                                     None,
                                     &mut open,

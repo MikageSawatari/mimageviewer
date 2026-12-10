@@ -1127,6 +1127,7 @@ mod tests {
         pan: Vec2,
     ) -> DisplayedImageTransformInput {
         DisplayedImageTransformInput {
+            mirror_x: false,
             page_idx: idx,
             viewport_rect: viewport(),
             source_size: rect.size(),

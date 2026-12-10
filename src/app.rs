@@ -6,6 +6,11 @@ mod converted_source_tests;
 #[cfg(test)]
 mod converted_source_transition_tests;
 mod cover_rotation;
+mod display_mirror;
+#[cfg(windows)]
+pub(crate) use display_mirror::DeferredMediaOpen;
+pub(crate) use display_mirror::FsGridOpenIntent;
+mod video_rotation;
 pub(crate) use converted_archive_sources::ConvertedArchiveSources;
 mod cover_rotation_cache;
 #[cfg(test)]
@@ -2502,6 +2507,7 @@ pub(crate) struct DetachedImageWindowSnapshot {
     pub(crate) location_display: String,
     pub(crate) location_full_path: String,
     pub(crate) image_dims: Option<(u32, u32)>,
+    pub(crate) mirror_x: bool,
     pub(crate) rotation: crate::rotation_db::Rotation,
     pub(crate) zoom_pan: Option<(f32, egui::Vec2)>,
     pub(crate) automatic_initial_view: Option<crate::ui_fullscreen::FsAutomaticInitialView>,
@@ -2528,6 +2534,7 @@ pub(crate) struct DetachedImageWindowFrozenPage {
     pub(crate) uv_rect: egui::Rect,
     pub(crate) clip_rect_norm: egui::Rect,
     pub(crate) white_companion: Option<DetachedFrozenWhiteCompanion>,
+    pub(crate) mirror_x: bool,
     pub(crate) rotation: crate::rotation_db::Rotation,
     pub(crate) free_rotation: f32,
     #[cfg(feature = "test-script")]
@@ -2554,6 +2561,7 @@ pub(crate) struct DeferredDetachedImageWindowView {
     pub(crate) location_display: String,
     pub(crate) location_full_path: String,
     pub(crate) image_dims: Option<(u32, u32)>,
+    pub(crate) mirror_x: bool,
     pub(crate) rotation: crate::rotation_db::Rotation,
     pub(crate) free_rotation: f32,
     pub(crate) image_rect_norm: egui::Rect,
@@ -2585,6 +2593,7 @@ impl DeferredDetachedImageWindowView {
             location_display: window.location_display.clone(),
             location_full_path: window.location_full_path.clone(),
             image_dims: window.image_dims,
+            mirror_x: window.mirror_x,
             rotation: window.rotation,
             free_rotation: window.free_rotation,
             image_rect_norm: window.image_rect_norm,
@@ -2907,6 +2916,7 @@ impl Clone for DetachedImageWindowSnapshot {
             location_display: self.location_display.clone(),
             location_full_path: self.location_full_path.clone(),
             image_dims: self.image_dims,
+            mirror_x: self.mirror_x,
             rotation: self.rotation,
             zoom_pan: self.zoom_pan,
             automatic_initial_view: self.automatic_initial_view,
@@ -3067,7 +3077,7 @@ impl App {
                     // Shift+Enter は上の専用分岐で外部プレイヤーへ。
                     // Phase 7.J: Enter からの open はグリッド意図扱い。
                     self.bump_input_seq_for_item("grid_enter", idx);
-                    self.fs_open_intent_from_grid = true;
+                    self.fs_open_intent_from_grid = true.into();
                     // P10-1 follow-up: Enter で open した直後、同フレームの
                     // input queue に残った Enter event を `handle_fullscreen_root_key_input`
                     // が拾って即 close する事故を防ぐ。詳細は
@@ -14476,11 +14486,20 @@ pub(crate) fn subfolder_expansion_synthetic_path() -> PathBuf {
     crate::data_dir::get().join("__subfolder_expansion__")
 }
 
-fn main_window_title(location_label: Option<&str>, indexing_active: bool) -> String {
+fn main_window_title(
+    location_label: Option<&str>,
+    indexing_active: bool,
+    display_mirror: bool,
+) -> String {
     let base = location_label.map_or_else(
         || "mimageviewer".to_string(),
         |label| format!("{label} - mimageviewer"),
     );
+    let base = if display_mirror {
+        format!("{base} (左右反転)")
+    } else {
+        base
+    };
     if indexing_active {
         format!("{base}  (インデックス更新中)")
     } else {
@@ -17316,6 +17335,8 @@ impl Drop for CurrentViewPinRefresh {
 }
 
 pub struct App {
+    /// Shared viewing preference; never persisted or exchanged with viewer bundles.
+    pub(crate) display_mirror: crate::display_mirror::DisplayMirror,
     /// Display proofing is global runtime state, never part of a viewer bundle.
     pub(crate) cvd_sim: crate::cvd_sim::CvdSimState,
     pub(crate) remote_session_ui: Box<crate::remote_ipc::ui::RemoteSessionUiState>,
@@ -18826,11 +18847,12 @@ pub struct App {
     pub(crate) video_tile_cache:
         Option<std::sync::Arc<crate::video::tile_thumb_cache::TileThumbCache>>,
     /// 次の `open_fullscreen` を「グリッド (サムネ一覧) から明示的に開いた」
-    /// ケースとして扱うフラグ (Phase 7.J)。一覧から開いた動画は再生開始し、
+    /// ケースとして扱うone-shot情報 (Phase 7.J)。一覧起点と、新規閲覧への入場を区別する。
+    /// 入場の通知はplayer/outputを採用した時点で一度配送する。一覧から開いた動画は再生開始し、
     /// 動画送りで開いた動画は一時停止するかどうかの判定に使う。
     /// `open_fullscreen` 経由で動画を実際に open するときに
     /// `mem::take` で取り出して reset される (= 1 度だけ有効)。
-    pub(crate) fs_open_intent_from_grid: bool,
+    pub(crate) fs_open_intent_from_grid: FsGridOpenIntent,
     /// グリッドの <kbd>Enter</kbd> 押下で `open_fullscreen` した直後、同フレーム内に残っている
     /// Enter event を `handle_fullscreen_root_key_input` 経路が拾って即 close する事故を防ぐ
     /// ためのガード。
@@ -21025,10 +21047,10 @@ pub struct App {
     /// 起動直後に UI を塞がず走らせる VST3 チェーンロード。
     #[cfg(windows)]
     pub(crate) vst3_startup_load: Option<Vst3StartupLoadPending>,
-    /// VST3 起動ロードが終わるまで media start を保留している mounted context の idx。
+    /// VST3 起動ロードが終わるまで、対象と受理済みの入場情報を所有する要求。
     /// `ViewerContextBundle` に同名 field があり、items / fullscreen_idx と一緒に swap される。
     #[cfg(windows)]
-    pub(crate) vst3_deferred_media_open: Option<usize>,
+    pub(crate) vst3_deferred_media_open: Option<DeferredMediaOpen>,
     /// 直前フレームでフルスクリーンモードだったか (= TOPMOST 切替検出用)。
     /// 状態が遷移したら `dsp_bridge.set_all_guis_topmost` を呼んでプラグイン GUI の
     /// z-order を調整する (= 動画再生中だけ手前)。
@@ -22042,6 +22064,7 @@ impl App {
             grid_click_pairing: GridClickPairingState::default(),
             grid_click_selection_anchor: None,
             settings: Box::new(settings),
+            display_mirror: Default::default(),
             cvd_sim: Default::default(),
             collection_ui: Box::new(crate::ui_dialogs::collections::CollectionUiState::default()),
             creative_lut_library,
@@ -22604,7 +22627,7 @@ impl App {
             #[cfg(windows)]
             native_video_deferred_nav_delta: None,
             video_tile_cache,
-            fs_open_intent_from_grid: false,
+            fs_open_intent_from_grid: Default::default(),
             fs_suppress_enter_close_until_release: false,
             fs_video_open_autoplay_override: None,
             fs_video_open_ignore_resume_once: false,
@@ -36050,24 +36073,37 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn take_mounted_deferred_vst3_media_open(&mut self) -> Option<usize> {
-        let idx = self.vst3_deferred_media_open.take()?;
+    fn retire_mounted_deferred_media_open(&mut self, reason: &'static str) {
+        self.vst3_deferred_media_open = None;
+        if self
+            .native_video_open_pending
+            .as_ref()
+            .is_some_and(|pending| pending.owner_context_id == self.projected_viewer_context_id())
+        {
+            self.clear_native_video_open_pending(reason);
+        }
+    }
+
+    #[cfg(windows)]
+    fn take_mounted_deferred_vst3_media_open(&mut self) -> Option<DeferredMediaOpen> {
+        let request = self.vst3_deferred_media_open.take()?;
+        let idx = request.idx;
         (self.fullscreen_idx == Some(idx)
             && matches!(
                 self.items.get(idx),
                 Some(GridItem::Video(_) | GridItem::Audio(_))
             )
             && !self.fs_cache.contains_key(&idx))
-        .then_some(idx)
+        .then_some(request)
     }
 
     #[cfg(windows)]
     fn consume_deferred_vst3_media_open_in_all_contexts(
         &mut self,
-        mut consume: impl FnMut(&mut Self, usize),
+        mut consume: impl FnMut(&mut Self, usize, FsGridOpenIntent),
     ) {
-        if let Some(idx) = self.take_mounted_deferred_vst3_media_open() {
-            consume(self, idx);
+        if let Some(request) = self.take_mounted_deferred_vst3_media_open() {
+            consume(self, request.idx, request.open_intent);
         }
 
         let active_has_pending = self.active_viewer_context_id().is_some_and(|id| {
@@ -36076,8 +36112,8 @@ impl App {
         });
         if active_has_pending {
             self.with_active_viewer_context(|app| {
-                if let Some(idx) = app.take_mounted_deferred_vst3_media_open() {
-                    consume(app, idx);
+                if let Some(request) = app.take_mounted_deferred_vst3_media_open() {
+                    consume(app, request.idx, request.open_intent);
                 }
             });
         }
@@ -36088,7 +36124,7 @@ impl App {
     #[cfg(windows)]
     fn consume_deferred_vst3_media_open_in_parked_contexts(
         &mut self,
-        consume: &mut impl FnMut(&mut Self, usize),
+        consume: &mut impl FnMut(&mut Self, usize, FsGridOpenIntent),
     ) {
         let ids: Vec<u64> = self
             .detached_image_windows
@@ -36116,8 +36152,8 @@ impl App {
                 let saved_input_window_id = app.native_video_parked_live_input_window_id;
                 app.native_video_parked_live_input_window_id = Some(id);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if let Some(idx) = app.take_mounted_deferred_vst3_media_open() {
-                        consume(app, idx);
+                    if let Some(request) = app.take_mounted_deferred_vst3_media_open() {
+                        consume(app, request.idx, request.open_intent);
                     }
                 }));
                 app.native_video_parked_live_input_window_id = saved_input_window_id;
@@ -36134,7 +36170,7 @@ impl App {
         // mounted main だけでなく promote 済み active / ParkedLive bundle も同じ ownership
         // seam で mount し、各 context 自身の pending を消費する。
         // (review-v2.3.0 追補 BA-7: vst3 deferred)
-        self.consume_deferred_vst3_media_open_in_all_contexts(|app, idx| {
+        self.consume_deferred_vst3_media_open_in_all_contexts(|app, idx, open_intent| {
             crate::logger::log(format!(
                 "[VST3 startup] deferred media open resumes idx={idx}"
             ));
@@ -36142,9 +36178,10 @@ impl App {
                 app.load_parked_live_media_target(
                     idx,
                     crate::video::PlaybackStartOrigin::NewSource,
+                    open_intent,
                 );
             } else {
-                app.start_fs_load(idx);
+                app.start_fs_load_for_media_request(idx, open_intent);
             }
             ctx.request_repaint();
         });
@@ -36685,7 +36722,7 @@ impl App {
                     idx
                 });
             self.move_grid_cursor(Some(idx), crate::app::GridCursorIntent::Automatic);
-            self.fs_open_intent_from_grid = true;
+            self.fs_open_intent_from_grid = true.into();
             self.open_fullscreen(idx, crate::app::HistoryTrigger::UserChosen);
             if let Some(state) = self.play_test.as_mut() {
                 state.launched_idx = Some(idx);
@@ -46261,7 +46298,7 @@ impl App {
                 return DeferredFsOpenOutcome::WaitingComposition;
             }
             if deferred.from_explicit_open {
-                self.fs_open_intent_from_grid = true;
+                self.fs_open_intent_from_grid = true.into();
             }
             self.move_grid_cursor(Some(new_idx), crate::app::GridCursorIntent::Automatic);
             self.grid_scroll.set_reveal_requested(true);
@@ -49553,7 +49590,7 @@ impl App {
             if let Some(new_idx) = new_idx {
                 #[cfg(windows)]
                 {
-                    self.fs_open_intent_from_grid = true;
+                    self.fs_open_intent_from_grid = true.into();
                 }
                 self.move_grid_cursor(Some(new_idx), crate::app::GridCursorIntent::Automatic);
                 self.grid_scroll.set_reveal_requested(true);
@@ -53357,7 +53394,9 @@ impl App {
         // 要求するため、shift しないと保留 open が黙って失われる)。対象削除なら None。
         #[cfg(windows)]
         {
-            self.vst3_deferred_media_open = self.vst3_deferred_media_open.and_then(shift);
+            self.vst3_deferred_media_open = self
+                .vst3_deferred_media_open
+                .and_then(|request| request.remap(shift));
             // source/fast/tile の owner=None は mounted と promoted active の二義。active bundle が
             // 存在する間は 3 pending の idx 空間も bundle 側なので main items の削除では shift
             // しない。regular open は投影中の ViewerContextId との一致で判定できる。
@@ -53558,7 +53597,9 @@ impl App {
                     if !matches_key(&crate::adjustment_db::normalize_path(item_path)) {
                         return false;
                     }
-                    let vst_waiting = self.vst3_deferred_media_open == Some(idx);
+                    let vst_waiting = self
+                        .vst3_deferred_media_open
+                        .is_some_and(|request| request.idx == idx);
                     let native_waiting =
                         self.native_video_open_pending
                             .as_ref()
@@ -66678,7 +66719,7 @@ impl App {
                             return false;
                         }
                         app.pending_auto_fs_open = true;
-                        app.fs_open_intent_from_grid = true;
+                        app.fs_open_intent_from_grid = true.into();
                         app.with_detached_viewer_main_history_suppressed(|app| {
                             app.load_folder_with_scan(ready.path, Some(scan));
                         });
@@ -66897,7 +66938,7 @@ impl App {
                 // 保ったまま物理一覧上の対象 index を開く。
                 // Binding initialization (or a later explicit F12) already owns this
                 // session. The delayed scan must not decide its presentation again.
-                self.fs_open_intent_from_grid = true;
+                self.fs_open_intent_from_grid = true.into();
                 self.open_fullscreen(image_idx, crate::app::HistoryTrigger::UserChosen);
                 self.move_grid_cursor(Some(image_idx), crate::app::GridCursorIntent::Automatic);
                 self.grid_scroll.set_reveal_requested(true);
@@ -70989,7 +71030,7 @@ impl App {
         self.detached_viewer_folder_nav_reuse_window_once = false;
         self.detached_viewer_focus_requested = false;
         self.detached_viewer_no_activate_once = false;
-        self.fs_open_intent_from_grid = false;
+        self.fs_open_intent_from_grid = false.into();
         self.fs_viewport_shown = false;
         self.fs_viewport_presentation = None;
         self.fs_viewport_recreate_after_hide = false;
@@ -73082,7 +73123,7 @@ impl App {
                     },
                     "start_active_detached_collection_root_image",
                 );
-                app.fs_open_intent_from_grid = false;
+                app.fs_open_intent_from_grid = false.into();
                 app.top_level_grid_view.begin(
                     top_level_grid_view::TopLevelGridSurface::Collection(plan.identity),
                     None,
@@ -73332,7 +73373,8 @@ impl App {
             }
         );
         self.pending_auto_fs_open = !is_image_reopen && !is_archive_scope && !bookmark_open;
-        self.fs_open_intent_from_grid = !is_image_reopen && !is_archive_scope && !bookmark_open;
+        self.fs_open_intent_from_grid =
+            (!is_image_reopen && !is_archive_scope && !bookmark_open).into();
 
         let outcome = self.with_detached_viewer_main_history_suppressed(|app| {
             app.load_detached_book_descriptor(descriptor.clone())
@@ -73345,7 +73387,7 @@ impl App {
             {
                 self.cancel_bookmark_open_request(request_id, "detached_descriptor_open_refused");
             }
-            self.fs_open_intent_from_grid = false;
+            self.fs_open_intent_from_grid = false.into();
             self.terminate_active_detached_open_before_viewport("detached_descriptor_open_refused");
             return false;
         }
@@ -73496,7 +73538,7 @@ impl App {
                 let bookmark_open = app.bookmark_open_pending.is_some();
                 app.pending_auto_fs_open = !is_image_reopen && !is_archive_scope && !bookmark_open;
                 app.fs_open_intent_from_grid =
-                    !is_image_reopen && !is_archive_scope && !bookmark_open;
+                    (!is_image_reopen && !is_archive_scope && !bookmark_open).into();
 
                 let outcome = app.with_detached_viewer_main_history_suppressed(|app| match start {
                     DetachedBookContextStart::Descriptor(descriptor) => {
@@ -74498,7 +74540,7 @@ impl App {
                 self.commit_viewer_session(self.viewer_presentation, true, "resume_still_snapshot");
                 self.detached_viewer_independent_active = true;
                 self.detached_viewer_open_next_still_detached_once = true;
-                self.fs_open_intent_from_grid = false;
+                self.fs_open_intent_from_grid = false.into();
                 self.adopt_active_detached_viewport_runtime_from_passive("resume_still_snapshot");
                 self.open_fullscreen(idx, crate::app::HistoryTrigger::UserChosen);
                 snapshot.restore_view_transform(self);
@@ -74983,6 +75025,7 @@ impl App {
             };
             let location = self.top_bar_location_text(idx);
             return Some(DetachedImageWindowSnapshot {
+                mirror_x: self.display_mirror_effective_for_view(),
                 id,
                 display,
                 title: self.detached_image_snapshot_title_for_idx(idx),
@@ -75117,6 +75160,7 @@ impl App {
         let visible_region =
             crate::displayed_image_transform::DisplayedImageTransform::from_resolved_rect(
                 crate::displayed_image_transform::DisplayedImageTransformInput {
+                    mirror_x: self.display_mirror_effective_for_view(),
                     // 貼り先ではなく **UV を取るためだけ**の transform。渡す矩形は layout が
                     // 既に寄せ済みなので、ここで `Texels` を宣言すると二重に寄って 1px 縮む。
                     // 寄せるのは 1 回だけという規則をこちら側でも守る。
@@ -75204,6 +75248,7 @@ impl App {
         ));
         let location = self.top_bar_location_text(idx);
         Some(DetachedImageWindowSnapshot {
+            mirror_x: self.display_mirror_effective_for_view(),
             id,
             display: texture.into(),
             title: self.detached_image_snapshot_title_for_idx(idx),
@@ -75254,6 +75299,7 @@ impl App {
              placement={placement:?}"
         ));
         Some(DetachedImageWindowSnapshot {
+            mirror_x: self.display_mirror_effective_for_view(),
             id,
             display: crate::gpu_lanczos::FullscreenPaintResource::direct(texture).into(),
             title,
@@ -75401,7 +75447,7 @@ impl App {
             || self.detached_viewer_main_history_suppression_depth != 0
             || self.fullscreen_idx.is_some()
             || self.detached_viewer_folder_nav_reuse_window_once
-            || !self.fs_open_intent_from_grid
+            || !self.fs_open_intent_from_grid.is_from_grid()
             || !self.detached_still_open_is_independent(idx)
             || (!Self::browser_overlay_adoption(viewer_adoption)
                 && !matches!(
@@ -75894,7 +75940,9 @@ impl App {
 
     #[cfg(windows)]
     fn prepare_detached_image_windows_for_open(&mut self, idx: usize) {
-        if !self.fs_open_intent_from_grid || !self.viewer_item_supports_detached_still(idx) {
+        if !self.fs_open_intent_from_grid.is_from_grid()
+            || !self.viewer_item_supports_detached_still(idx)
+        {
             return;
         }
         let always_new = self.settings.detached_viewer_open_images_in_window;
@@ -75964,7 +76012,8 @@ impl App {
                  idx={idx} current_idx={current_idx:?} always_new={always_new} \
                  grid_intent={} folder_nav_reuse_once={} \
                  base_placement={base_placement:?}",
-                self.fs_open_intent_from_grid, self.detached_viewer_folder_nav_reuse_window_once
+                self.fs_open_intent_from_grid.is_from_grid(),
+                self.detached_viewer_folder_nav_reuse_window_once
             ));
             self.transition_detached_window_state(
                 window_id,
@@ -77350,7 +77399,7 @@ impl App {
         idx: usize,
         presentation: ViewerPresentation,
     ) -> Option<u64> {
-        if !self.fs_open_intent_from_grid
+        if !self.fs_open_intent_from_grid.is_from_grid()
             || !matches!(presentation, ViewerPresentation::DetachedWindow)
             || !self.viewer_item_supports_detached_still(idx)
             || !self.fullfeature_linked_still_media_window_mode()
@@ -77443,7 +77492,7 @@ impl App {
                 self.new_detached_open_is_independent(idx)
             };
         let focus_detached_from_grid = matches!(presentation, ViewerPresentation::DetachedWindow)
-            && (self.fs_open_intent_from_grid || browser_overlay);
+            && (self.fs_open_intent_from_grid.is_from_grid() || browser_overlay);
         if browser_overlay {
             self.detached_viewer_no_activate_once = false;
             self.clear_pending_main_foreground_reclaim();
@@ -77461,7 +77510,7 @@ impl App {
             self.settings.detached_viewer_enabled,
             self.settings.detached_viewer_open_images_in_window,
             self.detached_viewer_open_next_still_detached_once,
-            self.fs_open_intent_from_grid,
+            self.fs_open_intent_from_grid.is_from_grid(),
             self.active_detached_context_debug_state(),
             self.active_detached_session,
             self.detached_viewer_window_id(),
@@ -77717,7 +77766,7 @@ impl App {
             && self.detached_viewer_window_id().is_some();
         self.detached_viewer_folder_nav_reuse_window_once = false;
         if reuse {
-            self.fs_open_intent_from_grid = false;
+            self.fs_open_intent_from_grid = false.into();
             self.log_detached_image_window_debug(format!(
                 "folder_nav_reuse_window_open idx={idx} window_id={:?} \
                  generation={} presentation={presentation:?}",
@@ -77730,7 +77779,7 @@ impl App {
                  presentation={presentation:?} supports_still={} grid_intent={}",
                 self.detached_viewer_window_id(),
                 self.viewer_item_supports_detached_still(idx),
-                self.fs_open_intent_from_grid
+                self.fs_open_intent_from_grid.is_from_grid()
             ));
         }
         reuse
@@ -78143,7 +78192,7 @@ impl App {
             {
                 return admission;
             }
-            self.fs_open_intent_from_grid = true;
+            self.fs_open_intent_from_grid = true.into();
         }
         let total_perf_t0 = start_fs_open_perf_span(&perf);
         #[cfg(windows)]
@@ -78252,7 +78301,7 @@ impl App {
         let detached_presentation_perf_t0 = start_fs_open_perf_span(&perf);
         #[cfg(windows)]
         if self.fs_media_open_forced_presentation.is_none()
-            && !self.fs_open_intent_from_grid
+            && !self.fs_open_intent_from_grid.is_from_grid()
             && self.fullscreen_idx.is_some()
             && self.viewer_item_is_media(idx)
         {
@@ -78272,8 +78321,11 @@ impl App {
             detached_presentation_perf_t0,
         );
         #[cfg(windows)]
-        if self.vst3_deferred_media_open.is_some() && self.vst3_deferred_media_open != Some(idx) {
-            self.vst3_deferred_media_open = None;
+        {
+            // Every admitted open supersedes the previous request, including the
+            // same index and cache hits. Unaccepted grid intent belongs to the
+            // next open and is deliberately not part of this retirement.
+            self.retire_mounted_deferred_media_open("open_replaced");
         }
         // フルスクリーン側ではページ単位 (= 1 ファイル/1 ページ) 操作中心になるため、
         // グリッド側で積み上げた Undo は破棄する。フルスクリーン中の操作は新しい
@@ -78313,6 +78365,10 @@ impl App {
         if self.fullscreen_idx != Some(idx) {
             self.set_fullscreen_page_slice_for_display_unit(crate::page_split::PageSlice::Full);
         }
+        self.fs_open_intent_from_grid = self
+            .fs_open_intent_from_grid
+            .admit_viewer_entry(self.fullscreen_idx.is_some());
+        let display_mirror_new_grid_entry = self.fs_open_intent_from_grid.is_viewer_entry();
         self.fullscreen_idx = Some(idx);
         #[cfg(windows)]
         self.publish_effetune_auto_fullscreen();
@@ -78514,6 +78570,14 @@ impl App {
         // 透過背景は「一時的な好み」なので画像切替時にリセット (plan-v0.7.0.md の方針)
         self.fs_transparent_bg_mode = 0;
 
+        // A new native video has no transport yet. Its admitted entry travels
+        // with the existing open intent until the player/output is attached.
+        if !matches!(self.items.get(idx), Some(GridItem::Video(_)))
+            || self.fs_cache.contains_key(&idx)
+        {
+            self.notify_display_mirror_on_viewer_entry(display_mirror_new_grid_entry);
+        }
+
         match self.items.get(idx) {
             Some(GridItem::Image(_))
             | Some(GridItem::ZipImage { .. })
@@ -78553,10 +78617,6 @@ impl App {
                 if self.fs_cache.contains_key(&idx) {
                     self.fs_video_open_autoplay_override = None;
                     self.fs_video_open_ignore_resume_once = false;
-                    #[cfg(windows)]
-                    {
-                        self.vst3_deferred_media_open = None;
-                    }
                     if video_ignore_resume_once {
                         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&idx) {
                             player.seek(
@@ -78614,13 +78674,12 @@ impl App {
                         crate::logger::log(format!(
                             "[VST3 startup] defer video open idx={idx} until background load completes"
                         ));
-                        self.fs_open_intent_from_grid = grid_open_intent;
-                        self.vst3_deferred_media_open = Some(idx);
+                        self.vst3_deferred_media_open =
+                            Some(DeferredMediaOpen::new(idx, grid_open_intent));
                         finish_fs_open_perf_span(&mut perf, FsOpenPerfSpan::Total, total_perf_t0);
                         return ActionAdmission::Accepted;
                     }
                     crate::logger::log(format!("  video idx={idx} → start inline playback"));
-                    self.fs_open_intent_from_grid = grid_open_intent;
                     let start_fs_load_perf_t0 = start_fs_open_perf_span(&perf);
                     self.start_media_load_with_origin(
                         idx,
@@ -78632,6 +78691,7 @@ impl App {
                                 crate::video::PlaybackStartOrigin::ContinuousAdvance
                             }
                         },
+                        grid_open_intent,
                     );
                     finish_fs_open_perf_span(
                         &mut perf,
@@ -78668,16 +78728,13 @@ impl App {
                         crate::logger::log(format!(
                             "[VST3 startup] defer audio open idx={idx} until background load completes"
                         ));
-                        self.fs_open_intent_from_grid = grid_open_intent;
-                        self.vst3_deferred_media_open = Some(idx);
+                        self.vst3_deferred_media_open =
+                            Some(DeferredMediaOpen::new(idx, grid_open_intent));
                         finish_fs_open_perf_span(&mut perf, FsOpenPerfSpan::Total, total_perf_t0);
                         return ActionAdmission::Accepted;
                     }
                     crate::logger::log(format!("  audio idx={idx} → start music view playback"));
-                    // open_fullscreen 冒頭で take した grid/nav ワンショットを start_fs_load の
-                    // 音声分岐が再度 take するので、動画分岐 (25987) と同じく戻してから呼ぶ。
-                    // これで「音声 × 一覧から開く」設定 (music_open_resume) が効く (Codex P2)。
-                    self.fs_open_intent_from_grid = grid_open_intent;
+                    // Pass the admitted open's origin directly; it is not a new App intent.
                     let start_fs_load_perf_t0 = start_fs_open_perf_span(&perf);
                     self.start_media_load_with_origin(
                         idx,
@@ -78689,6 +78746,7 @@ impl App {
                                 crate::video::PlaybackStartOrigin::ContinuousAdvance
                             }
                         },
+                        grid_open_intent,
                     );
                     finish_fs_open_perf_span(
                         &mut perf,
@@ -83664,6 +83722,8 @@ impl App {
         if changed.is_empty() {
             return;
         }
+        #[cfg(windows)]
+        self.sync_video_source_rotations_for_keys(&changed);
         self.caption_display
             .invalidate_rotation_keys(changed.iter().map(String::as_str));
         self.auto_tag_display
@@ -86725,6 +86785,7 @@ impl App {
             purpose,
             FsPageLoadContract::Sequential,
             crate::video::PlaybackStartOrigin::NewSource,
+            None,
         );
         // A PDF without viewport/canonical dimensions has not been admitted yet.
         // Re-evaluating that demand must not emit a caller record every frame.
@@ -87031,10 +87092,30 @@ impl App {
         &mut self,
         idx: usize,
         origin: crate::video::PlaybackStartOrigin,
+        open_intent: FsGridOpenIntent,
     ) {
         let purpose = FsLoadPurpose::for_page(self.fullscreen_idx == Some(idx));
-        self.start_fs_load_with_purpose(idx, purpose, FsPageLoadContract::Sequential, origin);
+        self.start_fs_load_with_purpose(
+            idx,
+            purpose,
+            FsPageLoadContract::Sequential,
+            origin,
+            Some(open_intent),
+        );
         self.register_media_playback_origin(idx, origin);
+    }
+
+    /// Complete an admitted deferred media request without publishing its origin
+    /// into the slot for an unrelated, not-yet-admitted grid open.
+    fn start_fs_load_for_media_request(&mut self, idx: usize, open_intent: FsGridOpenIntent) {
+        let purpose = FsLoadPurpose::for_page(self.fullscreen_idx == Some(idx));
+        self.start_fs_load_with_purpose(
+            idx,
+            purpose,
+            FsPageLoadContract::Sequential,
+            crate::video::PlaybackStartOrigin::NewSource,
+            Some(open_intent),
+        );
     }
 
     fn start_fs_load_with_contract(&mut self, idx: usize, contract: FsPageLoadContract) {
@@ -87044,6 +87125,7 @@ impl App {
             purpose,
             contract,
             crate::video::PlaybackStartOrigin::NewSource,
+            None,
         );
     }
 
@@ -87053,13 +87135,21 @@ impl App {
         purpose: FsLoadPurpose,
         contract: FsPageLoadContract,
         playback_origin: crate::video::PlaybackStartOrigin,
+        open_intent: Option<FsGridOpenIntent>,
     ) {
         let priority = if self.page_is_displayed_now(idx) {
             FsPageLoadPriority::High
         } else {
             FsPageLoadPriority::Normal
         };
-        self.start_fs_load_with_priority(idx, purpose, contract, playback_origin, priority);
+        self.start_fs_load_with_priority(
+            idx,
+            purpose,
+            contract,
+            playback_origin,
+            priority,
+            open_intent,
+        );
     }
 
     fn start_fs_load_with_priority(
@@ -87069,6 +87159,7 @@ impl App {
         contract: FsPageLoadContract,
         playback_origin: crate::video::PlaybackStartOrigin,
         scheduler_priority: FsPageLoadPriority,
+        open_intent: Option<FsGridOpenIntent>,
     ) {
         if !matches!(purpose, FsLoadPurpose::Original { .. })
             && (self
@@ -87121,7 +87212,8 @@ impl App {
                 }
             }
             if !self.fs_cache.contains_key(&idx) {
-                let from_grid = std::mem::take(&mut self.fs_open_intent_from_grid);
+                let from_grid = open_intent
+                    .unwrap_or_else(|| std::mem::take(&mut self.fs_open_intent_from_grid));
                 let autoplay_override = if self.remote_session_blocks_local_control() {
                     self.fs_video_open_autoplay_override = None;
                     Some(false)
@@ -87195,7 +87287,10 @@ impl App {
                             // 動画経路: 常に映像フレームを持つ。
                             false,
                         )
-                        .map(|config| self.initialize_native_display_color_config(config))
+                        .map(|mut config| {
+                            config.user_rotation = self.video_user_rotation_for_path(&vp);
+                            self.initialize_native_display_color_config(config)
+                        })
                     })
                 };
                 #[cfg(windows)]
@@ -87212,7 +87307,7 @@ impl App {
                 let mut player = self.build_video_player_for_open(
                     idx,
                     vp,
-                    from_grid,
+                    from_grid.is_from_grid(),
                     autoplay_override,
                     ignore_resume,
                     crate::video::VideoOutputConsumer::Presentation,
@@ -87235,6 +87330,7 @@ impl App {
                     },
                 );
                 self.fs_margin_bbox_cache.remove(&idx);
+                self.notify_display_mirror_on_viewer_entry(from_grid.is_viewer_entry());
                 #[cfg(windows)]
                 self.init_normalize_state_for_opened_video(idx);
                 #[cfg(windows)]
@@ -87273,10 +87369,11 @@ impl App {
                 self.activity_gate.bump();
                 // 一覧から開いた (grid) か移動 (nav) かのワンショットフラグを消費する
                 // (動画分岐と同じ std::mem::take 規約)。resume 設定の選択に使う。
-                let from_grid = std::mem::take(&mut self.fs_open_intent_from_grid);
+                let from_grid = open_intent
+                    .unwrap_or_else(|| std::mem::take(&mut self.fs_open_intent_from_grid));
                 let player = self.build_audio_player_for_open(
                     ap,
-                    from_grid,
+                    from_grid.is_from_grid(),
                     !self.remote_session_blocks_local_control(),
                 );
                 player.classify_pending_playback_start(playback_origin);
@@ -88979,7 +89076,7 @@ impl App {
                 // grid-open intent survives here, always-new detached mode can
                 // allocate a fresh window_id and briefly show the default-sized
                 // viewport instead of reusing the existing detached host.
-                self.fs_open_intent_from_grid = false;
+                self.fs_open_intent_from_grid = false.into();
                 self.fs_viewport_shown = true;
                 self.commit_viewer_session(
                     viewer_presentation,
@@ -89018,7 +89115,7 @@ impl App {
         self.close_fullscreen_content();
         // Folder navigation is never a grid-originated open; prevent a stale
         // intent from changing detached window allocation on the next reopen.
-        self.fs_open_intent_from_grid = false;
+        self.fs_open_intent_from_grid = false.into();
     }
 
     /// フルスクリーン表示を終了し、先読みキャッシュを全クリアする。
@@ -96165,6 +96262,7 @@ impl App {
             purpose,
             FsPageLoadContract::Sequential,
             crate::video::PlaybackStartOrigin::NewSource,
+            None,
         );
         self.fs_pending
             .get(&idx)
@@ -96535,6 +96633,7 @@ impl App {
                 contract,
                 crate::video::PlaybackStartOrigin::NewSource,
                 priority,
+                None,
             );
             self.fs_page_load_state(idx)
         } else {
@@ -100380,7 +100479,7 @@ impl App {
             self.detached_viewer_independent_active,
             self.detached_image_windows.len(),
             self.detached_viewer_open_next_still_detached_once,
-            self.fs_open_intent_from_grid
+            self.fs_open_intent_from_grid.is_from_grid()
         ));
         // Inc 7 (7e): 動画→音声モード中は native presenter が hide されている (または VST ホストとして
         // 流用中)。F12 の presentation 切替は動画の場合 presenter を能動 rebuild する (下の video 分岐)
@@ -107420,17 +107519,17 @@ impl App {
             crate::logger::log(format!(
                 "[VST3 startup] defer parked media open idx={next_idx} until background load completes"
             ));
-            self.vst3_deferred_media_open = Some(next_idx);
+            self.vst3_deferred_media_open =
+                Some(DeferredMediaOpen::new(next_idx, FsGridOpenIntent::None));
             return;
         }
-        self.vst3_deferred_media_open = None;
         if target_is_video && !cached {
             self.fs_video_open_autoplay_override = autoplay_override;
             self.fs_video_open_ignore_resume_once = ignore_resume;
         }
         // This load boundary already retires other players in the mounted context,
         // saves resume positions and carries the context owner through a deferred open.
-        self.load_parked_live_media_target(next_idx, origin);
+        self.load_parked_live_media_target(next_idx, origin, FsGridOpenIntent::None);
         self.fs_video_open_autoplay_override = None;
         self.fs_video_open_ignore_resume_once = false;
         if cached {
@@ -107473,12 +107572,13 @@ impl App {
         &mut self,
         next_idx: usize,
         origin: crate::video::PlaybackStartOrigin,
+        open_intent: FsGridOpenIntent,
     ) {
         let drops_output = self
             .fs_cache
             .iter()
             .any(|(idx, entry)| *idx != next_idx && matches!(entry, FsCacheEntry::Video { .. }));
-        self.start_media_load_with_origin(next_idx, origin);
+        self.start_media_load_with_origin(next_idx, origin, open_intent);
         if drops_output {
             self.video_presentation_transition
                 .retire_media_output(self.viewer_presentation);
@@ -107490,6 +107590,7 @@ impl App {
         if !self.viewer_item_is_media(next_idx) {
             return false;
         }
+        self.retire_mounted_deferred_media_open("parked_open_replaced");
         self.sync_main_selection_from_viewer_idx(next_idx);
         self.fullscreen_epub_source = None;
         self.fullscreen_idx = Some(next_idx);
@@ -107500,7 +107601,7 @@ impl App {
         self.video_audio_vst = None;
         self.video_audio_mode_runtime = None;
         self.video_continuous_last_eof = None;
-        self.fs_open_intent_from_grid = false;
+        self.fs_open_intent_from_grid = false.into();
         self.fs_video_open_autoplay_override = None;
         self.fs_video_open_ignore_resume_once = false;
         true
@@ -109540,6 +109641,7 @@ impl App {
     ) -> crate::video::NativeVideoOutputConfig {
         // Keep the existing config constructor API stable for callers without App state.
         // Product output entry points initialize proofing before spawning/attaching output.
+        config.display_mirror = self.display_mirror.0;
         config.display_color_transform = self.native_display_color_snapshot();
         config
     }
@@ -113254,6 +113356,8 @@ fn native_video_presenter_config(
         editor_ui_snapshot,
         main_hwnd_for_raise,
         video_grade,
+        user_rotation: crate::rotation_db::Rotation::None,
+        display_mirror: false,
         display_color_transform: None,
         chrome,
         scale_filter,

@@ -170,6 +170,7 @@ fn edited_clipboard_producer_rejects_non_page_kinds_and_out_of_range_indices() {
 fn displayed_page(idx: usize) -> crate::displayed_image_transform::DisplayedImageTransform {
     use crate::displayed_image_transform::*;
     DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         page_idx: idx,
         viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0)),
         source_size: egui::vec2(8.0, 6.0),

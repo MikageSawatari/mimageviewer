@@ -109,6 +109,8 @@ mod overview_page_turn_tests;
 mod page_turn;
 #[cfg(test)]
 pub(crate) mod root_key_effect_probe;
+#[cfg(test)]
+mod video_rotation_1039_tests;
 #[cfg(all(test, windows))]
 pub(crate) use page_turn::SharedImmediateFrame;
 #[cfg(all(test, windows))]
@@ -4167,6 +4169,7 @@ impl FsCapturedWhiteCompanion {
         }
         resolve_fs_image_transform(
             DisplayedImageTransformInput {
+                mirror_x: captured.mirror_x,
                 page_idx: captured.page_idx,
                 viewport_rect: viewport,
                 source_size: captured.source_size,
@@ -4424,6 +4427,7 @@ fn build_flat_navigator_layout(
     for (main, visible_uv) in main_pages.into_iter().zip(visible_uvs) {
         let navigator = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: main.mirror_x,
                 // 縮図なので寄せない。主表示を比例縮小した位置関係そのものが情報で、
                 // 貼るのもリサンプラの出力ではない (カタログのサムネイル)。
                 pixel_fit: RectPixelFit::Proportional,
@@ -4500,6 +4504,7 @@ fn build_similar_preview_navigator_layout(
         egui::Rect::from_center_size(canvas_rect.center(), content_bounds.size() * screen_scale);
     let image = DisplayedImageGeometry::from_resolved_rect(
         DisplayedImageGeometryInput {
+            mirror_x: main.mirror_x,
             pixel_fit: RectPixelFit::Proportional,
             viewport_rect: canvas_rect,
             source_size: main.source_size,
@@ -5118,6 +5123,7 @@ struct LoupeSampleMapping {
 }
 
 fn loupe_sample_mapping(
+    mirror_x: bool,
     uv_center: egui::Vec2,
     half_uv: egui::Vec2,
     _loupe_rect: egui::Rect,
@@ -5140,8 +5146,19 @@ fn loupe_sample_mapping(
         );
         let image_min = _loupe_rect.min + image_min_fraction * _loupe_rect.size();
         let image_max = _loupe_rect.min + image_max_fraction * _loupe_rect.size();
-        egui::Rect::from_min_max(image_min, image_max)
+        let rect = egui::Rect::from_min_max(image_min, image_max);
+        if mirror_x {
+            let axis = _loupe_rect.center().x;
+            egui::Rect::from_min_max(
+                egui::pos2(2.0 * axis - rect.right(), rect.top()),
+                egui::pos2(2.0 * axis - rect.left(), rect.bottom()),
+            )
+        } else {
+            rect
+        }
     };
+    #[cfg(not(test))]
+    let _ = mirror_x;
     LoupeSampleMapping {
         uv_rect: egui::Rect::from_min_max(uv_min, uv_max),
         #[cfg(test)]
@@ -11034,6 +11051,7 @@ pub(crate) fn fs_image_draw_geometry_for_size(
     content_bbox: Option<egui::Rect>,
 ) -> Option<(egui::Rect, f32)> {
     DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         pixel_fit: RectPixelFit::Texels,
         page_idx: 0,
         viewport_rect: full_rect,
@@ -13681,6 +13699,7 @@ impl App {
         };
         let transform = resolve_fs_image_transform(
             DisplayedImageTransformInput {
+                mirror_x: self.display_mirror_effective_for_view(),
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: page.idx(),
                 viewport_rect: viewport,
@@ -16269,6 +16288,7 @@ impl App {
             .unwrap_or(tex_size);
         let resolved = ResolvedZTransform::resolve(ZTransformInput {
             image: DisplayedImageTransformInput {
+                mirror_x: self.display_mirror_effective_for_view(),
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: fs_idx,
                 viewport_rect: image_rect,
@@ -18110,6 +18130,8 @@ impl SplitDecision {
 /// 「まだ分からないので割らない」と「縦長だから割らない」が別の意味を持つので、
 /// 判定と探索を分けてある。
 fn known_page_dims(
+    mirror_x: bool,
+    user_rotation: crate::rotation_db::Rotation,
     idx: usize,
     fs_cache: &ItemsGenerationMap<FsCacheEntry>,
     thumbnails: &[ThumbnailState],
@@ -18117,7 +18139,10 @@ fn known_page_dims(
     items_generation: u64,
 ) -> Option<(u32, u32)> {
     // フルサイズキャッシュから判定
-    if let Some(dims) = fs_cache.get(&idx).and_then(fs_cache_entry_page_dims) {
+    if let Some(dims) = fs_cache
+        .get(&idx)
+        .and_then(|entry| fs_cache_entry_page_dims(entry, mirror_x, user_rotation))
+    {
         return Some(dims);
     }
     // サムネイルから判定
@@ -18160,7 +18185,11 @@ fn known_page_dims(
     page_dims_cache.get(items_generation, idx)
 }
 
-pub(crate) fn fs_cache_entry_page_dims(entry: &FsCacheEntry) -> Option<(u32, u32)> {
+pub(crate) fn fs_cache_entry_page_dims(
+    entry: &FsCacheEntry,
+    mirror_x: bool,
+    user_rotation: crate::rotation_db::Rotation,
+) -> Option<(u32, u32)> {
     fn from_usize(dims: [usize; 2]) -> Option<(u32, u32)> {
         Some((u32::try_from(dims[0]).ok()?, u32::try_from(dims[1]).ok()?))
     }
@@ -18179,7 +18208,12 @@ pub(crate) fn fs_cache_entry_page_dims(entry: &FsCacheEntry) -> Option<(u32, u32
                 info.height,
                 info.sar_num,
                 info.sar_den,
-                info.orientation,
+                crate::video::display_metadata::effective_display_orientation(
+                    info.orientation,
+                    crate::video::display_metadata::user_rotation_orientation(user_rotation),
+                    mirror_x,
+                    false, // Cached page dimensions describe the ordinary flat display.
+                ),
             )
         }),
         FsCacheEntry::Failed => None,
@@ -22189,7 +22223,14 @@ impl App {
         let live_dims = self
             .fs_cache
             .iter()
-            .filter_map(|(&idx, entry)| fs_cache_entry_page_dims(entry).map(|dims| (idx, dims)))
+            .filter_map(|(&idx, entry)| {
+                fs_cache_entry_page_dims(
+                    entry,
+                    self.display_mirror_effective_for_view(),
+                    self.video_user_rotation_for_idx(idx),
+                )
+                .map(|dims| (idx, dims))
+            })
             .collect::<Vec<_>>();
         for (idx, dims) in live_dims {
             self.record_page_dims_for_spread(idx, dims);
@@ -22215,6 +22256,8 @@ impl App {
                 .map(|[w, h]| (w as u32, h as u32));
         }
         known_page_dims(
+            self.display_mirror_effective_for_view(),
+            self.video_user_rotation_for_idx(idx),
             idx,
             &self.fs_cache,
             &self.thumbnails,
@@ -22229,7 +22272,13 @@ impl App {
     }
 
     pub(crate) fn record_fs_cache_page_dims_for_spread(&mut self, idx: usize) {
-        let dims = self.fs_cache.get(&idx).and_then(fs_cache_entry_page_dims);
+        let dims = self.fs_cache.get(&idx).and_then(|entry| {
+            fs_cache_entry_page_dims(
+                entry,
+                self.display_mirror_effective_for_view(),
+                self.video_user_rotation_for_idx(idx),
+            )
+        });
         if let Some(dims) = dims {
             self.record_page_dims_for_spread(idx, dims);
         }
@@ -24443,7 +24492,7 @@ impl App {
                     resource.visible_region_request(&transform, clip_rect),
                 );
                 let rect_norm = Self::normalize_rect_to_full_rect(bake_rect, full_rect);
-                let uv_rect = Self::full_uv_rect();
+                let uv_rect = transform.uv_rect;
                 let clip_rect_norm = Self::normalize_rect_to_full_rect(clip_rect, full_rect);
                 self.log_detached_frozen_page_bake_debug(
                     "continuous",
@@ -24462,6 +24511,7 @@ impl App {
                     placement,
                 );
                 Some(crate::app::DetachedImageWindowFrozenPage {
+                    mirror_x: transform.mirror_x,
                     texture,
                     paint_rect_norm: rect_norm,
                     uv_rect,
@@ -24551,6 +24601,7 @@ impl App {
             let coordinate_size = egui::vec2(w as f32, h as f32);
             resolve_fs_image_transform(
                 DisplayedImageTransformInput {
+                    mirror_x: self.display_mirror_effective_for_view(),
                     pixel_fit: RectPixelFit::Texels,
                     page_idx: idx,
                     viewport_rect: image_rect,
@@ -24687,11 +24738,16 @@ impl App {
                 };
             let transform = captured_white
                 .and_then(|captured| {
-                    captured.reprojected_real_transform(image_rect, pixels_per_point)
+                    captured
+                        .reprojected_real_transform(image_rect, pixels_per_point)
+                        .map(|transform| {
+                            transform.with_display_mirror(self.display_mirror_effective_for_view())
+                        })
                 })
                 .or_else(|| {
                     resolve_fs_image_transform(
                         DisplayedImageTransformInput {
+                            mirror_x: self.display_mirror_effective_for_view(),
                             pixel_fit: RectPixelFit::Texels,
                             page_idx: page.idx(),
                             viewport_rect: image_rect,
@@ -24751,7 +24807,7 @@ impl App {
             );
             let paint_rect_norm = Self::normalize_rect_to_full_rect(bake_rect, full_rect);
             let clip_rect_norm = Self::normalize_rect_to_full_rect(clip_rect, full_rect);
-            let uv_rect = Self::full_uv_rect();
+            let uv_rect = transform.uv_rect;
             self.log_detached_frozen_page_bake_debug(
                 "singleton",
                 window_id,
@@ -24769,6 +24825,7 @@ impl App {
                 placement,
             );
             return vec![crate::app::DetachedImageWindowFrozenPage {
+                mirror_x: transform.mirror_x,
                 texture,
                 paint_rect_norm,
                 uv_rect,
@@ -24963,8 +25020,8 @@ impl App {
         let right_rect_norm = Self::normalize_rect_to_full_rect(right_bake_rect, full_rect);
         let left_clip_rect_norm = Self::normalize_rect_to_full_rect(left_clip_rect, full_rect);
         let right_clip_rect_norm = Self::normalize_rect_to_full_rect(right_clip_rect, full_rect);
-        let left_uv_rect = Self::full_uv_rect();
-        let right_uv_rect = Self::full_uv_rect();
+        let left_uv_rect = left_transform.uv_rect;
+        let right_uv_rect = right_transform.uv_rect;
         self.log_detached_frozen_page_bake_debug(
             "spread",
             window_id,
@@ -25000,6 +25057,7 @@ impl App {
 
         vec![
             crate::app::DetachedImageWindowFrozenPage {
+                mirror_x: left_transform.mirror_x,
                 texture: left_texture,
                 paint_rect_norm: left_rect_norm,
                 uv_rect: left_uv_rect,
@@ -25011,6 +25069,7 @@ impl App {
                 test_script_placement: format!("{:?}", resolved_placement),
             },
             crate::app::DetachedImageWindowFrozenPage {
+                mirror_x: right_transform.mirror_x,
                 texture: right_texture,
                 paint_rect_norm: right_rect_norm,
                 uv_rect: right_uv_rect,
@@ -25083,7 +25142,15 @@ impl App {
         );
         paint_image_underlay(
             &painter,
-            ImagePaintQuad::from_rect(paint_rect, image_rect.center(), window.free_rotation),
+            ImagePaintQuad::from_rect(
+                paint_rect,
+                image_rect.center(),
+                window.free_rotation,
+                crate::displayed_image_transform::DisplayMirrorAxis::for_paint_rect(
+                    window.mirror_x,
+                    paint_rect,
+                ),
+            ),
             &bg_style,
         );
         #[cfg(test)]
@@ -25093,6 +25160,10 @@ impl App {
             image_rect,
             window.rotation,
             window.free_rotation,
+            crate::displayed_image_transform::DisplayMirrorAxis::for_paint_rect(
+                window.mirror_x,
+                paint_rect,
+            ),
             uv_rect,
             egui::Color32::WHITE,
         );
@@ -25150,9 +25221,25 @@ impl App {
                 let paint_rect = Self::rect_from_normalized(full_rect, page.paint_rect_norm);
                 let clip_rect = Self::rect_from_normalized(full_rect, page.clip_rect_norm);
                 let painter = painter.with_clip_rect(clip_rect);
+                let (content_rect, _) = fs_image_paint_rect_and_uv(
+                    paint_rect,
+                    page.rotation,
+                    page.free_rotation,
+                    Some(page.uv_rect),
+                );
+                let display_mirror =
+                    crate::displayed_image_transform::DisplayMirrorAxis::for_paint_rect(
+                        page.mirror_x,
+                        content_rect,
+                    );
                 paint_image_underlay(
                     &painter,
-                    ImagePaintQuad::from_rect(paint_rect, paint_rect.center(), page.free_rotation),
+                    ImagePaintQuad::from_rect(
+                        content_rect,
+                        paint_rect.center(),
+                        page.free_rotation,
+                        display_mirror,
+                    ),
                     &bg_style,
                 );
                 #[cfg(test)]
@@ -25165,7 +25252,8 @@ impl App {
                     paint_rect,
                     page.rotation,
                     page.free_rotation,
-                    Self::full_uv_rect(),
+                    display_mirror,
+                    page.uv_rect,
                     egui::Color32::WHITE,
                 );
                 #[cfg(all(windows, feature = "test-script"))]
@@ -31099,6 +31187,7 @@ impl App {
                             if let Some(compare_size) = compare_size {
                                 single_transform = DisplayedImageTransform::resolve(
                                     DisplayedImageTransformInput {
+                                        mirror_x: false,
                                         pixel_fit: RectPixelFit::Texels,
                                         page_idx: paint_idx,
                                         viewport_rect: image_rect,
@@ -34508,7 +34597,9 @@ impl App {
                 .waiting_for_display();
         #[cfg(windows)]
         let vst3_waiting_for_video = is_video
-            && self.vst3_deferred_media_open == Some(fs_idx)
+            && self
+                .vst3_deferred_media_open
+                .is_some_and(|request| request.idx == fs_idx)
             && self.vst3_startup_load.is_some();
         #[cfg(not(windows))]
         let vst3_waiting_for_video = false;
@@ -39062,6 +39153,18 @@ impl App {
             self.show_context_shortcuts_help = true;
             return action;
         }
+        if !fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.any_modal_dialog_open_for_fullscreen_keys()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::FsDisplayMirrorToggle)
+        {
+            self.toggle_display_mirror(ctx);
+            return action;
+        }
         let video_horizontal_arrow_key = is_video_fs
             && ctx.input(|i| {
                 i.events.iter().any(|event| {
@@ -39871,9 +39974,12 @@ impl App {
             && self
                 .keymap
                 .consume_action(ctx, KeyAction::FsSeekStripToggle);
-        let key_r = !fs_music_view_active && self.keymap.consume_action(ctx, KeyAction::FsRotateCw);
-        let key_l =
-            !fs_music_view_active && self.keymap.consume_action(ctx, KeyAction::FsRotateCcw);
+        let key_r = !is_video_fs
+            && !fs_music_view_active
+            && self.keymap.consume_action(ctx, KeyAction::FsRotateCw);
+        let key_l = !is_video_fs
+            && !fs_music_view_active
+            && self.keymap.consume_action(ctx, KeyAction::FsRotateCcw);
         let key_z_raw =
             !fs_music_view_active && self.keymap.consume_action(ctx, KeyAction::FsImageAnalysis);
         // V: 360 度パノラマビューワーモード トグル (docs/panorama-360-view-plan.md)。
@@ -41790,6 +41896,17 @@ impl App {
                     true,
                     None,
                 ),
+                FullscreenOverflowItemId::DisplayMirror => (
+                    self.keymap
+                        .first_chord_bracket_label(item.label(), KeyAction::FsDisplayMirrorToggle),
+                    if self.display_mirror.is_enabled() {
+                        "ON".to_string()
+                    } else {
+                        "OFF".to_string()
+                    },
+                    true,
+                    None,
+                ),
                 FullscreenOverflowItemId::DetachedViewer => {
                     let state = self.detached_toggle_row_state();
                     (
@@ -42151,6 +42268,9 @@ impl App {
                 }
                 FullscreenOverflowItemId::PixelGrid => self.toggle_fs_pixel_grid(),
                 FullscreenOverflowItemId::LoupeLock => self.toggle_fs_loupe_lock(),
+                FullscreenOverflowItemId::DisplayMirror => {
+                    self.toggle_display_mirror(ctx);
+                }
                 FullscreenOverflowItemId::DetachedViewer => {
                     self.dismiss_fs_overflow_panel();
                     self.toggle_detached_viewer_mode();
@@ -42329,6 +42449,7 @@ impl App {
         if let [page] = layout.pages.as_slice() {
             let main = page.main;
             let base = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+                mirror_x: main.mirror_x,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: main.page_idx,
                 viewport_rect: main.viewport_rect,
@@ -43199,6 +43320,7 @@ impl App {
                 layout.content_rect,
                 crate::rotation_db::Rotation::None,
                 0.0,
+                None,
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
@@ -46105,6 +46227,7 @@ impl App {
             }
         };
         let input = DisplayedImageTransformInput {
+            mirror_x: false,
             viewport_rect: canvas,
             pixels_per_point: ppp,
             rotation,
@@ -46183,6 +46306,7 @@ impl App {
             pages[slot] = Some(SpreadPageInput {
                 layout_size: page.layout_size,
                 transform: DisplayedImageTransformInput {
+                    mirror_x: false,
                     pixel_fit: RectPixelFit::Proportional,
                     page_idx: slots[slot].idx,
                     viewport_rect: canvas,
@@ -49961,6 +50085,7 @@ impl App {
         let layout_source_size = Some(asset.layout_source_size.unwrap_or(asset.source_size));
         let mut zoom_pan = self.fs_zoom_pan();
         let mut input = DisplayedImageGeometryInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Texels,
             viewport_rect: image_rect,
             source_size: asset.source_size,
@@ -50202,6 +50327,9 @@ impl App {
         selected_current: bool,
         original_preview_active: bool,
     ) -> Option<FsSinglePageDraw> {
+        let resolved_transform = resolved_transform.map(|transform| {
+            transform.with_display_mirror(self.display_mirror_effective_for_view())
+        });
         let pixel_grid_enabled = pixel_grid_enabled && !self.fs_exclusive_view.is_plane_view();
         if matches!(layout_source, FsPageLayoutSource::CurrentItem) {
             self.clear_plane_last_drawn();
@@ -50279,6 +50407,7 @@ impl App {
                     .or_else(|| self.fs_fit_input_for_payload(page_idx, fit_mode, resource))?,
             };
             let mut transform_input = DisplayedImageTransformInput {
+                mirror_x: self.display_mirror_effective_for_view(),
                 pixel_fit: RectPixelFit::Texels,
                 page_idx,
                 viewport_rect: full_rect,
@@ -50418,6 +50547,7 @@ impl App {
                     };
                     let old_size = egui::vec2(old.source_size[0] as f32, old.source_size[1] as f32);
                     let input = DisplayedImageTransformInput {
+                        mirror_x: false,
                         source_size: old_size,
                         texture_size: old.texture_size,
                         fit_mode: old_fit,
@@ -54768,6 +54898,7 @@ impl App {
     ) -> Option<DisplayedImageTransform> {
         let tex_size = egui::vec2(image_size[0] as f32, image_size[1] as f32);
         DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Texels,
             page_idx,
             viewport_rect: full_rect,
@@ -55629,6 +55760,7 @@ impl App {
                     shader_shape.draw_rect,
                     shader_shape.draw_rect.center(),
                     0.0,
+                    None,
                 ),
                 &bg_style,
             );
@@ -55781,7 +55913,7 @@ impl App {
         let painter = ui.painter().with_clip_rect(clip);
         paint_image_underlay(
             &painter,
-            ImagePaintQuad::from_rect(img_rect, img_rect.center(), 0.0),
+            ImagePaintQuad::from_rect(img_rect, img_rect.center(), 0.0, None),
             bg_style,
         );
         painter.image(
@@ -56130,7 +56262,7 @@ impl App {
         popup_pos.x = popup_pos.x.max(full_rect.min.x + 4.0);
         popup_pos.y = popup_pos.y.max(full_rect.min.y + 4.0);
         let loupe_rect = egui::Rect::from_min_size(popup_pos, egui::vec2(LOUPE_SIZE, LOUPE_SIZE));
-        let sample = loupe_sample_mapping(uv_center, half_uv, loupe_rect);
+        let sample = loupe_sample_mapping(transform.mirror_x, uv_center, half_uv, loupe_rect);
 
         let painter = ui.painter();
         // 画像外は既存の黒背景を残し、クリップした UV と同じ比率だけ描画先も切り詰める。
@@ -56144,6 +56276,10 @@ impl App {
             ),
             crate::rotation_db::Rotation::None,
             0.0,
+            crate::displayed_image_transform::DisplayMirrorAxis::for_paint_rect(
+                transform.mirror_x,
+                loupe_rect,
+            ),
             sample.uv_rect,
             egui::Color32::WHITE,
         );
@@ -56248,6 +56384,7 @@ impl App {
                     let resource: FullscreenPaintPayload = page.texture.clone().into();
                     resolve_fs_image_transform(
                         DisplayedImageTransformInput {
+                            mirror_x: self.display_mirror_effective_for_view(),
                             page_idx: page.idx(),
                             viewport_rect: image_rect,
                             source_size: page
@@ -58092,6 +58229,7 @@ impl App {
         };
         Some((
             DisplayedImageTransformInput {
+                mirror_x: self.display_mirror_effective_for_view(),
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: idx,
                 viewport_rect,
@@ -61534,6 +61672,21 @@ impl App {
         }
     }
 
+    /// Snapshot the displayed source before handing capture work to a worker.
+    /// The numeric item slot can already describe a different navigation target.
+    pub(crate) fn video_frame_capture_request(
+        &self,
+        fs_idx: usize,
+    ) -> Option<(PathBuf, f64, crate::rotation_db::Rotation)> {
+        let player = self.fs_video_player(fs_idx)?;
+        if player.error().is_some() || player.info().is_none() {
+            return None;
+        }
+        let path = player.path().clone();
+        let rotation = self.video_user_rotation_for_path(&path);
+        Some((path, player.screenshot_target_secs(), rotation))
+    }
+
     pub(crate) fn step_video_frame(&mut self, ctx: &egui::Context, fs_idx: usize, direction: i32) {
         if let Some(player) = self.fs_video_player(fs_idx) {
             player.step_frame(direction);
@@ -61542,13 +61695,8 @@ impl App {
     }
 
     pub(crate) fn copy_video_frame_to_clipboard(&mut self, fs_idx: usize) {
-        let Some((path, target_secs)) = self.fs_video_player(fs_idx).and_then(|player| {
-            if player.error().is_some() || player.info().is_none() {
-                None
-            } else {
-                Some((player.path().clone(), player.screenshot_target_secs()))
-            }
-        }) else {
+        let Some((path, target_secs, user_rotation)) = self.video_frame_capture_request(fs_idx)
+        else {
             self.show_feedback_warning("動画フレームをコピーできません".to_string());
             return;
         };
@@ -61557,7 +61705,7 @@ impl App {
         let clipboard_seq = crate::ui_dialogs::context_menu::reserve_clipboard_write_sequence();
         std::thread::Builder::new()
             .name("video-frame-copy".into())
-            .spawn(move || match crate::video::screenshot::capture_frame(&path, target_secs) {
+            .spawn(move || match crate::video::screenshot::capture_frame(&path, target_secs, user_rotation) {
                 Ok(frame) => {
                     crate::logger::log(format!(
                         "video frame copied to clipboard: target={:.3}s decoded_target={:.3}s {}x{} {}",
@@ -61590,13 +61738,8 @@ impl App {
             return;
         }
 
-        let Some((path, target_secs)) = self.fs_video_player(fs_idx).and_then(|player| {
-            if player.error().is_some() || player.info().is_none() {
-                None
-            } else {
-                Some((player.path().clone(), player.screenshot_target_secs()))
-            }
-        }) else {
+        let Some((path, target_secs, user_rotation)) = self.video_frame_capture_request(fs_idx)
+        else {
             self.show_feedback_warning("動画フレームを保存できません".to_string());
             return;
         };
@@ -61609,7 +61752,7 @@ impl App {
         let thread = std::thread::Builder::new()
             .name("video-frame-save".into())
             .spawn(move || {
-                let result = match crate::video::screenshot::capture_frame(&worker_path, target_secs)
+                let result = match crate::video::screenshot::capture_frame(&worker_path, target_secs, user_rotation)
                 {
                     Ok(frame) => {
                         crate::logger::log(format!(
@@ -62088,6 +62231,7 @@ impl App {
     /// **描いた位置と同じ写像**であって、貼り先の画素境界ではない。
     #[allow(clippy::too_many_arguments)]
     fn capture_region_spread_transform_for_source(
+        mirror_x: bool,
         idx: usize,
         page_rect: egui::Rect,
         source_size: [usize; 2],
@@ -62103,6 +62247,7 @@ impl App {
             fit_display_size_in_rect(page_rect, rotated_display_size(tex_size, rotation));
         DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x,
                 pixel_fit: RectPixelFit::Proportional,
                 page_idx: idx,
                 viewport_rect: page_rect,
@@ -62155,6 +62300,7 @@ impl App {
         let source_size = self.capture_region_source_size_for_idx(ctx, idx)?;
         let transform = if self.fullscreen_page_layout.kind() == FullscreenPageLayoutKind::Spread {
             Self::capture_region_spread_transform_for_source(
+                self.display_mirror_effective_for_view(),
                 idx,
                 page.transform.full_image_rect,
                 source_size,
@@ -62738,13 +62884,8 @@ impl App {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
-        let Some((path, target_secs)) = self.fs_video_player(fs_idx).and_then(|player| {
-            if player.error().is_some() || player.info().is_none() {
-                None
-            } else {
-                Some((player.path().clone(), player.screenshot_target_secs()))
-            }
-        }) else {
+        let Some((path, target_secs, user_rotation)) = self.video_frame_capture_request(fs_idx)
+        else {
             self.show_feedback_warning("動画フレームを追加できません".to_string());
             return;
         };
@@ -62755,6 +62896,7 @@ impl App {
         let source = crate::books::BookPageSource::VideoFrame {
             path,
             target_secs,
+            user_rotation,
             basename,
             format,
             jpeg_matte,
@@ -64837,6 +64979,27 @@ impl App {
                 );
                 return;
             }
+        }
+
+        // Native and egui fallback delivery share the source-bound rotation
+        // dispatcher. Keep ownership guards ahead of key consumption.
+        #[cfg(windows)]
+        if self.fs_context_menu_idx.is_none()
+            && !ctx.egui_wants_keyboard_input()
+            && !self.any_modal_dialog_open_for_fullscreen_keys()
+            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.video_audio_mode_hides_native_presenter_for(fs_idx)
+            && let Some(action) = [KeyAction::VideoRotateCw, KeyAction::VideoRotateCcw]
+                .into_iter()
+                .find(|action| self.keymap.consume_action_no_repeat(ctx, *action))
+        {
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                action,
+                VideoKeyActionSurface::EguiVideo,
+            );
+            return;
         }
 
         // F11: ウィンドウ / 全画面 切り替え (HUD トグルボタンと同じ動作)。
@@ -68474,6 +68637,7 @@ mod tests {
                     let transform = |texture_size| {
                         resolve_fs_image_transform(
                             DisplayedImageTransformInput {
+                                mirror_x: false,
                                 page_idx: 0,
                                 viewport_rect: egui::Rect::from_min_size(
                                     egui::Pos2::ZERO,
@@ -69091,6 +69255,7 @@ mod tests {
         let clip = egui::Rect::from_min_max(egui::pos2(40.0, 30.0), egui::pos2(280.0, 210.0));
         let transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Proportional,
                 page_idx: 0,
                 viewport_rect: viewport,
@@ -69225,6 +69390,7 @@ mod tests {
         let image_rect = egui::Rect::from_center_size(full_rect.center(), egui::vec2(160.0, 120.0));
         let trim = egui::Rect::from_min_max(egui::pos2(0.2, 0.1), egui::pos2(0.8, 0.9));
         let window = crate::app::DeferredDetachedImageWindowView {
+            mirror_x: false,
             id: 1,
             display: crate::gpu_lanczos::FullscreenPaintResource::direct(texture).into(),
             location_display: String::new(),
@@ -70111,6 +70277,7 @@ mod tests {
                         let resolve = |rect: egui::Rect, page: egui::Vec2| {
                             resolve_fs_transform_in_layout_rect(
                                 DisplayedImageTransformInput {
+                                    mirror_x: false,
                                     pixel_fit: RectPixelFit::Texels,
                                     page_idx: 0,
                                     viewport_rect: viewport,
@@ -70590,6 +70757,7 @@ mod tests {
                         let resolve = |rect: egui::Rect, page: egui::Vec2| {
                             resolve_fs_transform_in_layout_rect(
                                 DisplayedImageTransformInput {
+                                    mirror_x: false,
                                     pixel_fit: RectPixelFit::Texels,
                                     page_idx: 0,
                                     viewport_rect: viewport,
@@ -70735,6 +70903,7 @@ mod tests {
                                          factor: f32| {
                                             resolve_fs_transform_in_layout_rect(
                                                 DisplayedImageTransformInput {
+                                                    mirror_x: false,
                                                     pixel_fit: RectPixelFit::Texels,
                                                     page_idx: 0,
                                                     viewport_rect: viewport,
@@ -72568,6 +72737,7 @@ mod tests {
         content_bbox: Option<egui::Rect>,
     ) -> DisplayedImageTransform {
         DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Texels,
             page_idx,
             viewport_rect: egui::Rect::from_min_size(
@@ -72610,6 +72780,7 @@ mod tests {
     ) -> DisplayedImageTransform {
         DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx,
                 viewport_rect,
@@ -73882,6 +74053,13 @@ mod tests {
                                     disabled_reason: None,
                                 },
                                 FsOverflowPanelRow {
+                                    item: FullscreenOverflowItemId::DisplayMirror,
+                                    label: "左右反転".into(),
+                                    status: "ON".into(),
+                                    enabled: true,
+                                    disabled_reason: None,
+                                },
+                                FsOverflowPanelRow {
                                     item: FullscreenOverflowItemId::DetachedViewer,
                                     label: "別ウィンドウ表示 [F12]".into(),
                                     status: "OFF".into(),
@@ -73921,6 +74099,11 @@ mod tests {
                                     disabled_reason: None,
                                 },
                             );
+                            assert_eq!(
+                                root_rows.iter().map(|row| row.item).collect::<Vec<_>>(),
+                                FullscreenOverflowItemId::fixed_order(),
+                                "snapshot fixture must contain every production row in order",
+                            );
                             let view = FsOverflowPanelView {
                                 state,
                                 root_rows,
@@ -73941,18 +74124,36 @@ mod tests {
             });
         harness.run();
         if size.y >= 720.0 {
-            let (inner, content, offset) = harness.ctx.data(|data| {
-                data.get_temp(egui::Id::unique("fs_overflow_scroll_test_layout"))
-                    .unwrap()
-            });
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let panel = fs_overflow_panel_rect(viewport, state).unwrap();
+            let desired_body_height =
+                fs_overflow_panel_body_row_count(state) as f32 * FS_OVERFLOW_PANEL_ROW_HEIGHT;
+            let desired_panel_height = FS_OVERFLOW_PANEL_HEADER_HEIGHT
+                + FS_OVERFLOW_PANEL_PADDING * 2.0
+                + desired_body_height;
+            let (inner, content, offset): (egui::Rect, egui::Vec2, egui::Vec2) =
+                harness.ctx.data(|data| {
+                    data.get_temp(egui::Id::unique("fs_overflow_scroll_test_layout"))
+                        .unwrap()
+                });
+            if state == FsOverflowPanelState::Root {
+                assert!(
+                    (content.y - desired_body_height).abs() <= 1.0 / harness.ctx.pixels_per_point(),
+                    "root rows must use the production height without extra spacing",
+                );
+            }
             crate::test_ui::scroll_layout::ScrollLayout {
                 inner,
                 content,
                 offset,
             }
             .assert_height(
-                crate::test_ui::scroll_layout::HeightExpectation::Fits,
-                egui::Rect::from_min_size(egui::Pos2::ZERO, size),
+                if panel.height() + 0.01 >= desired_panel_height {
+                    crate::test_ui::scroll_layout::HeightExpectation::Fits
+                } else {
+                    crate::test_ui::scroll_layout::HeightExpectation::Scrolls
+                },
+                panel.intersect(viewport),
                 harness.ctx.pixels_per_point(),
             );
         }
@@ -73970,11 +74171,33 @@ mod tests {
 
     #[test]
     fn fullscreen_overflow_panel_tall_viewport_keeps_the_production_body_height() {
-        // 構成編集を含む12行は636pt。上バーと余白も含め720ptで収まる。
-        for size in [egui::vec2(720.0, 720.0), egui::vec2(720.0, 800.0)] {
-            // The shared fixture retains its original Fits assertion; no PNG is
-            // needed to detect the 8pt viewport shrink from build_ui's outer frame.
-            let _ = fullscreen_overflow_panel_harness(FsOverflowPanelState::Root, size, false);
+        // 13 rows occupy 624pt; header/padding make the panel 684pt. With the
+        // 44pt top bar and two 12pt margins it fits at 752pt, while 720pt must scroll.
+        assert_eq!(FullscreenOverflowItemId::fixed_order().len(), 12);
+        assert_eq!(
+            fs_overflow_panel_body_row_count(FsOverflowPanelState::Root),
+            13
+        );
+        for (height, expected_inner, scrolls) in [
+            (720.0, 592.0, true),
+            (752.0, 624.0, false),
+            (800.0, 624.0, false),
+        ] {
+            let harness = fullscreen_overflow_panel_harness(
+                FsOverflowPanelState::Root,
+                egui::vec2(720.0, height),
+                false,
+            );
+            let (inner, content, offset): (egui::Rect, egui::Vec2, egui::Vec2) =
+                harness.ctx.data(|data| {
+                    data.get_temp(egui::Id::unique("fs_overflow_scroll_test_layout"))
+                        .unwrap()
+                });
+            let tolerance = 1.0 / harness.ctx.pixels_per_point();
+            assert!((inner.height() - expected_inner).abs() <= tolerance);
+            assert!((content.y - 624.0).abs() <= tolerance);
+            assert_eq!(content.y > inner.height() + tolerance, scrolls);
+            assert!(offset.y.abs() <= tolerance);
         }
     }
 
@@ -74003,7 +74226,7 @@ mod tests {
         snapshot_fullscreen_overflow_panel(
             "fullscreen_overflow_panel_root_tall",
             FsOverflowPanelState::Root,
-            egui::vec2(720.0, 720.0),
+            egui::vec2(720.0, 800.0),
             false,
         );
     }
@@ -74329,6 +74552,70 @@ mod tests {
     }
 
     #[test]
+    fn display_mirror_1039_overflow_row_order_check_and_toggle() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.items = vec![GridItem::Image(PathBuf::from("mirror-overflow.png"))];
+        app.fullscreen_idx = Some(0);
+        app.keymap = Keymap::from_ini_str("[FsCommon]\nFsDisplayMirrorToggle = F16\n");
+        app.fs_overflow_panel_state = FsOverflowPanelState::Root;
+        let view = app.fullscreen_overflow_panel_view(false);
+        let at = view
+            .root_rows
+            .iter()
+            .position(|row| row.item == FullscreenOverflowItemId::DisplayMirror)
+            .unwrap();
+        assert_eq!(
+            view.root_rows[at + 1].item,
+            FullscreenOverflowItemId::DetachedViewer
+        );
+        assert!(view.root_rows[at].label.contains("F16"));
+        assert_eq!(view.root_rows[at].status, "OFF");
+        assert_eq!(
+            fs_overflow_panel_body_row_count(FsOverflowPanelState::Root),
+            13
+        );
+        app.apply_fs_overflow_panel_action(
+            &ctx,
+            &view,
+            false,
+            FsOverflowPanelAction::Activate(FullscreenOverflowItemId::DisplayMirror),
+        );
+        assert!(app.display_mirror.is_enabled());
+        let view = app.fullscreen_overflow_panel_view(false);
+        assert_eq!(view.root_rows[at].status, "ON");
+    }
+
+    #[test]
+    fn display_mirror_1039_fullscreen_handler_consumes_custom_press_once() {
+        let _input = crate::key_input::lock_test_input();
+        let mut app = crate::app::setup_app_for_test();
+        app.items = vec![GridItem::Image(PathBuf::from("mirror-key.png"))];
+        app.fullscreen_idx = Some(0);
+        app.keymap = Keymap::from_ini_str("[FsCommon]\nFsDisplayMirrorToggle = F16\n");
+        let ctx = egui::Context::default();
+        for repeat in [false, true] {
+            ctx.run_pass(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::F16,
+                        physical_key: None,
+                        pressed: true,
+                        repeat,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.handle_fs_key_input(ctx, 0, false);
+                },
+            )
+            .drop_without_applying_deltas();
+            assert!(app.display_mirror.is_enabled());
+        }
+    }
+
+    #[test]
     fn detached_overflow_root_row_follows_keymap_preference_and_disabled_route() {
         let mut app = crate::app::setup_app_for_test();
         let row = |app: &mut App| {
@@ -74467,13 +74754,13 @@ mod tests {
         use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
         assert_eq!(
             fs_overflow_panel_body_row_count(FsOverflowPanelState::Root),
-            12
+            13
         );
         assert_eq!(
             FS_OVERFLOW_PANEL_HEADER_HEIGHT
                 + FS_OVERFLOW_PANEL_PADDING * 2.0
-                + 12.0 * FS_OVERFLOW_PANEL_ROW_HEIGHT,
-            636.0
+                + 13.0 * FS_OVERFLOW_PANEL_ROW_HEIGHT,
+            684.0
         );
         for size in [egui::vec2(720.0, 680.0), egui::vec2(1093.0, 614.0)] {
             let mut harness =
@@ -77754,6 +78041,7 @@ mod tests {
         let viewport_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
         let source_size = egui::vec2(1000.0, 1501.0);
         let make_input = |texture_size| DisplayedImageTransformInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Texels,
             page_idx: 0,
             viewport_rect,
@@ -77815,6 +78103,7 @@ mod tests {
         let layout_source_size = egui::vec2(409.0, 512.0);
         let transform = resolve_fs_image_transform(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: 0,
                 viewport_rect,
@@ -77851,6 +78140,7 @@ mod tests {
         // thumbnail and 1643x2375 display raster round that ratio differently.
         let page_box_layout = egui::vec2(691_792.0, 1_000_000.0);
         let make_input = |source_size, texture_size| DisplayedImageTransformInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Texels,
             page_idx: 0,
             viewport_rect,
@@ -78982,6 +79272,7 @@ mod tests {
             layout.begin(FullscreenPageLayoutKind::Single);
             layout.push(
                 DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+                    mirror_x: false,
                     pixel_fit: RectPixelFit::Texels,
                     page_idx: 1,
                     viewport_rect: viewport,
@@ -81688,6 +81979,7 @@ mod tests {
                             let texture = texture.as_ref().expect("snapshot texture");
                             let source_size = egui::vec2(1200.0, 1800.0);
                             let mut input = DisplayedImageGeometryInput {
+                                mirror_x: false,
                                 viewport_rect: body_rect,
                                 source_size,
                                 texture_size: texture.size_vec2(),
@@ -86844,13 +87136,209 @@ mod tests {
         assert!(!fs_loupe_suppressed_by_edit_mode(false, false, false));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn display_mirror_1039_frozen_page_uses_baked_trim_axis_after_global_toggle() {
+        use crate::displayed_image_transform::{DisplayMirrorAxis, source_region_texture_quad};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::setup_app_for_test();
+        let full = egui::Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(500.0, 400.0));
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let texture = ctx.load_texture(
+            "frozen-mirror",
+            egui::ColorImage::filled([4, 2], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let frozen = crate::app::DetachedImageWindowFrozenPage {
+            texture: FullscreenPaintResource::direct(texture),
+            paint_rect_norm: App::normalize_rect_to_full_rect(full, viewport),
+            uv_rect: egui::Rect::from_min_max(egui::pos2(0.1, 0.15), egui::pos2(0.7, 0.8)),
+            clip_rect_norm: App::normalize_rect_to_full_rect(viewport, viewport),
+            white_companion: None,
+            mirror_x: true,
+            rotation: crate::rotation_db::Rotation::None,
+            free_rotation: 0.0,
+            #[cfg(feature = "test-script")]
+            test_script_placement: String::new(),
+        };
+        // The global toggle does not rewrite immutable snapshot provenance.
+        for enabled in [false, true, false] {
+            app.display_mirror.0 = enabled;
+            let rect = App::rect_from_normalized(viewport, frozen.paint_rect_norm);
+            let (content, _) = fs_image_paint_rect_and_uv(
+                rect,
+                frozen.rotation,
+                frozen.free_rotation,
+                Some(frozen.uv_rect),
+            );
+            let quad = source_region_texture_quad(
+                rect,
+                frozen.rotation,
+                frozen.free_rotation,
+                DisplayMirrorAxis::for_paint_rect(frozen.mirror_x, content),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                frozen.uv_rect,
+                None,
+            )
+            .unwrap();
+            assert!((quad.positions[0] - egui::pos2(380.0, 230.0)).length() < 0.01);
+            assert!((quad.positions[1] - egui::pos2(140.0, 230.0)).length() < 0.01);
+            assert_eq!(app.display_mirror_effective_for_view(), enabled);
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_holdover_and_captured_white_rebind_on_first_draw() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(
+            &ctx,
+            crate::settings::SpreadMode::Single,
+        );
+        app.settings.page_turn_animation_enabled = false;
+        let texture = ctx.load_texture(
+            "mirror-held",
+            egui::ColorImage::filled([80, 120], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut input = DisplayedImageTransformInput {
+            mirror_x: false,
+            page_idx: 0,
+            viewport_rect: viewport,
+            source_size: egui::vec2(80.0, 120.0),
+            texture_size: egui::vec2(80.0, 120.0),
+            rotation: crate::rotation_db::Rotation::None,
+            free_rotation_rad: 0.0,
+            content_bbox: None,
+            fit_mode: FullscreenFitInput::legacy(FullscreenFitMode::Page),
+            fit_scale_limits: FullscreenFitScaleLimits::default(),
+            pixels_per_point: 1.0,
+            pixel_fit: RectPixelFit::Proportional,
+            placement: ResolvedDisplayPlacement::SingletonSpread {
+                side: SingletonSpreadPlacement::RightWhite,
+                gap: 24.0,
+                zoom_pan: None,
+            },
+        };
+        let captured = DisplayedImageTransform::resolve(input).unwrap();
+        let white = FsCapturedWhiteCompanion::from_painted(captured, input.source_size).unwrap();
+        for projection in [
+            FsDisplayUnitLayoutProjection::Canonical,
+            FsDisplayUnitLayoutProjection::Painted(input.placement),
+            FsDisplayUnitLayoutProjection::PaintedWhite(white),
+        ] {
+            let unit = FsDisplayUnitHoldover {
+                pages: vec![navigation_holdover_page(0, texture.clone())],
+                singleton_placement: SingletonSpreadPlacement::RightWhite,
+                layout_projection: projection,
+            };
+            let mut painted = None;
+            for mirror in [true, false, true] {
+                app.display_mirror.0 = mirror;
+                draw_holdover_unit_for_test(&mut app, &ctx, viewport, &unit);
+                let actual = app.fullscreen_page_layout.single_page().unwrap().transform;
+                assert_eq!(actual.mirror_x, mirror);
+                if let Some(previous) = painted {
+                    assert_eq!(actual.paint_rect, previous);
+                }
+                painted = Some(actual.paint_rect);
+                let source = egui::pos2(0.2, 0.3);
+                let unmirrored = actual
+                    .with_display_mirror(false)
+                    .source_normalized_to_screen(source);
+                let expected = if mirror {
+                    egui::pos2(
+                        2.0 * actual.paint_rect.center().x - unmirrored.x,
+                        unmirrored.y,
+                    )
+                } else {
+                    unmirrored
+                };
+                let actual_point = actual.source_normalized_to_screen(source);
+                assert!((actual_point - expected).length() < 0.01);
+            }
+        }
+        // Captured geometry reprojects before rebinding; the mirror axis follows
+        // the new paint rectangle rather than the capture-time position.
+        input.mirror_x = true;
+        let capture = FsCapturedWhiteCompanion::from_painted(
+            DisplayedImageTransform::resolve(input).unwrap(),
+            input.source_size,
+        )
+        .unwrap();
+        let moved = capture
+            .reprojected_real_transform(viewport.translate(egui::vec2(37.0, -11.0)), 1.0)
+            .unwrap()
+            .with_display_mirror(false);
+        assert!(!moved.mirror_x);
+        assert_eq!(
+            moved.paint_rect,
+            captured.paint_rect.translate(egui::vec2(37.0, -11.0))
+        );
+    }
+
+    #[test]
+    fn display_mirror_1039_loupe_pixels_background_and_partial_material() {
+        use crate::displayed_image_transform::{DisplayMirrorAxis, source_region_texture_quad};
+        let loupe = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(300.0, 300.0));
+        let half = egui::vec2(0.1, 0.1);
+        for (center, expected_x) in [
+            (0.0, (20.0, 170.0)),
+            (1.0, (170.0, 320.0)),
+            (-0.05, (20.0, 95.0)),
+            (1.05, (245.0, 320.0)),
+            (0.5, (20.0, 320.0)),
+        ] {
+            let sample = loupe_sample_mapping(true, egui::vec2(center, 0.5), half, loupe);
+            assert_rect_close(
+                sample.image_rect,
+                egui::Rect::from_min_max(
+                    egui::pos2(expected_x.0, 30.0),
+                    egui::pos2(expected_x.1, 330.0),
+                ),
+            );
+            let full = egui::Rect::from_min_size(
+                loupe.min - (egui::vec2(center, 0.5) - half) * loupe.size() / (half * 2.0),
+                loupe.size() / (half * 2.0),
+            );
+            let quad = source_region_texture_quad(
+                full,
+                crate::rotation_db::Rotation::None,
+                0.0,
+                DisplayMirrorAxis::for_paint_rect(true, loupe),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                sample.uv_rect,
+                None,
+            )
+            .unwrap();
+            assert_rect_close(egui::Rect::from_points(&quad.positions), sample.image_rect);
+            assert!(quad.positions[0].x > quad.positions[1].x);
+        }
+        let full = egui::Rect::from_min_max(egui::pos2(-580.0, -570.0), egui::pos2(920.0, 930.0));
+        let coverage = egui::Rect::from_min_max(egui::pos2(0.4, 0.4), egui::pos2(0.5, 0.6));
+        let quad = source_region_texture_quad(
+            full,
+            crate::rotation_db::Rotation::None,
+            0.0,
+            DisplayMirrorAxis::for_paint_rect(true, loupe),
+            coverage,
+            coverage,
+            None,
+        )
+        .unwrap();
+        assert_rect_close(
+            egui::Rect::from_points(&quad.positions),
+            egui::Rect::from_min_max(egui::pos2(170.0, 30.0), egui::pos2(320.0, 330.0)),
+        );
+    }
+
     #[test]
     fn loupe_mapping_keeps_source_scale_and_exposes_outside_background() {
         let loupe = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(300.0, 300.0));
         let half_uv = egui::vec2(0.1, 0.2);
         let texture_size = egui::vec2(1000.0, 500.0);
 
-        let center = loupe_sample_mapping(egui::vec2(0.5, 0.5), half_uv, loupe);
+        let center = loupe_sample_mapping(false, egui::vec2(0.5, 0.5), half_uv, loupe);
         assert_rect_close(
             center.uv_rect,
             egui::Rect::from_min_max(egui::pos2(0.4, 0.3), egui::pos2(0.6, 0.7)),
@@ -86858,21 +87346,22 @@ mod tests {
         assert_rect_close(center.image_rect, loupe);
         assert_loupe_scale(center, texture_size, 1.5);
 
-        let left = loupe_sample_mapping(egui::vec2(0.0, 0.5), half_uv, loupe);
+        let left = loupe_sample_mapping(false, egui::vec2(0.0, 0.5), half_uv, loupe);
         assert_rect_close(
             left.image_rect,
             egui::Rect::from_min_max(egui::pos2(170.0, 30.0), egui::pos2(320.0, 330.0)),
         );
         assert_loupe_scale(left, texture_size, 1.5);
 
-        let right_top = loupe_sample_mapping(egui::vec2(1.0, 0.0), half_uv, loupe);
+        let right_top = loupe_sample_mapping(false, egui::vec2(1.0, 0.0), half_uv, loupe);
         assert_rect_close(
             right_top.image_rect,
             egui::Rect::from_min_max(egui::pos2(20.0, 180.0), egui::pos2(170.0, 330.0)),
         );
         assert_loupe_scale(right_top, texture_size, 1.5);
 
-        let small_image = loupe_sample_mapping(egui::vec2(0.5, 0.5), egui::vec2(1.0, 1.0), loupe);
+        let small_image =
+            loupe_sample_mapping(false, egui::vec2(0.5, 0.5), egui::vec2(1.0, 1.0), loupe);
         assert_rect_close(
             small_image.image_rect,
             egui::Rect::from_min_max(egui::pos2(95.0, 105.0), egui::pos2(245.0, 255.0)),
@@ -92744,6 +93233,7 @@ mod tests {
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0));
         let transform = resolve_fs_image_transform(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Proportional,
                 page_idx: 1,
                 viewport_rect: viewport,
@@ -92820,6 +93310,7 @@ mod tests {
         ));
         let transform = resolve_fs_image_transform(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: 1,
                 viewport_rect: viewport,
@@ -97692,6 +98183,7 @@ mod tests {
             egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(800.0, 450.0));
         let transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Proportional,
                 page_idx: fs_idx,
                 viewport_rect: full_rect,
@@ -98255,6 +98747,7 @@ mod tests {
     #[test]
     fn capture_region_maps_screen_rect_to_source_crop() {
         let transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Texels,
             page_idx: 0,
             viewport_rect: egui::Rect::from_min_size(
@@ -98295,6 +98788,7 @@ mod tests {
     #[test]
     fn capture_region_maps_cw90_display_rect_back_to_source_crop() {
         let transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Texels,
             page_idx: 0,
             viewport_rect: egui::Rect::from_min_size(
@@ -98347,6 +98841,7 @@ mod tests {
         let layout_rect = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), page * 0.6);
         let drawn = resolve_fs_transform_in_layout_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: 0,
                 viewport_rect: viewport,
@@ -98372,6 +98867,7 @@ mod tests {
         );
 
         let captured = crate::app::App::capture_region_spread_transform_for_source(
+            false,
             0,
             drawn.full_image_rect,
             [page.x as usize, page.y as usize],
@@ -98402,6 +98898,7 @@ mod tests {
         // 右 20% を切ったトリム。
         let bbox = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.8, 1.0));
         let transform = crate::app::App::capture_region_spread_transform_for_source(
+            false,
             0,
             drawn,
             [400, 200],
@@ -98444,6 +98941,7 @@ mod tests {
         // 間隔合わせで画素境界から外れた位置を模す。
         let drawn = egui::Rect::from_min_size(egui::pos2(252.82, 40.0), egui::vec2(200.0, 100.0));
         let transform = crate::app::App::capture_region_spread_transform_for_source(
+            false,
             0,
             drawn,
             [400, 200],
@@ -98470,6 +98968,7 @@ mod tests {
     fn capture_region_spread_target_uses_letterboxed_image_rect() {
         let page_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 300.0));
         let transform = crate::app::App::capture_region_spread_transform_for_source(
+            false,
             0,
             page_rect,
             [200, 100],
@@ -107369,6 +107868,7 @@ pub(crate) mod page_turn_submission_tests {
                                 let rect = ui.max_rect();
                                 let transform = DisplayedImageTransform::resolve(
                                     DisplayedImageTransformInput {
+                                        mirror_x: false,
                                         pixel_fit: RectPixelFit::Texels,
                                         page_idx: 1,
                                         viewport_rect: rect,

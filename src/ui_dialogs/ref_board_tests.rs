@@ -730,6 +730,7 @@ fn ref_board_fullscreen_capture_uses_prepared_spread_without_database_reads() {
 fn painted_page(idx: usize) -> crate::displayed_image_transform::DisplayedImageTransform {
     use crate::displayed_image_transform::*;
     DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         page_idx: idx,
         viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 800.0)),
         source_size: egui::vec2(6.0, 8.0),

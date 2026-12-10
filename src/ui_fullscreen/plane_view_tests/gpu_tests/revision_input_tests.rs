@@ -15,6 +15,7 @@ fn r9_record(app: &mut App, viewport: egui::Rect) {
         material_kind: FullscreenPageMaterialKind::Complete,
     };
     let input = DisplayedImageTransformInput {
+        mirror_x: false,
         page_idx: 0,
         viewport_rect: viewport,
         source_size: size,
@@ -418,6 +419,7 @@ fn plane_revision_record_creation_is_independent_of_layout_and_publication_is_ex
     let mut material = old.material;
     material.coverage = egui::Rect::from_min_max(egui::pos2(0.2, 0.1), egui::pos2(0.8, 0.9));
     let input = DisplayedImageTransformInput {
+        mirror_x: false,
         viewport_rect: viewport.translate(egui::vec2(13., 17.)),
         ..old.input
     };
@@ -515,6 +517,7 @@ fn plane_revision_record_creation_is_independent_of_layout_and_publication_is_ex
         app.plane_cover_record(
             1,
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: 1,
                 ..input
             },

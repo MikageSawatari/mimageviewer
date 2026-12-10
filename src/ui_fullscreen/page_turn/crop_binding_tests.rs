@@ -551,6 +551,7 @@ fn crop_prepared_mapping_preserves_source_coordinates_through_rotation_trim_and_
             for zoom_pan in [None, Some((1.5, egui::vec2(32.0, -17.0)))] {
                 let mut page = original.clone();
                 page.transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+                    mirror_x: false,
                     page_idx: 0,
                     viewport_rect: original.transform.viewport_rect,
                     // Raster quality differs from crop's authored 80x120 basis.
@@ -613,6 +614,7 @@ fn crop_held_clone_retains_quality_but_rejects_a_different_prepared_crop() {
     let mut fresh = held.clone();
     fresh.transform = DisplayedImageTransform::from_resolved_rect(
         DisplayedImageTransformInput {
+            mirror_x: false,
             page_idx: held.occurrence.idx,
             viewport_rect: held.transform.viewport_rect,
             source_size: egui::vec2(160.0, 240.0),

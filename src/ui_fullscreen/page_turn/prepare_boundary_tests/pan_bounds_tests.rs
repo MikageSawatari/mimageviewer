@@ -233,6 +233,7 @@ fn held_single_matches_before_pan_and_bounds_the_first_released_complete_frame()
     let t = corrected.transform;
     corrected.transform = resolve_fs_transform_in_layout_rect(
         DisplayedImageTransformInput {
+            mirror_x: false,
             page_idx: t.page_idx,
             viewport_rect: t.viewport_rect,
             source_size: t.source_size,

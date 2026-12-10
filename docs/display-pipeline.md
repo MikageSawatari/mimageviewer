@@ -2395,6 +2395,14 @@ PNG エンコードとファイル I/O は `pipeline-debug-export` worker で行
 
 ### 2.4 変換の合成順序
 
+表示専用の左右反転は、source → 90度単位の回転 → trimの切り出しと配置 →
+各ページのpaint rectの縦中心線を軸にした鏡映 → 自由回転、の順で合成する。
+鏡映は頂点の位置へ適用し、UV・paint/hit rect・fit・パン・ページの並びは変えない。
+逆写像は自由回転を戻してから同じ鏡映を通す。部分素材・可視ROI・canonical demandも同じ写像を使う。
+保持transformは利用時にそのcontextの実効値で再束縛し、非アクティブな別窓の凍結画像は捕捉時の向きを保つ。
+編集・360度・比較・魚眼/板の傾け・3D写真では一時的に除外する。書き出しには含めない。
+詳細は[左右反転設計](display-mirror-1039-plan.md)。
+
 各ページの実表示幾何の正本は
 [`DisplayedImageTransform`](../src/displayed_image_transform.rs) である。単ページでは
 `draw_fs_image` が、Z ズームでは `ResolvedZTransform` が `DisplayedImageTransform::resolve`

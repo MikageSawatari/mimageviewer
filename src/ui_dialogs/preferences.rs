@@ -8110,9 +8110,10 @@ mod tests {
                         (ContextMenuItemId::CutFiles, "切り取りはこの場面で先頭"),
                         (ContextMenuItemId::CopyFiles, "コピーは項目非表示中"),
                     ],
-                    (true, ContextMenuPreviewScenario::FullscreenVideo) => {
-                        &[(ContextMenuItemId::RotateLeft, "左に回転はこの場面で対象外")]
-                    }
+                    (true, ContextMenuPreviewScenario::FullscreenVideo) => &[(
+                        ContextMenuItemId::CopyEditBundle,
+                        "編集内容をコピーはこの場面で対象外",
+                    )],
                     _ => &[],
                 };
                 for &(item, status_label) in inline_statuses {

@@ -71,7 +71,7 @@ pub(crate) fn install_items(app: &mut App, ctx: &egui::Context, root: &Path, aud
 
 pub(crate) fn open_grid(app: &mut App, ctx: &egui::Context, idx: usize) {
     assert!(app.prepare_detached_context_for_grid_open(ctx, idx));
-    app.fs_open_intent_from_grid = true;
+    app.fs_open_intent_from_grid = true.into();
     app.open_fullscreen(idx, HistoryTrigger::UserChosen);
 }
 
@@ -779,7 +779,7 @@ fn independent_media_exchange_deferred_reopen_keeps_session_and_explicit_f12() {
                 };
                 install_still(owner, &ctx, 2);
                 // An explicit-open bit can survive enumeration. It does not own independence.
-                owner.fs_open_intent_from_grid = true;
+                owner.fs_open_intent_from_grid = true.into();
                 owner.open_fullscreen(2, HistoryTrigger::UserChosen);
                 assert_eq!(owner.detached_viewer_window_id(), Some(b));
                 let target = if f12_steps == 2 {
@@ -1128,7 +1128,7 @@ fn run_late_manual_case(
                             &ctx,
                             |_| true,
                             || 0,
-                            |owner, idx| install_media(owner, idx),
+                            |owner, idx, _| install_media(owner, idx),
                         );
                     }
                     !owner.top_level_grid_view.collection_navigation_pending()
@@ -1433,8 +1433,10 @@ fn independent_media_exchange_late_media_keeps_existing_startup_gate() {
         .unwrap();
     wait_for_late_case("parked startup gate", || {
         app.poll_parked_live_detached_windows(&ctx);
-        app.with_viewer_context(c, |owner| owner.vst3_deferred_media_open == Some(1))
-            .unwrap()
+        app.with_viewer_context(c, |owner| {
+            owner.vst3_deferred_media_open.map(|request| request.idx) == Some(1)
+        })
+        .unwrap()
     });
     app.with_viewer_context(c, |owner| {
         assert_eq!(owner.fullscreen_idx, Some(1));
@@ -1455,7 +1457,10 @@ fn independent_media_exchange_late_media_keeps_existing_startup_gate() {
     });
     assert!(!app.media_startup_load_pending());
     app.with_viewer_context(c, |owner| {
-        assert_eq!(owner.vst3_deferred_media_open, None);
+        assert_eq!(
+            owner.vst3_deferred_media_open.map(|request| request.idx),
+            None
+        );
         assert!(matches!(
             owner.fs_cache.get(&1),
             Some(FsCacheEntry::Video { .. })

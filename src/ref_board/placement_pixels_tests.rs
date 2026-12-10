@@ -61,6 +61,7 @@ fn placement(id: u64) -> AcceptedPlacement {
 fn displayed_page(idx: usize) -> crate::displayed_image_transform::DisplayedImageTransform {
     use crate::displayed_image_transform::*;
     DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         page_idx: idx,
         viewport_rect: egui::Rect::from_min_size(
             egui::pos2(idx as f32 * 400.0, 0.0),

@@ -62,6 +62,7 @@ fn viewport() -> egui::Rect {
 
 fn transform(app: &App) -> DisplayedImageTransform {
     DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         pixel_fit: RectPixelFit::Texels,
         page_idx: 0,
         viewport_rect: viewport(),

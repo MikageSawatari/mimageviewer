@@ -21565,7 +21565,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         );
                         self.fs_focus_regained_at = Some(std::time::Instant::now());
                     }
-                    self.fs_open_intent_from_grid = true;
+                    self.fs_open_intent_from_grid = true.into();
                     // P10-1 follow-up: grid_action_open は Enter (および双クリック) からも
                     // 呼ばれる。Enter 経路では `handle_fullscreen_root_key_input` が同フレームで
                     // Enter を `consume_key` で拾って即 close する事故を防ぐためのガード。

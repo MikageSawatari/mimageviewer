@@ -2,6 +2,10 @@
 use super::*;
 
 #[cfg(all(test, windows))]
+#[path = "native_video/video_rotation_1039_source_entry_tests.rs"]
+mod video_rotation_1039_source_entry_tests;
+
+#[cfg(all(test, windows))]
 pub(crate) mod context_menu_tests;
 
 #[cfg(windows)]
@@ -1419,7 +1423,7 @@ struct NativeVideoSourceSwapStarted {
 pub(crate) struct NativeVideoOpenPending {
     pub(crate) idx: usize,
     pub(crate) path: std::path::PathBuf,
-    pub(crate) from_grid: bool,
+    pub(crate) from_grid: FsGridOpenIntent,
     pub(crate) playback_origin: crate::video::PlaybackStartOrigin,
     pub(crate) autoplay_override: Option<bool>,
     pub(crate) ignore_resume: bool,
@@ -1441,6 +1445,8 @@ const NATIVE_VIDEO_NAV_SWAP_DEBOUNCE_MS: u64 = 120;
 #[cfg(windows)]
 pub(crate) struct NativeVideoSourceSwapPending {
     pub(crate) from_idx: usize,
+    /// Immutable path of the source still displayed while the target is preparing.
+    pub(crate) from_path: std::path::PathBuf,
     pub(crate) target_idx: usize,
     pub(crate) target_path: std::path::PathBuf,
     pub(crate) native_output: crate::video::NativeVideoOutput,
@@ -2435,7 +2441,7 @@ impl App {
         &mut self,
         idx: usize,
         path: &std::path::Path,
-        from_grid: bool,
+        from_grid: FsGridOpenIntent,
         autoplay_override: Option<bool>,
         ignore_resume: bool,
     ) -> bool {
@@ -2494,7 +2500,7 @@ impl App {
         &mut self,
         idx: usize,
         path: &std::path::Path,
-        from_grid: bool,
+        from_grid: FsGridOpenIntent,
         autoplay_override: Option<bool>,
         ignore_resume: bool,
     ) -> bool {
@@ -2557,7 +2563,7 @@ impl App {
                 crate::video::decoder::LIVE_VIDEO_DECODE_THREADS
                     .load(std::sync::atomic::Ordering::Acquire)
             },
-            |app, idx| app.start_fs_load(idx),
+            |app, idx, open_intent| app.start_fs_load_for_media_request(idx, open_intent),
         );
     }
 
@@ -2567,7 +2573,7 @@ impl App {
         ctx: &egui::Context,
         detached_host_ready: impl FnOnce(&Self) -> bool,
         live_decoder_count: impl FnOnce() -> usize,
-        resume_open: impl FnOnce(&mut Self, usize),
+        resume_open: impl FnOnce(&mut Self, usize, FsGridOpenIntent),
     ) {
         let Some(pending) = self.native_video_open_pending.as_ref() else {
             return;
@@ -2659,7 +2665,6 @@ impl App {
         let live_decoders = live_decoder_count();
         if live_decoders < max_live_video_decode_threads {
             self.native_video_open_pending = None;
-            self.fs_open_intent_from_grid = from_grid;
             self.fs_video_open_autoplay_override = autoplay_override;
             self.fs_video_open_ignore_resume_once = ignore_resume;
             crate::logger::log(format!(
@@ -2685,7 +2690,7 @@ impl App {
                     ],
                 );
             }
-            resume_open(self, idx);
+            resume_open(self, idx, from_grid);
             self.register_media_playback_origin(idx, playback_origin);
             ctx.request_repaint();
             return;
@@ -3510,6 +3515,14 @@ impl App {
         if !source_output_available {
             return false;
         }
+        let from_path = self
+            .fs_cache
+            .get(&from_idx)
+            .and_then(|entry| match entry {
+                FsCacheEntry::Video { player, .. } => Some(player.path().clone()),
+                _ => None,
+            })
+            .expect("validated deferred source output");
         self.stop_video_seek_strip_session(
             crate::video::seek_strip::SeekStripCloseCause::VideoChanged,
         );
@@ -3554,6 +3567,7 @@ impl App {
         self.refresh_fullscreen_video_marker_cache(target_idx);
         self.native_video_source_swap_pending = Some(Box::new(NativeVideoSourceSwapPending {
             from_idx,
+            from_path,
             target_idx,
             target_path,
             native_output,
@@ -3974,6 +3988,18 @@ impl App {
 
     #[cfg(windows)]
     fn poll_native_video_source_swap_pending_after_owner_gate(&mut self, ctx: &egui::Context) {
+        self.poll_native_video_source_swap_pending_after_owner_gate_with_decoder_count(ctx, || {
+            crate::video::decoder::LIVE_VIDEO_DECODE_THREADS
+                .load(std::sync::atomic::Ordering::Acquire)
+        });
+    }
+
+    #[cfg(windows)]
+    fn poll_native_video_source_swap_pending_after_owner_gate_with_decoder_count(
+        &mut self,
+        ctx: &egui::Context,
+        live_decoder_count: impl FnOnce() -> usize,
+    ) {
         let Some(pending) = self.native_video_source_swap_pending.as_ref() else {
             return;
         };
@@ -4042,8 +4068,7 @@ impl App {
         }
 
         let max_live_video_decode_threads = crate::video::decoder::MAX_LIVE_VIDEO_DECODE_THREADS;
-        let live_decoders = crate::video::decoder::LIVE_VIDEO_DECODE_THREADS
-            .load(std::sync::atomic::Ordering::Acquire);
+        let live_decoders = live_decoder_count();
         if live_decoders >= max_live_video_decode_threads {
             let now = std::time::Instant::now();
             if now >= deadline {
@@ -4148,7 +4173,11 @@ impl App {
                 .register_playback_start(crate::video::PlaybackStartOrigin::ContinuousAdvance);
         }
         new_player.attach_native_output(native_output);
-        let payload = new_player.build_switch_source_payload(source_epoch, show_preparing_overlay);
+        let payload = new_player.build_switch_source_payload(
+            source_epoch,
+            show_preparing_overlay,
+            self.video_user_rotation_for_path(&target_path),
+        );
         new_player.switch_native_source(payload);
 
         self.fs_cache.insert(
@@ -5678,6 +5707,7 @@ impl App {
             | Ev::SetDeinterlaceMode { .. }
             | Ev::CloseFullscreen { .. }
             | Ev::ToggleWindowMode
+            | Ev::ToggleDisplayMirror
             | Ev::ToggleDetachedViewerMode
             | Ev::SetVst3VideoCompact { .. }
             | Ev::Vst3ShowSlotGui { .. }
@@ -6758,6 +6788,9 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::ToggleWindowMode => {
                 self.toggle_video_window_mode_for_input(ctx);
+            }
+            crate::video::NativeVideoOutputEvent::ToggleDisplayMirror => {
+                self.toggle_display_mirror(ctx);
             }
             crate::video::NativeVideoOutputEvent::ToggleDetachedViewerMode => {
                 self.toggle_detached_viewer_mode();
@@ -9055,6 +9088,9 @@ impl App {
             pin: self.keymap.first_chord_label(KeyAction::VideoPin),
             perf_overlay: self.keymap.first_chord_label(KeyAction::VideoPerfOverlay),
             window_mode: self.keymap.first_chord_label(KeyAction::FsToggleWindowMode),
+            display_mirror: self
+                .keymap
+                .first_chord_label(KeyAction::FsDisplayMirrorToggle),
             detached_viewer: self
                 .keymap
                 .first_chord_label(KeyAction::ToggleDetachedViewerMode),
@@ -9084,6 +9120,7 @@ impl App {
             | KeyAction::ClearVideoMediaMemory
             | KeyAction::ClearBookResumePositions
             | KeyAction::ToggleDetachedViewerMode
+            | KeyAction::FsDisplayMirrorToggle
             | KeyAction::FsToggleWindowMode
             | KeyAction::FsBackToList
             | KeyAction::FsCtrlNavPrev
@@ -9246,7 +9283,14 @@ impl App {
             info.height,
             info.sar_num,
             info.sar_den,
-            info.orientation,
+            crate::video::display_metadata::effective_display_orientation(
+                info.orientation,
+                crate::video::display_metadata::user_rotation_orientation(
+                    self.video_user_rotation_for_path(player.path()),
+                ),
+                self.display_mirror.0,
+                self.is_panorama_mode_active(fs_idx),
+            ),
         ))
     }
 
@@ -9605,6 +9649,9 @@ impl App {
     pub(super) fn sync_native_video_metadata(&mut self, fs_idx: usize) {
         self.sync_native_video_panorama_state(fs_idx);
         self.sync_native_video_zoom_state(fs_idx);
+        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            player.set_native_video_display_mirror(self.display_mirror.0);
+        }
         let Some(path) = self.fs_cache.get(&fs_idx).and_then(|entry| match entry {
             FsCacheEntry::Video { player, .. } => Some(player.path().clone()),
             _ => None,
@@ -9691,6 +9738,7 @@ impl App {
                 d3d11va_supported: info.d3d11va_supported,
                 deinterlace_mode: player.deinterlace_mode(),
                 deinterlace_manual: player.deinterlace_manual(),
+                display_mirror_on: self.display_mirror.0,
                 detached_viewer_on: self.detached_toggle_row_state().on,
                 last_present_path,
                 deinterlace_status,
@@ -9731,6 +9779,7 @@ impl App {
                 d3d11va_supported: false,
                 deinterlace_mode: player.deinterlace_mode(),
                 deinterlace_manual: player.deinterlace_manual(),
+                display_mirror_on: self.display_mirror.0,
                 detached_viewer_on: self.detached_toggle_row_state().on,
                 last_present_path: crate::video::decoder::PresentPathSnapshot::Pending,
                 deinterlace_status: crate::video::decoder::DeinterlaceStatusSnapshot::Pending,
@@ -12919,6 +12968,18 @@ impl App {
             return rejected();
         }
         match action {
+            KeyAction::VideoRotateCw | KeyAction::VideoRotateCcw => {
+                if surface == EguiMusic
+                    || !matches!(self.items.get(fs_idx), Some(GridItem::Video(_)))
+                {
+                    return rejected();
+                }
+                if action == KeyAction::VideoRotateCw {
+                    self.rotate_image_cw(fs_idx);
+                } else {
+                    self.rotate_image_ccw(fs_idx);
+                }
+            }
             KeyAction::VideoPlayPause => {
                 if surface != EguiMusic && self.video_tile_mode_active {
                     if !self.play_selected_video_tile(ctx, fs_idx) {
@@ -13086,6 +13147,8 @@ impl App {
         for action in [
             KeyAction::FsBackToList,
             KeyAction::VideoSeekStart,
+            KeyAction::VideoRotateCw,
+            KeyAction::VideoRotateCcw,
             KeyAction::ToggleAlwaysOnTop,
             KeyAction::ViewCvdSimToggle,
             KeyAction::ViewCvdSimCycle,
@@ -13096,6 +13159,7 @@ impl App {
             KeyAction::ClearVideoMediaMemory,
             KeyAction::ClearBookResumePositions,
             KeyAction::ToggleDetachedViewerMode,
+            KeyAction::FsDisplayMirrorToggle,
             KeyAction::FsToggleWindowMode,
             KeyAction::FsPanoramaProjection,
             KeyAction::FsPanorama,
@@ -13327,6 +13391,16 @@ impl App {
             return NativeVideoKeyOutcome::Action(KeyAction::FsToggleMetadata);
         }
         let outcome = match key.virtual_key {
+            _ if !key.repeat
+                && matches!(
+                    resolved_action,
+                    Some(KeyAction::VideoRotateCw | KeyAction::VideoRotateCcw)
+                ) =>
+            {
+                let action = resolved_action.expect("resolved video rotation");
+                self.execute_video_key_action(ctx, fs_idx, action, VideoKeyActionSurface::Native);
+                NativeVideoKeyOutcome::Action(action)
+            }
             _ if !key.repeat && resolved_action == Some(KeyAction::VideoCloseFullscreen) => {
                 self.execute_video_key_action(
                     ctx,
@@ -13453,6 +13527,11 @@ impl App {
                 );
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(action)
+            }
+            _ if !key.repeat && resolved_action == Some(KeyAction::FsDisplayMirrorToggle) => {
+                self.toggle_display_mirror(ctx);
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::FsDisplayMirrorToggle)
             }
             // F12: detached viewer mode toggle. Keep this as a keymap action
             // so a future remap works when the native video HWND has focus.
@@ -14397,6 +14476,8 @@ impl App {
         ) else {
             return;
         };
+        let mut config = config;
+        config.user_rotation = self.video_user_rotation_for_idx(fs_idx);
         let config = self.initialize_native_display_color_config(config);
         let attach = match self.fs_cache.get_mut(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
@@ -15263,7 +15344,10 @@ impl App {
                 self.native_chrome_snapshot(fs_idx),
                 false,
             )
-            .map(|config| self.initialize_native_display_color_config(config))
+            .map(|mut config| {
+                config.user_rotation = self.video_user_rotation_for_idx(fs_idx);
+                self.initialize_native_display_color_config(config)
+            })
         });
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get_mut(&fs_idx) {
             player.set_media_visual_mode(music_core::MediaVisualMode::Video);
@@ -16063,7 +16147,11 @@ impl App {
         new_player.attach_native_output(native_output);
         self.video_zoom_state = None;
         new_player.set_native_video_zoom_state(None);
-        let payload = new_player.build_switch_source_payload(source_epoch, show_preparing_overlay);
+        let payload = new_player.build_switch_source_payload(
+            source_epoch,
+            show_preparing_overlay,
+            self.video_user_rotation_for_path(&target_path),
+        );
         new_player.switch_native_source(payload);
 
         self.fs_cache.insert(
@@ -18431,6 +18519,96 @@ mod configurable_video_seek_dispatch_tests {
             .expect("native navigation worker");
         assert_eq!(result.target.unwrap().logical_source(), next);
         assert!(result.hit_image_folder);
+    }
+
+    #[test]
+    fn video_rotation_1039_native_keys_update_database_deliver_and_ignore_repeat() {
+        use crate::rotation_db::Rotation;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) else {
+            panic!("video");
+        };
+        let probe = player.install_native_ui_probe_for_test();
+        app.video_zoom_state = Some(crate::video::zoom_view::VideoZoomState::new());
+        for (shift, action, rotation) in [
+            (false, KeyAction::VideoRotateCw, Rotation::Cw90),
+            (true, KeyAction::VideoRotateCcw, Rotation::None),
+        ] {
+            let key = native_key(0x52, shift, false);
+            assert_eq!(
+                app.resolve_native_video_key_action(idx, &key, false, false),
+                Some(action)
+            );
+            assert_eq!(
+                app.dispatch_native_video_key_event(&ctx, idx, key),
+                NativeVideoKeyOutcome::Action(action)
+            );
+            assert_eq!(app.get_rotation(idx), rotation);
+            let path_key = app.rotation_key_for_idx(idx).unwrap();
+            assert_eq!(
+                app.rotation_db
+                    .as_ref()
+                    .unwrap()
+                    .get_key(&path_key)
+                    .unwrap_or_default(),
+                rotation
+            );
+            assert_eq!(probe.drain_video_rotation_commands(), vec![(0, rotation)]);
+            assert!(app.video_zoom_state.is_none());
+            let repeated = crate::video::native_window::NativeVideoKeyEvent {
+                repeat: true,
+                ..key
+            };
+            assert_eq!(
+                app.dispatch_native_video_key_event(&ctx, idx, repeated),
+                NativeVideoKeyOutcome::NoMatch
+            );
+            assert!(probe.drain_video_rotation_commands().is_empty());
+        }
+        let rows = app
+            .keymap
+            .command_display_rows_for_active_scopes(crate::keymap::FS_VIDEO_ACTIVE_SCOPES, false);
+        for action in [KeyAction::VideoRotateCw, KeyAction::VideoRotateCcw] {
+            assert!(App::native_video_help_includes_row(
+                rows.iter().find(|row| row.spec.action == action).unwrap()
+            ));
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_native_handler_and_help_use_custom_shared_action() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsCommon]\nFsDisplayMirrorToggle = F16\n");
+        let key = native_key(0x7f, false, false);
+        assert_eq!(
+            app.resolve_native_video_key_action(idx, &key, false, false),
+            Some(KeyAction::FsDisplayMirrorToggle)
+        );
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, idx, key),
+            NativeVideoKeyOutcome::Action(KeyAction::FsDisplayMirrorToggle)
+        );
+        assert!(app.display_mirror.is_enabled());
+        let repeat = crate::video::native_window::NativeVideoKeyEvent {
+            repeat: true,
+            ..key
+        };
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, idx, repeat),
+            NativeVideoKeyOutcome::NoMatch
+        );
+        assert!(app.display_mirror.is_enabled());
+        let rows = app
+            .keymap
+            .command_display_rows_for_active_scopes(crate::keymap::FS_VIDEO_ACTIVE_SCOPES, false);
+        let row = rows
+            .iter()
+            .find(|row| row.spec.action == KeyAction::FsDisplayMirrorToggle)
+            .unwrap();
+        assert!(App::native_video_help_includes_row(row));
     }
 
     #[test]

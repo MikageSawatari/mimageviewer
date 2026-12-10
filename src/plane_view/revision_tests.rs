@@ -39,6 +39,7 @@ fn anchor() -> PlaneViewAnchor {
 pub(super) fn fixture(canvas: Rect, source: Vec2) -> PlaneCoverInput {
     PlaneCoverInput::Single(PlaneSingleCoverInput {
         transform: DisplayedImageTransformInput {
+            mirror_x: false,
             page_idx: 0,
             viewport_rect: canvas,
             source_size: source,
