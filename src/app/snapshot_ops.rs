@@ -2829,7 +2829,7 @@ impl App {
                 history_trigger,
                 resume_slideshow,
                 target: target.map_or(
-                    crate::app::DeferredFsTarget::None,
+                    crate::app::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
                     crate::app::DeferredFsTarget::Preferred,
                 ),
                 resume_to_last_page: (false).into(),
@@ -3017,7 +3017,9 @@ impl App {
                     viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                     history_trigger,
                     resume_slideshow,
-                    target: crate::app::DeferredFsTarget::None,
+                    target: crate::app::DeferredFsTarget::First(
+                        crate::app::ArchiveBookEntry::Activation,
+                    ),
                     resume_to_last_page: resume_to_last_page.into(),
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,

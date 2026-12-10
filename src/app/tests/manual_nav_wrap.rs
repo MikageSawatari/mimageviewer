@@ -2,6 +2,1940 @@ use super::phase_c_support::setup_app;
 use super::*;
 use crate::ui_fullscreen::FsPageNav;
 
+// RAR investigation: real archive enumeration/conversion and DFS workers, synthetic
+// egui input only. No native window, external compressor, or real profile is used.
+#[cfg(windows)]
+mod rar_boundary_tests {
+    use super::*;
+
+    fn rar_boundary_fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/archives/multiwindow-rar-nav")
+            .join(name)
+    }
+
+    fn rar_boundary_vint(bytes: &[u8], cursor: &mut usize) -> usize {
+        let mut value = 0;
+        for shift in (0..63).step_by(7) {
+            let byte = bytes[*cursor];
+            *cursor += 1;
+            value |= usize::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return value;
+            }
+        }
+        panic!("invalid fixture RAR vint")
+    }
+
+    fn rar_boundary_crc(bytes: &[u8]) -> u32 {
+        let mut crc = u32::MAX;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        !crc
+    }
+
+    fn rar_boundary_block(body: &[u8]) -> Vec<u8> {
+        // All modified headers in this fixture fit a single-byte header-size vint.
+        assert!(body.len() < 128);
+        let mut header = vec![body.len() as u8];
+        header.extend_from_slice(body);
+        // Same header/CRC adaptation used by mixed_archive_list_open_tests and
+        // rar_archive_cache_tests. Payload bytes and their file CRCs are unchanged.
+        let mut block = rar_boundary_crc(&header).to_le_bytes().to_vec();
+        block.extend(header);
+        block
+    }
+
+    fn rar_boundary_write_chapters(path: &Path, solid: bool) {
+        rar_boundary_write_named_pages(path, solid, |page| {
+            format!("{:02}巻/page{page:02}.png", if page <= 2 { 1 } else { 2 })
+        });
+    }
+
+    fn rar_boundary_write_named_pages(
+        path: &Path,
+        solid: bool,
+        page_name: impl Fn(usize) -> String,
+    ) {
+        // The supplied books have no chapter folders. Reuse their four stored PNG
+        // payloads, renaming only file headers to 01巻/ and 02巻/. A minimal main
+        // header omits the old archive-comment locator/service (its offsets change).
+        let source = std::fs::read(rar_boundary_fixture("01-direct.rar")).unwrap();
+        assert_eq!(&source[..8], b"Rar!\x1a\x07\x01\0");
+        let mut output = source[..8].to_vec();
+        output.extend(rar_boundary_block(&[1, 0, if solid { 4 } else { 0 }]));
+        let mut block = 8;
+        let mut pages = 0;
+        while block < source.len() {
+            let mut cursor = block + 4;
+            let size = rar_boundary_vint(&source, &mut cursor);
+            let body_start = cursor;
+            let end = cursor + size;
+            let kind = rar_boundary_vint(&source, &mut cursor);
+            let flags = rar_boundary_vint(&source, &mut cursor);
+            if flags & 1 != 0 {
+                rar_boundary_vint(&source, &mut cursor);
+            }
+            let data_size = if flags & 2 != 0 {
+                rar_boundary_vint(&source, &mut cursor)
+            } else {
+                0
+            };
+            if kind == 2 {
+                pages += 1;
+                let old = format!("page{pages:02}.png");
+                let body = &source[body_start..end];
+                let name_at = body
+                    .windows(old.len())
+                    .position(|w| w == old.as_bytes())
+                    .unwrap();
+                assert_eq!(body[name_at - 1], old.len() as u8);
+                let name = page_name(pages);
+                let mut renamed = body[..name_at - 1].to_vec();
+                renamed.push(name.len() as u8);
+                renamed.extend_from_slice(name.as_bytes());
+                renamed.extend_from_slice(&body[name_at + old.len()..]);
+                output.extend(rar_boundary_block(&renamed));
+                output.extend_from_slice(&source[end..end + data_size]);
+            }
+            block = end + data_size;
+        }
+        assert_eq!(pages, 4);
+        output.extend(rar_boundary_block(&[5, 0, 0]));
+        std::fs::write(path, output).unwrap();
+        let inspection = crate::rar_loader::inspect_for_direct_read(path).unwrap();
+        assert_eq!(
+            inspection.decision,
+            if solid {
+                crate::rar_loader::RarDirectReadDecision::Solid
+            } else {
+                crate::rar_loader::RarDirectReadDecision::Direct
+            }
+        );
+        for page in 1..=4 {
+            let bytes = crate::rar_loader::read_entry_bytes(path, &page_name(page)).unwrap();
+            assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 900);
+        }
+    }
+
+    fn rar_boundary_record_cache(app: &App, source: &Path, backing: &Path) {
+        crate::archive_converter::convert_to_zip(
+            source,
+            backing,
+            crate::archive_converter::ArchiveFormat::Rar,
+            &AtomicBool::new(false),
+            None,
+        )
+        .unwrap();
+        let meta = std::fs::metadata(source).unwrap();
+        app.archive_cache_db
+            .as_ref()
+            .unwrap()
+            .record(
+                source,
+                crate::ui_helpers::mtime_secs(&meta),
+                meta.len() as i64,
+                crate::archive_converter::ArchiveFormat::Rar,
+                backing,
+                std::fs::metadata(backing).unwrap().len() as i64,
+                4,
+                false,
+            )
+            .unwrap();
+    }
+
+    fn rar_boundary_cached(app: &App, source: &Path) -> Option<PathBuf> {
+        let meta = std::fs::metadata(source).unwrap();
+        app.archive_cache_db.as_ref().unwrap().lookup(
+            source,
+            crate::ui_helpers::mtime_secs(&meta),
+            meta.len() as i64,
+        )
+    }
+
+    fn rar_boundary_grid_enter(app: &mut App, ctx: &egui::Context, index: usize) {
+        rar_boundary_grid_open(app, ctx, index, true);
+    }
+
+    fn rar_boundary_grid_open(app: &mut App, ctx: &egui::Context, index: usize, enter: bool) {
+        assert!(app.fullscreen_idx.is_none(), "Enter starts from the grid");
+        assert!(matches!(
+            app.items.get(index),
+            Some(
+                GridItem::ConvertibleArchive { .. }
+                    | GridItem::ZipImage { .. }
+                    | GridItem::ZipFile(_)
+            )
+        ));
+        assert!(app.visible_indices.contains(&index));
+        assert!(app.grid_item_input_allowed());
+        app.folder_pane.set_focus_grid();
+        app.selected = Some(index);
+        app.keymap = crate::keymap::Keymap::from_ini_str("[Grid]\nGridOpenSelected = Enter\n");
+        app.settings.grid_click_selection_mode = crate::settings::GridClickSelectionMode::Explorer;
+        app.settings.grid_open_selected_item_on_click = false;
+        // RAR opens start their archive request inside handle_keyboard; they do
+        // not return a GridVirtual navigation. ZIP does: dispatch the accepted
+        // route as update does, then check the resulting view through real workers.
+        let mut navigation = None;
+        if enter {
+            let events = std::iter::once(egui::Event::ModifiersChanged(egui::Modifiers::NONE))
+                .chain([true, false].map(|pressed| egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }))
+                .collect();
+            ctx.run_pass(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| navigation = app.handle_keyboard(ctx),
+            )
+            .drop_without_applying_deltas();
+        } else {
+            // Same cell-input protocol as source_kind_open_418, also allowing a
+            // RAR row whose open owner starts inside the handler.
+            let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(120.0, 120.0));
+            let start = ctx.input(|input| input.time);
+            for frame in 0..5 {
+                let mut events = vec![egui::Event::PointerMoved(rect.center())];
+                if frame > 0 {
+                    events.push(egui::Event::PointerButton {
+                        pos: rect.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed: frame % 2 == 1,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                ctx.run_pass(
+                    egui::RawInput {
+                        time: Some(start + (frame + 1) as f64 * 0.04),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(200.0, 200.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        ctx.root_ui(|root_ui| {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                if let Some(next) =
+                                    app.snapshot_grid_cell_input_for_test(ui, index, rect)
+                                {
+                                    assert!(navigation.is_none());
+                                    navigation = Some(next);
+                                }
+                            });
+                        });
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+        }
+        match navigation {
+            Some(crate::ui_main::AddressBarNav::GridVirtual(intent)) => {
+                assert!(app.start_grid_virtual_open(intent))
+            }
+            None => {}
+            Some(other) => panic!("unexpected RAR/ZIP grid open: {other:?}"),
+        }
+    }
+
+    fn rar_boundary_tick(app: &mut App, ctx: &egui::Context) {
+        if let Some(result) = app.poll_folder_nav() {
+            app.apply_folder_nav_result(ctx, result);
+        }
+        app.poll_open_path_classification(ctx);
+        app.poll_direct_navigation_scan_for_test(ctx);
+        app.poll_collection_history_transition(ctx);
+        app.poll_zip_enumerate();
+        app.poll_sidecar_restore(ctx);
+        app.poll_book_composition_service_for_test(ctx);
+        app.poll_fs_nav_lock(ctx);
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.show_archive_convert_dialog(ctx);
+        })
+        .drop_without_applying_deltas();
+        if let Some(state) = &app.archive_convert {
+            if let crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Error { message } =
+                &state.phase
+            {
+                panic!("RAR navigation failed: {message}");
+            }
+        }
+    }
+
+    fn rar_boundary_settle(app: &mut App, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            rar_boundary_tick(app, ctx);
+            if app.folder_nav_pending.is_none()
+                && app.zip_enumerate_pending.is_none()
+                && app.archive_convert.is_none()
+                && app.top_level_grid_view.open_path_classification().is_none()
+                && app
+                    .top_level_grid_view
+                    .history_navigation_transition()
+                    .is_none()
+                && !app.direct_navigation_scan_pending()
+                && !app.sidecar_restore_active()
+                && !app.book_composition.is_pending()
+                && !app.book_composition_permission.pending()
+                && !app.fs_nav_deferred_reopen_wait_active()
+            {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "RAR navigation did not settle"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct RarBoundaryLanding {
+        source: String,
+        prefix: String,
+        pages: Vec<String>,
+        displayed: String,
+        confirmation: bool,
+    }
+
+    fn rar_boundary_case(
+        input: &str,
+        spread: bool,
+        cached: bool,
+        chapters: bool,
+        from_list: bool,
+        confirm: bool,
+    ) -> RarBoundaryLanding {
+        let mut env = setup_app();
+        let root = env.tmp.path().join("rar-library");
+        std::fs::create_dir(&root).unwrap();
+        let first = root.join("01-A.rar");
+        let second = root.join("02-B.rar");
+        if chapters {
+            rar_boundary_write_chapters(&first, cached);
+        } else {
+            std::fs::copy(
+                rar_boundary_fixture(if cached {
+                    "02-solid.rar"
+                } else {
+                    "01-direct.rar"
+                }),
+                &first,
+            )
+            .unwrap();
+            std::fs::copy(
+                rar_boundary_fixture(if cached {
+                    "02-solid.rar"
+                } else {
+                    "01-direct.rar"
+                }),
+                &second,
+            )
+            .unwrap();
+        }
+        let backing = env.tmp.path().join("archive-cache-like/01-cache.zip");
+        std::fs::create_dir(backing.parent().unwrap()).unwrap();
+        let app = &mut env.app;
+        app.indexer_init = IndexerInit::Unavailable;
+        app.active_quick_folder_slot = None;
+        app.settings.detached_viewer_open_images_in_window = false;
+        app.settings.auto_fullscreen_zip_pdf = !from_list;
+        app.settings.page_turn_animation_enabled = false;
+        app.settings.fullscreen_manual_nav_advance_folder = true;
+        app.settings.fullscreen_primary_click =
+            crate::settings::FullscreenPrimaryClickMode::PageTurn;
+        app.settings.fullscreen_navigator_visible = false;
+        app.settings.touch_still_chrome_learned = true;
+        app.settings.sidecar_backup_enabled = false;
+        app.settings.tag_sidecar_backup_enabled = false;
+        app.settings.book_open_resume = crate::settings::ResumeMode::FromStart;
+        app.settings.book_nav_resume = crate::settings::ResumeMode::FromStart;
+        app.settings.set_archive_file_handling(if confirm {
+            crate::settings::ArchiveFileHandling::Ask
+        } else {
+            crate::settings::ArchiveFileHandling::Convert
+        });
+        if cached {
+            rar_boundary_record_cache(app, &first, &backing);
+            // An attractive wrong neighbor makes use of the cache's physical path fail.
+            let wrong = backing.parent().unwrap().join("02-wrong");
+            std::fs::create_dir(&wrong).unwrap();
+            std::fs::write(wrong.join("wrong.png"), b"navigation fixture").unwrap();
+            if !chapters {
+                assert!(rar_boundary_cached(app, &second).is_none());
+            }
+        }
+        let ctx = egui::Context::default();
+        if from_list {
+            // Default full-feature-window flow: shelf Enter -> page list -> chosen page.
+            assert!(!crate::settings::Settings::default().auto_fullscreen_zip_pdf);
+            app.load_folder_with_scan(root.clone(), Some(scan_directory(&root)));
+            rar_boundary_settle(app, &ctx);
+            assert!(
+                matches!(&app.items[0], GridItem::ConvertibleArchive { path, .. } if path == &first)
+            );
+            rar_boundary_grid_enter(app, &ctx, 0);
+        } else {
+            app.load_folder_or_convert_archive_with_auto_fullscreen(first.clone(), true);
+        }
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(
+            app.current_folder.as_ref(),
+            Some(if cached { &backing } else { &first })
+        );
+        assert_eq!(app.effective_folder().as_ref(), Some(&first));
+        if cached {
+            assert_eq!(app.archive_source_override.as_ref(), Some(&first));
+        }
+        assert!(app.zip_nav.is_some());
+        if from_list {
+            assert!(app.fullscreen_idx.is_none(), "book opens as a page list");
+        }
+        if chapters {
+            app.zip_nav.as_mut().unwrap().enter("01巻/");
+            app.zip_nav_show_current_level(StartupListIntent::ExplicitList);
+            rar_boundary_settle(app, &ctx);
+        }
+        assert_eq!(app.items.len(), if chapters { 2 } else { 4 });
+        let last = app.items.len() - if spread { 2 } else { 1 };
+        if from_list {
+            rar_boundary_grid_enter(app, &ctx, last);
+        } else {
+            app.open_fullscreen(last, HistoryTrigger::UserChosen);
+        }
+        rar_boundary_settle(app, &ctx);
+        app.spread_mode = if spread {
+            crate::settings::SpreadMode::Ltr
+        } else {
+            crate::settings::SpreadMode::Single
+        };
+        app.reading_flow = crate::settings::ReadingFlow::Paged;
+        app.reading_direction = crate::settings::ReadingDirection::Ltr;
+        assert_eq!(app.fullscreen_idx, Some(last));
+        for idx in 0..app.items.len() {
+            app.cancel_fs_page_load(idx);
+            crate::app::source_texture_test_support::seed(app, &ctx, idx);
+            app.record_page_dims_for_spread(idx, (900, 1300));
+        }
+        app.poll_fs_nav_lock(&ctx);
+        assert!(
+            !app.fullscreen_context_navigation_in_progress(),
+            "fixture is ready for input"
+        );
+        if spread {
+            assert_eq!(app.spread_page_nav(1), FsPageNav::Boundary { at_end: true });
+        }
+        app.boundary_advance_rar_input_for_test(&ctx, input);
+        assert!(
+            app.fs_boundary_hint.is_none(),
+            "{input} must start navigation"
+        );
+        let expected_source = if chapters { &first } else { &second };
+        if confirm {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                rar_boundary_tick(app, &ctx);
+                if let Some(state) = &app.archive_convert {
+                    if let crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Confirm {
+                        summary,
+                    } = &state.phase
+                    {
+                        assert_eq!(&state.src_path, &second);
+                        assert_eq!(summary.image_count, 4);
+                        assert!(!state.suppress_confirm);
+                        assert!(rar_boundary_cached(app, &second).is_none());
+                        return RarBoundaryLanding {
+                            source: "02-B.rar".into(),
+                            prefix: String::new(),
+                            pages: Vec::new(),
+                            displayed: String::new(),
+                            confirmation: true,
+                        };
+                    }
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{input}: uncached B must await conversion confirmation"
+                );
+                std::thread::yield_now();
+            }
+        }
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(
+            app.effective_folder().as_ref(),
+            Some(expected_source),
+            "{input}"
+        );
+        if chapters {
+            assert_eq!(
+                app.current_folder.as_ref(),
+                Some(if cached { &backing } else { &first })
+            );
+        } else if !cached {
+            assert_eq!(app.current_folder.as_ref(), Some(&second));
+        }
+        assert!(app.fs_boundary_hint.is_none());
+        let prefix = app.zip_nav.as_ref().unwrap().current().join("/");
+        assert_eq!(prefix, if chapters { "02巻" } else { "" });
+        let pages = app
+            .items
+            .iter()
+            .map(|item| match item {
+                GridItem::ZipImage { entry_name, .. } => entry_name.clone(),
+                other => panic!("unexpected landing item: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(pages.len(), if chapters { 2 } else { 4 });
+        let displayed = pages[app.fullscreen_idx.expect("next book opens fullscreen")].clone();
+        assert_eq!(
+            displayed,
+            if chapters {
+                "02巻/page03.png"
+            } else {
+                "page01.png"
+            }
+        );
+        if cached && !chapters {
+            assert_eq!(app.archive_source_override.as_ref(), Some(&second));
+            assert_ne!(app.current_folder.as_ref(), Some(&second));
+            assert!(
+                rar_boundary_cached(app, &second).is_some(),
+                "B was automatically converted and cached"
+            );
+        }
+        RarBoundaryLanding {
+            source: expected_source
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            prefix,
+            pages,
+            displayed,
+            confirmation: false,
+        }
+    }
+
+    fn rar_boundary_compare(
+        spread: bool,
+        cached: bool,
+        chapters: bool,
+        from_list: bool,
+        confirm: bool,
+    ) {
+        let explicit = rar_boundary_case("ctrl-down", spread, cached, chapters, from_list, confirm);
+        for input in ["wheel", "right-side-click"] {
+            assert_eq!(
+                rar_boundary_case(input, spread, cached, chapters, from_list, confirm),
+                explicit,
+                "{input} must land exactly like Ctrl+Down"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_direct_single_matches_ctrl_down() {
+        rar_boundary_compare(false, false, false, false, false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_direct_spread_matches_ctrl_down() {
+        rar_boundary_compare(true, false, false, false, false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_cached_to_uncached_waits_for_confirmation() {
+        rar_boundary_compare(false, true, false, false, true);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_cached_to_uncached_converts_automatically() {
+        rar_boundary_compare(false, true, false, false, false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_direct_chapters_matches_ctrl_down() {
+        rar_boundary_compare(false, false, true, false, false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_cached_chapters_matches_ctrl_down() {
+        rar_boundary_compare(false, true, true, false, false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_page_list_open_matches_ctrl_down() {
+        rar_boundary_compare(false, false, false, true, false);
+    }
+
+    fn rar_boundary_configure_extended(app: &mut App) {
+        app.indexer_init = IndexerInit::Unavailable;
+        app.active_quick_folder_slot = None;
+        app.settings.detached_viewer_enabled = false;
+        app.settings.detached_viewer_open_images_in_window = false;
+        app.settings.auto_fullscreen_zip_pdf = false;
+        app.settings.page_turn_animation_enabled = false;
+        app.settings.fullscreen_manual_nav_advance_folder = true;
+        app.settings.fullscreen_primary_click =
+            crate::settings::FullscreenPrimaryClickMode::PageTurn;
+        app.settings.fullscreen_navigator_visible = false;
+        app.settings.touch_still_chrome_learned = true;
+        app.settings.sidecar_backup_enabled = false;
+        app.settings.tag_sidecar_backup_enabled = false;
+        app.settings.book_open_resume = crate::settings::ResumeMode::FromStart;
+        app.settings.book_nav_resume = crate::settings::ResumeMode::FromStart;
+        app.settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Convert);
+    }
+
+    fn rar_boundary_activate_list(app: &mut App, ctx: &egui::Context, prefix: &str) {
+        let index = app
+            .items
+            .iter()
+            .position(
+                |item| matches!(item, GridItem::ZipDir { dir_prefix, .. } if dir_prefix == prefix),
+            )
+            .expect("archive child is listed as a book");
+        app.selected = Some(index);
+        assert!(matches!(
+            app.activate_main_zipdir(index, ctx),
+            ZipDirActivationOutcome::List
+        ));
+        rar_boundary_settle(app, ctx);
+        assert_eq!(
+            app.zip_nav.as_ref().unwrap().current().join("/") + "/",
+            prefix
+        );
+        assert!(app.fullscreen_idx.is_none());
+    }
+
+    fn rar_boundary_prepare_last(app: &mut App, ctx: &egui::Context) {
+        let last = app.items.len() - 1;
+        rar_boundary_grid_enter(app, ctx, last);
+        rar_boundary_settle(app, ctx);
+        rar_boundary_ready_page(app, ctx, last);
+    }
+
+    fn rar_boundary_ready_page(app: &mut App, ctx: &egui::Context, last: usize) {
+        assert_eq!(app.fullscreen_idx, Some(last));
+        app.spread_mode = crate::settings::SpreadMode::Single;
+        app.reading_flow = crate::settings::ReadingFlow::Paged;
+        app.reading_direction = crate::settings::ReadingDirection::Ltr;
+        for idx in 0..app.items.len() {
+            app.cancel_fs_page_load(idx);
+            crate::app::source_texture_test_support::seed(app, ctx, idx);
+            app.record_page_dims_for_spread(idx, (900, 1300));
+        }
+        app.poll_fs_nav_lock(ctx);
+        // A folder move is not complete merely because its pixels are ready.
+        // Mirror the renderer's Ready -> Presenting -> observed live-page tail;
+        // poll_fs_nav_lock intentionally cannot consume that presentation owner.
+        if app.fs_navigation_sequence_blocks_new_target() {
+            assert!(
+                app.fs_nav_holdover_for_draw().is_none(),
+                "the target page is ready to draw"
+            );
+            app.observe_fs_navigation_pages_for_test(&[last]);
+        }
+        assert!(!app.fullscreen_context_navigation_in_progress());
+    }
+
+    fn rar_boundary_landing(app: &App) -> RarBoundaryLanding {
+        let pages = app
+            .items
+            .iter()
+            .map(|item| match item {
+                GridItem::ZipImage { entry_name, .. } => entry_name.clone(),
+                other => panic!("unexpected archive landing: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        RarBoundaryLanding {
+            source: app
+                .effective_folder()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            prefix: app.zip_nav.as_ref().unwrap().current().join("/"),
+            displayed: pages[app.fullscreen_idx.expect("landing is fullscreen")].clone(),
+            pages,
+            confirmation: false,
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct RarBoundaryContextSnapshot {
+        folder: Option<PathBuf>,
+        source: Option<PathBuf>,
+        address: String,
+        items: Vec<String>,
+        visible: Vec<usize>,
+        selected: Option<usize>,
+        fullscreen: Option<usize>,
+        generation: u64,
+        pending_steps: i32,
+        search: bool,
+    }
+
+    fn rar_boundary_context_snapshot(app: &App) -> RarBoundaryContextSnapshot {
+        RarBoundaryContextSnapshot {
+            folder: app.current_folder.clone(),
+            source: app.archive_source_override.clone(),
+            address: app.address.clone(),
+            items: app.items.iter().map(GridItem::perf_key).collect(),
+            visible: app.visible_indices.clone(),
+            selected: app.selected,
+            fullscreen: app.fullscreen_idx,
+            generation: app.items_generation,
+            pending_steps: app.pending_folder_nav_steps,
+            search: app.show_search_bar,
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RarBoundaryWindow {
+        LinkedF12,
+        Physical,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RarBoundaryNextBook {
+        Direct,
+        UncachedSolid,
+        CachedSolid,
+        DirectChapters,
+        CachedChapters,
+    }
+
+    fn rar_boundary_detached_case(
+        input: &str,
+        window: RarBoundaryWindow,
+        next: RarBoundaryNextBook,
+    ) -> RarBoundaryLanding {
+        let mut env = setup_app();
+        let root = env.tmp.path().join("detached-rar-library");
+        let cache = env.tmp.path().join("detached-rar-cache");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&cache).unwrap();
+        let first = root.join("01-A.rar");
+        let second = root.join("02-B.rar");
+        let third = root.join("03-control.rar");
+        let chapters = matches!(
+            next,
+            RarBoundaryNextBook::DirectChapters | RarBoundaryNextBook::CachedChapters
+        );
+        if chapters {
+            rar_boundary_write_chapters(&first, next == RarBoundaryNextBook::CachedChapters);
+        } else {
+            std::fs::copy(rar_boundary_fixture("01-direct.rar"), &first).unwrap();
+        }
+        let solid = matches!(
+            next,
+            RarBoundaryNextBook::UncachedSolid | RarBoundaryNextBook::CachedSolid
+        );
+        std::fs::copy(
+            rar_boundary_fixture(if solid {
+                "02-solid.rar"
+            } else {
+                "01-direct.rar"
+            }),
+            &second,
+        )
+        .unwrap();
+        if next == RarBoundaryNextBook::UncachedSolid {
+            // Bound the real DFS within this library even when B is deliberately
+            // ineligible; do not let it wander into neighboring tests' temp dirs.
+            std::fs::copy(rar_boundary_fixture("01-direct.rar"), &third).unwrap();
+        }
+        let app = &mut env.app;
+        rar_boundary_configure_extended(app);
+        let first_cache = cache.join("A.zip");
+        let second_cache = cache.join("B.zip");
+        if next == RarBoundaryNextBook::CachedChapters {
+            rar_boundary_record_cache(app, &first, &first_cache);
+        }
+        if next == RarBoundaryNextBook::CachedSolid {
+            rar_boundary_record_cache(app, &second, &second_cache);
+        } else if solid {
+            assert!(rar_boundary_cached(app, &second).is_none());
+        }
+        let ctx = egui::Context::default();
+        app.load_folder_or_convert_archive_with_auto_fullscreen(first.clone(), false);
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(app.effective_folder().as_ref(), Some(&first));
+        assert_eq!(
+            app.current_folder.as_ref(),
+            Some(if next == RarBoundaryNextBook::CachedChapters {
+                &first_cache
+            } else {
+                &first
+            }),
+        );
+        if chapters {
+            rar_boundary_activate_list(app, &ctx, "01巻/");
+        }
+        rar_boundary_prepare_last(app, &ctx);
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.detached_viewer_independent_active = window == RarBoundaryWindow::Physical;
+        app.navigation_scope = if window == RarBoundaryWindow::Physical {
+            ViewerNavigationScope::DetachedPhysical
+        } else {
+            ViewerNavigationScope::Main
+        };
+        app.settings.detached_viewer_enabled = true;
+        app.settings.detached_viewer_open_images_in_window = window == RarBoundaryWindow::Physical;
+        let window_id = 10410;
+        app.set_detached_window_binding_for_test(Some(window_id));
+        if window == RarBoundaryWindow::Physical {
+            // Same mounted-to-active handoff used by the existing detached wrap
+            // tests. A new main bundle holds unrelated sentinel state below.
+            app.stash_mounted_as_active_for_test(window_id);
+            app.current_folder = Some(root.join("main"));
+            app.address = "main must stay here".into();
+            app.items = vec![GridItem::Image(root.join("main/page.png"))];
+            app.thumbnails = vec![ThumbnailState::Pending];
+            app.visible_indices = vec![0];
+            app.selected = Some(0);
+            app.fullscreen_idx = Some(0);
+            app.pending_folder_nav_steps = -2;
+            app.show_search_bar = true;
+        }
+        app.begin_active_detached_session(window_id, DetachedSource::Image);
+        app.update_detached_window_runtime_flags(
+            window_id,
+            window == RarBoundaryWindow::LinkedF12,
+            "rar_boundary_fixture",
+        );
+        let main_before = rar_boundary_context_snapshot(app);
+        let sibling = app.build_window_context_for_test(10411, |owner| {
+            owner.current_folder = Some(root.join("sibling"));
+            owner.address = "sibling must stay here".into();
+            owner.items = vec![GridItem::Image(root.join("sibling/page.png"))];
+            owner.thumbnails = vec![ThumbnailState::Pending];
+            owner.visible_indices = vec![0];
+            owner.fullscreen_idx = Some(0);
+        });
+        let sibling_before = app
+            .with_viewer_context(sibling, |owner| rar_boundary_context_snapshot(owner))
+            .unwrap();
+
+        // The documented independent-window contract is intentionally different:
+        // docs/archive/detached/detached-rework-stage-folder-nav.md §2 fixes
+        // Ctrl+Down to physical DFS from effective_folder(), and excludes books
+        // needing conversion. docs/detached-rework-plan.md §11's 2026-09-25
+        // §1.270 entry admits only Direct RAR / already-readable cache landings.
+        // §1.1023 reuses those Ctrl rules (boundary-advance-1023-plan.md §1/§5.3).
+        // Thus Physical skips uncached solid B, and leaves 01巻 for physical B;
+        // LinkedF12 instead converts B or traverses the internal tree to 02巻.
+        let physical = window == RarBoundaryWindow::Physical;
+        let expected_source = if physical && next == RarBoundaryNextBook::UncachedSolid {
+            &third
+        } else if chapters && !physical {
+            &first
+        } else {
+            &second
+        };
+        let run = |owner: &mut App| {
+            assert_eq!(owner.detached_physical_folder_nav_available(), physical);
+            assert!(owner.viewer_session_is_detached());
+            // Model an already shown F12/independent host, as in the existing
+            // detached Ctrl-nav fixtures. No native window is created here.
+            owner.fs_viewport_shown = true;
+            owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+            assert!(!owner.fullscreen_context_navigation_in_progress());
+            owner.boundary_advance_rar_input_for_test(&ctx, input);
+            rar_boundary_settle(owner, &ctx);
+            assert_eq!(
+                owner.effective_folder().as_ref(),
+                Some(expected_source),
+                "{window:?} {next:?} {input}"
+            );
+            assert!(owner.fs_boundary_hint.is_none());
+            assert!(owner.archive_convert.is_none());
+            assert_eq!(
+                owner.viewer_presentation,
+                ViewerPresentation::DetachedWindow
+            );
+            assert_eq!(owner.detached_viewer_window_id(), Some(window_id));
+            if physical && next == RarBoundaryNextBook::UncachedSolid {
+                assert!(
+                    rar_boundary_cached(owner, &second).is_none(),
+                    "no conversion is started by physical navigation"
+                );
+            } else if next == RarBoundaryNextBook::UncachedSolid {
+                assert!(
+                    rar_boundary_cached(owner, &second).is_some(),
+                    "linked F12 converts B like main fullscreen"
+                );
+            }
+            if next == RarBoundaryNextBook::CachedSolid {
+                assert_eq!(owner.current_folder.as_ref(), Some(&second_cache));
+                assert_eq!(owner.archive_source_override.as_ref(), Some(&second));
+            }
+            if next == RarBoundaryNextBook::CachedChapters && !physical {
+                assert_eq!(owner.current_folder.as_ref(), Some(&first_cache));
+                assert_eq!(owner.archive_source_override.as_ref(), Some(&first));
+            }
+            let landing = rar_boundary_landing(owner);
+            assert_eq!(
+                landing.prefix,
+                if chapters && !physical { "02巻" } else { "" }
+            );
+            assert_eq!(
+                landing.displayed,
+                if chapters && !physical {
+                    "02巻/page03.png"
+                } else {
+                    "page01.png"
+                }
+            );
+            assert_eq!(
+                landing.pages.len(),
+                if chapters && !physical { 2 } else { 4 }
+            );
+            landing
+        };
+        let landing = if physical {
+            let landing = app
+                .with_active_viewer_context(run)
+                .expect("physical owner mounts");
+            assert_eq!(
+                rar_boundary_context_snapshot(app),
+                main_before,
+                "physical navigation must not mutate main"
+            );
+            landing
+        } else {
+            run(app)
+        };
+        assert_eq!(app.active_detached_window_id(), Some(window_id));
+        assert_eq!(
+            app.with_viewer_context(sibling, |owner| rar_boundary_context_snapshot(owner))
+                .unwrap(),
+            sibling_before
+        );
+        landing
+    }
+
+    fn rar_boundary_compare_detached(window: RarBoundaryWindow, next: RarBoundaryNextBook) {
+        let explicit = rar_boundary_detached_case("ctrl-down", window, next);
+        for input in ["wheel", "right-side-click"] {
+            assert_eq!(
+                rar_boundary_detached_case(input, window, next),
+                explicit,
+                "{window:?} {next:?} {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_detached_f12_to_direct() {
+        rar_boundary_compare_detached(RarBoundaryWindow::LinkedF12, RarBoundaryNextBook::Direct);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_detached_f12_to_uncached_solid() {
+        rar_boundary_compare_detached(
+            RarBoundaryWindow::LinkedF12,
+            RarBoundaryNextBook::UncachedSolid,
+        );
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_detached_f12_to_cached_solid() {
+        rar_boundary_compare_detached(
+            RarBoundaryWindow::LinkedF12,
+            RarBoundaryNextBook::CachedSolid,
+        );
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_detached_physical_to_direct() {
+        rar_boundary_compare_detached(RarBoundaryWindow::Physical, RarBoundaryNextBook::Direct);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_detached_physical_skips_uncached_solid_by_design() {
+        rar_boundary_compare_detached(
+            RarBoundaryWindow::Physical,
+            RarBoundaryNextBook::UncachedSolid,
+        );
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_detached_physical_to_cached_solid() {
+        rar_boundary_compare_detached(
+            RarBoundaryWindow::Physical,
+            RarBoundaryNextBook::CachedSolid,
+        );
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_detached_f12_chapters_direct() {
+        rar_boundary_compare_detached(
+            RarBoundaryWindow::LinkedF12,
+            RarBoundaryNextBook::DirectChapters,
+        );
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_detached_f12_chapters_cached() {
+        rar_boundary_compare_detached(
+            RarBoundaryWindow::LinkedF12,
+            RarBoundaryNextBook::CachedChapters,
+        );
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_detached_physical_chapters_direct_follow_physical_scope() {
+        rar_boundary_compare_detached(
+            RarBoundaryWindow::Physical,
+            RarBoundaryNextBook::DirectChapters,
+        );
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_detached_physical_chapters_cached_follow_physical_scope() {
+        rar_boundary_compare_detached(
+            RarBoundaryWindow::Physical,
+            RarBoundaryNextBook::CachedChapters,
+        );
+    }
+
+    fn rar_boundary_push_vint(bytes: &mut Vec<u8>, mut value: usize) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            bytes.push(byte | if value != 0 { 0x80 } else { 0 });
+            if value == 0 {
+                return;
+            }
+        }
+    }
+
+    fn rar_boundary_write_nested(path: &Path) {
+        let inner = std::fs::read(rar_boundary_fixture("01-direct.rar")).unwrap();
+        let mut bytes = b"Rar!\x1a\x07\x01\0".to_vec();
+        bytes.extend(rar_boundary_block(&[1, 0, 0]));
+        for name in ["01巻.rar", "02巻.rar"] {
+            // RAR5 stored file, DATA flag, unpacked-data CRC, no timestamps/extra
+            // records. Same block/CRC writer as the existing chapter fixture.
+            let mut body = vec![2, 2];
+            rar_boundary_push_vint(&mut body, inner.len());
+            body.push(4); // file flags: CRC32 present
+            rar_boundary_push_vint(&mut body, inner.len());
+            body.push(0); // Windows file attributes
+            body.extend_from_slice(&rar_boundary_crc(&inner).to_le_bytes());
+            body.extend_from_slice(&[0, 0]); // stored compression / Windows host
+            rar_boundary_push_vint(&mut body, name.len());
+            body.extend_from_slice(name.as_bytes());
+            bytes.extend(rar_boundary_block(&body));
+            bytes.extend_from_slice(&inner);
+        }
+        bytes.extend(rar_boundary_block(&[5, 0, 0]));
+        std::fs::write(path, bytes).unwrap();
+        let inspection = crate::rar_loader::inspect_for_direct_read(path).unwrap();
+        assert_eq!(
+            inspection.decision,
+            crate::rar_loader::RarDirectReadDecision::NestedArchive
+        );
+        assert_eq!(inspection.summary.image_count, 0);
+        assert_eq!(inspection.summary.nested_archive_count, 2);
+    }
+
+    fn rar_boundary_nested_case(input: &str, zip_outer: bool) -> RarBoundaryLanding {
+        let mut env = setup_app();
+        let outer = env.tmp.path().join(if zip_outer {
+            "全集.zip"
+        } else {
+            "全集.rar"
+        });
+        if zip_outer {
+            let inner = std::fs::read(rar_boundary_fixture("01-direct.rar")).unwrap();
+            let mut writer = zip::ZipWriter::new(std::fs::File::create(&outer).unwrap());
+            for name in ["01巻.rar", "02巻.rar"] {
+                writer
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                std::io::Write::write_all(&mut writer, &inner).unwrap();
+            }
+            writer.finish().unwrap();
+            let enumeration = crate::zip_loader::enumerate_image_entries_detailed(&outer).unwrap();
+            assert!(enumeration.has_foreign_archives);
+            assert!(
+                enumeration.entries.is_empty(),
+                "nested RAR pages require the conversion offer"
+            );
+        } else {
+            rar_boundary_write_nested(&outer);
+        }
+        let app = &mut env.app;
+        rar_boundary_configure_extended(app);
+        let ctx = egui::Context::default();
+        assert!(rar_boundary_cached(app, &outer).is_none());
+        app.load_folder_or_convert_archive_with_auto_fullscreen(outer.clone(), false);
+        rar_boundary_settle(app, &ctx);
+        // virtual-folders.md "入れ子アーカイブの再帰展開": outer RAR and
+        // ZIP-with-RAR both recursively convert to literal inner.rar/page paths.
+        // Exercise the real conversion owner, not a preinstalled synthetic tree.
+        assert_eq!(app.effective_folder().as_ref(), Some(&outer));
+        assert_eq!(app.archive_source_override.as_ref(), Some(&outer));
+        let backing = app.current_folder.clone().unwrap();
+        assert_ne!(backing, outer);
+        assert_eq!(rar_boundary_cached(app, &outer), Some(backing.clone()));
+        let prefixes = app
+            .items
+            .iter()
+            .map(|item| match item {
+                GridItem::ZipDir { dir_prefix, .. } => dir_prefix.as_str(),
+                other => panic!("nested books must be listed separately: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(prefixes, ["01巻.rar/", "02巻.rar/"]);
+        rar_boundary_activate_list(app, &ctx, "01巻.rar/");
+        assert_eq!(app.items.len(), 4);
+        rar_boundary_prepare_last(app, &ctx);
+        assert!(
+            matches!(&app.items[app.fullscreen_idx.unwrap()], GridItem::ZipImage { entry_name, .. } if entry_name == "01巻.rar/page04.png")
+        );
+        app.boundary_advance_rar_input_for_test(&ctx, input);
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(app.current_folder.as_ref(), Some(&backing));
+        assert_eq!(app.effective_folder().as_ref(), Some(&outer));
+        assert!(
+            app.folder_nav_pending.is_none(),
+            "stay inside the converted outer book"
+        );
+        assert!(app.fs_boundary_hint.is_none());
+        let landing = rar_boundary_landing(app);
+        assert_eq!(landing.prefix, "02巻.rar");
+        assert_eq!(landing.pages.len(), 4);
+        assert_eq!(landing.displayed, "02巻.rar/page01.png");
+        landing
+    }
+
+    fn rar_boundary_compare_nested(zip_outer: bool) {
+        let explicit = rar_boundary_nested_case("ctrl-down", zip_outer);
+        for input in ["wheel", "right-side-click"] {
+            assert_eq!(
+                rar_boundary_nested_case(input, zip_outer),
+                explicit,
+                "nested RAR: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_nested_rar_outer_opens_books_and_advances() {
+        rar_boundary_compare_nested(false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_nested_zip_outer_opens_books_and_advances() {
+        rar_boundary_compare_nested(true);
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum RarBoundaryBranchBook {
+        DirectRar,
+        CachedRar,
+        Zip,
+    }
+
+    fn rar_boundary_subfolders_fixture(
+        kind: RarBoundaryBranchBook,
+    ) -> (crate::app::AppTestEnvForTest, PathBuf, PathBuf) {
+        rar_boundary_subfolders_fixture_at_depth(kind, false)
+    }
+
+    fn rar_boundary_subfolders_fixture_at_depth(
+        kind: RarBoundaryBranchBook,
+        nested: bool,
+    ) -> (crate::app::AppTestEnvForTest, PathBuf, PathBuf) {
+        let mut env = setup_app();
+        let library = env.tmp.path().join("branch-book-library");
+        std::fs::create_dir(&library).unwrap();
+        let first = library.join("01-A.rar");
+        std::fs::copy(rar_boundary_fixture("01-direct.rar"), &first).unwrap();
+        let second = library.join(if matches!(kind, RarBoundaryBranchBook::Zip) {
+            "02-B.zip"
+        } else {
+            "02-B.rar"
+        });
+        rar_boundary_configure_extended(&mut env.app);
+        let page_name = |page| {
+            let chapter = if page <= 2 { 1 } else { 2 };
+            if nested {
+                // Two branches at both levels prevent single-wrapper collapse from
+                // accidentally satisfying the recursive descent regression.
+                format!(
+                    "{chapter:02}巻/{:02}話/page{page:02}.png",
+                    (page - 1) % 2 + 1
+                )
+            } else {
+                format!("{chapter:02}巻/page{page:02}.png")
+            }
+        };
+        match kind {
+            RarBoundaryBranchBook::DirectRar | RarBoundaryBranchBook::CachedRar => {
+                rar_boundary_write_named_pages(
+                    &second,
+                    matches!(kind, RarBoundaryBranchBook::CachedRar),
+                    page_name,
+                );
+                if matches!(kind, RarBoundaryBranchBook::CachedRar) {
+                    let backing = env.tmp.path().join("B-branch-cache.zip");
+                    rar_boundary_record_cache(&env.app, &second, &backing);
+                }
+            }
+            RarBoundaryBranchBook::Zip => {
+                let mut writer = zip::ZipWriter::new(std::fs::File::create(&second).unwrap());
+                for page in 1..=4 {
+                    let original = format!("page{page:02}.png");
+                    let name = page_name(page);
+                    let bytes = crate::rar_loader::read_entry_bytes(&first, &original).unwrap();
+                    writer
+                        .start_file(name, zip::write::SimpleFileOptions::default())
+                        .unwrap();
+                    std::io::Write::write_all(&mut writer, &bytes).unwrap();
+                }
+                writer.finish().unwrap();
+            }
+        }
+        (env, first, second)
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct RarBoundaryBranchLanding {
+        source: String,
+        prefix: String,
+        displayed: Option<String>,
+        rows: Vec<String>,
+    }
+
+    fn rar_boundary_branch_landing(app: &App) -> RarBoundaryBranchLanding {
+        let label = |item: &GridItem| match item {
+            GridItem::ZipImage { entry_name, .. } => format!("page:{entry_name}"),
+            GridItem::ZipDir { dir_prefix, .. } => format!("book:{dir_prefix}"),
+            other => panic!("unexpected branch-book item: {other:?}"),
+        };
+        RarBoundaryBranchLanding {
+            source: app
+                .effective_folder()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            prefix: app.zip_nav.as_ref().unwrap().current().join("/"),
+            displayed: app.fullscreen_idx.map(|index| label(&app.items[index])),
+            rows: app.items.iter().map(label).collect(),
+        }
+    }
+
+    fn rar_boundary_subfolders_case(
+        input: &str,
+        kind: RarBoundaryBranchBook,
+    ) -> RarBoundaryBranchLanding {
+        let (mut env, first, second) = rar_boundary_subfolders_fixture(kind);
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+        rar_boundary_settle(app, &ctx);
+        rar_boundary_prepare_last(app, &ctx);
+        app.boundary_advance_rar_input_for_test(&ctx, input);
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(app.effective_folder().as_ref(), Some(&second));
+        rar_boundary_branch_landing(app)
+    }
+
+    fn rar_boundary_compare_subfolders(kind: RarBoundaryBranchBook) {
+        // Collect all three real input routes before asserting the expected landing:
+        // a failing Ctrl baseline must not prevent wheel/click from being exercised.
+        let ctrl = rar_boundary_subfolders_case("ctrl-down", kind);
+        let wheel = rar_boundary_subfolders_case("wheel", kind);
+        let click = rar_boundary_subfolders_case("right-side-click", kind);
+        assert_eq!(wheel, ctrl, "{kind:?}: wheel and Ctrl+Down must agree");
+        assert_eq!(click, ctrl, "{kind:?}: click and Ctrl+Down must agree");
+        assert_eq!(
+            ctrl.displayed.as_deref(),
+            Some("page:01巻/page01.png"),
+            "{kind:?}: folder navigation must remain fullscreen and enter B's first readable book; landing={ctrl:?}"
+        );
+        assert_eq!(ctrl.prefix, "01巻");
+        assert_eq!(ctrl.rows, ["page:01巻/page01.png", "page:01巻/page02.png"]);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_direct_b_keeps_fullscreen() {
+        rar_boundary_compare_subfolders(RarBoundaryBranchBook::DirectRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_cached_b_keeps_fullscreen() {
+        rar_boundary_compare_subfolders(RarBoundaryBranchBook::CachedRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_zip_b_keeps_fullscreen() {
+        rar_boundary_compare_subfolders(RarBoundaryBranchBook::Zip);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_two_branch_levels_follow_book_dfs() {
+        for kind in [
+            RarBoundaryBranchBook::DirectRar,
+            RarBoundaryBranchBook::CachedRar,
+            RarBoundaryBranchBook::Zip,
+        ] {
+            let mut landings = Vec::new();
+            for input in ["ctrl-down", "wheel", "right-side-click"] {
+                let (mut env, first, second) = rar_boundary_subfolders_fixture_at_depth(kind, true);
+                let app = &mut env.app;
+                let ctx = egui::Context::default();
+                app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+                rar_boundary_settle(app, &ctx);
+                rar_boundary_prepare_last(app, &ctx);
+                app.boundary_advance_rar_input_for_test(&ctx, input);
+                rar_boundary_settle(app, &ctx);
+                assert_eq!(app.effective_folder().as_ref(), Some(&second));
+                landings.push(rar_boundary_branch_landing(app));
+                // The landing retains an ordinary DFS stack: the next chapter is
+                // the next inner branch, not the next physical archive.
+                if app.fullscreen_idx.is_some() {
+                    assert_eq!(app.items.len(), 1);
+                    rar_boundary_ready_page(app, &ctx, 0);
+                    app.boundary_advance_rar_input_for_test(&ctx, input);
+                    rar_boundary_settle(app, &ctx);
+                    let next = rar_boundary_branch_landing(app);
+                    assert_eq!(next.prefix, "01巻/02話", "{kind:?}: {input}");
+                    assert_eq!(next.displayed.as_deref(), Some("page:01巻/02話/page02.png"));
+                }
+            }
+            assert_eq!(landings[1], landings[0], "{kind:?}: wheel");
+            assert_eq!(landings[2], landings[0], "{kind:?}: click");
+            assert_eq!(landings[0].prefix, "01巻/01話", "{kind:?}");
+            assert_eq!(
+                landings[0].displayed.as_deref(),
+                Some("page:01巻/01話/page01.png"),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_ctrl_up_enters_first_chapter() {
+        for kind in [
+            RarBoundaryBranchBook::DirectRar,
+            RarBoundaryBranchBook::CachedRar,
+            RarBoundaryBranchBook::Zip,
+        ] {
+            let (mut env, first, second) = rar_boundary_subfolders_fixture(kind);
+            let third = first.parent().unwrap().join("03-C.rar");
+            std::fs::copy(&first, &third).unwrap();
+            let app = &mut env.app;
+            let ctx = egui::Context::default();
+            app.load_folder_or_convert_archive_with_auto_fullscreen(third, false);
+            rar_boundary_settle(app, &ctx);
+            rar_boundary_prepare_last(app, &ctx);
+            app.boundary_advance_rar_input_for_test(&ctx, "ctrl-up");
+            rar_boundary_settle(app, &ctx);
+            assert_eq!(app.effective_folder().as_ref(), Some(&second));
+            let landing = rar_boundary_branch_landing(app);
+            assert_eq!(landing.prefix, "01巻", "{kind:?}");
+            assert_eq!(
+                landing.displayed.as_deref(),
+                Some("page:01巻/page01.png"),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_empty_chapters_have_no_target() {
+        let mut env = setup_app();
+        let app = &mut env.app;
+        // ZIP/RAR enumeration contains image entries only, so actual empty
+        // directories are normally absent. Retain explicit empty branches here
+        // to exercise exhaustion and prove that a failed search does not move nav.
+        let mut tree = crate::zip_tree::ZipTree::build(PathBuf::from("empty.rar"), Vec::new());
+        for chapter in ["01巻", "02巻"] {
+            tree.root.dirs.insert(chapter.into(), Default::default());
+        }
+        let mut nav = crate::zip_tree::ZipNavState::new(Arc::new(tree));
+        assert!(!nav.dfs_step_to_images(true, BOOK_READING_PAGE_ORDER));
+        assert!(nav.current().is_empty());
+        let (items, _) = nav.materialize_current(BOOK_READING_PAGE_ORDER);
+        app.visible_indices = (0..items.len()).collect();
+        app.items = items;
+        app.zip_nav = Some(nav);
+        assert_eq!(app.items.len(), 2);
+        assert!(
+            app.items
+                .iter()
+                .all(|item| matches!(item, GridItem::ZipDir { .. }))
+        );
+        assert_eq!(
+            app.find_fullscreen_nav_target_filtered(
+                true,
+                ArchiveBookEntry::Dfs(
+                    book_composition_permission::BookDfsContinuation::Navigation { forward: true }
+                )
+            ),
+            None
+        );
+        assert!(app.zip_nav.as_ref().unwrap().current().is_empty());
+        assert!(app.fullscreen_idx.is_none());
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_hidden_direct_pages_do_not_descend() {
+        let mut env = setup_app();
+        let source = env.tmp.path().join("mixed.rar");
+        rar_boundary_write_named_pages(&source, false, |page| {
+            if page == 1 {
+                format!("page{page:02}.png")
+            } else {
+                format!("chapter/page{page:02}.png")
+            }
+        });
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        rar_boundary_configure_extended(app);
+        app.load_folder_or_convert_archive_with_auto_fullscreen(source, false);
+        rar_boundary_settle(app, &ctx);
+        // A view filter can hide the direct page while leaving a chapter row.
+        // That is not an archive branch and must not silently select another book.
+        app.visible_indices
+            .retain(|&idx| matches!(&app.items[idx], GridItem::ZipDir { .. }));
+        assert_eq!(app.visible_indices.len(), 1);
+        assert_eq!(
+            app.find_fullscreen_nav_target_filtered(
+                true,
+                ArchiveBookEntry::Dfs(
+                    book_composition_permission::BookDfsContinuation::Navigation { forward: true }
+                )
+            ),
+            None
+        );
+        assert!(app.zip_nav.as_ref().unwrap().current().is_empty());
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_slideshow_waits_for_chapter_preparation() {
+        let (mut env, _, second) =
+            rar_boundary_subfolders_fixture(RarBoundaryBranchBook::DirectRar);
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        app.edit_preview_repaint_ctx = Some(ctx.clone());
+        app.load_folder_or_convert_archive_with_auto_fullscreen(second, false);
+        rar_boundary_settle(app, &ctx);
+        assert!(!app.slideshow_playing);
+        assert_eq!(
+            app.reopen_fullscreen_after_folder_nav_load_with_adoption(
+                &ctx,
+                false,
+                true,
+                HistoryTrigger::UserChosen,
+                ViewerOpenAdoption::ContextContinuation,
+            ),
+            "enumerate_defer"
+        );
+        assert!(app.sidecar_restore_active());
+        assert!(
+            app.fs_nav_deferred_reopen_wait_active(),
+            "the index owner retains fullscreen intent"
+        );
+        assert!(app.fullscreen_idx.is_none());
+        assert!(
+            !app.slideshow_playing,
+            "timer starts only after the landing is prepared"
+        );
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(
+            rar_boundary_branch_landing(app).displayed.as_deref(),
+            Some("page:01巻/page01.png")
+        );
+        assert!(app.slideshow_playing);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_close_consumes_chapter_reopen() {
+        let (mut env, _, second) =
+            rar_boundary_subfolders_fixture(RarBoundaryBranchBook::DirectRar);
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        app.edit_preview_repaint_ctx = Some(ctx.clone());
+        app.load_folder_or_convert_archive_with_auto_fullscreen(second.clone(), false);
+        rar_boundary_settle(app, &ctx);
+        app.reopen_fullscreen_after_folder_nav_load_with_adoption(
+            &ctx,
+            false,
+            false,
+            HistoryTrigger::UserChosen,
+            ViewerOpenAdoption::ContextContinuation,
+        );
+        assert!(app.fs_nav_deferred_reopen_wait_active());
+        app.close_fullscreen();
+        assert!(!app.fs_nav_deferred_reopen_wait_active());
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(app.effective_folder().as_ref(), Some(&second));
+        assert_eq!(app.zip_nav.as_ref().unwrap().current().join("/"), "01巻");
+        assert!(
+            app.fullscreen_idx.is_none(),
+            "late index completion cannot reopen a closed reader"
+        );
+        assert!(!app.slideshow_playing);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_grid_enter_keeps_branch_list() {
+        rar_boundary_grid_branch(RarBoundaryBranchBook::DirectRar, false, true);
+    }
+
+    fn rar_boundary_grid_branch(kind: RarBoundaryBranchBook, direct_open: bool, enter: bool) {
+        let (mut env, _, second) = rar_boundary_subfolders_fixture(kind);
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        app.edit_preview_repaint_ctx = Some(ctx.clone());
+        assert!(!crate::settings::Settings::default().auto_fullscreen_zip_pdf);
+        app.settings.auto_fullscreen_zip_pdf = direct_open;
+        app.load_folder_with_scan(
+            second.parent().unwrap().to_path_buf(),
+            Some(scan_directory(second.parent().unwrap())),
+        );
+        rar_boundary_settle(app, &ctx);
+        let index = app
+            .items
+            .iter()
+            .position(|item| {
+                matches!(item, GridItem::ConvertibleArchive { path, .. } | GridItem::ZipFile(path) if path == &second)
+            })
+            .unwrap();
+        rar_boundary_grid_open(app, &ctx, index, enter);
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(app.effective_folder().as_ref(), Some(&second));
+        let landing = rar_boundary_branch_landing(app);
+        // An ordinary grid open requests the branch list (virtual-folders.md
+        // §1.936). It is distinct from an already-reading Ctrl+Down continuation.
+        assert_eq!(landing.displayed, None);
+        assert_eq!(landing.prefix, "");
+        assert_eq!(landing.rows, ["book:01巻/", "book:02巻/"]);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_grid_enter_direct_open_keeps_branch_list() {
+        for kind in [
+            RarBoundaryBranchBook::DirectRar,
+            RarBoundaryBranchBook::CachedRar,
+            RarBoundaryBranchBook::Zip,
+        ] {
+            rar_boundary_grid_branch(kind, true, true);
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_grid_double_click_keeps_branch_list() {
+        for kind in [
+            RarBoundaryBranchBook::DirectRar,
+            RarBoundaryBranchBook::CachedRar,
+            RarBoundaryBranchBook::Zip,
+        ] {
+            for direct_open in [false, true] {
+                rar_boundary_grid_branch(kind, direct_open, false);
+            }
+        }
+    }
+
+    fn rar_boundary_hidden_first_chapter(kind: RarBoundaryBranchBook) {
+        let mut landings = Vec::new();
+        for input in ["ctrl-down", "wheel", "right-side-click"] {
+            let (mut env, first, second) = rar_boundary_subfolders_fixture(kind);
+            let (service, _owner) = crate::book_composition::BookCompositionService::spawn_at(
+                env.tmp.path().join("hidden-chapter-composition"),
+                None,
+            )
+            .unwrap();
+            let pages = (1..=2)
+                .map(
+                    |page| crate::book_composition::CompositionPageRef::ArchiveEntry {
+                        entry_name: format!("01巻/page{page:02}.png"),
+                    },
+                )
+                .collect::<Vec<_>>();
+            let mut record = crate::book_composition::BookComposition::new(
+                crate::book_composition::ReadingDirection::Ltr,
+                pages.clone(),
+            );
+            record.hidden_pages = pages;
+            service
+                .save(
+                    crate::book_scope::BookScopeKey::archive(&second, &["01巻".into()]).unwrap(),
+                    crate::book_composition::PageDomain::ArchiveLevel {
+                        prefix: "01巻".into(),
+                    },
+                    record,
+                )
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+                .status
+                .unwrap();
+            let app = &mut env.app;
+            let ctx = egui::Context::default();
+            app.edit_preview_repaint_ctx = Some(ctx.clone());
+            app.install_book_composition_runtime(service);
+            app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+            rar_boundary_settle(app, &ctx);
+            rar_boundary_prepare_last(app, &ctx);
+            app.boundary_advance_rar_input_for_test(&ctx, input);
+            rar_boundary_settle(app, &ctx);
+            assert_eq!(app.effective_folder().as_ref(), Some(&second));
+            landings.push(rar_boundary_branch_landing(app));
+            assert!(app.fs_boundary_hint.is_none(), "{kind:?}: {input}");
+        }
+        assert_eq!(landings[1], landings[0], "{kind:?}: wheel");
+        assert_eq!(landings[2], landings[0], "{kind:?}: click");
+        assert_eq!(landings[0].prefix, "02巻", "{kind:?}");
+        assert_eq!(
+            landings[0].displayed.as_deref(),
+            Some("page:02巻/page03.png"),
+            "{kind:?}"
+        );
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_direct_hidden_first_chapter_continues_book_dfs() {
+        rar_boundary_hidden_first_chapter(RarBoundaryBranchBook::DirectRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_cached_hidden_first_chapter_continues_book_dfs() {
+        rar_boundary_hidden_first_chapter(RarBoundaryBranchBook::CachedRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_zip_hidden_first_chapter_continues_book_dfs() {
+        rar_boundary_hidden_first_chapter(RarBoundaryBranchBook::Zip);
+    }
+
+    fn rar_boundary_clear_repaint(ctx: &egui::Context) {
+        // Remove ingress/first-pass repaint debt. Otherwise a previous wheel or
+        // widget layout can make an unwoken worker handoff look correctly armed.
+        for _ in 0..8 {
+            ctx.run_pass(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+            if !ctx.has_requested_repaint() {
+                return;
+            }
+        }
+        panic!("repaint probe did not reach an idle context");
+    }
+
+    fn rar_boundary_quiet_frame_phases(app: &mut App, ctx: &egui::Context) {
+        // Finish startup/catalog/composition notifications before measuring a
+        // navigation wake; an unrelated producer must not mask a missing wake.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                app.render_update_before_frame(ctx);
+                app.render_update_after_frame(ctx);
+            });
+            let quiet = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                == std::time::Duration::MAX;
+            output.drop_without_applying_deltas();
+            if quiet && !ctx.has_requested_repaint() {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "background frame owners did not become idle"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    fn rar_boundary_repaint_fixture(
+        embedded: bool,
+    ) -> (crate::app::AppTestEnvForTest, egui::Context, PathBuf) {
+        let mut env = setup_app();
+        let library = env.tmp.path().join("repaint-library");
+        std::fs::create_dir(&library).unwrap();
+        let first = library.join("01-A.rar");
+        let second = library.join("02-B.rar");
+        for path in [&first, &second] {
+            std::fs::copy(rar_boundary_fixture("01-direct.rar"), path).unwrap();
+        }
+        let app = &mut env.app;
+        rar_boundary_configure_extended(app);
+        let ctx = egui::Context::default();
+        // App::ui publishes this before before_frame; any indirect notification
+        // must target the same measured context rather than a throwaway Context.
+        app.edit_preview_repaint_ctx = Some(ctx.clone());
+        app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+        rar_boundary_settle(app, &ctx);
+        rar_boundary_prepare_last(app, &ctx);
+        app.settings.video_in_window_mode = embedded;
+        app.native_video_in_window_active = embedded;
+        app.viewer_presentation = if embedded {
+            ViewerPresentation::MainWindow
+        } else {
+            ViewerPresentation::Fullscreen
+        };
+        assert_eq!(app.fullscreen_embedded_still_active(), embedded);
+        rar_boundary_quiet_frame_phases(app, &ctx);
+        app.boundary_advance_rar_input_for_test(&ctx, "wheel");
+
+        // Hold the actual completed DFS message until the measured frame's late
+        // navigation phase. No invented target or filesystem outcome is injected.
+        let pending = app
+            .folder_nav_pending
+            .as_mut()
+            .expect("real fullscreen DFS");
+        let result = pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("DFS completes on the test thread");
+        assert_eq!(
+            result.target.as_ref().unwrap().logical_source(),
+            second.as_path()
+        );
+        let (tx, rx) = mpsc::channel();
+        pending.rx = rx;
+        tx.send(result).unwrap();
+        assert!(
+            app.top_level_grid_view
+                .history_navigation_transition()
+                .is_none()
+        );
+        rar_boundary_clear_repaint(&ctx);
+        (env, ctx, second)
+    }
+
+    fn rar_boundary_apply_late_dfs(app: &mut App, ctx: &egui::Context, embedded: bool) {
+        if embedded {
+            // update_frame's embedded pre-render/backstop path uses this exact
+            // poll/apply order instead of the grid navigation arbiter.
+            let result = app.poll_folder_nav().expect("ready embedded DFS");
+            app.apply_folder_nav_result(ctx, result);
+            app.poll_pdf_enumerate();
+            app.poll_zip_enumerate();
+            app.poll_fs_nav_lock(ctx);
+        } else {
+            app.post_render_main_navigation(ctx, update_phases::MainFrameNavigation::default());
+        }
+    }
+
+    fn rar_boundary_dfs_handoff_repaint(embedded: bool) {
+        let (mut env, ctx, second) = rar_boundary_repaint_fixture(embedded);
+        let (wake, woken) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |info| {
+            if info.viewport_id == egui::ViewportId::ROOT {
+                let _ = wake.send(());
+            }
+        });
+        let app = &mut env.app;
+        let generation = app.items_generation;
+        let from = app.fullscreen_idx;
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            assert!(ctx.input(|input| input.events.is_empty()));
+            assert!(!ctx.has_requested_repaint());
+            // Actual App::ui phase order, excluding drawing an unchanged ready
+            // page: before_frame runs before the main DFS result is adopted.
+            app.render_update_before_frame(ctx);
+            assert!(
+                !ctx.has_requested_repaint(),
+                "unrelated frame owners must be idle before the measured handoff"
+            );
+            assert!(app.folder_nav_pending.is_some());
+            rar_boundary_apply_late_dfs(app, ctx, embedded);
+            app.render_update_after_frame(ctx);
+            assert!(app.folder_nav_pending.is_none());
+            assert_eq!(app.items_generation, generation);
+            assert_eq!(app.fullscreen_idx, from);
+            assert!(!app.fs_nav_deferred_reopen_wait_active());
+            assert!(app.fullscreen_folder_navigation_in_progress());
+            // A real .rar first enters classification, not Preflighting directly.
+            // The next before_frame can create Preflighting only if this handoff
+            // or the classification worker schedules another input-free frame.
+            let candidate = app
+                .top_level_grid_view
+                .open_path_classification()
+                .expect("RAR handoff owns path classification");
+            assert_eq!(candidate.path.as_path(), second.as_path());
+        });
+        let scheduled_by_frame = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+            < std::time::Duration::MAX;
+        output.drop_without_applying_deltas();
+
+        // Wait for the real worker's completion without polling any App owner or
+        // sending input. Restore its message so the request remains intact.
+        let candidate = app
+            .top_level_grid_view
+            .open_path_classification_mut()
+            .unwrap();
+        let result = candidate
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("classification worker completes");
+        let (tx, rx) = mpsc::sync_channel(1);
+        candidate.rx = rx;
+        tx.send(result).unwrap();
+        assert!(
+            // Publication precedes repaint in the worker. Observe the backend
+            // callback too, so recv racing that final call cannot make this flaky.
+            scheduled_by_frame
+                || woken
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .is_ok(),
+            "embedded={embedded}: the DFS-to-RAR preparation handoff or worker completion must wake the UI before Preflighting; a user input must not be required"
+        );
+    }
+
+    fn rar_boundary_pending_preflight_repaint(embedded: bool) {
+        let (mut env, ctx, second) = rar_boundary_repaint_fixture(embedded);
+        let app = &mut env.app;
+        rar_boundary_apply_late_dfs(app, &ctx, embedded);
+        app.settle_open_path_classification_for_test();
+        let generation = app.items_generation;
+        let request = match app.top_level_grid_view.history_navigation_transition_mut() {
+            Some(HistoryNavigationTransition::Physical(request)) => request,
+            _ => panic!("RAR classification must admit physical preflight"),
+        };
+        assert_eq!(request.path, second);
+        let request_id = request.request_id;
+        let PhysicalHistoryPhase::Preflighting { preflight, .. } = &mut request.phase else {
+            panic!("preflight has not yet been polled");
+        };
+        // Hold a slow producer at the real request boundary. Already-delivered
+        // worker data must not let this Pending repaint test race into conversion.
+        let (controlled, reply) =
+            collection_navigation::PhysicalHistoryPreflight::controlled_for_test();
+        *preflight = controlled;
+        rar_boundary_clear_repaint(&ctx);
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
+            assert!(ctx.input(|input| input.events.is_empty()));
+            assert!(!ctx.has_requested_repaint());
+            // This is outside update_frame's presentation-specific early returns
+            // in App::ui, so it must service both embedded and normal fullscreen.
+            app.render_update_before_frame(ctx);
+            assert!(matches!(app.top_level_grid_view.history_navigation_transition(),
+                Some(HistoryNavigationTransition::Physical(request))
+                    if request.request_id == request_id && matches!(request.phase, PhysicalHistoryPhase::Preflighting { .. })));
+            assert_eq!(app.items_generation, generation);
+            assert!(app.folder_nav_pending.is_none());
+            assert!(ctx.has_requested_repaint(),
+                "embedded={embedded}: Pending physical preflight must re-arm its next poll without input");
+            app.render_update_after_frame(ctx);
+        }).drop_without_applying_deltas();
+
+        // The scheduled next frame consumes completion without another user input.
+        reply
+            .send(Ok(
+                collection_navigation::PhysicalHistoryPreflightPayload::RarOpen,
+            ))
+            .unwrap();
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
+            assert!(ctx.input(|input| input.events.is_empty()));
+            app.render_update_before_frame(ctx);
+            assert!(matches!(app.top_level_grid_view.history_navigation_transition(),
+                Some(HistoryNavigationTransition::Physical(request))
+                    if request.request_id == request_id && matches!(request.phase, PhysicalHistoryPhase::ArchiveConverting)));
+            assert_eq!(app.archive_convert.as_ref().expect("RAR reader decision started").src_path, second);
+            app.render_update_after_frame(ctx);
+        }).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_preflight_repaint_embedded_dfs_handoff_wakes_without_input() {
+        rar_boundary_dfs_handoff_repaint(true);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_preflight_repaint_fullscreen_dfs_handoff_wakes_without_input() {
+        rar_boundary_dfs_handoff_repaint(false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_preflight_repaint_worker_completion_wakes_without_poll() {
+        let mut env = setup_app();
+        let ctx = egui::Context::default();
+        env.app.edit_preview_repaint_ctx = Some(ctx.clone());
+        rar_boundary_clear_repaint(&ctx);
+        let (wake, woken) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |info| {
+            let _ = wake.send(info.viewport_id);
+        });
+        let mut preflight = env
+            .app
+            .start_physical_history_preflight(rar_boundary_fixture("01-direct.rar"), None)
+            .unwrap();
+        // No App poll or egui frame drives this completion. The worker must wake
+        // the root owner that consumes physical-history/collection transitions.
+        assert_eq!(
+            woken
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap(),
+            egui::ViewportId::ROOT
+        );
+        assert!(matches!(
+            preflight.poll(),
+            collection_navigation::PhysicalHistoryPreflightPoll::Ready(
+                collection_navigation::PhysicalHistoryPreflightPayload::RarOpen
+            )
+        ));
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_preflight_repaint_folder_scan_completion_wakes_without_poll() {
+        let mut env = setup_app();
+        let ctx = egui::Context::default();
+        env.app.edit_preview_repaint_ctx = Some(ctx.clone());
+        rar_boundary_clear_repaint(&ctx);
+        let (wake, woken) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |info| {
+            let _ = wake.send(info.viewport_id);
+        });
+        // Grid DFS/history can hand off to an ordinary folder scan after the
+        // frame's scan poll. Its result publication must wake the same root owner.
+        let result = env.app.spawn_folder_open_scan(
+            env.tmp.path(),
+            &Arc::new(AtomicBool::new(false)),
+            &FolderOpenScanPurpose::PaneNavigation,
+        );
+        assert_eq!(
+            woken
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap(),
+            egui::ViewportId::ROOT
+        );
+        assert!(result.try_recv().unwrap().scan.is_ok());
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_preflight_repaint_embedded_pending_rearms_and_completes() {
+        rar_boundary_pending_preflight_repaint(true);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_preflight_repaint_fullscreen_pending_rearms_and_completes() {
+        rar_boundary_pending_preflight_repaint(false);
+    }
+}
+
 #[test]
 fn manual_nav_wrap_detached_uses_only_mounted_order_and_keeps_main_unchanged() {
     let mut env = setup_app();

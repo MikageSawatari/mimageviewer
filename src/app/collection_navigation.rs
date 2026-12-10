@@ -318,7 +318,9 @@ impl PreparedCollectionPhysicalNavigation {
                 target: self
                     .continuation()
                     .map(super::DeferredFsTarget::CollectionNavigation)
-                    .unwrap_or(super::DeferredFsTarget::None),
+                    .unwrap_or(super::DeferredFsTarget::First(
+                        crate::app::ArchiveBookEntry::Activation,
+                    )),
                 resume_to_last_page: (app.settings.book_nav_resume.resumes()).into(),
                 from_explicit_open: false,
                 viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
@@ -1282,6 +1284,7 @@ impl App {
         let cancel = Arc::new(crate::pdf_loader::NavigationPreflightCancel::new());
         let worker_cancel = Arc::clone(&cancel);
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let repaint = self.edit_preview_repaint_ctx.clone();
         let spawn = std::thread::Builder::new()
             .name("physical-history-preflight".into())
             .spawn(move || {
@@ -1452,7 +1455,13 @@ impl App {
                         _ => Err("移動先は物理コンテナではありません".to_string()),
                     }
                 })();
-                let _ = sender.send(result);
+                if sender.send(result).is_ok()
+                    && let Some(ctx) = repaint
+                {
+                    // The root update polls the mounted navigation owners. Wake
+                    // it once at publication, independent of the active viewport.
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
             });
         match spawn {
             Ok(_) => Ok(PhysicalHistoryPreflight { cancel, receiver }),
@@ -4578,7 +4587,9 @@ impl App {
                                 },
                             )
                         })
-                        .unwrap_or(super::DeferredFsTarget::None),
+                        .unwrap_or(super::DeferredFsTarget::First(
+                            crate::app::ArchiveBookEntry::Activation,
+                        )),
                     resume_to_last_page: (self.settings.book_nav_resume.resumes()).into(),
                     from_explicit_open: false,
                     viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
@@ -4711,7 +4722,9 @@ impl App {
                                 },
                             )
                         })
-                        .unwrap_or(super::DeferredFsTarget::None),
+                        .unwrap_or(super::DeferredFsTarget::First(
+                            crate::app::ArchiveBookEntry::Activation,
+                        )),
                     resume_to_last_page: (self.settings.book_nav_resume.resumes()).into(),
                     from_explicit_open: false,
                     viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,

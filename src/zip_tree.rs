@@ -607,6 +607,24 @@ impl ZipNavState {
         moved
     }
 
+    /// Advance in book DFS order to a level with direct image pages. Branch-only
+    /// nodes are traversed, not opened as readers. Commit only a successful landing
+    /// so exhaustion leaves both the display prefix and the return stack intact.
+    pub(crate) fn dfs_step_to_images(&mut self, forward: bool, sort: SortOrder) -> bool {
+        let mut probe = self.clone();
+        while probe.dfs_step(forward, sort) {
+            if probe
+                .tree
+                .node_at(probe.current())
+                .is_some_and(|node| !node.images.is_empty())
+            {
+                *self = probe;
+                return true;
+            }
+        }
+        false
+    }
+
     /// 現在階層を materialize した `(items, image_metas)` を返す薄いラッパー。
     pub fn materialize_current(&self, sort: SortOrder) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
         self.tree.materialize_level(self.current(), sort)

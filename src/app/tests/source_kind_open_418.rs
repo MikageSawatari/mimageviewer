@@ -380,7 +380,10 @@ fn non_main_first_epub_fallback_keeps_existing_file_stat_proof_418() {
             });
         app.with_active_viewer_context(|context| {
             assert!(!context.main_folder_history_available());
-            assert_eq!(context.find_fullscreen_nav_target_filtered(false), None);
+            assert_eq!(
+                context.find_fullscreen_nav_target_filtered(false, ArchiveBookEntry::Activation),
+                None
+            );
             assert_epub_pending(context, &epub);
         })
         .unwrap();
@@ -406,7 +409,10 @@ fn extension_named_directory_proof_wins_on_document_open_418() {
             app.detached_grid_descriptor(0, true),
             DetachedBuild::NotApplicable
         ));
-        assert_eq!(app.find_fullscreen_nav_target_filtered(false), None);
+        assert_eq!(
+            app.find_fullscreen_nav_target_filtered(false, ArchiveBookEntry::Activation),
+            None
+        );
         assert!(app.top_level_grid_view.open_path_classification().is_none());
         assert!(app.pdf_enumerate_pending.is_none());
         app.load_folder(folder.clone());
