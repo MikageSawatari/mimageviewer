@@ -87136,6 +87136,8 @@ mod tests {
     fn viewer_short_right_click_action_applies_close_none_and_shared_menu_state() {
         let mut app = crate::app::setup_app_for_test();
         let pos = egui::pos2(123.0, 456.0);
+        app.settings.ring_shortcuts.short_right_click_image =
+            ViewerShortRightClickAction::CloseFullscreen;
 
         assert!(app.apply_viewer_short_right_click_action(
             RightDragContext::ImageFullscreen,

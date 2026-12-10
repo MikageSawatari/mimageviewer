@@ -3758,6 +3758,7 @@ mod tests {
         };
         let exported = export_preferences(&source).unwrap();
         let mut destination = Settings::default();
+        destination.thumb_show_image_names = false;
         let report = parse_preferences(&exported.json)
             .unwrap()
             .apply_to(&mut destination);

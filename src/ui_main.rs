@@ -15531,7 +15531,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         s.show_toolbar_next_folder = true;
         s.show_address_bar_favorite_button = true;
         s.show_address_bar_history_menu = true;
-        s.show_address_bar_folder_pin = true;
+        s.show_address_bar_folder_pin = defaults.show_address_bar_folder_pin;
         s.show_address_bar_stack_toggle = true;
         s.show_location_drive_list = true;
         s.show_location_reading_history = true;
@@ -41701,7 +41701,14 @@ mod section207_tests {
     fn section207_toolbar_reset_and_drag_order_include_the_whole_folder_section() {
         let mut app = crate::app::setup_app_for_test();
         app.settings.toolbar_section_new_row.clear();
+        app.settings.show_address_bar_folder_pin = true;
         app.reset_toolbar_customization();
+        assert!(!app.settings.show_address_bar_folder_pin);
+        let saved = crate::settings_db::SettingsDb::open(app.tmp.path())
+            .unwrap()
+            .load_into_settings()
+            .unwrap();
+        assert!(!saved.show_address_bar_folder_pin);
         assert_eq!(app.settings.toolbar_section_new_row, [TS::Folder]);
         assert!(app.settings.toolbar_folder_section_migrated);
         assert!(app.settings.show_facet_sort);

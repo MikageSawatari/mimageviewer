@@ -234,7 +234,7 @@ impl ViewerShortRightClickAction {
 
 impl Default for ViewerShortRightClickAction {
     fn default() -> Self {
-        Self::CloseFullscreen
+        Self::ContextMenu
     }
 }
 
@@ -3294,8 +3294,8 @@ impl Default for RingShortcutSettings {
             right_drag_image: None,
             right_drag_video: None,
             right_drag_edit: None,
-            short_right_click_image: ViewerShortRightClickAction::CloseFullscreen,
-            short_right_click_video: ViewerShortRightClickAction::CloseFullscreen,
+            short_right_click_image: ViewerShortRightClickAction::default(),
+            short_right_click_video: ViewerShortRightClickAction::default(),
             select_grid_item_on_right_drag_start: false,
             mouse_gestures_grid: default_grid_gesture_profile(),
             mouse_gestures_image: default_image_gesture_profile(),
@@ -4268,11 +4268,11 @@ mod tests {
         let legacy: RingShortcutSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(
             legacy.viewer_short_right_click_action(RightDragContext::ImageFullscreen),
-            Some(ViewerShortRightClickAction::CloseFullscreen)
+            Some(ViewerShortRightClickAction::ContextMenu)
         );
         assert_eq!(
             legacy.viewer_short_right_click_action(RightDragContext::VideoFullscreen),
-            Some(ViewerShortRightClickAction::CloseFullscreen)
+            Some(ViewerShortRightClickAction::ContextMenu)
         );
         assert_eq!(
             legacy.viewer_short_right_click_action(RightDragContext::Grid),
@@ -4290,7 +4290,7 @@ mod tests {
         );
         settings.set_viewer_short_right_click_action(
             RightDragContext::VideoFullscreen,
-            ViewerShortRightClickAction::ContextMenu,
+            ViewerShortRightClickAction::CloseFullscreen,
         );
         let json = serde_json::to_string(&settings).unwrap();
         let loaded: RingShortcutSettings = serde_json::from_str(&json).unwrap();
@@ -4300,7 +4300,7 @@ mod tests {
         );
         assert_eq!(
             loaded.viewer_short_right_click_action(RightDragContext::VideoFullscreen),
-            Some(ViewerShortRightClickAction::ContextMenu)
+            Some(ViewerShortRightClickAction::CloseFullscreen)
         );
     }
 
