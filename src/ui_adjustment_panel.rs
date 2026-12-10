@@ -10183,6 +10183,7 @@ fn draw_colorize_settings(
     let mut changed = false;
     let mut dragging = false;
     let mut settings_changed = false;
+    let hint_opacity = ui.opacity();
 
     ui.add_enabled_ui(!read_only_params, |ui| {
         ui.label(
@@ -10456,6 +10457,17 @@ fn draw_colorize_settings(
                     .size(SECTION_FONT - 1.0)
                     .weak(),
             );
+            if !changed && colorize_stats.is_some() {
+                // Preserve the end-of-panel sanitize order: only the hint reads this copy.
+                let mut hint_params = params.colorize.clone();
+                hint_params.sanitize();
+                ui.scope(|ui| {
+                    // This is explanatory text, even when the controls are read-only.
+                    // Restore the caller's opacity without enabling any controls.
+                    ui.set_opacity(hint_opacity);
+                    draw_colorize_lut_hint(ui, &hint_params, colorize_stats);
+                });
+            }
             if params.colorize.tone_method != ToneDensityMethod::Off {
                 ui.horizontal(|ui| {
                     ui.label("検出スケール（長辺比）");
@@ -10525,9 +10537,6 @@ fn draw_colorize_settings(
     settings_changed |= slot_result.1;
 
     params.colorize.sanitize();
-    if !changed {
-        draw_colorize_lut_hint(ui, &params.colorize, colorize_stats);
-    }
     (changed, dragging, settings_changed)
 }
 
