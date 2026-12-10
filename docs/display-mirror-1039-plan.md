@@ -1,6 +1,6 @@
 # 左右反転表示と動画の回転 (§1.1039) 設計
 
-- 状態: 設計 r4 (2026-12-10、ClaudeCode Opus 5.5)。r1〜r3 は独立レビュー (Sol xhigh) で REJECT (r1: P1×6・P2×2・P3×1、r2: P1×4・P2×2、r3: P1×1・P2×1・P3×1)、r4 で全件に対応。紙めくりの制限 (§2.1) は統括の仮決定・利用者の確認待ち。
+- 状態: 実装済み・独立実装レビュー r3 ACCEPT (2026-12-10、§10.12)。設計は r4 (ClaudeCode Opus 5.5)。r1〜r3 は独立レビュー (Sol xhigh) で REJECT (r1: P1×6・P2×2・P3×1、r2: P1×4・P2×2、r3: P1×1・P2×1・P3×1)、r4 で全件に対応。紙めくりの制限 (§2.1) は統括の仮決定・利用者の確認待ち。
 - 版: v6.0.0 に間に合えば入れる (利用者 2026-12-10「v6 に間に合えば」)。締め切りは 12-12 (土) 昼の実装レビュー ACCEPT。
 - バックログ: [next-release-backlog.md §1.1039](next-release-backlog.md)
 - 関連: [display-pipeline.md §2.4](display-pipeline.md#24-変換の合成順序)、[video-architecture.md 表示行列](video-architecture.md#表示行列-回転反転-補正)、
@@ -1093,3 +1093,17 @@ Appではなく要求自身がViewerEntryを所有する、という新しい所
 cargoによるコンパイル・check・test・nextest・clippy、ビルド、製品起動、実機確認、PNG生成/更新、コミットは実施していない。
 共有runnerには `display_mirror_1039` と、関連の `vst3|audio_plugin_migration|primary_suppression|independent_media_exchange|viewer_context_registry|snapshot|video_rotation_1039` を引き継ぐ。
 新規試験は定義までで、実行結果は未確認。新しい仕様判断の依頼はない。
+
+### 10.12 設計担当の検証と実装レビューの結果 (2026-12-10)
+
+- 設計担当が共有 runner (`run-heavy.ps1`) で関連テストを実行した。段 1 後は 1,867 件 + native 系 477 件、段 2 後は 4,963 件、
+  r1 対応後は 6,597 件、r2 対応後は 6,864 件で、いずれも全件成功 (各回のfilterは鏡映・回転・keymap・メニュー・紙めくり・
+  canonical demand・presenter・frame refresh・キャプチャ・複数ウィンドウ・detached・close-return・viewer context・VST/遅延 open・起動など)。
+- スナップショット 7 枚 (「…」パネル 3 枚・動画の「…」ポップアップ・右クリック設定 3 枚) を更新し、設計担当が目で確かめた。
+  「…」パネルの反転の行の状態表示は、実装の ✓ から、隣の行と同じ ON / OFF へ設計担当が揃えた。
+- 独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、実装担当とは別のセッション): r1 REJECT (P1: 動画の入場通知が native へ届かない、
+  P1: egui 経路の回転がキーリピートで繰り返す、P2: source 採用の試験が実際の入口を通らない) → `4bfd23ba8`、
+  r2 REJECT (P1: VST 起動待ちの取消で ViewerEntry が残る) → `4eacafb63`、r3 **ACCEPT** (指摘なし)。
+  detached の凍結ルールの構造的修正の主張には r1〜r3 で同意 (記録は `docs/detached-rework-plan.md` §11)。
+- 未実施: 本体 lib 全件 (統括が v6-trial への取り込み後に実行)、検証用ビルドと利用者の実機確認 (統括の v6-trial のビルドで行う)。
+- 統括の仮決定 (利用者の確認待ち): 反転中は紙めくりを使わない (§2.1)、動画の静止画キャプチャに保存済みの回転を入れる (§4.5)。
