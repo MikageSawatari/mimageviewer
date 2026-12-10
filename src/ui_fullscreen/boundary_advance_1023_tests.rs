@@ -4,6 +4,127 @@ use crate::app::{
     FsNavigationPurpose, FsNavigationSequence, FsNavigationSequenceTarget, FsNavigationTargetPhase,
 };
 
+impl App {
+    /// Headless ingress shared with the RAR investigation tests. Keep this beside the
+    /// private canvas handler so the tests need no production visibility changes.
+    pub(crate) fn boundary_advance_rar_input_for_test(&mut self, ctx: &egui::Context, input: &str) {
+        install_fs_navigator_input_tracking(ctx);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        let pos = egui::pos2(450.0, 200.0);
+        let idx = self.fullscreen_idx.expect("RAR last display unit");
+        let start_time = ctx.input(|input| input.time);
+        for frame in 0..3 {
+            let modifiers = if input == "ctrl-down" {
+                egui::Modifiers::CTRL
+            } else {
+                egui::Modifiers::NONE
+            };
+            let mut events = vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::PointerMoved(pos),
+            ];
+            match (input, frame) {
+                ("wheel", 2) => events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -1.0),
+                    modifiers,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                }),
+                ("right-side-click", 1 | 2) => events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: frame == 1,
+                    modifiers,
+                }),
+                ("ctrl-down", 2) => events.push(egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }),
+                _ => {}
+            }
+            self.frame_counter += 1;
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    time: Some(start_time + (frame + 1) as f64 * 0.05),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    crate::keyboard_input::cache_keyboard_owner(
+                        ctx,
+                        crate::keyboard_input::KeyboardOwner::ApplicationShortcut {
+                            scope: crate::keyboard_input::ShortcutScope::new(
+                                ctx.viewport_id(),
+                                crate::keyboard_input::ShortcutSurface::Fullscreen,
+                            ),
+                        },
+                    );
+                    ctx.root_ui(|root_ui| {
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(
+                            root_ui,
+                            |ui| {
+                                if input == "ctrl-down" {
+                                    let action = self.handle_fs_key_input(
+                                        ctx,
+                                        idx,
+                                        self.spread_mode.is_spread(),
+                                    );
+                                    assert_eq!(action.ctrl_nav, (frame == 2).then_some(1));
+                                    self.handle_fs_navigation(
+                                        ctx,
+                                        action.close,
+                                        action.close_to_page_list,
+                                        action.ctrl_nav,
+                                        action.sibling_nav,
+                                        action.mouse_nav,
+                                        action.page_nav,
+                                        action.jump_to,
+                                        idx,
+                                    );
+                                } else {
+                                    let state = self.prepare_fullscreen_state(
+                                        ctx,
+                                        idx,
+                                        FsPageTurnDecision::normal(),
+                                    );
+                                    let (nav, close) = self
+                                        .handle_fs_wheel_and_click_with_geometry(
+                                            ui,
+                                            ctx,
+                                            rect,
+                                            &state,
+                                            StillSeekGeometry::bar_only(),
+                                            self.spread_mode.is_spread(),
+                                            0,
+                                            &mut None,
+                                            None,
+                                            false,
+                                        );
+                                    assert!(!close);
+                                    assert_eq!(
+                                        !nav.is_none(),
+                                        frame == 2,
+                                        "{input}: frame {frame}"
+                                    );
+                                    self.handle_fs_navigation(
+                                        ctx, false, false, None, None, None, nav, None, idx,
+                                    );
+                                }
+                            },
+                        );
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+}
+
 fn fixture(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
     let mut app = super::page_turn_submission_tests::ready_app(ctx, SpreadMode::Single);
     app.settings.page_turn_animation_enabled = false;
