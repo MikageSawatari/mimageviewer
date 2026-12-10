@@ -834,3 +834,10 @@ cargo・試験実行・製品起動・コミットは行わず、修正後の成
 - 2 回目 (`a7ac210d1`): **ACCEPT、残る指摘なし**。消費・破棄後の 1 回の再描画は予約が有から無へ変わったときだけで、症状パッチに当たらないとの所見。
   閲覧中の編集を確定点へ集める変更が構造的修正であることへの同意を維持 (記録は detached-rework-plan.md §11)。
 - 実機確認: 未実施 (エージェントは製品を起動しない)。
+
+### 12.12 開き直し時の全選択の追補
+
+- 観測: サブ PC2 の Claude が master `faaad9a34` の build-dev で、Ctrl+S 一時バーの `beta` を検索後、一覧をクリックしてメニューから同じ検索へ戻ると、フォーカスだけが戻り末尾カーソルになることを確認した。
+- 原因・修正: 再入場の全選択要求は出ていたが、Ctrl+S 一時バーとタグ欄だけ `apply_select_all` が欠けていた。Ctrl+G と同様、描画前の `focus_request` を保存し、`show_singleline` 直後・右クリックメニューと編集判定の前に要求を消費する。IME の判定は共通処理のままで、入場処理・一覧・検索条件は変えない。
+- 試験: `section1032_repress_all_searches_only_focuses_selects_and_preserves_owned_state` を要求の有無だけの検査から、9 欄の実描画へ置き換えた。既存の `search_submit` / `search_request` と同じ `Context::begin_pass` / `root_ui` を使い、合成時刻で末尾カーソルと実在する欄外ボタンのフォーカスを準備し、再入場の描画後・次の描画後ともフォーカスと全文範囲 (日本語を含む文字数) を検査する。下書き・nav_stack・results_paths・予約・run・入場連番の不変も維持する。修正を外すと S / タグ欄は末尾の空範囲が残り、全文範囲の assert を満たさない (実行による確認はしていない)。filter は `section1032`。
+- 検証: 変更した Rust 2 ファイルへ直接 rustfmt、`git diff --check`、`python scripts/check_ui_glyphs.py` は成功 (危険文字 0 件)。cargo・試験実行・製品起動・コミット・PNG 更新は行っていない。

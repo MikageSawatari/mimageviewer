@@ -20288,6 +20288,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             ui.horizontal(|ui| {
                 if !crate::ui_pinned_search::PinnedSearchKind::Container.pinned(&self.settings) {
                     ui.label("コンテナ検索:");
+                    let focus_requested = self.favsearch.focus_request;
                     let focus_pending = self.history_input_focus_pending(
                         ctx,
                         crate::ui_pinned_search::PinnedSearchKind::Container.temporary_id(),
@@ -20326,6 +20327,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         );
                     }
                     let mut output = history_output.text;
+                    crate::search_request::apply_select_all(
+                        ui.ctx(),
+                        &self.favsearch.query,
+                        focus_requested,
+                        &mut output,
+                    );
                     let menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
                         ui,
                         &mut output,
@@ -20499,6 +20506,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             ui.horizontal_wrapped(|ui| {
                 ui.label("タグビュー:");
                 let query_before_edit = self.tag_view.query.clone();
+                let focus_requested = self.tag_view.focus_request;
                 let field_output = crate::ui_history_field::show_singleline(
                     ui,
                     &mut self.tag_view.query,
@@ -20518,6 +20526,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     },
                 );
                 let mut output = field_output.text;
+                crate::search_request::apply_select_all(
+                    ui.ctx(),
+                    &self.tag_view.query,
+                    focus_requested,
+                    &mut output,
+                );
                 let menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
                     ui,
                     &mut output,
