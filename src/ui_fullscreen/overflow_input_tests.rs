@@ -459,19 +459,64 @@ fn overflow_outside_tap_dismisses_only_then_next_tap_acts_and_releases_owner() {
     #[cfg(windows)]
     let _input = crate::key_input::lock_test_input();
     for state in STATES {
-        for (pos, page_target) in [
-            (egui::pos2(150.0, 400.0), Some(0)),
-            (egui::pos2(850.0, 700.0), Some(2)),
-            (viewport().center(), None),
+        use crate::touch_input::{TapZone, TapZoneGeometry, TouchSurfaceBehavior, classify_tap};
+        let surface = viewport();
+        let panel = fs_overflow_panel_rect(surface, state).unwrap();
+        let center = crate::touch_input::center_tap_rect(surface);
+        // Use the free strip to the panel's left, independent of its row count.
+        // It reaches into the physical right half, above the center tap region.
+        assert!(panel.left() > surface.center().x);
+        let geometry = TapZoneGeometry {
+            surface,
+            excluded: vec![panel],
+            behavior: TouchSurfaceBehavior::Viewer {
+                accepts_pinch: true,
+                tap_zones: true,
+            },
+        };
+        for (pos, zone, page_target) in [
+            // Physical left page area: previous page in this left-to-right fixture.
+            (
+                egui::pos2(
+                    (surface.left() + center.left().min(panel.left())) / 2.0,
+                    center.center().y,
+                ),
+                TapZone::PageSide { left: true },
+                Some(0),
+            ),
+            // Physical right half above the center area: next page.
+            (
+                egui::pos2(
+                    (surface.center().x + panel.left()) / 2.0,
+                    (panel.top() + center.top()) / 2.0,
+                ),
+                TapZone::PageSide { left: false },
+                Some(2),
+            ),
+            // Uncovered center area: toggle chrome without navigating.
+            (
+                egui::pos2(
+                    (center.left() + center.right().min(panel.left())) / 2.0,
+                    center.center().y,
+                ),
+                TapZone::Center,
+                None,
+            ),
         ] {
             let ctx = egui::Context::default();
             let mut app = ready(&ctx);
             app.fs_overflow_panel_state = state;
-            assert!(
-                !fs_overflow_panel_rect(viewport(), state)
-                    .unwrap()
-                    .contains(pos)
-            );
+            assert!(!panel.contains(pos), "outside tap: {state:?}, {pos:?}");
+            assert_eq!(classify_tap(&geometry, pos), zone, "{state:?}, {pos:?}");
+            assert!(!app.input_advances_right_to_left());
+            if let TapZone::PageSide { left } = zone {
+                let delta =
+                    fullscreen_click_nav_delta_for_side(left, app.input_advances_right_to_left());
+                assert_eq!(
+                    Some((app.fullscreen_idx.unwrap() as i32 + delta) as usize),
+                    page_target
+                );
+            }
             let chrome = app.still_touch_chrome_is_latched(&ctx);
             tap(&mut app, &ctx, pos);
             assert_eq!(
@@ -493,6 +538,7 @@ fn overflow_outside_tap_dismisses_only_then_next_tap_acts_and_releases_owner() {
                     "second tap navigates: {state:?}"
                 );
             } else {
+                assert_eq!(app.fullscreen_idx, Some(1), "center tap does not navigate");
                 assert_ne!(
                     app.still_touch_chrome_is_latched(&ctx),
                     chrome,

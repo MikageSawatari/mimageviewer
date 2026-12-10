@@ -22019,56 +22019,129 @@ mod chrome_suppression_interaction_tests {
 
     #[test]
     fn display_mirror_1039_native_more_popup_row_emits_command_closes_and_fits_small_viewport() {
-        for on in [false, true] {
-            for shortcut in [None, Some("F12"), Some("Ctrl+Alt+Shift+F12")] {
-                let (mut overlay, _) = fixture(false);
-                overlay.resize_dimensions(1093, 614);
-                let mut metadata = native_hud_multitrack_fixture_metadata();
-                metadata.display_mirror_on = on;
-                metadata.shortcuts.display_mirror = shortcut.map(str::to_owned);
-                overlay.set_metadata(Some(metadata));
-                open_more_popup(&mut overlay);
-                let popup = overlay.last_drawn_more_popup_rect.unwrap();
-                assert!(
-                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0))
-                        .contains_rect(popup)
-                );
-                let item = overlay
-                    .egui_ctx
-                    .read_response(egui::Id::unique("native_video_display_mirror"))
-                    .unwrap();
-                assert!(popup.contains_rect(item.rect));
-                let deinterlace = overlay
-                    .egui_ctx
-                    .read_response(egui::Id::unique(("native_video_deinterlace_mode", 0usize)))
-                    .unwrap();
-                assert!(item.rect.bottom() < deinterlace.rect.top());
-                let capture = popup.expand(4.0);
-                assert!(overlay.compute_hud_regions().iter().any(|rect| rect.left
-                    == capture.left().round() as i32
-                    && rect.right == capture.right().round() as i32
-                    && rect.top == capture.top().round() as i32
-                    && rect.bottom == capture.bottom().round() as i32));
-                let pos = item.rect.center();
-                pointer(&mut overlay, pos);
-                frame(&mut overlay);
-                button(&mut overlay, pos, true);
-                frame(&mut overlay);
-                button(&mut overlay, pos, false);
-                let output = frame(&mut overlay);
-                assert_eq!(
-                    output
-                        .commands
-                        .iter()
-                        .filter(|command| matches!(
-                            command,
-                            NativeOverlayCommand::ToggleDisplayMirror
-                        ))
-                        .count(),
-                    1
-                );
-                assert!(!overlay.more_popup_open);
-                assert!(overlay.last_drawn_more_popup_rect.is_none());
+        // Same screen/UI-scale matrix as the small-dialog and still-panel checks.
+        for (width, height) in [(1093, 614), (1366, 728)] {
+            for ui_scale in [1.0, 2.0] {
+                for on in [false, true] {
+                    for shortcut in [None, Some("F12"), Some("Ctrl+Alt+Shift+F12")] {
+                        let (mut overlay, _) = fixture(false);
+                        overlay.resize_dimensions(width, height);
+                        overlay.ui_scale = ui_scale;
+                        overlay.set_os_pixels_per_point(1.0);
+                        let ppp = overlay.pixels_per_point;
+                        let screen = egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width as f32, height as f32) / ppp,
+                        );
+                        let mut metadata = native_hud_multitrack_fixture_metadata();
+                        metadata.display_mirror_on = on;
+                        metadata.shortcuts.display_mirror = shortcut.map(str::to_owned);
+                        overlay.set_metadata(Some(metadata));
+                        open_more_popup(&mut overlay);
+                        let popup = overlay.last_drawn_more_popup_rect.unwrap();
+                        assert_eq!(overlay.egui_ctx.content_rect(), screen);
+                        assert!(
+                            screen.contains_rect(popup),
+                            "{width}x{height}, UI {ui_scale}"
+                        );
+                        // All five controls fit, so this popup needs no ScrollArea.
+                        for id in [
+                            egui::Id::unique("native_video_detached_viewer"),
+                            egui::Id::unique("native_video_display_mirror"),
+                        ]
+                        .into_iter()
+                        .chain(
+                            (0..crate::settings::VideoDeinterlaceMode::all().len()).map(|row| {
+                                egui::Id::unique(("native_video_deinterlace_mode", row))
+                            }),
+                        ) {
+                            let response = overlay.egui_ctx.read_response(id).unwrap();
+                            assert!(popup.contains_rect(response.rect));
+                            assert!(response.interact_rect.contains_rect(response.rect));
+                        }
+                        let output = frame(&mut overlay);
+                        for label in ["その他の機能", "この動画を閉じると環境設定の値に戻ります"]
+                        {
+                            let text = output
+                                .full_output
+                                .shapes
+                                .iter()
+                                .find_map(|shape| {
+                                    if let egui::Shape::Text(text) = &shape.shape
+                                        && text.galley.text() == label
+                                    {
+                                        Some((
+                                            egui::Rect::from_min_size(text.pos, text.galley.size()),
+                                            shape.clip_rect,
+                                        ))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .expect("popup heading and note must be painted");
+                            assert!(popup.contains_rect(text.0));
+                            assert!(text.1.contains_rect(text.0));
+                        }
+                        drop(output);
+                        let item = overlay
+                            .egui_ctx
+                            .read_response(egui::Id::unique("native_video_display_mirror"))
+                            .unwrap();
+                        assert!(popup.contains_rect(item.rect));
+                        let deinterlace = overlay
+                            .egui_ctx
+                            .read_response(egui::Id::unique((
+                                "native_video_deinterlace_mode",
+                                0usize,
+                            )))
+                            .unwrap();
+                        assert!(item.rect.bottom() < deinterlace.rect.top());
+                        let capture = popup.expand(4.0);
+                        assert!(overlay.compute_hud_regions().iter().any(|rect| rect.left
+                            == (capture.left() * ppp).round() as i32
+                            && rect.right == (capture.right() * ppp).round() as i32
+                            && rect.top == (capture.top() * ppp).round() as i32
+                            && rect.bottom == (capture.bottom() * ppp).round() as i32));
+                        let pos = item.rect.center() * ppp;
+                        pointer(&mut overlay, pos);
+                        frame(&mut overlay);
+                        button(&mut overlay, pos, true);
+                        frame(&mut overlay);
+                        button(&mut overlay, pos, false);
+                        let output = frame(&mut overlay);
+                        assert_eq!(
+                            output
+                                .commands
+                                .iter()
+                                .filter(|command| matches!(
+                                    command,
+                                    NativeOverlayCommand::ToggleDisplayMirror
+                                ))
+                                .count(),
+                            1
+                        );
+                        assert!(!overlay.more_popup_open);
+                        assert!(overlay.last_drawn_more_popup_rect.is_none());
+                        drop(output);
+
+                        // Outside press is the popup's other close operation, even at 200%.
+                        open_more_popup(&mut overlay);
+                        let popup = overlay.last_drawn_more_popup_rect.unwrap();
+                        let outside = egui::pos2(popup.left() / 2.0, popup.center().y);
+                        assert!(screen.contains(outside) && !popup.contains(outside));
+                        let outside = outside * ppp;
+                        pointer(&mut overlay, outside);
+                        frame(&mut overlay);
+                        button(&mut overlay, outside, true);
+                        let output = frame(&mut overlay);
+                        assert!(output.commands.is_empty());
+                        assert!(!overlay.more_popup_open);
+                        assert!(overlay.last_drawn_more_popup_rect.is_none());
+                        drop(output);
+                        button(&mut overlay, outside, false);
+                        frame(&mut overlay);
+                    }
+                }
             }
         }
     }
@@ -22077,7 +22150,8 @@ mod chrome_suppression_interaction_tests {
         let pos = super::super::overlay_draw::native_top_bar_more_button_rect(
             overlay.width as f32 / overlay.pixels_per_point,
         )
-        .center();
+        .center()
+            * overlay.pixels_per_point;
         pointer(overlay, pos);
         for _ in 0..4 {
             frame(overlay);

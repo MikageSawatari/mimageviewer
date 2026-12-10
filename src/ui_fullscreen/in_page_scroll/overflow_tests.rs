@@ -53,6 +53,14 @@ fn reading_order_overflow_is_global_in_all_image_modes_and_closes_like_existing_
     ] {
         app.reading_flow = flow;
         let view = app.fullscreen_overflow_panel_view(false);
+        assert_eq!(
+            view.root_rows
+                .iter()
+                .map(|row| row.item)
+                .collect::<Vec<_>>(),
+            FullscreenOverflowItemId::fixed_order(),
+            "every image mode exposes the same fixed rows, including display mirror",
+        );
         assert!(
             view.root_rows
                 .iter()
@@ -75,9 +83,14 @@ fn reading_order_overflow_is_global_in_all_image_modes_and_closes_like_existing_
         fs_overflow_panel_body_row_count(FsOverflowPanelState::PageReadingOrder),
         3
     );
-    // §1.830 added the detached viewer toggle row after the fixed items.
+    // §1.1039 added DisplayMirror to the fixed rows (12 fixed + composition = 13).
+    // Reading order remains a global, enabled row in every image mode above;
+    // its row budget must also include the separate composition editor entry.
+    assert!(
+        FullscreenOverflowItemId::fixed_order().contains(&FullscreenOverflowItemId::DisplayMirror)
+    );
     assert_eq!(
         fs_overflow_panel_body_row_count(FsOverflowPanelState::Root),
-        12
+        FullscreenOverflowItemId::fixed_order().len() + 1
     );
 }

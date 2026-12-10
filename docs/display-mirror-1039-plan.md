@@ -1107,3 +1107,71 @@ cargoによるコンパイル・check・test・nextest・clippy、ビルド、�
   detached の凍結ルールの構造的修正の主張には r1〜r3 で同意 (記録は `docs/detached-rework-plan.md` §11)。
 - 未実施: 本体 lib 全件 (統括が v6-trial への取り込み後に実行)、検証用ビルドと利用者の実機確認 (統括の v6-trial のビルドで行う)。
 - 統括の仮決定 (利用者の確認待ち): 反転中は紙めくりを使わない (§2.1)、動画の静止画キャプチャに保存済みの回転を入れる (§4.5)。
+
+### 10.13 v6-trial の取り込み後の修正
+
+#### 原因と修正
+
+設計担当から、v6-trial (`c0b016e98`) の lib 全件で下記2件が失敗したとの引き継ぎを受けた。
+flip 単独でも落ちていた2件であり、他機能との取り込み競合を原因とはしない。
+設計担当がそれまで実行した関連 filter には、この2試験の名前が含まれていなかった。
+
+- `ui_fullscreen::in_page_scroll::overflow_tests::reading_order_overflow_is_global_in_all_image_modes_and_closes_like_existing_panels`:
+  Root 本文の期待値12が古かった。§1.1039で固定項目へ `DisplayMirror` が入り、固定12＋本の構成編集1＝13行になる。
+  期待値を `FullscreenOverflowItemId::fixed_order().len() + 1` にし、反転追加のコメントを残した。
+  行数helper同士の比較だけにせず、Paged / Vertical / Horizontalそれぞれの本番viewが固定項目の全件・順序を持ち、
+  読み順の行が有効で、開閉が従来どおりである検査を維持・補強した。
+- `ui_fullscreen::overflow_input_tests::overflow_outside_tap_dismisses_only_then_next_tap_acts_and_releases_owner`:
+  外側と仮定した `(850,700)` が13行のRoot内に入った。
+  `fs_overflow_panel_rect(viewport(), state)` の左に残る領域と、本番の `center_tap_rect` から3点を導く。
+  `STATES` の全6状態でパネル外をassertし、本番 `classify_tap` でも領域をassertする。
+  `Some(0)` は左のページ領域（このLTR fixtureの前ページ）、`Some(2)` は物理的な右半分かつ中央領域より上（次ページ）、
+  `None` は覆われていない中央領域（chrome切替、ページ不変）である。
+  ページ側は本番の左右→移動方向helperとも照合し、初回は閉じるだけ・次回は操作・所有の退役という元の検査を残した。
+
+#### 小画面・倍率の検査と製品側の読解
+
+静止画の既存 `calculated_overflow_panel_height_matches_all_states_and_scrolls_when_constrained` は
+`tests/support/scroll_layout.rs` を使い、1093×614を含む4画面高・全7状態・周囲のspacing 2通りを検査していたが、
+UI倍率200%は扱っていなかった。既存 `detached_overflow_last_row_scrolls_into_view_below_fixed_header` も
+1093×614を扱うが100%だけだった。
+
+後者を1093×614 / 1366×728 × UI倍率100% / 200%へ拡張し、従来の720×680も維持した。
+本番 `apply_ui_scale_factor` を使うharnessを追加し、実viewport寸法×倍率が元の画面寸法に一致することを検査する。
+パネル・ヘッダ・×の画面内配置、本文とヘッダの分離、実wheelで末尾に届くこと、末尾行の全体が見えること、
+スクロール後も×が固定され、実pointerの押下・解放でClose要求が返ることを検査する。PNG呼出しは追加していない。
+
+製品コードの読解では、§10.8の高さ式と本文spacing=0を維持して問題ない。
+13行の本文624ptに対し、1093×614の100%ではpanel546pt・本文486pt、200%では実viewport546.5×307となり
+panel239pt・本文179ptへ制限される。どちらも本文だけが `ScrollArea` でスクロールし、44ptのヘッダと×は外にある。
+`draw_fs_overflow_panel_surface` はpanel/bodyの親Uiとclipを明示し、画面外へ伸ばさない。
+
+動画の既存 `display_mirror_1039_native_more_popup_row_emits_command_closes_and_fits_small_viewport` も
+1093×614だけで倍率の組み合わせがなかった。同じ2画面×2倍率へ拡張し、ON/OFF×shortcut 3通りを維持した（計24条件）。
+本番の `ui_scale` と `set_os_pixels_per_point(1.0)` を通して実効pppを設定し、実viewport・popup全体・5操作行のrectと
+interact_rect・見出しと注意文の描画rect/clip・HUD入力領域を検査する。
+native入力helperへ渡す座標とHUDの期待矩形は、logical pointsから物理pixelへpppで変換する。
+共用 `open_more_popup` のボタン座標も同じ変換に揃え、反転行のcommand一度配送とcloseに加え、再open後の外側pressでも閉じる検査を追加した。
+動画側は固定5操作行（別窓・反転・デインターレース3択）と見出し・注意文の自然高が最小の実viewport546.5×307にも収まる計算で、
+既存の `native_panorama_projection_popup_rect` がpopupを画面内へ寄せる。指定範囲ではScrollAreaを追加する必要はない。
+今回、静止画・動画とも製品の高さ計算・操作・表示には変更を加えていない。
+
+#### runnerへの引き継ぎ
+
+libのnextest用filter（`-p mimageviewer --lib -E` に渡す。snapshotは更新指定なしで通常比較）:
+
+```text
+test(reading_order_overflow) | test(ui_fullscreen::overflow_input_tests::) | test(calculated_overflow_panel_height_matches_all_states_and_scrolls_when_constrained) | test(fullscreen_overflow_panel_) | test(detached_overflow_last_row_scrolls_into_view_below_fixed_header) | test(display_mirror_1039_native_more_popup) | test(native_more_popup) | test(native_video_more_popup_snapshot) | test(native_top_popups_close_on_outside_press_and_release_in_one_pass)
+```
+
+静止画の `fullscreen_overflow_panel_snapshot_*` と動画の `native_video_more_popup_snapshot` はどちらもlib内にある。
+`tests/ui_snapshot.rs`（integrationの `ui_snapshot::`）には今回の「…」パネル／popupに該当する試験はないため、
+該当するintegration filterはない。存在しない `ui_snapshot::fullscreen_overflow_*` 等は指定しない。
+
+変更ファイルは `src/ui_fullscreen/in_page_scroll/overflow_tests.rs`、`src/ui_fullscreen/overflow_input_tests.rs`、
+`src/ui_fullscreen.rs`（test module内だけ）、`src/video/native_presenter/render_core.rs`（test module内だけ）と本設計書。
+追加分は既存4試験のassert／条件拡張であり、新しい `#[test]` は増やしていない。
+静的確認として、変更Rust4ファイルへの直接 `rustfmt --edition 2024 --config skip_children=true --check`、
+`git diff --check` が成功し、`python scripts/check_ui_glyphs.py` は危険なUIグリフ0だった。
+コンパイル・テスト実行・ビルド・製品起動・実機確認・PNG生成/更新・コミットは実施していない。
+今回の差分に対する独立レビュー結果は未受領。

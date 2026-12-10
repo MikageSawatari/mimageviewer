@@ -73973,6 +73973,15 @@ mod tests {
         size: egui::Vec2,
         animation_enabled: bool,
     ) -> egui_kittest::Harness<'static> {
+        fullscreen_overflow_panel_harness_at_ui_scale(state, size, animation_enabled, 1.0)
+    }
+
+    fn fullscreen_overflow_panel_harness_at_ui_scale(
+        state: FsOverflowPanelState,
+        size: egui::Vec2,
+        animation_enabled: bool,
+        ui_scale: f32,
+    ) -> egui_kittest::Harness<'static> {
         let mut app = crate::app::setup_app_for_test();
         app.settings.page_turn_animation_enabled = animation_enabled;
         app.settings.page_turn_animation_style = if state == FsOverflowPanelState::PageTurnAnimation
@@ -73999,6 +74008,7 @@ mod tests {
                     let ctx = &root_ui.ctx().clone();
                     crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
                     if !fonts_ready {
+                        crate::settings::apply_ui_scale_factor(ctx, ui_scale);
                         crate::ui_fonts::configure_fonts(ctx);
                         fonts_ready = true;
                         ctx.request_repaint();
@@ -74118,13 +74128,23 @@ mod tests {
                             };
                             let panel_rect =
                                 fs_overflow_panel_rect(ctx.content_rect(), state).unwrap();
-                            let _ = draw_fs_overflow_panel_surface(ui, panel_rect, &view);
+                            if draw_fs_overflow_panel_surface(ui, panel_rect, &view)
+                                == Some(FsOverflowPanelAction::Close)
+                            {
+                                ctx.data_mut(|data| {
+                                    data.insert_temp(
+                                        egui::Id::unique("fs_overflow_close_requested_test"),
+                                        true,
+                                    )
+                                });
+                            }
                         });
                 });
             });
         harness.run();
-        if size.y >= 720.0 {
-            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let viewport = harness.ctx.content_rect();
+        assert!((viewport.size() * ui_scale - size).length() < 1.0);
+        if viewport.height() >= 720.0 {
             let panel = fs_overflow_panel_rect(viewport, state).unwrap();
             let desired_body_height =
                 fs_overflow_panel_body_row_count(state) as f32 * FS_OVERFLOW_PANEL_ROW_HEIGHT;
@@ -74762,9 +74782,19 @@ mod tests {
                 + 13.0 * FS_OVERFLOW_PANEL_ROW_HEIGHT,
             684.0
         );
-        for size in [egui::vec2(720.0, 680.0), egui::vec2(1093.0, 614.0)] {
-            let mut harness =
-                fullscreen_overflow_panel_harness(FsOverflowPanelState::Root, size, false);
+        for (size, ui_scale) in [
+            (egui::vec2(720.0, 680.0), 1.0),
+            (egui::vec2(1093.0, 614.0), 1.0),
+            (egui::vec2(1093.0, 614.0), 2.0),
+            (egui::vec2(1366.0, 728.0), 1.0),
+            (egui::vec2(1366.0, 728.0), 2.0),
+        ] {
+            let mut harness = fullscreen_overflow_panel_harness_at_ui_scale(
+                FsOverflowPanelState::Root,
+                size,
+                false,
+                ui_scale,
+            );
             let layout = |ctx: &egui::Context| -> ScrollLayout {
                 let (inner, content, offset) = ctx.data(|data| {
                     data.get_temp(egui::Id::unique("fs_overflow_scroll_test_layout"))
@@ -74777,18 +74807,22 @@ mod tests {
                 }
             };
             let before = layout(&harness.ctx);
-            let panel = fs_overflow_panel_rect(
-                egui::Rect::from_min_size(egui::Pos2::ZERO, size),
-                FsOverflowPanelState::Root,
-            )
-            .unwrap();
+            let viewport = harness.ctx.content_rect();
+            let panel = fs_overflow_panel_rect(viewport, FsOverflowPanelState::Root).unwrap();
+            assert!(viewport.contains_rect(panel));
+            let header = egui::Rect::from_min_size(
+                panel.min,
+                egui::vec2(panel.width(), FS_OVERFLOW_PANEL_HEADER_HEIGHT),
+            );
+            assert!(panel.contains_rect(header));
             let close = harness
                 .ctx
                 .read_response(egui::Id::unique("fs_overflow_panel_close"))
                 .unwrap()
                 .rect;
             assert!(close.bottom() <= before.inner.top());
-            assert!(panel.contains_rect(close));
+            assert!(header.contains_rect(close));
+            assert!(header.bottom() <= before.inner.top());
             before.assert_height(
                 HeightExpectation::Scrolls,
                 panel,
@@ -74821,6 +74855,22 @@ mod tests {
                     .unwrap()
                     .rect,
                 close
+            );
+            // The fixed close control must still receive a real click at the end.
+            harness.event(egui::Event::PointerMoved(close.center()));
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerButton {
+                    pos: close.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run();
+            }
+            assert_eq!(
+                harness.ctx.data(|data| data
+                    .get_temp::<bool>(egui::Id::unique("fs_overflow_close_requested_test"))),
+                Some(true)
             );
         }
     }
