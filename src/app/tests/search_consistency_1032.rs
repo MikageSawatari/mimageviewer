@@ -667,61 +667,177 @@ fn section1032_viewing_edits_preserve_requests_rows_and_drop_previous_reservatio
 
 #[test]
 fn section1032_repress_all_searches_only_focuses_selects_and_preserves_owned_state() {
-    for pinned in [false, true] {
-        for kind in Kind::ALL {
-            let mut app = crate::app::setup_app_for_test();
-            app.settings.show_toolbar_search_local = pinned;
-            app.settings.show_toolbar_search_container = pinned;
-            app.settings.show_toolbar_search_metadata = pinned;
-            app.settings.show_toolbar_search_everything = pinned;
-            let ctx = egui::Context::default();
-            app.ensure_search_session(kind);
-            *app.search_draft_mut(kind) = "keep draft".into();
-            app.favsearch.nav_stack = vec!["child".into()];
-            app.favsearch.results_paths = vec!["result".into()];
-            app.favsearch.input_quiet = Some(SearchInputQuietReservation::arm(Duration::ZERO));
-            app.global_search.input_quiet = Some(SearchInputQuietReservation::arm(Duration::ZERO));
-            let sequence = app.quick_folder_switch_sequence;
-            let run = app.global_search.run_sequence;
-            app.open_search_shortcut(&ctx, kind);
-            assert!(app.edit_owner(kind));
-            assert_eq!(app.search_draft(kind), "keep draft");
-            assert_eq!(app.quick_folder_switch_sequence, sequence);
-            assert_eq!(app.global_search.run_sequence, run);
-            assert_eq!(
-                app.favsearch.nav_stack,
-                vec![std::path::PathBuf::from("child")]
-            );
-            assert_eq!(
-                app.favsearch.results_paths,
-                vec![std::path::PathBuf::from("result")]
-            );
-            assert!(app.favsearch.input_quiet.is_some());
-            assert!(app.global_search.input_quiet.is_some());
-            assert!(crate::search_request::select_all_pending_for_test(
-                &ctx,
+    // Use the same explicit Context passes and actual field renderers as the
+    // search_submit/search_request tests. No worker polling or real clock is
+    // needed to verify the shortcut's focus/selection and state preservation.
+    fn begin(ctx: &egui::Context, time: f64) {
+        ctx.begin_pass(egui::RawInput {
+            time: Some(time),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 700.0),
+            )),
+            ..Default::default()
+        });
+    }
+
+    fn draw(app: &mut App, ctx: &egui::Context, kind: Option<Kind>, pinned: bool) -> egui::Id {
+        let mut outside = None;
+        app.update_ime_state(ctx);
+        ctx.root_ui(|root| {
+            if !pinned {
+                match kind {
+                    Some(Kind::Local) => app.render_search_bar(root),
+                    Some(Kind::Container) => app.render_favsearch_bar(root),
+                    Some(Kind::Metadata | Kind::Everything) => app.render_global_search_bar(root),
+                    None => app.render_tag_view_bar(root),
+                }
+            }
+            egui::CentralPanel::default().show(root, |ui| {
+                if pinned {
+                    let response = app.draw_pinned_search_section(ui, kind.unwrap());
+                    app.handle_pinned_search_actions(ctx, response.inner.actions);
+                }
+                outside = Some(ui.button("一覧の項目").id);
+            });
+        });
+        outside.unwrap()
+    }
+
+    fn selection(ctx: &egui::Context, widget: egui::Id) -> std::ops::Range<egui::text::CharIndex> {
+        egui::TextEdit::load_state(ctx, widget)
+            .expect("the actual field was drawn")
+            .cursor
+            .char_range()
+            .expect("the field has a cursor")
+            .as_sorted_char_range()
+    }
+
+    let _input = crate::key_input::lock_test_input();
+    let surfaces = Kind::ALL
+        .into_iter()
+        .flat_map(|kind| [false, true].map(|pinned| (Some(kind), pinned)))
+        .chain([(None, false)]);
+    for (kind, pinned) in surfaces {
+        let mut app = crate::app::setup_app_for_test();
+        app.indexer_init = IndexerInit::Unavailable;
+        app.settings.show_toolbar_search_local = pinned;
+        app.settings.show_toolbar_search_container = pinned;
+        app.settings.show_toolbar_search_metadata = pinned;
+        app.settings.show_toolbar_search_everything = pinned;
+        let ctx = egui::Context::default();
+        crate::ime_focus::install_ime_input_policy(&ctx);
+        crate::ui_fonts::configure_fonts(&ctx);
+        let draft = if kind.is_some() {
+            "keep 日本語 draft"
+        } else {
+            "#保持 日本語"
+        };
+        let widget = match kind {
+            Some(kind) => {
+                app.ensure_search_session(kind);
+                *app.search_draft_mut(kind) = draft.into();
                 if pinned {
                     kind.input_id()
                 } else {
                     kind.temporary_id()
                 }
-            ));
+            }
+            None => {
+                app.tag_view.active = true;
+                app.tag_view.focus_request = true;
+                app.tag_view.query = draft.into();
+                App::tag_search_input_id()
+            }
+        };
+        let end = egui::text::CharIndex(draft.chars().count());
+        begin(&ctx, 0.0);
+        let outside = draw(&mut app, &ctx, kind, pinned);
+        let mut state = egui::TextEdit::load_state(&ctx, widget).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(draft.chars().count()),
+            )));
+        state.store(&ctx, widget);
+        ctx.memory_mut(|memory| memory.request_focus(outside));
+        ctx.end_pass().drop_without_applying_deltas();
+
+        // A pass with a real outside widget owning focus reproduces returning
+        // from the list. A mere focus request must not pass as full selection.
+        begin(&ctx, 0.01);
+        draw(&mut app, &ctx, kind, pinned);
+        assert!(
+            ctx.memory(|memory| memory.has_focus(outside)),
+            "{kind:?}/{pinned}"
+        );
+        assert_eq!(selection(&ctx, widget), end..end, "{kind:?}/{pinned}");
+        ctx.end_pass().drop_without_applying_deltas();
+
+        app.favsearch.nav_stack = vec!["child".into()];
+        app.favsearch.results_paths = vec!["result".into()];
+        let reservation = Some(SearchInputQuietReservation::arm(Duration::from_secs(100)));
+        app.favsearch.input_quiet = reservation;
+        app.global_search.input_quiet = reservation;
+        app.tag_view.input_quiet = reservation;
+        let sequence = app.quick_folder_switch_sequence;
+        let run = app.global_search.run_sequence;
+        let tag_run = app.tag_view.run;
+        begin(&ctx, 0.02);
+        match kind {
+            Some(kind) => app.open_search_shortcut(&ctx, kind),
+            None => app.open_tag_search_shortcut(&ctx),
         }
+        draw(&mut app, &ctx, kind, pinned);
+        ctx.end_pass().drop_without_applying_deltas();
+        assert!(
+            ctx.memory(|memory| memory.has_focus(widget)),
+            "{kind:?}/{pinned}"
+        );
+        assert_eq!(
+            selection(&ctx, widget),
+            egui::text::CharIndex(0)..end,
+            "{kind:?}/{pinned}"
+        );
+        // The selected range must survive the next draw after the request was
+        // consumed, not just exist in a transient TextEditOutput.
+        begin(&ctx, 0.03);
+        draw(&mut app, &ctx, kind, pinned);
+        ctx.end_pass().drop_without_applying_deltas();
+        assert!(
+            ctx.memory(|memory| memory.has_focus(widget)),
+            "{kind:?}/{pinned}"
+        );
+        assert_eq!(
+            selection(&ctx, widget),
+            egui::text::CharIndex(0)..end,
+            "{kind:?}/{pinned}"
+        );
+        match kind {
+            Some(kind) => {
+                assert!(app.edit_owner(kind));
+                assert_eq!(app.search_draft(kind), draft);
+            }
+            None => {
+                assert!(app.tag_view.active);
+                assert_eq!(app.tag_view.query, draft);
+            }
+        }
+        assert_eq!(app.quick_folder_switch_sequence, sequence);
+        assert_eq!(app.global_search.run_sequence, run);
+        assert_eq!(app.tag_view.run, tag_run);
+        assert_eq!(
+            app.favsearch.nav_stack,
+            vec![std::path::PathBuf::from("child")]
+        );
+        assert_eq!(
+            app.favsearch.results_paths,
+            vec![std::path::PathBuf::from("result")]
+        );
+        assert_eq!(app.favsearch.input_quiet, reservation);
+        assert_eq!(app.global_search.input_quiet, reservation);
+        assert_eq!(app.tag_view.input_quiet, reservation);
     }
-    let mut app = crate::app::setup_app_for_test();
-    let ctx = egui::Context::default();
-    app.tag_view.active = true;
-    app.tag_view.query = "#kept".into();
-    app.tag_view.input_quiet = Some(SearchInputQuietReservation::arm(Duration::ZERO));
-    let run = app.tag_view.run;
-    app.open_tag_search_shortcut(&ctx);
-    assert!(app.tag_view.active);
-    assert_eq!(app.tag_view.run, run);
-    assert!(app.tag_view.input_quiet.is_some());
-    assert!(crate::search_request::select_all_pending_for_test(
-        &ctx,
-        App::tag_search_input_id()
-    ));
 }
 
 #[test]
