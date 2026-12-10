@@ -1,6 +1,6 @@
 //! Overflow ownership through the production fullscreen input/navigation handlers.
 use super::*;
-use crate::ring_shortcut::{RightDragContext, RightDragMode};
+use crate::ring_shortcut::{RightDragContext, RightDragMode, ViewerShortRightClickAction};
 
 const STATES: [FsOverflowPanelState; 6] = [
     FsOverflowPanelState::Root,
@@ -46,6 +46,9 @@ fn ready(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
     page_turn::install(ctx);
     install_fs_navigator_input_tracking(ctx);
     let mut app = page_turn_submission_tests::ready_app(ctx, SpreadMode::Single);
+    // Ownership tests must suppress a configured close, independently of defaults.
+    app.settings.ring_shortcuts.short_right_click_image =
+        ViewerShortRightClickAction::CloseFullscreen;
     app.fullscreen_idx = Some(1);
     app.settings.touch_still_chrome_learned = true;
     #[cfg(windows)]
@@ -1209,6 +1212,8 @@ fn landscape_sources(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
     // after ready() has prepared the portrait leaves its accepted presentation material
     // live, which would test a source-replacement lifecycle instead of this input owner.
     let mut app = crate::app::setup_app_for_test();
+    app.settings.ring_shortcuts.short_right_click_image =
+        ViewerShortRightClickAction::CloseFullscreen;
     app.items = (0..4)
         .map(|idx| GridItem::Image(PathBuf::from(format!("c:/overflow/{idx}.png"))))
         .collect();

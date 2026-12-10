@@ -40535,7 +40535,9 @@ mod section207_tests {
 
     #[test]
     fn file_organize_destinations_location_toggle_snapshot() {
-        let env = crate::app::setup_app_for_test();
+        let mut env = crate::app::setup_app_for_test();
+        // This menu sample tests the location toggles, not factory pin visibility.
+        env.settings.show_address_bar_folder_pin = true;
         let app = Rc::new(RefCell::new(env));
         let render = Rc::clone(&app);
         let fonts = Cell::new(false);
@@ -40733,6 +40735,7 @@ mod section207_tests {
                 env.settings.show_toolbar_next_folder = true;
                 env.settings.show_address_bar_history_menu = true;
                 env.settings.show_address_bar_favorite_button = true;
+                env.settings.show_address_bar_folder_pin = true;
                 env.settings.show_address_bar_stack_toggle = true;
                 env.settings.show_address_bar_omitted_entries = true;
                 env.settings.toolbar_section_order = vec![TS::FolderTree, TS::Folder];
@@ -40894,6 +40897,7 @@ mod section207_tests {
                         env.settings.show_toolbar_next_folder = buttons;
                         env.settings.show_address_bar_history_menu = buttons;
                         env.settings.show_address_bar_favorite_button = buttons;
+                        env.settings.show_address_bar_folder_pin = buttons;
                         if buttons {
                             let folder = env.tmp.path().join("folder-controls");
                             std::fs::create_dir_all(&folder).unwrap();

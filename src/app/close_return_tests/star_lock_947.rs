@@ -551,6 +551,8 @@ fn static_page(app: &mut App, ctx: &egui::Context) {
 }
 
 fn right_click(app: &mut App, ctx: &egui::Context) {
+    app.settings.ring_shortcuts.short_right_click_image =
+        crate::ring_shortcut::ViewerShortRightClickAction::CloseFullscreen;
     // The real fullscreen renderer reads the snapshot recorded at each begin-pass.
     crate::ui_fullscreen::install_fs_navigator_input_tracking(ctx);
     app.native_video_in_window_active = true;
