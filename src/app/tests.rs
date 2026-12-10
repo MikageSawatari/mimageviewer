@@ -41247,6 +41247,8 @@ mod favorite_adjustment_defaults_tests {
         // 保存時: 4 列 / 行高 200。idx 22 は 5 行目、画面の一番上は 3 行目 → 2 行下。
         app.last_grid_cols = 4;
         app.last_cell_h = 200.0;
+        app.grid_scroll
+            .record_geometry(GridScrollGeometry::new(4, 200.0, 600.0, 2000.0));
         app.grid_scroll.set_position(600.0);
         app.selected = Some(22);
         let (name, rows_above) = app.cursor_to_persist().expect("保存できるはず");
