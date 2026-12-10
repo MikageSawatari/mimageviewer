@@ -61,7 +61,7 @@ fn script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineli
             app.fullscreen_idx,
         );
         assert!(app.prepare_detached_context_for_grid_open(&driver.ctx, 0));
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         app.open_fullscreen(0, HistoryTrigger::UserChosen);
         let first = app
             .active_detached_window_id()
@@ -108,7 +108,7 @@ fn script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineli
             })
             .unwrap();
         assert!(app.prepare_detached_context_for_grid_open(&driver.ctx, 1));
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         app.open_fullscreen(1, HistoryTrigger::UserChosen);
         let second = app.active_detached_window_id().unwrap();
         let second_owner = app.locate_window_context(second).unwrap().0;

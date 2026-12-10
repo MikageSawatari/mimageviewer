@@ -71,7 +71,7 @@ pub(crate) fn install_items(app: &mut App, ctx: &egui::Context, root: &Path, aud
 
 pub(crate) fn open_grid(app: &mut App, ctx: &egui::Context, idx: usize) {
     assert!(app.prepare_detached_context_for_grid_open(ctx, idx));
-    app.fs_open_intent_from_grid = true;
+    app.fs_open_intent_from_grid = true.into();
     app.open_fullscreen(idx, HistoryTrigger::UserChosen);
 }
 
@@ -779,7 +779,7 @@ fn independent_media_exchange_deferred_reopen_keeps_session_and_explicit_f12() {
                 };
                 install_still(owner, &ctx, 2);
                 // An explicit-open bit can survive enumeration. It does not own independence.
-                owner.fs_open_intent_from_grid = true;
+                owner.fs_open_intent_from_grid = true.into();
                 owner.open_fullscreen(2, HistoryTrigger::UserChosen);
                 assert_eq!(owner.detached_viewer_window_id(), Some(b));
                 let target = if f12_steps == 2 {

@@ -1,5 +1,39 @@
 use super::*;
 
+/// One-shot grid provenance, including the admitted transition into a viewer.
+/// The existing open intent carries this through startup/decoder/host waits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FsGridOpenIntent {
+    #[default]
+    None,
+    Grid,
+    ViewerEntry,
+}
+
+impl From<bool> for FsGridOpenIntent {
+    fn from(from_grid: bool) -> Self {
+        if from_grid { Self::Grid } else { Self::None }
+    }
+}
+
+impl FsGridOpenIntent {
+    pub(crate) fn is_from_grid(self) -> bool {
+        self != Self::None
+    }
+
+    pub(crate) fn admit_viewer_entry(self, previously_browsing: bool) -> Self {
+        match (self.is_from_grid(), previously_browsing) {
+            (false, _) => Self::None,
+            (true, false) => Self::ViewerEntry,
+            (true, true) => Self::Grid,
+        }
+    }
+
+    pub(crate) fn is_viewer_entry(self) -> bool {
+        self == Self::ViewerEntry
+    }
+}
+
 impl App {
     pub(super) fn main_window_is_browsing(&self) -> bool {
         #[cfg(windows)]

@@ -2694,6 +2694,15 @@ pub(crate) struct NativeUiProbeForTest {
 }
 
 #[cfg(all(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NativeSwitchSourceSnapshotForTest {
+    pub source_epoch: u64,
+    pub user_rotation: crate::rotation_db::Rotation,
+    pub fallback_file_name: String,
+    pub show_preparing_overlay: bool,
+}
+
+#[cfg(all(windows, test))]
 #[derive(Debug, PartialEq)]
 pub(crate) enum NativeUiCommandForTest {
     Compact(bool),
@@ -2703,6 +2712,24 @@ pub(crate) enum NativeUiCommandForTest {
 
 #[cfg(all(windows, test))]
 impl NativeUiProbeForTest {
+    pub(crate) fn drain_switch_sources(&self) -> Vec<NativeSwitchSourceSnapshotForTest> {
+        self.command_rx
+            .drain()
+            .into_iter()
+            .filter_map(|command| match command {
+                NativeVideoOutputCommand::SwitchSource { payload } => {
+                    Some(NativeSwitchSourceSnapshotForTest {
+                        source_epoch: payload.source_epoch,
+                        user_rotation: payload.user_rotation,
+                        fallback_file_name: payload.fallback_file_name,
+                        show_preparing_overlay: payload.show_preparing_overlay,
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn drain_toasts(&self) -> Vec<(String, Option<std::time::Duration>)> {
         self.drain_toast_timings()
             .into_iter()
@@ -3271,9 +3298,24 @@ fn native_video_panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 #[cfg(all(test, windows))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NativeOpenSnapshotForTest {
+    pub user_rotation: crate::rotation_db::Rotation,
+    pub display_mirror: bool,
+}
+
+#[cfg(all(test, windows))]
+pub(crate) struct VideoOpenSnapshotForTest {
+    pub path: PathBuf,
+    pub native_output: Option<NativeOpenSnapshotForTest>,
+    /// Receiver for the output installed before open returns, including initial toasts.
+    pub native_probe: Option<NativeUiProbeForTest>,
+}
+
+#[cfg(all(test, windows))]
 thread_local! {
     // App lifecycle tests record the real open arguments without starting decoder/audio/HWNDs.
-    static DISCONNECTED_VIDEO_OPENS: std::cell::RefCell<Option<Vec<bool>>> = const { std::cell::RefCell::new(None) };
+    static DISCONNECTED_VIDEO_OPENS: std::cell::RefCell<Option<Vec<VideoOpenSnapshotForTest>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(all(test, windows))]
@@ -7925,6 +7967,43 @@ fn prime_initial_native_frame(
     }
 }
 
+/// Build the replacement core's actual config from its current source. Window creation
+/// and DComp initialization stay outside this boundary.
+#[cfg(windows)]
+fn recreated_native_render_config(
+    config: &NativeVideoOutputConfig,
+    source: &PresenterSourceState,
+    attach: &NativeWindowAttach,
+    chrome: NativeChromeState,
+    health: &Arc<native_window_health::NativeWindowHealth>,
+) -> native_presenter::NativeRenderConfig {
+    native_presenter::NativeRenderConfig {
+        targets: attach.targets,
+        width: attach.width,
+        height: attach.height,
+        os_pixels_per_point: attach.pixels_per_point,
+        initial_observation: attach.observation,
+        editor_ui_snapshot: config.editor_ui_snapshot.clone(),
+        test_overlay: std::env::var_os("MIV_NATIVE_VIDEO_TEST_OVERLAY").is_some(),
+        egui_overlay: native_video_env_flag_enabled("MIV_NATIVE_VIDEO_EGUI_OVERLAY", true),
+        cursor_hide_delay_secs: config.cursor_hide_delay_secs,
+        ui_scale: config.ui_scale,
+        text_contrast: config.text_contrast,
+        ui_font: config.ui_font.clone(),
+        window_epoch: chrome.generation,
+        chrome,
+        video_canvas_color: config.video_canvas_color,
+        user_rotation: source.user_rotation,
+        display_color_transform: config.display_color_transform.clone(),
+        scale_filter: config.scale_filter,
+        downscale_smoothing_percent: config.downscale_smoothing_percent,
+        anime4k_variant: config.anime4k_variant,
+        anime4k_budget: config.anime4k_budget,
+        anime4k_status: native_presenter::NativeVideoAnime4kStatus::Waiting,
+        health: Arc::clone(health),
+    }
+}
+
 #[cfg(windows)]
 fn run_native_video_output(
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
@@ -9259,38 +9338,26 @@ fn run_native_video_output(
                         let new_presenter_result =
                             crate::video::native_presenter::NativeRenderCore::new(
                                 crate::video::native_presenter::NativeRenderConfig {
-                                    targets: attach.targets,
-                                    width: attach.width,
-                                    height: attach.height,
-                                    os_pixels_per_point: attach.pixels_per_point,
-                                    initial_observation: attach.observation,
-                                    editor_ui_snapshot: config.editor_ui_snapshot.clone(),
-                                    test_overlay: std::env::var_os("MIV_NATIVE_VIDEO_TEST_OVERLAY")
-                                        .is_some(),
-                                    egui_overlay: native_video_env_flag_enabled(
-                                        "MIV_NATIVE_VIDEO_EGUI_OVERLAY",
-                                        true,
-                                    ),
-                                    cursor_hide_delay_secs: config.cursor_hide_delay_secs,
                                     ui_scale: cur_ui_scale,
                                     text_contrast: cur_text_contrast,
-                                    ui_font: config.ui_font.clone(),
-                                    chrome: NativeChromeState {
-                                        policy: cur_chrome_policy,
-                                        placement,
-                                        generation: candidate_epoch,
-                                        detached: chrome_host,
-                                    },
                                     video_canvas_color: cur_video_canvas_color,
-                                    user_rotation: source.user_rotation,
                                     display_color_transform: cur_display_color_transform.clone(),
                                     scale_filter: cur_scale_filter,
                                     downscale_smoothing_percent: cur_downscale_smoothing_percent,
                                     anime4k_variant: cur_anime4k_variant,
-                                    anime4k_budget: config.anime4k_budget,
                                     anime4k_status: cur_anime4k_status.clone(),
-                                    health: Arc::clone(&health),
-                                    window_epoch: candidate_epoch,
+                                    ..recreated_native_render_config(
+                                        &config,
+                                        &source,
+                                        &attach,
+                                        NativeChromeState {
+                                            policy: cur_chrome_policy,
+                                            placement,
+                                            generation: candidate_epoch,
+                                            detached: chrome_host,
+                                        },
+                                        &health,
+                                    )
                                 },
                             );
                         // Local candidate and old cores keep their existing Drop rule
@@ -11290,6 +11357,20 @@ fn eof_freeze_position(known_duration_secs: Option<f64>, current_secs: f64) -> f
 impl VideoPlayer {
     #[cfg(all(test, windows))]
     pub(crate) fn with_disconnected_opens_for_test<T>(f: impl FnOnce() -> T) -> (T, Vec<bool>) {
+        let (result, opens) = Self::with_disconnected_open_snapshots_for_test(f);
+        (
+            result,
+            opens
+                .into_iter()
+                .map(|open| open.native_output.is_some())
+                .collect(),
+        )
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn with_disconnected_open_snapshots_for_test<T>(
+        f: impl FnOnce() -> T,
+    ) -> (T, Vec<VideoOpenSnapshotForTest>) {
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -11877,20 +11958,32 @@ impl VideoPlayer {
             VideoOutputConsumer::RemoteHeadless => None,
         };
         #[cfg(all(test, windows))]
-        if DISCONNECTED_VIDEO_OPENS.with(|opens| {
+        if let Some(player) = DISCONNECTED_VIDEO_OPENS.with(|opens| {
             let mut opens = opens.borrow_mut();
             if let Some(opens) = opens.as_mut() {
-                opens.push(native_output_config.is_some());
-                true
+                let mut player = Self::stream_ready_disconnected_for_test(path.clone());
+                player.deinterlace_control = Arc::new(DeinterlaceControl::new(deinterlace));
+                let native_probe = if native_output_config.is_some() {
+                    Some(player.install_native_ui_probe_for_test())
+                } else {
+                    player.native_output = None;
+                    None
+                };
+                opens.push(VideoOpenSnapshotForTest {
+                    path: path.clone(),
+                    native_output: native_output_config.as_ref().map(|config| {
+                        NativeOpenSnapshotForTest {
+                            user_rotation: config.user_rotation,
+                            display_mirror: config.display_mirror,
+                        }
+                    }),
+                    native_probe,
+                });
+                Some(player)
             } else {
-                false
+                None
             }
         }) {
-            let mut player = Self::stream_ready_disconnected_for_test(path);
-            player.deinterlace_control = Arc::new(DeinterlaceControl::new(deinterlace));
-            if native_output_config.is_none() {
-                player.native_output = None;
-            }
             return player;
         }
         let deinterlace_control = Arc::new(DeinterlaceControl::new(deinterlace));

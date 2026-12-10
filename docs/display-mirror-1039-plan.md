@@ -458,7 +458,7 @@ raw streamの書き込みは `set_video_geometry`、surface再利用時、surfac
 - `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_panorama_and_sns_exclusions_restore_requested_value`
 - `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_runtime_state_exclusions_and_settings`
 - `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_title_and_entry_feedback`
-- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_video_startup_wait_still_notifies_accepted_grid_entry`
+- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_video_startup_wait_delivers_once_after_native_attach`
 - `src/context_menu_model.rs`: `display_mirror_1039_menu_check_and_shortcut_follow_requested_state`
 - `src/context_menu_model.rs`: `display_mirror_1039_menu_is_fullscreen_image_and_video_only`
 - `src/displayed_image_transform.rs`: `display_mirror_1039_expected_coordinates_all_rotations_and_free_rotation`
@@ -778,7 +778,7 @@ surfaceの適用済みの向きとsource要求の分離は、§4.2の「前sourc
 - `video_rotation_1039_persisted_quarter_turns_compose_after_stream_before_mirror`
 - `video_rotation_1039_paused_playing_and_late_geometry_keep_source_rotation`
 - `video_rotation_1039_source_rotation_invalidates_preparation_then_renders_once`
-- `video_rotation_1039_normal_open_fast_swap_and_delayed_source_first_frame_use_adopted_rotation`
+- `video_rotation_1039_source_adoption_first_frame_and_stale_epoch_use_adopted_rotation`
 - `video_rotation_1039_panorama_retains_rotation_request_and_restores_on_exit`
 - `video_rotation_1039_latest_rotation_is_epoch_tagged_and_initial_visual`
 - `video_rotation_1039_source_gap_edits_and_late_metadata_do_not_commit_old_pixels`
@@ -892,3 +892,113 @@ workerでstream orientationを画素化してから、画像側と共通の `cap
 この追補でもcargoによるコンパイル・試験・ビルド、製品起動、PNG生成/更新/比較、コミットは未実施。
 共有runnerにはまず `video_rotation_1039`、関連回帰には `screenshot|materializer|books|front_popup_input` を引き継ぐ。
 利用者による仮決定Aの確認と、実機での保存・コピー・本への追加・外部ツールへのフレーム出力の確認は未実施。
+
+### 10.10 実装レビュー r1 への対応
+
+#### 1. 新規動画への反転通知
+
+原因は、`open_fullscreen` でplayer作成前に通知し、nativeの配送先がないまま破棄していたこと。
+通常動画の描画はegui側の通知描画へ進まないため、Appの通知呼出し履歴だけでは表示を保証できなかった。
+
+入場の事実を運ぶため、既存のcontext所有の `fs_open_intent_from_grid` を
+`FsGridOpenIntent::{None, Grid, ViewerEntry}` に置き換えた。
+一覧起点と新規閲覧への入場を区別し、既存の一覧起点の条件は `is_from_grid()` で同じboolとして読む。
+Appへ並列の通知bool/Optionを足さず、既存のtake/restore・contextのsnapshot/swap・cancel/closeのownerを使う。
+入場の分類は従来と同じ「fullscreen_idxが空で、一覧起点のopenが受理された」境界で決める。
+すでに閲覧中なら、一覧起点であっても新規入場にはしない。
+
+| 同型の入口・終了 | 通知とopen情報の扱い |
+|---|---|
+| 静止画、および既存playerのある動画へ新規入場 | 従来のopen確定境界で既存通知経路を使う |
+| 新しい動画の通常open | 早いegui通知を出さず、player/outputのcache採用後に `ShowToast` へ一度配送 |
+| VST起動待ち | 既存のdeferred indexと、復元済みのopen intentが同じcontextで保持する。実loadの完了境界で配送 |
+| decoder待ち・detached host待ち | `NativeVideoOpenPending.from_grid` で同じtyped intentを持ち、ready pollから通常loadへ戻す |
+| source swap・動画送り・同じviewer内のopen | 新規入場ではないので通知しない。回転payloadの生成はそれぞれのsource採用境界で行う |
+| 待機の取消・対象変更・close・contextの破棄 | 既存のrequest退役/resetでintentも破棄。時間待ちの再送や他contextへの通知移動を追加しない |
+| 通常ウィンドウ表示・反転OFF | 既存の通知可視性条件で抑止。全画面/F12の通知方針は同じ |
+
+起動待ち中は通知呼出し履歴を成功条件にせず、既存のdisconnected-open seamへ初期outputのreceiverを残す
+`native_probe` を追加し、実際のcommand busから `ShowToast` を検査する。
+起動/host/decoder待ち中に回転を変更した場合も、作成する実configが最新値を持つことを同時に検査する。
+待機をモーダル化したり通知専用の復旧状態を作る必要はなく、既存openの情報を採用時点まで運ぶ形へ簡素化した。
+
+#### 2. 動画回転のrepeat
+
+原因はeguiの回転consumerだけが `consume_action` でrepeatを許可し、nativeの `!repeat` と異なっていたこと。
+egui側を `consume_action_no_repeat` に統一した。repeat edgeは消費するが、回転・保存・配送・拡大解除は再実行しない。
+
+同型経路は、通常/root/全画面viewportの共通 `handle_fs_key_input` → `handle_video_input`、
+nativeのaction解決→dispatch、全画面右クリックのRotateLeft/Right、一覧のGridRotate、画像限定のゲームパッド回転。
+nativeは既にrepeatを拒否し、メニューは単独commandを既存 `rotate_image_*` へ送り、ゲームパッドの対象は拡張しない。
+画像用 `FsRotate*` の消費条件や既存画像のrepeat方針は変更しない。
+
+handler-level試験では、実際にキーを保持してeguiがrepeatと判定する複数passを通す。
+初回と離した後の再押下はDB更新とnative配送が起き、その間のrepeatでは回転値・command件数・
+fixture DBの別接続の `PRAGMA data_version`・zoom状態が変わらないことを検査する。
+本番に書込みカウンタを追加していない。
+
+#### 3. source生成境界の試験
+
+従来の通常open/fast-swap/遅延切替という試験は、同じ手製payloadを採用helperへ渡すだけで、
+Appのconfig/payload生成と保留中の更新を検査していなかった。
+受信側の採用・初回frame・stale epochの試験は実際の範囲に合わせた名前へ改め、疑似deferred分岐を削除した。
+
+| 本番の生成・採用境界 | 今回の検査 |
+|---|---|
+| 通常openの `start_fs_load` → `build_video_player_for_open` → 実 `open_with_output_consumer` 引数 | 異なる動画の90/270度、mirrorの初期config、実outputの初期epoch=0を観測 |
+| 直接fast-swapの `start_native_video_source_swap` | 実際に作る後継playerのパス・新規presenterを作らないこと、command busへ送るpayloadの最新回転・epoch・filename・preparingを観測 |
+| 遅延source切替のenqueue→待機poll→確定 | 待機中は後継open/payload/epoch採番なし。待機中の90→270度変更後に実pollを進め、270度のpayloadと採番されたepochを観測 |
+| 遅延source切替のtarget差替え | 最後のtargetのパス・回転だけを持つpayloadが一度生成され、古いtargetの編集が新sourceへ渡らないことを観測 |
+| presenter再生成 | 本番の実 `NativeRenderConfig` 生成を `recreated_native_render_config` へ抽出。source採用とepoch付き回転編集の後、古い初期configではなく現在 `PresenterSourceState.user_rotation` から生成されることを検査 |
+
+同型の動画→音声VSTシェル生成と映像へ戻すfallbackのconfigも列挙し、既存の現在sourceの回転初期化を維持した。
+これらの実HWND attachや、再生成後の実DComp表示までを今回のheadless試験で確認したとはしていない。
+
+open probeは既存の同じTLS owner・nested禁止・RAII resetを維持し、旧 `Vec<bool>` のAPIも互換を保つ。
+SwitchSource probeは既存command busのpayloadから要約を取り、製品のpending状態は追加しない。
+遅延pollはdecoder数の取得だけをreadiness引数に分けた。productionでは従来と同じatomic値を読む。
+通常openのモニター照会は既存の読取経路を通し、decoder・audio・HWND/DComp生成は既存seamで切り離す。
+本番source設定を作る実処理を検査し、ソース文字列の一致を試験には使わない。
+
+#### 追加・置換した試験 (定義のみ)
+
+filterは `display_mirror_1039|video_rotation_1039`。新規10件、既存2件を置換した。
+
+- `display_mirror_1039_video_startup_wait_delivers_once_after_native_attach` (既存試験の置換)
+- `display_mirror_1039_new_video_open_and_cached_reentry_deliver_to_native_output`
+- `display_mirror_1039_deferred_open_transports_entry_until_output_adoption`
+- `display_mirror_1039_cancelled_native_open_discards_the_entry_without_delivery`
+- `display_mirror_1039_viewer_entry_intent_is_scoped_to_existing_open_owner`
+- `video_rotation_1039_egui_video_handler_ignores_repeat_without_delivery_or_save`
+- `video_rotation_1039_normal_open_builds_latest_source_config_and_initial_epoch`
+- `video_rotation_1039_direct_fast_swap_builds_payload_from_latest_rotation_and_epoch`
+- `video_rotation_1039_deferred_switch_reads_rotation_when_pending_source_is_adopted`
+- `video_rotation_1039_superseded_pending_source_does_not_generate_old_payload`
+- `video_rotation_1039_recreated_render_config_uses_adopted_and_edited_source_rotation`
+- `video_rotation_1039_source_adoption_first_frame_and_stale_epoch_use_adopted_rotation` (既存試験の改名・疑似分岐除去)
+
+変更箇所は `app/display_mirror.rs`、`app.rs`、`app/native_video.rs`、
+`app/viewer_context_registry.rs`、`video/mod.rs`、`video/frame_refresh_tests.rs`、
+`ui_fullscreen.rs` と対応する試験、新規 `app/native_video/video_rotation_1039_source_entry_tests.rs`。
+既存のgrid入力・startup入力・関連fixtureの差分はintentの型への変換と同じboolの参照への機械的置換。
+`docs/keymap-spec.md` と `docs/detached-rework-plan.md` §11にも入力規則と所有境界を記録した。
+
+機械的置換のファイルは `filename_stack_ui.rs`、`ui_main.rs`、`app/gamepad_input.rs`、
+`app/startup_ops.rs`、`app/tests.rs`、`app/book_composition_permission_tests.rs`、
+`app/close_return_tests.rs`、`app/detached_media_exchange_tests.rs`、
+`app/multiwindow_scenario_tests.rs`、`app/multiwindow_scenario_tests/script_927.rs`。
+`false→None`、`true→Grid`、`is_from_grid(Grid/ViewerEntry)→true` の対応により、既存の条件を維持する。
+
+#### 今回実行した静的確認と未実行の検証
+
+- 変更したRust20ファイルを直接rustfmtで整形し、
+  `rustfmt --edition 2024 --config skip_children=true --check` が成功した。
+- `git diff --check` は成功。`python scripts/check_ui_glyphs.py` は危険なUIグリフ0。
+- PythonでHEADから追加・改名された試験12件と本節の一覧の一致を照合した。
+  新規10件・改名/置換2件、PNGと `CHANGELOG.md` の変更なし、intent fieldの旧bool定義・裸のbool代入が
+  残っていないことを確認した。source読解でopen/config/payload/再生成とcancel/closeの同型経路を列挙した。
+
+cargoによるコンパイル・check・test・nextest・clippy、ビルド、実機確認、製品起動、PNG生成/更新/比較、
+コミットは実施していない。共有runnerにはまず `display_mirror_1039|video_rotation_1039`、
+関連回帰には `native_video_fault_swap|keymap|frame_refresh|viewer_context_registry|context_menu` を引き継ぐ。
+実機の全画面/F12新規動画入場の通知表示、キー保持、実presenter再生成後の表示は未確認。

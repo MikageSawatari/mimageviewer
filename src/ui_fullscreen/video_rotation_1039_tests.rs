@@ -115,6 +115,17 @@ fn key_frame(
     ctx: &egui::Context,
     key: egui::Key,
     modifiers: egui::Modifiers,
+    run: impl FnMut(&egui::Context),
+) {
+    key_event_frame(ctx, key, modifiers, &[true, false], run);
+}
+
+#[cfg(windows)]
+fn key_event_frame(
+    ctx: &egui::Context,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    pressed_edges: &[bool],
     mut run: impl FnMut(&egui::Context),
 ) {
     crate::key_input::clear_test_frame();
@@ -126,13 +137,18 @@ fn key_frame(
                     egui::vec2(800.0, 600.0),
                 )),
                 events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
-                    .chain([true, false].into_iter().map(|pressed| egui::Event::Key {
-                        key,
-                        physical_key: Some(key),
-                        pressed,
-                        repeat: false,
-                        modifiers,
-                    }))
+                    .chain(
+                        pressed_edges
+                            .iter()
+                            .copied()
+                            .map(|pressed| egui::Event::Key {
+                                key,
+                                physical_key: Some(key),
+                                pressed,
+                                repeat: false,
+                                modifiers,
+                            }),
+                    )
                     .collect(),
                 ..Default::default()
             },
@@ -195,6 +211,103 @@ fn video_rotation_1039_egui_video_keys_reach_shared_source_rotation_dispatch_onc
             "one video action rotates the source once"
         );
         assert_eq!(app.video_user_rotation_for_idx(0), expected);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn video_rotation_1039_egui_video_handler_ignores_repeat_without_delivery_or_save() {
+    let _serial = crate::key_input::lock_test_input();
+    for (action, modifiers, expected) in [
+        (
+            KeyAction::VideoRotateCw,
+            egui::Modifiers::NONE,
+            Rotation::Cw90,
+        ),
+        (
+            KeyAction::VideoRotateCcw,
+            egui::Modifiers::SHIFT,
+            Rotation::Cw270,
+        ),
+    ] {
+        let (mut app, ctx) = video_key_fixture();
+        let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) else {
+            panic!("video fixture");
+        };
+        let probe = player.install_native_ui_probe_for_test();
+        let db_path = app.rotation_db.as_ref().unwrap().file_path().unwrap();
+        assert!(
+            db_path.starts_with(app.tmp.path()),
+            "use only the fixture DB"
+        );
+        // RotationDb has no write-count test seam. A separate connection observes
+        // committed writes through SQLite's data_version without a product counter.
+        let observer = rusqlite::Connection::open_with_flags(
+            db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let data_version = || {
+            observer
+                .query_row("PRAGMA main.data_version", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before_press = data_version();
+        key_event_frame(&ctx, egui::Key::R, modifiers, &[true], |ctx| {
+            app.handle_fs_key_input(ctx, 0, false);
+        });
+        assert_eq!(app.get_rotation(0), expected);
+        assert_eq!(app.video_user_rotation_for_idx(0), expected);
+        assert_eq!(probe.drain_video_rotation_commands(), vec![(0, expected)]);
+        let after_press = data_version();
+        assert_ne!(
+            after_press, before_press,
+            "the initial press saved rotation"
+        );
+        let path_key = app.rotation_key_for_idx(0).unwrap();
+        assert_eq!(
+            app.rotation_db.as_ref().unwrap().get_key(&path_key),
+            Some(expected)
+        );
+        app.video_zoom_state = Some(crate::video::zoom_view::VideoZoomState::new());
+        for _ in 0..3 {
+            // Keep the physical key held across passes: egui derives repeat from
+            // its key-down state, regardless of the RawInput repeat field.
+            key_event_frame(&ctx, egui::Key::R, modifiers, &[true], |ctx| {
+                assert!(ctx.input(|input| input.events.iter().any(|event| matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::R,
+                        pressed: true,
+                        repeat: true,
+                        ..
+                    }
+                ))));
+                app.handle_fs_key_input(ctx, 0, false);
+                assert!(
+                    !app.keymap.consume_action(ctx, action),
+                    "repeat was consumed"
+                );
+            });
+            assert_eq!(app.get_rotation(0), expected);
+            assert_eq!(app.video_user_rotation_for_idx(0), expected);
+            assert!(probe.drain_video_rotation_commands().is_empty());
+            assert_eq!(data_version(), after_press, "repeat must not save rotation");
+            assert!(app.video_zoom_state.is_some(), "repeat must not reset zoom");
+        }
+        key_event_frame(&ctx, egui::Key::R, modifiers, &[false], |_| {});
+        key_event_frame(&ctx, egui::Key::R, modifiers, &[true, false], |ctx| {
+            app.handle_fs_key_input(ctx, 0, false);
+        });
+        let next = if action == KeyAction::VideoRotateCw {
+            expected.rotate_cw()
+        } else {
+            expected.rotate_ccw()
+        };
+        assert_eq!(app.get_rotation(0), next, "a new press still rotates once");
+        assert_eq!(probe.drain_video_rotation_commands(), vec![(0, next)]);
+        assert_ne!(data_version(), after_press, "a new press saves again");
+        assert!(app.video_zoom_state.is_none());
     }
 }
 

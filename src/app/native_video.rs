@@ -2,6 +2,10 @@
 use super::*;
 
 #[cfg(all(test, windows))]
+#[path = "native_video/video_rotation_1039_source_entry_tests.rs"]
+mod video_rotation_1039_source_entry_tests;
+
+#[cfg(all(test, windows))]
 pub(crate) mod context_menu_tests;
 
 #[cfg(windows)]
@@ -1419,7 +1423,7 @@ struct NativeVideoSourceSwapStarted {
 pub(crate) struct NativeVideoOpenPending {
     pub(crate) idx: usize,
     pub(crate) path: std::path::PathBuf,
-    pub(crate) from_grid: bool,
+    pub(crate) from_grid: FsGridOpenIntent,
     pub(crate) playback_origin: crate::video::PlaybackStartOrigin,
     pub(crate) autoplay_override: Option<bool>,
     pub(crate) ignore_resume: bool,
@@ -2437,7 +2441,7 @@ impl App {
         &mut self,
         idx: usize,
         path: &std::path::Path,
-        from_grid: bool,
+        from_grid: FsGridOpenIntent,
         autoplay_override: Option<bool>,
         ignore_resume: bool,
     ) -> bool {
@@ -2496,7 +2500,7 @@ impl App {
         &mut self,
         idx: usize,
         path: &std::path::Path,
-        from_grid: bool,
+        from_grid: FsGridOpenIntent,
         autoplay_override: Option<bool>,
         ignore_resume: bool,
     ) -> bool {
@@ -3985,6 +3989,18 @@ impl App {
 
     #[cfg(windows)]
     fn poll_native_video_source_swap_pending_after_owner_gate(&mut self, ctx: &egui::Context) {
+        self.poll_native_video_source_swap_pending_after_owner_gate_with_decoder_count(ctx, || {
+            crate::video::decoder::LIVE_VIDEO_DECODE_THREADS
+                .load(std::sync::atomic::Ordering::Acquire)
+        });
+    }
+
+    #[cfg(windows)]
+    fn poll_native_video_source_swap_pending_after_owner_gate_with_decoder_count(
+        &mut self,
+        ctx: &egui::Context,
+        live_decoder_count: impl FnOnce() -> usize,
+    ) {
         let Some(pending) = self.native_video_source_swap_pending.as_ref() else {
             return;
         };
@@ -4053,8 +4069,7 @@ impl App {
         }
 
         let max_live_video_decode_threads = crate::video::decoder::MAX_LIVE_VIDEO_DECODE_THREADS;
-        let live_decoders = crate::video::decoder::LIVE_VIDEO_DECODE_THREADS
-            .load(std::sync::atomic::Ordering::Acquire);
+        let live_decoders = live_decoder_count();
         if live_decoders >= max_live_video_decode_threads {
             let now = std::time::Instant::now();
             if now >= deadline {

@@ -2659,7 +2659,7 @@ pub(in crate::app) struct ViewerContextBundle {
     reading_history_return_from: Option<super::ReadingHistoryBookReturn>,
     bookmark_view_state: Option<BookmarkViewState>,
     bookmark_open_pending: Option<Box<crate::bookmark_browser::PendingBookmarkOpen>>,
-    fs_open_intent_from_grid: bool,
+    fs_open_intent_from_grid: FsGridOpenIntent,
     video_presentation_transition: PresentationTransitionOwner,
     fs_zoom: f32,
     fs_pan: egui::Vec2,
@@ -4051,7 +4051,7 @@ impl ViewerContextBundle {
             reading_history_return_from: None,
             bookmark_view_state: None,
             bookmark_open_pending: None,
-            fs_open_intent_from_grid: false,
+            fs_open_intent_from_grid: Default::default(),
             video_presentation_transition: PresentationTransitionOwner::default(),
             fs_zoom: 1.0,
             fs_pan: egui::Vec2::ZERO,
@@ -4251,7 +4251,7 @@ impl App {
         self.detached_viewer_independent_active = true;
         self.detached_viewer_open_next_still_detached_once = false;
         self.last_viewer_sync_stamp = None;
-        self.fs_open_intent_from_grid = false;
+        self.fs_open_intent_from_grid = false.into();
         self.pending_auto_fs_open = false;
         self.pending_return_to_parent.cancel_live_request();
         self.pdf_prefetch_grace_until = None;
@@ -12289,7 +12289,7 @@ mod tests {
         assert!(!app.detached_viewer_open_next_still_detached_once);
         assert_eq!(app.detached_viewer_window_id(), Some(37));
         assert_eq!(app.last_viewer_sync_stamp, None);
-        assert!(!app.fs_open_intent_from_grid);
+        assert!(!app.fs_open_intent_from_grid.is_from_grid());
         assert!(!app.pending_auto_fs_open);
         assert!(!app.pending_return_to_parent.is_pending());
         assert_eq!(app.pdf_prefetch_grace_until, None);

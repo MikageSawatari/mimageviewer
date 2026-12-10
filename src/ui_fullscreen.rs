@@ -64673,7 +64673,7 @@ impl App {
             && !self.video_audio_mode_hides_native_presenter_for(fs_idx)
             && let Some(action) = [KeyAction::VideoRotateCw, KeyAction::VideoRotateCcw]
                 .into_iter()
-                .find(|action| self.keymap.consume_action(ctx, *action))
+                .find(|action| self.keymap.consume_action_no_repeat(ctx, *action))
         {
             self.execute_egui_media_key_action(
                 ctx,

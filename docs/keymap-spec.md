@@ -711,6 +711,7 @@ TextEdit / IME / modal / ページ一覧などの入力所有を優先し、動�
 画像用 `FsRotateCw` / `FsRotateCcw` は `FsImage` 専用で、動画の入力を消費しない。
 両文脈は同時に有効にならないため、Rの共用は競合しない。動画のLは従来どおりループ切替に使う。
 回転時は通常動画の拡大表示をリセットする。シークバーのプレビュー・タイルサムネイルには反映しない。
+native / egui とも新しい押下ごとに一度だけ回転し、キー保持中のリピートでは回転・保存しない。
 
 `FsDisplayMirrorToggle` (§1.1039) は `FsCommon` / `Press`、既定キーなしの操作。
 ini 名も `FsDisplayMirrorToggle`、説明は「画像・動画を左右反転して表示する」。

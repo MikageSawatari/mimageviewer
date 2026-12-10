@@ -134,7 +134,7 @@ fn display_mirror_1039_actual_open_notifies_grid_entry_but_not_continuation() {
     app.settings.video_in_window_mode = false;
     app.settings.detached_viewer_enabled = false;
     app.fullscreen_idx = None;
-    app.fs_open_intent_from_grid = true;
+    app.fs_open_intent_from_grid = true.into();
     app.open_fullscreen(0, HistoryTrigger::UserChosen);
     assert!(
         app.feedback_toasts_for_test
@@ -150,7 +150,7 @@ fn display_mirror_1039_actual_open_notifies_grid_entry_but_not_continuation() {
     );
     // Folder/book continuation has already closed the preceding reader and consumes no grid intent.
     app.fullscreen_idx = None;
-    app.fs_open_intent_from_grid = false;
+    app.fs_open_intent_from_grid = false.into();
     app.open_fullscreen(2, HistoryTrigger::UserChosen);
     assert!(
         !app.feedback_toasts_for_test
@@ -161,7 +161,7 @@ fn display_mirror_1039_actual_open_notifies_grid_entry_but_not_continuation() {
 
 #[cfg(windows)]
 #[test]
-fn display_mirror_1039_video_startup_wait_still_notifies_accepted_grid_entry() {
+fn display_mirror_1039_video_startup_wait_delivers_once_after_native_attach() {
     let mut app = setup_app_for_test();
     let path = app.tmp.path().join("startup-mirror.mp4");
     app.items = vec![GridItem::Video(path)];
@@ -169,16 +169,235 @@ fn display_mirror_1039_video_startup_wait_still_notifies_accepted_grid_entry() {
     app.display_mirror.0 = true;
     app.settings.video_in_window_mode = false;
     app.settings.detached_viewer_enabled = false;
+    app.settings.video_hw_decode = false;
+    app.settings.audio_normalize_enabled = false;
+    app.main_hwnd = Some(0);
+    app.set_image_rotation(0, crate::rotation_db::Rotation::Cw90)
+        .unwrap();
     let (migration, _tx) = crate::effetune::startup::StartupMigration::pending_for_test();
     app.audio_plugin_migration = migration;
     assert!(app.media_startup_load_pending());
-    app.fs_open_intent_from_grid = true;
+    app.fs_open_intent_from_grid = true.into();
     app.open_fullscreen(0, HistoryTrigger::UserChosen);
     assert_eq!(app.vst3_deferred_media_open, Some(0));
     assert!(
-        app.feedback_toasts_for_test
+        !app.feedback_toasts_for_test
             .iter()
             .any(|(text, _)| text == "左右反転で表示しています")
+    );
+    assert!(app.fs_open_intent_from_grid.is_viewer_entry());
+    app.set_image_rotation(0, crate::rotation_db::Rotation::Cw270)
+        .unwrap();
+    let (_, mut opens) =
+        crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
+            app.consume_deferred_vst3_media_open_in_all_contexts(|owner, idx| {
+                owner.start_fs_load(idx)
+            });
+        });
+    assert_eq!(opens.len(), 1);
+    assert_eq!(
+        opens[0].native_output.as_ref().unwrap().user_rotation,
+        crate::rotation_db::Rotation::Cw270
+    );
+    let probe = opens
+        .remove(0)
+        .native_probe
+        .expect("output attached during open");
+    assert_eq!(
+        probe
+            .drain_toasts()
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>(),
+        ["左右反転で表示しています"]
+    );
+    app.consume_deferred_vst3_media_open_in_all_contexts(|owner, idx| owner.start_fs_load(idx));
+    app.start_fs_load(0);
+    assert!(probe.drain_toasts().is_empty());
+    assert!(!app.fs_open_intent_from_grid.is_from_grid());
+}
+
+#[cfg(windows)]
+#[test]
+fn display_mirror_1039_new_video_open_and_cached_reentry_deliver_to_native_output() {
+    let mut app = setup_app_for_test();
+    app.items = vec![GridItem::Video(app.tmp.path().join("entry.mp4"))];
+    app.thumbnails = vec![ThumbnailState::Pending];
+    app.settings.video_hw_decode = false;
+    app.settings.audio_normalize_enabled = false;
+    app.settings.video_in_window_mode = false;
+    app.settings.detached_viewer_enabled = false;
+    app.main_hwnd = Some(0);
+    app.display_mirror.0 = true;
+    app.fs_open_intent_from_grid = true.into();
+    let (_, mut opens) =
+        crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
+            app.open_fullscreen(0, HistoryTrigger::UserChosen);
+        });
+    assert_eq!(opens.len(), 1);
+    let probe = opens.remove(0).native_probe.expect("initial output probe");
+    let entry_count = |probe: &crate::video::NativeUiProbeForTest| {
+        probe
+            .drain_toasts()
+            .iter()
+            .filter(|(text, _)| text == "左右反転で表示しています")
+            .count()
+    };
+    assert_eq!(entry_count(&probe), 1);
+    app.open_fullscreen(0, HistoryTrigger::UserChosen);
+    assert_eq!(
+        entry_count(&probe),
+        0,
+        "continuation does not announce entry"
+    );
+    app.fs_open_intent_from_grid = true.into();
+    app.open_fullscreen(0, HistoryTrigger::UserChosen);
+    assert_eq!(
+        entry_count(&probe),
+        0,
+        "grid provenance alone is not a new viewer entry"
+    );
+    app.fullscreen_idx = None;
+    app.fs_open_intent_from_grid = true.into();
+    app.open_fullscreen(0, HistoryTrigger::UserChosen);
+    assert_eq!(
+        entry_count(&probe),
+        1,
+        "an existing output handles actual reentry once"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn display_mirror_1039_deferred_open_transports_entry_until_output_adoption() {
+    let mut app = setup_app_for_test();
+    let path = app.tmp.path().join("deferred-entry.mp4");
+    app.items = vec![GridItem::Video(path.clone())];
+    app.thumbnails = vec![ThumbnailState::Pending];
+    app.fullscreen_idx = Some(0);
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.settings.video_hw_decode = false;
+    app.settings.audio_normalize_enabled = false;
+    app.settings.video_in_window_mode = false;
+    app.main_hwnd = Some(0);
+    app.display_mirror.0 = true;
+    let intent = FsGridOpenIntent::from(true).admit_viewer_entry(false);
+    app.set_image_rotation(0, crate::rotation_db::Rotation::Cw90)
+        .unwrap();
+    assert!(app.defer_native_video_open_until_detached_host(0, &path, intent, None, false));
+    let ctx = egui::Context::default();
+    // A host-ready pass can still wait for decoder capacity. Nothing is consumed yet.
+    app.poll_native_video_open_pending_with_readiness(
+        &ctx,
+        |_| true,
+        || usize::MAX,
+        |_, _| panic!("must still wait"),
+    );
+    assert!(
+        app.native_video_open_pending
+            .as_ref()
+            .unwrap()
+            .from_grid
+            .is_viewer_entry()
+    );
+    app.set_image_rotation(0, crate::rotation_db::Rotation::Cw270)
+        .unwrap();
+    let (_, mut opens) =
+        crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
+            app.poll_native_video_open_pending_with_readiness(
+                &ctx,
+                |_| true,
+                || 0,
+                |owner, idx| owner.start_fs_load(idx),
+            );
+        });
+    assert!(app.native_video_open_pending.is_none());
+    assert_eq!(opens.len(), 1);
+    assert_eq!(
+        opens[0].native_output.as_ref().unwrap().user_rotation,
+        crate::rotation_db::Rotation::Cw270
+    );
+    let probe = opens.remove(0).native_probe.unwrap();
+    assert_eq!(
+        probe
+            .drain_toasts()
+            .iter()
+            .filter(|(text, _)| text == "左右反転で表示しています")
+            .count(),
+        1
+    );
+    app.poll_native_video_open_pending_with_readiness(
+        &ctx,
+        |_| true,
+        || 0,
+        |_, _| panic!("already adopted"),
+    );
+    assert!(probe.drain_toasts().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn display_mirror_1039_cancelled_native_open_discards_the_entry_without_delivery() {
+    let mut app = setup_app_for_test();
+    let path = app.tmp.path().join("cancelled-entry.mp4");
+    app.items = vec![GridItem::Video(path.clone())];
+    app.thumbnails = vec![ThumbnailState::Pending];
+    app.fullscreen_idx = Some(0);
+    app.display_mirror.0 = true;
+    let intent = FsGridOpenIntent::from(true).admit_viewer_entry(false);
+    assert!(app.defer_native_video_open_until_detached_host(0, &path, intent, None, false));
+    app.fullscreen_idx = None;
+    let ctx = egui::Context::default();
+    let (_, opens) = crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
+        app.poll_native_video_open_pending_with_readiness(
+            &ctx,
+            |_| true,
+            || 0,
+            |_, _| panic!("cancelled open"),
+        );
+    });
+    assert!(opens.is_empty());
+    assert!(app.native_video_open_pending.is_none());
+    assert!(!app.fs_open_intent_from_grid.is_from_grid());
+    assert!(
+        !app.feedback_toasts_for_test
+            .iter()
+            .any(|(text, _)| text == "左右反転で表示しています")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn display_mirror_1039_viewer_entry_intent_is_scoped_to_existing_open_owner() {
+    let mut app = setup_app_for_test();
+    app.fs_open_intent_from_grid = true.into();
+    let other = app.build_window_context_for_test(103910, |owner| {
+        owner.fs_open_intent_from_grid = FsGridOpenIntent::from(true).admit_viewer_entry(false);
+    });
+    assert!(app.fs_open_intent_from_grid.is_from_grid());
+    assert!(!app.fs_open_intent_from_grid.is_viewer_entry());
+    app.with_viewer_context(other, |owner| {
+        assert!(owner.fs_open_intent_from_grid.is_viewer_entry());
+        assert!(std::mem::take(&mut owner.fs_open_intent_from_grid).is_viewer_entry());
+    })
+    .unwrap();
+    assert!(
+        app.fs_open_intent_from_grid.is_from_grid(),
+        "a sibling did not consume the main request"
+    );
+    app.with_viewer_context(other, |owner| {
+        assert!(!owner.fs_open_intent_from_grid.is_from_grid())
+    })
+    .unwrap();
+    let entry = FsGridOpenIntent::from(true).admit_viewer_entry(false);
+    assert!(
+        !entry.admit_viewer_entry(true).is_viewer_entry(),
+        "a superseding open in an existing viewer is not a new entry"
+    );
+    assert!(
+        !FsGridOpenIntent::from(false)
+            .admit_viewer_entry(false)
+            .is_viewer_entry()
     );
 }
 

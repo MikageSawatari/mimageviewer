@@ -1464,44 +1464,123 @@ fn video_rotation_1039_source_rotation_invalidates_preparation_then_renders_once
 }
 
 #[test]
-fn video_rotation_1039_normal_open_fast_swap_and_delayed_source_first_frame_use_adopted_rotation() {
+fn video_rotation_1039_source_adoption_first_frame_and_stale_epoch_use_adopted_rotation() {
     use crate::rotation_db::Rotation;
     use display_metadata::VideoOrientation;
     for (old, new) in [
         (Rotation::None, Rotation::Cw90),
         (Rotation::Cw270, Rotation::Cw180),
     ] {
-        for deferred in [false, true] {
-            let mut h = Harness::new();
-            h.presenter.adopt_video_source_rotation(old);
-            h.presenter.set_video_display_mirror(true, None).unwrap();
-            h.output.clear_current();
-            let payload = h.rotation_payload(12, new);
-            if deferred {
-                // Rotation is attached to the held payload before source adoption.
-                assert_eq!(payload.user_rotation, new);
-                assert_eq!(h.presenter.user_rotation, old);
-            }
-            h.source = adopt_native_video_source(&mut h.presenter, payload);
-            assert_eq!(h.presenter.user_rotation, new);
-            assert_eq!(h.source.user_rotation, new);
-            let mut incoming = frame(6.0);
-            incoming.orientation = VideoOrientation::new(90, true);
-            let expected = match new {
-                Rotation::Cw90 => VideoOrientation::new(0, false),
-                Rotation::Cw180 => VideoOrientation::new(270, false),
-                _ => unreachable!(),
-            };
-            submit_native_initial_frame(&mut h.presenter, &incoming, 1).unwrap();
-            assert_eq!(h.presenter.presented_orientations, [expected]);
-            // A stale command after adoption cannot restore the previous source's rotation.
+        let mut h = Harness::new();
+        h.presenter.adopt_video_source_rotation(old);
+        h.presenter.set_video_display_mirror(true, None).unwrap();
+        h.output.clear_current();
+        let payload = h.rotation_payload(12, new);
+        h.source = adopt_native_video_source(&mut h.presenter, payload);
+        assert_eq!(h.presenter.user_rotation, new);
+        assert_eq!(h.source.user_rotation, new);
+        let mut incoming = frame(6.0);
+        incoming.orientation = VideoOrientation::new(90, true);
+        let expected = match new {
+            Rotation::Cw90 => VideoOrientation::new(0, false),
+            Rotation::Cw180 => VideoOrientation::new(270, false),
+            _ => unreachable!(),
+        };
+        submit_native_initial_frame(&mut h.presenter, &incoming, 1).unwrap();
+        assert_eq!(h.presenter.presented_orientations, [expected]);
+        // A stale command after adoption cannot restore the previous source's rotation.
+        h.visual_state(NativeVideoOutputCommand::SetVideoSourceRotation {
+            source_epoch: 11,
+            rotation: old,
+        });
+        assert_eq!(h.presenter.user_rotation, new);
+        assert_eq!(h.presenter.presented_orientations, [expected]);
+    }
+}
+
+#[test]
+fn video_rotation_1039_recreated_render_config_uses_adopted_and_edited_source_rotation() {
+    use crate::rotation_db::Rotation;
+
+    // This is the old output's initial configuration. Source adoption and edits must
+    // supersede its rotation before constructing a replacement NativeRenderCore.
+    let config = NativeVideoOutputConfig {
+        rect: windows::Win32::Foundation::RECT::default(),
+        owner_hwnd: 0,
+        fallback_file_name: "old-source.mp4".into(),
+        sync_interval: 1,
+        perf_overlay_visible: false,
+        initial_tile_overlay: false,
+        vst3_available: false,
+        checked: false,
+        cursor_hide_delay_secs: 2.0,
+        ui_scale: 1.25,
+        text_contrast: crate::settings::TextContrast::Standard,
+        ui_font: Default::default(),
+        video_grade: Default::default(),
+        scale_filter: crate::settings::VideoScaleFilter::Sharp,
+        downscale_smoothing_percent: 20,
+        anime4k_variant: None,
+        anime4k_budget: Default::default(),
+        editor_ui_snapshot: None,
+        main_hwnd_for_raise: 0,
+        hud_overlay_enabled: true,
+        placement: NativeVideoPlacement::FullscreenBorderless,
+        activate_on_show: false,
+        initial_visibility: NativeVideoInitialVisibility::Visible,
+        in_main_window: false,
+        audio_only: false,
+        video_canvas_color: [12, 34, 56],
+        display_mirror: true,
+        user_rotation: Rotation::Cw180,
+        display_color_transform: None,
+        chrome: NativeChromeSnapshot::default(),
+    };
+    // The target lease is inert: neither HWND nor DComp creation occurs here.
+    let attach = NativeWindowAttach {
+        targets: native_window_host::NativeRenderTargetTransfer::for_wait_test(7).into_targets(),
+        width: 960,
+        height: 540,
+        pixels_per_point: 1.5,
+        observation: Default::default(),
+        presenter_hwnd: 0,
+    };
+    let health = native_window_health::NativeWindowHealth::new_registered();
+    let mut h = Harness::new();
+    h.output.clear_current();
+    let payload = h.rotation_payload(12, Rotation::Cw90);
+    h.source = adopt_native_video_source(&mut h.presenter, payload);
+
+    for rotation in [Rotation::Cw90, Rotation::Cw270] {
+        if rotation == Rotation::Cw270 {
             h.visual_state(NativeVideoOutputCommand::SetVideoSourceRotation {
-                source_epoch: 11,
-                rotation: old,
+                source_epoch: 12,
+                rotation,
             });
-            assert_eq!(h.presenter.user_rotation, new);
-            assert_eq!(h.presenter.presented_orientations, [expected]);
         }
+        let render_config = recreated_native_render_config(
+            &config,
+            &h.source,
+            &attach,
+            NativeChromeState {
+                policy: config.chrome.policy,
+                placement: NativeVideoPlacement::MainWindowChild,
+                generation: 7,
+                detached: None,
+            },
+            &health,
+        );
+        assert_eq!(render_config.user_rotation, rotation);
+        assert_ne!(render_config.user_rotation, config.user_rotation);
+        assert_eq!((render_config.width, render_config.height), (960, 540));
+        assert_eq!(render_config.os_pixels_per_point, 1.5);
+        assert_eq!(render_config.window_epoch, 7);
+        assert_eq!(
+            render_config.chrome.placement,
+            NativeVideoPlacement::MainWindowChild
+        );
+        assert_eq!(render_config.video_canvas_color, [12, 34, 56]);
+        assert!(Arc::ptr_eq(&render_config.health, &health));
     }
 }
 

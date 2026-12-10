@@ -14394,7 +14394,7 @@ fn auto_fullscreen_image_only_folder_preserves_grid_intent_for_always_new_detach
             );
             (
                 active.detached_viewer_window_id(),
-                active.fs_open_intent_from_grid,
+                active.fs_open_intent_from_grid.is_from_grid(),
             )
         })
         .expect("the auto-opened image folder must own an active context");
@@ -14407,7 +14407,7 @@ fn auto_fullscreen_image_only_folder_preserves_grid_intent_for_always_new_detach
         "always-new detached image folders should allocate a detached viewport instead of treating the open as continuation navigation"
     );
     assert!(
-        !app.fs_open_intent_from_grid && !active_grid_intent,
+        !app.fs_open_intent_from_grid.is_from_grid() && !active_grid_intent,
         "open_fullscreen consumes the restored grid intent"
     );
 }
@@ -70105,7 +70105,7 @@ mod still_window_mode_key_tests {
     #[cfg(windows)]
     fn complete_detached_grid_open_for_test(app: &mut App, ctx: &egui::Context, idx: usize) -> u64 {
         assert!(app.prepare_detached_context_for_grid_open(ctx, idx));
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         let entering_video = matches!(app.items.get(idx), Some(GridItem::Video(_)));
         app.prepare_viewer_presentation_open(
             idx,
@@ -70114,7 +70114,7 @@ mod still_window_mode_key_tests {
         );
         app.fullscreen_idx = Some(idx);
         app.selected = Some(idx);
-        app.fs_open_intent_from_grid = false;
+        app.fs_open_intent_from_grid = false.into();
         app.detached_viewer_window_id()
             .expect("detached grid open window id")
     }
@@ -70268,7 +70268,7 @@ mod still_window_mode_key_tests {
             last_declined: None,
             idx: target_idx,
             path: target_path.clone(),
-            from_grid: false,
+            from_grid: false.into(),
             playback_origin: crate::video::PlaybackStartOrigin::NewSource,
             autoplay_override: None,
             ignore_resume: false,
@@ -76243,7 +76243,7 @@ mod still_window_mode_key_tests {
         let video = push_video(&mut app, r"C:\clips\a.mp4");
         app.settings.detached_viewer_open_images_in_window = true;
         app.settings.video_in_window_mode = false;
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         app.fs_media_open_forced_presentation = None;
 
         assert_eq!(
@@ -76266,7 +76266,7 @@ mod still_window_mode_key_tests {
         app.settings.video_in_window_mode = false;
         app.fullscreen_idx = Some(v1);
         app.viewer_presentation = ViewerPresentation::MainWindow;
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         app.fs_media_open_forced_presentation = None;
 
         app.open_fullscreen(v2, crate::app::HistoryTrigger::UserChosen);
@@ -76290,7 +76290,7 @@ mod still_window_mode_key_tests {
         app.settings.video_in_window_mode = false;
         app.fullscreen_idx = Some(image);
         app.viewer_presentation = ViewerPresentation::MainWindow;
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         app.fs_media_open_forced_presentation = None;
 
         app.open_fullscreen(audio, crate::app::HistoryTrigger::UserChosen);
@@ -81048,7 +81048,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.detached_viewer_independent_active = true;
         app.fs_viewport_shown = true;
         app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         let first_window_id = app.ensure_detached_viewer_window_id();
         assert_eq!(first_window_id, 1);
         app.begin_mounted_detached_session_for_test(first_window_id, DetachedSource::Image);
@@ -83000,11 +83000,13 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 let idx = push_video(detached, path.to_str().unwrap());
                 detached.fullscreen_idx = Some(idx);
                 detached.native_video_parked_live_input_window_id = Some(window_id);
-                assert!(
-                    detached.defer_native_video_open_until_detached_host(
-                        idx, &path, false, None, false,
-                    )
-                );
+                assert!(detached.defer_native_video_open_until_detached_host(
+                    idx,
+                    &path,
+                    false.into(),
+                    None,
+                    false,
+                ));
                 detached.native_video_parked_live_input_window_id = None;
             });
 
@@ -84095,7 +84097,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             last_declined: None,
             idx: video,
             path: video_path.clone(),
-            from_grid: false,
+            from_grid: false.into(),
             playback_origin: crate::video::PlaybackStartOrigin::NewSource,
             autoplay_override: None,
             ignore_resume: false,
@@ -85863,7 +85865,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.settings.detached_viewer_open_images_in_window = false;
         app.detached_viewer_independent_active = true;
         app.detached_viewer_open_next_still_detached_once = false;
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
 
         app.open_fullscreen(idx, crate::app::HistoryTrigger::UserChosen);
 
@@ -85902,7 +85904,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.fs_viewport_shown = true;
         app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         let first_window_id = app.ensure_detached_viewer_window_id();
         assert_eq!(first_window_id, 1);
         app.begin_mounted_detached_session_for_test(first_window_id, DetachedSource::Image);
@@ -85979,7 +85981,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 );
                 (
                     active.detached_viewer_window_id(),
-                    active.fs_open_intent_from_grid,
+                    active.fs_open_intent_from_grid.is_from_grid(),
                 )
             })
             .expect("the auto-opened image folder must own an active context");
@@ -86007,7 +86009,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "a new active detached viewport should be allocated for the image-only folder"
         );
         assert!(
-            !app.fs_open_intent_from_grid && !active_grid_intent,
+            !app.fs_open_intent_from_grid.is_from_grid() && !active_grid_intent,
             "open_fullscreen consumes the restored grid intent"
         );
     }
@@ -86038,7 +86040,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.analysis_pan = egui::vec2(8.0, -3.0);
         app.fs_viewport_shown = true;
         app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         let first_window_id = app.ensure_detached_viewer_window_id();
         app.begin_mounted_detached_session_for_test(first_window_id, DetachedSource::Image);
 
@@ -86075,7 +86077,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.fs_viewport_shown = true;
         app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         app.toggle_panorama_mode(first);
         assert!(app.panorama_intent.on, "V で 360 に入ったので意図が立つ");
         let first_window_id = app.ensure_detached_viewer_window_id();
@@ -86117,7 +86119,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.fs_viewport_shown = true;
         app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         let initial_window_id = app.ensure_detached_viewer_window_id();
         app.begin_mounted_detached_session_for_test(initial_window_id, DetachedSource::Image);
 
@@ -90333,7 +90335,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fs_viewport_recreate_after_hide = false;
         app.pending_main_foreground_reclaim = true;
         app.pending_main_foreground_reclaim_after_hwnd = 0x5678;
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         let viewport_id_before = app.fullscreen_viewport_id();
 
         app.close_fullscreen_for_folder_nav_reopen();
@@ -90364,7 +90366,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         assert_eq!(app.fs_viewport_generation, 77);
         assert!(
-            !app.fs_open_intent_from_grid,
+            !app.fs_open_intent_from_grid.is_from_grid(),
             "Ctrl+↑↓ is an internal reopen and must not carry a stale grid intent into the next detached open"
         );
         assert!(
@@ -90409,7 +90411,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             },
             "test_folder_nav_reuse",
         );
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         app.detached_viewer_folder_nav_reuse_window_once = true;
         let viewport_id_before = app.fullscreen_viewport_id();
 
@@ -90427,7 +90429,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.detached_image_windows.is_empty(),
             "internal folder navigation should replace the content in-place, not park the active window"
         );
-        assert!(!app.fs_open_intent_from_grid);
+        assert!(!app.fs_open_intent_from_grid.is_from_grid());
         assert!(!app.detached_viewer_folder_nav_reuse_window_once);
         assert_eq!(app.next_detached_image_window_id, 13);
     }
@@ -90654,7 +90656,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
 
         // 初回 (grid から): 新規 allocate。
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         let first = app.ensure_detached_viewer_window_id();
         app.begin_active_detached_session(first, DetachedSource::Image);
         let vid_first = app.fullscreen_viewport_id();
@@ -90664,7 +90666,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.prepare_viewer_presentation_close();
 
         // folder-nav reopen (grid 由来でない) は同じ window_id を再利用 → ViewportId 不変。
-        app.fs_open_intent_from_grid = false;
+        app.fs_open_intent_from_grid = false.into();
         let reopened = app.ensure_detached_viewer_window_id();
         assert_eq!(
             reopened, first,
@@ -90678,7 +90680,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         // grid からの新規オープンは別ウィンドウを作る (= 新しい id を allocate)。
         app.finish_active_detached_session_close("test_new_grid_open");
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         let fresh = app.ensure_detached_viewer_window_id();
         assert_ne!(
             fresh, first,
@@ -94414,11 +94416,13 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 // present, then restore the marker before the next frame. Context identity must
                 // remain the owner across that marker lifetime.
                 detached.native_video_parked_live_input_window_id = Some(window_id);
-                assert!(
-                    detached.defer_native_video_open_until_detached_host(
-                        idx, &path, false, None, false,
-                    )
-                );
+                assert!(detached.defer_native_video_open_until_detached_host(
+                    idx,
+                    &path,
+                    false.into(),
+                    None,
+                    false,
+                ));
                 detached.native_video_parked_live_input_window_id = None;
             });
         assert_eq!(
@@ -94479,7 +94483,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             last_declined: None,
             idx: 0,
             path,
-            from_grid: false,
+            from_grid: false.into(),
             playback_origin: crate::video::PlaybackStartOrigin::NewSource,
             autoplay_override: None,
             ignore_resume: false,

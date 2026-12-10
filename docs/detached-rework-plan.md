@@ -1458,6 +1458,20 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-10: 動画の反転入場通知をopen情報で配送する (§1.1039)
+
+- 原因と変更の詳細は [左右反転設計 §10.10](display-mirror-1039-plan.md#1010-実装レビュー-r1-への対応)。
+  player作成前に発行した通知がnativeへ届かないため、既存の `fs_open_intent_from_grid` を
+  `FsGridOpenIntent::{None, Grid, ViewerEntry}` にし、新規入場の事実も同じone-shot ownerへ含める。
+  新しいAppのbool/Option・detached専用の通知待ち状態は追加しない。
+- registryの退避項目は同じfieldの型だけを置換した。既存の初期化・分解・swap・restore・dropを使い、
+  通常open・起動待ち・decoder/host待ちの先でplayer/outputが採用されたとき通知する。
+  従来の一覧起点の判定は `is_from_grid()` というbool射影に置き換え、条件・順序・割当・focus・
+  mount・viewport生成/退役の規則は維持する。既存のcancel/close/resetは同じownerを空にする。
+- これは入場という離散的な事実を、そのopenを所有する既存情報で配送する修正。
+  時間窓・追加repaint・リトライ・存在しないplayerへの通知再送ループは追加しない。
+  source切替のdecoder数は既存poll内の読み取りを引数化しただけで、同じatomic値・判定・所有gateを使う。
+
 ### 2026-12-10: 左右反転の表示入力 (§1.1039 段1)
 
 - 正本: [左右反転設計](display-mirror-1039-plan.md) §6。変更はsnapshot入力と捕捉時のmirror_x、
