@@ -313,6 +313,7 @@ pub(super) fn changed_transform(
     change: ViewChange,
 ) -> DisplayedImageTransform {
     DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         pixel_fit: old.pixel_fit,
         page_idx: old.page_idx,
         viewport_rect: if matches!(change, ViewChange::Resize) {

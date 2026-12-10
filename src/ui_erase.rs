@@ -5676,6 +5676,7 @@ mod book_erase_tests {
             app.fullscreen_page_layout.push(
                 DisplayedImageTransform::from_resolved_rect(
                     DisplayedImageTransformInput {
+                        mirror_x: false,
                         pixel_fit: RectPixelFit::Texels,
                         page_idx,
                         viewport_rect: rect,
@@ -6084,6 +6085,7 @@ mod section1445_slider_tests {
                         let full_rect = ctx.content_rect();
                         let transform = DisplayedImageTransform::from_resolved_rect(
                             DisplayedImageTransformInput {
+                                mirror_x: false,
                                 page_idx: 0,
                                 viewport_rect: full_rect,
                                 source_size: egui::vec2(200.0, 200.0),

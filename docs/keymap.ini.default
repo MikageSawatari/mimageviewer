@@ -406,6 +406,7 @@
 # FsPageOverviewToggle = O ; ページ一覧の表示切替
 # FsBackToList = Backspace ; フルスクリーンを閉じて一覧へ戻る
 # FsToggleWindowMode = F11 ; ウィンドウ表示と全画面表示を切り替える
+# FsDisplayMirrorToggle = none ; 画像・動画を左右反転して表示する
 # FsJumpFirst = Home ; 先頭の項目へ移動する
 # FsJumpLast = End ; 末尾の項目へ移動する
 # FsCtrlNavPrev = Ctrl+Up ; 前のフォルダまたは検索結果へ移動する

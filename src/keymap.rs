@@ -1813,6 +1813,7 @@ pub enum KeyAction {
     FsClose,
     FsBackToList,
     FsToggleWindowMode,
+    FsDisplayMirrorToggle,
     FsJumpFirst,
     FsJumpLast,
     FsCtrlNavPrev,
@@ -2538,6 +2539,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsClose,
     KeyAction::FsBackToList,
     KeyAction::FsToggleWindowMode,
+    KeyAction::FsDisplayMirrorToggle,
     KeyAction::FsJumpFirst,
     KeyAction::FsJumpLast,
     KeyAction::FsCtrlNavPrev,
@@ -4987,6 +4989,7 @@ impl KeyAction {
             FsClose => "FsClose",
             FsBackToList => "FsBackToList",
             FsToggleWindowMode => "FsToggleWindowMode",
+            FsDisplayMirrorToggle => "FsDisplayMirrorToggle",
             FsJumpFirst => "FsJumpFirst",
             FsJumpLast => "FsJumpLast",
             FsCtrlNavPrev => "FsCtrlNavPrev",
@@ -5875,6 +5878,7 @@ impl KeyAction {
             FsClose => "画像フルスクリーンを閉じる",
             FsBackToList => "フルスクリーンを閉じて一覧へ戻る",
             FsToggleWindowMode => "ウィンドウ表示と全画面表示を切り替える",
+            FsDisplayMirrorToggle => "画像・動画を左右反転して表示する",
             FsJumpFirst => "先頭の項目へ移動する",
             FsJumpLast => "末尾の項目へ移動する",
             FsCtrlNavPrev => "前のフォルダまたは検索結果へ移動する",
@@ -6540,11 +6544,21 @@ impl KeyAction {
             | GridApplyConceal2
             | GridDeleteEraseMask
             | GridDeleteConcealMask => KeyContext::Grid,
-            FsToggleMetadata | FsToggleWindowMode | FsBackToList | FsJumpFirst | FsJumpLast
-            | FsCtrlNavPrev | FsCtrlNavNext | FsListOrderPrev | FsListOrderNext | FsSiblingPrev
-            | FsSiblingNext | FsPanorama | FsPanoramaProjection | FsPageOverviewToggle => {
-                KeyContext::FsCommon
-            }
+            FsToggleMetadata
+            | FsToggleWindowMode
+            | FsDisplayMirrorToggle
+            | FsBackToList
+            | FsJumpFirst
+            | FsJumpLast
+            | FsCtrlNavPrev
+            | FsCtrlNavNext
+            | FsListOrderPrev
+            | FsListOrderNext
+            | FsSiblingPrev
+            | FsSiblingNext
+            | FsPanorama
+            | FsPanoramaProjection
+            | FsPageOverviewToggle => KeyContext::FsCommon,
             FsPageOverviewConfirm
             | FsPageOverviewPagePrev
             | FsPageOverviewPageNext
@@ -7219,6 +7233,7 @@ impl KeyAction {
             | FsClose
             | FsBackToList
             | FsToggleWindowMode
+            | FsDisplayMirrorToggle
             | FsJumpFirst
             | FsJumpLast
             | FsCtrlNavPrev
@@ -7907,6 +7922,7 @@ impl KeyAction {
             FsClose => ChordList::one(Chord::key(Enter)),
             FsBackToList => ChordList::one(Chord::key(Backspace)),
             FsToggleWindowMode => ChordList::one(Chord::key(F11)),
+            FsDisplayMirrorToggle => ChordList::EMPTY,
             FsJumpFirst => ChordList::one(Chord::key(Home)),
             FsJumpLast => ChordList::one(Chord::key(End)),
             FsCtrlNavPrev => ChordList::one(Chord::ctrl(Up)),
@@ -11816,6 +11832,85 @@ fn next_legacy_keymap_backup_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_mirror_1039_action_is_unbound_shared_fullscreen_press() {
+        let action = KeyAction::FsDisplayMirrorToggle;
+        assert_eq!(action.ini_name(), "FsDisplayMirrorToggle");
+        assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+        assert_eq!(action.context(), KeyContext::FsCommon);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert!(ALL_ACTIONS.contains(&action));
+        assert!(action.default_chords().is_empty());
+        assert!(Keymap::empty().effective_chords(action).is_empty());
+        assert!(native_video_shortcut_action(action));
+        assert!(!page_overview_action_allowed(action));
+        let reference = "# FsDisplayMirrorToggle = none ; 画像・動画を左右反転して表示する";
+        assert!(Keymap::default_reference_ini().contains(reference));
+        assert!(include_str!("../docs/keymap.ini.default").contains(reference));
+
+        let keymap = Keymap::from_ini_str("[FsCommon]\nFsDisplayMirrorToggle = F16\n");
+        assert!(keymap.warnings().is_empty(), "{:?}", keymap.warnings());
+        let restored = Keymap::from_settings(&KeymapSettings::from_keymap(&keymap));
+        assert_eq!(
+            restored.effective_chords(action),
+            vec![Chord::key(KeyName::F16)]
+        );
+        for scopes in [FS_IMAGE_ACTIVE_SCOPES, FS_VIDEO_ACTIVE_SCOPES] {
+            assert!(
+                restored
+                    .command_display_rows_for_active_scopes(scopes, false)
+                    .iter()
+                    .any(|row| row.spec.action == action)
+            );
+        }
+        assert!(
+            restored
+                .command_display_rows_for_active_scopes(FS_PAGE_OVERVIEW_ACTIVE_SCOPES, true)
+                .iter()
+                .all(|row| row.spec.action != action)
+        );
+    }
+
+    #[test]
+    fn display_mirror_1039_custom_press_is_consumed_once() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        #[cfg(windows)]
+        let _clear = ClearTestKeyFrame;
+        let action = KeyAction::FsDisplayMirrorToggle;
+        let keymap = Keymap::from_ini_str("[FsCommon]\nFsDisplayMirrorToggle = F16\n");
+        let ctx = egui::Context::default();
+        begin_key_pass(&ctx, egui::Key::F16, egui::Modifiers::NONE);
+        assert!(!Keymap::default().consume_action_no_repeat(&ctx, action));
+        assert!(keymap.consume_action_no_repeat(&ctx, action));
+        assert!(!keymap.consume_action_no_repeat(&ctx, action));
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn display_mirror_1039_native_forwarding_tracks_custom_binding_and_clear() {
+        let _serial = crate::key_input::lock_test_input();
+        let event = |virtual_key| crate::video::native_window::NativeVideoKeyEvent {
+            receipt: crate::mouse_seek_debug::test_receipt(1),
+            virtual_key,
+            scan_code: 0,
+            extended: false,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            repeat: false,
+        };
+        let keymap = Keymap::from_ini_str("[FsCommon]\nFsDisplayMirrorToggle = F16\n");
+        keymap.install_global_native_video_shortcuts();
+        assert!(native_video_fullscreen_shortcut_key(&event(0x7F)));
+        assert!(keymap.matches_vk_action(KeyAction::FsDisplayMirrorToggle, &event(0x7F)));
+        let cleared = Keymap::from_ini_str("[FsCommon]\nFsDisplayMirrorToggle = none\n");
+        cleared.install_global_native_video_shortcuts();
+        assert!(!native_video_fullscreen_shortcut_key(&event(0x7F)));
+        Keymap::empty().install_global_native_video_shortcuts();
+    }
 
     #[test]
     fn page_overview_actions_register_defaults_and_keep_existing_bindings() {

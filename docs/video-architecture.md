@@ -3034,6 +3034,15 @@ transform で anisotropic scale として適用する**。回転・反転も同�
 
 ## 表示行列 (回転・反転) 補正
 
+表示専用の左右反転は、stream orientation → source user rotation → display mirrorの順で合成する。
+段1ではsource user rotationはIDENTITYの器だけとし、動画の利用者回転はまだ配送しない。
+NativeRenderCoreはstreamの生の値と利用者指定を別々に保持し、表示・surface・拡大準備・copyは
+共通のeffective orientationを使う。360度中はstreamだけを使い、反転の要求は保持する。
+visual commandは全contextのlive/parked出力とsource swap中の出力へ配送する。
+LegacySourceではDComp transformを更新し、DisplayResolvedでは準備を失効させ、停止中も現在frameを描き直す。
+初期commandと作り直しにも同じ要求値を渡す。HUD・seek preview・タイル・キャプチャ・Remoteには表示反転を合成しない。
+詳細は[左右反転設計](display-mirror-1039-plan.md) §4.1・§4.3。
+
 MOV / MP4 などは decoded pixel を横向きのまま格納し、stream side data の
 `AV_PKT_DATA_DISPLAYMATRIX` で表示方向を指定することがある。mIV は
 `display_metadata.rs` で 3x3 行列の線形部分を読み、16.16 固定小数の

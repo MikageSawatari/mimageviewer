@@ -13017,6 +13017,38 @@ mod context_menu_layout_settings_tests {
     use super::*;
 
     #[test]
+    fn display_mirror_1039_menu_customization_edits_the_registered_row() {
+        let id = ContextMenuItemId::ToggleDisplayMirror;
+        let parent = ContextMenuParentId::Root;
+        let mut layout = ContextMenuLayoutSettings::default();
+        let original_order = layout.resolved_order(parent);
+        let index = original_order
+            .iter()
+            .position(|candidate| *candidate == id)
+            .unwrap();
+        assert_eq!(original_order[index - 1], ContextMenuItemId::RotateRight);
+        apply_context_menu_layout_edit(&mut layout, ContextMenuLayoutEdit::Move(parent, index, -1));
+        assert_eq!(layout.resolved_order(parent)[index - 1], id);
+        apply_context_menu_layout_edit(&mut layout, ContextMenuLayoutEdit::SetVisible(id, false));
+        assert!(!layout.is_visible(id));
+        apply_context_menu_layout_edit(
+            &mut layout,
+            ContextMenuLayoutEdit::SetSeparatorBefore(id, ContextMenuSeparatorBefore::Present),
+        );
+        let restored: ContextMenuLayoutSettings =
+            serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(restored, layout);
+        assert_eq!(
+            restored.separator_before(id),
+            ContextMenuSeparatorBefore::Present
+        );
+        apply_context_menu_layout_edit(&mut layout, ContextMenuLayoutEdit::ShowAll);
+        assert!(layout.is_visible(id));
+        apply_context_menu_layout_edit(&mut layout, ContextMenuLayoutEdit::Reset);
+        assert_eq!(layout.resolved_order(parent), original_order);
+    }
+
+    #[test]
     fn edits_each_hierarchy_without_flattening_and_reset_restores_defaults() {
         let mut layout = ContextMenuLayoutSettings::default();
         let open_with_before = layout.resolved_order(ContextMenuParentId::OpenWith);

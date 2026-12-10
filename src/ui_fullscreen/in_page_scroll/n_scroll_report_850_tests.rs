@@ -32,6 +32,7 @@ fn zoomed_spread(height_over_width: f32, zoom: f32, gap: f32) -> FullscreenPageL
         .enumerate()
         .map(|(idx, rect)| {
             let input = DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: idx,
                 viewport_rect: viewport(),
                 source_size: rect.size() / zoom,

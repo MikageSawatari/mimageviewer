@@ -412,6 +412,7 @@ pub(crate) fn record_ready_display(app: &App, ctx: &egui::Context) {
         panic!("ready depth")
     };
     let transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         page_idx: app.fullscreen_idx.unwrap(),
         viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.)),
         source_size: egui::vec2(200., 300.),

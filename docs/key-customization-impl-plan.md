@@ -913,6 +913,10 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
 - FsListOrderPrev/Next `Ctrl+Shift+↑/↓` (P): 最後に通常フォルダ / Everything 結果一覧から本を開いたときの一覧順。同じ scope の本だけで使用。準備中は受付拒否、累積なし
 - FsToggleWindowMode `F11` (P)。native 動画経路では App 側 keymap の effective chord を
   presenter へ転送する global snapshot に載せる。
+- FsDisplayMirrorToggle は FsCommon / Press、既定キーなし (§1.1039)。ini 名も同名、説明は
+  「画像・動画を左右反転して表示する」。静止画・native 動画・F12 の閲覧で保存しない全体の表示状態を
+  切り替える。native 動画のキー転送とヘルプに対応し、IME・文字入力・モーダルの既存の抑止を守る。
+  ページ一覧 (L2) の許可リストには含めない。
 - レーティングは専用 `[Rating]` グループの `RatingItem*` / `RatingContainer*` / `RatingBookPreferred*` を共有する。
 - BrowserBack/Forward、マウス戻る/進むは
   `Settings.ring_shortcuts` の固定入力レイヤーで扱う。戻る/進むは環境設定「マウスボタン」で

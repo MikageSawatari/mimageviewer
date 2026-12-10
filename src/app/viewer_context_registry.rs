@@ -7250,6 +7250,7 @@ impl App {
             egui::TextureOptions::LINEAR,
         );
         let snapshot = DetachedImageWindowSnapshot {
+            mirror_x: false,
             id: window_id,
             display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
             title: format!("paused-{window_id}"),

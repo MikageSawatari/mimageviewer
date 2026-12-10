@@ -24,6 +24,8 @@ mod crop_binding_tests;
 #[cfg(all(test, windows))]
 mod crop_order_tests;
 #[cfg(test)]
+mod display_mirror_1039_tests;
+#[cfg(test)]
 mod draw_submit_tests;
 #[cfg(test)]
 mod final_prepare_tests;
@@ -2026,8 +2028,13 @@ impl App {
             .observe_for_frame((ctx.viewport_id(), ctx.cumulative_frame_nr()), facts);
     }
 
+    pub(super) fn page_turn_allowed_with_display_mirror(&self) -> bool {
+        !self.display_mirror_effective_for_view()
+    }
+
     pub(super) fn page_turn_view_eligible(&self, page_idx: usize) -> bool {
         self.settings.page_turn_animation_enabled
+            && self.page_turn_allowed_with_display_mirror()
             && self.reading_flow.is_paged()
             && !self.fs_entry_is_animated(page_idx)
             && !self.fs_exclusive_view_active(page_idx).is_some()
@@ -2347,6 +2354,9 @@ impl App {
         &self,
         idx: usize,
     ) -> Option<crate::gpu_lanczos::FullscreenPaintPayload> {
+        if !self.page_turn_allowed_with_display_mirror() {
+            return None;
+        }
         if self.settings.page_turn_animation_enabled && !self.page_turn_view_eligible(idx) {
             return None;
         }
@@ -2464,6 +2474,9 @@ impl App {
     }
 
     pub(super) fn page_turn_bind_prepared(&self, page: PreparedPagedPage) -> PreparedPagedPage {
+        if !self.page_turn_allowed_with_display_mirror() {
+            return page;
+        }
         let Some(old) = self.page_turn_prepared_held_page(&page) else {
             return page;
         };
@@ -4404,6 +4417,7 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(32.0, 32.0));
         let transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: 0,
                 viewport_rect: rect,
                 source_size: rect.size(),
@@ -4482,6 +4496,7 @@ mod tests {
                 page.painter = ctx.debug_painter().with_clip_rect(frame);
                 page.transform = DisplayedImageTransform::from_resolved_rect(
                     DisplayedImageTransformInput {
+                        mirror_x: false,
                         page_idx: 0,
                         viewport_rect: frame,
                         source_size: egui::vec2(32.0, 32.0),
@@ -4594,6 +4609,7 @@ mod tests {
         let real_rect = actual.pages[0].transform.paint_rect;
         actual.pages[0].transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: 0,
                 viewport_rect: viewport,
                 source_size: real_rect.size(),
@@ -5421,6 +5437,7 @@ mod tests {
             );
             let transform = DisplayedImageTransform::from_resolved_rect(
                 DisplayedImageTransformInput {
+                    mirror_x: false,
                     page_idx: 0,
                     viewport_rect: egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

@@ -842,6 +842,7 @@ mod gpu_tests {
         // demand even while a different (previous) material supplies the pixels.
         let current_geometry = |app: &App, payload: &FullscreenPaintPayload, size| {
             let input = DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: 0,
                 viewport_rect: canvas,
                 source_size: size,
@@ -1063,6 +1064,7 @@ fn plane_pdf_raster_rounding_preserves_placement_before_containment_at_all_dpi_a
     for ppp in [1., 1.25, 2.] {
         for zoom in [1., 1.1] {
             let input = |size: egui::Vec2, mode| DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: 0,
                 viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., 900.)),
                 source_size: size,

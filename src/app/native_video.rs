@@ -5678,6 +5678,7 @@ impl App {
             | Ev::SetDeinterlaceMode { .. }
             | Ev::CloseFullscreen { .. }
             | Ev::ToggleWindowMode
+            | Ev::ToggleDisplayMirror
             | Ev::ToggleDetachedViewerMode
             | Ev::SetVst3VideoCompact { .. }
             | Ev::Vst3ShowSlotGui { .. }
@@ -6758,6 +6759,9 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::ToggleWindowMode => {
                 self.toggle_video_window_mode_for_input(ctx);
+            }
+            crate::video::NativeVideoOutputEvent::ToggleDisplayMirror => {
+                self.toggle_display_mirror(ctx);
             }
             crate::video::NativeVideoOutputEvent::ToggleDetachedViewerMode => {
                 self.toggle_detached_viewer_mode();
@@ -9055,6 +9059,9 @@ impl App {
             pin: self.keymap.first_chord_label(KeyAction::VideoPin),
             perf_overlay: self.keymap.first_chord_label(KeyAction::VideoPerfOverlay),
             window_mode: self.keymap.first_chord_label(KeyAction::FsToggleWindowMode),
+            display_mirror: self
+                .keymap
+                .first_chord_label(KeyAction::FsDisplayMirrorToggle),
             detached_viewer: self
                 .keymap
                 .first_chord_label(KeyAction::ToggleDetachedViewerMode),
@@ -9084,6 +9091,7 @@ impl App {
             | KeyAction::ClearVideoMediaMemory
             | KeyAction::ClearBookResumePositions
             | KeyAction::ToggleDetachedViewerMode
+            | KeyAction::FsDisplayMirrorToggle
             | KeyAction::FsToggleWindowMode
             | KeyAction::FsBackToList
             | KeyAction::FsCtrlNavPrev
@@ -9246,7 +9254,12 @@ impl App {
             info.height,
             info.sar_num,
             info.sar_den,
-            info.orientation,
+            crate::video::display_metadata::effective_display_orientation(
+                info.orientation,
+                crate::video::display_metadata::VideoOrientation::IDENTITY,
+                self.display_mirror.0,
+                self.is_panorama_mode_active(fs_idx),
+            ),
         ))
     }
 
@@ -9605,6 +9618,9 @@ impl App {
     pub(super) fn sync_native_video_metadata(&mut self, fs_idx: usize) {
         self.sync_native_video_panorama_state(fs_idx);
         self.sync_native_video_zoom_state(fs_idx);
+        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            player.set_native_video_display_mirror(self.display_mirror.0);
+        }
         let Some(path) = self.fs_cache.get(&fs_idx).and_then(|entry| match entry {
             FsCacheEntry::Video { player, .. } => Some(player.path().clone()),
             _ => None,
@@ -9691,6 +9707,7 @@ impl App {
                 d3d11va_supported: info.d3d11va_supported,
                 deinterlace_mode: player.deinterlace_mode(),
                 deinterlace_manual: player.deinterlace_manual(),
+                display_mirror_on: self.display_mirror.0,
                 detached_viewer_on: self.detached_toggle_row_state().on,
                 last_present_path,
                 deinterlace_status,
@@ -9731,6 +9748,7 @@ impl App {
                 d3d11va_supported: false,
                 deinterlace_mode: player.deinterlace_mode(),
                 deinterlace_manual: player.deinterlace_manual(),
+                display_mirror_on: self.display_mirror.0,
                 detached_viewer_on: self.detached_toggle_row_state().on,
                 last_present_path: crate::video::decoder::PresentPathSnapshot::Pending,
                 deinterlace_status: crate::video::decoder::DeinterlaceStatusSnapshot::Pending,
@@ -13096,6 +13114,7 @@ impl App {
             KeyAction::ClearVideoMediaMemory,
             KeyAction::ClearBookResumePositions,
             KeyAction::ToggleDetachedViewerMode,
+            KeyAction::FsDisplayMirrorToggle,
             KeyAction::FsToggleWindowMode,
             KeyAction::FsPanoramaProjection,
             KeyAction::FsPanorama,
@@ -13453,6 +13472,11 @@ impl App {
                 );
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(action)
+            }
+            _ if !key.repeat && resolved_action == Some(KeyAction::FsDisplayMirrorToggle) => {
+                self.toggle_display_mirror(ctx);
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::FsDisplayMirrorToggle)
             }
             // F12: detached viewer mode toggle. Keep this as a keymap action
             // so a future remap works when the native video HWND has focus.
@@ -18431,6 +18455,41 @@ mod configurable_video_seek_dispatch_tests {
             .expect("native navigation worker");
         assert_eq!(result.target.unwrap().logical_source(), next);
         assert!(result.hit_image_folder);
+    }
+
+    #[test]
+    fn display_mirror_1039_native_handler_and_help_use_custom_shared_action() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsCommon]\nFsDisplayMirrorToggle = F16\n");
+        let key = native_key(0x7f, false, false);
+        assert_eq!(
+            app.resolve_native_video_key_action(idx, &key, false, false),
+            Some(KeyAction::FsDisplayMirrorToggle)
+        );
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, idx, key),
+            NativeVideoKeyOutcome::Action(KeyAction::FsDisplayMirrorToggle)
+        );
+        assert!(app.display_mirror.is_enabled());
+        let repeat = crate::video::native_window::NativeVideoKeyEvent {
+            repeat: true,
+            ..key
+        };
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, idx, repeat),
+            NativeVideoKeyOutcome::NoMatch
+        );
+        assert!(app.display_mirror.is_enabled());
+        let rows = app
+            .keymap
+            .command_display_rows_for_active_scopes(crate::keymap::FS_VIDEO_ACTIVE_SCOPES, false);
+        let row = rows
+            .iter()
+            .find(|row| row.spec.action == KeyAction::FsDisplayMirrorToggle)
+            .unwrap();
+        assert!(App::native_video_help_includes_row(row));
     }
 
     #[test]

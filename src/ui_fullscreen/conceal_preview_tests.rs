@@ -125,6 +125,7 @@ fn frame_with_extra_events(
             pipeline_active = app.conceal_preview_active;
             let transform = DisplayedImageTransform::from_resolved_rect(
                 DisplayedImageTransformInput {
+                    mirror_x: false,
                     page_idx: 0,
                     viewport_rect: full_rect,
                     source_size: egui::vec2(200.0, 200.0),

@@ -198,6 +198,7 @@ fn unowned_mask_after_spread_switch(tool: LocalAdjustMaskTool) -> UnownedMaskFix
     let full_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
     let transform = crate::displayed_image_transform::DisplayedImageTransform::resolve(
         crate::displayed_image_transform::DisplayedImageTransformInput {
+            mirror_x: false,
             pixel_fit: crate::displayed_image_transform::RectPixelFit::Texels,
             page_idx: 0,
             viewport_rect: egui::Rect::from_min_size(

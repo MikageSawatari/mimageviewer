@@ -11,6 +11,7 @@ struct FakePresenter {
     fail_present: bool,
     fail_display_color: bool,
     anime4k_updates: usize,
+    display_mirror: bool,
     canvas: [u8; 3],
     pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
     geometry: Option<(u32, u32, display_metadata::VideoOrientation)>,
@@ -119,6 +120,22 @@ impl NativeFrameRefreshPresenter for FakePresenter {
         _state: Option<zoom_view::VideoZoomState>,
     ) -> Result<(), String> {
         Ok(())
+    }
+    fn set_video_display_mirror(&mut self, mirror_x: bool) -> Result<bool, String> {
+        let before = display_metadata::effective_display_orientation(
+            display_metadata::VideoOrientation::IDENTITY,
+            display_metadata::VideoOrientation::IDENTITY,
+            self.display_mirror,
+            self.pose.is_some(),
+        );
+        self.display_mirror = mirror_x;
+        let after = display_metadata::effective_display_orientation(
+            display_metadata::VideoOrientation::IDENTITY,
+            display_metadata::VideoOrientation::IDENTITY,
+            self.display_mirror,
+            self.pose.is_some(),
+        );
+        Ok(before != after)
     }
     fn set_video_canvas_color(&mut self, color: [u8; 3]) -> Result<bool, String> {
         let changed = self.canvas != color;
@@ -243,6 +260,7 @@ struct Harness {
     grade: crate::creative_lut::VideoGradeSnapshot,
     pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
     zoom: Option<zoom_view::VideoZoomState>,
+    display_mirror: bool,
     canvas: [u8; 3],
     display_color: Option<NativeDisplayColorSnapshot>,
     scale_due: bool,
@@ -293,6 +311,7 @@ impl Harness {
             grade: Default::default(),
             pose: None,
             zoom: None,
+            display_mirror: false,
             canvas: [0; 3],
             display_color: None,
             scale_due: false,
@@ -326,6 +345,7 @@ impl Harness {
             &mut self.grade,
             &mut self.pose,
             &mut self.zoom,
+            &mut self.display_mirror,
             &mut self.canvas,
             &mut self.scale_due,
         );
@@ -681,7 +701,8 @@ fn native_frame_refresh_retirement_stays_bounded_without_completed_fence() {
 }
 
 #[test]
-fn native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_submit() {
+fn display_mirror_1039_native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_submit()
+ {
     let mut h = Harness::new();
     h.output = NativeFrameOutputContext::new();
     h.source.queue.push_back(frame(6.0));
@@ -697,6 +718,8 @@ fn native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_s
         panorama_pose: pose,
     })
     .unwrap();
+    tx.send(NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x: true })
+        .unwrap();
     tx.send(NativeVideoOutputCommand::SetVideoGeometry {
         num: 4,
         den: 3,
@@ -748,6 +771,7 @@ fn native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_s
                     grade: &mut h.grade,
                     pose: &mut h.pose,
                     zoom: &mut h.zoom,
+                    display_mirror: &mut h.display_mirror,
                     canvas: &mut h.canvas,
                     display_color: &mut h.display_color,
                     geometry: &mut cur_geometry,
@@ -762,6 +786,8 @@ fn native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_s
                 &h.event_tx,
             )?;
             assert_eq!(h.presenter.pose, pose);
+            assert!(h.presenter.display_mirror);
+            assert!(h.display_mirror);
             assert_eq!(h.presenter.geometry, geometry);
             assert_eq!(h.presenter.canvas, [4, 5, 6]);
             assert_eq!(h.pose, pose);
@@ -845,6 +871,7 @@ fn native_initial_prime_ordered_barrier_preserves_deferred_order_across_attempts
                     grade: &mut h.grade,
                     pose: &mut h.pose,
                     zoom: &mut h.zoom,
+                    display_mirror: &mut h.display_mirror,
                     canvas: &mut h.canvas,
                     display_color: &mut h.display_color,
                     geometry: &mut geometry,
@@ -971,6 +998,7 @@ fn check_initial_prime_scale_notification_boundary(exit: InitialScaleStartupExit
                     grade: &mut h.grade,
                     pose: &mut h.pose,
                     zoom: &mut h.zoom,
+                    display_mirror: &mut h.display_mirror,
                     canvas: &mut h.canvas,
                     display_color: &mut h.display_color,
                     geometry: &mut geometry,
@@ -1069,6 +1097,7 @@ fn check_initial_prime_scale_notification_boundary(exit: InitialScaleStartupExit
                 grade: &mut h.grade,
                 pose: &mut h.pose,
                 zoom: &mut h.zoom,
+                display_mirror: &mut h.display_mirror,
                 canvas: &mut h.canvas,
                 display_color: &mut h.display_color,
                 geometry: &mut geometry,
@@ -1149,4 +1178,103 @@ fn native_initial_prime_scale_cancel_sends_no_output_events() {
 #[test]
 fn native_initial_prime_scale_superseded_receipt_sends_no_output_events() {
     check_initial_prime_scale_notification_boundary(InitialScaleStartupExit::Superseded);
+}
+
+#[test]
+fn display_mirror_1039_refreshes_paused_and_playing_frames_without_resetting_zoom() {
+    for playing in [false, true] {
+        let mut h = Harness::new();
+        h.source.clock.set_playing(playing);
+        let zoom = Some(zoom_view::VideoZoomState::default());
+        h.visual(NativeVideoOutputCommand::SetVideoZoomState { state: zoom });
+        let before = h.presenter.presents.len();
+        h.visual(NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x: true });
+        assert!(h.display_mirror);
+        assert!(h.presenter.display_mirror);
+        assert_eq!(h.zoom, zoom);
+        assert_eq!(h.presenter.presents.len(), before + 1);
+        h.assert_visible_fence(11);
+        h.visual(NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x: true });
+        assert_eq!(h.presenter.presents.len(), before + 1);
+        h.visual(NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x: false });
+        h.assert_visible_fence(12);
+        assert!(!h.presenter.display_mirror);
+    }
+}
+
+#[test]
+fn display_mirror_1039_invalidates_preparation_and_applies_desired_scale_once() {
+    let mut h = Harness::new();
+    h.request_scale();
+    assert!(
+        begin_desired_video_scale_prepare(
+            &mut h.presenter,
+            &mut h.source.video_scale_state,
+            &frame(5.0),
+            11,
+        )
+        .unwrap()
+        .is_some()
+    );
+    assert!(h.presenter.prepared.is_some());
+    h.visual(NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x: true });
+    assert!(h.presenter.prepared.is_none());
+    assert!(h.scale_due);
+    assert!(h.presenter.presents.is_empty());
+    h.apply_scale(false);
+    h.assert_visible_fence(10);
+    assert_eq!(h.presenter.presents.len(), 1);
+    assert!(h.presenter.display_mirror);
+}
+
+#[test]
+fn display_mirror_1039_hidden_and_panorama_requests_are_retained_without_rendering() {
+    let mut h = Harness::new();
+    h.visibility(false);
+    h.visual(NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x: true });
+    assert!(h.presenter.presents.is_empty());
+    assert!(h.presenter.display_mirror);
+    h.visibility(true);
+    h.assert_visible_fence(10);
+    let pose = Some((
+        crate::panorama::PanoPose::new(0.25, 0.0, 1.0, Default::default()),
+        crate::panorama::PanoUvTransform::IDENTITY,
+    ));
+    h.visual(NativeVideoOutputCommand::SetPanoramaPose {
+        panorama_pose: pose,
+    });
+    let before = h.presenter.presents.len();
+    h.visual(NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x: false });
+    h.visual(NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x: true });
+    assert_eq!(h.presenter.presents.len(), before);
+    assert!(h.presenter.display_mirror);
+    h.visual(NativeVideoOutputCommand::SetPanoramaPose {
+        panorama_pose: None,
+    });
+    assert!(h.presenter.display_mirror);
+    assert_eq!(h.presenter.presents.len(), before + 1);
+}
+
+#[test]
+fn display_mirror_1039_latest_slot_and_initial_visual_routing() {
+    let (tx, rx) = native_command_bus(16, Arc::new(AtomicBool::new(false)));
+    for mirror_x in [true, false, true] {
+        let command = NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x };
+        assert!(native_initial_frame_visual_command(&command));
+        assert_eq!(native_command_latest_slot(&command), Some(36));
+        tx.send(command).unwrap();
+    }
+    let mut pending = std::collections::VecDeque::new();
+    let commands = take_native_initial_visual_commands(&rx, &mut pending);
+    assert!(matches!(
+        &commands[..],
+        [NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x: true }]
+    ));
+    assert!(pending.is_empty());
+    let mut h = Harness::new();
+    for command in commands {
+        h.visual(command);
+    }
+    assert!(h.presenter.display_mirror);
+    h.assert_visible_fence(10);
 }

@@ -28,6 +28,19 @@ impl VideoOrientation {
         reflected: false,
     };
 
+    pub const MIRROR_HORIZONTAL: Self = Self::new(180, true);
+    pub const ROTATE_CLOCKWISE_90: Self = Self::new(90, false);
+
+    /// Apply `self`, then `next`, in screen-space row-vector order.
+    pub const fn then(self, next: Self) -> Self {
+        let angle = if next.reflected {
+            (next.rotation_degrees + 360 - self.rotation_degrees) % 360
+        } else {
+            (self.rotation_degrees + next.rotation_degrees) % 360
+        };
+        Self::new(angle, self.reflected != next.reflected)
+    }
+
     pub const fn new(rotation_degrees: u16, reflected: bool) -> Self {
         Self {
             rotation_degrees: match rotation_degrees % 360 {
@@ -68,6 +81,25 @@ impl VideoOrientation {
     pub const fn swaps_axes(self) -> bool {
         let (m11, _, m21, _) = self.matrix_2x2();
         m11 == 0 && m21 != 0
+    }
+}
+
+/// Playback and its UI geometry share this composition boundary. Spherical
+/// projection keeps the stream's orientation and retains user requests for exit.
+pub fn effective_display_orientation(
+    stream: VideoOrientation,
+    user_rotation: VideoOrientation,
+    mirror_x: bool,
+    panorama_active: bool,
+) -> VideoOrientation {
+    if panorama_active {
+        stream
+    } else {
+        stream.then(user_rotation).then(if mirror_x {
+            VideoOrientation::MIRROR_HORIZONTAL
+        } else {
+            VideoOrientation::IDENTITY
+        })
     }
 }
 
@@ -278,6 +310,71 @@ mod tests {
 
     fn matrix(m11: i32, m12: i32, m21: i32, m22: i32) -> [i32; 9] {
         [m11, m12, 0, m21, m22, 0, 0, 0, FP_W]
+    }
+
+    #[test]
+    fn display_mirror_1039_orientation_composition_table_and_matrices() {
+        let orientations = [
+            VideoOrientation::new(0, false),
+            VideoOrientation::new(90, false),
+            VideoOrientation::new(180, false),
+            VideoOrientation::new(270, false),
+            VideoOrientation::new(0, true),
+            VideoOrientation::new(90, true),
+            VideoOrientation::new(180, true),
+            VideoOrientation::new(270, true),
+        ];
+        let expected = [
+            [0, 1, 2, 3, 4, 5, 6, 7],
+            [1, 2, 3, 0, 7, 4, 5, 6],
+            [2, 3, 0, 1, 6, 7, 4, 5],
+            [3, 0, 1, 2, 5, 6, 7, 4],
+            [4, 5, 6, 7, 0, 1, 2, 3],
+            [5, 6, 7, 4, 3, 0, 1, 2],
+            [6, 7, 4, 5, 2, 3, 0, 1],
+            [7, 4, 5, 6, 1, 2, 3, 0],
+        ];
+        for (row, first) in orientations.iter().copied().enumerate() {
+            for (column, second) in orientations.iter().copied().enumerate() {
+                assert_eq!(first.then(second), orientations[expected[row][column]]);
+                let (a, b, c, d) = first.matrix_2x2();
+                let (e, f, g, h) = second.matrix_2x2();
+                assert_eq!(
+                    first.then(second).matrix_2x2(),
+                    (a * e + b * g, a * f + b * h, c * e + d * g, c * f + d * h)
+                );
+            }
+        }
+        assert_eq!(
+            VideoOrientation::MIRROR_HORIZONTAL.matrix_2x2(),
+            (-1, 0, 0, 1)
+        );
+        assert_eq!(
+            VideoOrientation::ROTATE_CLOCKWISE_90.matrix_2x2(),
+            (0, 1, -1, 0)
+        );
+    }
+
+    #[test]
+    fn display_mirror_1039_effective_orientation_retains_stream_and_excludes_panorama() {
+        let stream = VideoOrientation::new(90, true);
+        let user = VideoOrientation::ROTATE_CLOCKWISE_90;
+        assert_eq!(
+            effective_display_orientation(stream, user, true, false),
+            VideoOrientation::new(0, false)
+        );
+        assert_eq!(
+            effective_display_orientation(stream, user, true, true),
+            stream
+        );
+        assert_eq!(
+            effective_display_orientation(stream, user, false, true),
+            stream
+        );
+        assert_eq!(
+            effective_display_orientation(stream, user, true, false),
+            VideoOrientation::new(0, false)
+        );
     }
 
     #[test]

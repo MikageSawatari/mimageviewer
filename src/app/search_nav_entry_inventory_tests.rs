@@ -469,6 +469,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | FsCompareDiff
         | FsRotateCw
         | FsRotateCcw
+        | FsDisplayMirrorToggle
         | FsImageAnalysis
         | FsZoomMode
         | FsScrubZoomHold

@@ -253,7 +253,7 @@ presenter が表示に合成している ([video-architecture.md](video-architec
 
 | 場所 | 項目 | 実装 |
 | --- | --- | --- |
-| 静止画の全画面の「…」(その他の機能) パネル | 「左右反転」(ON のときチェック) | `FullscreenOverflowItemId` に `DisplayMirror` を 1 つ足す (保存されない enum。`fixed_order` の末尾の「別ウィンドウ表示」の前など、表示系の近く) |
+| 静止画の全画面の「…」(その他の機能) パネル | 「左右反転」(右端に ON / OFF。隣のピクセルグリッド等の行と同じ表示。実装で ✓ 案から揃えた) | `FullscreenOverflowItemId` に `DisplayMirror` を 1 つ足す (保存されない enum。`fixed_order` の末尾の「別ウィンドウ表示」の前など、表示系の近く) |
 | 動画の HUD の「…」(その他の機能) ポップアップ | 「左右反転」(ON のときチェック) | 既存の別ウィンドウ表示の行と同じ形の行を 1 つ足し、`NativeOverlayCommand::ToggleDisplayMirror` を App へ送る |
 | 全画面の右クリックメニュー (画像・動画とも) | 「左右反転して表示」(ON のときチェック) | `MenuCommand` に 1 項目足す。キー表記は割り当てがあるときだけ付く既存の `with_key` |
 
@@ -353,4 +353,332 @@ R / Shift+R が FsVideo のほかの action・全画面のほかの文脈と衝�
 
 ## 10. 実装記録
 
-(実装後に追記する)
+### 10.1 段1の変更 (2026-12-10)
+
+反転の段1を実装。コレクション直下画像をF12独立窓へ新規入場する経路の初回通知は出ない
+(下記10.4、既知の制限として設計担当が判断)。動画の回転 (§4.2・§4.4、VideoRotate*) は未実装で、
+presenterの `source_user_rotation` はIDENTITY固定の器だけを置いた。
+`App::display_mirror` は起動時OFF・非永続の唯一の操作状態。
+`display_mirror_effective_for_view` は現在投影中のcontextのexclusive表示と、
+foregroundが所有する編集・比較の事実から実効値を返す。
+別contextを一時mountしてもforegroundの編集・比較をその窓の事実として扱わない。
+動画へは要求値を送り、360の除外はpresenterの共通合成関数で行う。
+
+- 画像: 必須 `mirror_x`、`DisplayMirrorAxis`、正逆写像・頂点・部分coverage・可視ROI、
+  `with_display_mirror` 再束縛、ルーペ、紙めくりの適格/保持/bind/同一性。
+- 動画: `VideoOrientation::then` と定数、raw streamと表示指定の分離、visual commandのlatest slot・
+  初期適用・router・paused更新・再作成再送、全contextのlive/parkedとsource-swap pendingへの配送。
+- 操作: FsCommon/Press/既定なしの `FsDisplayMirrorToggle`、native転送・ヘルプ、
+  画像/動画の「…」と全画面右クリック。画像の「…」は項目12行＋構成編集1行の13行。
+- 表示: メインの閲覧中だけタイトル末尾へ「(左右反転)」。F12タイトルは変更せず、
+  切替と一覧からの入場に既存通知を使用。全viewportに再描画を要求する。
+  入場通知は `fullscreen_idx` が空かつ既存の `fs_open_intent_from_grid` がある確定境界で判定し、
+  VST初期化待ちの早期returnより前で出す。内部のフォルダ/本のclose→reopenは通知しない。
+
+### 10.2 画像の生成・再利用台帳
+
+実装開始時に `rg` で入力struct・transform/geometry・頂点生成・自由描画APIの呼出しを列挙した。
+各生成元で必須値を明示し、struct updateによる再利用では値の継承/上書きを確認した。
+
+| 分類 | 生成・利用箇所 | 段1の値・扱い |
+| --- | --- | --- |
+| frame入力 | `draw_fs_image` / selected-source、通常単ページ、Zの入力、連結読み | projected contextの実効値 |
+| frame入力 | `fs_spread_page_transform_input`、`resolve_spread_page_transforms`、白紙companion配置 | 各ページの実効値を継承。ページの並びと配置は不変 |
+| frame入力 | navigatorの縮小図・入力写像、capture regionの選択 | 本体の値/写像を継承。出力画素には含めない |
+| frame入力 | `canonical_demand.rs` の単ページ/見開きROI | 実描画と同じhelper/幾何。反転中の紙めくり需要はIneligible |
+| frame入力 | `app.rs` のsnapshot生成とROI transform | mount済み所有contextの実効値を記録 |
+| 再利用 | `FsCapturedWhitePageGeometry::reprojected_real_transform`、holdover/captured layout | 保持した配置のまま現在の実効値へ再束縛 |
+| 再利用 | resolved transformを使う再描画、PlaneViewの `accepted.input` | 通常描画は再束縛、PlaneView入力はfalse |
+| 凍結 | `DetachedImageWindowSnapshot` / FrozenPage / Deferred view | 捕捉値を保持し、非アクティブの直接描画へ渡す。再束縛しない |
+| 自由API | `ImagePaintQuad::from_rect`、`source_region_texture_quad`、自由 `paint_source_coverage_texture`、gpu_lanczosの両 `paint_source_region` | 必須の `Option<DisplayMirrorAxis>`。その描画のpaint中心から導く |
+| 除外 | 比較2経路、360、PlaneView/Depth shader、類似preview、編集canvas | false / 自由APIはNone |
+| 除外 | depth export、export input、SNS分割出力、clipboard/capture出力、各既存試験の基準入力 | false。元の出力契約を保つ |
+
+`translated_by` で移した後も軸はその時点のpaint rectから導く。
+部分coverageはUVを入れ替えず位置だけを鏡映する。ルーペは全体の中心で画像と背景を同時に鏡映する。
+紙めくりはTurning/Offered/設定OFFのCompletingで反転ON時に保持を採らず、
+ONの通常描画がcompletionに記録された後OFFへ戻っても `same_page_turn_view` の不一致で排除する。
+
+### 10.3 presenterの向きの読み取り台帳
+
+| 旧 `self.orientation` の用途 | 現在の境界 |
+| --- | --- |
+| `set_video_geometry` / frame geometry受理 | raw `stream_orientation` だけを保存。transformは実効値 |
+| `present` / surface寸法判定 / fallback key | `effective_orientation(frame.orientation)` |
+| `prepare_display_resources` / scale preparation plan・signature | 実効値 |
+| `present_reusing_surface` のgeometry比較 | 現在指定を合成した実効値同士。保存はraw |
+| surface swap / DComp transform | transformへ実効値、保存へraw |
+| `copy_frame_into_backbuffer` / zoom source rect | 実効値 |
+| `update_video_visual_transform` | 実効値。利用者指定だけの変更もLegacySourceでは明示commit |
+| 360へ出入り | 同じhelperで利用者指定の合成を除外/復帰 |
+| presenter再作成 | geometryはrawで復元し、保持していたdisplay mirror要求を再送 |
+| geometryの診断ログ | raw stream値を記録 (合成済み値を再保存しない) |
+| UI側拡大幾何・ページ寸法 | 共通 `effective_display_orientation` を使用 |
+
+`self.orientation` の読み取り/書き込みは残していない。
+raw streamの書き込みは `set_video_geometry`、surface再利用時、surface swap時の3境界。
+表示指定はsourceに依存せず、初期configとlatest slot 36 (全37 slot) を通る。
+
+### 10.4 設計との差・実装時の判断
+
+- **既知の制限 (設計担当の判断、2026-12-10)**: `start_active_detached_collection_root_image` はfresh/resume共用で、
+  既存 `fs_open_intent_from_grid` をfalseにして `open_fullscreen` へ入る。そのためコレクション直下の画像をF12の新しい窓で
+  開いたときは、一覧からの入場の一時通知が出ない。通知を出すには通知の判定から `DetachedWindowState::Opening` / `Resuming`
+  を読む新しい依存が要り、detached の凍結ルール (§6 で合意した範囲) を超える。通知は反転中であることを知らせる補助で、
+  切り替えの通知・反転した絵そのものは出るため、この経路の入場通知は出さないことにした (detached リワークで入場の
+  型付き事実ができたら、そこから出す)。
+- 編集開始の通知は追加しなかった。6ツールの `enter_*` が別々にあり、共通のnavigation admissionは
+  初期受付と非同期完了の再検査にも使うため、「入場が成功した1回」の共通境界ではない。
+  §2.1の条件に従い、マニュアルへ一時的な除外を記した。
+- 凍結ページの `paint_rect_norm` は元々full image rectを持ち、`uv_rect` はfull固定だった。
+  trim時の鏡映軸をfull中心にしないため、既存 `uv_rect` に捕捉したtransformのtrim/split範囲を記録する。
+  新しい軸/状態の保存先は足さず、直接描画でpaint rectを復元する。既存trim見開き試験のfull UV期待を
+  左 `(0,0.1)–(0.8,0.9)`・右 `(0.2,0)–(1,0.8)` の具体的な範囲へ更新し、矩形/clipの検査は維持した。
+- ページ寸法cacheは通常flat表示の基準寸法なので、その合成関数のpanorama引数はfalse。
+  反転自体で寸法は変わらない。動画の実表示と拡大入力はそのcontextの360事実を使う。
+- 「…」のチェックは既存status/metadataを使い、右クリックは共通MenuNodeの既存チェック文字形式。
+  右クリック項目は永続catalogの `ContextMenuItemId::ToggleDisplayMirror` に登録し、回転の直後を既定位置とする。
+
+### 10.5 追加・拡張した試験
+
+すべての共通filterは `display_mirror_1039`。以下は試験定義であり、実行結果ではない。
+既存画像「…」と `native_video_more_popup` のfixtureは反転項目/ONチェックを含むよう更新し、PNGは生成していない。
+
+- `src/app/native_video.rs`: `display_mirror_1039_native_handler_and_help_use_custom_shared_action`
+- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_actual_open_notifies_grid_entry_but_not_continuation`
+- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_depth_and_plane_exclusions_restore_requested_value`
+- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_exclusive_and_edit_facts_are_explicit`
+- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_foreground_edit_and_comparison_do_not_exclude_sibling`
+- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_frozen_snapshot_keeps_capture_orientation`
+- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_global_request_reaches_each_context_output`
+- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_panorama_and_sns_exclusions_restore_requested_value`
+- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_runtime_state_exclusions_and_settings`
+- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_title_and_entry_feedback`
+- `src/app/tests/display_mirror_1039.rs`: `display_mirror_1039_video_startup_wait_still_notifies_accepted_grid_entry`
+- `src/context_menu_model.rs`: `display_mirror_1039_menu_check_and_shortcut_follow_requested_state`
+- `src/context_menu_model.rs`: `display_mirror_1039_menu_is_fullscreen_image_and_video_only`
+- `src/displayed_image_transform.rs`: `display_mirror_1039_expected_coordinates_all_rotations_and_free_rotation`
+- `src/displayed_image_transform.rs`: `display_mirror_1039_partial_coverage_and_clipped_roi_have_expected_positions`
+- `src/displayed_image_transform.rs`: `display_mirror_1039_trim_split_and_translated_spread_use_current_paint_center`
+- `src/gpu_lanczos.rs`: `display_mirror_1039_canonical_spread_roi_and_prepare_key_match_paint`
+- `src/keymap.rs`: `display_mirror_1039_action_is_unbound_shared_fullscreen_press`
+- `src/keymap.rs`: `display_mirror_1039_custom_press_is_consumed_once`
+- `src/keymap.rs`: `display_mirror_1039_native_forwarding_tracks_custom_binding_and_clear`
+- `src/ui_dialogs/context_menu.rs`: `display_mirror_1039_context_menu_dispatch_rejects_grid_and_audio`
+- `src/ui_dialogs/context_menu.rs`: `display_mirror_1039_context_menu_dispatch_toggles_both_viewer_kinds`
+- `src/ui_dialogs/context_menu.rs`: `display_mirror_1039_context_menu_reads_app_check_and_effective_shortcut`
+- `src/ui_fullscreen.rs`: `display_mirror_1039_frozen_page_uses_baked_trim_axis_after_global_toggle`
+- `src/ui_fullscreen.rs`: `display_mirror_1039_fullscreen_handler_consumes_custom_press_once`
+- `src/ui_fullscreen.rs`: `display_mirror_1039_holdover_and_captured_white_rebind_on_first_draw`
+- `src/ui_fullscreen.rs`: `display_mirror_1039_loupe_pixels_background_and_partial_material`
+- `src/ui_fullscreen.rs`: `display_mirror_1039_overflow_row_order_check_and_toggle`
+- `src/ui_fullscreen/canonical_demand/tests.rs`: `display_mirror_1039_canonical_demand_is_ineligible_while_mirroring`
+- `src/ui_fullscreen/page_turn/display_mirror_1039_tests.rs`: `display_mirror_1039_offered_turning_and_disabled_completing_use_existing_cancellation`
+- `src/video/display_metadata.rs`: `display_mirror_1039_effective_orientation_retains_stream_and_excludes_panorama`
+- `src/video/display_metadata.rs`: `display_mirror_1039_orientation_composition_table_and_matrices`
+- `src/video/frame_refresh_tests.rs`: `display_mirror_1039_hidden_and_panorama_requests_are_retained_without_rendering`
+- `src/video/frame_refresh_tests.rs`: `display_mirror_1039_invalidates_preparation_and_applies_desired_scale_once`
+- `src/video/frame_refresh_tests.rs`: `display_mirror_1039_latest_slot_and_initial_visual_routing`
+- `src/video/frame_refresh_tests.rs`: `display_mirror_1039_native_initial_prime_applies_accepted_pose_geometry_and_visual_state_before_submit`
+- `src/video/frame_refresh_tests.rs`: `display_mirror_1039_refreshes_paused_and_playing_frames_without_resetting_zoom`
+- `src/video/mod.rs`: `display_mirror_1039_native_overlay_command_preserves_source_epoch`
+- `src/video/native_presenter/render_core.rs`: `display_mirror_1039_legacy_commit_and_resolved_surface_use_one_orientation`
+- `src/video/native_presenter/render_core.rs`: `display_mirror_1039_native_more_popup_row_emits_command_closes_and_fits_small_viewport`
+
+### 10.6 この実装セッションの確認と未実施検証
+
+実行した静的確認:
+
+- 変更Rustファイルへの直接 `rustfmt --edition 2024` と同じファイル集合の `--check`。
+- `git diff --check`。
+- `python scripts/check_ui_glyphs.py` (危険なUIグリフ0)。
+- `python scripts/check_site_cards.py` (60カード、上限超過0)。
+- 必須入力/DTO/config/metadataの168 literalでfield欠落0、自由描画APIの19呼出しで引数数不一致0。
+  `render_core.rs` の `self.orientation` 参照0、36個の割当済みcommand slotに重複なし (総枠37、追加slot36)。
+- 変更Rust68ファイルの直接rustfmtチェック成功。PNG変更0。追加・拡張試験の定義は40件。
+
+実装の独立レビュー (設計担当が依頼する Sol xhigh) はこの時点では未実施。
+
+未実施:
+
+- cargo build/check/test/nextest/clippy全種 (指示により実行せず)。追加試験の成功は未確認。
+- 関連filter、keymap/context menu/変更module、ui_snapshot通常比較とPNG更新・目視、lib全件。
+- `build-dev.ps1 -PreserveRuntime` による検証用binary、実機確認、製品起動、コミット。
+
+設計担当への引き継ぎ: 共有runnerで関連試験とlib全件・snapshot更新/目視・検証buildを行う。
+上記の既知の制限、凍結DTOの期待更新、編集通知を出さない判断を確認する。段2の動画回転はこの差分に含めない。
+紙めくりの新機能範囲の制限は§2.1記載の利用者確認待ちを維持する。
+
+### 10.7 変更ファイル一覧
+
+
+- `docs/README.md`
+- `docs/detached-rework-plan.md`
+- `docs/display-mirror-1039-plan.md`
+- `docs/display-pipeline.md`
+- `docs/key-customization-impl-plan.md`
+- `docs/keymap-spec.md`
+- `docs/keymap.ini.default`
+- `docs/video-architecture.md`
+- `htdocs/mimageviewer/index.html`
+- `htdocs/mimageviewer/manual/fullscreen.html`
+- `htdocs/mimageviewer/manual/video.html`
+- `src/app.rs`
+- `src/app/depth_export.rs`
+- `src/app/depth_view_tests.rs`
+- `src/app/display_mirror.rs`
+- `src/app/mask_detect/input_tests.rs`
+- `src/app/native_video.rs`
+- `src/app/page_edit_item_adoption/tests.rs`
+- `src/app/page_edit_release_tests.rs`
+- `src/app/raw_page_store.rs`
+- `src/app/search_nav_entry_inventory_tests.rs`
+- `src/app/shortcut_adjust/tests.rs`
+- `src/app/tests.rs`
+- `src/app/tests/display_mirror_1039.rs`
+- `src/app/update_phases.rs`
+- `src/app/viewer_context_registry.rs`
+- `src/context_menu_model.rs`
+- `src/depth_parallax_wgpu.rs`
+- `src/display_mirror.rs`
+- `src/displayed_image_transform.rs`
+- `src/edited_clipboard_copy_tests.rs`
+- `src/gpu_lanczos.rs`
+- `src/keymap.rs`
+- `src/lib.rs`
+- `src/page_turn_animation/snapshot_tests.rs`
+- `src/plane_view.rs`
+- `src/plane_view/precision_tests.rs`
+- `src/plane_view/revision_tests.rs`
+- `src/plane_view/spread_tests.rs`
+- `src/plane_view_wgpu/gpu_tests.rs`
+- `src/ref_board/placement_pixels_tests.rs`
+- `src/settings.rs`
+- `src/ui_adjustment_panel.rs`
+- `src/ui_adjustment_panel/click_timing_1679_tests.rs`
+- `src/ui_adjustment_panel/shape_undo_investigation_tests.rs`
+- `src/ui_crop.rs`
+- `src/ui_dialogs/context_menu.rs`
+- `src/ui_dialogs/preferences/pages.rs`
+- `src/ui_dialogs/ref_board_tests.rs`
+- `src/ui_erase.rs`
+- `src/ui_fullscreen.rs`
+- `src/ui_fullscreen/canonical_demand.rs`
+- `src/ui_fullscreen/canonical_demand/tests.rs`
+- `src/ui_fullscreen/conceal_preview_tests.rs`
+- `src/ui_fullscreen/coverage_tests.rs`
+- `src/ui_fullscreen/double_click_close_tests/suppression_906_tests.rs`
+- `src/ui_fullscreen/in_page_scroll.rs`
+- `src/ui_fullscreen/in_page_scroll/n_scroll_report_850_tests.rs`
+- `src/ui_fullscreen/in_page_scroll/smooth_render_tests.rs`
+- `src/ui_fullscreen/overlay_navigation_tests.rs`
+- `src/ui_fullscreen/page_turn.rs`
+- `src/ui_fullscreen/page_turn/binding.rs`
+- `src/ui_fullscreen/page_turn/crop_binding_tests.rs`
+- `src/ui_fullscreen/page_turn/display_mirror_1039_tests.rs`
+- `src/ui_fullscreen/page_turn/prepare_boundary_tests.rs`
+- `src/ui_fullscreen/page_turn/prepare_boundary_tests/pan_bounds_tests.rs`
+- `src/ui_fullscreen/pan_bounds/projection_tests.rs`
+- `src/ui_fullscreen/pan_bounds/tests.rs`
+- `src/ui_fullscreen/plane_view_tests.rs`
+- `src/ui_fullscreen/plane_view_tests/gpu_tests/additional_coverage.rs`
+- `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs`
+- `src/ui_fullscreen/top_bar_name_tests.rs`
+- `src/ui_sns_split.rs`
+- `src/ui_text.rs`
+- `src/video/display_metadata.rs`
+- `src/video/frame_refresh.rs`
+- `src/video/frame_refresh_tests.rs`
+- `src/video/mod.rs`
+- `src/video/native_presenter/overlay_draw.rs`
+- `src/video/native_presenter/render_core.rs`
+- `src/video/native_window_pump.rs`
+
+### 10.8 共有runnerの失敗に対する修正 (2026-12-10)
+
+#### 受領した結果と今回の範囲
+
+設計担当から、関連filterで1439件中7件失敗との報告を受領した。これは設計担当が実行した結果であり、
+実装担当は今回もcargoを実行していない。設計担当が先に行った `open_more_popup` の重複除去、
+`fs_cache.get(&0).unwrap()` への変更、検索操作の網羅matchへの `FsDisplayMirrorToggle` 追加は保持した。
+コレクション直下画像の入場通知は10.4に記録された設計担当判断の既知の制限として維持する。
+
+#### 右クリックメニューの永続catalogと期待値
+
+失敗1の原因は、静的な反転操作を `ContextMenuItemId::from_command` でNoneにし、
+固定slotへ置いていたこと。設定一覧と既定メニューのshape検査が要求する永続catalogとの対応が欠けていた。
+`ContextMenuItemId::ToggleDisplayMirror` をALL・stable name・label・command対応へ登録し、固定slotを撤去した。
+stable nameは `ToggleDisplayMirror`、既定位置は `RotateRight` の直後。
+設定画面は既存の `resolved_order` 列挙でこの項目を表示し、移動・非表示・区切り線の編集を受け付ける。
+
+保存形式・DBスキーマ・既存ID名・`resolved_order` の補完規則は変更していない。
+新IDを含まない保存済みJSONでは、canonical配列にある新IDのslotを既定位置に残し、
+既存IDのslotだけを保存済み順で置き換える従来の規則を使う。
+既存項目の相対順・非表示・明示した区切り線と、読み取り後の保存内容を保持する。
+旧既定順と逆順の両方、画像/ZIP画像/PDFページ/動画での反映、利用者編集後のJSON往復を試験に追加した。
+
+期待値は次の仕様に合わせて更新した。Gridの期待値は変更していない。
+
+- `default_layout_preserves_representative_menu_sections_exactly`: Fullscreen動画のshapeへ登録済みIDを追加。
+- `every_image_page_kind_has_a_stable_fullscreen_label_set`: 画像・ZIP画像・PDFページは回転直後に反転の行、
+  動画は反転の行と既存のフレームサムネ設定の行を含む。どれも実装指示の対象kindと一致する。
+
+追加試験 (定義のみ。filterは `display_mirror_1039`):
+
+- `display_mirror_1039_menu_catalog_uses_the_slot_after_rotation`
+- `display_mirror_1039_legacy_menu_layout_inserts_default_slot_and_preserves_saved_ids`
+- `display_mirror_1039_menu_custom_order_visibility_and_separator_roundtrip`
+- `display_mirror_1039_menu_customization_edits_the_registered_row`
+
+#### 「…」パネルの高さと期待値
+
+失敗4/5の原因はproductionの行数不足ではなく、fixtureの「画面高720pt以上なら必ずFits」という古い前提だった。
+productionは固定項目12＋構成編集1＝13行を数え、各行48pt・bodyのspacing.y=0、区切りはpainterで描くだけ。
+本文は624pt、header44pt＋padding8pt×2でpanelは684pt。上バー44pt＋上下余白12pt×2を含む最小画面高は752pt。
+720ptではpanelが上限で652ptへ縮まり、本文592ptに対して内容624ptとなる。受領ログの超過32ptと一致する。
+したがってproductionの高さ式・48ptの操作領域・余白は維持した。
+
+- harnessはproductionの高さ上限を受けたときScrolls、全内容が収まるときFitsを要求する。
+  fixtureの全項目と順序が `fixed_order` に一致すること、および実content高と行予算の一致も検査する。
+- `fullscreen_overflow_panel_tall_viewport_keeps_the_production_body_height` は720ptで本文592pt/Scrolls、
+  752ptと800ptで本文624pt/Fitsを期待する。これは新しい行数と画面制約から決まる正しい期待値であり、Fits検査の省略ではない。
+- `fullscreen_overflow_panel_snapshot_root_tall_without_scrollbar` は名前どおりスクロール不要の状態を記録するため、
+  fixtureを720×800へ変更した。PNGは更新していない。
+- 失敗6/7のroot / page_turn_onのPNG差分に対する追加の描画変更はしていない。
+  上記tallを含む3枚のPNG更新・目視・通常比較は設計担当に引き継ぐ。
+
+#### 設定OFFのCompletingと反転の往復
+
+失敗3は、`draw_current` 全体を呼んだ後もCompletingが次のframeまで必ず残る、という試験の前提が誤っていた。
+`submit_paged_display_unit_at_crop_phase` は先頭で `refresh_page_turn_completion_pages` を呼び、
+保持と通常ページのsource/configurationが変われば同じ描画中にもCompletingを退役させる。
+受理済みflatの通常の継続退役とは別の経路であり、Completingの寿命をframeだけで決める契約はない。
+今回受領したpanicでどのdeactivate reasonが実行されたかは未観測のため断定していない。
+
+`display_mirror_1039_offered_turning_and_disabled_completing_use_existing_cancellation` のstage2を次のように組み直した。
+
+1. 設定boolの直書き＋単独cancelをやめ、本番の `adopt_page_turn_animation_settings` でOFFにする。
+   `cancel_for_settings` が作るDeferredの未受理証明と `FlatCompletion::NeedFlat` を確認する。
+2. 同じsourceの通常flatページを現在の反転ONで `page_turn_bind_prepared` へ通し、
+   `submit_paged_display_unit` を呼ぶ。実際のrefresh/記録経路を通ってCompleting.incomingへ反転した幾何が入ることを確認する。
+3. callbackの出力採用前 (`on_receipt.was_accepted() == false`) にOFFへ戻す。
+   保持した同じviewなら `page_turn_prepared_held_page` がSomeになることを正対照として確認し、
+   mirrorだけfalseのviewはNoneになること、実際の `page_turn_bind_prepared` がONの保持を再採用しないことを確認する。
+4. OFFの通常flatを再submitし、Completing.incomingにも反転していない幾何が記録されることを確認する。
+
+stage0/1のOffered/Turningからの通常描画による取消検査は維持した。
+検査対象はframe末までの保持ではなく、設計§7の「ONの通常ページが記録された後、退役前にOFFへ戻っても反転保持を再採用しない」。
+同一viewの保持採用を認める正対照があるため、mirror一致判定を外した場合にはprepare/bindの検査で失敗する。
+製品側の鏡映の採用条件は既にこの要件を満たす形であり、今回の紙めくり変更は試験のみ。
+
+#### この修正セッションで実行した静的確認と引き継ぎ
+
+- 今回修正したRust4ファイル (`context_menu_model.rs`、`ui_dialogs/preferences/pages.rs`、
+  `ui_fullscreen.rs`、`ui_fullscreen/page_turn/display_mirror_1039_tests.rs`) への直接rustfmtと `--check` は成功。
+- `git diff --check` は成功。`python scripts/check_ui_glyphs.py` は危険なUIグリフ0。
+- ソースの静的照合で、catalog/ALL/stable name/command対応と回転直後の位置、固定slot撤去を確認。
+  `ContextMenuLayoutSettings` の保存fieldと `resolved_order` がHEADから不変であることを比較した。
+  定数から13行・本文624pt・panel684pt・必要画面高752pt、および720/752/800の期待寸法を再計算した。
+- 実装の独立レビュー (設計担当が依頼する Sol xhigh) はこの時点では未実施。
+- cargoによるコンパイル・試験・実mutation検査・PNG生成/比較・製品起動・コミットは実施していない。
+  修正後の関連filterと設定画面の新試験、3枚のPNG更新/目視/通常比較は設計担当の共有runnerへ引き継ぐ。

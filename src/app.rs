@@ -6,6 +6,7 @@ mod converted_source_tests;
 #[cfg(test)]
 mod converted_source_transition_tests;
 mod cover_rotation;
+mod display_mirror;
 pub(crate) use converted_archive_sources::ConvertedArchiveSources;
 mod cover_rotation_cache;
 #[cfg(test)]
@@ -2499,6 +2500,7 @@ pub(crate) struct DetachedImageWindowSnapshot {
     pub(crate) location_display: String,
     pub(crate) location_full_path: String,
     pub(crate) image_dims: Option<(u32, u32)>,
+    pub(crate) mirror_x: bool,
     pub(crate) rotation: crate::rotation_db::Rotation,
     pub(crate) zoom_pan: Option<(f32, egui::Vec2)>,
     pub(crate) automatic_initial_view: Option<crate::ui_fullscreen::FsAutomaticInitialView>,
@@ -2525,6 +2527,7 @@ pub(crate) struct DetachedImageWindowFrozenPage {
     pub(crate) uv_rect: egui::Rect,
     pub(crate) clip_rect_norm: egui::Rect,
     pub(crate) white_companion: Option<DetachedFrozenWhiteCompanion>,
+    pub(crate) mirror_x: bool,
     pub(crate) rotation: crate::rotation_db::Rotation,
     pub(crate) free_rotation: f32,
     #[cfg(feature = "test-script")]
@@ -2551,6 +2554,7 @@ pub(crate) struct DeferredDetachedImageWindowView {
     pub(crate) location_display: String,
     pub(crate) location_full_path: String,
     pub(crate) image_dims: Option<(u32, u32)>,
+    pub(crate) mirror_x: bool,
     pub(crate) rotation: crate::rotation_db::Rotation,
     pub(crate) free_rotation: f32,
     pub(crate) image_rect_norm: egui::Rect,
@@ -2582,6 +2586,7 @@ impl DeferredDetachedImageWindowView {
             location_display: window.location_display.clone(),
             location_full_path: window.location_full_path.clone(),
             image_dims: window.image_dims,
+            mirror_x: window.mirror_x,
             rotation: window.rotation,
             free_rotation: window.free_rotation,
             image_rect_norm: window.image_rect_norm,
@@ -2904,6 +2909,7 @@ impl Clone for DetachedImageWindowSnapshot {
             location_display: self.location_display.clone(),
             location_full_path: self.location_full_path.clone(),
             image_dims: self.image_dims,
+            mirror_x: self.mirror_x,
             rotation: self.rotation,
             zoom_pan: self.zoom_pan,
             automatic_initial_view: self.automatic_initial_view,
@@ -14426,11 +14432,20 @@ pub(crate) fn subfolder_expansion_synthetic_path() -> PathBuf {
     crate::data_dir::get().join("__subfolder_expansion__")
 }
 
-fn main_window_title(location_label: Option<&str>, indexing_active: bool) -> String {
+fn main_window_title(
+    location_label: Option<&str>,
+    indexing_active: bool,
+    display_mirror: bool,
+) -> String {
     let base = location_label.map_or_else(
         || "mimageviewer".to_string(),
         |label| format!("{label} - mimageviewer"),
     );
+    let base = if display_mirror {
+        format!("{base} (左右反転)")
+    } else {
+        base
+    };
     if indexing_active {
         format!("{base}  (インデックス更新中)")
     } else {
@@ -17266,6 +17281,8 @@ impl Drop for CurrentViewPinRefresh {
 }
 
 pub struct App {
+    /// Shared viewing preference; never persisted or exchanged with viewer bundles.
+    pub(crate) display_mirror: crate::display_mirror::DisplayMirror,
     /// Display proofing is global runtime state, never part of a viewer bundle.
     pub(crate) cvd_sim: crate::cvd_sim::CvdSimState,
     pub(crate) remote_session_ui: Box<crate::remote_ipc::ui::RemoteSessionUiState>,
@@ -21985,6 +22002,7 @@ impl App {
             grid_click_pairing: GridClickPairingState::default(),
             grid_click_selection_anchor: None,
             settings: Box::new(settings),
+            display_mirror: Default::default(),
             cvd_sim: Default::default(),
             collection_ui: Box::new(crate::ui_dialogs::collections::CollectionUiState::default()),
             creative_lut_library,
@@ -74921,6 +74939,7 @@ impl App {
             };
             let location = self.top_bar_location_text(idx);
             return Some(DetachedImageWindowSnapshot {
+                mirror_x: self.display_mirror_effective_for_view(),
                 id,
                 display,
                 title: self.detached_image_snapshot_title_for_idx(idx),
@@ -75055,6 +75074,7 @@ impl App {
         let visible_region =
             crate::displayed_image_transform::DisplayedImageTransform::from_resolved_rect(
                 crate::displayed_image_transform::DisplayedImageTransformInput {
+                    mirror_x: self.display_mirror_effective_for_view(),
                     // 貼り先ではなく **UV を取るためだけ**の transform。渡す矩形は layout が
                     // 既に寄せ済みなので、ここで `Texels` を宣言すると二重に寄って 1px 縮む。
                     // 寄せるのは 1 回だけという規則をこちら側でも守る。
@@ -75142,6 +75162,7 @@ impl App {
         ));
         let location = self.top_bar_location_text(idx);
         Some(DetachedImageWindowSnapshot {
+            mirror_x: self.display_mirror_effective_for_view(),
             id,
             display: texture.into(),
             title: self.detached_image_snapshot_title_for_idx(idx),
@@ -75192,6 +75213,7 @@ impl App {
              placement={placement:?}"
         ));
         Some(DetachedImageWindowSnapshot {
+            mirror_x: self.display_mirror_effective_for_view(),
             id,
             display: crate::gpu_lanczos::FullscreenPaintResource::direct(texture).into(),
             title,
@@ -78251,6 +78273,8 @@ impl App {
         if self.fullscreen_idx != Some(idx) {
             self.set_fullscreen_page_slice_for_display_unit(crate::page_split::PageSlice::Full);
         }
+        let display_mirror_new_grid_entry =
+            self.fullscreen_idx.is_none() && self.fs_open_intent_from_grid;
         self.fullscreen_idx = Some(idx);
         #[cfg(windows)]
         self.publish_effetune_auto_fullscreen();
@@ -78451,6 +78475,8 @@ impl App {
         self.fs_canvas_drag.set_rotation_start(None);
         // 透過背景は「一時的な好み」なので画像切替時にリセット (plan-v0.7.0.md の方針)
         self.fs_transparent_bg_mode = 0;
+
+        self.notify_display_mirror_on_viewer_entry(display_mirror_new_grid_entry);
 
         match self.items.get(idx) {
             Some(GridItem::Image(_))
@@ -108990,6 +109016,7 @@ impl App {
     ) -> crate::video::NativeVideoOutputConfig {
         // Keep the existing config constructor API stable for callers without App state.
         // Product output entry points initialize proofing before spawning/attaching output.
+        config.display_mirror = self.display_mirror.0;
         config.display_color_transform = self.native_display_color_snapshot();
         config
     }
@@ -112699,6 +112726,7 @@ fn native_video_presenter_config(
         editor_ui_snapshot,
         main_hwnd_for_raise,
         video_grade,
+        display_mirror: false,
         display_color_transform: None,
         chrome,
         scale_filter,

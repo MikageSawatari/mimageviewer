@@ -1279,6 +1279,7 @@ mod tests {
     fn test_transform(rect: egui::Rect, image_size: [usize; 2]) -> DisplayedImageTransform {
         DisplayedImageTransform::resolve(
             crate::displayed_image_transform::DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: crate::displayed_image_transform::RectPixelFit::Texels,
                 page_idx: 0,
                 viewport_rect: rect,

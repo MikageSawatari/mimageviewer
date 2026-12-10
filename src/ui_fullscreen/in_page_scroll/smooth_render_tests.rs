@@ -531,6 +531,7 @@ fn navigator_baseline_without_animation_or_with_z_keeps_the_logical_pan() {
     app.fs_pan = logical;
     assert_eq!(app.fs_navigator_transform_pan(&ctx, normal), logical);
     let input = DisplayedImageTransformInput {
+        mirror_x: false,
         page_idx: normal.page_idx,
         viewport_rect: normal.viewport_rect,
         source_size: normal.source_size,

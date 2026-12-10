@@ -338,6 +338,7 @@ fn crop_coverage_navigator_and_snapshot_retain_mapping_after_thumbnail_replaceme
     sources.pages[0].resource = FullscreenPaintPayload::PresentationMaterial(captured);
     let geometry = DisplayedImageGeometry::from_resolved_rect(
         DisplayedImageGeometryInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Proportional,
             viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
             source_size: egui::vec2(800.0, 600.0),

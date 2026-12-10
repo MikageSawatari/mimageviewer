@@ -1754,6 +1754,7 @@ impl crate::app::App {
             kind: ContextMenuItemKind::from_grid_item(&target.item),
             surface: target.surface,
             plane_view_copy: self.fs_exclusive_view.is_plane_view(),
+            display_mirror: self.display_mirror.is_enabled(),
             is_folder_context: target.is_folder_context,
             has_checked: target.has_checked,
             has_epub_target: if target.has_checked {
@@ -1865,6 +1866,7 @@ impl crate::app::App {
                         .flatten(),
                     rotate_left: self.keymap.first_chord_label(rotate_ccw),
                     rotate_right: self.keymap.first_chord_label(rotate_cw),
+                    display_mirror: self.keymap.first_chord_label(crate::keymap::KeyAction::FsDisplayMirrorToggle),
                     deselect: deselect.and_then(|action| self.keymap.first_chord_label(action)),
                 }
             },
@@ -2447,6 +2449,20 @@ impl crate::app::App {
                     }
                 } else if let Some(idx) = target.item_index {
                     self.rotate_image_cw(idx);
+                }
+                None
+            }
+            MenuCommand::ToggleDisplayMirror => {
+                if target.surface == ContextMenuSurface::Fullscreen
+                    && matches!(
+                        target.item,
+                        GridItem::Image(_)
+                            | GridItem::ZipImage { .. }
+                            | GridItem::PdfPage { .. }
+                            | GridItem::Video(_)
+                    )
+                {
+                    self.toggle_display_mirror(ctx);
                 }
                 None
             }
@@ -6643,6 +6659,82 @@ mod delete_confirm_tests {
             },
             ContextMenuSurface::Fullscreen,
         ));
+    }
+
+    #[test]
+    fn display_mirror_1039_context_menu_reads_app_check_and_effective_shortcut() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsCommon]\nFsDisplayMirrorToggle = F16\n");
+        app.toggle_display_mirror(&ctx);
+        for item in [
+            GridItem::Image(PathBuf::from("image.png")),
+            GridItem::Video(PathBuf::from("movie.mp4")),
+        ] {
+            let target = target(&app, item, ContextMenuSurface::Fullscreen);
+            let nodes = app.context_menu_nodes(&ctx, &target, false);
+            assert!(nodes.iter().any(|node| matches!(
+                node,
+                MenuNode::Item { command: MenuCommand::ToggleDisplayMirror, label, enabled: true, .. }
+                    if label == "✓ 左右反転して表示 (F16)"
+            )));
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_context_menu_dispatch_toggles_both_viewer_kinds() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        for item in [
+            GridItem::Image(PathBuf::from("image.png")),
+            GridItem::Video(PathBuf::from("movie.mp4")),
+        ] {
+            let target = target(&app, item, ContextMenuSurface::Fullscreen);
+            assert!(!app.display_mirror.is_enabled());
+            for expected in [true, false] {
+                assert!(
+                    app.dispatch_native_grid_context_command(
+                        &ctx,
+                        MenuCommand::ToggleDisplayMirror,
+                        &target
+                    )
+                    .is_none()
+                );
+                assert_eq!(app.display_mirror.is_enabled(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_context_menu_dispatch_rejects_grid_and_audio() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        for (item, surface) in [
+            (
+                GridItem::Image(PathBuf::from("image.png")),
+                ContextMenuSurface::Grid,
+            ),
+            (
+                GridItem::Video(PathBuf::from("movie.mp4")),
+                ContextMenuSurface::Grid,
+            ),
+            (
+                GridItem::Audio(PathBuf::from("music.mp3")),
+                ContextMenuSurface::Fullscreen,
+            ),
+        ] {
+            let target = target(&app, item, surface);
+            assert!(
+                app.dispatch_native_grid_context_command(
+                    &ctx,
+                    MenuCommand::ToggleDisplayMirror,
+                    &target
+                )
+                .is_none()
+            );
+            assert!(!app.display_mirror.is_enabled());
+        }
     }
 
     #[test]

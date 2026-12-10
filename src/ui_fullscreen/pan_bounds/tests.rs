@@ -344,6 +344,7 @@ fn snap_tolerance_requires_positive_area_and_preserves_visible_residuals() {
     let page = |rect, dpi| {
         DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: 0,
                 viewport_rect: vp,
                 source_size: egui::vec2(1.0, 20.0),
@@ -644,6 +645,7 @@ fn tiny_real_pages_and_white_companion_accept_input_candidates() {
     let page = |idx, rect, side: Option<SingletonSpreadPlacement>| {
         DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: idx,
                 viewport_rect: vp,
                 source_size: egui::vec2(20.0, 40.0),

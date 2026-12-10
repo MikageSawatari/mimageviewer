@@ -110,6 +110,7 @@ mod book_close_s1;
 mod close_nav_801;
 #[cfg(windows)]
 mod direct_navigation_worker_scan;
+mod display_mirror_1039;
 mod grid_edge_buttons_1855;
 #[cfg(windows)]
 mod primary_suppression_906;
@@ -9795,6 +9796,7 @@ fn contextless_test_window(ctx: &egui::Context, id: u64) -> DetachedImageWindowS
         egui::TextureOptions::LINEAR,
     );
     DetachedImageWindowSnapshot {
+        mirror_x: false,
         id,
         display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
         title: format!("paused-{id}"),
@@ -13078,7 +13080,7 @@ fn main_window_title_hides_internal_synthetic_paths() {
         let label = app
             .main_window_location_label()
             .expect("every synthetic surface has a visible name");
-        let title = main_window_title(Some(&label), false);
+        let title = main_window_title(Some(&label), false, false);
         assert!(!title.contains("__"), "{surface:?}: {title}");
         assert!(
             !title.contains(&crate::data_dir::get().display().to_string()),
@@ -13132,7 +13134,7 @@ fn main_window_title_hides_internal_synthetic_paths() {
         assert!(label.starts_with("Everything:"));
         assert!(label.contains("accepted Everything"));
         assert_eq!(label, app.address);
-        assert!(!main_window_title(Some(&label), false).contains("__"));
+        assert!(!main_window_title(Some(&label), false, false).contains("__"));
     }
 }
 
@@ -13161,7 +13163,7 @@ fn main_window_title_hides_synthetic_path_during_search_close_and_restores_adopt
             "the regression exercises the close/adoption gap"
         );
         assert_eq!(
-            main_window_title(app.main_window_location_label().as_deref(), false),
+            main_window_title(app.main_window_location_label().as_deref(), false, false),
             "mimageviewer"
         );
         phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut app);
@@ -13176,10 +13178,10 @@ fn main_window_title_hides_synthetic_path_during_search_close_and_restores_adopt
 #[test]
 fn main_window_title_preserves_real_path_and_indexing_suffix() {
     assert_eq!(
-        main_window_title(Some(r"C:\Pictures"), true),
+        main_window_title(Some(r"C:\Pictures"), true, false),
         r"C:\Pictures - mimageviewer  (インデックス更新中)"
     );
-    assert_eq!(main_window_title(None, false), "mimageviewer");
+    assert_eq!(main_window_title(None, false, false), "mimageviewer");
 }
 
 /// Every App fixture explicitly chooses whether native AI initialization is allowed.
@@ -43683,6 +43685,7 @@ mod favorite_adjustment_defaults_tests {
                 egui::Rect::from_min_size(egui::pos2(slot as f32 * 4.0, 0.0), egui::vec2(4.0, 6.0));
             let transform = DisplayedImageTransform::from_resolved_rect(
                 DisplayedImageTransformInput {
+                    mirror_x: false,
                     pixel_fit: RectPixelFit::Texels,
                     page_idx: page.idx,
                     viewport_rect: egui::Rect::from_min_size(
@@ -53241,6 +53244,7 @@ mod favorite_adjustment_defaults_tests {
             let rect = egui::Rect::from_min_size(min, egui::vec2(10.0, 10.0));
             let transform = crate::displayed_image_transform::DisplayedImageTransform::resolve(
                 crate::displayed_image_transform::DisplayedImageTransformInput {
+                    mirror_x: false,
                     pixel_fit: crate::displayed_image_transform::RectPixelFit::Texels,
                     page_idx: idx,
                     viewport_rect: rect,
@@ -83611,6 +83615,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 7,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(tex)).into(),
                 title: "parked media".to_owned(),
@@ -83702,6 +83707,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 61,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(media_tex)).into(),
                 title: "parked media".to_owned(),
@@ -83933,6 +83939,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 61,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(media_tex)).into(),
                 title: "parked media".to_owned(),
@@ -84010,6 +84017,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.settings.detached_viewer_enabled = true;
         let make_snapshot =
             |id: u64, tex: egui::TextureHandle, path: &str| DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(tex)).into(),
                 title: format!("still {id}"),
@@ -84582,6 +84590,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 91,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(media_tex)).into(),
                 title: "parked".to_owned(),
@@ -84896,6 +84905,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 95,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(tex)).into(),
                 title: "parked music".to_owned(),
@@ -85746,6 +85756,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 93,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(tex)).into(),
                 title: "parked".to_owned(),
@@ -85800,6 +85811,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 94,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(tex)).into(),
                 title: "parked still".to_owned(),
@@ -87086,6 +87098,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .expect("passive lease must own its observed HWND");
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: WINDOW_ID,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
                 title: "a.pdf - mimageviewer".to_string(),
@@ -87235,6 +87248,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.set_detached_window_runtime_placement(42, first_placement, "test_passive_book_first");
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 42,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(first_texture))
                     .into(),
@@ -87452,6 +87466,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.set_detached_window_runtime_placement(1, placement, "test_pinned_audio_resume");
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 1,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
                 title: "pinned.pdf - mimageviewer".to_string(),
@@ -88392,6 +88407,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 singleton_gap: 18.0,
             };
             let expected = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: 0,
                 viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, window_size),
@@ -88578,6 +88594,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         for (idx, rect) in [(left, left_rect), (right, right_rect)] {
             let transform = DisplayedImageTransform::from_resolved_rect(
                 DisplayedImageTransformInput {
+                    mirror_x: false,
                     pixel_fit: RectPixelFit::Texels,
                     page_idx: idx,
                     viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, window_size),
@@ -88672,6 +88689,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 zoom_pan: Some((1.25, egui::vec2(15.0, -8.0))),
             };
             let transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: 0,
                 viewport_rect: egui::Rect::from_min_size(
@@ -88845,6 +88863,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         };
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, window_size);
         let live = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Texels,
             page_idx: 0,
             viewport_rect: viewport,
@@ -89062,11 +89081,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_frozen_underlay_white(&snapshot.image_underlay);
         assert_rect_close(
             left_page.uv_rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.1), egui::pos2(0.8, 0.9)),
         );
         assert_rect_close(
             right_page.uv_rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Rect::from_min_max(egui::pos2(0.2, 0.0), egui::pos2(1.0, 0.8)),
         );
 
         assert!(
@@ -91062,6 +91081,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.transition_detached_window_state(43, DetachedWindowState::Parked, "test_parked");
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 43,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
                 title: "a.jpg - mimageviewer".to_string(),
@@ -91129,6 +91149,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.transition_detached_window_state(1726, DetachedWindowState::Parked, "test_parked");
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 1726,
                 display: crate::gpu_lanczos::FullscreenPaintResource::direct(texture).into(),
                 title: "resume".into(),
@@ -91245,6 +91266,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 62,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
                 title: "parked.flac - mimageviewer".to_owned(),
@@ -91386,6 +91408,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 102,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture.clone()))
                     .into(),
@@ -91419,6 +91442,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let live_items = app.items.clone();
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 103,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
                 title: "live.mp4 - mimageviewer".to_owned(),
@@ -91684,6 +91708,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 61,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(tex)).into(),
                 title: "live".to_owned(),
@@ -92026,6 +92051,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 72,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
                 title: "live.mp4 - mimageviewer".to_owned(),
@@ -93316,6 +93342,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 71,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(tex)).into(),
                 title: "old".to_owned(),
@@ -93383,6 +93410,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 81,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(tex)).into(),
                 title: "live".to_owned(),
@@ -95192,6 +95220,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 82,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(tex)).into(),
                 title: "live".to_owned(),
@@ -97128,6 +97157,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let placement = app.detached_viewer_window_placement();
         app.detached_image_windows
             .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
                 id: 7,
                 display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
                 title: "a.jpg - mimageviewer".to_string(),
@@ -97213,6 +97243,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         let placement = app.detached_viewer_window_placement();
         let snapshot = DetachedImageWindowSnapshot {
+            mirror_x: false,
             id: 7,
             display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
             title: "a.jpg - mimageviewer".to_string(),
@@ -97402,6 +97433,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             maximized: false,
         };
         let snapshot = DetachedImageWindowSnapshot {
+            mirror_x: false,
             id: 7,
             display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
             title: "deferred.jpg - mimageviewer".to_string(),

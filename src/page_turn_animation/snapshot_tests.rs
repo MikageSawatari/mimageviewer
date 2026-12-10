@@ -294,6 +294,7 @@ fn paint_canonical(painter: &egui::Painter, unit: &CanonicalUnit) {
         // quads. Compare against the actual normal primitive, not that proxy.
         let transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: page.occurrence.unwrap() as usize,
                 viewport_rect: page.clip_rect,
                 source_size: page.rect.size(),
@@ -1338,6 +1339,7 @@ fn paint_closed_spread_window(
         };
         let transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: page.occurrence.unwrap() as usize,
                 viewport_rect: page.clip_rect,
                 source_size,
