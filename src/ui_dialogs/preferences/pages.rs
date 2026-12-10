@@ -8971,13 +8971,12 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
         let s = &mut state.settings;
         let mut archive_limit_enabled = s.archive_cache_max_bytes > 0;
         const ARCHIVE_CACHE_LIMIT_BYTES_PER_MB: u64 = 1_000_000;
-        const DEFAULT_ARCHIVE_CACHE_LIMIT_MB: u64 = 20_000;
         if ui
             .checkbox(&mut archive_limit_enabled, "容量上限を有効にする")
             .changed()
         {
             s.archive_cache_max_bytes = if archive_limit_enabled {
-                DEFAULT_ARCHIVE_CACHE_LIMIT_MB * ARCHIVE_CACHE_LIMIT_BYTES_PER_MB
+                crate::settings::DEFAULT_ARCHIVE_CACHE_MAX_BYTES
             } else {
                 0
             };
@@ -12670,6 +12669,9 @@ pub(super) fn draw_fullscreen_manual_nav_wrap_setting(
         FsManualNavEndAction::AdvanceFolder => {
             ui.small(
                 "Ctrl+↓ と同じ順で、次のフォルダや本を開きます。先頭で前へ送ったときは止まります。",
+            );
+            ui.small(
+                "連結読みではスクロールで末尾に着いても進まず、縦連結の左右キーや横連結の上下キーなどでさらに次の画像へ送ると進みます。",
             );
         }
     }

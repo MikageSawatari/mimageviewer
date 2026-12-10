@@ -8775,7 +8775,9 @@ mod tests {
         use crate::thumb_overlay_layout::ThumbnailNameStyle;
         use egui_kittest::kittest::Queryable;
 
-        let mut harness = preferences_view_harness(PreferencesPage::Thumbnail);
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.thumb_show_image_names = false;
+        let mut harness = preferences_view_harness_from_app(PreferencesPage::Thumbnail, false, app);
         assert!(!ThumbnailNameStyle::from_settings(&harness.state().settings).include_image_names);
         let generation = harness.state().items_generation;
         harness

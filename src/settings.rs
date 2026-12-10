@@ -5742,8 +5742,8 @@ pub struct Settings {
     #[serde(default = "default_edit_preview_cache_max_bytes")]
     pub edit_preview_cache_max_bytes: u64,
     /// 変換済みアーカイブキャッシュ (RAR / 7z / LZH → ZIP) の容量上限。
-    /// 0 は無制限 (= 既存挙動)。
-    #[serde(default)]
+    /// 既定は 20,000 MB。0 は無制限。
+    #[serde(default = "default_archive_cache_max_bytes")]
     pub archive_cache_max_bytes: u64,
     /// RAR / 7z / LZH などの変換対象アーカイブをどう扱うか。
     #[serde(default)]
@@ -5816,7 +5816,7 @@ pub struct Settings {
     #[serde(default)]
     pub thumb_name_prioritize_width: bool,
     /// Show filenames below image thumbnails, including images inside archives.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub thumb_show_image_names: bool,
     /// Keep a small typed mark after the representative thumbnail loads (§1.677).
     #[serde(default = "default_thumb_show_type_icon")]
@@ -5977,8 +5977,8 @@ pub struct Settings {
     pub show_address_bar_history_menu: bool,
     /// フォルダバーに「代表サムネ固定」(📌) ボタンを表示する。左クリックで
     /// 現在の選択アイテムをフォルダ / ZIP / PDF のサムネに固定 (= toggle)、
-    /// 右クリックで固定解除。既定 true。
-    #[serde(default = "default_true")]
+    /// 右クリックで固定解除。既定 false。
+    #[serde(default)]
     pub show_address_bar_folder_pin: bool,
     /// フォルダバーに「スタック」表示トグルボタン (v2.0.0) を表示する。同じ接頭辞の
     /// 画像を 1 つに畳む集約表示の ON/OFF。既定 true。
@@ -8423,6 +8423,7 @@ fn default_video_seek_strip_waveform_span_secs() -> f64 {
 
 /// グリッド列数の最小値
 pub const MIN_GRID_COLS: usize = 1;
+pub(crate) const DEFAULT_GRID_COLS: usize = 6;
 /// グリッド列数の最大値
 pub const MAX_GRID_COLS: usize = 20;
 pub const FULLSCREEN_JUMP_PERCENT_MIN: u32 = 1;
@@ -8452,7 +8453,12 @@ pub const RETAINED_FINAL_AI_CACHE_MAX_MIB_DEFAULT: u64 = 512;
 pub const SUBFOLDER_EXPANSION_MAX_DEPTH_DEFAULT: u32 = 40;
 
 fn default_grid_cols() -> usize {
-    4
+    DEFAULT_GRID_COLS
+}
+pub(crate) const DEFAULT_ARCHIVE_CACHE_MAX_BYTES: u64 = 20_000 * 1_000_000;
+
+fn default_archive_cache_max_bytes() -> u64 {
+    DEFAULT_ARCHIVE_CACHE_MAX_BYTES
 }
 fn default_details_sort_ascending() -> bool {
     true
@@ -9021,7 +9027,7 @@ impl Default for Settings {
             cache_zip_always: true,
             edit_preview_cache_enabled: true,
             edit_preview_cache_max_bytes: default_edit_preview_cache_max_bytes(),
-            archive_cache_max_bytes: 0,
+            archive_cache_max_bytes: default_archive_cache_max_bytes(),
             archive_file_handling: ArchiveFileHandling::Ask,
             epub_file_handling: EpubFileHandling::Ask,
             archive_convert_without_dialog: false,
@@ -9037,7 +9043,7 @@ impl Default for Settings {
             thumb_name_font_scale_percent: default_thumb_name_font_scale_percent(),
             thumb_name_max_lines: default_thumb_name_max_lines(),
             thumb_name_prioritize_width: false,
-            thumb_show_image_names: false,
+            thumb_show_image_names: true,
             thumb_show_type_icon: default_thumb_show_type_icon(),
             thumb_container_icon_kinds: crate::grid_item::ContainerIconKinds::NONE,
             thumb_cover_auto_crop: false,
@@ -9234,7 +9240,7 @@ impl Default for Settings {
             show_toolbar_facet_filter: true,
             show_address_bar_favorite_button: true,
             show_address_bar_history_menu: true,
-            show_address_bar_folder_pin: true,
+            show_address_bar_folder_pin: false,
             show_address_bar_stack_toggle: true,
             show_address_bar_omitted_entries: true,
             show_location_drive_list: true,
@@ -13176,7 +13182,7 @@ mod tests {
             assert_eq!(defaults.thumb_name_font_scale_percent, 100);
             assert_eq!(defaults.thumb_name_max_lines, 1);
             assert!(!defaults.thumb_name_prioritize_width);
-            assert!(!defaults.thumb_show_image_names);
+            assert!(defaults.thumb_show_image_names);
         }
         for percent in THUMB_NAME_FONT_SCALE_PERCENT_OPTIONS {
             for lines in THUMB_NAME_MAX_LINES_MIN..=THUMB_NAME_MAX_LINES_MAX {
@@ -13184,7 +13190,7 @@ mod tests {
                     thumb_name_font_scale_percent: percent,
                     thumb_name_max_lines: lines,
                     thumb_name_prioritize_width: true,
-                    thumb_show_image_names: true,
+                    thumb_show_image_names: false,
                     ..Settings::default()
                 };
                 let restored: Settings =
@@ -13192,7 +13198,7 @@ mod tests {
                 assert_eq!(restored.thumb_name_font_scale_percent, percent);
                 assert_eq!(restored.thumb_name_max_lines, lines);
                 assert!(restored.thumb_name_prioritize_width);
-                assert!(restored.thumb_show_image_names);
+                assert!(!restored.thumb_show_image_names);
             }
         }
         for (percent, lines, expected_percent, expected_lines) in [
@@ -13235,7 +13241,7 @@ mod tests {
         assert_eq!(missing.thumb_name_font_scale_percent, 100);
         assert_eq!(missing.thumb_name_max_lines, 1);
         assert!(!missing.thumb_name_prioritize_width);
-        assert!(!missing.thumb_show_image_names);
+        assert!(missing.thumb_show_image_names);
         for (percent, lines, expected_percent, expected_lines) in
             [(0, 0, 100, 1), (201, 5, 200, 4), (175, 3, 175, 3)]
         {
@@ -17832,9 +17838,80 @@ mod tests {
     }
 
     #[test]
+    fn v6_defaults_match_missing_fields_and_favorite_view_state() {
+        use crate::ring_shortcut::{RingShortcutSettings, ViewerShortRightClickAction};
+
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(temp.path()).unwrap();
+        for settings in [
+            Settings::default(),
+            missing,
+            db.load_into_settings().unwrap(),
+        ] {
+            assert_eq!(settings.archive_cache_max_bytes, 20_000 * 1_000_000);
+            assert!(settings.thumb_show_image_names);
+            assert_eq!(settings.grid_cols, 6);
+            assert_eq!(FavoriteViewState::from_settings(&settings).grid_cols, 6);
+            assert!(!settings.show_address_bar_folder_pin);
+            assert_eq!(
+                settings.ring_shortcuts.short_right_click_image,
+                ViewerShortRightClickAction::ContextMenu
+            );
+            assert_eq!(
+                settings.ring_shortcuts.short_right_click_video,
+                ViewerShortRightClickAction::ContextMenu
+            );
+        }
+        assert_eq!(
+            ViewerShortRightClickAction::default(),
+            ViewerShortRightClickAction::ContextMenu
+        );
+        let ring = RingShortcutSettings::default();
+        assert_eq!(
+            ring.short_right_click_image,
+            ViewerShortRightClickAction::ContextMenu
+        );
+        assert_eq!(
+            ring.short_right_click_video,
+            ViewerShortRightClickAction::ContextMenu
+        );
+    }
+
+    #[test]
+    fn v6_defaults_preserve_saved_values_in_json_and_db() {
+        use crate::ring_shortcut::ViewerShortRightClickAction;
+
+        let saved: Settings = serde_json::from_str(
+            r#"{"archive_cache_max_bytes":0,"thumb_show_image_names":false,"grid_cols":4,
+                "show_address_bar_folder_pin":true,"ring_shortcuts":{
+                "short_right_click_image":"close_fullscreen",
+                "short_right_click_video":"close_fullscreen"}}"#,
+        )
+        .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(temp.path()).unwrap();
+        db.save_full(&saved).unwrap();
+        for settings in [saved, db.load_into_settings().unwrap()] {
+            assert_eq!(settings.archive_cache_max_bytes, 0);
+            assert!(!settings.thumb_show_image_names);
+            assert_eq!(settings.grid_cols, 4);
+            assert!(settings.show_address_bar_folder_pin);
+            assert_eq!(
+                settings.ring_shortcuts.short_right_click_image,
+                ViewerShortRightClickAction::CloseFullscreen
+            );
+            assert_eq!(
+                settings.ring_shortcuts.short_right_click_video,
+                ViewerShortRightClickAction::CloseFullscreen
+            );
+        }
+    }
+
+    #[test]
     fn settings_default_values() {
         let s = Settings::default();
-        assert_eq!(s.grid_cols, 4);
+        assert_eq!(s.grid_cols, 6);
         assert_eq!(s.thumb_aspect, ThumbAspect::Square);
         assert!(s.favorites.is_empty());
         assert!(s.last_folder.is_none());
@@ -17892,7 +17969,7 @@ mod tests {
             s.edit_preview_cache_max_bytes,
             crate::edit_preview_cache::DEFAULT_MAX_BYTES
         );
-        assert_eq!(s.archive_cache_max_bytes, 0);
+        assert_eq!(s.archive_cache_max_bytes, 20_000 * 1_000_000);
         assert_eq!(s.archive_file_handling, ArchiveFileHandling::Ask);
         assert_eq!(s.epub_file_handling, EpubFileHandling::Ask);
         assert!(!s.archive_convert_without_dialog);
@@ -17976,7 +18053,7 @@ mod tests {
         assert!(s.show_toolbar_facet_filter);
         assert!(s.show_address_bar_favorite_button);
         assert!(s.show_address_bar_history_menu);
-        assert!(s.show_address_bar_folder_pin);
+        assert!(!s.show_address_bar_folder_pin);
         assert!(s.show_address_bar_stack_toggle);
         assert!(s.show_address_bar_omitted_entries);
         assert!(s.show_location_drive_list);
@@ -19392,7 +19469,7 @@ mod tests {
     fn settings_missing_fields_use_defaults() {
         let loaded: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(loaded.text_contrast, TextContrast::Standard);
-        assert_eq!(loaded.grid_cols, 4);
+        assert_eq!(loaded.grid_cols, 6);
         assert_eq!(loaded.thumb_px, 512);
         assert_eq!(loaded.thumb_quality, 75);
         assert_eq!(loaded.video_volume, VIDEO_VOLUME_DEFAULT);

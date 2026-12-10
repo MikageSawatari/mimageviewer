@@ -109,6 +109,8 @@ pub(super) fn close_entry(app: &mut App, ctx: &egui::Context, entry: &str) {
         return;
     }
     let close = if entry == "right-click" {
+        app.settings.ring_shortcuts.short_right_click_image =
+            crate::ring_shortcut::ViewerShortRightClickAction::CloseFullscreen;
         app.apply_viewer_short_right_click_action(
             RightDragContext::ImageFullscreen,
             Some(0),

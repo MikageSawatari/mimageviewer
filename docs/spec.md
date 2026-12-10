@@ -2517,7 +2517,7 @@ Ctrl / Shift / Alt / 割り当て解除のボタンで選ぶ。
 | 右半分クリック | 次の画像へ |
 | 左半分クリック | 前の画像へ |
 | 右ドラッグ / 長押し（設定時） | 右ドラッグ mode に従う。リングショートカットでは右ボタンを押した位置を中心に 8 方向リングを表示し、離した方向の一発アクションを実行する。マウスジェスチャでは上下左右の軌跡 (最大 4 stroke、同方向連続は圧縮) を登録済みパターンと照合して実行し、長押しまたは入力中は登録済み操作の一覧を表示する。右ドラッグ mode はグリッド / 画像フルスクリーン / 動画フルスクリーン / 編集モードごとに未使用・リング・ジェスチャから選ぶ。編集モードは初期版では未使用 / ジェスチャのみ。既定はすべて未使用。右ドラッグ中に左ボタンを押すと取り消し、左ボタンを離してもページ送りや動画の再生切替は発火しない。passive detached window は左 release による通常の window activate だけを維持する。短い右クリック、中ボタンズームとは別の状態として扱う |
-| 右クリック短押し（移動なし / 400ms 未満） | `Settings.ring_shortcuts.short_right_click_image` / `short_right_click_video` に従い、画像と動画を別々に「フルスクリーンを閉じる」（既定）/「何もしない (右ドラッグ専用)」/「右クリックメニューを表示」から選ぶ。右ドラッグ mode がリング / ジェスチャでも、方向操作が発火せず短押しに確定した場合だけ適用する。静止画フルスクリーンの表示中の左右パネル上では、egui がその release をクリックと判定した短押しだけをパネルのメニューへ渡し、設定の操作は実行しない。クリック距離・時間の上限を超えた入力、パネル上から始めたリング / ジェスチャ、無効モードの長押しは従来どおり。音楽の egui viewer と動画 native presenter の右クリックも従来どおり。グリッドと編集モードは対象外 |
+| 右クリック短押し（移動なし / 400ms 未満） | `Settings.ring_shortcuts.short_right_click_image` / `short_right_click_video` に従い、画像と動画を別々に「右クリックメニューを表示」（既定）/「フルスクリーンを閉じる」/「何もしない (右ドラッグ専用)」から選ぶ。右ドラッグ mode がリング / ジェスチャでも、方向操作が発火せず短押しに確定した場合だけ適用する。静止画フルスクリーンの表示中の左右パネル上では、egui がその release をクリックと判定した短押しだけをパネルのメニューへ渡し、設定の操作は実行しない。クリック距離・時間の上限を超えた入力、パネル上から始めたリング / ジェスチャ、無効モードの長押しは従来どおり。音楽の egui viewer と動画 native presenter の右クリックも従来どおり。グリッドと編集モードは対象外 |
 | 右クリック長押し（設定 OFF 時） | コンテキストメニュー。実ファイルでは先頭に「切り取り」「コピー」を表示し、グリッドと同じ Shell clipboard helper へその実 path を渡す。ZIP/PDF 内ページなど仮想項目では両項目を隠し、mIV 項目（パスコピー・フォルダを開く・アプリケーションで開く等）だけを表示する。実ファイルの Windows Shell 項目は既定で「Windows のメニュー」サブメニューへまとめる。動画フルスクリーンでは動画に作用しない回転・親コンテナ代表固定を出さず、「現在のフレームを動画サムネに設定」を表示する。動画上の左クリックでメニューだけを閉じた場合、そのクリックを再生 / 一時停止へ再利用しない |
 | Escape | 現在表示中の項目にカーソルを戻してフルスクリーンを閉じる。動画のサムネイル一覧中は一覧を閉じて動画再生へ戻る |
 | Q / Ctrl+Backspace | 現在ページの個別補正設定を解除（標準値に戻す）。Q は片手操作用 |
@@ -2837,7 +2837,7 @@ Explorer で開く。検索結果など複数チェックから単一の実フ�
 
 | 設定名 | 型 | デフォルト | 説明 |
 |--------|-----|---------|------|
-| `grid_cols` | usize | 4 | サムネイルグリッド列数（1〜20） |
+| `grid_cols` | usize | 6 | サムネイルグリッド列数（1〜20） |
 | `grid_view_mode` | GridViewMode | Thumbnail | グリッドの表示モード。`Thumbnail` は従来のサムネイルグリッド、`Details` は行ベースの詳細一覧 |
 | `remember_favorite_view_state` | bool | false | お気に入りごとの表示状態の自動記憶・復元。対象は `grid_view_mode` / `grid_cols` / `thumb_aspect` / `thumb_aspect_auto` / `grid_display_order` / `sort_order` / `default_spread_mode` / `default_reading_flow`。専用値は `adjustment.db.favorite_view_states` に UUID キーで保存し、共通値は `Settings` の非永続 overlay が分離する |
 | `details_sort_key` | DetailsSortKey | Toolbar | 詳細表示モードの列ヘッダソートキー。`Toolbar` はツールバーのロード時ソート順、ほかに Name / Rating / Tags / Kind / PageCount / Place / Size / Modified / Created / State / ImageDimensions / VideoDuration / VideoDimensions / VideoCodec |
@@ -2896,7 +2896,7 @@ Explorer で開く。検索結果など複数チェックから単一の実フ�
 | `thumb_name_max_lines` | u32 | 1 | 名前の最大行数1〜4（読込時clamp、serde/DB欠落時1）。1行は幅省略し、幅優先OFFではファイル名18文字上限を維持。2行以上は18文字上限を外し、元のLFと幅による折り返しで行数を数える。途中の空行は各1行、末尾LFはすべて無視。最終行に残りがあればLFを含めず省略する。下端固定、上側表示や2行以上でのセル外配置では行数を減らす。1行の試行の配置は幅優先OFFでは従来のblocked_by_topを維持。設定が1行なら元のLFも含め幅優先OFFは従来のfit_text、ONのファイル名は二分探索で計測する。複数行設定から1行へ減らす場合は最初の区間だけを省略して1行に収める |
 | `thumb_show_type_icon` | bool | true | セル枠左上から右4pt・下4ptに種類アイコンを固定表示する。図形20pt・背景24pt。背景はカテゴリ順と同じ実フォルダ（青緑）/ アーカイブ類（ラズベリー）/ 画像（紫）/ 動画・音声（蘭色）、その他は無彩色。形は詳細一覧と共有。読み込み前後で位置を変えず、OFFでは予約も解除する。設定保存・取り込み/書き出し対象、Remote Web UIは対象外 |
 | `thumb_name_prioritize_width` | bool | false | ファイル名の表示幅を優先する（serde/DB欠落時false、設定転送対象）。ONでは名前を左右余白以外の全幅で中央寄せし、18文字上限を外して実測幅で省略する。形式バッジは名前の実測矩形の直上へ左寄せする。直上に置けない形式は省略し、名前を狭めない。名前なし／配置不可なら形式は従来の下段。フォルダ名バッジは不変。評価・件数・長さ・四隅・前回位置帯は共通配置の使用済み領域で回避する。再描画で反映、Remote Web UIは対象外 |
-| `thumb_show_image_names` | bool | false | 画像のファイル名を表示する（serde/DB欠落時false、設定転送対象）。通常画像と書庫内画像のbasenameを下部プレートへ渡し、既存の文字サイズ・最大行数・幅優先・衝突回避を適用する。画像名・評価・右下表示は幅優先・種類アイコンの設定に関係なく中央タイトルを避ける。PDFページ（合成のページ番号）・スタック（prefix集約）・検索コンテナ・コレクションの代替セルは対象外。他の種類の名前表示は不変。再描画で反映、Remote Web UIは対象外 |
+| `thumb_show_image_names` | bool | true | 画像のファイル名を表示する（serde/DB欠落時true、設定転送対象）。通常画像と書庫内画像のbasenameを下部プレートへ渡し、既存の文字サイズ・最大行数・幅優先・衝突回避を適用する。画像名・評価・右下表示は幅優先・種類アイコンの設定に関係なく中央タイトルを避ける。PDFページ（合成のページ番号）・スタック（prefix集約）・検索コンテナ・コレクションの代替セルは対象外。他の種類の名前表示は不変。再描画で反映、Remote Web UIは対象外 |
 | `thumb_show_media_duration` | bool | true | 動画・音声のサムネイル右下に長さを表示する。1 時間未満は `m:ss`、1 時間以上は `h:mm:ss`。フィルタ一致数と既存バッジを優先し、衝突時は上へ移し、空きがなければ非表示。可視 + 先読みだけ既存遅延メタ worker で取得する。設定項目がない既存 JSON / settings.db も true になる |
 | `thumb_show_resume_meter` | bool | true | フォルダ・ZIP・PDF・RAR/CBR・7z/CB7・LZH/LHA の読書位置（変換キャッシュ削除後も保持）と、動画・音声の再生位置をサムネイル下端に常に左から右へ表示する。ONでは位置なし・画像・その他を含む全セルに固定下端9 logical pt帯を予約し、左右の下端ラベルと検索/コレクションのcaptionを一律13pt上げる (ただし代表画像なし・未ロードの階層パス caption は上端を維持し、下端だけ13pt縮めて再配置する。省略は親階層から行い末端名を残す)。帯はセルの左右4pt内側の全幅・下端から4ptで固定。バーの有無・媒体種別ではgeometryを変えず、OFFで予約なしの従来位置へ戻す。動画・音声は最後まで視聴した記録があれば長さ未取得でも満タンとし、途中位置は既存の保存済み位置/取得済み長さから比率を求め、長さバッジOFFでも既存の可視+近傍取得を行う。watchedも途中位置もないものにはtrack/fillを表示せず、ONなら空きだけを残す。途中位置は長さ未確定/不正・位置超過・source不一致では表示しない。EOF/末尾5秒以内で新たに保存した媒体はwatchedに記録し、再開位置は従来どおり消す。以前に消えた記録は補完しない。本の読み方向や `fullscreen_seek_direction` には連動しない。全体共通の環境設定 → 表示 → サムネイルで変更する。OFF でも位置の記録とメモリ更新は続く。本はONに戻すと追加読み取りなしに表示でき、動画・音声は取得済みの長さがあれば表示し、未取得なら既存workerで取得する。欠落した JSON / settings.db 設定と既定設定も true |
 | `thumb_tooltip_show_filename` | bool | true | 選択情報にファイル名を表示するか |
@@ -2945,7 +2945,7 @@ Explorer で開く。検索結果など複数チェックから単一の実フ�
 | `use_native_shell_context_menu` | bool | true | リリース済み設定との読み書き互換のためだけに残す旧フィールド。現在は値を無視し、実ファイル / 実フォルダの native 右クリックメニューへ Windows Shell 項目を常に含める |
 | `show_windows_context_menu_inline` | bool | false | Windows Shell 項目を mIV 項目と同じ階層へ併記する。OFF では末尾の「Windows のメニュー」サブメニューへまとめ、開くまで `QueryContextMenu` を遅延する |
 | `skip_recycle_bin_delete_confirmation` | bool | false | mIV の事前判定が `RecycleBin` かつ実フォルダを含まないとき、ZIP / PDF / 変換対象アーカイブを含めて mIV 側の削除確認を省略する。実フォルダを含む場合は常に確認する。複数選択は 1 件でも `MayPermanent` なら確認を維持し、キャンセルを初期選択にする。`FOF_WANTNUKEWARNING` には影響しない |
-| `ring_shortcuts` | RingShortcutSettings | default | リングショートカット設定。右ドラッグ mode (`right_drag_grid` / `right_drag_image` / `right_drag_video` / `right_drag_edit`) は未使用 / リング / ジェスチャを文脈別に保持し、`short_right_click_image` / `short_right_click_video` は画像 / 動画ビューアの短い右クリックを閉じる / 何もしない / メニュー表示から個別に選ぶ（既定は閉じる）。`select_grid_item_on_right_drag_start` はグリッドの有効な右ドラッグ開始セルを押下時点で選択するかを保持する（既定 false）。旧 `mouse_flick_enabled` は互換読み込み用のグローバルリングトグルとして残す。グリッド / 画像フルスクリーン / 動画フルスクリーンごとの 8 方向スロット、4 文脈ごとのマウスジェスチャ割り当て (`mouse_gestures_*`)、`mouse_buttons_grid` / `mouse_buttons_image` / `mouse_buttons_video` によるマウス戻る / 進む / ホイールクリックの個別割り当て、リング / ジェスチャのガイド表示設定、マウスジェスチャ実行後の通知表示設定 (`mouse_gesture_result_toast_visible`、既定 true)、移行ダイアログ表示済み状態、X ピッカー初回案内の表示済み状態を保持する。通知を OFF にしてもジェスチャのアクションと、そのアクション自身が出す結果・エラー表示は抑止しない。画像 / 動画フルスクリーンのマウスボタン候補では `C:\`〜`Z:\`、お気に入り、閲覧履歴、★一覧などの場所移動系を候補外にする。マウスジェスチャ追加 UI は実際の右ドラッグ軌跡を記録して方向列へ変換し、既存ジェスチャの再記録も同じ記録ダイアログで行う。ゲームパッド X リング/ピッカーは常時有効。旧 `gamepad_ring_enabled` / `mouse_back_forward_action` は migration 用、旧 Shift / Alt + ホイール設定は互換読み込み用にのみ残す |
+| `ring_shortcuts` | RingShortcutSettings | default | リングショートカット設定。右ドラッグ mode (`right_drag_grid` / `right_drag_image` / `right_drag_video` / `right_drag_edit`) は未使用 / リング / ジェスチャを文脈別に保持し、`short_right_click_image` / `short_right_click_video` は画像 / 動画ビューアの短い右クリックを閉じる / 何もしない / メニュー表示から個別に選ぶ（既定はメニュー表示）。`select_grid_item_on_right_drag_start` はグリッドの有効な右ドラッグ開始セルを押下時点で選択するかを保持する（既定 false）。旧 `mouse_flick_enabled` は互換読み込み用のグローバルリングトグルとして残す。グリッド / 画像フルスクリーン / 動画フルスクリーンごとの 8 方向スロット、4 文脈ごとのマウスジェスチャ割り当て (`mouse_gestures_*`)、`mouse_buttons_grid` / `mouse_buttons_image` / `mouse_buttons_video` によるマウス戻る / 進む / ホイールクリックの個別割り当て、リング / ジェスチャのガイド表示設定、マウスジェスチャ実行後の通知表示設定 (`mouse_gesture_result_toast_visible`、既定 true)、移行ダイアログ表示済み状態、X ピッカー初回案内の表示済み状態を保持する。通知を OFF にしてもジェスチャのアクションと、そのアクション自身が出す結果・エラー表示は抑止しない。画像 / 動画フルスクリーンのマウスボタン候補では `C:\`〜`Z:\`、お気に入り、閲覧履歴、★一覧などの場所移動系を候補外にする。マウスジェスチャ追加 UI は実際の右ドラッグ軌跡を記録して方向列へ変換し、既存ジェスチャの再記録も同じ記録ダイアログで行う。ゲームパッド X リング/ピッカーは常時有効。旧 `gamepad_ring_enabled` / `mouse_back_forward_action` は migration 用、旧 Shift / Alt + ホイール設定は互換読み込み用にのみ残す |
 | `first_setup_completed` | bool | false | 初回セットアップダイアログ (テーマ / AI 機能 / ビューワモード) を完了したか |
 | `ui_theme` | UiTheme | System | メイン UI のテーマ（System / Light / Dark）。System は Windows のアプリ用色に追従 |
 | `app_icon_color` | AppIconColor | pink | 環境設定 > 全般「アプリのアイコンの色」。pink / sky / green / orange / navy / teal / graphite。未知値は pink。設定転送の対象。設定と `--settings-override` を読んだ直後にプロセスで固定し、窓・Alt+Tab・タスクバー・トレイ（後から ON にする場合を含む）に使う。保存・取り込み・AI の設定変更・復元は次回起動から反映。exe の主アイコンとインストーラのショートカットはピンクのまま。AppUserModelID とピン留めの情報は起動時の色と起動用 exe のパスで固定する (ピンク以外は ID の末尾に色名。色ごとに別のボタン)。窓の native allocation lease と同じ寿命で付け外しする。色を変えたら再起動後に前の色のピンを外してピン留めし直す。実機での採用条件は [設計 §10](app-icon-color-970-plan.md#10-実機確認-サブ-pc-への依頼) を参照 |
@@ -3020,7 +3020,7 @@ Explorer で開く。検索結果など複数チェックから単一の実フ�
 | `cache_zip_always` | bool | true | ZIP 内画像は常にキャッシュ |
 | `edit_preview_cache_enabled` | bool | true | フルスクリーン編集終了時に消しゴム・補正レイヤー・隠蔽加工・テキスト／スタンプ・切り取りまでの派生プレビューを保存し、サムネイル一覧へ反映する。下地と注釈は分離保存し、色調補正は表示時に下地へだけ適用してから注釈を合成する。final AI / post-filter は含めない。OFF を確定すると派生キャッシュを削除する |
 | `edit_preview_cache_max_bytes` | u64 | 1,000,000,000 | 編集プレビューキャッシュの容量上限。環境設定では MB 単位で指定し、超過時は最終アクセスが古いものから削除する |
-| `archive_cache_max_bytes` | u64 | 0 | RAR / 7z / LZH / (非 ZIP 入れ子入り) ZIP から作成した変換済み ZIP キャッシュの容量上限。`0` は無制限。環境設定では MB 単位で指定する。上限を超えた場合は、次回の変換完了後に最終アクセスが古いキャッシュから削除する。直近で作成したキャッシュは、単体で上限を超えても削除しない |
+| `archive_cache_max_bytes` | u64 | 20_000_000_000（20,000 MB） | RAR / 7z / LZH / (非 ZIP 入れ子入り) ZIP から作成した変換済み ZIP キャッシュの容量上限。`0` は無制限。環境設定では MB 単位で指定する。上限を超えた場合は、次回の変換完了後に最終アクセスが古いキャッシュから削除する。直近で作成したキャッシュは、単体で上限を超えても削除しない |
 | `archive_file_handling` | ArchiveFileHandling | Ask | RAR / 7z / LZH (および非 ZIP アーカイブを入れ子に含む ZIP) の扱い。非ソリッド・入れ子なし・暗号化なし RAR は直接閲覧し、それ以外を `Ask` / `Convert` で変換する。`Ignore` は直接閲覧対象を含め一覧・フォルダ移動で扱わない |
 | `epub_file_handling` | EpubFileHandling | Ask | EPUB を PDF に変換して開くときの確認方法。`Ask` は確認画面を表示、`Convert` は確認なしで変換、`Ignore` は一覧・フォルダ移動から除き、変換済みの本も開かない。RAR / 7z / LZH の設定とは独立 |
 | `archive_convert_without_dialog` | bool | false | 旧設定互換フィールド。新規 UI / 実行時判定は `archive_file_handling` を使い、保存時は `archive_file_handling == Convert` に同期する |
@@ -3142,7 +3142,7 @@ typed event の送信だけを行い、前面化しない。受付できない�
 | `show_toolbar_prev_folder` / `show_toolbar_next_folder` | bool | true | フォルダバーにツリー順の前/次フォルダ (▲/▼) を表示。設定画面ではペアとして扱う |
 | `show_address_bar_favorite_button` | bool | true | フォルダバーにお気に入り追加/設定 (♡/♥) を表示 |
 | `show_address_bar_history_menu` | bool | true | フォルダバーに最近開いたフォルダ履歴メニューを表示 |
-| `show_address_bar_folder_pin` | bool | true | フォルダバーに代表サムネ固定 (📌) を表示 |
+| `show_address_bar_folder_pin` | bool | false | フォルダバーに代表サムネ固定 (📌) を表示 |
 | `show_location_{drive_list,reading_history,rating,bookshelf,file_organize_destinations,desktop,pictures,downloads,videos,music,drive_roots}` | bool | true | フォルダバーの場所▼に表示する項目を個別に切り替える。フォルダバー左端の `フォルダ:` ラベルまたは場所▼を右クリックして変更。整理先は環境設定の登録欄でも変更できる。Remote Homeにも反映し、旧設定で欠けた項目は表示ON |
 | `show_toolbar_rating` | bool | true | ツールバーにレーティング（★）フィルタを表示 |
 | `show_toolbar_cols` / `show_toolbar_aspect` / `show_toolbar_sort` | bool | true（ソートの生成・リセット既定は false、旧設定の省略は true） | ツールバーに列 / 比率 / ソートセクションを表示 (v2.0.0)。空き領域右クリックで切替。項目が無くてもセクションのラベルは残す |
@@ -3801,7 +3801,7 @@ SourceURL と画像候補のある HTML を検出して小窓へ通知する。�
 - [x] 右クリックコンテキストメニュー（mIV 先頭項目: 実ファイル / 実フォルダの切り取り・コピー。その他: パスコピー・画像コピー・フォルダを開く・回転・削除・新規フォルダ作成 / Windows 標準メニューのコピー・カット・ペースト等）
 - [x] ファイル D&D 送出（グリッドのセルを左ドラッグでエクスプローラ等へコピー。複数選択対応、フォルダ・ZIP/PDF 本体も対象、仮想フォルダ内画像は対象外）。非同期を選択するコピー先では Drop 復帰後の転送完了を待たない。OLE モーダル区間、同期 target、開始前の Shell 解決コストは残る。コピー中に mIV を終了した場合の完遂は保証せず、終了時の待機・確認・回復処理は追加しない (file-drag-drop-design.md §12)。
 - [x] ファイル D&D 受け取り（エクスプローラ等から mIV へドロップ → 現在表示中のフォルダへコピー。ZIP/PDF など仮想フォルダ表示中は拒否）
-- [x] フルスクリーン右クリック（画像 / 動画別に短押しを「閉じる（既定）/ 何もしない / コンテキストメニュー」から選択。右ドラッグ OFF 時の長押しメニューは維持。実ファイル / 仮想項目とも native HMENU、仮想項目は mIV 項目のみ）
+- [x] フルスクリーン右クリック（画像 / 動画別に短押しを「コンテキストメニュー（既定）/ 閉じる / 何もしない」から選択。右ドラッグ OFF 時の長押しメニューは維持。実ファイル / 仮想項目とも native HMENU、仮想項目は mIV 項目のみ）
 - [x] 複数選択（Space キー / Ctrl+クリック、チェックマークオーバーレイ）
 - [x] 同名ファイル処理設定（ZIP+フォルダ重複、同名 ZIP 優先、動画+画像重複、拡張子優先度）
 - [x] スクロールバードラッグ対応 + Home/End/PageUp/PageDown キー

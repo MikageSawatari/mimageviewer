@@ -15531,7 +15531,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         s.show_toolbar_next_folder = true;
         s.show_address_bar_favorite_button = true;
         s.show_address_bar_history_menu = true;
-        s.show_address_bar_folder_pin = true;
+        s.show_address_bar_folder_pin = defaults.show_address_bar_folder_pin;
         s.show_address_bar_stack_toggle = true;
         s.show_location_drive_list = true;
         s.show_location_reading_history = true;
@@ -20288,6 +20288,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             ui.horizontal(|ui| {
                 if !crate::ui_pinned_search::PinnedSearchKind::Container.pinned(&self.settings) {
                     ui.label("コンテナ検索:");
+                    let focus_requested = self.favsearch.focus_request;
                     let focus_pending = self.history_input_focus_pending(
                         ctx,
                         crate::ui_pinned_search::PinnedSearchKind::Container.temporary_id(),
@@ -20326,6 +20327,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         );
                     }
                     let mut output = history_output.text;
+                    crate::search_request::apply_select_all(
+                        ui.ctx(),
+                        &self.favsearch.query,
+                        focus_requested,
+                        &mut output,
+                    );
                     let menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
                         ui,
                         &mut output,
@@ -20499,6 +20506,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             ui.horizontal_wrapped(|ui| {
                 ui.label("タグビュー:");
                 let query_before_edit = self.tag_view.query.clone();
+                let focus_requested = self.tag_view.focus_request;
                 let field_output = crate::ui_history_field::show_singleline(
                     ui,
                     &mut self.tag_view.query,
@@ -20518,6 +20526,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     },
                 );
                 let mut output = field_output.text;
+                crate::search_request::apply_select_all(
+                    ui.ctx(),
+                    &self.tag_view.query,
+                    focus_requested,
+                    &mut output,
+                );
                 let menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
                     ui,
                     &mut output,
@@ -40535,7 +40549,9 @@ mod section207_tests {
 
     #[test]
     fn file_organize_destinations_location_toggle_snapshot() {
-        let env = crate::app::setup_app_for_test();
+        let mut env = crate::app::setup_app_for_test();
+        // This menu sample tests the location toggles, not factory pin visibility.
+        env.settings.show_address_bar_folder_pin = true;
         let app = Rc::new(RefCell::new(env));
         let render = Rc::clone(&app);
         let fonts = Cell::new(false);
@@ -40733,6 +40749,7 @@ mod section207_tests {
                 env.settings.show_toolbar_next_folder = true;
                 env.settings.show_address_bar_history_menu = true;
                 env.settings.show_address_bar_favorite_button = true;
+                env.settings.show_address_bar_folder_pin = true;
                 env.settings.show_address_bar_stack_toggle = true;
                 env.settings.show_address_bar_omitted_entries = true;
                 env.settings.toolbar_section_order = vec![TS::FolderTree, TS::Folder];
@@ -40894,6 +40911,7 @@ mod section207_tests {
                         env.settings.show_toolbar_next_folder = buttons;
                         env.settings.show_address_bar_history_menu = buttons;
                         env.settings.show_address_bar_favorite_button = buttons;
+                        env.settings.show_address_bar_folder_pin = buttons;
                         if buttons {
                             let folder = env.tmp.path().join("folder-controls");
                             std::fs::create_dir_all(&folder).unwrap();
@@ -41701,7 +41719,14 @@ mod section207_tests {
     fn section207_toolbar_reset_and_drag_order_include_the_whole_folder_section() {
         let mut app = crate::app::setup_app_for_test();
         app.settings.toolbar_section_new_row.clear();
+        app.settings.show_address_bar_folder_pin = true;
         app.reset_toolbar_customization();
+        assert!(!app.settings.show_address_bar_folder_pin);
+        let saved = crate::settings_db::SettingsDb::open(app.tmp.path())
+            .unwrap()
+            .load_into_settings()
+            .unwrap();
+        assert!(!saved.show_address_bar_folder_pin);
         assert_eq!(app.settings.toolbar_section_new_row, [TS::Folder]);
         assert!(app.settings.toolbar_folder_section_migrated);
         assert!(app.settings.show_facet_sort);
