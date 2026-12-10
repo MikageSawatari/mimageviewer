@@ -911,7 +911,7 @@ Appへ並列の通知bool/Optionを足さず、既存のtake/restore・context�
 |---|---|
 | 静止画、および既存playerのある動画へ新規入場 | 従来のopen確定境界で既存通知経路を使う |
 | 新しい動画の通常open | 早いegui通知を出さず、player/outputのcache採用後に `ShowToast` へ一度配送 |
-| VST起動待ち | 既存のdeferred indexと、復元済みのopen intentが同じcontextで保持する。実loadの完了境界で配送 |
+| VST起動待ち | 当初はdeferred indexとAppへ戻したintentで保持していたが、終了境界が分離していたため§10.11で要求自身の所有へ修正。実loadの完了境界で配送 |
 | decoder待ち・detached host待ち | `NativeVideoOpenPending.from_grid` で同じtyped intentを持ち、ready pollから通常loadへ戻す |
 | source swap・動画送り・同じviewer内のopen | 新規入場ではないので通知しない。回転payloadの生成はそれぞれのsource採用境界で行う |
 | 待機の取消・対象変更・close・contextの破棄 | 既存のrequest退役/resetでintentも破棄。時間待ちの再送や他contextへの通知移動を追加しない |
@@ -1002,3 +1002,94 @@ cargoによるコンパイル・check・test・nextest・clippy、ビルド、�
 コミットは実施していない。共有runnerにはまず `display_mirror_1039|video_rotation_1039`、
 関連回帰には `native_video_fault_swap|keymap|frame_refresh|viewer_context_registry|context_menu` を引き継ぐ。
 実機の全画面/F12新規動画入場の通知表示、キー保持、実presenter再生成後の表示は未確認。
+
+### 10.11 実装レビュー r2 への対応
+
+#### 原因と所有の修正
+
+VST起動待ちは `Option<usize>` に対象を持ち、受理済みの `ViewerEntry` を
+Appの `fs_open_intent_from_grid` へ戻していた。通常closeと無効要求の破棄は前者だけを消すため、
+取消したopenの入場情報が後続の非grid openへ渡っていた。
+decoder/host待ちの要求自身にはintentがあったが、ready時にAppへ戻してloadしていた。
+その復元も別の未受理openの `Grid` を上書きし得る同型の所有分離だった。
+
+VST要求を `DeferredMediaOpen { idx, open_intent }` にして、受理済み入場情報は要求自身で所有する。
+通常video/audio open、VST再開、decoder/host再開、parkedのloadへintentを引数で直接渡す。
+待機のためにAppの次open用スロットへ戻す経路をなくし、要求のtake/dropと入場情報の退役を一致させた。
+新しいAppのpending fieldや通知専用状態は追加しない。loadの任意引数の `None` は既存の通常load、
+`Some(intent)` は受理済み要求からのloadを表し、後者はApp側の未受理 `Grid` を消費しない。
+
+新しいopenの受理とparkedの対象採用には、同じ `retire_mounted_deferred_media_open` を使う。
+同じindexへの再openやcache hitも旧要求の置換であるため、旧VST要求とそのcontext所有のnative要求を
+ここで退役させてから、新しい要求を作る。別context所有のnative要求には触れない。
+cache済み音声への再openもこの共通境界へ含め、動画だけの個別cleanupを不要にした。
+
+未受理 `Grid` の従来の保持・消費規則は変更しない。通常closeや無効要求の破棄にAppの一括resetを足していない。
+既存のフォルダ内再openやparkedナビが明示していたgrid由来の解除もそのまま。
+待機中の操作を制限する案は採らず、既存要求に入場情報をまとめて状態の組合せを減らした。
+
+#### 待機要求と終了境界の台帳
+
+`ViewerEntry` は `open_fullscreen_with_metadata_boundary_inner` がopenを受理し、
+一覧起点かつ閲覧前と分類したときだけ生成する。以下は生成前の待機も含めて列挙した。
+
+| 待機要求・経路 | 入場情報と終了境界 |
+|---|---|
+| VST起動待ち (動画・音声) | `DeferredMediaOpen` が所有。`prepare_viewer_presentation_close` の通常close (`release_viewer_surfaces_for_removed_paths` の削除/リネーム前closeも含む)、`take_mounted_deferred_vst3_media_open` のfullscreen/index・media種別・cache不一致破棄、新しいopenの受理、parked対象の採用で要求ごと退役 |
+| VST要求のindex変更 | `remove_items_batch` と `finish_snapshot_windows_media_index_swap` で `request.remap`。対象残存ならintentを保ちindexだけ更新、対象欠落なら要求とintentを一緒に破棄 |
+| decoder/host待ちのregular open | `NativeVideoOpenPending.from_grid` が所有。ready pollはintentをloadへ直接移譲。`clear_native_video_open_pending`、新しいopen/parked対象採用、待機要求の上書き、fullscreen移動・path/種別変更・cache採用のpoll破棄、host/decoder timeoutで退役 |
+| native要求の別経路の終了 | `clear_mounted_native_video_pending`、`discard_parked_native_video_pending_for_window`、source-swap開始のclear、items削除、snapshot remapの対象欠落で要求ごと退役。owner不一致のpollは取消ではなく、元ownerの要求を保持 |
+| contextの退避・復元・退役 | VST要求全体を既存bundleでsnapshot/swap。native要求は既存context IDで所有を判定。`close_and_retire_context` の実close、ownerのclose/discard、bundle dropで終了。兄弟contextの要求・Gridは維持 |
+| 起動時のパス解決・リスト復元 | `startup_open_path`、`StartupOpenPathResolvePending`、`StartupListIntent::RestoreList` は入場の受理前で `ViewerEntry` を持たない。`finish_replaced_startup_open_pending`、`cancel_unresolved_open_for_navigation` / `for_remote_session` / 通常cancel、worker dropで終了。成功時のfile openは既存の新しいGrid要求として受理へ進む |
+| sidecar復元後のfullscreen再開 | `DeferredFullscreen` は受理前のidx/item key/adoption/load契約だけを持つ。`cancel_sidecar_restore_fullscreen_reopen` とcontext/generation/item不一致で終了。既存Appの未受理Gridを待機と無関係に解除しない |
+| ZIP/PDF/EPUB・変換・password・本の構築待ち | `DeferredFsReopen`、`ArchiveConvertDeferredFullscreen`、`EpubOpenRestore`、book projection/permissionは入場受理前でEntryを持たない。`retire_book_deferred_open`、`retire_book_presentation_permission`、`clear_archive_convert_deferred_fullscreen`、`cancel_archive_convert_for_navigation`、`retire_fullscreen_reopen`、conversion/passwordのowner終了が既存の取消境界。確定後のopenで初めて分類 |
+| folder pane / DFS / collection / media候補解決 | target・adoption・history・generationを保持し、Entryは持たない。`cancel_pending_folder_nav`、`cancel_folder_pane_open`、`cancel_required_fullscreen_folder_open` / `supersede_required_fullscreen_folder_open`、`cancel_collection_navigation_intent`、`cancel_media_navigation_pending_for_current_context` で終了 |
+| source/fast/tile swap・presenter再生成 | 既存viewer/playerの継続でEntryを持たない。source swap開始時は旧regular openをclear。既存のfault/timeout/close/target置換で各要求を退役させる規則は維持 |
+
+生成前の要求に入場情報を複製する変更は不要と判断した。受理後に保持できる要求はVSTとregular native openに集約され、
+成功はloadへの直接移譲、失敗・取消・置換は要求の終了という同じ所有規則になる。
+detached述語・window割当・viewport生成/退役の条件は変更していない。
+既存のindex/bool参照は型から同じ値を射影するだけで、表示条件を追加していない。
+
+#### 追加・更新した試験 (定義のみ)
+
+filterは `display_mirror_1039`。新規12件を追加した。
+取消の再現で `fullscreen_idx = None` を直接代入せず、本番のclose・破棄・置換・remap関数を通す。
+各終了後の非grid openをdisconnected native outputまで進め、command busのtoastが空であることを検査する。
+別の未受理Gridがあるケースはその保持を別に検査し、意図的なgrid openを非grid扱いしない。
+
+- `display_mirror_1039_vst_close_invalid_discard_replacement_and_removal_retire_entry`: 動画/音声、実close、削除/リネーム前のsurface解放、無効target/種別/cache、同一/別index再open、cache再open、parked対象採用、items削除。
+- `display_mirror_1039_vst_terminal_boundaries_preserve_unaccepted_grid`: close・無効要求破棄と次Gridの独立性。
+- `display_mirror_1039_native_terminal_boundaries_retire_entry_before_next_open`: 実close・削除/リネーム前のsurface解放・明示clear・mounted clear・path/種別/index/cache不一致・通常/parked置換・要求上書き・host/decoder timeout・items削除。
+- `display_mirror_1039_native_terminal_boundaries_preserve_unaccepted_grid`: nativeのclose・clear・無効要求破棄・timeoutと次Gridの独立性。
+- `display_mirror_1039_deferred_resume_does_not_consume_a_future_grid_intent`: VST/hostの成功時だけ既存Entryを一度配送し、次Gridは保持。
+- `display_mirror_1039_retained_target_index_remap_preserves_the_owned_entry`: 残存する動画のindex更新後も、VST/native要求のEntryを保持して一度配送。
+- `display_mirror_1039_source_swap_cancels_regular_open_with_its_entry`: 実source-swap開始時のregular要求退役。
+- `display_mirror_1039_context_retirement_discards_deferred_media_entry_without_changing_sibling`: VST/native要求のcontextを実closeから退役し、兄弟要求とGridを保持。
+- `display_mirror_1039_parked_native_discard_retires_only_registered_owner_entry`: 登録済み窓への破棄、別窓には非干渉。
+- `display_mirror_1039_mounted_cancel_preserves_foreign_native_entry_and_sibling_vst_request`: mounted ownerだけ取消し、別contextのnative/VST要求とGridを保持。
+- `display_mirror_1039_snapshot_vst_target_removal_retires_entry_and_preserves_next_grid`: snapshotの本番remap境界でVST要求の対象欠落を処理。
+- `display_mirror_1039_snapshot_native_target_removal_retires_entry_and_preserves_next_grid`: snapshotの本番remap境界でnative要求の対象欠落を処理。
+
+既存の `display_mirror_1039_cancelled_native_open_discards_the_entry_without_delivery` は実closeを通すよう変更した。
+`display_mirror_1039_video_startup_wait_delivers_once_after_native_attach` の待機中の期待値は、
+Appではなく要求自身がViewerEntryを所有する、という新しい所有不変条件に合わせた。
+通知は従来どおりattach後一度だけであり、期待する利用者向け動作は変更していない。
+既存のVST/migration/primary suppression/detached exchange fixtureは、新しい要求型の生成とidx射影、consumerの引数へ対応した。
+
+変更箇所は `src/app.rs`、`src/app/display_mirror.rs`、`src/app/native_video.rs`、
+`src/app/viewer_context_registry.rs`、`src/app/snapshot_ops.rs`、`src/ui_fullscreen.rs`、
+`src/app/tests.rs`、`src/app/tests/audio_plugin_migration.rs`、`src/app/tests/display_mirror_1039.rs`、
+`src/app/tests/primary_suppression_906.rs`、`src/app/detached_media_exchange_tests.rs`、
+新規 `src/app/tests/display_mirror_1039_r2.rs` と `src/app/tests/display_mirror_1039_context_r2.rs`、
+本設計書と `docs/detached-rework-plan.md` §11。
+
+#### 今回実行した静的確認と未実行の検証
+
+- 変更Rust13ファイルを直接 `rustfmt --edition 2024 --config skip_children=true` で整形し、同じ対象への `--check` が成功。
+- `git diff --check` は成功。`python scripts/check_ui_glyphs.py` は危険なUIグリフ0。
+- Pythonで新規試験12件と本節の一覧の一致、Appへの受理済みintent復元代入がないこと、取消試験の実close使用、PNGと `CHANGELOG.md` の変更なしを照合した。
+
+cargoによるコンパイル・check・test・nextest・clippy、ビルド、製品起動、実機確認、PNG生成/更新、コミットは実施していない。
+共有runnerには `display_mirror_1039` と、関連の `vst3|audio_plugin_migration|primary_suppression|independent_media_exchange|viewer_context_registry|snapshot|video_rotation_1039` を引き継ぐ。
+新規試験は定義までで、実行結果は未確認。新しい仕様判断の依頼はない。

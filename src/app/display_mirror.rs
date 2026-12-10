@@ -34,6 +34,26 @@ impl FsGridOpenIntent {
     }
 }
 
+/// An admitted media open owns its origin until it is loaded or discarded.
+/// Never restore this intent to the App's unaccepted next-open slot.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeferredMediaOpen {
+    pub(crate) idx: usize,
+    pub(crate) open_intent: FsGridOpenIntent,
+}
+
+#[cfg(windows)]
+impl DeferredMediaOpen {
+    pub(crate) fn new(idx: usize, open_intent: FsGridOpenIntent) -> Self {
+        Self { idx, open_intent }
+    }
+
+    pub(crate) fn remap(self, remap: impl FnOnce(usize) -> Option<usize>) -> Option<Self> {
+        remap(self.idx).map(|idx| Self { idx, ..self })
+    }
+}
+
 impl App {
     pub(super) fn main_window_is_browsing(&self) -> bool {
         #[cfg(windows)]

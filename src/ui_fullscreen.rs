@@ -34406,7 +34406,9 @@ impl App {
                 .waiting_for_display();
         #[cfg(windows)]
         let vst3_waiting_for_video = is_video
-            && self.vst3_deferred_media_open == Some(fs_idx)
+            && self
+                .vst3_deferred_media_open
+                .is_some_and(|request| request.idx == fs_idx)
             && self.vst3_startup_load.is_some();
         #[cfg(not(windows))]
         let vst3_waiting_for_video = false;

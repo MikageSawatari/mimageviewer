@@ -111,6 +111,10 @@ mod close_nav_801;
 #[cfg(windows)]
 mod direct_navigation_worker_scan;
 mod display_mirror_1039;
+#[cfg(windows)]
+mod display_mirror_1039_context_r2;
+#[cfg(windows)]
+mod display_mirror_1039_r2;
 mod grid_edge_buttons_1855;
 #[cfg(windows)]
 mod primary_suppression_906;
@@ -11084,7 +11088,7 @@ fn effetune_and_vst_startup_gate_releases_deferred_media_once_in_either_order() 
         let ctx = egui::Context::default();
         app.items = vec![GridItem::Video(PathBuf::from(r"C:\fixture\movie.mp4"))];
         app.fullscreen_idx = Some(0);
-        app.vst3_deferred_media_open = Some(0);
+        app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(0, FsGridOpenIntent::None));
         let (vst_tx, vst_rx) = mpsc::channel();
         app.vst3_startup_load = Some(Vst3StartupLoadPending {
             rx: vst_rx,
@@ -11105,7 +11109,10 @@ fn effetune_and_vst_startup_gate_releases_deferred_media_once_in_either_order() 
             app.poll_effetune(&ctx);
         }
         assert!(app.media_startup_load_pending());
-        assert_eq!(app.vst3_deferred_media_open, Some(0));
+        assert_eq!(
+            app.vst3_deferred_media_open.map(|request| request.idx),
+            Some(0)
+        );
         if vst_finishes_first {
             app.effetune.set_test_startup_completion(Err(
                 crate::effetune::EffetuneFailure::LoadFailed("fixture".into()),
@@ -11116,11 +11123,14 @@ fn effetune_and_vst_startup_gate_releases_deferred_media_once_in_either_order() 
             app.poll_vst3_startup_load(&ctx);
         }
         assert!(!app.media_startup_load_pending());
-        assert_eq!(app.vst3_deferred_media_open, None);
+        assert_eq!(
+            app.vst3_deferred_media_open.map(|request| request.idx),
+            None
+        );
 
         let mut resumed = Vec::new();
-        app.consume_deferred_vst3_media_open_in_all_contexts(|_, idx| resumed.push(idx));
-        app.consume_deferred_vst3_media_open_in_all_contexts(|_, idx| resumed.push(idx));
+        app.consume_deferred_vst3_media_open_in_all_contexts(|_, idx, _| resumed.push(idx));
+        app.consume_deferred_vst3_media_open_in_all_contexts(|_, idx, _| resumed.push(idx));
         assert!(
             resumed.is_empty(),
             "the real completion handler already resumed media"
@@ -11217,14 +11227,15 @@ fn vst3_production_traversal_survives_removing_a_later_paused_window() {
                 r"C:\videos\{window_id}.mp4"
             )))];
             context.fullscreen_idx = Some(0);
-            context.vst3_deferred_media_open = Some(0);
+            context.vst3_deferred_media_open =
+                Some(DeferredMediaOpen::new(0, FsGridOpenIntent::None));
             context.viewer_presentation = ViewerPresentation::DetachedWindow;
             context.set_detached_window_binding_for_test(Some(window_id));
         });
     }
 
     let mut consumed = Vec::new();
-    app.consume_deferred_vst3_media_open_in_all_contexts(|mounted, idx| {
+    app.consume_deferred_vst3_media_open_in_all_contexts(|mounted, idx, _| {
         let window_id = mounted
             .detached_viewer_window_id()
             .expect("parked VST3 callback must run in the owning context");
@@ -11255,7 +11266,7 @@ fn vst3_production_traversal_survives_removing_a_later_paused_window() {
     for window_id in [first_id, last_id] {
         assert_eq!(
             app.with_window_viewer_context(window_id, |mounted| {
-                mounted.vst3_deferred_media_open
+                mounted.vst3_deferred_media_open.map(|request| request.idx)
             }),
             Ok(None)
         );
@@ -11277,13 +11288,13 @@ fn parked_vst3_consume_panic_restores_marker_bundle_and_main_projection() {
     app.push_window_context_for_test(&ctx, window_id, |parked| {
         parked.items = vec![GridItem::Video(parked_path.clone())];
         parked.fullscreen_idx = Some(0);
-        parked.vst3_deferred_media_open = Some(0);
+        parked.vst3_deferred_media_open = Some(DeferredMediaOpen::new(0, FsGridOpenIntent::None));
         parked.viewer_presentation = ViewerPresentation::DetachedWindow;
         parked.set_detached_window_binding_for_test(Some(window_id));
     });
 
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        app.consume_deferred_vst3_media_open_in_all_contexts(|mounted, idx| {
+        app.consume_deferred_vst3_media_open_in_all_contexts(|mounted, idx, _| {
             assert_eq!(idx, 0);
             assert_eq!(
                 mounted.native_video_parked_live_input_window_id,
@@ -11307,7 +11318,7 @@ fn parked_vst3_consume_panic_restores_marker_bundle_and_main_projection() {
         app.with_window_viewer_context(window_id, |mounted| {
             (
                 mounted.items[0].drag_source_path().map(Path::to_path_buf),
-                mounted.vst3_deferred_media_open,
+                mounted.vst3_deferred_media_open.map(|request| request.idx),
             )
         }),
         Ok((Some(parked_path), None)),
@@ -83068,16 +83079,22 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let mut app = setup_app();
         app.requested.insert(3, false);
         app.requested.mark_finalized_for_test(4);
-        app.vst3_deferred_media_open = Some(5);
+        app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(5, FsGridOpenIntent::None));
         let main_cancel = std::sync::Arc::clone(&app.cancel_token);
         let context_id = app.stash_mounted_as_active_for_test(93);
         let bundle_cancel = std::sync::Arc::clone(&app.cancel_token);
         // mount 中 (= 空コンテキスト側): main の bookkeeping は bundle に退避され、App 側は
         // 空 bookkeeping + 独立 token を持つ。
         assert!(app.requested.is_empty());
-        assert_eq!(app.vst3_deferred_media_open, None);
+        assert_eq!(
+            app.vst3_deferred_media_open.map(|request| request.idx),
+            None
+        );
         app.with_viewer_context(context_id, |mounted| {
-            assert_eq!(mounted.vst3_deferred_media_open, Some(5));
+            assert_eq!(
+                mounted.vst3_deferred_media_open.map(|request| request.idx),
+                Some(5)
+            );
         })
         .unwrap();
         assert!(std::sync::Arc::ptr_eq(&app.cancel_token, &bundle_cancel));
@@ -83090,7 +83107,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.with_viewer_context(context_id, |mounted| {
             assert!(mounted.requested.contains_key(&3));
             assert!(mounted.requested.finalized_image_wait(4));
-            assert_eq!(mounted.vst3_deferred_media_open, Some(5));
+            assert_eq!(
+                mounted.vst3_deferred_media_open.map(|request| request.idx),
+                Some(5)
+            );
             assert!(std::sync::Arc::ptr_eq(&mounted.cancel_token, &main_cancel));
         })
         .unwrap();
@@ -83358,26 +83378,33 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.selected = Some(video);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.set_detached_window_binding_for_test(Some(window_id));
-        app.vst3_deferred_media_open = Some(video);
+        app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(video, FsGridOpenIntent::None));
         app.begin_mounted_detached_session_for_test(window_id, DetachedSource::Video);
 
         assert!(app.promote_active_detached_video_for_main_context_change());
-        assert_eq!(app.vst3_deferred_media_open, None);
         assert_eq!(
-            app.with_active_viewer_context(|active| active.vst3_deferred_media_open)
+            app.vst3_deferred_media_open.map(|request| request.idx),
+            None
+        );
+        assert_eq!(
+            app.with_active_viewer_context(|active| active
+                .vst3_deferred_media_open
+                .map(|request| request.idx))
                 .flatten(),
             Some(video)
         );
         assert!(app.park_active_detached_context_for_new_grid_open(&ctx, video));
         assert!(app.active_viewer_context_id().is_none());
         assert_eq!(
-            app.with_window_viewer_context(window_id, |bundle| bundle.vst3_deferred_media_open)
+            app.with_window_viewer_context(window_id, |bundle| bundle
+                .vst3_deferred_media_open
+                .map(|request| request.idx))
                 .unwrap(),
             Some(video)
         );
 
         let mut consumed = Vec::new();
-        app.consume_deferred_vst3_media_open_in_all_contexts(|mounted, idx| {
+        app.consume_deferred_vst3_media_open_in_all_contexts(|mounted, idx, _| {
             consumed.push((
                 mounted.detached_viewer_window_id(),
                 mounted.native_video_parked_live_input_window_id,
@@ -83388,7 +83415,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         assert_eq!(consumed, vec![(Some(window_id), Some(window_id), video)]);
         app.with_window_viewer_context(window_id, |parked| {
-            assert_eq!(parked.vst3_deferred_media_open, None);
+            assert_eq!(
+                parked.vst3_deferred_media_open.map(|request| request.idx),
+                None
+            );
             assert!(parked.pending_auto_fs_open);
         })
         .expect("parked bundle");
@@ -83406,22 +83436,30 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             context.items = items;
             context.fullscreen_idx = Some(video);
             context.viewer_presentation = ViewerPresentation::DetachedWindow;
-            context.vst3_deferred_media_open = Some(video);
+            context.vst3_deferred_media_open =
+                Some(DeferredMediaOpen::new(video, FsGridOpenIntent::None));
         });
 
         app.fullscreen_idx = Some(first);
         app.prepare_viewer_presentation_close();
         assert_eq!(
-            app.with_active_viewer_context(|active| active.vst3_deferred_media_open)
+            app.with_active_viewer_context(|active| active
+                .vst3_deferred_media_open
+                .map(|request| request.idx))
                 .flatten(),
             Some(video)
         );
 
-        app.vst3_deferred_media_open = Some(video);
+        app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(video, FsGridOpenIntent::None));
         app.open_fullscreen(second, crate::app::HistoryTrigger::UserChosen);
-        assert_eq!(app.vst3_deferred_media_open, None);
         assert_eq!(
-            app.with_active_viewer_context(|active| active.vst3_deferred_media_open)
+            app.vst3_deferred_media_open.map(|request| request.idx),
+            None
+        );
+        assert_eq!(
+            app.with_active_viewer_context(|active| active
+                .vst3_deferred_media_open
+                .map(|request| request.idx))
                 .flatten(),
             Some(video),
             "main context open may clear only its own deferred request"
@@ -83485,7 +83523,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             fs_idx: video,
             activated: true,
         });
-        app.vst3_deferred_media_open = Some(video);
+        app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(video, FsGridOpenIntent::None));
 
         // 前方の無関係アイテムを削除 → 全て 1 つ前へ shift し、同じ動画を指し続ける。
         app.remove_items_batch(&[0]);
@@ -83533,7 +83571,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.music_vst_shell.as_ref().map(|s| s.fs_idx),
             Some(video - 1)
         );
-        assert_eq!(app.vst3_deferred_media_open, Some(video - 1));
+        assert_eq!(
+            app.vst3_deferred_media_open.map(|request| request.idx),
+            Some(video - 1)
+        );
 
         // 視聴中の動画そのものを削除 → fullscreen は削除スロットへ詰まった次のアイテムを
         // 指し、音声モード系は畳む。進行中スキャンは cancel、VST シェルは teardown。
@@ -83555,7 +83596,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.music_vst_shell.is_none(),
             "対象削除で VST シェルは teardown"
         );
-        assert_eq!(app.vst3_deferred_media_open, None);
+        assert_eq!(
+            app.vst3_deferred_media_open.map(|request| request.idx),
+            None
+        );
 
         // 残り全部削除 → None (既存の fullscreen_idx.is_none() クリーンアップ経路が閉じる)。
         app.remove_items_batch(&[0]);
@@ -84118,7 +84162,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let audio_path = PathBuf::from(r"C:\music\vst-pending.flac");
         let audio = push_audio(&mut app, audio_path.to_str().unwrap());
         app.fullscreen_idx = Some(audio);
-        app.vst3_deferred_media_open = Some(audio);
+        app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(audio, FsGridOpenIntent::None));
         app.release_viewer_surfaces_for_removed_paths(
             &ctx,
             std::slice::from_ref(&audio_path),
@@ -84129,7 +84173,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let image_path = PathBuf::from(r"C:\pics\still.jpg");
         let image = push_image(&mut app, image_path.to_str().unwrap());
         app.fullscreen_idx = Some(image);
-        app.vst3_deferred_media_open = Some(image);
+        app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(image, FsGridOpenIntent::None));
         app.release_viewer_surfaces_for_removed_paths(
             &ctx,
             std::slice::from_ref(&image_path),
@@ -93916,7 +93960,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             fs_idx: video,
             activated: true,
         });
-        app.vst3_deferred_media_open = Some(video);
+        app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(video, FsGridOpenIntent::None));
         app.normalize_ui_states.insert(
             normalize_key_for_test(video, r"C:\session\playing.mp4"),
             crate::video::normalize_types::NormalizeUiState::OnApplied { gain_db: -2.25 },
@@ -93983,7 +94027,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.music_vst_shell.as_ref().map(|s| s.fs_idx),
             Some(new_idx)
         );
-        assert_eq!(app.vst3_deferred_media_open, Some(new_idx));
+        assert_eq!(
+            app.vst3_deferred_media_open.map(|request| request.idx),
+            Some(new_idx)
+        );
         assert!(
             app.normalize_ui_states
                 .contains_key(&normalize_key_for_test(new_idx, r"C:\session\playing.mp4"))
@@ -94437,7 +94484,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 &ctx,
                 |_| false,
                 || 0,
-                |_, _| panic!("an unavailable host must not resume the open"),
+                |_, _, _| panic!("an unavailable host must not resume the open"),
             );
             let pending = detached.native_video_open_pending.as_ref().unwrap();
             assert_eq!(pending.owner_context_id, context_id);
@@ -94452,7 +94499,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 &ctx,
                 |_| true,
                 || 0,
-                |_, idx| resumed_idx = Some(idx),
+                |_, idx, _| resumed_idx = Some(idx),
             );
             assert!(detached.native_video_open_pending.is_none());
         })
@@ -118971,7 +119018,7 @@ mod ring_saved_group_fullscreen_tests {
         app.items = vec![GridItem::Video(PathBuf::from("C:/clips/vst-pending.mp4"))];
         app.thumbnails = vec![ThumbnailState::Pending];
         app.fullscreen_idx = None;
-        app.vst3_deferred_media_open = Some(0);
+        app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(0, FsGridOpenIntent::None));
         let root = app.tmp.path().join("undo-books");
         std::fs::create_dir_all(&root).unwrap();
         let _tx = pending_undo(&mut app, &root);
@@ -118998,7 +119045,10 @@ mod ring_saved_group_fullscreen_tests {
         );
 
         assert_eq!(app.fullscreen_idx, None);
-        assert_eq!(app.vst3_deferred_media_open, Some(0));
+        assert_eq!(
+            app.vst3_deferred_media_open.map(|request| request.idx),
+            Some(0)
+        );
         assert!(app.projected_viewer_session_open());
         assert_eq!(app.smart_folder_source_lease(), source);
         assert!(app.saved_group_open.is_none());

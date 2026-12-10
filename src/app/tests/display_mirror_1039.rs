@@ -179,19 +179,28 @@ fn display_mirror_1039_video_startup_wait_delivers_once_after_native_attach() {
     assert!(app.media_startup_load_pending());
     app.fs_open_intent_from_grid = true.into();
     app.open_fullscreen(0, HistoryTrigger::UserChosen);
-    assert_eq!(app.vst3_deferred_media_open, Some(0));
+    assert_eq!(
+        app.vst3_deferred_media_open.map(|request| request.idx),
+        Some(0)
+    );
     assert!(
         !app.feedback_toasts_for_test
             .iter()
             .any(|(text, _)| text == "左右反転で表示しています")
     );
-    assert!(app.fs_open_intent_from_grid.is_viewer_entry());
+    assert!(!app.fs_open_intent_from_grid.is_from_grid());
+    assert!(
+        app.vst3_deferred_media_open
+            .unwrap()
+            .open_intent
+            .is_viewer_entry()
+    );
     app.set_image_rotation(0, crate::rotation_db::Rotation::Cw270)
         .unwrap();
     let (_, mut opens) =
         crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
-            app.consume_deferred_vst3_media_open_in_all_contexts(|owner, idx| {
-                owner.start_fs_load(idx)
+            app.consume_deferred_vst3_media_open_in_all_contexts(|owner, idx, open_intent| {
+                owner.start_fs_load_for_media_request(idx, open_intent)
             });
         });
     assert_eq!(opens.len(), 1);
@@ -211,7 +220,9 @@ fn display_mirror_1039_video_startup_wait_delivers_once_after_native_attach() {
             .collect::<Vec<_>>(),
         ["左右反転で表示しています"]
     );
-    app.consume_deferred_vst3_media_open_in_all_contexts(|owner, idx| owner.start_fs_load(idx));
+    app.consume_deferred_vst3_media_open_in_all_contexts(|owner, idx, open_intent| {
+        owner.start_fs_load_for_media_request(idx, open_intent)
+    });
     app.start_fs_load(0);
     assert!(probe.drain_toasts().is_empty());
     assert!(!app.fs_open_intent_from_grid.is_from_grid());
@@ -291,7 +302,7 @@ fn display_mirror_1039_deferred_open_transports_entry_until_output_adoption() {
         &ctx,
         |_| true,
         || usize::MAX,
-        |_, _| panic!("must still wait"),
+        |_, _, _| panic!("must still wait"),
     );
     assert!(
         app.native_video_open_pending
@@ -308,7 +319,7 @@ fn display_mirror_1039_deferred_open_transports_entry_until_output_adoption() {
                 &ctx,
                 |_| true,
                 || 0,
-                |owner, idx| owner.start_fs_load(idx),
+                |owner, idx, open_intent| owner.start_fs_load_for_media_request(idx, open_intent),
             );
         });
     assert!(app.native_video_open_pending.is_none());
@@ -330,7 +341,7 @@ fn display_mirror_1039_deferred_open_transports_entry_until_output_adoption() {
         &ctx,
         |_| true,
         || 0,
-        |_, _| panic!("already adopted"),
+        |_, _, _| panic!("already adopted"),
     );
     assert!(probe.drain_toasts().is_empty());
 }
@@ -346,14 +357,14 @@ fn display_mirror_1039_cancelled_native_open_discards_the_entry_without_delivery
     app.display_mirror.0 = true;
     let intent = FsGridOpenIntent::from(true).admit_viewer_entry(false);
     assert!(app.defer_native_video_open_until_detached_host(0, &path, intent, None, false));
-    app.fullscreen_idx = None;
+    app.close_fullscreen();
     let ctx = egui::Context::default();
     let (_, opens) = crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
         app.poll_native_video_open_pending_with_readiness(
             &ctx,
             |_| true,
             || 0,
-            |_, _| panic!("cancelled open"),
+            |_, _, _| panic!("cancelled open"),
         );
     });
     assert!(opens.is_empty());

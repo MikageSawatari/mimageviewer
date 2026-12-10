@@ -2550,8 +2550,8 @@ pub(in crate::app) struct ViewerContextBundle {
         Arc<std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>>,
     >,
     current_color_catalog: Option<Arc<crate::catalog::CatalogDb>>,
-    /// VST3 startup load 完了まで start_fs_load を保留している、この context の media idx。
-    vst3_deferred_media_open: Option<usize>,
+    /// VST3 startup load 完了まで、media target と受理済みの入場情報を所有する要求。
+    vst3_deferred_media_open: Option<DeferredMediaOpen>,
     fullscreen_idx: Option<usize>,
     /// 分割表示中に、今どちら側を見ているか。分割していなければ `Full`。
     ///
@@ -3565,8 +3565,12 @@ impl<'a> ContextRef<'a> {
 
     pub(in crate::app) fn vst3_deferred_media_open(self) -> Option<usize> {
         match self.source {
-            ContextRefSource::Mounted(app) => app.vst3_deferred_media_open,
-            ContextRefSource::AtRest(bundle) => bundle.vst3_deferred_media_open,
+            ContextRefSource::Mounted(app) => {
+                app.vst3_deferred_media_open.map(|request| request.idx)
+            }
+            ContextRefSource::AtRest(bundle) => {
+                bundle.vst3_deferred_media_open.map(|request| request.idx)
+            }
         }
     }
 

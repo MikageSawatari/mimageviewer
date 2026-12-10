@@ -2563,7 +2563,7 @@ impl App {
                 crate::video::decoder::LIVE_VIDEO_DECODE_THREADS
                     .load(std::sync::atomic::Ordering::Acquire)
             },
-            |app, idx| app.start_fs_load(idx),
+            |app, idx, open_intent| app.start_fs_load_for_media_request(idx, open_intent),
         );
     }
 
@@ -2573,7 +2573,7 @@ impl App {
         ctx: &egui::Context,
         detached_host_ready: impl FnOnce(&Self) -> bool,
         live_decoder_count: impl FnOnce() -> usize,
-        resume_open: impl FnOnce(&mut Self, usize),
+        resume_open: impl FnOnce(&mut Self, usize, FsGridOpenIntent),
     ) {
         let Some(pending) = self.native_video_open_pending.as_ref() else {
             return;
@@ -2665,7 +2665,6 @@ impl App {
         let live_decoders = live_decoder_count();
         if live_decoders < max_live_video_decode_threads {
             self.native_video_open_pending = None;
-            self.fs_open_intent_from_grid = from_grid;
             self.fs_video_open_autoplay_override = autoplay_override;
             self.fs_video_open_ignore_resume_once = ignore_resume;
             crate::logger::log(format!(
@@ -2691,7 +2690,7 @@ impl App {
                     ],
                 );
             }
-            resume_open(self, idx);
+            resume_open(self, idx, from_grid);
             self.register_media_playback_origin(idx, playback_origin);
             ctx.request_repaint();
             return;

@@ -1471,6 +1471,16 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - これは入場という離散的な事実を、そのopenを所有する既存情報で配送する修正。
   時間窓・追加repaint・リトライ・存在しないplayerへの通知再送ループは追加しない。
   source切替のdecoder数は既存poll内の読み取りを引数化しただけで、同じatomic値・判定・所有gateを使う。
+- 終了境界の追補: [左右反転設計 §10.11](display-mirror-1039-plan.md#1011-実装レビュー-r2-への対応)。
+  VST要求の `idx` とAppへ戻した入場情報が別々に退役していたため、既存fieldの型を
+  `DeferredMediaOpen { idx, open_intent }` にまとめた。bundleは要求全体を退避・復元し、
+  通常close、無効要求破棄、items/snapshotの対象削除、context退役で要求とEntryを同時に退役させる。
+  通常openとparkedの対象採用は共通のmounted要求退役を通し、同じindexへの再openも旧要求を置換する。
+  nativeのdecoder/host待ちは同じcontext IDで所有を判定し、close・discard・source swap・timeout・
+  target不一致・remap欠落で既存要求とEntryが一緒に消える。VST/nativeの成功時はloadへ直接intentを渡し、
+  Appの未受理Gridスロットへ戻さない。別contextの要求と未受理Gridは保持する。
+  起動復元・sidecar・archive/EPUB・folder/collection/media候補解決の待機は入場受理前でEntryを持たない。
+  追加のpending field、detached述語、viewport生成/退役条件の変更はない。
 
 ### 2026-12-10: 左右反転の表示入力 (§1.1039 段1)
 
