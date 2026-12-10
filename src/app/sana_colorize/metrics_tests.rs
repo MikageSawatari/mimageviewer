@@ -26,6 +26,7 @@ fn ai_colorize_finish_reporting_uses_visible_continuous_pages_including_prefetch
                 source_size: egui::vec2(80.0, 120.0),
                 texture_size: egui::vec2(80.0, 120.0),
                 rotation: Default::default(),
+                mirror_x: false,
                 free_rotation_rad: 0.0,
                 content_bbox: None,
                 fit_mode: crate::fullscreen_specified_scale::FullscreenFitInput::Legacy(

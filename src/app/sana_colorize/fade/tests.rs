@@ -17,6 +17,7 @@ fn transform() -> DisplayedImageTransform {
         source_size: egui::vec2(80.0, 120.0),
         texture_size: egui::vec2(80.0, 120.0),
         rotation: crate::rotation_db::Rotation::default(),
+        mirror_x: false,
         free_rotation_rad: 0.0,
         content_bbox: None,
         fit_mode: crate::fullscreen_specified_scale::FullscreenFitInput::Legacy(
