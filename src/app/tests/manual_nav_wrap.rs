@@ -1068,6 +1068,398 @@ mod rar_boundary_tests {
     fn boundary_advance_1023_rar_nested_zip_outer_opens_books_and_advances() {
         rar_boundary_compare_nested(true);
     }
+
+    #[derive(Clone, Copy, Debug)]
+    enum RarBoundaryBranchBook {
+        DirectRar,
+        CachedRar,
+        Zip,
+    }
+
+    fn rar_boundary_subfolders_fixture(
+        kind: RarBoundaryBranchBook,
+    ) -> (crate::app::AppTestEnvForTest, PathBuf, PathBuf) {
+        let mut env = setup_app();
+        let library = env.tmp.path().join("branch-book-library");
+        std::fs::create_dir(&library).unwrap();
+        let first = library.join("01-A.rar");
+        std::fs::copy(rar_boundary_fixture("01-direct.rar"), &first).unwrap();
+        let second = library.join(if matches!(kind, RarBoundaryBranchBook::Zip) {
+            "02-B.zip"
+        } else {
+            "02-B.rar"
+        });
+        rar_boundary_configure_extended(&mut env.app);
+        match kind {
+            RarBoundaryBranchBook::DirectRar | RarBoundaryBranchBook::CachedRar => {
+                rar_boundary_write_chapters(
+                    &second,
+                    matches!(kind, RarBoundaryBranchBook::CachedRar),
+                );
+                if matches!(kind, RarBoundaryBranchBook::CachedRar) {
+                    let backing = env.tmp.path().join("B-branch-cache.zip");
+                    rar_boundary_record_cache(&env.app, &second, &backing);
+                }
+            }
+            RarBoundaryBranchBook::Zip => {
+                let mut writer = zip::ZipWriter::new(std::fs::File::create(&second).unwrap());
+                for page in 1..=4 {
+                    let original = format!("page{page:02}.png");
+                    let name = format!("{:02}巻/{original}", if page <= 2 { 1 } else { 2 });
+                    let bytes = crate::rar_loader::read_entry_bytes(&first, &original).unwrap();
+                    writer
+                        .start_file(name, zip::write::SimpleFileOptions::default())
+                        .unwrap();
+                    std::io::Write::write_all(&mut writer, &bytes).unwrap();
+                }
+                writer.finish().unwrap();
+            }
+        }
+        (env, first, second)
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct RarBoundaryBranchLanding {
+        source: String,
+        prefix: String,
+        displayed: Option<String>,
+        rows: Vec<String>,
+    }
+
+    fn rar_boundary_branch_landing(app: &App) -> RarBoundaryBranchLanding {
+        let label = |item: &GridItem| match item {
+            GridItem::ZipImage { entry_name, .. } => format!("page:{entry_name}"),
+            GridItem::ZipDir { dir_prefix, .. } => format!("book:{dir_prefix}"),
+            other => panic!("unexpected branch-book item: {other:?}"),
+        };
+        RarBoundaryBranchLanding {
+            source: app
+                .effective_folder()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            prefix: app.zip_nav.as_ref().unwrap().current().join("/"),
+            displayed: app.fullscreen_idx.map(|index| label(&app.items[index])),
+            rows: app.items.iter().map(label).collect(),
+        }
+    }
+
+    fn rar_boundary_subfolders_case(
+        input: &str,
+        kind: RarBoundaryBranchBook,
+    ) -> RarBoundaryBranchLanding {
+        let (mut env, first, second) = rar_boundary_subfolders_fixture(kind);
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+        rar_boundary_settle(app, &ctx);
+        rar_boundary_prepare_last(app, &ctx);
+        app.boundary_advance_rar_input_for_test(&ctx, input);
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(app.effective_folder().as_ref(), Some(&second));
+        rar_boundary_branch_landing(app)
+    }
+
+    fn rar_boundary_compare_subfolders(kind: RarBoundaryBranchBook) {
+        // Collect all three real input routes before asserting the expected landing:
+        // a failing Ctrl baseline must not prevent wheel/click from being exercised.
+        let ctrl = rar_boundary_subfolders_case("ctrl-down", kind);
+        let wheel = rar_boundary_subfolders_case("wheel", kind);
+        let click = rar_boundary_subfolders_case("right-side-click", kind);
+        assert_eq!(wheel, ctrl, "{kind:?}: wheel and Ctrl+Down must agree");
+        assert_eq!(click, ctrl, "{kind:?}: click and Ctrl+Down must agree");
+        assert_eq!(
+            ctrl.displayed.as_deref(),
+            Some("page:01巻/page01.png"),
+            "{kind:?}: folder navigation must remain fullscreen and enter B's first readable book; landing={ctrl:?}"
+        );
+        assert_eq!(ctrl.prefix, "01巻");
+        assert_eq!(ctrl.rows, ["page:01巻/page01.png", "page:01巻/page02.png"]);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_direct_b_keeps_fullscreen() {
+        rar_boundary_compare_subfolders(RarBoundaryBranchBook::DirectRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_cached_b_keeps_fullscreen() {
+        rar_boundary_compare_subfolders(RarBoundaryBranchBook::CachedRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_zip_b_keeps_fullscreen() {
+        rar_boundary_compare_subfolders(RarBoundaryBranchBook::Zip);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_grid_enter_keeps_branch_list() {
+        let (mut env, _, second) =
+            rar_boundary_subfolders_fixture(RarBoundaryBranchBook::DirectRar);
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        assert!(!crate::settings::Settings::default().auto_fullscreen_zip_pdf);
+        app.load_folder_with_scan(
+            second.parent().unwrap().to_path_buf(),
+            Some(scan_directory(second.parent().unwrap())),
+        );
+        rar_boundary_settle(app, &ctx);
+        let index = app
+            .items
+            .iter()
+            .position(|item| {
+                matches!(item,
+            GridItem::ConvertibleArchive { path, .. } if path == &second)
+            })
+            .unwrap();
+        rar_boundary_grid_enter(app, &ctx, index);
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(app.effective_folder().as_ref(), Some(&second));
+        let landing = rar_boundary_branch_landing(app);
+        // An ordinary grid open requests the branch list (virtual-folders.md
+        // §1.936). It is distinct from an already-reading Ctrl+Down continuation.
+        assert_eq!(landing.displayed, None);
+        assert_eq!(landing.prefix, "");
+        assert_eq!(landing.rows, ["book:01巻/", "book:02巻/"]);
+    }
+
+    fn rar_boundary_clear_repaint(ctx: &egui::Context) {
+        // Remove ingress/first-pass repaint debt. Otherwise a previous wheel or
+        // widget layout can make an unwoken worker handoff look correctly armed.
+        for _ in 0..8 {
+            ctx.run_pass(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+            if !ctx.has_requested_repaint() {
+                return;
+            }
+        }
+        panic!("repaint probe did not reach an idle context");
+    }
+
+    fn rar_boundary_quiet_frame_phases(app: &mut App, ctx: &egui::Context) {
+        // Finish startup/catalog/composition notifications before measuring a
+        // navigation wake; an unrelated producer must not mask a missing wake.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                app.render_update_before_frame(ctx);
+                app.render_update_after_frame(ctx);
+            });
+            let quiet = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                == std::time::Duration::MAX;
+            output.drop_without_applying_deltas();
+            if quiet && !ctx.has_requested_repaint() {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "background frame owners did not become idle"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    fn rar_boundary_repaint_fixture(
+        embedded: bool,
+    ) -> (crate::app::AppTestEnvForTest, egui::Context, PathBuf) {
+        let mut env = setup_app();
+        let library = env.tmp.path().join("repaint-library");
+        std::fs::create_dir(&library).unwrap();
+        let first = library.join("01-A.rar");
+        let second = library.join("02-B.rar");
+        for path in [&first, &second] {
+            std::fs::copy(rar_boundary_fixture("01-direct.rar"), path).unwrap();
+        }
+        let app = &mut env.app;
+        rar_boundary_configure_extended(app);
+        let ctx = egui::Context::default();
+        // App::ui publishes this before before_frame; any indirect notification
+        // must target the same measured context rather than a throwaway Context.
+        app.edit_preview_repaint_ctx = Some(ctx.clone());
+        app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+        rar_boundary_settle(app, &ctx);
+        rar_boundary_prepare_last(app, &ctx);
+        app.settings.video_in_window_mode = embedded;
+        app.native_video_in_window_active = embedded;
+        app.viewer_presentation = if embedded {
+            ViewerPresentation::MainWindow
+        } else {
+            ViewerPresentation::Fullscreen
+        };
+        assert_eq!(app.fullscreen_embedded_still_active(), embedded);
+        rar_boundary_quiet_frame_phases(app, &ctx);
+        app.boundary_advance_rar_input_for_test(&ctx, "wheel");
+
+        // Hold the actual completed DFS message until the measured frame's late
+        // navigation phase. No invented target or filesystem outcome is injected.
+        let pending = app
+            .folder_nav_pending
+            .as_mut()
+            .expect("real fullscreen DFS");
+        let result = pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("DFS completes on the test thread");
+        assert_eq!(
+            result.target.as_ref().unwrap().logical_source(),
+            second.as_path()
+        );
+        let (tx, rx) = mpsc::channel();
+        pending.rx = rx;
+        tx.send(result).unwrap();
+        assert!(
+            app.top_level_grid_view
+                .history_navigation_transition()
+                .is_none()
+        );
+        rar_boundary_clear_repaint(&ctx);
+        (env, ctx, second)
+    }
+
+    fn rar_boundary_apply_late_dfs(app: &mut App, ctx: &egui::Context, embedded: bool) {
+        if embedded {
+            // update_frame's embedded pre-render/backstop path uses this exact
+            // poll/apply order instead of the grid navigation arbiter.
+            let result = app.poll_folder_nav().expect("ready embedded DFS");
+            app.apply_folder_nav_result(ctx, result);
+            app.poll_pdf_enumerate();
+            app.poll_zip_enumerate();
+            app.poll_fs_nav_lock(ctx);
+        } else {
+            app.post_render_main_navigation(ctx, update_phases::MainFrameNavigation::default());
+        }
+    }
+
+    fn rar_boundary_dfs_handoff_repaint(embedded: bool) {
+        let (mut env, ctx, second) = rar_boundary_repaint_fixture(embedded);
+        let app = &mut env.app;
+        let generation = app.items_generation;
+        let from = app.fullscreen_idx;
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            assert!(ctx.input(|input| input.events.is_empty()));
+            assert!(!ctx.has_requested_repaint());
+            // Actual App::ui phase order, excluding drawing an unchanged ready
+            // page: before_frame runs before the main DFS result is adopted.
+            app.render_update_before_frame(ctx);
+            assert!(
+                !ctx.has_requested_repaint(),
+                "unrelated frame owners must be idle before the measured handoff"
+            );
+            assert!(app.folder_nav_pending.is_some());
+            rar_boundary_apply_late_dfs(app, ctx, embedded);
+            app.render_update_after_frame(ctx);
+            assert!(app.folder_nav_pending.is_none());
+            assert_eq!(app.items_generation, generation);
+            assert_eq!(app.fullscreen_idx, from);
+            assert!(!app.fs_nav_deferred_reopen_wait_active());
+            assert!(app.fullscreen_folder_navigation_in_progress());
+            // A real .rar first enters classification, not Preflighting directly.
+            // The next before_frame can create Preflighting only if this handoff
+            // or the classification worker schedules another input-free frame.
+            let candidate = app
+                .top_level_grid_view
+                .open_path_classification()
+                .expect("RAR handoff owns path classification");
+            assert_eq!(candidate.path.as_path(), second.as_path());
+        });
+        let scheduled_by_frame = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+            < std::time::Duration::MAX;
+        output.drop_without_applying_deltas();
+
+        // Wait for the real worker's completion without polling any App owner or
+        // sending input. Restore its message so the request remains intact.
+        let candidate = app
+            .top_level_grid_view
+            .open_path_classification_mut()
+            .unwrap();
+        let result = candidate
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("classification worker completes");
+        let (tx, rx) = mpsc::sync_channel(1);
+        candidate.rx = rx;
+        tx.send(result).unwrap();
+        assert!(
+            scheduled_by_frame || ctx.has_requested_repaint(),
+            "embedded={embedded}: the DFS-to-RAR preparation handoff or worker completion must wake the UI before Preflighting; a user input must not be required"
+        );
+    }
+
+    fn rar_boundary_pending_preflight_repaint(embedded: bool) {
+        let (mut env, ctx, second) = rar_boundary_repaint_fixture(embedded);
+        let app = &mut env.app;
+        rar_boundary_apply_late_dfs(app, &ctx, embedded);
+        app.settle_open_path_classification_for_test();
+        let generation = app.items_generation;
+        let request = match app.top_level_grid_view.history_navigation_transition_mut() {
+            Some(HistoryNavigationTransition::Physical(request)) => request,
+            _ => panic!("RAR classification must admit physical preflight"),
+        };
+        assert_eq!(request.path, second);
+        let request_id = request.request_id;
+        let PhysicalHistoryPhase::Preflighting { preflight, .. } = &mut request.phase else {
+            panic!("preflight has not yet been polled");
+        };
+        // Hold a slow producer at the real request boundary. Already-delivered
+        // worker data must not let this Pending repaint test race into conversion.
+        let (controlled, reply) =
+            collection_navigation::PhysicalHistoryPreflight::controlled_for_test();
+        *preflight = controlled;
+        rar_boundary_clear_repaint(&ctx);
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
+            assert!(ctx.input(|input| input.events.is_empty()));
+            assert!(!ctx.has_requested_repaint());
+            // This is outside update_frame's presentation-specific early returns
+            // in App::ui, so it must service both embedded and normal fullscreen.
+            app.render_update_before_frame(ctx);
+            assert!(matches!(app.top_level_grid_view.history_navigation_transition(),
+                Some(HistoryNavigationTransition::Physical(request))
+                    if request.request_id == request_id && matches!(request.phase, PhysicalHistoryPhase::Preflighting { .. })));
+            assert_eq!(app.items_generation, generation);
+            assert!(app.folder_nav_pending.is_none());
+            assert!(ctx.has_requested_repaint(),
+                "embedded={embedded}: Pending physical preflight must re-arm its next poll without input");
+            app.render_update_after_frame(ctx);
+        }).drop_without_applying_deltas();
+
+        // The scheduled next frame consumes completion without another user input.
+        reply
+            .send(Ok(
+                collection_navigation::PhysicalHistoryPreflightPayload::RarOpen,
+            ))
+            .unwrap();
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
+            assert!(ctx.input(|input| input.events.is_empty()));
+            app.render_update_before_frame(ctx);
+            assert!(matches!(app.top_level_grid_view.history_navigation_transition(),
+                Some(HistoryNavigationTransition::Physical(request))
+                    if request.request_id == request_id && matches!(request.phase, PhysicalHistoryPhase::ArchiveConverting)));
+            assert_eq!(app.archive_convert.as_ref().expect("RAR reader decision started").src_path, second);
+            app.render_update_after_frame(ctx);
+        }).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_preflight_repaint_embedded_dfs_handoff_wakes_without_input() {
+        rar_boundary_dfs_handoff_repaint(true);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_preflight_repaint_fullscreen_dfs_handoff_wakes_without_input() {
+        rar_boundary_dfs_handoff_repaint(false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_preflight_repaint_embedded_pending_rearms_and_completes() {
+        rar_boundary_pending_preflight_repaint(true);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_preflight_repaint_fullscreen_pending_rearms_and_completes() {
+        rar_boundary_pending_preflight_repaint(false);
+    }
 }
 
 #[test]

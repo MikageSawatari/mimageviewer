@@ -34,3 +34,11 @@ The `boundary_advance_1023_rar_nested_*` tests create an outer RAR or ZIP contai
 RAR uses stored RAR5 file blocks with calculated sizes and CRCs. Both cases drive
 the built-in recursive conversion and open the resulting inner-book list before
 testing the last-page input routes. No fixture binary or external compressor is added.
+
+`boundary_advance_1023_rar_subfolders_only_*` tests navigation into a next book
+whose root contains only `01巻/` and `02巻/`, requiring fullscreen to continue in
+the first chapter. Ordinary grid Enter is a separate branch-list control.
+`boundary_advance_1023_rar_preflight_repaint_*` separates the late DFS-to-RAR
+classification handoff from an already admitted physical preflight. Headless
+frame-phase probes clear old repaint debt and use real DFS/classification results;
+only the slow-preflight probe holds a controlled reply to remove worker timing races.
