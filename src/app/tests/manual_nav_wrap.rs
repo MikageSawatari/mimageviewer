@@ -158,36 +158,96 @@ mod rar_boundary_tests {
     }
 
     fn rar_boundary_grid_enter(app: &mut App, ctx: &egui::Context, index: usize) {
+        rar_boundary_grid_open(app, ctx, index, true);
+    }
+
+    fn rar_boundary_grid_open(app: &mut App, ctx: &egui::Context, index: usize, enter: bool) {
         assert!(app.fullscreen_idx.is_none(), "Enter starts from the grid");
         assert!(matches!(
             app.items.get(index),
-            Some(GridItem::ConvertibleArchive { .. } | GridItem::ZipImage { .. })
+            Some(
+                GridItem::ConvertibleArchive { .. }
+                    | GridItem::ZipImage { .. }
+                    | GridItem::ZipFile(_)
+            )
         ));
         assert!(app.visible_indices.contains(&index));
         assert!(app.grid_item_input_allowed());
         app.folder_pane.set_focus_grid();
         app.selected = Some(index);
         app.keymap = crate::keymap::Keymap::from_ini_str("[Grid]\nGridOpenSelected = Enter\n");
+        app.settings.grid_click_selection_mode = crate::settings::GridClickSelectionMode::Explorer;
+        app.settings.grid_open_selected_item_on_click = false;
         // RAR opens start their archive request inside handle_keyboard; they do
-        // not use the Folder/ZIP/PDF counter or return a GridVirtual navigation.
-        // Check the resulting page list/fullscreen below, through the real workers.
-        let events = std::iter::once(egui::Event::ModifiersChanged(egui::Modifiers::NONE))
-            .chain([true, false].map(|pressed| egui::Event::Key {
-                key: egui::Key::Enter,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }))
-            .collect();
-        ctx.run_pass(
-            egui::RawInput {
-                events,
-                ..Default::default()
-            },
-            |ctx| assert!(app.handle_keyboard(ctx).is_none()),
-        )
-        .drop_without_applying_deltas();
+        // not return a GridVirtual navigation. ZIP does: dispatch the accepted
+        // route as update does, then check the resulting view through real workers.
+        let mut navigation = None;
+        if enter {
+            let events = std::iter::once(egui::Event::ModifiersChanged(egui::Modifiers::NONE))
+                .chain([true, false].map(|pressed| egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }))
+                .collect();
+            ctx.run_pass(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| navigation = app.handle_keyboard(ctx),
+            )
+            .drop_without_applying_deltas();
+        } else {
+            // Same cell-input protocol as source_kind_open_418, also allowing a
+            // RAR row whose open owner starts inside the handler.
+            let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(120.0, 120.0));
+            let start = ctx.input(|input| input.time);
+            for frame in 0..5 {
+                let mut events = vec![egui::Event::PointerMoved(rect.center())];
+                if frame > 0 {
+                    events.push(egui::Event::PointerButton {
+                        pos: rect.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed: frame % 2 == 1,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                ctx.run_pass(
+                    egui::RawInput {
+                        time: Some(start + (frame + 1) as f64 * 0.04),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(200.0, 200.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        ctx.root_ui(|root_ui| {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                if let Some(next) =
+                                    app.snapshot_grid_cell_input_for_test(ui, index, rect)
+                                {
+                                    assert!(navigation.is_none());
+                                    navigation = Some(next);
+                                }
+                            });
+                        });
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+        }
+        match navigation {
+            Some(crate::ui_main::AddressBarNav::GridVirtual(intent)) => {
+                assert!(app.start_grid_virtual_open(intent))
+            }
+            None => {}
+            Some(other) => panic!("unexpected RAR/ZIP grid open: {other:?}"),
+        }
     }
 
     fn rar_boundary_tick(app: &mut App, ctx: &egui::Context) {
@@ -580,6 +640,16 @@ mod rar_boundary_tests {
             app.record_page_dims_for_spread(idx, (900, 1300));
         }
         app.poll_fs_nav_lock(ctx);
+        // A folder move is not complete merely because its pixels are ready.
+        // Mirror the renderer's Ready -> Presenting -> observed live-page tail;
+        // poll_fs_nav_lock intentionally cannot consume that presentation owner.
+        if app.fs_navigation_sequence_blocks_new_target() {
+            assert!(
+                app.fs_nav_holdover_for_draw().is_none(),
+                "the target page is ready to draw"
+            );
+            app.observe_fs_navigation_pages_for_test(&[last]);
+        }
         assert!(!app.fullscreen_context_navigation_in_progress());
     }
 
@@ -1319,7 +1389,15 @@ mod rar_boundary_tests {
                 .iter()
                 .all(|item| matches!(item, GridItem::ZipDir { .. }))
         );
-        assert_eq!(app.find_fullscreen_nav_target_filtered(true), None);
+        assert_eq!(
+            app.find_fullscreen_nav_target_filtered(
+                true,
+                ArchiveBookEntry::Dfs(
+                    book_composition_permission::BookDfsContinuation::Navigation { forward: true }
+                )
+            ),
+            None
+        );
         assert!(app.zip_nav.as_ref().unwrap().current().is_empty());
         assert!(app.fullscreen_idx.is_none());
     }
@@ -1345,7 +1423,15 @@ mod rar_boundary_tests {
         app.visible_indices
             .retain(|&idx| matches!(&app.items[idx], GridItem::ZipDir { .. }));
         assert_eq!(app.visible_indices.len(), 1);
-        assert_eq!(app.find_fullscreen_nav_target_filtered(true), None);
+        assert_eq!(
+            app.find_fullscreen_nav_target_filtered(
+                true,
+                ArchiveBookEntry::Dfs(
+                    book_composition_permission::BookDfsContinuation::Navigation { forward: true }
+                )
+            ),
+            None
+        );
         assert!(app.zip_nav.as_ref().unwrap().current().is_empty());
     }
 
@@ -1418,11 +1504,16 @@ mod rar_boundary_tests {
 
     #[test]
     fn boundary_advance_1023_rar_subfolders_only_grid_enter_keeps_branch_list() {
-        let (mut env, _, second) =
-            rar_boundary_subfolders_fixture(RarBoundaryBranchBook::DirectRar);
+        rar_boundary_grid_branch(RarBoundaryBranchBook::DirectRar, false, true);
+    }
+
+    fn rar_boundary_grid_branch(kind: RarBoundaryBranchBook, direct_open: bool, enter: bool) {
+        let (mut env, _, second) = rar_boundary_subfolders_fixture(kind);
         let app = &mut env.app;
         let ctx = egui::Context::default();
+        app.edit_preview_repaint_ctx = Some(ctx.clone());
         assert!(!crate::settings::Settings::default().auto_fullscreen_zip_pdf);
+        app.settings.auto_fullscreen_zip_pdf = direct_open;
         app.load_folder_with_scan(
             second.parent().unwrap().to_path_buf(),
             Some(scan_directory(second.parent().unwrap())),
@@ -1432,11 +1523,10 @@ mod rar_boundary_tests {
             .items
             .iter()
             .position(|item| {
-                matches!(item,
-            GridItem::ConvertibleArchive { path, .. } if path == &second)
+                matches!(item, GridItem::ConvertibleArchive { path, .. } | GridItem::ZipFile(path) if path == &second)
             })
             .unwrap();
-        rar_boundary_grid_enter(app, &ctx, index);
+        rar_boundary_grid_open(app, &ctx, index, enter);
         rar_boundary_settle(app, &ctx);
         assert_eq!(app.effective_folder().as_ref(), Some(&second));
         let landing = rar_boundary_branch_landing(app);
@@ -1445,6 +1535,101 @@ mod rar_boundary_tests {
         assert_eq!(landing.displayed, None);
         assert_eq!(landing.prefix, "");
         assert_eq!(landing.rows, ["book:01巻/", "book:02巻/"]);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_grid_enter_direct_open_keeps_branch_list() {
+        for kind in [
+            RarBoundaryBranchBook::DirectRar,
+            RarBoundaryBranchBook::CachedRar,
+            RarBoundaryBranchBook::Zip,
+        ] {
+            rar_boundary_grid_branch(kind, true, true);
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_grid_double_click_keeps_branch_list() {
+        for kind in [
+            RarBoundaryBranchBook::DirectRar,
+            RarBoundaryBranchBook::CachedRar,
+            RarBoundaryBranchBook::Zip,
+        ] {
+            for direct_open in [false, true] {
+                rar_boundary_grid_branch(kind, direct_open, false);
+            }
+        }
+    }
+
+    fn rar_boundary_hidden_first_chapter(kind: RarBoundaryBranchBook) {
+        let mut landings = Vec::new();
+        for input in ["ctrl-down", "wheel", "right-side-click"] {
+            let (mut env, first, second) = rar_boundary_subfolders_fixture(kind);
+            let (service, _owner) = crate::book_composition::BookCompositionService::spawn_at(
+                env.tmp.path().join("hidden-chapter-composition"),
+                None,
+            )
+            .unwrap();
+            let pages = (1..=2)
+                .map(
+                    |page| crate::book_composition::CompositionPageRef::ArchiveEntry {
+                        entry_name: format!("01巻/page{page:02}.png"),
+                    },
+                )
+                .collect::<Vec<_>>();
+            let mut record = crate::book_composition::BookComposition::new(
+                crate::settings::ReadingDirection::Ltr,
+                pages.clone(),
+            );
+            record.hidden_pages = pages;
+            service
+                .save(
+                    crate::book_scope::BookScopeKey::archive(&second, &["01巻".into()]).unwrap(),
+                    crate::book_composition::PageDomain::ArchiveLevel {
+                        prefix: "01巻".into(),
+                    },
+                    record,
+                )
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+                .status
+                .unwrap();
+            let app = &mut env.app;
+            let ctx = egui::Context::default();
+            app.edit_preview_repaint_ctx = Some(ctx.clone());
+            app.install_book_composition_runtime(service);
+            app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+            rar_boundary_settle(app, &ctx);
+            rar_boundary_prepare_last(app, &ctx);
+            app.boundary_advance_rar_input_for_test(&ctx, input);
+            rar_boundary_settle(app, &ctx);
+            assert_eq!(app.effective_folder().as_ref(), Some(&second));
+            landings.push(rar_boundary_branch_landing(app));
+            assert!(app.fs_boundary_hint.is_none(), "{kind:?}: {input}");
+        }
+        assert_eq!(landings[1], landings[0], "{kind:?}: wheel");
+        assert_eq!(landings[2], landings[0], "{kind:?}: click");
+        assert_eq!(landings[0].prefix, "02巻", "{kind:?}");
+        assert_eq!(
+            landings[0].displayed.as_deref(),
+            Some("page:02巻/page03.png"),
+            "{kind:?}"
+        );
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_direct_hidden_first_chapter_continues_book_dfs() {
+        rar_boundary_hidden_first_chapter(RarBoundaryBranchBook::DirectRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_cached_hidden_first_chapter_continues_book_dfs() {
+        rar_boundary_hidden_first_chapter(RarBoundaryBranchBook::CachedRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_rar_subfolders_only_zip_hidden_first_chapter_continues_book_dfs() {
+        rar_boundary_hidden_first_chapter(RarBoundaryBranchBook::Zip);
     }
 
     fn rar_boundary_clear_repaint(ctx: &egui::Context) {

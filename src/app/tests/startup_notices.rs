@@ -32,7 +32,7 @@ fn deferred_navigation_reopen() -> DeferredFsReopen {
         viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
-        target: DeferredFsTarget::None,
+        target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
         resume_to_last_page: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,

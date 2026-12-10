@@ -4874,6 +4874,14 @@ pub(crate) struct DeferredFsReopen {
 }
 
 impl DeferredFsReopen {
+    fn archive_entry(&self) -> ArchiveBookEntry {
+        match &self.target {
+            DeferredFsTarget::First(entry) => *entry,
+            DeferredFsTarget::CurrentArchiveBook(target) => target.entry,
+            _ => ArchiveBookEntry::Activation,
+        }
+    }
+
     fn zip_dfs_continuation(&self) -> Option<book_composition_permission::BookDfsContinuation> {
         match &self.target {
             DeferredFsTarget::CurrentArchiveBook(ArchiveBookTarget {
@@ -4887,7 +4895,9 @@ impl DeferredFsReopen {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DeferredFsTarget {
-    None,
+    /// No explicit leaf. Preserve whether the caller is opening a book from a
+    /// list or continuing a fullscreen folder move through archive enumeration.
+    First(ArchiveBookEntry),
     RootGridOpen(Box<archive_root_list_fallback::RootListAuthority>),
     CurrentArchiveBook(ArchiveBookTarget),
     Preferred(crate::snapshot::SnapshotTarget),
@@ -4908,6 +4918,14 @@ enum DeferredFsOpenOutcome {
     StaleArchiveBook,
     RequiredTargetMissing,
     RequiredTargetHidden,
+}
+
+/// A synchronous page selection or an archive level whose existing index owner
+/// must prepare a reader. The entry intent remains ArchiveBookEntry, not a flag.
+#[derive(Debug, PartialEq, Eq)]
+enum FullscreenNavTarget {
+    Page(usize),
+    ArchiveBook(ArchiveBookTarget),
 }
 
 pub(crate) struct PdfPasswordRequest {
@@ -41846,7 +41864,7 @@ impl App {
                     viewer_adoption,
                     history_trigger: HistoryTrigger::UserChosen,
                     resume_slideshow: false,
-                    target: DeferredFsTarget::None,
+                    target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
                     resume_to_last_page: (app.settings.book_open_resume.resumes()).into(),
                     from_explicit_open: true,
                     preserve_after_password_prompt: true,
@@ -43691,8 +43709,10 @@ impl App {
                 viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
-                target: root_grid_authority
-                    .map_or(DeferredFsTarget::None, DeferredFsTarget::RootGridOpen),
+                target: root_grid_authority.map_or(
+                    DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
+                    DeferredFsTarget::RootGridOpen,
+                ),
                 // 「ZIP/PDF × 一覧から開く」: 続きから / 先頭から を設定で切替。
                 resume_to_last_page: (self.settings.book_open_resume.resumes()).into(),
                 from_explicit_open: true,
@@ -45226,7 +45246,9 @@ impl App {
             }
             Err(reason) => {
                 crate::logger::log(format!("archive DFS: unsupported book scope: {reason}"));
-                if let Some(idx) = self.find_fullscreen_nav_target_filtered(true) {
+                if let Some(FullscreenNavTarget::Page(idx)) =
+                    self.find_fullscreen_nav_target_filtered(true, ArchiveBookEntry::Activation)
+                {
                     let ctx = sequence_ctx.cloned().unwrap_or_default();
                     self.complete_book_zip_dfs_target(&ctx, idx, continuation);
                 } else {
@@ -45990,7 +46012,7 @@ impl App {
                 viewer_adoption,
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
-                target: DeferredFsTarget::None,
+                target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
                 // 「ZIP/PDF × 一覧から開く」: 続きから / 先頭から を設定で切替。
                 resume_to_last_page: (self.settings.book_open_resume.resumes()).into(),
                 from_explicit_open: true,
@@ -46223,6 +46245,24 @@ impl App {
             self.defer_book_projection_open(deferred);
             return DeferredFsOpenOutcome::WaitingComposition;
         }
+        if matches!(deferred.archive_entry(), ArchiveBookEntry::Dfs(_))
+            && let Some(FullscreenNavTarget::ArchiveBook(target)) = self
+                .find_fullscreen_nav_target_filtered(
+                    !deferred.resume_slideshow,
+                    deferred.archive_entry(),
+                )
+        {
+            // Preserve the existing DFS continuation through index preparation
+            // and Hidden permission results. This is a new book, always at start.
+            deferred.target = DeferredFsTarget::CurrentArchiveBook(target);
+            deferred.resume_to_last_page = DeferredBookResume::First;
+            return if self.attach_archive_book_index_continuation(deferred) {
+                DeferredFsOpenOutcome::WaitingComposition
+            } else {
+                crate::logger::log("archive branch DFS: missing index continuation");
+                DeferredFsOpenOutcome::NoPlayableItem
+            };
+        }
         let collection_continuation = match &deferred.target {
             DeferredFsTarget::CollectionNavigation(continuation) => Some(continuation.clone()),
             _ => None,
@@ -46231,7 +46271,7 @@ impl App {
         // fallback する。一方、detached の明示 leaf open は Required で、対象が列挙結果に
         // 無ければ別ページを開かず terminal close へ進める。
         let mut new_idx = match &deferred.target {
-            DeferredFsTarget::None
+            DeferredFsTarget::First(_)
             | DeferredFsTarget::RootGridOpen(_)
             | DeferredFsTarget::CurrentArchiveBook(_) => None,
             DeferredFsTarget::Preferred(target) => self.resolve_snapshot_target_idx(target),
@@ -46273,25 +46313,21 @@ impl App {
             } else {
                 match self.composed_book_layout() {
                     Some(layout) => layout.visible_pages.first().map(|page| page.item_index),
-                    None => self.find_fullscreen_nav_target_filtered(!deferred.resume_slideshow),
+                    None => match self.find_fullscreen_nav_target_filtered(
+                        !deferred.resume_slideshow,
+                        ArchiveBookEntry::Activation,
+                    ) {
+                        Some(FullscreenNavTarget::Page(idx)) => Some(idx),
+                        _ => None,
+                    },
                 }
             };
         }
         if let Some(new_idx) = new_idx {
-            // A branch-only landing has just adopted another archive level. Keep
-            // its continuation with the index owner. Entering this new book starts
-            // at its first page, never at a captured position from the archive root.
-            let mut index_deferred = deferred.clone();
-            if !current_archive_book {
-                index_deferred.resume_to_last_page = DeferredBookResume::First;
-            }
-            if self.attach_archive_book_index_continuation(index_deferred) {
-                return DeferredFsOpenOutcome::WaitingComposition;
-            }
             let purpose = if (current_archive_book && !restored_position)
                 || (matches!(
                     deferred.target,
-                    DeferredFsTarget::None | DeferredFsTarget::RootGridOpen(_)
+                    DeferredFsTarget::First(_) | DeferredFsTarget::RootGridOpen(_)
                 ) && !deferred.resume_to_last_page.resumes())
             {
                 book_composition_permission::BookTargetPurpose::FirstInBook
@@ -49590,7 +49626,13 @@ impl App {
                 ResolvedBookResume::default()
             }
             .into_parts();
-            let new_idx = resume_page.or_else(|| self.find_fullscreen_nav_target_filtered(false));
+            let new_idx = resume_page.or_else(|| {
+                match self.find_fullscreen_nav_target_filtered(false, ArchiveBookEntry::Activation)
+                {
+                    Some(FullscreenNavTarget::Page(idx)) => Some(idx),
+                    _ => None,
+                }
+            });
             if let Some(new_idx) = new_idx {
                 #[cfg(windows)]
                 {
@@ -67286,6 +67328,27 @@ impl App {
         self.show_feedback_toast(message);
     }
 
+    fn fullscreen_folder_nav_reopen_request(
+        &self,
+        entry: ArchiveBookEntry,
+        resume_slideshow: bool,
+        history_trigger: HistoryTrigger,
+        viewer_adoption: ViewerOpenAdoption,
+    ) -> DeferredFsReopen {
+        // No leaf or collapsed archive scope exists until enumeration completes.
+        // Carry the existing entry intent, then resolve the exact level once its
+        // tree is installed. Grid and automatic opens use Activation instead.
+        DeferredFsReopen {
+            viewer_adoption,
+            history_trigger,
+            resume_slideshow,
+            target: DeferredFsTarget::First(entry),
+            resume_to_last_page: self.settings.book_nav_resume.resumes().into(),
+            from_explicit_open: false,
+            preserve_after_password_prompt: false,
+        }
+    }
+
     pub(crate) fn reopen_fullscreen_after_folder_nav_load_with_adoption(
         &mut self,
         ctx: &egui::Context,
@@ -67294,20 +67357,23 @@ impl App {
         history_trigger: HistoryTrigger,
         viewer_adoption: ViewerOpenAdoption,
     ) -> &'static str {
-        // フォルダナビ経路は特定 leaf を持たない (= target: None)。先頭着地。
+        // フォルダナビ経路は特定 leaf を持たない。書庫には既存 DFS の意図を保持する。
         // 退出ルーティング (Esc→L1 / BS→L2) は現在のコンテナと設定で判定するので
         // ここでフラグを立てる必要はない。
+        // Even Ctrl+Up lands at the first readable chapter of a newly entered
+        // book, so Hidden first chapters continue forward within that new book.
+        let entry = ArchiveBookEntry::Dfs(if resume_slideshow {
+            book_composition_permission::BookDfsContinuation::Slideshow
+        } else {
+            book_composition_permission::BookDfsContinuation::Navigation { forward: true }
+        });
         if self.pdf_enumerate_pending.is_some() || self.zip_enumerate_pending.is_some() {
-            self.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
-                viewer_adoption,
-                history_trigger,
+            self.fs_nav_after_pdf_enumerate = Some(self.fullscreen_folder_nav_reopen_request(
+                entry,
                 resume_slideshow,
-                target: DeferredFsTarget::None,
-                // 「ZIP/PDF × Ctrl+↑↓ 移動」: 続きから / 先頭から を設定で切替。
-                resume_to_last_page: (self.settings.book_nav_resume.resumes()).into(),
-                from_explicit_open: false,
-                preserve_after_password_prompt: false,
-            });
+                history_trigger,
+                viewer_adoption,
+            ));
             return "enumerate_defer";
         }
         // SlideshowNext と切り離し静止画ビューアの物理順ナビは、動画を開かず
@@ -67325,22 +67391,26 @@ impl App {
                 HistoryNavigationTransition::Physical(request) => Some(request.request_id),
                 _ => None,
             });
-        let target_idx = self.find_fullscreen_nav_target_filtered(include_video);
-        if target_idx.is_some()
-            && self.attach_archive_book_index_continuation(DeferredFsReopen {
-                viewer_adoption,
-                history_trigger,
-                resume_slideshow,
-                target: DeferredFsTarget::None,
-                // A newly descended branch has no root page to resume; its first
-                // readable book always starts at the first page in either direction.
-                resume_to_last_page: DeferredBookResume::First,
-                from_explicit_open: false,
-                preserve_after_password_prompt: false,
-            })
-        {
-            return "enumerate_defer";
-        }
+        let target_idx = match self.find_fullscreen_nav_target_filtered(include_video, entry) {
+            Some(FullscreenNavTarget::Page(idx)) => Some(idx),
+            Some(FullscreenNavTarget::ArchiveBook(target)) => {
+                let mut deferred = self.fullscreen_folder_nav_reopen_request(
+                    entry,
+                    resume_slideshow,
+                    history_trigger,
+                    viewer_adoption,
+                );
+                deferred.target = DeferredFsTarget::CurrentArchiveBook(target);
+                deferred.resume_to_last_page = DeferredBookResume::First;
+                if self.attach_archive_book_index_continuation(deferred) {
+                    return "enumerate_defer";
+                }
+                crate::logger::log("archive branch DFS: missing index continuation");
+                self.finish_visible_container_fs_nav_failed();
+                return "archive_index_unavailable";
+            }
+            None => None,
+        };
         if self.attach_inner_book_reading_continuation(
             classification_before,
             history_before,
@@ -67353,16 +67423,12 @@ impl App {
         if self.pdf_enumerate_pending.is_some() || self.zip_enumerate_pending.is_some() {
             // find_fullscreen_nav_target_filtered が loose 画像なしフォルダで先頭 ZIP/PDF を
             // 仮想展開した場合もここに来る (current_folder が ZIP/PDF になっている)。
-            self.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
-                viewer_adoption,
-                history_trigger,
+            self.fs_nav_after_pdf_enumerate = Some(self.fullscreen_folder_nav_reopen_request(
+                entry,
                 resume_slideshow,
-                target: DeferredFsTarget::None,
-                // 「ZIP/PDF × Ctrl+↑↓ 移動」: 続きから / 先頭から を設定で切替。
-                resume_to_last_page: (self.settings.book_nav_resume.resumes()).into(),
-                from_explicit_open: false,
-                preserve_after_password_prompt: false,
-            });
+                history_trigger,
+                viewer_adoption,
+            ));
             return "enumerate_defer";
         }
         if self.staged_smart_child_preflight_from_visible_scope() {
@@ -68204,7 +68270,11 @@ impl App {
         true
     }
 
-    fn find_fullscreen_nav_target_filtered(&mut self, include_video: bool) -> Option<usize> {
+    fn find_fullscreen_nav_target_filtered(
+        &mut self,
+        include_video: bool,
+        entry: ArchiveBookEntry,
+    ) -> Option<FullscreenNavTarget> {
         // Ctrl+↑↓ は方向に関わらず常にフォルダ先頭の画像系アイテムへ着地する
         // (= 一般的なビューワ慣習に合わせ、フォルダ識別性を優先)。後方ナビでも
         // 先頭着地にすることで Ctrl+矢印の mental model が「フォルダにジャンプして
@@ -68227,30 +68297,43 @@ impl App {
         };
 
         if let Some(idx) = find_image(self) {
-            return Some(idx);
+            return Some(FullscreenNavTarget::Page(idx));
         }
 
         // A reader entering a branch-only archive follows exactly the same book
         // DFS as Ctrl+Down within that archive. Do not treat filtered-out direct
         // pages as a branch, or change the ordinary grid Enter/list-open route.
-        let branch_only = self.zip_nav.as_ref().is_some_and(|nav| {
-            nav.tree
-                .node_at(nav.current())
-                .is_some_and(|node| node.images.is_empty())
-        }) && self
-            .visible_indices
-            .iter()
-            .any(|&i| matches!(self.items.get(i), Some(GridItem::ZipDir { .. })));
+        let branch_only = matches!(entry, ArchiveBookEntry::Dfs(_))
+            && self.zip_nav.as_ref().is_some_and(|nav| {
+                nav.tree
+                    .node_at(nav.current())
+                    .is_some_and(|node| node.images.is_empty())
+            })
+            && self
+                .visible_indices
+                .iter()
+                .any(|&i| matches!(self.items.get(i), Some(GridItem::ZipDir { .. })));
         if branch_only {
-            let nav = self.zip_nav.as_mut().unwrap();
+            let mut nav = self.zip_nav.as_ref().unwrap().clone();
             if !nav.dfs_step_to_images(true, BOOK_READING_PAGE_ORDER) {
                 return None;
             }
-            // Reuse level adoption and its page-index/composition preparation.
-            // open_fullscreen's existing gate retains the exact page request
-            // until those context-owned preparations complete.
+            let logical = self
+                .archive_source_override
+                .as_deref()
+                .unwrap_or(&nav.tree.zip_path);
+            let scope =
+                crate::book_scope::BookScopeKey::archive(logical, nav.current_raw()).ok()?;
+            let target = ArchiveBookTarget {
+                requested_prefix: nav.current().join("/"),
+                scope,
+                entry,
+            };
+            self.zip_nav = Some(nav);
+            // The caller transfers this typed DFS target to the level's existing
+            // index owner. Hidden pages then follow ArchiveDfsContinue as usual.
             self.zip_nav_show_current_level(StartupListIntent::PageContinuation);
-            return find_image(self);
+            return Some(FullscreenNavTarget::ArchiveBook(target));
         }
 
         // 画像系が無い: 先頭のコンテナファイルを開いて中身を取り出す。
@@ -68277,7 +68360,7 @@ impl App {
         ) {
             return None;
         }
-        find_image(self)
+        find_image(self).map(FullscreenNavTarget::Page)
     }
 
     /// マウスホイールイベントを消費し、行単位でスナップしたオフセットに変換する。

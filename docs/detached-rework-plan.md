@@ -1858,14 +1858,18 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   F12 / mounted 独立 context にも共通処理として効く。detached 固有述語、DetachedReadable の
   候補規則、物理 DFS の優先、viewport 生成・配送・寿命、mount/swap は変更しない。
 - 統括から 2026-12-11 の利用者決定として v6.0.0 への実装依頼を受けた範囲。
-  実装者と独立設計レビュー (GPT-6.1 Sol / xhigh) は、既存 traversal と context/source/generation
-  を持つ準備 owner へ意味を集約する構造修正であり、症状パッチではないと合意した。
+  2026-12-11 の独立レビュー 1 回目 (Sol xhigh、統括が実行) は **REVISE (P2 2 件)**。
+  detached への影響は構造修正と判断された。修正後に再レビューする。
+  以前この節に書いた「独立設計レビューと合意」は誤りで、実装担当の自己確認だった。
   新しい detached フラグや待機状態は追加せず、true close は既存の継続取消を使う。
   worker は結果送信成功後に ROOT の回収 owner を起こし、別 context の結果を採用しない。
-- 実装差分の独立レビューで、IndexOnly の一般の再開要求にも全画面待機意図があるという
-  指摘を受け、同じ common 所有証明による待機判定へ揃えた。CurrentArchiveBook の追加 scope
+- 実装時の自己確認で、IndexOnly の一般の再開要求にも全画面待機意図があることを確認し、
+  同じ common 所有証明による待機判定へ揃えた。CurrentArchiveBook の追加 scope
   検証は維持。待機中 close と、遅い完了で再表示しない回帰も追加した。
-- 統括の runner 検証・検収は引き継ぎ待ち。今回 cargo・ビルド・実機確認は実行していない。
+- `9602ecdca` の関連 580 件は 3 件失敗 (統括の実行)。通常 open にも降下した退行と、
+  二段テストの描画通知不足を修正した。入口は既存 `ArchiveBookEntry::Activation / Dfs` で区別し、
+  降下後の非表示判定も既存 `ArchiveDfsContinue` を使う。修正後の runner・再レビューは未実施。
+  今回 cargo・ビルド・実機確認は実行していない。
   詳細・呼び出し元と worker の監査は [境界送りの計画 §1.1041](boundary-advance-1023-plan.md#11041-rar-調査で確認した-2-件の修正2026-12-11) を参照。
 
 ### 2026-12-08: §1.999 ROOTのメニュー入力の所有

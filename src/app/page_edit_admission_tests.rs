@@ -157,7 +157,7 @@ fn page_edit_admission_deferred_folder_reopen_waits_even_after_worker_is_drained
         viewer_adoption: ViewerOpenAdoption::ContextContinuation,
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: true,
-        target: DeferredFsTarget::None,
+        target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
         resume_to_last_page: false.into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,

@@ -538,7 +538,11 @@ Detached: AGREE を維持 (detached 述語・viewport・mount/swap・App 状態�
 
 ## §1.1041 RAR 調査で確認した 2 件の修正（2026-12-11）
 
-利用者の決定により v6.0.0 の対象。実装済み、今回の cargo・ビルド・runner 検証は統括へ引き継ぐ。
+利用者の決定により v6.0.0 の対象。`9602ecdca` の関連テスト 580 件中 3 件失敗 (統括の実行)。
+2026-12-11 の独立レビュー 1 回目 (Sol xhigh、統括が実行) は **REVISE (P2 2 件)**。
+detached への影響は構造修正と判断された。下記の修正後に再レビューする。
+以前の「独立レビュー ACCEPT」「独立設計レビューと合意」は、実装担当の自己確認を
+独立レビューと記録した誤り。今回の cargo・ビルド・runner 検証は統括へ引き継ぐ。
 先行の期待挙動テスト 5 件の期待は維持する。利用者の報告環境の原因を特定したという意味ではない。
 
 ### 巻フォルダだけの本への全画面着地
@@ -546,12 +550,20 @@ Detached: AGREE を維持 (detached 述語・viewport・mount/swap・App 状態�
 - `ZipNavState::dfs_step_to_images` に既存の書庫内 DFS の「直下画像がある階層まで進み、
   見つかったときだけ nav を確定する」探索を集約した。`zip_nav_dfs_fullscreen` と
   `find_fullscreen_nav_target_filtered` は同じ関数・`BOOK_READING_PAGE_ORDER` を使う。
-- selector は画像系 target がなく、現在のツリーノードも直下画像なし、可視行に ZipDir が
-  ある場合だけ降下する。二段以上も同じ DFS。空の巻だけなら None、探索失敗時の nav は不変。
+- selector は既存 `ArchiveBookEntry::Dfs` の入口で、画像系 target がなく、現在の
+  ツリーノードも直下画像なし、可視行に ZipDir がある場合だけ降下する。
+  二段以上も同じ DFS。空の巻だけなら None、探索失敗時の nav は不変。
   評価等で直下画像だけが非表示になった場合に別の巻へ移ることはしない。
+- 葉未指定の `DeferredFsTarget::None` は `First(ArchiveBookEntry)` に置き換えた。
+  通常 open / 自動全画面は Activation、`reopen_fullscreen_after_folder_nav_load_with_adoption`
+  経由の全画面フォルダ移動は Dfs とし、未列挙の書庫に未確定の scope を作らず意図だけを保持する。
+  selector の戻り値 `FullscreenNavTarget` は同期のページ選択結果または準備する ArchiveBook target
+  であり、新しい非同期継続の種類ではない。既存の葉未指定 constructor は Activation へ機械的に移行した。
 - `zip_nav_show_current_level(PageContinuation)` で階層を採用し、既存 IndexOnly owner に
-  `DeferredFsReopen` を渡す。新しい巻の開始位置は先頭とし、外側書庫の resume key を流用しない。
-  スライドショー、履歴 trigger、viewer adoption、Collection 等の target は元の継続に保持する。
+  `CurrentArchiveBook` / `ArchiveBookEntry::Dfs` を持つ `DeferredFsReopen` を渡す。
+  新しい巻の開始位置は先頭とし、外側書庫の resume key を流用しない。
+  スライドショー、履歴 trigger、viewer adoption は元の要求に保持する。構成で全ページ
+  非表示の巻は、既存の `ArchiveDfsContinue` と同じ継続で次の巻へ進む。
   IndexOnly の全画面待機判定は common の context/source/generation/cancel 所有証明を使い、
   CurrentArchiveBook の場合はさらに scope を照合する。true close は既存の取消入口で継続を消費する。
 - 新 pending・降下専用状態・同期 I/O は足さない。既存の準備 owner に集約することで
@@ -562,12 +574,31 @@ Detached: AGREE を維持 (detached 述語・viewport・mount/swap・App 状態�
 | 呼び出し元 | 影響 |
 | --- | --- |
 | `reopen_fullscreen_after_folder_nav_load_with_adoption` | Ctrl+↑↓ / 境界送り、Favsearch、SmartFolder のドリル、履歴・一覧順移動・Collection の全画面再開が巻だけの書庫へ入った場合に先頭の読める巻へ降りる。前後どちらも先頭という既存仕様に合う。通常の一覧復元には適用しない。 |
-| `open_deferred_fullscreen_after_enumerate` | ZIP/PDF 等の列挙後に行き先が未解決なら同じ着地。Required の欠落時には先頭へ fallback しない既存契約を維持。新階層の index 完了まで元の継続全体を保持する。 |
+| `open_deferred_fullscreen_after_enumerate` | 列挙後も First(Dfs) / CurrentArchiveBook(Dfs) の全画面フォルダ移動だけ降下する。通常 open の Activation は降下しない。Required 欠落時の契約は維持。降下した場合だけその IndexOnly へ DFS target を渡す。 |
 | `zip_nav_dfs_fullscreen` の unsupported scope fallback | 通常は既に画像ありノードへ DFS 済みで、新しい降下条件は成立しない。DFS の探索順自体も同じ。 |
-| `resume_loading_items_after_sidecar` の `AutoFullscreenFolder` | 通常画像フォルダの画像があれば従来の先頭。自動全画面が書庫の分岐を選ぶ場合は同じ先頭巻へ。通常 grid Enter の巻一覧を選ぶ §1.936 の入口は通らない。 |
+| `resume_loading_items_after_sidecar` の `AutoFullscreenFolder` | Activation として選択し、巻の自動降下を行わない。通常画像フォルダの画像があれば従来の先頭。 |
 
 ZIP / 直接 RAR / キャッシュ RAR は共通。PDF の通常の先頭ページ、画像ありの本の resume、
 通常 grid Enter の分岐一覧は変更しない。
+
+### 9602ecdca の失敗とレビュー指摘への修正
+
+- A-1/2: 通常の自動 open が `open_deferred_fullscreen_after_enumerate` の selector
+  (`9602ecdca:src/app.rs:46276` → `68244`) を通り、先に 01巻へ降下していた。
+  chapter fixture は従来どおり一覧から `ZipNavState::enter("01巻/")` するため、同じ実効
+  prefix がスタックに二重に積まれる。`parent_dirs_and_pos` (`src/zip_tree.rs:665`) は
+  親と同じ長さの子に次セグメントを見つけられず、DFS が書庫の端として物理 DFS へ抜け、
+  行き先なしの境界案内になった。Activation を降下対象から外し、元の一回の enter を保つ。
+- A-3: 二段テストの `rar_boundary_ready_page` は pixels の seed と `poll_fs_nav_lock`
+  だけで、着地の描画通知を送っていなかった。NavigationSequence は Ready / Presenting も
+  `blocks_new_target` であり、製品の `observe_fs_navigation_sequence_presented`
+  (`src/ui_fullscreen.rs:34000`) が実表示を確認して初めて終了する。
+  fixture は既存の `fs_nav_holdover_for_draw` → `observe_fs_navigation_pages_for_test` も通し、
+  同じ「移動中でない」assert を維持する。製品のロック解除条件は緩めない。
+- P2-1: 入口を Activation / Dfs で区別し、通常の Enter / ダブルクリックは
+  「ページを直接開く」ON/OFF とも巻の一覧を保つ。sidecar 自動全画面も Activation。
+- P2-2: 降下後の target: None を廃止し、既存 CurrentArchiveBook の Dfs 継続へ渡す。
+  索引後の全ページ Hidden も ArchiveDfsContinue で次の巻へ進む。新継続型は追加しない。
 
 ### 準備結果の発行と UI の起床
 
@@ -609,11 +640,21 @@ viewport の生成・配送・寿命、context mount/swap は変更していな�
 - `boundary_advance_1023_rar_preflight_repaint_worker_completion_wakes_without_poll`: 実 preflight worker が App poll・入力なしに ROOT を起こす。
 - `boundary_advance_1023_rar_preflight_repaint_folder_scan_completion_wakes_without_poll`: 通常フォルダ scan も同じ完了通知を持つ。
 
+REVISE 対応で追加したテスト（同じファイル）:
+
+- `boundary_advance_1023_rar_subfolders_only_grid_enter_direct_open_keeps_branch_list`: 3 形式で「ページを直接開く」ON の Enter も巻の一覧。
+- `boundary_advance_1023_rar_subfolders_only_grid_double_click_keeps_branch_list`: 3 形式 × ON/OFF の実ダブルクリックも巻の一覧。
+- `boundary_advance_1023_rar_subfolders_only_direct_hidden_first_chapter_continues_book_dfs`
+- `boundary_advance_1023_rar_subfolders_only_cached_hidden_first_chapter_continues_book_dfs`
+- `boundary_advance_1023_rar_subfolders_only_zip_hidden_first_chapter_continues_book_dfs`
+  （上記 3 件は 01巻の全ページを実際の本の構成で非表示にし、Ctrl+↓ / ホイール / 右側クリックが
+  02巻の先頭へ同じように進むことを確認。）
+
 既存の handoff 起床テスト 2 件は backend の repaint callback も受信して、結果 send の直後・
 repaint 呼び出し直前という worker の競合で誤って落ちないようにした。期待する起床条件は同じ。
 実行 filter は `test(boundary_advance_1023_rar_subfolders_only_) | test(boundary_advance_1023_rar_preflight_repaint_)`。
 関連回帰全体は `test(boundary_advance_1023) | test(manual_nav_wrap)`。
 今回の cargo / runner / 検証バイナリ生成は依頼に従い未実施。最終確認で master の
 `next-release-backlog.md` に §1.1041 が追加済みと分かったため、その節だけ取り込み検証待ちを記録した。
-独立レビュー (GPT-6.1 Sol / xhigh) は実装と上記文書を確認し ACCEPT。構造修正であるとの合意を得た。
-`rustfmt --check`（変更した Rust ファイル、`skip_children=true`）と `git diff --check` は成功。
+修正後の runner と独立再レビューは未実施。`rustfmt --check`（変更した Rust ファイル、
+`skip_children=true`）と `git diff --check` は成功。

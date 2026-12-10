@@ -5098,7 +5098,9 @@ mod tests {
                         viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                         history_trigger: HistoryTrigger::UserChosen,
                         resume_slideshow: false,
-                        target: crate::app::DeferredFsTarget::None,
+                        target: crate::app::DeferredFsTarget::First(
+                            crate::app::ArchiveBookEntry::Activation,
+                        ),
                         resume_to_last_page: (true).into(),
                         from_explicit_open: true,
                         preserve_after_password_prompt: false,
