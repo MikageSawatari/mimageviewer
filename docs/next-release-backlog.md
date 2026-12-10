@@ -748,7 +748,7 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.678 Ctrl+↓で直下が複数フォルダだけのZIPへ移ると独立viewerが閉じる (2026-11-01 原因調査)
 
-- 状態: **原因調査・再現テストのみ。製品コード未修正、製品起動・commitなし**。設計担当ClaudeCodeからの依頼で `inv-ctrl-down-close` / `8ff7fed9b` を調査。§1.670の終了帰路撤去とは別の既存不具合。修正設計・独立設計レビュー・受入は未実施。
+- 状態: **§1.1041 (2026-12-11、v6.0.0) で Ctrl+↓ の着地を最初の巻の 1 ページ目と決め、main/linked/独立とも着地するよう修正。調査テストを新しい契約に更新**。独立窓の既知不具合テストの ignore を外し、窓と main の状態の保持を検査する。Ctrl+PageUp/PageDown も同じ Dfs 意図を受ける既存 consumer と確認し、前後の回帰を追加。今回 cargo・commit は未実行、更新後のテスト結果は未取得。以下は `inv-ctrl-down-close` / `8ff7fed9b` の修正前調査の記録。
 - 観測の出典: サブPC担当が2026-11-01、master `78bd5b6a3` のportable／隔離データで画面操作して観測。閲覧履歴から独立窓で `zip_flat.zip`（直下16画像）を開き、→2回→Ctrl+↓で `zip_inner_folders.zip`（`inner_A/001.jpg..010.jpg`、`inner_B/…`）へ移ると窓が閉じ、mainは閲覧履歴のまま。本調査は `C:\miv-subpc\results\notes.md` §6と同ディレクトリの `logs/mimageviewer.log`・`perf_events.jsonl` を読み、実機操作の追試はしていない。
 
 #### 確認済みの経路と、不成立だった説明

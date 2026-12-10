@@ -1853,6 +1853,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ### 2026-12-11: 巻だけの書庫への着地と準備完了の起床 (§1.1041)
 
+- §1.678 の旧挙動を固定した調査テストを §1.1041 の先頭巻着地へ更新し、独立窓の既知不具合テストの ignore を解除。Ctrl+PageUp/PageDown も同じ consumer で着地する前後の回帰を追加した（今回の製品コード変更・cargo 実行・再レビューはなし）。
 - 範囲: 共通 `ZipNavState` の画像あり階層 DFS、全画面再開の selector と既存 IndexOnly
   continuation の待機契約、パス分類・物理履歴 preflight・フォルダ scan の完了通知。
   F12 / mounted 独立 context にも共通処理として効く。detached 固有述語、DetachedReadable の
