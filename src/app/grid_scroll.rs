@@ -37,7 +37,7 @@ pub(crate) struct GridScrollGeometry {
 
 impl Default for GridScrollGeometry {
     fn default() -> Self {
-        Self::new(4, 200.0, 600.0, 0.0)
+        Self::new(crate::settings::DEFAULT_GRID_COLS, 200.0, 600.0, 0.0)
     }
 }
 
@@ -811,6 +811,10 @@ mod tests {
 
     #[test]
     fn grid_scroll_geometry_records_actual_columns_and_enforces_shared_minimum() {
+        assert_eq!(
+            GridScrollGeometry::default().cols,
+            crate::settings::Settings::default().grid_cols
+        );
         let mut state = GridScrollState::default();
         let thumbnail = GridScrollGeometry::new(10, 100.0, 300.0, 2000.0);
         state.resolve_layout(thumbnail, false, None, false);

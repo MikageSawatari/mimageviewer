@@ -1444,7 +1444,7 @@ PDF/EPUBの論理ページキー、変換元と読取先の区別、画像フォ
   弾き、`base_req` にフォールバックする。
 - **UI**: アドレスバー 📌 ボタン (左クリック toggle / 右クリック解除) + 右クリック
   メニュー「📌 代表サムネに固定 / 解除」。`Settings.show_address_bar_folder_pin` で
-  ボタン表示を切替。Ctrl+G アグリゲートビュー / 空フォルダ (idx=usize::MAX) では UI を
+  ボタン表示を切替（既定は非表示）。Ctrl+G アグリゲートビュー / 空フォルダ (idx=usize::MAX) では UI を
   出さない。RAR/7z/LZH 変換キャッシュの drill-down は `zip_nav` が生きていれば
   `archive_source_override` を root にしてピン可能。`zip_nav` が無い中途半端な override
   状態だけは dead pin 回避のため UI を出さない。親フォルダで ConvertibleArchive

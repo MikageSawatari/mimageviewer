@@ -676,6 +676,8 @@ mod tests {
                     ..Default::default()
                 });
                 let accepted = if close == "right-click" {
+                    app.settings.ring_shortcuts.short_right_click_image =
+                        crate::ring_shortcut::ViewerShortRightClickAction::CloseFullscreen;
                     app.apply_viewer_short_right_click_action(
                         RightDragContext::ImageFullscreen,
                         Some(0),

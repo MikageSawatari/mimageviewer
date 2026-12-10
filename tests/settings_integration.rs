@@ -14,7 +14,7 @@ fn settings_json_file_roundtrip() {
     let path = tmp.path().join("settings.json");
 
     let mut original = Settings::default();
-    original.grid_cols = 6;
+    original.grid_cols = 4;
     original.thumb_px = 256;
     original.thumb_quality = 90;
     original.epub_file_handling = EpubFileHandling::Convert;
@@ -27,7 +27,7 @@ fn settings_json_file_roundtrip() {
     let data = std::fs::read_to_string(&path).unwrap();
     let loaded: Settings = serde_json::from_str(&data).unwrap();
 
-    assert_eq!(loaded.grid_cols, 6);
+    assert_eq!(loaded.grid_cols, 4);
     assert_eq!(loaded.thumb_px, 256);
     assert_eq!(loaded.thumb_quality, 90);
     assert_eq!(loaded.epub_file_handling, EpubFileHandling::Convert);
@@ -40,7 +40,7 @@ fn broken_json_falls_back_to_defaults() {
     assert!(result.is_err());
     // アプリでは unwrap_or_default() でフォールバックする
     let settings = result.unwrap_or_default();
-    assert_eq!(settings.grid_cols, 4);
+    assert_eq!(settings.grid_cols, 6);
 }
 
 #[test]

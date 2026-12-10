@@ -833,6 +833,8 @@ fn egui037_wheel_frame_recognized_close_terminates_final_wheel_without_reopening
         let ctx = egui::Context::default();
         install(&ctx);
         let mut app = ready_app(&ctx, SpreadMode::Single);
+        app.settings.ring_shortcuts.short_right_click_image =
+            ViewerShortRightClickAction::CloseFullscreen;
         app.settings.page_turn_animation_enabled = true;
         app.fullscreen_idx = Some(1);
         frame(
@@ -938,6 +940,8 @@ fn egui037_wheel_frame_recognized_live_return_keeps_original_page_and_return_own
             let ctx = egui::Context::default();
             install(&ctx);
             let mut app = ready_app(&ctx, SpreadMode::Single);
+            app.settings.ring_shortcuts.short_right_click_image =
+                ViewerShortRightClickAction::CloseFullscreen;
             app.settings.page_turn_animation_enabled = true;
             app.settings.auto_fullscreen_zip_pdf = kind == "auto-open-zip";
             app.settings.auto_fullscreen_image_folders = false;

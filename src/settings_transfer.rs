@@ -3758,6 +3758,7 @@ mod tests {
         };
         let exported = export_preferences(&source).unwrap();
         let mut destination = Settings::default();
+        destination.thumb_show_image_names = false;
         let report = parse_preferences(&exported.json)
             .unwrap()
             .apply_to(&mut destination);
@@ -3836,7 +3837,7 @@ mod tests {
             .iter()
             .find(|row| row.key == "thumb_show_image_names")
             .unwrap();
-        assert_eq!(row.value, json!(false));
+        assert_eq!(row.value, json!(true));
         for enabled in [true, false] {
             let changes = json!({"thumb_show_image_names": enabled});
             let candidate = stage1_validate(&source, changes.as_object().unwrap()).unwrap();

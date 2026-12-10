@@ -22083,7 +22083,7 @@ impl App {
             grid_scroll: GridScrollState::default(),
             last_cell_size: 200.0,
             last_cell_h: 200.0,
-            last_grid_cols: 4,
+            last_grid_cols: crate::settings::DEFAULT_GRID_COLS,
             last_details_name_width: 140.0,
             auto_aspect: crate::auto_aspect::AutoAspectState::default(),
             auto_aspect_cache_db,

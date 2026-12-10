@@ -845,7 +845,7 @@ slotは常に保持する。画像fit・セル色・選択枠・入力対象は�
 スタック枚数と絞り込み件数も狭幅では文字を短縮し、`draw_cell` の内容はセル内に clip する。
 
 名前表示は `ThumbnailNameStyle` を純粋レイアウト入力として受ける。環境設定の
-`thumb_show_image_names`（既定false、serde/DB欠落時false）は `from_settings` で
+`thumb_show_image_names`（既定true、serde/DB欠落時true）は `from_settings` で
 `include_image_names` に導出する。grid側だけがこの値を使い、ONなら通常画像の拡張子付きファイル名と
 書庫内画像のbasename（書庫内フォルダ部分なし）をファイル名プレートへ渡す。OFFでは従来どおり名前の
 文字列割当も行わず空文字・filename None。PDFページはファイル名がなく合成のページ番号なので対象外、
