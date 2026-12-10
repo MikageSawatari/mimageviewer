@@ -1002,6 +1002,10 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
 - VideoFrameStepBack/Fwd `Ctrl+Shift+←/→` (P)
 - VideoSeekStart `W` / VideoVolumeUp/Down `Shift+↑/↓` / VideoNextFile `↓` / VideoPrevFile `↑`
 - VideoMute `M` / VideoLoop `L` / VideoMarkerPrev `J` / VideoMarkerNext `K`
+- VideoRotateCw `R` / VideoRotateCcw `Shift+R` (FsVideo / Press、§1.1039)。動画の再生画面を
+  右 / 左へ90度回転し、既存の画像回転と同じ保存経路を使う。native キー転送とヘルプは
+  FsVideo の実効割り当てに追従する。画像用 FsRotateCw `R` / FsRotateCcw `L` は
+  FsImage 専用として動画で消費しない。右クリックは既存の回転IDを共用し、動画用Actionのキーを表示する。
 - VideoPin `P` / VideoPerfOverlay `F` / VideoTileMode `S` / VideoBookmark `B`
 - VideoCapture `Ctrl+S`
 - FsToggleWindowMode `F11` (P、FsCommon。動画 native presenter 経路も同じ Action の

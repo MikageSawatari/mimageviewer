@@ -1441,6 +1441,8 @@ const NATIVE_VIDEO_NAV_SWAP_DEBOUNCE_MS: u64 = 120;
 #[cfg(windows)]
 pub(crate) struct NativeVideoSourceSwapPending {
     pub(crate) from_idx: usize,
+    /// Immutable path of the source still displayed while the target is preparing.
+    pub(crate) from_path: std::path::PathBuf,
     pub(crate) target_idx: usize,
     pub(crate) target_path: std::path::PathBuf,
     pub(crate) native_output: crate::video::NativeVideoOutput,
@@ -3510,6 +3512,14 @@ impl App {
         if !source_output_available {
             return false;
         }
+        let from_path = self
+            .fs_cache
+            .get(&from_idx)
+            .and_then(|entry| match entry {
+                FsCacheEntry::Video { player, .. } => Some(player.path().clone()),
+                _ => None,
+            })
+            .expect("validated deferred source output");
         self.stop_video_seek_strip_session(
             crate::video::seek_strip::SeekStripCloseCause::VideoChanged,
         );
@@ -3554,6 +3564,7 @@ impl App {
         self.refresh_fullscreen_video_marker_cache(target_idx);
         self.native_video_source_swap_pending = Some(Box::new(NativeVideoSourceSwapPending {
             from_idx,
+            from_path,
             target_idx,
             target_path,
             native_output,
@@ -4148,7 +4159,11 @@ impl App {
                 .register_playback_start(crate::video::PlaybackStartOrigin::ContinuousAdvance);
         }
         new_player.attach_native_output(native_output);
-        let payload = new_player.build_switch_source_payload(source_epoch, show_preparing_overlay);
+        let payload = new_player.build_switch_source_payload(
+            source_epoch,
+            show_preparing_overlay,
+            self.video_user_rotation_for_path(&target_path),
+        );
         new_player.switch_native_source(payload);
 
         self.fs_cache.insert(
@@ -9256,7 +9271,9 @@ impl App {
             info.sar_den,
             crate::video::display_metadata::effective_display_orientation(
                 info.orientation,
-                crate::video::display_metadata::VideoOrientation::IDENTITY,
+                crate::video::display_metadata::user_rotation_orientation(
+                    self.video_user_rotation_for_path(player.path()),
+                ),
                 self.display_mirror.0,
                 self.is_panorama_mode_active(fs_idx),
             ),
@@ -12937,6 +12954,18 @@ impl App {
             return rejected();
         }
         match action {
+            KeyAction::VideoRotateCw | KeyAction::VideoRotateCcw => {
+                if surface == EguiMusic
+                    || !matches!(self.items.get(fs_idx), Some(GridItem::Video(_)))
+                {
+                    return rejected();
+                }
+                if action == KeyAction::VideoRotateCw {
+                    self.rotate_image_cw(fs_idx);
+                } else {
+                    self.rotate_image_ccw(fs_idx);
+                }
+            }
             KeyAction::VideoPlayPause => {
                 if surface != EguiMusic && self.video_tile_mode_active {
                     if !self.play_selected_video_tile(ctx, fs_idx) {
@@ -13104,6 +13133,8 @@ impl App {
         for action in [
             KeyAction::FsBackToList,
             KeyAction::VideoSeekStart,
+            KeyAction::VideoRotateCw,
+            KeyAction::VideoRotateCcw,
             KeyAction::ToggleAlwaysOnTop,
             KeyAction::ViewCvdSimToggle,
             KeyAction::ViewCvdSimCycle,
@@ -13346,6 +13377,16 @@ impl App {
             return NativeVideoKeyOutcome::Action(KeyAction::FsToggleMetadata);
         }
         let outcome = match key.virtual_key {
+            _ if !key.repeat
+                && matches!(
+                    resolved_action,
+                    Some(KeyAction::VideoRotateCw | KeyAction::VideoRotateCcw)
+                ) =>
+            {
+                let action = resolved_action.expect("resolved video rotation");
+                self.execute_video_key_action(ctx, fs_idx, action, VideoKeyActionSurface::Native);
+                NativeVideoKeyOutcome::Action(action)
+            }
             _ if !key.repeat && resolved_action == Some(KeyAction::VideoCloseFullscreen) => {
                 self.execute_video_key_action(
                     ctx,
@@ -14421,6 +14462,8 @@ impl App {
         ) else {
             return;
         };
+        let mut config = config;
+        config.user_rotation = self.video_user_rotation_for_idx(fs_idx);
         let config = self.initialize_native_display_color_config(config);
         let attach = match self.fs_cache.get_mut(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
@@ -15287,7 +15330,10 @@ impl App {
                 self.native_chrome_snapshot(fs_idx),
                 false,
             )
-            .map(|config| self.initialize_native_display_color_config(config))
+            .map(|mut config| {
+                config.user_rotation = self.video_user_rotation_for_idx(fs_idx);
+                self.initialize_native_display_color_config(config)
+            })
         });
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get_mut(&fs_idx) {
             player.set_media_visual_mode(music_core::MediaVisualMode::Video);
@@ -16087,7 +16133,11 @@ impl App {
         new_player.attach_native_output(native_output);
         self.video_zoom_state = None;
         new_player.set_native_video_zoom_state(None);
-        let payload = new_player.build_switch_source_payload(source_epoch, show_preparing_overlay);
+        let payload = new_player.build_switch_source_payload(
+            source_epoch,
+            show_preparing_overlay,
+            self.video_user_rotation_for_path(&target_path),
+        );
         new_player.switch_native_source(payload);
 
         self.fs_cache.insert(
@@ -18455,6 +18505,61 @@ mod configurable_video_seek_dispatch_tests {
             .expect("native navigation worker");
         assert_eq!(result.target.unwrap().logical_source(), next);
         assert!(result.hit_image_folder);
+    }
+
+    #[test]
+    fn video_rotation_1039_native_keys_update_database_deliver_and_ignore_repeat() {
+        use crate::rotation_db::Rotation;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) else {
+            panic!("video");
+        };
+        let probe = player.install_native_ui_probe_for_test();
+        app.video_zoom_state = Some(crate::video::zoom_view::VideoZoomState::new());
+        for (shift, action, rotation) in [
+            (false, KeyAction::VideoRotateCw, Rotation::Cw90),
+            (true, KeyAction::VideoRotateCcw, Rotation::None),
+        ] {
+            let key = native_key(0x52, shift, false);
+            assert_eq!(
+                app.resolve_native_video_key_action(idx, &key, false, false),
+                Some(action)
+            );
+            assert_eq!(
+                app.dispatch_native_video_key_event(&ctx, idx, key),
+                NativeVideoKeyOutcome::Action(action)
+            );
+            assert_eq!(app.get_rotation(idx), rotation);
+            let path_key = app.rotation_key_for_idx(idx).unwrap();
+            assert_eq!(
+                app.rotation_db
+                    .as_ref()
+                    .unwrap()
+                    .get_key(&path_key)
+                    .unwrap_or_default(),
+                rotation
+            );
+            assert_eq!(probe.drain_video_rotation_commands(), vec![(0, rotation)]);
+            assert!(app.video_zoom_state.is_none());
+            let repeated = crate::video::native_window::NativeVideoKeyEvent {
+                repeat: true,
+                ..key
+            };
+            assert_eq!(
+                app.dispatch_native_video_key_event(&ctx, idx, repeated),
+                NativeVideoKeyOutcome::NoMatch
+            );
+            assert!(probe.drain_video_rotation_commands().is_empty());
+        }
+        let rows = app
+            .keymap
+            .command_display_rows_for_active_scopes(crate::keymap::FS_VIDEO_ACTIVE_SCOPES, false);
+        for action in [KeyAction::VideoRotateCw, KeyAction::VideoRotateCcw] {
+            assert!(App::native_video_help_includes_row(
+                rows.iter().find(|row| row.spec.action == action).unwrap()
+            ));
+        }
     }
 
     #[test]

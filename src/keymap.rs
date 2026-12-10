@@ -2033,6 +2033,8 @@ pub enum KeyAction {
     VideoPrevFile,
     VideoMute,
     VideoLoop,
+    VideoRotateCw,
+    VideoRotateCcw,
     VideoMarkerPrev,
     VideoMarkerNext,
     VideoPin,
@@ -2759,6 +2761,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoPrevFile,
     KeyAction::VideoMute,
     KeyAction::VideoLoop,
+    KeyAction::VideoRotateCw,
+    KeyAction::VideoRotateCcw,
     KeyAction::VideoMarkerPrev,
     KeyAction::VideoMarkerNext,
     KeyAction::VideoPin,
@@ -5209,6 +5213,8 @@ impl KeyAction {
             VideoPrevFile => "VideoPrevFile",
             VideoMute => "VideoMute",
             VideoLoop => "VideoLoop",
+            VideoRotateCw => "VideoRotateCw",
+            VideoRotateCcw => "VideoRotateCcw",
             VideoMarkerPrev => "VideoMarkerPrev",
             VideoMarkerNext => "VideoMarkerNext",
             VideoPin => "VideoPin",
@@ -6098,6 +6104,8 @@ impl KeyAction {
             VideoPrevFile => "前のファイルへ移動する",
             VideoMute => "動画のミュートを切り替える",
             VideoLoop => "動画のループ方式を順に切り替える",
+            VideoRotateCw => "現在の動画を右に90度回転する",
+            VideoRotateCcw => "現在の動画を左に90度回転する",
             VideoMarkerPrev => "前のチャプター/ブックマーク/ピンへ移動する",
             VideoMarkerNext => "次のチャプター/ブックマーク/ピンへ移動する",
             VideoPin => "現在の再生位置を代表フレームとしてピン留めする",
@@ -6775,6 +6783,8 @@ impl KeyAction {
             | VideoPrevFile
             | VideoMute
             | VideoLoop
+            | VideoRotateCw
+            | VideoRotateCcw
             | VideoMarkerPrev
             | VideoMarkerNext
             | VideoPin
@@ -7448,6 +7458,8 @@ impl KeyAction {
             | VideoPrevFile
             | VideoMute
             | VideoLoop
+            | VideoRotateCw
+            | VideoRotateCcw
             | VideoMarkerPrev
             | VideoMarkerNext
             | VideoPin
@@ -8137,6 +8149,8 @@ impl KeyAction {
             VideoPrevFile => ChordList::one(Chord::key(Up)),
             VideoMute => ChordList::one(Chord::key(M)),
             VideoLoop => ChordList::one(Chord::key(L)),
+            VideoRotateCw => ChordList::one(Chord::key(R)),
+            VideoRotateCcw => ChordList::one(Chord::shift(R)),
             VideoMarkerPrev => ChordList::one(Chord::key(J)),
             VideoMarkerNext => ChordList::one(Chord::key(K)),
             VideoPin => ChordList::one(Chord::key(P)),
@@ -11832,6 +11846,184 @@ fn next_legacy_keymap_backup_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_rotation_1039_actions_register_defaults_ini_and_settings() {
+        let defaults = [
+            (KeyAction::VideoRotateCw, "R", Chord::key(KeyName::R)),
+            (
+                KeyAction::VideoRotateCcw,
+                "Shift+R",
+                Chord::shift(KeyName::R),
+            ),
+        ];
+        for (action, label, chord) in defaults {
+            assert!(ALL_ACTIONS.contains(&action));
+            assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+            assert_eq!(action.context(), KeyContext::FsVideo);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert_eq!(
+                action.default_chords().iter().collect::<Vec<_>>(),
+                vec![chord]
+            );
+            assert!(native_video_shortcut_action(action));
+            let reference = format!(
+                "# {} = {label} ; {}",
+                action.ini_name(),
+                action.description()
+            );
+            assert!(Keymap::default_reference_ini().contains(&reference));
+            assert!(include_str!("../docs/keymap.ini.default").contains(&reference));
+            assert!(
+                Keymap::empty()
+                    .command_display_rows_for_active_scopes(FS_VIDEO_ACTIVE_SCOPES, false)
+                    .iter()
+                    .any(|row| row.spec.action == action)
+            );
+            for scopes in [FS_IMAGE_ACTIVE_SCOPES, FS_PAGE_OVERVIEW_ACTIVE_SCOPES] {
+                assert!(
+                    Keymap::empty()
+                        .command_display_rows_for_active_scopes(scopes, true)
+                        .iter()
+                        .all(|row| row.spec.action != action)
+                );
+            }
+        }
+        let keymap = Keymap::from_ini_str("[FsVideo]\nVideoRotateCw = F16\nVideoRotateCcw = F17\n");
+        assert!(keymap.warnings().is_empty(), "{:?}", keymap.warnings());
+        let settings = KeymapSettings::from_keymap(&keymap);
+        let restored = Keymap::from_settings(
+            &serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap(),
+        );
+        assert_eq!(
+            restored.effective_chords(KeyAction::VideoRotateCw),
+            vec![Chord::key(KeyName::F16)]
+        );
+        assert_eq!(
+            restored.effective_chords(KeyAction::VideoRotateCcw),
+            vec![Chord::key(KeyName::F17)]
+        );
+    }
+
+    #[test]
+    fn video_rotation_1039_defaults_pass_existing_fullscreen_conflict_detector() {
+        // Explicitly restate the defaults: the detector intentionally skips pairs
+        // where neither binding is customized, even through its internal scan.
+        let keymap = Keymap::from_ini_str(
+            "[FsVideo]\nVideoRotateCw = R\nVideoRotateCcw = Shift+R\n\
+             [FsImage]\nFsRotateCw = R\nFsRotateCcw = L\n",
+        );
+        let rotations = [KeyAction::VideoRotateCw, KeyAction::VideoRotateCcw];
+        assert!(
+            rotations
+                .iter()
+                .all(|action| keymap.overrides.contains_key(action))
+        );
+        let conflicts: Vec<_> = keymap
+            .binding_conflicts()
+            .into_iter()
+            .filter(|conflict| {
+                rotations.contains(&conflict.action)
+                    || conflict
+                        .other_action
+                        .is_some_and(|other| rotations.contains(&other))
+            })
+            .collect();
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+        assert!(!actions_can_overlap(
+            KeyAction::FsRotateCw,
+            KeyAction::VideoRotateCw
+        ));
+        assert_eq!(
+            keymap.resolve_first_action_for_chord(
+                Chord::key(KeyName::R),
+                FS_VIDEO_ACTIVE_SCOPES,
+                ALL_ACTIONS
+            ),
+            Some(KeyAction::VideoRotateCw)
+        );
+        assert_eq!(
+            keymap.resolve_first_action_for_chord(
+                Chord::key(KeyName::R),
+                FS_IMAGE_ACTIVE_SCOPES,
+                ALL_ACTIONS
+            ),
+            Some(KeyAction::FsRotateCw)
+        );
+
+        // Positive controls ensure Global, FsCommon, Rating and FsVideo overlaps
+        // are actually inspected by the same production detector.
+        for other in [
+            KeyAction::GlobalOpenFolder,
+            KeyAction::FsDisplayMirrorToggle,
+            KeyAction::RatingItemStepUp,
+            KeyAction::VideoMute,
+        ] {
+            for (action, chord) in [
+                (KeyAction::VideoRotateCw, "R"),
+                (KeyAction::VideoRotateCcw, "Shift+R"),
+            ] {
+                let competing = Keymap::from_ini_str(&format!(
+                    "[{}]\n{} = {chord}\n",
+                    other.context().ini_name(),
+                    other.ini_name()
+                ));
+                assert!(
+                    competing
+                        .binding_conflicts()
+                        .iter()
+                        .any(|conflict| conflict.action == action
+                            && conflict.other_action == Some(other)
+                            || conflict.action == other && conflict.other_action == Some(action)),
+                    "missing conflict between {action:?} and {other:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn video_rotation_1039_native_forwarding_tracks_defaults_rebinding_and_clear() {
+        let _serial = crate::key_input::lock_test_input();
+        let event = |virtual_key, shift| crate::video::native_window::NativeVideoKeyEvent {
+            receipt: crate::mouse_seek_debug::test_receipt(1),
+            virtual_key,
+            scan_code: 0,
+            extended: false,
+            shift,
+            ctrl: false,
+            alt: false,
+            repeat: false,
+        };
+        let defaults = Keymap::empty();
+        defaults.install_global_native_video_shortcuts();
+        for (action, shift) in [
+            (KeyAction::VideoRotateCw, false),
+            (KeyAction::VideoRotateCcw, true),
+        ] {
+            assert!(defaults.matches_vk_action(action, &event(0x52, shift)));
+            assert!(native_video_fullscreen_shortcut_key(&event(0x52, shift)));
+        }
+        let rebound =
+            Keymap::from_ini_str("[FsVideo]\nVideoRotateCw = F16\nVideoRotateCcw = F17\n");
+        rebound.install_global_native_video_shortcuts();
+        assert!(!native_video_fullscreen_shortcut_key(&event(0x52, false)));
+        assert!(!native_video_fullscreen_shortcut_key(&event(0x52, true)));
+        for (action, vk) in [
+            (KeyAction::VideoRotateCw, 0x7F),
+            (KeyAction::VideoRotateCcw, 0x80),
+        ] {
+            assert!(rebound.matches_vk_action(action, &event(vk, false)));
+            assert!(native_video_fullscreen_shortcut_key(&event(vk, false)));
+        }
+        let cleared =
+            Keymap::from_ini_str("[FsVideo]\nVideoRotateCw = none\nVideoRotateCcw = none\n");
+        cleared.install_global_native_video_shortcuts();
+        for (vk, shift) in [(0x52, false), (0x52, true), (0x7F, false), (0x80, false)] {
+            assert!(!native_video_fullscreen_shortcut_key(&event(vk, shift)));
+        }
+        Keymap::empty().install_global_native_video_shortcuts();
+    }
 
     #[test]
     fn display_mirror_1039_action_is_unbound_shared_fullscreen_press() {

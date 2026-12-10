@@ -719,6 +719,8 @@
 # VideoPrevFile = Up ; 前のファイルへ移動する
 # VideoMute = M ; 動画のミュートを切り替える
 # VideoLoop = L ; 動画のループ方式を順に切り替える
+# VideoRotateCw = R ; 現在の動画を右に90度回転する
+# VideoRotateCcw = Shift+R ; 現在の動画を左に90度回転する
 # VideoMarkerPrev = J ; 前のチャプター/ブックマーク/ピンへ移動する
 # VideoMarkerNext = K ; 次のチャプター/ブックマーク/ピンへ移動する
 # VideoPin = P ; 現在の再生位置を代表フレームとしてピン留めする

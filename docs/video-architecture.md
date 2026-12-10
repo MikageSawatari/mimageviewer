@@ -3034,13 +3034,27 @@ transform で anisotropic scale として適用する**。回転・反転も同�
 
 ## 表示行列 (回転・反転) 補正
 
-表示専用の左右反転は、stream orientation → source user rotation → display mirrorの順で合成する。
-段1ではsource user rotationはIDENTITYの器だけとし、動画の利用者回転はまだ配送しない。
+表示の向きは、stream orientation → source user rotation → display mirrorの順で合成する。
+利用者の回転は既存rotation_dbの動画の行から読み、通常open・fast-swap・遅延切替のsource情報に結び付ける。
+再生中の変更はsource epoch付きcommandで現在sourceだけに適用し、同じパスを表示する全contextのlive/parked出力へ送る。
+回転変更ではそのsourceの拡大表示を解除し、再作成時はsourceが保持する回転で初期化する。
 NativeRenderCoreはstreamの生の値と利用者指定を別々に保持し、表示・surface・拡大準備・copyは
-共通のeffective orientationを使う。360度中はstreamだけを使い、反転の要求は保持する。
+共通のeffective orientationを使う。360度中はstreamだけを使い、利用者の回転・反転の要求は保持する。
 visual commandは全contextのlive/parked出力とsource swap中の出力へ配送する。
 LegacySourceではDComp transformを更新し、DisplayResolvedでは準備を失効させ、停止中も現在frameを描き直す。
 初期commandと作り直しにも同じ要求値を渡す。HUD・seek preview・タイル・キャプチャ・Remoteには表示反転を合成しない。
+
+静止画キャプチャは要求時点の保存済み回転をworkerへ渡し、stream orientationの画素化後に
+画像の `capture::rotate_dynamic_image` で回転する。保存・clipboard・本への追加・外部ツールの現在frameが共通の
+`screenshot::capture_frame` を使う。外部ツールの実体化cacheは要求に含む回転も同一性に含める。
+これは統括の仮決定 (2026-12-10、利用者の確認待ち)。表示専用の左右反転は含めない。
+
+sourceの要求と、現在表示中のsurfaceの向きは所有者が異なる。
+`VideoSurfaceContent::LegacySource` はそのsurfaceへ適用済みの向きを保持し、resize・bars・後着metadataの
+transform更新もこの値を使う。source採用は新しい利用者回転を保持するだけで旧surfaceへCommitしない。
+最初の新frameで適用する向きが異なれば、同寸法でも既存のsurface交換経路を使い、描画済みの新surfaceと
+transformを同じDComp Commitで採用する。通常の同source手動変更は現在frameの所有がある場合に限り
+既存surfaceのtransformを更新する。
 詳細は[左右反転設計](display-mirror-1039-plan.md) §4.1・§4.3。
 
 MOV / MP4 などは decoded pixel を横向きのまま格納し、stream side data の

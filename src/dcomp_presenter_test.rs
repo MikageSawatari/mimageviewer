@@ -140,6 +140,7 @@ pub fn run(config: DcompPresenterTestConfig) -> Result<(), String> {
     };
     let (new_presenter, topology, startup_window_intents) =
         NativeRenderCore::new(NativeRenderConfig {
+            user_rotation: crate::rotation_db::Rotation::None,
             targets: window.render_targets(),
             width: config.width,
             height: config.height,

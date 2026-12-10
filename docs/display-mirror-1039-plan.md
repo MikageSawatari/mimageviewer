@@ -224,12 +224,13 @@ presenter が表示に合成している ([video-architecture.md](video-architec
 - 全画面の右クリックメニュー (`context_menu_model.rs` の `can_rotate`) の Fullscreen 面に動画を加え、キー表記は動画の action から作る。
 - ゲームパッドの選択リングの回転は、今は画像の全画面だけで実行される (`gamepad_input.rs` 9344 付近)。v6.0.0 では動画へ広げない。
 
-### 4.5 動画で反映しないもの (v6.0.0、利用者決定 §8)
+### 4.5 動画の表示以外への反映 (v6.0.0、判断は §8)
 
 - シークバーのプレビュー・動画タイル (S) のサムネイル: ストリームの向きだけで作った RGBA を表示しており、利用者の回転・反転は反映しない。
   再生画面だけが回る・反転する。将来の拡張点として記録する (サムネイルの再生成ではなく、描くときに回す形が候補)。
-- 動画の静止画キャプチャ (Ctrl+S・本への追加): ファイルを開き直してストリームの向きだけを当てる。利用者の反転は入れない。
-  利用者の回転を入れるかは、画像のキャプチャ・コピーが回転を反映するかの既存規則を実装時に確認し、合わない場合は統括へ返す。
+- 動画の静止画キャプチャ (Ctrl+S・コピー・本への追加・外部ツールへ現在フレームを渡す操作):
+  回転は入れる (統括の仮決定 2026-12-10、利用者の確認待ち)。反転は入れない。
+  ストリームの向き→要求時点の利用者の回転の順で出力画素に適用する。workerへ回転値を渡し、UI側に同期DB読み込みを増やさない。
 - mIV Remote の動画配信: 変えない。
 
 ### 4.6 実装の段階 (締め切りへの備え)
@@ -330,7 +331,7 @@ presenter が表示に合成している ([video-architecture.md](video-architec
   F12、動画の反転・回転・一時停止中の切り替え・拡大表示・360 で反転しないこと) を統括へ渡す。エージェントは製品バイナリを起動しない。
 - 完了条件: 関連テストと lib 全件が成功、実装の独立レビュー (Sol xhigh) が ACCEPT。実機確認は利用者 (未確認と明記して渡す)。
 
-## 8. 統括・利用者の判断 (2026-12-10 決定済み)
+## 8. 統括・利用者の判断 (2026-12-10)
 
 **利用者の決定 (2026-12-10、統括経由・選択肢で回答): 下の 5 つとも推奨どおり。**
 動画の回転は v6.0.0 に入れ、一覧でサムネイルを回していた動画は再生も同じ向きで回る (更新履歴に書く)。
@@ -345,6 +346,9 @@ R / Shift+R が FsVideo のほかの action・全画面のほかの文脈と衝�
 3. **動画の回転のキー**: 推奨は `VideoRotateCw` = R、`VideoRotateCcw` = Shift+R (L はループと衝突)。
 4. **F12 の別ウィンドウのタイトル**: 推奨は変えない (§6)。一時通知で知らせる。
 5. **反転しない表示 (§2.1)**: 推奨のとおり、編集ツール中・360・比較・魚眼/板の傾け・3D 写真は反転せずに描く。
+6. **動画の静止画キャプチャの回転 (統括の仮決定 2026-12-10、利用者の確認待ち)**:
+   A = 入れる。画像の通常コピー・編集付きコピー・範囲キャプチャと同じく、保存済み回転を出力へ反映する。
+   合成順はstream→利用者回転。要求時点の値をworkerへ渡す。表示専用の左右反転は入れない。
 
 ## 9. まれな失敗の扱い
 
@@ -682,3 +686,209 @@ stage0/1のOffered/Turningからの通常描画による取消検査は維持し
 - 実装の独立レビュー (設計担当が依頼する Sol xhigh) はこの時点では未実施。
 - cargoによるコンパイル・試験・実mutation検査・PNG生成/比較・製品起動・コミットは実施していない。
   修正後の関連filterと設定画面の新試験、3枚のPNG更新/目視/通常比較は設計担当の共有runnerへ引き継ぐ。
+
+### 10.9 段2の実装記録 (2026-12-10)
+
+#### 値の所有と配送の台帳
+
+既存の `rotation_key_for_idx` / `rotate_image_cw` / `rotate_image_ccw` / `apply_rotation` を使う。
+DBスキーマ・保存キー・画像の回転規則は変更していない。
+`app/video_rotation.rs` は起動時に読み込まれる既存の `rotation_page_keys` を参照し、
+動画のsource採用・UI幾何の参照で同期DB読み込みを増やさない。
+`display_metadata::user_rotation_orientation` が `Rotation` を反転なしの時計回りの向きへ変換する。
+合成順はstream → source user rotation → display mirror。360度中は後二者を除外し、要求を保持する。
+
+| 生成・更新・再利用箇所 | 配送する値と採用点 |
+|---|---|
+| `app.rs` の通常open | 実際の動画パスの保存値を `NativeVideoOutputConfig.user_rotation` へ渡す |
+| `native_video.rs` の直接fast-swap | targetパスの最新値を必須 `SwitchSourcePayload.user_rotation` へ渡す |
+| 同ファイルの遅延切替の確定 | 保留の作成時ではなく、sourceを作って採用する時点でtargetの最新値をpayloadへ渡す |
+| 動画→音声モードのpresenter生成・映像へ戻す際のfallback | 現在sourceの保存値を初期configへ渡す |
+| native側の通常生成・source採用 | `PresenterSourceState.user_rotation` とpresenterの `source_user_rotation` を初期化する |
+| presenter作り直し | 採用済みsourceが保持する値を `NativeRenderConfig.user_rotation` へ引き継ぐ |
+| 回転ownerの変更 | `rotation_page_owner_changed` の変更キーを起点に全contextのlive/parked出力を巡回し、実際のplayerパスが一致するsourceへ各出力自身のepoch付きcommandを送る |
+| 遅延切替待ちの出力 | 不変の `NativeVideoSourceSwapPending.from_path` で旧sourceを識別する。targetのlist indexに旧sourceの回転を結び付けない |
+| 拡大と寸法 | 一致するsourceのnative拡大・contextの拡大状態を解除し、そのcontextのページ寸法cacheを更新。zoom source geometry・ページ寸法も同じ実効の向きを使う |
+
+変更のない絶対角度の再指定ではownerの変更キーが空になり、送信・拡大解除は行わない。
+同じファイルを別の窓で開いたsourceへも更新し、別のパスには送信も拡大解除もしない。
+巡回は段1と同じ既存のcontext出力への配送であり、detached述語・viewport経路は変更していない。
+
+#### commandの規則と表示面の境界
+
+`SetVideoSourceRotation { source_epoch, rotation }` は既存のlatest slot方式に合わせ、
+出力ごとの単一slot 37 (全38slot) で最後に送られたcommandだけを保持する。
+sourceごとにslotを増やさず、routerで現在epochとの一致を確認してからsource/presenterを更新する。
+初期visual command・通常router・`NativeFrameRefreshPresenter` に登録し、停止中も現在frameを描き直す。
+実効値が変わる場合だけLegacySourceのtransform更新、DisplayResolvedの準備破棄を行う。
+古いepochのcommandは新sourceの状態を変更しない。
+
+source採用に手動変更用のtransform更新を流用すると、旧swapchainの画素に新sourceの回転が先に掛かる。
+`SetNavigationPreview` も実描画はcommand drain後のため、同じdrain内のsource切替を必ず隠す保証はない。
+このためsource採用と手動更新を分け、LegacySourceの適用済みの向きを既存のsurface content型へ持たせる。
+source採用時は要求を保持し、最初の新frameで向きの違いをsurface contentの変更として検出する。
+同寸法でも既存のsurface交換経路により、新しい画素とtransformを同一Commitで採用する。
+resize・bars・後着VideoInfoの汎用transformも適用済みの値を使い、旧面へ新要求を漏らさない。
+同sourceの手動変更では既存の現在frameの所有を使い、その面へ直接適用する。
+専用のpending bool・待機・再試行・毎frameの無条件Commitは追加しない。
+
+#### 操作・期待値と変更ファイル
+
+`VideoRotateCw` / `VideoRotateCcw` は `FsVideo` / `Press`、既定R / Shift+R。
+登録・ini・設定一覧・native転送・ヘルプ・検索操作の網羅matchへ追加した。
+画像用 `FsRotateCw/Ccw` は動画で消費せず、egui/nativeとも共通の動画action処理から既存の回転保存へ渡す。
+動画の全画面の右クリックには既存の `RotateLeft/RotateRight` IDを使い、動画用の実効キーを表示する。
+保存済みメニューレイアウトのID・保存形式・補完規則は変更しない。
+動画の「…」ポップアップとゲームパッド選択リングは拡張していない。
+
+既存メニュー試験の動画のshape/ラベル期待値は、仕様で追加した回転2項目を含む列へ更新した。
+設定画面の対象外項目を検査するfixtureは、動画でも有効になったRotateLeftから、
+動画で引き続き対象外のCopyEditBundleへ変更した。対象外表示自体の検査は維持する。
+
+変更箇所:
+
+- `src/app.rs`、`src/app/native_video.rs`、新規 `src/app/video_rotation.rs`。
+- `src/video/display_metadata.rs`、`src/video/mod.rs`、`src/video/frame_refresh.rs`、
+  `src/video/native_presenter/render_core.rs`、`src/video/native_window_pump.rs`。
+- `src/keymap.rs`、`src/context_menu_model.rs`、`src/ui_fullscreen.rs`、
+  `src/ui_dialogs/context_menu.rs`、`src/ui_dialogs/preferences.rs`。
+- `src/app/tests.rs`、`src/app/tests/startup_restore.rs`、`src/app/search_nav_entry_inventory_tests.rs`、
+  新規 `src/app/tests/video_rotation_1039.rs`、新規 `src/ui_fullscreen/video_rotation_1039_tests.rs`、
+  `src/video/frame_refresh_tests.rs`、`src/dcomp_presenter_test.rs` と上記ファイル内の試験。
+- `docs/keymap-spec.md`、`docs/key-customization-impl-plan.md`、`docs/keymap.ini.default`、
+  `docs/video-architecture.md`、本節、`htdocs/mimageviewer/manual/video.html`、
+  `htdocs/mimageviewer/manual/fullscreen.html`、`htdocs/mimageviewer/index.html`。
+
+#### 設計との差・設計担当への確認
+
+surfaceの適用済みの向きとsource要求の分離は、§4.2の「前sourceの向きを新sourceへ残さず、
+新sourceの回転も旧表示へ先に掛けない」契約を満たすための具体化。
+既存のsurface交換経路を使い、通常の同source手動更新は維持する。
+
+§4.5の整合確認では、画像の通常コピー・編集付きコピー・範囲キャプチャは保存済み回転を反映する一方、
+動画キャプチャには入っていなかった。統括の仮決定 A (2026-12-10、利用者の確認待ち) を受け、
+動画の静止画キャプチャにも要求時点の保存済み回転を含める実装へ変更した。具体的な入口と追加試験は本節の追補に記録する。
+表示専用の左右反転は出力に含めない。
+
+#### 追加した試験 (定義のみ)
+
+共通filterは `video_rotation_1039`。初回に以下26件を追加し、本節末尾の追補で6件を追加した (計32件)。
+幾何は往復の一致ではなく期待寸法・行列値を検査する。
+
+- `video_rotation_1039_persisted_quarter_turns_compose_after_stream_before_mirror`
+- `video_rotation_1039_paused_playing_and_late_geometry_keep_source_rotation`
+- `video_rotation_1039_source_rotation_invalidates_preparation_then_renders_once`
+- `video_rotation_1039_normal_open_fast_swap_and_delayed_source_first_frame_use_adopted_rotation`
+- `video_rotation_1039_panorama_retains_rotation_request_and_restores_on_exit`
+- `video_rotation_1039_latest_rotation_is_epoch_tagged_and_initial_visual`
+- `video_rotation_1039_source_gap_edits_and_late_metadata_do_not_commit_old_pixels`
+- `video_rotation_1039_initial_and_recreated_core_orientation_initialization`
+- `video_rotation_1039_applied_surface_orientation_survives_source_adoption_and_layout_updates`
+- `video_rotation_1039_manual_commit_publishes_applied_orientation_only_after_success`
+- `video_rotation_1039_legacy_and_resolved_transform_materialize_rotation_once`
+- `video_rotation_1039_rotation_db_update_reaches_same_path_contexts_and_resets_zoom`
+- `video_rotation_1039_keyed_owner_clear_updates_live_rotation_without_changing_schema`
+- `video_rotation_1039_deferred_output_uses_displayed_source_path_not_target_index`
+- `video_rotation_1039_native_keys_update_database_deliver_and_ignore_repeat`
+- `video_rotation_1039_page_dimensions_compose_sar_stream_user_rotation_and_mirror`
+- `video_rotation_1039_dimension_owners_read_each_source_rotation_without_hydrating_slots`
+- `video_rotation_1039_video_handler_preserves_image_rotation_edges`
+- `video_rotation_1039_egui_video_keys_reach_shared_source_rotation_dispatch_once`
+- `video_rotation_1039_egui_context_menu_keeps_video_rotation_edges`
+- `video_rotation_1039_actions_register_defaults_ini_and_settings`
+- `video_rotation_1039_defaults_pass_existing_fullscreen_conflict_detector`
+- `video_rotation_1039_native_forwarding_tracks_defaults_rebinding_and_clear`
+- `video_rotation_1039_fullscreen_menu_reuses_rotation_catalog_and_customization`
+- `video_rotation_1039_fullscreen_menu_keeps_frame_thumbnail_and_adds_rotation`
+- `video_rotation_1039_menu_labels_follow_video_bindings_without_changing_image_or_grid`
+
+keymapの衝突検査は既存の `binding_conflicts` を使う。既定値を明示overrideして検査対象にし、
+Global・FsCommon・Rating・FsVideoの競合する割当を正対照として検出する。
+画像用actionとのR共有が衝突しないことと、動画で画像用actionを消費しないことは別々に検査する。
+source切替・準備破棄・停止中再描画は実際の共通router/refresh経路で、通常生成/作り直し・
+適用済み面・同寸法交換・Commit失敗時の所有は本番が使うpure helperで検査する。
+HWND/DCompを伴う実行とsource生成から画面出力までの実機結合試験は、これらのheadless試験では未確認。
+
+#### この段の初回で実行した静的確認と未実行の検証
+
+- 変更したRust20ファイルへ `rustfmt --edition 2024 --config skip_children=true --check` を直接実行して成功。
+  編集したファイルの整形も直接rustfmtで行った。
+- `git diff --check` は成功。`python scripts/check_ui_glyphs.py` は危険なUIグリフ0。
+- `python scripts/check_site_cards.py` は60枚すべて文字数上限内。
+- ソースの `video_rotation_1039` 試験定義26件と本節の名前が完全に一致することをPythonで照合した。
+  初回のdiffで `rotation_db.rs`・`CHANGELOG.md`・PNGが変更されていないことも確認した。
+- `rg` とソース読解で初期config・source payload・作り直し・手動commandの生成と読取を列挙した。
+  geometry helperの全呼出し、epoch判定後の更新、store-onlyなsource採用、
+  surface交換のcopy→Commit→適用値公開の順を静的に確認した。
+
+cargoによるコンパイル・check・test・nextest・clippy、検証バイナリのビルド、製品起動、
+PNG生成/更新/比較、コミットは行っていない。
+共有runnerへはまずfilter `video_rotation_1039` を引き継ぐ。
+関連回帰のfilter候補は `display_mirror_1039|keymap|context_menu|frame_refresh|render_core|search_nav_entry_inventory`。
+実機では回転の異なる動画間の通常open/直接切替/遅延切替での旧面保持と最初のframe、
+停止中の回転・反転、360度往復、presenter作り直し、同じ動画を開いた複数窓の拡大解除を確認する必要がある。
+
+#### 段2追補: 入力試験と動画の静止画キャプチャ (2026-12-10)
+
+設計担当から、共有runnerの関連2374件で
+`video_rotation_1039_egui_context_menu_keeps_video_rotation_edges` だけが失敗したとの報告を受領した。
+原因は試験が `handle_video_input` を直接呼び、Appのpass単位の入力ownerを確立していなかったこと。
+`keymap_owner_blocks_shortcuts` はowner不在を既定で拒否するため、後続の確認用 `consume_action` もfalseになる。
+Rをハンドラが消費した証拠にはならない。productionの回転consumerはメニュー判定をconsumeより前に行い、
+それ以外の動画consumerにR / Shift+Rの既定割当はない。
+
+画像側は `handle_fs_key_input` の共通経路でownerを確立する。
+既存の `rotation_menu_preserves_rotation_shortcuts_and_source_seek_keeps_early_return` もこの経路を使う。
+同試験の回転popupはR/Lを許可し、seek popupは早期returnする。popupごとに入力規則が異なるので、
+どのメニューでも画像と動画の全キーを一律に捨てるような変更はしない。
+今回の動画試験は本番と同じ `keyboard_owner_for_pass` を先に呼び、Rの入力到着、
+右クリックメニュー中の非回転とedge保持、閉じた後の同じキーによる回転・単独消費を検査する。
+回転を抑止する製品コードと期待値は変更せず、試験の呼出し前提を修正した。
+
+キャプチャは§4.5・§8の統括の仮決定Aを実装した (利用者の確認待ち)。
+UI側の要求では、段2の起動時読み込み済み `rotation_page_keys` を参照する。
+workerでstream orientationを画素化してから、画像側と共通の `capture::rotate_dynamic_image` を適用する。
+回転なしでは従来の `orient_rgba` の戻り値をそのまま返し、画素・寸法・alphaを変えない。
+新しいDB読み込み、左右反転の引数、workerの追加状態は持たせない。
+
+| キャプチャの入口・利用箇所 | 要求と受け渡し |
+|---|---|
+| native/eguiのCtrl+S、キャプチャパレットの保存、既存ゲームパッドの保存操作 | `save_video_frame_to_file` → `video_frame_capture_request` が実際のplayerパス・PTS・保存済み回転をsnapshotし、既存save workerから必須回転引数付き `screenshot::capture_frame` を呼ぶ |
+| キャプチャパレットのコピー | `copy_video_frame_to_clipboard` が同じ要求helperを使い、既存copy workerへ渡す |
+| native/egui/既存ゲームパッドの本への追加 | `add_current_video_frame_to_active_book` が同じ要求helperを使い、必須 `BookPageSource::VideoFrame.user_rotation` で本workerの `write_source` へ渡す。出力済み画素へ元動画の編集を再コピーしない |
+| 外部ツールへ「表示中のフレーム」を渡す | `ExternalRequestSnapshots.video_frame` が要求時点の回転を保持し、`MaterializeSource::VideoFrame.user_rotation` → materializer worker → 同じcapture helperへ渡す。準備中に回転を変更しても元の要求値を使う |
+| materializerの一時出力の再利用 | `MaterializeSource` の既存Eq/Hashに回転を含め、同じパス・PTSでも異なる回転の出力を再利用しない。`Rotation` にはHashのderiveだけを追加し、DBスキーマ・保存キーは変更しない |
+| 同じdecode helperを使うタスクバーのサムネイル、release-checkのピンfixture、従来のdecode試験 | 明示的に `Rotation::None` を渡し、表示補助・代表フレームの生成は従来のstreamの向きを保つ。シークpreview・タイル・Remoteの経路は変更しない |
+
+遅延切替中などに一覧のslotが次sourceを指していても、キャプチャ要求は現在playerの実パスで回転を取得する。
+要求後の回転変更でqueued workerの出力が変わることはない。
+保存・コピーをモーダル化する必要はなく、要求に既存値をsnapshotして非同期処理の組合せを減らした。
+
+この追補の変更箇所は `src/ui_fullscreen.rs`、`src/ui_fullscreen/video_rotation_1039_tests.rs`、
+`src/video/screenshot.rs`、`src/books.rs`、`src/external_tool.rs`、`src/materializer.rs`、
+`src/rotation_db.rs`、`src/dwm_iconic_thumbnail.rs`、`src/ref_board/prepare_worker.rs`、
+`src/test_script/release_checks.rs`、本設計書、`docs/video-architecture.md`、
+`htdocs/mimageviewer/manual/video.html`。後二つにもキャプチャへの回転の反映を記載した。
+
+追加試験6件 (定義のみ、filter `video_rotation_1039`):
+
+- `video_rotation_1039_capture_without_user_rotation_is_bit_identical`: streamの8方向について従来の出力とbyte単位で一致。
+- `video_rotation_1039_capture_quarter_turns_place_asymmetric_pixels_at_expected_coordinates`: 3×2の非対称RGBA画素について90/180/270度の期待座標・寸法・alphaを検査。
+- `video_rotation_1039_capture_stream_then_user_matches_screen_without_display_mirror`: streamの回転/反射8通りと利用者回転4通りで画面の実効方向と一致。streamの反射を含めることで合成順の逆転も区別。
+- `video_rotation_1039_capture_request_snapshots_displayed_path_rotation_without_database_read`: 現在playerの実パス・要求時点の回転を使い、DBを読まない。
+- `video_rotation_1039_external_frame_request_keeps_captured_rotation`: 外部ツールの実際のsnapshot/要求生成を通し、後の回転変更を取り込まない。
+- `video_rotation_1039_materialized_frame_cache_separates_saved_rotations`: 既存動画fixtureで異なる回転の実体化出力が別になり、同じ回転の再要求は再利用される。
+
+この追補で実行した静的確認:
+
+- この追補のRust10ファイルを直接rustfmtで整形し、直接 `--check` が成功した。
+  最後に段2全体の変更Rust28ファイルも `rustfmt --edition 2024 --config skip_children=true --check` で成功した。
+- `git diff --check` は成功。`python scripts/check_ui_glyphs.py` は危険なUIグリフ0。
+- Pythonでcapture APIの全8呼出しが回転引数を明示すること、段2の試験定義32件と§10.9の名前の一致を照合した。
+  全repositoryのRustを `rg` で検索し、API呼出し・動画frame要求の生成/消費に追加の入口がないことも確認した。
+- `rotation_db.rs` のdiffはHashのderive追加だけで、スキーマ・保存キーは不変。
+  `CHANGELOG.md` とrepositoryのPNGが変更されていないことも確認した。
+
+この追補でもcargoによるコンパイル・試験・ビルド、製品起動、PNG生成/更新/比較、コミットは未実施。
+共有runnerにはまず `video_rotation_1039`、関連回帰には `screenshot|materializer|books|front_popup_input` を引き継ぐ。
+利用者による仮決定Aの確認と、実機での保存・コピー・本への追加・外部ツールへのフレーム出力の確認は未実施。

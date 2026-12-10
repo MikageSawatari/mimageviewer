@@ -2206,6 +2206,7 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
         ContextMenuSurface::Fullscreen => matches!(
             input.kind,
             ContextMenuItemKind::Image
+                | ContextMenuItemKind::Video
                 | ContextMenuItemKind::ZipImage
                 | ContextMenuItemKind::PdfPage
         ),
@@ -2372,6 +2373,60 @@ pub fn normalize_menu(nodes: Vec<MenuNode>) -> Vec<MenuNode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_rotation_1039_fullscreen_menu_reuses_rotation_catalog_and_customization() {
+        let mut video = input(ContextMenuItemKind::Video, ContextMenuSurface::Fullscreen);
+        let nodes = build_context_menu(&video);
+        assert_eq!(
+            command_state(&nodes, MenuCommand::RotateLeft).unwrap().0,
+            "左に回転 (Shift+R)"
+        );
+        assert_eq!(
+            command_state(&nodes, MenuCommand::RotateRight).unwrap().0,
+            "右に回転 (R)"
+        );
+        let ids = root_layout_ids(&nodes);
+        let slot = ids
+            .iter()
+            .position(|id| *id == ContextMenuItemId::RotateLeft)
+            .unwrap();
+        assert_eq!(
+            &ids[slot..slot + 3],
+            &[
+                ContextMenuItemId::RotateLeft,
+                ContextMenuItemId::RotateRight,
+                ContextMenuItemId::ToggleDisplayMirror
+            ]
+        );
+        video
+            .layout
+            .set_visible(ContextMenuItemId::RotateLeft, false);
+        let nodes = build_context_menu(&video);
+        assert!(command_state(&nodes, MenuCommand::RotateLeft).is_none());
+        assert!(command_state(&nodes, MenuCommand::RotateRight).is_some());
+        assert!(
+            command_state(
+                &build_context_menu(&input(
+                    ContextMenuItemKind::Audio,
+                    ContextMenuSurface::Fullscreen
+                )),
+                MenuCommand::RotateRight
+            )
+            .is_none()
+        );
+        for surface in [ContextMenuSurface::Grid, ContextMenuSurface::Fullscreen] {
+            let image = build_context_menu(&input(ContextMenuItemKind::Image, surface));
+            assert_eq!(
+                command_state(&image, MenuCommand::RotateLeft).unwrap().0,
+                "左に回転 (L)"
+            );
+            assert_eq!(
+                command_state(&image, MenuCommand::RotateRight).unwrap().0,
+                "右に回転 (R)"
+            );
+        }
+    }
 
     #[test]
     fn display_mirror_1039_menu_is_fullscreen_image_and_video_only() {
@@ -3233,7 +3288,16 @@ mod tests {
                 flipbook: None,
                 combine_reopen: None,
                 organize: None,
-                rotate_left: Some("L".to_string()),
+                rotate_left: Some(
+                    if kind == ContextMenuItemKind::Video
+                        && surface == ContextMenuSurface::Fullscreen
+                    {
+                        "Shift+R"
+                    } else {
+                        "L"
+                    }
+                    .to_string(),
+                ),
                 rotate_right: Some("R".to_string()),
                 display_mirror: None,
                 deselect: Some("Ctrl+D".to_string()),
@@ -4359,6 +4423,8 @@ mod tests {
                     "名前の変更…",
                     "パスをコピー",
                     "ファイル名をコピー",
+                    "左に回転 (Shift+R)",
+                    "右に回転 (R)",
                     "左右反転して表示",
                     "📌 現在のフレームを動画サムネに設定",
                     "アプリケーションで開く…",
@@ -4427,6 +4493,8 @@ mod tests {
             ContextMenuSurface::Fullscreen,
         )));
         assert!(video_fs.contains(&"📌 現在のフレームを動画サムネに設定".to_string()));
+        assert!(video_fs.contains(&"左に回転 (Shift+R)".to_string()));
+        assert!(video_fs.contains(&"右に回転 (R)".to_string()));
         assert!(!video_fs.contains(&"左に回転 (L)".to_string()));
 
         for kind in [ContextMenuItemKind::ZipImage, ContextMenuItemKind::PdfPage] {
@@ -4993,6 +5061,9 @@ mod tests {
                 "|",
                 "CopyPath",
                 "CopyFileName",
+                "|",
+                "RotateLeft",
+                "RotateRight",
                 "|",
                 "ToggleDisplayMirror",
                 "|",

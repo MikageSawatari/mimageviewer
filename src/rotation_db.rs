@@ -83,7 +83,7 @@ pub(crate) fn read_operations_for_test() -> usize {
 }
 
 /// 回転角度 (時計回り)
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Rotation {
     #[default]
     None, // 0°

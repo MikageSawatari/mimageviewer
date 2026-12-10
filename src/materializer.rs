@@ -37,6 +37,8 @@ pub enum MaterializeSource {
     VideoFrame {
         path: PathBuf,
         target_millis: u64,
+        /// Request-time value; part of cache identity, independent of later edits.
+        user_rotation: crate::rotation_db::Rotation,
     },
     /// 左右を worker で個別に decode・合成してから 1 枚へ連結する見開き。
     /// 単一の source stamp では表せないため、当面 cache は常に miss とする。
@@ -74,6 +76,7 @@ impl MaterializeSource {
             Self::VideoFrame {
                 path,
                 target_millis,
+                ..
             } => format!(
                 "{} / {:.3} 秒",
                 path.display(),
@@ -138,6 +141,7 @@ impl MaterializeSource {
             Self::VideoFrame {
                 path,
                 target_millis,
+                ..
             } => {
                 let stem = path
                     .file_stem()
@@ -680,10 +684,11 @@ impl MaterializeSession {
                     let image = if let MaterializeSource::VideoFrame {
                         path,
                         target_millis,
+                        user_rotation,
                     } = &request.source
                     {
                         MaterializedPixels {
-                            image: decode_video_frame(path, *target_millis)?,
+                            image: decode_video_frame(path, *target_millis, *user_rotation)?,
                             ai_results: Vec::new(),
                         }
                     } else {
@@ -1057,8 +1062,16 @@ fn virtual_page_refusal_message(source: &MaterializeSource) -> String {
 /// クリップボードコピーと <kbd>Ctrl+S</kbd> が使うのと**同じ helper**
 /// ([`crate::video::screenshot::capture_frame`])。再生用デコーダとは別の FFmpeg input を
 /// 開き、向き情報も適用済みの RGBA を返す。ここは実体化ワーカーなので UI を止めない。
-fn decode_video_frame(path: &Path, target_millis: u64) -> Result<egui::ColorImage, String> {
-    let frame = crate::video::screenshot::capture_frame(path, target_millis as f64 / 1000.0)?;
+fn decode_video_frame(
+    path: &Path,
+    target_millis: u64,
+    user_rotation: crate::rotation_db::Rotation,
+) -> Result<egui::ColorImage, String> {
+    let frame = crate::video::screenshot::capture_frame(
+        path,
+        target_millis as f64 / 1000.0,
+        user_rotation,
+    )?;
     let width = frame.width as usize;
     let height = frame.height as usize;
     if width == 0 || height == 0 || frame.rgba.len() != width * height * 4 {
@@ -2332,6 +2345,7 @@ mod tests {
                 &MaterializeSource::VideoFrame {
                     path: PathBuf::from("must-not-decode.mp4"),
                     target_millis: 1234,
+                    user_rotation: crate::rotation_db::Rotation::None,
                 },
                 None,
                 4096,
@@ -2341,6 +2355,63 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error, "この対象は画像 decode 経路へ渡せません");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn video_rotation_1039_materialized_frame_cache_separates_saved_rotations() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = Materializer::new_at(temp.path().join("video-rotation"), 1039, false);
+        let generation = manager.begin_generation();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let path = crate::video::screenshot::timeline_test_support::fixture("small-origin.ts");
+        let request = |rotation| MaterializeRequest {
+            source: MaterializeSource::VideoFrame {
+                path: path.clone(),
+                target_millis: 500,
+                user_rotation: rotation,
+            },
+            policy: MaterializePolicy::TempOriginal,
+            page_edits: None,
+            pdf_render_long_edge: 4096,
+            raw_brightness: crate::raw::RawBrightness::default(),
+        };
+        let mut session = manager.session();
+        let mut original = session
+            .materialize(
+                &request(crate::rotation_db::Rotation::None),
+                &cancel,
+                generation,
+            )
+            .unwrap();
+        // Only a successfully transferred output enters the production reuse cache.
+        original.transfer_to_process_directory(false);
+        let rotated = session
+            .materialize(
+                &request(crate::rotation_db::Rotation::Cw90),
+                &cancel,
+                generation,
+            )
+            .unwrap();
+        assert_ne!(
+            original.path(),
+            rotated.path(),
+            "the old orientation must not be reused"
+        );
+        let original_pixels = image::open(original.path()).unwrap().into_rgba8();
+        let rotated_pixels = image::open(rotated.path()).unwrap().into_rgba8();
+        assert_eq!(
+            rotated_pixels.dimensions(),
+            (original_pixels.height(), original_pixels.width())
+        );
+        let reused = session
+            .materialize(
+                &request(crate::rotation_db::Rotation::None),
+                &cancel,
+                generation,
+            )
+            .unwrap();
+        assert_eq!(reused.path(), original.path());
     }
 
     #[test]

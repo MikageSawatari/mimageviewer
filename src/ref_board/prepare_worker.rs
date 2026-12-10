@@ -1420,6 +1420,7 @@ mod tests {
         input.source = MaterializeSource::VideoFrame {
             path: "movie.mp4".into(),
             target_millis: 0,
+            user_rotation: crate::rotation_db::Rotation::None,
         };
         assert!(!PlacementMaterial::Edited(input.clone()).is_image());
         input.source = MaterializeSource::MergedSpread {

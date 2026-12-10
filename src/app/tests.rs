@@ -125,6 +125,8 @@ mod sort_hold_838;
 mod tag_backup_async;
 #[cfg(windows)]
 mod ui_scan_853_tests;
+#[cfg(windows)]
+mod video_rotation_1039;
 
 pub(super) fn metadata_transfer_tag_db_now_for_test() -> std::time::Instant {
     tag_backup_async::now()
@@ -70128,6 +70130,7 @@ mod still_window_mode_key_tests {
         let now = std::time::Instant::now();
         native_video::NativeVideoSourceSwapPending {
             from_idx: target_idx,
+            from_path: path.clone(),
             target_idx,
             target_path: path.clone(),
             native_output: crate::video::NativeVideoOutput::disconnected_for_test(),

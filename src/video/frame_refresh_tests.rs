@@ -12,6 +12,10 @@ struct FakePresenter {
     fail_display_color: bool,
     anime4k_updates: usize,
     display_mirror: bool,
+    user_rotation: crate::rotation_db::Rotation,
+    presented_orientations: Vec<display_metadata::VideoOrientation>,
+    applied_orientation: display_metadata::VideoOrientation,
+    orientation_commits: Vec<display_metadata::VideoOrientation>,
     canvas: [u8; 3],
     pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
     geometry: Option<(u32, u32, display_metadata::VideoOrientation)>,
@@ -22,6 +26,21 @@ struct FakePresenter {
 }
 
 impl FakePresenter {
+    fn apply_current_frame_orientation(&mut self, current_frame: Option<&VideoFrame>) {
+        if let Some(frame) = current_frame {
+            let orientation = display_metadata::effective_display_orientation(
+                frame.orientation,
+                display_metadata::user_rotation_orientation(self.user_rotation),
+                self.display_mirror,
+                self.pose.is_some(),
+            );
+            if orientation != self.applied_orientation {
+                self.orientation_commits.push(orientation);
+                self.applied_orientation = orientation;
+            }
+        }
+    }
+
     fn outcome(
         &mut self,
         frame: &VideoFrame,
@@ -31,8 +50,16 @@ impl FakePresenter {
         }
         self.fence += 1;
         self.presents.push((frame.pts_secs, self.fence));
+        self.presented_orientations
+            .push(display_metadata::effective_display_orientation(
+                frame.orientation,
+                display_metadata::user_rotation_orientation(self.user_rotation),
+                self.display_mirror,
+                self.pose.is_some(),
+            ));
         self.presented_display_colors
             .push(self.display_color_updates.last().cloned().flatten());
+        self.applied_orientation = *self.presented_orientations.last().unwrap();
         Ok(native_presenter::NativePresentOutcome {
             path: "fake",
             shared_handle: 0,
@@ -111,8 +138,10 @@ impl NativeFrameRefreshPresenter for FakePresenter {
     fn set_panorama_pose(
         &mut self,
         panorama_pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
+        current_frame: Option<&VideoFrame>,
     ) -> Result<(), String> {
         self.pose = panorama_pose;
+        self.apply_current_frame_orientation(current_frame);
         Ok(())
     }
     fn set_video_zoom_state(
@@ -121,20 +150,49 @@ impl NativeFrameRefreshPresenter for FakePresenter {
     ) -> Result<(), String> {
         Ok(())
     }
-    fn set_video_display_mirror(&mut self, mirror_x: bool) -> Result<bool, String> {
+    fn set_video_display_mirror(
+        &mut self,
+        mirror_x: bool,
+        current_frame: Option<&VideoFrame>,
+    ) -> Result<bool, String> {
         let before = display_metadata::effective_display_orientation(
             display_metadata::VideoOrientation::IDENTITY,
-            display_metadata::VideoOrientation::IDENTITY,
+            display_metadata::user_rotation_orientation(self.user_rotation),
             self.display_mirror,
             self.pose.is_some(),
         );
         self.display_mirror = mirror_x;
         let after = display_metadata::effective_display_orientation(
             display_metadata::VideoOrientation::IDENTITY,
-            display_metadata::VideoOrientation::IDENTITY,
+            display_metadata::user_rotation_orientation(self.user_rotation),
             self.display_mirror,
             self.pose.is_some(),
         );
+        self.apply_current_frame_orientation(current_frame);
+        Ok(before != after)
+    }
+    fn adopt_video_source_rotation(&mut self, rotation: crate::rotation_db::Rotation) {
+        self.user_rotation = rotation;
+    }
+    fn set_video_source_rotation(
+        &mut self,
+        rotation: crate::rotation_db::Rotation,
+        current_frame: Option<&VideoFrame>,
+    ) -> Result<bool, String> {
+        let before = display_metadata::effective_display_orientation(
+            display_metadata::VideoOrientation::IDENTITY,
+            display_metadata::user_rotation_orientation(self.user_rotation),
+            self.display_mirror,
+            self.pose.is_some(),
+        );
+        self.user_rotation = rotation;
+        let after = display_metadata::effective_display_orientation(
+            display_metadata::VideoOrientation::IDENTITY,
+            display_metadata::user_rotation_orientation(self.user_rotation),
+            self.display_mirror,
+            self.pose.is_some(),
+        );
+        self.apply_current_frame_orientation(current_frame);
         Ok(before != after)
     }
     fn set_video_canvas_color(&mut self, color: [u8; 3]) -> Result<bool, String> {
@@ -291,6 +349,7 @@ impl Harness {
                 std::time::Instant::now(),
             )),
             source_epoch: 11,
+            user_rotation: crate::rotation_db::Rotation::None,
             fallback_file_name: String::new(),
             show_preparing_overlay: false,
         });
@@ -332,6 +391,61 @@ impl Harness {
             &mut self.filter,
             &mut self.smoothing,
             &mut self.variant,
+        );
+    }
+
+    fn rotation_payload(
+        &self,
+        source_epoch: u64,
+        user_rotation: crate::rotation_db::Rotation,
+    ) -> SwitchSourcePayload {
+        SwitchSourcePayload {
+            video_rx: self.source.video_rx.clone(),
+            clock: Arc::clone(&self.source.clock),
+            engine_event_tx: self.source.engine_event_tx.clone(),
+            displayed_frame_seq: Arc::clone(&self.source.displayed_frame_seq),
+            last_displayed_pts_bits: Arc::clone(&self.source.last_displayed_pts_bits),
+            frame_step_active: Arc::clone(&self.source.frame_step_active),
+            duration_secs_bits: Arc::clone(&self.source.duration_secs_bits),
+            audio_diagnostics: Arc::clone(&self.source.audio_diagnostics),
+            dynamic: Arc::new(decoder::VideoDynamicState::default()),
+            source_epoch,
+            user_rotation,
+            fallback_file_name: "rotation-test.mp4".into(),
+            show_preparing_overlay: false,
+        }
+    }
+
+    fn visual_state(&mut self, command: NativeVideoOutputCommand) {
+        let mut geometry = self.presenter.geometry;
+        let mut chrome = NativeChromePolicy::default();
+        let mut compact = None;
+        let mut status = native_presenter::NativeVideoAnime4kStatus::Waiting;
+        let mut strip = None;
+        let mut availability = seek_strip::SeekStripMaterialAvailability::Unknown;
+        handle_native_frame_visual_state_command(
+            command,
+            &mut self.presenter,
+            &mut self.source,
+            &mut self.output,
+            1,
+            &mut NativeFrameVisualCommandState {
+                grade: &mut self.grade,
+                pose: &mut self.pose,
+                zoom: &mut self.zoom,
+                display_mirror: &mut self.display_mirror,
+                canvas: &mut self.canvas,
+                display_color: &mut self.display_color,
+                geometry: &mut geometry,
+                chrome: &mut chrome,
+                compact: &mut compact,
+                anime4k_status: &mut status,
+                strip: &mut strip,
+                strip_availability: &mut availability,
+                scale_due: &mut self.scale_due,
+            },
+            &Mutex::new(None),
+            &self.event_tx,
         );
     }
 
@@ -1277,4 +1391,218 @@ fn display_mirror_1039_latest_slot_and_initial_visual_routing() {
     }
     assert!(h.presenter.display_mirror);
     h.assert_visible_fence(10);
+}
+
+#[test]
+fn video_rotation_1039_paused_playing_and_late_geometry_keep_source_rotation() {
+    use crate::rotation_db::Rotation;
+    use display_metadata::VideoOrientation;
+    for playing in [false, true] {
+        let mut h = Harness::new();
+        h.source.clock.set_playing(playing);
+        h.visual_state(NativeVideoOutputCommand::SetVideoSourceRotation {
+            source_epoch: 11,
+            rotation: Rotation::Cw90,
+        });
+        assert_eq!(h.source.user_rotation, Rotation::Cw90);
+        assert_eq!(h.presenter.user_rotation, Rotation::Cw90);
+        assert_eq!(
+            h.presenter.presented_orientations,
+            [VideoOrientation::new(90, false)]
+        );
+        h.visual_state(NativeVideoOutputCommand::SetVideoGeometry {
+            num: 4,
+            den: 3,
+            orientation: VideoOrientation::new(270, true),
+        });
+        assert_eq!(
+            h.presenter.geometry,
+            Some((4, 3, VideoOrientation::new(270, true)))
+        );
+        assert_eq!(h.presenter.user_rotation, Rotation::Cw90);
+        h.visual_state(NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x: true });
+        assert_eq!(
+            h.presenter.presented_orientations.last(),
+            Some(&VideoOrientation::new(90, true))
+        );
+        h.visual_state(NativeVideoOutputCommand::SetVideoSourceRotation {
+            source_epoch: 10,
+            rotation: Rotation::Cw270,
+        });
+        assert_eq!(h.source.user_rotation, Rotation::Cw90);
+        assert_eq!(h.presenter.user_rotation, Rotation::Cw90);
+        assert_eq!(h.presenter.presents.len(), 2);
+    }
+}
+
+#[test]
+fn video_rotation_1039_source_rotation_invalidates_preparation_then_renders_once() {
+    use crate::rotation_db::Rotation;
+    let mut h = Harness::new();
+    h.request_scale();
+    begin_desired_video_scale_prepare(
+        &mut h.presenter,
+        &mut h.source.video_scale_state,
+        &frame(5.0),
+        11,
+    )
+    .unwrap()
+    .unwrap();
+    h.visual(NativeVideoOutputCommand::SetVideoSourceRotation {
+        source_epoch: 11,
+        rotation: Rotation::Cw90,
+    });
+    assert!(h.scale_due);
+    assert!(h.presenter.prepared.is_none());
+    assert!(h.presenter.presents.is_empty());
+    h.apply_scale(false);
+    h.assert_visible_fence(10);
+    assert_eq!(
+        h.presenter.presented_orientations,
+        [display_metadata::VideoOrientation::new(90, false)]
+    );
+}
+
+#[test]
+fn video_rotation_1039_normal_open_fast_swap_and_delayed_source_first_frame_use_adopted_rotation() {
+    use crate::rotation_db::Rotation;
+    use display_metadata::VideoOrientation;
+    for (old, new) in [
+        (Rotation::None, Rotation::Cw90),
+        (Rotation::Cw270, Rotation::Cw180),
+    ] {
+        for deferred in [false, true] {
+            let mut h = Harness::new();
+            h.presenter.adopt_video_source_rotation(old);
+            h.presenter.set_video_display_mirror(true, None).unwrap();
+            h.output.clear_current();
+            let payload = h.rotation_payload(12, new);
+            if deferred {
+                // Rotation is attached to the held payload before source adoption.
+                assert_eq!(payload.user_rotation, new);
+                assert_eq!(h.presenter.user_rotation, old);
+            }
+            h.source = adopt_native_video_source(&mut h.presenter, payload);
+            assert_eq!(h.presenter.user_rotation, new);
+            assert_eq!(h.source.user_rotation, new);
+            let mut incoming = frame(6.0);
+            incoming.orientation = VideoOrientation::new(90, true);
+            let expected = match new {
+                Rotation::Cw90 => VideoOrientation::new(0, false),
+                Rotation::Cw180 => VideoOrientation::new(270, false),
+                _ => unreachable!(),
+            };
+            submit_native_initial_frame(&mut h.presenter, &incoming, 1).unwrap();
+            assert_eq!(h.presenter.presented_orientations, [expected]);
+            // A stale command after adoption cannot restore the previous source's rotation.
+            h.visual_state(NativeVideoOutputCommand::SetVideoSourceRotation {
+                source_epoch: 11,
+                rotation: old,
+            });
+            assert_eq!(h.presenter.user_rotation, new);
+            assert_eq!(h.presenter.presented_orientations, [expected]);
+        }
+    }
+}
+
+#[test]
+fn video_rotation_1039_panorama_retains_rotation_request_and_restores_on_exit() {
+    use crate::rotation_db::Rotation;
+    let mut h = Harness::new();
+    h.visual(NativeVideoOutputCommand::SetPanoramaPose {
+        panorama_pose: Some((
+            crate::panorama::PanoPose::new(0.0, 0.0, 1.0, Default::default()),
+            crate::panorama::PanoUvTransform::IDENTITY,
+        )),
+    });
+    let before = h.presenter.presents.len();
+    h.visual(NativeVideoOutputCommand::SetVideoSourceRotation {
+        source_epoch: 11,
+        rotation: Rotation::Cw270,
+    });
+    assert_eq!(h.presenter.presents.len(), before);
+    assert_eq!(h.source.user_rotation, Rotation::Cw270);
+    h.visual(NativeVideoOutputCommand::SetPanoramaPose {
+        panorama_pose: None,
+    });
+    assert_eq!(
+        h.presenter.presented_orientations.last(),
+        Some(&display_metadata::VideoOrientation::new(270, false))
+    );
+}
+
+#[test]
+fn video_rotation_1039_latest_rotation_is_epoch_tagged_and_initial_visual() {
+    use crate::rotation_db::Rotation;
+    let (tx, rx) = native_command_bus(16, Arc::new(AtomicBool::new(false)));
+    for (source_epoch, rotation) in [(10, Rotation::Cw90), (11, Rotation::Cw270)] {
+        let command = NativeVideoOutputCommand::SetVideoSourceRotation {
+            source_epoch,
+            rotation,
+        };
+        assert!(native_initial_frame_visual_command(&command));
+        assert_eq!(native_command_latest_slot(&command), Some(37));
+        tx.send(command).unwrap();
+    }
+    let mut pending = std::collections::VecDeque::new();
+    let commands = take_native_initial_visual_commands(&rx, &mut pending);
+    assert!(matches!(
+        &commands[..],
+        [NativeVideoOutputCommand::SetVideoSourceRotation {
+            source_epoch: 11,
+            rotation: Rotation::Cw270,
+        }]
+    ));
+    let mut h = Harness::new();
+    for command in commands {
+        h.visual_state(command);
+    }
+    assert_eq!(h.presenter.user_rotation, Rotation::Cw270);
+    assert_eq!(h.source.user_rotation, Rotation::Cw270);
+    h.assert_visible_fence(10);
+}
+
+#[test]
+fn video_rotation_1039_source_gap_edits_and_late_metadata_do_not_commit_old_pixels() {
+    use crate::rotation_db::Rotation;
+    use display_metadata::VideoOrientation;
+    let mut h = Harness::new();
+    h.visual(NativeVideoOutputCommand::SetVideoSourceRotation {
+        source_epoch: 11,
+        rotation: Rotation::Cw90,
+    });
+    let old = h.presenter.applied_orientation;
+    let commits = h.presenter.orientation_commits.len();
+    h.output.clear_current();
+    let payload = h.rotation_payload(12, Rotation::Cw180);
+    h.source = adopt_native_video_source(&mut h.presenter, payload);
+    assert_eq!(h.presenter.applied_orientation, old);
+    h.visual_state(NativeVideoOutputCommand::SetVideoGeometry {
+        num: 1,
+        den: 1,
+        orientation: VideoOrientation::new(90, false),
+    });
+    h.visual(NativeVideoOutputCommand::SetVideoSourceRotation {
+        source_epoch: 12,
+        rotation: Rotation::Cw270,
+    });
+    h.visual(NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x: true });
+    h.visual(NativeVideoOutputCommand::SetPanoramaPose {
+        panorama_pose: Some((
+            crate::panorama::PanoPose::new(0.0, 0.0, 1.0, Default::default()),
+            crate::panorama::PanoUvTransform::IDENTITY,
+        )),
+    });
+    h.visual(NativeVideoOutputCommand::SetPanoramaPose {
+        panorama_pose: None,
+    });
+    assert_eq!(h.presenter.applied_orientation, old);
+    assert_eq!(h.presenter.orientation_commits.len(), commits);
+    let mut incoming = frame(6.0);
+    incoming.orientation = VideoOrientation::new(90, false);
+    submit_native_initial_frame(&mut h.presenter, &incoming, 1).unwrap();
+    assert_eq!(
+        h.presenter.applied_orientation,
+        VideoOrientation::new(180, true)
+    );
 }

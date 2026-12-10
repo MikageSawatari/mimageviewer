@@ -84,6 +84,17 @@ impl VideoOrientation {
     }
 }
 
+/// Convert the persisted clockwise quarter-turn to playback orientation.
+pub const fn user_rotation_orientation(rotation: crate::rotation_db::Rotation) -> VideoOrientation {
+    use crate::rotation_db::Rotation;
+    match rotation {
+        Rotation::None => VideoOrientation::IDENTITY,
+        Rotation::Cw90 => VideoOrientation::ROTATE_CLOCKWISE_90,
+        Rotation::Cw180 => VideoOrientation::new(180, false),
+        Rotation::Cw270 => VideoOrientation::new(270, false),
+    }
+}
+
 /// Playback and its UI geometry share this composition boundary. Spherical
 /// projection keeps the stream's orientation and retains user requests for exit.
 pub fn effective_display_orientation(
@@ -310,6 +321,33 @@ mod tests {
 
     fn matrix(m11: i32, m12: i32, m21: i32, m22: i32) -> [i32; 9] {
         [m11, m12, 0, m21, m22, 0, 0, 0, FP_W]
+    }
+
+    #[test]
+    fn video_rotation_1039_persisted_quarter_turns_compose_after_stream_before_mirror() {
+        use crate::rotation_db::Rotation;
+        let stream = VideoOrientation::new(90, true);
+        for (rotation, degrees, mirrored_degrees) in [
+            (Rotation::None, 0, 90),
+            (Rotation::Cw90, 90, 0),
+            (Rotation::Cw180, 180, 270),
+            (Rotation::Cw270, 270, 180),
+        ] {
+            let user = user_rotation_orientation(rotation);
+            assert_eq!(user, VideoOrientation::new(degrees, false));
+            assert_eq!(
+                effective_display_orientation(stream, user, false, false),
+                VideoOrientation::new((90 + degrees) % 360, true)
+            );
+            assert_eq!(
+                effective_display_orientation(stream, user, true, false),
+                VideoOrientation::new(mirrored_degrees, false)
+            );
+            assert_eq!(
+                effective_display_orientation(stream, user, true, true),
+                stream
+            );
+        }
     }
 
     #[test]

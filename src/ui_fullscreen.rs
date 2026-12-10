@@ -105,6 +105,8 @@ mod overview_page_turn_tests;
 mod page_turn;
 #[cfg(test)]
 pub(crate) mod root_key_effect_probe;
+#[cfg(test)]
+mod video_rotation_1039_tests;
 #[cfg(all(test, windows))]
 pub(crate) use page_turn::SharedImmediateFrame;
 #[cfg(all(test, windows))]
@@ -18016,6 +18018,7 @@ impl SplitDecision {
 /// 判定と探索を分けてある。
 fn known_page_dims(
     mirror_x: bool,
+    user_rotation: crate::rotation_db::Rotation,
     idx: usize,
     fs_cache: &ItemsGenerationMap<FsCacheEntry>,
     thumbnails: &[ThumbnailState],
@@ -18025,7 +18028,7 @@ fn known_page_dims(
     // フルサイズキャッシュから判定
     if let Some(dims) = fs_cache
         .get(&idx)
-        .and_then(|entry| fs_cache_entry_page_dims(entry, mirror_x))
+        .and_then(|entry| fs_cache_entry_page_dims(entry, mirror_x, user_rotation))
     {
         return Some(dims);
     }
@@ -18069,7 +18072,11 @@ fn known_page_dims(
     page_dims_cache.get(items_generation, idx)
 }
 
-pub(crate) fn fs_cache_entry_page_dims(entry: &FsCacheEntry, mirror_x: bool) -> Option<(u32, u32)> {
+pub(crate) fn fs_cache_entry_page_dims(
+    entry: &FsCacheEntry,
+    mirror_x: bool,
+    user_rotation: crate::rotation_db::Rotation,
+) -> Option<(u32, u32)> {
     fn from_usize(dims: [usize; 2]) -> Option<(u32, u32)> {
         Some((u32::try_from(dims[0]).ok()?, u32::try_from(dims[1]).ok()?))
     }
@@ -18090,7 +18097,7 @@ pub(crate) fn fs_cache_entry_page_dims(entry: &FsCacheEntry, mirror_x: bool) -> 
                 info.sar_den,
                 crate::video::display_metadata::effective_display_orientation(
                     info.orientation,
-                    crate::video::display_metadata::VideoOrientation::IDENTITY,
+                    crate::video::display_metadata::user_rotation_orientation(user_rotation),
                     mirror_x,
                     false, // Cached page dimensions describe the ordinary flat display.
                 ),
@@ -22083,8 +22090,12 @@ impl App {
             .fs_cache
             .iter()
             .filter_map(|(&idx, entry)| {
-                fs_cache_entry_page_dims(entry, self.display_mirror_effective_for_view())
-                    .map(|dims| (idx, dims))
+                fs_cache_entry_page_dims(
+                    entry,
+                    self.display_mirror_effective_for_view(),
+                    self.video_user_rotation_for_idx(idx),
+                )
+                .map(|dims| (idx, dims))
             })
             .collect::<Vec<_>>();
         for (idx, dims) in live_dims {
@@ -22112,6 +22123,7 @@ impl App {
         }
         known_page_dims(
             self.display_mirror_effective_for_view(),
+            self.video_user_rotation_for_idx(idx),
             idx,
             &self.fs_cache,
             &self.thumbnails,
@@ -22127,7 +22139,11 @@ impl App {
 
     pub(crate) fn record_fs_cache_page_dims_for_spread(&mut self, idx: usize) {
         let dims = self.fs_cache.get(&idx).and_then(|entry| {
-            fs_cache_entry_page_dims(entry, self.display_mirror_effective_for_view())
+            fs_cache_entry_page_dims(
+                entry,
+                self.display_mirror_effective_for_view(),
+                self.video_user_rotation_for_idx(idx),
+            )
         });
         if let Some(dims) = dims {
             self.record_page_dims_for_spread(idx, dims);
@@ -39760,9 +39776,12 @@ impl App {
             && self
                 .keymap
                 .consume_action(ctx, KeyAction::FsSeekStripToggle);
-        let key_r = !fs_music_view_active && self.keymap.consume_action(ctx, KeyAction::FsRotateCw);
-        let key_l =
-            !fs_music_view_active && self.keymap.consume_action(ctx, KeyAction::FsRotateCcw);
+        let key_r = !is_video_fs
+            && !fs_music_view_active
+            && self.keymap.consume_action(ctx, KeyAction::FsRotateCw);
+        let key_l = !is_video_fs
+            && !fs_music_view_active
+            && self.keymap.consume_action(ctx, KeyAction::FsRotateCcw);
         let key_z_raw =
             !fs_music_view_active && self.keymap.consume_action(ctx, KeyAction::FsImageAnalysis);
         // V: 360 度パノラマビューワーモード トグル (docs/panorama-360-view-plan.md)。
@@ -61345,6 +61364,21 @@ impl App {
         }
     }
 
+    /// Snapshot the displayed source before handing capture work to a worker.
+    /// The numeric item slot can already describe a different navigation target.
+    pub(crate) fn video_frame_capture_request(
+        &self,
+        fs_idx: usize,
+    ) -> Option<(PathBuf, f64, crate::rotation_db::Rotation)> {
+        let player = self.fs_video_player(fs_idx)?;
+        if player.error().is_some() || player.info().is_none() {
+            return None;
+        }
+        let path = player.path().clone();
+        let rotation = self.video_user_rotation_for_path(&path);
+        Some((path, player.screenshot_target_secs(), rotation))
+    }
+
     pub(crate) fn step_video_frame(&mut self, ctx: &egui::Context, fs_idx: usize, direction: i32) {
         if let Some(player) = self.fs_video_player(fs_idx) {
             player.step_frame(direction);
@@ -61353,13 +61387,8 @@ impl App {
     }
 
     pub(crate) fn copy_video_frame_to_clipboard(&mut self, fs_idx: usize) {
-        let Some((path, target_secs)) = self.fs_video_player(fs_idx).and_then(|player| {
-            if player.error().is_some() || player.info().is_none() {
-                None
-            } else {
-                Some((player.path().clone(), player.screenshot_target_secs()))
-            }
-        }) else {
+        let Some((path, target_secs, user_rotation)) = self.video_frame_capture_request(fs_idx)
+        else {
             self.show_feedback_warning("動画フレームをコピーできません".to_string());
             return;
         };
@@ -61368,7 +61397,7 @@ impl App {
         let clipboard_seq = crate::ui_dialogs::context_menu::reserve_clipboard_write_sequence();
         std::thread::Builder::new()
             .name("video-frame-copy".into())
-            .spawn(move || match crate::video::screenshot::capture_frame(&path, target_secs) {
+            .spawn(move || match crate::video::screenshot::capture_frame(&path, target_secs, user_rotation) {
                 Ok(frame) => {
                     crate::logger::log(format!(
                         "video frame copied to clipboard: target={:.3}s decoded_target={:.3}s {}x{} {}",
@@ -61401,13 +61430,8 @@ impl App {
             return;
         }
 
-        let Some((path, target_secs)) = self.fs_video_player(fs_idx).and_then(|player| {
-            if player.error().is_some() || player.info().is_none() {
-                None
-            } else {
-                Some((player.path().clone(), player.screenshot_target_secs()))
-            }
-        }) else {
+        let Some((path, target_secs, user_rotation)) = self.video_frame_capture_request(fs_idx)
+        else {
             self.show_feedback_warning("動画フレームを保存できません".to_string());
             return;
         };
@@ -61420,7 +61444,7 @@ impl App {
         let thread = std::thread::Builder::new()
             .name("video-frame-save".into())
             .spawn(move || {
-                let result = match crate::video::screenshot::capture_frame(&worker_path, target_secs)
+                let result = match crate::video::screenshot::capture_frame(&worker_path, target_secs, user_rotation)
                 {
                     Ok(frame) => {
                         crate::logger::log(format!(
@@ -62548,13 +62572,8 @@ impl App {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
-        let Some((path, target_secs)) = self.fs_video_player(fs_idx).and_then(|player| {
-            if player.error().is_some() || player.info().is_none() {
-                None
-            } else {
-                Some((player.path().clone(), player.screenshot_target_secs()))
-            }
-        }) else {
+        let Some((path, target_secs, user_rotation)) = self.video_frame_capture_request(fs_idx)
+        else {
             self.show_feedback_warning("動画フレームを追加できません".to_string());
             return;
         };
@@ -62565,6 +62584,7 @@ impl App {
         let source = crate::books::BookPageSource::VideoFrame {
             path,
             target_secs,
+            user_rotation,
             basename,
             format,
             jpeg_matte,
@@ -64641,6 +64661,27 @@ impl App {
                 );
                 return;
             }
+        }
+
+        // Native and egui fallback delivery share the source-bound rotation
+        // dispatcher. Keep ownership guards ahead of key consumption.
+        #[cfg(windows)]
+        if self.fs_context_menu_idx.is_none()
+            && !ctx.egui_wants_keyboard_input()
+            && !self.any_modal_dialog_open_for_fullscreen_keys()
+            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.video_audio_mode_hides_native_presenter_for(fs_idx)
+            && let Some(action) = [KeyAction::VideoRotateCw, KeyAction::VideoRotateCcw]
+                .into_iter()
+                .find(|action| self.keymap.consume_action(ctx, *action))
+        {
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                action,
+                VideoKeyActionSurface::EguiVideo,
+            );
+            return;
         }
 
         // F11: ウィンドウ / 全画面 切り替え (HUD トグルボタンと同じ動作)。

@@ -7,6 +7,7 @@ mod converted_source_tests;
 mod converted_source_transition_tests;
 mod cover_rotation;
 mod display_mirror;
+mod video_rotation;
 pub(crate) use converted_archive_sources::ConvertedArchiveSources;
 mod cover_rotation_cache;
 #[cfg(test)]
@@ -83628,6 +83629,8 @@ impl App {
         if changed.is_empty() {
             return;
         }
+        #[cfg(windows)]
+        self.sync_video_source_rotations_for_keys(&changed);
         self.caption_display
             .invalidate_rotation_keys(changed.iter().map(String::as_str));
         self.auto_tag_display
@@ -87159,7 +87162,10 @@ impl App {
                             // 動画経路: 常に映像フレームを持つ。
                             false,
                         )
-                        .map(|config| self.initialize_native_display_color_config(config))
+                        .map(|mut config| {
+                            config.user_rotation = self.video_user_rotation_for_path(&vp);
+                            self.initialize_native_display_color_config(config)
+                        })
                     })
                 };
                 #[cfg(windows)]
@@ -112726,6 +112732,7 @@ fn native_video_presenter_config(
         editor_ui_snapshot,
         main_hwnd_for_raise,
         video_grade,
+        user_rotation: crate::rotation_db::Rotation::None,
         display_mirror: false,
         display_color_transform: None,
         chrome,
