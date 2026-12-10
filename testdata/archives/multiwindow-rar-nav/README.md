@@ -22,3 +22,15 @@ PNG payloads, rename file headers into `01巻/` and `02巻/`, and repair header 
 The cached chapter case sets the main-header solid flag, following the existing
 RAR header-adaptation tests, then uses the built-in converter to make the cache.
 No external archiver is needed to run these tests.
+
+The `boundary_advance_1023_rar_detached_*` tests cover linked F12 and independent
+physical readers, with a sibling context and unchanged main-state checks for the
+independent reader. They retain the documented physical-navigation restrictions:
+uncached solid books are skipped, and internal chapters are left for the next
+physical book. A readable third RAR bounds the skip test's filesystem search.
+
+The `boundary_advance_1023_rar_nested_*` tests create an outer RAR or ZIP containing
+`01巻.rar` and `02巻.rar`, using `01-direct.rar` as each member's bytes. The outer
+RAR uses stored RAR5 file blocks with calculated sizes and CRCs. Both cases drive
+the built-in recursive conversion and open the resulting inner-book list before
+testing the last-page input routes. No fixture binary or external compressor is added.
