@@ -1851,6 +1851,23 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   mounted DetachedPhysical の手動境界から DFS を始めても main の items / fullscreen_idx /
   pending_folder_nav_steps を変えない handler 回帰を追加し、runner で成功した (733cb20d3)。実機確認は未実施。
 
+### 2026-12-11: 巻だけの書庫への着地と準備完了の起床 (§1.1041)
+
+- 範囲: 共通 `ZipNavState` の画像あり階層 DFS、全画面再開の selector と既存 IndexOnly
+  continuation の待機契約、パス分類・物理履歴 preflight・フォルダ scan の完了通知。
+  F12 / mounted 独立 context にも共通処理として効く。detached 固有述語、DetachedReadable の
+  候補規則、物理 DFS の優先、viewport 生成・配送・寿命、mount/swap は変更しない。
+- 統括から 2026-12-11 の利用者決定として v6.0.0 への実装依頼を受けた範囲。
+  実装者と独立設計レビュー (GPT-6.1 Sol / xhigh) は、既存 traversal と context/source/generation
+  を持つ準備 owner へ意味を集約する構造修正であり、症状パッチではないと合意した。
+  新しい detached フラグや待機状態は追加せず、true close は既存の継続取消を使う。
+  worker は結果送信成功後に ROOT の回収 owner を起こし、別 context の結果を採用しない。
+- 実装差分の独立レビューで、IndexOnly の一般の再開要求にも全画面待機意図があるという
+  指摘を受け、同じ common 所有証明による待機判定へ揃えた。CurrentArchiveBook の追加 scope
+  検証は維持。待機中 close と、遅い完了で再表示しない回帰も追加した。
+- 統括の runner 検証・検収は引き継ぎ待ち。今回 cargo・ビルド・実機確認は実行していない。
+  詳細・呼び出し元と worker の監査は [境界送りの計画 §1.1041](boundary-advance-1023-plan.md#11041-rar-調査で確認した-2-件の修正2026-12-11) を参照。
+
 ### 2026-12-08: §1.999 ROOTのメニュー入力の所有
 
 - 範囲: `MenuWheelInput::input_hook` のROOT判定と、ROOT明示のpopup ID／pointer／pass参照。

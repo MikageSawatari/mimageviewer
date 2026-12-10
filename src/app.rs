@@ -4898,6 +4898,8 @@ pub(crate) enum DeferredFsTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DeferredFsOpenOutcome {
     Opened,
+    // The existing preparation owner retains the whole deferred request, including
+    // an archive level's page-index preparation before composition can be read.
     WaitingComposition,
     NoPlayableItem,
     ArchiveBookList,
@@ -31964,6 +31966,7 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let worker_path = candidate_source.to_path_buf();
+        let repaint = self.edit_preview_repaint_ctx.clone();
         let include_convertible = !self.settings.archive_file_handling_ignores_convertible();
         let include_epub = !self.settings.epub_file_handling_ignores_epub();
         let show_hidden = self.settings.show_hidden_files;
@@ -32050,7 +32053,13 @@ impl App {
                     })
                 };
                 if !worker_cancel.load(Ordering::Acquire) {
-                    let _ = tx.send(result);
+                    if tx.send(result).is_ok()
+                        && let Some(ctx) = repaint
+                    {
+                        // Classification is consumed by the root update owner, even
+                        // when its worker finishes during a detached viewport pass.
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    }
                 }
             })
             .is_err()
@@ -45163,23 +45172,8 @@ impl App {
         let Some(nav) = self.zip_nav.as_ref() else {
             return false;
         };
-        // 直下画像のあるノードまで clone 上で DFS 探索し、見つかったときだけ本体へ
-        // 書き戻す (端に達したケースで途中まで進んだ状態が残らないように)。
-        // dfs_step は前順を強制前進するのでループは必ず有限で終わる。
         let mut probe = nav.clone();
-        let landed = loop {
-            if !probe.dfs_step(forward, sort) {
-                break false; // ツリーの端: ZIP を抜ける (呼び出し側で実フォルダ nav へ)
-            }
-            let has_images = probe
-                .tree
-                .node_at(probe.current())
-                .is_some_and(|n| !n.images.is_empty());
-            if has_images {
-                break true;
-            }
-        };
-        if !landed {
+        if !probe.dfs_step_to_images(forward, sort) {
             return false;
         }
         if sequence_ctx.is_some() && self.main_folder_history_available() {
@@ -46284,6 +46278,16 @@ impl App {
             };
         }
         if let Some(new_idx) = new_idx {
+            // A branch-only landing has just adopted another archive level. Keep
+            // its continuation with the index owner. Entering this new book starts
+            // at its first page, never at a captured position from the archive root.
+            let mut index_deferred = deferred.clone();
+            if !current_archive_book {
+                index_deferred.resume_to_last_page = DeferredBookResume::First;
+            }
+            if self.attach_archive_book_index_continuation(index_deferred) {
+                return DeferredFsOpenOutcome::WaitingComposition;
+            }
             let purpose = if (current_archive_book && !restored_position)
                 || (matches!(
                     deferred.target,
@@ -66157,6 +66161,7 @@ impl App {
         purpose: &FolderOpenScanPurpose,
     ) -> mpsc::Receiver<FolderOpenScanResult> {
         let cancel = Arc::clone(cancel);
+        let repaint = self.edit_preview_repaint_ctx.clone();
         let path = path.to_path_buf();
         let policy = self.folder_scan_policy();
         let folder_order_handle = self.folder_order_handle();
@@ -66255,11 +66260,17 @@ impl App {
                 crate::perf::event("nav", "folder_open_scan", None, seq, &extras);
             }
             if !cancel.load(Ordering::Relaxed) {
-                let _ = tx.send(FolderOpenScanResult {
-                    scan,
-                    policy,
-                    policy_mixed,
-                });
+                if tx
+                    .send(FolderOpenScanResult {
+                        scan,
+                        policy,
+                        policy_mixed,
+                    })
+                    .is_ok()
+                    && let Some(ctx) = repaint
+                {
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
             }
         });
         rx
@@ -67315,6 +67326,21 @@ impl App {
                 _ => None,
             });
         let target_idx = self.find_fullscreen_nav_target_filtered(include_video);
+        if target_idx.is_some()
+            && self.attach_archive_book_index_continuation(DeferredFsReopen {
+                viewer_adoption,
+                history_trigger,
+                resume_slideshow,
+                target: DeferredFsTarget::None,
+                // A newly descended branch has no root page to resume; its first
+                // readable book always starts at the first page in either direction.
+                resume_to_last_page: DeferredBookResume::First,
+                from_explicit_open: false,
+                preserve_after_password_prompt: false,
+            })
+        {
+            return "enumerate_defer";
+        }
         if self.attach_inner_book_reading_continuation(
             classification_before,
             history_before,
@@ -68202,6 +68228,29 @@ impl App {
 
         if let Some(idx) = find_image(self) {
             return Some(idx);
+        }
+
+        // A reader entering a branch-only archive follows exactly the same book
+        // DFS as Ctrl+Down within that archive. Do not treat filtered-out direct
+        // pages as a branch, or change the ordinary grid Enter/list-open route.
+        let branch_only = self.zip_nav.as_ref().is_some_and(|nav| {
+            nav.tree
+                .node_at(nav.current())
+                .is_some_and(|node| node.images.is_empty())
+        }) && self
+            .visible_indices
+            .iter()
+            .any(|&i| matches!(self.items.get(i), Some(GridItem::ZipDir { .. })));
+        if branch_only {
+            let nav = self.zip_nav.as_mut().unwrap();
+            if !nav.dfs_step_to_images(true, BOOK_READING_PAGE_ORDER) {
+                return None;
+            }
+            // Reuse level adoption and its page-index/composition preparation.
+            // open_fullscreen's existing gate retains the exact page request
+            // until those context-owned preparations complete.
+            self.zip_nav_show_current_level(StartupListIntent::PageContinuation);
+            return find_image(self);
         }
 
         // 画像系が無い: 先頭のコンテナファイルを開いて中身を取り出す。

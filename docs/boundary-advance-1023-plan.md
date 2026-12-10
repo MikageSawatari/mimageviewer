@@ -535,3 +535,85 @@ Detached: AGREE を維持 (detached 述語・viewport・mount/swap・App 状態�
 - `boundary_advance_1023_video_next_file_reports_boundary_advance_as_accepted` - [src/app/native_video.rs](../src/app/native_video.rs)
 
 上記29件を `test(boundary_advance_1023)` で選択する。
+
+## §1.1041 RAR 調査で確認した 2 件の修正（2026-12-11）
+
+利用者の決定により v6.0.0 の対象。実装済み、今回の cargo・ビルド・runner 検証は統括へ引き継ぐ。
+先行の期待挙動テスト 5 件の期待は維持する。利用者の報告環境の原因を特定したという意味ではない。
+
+### 巻フォルダだけの本への全画面着地
+
+- `ZipNavState::dfs_step_to_images` に既存の書庫内 DFS の「直下画像がある階層まで進み、
+  見つかったときだけ nav を確定する」探索を集約した。`zip_nav_dfs_fullscreen` と
+  `find_fullscreen_nav_target_filtered` は同じ関数・`BOOK_READING_PAGE_ORDER` を使う。
+- selector は画像系 target がなく、現在のツリーノードも直下画像なし、可視行に ZipDir が
+  ある場合だけ降下する。二段以上も同じ DFS。空の巻だけなら None、探索失敗時の nav は不変。
+  評価等で直下画像だけが非表示になった場合に別の巻へ移ることはしない。
+- `zip_nav_show_current_level(PageContinuation)` で階層を採用し、既存 IndexOnly owner に
+  `DeferredFsReopen` を渡す。新しい巻の開始位置は先頭とし、外側書庫の resume key を流用しない。
+  スライドショー、履歴 trigger、viewer adoption、Collection 等の target は元の継続に保持する。
+  IndexOnly の全画面待機判定は common の context/source/generation/cancel 所有証明を使い、
+  CurrentArchiveBook の場合はさらに scope を照合する。true close は既存の取消入口で継続を消費する。
+- 新 pending・降下専用状態・同期 I/O は足さない。既存の準備 owner に集約することで
+  組合せを増やさず、モーダルを追加する必要もない。まれな失敗は既定の割り切りで、新しい回復処理なし。
+
+`find_fullscreen_nav_target_filtered` の製品呼び出し元は次の 4 か所。
+
+| 呼び出し元 | 影響 |
+| --- | --- |
+| `reopen_fullscreen_after_folder_nav_load_with_adoption` | Ctrl+↑↓ / 境界送り、Favsearch、SmartFolder のドリル、履歴・一覧順移動・Collection の全画面再開が巻だけの書庫へ入った場合に先頭の読める巻へ降りる。前後どちらも先頭という既存仕様に合う。通常の一覧復元には適用しない。 |
+| `open_deferred_fullscreen_after_enumerate` | ZIP/PDF 等の列挙後に行き先が未解決なら同じ着地。Required の欠落時には先頭へ fallback しない既存契約を維持。新階層の index 完了まで元の継続全体を保持する。 |
+| `zip_nav_dfs_fullscreen` の unsupported scope fallback | 通常は既に画像ありノードへ DFS 済みで、新しい降下条件は成立しない。DFS の探索順自体も同じ。 |
+| `resume_loading_items_after_sidecar` の `AutoFullscreenFolder` | 通常画像フォルダの画像があれば従来の先頭。自動全画面が書庫の分岐を選ぶ場合は同じ先頭巻へ。通常 grid Enter の巻一覧を選ぶ §1.936 の入口は通らない。 |
+
+ZIP / 直接 RAR / キャッシュ RAR は共通。PDF の通常の先頭ページ、画像ありの本の resume、
+通常 grid Enter の分岐一覧は変更しない。
+
+### 準備結果の発行と UI の起床
+
+送信成功後に、App が保持する既存 egui Context へ `request_repaint_of(ROOT)` を 1 回出す。
+結果の poll は ROOT の update owner が担当するため、worker 完了時に別 viewport の pass が
+進行中でも宛先は ROOT とする。受信側が drop 済みなら起こさず、分類と scan の既存 cancel 判定も維持。
+毎フレームの無条件 repaint、sleep/retry、context 間の採用権の移動は足さない。
+
+同じフォルダ移動・履歴移動の worker を次のように確認した。
+
+| worker / 完了段階 | 判断 |
+| --- | --- |
+| `open-path-classify` | **修正**。late DFS の後、pending の初回 poll 前にフレームが終わり得る。完了送信と ROOT 起床を組にした。 |
+| `physical-history-preflight` | **修正**。物理履歴・Collection child・変換後の backing 再準備も同じ producer。Pending poll 自体は再描画するが、初回 poll 前の起床を完了通知で保証する。 |
+| `spawn_folder_open_scan` | **修正**。同じ Grid DFS / 履歴等の通常フォルダ準備で、late arbiter が scan poll 後に開始し得る。開始時 wake がなく Empty poll で初めて再要求していたので、同じ完了通知を追加。 |
+| `spawn_folder_nav` (DFS) | 変更なし。pending が完了回収まで残り、通常/embedded の末尾が再描画を継続する。回収して分類等へ渡した後の空白を上の producer で解消する。 |
+| ZIP / PDF 列挙 | 変更なし。同じ通常/embedded の pending tail と、採用時 items_generation の更新が駆動する。 |
+| sidecar / ページ索引準備 | 変更なし。開始時に起床し、`poll_sidecar_restore_projected` の keep tail が pending 中 16 ms の再要求を続ける。 |
+| Collection snapshot / prepare / candidate preflight / PDF password preflight | 変更なし。`CollectionNavigationPending::poll_delay` と `poll_collection_navigation` の末尾が各 phase を再要求し、snapshot 開始も 16 ms を要求する。物理 child は修正済みの共通 preflight を使う。 |
+| SmartFolder child scan / prepare / preflight | 変更なし。既存 transition poll の pending 再要求に乗る。物理履歴の共通 preflight には上の修正が効く。 |
+| RAR の直接読み判定・変換 / EPUB 変換 | 変更なし。モーダルの準備/変換 phase と抑制中の archive dialog が既に再描画を要求する。変換後の physical preflight は上で修正。 |
+
+### detached との境界と検証の引き継ぎ
+
+detached 固有の述語、DetachedReadable の候補規則、物理 DFS と書庫内 DFS の優先順位、
+viewport の生成・配送・寿命、context mount/swap は変更していない。共通 selector / IndexOnly の
+待機契約 / worker 完了通知は F12 や mounted 独立 context にも効くが、採用は既存 owner のまま。
+これは既存の traversal と context 所有に集約する構造修正である。
+[detached 記録 §11](detached-rework-plan.md#11-リワーク外からの変更記録) に範囲を残す。
+
+追加テスト（`src/app/tests/manual_nav_wrap.rs`）:
+
+- `boundary_advance_1023_rar_subfolders_only_two_branch_levels_follow_book_dfs`: 3 形式 × Ctrl+↓ / ホイール / 右側クリックで二段分岐の先頭へ。同じ入力で次の内側の巻へ続く。
+- `boundary_advance_1023_rar_subfolders_only_ctrl_up_enters_first_chapter`: 3 形式で後方でも先頭巻の先頭へ。
+- `boundary_advance_1023_rar_subfolders_only_empty_chapters_have_no_target`: 空の枝だけなら None、nav 不変。
+- `boundary_advance_1023_rar_subfolders_only_hidden_direct_pages_do_not_descend`: 直下画像を一覧フィルタが隠しても降下しない。
+- `boundary_advance_1023_rar_subfolders_only_slideshow_waits_for_chapter_preparation`: 全画面待機意図を保持し、索引準備後だけ再生を開始。
+- `boundary_advance_1023_rar_subfolders_only_close_consumes_chapter_reopen`: 待機中の true close 後、遅い完了で再表示しない。
+- `boundary_advance_1023_rar_preflight_repaint_worker_completion_wakes_without_poll`: 実 preflight worker が App poll・入力なしに ROOT を起こす。
+- `boundary_advance_1023_rar_preflight_repaint_folder_scan_completion_wakes_without_poll`: 通常フォルダ scan も同じ完了通知を持つ。
+
+既存の handoff 起床テスト 2 件は backend の repaint callback も受信して、結果 send の直後・
+repaint 呼び出し直前という worker の競合で誤って落ちないようにした。期待する起床条件は同じ。
+実行 filter は `test(boundary_advance_1023_rar_subfolders_only_) | test(boundary_advance_1023_rar_preflight_repaint_)`。
+関連回帰全体は `test(boundary_advance_1023) | test(manual_nav_wrap)`。
+今回の cargo / runner / 検証バイナリ生成は依頼に従い未実施。最終確認で master の
+`next-release-backlog.md` に §1.1041 が追加済みと分かったため、その節だけ取り込み検証待ちを記録した。
+独立レビュー (GPT-6.1 Sol / xhigh) は実装と上記文書を確認し ACCEPT。構造修正であるとの合意を得た。
+`rustfmt --check`（変更した Rust ファイル、`skip_children=true`）と `git diff --check` は成功。

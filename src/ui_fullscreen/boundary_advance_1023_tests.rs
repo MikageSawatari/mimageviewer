@@ -14,7 +14,7 @@ impl App {
         let idx = self.fullscreen_idx.expect("RAR last display unit");
         let start_time = ctx.input(|input| input.time);
         for frame in 0..3 {
-            let modifiers = if input == "ctrl-down" {
+            let modifiers = if matches!(input, "ctrl-down" | "ctrl-up") {
                 egui::Modifiers::CTRL
             } else {
                 egui::Modifiers::NONE
@@ -37,8 +37,12 @@ impl App {
                     pressed: frame == 1,
                     modifiers,
                 }),
-                ("ctrl-down", 2) => events.push(egui::Event::Key {
-                    key: egui::Key::ArrowDown,
+                ("ctrl-down" | "ctrl-up", 2) => events.push(egui::Event::Key {
+                    key: if input == "ctrl-up" {
+                        egui::Key::ArrowUp
+                    } else {
+                        egui::Key::ArrowDown
+                    },
                     physical_key: None,
                     pressed: true,
                     repeat: false,
@@ -68,13 +72,20 @@ impl App {
                         egui::CentralPanel::default().frame(egui::Frame::NONE).show(
                             root_ui,
                             |ui| {
-                                if input == "ctrl-down" {
+                                if matches!(input, "ctrl-down" | "ctrl-up") {
                                     let action = self.handle_fs_key_input(
                                         ctx,
                                         idx,
                                         self.spread_mode.is_spread(),
                                     );
-                                    assert_eq!(action.ctrl_nav, (frame == 2).then_some(1));
+                                    assert_eq!(
+                                        action.ctrl_nav,
+                                        (frame == 2).then_some(if input == "ctrl-up" {
+                                            -1
+                                        } else {
+                                            1
+                                        })
+                                    );
                                     self.handle_fs_navigation(
                                         ctx,
                                         action.close,
