@@ -380,6 +380,7 @@ mod tests {
             unreachable!()
         };
         let transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+            mirror_x: false,
             page_idx: app.fullscreen_idx.unwrap(),
             viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, viewport),
             source_size: egui::vec2(1200.0, 800.0),

@@ -216,6 +216,12 @@ https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.ja
     環境設定の「3D 写真の追加モデル」から保存先フォルダを開いて確認できます。
     保存先は実行ファイルと同じ場所の data\addons\depth\ 内です。
 
+AI 着色の追加モデル（任意ダウンロード）:
+
+  - Sana Manga Coloring v1 (Apache License 2.0)
+    LICENSE と NOTICE はモデルと一緒に取得します。
+    保存先は実行ファイルと同じ場所の data\addons\sana-colorize\ 内です。
+
 文字起こしの追加モデル（任意ダウンロード）:
 
   - OpenAI Whisper large-v3-turbo (MIT) の派生物

@@ -59,6 +59,9 @@ impl AdjustmentParameterEdit {
 
 fn apply_colorize(before: &ColorizeParams, after: &ColorizeParams, latest: &mut ColorizeParams) {
     let ColorizeParams {
+        method: _,
+        ai_mix: _,
+        ai_tags: _,
         mode: _,
         mono_tolerance: _,
         palette: _,
@@ -70,8 +73,18 @@ fn apply_colorize(before: &ColorizeParams, after: &ColorizeParams, latest: &mut 
         tone_strength: _,
     } = after;
     changed_fields!(before, after, latest;
-        mode, mono_tolerance, palette, luminance_weight,
+        method, ai_mix, mode, mono_tolerance, palette, luminance_weight,
         density_normalization_strength, tone_method, tone_radius, tone_strength
+    );
+    let crate::colorize::AiColorizeTags {
+        mood: _,
+        time_of_day: _,
+        lighting: _,
+        saturation: _,
+        palette: _,
+    } = after.ai_tags;
+    changed_fields!(&before.ai_tags, &after.ai_tags, &mut latest.ai_tags;
+        mood, time_of_day, lighting, saturation, palette
     );
     apply_control_points(
         &before.control_points,
@@ -105,6 +118,37 @@ fn apply_control_points(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ai_colorize_parameter_edit_merges_each_tag_and_preserves_lut_choices() {
+        let before = AdjustParams::default();
+        let mut after = before.clone();
+        after.colorize.method = crate::colorize::ColorizeMethod::Ai;
+        after.colorize.ai_mix = 62;
+        after.colorize.ai_tags.mood = 4;
+        let mut latest = before.clone();
+        latest.colorize.palette = ColorizePalette::Custom;
+        latest.colorize.ai_tags.palette = 15;
+        latest.colorize.ai_tags.lighting = 7;
+        AdjustmentParameterEdit {
+            before: before.clone(),
+            after: after.clone(),
+        }
+        .apply(&mut latest);
+        assert_eq!(latest.colorize.method, crate::colorize::ColorizeMethod::Ai);
+        assert_eq!(latest.colorize.ai_mix, 62);
+        assert_eq!(latest.colorize.ai_tags.ids(), [4, 0, 7, 0, 15]);
+        assert_eq!(latest.colorize.palette, ColorizePalette::Custom);
+        AdjustmentParameterEdit {
+            before: after,
+            after: before,
+        }
+        .apply(&mut latest);
+        assert_eq!(latest.colorize.method, crate::colorize::ColorizeMethod::Lut);
+        assert_eq!(latest.colorize.ai_mix, 100);
+        assert_eq!(latest.colorize.ai_tags.ids(), [0, 0, 7, 0, 15]);
+        assert_eq!(latest.colorize.palette, ColorizePalette::Custom);
+    }
+
     #[test]
     fn mangajanai_parameter_edit_changes_only_the_edited_choice() {
         let before = AdjustParams::default();

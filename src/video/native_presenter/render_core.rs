@@ -2424,6 +2424,8 @@ pub struct NativeRenderConfig {
     pub(crate) chrome: crate::video::NativeChromeState,
     /// Opaque sRGB-byte canvas color used outside decoded video pixels.
     pub video_canvas_color: [u8; 3],
+    /// Current source rotation; also supplied when recreating this presenter.
+    pub user_rotation: crate::rotation_db::Rotation,
     pub display_color_transform: Option<crate::video::NativeDisplayColorSnapshot>,
     pub(crate) health: Arc<crate::video::native_window_health::NativeWindowHealth>,
     pub(crate) window_epoch: u64,
@@ -2514,7 +2516,9 @@ pub struct NativeRenderCore {
     /// `set_video_geometry(num, den, orientation)` で設定される。
     sar_num: u32,
     sar_den: u32,
-    orientation: VideoOrientation,
+    stream_orientation: VideoOrientation,
+    source_user_rotation: VideoOrientation,
+    display_mirror: bool,
     width: u32,
     height: u32,
     surface_width: u32,
@@ -2653,12 +2657,27 @@ pub(crate) enum VideoScalePreparedPresentError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VideoSurfaceContent {
-    LegacySource,
+    /// Mapping already committed for these pixels; active-source requests are separate.
+    LegacySource {
+        orientation: VideoOrientation,
+    },
     DisplayResolved,
     PanoramaResolved,
 }
 
 impl VideoSurfaceContent {
+    const fn legacy(orientation: VideoOrientation) -> Self {
+        Self::LegacySource { orientation }
+    }
+
+    fn with_legacy_orientation(self, orientation: VideoOrientation) -> Self {
+        if self.is_resolved() {
+            self
+        } else {
+            Self::legacy(orientation)
+        }
+    }
+
     fn resolved(panorama_active: bool) -> Self {
         if panorama_active {
             Self::PanoramaResolved
@@ -2668,8 +2687,38 @@ impl VideoSurfaceContent {
     }
 
     fn is_resolved(self) -> bool {
-        !matches!(self, Self::LegacySource)
+        !matches!(self, Self::LegacySource { .. })
     }
+}
+
+fn initial_video_source_orientation(
+    user_rotation: crate::rotation_db::Rotation,
+) -> (VideoOrientation, VideoSurfaceContent) {
+    (
+        crate::video::display_metadata::user_rotation_orientation(user_rotation),
+        VideoSurfaceContent::legacy(VideoOrientation::IDENTITY),
+    )
+}
+
+fn video_surface_requires_swap(
+    current_size: [u32; 2],
+    current_content: VideoSurfaceContent,
+    desired_size: [u32; 2],
+    desired_content: VideoSurfaceContent,
+) -> bool {
+    current_size != desired_size || current_content != desired_content
+}
+
+fn commit_legacy_orientation_change(
+    current: VideoSurfaceContent,
+    orientation: VideoOrientation,
+    commit: impl FnOnce(VideoSurfaceContent) -> Result<(), String>,
+) -> Result<VideoSurfaceContent, String> {
+    let desired = current.with_legacy_orientation(orientation);
+    if current != desired {
+        commit(desired)?;
+    }
+    Ok(desired)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -4339,6 +4388,7 @@ pub struct NativeOverlayMetadata {
     pub deinterlace_manual: bool,
     /// F12 の共通経路から導出した現在の別ウィンドウ表示。
     pub detached_viewer_on: bool,
+    pub display_mirror_on: bool,
     /// 直近フレームのプレゼン経路 (動的)。
     pub last_present_path: crate::video::decoder::PresentPathSnapshot,
     /// bwdif フィルタの現在状態 (動的)。
@@ -4372,6 +4422,7 @@ pub struct NativeOverlayShortcutLabels {
     pub perf_overlay: Option<String>,
     pub window_mode: Option<String>,
     pub detached_viewer: Option<String>,
+    pub display_mirror: Option<String>,
     pub tile_mode: Option<String>,
     pub bookmark: Option<String>,
     pub capture: Option<String>,
@@ -5860,6 +5911,7 @@ pub enum NativeOverlayCommand {
     /// 動画 HUD のトグルボタン: ウィンドウ内再生 ⇔ 全画面 を切り替える。
     ToggleWindowMode,
     ToggleDetachedViewerMode,
+    ToggleDisplayMirror,
     SetVst3PanelVisible {
         visible: bool,
     },
@@ -6749,6 +6801,8 @@ impl NativeRenderCore {
                     NativeOverlayCompositionTarget::Presenter
                 };
 
+            let (source_user_rotation, initial_surface_content) =
+                initial_video_source_orientation(config.user_rotation);
             let mut this = Self {
                 diagnostics,
                 health: Arc::clone(&health),
@@ -6794,7 +6848,7 @@ impl NativeRenderCore {
                 selected_anime4k_variant: config.anime4k_variant,
                 anime4k_budget: config.anime4k_budget,
                 anime4k_status: config.anime4k_status,
-                surface_content: VideoSurfaceContent::LegacySource,
+                surface_content: initial_surface_content,
                 resize_settle: VideoResizeSettleState::Settled,
                 prepared_video_surface: None,
                 prepared_video_scale_settings: None,
@@ -6810,7 +6864,9 @@ impl NativeRenderCore {
                 video_info_panel_reserved: false,
                 sar_num: 1,
                 sar_den: 1,
-                orientation: VideoOrientation::IDENTITY,
+                stream_orientation: VideoOrientation::IDENTITY,
+                source_user_rotation,
+                display_mirror: false,
                 width: config.width,
                 height: config.height,
                 surface_width: config.width,
@@ -6995,6 +7051,60 @@ impl NativeRenderCore {
         Ok(())
     }
 
+    fn effective_orientation(&self, stream: VideoOrientation) -> VideoOrientation {
+        crate::video::display_metadata::effective_display_orientation(
+            stream,
+            self.source_user_rotation,
+            self.display_mirror,
+            self.panorama_pose.is_some(),
+        )
+    }
+
+    pub fn adopt_video_source_rotation(&mut self, rotation: crate::rotation_db::Rotation) {
+        self.source_user_rotation =
+            crate::video::display_metadata::user_rotation_orientation(rotation);
+    }
+
+    fn commit_current_frame_orientation(
+        &mut self,
+        frame: Option<&VideoFrame>,
+    ) -> Result<(), String> {
+        if let Some(frame) = frame {
+            self.surface_content = commit_legacy_orientation_change(
+                self.surface_content,
+                self.effective_orientation(frame.orientation),
+                |content| {
+                    self.update_video_visual_transform_for_content(self.width, self.height, content)
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn set_video_source_rotation(
+        &mut self,
+        rotation: crate::rotation_db::Rotation,
+        current_frame: Option<&VideoFrame>,
+    ) -> Result<bool, String> {
+        let before = self.effective_orientation(self.stream_orientation);
+        self.adopt_video_source_rotation(rotation);
+        let changed = before != self.effective_orientation(self.stream_orientation);
+        self.commit_current_frame_orientation(current_frame)?;
+        Ok(changed)
+    }
+
+    pub fn set_video_display_mirror(
+        &mut self,
+        mirror_x: bool,
+        current_frame: Option<&VideoFrame>,
+    ) -> Result<bool, String> {
+        let before = self.effective_orientation(self.stream_orientation);
+        self.display_mirror = mirror_x;
+        let changed = before != self.effective_orientation(self.stream_orientation);
+        self.commit_current_frame_orientation(current_frame)?;
+        Ok(changed)
+    }
+
     pub fn set_video_geometry(
         &mut self,
         num: u32,
@@ -7003,12 +7113,12 @@ impl NativeRenderCore {
     ) -> Result<(), String> {
         let num = num.max(1);
         let den = den.max(1);
-        if self.sar_num == num && self.sar_den == den && self.orientation == orientation {
+        if self.sar_num == num && self.sar_den == den && self.stream_orientation == orientation {
             return Ok(());
         }
         self.sar_num = num;
         self.sar_den = den;
-        self.orientation = orientation;
+        self.stream_orientation = orientation;
         self.update_video_visual_transform(self.width, self.height)?;
         log_event(
             "video_geometry",
@@ -7022,9 +7132,12 @@ impl NativeRenderCore {
                 ("sar_den", Value::from(self.sar_den as i64)),
                 (
                     "rotation_degrees",
-                    Value::from(self.orientation.rotation_degrees() as i64),
+                    Value::from(self.stream_orientation.rotation_degrees() as i64),
                 ),
-                ("reflected", Value::from(self.orientation.is_reflected())),
+                (
+                    "reflected",
+                    Value::from(self.stream_orientation.is_reflected()),
+                ),
             ],
         );
         Ok(())
@@ -7060,7 +7173,7 @@ impl NativeRenderCore {
             source_height,
             sar_num: new_sar_num,
             sar_den: new_sar_den,
-            orientation: new_orientation,
+            orientation: self.effective_orientation(new_orientation),
             viewport_width: self.width,
             viewport_height: self.height,
             layout: self.video_visual_layout(),
@@ -7078,7 +7191,9 @@ impl NativeRenderCore {
             VideoSurfaceSizeDecision::KeepCurrentDuringResize { .. } => {
                 let current_width = self.surface_width;
                 let current_height = self.surface_height;
-                let current_content = self.surface_content;
+                let current_content = self
+                    .surface_content
+                    .with_legacy_orientation(self.effective_orientation(new_orientation));
                 if current_content.is_resolved() {
                     let key = DisplaySurfaceRequestKey {
                         source_width,
@@ -7087,7 +7202,7 @@ impl NativeRenderCore {
                         target_height: current_height,
                         sar_num: new_sar_num,
                         sar_den: new_sar_den,
-                        orientation: new_orientation,
+                        orientation: self.effective_orientation(new_orientation),
                         panorama_active: self.panorama_pose.is_some(),
                         video_zoom_active: self.video_zoom_state.is_some(),
                         grade_active,
@@ -7102,7 +7217,7 @@ impl NativeRenderCore {
                         current_height,
                         new_sar_num,
                         new_sar_den,
-                        new_orientation,
+                        self.effective_orientation(new_orientation),
                         self.panorama_pose.is_some(),
                         self.video_zoom_state.is_some(),
                         grade_active,
@@ -7116,7 +7231,9 @@ impl NativeRenderCore {
                             sync_interval,
                             source_width,
                             source_height,
-                            VideoSurfaceContent::LegacySource,
+                            VideoSurfaceContent::legacy(
+                                self.effective_orientation(new_orientation),
+                            ),
                             new_sar_num,
                             new_sar_den,
                             new_orientation,
@@ -7153,7 +7270,7 @@ impl NativeRenderCore {
                     sync_interval,
                     width,
                     height,
-                    VideoSurfaceContent::LegacySource,
+                    VideoSurfaceContent::legacy(self.effective_orientation(new_orientation)),
                     new_sar_num,
                     new_sar_den,
                     new_orientation,
@@ -7179,7 +7296,7 @@ impl NativeRenderCore {
                     target_height,
                     sar_num: new_sar_num,
                     sar_den: new_sar_den,
-                    orientation: new_orientation,
+                    orientation: self.effective_orientation(new_orientation),
                     panorama_active: self.panorama_pose.is_some(),
                     video_zoom_active: self.video_zoom_state.is_some(),
                     grade_active,
@@ -7193,7 +7310,7 @@ impl NativeRenderCore {
                     sync_interval,
                     width,
                     height,
-                    VideoSurfaceContent::LegacySource,
+                    VideoSurfaceContent::legacy(self.effective_orientation(new_orientation)),
                     new_sar_num,
                     new_sar_den,
                     new_orientation,
@@ -7207,7 +7324,7 @@ impl NativeRenderCore {
                     target_height: height,
                     sar_num: new_sar_num,
                     sar_den: new_sar_den,
-                    orientation: new_orientation,
+                    orientation: self.effective_orientation(new_orientation),
                     panorama_active: self.panorama_pose.is_some(),
                     video_zoom_active: self.video_zoom_state.is_some(),
                     grade_active,
@@ -7225,7 +7342,7 @@ impl NativeRenderCore {
                         sync_interval,
                         source_width,
                         source_height,
-                        VideoSurfaceContent::LegacySource,
+                        VideoSurfaceContent::legacy(self.effective_orientation(new_orientation)),
                         new_sar_num,
                         new_sar_den,
                         new_orientation,
@@ -7237,7 +7354,7 @@ impl NativeRenderCore {
                     height,
                     new_sar_num,
                     new_sar_den,
-                    new_orientation,
+                    self.effective_orientation(new_orientation),
                     self.panorama_pose.is_some(),
                     self.video_zoom_state.is_some(),
                     grade_active,
@@ -7251,7 +7368,7 @@ impl NativeRenderCore {
                         sync_interval,
                         source_width,
                         source_height,
-                        VideoSurfaceContent::LegacySource,
+                        VideoSurfaceContent::legacy(self.effective_orientation(new_orientation)),
                         new_sar_num,
                         new_sar_den,
                         new_orientation,
@@ -7279,7 +7396,9 @@ impl NativeRenderCore {
                                 sync_interval,
                                 source_width,
                                 source_height,
-                                VideoSurfaceContent::LegacySource,
+                                VideoSurfaceContent::legacy(
+                                    self.effective_orientation(new_orientation),
+                                ),
                                 new_sar_num,
                                 new_sar_den,
                                 new_orientation,
@@ -7382,7 +7501,7 @@ impl NativeRenderCore {
                 self.record_scale_fallback(key.clone(), reason);
                 signature.target_width = signature.source_width;
                 signature.target_height = signature.source_height;
-                signature.target_content = VideoSurfaceContent::LegacySource;
+                signature.target_content = VideoSurfaceContent::legacy(signature.orientation);
             }
         }
 
@@ -7402,7 +7521,8 @@ impl NativeRenderCore {
                         self.record_scale_fallback(key, reason);
                         signature.target_width = signature.source_width;
                         signature.target_height = signature.source_height;
-                        signature.target_content = VideoSurfaceContent::LegacySource;
+                        signature.target_content =
+                            VideoSurfaceContent::legacy(signature.orientation);
                     }
                     VideoSurfaceSwapError::Other(error) => return Err(error),
                 }
@@ -7418,7 +7538,7 @@ impl NativeRenderCore {
             }
         }
 
-        if signature.target_content == VideoSurfaceContent::LegacySource {
+        if !signature.target_content.is_resolved() {
             self.prepare_scale_target_surface(
                 signature.target_width,
                 signature.target_height,
@@ -7453,7 +7573,7 @@ impl NativeRenderCore {
             source_height,
             sar_num,
             sar_den,
-            orientation: frame.orientation,
+            orientation: self.effective_orientation(frame.orientation),
             viewport_width: self.width,
             viewport_height: self.height,
             layout: self.video_visual_layout(),
@@ -7476,15 +7596,22 @@ impl NativeRenderCore {
             } => (
                 width,
                 height,
-                VideoSurfaceContent::LegacySource,
+                VideoSurfaceContent::legacy(self.effective_orientation(frame.orientation)),
                 Some(reason),
             ),
-            VideoSurfaceSizeDecision::LegacySource { width, height } => {
-                (width, height, VideoSurfaceContent::LegacySource, None)
-            }
-            VideoSurfaceSizeDecision::KeepCurrentDuringResize { width, height } => {
-                (width, height, self.surface_content, None)
-            }
+            VideoSurfaceSizeDecision::LegacySource { width, height } => (
+                width,
+                height,
+                VideoSurfaceContent::legacy(self.effective_orientation(frame.orientation)),
+                None,
+            ),
+            VideoSurfaceSizeDecision::KeepCurrentDuringResize { width, height } => (
+                width,
+                height,
+                self.surface_content
+                    .with_legacy_orientation(self.effective_orientation(frame.orientation)),
+                None,
+            ),
         };
         (
             VideoScalePreparationSignature {
@@ -7492,7 +7619,7 @@ impl NativeRenderCore {
                 source_height,
                 sar_num,
                 sar_den,
-                orientation: frame.orientation,
+                orientation: self.effective_orientation(frame.orientation),
                 target_width,
                 target_height,
                 target_content,
@@ -7536,7 +7663,7 @@ impl NativeRenderCore {
             {
                 signature.target_width = signature.source_width;
                 signature.target_height = signature.source_height;
-                signature.target_content = VideoSurfaceContent::LegacySource;
+                signature.target_content = VideoSurfaceContent::legacy(signature.orientation);
             }
         }
         signature
@@ -7803,9 +7930,12 @@ impl NativeRenderCore {
         new_sar_den: u32,
         new_orientation: VideoOrientation,
     ) -> Result<NativePresentOutcome, VideoSurfaceSwapError> {
-        let surface_changed = self.surface_width != width
-            || self.surface_height != height
-            || self.surface_content != content;
+        let surface_changed = video_surface_requires_swap(
+            [self.surface_width, self.surface_height],
+            self.surface_content,
+            [width, height],
+            content,
+        );
         if surface_changed {
             self.present_with_surface_swap(
                 frame,
@@ -8074,13 +8204,14 @@ impl NativeRenderCore {
 
         let geometry_changed = self.sar_num != new_sar_num
             || self.sar_den != new_sar_den
-            || self.orientation != new_orientation;
+            || self.effective_orientation(self.stream_orientation)
+                != self.effective_orientation(new_orientation);
+        self.stream_orientation = new_orientation;
         if geometry_changed {
             // 表示メタデータだけ変わった (= 同一解像度の動画へ切替)。swap chain の
             // サイズは正しいので transform を作り直すだけでよい。
             self.sar_num = new_sar_num;
             self.sar_den = new_sar_den;
-            self.orientation = new_orientation;
             self.update_video_visual_transform(self.width, self.height)?;
         }
 
@@ -8316,7 +8447,7 @@ impl NativeRenderCore {
         //    次回以降の `present` が `present_reusing_surface` 経路へ誤って入って固着する
         //    (Codex P2)。`self.*` の更新は Commit 成功後 (手順 6) に一括で行う。
         let (transform_sar_num, transform_sar_den, transform_orientation) =
-            transform_geometry_for_surface(new_content, new_sar_num, new_sar_den, new_orientation);
+            transform_geometry_for_surface(new_content, new_sar_num, new_sar_den);
         let new_surface_revision = self.surface_swap_count.saturating_add(1);
         let geometry = VideoVisualTransformGeometry {
             viewport: [self.width, self.height],
@@ -8373,7 +8504,7 @@ impl NativeRenderCore {
         // 6. Commit 成功。ここで初めて `self.*` を新 surface へ確定する (一括更新)。
         self.sar_num = new_sar_num;
         self.sar_den = new_sar_den;
-        self.orientation = new_orientation;
+        self.stream_orientation = new_orientation;
         self.surface_width = new_w;
         self.surface_height = new_h;
         self.surface_content = new_content;
@@ -8403,7 +8534,7 @@ impl NativeRenderCore {
         crate::logger::log(format!(
             "native-presenter: video surface swapped to {new_w}x{new_h} content={new_content:?} \
              sar={}/{} orientation={:?} count={} geom_ms={geom_ms:.2} commit_sync_ms={commit_sync_ms:.2}",
-            self.sar_num, self.sar_den, self.orientation, self.surface_swap_count
+            self.sar_num, self.sar_den, self.stream_orientation, self.surface_swap_count
         ));
         log_event(
             "video_surface_swap",
@@ -8418,7 +8549,7 @@ impl NativeRenderCore {
                 (
                     "surface_content",
                     Value::from(match new_content {
-                        VideoSurfaceContent::LegacySource => "legacy_source",
+                        VideoSurfaceContent::LegacySource { .. } => "legacy_source",
                         VideoSurfaceContent::DisplayResolved => "display_resolved",
                         VideoSurfaceContent::PanoramaResolved => "panorama_resolved",
                     }),
@@ -8435,9 +8566,12 @@ impl NativeRenderCore {
                 ("sar_den", Value::from(self.sar_den as i64)),
                 (
                     "rotation_degrees",
-                    Value::from(self.orientation.rotation_degrees() as i64),
+                    Value::from(self.stream_orientation.rotation_degrees() as i64),
                 ),
-                ("reflected", Value::from(self.orientation.is_reflected())),
+                (
+                    "reflected",
+                    Value::from(self.stream_orientation.is_reflected()),
+                ),
                 ("geom_ms", Value::from(geom_ms)),
                 ("commit_sync_ms", Value::from(commit_sync_ms)),
                 (
@@ -8618,7 +8752,7 @@ impl NativeRenderCore {
             frame.height,
             frame.sar_num,
             frame.sar_den,
-            frame.orientation,
+            self.effective_orientation(frame.orientation),
             target_width,
             target_height,
         );
@@ -8631,7 +8765,7 @@ impl NativeRenderCore {
             source_height: frame.height,
             target_width,
             target_height,
-            orientation: frame.orientation,
+            orientation: self.effective_orientation(frame.orientation),
             grade_active,
             panorama_pose,
             resample_mode,
@@ -9295,8 +9429,10 @@ impl NativeRenderCore {
     pub fn set_panorama_pose(
         &mut self,
         panorama_pose: Option<(PanoPose, PanoUvTransform)>,
+        current_frame: Option<&VideoFrame>,
     ) -> Result<(), String> {
         self.panorama_pose = panorama_pose;
+        self.commit_current_frame_orientation(current_frame)?;
         if let Some(overlay) = self.egui_overlay.as_mut() {
             overlay.set_panorama_pose(panorama_pose.map(|(pose, _)| pose));
         }
@@ -9747,12 +9883,17 @@ impl NativeRenderCore {
     }
 
     fn update_video_visual_transform(&self, win_w: u32, win_h: u32) -> Result<(), String> {
-        let (sar_num, sar_den, orientation) = transform_geometry_for_surface(
-            self.surface_content,
-            self.sar_num,
-            self.sar_den,
-            self.orientation,
-        );
+        self.update_video_visual_transform_for_content(win_w, win_h, self.surface_content)
+    }
+
+    fn update_video_visual_transform_for_content(
+        &self,
+        win_w: u32,
+        win_h: u32,
+        content: VideoSurfaceContent,
+    ) -> Result<(), String> {
+        let (sar_num, sar_den, orientation) =
+            transform_geometry_for_surface(content, self.sar_num, self.sar_den);
         let geometry = VideoVisualTransformGeometry {
             viewport: [win_w, win_h],
             surface: [self.surface_width, self.surface_height],
@@ -9760,7 +9901,7 @@ impl NativeRenderCore {
             sar: [sar_num, sar_den],
             orientation,
             layout: self.video_visual_layout(),
-            panorama_resolved: self.surface_content == VideoSurfaceContent::PanoramaResolved,
+            panorama_resolved: content == VideoSurfaceContent::PanoramaResolved,
         };
         let _operation = self
             .health
@@ -17932,6 +18073,7 @@ fn native_hud_multitrack_fixture_metadata() -> NativeOverlayMetadata {
         deinterlace_mode: crate::settings::VideoDeinterlaceMode::Auto,
         deinterlace_manual: false,
         detached_viewer_on: false,
+        display_mirror_on: false,
         last_present_path: crate::video::decoder::PresentPathSnapshot::Gpu,
         deinterlace_status: crate::video::decoder::DeinterlaceStatusSnapshot::Inactive,
         interlace_detected: false,
@@ -19460,6 +19602,192 @@ mod chrome_suppression_interaction_tests {
         NativeVideoTouchEvent, NativeVideoTouchPhase, NativeVideoWindowEvent,
         NativeVideoWindowSource,
     };
+
+    #[test]
+    fn video_rotation_1039_initial_and_recreated_core_orientation_initialization() {
+        use crate::rotation_db::Rotation;
+        for (rotation, expected) in [
+            (Rotation::Cw90, VideoOrientation::new(90, false)),
+            (Rotation::Cw270, VideoOrientation::new(270, false)),
+        ] {
+            let (request, surface) = initial_video_source_orientation(rotation);
+            assert_eq!(request, expected);
+            assert_eq!(
+                transform_geometry_for_surface(surface, 1, 1).2,
+                VideoOrientation::IDENTITY
+            );
+            let desired = VideoSurfaceContent::legacy(expected);
+            assert!(video_surface_requires_swap(
+                [200, 200],
+                surface,
+                [200, 200],
+                desired
+            ));
+        }
+    }
+
+    #[test]
+    fn video_rotation_1039_applied_surface_orientation_survives_source_adoption_and_layout_updates()
+    {
+        let old = VideoSurfaceContent::legacy(VideoOrientation::new(270, true));
+        let next = VideoSurfaceContent::legacy(VideoOrientation::new(90, false));
+        // Layout/late metadata can change SAR and viewport dimensions, but its
+        // transform orientation comes from the applied surface payload.
+        assert_eq!(
+            transform_geometry_for_surface(old, 4, 3),
+            (4, 3, VideoOrientation::new(270, true))
+        );
+        assert!(video_surface_requires_swap(
+            [300, 200],
+            old,
+            [300, 200],
+            next
+        ));
+        assert!(!video_surface_requires_swap(
+            [300, 200],
+            next,
+            [300, 200],
+            next
+        ));
+        for size in [[300, 200], [600, 400]] {
+            let (_, _, orientation) = transform_geometry_for_surface(old, 1, 1);
+            let applied = compute_video_visual_transform(
+                200,
+                200,
+                size[0],
+                size[1],
+                1,
+                1,
+                orientation,
+                false,
+            );
+            assert_eq!(applied.0, 0.0);
+            assert!(applied.1 < 0.0);
+            assert!(applied.2 < 0.0);
+        }
+    }
+
+    #[test]
+    fn video_rotation_1039_manual_commit_publishes_applied_orientation_only_after_success() {
+        let old = VideoSurfaceContent::legacy(VideoOrientation::IDENTITY);
+        let desired = VideoOrientation::new(90, false);
+        let failed = commit_legacy_orientation_change(old, desired, |candidate| {
+            assert_eq!(candidate, VideoSurfaceContent::legacy(desired));
+            assert_eq!(
+                transform_geometry_for_surface(old, 1, 1).2,
+                VideoOrientation::IDENTITY
+            );
+            Err("injected Commit failure".into())
+        });
+        assert!(failed.is_err());
+        assert_eq!(
+            transform_geometry_for_surface(old, 1, 1).2,
+            VideoOrientation::IDENTITY
+        );
+        let updated = commit_legacy_orientation_change(old, desired, |_| Ok(())).unwrap();
+        assert_eq!(transform_geometry_for_surface(updated, 1, 1).2, desired);
+        assert!(!video_surface_requires_swap(
+            [200, 200],
+            updated,
+            [200, 200],
+            VideoSurfaceContent::legacy(desired)
+        ));
+        let resolved = VideoSurfaceContent::DisplayResolved;
+        assert_eq!(
+            commit_legacy_orientation_change(resolved, desired, |_| panic!(
+                "resolved pixels must be re-rendered"
+            ))
+            .unwrap(),
+            resolved
+        );
+    }
+
+    #[test]
+    fn video_rotation_1039_legacy_and_resolved_transform_materialize_rotation_once() {
+        use crate::video::native_diagnostics::test_support::recorder;
+        let diagnostics = recorder(true);
+        let effective = crate::video::display_metadata::effective_display_orientation(
+            VideoOrientation::IDENTITY,
+            crate::video::display_metadata::user_rotation_orientation(
+                crate::rotation_db::Rotation::Cw90,
+            ),
+            false,
+            false,
+        );
+        for (content, expected) in [
+            (
+                VideoSurfaceContent::legacy(effective),
+                [0.0, 1.0, -1.0, 0.0, 200.0, 0.0],
+            ),
+            (
+                VideoSurfaceContent::DisplayResolved,
+                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            ),
+        ] {
+            let (sar_num, sar_den, orientation) = transform_geometry_for_surface(content, 1, 1);
+            let geometry = VideoVisualTransformGeometry {
+                viewport: [200, 200],
+                surface: [200, 200],
+                surface_revision: 7,
+                sar: [sar_num, sar_den],
+                orientation,
+                layout: VideoVisualLayout::from(false),
+                panorama_resolved: false,
+            };
+            let mut applied = None;
+            commit_video_visual_transform(&diagnostics, geometry, |matrix| {
+                applied = Some([
+                    matrix.M11, matrix.M12, matrix.M21, matrix.M22, matrix.M31, matrix.M32,
+                ]);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(applied, Some(expected));
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_legacy_commit_and_resolved_surface_use_one_orientation() {
+        use crate::video::native_diagnostics::test_support::recorder;
+        let diagnostics = recorder(true);
+        let stream = VideoOrientation::IDENTITY;
+        let effective = crate::video::display_metadata::effective_display_orientation(
+            stream,
+            VideoOrientation::IDENTITY,
+            true,
+            false,
+        );
+        for (content, expected) in [
+            (
+                VideoSurfaceContent::legacy(effective),
+                [-1.0, 0.0, 0.0, 1.0, 300.0, 0.0],
+            ),
+            (
+                VideoSurfaceContent::DisplayResolved,
+                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            ),
+        ] {
+            let (sar_num, sar_den, orientation) = transform_geometry_for_surface(content, 1, 1);
+            let geometry = VideoVisualTransformGeometry {
+                viewport: [300, 200],
+                surface: [300, 200],
+                surface_revision: 7,
+                sar: [sar_num, sar_den],
+                orientation,
+                layout: VideoVisualLayout::from(false),
+                panorama_resolved: false,
+            };
+            let mut applied = None;
+            commit_video_visual_transform(&diagnostics, geometry, |matrix| {
+                applied = Some([
+                    matrix.M11, matrix.M12, matrix.M21, matrix.M22, matrix.M31, matrix.M32,
+                ]);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(applied, Some(expected));
+        }
+    }
 
     #[test]
     fn diagnostic_snapshot_tracks_surface_swap_applied_transform_and_failed_commit() {
@@ -21689,11 +22017,141 @@ mod chrome_suppression_interaction_tests {
         }
     }
 
+    #[test]
+    fn display_mirror_1039_native_more_popup_row_emits_command_closes_and_fits_small_viewport() {
+        // Same screen/UI-scale matrix as the small-dialog and still-panel checks.
+        for (width, height) in [(1093, 614), (1366, 728)] {
+            for ui_scale in [1.0, 2.0] {
+                for on in [false, true] {
+                    for shortcut in [None, Some("F12"), Some("Ctrl+Alt+Shift+F12")] {
+                        let (mut overlay, _) = fixture(false);
+                        overlay.resize_dimensions(width, height);
+                        overlay.ui_scale = ui_scale;
+                        overlay.set_os_pixels_per_point(1.0);
+                        let ppp = overlay.pixels_per_point;
+                        let screen = egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width as f32, height as f32) / ppp,
+                        );
+                        let mut metadata = native_hud_multitrack_fixture_metadata();
+                        metadata.display_mirror_on = on;
+                        metadata.shortcuts.display_mirror = shortcut.map(str::to_owned);
+                        overlay.set_metadata(Some(metadata));
+                        open_more_popup(&mut overlay);
+                        let popup = overlay.last_drawn_more_popup_rect.unwrap();
+                        assert_eq!(overlay.egui_ctx.content_rect(), screen);
+                        assert!(
+                            screen.contains_rect(popup),
+                            "{width}x{height}, UI {ui_scale}"
+                        );
+                        // All five controls fit, so this popup needs no ScrollArea.
+                        for id in [
+                            egui::Id::unique("native_video_detached_viewer"),
+                            egui::Id::unique("native_video_display_mirror"),
+                        ]
+                        .into_iter()
+                        .chain(
+                            (0..crate::settings::VideoDeinterlaceMode::all().len()).map(|row| {
+                                egui::Id::unique(("native_video_deinterlace_mode", row))
+                            }),
+                        ) {
+                            let response = overlay.egui_ctx.read_response(id).unwrap();
+                            assert!(popup.contains_rect(response.rect));
+                            assert!(response.interact_rect.contains_rect(response.rect));
+                        }
+                        let output = frame(&mut overlay);
+                        for label in ["その他の機能", "この動画を閉じると環境設定の値に戻ります"]
+                        {
+                            let text = output
+                                .full_output
+                                .shapes
+                                .iter()
+                                .find_map(|shape| {
+                                    if let egui::Shape::Text(text) = &shape.shape
+                                        && text.galley.text() == label
+                                    {
+                                        Some((
+                                            egui::Rect::from_min_size(text.pos, text.galley.size()),
+                                            shape.clip_rect,
+                                        ))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .expect("popup heading and note must be painted");
+                            assert!(popup.contains_rect(text.0));
+                            assert!(text.1.contains_rect(text.0));
+                        }
+                        drop(output);
+                        let item = overlay
+                            .egui_ctx
+                            .read_response(egui::Id::unique("native_video_display_mirror"))
+                            .unwrap();
+                        assert!(popup.contains_rect(item.rect));
+                        let deinterlace = overlay
+                            .egui_ctx
+                            .read_response(egui::Id::unique((
+                                "native_video_deinterlace_mode",
+                                0usize,
+                            )))
+                            .unwrap();
+                        assert!(item.rect.bottom() < deinterlace.rect.top());
+                        let capture = popup.expand(4.0);
+                        assert!(overlay.compute_hud_regions().iter().any(|rect| rect.left
+                            == (capture.left() * ppp).round() as i32
+                            && rect.right == (capture.right() * ppp).round() as i32
+                            && rect.top == (capture.top() * ppp).round() as i32
+                            && rect.bottom == (capture.bottom() * ppp).round() as i32));
+                        let pos = item.rect.center() * ppp;
+                        pointer(&mut overlay, pos);
+                        frame(&mut overlay);
+                        button(&mut overlay, pos, true);
+                        frame(&mut overlay);
+                        button(&mut overlay, pos, false);
+                        let output = frame(&mut overlay);
+                        assert_eq!(
+                            output
+                                .commands
+                                .iter()
+                                .filter(|command| matches!(
+                                    command,
+                                    NativeOverlayCommand::ToggleDisplayMirror
+                                ))
+                                .count(),
+                            1
+                        );
+                        assert!(!overlay.more_popup_open);
+                        assert!(overlay.last_drawn_more_popup_rect.is_none());
+                        drop(output);
+
+                        // Outside press is the popup's other close operation, even at 200%.
+                        open_more_popup(&mut overlay);
+                        let popup = overlay.last_drawn_more_popup_rect.unwrap();
+                        let outside = egui::pos2(popup.left() / 2.0, popup.center().y);
+                        assert!(screen.contains(outside) && !popup.contains(outside));
+                        let outside = outside * ppp;
+                        pointer(&mut overlay, outside);
+                        frame(&mut overlay);
+                        button(&mut overlay, outside, true);
+                        let output = frame(&mut overlay);
+                        assert!(output.commands.is_empty());
+                        assert!(!overlay.more_popup_open);
+                        assert!(overlay.last_drawn_more_popup_rect.is_none());
+                        drop(output);
+                        button(&mut overlay, outside, false);
+                        frame(&mut overlay);
+                    }
+                }
+            }
+        }
+    }
+
     fn open_more_popup(overlay: &mut NativeEguiOverlayState) {
         let pos = super::super::overlay_draw::native_top_bar_more_button_rect(
             overlay.width as f32 / overlay.pixels_per_point,
         )
-        .center();
+        .center()
+            * overlay.pixels_per_point;
         pointer(overlay, pos);
         for _ in 0..4 {
             frame(overlay);
@@ -22220,7 +22678,7 @@ impl Drop for NativeRenderCore {
                 .text(
                     "content",
                     match self.surface_content {
-                        VideoSurfaceContent::LegacySource => "legacy_source",
+                        VideoSurfaceContent::LegacySource { .. } => "legacy_source",
                         VideoSurfaceContent::DisplayResolved => "display_resolved",
                         VideoSurfaceContent::PanoramaResolved => "panorama_resolved",
                     },
@@ -22269,10 +22727,9 @@ fn transform_geometry_for_surface(
     content: VideoSurfaceContent,
     sar_num: u32,
     sar_den: u32,
-    orientation: VideoOrientation,
 ) -> (u32, u32, VideoOrientation) {
     match content {
-        VideoSurfaceContent::LegacySource => (sar_num, sar_den, orientation),
+        VideoSurfaceContent::LegacySource { orientation } => (sar_num, sar_den, orientation),
         // The resample output already materializes SAR and orientation into the
         // physical display rectangle. Reapplying either in DComp would distort
         // or rotate the resolved pixels a second time.

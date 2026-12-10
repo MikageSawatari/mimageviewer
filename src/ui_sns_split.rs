@@ -541,6 +541,7 @@ fn paint_sns_split_preview_frame(
         full_rect,
         crate::rotation_db::Rotation::None,
         0.0,
+        None,
         source_uv_rect,
         egui::Color32::WHITE,
     );
@@ -1105,7 +1106,9 @@ impl App {
                     (ui.available_width() - value_width - ui.spacing().item_spacing.x).max(0.0);
                 let response = ui
                     .add(
-                        egui::Slider::new(&mut count, MIN_COUNT..=MAX_COUNT)
+                        crate::ui_helpers::PanelSlider::new(&mut count, MIN_COUNT..=MAX_COUNT)
+                            .id_salt("sns_split_count")
+                            .accessibility_label("枚数")
                             .step_by(1.0)
                             .show_value(false),
                     )
@@ -1532,6 +1535,7 @@ mod tests {
             let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
             let transform = DisplayedImageTransform::resolve(
                 crate::displayed_image_transform::DisplayedImageTransformInput {
+                    mirror_x: false,
                     pixel_fit: crate::displayed_image_transform::RectPixelFit::Texels,
                     page_idx: 0,
                     viewport_rect: viewport,
@@ -3092,5 +3096,50 @@ mod tests {
                 panic!("SNS 分割は編集対象の単ページだけを worker 合成へ渡す")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::{
+        begin_panel_slider_recording, take_panel_slider_records,
+    };
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn panel_slider_g_sns_count_retains_hidden_editor_and_stable_identity() {
+        let mut app = crate::app::setup_app_for_test();
+        app.sns_split = Some(SnsSplitLayout::centered_max(SnsTarget::X, 3, [832, 1216]));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(400.0, 1000.0))
+            .build_ui_state(
+                |ui, state: &mut (crate::app::AppTestEnvForTest, bool, Option<egui::Id>)| {
+                    begin_panel_slider_recording();
+                    if state.1 {
+                        ui.label("Conditional status");
+                    }
+                    state.0.draw_sns_split_controls(ui, [832, 1216], None);
+                    let records = take_panel_slider_records();
+                    let count = records.iter().find(|r| r.label == "枚数").unwrap();
+                    assert!(count.reset_to.is_none());
+                    if let Some(id) = state.2 {
+                        assert_eq!(id, count.id);
+                    }
+                    state.2 = Some(count.id);
+                },
+                (app, false, None),
+            );
+        harness.run_steps(3);
+        harness.state_mut().1 = true;
+        harness.run_steps(2);
+        assert!(
+            harness
+                .query_by_role_and_label(egui::accesskit::Role::SpinButton, "枚数")
+                .is_none()
+        );
+        // Released behavior has a rail and a separate count label, with no numeric editor.
+        harness.get_by_role_and_label(egui::accesskit::Role::Slider, "枚数");
     }
 }

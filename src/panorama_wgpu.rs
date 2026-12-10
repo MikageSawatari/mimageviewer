@@ -263,6 +263,8 @@ pub struct PanoramaShaderCallback {
 pub struct UploadedPanoTexture {
     pub source_key: String,
     pub cache_key: u64,
+    /// The logical key can stay unchanged when AI colorization replaces pixels.
+    pub(crate) source_pixels: Arc<egui::ColorImage>,
     pub target_format: wgpu::TextureFormat,
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
@@ -398,7 +400,7 @@ impl PanoStaticGpu {
     ///
     /// 呼び出し側 (`App`) は返り値を `Arc` で包んで `pano_uploaded` に格納する。
     /// **テクスチャ寿命**: `UploadedPanoTexture` が drop されると wgpu リソースも
-    /// drop される (CPU 側 RGBA は `fs_cache` 側で管理)。
+    /// drop される。アップロード元の画素も同一性の比較用に Arc で保持する。
     ///
     /// **コスト見積もり** (8K = 8192×4096 RGBA8 = 134 MB):
     /// - `create_texture`: ~1 ms
@@ -411,6 +413,7 @@ impl PanoStaticGpu {
         queue: &wgpu::Queue,
         source_key: String,
         cache_key: u64,
+        source_pixels: Arc<egui::ColorImage>,
         width: u32,
         height: u32,
         rgba: &[u8],
@@ -491,6 +494,7 @@ impl PanoStaticGpu {
         UploadedPanoTexture {
             source_key,
             cache_key,
+            source_pixels,
             target_format: self.target_format,
             texture,
             view,
@@ -1010,6 +1014,10 @@ mod gpu_tests {
             &gpu.queue,
             "stage4-panorama".to_owned(),
             41,
+            Arc::new(egui::ColorImage::new(
+                [8, 4],
+                vec![egui::Color32::from_rgb(20, 40, 80); 32],
+            )),
             8,
             4,
             &[20, 40, 80, 255].repeat(32),

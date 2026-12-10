@@ -342,6 +342,8 @@ fn d3_2_legacy_colorize_and_lut_computing_channel_survives_real_park() {
                 owner.final_effect_pending.insert(
                     key,
                     FinalEffectPending {
+                        ai_colorize_finish: None,
+                        ai_colorize_priority: None,
                         diagnostic: None,
                         pdf_metadata: None,
                         canonical_dims: None,
@@ -376,6 +378,7 @@ fn d3_2_legacy_colorize_and_lut_computing_channel_survives_real_park() {
         // receiver or cancellation would break this completion handoff.
         let pixels = Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::GOLD));
         tx.send(FinalCompositeResult::Ready {
+            ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
             pixels: pixels.clone(),
             elapsed_ms: 0.0,
             timing: FinalCompositeTiming::default(),

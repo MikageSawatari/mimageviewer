@@ -132,6 +132,47 @@
   スクロールの要否の検査にはならない。監査と残件は
   [docs/calculated-panel-height-audit.md](calculated-panel-height-audit.md)。
 
+### 本体のスライダー
+
+本体 crate の製品コード（補正パネル・環境設定・テキスト・消しゴム・動画上の UI など）の
+スライダーは `crate::ui_helpers::PanelSlider` で描く。名前は従来のままだが、本体全般の共通部品である。
+`egui::Slider` を部品の外へ直接追加しない。別 crate と vendor はこの規則の対象外。
+既存の ↩ ボタンは残し、同じ既定値を `.reset_to(...)` に渡す。つまみ・溝の
+ダブルクリックでも既定値へ戻り、数値欄のダブルクリックは数値の編集として扱う。
+個別の ↩ が無い欄には、ダブルクリックによるリセットを付けない。
+
+同部品は呼び出し位置とラベル（必要なら `.id_salt(...)`）から `make_persistent_id` で
+固定 id を作り、`UiBuilder::scope_id` で数値欄まで固定する。`push_id` だけでは親の
+自動カウンターが子 UI の unique id に混ざるため、前の説明行や ↩ の出入りで入力中の
+フォーカスを失う。繰り返し描く欄はラベルまたは明示の salt で区別し、値を id に含めない。
+数値の編集は既存の Slider に委ね、[§1.445](section445-stepped-slider-input.md) の
+即時反映・丸め途中の入力文字列の保持を引き継ぐ。確定待ちやフォーカスの取り直しで回避しない。
+
+`ime_focus::tests::panel_sliders_use_the_shared_numeric_editor_or_are_explicitly_exempt` が
+`src/` の全製品コードで raw Slider（可視性修飾付き・別名・複数行の import も含む）を禁止する。
+テスト専用の項目・モジュールを除外し、部品内部の例外には場所・件数・理由を付ける。
+実装と除外の回帰は `src/ui_helpers/panel_slider/source_audit.rs` にある。
+バケツは従来入口と補正パネル入口のどちらも共通部品へ合流する。
+`panel_slider_all_adjustment_tabs_accept_each_character_with_preceding_ui_changes` と
+`panel_slider_all_local_effects_accept_each_character_with_preceding_ui_changes` は、実際の描画で
+部品が登録した全数値欄へ範囲に合う 3 桁以上を 1 字ずつ入力し、前の行の出入りを挟んでも
+値とフォーカスを保つことを検査する。生成位置とリセットマクロの呼び出し位置も照合するため、新しい欄や分岐には描画ケースを足す。
+呼び出し側で兄弟値に合わせる欄は、入力途中もその制約を満たす文字列を選ぶ（例: `0.25` の
+先頭の `0` が下限を割る欄では `.250`）。外部変更による編集文字列の更新を、丸めの不具合と混同しない。
+`panel_slider_numeric_sample_avoids_released_cross_field_normalization` が旧 Slider と共通部品を比較し、
+`panel_slider_source_coverage_rejects_unrendered_reset_macro_invocations` と
+`panel_slider_source_audit_rejects_aliases_multiline_constructors_and_types` が検査自体の迂回を検査する。
+`panel_slider_knob_and_rail_double_click_reset_and_report_change`、
+`panel_slider_number_double_click_edits_without_reset` がリセットと数値編集の境界を検査する。
+
+補正パネル以外の実描画の入力回帰は
+`assert_numeric_entry_survives_conditional_rows` を使える。画面固有の条件付きの行も文字ごとに
+出し入れし、生成位置の固定・数値欄のフォーカス・最終値を検査する。環境設定では下書きの変更が
+live の設定へ漏れないことも検査する。同じ呼び出し位置と同じラベルを層や項目のループで
+繰り返すときは、`id_salt` に層の id または index を明示する。
+`from_get_set`・`integer`・`show_value`・`clamping` も egui へ転送し、コールバックによる
+受付の判定、数値欄の非表示、既存値を編集時だけ制限する挙動を変えない。
+
 ### IME 対応 (日本語入力) ⚠️ 重要
 設計・先行実機記録・移植検証は [IME 処理済みキーの計画](ime-process-keys-plan.md) を参照。
 TextEdit を含むダイアログで Enter / Escape を拾うときは **必ず専用ヘルパーを使う**こと。

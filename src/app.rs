@@ -6,6 +6,11 @@ mod converted_source_tests;
 #[cfg(test)]
 mod converted_source_transition_tests;
 mod cover_rotation;
+mod display_mirror;
+#[cfg(windows)]
+pub(crate) use display_mirror::DeferredMediaOpen;
+pub(crate) use display_mirror::FsGridOpenIntent;
+mod video_rotation;
 pub(crate) use converted_archive_sources::ConvertedArchiveSources;
 mod cover_rotation_cache;
 #[cfg(test)]
@@ -70,9 +75,10 @@ thread_local! {
 #[cfg(test)]
 use crate::final_composite::FinalCompositeTiming;
 use crate::final_composite::{
-    FinalCompositePlan, FinalCompositeResult, active_favorite_default_id_for_path,
-    build_final_composite_plan_after_ai, build_final_composite_plan_without_ai,
-    execute_final_composite, final_composite_colorize_applies, resolve_effective_params,
+    ColorizeApplicability, FinalCompositePlan, FinalCompositeResult,
+    active_favorite_default_id_for_path, build_final_composite_plan_after_ai,
+    build_final_composite_plan_without_ai, execute_final_composite,
+    final_composite_colorize_applicability, resolve_effective_params,
 };
 use crate::keymap::{
     CommandScope, EXTERNAL_TOOL_ACTIONS, KeyAction, LOCATION_NAVIGATION_ACTIONS,
@@ -885,6 +891,8 @@ pub(crate) use viewer_context_registry::ViewerContextId;
 use viewer_context_registry::{BuildOutcome, ContextRef, RetireError, ViewerContextRegistry};
 pub(crate) mod comic_fonts;
 pub(crate) mod final_prepare;
+pub(crate) mod sana_colorize;
+use sana_colorize::{EntryAiColorize, FinishTag, SanaColorizeApp, same_ai_colorize_result};
 mod final_prepare_budget;
 mod final_prepare_cpu;
 mod mask_detect;
@@ -961,9 +969,9 @@ use metadata_ops::{
 };
 pub(crate) use metadata_ops::{FacetField, format_details_timestamp};
 pub(crate) use prefetch_policy::{
-    AllowReason, FinalEffectPrefetchAdmission, FsPrefetchIndicator, FsPrefetchPageState,
-    FsPrefetchSideDisplay, PREFETCH_BACKSTOP, PREFETCH_IDLE_THRESHOLD, PrefetchDecision,
-    build_fs_prefetch_indicator, decide_prefetch_allowed, fs_prefetch_page_state,
+    AiPrefetchPlan, AllowReason, FinalEffectPrefetchAdmission, FsPrefetchIndicator,
+    FsPrefetchPageState, FsPrefetchSideDisplay, PREFETCH_BACKSTOP, PREFETCH_IDLE_THRESHOLD,
+    PrefetchDecision, build_fs_prefetch_indicator, decide_prefetch_allowed, fs_prefetch_page_state,
     interleaved_prefetch_positions, interleaved_prefetch_targets, should_prefetch_final_effect,
 };
 #[cfg(test)]
@@ -2499,6 +2507,7 @@ pub(crate) struct DetachedImageWindowSnapshot {
     pub(crate) location_display: String,
     pub(crate) location_full_path: String,
     pub(crate) image_dims: Option<(u32, u32)>,
+    pub(crate) mirror_x: bool,
     pub(crate) rotation: crate::rotation_db::Rotation,
     pub(crate) zoom_pan: Option<(f32, egui::Vec2)>,
     pub(crate) automatic_initial_view: Option<crate::ui_fullscreen::FsAutomaticInitialView>,
@@ -2525,6 +2534,7 @@ pub(crate) struct DetachedImageWindowFrozenPage {
     pub(crate) uv_rect: egui::Rect,
     pub(crate) clip_rect_norm: egui::Rect,
     pub(crate) white_companion: Option<DetachedFrozenWhiteCompanion>,
+    pub(crate) mirror_x: bool,
     pub(crate) rotation: crate::rotation_db::Rotation,
     pub(crate) free_rotation: f32,
     #[cfg(feature = "test-script")]
@@ -2551,6 +2561,7 @@ pub(crate) struct DeferredDetachedImageWindowView {
     pub(crate) location_display: String,
     pub(crate) location_full_path: String,
     pub(crate) image_dims: Option<(u32, u32)>,
+    pub(crate) mirror_x: bool,
     pub(crate) rotation: crate::rotation_db::Rotation,
     pub(crate) free_rotation: f32,
     pub(crate) image_rect_norm: egui::Rect,
@@ -2582,6 +2593,7 @@ impl DeferredDetachedImageWindowView {
             location_display: window.location_display.clone(),
             location_full_path: window.location_full_path.clone(),
             image_dims: window.image_dims,
+            mirror_x: window.mirror_x,
             rotation: window.rotation,
             free_rotation: window.free_rotation,
             image_rect_norm: window.image_rect_norm,
@@ -2904,6 +2916,7 @@ impl Clone for DetachedImageWindowSnapshot {
             location_display: self.location_display.clone(),
             location_full_path: self.location_full_path.clone(),
             image_dims: self.image_dims,
+            mirror_x: self.mirror_x,
             rotation: self.rotation,
             zoom_pan: self.zoom_pan,
             automatic_initial_view: self.automatic_initial_view,
@@ -3064,7 +3077,7 @@ impl App {
                     // Shift+Enter は上の専用分岐で外部プレイヤーへ。
                     // Phase 7.J: Enter からの open はグリッド意図扱い。
                     self.bump_input_seq_for_item("grid_enter", idx);
-                    self.fs_open_intent_from_grid = true;
+                    self.fs_open_intent_from_grid = true.into();
                     // P10-1 follow-up: Enter で open した直後、同フレームの
                     // input queue に残った Enter event を `handle_fullscreen_root_key_input`
                     // が拾って即 close する事故を防ぐ。詳細は
@@ -8502,6 +8515,11 @@ fn hash_adjust_color_ai_params(
         params.auto_mode.map(|mode| format!("{mode:?}")).hash(h);
         params.upscale_model.hash(h);
         params.denoise_model.hash(h);
+        // The Sana-input bit is fed only for AI colorize, so LUT/no-colorize keys keep
+        // the established stream (`mangajanai_hash_compatibility_and_availability_invalidation`).
+        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+            true.hash(h);
+        }
         ai_feature_mode.hash(h);
         size_limits.hash(h);
         // Overlay-independent settings do not consume the addon snapshot.
@@ -11346,6 +11364,7 @@ pub(crate) struct RetainedFinalAiKey {
 #[derive(Clone)]
 pub(crate) struct FinalAiEntry {
     pub(crate) diagnostic_metadata: Option<JobMetadata>,
+    pub(crate) sana_input: sana_colorize::SanaInputHandle,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) source_size: [usize; 2],
     pub(crate) pixels: Arc<egui::ColorImage>,
@@ -11354,6 +11373,7 @@ pub(crate) struct FinalAiEntry {
 }
 
 pub(crate) struct RetainedFinalAiEntry {
+    pub(crate) sana_input: sana_colorize::SanaInputHandle,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) pixels: Arc<egui::ColorImage>,
     pub(crate) used_upscale: bool,
@@ -11376,6 +11396,7 @@ pub(crate) enum RetainedPdfPageCacheKind {
         render_long_edge: u32,
     },
     FinalAi {
+        sana_input: sana_colorize::SanaInputHandle,
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
         info: crate::ai::upscale_selection::AiResultInfo,
@@ -11638,6 +11659,7 @@ impl Drop for FinalAiPending {
 
 pub(crate) enum FinalAiResult {
     Ready {
+        sana_input: sana_colorize::SanaInputHandle,
         diagnostic: Option<JobLease>,
         job_id: u64,
         key: FinalAiKey,
@@ -11686,6 +11708,7 @@ pub(crate) enum AiJobPriority {
 /// 「UI THREAD HANG (推論ロック飢餓)」の止血になる (旧 per-job spawn 設計では
 /// UI スレッドが `is_loaded` / `load_model` を呼んでロックを待っていた)。
 pub(crate) struct AiJob {
+    pub(crate) sana_source: Option<Arc<egui::ColorImage>>,
     pub(crate) diagnostic: Option<JobLease>,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) job_id: u64,
@@ -11738,6 +11761,7 @@ pub(crate) struct LocalAiRemoteBarrierSnapshot {
     local_adjust_segmentation_pending: bool,
     mask_detect_pending: bool,
     book_op_pending: bool,
+    sana_colorize_pending: usize,
     local_ai_activity: usize,
     trt_worker_starting: bool,
     video_upscale: Option<VideoUpscaleRemoteBarrierSnapshot>,
@@ -11752,6 +11776,7 @@ impl LocalAiRemoteBarrierSnapshot {
             && !self.mask_detect_pending
             && !self.local_adjust_segmentation_pending
             && !self.book_op_pending
+            && self.sana_colorize_pending == 0
             && self.local_ai_activity == 0
             && !self.trt_worker_starting
             && self
@@ -11795,6 +11820,12 @@ impl LocalAiRemoteBarrierSnapshot {
         }
         if self.local_ai_activity != 0 {
             blockers.push(format!("local_ai_activity={}", self.local_ai_activity));
+        }
+        if self.sana_colorize_pending != 0 {
+            blockers.push(format!(
+                "sana_colorize_pending={}",
+                self.sana_colorize_pending
+            ));
         }
         if self.trt_worker_starting {
             blockers.push("trt_worker_starting".to_owned());
@@ -12163,6 +12194,7 @@ fn finish_passthrough_rendition_perf_span(
 
 #[derive(Clone)]
 pub(crate) struct PassthroughRenditionEntry {
+    ai_colorize_result: Option<Arc<crate::ai::sana_colorize::AiColorizeResult>>,
     pub(crate) display_basis: crate::material_display_basis::MaterialDisplayBasis,
     /// Catalog-thumbnail pixels used to build this rendition. Pointer identity
     /// closes the independent thumbnail quality-upgrade lifetime without a
@@ -12174,7 +12206,7 @@ pub(crate) struct PassthroughRenditionEntry {
     /// MonochromeOnly applicability resolved from the rendition's adjusted
     /// pixels. The landing-page final worker reuses this exact decision so a
     /// thumbnail/full-resolution classifier disagreement cannot change color.
-    colorize_applied: bool,
+    colorize_applicability: ColorizeApplicability,
     pub(crate) texture: egui::TextureHandle,
 }
 
@@ -12191,21 +12223,26 @@ impl PassthroughRenditionCache {
         &self,
         key: FinalCompositeKey,
         source_pixels: &Arc<egui::ColorImage>,
+        ai_colorize_result: &Option<Arc<crate::ai::sana_colorize::AiColorizeResult>>,
     ) -> Option<PassthroughRenditionEntry> {
         self.entries
             .get(&key)
-            .filter(|entry| Arc::ptr_eq(&entry.source_pixels, source_pixels))
+            .filter(|entry| {
+                Arc::ptr_eq(&entry.source_pixels, source_pixels)
+                    && same_ai_colorize_result(&entry.ai_colorize_result, ai_colorize_result)
+            })
             .cloned()
     }
     fn get(
         &mut self,
         key: FinalCompositeKey,
         source_pixels: &Arc<egui::ColorImage>,
+        ai_colorize_result: &Option<Arc<crate::ai::sana_colorize::AiColorizeResult>>,
     ) -> Option<PassthroughRenditionEntry> {
-        let source_matches = self
-            .entries
-            .get(&key)
-            .is_some_and(|entry| Arc::ptr_eq(&entry.source_pixels, source_pixels));
+        let source_matches = self.entries.get(&key).is_some_and(|entry| {
+            Arc::ptr_eq(&entry.source_pixels, source_pixels)
+                && same_ai_colorize_result(&entry.ai_colorize_result, ai_colorize_result)
+        });
         if !source_matches {
             self.remove(&key);
             return None;
@@ -12249,13 +12286,16 @@ impl PassthroughRenditionCache {
             .any(|entry| entry.texture.id() == texture_id)
     }
 
-    fn colorize_applied_for_final(&self, key: FinalCompositeKey) -> Option<bool> {
+    fn colorize_applicability_for_final(
+        &self,
+        key: FinalCompositeKey,
+    ) -> Option<ColorizeApplicability> {
         self.lru
             .iter()
             .rev()
             .find(|candidate| final_effect_identity_matches(**candidate, key))
             .and_then(|candidate| self.entries.get(candidate))
-            .map(|entry| entry.colorize_applied)
+            .map(|entry| entry.colorize_applicability)
     }
 
     fn clear(&mut self) {
@@ -12425,11 +12465,9 @@ impl FinalCompositeDropTracker {
 #[derive(Default)]
 pub(crate) struct FinalCompositeCache {
     entries: std::collections::HashMap<FinalCompositeKey, FinalCompositeEntry>,
-    /// Actual worker classification for resident MonochromeOnly composites.
-    /// This lets a later pass-through rendition use the already-visible final
-    /// decision instead of independently classifying a rounded thumbnail.
-    colorize_applied: std::collections::HashMap<FinalCompositeKey, bool>,
     dropped: FinalCompositeDropTracker,
+    // Travels with this context's existing cache owner, never the shared service.
+    ai_colorize_display_unit: std::cell::RefCell<sana_colorize::AiColorizeDisplayUnitPriority>,
 }
 
 impl FinalCompositeCache {
@@ -12449,8 +12487,6 @@ impl FinalCompositeCache {
             }
             retain
         });
-        self.colorize_applied
-            .retain(|key, _| self.entries.contains_key(key));
         if dropped.is_empty() {
             return;
         }
@@ -12466,7 +12502,6 @@ impl FinalCompositeCache {
         reason: &'static str,
     ) -> Option<FinalCompositeEntry> {
         let removed = self.entries.remove(key);
-        self.colorize_applied.remove(key);
         if removed.as_ref().is_some_and(|entry| entry.complete) {
             self.dropped
                 .record_drop(*key, true, std::time::Instant::now(), reason);
@@ -12487,30 +12522,30 @@ impl FinalCompositeCache {
             }
         }
         self.entries.clear();
-        self.colorize_applied.clear();
+        // Clearing the final pipeline ends its completed display-unit identity.
+        // Park only moves this cache and does not enter this lifetime boundary.
+        *self.ai_colorize_display_unit.get_mut() = Default::default();
     }
 
     fn observe_spawn(&mut self, key: FinalCompositeKey) -> Option<FinalEffectRecomputeObservation> {
         self.dropped.observe_spawn(key, std::time::Instant::now())
     }
 
-    fn record_colorize_applied(&mut self, key: FinalCompositeKey, applied: bool) {
-        self.colorize_applied.insert(key, applied);
-    }
-
-    fn colorize_applied_for_rendition(&self, key: FinalCompositeKey) -> Option<bool> {
+    fn colorize_applicability_for_rendition(
+        &self,
+        key: FinalCompositeKey,
+    ) -> Option<ColorizeApplicability> {
         self.entries
             .get(&key)
-            .and_then(|_| self.colorize_applied.get(&key).copied())
+            .and_then(|entry| entry.colorize_applicability)
             .or_else(|| {
                 self.entries
                     .iter()
                     .filter(|(candidate, _)| final_effect_identity_matches(**candidate, key))
-                    .filter_map(|(candidate, _)| {
-                        self.colorize_applied
-                            .get(candidate)
-                            .copied()
-                            .map(|applied| (candidate.edit_key.source_gen, applied))
+                    .filter_map(|(candidate, entry)| {
+                        entry
+                            .colorize_applicability
+                            .map(|decision| (candidate.edit_key.source_gen, decision))
                     })
                     .max_by_key(|(source_gen, _)| *source_gen)
                     .map(|(_, applied)| applied)
@@ -12576,6 +12611,11 @@ pub(crate) enum DisplayedFinalAiState {
 }
 
 pub(crate) struct FinalCompositeEntry {
+    pub(crate) colorize_applicability: Option<ColorizeApplicability>,
+    pub(crate) colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
+    pub(crate) ai_colorize: EntryAiColorize,
+    pub(crate) has_transparency: bool,
+    pub(crate) ai_colorize_fade: Option<Box<sana_colorize::AiColorizeFade>>,
     pub(crate) display_basis: crate::material_display_basis::MaterialDisplayBasis,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) source_size: [usize; 2],
@@ -12651,11 +12691,16 @@ impl FinalCompositeEntry {
             normal_raster_material_basis(texture.size(), source_size, canonical_dims, true);
         Self {
             canonical_dims,
+            colorize_applicability: None,
+            colorize_stats: None,
             source_size,
+            has_transparency: pixels.pixels.iter().any(|pixel| pixel.a() != 255),
+            ai_colorize_fade: None,
             pixels,
             texture,
             texture_options,
             complete,
+            ai_colorize: Default::default(),
             ai_applied: None,
             display_basis,
         }
@@ -12759,6 +12804,7 @@ fn should_return_cached_final_composite(
 /// 保持する表示専用状態。idx と texture だけを別々に持つと一覧差し替え後の同じ idx に
 /// 誤適用できるため、所有する items 世代と一体で管理する。
 pub(crate) struct ContinuousPageTransition {
+    pub(crate) ai_applied: bool,
     pub(crate) texture: crate::gpu_lanczos::FullscreenPaintResource,
     pub(crate) items_generation: u64,
 }
@@ -12992,6 +13038,7 @@ pub(crate) struct CapturedPagedDisplayUnit {
 
 #[derive(Clone)]
 pub(crate) struct FsDisplayUnitHoldoverPage {
+    pub(crate) ai_applied: bool,
     /// Capture-time crop; the occurrence index may be reused by a new folder.
     pub(crate) crop: Option<crate::export_crop::CropSettings>,
     /// Capture-time occurrence retained for tracing and `fullscreen_page_layout` identity only.
@@ -13598,6 +13645,8 @@ pub(crate) struct ColorizeMonoSummary {
 }
 
 pub(crate) struct FinalEffectPending {
+    ai_colorize_finish: Option<FinishTag>,
+    ai_colorize_priority: Option<crate::ai::sana_colorize::service::SubscriptionPriority>,
     diagnostic: Option<JobLease>,
     pub(crate) pdf_metadata: Option<PdfPageMetadataSnapshot>,
     canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
@@ -13616,20 +13665,21 @@ pub(crate) struct FinalEffectPending {
 
 /// Build the low-resolution page-turn rendition synchronously on the UI thread.
 /// The order is the page-turn contract in display-pipeline §2.5.6:
-/// color adjustment -> colorize -> Creative LUT. Content edits, AI, sharpen and
-/// post filters stay outside this bounded thumbnail-sized path.
+/// color adjustment -> colorize -> Creative LUT. A resolved Sana result can be
+/// composed here, but edits, inference, sharpen and post filters stay outside.
 struct PassthroughRenditionPixels {
     /// None means every low-resolution effect was an identity and the catalog
     /// texture can be reused without an extra upload.
     pixels: Option<egui::ColorImage>,
-    colorize_applied: bool,
+    colorize_applicability: ColorizeApplicability,
 }
 
 fn build_passthrough_rendition_pixels(
     source: &egui::ColorImage,
     params: &crate::adjustment::AdjustParams,
     creative_lut: Option<(crate::creative_lut::SharedCreativeLut, f32)>,
-    colorize_applicable_override: Option<bool>,
+    colorize_applicable_override: Option<ColorizeApplicability>,
+    ai_colorize_result: Option<&crate::ai::sana_colorize::AiColorizeResult>,
 ) -> PassthroughRenditionPixels {
     let mut pixels = if params.is_color_identity() {
         None
@@ -13638,12 +13688,22 @@ fn build_passthrough_rendition_pixels(
     };
     let colorize_source = pixels.as_ref().unwrap_or(source);
     // 適用可否の規則は最終合成と同じ 1 か所に置く (final_composite)。
-    let colorize_applied = final_composite_colorize_applies(
+    let colorize_applicability = final_composite_colorize_applicability(
         &params.colorize,
         colorize_applicable_override,
         colorize_source,
     );
-    if colorize_applied {
+    if colorize_applicability.applies
+        && params.colorize.method == crate::colorize::ColorizeMethod::Ai
+    {
+        if let Some(result) = ai_colorize_result {
+            pixels = Some(crate::ai::sana_colorize::compose::compose(
+                colorize_source,
+                result,
+                params.colorize.ai_mix,
+            ));
+        }
+    } else if colorize_applicability.applies {
         let cancel = AtomicBool::new(false);
         pixels = crate::colorize::apply_applicable_with_cancel(
             colorize_source,
@@ -13659,7 +13719,7 @@ fn build_passthrough_rendition_pixels(
     }
     PassthroughRenditionPixels {
         pixels,
-        colorize_applied,
+        colorize_applicability,
     }
 }
 
@@ -14426,11 +14486,20 @@ pub(crate) fn subfolder_expansion_synthetic_path() -> PathBuf {
     crate::data_dir::get().join("__subfolder_expansion__")
 }
 
-fn main_window_title(location_label: Option<&str>, indexing_active: bool) -> String {
+fn main_window_title(
+    location_label: Option<&str>,
+    indexing_active: bool,
+    display_mirror: bool,
+) -> String {
     let base = location_label.map_or_else(
         || "mimageviewer".to_string(),
         |label| format!("{label} - mimageviewer"),
     );
+    let base = if display_mirror {
+        format!("{base} (左右反転)")
+    } else {
+        base
+    };
     if indexing_active {
         format!("{base}  (インデックス更新中)")
     } else {
@@ -17266,6 +17335,8 @@ impl Drop for CurrentViewPinRefresh {
 }
 
 pub struct App {
+    /// Shared viewing preference; never persisted or exchanged with viewer bundles.
+    pub(crate) display_mirror: crate::display_mirror::DisplayMirror,
     /// Display proofing is global runtime state, never part of a viewer bundle.
     pub(crate) cvd_sim: crate::cvd_sim::CvdSimState,
     pub(crate) remote_session_ui: Box<crate::remote_ipc::ui::RemoteSessionUiState>,
@@ -18776,11 +18847,12 @@ pub struct App {
     pub(crate) video_tile_cache:
         Option<std::sync::Arc<crate::video::tile_thumb_cache::TileThumbCache>>,
     /// 次の `open_fullscreen` を「グリッド (サムネ一覧) から明示的に開いた」
-    /// ケースとして扱うフラグ (Phase 7.J)。一覧から開いた動画は再生開始し、
+    /// ケースとして扱うone-shot情報 (Phase 7.J)。一覧起点と、新規閲覧への入場を区別する。
+    /// 入場の通知はplayer/outputを採用した時点で一度配送する。一覧から開いた動画は再生開始し、
     /// 動画送りで開いた動画は一時停止するかどうかの判定に使う。
     /// `open_fullscreen` 経由で動画を実際に open するときに
     /// `mem::take` で取り出して reset される (= 1 度だけ有効)。
-    pub(crate) fs_open_intent_from_grid: bool,
+    pub(crate) fs_open_intent_from_grid: FsGridOpenIntent,
     /// グリッドの <kbd>Enter</kbd> 押下で `open_fullscreen` した直後、同フレーム内に残っている
     /// Enter event を `handle_fullscreen_root_key_input` 経路が拾って即 close する事故を防ぐ
     /// ためのガード。
@@ -20143,6 +20215,9 @@ pub struct App {
     pub(crate) show_transcript_progress: bool,
     pub(crate) vlm_setup: Box<crate::ui_dialogs::vlm_addon::VlmSetup>,
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
+    pub(crate) sana_colorize_addon: crate::sana_colorize_addon::SanaColorizeAddon,
+    pub(crate) sana_colorize_setup: Box<crate::ui_dialogs::sana_colorize_addon::SanaSetup>,
+    sana_colorize: SanaColorizeApp,
     pub(crate) mangajanai_setup: Box<crate::ui_dialogs::mangajanai_addon::MangaSetup>,
     pub(crate) mangajanai_addon: Box<crate::mangajanai_addon::MangaJaNaiAddon>,
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
@@ -20972,10 +21047,10 @@ pub struct App {
     /// 起動直後に UI を塞がず走らせる VST3 チェーンロード。
     #[cfg(windows)]
     pub(crate) vst3_startup_load: Option<Vst3StartupLoadPending>,
-    /// VST3 起動ロードが終わるまで media start を保留している mounted context の idx。
+    /// VST3 起動ロードが終わるまで、対象と受理済みの入場情報を所有する要求。
     /// `ViewerContextBundle` に同名 field があり、items / fullscreen_idx と一緒に swap される。
     #[cfg(windows)]
-    pub(crate) vst3_deferred_media_open: Option<usize>,
+    pub(crate) vst3_deferred_media_open: Option<DeferredMediaOpen>,
     /// 直前フレームでフルスクリーンモードだったか (= TOPMOST 切替検出用)。
     /// 状態が遷移したら `dsp_bridge.set_all_guis_topmost` を呼んでプラグイン GUI の
     /// z-order を調整する (= 動画再生中だけ手前)。
@@ -21016,6 +21091,10 @@ pub struct App {
 impl Drop for App {
     fn drop(&mut self) {
         self.ref_board_service.retire();
+        // Export workers may retain an Arc; application shutdown still closes admission now.
+        if let Some(service) = self.sana_colorize.service() {
+            service.shutdown();
+        }
         if let Some(pending) = self.tag_view_pending.take() {
             pending.cancel();
         }
@@ -21985,6 +22064,7 @@ impl App {
             grid_click_pairing: GridClickPairingState::default(),
             grid_click_selection_anchor: None,
             settings: Box::new(settings),
+            display_mirror: Default::default(),
             cvd_sim: Default::default(),
             collection_ui: Box::new(crate::ui_dialogs::collections::CollectionUiState::default()),
             creative_lut_library,
@@ -22547,7 +22627,7 @@ impl App {
             #[cfg(windows)]
             native_video_deferred_nav_delta: None,
             video_tile_cache,
-            fs_open_intent_from_grid: false,
+            fs_open_intent_from_grid: Default::default(),
             fs_suppress_enter_close_until_release: false,
             fs_video_open_autoplay_override: None,
             fs_video_open_ignore_resume_once: false,
@@ -23041,6 +23121,9 @@ impl App {
             show_transcript_progress: false,
             vlm_setup: Box::new(Default::default()),
             depth_setup: Default::default(),
+            sana_colorize_addon: Default::default(),
+            sana_colorize_setup: Default::default(),
+            sana_colorize: Default::default(),
             mangajanai_setup: Default::default(),
             mangajanai_addon: Default::default(),
             depth_export_operation: None,
@@ -25495,6 +25578,7 @@ impl App {
             self.editing_addon_install_state.is_some() => "editing_addon_install",
             self.vlm_setup.modal_open() => "vlm_model_setup",
             self.depth_setup.modal_open() => "depth_model_setup",
+            self.sana_colorize_setup.modal_open() => "ai_colorize_model_setup",
             self.mangajanai_setup.modal_open() => "mangajanai_model_setup",
             self.text_subdialog_open() => "text_subdialog",
         ];
@@ -35989,24 +36073,37 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn take_mounted_deferred_vst3_media_open(&mut self) -> Option<usize> {
-        let idx = self.vst3_deferred_media_open.take()?;
+    fn retire_mounted_deferred_media_open(&mut self, reason: &'static str) {
+        self.vst3_deferred_media_open = None;
+        if self
+            .native_video_open_pending
+            .as_ref()
+            .is_some_and(|pending| pending.owner_context_id == self.projected_viewer_context_id())
+        {
+            self.clear_native_video_open_pending(reason);
+        }
+    }
+
+    #[cfg(windows)]
+    fn take_mounted_deferred_vst3_media_open(&mut self) -> Option<DeferredMediaOpen> {
+        let request = self.vst3_deferred_media_open.take()?;
+        let idx = request.idx;
         (self.fullscreen_idx == Some(idx)
             && matches!(
                 self.items.get(idx),
                 Some(GridItem::Video(_) | GridItem::Audio(_))
             )
             && !self.fs_cache.contains_key(&idx))
-        .then_some(idx)
+        .then_some(request)
     }
 
     #[cfg(windows)]
     fn consume_deferred_vst3_media_open_in_all_contexts(
         &mut self,
-        mut consume: impl FnMut(&mut Self, usize),
+        mut consume: impl FnMut(&mut Self, usize, FsGridOpenIntent),
     ) {
-        if let Some(idx) = self.take_mounted_deferred_vst3_media_open() {
-            consume(self, idx);
+        if let Some(request) = self.take_mounted_deferred_vst3_media_open() {
+            consume(self, request.idx, request.open_intent);
         }
 
         let active_has_pending = self.active_viewer_context_id().is_some_and(|id| {
@@ -36015,8 +36112,8 @@ impl App {
         });
         if active_has_pending {
             self.with_active_viewer_context(|app| {
-                if let Some(idx) = app.take_mounted_deferred_vst3_media_open() {
-                    consume(app, idx);
+                if let Some(request) = app.take_mounted_deferred_vst3_media_open() {
+                    consume(app, request.idx, request.open_intent);
                 }
             });
         }
@@ -36027,7 +36124,7 @@ impl App {
     #[cfg(windows)]
     fn consume_deferred_vst3_media_open_in_parked_contexts(
         &mut self,
-        consume: &mut impl FnMut(&mut Self, usize),
+        consume: &mut impl FnMut(&mut Self, usize, FsGridOpenIntent),
     ) {
         let ids: Vec<u64> = self
             .detached_image_windows
@@ -36055,8 +36152,8 @@ impl App {
                 let saved_input_window_id = app.native_video_parked_live_input_window_id;
                 app.native_video_parked_live_input_window_id = Some(id);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if let Some(idx) = app.take_mounted_deferred_vst3_media_open() {
-                        consume(app, idx);
+                    if let Some(request) = app.take_mounted_deferred_vst3_media_open() {
+                        consume(app, request.idx, request.open_intent);
                     }
                 }));
                 app.native_video_parked_live_input_window_id = saved_input_window_id;
@@ -36073,7 +36170,7 @@ impl App {
         // mounted main だけでなく promote 済み active / ParkedLive bundle も同じ ownership
         // seam で mount し、各 context 自身の pending を消費する。
         // (review-v2.3.0 追補 BA-7: vst3 deferred)
-        self.consume_deferred_vst3_media_open_in_all_contexts(|app, idx| {
+        self.consume_deferred_vst3_media_open_in_all_contexts(|app, idx, open_intent| {
             crate::logger::log(format!(
                 "[VST3 startup] deferred media open resumes idx={idx}"
             ));
@@ -36081,9 +36178,10 @@ impl App {
                 app.load_parked_live_media_target(
                     idx,
                     crate::video::PlaybackStartOrigin::NewSource,
+                    open_intent,
                 );
             } else {
-                app.start_fs_load(idx);
+                app.start_fs_load_for_media_request(idx, open_intent);
             }
             ctx.request_repaint();
         });
@@ -36624,7 +36722,7 @@ impl App {
                     idx
                 });
             self.move_grid_cursor(Some(idx), crate::app::GridCursorIntent::Automatic);
-            self.fs_open_intent_from_grid = true;
+            self.fs_open_intent_from_grid = true.into();
             self.open_fullscreen(idx, crate::app::HistoryTrigger::UserChosen);
             if let Some(state) = self.play_test.as_mut() {
                 state.launched_idx = Some(idx);
@@ -46200,7 +46298,7 @@ impl App {
                 return DeferredFsOpenOutcome::WaitingComposition;
             }
             if deferred.from_explicit_open {
-                self.fs_open_intent_from_grid = true;
+                self.fs_open_intent_from_grid = true.into();
             }
             self.move_grid_cursor(Some(new_idx), crate::app::GridCursorIntent::Automatic);
             self.grid_scroll.set_reveal_requested(true);
@@ -47090,6 +47188,7 @@ impl App {
             || self.depth_export_dialog_open()
             || self.depth_independent_addon_modal_owner().is_some()
             || self.mangajanai_independent_modal_owner().is_some()
+            || self.sana_colorize_independent_modal_owner().is_some()
             || self.book_append_undo_in_progress()
             || self.image_folder_zip_operation.is_some()
             || self.composition_editor_modal_active()
@@ -49491,7 +49590,7 @@ impl App {
             if let Some(new_idx) = new_idx {
                 #[cfg(windows)]
                 {
-                    self.fs_open_intent_from_grid = true;
+                    self.fs_open_intent_from_grid = true.into();
                 }
                 self.move_grid_cursor(Some(new_idx), crate::app::GridCursorIntent::Automatic);
                 self.grid_scroll.set_reveal_requested(true);
@@ -53295,7 +53394,9 @@ impl App {
         // 要求するため、shift しないと保留 open が黙って失われる)。対象削除なら None。
         #[cfg(windows)]
         {
-            self.vst3_deferred_media_open = self.vst3_deferred_media_open.and_then(shift);
+            self.vst3_deferred_media_open = self
+                .vst3_deferred_media_open
+                .and_then(|request| request.remap(shift));
             // source/fast/tile の owner=None は mounted と promoted active の二義。active bundle が
             // 存在する間は 3 pending の idx 空間も bundle 側なので main items の削除では shift
             // しない。regular open は投影中の ViewerContextId との一致で判定できる。
@@ -53496,7 +53597,9 @@ impl App {
                     if !matches_key(&crate::adjustment_db::normalize_path(item_path)) {
                         return false;
                     }
-                    let vst_waiting = self.vst3_deferred_media_open == Some(idx);
+                    let vst_waiting = self
+                        .vst3_deferred_media_open
+                        .is_some_and(|request| request.idx == idx);
                     let native_waiting =
                         self.native_video_open_pending
                             .as_ref()
@@ -66616,7 +66719,7 @@ impl App {
                             return false;
                         }
                         app.pending_auto_fs_open = true;
-                        app.fs_open_intent_from_grid = true;
+                        app.fs_open_intent_from_grid = true.into();
                         app.with_detached_viewer_main_history_suppressed(|app| {
                             app.load_folder_with_scan(ready.path, Some(scan));
                         });
@@ -66835,7 +66938,7 @@ impl App {
                 // 保ったまま物理一覧上の対象 index を開く。
                 // Binding initialization (or a later explicit F12) already owns this
                 // session. The delayed scan must not decide its presentation again.
-                self.fs_open_intent_from_grid = true;
+                self.fs_open_intent_from_grid = true.into();
                 self.open_fullscreen(image_idx, crate::app::HistoryTrigger::UserChosen);
                 self.move_grid_cursor(Some(image_idx), crate::app::GridCursorIntent::Automatic);
                 self.grid_scroll.set_reveal_requested(true);
@@ -70927,7 +71030,7 @@ impl App {
         self.detached_viewer_folder_nav_reuse_window_once = false;
         self.detached_viewer_focus_requested = false;
         self.detached_viewer_no_activate_once = false;
-        self.fs_open_intent_from_grid = false;
+        self.fs_open_intent_from_grid = false.into();
         self.fs_viewport_shown = false;
         self.fs_viewport_presentation = None;
         self.fs_viewport_recreate_after_hide = false;
@@ -73020,7 +73123,7 @@ impl App {
                     },
                     "start_active_detached_collection_root_image",
                 );
-                app.fs_open_intent_from_grid = false;
+                app.fs_open_intent_from_grid = false.into();
                 app.top_level_grid_view.begin(
                     top_level_grid_view::TopLevelGridSurface::Collection(plan.identity),
                     None,
@@ -73270,7 +73373,8 @@ impl App {
             }
         );
         self.pending_auto_fs_open = !is_image_reopen && !is_archive_scope && !bookmark_open;
-        self.fs_open_intent_from_grid = !is_image_reopen && !is_archive_scope && !bookmark_open;
+        self.fs_open_intent_from_grid =
+            (!is_image_reopen && !is_archive_scope && !bookmark_open).into();
 
         let outcome = self.with_detached_viewer_main_history_suppressed(|app| {
             app.load_detached_book_descriptor(descriptor.clone())
@@ -73283,7 +73387,7 @@ impl App {
             {
                 self.cancel_bookmark_open_request(request_id, "detached_descriptor_open_refused");
             }
-            self.fs_open_intent_from_grid = false;
+            self.fs_open_intent_from_grid = false.into();
             self.terminate_active_detached_open_before_viewport("detached_descriptor_open_refused");
             return false;
         }
@@ -73434,7 +73538,7 @@ impl App {
                 let bookmark_open = app.bookmark_open_pending.is_some();
                 app.pending_auto_fs_open = !is_image_reopen && !is_archive_scope && !bookmark_open;
                 app.fs_open_intent_from_grid =
-                    !is_image_reopen && !is_archive_scope && !bookmark_open;
+                    (!is_image_reopen && !is_archive_scope && !bookmark_open).into();
 
                 let outcome = app.with_detached_viewer_main_history_suppressed(|app| match start {
                     DetachedBookContextStart::Descriptor(descriptor) => {
@@ -74436,7 +74540,7 @@ impl App {
                 self.commit_viewer_session(self.viewer_presentation, true, "resume_still_snapshot");
                 self.detached_viewer_independent_active = true;
                 self.detached_viewer_open_next_still_detached_once = true;
-                self.fs_open_intent_from_grid = false;
+                self.fs_open_intent_from_grid = false.into();
                 self.adopt_active_detached_viewport_runtime_from_passive("resume_still_snapshot");
                 self.open_fullscreen(idx, crate::app::HistoryTrigger::UserChosen);
                 snapshot.restore_view_transform(self);
@@ -74921,6 +75025,7 @@ impl App {
             };
             let location = self.top_bar_location_text(idx);
             return Some(DetachedImageWindowSnapshot {
+                mirror_x: self.display_mirror_effective_for_view(),
                 id,
                 display,
                 title: self.detached_image_snapshot_title_for_idx(idx),
@@ -75055,6 +75160,7 @@ impl App {
         let visible_region =
             crate::displayed_image_transform::DisplayedImageTransform::from_resolved_rect(
                 crate::displayed_image_transform::DisplayedImageTransformInput {
+                    mirror_x: self.display_mirror_effective_for_view(),
                     // 貼り先ではなく **UV を取るためだけ**の transform。渡す矩形は layout が
                     // 既に寄せ済みなので、ここで `Texels` を宣言すると二重に寄って 1px 縮む。
                     // 寄せるのは 1 回だけという規則をこちら側でも守る。
@@ -75142,6 +75248,7 @@ impl App {
         ));
         let location = self.top_bar_location_text(idx);
         Some(DetachedImageWindowSnapshot {
+            mirror_x: self.display_mirror_effective_for_view(),
             id,
             display: texture.into(),
             title: self.detached_image_snapshot_title_for_idx(idx),
@@ -75192,6 +75299,7 @@ impl App {
              placement={placement:?}"
         ));
         Some(DetachedImageWindowSnapshot {
+            mirror_x: self.display_mirror_effective_for_view(),
             id,
             display: crate::gpu_lanczos::FullscreenPaintResource::direct(texture).into(),
             title,
@@ -75339,7 +75447,7 @@ impl App {
             || self.detached_viewer_main_history_suppression_depth != 0
             || self.fullscreen_idx.is_some()
             || self.detached_viewer_folder_nav_reuse_window_once
-            || !self.fs_open_intent_from_grid
+            || !self.fs_open_intent_from_grid.is_from_grid()
             || !self.detached_still_open_is_independent(idx)
             || (!Self::browser_overlay_adoption(viewer_adoption)
                 && !matches!(
@@ -75832,7 +75940,9 @@ impl App {
 
     #[cfg(windows)]
     fn prepare_detached_image_windows_for_open(&mut self, idx: usize) {
-        if !self.fs_open_intent_from_grid || !self.viewer_item_supports_detached_still(idx) {
+        if !self.fs_open_intent_from_grid.is_from_grid()
+            || !self.viewer_item_supports_detached_still(idx)
+        {
             return;
         }
         let always_new = self.settings.detached_viewer_open_images_in_window;
@@ -75902,7 +76012,8 @@ impl App {
                  idx={idx} current_idx={current_idx:?} always_new={always_new} \
                  grid_intent={} folder_nav_reuse_once={} \
                  base_placement={base_placement:?}",
-                self.fs_open_intent_from_grid, self.detached_viewer_folder_nav_reuse_window_once
+                self.fs_open_intent_from_grid.is_from_grid(),
+                self.detached_viewer_folder_nav_reuse_window_once
             ));
             self.transition_detached_window_state(
                 window_id,
@@ -77288,7 +77399,7 @@ impl App {
         idx: usize,
         presentation: ViewerPresentation,
     ) -> Option<u64> {
-        if !self.fs_open_intent_from_grid
+        if !self.fs_open_intent_from_grid.is_from_grid()
             || !matches!(presentation, ViewerPresentation::DetachedWindow)
             || !self.viewer_item_supports_detached_still(idx)
             || !self.fullfeature_linked_still_media_window_mode()
@@ -77381,7 +77492,7 @@ impl App {
                 self.new_detached_open_is_independent(idx)
             };
         let focus_detached_from_grid = matches!(presentation, ViewerPresentation::DetachedWindow)
-            && (self.fs_open_intent_from_grid || browser_overlay);
+            && (self.fs_open_intent_from_grid.is_from_grid() || browser_overlay);
         if browser_overlay {
             self.detached_viewer_no_activate_once = false;
             self.clear_pending_main_foreground_reclaim();
@@ -77399,7 +77510,7 @@ impl App {
             self.settings.detached_viewer_enabled,
             self.settings.detached_viewer_open_images_in_window,
             self.detached_viewer_open_next_still_detached_once,
-            self.fs_open_intent_from_grid,
+            self.fs_open_intent_from_grid.is_from_grid(),
             self.active_detached_context_debug_state(),
             self.active_detached_session,
             self.detached_viewer_window_id(),
@@ -77655,7 +77766,7 @@ impl App {
             && self.detached_viewer_window_id().is_some();
         self.detached_viewer_folder_nav_reuse_window_once = false;
         if reuse {
-            self.fs_open_intent_from_grid = false;
+            self.fs_open_intent_from_grid = false.into();
             self.log_detached_image_window_debug(format!(
                 "folder_nav_reuse_window_open idx={idx} window_id={:?} \
                  generation={} presentation={presentation:?}",
@@ -77668,7 +77779,7 @@ impl App {
                  presentation={presentation:?} supports_still={} grid_intent={}",
                 self.detached_viewer_window_id(),
                 self.viewer_item_supports_detached_still(idx),
-                self.fs_open_intent_from_grid
+                self.fs_open_intent_from_grid.is_from_grid()
             ));
         }
         reuse
@@ -78081,7 +78192,7 @@ impl App {
             {
                 return admission;
             }
-            self.fs_open_intent_from_grid = true;
+            self.fs_open_intent_from_grid = true.into();
         }
         let total_perf_t0 = start_fs_open_perf_span(&perf);
         #[cfg(windows)]
@@ -78190,7 +78301,7 @@ impl App {
         let detached_presentation_perf_t0 = start_fs_open_perf_span(&perf);
         #[cfg(windows)]
         if self.fs_media_open_forced_presentation.is_none()
-            && !self.fs_open_intent_from_grid
+            && !self.fs_open_intent_from_grid.is_from_grid()
             && self.fullscreen_idx.is_some()
             && self.viewer_item_is_media(idx)
         {
@@ -78210,8 +78321,11 @@ impl App {
             detached_presentation_perf_t0,
         );
         #[cfg(windows)]
-        if self.vst3_deferred_media_open.is_some() && self.vst3_deferred_media_open != Some(idx) {
-            self.vst3_deferred_media_open = None;
+        {
+            // Every admitted open supersedes the previous request, including the
+            // same index and cache hits. Unaccepted grid intent belongs to the
+            // next open and is deliberately not part of this retirement.
+            self.retire_mounted_deferred_media_open("open_replaced");
         }
         // フルスクリーン側ではページ単位 (= 1 ファイル/1 ページ) 操作中心になるため、
         // グリッド側で積み上げた Undo は破棄する。フルスクリーン中の操作は新しい
@@ -78251,6 +78365,10 @@ impl App {
         if self.fullscreen_idx != Some(idx) {
             self.set_fullscreen_page_slice_for_display_unit(crate::page_split::PageSlice::Full);
         }
+        self.fs_open_intent_from_grid = self
+            .fs_open_intent_from_grid
+            .admit_viewer_entry(self.fullscreen_idx.is_some());
+        let display_mirror_new_grid_entry = self.fs_open_intent_from_grid.is_viewer_entry();
         self.fullscreen_idx = Some(idx);
         #[cfg(windows)]
         self.publish_effetune_auto_fullscreen();
@@ -78452,6 +78570,14 @@ impl App {
         // 透過背景は「一時的な好み」なので画像切替時にリセット (plan-v0.7.0.md の方針)
         self.fs_transparent_bg_mode = 0;
 
+        // A new native video has no transport yet. Its admitted entry travels
+        // with the existing open intent until the player/output is attached.
+        if !matches!(self.items.get(idx), Some(GridItem::Video(_)))
+            || self.fs_cache.contains_key(&idx)
+        {
+            self.notify_display_mirror_on_viewer_entry(display_mirror_new_grid_entry);
+        }
+
         match self.items.get(idx) {
             Some(GridItem::Image(_))
             | Some(GridItem::ZipImage { .. })
@@ -78491,10 +78617,6 @@ impl App {
                 if self.fs_cache.contains_key(&idx) {
                     self.fs_video_open_autoplay_override = None;
                     self.fs_video_open_ignore_resume_once = false;
-                    #[cfg(windows)]
-                    {
-                        self.vst3_deferred_media_open = None;
-                    }
                     if video_ignore_resume_once {
                         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&idx) {
                             player.seek(
@@ -78552,13 +78674,12 @@ impl App {
                         crate::logger::log(format!(
                             "[VST3 startup] defer video open idx={idx} until background load completes"
                         ));
-                        self.fs_open_intent_from_grid = grid_open_intent;
-                        self.vst3_deferred_media_open = Some(idx);
+                        self.vst3_deferred_media_open =
+                            Some(DeferredMediaOpen::new(idx, grid_open_intent));
                         finish_fs_open_perf_span(&mut perf, FsOpenPerfSpan::Total, total_perf_t0);
                         return ActionAdmission::Accepted;
                     }
                     crate::logger::log(format!("  video idx={idx} → start inline playback"));
-                    self.fs_open_intent_from_grid = grid_open_intent;
                     let start_fs_load_perf_t0 = start_fs_open_perf_span(&perf);
                     self.start_media_load_with_origin(
                         idx,
@@ -78570,6 +78691,7 @@ impl App {
                                 crate::video::PlaybackStartOrigin::ContinuousAdvance
                             }
                         },
+                        grid_open_intent,
                     );
                     finish_fs_open_perf_span(
                         &mut perf,
@@ -78606,16 +78728,13 @@ impl App {
                         crate::logger::log(format!(
                             "[VST3 startup] defer audio open idx={idx} until background load completes"
                         ));
-                        self.fs_open_intent_from_grid = grid_open_intent;
-                        self.vst3_deferred_media_open = Some(idx);
+                        self.vst3_deferred_media_open =
+                            Some(DeferredMediaOpen::new(idx, grid_open_intent));
                         finish_fs_open_perf_span(&mut perf, FsOpenPerfSpan::Total, total_perf_t0);
                         return ActionAdmission::Accepted;
                     }
                     crate::logger::log(format!("  audio idx={idx} → start music view playback"));
-                    // open_fullscreen 冒頭で take した grid/nav ワンショットを start_fs_load の
-                    // 音声分岐が再度 take するので、動画分岐 (25987) と同じく戻してから呼ぶ。
-                    // これで「音声 × 一覧から開く」設定 (music_open_resume) が効く (Codex P2)。
-                    self.fs_open_intent_from_grid = grid_open_intent;
+                    // Pass the admitted open's origin directly; it is not a new App intent.
                     let start_fs_load_perf_t0 = start_fs_open_perf_span(&perf);
                     self.start_media_load_with_origin(
                         idx,
@@ -78627,6 +78746,7 @@ impl App {
                                 crate::video::PlaybackStartOrigin::ContinuousAdvance
                             }
                         },
+                        grid_open_intent,
                     );
                     finish_fs_open_perf_span(
                         &mut perf,
@@ -83602,6 +83722,8 @@ impl App {
         if changed.is_empty() {
             return;
         }
+        #[cfg(windows)]
+        self.sync_video_source_rotations_for_keys(&changed);
         self.caption_display
             .invalidate_rotation_keys(changed.iter().map(String::as_str));
         self.auto_tag_display
@@ -86663,6 +86785,7 @@ impl App {
             purpose,
             FsPageLoadContract::Sequential,
             crate::video::PlaybackStartOrigin::NewSource,
+            None,
         );
         // A PDF without viewport/canonical dimensions has not been admitted yet.
         // Re-evaluating that demand must not emit a caller record every frame.
@@ -86969,10 +87092,30 @@ impl App {
         &mut self,
         idx: usize,
         origin: crate::video::PlaybackStartOrigin,
+        open_intent: FsGridOpenIntent,
     ) {
         let purpose = FsLoadPurpose::for_page(self.fullscreen_idx == Some(idx));
-        self.start_fs_load_with_purpose(idx, purpose, FsPageLoadContract::Sequential, origin);
+        self.start_fs_load_with_purpose(
+            idx,
+            purpose,
+            FsPageLoadContract::Sequential,
+            origin,
+            Some(open_intent),
+        );
         self.register_media_playback_origin(idx, origin);
+    }
+
+    /// Complete an admitted deferred media request without publishing its origin
+    /// into the slot for an unrelated, not-yet-admitted grid open.
+    fn start_fs_load_for_media_request(&mut self, idx: usize, open_intent: FsGridOpenIntent) {
+        let purpose = FsLoadPurpose::for_page(self.fullscreen_idx == Some(idx));
+        self.start_fs_load_with_purpose(
+            idx,
+            purpose,
+            FsPageLoadContract::Sequential,
+            crate::video::PlaybackStartOrigin::NewSource,
+            Some(open_intent),
+        );
     }
 
     fn start_fs_load_with_contract(&mut self, idx: usize, contract: FsPageLoadContract) {
@@ -86982,6 +87125,7 @@ impl App {
             purpose,
             contract,
             crate::video::PlaybackStartOrigin::NewSource,
+            None,
         );
     }
 
@@ -86991,13 +87135,21 @@ impl App {
         purpose: FsLoadPurpose,
         contract: FsPageLoadContract,
         playback_origin: crate::video::PlaybackStartOrigin,
+        open_intent: Option<FsGridOpenIntent>,
     ) {
         let priority = if self.page_is_displayed_now(idx) {
             FsPageLoadPriority::High
         } else {
             FsPageLoadPriority::Normal
         };
-        self.start_fs_load_with_priority(idx, purpose, contract, playback_origin, priority);
+        self.start_fs_load_with_priority(
+            idx,
+            purpose,
+            contract,
+            playback_origin,
+            priority,
+            open_intent,
+        );
     }
 
     fn start_fs_load_with_priority(
@@ -87007,6 +87159,7 @@ impl App {
         contract: FsPageLoadContract,
         playback_origin: crate::video::PlaybackStartOrigin,
         scheduler_priority: FsPageLoadPriority,
+        open_intent: Option<FsGridOpenIntent>,
     ) {
         if !matches!(purpose, FsLoadPurpose::Original { .. })
             && (self
@@ -87059,7 +87212,8 @@ impl App {
                 }
             }
             if !self.fs_cache.contains_key(&idx) {
-                let from_grid = std::mem::take(&mut self.fs_open_intent_from_grid);
+                let from_grid = open_intent
+                    .unwrap_or_else(|| std::mem::take(&mut self.fs_open_intent_from_grid));
                 let autoplay_override = if self.remote_session_blocks_local_control() {
                     self.fs_video_open_autoplay_override = None;
                     Some(false)
@@ -87133,7 +87287,10 @@ impl App {
                             // 動画経路: 常に映像フレームを持つ。
                             false,
                         )
-                        .map(|config| self.initialize_native_display_color_config(config))
+                        .map(|mut config| {
+                            config.user_rotation = self.video_user_rotation_for_path(&vp);
+                            self.initialize_native_display_color_config(config)
+                        })
                     })
                 };
                 #[cfg(windows)]
@@ -87150,7 +87307,7 @@ impl App {
                 let mut player = self.build_video_player_for_open(
                     idx,
                     vp,
-                    from_grid,
+                    from_grid.is_from_grid(),
                     autoplay_override,
                     ignore_resume,
                     crate::video::VideoOutputConsumer::Presentation,
@@ -87173,6 +87330,7 @@ impl App {
                     },
                 );
                 self.fs_margin_bbox_cache.remove(&idx);
+                self.notify_display_mirror_on_viewer_entry(from_grid.is_viewer_entry());
                 #[cfg(windows)]
                 self.init_normalize_state_for_opened_video(idx);
                 #[cfg(windows)]
@@ -87211,10 +87369,11 @@ impl App {
                 self.activity_gate.bump();
                 // 一覧から開いた (grid) か移動 (nav) かのワンショットフラグを消費する
                 // (動画分岐と同じ std::mem::take 規約)。resume 設定の選択に使う。
-                let from_grid = std::mem::take(&mut self.fs_open_intent_from_grid);
+                let from_grid = open_intent
+                    .unwrap_or_else(|| std::mem::take(&mut self.fs_open_intent_from_grid));
                 let player = self.build_audio_player_for_open(
                     ap,
-                    from_grid,
+                    from_grid.is_from_grid(),
                     !self.remote_session_blocks_local_control(),
                 );
                 player.classify_pending_playback_start(playback_origin);
@@ -88551,6 +88710,7 @@ impl App {
         if let Some(keep) = self.page_turn_prefetch_keep_set(current_idx) {
             keep_set = keep;
         }
+        self.extend_ai_spread_prefetch_keep_set(current_idx, &mut keep_set);
 
         // The final-cover supplement intentionally reuses page 0 far outside the last page's
         // positional prefetch window. Treat the actual presentation partner as display-critical
@@ -88916,7 +89076,7 @@ impl App {
                 // grid-open intent survives here, always-new detached mode can
                 // allocate a fresh window_id and briefly show the default-sized
                 // viewport instead of reusing the existing detached host.
-                self.fs_open_intent_from_grid = false;
+                self.fs_open_intent_from_grid = false.into();
                 self.fs_viewport_shown = true;
                 self.commit_viewer_session(
                     viewer_presentation,
@@ -88955,7 +89115,7 @@ impl App {
         self.close_fullscreen_content();
         // Folder navigation is never a grid-originated open; prevent a stale
         // intent from changing detached window allocation on the next reopen.
-        self.fs_open_intent_from_grid = false;
+        self.fs_open_intent_from_grid = false.into();
     }
 
     /// フルスクリーン表示を終了し、先読みキャッシュを全クリアする。
@@ -89920,7 +90080,9 @@ impl App {
         }
     }
 
-    pub(crate) fn begin_local_ai_remote_barrier(&mut self) -> bool {
+    pub(crate) fn begin_local_ai_remote_barrier(&mut self, ctx: &egui::Context) -> bool {
+        // Close the single admission owner before a barrier can observe an idle queue.
+        self.reconcile_sana_colorize_service(ctx);
         if let Some(bridge) = self.remote_ai_execution_bridge() {
             bridge.set_background_mode(self.fs_transparent_bg_mode);
         }
@@ -90053,6 +90215,7 @@ impl App {
     /// worker が process 共通 owner の terminal を cancel-aware に待って受け取る。
     pub(crate) fn book_ai_materials(&self) -> crate::books::BookAiMaterials {
         crate::books::BookAiMaterials {
+            sana: self.sana_colorize.service().cloned(),
             manager: Arc::clone(&self.ai_model_manager),
             manga: crate::mangajanai_addon::AdmissionSnapshot::capture(
                 self.mangajanai_addon.snapshot_source(),
@@ -90102,6 +90265,10 @@ impl App {
             local_adjust_segmentation_pending: self.local_adjust_segmentation_pending.is_some(),
             mask_detect_pending: self.mask_detect.context.pending.is_some(),
             book_op_pending: self.book_op_pending.is_some() || self.book_structural_op.is_some(),
+            sana_colorize_pending: self
+                .sana_colorize
+                .service()
+                .map_or(0, |service| service.pending_count()),
             local_ai_activity: self.local_ai_activity.load(Ordering::Acquire),
             trt_worker_starting: self
                 .ai_runtime_init
@@ -90633,34 +90800,72 @@ impl App {
         // Keep the distant front-cover source while it is attached to the final singleton.
         keep.extend(self.displayed_spread_partner(current_idx));
         keep.extend(self.raw_pages.demand.keys().copied());
+        self.extend_ai_spread_prefetch_keep_set(current_idx, &mut keep);
         keep
     }
 
-    /// AI 先読み対象の item_idx を前方優先（+1..+pf_forward, -1..-pf_back）で返す。
-    pub(crate) fn ai_prefetch_targets(&mut self, current_idx: usize) -> Vec<usize> {
-        if let Some(plan) = self.page_turn_prefetch_targets(
-            current_idx,
-            self.settings.ai_upscale_prefetch_forward,
-            self.settings.ai_upscale_prefetch_back,
-        ) {
-            return plan
-                .targets
-                .into_iter()
-                .map(|(_, idx)| idx)
-                .filter(|idx| !self.is_raw_page(*idx) || self.raw_pages.demand.contains_key(idx))
-                .collect();
+    /// Retain the shared AI window even when animation's source keep policy is off.
+    /// This does not add source loads or change non-paged/split/remote lifetimes.
+    fn extend_ai_spread_prefetch_keep_set(
+        &mut self,
+        current_idx: usize,
+        keep: &mut HashSet<usize>,
+    ) {
+        if self.ai_spread_prefetch_without_animation_enabled() {
+            keep.extend(self.ai_prefetch_targets(current_idx));
         }
-        let image_indices = self.collect_image_indices();
-        let Some(pos) = image_indices.iter().position(|&i| i == current_idx) else {
-            return Vec::new();
+    }
+
+    fn ai_spread_prefetch_without_animation_enabled(&self) -> bool {
+        !self.settings.page_turn_animation_enabled
+            && self.reading_flow.is_paged()
+            && self.spread_mode.is_spread()
+            && crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_none()
+            && !self.remote_session_blocks_local_control()
+    }
+
+    /// Producers and both status rows share the same positioned AI window.
+    pub(crate) fn ai_prefetch_plan(&mut self, current_idx: usize) -> Option<AiPrefetchPlan> {
+        let forward = self.settings.ai_upscale_prefetch_forward;
+        let back = self.settings.ai_upscale_prefetch_back;
+        let paged = if self.page_turn_prefetch_policy_enabled() {
+            self.page_turn_prefetch_targets(current_idx, forward, back)
+        } else if self.ai_spread_prefetch_without_animation_enabled() {
+            self.paged_display_prefetch_targets(current_idx, forward, back)
+        } else {
+            None
         };
-        let n = image_indices.len();
-        let pf_back = self.settings.ai_upscale_prefetch_back;
-        let pf_forward = self.settings.ai_upscale_prefetch_forward;
-        interleaved_prefetch_targets(&image_indices, pos, n, pf_forward, pf_back)
+        let (current_position, targets) = if let Some(plan) = paged {
+            (plan.current_position, plan.targets)
+        } else {
+            let image_indices = self.collect_image_indices();
+            let pos = image_indices.iter().position(|&idx| idx == current_idx)?;
+            let targets = interleaved_prefetch_positions(
+                pos,
+                image_indices.len(),
+                self.settings.ai_upscale_prefetch_forward,
+                self.settings.ai_upscale_prefetch_back,
+            )
             .into_iter()
-            .filter(|idx| !self.is_raw_page(*idx) || self.raw_pages.demand.contains_key(idx))
-            .collect()
+            .map(|pos| (pos, image_indices[pos]))
+            .collect();
+            (pos, targets)
+        };
+        let targets = targets
+            .into_iter()
+            .filter(|&(_, idx)| !self.is_raw_page(idx) || self.raw_pages.demand.contains_key(&idx))
+            .collect();
+        Some(AiPrefetchPlan {
+            current_position,
+            targets,
+        })
+    }
+
+    /// AI 先読み対象の item_idx を距離順・同距離では前方優先で返す。
+    pub(crate) fn ai_prefetch_targets(&mut self, current_idx: usize) -> Vec<usize> {
+        self.ai_prefetch_plan(current_idx)
+            .map(|plan| plan.targets.into_iter().map(|(_, idx)| idx).collect())
+            .unwrap_or_default()
     }
 
     /// AI アップスケールの先読み（表示中画像の前後）。
@@ -90799,55 +91004,34 @@ impl App {
     /// (= None)。現在ページの AI 処理が走っている間 (= `current_busy`) は表示を
     /// 隠して「AI 処理中」ラベルだけ見せる。
     pub(crate) fn final_ai_prefetch_indicator(
-        &mut self,
+        &self,
         fs_idx: usize,
+        plan: &AiPrefetchPlan,
     ) -> Option<FsPrefetchIndicator> {
-        let paged = self.page_turn_prefetch_targets(
-            fs_idx,
-            self.settings.ai_upscale_prefetch_forward,
-            self.settings.ai_upscale_prefetch_back,
-        );
-        let (current_pos, targets) = if let Some(plan) = paged {
-            (plan.current_position, plan.targets)
-        } else {
-            let image_indices = self.collect_image_indices();
-            let current_pos = image_indices.iter().position(|&idx| idx == fs_idx)?;
-            let targets = interleaved_prefetch_positions(
-                current_pos,
-                image_indices.len(),
-                self.settings.ai_upscale_prefetch_forward,
-                self.settings.ai_upscale_prefetch_back,
-            )
-            .into_iter()
-            .map(|pos| (pos, image_indices[pos]))
-            .collect();
-            (current_pos, targets)
-        };
         let active_indices: std::collections::HashSet<usize> = self
             .final_ai_pending
             .keys()
             .map(|key| key.edit_key.idx)
             .collect();
         let current_busy = active_indices.contains(&fs_idx);
-        let pages = targets
-            .into_iter()
-            .filter(|&(_, idx)| !self.is_raw_page(idx) || self.raw_pages.demand.contains_key(&idx))
-            .map(|(pos, idx)| {
-                (
-                    pos,
-                    fs_prefetch_page_state(
-                        self.is_idx_final_ai_done_or_skipped(idx),
-                        active_indices.contains(&idx),
-                    ),
-                )
-            });
-        build_fs_prefetch_indicator(current_pos, current_busy, pages)
+        let pages = plan.targets.iter().map(|&(pos, idx)| {
+            (
+                pos,
+                fs_prefetch_page_state(
+                    self.is_idx_final_ai_done_or_skipped(idx),
+                    active_indices.contains(&idx),
+                ),
+            )
+        });
+        build_fs_prefetch_indicator(plan.current_position, current_busy, pages)
     }
 
     /// Restore matching retained PDF AI pixels for upcoming actual occurrences.
-    /// This prepares a resident source even with an AI-inference budget of zero;
-    /// all remaining CPU effects and the paced upload use the existing owner.
+    /// Non-inference effects can restore across the image prefetch window even
+    /// with zero AI budget. Sana inference stays within the shared AI window.
     fn prefetch_retained_paged_composites(&mut self, ctx: &egui::Context, current_idx: usize) {
+        self.reconcile_sana_colorize_service(ctx);
+        self.reconcile_ai_colorize_finishes(ctx, current_idx, None);
         let Some(source) = self.page_turn_prefetch_targets(
             current_idx,
             self.settings.prefetch_forward,
@@ -90862,12 +91046,18 @@ impl App {
         {
             return;
         }
+        let ai_targets: Vec<_> = self
+            .ai_prefetch_plan(current_idx)
+            .into_iter()
+            .flat_map(|plan| plan.targets.into_iter().map(|(_, idx)| idx))
+            .collect();
+        let ai_target_set: std::collections::HashSet<_> = ai_targets.iter().copied().collect();
         let mut targets = source
             .targets
             .into_iter()
             .map(|(_, idx)| idx)
             .collect::<Vec<_>>();
-        for idx in self.ai_prefetch_targets(current_idx) {
+        for idx in ai_targets {
             if !targets.contains(&idx) {
                 targets.push(idx);
             }
@@ -90887,6 +91077,21 @@ impl App {
             {
                 continue;
             }
+            let mut ai_colorize = self.ai_colorize_stage(
+                &params,
+                crate::final_composite::SanaInputSource::FromEditInWorker,
+                Some(ctx),
+                false,
+            );
+            // Decide before restoring/touching retained material: only the AI
+            // window may request inference; non-running stages retain old behavior.
+            if matches!(
+                &ai_colorize,
+                crate::final_composite::AiColorizeStage::Run { .. }
+            ) && !ai_target_set.contains(&idx)
+            {
+                continue;
+            }
             let Some((ai_key, entry, edit_size)) =
                 self.lookup_retained_pdf_final_ai(idx, "paged_source_prefetch")
             else {
@@ -90897,6 +91102,10 @@ impl App {
                 self.resolved_creative_lut(&params),
                 entry.used_upscale,
             );
+            if let crate::final_composite::AiColorizeStage::Run { input, .. } = &mut ai_colorize {
+                *input = self.sana_ready_input(&entry.sana_input, &params);
+            }
+            plan.ai_colorize = ai_colorize;
             if self.post_filter_bypassed {
                 plan.colorize = Default::default();
                 plan.creative_lut = None;
@@ -90966,6 +91175,8 @@ impl App {
         current_idx: usize,
         continuous_prepare_set: Option<&std::collections::HashSet<usize>>,
     ) {
+        self.reconcile_sana_colorize_service(ctx);
+        self.reconcile_ai_colorize_finishes(ctx, current_idx, continuous_prepare_set);
         if self.post_filter_bypassed
             || self.final_effect_pending.values().any(|pending| {
                 pending.origin.is_legacy() && !pending.cancel.load(Ordering::Relaxed)
@@ -91019,10 +91230,16 @@ impl App {
                 }
                 if let Some(ai_key) = self.final_ai_key_for_pixels(edit_key, size, &params) {
                     if let Some(entry) = self.final_ai_cache.get(&ai_key).cloned() {
-                        let plan = build_final_composite_plan_after_ai(
+                        let mut plan = build_final_composite_plan_after_ai(
                             &params,
                             creative_lut,
                             entry.used_upscale,
+                        );
+                        plan.ai_colorize = self.ai_colorize_stage(
+                            &params,
+                            self.sana_ready_input(&entry.sana_input, &params),
+                            Some(ctx),
+                            false,
                         );
                         if self.spawn_final_effect_job(
                             ctx,
@@ -91098,10 +91315,11 @@ impl App {
                     (Arc::clone(&edit_pixels), false, adjust, None)
                 }
             };
-            let plan = if ai_disabled {
+            let mut plan = if ai_disabled {
                 build_final_composite_plan_without_ai(&params, creative_lut)
             } else {
                 FinalCompositePlan {
+                    ai_colorize: crate::final_composite::AiColorizeStage::NotApplicable,
                     adjust_before_effect,
                     smart_sharpen: params.effective_smart_sharpen(used_upscale),
                     colorize: params.colorize.clone(),
@@ -91110,6 +91328,12 @@ impl App {
                     post_filter: params.post_filter,
                 }
             };
+            plan.ai_colorize = self.ai_colorize_stage(
+                &params,
+                crate::final_composite::SanaInputSource::FromEdit(edit_pixels.clone()),
+                Some(ctx),
+                false,
+            );
             if self.spawn_final_effect_job(
                 ctx,
                 final_key,
@@ -91255,7 +91479,14 @@ impl App {
                 continue;
             }
             // prefetch 経路は戻り値不要 (composite を作らないので complete 判定がない)。
-            let _ = self.maybe_start_final_ai(idx, key, edit_pixels, params, false);
+            let _ = self.maybe_start_final_ai_with_sana_source(
+                idx,
+                key,
+                Arc::clone(&edit_pixels),
+                params,
+                false,
+                Some(edit_pixels),
+            );
         }
     }
 
@@ -94203,9 +94434,18 @@ impl App {
         texture: crate::gpu_lanczos::FullscreenPaintResource,
     ) {
         if self.continuous_page_transition_is_owned_here(idx) {
+            if self
+                .continuous_page_transitions
+                .get(&idx)
+                .is_some_and(|held| !self.final_material_supersedes_held(idx, held.ai_applied))
+            {
+                return;
+            }
+            let ai_applied = self.material_ai_colorize_applied(idx, texture.source_texture_id());
             self.continuous_page_transitions.insert(
                 idx,
                 ContinuousPageTransition {
+                    ai_applied,
                     texture,
                     items_generation: self.items_generation,
                 },
@@ -94242,7 +94482,12 @@ impl App {
             .current_comic_composite_texture(idx)
             .is_some_and(|comic| comic.id() == texture.id());
         let complete = comic_complete || self.final_composite_texture_is_complete(idx, texture);
-        if complete {
+        if complete
+            && self
+                .continuous_page_transitions
+                .get(&idx)
+                .is_none_or(|held| self.final_material_supersedes_held(idx, held.ai_applied))
+        {
             self.continuous_page_transitions.remove(&idx);
         } else {
             self.set_continuous_page_transition(idx, resource.clone());
@@ -94275,6 +94520,14 @@ impl App {
                 && (idx == fs_idx || self.displayed_spread_partner(fs_idx) == Some(idx))
                 && let Some(previous) = self.capture_fs_display_unit(fs_idx)
             {
+                if let Some(FsHoldover::FinalEffectSourceReload(held)) =
+                    self.fs_holdover_tex.as_deref()
+                    && held.previous.pages.iter().any(|page| {
+                        !self.final_material_supersedes_held(page.idx(), page.ai_applied)
+                    })
+                {
+                    return;
+                }
                 self.fs_holdover_tex = Some(Box::new(FsHoldover::FinalEffectSourceReload(
                     FinalEffectSourceReloadHoldover {
                         target_idx: fs_idx,
@@ -95515,13 +95768,14 @@ impl App {
         let page_key = self.retained_pdf_page_key_for(idx)?;
         let (final_key, _) = self.retained_pdf_final_ai_matches_current(idx)?;
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
-        let (pixels, used_upscale, info, edit_size, bytes, output_size) = {
+        let (pixels, used_upscale, info, sana_input, edit_size, bytes, output_size) = {
             let entry = self.retained_pdf_page_cache.get_mut(&page_key)?;
             entry.last_used = self.retained_final_ai_clock;
             let RetainedPdfPageCacheKind::FinalAi {
                 pixels,
                 used_upscale,
                 info,
+                sana_input,
                 edit_size,
                 ..
             } = &entry.kind
@@ -95532,6 +95786,7 @@ impl App {
                 Arc::clone(pixels),
                 *used_upscale,
                 *info,
+                sana_input.clone(),
                 *edit_size,
                 entry.bytes,
                 pixels.size,
@@ -95554,6 +95809,7 @@ impl App {
         Some((
             final_key,
             FinalAiEntry {
+                sana_input,
                 info,
                 diagnostic_metadata: None,
                 canonical_dims: self.canonical_source_dimensions(idx),
@@ -95607,19 +95863,26 @@ impl App {
             return None;
         }
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
-        let (pixels, used_upscale, info, bytes) = {
+        let (pixels, used_upscale, info, sana_input, bytes) = {
             let entry = self.retained_pdf_page_cache.get_mut(&page_key)?;
             entry.last_used = self.retained_final_ai_clock;
             let RetainedPdfPageCacheKind::FinalAi {
                 pixels,
                 used_upscale,
                 info,
+                sana_input,
                 ..
             } = &entry.kind
             else {
                 return None;
             };
-            (Arc::clone(pixels), *used_upscale, *info, entry.bytes)
+            (
+                Arc::clone(pixels),
+                *used_upscale,
+                *info,
+                sana_input.clone(),
+                entry.bytes,
+            )
         };
         crate::logger::log(format!(
             "[PDF] Retained page hit idx={idx} item={} kind=final_ai source={}x{} \
@@ -95635,6 +95898,7 @@ impl App {
             self.retained_pdf_page_cache_bytes(),
         ));
         Some(FinalAiEntry {
+            sana_input,
             info,
             diagnostic_metadata: None,
             canonical_dims: self.canonical_source_dimensions(idx),
@@ -95684,6 +95948,27 @@ impl App {
         used_upscale: bool,
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         info: crate::ai::upscale_selection::AiResultInfo,
+    ) -> bool {
+        self.insert_retained_pdf_final_ai_with_dimensions_and_sana(
+            idx,
+            retained_key,
+            pixels,
+            used_upscale,
+            canonical_dims,
+            info,
+            None,
+        )
+    }
+
+    fn insert_retained_pdf_final_ai_with_dimensions_and_sana(
+        &mut self,
+        idx: usize,
+        retained_key: RetainedFinalAiKey,
+        pixels: Arc<egui::ColorImage>,
+        used_upscale: bool,
+        canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
+        info: crate::ai::upscale_selection::AiResultInfo,
+        sana_input: sana_colorize::SanaInputHandle,
     ) -> bool {
         // Filed under the page it was computed for, which travels with the job, rather than under
         // whatever `idx` means by the time it lands. An upscale outlives the document it started
@@ -95751,6 +96036,7 @@ impl App {
                     canonical_dims,
                     metadata,
                     kind: RetainedPdfPageCacheKind::FinalAi {
+                        sana_input,
                         info,
                         pixels,
                         used_upscale,
@@ -95976,6 +96262,7 @@ impl App {
             purpose,
             FsPageLoadContract::Sequential,
             crate::video::PlaybackStartOrigin::NewSource,
+            None,
         );
         self.fs_pending
             .get(&idx)
@@ -96346,6 +96633,7 @@ impl App {
                 contract,
                 crate::video::PlaybackStartOrigin::NewSource,
                 priority,
+                None,
             );
             self.fs_page_load_state(idx)
         } else {
@@ -96547,6 +96835,29 @@ impl App {
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         info: crate::ai::upscale_selection::AiResultInfo,
     ) -> bool {
+        self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
+            idx,
+            retained_key,
+            retained_epoch,
+            pixels,
+            used_upscale,
+            canonical_dims,
+            info,
+            None,
+        )
+    }
+
+    fn insert_retained_final_ai_with_key_and_dimensions_and_sana(
+        &mut self,
+        idx: usize,
+        retained_key: RetainedFinalAiKey,
+        retained_epoch: u64,
+        pixels: Arc<egui::ColorImage>,
+        used_upscale: bool,
+        canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
+        info: crate::ai::upscale_selection::AiResultInfo,
+        sana_input: sana_colorize::SanaInputHandle,
+    ) -> bool {
         let edit_size = retained_key.edit_size;
         if let Some((source, brightness)) = &retained_key.raw_source {
             if *brightness != self.settings.raw_brightness
@@ -96574,13 +96885,14 @@ impl App {
             return false;
         }
         if matches!(self.items.get(idx), Some(GridItem::PdfPage { .. })) {
-            let stored = self.insert_retained_pdf_final_ai_with_dimensions(
+            let stored = self.insert_retained_pdf_final_ai_with_dimensions_and_sana(
                 idx,
                 retained_key.clone(),
                 Arc::clone(&pixels),
                 used_upscale,
                 canonical_dims,
                 info,
+                sana_input,
             );
             if stored {
                 self.cancel_final_ai_pending_for_retained_key(&retained_key, "pdf_retained_store");
@@ -96624,6 +96936,7 @@ impl App {
             .insert(
                 retained_key,
                 RetainedFinalAiEntry {
+                    sana_input,
                     info,
                     canonical_dims,
                     pixels,
@@ -96676,13 +96989,14 @@ impl App {
         }
         let retained_key = self.retained_final_ai_key_for(idx, key, edit_size)?;
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
-        let (pixels, used_upscale, info, bytes, output_size) = {
+        let (pixels, used_upscale, info, sana_input, bytes, output_size) = {
             let entry = self.retained_final_ai_cache.get_mut(&retained_key)?;
             entry.last_used = self.retained_final_ai_clock;
             (
                 Arc::clone(&entry.pixels),
                 entry.used_upscale,
                 entry.info,
+                entry.sana_input.clone(),
                 entry.bytes,
                 entry.pixels.size,
             )
@@ -96700,6 +97014,7 @@ impl App {
         ));
         self.cancel_final_ai_pending_for_retained_key(&retained_key, "retained_hit");
         Some(FinalAiEntry {
+            sana_input,
             info,
             diagnostic_metadata: None,
             canonical_dims: self.canonical_source_dimensions(idx),
@@ -96908,16 +97223,31 @@ impl App {
     ) -> FinalCompositeKey {
         FinalCompositeKey {
             edit_key,
-            params_hash: hash_adjust_final_params(
-                params,
-                self.settings.ai_feature_mode,
-                self.post_filter_bypassed,
-                &self.mangajanai_addon.snapshot(),
-                self.ai_size_limit_key(params),
-            ),
+            params_hash: self.final_composite_params_hash(params),
             bg: self
                 .final_ai_key_for_pixels(edit_key, size, params)
                 .map_or(0, |key| key.bg),
+        }
+    }
+
+    fn final_composite_params_hash(&self, params: &crate::adjustment::AdjustParams) -> u64 {
+        #[cfg(test)]
+        sana_colorize::record_ai_colorize_params_hash_for_test();
+        let base = hash_adjust_final_params(
+            params,
+            self.settings.ai_feature_mode,
+            self.post_filter_bypassed,
+            &self.mangajanai_addon.snapshot(),
+            self.ai_size_limit_key(params),
+        );
+        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+            runtime_hash_with(|h| {
+                use std::hash::Hash;
+                base.hash(h);
+                self.ai_colorize_availability().hash(h);
+            })
+        } else {
+            base
         }
     }
 
@@ -96989,9 +97319,29 @@ impl App {
         &mut self,
         idx: usize,
         key: FinalAiKey,
+        source: Arc<egui::ColorImage>,
+        params: crate::adjustment::AdjustParams,
+        source_is_color_adjusted: bool,
+    ) -> bool {
+        let sana_source = (!source_is_color_adjusted).then(|| source.clone());
+        self.maybe_start_final_ai_with_sana_source(
+            idx,
+            key,
+            source,
+            params,
+            source_is_color_adjusted,
+            sana_source,
+        )
+    }
+
+    fn maybe_start_final_ai_with_sana_source(
+        &mut self,
+        idx: usize,
+        key: FinalAiKey,
         source_image: Arc<egui::ColorImage>,
         params: crate::adjustment::AdjustParams,
         source_is_color_adjusted: bool,
+        sana_source: Option<Arc<egui::ColorImage>>,
     ) -> bool {
         // Keep the composite provisional while remote owns the singleton runtime. The final
         // release reload retries this path before PC input is enabled.
@@ -97126,9 +97476,16 @@ impl App {
             )
         });
         if let Some(queue) = self.ai_job_queue.as_ref() {
+            let sana_source = if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+                sana_source
+                    .or_else(|| (!source_is_color_adjusted).then(|| Arc::clone(&source_image)))
+            } else {
+                None
+            };
             let adjust_before_ai =
                 (!source_is_color_adjusted && !params.is_color_identity()).then_some(params);
             queue.enqueue(AiJob {
+                sana_source,
                 diagnostic,
                 canonical_dims: self.canonical_source_dimensions(idx),
                 job_id,
@@ -97205,6 +97562,7 @@ impl App {
     /// Nonblocking receipt only. Ready pixels stay in their existing pending
     /// owner until admitted; the returned keys carry no result or resource.
     fn collect_final_prepare_results(&mut self) -> Vec<FinalCompositeKey> {
+        self.clean_ai_colorize_fades(std::time::Instant::now());
         #[cfg(test)]
         let _receipt_scope = final_prepare_tests::ReceiptScope::enter();
         if self.final_effect_pending.is_empty() {
@@ -97228,8 +97586,12 @@ impl App {
         };
         let mut completed = Vec::new();
         let mut disconnected = Vec::new();
+        let mut ai_colorize_deferred = Vec::new();
         for (&key, pending) in &mut self.final_effect_pending {
             if pending.origin.is_legacy() && !final_effect_is_admitted(&key) {
+                if pending.ai_colorize_finish.is_some() {
+                    ai_colorize_deferred.push(key);
+                }
                 // The worker retains its channel result. Once the paint source admits this page,
                 // a later poll consumes it without restarting the work.
                 continue;
@@ -97240,7 +97602,25 @@ impl App {
                 Err(mpsc::TryRecvError::Disconnected) => disconnected.push(key),
             }
         }
+        for key in ai_colorize_deferred {
+            self.note_ai_colorize_finish_wait(key, false, true, false);
+        }
         for key in disconnected {
+            if crate::perf::is_enabled()
+                && let Some(owner) = self
+                    .final_effect_pending
+                    .get(&key)
+                    .filter(|pending| {
+                        pending.ai_colorize_finish.is_none()
+                            && pending
+                                .state
+                                .edit_input()
+                                .is_none_or(|input| !input.reuses_completed_final())
+                    })
+                    .and_then(|pending| pending.ai_colorize_priority.as_ref())
+            {
+                owner.record_page_complete("failed", Some("final_effect_worker_disconnected"));
+            }
             self.record_prepared_edit_disposition(
                 key,
                 PreparedEditDisposition::Cancelled(PreparedEditCancel::WorkerDisconnected),
@@ -97288,6 +97668,17 @@ impl App {
         }
         let mut had_updates = false;
         for key in completed {
+            if self
+                .final_effect_pending
+                .get(&key)
+                .and_then(|pending| pending.ai_colorize_finish.as_ref())
+                .is_some_and(|tag| !self.ai_colorize_finish_matches(key, tag))
+            {
+                if let Some(pending) = self.final_effect_pending.remove(&key) {
+                    pending.cancel.store(true, Ordering::Relaxed);
+                }
+                continue;
+            }
             if self.adopt_prepared_edit(ctx, key, phase, false) {
                 continue;
             }
@@ -97423,6 +97814,7 @@ impl App {
                         pixels: ready.pixels,
                         elapsed_ms: ready.elapsed_ms,
                         timing: ready.timing,
+                        ai_colorize: ready.ai_colorize,
                     },
                     Some((ready.upload, ready.clamp_ms)),
                 ),
@@ -97430,6 +97822,7 @@ impl App {
             had_updates = true;
             match result {
                 FinalCompositeResult::Ready {
+                    ai_colorize,
                     pixels,
                     elapsed_ms,
                     timing,
@@ -97480,9 +97873,40 @@ impl App {
                         true,
                     );
                     diagnostic_stage(&pending.diagnostic, JobStage::Completed);
+                    if pending.ai_colorize_finish.is_some() {
+                        self.record_ai_colorize_finish_adopted(key);
+                    }
+                    if matches!(
+                        &ai_colorize,
+                        crate::final_composite::AiColorizeOutcome::Failed(_)
+                    ) && !pending.origin.is_prefetch()
+                    {
+                        self.show_feedback_warning(
+                            "AI 着色に失敗しました。このページは AI 着色なしで表示します".into(),
+                        );
+                    }
+                    let ai_colorize_fade = if matches!(
+                        &ai_colorize,
+                        crate::final_composite::AiColorizeOutcome::Applied(_)
+                    ) {
+                        self.take_ai_colorize_fade(ctx, key, timing.has_transparency)
+                    } else {
+                        None
+                    };
+                    self.record_ai_colorize_page_complete(
+                        key,
+                        pending.ai_colorize_priority.as_ref(),
+                        &ai_colorize,
+                        &texture,
+                    );
                     self.final_composite_cache.insert(
                         key,
                         FinalCompositeEntry {
+                            colorize_applicability: Some(timing.colorize_applicability),
+                            colorize_stats: timing.colorize_stats,
+                            ai_colorize: ai_colorize.into(),
+                            has_transparency: timing.has_transparency,
+                            ai_colorize_fade,
                             display_basis,
                             texture_options: (if pending.nearest_sampler {
                                 egui::TextureOptions::NEAREST
@@ -97497,10 +97921,8 @@ impl App {
                             ai_applied: pending.ai_applied,
                         },
                     );
-                    self.final_composite_cache
-                        .record_colorize_applied(key, timing.colorize_applied);
                     if pending.output_complete {
-                        self.continuous_page_transitions.remove(&key.edit_key.idx);
+                        self.release_continuous_transition_for_final(key);
                     } else {
                         self.set_continuous_page_transition(
                             key.edit_key.idx,
@@ -97620,41 +98042,48 @@ impl App {
                             timing.tone_radius,
                             [width, height],
                         );
-                        crate::perf::event(
-                            "fs",
-                            "final_effect_worker",
-                            None,
-                            0,
-                            &[
-                                ("ms", (elapsed_ms + upload_ms).into()),
-                                ("worker_ms", elapsed_ms.into()),
-                                ("upload_ms", upload_ms.into()),
-                                ("clamp_ms", clamp_ms.into()),
-                                ("load_texture_ms", load_texture_ms.into()),
-                                ("adjust_ms", timing.adjust_ms.into()),
-                                ("sharpen_ms", timing.sharpen_ms.into()),
-                                ("colorize_check_ms", timing.colorize_check_ms.into()),
-                                ("colorize_apply_ms", timing.colorize_apply_ms.into()),
-                                ("creative_lut_ms", timing.creative_lut_ms.into()),
-                                ("post_filter_ms", timing.post_filter_ms.into()),
-                                ("colorize_applied", timing.colorize_applied.into()),
-                                ("colorize_mode", colorize_mode.into()),
-                                ("tone_method", tone_method.into()),
-                                ("tone_radius", f64::from(timing.tone_radius).into()),
-                                (
-                                    "effective_tone_radius",
-                                    f64::from(effective_tone_radius).into(),
-                                ),
-                                ("prefetch", pending.origin.is_prefetch().into()),
-                                ("complete", pending.output_complete.into()),
-                                ("w", (width as u64).into()),
-                                ("h", (height as u64).into()),
-                                ("idx", (key.edit_key.idx as u64).into()),
-                                ("worker", true.into()),
-                            ],
-                        );
+                        let mut fields: Vec<(&'static str, serde_json::Value)> = vec![
+                            ("ms", (elapsed_ms + upload_ms).into()),
+                            ("worker_ms", elapsed_ms.into()),
+                            ("upload_ms", upload_ms.into()),
+                            ("clamp_ms", clamp_ms.into()),
+                            ("load_texture_ms", load_texture_ms.into()),
+                            ("adjust_ms", timing.adjust_ms.into()),
+                            ("sharpen_ms", timing.sharpen_ms.into()),
+                            ("colorize_check_ms", timing.colorize_check_ms.into()),
+                            ("colorize_apply_ms", timing.colorize_apply_ms.into()),
+                            ("creative_lut_ms", timing.creative_lut_ms.into()),
+                            ("post_filter_ms", timing.post_filter_ms.into()),
+                            ("colorize_applied", timing.colorize_applied.into()),
+                            ("colorize_mode", colorize_mode.into()),
+                            ("tone_method", tone_method.into()),
+                            ("tone_radius", f64::from(timing.tone_radius).into()),
+                            (
+                                "effective_tone_radius",
+                                f64::from(effective_tone_radius).into(),
+                            ),
+                            ("prefetch", pending.origin.is_prefetch().into()),
+                            ("complete", pending.output_complete.into()),
+                            ("w", (width as u64).into()),
+                            ("h", (height as u64).into()),
+                            ("idx", (key.edit_key.idx as u64).into()),
+                            ("worker", true.into()),
+                        ];
+                        fields.extend([
+                            (
+                                "colorize_context",
+                                format!("{:?}", self.projected_viewer_context_id()).into(),
+                            ),
+                            ("items_generation", self.items_generation.into()),
+                            ("texture_id", format!("{:?}", texture.id()).into()),
+                        ]);
+                        if let Some(stats) = timing.colorize_stats {
+                            fields.extend(stats.perf_fields());
+                        }
+                        crate::perf::event("fs", "final_effect_worker", None, 0, &fields);
                     }
                 }
+                FinalCompositeResult::Cancelled if pending.ai_colorize_finish.is_some() => {}
                 FinalCompositeResult::Cancelled => {
                     self.final_composite_cache
                         .remove_with_drop_reason(&key, "worker_cancelled");
@@ -97689,7 +98118,32 @@ impl App {
         output_complete: bool,
         ai_applied: Option<FinalAiStages>,
     ) -> Option<egui::TextureHandle> {
+        let input = crate::final_composite::SanaInputSource::FromEdit(source.clone());
+        self.start_final_effect_worker_with_sana_input(
+            ctx,
+            key,
+            params,
+            source,
+            source_size,
+            output_complete,
+            ai_applied,
+            input,
+        )
+    }
+
+    fn start_final_effect_worker_with_sana_input(
+        &mut self,
+        ctx: &egui::Context,
+        key: FinalCompositeKey,
+        params: &crate::adjustment::AdjustParams,
+        source: Arc<egui::ColorImage>,
+        source_size: [usize; 2],
+        output_complete: bool,
+        ai_applied: Option<FinalAiStages>,
+        sana_input: crate::final_composite::SanaInputSource,
+    ) -> Option<egui::TextureHandle> {
         self.resolve_prepared_edit_for_display(ctx, key.edit_key.idx);
+        self.promote_ai_colorize_for_display(key);
         let reuse_prefetch = self
             .final_effect_pending
             .get(&key)
@@ -97729,6 +98183,7 @@ impl App {
         }
 
         let plan = FinalCompositePlan {
+            ai_colorize: self.ai_colorize_stage(params, sana_input, Some(ctx), true),
             adjust_before_effect: None,
             smart_sharpen: 0,
             colorize: params.colorize.clone(),
@@ -97738,7 +98193,7 @@ impl App {
             )
             .then(|| {
                 self.passthrough_rendition_cache
-                    .colorize_applied_for_final(key)
+                    .colorize_applicability_for_final(key)
             })
             .flatten(),
             creative_lut: (!self.post_filter_bypassed && !params.creative_lut.is_identity())
@@ -97797,11 +98252,12 @@ impl App {
         key: FinalCompositeKey,
         source: Arc<egui::ColorImage>,
         source_size: [usize; 2],
-        plan: FinalCompositePlan,
+        mut plan: FinalCompositePlan,
         output_complete: bool,
         prefetch: bool,
         ai_applied: Option<FinalAiStages>,
     ) -> bool {
+        let ai_colorize_priority = self.bind_ai_colorize_wake(&mut plan, ctx, key);
         let nearest_sampler = plan.needs_nearest_sampler();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -97813,11 +98269,46 @@ impl App {
         };
         let diagnostic = self.diagnostic_post_ai(key, source_size, Arc::clone(&cancel));
         let worker_diagnostic = diagnostic.clone();
+        let finishing = matches!(
+            plan.ai_colorize,
+            crate::final_composite::AiColorizeStage::Finish { .. }
+        );
+        if let Some(owner) = &ai_colorize_priority {
+            self.attach_ai_colorize_page_trace(key, owner);
+        }
+        let finish_display = crate::perf::is_enabled()
+            && finishing
+            && self
+                .ai_colorize_display_unit_pages()
+                .contains(&key.edit_key.idx);
+        let worker_ai_colorize_priority = crate::perf::is_enabled()
+            .then(|| ai_colorize_priority.clone())
+            .flatten();
         let spawn_result = std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
                 let _diagnostic = DiagnosticEffectWorker::new(worker_diagnostic);
                 let result = execute_final_composite(source, plan, &worker_cancel);
+                if finishing && crate::perf::is_enabled() {
+                    if let FinalCompositeResult::Ready {
+                        elapsed_ms, pixels, ..
+                    } = &result
+                    {
+                        crate::perf::event(
+                            "ai_colorize",
+                            "finish",
+                            None,
+                            0,
+                            &sana_colorize::ai_colorize_finish_fields(
+                                worker_ai_colorize_priority.as_ref(),
+                                key.edit_key.idx,
+                                finish_display,
+                                *elapsed_ms,
+                                pixels.pixels.len(),
+                            ),
+                        );
+                    }
+                }
                 diagnostic_stage(&_diagnostic.0, JobStage::FinalEffectPending);
                 let _ = tx.send(result);
             });
@@ -97856,6 +98347,8 @@ impl App {
                 self.final_effect_pending.insert(
                     key,
                     FinalEffectPending {
+                        ai_colorize_finish: None,
+                        ai_colorize_priority,
                         diagnostic,
                         pdf_metadata: self.current_pdf_page_metadata_snapshot(key.edit_key.idx),
                         canonical_dims: self.canonical_source_dimensions(key.edit_key.idx),
@@ -97878,6 +98371,12 @@ impl App {
                 true
             }
             Err(error) => {
+                if crate::perf::is_enabled()
+                    && !finishing
+                    && let Some(owner) = &ai_colorize_priority
+                {
+                    owner.record_page_complete("failed", Some("final_effect_worker_spawn_failed"));
+                }
                 crate::logger::log(format!(
                     "[final-effect] worker spawn failed idx={} error={error}",
                     key.edit_key.idx
@@ -97923,6 +98422,7 @@ impl App {
         base_used_upscale: bool,
         info: crate::ai::upscale_selection::AiResultInfo,
         reason: &str,
+        sana_input: crate::final_composite::SanaInputSource,
     ) -> Option<egui::TextureHandle> {
         let perf_on = crate::perf::is_enabled();
         let build_start = perf_on.then(std::time::Instant::now);
@@ -97940,7 +98440,7 @@ impl App {
 
         let creative_lut_active = self.creative_lut_requires_final_effect(params);
         if !self.post_filter_bypassed && (params.colorize.is_enabled() || creative_lut_active) {
-            return self.start_final_effect_worker(
+            return self.start_final_effect_worker_with_sana_input(
                 ctx,
                 final_key,
                 params,
@@ -97948,6 +98448,7 @@ impl App {
                 edit_size,
                 complete,
                 Some(self.final_ai_result_stages(params, edit_size, base_used_upscale, info)),
+                sana_input,
             );
         }
 
@@ -97985,6 +98486,11 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                colorize_applicability: None,
+                colorize_stats: None,
+                ai_colorize: Default::default(),
+                has_transparency: false,
+                ai_colorize_fade: None,
                 display_basis,
                 texture_options: tex_opts,
                 canonical_dims,
@@ -98041,6 +98547,7 @@ impl App {
         let (ai_key, edit_size) = self.retained_pdf_final_ai_matches_current(idx)?;
         let params = self.effective_params(idx).clone();
         let final_key = self.final_composite_key_for_pixels(ai_key.edit_key, edit_size, &params);
+        self.promote_ai_colorize_for_display(final_key);
         if let Some(entry) = self.final_composite_cache.get(&final_key) {
             if entry.complete {
                 return Some(entry.texture.clone());
@@ -98056,6 +98563,7 @@ impl App {
             self.final_ai_cache.insert(ai_key, entry.clone());
             entry
         };
+        let sana_input = self.sana_ready_input(&entry.sana_input, &params);
         self.build_final_composite_texture_from_base(
             ctx,
             idx,
@@ -98067,6 +98575,7 @@ impl App {
             entry.used_upscale,
             entry.info,
             "retained_pdf_final_ai",
+            sana_input,
         )
     }
 
@@ -98075,7 +98584,14 @@ impl App {
         ctx: &egui::Context,
         idx: usize,
     ) -> Option<egui::TextureHandle> {
+        self.reconcile_sana_colorize_service(ctx);
         self.resolve_prepared_edit_for_display(ctx, idx);
+        if let Some((key, _)) = self.exact_complete_final_composite_entry(idx) {
+            self.promote_ai_colorize_for_display(key);
+        }
+        if !self.fs_entry_is_animated(idx) {
+            self.reconcile_ai_colorize_finishes(ctx, self.fullscreen_idx.unwrap_or(idx), None);
+        }
         #[cfg(test)]
         final_prepare_tests::observe_lookup(self);
         self.poll_final_effects(ctx);
@@ -98138,6 +98654,7 @@ impl App {
                 pending_key.edit_key.idx == idx && !pending.cancel.load(Ordering::Relaxed)
             }) || self.remote_session_blocks_local_control()
                 || self.display_should_defer_final_ai(idx));
+        self.promote_ai_colorize_for_display(final_key);
         if let Some(entry) = self.final_composite_cache.get(&final_key) {
             let same_key_final_effect_pending = self.final_effect_pending.contains_key(&final_key);
             if should_return_cached_final_composite(
@@ -98170,6 +98687,12 @@ impl App {
         };
         let fc_adjust_ms = t_adjust0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
 
+        let sana_input = ai_ready
+            .as_ref()
+            .map(|entry| self.sana_ready_input(&entry.sana_input, &params))
+            .unwrap_or_else(|| {
+                crate::final_composite::SanaInputSource::FromEdit(edit_pixels.clone())
+            });
         let (base_pixels, complete, base_used_upscale, ai_applied) = match (ai_key, ai_ready) {
             (Some(_), Some(entry)) => (
                 entry.pixels,
@@ -98206,7 +98729,14 @@ impl App {
                     // 暫定 entry を返し続け、コピー / 書き出しが永久に待つ
                     // (Codex P2 第 2 ラウンド: 同フレーム内の failed 直接 insert や、
                     // runtime 初期化失敗 / モデル不在で何も立てずに return する経路)。
-                    self.maybe_start_final_ai(idx, key, Arc::clone(&adjusted), params.clone(), true)
+                    self.maybe_start_final_ai_with_sana_source(
+                        idx,
+                        key,
+                        Arc::clone(&adjusted),
+                        params.clone(),
+                        true,
+                        Some(Arc::clone(&edit_pixels)),
+                    )
                 };
                 (Arc::clone(&adjusted), !ai_will_arrive, false, None)
             }
@@ -98233,7 +98763,7 @@ impl App {
 
         let creative_lut_active = self.creative_lut_requires_final_effect(&params);
         if !self.post_filter_bypassed && (params.colorize.is_enabled() || creative_lut_active) {
-            return self.start_final_effect_worker(
+            return self.start_final_effect_worker_with_sana_input(
                 ctx,
                 final_key,
                 &params,
@@ -98241,6 +98771,7 @@ impl App {
                 edit_pixels.size,
                 complete,
                 ai_applied,
+                sana_input,
             );
         }
 
@@ -98295,6 +98826,11 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                colorize_applicability: None,
+                colorize_stats: None,
+                ai_colorize: Default::default(),
+                has_transparency: false,
+                ai_colorize_fade: None,
                 display_basis,
                 texture_options: tex_opts,
                 canonical_dims,
@@ -98352,11 +98888,11 @@ impl App {
         Arc<egui::ColorImage>,
         crate::material_display_basis::MaterialDisplayBasis,
     )> {
-        if let Some((key, entry)) = self.exact_complete_final_composite_entry(idx) {
+        if let Some((key, entry)) = self.exact_complete_final_composite_pixels_entry(idx) {
             return Some((key, Arc::clone(&entry.pixels), entry.display_basis));
         }
         self.ensure_final_composite_material(ctx, idx)?;
-        self.exact_complete_final_composite_entry(idx)
+        self.exact_complete_final_composite_pixels_entry(idx)
             .map(|(key, entry)| (key, Arc::clone(&entry.pixels), entry.display_basis))
     }
 
@@ -98388,7 +98924,8 @@ impl App {
     }
 
     /// A completed live composite owns its pixels independently of raw/edit and
-    /// retained CPU caches. Display and pixel consumers share the same exact gate.
+    /// retained CPU caches. Display/loading/D3 use this gate; pixel consumers
+    /// additionally require a terminal AI-colorize state.
     fn exact_complete_final_composite_entry(
         &self,
         idx: usize,
@@ -98406,7 +98943,87 @@ impl App {
         })
     }
 
+    /// Pixel consumers wait for Sana's terminal rendition; display keeps its
+    /// independently complete white/black material while inference is pending.
+    pub(super) fn exact_complete_final_composite_pixels_entry(
+        &self,
+        idx: usize,
+    ) -> Option<(FinalCompositeKey, &FinalCompositeEntry)> {
+        self.exact_complete_final_composite_entry(idx)
+            .filter(|(_, entry)| entry.ai_colorize.is_terminal())
+    }
+
+    pub(crate) fn ai_colorize_pixels_pending(&self, idx: usize) -> bool {
+        self.exact_complete_final_composite_entry(idx)
+            .is_some_and(|(_, entry)| !entry.ai_colorize.is_terminal())
+    }
+
+    /// Adopted color measurements for exactly the panel page's current final key.
+    /// No thumbnail, stale rendition, or unadopted worker result is evidence.
+    pub(crate) fn current_colorize_stats(
+        &self,
+        idx: usize,
+    ) -> Option<crate::final_composite::ColorizeStatistics> {
+        let params = self.effective_params(idx);
+        if self.post_filter_bypassed || self.fs_entry_is_animated(idx) {
+            return None;
+        }
+        let edit_key = self.current_edit_result_key(idx);
+        let params_hash = self.final_composite_params_hash(params);
+        for bg in 0..=u8::from(self.fs_transparent_bg_mode == 1) {
+            let key = FinalCompositeKey {
+                edit_key,
+                params_hash,
+                bg,
+            };
+            if let Some(entry) = self.final_composite_cache.get(&key)
+                && entry.complete
+                && self.final_composite_key_for_pixels(edit_key, entry.source_size, params) == key
+                && let Some(stats) = entry.colorize_stats
+            {
+                return Some(stats);
+            }
+        }
+        None
+    }
+
+    /// Read only the classification belonging to the panel's current page and effect key.
+    /// Loading/old renditions and thumbnail summaries must not become a second UI owner.
+    pub(crate) fn current_colorize_applicability(
+        &self,
+        idx: usize,
+    ) -> Option<ColorizeApplicability> {
+        let params = self.effective_params(idx);
+        if self.post_filter_bypassed
+            || self.fs_entry_is_animated(idx)
+            || params.colorize.mode != crate::colorize::ColorizeMode::MonochromeOnly
+        {
+            return None;
+        }
+        let edit_key = self.current_edit_result_key(idx);
+        let params_hash = self.final_composite_params_hash(params);
+        for bg in 0..=u8::from(self.fs_transparent_bg_mode == 1) {
+            let key = FinalCompositeKey {
+                edit_key,
+                params_hash,
+                bg,
+            };
+            if let Some(entry) = self.final_composite_cache.get(&key)
+                && self
+                    .final_ai_key_for_pixels(edit_key, entry.source_size, params)
+                    .map_or(0, |ai| ai.bg)
+                    == bg
+                && let Some(decision) = entry.colorize_applicability
+                && decision.p95_residual.is_some()
+            {
+                return Some(decision);
+            }
+        }
+        None
+    }
+
     pub(crate) fn exact_complete_final_pixels_available(&self, idx: usize) -> bool {
+        // Existing input-load suppression may use the display-only base.
         self.exact_complete_final_composite_entry(idx).is_some()
     }
 
@@ -99199,6 +99816,7 @@ impl App {
             diagnostic_stage(&result_diagnostic, JobStage::Adopting);
             match result {
                 FinalAiResult::Ready {
+                    sana_input,
                     diagnostic,
                     job_id,
                     key,
@@ -99213,6 +99831,7 @@ impl App {
                     diagnostic_stage(&diagnostic, JobStage::Adopting);
                     let pixels = Arc::new(image);
                     let entry = FinalAiEntry {
+                        sana_input: sana_input.clone(),
                         info,
                         diagnostic_metadata: diagnostic.as_ref().map(|lease| {
                             let mut metadata = lease.metadata();
@@ -99225,7 +99844,7 @@ impl App {
                         used_upscale,
                     };
                     let retained_stored = if let Some(retained_key) = retained_key {
-                        self.insert_retained_final_ai_with_key_and_dimensions(
+                        self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
                             key.edit_key.idx,
                             retained_key,
                             retained_epoch,
@@ -99233,6 +99852,7 @@ impl App {
                             used_upscale,
                             canonical_dims,
                             info,
+                            sana_input.clone(),
                         )
                     } else if live_pending {
                         let idx = key.edit_key.idx;
@@ -99241,7 +99861,7 @@ impl App {
                         } else if let Some(retained_key) =
                             self.retained_final_ai_key_for(idx, key, source_size)
                         {
-                            self.insert_retained_final_ai_with_key_and_dimensions(
+                            self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
                                 idx,
                                 retained_key,
                                 self.retained_final_ai_epoch,
@@ -99249,6 +99869,7 @@ impl App {
                                 used_upscale,
                                 canonical_dims,
                                 info,
+                                sana_input.clone(),
                             )
                         } else {
                             false
@@ -99858,7 +100479,7 @@ impl App {
             self.detached_viewer_independent_active,
             self.detached_image_windows.len(),
             self.detached_viewer_open_next_still_detached_once,
-            self.fs_open_intent_from_grid
+            self.fs_open_intent_from_grid.is_from_grid()
         ));
         // Inc 7 (7e): 動画→音声モード中は native presenter が hide されている (または VST ホストとして
         // 流用中)。F12 の presentation 切替は動画の場合 presenter を能動 rebuild する (下の video 分岐)
@@ -103240,7 +103861,10 @@ impl App {
         let source_key = self.metadata_cache_key(fs_idx)?;
         let bg = self.effective_upscale_bg_mode();
         let ai_effective = self.ai_will_apply_to(fs_idx);
-        let final_source = self.ensure_final_composite_pixels_with_key(ctx, fs_idx);
+        self.ensure_final_composite_material(ctx, fs_idx);
+        let final_source = self
+            .exact_complete_final_composite_entry(fs_idx)
+            .map(|(key, entry)| (key, Arc::clone(&entry.pixels)));
         let ai_cache_entry = if ai_effective {
             self.ai_upscale_cache.get(&(fs_idx, bg))
         } else {
@@ -103748,6 +104372,7 @@ impl App {
             .map(|u| {
                 u.source_key != resolution.source_key
                     || u.cache_key != resolution.cache_key
+                    || !Arc::ptr_eq(&u.source_pixels, &resolution.pixels)
                     || u.target_format != target_format
             })
             .unwrap_or(true);
@@ -103793,6 +104418,7 @@ impl App {
                 &queue,
                 resolution.source_key.clone(),
                 resolution.cache_key,
+                Arc::clone(&resolution.pixels),
                 w,
                 h,
                 &rgba,
@@ -104124,6 +104750,15 @@ impl App {
         idx: usize,
         params: &crate::adjustment::AdjustParams,
     ) -> Option<bool> {
+        self.known_monochrome_only_decision(idx, params)
+            .map(|decision| decision.applies)
+    }
+
+    pub(crate) fn known_monochrome_only_decision(
+        &self,
+        idx: usize,
+        params: &crate::adjustment::AdjustParams,
+    ) -> Option<ColorizeApplicability> {
         if !matches!(
             params.colorize.mode,
             crate::colorize::ColorizeMode::MonochromeOnly
@@ -104139,7 +104774,7 @@ impl App {
             .colorize_mono_summary_cache
             .get(&idx)
             .filter(|summary| summary.edit_key == edit_key)?;
-        Some(crate::colorize::is_near_monochrome_residual(
+        Some(ColorizeApplicability::monochrome(
             summary.p95_residual,
             params.colorize.mono_tolerance,
         ))
@@ -104338,11 +104973,15 @@ impl App {
             source_pixels.size,
             &params,
         );
+        let ai_colorize_result = self.passthrough_ai_colorize_result(idx);
         let cache_lookup_t0 = start_passthrough_rendition_perf_span(perf.as_deref());
-        if let Some(entry) = self.passthrough_rendition_cache.get(key, &source_pixels) {
+        if let Some(entry) =
+            self.passthrough_rendition_cache
+                .get(key, &source_pixels, &ai_colorize_result)
+        {
             if let Some(perf_call) = perf_call.as_deref_mut() {
                 perf_call.cache_hit = Some(true);
-                perf_call.colorize_applied = Some(entry.colorize_applied);
+                perf_call.colorize_applied = Some(entry.colorize_applicability.applies);
                 perf_call.pixel_buffer_generated_this_call = Some(false);
                 perf_call.texture_uploaded_this_call = Some(false);
             }
@@ -104381,12 +105020,13 @@ impl App {
         )
         .then(|| {
             self.final_composite_cache
-                .colorize_applied_for_rendition(key)
-                .or_else(|| self.known_monochrome_only_applicability(idx, &params))
+                .colorize_applicability_for_rendition(key)
+                .or_else(|| self.known_monochrome_only_decision(idx, &params))
         })
         .flatten();
         if let Some(perf_call) = perf_call.as_deref_mut() {
-            perf_call.colorize_applicable_override = colorize_applicable_override;
+            perf_call.colorize_applicable_override =
+                colorize_applicable_override.map(|decision| decision.applies);
             perf_call.creative_lut_applied = Some(creative_lut.is_some());
         }
         let build_pixels_t0 = start_passthrough_rendition_perf_span(perf.as_deref());
@@ -104397,6 +105037,7 @@ impl App {
             &params,
             creative_lut,
             colorize_applicable_override,
+            ai_colorize_result.as_deref(),
         );
         finish_passthrough_rendition_perf_span(
             perf.as_deref_mut(),
@@ -104432,11 +105073,11 @@ impl App {
                 ],
             );
         }
-        let colorize_applied = rendition.colorize_applied;
+        let colorize_applicability = rendition.colorize_applicability;
         let pixel_buffer_generated = rendition.pixels.is_some();
         let catalog_texture_reused = !pixel_buffer_generated && !from_edit_preview;
         if let Some(perf_call) = perf_call.as_deref_mut() {
-            perf_call.colorize_applied = Some(colorize_applied);
+            perf_call.colorize_applied = Some(colorize_applicability.applies);
             perf_call.pixel_buffer_generated_this_call = Some(pixel_buffer_generated);
             perf_call.catalog_texture_reused = Some(catalog_texture_reused);
             perf_call.texture_uploaded_this_call = Some(!catalog_texture_reused);
@@ -104480,11 +105121,12 @@ impl App {
         self.passthrough_rendition_cache.insert(
             key,
             PassthroughRenditionEntry {
+                ai_colorize_result,
                 display_basis,
                 source_pixels,
                 source_coverage,
                 _pixels: pixels,
-                colorize_applied,
+                colorize_applicability,
                 texture: texture.clone(),
             },
         );
@@ -104536,8 +105178,9 @@ impl App {
             pixels.size,
             self.effective_params(idx),
         );
+        let ai_colorize_result = self.passthrough_ai_colorize_result(idx);
         self.passthrough_rendition_cache
-            .peek(key, pixels)
+            .peek(key, pixels, &ai_colorize_result)
             .filter(|entry| {
                 self.resolve_preview_coverage_for_display(idx, entry.source_coverage)
                     .is_ok()
@@ -104583,7 +105226,7 @@ impl App {
             .rev()
             .find(|key| key.edit_key.idx == idx)
             .and_then(|key| self.passthrough_rendition_cache.entries.get(key))
-            .map(|entry| entry.colorize_applied)
+            .map(|entry| entry.colorize_applicability.applies)
     }
 
     /// 一旦 `fs_upload_backlog` に積み、現在ページ + もう 1 枚だけ `ctx.load_texture` する。
@@ -106876,17 +107519,17 @@ impl App {
             crate::logger::log(format!(
                 "[VST3 startup] defer parked media open idx={next_idx} until background load completes"
             ));
-            self.vst3_deferred_media_open = Some(next_idx);
+            self.vst3_deferred_media_open =
+                Some(DeferredMediaOpen::new(next_idx, FsGridOpenIntent::None));
             return;
         }
-        self.vst3_deferred_media_open = None;
         if target_is_video && !cached {
             self.fs_video_open_autoplay_override = autoplay_override;
             self.fs_video_open_ignore_resume_once = ignore_resume;
         }
         // This load boundary already retires other players in the mounted context,
         // saves resume positions and carries the context owner through a deferred open.
-        self.load_parked_live_media_target(next_idx, origin);
+        self.load_parked_live_media_target(next_idx, origin, FsGridOpenIntent::None);
         self.fs_video_open_autoplay_override = None;
         self.fs_video_open_ignore_resume_once = false;
         if cached {
@@ -106929,12 +107572,13 @@ impl App {
         &mut self,
         next_idx: usize,
         origin: crate::video::PlaybackStartOrigin,
+        open_intent: FsGridOpenIntent,
     ) {
         let drops_output = self
             .fs_cache
             .iter()
             .any(|(idx, entry)| *idx != next_idx && matches!(entry, FsCacheEntry::Video { .. }));
-        self.start_media_load_with_origin(next_idx, origin);
+        self.start_media_load_with_origin(next_idx, origin, open_intent);
         if drops_output {
             self.video_presentation_transition
                 .retire_media_output(self.viewer_presentation);
@@ -106946,6 +107590,7 @@ impl App {
         if !self.viewer_item_is_media(next_idx) {
             return false;
         }
+        self.retire_mounted_deferred_media_open("parked_open_replaced");
         self.sync_main_selection_from_viewer_idx(next_idx);
         self.fullscreen_epub_source = None;
         self.fullscreen_idx = Some(next_idx);
@@ -106956,7 +107601,7 @@ impl App {
         self.video_audio_vst = None;
         self.video_audio_mode_runtime = None;
         self.video_continuous_last_eof = None;
-        self.fs_open_intent_from_grid = false;
+        self.fs_open_intent_from_grid = false.into();
         self.fs_video_open_autoplay_override = None;
         self.fs_video_open_ignore_resume_once = false;
         true
@@ -108254,6 +108899,12 @@ impl App {
         {
             self.show_mangajanai_addon_dialog(ctx);
         }
+        if !main_viewer_blocked
+            && self.fullscreen_idx.is_none()
+            && self.sana_colorize_dialog_on_main()
+        {
+            self.show_sana_colorize_setup(ctx);
+        }
         // 編集用追加パック (フォント + 被写体分離モデル) のオンライン取得ダイアログ。
         // ⚠️ フルスクリーン中はフルスクリーンビューポート側 (ui_fullscreen.rs) で描画する
         //    (VST3 マネージャと同様。両ビューポートで描くと egui::Window の位置が二重管理に
@@ -108990,6 +109641,7 @@ impl App {
     ) -> crate::video::NativeVideoOutputConfig {
         // Keep the existing config constructor API stable for callers without App state.
         // Product output entry points initialize proofing before spawning/attaching output.
+        config.display_mirror = self.display_mirror.0;
         config.display_color_transform = self.native_display_color_snapshot();
         config
     }
@@ -109625,6 +110277,7 @@ impl eframe::App for App {
         self.poll_vlm_setup(ctx);
         self.poll_depth_setup(ctx);
         self.poll_manga_setup(ctx);
+        self.poll_sana_colorize_setup(ctx);
         #[cfg(windows)]
         self.poll_caption_job();
         self.poll_tagger_setup(ctx);
@@ -112468,6 +113121,9 @@ fn save_video_resume_position(
 fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     let _diagnostic_scope = crate::ai::diagnostic_observation::enter(job.diagnostic.clone());
     diagnostic_stage(&job.diagnostic, JobStage::ModelLoad);
+    let sana_input = job.sana_source.as_ref().map(|pixels| {
+        Arc::new(crate::ai::sana_colorize::input::SanaInput::from_edit_result(pixels))
+    });
     let job_id = job.job_id;
     let key = job.key;
     let manager = &job.manager;
@@ -112527,6 +113183,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     diagnostic_stage(&job.diagnostic, JobStage::ResultWaiting);
     match execution {
         Ok(output) => FinalAiResult::Ready {
+            sana_input,
             diagnostic: job.diagnostic.clone(),
             canonical_dims: job.canonical_dims,
             job_id,
@@ -112699,6 +113356,8 @@ fn native_video_presenter_config(
         editor_ui_snapshot,
         main_hwnd_for_raise,
         video_grade,
+        user_rotation: crate::rotation_db::Rotation::None,
+        display_mirror: false,
         display_color_transform: None,
         chrome,
         scale_filter,
@@ -112795,6 +113454,9 @@ pub(crate) mod source_texture_test_support;
 mod spread_shift_lifecycle_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod colorize_mono_entry_tests;
 
 #[cfg(test)]
 mod composition_detach_tests;

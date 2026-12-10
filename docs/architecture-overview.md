@@ -1,5 +1,23 @@
 # アーキテクチャ概観
 
+## AI 着色 (§1.1020)
+
+`ai::sana_colorize` が編集直後の輝度入力の内容アドレス、5 項目のタグ、決定的な Sana v1 サンプラー、alpha と規則 1 の輝度を保ち、明部の暗化を最大 64 階調・暗部の明化を最大 16 階調許す色差合成を持つ (段 I)。
+App に一つの `SanaColorizeService` の単一 worker が 5 つの動的寸法 DirectML セッションを専有し、既存の `ModelSessions` の LRU には入れない。
+受付・revision・待ち行列・相乗りを同じ所有者で確定し、終端結果は ticket が保持する。結果の再利用は 64 件のメモリ LRU と
+`cache/ai-colorize/` の可逆 WebP (上限 1 GiB) で行う。既存キャッシュ全削除の I/O worker はこの保存結果も削除する。
+全削除と保存・容量退去は共通の I/O mutex で直列化し、走査・退去中に外部で消えたファイルだけを飛ばして続ける。
+`sana_colorize_addon` が追加モデルの不変 snapshot と起動時確認・取得後の全 hash 検証・次回起動時の削除を所有する。
+
+`app/sana_colorize` は共有サービスの受付を導出し、context 所有の final entry と既存 pending map で着色の仕上げを進める。
+セッションは worker が最後の推論終了または着色有効・Ready の表示単位の変化から固定 60 秒、依頼も書き出し lease も無ければ解放し、全画面の開閉には依存しない。
+`complete` と着色の終端を分け、遅れたページは他の最終段を済ませた白黒を描き、表示中の仕上げ完了時だけフェードする。
+旧カラー保持・画素出力の終端待ち・代役とパノラマの画素同一性もこの状態を使う。導入画面・補正パネル・設定への接続を持つ。
+`DisplayAdjust` の書き出し・編集コピー・実体化・本への追加は worker で受付の確定と着色を待ち、操作全体の lease がセッションを保持する。
+App の logic service は描画が止まっていても導入完了と受付を進め、Remote barrier は受付停止後の待ち件数と活動 lease を数える。
+Remote 自体は AI 着色を行わず保存値を保持する。設計・実装記録と検証状況は [計画](ai-colorize-1020-plan.md)、配布物の作成は
+[作成ツール](../tools/sana_colorize_model/README.md) を参照。
+
 ## 動画アップスケールの失敗・復号・作業データの所有 (§1.984 / §1.1001)
 
 `video::upscale::paths` が manifest のファイル名による作業フォルダの所有判定を一元化する。
@@ -977,7 +995,12 @@ synthetic keyもlogical registration／key単位で終端権限を持ち、physi
 | `adjustment.rs` | `AdjustParams` (輝度/コントラスト/γ/彩度/色温度…)、LUT 適用、オート補正 |
 | `ai/runtime.rs` | GUI process 全体で一つの `Arc<AiRuntimeInitOwner>` が DirectML runtime constructor を UI thread 外で一度だけ実行し、`Dormant / Initializing / Ready(Arc<AiRuntime>) / Failed(Arc<AiError>)` を所有する。App / Remote / materializer と各 AI worker はこの terminal snapshot または cancel-aware waiter だけを使う。spawn failure / panic も Failed を publish して全 waiter を起こし、process 内再試行や別 constructor を作らない。`ort` rc.12 は upstream `17ed727` の local backportで dynamic load 初期化失敗時の ORT API 再入を除去する |
 | `ai/final_pipeline.rs` | fullscreen と remote AI が共有する effective upscale / denoise model 選択、native 寸法 size gate、model load、denoise → upscale 実行順の正本。任意の progress sink を受け、local は no-op、remote は model / tile phase を job progress へ投影する。model load failure 時の既存 fallback と cancel 境界を共有し、本体と remote の適用判定・出力順を分岐させない |
-| `final_composite.rs` | 静止画のページ個別 > 現在地標準 > global 解決、`FinalCompositePlan`、tone → smart sharpen → colorize → Creative LUT → post_filter の共有 CPU executor。元画像・編集結果の materialize、final AI、cache / worker / GPU upload は App / remote adapter 側に残す |
+| `final_composite.rs` | 静止画のページ個別 > 現在地標準 > global 解決、`FinalCompositePlan`、tone → smart sharpen → colorize → Creative LUT → post_filter の共有 CPU executor。AI 着色の NonBlocking / Blocking / Finish と結果の状態を扱う。元画像・編集結果の materialize、final AI、cache / worker / GPU upload は App / remote adapter 側に残す |
+| `ai/sana_colorize/` | 編集直後の SanaInput・内容アドレス・タグ・決定的な Sana v1 推論・色差合成。単一サービスが受付/revision・ticket・2 列の優先度キュー・5 グラフの DirectML セッション・メモリ/ディスク結果を所有する |
+| `sana_colorize_addon.rs` | Sana の固定モデル pack の検証、導入 snapshot、取得・削除予約。追加モデルの保存先は `<data_dir>/addons/sana-colorize/` |
+| `app/sana_colorize.rs` / `app/sana_colorize/` | App 共有の受付導出、context 所有 entry の仕上げ・照合・昇格、旧カラー保持、通常描画のフェード・画素同一性・計測 |
+| `ui_sana_colorize.rs` | 補正パネルの方式・混ぜ具合・5 項目のタグと利用不可理由。値は既存 ColorizeParams と補正スコープ・スロットへ保存する |
+| `ui_dialogs/sana_colorize_addon.rs` | 追加モデルの確認・取得画面と環境設定の導入状態・削除 UI。logic service の導入 poll と描画を分け、画面を閉じても受付の確定を進める |
 | `adjustment_db.rs` | ページ個別補正・お気に入り標準補正と、お気に入り UUID ごとの表示状態を `adjustment.db` に永続化。表示状態は起動時に全件ロードし、削除済み UUID を prune する |
 | `favorite_view_state.rs` | お気に入り別表示状態の 500ms debounce と SQLite 書き込み worker。メモリ正本は即時更新し、DB commit だけを UI thread 外で UUID ごとにまとめる。単一直列 queue が Set / Remove / Clear の順序を保証し、終了時は在庫を drain する |
 | `edit_bundle.rs` | ページ個別補正、消しゴム、隠蔽加工、補正レイヤー、切り取り、注釈の 6 系統を `PageEditBundle` として snapshot 化し、対象寸法への変換と 6 DB の attached transaction による全置換を担う。空 bundle も同じ経路で各行を DELETE する |

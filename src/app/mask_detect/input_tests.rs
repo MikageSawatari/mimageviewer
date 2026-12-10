@@ -10,6 +10,7 @@ use crate::displayed_image_transform::{
 fn transform() -> DisplayedImageTransform {
     DisplayedImageTransform::from_resolved_rect(
         DisplayedImageTransformInput {
+            mirror_x: false,
             page_idx: 0,
             viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0)),
             source_size: egui::vec2(8.0, 8.0),

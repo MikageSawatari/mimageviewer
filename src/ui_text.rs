@@ -7234,7 +7234,7 @@ fn edit_object_ui(
         let mut deg = o.rotation_rad.to_degrees();
         if ui
             .add(
-                egui::Slider::new(&mut deg, -180.0..=180.0)
+                crate::ui_helpers::PanelSlider::new(&mut deg, -180.0..=180.0)
                     .text("回転°")
                     .clamping(egui::SliderClamping::Edits),
             )
@@ -7948,7 +7948,7 @@ fn text_block_ui(
     });
     if ui
         .add(
-            egui::Slider::new(&mut t.size_px, 8.0..=400.0)
+            crate::ui_helpers::PanelSlider::new(&mut t.size_px, 8.0..=400.0)
                 .text("サイズ")
                 .clamping(egui::SliderClamping::Edits),
         )
@@ -8041,7 +8041,7 @@ fn text_block_ui(
                 *changed = true;
             }
             if ui
-                .add(egui::Slider::new(&mut o.width_px, 0.0..=30.0).text("太さ"))
+                .add(crate::ui_helpers::PanelSlider::new(&mut o.width_px, 0.0..=30.0).text("太さ"))
                 .changed()
             {
                 *changed = true;
@@ -8094,13 +8094,13 @@ fn text_block_ui(
     }
     // 行間 / 字間。
     if ui
-        .add(egui::Slider::new(&mut t.line_gap, -20.0..=80.0).text("行間"))
+        .add(crate::ui_helpers::PanelSlider::new(&mut t.line_gap, -20.0..=80.0).text("行間"))
         .changed()
     {
         *changed = true;
     }
     if ui
-        .add(egui::Slider::new(&mut t.letter_gap, -10.0..=60.0).text("字間"))
+        .add(crate::ui_helpers::PanelSlider::new(&mut t.letter_gap, -10.0..=60.0).text("字間"))
         .changed()
     {
         *changed = true;
@@ -8123,7 +8123,11 @@ fn text_effects_ui(ui: &mut egui::Ui, t: &mut TextBlock, changed: &mut bool) {
                     *changed = true;
                 }
                 *changed |= ui
-                    .add(egui::Slider::new(&mut outline.width_px, 0.0..=48.0).text("太さ"))
+                    .add(
+                        crate::ui_helpers::PanelSlider::new(&mut outline.width_px, 0.0..=48.0)
+                            .id_salt(("text_extra_outline_width", i))
+                            .text("太さ"),
+                    )
                     .labelled_by(outline_label.id)
                     .changed();
                 if ui.small_button("削除").clicked() {
@@ -8177,9 +8181,10 @@ fn text_effects_ui(ui: &mut egui::Ui, t: &mut TextBlock, changed: &mut bool) {
             *changed |= response.changed();
         });
         *changed |= ui
-            .add(egui::Slider::new(&mut sh.blur_px, 0.0..=48.0).text("ぼかし"))
+            .add(crate::ui_helpers::PanelSlider::new(&mut sh.blur_px, 0.0..=48.0).text("ぼかし"))
             .changed();
-        let response = ui.add(egui::Slider::new(&mut sh.spread_px, 0.0..=24.0).text("広がり"));
+        let response = ui
+            .add(crate::ui_helpers::PanelSlider::new(&mut sh.spread_px, 0.0..=24.0).text("広がり"));
         crate::ui_helpers::set_accessibility_label(&response, "影 広がり");
         *changed |= response.changed();
     }
@@ -8203,9 +8208,11 @@ fn text_effects_ui(ui: &mut egui::Ui, t: &mut TextBlock, changed: &mut bool) {
             }
         });
         *changed |= ui
-            .add(egui::Slider::new(&mut glow.radius_px, 0.0..=64.0).text("半径"))
+            .add(crate::ui_helpers::PanelSlider::new(&mut glow.radius_px, 0.0..=64.0).text("半径"))
             .changed();
-        let response = ui.add(egui::Slider::new(&mut glow.spread_px, 0.0..=32.0).text("広がり"));
+        let response = ui.add(
+            crate::ui_helpers::PanelSlider::new(&mut glow.spread_px, 0.0..=32.0).text("広がり"),
+        );
         crate::ui_helpers::set_accessibility_label(&response, "発光 広がり");
         *changed |= response.changed();
     }
@@ -8229,10 +8236,10 @@ fn text_effects_ui(ui: &mut egui::Ui, t: &mut TextBlock, changed: &mut bool) {
             }
         });
         *changed |= ui
-            .add(egui::Slider::new(&mut bg.padding_px, 0.0..=80.0).text("余白"))
+            .add(crate::ui_helpers::PanelSlider::new(&mut bg.padding_px, 0.0..=80.0).text("余白"))
             .changed();
         *changed |= ui
-            .add(egui::Slider::new(&mut bg.corner_px, 0.0..=80.0).text("角丸"))
+            .add(crate::ui_helpers::PanelSlider::new(&mut bg.corner_px, 0.0..=80.0).text("角丸"))
             .changed();
     }
 
@@ -8300,21 +8307,21 @@ fn marker_bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut 
     {
         *changed |= ui
             .add(
-                egui::Slider::new(half_w, 20.0..=800.0)
+                crate::ui_helpers::PanelSlider::new(half_w, 20.0..=800.0)
                     .text("半幅")
                     .clamping(egui::SliderClamping::Edits),
             )
             .changed();
         *changed |= ui
             .add(
-                egui::Slider::new(half_h, 1.0..=800.0)
+                crate::ui_helpers::PanelSlider::new(half_h, 1.0..=800.0)
                     .text("半高")
                     .clamping(egui::SliderClamping::Edits),
             )
             .changed();
         *changed |= ui
             .add(
-                egui::Slider::new(corner_px, 0.0..=200.0)
+                crate::ui_helpers::PanelSlider::new(corner_px, 0.0..=200.0)
                     .text("角丸")
                     .clamping(egui::SliderClamping::Edits),
             )
@@ -8331,7 +8338,7 @@ fn marker_bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut 
         });
     }
     if ui
-        .add(egui::Slider::new(&mut b.fill_opacity, 0.0..=1.0).text("不透明度"))
+        .add(crate::ui_helpers::PanelSlider::new(&mut b.fill_opacity, 0.0..=1.0).text("不透明度"))
         .changed()
     {
         *changed = true;
@@ -8352,7 +8359,7 @@ fn annotation_arrow_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &m
         let mut full_length = *half_w * 2.0;
         if ui
             .add(
-                egui::Slider::new(&mut full_length, 20.0..=2000.0)
+                crate::ui_helpers::PanelSlider::new(&mut full_length, 20.0..=2000.0)
                     .text("全長")
                     .clamping(egui::SliderClamping::Edits),
             )
@@ -8365,7 +8372,7 @@ fn annotation_arrow_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &m
         let mut shaft_width = shaft_half_px.unwrap_or(*half_h * 0.45) * 2.0;
         if ui
             .add(
-                egui::Slider::new(&mut shaft_width, 1.0..=60.0)
+                crate::ui_helpers::PanelSlider::new(&mut shaft_width, 1.0..=60.0)
                     .text("線太さ")
                     .clamping(egui::SliderClamping::Edits),
             )
@@ -8378,7 +8385,7 @@ fn annotation_arrow_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &m
         let mut head_length = head_len_px.unwrap_or(*half_w * 0.9);
         if ui
             .add(
-                egui::Slider::new(&mut head_length, 1.0..=2000.0)
+                crate::ui_helpers::PanelSlider::new(&mut head_length, 1.0..=2000.0)
                     .text("先端の長さ")
                     .clamping(egui::SliderClamping::Edits),
             )
@@ -8391,7 +8398,7 @@ fn annotation_arrow_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &m
         let mut head_width = *half_h * 2.0;
         if ui
             .add(
-                egui::Slider::new(&mut head_width, 2.0..=1000.0)
+                crate::ui_helpers::PanelSlider::new(&mut head_width, 2.0..=1000.0)
                     .text("先端の幅")
                     .clamping(egui::SliderClamping::Edits),
             )
@@ -8411,7 +8418,7 @@ fn annotation_arrow_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &m
             *changed = true;
         }
         if ui
-            .add(egui::Slider::new(&mut b.fill_opacity, 0.0..=1.0).text("不透明"))
+            .add(crate::ui_helpers::PanelSlider::new(&mut b.fill_opacity, 0.0..=1.0).text("不透明"))
             .changed()
         {
             *changed = true;
@@ -8452,7 +8459,7 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
                     let mut radius = *rx;
                     if ui
                         .add(
-                            egui::Slider::new(&mut radius, 20.0..=800.0)
+                            crate::ui_helpers::PanelSlider::new(&mut radius, 20.0..=800.0)
                                 .text("半径")
                                 .clamping(egui::SliderClamping::Edits),
                         )
@@ -8465,14 +8472,14 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
                 } else {
                     *changed |= ui
                         .add(
-                            egui::Slider::new(rx, 20.0..=800.0)
+                            crate::ui_helpers::PanelSlider::new(rx, 20.0..=800.0)
                                 .text("rx")
                                 .clamping(egui::SliderClamping::Edits),
                         )
                         .changed();
                     *changed |= ui
                         .add(
-                            egui::Slider::new(ry, 20.0..=800.0)
+                            crate::ui_helpers::PanelSlider::new(ry, 20.0..=800.0)
                                 .text("ry")
                                 .clamping(egui::SliderClamping::Edits),
                         )
@@ -8488,21 +8495,21 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_w, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_w, 20.0..=800.0)
                             .text("半幅")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_h, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_h, 20.0..=800.0)
                             .text("半高")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
             }
             *changed |= ui
-                .add(egui::Slider::new(corner_px, 0.0..=200.0).text("角丸"))
+                .add(crate::ui_helpers::PanelSlider::new(corner_px, 0.0..=200.0).text("角丸"))
                 .changed();
         }
         BubbleShape::Burst {
@@ -8515,24 +8522,24 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(rx, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(rx, 20.0..=800.0)
                             .text("rx")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(ry, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(ry, 20.0..=800.0)
                             .text("ry")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
             }
             *changed |= ui
-                .add(egui::Slider::new(spikes, 5..=40).text("トゲ数"))
+                .add(crate::ui_helpers::PanelSlider::new(spikes, 5..=40).text("トゲ数"))
                 .changed();
             *changed |= ui
-                .add(egui::Slider::new(jag, 0.2..=0.9).text("トゲの深さ"))
+                .add(crate::ui_helpers::PanelSlider::new(jag, 0.2..=0.9).text("トゲの深さ"))
                 .changed();
             shape_seed_row(ui, shape_seed, changed);
         }
@@ -8546,24 +8553,24 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(rx, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(rx, 20.0..=800.0)
                             .text("rx")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(ry, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(ry, 20.0..=800.0)
                             .text("ry")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
             }
             *changed |= ui
-                .add(egui::Slider::new(lobes, 5..=24).text("こぶ数"))
+                .add(crate::ui_helpers::PanelSlider::new(lobes, 5..=24).text("こぶ数"))
                 .changed();
             *changed |= ui
-                .add(egui::Slider::new(amp, 0.04..=0.4).text("こぶの深さ"))
+                .add(crate::ui_helpers::PanelSlider::new(amp, 0.04..=0.4).text("こぶの深さ"))
                 .changed();
             shape_seed_row(ui, shape_seed, changed);
         }
@@ -8571,35 +8578,35 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(rx, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(rx, 20.0..=800.0)
                             .text("rx")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(ry, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(ry, 20.0..=800.0)
                             .text("ry")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
             }
             *changed |= ui
-                .add(egui::Slider::new(sides, 3..=12).text("辺の数"))
+                .add(crate::ui_helpers::PanelSlider::new(sides, 3..=12).text("辺の数"))
                 .changed();
         }
         BubbleShape::Diamond { half_w, half_h } => {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_w, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_w, 20.0..=800.0)
                             .text("半幅")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_h, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_h, 20.0..=800.0)
                             .text("半高")
                             .clamping(egui::SliderClamping::Edits),
                     )
@@ -8610,14 +8617,14 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(rx, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(rx, 20.0..=800.0)
                             .text("rx")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(ry, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(ry, 20.0..=800.0)
                             .text("ry")
                             .clamping(egui::SliderClamping::Edits),
                     )
@@ -8633,14 +8640,14 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_w, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_w, 20.0..=800.0)
                             .text("長さ半分")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_h, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_h, 20.0..=800.0)
                             .text("幅半分")
                             .clamping(egui::SliderClamping::Edits),
                     )
@@ -8648,7 +8655,7 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             }
             let mut deg = dir_rad.to_degrees();
             if ui
-                .add(egui::Slider::new(&mut deg, -180.0..=180.0).text("向き(度)"))
+                .add(crate::ui_helpers::PanelSlider::new(&mut deg, -180.0..=180.0).text("向き(度)"))
                 .changed()
             {
                 *dir_rad = deg.to_radians();
@@ -8664,21 +8671,21 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_w, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_w, 20.0..=800.0)
                             .text("半幅")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_h, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_h, 20.0..=800.0)
                             .text("半高")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
             }
             *changed |= ui
-                .add(egui::Slider::new(corner_px, 0.0..=200.0).text("角丸"))
+                .add(crate::ui_helpers::PanelSlider::new(corner_px, 0.0..=200.0).text("角丸"))
                 .changed();
             shape_seed_row(ui, shape_seed, changed);
         }
@@ -8691,21 +8698,21 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(rx, 40.0..=1000.0)
+                        crate::ui_helpers::PanelSlider::new(rx, 40.0..=1000.0)
                             .text("外半径rx")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(ry, 40.0..=1000.0)
+                        crate::ui_helpers::PanelSlider::new(ry, 40.0..=1000.0)
                             .text("外半径ry")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
             }
             *changed |= ui
-                .add(egui::Slider::new(count, 8..=200).text("線の本数"))
+                .add(crate::ui_helpers::PanelSlider::new(count, 8..=200).text("線の本数"))
                 .changed();
             shape_seed_row(ui, shape_seed, changed);
         }
@@ -8719,25 +8726,25 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_w, 40.0..=1000.0)
+                        crate::ui_helpers::PanelSlider::new(half_w, 40.0..=1000.0)
                             .text("半幅")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_h, 40.0..=1000.0)
+                        crate::ui_helpers::PanelSlider::new(half_h, 40.0..=1000.0)
                             .text("半高")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
             }
             *changed |= ui
-                .add(egui::Slider::new(count, 8..=200).text("線の本数"))
+                .add(crate::ui_helpers::PanelSlider::new(count, 8..=200).text("線の本数"))
                 .changed();
             let mut deg = dir_rad.to_degrees();
             if ui
-                .add(egui::Slider::new(&mut deg, -180.0..=180.0).text("向き(度)"))
+                .add(crate::ui_helpers::PanelSlider::new(&mut deg, -180.0..=180.0).text("向き(度)"))
                 .changed()
             {
                 *dir_rad = deg.to_radians();
@@ -8749,14 +8756,14 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_w, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_w, 20.0..=800.0)
                             .text("半幅")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_h, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_h, 20.0..=800.0)
                             .text("半高")
                             .clamping(egui::SliderClamping::Edits),
                     )
@@ -8772,14 +8779,14 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(rx, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(rx, 20.0..=800.0)
                             .text("rx")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(ry, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(ry, 20.0..=800.0)
                             .text("ry")
                             .clamping(egui::SliderClamping::Edits),
                     )
@@ -8796,21 +8803,21 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_w, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_w, 20.0..=800.0)
                             .text("半幅")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_h, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_h, 20.0..=800.0)
                             .text("半高")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
             }
             *changed |= ui
-                .add(egui::Slider::new(corner_px, 0.0..=200.0).text("角丸"))
+                .add(crate::ui_helpers::PanelSlider::new(corner_px, 0.0..=200.0).text("角丸"))
                 .changed();
             shape_seed_row(ui, shape_seed, changed);
         }
@@ -8823,24 +8830,24 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             if !auto {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_w, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_w, 20.0..=800.0)
                             .text("半幅")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
                 *changed |= ui
                     .add(
-                        egui::Slider::new(half_h, 20.0..=800.0)
+                        crate::ui_helpers::PanelSlider::new(half_h, 20.0..=800.0)
                             .text("半高")
                             .clamping(egui::SliderClamping::Edits),
                     )
                     .changed();
             }
             *changed |= ui
-                .add(egui::Slider::new(corner_px, 0.0..=200.0).text("角丸"))
+                .add(crate::ui_helpers::PanelSlider::new(corner_px, 0.0..=200.0).text("角丸"))
                 .changed();
             *changed |= ui
-                .add(egui::Slider::new(gap_px, 2.0..=40.0).text("線の間隔"))
+                .add(crate::ui_helpers::PanelSlider::new(gap_px, 2.0..=40.0).text("線の間隔"))
                 .changed();
         }
     }
@@ -8868,7 +8875,10 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
                 *changed = true;
             }
             if ui
-                .add(egui::Slider::new(&mut b.fill_opacity, 0.0..=1.0).text("不透明"))
+                .add(
+                    crate::ui_helpers::PanelSlider::new(&mut b.fill_opacity, 0.0..=1.0)
+                        .text("不透明"),
+                )
                 .changed()
             {
                 *changed = true;
@@ -8885,7 +8895,10 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             *changed = true;
         }
         if ui
-            .add(egui::Slider::new(&mut b.outline.width_px, 0.0..=30.0).text("線幅"))
+            .add(
+                crate::ui_helpers::PanelSlider::new(&mut b.outline.width_px, 0.0..=30.0)
+                    .text("線幅"),
+            )
             .changed()
         {
             *changed = true;
@@ -8893,7 +8906,7 @@ fn bubble_body_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
     });
     // 内側余白。(自動サイズ・結合トグルは常時表示エリアへ移動した。)
     if ui
-        .add(egui::Slider::new(&mut b.padding_px, 0.0..=120.0).text("余白"))
+        .add(crate::ui_helpers::PanelSlider::new(&mut b.padding_px, 0.0..=120.0).text("余白"))
         .changed()
     {
         *changed = true;
@@ -8948,7 +8961,7 @@ fn bubble_tail_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
     if !t.base_auto {
         *changed |= ui
             .add(
-                egui::Slider::new(&mut t.base_t, 0.0..=1.0)
+                crate::ui_helpers::PanelSlider::new(&mut t.base_t, 0.0..=1.0)
                     .text("付け根位置")
                     .clamping(egui::SliderClamping::Edits),
             )
@@ -8960,7 +8973,7 @@ fn bubble_tail_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
         "付け根の太さ"
     };
     *changed |= ui
-        .add(egui::Slider::new(&mut t.width_px, 4.0..=200.0).text(w_label))
+        .add(crate::ui_helpers::PanelSlider::new(&mut t.width_px, 4.0..=200.0).text(w_label))
         .changed();
 }
 
@@ -9051,14 +9064,14 @@ fn window_body_ui(ui: &mut egui::Ui, w: &mut MessageWindowObject, changed: &mut 
         SizeMode::Inset => {
             *changed |= ui
                 .add(
-                    egui::Slider::new(&mut w.half_w, 40.0..=1200.0)
+                    crate::ui_helpers::PanelSlider::new(&mut w.half_w, 40.0..=1200.0)
                         .text("半幅")
                         .clamping(egui::SliderClamping::Edits),
                 )
                 .changed();
             *changed |= ui
                 .add(
-                    egui::Slider::new(&mut w.half_h, 24.0..=800.0)
+                    crate::ui_helpers::PanelSlider::new(&mut w.half_h, 24.0..=800.0)
                         .text("半高")
                         .clamping(egui::SliderClamping::Edits),
                 )
@@ -9067,13 +9080,16 @@ fn window_body_ui(ui: &mut egui::Ui, w: &mut MessageWindowObject, changed: &mut 
         SizeMode::FullWidth => {
             *changed |= ui
                 .add(
-                    egui::Slider::new(&mut w.half_h, 24.0..=800.0)
+                    crate::ui_helpers::PanelSlider::new(&mut w.half_h, 24.0..=800.0)
                         .text("半高")
                         .clamping(egui::SliderClamping::Edits),
                 )
                 .changed();
             *changed |= ui
-                .add(egui::Slider::new(&mut w.margin_px, 0.0..=300.0).text("左右余白"))
+                .add(
+                    crate::ui_helpers::PanelSlider::new(&mut w.margin_px, 0.0..=300.0)
+                        .text("左右余白"),
+                )
                 .changed();
         }
         SizeMode::AutoFitText => {
@@ -9085,7 +9101,7 @@ fn window_body_ui(ui: &mut egui::Ui, w: &mut MessageWindowObject, changed: &mut 
         }
     }
     *changed |= ui
-        .add(egui::Slider::new(&mut w.corner_px, 0.0..=80.0).text("角丸"))
+        .add(crate::ui_helpers::PanelSlider::new(&mut w.corner_px, 0.0..=80.0).text("角丸"))
         .changed();
 
     // 背景 (塗り)。
@@ -9121,7 +9137,10 @@ fn window_body_ui(ui: &mut egui::Ui, w: &mut MessageWindowObject, changed: &mut 
             });
         }
         *changed |= ui
-            .add(egui::Slider::new(&mut w.fill_opacity, 0.0..=1.0).text("不透明度"))
+            .add(
+                crate::ui_helpers::PanelSlider::new(&mut w.fill_opacity, 0.0..=1.0)
+                    .text("不透明度"),
+            )
             .changed();
         if w.fill_mode == FillMode::GradientScrim {
             ui.horizontal_wrapped(|ui| {
@@ -9181,11 +9200,17 @@ fn window_body_ui(ui: &mut egui::Ui, w: &mut MessageWindowObject, changed: &mut 
             }
         });
         *changed |= ui
-            .add(egui::Slider::new(&mut w.outline.width_px, 0.0..=12.0).text("枠太さ"))
+            .add(
+                crate::ui_helpers::PanelSlider::new(&mut w.outline.width_px, 0.0..=12.0)
+                    .text("枠太さ"),
+            )
             .changed();
         if w.frame == FrameStyle::DoubleLine {
             *changed |= ui
-                .add(egui::Slider::new(&mut w.frame_gap_px, 2.0..=24.0).text("二重間隔"))
+                .add(
+                    crate::ui_helpers::PanelSlider::new(&mut w.frame_gap_px, 2.0..=24.0)
+                        .text("二重間隔"),
+                )
                 .changed();
         }
     }
@@ -9273,7 +9298,10 @@ fn window_parts_ui(ui: &mut egui::Ui, w: &mut MessageWindowObject, changed: &mut
     }
     if w.name_plate.mode != NamePlateMode::None {
         *changed |= ui
-            .add(egui::Slider::new(&mut w.name_plate.name.size_px, 8.0..=120.0).text("文字サイズ"))
+            .add(
+                crate::ui_helpers::PanelSlider::new(&mut w.name_plate.name.size_px, 8.0..=120.0)
+                    .text("文字サイズ"),
+            )
             .changed();
         if matches!(
             w.name_plate.mode,
@@ -9308,15 +9336,23 @@ fn window_parts_ui(ui: &mut egui::Ui, w: &mut MessageWindowObject, changed: &mut
             });
             *changed |= ui
                 .add(
-                    egui::Slider::new(&mut w.name_plate.outline.width_px, 0.0..=10.0)
-                        .text("枠太さ"),
+                    crate::ui_helpers::PanelSlider::new(
+                        &mut w.name_plate.outline.width_px,
+                        0.0..=10.0,
+                    )
+                    .text("枠太さ"),
                 )
                 .changed();
             *changed |= ui
-                .add(egui::Slider::new(&mut w.name_plate.corner_px, 0.0..=40.0).text("角丸"))
+                .add(
+                    crate::ui_helpers::PanelSlider::new(&mut w.name_plate.corner_px, 0.0..=40.0)
+                        .text("角丸"),
+                )
                 .changed();
-            let response =
-                ui.add(egui::Slider::new(&mut w.name_plate.padding_px, 0.0..=40.0).text("余白"));
+            let response = ui.add(
+                crate::ui_helpers::PanelSlider::new(&mut w.name_plate.padding_px, 0.0..=40.0)
+                    .text("余白"),
+            );
             crate::ui_helpers::set_accessibility_label(&response, "名前プレート 余白");
             *changed |= response.changed();
         }
@@ -9349,7 +9385,10 @@ fn window_parts_ui(ui: &mut egui::Ui, w: &mut MessageWindowObject, changed: &mut
     });
     if w.portrait.side != PortraitSide::None {
         *changed |= ui
-            .add(egui::Slider::new(&mut w.portrait.width_px, 40.0..=600.0).text("幅"))
+            .add(
+                crate::ui_helpers::PanelSlider::new(&mut w.portrait.width_px, 40.0..=600.0)
+                    .text("幅"),
+            )
             .changed();
         if w.portrait.fill.is_none() {
             w.portrait.fill = Some(Rgba::new(70, 74, 92, 255));
@@ -9364,8 +9403,9 @@ fn window_parts_ui(ui: &mut egui::Ui, w: &mut MessageWindowObject, changed: &mut
                 }
             });
         }
-        let response =
-            ui.add(egui::Slider::new(&mut w.portrait.margin_px, 0.0..=60.0).text("余白"));
+        let response = ui.add(
+            crate::ui_helpers::PanelSlider::new(&mut w.portrait.margin_px, 0.0..=60.0).text("余白"),
+        );
         crate::ui_helpers::set_accessibility_label(&response, "立ち絵枠 余白");
         *changed |= response.changed();
     }
@@ -9467,10 +9507,18 @@ fn bubble_deco_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
             }
         });
         *changed |= ui
-            .add(egui::Slider::new(&mut layer.density, 0.5..=12.0).text("密度"))
+            .add(
+                crate::ui_helpers::PanelSlider::new(&mut layer.density, 0.5..=12.0)
+                    .id_salt(("bubble_decoration_density", di))
+                    .text("密度"),
+            )
             .changed();
         *changed |= ui
-            .add(egui::Slider::new(&mut layer.size_ratio, 0.04..=0.6).text("大きさ"))
+            .add(
+                crate::ui_helpers::PanelSlider::new(&mut layer.size_ratio, 0.04..=0.6)
+                    .id_salt(("bubble_decoration_size_ratio", di))
+                    .text("大きさ"),
+            )
             .changed();
         ui.horizontal(|ui| {
             ui.label("色");
@@ -9483,7 +9531,11 @@ fn bubble_deco_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
 
         // 縁取り (0px = なし) + 縁取り色。
         *changed |= ui
-            .add(egui::Slider::new(&mut layer.outline_width, 0.0..=10.0).text("縁取り太さ"))
+            .add(
+                crate::ui_helpers::PanelSlider::new(&mut layer.outline_width, 0.0..=10.0)
+                    .id_salt(("bubble_decoration_outline_width", di))
+                    .text("縁取り太さ"),
+            )
             .changed();
         if layer.outline_width > 0.0 {
             ui.horizontal(|ui| {
@@ -9500,12 +9552,20 @@ fn bubble_deco_ui(ui: &mut egui::Ui, b: &mut BubbleObject, changed: &mut bool) {
         match layer.kind {
             DecoKind::Sparkle => {
                 *changed |= ui
-                    .add(egui::Slider::new(&mut layer.points, 3..=12).text("とがり数"))
+                    .add(
+                        crate::ui_helpers::PanelSlider::new(&mut layer.points, 3..=12)
+                            .id_salt(("bubble_decoration_points", di))
+                            .text("とがり数"),
+                    )
                     .changed();
             }
             DecoKind::Flower => {
                 *changed |= ui
-                    .add(egui::Slider::new(&mut layer.petals, 3..=10).text("花びら数"))
+                    .add(
+                        crate::ui_helpers::PanelSlider::new(&mut layer.petals, 3..=10)
+                            .id_salt(("bubble_decoration_petals", di))
+                            .text("花びら数"),
+                    )
                     .changed();
                 ui.horizontal(|ui| {
                     ui.label("中央色");
@@ -9567,7 +9627,7 @@ fn stamp_ui(
         let size_label = ui.label("大きさ");
         if ui
             .add(
-                egui::Slider::new(&mut long, 16.0..=1600.0)
+                crate::ui_helpers::PanelSlider::new(&mut long, 16.0..=1600.0)
                     .suffix("px")
                     .clamping(egui::SliderClamping::Edits),
             )
@@ -9586,7 +9646,7 @@ fn stamp_ui(
         }
     });
     if ui
-        .add(egui::Slider::new(&mut s.opacity, 0.0..=1.0).text("不透明"))
+        .add(crate::ui_helpers::PanelSlider::new(&mut s.opacity, 0.0..=1.0).text("不透明"))
         .changed()
     {
         *changed = true;
@@ -9629,7 +9689,7 @@ fn stamp_ui(
                 *changed = true;
             }
             if ui
-                .add(egui::Slider::new(&mut o.width_px, 0.0..=40.0).text("太さ"))
+                .add(crate::ui_helpers::PanelSlider::new(&mut o.width_px, 0.0..=40.0).text("太さ"))
                 .changed()
             {
                 *changed = true;
@@ -9835,6 +9895,9 @@ fn shape_half(shape: &BubbleShape) -> (f32, f32) {
         BubbleShape::DoubleStroke { half_w, half_h, .. } => (half_w, half_h),
     }
 }
+
+#[cfg(test)]
+mod panel_slider_tests;
 
 #[cfg(test)]
 mod tests {
@@ -11399,6 +11462,7 @@ mod tests {
         let image_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 800.0));
         let transform = DisplayedImageTransform::resolve(
             crate::displayed_image_transform::DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: crate::displayed_image_transform::RectPixelFit::Texels,
                 page_idx: 0,
                 viewport_rect: image_rect,

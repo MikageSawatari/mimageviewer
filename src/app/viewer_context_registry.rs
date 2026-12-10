@@ -9,6 +9,7 @@ mod ai_size_limit_context_tests {
 
     fn ai_entry() -> FinalAiEntry {
         FinalAiEntry {
+            sana_input: None,
             diagnostic_metadata: None,
             canonical_dims: None,
             source_size: [4, 6],
@@ -77,6 +78,7 @@ mod ai_size_limit_context_tests {
         owner.continuous_page_transitions.insert(
             0,
             ContinuousPageTransition {
+                ai_applied: false,
                 texture: bridge,
                 items_generation: owner.items_generation,
             },
@@ -225,6 +227,8 @@ mod ai_size_limit_context_tests {
             bundle.final_effect_pending.insert(
                 final_key,
                 FinalEffectPending {
+                    ai_colorize_finish: None,
+                    ai_colorize_priority: None,
                     diagnostic: None,
                     pdf_metadata: None,
                     canonical_dims: None,
@@ -324,6 +328,7 @@ mod ai_size_limit_context_tests {
             assert!(
                 effect_tx
                     .send(FinalCompositeResult::Ready {
+                        ai_colorize: crate::final_composite::AiColorizeOutcome::NotApplicable,
                         pixels: base.clone(),
                         elapsed_ms: 0.0,
                         timing: FinalCompositeTiming::default(),
@@ -2550,8 +2555,8 @@ pub(in crate::app) struct ViewerContextBundle {
         Arc<std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>>,
     >,
     current_color_catalog: Option<Arc<crate::catalog::CatalogDb>>,
-    /// VST3 startup load 完了まで start_fs_load を保留している、この context の media idx。
-    vst3_deferred_media_open: Option<usize>,
+    /// VST3 startup load 完了まで、media target と受理済みの入場情報を所有する要求。
+    vst3_deferred_media_open: Option<DeferredMediaOpen>,
     fullscreen_idx: Option<usize>,
     /// 分割表示中に、今どちら側を見ているか。分割していなければ `Full`。
     ///
@@ -2659,7 +2664,7 @@ pub(in crate::app) struct ViewerContextBundle {
     reading_history_return_from: Option<super::ReadingHistoryBookReturn>,
     bookmark_view_state: Option<BookmarkViewState>,
     bookmark_open_pending: Option<Box<crate::bookmark_browser::PendingBookmarkOpen>>,
-    fs_open_intent_from_grid: bool,
+    fs_open_intent_from_grid: FsGridOpenIntent,
     video_presentation_transition: PresentationTransitionOwner,
     fs_zoom: f32,
     fs_pan: egui::Vec2,
@@ -3565,8 +3570,12 @@ impl<'a> ContextRef<'a> {
 
     pub(in crate::app) fn vst3_deferred_media_open(self) -> Option<usize> {
         match self.source {
-            ContextRefSource::Mounted(app) => app.vst3_deferred_media_open,
-            ContextRefSource::AtRest(bundle) => bundle.vst3_deferred_media_open,
+            ContextRefSource::Mounted(app) => {
+                app.vst3_deferred_media_open.map(|request| request.idx)
+            }
+            ContextRefSource::AtRest(bundle) => {
+                bundle.vst3_deferred_media_open.map(|request| request.idx)
+            }
         }
     }
 
@@ -4051,7 +4060,7 @@ impl ViewerContextBundle {
             reading_history_return_from: None,
             bookmark_view_state: None,
             bookmark_open_pending: None,
-            fs_open_intent_from_grid: false,
+            fs_open_intent_from_grid: Default::default(),
             video_presentation_transition: PresentationTransitionOwner::default(),
             fs_zoom: 1.0,
             fs_pan: egui::Vec2::ZERO,
@@ -4251,7 +4260,7 @@ impl App {
         self.detached_viewer_independent_active = true;
         self.detached_viewer_open_next_still_detached_once = false;
         self.last_viewer_sync_stamp = None;
-        self.fs_open_intent_from_grid = false;
+        self.fs_open_intent_from_grid = false.into();
         self.pending_auto_fs_open = false;
         self.pending_return_to_parent.cancel_live_request();
         self.pdf_prefetch_grace_until = None;
@@ -7250,6 +7259,7 @@ impl App {
             egui::TextureOptions::LINEAR,
         );
         let snapshot = DetachedImageWindowSnapshot {
+            mirror_x: false,
             id: window_id,
             display: (crate::gpu_lanczos::FullscreenPaintResource::direct(texture)).into(),
             title: format!("paused-{window_id}"),
@@ -12288,7 +12298,7 @@ mod tests {
         assert!(!app.detached_viewer_open_next_still_detached_once);
         assert_eq!(app.detached_viewer_window_id(), Some(37));
         assert_eq!(app.last_viewer_sync_stamp, None);
-        assert!(!app.fs_open_intent_from_grid);
+        assert!(!app.fs_open_intent_from_grid.is_from_grid());
         assert!(!app.pending_auto_fs_open);
         assert!(!app.pending_return_to_parent.is_pending());
         assert_eq!(app.pdf_prefetch_grace_until, None);

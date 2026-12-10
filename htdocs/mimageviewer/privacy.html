@@ -197,6 +197,8 @@
       <li>動画・音声ファイルについて作成・取り込み済みの文字起こし（<code>transcript.db</code>）。話された言葉をそのまま文字にするため、氏名や私的な会話も含むことがあります。アイテム索引を有効にしたお気に入りでは、保存済みの文字起こしをPC内の全文索引にも保存します。メタ情報の移行で書き出した分は、対象フォルダにも保存されます。保存済みの文字起こしは、一覧の右クリックの「文字起こしを削除」で消せます</li>
       <li>追加取得した文字起こしのモデルと、その LICENSE・NOTICE（データフォルダ内の <code>addons\asr\</code>、ポータブル版では <code>data\addons\asr\</code>）。実行用ファイルは AI 説明文と共通です。文字起こしは PC 内で行い、そのために音声を外部へ送信しません</li>
       <li>追加取得した白黒漫画モデル MangaJaNai と、その LICENSE・LICENSE-1.0.0・NOTICE（データフォルダ内の <code>addons\mangajanai\</code>、ポータブル版では <code>data\addons\mangajanai\</code>）。任意で追加する TensorRT 用の高速化エンジンと付属のライセンス・説明は <code>addons\mangajanai-trt\</code>、ポータブル版では <code>data\addons\mangajanai-trt\</code> に保存します。処理は PC 内で行います。モデル・エンジンは、環境設定から削除を選ぶと次回起動時に削除します。本体の白黒漫画モデルを削除すると、エンジンも一緒に次回起動時に削除します</li>
+      <li>追加取得した AI 着色モデル Sana と、その LICENSE・NOTICE（データフォルダ内の <code>addons\sana-colorize\</code>、ポータブル版では <code>data\addons\sana-colorize\</code>）。着色は PC 内で行い、そのために画像を外部へ送信しません。環境設定から削除を選ぶと次回起動時にモデルを削除します</li>
+      <li>AI 着色の結果キャッシュ（データフォルダ内の <code>cache\ai-colorize\</code>、ポータブル版では <code>data\cache\ai-colorize\</code>）。保存容量の上限は 1 GiB です</li>
       <li>追加取得した 3D 写真用の深度モデルと、その LICENSE・NOTICE（データフォルダ内の <code>addons\depth\</code>、ポータブル版では <code>data\addons\depth\</code>）。奥行きの計算は PC 内で行い、そのために画像を外部へ送信しません</li>
       <li>マスクの自動検出のために利用者が置いた検出器（データフォルダ内の <code>detectors\</code>、ポータブル版では <code>data\detectors\</code>）。mIV は読み込むだけで書き換えません。顔などの検出は PC 内で行い、そのために画像を外部へ送信しません。検出したマスクは、各ツールで加えたマスクと同じ場所に保存します</li>
       <li>コレクションの名前・並び順・登録した元ファイルやフォルダのパス（<code>collection.db</code>）と、その世代バックアップ</li>
@@ -326,7 +328,7 @@
       拡張機能の通信と取り扱う情報は、下の「<a href="#browser-extension">ブラウザ拡張機能「mIV で見る」</a>」をご覧ください。</p>
     <ul class="pink-list">
       <li><strong>更新確認</strong>: 新しいバージョンの有無を確認するため、配布元（GitHub）の公開リリース情報を取得します。通常の HTTP リクエストのみで、個人を特定する情報は送信しません。</li>
-      <li><strong>任意コンポーネントのダウンロード</strong>: 利用者が自ら選択した場合に限り、AI 高速化用コンポーネント等を配布元から取得します。白黒漫画モデル MangaJaNai またはその高速化用エンジンの追加画面を開くと、mImageViewer の GitHub Releases から配布一覧を取得し、「ダウンロード」を選ぶと選んだモデルまたはエンジンを取得します。AI 説明文・AI タグ付け・文字起こし・3D 写真のモデルも、利用者が確認画面で「ダウンロード」を選んだときだけ mImageViewer の GitHub Releases から取得します。画像の拡大・説明文の作成・タグ付け・文字起こし・奥行きの計算のために、画像や画像内の文字、動画・音声の音声を送信しません。</li>
+      <li><strong>任意コンポーネントのダウンロード</strong>: 利用者が自ら選択した場合に限り、AI 高速化用コンポーネント等を配布元から取得します。白黒漫画モデル MangaJaNai またはその高速化用エンジンの追加画面を開くと、mImageViewer の GitHub Releases から配布一覧を取得し、「ダウンロード」を選ぶと選んだモデルまたはエンジンを取得します。AI 着色モデル Sana も、未導入時の取得画面を開くと同じ配布元から配布一覧を取得し、確認画面で「ダウンロード」を選んだときだけモデルを取得します。AI 説明文・AI タグ付け・文字起こし・3D 写真のモデルも、利用者が確認画面で「ダウンロード」を選んだときだけ mImageViewer の GitHub Releases から取得します。画像の拡大・着色・説明文の作成・タグ付け・文字起こし・奥行きの計算のために、画像や画像内の文字、動画・音声の音声を送信しません。</li>
       <li><strong>撮影地点を地図で開く</strong>: 情報パネルの GPS 欄で「Google マップで開く」を押したときだけ、既定のブラウザーが開き、撮影位置の緯度・経度が Google に渡ります。写真そのものやファイル名は渡しません。<a href="manual/fullscreen.html#exif">操作方法を見る</a></li>
       <li><strong>利用者が追加したユーザー VST</strong>: プラグイン独自の通信は各プラグインの動作に従います。利用前に提供元の説明をご確認ください。</li>
       <li><strong>Headphone EQ の測定データ取得（使う場合のみ）</strong>: 音響調整 (mIV Sound) の Headphone EQ で検索欄に初めてフォーカスしたときに機種の一覧を取得し、機種を選ぶか AutoEQ のリンクを読み込んだときに測定 CSV を取得します。
@@ -415,7 +417,7 @@
   <section>
     <h2>AI 機能について</h2>
     <p>
-      mImageViewer 本体の画像 AI によるアップスケール・ノイズ除去・補完・自動判別・AI 説明文の作成・AI タグ付け・3D 写真の奥行き計算などの処理は、
+      mImageViewer 本体の画像 AI によるアップスケール・ノイズ除去・補完・自動判別・AI 着色・AI 説明文の作成・AI タグ付け・3D 写真の奥行き計算などの処理は、
       <strong>すべて利用者の PC 内で実行</strong>されます。
       これらの本体の画像 AI 処理のために、画像を外部のサーバーへアップロードすることはありません。
     </p>
@@ -546,6 +548,8 @@
       <li>Created or imported transcripts of video and audio files (<code>transcript.db</code>). Because spoken words are written down as they are, transcripts may include names and private conversations. For favorites with item indexing enabled, saved transcripts are also stored in the full-text index on your PC. Metadata exports also save them in the selected folders. You can delete saved transcripts with "文字起こしを削除" (Delete transcripts) in the list's right-click menu</li>
       <li>The downloaded transcription model, with its LICENSE and NOTICE (<code>addons\asr\</code> within the data folder, or <code>data\addons\asr\</code> in the portable edition). It shares its execution files with AI captions. Transcription runs on your PC; audio is not sent externally for it</li>
       <li>The optional MangaJaNai monochrome manga models, with LICENSE, LICENSE-1.0.0 and NOTICE (<code>addons\mangajanai\</code> within the data folder, or <code>data\addons\mangajanai\</code> in the portable edition). Optional TensorRT acceleration engines and their license and explanatory files are saved in <code>addons\mangajanai-trt\</code>, or <code>data\addons\mangajanai-trt\</code> in the portable edition. Processing runs on your PC. Model or engine removal requested in Preferences takes place on the next start. Removing the MangaJaNai models also removes their engines on that next start</li>
+      <li>The downloaded Sana AI coloring model, with its LICENSE and NOTICE (<code>addons\sana-colorize\</code> within the data folder, or <code>data\addons\sana-colorize\</code> in the portable edition). Coloring runs on your PC; images are not sent externally for it. Model removal requested in Preferences takes place on the next start</li>
+      <li>AI coloring result cache (<code>cache\ai-colorize\</code> within the data folder, or <code>data\cache\ai-colorize\</code> in the portable edition). Its storage limit is 1 GiB</li>
       <li>The downloaded depth model for 3D photos, with its LICENSE and NOTICE (<code>addons\depth\</code> within the data folder, or <code>data\addons\depth\</code> in the portable edition). Depth is calculated on your PC; images are not sent externally for this calculation</li>
       <li>Detectors you place for automatic mask detection (<code>detectors\</code> within the data folder, or <code>data\detectors\</code> in the portable edition). mIV only reads them and does not modify them. Face and other detection runs on your PC; images are not sent externally for detection. Detected masks are saved in the same place as masks added with each tool</li>
       <li>Collections (list names, ordering, and the locations of the files and folders you add), and their rolling backups</li>
@@ -656,7 +660,7 @@
     <p>Network activity includes the following:</p>
     <ul class="pink-list">
       <li><strong>Update check</strong>: to see whether a newer version exists, the App retrieves the public release information from the distribution source (GitHub). This is an ordinary HTTP request and includes no personally identifying information.</li>
-      <li><strong>Optional component download</strong>: only when you choose to, the App downloads optional components from the distribution source. Opening the MangaJaNai model or acceleration-engine add-on dialog fetches its file list from mImageViewer's GitHub Releases; choosing Download fetches the selected models or engines. AI caption, AI tagging, transcription and 3D photo models are also downloaded from mImageViewer's GitHub Releases only when you choose Download in their confirmation dialogs. Images, text within images, and audio are not sent for image upscaling, caption generation, tagging, transcription or depth calculation.</li>
+      <li><strong>Optional component download</strong>: only when you choose to, the App downloads optional components from the distribution source. Opening the MangaJaNai model or acceleration-engine add-on dialog fetches its file list from mImageViewer's GitHub Releases; choosing Download fetches the selected models or engines. For the Sana AI coloring model, opening its download dialog while it is not installed also fetches the file list from the same source; the model is downloaded only when you choose Download in the confirmation dialog. AI caption, AI tagging, transcription and 3D photo models are also downloaded from mImageViewer's GitHub Releases only when you choose Download in their confirmation dialogs. Images, text within images, and audio are not sent for image upscaling, coloring, caption generation, tagging, transcription or depth calculation.</li>
       <li><strong>Opening a shooting location on a map</strong>: only when you press "Google マップで開く" (Open in Google Maps) in the GPS field of the information panel, your default browser opens and the latitude and longitude of the shooting location are passed to Google. The photo itself and its file name are not passed. <a href="manual/fullscreen.html#exif">Read the manual</a></li>
       <li><strong>User VST plug-ins you add</strong>: independent network activity follows each plug-in’s behavior. Check the provider’s documentation before use.</li>
       <li><strong>Headphone EQ measurement downloads (only when used)</strong>: in Headphone EQ in mIV Sound, focusing the search box for the first time retrieves the headphone index. Choosing a headphone or loading an AutoEQ link retrieves its measurement CSV.
@@ -743,7 +747,7 @@
   <section>
     <h2>AI features</h2>
     <p>
-      Image upscaling, denoising, inpainting, automatic classification, AI caption generation, AI tagging, and depth calculation for 3D photos in mImageViewer itself are performed
+      Image upscaling, denoising, inpainting, automatic classification, AI coloring, AI caption generation, AI tagging, and depth calculation for 3D photos in mImageViewer itself are performed
       <strong>entirely on your PC</strong>. The App does not upload images to an external
       server for these built-in image AI operations.
     </p>

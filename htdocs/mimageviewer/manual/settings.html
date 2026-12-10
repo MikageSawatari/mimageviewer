@@ -813,11 +813,12 @@
           <tr><td>アップスケールのサイズ上限</td><td>長辺・短辺がどちらも上限未満の画像のみアップスケールを適用（512 x 512 〜 8192 x 8192 の候補から選択。6144 / 8192 クラスは大判向けの高負荷）</td><td>2048 x 2048 未満</td></tr>
           <tr><td>ノイズ除去のサイズ上限</td><td>長辺・短辺がどちらも上限未満の画像のみノイズ除去を適用（候補はアップスケールと同じ）</td><td>2048 x 2048 未満</td></tr>
           <tr><td>白黒漫画モデルのサイズ上限</td><td>白黒漫画モデルを使うページは、アップスケールの上限とこの上限の長辺・短辺それぞれの大きいほうで判定（候補はアップスケールと同じ）</td><td>4096 x 2048 未満</td></tr>
-          <tr><td>AI・カラー化の先読み（後方 / 前方）</td><td>フルスクリーンで前後の画像にも、AI アップスケールと<a href="adjustment.html#colorize">カラー化</a>を適用した最終表示を先読みする枚数。見開きでは、表示中の相方が前方 1 枚目に数えられます。先読み済みのページへ移ると、着色前の白黒が一瞬見える切り替わりが起きません</td><td>後方 2 / 前方 3</td></tr>
+          <tr><td>AI・カラー化の先読み（後方 / 前方）</td><td>フルスクリーンで前後の画像にも、AI アップスケールと<a href="adjustment.html#colorize">カラー化</a>を適用した最終表示を先読みする枚数。見開きでは、表示中の相方を枚数に含めず、前後のページを見開きの組ごとに先読みします。先読み済みのページへ移ると、着色前の白黒が一瞬見える切り替わりが起きません</td><td>後方 2 / 前方 3</td></tr>
         </tbody>
       </table>
     </div>
-    <p>見開きの次の両ページを先読みするには前方 3 枚、前の両ページを先読みするには後方 2 枚が目安です。保存済みの後方設定は自動では変わらないため、必要に応じて調整してください。</p>
+    <p>見開きでは、設定した枚数が組の途中に当たるときは、その組全体を含めます。通常の2ページ見開きでは、前方3枚で次の2見開き（4ページ）、後方2枚で前の1見開き（2ページ）が対象です。
+    ページめくりの演出の入切にかかわらず同じ数え方です。単ページでは設定した枚数どおりに先読みします。</p>
 
     <h2 id="ai-backend">AI バックエンド（環境設定 → パフォーマンス → AI バックエンド）</h2>
     <p>AI アップスケール・ノイズ除去・消しゴムツールの実行環境を選択します。
@@ -908,6 +909,14 @@
     エンジンの削除は次回起動時です。白黒漫画モデルを削除するとエンジンも削除予約されます。
     モデルの削除予約を取り消しても、エンジンの削除予約は別に取り消してください。</p>
 
+    <h2 id="sana-colorize-addon">AI 着色モデル（環境設定 → 拡張と診断 → AI 着色モデル）</h2>
+    <p>漫画向けの AI 着色モデル Sana（約 2.7 GB）を任意で追加できます。導入状態・大きさ・保存先・ライセンスを確認できます。
+    <strong>ダウンロード</strong>で取得画面を開くと mImageViewer の GitHub Releases から配布一覧を取得し、確認画面で「ダウンロード」を選ぶとモデルを取得します。
+    取得後は補正パネルで改めて AI 着色を選んでください。使い方と必要な GPU の目安は<a href="adjustment.html#colorize">カラー化</a>をご覧ください。</p>
+    <p><strong>フォルダを開く</strong>で保存場所を開きます。<strong>削除</strong>を選んで確認すると、次回起動時にモデルを削除します。
+    削除予約中は「削除を取り消す」で予約を取り消し、既存のモデルを確認し直せます。
+    モデルと <code>LICENSE</code>・<code>NOTICE</code> は通常版ではデータフォルダの <code>addons\sana-colorize\</code>、ポータブル版では <code>data\addons\sana-colorize\</code> に保存します。</p>
+
     <h2 id="depth-addon">3D 写真の追加モデル（環境設定 → 拡張と診断 → 3D 写真の追加モデル）</h2>
     <p>写真やイラストの奥行きを PC 内で計算するモデル（約 0.67 GB）の状態・大きさ・保存先を確認できます。
     <strong>ダウンロード</strong>で確認画面を開き、同意すると mImageViewer の GitHub Releases から取得します。
@@ -959,6 +968,7 @@
     <p>「魚眼のレンズ」で、<a href="fullscreen.html#fisheye">魚眼ズーム</a>の歪み方を「等距離」「立体射影」「等立体角」から選べます。既定は「等距離」です。</p>
     <h2 id="ui-font">フォント（環境設定 → 表示 → フォント）</h2>
     <p>画面全体で使う日本語フォントを変更できます。日本語を含まないフォントと Italic / Oblique は候補に表示されません。</p>
+    <p>縦位置の微調整は「0 に戻す」のほか、スライダーのつまみや溝をダブルクリックしても 0pt に戻せます。</p>
     <div class="table-wrap">
       <table>
         <thead>
@@ -1875,6 +1885,8 @@
           <tr><td>Susie プラグイン</td><td><code>%APPDATA%\mimageviewer\susie_plugins\</code>（<code>.spi</code> ファイル配置場所）</td><td>—</td></tr>
           <tr><td>ログ</td><td><code>%APPDATA%\mimageviewer\logs\</code>（動作ログ・エラーログ）</td><td>—</td></tr>
           <tr><td>AI モデル</td><td><code>%APPDATA%\mimageviewer\models\</code></td><td>—</td></tr>
+          <tr><td>AI 着色の追加モデル</td><td><code>%APPDATA%\mimageviewer\addons\sana-colorize\</code></td><td>環境設定の「AI 着色モデル」から取得・削除予約。削除は次回起動時。ポータブル版は <code>data\addons\sana-colorize\</code></td></tr>
+          <tr><td>AI 着色の結果キャッシュ</td><td><code>%APPDATA%\mimageviewer\cache\ai-colorize\</code></td><td>上限 1 GiB。ポータブル版は <code>data\cache\ai-colorize\</code></td></tr>
           <tr><td>AI 説明文</td><td><code>%APPDATA%\mimageviewer\ai_caption.db</code></td><td>画像・本単位。説明文・画像内の文字・検索語を保存</td></tr>
           <tr><td>AI 説明文のモデル</td><td><code>%APPDATA%\mimageviewer\addons\vlm\</code></td><td>環境設定の「AI 説明文」から取得・削除</td></tr>
           <tr><td>3D 写真の追加モデル</td><td><code>%APPDATA%\mimageviewer\addons\depth\</code></td><td>環境設定の「3D 写真の追加モデル」から取得・削除。ポータブル版は <code>data\addons\depth\</code></td></tr>
@@ -1903,7 +1915,7 @@
       <li>エクスプローラで <code>%APPDATA%\mimageviewer\</code> を開き、フォルダ全体を移動先 (例: <code>D:\mimageviewer-data\</code>) に<strong>コピー</strong>する
         <ul>
           <li>念のためコピーが完了してから元の場所を削除する方が安全です</li>
-          <li>大容量の <code>cache\</code> フォルダ (サムネイルキャッシュ) だけはコピーせず、移動先で自動再生成させることもできます</li>
+          <li>大容量の <code>cache\</code> フォルダ (サムネイル・AI 着色結果のキャッシュ) だけはコピーせず、移動先で自動再生成させることもできます</li>
         </ul>
       </li>
       <li>mimageviewer のショートカットを右クリック → プロパティを開き、<strong>リンク先</strong>の末尾に <code>--data-dir &quot;&lt;移動先パス&gt;&quot;</code> を追記する

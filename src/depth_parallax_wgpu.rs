@@ -875,6 +875,7 @@ mod tests {
                 for extent in [egui::vec2(72., 54.), egui::vec2(190., 142.5)] {
                     let transform = DisplayedImageTransform::from_resolved_rect(
                         DisplayedImageTransformInput {
+                            mirror_x: false,
                             pixel_fit: RectPixelFit::Texels,
                             page_idx: 0,
                             viewport_rect: viewport,
@@ -1108,6 +1109,7 @@ mod tests {
         };
         DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: 0,
                 viewport_rect: viewport,
                 source_size: egui::vec2(64., 48.),

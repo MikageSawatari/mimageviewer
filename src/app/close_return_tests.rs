@@ -1285,7 +1285,7 @@ fn close_return_real_fullfeature_media_is_shared_until_promote_or_live_fork() {
             env.image_metas = vec![None];
             env.visible_indices = vec![0];
             env.selected = Some(0);
-            env.fs_open_intent_from_grid = true;
+            env.fs_open_intent_from_grid = true.into();
             env.open_fullscreen(0, HistoryTrigger::UserChosen);
             let main = env.viewer_context_main();
             let window = env

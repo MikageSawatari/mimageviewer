@@ -1811,7 +1811,7 @@ impl crate::app::App {
                     ),
                 });
                 self.stack_showing_flat = true;
-                self.fs_open_intent_from_grid = true;
+                self.fs_open_intent_from_grid = true.into();
                 self.open_fullscreen(index, crate::app::HistoryTrigger::UserChosen);
             }
             StackSwitchTarget::Aggregated { .. } => {

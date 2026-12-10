@@ -511,6 +511,7 @@ fn top_bar_name_passive_bar_keeps_short_and_hover_full_with_dimensions() {
         egui::TextureOptions::LINEAR,
     );
     let window = crate::app::DeferredDetachedImageWindowView {
+        mirror_x: false,
         id: 1006,
         display: crate::gpu_lanczos::FullscreenPaintResource::direct(texture).into(),
         location_display: "image.png".into(),

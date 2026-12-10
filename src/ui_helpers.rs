@@ -13,6 +13,9 @@ use eframe::egui;
 
 use crate::grid_item::GridItem;
 
+pub(crate) mod panel_slider;
+pub(crate) use panel_slider::PanelSlider;
+
 /// Last press of this button in this pass, even if already released. A
 /// previous pass's origin is valid only while this button remains down.
 pub(crate) fn button_press_origin(
@@ -609,6 +612,23 @@ pub(crate) fn draw_bucket_source_controls(
     source: &mut crate::mask_db::BucketSource,
     tolerance: &mut f32,
 ) -> egui::Rect {
+    draw_bucket_source_controls_impl(ui, source, tolerance)
+}
+
+/// 補正パネルからの互換入口。バケツの全画面で同じ固定 id の数値入力を使う。
+pub(crate) fn draw_panel_bucket_source_controls(
+    ui: &mut egui::Ui,
+    source: &mut crate::mask_db::BucketSource,
+    tolerance: &mut f32,
+) -> egui::Rect {
+    draw_bucket_source_controls_impl(ui, source, tolerance)
+}
+
+fn draw_bucket_source_controls_impl(
+    ui: &mut egui::Ui,
+    source: &mut crate::mask_db::BucketSource,
+    tolerance: &mut f32,
+) -> egui::Rect {
     use crate::mask_db::BucketSource;
 
     ui.label("範囲の基準");
@@ -632,7 +652,7 @@ pub(crate) fn draw_bucket_source_controls(
     );
     ui.add_enabled(
         *source == BucketSource::ImageColor,
-        egui::Slider::new(tolerance, 0.0..=255.0)
+        PanelSlider::new(tolerance, 0.0..=255.0)
             .text("色差の許容値")
             .step_by(1.0),
     );
@@ -646,6 +666,26 @@ pub(crate) fn bucket_seed_already_value_message() -> &'static str {
 /// 範囲選択と補助スライダー。px は 0.1 刻み・小数 1 桁、割合は整数表示。
 /// 戻り値は 5 択ボタン 2 行を確保した矩形。
 pub(crate) fn draw_bucket_region_controls(
+    ui: &mut egui::Ui,
+    region: &mut crate::mask_db::BucketRegion,
+    leak_stop: &mut f32,
+    outset: &mut f32,
+    gap_tolerance: &mut f32,
+) -> egui::Rect {
+    draw_bucket_region_controls_impl(ui, region, leak_stop, outset, gap_tolerance)
+}
+
+pub(crate) fn draw_panel_bucket_region_controls(
+    ui: &mut egui::Ui,
+    region: &mut crate::mask_db::BucketRegion,
+    leak_stop: &mut f32,
+    outset: &mut f32,
+    gap_tolerance: &mut f32,
+) -> egui::Rect {
+    draw_bucket_region_controls_impl(ui, region, leak_stop, outset, gap_tolerance)
+}
+
+fn draw_bucket_region_controls_impl(
     ui: &mut egui::Ui,
     region: &mut crate::mask_db::BucketRegion,
     leak_stop: &mut f32,
@@ -674,32 +714,32 @@ pub(crate) fn draw_bucket_region_controls(
     );
     let region_controls_rect = first_row.union(second_row);
     if region.uses_leak_stop() {
-        ui.add(
-            egui::Slider::new(leak_stop, 0.0..=16.0)
+        let response = ui.add(
+            PanelSlider::new(leak_stop, 0.0..=16.0)
                 .text("漏れ止め")
                 .step_by(0.1)
                 .fixed_decimals(1),
-        )
-        .on_hover_text("細い線や小さな隙間から塗りが漏れるのを防ぎます。0 で無効。");
+        );
+        response.on_hover_text("細い線や小さな隙間から塗りが漏れるのを防ぎます。0 で無効。");
     }
-    ui.add(
-        egui::Slider::new(outset, 0.0..=8.0)
+    let response = ui.add(
+        PanelSlider::new(outset, 0.0..=8.0)
             .text("はみ出し")
             .step_by(0.1)
             .fixed_decimals(1),
-    )
-    .on_hover_text(
+    );
+    response.on_hover_text(
         "塗った範囲を外側へ広げます。縁のにじみを含めたいときに上げてください。図形では図形を広げます。",
     );
     if region.is_shape() {
-        ui.add(
-            egui::Slider::new(gap_tolerance, 0.0..=50.0)
+        let response = ui.add(
+            PanelSlider::new(gap_tolerance, 0.0..=50.0)
                 .text("隙間の許容")
                 .step_by(1.0)
                 .fixed_decimals(0)
                 .suffix("%"),
-        )
-        .on_hover_text(
+        );
+        response.on_hover_text(
             "図形の中に混ざってよい隙間の割合です。小さな穴は埋め、大きな隙間は埋めません。0 で穴埋めなし。",
         );
     }
@@ -4758,6 +4798,7 @@ mod mask_bucket_1673_tests;
 
 /// Shared monochrome admission control for colorize and manga upscaling.
 /// Returns (changed, dragging), matching adjustment-panel slider bookkeeping.
+#[track_caller]
 pub fn mono_tolerance_slider(ui: &mut egui::Ui, value: &mut u8) -> (bool, bool) {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -4773,7 +4814,13 @@ pub fn mono_tolerance_slider(ui: &mut egui::Ui, value: &mut u8) -> (bool, bool) 
         }
     });
     let mut tolerance = *value as f32;
-    let response = ui.add(egui::Slider::new(&mut tolerance, 1.0..=64.0).step_by(1.0));
+    let response = ui.add(
+        PanelSlider::new(&mut tolerance, 1.0..=64.0)
+            .id_salt(("mono_tolerance", std::panic::Location::caller()))
+            .step_by(1.0)
+            .reset_to(12.0)
+            .accessibility_label("色味の許容量"),
+    );
     set_accessibility_label(&response, "色味の許容量");
     if response.changed() {
         *value = tolerance as u8;

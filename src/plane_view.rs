@@ -1277,6 +1277,7 @@ mod tests {
             crate::rotation_db::Rotation::Cw270,
         ] {
             let transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: 0,
                 viewport_rect: canvas(),
                 source_size: Vec2::new(800., 600.),

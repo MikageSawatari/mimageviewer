@@ -23,6 +23,11 @@ impl App {
         {
             return Unavailable;
         }
+        // Display may use the complete monochrome entry, but depth must wait
+        // for its terminal pixels, including the final-effect finishing stage.
+        if self.ai_colorize_pixels_pending(idx) {
+            return Producing;
+        }
         // Stage 1: current requires an actual presentation/failure receipt.
         if role == DepthPageRole::Current && self.depth_current_settled() {
             return Ready;
@@ -33,7 +38,7 @@ impl App {
         let key = match role {
             DepthPageRole::Current => state.current_material,
             DepthPageRole::Next => self
-                .resident_final_prepare_material(ctx, idx)
+                .resident_depth_prepare_material(ctx, idx)
                 .map(|material| crate::depth_estimation::DepthSourceKey {
                     texture_id: material.source_texture().id(),
                 }),
@@ -161,7 +166,7 @@ impl App {
             && pending.comic_gen == self.comic_generation
             && pending.preview_scale == preview_scale
             && self
-                .exact_complete_final_composite_entry(idx)
+                .exact_complete_final_composite_pixels_entry(idx)
                 .is_some_and(|(_, entry)| {
                     Arc::ptr_eq(&pending.base, &entry.pixels) && pending.dims == entry.pixels.size
                 })
@@ -275,6 +280,202 @@ mod tests {
                 .source_texture()
                 .id(),
         }
+    }
+
+    fn install_ai_colorize_final(
+        app: &mut App,
+        ctx: &egui::Context,
+        idx: usize,
+        ai_colorize: EntryAiColorize,
+    ) -> FinalCompositeKey {
+        let pixels = app.current_raw_source_pixels(idx).unwrap();
+        let texture = app
+            .resident_final_prepare_material(ctx, idx)
+            .unwrap()
+            .source_texture()
+            .clone();
+        let key = app.final_composite_key_for_pixels(
+            app.current_edit_result_key(idx),
+            pixels.size,
+            app.effective_params(idx),
+        );
+        let mut entry = FinalCompositeEntry::raster(
+            None,
+            pixels.size,
+            pixels,
+            texture,
+            DISPLAY_IMAGE_TEXTURE_OPTIONS,
+            true,
+        );
+        entry.ai_colorize = ai_colorize;
+        app.final_composite_cache.insert(key, entry);
+        key
+    }
+
+    #[test]
+    fn ai_colorize_pending_depth_waits_through_ticket_completion_until_finished_pixels() {
+        use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+        use crate::app::depth_view::DepthSlideshowGate;
+        use crate::final_composite::{AiColorizeAvailability, AiColorizeAvailabilityKind};
+
+        for (idx, role) in [(0, DepthPageRole::Current), (1, DepthPageRole::Next)] {
+            let ctx = egui::Context::default();
+            let mut app = fixture(&ctx);
+            let (_service, ticket) = test_ticket_for_test(TicketState::Waiting);
+            let pixels = app.current_raw_source_pixels(idx).unwrap();
+            let key = install_ai_colorize_final(
+                &mut app,
+                &ctx,
+                idx,
+                crate::final_composite::AiColorizeOutcome::Pending {
+                    ticket: ticket.clone(),
+                    base: pixels,
+                }
+                .into(),
+            );
+            let result = Arc::new(crate::ai::sana_colorize::AiColorizeResult {
+                w: 1,
+                h: 1,
+                rgb: vec![255, 0, 0],
+            });
+            for complete_ticket in [false, true] {
+                if complete_ticket {
+                    ticket.complete_for_test(TicketState::Ready(result.clone()));
+                }
+                assert!(app.resident_final_prepare_material(&ctx, idx).is_some());
+                assert!(app.resident_depth_prepare_material(&ctx, idx).is_none());
+                assert_eq!(app.depth_page_progress(&ctx, idx, role), Producing);
+                assert_eq!(
+                    app.depth_slideshow_gate(&ctx, 1, std::time::Instant::now()),
+                    DepthSlideshowGate::Wait
+                );
+                assert!(app.final_effect_pending.is_empty());
+                let FsExclusiveView::Depth(state) = &app.fs_exclusive_view else {
+                    unreachable!()
+                };
+                assert!(state.next.is_none());
+            }
+            for terminal in [
+                EntryAiColorize::Applied(result),
+                EntryAiColorize::Skipped(AiColorizeAvailability {
+                    kind: AiColorizeAvailabilityKind::NotInstalled,
+                    revision: 0,
+                }),
+                EntryAiColorize::Failed("fixture".into()),
+                EntryAiColorize::NotApplicable,
+            ] {
+                app.final_composite_cache.get_mut(&key).unwrap().ai_colorize = terminal;
+                assert!(app.resident_depth_prepare_material(&ctx, idx).is_some());
+                assert_eq!(app.depth_page_progress(&ctx, idx, role), Unavailable);
+                assert_eq!(
+                    app.depth_slideshow_gate(&ctx, 1, std::time::Instant::now()),
+                    DepthSlideshowGate::Go
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ai_colorize_pending_cannot_reuse_current_depth_settled_receipt() {
+        use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+        use crate::depth_parallax::{DepthSettled, DepthSettledOutcome};
+
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        let (_service, ticket) = test_ticket_for_test(TicketState::Waiting);
+        let pixels = app.current_raw_source_pixels(0).unwrap();
+        let final_key = install_ai_colorize_final(
+            &mut app,
+            &ctx,
+            0,
+            crate::final_composite::AiColorizeOutcome::Pending {
+                ticket,
+                base: pixels,
+            }
+            .into(),
+        );
+        let key = crate::depth_estimation::DepthSourceKey {
+            texture_id: app.final_composite_cache[&final_key].texture.id(),
+        };
+        let edit_key = app.current_edit_result_key(0);
+        let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
+            unreachable!()
+        };
+        state.current_material = Some(key);
+        state.source = DepthSourcePhase::Failed {
+            key,
+            reason: "old source".into(),
+        };
+        state.settled = Some(DepthSettled {
+            fs_idx: 0,
+            edit_key,
+            key,
+            outcome: DepthSettledOutcome::Failed,
+        });
+        assert!(!app.depth_current_settled());
+        assert_eq!(
+            app.depth_page_progress(&ctx, 0, DepthPageRole::Current),
+            Producing
+        );
+        app.final_composite_cache
+            .get_mut(&final_key)
+            .unwrap()
+            .ai_colorize = EntryAiColorize::Failed("finished without color".into());
+        assert!(app.depth_current_settled());
+        assert_eq!(
+            app.depth_page_progress(&ctx, 0, DepthPageRole::Current),
+            DepthPageProgress::Ready
+        );
+    }
+
+    #[test]
+    fn ai_colorize_pending_annotation_base_waits_for_terminal_exact_pixels() {
+        use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        let (_service, ticket) = test_ticket_for_test(TicketState::Waiting);
+        let pixels = app.current_raw_source_pixels(1).unwrap();
+        let key = install_ai_colorize_final(
+            &mut app,
+            &ctx,
+            1,
+            crate::final_composite::AiColorizeOutcome::Pending {
+                ticket,
+                base: pixels.clone(),
+            }
+            .into(),
+        );
+        let basis = app.final_composite_cache[&key].display_basis;
+        let (_tx, rx) = mpsc::channel();
+        let comic_gen = app.comic_generation;
+        let items_gen = app.items_generation;
+        app.comic_bake_pending.insert(
+            1,
+            ComicBakePending {
+                display_basis: basis,
+                comic_gen,
+                items_gen,
+                base: pixels.clone(),
+                dims: pixels.size,
+                preview_scale: 1,
+                started: std::time::Instant::now(),
+                cancel: Arc::new(AtomicBool::new(false)),
+                rx,
+            },
+        );
+        assert!(!app.depth_comic_bake_pending(1));
+        assert_eq!(next(&app, &ctx), Producing, "coloring still holds the page");
+        app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+            EntryAiColorize::Failed("finished without color".into());
+        assert!(app.depth_comic_bake_pending(1));
+        app.adjustment_page_params.entry(1).or_default().brightness = 15.0;
+        assert!(!app.depth_comic_bake_pending(1));
+        assert_eq!(
+            next(&app, &ctx),
+            Unavailable,
+            "stale work cannot hold the page"
+        );
     }
 
     #[test]
@@ -488,6 +689,8 @@ mod tests {
         app.final_effect_pending.insert(
             key,
             FinalEffectPending {
+                ai_colorize_finish: None,
+                ai_colorize_priority: None,
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,

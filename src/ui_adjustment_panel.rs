@@ -34,6 +34,7 @@ use crate::displayed_image_transform::DisplayedImageTransform;
 use crate::keymap::KeyAction;
 use crate::local_adjust_catalog::{EFFECT_GROUPS, EffectKind, effect_picker_matches_query};
 use crate::local_adjust_effect_ui::draw_effect_params;
+use crate::ui_helpers::PanelSlider;
 
 const HEADER_H: f32 = 64.0;
 const TAB_ROW_H: f32 = 24.0;
@@ -834,6 +835,7 @@ mod local_adjust_segmentation_tests {
     fn test_transform(rect: egui::Rect, size: (usize, usize)) -> DisplayedImageTransform {
         DisplayedImageTransform::resolve(
             crate::displayed_image_transform::DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: crate::displayed_image_transform::RectPixelFit::Texels,
                 page_idx: 0,
                 viewport_rect: rect,
@@ -4877,7 +4879,7 @@ fn draw_local_tool_settings(
         LocalAdjustMaskTool::Brush
         | LocalAdjustMaskTool::EdgeBrush
         | LocalAdjustMaskTool::GapFillBrush => {
-            ui.add(egui::Slider::new(mask_brush_radius, 1.0..=160.0).text("筆サイズ"));
+            ui.add(PanelSlider::new(mask_brush_radius, 1.0..=160.0).text("筆サイズ"));
         }
         LocalAdjustMaskTool::Line
         | LocalAdjustMaskTool::VertLine
@@ -4891,7 +4893,7 @@ fn draw_local_tool_settings(
                         | LocalAdjustMaskTool::HorizLine
                 ) =>
         {
-            ui.add(egui::Slider::new(mask_line_width, 1.0..=160.0).text("線幅"));
+            ui.add(PanelSlider::new(mask_line_width, 1.0..=160.0).text("線幅"));
             if selected_line_thickness.is_some() {
                 ui.label(
                     egui::RichText::new("選択中の直線にも反映します。")
@@ -4905,8 +4907,12 @@ fn draw_local_tool_settings(
 
     match mask_tool {
         LocalAdjustMaskTool::Bucket => {
-            crate::ui_helpers::draw_bucket_source_controls(ui, bucket_source, edge_brush_tolerance);
-            crate::ui_helpers::draw_bucket_region_controls(
+            crate::ui_helpers::draw_panel_bucket_source_controls(
+                ui,
+                bucket_source,
+                edge_brush_tolerance,
+            );
+            crate::ui_helpers::draw_panel_bucket_region_controls(
                 ui,
                 bucket_region,
                 bucket_leak_stop,
@@ -4920,10 +4926,10 @@ fn draw_local_tool_settings(
             );
         }
         LocalAdjustMaskTool::EdgeBrush => {
-            ui.add(egui::Slider::new(boundary_edge_threshold, 0.0..=120.0).text("境界しきい値"));
-            ui.add(egui::Slider::new(boundary_ink_threshold, 0.0..=120.0).text("線内部しきい値"));
-            ui.add(egui::Slider::new(boundary_gap_px, 0.0..=4.0).text("境界ギャップ補完"));
-            ui.add(egui::Slider::new(edge_brush_tolerance, 0.0..=160.0).text("色差許容"));
+            ui.add(PanelSlider::new(boundary_edge_threshold, 0.0..=120.0).text("境界しきい値"));
+            ui.add(PanelSlider::new(boundary_ink_threshold, 0.0..=120.0).text("線内部しきい値"));
+            ui.add(PanelSlider::new(boundary_gap_px, 0.0..=4.0).text("境界ギャップ補完"));
+            ui.add(PanelSlider::new(edge_brush_tolerance, 0.0..=160.0).text("色差許容"));
             ui.checkbox(edge_brush_include_boundary, "境界線を含む");
             ui.label(
                 egui::RichText::new(
@@ -4934,7 +4940,7 @@ fn draw_local_tool_settings(
             );
         }
         LocalAdjustMaskTool::GapFillBrush => {
-            ui.add(egui::Slider::new(mask_gap_fill_distance, 1.0..=48.0).text("隙間幅"));
+            ui.add(PanelSlider::new(mask_gap_fill_distance, 1.0..=48.0).text("隙間幅"));
             ui.label(
                 egui::RichText::new("左右または上下のマスクに挟まれた細い未塗り部分を補完します。")
                     .size(10.0)
@@ -4942,10 +4948,10 @@ fn draw_local_tool_settings(
             );
         }
         LocalAdjustMaskTool::Polygon => {
-            ui.add(egui::Slider::new(boundary_edge_threshold, 0.0..=120.0).text("境界しきい値"));
-            ui.add(egui::Slider::new(boundary_ink_threshold, 0.0..=120.0).text("線内部しきい値"));
-            ui.add(egui::Slider::new(boundary_gap_px, 0.0..=4.0).text("境界ギャップ補完"));
-            ui.add(egui::Slider::new(edge_snap_radius, 2.0..=64.0).text("吸着半径"));
+            ui.add(PanelSlider::new(boundary_edge_threshold, 0.0..=120.0).text("境界しきい値"));
+            ui.add(PanelSlider::new(boundary_ink_threshold, 0.0..=120.0).text("線内部しきい値"));
+            ui.add(PanelSlider::new(boundary_gap_px, 0.0..=4.0).text("境界ギャップ補完"));
+            ui.add(PanelSlider::new(edge_snap_radius, 2.0..=64.0).text("吸着半径"));
             ui.label(
                 egui::RichText::new(
                     "Ctrl中は候補点が近くの境界へ吸着します。右クリックまたは始点クリックで確定します。",
@@ -5128,7 +5134,7 @@ fn draw_selected_local_adjust_layer_editor(
             .checkbox(&mut edited.mask_inverted, "マスク反転")
             .changed();
         changed |= ui
-            .add(egui::Slider::new(&mut edited.opacity, 0.0..=1.0).text("不透明度"))
+            .add(PanelSlider::new(&mut edited.opacity, 0.0..=1.0).text("不透明度"))
             .changed();
         if matches!(&edited.effect, local_adjust_core::LocalEffect::Repair(_)) {
             ui.label(
@@ -5158,11 +5164,11 @@ fn draw_selected_local_adjust_layer_editor(
             });
         }
         changed |= ui
-            .add(egui::Slider::new(&mut edited.mask_expand_px, -32.0..=32.0).text("拡張/縮小"))
+            .add(PanelSlider::new(&mut edited.mask_expand_px, -32.0..=32.0).text("拡張/縮小"))
             .changed();
         let is_repair = matches!(&edited.effect, local_adjust_core::LocalEffect::Repair(_));
         let feather = ui.add(
-            egui::Slider::new(&mut edited.mask_feather_px, 0.0..=64.0).text(if is_repair {
+            PanelSlider::new(&mut edited.mask_feather_px, 0.0..=64.0).text(if is_repair {
                 "境界なじませ"
             } else {
                 "ぼかし境界"
@@ -9417,8 +9423,7 @@ fn local_adjust_slider(
     range: std::ops::RangeInclusive<f32>,
     label: &'static str,
 ) -> bool {
-    ui.add(egui::Slider::new(value, range).text(label))
-        .changed()
+    ui.add(PanelSlider::new(value, range).text(label)).changed()
 }
 
 fn draw_range_mask_sliders(ui: &mut egui::Ui, mask: &mut local_adjust_core::RangeMask) -> bool {
@@ -9533,11 +9538,11 @@ fn draw_local_mask_editor(
             let mut g = mask.target_rgb[1] as i32;
             let mut b = mask.target_rgb[2] as i32;
             let rgb_changed = ui
-                .add(egui::Slider::new(&mut r, 0..=255).text("R"))
+                .add(PanelSlider::new(&mut r, 0..=255).text("R"))
                 .changed()
-                | ui.add(egui::Slider::new(&mut g, 0..=255).text("G"))
+                | ui.add(PanelSlider::new(&mut g, 0..=255).text("G"))
                     .changed()
-                | ui.add(egui::Slider::new(&mut b, 0..=255).text("B"))
+                | ui.add(PanelSlider::new(&mut b, 0..=255).text("B"))
                     .changed();
             if rgb_changed {
                 mask.target_rgb = [r as u8, g as u8, b as u8];
@@ -9637,7 +9642,7 @@ fn draw_local_mask_editor(
             let threshold_response = ui
                 .add_enabled(
                     controls_enabled,
-                    egui::Slider::new(&mut threshold, 0.05..=0.95).text("しきい値"),
+                    PanelSlider::new(&mut threshold, 0.05..=0.95).text("しきい値"),
                 )
                 .on_hover_text(
                     "この値以上を被写体として残します。上げるほど背景側の半透明が減ります。",
@@ -9645,13 +9650,13 @@ fn draw_local_mask_editor(
             let expand_response = ui
                 .add_enabled(
                     controls_enabled,
-                    egui::Slider::new(&mut expand, -4..=4).text("収縮/拡張"),
+                    PanelSlider::new(&mut expand, -4..=4).text("収縮/拡張"),
                 )
                 .on_hover_text("マイナスで少し内側へ縮め、プラスで外側へ広げます。");
             let feather_response = ui
                 .add_enabled(
                     controls_enabled,
-                    egui::Slider::new(&mut feather, 0..=8).text("境界なめらか"),
+                    PanelSlider::new(&mut feather, 0..=8).text("境界なめらか"),
                 )
                 .on_hover_text("2値化後の境界だけをなじませます。0は完全な2値です。");
             if controls_enabled
@@ -9686,11 +9691,11 @@ fn draw_local_mask_editor(
         local_adjust_core::LocalMask::Segmentation(mask) => {
             ui.label(egui::RichText::new("領域分割").size(11.0).weak());
             let response =
-                ui.add(egui::Slider::new(region_color_tolerance, 4.0..=120.0).text("色差許容"));
+                ui.add(PanelSlider::new(region_color_tolerance, 4.0..=120.0).text("色差許容"));
             response.on_hover_text("大きいほど近い色が同じ領域にまとまります。");
             let mut min_area = (*region_min_area).clamp(1, 2048) as i32;
             if ui
-                .add(egui::Slider::new(&mut min_area, 1..=2048).text("最小領域"))
+                .add(PanelSlider::new(&mut min_area, 1..=2048).text("最小領域"))
                 .on_hover_text("この面積より小さい候補を捨てます。")
                 .changed()
             {
@@ -9931,7 +9936,10 @@ macro_rules! slider_with_reset {
                 reset_resp.on_hover_text("デフォルトに戻す");
             }
         });
-        let slider = egui::Slider::new($val, $range).step_by(1.0);
+        let slider = PanelSlider::new($val, $range)
+            .reset_to($default)
+            .accessibility_label($label)
+            .step_by(1.0);
         let r = if $disabled {
             $ui.add_enabled(false, slider)
         } else {
@@ -9964,7 +9972,9 @@ macro_rules! slider_log_with_reset {
                 reset_resp.on_hover_text("デフォルトに戻す");
             }
         });
-        let slider = egui::Slider::new($val, $range)
+        let slider = PanelSlider::new($val, $range)
+            .reset_to($default)
+            .accessibility_label($label)
             .logarithmic(true)
             .step_by($step);
         let r = if $disabled {
@@ -10117,11 +10127,56 @@ fn draw_colorize_preset_slots(
     (changed, settings_changed)
 }
 
+fn colorize_mono_status_text(
+    mode: crate::colorize::ColorizeMode,
+    decision: Option<crate::final_composite::ColorizeApplicability>,
+) -> Option<String> {
+    if mode != crate::colorize::ColorizeMode::MonochromeOnly {
+        return None;
+    }
+    let decision = decision?;
+    let p95 = decision.p95_residual?;
+    let mut text = format!("このページの色味: {:.0}", p95.ceil());
+    if !decision.applies {
+        text.push_str("\n(許容量を超えるため、カラー画像として扱い、カラー化していません)");
+    }
+    Some(text)
+}
+
+fn draw_colorize_mono_status(
+    ui: &mut egui::Ui,
+    mode: crate::colorize::ColorizeMode,
+    decision: Option<crate::final_composite::ColorizeApplicability>,
+) {
+    if let Some(text) = colorize_mono_status_text(mode, decision) {
+        ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
+    }
+}
+
+const LUT_COLORIZE_TONE_HINT: &str = "この画像には灰色の部分がほとんどないため、色がつきません。「スクリーントーン濃淡変換」を併用すると着色されやすくなります。";
+
+fn draw_colorize_lut_hint(
+    ui: &mut egui::Ui,
+    params: &crate::colorize::ColorizeParams,
+    stats: Option<crate::final_composite::ColorizeStatistics>,
+) {
+    if stats
+        .as_ref()
+        .is_some_and(|stats| crate::final_composite::should_suggest_tone_conversion(params, stats))
+    {
+        ui.add(egui::Label::new(egui::RichText::new(LUT_COLORIZE_TONE_HINT).weak()).wrap());
+    }
+}
+
 fn draw_colorize_settings(
     ui: &mut egui::Ui,
     params: &mut AdjustParams,
     slots: &mut crate::colorize::ColorizePresetSlots,
     read_only_params: bool,
+    availability: &crate::final_composite::AiColorizeAvailability,
+    setup_requested: &mut bool,
+    mono_decision: Option<crate::final_composite::ColorizeApplicability>,
+    colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
 ) -> (bool, bool, bool) {
     use crate::colorize::{ColorizeControlPoint, ColorizeMode, ColorizePalette, ToneDensityMethod};
 
@@ -10150,10 +10205,7 @@ fn draw_colorize_settings(
             .unwrap_or(ColorizeMode::MonochromeOnly);
 
         let mut enabled = params.colorize.is_enabled();
-        if ui
-            .checkbox(&mut enabled, "モノクロ画像を階調カラー化")
-            .changed()
-        {
+        if ui.checkbox(&mut enabled, "カラー化を有効にする").changed() {
             params.colorize.mode = if enabled {
                 restore_mode
             } else {
@@ -10197,8 +10249,26 @@ fn draw_colorize_settings(
                 );
                 changed |= edited;
                 dragging |= dragged;
+                draw_colorize_mono_status(ui, params.colorize.mode, mono_decision);
             }
 
+            ui.add_space(8.0);
+            *setup_requested |= crate::ui_sana_colorize::draw_method(
+                ui,
+                &mut params.colorize,
+                availability,
+                &mut changed,
+            );
+            if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+                crate::ui_sana_colorize::draw_controls(
+                    ui,
+                    &mut params.colorize,
+                    availability,
+                    &mut changed,
+                    &mut dragging,
+                );
+                return;
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label("濃さを整える");
@@ -10215,7 +10285,8 @@ fn draw_colorize_settings(
             let mut density_strength = params.colorize.density_normalization_strength as f32;
             let response = ui
                 .add(
-                    egui::Slider::new(&mut density_strength, 0.0..=100.0)
+                    PanelSlider::new(&mut density_strength, 0.0..=100.0)
+                        .reset_to(0.0)
                         .text("強度")
                         .step_by(1.0)
                         .suffix("%"),
@@ -10350,7 +10421,9 @@ fn draw_colorize_settings(
             });
             let mut luminance_weight = params.colorize.luminance_weight as f32;
             let response = ui.add(
-                egui::Slider::new(&mut luminance_weight, 0.0..=100.0)
+                PanelSlider::new(&mut luminance_weight, 0.0..=100.0)
+                    .reset_to(100.0)
+                    .accessibility_label("元画像の明るさを保持")
                     .step_by(1.0)
                     .suffix("%"),
             );
@@ -10398,7 +10471,9 @@ fn draw_colorize_settings(
                 });
                 let response = ui
                     .add(
-                        egui::Slider::new(&mut params.colorize.tone_radius, 0.1..=4.0)
+                        PanelSlider::new(&mut params.colorize.tone_radius, 0.1..=4.0)
+                            .reset_to(1.0)
+                            .accessibility_label("検出スケール（長辺比）")
                             .step_by(0.1)
                             .fixed_decimals(1),
                     )
@@ -10426,7 +10501,9 @@ fn draw_colorize_settings(
                 });
                 let mut strength = params.colorize.tone_strength as f32;
                 let response = ui.add(
-                    egui::Slider::new(&mut strength, 0.0..=100.0)
+                    PanelSlider::new(&mut strength, 0.0..=100.0)
+                        .reset_to(100.0)
+                        .accessibility_label("変換の強さ")
                         .step_by(1.0)
                         .suffix("%"),
                 );
@@ -10448,8 +10525,129 @@ fn draw_colorize_settings(
     settings_changed |= slot_result.1;
 
     params.colorize.sanitize();
+    if !changed {
+        draw_colorize_lut_hint(ui, &params.colorize, colorize_stats);
+    }
     (changed, dragging, settings_changed)
 }
+
+#[cfg(test)]
+mod ai_colorize_snapshot_tests {
+    use super::*;
+
+    /// The real colorize tab, with fixed values and no App, worker or model IO.
+    fn draw_ai_colorize_panel_fixture(
+        ui: &mut egui::Ui,
+        kind: crate::final_composite::AiColorizeAvailabilityKind,
+        customized: bool,
+    ) {
+        let mut params = AdjustParams::default();
+        params.colorize.mode = crate::colorize::ColorizeMode::MonochromeOnly;
+        params.colorize.method = crate::colorize::ColorizeMethod::Ai;
+        if customized {
+            params.colorize.ai_mix = 63;
+            params.colorize.ai_tags = crate::ai::sana_colorize::tags::AiColorizeTags {
+                mood: 7,
+                time_of_day: 4,
+                lighting: 8,
+                saturation: 3,
+                palette: 3,
+            };
+        }
+        let mut slots = crate::colorize::ColorizePresetSlots::default();
+        let availability = crate::final_composite::AiColorizeAvailability { kind, revision: 1 };
+        let mut setup_requested = false;
+        assert_eq!(
+            draw_colorize_settings(
+                ui,
+                &mut params,
+                &mut slots,
+                false,
+                &availability,
+                &mut setup_requested,
+                None,
+                None,
+            ),
+            (false, false, false)
+        );
+        assert!(!setup_requested);
+    }
+
+    mod gpu_tests {
+        use super::*;
+        use crate::final_composite::AiColorizeAvailabilityKind;
+        use crate::os_theme::ResolvedTheme;
+        use egui_kittest::kittest::Queryable;
+
+        #[test]
+        fn ai_colorize_panel_snapshot_light_and_dark() {
+            let mut snapshots = egui_kittest::SnapshotResults::default();
+            for (theme, customized, name) in [
+                (ResolvedTheme::Light, false, "ai_colorize_panel_light"),
+                (ResolvedTheme::Dark, true, "ai_colorize_panel_dark"),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(|ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                    })
+                    .with_size(egui::vec2(320.0, 600.0))
+                    .build_ui(move |ui| {
+                        // The harness applies its default (dark) theme after context setup,
+                        // so the theme is applied inside the frame (as in the collection snapshots).
+                        let ctx = ui.ctx().clone();
+                        crate::os_theme::apply_resolved(&ctx, theme);
+                        draw_ai_colorize_panel_fixture(
+                            ui,
+                            AiColorizeAvailabilityKind::Ready,
+                            customized,
+                        );
+                    });
+                harness.run();
+                assert_eq!(
+                    harness.ctx.global_style().visuals.dark_mode,
+                    theme == ResolvedTheme::Dark
+                );
+                for label in ["雰囲気", "時間帯", "光", "彩度", "配色"] {
+                    harness.get_by_label(label);
+                }
+                assert_eq!(
+                    harness
+                        .get_all_by_role(egui::accesskit::Role::ComboBox)
+                        .count(),
+                    5
+                );
+                harness.get_by_label("AI 着色の混ぜ具合");
+                harness.snapshot(name);
+                snapshots.extend(harness.take_snapshot_results());
+            }
+            snapshots.unwrap();
+        }
+
+        #[test]
+        fn ai_colorize_panel_unavailable_snapshot_dark() {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::os_theme::apply_resolved(ctx, ResolvedTheme::Dark);
+                })
+                .with_size(egui::vec2(320.0, 600.0))
+                .build_ui(|ui| {
+                    draw_ai_colorize_panel_fixture(
+                        ui,
+                        AiColorizeAvailabilityKind::ModeRestricted,
+                        true,
+                    );
+                });
+            harness.run();
+            harness.get_by_label("AI 着色は高画質モードで動きます。保存済みの設定は保持します。");
+            harness.snapshot("ai_colorize_unavailable_dark");
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "ui_adjustment_panel/colorize_mono_value_tests.rs"]
+mod colorize_mono_value_tests;
 
 /// Display proofing lives outside AdjustParams and its page-edit result.
 fn draw_cvd_sim_controls(
@@ -10472,7 +10670,7 @@ fn draw_cvd_sim_controls(
     let mut settings_changed = before_kind != *cvd_sim_kind;
     let severity = ui.add_enabled(
         *cvd_sim_kind != crate::cvd_sim::CvdSimKind::Achromat,
-        egui::Slider::new(cvd_sim_severity_percent, 10..=100)
+        PanelSlider::new(cvd_sim_severity_percent, 10..=100)
             .step_by(10.0)
             .text("程度")
             .suffix("%"),
@@ -10511,6 +10709,10 @@ fn draw_sliders(
     manga_result: Option<crate::ai::upscale_selection::AiResultInfo>,
     manga_engine_hint: bool,
     manga_engine_preferences_requested: &mut bool,
+    ai_colorize_availability: &crate::final_composite::AiColorizeAvailability,
+    sana_setup_requested: &mut bool,
+    mono_decision: Option<crate::final_composite::ColorizeApplicability>,
+    colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
 ) -> (bool, bool, bool) {
     let mut changed = false;
     let mut dragging = false;
@@ -10662,7 +10864,10 @@ fn draw_sliders(
                         }
                     }
                 });
-                let slider = egui::Slider::new(&mut bp, 0.0..=254.0).step_by(1.0);
+                let slider = PanelSlider::new(&mut bp, 0.0..=254.0)
+                    .reset_to(0.0)
+                    .accessibility_label("黒点")
+                    .step_by(1.0);
                 let r = if is_auto {
                     ui.add_enabled(false, slider)
                 } else {
@@ -10697,7 +10902,10 @@ fn draw_sliders(
                         }
                     }
                 });
-                let slider = egui::Slider::new(&mut wp, 1.0..=255.0).step_by(1.0);
+                let slider = PanelSlider::new(&mut wp, 1.0..=255.0)
+                    .reset_to(255.0)
+                    .accessibility_label("白点")
+                    .step_by(1.0);
                 let r = if is_auto {
                     ui.add_enabled(false, slider)
                 } else {
@@ -10730,7 +10938,9 @@ fn draw_sliders(
                         }
                     }
                 });
-                let slider = egui::Slider::new(&mut params.midtone, 0.1..=10.0)
+                let slider = PanelSlider::new(&mut params.midtone, 0.1..=10.0)
+                    .reset_to(1.0)
+                    .accessibility_label("中間点")
                     .logarithmic(true)
                     .step_by(0.01);
                 let r = if is_auto {
@@ -10893,7 +11103,12 @@ fn draw_sliders(
                             .italics(),
                     );
                 }
-                let r = ui.add(egui::Slider::new(&mut strength, 0.0..=100.0).step_by(1.0));
+                let r = ui.add(
+                    PanelSlider::new(&mut strength, 0.0..=100.0)
+                        .reset_to(0.0)
+                        .accessibility_label("シャープ化")
+                        .step_by(1.0),
+                );
                 crate::ui_helpers::set_accessibility_label(&r, "シャープ化");
                 if r.changed() {
                     params.smart_sharpen = strength as u8;
@@ -10907,7 +11122,16 @@ fn draw_sliders(
     }
 
     if *settings_tab == crate::settings::AdjustmentSettingsTab::Colorize {
-        let colorize_result = draw_colorize_settings(ui, params, colorize_slots, read_only_params);
+        let colorize_result = draw_colorize_settings(
+            ui,
+            params,
+            colorize_slots,
+            read_only_params,
+            ai_colorize_availability,
+            sana_setup_requested,
+            mono_decision,
+            if changed { None } else { colorize_stats },
+        );
         changed |= colorize_result.0;
         dragging |= colorize_result.1;
         settings_changed |= colorize_result.2;
@@ -10940,7 +11164,9 @@ fn draw_sliders(
                     }
                 });
                 let response = ui.add(
-                    egui::Slider::new(&mut params.creative_lut.strength, 0.0..=1.0)
+                    PanelSlider::new(&mut params.creative_lut.strength, 0.0..=1.0)
+                        .reset_to(1.0)
+                        .accessibility_label("適用量")
                         .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
                         .custom_parser(|text| {
                             text.trim_end_matches('%')
@@ -10999,11 +11225,13 @@ fn draw_sliders(
         });
         let smoothing_response = ui
             .add(
-                egui::Slider::new(
+                PanelSlider::new(
                     downscale_smoothing_percent,
                     crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
                         ..=crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MAX,
                 )
+                .reset_to(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN)
+                .accessibility_label("縮小時のなめらかさ")
                 .step_by(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_STEP as f64)
                 .suffix("%"),
             )
@@ -17588,6 +17816,14 @@ impl App {
 
         let mut manga_request = None;
         let mut manga_engine_preferences_requested = false;
+        let ai_colorize_availability = self.ai_colorize_availability();
+        let colorize_mono_decision = self.current_colorize_applicability(fs_idx);
+        let colorize_stats = (edit_params.colorize.is_enabled()
+            && edit_params.colorize.method == crate::colorize::ColorizeMethod::Lut
+            && edit_params == *self.effective_params(fs_idx))
+        .then(|| self.current_colorize_stats(fs_idx))
+        .flatten();
+        let mut sana_setup_requested = false;
         let manga_engine_hint = crate::ui_mangajanai::trt_engine_hint_visible(
             self.settings.ai_backend.as_deref(),
             &self.mangajanai_addon.snapshot().state,
@@ -17758,6 +17994,10 @@ impl App {
                             manga_result,
                             manga_engine_hint,
                             &mut manga_engine_preferences_requested,
+                            &ai_colorize_availability,
+                            &mut sana_setup_requested,
+                            colorize_mono_decision,
+                            colorize_stats,
                         );
 
                         // ── 全タブ共通操作 ──
@@ -17867,6 +18107,9 @@ impl App {
         }
         if manga_engine_preferences_requested {
             self.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::MangaAddon);
+        }
+        if sana_setup_requested {
+            self.request_sana_colorize_setup(ui.ctx(), Some(self.edit_request_owner_context()));
         }
         // モアレ抑制の強さ等の settings_changed は drag_stopped の release フレームでだけ立つ。
         // `was_dragging` まで除外するとその最終値を失うため、現在ドラッグ中かだけを見る。
@@ -18357,6 +18600,14 @@ mod mangajanai_panel_tests {
 }
 
 #[cfg(test)]
+#[path = "ui_adjustment_panel/numeric_input_tests.rs"]
+mod numeric_input_tests;
+
+#[cfg(test)]
+#[path = "ui_adjustment_panel/panel_slider_tests.rs"]
+mod panel_slider_tests;
+
+#[cfg(test)]
 mod section1445_slider_tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
@@ -18663,3 +18914,7 @@ mod adjust_scope_982_tests;
 #[cfg(test)]
 #[path = "ui_adjustment_panel/picker_corner_1728_tests.rs"]
 mod picker_corner_1728_tests;
+
+#[cfg(test)]
+#[path = "ui_adjustment_panel/colorize_statistics_tests.rs"]
+mod colorize_statistics_tests;

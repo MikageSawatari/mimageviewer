@@ -993,6 +993,10 @@ pub struct NativeVideoOutputConfig {
     /// Opaque sRGB-byte color for the video canvas outside decoded pixels.
     /// Audio-only presenters always receive black from the App boundary.
     pub video_canvas_color: [u8; 3],
+    /// Global display-only request, applied before the first native frame.
+    pub display_mirror: bool,
+    /// Persisted source rotation, available before its first frame.
+    pub user_rotation: crate::rotation_db::Rotation,
     pub display_color_transform: Option<NativeDisplayColorSnapshot>,
     /// presenter が最初のフレームを出す前から使う上下バー固定状態。
     /// これを渡さないと presenter は「固定なし」で生まれ、App の次フレームの
@@ -1257,6 +1261,7 @@ pub enum NativeVideoOutputEvent {
     /// 動画 HUD のトグルボタン: ウィンドウ内再生 ⇔ 全画面 を切り替える。
     ToggleWindowMode,
     ToggleDetachedViewerMode,
+    ToggleDisplayMirror,
     PlacementReady {
         request_id: u64,
         placement: NativeVideoPlacement,
@@ -1649,6 +1654,7 @@ pub(crate) struct SwitchSourcePayload {
     /// 同じ Arc を渡す (fast-swap 経路でも引き継がれる)。
     audio_diagnostics: Arc<crate::video::audio_diagnostics::AudioDiagnostics>,
     source_epoch: u64,
+    user_rotation: crate::rotation_db::Rotation,
     fallback_file_name: String,
     show_preparing_overlay: bool,
 }
@@ -1675,6 +1681,13 @@ enum NativeVideoOutputCommand {
     },
     SetPanoramaPose {
         panorama_pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
+    },
+    SetVideoSourceRotation {
+        source_epoch: u64,
+        rotation: crate::rotation_db::Rotation,
+    },
+    SetVideoDisplayMirror {
+        mirror_x: bool,
     },
     SetVideoZoomState {
         state: Option<crate::video::zoom_view::VideoZoomState>,
@@ -2159,7 +2172,7 @@ impl<F> FramePresentationState<F> {
 }
 
 #[cfg(windows)]
-const NATIVE_COMMAND_LATEST_SLOTS: usize = 36;
+const NATIVE_COMMAND_LATEST_SLOTS: usize = 38;
 
 #[cfg(all(windows, test))]
 mod cvd_transport_tests {
@@ -2190,7 +2203,7 @@ mod cvd_transport_tests {
             snapshot: Some(selected.clone()),
         };
         assert_eq!(native_command_latest_slot(&command), Some(35));
-        assert_eq!(NATIVE_COMMAND_LATEST_SLOTS, 36);
+        assert_eq!(NATIVE_COMMAND_LATEST_SLOTS, 38);
         output.set_display_color_transform(Some(selected.clone()));
         let first = rx.drain();
         assert!(
@@ -2613,6 +2626,8 @@ fn native_command_latest_slot(command: &NativeVideoOutputCommand) -> Option<usiz
         NativeVideoOutputCommand::SetAnime4kState { .. } => Some(28),
         NativeVideoOutputCommand::SetSeekStrip { .. } => Some(30),
         NativeVideoOutputCommand::SetPanoramaPose { .. } => Some(31),
+        NativeVideoOutputCommand::SetVideoDisplayMirror { .. } => Some(36),
+        NativeVideoOutputCommand::SetVideoSourceRotation { .. } => Some(37),
         NativeVideoOutputCommand::SetVideoZoomState { .. } => Some(32),
         NativeVideoOutputCommand::SetVideoCanvasColor { .. } => Some(33),
         NativeVideoOutputCommand::SetTranscriptSnapshot { .. } => Some(34),
@@ -2679,6 +2694,15 @@ pub(crate) struct NativeUiProbeForTest {
 }
 
 #[cfg(all(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NativeSwitchSourceSnapshotForTest {
+    pub source_epoch: u64,
+    pub user_rotation: crate::rotation_db::Rotation,
+    pub fallback_file_name: String,
+    pub show_preparing_overlay: bool,
+}
+
+#[cfg(all(windows, test))]
 #[derive(Debug, PartialEq)]
 pub(crate) enum NativeUiCommandForTest {
     Compact(bool),
@@ -2688,6 +2712,24 @@ pub(crate) enum NativeUiCommandForTest {
 
 #[cfg(all(windows, test))]
 impl NativeUiProbeForTest {
+    pub(crate) fn drain_switch_sources(&self) -> Vec<NativeSwitchSourceSnapshotForTest> {
+        self.command_rx
+            .drain()
+            .into_iter()
+            .filter_map(|command| match command {
+                NativeVideoOutputCommand::SwitchSource { payload } => {
+                    Some(NativeSwitchSourceSnapshotForTest {
+                        source_epoch: payload.source_epoch,
+                        user_rotation: payload.user_rotation,
+                        fallback_file_name: payload.fallback_file_name,
+                        show_preparing_overlay: payload.show_preparing_overlay,
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn drain_toasts(&self) -> Vec<(String, Option<std::time::Duration>)> {
         self.drain_toast_timings()
             .into_iter()
@@ -2714,6 +2756,20 @@ impl NativeUiProbeForTest {
 
     pub(crate) fn send_overlay_command(&self, command: native_presenter::NativeOverlayCommand) {
         send_native_overlay_command(&self.event_tx, 0, 0, command);
+    }
+
+    pub(crate) fn drain_video_rotation_commands(&self) -> Vec<(u64, crate::rotation_db::Rotation)> {
+        self.command_rx
+            .drain()
+            .into_iter()
+            .filter_map(|command| match command {
+                NativeVideoOutputCommand::SetVideoSourceRotation {
+                    source_epoch,
+                    rotation,
+                } => Some((source_epoch, rotation)),
+                _ => None,
+            })
+            .collect()
     }
 
     pub(crate) fn drain_ui_commands(&self) -> Vec<NativeUiCommandForTest> {
@@ -3153,6 +3209,7 @@ struct PresenterSourceState {
     /// 切り替えるときも同じ Arc を引き継ぎ、grafana 的な時系列が分断されないようにする。
     audio_diagnostics: Arc<crate::video::audio_diagnostics::AudioDiagnostics>,
     source_epoch: u64,
+    user_rotation: crate::rotation_db::Rotation,
     video_scale_state: SourceVideoScaleState,
     queue: std::collections::VecDeque<VideoFrame>,
     last_seen_serial: u64,
@@ -3191,6 +3248,7 @@ impl PresenterSourceState {
             duration_secs_bits: payload.duration_secs_bits,
             audio_diagnostics: payload.audio_diagnostics,
             source_epoch: payload.source_epoch,
+            user_rotation: payload.user_rotation,
             video_scale_state: SourceVideoScaleState::default(),
             queue: std::collections::VecDeque::new(),
             last_seen_serial,
@@ -3204,6 +3262,15 @@ impl PresenterSourceState {
             last_av_drift_was_big: false,
         }
     }
+}
+
+#[cfg(windows)]
+fn adopt_native_video_source(
+    presenter: &mut impl NativeFrameRefreshPresenter,
+    payload: SwitchSourcePayload,
+) -> PresenterSourceState {
+    presenter.adopt_video_source_rotation(payload.user_rotation);
+    PresenterSourceState::new(payload)
 }
 
 #[cfg(windows)]
@@ -3231,9 +3298,24 @@ fn native_video_panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 #[cfg(all(test, windows))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NativeOpenSnapshotForTest {
+    pub user_rotation: crate::rotation_db::Rotation,
+    pub display_mirror: bool,
+}
+
+#[cfg(all(test, windows))]
+pub(crate) struct VideoOpenSnapshotForTest {
+    pub path: PathBuf,
+    pub native_output: Option<NativeOpenSnapshotForTest>,
+    /// Receiver for the output installed before open returns, including initial toasts.
+    pub native_probe: Option<NativeUiProbeForTest>,
+}
+
+#[cfg(all(test, windows))]
 thread_local! {
     // App lifecycle tests record the real open arguments without starting decoder/audio/HWNDs.
-    static DISCONNECTED_VIDEO_OPENS: std::cell::RefCell<Option<Vec<bool>>> = const { std::cell::RefCell::new(None) };
+    static DISCONNECTED_VIDEO_OPENS: std::cell::RefCell<Option<Vec<VideoOpenSnapshotForTest>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(all(test, windows))]
@@ -3331,6 +3413,7 @@ pub(crate) struct NativeVideoOutput {
     last_checked: AtomicBool,
     last_text_contrast_strong: AtomicBool,
     last_video_canvas_color: AtomicU32,
+    last_display_mirror: AtomicBool,
     last_display_color_transform: Mutex<Option<NativeDisplayColorSnapshot>>,
     // Output-lifetime diagnostics, independent of source epochs and input events.
     display_color_failure: Arc<Mutex<Option<String>>>,
@@ -3438,6 +3521,7 @@ impl NativeVideoOutput {
             last_checked: AtomicBool::new(false),
             last_text_contrast_strong: AtomicBool::new(false),
             last_video_canvas_color: AtomicU32::new(pack_native_video_canvas_color([0, 0, 0])),
+            last_display_mirror: AtomicBool::new(false),
             last_display_color_transform: Mutex::new(None),
             display_color_failure: Arc::new(Mutex::new(None)),
             last_transcript_snapshot: Mutex::new(None),
@@ -3498,6 +3582,7 @@ impl NativeVideoOutput {
         let initial_text_contrast_strong =
             matches!(config.text_contrast, crate::settings::TextContrast::Strong);
         let initial_video_canvas_color = config.video_canvas_color;
+        let initial_display_mirror = config.display_mirror;
         let initial_display_color_transform = config.display_color_transform.clone();
         let display_color_failure = Arc::new(Mutex::new(None));
         let thread_display_color_failure = Arc::clone(&display_color_failure);
@@ -3617,6 +3702,7 @@ impl NativeVideoOutput {
             last_video_canvas_color: AtomicU32::new(pack_native_video_canvas_color(
                 initial_video_canvas_color,
             )),
+            last_display_mirror: AtomicBool::new(initial_display_mirror),
             last_display_color_transform: Mutex::new(initial_display_color_transform),
             display_color_failure,
             last_transcript_snapshot: Mutex::new(None),
@@ -3682,7 +3768,7 @@ impl NativeVideoOutput {
     }
 
     #[allow(dead_code)]
-    fn source_epoch(&self) -> u64 {
+    pub(crate) fn source_epoch(&self) -> u64 {
         self.source_epoch.load(Ordering::Acquire)
     }
 
@@ -3762,7 +3848,36 @@ impl NativeVideoOutput {
         crate::video::native_window::post_wake(self.hwnd.load(Ordering::Acquire));
     }
 
-    fn set_video_zoom_state(&self, state: Option<zoom_view::VideoZoomState>) {
+    pub(crate) fn set_video_source_rotation(
+        &self,
+        source_epoch: u64,
+        rotation: crate::rotation_db::Rotation,
+    ) {
+        let _ = self
+            .command_tx
+            .send(NativeVideoOutputCommand::SetVideoSourceRotation {
+                source_epoch,
+                rotation,
+            });
+        crate::video::native_window::post_wake(self.hwnd.load(Ordering::Acquire));
+    }
+
+    pub(crate) fn set_video_display_mirror(&self, mirror_x: bool) {
+        if self.last_display_mirror.swap(mirror_x, Ordering::AcqRel) == mirror_x {
+            return;
+        }
+        let _ = self
+            .command_tx
+            .send(NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x });
+        crate::video::native_window::post_wake(self.hwnd.load(Ordering::Acquire));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_display_mirror_for_test(&self) -> bool {
+        self.last_display_mirror.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_video_zoom_state(&self, state: Option<zoom_view::VideoZoomState>) {
         let _ = self
             .command_tx
             .send(NativeVideoOutputCommand::SetVideoZoomState { state });
@@ -5613,6 +5728,7 @@ fn send_native_overlay_command(
         Command::CloseFullscreen => NativeVideoOutputEvent::CloseFullscreen { generation },
         Command::ToggleWindowMode => NativeVideoOutputEvent::ToggleWindowMode,
         Command::ToggleDetachedViewerMode => NativeVideoOutputEvent::ToggleDetachedViewerMode,
+        Command::ToggleDisplayMirror => NativeVideoOutputEvent::ToggleDisplayMirror,
         Command::SetVst3PanelVisible { visible } => {
             NativeVideoOutputEvent::SetVst3PanelVisible { visible }
         }
@@ -6161,6 +6277,7 @@ mod native_initial_startup_tests {
             dynamic: Arc::new(decoder::VideoDynamicState::default()),
             audio_diagnostics: Arc::new(audio_diagnostics::AudioDiagnostics::new(Instant::now())),
             source_epoch: 0,
+            user_rotation: crate::rotation_db::Rotation::None,
             fallback_file_name: "startup-test.mp4".to_string(),
             show_preparing_overlay: false,
         });
@@ -6972,6 +7089,7 @@ struct NativeFrameVisualCommandState<'a> {
     grade: &'a mut crate::creative_lut::VideoGradeSnapshot,
     pose: &'a mut Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
     zoom: &'a mut Option<zoom_view::VideoZoomState>,
+    display_mirror: &'a mut bool,
     canvas: &'a mut [u8; 3],
     display_color: &'a mut Option<NativeDisplayColorSnapshot>,
     geometry: &'a mut Option<(u32, u32, display_metadata::VideoOrientation)>,
@@ -6993,6 +7111,8 @@ fn native_initial_frame_visual_command(command: &NativeVideoOutputCommand) -> bo
         NativeVideoOutputCommand::SetVideoGrade { .. }
             | NativeVideoOutputCommand::SetPanoramaPose { .. }
             | NativeVideoOutputCommand::SetVideoZoomState { .. }
+            | NativeVideoOutputCommand::SetVideoDisplayMirror { .. }
+            | NativeVideoOutputCommand::SetVideoSourceRotation { .. }
             | NativeVideoOutputCommand::SetVideoCanvasColor { .. }
             | NativeVideoOutputCommand::SetChromeSnapshot { .. }
             | NativeVideoOutputCommand::SetVideoCompact { .. }
@@ -7050,6 +7170,8 @@ fn handle_native_frame_visual_state_command(
         command @ (NativeVideoOutputCommand::SetVideoGrade { .. }
         | NativeVideoOutputCommand::SetPanoramaPose { .. }
         | NativeVideoOutputCommand::SetVideoZoomState { .. }
+        | NativeVideoOutputCommand::SetVideoDisplayMirror { .. }
+        | NativeVideoOutputCommand::SetVideoSourceRotation { .. }
         | NativeVideoOutputCommand::SetVideoCanvasColor { .. }) => {
             frame_refresh::handle_native_frame_visual_command(
                 command,
@@ -7060,6 +7182,7 @@ fn handle_native_frame_visual_state_command(
                 state.grade,
                 state.pose,
                 state.zoom,
+                state.display_mirror,
                 state.canvas,
                 state.scale_due,
             );
@@ -7844,6 +7967,43 @@ fn prime_initial_native_frame(
     }
 }
 
+/// Build the replacement core's actual config from its current source. Window creation
+/// and DComp initialization stay outside this boundary.
+#[cfg(windows)]
+fn recreated_native_render_config(
+    config: &NativeVideoOutputConfig,
+    source: &PresenterSourceState,
+    attach: &NativeWindowAttach,
+    chrome: NativeChromeState,
+    health: &Arc<native_window_health::NativeWindowHealth>,
+) -> native_presenter::NativeRenderConfig {
+    native_presenter::NativeRenderConfig {
+        targets: attach.targets,
+        width: attach.width,
+        height: attach.height,
+        os_pixels_per_point: attach.pixels_per_point,
+        initial_observation: attach.observation,
+        editor_ui_snapshot: config.editor_ui_snapshot.clone(),
+        test_overlay: std::env::var_os("MIV_NATIVE_VIDEO_TEST_OVERLAY").is_some(),
+        egui_overlay: native_video_env_flag_enabled("MIV_NATIVE_VIDEO_EGUI_OVERLAY", true),
+        cursor_hide_delay_secs: config.cursor_hide_delay_secs,
+        ui_scale: config.ui_scale,
+        text_contrast: config.text_contrast,
+        ui_font: config.ui_font.clone(),
+        window_epoch: chrome.generation,
+        chrome,
+        video_canvas_color: config.video_canvas_color,
+        user_rotation: source.user_rotation,
+        display_color_transform: config.display_color_transform.clone(),
+        scale_filter: config.scale_filter,
+        downscale_smoothing_percent: config.downscale_smoothing_percent,
+        anime4k_variant: config.anime4k_variant,
+        anime4k_budget: config.anime4k_budget,
+        anime4k_status: native_presenter::NativeVideoAnime4kStatus::Waiting,
+        health: Arc::clone(health),
+    }
+}
+
 #[cfg(windows)]
 fn run_native_video_output(
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
@@ -7931,6 +8091,7 @@ fn run_native_video_output(
                     detached: config.chrome.detached.map(|fact| fact.host),
                 },
                 video_canvas_color: config.video_canvas_color,
+                user_rotation: config.user_rotation,
                 display_color_transform: config.display_color_transform.clone(),
                 scale_filter: config.scale_filter,
                 downscale_smoothing_percent: config.downscale_smoothing_percent,
@@ -8000,6 +8161,7 @@ fn run_native_video_output(
         crate::panorama::PanoUvTransform,
     )> = None;
     let mut cur_video_zoom_state: Option<zoom_view::VideoZoomState> = None;
+    let mut cur_video_display_mirror = config.display_mirror;
     let mut cur_video_canvas_color = config.video_canvas_color;
     let mut cur_display_color_transform = config.display_color_transform.clone();
     let mut cur_scale_filter = config.scale_filter;
@@ -8061,9 +8223,10 @@ fn run_native_video_output(
     startup_timeline.enter(StartupStage::VideoGrade);
     presenter.set_video_grade(cur_video_grade.clone())?;
     startup_timeline.enter(StartupStage::PanoramaPose);
-    presenter.set_panorama_pose(cur_panorama_pose)?;
+    presenter.set_panorama_pose(cur_panorama_pose, None)?;
     startup_timeline.enter(StartupStage::VideoZoom);
     presenter.set_video_zoom_state(cur_video_zoom_state)?;
+    presenter.set_video_display_mirror(cur_video_display_mirror, None)?;
     startup_timeline.enter(StartupStage::OverlaySetup);
     presenter.set_overlay_audio_only(config.audio_only);
     presenter.set_overlay_checked(config.checked);
@@ -8121,20 +8284,24 @@ fn run_native_video_output(
         }
     }
     startup_timeline.enter(StartupStage::SourceSetup);
-    let mut source = PresenterSourceState::new(SwitchSourcePayload {
-        video_rx,
-        clock,
-        engine_event_tx,
-        displayed_frame_seq,
-        last_displayed_pts_bits,
-        frame_step_active,
-        duration_secs_bits,
-        dynamic,
-        audio_diagnostics,
-        source_epoch: 0,
-        fallback_file_name: cur_fallback_file_name.clone(),
-        show_preparing_overlay: config.initial_tile_overlay,
-    });
+    let mut source = adopt_native_video_source(
+        &mut presenter,
+        SwitchSourcePayload {
+            video_rx,
+            clock,
+            engine_event_tx,
+            displayed_frame_seq,
+            last_displayed_pts_bits,
+            frame_step_active,
+            duration_secs_bits,
+            dynamic,
+            audio_diagnostics,
+            source_epoch: 0,
+            user_rotation: config.user_rotation,
+            fallback_file_name: cur_fallback_file_name.clone(),
+            show_preparing_overlay: config.initial_tile_overlay,
+        },
+    );
     let mut last_summary_log = Instant::now();
     let mut last_present_log = Instant::now();
     let mut first_present_probe_logged = false;
@@ -8168,6 +8335,7 @@ fn run_native_video_output(
                         grade: &mut cur_video_grade,
                         pose: &mut cur_panorama_pose,
                         zoom: &mut cur_video_zoom_state,
+                        display_mirror: &mut cur_video_display_mirror,
                         canvas: &mut cur_video_canvas_color,
                         display_color: &mut cur_display_color_transform,
                         geometry: &mut cur_video_geometry,
@@ -8592,6 +8760,8 @@ fn run_native_video_output(
                     command @ (NativeVideoOutputCommand::SetVideoGrade { .. }
                     | NativeVideoOutputCommand::SetPanoramaPose { .. }
                     | NativeVideoOutputCommand::SetVideoZoomState { .. }
+                    | NativeVideoOutputCommand::SetVideoDisplayMirror { .. }
+                    | NativeVideoOutputCommand::SetVideoSourceRotation { .. }
                     | NativeVideoOutputCommand::SetVideoCanvasColor { .. }
                     | NativeVideoOutputCommand::SetDisplayColorTransform { .. }
                     | NativeVideoOutputCommand::SetAnime4kState { .. }
@@ -8613,6 +8783,7 @@ fn run_native_video_output(
                                 grade: &mut cur_video_grade,
                                 pose: &mut cur_panorama_pose,
                                 zoom: &mut cur_video_zoom_state,
+                                display_mirror: &mut cur_video_display_mirror,
                                 canvas: &mut cur_video_canvas_color,
                                 display_color: &mut cur_display_color_transform,
                                 geometry: &mut cur_video_geometry,
@@ -8841,7 +9012,7 @@ fn run_native_video_output(
                         );
                         let show_preparing_overlay = payload.show_preparing_overlay;
                         cur_fallback_file_name = payload.fallback_file_name.clone();
-                        source = PresenterSourceState::new(*payload);
+                        source = adopt_native_video_source(&mut presenter, *payload);
                         presenter.diagnostic_boundary(
                             now,
                             source.source_epoch,
@@ -9167,37 +9338,26 @@ fn run_native_video_output(
                         let new_presenter_result =
                             crate::video::native_presenter::NativeRenderCore::new(
                                 crate::video::native_presenter::NativeRenderConfig {
-                                    targets: attach.targets,
-                                    width: attach.width,
-                                    height: attach.height,
-                                    os_pixels_per_point: attach.pixels_per_point,
-                                    initial_observation: attach.observation,
-                                    editor_ui_snapshot: config.editor_ui_snapshot.clone(),
-                                    test_overlay: std::env::var_os("MIV_NATIVE_VIDEO_TEST_OVERLAY")
-                                        .is_some(),
-                                    egui_overlay: native_video_env_flag_enabled(
-                                        "MIV_NATIVE_VIDEO_EGUI_OVERLAY",
-                                        true,
-                                    ),
-                                    cursor_hide_delay_secs: config.cursor_hide_delay_secs,
                                     ui_scale: cur_ui_scale,
                                     text_contrast: cur_text_contrast,
-                                    ui_font: config.ui_font.clone(),
-                                    chrome: NativeChromeState {
-                                        policy: cur_chrome_policy,
-                                        placement,
-                                        generation: candidate_epoch,
-                                        detached: chrome_host,
-                                    },
                                     video_canvas_color: cur_video_canvas_color,
                                     display_color_transform: cur_display_color_transform.clone(),
                                     scale_filter: cur_scale_filter,
                                     downscale_smoothing_percent: cur_downscale_smoothing_percent,
                                     anime4k_variant: cur_anime4k_variant,
-                                    anime4k_budget: config.anime4k_budget,
                                     anime4k_status: cur_anime4k_status.clone(),
-                                    health: Arc::clone(&health),
-                                    window_epoch: candidate_epoch,
+                                    ..recreated_native_render_config(
+                                        &config,
+                                        &source,
+                                        &attach,
+                                        NativeChromeState {
+                                            policy: cur_chrome_policy,
+                                            placement,
+                                            generation: candidate_epoch,
+                                            detached: chrome_host,
+                                        },
+                                        &health,
+                                    )
                                 },
                             );
                         // Local candidate and old cores keep their existing Drop rule
@@ -9234,8 +9394,10 @@ fn run_native_video_output(
                             // 配置の判断・viewport 経路は変えず、同じsourceの表示データだけを復元する。
                             new_presenter
                                 .set_overlay_transcript_snapshot(cur_transcript_snapshot.clone());
-                            new_presenter.set_panorama_pose(cur_panorama_pose)?;
+                            new_presenter.set_panorama_pose(cur_panorama_pose, None)?;
                             new_presenter.set_video_zoom_state(cur_video_zoom_state)?;
+                            new_presenter
+                                .set_video_display_mirror(cur_video_display_mirror, None)?;
                             new_presenter.set_overlay_audio_only(config.audio_only);
                             new_presenter.set_overlay_hud_dimmed(cur_hud_dimmed);
                             new_presenter.set_overlay_checked(cur_checked);
@@ -10118,6 +10280,13 @@ fn run_native_video_output(
                                         &ui_event_tx,
                                         event_epoch,
                                         NativeVideoOutputEvent::ToggleDetachedViewerMode,
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleDisplayMirror => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::ToggleDisplayMirror,
                                     );
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::SetVst3PanelVisible {
@@ -11188,6 +11357,20 @@ fn eof_freeze_position(known_duration_secs: Option<f64>, current_secs: f64) -> f
 impl VideoPlayer {
     #[cfg(all(test, windows))]
     pub(crate) fn with_disconnected_opens_for_test<T>(f: impl FnOnce() -> T) -> (T, Vec<bool>) {
+        let (result, opens) = Self::with_disconnected_open_snapshots_for_test(f);
+        (
+            result,
+            opens
+                .into_iter()
+                .map(|open| open.native_output.is_some())
+                .collect(),
+        )
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn with_disconnected_open_snapshots_for_test<T>(
+        f: impl FnOnce() -> T,
+    ) -> (T, Vec<VideoOpenSnapshotForTest>) {
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -11775,20 +11958,32 @@ impl VideoPlayer {
             VideoOutputConsumer::RemoteHeadless => None,
         };
         #[cfg(all(test, windows))]
-        if DISCONNECTED_VIDEO_OPENS.with(|opens| {
+        if let Some(player) = DISCONNECTED_VIDEO_OPENS.with(|opens| {
             let mut opens = opens.borrow_mut();
             if let Some(opens) = opens.as_mut() {
-                opens.push(native_output_config.is_some());
-                true
+                let mut player = Self::stream_ready_disconnected_for_test(path.clone());
+                player.deinterlace_control = Arc::new(DeinterlaceControl::new(deinterlace));
+                let native_probe = if native_output_config.is_some() {
+                    Some(player.install_native_ui_probe_for_test())
+                } else {
+                    player.native_output = None;
+                    None
+                };
+                opens.push(VideoOpenSnapshotForTest {
+                    path: path.clone(),
+                    native_output: native_output_config.as_ref().map(|config| {
+                        NativeOpenSnapshotForTest {
+                            user_rotation: config.user_rotation,
+                            display_mirror: config.display_mirror,
+                        }
+                    }),
+                    native_probe,
+                });
+                Some(player)
             } else {
-                false
+                None
             }
         }) {
-            let mut player = Self::stream_ready_disconnected_for_test(path);
-            player.deinterlace_control = Arc::new(DeinterlaceControl::new(deinterlace));
-            if native_output_config.is_none() {
-                player.native_output = None;
-            }
             return player;
         }
         let deinterlace_control = Arc::new(DeinterlaceControl::new(deinterlace));
@@ -14296,6 +14491,7 @@ impl VideoPlayer {
         &self,
         source_epoch: u64,
         show_preparing_overlay: bool,
+        user_rotation: crate::rotation_db::Rotation,
     ) -> SwitchSourcePayload {
         SwitchSourcePayload {
             video_rx: self.decode.video_rx.clone(),
@@ -14308,6 +14504,7 @@ impl VideoPlayer {
             dynamic: Arc::clone(&self.dynamic),
             audio_diagnostics: Arc::clone(&self.audio_diagnostics),
             source_epoch,
+            user_rotation,
             fallback_file_name: self
                 .path
                 .file_name()
@@ -14474,10 +14671,31 @@ impl VideoPlayer {
     }
 
     #[cfg(windows)]
+    pub fn set_native_video_source_rotation(&self, rotation: crate::rotation_db::Rotation) {
+        if let Some(output) = self.native_output.as_ref() {
+            output.set_video_source_rotation(output.source_epoch(), rotation);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn set_native_video_display_mirror(&self, mirror_x: bool) {
+        if let Some(output) = self.native_output.as_ref() {
+            output.set_video_display_mirror(mirror_x);
+        }
+    }
+
+    #[cfg(windows)]
     pub fn set_native_video_zoom_state(&self, state: Option<zoom_view::VideoZoomState>) {
         if let Some(output) = self.native_output.as_ref() {
             output.set_video_zoom_state(state);
         }
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn native_video_display_mirror_for_test(&self) -> Option<bool> {
+        self.native_output
+            .as_ref()
+            .map(NativeVideoOutput::video_display_mirror_for_test)
     }
 
     #[cfg(windows)]
@@ -20342,6 +20560,30 @@ mod tests {
         assert!(arm.contains("&ui_event_tx,"));
         assert!(arm.contains("event_epoch,"));
         assert!(arm.contains("NativeVideoOutputEvent::ToggleDetachedViewerMode,"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn display_mirror_1039_native_overlay_command_preserves_source_epoch() {
+        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = super::native_output_event_bus(
+            8,
+            fault,
+            std::sync::Arc::new(super::VideoUiWake::default()),
+        );
+        super::send_native_overlay_command(
+            &tx,
+            41,
+            31,
+            crate::video::native_presenter::NativeOverlayCommand::ToggleDisplayMirror,
+        );
+        let events = rx.drain();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].source_epoch, 41);
+        assert!(matches!(
+            events[0].event,
+            super::NativeVideoOutputEvent::ToggleDisplayMirror
+        ));
     }
 
     #[cfg(windows)]

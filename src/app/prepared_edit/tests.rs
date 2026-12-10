@@ -103,6 +103,251 @@ pub(super) fn annotation(app: &mut App, idx: usize) {
     app.comic_font_registry_loaded = true;
 }
 
+#[test]
+fn ai_colorize_completed_spawn_preserves_existing_subscription_owner_with_run_plan() {
+    assert_ai_colorize_completed_spawn_owner(true);
+}
+
+#[test]
+fn ai_colorize_completed_spawn_preserves_background_owner_before_unit_commit() {
+    assert_ai_colorize_completed_spawn_owner(false);
+}
+
+fn assert_ai_colorize_completed_spawn_owner(unit_committed: bool) {
+    use crate::ai::sana_colorize::service::{Priority, TicketState, test_ticket_for_test};
+    use crate::final_composite::{AiColorizeStage, AiColorizeWait};
+
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    local(&mut app, 1, true);
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+    app.sana_colorize_addon
+        .set_state_for_test(crate::sana_colorize_addon::Snapshot::installed_for_test(1).state);
+    let params = app.adjustment_page_params.get_mut(&1).unwrap();
+    params.colorize.method = crate::colorize::ColorizeMethod::Ai;
+    params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+    let (service, ticket) = test_ticket_for_test(TicketState::Waiting);
+    assert!(app.sana_colorize.install_service_for_test(service));
+    let owner = ticket.priority().clone();
+    let input = app.prepared_edit_input(1).expect("missing local stage");
+    let key = input.key;
+    let base = input.source.clone();
+    let texture = ctx.load_texture(
+        "ai-colorize-completed-owner",
+        base.clone(),
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+    );
+    let mut entry = FinalCompositeEntry::raster(
+        input.canonical,
+        input.source_size,
+        base.clone(),
+        texture,
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        true,
+    );
+    entry.ai_colorize = crate::final_composite::AiColorizeOutcome::Pending {
+        ticket: ticket.clone(),
+        base: base.clone(),
+    }
+    .into();
+    app.final_composite_cache.insert(key, entry);
+
+    let input = app
+        .prepared_edit_input(1)
+        .expect("completed local rehydration");
+    let PreparedFinalInput::Completed { ai_colorize, .. } = &input.final_input else {
+        panic!("the existing final entry must supply its snapshot");
+    };
+    assert!(ai_colorize.priority().unwrap().ptr_eq(&owner));
+    let AiColorizeStage::Run {
+        wait: AiColorizeWait::NonBlocking { priority, .. },
+        ..
+    } = &input.plan.ai_colorize
+    else {
+        panic!("AI Ready must derive a Run plan even for a completed input");
+    };
+    assert!(!priority.ptr_eq(&owner));
+    assert_eq!(owner.get(), Priority::Background);
+    app.fullscreen_idx = Some(1);
+    app.prepare_final_demand_topologies();
+    if unit_committed {
+        // A completed display unit, not the individual Completed-input producer,
+        // owns promotion of the existing subscription.
+        app.commit_ai_colorize_display_unit_for_pages(&[1]);
+    }
+    let expected_priority = if unit_committed {
+        Priority::Display
+    } else {
+        Priority::Background
+    };
+    assert_eq!(owner.get(), expected_priority);
+    let expected_display = owner.display_priority();
+    let unit = crate::app::final_prepare::tests::unit(&app, 1);
+    assert!(app.spawn_prepared_edit_job(&ctx, 1, unit, &mut false));
+    assert_eq!(owner.get(), expected_priority);
+    assert_eq!(owner.display_priority(), expected_display);
+    let pending = &app.final_effect_pending[&key];
+    assert!(
+        pending
+            .ai_colorize_priority
+            .as_ref()
+            .unwrap()
+            .ptr_eq(&owner)
+    );
+    let FinalEffectState::Computing(FinalEffectReceiver::Edited { input, .. }) = &pending.state
+    else {
+        panic!("the real edit producer must retain its input snapshot");
+    };
+    assert!(matches!(
+        &input.plan.ai_colorize,
+        AiColorizeStage::Run { .. }
+    ));
+    let PreparedFinalInput::Completed { ai_colorize, .. } = &input.final_input else {
+        panic!("the spawned input must retain the completed snapshot");
+    };
+    assert!(ai_colorize.priority().unwrap().ptr_eq(&owner));
+
+    assert_eq!(
+        crate::app::final_prepare::tests::wait_ready(&mut app, 1),
+        key
+    );
+    let FinalEffectState::CpuReady(FinalEffectReady::Edited(ready)) =
+        &app.final_effect_pending[&key].state
+    else {
+        panic!("the completed result must remain unadopted");
+    };
+    let output = ready.output.as_ref().unwrap();
+    assert!(output.local.is_some());
+    assert!(output.ai_colorize.priority().unwrap().ptr_eq(&owner));
+    assert_eq!(owner.get(), expected_priority);
+    assert_eq!(owner.display_priority(), expected_display);
+    assert!(Arc::ptr_eq(output.final_pixels.as_ref().unwrap(), &base));
+    assert!(matches!(ticket.state(), TicketState::Waiting));
+}
+
+#[test]
+fn ai_colorize_pending_completed_input_waits_only_for_annotations() {
+    use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let (key, _) = app.seed_prepared_edit_entry_test(&ctx, 1, true);
+    let (_service, ticket) = test_ticket_for_test(TicketState::Waiting);
+    let base = app.final_composite_cache[&key].pixels.clone();
+    app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+        crate::final_composite::AiColorizeOutcome::Pending {
+            ticket,
+            base: base.clone(),
+        }
+        .into();
+    assert!(app.resident_final_prepare_material(&ctx, 1).is_some());
+    annotation(&mut app, 1);
+    assert!(app.prepared_edit_input(1).is_none());
+    assert!(app.resident_final_prepare_material(&ctx, 1).is_none());
+
+    // Missing lower stages may still be materialized while the completed
+    // monochrome final retains its ticket and authoritative pixels.
+    app.local_adjust_cache.clear();
+    app.edit_result_cache.clear();
+    let input = app.prepared_edit_input(1).unwrap();
+    assert!(input.local.is_some());
+    assert!(input.comic.is_none());
+    assert!(matches!(
+        input.final_input,
+        PreparedFinalInput::Completed { .. }
+    ));
+    let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert!(output.local.is_some());
+    assert!(Arc::ptr_eq(output.final_pixels.as_ref().unwrap(), &base));
+    assert!(!output.ai_colorize.is_terminal());
+    assert!(output.comic.is_none());
+
+    app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+        EntryAiColorize::Failed("finished without color".into());
+    let input = app.prepared_edit_input(1).unwrap();
+    assert!(input.comic.is_some());
+    let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert!(output.comic.is_some());
+}
+
+#[test]
+fn ai_colorize_pending_worker_never_bakes_annotations_before_finished_pixels() {
+    use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let (key, _) = app.seed_prepared_edit_entry_test(&ctx, 1, true);
+    annotation(&mut app, 1);
+    let mut input = app.prepared_edit_input(1).unwrap();
+    assert!(input.comic.is_some());
+    let (_service, ticket) = test_ticket_for_test(TicketState::Waiting);
+    let pending: EntryAiColorize = crate::final_composite::AiColorizeOutcome::Pending {
+        ticket: ticket.clone(),
+        base: app.final_composite_cache[&key].pixels.clone(),
+    }
+    .into();
+    let PreparedFinalInput::Completed { ai_colorize, .. } = &mut input.final_input else {
+        panic!("completed fixture")
+    };
+    *ai_colorize = pending.snapshot();
+    input.output = PreparedOutput::Final;
+    for completed in [false, true] {
+        if completed {
+            ticket.complete_for_test(TicketState::Failed("inference finished".into()));
+        }
+        let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+        assert!(output.final_pixels.is_some());
+        assert!(!output.ai_colorize.is_terminal());
+        assert!(output.comic.is_none());
+        assert!(
+            output.doc.is_none(),
+            "Pending does not hydrate an annotation document"
+        );
+    }
+}
+
+#[test]
+fn ai_colorize_prepared_final_preserves_transparency_metadata() {
+    for transparent in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        local(&mut app, 1, true);
+        let pixels = Arc::new(egui::ColorImage::filled(
+            app.current_raw_source_pixels(1).unwrap().size,
+            egui::Color32::from_rgba_unmultiplied(
+                255,
+                255,
+                255,
+                if transparent { 128 } else { 255 },
+            ),
+        ));
+        let texture = ctx.load_texture(
+            "ai-colorize-alpha",
+            pixels.clone(),
+            DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        );
+        app.bind_display_texture_identity(&texture, app.item_id(1));
+        let FsCacheEntry::Static {
+            pixels: source,
+            tex,
+            ..
+        } = app.fs_cache.get_mut(&1).unwrap()
+        else {
+            panic!("static source fixture")
+        };
+        *source = pixels;
+        *tex = texture;
+        let input = app.prepared_edit_input(1).unwrap();
+        let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(output.timing.has_transparency, transparent);
+        let key = install(&mut app, &ctx, input, output);
+        app.resolve_prepared_edit_for_display(&ctx, 1);
+        let entry = &app.final_composite_cache[&key];
+        assert_eq!(entry.has_transparency, transparent);
+        assert!(entry.ai_colorize_fade.is_none());
+    }
+}
+
 fn ready(app: &mut App, ctx: &egui::Context, input: PreparedEditInput) -> FinalCompositeKey {
     let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
     install(app, ctx, input, output)
@@ -135,6 +380,8 @@ fn install(
     app.final_effect_pending.insert(
         key,
         FinalEffectPending {
+            ai_colorize_finish: None,
+            ai_colorize_priority: None,
             diagnostic: None,
             pdf_metadata: input.pdf,
             canonical_dims: input.canonical,
@@ -577,6 +824,7 @@ fn completed_erase_pixels_are_the_input_and_after_ai_does_not_reapply_adjustment
         app.final_ai_cache.insert(
             key,
             FinalAiEntry {
+                sana_input: None,
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
@@ -1759,6 +2007,7 @@ fn mangajanai_ai_result(
     app.final_ai_cache.insert(
         key,
         FinalAiEntry {
+            sana_input: None,
             diagnostic_metadata: None,
             canonical_dims: None,
             source_size,
@@ -1922,4 +2171,56 @@ fn mangajanai_preparing_one_context_does_not_change_sibling_prepared_result() {
         }
     })
     .unwrap();
+}
+
+#[test]
+fn ai_colorize_statistics_prepared_worker_and_completed_reuse_preserve_adopted_measurements() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    local(&mut app, 1, true);
+    let params = app.adjustment_page_params.get_mut(&1).unwrap();
+    params.colorize.method = crate::colorize::ColorizeMethod::Lut;
+    params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+    let input = app.prepared_edit_input(1).expect("resident input");
+    assert!(
+        input.local.is_some(),
+        "the fixture includes a lower local stage"
+    );
+    let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+    let expected = output
+        .timing
+        .colorize_stats
+        .expect("prepared execution always measures");
+    assert!(expected.lut_applied);
+    let key = ready(&mut app, &ctx, input);
+    root_frame(&mut app, &ctx, key, 2001);
+    assert_eq!(
+        app.final_composite_cache[&key].colorize_stats,
+        Some(expected)
+    );
+    assert_eq!(app.current_colorize_stats(1), Some(expected));
+    // A fully materialized page has no further prepared work. Evict only its
+    // rebuildable lower caches, retaining the accepted final entry and its key,
+    // so the real producer must rehydrate local pixels using Completed input.
+    assert!(app.prepared_edit_input(1).is_none());
+    let local_key = app.current_local_adjust_key(1);
+    assert!(app.local_adjust_cache.remove(&local_key).is_some());
+    assert!(app.edit_result_cache.remove(&key.edit_key).is_some());
+    let completed = app
+        .prepared_edit_input(1)
+        .expect("completed local rehydration input");
+    assert_eq!(completed.key, key);
+    assert!(completed.local.is_some());
+    assert!(matches!(completed.output, PreparedOutput::Final));
+    assert!(
+        matches!(&completed.final_input, PreparedFinalInput::Completed { colorize_stats: Some(value), .. } if *value == expected)
+    );
+    let pixels = app.final_composite_cache[&key].pixels.clone();
+    let output = execute(&completed, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert!(
+        output.local.is_some(),
+        "the missing lower stage was rebuilt"
+    );
+    assert_eq!(output.timing.colorize_stats, Some(expected));
+    assert!(Arc::ptr_eq(output.final_pixels.as_ref().unwrap(), &pixels));
 }

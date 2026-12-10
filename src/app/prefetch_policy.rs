@@ -171,6 +171,14 @@ pub(crate) fn interleaved_prefetch_targets(
         .collect()
 }
 
+/// One AI prefetch window, retaining display positions for both status rows.
+/// Targets keep the producer's forward-first order and exclude undemanded RAW pages.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AiPrefetchPlan {
+    pub(crate) current_position: usize,
+    pub(crate) targets: Vec<(usize, usize)>,
+}
+
 /// フルスクリーンの AI 先読み表示で使うページ単位の状態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FsPrefetchPageState {

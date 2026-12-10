@@ -3282,6 +3282,7 @@ fn install_extra_video_source_swap(
     app.native_video_source_swap_pending =
         Some(Box::new(native_video::NativeVideoSourceSwapPending {
             from_idx: index,
+            from_path: path.clone(),
             target_idx: index,
             target_path: path.clone(),
             native_output,

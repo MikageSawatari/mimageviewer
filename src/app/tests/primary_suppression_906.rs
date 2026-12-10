@@ -110,7 +110,10 @@ fn grid_video_open(stacked: bool) {
     }
     assert_eq!(app.fullscreen_idx, Some(0));
     assert_eq!(app.items, vec![GridItem::Video(path.clone())]);
-    assert_eq!(app.vst3_deferred_media_open, Some(0));
+    assert_eq!(
+        app.vst3_deferred_media_open.map(|request| request.idx),
+        Some(0)
+    );
     assert_eq!(
         app.fs_primary_suppression,
         FullscreenPrimarySuppression::Idle

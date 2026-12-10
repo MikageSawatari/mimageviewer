@@ -82,6 +82,7 @@ fn pages() -> (AppTestEnv, Vec<PathBuf>) {
 
 fn transform() -> DisplayedImageTransform {
     DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         pixel_fit: crate::displayed_image_transform::RectPixelFit::Texels,
         page_idx: 0,
         viewport_rect: egui::Rect::from_min_size(

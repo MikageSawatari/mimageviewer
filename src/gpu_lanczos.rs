@@ -507,6 +507,7 @@ impl FullscreenPaintResource {
         full_image_rect: egui::Rect,
         rotation: crate::rotation_db::Rotation,
         free_rotation_rad: f32,
+        display_mirror: Option<crate::displayed_image_transform::DisplayMirrorAxis>,
         requested_source_rect: egui::Rect,
         tint: egui::Color32,
     ) {
@@ -517,6 +518,7 @@ impl FullscreenPaintResource {
                 full_image_rect,
                 rotation,
                 free_rotation_rad,
+                display_mirror,
                 coverage,
                 requested_source_rect,
                 self.visible_source_uv_rect(),
@@ -1129,6 +1131,7 @@ impl FullscreenPaintPayload {
         full_image_rect: egui::Rect,
         rotation: crate::rotation_db::Rotation,
         free_rotation_rad: f32,
+        display_mirror: Option<crate::displayed_image_transform::DisplayMirrorAxis>,
         requested_source_rect: egui::Rect,
         tint: egui::Color32,
     ) {
@@ -1139,6 +1142,7 @@ impl FullscreenPaintPayload {
                 full_image_rect,
                 rotation,
                 free_rotation_rad,
+                display_mirror,
                 coverage,
                 requested_source_rect,
                 self.visible_source_uv_rect(),
@@ -2665,6 +2669,23 @@ impl GpuLanczosCache {
         );
     }
 
+    /// Move the Native output that was actually drawn into the colorize fade.
+    /// Other targets and pages keep their existing cache ownership and LRU state.
+    pub(crate) fn take_ai_colorize_output(
+        &mut self,
+        page_idx: usize,
+        source_texture_id: egui::TextureId,
+        output_texture_id: egui::TextureId,
+    ) -> Option<Arc<LanczosOutput>> {
+        let key = self.entries.iter().find_map(|(key, entry)| {
+            (key.source_id == FullscreenPaintSourceId::Page(page_idx)
+                && key.source_texture_id == source_texture_id
+                && entry.output.texture_id() == output_texture_id)
+                .then_some(*key)
+        })?;
+        self.entries.remove(&key).map(|entry| entry.output)
+    }
+
     pub(crate) fn retain_similar_preview_resource(&mut self, keep: Option<u64>) {
         self.entries.retain(|key, _| match key.source_id {
             FullscreenPaintSourceId::Page(_) => true,
@@ -4109,6 +4130,83 @@ mod gpu_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_mirror_1039_canonical_spread_roi_and_prepare_key_match_paint() {
+        use crate::displayed_image_transform::{
+            DisplayedImageTransform, DisplayedImageTransformInput, FullscreenFitScaleLimits,
+            RectPixelFit, ResolvedDisplayPlacement,
+        };
+        let viewport =
+            egui::Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(1000.0, 400.0));
+        let clip = egui::Rect::from_min_max(egui::pos2(200.0, 200.0), egui::pos2(900.0, 400.0));
+        for (page_idx, x, expected_uv) in [(0, 100.0, (0.0, 0.75)), (1, 600.0, (0.25, 1.0))] {
+            let input = DisplayedImageTransformInput {
+                mirror_x: true,
+                page_idx,
+                viewport_rect: viewport,
+                source_size: egui::vec2(200.0, 100.0),
+                texture_size: egui::vec2(200.0, 100.0),
+                rotation: crate::rotation_db::Rotation::None,
+                free_rotation_rad: 0.0,
+                content_bbox: None,
+                fit_mode: crate::fullscreen_specified_scale::FullscreenFitInput::legacy(
+                    crate::settings::FullscreenFitMode::Page,
+                ),
+                fit_scale_limits: FullscreenFitScaleLimits::default(),
+                pixels_per_point: 1.0,
+                placement: ResolvedDisplayPlacement::Normal { zoom_pan: None },
+                pixel_fit: RectPixelFit::Texels,
+            };
+            let frame = egui::Rect::from_min_size(egui::pos2(x, 200.0), egui::vec2(400.0, 200.0));
+            let prepared = crate::ui_fullscreen::canonical_demand::spread_page_transform(
+                input,
+                input.source_size,
+                frame,
+            )
+            .unwrap();
+            let painted = DisplayedImageTransform::from_resolved_rect(input, frame).unwrap();
+            let demand = prepared.visible_region_request(clip).unwrap();
+            let actual = painted.visible_region_request(clip).unwrap();
+            assert_eq!(demand, actual);
+            assert_eq!(
+                demand.source_uv_rect,
+                egui::Rect::from_min_max(
+                    egui::pos2(expected_uv.0, 0.0),
+                    egui::pos2(expected_uv.1, 1.0)
+                )
+            );
+            assert_eq!(demand.target_size, [300, 200]);
+            let key = |geometry: &crate::displayed_image_transform::DisplayedImageGeometry,
+                       request| {
+                requested_lanczos_key(
+                    FullscreenPaintSourceId::Page(page_idx),
+                    egui::TextureId::Managed(42),
+                    FullscreenPaintSourceGeneration {
+                        items: 7,
+                        input: 11,
+                    },
+                    [200, 100],
+                    geometry.total_scale,
+                    geometry.pixels_per_point,
+                    Some(request),
+                    PostFilter::None,
+                    0,
+                    AnimeUpscaleSourceLimit::default(),
+                )
+                .unwrap()
+            };
+            assert_eq!(key(&prepared, demand), key(&painted, actual));
+            let unmirrored = painted.with_display_mirror(false);
+            assert_ne!(
+                key(&painted, actual),
+                key(
+                    &unmirrored,
+                    unmirrored.visible_region_request(clip).unwrap()
+                )
+            );
+        }
+    }
+
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -4579,6 +4677,7 @@ mod tests {
         for ppp in [1.25, 1.375, 1.5] {
             let geometry = crate::displayed_image_transform::DisplayedImageGeometry::resolve(
                 crate::displayed_image_transform::DisplayedImageGeometryInput {
+                    mirror_x: false,
                     viewport_rect: egui::Rect::from_min_size(
                         egui::pos2(13.0, 17.0),
                         egui::vec2(1003.0, 747.0),
@@ -4744,6 +4843,7 @@ mod tests {
         let source_size = egui::vec2(source[0] as f32, source[1] as f32);
         let transform = crate::displayed_image_transform::DisplayedImageTransform::resolve(
             crate::displayed_image_transform::DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: crate::displayed_image_transform::RectPixelFit::Texels,
                 page_idx: 0,
                 viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, viewport),
@@ -4831,6 +4931,7 @@ mod tests {
             let source_size = egui::vec2(source[0] as f32, source[1] as f32);
             let transform = crate::displayed_image_transform::DisplayedImageTransform::resolve(
                 crate::displayed_image_transform::DisplayedImageTransformInput {
+                    mirror_x: false,
                     pixel_fit: crate::displayed_image_transform::RectPixelFit::Texels,
                     page_idx: 0,
                     viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, viewport),
@@ -6462,6 +6563,99 @@ mod tests {
             work: work_plan_for_key([16, 24], key).unwrap(),
             smoothing_percent,
         }
+    }
+
+    #[test]
+    fn ai_colorize_output_transfer_keeps_other_pages_and_releases_only_with_fade() {
+        let key = LanczosCacheKey {
+            source_id: FullscreenPaintSourceId::Page(3),
+            source_texture_id: egui::TextureId::Managed(7),
+            generation: FullscreenPaintSourceGeneration { items: 4, input: 8 },
+            target_size: [32, 48],
+            smoothing_percent: 0,
+            scale_branch: FullscreenPaintScaleBranch::UpscaleLanczos,
+            source_region: LanczosSourceRegionKey::Full,
+        };
+        let sibling_key = LanczosCacheKey {
+            source_id: FullscreenPaintSourceId::Page(4),
+            ..key
+        };
+        let other_target_key = LanczosCacheKey {
+            target_size: [64, 96],
+            ..key
+        };
+        let releaser = Arc::new(CountingReleaser(AtomicUsize::new(0)));
+        let mut cache = GpuLanczosCache {
+            use_clock: 29,
+            regeneration_count: 8,
+            ..Default::default()
+        };
+        cache.entries.insert(
+            key,
+            LanczosCacheEntry {
+                output: Arc::new(LanczosOutput {
+                    texture_id_lease: NativeTextureIdLease {
+                        texture_id: egui::TextureId::User(9901),
+                        releaser: releaser.clone(),
+                    },
+                    key,
+                    _texture: None,
+                }),
+                last_used: 17,
+            },
+        );
+        back_fake_entry(&mut cache, sibling_key);
+        back_fake_entry(&mut cache, other_target_key);
+        let sibling = Arc::clone(&cache.entries[&sibling_key].output);
+        let output = cache
+            .take_ai_colorize_output(3, key.source_texture_id, egui::TextureId::User(9901))
+            .unwrap();
+        assert_eq!(Arc::strong_count(&output), 1);
+        assert!(!cache.entries.contains_key(&key));
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.entries.contains_key(&other_target_key));
+        assert!(Arc::ptr_eq(&cache.entries[&sibling_key].output, &sibling));
+        assert_eq!(cache.entries[&sibling_key].last_used, 17);
+        assert_eq!(cache.use_clock, 29);
+        assert_eq!(cache.regeneration_count, 8);
+        cache.clear();
+        assert_eq!(releaser.0.load(Ordering::SeqCst), 0);
+        assert_eq!(output.texture_id(), egui::TextureId::User(9901));
+        drop(output);
+        assert_eq!(releaser.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn ai_colorize_output_transfer_requires_page_source_and_output_identity() {
+        let key = LanczosCacheKey {
+            source_id: FullscreenPaintSourceId::Page(3),
+            source_texture_id: egui::TextureId::Managed(7),
+            generation: FullscreenPaintSourceGeneration { items: 4, input: 8 },
+            target_size: [32, 48],
+            smoothing_percent: 0,
+            scale_branch: FullscreenPaintScaleBranch::UpscaleLanczos,
+            source_region: LanczosSourceRegionKey::Full,
+        };
+        let mut cache = GpuLanczosCache::default();
+        back_fake_entry(&mut cache, key);
+        for (page_idx, source, output) in [
+            (4, key.source_texture_id, egui::TextureId::User(9900)),
+            (3, egui::TextureId::Managed(8), egui::TextureId::User(9900)),
+            (3, key.source_texture_id, egui::TextureId::User(9901)),
+        ] {
+            assert!(
+                cache
+                    .take_ai_colorize_output(page_idx, source, output)
+                    .is_none()
+            );
+            assert_eq!(cache.entries.len(), 1);
+        }
+        assert!(
+            cache
+                .take_ai_colorize_output(3, key.source_texture_id, egui::TextureId::User(9900))
+                .is_some()
+        );
+        assert!(cache.entries.is_empty());
     }
 
     #[test]

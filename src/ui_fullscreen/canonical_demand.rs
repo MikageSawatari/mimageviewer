@@ -568,6 +568,7 @@ impl App {
                 }
             };
             let input = DisplayedImageTransformInput {
+                mirror_x: self.display_mirror_effective_for_view(),
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: next,
                 viewport_rect: media,
@@ -639,6 +640,7 @@ impl App {
                 transforms.push(
                     spread_page_transform(
                         DisplayedImageTransformInput {
+                            mirror_x: self.display_mirror_effective_for_view(),
                             pixel_fit: RectPixelFit::Texels,
                             page_idx: idx,
                             viewport_rect: media,

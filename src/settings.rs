@@ -1191,6 +1191,7 @@ pub enum FullscreenOverflowItemId {
     ImageAnalysis,
     PixelGrid,
     LoupeLock,
+    DisplayMirror,
     DetachedViewer,
 }
 
@@ -1207,6 +1208,7 @@ impl FullscreenOverflowItemId {
             Self::ImageAnalysis,
             Self::PixelGrid,
             Self::LoupeLock,
+            Self::DisplayMirror,
             Self::DetachedViewer,
         ]
     }
@@ -1223,6 +1225,7 @@ impl FullscreenOverflowItemId {
             Self::ImageAnalysis => "分析ツール",
             Self::PixelGrid => "ピクセルグリッド",
             Self::LoupeLock => "ルーペ固定",
+            Self::DisplayMirror => "左右反転",
             Self::DetachedViewer => "別ウィンドウ表示",
         }
     }

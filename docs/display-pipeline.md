@@ -2211,8 +2211,75 @@ fs_load ワーカーが `clamp_dynamic_for_gpu` を掛ける直前に記録し�
 AI 待ちの `complete=false` final composite も表示専用の候補である。final AI が到着しても
 同一 `FinalCompositeKey` の entry は消さず、AI 後の final-effect worker が完成するまで
 カラー化済みの暫定 texture を表示し続ける。完成結果の `insert` が同じ key を上書きするため、
-表示はキャッシュ欠落を挟まず原子的に差し替わる。コピー / 書き出しと nav lock 解除は従来どおり
-`complete=true` だけを受け付ける。
+表示はキャッシュ欠落を挟まず原子的に差し替わる。nav lock 解除は従来どおり `complete=true` を受け付ける。
+画素出力は次の AI 着色の終端条件も満たす必要がある。
+
+#### AI 着色の完成度・仕上げ (§1.1020)
+
+段 I の色差合成は白・黒の画素にも AI 色差を乗せるため、明部の明るさを必要な分だけ最大 64 階調下げ、暗部は最大 16 階調上げる (2026-12-10 利用者決定)。
+縮めずに色差が収まる画素の演算順と丸めは旧実装のまま。詳細は [計画 §15.7](ai-colorize-1020-plan.md) を参照。
+階調カラー化の直後・Creative LUT/post filter 前の入力中間階調率と出力彩度を、worker が最大 65,536 点で常時計測する。
+`FinalCompositeTiming.colorize_stats` から entry が受け取り、Completed の編集準備でも引き継ぐ。補正パネルは今の key の採用済み統計だけを読み、画素を走査しない。
+
+
+`FinalCompositeEntry.complete` は AI 着色以外の段がすべて済んだことを表す。`EntryAiColorize` が
+`NotApplicable / Pending { ticket, base, last_drawn, last_paint, … } / Applied(result) / Skipped(reason) / Failed(reason)` を別に持ち、
+白黒の Pending も `complete=true` になる。`colorize_display_requires_final_effect` の gate は方式によらず維持し、
+AI のページも色調補正・Creative LUT・post_filter を済ませた白黒の final-effect 出力までは raw / サムネイルへ落とさない。
+
+| 読み手 | AI 着色待ちの扱い |
+| --- | --- |
+| 通常表示、入力ロード抑止、nav lock、RAW navigation、close-return、D3 の準備 | 既存の complete / readiness を維持。白黒を使って進めてよい |
+| 表示用の完成 entry の再利用 | return 前に推論 ticket と実行中の仕上げを表示用へ昇格し、仕上げは独立に進める |
+| キャプチャ保存・範囲コピー・比較の pin、注釈の下地、3D 写真の深度入力 | `exact_complete_final_composite_pixels_entry` の `complete && ai_colorize.is_terminal()` を要求。Pending は既存の処理待ちへ渡し、白黒を確定入力にしない |
+| source reload holdover / 連結読みの旧カラー | 下記の単一述語で選択と解放を決める |
+| ルーペ / パノラマ | 共通の表示素材から最終カラーへ即更新。パノラマは画素 Arc も照合する |
+
+各 context の producer 境界 (表示 ensure / 既存先読み) が、自分の `complete && Pending` で ticket が Ready / Failed の entry を観測する。
+`complete=false` は final AI の後の通常再合成で作り直し、暫定 base の仕上げを並走させない。
+実行中の所有者は同じ `FinalCompositeKey` の既存 `final_effect_pending` だけ。`origin` は表示・先読み・投機などの役割のまま、
+仕上げの照合情報は別の `ai_colorize_finish: Option<FinishTag>` に置く。採用は同じ key の Pending と `base` の `Arc::ptr_eq` を要求し、
+置き換わった entry を古い receiver で上書きしない。Failed は entry の終端へ移すだけで GPU 登録しない。
+
+仕上げは保持した base → 色差合成 → Creative LUT → post_filter で完結する。edit / final AI cache の残存は必要ない。
+表示 unit の仕上げは通常表示と同じ Legacy の producer・upload pacing、Next / Previous は既存の D3 の予約と admission、
+その他の先読みは LegacyPrefetch の規則を通す。優先順は表示 unit → 連結読みの準備帯 → その他で、開始は ROOT の出力 frame 当たり 1 件。
+投機の容量拒否は終端にせず、表示時の昇格で通常表示の規則へ移す。取消も既存の key / idx 単位の経路を共有する。
+サービスは App に一つ、ticket と base は entry に属する。parked context は自分が mount され producer 境界へ戻ったときに仕上げを観測する。
+
+#### AI 着色済みの旧表示を保持する
+
+既存の `FinalEffectSourceReload` holdover と `ContinuousPageTransition` は旧素材の `ai_applied` を持つ。
+`app/sana_colorize/materials.rs` の単一述語 `new_material_supersedes_held` は、旧素材が着色済みで新素材が Pending なら置き換えを拒む。
+表示選択・保持の上書き保護・完成時の解放が同じ規則を使い、Applied / Skipped / Failed へ着地してから旧カラーを解放する。
+タグ変更や編集確定のための専用保持は作らず、白黒から仕上げる。park は既存どおり holdover と transition を捨てるので、
+park をまたぐ保持はしない。park 時に作る凍結画像の素材選択は live と同じ述語を使う。
+
+#### 表示中の AI 着色完了のフェード
+
+通常の単ページ・見開き・連結読みだけが `paint_ai_colorize_normal_overlay` を画像直後、crop / UI 装飾の前に呼ぶ。
+Pending の本体またはその Native scaler 出力を実際に描いた時だけ、entry へ viewport・その viewport の frame 番号と描画条件を記録する。
+代役・旧表示 holdover・補助表示では記録しない。仕上げ採用時に同じ context の描画先 viewport で今または直前 frame に描かれ、
+今も表示 unit に属する場合だけ `AiColorizeFade` を作る。先読みで仕上げまで完了したページ・保存結果の読み返しは最初からカラーになる。
+
+fade は旧 texture と、実際に使った Native 出力を既存 cache から移して entry が所有し、共通 VRAM 会計へ載せる。
+新素材を描いた後に同じ変換で旧素材を `1 − elapsed / 0.375秒` の白 tint で重ね、期間中は repaint する。見開きの左右は独立。
+transform・clip・Native の寸法/可視領域・post_filter・補間設定などの描画条件が変わったら終える。
+素材の texture ID や generation は条件の比較へ入れず、旧 Native allocation の移転照合にだけ使う。
+透過を含む画像は worker が求めた `has_transparency` により即時切替とする。
+期限または条件変更で描画を終えた資源は、次の同 context の poll で解放する。
+ルーペ・パノラマ・元画像表示・比較・3D 写真・ページめくりにはこの fade を描かない。
+
+#### 同じ論理 key の画素差し替えと代役
+
+白黒 → カラーは同じ `FinalCompositeKey` への insert なので、key だけを画素 identity としない。
+パノラマの upload は entry の画素 Arc の同一性も調べ、差し替え時に上げ直す。
+通過 rendition の `colorize_applied` は従来どおり MonochromeOnly の適用可否であり、AI 結果の有無では変えない。
+AI の色差を代役へ使うのは、現在の利用可否が Ready で、有効な `complete` entry が Applied の場合だけ。
+照合は entry 自身の `source_size` から現在の edit key / params / bg を検証する。サムネイル寸法の鍵や idx 単独では選ばず、
+Pending の ticket が Ready でも仕上げ前の結果は使わない。代役 cache の識別には使った結果の Arc (または無し) を含める。
+UI でディスクを読まない。仕上げに間に合わなかったページは白黒 → フェードで進み、カラーの代役から白黒の本体へ戻さない。
+実装・検証記録と計測の条件は [AI 着色計画 §6・§14](ai-colorize-1020-plan.md#6-表示-d7d8) を参照。
 
 #### ページ単位表示のキーリピート
 
@@ -2327,6 +2394,14 @@ PNG エンコードとファイル I/O は `pipeline-debug-export` worker で行
 ショートカットより先にこのキーだけを処理する。
 
 ### 2.4 変換の合成順序
+
+表示専用の左右反転は、source → 90度単位の回転 → trimの切り出しと配置 →
+各ページのpaint rectの縦中心線を軸にした鏡映 → 自由回転、の順で合成する。
+鏡映は頂点の位置へ適用し、UV・paint/hit rect・fit・パン・ページの並びは変えない。
+逆写像は自由回転を戻してから同じ鏡映を通す。部分素材・可視ROI・canonical demandも同じ写像を使う。
+保持transformは利用時にそのcontextの実効値で再束縛し、非アクティブな別窓の凍結画像は捕捉時の向きを保つ。
+編集・360度・比較・魚眼/板の傾け・3D写真では一時的に除外する。書き出しには含めない。
+詳細は[左右反転設計](display-mirror-1039-plan.md)。
 
 各ページの実表示幾何の正本は
 [`DisplayedImageTransform`](../src/displayed_image_transform.rs) である。単ページでは
@@ -4527,22 +4602,22 @@ AI を含む段では各エントリの合成中に AI も実行する。焼き�
 - **AI 先読み (新パイプライン)**: `App::prefetch_final_ai` がフルスクリーン更新ループ
   終盤で呼ばれ、現在ページの `final_ai_pending` (cancel フラグ除く) が空のときだけ
   隣接ページの `final_ai` 推論を 1 件 spawn する。`ai_prefetch_targets` で前後の
-  対象 idx を `ai_upscale_prefetch_forward / back` 件まで取得する。同じ更新入口から
+  対象 idx を `ai_upscale_prefetch_forward / back` のページ予算で取得する。見開きは表示単位を分割しないため、境界で予算を切り上げる。同じ更新入口から
   カラー化の final composite 先読みも行い、AI 使用ページは `final_ai_cache` 完成後、
   AI 不使用ページは edit pixels 準備後に 1 件ずつ final-effect worker へ送る。
   対象列はアップスケール / ノイズ除去の final AI と、カラー化 / Creative LUT の
-  final effect で共通である。ページ単位の見開きでは表示単位の読み順先頭が現在 idx になり、
-  同じ見開きの相方が前方 1 枚目を使う。既定の後方 2 / 前方 3 は、表紙なしの 2 ページ見開きで
-  直前・直後の表示単位を両ページとも範囲へ含める。v3.7.0 では旧既定の前方 2 だけを版境界で
-  一度 3 へ移行し、保存済みの後方値は変更しない。表紙ありモードの末尾から先頭への循環は
-  この範囲計算へ含めない。
-  未リリース§1.341のlocal pagedアニメーションONでは、source/AI先読みとも通常navigationの
-  表示unitから対象を選び、予算境界の組を分割しない。現在の相方は予算を消費せず、末尾unitの
-  実画像である補助表紙も同unitの需要へ含める。source/AI双方の需要をlive keepに合流し、
-  indicatorの方向もunit位置で示す。Retained PDF FinalAiのみ残る隣頁は、既存final-effect workerと
-  paced pollでGPU素材を準備する（AI先読みゼロでも既存結果の再利用は可能）。Retained pageの
-  entries/bytes共有LRU上限は維持し、受理までに素材が間に合わなければinstantとする。
-  OFF・連結・Split・Remoteの既存範囲計算は変更しない。詳細はページめくり設計§26.8。
+  final effect で共通である。ページ送りの見開きは演出の入切に依らず、現在単位の相方を予算外で含め、
+  その後は単位位置の距離順・同距離では前方優先、単位内は読む順に追加する。ページ予算を消費するのは単位の追加後である。
+  通常の 2 ページ見開きで既定の後方 2 / 前方 3 は、相方 1 + 前方 4 + 後方 2 = 7 候補になる。
+  演出 OFF の見開きへの適用は §1.1020 段 H の意図した変更で、演出 ON で既に使われていた数え方と同じ。
+  演出 OFF の単ページ・連結読み・Split・Remote・単位を作れない場合は従来のページ単位の予備経路を維持する。
+  元画像の演出用先読みは演出 ON の条件を保つ。live keepには同じ AI 窓を合流し、`final_ai_cache` と final composite は keep-set 外で退去する。
+  追加の final AI 候補も既存の同時 1 ジョブで処理し、retained page の entries/bytes 共通 LRU は別層のまま維持する。
+  末尾 unit に添える実画像の補助表紙もその unit の需要に含めるが、末尾から先頭への循環先読みはしない。
+  演出 ON では source/AI とも通常 navigation の表示 unit から対象を選び、indicator の方向も unit 位置で示す。
+  Retained PDF FinalAi のみ残る隣頁は既存 final-effect worker と paced poll で GPU 素材を準備する
+  (AI 先読みゼロでも既存結果の再利用は可能)。受理までに素材が間に合わなければ instant とする。
+  詳細は [AI 着色計画 §15.6](ai-colorize-1020-plan.md) とページめくり設計 §26.8。
   ⚠️ **退行注意**: Pipeline P1 リファクタ (be05cfef) で旧 `prefetch_ai_upscale` が
   dead code 化され、新版が未実装のまま 1 リリース過ごした。`App::update` の
   「フルスクリーン work セクション」(= `// AI 先読み (新パイプライン)` コメント) を

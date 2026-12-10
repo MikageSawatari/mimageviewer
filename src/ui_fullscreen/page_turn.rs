@@ -24,6 +24,8 @@ mod crop_binding_tests;
 #[cfg(all(test, windows))]
 mod crop_order_tests;
 #[cfg(test)]
+mod display_mirror_1039_tests;
+#[cfg(test)]
 mod draw_submit_tests;
 #[cfg(test)]
 mod final_prepare_tests;
@@ -2026,8 +2028,13 @@ impl App {
             .observe_for_frame((ctx.viewport_id(), ctx.cumulative_frame_nr()), facts);
     }
 
+    pub(super) fn page_turn_allowed_with_display_mirror(&self) -> bool {
+        !self.display_mirror_effective_for_view()
+    }
+
     pub(super) fn page_turn_view_eligible(&self, page_idx: usize) -> bool {
         self.settings.page_turn_animation_enabled
+            && self.page_turn_allowed_with_display_mirror()
             && self.reading_flow.is_paged()
             && !self.fs_entry_is_animated(page_idx)
             && !self.fs_exclusive_view_active(page_idx).is_some()
@@ -2347,6 +2354,9 @@ impl App {
         &self,
         idx: usize,
     ) -> Option<crate::gpu_lanczos::FullscreenPaintPayload> {
+        if !self.page_turn_allowed_with_display_mirror() {
+            return None;
+        }
         if self.settings.page_turn_animation_enabled && !self.page_turn_view_eligible(idx) {
             return None;
         }
@@ -2464,6 +2474,9 @@ impl App {
     }
 
     pub(super) fn page_turn_bind_prepared(&self, page: PreparedPagedPage) -> PreparedPagedPage {
+        if !self.page_turn_allowed_with_display_mirror() {
+            return page;
+        }
         let Some(old) = self.page_turn_prepared_held_page(&page) else {
             return page;
         };
@@ -2891,7 +2904,13 @@ impl App {
         pages: &[PreparedPagedPage],
         white: Option<(egui::Rect, egui::Rect)>,
     ) -> Option<SubmittedUnitReceipt> {
-        self.submit_paged_display_unit_with_flat_crop(ctx, pages, white, FlatCropPaint::WithPage)
+        self.submit_paged_display_unit_with_flat_crop(
+            ctx,
+            pages,
+            white,
+            FlatCropPaint::WithPage,
+            false,
+        )
     }
 
     pub(super) fn submit_paged_display_unit_with_flat_crop(
@@ -2900,8 +2919,16 @@ impl App {
         pages: &[PreparedPagedPage],
         white: Option<(egui::Rect, egui::Rect)>,
         flat_crop: FlatCropPaint<'_>,
+        normal_colorize_paint: bool,
     ) -> Option<SubmittedUnitReceipt> {
-        self.submit_paged_display_unit_at_crop_phase(ctx, pages, white, flat_crop, presentation_now)
+        self.submit_paged_display_unit_at_crop_phase(
+            ctx,
+            pages,
+            white,
+            flat_crop,
+            normal_colorize_paint,
+            presentation_now,
+        )
     }
 
     pub(super) fn page_turn_submission_eligible(
@@ -2928,6 +2955,7 @@ impl App {
             pages,
             white,
             FlatCropPaint::WithPage,
+            false,
             clock,
         )
     }
@@ -2938,6 +2966,7 @@ impl App {
         pages: &[PreparedPagedPage],
         white: Option<(egui::Rect, egui::Rect)>,
         mut flat_crop: FlatCropPaint<'_>,
+        normal_colorize_paint: bool,
         clock: impl FnOnce() -> Instant,
     ) -> Option<SubmittedUnitReceipt> {
         if pages.is_empty() {
@@ -2953,7 +2982,15 @@ impl App {
         // OFF does no effect clock, snapshot/inventory work, geometry projection or input diagnostics.
         if !self.settings.page_turn_animation_enabled {
             for page in pages {
-                paint_flat_page_at_crop_phase(page, &mut flat_crop);
+                paint_flat_page_at_crop_phase_then(page, &mut flat_crop, || {
+                    self.paint_ai_colorize_normal_overlay(
+                        page.occurrence.idx,
+                        &page.resource,
+                        &page.transform,
+                        &page.painter,
+                        normal_colorize_paint,
+                    )
+                });
             }
             if let Some((rect, clip)) = white {
                 paint_white_companion(&pages[0].painter, rect, clip);
@@ -2981,7 +3018,15 @@ impl App {
         if !eligible {
             self.page_turn_presentation.cancel("ineligible_view");
             for page in pages {
-                paint_flat_page_at_crop_phase(page, &mut flat_crop);
+                paint_flat_page_at_crop_phase_then(page, &mut flat_crop, || {
+                    self.paint_ai_colorize_normal_overlay(
+                        page.occurrence.idx,
+                        &page.resource,
+                        &page.transform,
+                        &page.painter,
+                        normal_colorize_paint,
+                    )
+                });
             }
             if let Some((rect, clip)) = white {
                 paint_white_companion(&pages[0].painter, rect, clip);
@@ -3383,7 +3428,15 @@ impl App {
         }
         if !curl {
             for page in &unit.pages {
-                paint_flat_page_at_crop_phase(page, &mut flat_crop);
+                paint_flat_page_at_crop_phase_then(page, &mut flat_crop, || {
+                    self.paint_ai_colorize_normal_overlay(
+                        page.occurrence.idx,
+                        &page.resource,
+                        &page.transform,
+                        &page.painter,
+                        normal_colorize_paint,
+                    )
+                });
             }
             if let Some((rect, clip)) = white {
                 paint_white_companion(&unit.pages[0].painter, rect, clip);
@@ -3619,6 +3672,16 @@ pub(super) fn paint_flat_page_at_crop_phase(
     page: &PreparedPagedPage,
     phase: &mut FlatCropPaint<'_>,
 ) {
+    paint_flat_page_at_crop_phase_then(page, phase, || {});
+}
+
+/// The ordinary page owner may paint its entry-owned colour transition after
+/// the image, before crop/UI adornments. Auxiliary painters keep the empty hook.
+pub(super) fn paint_flat_page_at_crop_phase_then(
+    page: &PreparedPagedPage,
+    phase: &mut FlatCropPaint<'_>,
+    after_image: impl FnOnce(),
+) {
     paint_image_underlay(&page.painter, page.transform.paint_quad(), &page.underlay);
     #[cfg(test)]
     crate::app::paint_record_test_support::record_selected_paint_resource(
@@ -3627,6 +3690,7 @@ pub(super) fn paint_flat_page_at_crop_phase(
     );
     page.resource
         .paint_texture(&page.transform, &page.painter, egui::Color32::WHITE);
+    after_image();
     #[cfg(all(windows, feature = "test-script"))]
     crate::test_script::record_drawn_paint(
         &page.painter,
@@ -4404,6 +4468,7 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(32.0, 32.0));
         let transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: 0,
                 viewport_rect: rect,
                 source_size: rect.size(),
@@ -4482,6 +4547,7 @@ mod tests {
                 page.painter = ctx.debug_painter().with_clip_rect(frame);
                 page.transform = DisplayedImageTransform::from_resolved_rect(
                     DisplayedImageTransformInput {
+                        mirror_x: false,
                         page_idx: 0,
                         viewport_rect: frame,
                         source_size: egui::vec2(32.0, 32.0),
@@ -4594,6 +4660,7 @@ mod tests {
         let real_rect = actual.pages[0].transform.paint_rect;
         actual.pages[0].transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: 0,
                 viewport_rect: viewport,
                 source_size: real_rect.size(),
@@ -5421,6 +5488,7 @@ mod tests {
             );
             let transform = DisplayedImageTransform::from_resolved_rect(
                 DisplayedImageTransformInput {
+                    mirror_x: false,
                     page_idx: 0,
                     viewport_rect: egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -5575,6 +5643,11 @@ mod tests {
         app.final_composite_cache.insert(
             key,
             crate::app::FinalCompositeEntry {
+                colorize_applicability: None,
+                colorize_stats: None,
+                ai_colorize: Default::default(),
+                ai_colorize_fade: None,
+                has_transparency: false,
                 display_basis: final_basis,
                 canonical_dims: None,
                 source_size: pixels.size,

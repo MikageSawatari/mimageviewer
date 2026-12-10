@@ -208,7 +208,7 @@ pub fn draw_depth_parallax_panel_with_export(
                                     let strength_label = ui.label("強さ");
                                     let mut percent = settings.strength * 100.0;
                                     if ui
-                                        .add(egui::Slider::new(&mut percent, 0.5..=5.0).suffix(" %"))
+                                        .add(crate::ui_helpers::PanelSlider::new(&mut percent, 0.5..=5.0).id_salt("depth_strength").accessibility_label("強さ").suffix(" %"))
                                         .labelled_by(strength_label.id)
                                         .changed()
                                     {
@@ -219,14 +219,14 @@ pub fn draw_depth_parallax_panel_with_export(
                                     changed |= ui
                                         .add_enabled(
                                             settings.motion != MotionKind::Mouse,
-                                            egui::Slider::new(&mut settings.period_secs, 1.0..=10.0)
+                                            crate::ui_helpers::PanelSlider::new(&mut settings.period_secs, 1.0..=10.0).id_salt("depth_period").accessibility_label("周期")
                                                 .suffix(" 秒"),
                                         )
                                         .labelled_by(period_label.id)
                                         .changed();
                                     let focus_label = ui.label("止まる深さ");
                                     let focus = ui
-                                        .add(egui::Slider::new(&mut settings.focus, 0.0..=1.0))
+                                        .add(crate::ui_helpers::PanelSlider::new(&mut settings.focus, 0.0..=1.0).id_salt("depth_focus").reset_to(0.5).accessibility_label("止まる深さ"))
                                         .labelled_by(focus_label.id);
                                     changed |= focus.changed();
                                     focus_adjusting |= focus.dragged() || focus.changed();
@@ -324,5 +324,41 @@ pub fn draw_depth_parallax_panel_with_export(
         slideshow_progress_painter,
         slideshow_progress_shape,
         slideshow_progress_rect,
+    }
+}
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
+
+    #[test]
+    fn panel_slider_g_depth_real_panel_keeps_each_character_with_status_changes() {
+        for (label, input, expected) in [
+            ("強さ", "1.25", 1.25),
+            ("周期", "2.25", 2.25),
+            ("止まる深さ", ".250", 0.25),
+        ] {
+            let state = assert_numeric_entry_survives_conditional_rows(
+                DepthParallaxSettings::default(),
+                label,
+                input,
+                expected,
+                |ui, state, row| {
+                    draw_depth_parallax_panel(
+                        ui.ctx(),
+                        state,
+                        if row { "Preparing model" } else { "" },
+                        None,
+                    );
+                },
+            );
+            let actual = match label {
+                "強さ" => state.strength * 100.0,
+                "周期" => state.period_secs,
+                _ => state.focus,
+            };
+            assert!((actual as f64 - expected).abs() < 1e-5);
+        }
     }
 }

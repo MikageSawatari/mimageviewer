@@ -4611,6 +4611,7 @@ mod tests {
                 source: crate::books::CompositeSource::File { path: source_path },
                 basename: "edited.png".to_string(),
                 edits: crate::books::BakedEditSnapshot {
+                    ai_colorize: None,
                     params: crate::adjustment::AdjustParams::default(),
                     rotation: crate::rotation_db::Rotation::Cw90,
                     conceal: None,

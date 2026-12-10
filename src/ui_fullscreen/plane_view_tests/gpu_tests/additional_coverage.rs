@@ -640,6 +640,7 @@ fn plane_real_pdf_routes_keep_both_demands_current_while_previous_material_is_pa
         let source = app.source_dims_for_idx(0).unwrap();
         let current_geometry = resolve_fs_image_transform(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 page_idx: 0,
                 viewport_rect: painted.viewport_rect,
                 source_size: egui::vec2(source.0, source.1),

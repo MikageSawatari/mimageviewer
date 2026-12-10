@@ -3050,7 +3050,7 @@ impl App {
             requested.display()
         ));
         self.bump_input_seq_for_item(input_reason, idx);
-        self.fs_open_intent_from_grid = true;
+        self.fs_open_intent_from_grid = true.into();
         self.open_fullscreen_with_adoption(
             idx,
             crate::app::HistoryTrigger::UserChosen,

@@ -1633,4 +1633,9 @@ mod tests {
             violations.join("\n")
         );
     }
+
+    #[test]
+    fn panel_sliders_use_the_shared_numeric_editor_or_are_explicitly_exempt() {
+        crate::ui_helpers::panel_slider::source_audit::assert_main_crate_panel_sliders_use_component();
+    }
 }

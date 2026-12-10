@@ -102,6 +102,7 @@ fn released_placement(
         input.pages[slot].and_then(|page| {
             crate::ui_fullscreen::canonical_demand::spread_page_transform(
                 crate::displayed_image_transform::DisplayedImageTransformInput {
+                    mirror_x: false,
                     pixel_fit: RectPixelFit::Texels,
                     placement,
                     viewport_rect: input.viewport,

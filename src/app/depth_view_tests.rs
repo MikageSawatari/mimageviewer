@@ -412,6 +412,7 @@ pub(crate) fn record_ready_display(app: &App, ctx: &egui::Context) {
         panic!("ready depth")
     };
     let transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        mirror_x: false,
         page_idx: app.fullscreen_idx.unwrap(),
         viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.)),
         source_size: egui::vec2(200., 300.),
@@ -2724,6 +2725,7 @@ fn depth_background_cycle_actual_viewer_updates_underlay_and_retires_replaced_ma
         assert_eq!(ai_key.bg, 1);
         let ai_pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
         app.final_ai_cache.insert(ai_key, FinalAiEntry {
+    sana_input: None,
     info: Default::default(),
             diagnostic_metadata: None, canonical_dims: None, source_size: [2, 3],
             pixels: ai_pixels.clone(), used_upscale: true,

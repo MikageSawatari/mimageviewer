@@ -238,6 +238,7 @@ fn spawn_worker(request: WorkerRequest) {
             let result = crate::video::screenshot::capture_frame(
                 &request.source.path,
                 request.source.target_secs,
+                crate::rotation_db::Rotation::None,
             )
             .map(|frame| {
                 let (width, height, rgba) =

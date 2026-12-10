@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use crate::ai::sana_colorize::tags::AiColorizeTags;
 use egui::{Color32, ColorImage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -112,8 +113,24 @@ impl ToneDensityMethod {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorizeMethod {
+    #[default]
+    Lut,
+    Ai,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColorizeParams {
+    #[serde(default)]
+    pub method: ColorizeMethod,
+    #[serde(default = "default_ai_mix")]
+    pub ai_mix: u8,
+    #[serde(default)]
+    pub ai_tags: AiColorizeTags,
     #[serde(default)]
     pub mode: ColorizeMode,
     #[serde(default = "default_mono_tolerance")]
@@ -142,6 +159,10 @@ const fn default_mono_tolerance() -> u8 {
     12
 }
 
+const fn default_ai_mix() -> u8 {
+    100
+}
+
 const fn default_luminance_weight() -> u8 {
     100
 }
@@ -160,6 +181,9 @@ const fn default_tone_strength() -> u8 {
 impl Default for ColorizeParams {
     fn default() -> Self {
         Self {
+            method: ColorizeMethod::Lut,
+            ai_mix: default_ai_mix(),
+            ai_tags: AiColorizeTags::default(),
             mode: ColorizeMode::Disabled,
             mono_tolerance: default_mono_tolerance(),
             palette: ColorizePalette::Legacy4Color,
@@ -179,6 +203,7 @@ impl ColorizeParams {
     }
 
     pub fn enable_with_palette(&mut self, palette: ColorizePalette) {
+        self.method = ColorizeMethod::Lut;
         self.palette = palette;
         if !self.mode.enabled() {
             self.mode = ColorizeMode::MonochromeOnly;
@@ -197,6 +222,8 @@ impl ColorizeParams {
     }
 
     pub fn sanitize(&mut self) {
+        self.ai_mix = self.ai_mix.min(200);
+        self.ai_tags.sanitize();
         self.mono_tolerance = self.mono_tolerance.clamp(1, 64);
         self.luminance_weight = self.luminance_weight.min(100);
         self.density_normalization_strength = self.density_normalization_strength.min(100);
@@ -1125,6 +1152,75 @@ fn gaussian_approx_adjacent_with_shared_first_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_colorize_serde_defaults_and_unknown_method_preserve_lut_settings() {
+        let old: ColorizeParams = serde_json::from_value(serde_json::json!({
+            "mode": "all_images", "palette": "legacy_skin", "luminance_weight": 71
+        }))
+        .unwrap();
+        assert_eq!(old.method, ColorizeMethod::Lut);
+        assert_eq!(old.ai_mix, 100);
+        assert_eq!(old.ai_tags, AiColorizeTags::default());
+        let unknown: ColorizeParams = serde_json::from_value(serde_json::json!({
+            "method": "future_method", "mode": "all_images", "palette": "legacy_skin"
+        }))
+        .unwrap();
+        assert_eq!(unknown.method, ColorizeMethod::Unknown);
+        assert_eq!(unknown.palette, ColorizePalette::LegacySkin);
+        assert_eq!(unknown.mode, ColorizeMode::AllImages);
+        let mut ai = old;
+        ai.method = ColorizeMethod::Ai;
+        ai.ai_mix = 57;
+        ai.ai_tags = AiColorizeTags {
+            mood: 12,
+            time_of_day: 5,
+            lighting: 11,
+            saturation: 3,
+            palette: 17,
+        };
+        assert_eq!(
+            serde_json::from_str::<ColorizeParams>(&serde_json::to_string(&ai).unwrap()).unwrap(),
+            ai
+        );
+    }
+
+    #[test]
+    fn ai_colorize_sanitize_and_palette_selection_preserve_independent_values() {
+        let mut params = ColorizeParams {
+            method: ColorizeMethod::Ai,
+            ai_mix: 255,
+            ai_tags: AiColorizeTags {
+                mood: 13,
+                time_of_day: 5,
+                lighting: 12,
+                saturation: 3,
+                palette: 18,
+            },
+            ..Default::default()
+        };
+        params.sanitize();
+        assert_eq!(params.ai_mix, 200);
+        assert_eq!(params.ai_tags.ids(), [0, 5, 0, 3, 0]);
+        params.enable_with_palette(ColorizePalette::Custom);
+        assert_eq!(params.method, ColorizeMethod::Lut);
+        assert_eq!(params.mode, ColorizeMode::MonochromeOnly);
+        assert_eq!(params.ai_mix, 200);
+        assert_eq!(params.ai_tags.ids(), [0, 5, 0, 3, 0]);
+    }
+
+    #[test]
+    fn ai_colorize_mix_sanitize_preserves_zero_through_two_hundred() {
+        for mix in [0, 57, 100, 101, 150, 200, 201, 255] {
+            let mut params = ColorizeParams {
+                ai_mix: mix,
+                ..Default::default()
+            };
+            params.sanitize();
+            assert_eq!(params.ai_mix, mix.min(200));
+        }
+        assert_eq!(ColorizeParams::default().ai_mix, 100);
+    }
 
     fn image(width: usize, height: usize, f: impl Fn(usize, usize) -> Color32) -> ColorImage {
         let f = &f;

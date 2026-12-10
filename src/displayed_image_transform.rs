@@ -148,6 +148,7 @@ pub(crate) struct DisplayedImageTransformInput {
     pub(crate) source_size: egui::Vec2,
     pub(crate) texture_size: egui::Vec2,
     pub(crate) rotation: Rotation,
+    pub(crate) mirror_x: bool,
     pub(crate) free_rotation_rad: f32,
     pub(crate) content_bbox: Option<egui::Rect>,
     pub(crate) fit_mode: FullscreenFitInput,
@@ -165,6 +166,7 @@ impl DisplayedImageTransformInput {
             source_size: self.source_size,
             texture_size: self.texture_size,
             rotation: self.rotation,
+            mirror_x: self.mirror_x,
             free_rotation_rad: self.free_rotation_rad,
             content_bbox: self.content_bbox,
             fit_mode: self.fit_mode,
@@ -182,6 +184,7 @@ pub(crate) struct DisplayedImageGeometryInput {
     pub(crate) source_size: egui::Vec2,
     pub(crate) texture_size: egui::Vec2,
     pub(crate) rotation: Rotation,
+    pub(crate) mirror_x: bool,
     pub(crate) free_rotation_rad: f32,
     pub(crate) content_bbox: Option<egui::Rect>,
     pub(crate) fit_mode: FullscreenFitInput,
@@ -211,6 +214,7 @@ pub(crate) struct DisplayedImageGeometry {
     pub(crate) hit_rect: egui::Rect,
     pub(crate) uv_rect: egui::Rect,
     pub(crate) rotation: Rotation,
+    pub(crate) mirror_x: bool,
     pub(crate) free_rotation_rad: f32,
     /// 要求された表示 trim。回転中は現行仕様どおり UV crop には適用しない。
     pub(crate) content_bbox: Option<egui::Rect>,
@@ -259,6 +263,7 @@ impl ImagePaintQuad {
         rect: egui::Rect,
         rotation_center: egui::Pos2,
         free_rotation_rad: f32,
+        display_mirror: Option<DisplayMirrorAxis>,
     ) -> Self {
         let mut positions = [
             rect.left_top(),
@@ -267,7 +272,8 @@ impl ImagePaintQuad {
             rect.left_bottom(),
         ];
         for position in &mut positions {
-            *position = rotate_about(*position, rotation_center, free_rotation_rad);
+            let mirrored = display_mirror.map_or(*position, |mirror| mirror.map(*position));
+            *position = rotate_about(mirrored, rotation_center, free_rotation_rad);
         }
         Self {
             positions,
@@ -276,7 +282,34 @@ impl ImagePaintQuad {
     }
 }
 
+/// Explicit screen-space mirror for APIs without a geometry owner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DisplayMirrorAxis {
+    pub(crate) axis_x: f32,
+}
+
+impl DisplayMirrorAxis {
+    pub(crate) fn for_paint_rect(mirror_x: bool, paint_rect: egui::Rect) -> Option<Self> {
+        mirror_x.then_some(Self {
+            axis_x: paint_rect.center().x,
+        })
+    }
+
+    pub(crate) fn map(self, point: egui::Pos2) -> egui::Pos2 {
+        egui::pos2(2.0 * self.axis_x - point.x, point.y)
+    }
+}
+
 impl DisplayedImageGeometry {
+    pub(crate) fn display_mirror(&self) -> Option<DisplayMirrorAxis> {
+        DisplayMirrorAxis::for_paint_rect(self.mirror_x, self.paint_rect)
+    }
+
+    pub(crate) fn with_display_mirror(mut self, mirror_x: bool) -> Self {
+        self.mirror_x = mirror_x;
+        self
+    }
+
     pub(crate) fn resolve(input: DisplayedImageGeometryInput) -> Option<Self> {
         if !rect_is_valid(input.viewport_rect)
             || !size_is_valid(input.source_size)
@@ -564,6 +597,7 @@ impl DisplayedImageGeometry {
             hit_rect,
             uv_rect,
             rotation: input.rotation,
+            mirror_x: input.mirror_x,
             free_rotation_rad: input.free_rotation_rad,
             content_bbox: input.content_bbox,
             fit_mode: input.fit_mode.mode(),
@@ -642,6 +676,7 @@ impl DisplayedImageGeometry {
             self.full_image_rect.center(),
             -self.free_rotation_rad,
         );
+        let p = self.display_mirror().map_or(p, |mirror| mirror.map(p));
         let u = (p.x - self.full_image_rect.left()) / self.full_image_rect.width().max(EPSILON);
         let v = (p.y - self.full_image_rect.top()) / self.full_image_rect.height().max(EPSILON);
         let (s, t) = inverse_uv(self.rotation, u, v);
@@ -654,6 +689,7 @@ impl DisplayedImageGeometry {
             self.full_image_rect.left() + u * self.full_image_rect.width(),
             self.full_image_rect.top() + v * self.full_image_rect.height(),
         );
+        let p = self.display_mirror().map_or(p, |mirror| mirror.map(p));
         rotate_about(p, self.full_image_rect.center(), self.free_rotation_rad)
     }
 
@@ -831,11 +867,17 @@ impl DisplayedImageGeometry {
             self.paint_rect,
             self.full_image_rect.center(),
             self.free_rotation_rad,
+            self.display_mirror(),
         )
     }
 }
 
 impl DisplayedImageTransform {
+    pub(crate) fn with_display_mirror(mut self, mirror_x: bool) -> Self {
+        self.geometry = self.geometry.with_display_mirror(mirror_x);
+        self
+    }
+
     pub(crate) fn from_geometry(page_idx: usize, geometry: DisplayedImageGeometry) -> Self {
         Self { page_idx, geometry }
     }
@@ -924,6 +966,7 @@ pub(crate) fn source_region_texture_quad(
     full_image_rect: egui::Rect,
     rotation: Rotation,
     free_rotation_rad: f32,
+    display_mirror: Option<DisplayMirrorAxis>,
     coverage: egui::Rect,
     requested: egui::Rect,
     native_sampler_roi: Option<egui::Rect>,
@@ -956,6 +999,7 @@ pub(crate) fn source_region_texture_quad(
             full_image_rect.left() + u * full_image_rect.width(),
             full_image_rect.top() + v * full_image_rect.height(),
         );
+        let position = display_mirror.map_or(position, |mirror| mirror.map(position));
         rotate_about(position, full_image_rect.center(), free_rotation_rad)
     });
     let uv = corners.map(|source| {
@@ -982,6 +1026,7 @@ impl DisplayedImageGeometry {
             self.full_image_rect,
             self.rotation,
             self.free_rotation_rad,
+            self.display_mirror(),
             coverage,
             self.uv_rect,
             native_sampler_roi,
@@ -1002,6 +1047,7 @@ impl DisplayedImageGeometry {
             self.full_image_rect,
             self.rotation,
             self.free_rotation_rad,
+            self.display_mirror(),
             coverage,
             self.uv_rect,
             native_sampler_roi,
@@ -1017,6 +1063,7 @@ pub(crate) fn paint_source_coverage_texture(
     full_image_rect: egui::Rect,
     rotation: Rotation,
     free_rotation_rad: f32,
+    display_mirror: Option<DisplayMirrorAxis>,
     coverage: egui::Rect,
     requested: egui::Rect,
     native_sampler_roi: Option<egui::Rect>,
@@ -1026,6 +1073,7 @@ pub(crate) fn paint_source_coverage_texture(
         full_image_rect,
         rotation,
         free_rotation_rad,
+        display_mirror,
         coverage,
         requested,
         native_sampler_roi,
@@ -2367,6 +2415,7 @@ mod tests {
                 transform.full_image_rect,
                 transform.rotation,
                 0.0,
+                None,
                 coverage,
                 outside,
                 None
@@ -2381,6 +2430,7 @@ mod tests {
         content_bbox: Option<egui::Rect>,
     ) -> DisplayedImageTransformInput {
         DisplayedImageTransformInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Texels,
             page_idx: 7,
             viewport_rect: egui::Rect::from_min_size(
@@ -2420,6 +2470,7 @@ mod tests {
     fn page_transform(page_idx: usize, rect: egui::Rect) -> DisplayedImageTransform {
         DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx,
                 viewport_rect: egui::Rect::from_min_max(
@@ -2782,6 +2833,7 @@ mod tests {
         let trim = egui::Rect::from_min_max(egui::pos2(0.20, 0.10), egui::pos2(0.90, 0.80));
         let transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: 7,
                 viewport_rect: egui::Rect::from_min_max(
@@ -2818,6 +2870,7 @@ mod tests {
     fn visible_source_rect_tracks_orthogonal_rotation() {
         let transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: 7,
                 viewport_rect: egui::Rect::from_min_max(
@@ -2897,6 +2950,7 @@ mod tests {
             egui::Rect::from_min_max(egui::pos2(420.0, -600.0), egui::pos2(1920.0, 1200.0));
         let start_pan = egui::vec2(43.0, -29.0);
         let page_input = |page_idx| DisplayedImageTransformInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Texels,
             page_idx,
             viewport_rect: viewport,
@@ -2957,6 +3011,7 @@ mod tests {
             // 照準側 (非 active)。矩形が画像全体そのものになるので寄せの有無が直接出る。
             active: false,
             image: DisplayedImageTransformInput {
+                mirror_x: false,
                 // 呼び出し側が寄せろと言っても、Z は中間枠なので従わない。
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: 0,
@@ -3420,6 +3475,7 @@ mod tests {
                     20.0 * (max_tenths as f32 / 10.0) / 1.25,
                 );
                 let legacy = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+                    mirror_x: false,
                     fit_mode: FullscreenFitInput::legacy(FullscreenFitMode::Page),
                     ..value
                 })
@@ -3706,6 +3762,7 @@ mod tests {
         value.viewport_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(0.5, 0.8));
         let specified = DisplayedImageTransform::resolve(value).unwrap();
         let legacy = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+            mirror_x: false,
             fit_mode: FullscreenFitInput::legacy(FullscreenFitMode::Page),
             ..value
         })
@@ -3859,6 +3916,7 @@ mod tests {
         let pixels_per_point = 1.25;
         let texture_size = egui::vec2(101.0, 99.0);
         let transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+            mirror_x: false,
             pixel_fit: RectPixelFit::Texels,
             page_idx: 0,
             viewport_rect: egui::Rect::from_center_size(
@@ -3909,6 +3967,7 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::pos2(0.25, 0.75), egui::vec2(130.0, 130.0));
         let transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: 0,
                 viewport_rect: egui::Rect::from_min_size(
@@ -3989,6 +4048,7 @@ mod tests {
                                 let texture_size = egui::vec2(tex_w, tex_h);
                                 let Some(transform) = DisplayedImageTransform::resolve(
                                     DisplayedImageTransformInput {
+                                        mirror_x: false,
                                         pixel_fit: RectPixelFit::Texels,
                                         page_idx: 0,
                                         viewport_rect: viewport,
@@ -4121,5 +4181,180 @@ mod tests {
         assert_eq!(coordinate_override.paint_rect, page.paint_rect);
         assert_eq!(coordinate_override.uv_rect, page.uv_rect);
         assert_eq!(coordinate_override.total_scale, page.total_scale);
+    }
+    fn display_mirror_1039_rect(
+        rotation: Rotation,
+        trim: Option<egui::Rect>,
+        free: f32,
+    ) -> DisplayedImageTransform {
+        let mut value = input(FullscreenFitMode::Page, rotation, trim);
+        value.viewport_rect =
+            egui::Rect::from_min_max(egui::pos2(-1000.0, -1000.0), egui::pos2(2000.0, 2000.0));
+        value.pixel_fit = RectPixelFit::Proportional;
+        value.free_rotation_rad = free;
+        DisplayedImageTransform::from_resolved_rect(
+            value,
+            egui::Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(500.0, 400.0)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn display_mirror_1039_expected_coordinates_all_rotations_and_free_rotation() {
+        let source = egui::pos2(0.2, 0.3);
+        for (rotation, normal, mirrored, spun_normal, spun_mirrored) in [
+            (
+                Rotation::None,
+                (180.0, 260.0),
+                (420.0, 260.0),
+                (340.0, 180.0),
+                (340.0, 420.0),
+            ),
+            (
+                Rotation::Cw90,
+                (380.0, 240.0),
+                (220.0, 240.0),
+                (360.0, 380.0),
+                (360.0, 220.0),
+            ),
+            (
+                Rotation::Cw180,
+                (420.0, 340.0),
+                (180.0, 340.0),
+                (260.0, 420.0),
+                (260.0, 180.0),
+            ),
+            (
+                Rotation::Cw270,
+                (220.0, 360.0),
+                (380.0, 360.0),
+                (240.0, 220.0),
+                (240.0, 380.0),
+            ),
+        ] {
+            for (free, expected_normal, expected_mirror) in [
+                (0.0, normal, mirrored),
+                (std::f32::consts::FRAC_PI_2, spun_normal, spun_mirrored),
+            ] {
+                let original = display_mirror_1039_rect(rotation, None, free);
+                // Free rotation suspends trim. A retained trim request must not
+                // introduce a different mirror axis while freely rotating.
+                if free != 0.0 {
+                    let trim =
+                        egui::Rect::from_min_max(egui::pos2(0.1, 0.15), egui::pos2(0.7, 0.8));
+                    let trimmed = display_mirror_1039_rect(rotation, Some(trim), free)
+                        .with_display_mirror(true);
+                    pos_close(
+                        trimmed.source_normalized_to_screen(source),
+                        egui::pos2(expected_mirror.0, expected_mirror.1),
+                    );
+                    assert_eq!(trimmed.paint_rect, original.paint_rect);
+                }
+                for (mirror, expected) in [(false, expected_normal), (true, expected_mirror)] {
+                    let actual = original.with_display_mirror(mirror);
+                    let expected = egui::pos2(expected.0, expected.1);
+                    pos_close(actual.source_normalized_to_screen(source), expected);
+                    pos_close(actual.screen_to_source_normalized(expected), source);
+                    assert_eq!(actual.paint_rect, original.paint_rect);
+                    assert_eq!(actual.hit_rect, original.hit_rect);
+                    assert_eq!(actual.placement, original.placement);
+                    assert_eq!(actual.total_scale, original.total_scale);
+                    assert_eq!(actual.fit_input, original.fit_input);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_trim_split_and_translated_spread_use_current_paint_center() {
+        let trim = egui::Rect::from_min_max(egui::pos2(0.1, 0.15), egui::pos2(0.7, 0.8));
+        for (rotation, expected) in [
+            (Rotation::None, (340.0, 260.0)),
+            (Rotation::Cw90, (240.0, 240.0)),
+            (Rotation::Cw180, (260.0, 340.0)),
+            (Rotation::Cw270, (360.0, 360.0)),
+        ] {
+            let original = display_mirror_1039_rect(rotation, Some(trim), 0.0);
+            let mirror = original.with_display_mirror(true);
+            pos_close(
+                mirror.source_normalized_to_screen(egui::pos2(0.2, 0.3)),
+                egui::pos2(expected.0, expected.1),
+            );
+            assert_eq!(mirror.paint_rect, original.paint_rect);
+            for offset in [egui::vec2(-333.0, 17.0), egui::vec2(233.0, -19.0)] {
+                let moved = mirror.translated_by(offset);
+                pos_close(
+                    moved.source_normalized_to_screen(egui::pos2(0.2, 0.3)),
+                    egui::pos2(expected.0, expected.1) + offset,
+                );
+                close(
+                    moved.display_mirror().unwrap().axis_x,
+                    moved.paint_rect.center().x,
+                );
+            }
+        }
+        for (split, expected) in [
+            (
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 1.0)),
+                egui::pos2(220.0, 260.0),
+            ),
+            (
+                egui::Rect::from_min_max(egui::pos2(0.5, 0.0), egui::pos2(1.0, 1.0)),
+                egui::pos2(620.0, 260.0),
+            ),
+        ] {
+            let page = display_mirror_1039_rect(Rotation::None, Some(split), 0.0)
+                .with_display_mirror(true);
+            pos_close(
+                page.source_normalized_to_screen(egui::pos2(0.2, 0.3)),
+                expected,
+            );
+            assert_eq!(page.uv_rect, split);
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_partial_coverage_and_clipped_roi_have_expected_positions() {
+        let page = display_mirror_1039_rect(Rotation::None, None, 0.0).with_display_mirror(true);
+        let coverage = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.25, 1.0));
+        let quad = page.material_quad(coverage, None).unwrap();
+        for (actual, expected) in quad.positions.into_iter().zip([
+            egui::pos2(500.0, 200.0),
+            egui::pos2(400.0, 200.0),
+            egui::pos2(400.0, 400.0),
+            egui::pos2(500.0, 400.0),
+        ]) {
+            pos_close(actual, expected);
+        }
+        assert_eq!(
+            quad.uv,
+            [
+                egui::pos2(0.0, 0.0),
+                egui::pos2(1.0, 0.0),
+                egui::pos2(1.0, 1.0),
+                egui::pos2(0.0, 1.0)
+            ]
+        );
+        let clip = egui::Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(200.0, 400.0));
+        let request = page.visible_region_request(clip).unwrap();
+        rect_close(
+            request.source_uv_rect,
+            egui::Rect::from_min_max(egui::pos2(0.75, 0.0), egui::pos2(1.0, 1.0)),
+        );
+        assert_eq!(request.target_size, [100, 200]);
+        let trim = egui::Rect::from_min_max(egui::pos2(0.1, 0.15), egui::pos2(0.7, 0.8));
+        let page =
+            display_mirror_1039_rect(Rotation::None, Some(trim), 0.0).with_display_mirror(true);
+        let request = page
+            .visible_region_request(egui::Rect::from_min_max(
+                egui::pos2(140.0, 230.0),
+                egui::pos2(220.0, 360.0),
+            ))
+            .unwrap();
+        rect_close(
+            request.source_uv_rect,
+            egui::Rect::from_min_max(egui::pos2(0.5, 0.15), egui::pos2(0.7, 0.8)),
+        );
+        assert_eq!(request.target_size, [80, 130]);
     }
 }

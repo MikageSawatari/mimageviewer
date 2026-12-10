@@ -927,6 +927,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "sana-colorize-addon/manage",
+        SanaColorizeAddon,
+        "AI 着色モデル",
+        ["Sana", "カラー化", "漫画", "モデル", "ダウンロード", "削除"]
+    ),
+    entry!(
         "editing-addon/manage",
         EditingAddon,
         "編集用追加ファイル",
@@ -2329,6 +2335,11 @@ mod tests {
                         "super::super::mangajanai_addon::draw_preferences(ui, &state.manga_view)"
                     ));
                     include_str!("../mangajanai_addon.rs")
+                } else if entry.anchor == "sana-colorize-addon/manage" {
+                    assert!(PAGES_SOURCE.contains(
+                        "super::super::sana_colorize_addon::draw_preferences(ui, &state.sana_colorize_view)"
+                    ));
+                    include_str!("../sana_colorize_addon.rs")
                 } else if entry.anchor == "depth-addon/manage" {
                     assert!(PAGES_SOURCE.contains(
                         "super::super::depth_addon::draw_preferences(ui, &state.depth_view)"

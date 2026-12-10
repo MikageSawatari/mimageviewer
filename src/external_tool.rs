@@ -445,7 +445,7 @@ struct ExternalRequestSnapshots {
     erase_mono_tolerance: u8,
     creative_luts: crate::creative_lut::CreativeLutSnapshot,
     ai_materials: Option<crate::books::BookAiMaterials>,
-    video_frame: Option<(PathBuf, u64)>,
+    video_frame: Option<(PathBuf, u64, crate::rotation_db::Rotation)>,
     spread: Option<(usize, [usize; 2], [usize; 2])>,
 }
 
@@ -1911,6 +1911,32 @@ fn start_materialize_launch_worker(
     owner_hwnd: Option<isize>,
     local_ai_activity: crate::app::LocalAiActivityLease,
 ) -> Result<ExternalMaterializePending, String> {
+    // Stack members resolve their actual params on the worker; retain the operation's service
+    // before the first page rather than acquiring and returning a guard for every materialize.
+    let page_service = |page: &crate::materializer::PageEditContext| {
+        (page.stage.includes_display_adjust()
+            && (page.load_page_params_from_db
+                || page.params.colorize.method == crate::colorize::ColorizeMethod::Ai))
+            .then(|| {
+                page.ai_materials
+                    .as_ref()
+                    .and_then(|materials| materials.sana.clone())
+            })
+            .flatten()
+    };
+    let ai_colorize_service =
+        operation
+            .targets
+            .iter()
+            .find_map(|target| match target.page_edits.as_ref()? {
+                crate::materializer::MaterializePageEdits::Single(page) => page_service(page),
+                crate::materializer::MaterializePageEdits::Spread { left, right } => {
+                    page_service(left).or_else(|| page_service(right))
+                }
+            });
+    let ai_colorize_lease = ai_colorize_service
+        .as_ref()
+        .map(|service| service.export_lease());
     let target_count = operation.target_count();
     let progress = Arc::new(MaterializeProgress::new(target_count));
     let progress_worker = Arc::clone(&progress);
@@ -1923,6 +1949,7 @@ fn start_materialize_launch_worker(
         .name("external-tool-materialize".to_string())
         .spawn(move || {
             let _local_ai_activity = local_ai_activity;
+            let _ai_colorize_lease = ai_colorize_lease;
             let completion = run_materialize_launch_operation(
                 operation,
                 &mut session,
@@ -2460,16 +2487,19 @@ impl crate::app::App {
                     && snapshots
                         .video_frame
                         .as_ref()
-                        .is_some_and(|(source, _)| crate::folder_tree::path_eq(source, path)) =>
+                        .is_some_and(|(source, _, _)| {
+                            crate::folder_tree::path_eq(source, path)
+                        }) =>
             {
+                let (_, target_millis, user_rotation) = snapshots
+                    .video_frame
+                    .as_ref()
+                    .expect("checked in the guard");
                 (
                     MaterializeSource::VideoFrame {
                         path: path.clone(),
-                        target_millis: snapshots
-                            .video_frame
-                            .as_ref()
-                            .expect("checked in the guard")
-                            .1,
+                        target_millis: *target_millis,
+                        user_rotation: *user_rotation,
                     },
                     None,
                     None,
@@ -2762,8 +2792,10 @@ impl crate::app::App {
                 _ => None,
             })
             .and_then(|path| {
-                self.external_tool_video_frame_millis(&path)
-                    .map(|millis| (path, millis))
+                self.external_tool_video_frame_millis(&path).map(|millis| {
+                    let rotation = self.video_user_rotation_for_path(&path);
+                    (path, millis, rotation)
+                })
             });
         let spread = self.fullscreen_idx.and_then(|index| {
             let crate::ui_fullscreen::SpreadPair::Double { left, right } =
@@ -3910,6 +3942,7 @@ mod tests {
             failures: Vec::new(),
             refreshes: Vec::new(),
             ai_notes: crate::ai::upscale_selection::AiNoteCounts {
+                ai_colorize_skipped: 0,
                 base_upscale: 2,
                 no_upscale: 1,
             },
@@ -3921,6 +3954,47 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn video_rotation_1039_external_frame_request_keeps_captured_rotation() {
+        use crate::rotation_db::Rotation;
+        let mut env = crate::app::setup_app_for_test();
+        let path = env.tmp.path().join("external-video.mp4");
+        let app = &mut env.app;
+        app.items = vec![crate::grid_item::GridItem::Video(path.clone())];
+        app.fullscreen_idx = Some(0);
+        app.fs_cache.insert(
+            0,
+            crate::fs_animation::FsCacheEntry::Video {
+                player: Box::new(
+                    crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone()),
+                ),
+                load_seq: 0,
+            },
+        );
+        let key = crate::adjustment_db::normalize_path(&path);
+        app.update_rotation_page_owner([(key.clone(), Rotation::Cw270)]);
+        let reads = crate::rotation_db::read_operations_for_test();
+        let snapshots = app.external_request_snapshots();
+        assert_eq!(crate::rotation_db::read_operations_for_test(), reads);
+        app.update_rotation_page_owner([(key, Rotation::Cw90)]);
+        let mut tool = ExternalTool::defaults_for_editing();
+        tool.video = VideoPolicy::CurrentFrame;
+        let request = app
+            .materialize_target(
+                &tool,
+                &LaunchTarget::RealFile(path.clone()),
+                Some(0),
+                &snapshots,
+            )
+            .unwrap();
+        assert!(
+            matches!(request.source, crate::materializer::MaterializeSource::VideoFrame {
+            path: source, user_rotation: Rotation::Cw270, ..
+        } if source == path)
+        );
+    }
 
     fn install_external_test_display_order(app: &mut crate::app::App, order: Vec<usize>) {
         app.visible_indices = order.clone();

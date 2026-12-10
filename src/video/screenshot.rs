@@ -1,4 +1,4 @@
-//! 動画の現在フレームをクリップボード用に抽出する one-shot helper。
+//! 動画の現在フレームを静止画出力用に抽出する one-shot helper。
 //!
 //! メイン再生デコーダとは独立した FFmpeg input を開き、指定 pts 近傍の 1 フレームを
 //! RGBA8 に変換して返す。呼び出し側は必ず worker thread から呼ぶこと。
@@ -13,7 +13,12 @@ pub struct CapturedVideoFrame {
     pub rgba: Vec<u8>,
 }
 
-pub fn capture_frame(path: &Path, target_secs: f64) -> Result<CapturedVideoFrame, String> {
+/// `user_rotation` is a request-time snapshot; this worker never queries its DB.
+pub fn capture_frame(
+    path: &Path,
+    target_secs: f64,
+    user_rotation: crate::rotation_db::Rotation,
+) -> Result<CapturedVideoFrame, String> {
     use ffmpeg::format::Pixel;
     use ffmpeg::media::Type as MediaType;
     use ffmpeg::software::scaling::{Context as ScaleContext, Flags as ScaleFlags};
@@ -160,7 +165,7 @@ pub fn capture_frame(path: &Path, target_secs: f64) -> Result<CapturedVideoFrame
     };
 
     let (width, height, rgba) =
-        crate::video::display_metadata::orient_rgba(src_w, src_h, &buf, orientation)?;
+        orient_capture_rgba(src_w, src_h, &buf, orientation, user_rotation)?;
 
     Ok(CapturedVideoFrame {
         target_secs: decoded_pts_secs,
@@ -168,6 +173,28 @@ pub fn capture_frame(path: &Path, target_secs: f64) -> Result<CapturedVideoFrame
         height,
         rgba,
     })
+}
+
+/// Apply container orientation first, then the request-time persisted rotation.
+/// Display-only mirroring never enters a pixel-producing capture request.
+fn orient_capture_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    stream_orientation: crate::video::display_metadata::VideoOrientation,
+    user_rotation: crate::rotation_db::Rotation,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let (width, height, rgba) =
+        crate::video::display_metadata::orient_rgba(width, height, rgba, stream_orientation)?;
+    if user_rotation.is_none() {
+        return Ok((width, height, rgba));
+    }
+    let image = image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| "invalid RGBA buffer for video capture rotation".to_string())?;
+    let rotated =
+        crate::capture::rotate_dynamic_image(image::DynamicImage::ImageRgba8(image), user_rotation)
+            .into_rgba8();
+    Ok((rotated.width(), rotated.height(), rotated.into_raw()))
 }
 
 fn timestamp_epsilon_secs(tb_num: f64, tb_den: f64) -> f64 {
@@ -230,6 +257,85 @@ pub(crate) mod timeline_test_support {
 
 #[cfg(test)]
 mod tests {
+    use crate::rotation_db::Rotation;
+    use crate::video::display_metadata::VideoOrientation;
+
+    fn asymmetric_pixels() -> Vec<u8> {
+        (1..=6_u8)
+            .flat_map(|id| [id, id + 40, id + 80, id + 120])
+            .collect()
+    }
+
+    #[test]
+    fn video_rotation_1039_capture_without_user_rotation_is_bit_identical() {
+        let pixels = asymmetric_pixels();
+        for degrees in [0, 90, 180, 270] {
+            for reflected in [false, true] {
+                let stream = VideoOrientation::new(degrees, reflected);
+                let previous =
+                    crate::video::display_metadata::orient_rgba(3, 2, &pixels, stream).unwrap();
+                let capture =
+                    super::orient_capture_rgba(3, 2, &pixels, stream, Rotation::None).unwrap();
+                assert_eq!(capture, previous);
+                if stream == VideoOrientation::IDENTITY {
+                    assert_eq!(capture, (3, 2, pixels.clone()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn video_rotation_1039_capture_quarter_turns_place_asymmetric_pixels_at_expected_coordinates() {
+        let pixels = asymmetric_pixels();
+        for (rotation, expected_width, expected_height, expected_ids) in [
+            (Rotation::Cw90, 2, 3, [4, 1, 5, 2, 6, 3]),
+            (Rotation::Cw180, 3, 2, [6, 5, 4, 3, 2, 1]),
+            (Rotation::Cw270, 2, 3, [3, 6, 2, 5, 1, 4]),
+        ] {
+            let (width, height, rgba) =
+                super::orient_capture_rgba(3, 2, &pixels, VideoOrientation::IDENTITY, rotation)
+                    .unwrap();
+            assert_eq!((width, height), (expected_width, expected_height));
+            for (offset, id) in expected_ids.into_iter().enumerate() {
+                assert_eq!(
+                    &rgba[offset * 4..offset * 4 + 4],
+                    &pixels[(id - 1) * 4..id * 4],
+                    "rotation={rotation:?}, coordinate=({}, {})",
+                    offset as u32 % width,
+                    offset as u32 / width
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn video_rotation_1039_capture_stream_then_user_matches_screen_without_display_mirror() {
+        let pixels = asymmetric_pixels();
+        for degrees in [0, 90, 180, 270] {
+            for reflected in [false, true] {
+                let stream = VideoOrientation::new(degrees, reflected);
+                for rotation in [
+                    Rotation::None,
+                    Rotation::Cw90,
+                    Rotation::Cw180,
+                    Rotation::Cw270,
+                ] {
+                    let screen = crate::video::display_metadata::effective_display_orientation(
+                        stream,
+                        crate::video::display_metadata::user_rotation_orientation(rotation),
+                        false,
+                        false,
+                    );
+                    let expected =
+                        crate::video::display_metadata::orient_rgba(3, 2, &pixels, screen).unwrap();
+                    let capture =
+                        super::orient_capture_rgba(3, 2, &pixels, stream, rotation).unwrap();
+                    assert_eq!(capture, expected, "stream={stream:?}, user={rotation:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn mpeg_keyframe_seek_screenshot_matches_frame_oracle_and_drains_eof() {
         use crate::video::keyframe_seek_test_support::{Fixture, WORKER_FIXTURES, assert_frame_id};
@@ -242,8 +348,9 @@ mod tests {
             }
             for target in targets {
                 let expected = fixture.nearest(target);
-                let image = super::capture_frame(&fixture.path, target)
-                    .unwrap_or_else(|e| panic!("{name} target={target}: {e}"));
+                let image =
+                    super::capture_frame(&fixture.path, target, crate::rotation_db::Rotation::None)
+                        .unwrap_or_else(|e| panic!("{name} target={target}: {e}"));
                 assert_frame_id(
                     &image.rgba,
                     image.width,
@@ -268,8 +375,8 @@ mod tests {
             let path = fixture(name);
             for second in [0, 4, 11] {
                 let target = content_start + second as f64 + 0.5;
-                let image =
-                    super::capture_frame(&path, target).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let image = super::capture_frame(&path, target, crate::rotation_db::Rotation::None)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
                 assert!(
                     (image.target_secs - target).abs() < 0.08,
                     "{name}: {} != {target}",

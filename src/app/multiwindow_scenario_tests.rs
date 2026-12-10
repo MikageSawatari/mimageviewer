@@ -962,7 +962,7 @@ fn realmachine50_parked_click_case_with_touch_policy(
             super::source_texture_test_support::seed(&mut app, &ctx, idx);
         }
         assert!(app.prepare_detached_context_for_grid_open(&ctx, 0));
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         app.open_fullscreen(0, HistoryTrigger::UserChosen);
         let first = app.active_detached_window_id().unwrap();
         let owner = app.locate_window_context(first).unwrap().0;
@@ -1011,7 +1011,7 @@ fn realmachine50_parked_click_case_with_touch_policy(
             driver.root(&mut app);
         }
         assert!(app.prepare_detached_context_for_grid_open(&ctx, 1));
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         app.open_fullscreen(1, HistoryTrigger::UserChosen);
         let second = app.active_detached_window_id().unwrap();
         assert_ne!(second, first);
@@ -1603,7 +1603,7 @@ fn realmachine55_repeated_client_resume_case(stop_by_sibling: bool, reactivate_s
                     Some(DetachedWindowState::Parked)
                 );
                 app.detached_viewer_open_next_still_detached_once = stop_by_sibling;
-                app.fs_open_intent_from_grid = true;
+                app.fs_open_intent_from_grid = true.into();
                 app.open_fullscreen(idx, HistoryTrigger::UserChosen);
                 let opened_viewport = if stop_by_sibling {
                     let sibling = app
@@ -3645,7 +3645,7 @@ fn collection_order_open(
         driver.focus(viewport);
         Some(viewport)
     } else {
-        app.fs_open_intent_from_grid = true;
+        app.fs_open_intent_from_grid = true.into();
         app.open_fullscreen(index, HistoryTrigger::UserChosen);
         assert_eq!(
             collection_order_current_path(app, false).as_deref(),

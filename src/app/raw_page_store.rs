@@ -1106,6 +1106,11 @@ pub(crate) mod tests {
         app.final_composite_cache.insert(
             key,
             FinalCompositeEntry {
+                colorize_applicability: None,
+                colorize_stats: None,
+                ai_colorize: Default::default(),
+                ai_colorize_fade: None,
+                has_transparency: false,
                 display_basis,
                 canonical_dims,
                 source_size,
@@ -1886,6 +1891,7 @@ pub(crate) mod tests {
             };
             let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
             let geometry = DisplayedImageGeometry::resolve(DisplayedImageGeometryInput {
+                mirror_x: false,
                 viewport_rect: viewport,
                 source_size: basis.layout_size,
                 texture_size: material.full_source_size_vec2(),
@@ -2016,11 +2022,12 @@ pub(crate) mod tests {
         app.passthrough_rendition_cache.insert(
             key,
             PassthroughRenditionEntry {
+                ai_colorize_result: None,
                 display_basis: missing_basis,
                 source_pixels: pixels.clone(),
                 source_coverage: SourceCoverage::FullSource,
                 _pixels: pixels,
-                colorize_applied: false,
+                colorize_applicability: Default::default(),
                 texture: held.source_texture().clone(),
             },
         );

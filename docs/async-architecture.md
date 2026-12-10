@@ -1,5 +1,70 @@
 # 非同期・並列アーキテクチャ
 
+## AI 着色サービス (§1.1020)
+
+App 共通の `SanaColorizeService` は `Mutex + Condvar` の投入順の 1 列と常駐 `ai-colorize-worker` 1 本を持つ。
+優先度は購読ごとの `SubscriptionPriority` が所有する。worker は次の取り出し境界で待ち依頼と生きた Weak ticket 購読を一度走査し、
+Display の購読は「表示単位の世代 + 単位内の読む順の順位」を持つ。context 所有の `FinalCompositeCache` 内の持ち主だけが、
+items 世代と完成した表示ページの並びを照合し、変わったときにプロセス共通の連番から世代を取得する。
+新世代は残る Display ページを含む単位全体へ配り直し、同世代の値は保つ。表示セッション終了では持ち主を終了し、park / mount では保持する。
+依頼ごとの生きた Display 購読のうち最優先の値を比較し、新世代を先、同世代では小さい順位を先、同値は投入順に選ぶ。
+Display が無ければ Background を FIFO で選ぶ。サービスはページ番号や画面の左右を判断しない。
+値の変更は列の移動や実行中の中断をせず、単位全体を一度の queue mutex 境界で更新して worker を一度だけ起こす。
+最終合成の pending・計画・ticket・未採用の結果・entry は同じ持ち主を引き継ぐ。mounted context は完成した表示計画からフレームごと 1 回、
+自身の pending / cache だけを表示単位へ同期する。ページ送りは既存の見開き構成、連結読みは配置計画の `unit_id` (段) と構成由来の `reading_rank` を使い、
+各ページの描画用 lookup 前に公開する。個別 lookup は優先度を変更しない。新規 job は未bindの持ち主を確定済みの世代・順位で初期化し、未確定ページは Background とする。
+画面順の `presentation` と並行する `ContinuousReadingUnitSpec::reading_ranks` が構成の読む順を保持し、許可投影・index remap 後も各配置ページへ引き継ぐ。idx の大小は読む順として使わない。
+優先度の Arc だけでは購読の生存を延ばさず、別 context の同じ鍵の購読を降格しない。
+共通のセッション読み込みは 512×768 のゼロ入力で 5 グラフを各 1 回慣らしてから成功し、慣らしも `session_load` の計測に含む。
+同じ内容アドレスの要求を相乗りさせ、各購読者の ticket slot を `Weak` で持つ。slot の `OnceLock` に終端結果を公開し、
+UI の `state()` は待たない。ticket を全て落とした要求は step 境界で放棄し、後の同鍵要求は新しい要求になる。
+購読の優先度を更新しても列は動かさず、worker が次の取り出しで生きた購読の値を評価する。
+終端は受付時に固定した Context/ViewportId へ repaint する。
+サービスは context を書き換えず、停止中の context も entry の ticket から再開時に終端を読める。
+
+受付は `Accepting(pack_root) / Suspended(Remote) / Closed(reason)`。App の `derive_admission` が AI 機能モード・
+導入 snapshot・削除予約・DirectML 利用不可・Remote の状態から一か所で導出する。起動時は `Closed(Checking)`。
+`set_admission` は同じキューロックで受付を止め、revision を進め、待ち行列を Cancelled にする。
+実行中の ticket は step 境界まで Waiting を保ち、その境界で Cancelled になる。停止後の遅い submit は Rejected になり、
+入力作成中の worker から新しい要求が入り込まない。表示の利用可否 `(kind, revision)` を final composite の鍵へ入れるため、
+モードが元に戻っても旧 Cancelled entry は再利用されない。推論結果の内容アドレスには revision を入れない。
+DirectML provider の作成失敗は起動中固定の Closed、モデル・推論の失敗は鍵ごとの Failed として記録し、同じ起動中に再試行しない。
+
+セッションの作成・解放・推論とディスク I/O 中はキューロックを持たない。5 グラフの動的寸法 DirectML セッションは worker 専有で、
+CPU だけのセッションへの fallback はしない。セッションの保持期限は worker だけが所有し、全画面の開閉や context の mount / park には依存しない。
+`DisplayAdjust` の 6 系統 (単体・一括書き出し、外部ツール、画像結合、編集コピー、本への追加) は、操作全体で RAII の `ExportLease` を持つ。
+最初の submit より前に同じ mutex の下で取得し、最後の guard の返却で worker を起こす。各ページでは取り直さない。
+最後の推論終了または着色有効・Ready の表示単位の変化から固定 60 秒、新しい依頼が無く `export_leases==0` なら全セッションを解放する。
+成功・失敗・取消のどの場合も推論の戻りで時計を更新する。App は完成した表示単位の世代が進んだときだけ `note_display_activity` を送り、
+キャッシュ済みページを含めて延長する。同じ単位の repaint・lookup 自体・書き出し等の非表示経路では延長しない。
+worker だけが保持時計を書き、キューと同じ mutex 内のセッション情報を見て通知を受け付ける。未ロード・受付停止中は無視する。
+通知は時刻付きで合流させ、lease 0・実行中の要求なしの期限待ちだけを Condvar で起こす。worker は待ち・解放判定の前に同じ mutex の下で消費し、
+後で届いた古い時刻で推論終了の時計を巻き戻さない。lease 中に処理を延期しても通知の時刻を用いる。全 context が同じセッションを共有するため、どの表示変化でも延長する。
+保存済みページだけを読み進めた後の再ロード (利用者の試用ログで約 5.4〜5.7 秒) を避けるための 2026-12-10 利用者決定 (§15.5)。
+ロード成功後に推論前で取り消された場合はロード完了を起点にする。lease 返却では数え直さず、期限を過ぎていればその時点で解放する。
+worker は依頼が無いとき、解放可能なセッションがあれば Condvar の期限待ち、なければ通常の通知待ちを使う。ポーリングはしない。
+Closed または pack の変更では既存の取消境界後に旧セッションを即時に降ろす。Suspended の扱いは変えない。
+lease は受付停止やアプリ終了を妨げず、UI で解放・join を待たない。
+
+書き出し worker は `BookAiColorizeSnapshot::resolve` から `wait_admission_blocking` を呼び、受付自身の Condvar で Checking の終わりを待つ。
+アドオン snapshot の確定を別に待たず、同じ確定値を実行と実体化指紋へ使う。着色は Background の Blocking ticket で待ち、
+取消・拒否・失敗の終端ならそのページを AI 着色なしとして既存の件数通知へ載せる (操作自体の取消は既存の全体取消)。
+再試行・受付の回復待ち・ページの書き直しはしない。編集コピーと本への追加も既存の非モーダル動作を保つ。
+
+導入完了の poll と `reconcile_sana_colorize_service` は `service_app_logic` で `service_remote_session` より前に進める。
+描画や取得画面の寿命に依存しないため、全窓をトレイへ隠しても Checking の確定と受付・解放が進む。
+Remote barrier の開始境界も同じ reconcile を呼び、受付を Suspended にしてから `pending_count` (表示列・背景列・実行中) を読む。
+`LocalAiRemoteBarrierSnapshot` はこの件数と共通 `LocalAiActivityLease` を静止条件と診断へ含める。解除後も中央の導出に従う。
+
+表示の仕上げは context の producer 境界で観測し、実行中の所有は既存 `final_effect_pending` だけに置く。
+同じ key の Pending と base の Arc 同一性を採用条件にし、表示への昇格と既存の取消・upload admission を共有する。
+詳細は [表示の完成度と仕上げ](display-pipeline.md#23-表示テクスチャの優先順位-決定版) を参照。
+App の `on_exit_inner` と `Drop` は、書き出し worker がサービスの Arc や lease を保持していても `service.shutdown()` を明示的に呼び、操作全体の終了待ちを追加せずに受付を閉じる。
+サービス破棄は停止を通知するだけで UI で join しない。worker の外側の終了 guard は正常終了・panic のどちらでも
+受付を `Closed(WorkerStopped)` に固定し、残る要求の ticket を Cancelled にする。活動 lease は run の unwind/return で先に解放し、
+guard が active と待ち行列を空にして Condvar と受付時の waker へ通知する。worker の再起動はしない。
+詳細と実装・検証記録は [AI 着色計画 §4・§7](ai-colorize-1020-plan.md#4-推論) を参照。
+
 ## 大量の AI タグの検索（§1.1022、実装済み・runner 検証待ち）
 
 `App::tag_view_search_service` の `TagViewSearchOwner` が最初の検索時に `TagViewSearchService` を起動し、
@@ -1768,11 +1833,12 @@ scope だけは更新する。worker は UI state を直接変更せず、候補
 
 ワーカーが要求を取り出すときは **優先度 (priority フラグ) → 距離 → forward/backward** でソート。
 距離計算は可視範囲の端からの歩数: backward は `scroll_hint - idx`, forward は `idx - visible_end + 1`
-で、同距離では forward (次ページ方向) が先。これは `fs_cache` 先読み / AI アップスケール先読み /
-サムネイルグリッドワーカーの全てで統一されており、`+1, -1, +2, -2, ...` の順 (forward 先) となる
-(共通ヘルパ: 表示順の位置を返す `interleaved_prefetch_positions` と、それを raw item index へ
-引き直す `interleaved_prefetch_targets`)。詳細表示の並べ替え中も前後方向は raw item index の
-大小ではなく表示順の位置で決める。
+で、同距離では forward (次ページ方向) が先。`fs_cache` / AI のページ単位の予備経路も
+`+1, -1, +2, -2, ...` の順 (forward 先) を使う (共通ヘルパ: `interleaved_prefetch_positions` と
+raw item index へ引き直す `interleaved_prefetch_targets`)。ページ送りの AI 見開きは演出の入切に依らず
+表示単位の位置で距離を比較し、同距離では次の単位、単位内は読む順にまとめて追加する。
+現在単位の相方は予算を使わず、前後のページ予算を使い切るまで組を丸ごと追加するため境界で切り上がる。
+詳細一覧の並べ替え中も前後方向は raw item index の大小ではなく表示順の位置で決める。
 
 ### 2.4 GlobalIoSemaphore (I/O 横断調停)
 
@@ -2018,6 +2084,12 @@ blend / finalize の行の帯はプロセス共通の遅延作成する AI 用 R
    キューにすることで「実行は常に 1 件、残りはキューで待つ」になり、cancel 済みジョブは
    pop 時に推論せず `Cancelled` を返す。`evict_final_pipeline_cache` が keep_set 外の
    pending に cancel フラグを立てれば、GPU 推論が始まる前に捨てられる。
+
+先読み窓は `ai_prefetch_plan` を final AI (拡大 / ノイズ除去)、着色の producer と 2 つの状態行で共有する。
+段 H では演出 OFF の見開きもリリース済みの演出 ON と同じ単位計算にそろえた。通常の中央見開きでは既定の前 3 / 後 2 が
+相方込み 5 候補から 7 候補になるが、以下の同時 1 ジョブの gate は変えない。演出 OFF の単ページは従来のページ計算のまま。
+live の元画像・final AI・final composite は同じ AI 窓を加えた source keep-set で退去し、retained の件数 / MiB の上限とは別に扱う。
+この変更は live cache に新しい byte 上限を設けるものではない。仕様根拠は [AI 着色計画 §15.6](ai-colorize-1020-plan.md)。
 
 優先度とキャンセル規約:
 

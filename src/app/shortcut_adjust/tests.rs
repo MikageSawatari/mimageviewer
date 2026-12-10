@@ -955,6 +955,7 @@ fn paint_pair(app: &mut App, pages: [crate::ui_fullscreen::SpreadPageOccurrence;
             egui::Rect::from_min_size(egui::pos2(slot as f32 * 80.0, 0.0), egui::vec2(80.0, 120.0));
         let transform = DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
+                mirror_x: false,
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: page.idx,
                 viewport_rect: egui::Rect::from_min_size(

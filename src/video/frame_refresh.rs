@@ -19,11 +19,23 @@ pub(super) trait NativeFrameRefreshPresenter {
     fn set_panorama_pose(
         &mut self,
         panorama_pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
+        current_frame: Option<&VideoFrame>,
     ) -> Result<(), String>;
     fn set_video_zoom_state(
         &mut self,
         state: Option<zoom_view::VideoZoomState>,
     ) -> Result<(), String>;
+    fn set_video_display_mirror(
+        &mut self,
+        mirror_x: bool,
+        current_frame: Option<&VideoFrame>,
+    ) -> Result<bool, String>;
+    fn adopt_video_source_rotation(&mut self, rotation: crate::rotation_db::Rotation);
+    fn set_video_source_rotation(
+        &mut self,
+        rotation: crate::rotation_db::Rotation,
+        current_frame: Option<&VideoFrame>,
+    ) -> Result<bool, String>;
     fn set_video_canvas_color(&mut self, color: [u8; 3]) -> Result<bool, String>;
     fn discard_prepared_video_scale_settings(&mut self);
     fn prepare_video_scale_settings(
@@ -79,14 +91,32 @@ impl NativeFrameRefreshPresenter for native_presenter::NativeRenderCore {
     fn set_panorama_pose(
         &mut self,
         panorama_pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
+        current_frame: Option<&VideoFrame>,
     ) -> Result<(), String> {
-        native_presenter::NativeRenderCore::set_panorama_pose(self, panorama_pose)
+        native_presenter::NativeRenderCore::set_panorama_pose(self, panorama_pose, current_frame)
     }
     fn set_video_zoom_state(
         &mut self,
         state: Option<zoom_view::VideoZoomState>,
     ) -> Result<(), String> {
         native_presenter::NativeRenderCore::set_video_zoom_state(self, state)
+    }
+    fn set_video_source_rotation(
+        &mut self,
+        rotation: crate::rotation_db::Rotation,
+        current_frame: Option<&VideoFrame>,
+    ) -> Result<bool, String> {
+        native_presenter::NativeRenderCore::set_video_source_rotation(self, rotation, current_frame)
+    }
+    fn adopt_video_source_rotation(&mut self, rotation: crate::rotation_db::Rotation) {
+        native_presenter::NativeRenderCore::adopt_video_source_rotation(self, rotation);
+    }
+    fn set_video_display_mirror(
+        &mut self,
+        mirror_x: bool,
+        current_frame: Option<&VideoFrame>,
+    ) -> Result<bool, String> {
+        native_presenter::NativeRenderCore::set_video_display_mirror(self, mirror_x, current_frame)
     }
     fn set_video_canvas_color(&mut self, color: [u8; 3]) -> Result<bool, String> {
         native_presenter::NativeRenderCore::set_video_canvas_color(self, color)
@@ -157,6 +187,7 @@ pub(super) fn handle_native_frame_visual_command(
     cur_video_grade: &mut crate::creative_lut::VideoGradeSnapshot,
     cur_panorama_pose: &mut Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
     cur_video_zoom_state: &mut Option<zoom_view::VideoZoomState>,
+    cur_video_display_mirror: &mut bool,
     cur_video_canvas_color: &mut [u8; 3],
     desired_scale_apply_due: &mut bool,
 ) {
@@ -205,7 +236,7 @@ pub(super) fn handle_native_frame_visual_command(
             let changed = *cur_panorama_pose != panorama_pose;
             let activation_changed = cur_panorama_pose.is_some() != panorama_pose.is_some();
             *cur_panorama_pose = panorama_pose;
-            match presenter.set_panorama_pose(*cur_panorama_pose) {
+            match presenter.set_panorama_pose(*cur_panorama_pose, frame_output.frame()) {
                 Ok(()) => {
                     if activation_changed
                         && source
@@ -275,6 +306,84 @@ pub(super) fn handle_native_frame_visual_command(
                 Err(error) => {
                     crate::logger::log(format!("[native-video] zoom state update failed: {error}"))
                 }
+            }
+        }
+        NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x } => {
+            *cur_video_display_mirror = mirror_x;
+            match presenter.set_video_display_mirror(mirror_x, frame_output.frame()) {
+                Ok(changed) => {
+                    if changed
+                        && source
+                            .video_scale_state
+                            .invalidate_preparation_and_keep_desired()
+                    {
+                        presenter.discard_prepared_video_scale_settings();
+                        *desired_scale_apply_due = true;
+                    }
+                    if frame_output.should_represent_for_visual_change(changed)
+                        && !source.video_scale_state.has_desired()
+                    {
+                        let refresh = frame_output
+                            .visible_frame()
+                            .map(|frame| presenter.present(frame, sync_interval));
+                        match refresh {
+                            Some(Ok(outcome)) => {
+                                frame_output.did_present_current_frame(outcome.copy_fence_value);
+                                frame_output
+                                    .retire_completed(presenter.copy_fence_completed_value());
+                            }
+                            Some(Err(error)) => crate::logger::log(format!(
+                                "[native-video] display mirror refresh present failed: {error}"
+                            )),
+                            None => {}
+                        }
+                    }
+                }
+                Err(error) => crate::logger::log(format!(
+                    "[native-video] display mirror update failed: {error}"
+                )),
+            }
+        }
+        NativeVideoOutputCommand::SetVideoSourceRotation {
+            source_epoch,
+            rotation,
+        } => {
+            if source_epoch != source.source_epoch {
+                return;
+            }
+            source.user_rotation = rotation;
+            match presenter.set_video_source_rotation(rotation, frame_output.frame()) {
+                Ok(changed) => {
+                    if changed
+                        && source
+                            .video_scale_state
+                            .invalidate_preparation_and_keep_desired()
+                    {
+                        presenter.discard_prepared_video_scale_settings();
+                        *desired_scale_apply_due = true;
+                    }
+                    if frame_output.should_represent_for_visual_change(changed)
+                        && !source.video_scale_state.has_desired()
+                    {
+                        let refresh = frame_output
+                            .visible_frame()
+                            .map(|frame| presenter.present(frame, sync_interval));
+                        match refresh {
+                            Some(Ok(outcome)) => {
+                                frame_output.did_present_current_frame(outcome.copy_fence_value);
+                                frame_output
+                                    .retire_completed(presenter.copy_fence_completed_value());
+                            }
+                            Some(Err(error)) => crate::logger::log(format!(
+                                "[native-video] source rotation refresh present failed: {error}"
+                            )),
+                            None => {}
+                        }
+                    }
+                }
+                Err(error) => crate::logger::log(format!(
+                    "[native-video] source rotation update failed: {error}"
+                )),
             }
         }
         NativeVideoOutputCommand::SetVideoCanvasColor { color } => {

@@ -539,6 +539,7 @@ pub(crate) enum PreferencesPage {
     AiTagging,
     DepthAddon,
     MangaAddon,
+    SanaColorizeAddon,
     Cache,
     Folder,
     /// v1.7.0: 製本（本棚の保存先ルート）
@@ -750,6 +751,7 @@ impl PreferencesPage {
         Self::AiTagging,
         Self::DepthAddon,
         Self::MangaAddon,
+        Self::SanaColorizeAddon,
         Self::Cache,
         Self::Folder,
         Self::Book,
@@ -795,6 +797,7 @@ impl PreferencesPage {
             Self::AiTagging => "AI タグ付け",
             Self::DepthAddon => "3D 写真の追加モデル",
             Self::MangaAddon => "白黒漫画モデル",
+            Self::SanaColorizeAddon => "AI 着色モデル",
             Self::Cache => "キャッシュ",
             Self::Folder => "フォルダ・ファイル",
             Self::Book => "製本",
@@ -1080,6 +1083,7 @@ const TREE: &[TreeCategory] = &[
             PreferencesPage::AiTagging,
             PreferencesPage::DepthAddon,
             PreferencesPage::MangaAddon,
+            PreferencesPage::SanaColorizeAddon,
             PreferencesPage::EditingAddon,
             PreferencesPage::OperationScript,
             PreferencesPage::Developer,
@@ -1572,6 +1576,10 @@ pub(crate) struct PreferencesState {
     pub manga_download_requested: bool,
     pub manga_remove_requested: bool,
     pub manga_folder_requested: bool,
+    pub sana_colorize_view: super::sana_colorize_addon::PreferencesView,
+    pub sana_colorize_download_requested: bool,
+    pub sana_colorize_remove_requested: bool,
+    pub sana_colorize_folder_requested: bool,
     pub manga_engine_download_requested: bool,
     pub manga_engine_remove_requested: bool,
     pub manga_engine_folder_requested: bool,
@@ -2128,6 +2136,10 @@ impl PreferencesState {
             manga_download_requested: false,
             manga_remove_requested: false,
             manga_folder_requested: false,
+            sana_colorize_view: Default::default(),
+            sana_colorize_download_requested: false,
+            sana_colorize_remove_requested: false,
+            sana_colorize_folder_requested: false,
             manga_engine_download_requested: false,
             manga_engine_remove_requested: false,
             manga_engine_folder_requested: false,
@@ -3729,6 +3741,7 @@ impl App {
         self.refresh_tagger_preferences(ctx);
         self.refresh_depth_preferences();
         self.refresh_manga_preferences();
+        self.refresh_sana_colorize_preferences();
         // A fresh draft gets a fresh ScrollArea id, with one explicit restore.
         // This also works when close and reopen happen without a hidden frame.
         let mut restore_scroll_y = (self
@@ -4383,6 +4396,7 @@ impl App {
         }
         self.process_depth_preferences_requests(ctx);
         self.process_manga_preferences_requests(ctx);
+        self.process_sana_colorize_preferences_requests(ctx);
 
         // 「インストール先を開く」が押されていたら Explorer で開く。
         if let Some(ps) = self.pref_state.as_mut() {
@@ -5010,6 +5024,7 @@ fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: boo
         PreferencesPage::AiTagging => page_ai_tagging(ui, state),
         PreferencesPage::DepthAddon => page_depth_addon(ui, state),
         PreferencesPage::MangaAddon => page_manga_addon(ui, state),
+        PreferencesPage::SanaColorizeAddon => page_sana_colorize_addon(ui, state),
         PreferencesPage::Cache => page_cache(ui, state),
         PreferencesPage::Folder => page_folder(ui, state),
         PreferencesPage::Book => page_book(ui, state),
@@ -8095,9 +8110,10 @@ mod tests {
                         (ContextMenuItemId::CutFiles, "切り取りはこの場面で先頭"),
                         (ContextMenuItemId::CopyFiles, "コピーは項目非表示中"),
                     ],
-                    (true, ContextMenuPreviewScenario::FullscreenVideo) => {
-                        &[(ContextMenuItemId::RotateLeft, "左に回転はこの場面で対象外")]
-                    }
+                    (true, ContextMenuPreviewScenario::FullscreenVideo) => &[(
+                        ContextMenuItemId::CopyEditBundle,
+                        "編集内容をコピーはこの場面で対象外",
+                    )],
                     _ => &[],
                 };
                 for &(item, status_label) in inline_statuses {

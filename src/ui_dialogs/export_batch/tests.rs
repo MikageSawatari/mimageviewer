@@ -20,6 +20,7 @@ fn item() -> BatchExportItem {
             path: "C:/写真/画像.png".into(),
         },
         crate::books::BakedEditSnapshot {
+            ai_colorize: None,
             params: Default::default(),
             rotation: crate::rotation_db::Rotation::None,
             conceal: None,

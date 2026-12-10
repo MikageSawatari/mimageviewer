@@ -199,6 +199,8 @@ pub enum MangaUnavailable {
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AiResultInfo {
+    /// 対象だった AI 着色が Applied にならなかったページだけに付ける。
+    pub ai_colorize_skipped: bool,
     pub upscale_size_limited: bool,
     pub upscale_model: Option<ModelKind>,
     pub manga_unavailable: Option<MangaUnavailable>,
@@ -217,11 +219,15 @@ impl AiResultInfo {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AiNoteCounts {
+    pub ai_colorize_skipped: usize,
     pub base_upscale: usize,
     pub no_upscale: usize,
 }
 impl AiNoteCounts {
     pub fn add(&mut self, info: AiResultInfo) {
+        if info.ai_colorize_skipped {
+            self.ai_colorize_skipped += 1;
+        }
         if info.manga_unavailable.is_some() {
             if info.upscale_model.is_some() {
                 self.base_upscale += 1;
@@ -231,14 +237,43 @@ impl AiNoteCounts {
         }
     }
     pub fn suffix(self) -> String {
-        if self == Self::default() {
-            String::new()
-        } else {
-            format!(
+        let mut suffix = String::new();
+        if self.base_upscale > 0 || self.no_upscale > 0 {
+            suffix.push_str(&format!(
                 " (MangaJaNai が使えないため、通常のモデルで拡大 {} 件 / 拡大なし {} 件)",
                 self.base_upscale, self.no_upscale
-            )
+            ));
         }
+        if self.ai_colorize_skipped > 0 {
+            suffix.push_str(&format!(" (AI 着色なし {} 件)", self.ai_colorize_skipped));
+        }
+        suffix
+    }
+}
+
+#[cfg(test)]
+mod ai_colorize_note_tests {
+    use super::*;
+
+    #[test]
+    fn ai_colorize_note_counts_are_independent_of_mangajanai_notes() {
+        let mut counts = AiNoteCounts::default();
+        assert!(counts.suffix().is_empty());
+        counts.add(AiResultInfo {
+            ai_colorize_skipped: true,
+            ..Default::default()
+        });
+        assert_eq!(counts.suffix(), " (AI 着色なし 1 件)");
+        counts.add(AiResultInfo {
+            ai_colorize_skipped: true,
+            manga_unavailable: Some(MangaUnavailable::NotInstalled),
+            ..Default::default()
+        });
+        assert_eq!(counts.base_upscale, 0);
+        assert_eq!(counts.no_upscale, 1);
+        assert_eq!(counts.ai_colorize_skipped, 2);
+        assert!(counts.suffix().ends_with(" (AI 着色なし 2 件)"));
+        assert!(counts.suffix().contains("拡大なし 1 件"));
     }
 }
 

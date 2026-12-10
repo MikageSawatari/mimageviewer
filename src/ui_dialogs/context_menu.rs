@@ -1754,6 +1754,7 @@ impl crate::app::App {
             kind: ContextMenuItemKind::from_grid_item(&target.item),
             surface: target.surface,
             plane_view_copy: self.fs_exclusive_view.is_plane_view(),
+            display_mirror: self.display_mirror.is_enabled(),
             is_folder_context: target.is_folder_context,
             has_checked: target.has_checked,
             has_epub_target: if target.has_checked {
@@ -1843,6 +1844,13 @@ impl crate::app::App {
                         crate::keymap::KeyAction::GridRotateCw,
                         Some(crate::keymap::KeyAction::GridDeselect),
                     ),
+                    ContextMenuSurface::Fullscreen if matches!(&target.item, GridItem::Video(_)) => (
+                        None,
+                        Some(crate::keymap::KeyAction::FsCopyFiles),
+                        crate::keymap::KeyAction::VideoRotateCcw,
+                        crate::keymap::KeyAction::VideoRotateCw,
+                        None,
+                    ),
                     ContextMenuSurface::Fullscreen => (
                         None,
                         Some(crate::keymap::KeyAction::FsCopyFiles),
@@ -1865,6 +1873,7 @@ impl crate::app::App {
                         .flatten(),
                     rotate_left: self.keymap.first_chord_label(rotate_ccw),
                     rotate_right: self.keymap.first_chord_label(rotate_cw),
+                    display_mirror: self.keymap.first_chord_label(crate::keymap::KeyAction::FsDisplayMirrorToggle),
                     deselect: deselect.and_then(|action| self.keymap.first_chord_label(action)),
                 }
             },
@@ -2447,6 +2456,20 @@ impl crate::app::App {
                     }
                 } else if let Some(idx) = target.item_index {
                     self.rotate_image_cw(idx);
+                }
+                None
+            }
+            MenuCommand::ToggleDisplayMirror => {
+                if target.surface == ContextMenuSurface::Fullscreen
+                    && matches!(
+                        target.item,
+                        GridItem::Image(_)
+                            | GridItem::ZipImage { .. }
+                            | GridItem::PdfPage { .. }
+                            | GridItem::Video(_)
+                    )
+                {
+                    self.toggle_display_mirror(ctx);
                 }
                 None
             }
@@ -6646,7 +6669,83 @@ mod delete_confirm_tests {
     }
 
     #[test]
-    fn fullscreen_video_menu_uses_frame_thumbnail_action_without_image_only_actions() {
+    fn display_mirror_1039_context_menu_reads_app_check_and_effective_shortcut() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsCommon]\nFsDisplayMirrorToggle = F16\n");
+        app.toggle_display_mirror(&ctx);
+        for item in [
+            GridItem::Image(PathBuf::from("image.png")),
+            GridItem::Video(PathBuf::from("movie.mp4")),
+        ] {
+            let target = target(&app, item, ContextMenuSurface::Fullscreen);
+            let nodes = app.context_menu_nodes(&ctx, &target, false);
+            assert!(nodes.iter().any(|node| matches!(
+                node,
+                MenuNode::Item { command: MenuCommand::ToggleDisplayMirror, label, enabled: true, .. }
+                    if label == "✓ 左右反転して表示 (F16)"
+            )));
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_context_menu_dispatch_toggles_both_viewer_kinds() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        for item in [
+            GridItem::Image(PathBuf::from("image.png")),
+            GridItem::Video(PathBuf::from("movie.mp4")),
+        ] {
+            let target = target(&app, item, ContextMenuSurface::Fullscreen);
+            assert!(!app.display_mirror.is_enabled());
+            for expected in [true, false] {
+                assert!(
+                    app.dispatch_native_grid_context_command(
+                        &ctx,
+                        MenuCommand::ToggleDisplayMirror,
+                        &target
+                    )
+                    .is_none()
+                );
+                assert_eq!(app.display_mirror.is_enabled(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_context_menu_dispatch_rejects_grid_and_audio() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        for (item, surface) in [
+            (
+                GridItem::Image(PathBuf::from("image.png")),
+                ContextMenuSurface::Grid,
+            ),
+            (
+                GridItem::Video(PathBuf::from("movie.mp4")),
+                ContextMenuSurface::Grid,
+            ),
+            (
+                GridItem::Audio(PathBuf::from("music.mp3")),
+                ContextMenuSurface::Fullscreen,
+            ),
+        ] {
+            let target = target(&app, item, surface);
+            assert!(
+                app.dispatch_native_grid_context_command(
+                    &ctx,
+                    MenuCommand::ToggleDisplayMirror,
+                    &target
+                )
+                .is_none()
+            );
+            assert!(!app.display_mirror.is_enabled());
+        }
+    }
+
+    #[test]
+    fn video_rotation_1039_fullscreen_menu_keeps_frame_thumbnail_and_adds_rotation() {
         let mut app = crate::app::setup_app_for_test();
         let commands = menu_commands(
             &mut app,
@@ -6658,18 +6757,99 @@ mod delete_confirm_tests {
             MenuCommand::Rename,
             MenuCommand::CopyPath,
             MenuCommand::CopyFileName,
+            MenuCommand::RotateLeft,
+            MenuCommand::RotateRight,
             MenuCommand::SetCurrentVideoFrameThumbnail,
         ] {
             assert!(commands.contains(&required), "missing {required:?}");
         }
-        for invalid in [
-            MenuCommand::RotateLeft,
-            MenuCommand::RotateRight,
-            MenuCommand::ToggleRepresentativeThumb,
-        ] {
-            assert!(!commands.contains(&invalid), "unexpected {invalid:?}");
-        }
+        assert!(!commands.contains(&MenuCommand::ToggleRepresentativeThumb));
         assert!(commands.contains(&MenuCommand::OpenFolderInExplorer));
+    }
+
+    #[test]
+    fn video_rotation_1039_menu_labels_follow_video_bindings_without_changing_image_or_grid() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let labels = |app: &mut crate::app::App, item, surface| {
+            let target = target(app, item, surface);
+            let nodes = app.context_menu_nodes(&ctx, &target, false);
+            [MenuCommand::RotateLeft, MenuCommand::RotateRight].map(|expected| {
+                nodes
+                    .iter()
+                    .find_map(|node| match node {
+                        MenuNode::Item { command, label, .. } if *command == expected => {
+                            Some(label.clone())
+                        }
+                        _ => None,
+                    })
+                    .expect("rotation row")
+            })
+        };
+        assert_eq!(
+            labels(
+                &mut app,
+                GridItem::Video(PathBuf::from("movie.mp4")),
+                ContextMenuSurface::Fullscreen
+            ),
+            ["左に回転 (Shift+R)", "右に回転 (R)"].map(str::to_owned)
+        );
+        assert_eq!(
+            labels(
+                &mut app,
+                GridItem::Video(PathBuf::from("movie.mp4")),
+                ContextMenuSurface::Grid
+            ),
+            ["左に回転 (L)", "右に回転 (R)"].map(str::to_owned)
+        );
+        assert_eq!(
+            labels(
+                &mut app,
+                GridItem::Image(PathBuf::from("image.png")),
+                ContextMenuSurface::Fullscreen
+            ),
+            ["左に回転 (L)", "右に回転 (R)"].map(str::to_owned)
+        );
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoRotateCcw = F16\nVideoRotateCw = F17\n\
+             [FsImage]\nFsRotateCcw = F18\nFsRotateCw = F19\n\
+             [Grid]\nGridRotateCcw = F20\nGridRotateCw = F21\n",
+        );
+        assert_eq!(
+            labels(
+                &mut app,
+                GridItem::Video(PathBuf::from("movie.mp4")),
+                ContextMenuSurface::Fullscreen
+            ),
+            ["左に回転 (F16)", "右に回転 (F17)"].map(str::to_owned)
+        );
+        assert_eq!(
+            labels(
+                &mut app,
+                GridItem::Video(PathBuf::from("movie.mp4")),
+                ContextMenuSurface::Grid
+            ),
+            ["左に回転 (F20)", "右に回転 (F21)"].map(str::to_owned)
+        );
+        assert_eq!(
+            labels(
+                &mut app,
+                GridItem::Image(PathBuf::from("image.png")),
+                ContextMenuSurface::Fullscreen
+            ),
+            ["左に回転 (F18)", "右に回転 (F19)"].map(str::to_owned)
+        );
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoRotateCcw = none\nVideoRotateCw = none\n",
+        );
+        assert_eq!(
+            labels(
+                &mut app,
+                GridItem::Video(PathBuf::from("movie.mp4")),
+                ContextMenuSurface::Fullscreen
+            ),
+            ["左に回転", "右に回転"].map(str::to_owned)
+        );
     }
 
     #[test]

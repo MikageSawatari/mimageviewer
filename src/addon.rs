@@ -499,6 +499,7 @@ pub enum AddonKind {
     Asr,
     MangaJaNai,
     MangaJaNaiTrt,
+    SanaColorize,
     Tagger,
 }
 
@@ -510,6 +511,7 @@ impl AddonKind {
             Self::Asr => "ASR",
             Self::MangaJaNai => "MangaJaNai",
             Self::MangaJaNaiTrt => "MangaJaNai TensorRT",
+            Self::SanaColorize => "Sana Colorize",
             Self::Tagger => "Tagger",
         }
     }
@@ -520,6 +522,7 @@ impl AddonKind {
             Self::Asr => "ASR installation cancelled",
             Self::MangaJaNai => "MangaJaNai installation cancelled",
             Self::MangaJaNaiTrt => "MangaJaNai TensorRT installation cancelled",
+            Self::SanaColorize => "Sana Colorize installation cancelled",
             Self::Tagger => "Tagger installation cancelled",
         }
     }
@@ -530,6 +533,7 @@ impl AddonKind {
             Self::Asr => "asr-model-scan",
             Self::MangaJaNai => "mangajanai-model-scan",
             Self::MangaJaNaiTrt => "mangajanai-trt-scan",
+            Self::SanaColorize => "sana-colorize-model-scan",
             Self::Tagger => "tagger-model-scan",
         }
     }
@@ -540,6 +544,7 @@ impl AddonKind {
             Self::Asr => "asr-model-install",
             Self::MangaJaNai => "mangajanai-model-install",
             Self::MangaJaNaiTrt => "mangajanai-trt-install",
+            Self::SanaColorize => "sana-colorize-model-install",
             Self::Tagger => "tagger-model-install",
         }
     }
@@ -550,6 +555,7 @@ impl AddonKind {
             Self::Asr => "asr-model-remove",
             Self::MangaJaNai => "mangajanai-model-remove",
             Self::MangaJaNaiTrt => "mangajanai-trt-remove",
+            Self::SanaColorize => "sana-colorize-model-remove",
             Self::Tagger => "tagger-model-remove",
         }
     }
@@ -560,6 +566,7 @@ impl AddonKind {
             Self::Asr => "asr-model-index.json",
             Self::MangaJaNai => "mangajanai-model-index.json",
             Self::MangaJaNaiTrt => "mangajanai-trt-index.json",
+            Self::SanaColorize => "sana-colorize-model-index.json",
             Self::Tagger => "tagger-model-index.json",
         }
     }
@@ -578,6 +585,9 @@ impl AddonKind {
             Self::MangaJaNaiTrt => {
                 "https://github.com/MikageSawatari/mimageviewer/releases/download/mangajanai-trt-v1"
             }
+            Self::SanaColorize => {
+                "https://github.com/MikageSawatari/mimageviewer/releases/download/sana-colorize-model-v1"
+            }
             Self::Tagger => {
                 "https://github.com/MikageSawatari/mimageviewer/releases/download/tagger-model-v1"
             }
@@ -590,6 +600,7 @@ impl AddonKind {
             Self::Asr => "MIV_ASR_MODEL_BASE_URL",
             Self::MangaJaNai => "MIV_MANGAJANAI_MODEL_BASE_URL",
             Self::MangaJaNaiTrt => "MIV_MANGAJANAI_TRT_MODEL_BASE_URL",
+            Self::SanaColorize => "MIV_SANA_COLORIZE_MODEL_BASE_URL",
             Self::Tagger => "MIV_TAGGER_MODEL_BASE_URL",
         };
         #[cfg(debug_assertions)]
@@ -658,6 +669,7 @@ impl ModelIndex {
             AddonKind::Asr => crate::asr_addon::validate_index(self),
             AddonKind::MangaJaNai => crate::mangajanai_addon::validate_index(self),
             AddonKind::MangaJaNaiTrt => crate::mangajanai_trt_addon::validate_index(self),
+            AddonKind::SanaColorize => crate::sana_colorize_addon::validate_index(self),
             AddonKind::Tagger => crate::tagger_addon::validate_index(self),
         }
     }
@@ -916,6 +928,9 @@ impl ModelAddon {
         if matches!(self.kind, AddonKind::MangaJaNai | AddonKind::MangaJaNaiTrt) {
             return Err("Use the GUI MangaJaNai addon owner".into());
         }
+        if self.kind == AddonKind::SanaColorize {
+            return Err("Use the GUI Sana Colorize addon owner".into());
+        }
         let kind = self.kind;
         let running = self.spawn(kind.install_thread_name(), move |root, cancel, tx| {
             let result = install_for_kind(kind, &root, &kind.base_url(), &cancel, tx);
@@ -946,6 +961,9 @@ impl ModelAddon {
         self.ensure_idle()?;
         if matches!(self.kind, AddonKind::MangaJaNai | AddonKind::MangaJaNaiTrt) {
             return Err("Use the GUI MangaJaNai addon owner".into());
+        }
+        if self.kind == AddonKind::SanaColorize {
+            return Err("Use the GUI Sana Colorize addon owner".into());
         }
         let kind = self.kind;
         let running = self.spawn(kind.remove_thread_name(), move |root, _, _| {

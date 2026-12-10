@@ -86,6 +86,7 @@ fn brush_transform() -> DisplayedImageTransform {
     };
     DisplayedImageTransform::from_resolved_rect(
         DisplayedImageTransformInput {
+            mirror_x: false,
             page_idx: 0,
             viewport_rect: viewport(),
             source_size: egui::vec2(200.0, 200.0),

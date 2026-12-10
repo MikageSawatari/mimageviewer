@@ -1114,7 +1114,7 @@
       <div class="feature-card">
         <div class="icon">🎨</div>
         <h3>画像補正・編集（非破壊）</h3>
-        <p>明るさ・色温度・レベル補正などをリアルタイムに調整。マスク付き補正レイヤー、AI 消しゴム、吹き出しや矢印などの注釈、モザイクなどの隠蔽加工を、元ファイルを変更せずに重ねられます。編集一式は別ページへコピーできます。</p>
+        <p>明るさや色温度、補正レイヤー、AI 消しゴム、注釈、隠蔽加工を元ファイルを変えずに重ねます。モノクロ画像には階調カラー化と AI 着色を選べ、AI が推定した色を混ぜられます。編集一式は別ページへコピーできます。<a href="manual/adjustment.html#colorize">カラー化の使い方</a></p>
       </div>
       <div class="feature-card">
         <div class="icon">📦</div>
@@ -1187,7 +1187,9 @@
       <li><strong>部分拡大ズーム</strong> — Z キーで一部を画面いっぱいに拡大し、マウスでパン（倍率はページ送りでも保持）。静止画の閲覧・編集では Ctrl+Space を押しながらペンやマウスを左右にドラッグして、押した位置を中心に拡大・縮小できます。静止画の通常のホイールズームは、<a href="manual/settings.html#wheel-zoom-step">1 段ごとの倍率</a>を設定できます</li>
       <li><strong>ルーペ機能</strong> — Shift 押下中 / M キーでカーソル周辺を拡大表示</li>
       <li><strong>全画面中の固定表示</strong> — 上部バー・下部バーとストリップ・右情報パネル・ナビゲータを、F11 全画面の間だけ自動表示に切り替えられます。固定設定は保持します</li>
-      <li><strong>その他の機能パネル</strong> — 上部バー右端の「×」の左にある「…」から、ナビゲータ・分析・ピクセルグリッド・ルーペ固定をタッチ / マウス共通で操作</li>
+      <li><strong>左右反転表示</strong> — 画像と動画を元ファイルを変えずに左右反転。「…」と右クリックから切り替えられます。<a href="manual/fullscreen.html#display-mirror">使い方</a></li>
+      <li><strong>動画の回転</strong> — R / Shift+Rで映像を90度ずつ回転。向きは動画ごとに覚え、一覧で回した動画も同じ向きで再生します。<a href="manual/video.html#rotation">使い方</a></li>
+      <li><strong>その他の機能パネル</strong> — 上部バー右端の「×」の左にある「…」から、ナビゲータ・分析・ピクセルグリッド・ルーペ固定・左右反転をタッチ / マウス共通で操作</li>
       <li><strong>アニメーション再生</strong> — GIF・APNG・Animated WebP をフルスクリーンでそのまま再生</li>
       <li><strong>スライドショー</strong> — 再生ボタンですぐに開始・停止。上部の「…」から間隔や末尾のループ / 次フォルダ / 停止を変更</li>
       <li><strong>360 度パノラマビュー</strong> — equirectangular パノラマを視点を動かして閲覧。消しゴム・隠蔽加工・補正レイヤーは高画質化には反映されません</li>
@@ -1199,7 +1201,7 @@
       <li><strong>透過画像の背景色切替</strong> — Shift+B キーで黒 → 白 → 市松を循環</li>
       <li><strong>AI JPEG ノイズ除去</strong> — ブロック / モスキートノイズを AI で除去</li>
       <li><strong>非破壊回転</strong> — 元ファイルを変えずに表示回転を保存</li>
-      <li><strong>モノクロ画像の階調カラー化</strong> — 限定色印刷風の着色を、色と強さを指定したカスタムパレットで。スクリーントーンの網点を濃淡へ変換</li>
+      <li><strong>階調カラー化・AI 着色</strong> — 階調への色の割り当て、または PC 内の AI が推定した色を混ぜる方式を選択。<a href="manual/adjustment.html#colorize">設定と利用条件</a></li>
       <li><strong>Creative LUT</strong> — 組み込みプリセットと 3D LUT ファイルを、静止画・動画へ適用量つきで適用</li>
       <li><strong>ポストフィルタ (38 プリセット)</strong> — CRT エミュ・フィルムグレイン・カラーグレーディング等を T キーで切替</li>
       <li><strong>画像分析モード</strong> — カラーピッカー・ΔE 比較・ヒストグラム等、色彩分析に特化したツール</li>
@@ -1284,11 +1286,11 @@
     <div class="trust-grid">
       <div class="trust-item">
         <h3>🔒 本体の画像 AI 処理は PC の中で</h3>
-        <p>AI 補正・消しゴムの補完・画像タイプの自動判別・<a href="manual/grid.html#ai-captions">AI 説明文</a>と<a href="manual/tags.html#ai-tags">AI タグ</a>の作成・<a href="manual/fullscreen.html#depth-photo">3D 写真の奥行きの計算</a>は、<strong>お使いの PC 内で実行</strong>します。そのために画像や表紙を外部へアップロードしません。説明文や画像内の文字を検索するための索引も PC 内に保存します。AI アプリとの連携は下の注記をご覧ください。</p>
+        <p>AI 補正・<a href="manual/adjustment.html#ai-colorize">AI 着色</a>・消しゴム・画像タイプ判別・<a href="manual/grid.html#ai-captions">AI 説明文</a>・<a href="manual/tags.html#ai-tags">AI タグ</a>・<a href="manual/fullscreen.html#depth-photo">3D 写真の奥行き計算</a>は PC 内で行い、そのために画像や表紙をアップロードしません。検索用の索引や着色結果も PC 内に保存します。AI アプリとの連携は下の注記をご覧ください。</p>
       </div>
       <div class="trust-item">
         <h3>🌐 通信が発生する場面</h3>
-        <p>更新確認（設定でオフにできます）と、ご自分で選んだ機能が通信します。白黒漫画モデルなどの追加取得も利用者の操作で行います。画像・動画・音声は開発者へ送信しません。地図ボタンは押したときだけ撮影位置を Google に渡します。<a href="privacy.html">通信の一覧</a></p>
+        <p>更新確認（設定でオフにできます）と、ご自分で選んだ機能が通信します。白黒漫画・AI 着色などの追加モデルは利用者が選んで取得します。画像・動画・音声は開発者へ送信しません。地図ボタンは押したときだけ撮影位置を Google に渡します。<a href="privacy.html">通信の一覧</a></p>
       </div>
       <div class="trust-item">
         <h3>✅ コード署名済み</h3>
@@ -1504,6 +1506,14 @@
       <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.ja">CC BY-NC-SA 4.0</a> です。
       元のファイルを変更せずに再配布しています。利用の条件はライセンス本文をご確認ください。
       本文と NOTICE はモデルと一緒に取得します。<a href="manual/settings.html#manga-addon">管理方法</a></p>
+    <h3 style="margin-top:1.6rem;">追加モデル（AI 着色）</h3>
+    <p>Sana Manga Coloring v1（作者: masterofaudio2077）は任意で追加でき、
+      <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License 2.0</a> に従って再配布しています。
+      元のモデルは<a href="https://huggingface.co/masterofaudio2077/sana-manga-coloring">作者のリポジトリ</a>、
+      変換済みモデルは<a href="https://huggingface.co/masterofaudio2077/sana-manga-coloring-onnx-int8">配布元のリポジトリ</a>で公開されています。
+      DirectML で動作するよう画像の形を扱う指定を変更しており、重みは変更していません。
+      LICENSE と変更内容を記した NOTICE はモデルと一緒に取得します。
+      <a href="manual/settings.html#sana-colorize-addon">管理方法</a></p>
     <h3 style="margin-top:1.6rem;">追加モデル（3D 写真）</h3>
     <p style="font-size:0.9rem;">
       3D 写真には Depth Anything 3（DA3 Mono-Large、Apache-2.0）の派生モデルを使用します。

@@ -215,6 +215,8 @@ fn install(
     app.final_effect_pending.insert(
         key,
         FinalEffectPending {
+            ai_colorize_finish: None,
+            ai_colorize_priority: None,
             diagnostic: None,
             pdf_metadata: input.pdf,
             canonical_dims: input.canonical,

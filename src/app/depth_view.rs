@@ -823,6 +823,19 @@ pub(crate) fn depth_wait_status(
 }
 
 impl App {
+    /// Depth consumes the finished pixels once; the display-only monochrome
+    /// entry must not start a depth job that would be replaced after coloring.
+    pub(super) fn resident_depth_prepare_material(
+        &self,
+        ctx: &egui::Context,
+        idx: usize,
+    ) -> Option<crate::gpu_lanczos::FullscreenPaintResource> {
+        if self.ai_colorize_pixels_pending(idx) {
+            return None;
+        }
+        self.resident_final_prepare_material(ctx, idx)
+    }
+
     pub(crate) fn depth_slideshow_prefetch_active(&self) -> bool {
         self.fs_exclusive_view.is_depth()
             && self.slideshow_playing
@@ -845,6 +858,7 @@ impl App {
             return false;
         };
         self.fullscreen_idx == Some(fact.fs_idx)
+            && !self.ai_colorize_pixels_pending(fact.fs_idx)
             && state.context == self.edit_request_owner_context()
             && fact.edit_key == self.current_edit_result_key(fact.fs_idx)
             && state.current_material == Some(fact.key)
@@ -1565,7 +1579,7 @@ impl App {
             state.next = None;
         }
         let Some(target) = desired else { return };
-        let Some(material) = self.resident_final_prepare_material(ctx, target.idx) else {
+        let Some(material) = self.resident_depth_prepare_material(ctx, target.idx) else {
             return;
         };
         let key = crate::depth_estimation::DepthSourceKey {

@@ -25,6 +25,7 @@ mimageviewer パフォーマンスイベントログ (perf_events.jsonl) の解�
     thumbs              サムネイル decode と可視セル補正生成の時間分布
     remote-page         mIV Remote のページ生成を段・同時本数・lock 待ち別に集計
     colorize            カラー化 / final effect の段階別時間を解像度・方式別に集計
+    ai-colorize         AI 着色のページ別経路・推論・明示的な worker idle 区間を参考集計
     nav                 Ctrl+↑↓ ナビの区間別 wall time (DFS / apply / load_folder /
                         start_loading_items / close_fullscreen) を集計
     pre-grid            App::update のグリッド直前区間を要素別に集計
@@ -2221,8 +2222,421 @@ def cmd_colorize(events: list[dict]) -> None:
 
 
 # -----------------------------------------------------------------------
+# AI colorize (explicit page/request/idle identities)
+# -----------------------------------------------------------------------
+
+
+def analyze_ai_colorize(events: list[dict]) -> dict:
+    """Describe observed AI work, joining only explicit session-local identities.
+
+    Completion routes come from final adoption receipts, never from cache misses,
+    inference timings, or nearby page events. Idle is an instrumented worker wait,
+    not the gap between two inference completions (which can contain setup/I/O).
+    """
+    warnings = list(getattr(events, "evidence_errors", []))
+    annotated = []
+    display_events = []
+    colorize_outputs = []
+    texture_transforms = []
+    session = None
+    session_count = 0
+    for order, event in enumerate(events):
+        if (event.get("cat"), event.get("kind")) == ("session", "start"):
+            session = session_count
+            session_count += 1
+        elif event.get("cat") == "ai_colorize":
+            annotated.append((session, order, event))
+        elif event.get("cat") == "fs" and event.get("kind") in ("paint", "continuous_draw"):
+            display_events.append((session, order, event))
+        elif (event.get("cat"), event.get("kind")) == ("fs", "final_effect_worker"):
+            colorize_outputs.append((session, order, event))
+        elif event.get("kind") == "lanczos_regenerate" and event.get("cat") == "gpu":
+            texture_transforms.append((session, order, event))
+    if annotated and any(segment is None for segment, _, _ in annotated):
+        warnings.append("AI events without session.start: identities belong to a partial capture")
+
+    def number(value):
+        return float(value) if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+
+    def identity(value):
+        return value if type(value) is int and value > 0 else None
+
+    def timed(event):
+        value = number(event.get("t"))
+        return value if value is not None else math.inf
+
+    def observation(segment, event):
+        return {"session": segment, **{key: value for key, value in event.items()
+                                       if key not in ("cat", "_line")}}
+
+    def stats(values):
+        return {"n": len(values), "p50_ms": percentile(values, .5),
+                "p90_ms": percentile(values, .9), "p95_ms": percentile(values, .95),
+                "max_ms": max(values) if values else None}
+
+    page_kinds = {"page_request", "display_begin", "display_end", "page_complete", "submit"}
+    page_auxiliary_kinds = {"cache", "display_wait", "ready_to_finish"}
+    page_groups = defaultdict(list)
+    unattributed = Counter()
+    for segment, order, event in annotated:
+        if event.get("kind") not in page_kinds | page_auxiliary_kinds:
+            continue
+        trace = identity(event.get("trace_id"))
+        context = event.get("context")
+        if trace is None or not isinstance(context, str) or not context:
+            if event.get("kind") in page_kinds:
+                unattributed[str(event.get("kind"))] += 1
+            continue
+        page_groups[(segment, context, trace)].append((order, event))
+
+    pages = []
+    subscribers = defaultdict(list)
+    waits = []
+    waits_by_route = defaultdict(list)
+    waits_by_outcome = defaultdict(list)
+    for (segment, context, trace), group in page_groups.items():
+        group.sort(key=lambda item: (timed(item[1]), item[0]))
+        rows = [event for _, event in group]
+        requests = [event for event in rows if event.get("kind") == "page_request"]
+        completions = [event for event in rows if event.get("kind") == "page_complete"]
+        indices = {event["idx"] for event in rows if type(event.get("idx")) is int and event["idx"] >= 0}
+        valid = len(requests) == 1 and len(completions) == 1 and len(indices) == 1
+        if len(requests) != 1:
+            warnings.append(f"Page {segment}/{context}/{trace}: expected one page_request")
+        if len(completions) > 1 or len(indices) != 1:
+            warnings.append(f"Page {segment}/{context}/{trace}: ambiguous completion/page identity")
+        if any(number(event.get("t")) is None for event in rows):
+            warnings.append(f"Page {segment}/{context}/{trace}: missing or invalid event timestamp")
+        completion = completions[0] if len(completions) == 1 else {}
+        route = completion.get("route", "unknown")
+        outcome = completion.get("outcome", "unknown")
+        request_ids = sorted({request_id for event in rows
+                              if (request_id := identity(event.get("request_id"))) is not None})
+        intervals = []
+        opened = None
+        completion_display_start = None
+        for event in rows:
+            if event.get("kind") == "display_begin":
+                if opened is not None:
+                    warnings.append(f"Page {segment}/{context}/{trace}: overlapping display intervals")
+                    intervals.append({"start_t": number(opened.get("t")), "end_t": None,
+                                      "ms": None, "complete": False})
+                opened = event
+            elif event.get("kind") == "display_end":
+                intervals.append({"start_t": number(opened.get("t")) if opened else None,
+                                  "end_t": number(event.get("t")),
+                                  "ms": number(event.get("ms")), "complete": opened is not None})
+                if opened is None:
+                    warnings.append(f"Page {segment}/{context}/{trace}: display_end without begin")
+                opened = None
+            elif event is completion:
+                completion_display_start = number(opened.get("t")) if opened else None
+        if opened is not None:
+            # Adoption ends the measured wait, not necessarily the display subscription.
+            intervals.append({"start_t": number(opened.get("t")), "end_t": None,
+                              "ms": None, "complete": False})
+        display_ms = number(completion.get("display_ms"))
+        page = {"session": segment, "context": context, "trace_id": trace,
+                "idx": next(iter(indices)) if len(indices) == 1 else None,
+                "key": completion.get("key") or next((event.get("key") for event in rows if event.get("key")), None),
+                "request_ids": request_ids,
+                "requested_t": number(requests[0].get("t")) if len(requests) == 1 else None,
+                "completed_t": number(completion.get("t")),
+                "texture_id": completion.get("texture_id"),
+                "items_generation": completion.get("items_generation"),
+                "display_requested_t": completion_display_start if display_ms is not None else None,
+                "first_display_requested_t": next((number(event.get("t")) for event in rows
+                                                   if event.get("kind") == "display_begin"), None),
+                "first_display_t": None, "display_observation_status": "unknown", "display_observations": [],
+                "route": route, "outcome": outcome, "complete": valid,
+                "applied": valid and outcome == "applied" and route in ("infer", "disk", "memory"),
+                "request_ms": number(completion.get("request_ms")), "display_ms": display_ms,
+                "reason": completion.get("reason"), "display_intervals": intervals,
+                "timeline": [observation(segment, event) for event in rows]}
+        pages.append(page)
+        for request_id in request_ids:
+            subscribers[(segment, request_id)].append({"context": context, "trace_id": trace, "idx": page["idx"]})
+        if valid and display_ms is not None:
+            waits.append(display_ms)
+            waits_by_route[str(route)].append(display_ms)
+            waits_by_outcome[str(outcome)].append(display_ms)
+    pages.sort(key=lambda page: (page["session"] if page["session"] is not None else -1,
+                                 page["requested_t"] if page["requested_t"] is not None else math.inf,
+                                 page["context"], page["trace_id"]))
+
+    # These existing draw receipts have an exact bridge to the adopted source
+    # texture. A repeated idx, nearby time, or a Sana digest is never a bridge.
+    materials = defaultdict(list)
+    for page in pages:
+        if page["applied"] and isinstance(page["texture_id"], str) and page["texture_id"]:
+            materials[(page["session"], page["context"], page["idx"], page["texture_id"])].append(page)
+    displayed = {}
+    display_unknown = Counter()
+    for segment, _, event in display_events:
+        context, idx = event.get("context"), event.get("idx")
+        texture = event.get("source_texture_id", event.get("texture_id"))
+        generation = event.get("items_generation")
+        held = event.get("from_holdover") is True or event.get("source") == "holdover"
+        valid_identity = (isinstance(context, str) and bool(context) and type(idx) is int and idx >= 0
+                          and isinstance(texture, str) and bool(texture))
+        matches = materials.get((segment, context, idx, texture), []) if valid_identity else []
+        target = None
+        status = "unknown_identity"
+        timestamp = number(event.get("t"))
+        if segment is None:
+            status = "missing_session"
+        elif valid_identity:
+            if len(matches) > 1:
+                status = "ambiguous_material"
+            elif len(matches) == 1:
+                candidate = matches[0]
+                page_generation = candidate["items_generation"]
+                if (type(generation) is not int or type(page_generation) is not int
+                        or generation < 0 or page_generation < 0):
+                    status = "missing_generation"
+                elif generation != page_generation:
+                    status = "generation_mismatch"
+                elif timestamp is None or candidate["completed_t"] is None:
+                    status = "missing_timestamp"
+                elif timestamp < candidate["completed_t"]:
+                    status = "before_completion"
+                else:
+                    status = "held" if held else "observed"
+                    target = candidate
+            else:
+                status = "no_matching_completion"
+        # Keep the first/last receipt and count, not thousands of continuous
+        # frames. Held material is visible evidence, not a current-demand entry.
+        trace = target["trace_id"] if target else None
+        bucket = (segment, str(context), str(idx), str(texture), str(generation),
+                  str(event.get("kind")), str(event.get("source")), held, status, trace,
+                  str(event.get("paint_texture_id")), str(event.get("paint_path")))
+        if bucket not in displayed:
+            displayed[bucket] = {"session": segment, "context": context, "idx": idx,
+                                 "texture_id": texture, "items_generation": generation,
+                                 "source_texture_id": event.get("source_texture_id"),
+                                 "paint_texture_id": event.get("paint_texture_id"),
+                                 "paint_path": event.get("paint_path"),
+                                 "kind": "display_observed", "source_kind": event["kind"],
+                                 "source": event.get("source"), "held": held, "status": status,
+                                 "trace_id": trace, "t": timestamp, "last_t": timestamp, "observations": 0}
+        record = displayed[bucket]
+        record["observations"] += 1
+        if timestamp is not None:
+            record["t"] = min(record["t"], timestamp) if record["t"] is not None else timestamp
+            record["last_t"] = max(record["last_t"], timestamp) if record["last_t"] is not None else timestamp
+        if target is None:
+            display_unknown[status] += 1
+    for record in displayed.values():
+        if record["trace_id"] is None:
+            continue
+        target = materials[(record["session"], record["context"], record["idx"], record["texture_id"])][0]
+        target["display_observations"].append(record)
+        target["timeline"].append(dict(record))
+        if record["status"] == "observed":
+            previous = target["first_display_t"]
+            target["first_display_t"] = min(previous, record["t"]) if previous is not None else record["t"]
+            target["display_observation_status"] = "observed"
+        elif target["display_observation_status"] != "observed":
+            target["display_observation_status"] = "held_only"
+    for page in pages:
+        page["timeline"].sort(key=timed)
+    if display_unknown:
+        warnings.append("Some draw receipts cannot be joined uniquely by session/context/idx/source texture/generation")
+
+    # This measures the colorization stage, not the later filters or the pixels
+    # ultimately presented. Never attach legacy worker rows using idx/time alone.
+    remaining_color = []
+    for segment, _, event in colorize_outputs:
+        row = observation(segment, event)
+        samples = event.get("colorize_samples")
+        samples = samples if type(samples) is int and 0 <= samples <= 65536 else None
+        metrics = {}
+        for field, maximum in (("colorize_mean_saturation", 255),
+                               ("colorize_colored_fraction", 1),
+                               ("colorize_midtone_fraction", 1)):
+            value = number(event.get(field))
+            metrics[field] = value if value is not None and value <= maximum else None
+        measurement = ("zero_valid_samples" if samples == 0 else
+                       "measured" if samples is not None and all(value is not None for value in metrics.values())
+                       else "unknown")
+        if measurement != "measured":
+            metrics = {field: None for field in metrics}
+        method = event.get("colorize_method")
+        ai_state = event.get("colorize_ai_state")
+        row.update(colorize_samples=samples, **metrics,
+                   colorize_method=method if method in ("ai", "lut") else None,
+                   colorize_ai_state=ai_state if ai_state in ("applied", "pending", "skipped", "failed", "not_applicable") else None,
+                   colorize_lut_applied=event.get("colorize_lut_applied") if type(event.get("colorize_lut_applied")) is bool else None,
+                   measurement_status=measurement,
+                   measurement_stage="after_colorize_before_creative_lut_and_post_filter",
+                   trace_id=None, page_join_status="unknown_identity")
+        context = event.get("colorize_context", event.get("context"))
+        row["page_context"] = context
+        idx, texture = event.get("idx"), event.get("texture_id")
+        generation = event.get("items_generation")
+        valid_identity = (isinstance(context, str) and bool(context) and type(idx) is int and idx >= 0
+                          and isinstance(texture, str) and bool(texture)
+                          and type(generation) is int and generation >= 0)
+        if segment is None:
+            row["page_join_status"] = "missing_session"
+        elif valid_identity:
+            candidates = [page for page in materials.get((segment, context, idx, texture), [])
+                          if page["items_generation"] == generation]
+            # If both producers expose an additional pipeline/key identity it
+            # must agree too. A Sana content digest is not a composite key.
+            candidates = [page for page in candidates if all(
+                field not in event or not any(field in item for item in page["timeline"])
+                or all(item[field] == event[field] for item in page["timeline"] if field in item)
+                for field in ("pipeline", "composite_key"))]
+            row["page_join_status"] = ("matched" if len(candidates) == 1 else
+                                       "ambiguous_material" if candidates else "no_matching_completion")
+            if len(candidates) == 1:
+                row["trace_id"] = candidates[0]["trace_id"]
+        remaining_color.append(row)
+    if any(row["page_join_status"] != "matched" for row in remaining_color):
+        warnings.append("Remaining-color worker observations without exact session/context/idx/output texture/generation remain unjoined")
+
+    infer_rows = []
+    idle_groups = defaultdict(list)
+    legacy_waits = []
+    stage_rows = []
+    for segment, _, event in annotated:
+        kind = event.get("kind")
+        if kind == "infer":
+            row = observation(segment, event)
+            request_id = identity(event.get("request_id"))
+            row["subscribers"] = subscribers.get((segment, request_id), []) if request_id else []
+            row["ms"] = number(event.get("ms"))
+            row["t"] = number(event.get("t"))
+            row["start_t"] = (max(0.0, row["t"] - row["ms"] / 1000.0)
+                              if row["t"] is not None and row["ms"] is not None else None)
+            row["start_t_basis"] = "event_t_minus_ms"
+            if request_id is None or not row["subscribers"]:
+                warnings.append("Inference without a matched page subscription (legacy, export, or partial capture)")
+            if row["ms"] is None:
+                warnings.append("Inference without a finite nonnegative duration")
+            infer_rows.append(row)
+        elif kind in ("worker_idle_begin", "worker_idle_end"):
+            idle_id = identity(event.get("idle_id"))
+            if idle_id is None:
+                unattributed[str(kind)] += 1
+            else:
+                idle_groups[(segment, idle_id)].append(event)
+        elif kind == "display_wait":
+            # New traced completion receipts supersede these samples; do not count twice.
+            if identity(event.get("trace_id")) is None:
+                value = number(event.get("ms"))
+                if value is not None:
+                    legacy_waits.append(value)
+        elif kind in ("session_load", "session_release", "cache"):
+            stage_rows.append(observation(segment, event))
+    infer_rows.sort(key=lambda row: (row["session"] if row["session"] is not None else -1,
+                                    row["t"] if row["t"] is not None else math.inf))
+    idle_intervals = []
+    for (segment, idle_id), rows in idle_groups.items():
+        begins = [event for event in rows if event.get("kind") == "worker_idle_begin"]
+        ends = [event for event in rows if event.get("kind") == "worker_idle_end"]
+        begin = begins[0] if len(begins) == 1 else {}
+        end = ends[0] if len(ends) == 1 else {}
+        start_t, end_t, duration = number(begin.get("t")), number(end.get("t")), number(end.get("ms"))
+        complete = (len(begins) == len(ends) == 1 and start_t is not None
+                    and end_t is not None and end_t >= start_t and duration is not None)
+        if not complete:
+            warnings.append("Unmatched, malformed, or open worker idle interval; duration is unknown")
+        idle_intervals.append({"session": segment, "idle_id": idle_id, "start_t": start_t,
+                               "end_t": end_t, "ms": duration if complete else None,
+                               "state": begin.get("state", "unknown"), "reason": end.get("reason", "unknown"),
+                               "request_id": end.get("request_id"), "complete": complete})
+    if unattributed:
+        warnings.append("Unattributed AI events lack an explicit page/idle identity; no timeline join was guessed")
+    if legacy_waits:
+        warnings.append("Legacy display_wait samples are unattributed and excluded from traced wait distribution")
+    return {"schema": 1, "status": "reference", "event_counts": dict(Counter(str(e.get("kind")) for _, _, e in annotated)),
+            "summary": {"pages": len(pages), "completed": sum(page["complete"] for page in pages),
+                        "applied": sum(page["applied"] for page in pages),
+                        "display_observed": sum(page["first_display_t"] is not None for page in pages),
+                        "unmatched_display_observations": dict(display_unknown),
+                        "routes": dict(Counter(str(page["route"]) for page in pages)),
+                        "outcomes": dict(Counter(str(page["outcome"]) for page in pages)),
+                        "unattributed_events": dict(unattributed)},
+            "pages": pages, "infer_rows": infer_rows, "idle_intervals": idle_intervals,
+            "display_observations": list(displayed.values()),
+            "remaining_color": {"observations": remaining_color,
+                                "measurement_statuses": dict(Counter(row["measurement_status"] for row in remaining_color)),
+                                "page_join_statuses": dict(Counter(row["page_join_status"] for row in remaining_color))},
+            "texture_transforms": [observation(segment, event) for segment, _, event in texture_transforms],
+            "idle_distribution": stats([row["ms"] for row in idle_intervals if row["complete"]]),
+            "stage_rows": stage_rows,
+            "wait_distribution": {**stats(waits), "by_route": {route: stats(values) for route, values in sorted(waits_by_route.items())},
+                                  "by_outcome": {outcome: stats(values) for outcome, values in sorted(waits_by_outcome.items())},
+                                  "legacy_unattributed": stats(legacy_waits)},
+            "warnings": list(dict.fromkeys(warnings))}
+
+
+def cmd_ai_colorize(events: list[dict], json_out: Path | None = None) -> None:
+    report = analyze_ai_colorize(events)
+    print("ai-colorize: reference (observed adoption, inference, and explicit worker idle)")
+    print(f"  pages={report['summary']['pages']} completed={report['summary']['completed']} "
+          f"applied={report['summary']['applied']} display_observed={report['summary']['display_observed']} "
+          f"routes={report['summary']['routes']} outcomes={report['summary']['outcomes']}")
+    print("  first_display_t: exact source-texture draw receipt; held material excluded; not GPU completion / OS present")
+    for page in report["pages"]:
+        print(f"  page session={page['session']} context={page['context']} trace={page['trace_id']} idx={page['idx']} "
+              f"requests={page['request_ids']} route={page['route']} outcome={page['outcome']} complete={page['complete']} "
+              f"request_ms={fmt_stat(page['request_ms'])} display_ms={fmt_stat(page['display_ms'])} "
+              f"display_requested_t={fmt_stat(page['display_requested_t'])} "
+              f"first_display_requested_t={fmt_stat(page['first_display_requested_t'])} first_display_t={fmt_stat(page['first_display_t'])} "
+              f"display_observation={page['display_observation_status']}")
+        for event in page["timeline"]:
+            print(f"    t={fmt_stat(_animation_number(event.get('t')))} {event['kind']} request_id={event.get('request_id', '-')} "
+                  f"display={event.get('display', '-')} priority={event.get('priority', '-')} "
+                  f"coalesced={event.get('coalesced', '-')} source={event.get('source', '-')}")
+    for row in report["infer_rows"]:
+        print(f"  infer session={row['session']} request_id={row.get('request_id', '-')} t={fmt_stat(row['t'])} "
+              f"{row.get('w', '?')}x{row.get('h', '?')} full={row.get('full_steps', '?')} skipped={row.get('skipped_steps', '?')} "
+              f"ms={fmt_stat(row['ms'])} priority={row.get('priority', 'unknown')} "
+              f"queued_display={row.get('queued_display', '?')} queued_background={row.get('queued_background', '?')} "
+              f"subscribers={row['subscribers']}")
+    for interval in report["idle_intervals"]:
+        print(f"  worker idle session={interval['session']} id={interval['idle_id']} "
+              f"start={fmt_stat(interval['start_t'])} end={fmt_stat(interval['end_t'])} "
+              f"ms={fmt_stat(interval['ms'])} reason={interval['reason']} complete={interval['complete']}")
+    for row in report["stage_rows"]:
+        if row["kind"] in ("session_load", "session_release"):
+            print(f"  {row['kind']} session={row['session']} t={fmt_stat(_animation_number(row.get('t')))} "
+                  f"ms={fmt_stat(_animation_number(row.get('ms')))} "
+                  f"success={row.get('success', '-')} reason={row.get('reason', '-')}")
+    print("  remaining color: sampled after colorize, before Creative LUT/post filter; not final painted color")
+    for row in report["remaining_color"]["observations"]:
+        print(f"    session={row['session']} context={row['page_context']} idx={row.get('idx', '-')} "
+              f"texture={row.get('texture_id', '-')} method={row['colorize_method']} ai_state={row['colorize_ai_state']} "
+              f"lut_applied={row['colorize_lut_applied']} samples={row['colorize_samples']} "
+              f"measurement={row['measurement_status']} mean_saturation={fmt_stat(row['colorize_mean_saturation'])} "
+              f"colored_fraction={fmt_stat(row['colorize_colored_fraction'])} "
+              f"midtone_fraction={fmt_stat(row['colorize_midtone_fraction'])} page_join={row['page_join_status']}")
+    for row in report["display_observations"]:
+        if row["paint_path"] is not None or row["paint_texture_id"] is not None:
+            print(f"  paint path={row['paint_path']} source_texture={row['texture_id']} "
+                  f"paint_texture={row['paint_texture_id']} status={row['status']}")
+    for row in report["texture_transforms"]:
+        print(f"  lanczos session={row['session']} input_texture={row.get('input_texture_id', '-')} "
+              f"output_texture={row.get('output_texture_id', '-')}")
+    wait = report["wait_distribution"]
+    print(f"  display wait n={wait['n']} p50={fmt_stat(wait['p50_ms'])}ms "
+          f"p95={fmt_stat(wait['p95_ms'])}ms max={fmt_stat(wait['max_ms'])}ms")
+    for route, values in wait["by_route"].items():
+        print(f"    route={route} n={values['n']} p50={fmt_stat(values['p50_ms'])}ms "
+              f"p95={fmt_stat(values['p95_ms'])}ms max={fmt_stat(values['max_ms'])}ms")
+    for warning in report["warnings"]:
+        print(f"  warning: {warning}")
+    if json_out is not None:
+        json_out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+# -----------------------------------------------------------------------
 # timeline
 # -----------------------------------------------------------------------
+
 
 def cmd_timeline(events: list[dict], only_seq: int | None) -> None:
     try:
@@ -4493,6 +4907,8 @@ def main() -> None:
     subs.add_parser("thumbs")
     subs.add_parser("remote-page")
     subs.add_parser("colorize")
+    p_ai_colorize = subs.add_parser("ai-colorize", help="AI 着色のページ経路・推論・worker idle の参考診断")
+    p_ai_colorize.add_argument("--json-out", type=Path, default=None)
     subs.add_parser("nav")
     p_startup = subs.add_parser("startup")
     subs.add_parser("memory")
@@ -4664,6 +5080,8 @@ def main() -> None:
         cmd_remote_page(events)
     elif args.cmd == "colorize":
         cmd_colorize(events)
+    elif args.cmd == "ai-colorize":
+        cmd_ai_colorize(events, args.json_out)
     elif args.cmd == "nav":
         cmd_nav(events)
     elif args.cmd == "startup":

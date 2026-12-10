@@ -126,9 +126,20 @@ pub(crate) fn spawn(
         .name("image-combine".into())
         .spawn(move || {
             let _lease = lease;
+            // One guard spans preview commands and the final write on this connection.
+            let mut ai_colorize_lease = None;
             let mut worker = Worker {
                 items: HashMap::new(),
-                load: Box::new(move |item, cancel| materialize(item, raw.as_ref(), cancel)),
+                load: Box::new(move |item, cancel| {
+                    if ai_colorize_lease.is_none() {
+                        ai_colorize_lease = item
+                            .edits
+                            .ai_colorize
+                            .as_ref()
+                            .and_then(|snapshot| snapshot.export_lease());
+                    }
+                    materialize(item, raw.as_ref(), cancel)
+                }),
                 analyze_pdf: Box::new(|path, page, password, cancel| {
                     crate::pdf_loader::analyze_page_content_type(path, page, password, Some(cancel))
                         .map(|analysis| analysis.content_type)

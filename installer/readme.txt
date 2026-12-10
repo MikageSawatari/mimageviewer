@@ -306,6 +306,12 @@ https://mikage.to/mimageviewer/privacy.html
     再学習は行っていません。LICENSE と NOTICE はモデルと一緒に取得します。
     環境設定の「3D 写真の追加モデル」から保存先フォルダを開いて確認できます。
 
+AI 着色の追加モデル（任意ダウンロード）:
+
+  - Sana Manga Coloring v1 (Apache License 2.0)
+    LICENSE と NOTICE はモデルと一緒に取得します。
+    保存先はデータフォルダ内の addons\sana-colorize\ です。
+
 文字起こしの追加モデル（任意ダウンロード）:
 
   - OpenAI Whisper large-v3-turbo (MIT) の派生物

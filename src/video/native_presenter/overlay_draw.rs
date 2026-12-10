@@ -926,11 +926,11 @@ fn draw_native_video_adjustment_body(
                     if *scale_filter != crate::settings::VideoScaleFilter::OsDefault {
                         ui.add_space(4.0);
                         let response = ui.add(
-                            egui::Slider::new(
+                            crate::ui_helpers::PanelSlider::new(
                                 downscale_smoothing_percent,
                                 crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
                                     ..=crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MAX,
-                            )
+                            ).id_salt("video_downscale_smoothing")
                             .step_by(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_STEP as f64)
                             .suffix("%")
                             .text("縮小時のなめらかさ"),
@@ -1016,7 +1016,7 @@ fn draw_native_video_adjustment_body(
                         }).inner;
                         let mut percent = adjustments.creative_lut.strength * 100.0;
                         let response =
-                            ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix("%"))
+                            ui.add(crate::ui_helpers::PanelSlider::new(&mut percent, 0.0..=100.0).id_salt("video_lut_strength").reset_to(100.0).accessibility_label("適用量").suffix("%"))
                                 .labelled_by(strength_label.id);
                         if response.changed() {
                             adjustments.creative_lut.strength = percent / 100.0;
@@ -1114,7 +1114,12 @@ fn video_grade_slider(
         })
         .inner;
     let response = ui
-        .add(egui::Slider::new(value, range))
+        .add(
+            crate::ui_helpers::PanelSlider::new(value, range)
+                .id_salt(("video_grade", label))
+                .reset_to(default)
+                .accessibility_label(label),
+        )
         .labelled_by(label_response.id);
     *changed |= response.changed();
     *persist |= response.drag_stopped() || (response.changed() && !response.dragged());
@@ -4746,6 +4751,8 @@ fn draw_native_more_popup(
     current: crate::settings::VideoDeinterlaceMode,
     detached_viewer_on: bool,
     detached_viewer_shortcut: Option<&str>,
+    display_mirror_on: bool,
+    display_mirror_shortcut: Option<&str>,
     popup_open: &mut bool,
     popup_rect_out: &mut Option<egui::Rect>,
     commands: &mut Vec<NativeOverlayCommand>,
@@ -4767,12 +4774,17 @@ fn draw_native_more_popup(
     let detached_label = ctx.fonts_mut(|fonts| {
         fonts.layout_no_wrap(detached_label, detached_font.clone(), egui::Color32::WHITE)
     });
+    let mirror_label = native_label_with_shortcut("左右反転", display_mirror_shortcut);
+    let mirror_label = ctx.fonts_mut(|fonts| {
+        fonts.layout_no_wrap(mirror_label, detached_font.clone(), egui::Color32::WHITE)
+    });
     let popup_size = egui::vec2(
         (note.size().x + 24.0)
             .max(detached_label.size().x + 72.0)
+            .max(mirror_label.size().x + 72.0)
             .max(180.0)
             .min((full_rect.width() - 16.0).max(180.0)),
-        64.0 + 4.0 * NATIVE_MORE_POPUP_ROW_HEIGHT + 12.0 + note.size().y + 12.0,
+        64.0 + 5.0 * NATIVE_MORE_POPUP_ROW_HEIGHT + 12.0 + note.size().y + 12.0,
     );
     let popup_rect = native_panorama_projection_popup_rect(
         full_rect,
@@ -4805,7 +4817,7 @@ fn draw_native_more_popup(
                 ("その他の機能", 16.0, 11.0),
                 (
                     "デインターレース",
-                    46.0 + NATIVE_MORE_POPUP_ROW_HEIGHT,
+                    46.0 + 2.0 * NATIVE_MORE_POPUP_ROW_HEIGHT,
                     13.0,
                 ),
             ] {
@@ -4853,6 +4865,39 @@ fn draw_native_more_popup(
             }
             if response.clicked() {
                 commands.push(NativeOverlayCommand::ToggleDetachedViewerMode);
+                *popup_open = false;
+            }
+            let mirror_rect = native_more_popup_display_mirror_row_rect(rect);
+            let response = ui.interact(
+                mirror_rect,
+                egui::Id::unique("native_video_display_mirror"),
+                egui::Sense::click(),
+            );
+            draw_overlay_button_bg(painter, mirror_rect, response.hovered(), display_mirror_on);
+            let label_rect = egui::Rect::from_min_max(
+                mirror_rect.min + egui::vec2(8.0, 0.0),
+                mirror_rect.max - egui::vec2(48.0, 0.0),
+            );
+            painter.with_clip_rect(label_rect).galley(
+                egui::pos2(
+                    label_rect.left(),
+                    mirror_rect.center().y - mirror_label.size().y / 2.0,
+                ),
+                mirror_label.clone(),
+                ui.visuals().text_color(),
+            );
+            painter.text(
+                egui::pos2(mirror_rect.right() - 8.0, mirror_rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                if display_mirror_on { "ON" } else { "OFF" },
+                detached_font.clone(),
+                ui.visuals().text_color(),
+            );
+            if response.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if response.clicked() {
+                commands.push(NativeOverlayCommand::ToggleDisplayMirror);
                 *popup_open = false;
             }
             for (row, &mode) in crate::settings::VideoDeinterlaceMode::all()
@@ -4918,9 +4963,14 @@ pub(super) fn native_more_popup_detached_row_rect(rect: egui::Rect) -> egui::Rec
     )
 }
 
+pub(super) fn native_more_popup_display_mirror_row_rect(rect: egui::Rect) -> egui::Rect {
+    native_more_popup_detached_row_rect(rect)
+        .translate(egui::vec2(0.0, NATIVE_MORE_POPUP_ROW_HEIGHT))
+}
+
 pub(super) fn native_more_popup_row_rect(rect: egui::Rect, row: usize) -> egui::Rect {
     egui::Rect::from_min_size(
-        rect.min + egui::vec2(4.0, 64.0 + (row + 1) as f32 * NATIVE_MORE_POPUP_ROW_HEIGHT),
+        rect.min + egui::vec2(4.0, 96.0 + (row + 1) as f32 * NATIVE_MORE_POPUP_ROW_HEIGHT),
         egui::vec2(rect.width() - 8.0, NATIVE_MORE_POPUP_ROW_HEIGHT - 4.0),
     )
 }
@@ -5434,6 +5484,8 @@ pub(super) fn draw_native_top_bar(
             }),
             metadata.is_some_and(|metadata| metadata.detached_viewer_on),
             metadata.and_then(|metadata| metadata.shortcuts.detached_viewer.as_deref()),
+            metadata.is_some_and(|metadata| metadata.display_mirror_on),
+            metadata.and_then(|metadata| metadata.shortcuts.display_mirror.as_deref()),
             more_popup_open,
             more_popup_rect_out,
             commands,
@@ -8705,6 +8757,7 @@ pub(crate) mod tests {
             deinterlace_mode: crate::settings::VideoDeinterlaceMode::Auto,
             deinterlace_manual: false,
             detached_viewer_on: false,
+            display_mirror_on: false,
             last_present_path: crate::video::decoder::PresentPathSnapshot::Gpu,
             deinterlace_status: crate::video::decoder::DeinterlaceStatusSnapshot::Inactive,
             interlace_detected: false,
@@ -10178,6 +10231,7 @@ pub(crate) mod tests {
         );
         metadata.deinterlace_mode = crate::settings::VideoDeinterlaceMode::On;
         metadata.deinterlace_manual = true;
+        metadata.display_mirror_on = true;
         metadata.shortcuts.detached_viewer = Some("F12".into());
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(540.0, 330.0))
@@ -10324,6 +10378,8 @@ pub(crate) mod tests {
                                     crate::settings::VideoDeinterlaceMode::On,
                                     false,
                                     None,
+                                    false,
+                                    None,
                                     &mut open,
                                     &mut popup_rect,
                                     &mut commands,
@@ -10340,6 +10396,100 @@ pub(crate) mod tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
+
+    #[test]
+    fn panel_slider_g_native_video_real_tone_body_keeps_each_character_and_reset_rows() {
+        for (label, input, expected) in [
+            ("明るさ", "12.5", 12.5),
+            ("コントラスト", "12.5", 12.5),
+            ("ガンマ", "1.25", 1.25),
+            ("彩度", "12.5", 12.5),
+            ("色温度", "12.5", 12.5),
+            ("黒点", "123", 123.0),
+            ("白点", "123", 123.0),
+            ("中間点", "1.25", 1.25),
+        ] {
+            assert_numeric_entry_survives_conditional_rows(
+                crate::creative_lut::VideoAdjustments::default(),
+                label,
+                input,
+                expected,
+                move |ui, adjustments, row| {
+                    // Exercise the real conditional reset row ahead of later editors.
+                    if label != "明るさ" {
+                        adjustments.brightness = if row { 1.0 } else { 0.0 };
+                    }
+                    draw_native_video_adjustment_body(
+                        ui,
+                        egui::Rect::from_min_size(
+                            ui.next_widget_position(),
+                            egui::vec2(340.0, 1000.0),
+                        ),
+                        &mut NativeVideoAdjustmentTab::ColorTone,
+                        &[],
+                        adjustments,
+                        &mut crate::settings::VideoScaleFilter::Sharp,
+                        &mut 0,
+                        None,
+                        &mut Default::default(),
+                        &super::super::NativeVideoAnime4kStatus::Failed,
+                        &[],
+                        &mut Vec::new(),
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn panel_slider_g_native_video_filter_body_keeps_each_character() {
+        for (label, input, expected) in [
+            ("縮小時のなめらかさ", "100", 100.0),
+            ("適用量", "75.0", 75.0),
+        ] {
+            let mut adjustments = crate::creative_lut::VideoAdjustments::default();
+            adjustments.creative_lut.id = Some(uuid::Uuid::from_u128(1));
+            assert_numeric_entry_survives_conditional_rows(
+                (adjustments, 0_u32),
+                label,
+                input,
+                expected,
+                |ui, state, row| {
+                    let choices = [crate::creative_lut::CreativeLutChoice {
+                        id: uuid::Uuid::from_u128(1),
+                        name: "Fixture LUT".into(),
+                        path: "fixture.cube".into(),
+                        builtin: true,
+                        loaded: true,
+                        error: None,
+                    }];
+                    draw_native_video_adjustment_body(
+                        ui,
+                        egui::Rect::from_min_size(
+                            ui.next_widget_position(),
+                            egui::vec2(340.0, 1000.0),
+                        ),
+                        &mut NativeVideoAdjustmentTab::Filter,
+                        &[],
+                        &mut state.0,
+                        &mut crate::settings::VideoScaleFilter::Sharp,
+                        &mut state.1,
+                        row.then_some("Fixture status"),
+                        &mut Default::default(),
+                        &super::super::NativeVideoAnime4kStatus::Failed,
+                        &choices,
+                        &mut Vec::new(),
+                    );
+                },
+            );
         }
     }
 }

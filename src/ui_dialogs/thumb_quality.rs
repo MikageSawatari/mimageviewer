@@ -128,14 +128,22 @@ fn draw_thumb_quality_panel(
         ui.horizontal(|ui| {
             let field_label = ui.label("サイズ:");
             let response = ui
-                .add(egui::Slider::new(size, 128..=1536).text("px"))
+                .add(
+                    crate::ui_helpers::PanelSlider::new(size, 128..=1536)
+                        .id_salt(("thumb_quality_size", heading))
+                        .text("px"),
+                )
                 .labelled_by(field_label.id);
             action.reencode |= response.drag_stopped() || response.lost_focus();
         });
         ui.horizontal(|ui| {
             let field_label = ui.label("品質:");
             let response = ui
-                .add(egui::Slider::new(quality, 1..=100))
+                .add(
+                    crate::ui_helpers::PanelSlider::new(quality, 1..=100)
+                        .id_salt(("thumb_quality_quality", heading))
+                        .accessibility_label("品質"),
+                )
                 .labelled_by(field_label.id);
             action.reencode |= response.drag_stopped() || response.lost_focus();
         });
@@ -870,6 +878,40 @@ impl App {
                 // fullscreen preview overlay 表示中は overlay 側 (後続呼び出し) が
                 // Escape を処理する。親ダイアログまで閉じてしまわないようガード。
                 self.close_thumb_quality_dialog();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod panel_slider_g_tests {
+    use super::*;
+    use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
+
+    #[test]
+    fn panel_slider_g_thumb_quality_real_panels_keep_each_character() {
+        for (label, input, expected) in [("px", "512", 512.0), ("品質", "100", 100.0)] {
+            let state = assert_numeric_entry_survives_conditional_rows(
+                (256_u32, 80_u8),
+                label,
+                input,
+                expected,
+                |ui, state, _| {
+                    draw_thumb_quality_panel(
+                        ui,
+                        "A",
+                        &None,
+                        &mut state.0,
+                        &mut state.1,
+                        0,
+                        egui::vec2(240.0, 180.0),
+                    );
+                },
+            );
+            if label == "px" {
+                assert_eq!(state.0, 512);
+            } else {
+                assert_eq!(state.1, 100);
             }
         }
     }

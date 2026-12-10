@@ -47,6 +47,8 @@ enum PreparedFinalInput {
     Edit,
     AfterAi(Arc<egui::ColorImage>, FinalAiStages),
     Completed {
+        ai_colorize: super::sana_colorize::EntryAiColorizeSnapshot,
+        colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
         pixels: Arc<egui::ColorImage>,
         basis: crate::material_display_basis::MaterialDisplayBasis,
     },
@@ -79,6 +81,12 @@ pub(super) struct PreparedEditInput {
     basis: crate::material_display_basis::MaterialDisplayBasis,
 }
 
+impl PreparedEditInput {
+    pub(super) fn reuses_completed_final(&self) -> bool {
+        matches!(self.final_input, PreparedFinalInput::Completed { .. })
+    }
+}
+
 struct ComicInput {
     doc: Option<Vec<comic_core::AnnotationObject>>,
     path: PathBuf,
@@ -101,6 +109,7 @@ struct EditOutput {
     conceal: Option<Arc<egui::ColorImage>>,
     edit: Option<Arc<egui::ColorImage>>,
     final_pixels: Option<Arc<egui::ColorImage>>,
+    ai_colorize: super::sana_colorize::EntryAiColorizeSnapshot,
     final_upload: Option<Arc<egui::ColorImage>>,
     timing: crate::final_composite::FinalCompositeTiming,
     clamp_ms: f64,
@@ -268,6 +277,7 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
         conceal: None,
         edit: None,
         final_pixels: None,
+        ai_colorize: super::sana_colorize::EntryAiColorize::default().snapshot(),
         final_upload: None,
         timing: Default::default(),
         clamp_ms: 0.0,
@@ -313,22 +323,37 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
     if !matches!(input.stage, InputStage::AfterAi | InputStage::Final) {
         out.edit = Some(pixels.clone());
     }
+    let mut plan = input.plan.clone();
     match &input.final_input {
-        PreparedFinalInput::Edit => {}
-        PreparedFinalInput::AfterAi(source, _)
-        | PreparedFinalInput::Completed { pixels: source, .. } => pixels = source.clone(),
+        // This is the completed edit result, before tone, upscale or sharpening.
+        // AfterAi already carries its input from that boundary; Completed is an
+        // authoritative rendition and must never become another Sana input.
+        PreparedFinalInput::Edit => plan.resolve_sana_input_from_edit(&pixels),
+        PreparedFinalInput::AfterAi(source, _) => pixels = source.clone(),
+        PreparedFinalInput::Completed {
+            pixels: source,
+            ai_colorize,
+            colorize_stats,
+            ..
+        } => {
+            pixels = source.clone();
+            out.ai_colorize = ai_colorize.clone();
+            out.timing.colorize_stats = *colorize_stats;
+        }
     }
     if matches!(input.output, PreparedOutput::Final) {
         if !matches!(input.final_input, PreparedFinalInput::Completed { .. }) {
             let FinalCompositeResult::Ready {
+                ai_colorize,
                 pixels: final_pixels,
                 timing,
                 ..
-            } = execute_final_composite(pixels, input.plan.clone(), cancel)
+            } = execute_final_composite(pixels, plan, cancel)
             else {
                 return Ok(out);
             };
             pixels = final_pixels;
+            out.ai_colorize = super::sana_colorize::EntryAiColorize::from(ai_colorize).snapshot();
             out.timing = timing;
             out.final_upload = Some(prepared_upload(&pixels, &mut out.clamp_ms));
         }
@@ -337,7 +362,9 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
     if cancel.load(Ordering::Relaxed) {
         return Ok(out);
     }
-    if let Some(comic) = &input.comic {
+    if let Some(comic) = &input.comic
+        && out.ai_colorize.is_terminal()
+    {
         let doc = match &comic.doc {
             Some(doc) => doc.clone(),
             None => crate::comic_db::ComicDb::open_readonly_at(&comic.path)
@@ -517,6 +544,21 @@ impl App {
                 .state
                 .receive();
             if received.is_err() {
+                if crate::perf::is_enabled()
+                    && matches!(&received, Err(mpsc::TryRecvError::Disconnected))
+                    && let Some(owner) = self
+                        .final_effect_pending
+                        .get(&key)
+                        .filter(|pending| {
+                            pending
+                                .state
+                                .edit_input()
+                                .is_some_and(|input| !input.reuses_completed_final())
+                        })
+                        .and_then(|pending| pending.ai_colorize_priority.as_ref())
+                {
+                    owner.record_page_complete("failed", Some("prepared_edit_worker_disconnected"));
+                }
                 self.cancel_final_effect_key(
                     key,
                     match received {
@@ -604,6 +646,12 @@ impl App {
         let out = match out {
             Ok(out) => out,
             Err(error) => {
+                if crate::perf::is_enabled()
+                    && !input.reuses_completed_final()
+                    && let Some(owner) = &pending.ai_colorize_priority
+                {
+                    owner.record_page_complete("failed", Some(error));
+                }
                 crate::logger::log(format!("[edit-prepare] idx={}: {error}", key.edit_key.idx));
                 self.cancel_final_effect_key(key, PreparedEditCancel::WorkerFailed);
                 self.show_feedback_toast("編集画像の先読みを完了できませんでした".to_owned());
@@ -904,6 +952,7 @@ impl App {
             );
         }
         let texture = registration.final_texture.expect("registered final base");
+        let final_texture_id = texture.id();
         let base = out
             .final_pixels
             .unwrap_or_else(|| match &input.final_input {
@@ -924,9 +973,29 @@ impl App {
             )
         };
         if !matches!(input.final_input, PreparedFinalInput::Completed { .. }) {
+            self.record_ai_colorize_page_complete(
+                key,
+                pending.ai_colorize_priority.as_ref(),
+                out.ai_colorize.outcome(),
+                &texture,
+            );
+            let ai_colorize: super::sana_colorize::EntryAiColorize = out.ai_colorize.into();
+            let ai_colorize_fade = if matches!(
+                &ai_colorize,
+                super::sana_colorize::EntryAiColorize::Applied(_)
+            ) {
+                self.take_ai_colorize_fade(ctx, key, out.timing.has_transparency)
+            } else {
+                None
+            };
             self.final_composite_cache.insert(
                 key,
                 FinalCompositeEntry {
+                    colorize_applicability: Some(out.timing.colorize_applicability),
+                    colorize_stats: out.timing.colorize_stats,
+                    has_transparency: out.timing.has_transparency,
+                    ai_colorize_fade,
+                    ai_colorize,
                     pixels: base.clone(),
                     texture,
                     texture_options: options,
@@ -940,9 +1009,7 @@ impl App {
                     },
                 },
             );
-            self.final_composite_cache
-                .record_colorize_applied(key, out.timing.colorize_applied);
-            self.continuous_page_transitions.remove(&idx);
+            self.release_continuous_transition_for_final(key);
             self.comic_cache.remove(&idx);
         }
         if comic_current {
@@ -974,32 +1041,38 @@ impl App {
         }
         self.invalidate_final_prepare_decision(ctx);
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "fs",
-                "final_effect_worker",
-                None,
-                self.input_seq,
-                &[
-                    ("request_id", pending.gpu_diagnostics.request_id().into()),
-                    (
-                        "context",
-                        self.projected_viewer_context_id().serial().into(),
-                    ),
-                    ("idx", idx.into()),
-                    ("pipeline", "edit".into()),
-                    ("worker", true.into()),
-                    ("display_takeover", display.into()),
-                    ("prefetch", (!display).into()),
-                    ("complete", true.into()),
-                    ("ms", (worker_ms + load_texture_ms).into()),
-                    ("worker_ms", worker_ms.into()),
-                    ("clamp_ms", out.clamp_ms.into()),
-                    ("load_texture_ms", load_texture_ms.into()),
-                    ("upload_ms", load_texture_ms.into()),
-                    ("w", base.size[0].into()),
-                    ("h", base.size[1].into()),
-                ],
-            );
+            let mut fields: Vec<(&'static str, serde_json::Value)> = vec![
+                ("request_id", pending.gpu_diagnostics.request_id().into()),
+                (
+                    "context",
+                    self.projected_viewer_context_id().serial().into(),
+                ),
+                ("idx", idx.into()),
+                ("pipeline", "edit".into()),
+                ("worker", true.into()),
+                ("display_takeover", display.into()),
+                ("prefetch", (!display).into()),
+                ("complete", true.into()),
+                ("ms", (worker_ms + load_texture_ms).into()),
+                ("worker_ms", worker_ms.into()),
+                ("clamp_ms", out.clamp_ms.into()),
+                ("load_texture_ms", load_texture_ms.into()),
+                ("upload_ms", load_texture_ms.into()),
+                ("w", base.size[0].into()),
+                ("h", base.size[1].into()),
+            ];
+            fields.extend([
+                (
+                    "colorize_context",
+                    format!("{:?}", self.projected_viewer_context_id()).into(),
+                ),
+                ("items_generation", self.items_generation.into()),
+                ("texture_id", format!("{:?}", final_texture_id).into()),
+            ]);
+            if let Some(stats) = out.timing.colorize_stats {
+                fields.extend(stats.perf_fields());
+            }
+            crate::perf::event("fs", "final_effect_worker", None, self.input_seq, &fields);
         }
         true
     }
@@ -1157,6 +1230,8 @@ impl App {
         });
         let final_input = if let Some((_, entry)) = complete {
             PreparedFinalInput::Completed {
+                ai_colorize: entry.ai_colorize.snapshot(),
+                colorize_stats: entry.colorize_stats,
                 pixels: entry.pixels.clone(),
                 basis: entry.display_basis,
             }
@@ -1227,12 +1302,22 @@ impl App {
         {
             return None;
         }
-        let plan = if let Some((_, entry)) = ai.filter(|_| complete.is_none()) {
+        let mut plan = if let Some((_, entry)) = ai.filter(|_| complete.is_none()) {
             build_final_composite_plan_after_ai(params, lut, entry.used_upscale)
         } else {
             build_final_composite_plan_without_ai(params, lut)
         };
-        let comic = if self.comic_pages.contains(&idx) {
+        let sana_input = if let Some((_, entry)) = ai.filter(|_| complete.is_none()) {
+            self.sana_ready_input(&entry.sana_input, params)
+        } else {
+            crate::final_composite::SanaInputSource::FromEditInWorker
+        };
+        plan.ai_colorize = self.ai_colorize_stage(params, sana_input, None, false);
+        // A completed monochrome entry remains usable for final preparation,
+        // but annotations must wait for the coloring finish to own their base.
+        let annotation_base_ready =
+            complete.is_none_or(|(_, entry)| entry.ai_colorize.is_terminal());
+        let comic = if self.comic_pages.contains(&idx) && annotation_base_ready {
             let doc = self.comic_docs.get(&page_key).cloned();
             let completed = complete.is_some_and(|(_, base)| {
                 self.comic_cache.get(&idx).is_some_and(|entry| {
@@ -1456,8 +1541,20 @@ impl App {
         unit: FinalPrepareUnit,
         reclaim_attempted: &mut bool,
     ) -> bool {
-        let Some(input) = self.prepared_edit_input(idx) else {
+        let Some(mut input) = self.prepared_edit_input(idx) else {
             return false;
+        };
+        let ai_colorize_priority = match &input.final_input {
+            // Completed inputs bypass the executor, so the existing ticket is
+            // authoritative even when the newly derived plan would run Sana.
+            PreparedFinalInput::Completed { ai_colorize, .. } => {
+                let priority = ai_colorize.priority();
+                if let Some(priority) = &priority {
+                    self.sync_ai_colorize_page_priority(idx, priority);
+                }
+                priority
+            }
+            _ => self.bind_ai_colorize_wake(&mut input.plan, ctx, input.key),
         };
         let Some(bytes) = output_bytes(&input) else {
             return false;
@@ -1501,6 +1598,9 @@ impl App {
         let test_registration = final_prepare::tests::attach_worker(&worker_cancel);
         let diagnostic = self.diagnostic_post_ai(input.key, input.source_size, Arc::clone(&cancel));
         let worker_diagnostic = diagnostic.clone();
+        if let Some(owner) = &ai_colorize_priority {
+            self.attach_ai_colorize_page_trace(input.key, owner);
+        }
         let spawn = std::thread::Builder::new()
             .name(format!("miv-edit-prepare-{idx}"))
             .spawn(move || {
@@ -1567,6 +1667,12 @@ impl App {
                 }
             });
         if let Err(error) = spawn {
+            if crate::perf::is_enabled()
+                && !input.reuses_completed_final()
+                && let Some(owner) = &ai_colorize_priority
+            {
+                owner.record_page_complete("failed", Some("prepared_edit_worker_spawn_failed"));
+            }
             crate::logger::log(format!("[edit-prepare] spawn failed idx={idx}: {error}"));
             self.show_feedback_toast("編集画像の先読みを開始できませんでした".to_owned());
             return false;
@@ -1598,6 +1704,8 @@ impl App {
         self.final_effect_pending.insert(
             input.key,
             FinalEffectPending {
+                ai_colorize_finish: None,
+                ai_colorize_priority,
                 diagnostic,
                 pdf_metadata: input.pdf,
                 canonical_dims: input.canonical,
@@ -1622,5 +1730,67 @@ impl App {
             },
         );
         true
+    }
+}
+
+#[cfg(test)]
+mod ai_colorize_worker_tests {
+    use super::*;
+    use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+    use crate::app::sana_colorize::EntryAiColorize;
+    use crate::final_composite::{AiColorizeStage, AiColorizeWait, SanaInputSource};
+
+    #[test]
+    fn ai_colorize_completed_edit_input_preserves_pending_snapshot_without_resubmission() {
+        let ctx = egui::Context::default();
+        let app = crate::app::final_prepare::tests::app(&ctx);
+        let mut input = app.prepared_edit_input(1).expect("resident edit input");
+        let pixels = Arc::clone(&input.source);
+        let (service, ticket) = test_ticket_for_test(TicketState::Waiting);
+        let drawn = Some((egui::ViewportId::ROOT, 42));
+        let requested = Some(std::time::Instant::now());
+        let entry = EntryAiColorize::Pending {
+            ticket,
+            base: Arc::clone(&pixels),
+            last_drawn: std::cell::Cell::new(drawn),
+            last_paint: Default::default(),
+            display_requested_at: std::cell::Cell::new(requested),
+            wait_reasons: Default::default(),
+        };
+        input.final_input = PreparedFinalInput::Completed {
+            ai_colorize: entry.snapshot(),
+            colorize_stats: None,
+            pixels: Arc::clone(&pixels),
+            basis: input.basis,
+        };
+        input.output = PreparedOutput::Final;
+        // Executing this unresolved stage would fail rather than preserve the
+        // ticket. A completed rendition bypasses every final CPU/AI stage.
+        input.plan.ai_colorize = AiColorizeStage::Run {
+            input: SanaInputSource::FromEditInWorker,
+            tags: Default::default(),
+            mix: 100,
+            service,
+            wait: AiColorizeWait::NonBlocking {
+                priority: crate::ai::sana_colorize::service::Priority::Background.into(),
+                waker: None,
+            },
+        };
+        let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+        assert!(Arc::ptr_eq(output.final_pixels.as_ref().unwrap(), &pixels));
+        let EntryAiColorize::Pending {
+            base,
+            last_drawn,
+            display_requested_at,
+            ticket,
+            ..
+        } = EntryAiColorize::from(output.ai_colorize)
+        else {
+            panic!("completed snapshot must retain its pending ticket");
+        };
+        assert!(Arc::ptr_eq(&base, &pixels));
+        assert_eq!(last_drawn.get(), drawn);
+        assert_eq!(display_requested_at.get(), requested);
+        assert!(matches!(ticket.state(), TicketState::Waiting));
     }
 }

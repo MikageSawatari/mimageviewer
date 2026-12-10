@@ -81,6 +81,7 @@ pub enum ContextMenuItemId {
     JumpToBookFolder,
     RotateLeft,
     RotateRight,
+    ToggleDisplayMirror,
     SetCurrentVideoFrameThumbnail,
     ToggleRepresentativeThumb,
     OpenFolderInExplorer,
@@ -133,6 +134,7 @@ impl ContextMenuItemId {
         Self::JumpToBookFolder,
         Self::RotateLeft,
         Self::RotateRight,
+        Self::ToggleDisplayMirror,
         Self::SetCurrentVideoFrameThumbnail,
         Self::ToggleRepresentativeThumb,
         Self::OpenFolderInExplorer,
@@ -185,6 +187,7 @@ impl ContextMenuItemId {
             Self::JumpToBookFolder => "JumpToBookFolder",
             Self::RotateLeft => "RotateLeft",
             Self::RotateRight => "RotateRight",
+            Self::ToggleDisplayMirror => "ToggleDisplayMirror",
             Self::SetCurrentVideoFrameThumbnail => "SetCurrentVideoFrameThumbnail",
             Self::CreateMusicVideo => "CreateMusicVideo",
             Self::ToggleRepresentativeThumb => "ToggleRepresentativeThumb",
@@ -255,6 +258,7 @@ impl ContextMenuItemId {
             Self::JumpToBookFolder => "この本のフォルダに移動",
             Self::RotateLeft => "左に回転",
             Self::RotateRight => "右に回転",
+            Self::ToggleDisplayMirror => "左右反転して表示",
             Self::SetCurrentVideoFrameThumbnail => "現在のフレームを動画サムネに設定",
             Self::CreateMusicVideo => "音楽ビデオを作成",
             Self::ToggleRepresentativeThumb => "代表サムネに固定 / 解除",
@@ -308,6 +312,7 @@ impl ContextMenuItemId {
             MenuCommand::OpenContainerAsList => Self::OpenContainerAsList,
             MenuCommand::RotateLeft => Self::RotateLeft,
             MenuCommand::RotateRight => Self::RotateRight,
+            MenuCommand::ToggleDisplayMirror => Self::ToggleDisplayMirror,
             MenuCommand::ToggleRepresentativeThumb => Self::ToggleRepresentativeThumb,
             MenuCommand::SetCurrentVideoFrameThumbnail => Self::SetCurrentVideoFrameThumbnail,
             MenuCommand::CreateMusicVideo => Self::CreateMusicVideo,
@@ -596,6 +601,7 @@ impl ContextMenuPreviewScenario {
             kind,
             surface,
             plane_view_copy: false,
+            display_mirror: false,
             is_folder_context,
             has_checked,
             has_epub_target: false,
@@ -964,6 +970,8 @@ pub enum MenuNode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuCommand {
+    /// Session display operation; its visibility and order use the shared menu layout.
+    ToggleDisplayMirror,
     /// A named operation-script slot. Its label is supplied by the loaded script.
     ScriptSlot(u8),
     /// Context-menu-only representative operation; deliberately has no key binding.
@@ -1164,6 +1172,8 @@ pub struct ContextMenuInput {
     pub surface: ContextMenuSurface,
     /// Fullscreen copy uses the validated PlaneView frame instead of a source file.
     pub plane_view_copy: bool,
+    /// Requested display state, including modes that temporarily suppress mirroring.
+    pub display_mirror: bool,
     pub is_folder_context: bool,
     pub has_checked: bool,
     pub has_epub_target: bool,
@@ -1290,6 +1300,7 @@ pub struct ContextMenuShortcutLabels {
     pub combine_reopen: Option<String>,
     pub rotate_left: Option<String>,
     pub rotate_right: Option<String>,
+    pub display_mirror: Option<String>,
     pub deselect: Option<String>,
 }
 
@@ -2195,6 +2206,7 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
         ContextMenuSurface::Fullscreen => matches!(
             input.kind,
             ContextMenuItemKind::Image
+                | ContextMenuItemKind::Video
                 | ContextMenuItemKind::ZipImage
                 | ContextMenuItemKind::PdfPage
         ),
@@ -2212,6 +2224,29 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
                     with_key("右に回転", input.shortcuts.rotate_right.as_ref()),
                 ),
             ],
+        );
+    }
+
+    if input.surface == ContextMenuSurface::Fullscreen
+        && matches!(
+            input.kind,
+            ContextMenuItemKind::Image
+                | ContextMenuItemKind::ZipImage
+                | ContextMenuItemKind::PdfPage
+                | ContextMenuItemKind::Video
+        )
+    {
+        let label = if input.display_mirror {
+            "✓ 左右反転して表示"
+        } else {
+            "左右反転して表示"
+        };
+        push_group(
+            &mut nodes,
+            [item(
+                MenuCommand::ToggleDisplayMirror,
+                with_key(label, input.shortcuts.display_mirror.as_ref()),
+            )],
         );
     }
 
@@ -2338,6 +2373,268 @@ pub fn normalize_menu(nodes: Vec<MenuNode>) -> Vec<MenuNode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_rotation_1039_fullscreen_menu_reuses_rotation_catalog_and_customization() {
+        let mut video = input(ContextMenuItemKind::Video, ContextMenuSurface::Fullscreen);
+        let nodes = build_context_menu(&video);
+        assert_eq!(
+            command_state(&nodes, MenuCommand::RotateLeft).unwrap().0,
+            "左に回転 (Shift+R)"
+        );
+        assert_eq!(
+            command_state(&nodes, MenuCommand::RotateRight).unwrap().0,
+            "右に回転 (R)"
+        );
+        let ids = root_layout_ids(&nodes);
+        let slot = ids
+            .iter()
+            .position(|id| *id == ContextMenuItemId::RotateLeft)
+            .unwrap();
+        assert_eq!(
+            &ids[slot..slot + 3],
+            &[
+                ContextMenuItemId::RotateLeft,
+                ContextMenuItemId::RotateRight,
+                ContextMenuItemId::ToggleDisplayMirror
+            ]
+        );
+        video
+            .layout
+            .set_visible(ContextMenuItemId::RotateLeft, false);
+        let nodes = build_context_menu(&video);
+        assert!(command_state(&nodes, MenuCommand::RotateLeft).is_none());
+        assert!(command_state(&nodes, MenuCommand::RotateRight).is_some());
+        assert!(
+            command_state(
+                &build_context_menu(&input(
+                    ContextMenuItemKind::Audio,
+                    ContextMenuSurface::Fullscreen
+                )),
+                MenuCommand::RotateRight
+            )
+            .is_none()
+        );
+        for surface in [ContextMenuSurface::Grid, ContextMenuSurface::Fullscreen] {
+            let image = build_context_menu(&input(ContextMenuItemKind::Image, surface));
+            assert_eq!(
+                command_state(&image, MenuCommand::RotateLeft).unwrap().0,
+                "左に回転 (L)"
+            );
+            assert_eq!(
+                command_state(&image, MenuCommand::RotateRight).unwrap().0,
+                "右に回転 (R)"
+            );
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_menu_is_fullscreen_image_and_video_only() {
+        for kind in [
+            ContextMenuItemKind::Image,
+            ContextMenuItemKind::ZipImage,
+            ContextMenuItemKind::PdfPage,
+            ContextMenuItemKind::Video,
+            ContextMenuItemKind::Audio,
+            ContextMenuItemKind::Folder,
+            ContextMenuItemKind::ZipFile,
+            ContextMenuItemKind::PdfFile,
+            ContextMenuItemKind::Stack,
+        ] {
+            for surface in [ContextMenuSurface::Grid, ContextMenuSurface::Fullscreen] {
+                let mut case = input(kind, surface);
+                case.has_checked = false;
+                let shown =
+                    command_state(&build_context_menu(&case), MenuCommand::ToggleDisplayMirror);
+                let expected = surface == ContextMenuSurface::Fullscreen
+                    && matches!(
+                        kind,
+                        ContextMenuItemKind::Image
+                            | ContextMenuItemKind::ZipImage
+                            | ContextMenuItemKind::PdfPage
+                            | ContextMenuItemKind::Video
+                    );
+                assert_eq!(shown.is_some(), expected, "{kind:?} / {surface:?}");
+                if let Some((label, enabled, reason)) = shown {
+                    assert_eq!(label, "左右反転して表示");
+                    assert!(enabled);
+                    assert_eq!(reason, None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_menu_check_and_shortcut_follow_requested_state() {
+        for kind in [ContextMenuItemKind::Image, ContextMenuItemKind::Video] {
+            let mut case = input(kind, ContextMenuSurface::Fullscreen);
+            case.display_mirror = true;
+            case.shortcuts.display_mirror = Some("F16".into());
+            let shown = command_state(&build_context_menu(&case), MenuCommand::ToggleDisplayMirror)
+                .expect("mirror row");
+            assert_eq!(shown.0, "✓ 左右反転して表示 (F16)");
+            case.display_mirror = false;
+            let shown = command_state(&build_context_menu(&case), MenuCommand::ToggleDisplayMirror)
+                .expect("mirror row");
+            assert_eq!(shown.0, "左右反転して表示 (F16)");
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_menu_catalog_uses_the_slot_after_rotation() {
+        let id = ContextMenuItemId::ToggleDisplayMirror;
+        assert_eq!(id.stable_name(), "ToggleDisplayMirror");
+        assert_eq!(
+            ContextMenuItemId::parse_stable_name(id.stable_name()),
+            Some(id)
+        );
+        assert_eq!(
+            ContextMenuItemId::from_command(&MenuCommand::ToggleDisplayMirror),
+            Some(id)
+        );
+        assert_eq!(id.parent(), ContextMenuParentId::Root);
+        assert_eq!(id.label(), "左右反転して表示");
+        let order = ContextMenuLayoutSettings::canonical_order(ContextMenuParentId::Root);
+        let slot = order.iter().position(|candidate| *candidate == id).unwrap();
+        assert_eq!(order[slot - 1], ContextMenuItemId::RotateRight);
+        assert_eq!(
+            order[slot + 1],
+            ContextMenuItemId::SetCurrentVideoFrameThumbnail
+        );
+
+        for scenario in [
+            ContextMenuPreviewScenario::FullscreenImage,
+            ContextMenuPreviewScenario::FullscreenVideo,
+        ] {
+            assert!(matches!(
+                context_menu_layout_preview(scenario, &ContextMenuLayoutSettings::default())
+                    .state(id),
+                ContextMenuPreviewItemState::Available { .. }
+            ));
+        }
+        assert_eq!(
+            context_menu_layout_preview(
+                ContextMenuPreviewScenario::GridImage,
+                &ContextMenuLayoutSettings::default()
+            )
+            .state(id),
+            ContextMenuPreviewItemState::Unavailable
+        );
+    }
+
+    #[test]
+    fn display_mirror_1039_legacy_menu_layout_inserts_default_slot_and_preserves_saved_ids() {
+        let id = ContextMenuItemId::ToggleDisplayMirror;
+        let canonical = ContextMenuLayoutSettings::canonical_order(ContextMenuParentId::Root);
+        let slot = canonical
+            .iter()
+            .position(|candidate| *candidate == id)
+            .unwrap();
+        let old: Vec<_> = canonical
+            .iter()
+            .copied()
+            .filter(|candidate| *candidate != id)
+            .collect();
+        let mut reversed = old.clone();
+        reversed.reverse();
+        for saved in [old.clone(), reversed] {
+            let mut layout = ContextMenuLayoutSettings::default();
+            layout.set_order(ContextMenuParentId::Root, &saved);
+            layout.set_visible(ContextMenuItemId::CopyFileName, false);
+            layout.set_separator_before(
+                ContextMenuItemId::RotateRight,
+                ContextMenuSeparatorBefore::Absent,
+            );
+            let json = serde_json::to_string(&layout).unwrap();
+            assert!(
+                !json.contains(id.stable_name()),
+                "fixture must have no new ID"
+            );
+            let restored: ContextMenuLayoutSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored, layout);
+            let resolved = restored.resolved_order(ContextMenuParentId::Root);
+            assert_eq!(resolved[slot], id);
+            assert_eq!(
+                resolved
+                    .into_iter()
+                    .filter(|candidate| *candidate != id)
+                    .collect::<Vec<_>>(),
+                saved
+            );
+            assert!(restored.is_visible(id));
+            assert!(!restored.is_visible(ContextMenuItemId::CopyFileName));
+            assert_eq!(
+                restored.separator_before(ContextMenuItemId::RotateRight),
+                ContextMenuSeparatorBefore::Absent
+            );
+            assert_eq!(
+                serde_json::to_string(&restored).unwrap(),
+                json,
+                "resolving must not rewrite stored settings"
+            );
+        }
+
+        let mut layout = ContextMenuLayoutSettings::default();
+        layout.set_order(ContextMenuParentId::Root, &old);
+        for kind in [
+            ContextMenuItemKind::Image,
+            ContextMenuItemKind::ZipImage,
+            ContextMenuItemKind::PdfPage,
+            ContextMenuItemKind::Video,
+        ] {
+            let mut case = input(kind, ContextMenuSurface::Fullscreen);
+            let expected = build_context_menu(&case);
+            case.layout = layout.clone();
+            assert_eq!(
+                build_context_menu(&case),
+                expected,
+                "old default order: {kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn display_mirror_1039_menu_custom_order_visibility_and_separator_roundtrip() {
+        let id = ContextMenuItemId::ToggleDisplayMirror;
+        let mut layout = ContextMenuLayoutSettings::default();
+        let mut order = layout.resolved_order(ContextMenuParentId::Root);
+        order.retain(|candidate| *candidate != id);
+        order.insert(0, id);
+        layout.set_order(ContextMenuParentId::Root, &order);
+        layout.set_separator_before(id, ContextMenuSeparatorBefore::Absent);
+        let restored: ContextMenuLayoutSettings =
+            serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(restored, layout);
+        for kind in [
+            ContextMenuItemKind::Image,
+            ContextMenuItemKind::ZipImage,
+            ContextMenuItemKind::PdfPage,
+            ContextMenuItemKind::Video,
+        ] {
+            let mut case = input(kind, ContextMenuSurface::Fullscreen);
+            case.layout = restored.clone();
+            let visible = build_context_menu(&case);
+            assert_eq!(root_layout_ids(&visible).first(), Some(&id));
+            case.layout.set_visible(id, false);
+            let hidden: ContextMenuLayoutSettings =
+                serde_json::from_str(&serde_json::to_string(&case.layout).unwrap()).unwrap();
+            case.layout = hidden;
+            assert!(
+                command_state(&build_context_menu(&case), MenuCommand::ToggleDisplayMirror)
+                    .is_none()
+            );
+            assert_eq!(
+                context_menu_layout_preview(
+                    ContextMenuPreviewScenario::FullscreenImage,
+                    &case.layout
+                )
+                .state(id),
+                ContextMenuPreviewItemState::Hidden
+            );
+            case.layout.show_all();
+            assert_eq!(build_context_menu(&case), visible);
+        }
+    }
 
     #[test]
     fn image_combine_reopen_context_uses_index_snapshot_and_busy_reason() {
@@ -2894,6 +3191,7 @@ mod tests {
             kind,
             surface,
             plane_view_copy: false,
+            display_mirror: false,
             is_folder_context: false,
             has_checked: false,
             has_epub_target: false,
@@ -2990,8 +3288,18 @@ mod tests {
                 flipbook: None,
                 combine_reopen: None,
                 organize: None,
-                rotate_left: Some("L".to_string()),
+                rotate_left: Some(
+                    if kind == ContextMenuItemKind::Video
+                        && surface == ContextMenuSurface::Fullscreen
+                    {
+                        "Shift+R"
+                    } else {
+                        "L"
+                    }
+                    .to_string(),
+                ),
                 rotate_right: Some("R".to_string()),
+                display_mirror: None,
                 deselect: Some("Ctrl+D".to_string()),
             },
             layout: ContextMenuLayoutSettings::default(),
@@ -3721,6 +4029,7 @@ mod tests {
             organize: None,
             rotate_left: Some("Shift+F1".to_string()),
             rotate_right: Some("Shift+F2".to_string()),
+            display_mirror: None,
             deselect: Some("Alt+Q".to_string()),
         };
 
@@ -4066,6 +4375,7 @@ mod tests {
                     "編集内容をリセット…",
                     "左に回転 (L)",
                     "右に回転 (R)",
+                    "左右反転して表示",
                     "アプリケーションで開く…",
                     "外部ツールの設定…",
                 ][..],
@@ -4083,6 +4393,7 @@ mod tests {
                     "編集内容をリセット…",
                     "左に回転 (L)",
                     "右に回転 (R)",
+                    "左右反転して表示",
                     "アプリケーションで開く…",
                     "外部ツールの設定…",
                 ][..],
@@ -4099,6 +4410,23 @@ mod tests {
                     "編集内容をリセット…",
                     "左に回転 (L)",
                     "右に回転 (R)",
+                    "左右反転して表示",
+                    "アプリケーションで開く…",
+                    "外部ツールの設定…",
+                ][..],
+            ),
+            (
+                ContextMenuItemKind::Video,
+                &[
+                    "切り取り",
+                    "コピー",
+                    "名前の変更…",
+                    "パスをコピー",
+                    "ファイル名をコピー",
+                    "左に回転 (Shift+R)",
+                    "右に回転 (R)",
+                    "左右反転して表示",
+                    "📌 現在のフレームを動画サムネに設定",
                     "アプリケーションで開く…",
                     "外部ツールの設定…",
                 ][..],
@@ -4165,6 +4493,8 @@ mod tests {
             ContextMenuSurface::Fullscreen,
         )));
         assert!(video_fs.contains(&"📌 現在のフレームを動画サムネに設定".to_string()));
+        assert!(video_fs.contains(&"左に回転 (Shift+R)".to_string()));
+        assert!(video_fs.contains(&"右に回転 (R)".to_string()));
         assert!(!video_fs.contains(&"左に回転 (L)".to_string()));
 
         for kind in [ContextMenuItemKind::ZipImage, ContextMenuItemKind::PdfPage] {
@@ -4731,6 +5061,11 @@ mod tests {
                 "|",
                 "CopyPath",
                 "CopyFileName",
+                "|",
+                "RotateLeft",
+                "RotateRight",
+                "|",
+                "ToggleDisplayMirror",
                 "|",
                 "SetCurrentVideoFrameThumbnail",
                 "|",

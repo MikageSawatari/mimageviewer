@@ -355,6 +355,7 @@ pub(super) fn same_page_turn_view(
         && a.placement == b.placement
         && a.pixels_per_point == b.pixels_per_point
         && a.rotation == b.rotation
+        && a.mirror_x == b.mirror_x
         && a.free_rotation_rad == b.free_rotation_rad
         && a.content_bbox == b.content_bbox
         && a.fit_mode == b.fit_mode

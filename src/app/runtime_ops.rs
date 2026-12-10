@@ -541,6 +541,9 @@ impl App {
     /// scroll_settle helper 群を inherent impl に逃がす都合上、本体を inherent
     /// メソッドに移して trait impl 側から委譲する。
     pub(super) fn on_exit_inner(&mut self) {
+        if let Some(service) = self.sana_colorize.service() {
+            service.shutdown();
+        }
         self.finish_ring_picker_before_persistence();
         // Normal root-close admission already waited through registration and
         // persistence. Fence a bypassed close before any exit-time Settings save.
