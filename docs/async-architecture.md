@@ -1745,11 +1745,12 @@ scope だけは更新する。worker は UI state を直接変更せず、候補
 
 ワーカーが要求を取り出すときは **優先度 (priority フラグ) → 距離 → forward/backward** でソート。
 距離計算は可視範囲の端からの歩数: backward は `scroll_hint - idx`, forward は `idx - visible_end + 1`
-で、同距離では forward (次ページ方向) が先。これは `fs_cache` 先読み / AI アップスケール先読み /
-サムネイルグリッドワーカーの全てで統一されており、`+1, -1, +2, -2, ...` の順 (forward 先) となる
-(共通ヘルパ: 表示順の位置を返す `interleaved_prefetch_positions` と、それを raw item index へ
-引き直す `interleaved_prefetch_targets`)。詳細表示の並べ替え中も前後方向は raw item index の
-大小ではなく表示順の位置で決める。
+で、同距離では forward (次ページ方向) が先。`fs_cache` / AI のページ単位の予備経路も
+`+1, -1, +2, -2, ...` の順 (forward 先) を使う (共通ヘルパ: `interleaved_prefetch_positions` と
+raw item index へ引き直す `interleaved_prefetch_targets`)。ページ送りの AI 見開きは演出の入切に依らず
+表示単位の位置で距離を比較し、同距離では次の単位、単位内は読む順にまとめて追加する。
+現在単位の相方は予算を使わず、前後のページ予算を使い切るまで組を丸ごと追加するため境界で切り上がる。
+詳細一覧の並べ替え中も前後方向は raw item index の大小ではなく表示順の位置で決める。
 
 ### 2.4 GlobalIoSemaphore (I/O 横断調停)
 
@@ -1995,6 +1996,12 @@ blend / finalize の行の帯はプロセス共通の遅延作成する AI 用 R
    キューにすることで「実行は常に 1 件、残りはキューで待つ」になり、cancel 済みジョブは
    pop 時に推論せず `Cancelled` を返す。`evict_final_pipeline_cache` が keep_set 外の
    pending に cancel フラグを立てれば、GPU 推論が始まる前に捨てられる。
+
+先読み窓は `ai_prefetch_plan` を final AI (拡大 / ノイズ除去)、着色の producer と 2 つの状態行で共有する。
+段 H では演出 OFF の見開きもリリース済みの演出 ON と同じ単位計算にそろえた。通常の中央見開きでは既定の前 3 / 後 2 が
+相方込み 5 候補から 7 候補になるが、以下の同時 1 ジョブの gate は変えない。演出 OFF の単ページは従来のページ計算のまま。
+live の元画像・final AI・final composite は同じ AI 窓を加えた source keep-set で退去し、retained の件数 / MiB の上限とは別に扱う。
+この変更は live cache に新しい byte 上限を設けるものではない。仕様根拠は [AI 着色計画 §15.6](ai-colorize-1020-plan.md)。
 
 優先度とキャンセル規約:
 

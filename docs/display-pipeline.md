@@ -4594,22 +4594,22 @@ AI を含む段では各エントリの合成中に AI も実行する。焼き�
 - **AI 先読み (新パイプライン)**: `App::prefetch_final_ai` がフルスクリーン更新ループ
   終盤で呼ばれ、現在ページの `final_ai_pending` (cancel フラグ除く) が空のときだけ
   隣接ページの `final_ai` 推論を 1 件 spawn する。`ai_prefetch_targets` で前後の
-  対象 idx を `ai_upscale_prefetch_forward / back` 件まで取得する。同じ更新入口から
+  対象 idx を `ai_upscale_prefetch_forward / back` のページ予算で取得する。見開きは表示単位を分割しないため、境界で予算を切り上げる。同じ更新入口から
   カラー化の final composite 先読みも行い、AI 使用ページは `final_ai_cache` 完成後、
   AI 不使用ページは edit pixels 準備後に 1 件ずつ final-effect worker へ送る。
   対象列はアップスケール / ノイズ除去の final AI と、カラー化 / Creative LUT の
-  final effect で共通である。ページ単位の見開きでは表示単位の読み順先頭が現在 idx になり、
-  同じ見開きの相方が前方 1 枚目を使う。既定の後方 2 / 前方 3 は、表紙なしの 2 ページ見開きで
-  直前・直後の表示単位を両ページとも範囲へ含める。v3.7.0 では旧既定の前方 2 だけを版境界で
-  一度 3 へ移行し、保存済みの後方値は変更しない。表紙ありモードの末尾から先頭への循環は
-  この範囲計算へ含めない。
-  未リリース§1.341のlocal pagedアニメーションONでは、source/AI先読みとも通常navigationの
-  表示unitから対象を選び、予算境界の組を分割しない。現在の相方は予算を消費せず、末尾unitの
-  実画像である補助表紙も同unitの需要へ含める。source/AI双方の需要をlive keepに合流し、
-  indicatorの方向もunit位置で示す。Retained PDF FinalAiのみ残る隣頁は、既存final-effect workerと
-  paced pollでGPU素材を準備する（AI先読みゼロでも既存結果の再利用は可能）。Retained pageの
-  entries/bytes共有LRU上限は維持し、受理までに素材が間に合わなければinstantとする。
-  OFF・連結・Split・Remoteの既存範囲計算は変更しない。詳細はページめくり設計§26.8。
+  final effect で共通である。ページ送りの見開きは演出の入切に依らず、現在単位の相方を予算外で含め、
+  その後は単位位置の距離順・同距離では前方優先、単位内は読む順に追加する。ページ予算を消費するのは単位の追加後である。
+  通常の 2 ページ見開きで既定の後方 2 / 前方 3 は、相方 1 + 前方 4 + 後方 2 = 7 候補になる。
+  演出 OFF の見開きへの適用は §1.1020 段 H の意図した変更で、演出 ON で既に使われていた数え方と同じ。
+  演出 OFF の単ページ・連結読み・Split・Remote・単位を作れない場合は従来のページ単位の予備経路を維持する。
+  元画像の演出用先読みは演出 ON の条件を保つ。live keepには同じ AI 窓を合流し、`final_ai_cache` と final composite は keep-set 外で退去する。
+  追加の final AI 候補も既存の同時 1 ジョブで処理し、retained page の entries/bytes 共通 LRU は別層のまま維持する。
+  末尾 unit に添える実画像の補助表紙もその unit の需要に含めるが、末尾から先頭への循環先読みはしない。
+  演出 ON では source/AI とも通常 navigation の表示 unit から対象を選び、indicator の方向も unit 位置で示す。
+  Retained PDF FinalAi のみ残る隣頁は既存 final-effect worker と paced poll で GPU 素材を準備する
+  (AI 先読みゼロでも既存結果の再利用は可能)。受理までに素材が間に合わなければ instant とする。
+  詳細は [AI 着色計画 §15.6](ai-colorize-1020-plan.md) とページめくり設計 §26.8。
   ⚠️ **退行注意**: Pipeline P1 リファクタ (be05cfef) で旧 `prefetch_ai_upscale` が
   dead code 化され、新版が未実装のまま 1 リリース過ごした。`App::update` の
   「フルスクリーン work セクション」(= `// AI 先読み (新パイプライン)` コメント) を

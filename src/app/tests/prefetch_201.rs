@@ -2,6 +2,11 @@ use super::*;
 
 fn paged_spread_app(mode: crate::settings::SpreadMode) -> crate::app::AppTestEnvForTest {
     let mut app = setup_app_for_test();
+    assert!(!app.settings.page_turn_animation_enabled);
+    assert!(
+        app.current_folder.is_none(),
+        "this fixture has no complete-book cover supplement"
+    );
     app.items = (0..8)
         .map(|page| GridItem::Image(PathBuf::from(format!("C:/prefetch/{page:02}.png"))))
         .collect();
@@ -21,7 +26,7 @@ fn default_prefetch_range_covers_both_adjacent_spread_units_from_the_landing_anc
             crate::ui_fullscreen::SpreadPair::Double { left: 2, right: 3 },
             0,
             4,
-            vec![3, 1, 4, 0, 5],
+            vec![3, 4, 5, 0, 1, 6, 7],
         ),
         (
             crate::settings::SpreadMode::Rtl,
@@ -29,7 +34,7 @@ fn default_prefetch_range_covers_both_adjacent_spread_units_from_the_landing_anc
             crate::ui_fullscreen::SpreadPair::Double { left: 3, right: 2 },
             0,
             4,
-            vec![3, 1, 4, 0, 5],
+            vec![3, 4, 5, 0, 1, 6, 7],
         ),
         (
             crate::settings::SpreadMode::LtrCover,
@@ -37,7 +42,7 @@ fn default_prefetch_range_covers_both_adjacent_spread_units_from_the_landing_anc
             crate::ui_fullscreen::SpreadPair::Double { left: 3, right: 4 },
             1,
             5,
-            vec![4, 2, 5, 1, 6],
+            vec![4, 5, 6, 1, 2, 7],
         ),
         (
             crate::settings::SpreadMode::RtlCover,
@@ -45,7 +50,7 @@ fn default_prefetch_range_covers_both_adjacent_spread_units_from_the_landing_anc
             crate::ui_fullscreen::SpreadPair::Double { left: 4, right: 3 },
             1,
             5,
-            vec![4, 2, 5, 1, 6],
+            vec![4, 5, 6, 1, 2, 7],
         ),
     ] {
         let mut app = paged_spread_app(mode);
@@ -84,11 +89,18 @@ fn default_prefetch_range_covers_both_adjacent_spread_units_from_the_landing_anc
             crate::ui_fullscreen::FsPageNav::Target(next_anchor)
         );
 
-        // From anchor 2, distance 1 is the current partner. Backward 2 and
-        // forward 3 are therefore the first ranges that contain every page of
-        // the previous and next two-page units.
+        // Stage H: the current unit's partner is free. Add whole units in
+        // distance order (forward first on ties), consuming each side's page
+        // budget only after adding the unit. Forward 3 rounds up to two pairs;
+        // backward 2 includes the complete previous pair. Cover modes reach
+        // terminal singleton 7 here, without a complete-book cover supplement.
         let targets = app.ai_prefetch_targets(anchor);
         assert_eq!(targets, expected_targets);
+        assert_eq!(
+            targets.first(),
+            Some(&(anchor + 1)),
+            "the current partner comes first"
+        );
         let adjacent_pages = match mode.has_cover() {
             false => [0, 1, 4, 5],
             true => [1, 2, 5, 6],
@@ -103,7 +115,7 @@ fn default_prefetch_range_covers_both_adjacent_spread_units_from_the_landing_anc
 }
 
 #[test]
-fn first_spread_anchor_uses_one_forward_slot_for_its_current_partner() {
+fn first_spread_anchor_keeps_partner_outside_forward_budget_and_rounds_to_whole_units() {
     for mode in [
         crate::settings::SpreadMode::Ltr,
         crate::settings::SpreadMode::Rtl,
@@ -112,8 +124,19 @@ fn first_spread_anchor_uses_one_forward_slot_for_its_current_partner() {
         app.fullscreen_idx = Some(0);
         assert_eq!(
             app.ai_prefetch_targets(0),
-            vec![1, 2, 3],
-            "{mode:?}: forward 3 must include current partner plus both next-unit pages"
+            vec![1, 2, 3, 4, 5],
+            "{mode:?}: the partner is free and forward 3 includes two complete next units"
         );
     }
+}
+
+#[test]
+fn single_page_ai_prefetch_preserves_page_counted_window_without_animation() {
+    let mut app = paged_spread_app(crate::settings::SpreadMode::Single);
+    assert_eq!(app.settings.ai_upscale_prefetch_forward, 3);
+    assert_eq!(app.settings.ai_upscale_prefetch_back, 2);
+    app.fullscreen_idx = Some(2);
+    assert_eq!(app.ai_prefetch_targets(2), vec![3, 1, 4, 0, 5]);
+    app.fullscreen_idx = Some(0);
+    assert_eq!(app.ai_prefetch_targets(0), vec![1, 2, 3]);
 }
