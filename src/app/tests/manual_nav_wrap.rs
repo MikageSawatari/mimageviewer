@@ -1578,7 +1578,7 @@ mod rar_boundary_tests {
                 )
                 .collect::<Vec<_>>();
             let mut record = crate::book_composition::BookComposition::new(
-                crate::settings::ReadingDirection::Ltr,
+                crate::book_composition::ReadingDirection::Ltr,
                 pages.clone(),
             );
             record.hidden_pages = pages;
