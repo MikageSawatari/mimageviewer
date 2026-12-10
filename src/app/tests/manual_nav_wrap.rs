@@ -147,6 +147,39 @@ mod rar_boundary_tests {
         )
     }
 
+    fn rar_boundary_grid_enter(app: &mut App, ctx: &egui::Context, index: usize) {
+        assert!(app.fullscreen_idx.is_none(), "Enter starts from the grid");
+        assert!(matches!(
+            app.items.get(index),
+            Some(GridItem::ConvertibleArchive { .. } | GridItem::ZipImage { .. })
+        ));
+        assert!(app.visible_indices.contains(&index));
+        assert!(app.grid_item_input_allowed());
+        app.folder_pane.set_focus_grid();
+        app.selected = Some(index);
+        app.keymap = crate::keymap::Keymap::from_ini_str("[Grid]\nGridOpenSelected = Enter\n");
+        // RAR opens start their archive request inside handle_keyboard; they do
+        // not use the Folder/ZIP/PDF counter or return a GridVirtual navigation.
+        // Check the resulting page list/fullscreen below, through the real workers.
+        let events = std::iter::once(egui::Event::ModifiersChanged(egui::Modifiers::NONE))
+            .chain([true, false].map(|pressed| egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }))
+            .collect();
+        ctx.run_pass(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| assert!(app.handle_keyboard(ctx).is_none()),
+        )
+        .drop_without_applying_deltas();
+    }
+
     fn rar_boundary_tick(app: &mut App, ctx: &egui::Context) {
         if let Some(result) = app.poll_folder_nav() {
             app.apply_folder_nav_result(ctx, result);
@@ -284,7 +317,7 @@ mod rar_boundary_tests {
             assert!(
                 matches!(&app.items[0], GridItem::ConvertibleArchive { path, .. } if path == &first)
             );
-            super::source_kind_open_418::drive_grid_open_418(app, true);
+            rar_boundary_grid_enter(app, &ctx, 0);
         } else {
             app.load_folder_or_convert_archive_with_auto_fullscreen(first.clone(), true);
         }
@@ -308,7 +341,11 @@ mod rar_boundary_tests {
         }
         assert_eq!(app.items.len(), if chapters { 2 } else { 4 });
         let last = app.items.len() - if spread { 2 } else { 1 };
-        app.open_fullscreen(last, HistoryTrigger::UserChosen);
+        if from_list {
+            rar_boundary_grid_enter(app, &ctx, last);
+        } else {
+            app.open_fullscreen(last, HistoryTrigger::UserChosen);
+        }
         rar_boundary_settle(app, &ctx);
         app.spread_mode = if spread {
             crate::settings::SpreadMode::Ltr
