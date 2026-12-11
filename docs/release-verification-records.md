@@ -12,6 +12,19 @@
 
 ---
 
+## v6.0.0 (2026-12-11)
+
+- **対象**: 付箋ボード・AI 着色 (Sana)・左右反転表示・再生中の回転・絞り込みの「ページ数」・場所欄のドライブ移動・検索欄の × ほか (CHANGELOG の v6.0.0)。公開日を 12-11 へ前倒し (利用者決定)。
+- **配布ビルドの入力**: master `3f0b68a45` (版上げ `b877e20fa`・サイトマップ `793ab4497`・日付と What's New の snapshot の更新の後)。この記録と `docs/panic-acknowledged.tsv` は配布ビルドの後の文書だけのコミット。
+- **依存**: 上げない (egui 0.38・PDFium 8206・Rust 1.100.1・mIV Sound の上流 v0.21.0・通常のクレートの小さな更新 47 件は見送り)。FFmpeg・LibRaw・libavif・ONNX Runtime 1.24.4・DirectML 1.15.4・VST3 SDK・tantivy は最新。v5.17.0 から Cargo.lock は workspace の版番号だけ。VST3 host・Susie worker のソースは変更なし (`-SkipVst3Bridge`、Susie は作り直さず 12-10 の exe のまま。`setup-susie-worker.sh` は i686 target 未導入で止まる)。検索 UI は変わったが tantivy の索引・照会には触れていないので bench は省略。
+- **panic.log**: 新しい 1 種 (`vendor\egui-wgpu\src\renderer.rs:1126` staging buffer の作成失敗、2026-12-09 22:06:41) を `external` と判断。同じ秒に別のアプリ (TotalMixFX) も NVIDIA の `nvwgf2umx.dll` 32.0.16.2101 の中で 0xc0000005 で落ちており、GPU ドライバ側の障害と見た。以後 `check-panic-log.ps1` exit 0 (18 種)。`cargo fmt --all --check` 成功、CI 直近 5 件成功。
+- **自動テスト**: test-script 版の lib 全件 (`3f0b68a45`) は 1 回目 25,625 件成功・1 件 timeout。timeout の `app::collection_navigation::tests::changed_manual_wrap_replaces_queued_input_from_the_pending_native_landing` はテスト本体が「ok、0.25 秒」と出力した後にプロセスが終了せず 300 秒に達した (終了処理での停止)。単独の stress 40 回は全成功、直近 40 回の全件の記録にこの形は無い。2 回目の全件は 25,626 件すべて成功・130 件対象外 (1,088 秒)。配布ビルドの test-full も通過。
+- **ReleaseChecks (サブ PC 担当がターミナル パネルから実行、利用者了承 2026-12-11「サブPCでReleaseCheckながしてOKです」)**: キット `relcheck-3f0b68a45-20261211-051533` (manifest `db6cb800…bde0`)。本番 run `release-checks-20261211-060044-5365ece6` は **PASS_WITH_WARNINGS (exit 0)**、7 ケース PASS・2 ケース PASS_WITH_WARNINGS。警告は perf cached / uncached の drawn <16 ms (RDP、従来どおり WARN のみ)。pre_grid raw p95 は 0.242 / 0.251 ms (p50 0.174 / 0.177) で基準 0.3 ms 以内に戻った。100 ms 超 0 件、unexplained 0 件。メイン PC の `Receive-ReleaseCheckResult.ps1` の照合でも同じ判定。
+  - 途中でサブ PC の実行が止まった。Windows Update の再起動の確認画面が前面にあり、Claude アプリの許可待ちが見えていなかった (観測者: 利用者)。利用者が再開した。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-11 18:08 完了): 単体exe・setup.exe・portable の exe は `signtool verify /pa` 成功。portable の各 PE も build-dist が署名と検証を実施、PE 依存の閉包 (vcrt-pe: portable 36 PE・installer 1 PE) と app icon の検査も通過。ProductVersion 6.0.0。SHA-256: `mimageviewer.exe` `1bf21794a9e0f1965f22f0431531a25e411dea62f22656baff5b6893f69e17e6` (654,010,968 bytes)、`mImageViewer_setup.exe` `bd444c7ac1b3b5cee37b50384ecd03bf33bc2f28d3341ef03f1e5b8b15ac71af` (287,226,416)、`mImageViewer_portable_v6.0.0.zip` `1637420223a7003ad8f4a7f73270f7219401f8cb74cd2683aa451e8820628b45` (340,947,585)。
+- **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (再署名のみ)。
+- **確認**: 利用者がインストーラ版で確認 (2026-12-11、利用者の言葉: 「確認しました」「それ以外は良さそうです」)。検索欄の × と履歴の ▼ でカーソルが指の形にならず押せる範囲が分かりにくい点は §1.1048 として v6.1 へ。
+
 ## v5.17.0 (2026-12-09)
 
 - **対象**: §1.1028 (AI タグを 1 ファイル 1 行で持つ形への作り替えと、初回起動の変換)・§1.1032 (タグビューの検索を入力が約 0.3 秒止まってから行う)・§1.984 の続き (動画アップスケールの Input changed)・§1.1030 (UnifyZip の末尾 NUL 付き ZIP 名)・バージョン情報と製品ページの #mImageViewer の投稿のお願い。§1.1026 は入れず v6.0.0 へ延期 (利用者 2026-12-09。3 件のうち使っていない語の一覧は §1.1028 で消えた)。
