@@ -3245,11 +3245,15 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         let root = app.tmp.path().join("stack-followup-1045");
         let mut entries = Vec::new();
+        // The default trailing-number rule needs two distinct keys in each parent.
+        // Keep the added singletons older than both members of their parent's stack.
         for (relative, mtime) in [
             ("B/a_1.png", 10),
             ("B/a_2.png", 40),
+            ("B/c_1.png", 5),
             ("A/z_1.png", 30),
             ("A/z_2.png", 20),
+            ("A/y_1.png", 15),
         ] {
             let path = root.join(relative);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3288,7 +3292,21 @@ mod tests {
     fn stack_followup_fixture() -> crate::app::AppTestEnvForTest {
         let mut app = pending_stack_followup_fixture();
         finish_followup_stack(&mut app);
-        assert_eq!(app.stack_view.as_ref().unwrap().groups.len(), 2);
+        let view = app.stack_view.as_ref().unwrap();
+        // Single-image groups remain in groups, but materialize as ordinary Image cells.
+        assert_eq!(view.groups.len(), 4);
+        assert_eq!(
+            view.groups.iter().filter(|group| group.is_stack()).count(),
+            2
+        );
+        assert_eq!(app.stack_active_rule.as_deref(), Some("末尾連番"));
+        assert_eq!(
+            app.items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["a", "c_1.png", "y_1.png", "z"]
+        );
         app
     }
 
@@ -3359,10 +3377,12 @@ mod tests {
         assert_eq!(
             followup_flat_paths(&app),
             [
+                root.join("A/y_1.png"),
                 root.join("A/z_1.png"),
                 root.join("A/z_2.png"),
                 root.join("B/a_1.png"),
                 root.join("B/a_2.png"),
+                root.join("B/c_1.png"),
             ]
         );
         assert_eq!(
@@ -3372,6 +3392,7 @@ mod tests {
                 .unwrap()
                 .aggregated_index_for_member_path(&selected_path)
         );
+        assert_eq!(app.selected, Some(2));
     }
 
     fn assert_repeated_sort_selection(
@@ -3397,7 +3418,7 @@ mod tests {
         assert!(app.stack_script_pending.is_some());
         assert_eq!(
             app.items[app.selected.unwrap()].drag_source_path(),
-            Some(root.join("A/z_1.png").as_path())
+            Some(root.join("A/y_1.png").as_path())
         );
         assert_eq!(
             app.stack_selection_target,
@@ -3436,12 +3457,31 @@ mod tests {
             Some(SubfolderInstallPurpose::SortRefreshStack { target }) if target == &expected));
         app.finish_subfolder_expansion_prepare_for_test();
         finish_followup_stack(&mut app);
+        assert_eq!(
+            followup_flat_paths(&app),
+            [
+                root.join("A/z_1.png"),
+                root.join("A/z_2.png"),
+                root.join("A/y_1.png"),
+                root.join("B/a_2.png"),
+                root.join("B/a_1.png"),
+                root.join("B/c_1.png"),
+            ]
+        );
         let selected = match expected.unwrap() {
-            StackSelectionTarget::MemberPath(path) => app
-                .stack_view
-                .as_ref()
-                .unwrap()
-                .aggregated_index_for_member_path(&path),
+            StackSelectionTarget::MemberPath(path) => {
+                let index = app
+                    .stack_view
+                    .as_ref()
+                    .unwrap()
+                    .aggregated_index_for_member_path(&path);
+                // Folder/date order: A/z stack, A/y image, B/a stack, B/c image.
+                assert_eq!(
+                    index,
+                    Some(if path == root.join("B/a_1.png") { 2 } else { 0 })
+                );
+                index
+            }
             StackSelectionTarget::Clear => None,
             StackSelectionTarget::GroupKey(_) => unreachable!(),
         };
@@ -3504,6 +3544,7 @@ mod tests {
                 .unwrap()
                 .aggregated_index_for_member_path(&path)
         );
+        assert_eq!(app.selected, Some(2));
     }
 
     #[test]
@@ -3522,6 +3563,8 @@ mod tests {
                 root.join("B/a_1.png"),
                 root.join("A/z_1.png"),
                 root.join("A/z_2.png"),
+                root.join("A/y_1.png"),
+                root.join("B/c_1.png"),
             ]
         );
     }
@@ -3547,7 +3590,7 @@ mod tests {
         assert!(!app.stack_mode_requested);
         assert!(app.stack_view.is_none());
         assert!(app.stack_script_pending.is_none());
-        assert_eq!(app.items.len(), 4);
+        assert_eq!(app.items.len(), 6);
     }
 
     #[test]
@@ -3559,6 +3602,7 @@ mod tests {
         finish_list_hydration_for_test(&mut app);
         assert!(!app.stack_mode_requested);
         assert!(app.stack_view.is_none());
+        assert_eq!(app.items.len(), 6);
         app.settings.sort_order = crate::settings::SortOrder::DateDesc;
         app.apply_sort_change_reload();
         app.finish_subfolder_expansion_prepare_for_test();
@@ -3566,6 +3610,7 @@ mod tests {
         assert!(!app.stack_mode_requested);
         assert!(app.stack_view.is_none());
         assert!(app.stack_script_pending.is_none());
+        assert_eq!(app.items.len(), 6);
     }
 
     #[test]
@@ -3583,6 +3628,7 @@ mod tests {
         finish_list_hydration_for_test(&mut app);
         assert!(!app.stack_mode_requested);
         assert!(app.stack_script_pending.is_none());
+        assert_eq!(app.items.len(), 6);
     }
 
     #[test]
@@ -3596,11 +3642,27 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         app.load_folder_and_finish_for_test(other.clone());
         finish_list_hydration_for_test(&mut app);
+        // Ordinary folder navigation keeps the user's stack toggle (released
+        // behavior). The held sort completion must leave the navigated
+        // folder's state exactly as navigation produced it.
+        let stack_requested_after_navigation = app.stack_mode_requested;
+        let stack_view_after_navigation = app.stack_view.clone();
+        let stack_pending_after_navigation = app.stack_script_pending.is_some();
+        let items_after_navigation = app.items.len();
         app.install_prepared_subfolder_expansion_owned(prepared, None, owner);
         assert_eq!(app.current_folder.as_deref(), Some(other.as_path()));
-        assert!(!app.stack_mode_requested);
-        assert!(app.stack_view.is_none());
-        assert!(app.stack_script_pending.is_none());
+        assert_eq!(app.stack_mode_requested, stack_requested_after_navigation);
+        match (&app.stack_view, &stack_view_after_navigation) {
+            (None, None) => {}
+            (Some(now), Some(before)) => assert!(Arc::ptr_eq(now, before)),
+            _ => panic!("held sort completion changed the navigated stack view"),
+        }
+        assert_eq!(
+            app.stack_script_pending.is_some(),
+            stack_pending_after_navigation
+        );
+        assert_eq!(app.items.len(), items_after_navigation);
+        assert!(app.subfolder_expansion_install_pending.is_none());
     }
 
     #[test]
@@ -3614,6 +3676,8 @@ mod tests {
         assert!(app.subfolder_expansion_install_pending.is_some());
         app.finish_subfolder_expansion_prepare_for_test();
         finish_followup_stack(&mut app);
+        assert_eq!(app.stack_view.as_ref().unwrap().groups.len(), 4);
+        assert_eq!(app.items.len(), 4);
     }
 
     #[test]
@@ -3640,12 +3704,29 @@ mod tests {
             }
             assert!(!app.subfolder_stack_sort_adoption_pending());
             finish_followup_stack(&mut app);
-            let expected_first = if cancel_sort {
-                "B/a_1.png"
+            let expected = if cancel_sort {
+                [
+                    "B/a_1.png",
+                    "B/a_2.png",
+                    "B/c_1.png",
+                    "A/y_1.png",
+                    "A/z_1.png",
+                    "A/z_2.png",
+                ]
             } else {
-                "A/z_1.png"
+                [
+                    "A/y_1.png",
+                    "A/z_1.png",
+                    "A/z_2.png",
+                    "B/a_1.png",
+                    "B/a_2.png",
+                    "B/c_1.png",
+                ]
             };
-            assert_eq!(followup_flat_paths(&app)[0], root.join(expected_first));
+            assert_eq!(
+                followup_flat_paths(&app),
+                expected.map(|path| root.join(path))
+            );
         }
     }
 
