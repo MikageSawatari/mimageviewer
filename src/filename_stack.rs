@@ -217,8 +217,8 @@ pub(crate) fn group_by_keys_with_order(
     group_by_keys(media, keys, SortOrder::FileName)
 }
 
-/// Positions in the already arranged, unstacked listing. Both projections use
-/// this sole order snapshot; grouping keys and category settings cannot reorder it.
+/// Construction input: positions in the already arranged, unstacked listing.
+/// Converted once to cell anchors; per-member positions are not retained by the view.
 #[derive(Clone, Default)]
 pub(crate) struct StackListingOrder {
     passthrough: Vec<usize>,
@@ -253,6 +253,14 @@ impl StackListingOrder {
     }
 }
 
+/// The view's sole order owner. Group anchors stay at their construction-time
+/// first-member positions, even when deletion replaces the representative.
+#[derive(Clone)]
+struct StackCellAnchors {
+    passthrough: Vec<usize>,
+    groups: Vec<usize>,
+}
+
 enum StackCell {
     Passthrough(usize),
     Group(usize),
@@ -266,8 +274,8 @@ enum StackCell {
 /// の先頭へジャンプ、`Ctrl+↓↑` はフォルダ移動 (据え置き)。メンバーグリッドは設けない
 /// (1 枚スタックの割合が高く、毎回中間グリッドを挟むと煩雑なため。実機フィードバック 2026-06-20)。
 ///
-/// `passthrough` は画像・動画以外のセル列。`listing_order` に元一覧での位置を保持し、
-/// 各グループは生存メンバーの最初の位置へ置く。カテゴリ行分けは元一覧で完了済み。
+/// `passthrough` は画像・動画以外のセル列。`cell_anchors` が構築時の元一覧での位置を保持し、
+/// 削除ではセルを移動しない。カテゴリ行分けは元一覧で完了済み。
 /// (`GridItem` が `Debug` 非対応のため `Debug` は derive しない。)
 #[derive(Clone)]
 pub struct StackView {
@@ -276,7 +284,7 @@ pub struct StackView {
     /// グループ化区切り文字 (構築時の値)。
     pub separator: char,
     order: StackOrderSnapshot,
-    listing_order: StackListingOrder,
+    cell_anchors: StackCellAnchors,
     /// 画像・動画以外の素通しセル。
     pub passthrough: Vec<GridItem>,
     /// `passthrough` と同インデックスの `(mtime, size)`。
@@ -325,13 +333,19 @@ impl StackView {
         view.passthrough_sort_metas
             .retain(|_| *flags.next().unwrap());
         let mut flags = keep.iter();
-        view.listing_order
+        view.cell_anchors
             .passthrough
             .retain(|_| *flags.next().unwrap());
-        view.listing_order.media.retain(|path, _| !matches(path));
         for group in &mut view.groups {
             group.members.retain(|member| !matches(&member.path));
         }
+        let keep_groups = view
+            .groups
+            .iter()
+            .map(|group| !group.members.is_empty())
+            .collect::<Vec<_>>();
+        let mut flags = keep_groups.iter();
+        view.cell_anchors.groups.retain(|_| *flags.next().unwrap());
         view.groups.retain(|group| !group.members.is_empty());
         view.rebuild_materialized_index_maps();
         view
@@ -402,11 +416,26 @@ impl StackView {
         listing_order: StackListingOrder,
     ) -> Self {
         assert_eq!(passthrough.len(), listing_order.passthrough.len());
+        let group_anchors = groups
+            .iter()
+            .map(|group| {
+                group
+                    .members
+                    .iter()
+                    .map(|member| listing_order.media[&member.path])
+                    .min()
+                    .expect("nonempty stack group")
+            })
+            .collect();
+        let cell_anchors = StackCellAnchors {
+            passthrough: listing_order.passthrough,
+            groups: group_anchors,
+        };
         let mut view = Self {
             folder,
             separator,
             order: StackOrderSnapshot::Standard,
-            listing_order,
+            cell_anchors,
             passthrough,
             passthrough_metas,
             passthrough_sort_metas,
@@ -462,26 +491,20 @@ impl StackView {
         self.groups.iter().any(|g| g.is_stack())
     }
 
-    /// Merge cells by original positions; deletion may move a group's first member.
+    /// Merge cells by fixed anchors. Deletion only removes cells or members.
     fn ordered_cells(&self) -> Vec<StackCell> {
         let mut cells = Vec::with_capacity(self.passthrough.len() + self.groups.len());
-        for (index, &position) in self.listing_order.passthrough.iter().enumerate() {
+        for (index, &position) in self.cell_anchors.passthrough.iter().enumerate() {
             cells.push((position, StackCell::Passthrough(index)));
         }
-        for (index, group) in self.groups.iter().enumerate() {
-            let position = group
-                .members
-                .iter()
-                .map(|member| self.listing_order.media[&member.path])
-                .min()
-                .expect("nonempty stack group");
+        for (index, &position) in self.cell_anchors.groups.iter().enumerate() {
             cells.push((position, StackCell::Group(index)));
         }
         cells.sort_unstable_by_key(|(position, _)| *position);
         cells.into_iter().map(|(_, cell)| cell).collect()
     }
 
-    /// Collapse each group at its first member's position in the original listing.
+    /// Collapse each group at its fixed construction-time first-member position.
     pub fn materialize_aggregated(&self) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
         let mut items = Vec::with_capacity(self.passthrough.len() + self.groups.len());
         let mut metas = Vec::with_capacity(items.capacity());
@@ -1052,37 +1075,192 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stack_order_1045_deletion_repositions_group_to_first_surviving_member() {
-        let media = stack_order_1045_global_media();
-        let mut listing = media.iter().map(member_item).collect::<Vec<_>>();
-        let removed_rep = img_at("B", "a_p0.jpg").path;
-        let first = listing
+    fn assert_deletion_only_filters(before: &StackView, removed: &[PathBuf]) -> StackView {
+        let is_removed = |path: &Path| removed.iter().any(|root| path.starts_with(root));
+        let (before_flat, before_metas) = before.materialize_flat();
+        let expected_rows = before_flat
             .iter()
-            .position(|it| it.drag_source_path() == Some(removed_rep.as_path()))
-            .unwrap();
-        listing.insert(first + 1, GridItem::Audio(PathBuf::from(r"C:\dl\keep.mp3")));
-        listing.insert(0, folder("remove"));
-        let view = view_from_listing(&listing, media.clone(), SortOrder::FileName);
-        // Removing the representative moves its remaining singleton past audio.
-        let survivor =
-            view.without_removed_paths(&[removed_rep.clone(), PathBuf::from(r"C:\dl\remove")]);
-        let remaining = listing
-            .into_iter()
-            .filter(|it| {
-                it.drag_source_path() != Some(removed_rep.as_path())
-                    && it.drag_source_path() != Some(Path::new(r"C:\dl\remove"))
-            })
+            .zip(&before_metas)
+            .filter(|(item, _)| !item.drag_source_path().is_some_and(is_removed))
+            .map(|(item, meta)| (item.clone(), *meta))
             .collect::<Vec<_>>();
-        assert_listing_projection(&survivor, &remaining);
-        let flat = survivor.materialize_flat().0;
-        assert!(
-            flat.iter().position(|it| it.name() == "keep.mp3").unwrap()
-                < flat.iter().position(|it| it.name() == "a_p1.jpg").unwrap()
+        let mut expected_aggregate = Vec::new();
+        for (index, item) in before.materialize_aggregated().0.into_iter().enumerate() {
+            if let Some(group) = before.aggregated_group_by_index[index] {
+                let original = &before.groups[group];
+                let members = original
+                    .members
+                    .iter()
+                    .filter(|m| !is_removed(&m.path))
+                    .collect::<Vec<_>>();
+                if let Some(rep) = members.first() {
+                    expected_aggregate.push(if members.len() >= 2 && !rep.is_video {
+                        GridItem::Stack {
+                            key: original.key.clone(),
+                            representative: rep.path.clone(),
+                            count: members.len(),
+                        }
+                    } else {
+                        member_item(rep)
+                    });
+                }
+            } else if !item.drag_source_path().is_some_and(is_removed) {
+                expected_aggregate.push(item);
+            }
+        }
+        let after = before.without_removed_paths(removed);
+        let (flat, metas) = after.materialize_flat();
+        assert_eq!(
+            flat,
+            expected_rows
+                .iter()
+                .map(|(item, _)| item.clone())
+                .collect::<Vec<_>>()
         );
-        assert_eq!(view.groups.iter().map(StackGroup::count).sum::<usize>(), 5);
-        let survivor = survivor.without_removed_paths(&[PathBuf::from(r"C:\dl\A")]);
-        assert_eq!(survivor.materialize_flat().0.len(), 3);
+        assert_eq!(
+            metas,
+            expected_rows
+                .iter()
+                .map(|(_, meta)| *meta)
+                .collect::<Vec<_>>()
+        );
+        let aggregate = after.materialize_aggregated().0;
+        assert_eq!(aggregate, expected_aggregate);
+        let mut offset = 0;
+        let mut starts = Vec::new();
+        for (aggregate_index, item) in aggregate.iter().enumerate() {
+            let group = after.groups.iter().position(|g| match item {
+                GridItem::Stack { key, .. } => &g.key == key,
+                GridItem::Image(path) | GridItem::Video(path) => {
+                    g.members.iter().any(|m| &m.path == path)
+                }
+                _ => false,
+            });
+            if let Some(group) = group {
+                assert_eq!(
+                    after.flat_index_for_aggregated(aggregate_index),
+                    Some(offset)
+                );
+                assert_eq!(after.flat_start_of_group(group), Some(offset));
+                starts.push((offset, after.groups[group].count()));
+                for member in &after.groups[group].members {
+                    assert_eq!(flat[offset], member_item(member));
+                    assert_eq!(after.group_of_flat_index(offset), Some(group));
+                    assert_eq!(
+                        after.aggregated_index_of_group(after.group_of_flat_index(offset).unwrap()),
+                        aggregate_index
+                    );
+                    assert_eq!(
+                        after.aggregated_index_for_member_path(&member.path),
+                        Some(aggregate_index)
+                    );
+                    offset += 1;
+                }
+            } else {
+                assert_eq!(after.flat_index_for_aggregated(aggregate_index), None);
+                assert_eq!(after.group_of_flat_index(offset), None);
+                assert_eq!(after.stack_jump_target(offset, true), None);
+                assert_eq!(after.stack_jump_target(offset, false), None);
+                offset += 1;
+            }
+        }
+        assert_eq!(offset, flat.len());
+        for (index, &(start, count)) in starts.iter().enumerate() {
+            for current in start..start + count {
+                assert_eq!(
+                    after.stack_jump_target(current, true),
+                    starts.get(index + 1).map(|&(next, _)| next)
+                );
+                assert_eq!(
+                    after.stack_jump_target(current, false),
+                    if current > start {
+                        Some(start)
+                    } else {
+                        index.checked_sub(1).map(|previous| starts[previous].0)
+                    }
+                );
+            }
+        }
+        after
+    }
+
+    #[test]
+    fn stack_order_1045_delete_representative_keeps_original_cell_anchor() {
+        let media = vec![
+            img_dated("a_p0.jpg", 400),
+            img_dated("b_p0.jpg", 300),
+            img_dated("a_p1.jpg", 200),
+            img_dated("b_p1.jpg", 100),
+        ];
+        let listing = media.iter().map(member_item).collect::<Vec<_>>();
+        let before = view_from_listing(&listing, media, SortOrder::DateDesc);
+        let after = assert_deletion_only_filters(&before, &[img("a_p0.jpg").path]);
+        assert_eq!(
+            after
+                .materialize_flat()
+                .0
+                .iter()
+                .map(item_name)
+                .collect::<Vec<_>>(),
+            ["a_p1.jpg", "b_p0.jpg", "b_p1.jpg"]
+        );
+        assert_eq!(after.stack_jump_target(0, true), Some(1));
+        assert_eq!(
+            before.materialize_flat().0.len(),
+            4,
+            "a shared sibling view is unchanged"
+        );
+    }
+
+    #[test]
+    fn stack_order_1045_deletions_only_filter_cells_and_members() {
+        let media = vec![
+            img_dated("a_p0.jpg", 400),
+            img_dated("single.jpg", 350),
+            img_dated("b_p0.jpg", 300),
+            img_dated("a_p1.jpg", 200),
+            img_dated("a_p2.jpg", 150),
+            img_dated("b_p1.jpg", 100),
+            vid("movie.mp4"),
+        ];
+        let mut listing = media.iter().map(member_item).collect::<Vec<_>>();
+        listing.insert(2, GridItem::Audio(PathBuf::from(r"C:\dl\song.mp3")));
+        listing.insert(0, folder("remove"));
+        let before = view_from_listing(&listing, media, SortOrder::DateDesc);
+        for names in [
+            vec![],
+            vec!["a_p0.jpg"],
+            vec!["a_p1.jpg"],
+            vec!["a_p0.jpg", "a_p1.jpg", "a_p2.jpg"],
+            vec!["single.jpg"],
+            vec!["remove"],
+            vec!["song.mp3"],
+            vec!["movie.mp4"],
+            vec!["a_p0.jpg", "b_p0.jpg", "b_p1.jpg", "single.jpg", "remove"],
+            vec![
+                "a_p0.jpg",
+                "a_p1.jpg",
+                "a_p2.jpg",
+                "b_p0.jpg",
+                "b_p1.jpg",
+                "single.jpg",
+                "remove",
+                "song.mp3",
+                "movie.mp4",
+            ],
+        ] {
+            let removed = names
+                .iter()
+                .map(|name| PathBuf::from(r"C:\dl").join(name))
+                .collect::<Vec<_>>();
+            assert_deletion_only_filters(&before, &removed);
+        }
+        // Repeated deletes retain the original anchors after group index compaction.
+        let mut after = before.clone();
+        for name in ["b_p0.jpg", "b_p1.jpg", "a_p0.jpg", "single.jpg", "a_p1.jpg"] {
+            after = assert_deletion_only_filters(&after, &[img(name).path]);
+        }
+        assert_eq!(before.materialize_flat().0.len(), 9);
     }
 
     #[test]
