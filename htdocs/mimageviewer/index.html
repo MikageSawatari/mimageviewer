@@ -782,6 +782,31 @@
       color: #888;
     }
 
+    /* ── Videos ── */
+    .video-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+      gap: 1.1rem;
+    }
+    .video-card {
+      background: #fff;
+      border: 1px solid #ffe0ec;
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 3px 12px rgba(255, 96, 192, 0.08);
+    }
+    .video-card video {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 16 / 9;
+      background: #111;
+    }
+    .video-card-body { padding: 0.75rem 1rem 0.9rem; }
+    .video-card h3 { margin: 0 0 0.3rem; font-size: 0.95rem; color: #c0255a; }
+    .video-card p { margin: 0; font-size: 0.84rem; color: #666; }
+    .video-more { margin-top: 1.1rem; text-align: center; font-weight: 600; }
+
     /* ── Responsive ── */
     @media (max-width: 600px) {
       .hero h1 { font-size: 2.2rem; }
@@ -1007,6 +1032,57 @@
       </div>
       <p class="showcase-credit">漫画表示例の使用素材: ブラックジャックによろしく 佐藤秀峰</p>
     </div>
+  </section>
+
+  <!-- ===== Videos ===== -->
+  <section id="videos">
+    <h2>動画で見る</h2>
+    <div class="video-grid">
+      <div class="video-card">
+        <video controls playsinline preload="none" width="960" height="540" poster="videos/26_fusen_board.webp" src="https://dl.mikage.jp/mimageviewer/promo/26_fusen_board.mp4" aria-label="画面の一部を付箋にする（動画）"></video>
+        <div class="video-card-body">
+          <h3>画面の一部を付箋にする</h3>
+          <p>ホットキーで画面の一部を取り込み、ほかのアプリの横や上に付箋として置けます。切り抜きやメモも付けられます。<a href="manual/ref-board.html">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <video controls playsinline preload="none" width="960" height="540" poster="videos/03_manga_reading.webp" src="https://dl.mikage.jp/mimageviewer/promo/03_manga_reading.mp4" aria-label="漫画を読みやすく（動画）"></video>
+        <div class="video-card-body">
+          <h3>漫画を読みやすく</h3>
+          <p>ZIP や PDF の漫画を、見開き・ページめくり・縦や横につなげた表示で読めます。つなげた表示は S キーで自動スクロール。<a href="manual/tut-reading.html">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <video controls playsinline preload="none" width="960" height="540" poster="videos/02_manga_upscale.webp" src="https://dl.mikage.jp/mimageviewer/promo/02_manga_upscale.mp4" aria-label="白黒漫画を AI で高画質に（動画）"></video>
+        <div class="video-card-body">
+          <h3>白黒漫画を AI で高画質に</h3>
+          <p>古い白黒漫画のスキャンを、読むときに AI で高画質にできます。トーンや線をつぶさない白黒漫画専用のモデルも選べます。<a href="manual/adjustment.html">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <video controls playsinline preload="none" width="960" height="540" poster="videos/19_overlapping_books.webp" src="https://dl.mikage.jp/mimageviewer/promo/19_overlapping_books.mp4" aria-label="同じ漫画を 2 冊持っていないか探す（動画）"></video>
+        <div class="video-card-body">
+          <h3>同じ漫画を 2 冊持っていないか探す</h3>
+          <p>ページの中身を比べて、大きさ違いの同じ本や、前半だけのファイルを見つけます。<a href="manual/fullscreen.html#similar-versions">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <video controls playsinline preload="none" width="960" height="540" poster="videos/01_eraser.webp" src="https://dl.mikage.jp/mimageviewer/promo/01_eraser.mp4" aria-label="AI が描いた余計なものを消す（動画）"></video>
+        <div class="video-card-body">
+          <h3>AI が描いた余計なものを消す</h3>
+          <p>消したい所を囲んで E キーを押すと、周りに合わせて AI が埋めます。元の画像ファイルはそのままです。<a href="manual/erase.html">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <video controls playsinline preload="none" width="960" height="540" poster="videos/06_color_search.webp" src="https://dl.mikage.jp/mimageviewer/promo/06_color_search.mp4" aria-label="色で絵を探す（動画）"></video>
+        <div class="video-card-body">
+          <h3>色で絵を探す</h3>
+          <p>色を選ぶだけで、その色を多く使った絵に絞り込めます。季節や雰囲気で絵を選ぶときに便利です。<a href="manual/tut-color-search.html">使い方</a></p>
+        </div>
+      </div>
+    </div>
+    <p class="showcase-credit">漫画の動画の使用素材: ブラックジャックによろしく 佐藤秀峰</p>
+    <p class="video-more"><a href="videos.html">すべての動画を見る →</a></p>
   </section>
 
   <!-- ===== Manual CTA ===== -->
@@ -1608,5 +1684,6 @@
 </footer>
 
 <script src="showcase.js"></script>
+<script src="videos.js"></script>
 </body>
 </html>
