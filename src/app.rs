@@ -108403,6 +108403,8 @@ impl App {
     ///
     /// **早期 return を複数持つ。** frame の最後に必ず走らせたい処理は、ここではなく
     /// 呼び出し側 (`update`) へ置く。
+    /// 書庫の ROOT ダイアログは Esc の検索 routing より前に描く必要があるため例外。
+    /// 通常の conversion 段か、排他的な早期 return の直前で一度だけ描く。
     fn update_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) -> bool {
         let ctx = &ui.ctx().clone();
         self.poll_agent_changes();
@@ -108493,6 +108495,7 @@ impl App {
         self.service_startup_notifications(ctx);
         if self.indexer_init.overlay_active() {
             self.render_startup_overlay(ui);
+            self.show_archive_convert_dialog(ctx);
             self.consume_input_during_startup(ctx);
             #[cfg(all(feature = "test-script", windows))]
             self.release_check_record_early_tail(ctx);
@@ -108792,6 +108795,7 @@ impl App {
             if unsupported_history_nav {
                 fullscreen_close_nav = Some(nav);
             } else if self.apply_fullscreen_close_nav_immediate_with_focus(ctx, nav) {
+                self.show_archive_convert_dialog(ctx);
                 ctx.request_repaint();
                 #[cfg(all(feature = "test-script", windows))]
                 self.release_check_record_early_tail(ctx);
@@ -108882,6 +108886,7 @@ impl App {
                     keyboard_nav_from_fullscreen_close,
                     gamepad_nav,
                 );
+                self.show_archive_convert_dialog(ctx);
                 // Do not paint the main viewport black while the native video
                 // backdrop is taking over. If the main HWND transiently leaks
                 // above the fullscreen backdrop, a black client area makes the
@@ -108901,6 +108906,7 @@ impl App {
 
             if still_viewport_enter_suppressed {
                 self.render_still_fullscreen_viewport_enter_holdover(ui);
+                self.show_archive_convert_dialog(ctx);
                 self.log_main_flash_probe(
                     "early_return",
                     "reason=still_viewport_enter_suppressed main_ui=holdover",
@@ -108930,6 +108936,7 @@ impl App {
                 // 直帰ナビが捨てられてしまう。
                 if let Some(nav) = fullscreen_close_nav.take() {
                     if self.apply_fullscreen_close_nav_immediate_with_focus(ctx, nav) {
+                        self.show_archive_convert_dialog(ctx);
                         ctx.request_repaint();
                         #[cfg(all(feature = "test-script", windows))]
                         self.release_check_record_early_tail(ctx);
@@ -108950,6 +108957,7 @@ impl App {
                     self.poll_fs_nav_lock(ctx);
                 }
                 self.poll_main_embedded_required_fullscreen_folder_open(ctx);
+                self.show_archive_convert_dialog(ctx);
                 // グリッド描画 tail を飛ばすので tail の「pending 中 repaint」も失われる。
                 // folder nav / PDF・ZIP 列挙ワーカーは別スレッドで完了し repaint を
                 // 要求しないため、静止画フルスクリーンで egui が寝ると結果を次の入力まで

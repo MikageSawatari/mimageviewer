@@ -72,7 +72,7 @@ PはParkedLive media、AはApp-global。rootのContextとviewerのcontext identi
 | F24 | render_detached_image_windows 内 service_deferred_detached_window_events → callback登録/paint → active backstop | 既存イベントdrain/終了判断と描画を分離 | 対象window ID → 既存寿命/gesture/context owner | drainはlogic候補（L1留保）、登録/実callback ACKはui |
 | F25 | fullscreen close-nav / native front・VST・HUD → backdrop / holdover / embedded branches | 表示後navigationとnative出力、既存早期return | R / native既存owner | ui / post-render。inputを含むnative入口は段1b-3対象 |
 | F26 | render_menubar → render_main_overlays → render_menu_worker_results | menu、overlay、tag/rating/video-upscale結果 | R / A | ui → ui継続あり（C3・C5） |
-| F27 | render_main_dialogs_before_open → open-folder → render_main_file_dialogs → spread-shift poll → render_main_conversion_dialogs | 元のmodal生成順とopen候補 | R / A | 描画はui、pollは既存ownerのlogic候補 |
+| F27 | render_main_dialogs_before_open → open-folder → render_main_file_dialogs → spread-shift poll → render_main_conversion_dialogs | 元のmodal生成順とopen候補。archive ROOT 描画は検索 Esc router より前 (§1.1046 agy 対応) | R / A | 描画はui、archive pollはO5で一度だけ。早期returnは排他的なreturn前のROOT描画を使う |
 | F28 | service_thumb_quality_results → render_main_settings_dialogs → service_pdf_worker_notices | thumbnail quality結果、設定/VST UI、PDF失敗通知 | R / A | logic候補 / ui / logic候補 |
 | F29 | PDF/Susie/TRT notice poll/show → addon/stats/context menu → render_main_dialogs_after_context → PDF/ZIP enumerate | noticeと後半dialog/変換/保存UI、列挙採用 | R / A | showはui、pollはlogic候補だが列挙のC3・C5を分離 |
 | F30 | stack reconcile → toolbar → refresh消費 → input_main_grid_shortcuts | 同frameのmenu結果/refreshとkey順序を保持 | R | ui / UI継続。main_viewer_blockedの同じsnapshotを引数で渡す |
@@ -83,7 +83,7 @@ PはParkedLive media、AはApp-global。rootのContextとviewerのcontext identi
 | F35 | post_render_native_drag → post_render_scroll_bookkeeping | native D&D境界、settle/auto-aspect deadline | R / root HWND | ui後処理。既存modal/時計を維持 |
 | F36 | key overlay / Remote dialogs → external-tool authorize → perf finish | 実際のUI Cancel/Esc通過後のspawn境界ACK | R / A | ui後処理。前倒し禁止 |
 | O8 | render_update_after_frame | composition operation/save/read採用 | A / R / 既存registryが選ぶM | ui継続あり（C3・C5）。update_frameの全return後も実行 |
-| O9 | render_update_owner_dialogs | composition/ZIP/capture/EPUB/password/archive UI | R、専用viewportは既存callbackのM | ui。archiveの描画先は単一判定でROOT/通常静止画全画面を排他配送 (§1.1046)。parkedへの新しいdialog serviceはしない |
+| O9 | render_update_owner_dialogs | composition/ZIP/capture/EPUB/password UI | R、専用viewportは既存callbackのM | ui。archiveはEscの受理順を保つためF27か排他的な早期return前で描く (§1.1046 agy 対応)。描画先の単一判定によるROOT/通常静止画全画面の排他配送は維持。parkedへの新しいdialog serviceはしない |
 | O10 | post_render_sidecar_restore → test-script finish → post_render_favorite_writes | 復旧取消/保存終端、favorite保存差分検出 | 復旧要求のcontextをM、favoriteはR | 非表示候補でもterminal frameのmodal gateを前倒ししない |
 | O11 | render_update_external_tool_checkpoint → maximize/normal-present/runtime cleanup ACK → outer perf/trace finish | 早期return時UI補完、実表示後の終端 | root / A | ui後処理。cumulative_frame_nr > 0は実表示前cleanup抑止として維持 |
 

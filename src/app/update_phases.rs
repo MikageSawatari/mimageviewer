@@ -873,6 +873,9 @@ impl App {
         self.show_archive_cache_manager_dialog(ctx);
         self.show_epub_cache_manager_dialog(ctx);
         self.show_cache_creator_dialog(ctx);
+        // Before route_search_escape: the dialog sees Esc, and the captured
+        // EscapeClaim still prevents that same press reaching the list/search.
+        self.show_archive_convert_dialog(ctx);
         self.show_video_upscale_dialog(ctx);
         self.show_video_upscale_tasks_window(ctx);
         #[cfg(windows)]
@@ -2169,7 +2172,6 @@ impl App {
     }
 
     pub(super) fn render_update_owner_dialogs(&mut self, ctx: &egui::Context) {
-        self.show_archive_convert_dialog(ctx);
         if self.fullscreen_idx.is_none() || self.fullscreen_embedded_still_active() {
             self.show_local_composition_editor(ctx);
             self.show_image_folder_zip(ctx);

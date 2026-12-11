@@ -888,6 +888,8 @@ importは選択originへ復元する前に対象ページ区分のsource/cache�
   保持する。Collection の移管済み `PreparedCollectionPhysicalNavigation` は受理済み目的地を保持し、
   古い fullscreen index に依存せず source/generation/sequence/revision/exact target を照合する。
   明示 close／別移動／取消による失効は維持する。3 経路の翌フレームと確認後着地の回帰を追加した。
+  ROOT の描画は検索の Esc router より前の conversion 段で行う。embedded 等の早期 return は
+  return 前に描き、通常経路と排他的にして一 pass 一回を保つ。update 後の owner 段では重ねて描かない。
   直接読める RAR では全画面を抜けるための処理や変換確認を追加しない。detached の配送は変えない。
   実装済み・統括のテストとレビュー待ち。実 OS viewport/native presenter の実機確認は未実施。
 

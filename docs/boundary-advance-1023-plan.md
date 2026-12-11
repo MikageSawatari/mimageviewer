@@ -629,6 +629,13 @@ ZIP / 直接 RAR / キャッシュ RAR は共通。PDF の通常の先頭ペー�
 描画には結果回収を残さず、ROOT と既存 fullscreen callback が同じ `archive_convert_dialog_viewport`
 を使う。状態や専用配送 owner を増やさず、既存のモーダルによって操作の組合せを増やさない案を採用した。
 
+agy 指摘 1・3 対応: ROOT の描画を update 後へ移すと先に検索の Esc router が入力を消費したため、
+通常経路は元の `render_main_conversion_dialogs` へ戻す。startup overlay／全画面 close navigation の即時採用／
+native backdrop／静止画 enter 抑止／embedded は排他的な return 前に描く。同じ ROOT pass で二重に
+呼ばないため、描画済みフラグは不要とした。回収位置と fullscreen callback の配送は維持する。
+確定・取消は実 fullscreen callback へのクリック／Esc、描画本体の非回収は宛先 viewport での本文描画、
+ROOT の Esc は実 `App::ui`/`update_frame` の通常・embedded・native 終了直後で検査する。修正後は未実行。
+
 native 動画の黒 backdrop callback には EPUB/PDF を含む文書ダイアログの overlay 経路がないため、
 確認・パスワード・エラー待ちで `close_native_presentation_for_archive_dialog` から既存の表示 teardown と
 `retire_media_output` を使い通常表示へ戻す。通常 content close も Smart の FolderNav 退役と Collection
