@@ -39163,7 +39163,7 @@ impl App {
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::FsDisplayMirrorToggle)
         {
-            self.toggle_display_mirror(ctx);
+            self.toggle_display_mirror(ctx, crate::app::DisplayMirrorSource::Key);
             return action;
         }
         let video_horizontal_arrow_key = is_video_fs
@@ -42270,7 +42270,7 @@ impl App {
                 FullscreenOverflowItemId::PixelGrid => self.toggle_fs_pixel_grid(),
                 FullscreenOverflowItemId::LoupeLock => self.toggle_fs_loupe_lock(),
                 FullscreenOverflowItemId::DisplayMirror => {
-                    self.toggle_display_mirror(ctx);
+                    self.toggle_display_mirror(ctx, crate::app::DisplayMirrorSource::EguiHudMenu);
                 }
                 FullscreenOverflowItemId::DetachedViewer => {
                     self.dismiss_fs_overflow_panel();

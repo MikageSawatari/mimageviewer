@@ -10,6 +10,17 @@ pub(crate) mod context_menu_tests;
 
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeVideoToastDelivery {
+    Queued,
+    NoFullscreenIndex,
+    CacheNotVideo,
+    NoNativeOutput,
+    QueueFull,
+    OutputClosed,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeVideoTargetAdmission {
     NewInput,
     AcceptedContinuation,
@@ -6790,7 +6801,7 @@ impl App {
                 self.toggle_video_window_mode_for_input(ctx);
             }
             crate::video::NativeVideoOutputEvent::ToggleDisplayMirror => {
-                self.toggle_display_mirror(ctx);
+                self.toggle_display_mirror(ctx, DisplayMirrorSource::NativeHudMenu);
             }
             crate::video::NativeVideoOutputEvent::ToggleDetachedViewerMode => {
                 self.toggle_detached_viewer_mode();
@@ -13529,7 +13540,7 @@ impl App {
                 NativeVideoKeyOutcome::Action(action)
             }
             _ if !key.repeat && resolved_action == Some(KeyAction::FsDisplayMirrorToggle) => {
-                self.toggle_display_mirror(ctx);
+                self.toggle_display_mirror(ctx, DisplayMirrorSource::Key);
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::FsDisplayMirrorToggle)
             }
@@ -15687,18 +15698,39 @@ impl App {
         text: String,
         centered: bool,
         resolved: crate::feedback::ResolvedFeedbackTiming,
-    ) {
-        let Some(fs_idx) = self.fullscreen_idx else {
-            return;
+    ) -> NativeVideoToastDelivery {
+        let result = match self.fullscreen_idx {
+            None => NativeVideoToastDelivery::NoFullscreenIndex,
+            Some(fs_idx) => match self.fs_cache.get(&fs_idx) {
+                Some(FsCacheEntry::Video { player, .. }) => match player.show_native_overlay_toast(
+                    text,
+                    centered,
+                    crate::feedback::FeedbackKind::Info,
+                    Some(resolved),
+                ) {
+                    crate::video::NativeOverlayToastDelivery::Queued => {
+                        NativeVideoToastDelivery::Queued
+                    }
+                    crate::video::NativeOverlayToastDelivery::NoNativeOutput => {
+                        NativeVideoToastDelivery::NoNativeOutput
+                    }
+                    crate::video::NativeOverlayToastDelivery::QueueFull => {
+                        NativeVideoToastDelivery::QueueFull
+                    }
+                    crate::video::NativeOverlayToastDelivery::OutputClosed => {
+                        NativeVideoToastDelivery::OutputClosed
+                    }
+                },
+                _ => NativeVideoToastDelivery::CacheNotVideo,
+            },
         };
-        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-            player.show_native_overlay_toast(
-                text,
-                centered,
-                crate::feedback::FeedbackKind::Info,
-                Some(resolved),
-            );
+        if result != NativeVideoToastDelivery::Queued {
+            crate::logger::log(&format!(
+                "[native-toast] app_delivery={result:?} fullscreen_idx={:?}",
+                self.fullscreen_idx,
+            ));
         }
+        result
     }
 
     #[cfg(windows)]

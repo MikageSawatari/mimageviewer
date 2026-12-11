@@ -291,6 +291,7 @@ pub(crate) struct NativeWindowVisualUpdate {
     pub(crate) window_intents: Vec<NativeWindowIntent>,
     pub(crate) hud_regions: Option<Vec<windows::Win32::Foundation::RECT>>,
     pub(crate) toast_active: bool,
+    pub(crate) toast_diagnostic: Option<super::native_presenter::NativeOverlayToastDiagnostic>,
     pub(crate) fullscreen_overlay_active: bool,
     pub(crate) debug_description: Option<String>,
 }
@@ -1187,6 +1188,7 @@ impl PumpRuntime {
             WindowHostEffect::Raise { host } => {
                 if let Some(window) = self.hosts.get(&host.epoch) {
                     let _ = window.raise_presenter_to_front();
+                    window.observe_toast_after_presenter_raise();
                     crate::presentation_observer::observe(
                         crate::presentation_observer::WindowAction::Raise,
                         crate::presentation_observer::WindowRole::Presenter,
@@ -2004,7 +2006,7 @@ impl PumpRuntime {
         let Some(window) = self.hosts.get_mut(&epoch) else {
             return;
         };
-        if let Some(mut regions) = update.hud_regions {
+        let publication = if let Some(mut regions) = update.hud_regions {
             window.diagnostics().snapshot("region_requested", || {
                 let mut sample = DiagnosticSample::new()
                     .u64(
@@ -2033,8 +2035,11 @@ impl PumpRuntime {
                     .diagnostics()
                     .count("region_foreground_suppressed", 1);
             }
-            window.apply_hud_regions(&regions, update.toast_active, update.debug_description);
-        }
+            Some(window.apply_hud_regions(&regions, update.toast_active, update.debug_description))
+        } else {
+            None
+        };
+        window.observe_toast_activation(update.toast_active, update.toast_diagnostic, publication);
     }
 
     fn raise_diagnostics_for(&mut self, epoch: WindowEpoch) -> &NativeDiagnostics {
@@ -2498,6 +2503,7 @@ mod tests {
             window_intents,
             hud_regions: None,
             toast_active: false,
+            toast_diagnostic: None,
             fullscreen_overlay_active: false,
             debug_description: None,
         };

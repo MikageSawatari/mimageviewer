@@ -1,11 +1,14 @@
 //! §1.896: exercise the real fullscreen drawing entry, replacing only the OS menu.
 use super::*;
+use crate::context_menu_model::{MenuCommand, MenuNode};
+use crate::native_context_menu::{NativeContextMenuRequest, NativeContextMenuResult};
 use crate::ui_dialogs::context_menu::FsContextMenuResult;
 use crate::video::native_window::{NativeVideoMouseButton, NativeVideoMouseButtonEvent};
 use std::cell::{Cell, RefCell};
 
 thread_local! {
     static MENU_CAPTURE: RefCell<Option<CapturedMenu>> = const { RefCell::new(None) };
+    static NATIVE_MENU_REQUESTS: RefCell<Option<Vec<NativeContextMenuRequest>>> = const { RefCell::new(None) };
     static PRESS_NOW: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
@@ -86,6 +89,40 @@ pub(crate) fn intercept_native_fullscreen_menu(
             }
         })
     })
+}
+
+/// Replace only the desktop menu pump: target construction, result adoption,
+/// command admission, and notification delivery still run in production code.
+pub(crate) fn intercept_native_context_menu_result(
+    request: &NativeContextMenuRequest,
+) -> Option<NativeContextMenuResult> {
+    NATIVE_MENU_REQUESTS.with(|requests| {
+        requests.borrow_mut().as_mut().map(|requests| {
+            requests.push(request.clone());
+            NativeContextMenuResult::MivCommand(MenuCommand::ToggleDisplayMirror)
+        })
+    })
+}
+
+struct MirrorMenuSelection;
+
+impl MirrorMenuSelection {
+    fn new() -> Self {
+        NATIVE_MENU_REQUESTS.with(|requests| {
+            assert!(requests.borrow_mut().replace(Vec::new()).is_none());
+        });
+        Self
+    }
+
+    fn requests(&self) -> Vec<NativeContextMenuRequest> {
+        NATIVE_MENU_REQUESTS.with(|requests| requests.borrow().as_ref().unwrap().clone())
+    }
+}
+
+impl Drop for MirrorMenuSelection {
+    fn drop(&mut self) {
+        NATIVE_MENU_REQUESTS.with(|requests| *requests.borrow_mut() = None);
+    }
 }
 
 struct MenuCapture;
@@ -334,4 +371,182 @@ fn native_video_menu_896_script_slot_execution_remains_deferred() {
     assert_eq!(app.fullscreen_idx, Some(0));
     assert_eq!(app.fs_video_player(0).unwrap().is_muted(), muted);
     assert_eq!(app.settings.video_muted, settings_muted);
+}
+
+fn mirror_fixture(
+    playing: bool,
+) -> (
+    crate::app::AppTestEnvForTest,
+    egui::Context,
+    crate::video::NativeUiProbeForTest,
+) {
+    let (mut app, ctx) = fixture();
+    let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) else {
+        panic!("the mounted fixture must contain its native video player");
+    };
+    if playing {
+        // Playback intent belongs to EngineActor, not the clock/timing snapshot.
+        player.confirm_playback_start_for_test(crate::video::PlaybackStartOrigin::NewSource);
+        player.take_playback_success();
+    }
+    player.configure_native_timing_for_test(10.0, 300.0, playing, false);
+    let probe = player.install_native_ui_probe_for_test();
+    assert_eq!(player.intent_playing(), playing);
+    assert!(probe.drain_toasts().is_empty());
+    assert!(!app.display_mirror.is_enabled());
+    (app, ctx, probe)
+}
+
+fn assert_one_mounted_mirror_toast(probe: &crate::video::NativeUiProbeForTest) {
+    let toasts = probe.drain_toasts();
+    assert_eq!(
+        toasts.len(),
+        1,
+        "one ShowToast must reach the mounted output"
+    );
+    assert_eq!(toasts[0].0, "左右反転: オン");
+}
+
+fn has_enabled_mirror_command(nodes: &[MenuNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        MenuNode::Item {
+            command: MenuCommand::ToggleDisplayMirror,
+            enabled: true,
+            ..
+        } => true,
+        MenuNode::Submenu { children, .. } => has_enabled_mirror_command(children),
+        _ => false,
+    })
+}
+
+fn assert_right_click_mirror_delivery(playing: bool) {
+    let (mut app, ctx, probe) = mirror_fixture(playing);
+    let menu = MirrorMenuSelection::new();
+    // The test-only desktop pump replacement is installed before this fake
+    // handle can reach show_native_context_menu; no Win32 menu is created.
+    app.main_hwnd = Some(1);
+    app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Right, true));
+    let _clock = freeze_press_elapsed(
+        &app,
+        NativeVideoMouseButton::Right,
+        Duration::from_millis(10),
+    );
+    app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Right, false));
+    assert_eq!(app.fs_context_menu_idx, Some(0));
+    render(&mut app, &ctx);
+    let requests = menu.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].screen_pos, (120, 80));
+    assert!(has_enabled_mirror_command(&requests[0].miv_items));
+    assert!(app.display_mirror.is_enabled());
+    assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), playing);
+    assert!(app.fs_context_menu_idx.is_none());
+    assert_eq!(app.fullscreen_idx, Some(0));
+    assert_one_mounted_mirror_toast(&probe);
+    render(&mut app, &ctx);
+    assert_eq!(menu.requests().len(), 1);
+    assert!(probe.drain_toasts().is_empty(), "delivery must not repeat");
+}
+
+#[test]
+fn display_mirror_1039_native_right_click_playing_dispatches_and_delivers_once() {
+    let _input = crate::key_input::lock_test_input();
+    assert_right_click_mirror_delivery(true);
+}
+
+#[test]
+fn display_mirror_1039_native_right_click_paused_dispatches_and_delivers_once() {
+    let _input = crate::key_input::lock_test_input();
+    assert_right_click_mirror_delivery(false);
+}
+
+fn assert_hud_event_mirror_delivery(playing: bool) {
+    let (mut app, ctx, probe) = mirror_fixture(playing);
+    let source_epoch = app
+        .fs_video_player(0)
+        .unwrap()
+        .native_source_epoch()
+        .unwrap();
+    app.handle_native_video_output_event(
+        &ctx,
+        0,
+        source_epoch,
+        crate::video::NativeVideoOutputEvent::ToggleDisplayMirror,
+    );
+    assert!(app.display_mirror.is_enabled());
+    assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), playing);
+    assert_one_mounted_mirror_toast(&probe);
+    render(&mut app, &ctx);
+    assert!(probe.drain_toasts().is_empty(), "delivery must not repeat");
+}
+
+#[test]
+fn display_mirror_1039_native_hud_event_playing_dispatches_and_delivers_once() {
+    let _input = crate::key_input::lock_test_input();
+    assert_hud_event_mirror_delivery(true);
+}
+
+#[test]
+fn display_mirror_1039_native_hud_event_paused_dispatches_and_delivers_once() {
+    let _input = crate::key_input::lock_test_input();
+    assert_hud_event_mirror_delivery(false);
+}
+
+#[test]
+fn display_mirror_1039_native_toast_transport_reports_delivery_without_egui_fallback() {
+    let (mut app, _ctx, probe) = mirror_fixture(false);
+    let resolved = crate::feedback::resolve_timing(
+        app.settings.notification_duration,
+        crate::feedback::FeedbackKind::Info,
+        "transport fixture",
+        crate::feedback::FeedbackTiming::Text,
+    );
+    let publish = |app: &App| {
+        app.publish_native_video_overlay_toast("transport fixture".to_owned(), false, resolved)
+    };
+    assert!(app.fs_feedback_toast.is_none());
+    assert_eq!(publish(&app), NativeVideoToastDelivery::Queued);
+    assert_eq!(
+        probe.drain_toasts(),
+        vec![(
+            "transport fixture".to_owned(),
+            Some(resolved.native_linger())
+        )]
+    );
+    assert!(app.fs_feedback_toast.is_none());
+
+    // The disconnected fixture's lossless command queue has capacity 16.
+    for _ in 0..16 {
+        assert_eq!(publish(&app), NativeVideoToastDelivery::Queued);
+    }
+    assert_eq!(publish(&app), NativeVideoToastDelivery::QueueFull);
+    assert_eq!(probe.drain_toasts().len(), 16);
+    assert!(app.fs_feedback_toast.is_none());
+
+    app.fullscreen_idx = None;
+    assert_eq!(publish(&app), NativeVideoToastDelivery::NoFullscreenIndex);
+    assert!(app.fs_feedback_toast.is_none());
+    app.fullscreen_idx = Some(0);
+    let entry = app.fs_cache.remove(&0).unwrap();
+    assert_eq!(publish(&app), NativeVideoToastDelivery::CacheNotVideo);
+    assert!(app.fs_feedback_toast.is_none());
+    app.fs_cache.insert(0, FsCacheEntry::Failed);
+    assert_eq!(publish(&app), NativeVideoToastDelivery::CacheNotVideo);
+    assert!(app.fs_feedback_toast.is_none());
+    app.fs_cache.insert(0, entry);
+    let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) else {
+        unreachable!();
+    };
+    let output = player.take_native_output().unwrap();
+    assert_eq!(publish(&app), NativeVideoToastDelivery::NoNativeOutput);
+    assert!(app.fs_feedback_toast.is_none());
+    assert!(probe.drain_toasts().is_empty());
+
+    let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) else {
+        unreachable!();
+    };
+    player.attach_native_output(output);
+    drop(probe);
+    assert_eq!(publish(&app), NativeVideoToastDelivery::OutputClosed);
+    assert!(app.fs_feedback_toast.is_none());
 }

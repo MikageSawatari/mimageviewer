@@ -35,6 +35,10 @@ use super::window_host_contract::{
 };
 
 mod hud_window;
+mod toast_diagnostics;
+
+use toast_diagnostics::HudToastObservationStage;
+pub(crate) use toast_diagnostics::ToastRegionPublication;
 
 fn diagnostic_rect(rect: RECT) -> [i32; 4] {
     [rect.left, rect.top, rect.right, rect.bottom]
@@ -306,6 +310,10 @@ pub(crate) struct NativeWindowHost {
     last_logged_region_hash: Option<u64>,
     last_region_hash: Option<u64>,
     last_regions_empty: bool,
+    // Observational pump state only; never participates in visibility or region decisions.
+    last_observed_toast_active: bool,
+    // Keep the adopted ID/rect for presenter raises and the outgoing toast edge.
+    last_observed_toast_diagnostic: Option<super::native_presenter::NativeOverlayToastDiagnostic>,
     diagnostics: NativeDiagnostics,
     #[cfg(test)]
     focus_claim_probe: Option<Arc<std::sync::atomic::AtomicUsize>>,
@@ -370,6 +378,8 @@ impl NativeWindowHost {
             last_logged_region_hash: None,
             last_region_hash: None,
             last_regions_empty: true,
+            last_observed_toast_active: false,
+            last_observed_toast_diagnostic: None,
             diagnostics: NativeDiagnostics::new(
                 DiagnosticOutputId::default(),
                 epoch,
@@ -457,6 +467,8 @@ impl NativeWindowHost {
             last_logged_region_hash: None,
             last_region_hash: None,
             last_regions_empty: true,
+            last_observed_toast_active: false,
+            last_observed_toast_diagnostic: None,
             diagnostics: NativeDiagnostics::new(
                 DiagnosticOutputId::default(),
                 generation,
@@ -712,6 +724,8 @@ impl NativeWindowHost {
             last_logged_region_hash,
             last_region_hash,
             last_regions_empty,
+            last_observed_toast_active,
+            last_observed_toast_diagnostic,
             diagnostics,
             #[cfg(test)]
             focus_claim_probe,
@@ -743,6 +757,8 @@ impl NativeWindowHost {
             last_logged_region_hash,
             last_region_hash,
             last_regions_empty,
+            last_observed_toast_active,
+            last_observed_toast_diagnostic,
             diagnostics,
             #[cfg(test)]
             focus_claim_probe,
@@ -1184,7 +1200,7 @@ impl NativeWindowHost {
         regions: &[RECT],
         toast_active: bool,
         debug_description: Option<String>,
-    ) {
+    ) -> ToastRegionPublication {
         self.assert_owner_thread();
         let NativeOwnedWindows::PresenterAndHud {
             hud,
@@ -1192,7 +1208,7 @@ impl NativeWindowHost {
             ..
         } = &mut self.windows
         else {
-            return;
+            return ToastRegionPublication::NoHud;
         };
         let new_hash = hud_window::hash_regions_for_debug(regions);
         if self.last_logged_region_hash != Some(new_hash) {
@@ -1251,6 +1267,66 @@ impl NativeWindowHost {
             self.last_region_hash = Some(new_hash);
             self.last_regions_empty = regions.is_empty();
         }
+        match outcome {
+            "region_applied" => ToastRegionPublication::Applied,
+            "region_same_skip" => ToastRegionPublication::Unchanged,
+            "region_apply_failed" => ToastRegionPublication::Failed,
+            _ => ToastRegionPublication::NoWindow,
+        }
+    }
+
+    pub(crate) fn observe_toast_activation(
+        &mut self,
+        active: bool,
+        toast: Option<super::native_presenter::NativeOverlayToastDiagnostic>,
+        publication: Option<ToastRegionPublication>,
+    ) {
+        self.assert_owner_thread();
+        let was_active = std::mem::replace(&mut self.last_observed_toast_active, active);
+        let previous = std::mem::replace(&mut self.last_observed_toast_diagnostic, toast);
+        let publication = publication.unwrap_or(ToastRegionPublication::NotPublished);
+        if active != was_active {
+            self.log_hud_toast_observation(
+                if active {
+                    HudToastObservationStage::Activation
+                } else {
+                    HudToastObservationStage::Deactivation
+                },
+                if active { toast } else { previous },
+                publication,
+            );
+        }
+    }
+
+    pub(crate) fn observe_toast_after_presenter_raise(&self) {
+        self.assert_owner_thread();
+        if self.last_observed_toast_active {
+            self.log_hud_toast_observation(
+                HudToastObservationStage::AfterPresenterRaise,
+                self.last_observed_toast_diagnostic,
+                ToastRegionPublication::NotPublished,
+            );
+        }
+    }
+
+    fn log_hud_toast_observation(
+        &self,
+        stage: HudToastObservationStage,
+        toast: Option<super::native_presenter::NativeOverlayToastDiagnostic>,
+        publication: ToastRegionPublication,
+    ) {
+        toast_diagnostics::log_toast_activation(
+            stage,
+            self.hwnd(),
+            HWND(self.hud_hwnd() as *mut _),
+            HWND(self.main_hwnd_for_raise as *mut _),
+            toast,
+            publication,
+            (
+                self.diagnostics.correlation_key().0,
+                self.presenter().generation(),
+            ),
+        );
     }
 
     pub(crate) fn resize_to_rect(&self, placement: NativeVideoPlacement, rect: RECT) -> (u32, u32) {
