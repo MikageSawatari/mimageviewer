@@ -61,15 +61,24 @@ mod rar_boundary_tests {
         solid: bool,
         page_name: impl Fn(usize) -> String,
     ) {
-        // The supplied books have no chapter folders. Reuse their four stored PNG
-        // payloads, renaming only file headers to 01巻/ and 02巻/. A minimal main
+        rar_boundary_write_page_count(path, solid, 4, page_name);
+    }
+
+    fn rar_boundary_write_page_count(
+        path: &Path,
+        solid: bool,
+        count: usize,
+        page_name: impl Fn(usize) -> String,
+    ) {
+        // Reuse the supplied book's four stored PNG payloads (cycling for larger
+        // books), changing only their file names. A minimal main
         // header omits the old archive-comment locator/service (its offsets change).
         let source = std::fs::read(rar_boundary_fixture("01-direct.rar")).unwrap();
         assert_eq!(&source[..8], b"Rar!\x1a\x07\x01\0");
         let mut output = source[..8].to_vec();
         output.extend(rar_boundary_block(&[1, 0, if solid { 4 } else { 0 }]));
         let mut block = 8;
-        let mut pages = 0;
+        let mut entries = Vec::new();
         while block < source.len() {
             let mut cursor = block + 4;
             let size = rar_boundary_vint(&source, &mut cursor);
@@ -86,25 +95,28 @@ mod rar_boundary_tests {
                 0
             };
             if kind == 2 {
-                pages += 1;
-                let old = format!("page{pages:02}.png");
+                let old = format!("page{:02}.png", entries.len() + 1);
                 let body = &source[body_start..end];
                 let name_at = body
                     .windows(old.len())
                     .position(|w| w == old.as_bytes())
                     .unwrap();
                 assert_eq!(body[name_at - 1], old.len() as u8);
-                let name = page_name(pages);
-                let mut renamed = body[..name_at - 1].to_vec();
-                renamed.push(name.len() as u8);
-                renamed.extend_from_slice(name.as_bytes());
-                renamed.extend_from_slice(&body[name_at + old.len()..]);
-                output.extend(rar_boundary_block(&renamed));
-                output.extend_from_slice(&source[end..end + data_size]);
+                entries.push((body, name_at, old.len(), &source[end..end + data_size]));
             }
             block = end + data_size;
         }
-        assert_eq!(pages, 4);
+        assert_eq!(entries.len(), 4);
+        for page in 1..=count {
+            let (body, name_at, old_len, payload) = entries[(page - 1) % entries.len()];
+            let name = page_name(page);
+            let mut renamed = body[..name_at - 1].to_vec();
+            renamed.push(name.len() as u8);
+            renamed.extend_from_slice(name.as_bytes());
+            renamed.extend_from_slice(&body[name_at + old_len..]);
+            output.extend(rar_boundary_block(&renamed));
+            output.extend_from_slice(payload);
+        }
         output.extend(rar_boundary_block(&[5, 0, 0]));
         std::fs::write(path, output).unwrap();
         let inspection = crate::rar_loader::inspect_for_direct_read(path).unwrap();
@@ -116,13 +128,22 @@ mod rar_boundary_tests {
                 crate::rar_loader::RarDirectReadDecision::Direct
             }
         );
-        for page in 1..=4 {
+        for page in 1..=count {
             let bytes = crate::rar_loader::read_entry_bytes(path, &page_name(page)).unwrap();
             assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 900);
         }
     }
 
     fn rar_boundary_record_cache(app: &App, source: &Path, backing: &Path) {
+        rar_boundary_record_cache_page_count(app, source, backing, 4);
+    }
+
+    fn rar_boundary_record_cache_page_count(
+        app: &App,
+        source: &Path,
+        backing: &Path,
+        count: usize,
+    ) {
         crate::archive_converter::convert_to_zip(
             source,
             backing,
@@ -142,7 +163,7 @@ mod rar_boundary_tests {
                 crate::archive_converter::ArchiveFormat::Rar,
                 backing,
                 std::fs::metadata(backing).unwrap().len() as i64,
-                4,
+                count as u32,
                 false,
             )
             .unwrap();
@@ -1630,6 +1651,649 @@ mod rar_boundary_tests {
     #[test]
     fn boundary_advance_1023_rar_subfolders_only_zip_hidden_first_chapter_continues_book_dfs() {
         rar_boundary_hidden_first_chapter(RarBoundaryBranchBook::Zip);
+    }
+
+    fn section1041b_fixture(
+        kind: RarBoundaryBranchBook,
+        chapters: bool,
+    ) -> (crate::app::AppTestEnvForTest, egui::Context, [PathBuf; 3]) {
+        let mut env = setup_app();
+        rar_boundary_configure_extended(&mut env.app);
+        let library = env.tmp.path().join("single-wrapper-library");
+        std::fs::create_dir(&library).unwrap();
+        let extension = if matches!(kind, RarBoundaryBranchBook::Zip) {
+            "zip"
+        } else {
+            "rar"
+        };
+        let books =
+            ["01-A", "02-B", "03-C"].map(|name| library.join(format!("{name}.{extension}")));
+        for (index, book) in books.iter().enumerate() {
+            let wrapper = ["A", "B", "C"][index];
+            let count = if chapters && index == 1 { 6 } else { 3 };
+            let source = if matches!(kind, RarBoundaryBranchBook::Zip) {
+                env.tmp.path().join(format!("source-{wrapper}.rar"))
+            } else {
+                book.clone()
+            };
+            rar_boundary_write_page_count(
+                &source,
+                matches!(kind, RarBoundaryBranchBook::CachedRar),
+                count,
+                |page| {
+                    if chapters && index == 1 {
+                        format!("B/{:02}巻/p{}.png", (page - 1) / 3 + 1, (page - 1) % 3 + 1)
+                    } else {
+                        format!("{wrapper}/p{page}.png")
+                    }
+                },
+            );
+            match kind {
+                RarBoundaryBranchBook::DirectRar => {}
+                RarBoundaryBranchBook::CachedRar => {
+                    // Cache backing files are outside the physical DFS library.
+                    let backing = env.tmp.path().join(format!("cache-{wrapper}.zip"));
+                    rar_boundary_record_cache_page_count(&env.app, &source, &backing, count);
+                    assert_eq!(rar_boundary_cached(&env.app, &source), Some(backing));
+                }
+                RarBoundaryBranchBook::Zip => {
+                    crate::archive_converter::convert_to_zip(
+                        &source,
+                        book,
+                        crate::archive_converter::ArchiveFormat::Rar,
+                        &AtomicBool::new(false),
+                        None,
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let ctx = egui::Context::default();
+        env.app.edit_preview_repaint_ctx = Some(ctx.clone());
+        (env, ctx, books)
+    }
+
+    fn section1041b_assert_page(app: &App, book: &Path, prefix: &str, page: usize) {
+        assert_eq!(app.effective_folder().as_deref(), Some(book));
+        let landing = rar_boundary_landing(app);
+        assert_eq!(landing.prefix, prefix);
+        assert_eq!(
+            landing.pages,
+            (1..=3)
+                .map(|p| format!("{prefix}/p{p}.png"))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(landing.displayed, format!("{prefix}/p{page}.png"));
+        assert_eq!(app.fullscreen_idx, Some(page - 1));
+    }
+
+    fn section1041b_open(app: &mut App, ctx: &egui::Context, book: &Path) {
+        app.load_folder_or_convert_archive_with_auto_fullscreen(book.to_path_buf(), false);
+        rar_boundary_settle(app, ctx);
+        // A and C collapse directly to their three pages; no artificial enter().
+        assert_eq!(app.items.len(), 3);
+        rar_boundary_prepare_last(app, ctx);
+    }
+
+    fn section1041b_last(app: &mut App, ctx: &egui::Context) {
+        app.open_fullscreen(2, HistoryTrigger::UserChosen);
+        rar_boundary_settle(app, ctx);
+        rar_boundary_ready_page(app, ctx, 2);
+    }
+
+    fn section1041b_step(
+        app: &mut App,
+        ctx: &egui::Context,
+        input: &str,
+        book: &Path,
+        prefix: &str,
+    ) {
+        app.boundary_advance_rar_input_for_test(ctx, input);
+        rar_boundary_settle(app, ctx);
+        section1041b_assert_page(app, book, prefix, 1);
+        rar_boundary_ready_page(app, ctx, 0);
+    }
+
+    fn section1041b_chain(kind: RarBoundaryBranchBook, chapters: bool) {
+        for input in ["ctrl-down", "wheel", "right-side-click"] {
+            let (mut env, ctx, [first, second, third]) = section1041b_fixture(kind, chapters);
+            let app = &mut env.app;
+            section1041b_open(app, &ctx, &first);
+            section1041b_assert_page(app, &first, "A", 3);
+            section1041b_step(
+                app,
+                &ctx,
+                input,
+                &second,
+                if chapters { "B/01巻" } else { "B" },
+            );
+            section1041b_last(app, &ctx);
+            if chapters {
+                section1041b_step(app, &ctx, input, &second, "B/02巻");
+                section1041b_last(app, &ctx);
+            }
+            section1041b_step(app, &ctx, input, &third, "C");
+            // Crossing the physical boundary backward enters B's first chapter,
+            // at its first page, just like the existing Ctrl+Up contract.
+            if chapters {
+                section1041b_step(app, &ctx, "ctrl-up", &second, "B/01巻");
+            } else {
+                section1041b_step(app, &ctx, "ctrl-up", &second, "B");
+            }
+            section1041b_step(app, &ctx, "ctrl-up", &first, "A");
+            // A return does not leave the reader locked against a later move.
+            section1041b_step(
+                app,
+                &ctx,
+                "ctrl-down",
+                &second,
+                if chapters { "B/01巻" } else { "B" },
+            );
+        }
+    }
+
+    fn section1041b_previous_edge(kind: RarBoundaryBranchBook) {
+        for input in ["wheel-back", "left-side-click"] {
+            let (mut env, ctx, [first, second, _]) = section1041b_fixture(kind, false);
+            let app = &mut env.app;
+            section1041b_open(app, &ctx, &first);
+            section1041b_step(app, &ctx, "ctrl-down", &second, "B");
+            // The 1023 design stops at the first page (no symmetric move back,
+            // boundary-advance-1023-plan.md section 7). A back edge after the
+            // archive move must stay on B, not lock up or leave fullscreen;
+            // Ctrl+Up back to A is covered by section1041b_chain.
+            app.boundary_advance_rar_input_for_test(&ctx, input);
+            rar_boundary_settle(app, &ctx);
+            section1041b_assert_page(app, &second, "B", 1);
+            section1041b_step(app, &ctx, "ctrl-up", &first, "A");
+        }
+    }
+
+    fn section1041b_pending_inputs(kind: RarBoundaryBranchBook) {
+        for chapters in [false, true] {
+            for after_dfs in [false, true] {
+                for input in [
+                    "ctrl-up",
+                    "ctrl-down",
+                    "wheel-back",
+                    "wheel",
+                    "left-side-click",
+                    "right-side-click",
+                ] {
+                    let (mut env, ctx, [first, second, third]) =
+                        section1041b_fixture(kind, chapters);
+                    let app = &mut env.app;
+                    section1041b_open(app, &ctx, &first);
+                    app.boundary_advance_rar_input_for_test(&ctx, "wheel");
+                    assert!(app.fs_navigation_sequence_blocks_new_target());
+                    let cancel = Arc::clone(
+                        &app.folder_nav_pending
+                            .as_ref()
+                            .expect("physical DFS is pending")
+                            .cancel,
+                    );
+                    if after_dfs {
+                        // Move the real completed DFS into its next owner without
+                        // polling classification/preflight. Test input in both the
+                        // DFS wait and the subsequent archive-open wait.
+                        let pending = app.folder_nav_pending.as_mut().unwrap();
+                        let result = pending
+                            .rx
+                            .recv_timeout(std::time::Duration::from_secs(30))
+                            .unwrap();
+                        let (tx, rx) = mpsc::channel();
+                        pending.rx = rx;
+                        tx.send(result).unwrap();
+                        let result = app.poll_folder_nav().unwrap();
+                        app.apply_folder_nav_result(&ctx, result);
+                        assert!(app.folder_nav_pending.is_none());
+                        assert!(
+                            app.top_level_grid_view.open_path_classification().is_some()
+                                || app
+                                    .top_level_grid_view
+                                    .history_navigation_transition()
+                                    .is_some()
+                        );
+                        assert!(app.fs_navigation_sequence_blocks_new_target());
+                    }
+                    let before = rar_boundary_context_snapshot(app);
+                    // No poll is allowed between admission and this extra input;
+                    // even an already-finished worker is still owned by the request.
+                    app.boundary_advance_rar_pending_input_for_test(&ctx, input);
+                    assert_eq!(
+                        rar_boundary_context_snapshot(app),
+                        before,
+                        "{kind:?} chapters={chapters}: {input}"
+                    );
+                    if !after_dfs {
+                        assert!(Arc::ptr_eq(
+                            &cancel,
+                            &app.folder_nav_pending.as_ref().unwrap().cancel
+                        ));
+                        assert!(!cancel.load(Ordering::Relaxed));
+                    } else {
+                        assert!(
+                            app.folder_nav_pending.is_none(),
+                            "input must not spawn a replacement DFS"
+                        );
+                        assert!(
+                            app.top_level_grid_view.open_path_classification().is_some()
+                                || app
+                                    .top_level_grid_view
+                                    .history_navigation_transition()
+                                    .is_some()
+                        );
+                    }
+                    assert_eq!(
+                        app.pending_folder_nav_steps, 0,
+                        "sequence rejects rather than queues {input}"
+                    );
+                    rar_boundary_settle(app, &ctx);
+                    section1041b_assert_page(
+                        app,
+                        &second,
+                        if chapters { "B/01巻" } else { "B" },
+                        1,
+                    );
+                    rar_boundary_ready_page(app, &ctx, 0);
+                    // With no replay of the discarded input, both directions work
+                    // again after the destination has actually been presented.
+                    section1041b_step(app, &ctx, "ctrl-up", &first, "A");
+                    section1041b_step(
+                        app,
+                        &ctx,
+                        "ctrl-down",
+                        &second,
+                        if chapters { "B/01巻" } else { "B" },
+                    );
+                    section1041b_last(app, &ctx);
+                    if chapters {
+                        section1041b_step(app, &ctx, "wheel", &second, "B/02巻");
+                        section1041b_last(app, &ctx);
+                    }
+                    section1041b_step(app, &ctx, "wheel", &third, "C");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_direct_single_wrapper_chain() {
+        section1041b_chain(RarBoundaryBranchBook::DirectRar, false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_cached_single_wrapper_chain() {
+        section1041b_chain(RarBoundaryBranchBook::CachedRar, false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_zip_single_wrapper_chain() {
+        section1041b_chain(RarBoundaryBranchBook::Zip, false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_direct_wrapped_chapters_chain() {
+        section1041b_chain(RarBoundaryBranchBook::DirectRar, true);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_cached_wrapped_chapters_chain() {
+        section1041b_chain(RarBoundaryBranchBook::CachedRar, true);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_zip_wrapped_chapters_chain() {
+        section1041b_chain(RarBoundaryBranchBook::Zip, true);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_direct_previous_edge_stays_then_ctrl_up_returns() {
+        section1041b_previous_edge(RarBoundaryBranchBook::DirectRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_cached_previous_edge_stays_then_ctrl_up_returns() {
+        section1041b_previous_edge(RarBoundaryBranchBook::CachedRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_zip_previous_edge_stays_then_ctrl_up_returns() {
+        section1041b_previous_edge(RarBoundaryBranchBook::Zip);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_direct_pending_inputs_recover() {
+        section1041b_pending_inputs(RarBoundaryBranchBook::DirectRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_cached_pending_inputs_recover() {
+        section1041b_pending_inputs(RarBoundaryBranchBook::CachedRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_zip_pending_inputs_recover() {
+        section1041b_pending_inputs(RarBoundaryBranchBook::Zip);
+    }
+
+    fn section1041b_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        frame: &mut eframe::Frame,
+    ) -> std::time::Duration {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            time: Some(ctx.input(|input| input.time) + 0.05),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .focused = Some(true);
+        // The real root frame owns every poll and its pending repaint tail. This
+        // is a headless Frame: no native window, desktop input or GPU submission.
+        let output = ctx.run_pass(input, |ctx| {
+            assert!(ctx.input(|input| input.events.is_empty()));
+            <App as eframe::App>::logic(app, ctx, frame);
+            ctx.root_ui(|ui| <App as eframe::App>::ui(app, ui, frame));
+        });
+        let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        output.drop_without_applying_deltas();
+        delay
+    }
+
+    fn section1041b_wake_to_page(
+        app: &mut App,
+        ctx: &egui::Context,
+        frame: &mut eframe::Frame,
+        woken: &mpsc::Receiver<std::time::Duration>,
+        mut scheduled: std::time::Duration,
+        book: &Path,
+        prefix: &str,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            // A callback or a previously recorded timer is the only permission
+            // to run another input-free frame. Never call a settle/poll helper
+            // to rescue a sleeping transition.
+            if scheduled == std::time::Duration::MAX {
+                scheduled = woken
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .expect("navigation slept without scheduling its next frame");
+            }
+            while let Ok(delay) = woken.try_recv() {
+                scheduled = scheduled.min(delay);
+            }
+            assert!(scheduled < std::time::Duration::MAX);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "input-free archive open did not finish"
+            );
+            if !scheduled.is_zero() {
+                match woken.recv_timeout(
+                    scheduled.min(deadline.saturating_duration_since(std::time::Instant::now())),
+                ) {
+                    Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        panic!("repaint callback disconnected")
+                    }
+                }
+            }
+            // Immediate pending-tail repaints are intentionally allowed; workers
+            // need CPU time too. This is not an App poll or an injected wake.
+            std::thread::yield_now();
+            scheduled = section1041b_frame(app, ctx, frame);
+            if app.effective_folder().as_deref() == Some(book)
+                && app.fullscreen_idx == Some(0)
+                && !app.sidecar_restore_active()
+                && !app.book_composition.is_pending()
+                && !app.book_composition_permission.pending()
+                && !app.fs_nav_deferred_reopen_wait_active()
+                && app
+                    .zip_nav
+                    .as_ref()
+                    .is_some_and(|nav| nav.current().join("/") == prefix)
+            {
+                section1041b_assert_page(app, book, prefix, 1);
+                return;
+            }
+        }
+    }
+
+    fn section1041b_repaint_chain(kind: RarBoundaryBranchBook) {
+        for chapters in [false, true] {
+            let (mut env, ctx, [first, second, third]) = section1041b_fixture(kind, chapters);
+            let mut frame = eframe::Frame::_new_kittest();
+            crate::ui_fonts::configure_fonts(&ctx);
+            // Finish the real startup owner before installing the navigation
+            // scene, just as the existing root-update fixtures do.
+            env.app.settings.startup_folder_mode = crate::settings::StartupFolderMode::Specific;
+            env.app.settings.startup_folder_path = Some(first.parent().unwrap().to_path_buf());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                section1041b_frame(&mut env.app, &ctx, &mut frame);
+                if env.app.startup_open_path_resolve_pending.is_none()
+                    && !env.app.direct_navigation_scan_pending()
+                    && env.app.folder_nav_pending.is_none()
+                    && env.app.folder_pane_open_pending.is_none()
+                    && !env.app.sidecar_restore_active()
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "startup did not settle"
+                );
+                std::thread::yield_now();
+            }
+            let app = &mut env.app;
+            section1041b_open(app, &ctx, &first);
+            rar_boundary_quiet_frame_phases(app, &ctx);
+            app.boundary_advance_rar_input_for_test(&ctx, "wheel");
+            let pending = app.folder_nav_pending.as_mut().expect("real DFS");
+            let result = pending
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+            assert_eq!(
+                result.target.as_ref().unwrap().logical_source(),
+                second.as_path()
+            );
+            let (tx, rx) = mpsc::channel();
+            pending.rx = rx;
+            tx.send(result).unwrap();
+            rar_boundary_clear_repaint(&ctx);
+            let (wake, woken) = mpsc::channel();
+            ctx.set_request_repaint_callback(move |info| {
+                if info.viewport_id == egui::ViewportId::ROOT {
+                    let _ = wake.send(info.delay);
+                }
+            });
+            // The measured late handoff follows the actual frame phase order.
+            let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                app.render_update_before_frame(ctx);
+                assert!(
+                    !ctx.has_requested_repaint(),
+                    "unrelated owners must be idle"
+                );
+                rar_boundary_apply_late_dfs(app, ctx, false);
+                app.render_update_after_frame(ctx);
+            });
+            let mut scheduled = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            output.drop_without_applying_deltas();
+            if let Some(candidate) = app.top_level_grid_view.open_path_classification_mut() {
+                assert_eq!(candidate.path, second);
+                // Observe the real completion before ANY App poll/frame/input.
+                // Publication precedes repaint; wait for the callback as well.
+                let result = candidate
+                    .rx
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .unwrap();
+                let (tx, rx) = mpsc::sync_channel(1);
+                candidate.rx = rx;
+                tx.send(result).unwrap();
+                if scheduled == std::time::Duration::MAX {
+                    scheduled = woken
+                        .recv_timeout(std::time::Duration::from_secs(30))
+                        .expect("classification completion must wake ROOT");
+                }
+            }
+            section1041b_wake_to_page(
+                app,
+                &ctx,
+                &mut frame,
+                &woken,
+                scheduled,
+                &second,
+                if chapters { "B/01巻" } else { "B" },
+            );
+            rar_boundary_ready_page(app, &ctx, 0);
+            section1041b_last(app, &ctx);
+            if chapters {
+                app.boundary_advance_rar_input_for_test(&ctx, "wheel");
+                section1041b_wake_to_page(
+                    app,
+                    &ctx,
+                    &mut frame,
+                    &woken,
+                    std::time::Duration::MAX,
+                    &second,
+                    "B/02巻",
+                );
+                rar_boundary_ready_page(app, &ctx, 0);
+                section1041b_last(app, &ctx);
+            }
+            app.boundary_advance_rar_input_for_test(&ctx, "wheel");
+            section1041b_wake_to_page(
+                app,
+                &ctx,
+                &mut frame,
+                &woken,
+                std::time::Duration::MAX,
+                &third,
+                "C",
+            );
+        }
+    }
+
+    fn section1041b_worker_wakes(kind: RarBoundaryBranchBook) {
+        for chapters in [false, true] {
+            let (mut env, ctx, [_, second, _]) = section1041b_fixture(kind, chapters);
+            rar_boundary_quiet_frame_phases(&mut env.app, &ctx);
+            rar_boundary_clear_repaint(&ctx);
+            let (wake, woken) = mpsc::channel();
+            ctx.set_request_repaint_callback(move |info| {
+                let _ = wake.send(info.viewport_id);
+            });
+            let mut preflight = env
+                .app
+                .start_physical_history_preflight(second.clone(), None)
+                .unwrap();
+            assert_eq!(
+                woken
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .unwrap(),
+                egui::ViewportId::ROOT
+            );
+            // Only poll AFTER receiving the producer's repaint, including ZIP
+            // enumeration carried by preflight rather than ZipEnumeratePending.
+            let payload = match preflight.poll() {
+                collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => payload,
+                _ => panic!("preflight wake must follow result publication"),
+            };
+            assert!(matches!(
+                (kind, payload),
+                (
+                    RarBoundaryBranchBook::Zip,
+                    collection_navigation::PhysicalHistoryPreflightPayload::Zip(_)
+                ) | (
+                    RarBoundaryBranchBook::DirectRar | RarBoundaryBranchBook::CachedRar,
+                    collection_navigation::PhysicalHistoryPreflightPayload::RarOpen
+                )
+            ));
+            drop(preflight);
+            rar_boundary_clear_repaint(&ctx);
+            while woken.try_recv().is_ok() {}
+            let backing = if matches!(kind, RarBoundaryBranchBook::CachedRar) {
+                rar_boundary_cached(&env.app, &second).unwrap()
+            } else {
+                second.clone()
+            };
+            // This is the actual post-RAR-decision enumeration producer. Direct
+            // RAR uses the source; cached RAR uses its ZIP. Ordinary ZIP reaches
+            // the same producer in its first preflight.
+            let mut enumeration = env
+                .app
+                .start_physical_history_preflight(
+                    backing,
+                    Some(crate::collection_store::CollectionResolvedKind::Zip),
+                )
+                .unwrap();
+            assert_eq!(
+                woken
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .unwrap(),
+                egui::ViewportId::ROOT
+            );
+            let collection_navigation::PhysicalHistoryPreflightPoll::Ready(
+                collection_navigation::PhysicalHistoryPreflightPayload::Zip(prepared),
+            ) = enumeration.poll()
+            else {
+                panic!("enumeration wake must follow publication of the prepared tree");
+            };
+            assert_eq!(prepared.raw.entries.len(), if chapters { 6 } else { 3 });
+            assert_eq!(prepared.tree.collapse_redundant(&[]), vec!["B".to_string()]);
+            drop(enumeration);
+            rar_boundary_clear_repaint(&ctx);
+            while woken.try_recv().is_ok() {}
+            let scan = env.app.spawn_folder_open_scan(
+                second.parent().unwrap(),
+                &Arc::new(AtomicBool::new(false)),
+                &FolderOpenScanPurpose::PaneNavigation,
+            );
+            assert_eq!(
+                woken
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .unwrap(),
+                egui::ViewportId::ROOT
+            );
+            assert!(scan.try_recv().unwrap().scan.is_ok());
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_direct_repaint_chain_without_input() {
+        section1041b_repaint_chain(RarBoundaryBranchBook::DirectRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_cached_repaint_chain_without_input() {
+        section1041b_repaint_chain(RarBoundaryBranchBook::CachedRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_zip_repaint_chain_without_input() {
+        section1041b_repaint_chain(RarBoundaryBranchBook::Zip);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_direct_worker_wakes_without_poll() {
+        section1041b_worker_wakes(RarBoundaryBranchBook::DirectRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_cached_worker_wakes_without_poll() {
+        section1041b_worker_wakes(RarBoundaryBranchBook::CachedRar);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1041b_zip_worker_wakes_without_poll() {
+        section1041b_worker_wakes(RarBoundaryBranchBook::Zip);
     }
 
     fn rar_boundary_clear_repaint(ctx: &egui::Context) {
