@@ -3,7 +3,7 @@ use super::*;
 use crate::app::FinalCompositeEntry;
 use crate::colorize::{ColorizeMethod, ColorizeMode};
 use crate::final_composite::ColorizeApplicability;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use std::sync::Arc;
 
 const MIX_LABEL: &str = "AI 着色の混ぜ具合";

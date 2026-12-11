@@ -686,11 +686,6 @@ impl App {
     }
 
     #[cfg(test)]
-    pub(crate) fn commit_ai_colorize_display_unit(&self) {
-        self.reconcile_ai_colorize_priorities_at(Instant::now());
-    }
-
-    #[cfg(test)]
     pub(crate) fn take_ai_colorize_priority_full_scans_for_test(&self) -> usize {
         AI_COLORIZE_PRIORITY_FULL_SCANS.with(|count| count.replace(0))
     }

@@ -42603,7 +42603,6 @@ mod container_type_icon_hover_tests {
 
 #[cfg(test)]
 mod panel_slider_g_tests {
-    use super::*;
     use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
 
     #[test]

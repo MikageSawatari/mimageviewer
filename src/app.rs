@@ -80179,6 +80179,8 @@ impl App {
             .and_then(|meta| meta.media.read()?.codec.clone())
     }
 
+    /// テスト用の包み (本番は `start_details_meta_load_for_scope_with_options` を直接呼ぶ)。
+    #[cfg(test)]
     fn start_details_meta_load(&mut self, ctx: &egui::Context) {
         self.start_details_meta_load_for_scope(ctx, DetailsMetaScanScope::AllRequirements);
     }
@@ -96100,6 +96102,8 @@ impl App {
         )
     }
 
+    /// テスト用の包み (本番は `insert_retained_pdf_final_ai_with_dimensions_and_sana` を直接呼ぶ)。
+    #[cfg(test)]
     fn insert_retained_pdf_final_ai_with_dimensions(
         &mut self,
         idx: usize,
@@ -96985,6 +96989,8 @@ impl App {
         )
     }
 
+    /// テスト用の包み (本番は `insert_retained_final_ai_with_key_and_dimensions_and_sana` を直接呼ぶ)。
+    #[cfg(test)]
     fn insert_retained_final_ai_with_key_and_dimensions(
         &mut self,
         idx: usize,
@@ -97475,6 +97481,8 @@ impl App {
     ///   自動判別でモデルなし等) — 暫定合成を complete=false で置くと早期 return が
     ///   それを返し続け、コピー / 書き出しが永久に待つので、呼び出し側は
     ///   complete=true にすること (Codex P2 第 2 ラウンド 2026-06-10)
+    /// テスト用の包み (本番は `maybe_start_final_ai_with_sana_source` を直接呼ぶ)。
+    #[cfg(test)]
     fn maybe_start_final_ai(
         &mut self,
         idx: usize,
@@ -98268,6 +98276,8 @@ impl App {
         }
     }
 
+    /// テスト用の包み (本番は `start_final_effect_worker_with_sana_input` を直接呼ぶ)。
+    #[cfg(test)]
     fn start_final_effect_worker(
         &mut self,
         ctx: &egui::Context,

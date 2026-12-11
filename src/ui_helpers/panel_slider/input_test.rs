@@ -1,7 +1,7 @@
 //! Shared headless input sequence for real screen renderers.
 use super::{PanelSliderRecord, begin_panel_slider_recording, take_panel_slider_records};
 use eframe::egui;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 struct InputState<S> {
     data: S,

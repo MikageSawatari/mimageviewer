@@ -252,7 +252,7 @@ fn enter_with_released_constraint(
     shared: bool,
     text: &str,
 ) -> (f32, usize) {
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     let mut harness = crate::test_ui::builder()
         .with_size(egui::vec2(400.0, 200.0))
         .build_ui_state(

@@ -1,6 +1,6 @@
 use super::*;
 use crate::ref_board::hotkey::Hotkey;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 #[test]
 fn ref_board_hotkeys_startup_and_preferences_ok_publish_without_starting_test_board() {

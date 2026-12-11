@@ -322,7 +322,7 @@ pub(crate) fn toast(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ref_board::{hotkey::Hotkeys, service::HotkeyRegistration};
+    use crate::ref_board::service::HotkeyRegistration;
 
     #[test]
     fn capture_notice_sources_use_the_shared_offset_origin() {
