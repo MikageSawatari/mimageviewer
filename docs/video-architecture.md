@@ -4766,15 +4766,27 @@ nativeのfade終端は倍率適用済みの旧1.8秒/中央2.5秒とlingerの大
 | `stage=first_draw toast_id=N proof=cpu_logical_draw ...` | 受付からの時間、実際にレイアウトされた物理 px 矩形、HUD region の数。CPU 論理描画の到達証明であり、GPU 提示・DWM 合成・人に見えたことは保証しない |
 | `stage=end toast_id=N reason=... draw_receipt=...` | 期限切れ、置換、overlay 破棄の縁。`NeverDrawn(NoDrawingPass)` は論理描画が未到達、`HiddenOrTransparentInDrawingPass` は描画経路に来たが矩形が無かった。期限観測点の `PresenterHidden` はその時点の非表示状態であり、寿命全体が非表示だったという意味ではない。隠れた経路も既存ループで一度だけ観測し、通知の除去・再描画要求・起床は追加しない |
 | `stage=hud_activation toast_id=N ...` | pump が採用した `toast_active` の false→true で一度だけ。`hud_visibility`、実 HWND の region 全体が矩形を覆うか (`applied_region`)、presenter との上下関係、前面 HWND の `Main` / `Presenter` / `Hud` / `External` / `None` を記録。`region_publication` は今回の適用結果。判定不能も型で残す |
-| `stage=hud_after_presenter_raise toast_id=N ...` | 通知が active の host に pump が `WindowHostEffect::Raise` を適用した直後に一度。同じ形式で HWND の状態を再観測する。最後に採用した通知 ID・矩形を使い、region 適用は行わないため `region_publication=NotPublished` |
+| `stage=hud_toast_replaced toast_id=N ...` | active 継続中でも採用した通知 ID が変わると一度記録。新 ID の実矩形がこの採用時点であれば `reason=VisualAdopted { first_rect_adopted: true }`。開始ログも同じ理由を持つ |
+| `stage=hud_first_rect_adopted toast_id=N ...` | 新 ID の採用時には矩形が無かった場合、実矩形が初めて届いた採用で一度記録。同じ ID では繰り返さない |
+| `stage=hud_after_presenter_raise toast_id=N ...` | 通知が active の host に pump が `WindowHostEffect::Raise` を適用した直後に一度。同じ形式で HWND の状態を再観測する。region 適用は行わないため `region_publication=NotPublished` |
 | `stage=hud_deactivation toast_id=N ...` | pump が採用した `toast_active` の true→false で一度。終了する通知の最後の ID・矩形で、region 適用後の HWND 状態を同じ形式で記録する |
+| `stage=hud_region_change toast_id=N ...` | 通知中の region 適用境界。`reason=RegionApplication(...)` に要求の `ForegroundSuppressed` / `RenderSnapshot`、空領域か、適用結果（`Failed` 等）を記録。空化・失敗の開始と、理由の変化・復帰を追う。同じ状態の適用／hash skip は繰り返さない |
+| `stage=hud_window_change toast_id=N ...` | 実 HWND の可視性・region の被覆／空化・z-order・前面 HWND の変化。`reason=WindowStateChanged(...)` に変化した項目と観測境界（`VisualApplied` / `VisibilityApplied` / `PresenterRaise` / `PumpObservation`）がある。同値なら出力しない |
 
 まず App の通知判断と presenter の受付を照合し、受付済みで初回描画が無ければ期限ログを見る。
 初回描画があれば、同じ `toast_id` の HUD 可視性・region・z-order・前面 group を HUD の『…』経路と比べる。
 region は描画側の提案値ではなく `GetWindowRgn` の実値から調べる。
-HUD の開始・終了ログは latest-value の採用縁なので、false の合流省略や active→active の置換では追加されない。
-通知中の presenter raise は別途観測し、受付後の前面復旧による変化も比較する。
+HUD の全ログの `toast_id_scope=adopted_visual` は、ID・矩形が pump の最後に採用した visual に属するという意味。
+render が B を受け付けても、B の visual を pump が採用する前の raise は採用済み A の ID で記録する。
+その行を B の表示状態と解釈しない。B の採用時には、active 継続中でも置換と最初の実矩形を必ず観測する。
+latest-value で pump が一度も採用しなかった ID／途中の状態は復元できず、presenter の受付・置換ログも併読する。
+通知中は、出来事の適用境界に加えて周期でも OS 状態を比較する。周期の観測は 100ms 間隔（前回の周期観測から
+100ms 以上経過した既存の pump 観測機会だけ）とし、窓数に比例する `EnumWindows` 等を入力 pump の 8ms 周期で
+繰り返さない。region 適用・presenter raise・可視性変更・ID 変更などの出来事の境界は間引かない。
+新しい起床・タイマーは設けない。
+前面条件による region 空化は要求理由と実適用後の被覆を区別し、空の実 region は `applied_region=Empty` と記録する。
 矩形がまだ無い時は `NoToastRect`、perf 無効時は既存の `output_id=0` となり、表示成功と読み替えない。
 
 設計担当が共有ランナーで関連テスト 173 件を実行し全件成功。App の dispatch と presenter の CPU 論理描画では
-再現しない。原因と修正要否は実機ログを得るまで未確定。この結果は今回追加した観測 stage のテストを含まない。
+再現しない。その後、44041ff3f の関連 196 件も設計担当が実行し全件成功。今回の P2 対応で追加した
+置換・矩形・raise 順序・region・可視性の観測テストは未実行。原因と修正要否は実機ログを得るまで未確定。
