@@ -4,7 +4,7 @@ use crate::video::native_diagnostics::{
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -3267,6 +3267,8 @@ impl Default for NativeBulkBookmarkDialog {
 
 #[derive(Clone, Debug)]
 pub(super) struct NativeOverlayToast {
+    id: u64,
+    diagnostic_receipt: NativeToastDiagnosticReceipt,
     pub(super) text: String,
     pub(super) started_at: Instant,
     pub(super) centered: bool,
@@ -3275,9 +3277,100 @@ pub(super) struct NativeOverlayToast {
     timing: crate::feedback::ResolvedFeedbackTiming,
 }
 
+// Diagnostic identity only: it never participates in toast ownership or rendering.
+static NEXT_NATIVE_TOAST_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeToastDropReason {
+    NoEguiOverlay,
+    EmptyText,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeToastEndReason {
+    Expired {
+        observation: NativeToastDeadlineObservation,
+    },
+    Replaced {
+        by_id: u64,
+    },
+    OverlayDestroyed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeToastNotDrawnReason {
+    NoDrawingPass,
+    HiddenOrTransparentInDrawingPass,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeToastDrawReceipt {
+    NeverDrawn(NativeToastNotDrawnReason),
+    Drawn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeToastDeadlineObservation {
+    RenderPreparation,
+    PresenterHidden,
+    ExistingLoop,
+    ToastReplacement,
+    OverlayDestruction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeToastDiagnosticReceipt {
+    Active(NativeToastDrawReceipt),
+    Expired(NativeToastDrawReceipt),
+}
+
+impl NativeToastDiagnosticReceipt {
+    fn draw_receipt(self) -> NativeToastDrawReceipt {
+        match self {
+            Self::Active(draw) | Self::Expired(draw) => draw,
+        }
+    }
+}
+
+/// Observational snapshot for correlating the render toast with pump HUD regions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeOverlayToastDiagnostic {
+    pub id: u64,
+    /// Actual last logical draw rect, rounded to physical pixels like HUD regions.
+    pub rect_px: Option<[i32; 4]>,
+}
+
+fn log_native_toast_drop(id: u64, reason: NativeToastDropReason) {
+    crate::logger::log(&format!(
+        "native-toast: stage=drop toast_id={id} reason={reason:?}"
+    ));
+}
+
 impl NativeOverlayToast {
     pub(super) fn opacity_at(&self, elapsed: f32) -> f32 {
         self.timing.native_opacity_at(elapsed, self.centered)
+    }
+
+    fn log_end(&self, reason: NativeToastEndReason) {
+        crate::logger::log(&format!(
+            "native-toast: stage=end toast_id={} reason={reason:?} elapsed_ms={:.3} draw_receipt={:?}",
+            self.id,
+            self.started_at.elapsed().as_secs_f64() * 1000.0,
+            self.diagnostic_receipt.draw_receipt(),
+        ));
+    }
+
+    fn observe_deadline(&mut self, observation: NativeToastDeadlineObservation) {
+        if matches!(
+            self.diagnostic_receipt,
+            NativeToastDiagnosticReceipt::Expired(_)
+        ) || self.started_at.elapsed() <= self.timing.native_linger()
+        {
+            return;
+        }
+        self.log_end(NativeToastEndReason::Expired { observation });
+        self.diagnostic_receipt =
+            NativeToastDiagnosticReceipt::Expired(self.diagnostic_receipt.draw_receipt());
     }
 }
 
@@ -3285,6 +3378,10 @@ impl NativeOverlayToast {
 impl NativeOverlayToast {
     fn for_test(text: &str) -> Self {
         Self {
+            id: NEXT_NATIVE_TOAST_ID.fetch_add(1, Ordering::Relaxed),
+            diagnostic_receipt: NativeToastDiagnosticReceipt::Active(
+                NativeToastDrawReceipt::NeverDrawn(NativeToastNotDrawnReason::NoDrawingPass),
+            ),
             text: text.to_string(),
             started_at: Instant::now(),
             centered: false,
@@ -9231,6 +9328,26 @@ impl NativeRenderCore {
             .is_some_and(|overlay| overlay.toast.is_some())
     }
 
+    pub(crate) fn overlay_toast_diagnostic(&self) -> Option<NativeOverlayToastDiagnostic> {
+        self.egui_overlay.as_ref()?.toast_diagnostic()
+    }
+
+    /// Observe an existing loop edge without expiring the product toast state,
+    /// requesting a repaint, or adding a wakeup for a hidden presenter.
+    pub(crate) fn observe_overlay_toast_deadline(&mut self, presenter_visible: bool) {
+        if let Some(toast) = self
+            .egui_overlay
+            .as_mut()
+            .and_then(|overlay| overlay.toast.as_mut())
+        {
+            toast.observe_deadline(if presenter_visible {
+                NativeToastDeadlineObservation::ExistingLoop
+            } else {
+                NativeToastDeadlineObservation::PresenterHidden
+            });
+        }
+    }
+
     pub(crate) fn hud_debug_description(&self, regions: &[RECT]) -> Option<String> {
         if !hud_debug_enabled() {
             return None;
@@ -9685,6 +9802,11 @@ impl NativeRenderCore {
         });
         if let Some(overlay) = self.egui_overlay.as_mut() {
             overlay.show_toast(text, centered, linger);
+        } else {
+            log_native_toast_drop(
+                NEXT_NATIVE_TOAST_ID.fetch_add(1, Ordering::Relaxed),
+                NativeToastDropReason::NoEguiOverlay,
+            );
         }
     }
 
@@ -13272,16 +13394,110 @@ impl NativeEguiOverlayState {
         centered: bool,
         timing: crate::feedback::ResolvedFeedbackTiming,
     ) {
+        let id = NEXT_NATIVE_TOAST_ID.fetch_add(1, Ordering::Relaxed);
         if text.trim().is_empty() {
+            log_native_toast_drop(id, NativeToastDropReason::EmptyText);
             return;
         }
+        if let Some(previous) = self.toast.as_mut() {
+            previous.observe_deadline(NativeToastDeadlineObservation::ToastReplacement);
+            previous.log_end(NativeToastEndReason::Replaced { by_id: id });
+        }
         self.toast = Some(NativeOverlayToast {
+            id,
+            diagnostic_receipt: NativeToastDiagnosticReceipt::Active(
+                NativeToastDrawReceipt::NeverDrawn(NativeToastNotDrawnReason::NoDrawingPass),
+            ),
             text,
             started_at: Instant::now(),
             centered,
             timing,
         });
+        crate::logger::log(&format!(
+            "native-toast: stage=accept toast_id={id} centered={centered} linger_ms={:.3} window_epoch={}",
+            timing.native_linger().as_secs_f64() * 1000.0,
+            self.window_epoch,
+        ));
         self.dirty = true;
+    }
+
+    fn toast_diagnostic(&self) -> Option<NativeOverlayToastDiagnostic> {
+        let toast = self.toast.as_ref()?;
+        Some(NativeOverlayToastDiagnostic {
+            id: toast.id,
+            rect_px: self
+                .last_drawn_toast_rect
+                .filter(|_| {
+                    matches!(
+                        toast.diagnostic_receipt.draw_receipt(),
+                        NativeToastDrawReceipt::Drawn
+                    )
+                })
+                .map(|rect| {
+                    let ppp = self.pixels_per_point;
+                    [
+                        (rect.min.x * ppp).round() as i32,
+                        (rect.min.y * ppp).round() as i32,
+                        (rect.max.x * ppp).round() as i32,
+                        (rect.max.y * ppp).round() as i32,
+                    ]
+                }),
+        })
+    }
+
+    fn expire_toast_if_due(&mut self) {
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.started_at.elapsed() > toast.timing.native_linger())
+        {
+            if let Some(toast) = self.toast.as_mut() {
+                toast.observe_deadline(NativeToastDeadlineObservation::RenderPreparation);
+            }
+            self.toast = None;
+        }
+    }
+
+    fn record_toast_draw_receipt(&mut self) {
+        let Some(toast) = self.toast.as_ref() else {
+            return;
+        };
+        if matches!(
+            toast.diagnostic_receipt.draw_receipt(),
+            NativeToastDrawReceipt::Drawn
+        ) {
+            return;
+        }
+        let receipt = if let Some(rect) = self.last_drawn_toast_rect {
+            let ppp = self.pixels_per_point;
+            let rect_px = [
+                (rect.min.x * ppp).round() as i32,
+                (rect.min.y * ppp).round() as i32,
+                (rect.max.x * ppp).round() as i32,
+                (rect.max.y * ppp).round() as i32,
+            ];
+            crate::logger::log(&format!(
+                "native-toast: stage=first_draw toast_id={} proof=cpu_logical_draw elapsed_ms={:.3} rect_px={rect_px:?} hud_regions={} window_epoch={}",
+                toast.id,
+                toast.started_at.elapsed().as_secs_f64() * 1000.0,
+                self.compute_hud_regions().len(),
+                self.window_epoch,
+            ));
+            NativeToastDrawReceipt::Drawn
+        } else {
+            NativeToastDrawReceipt::NeverDrawn(
+                NativeToastNotDrawnReason::HiddenOrTransparentInDrawingPass,
+            )
+        };
+        let toast = self.toast.as_mut().expect("toast observed above");
+        toast.diagnostic_receipt = match toast.diagnostic_receipt {
+            NativeToastDiagnosticReceipt::Active(_) => {
+                NativeToastDiagnosticReceipt::Active(receipt)
+            }
+            NativeToastDiagnosticReceipt::Expired(_) => {
+                NativeToastDiagnosticReceipt::Expired(receipt)
+            }
+        };
     }
 
     fn set_tile_overlay(&mut self, tile_overlay: Option<NativeOverlayTileOverlay>) {
@@ -14673,13 +14889,7 @@ impl NativeEguiOverlay {
 
     fn prepare_render_batch(&mut self) -> Result<(), String> {
         self.gpu.gpu_epoch.ensure_alive("overlay draw")?;
-        if self
-            .toast
-            .as_ref()
-            .is_some_and(|toast| toast.started_at.elapsed() > toast.timing.native_linger())
-        {
-            self.toast = None;
-        }
+        self.expire_toast_if_due();
         self.sync_hover_thumbnail_texture();
         self.sync_navigation_preview_texture();
         self.sync_tile_overlay_textures();
@@ -16437,6 +16647,7 @@ impl NativeEguiOverlayState {
                 .saturating_sub(removed_before_attribution);
         }
 
+        self.record_toast_draw_receipt();
         Ok(NativeOverlayLogicalOutput {
             draw_facts: NativeOverlayDrawFacts {
                 strip: seek_strip_area_ran,
@@ -16471,6 +16682,15 @@ impl NativeEguiOverlayState {
             #[cfg(feature = "test-script")]
             ui_smoke_command_attribution,
         })
+    }
+}
+
+impl Drop for NativeEguiOverlayState {
+    fn drop(&mut self) {
+        if let Some(toast) = self.toast.as_mut() {
+            toast.observe_deadline(NativeToastDeadlineObservation::OverlayDestruction);
+            toast.log_end(NativeToastEndReason::OverlayDestroyed);
+        }
     }
 }
 
@@ -25871,6 +26091,231 @@ let ctx = &root_ui.ctx().clone();
             clicks_with_overlay(Passive::CenterStatus),
             1,
             "the centre status box must not eat it either"
+        );
+    }
+
+    fn toast_1039_cpu_overlay(ppp: f32) -> NativeEguiOverlayState {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        configure_overlay_style(&ctx, crate::settings::TextContrast::default());
+        let mut overlay = NativeEguiOverlayState::new(
+            ctx,
+            1280,
+            720,
+            ppp,
+            1.0,
+            crate::video::native_window_host::NativeWindowObservation::default(),
+            None,
+            1039,
+        );
+        overlay.first_frame_presented = true;
+        overlay.video_is_playing = false;
+        for _ in 0..3 {
+            assert!(!toast_1039_cpu_draw(&mut overlay));
+        }
+        assert!(!overlay.hud_visible());
+        assert!(!overlay.top_bar_visible());
+        assert!(!overlay.wants_periodic_tick());
+        overlay
+    }
+
+    fn toast_1039_cpu_draw(overlay: &mut NativeEguiOverlayState) -> bool {
+        let output = overlay
+            .render_logical_once(false, true)
+            .expect("real CPU overlay draw, without a GPU or HWND");
+        let visible = output.overlay_visible;
+        crate::egui_output::discard_headless_output(output.full_output);
+        visible
+    }
+
+    fn toast_1039_show(overlay: &mut NativeEguiOverlayState, centered: bool) {
+        let text = "Flip: horizontal";
+        overlay.show_toast(
+            text.to_owned(),
+            centered,
+            crate::feedback::resolve_timing(
+                crate::settings::NotificationDuration::Standard,
+                crate::feedback::FeedbackKind::Info,
+                text,
+                crate::feedback::FeedbackTiming::Seconds(30.0),
+            ),
+        );
+    }
+
+    fn assert_toast_1039_rect_is_in_hud_regions(overlay: &NativeEguiOverlayState) {
+        let rect = overlay
+            .last_drawn_toast_rect
+            .expect("the actual draw returned a toast rectangle");
+        let ppp = overlay.pixels_per_point;
+        let rect_px = [
+            (rect.min.x * ppp).round() as i32,
+            (rect.min.y * ppp).round() as i32,
+            (rect.max.x * ppp).round() as i32,
+            (rect.max.y * ppp).round() as i32,
+        ];
+        assert!(overlay.compute_hud_regions().iter().any(|region| {
+            region.left <= rect_px[0]
+                && region.top <= rect_px[1]
+                && region.right >= rect_px[2]
+                && region.bottom >= rect_px[3]
+        }));
+        assert_eq!(overlay.toast_diagnostic().unwrap().rect_px, Some(rect_px));
+    }
+
+    #[test]
+    fn native_toast_1039_paused_hidden_hud_draws_without_pointer_activity() {
+        for ppp in [1.0, 1.5] {
+            for centered in [false, true] {
+                let mut overlay = toast_1039_cpu_overlay(ppp);
+                let event_count = overlay.event_count;
+                assert!(overlay.pointer_pos.is_none());
+                assert!(overlay.pending_events.is_empty());
+
+                toast_1039_show(&mut overlay, centered);
+                assert!(overlay.dirty);
+                assert!(overlay.wants_periodic_tick());
+                assert!(toast_1039_cpu_draw(&mut overlay));
+                assert_toast_1039_rect_is_in_hud_regions(&overlay);
+                assert!(!overlay.hud_visible());
+                assert!(!overlay.top_bar_visible());
+                assert!(!overlay.video_is_playing);
+                assert!(overlay.pointer_pos.is_none());
+                assert_eq!(overlay.event_count, event_count);
+
+                let linger = overlay.toast.as_ref().unwrap().timing.native_linger();
+                overlay.toast.as_mut().unwrap().started_at = std::time::Instant::now() - linger / 2;
+                overlay.expire_toast_if_due();
+                assert!(
+                    overlay.wants_periodic_tick(),
+                    "toast alone keeps paused ticks alive"
+                );
+                assert!(toast_1039_cpu_draw(&mut overlay));
+                assert_toast_1039_rect_is_in_hud_regions(&overlay);
+                overlay.toast.as_mut().unwrap().started_at =
+                    std::time::Instant::now() - (linger + std::time::Duration::from_millis(1));
+                overlay.expire_toast_if_due();
+                assert!(overlay.toast.is_none());
+                assert!(!overlay.wants_periodic_tick());
+                assert!(!toast_1039_cpu_draw(&mut overlay));
+                assert!(overlay.last_drawn_toast_rect.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn native_toast_1039_secondary_capture_cancel_and_leave_still_draws_with_hidden_hud() {
+        for cause_message in [0x0215, 0x001F] {
+            let mut overlay = toast_1039_cpu_overlay(1.0);
+            let mut button = NativeVideoMouseButtonEvent {
+                receipt: crate::mouse_seek_debug::test_receipt(1039),
+                owner: crate::video::native_window::test_mouse_input_owner(),
+                button: NativeVideoMouseButton::Right,
+                down: true,
+                double_click: false,
+                x: 640,
+                y: 360,
+                shift: false,
+                ctrl: false,
+                #[cfg(feature = "test-script")]
+                smoke_metadata: None,
+            };
+            overlay.push_native_event(NativeVideoWindowEvent::MouseButton(button));
+            toast_1039_cpu_draw(&mut overlay);
+            assert!(
+                overlay
+                    .egui_ctx
+                    .input(|input| input.pointer.secondary_down())
+            );
+
+            // WM_CAPTURECHANGED / WM_CANCELMODE produce a cleanup release, not
+            // a normal right-button up. Feed that real handler input then leave.
+            overlay.push_native_event(NativeVideoWindowEvent::CursorOwnership(
+                crate::video::native_window::NativeCursorOwnershipEdge::CaptureLost,
+            ));
+            button.down = false;
+            button.receipt.origin =
+                crate::mouse_seek_debug::NativeVideoInputOrigin::Win32MouseCleanup {
+                    window_source: crate::video::native_window::NativeVideoWindowSource::Hud,
+                    receiver_hwnd: 1039,
+                    cause_message,
+                };
+            assert!(matches!(
+                button.receipt.origin,
+                crate::mouse_seek_debug::NativeVideoInputOrigin::Win32MouseCleanup { .. }
+            ));
+            overlay.push_native_event(NativeVideoWindowEvent::MouseButton(button));
+            assert!(matches!(
+                overlay.pending_pointer_termination,
+                Some(NativePointerTermination::Cancelled {
+                    button: Some(egui::PointerButton::Secondary)
+                })
+            ));
+            overlay.push_native_event(NativeVideoWindowEvent::MouseLeave);
+            toast_1039_cpu_draw(&mut overlay);
+            assert!(!overlay.egui_ctx.input(|input| input.pointer.any_down()));
+            assert!(overlay.pointer_pos.is_none());
+            assert!(!overlay.hud_visible());
+            assert!(!overlay.wants_periodic_tick());
+
+            let event_count = overlay.event_count;
+            toast_1039_show(&mut overlay, false);
+            assert!(overlay.wants_periodic_tick());
+            assert!(toast_1039_cpu_draw(&mut overlay));
+            assert_toast_1039_rect_is_in_hud_regions(&overlay);
+            assert!(overlay.pointer_pos.is_none());
+            assert_eq!(overlay.event_count, event_count);
+        }
+    }
+
+    #[test]
+    fn native_toast_1039_diagnostics_preserve_replacement_and_hidden_expiry_policy() {
+        let mut overlay = toast_1039_cpu_overlay(1.5);
+        toast_1039_show(&mut overlay, false);
+        toast_1039_cpu_draw(&mut overlay);
+        let first = overlay.toast_diagnostic().unwrap();
+        assert!(first.rect_px.is_some());
+
+        toast_1039_show(&mut overlay, true);
+        let second = overlay.toast_diagnostic().unwrap();
+        assert_ne!(first.id, second.id);
+        assert!(
+            second.rect_px.is_none(),
+            "new id has no receipt for the old rect"
+        );
+        let toast = overlay.toast.as_mut().unwrap();
+        toast.started_at = std::time::Instant::now()
+            - (toast.timing.native_linger() + std::time::Duration::from_millis(1));
+        let receipt = super::NativeToastDiagnosticReceipt::Expired(
+            super::NativeToastDrawReceipt::NeverDrawn(
+                super::NativeToastNotDrawnReason::NoDrawingPass,
+            ),
+        );
+        let dirty = overlay.dirty;
+        let repaint_deadline = overlay.next_repaint_deadline;
+        overlay
+            .toast
+            .as_mut()
+            .unwrap()
+            .observe_deadline(super::NativeToastDeadlineObservation::PresenterHidden);
+        assert_eq!(overlay.toast.as_ref().unwrap().diagnostic_receipt, receipt);
+        assert_eq!(overlay.toast_diagnostic().unwrap().id, second.id);
+        assert!(overlay.toast_diagnostic().unwrap().rect_px.is_none());
+        assert!(
+            overlay.wants_periodic_tick(),
+            "observer does not remove the product toast"
+        );
+        assert_eq!(overlay.dirty, dirty);
+        assert_eq!(overlay.next_repaint_deadline, repaint_deadline);
+        overlay
+            .toast
+            .as_mut()
+            .unwrap()
+            .observe_deadline(super::NativeToastDeadlineObservation::ExistingLoop);
+        assert_eq!(overlay.toast.as_ref().unwrap().diagnostic_receipt, receipt);
+        overlay.expire_toast_if_due();
+        assert!(
+            overlay.toast.is_none(),
+            "existing render preparation owns expiry"
         );
     }
 

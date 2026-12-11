@@ -8,7 +8,7 @@ fn display_mirror_1039_runtime_state_exclusions_and_settings() {
     app.items = vec![GridItem::Image(app.tmp.path().join("mirror.png"))];
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::MainWindow;
-    app.toggle_display_mirror(&ctx);
+    app.toggle_display_mirror(&ctx, DisplayMirrorSource::Key);
     assert!(app.display_mirror_effective_for_view());
     assert!(app.fs_feedback_toast.is_none());
     for tool in 0..5 {
@@ -28,7 +28,7 @@ fn display_mirror_1039_runtime_state_exclusions_and_settings() {
     let saved = serde_json::to_string(&*app.settings).unwrap();
     assert!(!saved.contains("display_mirror"));
     assert!(!saved.contains("mirror_x"));
-    app.toggle_display_mirror(&ctx);
+    app.toggle_display_mirror(&ctx, DisplayMirrorSource::Key);
     assert!(!app.display_mirror.is_enabled());
 }
 
@@ -439,9 +439,9 @@ fn display_mirror_1039_title_and_entry_feedback() {
     assert!(app.fs_feedback_toast.is_none());
     let ctx = egui::Context::default();
     app.viewer_presentation = ViewerPresentation::Fullscreen;
-    app.toggle_display_mirror(&ctx);
+    app.toggle_display_mirror(&ctx, DisplayMirrorSource::Key);
     assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "左右反転: オフ");
-    app.toggle_display_mirror(&ctx);
+    app.toggle_display_mirror(&ctx, DisplayMirrorSource::Key);
     assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "左右反転: オン");
 }
 
@@ -469,11 +469,11 @@ fn display_mirror_1039_frozen_snapshot_keeps_capture_orientation() {
         egui::Color32::BLACK,
     );
     app.display_mirror.0 = true;
-    app.toggle_display_mirror(&ctx);
+    app.toggle_display_mirror(&ctx, DisplayMirrorSource::Key);
     assert!(frozen.clone().mirror_x);
     assert!(view.mirror_x);
     assert!(!app.display_mirror_effective_for_view());
-    app.toggle_display_mirror(&ctx);
+    app.toggle_display_mirror(&ctx, DisplayMirrorSource::Key);
     assert!(app.display_mirror_effective_for_view());
 }
 
@@ -511,7 +511,7 @@ fn display_mirror_1039_global_request_reaches_each_context_output() {
     });
     let ctx = egui::Context::default();
     for requested in [true, false] {
-        app.toggle_display_mirror(&ctx);
+        app.toggle_display_mirror(&ctx, DisplayMirrorSource::Key);
         for id in [a, b] {
             app.with_viewer_context(id, |owner| {
                 let FsCacheEntry::Video { player, .. } = owner.fs_cache.get(&0).unwrap() else {

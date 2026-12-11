@@ -12,6 +12,7 @@ mod plane_copy_tests;
 pub(crate) use plane_copy_tests::intercept_capture_clipboard_work_for_test;
 use std::path::{Path, PathBuf};
 
+use crate::app::DisplayMirrorSource;
 use crate::app::is_synthetic_view_path;
 use crate::context_menu_model::{
     AssociatedAppMenuEntry, CheckedFileOperationSelection, ContextMenuActionState,
@@ -1357,7 +1358,12 @@ impl crate::app::App {
                 }
             });
         if let Some(command) = selected_command {
-            nav = self.dispatch_native_grid_context_command(ctx, command, &target);
+            nav = self.dispatch_grid_context_command(
+                ctx,
+                command,
+                &target,
+                DisplayMirrorSource::EguiContextMenu,
+            );
             close = true;
         }
         if close || !open {
@@ -2029,10 +2035,26 @@ impl crate::app::App {
         command: MenuCommand,
         target: &NativeGridContextMenuTarget,
     ) -> Option<ContextMenuAction> {
+        self.dispatch_grid_context_command(
+            ctx,
+            command,
+            target,
+            DisplayMirrorSource::NativeContextMenu,
+        )
+    }
+
+    fn dispatch_grid_context_command(
+        &mut self,
+        ctx: &egui::Context,
+        command: MenuCommand,
+        target: &NativeGridContextMenuTarget,
+        source: DisplayMirrorSource,
+    ) -> Option<ContextMenuAction> {
         self.dispatch_native_grid_context_command_with_shell_clipboard(
             ctx,
             command,
             target,
+            source,
             |app, ctx, paths, verb| {
                 app.invoke_shell_clipboard_verb_for_paths(ctx, paths, verb);
             },
@@ -2044,6 +2066,7 @@ impl crate::app::App {
         ctx: &egui::Context,
         command: MenuCommand,
         target: &NativeGridContextMenuTarget,
+        source: DisplayMirrorSource,
         invoke_shell_clipboard: F,
     ) -> Option<ContextMenuAction>
     where
@@ -2058,6 +2081,7 @@ impl crate::app::App {
             ctx,
             command,
             target,
+            source,
             invoke_shell_clipboard,
             Self::start_musicvideo_editor,
         )
@@ -2068,6 +2092,7 @@ impl crate::app::App {
         ctx: &egui::Context,
         command: MenuCommand,
         target: &NativeGridContextMenuTarget,
+        source: DisplayMirrorSource,
         invoke_shell_clipboard: F,
         launch_musicvideo: G,
     ) -> Option<ContextMenuAction>
@@ -2469,7 +2494,7 @@ impl crate::app::App {
                             | GridItem::Video(_)
                     )
                 {
-                    self.toggle_display_mirror(ctx);
+                    self.toggle_display_mirror(ctx, source);
                 }
                 None
             }
@@ -2822,7 +2847,12 @@ impl crate::app::App {
             close_fullscreen = native_menu_command_closes_fullscreen(&command, target.surface);
             script_slot = self.take_fullscreen_context_script_slot(&command, target.surface);
             if script_slot.is_none() {
-                let _ = self.dispatch_native_grid_context_command(ctx, command, &target);
+                let _ = self.dispatch_grid_context_command(
+                    ctx,
+                    command,
+                    &target,
+                    DisplayMirrorSource::EguiContextMenu,
+                );
             }
             close = true;
         }
@@ -5590,6 +5620,7 @@ mod delete_confirm_tests {
                         &ctx,
                         MenuCommand::CreateMusicVideo,
                         &target,
+                        DisplayMirrorSource::NativeContextMenu,
                         |_, _, _, _| panic!("must not invoke shell clipboard"),
                         |_, _, audio| launched = Some(audio),
                     );
@@ -5617,6 +5648,7 @@ mod delete_confirm_tests {
             &ctx,
             MenuCommand::CreateMusicVideo,
             &target,
+            DisplayMirrorSource::NativeContextMenu,
             |_, _, _, _| panic!("blocked"),
             |_, _, _| panic!("blocked"),
         );
@@ -6342,6 +6374,7 @@ mod delete_confirm_tests {
                 &egui::Context::default(),
                 command,
                 &target,
+                DisplayMirrorSource::NativeContextMenu,
                 |_, _, paths, verb| invoked = Some((paths.to_vec(), verb)),
             );
             assert!(action.is_none());
@@ -6674,7 +6707,7 @@ mod delete_confirm_tests {
         let ctx = egui::Context::default();
         app.keymap =
             crate::keymap::Keymap::from_ini_str("[FsCommon]\nFsDisplayMirrorToggle = F16\n");
-        app.toggle_display_mirror(&ctx);
+        app.toggle_display_mirror(&ctx, DisplayMirrorSource::NativeContextMenu);
         for item in [
             GridItem::Image(PathBuf::from("image.png")),
             GridItem::Video(PathBuf::from("movie.mp4")),

@@ -1,5 +1,23 @@
 use super::*;
 
+/// 操作の入口だけを記録する。表示可否や配送先の判断には使わない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisplayMirrorSource {
+    NativeHudMenu,
+    EguiHudMenu,
+    NativeContextMenu,
+    EguiContextMenu,
+    Key,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplayMirrorNotification {
+    Published,
+    NoFullscreenIndex,
+    NotImageOrVideo,
+    WindowedPresentation,
+}
+
 /// One-shot grid provenance, including the admitted transition into a viewer.
 /// The existing open intent carries this through startup/decoder/host waits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,11 +129,20 @@ impl App {
         )
     }
 
-    pub(crate) fn toggle_display_mirror(&mut self, ctx: &egui::Context) {
+    pub(crate) fn toggle_display_mirror(
+        &mut self,
+        ctx: &egui::Context,
+        source: DisplayMirrorSource,
+    ) {
         self.display_mirror.0 = !self.display_mirror.0;
         #[cfg(windows)]
         self.sync_all_native_display_mirror();
-        if self.display_mirror_notification_visible() {
+        let notification = self.display_mirror_notification();
+        crate::logger::log(&format!(
+            "[display-mirror] source={source:?} enabled={} notification={notification:?} fullscreen_idx={:?} presentation={:?}",
+            self.display_mirror.0, self.fullscreen_idx, self.viewer_presentation,
+        ));
+        if notification == DisplayMirrorNotification::Published {
             self.show_feedback_toast(if self.display_mirror.0 {
                 "左右反転: オン".to_owned()
             } else {
@@ -129,21 +156,29 @@ impl App {
     }
 
     fn display_mirror_notification_visible(&self) -> bool {
+        self.display_mirror_notification() == DisplayMirrorNotification::Published
+    }
+
+    fn display_mirror_notification(&self) -> DisplayMirrorNotification {
         if self.fullscreen_idx.is_none() {
-            return false;
+            return DisplayMirrorNotification::NoFullscreenIndex;
         }
         if !self
             .fullscreen_idx
             .and_then(|idx| self.items.get(idx))
             .is_some_and(|item| item.has_page_data() || matches!(item, GridItem::Video(_)))
         {
-            return false;
+            return DisplayMirrorNotification::NotImageOrVideo;
         }
         #[cfg(windows)]
         if self.detached_viewer_window_id().is_some() {
-            return true;
+            return DisplayMirrorNotification::Published;
         }
-        self.viewer_presentation != ViewerPresentation::MainWindow
+        if self.viewer_presentation != ViewerPresentation::MainWindow {
+            DisplayMirrorNotification::Published
+        } else {
+            DisplayMirrorNotification::WindowedPresentation
+        }
     }
 
     pub(super) fn notify_display_mirror_on_viewer_entry(&mut self, new_grid_entry: bool) {

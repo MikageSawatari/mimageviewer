@@ -83,7 +83,7 @@ impl<'a, N: egui::emath::Numeric> PanelSlider<'a, N> {
     }
 
     pub(crate) fn id_salt(mut self, salt: impl egui::AsIdSalt) -> Self {
-        self.id_salt = Some(egui::Id::new(salt));
+        self.id_salt = Some(egui::Id::unique(salt));
         self
     }
     pub(crate) fn text(mut self, text: impl Into<egui::WidgetText>) -> Self {
@@ -167,7 +167,7 @@ impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
         // Labels distinguish repeated controls at one callsite; source identity
         // distinguishes equal labels in the same scope. Never use the auto counter.
         let salt = self.id_salt.unwrap_or_else(|| {
-            egui::Id::new((
+            egui::Id::unique((
                 self.source.file(),
                 self.source.line(),
                 self.source.column(),

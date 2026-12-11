@@ -40,7 +40,7 @@ impl StoreReply {
 }
 
 /// P2b-1 implements HWND/pixels here; P2b-0 retains the empty/recording hosts.
-pub(crate) trait ItemWindowHost {
+pub(super) trait ItemWindowHost {
     fn has_pending_draws(&self) -> bool {
         false
     }

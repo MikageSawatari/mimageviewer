@@ -42,47 +42,25 @@
 
 ### 1.1049 v6.0.0 の公開時に基準へ一時的に受け入れた rustc 警告 29 種を片付ける (v6.1 候補) — 2026-12-11
 
-- 状態: **未着手 (v6.1 候補)**。v6.0.0 のタグの push で、push 前の警告の検査が v5.17.0 以降に増えた警告で止まった。配布ビルド・ReleaseChecks・利用者の確認が済んだ入力 (`3f0b68a45`) を変えないため、統括の判断でコードは直さず `scripts/warning-baseline.txt` を更新して公開した。動作に関わる警告ではない (未使用の import・使われていない関数・`#[must_use]` の戻り値を捨てるテスト・egui の非推奨 API・`ref_board` の可視性)。
+- 状態: **ブランチ `chore/warnings-1049` で片付け済み、master への取り込み待ち (2026-12-11)**。警告の基準は v6.0.0 の公開前 (122→72 件) に戻した。v6.0.0 のタグの push で、push 前の警告の検査が v5.17.0 以降に増えた警告で止まった。配布ビルド・ReleaseChecks・利用者の確認が済んだ入力 (`3f0b68a45`) を変えないため、統括の判断でコードは直さず `scripts/warning-baseline.txt` を更新して公開した。動作に関わる警告ではない (未使用の import・使われていない関数・`#[must_use]` の戻り値を捨てるテスト・egui の非推奨 API・`ref_board` の可視性)。
 - 主な対象: `src/ref_board/` (未使用 import と `board_driver.rs` の private_interfaces 5 件)、`src/app.rs` の未使用メソッド 5 件、`src/app/sana_colorize.rs::commit_ai_colorize_display_unit`、`src/ui_fullscreen/page_turn.rs` の `paint_flat_page*`・`ui_fullscreen.rs::full_uv_rect`、`src/app/tests/manual_nav_wrap.rs` の `FolderOpenOutcome` 14 件、各テストの未使用 `NodeT`、`egui::ImeEvent::{Enabled,Disabled}`・`egui::Id::new` の非推奨。
 - 使われていない関数は、消してよいか (途中の機能の残りでないか) を確かめてから消す。片付けたら `python scripts/check_rust_warnings.py --update` で基準を戻し、減った分を commit に書く。
 
 ### 1.1048 検索欄の × と履歴の ▼ で、押せる範囲が分かりにくい (指の形のカーソルにならない) (v6.1 候補) — 利用者報告 (2026-12-11)
 
-- 状態: **未着手 (v6.1 候補)**。v6.0.0 のインストーラ版の確認で利用者が指摘 (利用者の言葉: 「検索欄の×ですが、カーソルの形が変わらないのでどの範囲で押せるのかわかりにくいかもしれません。ただ、履歴の▼ボタンも同じです。」)。v6.0.0 には入れず v6.1 で直す。
+- 状態: **実装中 (v6.1、ブランチ `fix/cursor-1048`)**。範囲は利用者決定 (2026-12-11): 共通部品の × と ▼ (検索欄・履歴付きの欄の全部) とアドレスバー右端の履歴 ▼ を、指の形のカーソルにする。共通部品の × と ▼ には、アドレスバーのセルと同じ色の hover / 押下の背景も付ける。アドレスバーのフォルダ名の区切りは今のまま (矢印)。v6.0.0 のインストーラ版の確認で利用者が指摘 (利用者の言葉: 「検索欄の×ですが、カーソルの形が変わらないのでどの範囲で押せるのかわかりにくいかもしれません。ただ、履歴の▼ボタンも同じです。」)。v6.0.0 には入れず v6.1 で直す。
 - 対象: <kbd>Ctrl</kbd>+<kbd>S</kbd>・<kbd>Ctrl</kbd>+<kbd>G</kbd>・タグビューの検索欄の × (v6.0.0 で追加) と、履歴付きの入力欄の ▼。共通部品は `src/ui_history_field.rs` (`clear_button_key` ほか)。Everything 検索は `src/global_search_ui/everything/ui.rs`。
 - 方針の候補: 押せる範囲に入ったら `CursorIcon::PointingHand` にし、範囲の目印 (hover の背景) も揃える。既存の例は `src/feedback.rs`・`src/ui_adjustment_panel.rs` の `.on_hover_cursor(PointingHand)`。× と ▼ だけを直すと他の小さなボタンとずれるので、文字欄に埋め込んだボタン全体で揃えるかを着手時に決める (ドラッグ操作のカーソル変更を既定 OFF にした方針とは別。こちらはクリックの的の表示)。
 - UI の見た目が変わるので、snapshot の更新手順 ([ui-snapshot-policy.md](ui-snapshot-policy.md)) に従う。
 
 ### 1.1047 §1.1041 の第 3 の意見から出た、全画面の本移動の小さな不整合 (v6.1 候補) — 2026-12-11
 
-- 状態: **調査済み・未着手 (v6.1 候補)**。agy (Gemini 4 Neon) のレビューを Sol xhigh が真偽判定した結果のうち、§1.1046 以外。どれも v5.17.0 から、または §1.1041 で見えるようになった仕様境界で、退行ではない。
+- 状態: **item 1・2 は fix/book-nav-1047 で実装済み (独立レビュー ACCEPT、統括の master 取り込み待ち)。item 3 は v6.1 から外して未着手**。実装記録は [境界送りの計画 §1.1047](boundary-advance-1023-plan.md#11047-2026-12-11)。agy (Gemini 4 Neon) のレビューを Sol xhigh が真偽判定した結果のうち、§1.1046 以外。どれも v5.17.0 から、または §1.1041 で見えるようになった仕様境界で、退行ではない。
 - お気に入り検索の結果の中で、全画面のまま書庫へ進むと、全画面が閉じて戻らない (`apply_folder_nav_result` の Favsearch 分岐、`Classifying` を受けた時点で復帰の意図を失う。変換が要らない RAR でも起きる)。既存の typed DFS continuation へ揃える。規模: 小〜中。
 - 巻フォルダの名前に `BookScopeKey` が拒む文字 (`:` など) があると、§1.1041 の新しい着地の選択が `.ok()?` で終わり、全画面が閉じる。既存の書庫内 DFS の fallback 契約へ揃える。規模: 小。
 - 独立した別ウィンドウ (物理スコープ固定) では、巻フォルダだけの本の 01巻に着地した後の Ctrl+↓ が物理 DFS になり 02巻を飛ばす。既存の明示仕様 (`docs/archive/detached/detached-rework-stage-folder-nav.md`)。変えるなら独立窓の仕様変更として扱う (detached リワークの規則に従う)。
+  - 2026-12-11 の設計レビュー (Sol xhigh、read-only) は、「独立窓でも物理 DFS の前に `zip_nav_dfs_fullscreen` を試す」だけの案を構造修正と認めなかった (DISAGREE、P2 2 件)。(1) 全ページ非表示の巻を経由する継続では `fullscreen_idx = None` になり、`detached_physical_folder_nav_available()` が成立せず独立窓の遮断分岐へ落ちる。(2) 物理探索中に受理した Ctrl 連打は `chain_folder_nav_if_pending` が `effective_folder()` から物理 DFS を直接始めるため、巻を飛ばす (未列挙時点では書庫のツリーもない)。書庫内優先の規則を、初回入力・受理済みの連打・Hidden の継続に一貫して適用する設計なら再評価できる、との結論。直す場合は混在書庫 (直下画像と巻の両方) の独立窓の挙動も main と同じに変わり、既存テスト `boundary_advance_1023_rar_detached_physical_chapters_{direct,cached}_follow_physical_scope` の期待を書き換える (憲法 §2-8)。規模: 中。全文は統括と共有のノート。
 - 判定で「不具合として未立証」「通常条件では成立しない」とされたもの (archive_convert 系の完了 repaint、★固定の target None fallback、同期 Loaded 後の再評価) は採用しない。
-
-### 1.1046 全画面で次の書庫の変換確認・パスワード・エラーが全画面の裏に出て、進めず戻れなくなる / 動画の全画面から次の RAR へ進むと止まる — §1.1041 の第 3 の意見 (2026-12-11)
-
-- 状態: **修正済み・独立レビュー ACCEPT・統括のテスト済み・実機確認済み (2026-12-11、v6.0.0)**。サブ PC2 が master 64ed607b1 の確認用ビルドで、動画の全画面から Ctrl+↑ でソリッドでない RAR へ着地、動画の全画面から Ctrl+↓ でソリッド RAR の確認ダイアログがメイン窓に隠れずに出て確定で全画面着地、静止画の全画面の上に確認ダイアログが出てキャンセル・Esc・確定が効き、キャンセル後もページ送りと Ctrl+↓ が効くことを確認 (写真)。master の lib 全件は 25,441 件成功・1 件 (テストの App 構築検査) を 64ed607b1 で修正。統括の関連 filter (be98591e9) 1385 件すべて成功。独立レビュー Sol xhigh は r1 REVISE (SmartFolder/Collection の要求失効)・r2 REVISE (Collection のパスワード転送漏れ)・r3 ACCEPT・r4 ACCEPT。第 3 の意見 agy は 1 回目 REVISE (ROOT の Esc 退行・要求失効・テストの弱さ)・2 回目 REVISE (Collection のキャンセルで fs_nav_lock 残留)・3 回目 ACCEPT。途中で見つかった既存の不具合も直した: SmartFolder の Ctrl+↓↑ で変換が要る書庫へ進むと worker を開始せず止まる (v5.17.0 から、612a5e288)、Collection の全画面横断で書庫ダイアログをキャンセルするとフォルダ移動が塞がる (v5.17.0 以前から、be98591e9)。経緯: 統括の取り込み 6dd25474d (初版)、d8aa74cb7、7bb77e15a、15c69d17d、612a5e288、350e86d61 (テストのみ)、be98591e9。元の全画面の裏の表示／native 未回収は v5.17.0 から存在し、Esc の退行は 6dd25474d で入り 7bb77e15a で直した。
-- (1) 通常の静止画全画面は別の OS ウィンドウ。次の本が変換を要する書庫 (ソリッド・暗号化・入れ子の RAR、7z、LZH) で、確認 (既定の `Ask`)・パスワード・エラーのダイアログが出ると、RAR 系のダイアログは ROOT にしか描かれず、全画面の裏に隠れる。その間は移動要求が残り、共通の modal gate がページ送りと通常のショートカットを止めるので、「進めず、戻れず、固まったように見える」。EPUB 変換と PDF パスワードは全画面側にも描く経路があり、該当しない。非ソリッド・非暗号化・入れ子なしの RAR は確認なしで直接読むので踏まない。
-- (2) 修正前は動画のネイティブ全画面 (native backdrop) の分岐が、書庫の変換結果の回収 (`poll_archive_convert_messages`、当時は `show_archive_convert_dialog` の中) を呼ばずに return し、次の本が RAR なら非ソリッドでも採用されず止まっていた。
-- 修正: `service_archive_convert` に結果回収と完了後の採用をまとめ、ROOT の `render_update_before_frame` から毎フレーム一度だけ呼ぶ。`show_archive_convert_dialog` は描画と利用者操作だけを担当する。描画先は `archive_convert_dialog_viewport` 一か所で決め、通常静止画全画面は既存 EPUB/PDF と同じ fullscreen callback、通常/embedded は ROOT へ出す。ROOT と全画面で二重に描かない。既存 modal とキャンセルの帰路は維持する。
-- native 全画面: EPUB/PDF は静止画 callback には経路があるが、`show_native_video_black_backdrop` に文書ダイアログの overlay 経路はない。確認・パスワード・エラー待ちは `close_native_presentation_for_archive_dialog` から共通の表示 teardown と既存 `retire_media_output` を使い、ROOT へ出す。通常 close にある Smart transition の退役・Collection sequence の取消は行わない。直接読める RAR は従来どおり確認・変換なしで採用する。detached の述語・配送経路は変更していない。
-- r1 指摘の真偽: **真**。従来の `close_fullscreen_for_folder_nav_reopen` は `close_fullscreen_content_for_destination` で Smart の fullscreen FolderNav を退役し、Collection sequence を進めた。Collection は `PreparedCollectionPhysicalNavigation` へ移管後も古い `fullscreen_idx` を要求した。表示終了と取消を分離し、移管前は従来の action gate、移管後は既存の typed owner が context・surface/items generation・sequence・exact target membership・revision/watch・保持編集を検証する。MAIN の移管済み OuterFullscreen/Slideshow は出発元の表示 index に依存せず、確定後の先頭着地意図を保持する。他 context の既存 action 条件は変えない。明示 close／別移動／取消による失効は維持する。
-- 簡素化の検討: 本移動の受理時点で先に native 全画面を抜ける案は、非同期の RAR 直接読み判定前に適用すると、直接読める RAR でも全画面を抜けるため不採用。採用済み目的地は既存の Smart transition／`PreparedCollectionPhysicalNavigation` で保持し、新しい pending・表示フラグ・継続状態は追加しない。
-- 追加テスト (`src/app/tests/manual_nav_wrap.rs`、すべて `boundary_advance_1023_` 接頭辞): `section1046_dialog_phases_draw_only_in_fullscreen_callback` (確認・パスワード・エラーの実 callback pass と ROOT 非描画)、`section1046_confirm_converts_and_keeps_fullscreen`、`section1046_cancel_keeps_book_and_allows_both_directions` (r1 で取消後の別本 B への再移動と A への戻りも追加)、`section1046_renderer_does_not_drain_worker_results`、`section1046_native_direct_rar_completes_without_dialog_rendering`、`section1046_native_physical_request_survives_next_frame_and_lands` (旧 `section1046_native_confirmation_exits_to_root` を改名・強化)、`section1046_native_password_and_error_exit_to_root`。
-- r1 の追加テスト: `section1046_native_smart_request_survives_next_frame_and_lands` (`src/app/smart_folder_archive_dialog_1046_tests.rs`)、`section1046_native_collection_request_survives_next_frame_and_lands`、`section1046_native_collection_explicit_cancel_retires_transferred_request` (`src/app/collection_archive_dialog_1046_tests.rs`)。3 経路とも native 表示終了後に複数 service フレームを進め、同じ要求が生存し、確認後に目的の本の先頭へ全画面着地することを検査する。Collection の明示取消による失効も検査する。実 OS ウィンドウの重なりと native presenter は headless 検査の対象外。修正後の実行結果は未取得。
-- agy 指摘 1 は **真**。`6dd25474d` で ROOT の描画を `update_frame` 後の `render_update_owner_dialogs` に移し、先に `route_search_escape` が modal の Esc を消費していた。ROOT 描画を `render_main_conversion_dialogs` の元の位置へ戻した。startup overlay、全画面 close navigation の即時採用、native backdrop、静止画 enter 抑止、embedded の各早期 return は return 前に描く。これらと通常経路は排他的なので同じ ROOT pass で二度呼ばず、描画済みフラグは追加しない。viewport 判定と service での単一回収は維持する。
-- agy 指摘 3 も **真**。`section1046_confirm_converts_and_keeps_fullscreen` は実 `render_fullscreen_viewport` callback が描いた「変換して開く」の位置へ child viewport の押下・解放を送る形に変更。`section1046_cancel_keeps_book_and_allows_both_directions` は同じ callback へ Esc を送り、再度 B を確定する操作も実ボタン経由にした。`section1046_renderer_does_not_drain_worker_results` は描画先 viewport で本文が描かれたことと、queued password 結果が service まで残ることを検査する。各テストの近くに旧コードで失敗する理由を記載した (旧バイナリでの実行は未実施)。描画先の回帰も ROOT の実 conversion 段を呼び、背後への二重描画を検査する。
-- agy 対応の追加テスト (`boundary_advance_1023_` 接頭辞、`src/app/tests/manual_nav_wrap.rs`): `section1046_root_escape_update_frame_cancels_once`、`section1046_embedded_escape_update_frame_cancels_once`、`section1046_native_exit_root_escape_update_frame_cancels_once`。実 `App::ui` → `update_frame` で ROOT に確認が一回だけ描かれ、Esc でキャンセルされ、背面の検索は閉じないことを検査する。embedded では閲覧画面も閉じないことを検査する。修正後の実行結果は未取得。
-- r2 指摘は **真**。Collection preflight の `ConvertiblePasswordRequired` だけが `PreparedCollectionPhysicalNavigation` への転送から漏れ、`MainGridArchive` の従来の fullscreen index 条件で native 表示終了後に失効した。既存の転送条件と `PhysicalHistoryPreflightPayload` への対応付けへ追加した (製品コード 4 行、新しい owner／状態は追加しない)。Collection の全9結果を監査し、typed 転送は `PdfOpenFailure`・`ConvertibleArchive`・`ConvertiblePasswordRequired`・`RarOpen`、専用 password 待機は `PdfPasswordRequired`、通常採用は `Media`・`Folder`・`Zip`・`PdfPages` と確認した。同型の転送漏れは他にない。
-- r2 の追加テスト (`src/app/collection_archive_dialog_1046_tests.rs`): `section1046_native_collection_password_survives_next_frame_and_lands`、`section1046_native_collection_password_cancel_retires_transferred_request`。既存のヘッダー暗号化・分割 RAR fixture を実 worker で検査し、実 `ConvertiblePasswordRequired` 結果を変更せず再投入して typed physical owner への移管を検証する。native 表示終了後3フレームも同一要求・cancel token が生存し、ROOT の password widget/Enter による実再走査・変換後に目的の本の先頭 `page.png` へ全画面着地すること、または待機中の Esc で要求が失効することを検査する。修正後のテスト実行・実機確認は未実施。
-- Smart native テストのタイムアウト原因は **製品コード**。`begin_smart_folder_dfs_navigation` が `ChildPreflight::ArchiveConvert` を作った後、grid open／reload／offscreen root の経路と違って `start_smart_archive_conversion_current` を呼ばなかった。`ArchiveConvert::poll` は外部の書庫 owner を待つだけなので、実 worker が一度も始まらず確認にも届かない。DFS の `FolderNav` continuation と fullscreen sequence を結び付けた直後に既存開始処理へ渡す。新しい pending・再試行・repaint は追加しない。失敗した `section1046_native_smart_request_survives_next_frame_and_lands` は確認・3フレーム保持・全画面先頭着地の期待を維持し、実 DFS 受理と書庫 owner の同一 request ID への接続を早期に検査するよう強化した。同じ開始漏れを踏む通常一覧の DFS も `section1046_smart_grid_dfs_starts_archive_confirmation_and_lands` で検査する。修正後のテストは未実行。
-- `612a5e288` の通常一覧テストの失敗原因は **テストの前提・期待値**。一覧を `viewer_presentation = MainWindow` で表現していたが、この値は viewer の表示先であり、一覧／閲覧中の区別ではない。共通 installer → `close_fullscreen_now_for_destination` → `prepare_viewer_presentation_close` は `non_detached_viewer_presentation` から `video_in_window_mode = false` なら `Fullscreen`、true なら `MainWindow` へ戻す。一覧では `fullscreen_idx = None` のため viewer/main-blocking/native backdrop は非アクティブのままで、全画面へ入る製品不具合ではない。0.375秒の失敗も `Confirm` 到達・確定・目的の本への着地の全検査を通過した後である。テストの初期表示先を設定と一致させ、通常一覧は両設定で検査する。各フレームの viewer 非アクティブ・自動全画面予約なし・ROOT 配送に加え、確定前3フレームは `Confirm` と元の本を保持し、確定直後に `Converting` となることを明示検査する。製品コードは変更しない。修正後のテストは未実行。
-- agy 2回目 P1 は **真**。Collection の `OuterFullscreen`／外側へ進む `Slideshow` はロックを取得するが、typed physical owner への転送後は `dfs_continuation = None` のため、確認・パスワード取消／失敗／失効の終端がロックと holdover を残した。`StagedHistory` ダイアログの取消も deferred fullscreen を持たず解放しなかった。履歴上、`ConvertibleArchive`／`PdfOpenFailure` は typed 転送を導入した `56c11e621` (2026-10-08)、`RarOpen` は `8b327fa02` (2026-10-09) から同じ構造で、`v5.17.0` タグでも確認した。`ConvertiblePasswordRequired` は以前の deferred fullscreen 経路なら取消時に解放され、`15c69d17d` の typed 転送追加でこの残留へ入った。
-- ロック終端の修正: `CollectionNavigationAction::owns_fs_navigation_lock` を pending／転送済み owner で共用し、`PhysicalHistoryTransition::fs_navigation_lock_owner` が DFS と Collection の所有を一か所で判定する。失敗・失効・ダイアログ取消・明示取消・置換・採用前の拒否は共通の `release_failed_physical_navigation_lock` を通し、保持した source context／items generation のロックだけを解放する。明示取消は Collection pending がなくても転送済み physical owner を終了する。新規受付では古い owner の退役後に新しいロックを取得し、同じ items generation の新要求を古い終端が解放する組み合わせを除いた。遅い完了／取消は従来の request ID 照合で新要求へ作用しない。確定・採用後の解放経路は変更せず、新しい pending／状態フィールドは追加しない。
-- 今回の追加テスト (`src/app/collection_archive_dialog_1046_tests.rs`): `section1046_native_collection_confirm_cancel_unlocks_and_accepts_next_book`、`section1046_still_collection_dialog_cancel_unlocks_and_accepts_next_book` (確認／実暗号化パスワード)、`section1046_collection_slideshow_dialog_cancel_unlocks_and_accepts_next_book`、`section1046_collection_failure_and_stale_release_owned_lock`、`section1046_collection_replacement_keeps_new_lock_and_ignores_old_completion`。既存の `section1046_native_collection_explicit_cancel_retires_transferred_request`／`section1046_native_collection_password_cancel_retires_transferred_request` も、ロック・holdover の消滅と実 Ctrl ナビ handler による別の本への先頭着地まで強化した。native は ROOT で取消後に元の表示を metadata-only で再設定し、静止画は表示中 viewport のダイアログ owner に Esc を送る。置換では同一 generation の新しい確認待ち要求を保持したまま古い完了／取消を拒否する。旧コードで失敗する理由を各テストの近くへ記載した。修正後のテストは未実行。
-- 報告者 (5ch >>94/>>101) の症状を説明しうるのは (1) だけで、報告者の RAR が変換を要する作りの場合に限る。
 
 ### 1.1045 スタック表示の全画面送りが、一覧に見えているスタックの順と大きく違う (サブ展開で目立つ) — 利用者報告 (2026-12-11)
 
@@ -92,20 +70,6 @@
   - 一覧 (`materialize_aggregated`) も同じ関数で並べ直す。スタックのセルは並べ替えの名前に内部キーを使う (`GridItem::name` が `Stack { key }` を返す)。サブ展開では内部キーが「親フォルダのパス + 区切り + 接頭辞」なので、スタックはフォルダごとにまとまって並ぶ。一方、1 枚だけのセルはファイル名で並ぶ。このため一覧の順と全画面の順が大きくずれ、一覧の中でも 1 枚のセルとスタックが別の基準で並ぶ。
   - 通常のフォルダ (サブ展開でない) で名前順なら、ずれはほぼ見えない (接頭辞でまとめた順と、ファイル名の順がほぼ同じ)。日時順では通常のフォルダでもずれうる。
 - 方針の案: 全画面の順は、一覧に見えているスタックの順でメンバーを続けた順にする (設計書 `docs/filename-stack-plan.md` の「全グループのメンバーを順に展開」どおり)。その前に、サブ展開でのスタックの並べ方 (フォルダごとにまとめるか、代表のファイル名で全体を並べるか) と、1 枚のセルの並べ方を 1 つの基準に揃える設計を決める。Shift+↓↑、全画面を閉じて一覧に戻ったときの選択、ページ編集の投影、★順 (すでに並べ直さない) との整合をテストで固定する。
-
-### 1.1044 最大化で起動するとフォルダツリーの幅が狭く戻る (保存した比率を最大化前の幅に掛けている) — 5ch 新スレ >>102 (2026-12-11)
-
-- 状態: **master 取り込み・実機確認済み (2026-12-11、v6.0.0)**。サブ PC2 が master 020e18a17 の確認用ビルドで、最大化のまま幅 40% に広げて再起動 2 回・50px 調整して再起動のどちらも幅が保たれ、最大化の解除で同じ割合 (37.3%) に縮み、最大化で戻ることを確認 (写真の画素で計測)。最大化していない起動は未確認。報告 (>>102): 再起動後にツリー幅が狭くなり、触らなければそのまま、少しでも調整すると次回起動で狭くなる。
-- 原因 (コードを読んだ結果、実画面では未確認): 最大化で起動する設定のとき、ウィンドウは通常サイズで作って最初の描画のあとに最大化する (§1.327、v4.4.0)。ツリーの初期幅は「保存比率 × 最初に描いたときの画面幅」(§1.472、v4.10.1) なので、最大化前の狭い幅から計算され、egui の Panel がその幅を保持したまま最大化される。ドラッグで保存される比率は最大化後の幅に対する値なので、次の起動でまた狭くなる。最近の退行ではなく、§1.472 の修正から残っている。
-- 実装担当のコード確認: `app.rs::maximize_startup_window_after_visible_commit` の visible commit 後の `Maximized(true)`、起動時の `InnerSize` 補正、`Panel::outer_size` の PanelState 優先、`show_folder_pane_panel` の操作時だけの比率更新を照合し、上記の原因と一致した。§1.472 は現行の本台帳には節が残っていないため、元コミット `b153c4b32` の記録と現行 section1472 テストを確認した。製品画面での再現確認は未実施。
-- 修正: 保存比率を表示幅の唯一の所有者とし、ハンドルのドラッグ中・終了フレーム以外は毎フレーム「保存比率 × 現在の content_width」を既存の幅制約に収め、PanelState の幅キャッシュへ同期してから描く。`PanelState::load` / 公開 `outer_rect` / `Context::data_mut` の `insert_persisted` で実装できるため、vendor の変更・公開 API の追加は不要。ドラッグ中と離したフレームは既存 Panel のポインター処理を保ち、その次のフレームから更新後の比率で幅を求める。AccessKit の操作による比率更新も維持する。設定の保存形式、幅180〜900pt・右側240pt確保、§1.327 の起動順序は変更しない。保存比率は操作で確定した実幅 / その時の content_width とし、有限・正の値だけを採用する。比率の上下限0.12〜0.45による保存時のクランプは r1 対応で撤去した。旧設定もそのまま読めるため移行は不要。追加の状態・時間条件・再試行はない。
-- 変更した回帰テスト（`src/ui_folder_pane.rs::tests`、未実行）: `section1044_section1472_startup_growth_restores_proportional_width_across_restarts`（1280幅で3フレーム→1920幅で3フレーム、Contextを作り直して5起動、比率0.35・最大化後672pt）、`section1044_section1472_same_size_startup_preserves_ratio_and_width`（1920→1920）、`section1044_section1472_window_and_initial_width_limits_do_not_change_ratio`（1920→1280・下限180・上限900・右側240確保・元の幅へ復帰）、`section1044_section1472_handle_drag_preserves_full_width_range_after_release_and_restart`（1280幅で800pt、640幅で400pt、1920幅で180pt/900pt、幅制約への到達と超過について、保持中・release・終了後3フレーム・新Contextの3フレームで幅を保持）、`section1044_section1472_handle_release_then_window_growth_uses_new_ratio`（release最終座標・終了後の拡大追従）。旧テストの「同一起動中は初回の実幅を保持する」という期待を今回の比例追従へ変更した。
-- 追加した回帰テスト（未実行）: `section1044_window_resize_during_handle_drag_keeps_pointer_geometry`（ドラッグ中の拡大・縮小・幅制約、保持・release・その後の追従）、`section1044_blocked_handle_drag_preserves_ratio_while_window_resizes`（モーダル等でリサイズを無効にした間の操作抑止と比例追従）。既存 section1472 の境界以外のドラッグ・AccessKit の適用対象と抑止を維持し、AccessKit の3操作には操作後の拡大時の表示幅assertも追加した。
-- 独立レビュー r1: **REVISE（P2 × 1）**。実装担当がコードで指摘を確認した。Panelの調整可能幅と保存比率0.12〜0.45の範囲が一致せず、1280幅で800→576pt、640幅で400→288pt、1920幅で180→230.4ptとrelease後に跳ね戻る。AccessKit Incrementも比率0.45を越えた幅を維持できず、追加テストが跳ね戻りを期待値にしていた。
-- r1 対応（統括の設計判断）: 既存の調整可能幅を維持するため、保存比率の上下限と定数 `FOLDER_PANE_MIN_RATIO` / `FOLDER_PANE_MAX_RATIO` を削除し、操作後の実幅から比率を保存する。微小な調整も次フレームで戻らないよう、比率更新の差分しきい値0.0005も撤去した。`section1044_small_handle_adjustment_preserves_exact_ratio_after_release` はドラッグ認識後に2560幅で1ptだけ調整して離し、確定幅からの比率と終了後・新Contextでの幅保持を検査する。上記ドラッグテストとドラッグ中の画面幅変更テストを、操作した幅をrelease後・再起動後にも保持する期待へ修正した。`section1044_accesskit_repeated_increment_reaches_width_limit_without_snapback` は1280/640/1920幅で比率0.45からIncrementを繰り返し、各操作後3フレームの幅保持、幅上限への到達・超過操作・新Contextでの復元を検査する。`section1044_accesskit_set_value_and_decrement_preserve_full_width_range` は指定4ケースのSetValueとDecrement後の幅保持・再起動を検査する。この対応のcargo検証と再レビューは未実施。
-- 検証引き継ぎ: 利用者の指示で実装担当は cargo（build / test / check / fmt）を実行せず、検証用バイナリも未作成。統括の共有 runner では `cargo nextest run -p mimageviewer --lib -E 'test(section1044) | test(section1472) | test(main_chrome_folder_tree_clicks_follow_common_modal_ownership)'` を先に流し、整形・必要な自動 gate・検証用ビルドを実施する。幅の状態遷移は同一 Context の headless geometry / 実ハンドルへの合成入力で検査し、PNG の追加・更新はない。仕様§2.4・設定表・マニュアル・製品ページも比例追従の説明へ更新した。
-- 統括の検証 (2026-12-11): r1 対応後の関連テスト 60 件成功 (`section1044` / `section1472` / `ui_folder_pane` / モーダル中のクリック)。独立レビュー r2 (Sol xhigh): **ACCEPT** (r1 の P2 解消、新しい指摘なし)。
-- 第 3 の意見 (agy / Gemini 4 Neon、読み取り専用): **ACCEPT**、P3 × 2。統括の判断で今回は直さず記録だけ。(1) ドラッグ中にモーダルが開閉して `resizable` が切り替わる 1 フレームで、`Panel::show` 前の `handle_drag` と後の再読み取りが食い違い、クランプ中の幅の比率を保存しうる。直すなら後段もポインタ側は `handle_drag` を再利用する。(2) §1.472 からの既存: `egui::Modal` を閉じた直後の 1 フレームに届いた AccessKit のリサイズ要求は Panel が破棄するのに、比率の判定だけ受理とみなす。直すなら `allows_interaction` を判定に加える。どちらも操作が重なる狭い条件で、幅が少し変わる以上の害はない。
 
 ### 1.1043 手動で並べた表示順を使う連番・正規表現による一括リネームを検討する — 5ch 新スレ >>98 (2026-12-11)
 
@@ -126,13 +90,6 @@
 - 方針 3 — 分類と名称: 「すべて」の削除を決定したものではなく、絞り込み解除と共通操作の適用範囲を区別して分かる表示にする。「場所」などの見出し、画像/動画の画面名、編集モードやレーティングの分類も、実際の適用先・操作分類と照合して見直す。分類の変更を入力の受付範囲や既存キーの挙動変更へ直結させない。
 - 関連と検証: [key-command-catalog-plan.md](key-command-catalog-plan.md)、[keymap-spec.md](keymap-spec.md)、[key-customization-impl-plan.md](key-customization-impl-plan.md) を参照。未割り当て/既定/変更済み、各入力手段、操作名/キー検索との併用、共通操作の表示、グループ内の番号別編集・競合表示、編集後の表示更新とスクロール/フォーカスを確認する。
 
-### 1.1041 全画面の Ctrl+↓・末尾からの送りで、次の本の中が巻フォルダだけだと全画面が閉じる / 次の RAR の種類判定の完了で画面が起きない — 5ch 新スレ >>94 (2026-12-11)
-
-- 状態: **master に取り込み済み (2026-12-11、v6.0.0、ブランチ claude/rar-boundary-1041 28ca5d03a)**。利用者決定 2026-12-11。独立レビュー (Sol xhigh、統括が実行): 1 回目 REVISE (P2 2 件: 一覧の Enter・直接開く ON にも降下が掛かる、全ページ非表示の巻で書庫内 DFS の継続を失う)、2 回目 ACCEPT、3 回目 (§1.678 の調査テストの契約変更) ACCEPT。detached への影響は構造修正と判断。ブランチの lib 全件 25,395 件中 2 件 (§1.678 の旧挙動を固定した調査テスト) が失敗 → 新しい契約へ書き換え、関連 139 件成功。実機確認は未実施 (サブ PC で確認予定)。詳細と worker の監査は [境界送りの計画 §1.1041](boundary-advance-1023-plan.md#11041-rar-調査で確認した-2-件の修正2026-12-11)。
-- 経緯: >>94「RAR の本 A → 次の本 B」「RAR 内の 01巻 → 02巻」で末尾から送っても進まない、という報告。agy の読み取り調査の手がかりを開発側のテストで確認: (1) 次の本の根が巻フォルダだけ (RAR 直接・変換済み・ZIP) だと find_fullscreen_nav_target_filtered が ZipDir を拾わず全画面が閉じる、(2) DFS→RAR の種類判定 worker が完了時に UI を起こさず入力まで止まる。
-- あわせて、連結読みではスクロールで末尾に着いても進まない仕様を設定画面とマニュアルに明記した (ee7b01b50)。
-- 追補 (§1.1041b): 直下フォルダ 1 つの書庫のテストを追加。直接 RAR・変換キャッシュ RAR・ZIP の連続送り、巻の分岐、戻り、非同期完了の起床、準備中の入力と完了後の操作を対象とする。**統括の実行待ち**。
-
 ### 1.1040 操作スクリプトに一覧順の本移動と「前の本の末尾を開く」操作を追加する — 5ch 新スレ >>91 (2026-12-10)
 
 - 状態: **未着手、v6.1 予定** (2026-12-10 夜に利用者決定。v6.0.0 には入れない: 末尾指定は本の非同期の開き直しをまたぐため、一覧順の移動と合わせて v6.1 で出す)。利用者が追加を検討する旨を返信済み (2026-12-10)。操作名や具体的な構文は未確定で、実装・時期は約束していない。
@@ -142,49 +99,10 @@
 - 末尾指定の注意: ZIP/PDF では列挙完了後にページを選ぶため、`FolderNavMode` から `DeferredFsReopen` と読み込み後の再表示まで、1 つの移動要求として着地位置を引き継ぐ。既存の `resume_to_last_page` は保存済み読書位置への復帰を表し、最終ページの指定ではない。通常フォルダの即時表示も含め、移動先の読み込み・本の構成が確定してから、非表示ページや見開き・分割を考慮した末尾の表示単位を選ぶ。
 - 検証: 一覧の並べ替え・絞り込み・検索結果の対象範囲を維持すること、前後移動と移動先なし、フォルダ/ZIP/PDF、未列挙/列挙済み、保存済み読書位置との優先関係、見開き・非表示ページを確認する。移動中の拒否・取消・失敗や別の本を開いた後に末尾指定が漏れず、スクリプトの移動回数・イベントからの移動禁止を保つ。規模は一覧順操作の公開が小規模寄り、末尾指定は非同期の開き直しも含むため、それより広い変更と見込む (未実装・未計測)。設計は [operation-script-plan.md](operation-script-plan.md) と [list-order-book-navigation-plan.md](list-order-book-navigation-plan.md) を参照する。
 
-### 1.1039 通常の画像・動画の閲覧画面で左右反転表示できるようにする — 5ch 新スレ >>86 (2026-12-10)
+### 1.1039 動画の右クリックメニューから左右反転したとき、通知が出ない (§1.1039 の残り、v6.1 候補) — 2026-12-10
 
-- 状態: **master に取り込み済み (2026-12-10、v6.0.0、ブランチ claude/flip-1039 93e177fd4 を v6-trial 経由で 7b7eed6e6、独立レビュー r3 ACCEPT)**。利用者が試用版で左右反転と動画の回転を確認 (2026-12-10)。利用者決定 (2026-12-10): 動画の回転も v6.0.0 に入れ、一覧で回した動画は再生でも回す (更新履歴に書く)、R = 右・Shift+R = 左、F12 の窓では一時表示だけでタイトルは変えない、編集ツール・360°・比較・魚眼・3D 写真では反転しない、シークのプレビューと動画のタイルは v6 では回さない、反転中は紙めくりを使わない、動画の静止画キャプチャ (Ctrl+S・本への追加) に保存済みの回転を入れる (反転は入れない)、「重要な変更点」に載せる。以前の状態: 未着手・追加を検討。利用者が「現在は未対応で、追加を検討する」と返信済み (2026-12-10)。
-- 要望: [新スレ >>86](https://egg.5ch.io/test/read.cgi/software/1796204217/86) の、画像や動画を左右反転して表示できるかという質問。操作カスタマイズの質問とは別の要望として記録する。
-- 対象: 通常の画像表示と動画再生で、元ファイルを書き換えずに表示だけを左右反転する。参照ボードの付箋にある反転操作とは別に、通常の閲覧画面でも使えるようにする。
-- 着手時に決めること: 切り替え操作の置き場所、キー等への割り当て、反転状態の保持・解除の範囲。既定キーや永続保存の仕様は、この時点では決めていない。
-- 確認範囲: 画像・動画それぞれの描画経路、回転・ズーム・見開きとの組み合わせ、全画面・F12 の別ウィンドウ・複数ウィンドウ。画像や映像だけを反転し、文字・HUD やページの読む方向まで反転させない。ドラッグ等の座標変換も含めて設計し、既存の閲覧操作を維持する。
-
-### 1.1038 タグ付けの実行中は、大きな一覧 (サブ展開など) で「内容の区分」の件数が全部 0 になり絞り込みも効かない (2026-12-10)
-
-- 状態: **master に取り込み済み (2026-12-10、v6.0.0、ブランチ claude/listing-1038 9a42d4c6f、独立レビュー ACCEPT)**。以前の状態: **着手**。リリース済みの不具合 (v5.11.0 の AI タグ付けから)。v6.0.0 に間に合えば入れる (利用者 2026-12-10「v6 に間に合えば」)。土曜 (12-12) の昼までに独立レビュー ACCEPT が見えなければ v6.1 (公開を日曜 12-13 夜へ延ばしたので締め切りも延長、利用者 2026-12-10「土曜の昼まで」)。
-- 報告 (利用者、v5.17.0 の配布版): `G:\home\imagedl\images\pixiv` をサブ展開 (201,137 件) し、そのフォルダでタグ付けを進めている間、「内容の区分」のメニューが未判定も含めて全部 (0)。
-- 原因 (統括、コードと利用者の perf ログから): 区分の件数と絞り込みは、一覧の AI タグの表 (`src/app/auto_tag_listing.rs`) を読み終えて採用した後にだけ数える (`content_category_bucket` は未採用の行を数えない)。表の読み直しは、タグの書き込みが 32 件たまるか 200 ms たつたびに要求され (`poll_main_auto_tag_listing`、`AUTO_TAG_WRITES`)、`AutoTagListing::request` は「新しい要求が前の要求を必ず置き換える」(`src/auto_tag_listing.rs:73`)。結果を採用するのは最後の要求だけ (`poll` の `identity.number != next_request` で破棄)。利用者の perf ログでは、20 万件の `read_items_bulk` が 1 回 9〜12 秒かかり、t=10942〜11160 秒の間に途切れずに続いている。読み終わる前に次の要求が出るので、サブ展開の後 (新しい items_generation) の表が一度も採用されず、件数が 0 のままになる。読み直しが CPU を使い続ける点も同じ原因。
-- 方針の案 (統括): 同じ stamp の読み直しは、実行中の読み込みを置き換えず、終わってから 1 回にまとめる (読んでいる間に来た書き込みは次の 1 回に入れる)。実行中の結果は stamp が同じなら採用する。書き込まれた項目だけを読み直す差分更新は、必要なら別に検討する。
-
-### 1.1037 「お気に入りに追加」「フォルダを開く」を開いたとき、文字欄のカーソルが前回の位置 (文字列の途中) に出る (2026-12-10)
-
-- 状態: **master に取り込み済み (2026-12-10、v6.0.0、ブランチ claude/dialog-select-1037 39514fa5b、独立レビュー ACCEPT)**。以前の状態: **着手**。v6.0.0 に間に合えば入れる。開いたときは全選択にする (利用者 2026-12-10、全選択が書き換えやすいとの判断)。
-- 報告 (利用者、試用版のスクリーンショット): フォルダのツールバーの ♡ でお気に入りに追加するとき、表示名の欄のカーソルが `dlsitenest` の途中 (3 文字目の後ろ) に出る。
-- コードの事実 (統括): `src/ui_dialogs/fav_add.rs:146-158` は初回に `request_focus` するだけでカーソル位置を決めていない。egui は TextEdit の状態 (カーソル) を Id ごとに覚えており、同じ Id で開き直すと前回の文字位置が残る、という見立て (前回の位置はログに無く未確認)。`src/ui_dialogs/open_folder.rs:60` も同じ形。既に範囲を指定している例は `src/ui_dialogs/name_part.rs:151` (`set_char_range`)。
-- 方針: 開いた最初のフレームで、欄の全文字を選択した状態にする (Windows の「ファイル名を指定して実行」・エクスプローラーのアドレス欄・ブラウザのブックマーク名と同じ)。2 つのダイアログで同じ helper を使う。
-
-### 1.1036 ファセットバーに「ページ数」の絞り込みを足す (本・ZIP/PDF/EPUB・画像フォルダ) (2026-12-10)
-
-- 状態: **master に取り込み済み (2026-12-10、v6.0.0、ブランチ claude/page-facet-1036 a6fc3668b、独立レビュー ACCEPT)**。区分は 〜10・11〜20・21〜50・51〜100・101〜200・201〜、既定のボタンに足す、画像フォルダは P 表示・ページ数順と同じ数え方 (利用者 2026-12-10)。以前の状態: **着手**。v6.0.0 に間に合えば入れる (利用者 2026-12-10「v6 に間に合えば」)。土曜 (12-12) の昼までに独立レビュー ACCEPT が見えなければ v6.1 (公開を日曜 12-13 夜へ延ばしたので締め切りも延長、利用者 2026-12-10「土曜の昼まで」)。
-- 要望 (利用者、試用版のスクリーンショット): 絞り込みのボタンに動画の「長さ」はあるが「ページ数」が無い。「ページ数の絞り込みも追加できるでしょうか」。
-- コードの事実 (統括が読んだもの): ページ数は詳細表示の列・並べ替え・ツールチップ用に、項目ごとに遅延で取得する仕組みがある (`src/app.rs` の `DetailsPageCountConfig`・`PageCountValue`・`details_page_count_value`)。PDF は親フォルダの catalog DB にページ数を保存している。「長さ」の絞り込みは、使われたときだけ一覧の全項目の長さを取得する形 (`src/app/duration_metadata.rs` の `duration_facet_requested`・`request_duration_facet_load`)。
-- 方針の案 (統括): 「長さ」と同じ形で、絞り込みが使われたときだけページ数を取得する。区分の既定値 (例: 〜20・21〜50・51〜200・201〜) とページ数の無い項目 (画像・動画) の扱いは設計で決める。大きな PDF のフォルダでの取得の重さを計測する。
-
-### 1.1035 場所欄の階層表示で、ドライブ名の左にドライブの一覧を出す ▶ を足す (2026-12-10)
-
-- 状態: **実装済み・独立レビュー ACCEPT (2026-12-10、Sol xhigh r2)、master に取り込み済み** (ブランチ `claude/drive-menu-1035`、関連 lib 611 件・snapshot 7 件成功 (共有 runner)、実機は未確認。設計は [breadcrumb-999-plan.md §12](breadcrumb-999-plan.md#12-11035-ドライブの--2026-12-10設計-r10))。v6.0.0 に間に合えば入れる (利用者 2026-12-10「足して (v6 に間に合えば)」)。v6.0.0 に入れる (master へ取り込み、2026-12-10)。
-- 報告 (利用者、試用版のスクリーンショット): 場所欄の階層表示 (§1.999、v5.15.0 で出荷) で、各階層の ▶ からはその下のフォルダを選べるが、最初のドライブ (`E:`) の左には何も無く、ドライブを替えるには左の「場所」ボタンを使うしかない。「そこだけ別操作なのも不便そう」。
-- 方針 (統括): エクスプローラーのアドレスバーと同じく、ドライブ名の左に ▶ を置き、ドライブの一覧を出す。ほかの階層の ▶ と同じ見た目・動き・所有 (§1.999 の候補メニュー)。ドライブの一覧は「場所」ボタンと同じ取得経路を使い、UI スレッドで遅いドライブを待たない。
-
-### 1.1034 タグビューの最初の検索の待ち (AI タグの索引の組み立て) を、起動後に裏で組み立てておくことで減らす — 利用者 (2026-12-09)
-
-- 状態: **段 A (組み立ての高速化) を master に取り込み済み (2026-12-10、v6.0.0、ブランチ claude/tag-index-1034 9b0dc97c9、独立レビュー ACCEPT)**。利用者の規模で組み立て 8.4〜11.5 秒 → 0.8〜1.4 秒、索引の推定 144 → 73 MB。段 B (起動後に裏で組み立てる) は入れない (利用者 2026-12-10「段 A だけ」、最初の検索の待ちは 1 秒前後で足りるため。使わない人にメモリと CPU を使わせない)。以前の状態: **未着手、v6.0.0 以降の検討項目** (利用者「初回のまちについて、起票をお願いします」2026-12-09)。
-- 出どころ: v5.17.0 のインストーラ版の確認で、利用者が「検索速くなったきはしますが、それでも初回の検索はすこし待たされます」と報告 (観測者: 利用者)。§1.1028 で読む量は減った (サブ PC2 の 1,000 万行の環境で最初の検索 12 秒→4 秒、観測者: サブ PC2) が、索引の組み立ては残っている。
-- 今の仕組み (コードで確認): タグビューの検索 worker (`src/tag_view/search_service.rs`) が `AutoTagIndexCache` を持ち、最初の検索のときに `get_or_build` が `VisibleAutoTagIndex::build` で AI タグを全部読んで索引を組み立てる (`src/auto_tags.rs`)。2 回目以降は使い回すが、tags.db の `data_version` か設定の版が変わると作り直す (AI タグ付けや手動のタグ変更の後の最初の検索でも待つ)。
-- 案 1 (統括の推奨): AI タグがある環境では、起動後 (一覧の最初の表示が済んだ後など、前面の作業の邪魔をしない時点) に検索 worker を起こして索引を組み立てておく。tags.db が変わった後も、次の検索を待たずに裏で組み立て直す案を合わせて検討する。費用: タグビューを使わない日もメモリ (大きい環境で数十〜80 MB 程度、§1.1026 の見積もり) と起動後の CPU を使う。既定で有効にするか、設定にするかを決める。
-- 案 2: 索引をディスクに保存して次回はそれを読む。起動時の負担は小さいが、タグを変えたときの保存し直しと整合の仕組みが要り、作りが大きい。
-- 着手時: 起動直後の前面の作業 (一覧の表示・サムネイル) と資源を取り合わないか、perf ログで起動の区間を比べる ([ui-responsiveness.md](ui-responsiveness.md))。§1.1026 の 1・2 (退役 worker とインポートの待ち・自動の作り直し) と同じ検索 service の寿命に触れるので、一緒に設計する。
+- 状態: **未着手・原因未特定 (v6.1 候補)**。左右反転表示と動画の回転は v6.0.0 で出荷。12-10 夜のサブ PC の確認で見つかった残り: 動画の右クリックメニューから反転すると反転は効くが通知が出ない (「…」から切り替えたときは出る、観測者: サブ PC 担当)。見立て: 一時停止して HUD を隠した状態の描画。直す前に、通知を出さずに終わる経路へ理由を記録する計装から始める。
+- 2026-12-11 (ブランチ `fix/flip-toast-1039`、44041ff3f・d31cebabe、独立レビュー ACCEPT): **計装と切り分けテストを追加、原因は未特定、修正はまだ入れていない**。テストでは、右クリックの実際の dispatch と「…」の event 経路のどちらも、再生中・一時停止中に通知の送信がちょうど 1 回届く。presenter も、HUD を隠した一時停止中や右ボタンの capture を失った後に通知を描き、期限まで描画を続ける (関連 203 件成功)。App と presenter の論理では再現しないので、残る候補は OS 側の窓の状態 (HUD 窓の可視性・region・presenter との重なり順・前面の窓)。通常ログ (`logs\mimageviewer.log`) の `[display-mirror]` と `native-toast: stage=...` の読み方は `docs/video-architecture.md` の「左右反転通知の切り分けログ」。次は計装入りのビルドでサブ PC のログを取り、右クリック経路と「…」経路を同じ `toast_id` で比べて原因を決める。
 
 ### 1.1033 タグビューで部分一致と入力候補を使いやすくする — 5ch 新スレ >>72 (2026-12-09)
 
@@ -196,17 +114,6 @@
 - 既存機能で案内するもの: >>45 は「右サイドパネルの imageinfo」と明記している。画像右側の「Image Info」には、手動タグも AI タグも右クリックの「このタグで探す」が実装済み (`src/ui_metadata_panel.rs::draw_tag_panel` のタグメニュー、`src/auto_tag_panel.rs::draw_auto_tag_section` の Search → `App::open_tag_view_for_tag`)。通常クリックでの付与・解除を検索に置き換えず、この操作を案内する。新規実装の約束とは分ける。
 - 方針案 (2026-12-09、§1.1032 と共通): [search-consistency-1032-1033-plan.md](search-consistency-1032-1033-plan.md) §6。候補は §1.1028 後のタグビュー検索 worker で作り、部分一致は候補にだけ使う案。利用者の判断待ち。
 - 関連: 入力・開閉の改善は §1.1032、大量タグの初回検索と保存形式は §1.1028。部分一致や候補表示を足す際も、大量データでの待ち時間・キャンセル・入力途中の古い結果の採用を回帰確認する。
-
-### 1.1032 タグビューを閉じずに入力を消し、途中の語で検索・一覧更新を繰り返さずに探し直せるようにする — 5ch 新スレ >>72 (2026-12-09)
-
-- 状態: **残りも master に取り込み済み (2026-12-10、v6.0.0、ブランチ claude/search-unify-1032 fe37bd2c6、独立レビュー r2 ACCEPT)**。以前の状態: **残り (Ctrl+S・Ctrl+G の入力待ち、閲覧中の確定待ちの S/G への拡大、欄内の入力を消す ×、外側の「閉じる」「解除」、再押下は欄へ移る) を実装済み、関連テスト成功・独立レビュー ACCEPT、master 未取り込み・実機未確認 (2026-12-10、ブランチ `claude/search-unify-1032`、設計と記録は [設計 §12](search-consistency-1032-1033-plan.md))**。入力候補・部分一致は §1.1033。以前の状態: **タグビューの入力待ちは v5.17.0 で出荷 (公開 2026-12-09、利用者がインストーラ版で確認)**。残り (下記) は v6 以降で、判断点 1〜6 の回答は設計書 §8.1 (ブランチ `claude/search-spec-1032`、master 未取り込み)。以前の状態:入力が 300 ms 止まってから検索し、変換中は検索せず確定・取消後に待ち直す。Enter・一覧▼・種類変更は即検索。v5.17.0 はこのタグビューの入力待ちだけを出す (2026-12-09 利用者決定)。Ctrl+S・Ctrl+G を同じ規則にそろえる作業、入力だけを消すボタン、再押下の統一は v6 以降 (方針案の判断点はその時にあらためて相談)。この項目全体はまだ閉じない。利用者が改善の記録を指示 (2026-12-09)。
-- 報告: [新スレ >>72](https://egg.5ch.io/test/read.cgi/software/1796204217/72)。タグビューを切り替える操作と閉じる操作が別系統で、入力クリアのボタンもないため、別のタグを探すたび検索を閉じている。Backspace などで文字を消す途中にも検索・サムネイル一覧の作り直し・先読みが走ることが気になる。
-- 現状 (コード確認、実アプリの操作は未実施): `src/ui_main.rs::render_tag_view_bar` にある × は `close_tag_view` を呼ぶ終了操作で、入力だけを消すボタンではない。入力欄の Ctrl+A → Delete/Backspace なら閉じずに全文を消せる。検索結果の表示中に空欄にすると空の一覧になり、元の場所へ戻るのは閉じたとき (`src/app.rs::apply_prepared_tag_view_result`)。
-- 入力途中の処理: 修正前は一覧表示中の編集ごとに検索し、途中の語でも項目一覧・サムネイルを更新していた。今回のタグビュー分では編集時に旧要求を取り消し受信口を捨て、待ち予約だけを置く。表示一覧と件数は次の結果まで保持する。閲覧中は従来どおり Enter 等の明示確定を待つ。実装の置き場所・不変条件は [設計 §11](search-consistency-1032-1033-plan.md#11-タグビューの入力待ちの実装記録-2026-12-09)。
-- 開閉の違い: ツールバーの「検索」は `open_tag_view` で開く/入力欄へフォーカスするだけ。Ctrl+T は `toggle_tag_view` で開閉するが、検索欄にフォーカスがあると受け付けない (`src/app/update_phases.rs`)。ピン留めタグのボタンには、同じ単一タグを再度選んだ場合だけ閉じる経路もある (`activate_toolbar_tag_view_for_tag`)。「切り替えと閉じるが別系統」はこの違いを指している可能性があるが、どの導線を指したかまでは未確認。
-- 改善候補: (1) 終了用 × と区別した、入力だけを消すボタンを追加し、タグビューと元の場所への戻り先を保持する。(2) タグビューは入力が300 ms止まってから一度検索する方式を採用し、上記の範囲を実装した。(3) 検索を開く・閉じる・入力を消す操作の表示と挙動を整理する。(1)(3) と Ctrl+S・Ctrl+G は v6 以降に回す (2026-12-09 利用者決定)。自動検索の無条件な廃止や、入力中のキー受付ガードの単純削除はしない。
-- 方針案 (2026-12-09): [search-consistency-1032-1033-plan.md](search-consistency-1032-1033-plan.md)。Ctrl+F/S/G/T の今の動きを比較し、一覧を入れ替える Ctrl+S・Ctrl+G・タグビューの検索開始を「入力が止まってから + Enter 等はすぐ」にそろえる案 A。タグビューの入力待ちのみ利用者が採択し v5.17.0 向けに実装、残りは v6 以降にあらためて判断 (同書 §8・§11)。
-- 着手時: 日本語 IME の変換確定と検索実行を混同しないこと、貼り付け・全文選択からの置換・ボタンクリア・空欄・種類変更・一覧▼・Esc/×・閲覧中の確定を確認する。取り消した古い検索の結果を採用せず、入力候補 (§1.1033) と検索確定の扱いも揃える。既存の検索所有権・戻り先・閲覧継続の規則は [search-architecture.md](search-architecture.md) を参照する。
 
 ### 1.1031 隣の欄の値で範囲が決まる数値欄 (外側の半径など) に「0.25」と打つと、打ちかけの「0」で値が書き換わる — §1.1020 の作業中に発見 (2026-12-09)
 
@@ -234,14 +141,6 @@
   3. 実際の小さな機能 1〜2 件を日英両方で作り、英語を足した分の作業時間を実測する。
   4. 結果 (1 か所あたりの移行費用、移行後の上乗せの割合) を報告し、利用者が続けるか見送るかを決める。
 - 試作は master に入れない (ブランチ `claude/i18n-1027` に置く)。v5.16.0 の公開作業と重いジョブの枠を優先する。
-
-### 1.1026 §1.1022 のタグ検索 worker の後始末 3 件 (退役させた worker をインポートが待たない・設計書と自動の作り直し・使っていない語の一覧) — agy の第 3 の意見 (2026-12-08)
-
-- 状態: **1・2 は段 C として master に取り込み済み (2026-12-10、v6.0.0、claude/tag-index-1034、独立レビュー ACCEPT)**。以前の状態: **1・2 は未着手、v6.0.0 へ延期** (利用者 2026-12-09「v6 に延期で問題ありません」。もとは 2026-12-08 に「次の版で直す」)。3 は §1.1028 の作り替えで消えた (`IndexedAutoItem` は `item_key` と `created_at` だけを持つ、v5.17.0)。
-- 出どころ: agy (Gemini 4 Neon) に §1.1022 (a3233c71f) の第 3 の意見を頼んだ結果 (Sol の結果は伏せた)。5 件のうち、統括がコードで照合して事実だった 3 件。誤り 1 件 (viewer context ごとの pending の取り違え。`tag_view_pending` は App に 1 つで swap の対象外) と、設計どおり 1 件 (AI タグ付けの commit 中の連続入力で索引を 2 回組み立てる) は除いた。記録は [agy-cli-usage.md](agy-cli-usage.md) §15。
-1. **退役させた worker をメタ情報インポートが待たない** (`src/app.rs` の `execute_tag_view` と `quiesce_metadata_transfer_context_writers`)。インポートの待ちを取り消した後に検索すると、終わっていない古い service を join せずに手放して新しい service を作る。その後にインポートし直すと、新しい service の終了だけを見て進むので、古い worker が `tags.db` を開いたままのことがある。索引の組み立ては終了の合図を見るので、残るのは中断点の無い区間 (オフラインの NAS の metadata 等) にいるときだけ。起きた場合はインポートの失敗になる見立て (agy、未確認)。タグは失われない。直し方の案: 手放した service を App に持ち続け、インポートの待ちはそれらの終了も見る。
-2. **worker の異常終了の後、次の検索で自動で作り直す**。設計書 ([ai-tag-search-scaling-1022-plan.md](ai-tag-search-scaling-1022-plan.md) の「現役の要求の切断」と [async-architecture.md](async-architecture.md)) は「自動の再起動・再試行はしない」と書くが、`execute_tag_view` は `shutdown_requested() || is_finished()` の service を一律に作り直す。害は小さい (次の検索が動く)。設計書とコードのどちらに揃えるかを決める。
-3. **`IndexedAutoItem::words` を書くだけで読まない** (`src/auto_tags.rs`)。索引の常駐メモリ (報告者規模で約 80MB) の一部の無駄。消す。
 
 ### 1.1025 「先頭 / 末尾でさらに送ったとき」が「止まる」の設定で、本の構成で末尾のページを非表示にしていると、表示中の最後のページで「次」を押すとページ一覧へ戻るか閉じる — §1.1023 の作業中に発見 (2026-12-08)
 
@@ -271,7 +170,7 @@
 
 ### 1.1020 AI 着色 (Sana Manga Coloring v1) を補正のカラー化に「AI 着色」として足す — v6.0.0 (2026-12-08)
 
-- 状態: **master に取り込み済み (2026-12-10、v6.0.0、colorize-1020 29ab98364 を v6-trial 経由で 7b7eed6e6)**。利用者が試用版で確認 (2026-12-10、原寸のページでも色が付く)。追加モデルの Release `sana-colorize-model-v1` を Pre-release で公開 (2026-12-10、10 ファイルの大きさ・sha256 が一致)。残り: LUT の案内の位置の修正、サブ PC で取得画面からのダウンロード確認。見開きの AI 先読みの数え方 (演出 OFF も表示単位で切り上げ、相方は枠外) は利用者了承 (2026-12-10)。以前の状態: 実装開始。v6.0.0 に入れる (利用者決定 12-06「v6.0.0 = 付箋ボード + AI カラー化 (Sana)」、12-08「今から並行で始める」)。
+- 状態: **v6.0.0 で出荷 (2026-12-11)**。LUT の案内の位置の修正 (faaad9a34) も出荷、サブ PC で全手順を確認済み。残り: 追加モデルの取得画面からのダウンロードのサブ PC での確認 (未確認なら次の確認で行う)。以前の状態は git 履歴を参照。
 - 設計の正本 (調査と決定): `C:/home/mimageviewer-research/colorize-2026-12/report-2-comicolormate.md` の §7 (特に §7.3 の ort での動作試験、§7.4 の決定 5 項目、§7.4.1 の v2 見送り、§7.5 の TensorRT 見送り)。本体の設計書は実装セッションが `docs/` に作る。
 - 決定の要点: Sana v1 (`f2ac524`) のみ・DirectML INT8 のみ (TensorRT なし、CPU 実行なし)・混ぜ具合の既定 100%・5 項目のタグを補正パネルのプルダウンで選べる (既定おまかせ)・step キャッシュ既定有効・約 2.7GB を mIV の GitHub Release から追加モデルとして取得・間に合わないページは白黒で見せ、着色が終わったらフェード (LUT カラー化の「切り替わりを見せない」要件は変えない)。
 
@@ -372,15 +271,6 @@
   - 2026-12-06 の結果 (`warn-gate-996`、独立レビューはすべて ACCEPT): 最新の master を取り込み、今日の取り込み (§1.995・本の高速化・fix-831) で増えた非テストの警告 7 件と、段 2 が detached 凍結の 1 行として残していた app.rs のテスト専用 wrapper 10 件を整理した。警告の検査は primary span ごとに数える (rustc がまとめる `multiple methods are never used` に項目が増えても止まる)。基準 `scripts/warning-baseline.txt` (v2) は detached 凍結の分と vendor の 72 件。6 構成の check はエラー 0、関連テスト 772 件成功。pre-push は約 61〜69 秒増える ([計測](git-workflow.md))。lib 全件の前の非テストの check は約 17 秒。
   - 続きの実装 (2026-12-05、`warn-gate-996`、共有 runner 検証待ち): pre-push の rustc warning 増加検査と合成 fixture テスト、dev-tools の bin 3 本の現行 API 追従、旧 Lanczos spike bin の撤去、未使用の `CacheMaintPending.cancel` と旧 AudioTap 一式の撤去。spike の lib module は内部テスト 4 件が使うため保持し、製品使用の WGSL も維持した。warning 基準はコメントだけを用意し、設計担当が実ビルドの `python scripts/check_rust_warnings.py --update` で生成する。コンパイル・Rust テストは実装担当では実行しない。
 - 注意: 大きな機械的変更になるので、master 取り込みの前後で関連ブランチとの衝突を確かめる。共有の土台 (App 全体) を変えるので、本体 lib 全件の対象にする。
-
-### 1.975 画像をフレームレスの窓でデスクトップの好きな場所に置き、ワークスペースとして保存・切り替える (資料ボード) — 利用者要望 (2026-12-02)
-
-- 状態: **設計確定 第 9 版 (2026-12-03、名前は「付箋ボード」、独立レビュー Codex Sol xhigh 9 回目で ACCEPT、利用者への質問はすべて回答済み)。実装は P0 から、v5.13.0 以降の予定 (利用者 2026-12-03 に実装の開始を了承、§1.967 の後)**。設計: [reference-board-975-plan.md](reference-board-975-plan.md) (他アプリの調査は §2、利用者への質問は §17)。
-- 試用 (2026-12-06、ブランチ `claude/fusen-975-impl`): 新しく置いた付箋の光 (1.6 秒、`4e6c140db`)・付箋の常時の枠 (既定 ON、設定で OFF、`1a5222df6`)・辺と角のつかみ幅 (`50e205e29`) は、利用者が試用版で確かめ「動作良さそう」と報告 (観測者: 利用者)。経緯は設計書 §14.21・§14.23。
-- 要望 (利用者): 画像をフレームレスの窓で、デスクトップの任意の場所 (サブモニターなど) に置く。表示する内容はワークスペースとして保存し、切り替えられる。
-  - 想定の使い方: ゲーム A とゲーム B を遊ぶとき、それぞれの資料をサブモニターに出しておく。
-  - 画像の一部を切り抜いて置く。必要に応じてワークスペースを切り替えたり、表示をオフにしたりする。
-- 進め方: 似た機能を持つアプリ (PureRef ほか) の機能と操作をよく調べてから設計する。
 
 ### 1.971 TensorRT で処理できないときは、AI アップスケールをしない選択肢 — 利用者の案 (2026-12-02)
 
@@ -813,50 +703,6 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - 最終関連検証: `cargo nextest run -p mimageviewer --lib -E 'test(grid) | test(selection) | test(activation) | test(ui_main::) | test(touch_correlation::) | test(section1680) | test(section1679) | test(ratingnav649)' --profile default --ignore-default-filter --run-ignored default --retries 0 --no-fail-fast --no-tests fail`。通常feature／test profile／default nextest、**1,315件すべて成功（slow5）、失敗・timeoutなし、14,240 skip、実行200.731秒、exit0**。run `ce9ed532-8c90-4073-9717-78423daf08e3`、`target/samepos-related.log`、JUnit `target/nextest/default/junit.xml`。初回入力前assertionを含む追加5件・60条件と§1.679／§1.680／ratingnav649も成功。slow5件は一覧親router、startup activation、§1.674表示読込、§1.679の図形終点／cancelで、すべて既定期限内に成功した。
 - 最終引継ぎ: 変更はテスト登録・新しいテストmodule・本記録の3ファイルだけ。HEAD `17808e40d` / branch `inv-samepos-dblclick` は不変、製品ソース無差分。製品修正時の条件付き検証である全件lib／UI snapshot／確認用core buildは、今回のテスト・記録のみの差分では実施しない。製品未起動・未コミット。原因とnative入力配送が未確定である点を残して設計担当へ渡す。
 - 追加の観測 (2026-11-16、依頼 62、観測者はサブ PC 担当、画面操作ツール、ブランチ `fix-745-747-page-view` の 360e90cca の build-dev、記録は `C:\miv-subpc\results-62\notes.md`): フルスクリーンから Esc で一覧に戻った直後、選ばれている `W_02.jpg` をダブルクリックしても 2 回とも開かず、ログに `open_fullscreen` の行も入力の行も出なかった。同じ項目を **Enter** で開くと開いた。同じ一覧で、選ばれていない項目へのダブルクリック (手順 18 の `W_02`、手順 21 の `W_01`) は開いた。§1.745 / §1.747 の変更は一覧の入力に触れていない (コード読み) ので、この項目と同じ形の既存の動きとして記録する。
-
-### 1.678 Ctrl+↓で直下が複数フォルダだけのZIPへ移ると独立viewerが閉じる (2026-11-01 原因調査)
-
-- 状態: **§1.1041 (2026-12-11、v6.0.0) で Ctrl+↓ の着地を最初の巻の 1 ページ目と決め、main/linked/独立とも着地するよう修正。調査テストを新しい契約に更新**。独立窓の既知不具合テストの ignore を外し、窓と main の状態の保持を検査する。Ctrl+PageUp/PageDown も同じ Dfs 意図を受ける既存 consumer と確認し、前後の回帰を追加。今回 cargo・commit は未実行、更新後のテスト結果は未取得。以下は `inv-ctrl-down-close` / `8ff7fed9b` の修正前調査の記録。
-- 観測の出典: サブPC担当が2026-11-01、master `78bd5b6a3` のportable／隔離データで画面操作して観測。閲覧履歴から独立窓で `zip_flat.zip`（直下16画像）を開き、→2回→Ctrl+↓で `zip_inner_folders.zip`（`inner_A/001.jpg..010.jpg`、`inner_B/…`）へ移ると窓が閉じ、mainは閲覧履歴のまま。本調査は `C:\miv-subpc\results\notes.md` §6と同ディレクトリの `logs/mimageviewer.log`・`perf_events.jsonl` を読み、実機操作の追試はしていない。
-
-#### 確認済みの経路と、不成立だった説明
-
-1. `handle_fullscreen_ctrl_nav_context`（`src/ui_fullscreen.rs`）は独立静止画の `DetachedPhysical` を検索等の分岐より先に処理し、`effective_folder()` 起点の `FolderNavMode::Fullscreen` を窓のbundleで開始する。main/linkedが後段で使う `zip_nav_dfs_fullscreen` はこの分岐では呼ばない。今回のflat ZIPには内部の次章がないので、これは今回の移動先選定の相違原因ではないが、内部章を持つ既存readerの次操作も修正時の棚卸し対象。
-2. `spawn_folder_nav` → `folder_tree::folder_has_still_image_with_memo` → `folder_qualifies` は、ZIPの**全階層**から `first_visible_image_entry` が1画像見つかれば停止対象とする。perf seq=93: t=5172.857 `dfs_begin`、5172.858 `dfs_end found=true hit_image_folder=true hit_path=…zip_inner_folders.zip`。空書庫としてskipされたのではなく、このZIPへの移動が成功扱いで受理された。
-3. `apply_folder_nav_result` → `close_fullscreen_for_folder_nav_reopen` → `load_folder_nav_target` → `load_zip_as_folder`。旧窓ID=1／HWND=0x160b5cを再利用し、`reopen_fullscreen_after_folder_nav_load` は `DeferredFsReopen { target: None, … }` を置いて列挙を待つ。perf t=5172.861 `apply_end reason=enumerate_defer`。この時点の `items=[]` は正常な列挙待ちであり、ここでは閉じていない。
-4. t=5172.891に20画像を認識、5172.896 `archive/items_installed item_count=2`、同世代 `9223372041149743106`。`ZipNavState::new`／`ZipTree::collapse_redundant` は「直下画像0・子1」のときだけラッパーを降りる。子2個なのでrootのまま、採用行は `ZipDir(inner_A/)` と `ZipDir(inner_B/)`。**画像デコード失敗や空のitemsではなく、確定した分岐一覧**である。
-5. `inner_A - mimageviewer` は内部への自動降下の証拠ではない。keep-alive builderがタイトル算出に仮のindex=0を渡し、`detached_image_snapshot_title_for_idx` が `items[0].name()` を使ったもの。ログも `source=keep_alive_holdover fs_idx=0 items_len=2 main_fs_idx=None`。この `main_fs_idx` はmount中の `self.fullscreen_idx` を出すため、実際の閲覧indexは未設定である。
-6. sidecar／page identityの復元完了（5173.014〜5173.021）後、`finish_installed_zip_first_display` がdeferred要求をtakeし、`open_deferred_fullscreen_after_enumerate` → `find_fullscreen_nav_target_filtered` が現在階層のimage-likeを探す。代替コンテナ探索も `ZipFile` / `PdfFile` / `ConvertibleArchive` だけで、**`ZipDir` は選ばず内部DFSもしない**。`NoPlayableItem` → `finish_visible_container_fs_nav_failed` でnavigation sequenceを終える。既に表示済みのReady sessionは `terminate_active_detached_open_before_viewport` の初回Preparing/Building対象外なので、ここでは明示terminalにならない。
-7. fullscreen indexなし、deferred/pendingなし、`fs_viewport_shown=true` となり、`keep_fullscreen_viewport_alive` のcleanupへ落ちる。t=5173.022 `active-detached-session clear reason=keep_alive_cleanup` → Visible(false)、5173.035 unbind。`update_active_viewer_context` の `fullscreen_idx=None && !active_detached_transition_outstanding() && !fs_viewport_shown` によりbundleも退役する。user closeではないのに「indexも待機もない」をclose intentとして扱った終端であり、BA-5/BA-7の境界。
-
-#### 仕様判定と比較
-
-- **不具合と判断する範囲**: 画像を持つ移動先を成功扱いで採用し、使用中の独立readerを通知なく失わせること。画像0件の正常なclose仕様が根拠ではない。`fullscreen-navigation-consistency.md` §2.2は画像なしでは境界案内、stage-folder-nav §2は移動時に窓ID・位置・サイズ維持、同§2.1はindex/pending/shownからterminalを推測しない契約。現状は「全階層で資格確認」と「現在階層で表示解決」が異なる単位を見ており、後段のcleanupが失敗をcloseへ変換する。
-- **未決定の仕様**: このZIPへCtrl+↓で入った際、最初の内部本へ着地するか、分岐一覧を提示するか、表示可能なscopeが確定するまで旧本を保持して案内するか。全階層の画像をフラット化する仕様や、直接openも勝手に子へ降りる仕様は現在存在しない。§1.675の直接open設計も、直下ページがない場合の分岐一覧を維持している。原因調査だけでその仕様を変更しない。
-- main内閲覧／main所有のlinked F12: 同じ全階層資格判定後、mainのphysical-history preflight／hydrationを通り、結局rootの2行に対して先頭ページを解決できずfullscreenが解除される。mainには内部フォルダ一覧が残るので、その後Enter等で子を選べる。linked F12の窓は非表示になり、mainの同じ一覧が利用できる。**この操作の実機比較結果は今回取得していない**（サブPCメモの「対照」は通常closeの比較で、当該Ctrl+↓の比較ではない）。追加headless比較の範囲は下記。
-- 一覧から直接open: mainの自動ページ表示も同じroot/現在階層解決で2行の分岐一覧に留まる。単一wrapperはcollapseで画像階層になりページを表示できる。この正常なcollapseと、複数の子本の自動選択は別である。独立fresh openは同じ `NoPlayableItem` でもPreparing/Buildingのため、`terminate_active_detached_open_before_viewport("deferred_open_no_playable_item")` が明示的にClosingへ進める。既存Ready readerの今回の `keep_alive_cleanup` とは終端が異なる。
-- 兄弟経路: Ctrl+PageUp/PageDownも同じload/reopen/ZIP完了consumerを使うので同型の候補。RAR直読み／変換cacheのZIP backingもこのconsumerへ収束するが、当該素材では未実行。PDFの真の0ページ、Required leaf消失、構成による非表示、password取消などの正当な初回terminalは別契約として維持する必要がある。
-
-#### いつからか
-
-- **§1.670の新規退行ではない**。`2fe8f4605^` と `2fe8f4605` で、`folder_qualifies`、Ctrlハンドラ、apply後reopen、`find_fullscreen_nav_target_filtered`、deferred open/outcome、初回terminal、transition outstanding、keep-aliveの9関数は同一。§1.670は閉じた独立窓からmainへの帰還権限・consumerを撤去した変更で、今回の画像解決・close判定は変えていない。mainが履歴のままなのは採択済み仕様に沿う結果であり、それ自体が閉鎖原因ではない。
-- source履歴上は**独立窓の物理ナビ導入 `c754a1333`（2026-07-24）時点で同型の条件が揃う**。ZIP全階層の `first_image_entry` 停止、複数子をroot一覧へmaterialize、ZipDir非対象のページresolver、再open不成立後のkeep-alive cleanupが既にある。現在の `NoPlayableItem` enum化等より古い。これはsourceで確認した成立時点で、旧commitのビルド／実行bisectや、過去リリースすべてでの実機再現をした主張ではない。実ログで確認できる版は上記 `78bd5b6a3`。
-
-#### headless再現・検証
-
-- `src/app/tests/ctrl_down_close_1678.rs` に実ZIP・実DFS workerを使う調査テストを追加。製品コードは変更していない。通常設定は既存 `AppTestEnv` の一時data-dirに隔離し、egui headless passだけを使う。実アプリ・OS窓・OSキー入力は起動／使用しない。fixtureは同じ16画像→2フォルダ各10画像の構造をPNGで作り、初回content passでReadyになった後、既存ページindex=2を設定して共通Ctrlナビhandlerから処理する（→2回のraw input自体は再生しない）。実際の列挙・hydration・ページ解決を完了させ、現行keep-aliveでsessionがclearされること、mainの履歴surface・items・選択・scroll不変を検査した。sidecar backup ON/OFFとも同じ。`NoPlayableItem` という中間戻り値は実ログには出ていないため、その分岐の同定はsourceとこの再現結果の照合による。
-- main/linkedの比較fixtureはmain所有bundle＋linked presentationを使い、同じCtrlナビhandler・実DFS・physical-history preflight／hydrationを通してroot2行・fullscreenなしになることを確認した。実F12キー入力／HWNDの非表示／z-orderは未検証。直接openはmainのauto-open consumerと独立grid routerをそれぞれ検査し、複数子では分岐一覧（独立freshでは明示Closing）、単一wrapperではページ表示となった。
-- 検証対象は `8ff7fed9b` ＋本調査のテスト差分、通常features／test profile。すべて `$env:MSBUILDDISABLENODEREUSE = '1'` を指定。`cargo test -p mimageviewer --lib section1678 --no-fail-fast` は **4成功・0失敗・既知不具合1 ignored、exit 0**（`target/section1678-tests.log`）。既知不具合の期待契約テストはignoreとして保持し、`cargo test -p mimageviewer --lib section1678_regression_independent_ctrl_down_must_keep_usable_viewer -- --ignored` を明示実行すると **1失敗・exit 101**、失敗文言は `Ctrl+Down to a ZIP containing twenty pages silently closed the reader`（`target/section1678-known-failure.log`）。通常gateを赤くするためではなく、修正前の失敗を再実行できる証拠として残す。修正時には期待契約テストを有効化し、現誤動作のcharacterizationのassertも採択した正しい契約へ更新する。
-- 既存の `cargo test -p mimageviewer --lib zip_nav_ctrl_updown` は **3成功・exit 0**（内部DFS・wrapper・変換元キー、`target/section1678-internal-dfs.log`）、`cargo test -p mimageviewer --lib detached_folder_nav_boundary_keeps_current_pdf_and_window` は **1成功・exit 0**（真の境界では既存PDFと窓を保持、`target/section1678-boundary.log`）。`cargo fmt --check` はexit 0（`target/section1678-fmt.log`）、`git diff --check` も成功。原因調査／test-onlyのため全件gate・製品確認用build・実機起動は行っていない。
-
-#### 構造的な修正案（未採択・未実装）
-
-- 分類は**主BA-7（要求の表示解決とterminalの所有）、表出BA-5（keep-aliveがindex/pendingの欠如からcloseを生成）**。BA-1のhost誤同定、BA-4のviewport generation更新、BA-6のplacement不整合を示す証拠はない。sidecarの完了は不整合を表面化させた時点であり、待ち時間や追加guardを原因としない。
-- 推奨する設計の単位は「一覧を開く」と「本を読み継ぐ」のtypedな受付・完了契約。既存folder-nav request/worker/prepared listingの所有境界で、**資格を判定したものと実際に開けるscope/pageを対にして解決してからcommit**する。読書ナビとして内部本を対象にするなら、既存 `ZipNavState` の有限DFS・collapse・本別構成/読書位置を再利用して先頭の表示可能scopeを準備し、main/linked/独立へ同じ意味の着地を渡す。rootの直接一覧openはその意図を維持する。内部DFSの現行main/独立差、逆方向・兄弟移動も含め、子選択の仕様を設計担当が決めてから実装する。
-- 成立しない読書ナビは要求ownerが明示的な「不成立」として完了させる。使用中readerのitems/cache/閲覧位置を破壊する前に判定し、旧本保持＋既存の境界案内へ終える案がある。ただし「このZIPへ入れなくする」だけを既定修正にせず、mainの分岐一覧へ進める既存機能との違いを設計判断として明示する。独立窓でも一覧を出す案は専用窓の表示面設計が必要で規模が増す。
-- terminal closeは要求owner/runtimeの明示イベントから決める。keep-aliveに `ZipDir` 特例を足す、pending boolを増やす、空indexのまま永久保持する、遅延／retry／repaint／窓の閉鎖再生成で隠す案は採らない。root causeのtarget解決と、rendererがclose権限を推測する境界を一緒にレビューする。deferred viewportへの全面R4移行だけでは移動先ページの未解決は直らない。
-- 簡素化検討: 追加modalでは「解決成功後にページがない」という不一致を消せない。既存要求の受付〜完了に揃え、新規のrollback/supersession機構を作らず、準備中は既存navigation gateを使う。表示可能scopeを準備してからの一回commitを優先する。まれなI/O失敗には既定のログ＋通知を使い、回復状態機械は増設しない。
-- 規模: **中〜大 / P2候補**。worker側のscope解決＋typed landing／既存採用・hydration／読書位置・構成／runtime終端／main・linked・独立の回帰までが1まとまり。独立に分岐一覧を実装するなら大。R4全面リワークは本案の必須条件にしない。着手時は§2の既存条件に従い、ClaudeCodeと独立Codex reviewerの「症状パッチでなく構造修正」の合意を取り、実際の変更範囲をdetached計画§11へ記録する。
 
 ### 1.481 ゲームパッドの本openとEnter/ダブルクリックで、parkと拡張子付き実フォルダの受付が異なる — §1.480 の着手前調査で開発側が確認 (2026-10-29)
 

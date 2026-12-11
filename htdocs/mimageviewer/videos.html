@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>mImageViewer の機能を動画で見る｜mImageViewer</title>
+  <!-- meta:begin (generated) -->
+  <meta name="description" content="mImageViewer の機能を短い動画で紹介します。漫画の見開き・連結表示、白黒漫画の AI 高画質化、色で絵を探す、AI の消しゴム、画面の一部を付箋にする機能などを、実際の画面で見られます。">
+  <link rel="canonical" href="https://mikage.to/mimageviewer/videos.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="mImageViewer">
+  <meta property="og:locale" content="ja_JP">
+  <meta property="og:url" content="https://mikage.to/mimageviewer/videos.html">
+  <meta property="og:title" content="mImageViewer の機能を動画で見る｜mImageViewer">
+  <meta property="og:description" content="mImageViewer の機能を短い動画で紹介します。漫画の見開き・連結表示、白黒漫画の AI 高画質化、色で絵を探す、AI の消しゴム、画面の一部を付箋にする機能などを、実際の画面で見られます。">
+  <meta property="og:image" content="https://mikage.to/mimageviewer/ogp.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="mImageViewer の機能を動画で見る｜mImageViewer">
+  <meta name="twitter:description" content="mImageViewer の機能を短い動画で紹介します。漫画の見開き・連結表示、白黒漫画の AI 高画質化、色で絵を探す、AI の消しゴム、画面の一部を付箋にする機能などを、実際の画面で見られます。">
+  <meta name="twitter:image" content="https://mikage.to/mimageviewer/ogp.jpg">
+  <!-- meta:end -->
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial,
+                   "游ゴシック体", YuGothic, "Yu Gothic", "メイリオ", Meiryo, sans-serif;
+      background: linear-gradient(135deg, #fff5f9 0%, #ffeef7 100%);
+      background-attachment: fixed;
+      color: #333; line-height: 1.7; min-height: 100vh;
+    }
+    a { color: #d63384; text-decoration: none; }
+    a:hover { text-decoration: underline; color: #a02860; }
+
+    header {
+      background: rgba(255, 255, 255, 0.85); backdrop-filter: blur(8px);
+      border-bottom: 1px solid #ffb0d9; padding: 0 2rem;
+      position: sticky; top: 0; z-index: 100;
+    }
+    .header-inner { max-width: 900px; margin: 0 auto; display: flex; align-items: center; gap: 2rem; height: 56px; }
+    .logo { font-size: 1.2rem; font-weight: 700; background: linear-gradient(90deg, #ff60c0, #d63384);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
+    .site-nav a { color: #a02860; font-size: 0.9rem; font-weight: 600; }
+    .site-nav a:hover { color: #d63384; text-decoration: none; }
+
+    .hero {
+      background: linear-gradient(135deg, #fff0f7 0%, #ffe0f0 50%, #ffd0eb 100%);
+      border-bottom: 1px solid #ffb0d9; padding: 2.75rem 2rem 2.5rem; text-align: center;
+    }
+    .hero .crumb { font-size: 0.82rem; color: #a02860; opacity: 0.85; margin-bottom: 0.6rem; }
+    .hero h1 {
+      font-size: 2.1rem; font-weight: 700;
+      background: linear-gradient(135deg, #ff60c0, #d63384);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+      margin-bottom: 0.5rem;
+    }
+    .hero .tagline { font-size: 1rem; color: #a02860; }
+
+    main { max-width: 820px; margin: 0 auto; padding: 2.75rem 2rem 1rem; }
+    section { margin-bottom: 2.75rem; }
+    .lead { color: #555; font-size: 1rem; }
+
+    h2 {
+      font-size: 1.3rem; font-weight: 700; color: #c0255a;
+      margin-bottom: 1.1rem; padding-bottom: 0.5rem; border-bottom: 2px solid #ffb0d9; position: relative;
+    }
+    h2::after { content: ""; position: absolute; left: 0; bottom: -2px; width: 60px; height: 2px;
+      background: linear-gradient(90deg, #ff60c0, #d63384); }
+    h3 { font-size: 1.02rem; font-weight: 700; color: #d63384; margin: 1.4rem 0 0.5rem; }
+    p { margin-bottom: 0.8rem; color: #444; }
+    strong { color: #c0255a; }
+
+    .manual-cta { background: linear-gradient(135deg, #fff0f7 0%, #ffe0f0 100%);
+      border: 1px solid #ffb0d9; border-radius: 16px; padding: 1.8rem 2.2rem; display: flex;
+      align-items: center; justify-content: space-between; gap: 1.5rem; flex-wrap: wrap; }
+    .manual-cta-body { flex: 1; min-width: 200px; }
+    .manual-cta-title { font-size: 1.12rem; font-weight: 700; color: #c0255a; margin-bottom: 0.3rem; }
+    .manual-cta-body p { font-size: 0.92rem; color: #a02860; margin: 0; }
+    .btn-download { display: inline-block; background: linear-gradient(135deg, #ff60c0, #d63384);
+      color: #fff; padding: 0.7rem 2rem; border-radius: 30px; font-size: 1rem; font-weight: 700;
+      box-shadow: 0 4px 15px rgba(214, 51, 132, 0.35); white-space: nowrap; }
+    .btn-download:hover { text-decoration: none; color: #fff; transform: translateY(-2px); }
+
+    footer { border-top: 1px solid #ffb0d9; background: rgba(255, 255, 255, 0.6); padding: 2rem;
+      text-align: center; color: #a02860; font-size: 0.85rem; }
+
+    .video-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 1.1rem; }
+    .video-card { background: #fff; border: 1px solid #ffe0ec; border-radius: 14px; overflow: hidden;
+      box-shadow: 0 3px 12px rgba(255, 96, 192, 0.08); }
+    .video-card-body { padding: 0.75rem 1rem 0.9rem; }
+    .video-card h3 { margin: 0 0 0.3rem; font-size: 0.95rem; color: #c0255a; }
+    .video-card p { margin: 0; font-size: 0.84rem; color: #666; }
+    .video-card .len { color: #999; font-size: 0.78rem; margin-left: 0.3rem; font-weight: 400; }
+    .credit { margin-top: 0.55rem; color: #888; font-size: 0.78rem; text-align: right; }
+
+    @media (max-width: 700px) {
+      .hero h1 { font-size: 1.7rem; }
+      main { padding: 2rem 1rem; }
+    }
+  </style>
+  <link rel="stylesheet" href="videos.css">
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <span class="logo">mikage.to</span>
+    <nav class="site-nav">
+      <a href="index.html">mImageViewer</a>
+      <a href="manual/index.html">マニュアル</a>
+      <a href="index.html#download">ダウンロード</a>
+    </nav>
+  </div>
+</header>
+
+<div class="hero">
+  <div class="crumb"><a href="index.html">mImageViewer</a> ＞ 動画で見る</div>
+  <h1>動画で見る</h1>
+  <p class="tagline">実際の画面で、主な機能の使い方を短く紹介します</p>
+</div>
+
+<main>
+  <section>
+    <p class="lead">どの動画も音声はありません。サムネイルを押すと、ページの上に大きく再生します。それぞれの「使い方」から、マニュアルの詳しい説明に進めます。</p>
+  </section>
+
+  <section>
+    <h2>漫画を読む</h2>
+    <div class="video-grid">
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/03_manga_reading.mp4" data-video-title="漫画を読みやすく"><img src="videos/03_manga_reading.webp" width="960" height="540" loading="lazy" alt="漫画を読みやすく（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>漫画を読みやすく<span class="len">39 秒</span></h3>
+          <p>ZIP や PDF の漫画を、見開き・ページめくり・縦や横につなげた表示で読めます。つなげた表示は S キーで自動スクロール。ページ一覧からすぐに飛べます。<a href="manual/tut-reading.html">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/20_spread_shift.mp4" data-video-title="見開きの絵がずれたら 1 ページずらす"><img src="videos/20_spread_shift.webp" width="960" height="540" loading="lazy" alt="見開きの絵がずれたら 1 ページずらす（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>見開きの絵がずれたら 1 ページずらす<span class="len">25 秒</span></h3>
+          <p>見開きで読むと、表紙の都合で見開きの絵が左右に割れることがあります。Ctrl+→ / Ctrl+← で 1 ページずらせば正しい組に。ずらしは本ごとに覚えています。<a href="manual/tut-spread.html">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/18_archives.mp4" data-video-title="ZIP・PDF・7z をそのまま読む"><img src="videos/18_archives.webp" width="960" height="540" loading="lazy" alt="ZIP・PDF・7z をそのまま読む（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>ZIP・PDF・7z をそのまま読む<span class="len">35 秒</span></h3>
+          <p>漫画やイラスト集の ZIP・PDF を、展開せずにそのまま読めます。一覧には表紙とページ数が並びます。7z は初回だけ ZIP に変換して、次からはそのまま開けます。<a href="manual/tut-archive.html">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/02_manga_upscale.mp4" data-video-title="白黒漫画を AI で高画質に"><img src="videos/02_manga_upscale.webp" width="960" height="540" loading="lazy" alt="白黒漫画を AI で高画質に（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>白黒漫画を AI で高画質に<span class="len">30 秒</span></h3>
+          <p>古い白黒漫画のスキャンを、読むときに AI で高画質にできます。トーンや線をつぶさない白黒漫画専用のモデルも選べます。処理はすべて PC の中です。<a href="manual/adjustment.html">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/04_colorize.mp4" data-video-title="白黒漫画に色を付ける"><img src="videos/04_colorize.webp" width="960" height="540" loading="lazy" alt="白黒漫画に色を付ける（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>白黒漫画に色を付ける<span class="len">27 秒</span></h3>
+          <p>白黒の漫画に、濃淡に合わせて色を付けて読めます。色の組み合わせは選べて、次のページにもそのまま付きます。ファイルは書き換えません。<a href="manual/adjustment.html#colorize">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/19_overlapping_books.mp4" data-video-title="同じ漫画を 2 冊持っていないか探す"><img src="videos/19_overlapping_books.webp" width="960" height="540" loading="lazy" alt="同じ漫画を 2 冊持っていないか探す（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>同じ漫画を 2 冊持っていないか探す<span class="len">26 秒</span></h3>
+          <p>本を開いて右パネルの「類似」を見ると、ページの中身を比べて、大きさ違いの同じ本や前半だけのファイルを見つけます。<a href="manual/fullscreen.html#similar-versions">使い方</a></p>
+        </div>
+      </div>
+    </div>
+    <p class="credit">使用素材: ブラックジャックによろしく 佐藤秀峰</p>
+  </section>
+
+  <section>
+    <h2>絵を探す・まとめる</h2>
+    <div class="video-grid">
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/06_color_search.mp4" data-video-title="色で絵を探す"><img src="videos/06_color_search.webp" width="960" height="540" loading="lazy" alt="色で絵を探す（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>色で絵を探す<span class="len">32 秒</span></h3>
+          <p>色を選ぶだけで、その色を多く使った絵に絞り込めます。たくさんの絵の中から、季節や雰囲気で選ぶときに便利です。<a href="manual/tut-color-search.html">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/08_book_stock.mp4" data-video-title="投稿したい絵を本にストック"><img src="videos/08_book_stock.webp" width="960" height="540" loading="lazy" alt="投稿したい絵を本にストック（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>投稿したい絵を本にストック<span class="len">41 秒</span></h3>
+          <p>気になった絵を Ctrl+B で本にストックできます。元のフォルダはそのままで、集めた絵を 1 冊の本としてまとめて見返せます。<a href="manual/tut-books.html">使い方</a></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>絵を直す・書き出す</h2>
+    <div class="video-grid">
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/01_eraser.mp4" data-video-title="AI が描いた余計なものを消す"><img src="videos/01_eraser.webp" width="960" height="540" loading="lazy" alt="AI が描いた余計なものを消す（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>AI が描いた余計なものを消す<span class="len">25 秒</span></h3>
+          <p>消したい所を囲んで E キーを押すと、周りに合わせて AI が埋めます。元の画像ファイルはそのままで、あとから直せます。<a href="manual/erase.html">使い方</a></p>
+        </div>
+      </div>
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/07_sns_split.mp4" data-video-title="X に 4 枚で 1 枚の絵を投稿する"><img src="videos/07_sns_split.webp" width="960" height="540" loading="lazy" alt="X に 4 枚で 1 枚の絵を投稿する（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>X に 4 枚で 1 枚の絵を投稿する<span class="len">25 秒</span></h3>
+          <p>1 枚の絵を、X の 4 枚投稿でつながって見えるように分割できます。投稿したときの並びをプレビューで確かめてから書き出せます。<a href="manual/export.html">使い方</a></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>動画を見る</h2>
+    <div class="video-grid">
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/05_video_tiles.mp4" data-video-title="動画を場面の一覧で見る"><img src="videos/05_video_tiles.webp" width="960" height="540" loading="lazy" alt="動画を場面の一覧で見る（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>動画を場面の一覧で見る<span class="len">23 秒</span></h3>
+          <p>再生中に S キーを押すと、動画の場面がサムネイルの一覧になります。見たい場面をクリックすると、そこから再生できます。<a href="manual/video.html#tile">使い方</a></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>ほかのアプリと並べて使う</h2>
+    <div class="video-grid">
+      <div class="video-card">
+        <a class="video-thumb" href="https://dl.mikage.jp/mimageviewer/promo/26_fusen_board.mp4" data-video-title="画面の一部を付箋にする"><img src="videos/26_fusen_board.webp" width="960" height="540" loading="lazy" alt="画面の一部を付箋にする（動画を再生）"><span class="video-play" aria-hidden="true"></span></a>
+        <div class="video-card-body">
+          <h3>画面の一部を付箋にする<span class="len">53 秒</span></h3>
+          <p>ホットキーで画面の一部を取り込み、ほかのアプリの横や上に付箋として置けます。切り抜きやメモも付けられます。絵を描くときの資料や、見ておきたい地図・メモに。<a href="manual/ref-board.html">使い方</a></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="manual-cta">
+      <div class="manual-cta-body">
+        <div class="manual-cta-title">mImageViewer を使ってみる</div>
+        <p>無料でダウンロードできます。インストール不要の単体 exe 版・ポータブル版もあります。</p>
+      </div>
+      <a class="btn-download" href="index.html#download">ダウンロード</a>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <p>mImageViewer &nbsp;·&nbsp; <a href="/">mikage.to</a> &nbsp;·&nbsp; <a href="privacy.html">プライバシーポリシー</a></p>
+</footer>
+
+<script src="videos.js"></script>
+</body>
+</html>

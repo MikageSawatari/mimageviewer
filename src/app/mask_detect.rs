@@ -1370,7 +1370,7 @@ mod tests;
 mod panel_slider_g_tests {
     use super::*;
     use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     fn detector(name: &str, format: DetectorFormat) -> DetectorEntry {
         DetectorEntry {

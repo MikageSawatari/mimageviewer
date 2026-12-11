@@ -1604,7 +1604,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   9. **通常描画と paint owner** — `draw_fs_image_with_initial_placement` / `submit_fs_spread_prepared` /
      `draw_fs_spread_page` (`src/ui_fullscreen.rs:49841`・`:56092`・`:57847`) から通常の画像直後だけ hook を呼ぶ。
      `submit_paged_display_unit` / `submit_paged_display_unit_with_flat_crop` / `submit_paged_display_unit_at_crop_phase` /
-     `paint_flat_page_at_crop_phase` / `paint_flat_page_at_crop_phase_then`
+     `paint_flat_page_at_crop_phase` (§1.1049 で削除。呼び出しは `_then` に統一) / `paint_flat_page_at_crop_phase_then`
      (`src/ui_fullscreen/page_turn.rs:2888`・`:2903`・`:2950`・`:3658`・`:3667`) に通常描画の引数と after-image hook を加えた。
      無効 / ineligible / flat 分岐でも画像→fade→crop/UI の順で、補助・captured・curl から通常描画の事実を作らない。
      `draw_fs_continuous_reading_with_outcome` (`src/ui_fullscreen.rs:53516`) も既存のページ描画を使う。

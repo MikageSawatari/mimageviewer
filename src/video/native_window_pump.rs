@@ -291,6 +291,7 @@ pub(crate) struct NativeWindowVisualUpdate {
     pub(crate) window_intents: Vec<NativeWindowIntent>,
     pub(crate) hud_regions: Option<Vec<windows::Win32::Foundation::RECT>>,
     pub(crate) toast_active: bool,
+    pub(crate) toast_diagnostic: Option<super::native_presenter::NativeOverlayToastDiagnostic>,
     pub(crate) fullscreen_overlay_active: bool,
     pub(crate) debug_description: Option<String>,
 }
@@ -1187,6 +1188,7 @@ impl PumpRuntime {
             WindowHostEffect::Raise { host } => {
                 if let Some(window) = self.hosts.get(&host.epoch) {
                     let _ = window.raise_presenter_to_front();
+                    window.observe_toast_after_presenter_raise();
                     crate::presentation_observer::observe(
                         crate::presentation_observer::WindowAction::Raise,
                         crate::presentation_observer::WindowRole::Presenter,
@@ -2004,7 +2006,7 @@ impl PumpRuntime {
         let Some(window) = self.hosts.get_mut(&epoch) else {
             return;
         };
-        if let Some(mut regions) = update.hud_regions {
+        let region_update = if let Some(mut regions) = update.hud_regions {
             window.diagnostics().snapshot("region_requested", || {
                 let mut sample = DiagnosticSample::new()
                     .u64(
@@ -2024,7 +2026,7 @@ impl PumpRuntime {
                 }
                 sample.u64("rects_omitted", regions.len().saturating_sub(8) as u64)
             });
-            if update.fullscreen_overlay_active
+            let reason = if update.fullscreen_overlay_active
                 && window.has_hud()
                 && !window.foreground_allows_hud_raise(false)
             {
@@ -2032,9 +2034,27 @@ impl PumpRuntime {
                 window
                     .diagnostics()
                     .count("region_foreground_suppressed", 1);
-            }
-            window.apply_hud_regions(&regions, update.toast_active, update.debug_description);
-        }
+                super::native_window_host::ToastRegionRequestReason::ForegroundSuppressed
+            } else {
+                super::native_window_host::ToastRegionRequestReason::RenderSnapshot
+            };
+            Some(super::native_window_host::ToastRegionUpdate {
+                publication: window.apply_hud_regions(
+                    &regions,
+                    update.toast_active,
+                    update.debug_description,
+                ),
+                reason,
+                empty: regions.is_empty(),
+            })
+        } else {
+            None
+        };
+        window.observe_toast_visual_update(
+            update.toast_active,
+            update.toast_diagnostic,
+            region_update,
+        );
     }
 
     fn raise_diagnostics_for(&mut self, epoch: WindowEpoch) -> &NativeDiagnostics {
@@ -2195,6 +2215,10 @@ impl PumpRuntime {
 
         if now.duration_since(self.last_observation) >= OBSERVATION_TICK {
             self.last_observation = now;
+            // Reuse this existing pump wake; only changed active-toast observations log.
+            for window in self.hosts.values() {
+                window.observe_toast_windows_at_pump_boundary(Instant::now());
+            }
             if let Some(epoch) = active_epoch(self.state)
                 && let Some(value) = self.observe_window(epoch)
                 && let Ok(mut latest) = self.latest.observation.try_lock()
@@ -2498,6 +2522,7 @@ mod tests {
             window_intents,
             hud_regions: None,
             toast_active: false,
+            toast_diagnostic: None,
             fullscreen_overlay_active: false,
             debug_description: None,
         };

@@ -176,6 +176,12 @@ pub fn show_native_context_menu(
     request: NativeContextMenuRequest,
     mut admit_shell_mutation: impl FnMut() -> bool,
 ) -> NativeContextMenuResult {
+    #[cfg(test)]
+    if let Some(result) =
+        crate::app::native_video_context_menu_tests::intercept_native_context_menu_result(&request)
+    {
+        return result;
+    }
     windows_impl::show_native_context_menu(request, &mut admit_shell_mutation)
 }
 

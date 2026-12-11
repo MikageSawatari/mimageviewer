@@ -3630,10 +3630,6 @@ pub(super) fn paint_flat_crop(
     );
 }
 
-pub(super) fn paint_flat_page(page: &PreparedPagedPage) {
-    paint_flat_page_at_crop_phase(page, &mut FlatCropPaint::WithPage);
-}
-
 /// A paint phase, not presentation state: binding/snapshots always retain crop.
 /// Curl projects it on each face; ordinary flat paint composes it after canvas
 /// overlays through the same crop owner.
@@ -3666,13 +3662,6 @@ impl FlatCrop {
             paint_flat_crop(&painter, &transform, crop);
         }
     }
-}
-
-pub(super) fn paint_flat_page_at_crop_phase(
-    page: &PreparedPagedPage,
-    phase: &mut FlatCropPaint<'_>,
-) {
-    paint_flat_page_at_crop_phase_then(page, phase, || {});
 }
 
 /// The ordinary page owner may paint its entry-owned colour transition after
@@ -5328,7 +5317,11 @@ mod tests {
             },
             |ctx| {
                 let painter = ctx.debug_painter();
-                paint_flat_page(&old.pages[0]);
+                paint_flat_page_at_crop_phase_then(
+                    &old.pages[0],
+                    &mut FlatCropPaint::WithPage,
+                    || {},
+                );
                 crate::gpu_lanczos::retain_owner_for_fullscreen_paint_batch(&painter, old.clone());
             },
         ));
