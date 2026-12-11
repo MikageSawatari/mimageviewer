@@ -492,6 +492,10 @@ fn section1032_container_metadata_burst_paste_replace_backspace_wait_once_on_bot
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn section1032_container_metadata_ime_commit_and_cancel_restart_full_wait() {
     let _input = crate::key_input::lock_test_input();
     for pinned in [false, true] {

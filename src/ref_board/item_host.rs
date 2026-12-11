@@ -10,7 +10,7 @@ use crate::ref_board::{
     item_render::{Device, ItemSurface, RenderScene, is_device_lost},
     item_window::{WindowModel, WindowOp, WindowStyle},
     memo_native::MemoWindow,
-    window_order::{self, InsertAfter, PairAfter, Part},
+    window_order::{self, PairAfter, Part},
 };
 use std::{cell::Cell, collections::HashMap, rc::Weak};
 use windows::{

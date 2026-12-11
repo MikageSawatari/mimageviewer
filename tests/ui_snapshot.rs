@@ -1180,6 +1180,43 @@ fn search_history_popup_light() {
     );
 }
 
+fn search_field_suffix_hover_snapshot(name: &str, theme: mimageviewer::os_theme::ResolvedTheme) {
+    // The field starts at (8, 8), is 320pt wide, and has 8pt right padding.
+    // From the right: history 22pt + gap 4pt + half the clear atom 11pt.
+    // Its 20pt body line plus 2pt vertical padding puts the center at y=20.
+    let suffix_width = mimageviewer::ui_history_field::SUFFIX_WIDTH;
+    let hover_pos = egui::pos2(8.0 + 320.0 - 8.0 - suffix_width * 1.5 - 4.0, 20.0);
+    snapshot_with_theme_at_size(
+        name,
+        theme,
+        egui::vec2(440.0, 80.0),
+        Some(hover_pos),
+        move |ui| {
+            let clear =
+                mimageviewer::ui_history_field::draw_search_field_suffix_hover_snapshot_fixture(ui);
+            let tolerance = 0.5 / ui.pixels_per_point();
+            assert!((clear.center().x - hover_pos.x).abs() <= tolerance);
+            assert!((clear.center().y - hover_pos.y).abs() <= tolerance);
+        },
+    );
+}
+
+#[test]
+fn search_field_suffix_hover_light() {
+    search_field_suffix_hover_snapshot(
+        "search_field_suffix_hover_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+    );
+}
+
+#[test]
+fn search_field_suffix_hover_dark() {
+    search_field_suffix_hover_snapshot(
+        "search_field_suffix_hover_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+    );
+}
+
 #[test]
 fn folder_address_breadcrumb_light() {
     snapshot_with_theme_at_size(

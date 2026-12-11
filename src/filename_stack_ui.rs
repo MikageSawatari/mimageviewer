@@ -1112,15 +1112,14 @@ impl crate::app::App {
                         (groups, None, Some(error))
                     }
                 };
-                let mut view = StackView::from_groups_with_display_order(
+                let mut view = StackView::from_groups_in_listing_order(
                     worker_source.folder.clone(),
                     passthrough,
                     passthrough_metas,
                     passthrough_sort_metas,
                     worker_source.separator,
-                    worker_source.order.standard_fallback(),
                     groups,
-                    worker_source.display_order.clone(),
+                    crate::filename_stack::StackListingOrder::from_items(&worker_source.items),
                 );
                 if let crate::rating_sort::ListingOrderRequest::Rating(spec) = worker_source.order {
                     let keys = match &worker_source.listing {
@@ -3471,7 +3470,10 @@ mod tests {
             app.projection_recipe,
             crate::app::book_materialization::ProjectionRecipe::OrdinaryList
         );
-        assert_eq!(view.index_map_builds, 2, "Rating installs a retained order");
+        assert_eq!(
+            view.index_map_builds, 1,
+            "Rating facts do not change the captured listing order"
+        );
         assert_eq!(
             view.groups[0].representative().path.file_name().unwrap(),
             "b_1.jpg"
@@ -4538,6 +4540,181 @@ mod tests {
             sort_meta: crate::settings::ListingSortMetadata::new(0, Some(0)),
             is_video: false,
         }
+    }
+
+    #[test]
+    fn stack_order_1045_image_folder_book_uses_page_order_despite_date_desc_request() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = app.tmp.path().join("stack-book-order-1045");
+        std::fs::create_dir(&folder).unwrap();
+        // The built-in trailing-number rule requires at least two distinct keys.
+        for name in ["post_p0.png", "post_p1.png", "solo_p0.png"] {
+            image::RgbaImage::new(1, 1).save(folder.join(name)).unwrap();
+        }
+        app.settings.auto_fullscreen_zip_pdf = true;
+        app.settings.auto_fullscreen_image_folders = true;
+        app.settings.sort_order = SortOrder::DateDesc;
+        let mut scan =
+            crate::app::folder_scan::scan_directory_with_settings(&folder, &app.settings).unwrap();
+        for member in &mut scan.all_media {
+            let mtime = if member.path.file_name().unwrap() == "post_p0.png" {
+                100
+            } else {
+                200
+            };
+            member.mtime = mtime;
+            member.sort_meta.mtime = mtime;
+        }
+        let listing = crate::app::folder_scan::materialize_local_folder_listing(
+            &folder,
+            scan,
+            &app.settings,
+            crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
+        );
+        assert_eq!(listing.folder_sort, SortOrder::DateDesc);
+        assert_eq!(
+            listing
+                .items
+                .iter()
+                .map(|it| it.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["post_p0.png", "post_p1.png", "solo_p0.png"]
+        );
+        app.current_folder = Some(folder.clone());
+        app.stack_mode_requested = true;
+        app.items = listing.items;
+        app.image_metas = listing.metas;
+        app.spawn_stack_script_worker(
+            folder,
+            StackListingSource::Normal(Arc::new(listing.sort_metas), StackRatingSource::Standard),
+            '_',
+            crate::rating_sort::ListingOrderRequest::Standard(SortOrder::DateDesc),
+            Default::default(),
+            None,
+            false,
+            false,
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (app.stack_view.is_none() || app.sidecar_restore_active())
+            && std::time::Instant::now() < deadline
+        {
+            if !app.sidecar_restore_active() {
+                app.poll_stack_script(&ctx);
+            }
+            app.poll_sidecar_restore(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let view = app
+            .stack_view
+            .as_ref()
+            .expect("book order stack worker completed");
+        assert_eq!(view.groups.len(), 2);
+        assert_eq!(view.groups[0].members.len(), 2);
+        assert_eq!(
+            view.groups[0].representative().path.file_name().unwrap(),
+            "post_p0.png"
+        );
+        assert_eq!(
+            view.materialize_flat()
+                .0
+                .iter()
+                .map(|it| it.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["post_p0.png", "post_p1.png", "solo_p0.png"]
+        );
+    }
+
+    #[test]
+    fn stack_order_1045_cross_folder_projection_keeps_mask_and_close_selection() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let root = app.tmp.path().join("stack-projection-1045");
+        for parent in ["A", "B"] {
+            std::fs::create_dir_all(root.join(parent)).unwrap();
+        }
+        // Date-desc listing: B/a0, A/b0, B/a1, A/b1. Each cell expands contiguously.
+        let paths = [
+            root.join("B/a_p0.png"),
+            root.join("A/b_p0.png"),
+            root.join("B/a_p1.png"),
+            root.join("A/b_p1.png"),
+        ];
+        for path in &paths {
+            image::RgbaImage::new(1, 1).save(path).unwrap();
+        }
+        app.mask_db
+            .as_ref()
+            .unwrap()
+            .set(
+                &crate::adjustment_db::normalize_path(&paths[2]),
+                &[true],
+                &[],
+                1,
+                1,
+            )
+            .unwrap();
+        let listing = paths
+            .iter()
+            .cloned()
+            .map(GridItem::Image)
+            .collect::<Vec<_>>();
+        let metas = vec![
+            Some((400, 1)),
+            Some((300, 1)),
+            Some((200, 1)),
+            Some((100, 1)),
+        ];
+        let sort_metas = metas
+            .iter()
+            .map(|meta| ListingSortMetadata::new(meta.unwrap().0, Some(1)))
+            .collect::<Vec<_>>();
+        let (passthrough, pass_metas, pass_sort_metas, media) =
+            extract_stack_parts(&listing, &metas, &sort_metas);
+        let groups = crate::filename_stack::group_media_by_parent(media, '_', SortOrder::DateDesc);
+        let view = Arc::new(StackView::from_groups_in_listing_order(
+            crate::app::subfolder_expansion_synthetic_path(),
+            passthrough,
+            pass_metas,
+            pass_sort_metas,
+            '_',
+            groups,
+            crate::filename_stack::StackListingOrder::from_items(&listing),
+        ));
+        app.current_folder = Some(crate::app::subfolder_expansion_synthetic_path());
+        (app.items, app.image_metas) = view.materialize_aggregated();
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; app.items.len()];
+        app.stack_view = Some(Arc::clone(&view));
+        app.stack_mode_requested = true;
+        app.rebuild_visible_indices();
+        app.stack_enter_flat_fullscreen(&ctx, 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.stack_showing_flat && std::time::Instant::now() < deadline {
+            app.poll_stack_script(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.stack_showing_flat);
+        assert_eq!(
+            app.items
+                .iter()
+                .map(|it| it.drag_source_path().unwrap().to_owned())
+                .collect::<Vec<_>>(),
+            [
+                paths[0].clone(),
+                paths[2].clone(),
+                paths[1].clone(),
+                paths[3].clone()
+            ]
+        );
+        assert!(app.mask_pages.contains(&1));
+        assert_eq!(app.selected, Some(1));
+        app.close_fullscreen();
+        app.stack_reconcile_after_fullscreen_close(&ctx);
+        assert!(!app.stack_showing_flat);
+        assert_eq!(app.selected, Some(0));
+        assert_eq!(app.items, view.materialize_aggregated().0);
     }
 
     #[test]

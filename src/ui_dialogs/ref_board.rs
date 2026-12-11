@@ -2,8 +2,8 @@
 use eframe::egui;
 
 use crate::ref_board::{
-    board_state::{Monitor, PlacePosition, PlaceRequest, PlaceSource, RuntimeDisplayState},
-    model::{OperationMode, WorkspaceId},
+    board_state::{Monitor, PlacePosition, PlaceRequest, PlaceSource},
+    model::WorkspaceId,
     service::{Availability, RefBoardService, RefBoardSnapshot, ServiceCommand},
 };
 

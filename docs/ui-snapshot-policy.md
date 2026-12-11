@@ -1,3 +1,17 @@
+§1.1048 は入力欄の × / ▼ に hover / 押下の背景を加え、▼ は履歴を開いている間も背景を保つ。
+`tests/ui_snapshot.rs` の `search_history_popup_light` / `search_history_popup_dark` の 2 枚が更新対象になる。
+▼ はアドレスバーと同じ三角描画、× は文字の描画範囲を使って背景の中央に配置する。
+× の hover を描く `search_field_suffix_hover_light` / `search_field_suffix_hover_dark`（各440×80、テスト名も同名）の2枚を追加する。
+固定の hover 位置 (283, 20) が実際の × の rect の中央に当たることも fixture の戻り値で検査する。
+共通の記号配置を変えるため、既存の `toolbar_pinned_search_history_light`（560×100）と
+`toolbar_pinned_search_light`（1120×180）/ `toolbar_pinned_search_narrow_dark`（360×300）も比較・更新対象になる。
+PNG の更新と目視は設計担当。実装担当は PNG を生成・更新せず、hover の背景とカーソルは shape / フレーム出力の回帰テストで検査する。
+設計担当が `ui_snapshot::` 全件を `UPDATE_SNAPSHOTS=1` で回した結果、上の 5 枚と新しい 2 枚のほかに、同じ共通部品を描く
+`everything_search_bar_{light,dark}`・`everything_search_bar_narrow_dark`・`folder_address_history_light`・
+`folder_toolbar_{normal,narrow,dpi150}_*` (10 枚) も × / ▼ の位置と ▼ の大きさ (アドレスバーと同じ三角) だけが変わった。
+差分の範囲は各 PNG の × / ▼ の周辺だけであることを画素差で確かめ、変更前後を拡大して目視した (2026-12-11)。
+lib 内のスナップショット (`ui_snapshot::` の外) の `everything_search_bar_not_responding_narrow_dark`・`folder_bar_organize_destinations`・`folder_bar_organize_destinations_scrolled` の 3 枚も同じ理由で変わり、master への取り込み後の lib 全件で見つかったので統括が更新・目視した (2026-12-11)。
+
 §1.873 は環境設定の本体 renderer を使う `tests/ui_snapshot.rs` の
 `folder_thumb_layout_settings_light_single`（520×200）と
 `folder_thumb_layout_settings_dark_grid4_narrow`（340×260）の 2 定義を追加する。

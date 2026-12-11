@@ -4,7 +4,7 @@ use super::*;
 use crate::ui_helpers::panel_slider::{
     PanelSliderRecord, begin_panel_slider_recording, take_panel_slider_records,
 };
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 struct EditorState<S> {
     data: S,

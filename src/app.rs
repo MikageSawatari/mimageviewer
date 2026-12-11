@@ -9,7 +9,7 @@ mod cover_rotation;
 mod display_mirror;
 #[cfg(windows)]
 pub(crate) use display_mirror::DeferredMediaOpen;
-pub(crate) use display_mirror::FsGridOpenIntent;
+pub(crate) use display_mirror::{DisplayMirrorSource, FsGridOpenIntent};
 mod video_rotation;
 pub(crate) use converted_archive_sources::ConvertedArchiveSources;
 mod cover_rotation_cache;
@@ -4973,6 +4973,9 @@ enum DeferredFsOpenOutcome {
 #[derive(Debug, PartialEq, Eq)]
 enum FullscreenNavTarget {
     Page(usize),
+    /// A newly descended level without a supported book scope. Its first-page
+    /// intent must replace any outer-book resume captured before the descent.
+    FirstPage(usize),
     ArchiveBook(ArchiveBookTarget),
     ConversionDialogOpened,
 }
@@ -46361,8 +46364,10 @@ impl App {
                 &deferred.position,
             ) {
                 Some(FullscreenNavTarget::ArchiveBook(target)) => {
-                    // An entered archive keeps Last, while ordinary DFS starts
-                    // its new book at the first page.
+                    // Preserve the existing DFS continuation through index preparation
+                    // and Hidden permission results. An entered archive book keeps an
+                    // explicit Last (1.1040); every other request starts the new book
+                    // at its first page (1.1047), never at the outer book's resume.
                     deferred.target = DeferredFsTarget::CurrentArchiveBook(target);
                     deferred.position = deferred.position.entering_archive_book();
                     return if self.attach_archive_book_index_continuation(deferred) {
@@ -46384,7 +46389,14 @@ impl App {
                         DeferredFsOpenOutcome::NoPlayableItem
                     };
                 }
-                _ => {}
+                Some(FullscreenNavTarget::FirstPage(_)) => {
+                    // Scope-less descent also starts a new level (1.1047). Keep the
+                    // same landing rule as an entered archive book: Last stays Last
+                    // (1.1040), and First/Saved become First across permission
+                    // re-evaluation in the same DeferredBook request.
+                    deferred.position = deferred.position.entering_archive_book();
+                }
+                Some(FullscreenNavTarget::Page(_)) | None => {}
             }
         }
         let collection_continuation = match &deferred.target {
@@ -67688,7 +67700,9 @@ impl App {
             });
         let target_idx =
             match self.find_fullscreen_nav_target_filtered_at(include_video, entry, &position) {
-                Some(FullscreenNavTarget::Page(idx)) => Some(idx),
+                Some(FullscreenNavTarget::Page(idx) | FullscreenNavTarget::FirstPage(idx)) => {
+                    Some(idx)
+                }
                 Some(FullscreenNavTarget::ArchiveBook(target)) => {
                     let mut deferred = self.fullscreen_folder_nav_reopen_request(
                         entry,
@@ -68105,6 +68119,11 @@ impl App {
                     fullscreen: true,
                     ..
                 }
+            )
+            || matches!(
+                &result.mode,
+                FolderNavMode::Favsearch { root, fullscreen: true }
+                    if crate::search_index_db::is_under(target.logical_source(), root)
             ))
             && !result.hit_image_folder
         {
@@ -68171,19 +68190,26 @@ impl App {
         }
         if !self.navigation_scope.is_detached_physical()
             && self.main_folder_history_available()
-            && matches!(
-                result.mode,
+            && (matches!(
+                &result.mode,
                 FolderNavMode::Grid
                     | FolderNavMode::SiblingGrid
                     | FolderNavMode::Fullscreen
                     | FolderNavMode::ListOrder { .. }
                     | FolderNavMode::SiblingFullscreen { .. }
                     | FolderNavMode::SlideshowNext
-            )
+            ) || matches!(
+                &result.mode,
+                FolderNavMode::Favsearch { root, fullscreen: true }
+                    if crate::search_index_db::is_under(&path, root)
+            ))
             && matches!(&route, FolderNavRoute::FullFeature(destination)
                 if crate::folder_tree::is_virtual_folder(destination)
                     || crate::folder_tree::is_convertible_archive_path(destination))
         {
+            // Favorite-search archive descents share the physical request's
+            // classification/conversion/reopen lifetime. Search stack effects
+            // commit once at adoption; the synchronous Favsearch push is bypassed.
             let fullscreen = matches!(
                 result.mode,
                 FolderNavMode::Fullscreen
@@ -68193,6 +68219,10 @@ impl App {
                     }
                     | FolderNavMode::SiblingFullscreen { .. }
                     | FolderNavMode::SlideshowNext
+                    | FolderNavMode::Favsearch {
+                        fullscreen: true,
+                        ..
+                    }
             );
             #[cfg(windows)]
             let restore_video_tile = fullscreen && self.video_tile_mode_active;
@@ -68397,22 +68427,6 @@ impl App {
             FolderNavMode::Favsearch { root, fullscreen } => {
                 let delta: isize = if result.forward { 1 } else { -1 };
                 if crate::search_index_db::is_under(&path, &root) {
-                    if fullscreen && !result.hit_image_folder {
-                        let hint = crate::ui_fullscreen::FsBoundaryHint::NoImageFolder {
-                            forward: result.forward,
-                            at: std::time::Instant::now(),
-                        };
-                        self.fs_boundary_hint = Some(hint);
-                        // native 動画 fullscreen 中は中央ヒントが見えないので toast でも feedback。
-                        #[cfg(windows)]
-                        if self.native_video_fullscreen_active_for_main_backdrop() {
-                            self.show_native_video_boundary_hint_overlay(hint);
-                        }
-                        self.clear_pending_folder_nav_steps();
-                        self.release_fs_nav_lock();
-                        emit_end(apply_t0, apply_seq, apply_mode_tag, "fs_boundary");
-                        return;
-                    }
                     // サブツリー内 — 通常の DFS 移動として開き、成功したらスタックに push
                     #[cfg(windows)]
                     let restore_video_tile = fullscreen && self.video_tile_mode_active;
@@ -68670,18 +68684,27 @@ impl App {
                 .archive_source_override
                 .as_deref()
                 .unwrap_or(&nav.tree.zip_path);
-            let scope =
-                crate::book_scope::BookScopeKey::archive(logical, nav.current_raw()).ok()?;
-            let target = ArchiveBookTarget {
-                requested_prefix: nav.current().join("/"),
-                scope,
-                entry,
-            };
+            let target =
+                crate::book_scope::BookScopeKey::archive(logical, nav.current_raw()).map(|scope| {
+                    ArchiveBookTarget {
+                        requested_prefix: nav.current().join("/"),
+                        scope,
+                        entry,
+                    }
+                });
             self.zip_nav = Some(nav);
             // The caller transfers the target and landing position to the level's
             // index owner. Only ordinary DFS may continue after Hidden permission.
             self.zip_nav_show_current_level(StartupListIntent::PageContinuation);
-            return Some(FullscreenNavTarget::ArchiveBook(target));
+            return match target {
+                Ok(target) => Some(FullscreenNavTarget::ArchiveBook(target)),
+                Err(reason) => {
+                    // Match zip_nav_dfs_fullscreen: keep the selected level and
+                    // read its first visible page without a persistence scope.
+                    crate::logger::log(format!("archive DFS: unsupported book scope: {reason}"));
+                    find_image(self).map(FullscreenNavTarget::FirstPage)
+                }
+            };
         }
 
         // 画像系が無い: 先頭のコンテナファイルを開いて中身を取り出す。
@@ -80531,6 +80554,8 @@ impl App {
             .and_then(|meta| meta.media.read()?.codec.clone())
     }
 
+    /// テスト用の包み (本番は `start_details_meta_load_for_scope_with_options` を直接呼ぶ)。
+    #[cfg(test)]
     fn start_details_meta_load(&mut self, ctx: &egui::Context) {
         self.start_details_meta_load_for_scope(ctx, DetailsMetaScanScope::AllRequirements);
     }
@@ -96452,6 +96477,8 @@ impl App {
         )
     }
 
+    /// テスト用の包み (本番は `insert_retained_pdf_final_ai_with_dimensions_and_sana` を直接呼ぶ)。
+    #[cfg(test)]
     fn insert_retained_pdf_final_ai_with_dimensions(
         &mut self,
         idx: usize,
@@ -97337,6 +97364,8 @@ impl App {
         )
     }
 
+    /// テスト用の包み (本番は `insert_retained_final_ai_with_key_and_dimensions_and_sana` を直接呼ぶ)。
+    #[cfg(test)]
     fn insert_retained_final_ai_with_key_and_dimensions(
         &mut self,
         idx: usize,
@@ -97827,6 +97856,8 @@ impl App {
     ///   自動判別でモデルなし等) — 暫定合成を complete=false で置くと早期 return が
     ///   それを返し続け、コピー / 書き出しが永久に待つので、呼び出し側は
     ///   complete=true にすること (Codex P2 第 2 ラウンド 2026-06-10)
+    /// テスト用の包み (本番は `maybe_start_final_ai_with_sana_source` を直接呼ぶ)。
+    #[cfg(test)]
     fn maybe_start_final_ai(
         &mut self,
         idx: usize,
@@ -98620,6 +98651,8 @@ impl App {
         }
     }
 
+    /// テスト用の包み (本番は `start_final_effect_worker_with_sana_input` を直接呼ぶ)。
+    #[cfg(test)]
     fn start_final_effect_worker(
         &mut self,
         ctx: &egui::Context,

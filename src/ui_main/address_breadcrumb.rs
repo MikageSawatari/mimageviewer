@@ -136,6 +136,23 @@ pub(crate) fn cell_text_color(ui: &Ui, response: &Response, open: bool) -> egui:
     }
 }
 
+/// Shared interaction colors; callers decide whether keyboard focus highlights them.
+pub(crate) fn interaction_fill(
+    ui: &Ui,
+    response: &Response,
+    highlighted: bool,
+) -> Option<egui::Color32> {
+    if !response.enabled() {
+        None
+    } else if response.is_pointer_button_down_on() {
+        Some(ui.visuals().widgets.active.weak_bg_fill)
+    } else if highlighted || response.hovered() {
+        Some(ui.visuals().widgets.hovered.weak_bg_fill)
+    } else {
+        None
+    }
+}
+
 /// Cells share a background and square edges; only 1-physical-pixel rules divide them.
 pub(crate) fn paint_strip_cell(
     ui: &Ui,
@@ -145,13 +162,8 @@ pub(crate) fn paint_strip_cell(
     joined_left: bool,
 ) {
     let rect = response.rect;
-    let fill = if response.enabled() && response.is_pointer_button_down_on() {
-        ui.visuals().widgets.active.weak_bg_fill
-    } else if response.enabled() && (open || response.hovered() || response.has_focus()) {
-        ui.visuals().widgets.hovered.weak_bg_fill
-    } else {
-        ui.visuals().text_edit_bg_color()
-    };
+    let fill = interaction_fill(ui, response, open || response.has_focus())
+        .unwrap_or_else(|| ui.visuals().text_edit_bg_color());
     ui.painter().rect_filled(rect, 0.0, fill);
     let pixel = 1.0 / ui.pixels_per_point();
     let line = rect

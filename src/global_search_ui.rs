@@ -6172,6 +6172,10 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(
+        deprecated,
+        reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+    )]
     fn section1032_global_ime_commit_and_cancel_restart_the_full_quiet_period() {
         for terminal in [
             egui::ImeEvent::Commit("確定".into()),

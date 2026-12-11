@@ -1,5 +1,5 @@
 use super::*;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 #[test]
 fn panel_slider_clipped_number_requires_scroll_before_click_like_legacy_slider() {
