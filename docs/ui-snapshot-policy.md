@@ -10,6 +10,7 @@ PNG の更新と目視は設計担当。実装担当は PNG を生成・更新�
 `everything_search_bar_{light,dark}`・`everything_search_bar_narrow_dark`・`folder_address_history_light`・
 `folder_toolbar_{normal,narrow,dpi150}_*` (10 枚) も × / ▼ の位置と ▼ の大きさ (アドレスバーと同じ三角) だけが変わった。
 差分の範囲は各 PNG の × / ▼ の周辺だけであることを画素差で確かめ、変更前後を拡大して目視した (2026-12-11)。
+lib 内のスナップショット (`ui_snapshot::` の外) の `everything_search_bar_not_responding_narrow_dark`・`folder_bar_organize_destinations`・`folder_bar_organize_destinations_scrolled` の 3 枚も同じ理由で変わり、master への取り込み後の lib 全件で見つかったので統括が更新・目視した (2026-12-11)。
 
 §1.873 は環境設定の本体 renderer を使う `tests/ui_snapshot.rs` の
 `folder_thumb_layout_settings_light_single`（520×200）と
