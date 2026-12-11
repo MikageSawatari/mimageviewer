@@ -408,7 +408,7 @@ pub(crate) enum SubfolderInstallPurpose {
     Return,
     /// Only sort refreshes retain stack intent, with the lifetime of this adoption.
     SortRefreshStack {
-        target: Option<PathBuf>,
+        target: Option<crate::filename_stack_ui::StackSelectionTarget>,
     },
 }
 
@@ -2414,9 +2414,19 @@ impl App {
 
     pub(crate) fn resort_subfolder_expansion_snapshot(&mut self) -> bool {
         let purpose = if self.stack_mode_requested {
-            SubfolderInstallPurpose::SortRefreshStack {
-                target: self.current_selected_representative_path(),
-            }
+            // Provisional rows have an automatic cursor of their own. Preserve the
+            // current request's target (including explicit Clear/None) across supersession.
+            let target = if let Some(target) = self.pending_subfolder_stack_selection_target() {
+                target
+            } else if let Some(SubfolderInstallPurpose::SortRefreshStack { target }) =
+                self.pending_subfolder_stack_sort_purpose()
+            {
+                target.clone()
+            } else {
+                self.current_selected_representative_path()
+                    .map(crate::filename_stack_ui::StackSelectionTarget::MemberPath)
+            };
+            SubfolderInstallPurpose::SortRefreshStack { target }
         } else {
             SubfolderInstallPurpose::New
         };
@@ -2424,6 +2434,10 @@ impl App {
     }
 
     pub(crate) fn subfolder_stack_sort_adoption_pending(&self) -> bool {
+        self.pending_subfolder_stack_sort_purpose().is_some()
+    }
+
+    fn pending_subfolder_stack_sort_purpose(&self) -> Option<&SubfolderInstallPurpose> {
         // Keep the previous grouping attached to its unchanged source until the sort
         // adopts or is cancelled. Publishing it now would invalidate the sort's Row
         // proof; cancelling it now would lose the old grouping when the sort is cancelled.
@@ -2440,12 +2454,13 @@ impl App {
         ]
         .into_iter()
         .flatten()
-        .any(|owned| {
+        .find(|owned| {
             matches!(
                 owned.purpose,
                 SubfolderInstallPurpose::SortRefreshStack { .. }
             ) && self.main_list_navigation_is_current(&owned.navigation)
         })
+        .map(|owned| &owned.purpose)
     }
 
     fn reinstall_subfolder_expansion_snapshot_with_purpose(
@@ -3356,6 +3371,138 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .aggregated_index_for_member_path(&selected_path)
+        );
+    }
+
+    fn assert_repeated_sort_selection(
+        explicit: Option<crate::filename_stack_ui::StackSelectionTarget>,
+    ) {
+        use crate::filename_stack_ui::StackSelectionTarget;
+        let mut app = stack_followup_fixture();
+        let root = app.subfolder_expansion_root.clone().unwrap();
+        let original = root.join("B/a_1.png");
+        let selected = app
+            .stack_view
+            .as_ref()
+            .unwrap()
+            .aggregated_index_for_member_path(&original)
+            .unwrap();
+        app.move_grid_cursor(Some(selected), crate::app::GridCursorIntent::Automatic);
+        app.settings.subfolder_expansion_order =
+            crate::settings::SubfolderExpansionOrder::FolderGrouped;
+        app.apply_sort_change_reload();
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_list_hydration_for_test(&mut app);
+        assert!(app.stack_view.is_none());
+        assert!(app.stack_script_pending.is_some());
+        assert_eq!(
+            app.items[app.selected.unwrap()].drag_source_path(),
+            Some(root.join("A/z_1.png").as_path())
+        );
+        assert_eq!(
+            app.stack_selection_target,
+            Some(StackSelectionTarget::MemberPath(original.clone()))
+        );
+
+        let expected = match explicit {
+            Some(StackSelectionTarget::MemberPath(relative)) => {
+                let path = root.join(relative);
+                let index = app
+                    .items
+                    .iter()
+                    .position(|item| item.drag_source_path() == Some(path.as_path()))
+                    .unwrap();
+                app.move_grid_cursor(
+                    Some(index),
+                    crate::app::GridCursorIntent::Explicit(crate::app::GridCursorMove::Move),
+                );
+                Some(StackSelectionTarget::MemberPath(path))
+            }
+            Some(StackSelectionTarget::Clear) => {
+                app.move_grid_cursor(
+                    None,
+                    crate::app::GridCursorIntent::Explicit(crate::app::GridCursorMove::Move),
+                );
+                Some(StackSelectionTarget::Clear)
+            }
+            None => Some(StackSelectionTarget::MemberPath(original)),
+            Some(StackSelectionTarget::GroupKey(_)) => unreachable!(),
+        };
+        assert_eq!(app.stack_selection_target, expected);
+        // A second sort arrives before the first regrouping has published any rows.
+        app.settings.sort_order = crate::settings::SortOrder::DateDesc;
+        app.apply_sort_change_reload();
+        assert!(matches!(app.pending_subfolder_stack_sort_purpose(),
+            Some(SubfolderInstallPurpose::SortRefreshStack { target }) if target == &expected));
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_followup_stack(&mut app);
+        let selected = match expected.unwrap() {
+            StackSelectionTarget::MemberPath(path) => app
+                .stack_view
+                .as_ref()
+                .unwrap()
+                .aggregated_index_for_member_path(&path),
+            StackSelectionTarget::Clear => None,
+            StackSelectionTarget::GroupKey(_) => unreachable!(),
+        };
+        assert_eq!(app.selected, selected);
+    }
+
+    #[test]
+    fn stack_followup_1045_repeated_sort_preserves_pending_selection() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        assert_repeated_sort_selection(None);
+    }
+
+    #[test]
+    fn stack_followup_1045_repeated_sort_uses_explicit_cursor() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        assert_repeated_sort_selection(Some(
+            crate::filename_stack_ui::StackSelectionTarget::MemberPath("A/z_2.png".into()),
+        ));
+    }
+
+    #[test]
+    fn stack_followup_1045_repeated_sort_preserves_explicit_clear() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        assert_repeated_sort_selection(Some(crate::filename_stack_ui::StackSelectionTarget::Clear));
+    }
+
+    #[test]
+    fn stack_followup_1045_repeated_sort_prepare_preserves_owned_target() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = stack_followup_fixture();
+        let root = app.subfolder_expansion_root.clone().unwrap();
+        let path = root.join("B/a_1.png");
+        let selected = app
+            .stack_view
+            .as_ref()
+            .unwrap()
+            .aggregated_index_for_member_path(&path)
+            .unwrap();
+        app.move_grid_cursor(Some(selected), crate::app::GridCursorIntent::Automatic);
+        app.settings.subfolder_expansion_order =
+            crate::settings::SubfolderExpansionOrder::FolderGrouped;
+        app.apply_sort_change_reload();
+        assert!(app.stack_script_pending.is_none());
+        // An automatic cursor update must not replace the owned request's target.
+        let other = app
+            .stack_view
+            .as_ref()
+            .unwrap()
+            .aggregated_index_for_member_path(&root.join("A/z_1.png"))
+            .unwrap();
+        app.move_grid_cursor(Some(other), crate::app::GridCursorIntent::Automatic);
+        app.settings.sort_order = crate::settings::SortOrder::DateDesc;
+        app.apply_sort_change_reload();
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_followup_stack(&mut app);
+        assert_eq!(
+            app.selected,
+            app.stack_view
+                .as_ref()
+                .unwrap()
+                .aggregated_index_for_member_path(&path)
         );
     }
 
