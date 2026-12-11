@@ -2326,6 +2326,15 @@ impl App {
         for candidate in &candidates {
             candidate.correlation.perf_event("checking_complete");
         }
+        // The previous unit is entered through its ordinary navigation anchor.
+        // Last must commit the last permitted reading page of that qualified
+        // unit, even when its anchor is already Allowed. Supplements do not land.
+        if intent.purpose == BookTargetPurpose::LastInBook
+            && let BookTargetRoute::DeferredBook(deferred) = &intent.route
+            && let Some(last) = self.last_allowed_book_target(deferred, &candidates)
+        {
+            intent.idx = last;
+        }
         let target_allowed = candidates.iter().any(|candidate| {
             candidate.occurrence().item_index == intent.idx
                 && candidate.occurrence().role == PresentationRole::Navigation
@@ -2336,7 +2345,7 @@ impl App {
                 if matches!(deferred.target, super::DeferredFsTarget::CurrentArchiveBook(_)));
             match intent.purpose {
                 BookTargetPurpose::LastInBook => {
-                    self.retreat_last_book_target(ctx, intent, &candidates);
+                    self.retreat_last_book_target(ctx, intent);
                 }
                 BookTargetPurpose::Explicit => {
                     if let BookTargetRoute::DeferredBook(deferred) = &intent.route {
@@ -2551,18 +2560,13 @@ impl App {
         ctx.request_repaint();
     }
 
-    fn retreat_last_book_target(
+    fn last_allowed_book_target(
         &mut self,
-        ctx: &egui::Context,
-        mut intent: OpenIntent,
+        deferred: &super::DeferredFsReopen,
         candidates: &[OpenCandidate],
-    ) {
-        let BookTargetRoute::DeferredBook(deferred) = &intent.route else {
-            self.finish_last_book_unavailable();
-            return;
-        };
+    ) -> Option<usize> {
         let nav = self.last_book_navigation_indices(deferred);
-        let survivor = candidates
+        candidates
             .iter()
             .filter(|candidate| {
                 candidate.occurrence().role == PresentationRole::Navigation
@@ -2575,28 +2579,31 @@ impl App {
                     .map(|pos| (pos, idx))
             })
             .max_by_key(|(pos, _)| *pos)
-            .map(|(_, idx)| idx);
-        let target =
-            survivor.or_else(
-                || match self.spread_page_nav_for_indices(&nav, intent.idx, -1) {
-                    crate::ui_fullscreen::FsPageNav::Target(idx) => Some(idx),
-                    crate::ui_fullscreen::FsPageNav::Split(step)
-                        if step.source_idx != intent.idx =>
-                    {
-                        Some(step.source_idx)
-                    }
-                    crate::ui_fullscreen::FsPageNav::Split(_) => {
-                        crate::ui_helpers::adjacent_idx_in_order(&nav, intent.idx, -1)
-                    }
-                    crate::ui_fullscreen::FsPageNav::Delta(delta) => nav
-                        .iter()
-                        .position(|idx| *idx == intent.idx)
-                        .and_then(|pos| pos.checked_add_signed(delta as isize))
-                        .and_then(|pos| nav.get(pos))
-                        .copied(),
-                    _ => None,
-                },
-            );
+            .map(|(_, idx)| idx)
+    }
+
+    fn retreat_last_book_target(&mut self, ctx: &egui::Context, mut intent: OpenIntent) {
+        let BookTargetRoute::DeferredBook(deferred) = &intent.route else {
+            self.finish_last_book_unavailable();
+            return;
+        };
+        let nav = self.last_book_navigation_indices(deferred);
+        let target = match self.spread_page_nav_for_indices(&nav, intent.idx, -1) {
+            crate::ui_fullscreen::FsPageNav::Target(idx) => Some(idx),
+            crate::ui_fullscreen::FsPageNav::Split(step) if step.source_idx != intent.idx => {
+                Some(step.source_idx)
+            }
+            crate::ui_fullscreen::FsPageNav::Split(_) => {
+                crate::ui_helpers::adjacent_idx_in_order(&nav, intent.idx, -1)
+            }
+            crate::ui_fullscreen::FsPageNav::Delta(delta) => nav
+                .iter()
+                .position(|idx| *idx == intent.idx)
+                .and_then(|pos| pos.checked_add_signed(delta as isize))
+                .and_then(|pos| nav.get(pos))
+                .copied(),
+            _ => None,
+        };
         let Some(target) = target else {
             self.finish_last_book_unavailable();
             return;

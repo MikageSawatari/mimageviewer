@@ -11,6 +11,11 @@ fn ready(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
     app.items = (0..4)
         .map(|idx| GridItem::Image(folder.join(format!("{idx}.png"))))
         .collect();
+    // Snapshot activation captures the list's items and thumbnails together.
+    // ready_app prepares fullscreen textures only, so complete the list fixture here.
+    app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
+    app.image_metas = vec![None; app.items.len()];
+    app.details_order = app.visible_indices.clone();
     app.top_level_grid_view
         .replace_surface(crate::app::top_level_grid_view::TopLevelGridSurface::Folder);
     app
@@ -303,10 +308,71 @@ fn book_1040_endpoint_matches_end_for_mixed_first_page_and_suppressed_continuous
     }
 }
 
+fn open_last_or_enter_then_end(
+    app: &mut App,
+    ctx: &egui::Context,
+    target: usize,
+    via_last_request: bool,
+) {
+    let first = app.normal_fullscreen_entry_candidate(true).unwrap();
+    let source = app.current_folder.clone();
+    app.viewer_presentation = ViewerPresentation::MainWindow;
+    app.settings.detached_viewer_open_images_in_window = false;
+    app.fullscreen_idx = None;
+    app.fullscreen_page_slice = crate::page_split::PageSlice::Full;
+    app.fullscreen_open_events_for_test.clear();
+    // Exercise the position owner and deferred resolver before the actual open.
+    // Supplying the endpoint to page navigation would bypass the Last request.
+    assert_eq!(
+        app.reopen_fullscreen_after_folder_nav_load_at(
+            ctx,
+            false,
+            false,
+            crate::app::HistoryTrigger::UserChosen,
+            crate::app::ViewerOpenAdoption::ContextContinuation,
+            if via_last_request {
+                BookOpenPosition::Last
+            } else {
+                BookOpenPosition::First
+            },
+        ),
+        "done"
+    );
+    if !via_last_request {
+        assert_eq!(app.fullscreen_idx, Some(first));
+        app.reconcile_fullscreen_page_slice(first);
+        app.handle_fullscreen_boundary_jump(ctx, first, true, "book_1040_end_parity");
+    }
+    assert_eq!(app.fullscreen_idx, Some(target));
+    let accepted: Vec<_> = app
+        .fullscreen_open_events_for_test
+        .iter()
+        .filter(|event| matches!(event, crate::app::FullscreenOpenTestEvent::Accepted { .. }))
+        .cloned()
+        .collect();
+    let expected_indices = if via_last_request {
+        vec![target]
+    } else {
+        vec![first, target]
+    };
+    assert_eq!(
+        accepted,
+        expected_indices
+            .into_iter()
+            .map(|index| crate::app::FullscreenOpenTestEvent::Accepted {
+                source: source.clone(),
+                index,
+                history_trigger: crate::app::HistoryTrigger::UserChosen,
+            })
+            .collect::<Vec<_>>()
+    );
+    assert!(app.fs_boundary_hint.is_none());
+}
+
 fn split_endpoint_landing(
     mode: SpreadMode,
     hidden_tail: bool,
-    via_common_endpoint: bool,
+    via_last_request: bool,
 ) -> (
     usize,
     crate::page_split::PageSlice,
@@ -321,12 +387,7 @@ fn split_endpoint_landing(
     }
     app.viewer_navigation_caches.invalidate();
     let first = app.normal_fullscreen_entry_candidate(true).unwrap();
-    let target = app.fullscreen_boundary_endpoint(first, true).unwrap();
-    assert_eq!(target, if hidden_tail { 2 } else { 3 });
-    assert_eq!(
-        app.fullscreen_boundary_jump_target(first, true),
-        Some(target)
-    );
+    let target = if hidden_tail { 2 } else { 3 };
     for idx in [first, target] {
         app.rotation_cache
             .insert(idx, crate::rotation_db::Rotation::None);
@@ -336,25 +397,11 @@ fn split_endpoint_landing(
     };
     *source_dims = Some([160, 90]);
     app.record_page_dims_for_spread(target, (160, 90));
-    app.fullscreen_idx = Some(first);
-    app.fullscreen_page_slice = crate::page_split::PageSlice::Full;
-    if via_common_endpoint {
-        // The Last resolver supplies this index to the ordinary open boundary.
-        app.handle_fs_navigation(
-            &ctx,
-            false,
-            false,
-            None,
-            None,
-            None,
-            FsPageNav::None,
-            Some(target),
-            first,
-        );
-    } else {
-        app.handle_fullscreen_boundary_jump(&ctx, first, true, "book_1040_end_parity");
-    }
-    assert_eq!(app.fullscreen_idx, Some(target));
+    open_last_or_enter_then_end(&mut app, &ctx, target, via_last_request);
+    assert_eq!(
+        app.fullscreen_page_slice,
+        crate::page_split::PageSlice::Full
+    );
     // The renderer performs the same Full-to-first-half reconciliation after either open.
     app.reconcile_fullscreen_page_slice(target);
     let direction = crate::page_split::SplitDirection::from_spread_mode(mode).unwrap();
@@ -364,65 +411,78 @@ fn split_endpoint_landing(
     (target, app.fullscreen_page_slice, composition)
 }
 
+fn composed_endpoint_landing(
+    direction: crate::book_composition::ReadingDirection,
+    cover: bool,
+    hidden_endpoints: bool,
+    via_last_request: bool,
+) -> (
+    usize,
+    crate::page_split::PageSlice,
+    SpreadDisplayComposition,
+) {
+    use crate::book_composition::fixtures;
+    let mut book = fixtures::four_page_book(direction);
+    book.cover_enabled = cover;
+    if hidden_endpoints {
+        book.hidden_pages = vec![fixtures::document_page(0), fixtures::document_page(3)];
+    }
+    let mut app = super::book_composition_tests::composed_app(&book);
+    app.reading_flow = ReadingFlow::Paged;
+    app.settings.page_turn_animation_enabled = false;
+    app.settings.final_cover_spread_enabled = true;
+    let first = app.normal_fullscreen_entry_candidate(true).unwrap();
+    let target = if hidden_endpoints { 1 } else { 3 };
+    let ctx = egui::Context::default();
+    open_last_or_enter_then_end(&mut app, &ctx, target, via_last_request);
+    app.reconcile_fullscreen_page_slice(target);
+    assert_eq!(
+        app.fullscreen_page_slice,
+        crate::page_split::PageSlice::Full
+    );
+    assert!(
+        matches!(app.items[target], GridItem::PdfPage { page_num, .. }
+        if page_num == if hidden_endpoints { 2 } else { 3 })
+    );
+    if hidden_endpoints {
+        assert!(app.items.iter().all(|item| matches!(
+            item,
+            GridItem::PdfPage {
+                page_num: 1 | 2,
+                ..
+            }
+        )));
+    }
+    let landing = app.spread_display_composition_for_anchor(target);
+    if cover {
+        assert_eq!(landing.navigation_pages(), vec![target]);
+        assert!(
+            landing
+                .pages_in_reading_order()
+                .iter()
+                .any(|page| page.idx == first && page.role == SpreadPageRole::FrontCoverSupplement)
+        );
+        assert_ne!(
+            target, first,
+            "the supplemental cover is not the terminal reading position"
+        );
+    } else {
+        assert_eq!(landing.navigation_pages(), vec![target - 1, target]);
+    }
+    (target, app.fullscreen_page_slice, landing)
+}
+
 #[test]
 fn book_1040_last_matches_existing_end_with_spread_split_and_hidden() {
-    use crate::book_composition::{ReadingDirection as CompositionDirection, fixtures};
+    use crate::book_composition::ReadingDirection as CompositionDirection;
     for direction in [CompositionDirection::Ltr, CompositionDirection::Rtl] {
         for cover in [false, true] {
             for hidden_endpoints in [false, true] {
-                let mut book = fixtures::four_page_book(direction);
-                book.cover_enabled = cover;
-                if hidden_endpoints {
-                    book.hidden_pages =
-                        vec![fixtures::document_page(0), fixtures::document_page(3)];
-                }
-                let mut app = super::book_composition_tests::composed_app(&book);
-                app.reading_flow = ReadingFlow::Paged;
-                app.settings.final_cover_spread_enabled = true;
-                let first = app.normal_fullscreen_entry_candidate(true).unwrap();
-                let expected_last = if hidden_endpoints { 1 } else { 3 };
-                let endpoint = app.fullscreen_boundary_endpoint(first, true).unwrap();
-                let existing_end = app.fullscreen_boundary_jump_target(first, true).unwrap();
                 assert_eq!(
-                    endpoint, expected_last,
-                    "{direction:?}, cover={cover}, hidden={hidden_endpoints}"
+                    composed_endpoint_landing(direction, cover, hidden_endpoints, true),
+                    composed_endpoint_landing(direction, cover, hidden_endpoints, false),
+                    "{direction:?}, cover={cover}, hidden={hidden_endpoints}",
                 );
-                assert_eq!(endpoint, existing_end);
-                assert!(
-                    matches!(app.items[endpoint], GridItem::PdfPage { page_num, .. }
-                    if page_num == if hidden_endpoints { 2 } else { 3 })
-                );
-                if hidden_endpoints {
-                    assert!(app.items.iter().all(|item| matches!(
-                        item,
-                        GridItem::PdfPage {
-                            page_num: 1 | 2,
-                            ..
-                        }
-                    )));
-                }
-                let landing = app.spread_display_composition_for_anchor(endpoint);
-                assert_eq!(
-                    landing,
-                    app.spread_display_composition_for_anchor(existing_end)
-                );
-                if cover {
-                    assert_eq!(landing.navigation_pages(), vec![endpoint]);
-                    assert!(
-                        landing
-                            .pages_in_reading_order()
-                            .iter()
-                            .any(|page| page.idx == first
-                                && page.role == SpreadPageRole::FrontCoverSupplement)
-                    );
-                    assert_ne!(
-                        endpoint, first,
-                        "the supplemental cover is not the terminal reading position"
-                    );
-                } else {
-                    assert_eq!(landing.navigation_pages(), vec![endpoint - 1, endpoint]);
-                }
-                assert!(app.fs_boundary_hint.is_none());
             }
         }
     }

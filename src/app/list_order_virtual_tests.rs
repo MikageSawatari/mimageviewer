@@ -242,8 +242,31 @@ fn configure_previous_fixture(
     app.list_order = Some(snapshot.clone());
     app.settings.auto_fullscreen_zip_pdf = false;
     app.settings.auto_fullscreen_image_folders = false;
+    app.settings.reading_history_enabled = true;
+    assert!(app.reading_history_writer.is_some());
+    app.fullscreen_open_events_for_test.clear();
     assert_eq!(app.list_order_position().unwrap().1, 1);
     (source, target, snapshot)
+}
+
+fn assert_single_last_open(app: &App, destination: &Path, index: usize) {
+    // Inspect the actual open and history boundaries, not just the final index:
+    // a provisional first-page open followed by End must fail this assertion.
+    assert_eq!(
+        app.fullscreen_open_events_for_test.as_slice(),
+        &[
+            FullscreenOpenTestEvent::Accepted {
+                source: Some(destination.to_path_buf()),
+                index,
+                history_trigger: HistoryTrigger::UserChosen,
+            },
+            FullscreenOpenTestEvent::ReadingHistory {
+                source: Some(destination.to_path_buf()),
+                index,
+                history_trigger: HistoryTrigger::UserChosen,
+            },
+        ]
+    );
 }
 
 fn begin_previous_last(app: &mut App, ctx: &egui::Context) {
@@ -298,29 +321,38 @@ fn book_1040_last_folder_zip_pdf_and_conversion_use_end_endpoint() {
         TargetKind::AudioAndInnerZip,
     ] {
         for resume in [false, true] {
-            let mut app = setup_app();
-            let (_, target, snapshot) = configure_previous_fixture(&mut app, kind);
-            app.settings.book_nav_resume = if resume {
-                crate::settings::ResumeMode::Resume
-            } else {
-                crate::settings::ResumeMode::FromStart
-            };
-            let ctx = egui::Context::default();
-            begin_previous_last(&mut app, &ctx);
-            adopt_previous_last(&mut app, &ctx, kind, &target);
-            let first = app.get_nav_indices()[0];
-            let end = app.fullscreen_boundary_jump_target(first, true).unwrap();
-            assert_eq!(app.fullscreen_idx, Some(end), "{kind:?}, resume={resume}");
-            assert_eq!(end, 2, "{kind:?}");
-            let destination = if matches!(kind, TargetKind::AudioAndInnerZip) {
-                target.join("inner.zip")
-            } else {
-                target
-            };
-            assert_eq!(app.effective_folder().as_ref(), Some(&destination));
-            assert!(Arc::ptr_eq(app.list_order.as_ref().unwrap(), &snapshot));
-            assert_eq!(app.list_order_position().unwrap().1, 0);
-            assert!(app.fs_nav_after_pdf_enumerate.is_none());
+            for auto_open in [false, true] {
+                let mut app = setup_app();
+                let (_, target, snapshot) = configure_previous_fixture(&mut app, kind);
+                app.settings.auto_fullscreen_zip_pdf = auto_open;
+                app.settings.auto_fullscreen_image_folders = auto_open;
+                app.settings.book_nav_resume = if resume {
+                    crate::settings::ResumeMode::Resume
+                } else {
+                    crate::settings::ResumeMode::FromStart
+                };
+                let ctx = egui::Context::default();
+                begin_previous_last(&mut app, &ctx);
+                adopt_previous_last(&mut app, &ctx, kind, &target);
+                let first = app.get_nav_indices()[0];
+                let end = app.fullscreen_boundary_jump_target(first, true).unwrap();
+                assert_eq!(
+                    app.fullscreen_idx,
+                    Some(end),
+                    "{kind:?}, resume={resume}, auto_open={auto_open}"
+                );
+                assert_eq!(end, 2, "{kind:?}");
+                let destination = if matches!(kind, TargetKind::AudioAndInnerZip) {
+                    target.join("inner.zip")
+                } else {
+                    target
+                };
+                assert_eq!(app.effective_folder().as_ref(), Some(&destination));
+                assert_single_last_open(&app, &destination, end);
+                assert!(Arc::ptr_eq(app.list_order.as_ref().unwrap(), &snapshot));
+                assert_eq!(app.list_order_position().unwrap().1, 0);
+                assert!(app.fs_nav_after_pdf_enumerate.is_none());
+            }
         }
     }
 }
@@ -344,6 +376,7 @@ fn book_1040_branch_zip_selects_last_image_volume() {
         GridItem::ZipImage { entry_name, .. }
             if entry_name == "wrapper/volume10.zip/only/003.png"
     ));
+    assert_single_last_open(&app, &target, idx);
     assert!(Arc::ptr_eq(app.list_order.as_ref().unwrap(), &snapshot));
     assert_eq!(app.list_order_position().unwrap().1, 0);
 }
@@ -504,6 +537,10 @@ fn book_1040_last_overrides_saved_position_and_preserves_shift() {
     write_page(&target.join("004.png"));
     app.settings.book_nav_resume = crate::settings::ResumeMode::Resume;
     app.settings.remember_spread_shift_per_book = true;
+    // A plain folder's default spread only changes its layout. Per-book shift
+    // restore requires the image-folder book classification at adoption time.
+    app.settings.auto_fullscreen_zip_pdf = true;
+    app.settings.auto_fullscreen_image_folders = true;
     app.settings.apply_default_spread_to_plain_folders = true;
     app.settings.default_spread_mode = crate::settings::SpreadMode::Ltr;
     let writer = app.book_resume_writer.as_ref().unwrap();
@@ -549,9 +586,13 @@ fn book_1040_last_overrides_saved_position_and_preserves_shift() {
     adopt_previous_last(&mut app, &ctx, TargetKind::Folder, &target);
     // D10 permits hydration's saved-position read. The landing ignores that
     // page while keeping the independently restored per-book shift.
+    assert!(app.page_order_locked_for_current_view());
+    assert_eq!(app.current_spread_shift_scope().as_ref(), Some(&scope));
+    assert_eq!(app.spread_mode, crate::settings::SpreadMode::Ltr);
     assert_eq!(app.fullscreen_idx, Some(3));
     assert_eq!(app.spread_shift.scope.as_ref(), Some(&scope));
     assert_eq!(app.spread_shift_anchor_idx(), Some(1));
+    assert_single_last_open(&app, &target, 3);
     owner.shutdown_and_join();
 }
 

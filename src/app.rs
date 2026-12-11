@@ -17440,7 +17440,26 @@ impl Drop for CurrentViewPinRefresh {
     }
 }
 
+/// Observations at the actual open commit and eligible history-write boundaries.
+/// This is test evidence only; navigation never reads or carries this log.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FullscreenOpenTestEvent {
+    Accepted {
+        source: Option<PathBuf>,
+        index: usize,
+        history_trigger: HistoryTrigger,
+    },
+    ReadingHistory {
+        source: Option<PathBuf>,
+        index: usize,
+        history_trigger: HistoryTrigger,
+    },
+}
+
 pub struct App {
+    #[cfg(test)]
+    pub(crate) fullscreen_open_events_for_test: Vec<FullscreenOpenTestEvent>,
     /// Shared viewing preference; never persisted or exchanged with viewer bundles.
     pub(crate) display_mirror: crate::display_mirror::DisplayMirror,
     /// Display proofing is global runtime state, never part of a viewer bundle.
@@ -22143,6 +22162,8 @@ impl App {
         #[cfg(windows)]
         let audio_plugin_migration = crate::effetune::startup::StartupMigration::default();
         let mut app = Self {
+            #[cfg(test)]
+            fullscreen_open_events_for_test: Vec::new(),
             address: String::new(),
             address_breadcrumb_edit: None,
             breadcrumb_listings: None,
@@ -69629,6 +69650,13 @@ impl App {
             }
             _ => return,
         };
+        #[cfg(test)]
+        self.fullscreen_open_events_for_test
+            .push(FullscreenOpenTestEvent::ReadingHistory {
+                source: self.effective_folder(),
+                index: idx,
+                history_trigger: trigger,
+            });
         self.record_reading_history_path(path, kind, archive_format, last_page, page_count);
     }
 
@@ -78831,6 +78859,13 @@ impl App {
             .admit_viewer_entry(self.fullscreen_idx.is_some());
         let display_mirror_new_grid_entry = self.fs_open_intent_from_grid.is_viewer_entry();
         self.fullscreen_idx = Some(idx);
+        #[cfg(test)]
+        self.fullscreen_open_events_for_test
+            .push(FullscreenOpenTestEvent::Accepted {
+                source: self.effective_folder(),
+                index: idx,
+                history_trigger,
+            });
         #[cfg(windows)]
         self.publish_effetune_auto_fullscreen();
         if load_contract == FsPageLoadContract::LatestSeek {

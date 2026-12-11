@@ -3858,7 +3858,8 @@ falseだけでは旧workerの取消/再開始になるので、handlerと共通�
 
 ### 22.8 テストと確定focused filter (D8)
 
-以下は追加したテスト名・未実行。実際の全名は下の一覧に記す。状態遷移はhandler→採用→列挙/hydration/permission→open、
+以下はテスト名と検査内容。初回の設計担当による実行結果と差戻しは22.12に記し、今回差分は未実行。
+実際の全名は下の一覧に記す。状態遷移はhandler→採用→列挙/hydration/permission→open、
 endpointの詳細は副作用無しの選択と既存Endの実openを比較する。外部変換の実行や実描画を行った証拠ではない。
 土台は `src/app/list_order_virtual_tests.rs:206`, `:285`, `:320`, `:379`、巻/Hiddenは
 `src/zip_tree.rs:1643`, `:1714`; `src/app/book_composition_permission_tests.rs:2034`。
@@ -3871,7 +3872,8 @@ endpointの詳細は副作用無しの選択と既存Endの実openを比較す�
 | `book_1040_branch_zip_selects_last_image_volume` | 01/02/03・nested/wrapper/直下画像なしの枝を同期探索し、最後の直下画像あり巻を選ぶ |
 | `book_1040_last_hidden_volume_finishes_without_dfs_continuation` | 選定巻が空projection/再projection全非表示/許可で全Hiddenの3経路とも通知・要求/lock終端。02巻が読めてもHiddenの03巻から戻らない。ContinueDfs/ArchiveDfsContinueにLastが一度も入らず、wait/retire/次の本への漏れを検査 |
 | `book_1040_last_permission_same_unit_survivor_is_final_open` | 同じprojection/generationで末尾ページHidden・同unitの別ページAllowed。許可ownerのindexで一度だけopenし、元のendpointを再要求しない |
-| `book_1040_last_permission_previous_unit_is_final_open` | 末尾unit全Hidden・前unitはAllowed。同巻内で後退した許可済みindexを最終openへ渡し、先頭/末尾への解き直し無し |
+| `book_1040_last_permission_previous_unit_is_final_open` | 末尾unit全Hidden・前unitはAllowed。許可後もNavigation役割の読む順の末尾002/index 1を採用し、保存位置/identityも002。通常移動のanchorは変えない |
+| `book_1040_last_projection_wait_opens_only_resolved_last_once` | 構成結果を未配送のままLast要求を入れopen/履歴ゼロを検査。結果採用後は解決済み末尾のopenと履歴受付が各1回だけ |
 | `book_1040_last_reprojection_requalifies_new_endpoint` | 許可中にprojection/generation更新なら旧確定indexを捨てLastを再解決。全非表示なら終端。別本/closeなら再開せず破棄 |
 | `book_1040_endpoint_matches_end_for_mixed_first_page_and_suppressed_continuous` | 静止画先頭/動画先頭の混在本、連結方式、分析/比較/編集/panoramaでの連結抑止を同じ通常入場候補からEndと比較。仮open/素材要求/履歴記録はゼロ (実closeが解除する状態は解除後の通常入場と比較) |
 | `book_1040_last_zip_seek_preserves_stack_on_exhaustion` | 末端降下/自然順/BS帰路、失敗時probeだけ破棄、既存forward/reverse不変 |
@@ -3930,6 +3932,7 @@ app::book_composition_permission::tests::deferred_projection_wait_is_retired_by_
 app::book_composition_permission::tests::deferred_projection_carry_requires_original_context_generation_and_scope
 app::book_composition_permission::tests::book_1040_last_permission_same_unit_survivor_is_final_open
 app::book_composition_permission::tests::book_1040_last_permission_previous_unit_is_final_open
+app::book_composition_permission::tests::book_1040_last_projection_wait_opens_only_resolved_last_once
 app::book_composition_permission::tests::book_1040_last_hidden_volume_finishes_without_dfs_continuation
 app::book_composition_permission::tests::book_1040_last_permission_cancel_and_other_book_open_do_not_leak
 app::book_composition_permission::tests::book_1040_last_reprojection_requalifies_new_endpoint
@@ -4338,3 +4341,71 @@ detached構造変更の設計担当と独立レビューの合意は実装レビ
 | `src/ui_sns_split.rs:848` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
 | `src/zip_tree.rs:628` | seek_last_images・逆DFS・回帰8件 |
 | `src/ui_fullscreen/book_navigation_1040_tests.rs:1` | 由来の受付・単発入場・混在本・見開き/分割のEnd比較 |
+
+### 22.12 実装の差戻し1への対応 (2026-12-11、今回差分は未実行)
+
+**実装の独立レビュー 1 回目: REVISE、P2×3、GPT-6.1 Sol / xhigh、read-only、設計担当が依頼。**
+本担当がレビューを直接受けた記録ではなく、利用者から伝達された設計担当依頼の結果である。
+同レビューはD10を安全、detachedの変更を既存ownerを使う構造的変更と判断した。
+22.11の設計担当の注記は変更せず、今回の差戻しと修正を本節へ記録する。
+
+**設計担当から伝達された実行結果:** 初回のコンパイルでテストの引数/所有権の追随漏れ2件があり、
+設計担当が `depth_slideshow_tests.rs` の引数1つを削除、`list_order_worker_tests.rs` をresult.book_nav.clone()へ修正した
+(`fa21397d1`)。その状態で22.8のfilterは239件中237成功・2失敗だった。以下はその2失敗とレビュー指摘の
+ソース上の原因を直す差分であり、修正後の実行成功を示すものではない。cargo/fmt/build/test/実機/commitは行わない。
+
+#### 22.12.1 失敗2件の切り分け
+
+| 失敗したテスト | 原因と修正 |
+| --- | --- |
+| `app::list_order_virtual_tests::book_1040_last_overrides_saved_position_and_preserves_shift` | **テスト前提の誤り**。fixtureが通常フォルダの本扱いを無効にしており、page order lockが無くcurrent_spread_shift_scopeがNoneになる。既定の見開きだけでは本の資格を与えない。auto_fullscreen_zip_pdfとauto_fullscreen_image_foldersを両方trueにして実際の本資格を作り、scope/anchor 1/末尾3の期待を維持。本資格とLtrも追加検査 (`src/settings.rs:10621`; `src/app/spread_shift_owner.rs:482`; `src/app/list_order_virtual_tests.rs:531`, `:590`) |
+| `ui_fullscreen::book_navigation_1040_tests::script_1040_admission_covers_physical_tag_and_unsupported_origins` | **テストfixtureの不整合**。ready_appはitems/全画面textureを作るがthumbnailsを用意しない。snapshot_activateのentriesとthumbnailsの対称採取で4対0になる。ローカルfixtureでitems数と同じPending thumbnails/image_metasとdetails_orderを用意し、製品のassert/拒否条件を維持 (`src/app/snapshot_ops.rs:1216`, `:1244`; `src/ui_fullscreen/book_navigation_1040_tests.rs:4`) |
+
+#### 22.12.2 P2×3の修正
+
+1. **Hidden後のLast着地は製品側の誤り。** 前の表示単位のanchorへ移ってそのanchorがAllowedだと、そのまま最終openへ
+   進み、単位内の末尾を選び直していなかった。許可候補が全部揃った時点で、LastInBookだけはNavigation役割かつAllowedの
+   候補を既存navの読む順で比較し、最大位置をintent.idxへ採用する。前単位が `[001,002]` なら002になる。
+   その確定indexと同じ候補の許可証明をpublishし、既存のqualified openへ渡す。候補が無い場合だけ既存の逆向き単位探索へ
+   進み、全非表示は従来の終端。通常移動のanchor_idx()とFirst/Previousの規則は変更しない
+   (`src/app/book_composition_permission.rs:2329`, `:2563`, `:2585`)。
+   同unit/前unitテストはopen/履歴の1回性も検査し、前unitは002/index 1とwriterのFIFO fence後の保存page/identityを検査する
+   (`src/app/book_composition_permission_tests.rs:2660`, `:2677`)。
+2. **最初のopenを観測するテストを追加。** cfg(test)のFullscreenOpenTestEventを1つのApp所有ログへ積む。
+   Acceptedは共通openの受理commit (fullscreen_idx設定) 直後、ReadingHistoryはrecord_reading_historyの全資格判定後、
+   record_reading_history_path直前にsource/index/triggerを採る。後者は新規履歴もthrottle中のprogress更新も捕捉する。
+   製品buildには型/field/記録を含めず、navigationの判断には一切使わない
+   (`src/app.rs:17447`, `:69654`, `:78863`)。
+   通常folder/ZIP/cold-warm PDF/変換cache/内部ZIPはresumeとauto openの組合せで、Last後のログが
+   `Accepted(末尾), ReadingHistory(末尾)` だけであることを検査する。先頭を一度開いてから末尾へ移る実装では失敗する。
+   branch ZIPと保存shiftの回帰にも同じ検査を適用する (`src/app/list_order_virtual_tests.rs:252`, `:314`, `:361`, `:531`)。
+   構成待ちは未配送のprojection replyでLastを保留し、open/履歴ゼロから返信後の末尾1回までを検査する。
+   許可待ちは実serviceのCheckingを通る既存の同unit/前unitテストで検査する
+   (`src/app/book_composition_permission_tests.rs:2490`, `:2660`, `:2677`, `:2709`)。
+3. **LastとEndの比較を実open経路へ変更。** helperのindexを通常ページ移動へ渡す代用を撤去し、移動先準備後の
+   BookOpenPosition::Last要求からreopen/resolver/実openまでを通す。比較側はFirstで通常入場した後に
+   handle_fullscreen_boundary_jumpで実Endを実行する。受理openの列はLastが末尾1回、通常入場+Endが先頭→末尾の2回で、
+   source/triggerも比較する。LTR/RTL、Hidden endpoints、補助表紙、SplitLtr/SplitRtlの組合せを残し、
+   最終index・表示側reconcile後のslice・SpreadDisplayCompositionを比較する
+   (`src/ui_fullscreen/book_navigation_1040_tests.rs:311`, `:374`, `:413`, `:472`)。
+
+簡素化は既存permissionの「候補が全部揃った」境界でLastのindexを一度選ぶ形にした。
+新しいpending/末尾bool/後からEndを予約するownerは作らず、通常移動のanchorを変更する組合せも増やさない。
+openログは観測専用で、製品の待機/入場/取消には作用しない。まれな失敗は既定の割り切りを維持する。
+
+#### 22.12.3 今回追加・変更したテストと引継ぎ
+
+```text
+app::list_order_virtual_tests::book_1040_last_folder_zip_pdf_and_conversion_use_end_endpoint
+app::list_order_virtual_tests::book_1040_branch_zip_selects_last_image_volume
+app::list_order_virtual_tests::book_1040_last_overrides_saved_position_and_preserves_shift
+app::book_composition_permission::tests::book_1040_last_permission_same_unit_survivor_is_final_open
+app::book_composition_permission::tests::book_1040_last_permission_previous_unit_is_final_open
+app::book_composition_permission::tests::book_1040_last_projection_wait_opens_only_resolved_last_once
+ui_fullscreen::book_navigation_1040_tests::script_1040_admission_covers_physical_tag_and_unsupported_origins
+ui_fullscreen::book_navigation_1040_tests::book_1040_last_matches_existing_end_with_spread_split_and_hidden
+```
+
+新規はbook_1040_last_projection_wait_opens_only_resolved_last_onceの1件。他は既存テストの前提修正/検査強化。
+既存の22.8のfilterにあるtest(/book_1040_/)とtest(/script_1040_/)で全件を選ぶため、filterへ足す式は無い。
+本担当はcargoを実行せず、コンパイル/テスト/実機と設計担当が依頼する再レビューは未確認として引き継ぐ。

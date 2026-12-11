@@ -2332,6 +2332,8 @@ fn book_1040_last_permission_fixture(
 
     let mut env = crate::app::tests::phase_c_support::setup_app();
     env.settings.detached_viewer_open_images_in_window = false;
+    env.settings.reading_history_enabled = true;
+    assert!(env.reading_history_writer.is_some());
     let root = env.tmp.path().join("last-permission.zip");
     let names = [
         "a-previous/page.png",
@@ -2437,6 +2439,7 @@ fn book_1040_last_permission_fixture(
         generation: env.items_generation,
         cause: crate::app::book_composition_runtime::ProjectionAdoptionCause::Normal,
     };
+    env.fullscreen_open_events_for_test.clear();
     (env, service, process)
 }
 
@@ -2484,7 +2487,13 @@ fn book_1040_begin_last_permission(env: &mut App, idx: usize, deferred: Deferred
     ));
 }
 
-fn book_1040_adopt_last_projection(env: &mut App, service: &BookCompositionService) {
+fn book_1040_stage_last_projection(
+    env: &mut App,
+    service: &BookCompositionService,
+) -> (
+    mpsc::Sender<Result<crate::app::book_composition_runtime::BookProjectionReply, String>>,
+    crate::app::book_composition_runtime::BookProjectionReply,
+) {
     use crate::app::{
         book_composition_runtime::{
             BookCompositionSource, BookProjectionReply, ProjectionOrigin, ViewerBookComposition,
@@ -2540,19 +2549,17 @@ fn book_1040_adopt_last_projection(env: &mut App, service: &BookCompositionServi
         _ => ProjectionOrigin::Fresh,
     };
     let (deliver, receiver) = mpsc::channel();
-    deliver
-        .send(Ok(BookProjectionReply {
-            trace: CompositionTrace::default(),
-            rows,
-            landing: None,
-            rotations: HashMap::new(),
-            rotation_invalidation_revision: env.rotation_cache.invalidation_revision(),
-            edits: None,
-            automatic_preferences: None,
-            refresh_landings: HashMap::new(),
-            saved_trim: None,
-        }))
-        .unwrap();
+    let reply = BookProjectionReply {
+        trace: CompositionTrace::default(),
+        rows,
+        landing: None,
+        rotations: HashMap::new(),
+        rotation_invalidation_revision: env.rotation_cache.invalidation_revision(),
+        edits: None,
+        automatic_preferences: None,
+        refresh_landings: HashMap::new(),
+        saved_trim: None,
+    };
     env.book_composition = ViewerBookComposition::Projecting {
         scope,
         token,
@@ -2566,6 +2573,12 @@ fn book_1040_adopt_last_projection(env: &mut App, service: &BookCompositionServi
         origin: Box::new(origin),
         receiver,
     };
+    (deliver, reply)
+}
+
+fn book_1040_adopt_last_projection(env: &mut App, service: &BookCompositionService) {
+    let (deliver, reply) = book_1040_stage_last_projection(env, service);
+    deliver.send(Ok(reply)).unwrap();
     env.poll_book_composition_read(&egui::Context::default());
 }
 
@@ -2623,6 +2636,26 @@ fn book_1040_assert_last_spread_unit(env: &mut App) {
     assert_eq!(pages, vec![2, 3]);
 }
 
+fn book_1040_assert_only_resolved_last_open(env: &App, index: usize) {
+    use crate::app::FullscreenOpenTestEvent;
+    let source = env.effective_folder();
+    assert_eq!(
+        env.fullscreen_open_events_for_test,
+        vec![
+            FullscreenOpenTestEvent::Accepted {
+                source: source.clone(),
+                index,
+                history_trigger: HistoryTrigger::UserChosen,
+            },
+            FullscreenOpenTestEvent::ReadingHistory {
+                source,
+                index,
+                history_trigger: HistoryTrigger::UserChosen,
+            },
+        ]
+    );
+}
+
 #[test]
 fn book_1040_last_permission_same_unit_survivor_is_final_open() {
     let (mut env, _service, process) =
@@ -2636,6 +2669,7 @@ fn book_1040_last_permission_same_unit_survivor_is_final_open() {
     assert_eq!(env.fullscreen_idx, Some(2));
     assert_eq!(env.selected, Some(2));
     assert_eq!(env.items_generation, generation);
+    book_1040_assert_only_resolved_last_open(&env, 2);
     process.shutdown_and_join();
 }
 
@@ -2647,10 +2681,44 @@ fn book_1040_last_permission_previous_unit_is_final_open() {
     book_1040_assert_last_spread_unit(&mut env);
     let deferred = book_1040_last_deferred(&env);
     book_1040_begin_last_permission(&mut env, 3, deferred);
-    book_1040_poll_last_permission(&mut env, Some("b-target/001.png"));
-    assert_eq!(env.fullscreen_idx, Some(0));
-    assert_eq!(env.selected, Some(0));
+    book_1040_poll_last_permission(&mut env, Some("b-target/002.png"));
+    assert_eq!(env.fullscreen_idx, Some(1));
+    assert_eq!(env.selected, Some(1));
     assert_eq!(env.items_generation, generation);
+    book_1040_assert_only_resolved_last_open(&env, 1);
+    let key = env.current_book_resume_key().unwrap();
+    let writer = env.book_resume_writer.as_ref().unwrap();
+    let saved = writer
+        .read_position_after(&key.storage_key(), writer.watermarks().admitted)
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    assert!(saved.status.is_ok());
+    let saved = saved.position.unwrap();
+    assert_eq!(saved.page, 1);
+    assert_eq!(
+        saved.identity,
+        crate::book_resume_db::PageIdentity::for_item(
+            &env.items[1],
+            env.effective_folder().as_deref(),
+        )
+    );
+    process.shutdown_and_join();
+}
+
+#[test]
+fn book_1040_last_projection_wait_opens_only_resolved_last_once() {
+    let (mut env, service, process) =
+        book_1040_last_permission_fixture(&[0], crate::settings::SpreadMode::Single);
+    let deferred = book_1040_last_deferred(&env);
+    let (deliver, reply) = book_1040_stage_last_projection(&mut env, &service);
+    env.complete_deferred_book_composition_open(deferred);
+    assert!(env.book_deferred_open_wait_active());
+    assert!(env.fullscreen_idx.is_none());
+    assert!(env.fullscreen_open_events_for_test.is_empty());
+    deliver.send(Ok(reply)).unwrap();
+    book_1040_poll_last_permission(&mut env, Some("b-target/004.png"));
+    assert_eq!(env.fullscreen_idx, Some(2));
+    book_1040_assert_only_resolved_last_open(&env, 2);
     process.shutdown_and_join();
 }
 
