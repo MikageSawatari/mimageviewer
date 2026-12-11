@@ -6,6 +6,10 @@
 共通の記号配置を変えるため、既存の `toolbar_pinned_search_history_light`（560×100）と
 `toolbar_pinned_search_light`（1120×180）/ `toolbar_pinned_search_narrow_dark`（360×300）も比較・更新対象になる。
 PNG の更新と目視は設計担当。実装担当は PNG を生成・更新せず、hover の背景とカーソルは shape / フレーム出力の回帰テストで検査する。
+設計担当が `ui_snapshot::` 全件を `UPDATE_SNAPSHOTS=1` で回した結果、上の 5 枚と新しい 2 枚のほかに、同じ共通部品を描く
+`everything_search_bar_{light,dark}`・`everything_search_bar_narrow_dark`・`folder_address_history_light`・
+`folder_toolbar_{normal,narrow,dpi150}_*` (10 枚) も × / ▼ の位置と ▼ の大きさ (アドレスバーと同じ三角) だけが変わった。
+差分の範囲は各 PNG の × / ▼ の周辺だけであることを画素差で確かめ、変更前後を拡大して目視した (2026-12-11)。
 
 §1.873 は環境設定の本体 renderer を使う `tests/ui_snapshot.rs` の
 `folder_thumb_layout_settings_light_single`（520×200）と
