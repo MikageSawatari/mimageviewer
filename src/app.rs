@@ -9,7 +9,7 @@ mod cover_rotation;
 mod display_mirror;
 #[cfg(windows)]
 pub(crate) use display_mirror::DeferredMediaOpen;
-pub(crate) use display_mirror::FsGridOpenIntent;
+pub(crate) use display_mirror::{DisplayMirrorSource, FsGridOpenIntent};
 mod video_rotation;
 pub(crate) use converted_archive_sources::ConvertedArchiveSources;
 mod cover_rotation_cache;

@@ -1659,6 +1659,16 @@ pub(crate) struct SwitchSourcePayload {
     show_preparing_overlay: bool,
 }
 
+/// Queue acceptance is distinct from presenter rendering and HWND visibility.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeOverlayToastDelivery {
+    Queued,
+    NoNativeOutput,
+    QueueFull,
+    OutputClosed,
+}
+
 #[cfg(windows)]
 enum NativeVideoOutputCommand {
     SetHoverThumbnail {
@@ -2687,6 +2697,13 @@ struct NativeCommandReceiver {
     shared: Arc<NativeCommandBusShared>,
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeCommandSendFailure {
+    QueueFull,
+    OutputClosed,
+}
+
 #[cfg(all(windows, test))]
 pub(crate) struct NativeUiProbeForTest {
     event_tx: NativeOutputEventSender,
@@ -2834,7 +2851,14 @@ fn native_command_bus_with_diagnostics(
 
 #[cfg(windows)]
 impl NativeCommandSender {
-    fn send(&self, mut command: NativeVideoOutputCommand) -> Result<(), ()> {
+    fn send(&self, command: NativeVideoOutputCommand) -> Result<(), ()> {
+        self.send_with_failure(command).map_err(|_| ())
+    }
+
+    fn send_with_failure(
+        &self,
+        mut command: NativeVideoOutputCommand,
+    ) -> Result<(), NativeCommandSendFailure> {
         let sequence = self.shared.next_sequence.fetch_add(1, Ordering::Relaxed);
         if let NativeVideoOutputCommand::RaiseHudToTop {
             diagnostic: Some(sample),
@@ -2868,10 +2892,13 @@ impl NativeCommandSender {
         }
         match self.lossless_tx.try_send(queued) {
             Ok(()) => Ok(()),
-            Err(crossbeam_channel::TrySendError::Full(_))
-            | Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+            Err(crossbeam_channel::TrySendError::Full(_)) => {
                 self.shared.overflow_fault.store(true, Ordering::Release);
-                Err(())
+                Err(NativeCommandSendFailure::QueueFull)
+            }
+            Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+                self.shared.overflow_fault.store(true, Ordering::Release);
+                Err(NativeCommandSendFailure::OutputClosed)
             }
         }
     }
@@ -3953,7 +3980,7 @@ impl NativeVideoOutput {
         if let Some(toast) =
             video_scale_feedback_toast(origin, VideoScaleFeedbackTransition::Requested)
         {
-            self.show_toast(toast, false, crate::feedback::FeedbackKind::Info, None);
+            let _ = self.show_toast(toast, false, crate::feedback::FeedbackKind::Info, None);
         }
         let revision = self
             .video_scale_request_revision
@@ -4215,13 +4242,14 @@ impl NativeVideoOutput {
         centered: bool,
         kind: crate::feedback::FeedbackKind,
         linger: Option<crate::feedback::ResolvedFeedbackTiming>,
-    ) {
-        let _ = self.command_tx.send(NativeVideoOutputCommand::ShowToast {
-            text,
-            kind,
-            centered,
-            linger,
-        });
+    ) -> Result<(), NativeCommandSendFailure> {
+        self.command_tx
+            .send_with_failure(NativeVideoOutputCommand::ShowToast {
+                text,
+                kind,
+                centered,
+                linger,
+            })
     }
 
     fn mark_cursor_activity(&self) {
@@ -8185,6 +8213,7 @@ fn run_native_video_output(
             window_intents: outcome.window_intents.clone(),
             hud_regions: Some(outcome.hud_regions.clone()),
             toast_active: presenter.overlay_toast_active(),
+            toast_diagnostic: presenter.overlay_toast_diagnostic(),
             fullscreen_overlay_active: presenter.fullscreen_overlay_active(),
             debug_description: presenter.hud_debug_description(&outcome.hud_regions),
         });
@@ -9180,6 +9209,7 @@ fn run_native_video_output(
                                             window_intents: intents,
                                             hud_regions: None,
                                             toast_active: presenter.overlay_toast_active(),
+                                            toast_diagnostic: presenter.overlay_toast_diagnostic(),
                                             fullscreen_overlay_active: false,
                                             debug_description: None,
                                         },
@@ -9733,6 +9763,7 @@ fn run_native_video_output(
                                     window_intents: intents,
                                     hud_regions: None,
                                     toast_active: presenter.overlay_toast_active(),
+                                    toast_diagnostic: presenter.overlay_toast_diagnostic(),
                                     fullscreen_overlay_active: false,
                                     debug_description: None,
                                 },
@@ -9777,6 +9808,7 @@ fn run_native_video_output(
                                     window_intents: intents,
                                     hud_regions: None,
                                     toast_active: presenter.overlay_toast_active(),
+                                    toast_diagnostic: presenter.overlay_toast_diagnostic(),
                                     fullscreen_overlay_active: false,
                                     debug_description: None,
                                 },
@@ -9794,6 +9826,9 @@ fn run_native_video_output(
             }
 
             let presenter_hidden = presenter_visibility.is_hidden();
+            // Observe expiry even when the existing hidden path skips overlay drawing.
+            // This does not clear the toast or schedule any work.
+            presenter.observe_overlay_toast_deadline(!presenter_hidden);
             if desired_scale_apply_due && !presenter_hidden {
                 let startup_present_started = startup_timeline.present_attempt_started();
                 let startup_present = apply_desired_video_scale_to_held_frame(
@@ -14984,10 +15019,21 @@ impl VideoPlayer {
         centered: bool,
         kind: crate::feedback::FeedbackKind,
         linger: Option<crate::feedback::ResolvedFeedbackTiming>,
-    ) {
-        if let Some(output) = self.native_output.as_ref() {
-            output.show_toast(text, centered, kind, linger);
+    ) -> NativeOverlayToastDelivery {
+        let result = match self.native_output.as_ref() {
+            Some(output) => match output.show_toast(text, centered, kind, linger) {
+                Ok(()) => NativeOverlayToastDelivery::Queued,
+                Err(NativeCommandSendFailure::QueueFull) => NativeOverlayToastDelivery::QueueFull,
+                Err(NativeCommandSendFailure::OutputClosed) => {
+                    NativeOverlayToastDelivery::OutputClosed
+                }
+            },
+            None => NativeOverlayToastDelivery::NoNativeOutput,
+        };
+        if result != NativeOverlayToastDelivery::Queued {
+            crate::logger::log(&format!("[native-toast] transport={result:?}"));
         }
+        result
     }
 
     #[cfg(windows)]
