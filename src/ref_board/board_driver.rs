@@ -154,11 +154,11 @@ impl MenuSlot {
     }
 }
 
-pub(crate) struct Driver {
+pub(in crate::ref_board) struct Driver {
     clipboard_reads: super::super::clipboard_read::ReadGate,
     capture_reads: super::super::capture_read::ReadGate,
     menu: MenuSlot,
-    pub engine: RefCell<Engine>,
+    pub(super) engine: RefCell<Engine>,
     receiver: RefCell<mpsc::Receiver<Input>>,
     host: RefCell<Box<dyn ItemWindowHost>>,
     screens: RefCell<Box<dyn ScreenSource>>,
@@ -176,7 +176,7 @@ impl Driver {
     pub fn permanent_border(&self) -> bool {
         self.service.border_enabled()
     }
-    pub fn new(
+    pub(super) fn new(
         service: RefBoardService,
         receiver: mpsc::Receiver<Input>,
         host: Box<dyn ItemWindowHost>,
@@ -512,12 +512,12 @@ impl Driver {
 
     /// Only the headless board thread calls this, after drive has drained all
     /// ready work. Never used on a GUI thread or inside a modal loop.
-    pub fn receive(&self) -> Result<Input, mpsc::RecvError> {
+    pub(super) fn receive(&self) -> Result<Input, mpsc::RecvError> {
         let input = self.receiver.borrow_mut().recv()?;
         self.service.input_received();
         Ok(input)
     }
-    pub fn accept(&self, input: Input) {
+    pub(super) fn accept(&self, input: Input) {
         if self.executing.get() {
             self.service.enqueue(input);
             return;

@@ -1,8 +1,8 @@
 use super::*;
 use crate::grid_item::GridItem;
 use crate::ref_board::{
-    board_state::{Notification, ShownPhase},
-    model::Workspace,
+    board_state::{Notification, RuntimeDisplayState, ShownPhase},
+    model::{OperationMode, Workspace},
     service::RefBoardNotification,
 };
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -1303,6 +1303,10 @@ fn ref_board_menu_recovery_actions_precede_display_mode_and_boards() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn ref_board_manager_name_keeps_ime_enter_escape_inside_the_editor() {
     let mut app = crate::app::setup_app_for_test();
     app.ref_board_service.publish_for_test(snapshot());

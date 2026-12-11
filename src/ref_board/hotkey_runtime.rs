@@ -1,10 +1,5 @@
 //! Registration and menu models are testable without USER32.
-use super::{
-    board_state::{Command, RuntimeDisplayState, ShownPhase},
-    hotkey::Hotkeys,
-    model::OperationMode,
-    service::*,
-};
+use super::{board_state::Command, hotkey::Hotkeys, service::*};
 
 // Stable USER32 values, kept here so routing is testable without an OS hook.
 pub(super) const MENU_MESSAGE_CONTEXT: i32 = 2; // MSGF_MENU
@@ -260,8 +255,9 @@ pub(super) trait MenuLoop {
 #[cfg(test)]
 mod tests {
     use super::super::{
+        board_state::{RuntimeDisplayState, ShownPhase},
         hotkey::Hotkey,
-        model::{Workspace, WorkspaceId},
+        model::{OperationMode, Workspace, WorkspaceId},
     };
     use super::*;
 

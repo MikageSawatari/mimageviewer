@@ -25084,11 +25084,6 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn full_uv_rect() -> egui::Rect {
-        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))
-    }
-
-    #[cfg(windows)]
     pub(crate) fn detached_image_underlay_for_snapshot(
         &mut self,
         ctx: Option<&egui::Context>,

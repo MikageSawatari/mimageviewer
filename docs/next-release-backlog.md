@@ -42,7 +42,7 @@
 
 ### 1.1049 v6.0.0 の公開時に基準へ一時的に受け入れた rustc 警告 29 種を片付ける (v6.1 候補) — 2026-12-11
 
-- 状態: **未着手 (v6.1 候補)**。v6.0.0 のタグの push で、push 前の警告の検査が v5.17.0 以降に増えた警告で止まった。配布ビルド・ReleaseChecks・利用者の確認が済んだ入力 (`3f0b68a45`) を変えないため、統括の判断でコードは直さず `scripts/warning-baseline.txt` を更新して公開した。動作に関わる警告ではない (未使用の import・使われていない関数・`#[must_use]` の戻り値を捨てるテスト・egui の非推奨 API・`ref_board` の可視性)。
+- 状態: **ブランチ `chore/warnings-1049` で片付け済み、master への取り込み待ち (2026-12-11)**。警告の基準は v6.0.0 の公開前 (122→72 件) に戻した。v6.0.0 のタグの push で、push 前の警告の検査が v5.17.0 以降に増えた警告で止まった。配布ビルド・ReleaseChecks・利用者の確認が済んだ入力 (`3f0b68a45`) を変えないため、統括の判断でコードは直さず `scripts/warning-baseline.txt` を更新して公開した。動作に関わる警告ではない (未使用の import・使われていない関数・`#[must_use]` の戻り値を捨てるテスト・egui の非推奨 API・`ref_board` の可視性)。
 - 主な対象: `src/ref_board/` (未使用 import と `board_driver.rs` の private_interfaces 5 件)、`src/app.rs` の未使用メソッド 5 件、`src/app/sana_colorize.rs::commit_ai_colorize_display_unit`、`src/ui_fullscreen/page_turn.rs` の `paint_flat_page*`・`ui_fullscreen.rs::full_uv_rect`、`src/app/tests/manual_nav_wrap.rs` の `FolderOpenOutcome` 14 件、各テストの未使用 `NodeT`、`egui::ImeEvent::{Enabled,Disabled}`・`egui::Id::new` の非推奨。
 - 使われていない関数は、消してよいか (途中の機能の残りでないか) を確かめてから消す。片付けたら `python scripts/check_rust_warnings.py --update` で基準を戻し、減った分を commit に書く。
 

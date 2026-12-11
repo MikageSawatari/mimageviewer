@@ -410,7 +410,10 @@ mod rar_boundary_tests {
             );
             rar_boundary_grid_enter(app, &ctx, 0);
         } else {
-            app.load_folder_or_convert_archive_with_auto_fullscreen(first.clone(), true);
+            assert_eq!(
+                app.load_folder_or_convert_archive_with_auto_fullscreen(first.clone(), true),
+                FolderOpenOutcome::Classifying,
+            );
         }
         rar_boundary_settle(app, &ctx);
         assert_eq!(
@@ -1028,12 +1031,18 @@ mod rar_boundary_tests {
                 .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
             // Open the first book as a page list, then request the uncached B
             // from ROOT. No fullscreen teardown is used to manufacture this case.
-            env.app
-                .load_folder_or_convert_archive_with_auto_fullscreen(books[0].clone(), false);
+            assert_eq!(
+                env.app
+                    .load_folder_or_convert_archive_with_auto_fullscreen(books[0].clone(), false),
+                FolderOpenOutcome::Classifying,
+            );
             rar_boundary_settle(&mut env.app, &ctx);
             assert!(env.app.fullscreen_idx.is_none());
-            env.app
-                .load_folder_or_convert_archive_with_auto_fullscreen(books[1].clone(), false);
+            assert_eq!(
+                env.app
+                    .load_folder_or_convert_archive_with_auto_fullscreen(books[1].clone(), false),
+                FolderOpenOutcome::Classifying,
+            );
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
             while !env.app.archive_convert.as_ref().is_some_and(|state| {
                 matches!(
@@ -1543,7 +1552,10 @@ mod rar_boundary_tests {
             assert!(rar_boundary_cached(app, &second).is_none());
         }
         let ctx = egui::Context::default();
-        app.load_folder_or_convert_archive_with_auto_fullscreen(first.clone(), false);
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(first.clone(), false),
+            FolderOpenOutcome::Classifying,
+        );
         rar_boundary_settle(app, &ctx);
         assert_eq!(app.effective_folder().as_ref(), Some(&first));
         assert_eq!(
@@ -1856,7 +1868,14 @@ mod rar_boundary_tests {
         rar_boundary_configure_extended(app);
         let ctx = egui::Context::default();
         assert!(rar_boundary_cached(app, &outer).is_none());
-        app.load_folder_or_convert_archive_with_auto_fullscreen(outer.clone(), false);
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(outer.clone(), false),
+            if zip_outer {
+                FolderOpenOutcome::Loaded
+            } else {
+                FolderOpenOutcome::Classifying
+            },
+        );
         rar_boundary_settle(app, &ctx);
         // virtual-folders.md "入れ子アーカイブの再帰展開": outer RAR and
         // ZIP-with-RAR both recursively convert to literal inner.rar/page paths.
@@ -2023,7 +2042,10 @@ mod rar_boundary_tests {
         let (mut env, first, second) = rar_boundary_subfolders_fixture(kind);
         let app = &mut env.app;
         let ctx = egui::Context::default();
-        app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(first, false),
+            FolderOpenOutcome::Classifying,
+        );
         rar_boundary_settle(app, &ctx);
         rar_boundary_prepare_last(app, &ctx);
         app.boundary_advance_rar_input_for_test(&ctx, input);
@@ -2076,7 +2098,10 @@ mod rar_boundary_tests {
                 let (mut env, first, second) = rar_boundary_subfolders_fixture_at_depth(kind, true);
                 let app = &mut env.app;
                 let ctx = egui::Context::default();
-                app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+                assert_eq!(
+                    app.load_folder_or_convert_archive_with_auto_fullscreen(first, false),
+                    FolderOpenOutcome::Classifying,
+                );
                 rar_boundary_settle(app, &ctx);
                 rar_boundary_prepare_last(app, &ctx);
                 app.boundary_advance_rar_input_for_test(&ctx, input);
@@ -2118,7 +2143,10 @@ mod rar_boundary_tests {
             std::fs::copy(&first, &third).unwrap();
             let app = &mut env.app;
             let ctx = egui::Context::default();
-            app.load_folder_or_convert_archive_with_auto_fullscreen(third, false);
+            assert_eq!(
+                app.load_folder_or_convert_archive_with_auto_fullscreen(third, false),
+                FolderOpenOutcome::Classifying,
+            );
             rar_boundary_settle(app, &ctx);
             rar_boundary_prepare_last(app, &ctx);
             app.boundary_advance_rar_input_for_test(&ctx, "ctrl-up");
@@ -2185,7 +2213,10 @@ mod rar_boundary_tests {
         let app = &mut env.app;
         let ctx = egui::Context::default();
         rar_boundary_configure_extended(app);
-        app.load_folder_or_convert_archive_with_auto_fullscreen(source, false);
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(source, false),
+            FolderOpenOutcome::Classifying,
+        );
         rar_boundary_settle(app, &ctx);
         // A view filter can hide the direct page while leaving a chapter row.
         // That is not an archive branch and must not silently select another book.
@@ -2211,7 +2242,10 @@ mod rar_boundary_tests {
         let app = &mut env.app;
         let ctx = egui::Context::default();
         app.edit_preview_repaint_ctx = Some(ctx.clone());
-        app.load_folder_or_convert_archive_with_auto_fullscreen(second, false);
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(second, false),
+            FolderOpenOutcome::Classifying,
+        );
         rar_boundary_settle(app, &ctx);
         assert!(!app.slideshow_playing);
         assert_eq!(
@@ -2249,7 +2283,10 @@ mod rar_boundary_tests {
         let app = &mut env.app;
         let ctx = egui::Context::default();
         app.edit_preview_repaint_ctx = Some(ctx.clone());
-        app.load_folder_or_convert_archive_with_auto_fullscreen(second.clone(), false);
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(second.clone(), false),
+            FolderOpenOutcome::Classifying,
+        );
         rar_boundary_settle(app, &ctx);
         app.reopen_fullscreen_after_folder_nav_load_with_adoption(
             &ctx,
@@ -2367,7 +2404,10 @@ mod rar_boundary_tests {
             let ctx = egui::Context::default();
             app.edit_preview_repaint_ctx = Some(ctx.clone());
             app.install_book_composition_runtime(service);
-            app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+            assert_eq!(
+                app.load_folder_or_convert_archive_with_auto_fullscreen(first, false),
+                FolderOpenOutcome::Classifying,
+            );
             rar_boundary_settle(app, &ctx);
             rar_boundary_prepare_last(app, &ctx);
             app.boundary_advance_rar_input_for_test(&ctx, input);
@@ -2476,7 +2516,16 @@ mod rar_boundary_tests {
     }
 
     fn section1041b_open(app: &mut App, ctx: &egui::Context, book: &Path) {
-        app.load_folder_or_convert_archive_with_auto_fullscreen(book.to_path_buf(), false);
+        // This fixture uses ZIP files or RAR files (direct/cached); only RAR needs classification.
+        let expected = if book.extension().and_then(|ext| ext.to_str()) == Some("zip") {
+            FolderOpenOutcome::Loaded
+        } else {
+            FolderOpenOutcome::Classifying
+        };
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(book.to_path_buf(), false),
+            expected,
+        );
         rar_boundary_settle(app, ctx);
         // A and C collapse directly to their three pages; no artificial enter().
         assert_eq!(app.items.len(), 3);
@@ -3096,7 +3145,10 @@ mod rar_boundary_tests {
         // App::ui publishes this before before_frame; any indirect notification
         // must target the same measured context rather than a throwaway Context.
         app.edit_preview_repaint_ctx = Some(ctx.clone());
-        app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(first, false),
+            FolderOpenOutcome::Classifying,
+        );
         rar_boundary_settle(app, &ctx);
         rar_boundary_prepare_last(app, &ctx);
         app.settings.video_in_window_mode = embedded;
