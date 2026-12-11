@@ -51,6 +51,8 @@ resident root は同期の content close 後、staged root／physical child は�
 
 Fullscreen Ctrl の DFS と後続 Folder/PDF/ZIP/変換 preflight は typed `FolderNav` continuation が再開意図と追加 step を持つ。旧可視 PDF/ZIP の成功・失敗・password 取消はこの要求の fullscreen sequence を完了させない。採用済み Folder に ZIP/PDF しかない場合、reopen fallback の二段目 Smart request に continuation を移し、二段目採用で一度だけ reopen/chain する。Esc、別 mode、stale、取消は自身の request ID の lock/holdover だけを終了する。変換ダイアログ A と同じ source の新要求 B が競合した場合も、A の遅い取消は B を退役できない。
 
+§1.1046 r1: native 動画から次の書庫の確認・パスワード・エラーへ進む場合は、表示 teardown と要求取消を分離する。ROOT で入力するための表示終了では、この受理済み `FolderNav` transition を退役しない。翌 service フレームも同じ request ID/source proof を保持し、確認後の変換・子採用から従来の全画面再開へ進む。明示 close／別移動／ダイアログ取消の退役境界は維持する。再テスト・再レビュー待ち。
+
 | terminal | 旧可視表示と履歴 |
 | --- | --- |
 | root/子 Ready の exact 採用 | ここで初めて旧 owner を retire し、Smart state・論理 favorite/history/source 効果を一回公開する。PDF/ZIP 明示 error grid は採用済 Child として root への戻り先を維持する。 |

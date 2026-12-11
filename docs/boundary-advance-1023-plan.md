@@ -630,15 +630,27 @@ ZIP / 直接 RAR / キャッシュ RAR は共通。PDF の通常の先頭ペー�
 を使う。状態や専用配送 owner を増やさず、既存のモーダルによって操作の組合せを増やさない案を採用した。
 
 native 動画の黒 backdrop callback には EPUB/PDF を含む文書ダイアログの overlay 経路がないため、
-確認・パスワード・エラー待ちで既存の content close (`close_fullscreen_for_folder_nav_reopen`) を使い
-通常表示へ戻す。true close は採用待ちの本移動 owner まで取消すため使わない。直接読み可能な RAR の
+確認・パスワード・エラー待ちで `close_native_presentation_for_archive_dialog` から既存の表示 teardown と
+`retire_media_output` を使い通常表示へ戻す。通常 content close も Smart の FolderNav 退役と Collection
+sequence 取消を行うため使わない (r1 の P2 は真)。Collection の typed な `PreparedCollectionPhysicalNavigation`
+は、移管前の action gate で受理した目的地を保持する。MAIN の移管後 OuterFullscreen/Slideshow は古い
+`fullscreen_idx` に依存せず、source context・surface/items generation・sequence・target membership・revision/watch
+で検証する。他 context の既存 action 条件と、明示 close／別移動の取消境界は従来どおりである。直接読み可能な RAR の
 完了と確認なし変換にはこの close を掛けない。静止画全画面では staged 本移動の既存 owner を保ち、
 確認後の変換完了で次の本の先頭へ進む。キャンセルは既存の現在の本/一覧への帰路を維持する。
 detached の述語・viewport 配送経路は変更しない。まれな失敗は既定の割り切りで、新たな回復処理なし。
 
+受理時点で先に全画面を抜ける簡素化案は、非同期判定前の直接 RAR まで終了するため不採用。
+既存の採用待ち owner を表示終了から独立させ、新しい pending・表示フラグ・復旧状態は追加しない。
+初回 `6dd25474d` の関連 422 件成功は統括の報告。r1 指摘修正後のテスト・再レビューは未実施。
+
 追加の `boundary_advance_1023_section1046_*` テストは、実 fullscreen callback の pass での描画、
 ROOT 非描画、確認後の変換と先頭着地、キャンセル後の前後送り、描画からの回収分離、native 相当の
 状態でダイアログ描画を呼ばない直接 RAR 採用と確認時の通常表示を検査する。
+さらに `section1046_native_{smart,collection}_request_survives_next_frame_and_lands` は Smart/Collection の
+実 worker を使い、表示終了後の複数フレームと確認後の先頭着地を検査する。
+`section1046_native_collection_explicit_cancel_retires_transferred_request` は明示取消の失効を検査する。
+物理移動の同型テストも複数フレームへ強化し、ダイアログ取消後の別本への往復も追加した。
 cargo・アプリ起動は実行していない。実 OS viewport/native presenter の確認は統括へ引き継ぐ。
 
 ### detached との境界と検証の引き継ぎ

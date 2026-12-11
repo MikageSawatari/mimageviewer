@@ -750,7 +750,7 @@ mod rar_boundary_tests {
 
     #[test]
     fn boundary_advance_1023_section1046_cancel_keeps_book_and_allows_both_directions() {
-        let (mut env, ctx, [first, _, _]) = section1046_confirmation_fixture();
+        let (mut env, ctx, [first, second, _]) = section1046_confirmation_fixture();
         let viewport = env.app.fullscreen_viewport_id();
         ctx.run_pass(
             egui::RawInput {
@@ -781,7 +781,7 @@ mod rar_boundary_tests {
         .drop_without_applying_deltas();
         assert!(env.app.archive_convert.is_none());
         rar_boundary_settle(&mut env.app, &ctx);
-        assert_eq!(env.app.effective_folder(), Some(first));
+        assert_eq!(env.app.effective_folder(), Some(first.clone()));
         rar_boundary_ready_page(&mut env.app, &ctx, 2);
         assert!(!env.app.common_modal_dialog_open());
         for (delta, expected) in [(-1, 1), (1, 2)] {
@@ -793,6 +793,32 @@ mod rar_boundary_tests {
             assert_eq!(env.app.fullscreen_idx, Some(expected));
             rar_boundary_ready_page(&mut env.app, &ctx, expected);
         }
+        // The cancelled book request must not leave a modal/sequence owner
+        // behind: cross into B again, then return to the distinct book A.
+        env.app
+            .boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !env.app.archive_convert.as_ref().is_some_and(|state| {
+            matches!(
+                state.phase,
+                crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Confirm { .. }
+            )
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cancelled request blocked next book"
+            );
+            rar_boundary_tick(&mut env.app, &ctx);
+            std::thread::yield_now();
+        }
+        env.app.confirm_archive_convert_for_test();
+        rar_boundary_settle(&mut env.app, &ctx);
+        assert_eq!(env.app.effective_folder(), Some(second));
+        rar_boundary_ready_page(&mut env.app, &ctx, 0);
+        env.app.boundary_advance_rar_input_for_test(&ctx, "ctrl-up");
+        rar_boundary_settle(&mut env.app, &ctx);
+        assert_eq!(env.app.effective_folder(), Some(first));
+        assert_eq!(env.app.fullscreen_idx, Some(0));
     }
 
     #[test]
@@ -897,6 +923,20 @@ mod rar_boundary_tests {
                         .is_some(),
                     "content close retains the accepted next-book owner"
                 );
+                let completion = app.archive_convert.as_ref().unwrap().completion.clone();
+                let crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(request_id) = completion else {
+                    panic!("physical traversal must retain its staged request");
+                };
+                // Validate beyond the close frame. This is where the Smart and
+                // Collection owners were lost by the original content-close path.
+                for _ in 0..2 {
+                    ctx.run_pass(Default::default(), |ctx| {
+                        app.render_update_before_frame(ctx)
+                    })
+                    .drop_without_applying_deltas();
+                    assert!(app.staged_archive_conversion_is_current(request_id));
+                    assert!(app.fullscreen_idx.is_none());
+                }
                 // With the native surface retired, ROOT really paints the prompt.
                 for _ in 0..3 {
                     let output = crate::test_ui::headless_paint_output(
@@ -944,7 +984,7 @@ mod rar_boundary_tests {
     }
 
     #[test]
-    fn boundary_advance_1023_section1046_native_confirmation_exits_to_root() {
+    fn boundary_advance_1023_section1046_native_physical_request_survives_next_frame_and_lands() {
         section1046_native_archive(true);
     }
 

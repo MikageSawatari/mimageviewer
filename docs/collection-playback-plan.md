@@ -274,6 +274,7 @@ completion適用前に次を一括で確認する。
 - retire / explicit collection exit / App exitは prepare cancelを立てreceiverをdropする。通常 frameでworker joinを待たない。
 - replacement、より新しいrevisionへのrestart、explicit exit、context retire、App exit、Dropは、Snapshot receiver、Preparing worker、direct-media existence preflight、folder/archive preflightの全variantについてcancelを立てreceiverをdropする。finished threadだけを通常pollで回収し、UI threadでjoinしない。
 - `CommitAndOpen`がcurrent gateを通って既存typed landing ownerへready payloadを渡した時点で、そのtargetのterminal責任をlanding ownerへ一度だけ移す。移譲後にcollection pending側が同じopenをcancel / applyせず、移譲前のdropではlanding ownerを作らない。
+- §1.1046 r1: MAIN の `PreparedCollectionPhysicalNavigation` へ移管済みの OuterFullscreen/Slideshow は受理した exact target を保持し、native 書庫ダイアログのため出発元の表示を終了した後も継続する。移管前の action-current gate は従来どおり、移管後は context・surface/items generation・navigation sequence・target membership・revision/watch・保持編集を検証し、古い fullscreen index/slideshow 表示には依存しない。他 context は既存の action-current 条件を維持する。表示終了は通常 close の sequence 取消と分離する。明示 close／別要求／context 退出による失効は維持する。新しい pending 状態は追加しない。修正後の再テスト・再レビューは未実施。
 - process-global collection actor/clientと既存 media resolver threadを viewer bundleへ移さない。
 - Remote sessionはPC bundleとは別の context identity / pendingを持つ。
 

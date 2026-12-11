@@ -884,6 +884,10 @@ importは選択originへ復元する前に対象ページ区分のsource/cache�
   でも回収する。描画先は一つに決め、通常静止画全画面では既存 EPUB/PDF と同じ callback、
   通常表示/embedded では ROOT に描く。native 動画は文書ダイアログを presenter の上に出す経路が
   ないため、確認・パスワード・エラー待ちになったら native 全画面を抜けて通常表示で操作する。
+  表示終了は通常 close の要求取消から分離し、Smart の採用待ち transition と Collection の sequence を
+  保持する。Collection の移管済み `PreparedCollectionPhysicalNavigation` は受理済み目的地を保持し、
+  古い fullscreen index に依存せず source/generation/sequence/revision/exact target を照合する。
+  明示 close／別移動／取消による失効は維持する。3 経路の翌フレームと確認後着地の回帰を追加した。
   直接読める RAR では全画面を抜けるための処理や変換確認を追加しない。detached の配送は変えない。
   実装済み・統括のテストとレビュー待ち。実 OS viewport/native presenter の実機確認は未実施。
 

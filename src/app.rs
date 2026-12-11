@@ -89273,6 +89273,22 @@ impl App {
         self.close_fullscreen_content_for_destination(self.fullscreen_close_destination());
     }
 
+    /// End only the native presentation of an accepted archive-open request.
+    /// Smart/Collection already own its continuation; an explicit viewer close
+    /// still goes through close_fullscreen_content and cancels those owners.
+    #[cfg(windows)]
+    fn close_native_presentation_for_archive_dialog(&mut self) {
+        self.retire_book_presentation_permission();
+        self.finish_rating_picker_for_manual_navigation();
+        self.cancel_rating_membership_restore();
+        self.close_fullscreen_now_with_metadata_boundary(FsMetadataBoundary::Manual);
+        // The teardown dropped this context's player and native candidate. As
+        // with media-item departure, no placement effect can outlive its output.
+        self.video_presentation_transition
+            .retire_media_output(self.viewer_presentation);
+        self.fs_open_intent_from_grid = false.into();
+    }
+
     fn close_fullscreen_content_for_destination(
         &mut self,
         destination: FullscreenCloseDestination,

@@ -238,28 +238,31 @@ impl PreparedCollectionPhysicalNavigation {
     }
 
     pub(in crate::app) fn is_current(&self, app: &App) -> bool {
-        app.collection_navigation_exact_target_is_current(&self.request, &self.root, &self.target)
-            && match observe_revision(&self.watch, self.request.origin.collection_id) {
-                RevisionObservation::Unchanged => true,
-                RevisionObservation::Revision(revision) => {
-                    revision <= self.root.collection_revision
-                }
-                RevisionObservation::Deleted => false,
-            }
-            && self
-                .request
-                .root_thumbnail_sources
-                .as_ref()
-                .is_none_or(|sources| {
-                    sources.page_edit_revision == app.page_edit_revision
-                        && sources.reuse_key
-                            == app.collection_grid_prepare_reuse_key(
-                                self.request.origin.collection_id,
-                                self.root.collection_revision,
-                            )
-                        && (sources.retained_edit_snapshot.is_none()
-                            || sources.page_edit_stamp_is_current())
-                })
+        // Transfer accepted an exact target, so its continuation no longer
+        // depends on the old player's fullscreen_idx/slideshow presentation.
+        // Explicit close/supersession still invalidates the origin sequence.
+        app.collection_navigation_prepared_target_is_current(
+            &self.request,
+            &self.root,
+            &self.target,
+        ) && match observe_revision(&self.watch, self.request.origin.collection_id) {
+            RevisionObservation::Unchanged => true,
+            RevisionObservation::Revision(revision) => revision <= self.root.collection_revision,
+            RevisionObservation::Deleted => false,
+        } && self
+            .request
+            .root_thumbnail_sources
+            .as_ref()
+            .is_none_or(|sources| {
+                sources.page_edit_revision == app.page_edit_revision
+                    && sources.reuse_key
+                        == app.collection_grid_prepare_reuse_key(
+                            self.request.origin.collection_id,
+                            self.root.collection_revision,
+                        )
+                    && (sources.retained_edit_snapshot.is_none()
+                        || sources.page_edit_stamp_is_current())
+            })
     }
 
     pub(in crate::app) fn destination(
@@ -3421,6 +3424,16 @@ impl App {
         &self,
         request: &CollectionNavigationRequest,
     ) -> bool {
+        if !self.collection_navigation_origin_is_current(request) {
+            return false;
+        }
+        self.collection_navigation_action_is_current(request)
+    }
+
+    fn collection_navigation_origin_is_current(
+        &self,
+        request: &CollectionNavigationRequest,
+    ) -> bool {
         let owner_current = match self.top_level_grid_view.collection_session() {
             Some(session) => session.identity.collection_id == request.origin.collection_id,
             None => matches!(
@@ -3444,6 +3457,13 @@ impl App {
         {
             return false;
         }
+        true
+    }
+
+    fn collection_navigation_action_is_current(
+        &self,
+        request: &CollectionNavigationRequest,
+    ) -> bool {
         match &request.action {
             CollectionNavigationAction::Manual { fs_idx, .. }
             | CollectionNavigationAction::OuterFullscreen { fs_idx, .. } => {
@@ -3635,9 +3655,47 @@ impl App {
     ) -> bool {
         // A page-edit write invalidates retained root edits, not this physical target.
         // Keep navigation alive; commit_collection_navigation rebases a stale edit owner.
-        if !self.collection_navigation_request_is_current(request)
-            || prepared.collection_id != request.origin.collection_id
-        {
+        if !self.collection_navigation_request_is_current(request) {
+            return false;
+        }
+        self.collection_navigation_target_membership_is_current(request, prepared, target)
+    }
+
+    /// The typed physical owner has already accepted the target at the normal
+    /// action gate. Keep source/sequence/revision identity, not the departed HWND.
+    fn collection_navigation_prepared_target_is_current(
+        &self,
+        request: &CollectionNavigationRequest,
+        prepared: &CollectionPreparedSnapshot,
+        target: &CollectionPreparedNavigationTarget,
+    ) -> bool {
+        // Only MAIN's native archive dialog retires its presentation before
+        // adoption. Other context owners keep their existing action contract.
+        if request.origin.context_id != self.viewer_context_main() {
+            return self.collection_navigation_exact_target_is_current(request, prepared, target);
+        }
+        let origin_current = !self
+            .top_level_grid_view
+            .collection_session()
+            .is_some_and(|session| matches!(session.load, CollectionGridLoadState::Deleted { .. }))
+            && self.collection_navigation_origin_is_current(request);
+        let action_current = match request.action {
+            CollectionNavigationAction::OuterFullscreen { .. }
+            | CollectionNavigationAction::Slideshow { .. } => true,
+            _ => self.collection_navigation_action_is_current(request),
+        };
+        origin_current
+            && action_current
+            && self.collection_navigation_target_membership_is_current(request, prepared, target)
+    }
+
+    fn collection_navigation_target_membership_is_current(
+        &self,
+        request: &CollectionNavigationRequest,
+        prepared: &CollectionPreparedSnapshot,
+        target: &CollectionPreparedNavigationTarget,
+    ) -> bool {
+        if prepared.collection_id != request.origin.collection_id {
             return false;
         }
         let wanted_is_newer = self
@@ -5169,6 +5227,10 @@ mod sibling_navigation_tests;
 
 #[cfg(test)]
 mod depth_slideshow_tests;
+
+#[cfg(all(test, windows))]
+#[path = "collection_archive_dialog_1046_tests.rs"]
+mod archive_dialog_1046_tests;
 
 #[cfg(test)]
 mod tests {

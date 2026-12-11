@@ -10667,6 +10667,10 @@ mod page_edit_item_change_tests;
 #[path = "smart_folder_close_focus_tests.rs"]
 mod close_focus_tests;
 
+#[cfg(all(test, windows))]
+#[path = "smart_folder_archive_dialog_1046_tests.rs"]
+mod archive_dialog_1046_tests;
+
 #[cfg(test)]
 pub(crate) use tests::install_rating_rule_test_root;
 

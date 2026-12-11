@@ -2141,9 +2141,9 @@ impl App {
             })
         {
             // EPUB/PDF draw in the still viewport, but the native black backdrop
-            // has no document-dialog overlay. Use the existing content-close path:
-            // retain the accepted book-open owner, and expose its dialog on ROOT.
-            self.close_fullscreen_for_folder_nav_reopen();
+            // has no document-dialog overlay. Retire only the presentation;
+            // Smart/Collection keep the accepted request through ROOT input.
+            self.close_native_presentation_for_archive_dialog();
         }
     }
 
