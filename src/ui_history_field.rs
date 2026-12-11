@@ -1185,8 +1185,7 @@ pub fn draw_search_field_suffix_hover_snapshot_fixture(ui: &mut egui::Ui) -> egu
         ui,
         &mut "旅行".to_owned(),
         None,
-        // Hover hit-testing uses the previous pass, so the ID must be stable.
-        Id::new("search_field_suffix_hover_snapshot"),
+        Id::unique("search_field_suffix_hover_snapshot"),
         &["旅行".to_owned(), "青空".to_owned(), "写真集".to_owned()],
         HistoryFieldOptions {
             clear_input: true,
