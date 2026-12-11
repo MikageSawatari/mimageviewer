@@ -130,6 +130,12 @@ native 動画の境界案内は MVP として一行 toast に揃えている。�
 
 Ctrl+S / Ctrl+G はフルスクリーン側でも専用スコープを維持する。
 
+§1.1047: Ctrl+S のサブツリー内で全画面のまま ZIP / PDF / 直接 RAR / 変換書庫へ進む要求は、
+通常の物理本移動と同じ `PhysicalHistoryDfsContinuation`（mode は Favsearch、fullscreen は true）を使う。
+分類・preflight・変換確認を同じ owner で継続し、採用時の `FavsearchNavAdmission::Descend` で
+`nav_stack` を一度だけ push する。累積の次の DFS も採用後の末尾を起点にする。
+画像フォルダの同期 load + reopen、grid、検索結果のサブツリー外への Sibling 経路は変更しない。
+
 ## 3. 統一仕様案
 
 この領域は以下を統一仕様とする。

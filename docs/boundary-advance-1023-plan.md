@@ -718,3 +718,80 @@ repaint 呼び出し直前という worker の競合で誤って落ちないよ�
 `next-release-backlog.md` に §1.1041 が追加済みと分かったため、その節だけ取り込み検証待ちを記録した。
 修正後の runner と独立再レビューは未実施。`rustfmt --check`（変更した Rust ファイル、
 `skip_children=true`）と `git diff --check` は成功。
+
+## §1.1047 (2026-12-11)
+
+item 1・2 は **実装済み・統括のテストと独立レビュー待ち**（`fix/book-nav-1047`）。
+依頼に従い cargo build / check / test / nextest は未実行、確認バイナリも未生成。
+整形の cargo fmt だけ実行する。製品バイナリの起動・commit / reset / stash / checkout は行わない。
+`cargo fmt --all` と `git diff --check` は成功。コンパイル・テストの成功証拠ではない。
+item 3（独立窓の物理 DFS と書庫内 DFS の優先順位）は対象外で、detached の述語・viewport 経路は変更しない。
+
+### item 1: Favsearch の全画面書庫移動
+
+- 原因: サブツリー内の `FolderNavMode::Favsearch` は先に全画面を閉じ、同期 loader の
+  `Loaded` 以外で終端していた。書庫の非同期 `Classifying` で全画面再開と queued_steps の意図を失う。
+- `apply_folder_nav_result` の既存 `physical_staged` 対象へ、サブツリー内かつ fullscreen の
+  Favsearch を加えた。仮想フォルダ / 変換書庫だけを対象とし、同じ
+  `PhysicalHistoryDfsContinuation { mode: Favsearch { root, fullscreen: true }, queued_steps, .. }`
+  を分類・preflight・変換確認へ渡す。`main_folder_history_available`、snapshot scope、
+  open owner の受理条件と、拒否時の clear steps + release lock + 警告も共有する。
+  `!hit_image_folder` のサブツリー内の境界ヒントは共通の staged 入口より前で処理する。
+- コードで確認した push 経路: `capture_main_list_navigation_read_only` →
+  `capture_search_navigation_admission` が active な Favsearch を Descend として捕捉し、
+  physical request の `favsearch_origin` へ渡す。採用後の
+  `commit_staged_search_navigation_effects` だけが push し、同期 Favsearch 枝の手動 push は通らない。
+  変換後も同じ request を引き継ぐ。`chain_folder_nav_if_pending` の次の起点は `nav_stack.last()`。
+- 画像フォルダの同期 load + reopen、grid の Favsearch、サブツリー外の Sibling は変更しない。
+  同期枝には loader の採用時 push と手動 push が重なるコード上の候補が残る。今回の対象外であり、
+  実行による立証はしていない（既存 Back / Sibling の重複を保持する §1.853 D2 の記録も参照）。
+
+### item 2: scope に使えない巻名
+
+- 原因: `find_fullscreen_nav_target_filtered` の branch_only 降下が
+  `BookScopeKey::archive(...).ok()?` で終端し、探索済み nav とページを採用しなかった。
+- scope の Ok / Err に共通して nav を確定し、`zip_nav_show_current_level(PageContinuation)` を実行する。
+  Ok は従来の ArchiveBook target、Err は既存 `zip_nav_dfs_fullscreen` と同じ
+  `archive DFS: unsupported book scope` のログを記録し、`find_image` の先頭の可視画像系を
+  `FullscreenNavTarget::Page` で返す。画像がなければ None。既存 `zip_nav_dfs_fullscreen` 本体は変更しない。
+- `src/book_scope.rs::validate_relative_reference` が `:` / NUL、絶対・空・過大参照や
+  空 / `.` / `..` component を拒むことを確認した。テスト名は実際に拒まれる `01:巻` を使い、
+  scope の Err も明示 assert する。実 Windows フォルダへ展開せず、書庫内の名前として扱う。
+
+簡素化: 新しい待ち状態や復旧経路を作らず、既存の typed continuation / 採用 owner と
+§1.1046 の変換モーダルへ統一した。先に全画面を閉じる案は直接 RAR の継続まで失うため採らない。
+まれな失敗は既定の割り切り（ログ + 通知）を維持し、新たな回復処理は追加しない。
+
+### 追加テストと引き継ぐ filter
+
+`src/app/tests/manual_nav_wrap.rs` の §1.1041 / §1.1046 の実 worker fixture と
+`Section1046FullscreenDriver` を流用した headless 回帰（実行結果は未取得）:
+
+- `boundary_advance_1023_section1047_favsearch_zip_keeps_fullscreen_and_next_origin`
+- `boundary_advance_1023_section1047_favsearch_direct_rar_keeps_fullscreen_and_next_origin`
+- `boundary_advance_1023_section1047_favsearch_queued_steps_follow_adopted_archive`
+- `boundary_advance_1023_section1047_favsearch_confirm_converts_and_next_origin`
+- `boundary_advance_1023_section1047_favsearch_cancel_keeps_source_and_unlocks`
+- `boundary_advance_1023_section1047_favsearch_image_folder_keeps_sync_reopen`
+- `boundary_advance_1023_section1047_branch_only_unsupported_scope_enters_and_advances`
+
+ZIP / 直接 RAR は全画面先頭着地・stack 一度の push・次の Ctrl+↓ の起点を検査し、
+queued_steps は既に受理した追加 1 ステップを accumulator に与えて継続先を検査する。
+確認付き RAR は実 callback の確認→実変換→先頭着地→次の本、Esc 取消→元の本と stack 保持→
+再要求の受理・変換を検査する。通常画像フォルダは DFS 回収の直後、追加 worker poll 前の同期再開を検査する。
+非対応巻名は ZIP / 直接 RAR / キャッシュ RAR の 3 形式で 01:巻 の先頭と次の 02巻 の先頭を検査する。
+
+統括の nextest 用 filter:
+
+```text
+test(boundary_advance_1023_section1047_)
+```
+
+既存の §1.1041 / §1.1046 を含む関連回帰:
+
+```text
+test(boundary_advance_1023) | test(manual_nav_wrap) | test(section1046_)
+```
+
+`htdocs/mimageviewer/manual/` のコンテナ検索・全画面・書庫移動の記述を検索したが、
+今回の「お気に入り検索から書庫へ進むと閉じる」という制限の記述は見つからず、マニュアルは変更しない。

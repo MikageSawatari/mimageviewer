@@ -67790,6 +67790,11 @@ impl App {
                     fullscreen: true,
                     ..
                 }
+            )
+            || matches!(
+                &result.mode,
+                FolderNavMode::Favsearch { root, fullscreen: true }
+                    if crate::search_index_db::is_under(target.logical_source(), root)
             ))
             && !result.hit_image_folder
         {
@@ -67856,19 +67861,26 @@ impl App {
         }
         if !self.navigation_scope.is_detached_physical()
             && self.main_folder_history_available()
-            && matches!(
-                result.mode,
+            && (matches!(
+                &result.mode,
                 FolderNavMode::Grid
                     | FolderNavMode::SiblingGrid
                     | FolderNavMode::Fullscreen
                     | FolderNavMode::ListOrder { .. }
                     | FolderNavMode::SiblingFullscreen
                     | FolderNavMode::SlideshowNext
-            )
+            ) || matches!(
+                &result.mode,
+                FolderNavMode::Favsearch { root, fullscreen: true }
+                    if crate::search_index_db::is_under(&path, root)
+            ))
             && matches!(&route, FolderNavRoute::FullFeature(destination)
                 if crate::folder_tree::is_virtual_folder(destination)
                     || crate::folder_tree::is_convertible_archive_path(destination))
         {
+            // Favorite-search archive descents share the physical request's
+            // classification/conversion/reopen lifetime. Search stack effects
+            // commit once at adoption; the synchronous Favsearch push is bypassed.
             let fullscreen = matches!(
                 result.mode,
                 FolderNavMode::Fullscreen
@@ -67878,6 +67890,10 @@ impl App {
                     }
                     | FolderNavMode::SiblingFullscreen
                     | FolderNavMode::SlideshowNext
+                    | FolderNavMode::Favsearch {
+                        fullscreen: true,
+                        ..
+                    }
             );
             #[cfg(windows)]
             let restore_video_tile = fullscreen && self.video_tile_mode_active;
@@ -68069,22 +68085,6 @@ impl App {
             FolderNavMode::Favsearch { root, fullscreen } => {
                 let delta: isize = if result.forward { 1 } else { -1 };
                 if crate::search_index_db::is_under(&path, &root) {
-                    if fullscreen && !result.hit_image_folder {
-                        let hint = crate::ui_fullscreen::FsBoundaryHint::NoImageFolder {
-                            forward: result.forward,
-                            at: std::time::Instant::now(),
-                        };
-                        self.fs_boundary_hint = Some(hint);
-                        // native 動画 fullscreen 中は中央ヒントが見えないので toast でも feedback。
-                        #[cfg(windows)]
-                        if self.native_video_fullscreen_active_for_main_backdrop() {
-                            self.show_native_video_boundary_hint_overlay(hint);
-                        }
-                        self.clear_pending_folder_nav_steps();
-                        self.release_fs_nav_lock();
-                        emit_end(apply_t0, apply_seq, apply_mode_tag, "fs_boundary");
-                        return;
-                    }
                     // サブツリー内 — 通常の DFS 移動として開き、成功したらスタックに push
                     #[cfg(windows)]
                     let restore_video_tile = fullscreen && self.video_tile_mode_active;
@@ -68334,18 +68334,27 @@ impl App {
                 .archive_source_override
                 .as_deref()
                 .unwrap_or(&nav.tree.zip_path);
-            let scope =
-                crate::book_scope::BookScopeKey::archive(logical, nav.current_raw()).ok()?;
-            let target = ArchiveBookTarget {
-                requested_prefix: nav.current().join("/"),
-                scope,
-                entry,
-            };
+            let target =
+                crate::book_scope::BookScopeKey::archive(logical, nav.current_raw()).map(|scope| {
+                    ArchiveBookTarget {
+                        requested_prefix: nav.current().join("/"),
+                        scope,
+                        entry,
+                    }
+                });
             self.zip_nav = Some(nav);
             // The caller transfers this typed DFS target to the level's existing
             // index owner. Hidden pages then follow ArchiveDfsContinue as usual.
             self.zip_nav_show_current_level(StartupListIntent::PageContinuation);
-            return Some(FullscreenNavTarget::ArchiveBook(target));
+            return match target {
+                Ok(target) => Some(FullscreenNavTarget::ArchiveBook(target)),
+                Err(reason) => {
+                    // Match zip_nav_dfs_fullscreen: keep the selected level and
+                    // read its first visible page without a persistence scope.
+                    crate::logger::log(format!("archive DFS: unsupported book scope: {reason}"));
+                    find_image(self).map(FullscreenNavTarget::Page)
+                }
+            };
         }
 
         // 画像系が無い: 先頭のコンテナファイルを開いて中身を取り出す。
