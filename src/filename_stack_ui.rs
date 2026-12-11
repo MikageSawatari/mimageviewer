@@ -1254,7 +1254,7 @@ impl crate::app::App {
 
     /// Accept only a candidate prepared for the mounted bundle and its exact source order.
     pub(crate) fn poll_stack_script(&mut self, ctx: &egui::Context) {
-        if self.delete_pending.is_some() {
+        if self.delete_pending.is_some() || self.subfolder_stack_sort_adoption_pending() {
             return;
         }
         let Some(pending) = self.stack_script_pending.take() else {
@@ -2040,7 +2040,7 @@ impl crate::app::App {
 
     /// 現在カーソル位置 (selected) のセルの代表画像/動画パス。スタックトグルで被写体を保つため。
     /// 通常セル (Image/Video) はそのパス、スタックセルは代表画像、コンテナは `None`。
-    fn current_selected_representative_path(&self) -> Option<std::path::PathBuf> {
+    pub(crate) fn current_selected_representative_path(&self) -> Option<std::path::PathBuf> {
         let idx = self.selected?;
         match self.items.get(idx)? {
             GridItem::Image(p) | GridItem::Video(p) => Some(p.clone()),
@@ -2120,7 +2120,7 @@ impl crate::app::App {
     ///
     /// ON: 現在のサブ展開一覧を親フォルダ単位で分類し、同じ合成ビューに集約セルを表示する。
     /// OFF: 保持済みスナップショットを再インストールして、サブ展開のフラット一覧へ戻す。
-    fn toggle_subfolder_stack_mode(&mut self) {
+    pub(crate) fn toggle_subfolder_stack_mode(&mut self) {
         let target = self.current_selected_representative_path();
         self.cancel_stack_script_pending();
         self.stack_active_rule = None;
@@ -2167,7 +2167,7 @@ impl crate::app::App {
         self.start_subfolder_stack_grouping(target, crate::app::StartupListIntent::InternalInstall);
     }
 
-    fn start_subfolder_stack_grouping(
+    pub(crate) fn start_subfolder_stack_grouping(
         &mut self,
         target: Option<PathBuf>,
         intent: crate::app::StartupListIntent,
