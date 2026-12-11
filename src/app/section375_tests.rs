@@ -792,6 +792,84 @@ fn section1375_stack_flat_delete_rebuilds_retained_singleton_metadata_and_maps()
 }
 
 #[test]
+fn stack_order_1045_delete_terminal_keeps_flat_items_jump_and_close_selection_aligned() {
+    let (mut app, folder, ctx) = fixture(&["a_p0.jpg", "b_p0.jpg", "a_p1.jpg", "b_p1.jpg"]);
+    for (name, seconds) in [
+        ("a_p0.jpg", 400),
+        ("b_p0.jpg", 300),
+        ("a_p1.jpg", 200),
+        ("b_p1.jpg", 100),
+    ] {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(folder.join(name))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+    app.settings.auto_fullscreen_image_folders = false;
+    app.settings.sort_order = crate::settings::SortOrder::DateDesc;
+    app.stack_mode_requested = true;
+    app.load_folder_and_finish_for_test(folder.clone());
+    settle(&mut app, &ctx);
+    assert!(app.stack_try_open_from_grid(&ctx, 0, false));
+    settle(&mut app, &ctx);
+    let names = |items: &[GridItem]| {
+        items
+            .iter()
+            .map(|item| item.name().into_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&app.items),
+        ["a_p0.jpg", "a_p1.jpg", "b_p0.jpg", "b_p1.jpg"]
+    );
+    let sibling = Arc::clone(app.stack_view.as_ref().unwrap());
+    wait_for_fullscreen_file_reads(&app);
+    let removed = folder.join("a_p0.jpg");
+    std::fs::remove_file(&removed).unwrap();
+    // Delivers Batch + Completed through poll_delete_pending, including
+    // remove_items_batch and adoption of the worker-prepared StackView.
+    delete_terminal(&mut app, vec![removed]);
+    assert_eq!(names(&app.items), ["a_p1.jpg", "b_p0.jpg", "b_p1.jpg"]);
+    assert_eq!(
+        app.items,
+        app.stack_view.as_ref().unwrap().materialize_flat().0
+    );
+    assert_eq!(app.fullscreen_idx, Some(0));
+    assert_eq!(
+        app.stack_view.as_ref().unwrap().stack_jump_target(0, true),
+        Some(1)
+    );
+    assert_eq!(
+        names(&sibling.materialize_flat().0),
+        ["a_p0.jpg", "a_p1.jpg", "b_p0.jpg", "b_p1.jpg"]
+    );
+    assert!(app.stack_jump(&ctx, true));
+    assert_eq!(app.fullscreen_idx, Some(1));
+    assert_eq!(app.items[1].name(), "b_p0.jpg");
+    app.close_fullscreen();
+    app.stack_reconcile_after_fullscreen_close(&ctx);
+    assert!(!app.stack_showing_flat);
+    assert_eq!(
+        app.selected,
+        Some(1),
+        "close returns to the B cell that was actually shown"
+    );
+    assert_eq!(
+        app.items[0].drag_source_path(),
+        Some(folder.join("a_p1.jpg").as_path())
+    );
+    assert!(
+        matches!(&app.items[1], GridItem::Stack { representative, count: 2, .. } if representative == &folder.join("b_p0.jpg"))
+    );
+    assert_eq!(
+        app.items,
+        app.stack_view.as_ref().unwrap().materialize_aggregated().0
+    );
+}
+
+#[test]
 fn section1375_stack_zero_success_keeps_view_and_pending_switch() {
     let (mut app, folder, ctx) = fixture(&["a_1.jpg", "b_1.jpg", "b_2.jpg"]);
     app.stack_mode_requested = true;
