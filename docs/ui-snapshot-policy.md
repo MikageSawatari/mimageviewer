@@ -1,3 +1,7 @@
+§1.1048 は入力欄の × / ▼ に hover / 押下の背景を加え、▼ は履歴を開いている間も背景を保つ。
+`tests/ui_snapshot.rs` の `search_history_popup_light` / `search_history_popup_dark` の 2 枚が更新対象になる。
+PNG の更新と目視は設計担当。実装担当は PNG を生成・更新せず、hover の背景とカーソルは shape / フレーム出力の回帰テストで検査する。
+
 §1.873 は環境設定の本体 renderer を使う `tests/ui_snapshot.rs` の
 `folder_thumb_layout_settings_light_single`（520×200）と
 `folder_thumb_layout_settings_dark_grid4_narrow`（340×260）の 2 定義を追加する。

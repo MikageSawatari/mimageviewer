@@ -240,6 +240,7 @@ pub(crate) fn show_button(
         }
     });
     response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(options.tooltip)
         .on_disabled_hover_text(options.availability.err().unwrap_or(options.tooltip));
     picked
@@ -249,6 +250,25 @@ pub(crate) fn show_button(
 mod breadcrumb_button_tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn breadcrumb_history_hover_uses_pointing_hand_cursor() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let owner = Id::unique("breadcrumb_history_hover_cursor");
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(move |ui| {
+                show_button(ui, owner, &[], HistoryFieldOptions::default());
+            });
+        h.run_steps(3);
+        h.hover_at(h.get_by_label("入力履歴").rect().center());
+        h.step();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::PointingHand
+        );
+    }
 
     #[test]
     fn breadcrumb_history_line_wheel_cancels_pending_reveal_animation() {
@@ -714,6 +734,18 @@ fn consume_wheel(ctx: &Context) {
     crate::wheel_input::consume_popup_wheel_input(ctx);
 }
 
+fn suffix_button_background(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    rect: egui::Rect,
+    open: bool,
+) -> egui::Shape {
+    crate::ui_main::address_breadcrumb::interaction_fill(ui, response, open)
+        .map_or(egui::Shape::Noop, |fill| {
+            egui::Shape::rect_filled(rect, ui.visuals().widgets.hovered.corner_radius, fill)
+        })
+}
+
 pub(crate) fn show_singleline(
     ui: &mut egui::Ui,
     text: &mut String,
@@ -883,9 +915,18 @@ pub(crate) fn show_singleline(
                 .max_rect(rect),
         );
         clear_ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-        let response = clear_ui.add_enabled(
-            clear_enabled,
-            egui::Button::new("×").frame(false).min_size(rect.size()),
+        // Reserve the background before Button paints its glyph.
+        let background = ui.painter().add(egui::Shape::Noop);
+        let response = clear_ui
+            .add_enabled(
+                clear_enabled,
+                egui::Button::new("×").frame(false).min_size(rect.size()),
+            )
+            // TextEdit set its Text cursor above; the suffix owns the last write.
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter().set(
+            background,
+            suffix_button_background(ui, &response, rect, false),
         );
         ctx.data_mut(|data| {
             data.insert_temp(
@@ -930,8 +971,10 @@ pub(crate) fn show_singleline(
 
     let mut arrow_clicked = false;
     let mut focus_requested = false;
+    let mut arrow_background = None;
     if let Some(rect) = output.response.rect(atom_id).filter(|_| options.visible) {
         ctx.data_mut(|data| data.insert_temp(arrow_rect_id, rect));
+        let background = ui.painter().add(egui::Shape::Noop);
         let response = ui
             .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 ui.spacing_mut().button_padding = egui::Vec2::ZERO;
@@ -940,9 +983,11 @@ pub(crate) fn show_singleline(
                     egui::Button::new("▼").frame(false).min_size(rect.size()),
                 )
             })
-            .inner;
+            .inner
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "入力履歴"));
         arrow_clicked = response.clicked() && may_open && !clear_interacting && !clear_clicked;
+        arrow_background = Some((background, rect, response.clone()));
         response
             .on_hover_text(options.tooltip)
             .on_disabled_hover_text(options.availability.err().unwrap_or(options.tooltip));
@@ -1045,6 +1090,13 @@ pub(crate) fn show_singleline(
     }
     if was_open || current.is_some() {
         consume_wheel(&ctx);
+    }
+    if let Some((background, rect, response)) = arrow_background {
+        // Resolve open/close first, but keep this fill behind the button's glyph.
+        ui.painter().set(
+            background,
+            suffix_button_background(ui, &response, rect, current.is_some()),
+        );
     }
     if current.is_some() && output.response.has_focus() {
         ctx.memory_mut(|memory| {
@@ -1393,6 +1445,179 @@ mod tests {
             },
         ]);
         h.step();
+    }
+
+    fn suffix_background_fill(h: &Harness<'_, Fixture>, rect: egui::Rect) -> Option<egui::Color32> {
+        fn find_fill(shape: &egui::Shape, rect: egui::Rect) -> Option<egui::Color32> {
+            match shape {
+                // Frameless egui Buttons also emit a fully transparent frame.
+                egui::Shape::Rect(shape)
+                    if shape.rect == rect
+                        && shape.blur_width == 0.0
+                        && shape.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some(shape.fill)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find_fill(shape, rect)),
+                _ => None,
+            }
+        }
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|shape| find_fill(&shape.shape, rect))
+    }
+
+    #[test]
+    fn history_field_suffix_hover_cursors_preserve_text_cursor() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(true);
+        h.state_mut().options.clear_input = true;
+        h.run_steps(3);
+        let clear = clear_rect_for_test(&h.ctx, field_id()).unwrap();
+        let arrow = h.get_by_label("入力履歴").rect();
+        let text = h.state().rect.left_center() + egui::vec2(12.0, 0.0);
+        // Return to text between suffix buttons to catch a stale cursor override.
+        for (pos, expected) in [
+            (clear.center(), egui::CursorIcon::PointingHand),
+            (text, egui::CursorIcon::Text),
+            (arrow.center(), egui::CursorIcon::PointingHand),
+            (text, egui::CursorIcon::Text),
+        ] {
+            h.hover_at(pos);
+            h.step();
+            assert_eq!(h.output().platform_output.cursor_icon, expected);
+        }
+    }
+
+    #[test]
+    fn history_field_suffix_backgrounds_follow_hover_and_press() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for clear_target in [true, false] {
+            let mut h = harness(true);
+            h.state_mut().options.clear_input = true;
+            h.run_steps(3);
+            let clear = clear_rect_for_test(&h.ctx, field_id()).unwrap();
+            let arrow = h.ctx.data(|data| {
+                data.get_temp::<egui::Rect>(arrow_rect_key(h.ctx.viewport_id(), field_id()))
+                    .unwrap()
+            });
+            h.event(egui::Event::PointerGone);
+            h.step();
+            assert_eq!(suffix_background_fill(&h, clear), None);
+            assert_eq!(suffix_background_fill(&h, arrow), None);
+
+            let (target, other) = if clear_target {
+                (clear, arrow)
+            } else {
+                (arrow, clear)
+            };
+            h.hover_at(target.center());
+            h.step();
+            assert_eq!(
+                suffix_background_fill(&h, target),
+                Some(h.ctx.global_style().visuals.widgets.hovered.weak_bg_fill)
+            );
+            assert_eq!(suffix_background_fill(&h, other), None);
+
+            h.event(egui::Event::PointerGone);
+            // egui keeps interact_pos for one pass after PointerGone.
+            h.run_steps(2);
+            assert_eq!(suffix_background_fill(&h, target), None);
+            h.hover_at(target.center());
+            h.step();
+            pointer(&mut h, target.center(), true);
+            assert_eq!(
+                suffix_background_fill(&h, target),
+                Some(h.ctx.global_style().visuals.widgets.active.weak_bg_fill)
+            );
+            assert_eq!(suffix_background_fill(&h, other), None);
+        }
+    }
+
+    #[test]
+    fn history_field_open_arrow_keeps_hover_background_until_closed() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(true);
+        h.state_mut().options.clear_input = true;
+        h.run_steps(3);
+        let arrow = h.ctx.data(|data| {
+            data.get_temp::<egui::Rect>(arrow_rect_key(h.ctx.viewport_id(), field_id()))
+                .unwrap()
+        });
+        let clear = clear_rect_for_test(&h.ctx, field_id()).unwrap();
+        key(&mut h, Key::ArrowDown);
+        h.event(egui::Event::PointerGone);
+        h.step();
+        assert!(is_open_for(&h.ctx, field_id()));
+        assert_eq!(
+            suffix_background_fill(&h, arrow),
+            Some(h.ctx.global_style().visuals.widgets.hovered.weak_bg_fill)
+        );
+        assert_eq!(suffix_background_fill(&h, clear), None);
+        key(&mut h, Key::Escape);
+        assert!(!is_open_for(&h.ctx, field_id()));
+        assert_eq!(suffix_background_fill(&h, arrow), None);
+    }
+
+    #[test]
+    fn history_field_disabled_arrow_has_no_hover_feedback() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(true);
+        h.state_mut().options.availability = Err("履歴はありません");
+        h.run_steps(3);
+        let arrow = h.ctx.data(|data| {
+            data.get_temp::<egui::Rect>(arrow_rect_key(h.ctx.viewport_id(), field_id()))
+                .unwrap()
+        });
+        h.hover_at(arrow.center());
+        h.step();
+        assert!(h.get_by_label("入力履歴").accesskit_node().is_disabled());
+        assert_ne!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::PointingHand
+        );
+        assert_eq!(suffix_background_fill(&h, arrow), None);
+    }
+
+    #[test]
+    #[expect(
+        deprecated,
+        reason = "Windows IME still supplies Enabled before Preedit"
+    )]
+    fn search_clear_disabled_composition_has_no_hover_feedback() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(true);
+        h.state_mut().options.clear_input = true;
+        h.run_steps(3);
+        h.event(egui::Event::Ime(egui::ImeEvent::Enabled));
+        h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "変換".into(),
+            active_range_chars: None,
+        }));
+        h.step();
+        let clear = clear_rect_for_test(&h.ctx, field_id()).unwrap();
+        h.hover_at(clear.center());
+        h.step();
+        for lose_focus in [false, true] {
+            if lose_focus {
+                h.ctx
+                    .memory_mut(|memory| memory.surrender_focus(field_id()));
+                h.run_steps(2);
+            }
+            assert!(crate::ime_focus::ime_composition_unfinished(&h.ctx));
+            assert!(h.get_by_label("入力を消す").accesskit_node().is_disabled());
+            assert_ne!(
+                h.output().platform_output.cursor_icon,
+                egui::CursorIcon::PointingHand
+            );
+            assert_eq!(suffix_background_fill(&h, clear), None);
+        }
     }
 
     #[test]
