@@ -596,7 +596,7 @@ fn input_frame(
             result.close,
             result.close_to_page_list,
             result.ctrl_nav,
-            result.book_nav,
+            result.book_nav.clone(),
             None,
             result.page_nav,
             result.jump_to,
