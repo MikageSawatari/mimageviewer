@@ -4761,7 +4761,7 @@ nativeのfade終端は倍率適用済みの旧1.8秒/中央2.5秒とlingerの大
 | ログ | 読み方 |
 | --- | --- |
 | `[display-mirror] source=... enabled=... notification=...` | 入口は `NativeHudMenu` / `EguiHudMenu` / `NativeContextMenu` / `EguiContextMenu` / `Key`。`Published` は既存の通知関数を呼ぶ判断。出さない理由は `NoFullscreenIndex` / `NotImageOrVideo` / `WindowedPresentation` |
-| `[native-toast] app_delivery=...` / `transport=...` | native 配送ができなかった時だけ。全画面対象なし、cache が動画でない、出力なし、キュー満杯 (`QueueFull`)、出力チャンネル切断 (`OutputClosed`) を区別する。戻り値の `Queued` は送信成功だけを意味し、画面表示の証明ではない。egui 側の配送条件は従来どおり |
+| `[native-toast] app_delivery=...` / `transport=...` | native 配送ができなかった時だけ。`app_delivery` は一覧（全画面対象なし）と動画でない項目の全画面では記録しない。`CacheNotVideo` は全画面項目が `GridItem::Video` のときだけ記録し、出力なし (`NoNativeOutput`)、キュー満杯 (`QueueFull`)、出力チャンネル切断 (`OutputClosed`) は記録する。戻り値の `Queued` は送信成功だけを意味し、画面表示の証明ではない。配送・描画・egui 側の挙動は従来どおり |
 | `native-toast: stage=accept toast_id=N ...` / `stage=drop` | presenter の受付。`toast_id` はプロセス内の通し番号。`drop` は `NoEguiOverlay` / `EmptyText`。受付には適用済み寿命と `window_epoch` がある |
 | `stage=first_draw toast_id=N proof=cpu_logical_draw ...` | 受付からの時間、実際にレイアウトされた物理 px 矩形、HUD region の数。CPU 論理描画の到達証明であり、GPU 提示・DWM 合成・人に見えたことは保証しない |
 | `stage=end toast_id=N reason=... draw_receipt=...` | 期限切れ、置換、overlay 破棄の縁。`NeverDrawn(NoDrawingPass)` は論理描画が未到達、`HiddenOrTransparentInDrawingPass` は描画経路に来たが矩形が無かった。期限観測点の `PresenterHidden` はその時点の非表示状態であり、寿命全体が非表示だったという意味ではない。隠れた経路も既存ループで一度だけ観測し、通知の除去・再描画要求・起床は追加しない |
