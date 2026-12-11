@@ -873,7 +873,6 @@ impl App {
         self.show_archive_cache_manager_dialog(ctx);
         self.show_epub_cache_manager_dialog(ctx);
         self.show_cache_creator_dialog(ctx);
-        self.show_archive_convert_dialog(ctx);
         self.show_video_upscale_dialog(ctx);
         self.show_video_upscale_tasks_window(ctx);
         #[cfg(windows)]
@@ -2113,6 +2112,8 @@ impl App {
         // update_frame returns through a fullscreen or native-video presentation path.
         self.poll_collection_ui(ctx);
         self.poll_mounted_document_open_owners(ctx);
+        self.service_archive_convert(ctx);
+        self.prepare_archive_convert_dialog_presentation();
     }
 
     // Worker adoption can enter a UI-bound presentation continuation; see the ledger.
@@ -2126,7 +2127,49 @@ impl App {
         self.poll_book_composition_service(ctx);
     }
 
+    fn prepare_archive_convert_dialog_presentation(&mut self) {
+        #[cfg(windows)]
+        if self.native_video_fullscreen_active_for_main_backdrop()
+            && self.archive_convert.as_ref().is_some_and(|state| {
+                use crate::ui_dialogs::archive_convert::ArchiveConvertPhase;
+                matches!(
+                    state.phase,
+                    ArchiveConvertPhase::Confirm { .. }
+                        | ArchiveConvertPhase::PasswordRequired { .. }
+                        | ArchiveConvertPhase::Error { .. }
+                )
+            })
+        {
+            // EPUB/PDF draw in the still viewport, but the native black backdrop
+            // has no document-dialog overlay. Use the existing content-close path:
+            // retain the accepted book-open owner, and expose its dialog on ROOT.
+            self.close_fullscreen_for_folder_nav_reopen();
+        }
+    }
+
+    /// One destination for every archive phase; detached routing is unchanged.
+    /// None while native content-close is queued and ROOT is still covered.
+    pub(crate) fn archive_convert_dialog_viewport(&self) -> Option<egui::ViewportId> {
+        #[cfg(windows)]
+        {
+            if self.projected_viewer_context_id() != self.viewer_context_main() {
+                return Some(egui::ViewportId::ROOT);
+            }
+            if self.native_video_fullscreen_active_for_main_backdrop() {
+                return None;
+            }
+            if self.fullscreen_idx.is_some()
+                && !self.fullscreen_embedded_still_active()
+                && self.viewer_presentation == ViewerPresentation::Fullscreen
+            {
+                return Some(self.fullscreen_viewport_id());
+            }
+        }
+        Some(egui::ViewportId::ROOT)
+    }
+
     pub(super) fn render_update_owner_dialogs(&mut self, ctx: &egui::Context) {
+        self.show_archive_convert_dialog(ctx);
         if self.fullscreen_idx.is_none() || self.fullscreen_embedded_still_active() {
             self.show_local_composition_editor(ctx);
             self.show_image_folder_zip(ctx);

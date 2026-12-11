@@ -108934,9 +108934,6 @@ impl App {
                     self.poll_fs_nav_lock(ctx);
                 }
                 self.poll_main_embedded_required_fullscreen_folder_open(ctx);
-                if self.archive_convert.is_some() {
-                    self.show_archive_convert_dialog(ctx);
-                }
                 // グリッド描画 tail を飛ばすので tail の「pending 中 repaint」も失われる。
                 // folder nav / PDF・ZIP 列挙ワーカーは別スレッドで完了し repaint を
                 // 要求しないため、静止画フルスクリーンで egui が寝ると結果を次の入力まで

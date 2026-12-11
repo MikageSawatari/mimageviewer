@@ -70,7 +70,7 @@ fn tick(app: &mut App, ctx: &egui::Context) {
 fn poll_conversion(app: &mut App, ctx: &egui::Context) {
     if app.archive_convert.is_some() {
         ctx.run_pass(Default::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx)
+            app.service_and_show_archive_convert_for_test(ctx)
         })
         .drop_without_applying_deltas();
     }
@@ -1508,7 +1508,7 @@ fn section1675_multiwindow_scope_conversion_continuation() {
             assert!(app.close_current_active_viewer_context(&ctx));
             // Delivering a stale converted backing must not manufacture a root reader.
             ctx.run_pass(Default::default(), |ctx| {
-                app.show_archive_convert_dialog(ctx)
+                app.service_and_show_archive_convert_for_test(ctx)
             })
             .drop_without_applying_deltas();
             assert!(app.active_viewer_context_id().is_none());
@@ -1517,7 +1517,7 @@ fn section1675_multiwindow_scope_conversion_continuation() {
             // A completed conversion arrives at the existing modal completion
             // seam with the same typed request owner.
             ctx.run_pass(Default::default(), |ctx| {
-                app.show_archive_convert_dialog(ctx)
+                app.service_and_show_archive_convert_for_test(ctx)
             })
             .drop_without_applying_deltas();
             assert!(app.archive_convert.is_none());

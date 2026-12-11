@@ -153,7 +153,7 @@ fn section1853_created_sibling_zip_completion_keeps_output_selection_with_worker
     }));
     let scans = folder_scan::caller_scan_count_for_test();
     let generation = app.items_generation;
-    app.show_archive_convert_dialog(&egui::Context::default());
+    app.service_and_show_archive_convert_for_test(&egui::Context::default());
     assert!(app.archive_convert.is_none());
     assert!(app.direct_navigation_scan_pending());
     assert_eq!(app.items_generation, generation);

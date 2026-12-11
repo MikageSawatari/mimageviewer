@@ -283,7 +283,7 @@ mod rar_boundary_tests {
         app.poll_book_composition_service_for_test(ctx);
         app.poll_fs_nav_lock(ctx);
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
         if let Some(state) = &app.archive_convert {
@@ -580,6 +580,431 @@ mod rar_boundary_tests {
     #[test]
     fn boundary_advance_1023_rar_cached_to_uncached_waits_for_confirmation() {
         rar_boundary_compare(false, true, false, false, true);
+    }
+
+    fn section1046_confirmation_fixture()
+    -> (crate::app::AppTestEnvForTest, egui::Context, [PathBuf; 3]) {
+        let (mut env, ctx, books) = section1041b_fixture(RarBoundaryBranchBook::CachedRar, false);
+        // Keep A cached, but replace B with the existing uncached conversion fixture.
+        std::fs::copy(rar_boundary_fixture("02-solid.rar"), &books[1]).unwrap();
+        assert!(rar_boundary_cached(&env.app, &books[1]).is_none());
+        env.app
+            .settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
+        section1041b_open(&mut env.app, &ctx, &books[0]);
+        env.app
+            .boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            rar_boundary_tick(&mut env.app, &ctx);
+            if env.app.archive_convert.as_ref().is_some_and(|state| {
+                matches!(
+                    state.phase,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Confirm { .. }
+                )
+            }) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "B must await confirmation"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(env.app.effective_folder().as_ref(), Some(&books[0]));
+        assert!(
+            env.app.fullscreen_idx.is_some(),
+            "old fullscreen remains visible"
+        );
+        (env, ctx, books)
+    }
+
+    fn section1046_shape_text(shapes: &[egui::epaint::ClippedShape]) -> String {
+        fn append(shape: &egui::Shape, text: &mut String) {
+            match shape {
+                egui::Shape::Text(shape) => text.push_str(shape.galley.text()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        append(shape, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        for shape in shapes {
+            append(&shape.shape, &mut text);
+        }
+        text
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1046_dialog_phases_draw_only_in_fullscreen_callback() {
+        // The immediate renderer is thread-local. This adapter executes the actual
+        // product callback in a separate viewport pass without creating an OS window.
+        std::thread::spawn(|| {
+            use crate::ui_dialogs::archive_convert::{ArchiveConvertPhase, ArchivePasswordResume};
+            let (mut env, ctx, _) = section1046_confirmation_fixture();
+            crate::ui_fonts::configure_fonts(&ctx);
+            ctx.set_embed_viewports(false);
+            let paints = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let observed = paints.clone();
+            egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+                let output = crate::test_ui::headless_paint_output(
+                    ctx.run_ui(
+                        egui::RawInput {
+                            viewport_id: viewport.ids.this,
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1200.0, 800.0),
+                            )),
+                            viewports: [
+                                (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                                (
+                                    viewport.ids.this,
+                                    egui::ViewportInfo {
+                                        parent: Some(egui::ViewportId::ROOT),
+                                        ..Default::default()
+                                    },
+                                ),
+                            ]
+                            .into_iter()
+                            .collect(),
+                            ..Default::default()
+                        },
+                        |ui| (viewport.viewport_ui_cb)(ui),
+                    ),
+                );
+                observed
+                    .borrow_mut()
+                    .push((viewport.ids.this, section1046_shape_text(&output.shapes)));
+                output.drop_without_applying_deltas();
+            });
+            for phase in 0..3 {
+                let title = match phase {
+                    0 => "RAR を ZIP に変換",
+                    1 => {
+                        env.app.archive_convert.as_mut().unwrap().phase =
+                            ArchiveConvertPhase::PasswordRequired {
+                                message: None,
+                                resume: ArchivePasswordResume::Scan,
+                            };
+                        "RAR パスワード入力"
+                    }
+                    _ => {
+                        env.app.archive_convert.as_mut().unwrap().phase =
+                            ArchiveConvertPhase::Error {
+                                message: "section1046 error".into(),
+                            };
+                        "変換エラー"
+                    }
+                };
+                let viewport = env.app.fullscreen_viewport_id();
+                assert_eq!(env.app.archive_convert_dialog_viewport(), Some(viewport));
+                for _ in 0..3 {
+                    paints.borrow_mut().clear();
+                    let output = crate::test_ui::headless_paint_output(ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1200.0, 800.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            env.app.render_fullscreen_viewport(ui);
+                            env.app.render_update_owner_dialogs(ui.ctx());
+                        },
+                    ));
+                    assert!(
+                        !section1046_shape_text(&output.shapes).contains(title),
+                        "ROOT must not draw {title}"
+                    );
+                    output.drop_without_applying_deltas();
+                }
+                assert!(
+                    paints
+                        .borrow()
+                        .iter()
+                        .any(|(id, text)| *id == viewport && text.contains(title)),
+                    "the actual fullscreen callback must draw {title}: {:?}",
+                    paints.borrow()
+                );
+            }
+        })
+        .join()
+        .expect("section1046 headless viewport adapter");
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1046_confirm_converts_and_keeps_fullscreen() {
+        let (mut env, ctx, [_, second, _]) = section1046_confirmation_fixture();
+        env.app.confirm_archive_convert_for_test();
+        rar_boundary_settle(&mut env.app, &ctx);
+        assert_eq!(env.app.effective_folder(), Some(second.clone()));
+        assert_eq!(env.app.fullscreen_idx, Some(0));
+        assert_eq!(rar_boundary_landing(&env.app).displayed, "page01.png");
+        assert!(rar_boundary_cached(&env.app, &second).is_some());
+        rar_boundary_ready_page(&mut env.app, &ctx, 0);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1046_cancel_keeps_book_and_allows_both_directions() {
+        let (mut env, ctx, [first, _, _]) = section1046_confirmation_fixture();
+        let viewport = env.app.fullscreen_viewport_id();
+        ctx.run_pass(
+            egui::RawInput {
+                viewport_id: viewport,
+                viewports: [
+                    (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                    (
+                        viewport,
+                        egui::ViewportInfo {
+                            parent: Some(egui::ViewportId::ROOT),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| env.app.show_archive_convert_dialog(ctx),
+        )
+        .drop_without_applying_deltas();
+        assert!(env.app.archive_convert.is_none());
+        rar_boundary_settle(&mut env.app, &ctx);
+        assert_eq!(env.app.effective_folder(), Some(first));
+        rar_boundary_ready_page(&mut env.app, &ctx, 2);
+        assert!(!env.app.common_modal_dialog_open());
+        for (delta, expected) in [(-1, 1), (1, 2)] {
+            let previous = env.app.fullscreen_idx.unwrap();
+            let action = env.app.spread_page_nav(delta);
+            assert!(matches!(action, FsPageNav::Delta(_) | FsPageNav::Target(_)));
+            env.app
+                .handle_fs_navigation(&ctx, false, false, None, None, None, action, None, previous);
+            assert_eq!(env.app.fullscreen_idx, Some(expected));
+            rar_boundary_ready_page(&mut env.app, &ctx, expected);
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1046_renderer_does_not_drain_worker_results() {
+        use crate::ui_dialogs::archive_convert::{ArchiveConvertMsg, ArchiveConvertPhase};
+        let (mut env, ctx, _) = section1046_confirmation_fixture();
+        let (tx, rx) = mpsc::channel();
+        env.app.archive_convert.as_mut().unwrap().rx = rx;
+        tx.send(ArchiveConvertMsg::ScanDone(Err(
+            crate::archive_converter::ConvertError::PasswordRequired,
+        )))
+        .unwrap();
+        ctx.run_pass(Default::default(), |ctx| {
+            env.app.show_archive_convert_dialog(ctx)
+        })
+        .drop_without_applying_deltas();
+        assert!(matches!(
+            env.app.archive_convert.as_ref().unwrap().phase,
+            ArchiveConvertPhase::Confirm { .. }
+        ));
+        ctx.run_pass(Default::default(), |ctx| {
+            env.app.render_update_before_frame(ctx)
+        })
+        .drop_without_applying_deltas();
+        assert!(matches!(
+            env.app.archive_convert.as_ref().unwrap().phase,
+            ArchiveConvertPhase::PasswordRequired { .. }
+        ));
+        assert_eq!(
+            env.app.archive_convert_dialog_viewport(),
+            Some(env.app.fullscreen_viewport_id())
+        );
+    }
+
+    fn section1046_native_archive(needs_conversion: bool) {
+        use crate::ui_dialogs::archive_convert::ArchiveConvertPhase;
+        let mut env = setup_app();
+        let ctx = egui::Context::default();
+        rar_boundary_configure_extended(&mut env.app);
+        env.app
+            .settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
+        let library = env.tmp.path().join("native-section1046");
+        let first = library.join("01-A");
+        let second = library.join("02-B.rar");
+        std::fs::create_dir_all(&first).unwrap();
+        let video = first.join("metadata-only.mp4");
+        std::fs::write(&video, b"metadata fixture; never decoded").unwrap();
+        std::fs::copy(
+            rar_boundary_fixture(if needs_conversion {
+                "02-solid.rar"
+            } else {
+                "01-direct.rar"
+            }),
+            &second,
+        )
+        .unwrap();
+        let app = &mut env.app;
+        app.load_folder_with_scan(first.clone(), Some(scan_directory(&first)));
+        rar_boundary_settle(app, &ctx);
+        // Metadata only: exercise the exact native-main early-return predicate
+        // without starting a decoder, presenter, or desktop interaction.
+        app.install_new_items(vec![GridItem::Video(video)], vec![None]);
+        app.visible_indices = vec![0];
+        app.selected = Some(0);
+        app.fullscreen_idx = Some(0);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.native_video_in_window_active = false;
+        app.video_presentation_transition
+            .reset_stable(ViewerPresentation::Fullscreen);
+        assert!(app.native_video_fullscreen_active_for_main_backdrop());
+        app.start_folder_nav(first, true, FolderNavMode::Fullscreen);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            ctx.run_pass(Default::default(), |ctx| {
+                // Actual product service checkpoint followed by the native branch's
+                // dispatcher. Deliberately never call an archive dialog renderer.
+                app.render_update_before_frame(ctx);
+                app.poll_video_presentation_transition(ctx);
+                app.dispatch_native_backdrop_navigation(ctx, None, false, None);
+            })
+            .drop_without_applying_deltas();
+            if needs_conversion
+                && app
+                    .archive_convert
+                    .as_ref()
+                    .is_some_and(|state| matches!(state.phase, ArchiveConvertPhase::Confirm { .. }))
+            {
+                assert!(!app.native_video_fullscreen_active_for_main_backdrop());
+                assert!(
+                    app.fullscreen_idx.is_none(),
+                    "confirmation leaves native fullscreen"
+                );
+                assert_eq!(
+                    app.archive_convert_dialog_viewport(),
+                    Some(egui::ViewportId::ROOT)
+                );
+                assert_eq!(app.effective_folder().as_ref(), Some(&library.join("01-A")));
+                assert!(
+                    app.top_level_grid_view
+                        .history_navigation_transition()
+                        .is_some(),
+                    "content close retains the accepted next-book owner"
+                );
+                // With the native surface retired, ROOT really paints the prompt.
+                for _ in 0..3 {
+                    let output = crate::test_ui::headless_paint_output(
+                        ctx.run_pass(Default::default(), |ctx| {
+                            app.render_update_owner_dialogs(ctx)
+                        }),
+                    );
+                    if section1046_shape_text(&output.shapes).contains("RAR を ZIP に変換") {
+                        output.drop_without_applying_deltas();
+                        app.confirm_archive_convert_for_test();
+                        rar_boundary_settle(app, &ctx);
+                        assert_eq!(app.effective_folder(), Some(second.clone()));
+                        assert_eq!(app.fullscreen_idx, Some(0));
+                        assert_eq!(rar_boundary_landing(app).displayed, "page01.png");
+                        return;
+                    }
+                    output.drop_without_applying_deltas();
+                }
+                panic!("native confirmation must be painted on ROOT");
+            }
+            app.poll_zip_enumerate();
+            app.poll_sidecar_restore(&ctx);
+            app.poll_book_composition_service_for_test(&ctx);
+            if app.effective_folder().as_ref() == Some(&second) && app.fullscreen_idx == Some(0) {
+                assert!(!needs_conversion);
+                assert!(app.archive_convert.is_none());
+                assert_eq!(rar_boundary_landing(app).displayed, "page01.png");
+                assert!(
+                    rar_boundary_cached(app, &second).is_none(),
+                    "direct RAR stays direct"
+                );
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "native next-book service stalled"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1046_native_direct_rar_completes_without_dialog_rendering() {
+        section1046_native_archive(false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1046_native_confirmation_exits_to_root() {
+        section1046_native_archive(true);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1046_native_password_and_error_exit_to_root() {
+        use crate::ui_dialogs::archive_convert::ArchiveConvertMsg;
+        let (mut env, ctx, [first, _, _]) = section1046_confirmation_fixture();
+        // Preserve the source generation/owner, replacing just its active media
+        // metadata. No player or native presenter is created by this fixture.
+        env.app.items[2] = GridItem::Video(first.with_extension("mp4"));
+        let (tx, rx) = mpsc::channel();
+        env.app.archive_convert.as_mut().unwrap().rx = rx;
+        for (error, title) in [
+            (
+                crate::archive_converter::ConvertError::PasswordRequired,
+                "RAR パスワード入力",
+            ),
+            (
+                crate::archive_converter::ConvertError::Archive("section1046 error".into()),
+                "変換エラー",
+            ),
+        ] {
+            env.app.fullscreen_idx = Some(2);
+            env.app.viewer_presentation = ViewerPresentation::Fullscreen;
+            env.app.native_video_in_window_active = false;
+            env.app
+                .video_presentation_transition
+                .reset_stable(ViewerPresentation::Fullscreen);
+            assert!(env.app.native_video_fullscreen_active_for_main_backdrop());
+            assert_eq!(env.app.archive_convert_dialog_viewport(), None);
+            tx.send(ArchiveConvertMsg::ScanDone(Err(error))).unwrap();
+            ctx.run_pass(Default::default(), |ctx| {
+                env.app.render_update_before_frame(ctx);
+                env.app.poll_video_presentation_transition(ctx);
+            })
+            .drop_without_applying_deltas();
+            assert!(env.app.fullscreen_idx.is_none());
+            assert_eq!(env.app.effective_folder(), Some(first.clone()));
+            assert_eq!(
+                env.app.archive_convert_dialog_viewport(),
+                Some(egui::ViewportId::ROOT)
+            );
+            assert!(
+                env.app
+                    .top_level_grid_view
+                    .history_navigation_transition()
+                    .is_some()
+            );
+            let mut painted = false;
+            for _ in 0..3 {
+                let output = crate::test_ui::headless_paint_output(
+                    ctx.run_pass(Default::default(), |ctx| {
+                        env.app.render_update_owner_dialogs(ctx)
+                    }),
+                );
+                painted |= section1046_shape_text(&output.shapes).contains(title);
+                output.drop_without_applying_deltas();
+            }
+            assert!(painted, "ROOT must paint {title} after native close");
+        }
     }
 
     #[test]

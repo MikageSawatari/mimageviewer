@@ -148,7 +148,7 @@ fn adopt_cached(app: &mut App, cached: &Path) {
         app.poll_rar_archive_navigation_for_test(&ctx);
         let _ = ctx
             .run_pass(egui::RawInput::default(), |ctx| {
-                app.show_archive_convert_dialog(ctx)
+                app.service_and_show_archive_convert_for_test(ctx)
             })
             .drop_without_applying_deltas();
         app.poll_zip_enumerate();

@@ -43,7 +43,7 @@ PはParkedLive media、AはApp-global。rootのContextとviewerのcontext identi
 | O2 | startup visibility / present watch / owner / notice / geometry / deferred size | serviceと実表示ACK・frame操作の既存順序 | A / root HWND | owner pollはlogic候補、表示ACK・geometry frameはui |
 | O3 | service_update_registered_writers | page-edit/rating/tag repaint登録とreconciliation | A / R、既存registry | logic候補 |
 | O4 | clipboard / captureの既存poll | process clipboard snapshotと選択 | A | 段1b-3で整理、今回順序不変 |
-| O5 | render_update_before_frame | pin refresh prune、collection UI、mounted document owner | A / R | ui継続あり（C3） |
+| O5 | render_update_before_frame | pin refresh prune、collection UI、mounted document owner、archive結果回収・採用 (§1.1046) | A / R | ui継続あり（C3）。archiveは描画から分離し、native等の全returnより前で一度だけ回収 |
 | O6 | defer_*_root_close 3本 | settings/composition/ZIP modal中のroot Close消費 | root | ui。子Close hookとは別契約 |
 | O7 | non-Windows preview poll、poll_image_folder_zip | 元のcontextでcancel/worker/変換進行 | R / operation起点のM | 非表示候補。ただし採用継続を含め段3で再監査 |
 | F1 | render_update_begin | tray wake ACK、heartbeat、Remote進行、modal診断 | A / R、既存Remote close owner | ui継続あり（C1） |
@@ -83,7 +83,7 @@ PはParkedLive media、AはApp-global。rootのContextとviewerのcontext identi
 | F35 | post_render_native_drag → post_render_scroll_bookkeeping | native D&D境界、settle/auto-aspect deadline | R / root HWND | ui後処理。既存modal/時計を維持 |
 | F36 | key overlay / Remote dialogs → external-tool authorize → perf finish | 実際のUI Cancel/Esc通過後のspawn境界ACK | R / A | ui後処理。前倒し禁止 |
 | O8 | render_update_after_frame | composition operation/save/read採用 | A / R / 既存registryが選ぶM | ui継続あり（C3・C5）。update_frameの全return後も実行 |
-| O9 | render_update_owner_dialogs | composition/ZIP/capture/EPUB/password UI | R、専用viewportは既存callbackのM | ui。parkedへの新しいdialog serviceはしない |
+| O9 | render_update_owner_dialogs | composition/ZIP/capture/EPUB/password/archive UI | R、専用viewportは既存callbackのM | ui。archiveの描画先は単一判定でROOT/通常静止画全画面を排他配送 (§1.1046)。parkedへの新しいdialog serviceはしない |
 | O10 | post_render_sidecar_restore → test-script finish → post_render_favorite_writes | 復旧取消/保存終端、favorite保存差分検出 | 復旧要求のcontextをM、favoriteはR | 非表示候補でもterminal frameのmodal gateを前倒ししない |
 | O11 | render_update_external_tool_checkpoint → maximize/normal-present/runtime cleanup ACK → outer perf/trace finish | 早期return時UI補完、実表示後の終端 | root / A | ui後処理。cumulative_frame_nr > 0は実表示前cleanup抑止として維持 |
 

@@ -619,7 +619,27 @@ ZIP / 直接 RAR / キャッシュ RAR は共通。PDF の通常の先頭ペー�
 | sidecar / ページ索引準備 | 変更なし。開始時に起床し、`poll_sidecar_restore_projected` の keep tail が pending 中 16 ms の再要求を続ける。 |
 | Collection snapshot / prepare / candidate preflight / PDF password preflight | 変更なし。`CollectionNavigationPending::poll_delay` と `poll_collection_navigation` の末尾が各 phase を再要求し、snapshot 開始も 16 ms を要求する。物理 child は修正済みの共通 preflight を使う。 |
 | SmartFolder child scan / prepare / preflight | 変更なし。既存 transition poll の pending 再要求に乗る。物理履歴の共通 preflight には上の修正が効く。 |
-| RAR の直接読み判定・変換 / EPUB 変換 | 変更なし。モーダルの準備/変換 phase と抑制中の archive dialog が既に再描画を要求する。変換後の physical preflight は上で修正。 |
+| RAR の直接読み判定・変換 / EPUB 変換 | §1.1041 では変更なし。ただし RAR は結果回収・採用が archive dialog 内にあり、native backdrop の早期 return では未回収だった。通常静止画全画面の確認・パスワード・エラーも ROOT の裏に隠れる (起床とは別問題)。§1.1046 で回収・採用を `render_update_before_frame` の単一 service へ移し、既存 100/80 ms の継続要求もそこで行う。通常静止画全画面は表示中の callback に一か所だけ描画し、native は利用者操作が要るとき通常表示へ戻す。EPUB は既存 owner の回収と静止画全画面 callback を維持。入力時の egui 起床と既存 pending の継続要求があるため、通常経路の repaint 欠落を追加の原因とはしていない。変換後の physical preflight は上で修正。 |
+
+### §1.1046 書庫の回収とダイアログ配送 (2026-12-11)
+
+実装済み・統括のテストとレビュー待ち。変更範囲は書庫の結果回収と main のダイアログ表示先。
+`service_archive_convert` は stale/remote 判定、メッセージ回収、直接 RAR / キャッシュ / 変換結果の
+採用を担当し、描画が早期 return する全フレームで `render_update_before_frame` から一度だけ動く。
+描画には結果回収を残さず、ROOT と既存 fullscreen callback が同じ `archive_convert_dialog_viewport`
+を使う。状態や専用配送 owner を増やさず、既存のモーダルによって操作の組合せを増やさない案を採用した。
+
+native 動画の黒 backdrop callback には EPUB/PDF を含む文書ダイアログの overlay 経路がないため、
+確認・パスワード・エラー待ちで既存の content close (`close_fullscreen_for_folder_nav_reopen`) を使い
+通常表示へ戻す。true close は採用待ちの本移動 owner まで取消すため使わない。直接読み可能な RAR の
+完了と確認なし変換にはこの close を掛けない。静止画全画面では staged 本移動の既存 owner を保ち、
+確認後の変換完了で次の本の先頭へ進む。キャンセルは既存の現在の本/一覧への帰路を維持する。
+detached の述語・viewport 配送経路は変更しない。まれな失敗は既定の割り切りで、新たな回復処理なし。
+
+追加の `boundary_advance_1023_section1046_*` テストは、実 fullscreen callback の pass での描画、
+ROOT 非描画、確認後の変換と先頭着地、キャンセル後の前後送り、描画からの回収分離、native 相当の
+状態でダイアログ描画を呼ばない直接 RAR 採用と確認時の通常表示を検査する。
+cargo・アプリ起動は実行していない。実 OS viewport/native presenter の確認は統括へ引き継ぐ。
 
 ### detached との境界と検証の引き継ぎ
 
