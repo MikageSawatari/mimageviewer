@@ -658,6 +658,12 @@ ROOT 非描画、確認後の変換と先頭着地、キャンセル後の前後
 実 worker を使い、表示終了後の複数フレームと確認後の先頭着地を検査する。
 `section1046_native_collection_explicit_cancel_retires_transferred_request` は明示取消の失効を検査する。
 物理移動の同型テストも複数フレームへ強化し、ダイアログ取消後の別本への往復も追加した。
+r2 では `ConvertiblePasswordRequired` も既存 `PreparedCollectionPhysicalNavigation` への転送に追加した。
+全9 preflight 結果を照合し、`PdfOpenFailure`／`ConvertibleArchive`／`ConvertiblePasswordRequired`／`RarOpen`
+は typed 転送、`PdfPasswordRequired` は専用待機、`Media`／`Folder`／`Zip`／`PdfPages` は通常採用と確認した。
+新しい owner は追加しない。`section1046_native_collection_password_survives_next_frame_and_lands` と
+`section1046_native_collection_password_cancel_retires_transferred_request` は実暗号化 RAR の preflight・
+password 再試行・変換を使い、複数フレームの保持・全画面先頭着地・Esc 取消を検査する。修正後は未実行。
 cargo・アプリ起動は実行していない。実 OS viewport/native presenter の確認は統括へ引き継ぐ。
 
 ### detached との境界と検証の引き継ぎ

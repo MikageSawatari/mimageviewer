@@ -18,18 +18,120 @@ fn tick(app: &mut App, ctx: &egui::Context) {
     app.poll_fs_nav_lock(ctx);
 }
 
-fn native_collection_archive(cancel_after_close: bool) {
+const ENCRYPTED_PASSWORD: &str = "public-mimageviewer-rar-test";
+
+fn preserve_real_password_preflight(app: &mut App, ctx: &egui::Context) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "encrypted Collection preflight did not complete"
+        );
+        let pending = app
+            .top_level_grid_view
+            .take_collection_navigation_pending()
+            .expect("accepted Collection request must remain pending");
+        if let CollectionNavigationPending::Preflighting {
+            request,
+            watch,
+            prepared,
+            target_kind,
+            cancel,
+            receiver,
+        } = pending
+        {
+            let ready = receiver
+                .recv_timeout(Duration::from_secs(30))
+                .expect("real encrypted archive preflight reply")
+                .expect("encrypted archive preflight succeeds")
+                .expect("encrypted first volume is an eligible target");
+            assert!(matches!(
+                ready.payload,
+                CollectionNavigationPreflightPayload::ConvertiblePasswordRequired
+            ));
+            // Requeue the real worker result unchanged, as the existing EPUB
+            // transfer regression does, then run the production commit boundary.
+            let (sender, receiver) = std::sync::mpsc::channel();
+            sender.send(Ok(Some(ready))).unwrap();
+            app.top_level_grid_view
+                .set_collection_navigation_pending(Some(
+                    CollectionNavigationPending::Preflighting {
+                        request,
+                        watch,
+                        prepared,
+                        target_kind,
+                        cancel,
+                        receiver,
+                    },
+                ));
+            app.poll_collection_navigation(ctx);
+            let Some(HistoryNavigationTransition::Physical(request)) =
+                app.top_level_grid_view.history_navigation_transition()
+            else {
+                panic!("password preflight must transfer to the typed physical continuation");
+            };
+            assert!(matches!(
+                request.intent,
+                PhysicalHistoryIntent::CollectionNavigation { .. }
+            ));
+            return;
+        }
+        app.top_level_grid_view
+            .set_collection_navigation_pending(Some(pending));
+        app.poll_collection_ui(ctx);
+        app.poll_collection_navigation(ctx);
+        std::thread::yield_now();
+    }
+}
+
+fn password_dialog_frame(app: &mut App, ctx: &egui::Context, key: Option<egui::Key>) {
+    ctx.run_pass(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            events: key
+                .into_iter()
+                .map(|key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+            ..Default::default()
+        },
+        |ctx| app.render_main_conversion_dialogs(ctx),
+    )
+    .drop_without_applying_deltas();
+}
+
+fn native_collection_archive(cancel_after_close: bool, password_required: bool) {
     let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
     let temp = tempfile::tempdir().unwrap();
     let video = temp.path().join("01-metadata-only.mp4");
-    let second = temp.path().join("02-solid.rar");
+    let second = temp.path().join(if password_required {
+        "header-encrypted.part1.rar"
+    } else {
+        "02-solid.rar"
+    });
     std::fs::write(&video, b"metadata only; no player is created").unwrap();
-    std::fs::copy(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/archives/multiwindow-rar-nav/02-solid.rar"),
-        &second,
-    )
-    .unwrap();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/archives");
+    if password_required {
+        for name in ["header-encrypted.part1.rar", "header-encrypted.part2.rar"] {
+            std::fs::copy(
+                fixtures
+                    .join("rar-header-encrypted-multipart-legacy-cache")
+                    .join(name),
+                temp.path().join(name),
+            )
+            .unwrap();
+        }
+    } else {
+        std::fs::copy(fixtures.join("multiwindow-rar-nav/02-solid.rar"), &second).unwrap();
+    }
     let (mut env, client) = super::tests::start_ready_app(&temp.path().join("collection.db"));
     let app = &mut env.app;
     app.indexer_init.mark_unavailable_if_not_ready();
@@ -65,6 +167,7 @@ fn native_collection_archive(cancel_after_close: bool) {
             .unwrap(),
     );
     let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
     let deadline = Instant::now() + Duration::from_secs(30);
     while !app.collection_catalog_contains(added.snapshot.collection_id()) {
         assert!(
@@ -98,15 +201,20 @@ fn native_collection_archive(cancel_after_close: bool) {
     assert!(app.native_video_fullscreen_active_for_main_backdrop());
     assert!(app.start_collection_outer_fullscreen_navigation(&ctx, index, true, false, false));
     let sequence = app.top_level_grid_view.collection_navigation_sequence();
+    if password_required {
+        preserve_real_password_preflight(app, &ctx);
+    }
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !app
-        .archive_convert
-        .as_ref()
-        .is_some_and(|state| matches!(state.phase, ArchiveConvertPhase::Confirm { .. }))
-    {
+    while !app.archive_convert.as_ref().is_some_and(|state| {
+        if password_required {
+            matches!(state.phase, ArchiveConvertPhase::PasswordRequired { .. })
+        } else {
+            matches!(state.phase, ArchiveConvertPhase::Confirm { .. })
+        }
+    }) {
         assert!(
             Instant::now() < deadline,
-            "Collection next book must reach confirmation"
+            "Collection next book must reach its requested dialog phase"
         );
         tick(app, &ctx);
         std::thread::yield_now();
@@ -145,6 +253,15 @@ fn native_collection_archive(cancel_after_close: bool) {
         );
         assert!(!cancel.load(Ordering::Relaxed));
         assert!(app.archive_convert.is_some());
+        if password_required {
+            let state = app.archive_convert.as_ref().unwrap();
+            assert!(matches!(
+                state.phase,
+                ArchiveConvertPhase::PasswordRequired { .. }
+            ));
+            assert_eq!(state.src_path, second);
+            assert!(Arc::ptr_eq(&state.cancel, &cancel));
+        }
         assert_eq!(
             app.archive_convert_dialog_viewport(),
             Some(egui::ViewportId::ROOT)
@@ -153,7 +270,11 @@ fn native_collection_archive(cancel_after_close: bool) {
     if cancel_after_close {
         // The accepted target is independent of presentation, not of its
         // navigation sequence. Explicit cancellation must still revoke it.
-        app.cancel_collection_navigation_intent();
+        if password_required {
+            password_dialog_frame(app, &ctx, Some(egui::Key::Escape));
+        } else {
+            app.cancel_collection_navigation_intent();
+        }
         tick(app, &ctx);
         tick(app, &ctx);
         assert!(cancel.load(Ordering::Relaxed));
@@ -165,6 +286,37 @@ fn native_collection_archive(cancel_after_close: bool) {
         );
         assert_eq!(app.effective_folder(), source);
     } else {
+        if password_required {
+            // Use the real ROOT password widget/Enter handler and real UnRAR
+            // retry. No synthesized password phase, scan result, or summary.
+            app.archive_convert.as_mut().unwrap().password_input = ENCRYPTED_PASSWORD.into();
+            for _ in 0..3 {
+                password_dialog_frame(app, &ctx, None);
+            }
+            password_dialog_frame(app, &ctx, Some(egui::Key::Enter));
+            assert_eq!(
+                app.archive_convert.as_ref().unwrap().password.as_deref(),
+                Some(ENCRYPTED_PASSWORD)
+            );
+            assert!(Arc::ptr_eq(
+                &app.archive_convert.as_ref().unwrap().cancel,
+                &cancel
+            ));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !app
+                .archive_convert
+                .as_ref()
+                .is_some_and(|state| matches!(state.phase, ArchiveConvertPhase::Confirm { .. }))
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "password retry must reach conversion confirmation"
+                );
+                tick(app, &ctx);
+                std::thread::yield_now();
+            }
+            assert!(app.staged_archive_conversion_is_current(request_id));
+        }
         app.confirm_archive_convert_for_test();
         let deadline = Instant::now() + Duration::from_secs(30);
         while app.effective_folder().as_ref() != Some(&second) || app.fullscreen_idx != Some(0) {
@@ -175,8 +327,13 @@ fn native_collection_archive(cancel_after_close: bool) {
             tick(app, &ctx);
             std::thread::yield_now();
         }
+        let expected_page = if password_required {
+            "page.png"
+        } else {
+            "page01.png"
+        };
         assert!(
-            matches!(&app.items[0], GridItem::ZipImage { entry_name, .. } if entry_name == "page01.png")
+            matches!(&app.items[0], GridItem::ZipImage { entry_name, .. } if entry_name == expected_page)
         );
         assert!(app.archive_convert.is_none());
         assert_eq!(app.viewer_presentation, ViewerPresentation::Fullscreen);
@@ -186,10 +343,22 @@ fn native_collection_archive(cancel_after_close: bool) {
 
 #[test]
 fn section1046_native_collection_request_survives_next_frame_and_lands() {
-    native_collection_archive(false);
+    native_collection_archive(false, false);
 }
 
 #[test]
 fn section1046_native_collection_explicit_cancel_retires_transferred_request() {
-    native_collection_archive(true);
+    native_collection_archive(true, false);
+}
+
+#[test]
+fn section1046_native_collection_password_survives_next_frame_and_lands() {
+    // Before r2, the real ConvertiblePasswordRequired payload takes the untyped owner path.
+    native_collection_archive(false, true);
+}
+
+#[test]
+fn section1046_native_collection_password_cancel_retires_transferred_request() {
+    // Before r2, native close invalidates the password owner before explicit cancellation.
+    native_collection_archive(true, true);
 }

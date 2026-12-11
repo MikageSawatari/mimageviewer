@@ -4400,6 +4400,7 @@ impl App {
                 ready.payload,
                 CollectionNavigationPreflightPayload::PdfOpenFailure(_)
                     | CollectionNavigationPreflightPayload::ConvertibleArchive(_)
+                    | CollectionNavigationPreflightPayload::ConvertiblePasswordRequired
                     | CollectionNavigationPreflightPayload::RarOpen
             )
         {
@@ -4412,6 +4413,9 @@ impl App {
                 }
                 CollectionNavigationPreflightPayload::ConvertibleArchive(summary) => {
                     PhysicalHistoryPreflightPayload::ConvertibleArchive(summary)
+                }
+                CollectionNavigationPreflightPayload::ConvertiblePasswordRequired => {
+                    PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired
                 }
                 CollectionNavigationPreflightPayload::RarOpen => {
                     PhysicalHistoryPreflightPayload::RarOpen
