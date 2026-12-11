@@ -1009,8 +1009,10 @@ CLAUDE.md「設計の簡素化」に沿って検討した結果:
 
 ## 15. 変換書庫を見ているときの既定の場所 (§1.1014)
 
-状態: **実装済み・統括のテストと独立レビュー待ち (agycmp/1014-a)**。
-利用者の指示で cargo は fmt 以外実行していない。コンパイル・テスト・製品起動・実機確認は未実施。
+状態: **実装済み・統括の再テストと独立再レビュー待ち (agycmp/1014-a)**。
+統括は初回実装 `4e8727e4a` のコンパイルと関連 290 テスト成功を報告した（filter は下記）。
+同コミットの独立レビューは REVISE。開く対象への保存先用解決の適用を撤回した今回差分のコンパイル・テストは未実施。
+利用者の指示で実装担当は cargo を fmt 以外実行していない。製品起動・実機確認も行っていない。
 観測はバックログに記録されたサブ PC の Claude の結果で、この実装担当が再現したものではない。
 バックログの §1.1005 本文は現ツリーに無く、同項の実装記録は上の §14 と既存コード・テストで照合した。
 
@@ -1022,7 +1024,7 @@ CLAUDE.md「設計の簡素化」に沿って検討した結果:
 | 画像保存・SNS 分割 `ui_fullscreen.rs::open_export_dialog` / `export_source_info_for_idx`、同ファイルの保存先 picker | 有効な前回先、なければ §1.1005 の可視元書庫の親 | 有効な前回先、なければ ZIP/PDF の親 | 既に対応、変更なし |
 | パラパラ `ui_flipbook.rs::flipbook_spec` の metadata、`ui_flipbook/export.rs::save_flipbook_export`、`flipbook/export_model.rs::ExportDestination::directory` | 可視元書庫の親（＋指定サブフォルダ）または指定先 | ZIP/PDF の親（＋指定サブフォルダ）または指定先 | 既に対応、変更なし |
 | 結合 `ui_dialogs/image_combine.rs::DialogItem::new` / `CombineDialogState::output_dir`、同ファイルの保存先 picker | 先頭が cache 内ページなら cache ZIP の親だった。元書庫の親にする | 先頭画像の ZIP/PDF の親、または指定先 | 修正 |
-| 「フォルダを開く」メニュー `ui_main.rs`、キー `app/update_phases.rs` → `ui_dialogs/open_folder.rs::open_folder_dialog_from_current_location` | cache ZIP のパスが入力されていた。元書庫の親にする | ZIP/PDF のパス自体を入力する既存処理を維持 | 修正 |
+| 「フォルダを開く」メニュー `ui_main.rs`、キー `app/update_phases.rs` → `ui_dialogs/open_folder.rs::show_open_folder_dialog_window` | 従来どおり `current_folder` の cache ZIP 自体を入力する | ZIP/PDF のパス自体を入力する既存処理を維持 | 保存先とは意味が違うため対象外。初回実装の親への変更を撤回 |
 | キャプチャ `app.rs::capture_output_dir_path`（画像・動画共通） | 設定先、未指定ならピクチャ内の既定先 | 同左 | 現在場所を使わない |
 | 深度動画 `app/depth_export.rs::save_depth_export`、コレクション等の import/export `ui_main.rs`、環境設定 import/export | 明示した初期フォルダなし（OS のダイアログに委ねる） | 同左 | 現在場所を使わない |
 | 透かし画像、フォント、スタンプ、追加 LUT、設定復元等のファイル選択 | 透かしは設定済み画像の親。ほかは明示した初期フォルダなし | 同左 | 現在場所を使わない |
@@ -1043,8 +1045,9 @@ CLAUDE.md「設計の簡素化」に沿って検討した結果:
   先頭が変われば保存先も正しく変わる。新規と再編集を共通の構築関数に通し、decode source・保存 recipe・
   指定先・再編集の置換先は維持する。新しい pending / bool / Option は追加しない。
 - 簡素化: 保存先を現在の App から毎描画時に引き直す案は採らず、結合の既存モーダル内の項目に捕捉する。
-  新しい非同期処理・モーダル・追従状態は不要。「フォルダを開く」はメニューと既存 KeyAction の初期化を共有し、
-  キーの割り当て・イベント配送を変えない。detached・複数ウィンドウの経路は変更しない。
+  新しい非同期処理・モーダル・追従状態は不要。保存先 helper は保存・書き出しにだけ使い、
+  「フォルダを開く」のメニューと既存 KeyAction は変更前の初期化へ戻した。
+  キーの割り当て・イベント配送、detached・複数ウィンドウの経路は変更しない。
   まれな失敗は既定の割り切り（ログ＋通知）のままで、回復処理を追加しない。
 - 通常 ZIP/PDF の一括・開く画面へ渡す値を親に統一する案は、リリース済みの挙動変更となるため採らない。
   OS のフォルダ選択画面がファイルの初期値をどう扱うかは今回実機未確認で、必要なら別途仕様判断する。
@@ -1058,11 +1061,25 @@ CLAUDE.md「設計の簡素化」に沿って検討した結果:
 - `batch_initial_directory_1014_preserves_saved_destination_priority`
 - `batch_initial_directory_1014_preserves_plain_folder_zip_pdf_and_empty_defaults`
 - `image_combine_initial_directory_1014_tracks_logical_source_through_reorder`
-- `open_folder_initial_directory_1014_uses_original_parent_and_preserves_plain_locations`
+- `open_folder_initial_directory_1014_preserves_navigation_target_for_menu_and_key`（Windows。実メニュー・キー handler から開き、変換 cache ZIP／通常フォルダ／ZIP／PDF／場所なしの従来の入力値を検査）
 
 追加分の nextest filter は `test(initial_directory_1014)`。
 関連既存分を含めるなら `test(initial_directory_1014) | test(export_5150_tests) | test(ui_dialogs::export_batch) | test(image_combine) | test(ui_flipbook) | test(ui_dialogs::open_folder)`。
-修正前のコード読みでは、一括は cache ZIP 自体、結合は cache ZIP の親、開く初期値は cache ZIP 自体を返すため、
-各入口の元書庫の親を期待する assertion が落ちる（実行による red 確認ではない）。保存先優先順と通常 ZIP/PDF のテストは挙動保護。
+統括が初回実装へ実行した 290 件の filter は `test(initial_directory_1014) | test(/export_batch/) | test(/image_combine/) | test(/open_folder/)`。今回差分は再実行待ち。
+§1.1014 修正前のコード読みでは、一括は cache ZIP 自体、結合は cache ZIP の親を返すため、
+保存先を元書庫の親と期待する assertion が落ちる（実行による red 確認ではない）。保存先優先順と通常 ZIP/PDF のテストは挙動保護。
+開く画面の親フォルダ期待テストは削除し、実入口の回帰テストへ置換した。これは初回実装 `4e8727e4a` では両入口で親が入力されるため失敗し、
+今回の変更前の挙動への復帰を保護する（コード読みのみ、未実行）。
+
+### 独立レビュー REVISE の P2 対応
+
+指摘は真。初回実装の `open_folder_dialog_from_current_location` は保存先用 helper で元書庫の親を入力し、
+`show_open_folder_dialog_window` は確定された入力を `resolve_openable_path` に渡す。
+同 resolver は存在するフォルダをそのまま返すので、Ctrl+O → Enter が親フォルダへの移動に変わっていた。
+保存先と開く対象を同じ規則で解決したことが範囲外の操作変更だったため、初期化の共通関数を外し、
+メニュー・キーの製品コードを `4e8727e4a` の親コミットと同じ処理へ戻した。
+
+厳密には変更前の入力も元の `.7z` ではなく `current_folder` の cache ZIP だった。
+その既存の論理元パスの問題は今回直さず、保存先の修正とは別の仕様・調査事項に分ける。
 再編集で保存済みの recipe が cache を参照し、現在の mount がその alias を持たない場合の元書庫復元は今回扱わない。
 永続値の変更や cache → 元書庫の逆引きを加えず、元書庫の identity を recipe に持たせるかは別途設計事項とする。

@@ -752,7 +752,7 @@ Windowsのpublishは捕捉済みHRESULTからWin32 codeを保持し、UIには
 (`open_archive_via_cache` が set、`effective_folder()` =
 `archive_source_override.or(current_folder)`)。
 
-保存先の未設定時の一括エクスポート、画像結合の先頭画像の保存先、「フォルダを開く」の初期入力も元書庫のあるフォルダを使う (§1.1014)。
+保存先の未設定時の一括エクスポートと、画像結合の先頭画像の保存先は元書庫のあるフォルダを使う (§1.1014)。
 前回の保存先や明示した保存先を優先し、通常 ZIP/PDF の既定は変更しない。
 
 一覧採用時の★フィルタ一時解除（入場・帰還）の共通判定は、`install_loading_items_inner` で

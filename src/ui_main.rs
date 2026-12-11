@@ -11264,7 +11264,13 @@ impl App {
                                     match command {
                                         MenuCommandId::FileOpenFolder => {
                                             if ui.button(&open_folder_menu_label).clicked() {
-                                                self.open_folder_dialog_from_current_location();
+                                                // 既に現在フォルダが設定されていれば初期値として補完
+                                                self.open_folder_input = self
+                                                    .current_folder
+                                                    .as_ref()
+                                                    .map(|p| p.to_string_lossy().to_string())
+                                                    .unwrap_or_default();
+                                                self.open_folder_dialog.open();
                                                 ui.close();
                                             }
                                         }

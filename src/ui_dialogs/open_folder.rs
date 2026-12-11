@@ -16,19 +16,6 @@ use eframe::egui;
 use crate::app::App;
 
 impl App {
-    pub(crate) fn open_folder_dialog_from_current_location(&mut self) {
-        self.open_folder_input = self
-            .current_folder
-            .as_deref()
-            .map(|location| {
-                self.destination_directory_for_location(location, location)
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .unwrap_or_default();
-        self.open_folder_dialog.open();
-    }
-
     pub(crate) fn show_open_folder_dialog_window(
         &mut self,
         ctx: &egui::Context,
@@ -152,37 +139,6 @@ mod ime_handler_tests {
         cell::{Cell, RefCell},
         rc::Rc,
     };
-
-    #[test]
-    fn open_folder_initial_directory_1014_uses_original_parent_and_preserves_plain_locations() {
-        let mut app = crate::app::setup_app_for_test();
-        for extension in ["rar", "7z", "lzh"] {
-            let original = app.tmp.path().join(format!("Library/book.{extension}"));
-            app.current_folder = Some(crate::archive_cache::cache_zip_path_for_data_dir(
-                app.tmp.path(),
-                &original,
-            ));
-            app.archive_source_override = Some(original.clone());
-            app.open_folder_dialog_from_current_location();
-            assert!(app.open_folder_dialog.is_open());
-            assert_eq!(
-                app.open_folder_input,
-                original.parent().unwrap().to_string_lossy()
-            );
-            app.open_folder_dialog.close();
-        }
-        app.archive_source_override = None;
-        for location in ["Pictures", "Library/book.zip", "Library/book.pdf"] {
-            let location = app.tmp.path().join(location);
-            app.current_folder = Some(location.clone());
-            app.open_folder_dialog_from_current_location();
-            assert_eq!(app.open_folder_input, location.to_string_lossy());
-            app.open_folder_dialog.close();
-        }
-        app.current_folder = None;
-        app.open_folder_dialog_from_current_location();
-        assert!(app.open_folder_input.is_empty());
-    }
 
     #[derive(Clone, Copy, Debug)]
     enum Dialog {

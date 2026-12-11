@@ -1250,7 +1250,12 @@ impl App {
         {
             let ctrl_o = self.keymap.pressed_action(ctx, KeyAction::GlobalOpenFolder);
             if ctrl_o {
-                self.open_folder_dialog_from_current_location();
+                self.open_folder_input = self
+                    .current_folder
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                self.open_folder_dialog.open();
             }
         }
 
