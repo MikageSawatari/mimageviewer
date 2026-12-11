@@ -11,6 +11,90 @@ mod export_refresh_book_root_tests;
 mod preset_tests;
 mod watermark_tests;
 
+fn initial_folder(app: &App) -> std::path::PathBuf {
+    let BatchDestination::Folder { path, .. } = app.batch_export_initial_options().destination
+    else {
+        panic!("expected Folder destination");
+    };
+    path
+}
+
+#[test]
+fn batch_initial_directory_1014_uses_original_archive_parent_without_saved_destination() {
+    for extension in ["rar", "7z", "lzh"] {
+        let mut app = crate::app::setup_app_for_test();
+        let original = app.tmp.path().join(format!("Library/book.{extension}"));
+        let cache = crate::archive_cache::cache_zip_path_for_data_dir(app.tmp.path(), &original);
+        app.current_folder = Some(cache.clone());
+        app.archive_source_override = Some(original.clone());
+        app.settings.export_batch_options = None;
+        app.settings.export_batch_directory = None;
+        app.settings.export_last_directory = None;
+
+        assert_eq!(initial_folder(&app), original.parent().unwrap());
+        // Resolving a dialog default never changes the mounted decode location.
+        assert_eq!(app.current_folder.as_ref(), Some(&cache));
+        assert_eq!(app.archive_source_override.as_ref(), Some(&original));
+        assert!(app.settings.export_batch_options.is_none());
+    }
+}
+
+#[test]
+fn batch_initial_directory_1014_preserves_saved_destination_priority() {
+    let mut app = crate::app::setup_app_for_test();
+    let original = app.tmp.path().join("Library/book.7z");
+    app.current_folder = Some(crate::archive_cache::cache_zip_path_for_data_dir(
+        app.tmp.path(),
+        &original,
+    ));
+    app.archive_source_override = Some(original.clone());
+    app.settings.export_batch_options = None;
+    let batch = app.tmp.path().join("batch");
+    std::fs::create_dir(&batch).unwrap();
+    // Batch's legacy fallback deliberately accepts the last directory without stat.
+    let last = app.tmp.path().join("last-not-created");
+    app.settings.export_batch_directory = Some(batch.clone());
+    app.settings.export_last_directory = Some(last.clone());
+    assert_eq!(initial_folder(&app), batch);
+
+    app.settings.export_batch_directory = Some(app.tmp.path().join("missing"));
+    assert_eq!(initial_folder(&app), last);
+    app.settings.export_batch_directory = None;
+    assert_eq!(initial_folder(&app), last);
+
+    let explicit = app.tmp.path().join("explicit");
+    let mut options = app.batch_export_initial_options();
+    if let BatchDestination::Folder { path, .. } = &mut options.destination {
+        *path = explicit.clone();
+    }
+    app.settings.export_batch_options = Some(options.clone());
+    assert_eq!(initial_folder(&app), explicit);
+    options.destination = BatchDestination::SameAsSource {
+        subfolder: "copies".into(),
+    };
+    app.settings.export_batch_options = Some(options.clone());
+    assert_eq!(
+        app.batch_export_initial_options().destination,
+        options.destination
+    );
+}
+
+#[test]
+fn batch_initial_directory_1014_preserves_plain_folder_zip_pdf_and_empty_defaults() {
+    let mut app = crate::app::setup_app_for_test();
+    app.settings.export_batch_options = None;
+    app.settings.export_batch_directory = None;
+    app.settings.export_last_directory = None;
+    app.archive_source_override = None;
+    for location in ["Pictures", "Library/book.zip", "Library/book.pdf"] {
+        let location = app.tmp.path().join(location);
+        app.current_folder = Some(location.clone());
+        assert_eq!(initial_folder(&app), location);
+    }
+    app.current_folder = None;
+    assert!(initial_folder(&app).as_os_str().is_empty());
+}
+
 fn item() -> BatchExportItem {
     BatchExportItem::new(
         "画像の名前".into(),

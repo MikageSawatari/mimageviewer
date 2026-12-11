@@ -84,8 +84,28 @@ enum ItemStatus {
 struct DialogItem {
     id: usize,
     spec: CombineItemSpec,
+    /// Frozen with the source while its mounted archive alias is available.
+    /// Kept out of the persisted recipe and moved with the item on reordering.
+    source_directory: PathBuf,
     name: String,
     status: ItemStatus,
+}
+
+impl DialogItem {
+    fn new(app: &App, id: usize, spec: CombineItemSpec) -> Self {
+        let location = source_path(&spec.source);
+        let source_directory = app.destination_directory_for_location(
+            location,
+            location.parent().unwrap_or(Path::new("")),
+        );
+        Self {
+            id,
+            name: source_name(&spec.source, false),
+            spec,
+            source_directory,
+            status: ItemStatus::Preparing,
+        }
+    }
 }
 
 struct Preview {
@@ -344,7 +364,7 @@ impl CombineDialogState {
             Destination::FirstImageFolder => self
                 .items
                 .first()
-                .and_then(|item| source_path(&item.spec.source).parent())
+                .map(|item| item.source_directory.as_path())
                 .unwrap_or(Path::new(""))
                 .to_path_buf(),
             Destination::Folder(path) => path.clone(),
@@ -797,17 +817,16 @@ impl App {
             .map(|(id, target)| {
                 let source =
                     source_for_target(self, target).ok_or("結合する画像を特定できません")?;
-                Ok(DialogItem {
+                Ok(DialogItem::new(
+                    self,
                     id,
-                    name: source_name(&source, false),
-                    spec: CombineItemSpec {
+                    CombineItemSpec {
                         composition_identity: None,
                         annotation_space: None,
                         source,
                         label_override: None,
                     },
-                    status: ItemStatus::Preparing,
-                })
+                ))
             })
             .collect::<Result<Vec<_>, &str>>();
         let items = match items {
@@ -1693,6 +1712,7 @@ fn fixture_state_with_fonts(
     let items = (0..4)
         .map(|id| DialogItem {
             id,
+            source_directory: PathBuf::from("C:/Pictures"),
             spec: CombineItemSpec {
                 composition_identity: None,
                 annotation_space: None,

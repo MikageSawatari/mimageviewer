@@ -7,6 +7,61 @@ use egui_kittest::{Harness, kittest::Queryable};
 use std::sync::{Arc, atomic::AtomicBool, mpsc};
 
 #[test]
+fn image_combine_initial_directory_1014_tracks_logical_source_through_reorder() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::setup_app_for_test();
+    let mut state = fixture_state(&ctx, false);
+    for extension in ["rar", "7z", "lzh"] {
+        let original = app.tmp.path().join(format!("Library/book.{extension}"));
+        let cache = crate::archive_cache::cache_zip_path_for_data_dir(app.tmp.path(), &original);
+        app.current_folder = Some(cache.clone());
+        app.archive_source_override = Some(original.clone());
+        let mut converted = state.items[0].spec.clone();
+        converted.source = CombineSourceRef::ZipEntry {
+            zip_path: cache.clone(),
+            entry_name: "nested/page.png".into(),
+        };
+        state.items = vec![DialogItem::new(&app, 0, converted)];
+        state.options.destination = Destination::FirstImageFolder;
+        assert_eq!(state.output_dir(), original.parent().unwrap());
+        assert_eq!(source_path(&state.items[0].spec.source), cache);
+
+        // Other sources must never borrow the mounted archive's alias.
+        for source in [
+            CombineSourceRef::ZipEntry {
+                zip_path: app.tmp.path().join("Other/plain.zip"),
+                entry_name: "page.png".into(),
+            },
+            CombineSourceRef::PdfPage {
+                pdf_path: app.tmp.path().join("Documents/book.pdf"),
+                page_num: 0,
+            },
+            CombineSourceRef::File {
+                path: app.tmp.path().join("Pictures/image.png"),
+            },
+        ] {
+            let expected = source_path(&source).parent().unwrap().to_owned();
+            let mut spec = state.items[0].spec.clone();
+            spec.source = source;
+            state.items.push(DialogItem::new(&app, 1, spec));
+            state.items.swap(0, 1);
+            assert_eq!(state.output_dir(), expected);
+            state.items.swap(0, 1);
+            state.items.pop();
+            assert_eq!(state.output_dir(), original.parent().unwrap());
+        }
+        let explicit = app.tmp.path().join("Chosen");
+        state.options.destination = Destination::Folder(explicit.clone());
+        assert_eq!(state.output_dir(), explicit);
+        // The dialog owns its frozen defaults independently of the live App.
+        app.current_folder = None;
+        app.archive_source_override = None;
+        state.options.destination = Destination::FirstImageFolder;
+        assert_eq!(state.output_dir(), original.parent().unwrap());
+    }
+}
+
+#[test]
 fn image_combine_remove_all_failed_shows_empty_reason_and_disables_export() {
     use egui_kittest::kittest::NodeT;
 
