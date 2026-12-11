@@ -59,7 +59,7 @@ fn paint_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
                 close || keys.close,
                 keys.close_to_page_list,
                 keys.ctrl_nav,
-                keys.sibling_nav,
+                keys.sibling_nav(),
                 keys.mouse_nav,
                 nav,
                 keys.jump_to,

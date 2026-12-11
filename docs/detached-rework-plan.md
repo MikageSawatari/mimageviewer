@@ -9477,3 +9477,16 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
   `01a23cfe-ffd0-73f2-82e1-91f7b6f7eddd`) が、症状パッチではなく構造的な追加であることに合意した。設計段階の R1〜R5 でも同じ判断。
   IR1 の言葉: 「既存の `FsExclusiveView`・`PlaneColorPhase`・`fullscreen_page_layout` 内の拡張であり、述語・viewport・入力配送・終了経路を
   変更していません。Box化もinactive contextを膨らませず、既存の移譲・drop経路を維持しています。」 IR2 (ACCEPT WITH NITS) で同意を維持。
+
+### 2026-12-11: §1.1040 末尾から本を開く要求の共用 (実装・未検証)
+
+- `FsKeyAction.book_nav` / `FsBookNavigationRequest` と `BookOpenPosition` が入力から読込後の着地までを所有する。
+  既存のSiblingFullscreen/ListOrderとdeferred reopenのpayloadを拡張し、別窓専用のbool/pendingは足していない。
+- F12の物理兄弟受付は既存の `detached_physical_folder_nav_available`、独立窓の拒否も既存の述語を共用する。
+  一覧順の表示先制限は `list_order_position` のまま。viewportの生成/配送/寿命、contextのmount/swapは変更しない。
+- `FsNavigationPurpose` と `FsFolderNavigationOrigin` の単発受付を一覧順/明示末尾の型付き由来へ一般化した。
+  FolderNavigationへ移る既存の表示待ちでも受付だけを引き継ぎ、位置の第二の正本やbusy boolにはしていない。
+  再表示は既存のstill-only資格を共用し、末尾の動画を選んで画像窓をmedia窓へ変えない。
+- これは症状guard/delay/retry/repaint/resetではなく、受理済み要求の位置と寿命を既存ownerで一致させる変更である。
+  **設計担当と独立レビューの合意は実装レビューで取る。合意済みとは扱わない。**
+- 正本は `operation-script-plan.md` §22 (D10を含む)。cargo/ビルド/テスト/実機確認は実装担当から実行していない。

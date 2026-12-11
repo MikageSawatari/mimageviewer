@@ -4869,7 +4869,7 @@ fn epub_modal_rejects_second_direct_open_and_cancel_preserves_history() {
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-        resume_to_last_page: (false).into(),
+        position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     });
@@ -5108,7 +5108,7 @@ fn epub_modal_blocks_pane_scan_until_cancel() {
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-        resume_to_last_page: (false).into(),
+        position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     });
@@ -5177,7 +5177,7 @@ fn epub_modal_blocks_failed_pane_scan_and_cancel_restores_source() {
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-        resume_to_last_page: (false).into(),
+        position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     });
@@ -5252,7 +5252,7 @@ fn epub_ready_pane_replacement_scenario(c_succeeds: bool) {
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-        resume_to_last_page: (false).into(),
+        position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     });
@@ -5391,7 +5391,7 @@ fn epub_published_stale_collection_reopen_preserves_other_pending_attachments() 
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-        resume_to_last_page: (false).into(),
+        position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     });
@@ -45422,7 +45422,7 @@ mod favorite_adjustment_defaults_tests {
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (true).into(),
+            position: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         });
@@ -45437,7 +45437,7 @@ mod favorite_adjustment_defaults_tests {
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -55326,7 +55326,7 @@ mod favorite_adjustment_defaults_tests {
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -56316,7 +56316,7 @@ mod favorite_adjustment_defaults_tests {
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -72625,7 +72625,7 @@ mod still_window_mode_key_tests {
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -72727,7 +72727,7 @@ mod still_window_mode_key_tests {
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-                resume_to_last_page: (false).into(),
+                position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
@@ -76574,7 +76574,9 @@ mod still_window_mode_key_tests {
         app.selected = Some(a_virtual_idx);
         app.grid_scroll.set_position(321.0);
         app.pending_folder_nav_steps = -2;
-        app.pending_folder_nav_mode = FolderNavMode::SiblingFullscreen;
+        app.pending_folder_nav_mode = FolderNavMode::SiblingFullscreen {
+            position: false.into(),
+        };
         app.settings.detached_viewer_open_images_in_window = true;
         let main_items_generation = app.items_generation;
         let parked_path = temp.path().join("parked.jpg");
@@ -79751,7 +79753,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             context.detached_viewer_independent_active = true;
         });
         app.pending_folder_nav_steps = -2;
-        app.pending_folder_nav_mode = FolderNavMode::SiblingFullscreen;
+        app.pending_folder_nav_mode = FolderNavMode::SiblingFullscreen {
+            position: false.into(),
+        };
         app.native_video_deferred_nav_delta = Some(-1);
         app.with_active_viewer_context(|mounted| {
             let active_id = mounted
@@ -79795,7 +79799,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         app.current_folder = Some(PathBuf::from(r"C:\main"));
         app.pending_folder_nav_steps = -2;
-        app.pending_folder_nav_mode = FolderNavMode::SiblingFullscreen;
+        app.pending_folder_nav_mode = FolderNavMode::SiblingFullscreen {
+            position: false.into(),
+        };
         app.native_video_deferred_nav_delta = Some(-1);
         app.show_search_bar = true;
 
@@ -80285,7 +80291,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-                resume_to_last_page: (false).into(),
+                position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
@@ -80325,7 +80331,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-                resume_to_last_page: (false).into(),
+                position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
@@ -80936,7 +80942,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-                resume_to_last_page: (false).into(),
+                position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
@@ -86424,7 +86430,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         });
@@ -86474,7 +86480,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 pdf_path: pdf,
                 page_num: 9,
             }),
-            resume_to_last_page: (true).into(),
+            position: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         });
@@ -87077,7 +87083,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-                resume_to_last_page: (false).into(),
+                position: (false).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
             });
@@ -102897,7 +102903,7 @@ mod smart_folder_transition_tests {
                     history_trigger: crate::app::HistoryTrigger::UserChosen,
                     resume_slideshow: false,
                     target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-                    resume_to_last_page: (false).into(),
+                    position: (false).into(),
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,
                 },
@@ -103221,7 +103227,7 @@ mod smart_folder_transition_tests {
             history_trigger: HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: false.into(),
+            position: false.into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         });
@@ -109218,7 +109224,7 @@ fn assert_no_fullscreen_fixed_key_action(action: crate::ui_fullscreen::FsKeyActi
     assert!(!action.close_to_page_list);
     assert!(action.page_nav.is_none());
     assert_eq!(action.ctrl_nav, None);
-    assert_eq!(action.sibling_nav, None);
+    assert_eq!(action.sibling_nav(), None);
     assert_eq!(action.jump_to, None);
 }
 

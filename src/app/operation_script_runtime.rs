@@ -226,8 +226,7 @@ impl ScriptRunResult {
                     || !matches!(action.page_transition, FsKeyPageTransition::Unchanged)
                     || !action.page_nav.is_none()
                     || action.ctrl_nav.is_some()
-                    || action.list_order_nav.is_some()
-                    || action.sibling_nav.is_some()
+                    || action.book_nav.is_some()
                     || action.mouse_nav.is_some()
                     || action.jump_to.is_some()
                     || action.close

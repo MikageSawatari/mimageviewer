@@ -185,6 +185,19 @@ egui と native 動画の resolver / dispatcher、双方の動画ヘルプへ登
 §1.682 では accepted run 付き scope と logical_source の照合で Everything の列を分離し、既存の入力 handler・gate は変更しない。
 詳細は [一覧順ナビゲーション設計](list-order-book-navigation-plan.md) を参照。
 
+2026-12-11 §1.1040: `FsSiblingPrevLast` / `FsListOrderPrevLast` は `FsImage` / Press、
+既定なし、`SinglePerFrame`。表示名は「前の兄弟フォルダを末尾から開く」
+「一覧の表示順で前の本を末尾から開く」。操作カスタマイズと `?` の画像用一覧に出し、
+動画・音声・native VK・ページ一覧へは追加しない。enum / ALL_ACTIONS / ini 名 / 説明 / context /
+trigger / default と `[FsImage]` の default ini、検索の操作 inventory を揃える。
+マウス・ジェスチャー・リング・パッドは直接操作候補を増やさず、手動スクリプトのスロット経由とする。
+兄弟末尾は物理兄弟・タグ結果委譲、一覧順末尾は ListOrder の既存範囲だけで、
+Collection / Smart / ★固定では通知して移動しない。End 同等の末尾 (横長分割の前半) に着き、
+保存位置より Last を優先するが hydration の読取・保存見開き調整の復元は残す。
+branch-only ZIP では直下画像を持つ最後の巻を選び、選定巻が全非表示ならその場で通知して終える。
+通常の本移動のキー・連打・復元規則は変えない。詳細は
+[操作スクリプト計画 §22](operation-script-plan.md)。
+
 2026-11-11 §1.688: 既存の場所操作（ドライブ、現在ドライブの root、ドライブ切替、場所▼の固定項目・整理先）を
 検索中も使用可能にする。キー・リング・ジェスチャ・マウスボタン・ゲームパッドの同等入口と場所リストは
 共通の型付き場所ジャンプを使い、成功採用でだけ検索を終了する。★固定・Everything 取得中の制限は維持する。

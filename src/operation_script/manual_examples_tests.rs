@@ -115,6 +115,7 @@ fn state(context: ScriptContext) -> StateSnapshot {
     s.item.height = Some(100);
     s.book.path = Some("C:/manga/LTR-book".into());
     s.page.is_last = Some(false);
+    s.page.is_first = Some(false);
     s.view.background = Some("black".into());
     s.view.direction = Some("ltr".into());
     s.view.depth = Some(false);
@@ -157,9 +158,60 @@ fn check(script: &CompiledOperationScript, s: &StateSnapshot, slot: u8, expected
 }
 
 #[test]
+fn script_1040_manual_previous_book_last_handles_unknown() {
+    let script = examples()
+        .into_iter()
+        .find(|(id, _)| *id == "previous-book-last")
+        .unwrap()
+        .1;
+    assert!(!script.has_on_event);
+    assert_eq!(script.slots.len(), 1);
+    for context in [
+        ScriptContext::Grid,
+        ScriptContext::FsImage,
+        ScriptContext::FsVideo,
+    ] {
+        for is_first in [None, Some(false), Some(true)] {
+            let mut snapshot = StateSnapshot::new(context);
+            snapshot.page.is_first = is_first;
+            let expected = match (context, is_first) {
+                (ScriptContext::FsImage, Some(true)) => &["FsSiblingPrevLast"][..],
+                (ScriptContext::FsImage, Some(false)) => &["FsPagePrev"][..],
+                _ => &[][..],
+            };
+            check(&script, &snapshot, 1, expected);
+        }
+    }
+    // Compile the documented one-name substitution too, using the HTML body.
+    let (_, body) = MANUAL
+        .split_once("data-operation-example=\"previous-book-last\">")
+        .unwrap();
+    let (body, _) = body.split_once("</code></pre>").unwrap();
+    let source = decode_source(body).replace("FsSiblingPrevLast", "FsListOrderPrevLast");
+    let list_order = CompiledOperationScript::compile(&source).unwrap();
+    assert!(!list_order.has_on_event);
+    for context in [
+        ScriptContext::Grid,
+        ScriptContext::FsImage,
+        ScriptContext::FsVideo,
+    ] {
+        for is_first in [None, Some(false), Some(true)] {
+            let mut snapshot = StateSnapshot::new(context);
+            snapshot.page.is_first = is_first;
+            let expected = match (context, is_first) {
+                (ScriptContext::FsImage, Some(true)) => &["FsListOrderPrevLast"][..],
+                (ScriptContext::FsImage, Some(false)) => &["FsPagePrev"][..],
+                _ => &[][..],
+            };
+            check(&list_order, &snapshot, 1, expected);
+        }
+    }
+}
+
+#[test]
 fn script_363_all_published_manual_examples_evaluate_with_real_engine_and_contract() {
     let scripts = examples();
-    assert_eq!(scripts.len(), 18);
+    assert_eq!(scripts.len(), 19);
     let cases: &[(&str, ScriptContext, &[&str])] = &[
         ("next-book", ScriptContext::FsImage, &["FsPageNext"]),
         (
@@ -227,7 +279,13 @@ fn script_363_all_published_manual_examples_evaluate_with_real_engine_and_contra
             &["VideoVolumeDown", "VideoVolumeDown", "VideoVolumeDown"],
         ),
         ("toggle-columns", ScriptContext::Grid, &["GridColumnCount8"]),
+        (
+            "previous-book-last",
+            ScriptContext::FsImage,
+            &["FsPagePrev"],
+        ),
     ];
+    assert_eq!(scripts.len(), cases.len());
     for ((id, script), (expected_id, context, expected)) in scripts.iter().zip(cases) {
         assert_eq!(id, expected_id);
         check(script, &state(*context), 1, expected);
@@ -254,6 +312,12 @@ fn script_363_published_examples_cover_branches_unknowns_and_secondary_slots() {
                 image.page.is_last = Some(true);
                 check(&script, &image, 1, &["FsSiblingNext"]);
                 image.page.is_last = None;
+                check(&script, &image, 1, &[]);
+            }
+            "previous-book-last" => {
+                image.page.is_first = Some(true);
+                check(&script, &image, 1, &["FsSiblingPrevLast"]);
+                image.page.is_first = None;
                 check(&script, &image, 1, &[]);
             }
             "named-spread" => {

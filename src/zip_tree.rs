@@ -625,6 +625,32 @@ impl ZipNavState {
         false
     }
 
+    /// Select the last direct-image-bearing level within the current subtree.
+    /// Only the accepted tree is inspected; display permission is resolved later.
+    /// The current level is the probe's root even when it has return ancestors,
+    /// so backward traversal cannot escape the requested subtree on exhaustion.
+    pub(crate) fn seek_last_images(&mut self, sort: SortOrder) -> bool {
+        let mut probe = self.clone();
+        let root = probe
+            .stack
+            .last()
+            .expect("ZipNavState stack is never empty")
+            .clone();
+        probe.stack = vec![root];
+        descend_to_last_descendant(&probe.tree, &mut probe.stack, sort);
+        let has_images = probe
+            .tree
+            .node_at(probe.current())
+            .is_some_and(|node| !node.images.is_empty());
+        if !has_images && !probe.dfs_step_to_images(false, sort) {
+            return false;
+        }
+        // Keep all accepted return levels, including the current root's raw
+        // prefix and explicit list choice. The probe adds only its descendants.
+        self.stack.extend(probe.stack.into_iter().skip(1));
+        true
+    }
+
     /// 現在階層を materialize した `(items, image_metas)` を返す薄いラッパー。
     pub fn materialize_current(&self, sort: SortOrder) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
         self.tree.materialize_level(self.current(), sort)
@@ -720,10 +746,21 @@ fn dfs_backward_step(tree: &ZipTree, stack: &mut Vec<ZipNavLevel>, sort: SortOrd
     let mut effective = stack[stack.len() - 2].display.clone();
     effective.push(prev_seg);
     let level = ZipNavLevel::for_requested(tree, &effective);
-    let mut effective = level.display.clone();
     stack.pop();
     stack.push(level);
-    // 前の兄弟の「最後の子孫」へ、各段 stack に積みながら降り切る (enter と同じ形を
+    descend_to_last_descendant(tree, stack, sort);
+    true
+}
+
+/// Descend from the current level to the last node in the same display DFS
+/// order, retaining the collapsed navigation levels used by ordinary entry.
+fn descend_to_last_descendant(tree: &ZipTree, stack: &mut Vec<ZipNavLevel>, sort: SortOrder) {
+    let mut effective = stack
+        .last()
+        .expect("zip nav stack is never empty")
+        .display
+        .clone();
+    // 現在ノードの「最後の子孫」へ、各段 stack に積みながら降り切る (enter と同じ形を
     // 保つので、着地後の BS が 1 段ずつ正しく戻れる)。
     loop {
         let Some(last) = tree
@@ -737,7 +774,6 @@ fn dfs_backward_step(tree: &ZipTree, stack: &mut Vec<ZipNavLevel>, sort: SortOrd
         effective = level.display.clone();
         stack.push(level);
     }
-    true
 }
 
 /// "a/b/" 形式の dir_prefix をセグメント列に分解 (末尾 '/'・空セグメント除去)。
@@ -1540,6 +1576,179 @@ mod tests {
 
     fn nav(names: &[&str]) -> ZipNavState {
         ZipNavState::new(Arc::new(tree(names)))
+    }
+
+    #[test]
+    fn book_1040_last_zip_seek_selects_last_volume_including_descended_node() {
+        let mut n = nav(&["volume01.zip/p1.jpg", "volume02.zip/p2.jpg"]);
+        assert!(n.seek_last_images(SortOrder::FileName));
+        assert_eq!(n.current(), s(&["volume02.zip"]));
+        assert_eq!(
+            img_names(n.tree.node_at(n.current()).unwrap()),
+            vec!["volume02.zip/p2.jpg"]
+        );
+        assert!(n.back());
+        assert!(n.at_root());
+        assert!(!n.back());
+    }
+
+    #[test]
+    fn book_1040_last_zip_seek_preserves_wrapper_raw_display_and_list_return() {
+        let source = tree(&[
+            "wrapper/volume2.zip/p1.jpg",
+            "wrapper/volume10.zip/cover.png",
+            "wrapper/volume10.zip/only/p2.jpg",
+        ]);
+        let mut policy = crate::file_type_visibility::FileTypeVisibility::default();
+        policy.excluded_extensions.insert("png".into());
+        let mut n = ZipNavState::new(Arc::new(source.project(&policy)));
+        n.choose_current_list(Some(4));
+        let root = n.stack.clone();
+        assert_eq!(n.current(), s(&["wrapper"]));
+        assert!(n.seek_last_images(SortOrder::Numeric));
+        assert_eq!(n.current(), s(&["wrapper", "volume10.zip", "only"]));
+        assert_eq!(n.current_raw(), s(&["wrapper", "volume10.zip"]));
+        let plan = n.chosen_list_return_plan().unwrap();
+        assert_eq!(plan.rows_above(), Some(4));
+        assert_eq!(plan.ancestor_display, s(&["wrapper"]));
+        assert_eq!(
+            n.current_parent_zipdir_prefix(),
+            Some(s(&["wrapper", "volume10.zip"]))
+        );
+        assert!(n.back());
+        assert_eq!(n.stack, root);
+        assert!(!n.back());
+    }
+
+    #[test]
+    fn book_1040_last_zip_seek_nested_subtree_keeps_existing_return_ancestors() {
+        let mut n = nav(&[
+            "root.jpg",
+            "A/a.zip/p1.jpg",
+            "A/z.zip/first/p2.jpg",
+            "A/z.zip/last/only/p3.jpg",
+            "Z/outside.jpg",
+        ]);
+        n.choose_current_list(Some(3));
+        n.enter("A/");
+        n.choose_current_list(Some(2));
+        let entry_stack = n.stack.clone();
+        assert!(n.seek_last_images(SortOrder::FileName));
+        assert_eq!(n.current(), s(&["A", "z.zip", "last", "only"]));
+        assert_eq!(&n.stack[..entry_stack.len()], entry_stack.as_slice());
+        assert!(n.back());
+        assert_eq!(n.current(), s(&["A", "z.zip"]));
+        assert!(n.back());
+        assert_eq!(n.stack, entry_stack);
+        assert!(n.back());
+        assert!(n.at_root());
+    }
+
+    #[test]
+    fn book_1040_last_zip_seek_uses_natural_and_descending_directory_order() {
+        for (sort, expected) in [
+            (SortOrder::Numeric, "volume10.zip"),
+            (SortOrder::NumericDesc, "volume1.zip"),
+        ] {
+            let mut n = nav(&[
+                "volume10.zip/p.jpg",
+                "volume1.zip/p.jpg",
+                "volume2.zip/p.jpg",
+            ]);
+            assert!(n.seek_last_images(sort));
+            assert_eq!(n.current(), s(&[expected]), "{sort:?}");
+        }
+    }
+
+    #[test]
+    fn book_1040_last_zip_seek_retreats_from_empty_descendants_to_direct_images() {
+        let source = tree(&[
+            "A/p.jpg",
+            "B/cover.jpg",
+            "B/first/page.png",
+            "B/last/deep/page.png",
+        ]);
+        let mut policy = crate::file_type_visibility::FileTypeVisibility::default();
+        policy.excluded_extensions.insert("png".into());
+        let mut n = ZipNavState::new(Arc::new(source.project(&policy)));
+        assert!(n.seek_last_images(SortOrder::FileName));
+        assert_eq!(n.current(), s(&["B"]));
+        assert_eq!(
+            img_names(n.tree.node_at(n.current()).unwrap()),
+            vec!["B/cover.jpg"]
+        );
+        assert!(n.back());
+        assert!(n.at_root());
+    }
+
+    #[test]
+    fn book_1040_last_zip_seek_preserves_stack_on_exhaustion() {
+        // Policy retains structural directories with no displayed images. A
+        // previous sibling has images, but is outside this call's input root.
+        let source = tree(&["A/outside.jpg", "B/first/page.png", "B/last/deep/page.png"]);
+        let mut policy = crate::file_type_visibility::FileTypeVisibility::default();
+        policy.excluded_extensions.insert("png".into());
+        let mut n = ZipNavState::new(Arc::new(source.project(&policy)));
+        n.choose_current_list(Some(7));
+        n.enter("B/");
+        n.choose_current_list(Some(2));
+        let before = n.clone();
+        assert!(!n.seek_last_images(SortOrder::FileName));
+        assert_eq!(n.stack, before.stack);
+        assert!(Arc::ptr_eq(&n.tree, &before.tree));
+        assert!(n.back());
+        assert!(n.at_root());
+        // From the archive root the same preceding volume is in scope.
+        assert!(n.seek_last_images(SortOrder::FileName));
+        assert_eq!(n.current(), s(&["A"]));
+
+        let mut empty = nav(&[]);
+        let before = empty.stack.clone();
+        assert!(!empty.seek_last_images(SortOrder::Numeric));
+        assert_eq!(empty.stack, before);
+    }
+
+    #[test]
+    fn book_1040_last_zip_seek_accepts_direct_images_at_input_root() {
+        let mut n = nav(&["root.jpg", "child/page.png"]);
+        n.enter("child/");
+        let before = n.stack.clone();
+        assert!(n.seek_last_images(SortOrder::FileName));
+        assert_eq!(n.stack, before);
+        let mut flat = nav(&["p1.jpg", "p2.jpg"]);
+        assert!(flat.seek_last_images(SortOrder::FileName));
+        assert!(flat.at_root());
+    }
+
+    #[test]
+    fn book_1040_last_zip_seek_agrees_with_forward_and_backward_image_dfs() {
+        for sort in [
+            SortOrder::FileName,
+            SortOrder::FileNameDesc,
+            SortOrder::Numeric,
+            SortOrder::NumericDesc,
+        ] {
+            let mut forward = nav(&[
+                "root.jpg",
+                "volume2.zip/cover.jpg",
+                "volume2.zip/extra/p2.jpg",
+                "volume10.zip/part2/p3.jpg",
+                "volume10.zip/part10/only/p4.jpg",
+            ]);
+            let mut last = forward.clone();
+            let mut visited = vec![forward.stack.clone()];
+            while forward.dfs_step_to_images(true, sort) {
+                visited.push(forward.stack.clone());
+            }
+            assert!(last.seek_last_images(sort));
+            assert_eq!(last.stack, forward.stack, "{sort:?}");
+            for expected in visited.iter().rev().skip(1) {
+                assert!(last.dfs_step_to_images(false, sort));
+                assert_eq!(&last.stack, expected, "{sort:?}");
+            }
+            assert!(last.at_root());
+            assert!(!last.dfs_step_to_images(false, sort));
+        }
     }
 
     #[test]

@@ -180,7 +180,11 @@ operations! {
     ];
     B, IMAGE => [FsPagePrev, FsPageNext, FsJumpFirst, FsJumpLast, FsFixedJumpPrev, FsFixedJumpNext];
     B, GRID => [GridMoveFirst, GridMoveLast];
-    C, IMAGE => [FsSiblingPrev, FsSiblingNext, FsCtrlNavPrev, FsCtrlNavNext, FsClose, FsBackToList];
+    C, IMAGE => [
+        FsSiblingPrev, FsSiblingNext, FsCtrlNavPrev, FsCtrlNavNext,
+        FsListOrderPrev, FsListOrderNext, FsSiblingPrevLast, FsListOrderPrevLast,
+        FsClose, FsBackToList,
+    ];
     C, VIDEO => [VideoPrevFile, VideoNextFile, VideoCloseFullscreen];
     C, GRID => [
         GridOpenSelected, GridParentFolder, GridHistoryBack, GridHistoryForward,
@@ -619,6 +623,77 @@ mod tests {
                 scope(ScriptContext::FsImage)
             ),
             Err(ValidationError::MultipleExternalResults)
+        );
+    }
+
+    #[test]
+    fn script_1040_contract_image_c_event_and_navigation_limits() {
+        for action in [
+            KeyAction::FsListOrderPrev,
+            KeyAction::FsListOrderNext,
+            KeyAction::FsSiblingPrevLast,
+            KeyAction::FsListOrderPrevLast,
+        ] {
+            let name = action.ini_name();
+            let operation = ALLOWED_OPERATIONS
+                .iter()
+                .find(|op| op.action == action)
+                .unwrap();
+            assert_eq!(operation.kind, OperationKind::C);
+            assert_eq!(operation.contexts, ScriptContexts::IMAGE);
+            assert_eq!(operation.event_permission, EventPermission::Forbidden);
+            assert!(validate_output(output(&[name]), scope(ScriptContext::FsImage)).is_ok());
+            assert!(
+                validate_output(
+                    output(&["RatingItem3", name]),
+                    scope(ScriptContext::FsImage)
+                )
+                .is_ok()
+            );
+            for context in [ScriptContext::Grid, ScriptContext::FsVideo] {
+                assert_eq!(
+                    validate_output(output(&[name]), scope(context)),
+                    Err(ValidationError::WrongContext { index: 0, action })
+                );
+            }
+            for events in [&[][..], &[ScriptEvent::Open][..], &[ScriptEvent::Page][..]] {
+                let mut context = scope(ScriptContext::FsImage);
+                context.invocation = ScriptInvocation::Event(events);
+                assert_eq!(
+                    validate_output(output(&[name]), context),
+                    Err(ValidationError::EventNotAllowed { index: 0, action })
+                );
+            }
+            assert_eq!(
+                validate_output(output(&[name, "FsBgCycle"]), scope(ScriptContext::FsImage)),
+                Err(ValidationError::NavigationNotLast { index: 0 })
+            );
+            for other in [
+                "FsPagePrev",
+                "FsJumpLast",
+                "FsSiblingPrev",
+                "FsListOrderNext",
+            ] {
+                for names in [[name, other], [other, name]] {
+                    assert_eq!(
+                        validate_output(output(&names), scope(ScriptContext::FsImage)),
+                        Err(ValidationError::MultipleNavigation)
+                    );
+                }
+            }
+            let mut context = scope(ScriptContext::FsImage);
+            context.navigation_already_accepted = true;
+            assert_eq!(
+                validate_output(output(&[name]), context),
+                Err(ValidationError::NavigationConflict)
+            );
+        }
+        assert_eq!(
+            validate_output(
+                output(&["FsSiblingPrev", "FsJumpLast"]),
+                scope(ScriptContext::FsImage)
+            ),
+            Err(ValidationError::MultipleNavigation)
         );
     }
 

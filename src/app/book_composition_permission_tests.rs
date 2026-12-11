@@ -389,7 +389,7 @@ fn deferred_projection_wait_is_retired_by_close_source_replacement_and_fork() {
             history_trigger: HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: super::super::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         };
@@ -441,7 +441,7 @@ fn deferred_projection_carry_requires_original_context_generation_and_scope() {
             history_trigger: HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: super::super::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         };
@@ -2317,10 +2317,567 @@ fn all_hidden_zip_level_keeps_dfs_continuation_for_manual_and_slideshow() {
     }
 }
 
+fn book_1040_last_permission_fixture(
+    hidden_pages: &[usize],
+    spread: crate::settings::SpreadMode,
+) -> (
+    crate::app::tests::phase_c_support::AppTestEnv,
+    BookCompositionService,
+    crate::book_composition::BookCompositionProcessOwner,
+) {
+    use crate::app::book_materialization::{
+        BookScope, ProjectionRecipe, materialize_archive_level,
+    };
+    use std::{io::Write, sync::Arc};
+
+    let mut env = crate::app::tests::phase_c_support::setup_app();
+    env.settings.detached_viewer_open_images_in_window = false;
+    let root = env.tmp.path().join("last-permission.zip");
+    let names = [
+        "a-previous/page.png",
+        "b-target/001.png",
+        "b-target/002.png",
+        "b-target/003.png",
+        "b-target/004.png",
+        "c-next/page.png",
+    ];
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(8, 12)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&root).unwrap());
+    for name in names {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(png.get_ref()).unwrap();
+    }
+    zip.finish().unwrap();
+    let tree = Arc::new(crate::zip_tree::ZipTree::build(
+        root.clone(),
+        names
+            .into_iter()
+            .map(|name| crate::zip_loader::ZipImageEntry {
+                entry_name: name.into(),
+                uncompressed_size: 0,
+                mtime: 0,
+                container_ancestry: vec![],
+            })
+            .collect(),
+    ));
+    let prefix = vec!["b-target".to_owned()];
+    let (items, metas) = materialize_archive_level(
+        &tree,
+        &prefix,
+        crate::app::BOOK_READING_PAGE_ORDER,
+        Some(&env.settings.grid_display_order),
+    );
+    env.current_folder = Some(root.clone());
+    env.zip_nav =
+        Some(crate::zip_tree::ZipNavState::restore_prefix(tree.clone(), "b-target/").unwrap());
+    env.items = items;
+    env.image_metas = metas;
+    env.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; 4];
+    env.visible_indices = vec![0, 1, 2, 3];
+    env.items_generation += 1;
+    env.page_identity_index = Arc::new(
+        crate::app::file_type_resume::PreparedPageIdentityIndex::prepare(
+            &env.items,
+            Some(&root),
+            env.settings.file_type_visibility.clone(),
+        ),
+    );
+    env.projection_recipe = ProjectionRecipe::Book(BookScope::Archive {
+        logical_root: root.clone(),
+        prefix: prefix.clone(),
+    });
+    env.fullscreen_idx = None;
+    env.selected = Some(0);
+    env.spread_mode = spread;
+    env.reading_flow = crate::settings::ReadingFlow::Paged;
+    for idx in 0..4 {
+        env.record_page_dims_for_spread(idx, (8, 12));
+    }
+    let scope = crate::book_scope::BookScopeKey::archive(&root, &prefix).unwrap();
+    let pages = names[1..5]
+        .iter()
+        .map(|name| CompositionPageRef::ArchiveEntry {
+            entry_name: (*name).into(),
+        })
+        .collect::<Vec<_>>();
+    let mut composition = BookComposition::new(ReadingDirection::Ltr, pages.clone());
+    composition.hidden_pages = hidden_pages.iter().map(|idx| pages[*idx].clone()).collect();
+    let (service, process) =
+        BookCompositionService::spawn_at(env.tmp.path().join("last-permission-data"), None)
+            .unwrap();
+    service
+        .save(
+            scope.clone(),
+            PageDomain::ArchiveLevel {
+                prefix: "b-target".into(),
+            },
+            composition,
+        )
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap()
+        .status
+        .unwrap();
+    env.install_book_composition_runtime(service.clone());
+    // Keep the displayed rows and their generation accepted while the separate
+    // permission episode queries the service's hidden-page decisions.
+    env.book_composition = crate::app::book_composition_runtime::ViewerBookComposition::Accepted {
+        scope: scope.clone(),
+        token: service.snapshot().token_for(&scope),
+        record: None,
+        layout: crate::book_composition::CompositionProjectionOutcome::Automatic,
+        source: crate::app::book_composition_runtime::BookCompositionSource::Archive {
+            tree,
+            prefix: prefix.clone(),
+            display_prefix: prefix,
+        },
+        generation: env.items_generation,
+        cause: crate::app::book_composition_runtime::ProjectionAdoptionCause::Normal,
+    };
+    (env, service, process)
+}
+
+fn book_1040_last_deferred(env: &App) -> DeferredFsReopen {
+    use crate::app::{ArchiveBookEntry, ArchiveBookTarget, BookOpenPosition, DeferredFsTarget};
+    let root = env.effective_folder().unwrap();
+    let prefix = env.zip_nav.as_ref().unwrap().current_raw();
+    DeferredFsReopen {
+        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+        history_trigger: HistoryTrigger::UserChosen,
+        resume_slideshow: false,
+        target: DeferredFsTarget::CurrentArchiveBook(ArchiveBookTarget {
+            requested_prefix: "b-target".into(),
+            scope: crate::book_scope::BookScopeKey::archive(&root, prefix).unwrap(),
+            // A normal DFS entry has a continuation, but Last must never use it.
+            entry: ArchiveBookEntry::Dfs(BookDfsContinuation::Navigation { forward: false }),
+        }),
+        position: BookOpenPosition::Last,
+        from_explicit_open: false,
+        preserve_after_password_prompt: false,
+    }
+}
+
+fn book_1040_begin_last_permission(env: &mut App, idx: usize, deferred: DeferredFsReopen) {
+    let context_id = env.spread_shift_context_id().serial();
+    let generation = env.items_generation;
+    env.book_composition_permission.bind(context_id, generation);
+    let intent = OpenIntent {
+        context_id,
+        items_generation: generation,
+        idx,
+        history_trigger: HistoryTrigger::UserChosen,
+        materialization: FsOpenMaterialization::Eager,
+        contract: FsPageLoadContract::Sequential,
+        landing: None,
+        purpose: BookTargetPurpose::LastInBook,
+        route: BookTargetRoute::DeferredBook(Box::new(deferred)),
+        navigation_origin: Vec::new(),
+    };
+    let demand = env.book_target_presentation_demand(idx);
+    env.begin_qualified_book_unit(intent, demand);
+    assert!(matches!(
+        env.book_composition_permission.open,
+        OpenPermission::Checking { .. }
+    ));
+}
+
+fn book_1040_adopt_last_projection(env: &mut App, service: &BookCompositionService) {
+    use crate::app::{
+        book_composition_runtime::{
+            BookCompositionSource, BookProjectionReply, ProjectionOrigin, ViewerBookComposition,
+        },
+        book_materialization::{materialize_archive_level, project_archive_composition},
+    };
+    let nav = env.zip_nav.as_ref().unwrap();
+    let tree = nav.tree.clone();
+    let prefix = nav.current_raw().to_vec();
+    let root = env.effective_folder().unwrap();
+    let scope = crate::book_scope::BookScopeKey::archive(&root, &prefix).unwrap();
+    let snapshot = service.snapshot();
+    let record = snapshot.rows.get(&scope.storage_key()).cloned();
+    let token = snapshot.token_for(&scope);
+    let base_rows = materialize_archive_level(
+        &tree,
+        &prefix,
+        crate::app::BOOK_READING_PAGE_ORDER,
+        Some(&env.settings.grid_display_order),
+    );
+    let rows = project_archive_composition(
+        &tree,
+        &root,
+        &prefix,
+        base_rows,
+        crate::app::BOOK_READING_PAGE_ORDER,
+        Some(&env.settings.grid_display_order),
+        env.settings.file_type_visibility.clone(),
+        token,
+        record.as_ref().map(|record| &record.composition),
+    )
+    .unwrap();
+    let origin = match &env.book_composition {
+        ViewerBookComposition::Accepted {
+            layout: crate::book_composition::CompositionProjectionOutcome::Composed(previous),
+            source,
+            ..
+        } => ProjectionOrigin::Refresh {
+            source: source.clone(),
+            previous: Some(previous.clone()),
+            anchor: None,
+            previous_order: env
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, item)| {
+                    crate::book_resume_db::PageIdentity::for_item(item, Some(&root))
+                        .map(|identity| (idx, identity))
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        },
+        _ => ProjectionOrigin::Fresh,
+    };
+    let (deliver, receiver) = mpsc::channel();
+    deliver
+        .send(Ok(BookProjectionReply {
+            trace: CompositionTrace::default(),
+            rows,
+            landing: None,
+            rotations: HashMap::new(),
+            rotation_invalidation_revision: env.rotation_cache.invalidation_revision(),
+            edits: None,
+            automatic_preferences: None,
+            refresh_landings: HashMap::new(),
+            saved_trim: None,
+        }))
+        .unwrap();
+    env.book_composition = ViewerBookComposition::Projecting {
+        scope,
+        token,
+        record,
+        source: BookCompositionSource::Archive {
+            tree,
+            prefix: prefix.clone(),
+            display_prefix: prefix,
+        },
+        generation: env.items_generation,
+        origin: Box::new(origin),
+        receiver,
+    };
+    env.poll_book_composition_read(&egui::Context::default());
+}
+
+fn book_1040_poll_last_permission(env: &mut App, expected_entry: Option<&str>) {
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        assert!(!matches!(
+            env.book_composition_permission.open,
+            OpenPermission::ContinueDfs(_)
+        ));
+        env.poll_book_presentation_permission(&ctx);
+        // Advance any independently pending projection and hydration without
+        // starting a new projection for the already accepted raw-row fixture.
+        env.poll_sidecar_restore(&ctx);
+        if env.book_composition.is_pending() {
+            env.poll_book_composition_read(&ctx);
+        }
+        let landed = match expected_entry {
+            Some(expected) => matches!(
+                env.fullscreen_idx.and_then(|idx| env.items.get(idx)),
+                Some(crate::grid_item::GridItem::ZipImage { entry_name, .. }) if entry_name == expected
+            ),
+            None => matches!(env.book_composition_permission.open, OpenPermission::Idle),
+        };
+        if landed
+            && !env.book_composition_permission.pending()
+            && !env.book_composition.is_pending()
+            && !env.sidecar_restore_active()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Last permission did not finish"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        env.zip_nav.as_ref().unwrap().current(),
+        &["b-target".to_owned()]
+    );
+    assert!(!env.book_deferred_open_wait_active());
+    assert!(env.fs_nav_after_pdf_enumerate.is_none());
+}
+
+fn book_1040_assert_last_spread_unit(env: &mut App) {
+    let mut pages = env
+        .book_target_presentation_demand(3)
+        .into_iter()
+        .filter(|occurrence| occurrence.role == PresentationRole::Navigation)
+        .map(|occurrence| occurrence.item_index)
+        .collect::<Vec<_>>();
+    pages.sort_unstable();
+    assert_eq!(pages, vec![2, 3]);
+}
+
+#[test]
+fn book_1040_last_permission_same_unit_survivor_is_final_open() {
+    let (mut env, _service, process) =
+        book_1040_last_permission_fixture(&[3], crate::settings::SpreadMode::Ltr);
+    let generation = env.items_generation;
+    book_1040_assert_last_spread_unit(&mut env);
+    let deferred = book_1040_last_deferred(&env);
+    assert!(deferred.zip_dfs_continuation().is_none());
+    book_1040_begin_last_permission(&mut env, 3, deferred);
+    book_1040_poll_last_permission(&mut env, Some("b-target/003.png"));
+    assert_eq!(env.fullscreen_idx, Some(2));
+    assert_eq!(env.selected, Some(2));
+    assert_eq!(env.items_generation, generation);
+    process.shutdown_and_join();
+}
+
+#[test]
+fn book_1040_last_permission_previous_unit_is_final_open() {
+    let (mut env, _service, process) =
+        book_1040_last_permission_fixture(&[2, 3], crate::settings::SpreadMode::Ltr);
+    let generation = env.items_generation;
+    book_1040_assert_last_spread_unit(&mut env);
+    let deferred = book_1040_last_deferred(&env);
+    book_1040_begin_last_permission(&mut env, 3, deferred);
+    book_1040_poll_last_permission(&mut env, Some("b-target/001.png"));
+    assert_eq!(env.fullscreen_idx, Some(0));
+    assert_eq!(env.selected, Some(0));
+    assert_eq!(env.items_generation, generation);
+    process.shutdown_and_join();
+}
+
+#[test]
+fn book_1040_last_hidden_volume_finishes_without_dfs_continuation() {
+    for stage in ["permission", "empty_projection", "reprojection"] {
+        let (mut env, service, process) =
+            book_1040_last_permission_fixture(&[0, 1, 2, 3], crate::settings::SpreadMode::Single);
+        let deferred = book_1040_last_deferred(&env);
+        let ctx = egui::Context::default();
+        env.begin_fs_folder_navigation_sequence(&ctx, 0);
+        assert!(env.fs_nav_is_locked());
+        if stage == "empty_projection" {
+            book_1040_adopt_last_projection(&mut env, &service);
+            env.complete_deferred_book_composition_open(deferred);
+        } else {
+            book_1040_begin_last_permission(&mut env, 3, deferred);
+            if stage == "reprojection" {
+                book_1040_adopt_last_projection(&mut env, &service);
+            }
+        }
+        book_1040_poll_last_permission(&mut env, None);
+        assert!(env.fullscreen_idx.is_none(), "{stage}");
+        assert!(!env.fs_nav_is_locked(), "{stage}");
+        assert!(
+            !env.sidecar_restore_navigation_fullscreen_wait_active(),
+            "{stage}"
+        );
+        assert_eq!(env.pending_folder_nav_steps_for_test(), 0);
+        assert!(env.folder_nav_pending.is_none());
+        assert!(
+            env.fs_feedback_toast
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("この巻には表示できるページがありません")
+        );
+        process.shutdown_and_join();
+    }
+}
+
+#[test]
+fn book_1040_last_permission_cancel_and_other_book_open_do_not_leak() {
+    for retirement in ["cancel", "true_close", "other_book"] {
+        for resume in [false, true] {
+            let (mut env, service, process) =
+                book_1040_last_permission_fixture(&[], crate::settings::SpreadMode::Single);
+            let other = env.tmp.path().join("ordinary-next-book");
+            std::fs::create_dir(&other).unwrap();
+            for name in ["001.png", "002.png", "003.png"] {
+                image::RgbImage::new(8, 12).save(other.join(name)).unwrap();
+            }
+            env.settings.auto_fullscreen_image_folders = false;
+            env.settings.apply_default_spread_to_plain_folders = true;
+            env.settings.default_spread_mode = crate::settings::SpreadMode::Single;
+            let writer = env.book_resume_writer.as_ref().unwrap();
+            assert!(writer.record(&other, 1, None));
+            let saved = writer
+                .read_position_after(
+                    &crate::path_key::normalize(&other),
+                    writer.watermarks().admitted,
+                )
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+            assert!(saved.status.is_ok());
+            assert_eq!(
+                saved.position.as_ref().map(|position| position.page),
+                Some(1)
+            );
+
+            let deferred = book_1040_last_deferred(&env);
+            let scope = match &deferred.target {
+                crate::app::DeferredFsTarget::CurrentArchiveBook(target) => target.scope.clone(),
+                _ => unreachable!(),
+            };
+            let ctx = egui::Context::default();
+            env.begin_fs_folder_navigation_sequence(&ctx, 0);
+            book_1040_begin_last_permission(&mut env, 3, deferred);
+            match retirement {
+                "cancel" => env.cancel_pending_folder_nav(),
+                "true_close" => env.finish_fullscreen_navigation_for_true_close(),
+                _ => env.load_folder_and_finish_for_test(other.clone()),
+            }
+            assert!(matches!(
+                env.book_composition_permission.open,
+                OpenPermission::Idle
+            ));
+            assert!(!env.book_deferred_open_wait_active());
+            assert!(env.fs_nav_after_pdf_enumerate.is_none());
+            assert!(!env.fs_nav_is_locked());
+
+            // This FIFO acknowledgement waits for the retired request's real
+            // candidate check. Polling afterward cannot re-adopt its reply.
+            service
+                .prepare(
+                    scope,
+                    PageDomain::ArchiveLevel {
+                        prefix: "b-target".into(),
+                    },
+                )
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+                .status
+                .unwrap();
+            env.poll_book_presentation_permission(&ctx);
+            assert!(env.fullscreen_idx.is_none(), "{retirement}");
+            assert!(matches!(
+                env.book_composition_permission.open,
+                OpenPermission::Idle
+            ));
+
+            if retirement != "other_book" {
+                env.load_folder_and_finish_for_test(other.clone());
+            }
+            env.finish_page_identity_preparation_for_test();
+            env.complete_deferred_book_composition_open(DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+                history_trigger: HistoryTrigger::UserChosen,
+                resume_slideshow: false,
+                target: crate::app::DeferredFsTarget::First(
+                    crate::app::ArchiveBookEntry::Activation,
+                ),
+                position: resume.into(),
+                from_explicit_open: false,
+                preserve_after_password_prompt: false,
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while env.fullscreen_idx.is_none()
+                || env.sidecar_restore_active()
+                || env.book_composition.is_pending()
+                || env.book_composition_permission.pending()
+            {
+                env.poll_sidecar_restore(&ctx);
+                env.poll_book_composition_read(&ctx);
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "ordinary deferred open did not finish: {retirement}, resume={resume}"
+                );
+                std::thread::yield_now();
+            }
+            assert_eq!(env.effective_folder().as_ref(), Some(&other));
+            assert!(env.zip_nav.is_none());
+            assert_eq!(
+                env.fullscreen_idx,
+                Some(if resume { 1 } else { 0 }),
+                "{retirement}, resume={resume}"
+            );
+            assert!(!env.book_deferred_open_wait_active());
+            process.shutdown_and_join();
+        }
+    }
+}
+
+#[test]
+fn book_1040_last_reprojection_requalifies_new_endpoint() {
+    for remove_composition in [false, true] {
+        let (mut env, service, process) =
+            book_1040_last_permission_fixture(&[], crate::settings::SpreadMode::Single);
+        let root = env.effective_folder().unwrap();
+        let scope = crate::book_scope::BookScopeKey::archive(&root, &["b-target".into()]).unwrap();
+        let domain = PageDomain::ArchiveLevel {
+            prefix: "b-target".into(),
+        };
+        let page = |name: &str| CompositionPageRef::ArchiveEntry {
+            entry_name: name.into(),
+        };
+        let reordered = || {
+            BookComposition::new(
+                ReadingDirection::Ltr,
+                ["003", "001", "004", "002"]
+                    .map(|name| page(&format!("b-target/{name}.png")))
+                    .into(),
+            )
+        };
+        if remove_composition {
+            service
+                .save(scope.clone(), domain.clone(), reordered())
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+                .status
+                .unwrap();
+            book_1040_adopt_last_projection(&mut env, &service);
+            assert!(
+                matches!(&env.items[3], crate::grid_item::GridItem::ZipImage { entry_name, .. }
+                    if entry_name == "b-target/002.png")
+            );
+        }
+        // Start a real candidate read even when the current manifest can already
+        // prove permission. Its Checking owner must survive both projection kinds.
+        let deferred = book_1040_last_deferred(&env);
+        book_1040_begin_last_permission(&mut env, 3, deferred);
+        if remove_composition {
+            service
+                .remove(scope, domain)
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+                .status
+                .unwrap();
+        } else {
+            let mut composition = reordered();
+            composition.hidden_pages.push(page("b-target/004.png"));
+            service
+                .save(scope, domain, composition)
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+                .status
+                .unwrap();
+        }
+        let generation = env.items_generation;
+        book_1040_adopt_last_projection(&mut env, &service);
+        assert_ne!(env.items_generation, generation);
+        let (expected, index) = if remove_composition {
+            ("b-target/004.png", 3)
+        } else {
+            ("b-target/002.png", 2)
+        };
+        book_1040_poll_last_permission(&mut env, Some(expected));
+        assert_eq!(env.fullscreen_idx, Some(index));
+        assert_eq!(env.selected, Some(index));
+        process.shutdown_and_join();
+    }
+}
+
 #[test]
 fn section1675_inner_resume_hidden_saved_reprojection_defers_fallback_until_adoption_finishes() {
     use crate::app::{
-        ArchiveBookEntry, ArchiveBookTarget, DeferredBookResume, DeferredFsTarget,
+        ArchiveBookEntry, ArchiveBookTarget, BookOpenPosition, BookResumeRead, DeferredFsTarget,
         book_composition_runtime::{
             BookCompositionSource, BookProjectionReply, ProjectionOrigin, ViewerBookComposition,
         },
@@ -2515,10 +3072,10 @@ fn section1675_inner_resume_hidden_saved_reprojection_defers_fallback_until_adop
                     scope: scope.clone(),
                     entry,
                 }),
-                resume_to_last_page: DeferredBookResume::Captured {
+                position: BookOpenPosition::Saved(BookResumeRead::Captured {
                     key,
                     position: Some(saved),
-                },
+                }),
                 from_explicit_open: matches!(entry, ArchiveBookEntry::Activation),
                 preserve_after_password_prompt: false,
             })),
