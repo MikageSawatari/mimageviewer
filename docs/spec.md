@@ -960,7 +960,7 @@ Windows でのダブルクリック判定間隔はアプリ起動時の Windows 
 - mainの実folder一覧で受理した外部観測（Equalを含む）から、同じ親のツリーを非同期に再確認する。枝の再展開・同じdriveの実選択・drive往復・pane/main再表示でも、需要に戻ったroot/到達展開parentを一度再確認する。毎frameの同期は再投入しない。展開済みemptyにもcollapse arrowを残す
 - 完全成功時だけ、hidden除外前membershipで実消失した枝のcache/展開/走査を整理する。隠れただけの枝と読み取り失敗ではcacheを残す。自動更新は現在地・一覧generation・別窓へ書き戻さず、scrollのpath anchorを保持する。新しい現在地への祖先revealが過去のmembershipと矛盾するときは、最初の親を一度再確認する
 - 展開枝の独立監視は行わない。別枝・検索/書庫表示中・一覧defer中・同path実体入れ替え・現在folder自体の消失は即時の自動反映を保証せず、再展開/再表示/drive選択/↻で取り直す。明示↻/GridReloadは既存の全resetを維持する
-- 左右ペインの境界位置はウィンドウ幅に対する比率として保存し、再起動時に復元する。保存比率の更新は境界ハンドルのドラッグ中・終了時、または AccessKit の Increment / Decrement / 数値 SetValue による境界操作に限る。起動中のサイズ補正・最大化・ウィンドウのリサイズや幅の上下限制約だけでは更新しない。同一起動中のサイズ変更では egui が保持する実幅を使い、次回起動時に保存比率から初期幅を求める
+- 左右ペインの境界位置はウィンドウ幅に対する比率として保存し、再起動時に復元する。保存比率の更新は境界ハンドルのドラッグ中・終了時、または AccessKit の Increment / Decrement / 数値 SetValue による境界操作に限る。起動中のサイズ補正・最大化・ウィンドウのリサイズや幅の上下限制約だけでは更新しない。ドラッグ中・終了フレーム以外の表示幅は毎フレーム「保存比率 × 現在のウィンドウ幅」を 180〜900pt（右側に240pt残す制約あり）にクランプして求め、egui の PanelState はそのキャッシュとして同期する。ウィンドウの大きさを変えるとツリーの幅も同じ割合で変わる。ドラッグ終了後は更新済みの比率（0.12〜0.45）から表示幅を求める
 - 長いフォルダ名は左ペイン幅で省略表示し、フルパスはホバー表示する。文字列が右側グリッドへはみ出さないようにする
 - フォルダ列挙はバックグラウンドスレッドで行い、UI スレッドでは `read_dir` を直接実行しない。展開中ノードと現在フォルダ経路だけを遅延列挙する
 - ★固定 (Snapshot Lock) 中など、フォルダ間移動を禁止すべき状態ではツリーペイン全体を disabled 表示にし、クリック・キー操作によるフォルダ移動を受け付けない
@@ -3126,7 +3126,7 @@ typed event の送信だけを行い、前面化しない。受付できない�
 | `metadata_export_recursive` | bool | true | 明示メタ情報エクスポートでサブフォルダの中身も再帰走査する。ダイアログで最後に選んだ値を保存し、次回の初期値に使う |
 | `folder_tree_pane_visible` | bool | false | 左側の実フォルダツリーペインを表示 |
 | `folder_tree_sort_order` | FolderTreeSortOrder | NameAsc | 左ツリーと Ctrl+上下 / Ctrl+PageUp/PageDown の並び順。NameAsc / NameDesc / NumericAsc / NumericDesc / DateAsc / DateDesc。一覧用 `sort_order` とお気に入り別表示状態から独立 |
-| `folder_tree_pane_width_ratio` | f32 | 0.22 | フォルダツリーペインの左右境界位置 (ウィンドウ幅に対する比率)。復元時は最小/最大幅にクランプ |
+| `folder_tree_pane_width_ratio` | f32 | 0.22 | フォルダツリーペインの左右境界位置 (ウィンドウ幅に対する比率)。表示幅は現在のウィンドウ幅から求め、最小/最大幅にクランプ |
 | `show_toolbar_drives` | bool | false | ツールバーにドライブ欄 (§1.793) を表示。A/B どちらかに `quick_folder_drive_current_dirs` の記録があるドライブを `C:` などのボタンで並べ、左クリックで `GridSwitchDriveC..Z` と同じ移動、右クリックで「ルートを開く」「一覧から外す」。描画はメモリの記録だけを読み、ファイルシステムに触らない。既定の並びはお気に入りの直前 |
 | `show_toolbar_favorites` | bool | true | ツールバーにお気に入りを表示 |
 | `show_toolbar_smart_folders` | bool | true | 登録が 1 件以上あるときツールバーにスマートフォルダを表示。0 件時も設定値は保持する |

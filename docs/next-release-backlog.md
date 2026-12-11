@@ -42,8 +42,13 @@
 
 ### 1.1044 最大化で起動するとフォルダツリーの幅が狭く戻る (保存した比率を最大化前の幅に掛けている) — 5ch 新スレ >>102 (2026-12-11)
 
-- 状態: **調査済み・修正中 (2026-12-11、v6.0.0 候補)**。報告 (>>102): 再起動後にツリー幅が狭くなり、触らなければそのまま、少しでも調整すると次回起動で狭くなる。
+- 状態: **実装済み・統括のテストとレビュー待ち (2026-12-11、v6.0.0 候補)**。報告 (>>102): 再起動後にツリー幅が狭くなり、触らなければそのまま、少しでも調整すると次回起動で狭くなる。
 - 原因 (コードを読んだ結果、実画面では未確認): 最大化で起動する設定のとき、ウィンドウは通常サイズで作って最初の描画のあとに最大化する (§1.327、v4.4.0)。ツリーの初期幅は「保存比率 × 最初に描いたときの画面幅」(§1.472、v4.10.1) なので、最大化前の狭い幅から計算され、egui の Panel がその幅を保持したまま最大化される。ドラッグで保存される比率は最大化後の幅に対する値なので、次の起動でまた狭くなる。最近の退行ではなく、§1.472 の修正から残っている。
+- 実装担当のコード確認: `app.rs::maximize_startup_window_after_visible_commit` の visible commit 後の `Maximized(true)`、起動時の `InnerSize` 補正、`Panel::outer_size` の PanelState 優先、`show_folder_pane_panel` の操作時だけの比率更新を照合し、上記の原因と一致した。§1.472 は現行の本台帳には節が残っていないため、元コミット `b153c4b32` の記録と現行 section1472 テストを確認した。製品画面での再現確認は未実施。
+- 修正: 保存比率を表示幅の唯一の所有者とし、ハンドルのドラッグ中・終了フレーム以外は毎フレーム「保存比率 × 現在の content_width」を既存の幅制約に収め、PanelState の幅キャッシュへ同期してから描く。`PanelState::load` / 公開 `outer_rect` / `Context::data_mut` の `insert_persisted` で実装できるため、vendor の変更・公開 API の追加は不要。ドラッグ中と離したフレームは既存 Panel のポインター処理を保ち、その次のフレームから更新後の比率で幅を求める。AccessKit の操作による比率更新も維持する。設定・保存形式、幅180〜900pt・右側240pt確保・比率0.12〜0.45、§1.327 の起動順序は変更しない。追加の状態・時間条件・再試行はない。
+- 変更した回帰テスト（`src/ui_folder_pane.rs::tests`、未実行）: `section1044_section1472_startup_growth_restores_proportional_width_across_restarts`（1280幅で3フレーム→1920幅で3フレーム、Contextを作り直して5起動、比率0.35・最大化後672pt）、`section1044_section1472_same_size_startup_preserves_ratio_and_width`（1920→1920）、`section1044_section1472_window_and_initial_width_limits_do_not_change_ratio`（1920→1280・下限180・上限900・右側240確保・元の幅へ復帰）、`section1044_section1472_handle_drag_updates_ratio_with_existing_limits`（ドラッグ保持中は跳ねず、終了後はクランプ済み比率に一致）、`section1044_section1472_handle_release_then_window_growth_uses_new_ratio`（release最終座標・終了後の拡大追従）。旧テストの「同一起動中は初回の実幅を保持する」という期待を今回の比例追従へ変更した。
+- 追加した回帰テスト（未実行）: `section1044_window_resize_during_handle_drag_keeps_pointer_geometry`（ドラッグ中の拡大・縮小・幅制約、保持・release・その後の追従）、`section1044_blocked_handle_drag_preserves_ratio_while_window_resizes`（モーダル等でリサイズを無効にした間の操作抑止と比例追従）。既存 section1472 の境界以外のドラッグ・AccessKit の適用対象と抑止を維持し、AccessKit の3操作には操作後の拡大時の表示幅assertも追加した。
+- 検証引き継ぎ: 利用者の指示で実装担当は cargo（build / test / check / fmt）を実行せず、検証用バイナリも未作成。統括の共有 runner では `cargo nextest run -p mimageviewer --lib -E 'test(section1044) | test(section1472) | test(main_chrome_folder_tree_clicks_follow_common_modal_ownership)'` を先に流し、整形・必要な自動 gate・検証用ビルドを実施する。幅の状態遷移は同一 Context の headless geometry / 実ハンドルへの合成入力で検査し、PNG の追加・更新はない。仕様§2.4・設定表・マニュアル・製品ページも比例追従の説明へ更新した。
 
 ### 1.1043 手動で並べた表示順を使う連番・正規表現による一括リネームを検討する — 5ch 新スレ >>98 (2026-12-11)
 
