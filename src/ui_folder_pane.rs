@@ -14,8 +14,6 @@ use crate::ui_main::AddressBarNav;
 
 const FOLDER_PANE_MIN_WIDTH: f32 = 180.0;
 const FOLDER_PANE_MAX_WIDTH: f32 = 900.0;
-const FOLDER_PANE_MIN_RATIO: f32 = 0.12;
-const FOLDER_PANE_MAX_RATIO: f32 = 0.45;
 const FOLDER_PANE_PANEL_ID: &str = "folder_tree_pane";
 const FOLDER_PANE_ROW_HEIGHT: f32 = 24.0;
 const FOLDER_PANE_INDENT_WIDTH: f32 = 14.0;
@@ -43,14 +41,25 @@ fn show_folder_pane_panel<R>(
 ) -> (egui::InnerResponse<R>, Option<f32>) {
     let content_width = root_ui.ctx().content_rect().width().max(1.0);
     let max_width = FOLDER_PANE_MAX_WIDTH.min((content_width - 240.0).max(FOLDER_PANE_MIN_WIDTH));
-    let default_width = (saved_ratio * content_width).clamp(FOLDER_PANE_MIN_WIDTH, max_width);
+    let preferred_width = (saved_ratio * content_width).clamp(FOLDER_PANE_MIN_WIDTH, max_width);
     // Panel's returned response belongs to its frame, not its resize handle.
     // Match vendor/egui/src/containers/panel.rs::resize_widget_id, using the
     // parent scope just as Panel::id does. The input tests exercise the actual
     // handle so an egui ID change cannot silently disable width persistence.
-    let resize_id = root_ui
-        .make_persistent_id(FOLDER_PANE_PANEL_ID)
-        .with("__resize");
+    let panel_id = root_ui.make_persistent_id(FOLDER_PANE_PANEL_ID);
+    let resize_id = panel_id.with("__resize");
+    let handle_drag = resizable
+        && root_ui
+            .read_response(resize_id)
+            .is_some_and(|response| response.dragged() || response.drag_stopped());
+    // The saved ratio owns the width, including after startup maximization and
+    // later window resizes. Panel::default_size alone cannot replace its cached
+    // PanelState. Use the public state/data APIs to synchronize that cache before
+    // layout; leave live/released pointer geometry to Panel's resize handling.
+    if !handle_drag && let Some(mut state) = egui::PanelState::load(root_ui.ctx(), panel_id) {
+        state.outer_rect.max.x = state.outer_rect.min.x + preferred_width;
+        root_ui.data_mut(|data| data.insert_persisted(panel_id, state));
+    }
     // Match Panel::accesskit_resize_request: opposing steps cancel, and only
     // numeric SetValue requests are accepted. Read before drawing contents,
     // at the same input boundary where Panel applies these requests.
@@ -64,7 +73,7 @@ fn show_folder_pane_panel<R>(
     });
     let panel = egui::Panel::left(FOLDER_PANE_PANEL_ID)
         .resizable(resizable)
-        .default_size(default_width)
+        .default_size(preferred_width)
         .size_range(FOLDER_PANE_MIN_WIDTH..=max_width)
         .show(root_ui, add_contents);
     // Layout constraints and startup/window size changes must not overwrite
@@ -76,11 +85,15 @@ fn show_folder_pane_panel<R>(
                 .ctx()
                 .read_response(resize_id)
                 .is_some_and(|response| response.dragged() || response.drag_stopped()));
-    let width_ratio = (panel.response.rect.width() / content_width)
-        .clamp(FOLDER_PANE_MIN_RATIO, FOLDER_PANE_MAX_RATIO);
-    let changed_ratio =
-        (resized_by_user && width_ratio.is_finite() && (saved_ratio - width_ratio).abs() > 0.0005)
-            .then_some(width_ratio);
+    // Panel's size_range is the single width limit for pointer, AccessKit and
+    // ratio-derived layout. A second ratio clamp would undo accepted resizing
+    // on the next frame. Preserve even small accepted changes in the ratio.
+    let width_ratio = panel.response.rect.width() / content_width;
+    let changed_ratio = (resized_by_user
+        && width_ratio.is_finite()
+        && width_ratio > 0.0
+        && saved_ratio != width_ratio)
+        .then_some(width_ratio);
     (panel, changed_ratio)
 }
 
@@ -3434,8 +3447,24 @@ mod tests {
         fn drag(&mut self, width: f32, start: egui::Pos2, end: egui::Pos2) -> egui::Rect {
             self.frame(width, vec![egui::Event::PointerMoved(start)]);
             self.frame(width, vec![pointer_button(start, true)]);
-            self.frame(width, vec![egui::Event::PointerMoved(end)]);
+            let moved = self.frame(width, vec![egui::Event::PointerMoved(end)]);
+            let held = self.frame(width, vec![]);
+            assert!((held.width() - moved.width()).abs() < 1.0);
             self.frame(width, vec![pointer_button(end, false)])
+        }
+
+        fn assert_width_survives_idle_and_restart(&mut self, width: f32, expected: f32) {
+            let ratio = self.saved_ratio;
+            assert!((ratio - expected / width).abs() < 0.0001);
+            for _ in 0..3 {
+                assert!((self.frame(width, vec![]).width() - expected).abs() < 1.0);
+                assert_eq!(self.saved_ratio, ratio);
+            }
+            let mut restarted = Self::new(ratio);
+            for _ in 0..3 {
+                assert!((restarted.frame(width, vec![]).width() - expected).abs() < 1.0);
+                assert_eq!(restarted.saved_ratio, ratio);
+            }
         }
     }
 
@@ -3480,7 +3509,8 @@ mod tests {
         assert!((resized.width() - expected_width).abs() < 1.0);
         assert!((pane.saved_ratio - expected_width / 1920.0).abs() < 0.0001);
         let ratio = pane.saved_ratio;
-        pane.frame(2560.0, vec![]);
+        let grown = pane.frame(2560.0, vec![]);
+        assert!((grown.width() - (ratio * 2560.0).min(FOLDER_PANE_MAX_WIDTH)).abs() < 1.0);
         assert_eq!(pane.saved_ratio, ratio);
         let mut restarted = WidthTest::new(ratio);
         assert!((restarted.frame(1920.0, vec![]).width() - resized.width()).abs() < 1.0);
@@ -3500,6 +3530,65 @@ mod tests {
     #[test]
     fn section1472_accesskit_set_value_persists_across_restart() {
         assert_accesskit_resize_persists(egui::accesskit::Action::SetValue, Some(0.4));
+    }
+
+    #[test]
+    fn section1044_accesskit_repeated_increment_reaches_width_limit_without_snapback() {
+        for (width, max_width) in [(1280.0, 900.0), (640.0, 400.0), (1920.0, 900.0)] {
+            let mut pane = WidthTest::new(0.45);
+            let initial = pane.frame(width, vec![]);
+            let step = pane.ctx.global_style().spacing.interact_size.x;
+            let steps = ((max_width - initial.width()) / step).ceil() as usize + 2;
+            let mut expected = initial.width();
+            for _ in 0..steps {
+                let request = accesskit_resize_event(
+                    pane.resize_node.expect("real panel splitter"),
+                    egui::accesskit::Action::Increment,
+                    None,
+                );
+                expected = (expected + step).min(max_width);
+                let resized = pane.frame(width, vec![request]);
+                assert!((resized.width() - expected).abs() < 1.0);
+                // Insert idle frames between requests: each Increment must
+                // continue from the last accepted width, even above ratio 0.45.
+                for _ in 0..3 {
+                    assert!((pane.frame(width, vec![]).width() - expected).abs() < 1.0);
+                }
+            }
+            assert!((expected - max_width).abs() < 1.0);
+            pane.assert_width_survives_idle_and_restart(width, max_width);
+        }
+    }
+
+    #[test]
+    fn section1044_accesskit_set_value_and_decrement_preserve_full_width_range() {
+        for (width, target) in [
+            (1280.0, 800.0),
+            (640.0, 400.0),
+            (1920.0, 180.0),
+            (1920.0, 900.0),
+        ] {
+            let mut pane = WidthTest::new(0.25);
+            pane.frame(width, vec![]);
+            let request = accesskit_resize_event(
+                pane.resize_node.expect("real panel splitter"),
+                egui::accesskit::Action::SetValue,
+                Some(egui::accesskit::ActionData::NumericValue(
+                    f64::from(target) / f64::from(width),
+                )),
+            );
+            assert!((pane.frame(width, vec![request]).width() - target).abs() < 1.0);
+            pane.assert_width_survives_idle_and_restart(width, target);
+            let request = accesskit_resize_event(
+                pane.resize_node.expect("real panel splitter"),
+                egui::accesskit::Action::Decrement,
+                None,
+            );
+            let step = pane.ctx.global_style().spacing.interact_size.x;
+            let expected = (target - step).max(FOLDER_PANE_MIN_WIDTH);
+            assert!((pane.frame(width, vec![request]).width() - expected).abs() < 1.0);
+            pane.assert_width_survives_idle_and_restart(width, expected);
+        }
     }
 
     #[test]
@@ -3545,23 +3634,30 @@ mod tests {
     }
 
     #[test]
-    fn section1472_startup_growth_preserves_ratio_across_restarts() {
+    fn section1044_section1472_startup_growth_restores_proportional_width_across_restarts() {
         let mut ratio = 0.35;
         let mut widths = Vec::new();
         for _ in 0..5 {
             let mut pane = WidthTest::new(ratio);
-            let initial = pane.frame(1280.0, vec![]);
-            let grown = pane.frame(1920.0, vec![]);
-            widths.push(initial.width());
-            assert!((grown.width() - initial.width()).abs() < 1.0);
+            // Unlike the old section1472 expectation, the same Context must
+            // follow the saved ratio rather than retain the first pixel width.
+            for _ in 0..3 {
+                assert!((pane.frame(1280.0, vec![]).width() - 448.0).abs() < 1.0);
+            }
+            for _ in 0..3 {
+                let grown = pane.frame(1920.0, vec![]);
+                widths.push(grown.width());
+                assert!((grown.width() - 672.0).abs() < 1.0);
+                assert_eq!(pane.saved_ratio, 0.35);
+            }
             ratio = pane.saved_ratio;
         }
         assert_eq!(ratio, 0.35, "startup widths: {widths:?}");
-        assert!(widths.iter().all(|width| (*width - 448.0).abs() < 1.0));
+        assert!(widths.iter().all(|width| (*width - 672.0).abs() < 1.0));
     }
 
     #[test]
-    fn section1472_same_size_startup_preserves_ratio() {
+    fn section1044_section1472_same_size_startup_preserves_ratio_and_width() {
         let mut ratio = 0.35;
         for _ in 0..5 {
             let mut pane = WidthTest::new(ratio);
@@ -3574,27 +3670,38 @@ mod tests {
     }
 
     #[test]
-    fn section1472_window_and_initial_width_limits_do_not_change_ratio() {
-        for (ratio, width, expected) in [(0.12, 1280.0, 180.0), (0.45, 3840.0, 900.0)] {
+    fn section1044_section1472_window_and_initial_width_limits_do_not_change_ratio() {
+        for (ratio, width, expected) in [
+            (0.12, 1280.0, 180.0),
+            (0.45, 3840.0, 900.0),
+            (0.45, 430.0, 190.0),
+        ] {
             let mut pane = WidthTest::new(ratio);
+            assert!((pane.frame(width, vec![]).width() - expected).abs() < 1.0);
+            pane.frame(1920.0, vec![]);
             assert!((pane.frame(width, vec![]).width() - expected).abs() < 1.0);
             assert_eq!(pane.saved_ratio, ratio);
         }
         let mut pane = WidthTest::new(0.35);
         pane.frame(1920.0, vec![]);
+        assert!((pane.frame(1280.0, vec![]).width() - 448.0).abs() < 1.0);
         let shrunk = pane.frame(640.0, vec![]);
-        assert!((shrunk.width() - 400.0).abs() < 1.0);
-        pane.frame(1920.0, vec![]);
+        assert!((shrunk.width() - 224.0).abs() < 1.0);
+        assert!((pane.frame(1920.0, vec![]).width() - 672.0).abs() < 1.0);
         assert_eq!(pane.saved_ratio, 0.35);
     }
 
     #[test]
-    fn section1472_handle_drag_updates_ratio_with_existing_limits() {
-        for (width, target, expected_width, expected_ratio) in [
-            (1920.0, 600.0, 600.0, 600.0 / 1920.0),
-            (1920.0, 100.0, 180.0, FOLDER_PANE_MIN_RATIO),
-            (1920.0, 1100.0, 900.0, FOLDER_PANE_MAX_RATIO),
-            (640.0, 600.0, 400.0, FOLDER_PANE_MAX_RATIO),
+    fn section1044_section1472_handle_drag_preserves_full_width_range_after_release_and_restart() {
+        for (width, target, expected_width) in [
+            (1280.0, 800.0, 800.0),
+            (640.0, 400.0, 400.0),
+            (1920.0, 180.0, 180.0),
+            (1920.0, 900.0, 900.0),
+            (1920.0, 600.0, 600.0),
+            (1920.0, 100.0, 180.0),
+            (1920.0, 1100.0, 900.0),
+            (640.0, 600.0, 400.0),
         ] {
             let mut pane = WidthTest::new(0.25);
             let initial = pane.frame(width, vec![]);
@@ -3605,12 +3712,14 @@ mod tests {
                 (resized.width() - expected_width).abs() < 1.0,
                 "{resized:?}"
             );
-            assert!((pane.saved_ratio - expected_ratio).abs() < 0.0001);
+            // r1: accepted pointer widths must survive release, including
+            // ratios outside the former 0.12..=0.45 persistence limits.
+            pane.assert_width_survives_idle_and_restart(width, expected_width);
         }
     }
 
     #[test]
-    fn section1472_handle_release_uses_final_pointer_position() {
+    fn section1044_section1472_handle_release_then_window_growth_uses_new_ratio() {
         let mut pane = WidthTest::new(0.25);
         let initial = pane.frame(1920.0, vec![]);
         let start = egui::pos2(initial.right(), initial.center().y);
@@ -3627,8 +3736,87 @@ mod tests {
         );
         assert!((released.width() - 630.0).abs() < 1.0);
         assert!((pane.saved_ratio - 630.0 / 1920.0).abs() < 0.0001);
-        pane.frame(2560.0, vec![]);
+        assert!((pane.frame(1920.0, vec![]).width() - 630.0).abs() < 1.0);
+        // section1044 changes the old same-session pixel-width retention:
+        // resizing the window now follows the ratio just chosen by the user.
+        assert!((pane.frame(2560.0, vec![]).width() - 840.0).abs() < 1.0);
         assert!((pane.saved_ratio - 630.0 / 1920.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn section1044_small_handle_adjustment_preserves_exact_ratio_after_release() {
+        let mut pane = WidthTest::new(0.25);
+        let initial = pane.frame(2560.0, vec![]);
+        let start = egui::pos2(initial.right(), initial.center().y);
+        pane.frame(2560.0, vec![egui::Event::PointerMoved(start)]);
+        pane.frame(2560.0, vec![pointer_button(start, true)]);
+        // Cross the drag threshold before returning to a one-point adjustment.
+        pane.frame(
+            2560.0,
+            vec![egui::Event::PointerMoved(start + egui::vec2(20.0, 0.0))],
+        );
+        pane.frame(2560.0, vec![egui::Event::PointerMoved(start)]);
+        assert_eq!(pane.saved_ratio, 0.25);
+        let end = start + egui::vec2(1.0, 0.0);
+        let released = pane.frame(
+            2560.0,
+            vec![egui::Event::PointerMoved(end), pointer_button(end, false)],
+        );
+        assert!((released.width() - 641.0).abs() < 1.0);
+        assert_eq!(pane.saved_ratio, released.width() / 2560.0);
+        pane.assert_width_survives_idle_and_restart(2560.0, 641.0);
+    }
+
+    #[test]
+    fn section1044_window_resize_during_handle_drag_keeps_pointer_geometry() {
+        for (window_width, dragged_width, released_width) in [
+            (2560.0, 550.0, 580.0),
+            (1280.0, 550.0, 560.0),
+            (640.0, 400.0, 400.0),
+        ] {
+            let mut pane = WidthTest::new(0.25);
+            let initial = pane.frame(1920.0, vec![]);
+            let start = egui::pos2(initial.right(), initial.center().y);
+            pane.frame(1920.0, vec![egui::Event::PointerMoved(start)]);
+            pane.frame(1920.0, vec![pointer_button(start, true)]);
+            let pointer = egui::pos2(550.0, start.y);
+            let moved = pane.frame(1920.0, vec![egui::Event::PointerMoved(pointer)]);
+            assert!((moved.width() - 550.0).abs() < 1.0);
+            assert!((pane.saved_ratio - 550.0 / 1920.0).abs() < 0.0001);
+            for _ in 0..3 {
+                let held = pane.frame(window_width, vec![]);
+                assert!((held.width() - dragged_width).abs() < 1.0);
+                let ratio = dragged_width / window_width;
+                assert!((pane.saved_ratio - ratio).abs() < 0.0001);
+            }
+            let end = egui::pos2(released_width, start.y);
+            let released = pane.frame(
+                window_width,
+                vec![egui::Event::PointerMoved(end), pointer_button(end, false)],
+            );
+            assert!((released.width() - released_width).abs() < 1.0);
+            let ratio = released_width / window_width;
+            assert!((pane.saved_ratio - ratio).abs() < 0.0001);
+            pane.assert_width_survives_idle_and_restart(window_width, released_width);
+            let expected = (ratio * 1920.0).clamp(FOLDER_PANE_MIN_WIDTH, FOLDER_PANE_MAX_WIDTH);
+            assert!((pane.frame(1920.0, vec![]).width() - expected).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn section1044_blocked_handle_drag_preserves_ratio_while_window_resizes() {
+        let mut pane = WidthTest::new(0.35);
+        let initial = pane.frame(1280.0, vec![]);
+        pane.resizable = false;
+        pane.frame(1280.0, vec![]);
+        let start = egui::pos2(initial.right(), initial.center().y);
+        pane.drag(1280.0, start, start + egui::vec2(100.0, 0.0));
+        assert_eq!(pane.saved_ratio, 0.35);
+        assert!((pane.frame(1920.0, vec![]).width() - 672.0).abs() < 1.0);
+        assert_eq!(pane.saved_ratio, 0.35);
+        pane.resizable = true;
+        assert!((pane.frame(1280.0, vec![]).width() - 448.0).abs() < 1.0);
+        assert_eq!(pane.saved_ratio, 0.35);
     }
 
     #[test]
