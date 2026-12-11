@@ -2,12 +2,31 @@
 use super::*;
 use crate::app::top_level_grid_view::{SmartFolderViewState, TopLevelGridSurface};
 use crate::app::{IndexerInit, ViewerPresentation};
-use crate::ui_dialogs::archive_convert::ArchiveConvertPhase;
+use crate::ui_dialogs::archive_convert::{ArchiveConvertCompletionPolicy, ArchiveConvertPhase};
 use std::time::{Duration, Instant};
 
 fn tick(app: &mut App, ctx: &egui::Context) {
     if let Some(result) = app.poll_folder_nav() {
         app.apply_folder_nav_result(ctx, result);
+        if let Some(transition) = app.smart_folder_transition.as_ref()
+            && matches!(
+                transition.phase,
+                SmartFolderTransitionPhase::ChildPreflight {
+                    child: SmartPhysicalPreflight::ArchiveConvert,
+                    ..
+                }
+            )
+        {
+            let archive = app
+                .archive_convert
+                .as_ref()
+                .expect("accepted Smart archive DFS must start its archive owner");
+            assert!(matches!(&archive.completion,
+                ArchiveConvertCompletionPolicy::MainGridArchive(owner)
+                    if matches!(owner.smart_folder_owner,
+                        crate::app::SmartGridArchiveOwner::Transition(id)
+                            if id == transition.request_id)));
+        }
     }
     app.poll_smart_folder(ctx);
     ctx.run_pass(Default::default(), |ctx| {
@@ -21,8 +40,7 @@ fn tick(app: &mut App, ctx: &egui::Context) {
     app.poll_fs_nav_lock(ctx);
 }
 
-#[test]
-fn section1046_native_smart_request_survives_next_frame_and_lands() {
+fn smart_archive_dfs(fullscreen: bool) {
     let mut env = crate::app::setup_app_for_test();
     let first = env.tmp.path().join("01-video-book");
     let second = env.tmp.path().join("02-solid.rar");
@@ -98,14 +116,25 @@ fn section1046_native_smart_request_survives_next_frame_and_lands() {
             app.settings.file_type_visibility.clone(),
         ),
     );
-    app.fullscreen_idx = Some(0);
-    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.fullscreen_idx = fullscreen.then_some(0);
+    app.viewer_presentation = if fullscreen {
+        ViewerPresentation::Fullscreen
+    } else {
+        ViewerPresentation::MainWindow
+    };
     app.native_video_in_window_active = false;
     app.video_presentation_transition
-        .reset_stable(ViewerPresentation::Fullscreen);
+        .reset_stable(app.viewer_presentation);
     let ctx = egui::Context::default();
-    assert!(app.native_video_fullscreen_active_for_main_backdrop());
-    assert!(app.start_smart_folder_scope_nav(true, true));
+    assert_eq!(
+        app.native_video_fullscreen_active_for_main_backdrop(),
+        fullscreen
+    );
+    assert!(app.start_smart_folder_scope_nav(true, fullscreen));
+    assert!(
+        app.folder_nav_pending.is_some(),
+        "real DFS must be admitted"
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
     while !app
         .archive_convert
@@ -129,7 +158,8 @@ fn section1046_native_smart_request_survives_next_frame_and_lands() {
     let navigation = transition.navigation.clone();
     assert!(
         matches!(&transition.intent, SmartTransitionIntent::FolderNav(nav)
-        if matches!(nav.mode, crate::app::FolderNavMode::SmartFolder { fullscreen: true, .. }))
+        if matches!(nav.mode, crate::app::FolderNavMode::SmartFolder { fullscreen: captured, .. }
+            if captured == fullscreen))
     );
     let cancel = Arc::clone(&app.archive_convert.as_ref().unwrap().cancel);
     for _ in 0..3 {
@@ -150,10 +180,12 @@ fn section1046_native_smart_request_survives_next_frame_and_lands() {
     }
     app.confirm_archive_convert_for_test();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while app.effective_folder().as_ref() != Some(&second) || app.fullscreen_idx != Some(0) {
+    while app.effective_folder().as_ref() != Some(&second)
+        || app.fullscreen_idx != fullscreen.then_some(0)
+    {
         assert!(
             Instant::now() < deadline,
-            "confirmed Smart target must land fullscreen"
+            "confirmed Smart target must land with the accepted presentation"
         );
         tick(app, &ctx);
         std::thread::yield_now();
@@ -163,5 +195,24 @@ fn section1046_native_smart_request_survives_next_frame_and_lands() {
     );
     assert!(app.archive_convert.is_none());
     assert!(app.smart_folder_transition.is_none());
-    assert_eq!(app.viewer_presentation, ViewerPresentation::Fullscreen);
+    assert_eq!(
+        app.viewer_presentation,
+        if fullscreen {
+            ViewerPresentation::Fullscreen
+        } else {
+            ViewerPresentation::MainWindow
+        }
+    );
+}
+
+#[test]
+fn section1046_native_smart_request_survives_next_frame_and_lands() {
+    // Before this fix DFS parks ArchiveConvert without ever starting the archive worker.
+    smart_archive_dfs(true);
+}
+
+#[test]
+fn section1046_smart_grid_dfs_starts_archive_confirmation_and_lands() {
+    // The same missing worker start also strands ordinary scoped grid traversal.
+    smart_archive_dfs(false);
 }

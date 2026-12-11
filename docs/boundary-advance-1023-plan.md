@@ -664,6 +664,12 @@ r2 では `ConvertiblePasswordRequired` も既存 `PreparedCollectionPhysicalNav
 新しい owner は追加しない。`section1046_native_collection_password_survives_next_frame_and_lands` と
 `section1046_native_collection_password_cancel_retires_transferred_request` は実暗号化 RAR の preflight・
 password 再試行・変換を使い、複数フレームの保持・全画面先頭着地・Esc 取消を検査する。修正後は未実行。
+統括の `7bb77e15a` 検証 (関連902件中901件成功) で Smart native の確認待ちがタイムアウトした。
+原因は DFS の製品経路が `ArchiveConvert` 待機を作るだけで、外部の書庫 worker を開始しなかったこと。
+`begin_smart_folder_dfs_navigation` で継続と fullscreen sequence を設定後、grid open 等と同じ
+`start_smart_archive_conversion_current` を一度呼ぶ。既存 native テストの期待は維持し、
+DFS 採用時の書庫 owner/request ID 照合と通常一覧の `section1046_smart_grid_dfs_starts_archive_confirmation_and_lands`
+を追加した。今回の修正後の実行結果は未取得。
 cargo・アプリ起動は実行していない。実 OS viewport/native presenter の確認は統括へ引き継ぐ。
 
 ### detached との境界と検証の引き継ぎ

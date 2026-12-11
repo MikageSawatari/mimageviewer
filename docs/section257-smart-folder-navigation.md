@@ -53,6 +53,8 @@ Fullscreen Ctrl の DFS と後続 Folder/PDF/ZIP/変換 preflight は typed `Fol
 
 §1.1046 r1: native 動画から次の書庫の確認・パスワード・エラーへ進む場合は、表示 teardown と要求取消を分離する。ROOT で入力するための表示終了では、この受理済み `FolderNav` transition を退役しない。翌 service フレームも同じ request ID/source proof を保持し、確認後の変換・子採用から従来の全画面再開へ進む。明示 close／別移動／ダイアログ取消の退役境界は維持する。再テスト・再レビュー待ち。
 
+§1.1046 統括検証の追補: DFS が変換書庫を受理した時点で、`FolderNav` continuation／fullscreen sequence を設定した後に既存 `start_smart_archive_conversion_current` で書庫 owner を開始する。`SmartPhysicalPreflight::ArchiveConvert` はその完了を待つ状態であり、poll 自体は worker を開始しない。従来の DFS 経路はこの開始が抜けていたため、native 全画面と通常一覧の両方で確認に進まなかった。grid open／reload／offscreen root の開始経路は維持する。実 DFS→RAR 走査→確認→変換→先頭着地の native／通常一覧回帰を整備し、再テスト・再レビュー待ち。
+
 | terminal | 旧可視表示と履歴 |
 | --- | --- |
 | root/子 Ready の exact 採用 | ここで初めて旧 owner を retire し、Smart state・論理 favorite/history/source 効果を一回公開する。PDF/ZIP 明示 error grid は採用済 Child として root への戻り先を維持する。 |

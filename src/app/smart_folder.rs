@@ -2873,6 +2873,11 @@ impl App {
                 self.bind_smart_folder_navigation_sequence(request_id);
             }
         }
+        // ArchiveConvert is a wait for the archive owner, not a worker of its own.
+        // Start it only after the accepted DFS request owns its reopen/queued steps.
+        if kind == SmartChildKind::ConvertibleArchive {
+            self.start_smart_archive_conversion_current();
+        }
         Ok(())
     }
 
