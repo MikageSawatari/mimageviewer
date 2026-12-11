@@ -21421,8 +21421,9 @@ pub(crate) struct FsKeyAction {
 }
 
 impl FsKeyAction {
-    /// Compatibility projection for tests and legacy ordinary-navigation callers.
-    /// Explicit Last requests must reach the typed finisher intact.
+    /// Test projection of an ordinary (non-Last) book move. Production code
+    /// passes the typed request intact to the finisher.
+    #[cfg(test)]
     pub(crate) fn sibling_nav(&self) -> Option<i32> {
         match self.book_nav.as_ref()? {
             FsBookNavigationRequest::Sibling { delta, position } if !position.is_last() => {
@@ -21432,6 +21433,7 @@ impl FsKeyAction {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn list_order_nav(&self) -> Option<bool> {
         match self.book_nav.as_ref()? {
             FsBookNavigationRequest::ListOrder { forward, position } if !position.is_last() => {
