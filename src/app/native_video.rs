@@ -28,9 +28,9 @@ fn native_video_toast_delivery_needs_log(
         NativeVideoToastDelivery::Queued => false,
         NativeVideoToastDelivery::NoFullscreenIndex => false,
         NativeVideoToastDelivery::CacheNotVideo => fullscreen_item_is_video,
-        NativeVideoToastDelivery::NoNativeOutput => true,
-        NativeVideoToastDelivery::QueueFull => true,
-        NativeVideoToastDelivery::OutputClosed => true,
+        NativeVideoToastDelivery::NoNativeOutput => fullscreen_item_is_video,
+        NativeVideoToastDelivery::QueueFull => fullscreen_item_is_video,
+        NativeVideoToastDelivery::OutputClosed => fullscreen_item_is_video,
     }
 }
 

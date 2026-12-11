@@ -500,9 +500,9 @@ fn display_mirror_1039_native_toast_delivery_log_policy() {
         (Queued, [false, false]),
         (NoFullscreenIndex, [false, false]),
         (CacheNotVideo, [false, true]),
-        (NoNativeOutput, [true, true]),
-        (QueueFull, [true, true]),
-        (OutputClosed, [true, true]),
+        (NoNativeOutput, [false, true]),
+        (QueueFull, [false, true]),
+        (OutputClosed, [false, true]),
     ];
     for (result, expected) in cases {
         for (fullscreen_item_is_video, needs_log) in [false, true].into_iter().zip(expected) {
