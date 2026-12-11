@@ -506,6 +506,16 @@ fn app_test_constructors_require_explicit_ai_runtime_fixture() {
             "<App as eframe::App>::ui(",
             "headless driver invokes existing App UI without constructing another App",
         ),
+        (
+            "src/app/tests/manual_nav_wrap.rs",
+            "<App as eframe::App>::logic(",
+            "headless driver invokes existing App logic without constructing another App",
+        ),
+        (
+            "src/app/tests/manual_nav_wrap.rs",
+            "<App as eframe::App>::ui(",
+            "headless driver invokes existing App UI without constructing another App",
+        ),
     ];
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();

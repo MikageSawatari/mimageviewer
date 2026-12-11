@@ -1005,8 +1005,7 @@ mod rar_boundary_tests {
         let output = crate::test_ui::headless_paint_output(ctx.run_pass(input, |ctx| {
             // The real UI driver calls update_frame, its EscapeClaim/search
             // routing, and the post-frame owners. No dialog helper substitutes.
-            <App as eframe::App>::logic(app, ctx, frame);
-            ctx.root_ui(|ui| <App as eframe::App>::ui(app, ui, frame));
+            run_real_root_frame(app, ctx, frame);
         }));
         // Match a complete title galley: the introductory body text starts
         // with the same words and must not count as a second dialog.
@@ -2748,8 +2747,7 @@ mod rar_boundary_tests {
         // is a headless Frame: no native window, desktop input or GPU submission.
         let output = ctx.run_pass(input, |ctx| {
             assert!(ctx.input(|input| input.events.is_empty()));
-            <App as eframe::App>::logic(app, ctx, frame);
-            ctx.root_ui(|ui| <App as eframe::App>::ui(app, ui, frame));
+            run_real_root_frame(app, ctx, frame);
         });
         let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         output.drop_without_applying_deltas();
@@ -3715,4 +3713,10 @@ fn boundary_advance_1023_detached_independent_video_keeps_ctrl_down_noop() {
         assert_eq!(mounted.fullscreen_idx, Some(0));
     })
     .expect("independent video context should mount");
+}
+
+/// The real ROOT frame driver (logic + ui) on an existing App; it constructs no App.
+fn run_real_root_frame(app: &mut App, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    <App as eframe::App>::logic(app, ctx, frame);
+    ctx.root_ui(|ui| <App as eframe::App>::ui(app, ui, frame));
 }
