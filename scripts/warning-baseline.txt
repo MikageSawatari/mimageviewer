@@ -10,7 +10,7 @@
 {"file": "src/app.rs", "lint": "dead_code", "message": "method `label` is never used", "count": 1}
 {"file": "src/app.rs", "lint": "dead_code", "message": "method `origin_grid_mut` is never used", "count": 1}
 {"file": "src/app.rs", "lint": "dead_code", "message": "methods `execute_detached_grid_item_open_plan` and `active_detached_placement_observation_authority` are never used", "count": 2}
-{"file": "src/app.rs", "lint": "dead_code", "message": "multiple methods are never used", "count": 11}
+{"file": "src/app.rs", "lint": "dead_code", "message": "multiple methods are never used", "count": 16}
 {"file": "src/app.rs", "lint": "dead_code", "message": "variant `PrimaryButtonPressed` is never constructed", "count": 1}
 {"file": "src/app.rs", "lint": "dead_code", "message": "variant `ScannedFolder` is never constructed", "count": 1}
 {"file": "src/app.rs", "lint": "unused_imports", "message": "unused import: `DetachedActivationTargetState`", "count": 1}
@@ -22,11 +22,15 @@
 {"file": "src/app/detached_window_manager.rs", "lint": "dead_code", "message": "methods `set_host_awaiting_unzoom` and `claimed_hwnds` are never used", "count": 2}
 {"file": "src/app/detached_window_manager.rs", "lint": "dead_code", "message": "methods `set_host_awaiting_unzoom`, `registered_hwnds`, and `claimed_hwnds` are never used", "count": 3}
 {"file": "src/app/gamepad_input.rs", "lint": "dead_code", "message": "method `apply_ring_picker_state` is never used", "count": 1}
+{"file": "src/app/mask_detect.rs", "lint": "unused_imports", "message": "unused import: `NodeT`", "count": 1}
 {"file": "src/app/multiwindow_scenario_tests.rs", "lint": "deprecated", "message": "use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead", "count": 3}
 {"file": "src/app/multiwindow_scenario_tests.rs", "lint": "unused_must_use", "message": "unused `EventResponse` that must be used", "count": 1}
 {"file": "src/app/native_video.rs", "lint": "dead_code", "message": "method `apply_video_presentation_switched` is never used", "count": 1}
+{"file": "src/app/sana_colorize.rs", "lint": "dead_code", "message": "method `commit_ai_colorize_display_unit` is never used", "count": 1}
 {"file": "src/app/startup_ops.rs", "lint": "dead_code", "message": "method `open_bookmark_book_in_detached_context` is never used", "count": 1}
 {"file": "src/app/tests.rs", "lint": "unused_must_use", "message": "unused return value of `egui::Context::retire_viewport` that must be used", "count": 1}
+{"file": "src/app/tests/manual_nav_wrap.rs", "lint": "unused_must_use", "message": "unused `app::FolderOpenOutcome` that must be used", "count": 14}
+{"file": "src/app/tests/search_consistency_1032.rs", "lint": "deprecated", "message": "use of deprecated unit variant `egui::ImeEvent::Disabled`: No longer used by egui", "count": 1}
 {"file": "src/app/viewer_context_registry.rs", "lint": "dead_code", "message": "method `close_and_retire_context` is never used", "count": 1}
 {"file": "src/app/viewer_context_registry.rs", "lint": "dead_code", "message": "method `fs_lanczos_cache` is never used", "count": 1}
 {"file": "src/app/viewer_context_registry.rs", "lint": "dead_code", "message": "method `panorama_state` is never used", "count": 1}
@@ -34,11 +38,35 @@
 {"file": "src/app/viewer_context_registry.rs", "lint": "dead_code", "message": "methods `epub_convert` and `fs_lanczos_cache` are never used", "count": 2}
 {"file": "src/app/viewer_context_registry.rs", "lint": "dead_code", "message": "methods `split_current_context_preserving_main_grid` and `split_materialized_physical_context_for_detached_scope` are never used", "count": 2}
 {"file": "src/displayed_image_transform.rs", "lint": "dead_code", "message": "associated function `full` is never used", "count": 1}
+{"file": "src/global_search_ui.rs", "lint": "deprecated", "message": "use of deprecated unit variant `egui::ImeEvent::Disabled`: No longer used by egui", "count": 1}
+{"file": "src/global_search_ui.rs", "lint": "deprecated", "message": "use of deprecated unit variant `egui::ImeEvent::Enabled`: No longer used by egui", "count": 1}
 {"file": "src/key_input.rs", "lint": "dead_code", "message": "field `hwnd` is never read", "count": 1}
 {"file": "src/key_input.rs", "lint": "dead_code", "message": "field `sequence` is never read", "count": 1}
+{"file": "src/ref_board/board_driver.rs", "lint": "private_interfaces", "message": "trait `board_thread::driver::Platform` is more private than the item `board_thread::driver::Driver::new`", "count": 1}
+{"file": "src/ref_board/board_driver.rs", "lint": "private_interfaces", "message": "type `board_thread::Engine` is more private than the item `board_thread::driver::Driver::engine`", "count": 1}
+{"file": "src/ref_board/board_driver.rs", "lint": "private_interfaces", "message": "type `ref_board::service::Input` is more private than the item `board_thread::driver::Driver::accept`", "count": 1}
+{"file": "src/ref_board/board_driver.rs", "lint": "private_interfaces", "message": "type `ref_board::service::Input` is more private than the item `board_thread::driver::Driver::new`", "count": 1}
+{"file": "src/ref_board/board_driver.rs", "lint": "private_interfaces", "message": "type `ref_board::service::Input` is more private than the item `board_thread::driver::Driver::receive`", "count": 1}
+{"file": "src/ref_board/hotkey_runtime.rs", "lint": "unused_imports", "message": "unused imports: `RuntimeDisplayState`, `ShownPhase`, and `model::OperationMode`", "count": 3}
+{"file": "src/ref_board/item_host.rs", "lint": "unused_imports", "message": "unused import: `InsertAfter`", "count": 1}
+{"file": "src/ref_board/notices.rs", "lint": "unused_imports", "message": "unused import: `hotkey::Hotkeys`", "count": 1}
+{"file": "src/ui_adjustment_panel/numeric_input_tests.rs", "lint": "unused_imports", "message": "unused import: `NodeT`", "count": 1}
+{"file": "src/ui_adjustment_panel/panel_slider_tests.rs", "lint": "unused_imports", "message": "unused import: `NodeT`", "count": 1}
 {"file": "src/ui_dialogs/collections.rs", "lint": "dead_code", "message": "variant `Manager` is never constructed", "count": 1}
 {"file": "src/ui_dialogs/collections.rs", "lint": "dead_code", "message": "variant `Relink` is never constructed", "count": 1}
 {"file": "src/ui_dialogs/collections.rs", "lint": "dead_code", "message": "variants `Name` and `ExportSnapshot` are never constructed", "count": 2}
+{"file": "src/ui_dialogs/preferences/ref_board_tests.rs", "lint": "unused_imports", "message": "unused import: `NodeT`", "count": 1}
+{"file": "src/ui_dialogs/ref_board.rs", "lint": "unused_imports", "message": "unused imports: `OperationMode` and `RuntimeDisplayState`", "count": 2}
+{"file": "src/ui_dialogs/ref_board_tests.rs", "lint": "deprecated", "message": "use of deprecated unit variant `egui::ImeEvent::Enabled`: No longer used by egui", "count": 1}
+{"file": "src/ui_fullscreen.rs", "lint": "dead_code", "message": "associated function `full_uv_rect` is never used", "count": 1}
+{"file": "src/ui_fullscreen/page_turn.rs", "lint": "dead_code", "message": "function `paint_flat_page_at_crop_phase` is never used", "count": 1}
+{"file": "src/ui_fullscreen/page_turn.rs", "lint": "dead_code", "message": "function `paint_flat_page` is never used", "count": 1}
+{"file": "src/ui_helpers/panel_slider.rs", "lint": "deprecated", "message": "use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead", "count": 2}
+{"file": "src/ui_helpers/panel_slider/general_tests.rs", "lint": "unused_imports", "message": "unused import: `NodeT`", "count": 1}
+{"file": "src/ui_helpers/panel_slider/input_test.rs", "lint": "unused_imports", "message": "unused import: `NodeT`", "count": 1}
+{"file": "src/ui_helpers/panel_slider/tests.rs", "lint": "unused_imports", "message": "unused import: `NodeT`", "count": 1}
+{"file": "src/ui_main.rs", "lint": "unused_imports", "message": "unused import: `super::*`", "count": 1}
+{"file": "src/ui_text/panel_slider_tests.rs", "lint": "unused_imports", "message": "unused import: `NodeT`", "count": 1}
 {"file": "vendor/egui-winit/src/pointer_input_observer.rs", "lint": "deprecated", "message": "use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead", "count": 1}
 {"file": "vendor/tantivy/src/collector/sort_key/sort_by_score.rs", "lint": "dead_code", "message": "associated items `new`, `push`, and `into_vec` are never used", "count": 3}
 {"file": "vendor/tantivy/src/collector/sort_key/sort_by_score.rs", "lint": "dead_code", "message": "struct `ScoreHeapEntry` is never constructed", "count": 1}
