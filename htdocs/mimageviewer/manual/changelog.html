@@ -157,14 +157,41 @@
     <p class="page-desc">mImageViewer のバージョンごとの変更点をまとめています。最新版は<a href="../index.html#download">ダウンロードページ</a>から入手できます。</p>
 
     <div class="ver-tabs" role="tablist" aria-label="メジャー版" hidden>
+      <button type="button" role="tab" class="ver-tab" id="tab-v6" aria-controls="v6" data-major="v6"><span class="ver-tab-name">v6</span><span class="ver-tab-count">1 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">21 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v4" aria-controls="v4" data-major="v4"><span class="ver-tab-name">v4</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v3" aria-controls="v3" data-major="v3"><span class="ver-tab-name">v3</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v2" aria-controls="v2" data-major="v2"><span class="ver-tab-name">v2</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v1" aria-controls="v1" data-major="v1"><span class="ver-tab-name">v1</span><span class="ver-tab-count">11 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v0" aria-controls="v0" data-major="v0"><span class="ver-tab-name">v0</span><span class="ver-tab-count">12 版</span></button>
-      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">94 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">95 版</span></button>
     </div>
+
+    <section class="ver-group" id="v6">
+      <h2 id="v6.0.0">v6.0.0 <span class="ver-date">2026-12-13</span></h2>
+
+      <ul>
+        <li><strong>付箋ボードを追加しました。</strong> 画像を「付箋」としてデスクトップに置き、ほかのアプリの横や上で資料として見られます。メインの「ツール」→「付箋ボード」から始めます。付箋の並びはボードとして保存し、切り替えられます。</li>
+        <li><strong>AI 着色を追加しました。</strong> 補正パネルのカラー化で「AI 着色 (Sana)」を選ぶと、白黒の漫画やイラストに AI で色を付けます。DirectML で動く GPU と追加モデルが必要です (環境設定の「AI 着色モデル」から追加できます)。</li>
+        <li><strong>画像や動画を左右反転して表示できるようにしました。</strong> 「…」の「左右反転」、または右クリックの「左右反転して表示」で切り替えます。元のファイルは変わりません。既定のキーはありません (操作カスタマイズで割り当てられます)。</li>
+        <li><strong>一覧で回転した動画を、再生でも同じ向きで表示するようにしました。</strong> 再生中は <kbd>R</kbd> で右に、<kbd>Shift</kbd>+<kbd>R</kbd> で左に回せます。保存・コピーした静止画と本へ追加する画像にも、この向きが反映されます。</li>
+        <li>絞り込みに「ページ数」を追加しました。本や画像フォルダを、ページ数の区分 (〜10、11〜20、21〜50、51〜100、101〜200、201〜) で絞り込めます。</li>
+        <li>場所欄の左端の ▶ から、ドライブを選んで移動できるようにしました。</li>
+        <li><kbd>Ctrl</kbd>+<kbd>S</kbd>・<kbd>Ctrl</kbd>+<kbd>G</kbd>・タグビューの検索欄に、検索を閉じずに入力だけを消す × を付けました。<kbd>Ctrl</kbd>+<kbd>S</kbd>・<kbd>Ctrl</kbd>+<kbd>G</kbd> も、タグビューと同じく入力が少し止まってから検索します (<kbd>Enter</kbd> ではすぐに検索します)。検索欄を開き直したときは、前の入力を全選択した状態で始まります。</li>
+        <li>AI タグが多い環境で、タグビューの最初の検索の待ち時間を短くしました。</li>
+        <li>「お気に入りに追加」「フォルダを開く」の画面を開いたとき、文字欄を全選択した状態で始めるようにしました。</li>
+        <li>AI タグ付けの実行中に、大きな一覧 (サブ展開など) で「内容の区分」の件数がすべて 0 になり、絞り込みも効かなかった問題を修正しました。</li>
+        <li>新しくインストールしたときの既定値を見直しました: 一覧の列数 6、画像のファイル名を表示、フォルダバーの 📌 を表示しない、全画面の右クリックでメニューを開く (画像・動画とも)、変換した書庫のキャッシュの上限 20,000 MB。今お使いの方の設定は変わりません。変えたい場合は環境設定から変更できます。</li>
+        <li>「先頭 / 末尾でさらに送ったとき」の「末尾から次のフォルダ・本へ進む」の説明に、連結読みではスクロールで末尾に着いても進まないこと (縦連結の左右キーや横連結の上下キーなどで送ると進むこと) を書き足しました。</li>
+        <li>全画面の <kbd>Ctrl</kbd>+<kbd>↓</kbd> や「末尾から次のフォルダ・本へ進む」で、次の本の中が巻ごとのフォルダだけのとき、全画面が閉じて巻の一覧に戻っていた問題を修正しました。全画面のまま最初の巻の 1 ページ目を開きます。複数ウィンドウで読んでいるときは、窓が閉じていました。これも同じ修正で直りました。</li>
+        <li>全画面で次の RAR の本へ移るとき、マウスを動かすなどの操作をするまで先へ進まないことがあった問題を修正しました。</li>
+        <li>全画面で次の本へ移るとき、次の本が変換の要る書庫 (ソリッド圧縮の RAR・7z・LZH など) だと、変換の確認やパスワード入力の画面が全画面の裏に隠れ、先へも後ろへも進めなくなっていた問題を修正しました。確認の画面を全画面の上に出します。</li>
+        <li>動画の全画面から次の RAR の本へ移ると、止まってしまうことがあった問題を修正しました。</li>
+        <li>スマートフォルダで <kbd>Ctrl</kbd>+<kbd>↓</kbd> / <kbd>↑</kbd> により変換の要る書庫へ移ると、止まってしまう問題を修正しました。</li>
+        <li>コレクションの全画面で、次の書庫の変換の確認やパスワード入力をキャンセルすると、その後 <kbd>Ctrl</kbd>+<kbd>↓</kbd> / <kbd>↑</kbd> などで移動できなくなる問題を修正しました。</li>
+        <li>フォルダツリーの幅を調整しても、最大化した状態で起動し直すと狭く戻っていた問題を修正しました。</li>
+      </ul>
+    </section>
 
     <section class="ver-group" id="v5">
       <h2 id="v5.17.0">v5.17.0 <span class="ver-date">2026-12-09</span></h2>
