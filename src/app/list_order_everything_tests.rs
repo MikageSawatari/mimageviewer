@@ -975,6 +975,7 @@ fn list_order_everything_cancel_scan_failure_and_stale_preflight_keep_the_origin
                     hit_image_folder: true,
                     forward: true,
                     mode: FolderNavMode::ListOrder {
+                        position: false.into(),
                         snapshot: fixture.snapshot.clone(),
                         from_index: 0,
                         fullscreen: true,
@@ -1411,21 +1412,20 @@ fn list_order_everything_internal_open_physical_book_reports_unavailable_from_re
                 let fs_index = app.fullscreen_idx.unwrap();
                 let action = app.handle_fs_key_input(&ctx, fs_index, false);
                 assert_eq!(
-                    action.list_order_nav,
+                    action.list_order_nav(),
                     Some(forward),
                     "key handler dropped ListOrder: initial_child={initial_child}, zip_book={zip_book}, modal={modal}, sequence_block={sequence_block}, locked={locked}"
                 );
-                app.handle_fs_navigation_with_list_order_operation(
+                app.handle_fs_navigation_with_book_operation(
                     &ctx,
                     action.close,
                     action.close_to_page_list,
                     action.ctrl_nav,
-                    action.sibling_nav,
+                    action.book_nav,
                     action.mouse_nav,
                     action.page_nav,
                     action.jump_to,
                     fs_index,
-                    action.list_order_nav,
                     None,
                 );
                 ctx.end_pass().drop_without_applying_deltas();
@@ -1467,21 +1467,20 @@ fn dispatch_list_order_repro_key(app: &mut App, ctx: &egui::Context, forward: bo
     let fs_index = app.fullscreen_idx.unwrap();
     let action = app.handle_fs_key_input(ctx, fs_index, false);
     assert_eq!(
-        action.list_order_nav,
+        action.list_order_nav(),
         Some(forward),
         "real ListOrder key was not routed: modal={modal}, sequence_block={sequence_block}, locked={locked}"
     );
-    app.handle_fs_navigation_with_list_order_operation(
+    app.handle_fs_navigation_with_book_operation(
         ctx,
         action.close,
         action.close_to_page_list,
         action.ctrl_nav,
-        action.sibling_nav,
+        action.book_nav,
         action.mouse_nav,
         action.page_nav,
         action.jump_to,
         fs_index,
-        action.list_order_nav,
         None,
     );
     ctx.end_pass().drop_without_applying_deltas();

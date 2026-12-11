@@ -254,6 +254,8 @@ fn key_entry(action: KeyAction) -> Entry {
         | FsListOrderNext
         | FsSiblingPrev
         | FsSiblingNext
+        | FsSiblingPrevLast
+        | FsListOrderPrevLast
         | FsPageScrollOrTurnNext
         | FsPageScrollOrTurnPrev
         | VideoNextFile
@@ -817,6 +819,14 @@ fn search_nav_inventory_key_and_menu_registries_have_explicit_policies() {
     for &id in menus {
         let _ = menu_entry(id);
         assert!(crate::keymap::menu_command_spec(id).is_some(), "{id:?}");
+    }
+}
+
+#[test]
+fn script_1040_last_book_actions_are_result_navigation() {
+    for action in [KeyAction::FsSiblingPrevLast, KeyAction::FsListOrderPrevLast] {
+        assert_eq!(key_entry(action), Entry::ResultNavigation);
+        assert_eq!(action.context(), crate::keymap::KeyContext::FsImage);
     }
 }
 

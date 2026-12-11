@@ -14478,7 +14478,10 @@ impl App {
 
     pub(crate) fn fs_list_order_navigation_blocks_new_target(&self) -> bool {
         self.fs_holdover_tex.as_deref().is_some_and(|owner| {
-            owner.folder_navigation_origin() == crate::app::FsFolderNavigationOrigin::ListOrder
+            matches!(
+                owner.folder_navigation_origin(),
+                crate::app::FsFolderNavigationOrigin::Single(_)
+            )
                 // Failed renditions retain their pixels; password waits suspend this lock.
                 // Both keep the existing sequence's phase policy rather than its worker alive.
                 && owner.navigation_sequence().is_none_or(FsNavigationSequence::blocks_new_target)
@@ -15679,7 +15682,10 @@ impl App {
         // Recapturing an active transition keeps its admission policy. A retained failed or
         // suspended sequence must not revive that policy for a newly accepted legacy request.
         let origin = if self.fs_list_order_navigation_blocks_new_target() {
-            crate::app::FsFolderNavigationOrigin::ListOrder
+            self.fs_holdover_tex
+                .as_deref()
+                .unwrap()
+                .folder_navigation_origin()
         } else {
             crate::app::FsFolderNavigationOrigin::Ordinary
         };
@@ -21380,6 +21386,19 @@ pub(crate) enum FsKeyPageTransition {
     Closed,
 }
 
+/// A book move owns its landing position from input through the navigation worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FsBookNavigationRequest {
+    Sibling {
+        delta: i32,
+        position: crate::app::BookOpenPosition,
+    },
+    ListOrder {
+        forward: bool,
+        position: crate::app::BookOpenPosition,
+    },
+}
+
 #[derive(Default)]
 pub(crate) struct FsKeyAction {
     /// Collected only; drawing-owned callers execute this at the end of their pass.
@@ -21393,8 +21412,7 @@ pub(crate) struct FsKeyAction {
     pub(crate) close_to_page_list: bool,
     pub(crate) page_nav: FsPageNavRequest,
     pub(crate) ctrl_nav: Option<i32>,
-    pub(crate) list_order_nav: Option<bool>,
-    pub(crate) sibling_nav: Option<i32>,
+    pub(crate) book_nav: Option<FsBookNavigationRequest>,
     pub(crate) mouse_nav: Option<crate::ui_main::AddressBarNav>,
     /// Home/End などの絶対ジャンプ先 item index
     pub(crate) jump_to: Option<usize>,
@@ -21403,13 +21421,34 @@ pub(crate) struct FsKeyAction {
 }
 
 impl FsKeyAction {
+    /// Test projection of an ordinary (non-Last) book move. Production code
+    /// passes the typed request intact to the finisher.
+    #[cfg(test)]
+    pub(crate) fn sibling_nav(&self) -> Option<i32> {
+        match self.book_nav.as_ref()? {
+            FsBookNavigationRequest::Sibling { delta, position } if !position.is_last() => {
+                Some(*delta)
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list_order_nav(&self) -> Option<bool> {
+        match self.book_nav.as_ref()? {
+            FsBookNavigationRequest::ListOrder { forward, position } if !position.is_last() => {
+                Some(*forward)
+            }
+            _ => None,
+        }
+    }
+
     fn has_navigation_request(&self) -> bool {
         self.close
             || self.close_to_page_list
             || !self.page_nav.is_none()
             || self.ctrl_nav.is_some()
-            || self.list_order_nav.is_some()
-            || self.sibling_nav.is_some()
+            || self.book_nav.is_some()
             || self.mouse_nav.is_some()
             || self.jump_to.is_some()
     }
@@ -21442,8 +21481,7 @@ impl FsKeyAction {
             self.close_to_page_list = false;
             self.page_nav = FsPageNavRequest::default();
             self.ctrl_nav = None;
-            self.list_order_nav = None;
-            self.sibling_nav = None;
+            self.book_nav = None;
             self.mouse_nav = None;
             self.jump_to = None;
             *navigation_operation = None;
@@ -21452,8 +21490,7 @@ impl FsKeyAction {
             self.close_to_page_list = script.close_to_page_list;
             self.page_nav = script.page_nav;
             self.ctrl_nav = script.ctrl_nav;
-            self.list_order_nav = script.list_order_nav;
-            self.sibling_nav = script.sibling_nav;
+            self.book_nav = script.book_nav;
             self.mouse_nav = script.mouse_nav;
             self.jump_to = script.jump_to;
             // A script request has no key/pointer operation of its own.
@@ -29718,8 +29755,7 @@ impl App {
         let mut close_to_page_list = false;
         let mut page_nav = FsPageNavRequest::default();
         let mut ctrl_nav: Option<i32> = None;
-        let mut list_order_nav: Option<bool> = None;
-        let mut sibling_nav: Option<i32> = None;
+        let mut book_nav: Option<FsBookNavigationRequest> = None;
         let mut mouse_nav: Option<crate::ui_main::AddressBarNav> = None;
         let mut jump_to: Option<usize> = None;
         let mut navigation_operation: Option<ViewerOperationId> = None;
@@ -30624,8 +30660,7 @@ impl App {
                         }
                         page_nav = if continuation_committed { FsPageNavRequest::default() } else { key_action.page_nav };
                         ctrl_nav = key_action.ctrl_nav;
-                        list_order_nav = key_action.list_order_nav;
-                        sibling_nav = key_action.sibling_nav;
+                        book_nav = key_action.book_nav;
                         mouse_nav = key_action.mouse_nav;
                         jump_to = if continuation_committed { None } else { key_action.jump_to };
                         // perf: キー起因のナビはここで input_seq を進める
@@ -30633,9 +30668,9 @@ impl App {
                             self.bump_input_seq("fs_key", Some(&format!("page_nav={page_nav:?}")));
                         } else if ctrl_nav.is_some() {
                             self.bump_input_seq("fs_ctrl_nav", None);
-                        } else if list_order_nav.is_some() {
+                        } else if matches!(book_nav, Some(FsBookNavigationRequest::ListOrder { .. })) {
                             self.bump_input_seq("fs_list_order_nav", None);
-                        } else if sibling_nav.is_some() {
+                        } else if matches!(book_nav, Some(FsBookNavigationRequest::Sibling { .. })) {
                             self.bump_input_seq("fs_sibling_nav", None);
                         } else if mouse_nav.is_some() {
                             self.bump_input_seq("fs_mouse_nav", None);
@@ -30662,7 +30697,7 @@ impl App {
                             music_overflow_input.owns_pointer,
                             &mut navigation_operation,
                             continuation_committed || close_fs || close_to_page_list
-                                || ctrl_nav.is_some() || list_order_nav.is_some() || sibling_nav.is_some()
+                                || ctrl_nav.is_some() || book_nav.is_some()
                                 || mouse_nav.is_some() || jump_to.is_some(),
                             true,
                             overflow_pointer_input.clone(),
@@ -30712,8 +30747,7 @@ impl App {
                             navigation_operation = None;
                             page_nav = FsPageNavRequest::default();
                             ctrl_nav = None;
-                            list_order_nav = None;
-                            sibling_nav = None;
+                            book_nav = None;
                             mouse_nav = None;
                             jump_to = None;
                             close_fs = presentation_close_requested;
@@ -30819,8 +30853,7 @@ impl App {
                             || close_to_page_list
                             || !page_nav.is_none()
                             || ctrl_nav.is_some()
-                            || list_order_nav.is_some()
-                            || sibling_nav.is_some()
+                            || book_nav.is_some()
                             || mouse_nav.is_some()
                             || jump_to.is_some()
                         {
@@ -32533,8 +32566,7 @@ impl App {
                         close_to_page_list,
                         page_nav,
                         ctrl_nav,
-                        list_order_nav,
-                        sibling_nav,
+                        book_nav: book_nav.take(),
                         mouse_nav: mouse_nav.take(),
                         jump_to,
                         ..Default::default()
@@ -32557,8 +32589,7 @@ impl App {
                     close_to_page_list = script_action.close_to_page_list;
                     page_nav = script_action.page_nav;
                     ctrl_nav = script_action.ctrl_nav;
-                    list_order_nav = script_action.list_order_nav;
-                    sibling_nav = script_action.sibling_nav;
+                    book_nav = script_action.book_nav;
                     mouse_nav = script_action.mouse_nav;
                     jump_to = script_action.jump_to;
                     match script_action.page_transition {
@@ -32857,8 +32888,7 @@ impl App {
                     || close_fs
                     || close_to_page_list
                     || ctrl_nav.is_some()
-                    || list_order_nav.is_some()
-                    || sibling_nav.is_some()
+                    || book_nav.is_some()
                     || mouse_nav.is_some()
                     || jump_to.is_some(),
                 &mut navigation_operation,
@@ -32877,8 +32907,7 @@ impl App {
                 navigation_operation = None;
                 page_nav = FsPageNavRequest::default();
                 ctrl_nav = None;
-                list_order_nav = None;
-                sibling_nav = None;
+                book_nav = None;
                 mouse_nav = None;
                 jump_to = None;
                 close_to_page_list = false;
@@ -32891,8 +32920,7 @@ impl App {
             close_to_page_list,
             page_nav,
             ctrl_nav,
-            list_order_nav,
-            sibling_nav,
+            book_nav,
             mouse_nav: mouse_nav.take(),
             jump_to,
             ..Default::default()
@@ -32906,12 +32934,11 @@ impl App {
             close_fs,
             close_to_page_list,
             ctrl_nav,
-            sibling_nav,
+            footer_action.book_nav,
             mouse_nav,
             page_nav,
             jump_to,
             navigation_idx,
-            list_order_nav,
             navigation_operation,
             slideshow_timer_pass,
             &mut fs_render_perf,
@@ -34066,7 +34093,7 @@ impl App {
                 self.similar_panel.complete_similar_book_visit(intent);
             }
             FsNavigationPurpose::Ordinary
-            | FsNavigationPurpose::ListOrderNavigation
+            | FsNavigationPurpose::SingleBookNavigation(_)
             | FsNavigationPurpose::SmartFolderNavigation { .. } => {
                 if let Some(location) = presented_location() {
                     self.similar_panel.observe_ordinary_book_page(location);
@@ -37060,9 +37087,15 @@ impl App {
             );
         } else if key_action.ctrl_nav.is_some() {
             self.bump_input_seq("fs_root_ctrl_nav", None);
-        } else if key_action.list_order_nav.is_some() {
+        } else if matches!(
+            key_action.book_nav,
+            Some(FsBookNavigationRequest::ListOrder { .. })
+        ) {
             self.bump_input_seq("fs_root_list_order_nav", None);
-        } else if key_action.sibling_nav.is_some() {
+        } else if matches!(
+            key_action.book_nav,
+            Some(FsBookNavigationRequest::Sibling { .. })
+        ) {
             self.bump_input_seq("fs_root_sibling_nav", None);
         } else if key_action.mouse_nav.is_some() {
             self.bump_input_seq("fs_root_mouse_nav", None);
@@ -37072,17 +37105,16 @@ impl App {
             self.bump_input_seq("fs_root_close_key", None);
         }
 
-        self.handle_fs_navigation_with_list_order_operation(
+        self.handle_fs_navigation_with_book_operation(
             ctx,
             key_action.close,
             key_action.close_to_page_list,
             key_action.ctrl_nav,
-            key_action.sibling_nav,
+            key_action.book_nav,
             key_action.mouse_nav,
             key_action.page_nav,
             key_action.jump_to,
             fs_idx,
-            key_action.list_order_nav,
             navigation_operation,
         );
     }
@@ -38373,7 +38405,28 @@ impl App {
                 action.ctrl_nav = Some(if key_action == FsCtrlNavNext { 1 } else { -1 });
             }
             FsSiblingPrev | FsSiblingNext => {
-                action.sibling_nav = Some(if key_action == FsSiblingNext { 1 } else { -1 });
+                action.book_nav = Some(FsBookNavigationRequest::Sibling {
+                    delta: if key_action == FsSiblingNext { 1 } else { -1 },
+                    position: self.settings.book_nav_resume.resumes().into(),
+                });
+            }
+            FsListOrderPrev | FsListOrderNext => {
+                action.book_nav = Some(FsBookNavigationRequest::ListOrder {
+                    forward: key_action == FsListOrderNext,
+                    position: self.settings.book_nav_resume.resumes().into(),
+                });
+            }
+            FsSiblingPrevLast => {
+                action.book_nav = Some(FsBookNavigationRequest::Sibling {
+                    delta: -1,
+                    position: crate::app::BookOpenPosition::Last,
+                });
+            }
+            FsListOrderPrevLast => {
+                action.book_nav = Some(FsBookNavigationRequest::ListOrder {
+                    forward: false,
+                    position: crate::app::BookOpenPosition::Last,
+                });
             }
             _ => return false,
         }
@@ -38414,6 +38467,10 @@ impl App {
                 | KeyAction::FsCtrlNavNext
                 | KeyAction::FsSiblingPrev
                 | KeyAction::FsSiblingNext
+                | KeyAction::FsListOrderPrev
+                | KeyAction::FsListOrderNext
+                | KeyAction::FsSiblingPrevLast
+                | KeyAction::FsListOrderPrevLast
         ) && self.fs_navigation_front_menu_presented(ctx)
         {
             return (action, true, false);
@@ -38626,8 +38683,7 @@ impl App {
             close_to_page_list: false,
             page_nav: FsPageNavRequest::default(),
             ctrl_nav: None,
-            list_order_nav: None,
-            sibling_nav: None,
+            book_nav: None,
             mouse_nav: None,
             jump_to: None,
             music_ctrl_wheel_gate_reached: false,
@@ -39604,6 +39660,16 @@ impl App {
         } else {
             0
         };
+        let image_book_navigation_allowed =
+            navigation_allowed && !self.fs_video_key_context_active(fs_idx);
+        let sibling_prev_last = image_book_navigation_allowed
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::FsSiblingPrevLast);
+        let list_prev_last = image_book_navigation_allowed
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::FsListOrderPrevLast);
         // 左右キーは上下と分離して処理（RTL 反転のため）
         let ctrl_d_count = if navigation_allowed {
             self.keymap
@@ -40769,22 +40835,23 @@ impl App {
                 &mut action,
             );
         }
-        if list_next > 0 || list_prev > 0 {
+        if list_next > 0 || list_prev > 0 || sibling_prev_last || list_prev_last {
             if action.close || action.close_to_page_list {
                 return action;
             }
             // This operation has no accumulator: only the first press may start a
             // navigation; subsequent presses during preparation are rejected.
-            let forward = list_prev == 0;
-            action.list_order_nav = Some(forward);
-            *navigation_operation = self.page_turn_navigation_key_operation(
-                ctx,
-                if forward {
-                    KeyAction::FsListOrderNext
-                } else {
-                    KeyAction::FsListOrderPrev
-                },
-            );
+            let key_action = if sibling_prev_last {
+                KeyAction::FsSiblingPrevLast
+            } else if list_prev_last {
+                KeyAction::FsListOrderPrevLast
+            } else if list_prev > 0 {
+                KeyAction::FsListOrderPrev
+            } else {
+                KeyAction::FsListOrderNext
+            };
+            self.apply_fullscreen_shared_key_action(ctx, fs_idx, key_action, &mut action);
+            *navigation_operation = self.page_turn_navigation_key_operation(ctx, key_action);
             return action;
         }
         // I / Tab は左右パネルの呼び出しモードを切り替える。
@@ -41395,9 +41462,9 @@ impl App {
                 },
                 &mut action,
             );
-            action.sibling_nav = action
-                .sibling_nav
-                .map(|unit| unit * sibling_nav_delta.abs());
+            if let Some(FsBookNavigationRequest::Sibling { delta, .. }) = action.book_nav.as_mut() {
+                *delta *= sibling_nav_delta.abs();
+            }
         }
         if page_next {
             self.apply_fullscreen_shared_key_action(
@@ -41487,8 +41554,7 @@ impl App {
         if !action.close
             && !action.close_to_page_list
             && action.ctrl_nav.is_none()
-            && action.list_order_nav.is_none()
-            && action.sibling_nav.is_none()
+            && action.book_nav.is_none()
             && action.mouse_nav.is_none()
             && action.jump_to.is_none()
             && action.page_nav.is_none()
@@ -48169,22 +48235,40 @@ impl App {
         }
     }
 
+    /// Resolve the same navigation set as Home/End without opening a page or showing an edge hint.
+    pub(crate) fn fullscreen_boundary_endpoint(
+        &mut self,
+        entry_idx: usize,
+        at_end: bool,
+    ) -> Option<usize> {
+        self.fullscreen_boundary_endpoint_filtered(entry_idx, at_end, true)
+    }
+
+    /// Use the caller's existing media admission policy without changing End's navigation set.
+    pub(crate) fn fullscreen_boundary_endpoint_filtered(
+        &mut self,
+        entry_idx: usize,
+        at_end: bool,
+        include_video: bool,
+    ) -> Option<usize> {
+        let nav = if !include_video || self.continuous_reading_active_for_idx(entry_idx) {
+            self.get_still_image_indices()
+        } else {
+            self.get_nav_indices()
+        };
+        if at_end {
+            nav.last().copied()
+        } else {
+            nav.first().copied()
+        }
+    }
+
     pub(crate) fn fullscreen_boundary_jump_target(
         &mut self,
         fs_idx: usize,
         at_end: bool,
     ) -> Option<usize> {
-        let continuous_reading = self.continuous_reading_active_for_idx(fs_idx);
-        let nav = if continuous_reading {
-            self.get_still_image_indices()
-        } else {
-            self.get_nav_indices()
-        };
-        let target = if at_end {
-            nav.last().copied()
-        } else {
-            nav.first().copied()
-        }?;
+        let target = self.fullscreen_boundary_endpoint(fs_idx, at_end)?;
         if target != fs_idx {
             Some(target)
         } else {
@@ -48259,7 +48343,9 @@ impl App {
                 (
                     current,
                     if sibling {
-                        crate::app::FolderNavMode::SiblingFullscreen
+                        crate::app::FolderNavMode::SiblingFullscreen {
+                            position: self.settings.book_nav_resume.resumes().into(),
+                        }
                     } else {
                         crate::app::FolderNavMode::Fullscreen
                     },
@@ -48290,9 +48376,14 @@ impl App {
             {
                 return None;
             }
-            return self
-                .effective_folder()
-                .map(|current| (current, crate::app::FolderNavMode::SiblingFullscreen));
+            return self.effective_folder().map(|current| {
+                (
+                    current,
+                    crate::app::FolderNavMode::SiblingFullscreen {
+                        position: self.settings.book_nav_resume.resumes().into(),
+                    },
+                )
+            });
         }
 
         if self.global_search.active {
@@ -48358,10 +48449,33 @@ impl App {
         native_toast: bool,
         operation: Option<ViewerOperationId>,
     ) {
+        self.handle_fullscreen_list_order_nav_context_with_position(
+            ctx,
+            fs_idx,
+            forward,
+            native_toast,
+            operation,
+            self.settings.book_nav_resume.resumes().into(),
+        );
+    }
+
+    pub(crate) fn handle_fullscreen_list_order_nav_context_with_position(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        forward: bool,
+        native_toast: bool,
+        operation: Option<ViewerOperationId>,
+        position: crate::app::BookOpenPosition,
+    ) {
         if self.viewer_mutation_modal_active() {
             return;
         }
-        if self.fs_navigation_sequence_blocks_new_target() || self.fs_nav_is_locked() {
+        if self.fs_list_order_navigation_blocks_new_target()
+            || self.fs_navigation_sequence_blocks_new_target()
+            || self.fs_nav_is_locked()
+            || (position.is_last() && self.fullscreen_context_navigation_in_progress())
+        {
             self.note_fullscreen_nav_request_dropped();
             return;
         }
@@ -48405,6 +48519,7 @@ impl App {
                 snapshot,
                 from_index,
                 fullscreen: true,
+                position,
             },
         );
     }
@@ -48695,10 +48810,31 @@ impl App {
         forward: bool,
         native_toast: bool,
     ) {
+        self.handle_fullscreen_sibling_nav_context_with_position(
+            ctx,
+            fs_idx,
+            forward,
+            native_toast,
+            self.settings.book_nav_resume.resumes().into(),
+        );
+    }
+
+    pub(crate) fn handle_fullscreen_sibling_nav_context_with_position(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        forward: bool,
+        native_toast: bool,
+        position: crate::app::BookOpenPosition,
+    ) {
         if self.fs_list_order_navigation_blocks_new_target() {
             return;
         }
-        if self.accumulate_list_origin_fullscreen_navigation(forward, true) {
+        if position.is_last() && self.fullscreen_context_navigation_in_progress() {
+            self.note_fullscreen_nav_request_dropped();
+            return;
+        }
+        if !position.is_last() && self.accumulate_list_origin_fullscreen_navigation(forward, true) {
             return;
         }
         if self.fs_navigation_sequence_blocks_new_target() {
@@ -48718,22 +48854,30 @@ impl App {
         self.slideshow_scroll_range_cache = None;
         // Only an independent collection owner precedes physical viewer routing and
         // App-shared main-list filters. Main keeps its snapshot/search/filter priority.
-        if self.independent_collection_sibling_navigation_available()
-            && self.start_list_origin_fullscreen_navigation(
+        if self.independent_collection_sibling_navigation_available() {
+            if position.is_last() {
+                self.show_feedback_warning("この場所では末尾から開けません".into());
+                return;
+            }
+            if self.start_list_origin_fullscreen_navigation(
                 ctx,
                 fs_idx,
                 forward,
                 native_toast,
                 true,
-            )
-        {
-            return;
+            ) {
+                return;
+            }
         }
         #[cfg(windows)]
         if self.detached_physical_folder_nav_available() {
             if let Some(cur) = self.effective_folder() {
                 self.capture_fs_nav_holdover(fs_idx);
-                self.start_folder_nav(cur, forward, crate::app::FolderNavMode::SiblingFullscreen);
+                self.start_folder_nav(
+                    cur,
+                    forward,
+                    crate::app::FolderNavMode::SiblingFullscreen { position },
+                );
             }
             return;
         }
@@ -48753,6 +48897,10 @@ impl App {
         // ★固定 中は snapshot 内の playable image-like entry のみを巡回 (= §4.6)。
         // Ctrl+PageUp/Down は Folder entry を skip して直接 image/video へ。
         if self.is_snapshot_active() {
+            if position.is_last() {
+                self.show_feedback_warning("この場所では末尾から開けません".into());
+                return;
+            }
             let _ = self.snapshot_navigate(
                 ctx,
                 forward,
@@ -48782,7 +48930,14 @@ impl App {
                     native_toast,
                 );
             } else {
-                self.handle_fullscreen_list_order_nav_context(ctx, fs_idx, forward, native_toast);
+                self.handle_fullscreen_list_order_nav_context_with_position(
+                    ctx,
+                    fs_idx,
+                    forward,
+                    native_toast,
+                    None,
+                    position,
+                );
             }
             return;
         }
@@ -48798,7 +48953,22 @@ impl App {
             self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SubfolderExpansion, native_toast);
             return;
         }
-        if self.start_list_origin_fullscreen_navigation(ctx, fs_idx, forward, native_toast, true) {
+        if position.is_last()
+            && (self.collection_sibling_navigation_origin_available()
+                || self.smart_folder_book_navigation_available())
+        {
+            self.show_feedback_warning("この場所では末尾から開けません".into());
+            return;
+        }
+        if !position.is_last()
+            && self.start_list_origin_fullscreen_navigation(
+                ctx,
+                fs_idx,
+                forward,
+                native_toast,
+                true,
+            )
+        {
             return;
         }
         if self.items_are_smart_folder_view {
@@ -48810,7 +48980,11 @@ impl App {
         // 変換キャッシュ閲覧中の起点はユーザー視点の元アーカイブ (Codex P2、上と同様)。
         if let Some(cur) = self.effective_folder() {
             self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav(cur, forward, crate::app::FolderNavMode::SiblingFullscreen);
+            self.start_folder_nav(
+                cur,
+                forward,
+                crate::app::FolderNavMode::SiblingFullscreen { position },
+            );
         }
     }
 
@@ -49012,18 +49186,53 @@ impl App {
         list_order_nav: Option<bool>,
         operation: Option<ViewerOperationId>,
     ) {
+        let position: crate::app::BookOpenPosition = self.settings.book_nav_resume.resumes().into();
+        let book_nav = list_order_nav
+            .map(|forward| FsBookNavigationRequest::ListOrder {
+                forward,
+                position: position.clone(),
+            })
+            .or_else(|| {
+                sibling_nav.map(|delta| FsBookNavigationRequest::Sibling { delta, position })
+            });
+        self.handle_fs_navigation_with_book_operation(
+            ctx,
+            close_fs,
+            close_to_page_list,
+            ctrl_nav,
+            book_nav,
+            mouse_nav,
+            page_nav,
+            jump_to,
+            fs_idx,
+            operation,
+        );
+    }
+
+    pub(crate) fn handle_fs_navigation_with_book_operation(
+        &mut self,
+        ctx: &egui::Context,
+        close_fs: bool,
+        close_to_page_list: bool,
+        ctrl_nav: Option<i32>,
+        book_nav: Option<FsBookNavigationRequest>,
+        mouse_nav: Option<crate::ui_main::AddressBarNav>,
+        page_nav: impl Into<FsPageNavRequest>,
+        jump_to: Option<usize>,
+        fs_idx: usize,
+        operation: Option<ViewerOperationId>,
+    ) {
         let mut fs_render_perf = None;
         self.handle_fs_navigation_with_render_perf(
             ctx,
             close_fs,
             close_to_page_list,
             ctrl_nav,
-            sibling_nav,
+            book_nav,
             mouse_nav,
             page_nav.into(),
             jump_to,
             fs_idx,
-            list_order_nav,
             operation,
             SlideshowTimerPass::InputOnly,
             &mut fs_render_perf,
@@ -49036,12 +49245,11 @@ impl App {
         close_fs: bool,
         close_to_page_list: bool,
         ctrl_nav: Option<i32>,
-        sibling_nav: Option<i32>,
+        book_nav: Option<FsBookNavigationRequest>,
         mouse_nav: Option<crate::ui_main::AddressBarNav>,
         page_nav: FsPageNavRequest,
         jump_to: Option<usize>,
         fs_idx: usize,
-        list_order_nav: Option<bool>,
         operation: Option<ViewerOperationId>,
         slideshow_timer_pass: SlideshowTimerPass,
         fs_render_perf: &mut Option<FsRenderPerfRecorder>,
@@ -49050,13 +49258,24 @@ impl App {
             nav: page_nav,
             landing,
         } = page_nav;
+        if !close_fs && !close_to_page_list && (ctrl_nav.is_some() || book_nav.is_some()) {
+            let explicit_last = book_nav.as_ref().is_some_and(|request| match request {
+                FsBookNavigationRequest::Sibling { position, .. }
+                | FsBookNavigationRequest::ListOrder { position, .. } => position.is_last(),
+            });
+            if self.fs_list_order_navigation_blocks_new_target()
+                || (explicit_last && self.fullscreen_context_navigation_in_progress())
+            {
+                self.note_fullscreen_nav_request_dropped();
+                return;
+            }
+        }
         // New page input belongs to the moving book. Barrier continuations land
         // directly and never re-enter here; ordinary page display waits remain deferred.
         if !close_fs
             && !close_to_page_list
             && ctrl_nav.is_none()
-            && sibling_nav.is_none()
-            && list_order_nav.is_none()
+            && book_nav.is_none()
             && mouse_nav.is_none()
             && jump_to.is_none()
             && !page_nav.is_none()
@@ -49093,7 +49312,7 @@ impl App {
         if close_fs
             || close_to_page_list
             || ctrl_nav.is_some()
-            || sibling_nav.is_some()
+            || matches!(book_nav, Some(FsBookNavigationRequest::Sibling { .. }))
             || mouse_nav.is_some()
             || jump_to.is_some()
             || !page_nav.is_none()
@@ -49103,8 +49322,7 @@ impl App {
         if !close_fs
             && !close_to_page_list
             && ctrl_nav.is_none()
-            && list_order_nav.is_none()
-            && sibling_nav.is_none()
+            && book_nav.is_none()
             && mouse_nav.is_none()
             && (self.settings.page_turn_animation_enabled || self.page_turn_completion_active())
         {
@@ -49172,7 +49390,7 @@ impl App {
         if close_fs || close_to_page_list {
             self.cancel_required_fullscreen_folder_open();
         } else if ctrl_nav.is_some()
-            || sibling_nav.is_some()
+            || matches!(book_nav, Some(FsBookNavigationRequest::Sibling { .. }))
             || mouse_nav.is_some()
             || jump_to.is_some()
             || !page_nav.is_none()
@@ -49280,27 +49498,38 @@ impl App {
                 FsNavigationPerfSpan::CtrlSiblingMouse,
                 context_nav_perf_t0,
             );
-        } else if let Some(forward) = list_order_nav {
+        } else if let Some(request) = book_nav {
             let context_nav_perf_t0 = start_fs_navigation_perf_span(&fs_navigation_perf);
-            self.handle_fullscreen_list_order_nav_context_with_operation(
-                ctx, fs_idx, forward, false, operation,
-            );
-            finish_fs_navigation_perf_span(
-                &mut fs_navigation_perf,
-                FsNavigationPerfSpan::CtrlSiblingMouse,
-                context_nav_perf_t0,
-            );
-        } else if let Some(delta) = sibling_nav {
-            let context_nav_perf_t0 = start_fs_navigation_perf_span(&fs_navigation_perf);
-            if delta != 0 {
-                self.page_turn_excluded_navigation_with_operation(
-                    ctx,
-                    "sibling_context_navigation",
-                    operation,
-                );
-            }
-            for _ in 0..delta.unsigned_abs() {
-                self.handle_fullscreen_sibling_nav_context(ctx, fs_idx, delta > 0, false);
+            match request {
+                FsBookNavigationRequest::ListOrder { forward, position } => {
+                    self.handle_fullscreen_list_order_nav_context_with_position(
+                        ctx, fs_idx, forward, false, operation, position,
+                    );
+                }
+                FsBookNavigationRequest::Sibling { delta, position } => {
+                    if delta != 0 {
+                        self.page_turn_excluded_navigation_with_operation(
+                            ctx,
+                            "sibling_context_navigation",
+                            operation,
+                        );
+                    }
+                    // Only ordinary sibling requests retain burst multiplicity.
+                    let count = if position.is_last() {
+                        u32::from(delta != 0)
+                    } else {
+                        delta.unsigned_abs()
+                    };
+                    for _ in 0..count {
+                        self.handle_fullscreen_sibling_nav_context_with_position(
+                            ctx,
+                            fs_idx,
+                            delta > 0,
+                            false,
+                            position.clone(),
+                        );
+                    }
+                }
             }
             finish_fs_navigation_perf_span(
                 &mut fs_navigation_perf,
@@ -106917,7 +107146,7 @@ pub(crate) mod page_turn_submission_tests {
                 action.close,
                 action.close_to_page_list,
                 action.ctrl_nav,
-                action.sibling_nav,
+                action.sibling_nav(),
                 action.mouse_nav,
                 action.page_nav,
                 action.jump_to,
@@ -107420,7 +107649,7 @@ pub(crate) mod page_turn_submission_tests {
                     .operation_id();
                 let mut operation = None;
                 let action = app.handle_fs_key_input_with_operation(ctx, 1, false, &mut operation);
-                assert_eq!(action.list_order_nav, Some(true));
+                assert_eq!(action.list_order_nav(), Some(true));
                 assert!(action.page_nav.is_none());
                 assert!(!app.list_order_pending_owners_for_test().0);
                 assert_eq!(operation, Some(ViewerOperationId::Key(original)));
@@ -110075,7 +110304,7 @@ mod operation_script_fullscreen_tests {
                             outcome.close_to_page_list,
                             outcome.page_nav,
                             outcome.ctrl_nav,
-                            outcome.sibling_nav,
+                            outcome.book_nav,
                             outcome.jump_to,
                         )
                     ),
@@ -110140,6 +110369,10 @@ mod operation_script_fullscreen_tests {
             KeyAction::FsFixedJumpNext,
             KeyAction::FsSiblingPrev,
             KeyAction::FsSiblingNext,
+            KeyAction::FsListOrderPrev,
+            KeyAction::FsListOrderNext,
+            KeyAction::FsSiblingPrevLast,
+            KeyAction::FsListOrderPrevLast,
             KeyAction::FsCtrlNavPrev,
             KeyAction::FsCtrlNavNext,
             KeyAction::FsClose,
@@ -110696,6 +110929,9 @@ mod ai_colorize_priority_tests;
 
 #[cfg(test)]
 mod boundary_advance_1023_tests;
+
+#[cfg(test)]
+mod book_navigation_1040_tests;
 
 #[cfg(test)]
 mod ai_colorize_stage_i_paint_tests {

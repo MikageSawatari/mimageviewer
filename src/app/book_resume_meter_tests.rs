@@ -89,7 +89,7 @@ fn legacy_document_resume_deferred_opens_saved_raw_with_exclusions() {
             history_trigger: super::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: super::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (true).into(),
+            position: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         }),
@@ -97,6 +97,32 @@ fn legacy_document_resume_deferred_opens_saved_raw_with_exclusions() {
     );
     assert_eq!(app.fullscreen_idx, Some(2));
     assert!(app.fs_feedback_toast.is_none());
+}
+
+#[test]
+fn book_1040_last_document_keeps_first_and_saved_position_behavior() {
+    for (position, expected) in [
+        (super::BookOpenPosition::First, 0),
+        (true.into(), 2),
+        (super::BookOpenPosition::Last, 3),
+    ] {
+        let mut app = legacy_resume_fixture(true, false);
+        let resumes = position.resumes();
+        assert_eq!(
+            app.open_deferred_fullscreen_after_enumerate(super::DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+                history_trigger: super::HistoryTrigger::UserChosen,
+                resume_slideshow: false,
+                target: super::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
+                position,
+                from_explicit_open: true,
+                preserve_after_password_prompt: true,
+            }),
+            super::DeferredFsOpenOutcome::Opened
+        );
+        assert_eq!(app.fullscreen_idx, Some(expected), "resumes={resumes}");
+        assert!(app.fs_feedback_toast.is_none());
+    }
 }
 
 #[test]
@@ -117,7 +143,7 @@ fn resume_refusal_deferred_opens_first_page_with_notice(hidden: bool) {
             history_trigger: super::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: super::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (true).into(),
+            position: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         }),
@@ -192,7 +218,7 @@ fn resume_refusal_deferred_warning_survives_first_page_adjustment_notice() {
                 history_trigger: super::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: super::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-                resume_to_last_page: (true).into(),
+                position: (true).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
             }),
@@ -272,7 +298,7 @@ fn resume_refusal_open_warning_survives_cached_panorama_hint() {
                         target: super::DeferredFsTarget::First(
                             crate::app::ArchiveBookEntry::Activation
                         ),
-                        resume_to_last_page: (true).into(),
+                        position: (true).into(),
                         from_explicit_open: true,
                         preserve_after_password_prompt: true,
                     }),

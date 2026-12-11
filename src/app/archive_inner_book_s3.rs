@@ -801,7 +801,7 @@ fn request(target: ArchiveBookTarget, resume: bool) -> DeferredFsReopen {
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::CurrentArchiveBook(target),
-        resume_to_last_page: resume.into(),
+        position: resume.into(),
         from_explicit_open: true,
         preserve_after_password_prompt: false,
     }

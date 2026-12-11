@@ -929,7 +929,7 @@ Rust 側の表に「操作・種別・イベント可か・実行関数」を持
 | A | 一覧 | `GridColumnCount1..20`、`GridToggleDetailsView` |
 | B | 画像の全画面 | `FsPagePrev` `FsPageNext` `FsJumpFirst` `FsJumpLast` `FsFixedJumpPrev` `FsFixedJumpNext` |
 | B | 一覧 | `GridMoveFirst` `GridMoveLast` |
-| C | 画像の全画面 | `FsSiblingPrev` `FsSiblingNext` `FsCtrlNavPrev` `FsCtrlNavNext` `FsClose` `FsBackToList` |
+| C | 画像の全画面 | `FsSiblingPrev` `FsSiblingNext` `FsCtrlNavPrev` `FsCtrlNavNext` `FsListOrderPrev` `FsListOrderNext` `FsSiblingPrevLast` `FsListOrderPrevLast` `FsClose` `FsBackToList` |
 | C | 動画・音声の全画面 | `VideoPrevFile` `VideoNextFile` `VideoCloseFullscreen` |
 | C | 一覧 | `GridOpenSelected` `GridParentFolder` `GridHistoryBack` `GridHistoryForward` `GridSiblingFolderPrev` `GridSiblingFolderNext` `GridBookPrev` `GridBookNext` `GridOpenFavorite1..20` `GridOpenBook1..20` `GridOpenCollection1..20` |
 | D | 画像・動画の全画面 / 一覧 | `RatingItem1..5` `RatingItemClear` `RatingItemStepUp` `RatingItemStepDown`、`RatingContainer*`、`RatingBookPreferred*` |
@@ -2623,6 +2623,9 @@ FIFO の簡素化と、まれな起動・置換・channel失敗を再試行し�
 
 ### 18.1 範囲 (利用者決定 2026-11-28、統括経由)
 
+§1.1040の追加4操作も画像スロットの既存資格に従う。兄弟の末尾指定は既存detached physicalの受付、
+一覧順は既存list_order_positionの受付/拒否を再利用し、専用viewport分岐を作らない (本書22.3・22.11)。
+
 - 入れる: フル機能ウィンドウで F12 を押し、メインの viewer context のまま窓だけを結び付けた別ウィンドウ表示 (以下「F12 の窓」) の、
   **画像** (`s.context == "fs_image"`) のスロットの実行。F12 の窓が開き終わっていて、別の表示先へ切り替え中でないときだけ。
 - 入れない (今までどおり「この操作はメインウィンドウでのみ使用できます」と通知して拒否):
@@ -3573,3 +3576,838 @@ HTMLの雛形と同梱ファイルの一致・公開18例の維持を軽量なPy
 安定した後半の回帰は次の描画で位置・slice・scrollを維持し、不要な再アンカーがrange cacheを消していないことを確認する。
 旧来のwrapping回帰の分割部分も、縦長素材に半分を直接指定する不正なfixtureから、保存回転で実際に横長になるfixtureへ修正した。期待値は変更しない。
 統括の再実行対象はまず`test(/script_997/)`、関連範囲は§21.1末尾と同じ指定を使う。
+
+## 22. 一覧順の本移動と「前の本を末尾から開く」(§1.1040)
+
+### 22.1 段Dの設計と段Iの判断D1〜D10
+
+2026-12-11、設計担当の第1回判断と独立レビュー第1回 (REVISE) への判断を反映した。
+出どころはソース読解で、実行時の観測ではない。
+段Dは設計だけ。段Iでは以下の設計に従って製品コード・テスト・文書を実装する。cargo・commitは実行しない。
+正本は `docs/next-release-backlog.md:92`、D1〜D9、およびD4を置換する **D4'** と今回のP2対応判断。
+既存の §20 (§1.945)・§21 (§1.997) の後ろに §22 として置く。
+本追補は **§1.1040** を併記して参照する。
+
+**D10 (段I、D1〜D9に優先): Lastは保存位置を読んでも着地に使わない。**
+capture_deferred_book_resumeとdeferred復元の分岐でLastをSavedと明示的に分け、Savedだけが位置を使う。
+読取ゼロは条件にしない (hydrationの読取受付へ契約を通す変更を避けるため)。見開き調整の復元は維持する。
+設計レビュー 2 回 (REVISE → ACCEPT WITH CHANGES、GPT-6.1 Sol / xhigh、read-only、別の担当)。
+これは利用者から伝達された設計レビュー記録であり、実装担当自身が受けた実装レビューではない。
+
+- **D1:** 着地は「移動先の本を開いてEndを押したときと同じ位置」。FsJumpLastを変えない。
+  分割の後半に着かないのは既存Endの仕様で、別件の改善候補とする。後着寸法までsliceを保つownerは作らない
+  (`src/ui_fullscreen.rs:38356`, `:48177`, `:49379`; `src/app.rs:78506`; `src/ui_fullscreen.rs:23433`)。
+- **D2:** 新2操作は **FsImage / Press / 既定なし**。画像の全画面のキーと手動scriptだけに追加する。
+  native VK、動画・音声egui、直接RingActionId、page_overviewには追加しない。
+  兄弟末尾は物理兄弟とタグ結果の一覧順委譲だけ、一覧順末尾はListOrderだけとする
+  (`src/keymap.rs:6563`, `:7251`; `src/ui_fullscreen.rs:38426`, `:48696`, `:48358`)。
+- **D3・D4':** branch-only ZIPでは直下画像を持つ最後の巻を同期の逆探索で選び、その巻の末尾を要求する。
+  **選んだ巻が表示許可で全非表示ならそこで通知して終える。前の巻まで許可を調べ直さない。**
+  別本/先頭へのfallbackも作らず、非同期の巻継続は普通の操作のままにする。新規操作の範囲の絞り込みなので退行ではない
+  (`src/app.rs:68318`, `:46374`; `src/zip_tree.rs:597`, `:613`; `src/app/book_composition_permission.rs:241`, `:512`)。
+- **D5・D6:** 単一の位置enumと入力の型付き要求を採用し、末尾版は単発。普通の兄弟/Ctrlの連打は維持する。
+  Collection/Smart/★固定にはLastを運ばない (`src/app.rs:4833`, `:8816`, `:65015`; `src/ui_fullscreen.rs:21397`)。
+- **D7〜D9:** sequence単独保持との比較は22.6、確定focused filterは22.8。ブランチのlib全件は本節から要求しない。
+  文書更新と例は22.9に絞る (`src/ui_fullscreen.rs:14696`, `:14934`; `docs/development-build-and-test.md:218`)。
+
+**判断の理由:** v6.1の公開予定 (12-13) に対し、既存Endの変更、slice保持、Collection/Smart/★固定の複数ownerへの
+Last伝播を同時に入れると、割り込みの組み合わせと確認範囲が増える。新規操作の入場を絞っても既存操作の退行にはならない。
+通常操作は変えずに公開し、Collection/Smart対応は§1.1040の続きとして記録だけ残す
+(`CLAUDE.md:135`; `src/app/collection_navigation.rs:50`, `:2238`; `src/app/snapshot_ops.rs:3400`)。
+
+### 22.2 位置型と入力要求 (D5)
+
+`DeferredBookResume` を次の役割の `BookOpenPosition` (以下、新規名は仮称)へ広げる。
+保存位置のfence/取得済み/拒否はSavedの下へ集め、`resume_to_last_page` は `position` に改名する。
+末尾bool・App pending・後からEndを予約する仕組みは作らない
+(`src/app.rs:4833`, `:4853`, `:4868`, `:69511`)。
+
+```rust
+enum BookOpenPosition {
+    First,
+    Saved(BookResumeRead),
+    Last,
+}
+enum BookResumeRead {
+    AwaitingFence,
+    Captured { key: BookResumeKey, position: Option<ReadingPosition> },
+    Refused(BookResumeNotice),
+}
+enum FsBookNavigationRequest {
+    Sibling { delta: i32, position: BookOpenPosition },
+    ListOrder { forward: bool, position: BookOpenPosition },
+}
+```
+
+FsKeyActionのsibling_nav/list_order_navと描画ローカルの対応欄を `Option<FsBookNavigationRequest>` にまとめる。
+merge・ROOT予備・finisherは要求全体を渡し、別の移動で位置だけ残さない。普通の兄弟のdeltaと一覧順の単発性は維持する
+(`src/ui_fullscreen.rs:21397`, `:21446`, `:29727`, `:37085`, `:49290`)。
+Lastを運ぶFolderNavModeは `SiblingFullscreen { position }` と `ListOrder { ..., position }` の2つだけ。
+内側コンテナへ継続するときも元modeを渡し、SmartFolder/Favsearch/Collection/snapshotのLast対応を増やさない。
+型名/欄名の変更に伴う既存First/Savedの機械的置換は必要だが、それはLast対応とは区別する。
+DeferredFsTargetは本/明示leafの指定なので位置と統合しない
+(`src/app.rs:4797`, `:4911`, `:68219`; `src/app/collection_navigation.rs:328`)。
+
+bool追加は保存位置と同時に真になれ、DeferredFsTarget::LastはCurrentArchiveBookと排他になり、End予約は別要求になる。
+既存位置型の拡張なら受理/保留/取消のpayloadと位置の寿命を一致させられるため、この案を採る
+(`src/app.rs:46239`, `:4899`; `src/operation_script/contract.rs:393`)。
+
+### 22.3 入口・受付・拒否 (D2)
+
+既存FsListOrderPrev/Nextと新FsSiblingPrevLast/FsListOrderPrevLastの4操作を許可表の `C, IMAGE` へ入れる。
+イベント不可、B/C合計1回、並びの最後だけ、既存移動との競合拒否は変えない
+(`src/operation_script/contract.rs:183`, `:357`, `:393`, `:410`)。
+
+| 入口/文脈 | 配線と受付 |
+| --- | --- |
+| 画像egui/ROOT予備/viewport転送 | FsImageの既存受付内でno-repeat/SinglePerFrame。shared actionへ位置付き要求を返し、IME/編集/modal/前面menu/captureのgateを共用 (`src/ui_fullscreen.rs:38380`, `:38410`, `:39600`, `:39714`, `:40777`, `:41387`, `:37085`) |
+| script | shared actionに4操作を足し同じfinisherへ。media分岐は拡張しない (`src/ui_fullscreen.rs:38186`, `:38426`, `:49290`) |
+| mouse/gesture/ring/パッド/右クリックmenu | **scriptスロット経由**で使用可能。直接RingActionId/対応表/候補は追加せず、元の兄弟ringや短い右クリックの固定設定も変えない (本書18.2; `src/ring_shortcut.rs:759`, `:2370`; `src/app/gamepad_input.rs:9287`) |
+| native VK/動画・音声egui | 新2操作は追加しない。既存一覧順キーの文脈/consumerも不変。VIDEO script公開には各media executor/gate/通知の配線が要り、動画に末尾ページが無いので広げない (`src/app/native_video.rs:13203`, `:13689`; `src/ui_fullscreen.rs:38426`) |
+| page_overview | 新2操作は追加しない。FsImageは既存overviewのactive scopes外。優先リスト/ring変換を増やさず、script全体のoverview中拒否も維持 (`src/keymap.rs:8535`, `:8544`; `src/ui_fullscreen.rs:38403`; `src/ui_fullscreen/page_overview.rs:133`) |
+| 一覧順末尾 | handle_fullscreen_list_order_nav_context_with_operationと同じ受付/拒否、位置だけLast。snapshot/from_index/fullscreen・凍結順/検索scopeは不変 (`src/ui_fullscreen.rs:48358`; `src/app/list_order_navigation.rs:159`) |
+
+兄弟末尾は普通のrouterを共用し、次の枝だけを限定する。委譲可否は既存のorigin/availability述語で読み、
+副作用のあるstart関数を試し呼びしてから拒否しない
+(`src/ui_fullscreen.rs:48696`; `src/app/collection_navigation.rs:2219`, `:2238`)。
+
+| 元routerの順序 | Lastの扱い |
+| --- | --- |
+| 独立Collection由来 (`src/ui_fullscreen.rs:48726`) | OuterFullscreenを作らず「この場所では末尾から開けません」 |
+| detached physical (`:48738`) | 同じdetached_physical_folder_nav_availableに従いSiblingFullscreen(Last)。Collection由来の枝は先に除く |
+| DetachedIndependent (`:48752`) | 元と同じDetachedIndependent通知。detached条件を新設しない |
+| ★固定 (`:48760`) | snapshot_navigateせず上記の未対応通知 |
+| global/favsearch (`:48772`) | 元と同じSearchSiblingUnsupported |
+| タグ結果 (`:48782`) | nav_stack空は元の拒否、非空は同じ一覧順handlerへLast |
+| 検索欄/展開一覧 (`:48795`, `:48801`) | 元と同じLocalFilterActive/SubfolderExpansion通知 |
+| Collection/Smart委譲 (`:48806`; `src/app/collection_navigation.rs:2238`) | 起動せず未対応通知。通常のSmart拒否枝 (`src/ui_fullscreen.rs:48809`) に来る場合は元のSmartFolder通知 |
+| 物理兄弟 (`src/ui_fullscreen.rs:48815`) | effective_folder起点でSiblingFullscreen(Last)。変換cacheは元書庫の場所を使う |
+
+F12画像のscript資格は§18どおり。兄弟末尾は既存detached physical述語に従うだけで専用分岐を足さない。
+一覧順はlist_order_positionがDetachedWindowを拒否するので、新旧とも同じ案内になる
+(`src/app/list_order_navigation.rs:159`; `src/ui_fullscreen.rs:48373`, `:48738`)。
+共有要求型/既存述語呼出しがdetached境界に触れる範囲は、症状パッチでなく受理済み要求の共用として
+設計担当と独立reviewerの合意を得て実装時にrework-plan §11へ記録する。viewport/窓の寿命は変えない
+(`docs/detached-rework-plan.md:29`)。
+
+KeyAction追加ではenum/ALL_ACTIONS/ini_name/parse/description/context/trigger/default_chords、
+操作カスタマイズのFsImage分類/?help、検索の操作inventory、default iniを揃える。
+表示名は「前の兄弟フォルダを末尾から開く」「一覧の表示順で前の本を末尾から開く」。
+`[FsImage]` に既定noneのコメント行を置く。native/ring/overviewに配線しないことも検査する
+(`src/keymap.rs:1821`, `:2549`, `:5001`, `:5892`, `:6563`, `:7251`, `:7564`, `:7942`;
+`src/ui_dialogs/context_shortcuts.rs:640`; `src/app/search_nav_entry_inventory_tests.rs:253`)。
+
+### 22.4 読込経路とEndの共用 (D1・D5)
+
+共用する既存関数は **fullscreen_boundary_jump_target**。index無しでは連結表示の対象集合を決められないため、
+初稿の `fullscreen_boundary_endpoint(at_end)` は撤回する。通常の新規入場で最初に開くページ候補を副作用なしで
+求め、そのindexから対象集合を確定して共通endpointへ渡す。**静止画だけの集合に仕様を狭める必要はない**
+(`src/ui_fullscreen.rs:48177`, `:52244`; `src/app.rs:68295`)。
+
+1. 物理フォルダのfind_image部分を `normal_fullscreen_entry_candidate(include_video)` (仮称、読取専用)へ抽出する。
+   普通の即時入場と同じvisible_indicesと種類判定を使う。ZIP/PDFは現行deferredの構成済みvisible_pages先頭、
+   CurrentArchiveBookはfirst_visible_archive_book_pageを同様に使う。保存位置は読まず、open/履歴記録/素材要求はしない。
+   find_fullscreen_nav_target_filtered全体は巻への降下/コンテナloadを行うので、候補のpeekには呼ばない。
+   それらが必要なら本の確定を先に済ませ、候補計算は確定した移動先の行に対してだけ行う
+   (`src/app.rs:67406`, `:68295`, `:68314`, `:68351`, `:46324`; `src/app/archive_inner_book.rs:372`)。
+2. 通常と同じclose/reset・本設定・構成/hydrationの採用後、その候補に対して
+   continuous_reading_active_for_idx(entry_idx)を評価し、静止画/通常navの対象集合を得る。
+   reading_flowだけで推測せず、画像/動画・分析・比較・編集・panoramaを含む既存述語を共用する。
+   入場前の旧本のindex/状態を使わず、候補に一度openしてから判定することもしない。
+   実際のcloseで分析/panoramaが解除される場合はその解除後の状態を使う
+   (`src/ui_fullscreen.rs:52221`, `:52244`; `src/app.rs:89589`, `:89778`, `:103106`)。
+3. `fullscreen_boundary_endpoint(entry_idx, at_end)` と、その共通本体
+   `fullscreen_boundary_endpoint_filtered(entry_idx, at_end, include_video)` が対象集合の端を返す。
+   include_videoは既存の移動先の種類条件で、detached physicalのstill-only規則もここへ渡す。
+   既存Endは現在のfs_idxから同じ対象集合を得てこの関数を使い、現在indexと同じときのEdge通知/Noneだけを外側に残す。
+   Lastは通常入場候補から得た対象集合を使う。例えば連結設定の混在本でも、先頭が静止画で連結適格なら静止画末尾、
+   先頭が動画なら通常nav末尾になる。分析/比較/編集/panorama等で連結抑止なら通常navとなる。
+   見開き/分割は既存open/builder/Full→最初の半分のreconcileへ任せ、slice保持や寸法待ちは作らない
+   (`src/ui_fullscreen.rs:48182`, `:35637`, `:35655`, `:49379`, `:23433`; `src/app.rs:78506`)。
+
+費用は既存の先頭候補計算と対象集合判定の抽出で、新I/O・デコード・先頭ページの仮openは不要。
+候補に応じて既存Endの集合を選べるため、混在本を静止画だけへ絞る追加判断は返さない。
+先頭種類と連結抑止状態を変えたEnd比較を22.8で固定する。候補が無ければ22.5の表示不能終端へ進む
+(`src/app.rs:68295`; `src/ui_fullscreen.rs:52244`)。
+
+通常フォルダ/ZIP/PDFとも、移動先の行・読書順・構成/非表示の採用後、最初のopenより前に
+open_deferred_fullscreen_after_enumerateから上の候補→対象集合→共通endpointへ至る。未準備なら既存ownerで要求全体を保持し、
+先頭open/Endイベントを発行しない。Lastはbook_nav_resumeより優先する。
+resumes()はSavedだけ真、capture_deferred_book_resumeはSaved(AwaitingFence)だけを位置復元として扱う。
+Lastはhydrationが取得した保存位置を着地に使わず、保存shiftの復元は残す。読取回数を条件にしない (D10)。
+First/Savedの従来動作は変更しない
+(`src/app.rs:67453`, `:46239`, `:46308`, `:67358`, `:69511`; `src/app/sidecar_restore.rs:2042`)。
+
+| 経路 | 位置ownerと解決位置 |
+| --- | --- |
+| 入力→worker→結果 | 型付き要求→SiblingFullscreen/ListOrder→FolderNavResult。perf_tag/sibling_only/history_trigger/StartupListIntentと全matchを揃える (`src/app.rs:4797`, `:8769`, `:64988`, `:65110`, `:67519`) |
+| 通常フォルダ即時 | reopenへ位置を渡しopen前の共通resolver。未準備なら既存deferred保持先へ (`src/app.rs:67364`, `:67453`, `:68001`) |
+| physical history staging | PhysicalHistoryDfsContinuation.mode→MainListAfterHydration::Dfs→reopenで保持 (`src/app.rs:1232`, `:67886`, `:41844`, `:49777`) |
+| RAR等の変換/直読み | ArchiveConvertDeferredFullscreen.reopen.position。完了時はowner_context検査後その値を使い、settingsから再生成しない (`src/ui_dialogs/archive_convert.rs:183`; `src/app/snapshot_ops.rs:2976`, `:2998`) |
+| 列挙済み/未列挙ZIP・PDF | DeferredFsReopen.position。未列挙ならfs_nav_after_pdf_enumerate、列挙後も同じresolverへ (`src/app.rs:67382`, `:67435`, `:46239`) |
+| sidecar/index | Dfs/FirstDisplayAction::ArchiveBook/IndexOnlyAfterPrepare::OpenArchiveBookで位置を保持。読取受付は変えず、Lastは取得済み保存位置を着地に使わない。数値idxだけのDeferredFullscreenへ先に潰さない (`src/app.rs:49777`; `src/app/sidecar_restore.rs:438`, `:2042`, `:2135`, `:2230`) |
+| composition/permission | 既存BookTargetRoute::DeferredBookで要求を保持。同じprojection/generationの許可完了は下記の型付き確定indexを共通openへ渡し、Lastを解き直さない (`src/app.rs:46247`; `src/app/book_composition_permission.rs:1726`, `:2328`, `:2494`) |
+| 物理フォルダ→内部本 | attach_inner_book_reading_continuationでFullscreenを再生成せず元modeを渡す。SmartのLast対応は増やさない (`src/app.rs:68208`, `:68219`, `:68351`) |
+| branch-only ZIP/Hidden巻 | 22.5。同期の直下画像探索で巻を1つ選ぶ。CurrentArchiveBookへの付替えでLastをFirstにせず、選定巻が全非表示なら既存終端。普通のSaved→First規則は維持 (`src/app.rs:67415`, `:46260`, `:46374`) |
+
+Hiddenの末尾候補には `BookTargetPurpose::LastInBook` を足す。再projectionのFirstInBook特別扱いも対称に末尾へ解き直す。
+同unitのAllowedなnavigation役割を選ぶ場合も読む順の末尾、unit全体がHiddenなら逆方向へ探す。
+補助表紙は新しい読書位置にしない。Lastをresumes()==falseだからFirstInBookにする分岐へ入れない
+(`src/app.rs:46339`; `src/app/book_composition_permission.rs:9`, `:1233`, `:2297`, `:2310`, `:2330`)。
+
+**P2: 許可ownerが選んだindexを最終openへ渡す。** 現行はHiddenを避けてintent.idxを更新しても、
+DeferredBook復帰が要求だけを渡して再び端を解くので、同じHidden候補を選び直し得る
+(`src/app/book_composition_permission.rs:2328`, `:2494`)。
+resume_qualified_book_targetから `QualifiedDeferredBookLanding` (仮称)として、許可済みintent.idxと
+context/items_generation・scope/projection tokenの照合情報を、deferred要求と一緒に直接共通openへ渡す。
+これは既存OpenIntent/candidateの証明から作るその場限りの値で、別のApp pendingやBookOpenPositionの追加variantにしない。
+同じprojection/generationではこのindexを採用し、endpoint/First/Savedの解決やLastInBookの最初からの許可を重ねない。
+既存openが表示許可を照合する場合も、publish済みの同じ証明を使う
+(`src/app/book_composition_permission.rs:2407`, `:2446`, `:2456`; `src/app.rs:78276`)。
+
+projectionの変更/再採用で証明の世代が変わった場合だけ、同じ本の元のLast要求を既存projection待ちownerへ戻し、
+新しい候補/集合/endpointから再解決・再許可する。旧indexを新しい行へ流用しない。別context/本への置換は再解決でなく
+既存stale/retireへ進む。LastInBookの再projection分岐も同じ規則に揃える。
+通常フォルダの即時openもdeferred復帰も、最終段は同じ `(qualified_idx, deferredの開く意図)` の共通処理に着地する
+(`src/app/book_composition_permission.rs:1215`, `:1234`; `src/app/book_composition_runtime.rs:559`; `src/app.rs:46242`, `:67453`)。
+
+動画だけ/混在本は現行Endのnav対象集合に従い、動画なら普通にopenして末尾シークはしない。
+音声だけ/空/全非表示で対象無しなら既存の表示不能の終端と通知を使い、先頭fallback/別本移動をしない。
+detached physicalのstill-only規則も維持する
+(`src/ui_fullscreen.rs:17516`; `src/app.rs:67394`, `:67488`, `:68300`, `:46455`)。
+
+### 22.5 D3・D4': 直下画像を持つ最後の巻を選び、その巻で終端する
+
+**同期の巻選択だけ逆探索し、許可待ちを跨ぐ巻継続は作らない。** 既存ContinueDfsはdeferred openの
+retire/wait対象ではないため、そこへLast要求を載せる設計を撤回する。payloadと普通/slideshowの継続は変更しない。
+全非表示の巻から前巻へ再探索するD4はD4'で置換する。新規操作の対応範囲を絞る変更であり既存操作は狭めない
+(`src/app/book_composition_permission.rs:144`, `:241`, `:512`; `src/app.rs:4931`)。
+
+1. dfs_backward_stepの末端降下ループを内部helperへ抽出し、通常逆DFSも共用する。
+   seek_last_imagesはclone上で入場rootから最後の子孫へ降り、**そのノード自身を含めて**直下画像を調べ、
+   無ければdfs_step_to_images(false)で戻る。これは採用済みtreeだけを見る同期探索であり、表示許可を問い合わせない。
+   成功時だけstackをcommitし、sorted_dirs/ZipNavLevel::for_requestedによるwrapper collapse・raw/display prefix・
+   BS帰路、stack底のroot境界を保つ。rootから単にfalse方向へstepするだけでは終了してしまう
+   (`src/zip_tree.rs:381`, `:393`, `:597`, `:613`, `:642`, `:710`, `:726`)。
+2. branch-onlyへのLast入場だけseek_last_imagesを選び、BOOK_READING_PAGE_ORDERで最後の候補巻をCurrentArchiveBookへ
+   付け替える。Lastの位置を保持してindex/hydration/compositionを準備し、22.4で巻内末尾を解く。
+   First/Savedは従来のforward探索のまま (`src/app.rs:90`, `:67415`, `:68318`, `:68333`, `:46260`)。
+3. 選定巻の中ではLastInBookでHiddenを避けて前のページ/単位へ退ける。しかしその巻の表示可能ページが尽きたら、
+   そこで表示不能を通知して要求/lockを終える。前巻の再探索、ZIP外の本移動、先頭fallbackは行わない。
+   直下画像があることは表示許可の保証ではない、とマニュアルにも書く
+   (`src/app.rs:46374`; `src/app/book_composition_permission.rs:1234`, `:2299`, `:2391`)。
+
+型と経路の不変条件は **LastはDeferredBook/LastInBookで待ち、Hidden継続の型には渡さない** こと。
+zip_dfs_continuationを取り出すAPIはBookOpenPositionをmatchし、LastならNone、First/Savedだけが
+既存BookDfsContinuationを取り出せるようにする。LastInBookはBookTargetPurposeの独立armとし、普通の
+FirstInBook/Next/PreviousのContinueDfs生成armへfallthroughさせない。これは位置と継続資格を定める所有境界であり、
+待機関数に後から特例を足す方式ではない (`src/app.rs:4899`; `src/app/book_composition_permission.rs:49`, `:2299`)。
+
+| Lastで表示不能になるproducer | 終端までの経路 (普通の継続armより前で分離) |
+| --- | --- |
+| 列挙/構成採用後、選定巻のvisible_pagesが空 | position=Lastをmatchし、ArchiveDfsContinueを生成せず表示不能終端 (`src/app.rs:46374`, `:46379`) |
+| 許可待ち中の再projectionで表示候補がゼロ | LastInBook armで終端。FirstInBookのContinueDfs生成を使わない (`src/app/book_composition_permission.rs:1234`, `:1249`) |
+| 同巻内のHidden後退が尽きる | LastInBook armで終端。route.zip_dfs_continuationを呼んでContinueDfsを生成しない (`src/app/book_composition_permission.rs:2332`, `:2391`) |
+
+各armの終端は一つの表示不能helperへ揃え、既存の失敗/close終端で要求・permission・steps・lockを解放する。
+通知案は巻の場合 **「この巻には表示できるページがありません」**、巻以外は **「この本には表示できるページがありません」**。
+新しい待機状態/完了待ち/再試行は足さない。LastがContinueDfs/ArchiveDfsContinueへ入らないこと、終端後にwaitが残らず、
+次の本でLastが漏れないことを状態遷移テストで固定する
+(`src/app.rs:46420`, `:46435`; `src/ui_fullscreen.rs:15529`; `src/app/book_composition_permission.rs:241`, `:512`)。
+
+permissionへ渡った後のLastは既存AwaitingProjection/Checking/Ready/ResumingのDeferredBookで待つため、既存deferredのwait/retire対象内に
+留まる。現在scope/世代の検査も保ち、別本に置換された結果はstale/retireで破棄する
+(`src/app.rs:46242`; `src/app/book_composition_permission.rs:241`, `:512`)。
+追加費用は同期の末端降下helper/候補選択と、選定巻内の許可済みindex採用/表示不能終端に限る。
+全巻事前hydrateや新I/O workerは作らず、読取許可待ちの時間は未計測とする (`src/zip_tree.rs:613`, `:726`)。
+
+### 22.6 D7の比較と簡素化
+
+**位置を各読込要求へ渡す案を採用する。** sequence単独保持はmainのFolderItems→Displayだけなら欄を減らせるが、
+bindはfullscreen_idxが決まった後なので (`src/ui_fullscreen.rs:14934`, `:15795`)、そこでLastを読むと先頭の
+open/履歴/素材要求を先に発行してしまう。open前のconsumerで読めば先頭描画は避けられるものの、F12物理は
+NavigationSequenceでなくFolderNavigationをcaptureし (`src/ui_fullscreen.rs:48738`, `:15678`)、巻DFSはsequenceを
+作り直す (`src/app.rs:45222`)、既存の通常Hidden継続はfinishし、media bindも別holdoverへ移る
+(`src/ui_fullscreen.rs:47430`, `:14957`)。位置を保つにはdisplay ownerの型/受渡しまで変更する必要があり、
+D1/D2で不要になった所有構造の変更が戻る。読込payloadなら変換/列挙/hydrate/permissionの移譲と取消に位置も従い、
+open前の共通resolverで読める。sequenceはD6の単発入場だけを表し、位置の第二の正本にしない。
+
+**簡素化の検討:** 既存変換/password/hydrationのmodal・入場gateを再使用し、末尾版の準備中は単発で拒否する。
+Collection/Smart/★固定を外し、後着slice保持・End予約・巻外継続を消す。全部の通常移動をmodal化すると
+既存Ctrl/兄弟連打を変えるので採らない。今回は2つの物理modeと同期の巻候補選択に限り、巻戻し/再試行の組合せを増やさない
+(`CLAUDE.md:135`; `src/app.rs:65015`, `:65036`; `src/ui_fullscreen.rs:48369`)。
+
+### 22.7 単発入場・取消・置換 (D6)
+
+folder_nav_mode_same_kindはLast同士/普通の兄弟との比較をfalseにし、inflight/locked modeの継続対象にもLastを返さない。
+falseだけでは旧workerの取消/再開始になるので、handlerと共通入場で準備中の要求を先に拒否する
+(`src/app.rs:8816`, `:65036`, `:65085`; `src/ui_fullscreen.rs:48228`, `:48369`)。
+普通の兄弟/CtrlからLastへの逆合流も拒否するため、既存ListOrderNavigation/ListOrder originを「単発本移動」と
+その由来 (一覧順/末尾) のtypedな分類へ一般化する。NavigationSequence・F12のFolderNavigation・mediaへ移るoriginには
+この受付分類だけを保持し、位置は置かない。既存password/終端失敗のphase規則を保ち、busy boolは足さない
+(`src/app.rs:65015`, `:65060`; `src/ui_fullscreen.rs:14479`, `:14963`, `:15678`)。
+
+| 終了/割り込み | 漏れない境界 |
+| --- | --- |
+| 前の本なし/scan失敗 | 結果処理でsteps/lock/要求を終え、Lastだけ残さない (`src/app.rs:67590`, `:67835`) |
+| 準備中の別移動 | 共通拒否で元要求も拒否入力のLastも書き換えない (`src/app.rs:65015`; `src/ui_fullscreen.rs:48369`) |
+| cancel/許可された置換 | 要求をtakeしtoken/stepsを終え、位置もpayloadとdrop (`src/app.rs:64901`, `:64958`) |
+| 真のclose | sidecar/required open/列挙/PDF prompt/sequence/reopenを既存close ownerで退役 (`src/app/snapshot_ops.rs:2942`; `src/app/sidecar_restore.rs:1221`) |
+| 別本open/context退役 | admission/retireで要求全体を置換。遅い列挙/許可結果はstaleとして不採用。Lastの待機は既存deferredのwait/retire範囲内 (`src/app.rs:28912`, `:46242`; `src/app/viewer_context_registry.rs:739`; `src/app/book_composition_permission.rs:241`, `:512`, `:533`) |
+| 変換/許可/hydration取消 | 既存take/dropとowner_context検査を使う (`src/ui_dialogs/archive_convert.rs:837`, `:870`; `src/app/snapshot_ops.rs:2976`) |
+
+### 22.8 テストと確定focused filter (D8)
+
+以下はテスト名と検査内容。初回の設計担当による実行結果と差戻しは22.12に記し、今回差分は未実行。
+実際の全名は下の一覧に記す。状態遷移はhandler→採用→列挙/hydration/permission→open、
+endpointの詳細は副作用無しの選択と既存Endの実openを比較する。外部変換の実行や実描画を行った証拠ではない。
+土台は `src/app/list_order_virtual_tests.rs:206`, `:285`, `:320`, `:379`、巻/Hiddenは
+`src/zip_tree.rs:1643`, `:1714`; `src/app/book_composition_permission_tests.rs:2034`。
+
+| テスト名 | 内容 |
+| --- | --- |
+| `book_1040_last_folder_zip_pdf_and_conversion_use_end_endpoint` | 通常フォルダ、ZIP、cold/warm PDF、変換済みcache、音声と内部ZIP。physical staging/hydration後の最終位置をEndと比較。外部変換/直読みは下の変換owner試験で位置保持だけを扱う |
+| `book_1040_last_matches_existing_end_with_spread_split_and_hidden` | 見開き/補助表紙/非表示、Split両方向はEnd同等の最初の半分。後着slice保持無し |
+| `book_1040_last_overrides_saved_position_and_preserves_shift` | book_nav_resume両設定/保存ありなしでもLastは末尾。保存shiftは復元し、普通Savedの位置復元/fenceも維持 |
+| `book_1040_branch_zip_selects_last_image_volume` | 01/02/03・nested/wrapper/直下画像なしの枝を同期探索し、最後の直下画像あり巻を選ぶ |
+| `book_1040_last_hidden_volume_finishes_without_dfs_continuation` | 選定巻が空projection/再projection全非表示/許可で全Hiddenの3経路とも通知・要求/lock終端。02巻が読めてもHiddenの03巻から戻らない。ContinueDfs/ArchiveDfsContinueにLastが一度も入らず、wait/retire/次の本への漏れを検査 |
+| `book_1040_last_permission_same_unit_survivor_is_final_open` | 同じprojection/generationで末尾ページHidden・同unitの別ページAllowed。許可ownerのindexで一度だけopenし、元のendpointを再要求しない |
+| `book_1040_last_permission_previous_unit_is_final_open` | 末尾unit全Hidden・前unitはAllowed。許可後もNavigation役割の読む順の末尾002/index 1を採用し、保存位置/identityも002。通常移動のanchorは変えない |
+| `book_1040_last_projection_wait_opens_only_resolved_last_once` | 構成結果を未配送のままLast要求を入れopen/履歴ゼロを検査。結果採用後は解決済み末尾のopenと履歴受付が各1回だけ |
+| `book_1040_last_reprojection_requalifies_new_endpoint` | 許可中にprojection/generation更新なら旧確定indexを捨てLastを再解決。全非表示なら終端。別本/closeなら再開せず破棄 |
+| `book_1040_endpoint_matches_end_for_mixed_first_page_and_suppressed_continuous` | 静止画先頭/動画先頭の混在本、連結方式、分析/比較/編集/panoramaでの連結抑止を同じ通常入場候補からEndと比較。仮open/素材要求/履歴記録はゼロ (実closeが解除する状態は解除後の通常入場と比較) |
+| `book_1040_last_zip_seek_preserves_stack_on_exhaustion` | 末端降下/自然順/BS帰路、失敗時probeだけ破棄、既存forward/reverse不変 |
+| `book_1040_last_list_order_does_not_coalesce_or_replace_inflight_request` | 同じLast/普通の移動をまとめず、要求の取消でworkerとstepsを終える |
+| `book_1040_last_without_previous_book_keeps_viewer_and_releases_admission` | 兄弟/一覧順handler→workerで前本無し。表示/凍結順を保ち単発入場を終える |
+| `book_1040_last_conversion_owner_preserves_position_and_retires_it` | 確認省略/直読み変換ownerの位置保持、true closeで退役、次Savedへ漏れない。実変換は起動しない |
+| `book_1040_last_permission_cancel_and_other_book_open_do_not_leak` | permission Checking中の取消/true close/別本load。遅い返信でもopenせず、次本First/Savedの位置復元を維持 |
+| `script_1040_single_admission_blocks_normal_and_last_requests_and_survives_recapture` | 末尾と普通兄弟/Ctrl/一覧順の相互拒否、既存holdoverの再captureでも単発分類を保持 |
+| `script_1040_admission_covers_physical_tag_and_unsupported_origins` | 物理/F12物理/タグ成功、Collection/Smart/★固定は通知、既存検索/展開/独立窓拒否と一覧順受付を維持 |
+| `script_1040_contract_image_c_event_and_navigation_limits` | 4操作許可/IMAGE限定/C/イベント不可/B-C1回/最後限定/競合、旧SiblingPrev+JumpLastは不可 |
+| `script_1040_image_key_and_slot_share_typed_request` | キー/ROOT/owner末尾/slot一致、IME/menu/modal拒否、直接native/media/ring/overview追加無し |
+| `script_1040_last_book_actions_are_unbound_image_only_single_press_actions` | FsImage/Press/既定無し/ini往復/表示分類、全Action列挙/生成default一致 |
+| `script_1040_last_book_help_appears_only_for_images_with_current_assignments` | 操作ヘルプは画像だけ、キーの再割当を反映 |
+| `script_1040_last_book_actions_are_result_navigation` | 検索操作一覧の本移動分類を揃える |
+| `script_1040_detached_physical_uses_existing_sibling_admission` | 既存detached physical述語と拒否条件を再利用 |
+| `script_1040_last_keys_reject_repeat_and_media` / `script_1040_merge_preserves_one_complete_book_request` | repeat/media拒否、要求と位置を一体としてmerge |
+| `book_1040_last_document_keeps_first_and_saved_position_behavior` | PDFのLast/First/Savedを分離し、Lastは保存位置を使わない |
+| `script_1040_manual_previous_book_last_handles_unknown` | HTML例コンパイル、is_first true/false/()・画像以外、実contract検査 |
+
+HTML例の件数/一覧/分岐期待は `src/operation_script/manual_examples_tests.rs:14`, `:160`, `:247` を更新する。
+D2で外した経路のLast着地やnative/ring/overview新操作の成功テストは作らず、未対応通知/追加無しを検査する。
+既存の普通の操作のテストは弱めない。
+
+**run-heavyへ渡すfocused filterは下の1式に確定する** (製品crateのlib対象。本段では実行しない)。
+追加分と既存の一覧順/本ナビ/巻DFS/許可継続/script契約・公開例/keymap一覧を選ぶ。
+Collection/Smart全モジュールやnative動画全モジュールは選ばない。
+
+```text
+test(/book_1040_/) | test(/script_1040_/) | test(/list_order_/) | test(/folder_nav_mode_same_kind/) | test(/folder_nav_burst_/) | test(/nav_dfs_/) | test(/all_hidden_zip_level_keeps_dfs_continuation/) | test(/hidden_navigation_keeps_captured_identity_until_projection_order_is_ready/) | test(/section1675_inner_resume_navigation_policy/) | test(/section1675_inner_resume_dfs_skips_composition_hidden_book/) | test(/section1675_inner_resume_fence_across_composition_wait/) | test(/section1675_inner_resume_saved_page_hidden_by_filter/) | test(/^operation_script::contract::tests::/) | test(/^operation_script::manual_examples_tests::/) | test(/operation_script_(image_actions|linked_all_image_actions)_match_actual_key_handler/) | test(/all_actions_inventory_matches_key_action_enum/) | test(/bundled_keymap_default_matches_generated_reference/) | test(/fullscreen_folder_nav_chain_retargets_holdover_generation_before_next_dfs/) | test(/locked_fullscreen_ctrl_nav_starts_next_request_without_rerunning_press_side_effects/) | test(/locked_fullscreen_sibling_nav_starts_sibling_request/) | test(/locked_detached_physical_repeat_only_queues_its_bundle_request/) | test(/(boundary_advance_1023_acceptance_distinguishes_page_wait_folder_wait_and_failed_rendition|deferred_projection_carry_requires_original_context_generation_and_scope|deferred_projection_wait_is_retired_by_close_source_replacement_and_fork|detached_book_active_context_mount_restores_main_after_fullscreen_open|detached_gap_escape_finalizes_viewport|detached_gap_survives_multiple_frames|detached_nav_lock_survives_deferred_reopen_gap|detached_pdf_enumerate_gap_keeps_active_window_alive|detached_required_pdf_target_missing_does_not_fallback_to_first_page|detached_sync_descriptor_failure_does_not_publish_loading_session|epub_modal_blocks_failed_pane_scan_and_cancel_restores_source|epub_modal_blocks_pane_scan_until_cancel|epub_modal_rejects_second_direct_open_and_cancel_preserves_history|epub_published_stale_collection_reopen_preserves_other_pending_attachments|epub_valid_smart_pdf_child_published_restarts_pdf_preflight|explicit_pdf_deferred_reopen_keeps_grid_open_intent_for_detached_viewer|fake_worker_publication_reopens_logical_epub_with_same_owner|fs_nav_holdover_for_draw_stays_available_during_enumerate_defer|g3_composition_poll_cannot_consume_source_owned_deferred_reopen|g3_hidden_required_detached_open_terminates_session_runtime_and_preserves_siblings|g3_initial_deferred_entry_waits_for_projection_then_opens_first_visible_real|g3_source_terminal_reopen_opens_immediately_after_automatic_startup|g3_source_terminal_reopen_survives_automatic_projection|g3_source_terminal_required_hidden_or_missing_target_never_uses_another_page|legacy_document_resume_deferred_opens_saved_raw_with_exclusions|mixed_key_and_wheel_batch_skips_once_for_the_actual_accepted_key_navigation|mounted_active_detached_context_ctrl_nav_handler_consumes_without_folder_nav|mounted_detached_physical_context_owns_sibling_nav_without_touching_main_state|operation_script_owner_conflicting_navigation_rejects_whole_bc_but_allows_a|overview_counted_navigation_keeps_locked_dfs_accumulation_and_existing_cap|page_edit_admission_deferred_folder_reopen_waits_even_after_worker_is_drained|password_wait_can_resume_and_true_cancel_releases_the_viewer_owner|pdf_password_prompt_preserves_only_explicit_deferred_reopen|poll_fs_nav_lock_keeps_holdover_during_pdf_enumerate_defer|rating_deferred_warm_pdf_verification_keeps_chosen_endpoint_after_close_or_redo|rating_deferred_zip_hydration_consumes_the_older_bundled_enumeration_reopen|realmachine50_foreign_zip_offer_transfers_main_origin_and_cancel_does_not_handoff|resume_refusal_composed_fallback_saves_canonical_first_page_position|resume_refusal_deferred_warning_survives_first_page_adjustment_notice|resume_refusal_open_warning_survives_cached_panorama_hint|section1032_viewing_edits_preserve_requests_rows_and_drop_previous_reservation|section1674_grid_double_click_direct_open_and_scroll_share_display_loading|section1675_inner_resume_hidden_saved_reprojection_defers_fallback_until_adoption_finishes|section1763_overview_accepts_smart_sibling_worker_and_display_wait|section1936_zero_visible_pages_notice_is_initial_detached_only|sibling_save_result_opens_pdf_with_original_owner_and_fullscreen_handover|stack_grouping_completion_ends_waiting_viewer_before_late_pdf_success|startup_notices_book_wait_escape_and_close_retire_reopen_before_late_completion|startup_notices_epub_backend_close_retires_only_reopen_before_late_completion|startup_notices_epub_settings_close_keeps_conversion_but_retires_late_reopen|still_seek_popup_owns_keyboard_before_fullscreen_shortcuts|tag_list_order_adoption_replaces_only_matching_run_and_row|virtual_c_a_image_open_builds_detached_physical_a_b_c_before_ctrl_nav|visibility_live_page_index_disconnect_cancels_display_without_substitution)$/)
+```
+
+既存名の根拠は `src/app/tests.rs:55860`, `:56057`; `src/zip_tree.rs:1643`;
+`src/app/archive_inner_book_s2.rs:257`, `:365`, `:547`, `:815`; `src/keymap.rs:13140`, `:19877`;
+`src/app/book_composition_permission_tests.rs:1789`; `src/ui_fullscreen.rs:110121`, `:110167`。
+独立レビューで不足した通常の連打/表示待ち4件を明示追加した
+(`src/app/tests.rs:56079`, `:56140`, `:56174`, `:56190`)。
+runner側で列挙/ゼロ件防止を行う。ブランチではこの範囲と追加/変更したテストだけを引き継ぐ。
+FolderNavMode/単発分類の変更が共有App状態の例外に当たるかは設計担当が判断し、本節はlib全件を要求しない。
+型追随のみ変更した既存テストも同じfilterへ明示追加し、全名を下へ記録する。
+実行結果/実機は未取得 (`docs/development-build-and-test.md:218`)。
+
+
+<!-- script1040-test-inventory -->
+#### 22.8.1 追加・変更したテストの全名 (実行前のソース一覧)
+
+`src/app/archive_root_list_fallback_tests.rs:626`
+
+```text
+app::archive_inner_book_s3::root_list_fallback::section1936_zero_visible_pages_notice_is_initial_detached_only
+```
+
+`src/app/book_composition_permission_tests.rs:376`
+
+```text
+app::book_composition_permission::tests::deferred_projection_wait_is_retired_by_close_source_replacement_and_fork
+app::book_composition_permission::tests::deferred_projection_carry_requires_original_context_generation_and_scope
+app::book_composition_permission::tests::book_1040_last_permission_same_unit_survivor_is_final_open
+app::book_composition_permission::tests::book_1040_last_permission_previous_unit_is_final_open
+app::book_composition_permission::tests::book_1040_last_projection_wait_opens_only_resolved_last_once
+app::book_composition_permission::tests::book_1040_last_hidden_volume_finishes_without_dfs_continuation
+app::book_composition_permission::tests::book_1040_last_permission_cancel_and_other_book_open_do_not_leak
+app::book_composition_permission::tests::book_1040_last_reprojection_requalifies_new_endpoint
+app::book_composition_permission::tests::section1675_inner_resume_hidden_saved_reprojection_defers_fallback_until_adoption_finishes
+```
+
+`src/app/book_composition_revision_tests.rs:64`
+
+```text
+app::book_composition_runtime_tests::g3_hidden_required_detached_open_terminates_session_runtime_and_preserves_siblings
+```
+
+`src/app/book_composition_runtime_tests.rs:1278`
+
+```text
+app::book_composition_runtime_tests::resume_refusal_composed_fallback_saves_canonical_first_page_position
+app::book_composition_runtime_tests::g3_initial_deferred_entry_waits_for_projection_then_opens_first_visible_real
+app::book_composition_runtime_tests::g3_composition_poll_cannot_consume_source_owned_deferred_reopen
+app::book_composition_runtime_tests::g3_source_terminal_reopen_survives_automatic_projection
+app::book_composition_runtime_tests::g3_source_terminal_reopen_opens_immediately_after_automatic_startup
+app::book_composition_runtime_tests::startup_notices_book_wait_escape_and_close_retire_reopen_before_late_completion
+app::book_composition_runtime_tests::g3_source_terminal_required_hidden_or_missing_target_never_uses_another_page
+```
+
+`src/app/book_resume_meter_tests.rs:84`
+
+```text
+app::book_resume_meter_tests::legacy_document_resume_deferred_opens_saved_raw_with_exclusions
+app::book_resume_meter_tests::book_1040_last_document_keeps_first_and_saved_position_behavior
+app::book_resume_meter_tests::resume_refusal_deferred_warning_survives_first_page_adjustment_notice
+app::book_resume_meter_tests::resume_refusal_open_warning_survives_cached_panorama_hint
+```
+
+`src/app/list_order_everything_tests.rs:955`
+
+```text
+app::list_order_everything_tests::list_order_everything_cancel_scan_failure_and_stale_preflight_keep_the_original_row
+app::list_order_everything_tests::list_order_everything_internal_open_physical_book_reports_unavailable_from_real_key_handler
+```
+
+`src/app/list_order_virtual_tests.rs:291`
+
+```text
+app::list_order_virtual_tests::book_1040_last_folder_zip_pdf_and_conversion_use_end_endpoint
+app::list_order_virtual_tests::book_1040_branch_zip_selects_last_image_volume
+app::list_order_virtual_tests::book_1040_last_list_order_does_not_coalesce_or_replace_inflight_request
+app::list_order_virtual_tests::book_1040_last_without_previous_book_keeps_viewer_and_releases_admission
+app::list_order_virtual_tests::book_1040_last_conversion_owner_preserves_position_and_retires_it
+app::list_order_virtual_tests::book_1040_last_overrides_saved_position_and_preserves_shift
+app::list_order_virtual_tests::list_order_virtual_pending_pdf_reopen_captures_navigation_resume_and_not_open_resume
+app::list_order_virtual_tests::list_order_virtual_pending_zip_reopen_captures_navigation_resume_and_restores_page
+```
+
+`src/app/list_order_worker_tests.rs:180`
+
+```text
+app::list_order_worker_tests::list_order_gate_rejects_both_directions_and_ctrl_through_sequence_and_display_wait
+app::list_order_worker_tests::list_order_video_display_wait_preserves_ordinary_fullscreen_continuations
+app::list_order_worker_tests::list_order_owner_survives_recapture_and_drawable_release_until_terminal_finish
+app::list_order_worker_tests::list_order_terminal_rendition_failure_admits_ctrl_sibling_and_common_targets
+app::list_order_worker_tests::list_order_boundary_keeps_viewer_and_snapshot_and_releases_gate
+app::list_order_worker_tests::list_order_egui_handler_routes_default_remap_and_preserves_ctrl_and_sibling_actions
+```
+
+`src/app/page_edit_admission_tests.rs:153`
+
+```text
+app::page_edit_admission::tests::page_edit_admission_deferred_folder_reopen_waits_even_after_worker_is_drained
+```
+
+`src/app/page_overview.rs:760`
+
+```text
+app::page_overview::tests::overview_counted_navigation_keeps_locked_dfs_accumulation_and_existing_cap
+```
+
+`src/app/rating_membership_tests.rs:2257`
+
+```text
+app::rating_membership_tests::rating_deferred_zip_hydration_consumes_the_older_bundled_enumeration_reopen
+app::rating_membership_tests::rating_deferred_warm_pdf_verification_keeps_chosen_endpoint_after_close_or_redo
+```
+
+`src/app/search_nav_entry_inventory_tests.rs:826`
+
+```text
+app::search_nav_entry_inventory_tests::script_1040_last_book_actions_are_result_navigation
+```
+
+`src/app/sidecar_restore.rs:5013`
+
+```text
+app::sidecar_restore::tests::visibility_live_page_index_disconnect_cancels_display_without_substitution
+```
+
+`src/app/similar_navigation_tests.rs:1686`
+
+```text
+app::similar_navigation_tests::password_wait_can_resume_and_true_cancel_releases_the_viewer_owner
+```
+
+`src/app/smart_folder.rs:11740`
+
+```text
+app::smart_folder::tests::epub_valid_smart_pdf_child_published_restarts_pdf_preflight
+```
+
+`src/app/tag_view_list_order_tests.rs:317`
+
+```text
+app::tag_view_list_order_tests::tag_list_order_adoption_replaces_only_matching_run_and_row
+```
+
+`src/app/tests.rs:4842`
+
+```text
+app::tests::epub_modal_rejects_second_direct_open_and_cancel_preserves_history
+app::tests::epub_modal_blocks_pane_scan_until_cancel
+app::tests::epub_modal_blocks_failed_pane_scan_and_cancel_restores_source
+app::tests::epub_published_stale_collection_reopen_preserves_other_pending_attachments
+app::tests::favorite_adjustment_defaults_tests::pdf_password_prompt_preserves_only_explicit_deferred_reopen
+app::tests::favorite_adjustment_defaults_tests::fs_nav_holdover_for_draw_stays_available_during_enumerate_defer
+app::tests::favorite_adjustment_defaults_tests::poll_fs_nav_lock_keeps_holdover_during_pdf_enumerate_defer
+app::tests::still_window_mode_key_tests::detached_nav_lock_survives_deferred_reopen_gap
+app::tests::still_window_mode_key_tests::virtual_c_a_image_open_builds_detached_physical_a_b_c_before_ctrl_nav
+app::tests::still_window_mode_key_tests::detached_sync_descriptor_failure_does_not_publish_loading_session
+app::tests::still_window_mode_key_tests::mounted_active_detached_context_ctrl_nav_handler_consumes_without_folder_nav
+app::tests::still_window_mode_key_tests::mounted_detached_physical_context_owns_sibling_nav_without_touching_main_state
+app::tests::still_window_mode_key_tests::detached_pdf_enumerate_gap_keeps_active_window_alive
+app::tests::still_window_mode_key_tests::detached_gap_survives_multiple_frames
+app::tests::still_window_mode_key_tests::detached_gap_escape_finalizes_viewport
+app::tests::still_window_mode_key_tests::explicit_pdf_deferred_reopen_keeps_grid_open_intent_for_detached_viewer
+app::tests::still_window_mode_key_tests::detached_required_pdf_target_missing_does_not_fallback_to_first_page
+app::tests::still_window_mode_key_tests::detached_book_active_context_mount_restores_main_after_fullscreen_open
+app::tests::smart_folder_transition_tests::realmachine50_foreign_zip_offer_transfers_main_origin_and_cancel_does_not_handoff
+```
+
+`src/app/tests/search_consistency_1032.rs:624`
+
+```text
+app::tests::search_consistency_1032::section1032_viewing_edits_preserve_requests_rows_and_drop_previous_reservation
+```
+
+`src/filename_stack_ui.rs:2939`
+
+```text
+filename_stack_ui::tests::stack_grouping_completion_ends_waiting_viewer_before_late_pdf_success
+```
+
+`src/keymap.rs:16829`
+
+```text
+keymap::tests::script_1040_last_book_actions_are_unbound_image_only_single_press_actions
+```
+
+`src/operation_script/contract.rs:630`
+
+```text
+operation_script::contract::tests::script_1040_contract_image_c_event_and_navigation_limits
+```
+
+`src/operation_script/manual_examples_tests.rs:161`
+
+```text
+operation_script::manual_examples_tests::script_1040_manual_previous_book_last_handles_unknown
+operation_script::manual_examples_tests::script_363_all_published_manual_examples_evaluate_with_real_engine_and_contract
+operation_script::manual_examples_tests::script_363_published_examples_cover_branches_unknowns_and_secondary_slots
+```
+
+`src/ui_dialogs/context_shortcuts.rs:825`
+
+```text
+ui_dialogs::context_shortcuts::tests::script_1040_last_book_help_appears_only_for_images_with_current_assignments
+```
+
+`src/ui_dialogs/epub_convert.rs:1286`
+
+```text
+ui_dialogs::epub_convert::tests::fake_worker_publication_reopens_logical_epub_with_same_owner
+ui_dialogs::epub_convert::tests::sibling_save_result_opens_pdf_with_original_owner_and_fullscreen_handover
+ui_dialogs::epub_convert::tests::startup_notices_epub_backend_close_retires_only_reopen_before_late_completion
+ui_dialogs::epub_convert::tests::startup_notices_epub_settings_close_keeps_conversion_but_retires_late_reopen
+```
+
+`src/ui_fullscreen.rs:107583`
+
+```text
+ui_fullscreen::page_turn_submission_tests::list_order_key_collector_returns_intent_with_original_operation
+ui_fullscreen::operation_script_fullscreen_tests::operation_script_image_actions_match_actual_key_handler
+```
+
+`src/ui_fullscreen/boundary_advance_1023_tests.rs:288`
+
+```text
+ui_fullscreen::boundary_advance_1023_tests::boundary_advance_1023_acceptance_distinguishes_page_wait_folder_wait_and_failed_rendition
+```
+
+`src/ui_fullscreen/continuous_quality_tests.rs:336`
+
+```text
+ui_fullscreen::continuous_quality_tests::section1674_grid_double_click_direct_open_and_scroll_share_display_loading
+```
+
+`src/ui_fullscreen/operation_script_owner_tests.rs:72`
+
+```text
+ui_fullscreen::operation_script_owner_tests::script_1040_image_key_and_slot_share_typed_request
+ui_fullscreen::operation_script_owner_tests::script_1040_last_keys_reject_repeat_and_media
+ui_fullscreen::operation_script_owner_tests::script_1040_merge_preserves_one_complete_book_request
+ui_fullscreen::operation_script_owner_tests::operation_script_owner_conflicting_navigation_rejects_whole_bc_but_allows_a
+```
+
+`src/ui_fullscreen/page_overview.rs:1660`
+
+```text
+ui_fullscreen::page_overview::tests::section1763_overview_accepts_smart_sibling_worker_and_display_wait
+```
+
+`src/ui_fullscreen/page_turn/input_regression_tests.rs:3322`
+
+```text
+ui_fullscreen::page_turn::input_regression_tests::mixed_key_and_wheel_batch_skips_once_for_the_actual_accepted_key_navigation
+```
+
+`src/ui_fullscreen/tests/still_seek_menu.rs:385`
+
+```text
+ui_fullscreen::tests::still_seek_menu::still_seek_popup_owns_keyboard_before_fullscreen_shortcuts
+```
+
+`src/zip_tree.rs:1582`
+
+```text
+zip_tree::tests::book_1040_last_zip_seek_selects_last_volume_including_descended_node
+zip_tree::tests::book_1040_last_zip_seek_preserves_wrapper_raw_display_and_list_return
+zip_tree::tests::book_1040_last_zip_seek_nested_subtree_keeps_existing_return_ancestors
+zip_tree::tests::book_1040_last_zip_seek_uses_natural_and_descending_directory_order
+zip_tree::tests::book_1040_last_zip_seek_retreats_from_empty_descendants_to_direct_images
+zip_tree::tests::book_1040_last_zip_seek_preserves_stack_on_exhaustion
+zip_tree::tests::book_1040_last_zip_seek_accepts_direct_images_at_input_root
+zip_tree::tests::book_1040_last_zip_seek_agrees_with_forward_and_backward_image_dfs
+```
+
+`src/ui_fullscreen/book_navigation_1040_tests.rs:17`
+
+```text
+ui_fullscreen::book_navigation_1040_tests::script_1040_admission_covers_physical_tag_and_unsupported_origins
+ui_fullscreen::book_navigation_1040_tests::script_1040_detached_physical_uses_existing_sibling_admission
+ui_fullscreen::book_navigation_1040_tests::script_1040_single_admission_blocks_normal_and_last_requests_and_survives_recapture
+ui_fullscreen::book_navigation_1040_tests::book_1040_endpoint_matches_end_for_mixed_first_page_and_suppressed_continuous
+ui_fullscreen::book_navigation_1040_tests::book_1040_last_matches_existing_end_with_spread_split_and_hidden
+```
+
+### 22.9 実装手順と文書 (D9)
+
+1. `src/app.rs` の位置型/2mode、`src/ui_fullscreen.rs` の型付き入力/endpointを定義し既存First/Savedを追従。
+   `src/keymap.rs` は新2操作をFsImage/Press/既定無しにする。普通のEnd/兄弟/一覧順の意味は保つ
+   (`src/app.rs:4797`, `:4833`; `src/ui_fullscreen.rs:21397`, `:48177`)。
+2. `src/app.rs` のDFS採用/reopen/physical/内部本、`src/app/snapshot_ops.rs` の変換reopenへ位置を通す。
+   `src/app/sidecar_restore.rs` の既存要求保持先を使う。保存shiftの復元/保存位置の読取受付は変えず、Lastの着地だけ分離する
+   (`src/app.rs:67343`, `:67886`, `:68208`; `src/app/snapshot_ops.rs:2976`; `src/app/sidecar_restore.rs:2042`;
+   `src/app/spread_shift_owner.rs:608`; `src/spread_shift/model.rs:624`; `src/book_resume_db.rs:901`)。
+3. `src/zip_tree.rs` の末端降下helper/seek_last_images、`src/app/book_composition_permission.rs` と
+   `src/app.rs` のLastInBook・許可済みindexの直接採用・表示不能終端を実装する。
+   ContinueDfs/ArchiveDfsContinueのpayloadと普通DFS/slideshowの継続は変更しない
+   (`src/zip_tree.rs:726`; `src/app/book_composition_permission.rs:144`, `:1233`, `:2393`, `:2494`)。
+4. `src/ui_fullscreen.rs` でD2のrouting/拒否とD6の単発入場を配線し、`src/operation_script/contract.rs` で4操作を公開。
+   `src/ui_dialogs/context_shortcuts.rs` / `src/app/search_nav_entry_inventory_tests.rs` の分類を揃える。
+   native/ring/overviewに新操作を配線しない (`src/ui_fullscreen.rs:48358`, `:48696`; `src/operation_script/contract.rs:183`)。
+5. 対応する既存/新規1040テストと `src/operation_script/manual_examples_tests.rs` を更新し22.8を設計担当へ渡す。
+   位置型改名によりCollection等で必要な機械的置換はLast対応と区別する。
+
+実装時の文書は本書§5/§18/本節、`docs/list-order-book-navigation-plan.md`、`docs/keymap-spec.md`、
+追加手順の `docs/key-customization-impl-plan.md`、`docs/keymap.ini.default` (FsImage)、
+`htdocs/mimageviewer/manual/operation-script.html` と操作一覧の `shortcuts.html`、本移動説明の `fullscreen.html`。
+D2未対応範囲・End同等の位置・保存位置より優先・mouse/gestureはscriptスロット経由と書く。
+巻は直下画像を持つ最後の候補を選び、選定巻が全非表示なら通知して終わるというD4'の限界も明記する。
+native/ring/overviewの新操作一覧は追加しない。共有境界に触れた範囲は実装時にrework-plan §11へ記録する
+(`docs/list-order-book-navigation-plan.md:186`; `docs/keymap-spec.md:1563`; `htdocs/mimageviewer/manual/operation-script.html:195`)。
+
+例は `data-operation-example="previous-book-last"` で「最初のページなら前の本の末尾へ」を追加する
+(既存次本例は `htdocs/mimageviewer/manual/operation-script.html:288`)。
+
+```rhai
+fn slots() {
+    [#{ slot: 1, label: "前のページ・前の本の末尾へ", run: "previous_or_previous_book" }]
+}
+fn previous_or_previous_book(s) {
+    if s.context != "fs_image" || s.page.is_first == () { return []; }
+    if s.page.is_first { ["FsSiblingPrevLast"] } else { ["FsPagePrev"] }
+}
+```
+
+一覧順版はtrue側をFsListOrderPrevLastへ替える。slotだけの例とし未知値は何もしない。
+未対応の場所は移動せず通知することも本文に書く
+(`src/operation_script/contract.rs:393`, `:410`; `src/operation_script/manual_examples_tests.rs:160`)。
+
+### 22.10 残る未確認と後続
+
+D1/D2/D3/D4'/D7の選択は本節で固定し、End変更/後着slice保持/許可待ちを跨ぐ巻継続は採らない。
+設計レビューの結果は22.1の伝達記録による。実装の独立レビューは設計担当が別に依頼する (22.11 の注記)。
+Endの対象集合は通常入場候補から既存述語で求めるため、静止画限定へ変える追加判断は不要とした。
+未確認はコンパイル、22.8に列挙したテストの実行結果、実機の入力/初回描画、変換ツール/実RAR直読みでの完了である。
+妥当とされた兄弟router順/試し呼び禁止、clone上の逆DFS/root境界、簡素化/まれな失敗、detached述語共用は維持する。
+読解をruntime成功の証拠にせず、再レビューでは上記の所有契約とD6の単発受付を点検する
+(`src/app.rs:46242`, `:46374`; `src/app/book_composition_permission.rs:241`, `:512`, `:1233`, `:2494`;
+`src/app/sidecar_restore.rs:2042`; `src/ui_fullscreen.rs:48696`, `:14479`)。
+
+Collection/Smart対応は§1.1040の続き。★固定/native動画/直接ring/page_overviewの拡張は今回の実装項目に含めない。
+まれな失敗は既定の割り切り (ログ+通知。保存済みデータを削除せず、専用再試行/多段回復を作らない。`CLAUDE.md:156`)。
+
+### 22.11 段Iの実装記録 (2026-12-11、未ビルド・テスト未実行)
+
+D10を先に反映し、22.9の順で入力要求・位置owner、採用/列挙/変換待ち、許可後の着地、入口、文書とテストを実装した。
+実装の読解と静的検査の記録であり、実行時の成功を示さない。cargo (fmtを含む)、アプリ起動、commit/stash/reset/checkout、
+vendor変更、CHANGELOG変更は行っていない。既存First/Savedの位置型への追随はCollection/Smart等にも必要だが、
+それらへLastの対応範囲を広げるものではない。
+
+| 変更箇所 | 実装した所有契約 |
+| --- | --- |
+| `src/app.rs:4834`, `:4895`, `:8799`; `src/ui_fullscreen.rs:21391` | BookOpenPositionと1つのbook_nav要求に集約。SiblingFullscreen/ListOrderだけがLastを運ぶ |
+| `src/app.rs:46311`, `:46465`, `:46502`, `:69750` | 即時/列挙後を共通resolver/openへ揃え、Savedだけが保存位置を消費。同じ世代の許可済みindexを直接採用 |
+| `src/app/book_composition_permission.rs:555`, `:1255`, `:2334`, `:2496`, `:2552` | LastInBookの同unit/前unit後退、Hidden終端。ComposedだけでなくAutomaticへの再採用でも既存AwaitingProjectionへ要求を移す |
+| `src/app.rs:67545`, `:68444`; `src/app/sidecar_restore.rs:954`; `src/app/snapshot_ops.rs:2974`, `:3012` | physical staging/既存hydration/内部本/変換ownerへ要求全体を渡す。内包変換のConversionDialogOpenedをページ無しへ潰さず既存変換待ちへ渡す |
+| `src/zip_tree.rs:632`; `src/ui_fullscreen.rs:48236`, `:48245` | clone上の逆DFSと共通endpoint。通常入場候補と既存連結判定から集合を選び、detached物理の静止画限定も維持 |
+| `src/keymap.rs:16829`; `src/operation_script/contract.rs:630`; `src/ui_dialogs/context_shortcuts.rs:825` | 新2操作は画像/単押し/既定無し、4操作をIMAGE/Cへ公開。直接native/ring/overviewへ追加しない |
+| `docs/detached-rework-plan.md` §11; `htdocs/mimageviewer/manual/operation-script.html:497` | 共有要求型と既存述語の再利用範囲を記録。公開例・許可表・操作一覧・本移動説明を同期 |
+
+設計の仮称resolve_book_open_position/BoundaryTargetSetは新設せず、既存deferredのresolverと、
+副作用を分離したfullscreen_boundary_endpoint(_filtered)へ集約した。追加pending/末尾bool/後からEndの予約は無い。
+位置のSaved内部状態はBookResumeReadに分け、Lastとの直積を作らない。既存の単発入場の由来を
+SingleBookNavigation(ListOrder/ExplicitLast)へ広げることで、連打の組合せを入口で減らす。
+これは設計の責務を既存ownerへ置く実装上の命名/集約であり、D1〜D10の仕様変更は無い。
+
+追加33件と型追随/公開例変更の既存68件の全名、およびそれらを選ぶ確定filterは22.8に記録した。
+非対話の静的検査はgit diff --checkとpython scripts/check_ui_glyphs.pyを実施し、問題の報告は無かった。
+keymap生成値との一致、HTML例の実engine/contract評価、全Rustテストの成否は共有ランナーへ引き継ぐ。
+外部変換/直読みは既存変換ownerの位置保持・取消を外部ツールを起動しないfixtureで検査するコードまでで、実ツールの実行は未確認。
+detached構造変更の設計担当と独立レビューの合意は実装レビューで取る。現時点で合意済みとは記録しない。
+
+**レビューの扱い (設計担当の注記、2026-12-11):** 実装担当は作業中に別 context の点検を受けて ACCEPT を得たと報告したが、設計担当が依頼したレビューではなく、記録から確かめられないため、独立レビューとしては数えない。実装の独立レビューは設計担当が別に依頼し、その結果を 22.12 に記録する。
+
+#### 22.11.1 変更ファイルの全一覧
+
+| file:line | 要点 |
+| --- | --- |
+| `docs/detached-rework-plan.md:9480` | 設計・入力契約・既定値・引継ぎ記録 |
+| `docs/key-customization-impl-plan.md:188` | 設計・入力契約・既定値・引継ぎ記録 |
+| `docs/keymap-spec.md:3` | 設計・入力契約・既定値・引継ぎ記録 |
+| `docs/keymap.ini.default:478` | 設計・入力契約・既定値・引継ぎ記録 |
+| `docs/list-order-book-navigation-plan.md:28` | 設計・入力契約・既定値・引継ぎ記録 |
+| `docs/operation-script-plan.md:932` | 設計・入力契約・既定値・引継ぎ記録 |
+| `htdocs/mimageviewer/index.html:1226` | 利用者向け説明・操作一覧・公開例 |
+| `htdocs/mimageviewer/manual/fullscreen.html:474` | 利用者向け説明・操作一覧・公開例 |
+| `htdocs/mimageviewer/manual/operation-script.html:197` | 利用者向け説明・操作一覧・公開例 |
+| `htdocs/mimageviewer/manual/shortcuts.html:454` | 利用者向け説明・操作一覧・公開例 |
+| `src/app.rs:4806` | 位置型・deferred要求・単発入場・Lastの着地解決 |
+| `src/app/archive_inner_book.rs:283` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/archive_inner_book_s2.rs:177` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/archive_inner_book_s3.rs:804` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/archive_root_list_fallback_tests.rs:686` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/book_composition_permission.rs:15` | LastInBook・許可済みindex・再projection・Hidden終端 |
+| `src/app/book_composition_permission_tests.rs:392` | 許可後の着地・Hidden・再projection・取消・First/Savedとの分離 |
+| `src/app/book_composition_revision_tests.rs:131` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/book_composition_runtime_tests.rs:1305` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/book_resume_meter_tests.rs:92` | PDFのFirst/Saved/Last着地 |
+| `src/app/collection_navigation.rs:338` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/list_order_everything_tests.rs:978` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/list_order_navigation.rs:281` | 普通の一覧順移動の位置指定を要求へ保持 |
+| `src/app/list_order_virtual_tests.rs:9` | 通常/ZIP/PDF/内部本の末尾着地・変換owner・取消 |
+| `src/app/list_order_worker_tests.rs:190` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/operation_script_runtime.rs:229` | 1つの型付きbook_navで競合を検出 |
+| `src/app/page_edit_admission_tests.rs:161` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/page_overview.rs:768` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/rating_membership_tests.rs:2274` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/search_nav_entry_inventory_tests.rs:257` | 検索結果の本移動へ分類 |
+| `src/app/sidecar_restore.rs:957` | Last要求が初回表示を所有。既存hydration読取を維持 |
+| `src/app/similar_navigation_tests.rs:1708` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/smart_folder.rs:4252` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/snapshot_ops.rs:2835` | 変換ownerが完了まで位置を保持 |
+| `src/app/tag_view_list_order_tests.rs:86` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/tests.rs:4872` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/tests/ctrl_down_close_1678.rs:105` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/tests/everything_close_return.rs:425` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/tests/search_consistency_1032.rs:642` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/tests/snapshot_entry_worker_913.rs:137` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/app/tests/startup_notices.rs:36` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/filename_stack_ui.rs:2970` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/keymap.rs:1825` | 画像の単押し2操作・既定無し・列挙テスト |
+| `src/operation_script/contract.rs:183` | 4操作をIMAGE/Cへ公開・検査テスト |
+| `src/operation_script/manual_examples_tests.rs:118` | 公開19例と前本末尾の分岐 |
+| `src/ui_conceal.rs:685` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/ui_crop.rs:445` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/ui_dialogs/context_shortcuts.rs:824` | 画像用ヘルプ・現在の割当・回帰テスト |
+| `src/ui_dialogs/epub_convert.rs:1299` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/ui_erase.rs:761` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/ui_fullscreen.rs:14481` | 型付き要求・画像操作・受付/拒否・Endの端計算を共用 |
+| `src/ui_fullscreen/boundary_advance_1023_tests.rs:122` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/ui_fullscreen/continuous_quality_tests.rs:364` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/ui_fullscreen/initial_placement/tests/viewport_input/canvas_click.rs:62` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/ui_fullscreen/operation_script_owner_tests.rs:71` | キーとスロットの要求一致・repeat/media拒否・要求全体のmerge |
+| `src/ui_fullscreen/page_overview.rs:1699` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/ui_fullscreen/page_turn/input_regression_tests.rs:2697` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/ui_fullscreen/page_turn/plain_folder_regression_tests.rs:122` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/ui_fullscreen/tests/still_seek_menu.rs:218` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/ui_sns_split.rs:848` | 既存First/Savedの位置型またはbook_nav型への追随 (Lastの受付範囲は拡張しない) |
+| `src/zip_tree.rs:628` | seek_last_images・逆DFS・回帰8件 |
+| `src/ui_fullscreen/book_navigation_1040_tests.rs:1` | 由来の受付・単発入場・混在本・見開き/分割のEnd比較 |
+
+### 22.12 実装の差戻し1への対応 (2026-12-11、今回差分は未実行)
+
+**実装の独立レビュー 1 回目: REVISE、P2×3、GPT-6.1 Sol / xhigh、read-only、設計担当が依頼。**
+本担当がレビューを直接受けた記録ではなく、利用者から伝達された設計担当依頼の結果である。
+同レビューはD10を安全、detachedの変更を既存ownerを使う構造的変更と判断した。
+22.11の設計担当の注記は変更せず、今回の差戻しと修正を本節へ記録する。
+
+**設計担当から伝達された実行結果:** 初回のコンパイルでテストの引数/所有権の追随漏れ2件があり、
+設計担当が `depth_slideshow_tests.rs` の引数1つを削除、`list_order_worker_tests.rs` をresult.book_nav.clone()へ修正した
+(`fa21397d1`)。その状態で22.8のfilterは239件中237成功・2失敗だった。以下はその2失敗とレビュー指摘の
+ソース上の原因を直す差分であり、修正後の実行成功を示すものではない。cargo/fmt/build/test/実機/commitは行わない。
+
+#### 22.12.1 失敗2件の切り分け
+
+| 失敗したテスト | 原因と修正 |
+| --- | --- |
+| `app::list_order_virtual_tests::book_1040_last_overrides_saved_position_and_preserves_shift` | **テスト前提の誤り**。fixtureが通常フォルダの本扱いを無効にしており、page order lockが無くcurrent_spread_shift_scopeがNoneになる。既定の見開きだけでは本の資格を与えない。auto_fullscreen_zip_pdfとauto_fullscreen_image_foldersを両方trueにして実際の本資格を作り、scope/anchor 1/末尾3の期待を維持。本資格とLtrも追加検査 (`src/settings.rs:10621`; `src/app/spread_shift_owner.rs:482`; `src/app/list_order_virtual_tests.rs:531`, `:590`) |
+| `ui_fullscreen::book_navigation_1040_tests::script_1040_admission_covers_physical_tag_and_unsupported_origins` | **テストfixtureの不整合**。ready_appはitems/全画面textureを作るがthumbnailsを用意しない。snapshot_activateのentriesとthumbnailsの対称採取で4対0になる。ローカルfixtureでitems数と同じPending thumbnails/image_metasとdetails_orderを用意し、製品のassert/拒否条件を維持 (`src/app/snapshot_ops.rs:1216`, `:1244`; `src/ui_fullscreen/book_navigation_1040_tests.rs:4`) |
+
+#### 22.12.2 P2×3の修正
+
+1. **Hidden後のLast着地は製品側の誤り。** 前の表示単位のanchorへ移ってそのanchorがAllowedだと、そのまま最終openへ
+   進み、単位内の末尾を選び直していなかった。許可候補が全部揃った時点で、LastInBookだけはNavigation役割かつAllowedの
+   候補を既存navの読む順で比較し、最大位置をintent.idxへ採用する。前単位が `[001,002]` なら002になる。
+   その確定indexと同じ候補の許可証明をpublishし、既存のqualified openへ渡す。候補が無い場合だけ既存の逆向き単位探索へ
+   進み、全非表示は従来の終端。通常移動のanchor_idx()とFirst/Previousの規則は変更しない
+   (`src/app/book_composition_permission.rs:2329`, `:2563`, `:2585`)。
+   同unit/前unitテストはopen/履歴の1回性も検査し、前unitは002/index 1とwriterのFIFO fence後の保存page/identityを検査する
+   (`src/app/book_composition_permission_tests.rs:2660`, `:2677`)。
+2. **最初のopenを観測するテストを追加。** cfg(test)のFullscreenOpenTestEventを1つのApp所有ログへ積む。
+   Acceptedは共通openの受理commit (fullscreen_idx設定) 直後、ReadingHistoryはrecord_reading_historyの全資格判定後、
+   record_reading_history_path直前にsource/index/triggerを採る。後者は新規履歴もthrottle中のprogress更新も捕捉する。
+   製品buildには型/field/記録を含めず、navigationの判断には一切使わない
+   (`src/app.rs:17447`, `:69654`, `:78863`)。
+   通常folder/ZIP/cold-warm PDF/変換cache/内部ZIPはresumeとauto openの組合せで、Last後のログが
+   `Accepted(末尾), ReadingHistory(末尾)` だけであることを検査する。先頭を一度開いてから末尾へ移る実装では失敗する。
+   branch ZIPと保存shiftの回帰にも同じ検査を適用する (`src/app/list_order_virtual_tests.rs:252`, `:314`, `:361`, `:531`)。
+   構成待ちは未配送のprojection replyでLastを保留し、open/履歴ゼロから返信後の末尾1回までを検査する。
+   許可待ちは実serviceのCheckingを通る既存の同unit/前unitテストで検査する
+   (`src/app/book_composition_permission_tests.rs:2490`, `:2660`, `:2677`, `:2709`)。
+3. **LastとEndの比較を実open経路へ変更。** helperのindexを通常ページ移動へ渡す代用を撤去し、移動先準備後の
+   BookOpenPosition::Last要求からreopen/resolver/実openまでを通す。比較側はFirstで通常入場した後に
+   handle_fullscreen_boundary_jumpで実Endを実行する。受理openの列はLastが末尾1回、通常入場+Endが先頭→末尾の2回で、
+   source/triggerも比較する。LTR/RTL、Hidden endpoints、補助表紙、SplitLtr/SplitRtlの組合せを残し、
+   最終index・表示側reconcile後のslice・SpreadDisplayCompositionを比較する
+   (`src/ui_fullscreen/book_navigation_1040_tests.rs:311`, `:374`, `:413`, `:472`)。
+
+簡素化は既存permissionの「候補が全部揃った」境界でLastのindexを一度選ぶ形にした。
+新しいpending/末尾bool/後からEndを予約するownerは作らず、通常移動のanchorを変更する組合せも増やさない。
+openログは観測専用で、製品の待機/入場/取消には作用しない。まれな失敗は既定の割り切りを維持する。
+
+#### 22.12.3 今回追加・変更したテストと引継ぎ
+
+```text
+app::list_order_virtual_tests::book_1040_last_folder_zip_pdf_and_conversion_use_end_endpoint
+app::list_order_virtual_tests::book_1040_branch_zip_selects_last_image_volume
+app::list_order_virtual_tests::book_1040_last_overrides_saved_position_and_preserves_shift
+app::book_composition_permission::tests::book_1040_last_permission_same_unit_survivor_is_final_open
+app::book_composition_permission::tests::book_1040_last_permission_previous_unit_is_final_open
+app::book_composition_permission::tests::book_1040_last_projection_wait_opens_only_resolved_last_once
+ui_fullscreen::book_navigation_1040_tests::script_1040_admission_covers_physical_tag_and_unsupported_origins
+ui_fullscreen::book_navigation_1040_tests::book_1040_last_matches_existing_end_with_spread_split_and_hidden
+```
+
+新規はbook_1040_last_projection_wait_opens_only_resolved_last_onceの1件。他は既存テストの前提修正/検査強化。
+既存の22.8のfilterにあるtest(/book_1040_/)とtest(/script_1040_/)で全件を選ぶため、filterへ足す式は無い。
+本担当はcargoを実行せず、コンパイル/テスト/実機と設計担当が依頼する再レビューは未確認として引き継ぐ。
+
+差戻し2 (設計担当伝達: d4c2e42e0で240件中238成功・2失敗、独立レビュー2回目はread-only ACCEPT): 原因は製品側で、Lastが単位内の末尾へanchorを変えた後の共通open再資格化が、実行中のFullscreenOpenでなく保持したintent.route=DeferredBookで次状態を決め、open後もResumingを残していた。新しい許可証明による受付でも実行中のrouteに従って消費するよう既存の証明再利用分岐と揃えた (`src/app/book_composition_permission.rs:2174`; Resumingを維持するpollは`:2219`、待機判定は`:513`)。元の待機終了assertは維持し、Idleも検査。全可読の同じ単位でanchorだけを変えて実open・即時消費・追加pollで再open無しを検査するbook_1040_last_common_open_requalification_consumes_deferred_requestを追加 (`src/app/book_composition_permission_tests.rs:2639`, `:2664`)。既存filterのbook_1040_で選択され、今回もcargo/commit/テストは未実行。

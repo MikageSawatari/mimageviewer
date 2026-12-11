@@ -1,5 +1,27 @@
 # キー / マウス操作仕様 (静止画 vs 動画)
 
+## 前の本を末尾から開く (§1.1040)
+
+`FsSiblingPrevLast` (前の兄弟フォルダを末尾から開く) と `FsListOrderPrevLast`
+(一覧の表示順で前の本を末尾から開く) は `FsImage` / `Press` / 既定なし。
+`SinglePerFrame` とし、新しい押下だけを受け付け、OS repeat では実行しない。
+通常の兄弟・Ctrl・一覧順の `EachPhysicalPress` と連打時の受付規則は変更しない。
+enum / `ALL_ACTIONS` / ini 名 / 説明 / context / trigger / default と、操作カスタマイズ・画像の `?` ヘルプ・
+検索の操作 inventory・`keymap.ini.default` の `[FsImage]` を一致させる。
+native VK・動画/音声 egui・直接 RingActionId・page_overview には新操作を追加しない。
+マウスボタン・ジェスチャー・リング・パッド等からは、画像の手動スクリプトスロットへ割り当てる。
+
+兄弟末尾は物理兄弟とタグ結果からの一覧順委譲だけ、一覧順末尾は既存 ListOrder の範囲だけを受け付ける。
+Collection / Smart / ★固定の snapshot には Last を運ばず、対応しない場所では通知して移動しない。
+移動先は本を開いて End を押したときと同じ位置 (横長分割は末尾画像の前半) とする。
+保存した読書位置は Last の着地に使わず、hydration の読取受付と保存済み見開き調整の復元は維持する。
+branch-only ZIP は直下画像を持つ最後の巻を選び、その巻が全非表示なら通知して終える。
+許可を調べるために前の巻へ戻ったり、別の本や先頭へ代替着地したりしない。
+
+操作スクリプトでは、既存 `FsListOrderPrev/Next` と新2操作を `C, IMAGE` として許可する。
+イベント不可、B/C 合計1回、並びの最後、既存移動との競合拒否は維持する。
+詳細は [操作スクリプト計画 §22](operation-script-plan.md)。
+
 ## 固定 Esc の入力所有 (§1.723)
 
 全画面・編集モードの固定 Esc は、従来どおり egui の `matches_logically(NONE)` で判定する。

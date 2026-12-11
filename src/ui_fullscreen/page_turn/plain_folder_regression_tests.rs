@@ -119,7 +119,7 @@ fn keyboard_next(app: &mut App, ctx: &egui::Context, from: usize) -> Option<View
         action.close,
         action.close_to_page_list,
         action.ctrl_nav,
-        action.sibling_nav,
+        action.sibling_nav(),
         action.mouse_nav,
         action.page_nav,
         action.jump_to,

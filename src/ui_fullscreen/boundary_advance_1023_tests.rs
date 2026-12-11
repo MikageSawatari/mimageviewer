@@ -119,7 +119,7 @@ impl App {
                                         action.close,
                                         action.close_to_page_list,
                                         action.ctrl_nav,
-                                        action.sibling_nav,
+                                        action.sibling_nav(),
                                         action.mouse_nav,
                                         action.page_nav,
                                         action.jump_to,
@@ -311,7 +311,9 @@ fn boundary_advance_1023_acceptance_distinguishes_page_wait_folder_wait_and_fail
         app.fs_holdover_tex = Some(sequence(
             target,
             if kind == "list" {
-                FsNavigationPurpose::ListOrderNavigation
+                FsNavigationPurpose::SingleBookNavigation(
+                    crate::app::BookNavigationAdmission::ListOrder,
+                )
             } else {
                 FsNavigationPurpose::Ordinary
             },

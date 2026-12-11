@@ -683,7 +683,7 @@ fn section1936_zero_visible_pages_notice_is_initial_detached_only() {
                 history_trigger: HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-                resume_to_last_page: false.into(),
+                position: false.into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: false,
             });

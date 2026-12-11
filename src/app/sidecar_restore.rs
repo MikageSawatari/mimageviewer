@@ -954,6 +954,17 @@ impl SidecarRestoreState {
         action: super::MainListAfterHydration,
     ) -> Result<(), super::MainListAfterHydration> {
         if let ContinuationOwner::Live(continuation) = &mut self.common.continuation {
+            if matches!(&action, super::MainListAfterHydration::Dfs { continuation, .. }
+                if continuation.mode.book_position().is_some_and(super::BookOpenPosition::is_last))
+                && matches!(
+                    continuation.first_display_action,
+                    FirstDisplayAction::AutoFullscreenFolder | FirstDisplayAction::ArchiveBook(_)
+                )
+            {
+                // The accepted book navigation owns this load's first display.
+                // ZIP/PDF preparation tails are kept; only a competing open is replaced.
+                continuation.first_display_action = FirstDisplayAction::None;
+            }
             continuation.navigation_after_hydration = Some(action);
             Ok(())
         } else {
@@ -5101,7 +5112,7 @@ mod tests {
                         target: crate::app::DeferredFsTarget::First(
                             crate::app::ArchiveBookEntry::Activation,
                         ),
-                        resume_to_last_page: (true).into(),
+                        position: (true).into(),
                         from_explicit_open: true,
                         preserve_after_password_prompt: false,
                     });

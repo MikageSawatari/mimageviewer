@@ -187,6 +187,7 @@ fn list_order_gate_rejects_both_directions_and_ctrl_through_sequence_and_display
         for mode in [
             FolderNavMode::Fullscreen,
             FolderNavMode::ListOrder {
+                position: false.into(),
                 snapshot: order.clone(),
                 from_index: 0,
                 fullscreen: true,
@@ -216,6 +217,7 @@ fn list_order_gate_rejects_both_directions_and_ctrl_through_sequence_and_display
                 FolderNavMode::Fullscreen
             } else {
                 FolderNavMode::ListOrder {
+                    position: false.into(),
                     snapshot: order.clone(),
                     from_index: 0,
                     fullscreen: true,
@@ -338,7 +340,7 @@ fn list_order_video_display_wait_preserves_ordinary_fullscreen_continuations() {
                 .expect("legacy continuation");
             assert_eq!(pending.forward, forward);
             assert_eq!(
-                matches!(pending.mode, FolderNavMode::SiblingFullscreen),
+                matches!(pending.mode, FolderNavMode::SiblingFullscreen { .. }),
                 sibling
             );
             assert!(app.fs_nav_is_locked());
@@ -379,7 +381,7 @@ fn list_order_owner_survives_recapture_and_drawable_release_until_terminal_finis
         app.fs_holdover_tex.as_deref(),
         Some(FsHoldover::FolderNavigation(
             None,
-            FsFolderNavigationOrigin::ListOrder
+            FsFolderNavigationOrigin::Single(BookNavigationAdmission::ListOrder)
         ))
     ));
     assert!(
@@ -445,7 +447,7 @@ fn list_order_terminal_rendition_failure_admits_ctrl_sibling_and_common_targets(
                 .expect("failure keeps the display owner");
             assert_eq!(
                 owner.folder_navigation_origin(),
-                FsFolderNavigationOrigin::ListOrder
+                FsFolderNavigationOrigin::Single(BookNavigationAdmission::ListOrder)
             );
             assert!(matches!(
                 owner.navigation_sequence().unwrap().target,
@@ -506,6 +508,7 @@ fn list_order_boundary_keeps_viewer_and_snapshot_and_releases_gate() {
                 hit_image_folder: false,
                 forward,
                 mode: FolderNavMode::ListOrder {
+                    position: false.into(),
                     snapshot: order.clone(),
                     from_index: 0,
                     fullscreen: true,
@@ -587,18 +590,17 @@ fn input_frame(
         ..Default::default()
     });
     let result = app.handle_fs_key_input(ctx, 0, false);
-    if result.list_order_nav.is_some() {
-        app.handle_fs_navigation_with_list_order_operation(
+    if result.list_order_nav().is_some() {
+        app.handle_fs_navigation_with_book_operation(
             ctx,
             result.close,
             result.close_to_page_list,
             result.ctrl_nav,
-            result.sibling_nav,
+            result.book_nav.clone(),
             None,
             result.page_nav,
             result.jump_to,
             0,
-            result.list_order_nav,
             None,
         );
     }
@@ -620,7 +622,7 @@ fn list_order_egui_handler_routes_default_remap_and_preserves_ctrl_and_sibling_a
         Some(1)
     );
     assert_eq!(
-        input_frame(&mut app, &ctx, 0x22, false, true, false).sibling_nav,
+        input_frame(&mut app, &ctx, 0x22, false, true, false).sibling_nav(),
         Some(1)
     );
     assert!(app.folder_nav_pending.is_none());

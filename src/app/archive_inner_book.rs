@@ -280,7 +280,7 @@ impl App {
             history_trigger: HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::CurrentArchiveBook(target),
-            resume_to_last_page: self.settings.book_open_resume.resumes().into(),
+            position: self.settings.book_open_resume.resumes().into(),
             from_explicit_open: true,
             preserve_after_password_prompt: false,
         };

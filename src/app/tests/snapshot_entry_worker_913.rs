@@ -134,20 +134,19 @@ mod tests {
         let requests_target = !action.page_nav.is_none()
             || action.jump_to.is_some()
             || action.ctrl_nav.is_some()
-            || action.sibling_nav.is_some()
-            || action.list_order_nav.is_some()
+            || action.sibling_nav().is_some()
+            || action.list_order_nav().is_some()
             || action.mouse_nav.is_some();
-        app.handle_fs_navigation_with_list_order_operation(
+        app.handle_fs_navigation_with_book_operation(
             ctx,
             action.close,
             action.close_to_page_list,
             action.ctrl_nav,
-            action.sibling_nav,
+            action.book_nav,
             action.mouse_nav,
             action.page_nav,
             action.jump_to,
             fs_idx,
-            action.list_order_nav,
             None,
         );
         requests_target

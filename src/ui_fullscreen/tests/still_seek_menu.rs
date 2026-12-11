@@ -215,8 +215,7 @@ fn menu_key_frame(key: egui::Key) -> (FsKeyAction, bool) {
         close_to_page_list: false,
         page_nav: FsPageNavRequest::default(),
         ctrl_nav: None,
-        list_order_nav: None,
-        sibling_nav: None,
+        book_nav: None,
         mouse_nav: None,
         jump_to: None,
         music_ctrl_wheel_gate_reached: false,
@@ -408,7 +407,7 @@ fn still_seek_popup_owns_keyboard_before_fullscreen_shortcuts() {
         assert!(
             action.page_nav.is_none()
                 && action.ctrl_nav.is_none()
-                && action.sibling_nav.is_none()
+                && action.sibling_nav().is_none()
                 && action.mouse_nav.is_none()
                 && action.jump_to.is_none(),
             "{key:?} must stay with the popup instead of triggering background navigation"
