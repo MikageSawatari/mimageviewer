@@ -8,9 +8,33 @@ impl App {
     /// Headless ingress shared with the RAR investigation tests. Keep this beside the
     /// private canvas handler so the tests need no production visibility changes.
     pub(crate) fn boundary_advance_rar_input_for_test(&mut self, ctx: &egui::Context, input: &str) {
+        self.boundary_advance_rar_input_impl_for_test(ctx, input, true);
+    }
+
+    pub(crate) fn boundary_advance_rar_pending_input_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        input: &str,
+    ) {
+        self.boundary_advance_rar_input_impl_for_test(ctx, input, false);
+    }
+
+    fn boundary_advance_rar_input_impl_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        input: &str,
+        expect_navigation: bool,
+    ) {
         install_fs_navigator_input_tracking(ctx);
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
-        let pos = egui::pos2(450.0, 200.0);
+        let pos = egui::pos2(
+            if input == "left-side-click" {
+                150.0
+            } else {
+                450.0
+            },
+            200.0,
+        );
         let idx = self.fullscreen_idx.expect("RAR last display unit");
         let start_time = ctx.input(|input| input.time);
         for frame in 0..3 {
@@ -24,19 +48,21 @@ impl App {
                 egui::Event::PointerMoved(pos),
             ];
             match (input, frame) {
-                ("wheel", 2) => events.push(egui::Event::MouseWheel {
+                ("wheel" | "wheel-back", 2) => events.push(egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Line,
-                    delta: egui::vec2(0.0, -1.0),
+                    delta: egui::vec2(0.0, if input == "wheel-back" { 1.0 } else { -1.0 }),
                     modifiers,
                     phase: egui::TouchPhase::Move,
                     source: egui::MouseWheelSource::Wheel,
                 }),
-                ("right-side-click", 1 | 2) => events.push(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: frame == 1,
-                    modifiers,
-                }),
+                ("right-side-click" | "left-side-click", 1 | 2) => {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: frame == 1,
+                        modifiers,
+                    })
+                }
                 ("ctrl-down" | "ctrl-up", 2) => events.push(egui::Event::Key {
                     key: if input == "ctrl-up" {
                         egui::Key::ArrowUp
@@ -78,14 +104,16 @@ impl App {
                                         idx,
                                         self.spread_mode.is_spread(),
                                     );
-                                    assert_eq!(
-                                        action.ctrl_nav,
-                                        (frame == 2).then_some(if input == "ctrl-up" {
-                                            -1
-                                        } else {
-                                            1
-                                        })
-                                    );
+                                    if expect_navigation {
+                                        assert_eq!(
+                                            action.ctrl_nav,
+                                            (frame == 2).then_some(if input == "ctrl-up" {
+                                                -1
+                                            } else {
+                                                1
+                                            })
+                                        );
+                                    }
                                     self.handle_fs_navigation(
                                         ctx,
                                         action.close,
@@ -117,11 +145,13 @@ impl App {
                                             false,
                                         );
                                     assert!(!close);
-                                    assert_eq!(
-                                        !nav.is_none(),
-                                        frame == 2,
-                                        "{input}: frame {frame}"
-                                    );
+                                    if expect_navigation {
+                                        assert_eq!(
+                                            !nav.is_none(),
+                                            frame == 2,
+                                            "{input}: frame {frame}"
+                                        );
+                                    }
                                     self.handle_fs_navigation(
                                         ctx, false, false, None, None, None, nav, None, idx,
                                     );
