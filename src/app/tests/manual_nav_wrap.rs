@@ -2698,7 +2698,10 @@ mod rar_boundary_tests {
         assert!(crate::book_scope::BookScopeKey::archive(&second, &["01:巻".into()]).is_err());
         let app = &mut env.app;
         let ctx = egui::Context::default();
-        app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(first, false),
+            FolderOpenOutcome::Classifying,
+        );
         rar_boundary_settle(app, &ctx);
         rar_boundary_prepare_last(app, &ctx);
         app.boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
@@ -2793,7 +2796,10 @@ mod rar_boundary_tests {
         // 01:巻/page02.png and can resolve after the new level's index is ready.
         app.handle_fullscreen_close_request_immediate();
         rar_boundary_settle(app, &ctx);
-        app.load_folder_or_convert_archive_with_auto_fullscreen(first.clone(), false);
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(first.clone(), false),
+            FolderOpenOutcome::Classifying,
+        );
         rar_boundary_settle(app, &ctx);
         rar_boundary_prepare_last(app, &ctx);
         section1047_write_scope_rejected_zip(&second, &first, true);
