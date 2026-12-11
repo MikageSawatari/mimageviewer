@@ -4409,3 +4409,5 @@ ui_fullscreen::book_navigation_1040_tests::book_1040_last_matches_existing_end_w
 新規はbook_1040_last_projection_wait_opens_only_resolved_last_onceの1件。他は既存テストの前提修正/検査強化。
 既存の22.8のfilterにあるtest(/book_1040_/)とtest(/script_1040_/)で全件を選ぶため、filterへ足す式は無い。
 本担当はcargoを実行せず、コンパイル/テスト/実機と設計担当が依頼する再レビューは未確認として引き継ぐ。
+
+差戻し2 (設計担当伝達: d4c2e42e0で240件中238成功・2失敗、独立レビュー2回目はread-only ACCEPT): 原因は製品側で、Lastが単位内の末尾へanchorを変えた後の共通open再資格化が、実行中のFullscreenOpenでなく保持したintent.route=DeferredBookで次状態を決め、open後もResumingを残していた。新しい許可証明による受付でも実行中のrouteに従って消費するよう既存の証明再利用分岐と揃えた (`src/app/book_composition_permission.rs:2174`; Resumingを維持するpollは`:2219`、待機判定は`:513`)。元の待機終了assertは維持し、Idleも検査。全可読の同じ単位でanchorだけを変えて実open・即時消費・追加pollで再open無しを検査するbook_1040_last_common_open_requalification_consumes_deferred_requestを追加 (`src/app/book_composition_permission_tests.rs:2639`, `:2664`)。既存filterのbook_1040_で選択され、今回もcargo/commit/テストは未実行。

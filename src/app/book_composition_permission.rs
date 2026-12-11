@@ -2167,7 +2167,11 @@ impl App {
         }
         if let Some(candidates) = self.qualify_book_unit_from_current_projection(&intent, &demand) {
             self.publish_qualified_book_candidates(&candidates);
-            self.book_composition_permission.open = match intent.route {
+            // A common-open callback can retain DeferredBook in `intent` for a
+            // stale-proof retry. Once this fresh proof admits that callback,
+            // consumption follows the executing route, as in the receipt-reuse
+            // branch above, rather than re-parking the captured continuation.
+            self.book_composition_permission.open = match route {
                 BookTargetRoute::FullscreenOpen { .. } => OpenPermission::Idle,
                 BookTargetRoute::ContinuousSeek { .. } if intent.navigation_origin.is_empty() => {
                     OpenPermission::Idle

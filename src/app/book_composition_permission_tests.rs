@@ -2638,6 +2638,10 @@ fn book_1040_assert_last_spread_unit(env: &mut App) {
 
 fn book_1040_assert_only_resolved_last_open(env: &App, index: usize) {
     use crate::app::FullscreenOpenTestEvent;
+    assert!(matches!(
+        env.book_composition_permission.open,
+        OpenPermission::Idle
+    ));
     let source = env.effective_folder();
     assert_eq!(
         env.fullscreen_open_events_for_test,
@@ -2654,6 +2658,56 @@ fn book_1040_assert_only_resolved_last_open(env: &App, index: usize) {
             },
         ]
     );
+}
+
+#[test]
+fn book_1040_last_common_open_requalification_consumes_deferred_request() {
+    let (mut env, _service, process) =
+        book_1040_last_permission_fixture(&[], crate::settings::SpreadMode::Ltr);
+    let context_id = env.spread_shift_context_id().serial();
+    let generation = env.items_generation;
+    env.book_composition_permission.bind(context_id, generation);
+    let mut intent = OpenIntent {
+        context_id,
+        items_generation: generation,
+        idx: 0,
+        history_trigger: HistoryTrigger::UserChosen,
+        materialization: FsOpenMaterialization::Eager,
+        contract: FsPageLoadContract::Sequential,
+        landing: None,
+        purpose: BookTargetPurpose::LastInBook,
+        route: BookTargetRoute::DeferredBook(Box::new(book_1040_last_deferred(&env))),
+        navigation_origin: Vec::new(),
+    };
+    let checked_demand = env.book_target_presentation_demand(0);
+    let candidates = env
+        .qualify_book_unit_from_current_projection(&intent, &checked_demand)
+        .expect("the accepted all-visible unit has a current manifest proof");
+    // Last selects the tail of the checked unit. The pages stay the same, but
+    // their presentation occurrences name a different navigation anchor.
+    intent.idx = 1;
+    let opening_demand = env.book_target_presentation_demand(1);
+    assert_ne!(checked_demand, opening_demand);
+    assert_eq!(
+        checked_demand
+            .iter()
+            .map(|page| page.item_index)
+            .collect::<Vec<_>>(),
+        opening_demand
+            .iter()
+            .map(|page| page.item_index)
+            .collect::<Vec<_>>()
+    );
+    env.book_composition_permission.open = OpenPermission::Resuming { intent, candidates };
+    assert!(env.book_deferred_open_wait_active());
+    env.open_fullscreen(1, HistoryTrigger::UserChosen);
+    assert_eq!(env.fullscreen_idx, Some(1));
+    assert!(!env.book_deferred_open_wait_active());
+    book_1040_assert_only_resolved_last_open(&env, 1);
+    // More polling must not be needed to consume the callback or reopen it.
+    env.poll_book_presentation_permission(&egui::Context::default());
+    book_1040_assert_only_resolved_last_open(&env, 1);
+    process.shutdown_and_join();
 }
 
 #[test]
