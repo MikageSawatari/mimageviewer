@@ -643,7 +643,7 @@ fn section1032_viewing_edits_preserve_requests_rows_and_drop_previous_reservatio
                 target: crate::app::DeferredFsTarget::First(
                     crate::app::ArchiveBookEntry::Activation,
                 ),
-                resume_to_last_page: false.into(),
+                position: false.into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
             });

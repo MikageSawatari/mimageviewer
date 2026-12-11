@@ -335,7 +335,7 @@ impl PreparedCollectionPhysicalNavigation {
                     .unwrap_or(super::DeferredFsTarget::First(
                         crate::app::ArchiveBookEntry::Activation,
                     )),
-                resume_to_last_page: (app.settings.book_nav_resume.resumes()).into(),
+                position: (app.settings.book_nav_resume.resumes()).into(),
                 from_explicit_open: false,
                 viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                 preserve_after_password_prompt: false,
@@ -4678,7 +4678,7 @@ impl App {
                         .unwrap_or(super::DeferredFsTarget::First(
                             crate::app::ArchiveBookEntry::Activation,
                         )),
-                    resume_to_last_page: (self.settings.book_nav_resume.resumes()).into(),
+                    position: (self.settings.book_nav_resume.resumes()).into(),
                     from_explicit_open: false,
                     viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                     preserve_after_password_prompt: false,
@@ -4813,7 +4813,7 @@ impl App {
                         .unwrap_or(super::DeferredFsTarget::First(
                             crate::app::ArchiveBookEntry::Activation,
                         )),
-                    resume_to_last_page: (self.settings.book_nav_resume.resumes()).into(),
+                    position: (self.settings.book_nav_resume.resumes()).into(),
                     from_explicit_open: false,
                     viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                     preserve_after_password_prompt: false,

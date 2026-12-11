@@ -200,7 +200,6 @@ fn timer(app: &mut App, ctx: &egui::Context, pass: SlideshowTimerPass) {
         None,
         app.fullscreen_idx.unwrap(),
         None,
-        None,
         pass,
         &mut None,
     );

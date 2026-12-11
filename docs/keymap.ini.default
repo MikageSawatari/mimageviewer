@@ -475,6 +475,8 @@
 # FsImageScriptSlot19 = none ; スクリプト操作 19
 # FsImageScriptSlot20 = none ; スクリプト操作 20
 # FsClose = Enter ; 画像フルスクリーンを閉じる
+# FsSiblingPrevLast = none ; 前の兄弟フォルダを末尾から開く
+# FsListOrderPrevLast = none ; 一覧の表示順で前の本を末尾から開く
 # FsPagePrev = none ; 前のページへ移動する
 # FsPageNext = none ; 次のページへ移動する
 # FsFixedJumpPrev = Shift+Left ; 設定した量だけ前へジャンプする (右→左読みで反転)

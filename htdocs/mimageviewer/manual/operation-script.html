@@ -194,7 +194,7 @@ fn rate3_next(s) {
       <tr><td>A</td><td>一覧</td><td><code>GridColumnCount1..20</code>、<code>GridToggleDetailsView</code></td></tr>
       <tr><td>B</td><td>画像の全画面</td><td><code>FsPagePrev</code>、<code>FsPageNext</code>、<code>FsJumpFirst</code>、<code>FsJumpLast</code>、<code>FsFixedJumpPrev</code>、<code>FsFixedJumpNext</code></td></tr>
       <tr><td>B</td><td>一覧</td><td><code>GridMoveFirst</code>、<code>GridMoveLast</code></td></tr>
-      <tr><td>C</td><td>画像の全画面</td><td><code>FsSiblingPrev</code>、<code>FsSiblingNext</code>、<code>FsCtrlNavPrev</code>、<code>FsCtrlNavNext</code>、<code>FsClose</code>、<code>FsBackToList</code></td></tr>
+      <tr><td>C</td><td>画像の全画面</td><td><code>FsSiblingPrev</code>、<code>FsSiblingNext</code>、<code>FsCtrlNavPrev</code>、<code>FsCtrlNavNext</code>、<code>FsListOrderPrev</code>、<code>FsListOrderNext</code>、<code>FsSiblingPrevLast</code>、<code>FsListOrderPrevLast</code>、<code>FsClose</code>、<code>FsBackToList</code></td></tr>
       <tr><td>C</td><td>動画・音声の全画面</td><td><code>VideoPrevFile</code>、<code>VideoNextFile</code>、<code>VideoCloseFullscreen</code></td></tr>
       <tr><td>C</td><td>一覧</td><td><code>GridOpenSelected</code>、<code>GridParentFolder</code>、<code>GridHistoryBack</code>、<code>GridHistoryForward</code>、<code>GridSiblingFolderPrev</code>、<code>GridSiblingFolderNext</code>、<code>GridBookPrev</code>、<code>GridBookNext</code>、<code>GridOpenFavorite1..20</code>、<code>GridOpenBook1..20</code>、<code>GridOpenCollection1..20</code></td></tr>
       <tr><td>D</td><td>一覧・画像・動画／音声</td><td><code>RatingItem1..5</code>、<code>RatingItemClear</code>、<code>RatingItemStepUp</code>、<code>RatingItemStepDown</code>、<code>RatingContainer1..5</code>、<code>RatingContainerClear</code>、<code>RatingContainerStepUp</code>、<code>RatingContainerStepDown</code>、<code>RatingBookPreferred1..5</code>、<code>RatingBookPreferredClear</code>、<code>RatingBookPreferredStepUp</code>、<code>RatingBookPreferredStepDown</code></td></tr>
@@ -209,6 +209,11 @@ fn rate3_next(s) {
     <code>RatingItem</code> は項目、<code>RatingContainer</code> は現在のフォルダ・書庫など、<code>RatingBookPreferred</code> は本を優先するレーティングです。
     <code>Clear</code> は解除、<code>StepUp/Down</code> は星を 1 つ増減します。
     操作は通常のキーと同じ条件で働きます。各機能の説明は<a href="shortcuts.html">キーボードショートカット</a>も参照してください。</p>
+    <p><code>FsListOrderPrev/Next</code> は、本を開いたときの一覧の表示順で前／次の本を開きます。
+    <code>FsSiblingPrevLast</code> は前の兄弟フォルダを、<code>FsListOrderPrevLast</code> は一覧順で前の本を末尾から開きます。
+    兄弟フォルダの末尾移動は同じ親の直下が対象で、タグ結果から開いた本ではタグ結果の順に移動します。
+    末尾から開く操作は画像表示専用です。コレクション・スマートフォルダ・★固定中など、対応していない場所では移動せず通知します。
+    末尾の位置と書庫内の巻の扱いは<a href="fullscreen.html#previous-book-last">前の本を末尾から開く</a>をご覧ください。</p>
     <p><code>s.item.rating</code> は表示中のページ・選択項目、<code>s.container.rating</code> は入れ物を読み、変更にはそれぞれ <code>RatingItem*</code>・<code>RatingContainer*</code> を使います。
     <code>RatingBookPreferred*</code> は通常のフォルダを本として扱わずに見るときは表示中の項目を評価するため、入れ物の評価を読む条件には <code>RatingContainer*</code> を組み合わせてください。</p>
     <p>音楽表示（音声ファイルと動画の音声モード）では <code>VideoCapture</code> と <code>VideoSeekStripToggle</code> は使えません。
@@ -488,6 +493,25 @@ fn toggle_columns(s) {
     if s.context != &quot;grid&quot; || s.grid.columns == () || s.grid.details == () { return []; }
     if !s.grid.details &amp;&amp; s.grid.columns == 4 { [&quot;GridColumnCount8&quot;] } else { [&quot;GridColumnCount4&quot;] }
 }</code></pre>
+
+    <h3 id="example-previous-book-last">19. 最初のページなら前の本の末尾へ</h3>
+    <p>最初のページでは前の兄弟フォルダを末尾から開き、それ以外は前のページへ戻ります。
+    最初のページか分からない間は何もしません。タグ結果から開いた本ではタグ結果の順に移動します。
+    コレクション・スマートフォルダ・★固定中など、対応していない場所では移動せず通知します。</p>
+    <p>割り当て：スロット 1（画像表示）。操作カスタマイズで「スクリプト操作 1」をキー・マウスボタン・ジェスチャー・リングへ割り当てます。
+    一覧の表示順で前の本を開く場合は、<code>FsSiblingPrevLast</code> を <code>FsListOrderPrevLast</code> に替えてください。
+    どちらも手動で呼び出すスロット用で、<code>on_event</code> からは使えません。</p>
+    <pre><code data-operation-example="previous-book-last">fn slots() {
+    [#{ slot: 1, label: &quot;前のページ・前の本の末尾へ&quot;, run: &quot;previous_or_previous_book&quot; }]
+}
+fn previous_or_previous_book(s) {
+    if s.context != &quot;fs_image&quot; || s.page.is_first == () { return []; }
+    if s.page.is_first { [&quot;FsSiblingPrevLast&quot;] } else { [&quot;FsPagePrev&quot;] }
+}</code></pre>
+    <p>移動先の本を開いて <kbd>End</kbd> を押したときと同じ位置へ移ります。保存した読書位置より末尾への移動を優先し、
+    保存した見開きの調整は通常どおり復元します。横長分割では最後の画像の前半へ移り、後半には移りません。
+    書庫の直下に画像がなく巻だけがある場合は、直下に画像を持つ最後の巻を選びます。
+    その巻の画像がすべて非表示なら通知して止まり、前の巻を探し直しません。</p>
 
     <h2 id="ai-template">AI に書いてもらうときのテンプレート</h2>
     <p><a href="ai-integration.html">AI アプリとの連携</a>で「読み取りのみ」以上と「設定の確認と変更を AI に任せる」を許可すると、

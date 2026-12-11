@@ -1296,7 +1296,7 @@ mod tests {
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: crate::app::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -1338,7 +1338,7 @@ mod tests {
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: crate::app::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -1381,7 +1381,7 @@ mod tests {
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: crate::app::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -1445,7 +1445,7 @@ mod tests {
                 target: crate::app::DeferredFsTarget::First(
                     crate::app::ArchiveBookEntry::Activation,
                 ),
-                resume_to_last_page: (false).into(),
+                position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });

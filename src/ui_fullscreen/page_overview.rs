@@ -1696,7 +1696,7 @@ mod tests {
             app.handle_fullscreen_sibling_nav_context(&ctx, 0, true, false);
             assert!(matches!(
                 app.inflight_fullscreen_folder_nav_mode(true),
-                Some(crate::app::FolderNavMode::SiblingFullscreen)
+                Some(crate::app::FolderNavMode::SiblingFullscreen { .. })
             ));
             app.cancel_pending_folder_nav();
         }

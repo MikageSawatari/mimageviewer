@@ -2872,8 +2872,8 @@ mod rar_boundary_tests {
             DeferredFsTarget::First(ArchiveBookEntry::Dfs(_))
         ));
         assert_eq!(
-            deferred.resume_to_last_page,
-            DeferredBookResume::AwaitingFence
+            deferred.position,
+            BookOpenPosition::Saved(BookResumeRead::AwaitingFence)
         );
         // Stop at the real DeferredBook permission owner, hold its real reply
         // until the new level's index is ready, then let that request re-evaluate.

@@ -822,6 +822,36 @@ mod tests {
     }
 
     #[test]
+    fn script_1040_last_book_help_appears_only_for_images_with_current_assignments() {
+        let keymap =
+            Keymap::from_ini_str("[FsImage]\nFsSiblingPrevLast = F16\nFsListOrderPrevLast = F17\n");
+        let image_rows = keymap
+            .command_display_rows_for_active_scopes(crate::keymap::FS_IMAGE_ACTIVE_SCOPES, false);
+        for (action, label) in [
+            (KeyAction::FsSiblingPrevLast, "F16"),
+            (KeyAction::FsListOrderPrevLast, "F17"),
+        ] {
+            let row = image_rows
+                .iter()
+                .find(|row| row.spec.action == action)
+                .unwrap();
+            assert_eq!(row.shortcut_labels, vec![label.to_owned()]);
+            assert!(!super::video_help_includes_row(row));
+            for scopes in [
+                crate::keymap::FS_VIDEO_ACTIVE_SCOPES,
+                crate::keymap::FS_PAGE_OVERVIEW_ACTIVE_SCOPES,
+            ] {
+                assert!(
+                    !keymap
+                        .command_display_rows_for_active_scopes(scopes, false)
+                        .iter()
+                        .any(|row| row.spec.action == action)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn video_help_includes_list_order_navigation_with_current_assignments() {
         let keymap =
             Keymap::from_ini_str("[FsCommon]\nFsListOrderPrev = F16\nFsListOrderNext = F17\n");

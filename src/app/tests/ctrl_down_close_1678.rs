@@ -102,7 +102,7 @@ fn navigate(app: &mut App, ctx: &egui::Context, expected: &Path, navigation: Nav
     );
     assert!(match navigation {
         Navigation::CtrlDown => matches!(result.mode, FolderNavMode::Fullscreen),
-        _ => matches!(result.mode, FolderNavMode::SiblingFullscreen),
+        _ => matches!(result.mode, FolderNavMode::SiblingFullscreen { .. }),
     });
     app.apply_folder_nav_result(ctx, result);
     settle(app, ctx);

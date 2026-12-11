@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug)]
 enum TargetKind {
     Zip,
+    BranchZip,
     ColdPdf,
     WarmPdf,
     Folder,
@@ -20,8 +21,12 @@ fn write_page(path: &Path) {
 }
 
 fn write_zip(path: &Path) {
+    write_zip_pages(path, &["001.png", "002.png", "003.png"]);
+}
+
+fn write_zip_pages(path: &Path, names: &[&str]) {
     let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
-    for name in ["001.png", "002.png", "003.png"] {
+    for &name in names {
         zip.start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
         // Enumeration and item adoption are the tested boundary; pixels are not rendered.
@@ -51,7 +56,7 @@ fn configure_fixture(
     std::fs::create_dir_all(&source).unwrap();
     write_page(&source.join("001.png"));
     let target = match kind {
-        TargetKind::Zip => root.join("b-target.zip"),
+        TargetKind::Zip | TargetKind::BranchZip => root.join("b-target.zip"),
         TargetKind::ColdPdf | TargetKind::WarmPdf => root.join("b-target.pdf"),
         TargetKind::Folder | TargetKind::AudioAndInnerZip => root.join("b-target"),
         TargetKind::CachedArchive => root.join("b-target.7z"),
@@ -59,6 +64,19 @@ fn configure_fixture(
     let target_item = match kind {
         TargetKind::Zip => {
             write_zip(&target);
+            GridItem::ZipFile(target.clone())
+        }
+        TargetKind::BranchZip => {
+            write_zip_pages(
+                &target,
+                &[
+                    "wrapper/volume2.zip/001.png",
+                    "wrapper/volume2.zip/002.png",
+                    "wrapper/volume10.zip/only/001.png",
+                    "wrapper/volume10.zip/only/002.png",
+                    "wrapper/volume10.zip/only/003.png",
+                ],
+            );
             GridItem::ZipFile(target.clone())
         }
         TargetKind::ColdPdf | TargetKind::WarmPdf => {
@@ -201,6 +219,381 @@ fn finish_reopen(app: &mut App, ctx: &egui::Context) {
         assert!(Instant::now() < deadline, "staged traversal did not reopen");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+fn configure_previous_fixture(
+    app: &mut AppTestEnv,
+    kind: TargetKind,
+) -> (PathBuf, PathBuf, Arc<ListOrderSnapshot>) {
+    let (source, target, snapshot) = configure_fixture(app, kind);
+    // A frozen list can differ from filename order. Put the destination before
+    // the current book so the tested input is the released backward operation.
+    let snapshot = Arc::new(ListOrderSnapshot {
+        owner: snapshot.owner,
+        scope: snapshot.scope,
+        entries: snapshot
+            .entries
+            .iter()
+            .rev()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+    });
+    app.list_order = Some(snapshot.clone());
+    app.settings.auto_fullscreen_zip_pdf = false;
+    app.settings.auto_fullscreen_image_folders = false;
+    app.settings.reading_history_enabled = true;
+    assert!(app.reading_history_writer.is_some());
+    app.fullscreen_open_events_for_test.clear();
+    assert_eq!(app.list_order_position().unwrap().1, 1);
+    (source, target, snapshot)
+}
+
+fn assert_single_last_open(app: &App, destination: &Path, index: usize) {
+    // Inspect the actual open and history boundaries, not just the final index:
+    // a provisional first-page open followed by End must fail this assertion.
+    assert_eq!(
+        app.fullscreen_open_events_for_test.as_slice(),
+        &[
+            FullscreenOpenTestEvent::Accepted {
+                source: Some(destination.to_path_buf()),
+                index,
+                history_trigger: HistoryTrigger::UserChosen,
+            },
+            FullscreenOpenTestEvent::ReadingHistory {
+                source: Some(destination.to_path_buf()),
+                index,
+                history_trigger: HistoryTrigger::UserChosen,
+            },
+        ]
+    );
+}
+
+fn begin_previous_last(app: &mut App, ctx: &egui::Context) {
+    app.handle_fullscreen_list_order_nav_context_with_position(
+        ctx,
+        0,
+        false,
+        false,
+        None,
+        BookOpenPosition::Last,
+    );
+    let pending = app
+        .folder_nav_pending
+        .as_ref()
+        .expect("backward Last worker");
+    assert!(matches!(
+        pending.mode,
+        FolderNavMode::ListOrder {
+            fullscreen: true,
+            position: BookOpenPosition::Last,
+            ..
+        }
+    ));
+}
+
+fn adopt_previous_last(app: &mut App, ctx: &egui::Context, kind: TargetKind, target: &Path) {
+    let result = wait_for_folder_result(app, ctx);
+    assert_eq!(result.target.as_ref().unwrap().logical_source(), target);
+    assert!(matches!(
+        result.mode,
+        FolderNavMode::ListOrder {
+            position: BookOpenPosition::Last,
+            ..
+        }
+    ));
+    app.apply_folder_nav_result(ctx, result);
+    app.settle_open_path_classification_for_test();
+    if matches!(kind, TargetKind::ColdPdf | TargetKind::WarmPdf) {
+        replace_pdf_preflight(app);
+    }
+    finish_reopen(app, ctx);
+}
+
+#[test]
+fn book_1040_last_folder_zip_pdf_and_conversion_use_end_endpoint() {
+    for kind in [
+        TargetKind::Folder,
+        TargetKind::Zip,
+        TargetKind::ColdPdf,
+        TargetKind::WarmPdf,
+        TargetKind::CachedArchive,
+        TargetKind::AudioAndInnerZip,
+    ] {
+        for resume in [false, true] {
+            for auto_open in [false, true] {
+                let mut app = setup_app();
+                let (_, target, snapshot) = configure_previous_fixture(&mut app, kind);
+                app.settings.auto_fullscreen_zip_pdf = auto_open;
+                app.settings.auto_fullscreen_image_folders = auto_open;
+                app.settings.book_nav_resume = if resume {
+                    crate::settings::ResumeMode::Resume
+                } else {
+                    crate::settings::ResumeMode::FromStart
+                };
+                let ctx = egui::Context::default();
+                begin_previous_last(&mut app, &ctx);
+                adopt_previous_last(&mut app, &ctx, kind, &target);
+                let first = app.get_nav_indices()[0];
+                let end = app.fullscreen_boundary_jump_target(first, true).unwrap();
+                assert_eq!(
+                    app.fullscreen_idx,
+                    Some(end),
+                    "{kind:?}, resume={resume}, auto_open={auto_open}"
+                );
+                assert_eq!(end, 2, "{kind:?}");
+                let destination = if matches!(kind, TargetKind::AudioAndInnerZip) {
+                    target.join("inner.zip")
+                } else {
+                    target
+                };
+                assert_eq!(app.effective_folder().as_ref(), Some(&destination));
+                assert_single_last_open(&app, &destination, end);
+                assert!(Arc::ptr_eq(app.list_order.as_ref().unwrap(), &snapshot));
+                assert_eq!(app.list_order_position().unwrap().1, 0);
+                assert!(app.fs_nav_after_pdf_enumerate.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn book_1040_branch_zip_selects_last_image_volume() {
+    let mut app = setup_app();
+    let (_, target, snapshot) = configure_previous_fixture(&mut app, TargetKind::BranchZip);
+    let ctx = egui::Context::default();
+    begin_previous_last(&mut app, &ctx);
+    adopt_previous_last(&mut app, &ctx, TargetKind::BranchZip, &target);
+    let nav = app.zip_nav.as_ref().unwrap();
+    assert_eq!(nav.current(), &["wrapper", "volume10.zip", "only"]);
+    let mut return_nav = nav.clone();
+    assert!(return_nav.back());
+    assert_eq!(return_nav.current(), &["wrapper"]);
+    assert!(!return_nav.back());
+    let idx = app.fullscreen_idx.unwrap();
+    assert!(matches!(
+        &app.items[idx],
+        GridItem::ZipImage { entry_name, .. }
+            if entry_name == "wrapper/volume10.zip/only/003.png"
+    ));
+    assert_single_last_open(&app, &target, idx);
+    assert!(Arc::ptr_eq(app.list_order.as_ref().unwrap(), &snapshot));
+    assert_eq!(app.list_order_position().unwrap().1, 0);
+}
+
+#[test]
+fn book_1040_last_list_order_does_not_coalesce_or_replace_inflight_request() {
+    let mut app = setup_app();
+    configure_previous_fixture(&mut app, TargetKind::Zip);
+    let ctx = egui::Context::default();
+    begin_previous_last(&mut app, &ctx);
+    let cancel = app.folder_nav_pending.as_ref().unwrap().cancel.clone();
+    begin_previous_last(&mut app, &ctx);
+    app.handle_fullscreen_list_order_nav_context(&ctx, 0, true, false);
+    assert!(Arc::ptr_eq(
+        &app.folder_nav_pending.as_ref().unwrap().cancel,
+        &cancel
+    ));
+    assert!(!cancel.load(Ordering::Relaxed));
+    assert_eq!(app.pending_folder_nav_steps_for_test(), 0);
+    app.cancel_pending_folder_nav();
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(app.folder_nav_pending.is_none());
+    assert!(app.fs_nav_after_pdf_enumerate.is_none());
+    assert_eq!(app.pending_folder_nav_steps_for_test(), 0);
+}
+
+#[test]
+fn book_1040_last_without_previous_book_keeps_viewer_and_releases_admission() {
+    for sibling in [false, true] {
+        let mut app = setup_app();
+        let (source, _, snapshot) = configure_fixture(&mut app, TargetKind::Folder);
+        let ctx = egui::Context::default();
+        if sibling {
+            app.handle_fullscreen_sibling_nav_context_with_position(
+                &ctx,
+                0,
+                false,
+                false,
+                BookOpenPosition::Last,
+            );
+        } else {
+            begin_previous_last(&mut app, &ctx);
+        }
+        let result = wait_for_folder_result(&mut app, &ctx);
+        assert!(result.target.is_none());
+        assert!(result.mode.book_position().unwrap().is_last());
+        app.apply_folder_nav_result(&ctx, result);
+        assert_eq!(app.effective_folder(), Some(source));
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert!(!app.fs_nav_is_locked());
+        assert!(!app.fs_navigation_sequence_blocks_new_target());
+        assert!(app.folder_nav_pending.is_none());
+        assert_eq!(app.pending_folder_nav_steps_for_test(), 0);
+        assert!(Arc::ptr_eq(app.list_order.as_ref().unwrap(), &snapshot));
+        assert!(app.fs_boundary_hint.is_some());
+    }
+}
+
+#[test]
+fn book_1040_last_conversion_owner_preserves_position_and_retires_it() {
+    use crate::ui_dialogs::archive_convert::{
+        ArchiveConvertCompletionPolicy, ArchiveConvertPhase, ArchiveConvertState,
+    };
+
+    for direct_read in [false, true] {
+        let mut app = setup_app();
+        let (_, target, _) = configure_previous_fixture(&mut app, TargetKind::CachedArchive);
+        let (sender, rx) = std::sync::mpsc::channel();
+        app.archive_convert = Some(Box::new(ArchiveConvertState {
+            src_path: target,
+            input_seq: app.input_seq,
+            format: if direct_read {
+                crate::archive_converter::ArchiveFormat::Rar
+            } else {
+                crate::archive_converter::ArchiveFormat::SevenZ
+            },
+            password: None,
+            password_input: String::new(),
+            phase: ArchiveConvertPhase::Scanning,
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            rx,
+            pending_nav: None,
+            pending_direct_nav: None,
+            allow_direct_read: direct_read,
+            completion: ArchiveConvertCompletionPolicy::Navigation,
+            restore_intent: StartupListIntent::PageContinuation,
+            pending_sibling_output: None,
+            auto_fullscreen: false,
+            deferred_fullscreen: None,
+            suppress_confirm: !direct_read,
+            suppress_confirm_next_time: false,
+        }));
+        assert!(app.attach_archive_convert_deferred_fullscreen_at(
+            false,
+            false,
+            HistoryTrigger::UserChosen,
+            BookOpenPosition::Last,
+        ));
+        assert_eq!(
+            app.archive_convert
+                .as_ref()
+                .unwrap()
+                .deferred_fullscreen
+                .as_ref()
+                .unwrap()
+                .reopen
+                .position,
+            BookOpenPosition::Last,
+        );
+        // The accepted close retires the payload in the existing conversion owner;
+        // an eventual conversion completion can no longer reopen this request.
+        app.finish_fullscreen_navigation_for_true_close();
+        assert!(
+            app.archive_convert
+                .as_ref()
+                .unwrap()
+                .deferred_fullscreen
+                .is_none()
+        );
+        assert!(!app.archive_convert_deferred_fullscreen_active());
+        assert!(!app.fs_nav_is_locked());
+        app.settings.book_nav_resume = crate::settings::ResumeMode::Resume;
+        assert!(app.attach_archive_convert_deferred_fullscreen(
+            false,
+            false,
+            HistoryTrigger::UserChosen,
+        ));
+        assert!(matches!(
+            app.archive_convert
+                .as_ref()
+                .unwrap()
+                .deferred_fullscreen
+                .as_ref()
+                .unwrap()
+                .reopen
+                .position,
+            BookOpenPosition::Saved(_),
+        ));
+        app.clear_archive_convert_deferred_fullscreen();
+        assert!(
+            app.archive_convert
+                .as_ref()
+                .unwrap()
+                .deferred_fullscreen
+                .is_none()
+        );
+        drop(sender);
+    }
+}
+
+#[test]
+fn book_1040_last_overrides_saved_position_and_preserves_shift() {
+    use crate::book_scope::BookScopeKey;
+    use crate::spread_shift::{ShiftOperation, SpreadShiftPageRef, SpreadShiftService};
+
+    let mut app = setup_app();
+    let (_, target, _) = configure_previous_fixture(&mut app, TargetKind::Folder);
+    write_page(&target.join("004.png"));
+    app.settings.book_nav_resume = crate::settings::ResumeMode::Resume;
+    app.settings.remember_spread_shift_per_book = true;
+    // A plain folder's default spread only changes its layout. Per-book shift
+    // restore requires the image-folder book classification at adoption time.
+    app.settings.auto_fullscreen_zip_pdf = true;
+    app.settings.auto_fullscreen_image_folders = true;
+    app.settings.apply_default_spread_to_plain_folders = true;
+    app.settings.default_spread_mode = crate::settings::SpreadMode::Ltr;
+    let writer = app.book_resume_writer.as_ref().unwrap();
+    assert!(writer.record(&target, 0, None));
+    let saved = writer
+        .read_position_after(
+            &crate::path_key::normalize(&target),
+            writer.watermarks().admitted,
+        )
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    assert!(saved.status.is_ok());
+    assert_eq!(
+        saved.position.as_ref().map(|position| position.page),
+        Some(0)
+    );
+
+    let (service, owner) =
+        SpreadShiftService::spawn_at(app.tmp.path().join("last-shift"), None).unwrap();
+    let scope = BookScopeKey::folder(&target).unwrap();
+    let anchor = SpreadShiftPageRef::RelativePath("002.png".into());
+    service
+        .set_shift(
+            scope.clone(),
+            anchor.clone(),
+            ShiftOperation {
+                context_id: app.viewer_context_main(),
+                items_generation: app.items_generation,
+                operation_sequence: 1,
+            },
+        )
+        .unwrap();
+    let saved = service
+        .read_after(scope.clone(), service.watermarks().admitted)
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    assert!(saved.status.is_ok());
+    assert_eq!(saved.row, Some(anchor));
+    app.spread_shift_service = Some(service);
+
+    let ctx = egui::Context::default();
+    begin_previous_last(&mut app, &ctx);
+    adopt_previous_last(&mut app, &ctx, TargetKind::Folder, &target);
+    // D10 permits hydration's saved-position read. The landing ignores that
+    // page while keeping the independently restored per-book shift.
+    assert!(app.page_order_locked_for_current_view());
+    assert_eq!(app.current_spread_shift_scope().as_ref(), Some(&scope));
+    assert_eq!(app.spread_mode, crate::settings::SpreadMode::Ltr);
+    assert_eq!(app.fullscreen_idx, Some(3));
+    assert_eq!(app.spread_shift.scope.as_ref(), Some(&scope));
+    assert_eq!(app.spread_shift_anchor_idx(), Some(1));
+    assert_single_last_open(&app, &target, 3);
+    owner.shutdown_and_join();
 }
 
 fn traverse(
@@ -361,7 +754,7 @@ fn list_order_virtual_pending_pdf_reopen_captures_navigation_resume_and_not_open
                 "enumerate_defer"
             );
             let deferred = app.fs_nav_after_pdf_enumerate.as_ref().unwrap();
-            assert_eq!(deferred.resume_to_last_page.resumes(), resume);
+            assert_eq!(deferred.position.resumes(), resume);
             assert!(!deferred.from_explicit_open);
             assert!(!deferred.preserve_after_password_prompt);
             app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
@@ -403,7 +796,7 @@ fn list_order_virtual_pending_zip_reopen_captures_navigation_resume_and_restores
             "enumerate_defer"
         );
         let deferred = app.fs_nav_after_pdf_enumerate.as_ref().unwrap();
-        assert_eq!(deferred.resume_to_last_page.resumes(), resume);
+        assert_eq!(deferred.position.resumes(), resume);
         assert!(!deferred.from_explicit_open);
         assert!(!deferred.preserve_after_password_prompt);
         finish_reopen(&mut app, &ctx);

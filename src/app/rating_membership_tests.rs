@@ -2271,7 +2271,7 @@ fn rating_deferred_zip_hydration_consumes_the_older_bundled_enumeration_reopen()
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-        resume_to_last_page: (false).into(),
+        position: (false).into(),
         from_explicit_open: true,
         preserve_after_password_prompt: false,
     });
@@ -2416,7 +2416,7 @@ fn rating_deferred_warm_pdf_verification_keeps_chosen_endpoint_after_close_or_re
             history_trigger: HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: false,
         });

@@ -174,7 +174,7 @@ fn target(app: &App) -> DeferredFsReopen {
             scope: crate::book_scope::BookScopeKey::archive(source, nav.current_raw()).unwrap(),
             entry: ArchiveBookEntry::Activation,
         }),
-        resume_to_last_page: true.into(),
+        position: true.into(),
         from_explicit_open: true,
         preserve_after_password_prompt: false,
     }

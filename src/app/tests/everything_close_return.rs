@@ -422,7 +422,7 @@ fn viewer_key(app: &mut App, ctx: &egui::Context, key: egui::Key) {
         action.close,
         action.close_to_page_list,
         action.ctrl_nav,
-        action.sibling_nav,
+        action.sibling_nav(),
         action.mouse_nav,
         action.page_nav,
         action.jump_to,

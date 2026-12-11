@@ -361,7 +361,7 @@ fn section1674_grid_double_click_direct_open_and_scroll_share_display_loading() 
                             target: crate::app::DeferredFsTarget::First(
                                 crate::app::ArchiveBookEntry::Activation,
                             ),
-                            resume_to_last_page: (false).into(),
+                            position: (false).into(),
                             from_explicit_open: true,
                             preserve_after_password_prompt: true,
                         });

@@ -68,6 +68,139 @@ fn toast(app: &App) -> &str {
     app.fs_feedback_toast.as_ref().map_or("", |t| t.0.as_str())
 }
 
+#[test]
+fn script_1040_image_key_and_slot_share_typed_request() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for key_action in [
+        KeyAction::FsListOrderPrev,
+        KeyAction::FsListOrderNext,
+        KeyAction::FsSiblingPrevLast,
+        KeyAction::FsListOrderPrevLast,
+    ] {
+        let mut requests = Vec::new();
+        for from_key in [true, false] {
+            #[cfg(windows)]
+            crate::key_input::clear_test_frame();
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, &format!("[\"{}\"]", key_action.ini_name()));
+            app.settings.book_nav_resume = crate::settings::ResumeMode::FromStart;
+            if from_key {
+                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                    "[{}]\n{} = F16\n",
+                    key_action.context().ini_name(),
+                    key_action.ini_name(),
+                ));
+            }
+            ctx.run_pass(input(vec![key(false)]), |ctx| {
+                let mut action = app.handle_fs_key_input(ctx, 0, false);
+                if !from_key {
+                    assert_eq!(action.script_slot, Some(1));
+                    let mut frame = FsScriptFrame::default();
+                    app.collect_fs_script_slot(
+                        &mut frame,
+                        action.script_slot.take(),
+                        FsScriptEntry::Key,
+                    );
+                    finish(&mut app, ctx, &mut frame, &mut action);
+                }
+                assert!(action.navigation_already_accepted());
+                assert!(action.page_nav.is_none());
+                if matches!(
+                    key_action,
+                    KeyAction::FsSiblingPrevLast | KeyAction::FsListOrderPrevLast
+                ) {
+                    assert_eq!(action.sibling_nav(), None);
+                    assert_eq!(action.list_order_nav(), None);
+                }
+                requests.push(action.book_nav);
+            })
+            .drop_without_applying_deltas();
+        }
+        let expected = match key_action {
+            KeyAction::FsSiblingPrevLast => FsBookNavigationRequest::Sibling {
+                delta: -1,
+                position: crate::app::BookOpenPosition::Last,
+            },
+            KeyAction::FsListOrderPrevLast => FsBookNavigationRequest::ListOrder {
+                forward: false,
+                position: crate::app::BookOpenPosition::Last,
+            },
+            _ => FsBookNavigationRequest::ListOrder {
+                forward: key_action == KeyAction::FsListOrderNext,
+                position: crate::app::BookOpenPosition::First,
+            },
+        };
+        assert_eq!(requests, vec![Some(expected.clone()), Some(expected)]);
+    }
+    #[cfg(windows)]
+    crate::key_input::clear_test_frame();
+}
+
+#[test]
+fn script_1040_last_keys_reject_repeat_and_media() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for key_action in [KeyAction::FsSiblingPrevLast, KeyAction::FsListOrderPrevLast] {
+        for media in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, "[]");
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsImage]\n{} = F16\n",
+                key_action.ini_name(),
+            ));
+            if media {
+                app.items[0] = GridItem::Video(app.tmp.path().join("media.mp4"));
+            }
+            for repeat in [false, true, true] {
+                ctx.run_pass(input(vec![key(repeat)]), |ctx| {
+                    assert!(ctx.input(|input| input.events.iter().any(|event| matches!(
+                        event, egui::Event::Key { repeat: actual, .. } if *actual == repeat
+                    ))));
+                    let action = app.handle_fs_key_input(ctx, 0, false);
+                    assert_eq!(action.book_nav.is_some(), !media && !repeat);
+                })
+                .drop_without_applying_deltas();
+                #[cfg(windows)]
+                crate::key_input::clear_test_frame();
+            }
+        }
+    }
+}
+
+#[test]
+fn script_1040_merge_preserves_one_complete_book_request() {
+    let last = FsBookNavigationRequest::Sibling {
+        delta: -1,
+        position: crate::app::BookOpenPosition::Last,
+    };
+    let mut action = FsKeyAction {
+        book_nav: Some(last.clone()),
+        ..Default::default()
+    };
+    let mut operation = None;
+    action.merge_script_action(
+        FsKeyAction {
+            book_nav: Some(FsBookNavigationRequest::ListOrder {
+                forward: true,
+                position: crate::app::BookOpenPosition::First,
+            }),
+            ..Default::default()
+        },
+        &mut operation,
+    );
+    assert_eq!(action.book_nav, Some(last));
+    action.merge_script_action(
+        FsKeyAction {
+            page_transition: FsKeyPageTransition::Closed,
+            ..Default::default()
+        },
+        &mut operation,
+    );
+    assert!(action.book_nav.is_none());
+    assert!(!action.close);
+}
+
 #[cfg(windows)]
 fn ready_linked(ctx: &egui::Context, operations: &str) -> crate::app::AppTestEnvForTest {
     let mut app = ready(ctx, operations);
@@ -1011,8 +1144,18 @@ fn operation_script_owner_conflicting_navigation_rejects_whole_bc_but_allows_a()
                     1 => action.close_to_page_list = true,
                     2 => action.page_nav = FsPageNav::Delta(-1).into(),
                     3 => action.ctrl_nav = Some(-1),
-                    4 => action.list_order_nav = Some(false),
-                    5 => action.sibling_nav = Some(-1),
+                    4 => {
+                        action.book_nav = Some(FsBookNavigationRequest::ListOrder {
+                            forward: false,
+                            position: crate::app::BookOpenPosition::First,
+                        })
+                    }
+                    5 => {
+                        action.book_nav = Some(FsBookNavigationRequest::Sibling {
+                            delta: -1,
+                            position: crate::app::BookOpenPosition::First,
+                        })
+                    }
                     6 => action.mouse_nav = Some(crate::ui_main::AddressBarNav::HistoryBack),
                     7 => action.jump_to = Some(3),
                     8 => frame.navigation_accepted = true,
@@ -1058,8 +1201,8 @@ fn operation_script_owner_conflicting_navigation_rejects_whole_bc_but_allows_a()
                     }
                 );
                 assert_eq!(action.ctrl_nav, (kind == 3).then_some(-1));
-                assert_eq!(action.list_order_nav, (kind == 4).then_some(false));
-                assert_eq!(action.sibling_nav, (kind == 5).then_some(-1));
+                assert_eq!(action.list_order_nav(), (kind == 4).then_some(false));
+                assert_eq!(action.sibling_nav(), (kind == 5).then_some(-1));
                 assert_eq!(action.mouse_nav.is_some(), kind == 6);
                 assert_eq!(action.jump_to, (kind == 7).then_some(3));
             })

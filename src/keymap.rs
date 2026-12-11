@@ -1822,6 +1822,8 @@ pub enum KeyAction {
     FsListOrderNext,
     FsSiblingPrev,
     FsSiblingNext,
+    FsSiblingPrevLast,
+    FsListOrderPrevLast,
     FsPagePrev,
     FsPageNext,
     FsFixedJumpPrev,
@@ -2550,6 +2552,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsListOrderNext,
     KeyAction::FsSiblingPrev,
     KeyAction::FsSiblingNext,
+    KeyAction::FsSiblingPrevLast,
+    KeyAction::FsListOrderPrevLast,
     KeyAction::FsPagePrev,
     KeyAction::FsPageNext,
     KeyAction::FsFixedJumpPrev,
@@ -5002,6 +5006,8 @@ impl KeyAction {
             FsListOrderNext => "FsListOrderNext",
             FsSiblingPrev => "FsSiblingPrev",
             FsSiblingNext => "FsSiblingNext",
+            FsSiblingPrevLast => "FsSiblingPrevLast",
+            FsListOrderPrevLast => "FsListOrderPrevLast",
             FsPagePrev => "FsPagePrev",
             FsPageNext => "FsPageNext",
             FsFixedJumpPrev => "FsFixedJumpPrev",
@@ -5893,6 +5899,8 @@ impl KeyAction {
             FsListOrderNext => "一覧の表示順で次の本を開く",
             FsSiblingPrev => "前の兄弟フォルダへ移動する",
             FsSiblingNext => "次の兄弟フォルダへ移動する",
+            FsSiblingPrevLast => "前の兄弟フォルダを末尾から開く",
+            FsListOrderPrevLast => "一覧の表示順で前の本を末尾から開く",
             FsPagePrev => "前のページへ移動する",
             FsPageNext => "次のページへ移動する",
             FsFixedJumpPrev => "設定した量だけ前へジャンプする (右→左読みで反転)",
@@ -6601,6 +6609,8 @@ impl KeyAction {
             FsContinuousScrollForward
             | FsContinuousScrollBack
             | FsClose
+            | FsSiblingPrevLast
+            | FsListOrderPrevLast
             | FsSpreadShiftLeft
             | FsSpreadShiftRight
             | FsSpreadShiftPrev
@@ -7252,6 +7262,8 @@ impl KeyAction {
             | FsListOrderNext
             | FsSiblingPrev
             | FsSiblingNext
+            | FsSiblingPrevLast
+            | FsListOrderPrevLast
             | FsPagePrev
             | FsPageNext
             | FsFixedJumpPrev
@@ -7943,6 +7955,7 @@ impl KeyAction {
             FsListOrderNext => ChordList::one(Chord::ctrl_shift(Down)),
             FsSiblingPrev => ChordList::one(Chord::ctrl(PageUp)),
             FsSiblingNext => ChordList::one(Chord::ctrl(PageDown)),
+            FsSiblingPrevLast | FsListOrderPrevLast => ChordList::EMPTY,
             FsPagePrev | FsPageNext => ChordList::EMPTY,
             FsFixedJumpPrev => ChordList::one(Chord::shift(Left)),
             FsFixedJumpNext => ChordList::one(Chord::shift(Right)),
@@ -16809,6 +16822,61 @@ mod tests {
             assert_eq!(action.trigger(), KeyTrigger::Press);
             assert_eq!(action.default_chords().iter().count(), 0);
             assert!(ALL_ACTIONS.contains(&action));
+        }
+    }
+
+    #[test]
+    fn script_1040_last_book_actions_are_unbound_image_only_single_press_actions() {
+        let keymap =
+            Keymap::from_ini_str("[FsImage]\nFsSiblingPrevLast = F16\nFsListOrderPrevLast = F17\n");
+        for (action, key, description) in [
+            (
+                KeyAction::FsSiblingPrevLast,
+                KeyName::F16,
+                "前の兄弟フォルダを末尾から開く",
+            ),
+            (
+                KeyAction::FsListOrderPrevLast,
+                KeyName::F17,
+                "一覧の表示順で前の本を末尾から開く",
+            ),
+        ] {
+            assert!(ALL_ACTIONS.contains(&action));
+            assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+            assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+            assert_eq!(action.description(), description);
+            assert_eq!(action.context(), KeyContext::FsImage);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert_eq!(
+                action.press_multiplicity(),
+                PressMultiplicity::SinglePerFrame
+            );
+            assert!(action.default_chords().is_empty());
+            assert!(action.is_user_facing());
+            assert_eq!(keymap.effective_chords(action), vec![Chord::key(key)]);
+            assert!(!native_video_shortcut_action(action));
+            assert!(!page_overview_action_allowed(action));
+            assert!(
+                keymap
+                    .command_display_rows_for_active_scopes(FS_IMAGE_ACTIVE_SCOPES, false)
+                    .iter()
+                    .any(|row| row.spec.action == action && !row.shortcut_labels.is_empty())
+            );
+            for scopes in [FS_VIDEO_ACTIVE_SCOPES, FS_PAGE_OVERVIEW_ACTIVE_SCOPES] {
+                assert!(
+                    !keymap
+                        .command_display_rows_for_active_scopes(scopes, false)
+                        .iter()
+                        .any(|row| row.spec.action == action)
+                );
+            }
+            assert!(
+                Keymap::default_reference_ini()
+                    .contains(&format!("# {} = none ; {description}\n", action.ini_name()))
+            );
+            let disabled =
+                Keymap::from_ini_str(&format!("[FsImage]\n{} = none\n", action.ini_name()));
+            assert!(disabled.effective_chords(action).is_empty());
         }
     }
 

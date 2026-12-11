@@ -83,7 +83,7 @@ fn assert_request(app: &App, forward: bool, fullscreen: bool, index: usize) {
     let pending = app.folder_nav_pending.as_ref().expect("accepted request");
     assert_eq!(pending.forward, forward);
     assert!(matches!(&pending.mode,
-        FolderNavMode::ListOrder { snapshot, from_index, fullscreen: actual }
+        FolderNavMode::ListOrder { snapshot, from_index, fullscreen: actual, .. }
         if snapshot.scope == (ListOrderScope::Tag { run: app.tag_view.run })
             && *from_index == index && *actual == fullscreen));
     assert_eq!(app.pending_folder_nav_steps, 0);
@@ -319,6 +319,7 @@ fn tag_list_order_adoption_replaces_only_matching_run_and_row() {
     let root = app.tmp.path().to_path_buf();
     let (a, b) = fixture(&mut app, &root, false);
     let mode = FolderNavMode::ListOrder {
+        position: false.into(),
         snapshot: app.list_order.clone().unwrap(),
         from_index: 0,
         fullscreen: false,

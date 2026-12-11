@@ -2832,7 +2832,7 @@ impl App {
                     crate::app::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
                     crate::app::DeferredFsTarget::Preferred,
                 ),
-                resume_to_last_page: (false).into(),
+                position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
@@ -2983,11 +2983,13 @@ impl App {
         ) {
             return;
         }
-        let reason = self.reopen_fullscreen_after_folder_nav_load(
+        let reason = self.reopen_fullscreen_after_folder_nav_load_at(
             ctx,
             deferred.restore_video_tile,
             deferred.reopen.resume_slideshow,
             deferred.reopen.history_trigger,
+            deferred.reopen.viewer_adoption,
+            deferred.reopen.position,
         );
         if reason == "enumerate_defer" {
             ctx.request_repaint();
@@ -3001,8 +3003,22 @@ impl App {
         resume_slideshow: bool,
         history_trigger: crate::app::HistoryTrigger,
     ) -> bool {
+        self.attach_archive_convert_deferred_fullscreen_at(
+            restore_video_tile,
+            resume_slideshow,
+            history_trigger,
+            self.settings.book_nav_resume.resumes().into(),
+        )
+    }
+
+    pub(crate) fn attach_archive_convert_deferred_fullscreen_at(
+        &mut self,
+        restore_video_tile: bool,
+        resume_slideshow: bool,
+        history_trigger: crate::app::HistoryTrigger,
+        position: crate::app::BookOpenPosition,
+    ) -> bool {
         let owner_context = self.projected_viewer_context_id();
-        let resume_to_last_page = self.settings.book_nav_resume.resumes();
         let Some(state) = self.archive_convert.as_mut() else {
             return false;
         };
@@ -3020,7 +3036,7 @@ impl App {
                     target: crate::app::DeferredFsTarget::First(
                         crate::app::ArchiveBookEntry::Activation,
                     ),
-                    resume_to_last_page: resume_to_last_page.into(),
+                    position,
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,
                 },
@@ -3074,7 +3090,7 @@ impl App {
                 history_trigger,
                 resume_slideshow: false,
                 target: crate::app::DeferredFsTarget::Required(target),
-                resume_to_last_page: (false).into(),
+                position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: true,
             });
@@ -3085,7 +3101,7 @@ impl App {
             history_trigger,
             resume_slideshow: false,
             target: crate::app::DeferredFsTarget::Required(target),
-            resume_to_last_page: (false).into(),
+            position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: true,
         });

@@ -12,6 +12,7 @@ pub(crate) enum BookTargetPurpose {
     Next,
     Previous,
     FirstInBook,
+    LastInBook,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BookDfsContinuation {
@@ -554,6 +555,29 @@ impl App {
         previous_generation: u64,
         generation: u64,
     ) {
+        let waiting = match waiting {
+            OpenPermission::Checking { intent, .. }
+            | OpenPermission::Ready { intent, .. }
+            | OpenPermission::Resuming { intent, .. }
+                if intent.purpose == BookTargetPurpose::LastInBook =>
+            {
+                let BookTargetRoute::DeferredBook(deferred) = intent.route else {
+                    return;
+                };
+                if matches!(&deferred.target, super::DeferredFsTarget::CurrentArchiveBook(target)
+                    if target.scope != *accepted_scope)
+                {
+                    return;
+                }
+                OpenPermission::AwaitingProjection {
+                    context_id: intent.context_id,
+                    items_generation: intent.items_generation,
+                    scope: accepted_scope.clone(),
+                    deferred: *deferred,
+                }
+            }
+            waiting => waiting,
+        };
         if let OpenPermission::AwaitingProjection {
             context_id,
             items_generation,
@@ -1231,6 +1255,20 @@ impl App {
             | OpenPermission::Resuming { intent, candidates } => (intent, candidates),
             _ => return,
         };
+        if intent.purpose == BookTargetPurpose::LastInBook {
+            if let BookTargetRoute::DeferredBook(deferred) = intent.route {
+                self.defer_book_projection_open(*deferred);
+                if let OpenPermission::AwaitingProjection {
+                    items_generation, ..
+                } = &mut self.book_composition_permission.open
+                {
+                    *items_generation = new_generation;
+                }
+            } else {
+                self.finish_last_book_unavailable();
+            }
+            return;
+        }
         if intent.purpose == BookTargetPurpose::FirstInBook {
             let archive_book = matches!(&intent.route, BookTargetRoute::DeferredBook(deferred)
                 if matches!(deferred.target, super::DeferredFsTarget::CurrentArchiveBook(_)));
@@ -2129,7 +2167,11 @@ impl App {
         }
         if let Some(candidates) = self.qualify_book_unit_from_current_projection(&intent, &demand) {
             self.publish_qualified_book_candidates(&candidates);
-            self.book_composition_permission.open = match intent.route {
+            // A common-open callback can retain DeferredBook in `intent` for a
+            // stale-proof retry. Once this fresh proof admits that callback,
+            // consumption follows the executing route, as in the receipt-reuse
+            // branch above, rather than re-parking the captured continuation.
+            self.book_composition_permission.open = match route {
                 BookTargetRoute::FullscreenOpen { .. } => OpenPermission::Idle,
                 BookTargetRoute::ContinuousSeek { .. } if intent.navigation_origin.is_empty() => {
                     OpenPermission::Idle
@@ -2288,6 +2330,15 @@ impl App {
         for candidate in &candidates {
             candidate.correlation.perf_event("checking_complete");
         }
+        // The previous unit is entered through its ordinary navigation anchor.
+        // Last must commit the last permitted reading page of that qualified
+        // unit, even when its anchor is already Allowed. Supplements do not land.
+        if intent.purpose == BookTargetPurpose::LastInBook
+            && let BookTargetRoute::DeferredBook(deferred) = &intent.route
+            && let Some(last) = self.last_allowed_book_target(deferred, &candidates)
+        {
+            intent.idx = last;
+        }
         let target_allowed = candidates.iter().any(|candidate| {
             candidate.occurrence().item_index == intent.idx
                 && candidate.occurrence().role == PresentationRole::Navigation
@@ -2297,6 +2348,9 @@ impl App {
             let archive_book = matches!(&intent.route, BookTargetRoute::DeferredBook(deferred)
                 if matches!(deferred.target, super::DeferredFsTarget::CurrentArchiveBook(_)));
             match intent.purpose {
+                BookTargetPurpose::LastInBook => {
+                    self.retreat_last_book_target(ctx, intent);
+                }
                 BookTargetPurpose::Explicit => {
                     if let BookTargetRoute::DeferredBook(deferred) = &intent.route {
                         if self.refuse_deferred_saved_book_page((**deferred).clone()) {
@@ -2454,6 +2508,8 @@ impl App {
         }
     }
     fn resume_qualified_book_target(&mut self, ctx: &egui::Context, intent: &OpenIntent) {
+        let qualified_projection = self.composed_layout_token();
+        let qualified_source = self.effective_folder();
         self.service_final_prepare_before_lookup(ctx);
         match &intent.route {
             BookTargetRoute::FullscreenOpen {
@@ -2491,14 +2547,79 @@ impl App {
             BookTargetRoute::ZipDfs(continuation) => {
                 self.complete_book_zip_dfs_target(ctx, intent.idx, *continuation)
             }
-            BookTargetRoute::DeferredBook(deferred) => {
-                self.complete_deferred_book_composition_open((**deferred).clone())
-            }
+            BookTargetRoute::DeferredBook(deferred) => self.complete_qualified_deferred_book_open(
+                (**deferred).clone(),
+                super::QualifiedDeferredBookLanding {
+                    idx: intent.idx,
+                    context_id: intent.context_id,
+                    items_generation: intent.items_generation,
+                    projection: qualified_projection,
+                    source: qualified_source,
+                },
+            ),
             BookTargetRoute::Slideshow { slice } => {
                 self.complete_book_slideshow_target(ctx, intent.idx, *slice, intent.purpose)
             }
         }
         ctx.request_repaint();
+    }
+
+    fn last_allowed_book_target(
+        &mut self,
+        deferred: &super::DeferredFsReopen,
+        candidates: &[OpenCandidate],
+    ) -> Option<usize> {
+        let nav = self.last_book_navigation_indices(deferred);
+        candidates
+            .iter()
+            .filter(|candidate| {
+                candidate.occurrence().role == PresentationRole::Navigation
+                    && candidate.is_allowed()
+            })
+            .filter_map(|candidate| {
+                let idx = candidate.occurrence().item_index;
+                nav.iter()
+                    .position(|item| *item == idx)
+                    .map(|pos| (pos, idx))
+            })
+            .max_by_key(|(pos, _)| *pos)
+            .map(|(_, idx)| idx)
+    }
+
+    fn retreat_last_book_target(&mut self, ctx: &egui::Context, mut intent: OpenIntent) {
+        let BookTargetRoute::DeferredBook(deferred) = &intent.route else {
+            self.finish_last_book_unavailable();
+            return;
+        };
+        let nav = self.last_book_navigation_indices(deferred);
+        let target = match self.spread_page_nav_for_indices(&nav, intent.idx, -1) {
+            crate::ui_fullscreen::FsPageNav::Target(idx) => Some(idx),
+            crate::ui_fullscreen::FsPageNav::Split(step) if step.source_idx != intent.idx => {
+                Some(step.source_idx)
+            }
+            crate::ui_fullscreen::FsPageNav::Split(_) => {
+                crate::ui_helpers::adjacent_idx_in_order(&nav, intent.idx, -1)
+            }
+            crate::ui_fullscreen::FsPageNav::Delta(delta) => nav
+                .iter()
+                .position(|idx| *idx == intent.idx)
+                .and_then(|pos| pos.checked_add_signed(delta as isize))
+                .and_then(|pos| nav.get(pos))
+                .copied(),
+            _ => None,
+        };
+        let Some(target) = target else {
+            self.finish_last_book_unavailable();
+            return;
+        };
+        intent.clear_skipped_source_slice();
+        intent.idx = target;
+        if self.presentation_candidate(target).is_none() {
+            self.resume_qualified_book_target(ctx, &intent);
+        } else {
+            let demand = self.book_target_presentation_demand(target);
+            self.begin_qualified_book_unit(intent, demand);
+        }
     }
 }
 

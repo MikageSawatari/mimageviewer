@@ -765,7 +765,9 @@ mod tests {
             ),
             (
                 crate::keymap::KeyAction::FsSiblingNext,
-                FolderNavMode::SiblingFullscreen,
+                FolderNavMode::SiblingFullscreen {
+                    position: false.into(),
+                },
             ),
         ] {
             for (press_count, expected) in [(3, 3), (10, super::super::MAX_PENDING_NAV)] {

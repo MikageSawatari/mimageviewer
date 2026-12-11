@@ -278,6 +278,7 @@ impl App {
             current,
             forward,
             FolderNavMode::ListOrder {
+                position: false.into(),
                 snapshot,
                 from_index,
                 fullscreen: false,
