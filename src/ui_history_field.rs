@@ -4,6 +4,7 @@
 //! caller's ordinary Enter handling and must use its normal submit/claim path.
 //! Clearing keeps the editor active and returns an exclusive edit gesture.
 
+use egui::emath::GuiRounding as _;
 use egui::widgets::text_edit::TextEditOutput;
 use egui::{Context, Id, Key};
 
@@ -746,6 +747,27 @@ fn suffix_button_background(
         })
 }
 
+fn paint_clear_button(ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
+    let galley = egui::WidgetText::from("×").into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    // Like address-bar text, center the visible glyph rather than its line box.
+    let bounds = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds
+    } else {
+        galley.rect
+    };
+    let pos = (rect.center() - bounds.center().to_vec2()).round_to_pixels(ui.pixels_per_point());
+    ui.painter().galley_with_override_text_color(
+        pos,
+        galley,
+        crate::ui_main::address_breadcrumb::cell_text_color(ui, response, false),
+    );
+}
+
 pub(crate) fn show_singleline(
     ui: &mut egui::Ui,
     text: &mut String,
@@ -915,12 +937,13 @@ pub(crate) fn show_singleline(
                 .max_rect(rect),
         );
         clear_ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-        // Reserve the background before Button paints its glyph.
+        // Keep Button's interaction and explicit accessibility label; paint the
+        // glyph ourselves so its visible bounds are centered in the suffix.
         let background = ui.painter().add(egui::Shape::Noop);
         let response = clear_ui
             .add_enabled(
                 clear_enabled,
-                egui::Button::new("×").frame(false).min_size(rect.size()),
+                egui::Button::new("").frame(false).min_size(rect.size()),
             )
             // TextEdit set its Text cursor above; the suffix owns the last write.
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -928,6 +951,7 @@ pub(crate) fn show_singleline(
             background,
             suffix_button_background(ui, &response, rect, false),
         );
+        paint_clear_button(ui, &response, rect);
         ctx.data_mut(|data| {
             data.insert_temp(
                 clear_button_state_id,
@@ -980,7 +1004,7 @@ pub(crate) fn show_singleline(
                 ui.spacing_mut().button_padding = egui::Vec2::ZERO;
                 ui.add_enabled(
                     enabled,
-                    egui::Button::new("▼").frame(false).min_size(rect.size()),
+                    egui::Button::new("").frame(false).min_size(rect.size()),
                 )
             })
             .inner
@@ -1092,10 +1116,17 @@ pub(crate) fn show_singleline(
         consume_wheel(&ctx);
     }
     if let Some((background, rect, response)) = arrow_background {
-        // Resolve open/close first, but keep this fill behind the button's glyph.
+        // Resolve open/close first, then paint the shared geometric arrow over
+        // its background. The empty Button still owns input and accessibility.
         ui.painter().set(
             background,
             suffix_button_background(ui, &response, rect, current.is_some()),
+        );
+        crate::ui_main::address_breadcrumb::paint_triangle(
+            ui,
+            rect.center(),
+            true,
+            crate::ui_main::address_breadcrumb::cell_text_color(ui, &response, current.is_some()),
         );
     }
     if current.is_some() && output.response.has_focus() {
@@ -1145,6 +1176,29 @@ pub fn draw_history_field_snapshot_fixture(ui: &mut egui::Ui, open: bool) {
         HistoryFieldOptions::default(),
         |edit| edit.desired_width(320.0).hint_text("検索語"),
     );
+}
+
+/// Closed search field with both suffix buttons, shared by hover snapshots.
+/// Returns the clear atom's rect so the snapshot can verify its hover point.
+pub fn draw_search_field_suffix_hover_snapshot_fixture(ui: &mut egui::Ui) -> egui::Rect {
+    let output = show_singleline(
+        ui,
+        &mut "旅行".to_owned(),
+        None,
+        // Hover hit-testing uses the previous pass, so the ID must be stable.
+        Id::new("search_field_suffix_hover_snapshot"),
+        &["旅行".to_owned(), "青空".to_owned(), "写真集".to_owned()],
+        HistoryFieldOptions {
+            clear_input: true,
+            ..Default::default()
+        },
+        |edit| edit.desired_width(320.0).hint_text("検索語"),
+    );
+    output
+        .text
+        .response
+        .rect(egui::IdSalt::new("search_field_clear"))
+        .expect("the nonempty search fixture has a clear suffix")
 }
 
 #[cfg(test)]
@@ -1466,6 +1520,86 @@ mod tests {
             .shapes
             .iter()
             .find_map(|shape| find_fill(&shape.shape, rect))
+    }
+
+    fn suffix_shapes<'a>(h: &'a Harness<'_, Fixture>) -> Vec<&'a egui::Shape> {
+        fn flatten<'a>(shape: &'a egui::Shape, result: &mut Vec<&'a egui::Shape>) {
+            if let egui::Shape::Vec(shapes) = shape {
+                for shape in shapes {
+                    flatten(shape, result);
+                }
+            } else {
+                result.push(shape);
+            }
+        }
+        let mut result = Vec::new();
+        for shape in &h.output().shapes {
+            flatten(&shape.shape, &mut result);
+        }
+        result
+    }
+
+    #[test]
+    fn history_field_suffix_marks_are_centered_after_backgrounds() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(true);
+        h.state_mut().options.clear_input = true;
+        h.run_steps(3);
+        let clear = clear_rect_for_test(&h.ctx, field_id()).unwrap();
+        let arrow = arrow_rect_for_test(&h.ctx, field_id());
+        // Empty Button labels must not shrink their hit/accessibility rects.
+        // Button may round its height up past the suffix atom; it must still cover it.
+        assert!(h.get_by_label("入力を消す").rect().contains_rect(clear));
+        assert!(h.get_by_label("入力履歴").rect().contains_rect(arrow));
+        for (target, is_clear) in [(clear, true), (arrow, false)] {
+            h.hover_at(target.center());
+            h.step();
+            let shapes = suffix_shapes(&h);
+            let visuals = &h.ctx.global_style().visuals;
+            let background = shapes
+                .iter()
+                .position(|shape| {
+                    matches!(shape, egui::Shape::Rect(rect)
+                    if rect.rect == target && rect.fill == visuals.widgets.hovered.weak_bg_fill)
+                })
+                .expect("hover background");
+            let (mark_index, bounds) = shapes
+                .iter()
+                .enumerate()
+                .find_map(|(index, shape)| match shape {
+                    egui::Shape::Text(text) if is_clear && text.galley.job.text == "×" => {
+                        assert_eq!(
+                            text.override_text_color,
+                            Some(visuals.widgets.hovered.text_color())
+                        );
+                        Some((index, text.visual_bounding_rect()))
+                    }
+                    egui::Shape::Path(path) if !is_clear && path.points.len() == 3 => {
+                        let bounds = egui::Rect::from_points(&path.points);
+                        if target.contains_rect(bounds) {
+                            assert!(path.closed);
+                            assert_eq!(path.fill, visuals.widgets.hovered.text_color());
+                            Some((index, bounds))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                })
+                .expect("suffix mark");
+            assert!(
+                background < mark_index,
+                "the mark must be painted above its background"
+            );
+            assert!(bounds.is_positive() && target.contains_rect(bounds));
+            let tolerance = 0.5 / h.ctx.pixels_per_point() + f32::EPSILON;
+            assert!((bounds.center().x - target.center().x).abs() <= tolerance);
+            assert!((bounds.center().y - target.center().y).abs() <= tolerance);
+            assert!(!shapes.iter().any(|shape| {
+                matches!(shape, egui::Shape::Text(text) if text.galley.job.text == "▼")
+            }));
+        }
     }
 
     #[test]
