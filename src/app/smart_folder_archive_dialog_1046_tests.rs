@@ -40,7 +40,19 @@ fn tick(app: &mut App, ctx: &egui::Context) {
     app.poll_fs_nav_lock(ctx);
 }
 
-fn smart_archive_dfs(fullscreen: bool) {
+fn assert_grid_has_no_viewer(app: &App) {
+    assert!(app.fullscreen_idx.is_none());
+    assert!(!app.viewer_session_blocks_main_window());
+    assert!(!app.native_video_fullscreen_active_for_main_backdrop());
+    assert!(app.fs_nav_after_pdf_enumerate.is_none());
+    assert!(!app.pending_auto_fs_open);
+    assert_eq!(
+        app.archive_convert_dialog_viewport(),
+        Some(egui::ViewportId::ROOT)
+    );
+}
+
+fn smart_archive_dfs(fullscreen: bool, in_window_preference: bool) {
     let mut env = crate::app::setup_app_for_test();
     let first = env.tmp.path().join("01-video-book");
     let second = env.tmp.path().join("02-solid.rar");
@@ -59,6 +71,7 @@ fn smart_archive_dfs(fullscreen: bool) {
     app.settings.detached_viewer_enabled = false;
     app.settings.detached_viewer_open_images_in_window = false;
     app.settings.auto_fullscreen_zip_pdf = false;
+    app.settings.video_in_window_mode = in_window_preference;
     app.settings.book_nav_resume = crate::settings::ResumeMode::FromStart;
     app.settings.sidecar_backup_enabled = false;
     app.settings.tag_sidecar_backup_enabled = false;
@@ -117,11 +130,15 @@ fn smart_archive_dfs(fullscreen: bool) {
         ),
     );
     app.fullscreen_idx = fullscreen.then_some(0);
-    app.viewer_presentation = if fullscreen {
-        ViewerPresentation::Fullscreen
-    } else {
+    // This is the viewer's host preference even with no active item. Listing
+    // adoption resets it through prepare_viewer_presentation_close, not to a
+    // special "grid" value. Keep setup consistent with the configured preference.
+    let expected_presentation = if in_window_preference {
         ViewerPresentation::MainWindow
+    } else {
+        ViewerPresentation::Fullscreen
     };
+    app.viewer_presentation = expected_presentation;
     app.native_video_in_window_active = false;
     app.video_presentation_transition
         .reset_stable(app.viewer_presentation);
@@ -130,6 +147,9 @@ fn smart_archive_dfs(fullscreen: bool) {
         app.native_video_fullscreen_active_for_main_backdrop(),
         fullscreen
     );
+    if !fullscreen {
+        assert_grid_has_no_viewer(app);
+    }
     assert!(app.start_smart_folder_scope_nav(true, fullscreen));
     assert!(
         app.folder_nav_pending.is_some(),
@@ -146,6 +166,9 @@ fn smart_archive_dfs(fullscreen: bool) {
             "Smart next book must reach confirmation"
         );
         tick(app, &ctx);
+        if !fullscreen {
+            assert_grid_has_no_viewer(app);
+        }
         std::thread::yield_now();
     }
     assert!(app.fullscreen_idx.is_none());
@@ -171,7 +194,15 @@ fn smart_archive_dfs(fullscreen: bool) {
         assert_eq!(transition.request_id, request_id);
         assert_eq!(transition.navigation, navigation);
         assert!(app.smart_folder_transition_request_is_current(request_id, &second));
-        assert!(app.archive_convert.is_some());
+        assert!(matches!(
+            app.archive_convert.as_ref().unwrap().phase,
+            ArchiveConvertPhase::Confirm { .. }
+        ));
+        assert_eq!(app.effective_folder(), Some(first.clone()));
+        assert!(matches!(&app.items[0], GridItem::Video(_)));
+        if !fullscreen {
+            assert_grid_has_no_viewer(app);
+        }
         assert!(!cancel.load(Ordering::Relaxed));
         assert_eq!(
             app.archive_convert_dialog_viewport(),
@@ -179,6 +210,10 @@ fn smart_archive_dfs(fullscreen: bool) {
         );
     }
     app.confirm_archive_convert_for_test();
+    assert!(matches!(
+        app.archive_convert.as_ref().unwrap().phase,
+        ArchiveConvertPhase::Converting { .. }
+    ));
     let deadline = Instant::now() + Duration::from_secs(30);
     while app.effective_folder().as_ref() != Some(&second)
         || app.fullscreen_idx != fullscreen.then_some(0)
@@ -188,6 +223,9 @@ fn smart_archive_dfs(fullscreen: bool) {
             "confirmed Smart target must land with the accepted presentation"
         );
         tick(app, &ctx);
+        if !fullscreen {
+            assert_grid_has_no_viewer(app);
+        }
         std::thread::yield_now();
     }
     assert!(
@@ -195,24 +233,25 @@ fn smart_archive_dfs(fullscreen: bool) {
     );
     assert!(app.archive_convert.is_none());
     assert!(app.smart_folder_transition.is_none());
-    assert_eq!(
-        app.viewer_presentation,
-        if fullscreen {
-            ViewerPresentation::Fullscreen
-        } else {
-            ViewerPresentation::MainWindow
-        }
-    );
+    assert_eq!(app.settings.video_in_window_mode, in_window_preference);
+    assert_eq!(app.viewer_presentation, expected_presentation);
+    if !fullscreen {
+        assert_grid_has_no_viewer(app);
+    }
 }
 
 #[test]
 fn section1046_native_smart_request_survives_next_frame_and_lands() {
     // Before this fix DFS parks ArchiveConvert without ever starting the archive worker.
-    smart_archive_dfs(true);
+    smart_archive_dfs(true, false);
 }
 
 #[test]
 fn section1046_smart_grid_dfs_starts_archive_confirmation_and_lands() {
     // The same missing worker start also strands ordinary scoped grid traversal.
-    smart_archive_dfs(false);
+    // Fullscreen/MainWindow describe the next viewer host, not whether a grid
+    // is being shown. Both preferences must keep this accepted request in grid.
+    for in_window_preference in [false, true] {
+        smart_archive_dfs(false, in_window_preference);
+    }
 }

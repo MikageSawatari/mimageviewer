@@ -55,6 +55,8 @@ Fullscreen Ctrl の DFS と後続 Folder/PDF/ZIP/変換 preflight は typed `Fol
 
 §1.1046 統括検証の追補: DFS が変換書庫を受理した時点で、`FolderNav` continuation／fullscreen sequence を設定した後に既存 `start_smart_archive_conversion_current` で書庫 owner を開始する。`SmartPhysicalPreflight::ArchiveConvert` はその完了を待つ状態であり、poll 自体は worker を開始しない。従来の DFS 経路はこの開始が抜けていたため、native 全画面と通常一覧の両方で確認に進まなかった。grid open／reload／offscreen root の開始経路は維持する。実 DFS→RAR 走査→確認→変換→先頭着地の native／通常一覧回帰を整備し、再テスト・再レビュー待ち。
 
+通常一覧の回帰では `viewer_presentation` を一覧の active flag として使わない。共通の content close は `video_in_window_mode` から表示先 (`Fullscreen`／`MainWindow`) を戻すが、閲覧の有無は `fullscreen_idx` が所有する。通常一覧の DFS は両方の表示先設定で、確認前後に viewer を起動せず ROOT に操作を出すこと、自動全画面予約がないことを検査する。統括の `612a5e288` 検証では native 版が成功し、通常一覧版は表示先の誤った最終期待だけが失敗した。この期待と初期設定を訂正し、確認待ちから変換への遷移も明示検査した。今回の修正はテスト・文書のみで、修正後は未実行。
+
 | terminal | 旧可視表示と履歴 |
 | --- | --- |
 | root/子 Ready の exact 採用 | ここで初めて旧 owner を retire し、Smart state・論理 favorite/history/source 効果を一回公開する。PDF/ZIP 明示 error grid は採用済 Child として root への戻り先を維持する。 |
