@@ -830,9 +830,12 @@ test(boundary_advance_1023) | test(manual_nav_wrap) | test(section1046_)
   実 writer に保存し、FIFO 読取で保存を確認する。別の本へ出てから第二巻を追加し、実 Ctrl+↓ で
   非対応名の第一巻の先頭へ、次の Ctrl+↓ で第二巻へ、Ctrl+↑ で非対応名の第一巻の先頭へ戻る。
 - `boundary_advance_1023_section1047_unsupported_scope_resume_after_enumerate_starts_first`:
-  同じ保存済み fixture で実 ZIP 列挙 worker と `reopen_fullscreen_after_folder_nav_load` を使い、
-  `First(Dfs)` / `AwaitingFence` の列挙後再開を明示的に通す。索引・許可の準備が終わっても page01 を要求する。
-  初回コードでは Captured(root/page02) が残り page02 を選び得る箇所を覆う（修正前後の実行は統括へ引き継ぐ）。
+  保存済み fixture に実 BookCompositionService とその process owner を設置し、実 ZIP 列挙 worker と
+  `reopen_fullscreen_after_folder_nav_load` を使って `First(Dfs)` / `AwaitingFence` の列挙後再開を通す。
+  DeferredBook の Checking と未準備索引を明示検査し、実 worker の許可返信の配送を保留したまま
+  実 sidecar の索引を準備する。同じ Checking と非表示を保つことを確認後に返信を配送し、
+  再評価・許可完了後の page01 を要求する（60afdebd2 への再レビュー指摘を受けて追加した観測は下記）。
+  修正前後の実行は統括へ引き継ぐ。
   物理 staged の Ctrl+↓ は列挙済みツリーを install できるため、それだけではこの経路の回帰にならない。
 
 今回の nextest 用 filter（2件）:
@@ -883,3 +886,45 @@ test(boundary_advance_1023_section1047_)
 ```
 
 関連回帰全体は上記と同じ `test(boundary_advance_1023) | test(manual_nav_wrap) | test(section1046_)`。
+
+### 独立再レビュー P2: 実サービスによる DeferredBook 再評価の回帰
+
+利用者から受けた `60afdebd2` への独立再レビューは **REVISE**。製品の FirstPage / First 保持と
+上記 2 件の fixture 訂正は妥当だが、resume 回帰の共通 fixture は service が None で、
+許可待ちを迂回して sidecar の固定 index で再開していた。従来の「再評価を覆う」という記録は不十分だった。
+以下はテストだけの修正済み・統括のテストと再レビュー待ち。cargo は fmt のみで、
+修正前・修正後・FirstPage を Page に戻す mutation の実行結果は未取得。製品コード・detached は変更しない。
+
+- `section1047_scope_rejected_saved_root_fixture` は §1.1041 の
+  `rar_boundary_hidden_first_chapter` と同じ `BookCompositionService::spawn_at` /
+  `install_book_composition_runtime` を使う。process owner を返し、2 件のテスト終了まで保持する。
+  続きから設定、単一 wrapper の page02 を実 writer で保存してから第二巻を追加する手順は維持する。
+- `src/app/tests/manual_nav_wrap_book.rs`（既存の permission module 配下のテスト）へ
+  `section1047_complete_deferred_book_after_index_for_test` を追加した。private な許可状態の観測と、
+  同ファイルの既存 `hold_current_completion` による実 worker 返信の受信・配送保留を共用する。
+  新しい製品状態・fake な許可結果・時間依存の sleep は追加しない。
+- 列挙後再開の回帰は次の順序を assert する。
+  1. 実 worker と owner を進め、索引未準備の新階層で `Checking` / `DeferredBook` / 初期 target index 0 を観測する。
+     保存済み root identity はまだ `Restored(1)` に解決できず、fullscreen は未表示である。
+  2. 実許可返信を受信して配送だけを保留し、空 poll 後も同じ Checking / OpenIntent を保持する。
+  3. permission を進めずに実 sidecar の索引準備を終える。root の保存位置が今度は `Restored(1)` に解決でき、
+     同じ Checking が残り、fullscreen が未表示であることを検査する。固定 index の迂回再開はここで失敗する。
+  4. 実返信を配送して許可 poll を行い、必要な追加の実許可 episode も完了させる。
+     Checking → 再評価後の Idle / 表示済みを検査し、呼出元は最終 `Some(0)` / `01:巻/page01.png` を要求する。
+
+修正前で落ちるコード上の根拠: selector の FirstPage を Page に戻すと、
+`open_deferred_fullscreen_after_enumerate` の First 設定を通らず、同じ DeferredBook に
+`Captured(root/page02)` が残る。最初は空の索引なので先頭 index 0 を候補にするが、上記 3 の後に
+`poll_book_presentation_permission` → `resume_qualified_book_target` → DeferredBook の再評価へ戻ると、
+`resolve_captured_book_resume` が `Restored(1)` を返し page02 を再候補にする。テストは先頭指定の
+早期 assert で止めず、その追加の実許可 episode を完了させるため、最終の `Some(0)` 期待が
+`Some(1)` によって失敗する経路となる。これは source inspection による根拠であり、mutation 実行成功の記録ではない。
+
+テスト名は変更しない。確認を引き継ぐ filter（2 件）:
+
+```text
+test(boundary_advance_1023_section1047_unsupported_scope_resume_)
+```
+
+§1.1047 全体は `test(boundary_advance_1023_section1047_)`。
+今回の `cargo fmt --all -- --check` と `git diff --check` は成功。独立レビュー ACCEPT は未取得。

@@ -2694,11 +2694,33 @@ mod rar_boundary_tests {
         writer.finish().unwrap();
     }
 
-    fn section1047_scope_rejected_saved_root_fixture()
-    -> (crate::app::AppTestEnvForTest, egui::Context, PathBuf) {
+    fn section1047_scope_rejected_saved_root_fixture() -> (
+        crate::app::AppTestEnvForTest,
+        egui::Context,
+        PathBuf,
+        crate::book_composition::BookCompositionProcessOwner,
+    ) {
         let (mut env, first, second) = rar_boundary_subfolders_fixture(RarBoundaryBranchBook::Zip);
         let ctx = egui::Context::default();
+        let (service, owner) = crate::book_composition::BookCompositionService::spawn_at(
+            env.tmp.path().join("scope-rejected-composition"),
+            None,
+        )
+        .unwrap();
+        service
+            .prepare(
+                crate::book_scope::BookScopeKey::archive(&second, &[]).unwrap(),
+                crate::book_composition::PageDomain::ArchiveLevel {
+                    prefix: String::new(),
+                },
+            )
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+            .status
+            .unwrap();
         let app = &mut env.app;
+        app.install_book_composition_runtime(service);
+        assert!(app.book_composition_service.is_some());
         app.edit_preview_repaint_ctx = Some(ctx.clone());
         app.settings.book_nav_resume = crate::settings::ResumeMode::Resume;
         // Reading a collapsed wrapper is a root read, so its saved page belongs
@@ -2736,7 +2758,7 @@ mod rar_boundary_tests {
         rar_boundary_prepare_last(app, &ctx);
         section1047_write_scope_rejected_zip(&second, &first, true);
         assert_eq!(app.book_resume_db.as_ref().unwrap().get(&second), Some(1));
-        (env, ctx, second)
+        (env, ctx, second, owner)
     }
 
     fn section1047_assert_scope_rejected_first(app: &App, book: &Path) {
@@ -2753,7 +2775,7 @@ mod rar_boundary_tests {
     #[test]
     fn boundary_advance_1023_section1047_unsupported_scope_resume_ctrl_down_and_inner_dfs_start_first()
      {
-        let (mut env, ctx, second) = section1047_scope_rejected_saved_root_fixture();
+        let (mut env, ctx, second, _owner) = section1047_scope_rejected_saved_root_fixture();
         let app = &mut env.app;
         app.boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
         rar_boundary_settle(app, &ctx);
@@ -2773,8 +2795,15 @@ mod rar_boundary_tests {
 
     #[test]
     fn boundary_advance_1023_section1047_unsupported_scope_resume_after_enumerate_starts_first() {
-        let (mut env, ctx, second) = section1047_scope_rejected_saved_root_fixture();
+        let (mut env, ctx, second, _owner) = section1047_scope_rejected_saved_root_fixture();
         let app = &mut env.app;
+        let saved_root = app
+            .book_resume_db
+            .as_ref()
+            .unwrap()
+            .get_position(&second)
+            .unwrap();
+        assert_eq!(saved_root.page, 1);
         // Exercise the asynchronous enumeration checkpoint explicitly. Physical
         // staged Ctrl+Down above can install a pre-enumerated tree; that alone
         // would miss the DeferredBook re-evaluation reported by the reviewer.
@@ -2800,8 +2829,10 @@ mod rar_boundary_tests {
             deferred.resume_to_last_page,
             DeferredBookResume::AwaitingFence
         );
-        // Before the fix this request retained Captured(root/page02) after the
-        // scope-less descent, and reopened page02 once permission/index was ready.
+        // Stop at the real DeferredBook permission owner, hold its real reply
+        // until the new level's index is ready, then let that request re-evaluate.
+        // Without FirstPage the retained root position now resolves to page02.
+        app.section1047_complete_deferred_book_after_index_for_test(&ctx, &saved_root);
         rar_boundary_settle(app, &ctx);
         section1047_assert_scope_rejected_first(app, &second);
         rar_boundary_ready_page(app, &ctx, 0);

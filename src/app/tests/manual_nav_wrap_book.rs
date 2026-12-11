@@ -163,6 +163,125 @@ fn complete_current(env: &mut App, ctx: &egui::Context) {
     run_pass(ctx, |ctx| env.poll_book_presentation_permission(ctx));
 }
 
+#[cfg(windows)]
+impl App {
+    /// Inspect private permission state from its existing test module. This is
+    /// compiled only for tests; production owners and state are unchanged.
+    pub(crate) fn section1047_complete_deferred_book_after_index_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        saved_root: &crate::book_resume_db::ReadingPosition,
+    ) {
+        use crate::app::{
+            ArchiveBookEntry, DeferredFsTarget, file_type_resume::PositionResolution,
+        };
+
+        fn waiting(app: &App) -> bool {
+            matches!(&app.book_composition_permission.open,
+                OpenPermission::Checking { intent, .. }
+                    if matches!(intent.route, BookTargetRoute::DeferredBook(_)))
+        }
+
+        assert!(self.book_composition_service.is_some());
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            if waiting(self) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "DeferredBook never waited for permission"
+            );
+            self.poll_zip_enumerate();
+            if waiting(self) {
+                break;
+            }
+            self.poll_sidecar_restore(ctx);
+            if waiting(self) {
+                break;
+            }
+            // One projected-context read, rather than the multi-context service
+            // loop: stop before a second permission poll can consume this reply.
+            self.poll_book_composition_read(ctx);
+            std::thread::yield_now();
+        }
+
+        let OpenPermission::Checking { intent, .. } = &self.book_composition_permission.open else {
+            unreachable!();
+        };
+        assert_eq!(
+            intent.idx, 0,
+            "initial selection is the new level's first page"
+        );
+        assert!(
+            matches!(&intent.route, BookTargetRoute::DeferredBook(deferred)
+            if matches!(deferred.target, DeferredFsTarget::First(ArchiveBookEntry::Dfs(_))))
+        );
+        let initial_intent = intent.clone();
+        assert!(
+            self.sidecar_restore_active(),
+            "the descended level's index must still be pending"
+        );
+        assert_ne!(
+            self.page_identity_index.resolve(saved_root),
+            PositionResolution::Restored(1)
+        );
+        assert!(self.fullscreen_idx.is_none());
+
+        // Reuse the existing real-worker receive boundary. No fake permission
+        // result or elapsed-time assumption is needed to hold Checking in place.
+        let held = hold_current_completion(self);
+        assert!(!held.is_empty());
+        self.poll_book_presentation_permission(ctx);
+        assert!(matches!(&self.book_composition_permission.open,
+            OpenPermission::Checking { intent, .. } if intent == &initial_intent));
+
+        let deadline = std::time::Instant::now() + WAIT;
+        while self.sidecar_restore_active() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "descended level's index did not finish"
+            );
+            self.poll_sidecar_restore(ctx);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            self.page_identity_index.resolve(saved_root),
+            PositionResolution::Restored(1)
+        );
+        assert!(matches!(&self.book_composition_permission.open,
+            OpenPermission::Checking { intent, .. } if intent == &initial_intent));
+        assert!(
+            self.fullscreen_idx.is_none(),
+            "index completion must not bypass DeferredBook with a fixed-index open"
+        );
+
+        for (deliver, reply) in held {
+            deliver.send(reply).unwrap();
+        }
+        self.poll_book_presentation_permission(ctx);
+        // Re-evaluation may require another real permission episode. In the
+        // Page mutant that episode targets saved page02; do not mask it with an
+        // early First-policy assertion. The caller checks the final page01.
+        let deadline = std::time::Instant::now() + WAIT;
+        while waiting(self) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "DeferredBook re-evaluation did not finish"
+            );
+            complete_current(self, ctx);
+        }
+        assert!(matches!(
+            self.book_composition_permission.open,
+            OpenPermission::Idle
+        ));
+        assert!(
+            self.fullscreen_idx.is_some(),
+            "the checked DeferredBook must have resumed after index preparation"
+        );
+    }
+}
+
 fn split_halves(mode: SpreadMode) -> (PageSlice, PageSlice) {
     match mode {
         SpreadMode::SplitLtr => (PageSlice::Left, PageSlice::Right),
