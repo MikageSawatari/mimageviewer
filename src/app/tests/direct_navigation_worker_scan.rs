@@ -18,21 +18,7 @@ impl App {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while self.direct_navigation_scan_pending() {
             self.poll_sidecar_restore(&ctx);
-            #[cfg(windows)]
-            if self
-                .folder_pane_open_pending
-                .as_ref()
-                .is_some_and(|pending| pending.purpose.closes_main_fullscreen())
-            {
-                self.poll_main_embedded_required_fullscreen_folder_open(&ctx);
-            } else {
-                self.post_render_main_navigation(
-                    &ctx,
-                    update_phases::MainFrameNavigation::default(),
-                );
-            }
-            #[cfg(not(windows))]
-            self.post_render_main_navigation(&ctx, update_phases::MainFrameNavigation::default());
+            self.poll_direct_navigation_scan_for_test(&ctx);
             if !self.direct_navigation_scan_pending() {
                 return;
             }

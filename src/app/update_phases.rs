@@ -26,6 +26,47 @@ pub(super) struct MainFrameNavigation {
 }
 
 impl App {
+    /// Only this pending owner is committed at the pre-grid seam. In particular,
+    /// a reply arriving during grid paint must stay pending until the next seam.
+    #[cfg(windows)]
+    fn main_viewport_close_return_pending(&self) -> bool {
+        self.viewer_presentation == ViewerPresentation::Fullscreen
+            && self.fullscreen_idx.is_some()
+            && !self.fullscreen_embedded_still_active()
+            && !self.native_video_fullscreen_active_for_main_backdrop()
+            && self
+                .folder_pane_open_pending
+                .as_ref()
+                .is_some_and(|pending| pending.purpose.closes_main_fullscreen())
+    }
+
+    /// C5 in a dedicated main fullscreen viewport must install before ROOT paints
+    /// its grid. Otherwise hiding the viewer exposes the previous frame's page list.
+    /// Embedded/native paths already skip that grid and retain their own poll seam.
+    #[cfg(windows)]
+    pub(super) fn poll_main_viewport_close_return_before_grid(
+        &mut self,
+        ctx: &egui::Context,
+        input_nav_pending: bool,
+    ) {
+        if !self.main_viewport_close_return_pending() {
+            return;
+        }
+        // Keep already-produced input at the ordinary tail's priority. In
+        // particular a fullscreen ring can return navigation during C5's wait.
+        // True-close admission retired folder_nav; the CloseReturn lock prevents
+        // another traversal. Drive completion rejects an open viewer; saved-group
+        // readiness excludes this pending scan (saved_group_other_main_nav_pending).
+        if input_nav_pending || self.mouse_ring_nav.is_some() {
+            self.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
+            return;
+        }
+        // Exact C5 purpose checked above: do not advance RequiredFullscreenTarget
+        // or SnapshotEntryOpen. Reuse modal/policy validation and typed adoption,
+        // including the closing surface capture before install changes it.
+        self.poll_main_embedded_required_fullscreen_folder_open(ctx);
+    }
+
     /// Native video skips chrome/grid drawing, not main navigation dispatch.
     /// Keep its existing gamepad precedence and immediate Direct loader, while
     /// dispatching every payload rather than dropping unfamiliar variants.
@@ -1420,11 +1461,17 @@ impl App {
             self.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
         }
         // フォルダツリーペインの worker scan 完了は、通常 nav 優先順位の候補として回収する。
-        let mut folder_pane_open_ready = if higher_priority_than_folder_pane {
-            None
-        } else {
-            self.poll_folder_pane_open(ctx)
-        };
+        // Dedicated C5 belongs to the pre-grid seam, including replies arriving during paint.
+        #[cfg(windows)]
+        let folder_open_owned_before_grid = self.main_viewport_close_return_pending();
+        #[cfg(not(windows))]
+        let folder_open_owned_before_grid = false;
+        let mut folder_pane_open_ready =
+            if higher_priority_than_folder_pane || folder_open_owned_before_grid {
+                None
+            } else {
+                self.poll_folder_pane_open(ctx)
+            };
 
         let folder_pane_nav = match folder_pane_nav {
             Some(FolderPaneActivation::RefreshActive(path)) => {

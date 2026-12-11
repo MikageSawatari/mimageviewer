@@ -874,10 +874,25 @@ fn list_order_everything_book_close_returns_the_moved_row_but_nested_folder_book
             returns,
             "{landing:?}"
         );
+        assert_eq!(
+            app.auto_open_for_current_container(),
+            returns,
+            "{landing:?}"
+        );
         app.handle_fullscreen_close_request_immediate();
+        // §1.1052: Search close never becomes a C5 physical-parent wait. A book
+        // accepted as the result row returns through Search; an inner book of a
+        // retained Folder result closes to its own page list without leaving Search.
+        assert!(
+            app.folder_pane_open_pending
+                .as_ref()
+                .is_none_or(|pending| { !pending.purpose.closes_main_fullscreen() })
+        );
         if returns {
             finish_results_return(&mut app, &ctx, &fixture.row);
         } else {
+            assert_eq!(app.fullscreen_idx, None);
+            assert!(!app.pending_return_to_parent.is_pending());
             assert_child(&app, &fixture.row);
             assert_eq!(app.effective_folder().as_ref(), Some(&fixture.destination));
             assert!(app.global_search.pending.is_none());

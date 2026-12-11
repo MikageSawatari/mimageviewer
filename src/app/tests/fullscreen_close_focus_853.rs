@@ -228,8 +228,7 @@ fn section1853_close_focus_slow_parent_guard_restores_then_adopts_once() {
         assert!(app.fs_nav_is_locked());
         tx.send(result).unwrap();
         let targets = frame(&ctx, egui::ViewportId::ROOT, surface, None, || {
-            app.poll_main_embedded_required_fullscreen_folder_open(&ctx);
-            app.post_render_main_navigation(&ctx, Default::default());
+            app.poll_main_navigation_without_input_for_test(&ctx);
         });
         assert_eq!(targets, [egui::ViewportId::ROOT]);
         assert_eq!(app.fullscreen_idx, None);
@@ -240,8 +239,7 @@ fn section1853_close_focus_slow_parent_guard_restores_then_adopts_once() {
         assert!(!app.fs_nav_is_locked());
         assert!(
             frame(&ctx, egui::ViewportId::ROOT, surface, None, || {
-                app.poll_main_embedded_required_fullscreen_folder_open(&ctx);
-                app.post_render_main_navigation(&ctx, Default::default());
+                app.poll_main_navigation_without_input_for_test(&ctx);
             })
             .is_empty()
         );
@@ -249,7 +247,7 @@ fn section1853_close_focus_slow_parent_guard_restores_then_adopts_once() {
 }
 
 #[test]
-fn section1853_close_focus_fast_parent_ordinary_tail_keeps_selection_and_one_root_focus() {
+fn section1853_close_focus_fast_parent_pre_grid_keeps_selection_and_one_root_focus() {
     let (mut app, ctx, parent, book) = reader();
     let _window = surface_window(&app, &ctx);
     let _foreground = crate::test_native_focus::scoped(SURFACE, 0, true);
@@ -270,7 +268,7 @@ fn section1853_close_focus_fast_parent_ordinary_tail_keeps_selection_and_one_roo
     let (tx, result, _) = hold_scan_reply(&mut app);
     tx.send(result).unwrap();
     let targets = frame(&ctx, egui::ViewportId::ROOT, surface, None, || {
-        app.post_render_main_navigation(&ctx, Default::default());
+        app.poll_main_viewport_close_return_before_grid(&ctx, false);
     });
     assert_eq!(targets, [egui::ViewportId::ROOT]);
     assert_eq!(app.fullscreen_idx, None);
@@ -512,7 +510,7 @@ fn section1853_close_focus_main_and_native_tails_decide_from_started_c5_wait() {
                 if native_tail {
                     app.dispatch_native_backdrop_navigation(&ctx, None, false, None);
                 } else {
-                    app.post_render_main_navigation(&ctx, Default::default());
+                    app.poll_main_viewport_close_return_before_grid(&ctx, false);
                 }
             }),
             [egui::ViewportId::ROOT]

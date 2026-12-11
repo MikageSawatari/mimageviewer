@@ -4194,6 +4194,9 @@ true-close の後始末より前に、実際に描いている holdover を優�
 未準備のときだけ捕捉した単位を代役として描く。通常描画へ切り替えても sequence・lock・代役の資源を終えず、
 採用直前の `ViewerExited`、失敗／取消／置換の `Superseded` で同じ要求だけを終える。
 ページ送り・ジャンプ・スクロールの拒否と、読み込み中の表示を出さない扱いは既存の FolderItems 待ちに従う。
+§1.1052: 専用 viewport の main 全画面の C5 は、ROOT の close-nav 合流直後、メニュー／ツールバー／グリッドの前で完了を採用し、
+同じフレームで親の一覧を描く。描画中に届いた完了は末尾で採用せず次の描画前に回収し、全画面 hide 後に前のページ一覧のコマを
+露出させない。既存の modal／policy 照合と型付き continuation を共用し、embedded／native の回収位置は維持する。
 Ctrl+↑↓ の previous 描画は変更しない。[設計 §6.12](ui-sync-853-plan.md#612-c5-全画面から戻る経路-全画面の-ctrl-の待ちと同じ扱い-利用者決定-61r6)。
 閉じる入口は型付きの `FullscreenCloseRequestOutcome` で、実際に閉じた結果と閉じ戻りの受付を区別する。
 既存の close continuation が受付元の Focus 宛先を持つ。実際の dispatch がその属性を呼出内の値へ移し、
