@@ -68702,7 +68702,8 @@ impl App {
                     // Match zip_nav_dfs_fullscreen: keep the selected level and
                     // read its first visible page without a persistence scope.
                     crate::logger::log(format!("archive DFS: unsupported book scope: {reason}"));
-                    find_image(self).map(FullscreenNavTarget::FirstPage)
+                    self.normal_fullscreen_entry_candidate(include_video)
+                        .map(FullscreenNavTarget::FirstPage)
                 }
             };
         }
