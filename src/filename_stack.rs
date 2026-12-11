@@ -53,7 +53,7 @@ pub struct StackGroup {
 }
 
 impl StackGroup {
-    /// 代表メンバー (sort 先頭)。サムネ・グループソートのキーに使う。
+    /// 元一覧で最初のメンバー。サムネに使う。
     pub fn representative(&self) -> &StackMember {
         &self.members[0]
     }
@@ -88,7 +88,8 @@ fn stem_of(path: &Path) -> &str {
     path.file_stem().and_then(|s| s.to_str()).unwrap_or("")
 }
 
-/// `path` のファイル名 (拡張子付き) を返す (sort 比較用、無ければ空文字列)。
+/// `path` のファイル名 (拡張子付き) を返す (無ければ空文字列)。
+#[cfg(test)]
 fn name_of(path: &Path) -> &str {
     path.file_name().and_then(|s| s.to_str()).unwrap_or("")
 }
@@ -97,8 +98,8 @@ fn name_of(path: &Path) -> &str {
 ///
 /// - 画像: stem の末尾区切り文字の前でグループ化。
 /// - 動画: 各々を単独グループに固定 (path を一意キーにする)。
-/// - 各グループ内のメンバーを `sort` で並べる。
-/// - グループ自体を代表メンバー (`members[0]`) で `sort` で並べる。
+/// - グループとメンバーは入力の初出順。入力はスタックなしの表示一覧の順。
+/// - `sort` は既存呼び出しとの互換用。表示済みの順を設定から推定し直さない。
 ///
 /// 戻り値のグループ順 = 表示順。`materialize` 系の呼び出し側はこの順でセルを並べる。
 pub fn group_media(media: Vec<StackMember>, separator: char, sort: SortOrder) -> Vec<StackGroup> {
@@ -161,11 +162,15 @@ pub fn parent_scoped_key_for_path(path: &Path, key: &str) -> String {
 /// - 同じキー = 同じグループ。グループ順はキーの **初出順** (HashMap 反復順は非決定
 ///   なので `order` で安定化)。
 /// - **動画は keys に関わらず必ず単独グループ** (path 由来の一意キーへ上書き。plan §3.2/§4)。
-/// - グループ内メンバー / グループ自体の並びは `sort` に従う。
+/// - グループ内メンバーも入力の相対順を保持する。`sort` では並べ直さない。
 ///
 /// ユーザー定義スクリプト ([`crate::filename_stack_script`]) も組み込み既定
 /// ([`group_media`]) も、このキー → グループ変換を共有する。
-pub fn group_by_keys(media: Vec<StackMember>, keys: &[String], sort: SortOrder) -> Vec<StackGroup> {
+pub fn group_by_keys(
+    media: Vec<StackMember>,
+    keys: &[String],
+    _sort: SortOrder,
+) -> Vec<StackGroup> {
     debug_assert_eq!(media.len(), keys.len());
     let mut map: HashMap<String, Vec<StackMember>> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
@@ -184,78 +189,73 @@ pub fn group_by_keys(media: Vec<StackMember>, keys: &[String], sort: SortOrder) 
 
     let mut groups: Vec<StackGroup> = Vec::with_capacity(order.len());
     for key in order {
-        let mut members = map.remove(&key).expect("key inserted into map");
-        sort_members(&mut members, sort);
+        let members = map.remove(&key).expect("key inserted into map");
         groups.push(StackGroup { key, members });
     }
 
-    // グループを代表メンバーで sort (= 表示順)。
-    let mut keyed_groups: Vec<_> = groups
-        .into_iter()
-        .map(|group| {
-            let rep = group.representative();
-            let key = sort.name_key(name_of(&rep.path));
-            let metadata = if group.is_stack() {
-                ListingSortMetadata::new(rep.mtime, None)
-            } else {
-                rep.sort_meta
-            };
-            (group, key, metadata)
-        })
-        .collect();
-    keyed_groups.sort_by(|(_, ak, a_meta), (_, bk, b_meta)| {
-        sort.compare_listing_keys(ak, *a_meta, bk, *b_meta)
-    });
-    keyed_groups
-        .into_iter()
-        .map(|(group, _, _)| group)
-        .collect()
+    groups
 }
 
-/// Rating ordering is stack-specific: first sort each group's members, then
-/// compare the representative of each group. The caller retains these keys for
-/// aggregate/flat switching; display badges may change independently.
+/// Rating facts validate the captured request; ordering belongs to the displayed
+/// listing, including fallback/book order and parent-scoped subfolder order.
 pub(crate) fn group_by_keys_with_order(
     media: Vec<StackMember>,
     keys: &[String],
     order: crate::rating_sort::ListingOrderRequest,
     rating_keys: Option<&HashMap<String, crate::rating_sort::RatingSortKey>>,
 ) -> Vec<StackGroup> {
-    let crate::rating_sort::ListingOrderRequest::Rating(spec) = order else {
+    let crate::rating_sort::ListingOrderRequest::Rating(_) = order else {
         let crate::rating_sort::ListingOrderRequest::Standard(sort) = order else {
             unreachable!()
         };
         return group_by_keys(media, keys, sort);
     };
     let rating_keys = rating_keys.expect("rating stack order requires complete physical facts");
-    let mut groups = group_by_keys(media, keys, SortOrder::FileName);
-    let member_key = |member: &StackMember| {
-        let key = crate::adjustment_db::normalize_path(&member.path);
-        *rating_keys
-            .get(&key)
-            .expect("stack member rating key was not requested")
-    };
-    for group in &mut groups {
-        group.members.sort_by(|a, b| {
-            spec.compare(
-                member_key(a),
-                &SortOrder::FileName.name_key(name_of(&a.path)),
-                member_key(b),
-                &SortOrder::FileName.name_key(name_of(&b.path)),
-            )
-        });
+    debug_assert!(media.iter().all(|member| {
+        rating_keys.contains_key(&crate::adjustment_db::normalize_path(&member.path))
+    }));
+    group_by_keys(media, keys, SortOrder::FileName)
+}
+
+/// Positions in the already arranged, unstacked listing. Both projections use
+/// this sole order snapshot; grouping keys and category settings cannot reorder it.
+#[derive(Clone, Default)]
+pub(crate) struct StackListingOrder {
+    passthrough: Vec<usize>,
+    media: HashMap<PathBuf, usize>,
+}
+
+impl StackListingOrder {
+    pub(crate) fn from_items(items: &[GridItem]) -> Self {
+        let mut order = Self::default();
+        for (position, item) in items.iter().enumerate() {
+            match item {
+                GridItem::Image(path) | GridItem::Video(path) => {
+                    assert!(order.media.insert(path.clone(), position).is_none());
+                }
+                _ => order.passthrough.push(position),
+            }
+        }
+        order
     }
-    groups.sort_by(|a, b| {
-        let a = a.representative();
-        let b = b.representative();
-        spec.compare(
-            member_key(a),
-            &SortOrder::FileName.name_key(name_of(&a.path)),
-            member_key(b),
-            &SortOrder::FileName.name_key(name_of(&b.path)),
-        )
-    });
-    groups
+
+    fn from_parts<'a>(
+        passthrough_count: usize,
+        media: impl Iterator<Item = &'a StackMember>,
+    ) -> Self {
+        Self {
+            passthrough: (0..passthrough_count).collect(),
+            media: media
+                .enumerate()
+                .map(|(index, member)| (member.path.clone(), passthrough_count + index))
+                .collect(),
+        }
+    }
+}
+
+enum StackCell {
+    Passthrough(usize),
+    Group(usize),
 }
 
 /// スタックモードのビュー状態 (App が `Option<StackView>` で保持)。
@@ -266,9 +266,8 @@ pub(crate) fn group_by_keys_with_order(
 /// の先頭へジャンプ、`Ctrl+↓↑` はフォルダ移動 (据え置き)。メンバーグリッドは設けない
 /// (1 枚スタックの割合が高く、毎回中間グリッドを挟むと煩雑なため。実機フィードバック 2026-06-20)。
 ///
-/// `passthrough` は画像・動画以外のセル列。materialize 時に `display_order` を適用するため、
-/// コンテナや音声も設定されたカテゴリ行へ配置される。`groups` はメディア (画像 + 動画) を
-/// prefix でまとめたもの (動画は単独固定)。
+/// `passthrough` は画像・動画以外のセル列。`listing_order` に元一覧での位置を保持し、
+/// 各グループは生存メンバーの最初の位置へ置く。カテゴリ行分けは元一覧で完了済み。
 /// (`GridItem` が `Debug` 非対応のため `Debug` は derive しない。)
 #[derive(Clone)]
 pub struct StackView {
@@ -277,9 +276,8 @@ pub struct StackView {
     /// グループ化区切り文字 (構築時の値)。
     pub separator: char,
     order: StackOrderSnapshot,
-    /// 構築時のカテゴリ表示順。
-    pub display_order: crate::settings::GridDisplayOrder,
-    /// 画像以外のコンテナセル (両ビュー先頭の passthrough)。
+    listing_order: StackListingOrder,
+    /// 画像・動画以外の素通しセル。
     pub passthrough: Vec<GridItem>,
     /// `passthrough` と同インデックスの `(mtime, size)`。
     pub passthrough_metas: Vec<Option<(i64, i64)>>,
@@ -289,7 +287,7 @@ pub struct StackView {
     /// Derived with the materialized index maps, including after removals.
     group_by_key: HashMap<String, usize>,
     group_image_counts: Vec<usize>,
-    /// カテゴリ並べ替え後の index 写像。構築時に 1 回だけ計算し、ナビ操作では再ソートしない。
+    /// 元一覧順の両投影から構築する index 写像。ナビ操作では再構築しない。
     flat_group_by_index: Vec<Option<usize>>,
     flat_group_starts: Vec<Option<usize>>,
     aggregated_group_by_index: Vec<Option<usize>>,
@@ -300,9 +298,8 @@ pub struct StackView {
 
 #[derive(Clone)]
 enum StackOrderSnapshot {
-    Standard(SortOrder),
+    Standard,
     Rating {
-        spec: crate::rating_sort::RatingSortSpec,
         keys: std::sync::Arc<HashMap<String, crate::rating_sort::RatingSortKey>>,
     },
 }
@@ -327,6 +324,11 @@ impl StackView {
         let mut flags = keep.iter();
         view.passthrough_sort_metas
             .retain(|_| *flags.next().unwrap());
+        let mut flags = keep.iter();
+        view.listing_order
+            .passthrough
+            .retain(|_| *flags.next().unwrap());
+        view.listing_order.media.retain(|path, _| !matches(path));
         for group in &mut view.groups {
             group.members.retain(|member| !matches(&member.path));
         }
@@ -335,7 +337,7 @@ impl StackView {
         view
     }
 
-    /// メディア (画像 + 動画) を prefix でグループ化して `StackView` を作る (集約状態)。
+    /// テスト等の分離入力: 素通しが先、その後は渡された media の順とみなす。
     pub fn build(
         folder: PathBuf,
         passthrough: Vec<GridItem>,
@@ -348,61 +350,63 @@ impl StackView {
             .iter()
             .map(|meta| ListingSortMetadata::new(meta.map(|(mtime, _)| mtime).unwrap_or(0), None))
             .collect();
+        let listing_order = StackListingOrder::from_parts(passthrough.len(), media.iter());
         let groups = group_media(media, separator, sort);
-        Self::from_groups_with_display_order(
+        Self::from_groups_in_listing_order(
             folder,
             passthrough,
             passthrough_metas,
             passthrough_sort_metas,
             separator,
-            sort,
             groups,
-            crate::settings::GridDisplayOrder::default(),
+            listing_order,
         )
     }
 
     /// 既に算出済みのグループ列から `StackView` を作る (集約状態)。
-    /// ユーザー定義スクリプト経由 ([`crate::filename_stack_script`] + [`group_by_keys`]) の
-    /// グループをそのまま載せるための入口。
+    /// 分離入力は素通しが先、その後は渡されたグループとメンバーの順とみなす。
     pub fn from_groups(
         folder: PathBuf,
         passthrough: Vec<GridItem>,
         passthrough_metas: Vec<Option<(i64, i64)>>,
         separator: char,
-        sort: SortOrder,
+        _sort: SortOrder,
         groups: Vec<StackGroup>,
     ) -> Self {
         let passthrough_sort_metas = passthrough_metas
             .iter()
             .map(|meta| ListingSortMetadata::new(meta.map(|(mtime, _)| mtime).unwrap_or(0), None))
             .collect();
-        Self::from_groups_with_display_order(
+        let listing_order = StackListingOrder::from_parts(
+            passthrough.len(),
+            groups.iter().flat_map(|group| &group.members),
+        );
+        Self::from_groups_in_listing_order(
             folder,
             passthrough,
             passthrough_metas,
             passthrough_sort_metas,
             separator,
-            sort,
             groups,
-            crate::settings::GridDisplayOrder::default(),
+            listing_order,
         )
     }
 
-    pub(crate) fn from_groups_with_display_order(
+    pub(crate) fn from_groups_in_listing_order(
         folder: PathBuf,
         passthrough: Vec<GridItem>,
         passthrough_metas: Vec<Option<(i64, i64)>>,
         passthrough_sort_metas: Vec<ListingSortMetadata>,
         separator: char,
-        sort: SortOrder,
         groups: Vec<StackGroup>,
-        display_order: crate::settings::GridDisplayOrder,
+        listing_order: StackListingOrder,
     ) -> Self {
+        assert_eq!(passthrough.len(), listing_order.passthrough.len());
         let mut view = Self {
             folder,
             separator,
-            order: StackOrderSnapshot::Standard(sort),
-            display_order,
+            order: StackOrderSnapshot::Standard,
+            listing_order,
             passthrough,
             passthrough_metas,
             passthrough_sort_metas,
@@ -422,11 +426,12 @@ impl StackView {
 
     pub(crate) fn set_rating_order(
         &mut self,
-        spec: crate::rating_sort::RatingSortSpec,
+        _spec: crate::rating_sort::RatingSortSpec,
         keys: std::sync::Arc<HashMap<String, crate::rating_sort::RatingSortKey>>,
     ) {
-        self.order = StackOrderSnapshot::Rating { spec, keys };
-        if let StackOrderSnapshot::Rating { spec, keys } = &self.order {
+        // Retain facts for the view lifetime, but never re-sort a captured listing.
+        self.order = StackOrderSnapshot::Rating { keys };
+        if let StackOrderSnapshot::Rating { keys } = &self.order {
             debug_assert!(
                 self.groups
                     .iter()
@@ -435,26 +440,7 @@ impl StackView {
                         keys.contains_key(&crate::adjustment_db::normalize_path(&member.path))
                     })
             );
-            debug_assert!(
-                self.groups
-                    .iter()
-                    .all(|group| group.members.windows(2).all(|pair| {
-                        let left = &pair[0];
-                        let right = &pair[1];
-                        let left_key = keys[&crate::adjustment_db::normalize_path(&left.path)];
-                        let right_key = keys[&crate::adjustment_db::normalize_path(&right.path)];
-                        !spec
-                            .compare(
-                                left_key,
-                                &SortOrder::FileName.name_key(name_of(&left.path)),
-                                right_key,
-                                &SortOrder::FileName.name_key(name_of(&right.path)),
-                            )
-                            .is_gt()
-                    }))
-            );
         }
-        self.rebuild_materialized_index_maps();
     }
 
     #[cfg(test)]
@@ -476,78 +462,77 @@ impl StackView {
         self.groups.iter().any(|g| g.is_stack())
     }
 
-    /// 集約ビュー (グリッド表示) の `(items, image_metas)` を作る。
-    /// passthrough (コンテナ) → グループセル (1 グループ 1 セル) の順。
-    pub fn materialize_aggregated(&self) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
-        let mut items = self.passthrough.clone();
-        let mut metas = self.passthrough_metas.clone();
-        let mut sort_metas = self.passthrough_sort_metas.clone();
-        for g in &self.groups {
-            let rep = g.representative();
-            if g.is_stack() {
-                items.push(GridItem::Stack {
-                    key: g.key.clone(),
-                    representative: rep.path.clone(),
-                    count: g.count(),
-                });
-            } else if rep.is_video {
-                items.push(GridItem::Video(rep.path.clone()));
-            } else {
-                items.push(GridItem::Image(rep.path.clone()));
-            }
-            metas.push(Some((rep.mtime, rep.size.unwrap_or(0))));
-            sort_metas.push(if g.is_stack() {
-                ListingSortMetadata::new(rep.mtime, None)
-            } else {
-                rep.sort_meta
-            });
+    /// Merge cells by original positions; deletion may move a group's first member.
+    fn ordered_cells(&self) -> Vec<StackCell> {
+        let mut cells = Vec::with_capacity(self.passthrough.len() + self.groups.len());
+        for (index, &position) in self.listing_order.passthrough.iter().enumerate() {
+            cells.push((position, StackCell::Passthrough(index)));
         }
-        crate::grid_item::arrange_grid_items_with_sort_metadata(
-            &mut items,
-            &mut metas,
-            &mut sort_metas,
-            &self.display_order,
-            match &self.order {
-                StackOrderSnapshot::Standard(sort) => Some(*sort),
-                StackOrderSnapshot::Rating { .. } => None,
-            },
-        );
+        for (index, group) in self.groups.iter().enumerate() {
+            let position = group
+                .members
+                .iter()
+                .map(|member| self.listing_order.media[&member.path])
+                .min()
+                .expect("nonempty stack group");
+            cells.push((position, StackCell::Group(index)));
+        }
+        cells.sort_unstable_by_key(|(position, _)| *position);
+        cells.into_iter().map(|(_, cell)| cell).collect()
+    }
+
+    /// Collapse each group at its first member's position in the original listing.
+    pub fn materialize_aggregated(&self) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
+        let mut items = Vec::with_capacity(self.passthrough.len() + self.groups.len());
+        let mut metas = Vec::with_capacity(items.capacity());
+        for cell in self.ordered_cells() {
+            match cell {
+                StackCell::Passthrough(index) => {
+                    items.push(self.passthrough[index].clone());
+                    metas.push(self.passthrough_metas[index]);
+                }
+                StackCell::Group(index) => {
+                    let group = &self.groups[index];
+                    let rep = group.representative();
+                    items.push(if group.is_stack() {
+                        GridItem::Stack {
+                            key: group.key.clone(),
+                            representative: rep.path.clone(),
+                            count: group.count(),
+                        }
+                    } else {
+                        member_item(rep)
+                    });
+                    metas.push(Some((rep.mtime, rep.size.unwrap_or(0))));
+                }
+            }
+        }
         (items, metas)
     }
 
-    /// フラット読書ビュー (フルスクリーン用) の `(items, image_metas)` を作る。
-    /// passthrough → 全グループのメンバーを順に展開 (実 `Image`/`Video` セル)。
-    /// これにより `↓↑` はスタック境界を越えて全画像を順送りできる。
+    /// Expand aggregate cells in order, keeping each group's members contiguous.
     pub fn materialize_flat(&self) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
-        let mut items = self.passthrough.clone();
-        let mut metas = self.passthrough_metas.clone();
-        let mut sort_metas = self.passthrough_sort_metas.clone();
-        for g in &self.groups {
-            for m in &g.members {
-                items.push(if m.is_video {
-                    GridItem::Video(m.path.clone())
-                } else {
-                    GridItem::Image(m.path.clone())
-                });
-                metas.push(Some((m.mtime, m.size.unwrap_or(0))));
-                sort_metas.push(m.sort_meta);
+        let count = self.passthrough.len() + self.groups.iter().map(|g| g.count()).sum::<usize>();
+        let mut items = Vec::with_capacity(count);
+        let mut metas = Vec::with_capacity(count);
+        for cell in self.ordered_cells() {
+            match cell {
+                StackCell::Passthrough(index) => {
+                    items.push(self.passthrough[index].clone());
+                    metas.push(self.passthrough_metas[index]);
+                }
+                StackCell::Group(index) => {
+                    for member in &self.groups[index].members {
+                        items.push(member_item(member));
+                        metas.push(Some((member.mtime, member.size.unwrap_or(0))));
+                    }
+                }
             }
         }
-        crate::grid_item::arrange_grid_items_with_sort_metadata(
-            &mut items,
-            &mut metas,
-            &mut sort_metas,
-            &self.display_order,
-            match &self.order {
-                StackOrderSnapshot::Standard(sort) => Some(*sort),
-                StackOrderSnapshot::Rating { .. } => None,
-            },
-        );
         (items, metas)
     }
 
     /// フラットビューでのグループ g の先頭メンバーの index。範囲外なら `None`。
-    /// = passthrough 長 + g より前のグループのメンバー総数。
     pub fn flat_start_of_group(&self, g: usize) -> Option<usize> {
         if g >= self.groups.len() {
             return None;
@@ -572,7 +557,7 @@ impl StackView {
         self.flat_group_starts.get(group).copied().flatten()
     }
 
-    /// グループ g に対応する集約ビューの index (= passthrough 長 + g)。
+    /// グループ g に対応する集約ビューの index。
     pub fn aggregated_index_of_group(&self, g: usize) -> usize {
         self.aggregated_group_indices
             .get(g)
@@ -633,7 +618,7 @@ impl StackView {
         }
     }
 
-    /// 現在のカテゴリ表示順を適用した aggregate / flat items の index 写像を構築する。
+    /// 元一覧順から作る aggregate / flat items の index 写像を構築する。
     /// StackView 構築時だけ呼び、キー操作や close reconcile ではソートを繰り返さない。
     fn rebuild_materialized_index_maps(&mut self) {
         #[cfg(test)]
@@ -721,25 +706,447 @@ impl StackView {
     }
 }
 
-/// グループ内メンバーを表示 sort 順に並べる。
-fn sort_members(members: &mut [StackMember], sort: SortOrder) {
-    let mut keyed: Vec<_> = members
-        .iter()
-        .cloned()
-        .map(|member| {
-            let key = sort.name_key(name_of(&member.path));
-            (member, key)
-        })
-        .collect();
-    keyed.sort_by(|(a, ak), (b, bk)| sort.compare_listing_keys(ak, a.sort_meta, bk, b.sort_meta));
-    for (slot, (member, _)) in members.iter_mut().zip(keyed) {
-        *slot = member;
+fn member_item(member: &StackMember) -> GridItem {
+    if member.is_video {
+        GridItem::Video(member.path.clone())
+    } else {
+        GridItem::Image(member.path.clone())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Model the upstream listing sorter, rather than asking grouping to sort.
+    fn sorted_listing_media(mut media: Vec<StackMember>, sort: SortOrder) -> Vec<StackMember> {
+        media.sort_by(|a, b| {
+            sort.compare_listing_keys(
+                &sort.name_key(name_of(&a.path)),
+                a.sort_meta,
+                &sort.name_key(name_of(&b.path)),
+                b.sort_meta,
+            )
+            .then_with(|| a.path.cmp(&b.path))
+        });
+        media
+    }
+
+    fn rating_groups(
+        mut media: Vec<StackMember>,
+        request: crate::rating_sort::ListingOrderRequest,
+        ratings: &HashMap<String, crate::rating_sort::RatingSortKey>,
+    ) -> Vec<StackGroup> {
+        let crate::rating_sort::ListingOrderRequest::Rating(spec) = request else {
+            unreachable!()
+        };
+        media.sort_by(|a, b| {
+            spec.compare(
+                ratings[&crate::adjustment_db::normalize_path(&a.path)],
+                &SortOrder::FileName.name_key(name_of(&a.path)),
+                ratings[&crate::adjustment_db::normalize_path(&b.path)],
+                &SortOrder::FileName.name_key(name_of(&b.path)),
+            )
+        });
+        let keys = media
+            .iter()
+            .map(|m| prefix_of(stem_of(&m.path), '_').to_owned())
+            .collect::<Vec<_>>();
+        group_by_keys_with_order(media, &keys, request, Some(ratings))
+    }
+
+    fn view_from_listing(
+        listing: &[GridItem],
+        media: Vec<StackMember>,
+        sort: SortOrder,
+    ) -> StackView {
+        let passthrough = listing
+            .iter()
+            .filter(|item| !matches!(item, GridItem::Image(_) | GridItem::Video(_)))
+            .cloned()
+            .collect::<Vec<_>>();
+        let count = passthrough.len();
+        let groups = group_media_by_parent(media, '_', sort);
+        StackView::from_groups_in_listing_order(
+            PathBuf::from(r"C:\dl"),
+            passthrough,
+            vec![None; count],
+            vec![ListingSortMetadata::new(0, None); count],
+            '_',
+            groups,
+            StackListingOrder::from_items(listing),
+        )
+    }
+
+    // These metadata tests exercise the actual upstream row sorter before grouping.
+    fn arranged_view(
+        mut items: Vec<GridItem>,
+        mut metas: Vec<Option<(i64, i64)>>,
+        mut sort_metas: Vec<ListingSortMetadata>,
+        media: Vec<StackMember>,
+        sort: SortOrder,
+        display: &crate::settings::GridDisplayOrder,
+    ) -> (StackView, Vec<GridItem>) {
+        for member in &media {
+            items.push(member_item(member));
+            metas.push(Some((member.mtime, member.size.unwrap_or(0))));
+            sort_metas.push(member.sort_meta);
+        }
+        crate::grid_item::arrange_grid_items_with_sort_metadata(
+            &mut items,
+            &mut metas,
+            &mut sort_metas,
+            display,
+            Some(sort),
+        );
+        let listing_order = StackListingOrder::from_items(&items);
+        let listing = items.clone();
+        let mut by_path = media
+            .into_iter()
+            .map(|m| (m.path.clone(), m))
+            .collect::<HashMap<_, _>>();
+        let mut media = Vec::new();
+        let mut passthrough = Vec::new();
+        let mut pass_metas = Vec::new();
+        let mut pass_sort_metas = Vec::new();
+        for ((item, meta), sort_meta) in items.into_iter().zip(metas).zip(sort_metas) {
+            match &item {
+                GridItem::Image(path) | GridItem::Video(path) => {
+                    media.push(by_path.remove(path).unwrap())
+                }
+                _ => {
+                    passthrough.push(item);
+                    pass_metas.push(meta);
+                    pass_sort_metas.push(sort_meta);
+                }
+            }
+        }
+        let view = StackView::from_groups_in_listing_order(
+            PathBuf::from(r"C:\dl"),
+            passthrough,
+            pass_metas,
+            pass_sort_metas,
+            '_',
+            group_media(media, '_', sort),
+            listing_order,
+        );
+        (view, listing)
+    }
+
+    /// Check boundaries, first-member positions, relative member/passthrough order,
+    /// close-selection maps and every aggregate -> flat start against the source.
+    fn assert_listing_projection(view: &StackView, listing: &[GridItem]) {
+        let (aggregate, aggregate_metas) = view.materialize_aggregated();
+        let (flat, flat_metas) = view.materialize_flat();
+        assert_eq!(aggregate.len(), aggregate_metas.len());
+        assert_eq!(flat.len(), flat_metas.len());
+        let mut seen = std::collections::HashSet::new();
+        let mut expected_aggregate = Vec::new();
+        let mut expected_flat = Vec::new();
+        let mut expected_passthrough = Vec::new();
+        for item in listing {
+            let path = item.drag_source_path();
+            let group = view
+                .groups
+                .iter()
+                .position(|g| g.members.iter().any(|m| Some(m.path.as_path()) == path));
+            if let Some(g) = group {
+                if !seen.insert(g) {
+                    continue;
+                }
+                let members = &view.groups[g].members;
+                let source_members = listing
+                    .iter()
+                    .filter_map(|it| it.drag_source_path())
+                    .filter(|path| members.iter().any(|m| m.path == *path))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    members.iter().map(|m| m.path.as_path()).collect::<Vec<_>>(),
+                    source_members
+                );
+                let aggregate_index = expected_aggregate.len();
+                let flat_start = expected_flat.len();
+                expected_aggregate.push(if view.groups[g].is_stack() {
+                    GridItem::Stack {
+                        key: view.groups[g].key.clone(),
+                        representative: members[0].path.clone(),
+                        count: members.len(),
+                    }
+                } else {
+                    member_item(&members[0])
+                });
+                assert_eq!(view.aggregated_index_of_group(g), aggregate_index);
+                assert_eq!(
+                    view.flat_index_for_aggregated(aggregate_index),
+                    Some(flat_start)
+                );
+                for member in members {
+                    let flat_index = expected_flat.len();
+                    assert_eq!(view.group_of_flat_index(flat_index), Some(g));
+                    assert_eq!(
+                        view.aggregated_index_for_member_path(&member.path),
+                        Some(aggregate_index)
+                    );
+                    assert_eq!(
+                        view.aggregated_index_of_group(
+                            view.group_of_flat_index(flat_index).unwrap()
+                        ),
+                        aggregate_index
+                    );
+                    expected_flat.push(member_item(member));
+                }
+            } else {
+                assert_eq!(
+                    view.flat_index_for_aggregated(expected_aggregate.len()),
+                    None
+                );
+                assert_eq!(view.group_of_flat_index(expected_flat.len()), None);
+                expected_passthrough.push(item.clone());
+                expected_aggregate.push(item.clone());
+                expected_flat.push(item.clone());
+            }
+        }
+        assert!(aggregate == expected_aggregate);
+        assert!(flat == expected_flat);
+        assert!(view.passthrough == expected_passthrough);
+    }
+
+    fn stack_order_1045_global_media() -> Vec<StackMember> {
+        // The B stack precedes the A/b stack despite the later parent key.
+        sorted_listing_media(
+            vec![
+                img_at("B", "a2.jpg"),
+                img_at("B", "a_p0.jpg"),
+                img_at("B", "a_p1.jpg"),
+                img_at("A", "b_p0.jpg"),
+                img_at("A", "b_p1.jpg"),
+            ],
+            SortOrder::FileName,
+        )
+    }
+
+    #[test]
+    fn stack_order_1045_global_subfolders_mix_singletons_and_parent_scoped_stacks() {
+        // Same-prefix stacks in different parents interleave in a global filename
+        // listing. Flat must expand each cell, not restore that interleaving.
+        let mut media = stack_order_1045_global_media();
+        media.extend([img_at("A", "a_p0.jpg"), img_at("A", "a_p1.jpg")]);
+        media = sorted_listing_media(media, SortOrder::FileName);
+        let listing = media.iter().map(member_item).collect::<Vec<_>>();
+        let view = view_from_listing(&listing, media, SortOrder::FileName);
+        assert!(
+            view.aggregated_index_for_member_path(&img_at("B", "a_p0.jpg").path)
+                .unwrap()
+                < view
+                    .aggregated_index_for_member_path(&img_at("A", "b_p0.jpg").path)
+                    .unwrap()
+        );
+        assert_listing_projection(&view, &listing);
+    }
+
+    #[test]
+    fn stack_order_1045_per_folder_listing_keeps_category_rows_inside_each_folder() {
+        let media = vec![
+            img_at("A", "z_p0.jpg"),
+            img_at("A", "z_p1.jpg"),
+            img_at("B", "a_p0.jpg"),
+            img_at("B", "a_p1.jpg"),
+        ];
+        let listing = vec![
+            folder("A/sub"),
+            member_item(&media[0]),
+            member_item(&media[1]),
+            folder("B/sub"),
+            member_item(&media[2]),
+            member_item(&media[3]),
+        ];
+        let view = view_from_listing(&listing, media, SortOrder::FileName);
+        assert_listing_projection(&view, &listing);
+        assert!(matches!(
+            view.materialize_aggregated().0[2],
+            GridItem::Folder(_)
+        ));
+    }
+
+    #[test]
+    fn stack_order_1045_date_listing_expands_whole_cells_before_next_cell() {
+        let media = vec![
+            img_dated("a_p1.jpg", 500),
+            img_dated("solo.jpg", 400),
+            img_dated("b_p0.jpg", 300),
+            img_dated("a_p0.jpg", 200),
+            img_dated("b_p1.jpg", 100),
+        ];
+        let listing = media.iter().map(member_item).collect::<Vec<_>>();
+        let view = view_from_listing(&listing, media, SortOrder::DateDesc);
+        assert_eq!(
+            view.materialize_flat()
+                .0
+                .iter()
+                .map(item_name)
+                .collect::<Vec<_>>(),
+            ["a_p1.jpg", "a_p0.jpg", "solo.jpg", "b_p0.jpg", "b_p1.jpg"]
+        );
+        assert_listing_projection(&view, &listing);
+    }
+
+    #[test]
+    fn stack_order_1045_mixed_row_keeps_audio_folder_zip_pdf_and_video_positions() {
+        let media = vec![img("a_p0.jpg"), img("a_p1.jpg"), vid("c.mp4"), img("d.jpg")];
+        // Categories may share a row. Audio shares the media row by default.
+        let listing = vec![
+            member_item(&media[0]),
+            GridItem::Audio(PathBuf::from(r"C:\dl\a_p0.mp3")),
+            member_item(&media[1]),
+            folder("b"),
+            GridItem::ZipFile(PathBuf::from(r"C:\dl\b.zip")),
+            GridItem::PdfFile(PathBuf::from(r"C:\dl\b.pdf")),
+            member_item(&media[2]),
+            member_item(&media[3]),
+        ];
+        for display in [crate::settings::GridDisplayOrder::default(), {
+            let mut display = crate::settings::GridDisplayOrder::default();
+            for kind in crate::settings::GridItemDisplayKind::ALL {
+                display.assign(kind, 0);
+            }
+            display
+        }] {
+            let mut listing = listing.clone();
+            let mut metas = vec![None; listing.len()];
+            crate::grid_item::arrange_grid_items(
+                &mut listing,
+                &mut metas,
+                &display,
+                Some(SortOrder::FileName),
+            );
+            let view = view_from_listing(&listing, media.clone(), SortOrder::FileName);
+            assert_listing_projection(&view, &listing);
+        }
+    }
+
+    #[test]
+    fn stack_order_1045_jump_and_close_selection_follow_visible_cells() {
+        let media = stack_order_1045_global_media();
+        let listing = media.iter().map(member_item).collect::<Vec<_>>();
+        let view = view_from_listing(&listing, media, SortOrder::FileName);
+        assert_listing_projection(&view, &listing);
+        let starts = (0..view.materialize_aggregated().0.len())
+            .map(|a| view.flat_index_for_aggregated(a).unwrap())
+            .collect::<Vec<_>>();
+        for (index, &start) in starts.iter().enumerate() {
+            let count = view.groups[view.group_of_flat_index(start).unwrap()].count();
+            for flat_index in start..start + count {
+                assert_eq!(
+                    view.stack_jump_target(flat_index, true),
+                    starts.get(index + 1).copied()
+                );
+                assert_eq!(
+                    view.stack_jump_target(flat_index, false),
+                    if flat_index > start {
+                        Some(start)
+                    } else {
+                        index.checked_sub(1).map(|previous| starts[previous])
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stack_order_1045_deletion_repositions_group_to_first_surviving_member() {
+        let media = stack_order_1045_global_media();
+        let mut listing = media.iter().map(member_item).collect::<Vec<_>>();
+        let removed_rep = img_at("B", "a_p0.jpg").path;
+        let first = listing
+            .iter()
+            .position(|it| it.drag_source_path() == Some(removed_rep.as_path()))
+            .unwrap();
+        listing.insert(first + 1, GridItem::Audio(PathBuf::from(r"C:\dl\keep.mp3")));
+        listing.insert(0, folder("remove"));
+        let view = view_from_listing(&listing, media.clone(), SortOrder::FileName);
+        // Removing the representative moves its remaining singleton past audio.
+        let survivor =
+            view.without_removed_paths(&[removed_rep.clone(), PathBuf::from(r"C:\dl\remove")]);
+        let remaining = listing
+            .into_iter()
+            .filter(|it| {
+                it.drag_source_path() != Some(removed_rep.as_path())
+                    && it.drag_source_path() != Some(Path::new(r"C:\dl\remove"))
+            })
+            .collect::<Vec<_>>();
+        assert_listing_projection(&survivor, &remaining);
+        let flat = survivor.materialize_flat().0;
+        assert!(
+            flat.iter().position(|it| it.name() == "keep.mp3").unwrap()
+                < flat.iter().position(|it| it.name() == "a_p1.jpg").unwrap()
+        );
+        assert_eq!(view.groups.iter().map(StackGroup::count).sum::<usize>(), 5);
+        let survivor = survivor.without_removed_paths(&[PathBuf::from(r"C:\dl\A")]);
+        assert_eq!(survivor.materialize_flat().0.len(), 3);
+    }
+
+    #[test]
+    fn stack_order_1045_script_keys_and_rating_snapshot_cannot_resort_listing() {
+        use crate::rating_sort::{
+            ListingOrderRequest, RatingSortDirection, RatingSortKey, RatingSortSpec,
+            RatingSortUnratedPosition,
+        };
+        let media = vec![
+            img_at("A", "z0.jpg"),
+            img_at("B", "a.jpg"),
+            img_at("A", "z1.jpg"),
+        ];
+        let keys = vec!["z-script".into(), "a-script".into(), "z-script".into()];
+        let standard = group_by_keys(media.clone(), &keys, SortOrder::FileName);
+        assert_eq!(
+            standard
+                .iter()
+                .map(|group| group.key.as_str())
+                .collect::<Vec<_>>(),
+            ["z-script", "a-script"]
+        );
+        let spec = RatingSortSpec {
+            direction: RatingSortDirection::Desc,
+            unrated_position: RatingSortUnratedPosition::BelowAll,
+        };
+        let ratings = media
+            .iter()
+            .zip([5, 4, 1])
+            .map(|(m, stars)| {
+                (
+                    crate::adjustment_db::normalize_path(&m.path),
+                    RatingSortKey::supported(stars).unwrap(),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let groups = group_by_keys_with_order(
+            media.clone(),
+            &keys,
+            ListingOrderRequest::Rating(spec),
+            Some(&ratings),
+        );
+        let listing = media.iter().map(member_item).collect::<Vec<_>>();
+        let mut view = StackView::from_groups_in_listing_order(
+            PathBuf::from(r"C:\dl"),
+            vec![],
+            vec![],
+            vec![],
+            '_',
+            groups,
+            StackListingOrder::from_items(&listing),
+        );
+        view.set_rating_order(spec, std::sync::Arc::new(ratings));
+        assert_eq!(view.groups[0].key, "z-script");
+        assert_listing_projection(&view, &listing);
+        assert_eq!(
+            view.materialize_flat()
+                .0
+                .iter()
+                .map(item_name)
+                .collect::<Vec<_>>(),
+            ["z0.jpg", "z1.jpg", "a.jpg"]
+        );
+    }
 
     #[test]
     fn image_combine_stack_key_and_member_count_indexes_follow_removals_and_clones() {
@@ -895,7 +1302,6 @@ mod tests {
             img("b_1.jpg"),
             img("b_2.jpg"),
         ];
-        let group_keys = vec!["a".into(), "a".into(), "b".into(), "b".into()];
         let mut ratings = HashMap::new();
         for (member, stars) in media.iter().zip([1, 5, 3, 4]) {
             ratings.insert(
@@ -907,7 +1313,7 @@ mod tests {
             direction: RatingSortDirection::Desc,
             unrated_position: RatingSortUnratedPosition::BelowAll,
         });
-        let groups = group_by_keys_with_order(media.clone(), &group_keys, request, Some(&ratings));
+        let groups = rating_groups(media.clone(), request, &ratings);
         assert_eq!(keys(&groups), ["a", "b"]);
         assert_eq!(member_names(&groups[0]), ["a_2.jpg", "a_1.jpg"]);
         assert_eq!(member_names(&groups[1]), ["b_2.jpg", "b_1.jpg"]);
@@ -951,7 +1357,7 @@ mod tests {
             crate::adjustment_db::normalize_path(&media[0].path),
             RatingSortKey::supported(4).unwrap(),
         );
-        let reloaded = group_by_keys_with_order(media, &group_keys, request, Some(&ratings));
+        let reloaded = rating_groups(media, request, &ratings);
         let mut reloaded = StackView::from_groups(
             PathBuf::from(r"C:\dl"),
             Vec::new(),
@@ -1015,7 +1421,10 @@ mod tests {
 
     #[test]
     fn groups_multi_page_post() {
-        let media = vec![img("12345678_p1.jpg"), img("12345678_p0.jpg")];
+        let media = sorted_listing_media(
+            vec![img("12345678_p1.jpg"), img("12345678_p0.jpg")],
+            SortOrder::FileName,
+        );
         let groups = group_media(media, '_', SortOrder::FileName);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].key, "12345678");
@@ -1094,20 +1503,26 @@ mod tests {
     }
 
     #[test]
-    fn groups_ordered_by_representative_filename() {
-        let media = vec![
-            img("bbb_p0.jpg"),
-            img("aaa_p1.jpg"),
-            img("aaa_p0.jpg"),
-            img("ccc.jpg"),
-        ];
+    fn groups_follow_first_occurrence_in_filename_listing() {
+        let media = sorted_listing_media(
+            vec![
+                img("bbb_p0.jpg"),
+                img("aaa_p1.jpg"),
+                img("aaa_p0.jpg"),
+                img("ccc.jpg"),
+            ],
+            SortOrder::FileName,
+        );
         let groups = group_media(media, '_', SortOrder::FileName);
         assert_eq!(keys(&groups), vec!["aaa", "bbb", "ccc"]);
     }
 
     #[test]
     fn numeric_sort_natural_order_within_and_across() {
-        let media = vec![img("post_p10.jpg"), img("post_p2.jpg"), img("post_p1.jpg")];
+        let media = sorted_listing_media(
+            vec![img("post_p10.jpg"), img("post_p2.jpg"), img("post_p1.jpg")],
+            SortOrder::Numeric,
+        );
         let groups = group_media(media, '_', SortOrder::Numeric);
         assert_eq!(groups.len(), 1);
         assert_eq!(
@@ -1120,7 +1535,7 @@ mod tests {
     fn name_and_numeric_desc_apply_inside_a_stack() {
         let media = vec![img("post_p10.jpg"), img("post_p2.jpg"), img("post_p1.jpg")];
         for order in [SortOrder::FileNameDesc, SortOrder::NumericDesc] {
-            let groups = group_media(media.clone(), '_', order);
+            let groups = group_media(sorted_listing_media(media.clone(), order), '_', order);
             assert_eq!(groups.len(), 1);
             assert_eq!(
                 member_names(&groups[0]),
@@ -1133,12 +1548,15 @@ mod tests {
     #[test]
     fn date_sort_orders_groups_by_representative_mtime() {
         // DateDesc: 代表 (グループ内 sort 先頭 = 最新) が新しいグループほど前。
-        let media = vec![
-            img_dated("old_p0.jpg", 100),
-            img_dated("old_p1.jpg", 101),
-            img_dated("new_p0.jpg", 200),
-            img_dated("new_p1.jpg", 201),
-        ];
+        let media = sorted_listing_media(
+            vec![
+                img_dated("old_p0.jpg", 100),
+                img_dated("old_p1.jpg", 101),
+                img_dated("new_p0.jpg", 200),
+                img_dated("new_p1.jpg", 201),
+            ],
+            SortOrder::DateDesc,
+        );
         let groups = group_media(media, '_', SortOrder::DateDesc);
         assert_eq!(groups.len(), 2);
         // 各グループ内も DateDesc (新しい順)。
@@ -1147,7 +1565,7 @@ mod tests {
     }
 
     #[test]
-    fn size_sort_uses_member_sizes_but_treats_collapsed_stack_as_unknown() {
+    fn size_sorted_listing_places_stack_at_first_member_even_with_unknown_cell_size() {
         let sized = |name: &str, size: Option<i64>| StackMember {
             path: PathBuf::from(format!(r"C:\dl\{name}")),
             mtime: 0,
@@ -1162,8 +1580,12 @@ mod tests {
             sized("zero.jpg", Some(0)),
             sized("unknown.jpg", None),
         ];
-        let asc = group_media(media.clone(), '_', SortOrder::SizeAsc);
-        assert_eq!(keys(&asc), ["zero", "large", "post", "unknown"]);
+        let asc = group_media(
+            sorted_listing_media(media.clone(), SortOrder::SizeAsc),
+            '_',
+            SortOrder::SizeAsc,
+        );
+        assert_eq!(keys(&asc), ["zero", "post", "large", "unknown"]);
         let post = asc.iter().find(|group| group.key == "post").unwrap();
         assert_eq!(
             member_names(post),
@@ -1171,8 +1593,12 @@ mod tests {
             "member size remains available inside the stack"
         );
 
-        let desc = group_media(media, '_', SortOrder::SizeDesc);
-        assert_eq!(keys(&desc), ["large", "zero", "post", "unknown"]);
+        let desc = group_media(
+            sorted_listing_media(media, SortOrder::SizeDesc),
+            '_',
+            SortOrder::SizeDesc,
+        );
+        assert_eq!(keys(&desc), ["large", "post", "zero", "unknown"]);
     }
 
     #[test]
@@ -1190,7 +1616,7 @@ mod tests {
             img("post_p0.jpg"),
         ];
         for order in [SortOrder::DurationAsc, SortOrder::DurationDesc] {
-            let groups = group_media(media.clone(), '_', order);
+            let groups = group_media(sorted_listing_media(media.clone(), order), '_', order);
             let expected_videos = if order == SortOrder::DurationAsc {
                 ["short.mp4", "long.mp4"]
             } else {
@@ -1207,15 +1633,13 @@ mod tests {
             assert!(groups[2].is_stack());
             let mut audio_meta = ListingSortMetadata::new(0, Some(0));
             audio_meta.duration = ListingDuration::Known(100);
-            let view = StackView::from_groups_with_display_order(
-                PathBuf::from(r"C:\dl"),
+            let (view, _) = arranged_view(
                 vec![GridItem::Audio(PathBuf::from(r"C:\dl\song.mp3"))],
                 vec![Some((0, 0))],
                 vec![audio_meta],
-                '_',
+                media.clone(),
                 order,
-                groups,
-                Default::default(),
+                &Default::default(),
             );
             let expected_prefix = if order == SortOrder::DurationAsc {
                 vec!["song.mp3", "short.mp4", "long.mp4"]
@@ -1244,12 +1668,6 @@ mod tests {
     #[test]
     fn page_sort_883_stack_metadata_survives_flat_and_keeps_aggregate_missing() {
         use crate::settings::{GridDisplayOrder, GridItemDisplayKind, ListingPageCount};
-        // Synthetic member values exercise metadata transport independently of eligibility:
-        // physical materialization only supplies page counts for book rows.
-        let mut members = vec![img("post_p1.jpg"), img("post_p0.jpg")];
-        for member in &mut members {
-            member.sort_meta.page_count = ListingPageCount::Known(1);
-        }
         let mut display = GridDisplayOrder::default();
         for kind in GridItemDisplayKind::ALL {
             display.assign(kind, 0);
@@ -1258,54 +1676,66 @@ mod tests {
         small.page_count = ListingPageCount::Known(10);
         let mut large = ListingSortMetadata::new(8, Some(20));
         large.page_count = ListingPageCount::Known(20);
-        for order in [SortOrder::PageCountAsc, SortOrder::PageCountDesc] {
-            let groups = group_media(members.clone(), '_', order);
-            assert!(
-                groups[0]
-                    .members
+        // Known(1) is a synthetic metadata-transport case. Physical image rows
+        // instead have Missing; both must keep the upstream listing's positions.
+        for page_count in [ListingPageCount::Known(1), ListingPageCount::Missing] {
+            let mut members = vec![img("post_p1.jpg"), img("post_p0.jpg")];
+            for member in &mut members {
+                member.sort_meta.page_count = page_count;
+            }
+            for order in [SortOrder::PageCountAsc, SortOrder::PageCountDesc] {
+                let (view, listing) = arranged_view(
+                    vec![
+                        GridItem::ZipFile(PathBuf::from(r"C:\dl\small.zip")),
+                        GridItem::PdfFile(PathBuf::from(r"C:\dl\large.pdf")),
+                    ],
+                    vec![Some((7, 10)), Some((8, 20))],
+                    vec![small, large],
+                    members.clone(),
+                    order,
+                    &display,
+                );
+                // Derive the aggregate/flat expectations by collapsing/expanding
+                // the actual unstacked listing, not by sorting aggregate metadata.
+                assert_listing_projection(&view, &listing);
+                let (aggregate, _) = view.materialize_aggregated();
+                let (flat, _) = view.materialize_flat();
+                assert_eq!(flat, listing, "this listing's image members are contiguous");
+                let first_image = listing
                     .iter()
-                    .all(|member| member.sort_meta.page_count == ListingPageCount::Known(1))
-            );
-            let view = StackView::from_groups_with_display_order(
-                PathBuf::from(r"C:\dl"),
-                vec![
-                    GridItem::ZipFile(PathBuf::from(r"C:\dl\small.zip")),
-                    GridItem::PdfFile(PathBuf::from(r"C:\dl\large.pdf")),
-                ],
-                vec![Some((7, 10)), Some((8, 20))],
-                vec![small, large],
-                '_',
-                order,
-                groups,
-                display.clone(),
-            );
-            let (aggregate, _) = view.materialize_aggregated();
-            let expected = if order == SortOrder::PageCountAsc {
-                ["small.zip", "large.pdf"]
-            } else {
-                ["large.pdf", "small.zip"]
-            };
-            assert_eq!(
-                aggregate[..2].iter().map(item_name).collect::<Vec<_>>(),
-                expected
-            );
-            assert!(
-                matches!(aggregate[2], GridItem::Stack { .. }),
-                "stack count stays Missing"
-            );
-            let (flat, _) = view.materialize_flat();
-            let start = if order == SortOrder::PageCountAsc {
-                0
-            } else {
-                2
-            };
-            assert_eq!(
-                flat[start..start + 2]
+                    .position(|item| matches!(item, GridItem::Image(_)))
+                    .unwrap();
+                let stack_index = aggregate
                     .iter()
-                    .map(item_name)
-                    .collect::<Vec<_>>(),
-                ["post_p0.jpg", "post_p1.jpg"]
-            );
+                    .position(|item| matches!(item, GridItem::Stack { .. }))
+                    .unwrap();
+                assert_eq!(
+                    stack_index, first_image,
+                    "collapse at the first member's source position"
+                );
+                // A Stack has only a member-count badge. It is not eligible for
+                // book page-count facts, even when its source members had Known(1).
+                assert!(
+                    crate::app::folder_scan::listing_page_count_path(&aggregate[stack_index])
+                        .is_none()
+                );
+                for member in &members {
+                    let flat_index = flat
+                        .iter()
+                        .position(|item| item.drag_source_path() == Some(member.path.as_path()))
+                        .unwrap();
+                    let group = view.group_of_flat_index(flat_index).unwrap();
+                    let retained = view.groups[group]
+                        .members
+                        .iter()
+                        .find(|m| m.path == member.path)
+                        .unwrap();
+                    assert_eq!(
+                        retained.sort_meta, member.sort_meta,
+                        "flat member keeps its complete metadata snapshot"
+                    );
+                }
+            }
         }
     }
 
@@ -1381,7 +1811,10 @@ mod tests {
     #[test]
     fn materialize_flat_expands_all_members_after_passthrough() {
         // フォルダ 1 + スタック "post"(2枚) + 単独 "solo"。フラット = [folder, post_p0, post_p1, solo]。
-        let media = vec![img("solo.jpg"), img("post_p1.jpg"), img("post_p0.jpg")];
+        let media = sorted_listing_media(
+            vec![img("solo.jpg"), img("post_p1.jpg"), img("post_p0.jpg")],
+            SortOrder::FileName,
+        );
         let sv = StackView::build(
             PathBuf::from(r"C:\dl"),
             vec![folder("sub")],
