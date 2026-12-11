@@ -55,10 +55,11 @@
 
 ### 1.1047 §1.1041 の第 3 の意見から出た、全画面の本移動の小さな不整合 (v6.1 候補) — 2026-12-11
 
-- 状態: **調査済み・未着手 (v6.1 候補)**。agy (Gemini 4 Neon) のレビューを Sol xhigh が真偽判定した結果のうち、§1.1046 以外。どれも v5.17.0 から、または §1.1041 で見えるようになった仕様境界で、退行ではない。
+- 状態: **item 1・2 は fix/book-nav-1047 で実装済み (独立レビュー ACCEPT、統括の master 取り込み待ち)。item 3 は v6.1 から外して未着手**。実装記録は [境界送りの計画 §1.1047](boundary-advance-1023-plan.md#11047-2026-12-11)。agy (Gemini 4 Neon) のレビューを Sol xhigh が真偽判定した結果のうち、§1.1046 以外。どれも v5.17.0 から、または §1.1041 で見えるようになった仕様境界で、退行ではない。
 - お気に入り検索の結果の中で、全画面のまま書庫へ進むと、全画面が閉じて戻らない (`apply_folder_nav_result` の Favsearch 分岐、`Classifying` を受けた時点で復帰の意図を失う。変換が要らない RAR でも起きる)。既存の typed DFS continuation へ揃える。規模: 小〜中。
 - 巻フォルダの名前に `BookScopeKey` が拒む文字 (`:` など) があると、§1.1041 の新しい着地の選択が `.ok()?` で終わり、全画面が閉じる。既存の書庫内 DFS の fallback 契約へ揃える。規模: 小。
 - 独立した別ウィンドウ (物理スコープ固定) では、巻フォルダだけの本の 01巻に着地した後の Ctrl+↓ が物理 DFS になり 02巻を飛ばす。既存の明示仕様 (`docs/archive/detached/detached-rework-stage-folder-nav.md`)。変えるなら独立窓の仕様変更として扱う (detached リワークの規則に従う)。
+  - 2026-12-11 の設計レビュー (Sol xhigh、read-only) は、「独立窓でも物理 DFS の前に `zip_nav_dfs_fullscreen` を試す」だけの案を構造修正と認めなかった (DISAGREE、P2 2 件)。(1) 全ページ非表示の巻を経由する継続では `fullscreen_idx = None` になり、`detached_physical_folder_nav_available()` が成立せず独立窓の遮断分岐へ落ちる。(2) 物理探索中に受理した Ctrl 連打は `chain_folder_nav_if_pending` が `effective_folder()` から物理 DFS を直接始めるため、巻を飛ばす (未列挙時点では書庫のツリーもない)。書庫内優先の規則を、初回入力・受理済みの連打・Hidden の継続に一貫して適用する設計なら再評価できる、との結論。直す場合は混在書庫 (直下画像と巻の両方) の独立窓の挙動も main と同じに変わり、既存テスト `boundary_advance_1023_rar_detached_physical_chapters_{direct,cached}_follow_physical_scope` の期待を書き換える (憲法 §2-8)。規模: 中。全文は統括と共有のノート。
 - 判定で「不具合として未立証」「通常条件では成立しない」とされたもの (archive_convert 系の完了 repaint、★固定の target None fallback、同期 Loaded 後の再評価) は採用しない。
 
 ### 1.1045 スタック表示の全画面送りが、一覧に見えているスタックの順と大きく違う (サブ展開で目立つ) — 利用者報告 (2026-12-11)

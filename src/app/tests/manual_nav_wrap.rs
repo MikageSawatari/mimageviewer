@@ -2441,6 +2441,443 @@ mod rar_boundary_tests {
         rar_boundary_hidden_first_chapter(RarBoundaryBranchBook::Zip);
     }
 
+    fn section1047_enable_favsearch(app: &mut App, first: &Path) -> PathBuf {
+        let root = first.parent().unwrap().to_path_buf();
+        app.favsearch.active = true;
+        app.favsearch.last_executed = "book-navigation".into();
+        app.favsearch.results_paths = vec![root.clone()];
+        app.favsearch.nav_stack = vec![root.clone(), first.to_path_buf()];
+        app.update_favsearch_address();
+        root
+    }
+
+    fn section1047_favsearch_chain(kind: RarBoundaryBranchBook, queued: bool) {
+        let (mut env, ctx, [first, second, third]) = section1041b_fixture(kind, false);
+        let app = &mut env.app;
+        section1041b_open(app, &ctx, &first);
+        let root = section1047_enable_favsearch(app, &first);
+        app.boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+        assert!(matches!(
+            &app.folder_nav_pending.as_ref().unwrap().mode,
+            FolderNavMode::Favsearch { root: nav_root, fullscreen: true } if nav_root == &root
+        ));
+        if queued {
+            // Seed an already-admitted extra step, independently of the input
+            // sequence's policy for accepting/dropping presses while displaying.
+            app.pending_folder_nav_steps = 1;
+        }
+        rar_boundary_settle(app, &ctx);
+        if !queued {
+            section1041b_assert_page(app, &second, "B", 1);
+            assert_eq!(
+                app.favsearch.nav_stack,
+                [root.clone(), first.clone(), second.clone()]
+            );
+            rar_boundary_ready_page(app, &ctx, 0);
+            app.boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+            rar_boundary_settle(app, &ctx);
+        }
+        section1041b_assert_page(app, &third, "C", 1);
+        assert!(app.favsearch.active);
+        assert_eq!(app.favsearch.nav_stack, [root, first, second, third]);
+        assert_eq!(app.pending_folder_nav_steps, 0);
+        rar_boundary_ready_page(app, &ctx, 0);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1047_favsearch_zip_keeps_fullscreen_and_next_origin() {
+        section1047_favsearch_chain(RarBoundaryBranchBook::Zip, false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1047_favsearch_direct_rar_keeps_fullscreen_and_next_origin() {
+        section1047_favsearch_chain(RarBoundaryBranchBook::DirectRar, false);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1047_favsearch_queued_steps_follow_adopted_archive() {
+        for kind in [RarBoundaryBranchBook::Zip, RarBoundaryBranchBook::DirectRar] {
+            section1047_favsearch_chain(kind, true);
+        }
+    }
+
+    fn section1047_favsearch_confirmation_fixture() -> (
+        crate::app::AppTestEnvForTest,
+        egui::Context,
+        [PathBuf; 3],
+        PathBuf,
+    ) {
+        let (mut env, ctx, books) = section1041b_fixture(RarBoundaryBranchBook::CachedRar, false);
+        std::fs::copy(rar_boundary_fixture("02-solid.rar"), &books[1]).unwrap();
+        assert!(rar_boundary_cached(&env.app, &books[1]).is_none());
+        env.app
+            .settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
+        section1041b_open(&mut env.app, &ctx, &books[0]);
+        let root = section1047_enable_favsearch(&mut env.app, &books[0]);
+        env.app
+            .boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            rar_boundary_tick(&mut env.app, &ctx);
+            if env.app.archive_convert.as_ref().is_some_and(|state| {
+                matches!(
+                    state.phase,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Confirm { .. }
+                )
+            }) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "favorite-search B must await confirmation"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(env.app.effective_folder().as_ref(), Some(&books[0]));
+        assert_eq!(env.app.fullscreen_idx, Some(2));
+        assert_eq!(
+            env.app.favsearch.nav_stack,
+            [root.clone(), books[0].clone()]
+        );
+        (env, ctx, books, root)
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1047_favsearch_confirm_converts_and_next_origin() {
+        std::thread::spawn(|| {
+            let (mut env, ctx, [first, second, third], root) =
+                section1047_favsearch_confirmation_fixture();
+            let driver = Section1046FullscreenDriver::new(&ctx, env.app.fullscreen_viewport_id());
+            driver.confirm(&mut env.app, &ctx);
+            rar_boundary_settle(&mut env.app, &ctx);
+            assert_eq!(env.app.effective_folder().as_ref(), Some(&second));
+            assert_eq!(env.app.fullscreen_idx, Some(0));
+            assert_eq!(rar_boundary_landing(&env.app).displayed, "page01.png");
+            assert!(rar_boundary_cached(&env.app, &second).is_some());
+            assert_eq!(
+                env.app.favsearch.nav_stack,
+                [root.clone(), first.clone(), second.clone()]
+            );
+            rar_boundary_ready_page(&mut env.app, &ctx, 0);
+            env.app
+                .boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+            rar_boundary_settle(&mut env.app, &ctx);
+            section1041b_assert_page(&env.app, &third, "C", 1);
+            assert_eq!(env.app.favsearch.nav_stack, [root, first, second, third]);
+            rar_boundary_ready_page(&mut env.app, &ctx, 0);
+        })
+        .join()
+        .expect("favorite-search conversion callback");
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1047_favsearch_cancel_keeps_source_and_unlocks() {
+        std::thread::spawn(|| {
+            let (mut env, ctx, [first, second, _], root) =
+                section1047_favsearch_confirmation_fixture();
+            let driver = Section1046FullscreenDriver::new(&ctx, env.app.fullscreen_viewport_id());
+            for _ in 0..3 {
+                driver.frame(&mut env.app, &ctx, Vec::new());
+            }
+            assert!(driver.child_text().contains("RAR を ZIP に変換"));
+            driver.frame(
+                &mut env.app,
+                &ctx,
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert!(env.app.archive_convert.is_none());
+            rar_boundary_settle(&mut env.app, &ctx);
+            section1041b_assert_page(&env.app, &first, "A", 3);
+            assert_eq!(env.app.favsearch.nav_stack, [root.clone(), first.clone()]);
+            assert!(!env.app.common_modal_dialog_open());
+            rar_boundary_ready_page(&mut env.app, &ctx, 2);
+            assert!(
+                env.app
+                    .top_level_grid_view
+                    .history_navigation_transition()
+                    .is_none()
+            );
+            // The same Ctrl+Down must be admitted again after cancellation.
+            env.app
+                .boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !env.app.archive_convert.as_ref().is_some_and(|state| {
+                matches!(
+                    state.phase,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Confirm { .. }
+                )
+            }) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "cancel left favorite navigation locked"
+                );
+                rar_boundary_tick(&mut env.app, &ctx);
+                std::thread::yield_now();
+            }
+            driver.confirm(&mut env.app, &ctx);
+            rar_boundary_settle(&mut env.app, &ctx);
+            assert_eq!(env.app.effective_folder().as_ref(), Some(&second));
+            assert_eq!(env.app.fullscreen_idx, Some(0));
+            assert_eq!(env.app.favsearch.nav_stack, [root, first, second]);
+            rar_boundary_ready_page(&mut env.app, &ctx, 0);
+        })
+        .join()
+        .expect("favorite-search cancellation callback");
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1047_favsearch_image_folder_keeps_sync_reopen() {
+        let (mut env, ctx, [first, _, _]) =
+            section1041b_fixture(RarBoundaryBranchBook::DirectRar, false);
+        let next = first.parent().unwrap().join("01-B-images");
+        std::fs::create_dir(&next).unwrap();
+        let bytes = crate::rar_loader::read_entry_bytes(&first, "A/p1.png").unwrap();
+        std::fs::write(next.join("page.png"), bytes).unwrap();
+        section1041b_open(&mut env.app, &ctx, &first);
+        section1047_enable_favsearch(&mut env.app, &first);
+        env.app
+            .boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+        let pending = env.app.folder_nav_pending.as_mut().unwrap();
+        let result = pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        pending.rx = rx;
+        tx.send(result).unwrap();
+        // Dispatch only the DFS result, without classifier/preflight polling:
+        // the pre-scanned ordinary folder is installed synchronously, while its
+        // fullscreen open can wait for the existing hydration/permission owner.
+        let result = env.app.poll_folder_nav().unwrap();
+        assert!(result.hit_image_folder);
+        assert!(matches!(&result.target,
+            Some(FolderNavTarget { route: FolderNavRoute::FullFeature(path), scanned: FolderNavScanResult::Ready(_), .. })
+                if path == &next));
+        env.app.apply_folder_nav_result(&ctx, result);
+        assert_eq!(env.app.effective_folder().as_ref(), Some(&next));
+        assert_eq!(env.app.favsearch.nav_stack.last(), Some(&next));
+        assert!(
+            env.app
+                .top_level_grid_view
+                .open_path_classification()
+                .is_none()
+        );
+        assert!(
+            env.app
+                .top_level_grid_view
+                .history_navigation_transition()
+                .is_none()
+        );
+        assert!(
+            env.app.fullscreen_idx == Some(0)
+                || env.app.sidecar_restore_active()
+                || env.app.book_composition_permission.open_pending(),
+            "the accepted reopen must remain with hydration or permission until displayed"
+        );
+        rar_boundary_settle(&mut env.app, &ctx);
+        assert_eq!(env.app.fullscreen_idx, Some(0));
+        assert_eq!(env.app.items[0], GridItem::Image(next.join("page.png")));
+        assert_eq!(env.app.effective_folder().as_ref(), Some(&next));
+        assert_eq!(env.app.favsearch.nav_stack.last(), Some(&next));
+        rar_boundary_ready_page(&mut env.app, &ctx, 0);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1047_branch_only_unsupported_scope_enters_and_advances() {
+        // UnRAR normalizes ':' to '_' in Windows headers, so RAR cannot supply
+        // this unsupported scope. ZIP preserves the literal name under test.
+        let (mut env, first, second) = rar_boundary_subfolders_fixture(RarBoundaryBranchBook::Zip);
+        section1047_write_scope_rejected_zip(&second, &first, true);
+        assert!(crate::book_scope::BookScopeKey::archive(&second, &["01:巻".into()]).is_err());
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        app.load_folder_or_convert_archive_with_auto_fullscreen(first, false);
+        rar_boundary_settle(app, &ctx);
+        rar_boundary_prepare_last(app, &ctx);
+        app.boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(app.effective_folder().as_ref(), Some(&second));
+        let landing = rar_boundary_branch_landing(app);
+        assert_eq!(landing.prefix, "01:巻");
+        assert_eq!(landing.displayed.as_deref(), Some("page:01:巻/page01.png"));
+        rar_boundary_ready_page(app, &ctx, 0);
+        app.boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(app.effective_folder().as_ref(), Some(&second));
+        let next = rar_boundary_branch_landing(app);
+        assert_eq!(next.prefix, "02巻");
+        assert_eq!(next.displayed.as_deref(), Some("page:02巻/page03.png"));
+        rar_boundary_ready_page(app, &ctx, 0);
+    }
+
+    fn section1047_write_scope_rejected_zip(book: &Path, source: &Path, chapters: bool) {
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(book).unwrap());
+        for page in 1..=if chapters { 4 } else { 2 } {
+            let bytes =
+                crate::rar_loader::read_entry_bytes(source, &format!("page{page:02}.png")).unwrap();
+            let chapter = if page <= 2 { "01:巻" } else { "02巻" };
+            writer
+                .start_file(
+                    format!("{chapter}/page{page:02}.png"),
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+            std::io::Write::write_all(&mut writer, &bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    fn section1047_scope_rejected_saved_root_fixture() -> (
+        crate::app::AppTestEnvForTest,
+        egui::Context,
+        PathBuf,
+        crate::book_composition::BookCompositionProcessOwner,
+    ) {
+        let (mut env, first, second) = rar_boundary_subfolders_fixture(RarBoundaryBranchBook::Zip);
+        let ctx = egui::Context::default();
+        let (service, owner) = crate::book_composition::BookCompositionService::spawn_at(
+            env.tmp.path().join("scope-rejected-composition"),
+            None,
+        )
+        .unwrap();
+        service
+            .prepare(
+                crate::book_scope::BookScopeKey::archive(&second, &[]).unwrap(),
+                crate::book_composition::PageDomain::ArchiveLevel {
+                    prefix: String::new(),
+                },
+            )
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+            .status
+            .unwrap();
+        let app = &mut env.app;
+        app.install_book_composition_runtime(service);
+        assert!(app.book_composition_service.is_some());
+        app.edit_preview_repaint_ctx = Some(ctx.clone());
+        app.settings.book_nav_resume = crate::settings::ResumeMode::Resume;
+        // Reading a collapsed wrapper is a root read, so its saved page belongs
+        // to the released legacy key even though its displayed name has a colon.
+        section1047_write_scope_rejected_zip(&second, &first, false);
+        app.load_zip_as_folder(second.clone(), StartupListIntent::ExplicitList);
+        rar_boundary_settle(app, &ctx);
+        assert!(app.zip_nav.as_ref().unwrap().at_root());
+        assert_eq!(app.zip_nav.as_ref().unwrap().current().join("/"), "01:巻");
+        let root_key = crate::book_resume_key::BookResumeKey::legacy(&second);
+        assert_eq!(app.current_book_resume_key(), Some(root_key.clone()));
+        app.open_fullscreen(1, HistoryTrigger::UserChosen);
+        rar_boundary_settle(app, &ctx);
+        rar_boundary_ready_page(app, &ctx, 1);
+        app.record_book_resume(1);
+        let writer = app.book_resume_writer.as_ref().unwrap();
+        let saved = writer
+            .read_position_after(&root_key.storage_key(), writer.watermarks().admitted)
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        saved.status.unwrap();
+        let saved_position = saved.position.unwrap();
+        assert_eq!(saved_position.page, 1);
+        assert_eq!(
+            saved_position.identity,
+            crate::book_resume_db::PageIdentity::for_item(&app.items[1], Some(&second))
+        );
+        // Leave B before changing its bytes, then add a sibling chapter. B now
+        // opens on a branch list, while the old root position still points at
+        // 01:巻/page02.png and can resolve after the new level's index is ready.
+        app.handle_fullscreen_close_request_immediate();
+        rar_boundary_settle(app, &ctx);
+        app.load_folder_or_convert_archive_with_auto_fullscreen(first.clone(), false);
+        rar_boundary_settle(app, &ctx);
+        rar_boundary_prepare_last(app, &ctx);
+        section1047_write_scope_rejected_zip(&second, &first, true);
+        assert_eq!(app.book_resume_db.as_ref().unwrap().get(&second), Some(1));
+        (env, ctx, second, owner)
+    }
+
+    fn section1047_assert_scope_rejected_first(app: &App, book: &Path) {
+        assert_eq!(app.effective_folder().as_deref(), Some(book));
+        assert_eq!(app.zip_nav.as_ref().unwrap().current().join("/"), "01:巻");
+        assert_eq!(
+            app.fullscreen_idx,
+            Some(0),
+            "the new chapter starts at page01, not the saved root page02"
+        );
+        assert_eq!(rar_boundary_landing(app).displayed, "01:巻/page01.png");
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1047_unsupported_scope_resume_ctrl_down_and_inner_dfs_start_first()
+     {
+        let (mut env, ctx, second, _owner) = section1047_scope_rejected_saved_root_fixture();
+        let app = &mut env.app;
+        app.boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+        rar_boundary_settle(app, &ctx);
+        section1047_assert_scope_rejected_first(app, &second);
+        rar_boundary_ready_page(app, &ctx, 0);
+        app.boundary_advance_rar_input_for_test(&ctx, "ctrl-down");
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(rar_boundary_landing(app).displayed, "02巻/page03.png");
+        rar_boundary_ready_page(app, &ctx, 0);
+        // The sibling Err path uses ZipDfs/FirstInBook, rather than DeferredBook;
+        // it must also keep starting at the first page with Resume enabled.
+        app.boundary_advance_rar_input_for_test(&ctx, "ctrl-up");
+        rar_boundary_settle(app, &ctx);
+        section1047_assert_scope_rejected_first(app, &second);
+        rar_boundary_ready_page(app, &ctx, 0);
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1047_unsupported_scope_resume_after_enumerate_starts_first() {
+        let (mut env, ctx, second, _owner) = section1047_scope_rejected_saved_root_fixture();
+        let app = &mut env.app;
+        let saved_root = app
+            .book_resume_db
+            .as_ref()
+            .unwrap()
+            .get_position(&second)
+            .unwrap();
+        assert_eq!(saved_root.page, 1);
+        // Exercise the asynchronous enumeration checkpoint explicitly. Physical
+        // staged Ctrl+Down above can install a pre-enumerated tree; that alone
+        // would miss the DeferredBook re-evaluation reported by the reviewer.
+        app.begin_fs_folder_navigation_sequence(&ctx, app.fullscreen_idx.unwrap());
+        app.close_fullscreen_for_folder_nav_reopen();
+        app.load_zip_as_folder(second.clone(), StartupListIntent::PageContinuation);
+        assert!(app.zip_enumerate_pending.is_some());
+        assert_eq!(
+            app.reopen_fullscreen_after_folder_nav_load(
+                &ctx,
+                false,
+                false,
+                HistoryTrigger::UserChosen
+            ),
+            "enumerate_defer"
+        );
+        let deferred = app.fs_nav_after_pdf_enumerate.as_ref().unwrap();
+        assert!(matches!(
+            deferred.target,
+            DeferredFsTarget::First(ArchiveBookEntry::Dfs(_))
+        ));
+        assert_eq!(
+            deferred.resume_to_last_page,
+            DeferredBookResume::AwaitingFence
+        );
+        // Stop at the real DeferredBook permission owner, hold its real reply
+        // until the new level's index is ready, then let that request re-evaluate.
+        // Without FirstPage the retained root position now resolves to page02.
+        app.section1047_complete_deferred_book_after_index_for_test(&ctx, &saved_root);
+        rar_boundary_settle(app, &ctx);
+        section1047_assert_scope_rejected_first(app, &second);
+        rar_boundary_ready_page(app, &ctx, 0);
+    }
+
     fn section1041b_fixture(
         kind: RarBoundaryBranchBook,
         chapters: bool,
