@@ -4939,6 +4939,9 @@ enum DeferredFsOpenOutcome {
 #[derive(Debug, PartialEq, Eq)]
 enum FullscreenNavTarget {
     Page(usize),
+    /// A newly descended level without a supported book scope. Its first-page
+    /// intent must replace any outer-book resume captured before the descent.
+    FirstPage(usize),
     ArchiveBook(ArchiveBookTarget),
 }
 
@@ -46257,23 +46260,30 @@ impl App {
             self.defer_book_projection_open(deferred);
             return DeferredFsOpenOutcome::WaitingComposition;
         }
-        if matches!(deferred.archive_entry(), ArchiveBookEntry::Dfs(_))
-            && let Some(FullscreenNavTarget::ArchiveBook(target)) = self
-                .find_fullscreen_nav_target_filtered(
-                    !deferred.resume_slideshow,
-                    deferred.archive_entry(),
-                )
-        {
-            // Preserve the existing DFS continuation through index preparation
-            // and Hidden permission results. This is a new book, always at start.
-            deferred.target = DeferredFsTarget::CurrentArchiveBook(target);
-            deferred.resume_to_last_page = DeferredBookResume::First;
-            return if self.attach_archive_book_index_continuation(deferred) {
-                DeferredFsOpenOutcome::WaitingComposition
-            } else {
-                crate::logger::log("archive branch DFS: missing index continuation");
-                DeferredFsOpenOutcome::NoPlayableItem
-            };
+        if matches!(deferred.archive_entry(), ArchiveBookEntry::Dfs(_)) {
+            match self.find_fullscreen_nav_target_filtered(
+                !deferred.resume_slideshow,
+                deferred.archive_entry(),
+            ) {
+                Some(FullscreenNavTarget::ArchiveBook(target)) => {
+                    // Preserve the existing DFS continuation through index preparation
+                    // and Hidden permission results. This is a new book, always at start.
+                    deferred.target = DeferredFsTarget::CurrentArchiveBook(target);
+                    deferred.resume_to_last_page = DeferredBookResume::First;
+                    return if self.attach_archive_book_index_continuation(deferred) {
+                        DeferredFsOpenOutcome::WaitingComposition
+                    } else {
+                        crate::logger::log("archive branch DFS: missing index continuation");
+                        DeferredFsOpenOutcome::NoPlayableItem
+                    };
+                }
+                Some(FullscreenNavTarget::FirstPage(_)) => {
+                    // Scope-less descent also starts a new level. Keep First in
+                    // the same DeferredBook request across permission re-evaluation.
+                    deferred.resume_to_last_page = DeferredBookResume::First;
+                }
+                Some(FullscreenNavTarget::Page(_)) | None => {}
+            }
         }
         let collection_continuation = match &deferred.target {
             DeferredFsTarget::CollectionNavigation(continuation) => Some(continuation.clone()),
@@ -67404,7 +67414,7 @@ impl App {
                 _ => None,
             });
         let target_idx = match self.find_fullscreen_nav_target_filtered(include_video, entry) {
-            Some(FullscreenNavTarget::Page(idx)) => Some(idx),
+            Some(FullscreenNavTarget::Page(idx) | FullscreenNavTarget::FirstPage(idx)) => Some(idx),
             Some(FullscreenNavTarget::ArchiveBook(target)) => {
                 let mut deferred = self.fullscreen_folder_nav_reopen_request(
                     entry,
@@ -68352,7 +68362,7 @@ impl App {
                     // Match zip_nav_dfs_fullscreen: keep the selected level and
                     // read its first visible page without a persistence scope.
                     crate::logger::log(format!("archive DFS: unsupported book scope: {reason}"));
-                    find_image(self).map(FullscreenNavTarget::Page)
+                    find_image(self).map(FullscreenNavTarget::FirstPage)
                 }
             };
         }

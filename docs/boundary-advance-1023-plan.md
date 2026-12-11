@@ -753,7 +753,8 @@ item 3（独立窓の物理 DFS と書庫内 DFS の優先順位）は対象外�
 - scope の Ok / Err に共通して nav を確定し、`zip_nav_show_current_level(PageContinuation)` を実行する。
   Ok は従来の ArchiveBook target、Err は既存 `zip_nav_dfs_fullscreen` と同じ
   `archive DFS: unsupported book scope` のログを記録し、`find_image` の先頭の可視画像系を
-  `FullscreenNavTarget::Page` で返す。画像がなければ None。既存 `zip_nav_dfs_fullscreen` 本体は変更しない。
+  `FullscreenNavTarget::FirstPage` で返す（初回実装の Page から下記 P2 対応で変更）。
+  画像がなければ None。既存 `zip_nav_dfs_fullscreen` 本体は変更しない。
 - `src/book_scope.rs::validate_relative_reference` が `:` / NUL、絶対・空・過大参照や
   空 / `.` / `..` component を拒むことを確認した。テスト名は実際に拒まれる `01:巻` を使い、
   scope の Err も明示 assert する。実 Windows フォルダへ展開せず、書庫内の名前として扱う。
@@ -778,8 +779,10 @@ item 3（独立窓の物理 DFS と書庫内 DFS の優先順位）は対象外�
 ZIP / 直接 RAR は全画面先頭着地・stack 一度の push・次の Ctrl+↓ の起点を検査し、
 queued_steps は既に受理した追加 1 ステップを accumulator に与えて継続先を検査する。
 確認付き RAR は実 callback の確認→実変換→先頭着地→次の本、Esc 取消→元の本と stack 保持→
-再要求の受理・変換を検査する。通常画像フォルダは DFS 回収の直後、追加 worker poll 前の同期再開を検査する。
-非対応巻名は ZIP / 直接 RAR / キャッシュ RAR の 3 形式で 01:巻 の先頭と次の 02巻 の先頭を検査する。
+再要求の受理・変換を検査する。通常画像フォルダは DFS 回収直後の同期一覧採用と classifier/preflight 非使用を検査し、
+既存の hydration / 構成許可の準備完了後に全画面の先頭着地を検査する。
+非対応巻名は literal な `:` を保持する ZIP で 01:巻 の先頭と次の 02巻 の先頭を検査する
+（初回の RAR fixture と即時再開の前提は下記の統括テスト結果を受けて訂正）。
 
 統括の nextest 用 filter:
 
@@ -795,3 +798,88 @@ test(boundary_advance_1023) | test(manual_nav_wrap) | test(section1046_)
 
 `htdocs/mimageviewer/manual/` のコンテナ検索・全画面・書庫移動の記述を検索したが、
 今回の「お気に入り検索から書庫へ進むと閉じる」という制限の記述は見つからず、マニュアルは変更しない。
+
+### 独立レビュー P2: 非対応巻名への降下後の root 位置の再適用
+
+利用者から受けた独立レビュー（別 GPT-6.1 Sol / xhigh、read-only）は `5fb2a90f7` に対して
+**REVISE**。指摘はコード上で真と判定し、修正済み・統括のテストと再レビュー待ち。
+今回も cargo build / check / test / nextest は未実行（fmt のみ）。製品起動・commit は行わない。
+今回の `cargo fmt --all` と `git diff --check` は成功。修正前後のテスト結果は未取得。
+
+- `open_deferred_fullscreen_after_enumerate` は降下前に `capture_deferred_book_resume` で root の
+  保存位置を捕捉する。従来の selector の Err は通常の Page と区別できず、Ok の ArchiveBook だけに
+  適用する `DeferredBookResume::First` の設定を通らなかった。最初の解決時に新階層の索引が未準備でも、
+  許可待ちの `BookTargetRoute::DeferredBook` が同じ request を再評価すると、保持した
+  `Captured { key: LegacyPath, position: page02 }` から外側の位置を再適用できる。
+  `BookResumeKey::for_archive` は単一 wrapper を collapse した root も LegacyPath にするので、
+  後から第二巻が増えて branch になった書庫でこの保存位置が実際の対象となる。
+- 既存 selector 型 `FullscreenNavTarget` に同期の選択結果 `FirstPage(idx)` を加え、
+  branch_only の scope Err のみが返す。列挙後の呼び出し元はこれを受けて、Ok と同様に
+  既存 request の `resume_to_last_page` を First に更新する。その値が DeferredBook の再評価にも残る。
+  同期 reopen は通常の Page と同じページ選択を行う。新しい非同期 continuation 型・pending・bool・Option
+  の状態は追加しない。外側の保存位置を削除したり、Resume 設定自体を変更したりしない。
+- 同型経路の `zip_nav_dfs_fullscreen` Err → `complete_book_zip_dfs_target` も確認した。
+  こちらは `defer_book_composition_zip_dfs_open` が `ZipDfs` / `FirstInBook` を保持し、
+  許可待ち後も `complete_book_zip_dfs_target` に戻る。DeferredBook の保存位置の再解決を通らないため、
+  同じ欠陥はなく製品コードを変更しない。下記 Ctrl+↑ の帰路でも先頭着地を検査する。
+
+追加回帰（`src/app/tests/manual_nav_wrap.rs`、未実行）:
+
+- `boundary_advance_1023_section1047_unsupported_scope_resume_ctrl_down_and_inner_dfs_start_first`:
+  `book_nav_resume = Resume`（続きから）で `01:巻/page02.png` を単一 wrapper の legacy root 位置として
+  実 writer に保存し、FIFO 読取で保存を確認する。別の本へ出てから第二巻を追加し、実 Ctrl+↓ で
+  非対応名の第一巻の先頭へ、次の Ctrl+↓ で第二巻へ、Ctrl+↑ で非対応名の第一巻の先頭へ戻る。
+- `boundary_advance_1023_section1047_unsupported_scope_resume_after_enumerate_starts_first`:
+  同じ保存済み fixture で実 ZIP 列挙 worker と `reopen_fullscreen_after_folder_nav_load` を使い、
+  `First(Dfs)` / `AwaitingFence` の列挙後再開を明示的に通す。索引・許可の準備が終わっても page01 を要求する。
+  初回コードでは Captured(root/page02) が残り page02 を選び得る箇所を覆う（修正前後の実行は統括へ引き継ぐ）。
+  物理 staged の Ctrl+↓ は列挙済みツリーを install できるため、それだけではこの経路の回帰にならない。
+
+今回の nextest 用 filter（2件）:
+
+```text
+test(boundary_advance_1023_section1047_unsupported_scope_resume_)
+```
+
+§1.1047 全体は `test(boundary_advance_1023_section1047_)`。簡素化・まれな失敗の方針と
+detached 非変更の範囲は上記を維持する。独立レビュー ACCEPT は未取得。
+
+### 統括の初回テスト結果と fixture の訂正
+
+利用者から受けた統括の実行結果: `5fb2a90f7`（上記 FirstPage 修正前）に対し、
+`test(boundary_advance_1023) | test(manual_nav_wrap) | test(section1046_)` は 172 件中 170 成功・2 失敗。
+失敗は初回追加の `branch_only_unsupported_scope_enters_and_advances` と
+`favsearch_image_folder_keeps_sync_reopen`。FirstPage と `unsupported_scope_resume_*` 2 件はまだ未検証。
+下記は source inspection による判定と fixture 修正であり、修正後の実行結果は未取得。
+
+- RAR の `:` 名: Windows の UnRAR `Archive::ConvertFileHeader` はヘッダーを公開する前に
+  `:` を `_` へ置換する（`unrar_sys 0.5.8` の `vendor/unrar/arcread.cpp:1421–1427`、
+  RAR5 の呼出元は同ファイル 891 行）。Rust wrapper はその `filename_w` を PathBuf にする
+  （`crates/unrar-patched/src/open_archive.rs:650`）。mIV の `normalized_entry_name`
+  （`src/rar_loader.rs:175`）は区切りの置換だけを行い、列挙・読み出しとも同じ変換済み名前を使う。
+  `read_entry_bytes` はこの名前と wanted を照合するため（同 699 行付近）、helper が元名
+  `01:巻/page01.png` を要求すると見つからない。製品が列挙する名は `01_巻/page01.png` となり、
+  今回検査したい非対応 scope を供給しない。fixture の前提違いと判定した。
+  当該回帰は ZIP に統一して、BookScopeKey の Err、全画面先頭着地、次の巻への前進の期待を保持する。
+  r2 の resume 2 件も同じ ZIP writer を共有し、RAR は通常名の PNG payload を得るためだけに使う。
+  RAR の literal `:` 名がそのまま引けない点は依存先の Windows 名前変換として記録し、製品側は変更しない。
+- 通常画像フォルダ: `1b9966568:src/app.rs:68069` の Favsearch 同期枝は、同期の一覧採用後に
+  `reopen_fullscreen_after_folder_nav_load` を呼ぶ。同 67460 行の `open_fullscreen_with_adoption` は、
+  同 78280 / 78294 行で既存の構成許可または sidecar owner に open を渡し得る。
+  そのため、Loaded は即時 `fullscreen_idx = Some(0)` の保証ではない。この二つの owner の実装は
+  `1b9966568` → `5fb2a90f7` で変更されていない。今回の境界ヒントは `hit_image_folder = true` なら通らず、
+  staged 枝も通常フォルダでは成立しないので、製品の退行ではなくテストの即時性の前提違いと判定した。
+  DFS 結果が画像あり・通常フォルダ・事前 scan 済みであること、適用直後の目的地採用と
+  classifier/preflight 非使用を明示 assert する。全画面がまだ無い場合は既存 hydration / open permission owner の
+  継続を要求し、既存 tick で準備完了後に `fullscreen_idx = Some(0)` と実際の `page.png`、目的地、stack 末尾を
+  再確認する。先頭着地の期待は保持し、製品へ待ち・再試行・ガードは追加しない。
+
+今回も cargo は fmt のみ、製品起動・commit は行わない。r2 の製品差分は維持し、
+今回追加の製品修正はない。今回の `cargo fmt --all` と `git diff --check` は成功。
+統括のテストと独立再レビュー待ち。確認を引き継ぐ filter:
+
+```text
+test(boundary_advance_1023_section1047_)
+```
+
+関連回帰全体は上記と同じ `test(boundary_advance_1023) | test(manual_nav_wrap) | test(section1046_)`。
