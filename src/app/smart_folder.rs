@@ -2873,6 +2873,11 @@ impl App {
                 self.bind_smart_folder_navigation_sequence(request_id);
             }
         }
+        // ArchiveConvert is a wait for the archive owner, not a worker of its own.
+        // Start it only after the accepted DFS request owns its reopen/queued steps.
+        if kind == SmartChildKind::ConvertibleArchive {
+            self.start_smart_archive_conversion_current();
+        }
         Ok(())
     }
 
@@ -10666,6 +10671,10 @@ mod page_edit_item_change_tests;
 #[cfg(all(test, windows))]
 #[path = "smart_folder_close_focus_tests.rs"]
 mod close_focus_tests;
+
+#[cfg(all(test, windows))]
+#[path = "smart_folder_archive_dialog_1046_tests.rs"]
+mod archive_dialog_1046_tests;
 
 #[cfg(test)]
 pub(crate) use tests::install_rating_rule_test_root;

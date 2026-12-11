@@ -876,6 +876,22 @@ importは選択originへ復元する前に対象ページ区分のsource/cache�
   holdover と nav lock を維持し、変換完了後にキャッシュ ZIP を開いてフルスクリーンへ
   復帰する。確認ダイアログ、パスワード入力、エラー、キャンセルなどユーザー操作が
   必要な状態へ入った場合は復帰予約を破棄し、従来どおり一覧/ダイアログ操作へ戻す。
+  staged 本移動は別の既存 owner が採用前の本を保持するため、通常静止画全画面ではその
+  viewport 上に確認・パスワード・エラーを表示し、確定後は全画面で次の本の先頭に着地する。
+  キャンセル時は元の本にとどまり、移動要求の終了後は前後に送れる。
+- **書庫ダイアログの回収と描画先 (§1.1046)**: `service_archive_convert` が ROOT の描画前 service
+  段で一度だけ結果を回収・採用する。ダイアログを描かない native backdrop/embedded 等の早期 return
+  でも回収する。描画先は一つに決め、通常静止画全画面では既存 EPUB/PDF と同じ callback、
+  通常表示/embedded では ROOT に描く。native 動画は文書ダイアログを presenter の上に出す経路が
+  ないため、確認・パスワード・エラー待ちになったら native 全画面を抜けて通常表示で操作する。
+  表示終了は通常 close の要求取消から分離し、Smart の採用待ち transition と Collection の sequence を
+  保持する。Collection の移管済み `PreparedCollectionPhysicalNavigation` は受理済み目的地を保持し、
+  古い fullscreen index に依存せず source/generation/sequence/revision/exact target を照合する。
+  明示 close／別移動／取消による失効は維持する。3 経路の翌フレームと確認後着地の回帰を追加した。
+  ROOT の描画は検索の Esc router より前の conversion 段で行う。embedded 等の早期 return は
+  return 前に描き、通常経路と排他的にして一 pass 一回を保つ。update 後の owner 段では重ねて描かない。
+  直接読める RAR では全画面を抜けるための処理や変換確認を追加しない。detached の配送は変えない。
+  実装済み・統括のテストとレビュー待ち。実 OS viewport/native presenter の実機確認は未実施。
 
 ---
 

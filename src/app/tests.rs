@@ -18670,7 +18670,7 @@ mod startup_open_path_resolve_tests {
 
     fn show_archive_convert_dialog_frame(app: &mut App, ctx: &egui::Context) {
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
     }
@@ -19300,7 +19300,7 @@ mod startup_open_path_resolve_tests {
                 }],
                 ..Default::default()
             },
-            |ctx| app.show_archive_convert_dialog(ctx),
+            |ctx| app.service_and_show_archive_convert_for_test(ctx),
         )
         .drop_without_applying_deltas();
 
@@ -19340,7 +19340,9 @@ mod startup_open_path_resolve_tests {
             .build_ui(move |root_ui| {
                 let ctx = &root_ui.ctx().clone();
 
-                app_for_ui.borrow_mut().show_archive_convert_dialog(ctx);
+                app_for_ui
+                    .borrow_mut()
+                    .service_and_show_archive_convert_for_test(ctx);
             });
 
         harness.step();
@@ -19455,7 +19457,7 @@ mod startup_open_path_resolve_tests {
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -19493,7 +19495,7 @@ mod startup_open_path_resolve_tests {
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -19664,7 +19666,7 @@ mod startup_open_path_resolve_tests {
         );
         let before = app.current_folder.clone();
 
-        app.show_archive_convert_dialog(&egui::Context::default());
+        app.service_and_show_archive_convert_for_test(&egui::Context::default());
 
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.archive_convert.is_none());
@@ -31810,7 +31812,7 @@ mod phase_c_folder_nav_history_tests {
             .unwrap();
             let ctx = egui::Context::default();
             ctx.run_pass(egui::RawInput::default(), |ctx| {
-                app.show_archive_convert_dialog(ctx)
+                app.service_and_show_archive_convert_for_test(ctx)
             })
             .drop_without_applying_deltas();
             finish_staged_physical_history_for_test(&mut app);
@@ -55459,7 +55461,7 @@ mod favorite_adjustment_defaults_tests {
         app.archive_convert.as_mut().unwrap().pending_direct_nav = Some(direct_path.clone());
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
         assert!(app.archive_convert.is_none());
@@ -55517,7 +55519,7 @@ mod favorite_adjustment_defaults_tests {
         ));
 
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -55585,7 +55587,7 @@ mod favorite_adjustment_defaults_tests {
         ));
 
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -77998,7 +78000,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 state.pending_nav = Some(backing.clone());
             }
             ctx.run_pass(egui::RawInput::default(), |ctx| {
-                app.show_archive_convert_dialog(ctx)
+                app.service_and_show_archive_convert_for_test(ctx)
             })
             .drop_without_applying_deltas();
             complete_detached_archive_page_enumeration(&mut app, &backing, &["page.jpg"]);
@@ -78028,7 +78030,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -78066,7 +78068,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -78105,7 +78107,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -78146,7 +78148,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -78358,7 +78360,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -78430,7 +78432,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -82265,10 +82267,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 )
                 .is_err()
             );
-            app.show_archive_convert_dialog(&ctx);
+            app.service_and_show_archive_convert_for_test(&ctx);
             handle.local_disconnect();
             app.poll_remote_session(&ctx);
-            app.show_archive_convert_dialog(&ctx);
+            app.service_and_show_archive_convert_for_test(&ctx);
             assert_ne!(app.current_folder.as_deref(), Some(target.as_path()));
             assert!(app.fullscreen_idx.is_none());
         }
@@ -103139,7 +103141,7 @@ mod smart_folder_transition_tests {
                 }],
                 ..Default::default()
             },
-            |ctx| app.show_archive_convert_dialog(ctx),
+            |ctx| app.service_and_show_archive_convert_for_test(ctx),
         )
         .drop_without_applying_deltas();
 
@@ -103176,7 +103178,7 @@ mod smart_folder_transition_tests {
         .unwrap();
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
     }
@@ -104605,7 +104607,7 @@ mod smart_folder_transition_tests {
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -104643,7 +104645,7 @@ mod smart_folder_transition_tests {
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -104717,7 +104719,7 @@ mod smart_folder_transition_tests {
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 
@@ -104787,7 +104789,7 @@ mod smart_folder_transition_tests {
 
         let ctx = egui::Context::default();
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
 

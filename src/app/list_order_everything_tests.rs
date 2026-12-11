@@ -1089,10 +1089,10 @@ fn finish_modal_landing_and_return(app: &mut App, ctx: &egui::Context, fixture: 
 }
 
 fn tick_archive_conversion_dialog(app: &mut App, ctx: &egui::Context) {
-    // Headless egui rendering consumes the same completion routing as App::update.
+    // Run the same service and then rendering checkpoints as App::update.
     // No native window is opened and no desktop input is sent.
     ctx.run_pass(egui::RawInput::default(), |ctx| {
-        app.show_archive_convert_dialog(ctx);
+        app.service_and_show_archive_convert_for_test(ctx);
     })
     .drop_without_applying_deltas();
     if let Some(state) = &app.archive_convert {

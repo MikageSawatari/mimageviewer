@@ -146,7 +146,7 @@ pub(super) fn settle(app: &mut App) {
         app.poll_direct_navigation_scan_for_test(&ctx);
         app.poll_collection_history_transition(&ctx);
         ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_archive_convert_dialog(ctx);
+            app.service_and_show_archive_convert_for_test(ctx);
         })
         .drop_without_applying_deltas();
         app.poll_zip_enumerate();

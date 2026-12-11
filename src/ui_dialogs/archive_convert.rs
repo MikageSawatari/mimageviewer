@@ -408,7 +408,7 @@ impl App {
     /// `archive_source_override` / `address` を元パスに書き戻す。
     ///
     /// Enter / ダブルクリックのキャッシュヒット経路で使う。変換直後の
-    /// pending_nav 経路は `show_archive_convert_dialog` 内で直接処理する
+    /// pending_nav 経路は `service_archive_convert` 内で直接処理する
     /// (そちらは `archive_convert` のライフサイクルと絡むため)。
     /// `auto_fullscreen` は **明示的なオープン** (グリッド Enter / ダブルクリック /
     /// ゲームパッド / 起動引数・SendTo × 設定 ON) のときだけ true。履歴の戻る/進む・アドレスバー経由の
@@ -1007,8 +1007,8 @@ impl App {
         self.cancel_archive_convert_for_navigation("main_grid_archive_owner_stale")
     }
 
-    /// 毎フレーム呼ばれるダイアログ描画・メッセージ処理のエントリポイント。
-    pub(crate) fn show_archive_convert_dialog(&mut self, ctx: &egui::Context) {
+    /// ROOT の service 段で毎フレーム一度だけ、結果回収と採用を行う。
+    pub(crate) fn service_archive_convert(&mut self, ctx: &egui::Context) {
         if self.remote_session_blocks_local_control()
             && self.cancel_archive_view_open_for_remote_session()
         {
@@ -1467,13 +1467,27 @@ impl App {
             }
         }
 
-        if self.archive_convert.as_ref().is_some_and(|s| {
-            archive_convert_window_suppressed(&s.phase, s.suppress_confirm, s.allow_direct_read)
-        }) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        if let Some(state) = &self.archive_convert {
+            // The native backdrop never calls the dialog renderer. Keep the existing
+            // scan/convert polling cadence at the result owner instead of at the Window.
+            let delay = match state.phase {
+                ArchiveConvertPhase::Scanning => Some(100),
+                ArchiveConvertPhase::Converting { .. } => Some(80),
+                _ => None,
+            };
+            if let Some(delay) = delay {
+                ctx.request_repaint_after(std::time::Duration::from_millis(delay));
+            }
+        }
+    }
+
+    /// 描画と利用者操作だけを担当する。worker の回収・採用はここでは行わない。
+    pub(crate) fn show_archive_convert_dialog(&mut self, ctx: &egui::Context) {
+        if Some(ctx.viewport_id()) != self.archive_convert_dialog_viewport()
+            || !self.archive_convert_dialog_visible()
+        {
             return;
         }
-
         let enter_pressed = self.dialog_enter_pressed(ctx);
         let escape_pressed = self.dialog_escape_pressed(ctx);
         let Some(state) = self.archive_convert.as_mut() else {
@@ -1541,7 +1555,6 @@ impl App {
                 match &state.phase {
                     ArchiveConvertPhase::Scanning => {
                         should_close = draw_archive_status_content(ui, &src_name, ArchiveStatus::Scanning);
-                        ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     }
                     ArchiveConvertPhase::PasswordRequired { message, .. } => {
                         ui.label(format!(
@@ -1613,7 +1626,6 @@ impl App {
                         let bytes = progress.bytes_written.load(Ordering::Relaxed);
                         cancel_convert = draw_archive_status_content(ui, &src_name,
                             ArchiveStatus::Converting { done, total, bytes });
-                        ctx.request_repaint_after(std::time::Duration::from_millis(80));
                     }
                     ArchiveConvertPhase::Error { message } => {
                         should_close = draw_archive_status_content(ui, &src_name, ArchiveStatus::Error(message));
@@ -1683,6 +1695,12 @@ impl App {
                 self.release_fs_nav_lock();
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn service_and_show_archive_convert_for_test(&mut self, ctx: &egui::Context) {
+        self.service_archive_convert(ctx);
+        self.show_archive_convert_dialog(ctx);
     }
 
     /// バックグラウンドメッセージを取り込んでフェーズ遷移させる。

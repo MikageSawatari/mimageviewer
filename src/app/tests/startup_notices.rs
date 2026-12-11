@@ -686,7 +686,7 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
             };
             deliver.send(message).unwrap();
             ctx.run_pass(egui::RawInput::default(), |ctx| {
-                app.show_archive_convert_dialog(ctx)
+                app.service_and_show_archive_convert_for_test(ctx)
             })
             .drop_without_applying_deltas();
             assert!(app.archive_convert.is_none());

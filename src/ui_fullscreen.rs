@@ -32504,6 +32504,7 @@ impl App {
                     // and drain its conversion here; the root update only sees the main bundle.
                     if !embedded {
                         self.service_mounted_document_open_dialogs(ctx);
+                        self.show_archive_convert_dialog(ctx);
                     }
 
                     // 外部ツールへ渡すファイルの準備進捗も、押された viewport 上に出す。

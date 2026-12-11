@@ -619,7 +619,67 @@ ZIP / 直接 RAR / キャッシュ RAR は共通。PDF の通常の先頭ペー�
 | sidecar / ページ索引準備 | 変更なし。開始時に起床し、`poll_sidecar_restore_projected` の keep tail が pending 中 16 ms の再要求を続ける。 |
 | Collection snapshot / prepare / candidate preflight / PDF password preflight | 変更なし。`CollectionNavigationPending::poll_delay` と `poll_collection_navigation` の末尾が各 phase を再要求し、snapshot 開始も 16 ms を要求する。物理 child は修正済みの共通 preflight を使う。 |
 | SmartFolder child scan / prepare / preflight | 変更なし。既存 transition poll の pending 再要求に乗る。物理履歴の共通 preflight には上の修正が効く。 |
-| RAR の直接読み判定・変換 / EPUB 変換 | 変更なし。モーダルの準備/変換 phase と抑制中の archive dialog が既に再描画を要求する。変換後の physical preflight は上で修正。 |
+| RAR の直接読み判定・変換 / EPUB 変換 | §1.1041 では変更なし。ただし RAR は結果回収・採用が archive dialog 内にあり、native backdrop の早期 return では未回収だった。通常静止画全画面の確認・パスワード・エラーも ROOT の裏に隠れる (起床とは別問題)。§1.1046 で回収・採用を `render_update_before_frame` の単一 service へ移し、既存 100/80 ms の継続要求もそこで行う。通常静止画全画面は表示中の callback に一か所だけ描画し、native は利用者操作が要るとき通常表示へ戻す。EPUB は既存 owner の回収と静止画全画面 callback を維持。入力時の egui 起床と既存 pending の継続要求があるため、通常経路の repaint 欠落を追加の原因とはしていない。変換後の physical preflight は上で修正。 |
+
+### §1.1046 書庫の回収とダイアログ配送 (2026-12-11)
+
+実装済み・統括のテストとレビュー待ち。変更範囲は書庫の結果回収と main のダイアログ表示先。
+`service_archive_convert` は stale/remote 判定、メッセージ回収、直接 RAR / キャッシュ / 変換結果の
+採用を担当し、描画が早期 return する全フレームで `render_update_before_frame` から一度だけ動く。
+描画には結果回収を残さず、ROOT と既存 fullscreen callback が同じ `archive_convert_dialog_viewport`
+を使う。状態や専用配送 owner を増やさず、既存のモーダルによって操作の組合せを増やさない案を採用した。
+
+agy 指摘 1・3 対応: ROOT の描画を update 後へ移すと先に検索の Esc router が入力を消費したため、
+通常経路は元の `render_main_conversion_dialogs` へ戻す。startup overlay／全画面 close navigation の即時採用／
+native backdrop／静止画 enter 抑止／embedded は排他的な return 前に描く。同じ ROOT pass で二重に
+呼ばないため、描画済みフラグは不要とした。回収位置と fullscreen callback の配送は維持する。
+確定・取消は実 fullscreen callback へのクリック／Esc、描画本体の非回収は宛先 viewport での本文描画、
+ROOT の Esc は実 `App::ui`/`update_frame` の通常・embedded・native 終了直後で検査する。修正後は未実行。
+
+native 動画の黒 backdrop callback には EPUB/PDF を含む文書ダイアログの overlay 経路がないため、
+確認・パスワード・エラー待ちで `close_native_presentation_for_archive_dialog` から既存の表示 teardown と
+`retire_media_output` を使い通常表示へ戻す。通常 content close も Smart の FolderNav 退役と Collection
+sequence 取消を行うため使わない (r1 の P2 は真)。Collection の typed な `PreparedCollectionPhysicalNavigation`
+は、移管前の action gate で受理した目的地を保持する。MAIN の移管後 OuterFullscreen/Slideshow は古い
+`fullscreen_idx` に依存せず、source context・surface/items generation・sequence・target membership・revision/watch
+で検証する。他 context の既存 action 条件と、明示 close／別移動の取消境界は従来どおりである。直接読み可能な RAR の
+完了と確認なし変換にはこの close を掛けない。静止画全画面では staged 本移動の既存 owner を保ち、
+確認後の変換完了で次の本の先頭へ進む。キャンセルは既存の現在の本/一覧への帰路を維持する。
+detached の述語・viewport 配送経路は変更しない。まれな失敗は既定の割り切りで、新たな回復処理なし。
+
+受理時点で先に全画面を抜ける簡素化案は、非同期判定前の直接 RAR まで終了するため不採用。
+既存の採用待ち owner を表示終了から独立させ、新しい pending・表示フラグ・復旧状態は追加しない。
+初回 `6dd25474d` の関連 422 件成功は統括の報告。r1 指摘修正後のテスト・再レビューは未実施。
+
+追加の `boundary_advance_1023_section1046_*` テストは、実 fullscreen callback の pass での描画、
+ROOT 非描画、確認後の変換と先頭着地、キャンセル後の前後送り、描画からの回収分離、native 相当の
+状態でダイアログ描画を呼ばない直接 RAR 採用と確認時の通常表示を検査する。
+さらに `section1046_native_{smart,collection}_request_survives_next_frame_and_lands` は Smart/Collection の
+実 worker を使い、表示終了後の複数フレームと確認後の先頭着地を検査する。
+`section1046_native_collection_explicit_cancel_retires_transferred_request` は明示取消の失効を検査する。
+物理移動の同型テストも複数フレームへ強化し、ダイアログ取消後の別本への往復も追加した。
+r2 では `ConvertiblePasswordRequired` も既存 `PreparedCollectionPhysicalNavigation` への転送に追加した。
+全9 preflight 結果を照合し、`PdfOpenFailure`／`ConvertibleArchive`／`ConvertiblePasswordRequired`／`RarOpen`
+は typed 転送、`PdfPasswordRequired` は専用待機、`Media`／`Folder`／`Zip`／`PdfPages` は通常採用と確認した。
+新しい owner は追加しない。`section1046_native_collection_password_survives_next_frame_and_lands` と
+`section1046_native_collection_password_cancel_retires_transferred_request` は実暗号化 RAR の preflight・
+password 再試行・変換を使い、複数フレームの保持・全画面先頭着地・Esc 取消を検査する。修正後は未実行。
+統括の `7bb77e15a` 検証 (関連902件中901件成功) で Smart native の確認待ちがタイムアウトした。
+原因は DFS の製品経路が `ArchiveConvert` 待機を作るだけで、外部の書庫 worker を開始しなかったこと。
+`begin_smart_folder_dfs_navigation` で継続と fullscreen sequence を設定後、grid open 等と同じ
+`start_smart_archive_conversion_current` を一度呼ぶ。既存 native テストの期待は維持し、
+DFS 採用時の書庫 owner/request ID 照合と通常一覧の `section1046_smart_grid_dfs_starts_archive_confirmation_and_lands`
+を追加した。今回の修正後の実行結果は未取得。
+cargo・アプリ起動は実行していない。実 OS viewport/native presenter の確認は統括へ引き継ぐ。
+
+agy 2回目の Collection 取消後ロック残留もコードで確認した。typed physical owner への転送は
+DFS continuation を持たないため、従来の DFS 限定終端判定では `fs_nav_lock`／holdover が残った。
+`PhysicalHistoryTransition::fs_navigation_lock_owner` と共通解放処理に、Collection の
+`OuterFullscreen`／外側の `Slideshow` を含め、取消・失敗・失効・置換・採用前拒否を揃えた。
+新ロックは古い owner の退役後に取得し、遅い通知は request ID で拒否する。
+確定後の採用・再開・解放は維持し、新しい状態フィールドは追加しない。
+確認／暗号化パスワードの取消後の別本 Ctrl ナビ、Slideshow、失敗／失効、同 generation の置換と
+古い通知の拒否を `section1046_*` の Collection 実 worker 回帰で検査する。今回の修正後は未実行。
 
 ### detached との境界と検証の引き継ぎ
 

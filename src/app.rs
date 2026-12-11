@@ -1208,6 +1208,20 @@ pub(crate) struct PhysicalHistoryTransition {
     grid_open_effects: Option<GridVirtualOpenEffects>,
 }
 
+impl PhysicalHistoryTransition {
+    /// An uncommitted terminal owns only its source context/generation's lock.
+    /// Collection transfers retain their native action instead of a DFS continuation.
+    fn fs_navigation_lock_owner(&self) -> Option<(ViewerContextId, u64)> {
+        (self.dfs_continuation.is_some()
+            || matches!(
+                &self.intent,
+                PhysicalHistoryIntent::CollectionNavigation { owner }
+                    if owner.owns_fs_navigation_lock()
+            ))
+        .then_some((self.source_context, self.source_items_generation))
+    }
+}
+
 impl std::ops::Deref for PhysicalHistoryTransition {
     type Target = MainListNavigation;
     fn deref(&self) -> &Self::Target {
@@ -39806,20 +39820,21 @@ impl App {
         let previous = self
             .top_level_grid_view
             .take_history_navigation_transition();
-        if matches!(
-            previous,
-            Some(HistoryNavigationTransition::Physical(
-                PhysicalHistoryTransition {
-                    dfs_continuation: Some(_),
-                    ..
-                }
-            ))
-        ) {
-            self.clear_pending_folder_nav_steps();
-            self.release_fs_nav_lock();
+        if let Some(HistoryNavigationTransition::Physical(request)) = &previous {
+            self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
         }
         self.top_level_grid_view
             .set_history_navigation_transition(next);
+    }
+
+    fn release_failed_physical_navigation_lock(&mut self, owner: Option<(ViewerContextId, u64)>) {
+        if let Some((context, generation)) = owner
+            && self.projected_viewer_context_id() == context
+            && self.fs_nav_locked_gen == Some(generation)
+        {
+            self.clear_pending_folder_nav_steps();
+            self.release_fs_nav_lock();
+        }
     }
 
     /// Reading preparation owned by the fixed list that is being dismissed.
@@ -41060,20 +41075,14 @@ impl App {
         mut request: PhysicalHistoryTransition,
     ) {
         if !self.physical_history_source_is_current(&request) {
-            if request.dfs_continuation.is_some() {
-                self.clear_pending_folder_nav_steps();
-                self.release_fs_nav_lock();
-            }
+            self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             return;
         }
         if request.classified_kind != Some(OpenPathKind::Directory)
             && let Some(reason) = self.pdf_open_refusal(&request.path)
         {
             self.show_pdf_open_refusal(reason);
-            if request.dfs_continuation.is_some() {
-                self.clear_pending_folder_nav_steps();
-                self.release_fs_nav_lock();
-            }
+            self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             return;
         }
         // This boundary also covers prepared collection children that poll the physical
@@ -41097,9 +41106,8 @@ impl App {
                     .set_history_navigation_transition(Some(
                         HistoryNavigationTransition::Physical(request),
                     ));
-            } else if request.dfs_continuation.is_some() {
-                self.clear_pending_folder_nav_steps();
-                self.release_fs_nav_lock();
+            } else {
+                self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             }
             return;
         }
@@ -41109,9 +41117,8 @@ impl App {
                     .set_history_navigation_transition(Some(
                         HistoryNavigationTransition::Physical(request),
                     ));
-            } else if request.dfs_continuation.is_some() {
-                self.clear_pending_folder_nav_steps();
-                self.release_fs_nav_lock();
+            } else {
+                self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             }
             return;
         }
@@ -41129,10 +41136,9 @@ impl App {
                         "converted history backing preflight failed: {error}"
                     ));
                     self.show_feedback_warning("[書庫を読み込めませんでした]".into());
-                    if request.dfs_continuation.is_some() {
-                        self.clear_pending_folder_nav_steps();
-                        self.release_fs_nav_lock();
-                    }
+                    self.release_failed_physical_navigation_lock(
+                        request.fs_navigation_lock_owner(),
+                    );
                 }
                 collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => {
                     let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
@@ -41168,10 +41174,7 @@ impl App {
             collection_navigation::PhysicalHistoryPreflightPoll::Failed(error) => {
                 crate::logger::log(format!("physical history preflight failed: {error}"));
                 self.show_feedback_warning("[フォルダを読み込めませんでした]".into());
-                if request.dfs_continuation.is_some() {
-                    self.clear_pending_folder_nav_steps();
-                    self.release_fs_nav_lock();
-                }
+                self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             }
             collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => {
                 let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
@@ -41192,9 +41195,10 @@ impl App {
                                 .set_history_navigation_transition(Some(
                                     HistoryNavigationTransition::Physical(request),
                                 ));
-                        } else if request.dfs_continuation.is_some() {
-                            self.clear_pending_folder_nav_steps();
-                            self.release_fs_nav_lock();
+                        } else {
+                            self.release_failed_physical_navigation_lock(
+                                request.fs_navigation_lock_owner(),
+                            );
                         }
                         return;
                     }
@@ -41209,6 +41213,9 @@ impl App {
                             Ok(request) => request,
                             Err(reason) => {
                                 self.show_open_admission_refusal(reason);
+                                self.release_failed_physical_navigation_lock(
+                                    request.fs_navigation_lock_owner(),
+                                );
                                 return;
                             }
                         };
@@ -41231,9 +41238,10 @@ impl App {
                                 self.top_level_grid_view.set_history_navigation_transition(Some(
                                     HistoryNavigationTransition::Physical(request),
                                 ));
-                            } else if request.dfs_continuation.is_some() {
-                                self.clear_pending_folder_nav_steps();
-                                self.release_fs_nav_lock();
+                            } else {
+                                self.release_failed_physical_navigation_lock(
+                                    request.fs_navigation_lock_owner(),
+                                );
                             }
                             return;
                         }
@@ -41255,6 +41263,10 @@ impl App {
                             cached_backing,
                         );
                     }
+                } else {
+                    self.release_failed_physical_navigation_lock(
+                        request.fs_navigation_lock_owner(),
+                    );
                 }
             }
         }
@@ -41412,12 +41424,10 @@ impl App {
                     "converted history backing preflight could not start: {error}"
                 ));
                 self.show_feedback_warning("[書庫を読み込めませんでした]".into());
-                if matches!(&transition,
-                    HistoryNavigationTransition::Physical(request)
-                        if request.dfs_continuation.is_some())
-                {
-                    self.clear_pending_folder_nav_steps();
-                    self.release_fs_nav_lock();
+                if let HistoryNavigationTransition::Physical(request) = &transition {
+                    self.release_failed_physical_navigation_lock(
+                        request.fs_navigation_lock_owner(),
+                    );
                 }
                 return;
             }
@@ -41472,10 +41482,9 @@ impl App {
                     None,
                     Some(password.clone()),
                 ) else {
-                    if request.dfs_continuation.is_some() {
-                        self.clear_pending_folder_nav_steps();
-                        self.release_fs_nav_lock();
-                    }
+                    self.release_failed_physical_navigation_lock(
+                        request.fs_navigation_lock_owner(),
+                    );
                     self.show_feedback_warning("[PDF を読み込めませんでした]".into());
                     return true;
                 };
@@ -41558,11 +41567,8 @@ impl App {
         if !handled {
             self.top_level_grid_view
                 .set_history_navigation_transition(Some(transition));
-        } else if matches!(&transition,
-            HistoryNavigationTransition::Physical(request) if request.dfs_continuation.is_some())
-        {
-            self.clear_pending_folder_nav_steps();
-            self.release_fs_nav_lock();
+        } else if let HistoryNavigationTransition::Physical(request) = &transition {
+            self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
         }
         handled
     }
@@ -41575,7 +41581,9 @@ impl App {
         pdf_password_submission: Option<(String, bool)>,
         backing_path: Option<PathBuf>,
     ) {
+        let fs_navigation_owner = request.fs_navigation_lock_owner();
         if !self.physical_history_source_is_current(&request) || self.sidecar_restore_active() {
+            self.release_failed_physical_navigation_lock(fs_navigation_owner);
             return;
         }
         let auto_fullscreen = match &request.intent {
@@ -41636,6 +41644,7 @@ impl App {
             MainListSourceProof::Snapshot(proof)
                 if proof.allows_leaf_container_open(self, &request.path));
         if !snapshot_leaf_container && !self.snapshot_scope_allows_open(&request.path, &owner) {
+            self.release_failed_physical_navigation_lock(fs_navigation_owner);
             return;
         }
         let restore_intent = self.capture_refresh_search(match &payload {
@@ -41667,6 +41676,7 @@ impl App {
             full_path,
             sort_surface,
         ) else {
+            self.release_failed_physical_navigation_lock(fs_navigation_owner);
             return;
         };
         // Rating ZIP directory identity is resolved from the prepared tree, before install.
@@ -41689,6 +41699,7 @@ impl App {
             Ok(token) => token,
             Err(reason) => {
                 self.show_open_admission_refusal(reason);
+                self.release_failed_physical_navigation_lock(fs_navigation_owner);
                 return;
             }
         };
@@ -41800,6 +41811,7 @@ impl App {
         let viewer_adoption = request.navigation.viewer_adoption;
         let Some(mut adoption) = self.prepare_main_list_adoption(request.navigation, destination)
         else {
+            self.release_failed_physical_navigation_lock(fs_navigation_owner);
             return;
         };
         if let PreparedPhysicalListing::Zip { prepared, .. } = &prepared {
@@ -41810,6 +41822,7 @@ impl App {
         } = &request.intent
             && !self.prepare_required_fullscreen_navigation(ctx, navigation_purpose.clone())
         {
+            self.release_failed_physical_navigation_lock(fs_navigation_owner);
             return;
         }
         let mut collection_navigation = None;
@@ -41837,7 +41850,7 @@ impl App {
         let path = request.path;
         let close_fullscreen = matches!(&after_hydration,Some(MainListAfterHydration::Dfs {continuation,..}) if continuation.fullscreen);
         let boundary_plan = self.physical_main_list_boundary_plan(&token);
-        self.adopt_main_list_navigation(adoption, boundary_plan, |app, boundary| {
+        if !self.adopt_main_list_navigation(adoption, boundary_plan, |app, boundary| {
             if close_fullscreen {
                 let resume_slideshow = matches!(&after_hydration,
                     Some(MainListAfterHydration::Dfs { continuation, .. }) if continuation.resume_slideshow);
@@ -41910,7 +41923,9 @@ impl App {
                 request.global_search_origin,
             );
             hydration
-        });
+        }) {
+            self.release_failed_physical_navigation_lock(fs_navigation_owner);
+        }
     }
 
     fn prepare_physical_listing(
@@ -42354,6 +42369,7 @@ impl App {
             payload,
             collection_navigation::PhysicalHistoryPreflightPayload::Zip(_)
         ) {
+            self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             return;
         }
         if self.physical_history_source_is_current(&request) {
@@ -42364,6 +42380,8 @@ impl App {
                 None,
                 Some(backing_path),
             );
+        } else {
+            self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
         }
     }
 
@@ -45355,11 +45373,8 @@ impl App {
             }
         };
         if owns {
-            if matches!(&transition,
-                HistoryNavigationTransition::Physical(request) if request.dfs_continuation.is_some())
-            {
-                self.clear_pending_folder_nav_steps();
-                self.release_fs_nav_lock();
+            if let HistoryNavigationTransition::Physical(request) = &transition {
+                self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             }
         } else {
             self.top_level_grid_view
@@ -45389,11 +45404,8 @@ impl App {
             Some(crate::collection_store::CollectionResolvedKind::Pdf),
         );
         let Ok(preflight) = preflight else {
-            if matches!(&transition,
-                HistoryNavigationTransition::Physical(request) if request.dfs_continuation.is_some())
-            {
-                self.clear_pending_folder_nav_steps();
-                self.release_fs_nav_lock();
+            if let HistoryNavigationTransition::Physical(request) = &transition {
+                self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             }
             self.show_feedback_warning("[PDF を読み込めませんでした]".into());
             return;
@@ -89273,6 +89285,22 @@ impl App {
         self.close_fullscreen_content_for_destination(self.fullscreen_close_destination());
     }
 
+    /// End only the native presentation of an accepted archive-open request.
+    /// Smart/Collection already own its continuation; an explicit viewer close
+    /// still goes through close_fullscreen_content and cancels those owners.
+    #[cfg(windows)]
+    fn close_native_presentation_for_archive_dialog(&mut self) {
+        self.retire_book_presentation_permission();
+        self.finish_rating_picker_for_manual_navigation();
+        self.cancel_rating_membership_restore();
+        self.close_fullscreen_now_with_metadata_boundary(FsMetadataBoundary::Manual);
+        // The teardown dropped this context's player and native candidate. As
+        // with media-item departure, no placement effect can outlive its output.
+        self.video_presentation_transition
+            .retire_media_output(self.viewer_presentation);
+        self.fs_open_intent_from_grid = false.into();
+    }
+
     fn close_fullscreen_content_for_destination(
         &mut self,
         destination: FullscreenCloseDestination,
@@ -108387,6 +108415,8 @@ impl App {
     ///
     /// **早期 return を複数持つ。** frame の最後に必ず走らせたい処理は、ここではなく
     /// 呼び出し側 (`update`) へ置く。
+    /// 書庫の ROOT ダイアログは Esc の検索 routing より前に描く必要があるため例外。
+    /// 通常の conversion 段か、排他的な早期 return の直前で一度だけ描く。
     fn update_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) -> bool {
         let ctx = &ui.ctx().clone();
         self.poll_agent_changes();
@@ -108477,6 +108507,7 @@ impl App {
         self.service_startup_notifications(ctx);
         if self.indexer_init.overlay_active() {
             self.render_startup_overlay(ui);
+            self.show_archive_convert_dialog(ctx);
             self.consume_input_during_startup(ctx);
             #[cfg(all(feature = "test-script", windows))]
             self.release_check_record_early_tail(ctx);
@@ -108776,6 +108807,7 @@ impl App {
             if unsupported_history_nav {
                 fullscreen_close_nav = Some(nav);
             } else if self.apply_fullscreen_close_nav_immediate_with_focus(ctx, nav) {
+                self.show_archive_convert_dialog(ctx);
                 ctx.request_repaint();
                 #[cfg(all(feature = "test-script", windows))]
                 self.release_check_record_early_tail(ctx);
@@ -108866,6 +108898,7 @@ impl App {
                     keyboard_nav_from_fullscreen_close,
                     gamepad_nav,
                 );
+                self.show_archive_convert_dialog(ctx);
                 // Do not paint the main viewport black while the native video
                 // backdrop is taking over. If the main HWND transiently leaks
                 // above the fullscreen backdrop, a black client area makes the
@@ -108885,6 +108918,7 @@ impl App {
 
             if still_viewport_enter_suppressed {
                 self.render_still_fullscreen_viewport_enter_holdover(ui);
+                self.show_archive_convert_dialog(ctx);
                 self.log_main_flash_probe(
                     "early_return",
                     "reason=still_viewport_enter_suppressed main_ui=holdover",
@@ -108914,6 +108948,7 @@ impl App {
                 // 直帰ナビが捨てられてしまう。
                 if let Some(nav) = fullscreen_close_nav.take() {
                     if self.apply_fullscreen_close_nav_immediate_with_focus(ctx, nav) {
+                        self.show_archive_convert_dialog(ctx);
                         ctx.request_repaint();
                         #[cfg(all(feature = "test-script", windows))]
                         self.release_check_record_early_tail(ctx);
@@ -108934,9 +108969,7 @@ impl App {
                     self.poll_fs_nav_lock(ctx);
                 }
                 self.poll_main_embedded_required_fullscreen_folder_open(ctx);
-                if self.archive_convert.is_some() {
-                    self.show_archive_convert_dialog(ctx);
-                }
+                self.show_archive_convert_dialog(ctx);
                 // グリッド描画 tail を飛ばすので tail の「pending 中 repaint」も失われる。
                 // folder nav / PDF・ZIP 列挙ワーカーは別スレッドで完了し repaint を
                 // 要求しないため、静止画フルスクリーンで egui が寝ると結果を次の入力まで

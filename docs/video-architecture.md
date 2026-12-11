@@ -208,6 +208,17 @@ Remote の音声 decoder は対象3 demuxerの開始時だけ、`InvalidData` �
 
 ## 採用アーキテクチャ: native presenter (独立 HWND + D3D11 swap chain) 必須
 
+§1.1046 (実装済み・統括のテストとレビュー待ち): 次の書庫の直接読み判定・変換結果は、
+`render_update_before_frame` の `service_archive_convert` で回収・採用し、native backdrop の
+早期 return に依存させない。EPUB/PDF の文書ダイアログは静止画全画面 callback に描く既存経路があるが、
+`show_native_video_black_backdrop` にはそれらを presenter の上に出す経路がない。書庫で確認・
+パスワード・エラー待ちになった場合は `close_native_presentation_for_archive_dialog` で通常表示へ出す。
+共通表示 teardown の後に既存 `retire_media_output` で placement の残存 effect も退役する。
+通常 content close は Smart/Collection の本移動を取消すため呼ばない。Collection の移管済み typed owner
+は出発元の `fullscreen_idx` を要求せず、source/sequence/revision/exact target の検証を継続する。
+直接読める RAR と確認なし変換にはこの close を追加しない。r1 指摘修正後の再テスト・再レビューは未実施。
+実 native presenter の表示・フォーカスの確認は未実施。
+
 §1.853 C5 の対象変更は `NativeVideoTargetAdmission` で新規入力と受付済みの続きに分ける。
 Home/End は `open_native_video_fullscreen_from_input`、HUD の NavigateItem、通常 wheel、前後キー、
 native HWND の wheel、swap 待ちの出力回収は `navigate_native_video_fullscreen` から同じ `NewInput` の受付を通る。

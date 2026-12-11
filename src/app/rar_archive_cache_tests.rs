@@ -130,7 +130,7 @@ fn tick(app: &mut App, ctx: &egui::Context) {
     app.poll_smart_folder(ctx);
     app.poll_rating_view();
     ctx.run_pass(egui::RawInput::default(), |ctx| {
-        app.show_archive_convert_dialog(ctx);
+        app.service_and_show_archive_convert_for_test(ctx);
     })
     .drop_without_applying_deltas();
     if let Some(state) = &app.archive_convert {

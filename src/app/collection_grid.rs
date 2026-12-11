@@ -8663,7 +8663,7 @@ mod tests {
             app.poll_collection_grid(&ctx);
             app.poll_collection_history_transition(&ctx);
             ctx.run_pass(egui::RawInput::default(), |ctx| {
-                app.show_archive_convert_dialog(ctx)
+                app.service_and_show_archive_convert_for_test(ctx)
             })
             .drop_without_applying_deltas();
             if let Some(state) = &app.archive_convert {
@@ -11656,7 +11656,7 @@ mod tests {
                 app.settle_open_path_classification_for_test();
                 app.poll_collection_history_transition(&ctx);
                 ctx.run_pass(egui::RawInput::default(), |ctx| {
-                    app.show_archive_convert_dialog(ctx)
+                    app.service_and_show_archive_convert_for_test(ctx)
                 })
                 .drop_without_applying_deltas();
                 if app.archive_convert.as_ref().is_some_and(|state| {
