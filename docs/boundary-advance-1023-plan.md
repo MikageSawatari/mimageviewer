@@ -672,6 +672,15 @@ DFS 採用時の書庫 owner/request ID 照合と通常一覧の `section1046_sm
 を追加した。今回の修正後の実行結果は未取得。
 cargo・アプリ起動は実行していない。実 OS viewport/native presenter の確認は統括へ引き継ぐ。
 
+agy 2回目の Collection 取消後ロック残留もコードで確認した。typed physical owner への転送は
+DFS continuation を持たないため、従来の DFS 限定終端判定では `fs_nav_lock`／holdover が残った。
+`PhysicalHistoryTransition::fs_navigation_lock_owner` と共通解放処理に、Collection の
+`OuterFullscreen`／外側の `Slideshow` を含め、取消・失敗・失効・置換・採用前拒否を揃えた。
+新ロックは古い owner の退役後に取得し、遅い通知は request ID で拒否する。
+確定後の採用・再開・解放は維持し、新しい状態フィールドは追加しない。
+確認／暗号化パスワードの取消後の別本 Ctrl ナビ、Slideshow、失敗／失効、同 generation の置換と
+古い通知の拒否を `section1046_*` の Collection 実 worker 回帰で検査する。今回の修正後は未実行。
+
 ### detached との境界と検証の引き継ぎ
 
 detached 固有の述語、DetachedReadable の候補規則、物理 DFS と書庫内 DFS の優先順位、

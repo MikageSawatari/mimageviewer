@@ -85,8 +85,24 @@ fn preserve_real_password_preflight(app: &mut App, ctx: &egui::Context) {
 }
 
 fn password_dialog_frame(app: &mut App, ctx: &egui::Context, key: Option<egui::Key>) {
+    let viewport = app.archive_convert_dialog_viewport().unwrap();
     ctx.run_pass(
         egui::RawInput {
+            viewport_id: viewport,
+            viewports: [
+                (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                (
+                    viewport,
+                    egui::ViewportInfo {
+                        parent: (viewport != egui::ViewportId::ROOT)
+                            .then_some(egui::ViewportId::ROOT),
+                        focused: Some(true),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1200.0, 800.0),
@@ -103,21 +119,53 @@ fn password_dialog_frame(app: &mut App, ctx: &egui::Context, key: Option<egui::K
                 .collect(),
             ..Default::default()
         },
-        |ctx| app.render_main_conversion_dialogs(ctx),
+        |ctx| {
+            if viewport == egui::ViewportId::ROOT {
+                app.render_main_conversion_dialogs(ctx);
+            } else {
+                app.show_archive_convert_dialog(ctx);
+            }
+        },
     )
     .drop_without_applying_deltas();
 }
 
-fn native_collection_archive(cancel_after_close: bool, password_required: bool) {
+#[derive(Clone, Copy)]
+enum CollectionArchiveExit1046 {
+    Confirm,
+    DialogCancel,
+    SlideshowDialogCancel,
+    IntentCancel,
+    Stale,
+    BackingFailure,
+    Replacement,
+}
+
+fn collection_archive(exit: CollectionArchiveExit1046, password_required: bool, native: bool) {
     let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
     let temp = tempfile::tempdir().unwrap();
-    let video = temp.path().join("01-metadata-only.mp4");
+    let first = temp.path().join(if native {
+        "01-metadata-only.mp4"
+    } else {
+        "01-first.png"
+    });
+    let ready = temp.path().join("00-ready");
+    std::fs::create_dir(&ready).unwrap();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([80, 90, 100, 255]))
+        .save(ready.join("page.png"))
+        .unwrap();
     let second = temp.path().join(if password_required {
         "header-encrypted.part1.rar"
     } else {
         "02-solid.rar"
     });
-    std::fs::write(&video, b"metadata only; no player is created").unwrap();
+    if native {
+        std::fs::write(&first, b"metadata only; no player is created").unwrap();
+    } else {
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 30, 40, 255]))
+            .save(&first)
+            .unwrap();
+    }
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/archives");
     if password_required {
         for name in ["header-encrypted.part1.rar", "header-encrypted.part2.rar"] {
@@ -153,8 +201,17 @@ fn native_collection_archive(cancel_after_close: bool, password_required: bool) 
                 created.revision(),
                 vec![
                     crate::collection_store::CollectionRegistration::from_trusted_path(
-                        &video,
-                        CollectionResolvedKind::Video,
+                        &ready,
+                        CollectionResolvedKind::Folder,
+                    )
+                    .unwrap(),
+                    crate::collection_store::CollectionRegistration::from_trusted_path(
+                        &first,
+                        if native {
+                            CollectionResolvedKind::Video
+                        } else {
+                            CollectionResolvedKind::Image
+                        },
                     )
                     .unwrap(),
                     crate::collection_store::CollectionRegistration::from_trusted_path(
@@ -189,7 +246,7 @@ fn native_collection_archive(cancel_after_close: bool, password_required: bool) 
     let index = app
         .items
         .iter()
-        .position(|item| matches!(item, GridItem::Video(path) if path == &video))
+        .position(|item| item.drag_source_path() == Some(first.as_path()))
         .unwrap();
     app.selected = Some(index);
     app.fullscreen_idx = Some(index);
@@ -198,8 +255,17 @@ fn native_collection_archive(cancel_after_close: bool, password_required: bool) 
     app.video_presentation_transition
         .reset_stable(ViewerPresentation::Fullscreen);
     let source = app.effective_folder();
-    assert!(app.native_video_fullscreen_active_for_main_backdrop());
-    assert!(app.start_collection_outer_fullscreen_navigation(&ctx, index, true, false, false));
+    assert_eq!(
+        app.native_video_fullscreen_active_for_main_backdrop(),
+        native
+    );
+    if matches!(exit, CollectionArchiveExit1046::SlideshowDialogCancel) {
+        app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
+        app.slideshow_playing = true;
+        assert!(app.start_collection_slideshow_navigation(&ctx, index));
+    } else {
+        assert!(app.start_collection_outer_fullscreen_navigation(&ctx, index, true, false, false));
+    }
     let sequence = app.top_level_grid_view.collection_navigation_sequence();
     if password_required {
         preserve_real_password_preflight(app, &ctx);
@@ -219,7 +285,7 @@ fn native_collection_archive(cancel_after_close: bool, password_required: bool) 
         tick(app, &ctx);
         std::thread::yield_now();
     }
-    assert!(app.fullscreen_idx.is_none());
+    assert_eq!(app.fullscreen_idx, if native { None } else { Some(index) });
     assert_eq!(app.effective_folder(), source);
     assert_eq!(
         app.top_level_grid_view.collection_navigation_sequence(),
@@ -247,10 +313,13 @@ fn native_collection_archive(cancel_after_close: bool, password_required: bool) 
             panic!("typed Collection continuation must survive transfer");
         };
         assert!(owner.is_current(app));
-        assert!(
-            !app.collection_navigation_request_is_current(&owner.request),
-            "old fullscreen action must no longer be the continuation's validity proof"
+        assert_eq!(
+            app.collection_navigation_request_is_current(&owner.request),
+            !native,
+            "only native presentation close retires the original action"
         );
+        assert!(app.fs_nav_is_locked());
+        assert!(app.fs_holdover_tex.is_some());
         assert!(!cancel.load(Ordering::Relaxed));
         assert!(app.archive_convert.is_some());
         if password_required {
@@ -264,27 +333,139 @@ fn native_collection_archive(cancel_after_close: bool, password_required: bool) 
         }
         assert_eq!(
             app.archive_convert_dialog_viewport(),
-            Some(egui::ViewportId::ROOT)
+            Some(if native {
+                egui::ViewportId::ROOT
+            } else {
+                app.fullscreen_viewport_id()
+            })
         );
     }
-    if cancel_after_close {
-        // The accepted target is independent of presentation, not of its
-        // navigation sequence. Explicit cancellation must still revoke it.
-        if password_required {
-            password_dialog_frame(app, &ctx, Some(egui::Key::Escape));
-        } else {
-            app.cancel_collection_navigation_intent();
+    if !matches!(exit, CollectionArchiveExit1046::Confirm) {
+        match exit {
+            CollectionArchiveExit1046::DialogCancel
+            | CollectionArchiveExit1046::SlideshowDialogCancel => {
+                password_dialog_frame(app, &ctx, Some(egui::Key::Escape))
+            }
+            CollectionArchiveExit1046::IntentCancel => app.cancel_collection_navigation_intent(),
+            CollectionArchiveExit1046::Stale => {
+                app.top_level_grid_view
+                    .advance_collection_navigation_sequence();
+            }
+            CollectionArchiveExit1046::BackingFailure => {
+                let Some(HistoryNavigationTransition::Physical(mut request)) =
+                    app.top_level_grid_view.take_history_navigation_transition()
+                else {
+                    unreachable!()
+                };
+                let missing = temp.path().join("missing-converted.zip");
+                request.phase = PhysicalHistoryPhase::ArchivePreflighting {
+                    backing_path: missing.clone(),
+                    preflight: app
+                        .start_physical_history_preflight(
+                            missing,
+                            Some(CollectionResolvedKind::Zip),
+                        )
+                        .unwrap(),
+                };
+                app.top_level_grid_view
+                    .set_history_navigation_transition(Some(
+                        HistoryNavigationTransition::Physical(request),
+                    ));
+            }
+            CollectionArchiveExit1046::Replacement => {
+                // Programmatic supersession deliberately bypasses the modal input gate.
+                // Admission must retire A before acquiring B, even at the same generation.
+                app.fullscreen_idx = Some(index);
+                assert!(
+                    app.start_collection_outer_fullscreen_navigation(
+                        &ctx, index, true, false, false
+                    )
+                );
+                assert!(app.fs_nav_is_locked(), "A must not release B's new lock");
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !app.archive_convert.as_ref().is_some_and(|state| {
+                    matches!(state.completion, ArchiveConvertCompletionPolicy::StagedHistory(id)
+                        if id != request_id)
+                        && matches!(state.phase, ArchiveConvertPhase::Confirm { .. })
+                }) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "replacement B must reach confirmation"
+                    );
+                    tick(app, &ctx);
+                    assert!(app.fs_nav_is_locked(), "old A must never unlock B");
+                    std::thread::yield_now();
+                }
+            }
+            CollectionArchiveExit1046::Confirm => unreachable!(),
         }
-        tick(app, &ctx);
-        tick(app, &ctx);
-        assert!(cancel.load(Ordering::Relaxed));
-        assert!(app.archive_convert.is_none());
-        assert!(
-            app.top_level_grid_view
+        if !matches!(exit, CollectionArchiveExit1046::Replacement) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while app
+                .top_level_grid_view
                 .history_navigation_transition()
-                .is_none()
+                .is_some()
+                || app.archive_convert.is_some()
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "noncommit terminal must retire the request"
+                );
+                tick(app, &ctx);
+                std::thread::yield_now();
+            }
+            assert!(cancel.load(Ordering::Relaxed));
+            assert_eq!(app.effective_folder(), source);
+            assert!(
+                !app.fs_nav_is_locked(),
+                "terminal must release its Collection lock"
+            );
+            assert!(
+                app.fs_holdover_tex.is_none(),
+                "terminal must discard its holdover"
+            );
+            assert!(!app.fs_navigation_sequence_blocks_new_target());
+            // Native prompts closed the source presentation. Reopen that source
+            // metadata-only, then use the real Ctrl+Up handler to visit a different book.
+            app.fullscreen_idx = Some(index);
+            app.handle_fullscreen_ctrl_nav_context(&ctx, index, false, false);
+            assert!(
+                app.top_level_grid_view.collection_navigation_pending(),
+                "next Ctrl navigation must be accepted"
+            );
+        }
+        // Late completion/cancel callbacks for A must not retire B or its lock.
+        assert!(app.fs_nav_is_locked());
+        app.complete_staged_history_archive_conversion(
+            request_id,
+            temp.path().join("late-old-result.zip"),
         );
-        assert_eq!(app.effective_folder(), source);
+        app.abort_staged_history_epub_conversion(app.viewer_context_main(), request_id);
+        assert!(app.fs_nav_is_locked());
+        if matches!(exit, CollectionArchiveExit1046::Replacement) {
+            let Some(HistoryNavigationTransition::Physical(request)) =
+                app.top_level_grid_view.history_navigation_transition()
+            else {
+                unreachable!()
+            };
+            assert_ne!(request.request_id, request_id);
+            app.cancel_collection_navigation_intent();
+            assert!(!app.fs_nav_is_locked());
+            assert!(app.fs_holdover_tex.is_none());
+            app.handle_fullscreen_ctrl_nav_context(&ctx, index, false, false);
+            assert!(app.top_level_grid_view.collection_navigation_pending());
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.effective_folder().as_ref() != Some(&ready) || app.fullscreen_idx != Some(0) {
+            assert!(
+                Instant::now() < deadline,
+                "next accepted book must land fullscreen"
+            );
+            tick(app, &ctx);
+            std::thread::yield_now();
+        }
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(matches!(&app.items[0], GridItem::Image(path) if path == &ready.join("page.png")));
     } else {
         if password_required {
             // Use the real ROOT password widget/Enter handler and real UnRAR
@@ -343,22 +524,63 @@ fn native_collection_archive(cancel_after_close: bool, password_required: bool) 
 
 #[test]
 fn section1046_native_collection_request_survives_next_frame_and_lands() {
-    native_collection_archive(false, false);
+    collection_archive(CollectionArchiveExit1046::Confirm, false, true);
 }
 
 #[test]
 fn section1046_native_collection_explicit_cancel_retires_transferred_request() {
-    native_collection_archive(true, false);
+    collection_archive(CollectionArchiveExit1046::IntentCancel, false, true);
 }
 
 #[test]
 fn section1046_native_collection_password_survives_next_frame_and_lands() {
     // Before r2, the real ConvertiblePasswordRequired payload takes the untyped owner path.
-    native_collection_archive(false, true);
+    collection_archive(CollectionArchiveExit1046::Confirm, true, true);
 }
 
 #[test]
 fn section1046_native_collection_password_cancel_retires_transferred_request() {
     // Before r2, native close invalidates the password owner before explicit cancellation.
-    native_collection_archive(true, true);
+    collection_archive(CollectionArchiveExit1046::DialogCancel, true, true);
+}
+
+#[test]
+fn section1046_native_collection_confirm_cancel_unlocks_and_accepts_next_book() {
+    // Before this fix StagedHistory cancellation leaves the Collection lock/holdover behind.
+    collection_archive(CollectionArchiveExit1046::DialogCancel, false, true);
+}
+
+#[test]
+fn section1046_still_collection_dialog_cancel_unlocks_and_accepts_next_book() {
+    // Before this fix both Confirm and PasswordRequired strand still-fullscreen Ctrl navigation.
+    for password in [false, true] {
+        collection_archive(CollectionArchiveExit1046::DialogCancel, password, false);
+    }
+}
+
+#[test]
+fn section1046_collection_failure_and_stale_release_owned_lock() {
+    // Before this fix noncommit cleanup only recognizes requests with a DFS continuation.
+    for exit in [
+        CollectionArchiveExit1046::Stale,
+        CollectionArchiveExit1046::BackingFailure,
+    ] {
+        collection_archive(exit, false, true);
+    }
+}
+
+#[test]
+fn section1046_collection_replacement_keeps_new_lock_and_ignores_old_completion() {
+    // After adding Collection cleanup, acquiring B before retiring A would unlock B.
+    collection_archive(CollectionArchiveExit1046::Replacement, false, false);
+}
+
+#[test]
+fn section1046_collection_slideshow_dialog_cancel_unlocks_and_accepts_next_book() {
+    // Before this fix a promoted Slideshow outer action also loses its lock's terminal owner.
+    collection_archive(
+        CollectionArchiveExit1046::SlideshowDialogCancel,
+        false,
+        false,
+    );
 }

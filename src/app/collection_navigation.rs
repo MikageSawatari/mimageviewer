@@ -96,6 +96,13 @@ enum CollectionNavigationAction {
 }
 
 impl CollectionNavigationAction {
+    fn owns_fs_navigation_lock(&self) -> bool {
+        matches!(
+            self,
+            Self::OuterFullscreen { .. } | Self::Slideshow { outer: true, .. }
+        )
+    }
+
     fn resume_slideshow(&self) -> bool {
         matches!(
             self,
@@ -233,6 +240,10 @@ pub(in crate::app) struct PreparedCollectionPhysicalNavigation {
 }
 
 impl PreparedCollectionPhysicalNavigation {
+    pub(in crate::app) fn owns_fs_navigation_lock(&self) -> bool {
+        self.request.action.owns_fs_navigation_lock()
+    }
+
     pub(in crate::app) fn path(&self) -> &std::path::Path {
         &self.target.source_path
     }
@@ -774,11 +785,7 @@ impl CollectionNavigationPending {
             Self::AwaitingOuterContinuation { fullscreen, .. } => return *fullscreen,
             Self::AwaitingManualContinuation { .. } => return false,
         };
-        matches!(
-            action,
-            CollectionNavigationAction::OuterFullscreen { .. }
-                | CollectionNavigationAction::Slideshow { outer: true, .. }
-        )
+        action.owns_fs_navigation_lock()
     }
 
     #[cfg(test)]
@@ -1474,6 +1481,16 @@ impl App {
 
     pub(crate) fn cancel_collection_navigation_intent(&mut self) {
         self.cancel_transferred_collection_archive_navigation("collection_navigation_cancelled");
+        // A transferred request has no Collection pending left. End that unique physical
+        // owner before advancing the native sequence or admitting a replacement lock.
+        if matches!(self.top_level_grid_view.history_navigation_transition(),
+            Some(super::HistoryNavigationTransition::Physical(request))
+                if matches!(&request.intent, super::PhysicalHistoryIntent::CollectionNavigation { owner }
+                    if owner.request.origin.context_id == self.collection_grid_context_id()))
+        {
+            self.replace_history_navigation_transition(None);
+            self.discard_stale_staged_history_archive_conversion();
+        }
         self.top_level_grid_view
             .advance_collection_navigation_sequence();
         let Some(pending) = self
@@ -1740,6 +1757,20 @@ impl App {
         };
         if request.navigation.is_some() {
             self.retire_replaced_main_list_requests(Some(super::MainListRequestOwner::Collection));
+        }
+        // Retire the previous physical owner before acquiring this request's lock,
+        // even when both requests start from the same unchanged item generation.
+        if let CollectionNavigationAction::OuterFullscreen {
+            fs_idx,
+            resume_slideshow,
+            ..
+        } = &request.action
+        {
+            if *resume_slideshow {
+                self.capture_fs_nav_holdover(*fs_idx);
+            } else {
+                self.begin_fs_folder_navigation_sequence(ctx, *fs_idx);
+            }
         }
         self.top_level_grid_view
             .set_collection_navigation_pending(None);
@@ -2347,11 +2378,6 @@ impl App {
         origin.intent_sequence = self
             .top_level_grid_view
             .advance_collection_navigation_sequence();
-        if resume_slideshow {
-            self.capture_fs_nav_holdover(fs_idx);
-        } else {
-            self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-        }
         self.enqueue_collection_navigation(
             ctx,
             origin,
