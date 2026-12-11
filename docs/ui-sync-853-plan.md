@@ -1401,7 +1401,7 @@ r2 の 3 件のうち D5 の限定と設定変更の分割は解消と判定。�
    early-return 103809〜103870、native の背景 `update_phases.rs` 31〜46)。既存の `poll_main_embedded_required_fullscreen_folder_open`
    (`app.rs` 62636) が `RequiredFullscreenTarget` だけを回収している場所で、上の印の `DirectNavigation` も回収し、§6.3 の 3 の
    採用 (modal・policy の照合 → 遅らせた同じ呼び出し) を行う。native の背景の経路にも同じ回収を置く。
-   **§1.1052 (2026-12-12、実装済み・未検証)**: 専用 viewport の main 全画面では裏の ROOT がグリッドを描くため、C5 の採用を
+   **§1.1052 (2026-12-12、実装済み。関連テスト・変異・独立レビュー済み、実機未確認)**: 専用 viewport の main 全画面では裏の ROOT がグリッドを描くため、C5 の採用を
    `take_pending_return_to_parent_nav_with_focus` の合流直後・メニュー／ツールバー／`render_grid` の前へ移す。
    `poll_main_viewport_close_return_before_grid` が `closes_main_fullscreen()` の要求だけを選び、既存の上記 poll →
    `resolve_main_folder_open_ready` → `resume_direct_navigation_scan_with_focus` を使う。採用フレームは return せず親の一覧を描く。
@@ -1468,6 +1468,7 @@ C5 の要求が、その effect で退役しない。(d5) 待ちの間の拡大�
 設計担当の報告: 前差分はコンパイル成功、nextest の
 `test(/section11052|section1853|close_return|close_focus|egui037|fullscreen_close/)` は 427 件中 424 成功・3 失敗。
 以下の修正後は実装担当で未実行 (cargo は fmt だけ許可されている)。製品の採用位置・入力 gate は変えていない。
+修正後 (00d9a6807) に設計担当が共有 runner で再実行: 関連 nextest 629 件すべて成功。合流点の呼び出しを外し末尾の除外を戻した変異 (修正前の順序) では、`render_grid` 直前の観測で新テスト 4 件 (通常 PDF・単体 bookmark・CollectionSource・描画中の完了) が落ちる。警告の検査は 72 件で基準どおり。独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別) は指摘なしで ACCEPT。lib 全件と実機確認は未実施。
 
 - Collection の `poll_real_history_load` は C5 の要求を残したまま末尾だけを回していた。入力なしの一フレームの順序を持つ
   `poll_main_navigation_without_input_for_test` (描画前の合流点 → 末尾) を共通 pump とし、このループ、既存の
