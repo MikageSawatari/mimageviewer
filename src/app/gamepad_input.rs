@@ -7066,8 +7066,12 @@ impl App {
                 .as_ref()
                 .filter(|picker| picker.context == RingShortcutContext::VideoFullscreen)
                 .map(|picker| self.native_video_picker_overlay(picker));
-            self.set_native_video_ring_picker_overlay(overlay);
-            self.request_native_video_hud_repaint(ctx);
+            if self
+                .set_native_video_ring_picker_overlay(overlay)
+                .is_some_and(|(_, changed)| changed)
+            {
+                self.request_native_video_hud_repaint(ctx);
+            }
         }
         #[cfg(not(windows))]
         let _ = ctx;
@@ -7084,8 +7088,12 @@ impl App {
                         .map(|picker| self.native_video_favorite_picker_overlay(picker))
                 })
                 .flatten();
-            self.set_native_video_ring_picker_overlay(overlay);
-            self.request_native_video_hud_repaint(ctx);
+            if self
+                .set_native_video_ring_picker_overlay(overlay)
+                .is_some_and(|(_, changed)| changed)
+            {
+                self.request_native_video_hud_repaint(ctx);
+            }
         }
         #[cfg(not(windows))]
         let _ = ctx;
@@ -7099,8 +7107,12 @@ impl App {
                 == RingShortcutContext::VideoFullscreen)
                 .then(|| picker.map(|picker| self.native_video_marker_picker_overlay(&picker)))
                 .flatten();
-            self.set_native_video_ring_picker_overlay(overlay);
-            self.request_native_video_hud_repaint(ctx);
+            if self
+                .set_native_video_ring_picker_overlay(overlay)
+                .is_some_and(|(_, changed)| changed)
+            {
+                self.request_native_video_hud_repaint(ctx);
+            }
         }
         #[cfg(not(windows))]
         let _ = ctx;
@@ -7116,9 +7128,11 @@ impl App {
     ) -> Option<usize> {
         #[cfg(windows)]
         {
-            let reached = self.set_native_video_ring_picker_overlay(None);
-            self.request_native_video_hud_repaint(ctx);
-            reached
+            let (idx, changed) = self.set_native_video_ring_picker_overlay(None)?;
+            if changed {
+                self.request_native_video_hud_repaint(ctx);
+            }
+            Some(idx)
         }
         #[cfg(not(windows))]
         {
@@ -7149,8 +7163,9 @@ impl App {
             let overlay = (!music_view)
                 .then(|| self.native_video_ring_guide_overlay(RightDragOwner::Root, context))
                 .flatten();
-            self.set_native_video_ring_guide_overlay(overlay);
-            self.request_native_video_hud_repaint(ctx);
+            if self.set_native_video_ring_guide_overlay(overlay) {
+                self.request_native_video_hud_repaint(ctx);
+            }
         }
         #[cfg(not(windows))]
         let _ = ctx;
@@ -7159,8 +7174,9 @@ impl App {
     pub(crate) fn clear_native_video_ring_guide_overlay(&mut self, ctx: &egui::Context) {
         #[cfg(windows)]
         {
-            self.set_native_video_ring_guide_overlay(None);
-            self.request_native_video_hud_repaint(ctx);
+            if self.set_native_video_ring_guide_overlay(None) {
+                self.request_native_video_hud_repaint(ctx);
+            }
         }
         #[cfg(not(windows))]
         let _ = ctx;
@@ -7176,13 +7192,21 @@ impl App {
                 .fullscreen_idx
                 .is_some_and(|idx| self.fs_music_view_active(idx));
             if music_view {
-                self.set_native_video_ring_picker_overlay(None);
-                self.request_native_video_hud_repaint(ctx);
+                if self
+                    .set_native_video_ring_picker_overlay(None)
+                    .is_some_and(|(_, changed)| changed)
+                {
+                    self.request_native_video_hud_repaint(ctx);
+                }
                 return;
             }
             let overlay = self.native_video_mouse_gesture_overlay(RightDragOwner::Root);
-            self.set_native_video_ring_picker_overlay(overlay);
-            self.request_native_video_hud_repaint(ctx);
+            if self
+                .set_native_video_ring_picker_overlay(overlay)
+                .is_some_and(|(_, changed)| changed)
+            {
+                self.request_native_video_hud_repaint(ctx);
+            }
         }
         #[cfg(not(windows))]
         let _ = ctx;
@@ -7191,8 +7215,12 @@ impl App {
     pub(crate) fn clear_native_video_mouse_gesture_overlay(&mut self, ctx: &egui::Context) {
         #[cfg(windows)]
         {
-            self.set_native_video_ring_picker_overlay(None);
-            self.request_native_video_hud_repaint(ctx);
+            if self
+                .set_native_video_ring_picker_overlay(None)
+                .is_some_and(|(_, changed)| changed)
+            {
+                self.request_native_video_hud_repaint(ctx);
+            }
         }
         #[cfg(not(windows))]
         let _ = ctx;
@@ -7457,9 +7485,13 @@ impl App {
             ))
         };
         // Push None as well as Some so a completed/cancelled drag cannot leave a stale guide.
-        self.set_native_video_ring_picker_overlay(gesture_overlay);
-        self.set_native_video_ring_guide_overlay(ring_overlay);
-        self.request_native_video_hud_repaint(ctx);
+        let picker_changed = self
+            .set_native_video_ring_picker_overlay(gesture_overlay)
+            .is_some_and(|(_, changed)| changed);
+        let guide_changed = self.set_native_video_ring_guide_overlay(ring_overlay);
+        if picker_changed || guide_changed {
+            self.request_native_video_hud_repaint(ctx);
+        }
     }
 
     pub(crate) fn commit_ring_picker(&mut self, ctx: &egui::Context) {

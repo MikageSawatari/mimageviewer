@@ -48,10 +48,11 @@
 
 ### 1.1060 F12 などで別ウィンドウに出した動画があると、メインの画面が毎フレーム描き直しを頼み続け、止まっていても GPU・CPU を使い続ける (v3.2.0 から、v6.1 で対応) — 2026-12-12
 
-- 状態: **v6.1 で対応 (利用者の判断 2026-12-12「動画の件はv6.1にいれたいです」)**。detached の領域なので、CLAUDE.md の凍結ルールに従い、ClaudeCode と Codex の双方のレビューで「症状パッチではなく構造的修正」と合意し、`docs/detached-rework-plan.md` に記録する。
+- 状態: **実装済み・統括の再テストと独立再レビュー待ち (v6.1)**。利用者の判断 2026-12-12「動画の件はv6.1にいれたいです」。構造的修正の主張・触れた範囲・同型経路の棚卸しは `docs/detached-rework-plan.md` §11 の先頭。統括からの報告では、r1 (`671db347c`) の独立レビュー (Sol xhigh) は「症状パッチではなく構造的修正である」に合意、判定はテスト用 enum の Clone 不足 P1 で REVISE。r2 (`afdecdcd0`) はコンパイル成功、関連 120 件中 116 成功・4 失敗、再生成時の案内復元の接続テストは成功。4 件の失敗は共通 assert が全要求を即時 ROOT に限定していたため。r3 はテスト用の空マーカー cache の準備と、即時 ROOT・案内 command に絞った検査、要求全件の診断出力を追加。製品コードは未変更。r3 のコンパイル・テスト・独立再レビューは未実施。
 - 観測 (統括、利用者の起動中の v6.0.0 (PID 59336) を読み取りだけで計測、2026-12-12 14:4x): GPU の 3D エンジン約 33%、CPU 1 コアの約 90%。動画は一時停止 (ログの `pause park ... state=Paused`)。性能ログの `ui tail_repaint` の `prev_frame_causes` が毎回 `src\app\native_video.rs:17096` (`request_native_video_hud_repaint` の `ctx.request_repaint()`)、フレーム番号が 36 秒で 4,758 増加 (約 132 回/秒、起動から約 1,150 万フレーム)。native presenter の overlay (1770×1081、HUD 表示中) も描き直し続けていた。利用者の報告「GPUをずっと３０％くらいつかっているようです。動画の再生は一時停止していて、バックグラウンドでなにもしてなさそう」。
 - 原因 (コード、v6.0.0 = master と同じ): `App::poll_parked_live_detached_windows` (`src/app.rs` 72380 行付近) が毎フレーム、ParkedLive の別ウィンドウごとに `sync_parked_live_native_video_right_drag_overlays` (`src/app/gamepad_input.rs` 7443 行) を呼ぶ。この関数は右ドラッグの案内 (ring picker / ring guide) の値が変わったかに関係なく `request_native_video_hud_repaint` を呼び、`ctx.request_repaint()` と `player.request_native_overlay_render()` を毎回出す。次のフレームも同じことになり、描き続ける。c71d8c08a (2026-08-21、detached-rework R2) で入った。
 - 着手時: 案内の値が実際に変わったとき (または presenter に渡した値と違うとき) だけ描き直しを頼む。同じ形で毎フレームの poll から無条件に描き直しを頼む経路がほかにないか、`request_native_video_hud_repaint` の呼び出し元を列挙して確かめる。
+- 実装 (2026-12-12): `NativeVideoOutput` が最後に送った picker / guide を持ち、同値の送信と HUD 再描画を止める。Some→None の消去と同一 output 内の presenter 再生成での案内の引継ぎを維持する。メインのリング・各 picker の同期も同じ変更通知へ統一。ParkedLive poll 本体の handler-level 回帰 4 件を追加 (`-E 'test(/parked_live_repaint_1060_/)'`)。cargo・整形・テスト・ビルド・実機確認は実装担当では未実施。修正後の負荷や描画停止はまだ誰も確かめていない。
 
 ### 1.1059 AI 着色の GPU メモリを減らす。専用メモリが少ない GPU に限り、省メモリの計算に切り替える (v6.2 で検討) — 2026-12-12
 

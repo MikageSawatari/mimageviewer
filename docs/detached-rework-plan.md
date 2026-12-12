@@ -1464,6 +1464,92 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-12: ParkedLive の右ドラッグ案内を変更時だけ通知 (§1.1060)
+
+- 状態: **実装済み・統括の再テストと独立再レビュー待ち**。
+  統括からの報告: r1 (`671db347c`) の独立レビュー (Sol xhigh) は「症状パッチではなく構造的修正である」に合意。
+  判定は REVISE。P1 はテスト用 enum の Clone 不足 1 件で、統括のテストでも E0599 が 2 件出た。
+  r2 では `NativeRingOverlayCommandForTest` に Clone を derive し、下記の再生成の接続検査を追加した。
+  統括からの r2 (`afdecdcd0`) の検証報告: コンパイル成功、関連 120 件中 116 成功・4 失敗。
+  再生成の接続テストは成功し、4 件の poll 回帰は要求をすべて即時 ROOT に限定した共通 assert で失敗した。
+  r3 は下記の fixture と検査対象・診断の修正。r3 のコンパイル・テスト・独立再レビューは未実施。
+  以下の製品コードの設計判断と触れた範囲は r1 と同じ。
+- 観測の出どころ: 利用者の起動中の v6.0.0 を統括が読み取りだけで計測し、一時停止した別窓動画がある間も
+  ROOT が約 130〜160 frame/s、原因が `request_native_video_hud_repaint` で継続していた (§1.1060)。
+  実装担当はソースで poll → 案内 setter → 無条件の HUD 要求を確認した。修正後の実行時挙動は未確認。
+- 触れた範囲: `src/video/mod.rs` の `NativeVideoOutput` が picker / guide の最後に送った値を所有し、
+  setter が同値なら送信せず false、変更を送ったら true を返す。初期値は presenter と同じ None。
+  App の setter はこの結果を渡すだけで比較・履歴を持たない。picker は到達した player の idx も返し、
+  既存の clear 呼出元へは同値・未送信でも到達した idx を返す契約を維持する。
+  `gamepad_input.rs` の parked 同期・root の各同期／clear は変更通知時だけ既存の HUD 再描画を要求する。
+  picker と guide は両方を評価してから parked の再描画を 1 回要求する。None→Some、Some の中身の変更、
+  Some→None は通知するため、完了・取消・音楽ビューへの切替による古い案内の消去を保つ。
+- 所有・寿命: 履歴は player の native output とともに mount / park / take / attach を移動し、兄弟窓へ共有しない。
+  source switch は同じ output の案内を従来どおり保持する。新しい output は独立した None から始まる。
+  同一 output 内での placement による presenter 再生成には、受信済みの案内を render-local snapshot から
+  初回 overlay tick 前に引き継ぐ。これがないと送信済みの Some が新 presenter に届かなくなる。
+  presenter の既存の同値比較は GPU 側の dirty / 描画矩形を保つ責務として維持する。
+- 変えないもの: detached の述語、viewport の生成・移動・入力配送、mount / park の処理、bundle の交換一覧、
+  HWND / focus / z-order、再生・シーク・右ドラッグ認識・案内の表示条件、App の状態一覧。
+- 実装担当の判断: BA-7 の所有境界に沿い、通知済み値を既存 output の寿命へ集約する構造的修正。
+  頻度を下げる guard・delay・retry・追加 repaint・一括 reset・silent fallback・App の detached 用 bool / Option は足さない。
+  §2 の 1〜8 の凍結機構は変えない。単純化として、poll ごとの App 側の別履歴や窓の閉じ直しを作らず、
+  既存の setter の返り値を通知の有無に揃える。まれな失敗は既定の割り切り (既存 command bus の fault と通知) とし、回復処理を足さない。
+- テスト: `src/app/tests/detached_repaint_1060.rs`。偽 player と実 command bus の既存 probe を使い、
+  `poll_parked_live_detached_windows` 本体を通す。egui の既存 repaint observer で backend callback の集約前の要求を数える。
+  別 worker の文字起こし読取完了による wake は除外し、poll の実行 thread の ROOT 要求を検査する。
+  アイドル 3 回、両案内の None→Some / 中身の変更 / Some→None と各同値 poll、同じ path・idx の main と parked の履歴の独立、
+  main の clear が parked を変えないこと、新 output への同じ案内の再配信、gesture→ring で両方を更新しても再描画は 1 回だけになることを検査する。
+  `-E 'test(/parked_live_repaint_1060_/)'`。無条件の HUD 要求へ戻せばアイドル／同値 poll の ROOT・Render が増えて落ち、
+  送信側の同値比較だけを外しても同値 poll の Picker / Guide command が増えて落ちる。
+  実装担当は cargo (fmt を含む)・テスト・ビルド・製品 exe・git の変更操作を未実行。r3 の整形・自動検証・独立再レビュー・実機確認は統括へ引き継ぐ。
+- r2 の追加テスト: `parked_live_repaint_1060_recreated_presenter_restores_guides_before_first_tick`。
+  既存の CVD の再生成接続テストと同じ方式で `run_native_video_output` の本番コードだけを切り出し、
+  picker / guide の受信時に Some / None を保存してから現 presenter へ渡すこと、保存値を新 presenter の初回 overlay tick より前に復元することを検査する。
+  受信時の保存やどちらかの復元を削除・None 固定にした場合、または復元を tick 後へ移した場合に失敗する。
+  既存 4 件は player / output の交換と poll の検査で、同一 output 内の presenter 再生成自体は通していない。
+  今回追加したのもソース上の接続・順序の検査であり、HWND / GPU を伴う実際の再生成・描画の確認ではない。
+  実機確認は引き続き未実施。nextest filter は既存と同じ `-E 'test(/parked_live_repaint_1060_/)'`。
+- r3 の poll 検査の修正 (製品コードは変更しない): `install_native_deadline_player` は
+  `configure_native_timing_for_test(10.0, 30.0, false, false)` で一時停止・表示済みの player を用意する。
+  ただし本テストの `install` はさらに `fullscreen_idx = Some(idx)` を設定し、マーカー cache は未準備だった。
+  `poll_video` 冒頭の `ensure_fullscreen_video_marker_cache` → `refresh_fullscreen_video_marker_cache` →
+  `start_fullscreen_video_marker_thumb_decode` が初回読取を開始し、直後の `poll_fullscreen_video_marker_thumb_decode` は
+  未完了なら `ctx.request_repaint_after(16ms)`、結果を採用した回は `ctx.request_repaint()` を出す。
+  次回からは同じ idx / path の cache が一致し読取を再起動せず、pending も採用時に take される。
+  これはマーカー読取に必要な既存の動作で、案内の同値 poll が無条件に即時描画を継続する問題とは別。
+  実際に失敗した 4 回の要求の値は旧 assert が出力しなかったため未採取であり、16ms だったと実測したわけではない。
+  fixture は既存の軽量 cache builder で空のマーカー cache を先に用意し、非同期読取とその完了通知を分離する。
+  player の時刻・再生状態、製品のマーカー処理・poll 本体は変えない。
+  observer の検査は全要求を保存したまま即時 ROOT の数だけを数え、案内の Render command 数との一致を検査する。
+  既存の各回帰は引き続き案内 command の全内容と即時 ROOT 件数を 0 / 1 で厳密に検査する。
+  不一致の assert は `requests` 全件 (viewport_id / delay を含む) と案内 command 全件を出力する。
+
+同型経路の棚卸し (ソース確認のみ。行番号ではなく関数名を記録する):
+
+| 入口／呼出元 | HUD 再描画・ROOT 再描画の条件／今回の扱い |
+| --- | --- |
+| ROOT update → `poll_parked_live_detached_windows` → `sync_parked_live_native_video_right_drag_overlays` | 今回の無条件ループ。通知済み値との差分時だけ送信・再描画へ変更 |
+| `sync_native_video_picker_overlay` / `sync_native_video_favorite_picker_overlay` / `sync_native_video_marker_picker_overlay`、`clear_native_video_picker_overlay` | 各 picker の開始・変更・終了から呼ばれる。同じ output setter の結果で再描画を制御 |
+| `sync_native_video_ring_guide_overlay_for_context` / `clear_native_video_ring_guide_overlay` | root の右ドラッグと `dispatch_gamepad_analog` の West 保持中の毎 poll も到達。同値の送信・HUD 要求を今回停止 |
+| `sync_native_video_mouse_gesture_overlay` / `clear_native_video_mouse_gesture_overlay` | 開始・保持・移動・完了・取消。同じ output setter の結果で再描画を制御 |
+| `apply_ring_action_in_phase` / `add_ring_video_bookmark` | mute の変更／ブックマーク追加の離散操作。poll 自体から無条件には到達しない |
+| `dispatch_video_adjust_slot_key`、`handle_native_video_output_event_inner` | 調整キー、受信した deinterlace・音声 track・panorama 操作。変更／有効な操作の処理時だけ |
+| `handle_native_video_window_event` | MouseLeave 等の受信イベント。案内以外の pointer 状態も消す既存の再描画を維持。静止 idle から無条件には到達しない |
+| `apply_native_video_panorama_drag` / `apply_native_video_panorama_wheel` / `reset_native_video_panorama`、`apply_native_video_zoom_drag` / `apply_native_video_zoom_wheel` / `reset_native_video_zoom`、`apply_native_video_display_mode_toggle` | drag / wheel は変更時、reset / toggle は離散操作。毎 poll の通知ではない |
+| `execute_video_key_action` / `execute_video_key_action_with_seek_outcome` / `dispatch_native_video_key_event` | キー／HUD／マウス／スクリプトの実行要求・rating / mute の変更・操作通知。入力なしの poll からは要求しない |
+| `show_native_video_boundary_toast`、`handle_fullscreen_list_order_nav_context_with_position` / `show_fullscreen_nav_noop`、`handle_video_input` | 移動の境界・失敗通知、拡縮設定キー。離散操作／通知を描くための要求 |
+| `poll_video` → `VideoPlayer::tick` / loop boundary / mouse seek hold | paused idle は期限なし。Loading / Buffering の 50ms、再生中の境界・EOF drain、seek 固有の期限・hold cadence、再生位置保存 5 秒等を最寄り期限へ統合。native frame の通常提示自体は render thread が所有 |
+| `poll_video` → native events / EOF / closed / display-color failure | 新しく受け取ったイベント、EOF の遷移、終了・失敗の処理による要求。定常 paused idle の要求ではない |
+| `poll_native_video_open_pending_with_readiness` / `poll_native_video_source_swap_pending_after_owner_gate_with_decoder_count` / `poll_video_tile_swap` | open / source swap の pending がある間の進捗確認と、成功・期限・失敗の終端処理。pending のない paused idle では要求しない |
+| `poll_video_presentation_transition` / `poll_video_audio_mode_runtime` | placement / hide / show の遷移中だけ。遷移後は要求しない。既存の遷移と期限は変更しない |
+| ROOT update → `tick_music_vst_shell` / `tick_video_audio_vst` | VST を開く際の owner 登録待ちは即時 repaint を続ける既存仕様。activate / Active 後は止まる。待ち条件が成立し続ける場合の event 駆動化・寿命整理は今回の案内通知の範囲外として未変更・統括へ報告 |
+| parked 内の `poll_collection_grid` / `poll_collection_navigation` / `poll_bookmark_media_open` / `update_parked_live_audio_music_view_state` | collection の採用・削除・進行中要求の期限、bookmark open の処理、音楽解析・再生中の spectrum 更新。保留のない paused native 動画では要求しない |
+| ROOT update の gamepad / right-drag guide 更新 | 操作・方向保持中、guide / menu の表示時刻、armed 中の既存の間隔での描画。操作の寿命外は要求しない。egui 案内の描画 cadence は変更しない |
+| ROOT update の close 後ナビ／遅い items 採用／embedded holdover | close ナビを受理した回、items 世代が変わった回、folder / PDF / ZIP の保留がある間だけ。active detached の遷移待ちも 16ms の既存条件付き要求 |
+| ROOT update の tail repaint | `folder_nav_pending`、実進行中の thumbnail / texture backlog、可視動画 thumbnail、PDF / ZIP 列挙、動画 upscale / 削除、各 bookmark 操作の pending、viewport close 後の 1 回の cleanup が即時要求。AI は 33ms、collection / idle upgrade は固有期限。単に parked 動画が存在することは理由に含まれない |
+| `mark_native_video_hud_activity` | native の受信した操作イベントや連続再生設定の変更から到達する既存 wrapper。cursor activity と ROOT 再描画を出すが、イベントのない毎 frame poll からの無条件呼出は見つからない |
+
 ### 2026-12-09: AI 着色の完成単位と購読の一括公開 (§1.1020 段 H)
 
 - 状態: 実装済み、ビルド・回帰は設計担当の runner で確認待ち。
