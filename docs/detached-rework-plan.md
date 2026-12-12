@@ -1479,11 +1479,10 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   持つ種類の証明と再開意図を producer から consumer へ渡している。guard / delay / retry / 追加 repaint /
   一括 reset / silent fallback は追加していない。viewport 生成・配送・context mount / swap は変更なし。
   簡素化は新 pending / modal ではなく既存の typed owner の再利用で行い、状態の組合せを増やさない。
-- ClaudeCode と Codex の合意は実装レビューで取る。統括から受領した r1 (`e6e4d07b2`) の独立レビューは
-  構造的修正に AGREE、P1/P2 なし、EPUB の説明の P3 で REVISE。r3 の独立再レビューは未実施。
-  r1 / r2 (`870bdb432`) の commit / cargo fmt は利用者報告。r2 の関連 307 件は設計担当の共有 runner で
-  305 成功・EPUB 2 件失敗（PDF 3 件・Collection 4 件・source_kind / folder_tree 関連回帰は成功）。
-  r3 は cargo (fmt 含む)・ビルド・テスト・実機未実施。設計担当が共有 runner で検証する。
+- 合意: r3 (`f25d15365`) の独立再レビュー (Codex Sol xhigh) は ACCEPT、「症状パッチではなく構造的修正である」に AGREE。
+  設計担当 (ClaudeCode) も同じ主張に同意する。経緯: r1 (`e6e4d07b2`) は構造的修正に AGREE、P1/P2 なし、EPUB の説明の P3 で REVISE。
+  r2 (`870bdb432`) の関連 307 件は設計担当の共有 runner で 305 成功・EPUB 2 件失敗。commit と cargo fmt は設計担当が行った。
+  master `8d0af8a6a` 取り込み後の関連 nextest 711 件成功 (設計担当の共有 runner、2026-12-12)。lib 全件・実機は未実施。
   回帰名と修正前の失敗点は [境界送り計画 §1.1062](boundary-advance-1023-plan.md#11062-pdf-の種類の証明と-collection-の-sidecar-待機2026-12-12)。
 - r3: EPUB は今回の範囲外で §1.1064 へ戻す。既存 `path_extension_lower` で EPUB を判定し、
   Detached / Folder | NativeZipPdf から従来の `load_folder_with_scan_owned_outcome` へ渡す。

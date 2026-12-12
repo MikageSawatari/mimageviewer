@@ -78,7 +78,7 @@
 
 ### 1.1062 複数ウィンドウの全画面で次の PDF へ移ると窓が閉じる (右開き指定に従う ON・本ごとの見開き設定なし) (v6.1 で対応予定) — 2026-12-12
 
-- 状態: **r3 EPUB を従来入口へ戻す修正済み、設計担当のビルド／テストと独立再レビュー待ち**。ブランチ `fix/detached-pdf-nav-close`。r1 `e6e4d07b2` / r2 `870bdb432` の commit / cargo fmt は利用者報告。受領した r1 の独立レビューは P1/P2 なし、構造的修正に AGREE、EPUB 説明の P3 で REVISE。r2 の関連 307 件は設計担当の共有 runner で 305 成功・EPUB 2 件失敗（PDF 3 件・Collection 4 件・source_kind / folder_tree 関連回帰は成功）。r3 は cargo (fmt 含む)・確認ビルド・実機未実施。git の書き込み・製品起動・vendor 変更なし。
+- 状態: **ブランチ `fix/detached-pdf-nav-close` で完了、統括の master 取り込み待ち (v6.1)**。r3 `f25d15365` の独立再レビュー (Sol xhigh) ACCEPT、構造的修正の合意 AGREE (ClaudeCode も同意)。master `8d0af8a6a` 取り込み後 (`e62dfc49e`) の関連 nextest 711 件成功 (設計担当の共有 runner、--features test-script、2026-12-12 18:54)。lib 全件・確認ビルド・実機は未実施。経緯: r1 `e6e4d07b2` のレビューは P1/P2 なし・EPUB 説明の P3 で REVISE。r2 `870bdb432` で EPUB も含めたが共有 runner で EPUB の 2 件が失敗し、r3 で EPUB を従来入口へ戻した (統括の方針)。
 - 独立 detached の物理 DFS で、worker が metadata から肯定した File / Directory を landing に保持し、EPUB 以外の NativeZipPdf の読込にも種類の証明を渡す。同名ディレクトリと pre_scan の優先を維持し、方向取得が必要な PDF が不要な分類待ちへ入り全画面再開の意図を失う経路を修正。
 - main 所有 Collection の書庫移動も、採用後の sidecar が持つ CollectionNavigation の全画面再開を待機判定に含める。指摘はコード上で真。再開条件 (OuterFullscreen / Slideshow) を owner の共通述語に集約し、一覧継続は含めない。明示終了は既存の取消入口で再開意図を消費する。
 - r1 で headless の handler / 状態遷移テスト 9 件を追加 (PDF A→B→C、ホイール／Ctrl+↓、方向設定と保存状態、見開き維持、context 分離、Collection の main／F12／slideshow／true close、種類の証明と pre_scan 優先)。既存 2 件の fixture／assert も更新。テスト名・引継 filter・修正前の失敗点は [境界送り計画 §1.1062](boundary-advance-1023-plan.md#11062-pdf-の種類の証明と-collection-の-sidecar-待機2026-12-12)。r2 の EPUB 成功回帰 2 件は r3 で削除。Ignore 回帰は維持し、従来の種類分類を通る回帰を 1 件追加。

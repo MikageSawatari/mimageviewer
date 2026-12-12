@@ -932,9 +932,9 @@ test(boundary_advance_1023_section1047_unsupported_scope_resume_)
 ## §1.1062 PDF の種類の証明と Collection の sidecar 待機（2026-12-12）
 
 状態: **r3 EPUB を従来入口へ戻す修正済み、設計担当の共有 runner 検証と独立再レビュー待ち**。
-r1 は `e6e4d07b2` として commit / cargo fmt 済み（利用者報告）。独立レビューは P1/P2 なし、
+r1 は `e6e4d07b2` として commit / cargo fmt 済み（設計担当）。独立レビューは P1/P2 なし、
 構造的修正に AGREE、EPUB 残件説明の P3 で REVISE（統括から受領）。r2 は `870bdb432` として
-commit / cargo fmt 済み（利用者報告）。r2 の関連 307 件は設計担当の共有 runner で 305 成功・EPUB 2 件失敗。
+commit / cargo fmt 済み（設計担当）。r2 の関連 307 件は設計担当の共有 runner で 305 成功・EPUB 2 件失敗。
 PDF 3 件・Collection 4 件・source_kind / folder_tree の関連回帰は成功。r3 の実行結果は未取得。
 ブランチ `fix/detached-pdf-nav-close`。今回 cargo は check / build / test / fmt を含め一切実行しない。
 製品起動・vendor 変更・commit / stash / reset / checkout も行わない。以下はコードの確認と
@@ -975,8 +975,8 @@ PDF を分類後に全画面へ戻す新 owner を足すより、確定済みの
 Collection も既存継続と完了条件を共用し、別の寿命状態を作らない。まれな失敗は既定の割り切り
 (ログ + 通知) で、新しい回復処理は追加しない。
 detached の触れた範囲と構造的修正の理由は `detached-rework-plan.md` §11 に記録。
-ClaudeCode と Codex の合意は実装レビューで取る。上記の独立レビューで構造的修正への AGREE は受領済み。
-r3 の独立再レビューは未実施。
+r3 (`f25d15365`) の独立再レビュー (Codex Sol xhigh) は ACCEPT、構造的修正に AGREE。設計担当 (ClaudeCode) も同意する。
+master `8d0af8a6a` 取り込み後、下の filter を含む関連 nextest 711 件が成功した (設計担当の共有 runner、--features test-script、2026-12-12)。
 
 ### 回帰テストと引き継ぎ
 
