@@ -83,31 +83,7 @@ impl App {
                     ui.add_space(4.0);
 
                     // ── 古いキャッシュの削除 ──────────────────────
-                    ui.horizontal(|ui| {
-                        let mut days_str = self.cache_manager_days.to_string();
-                        let field_label = ui.label("最終更新から");
-                        let resp = ui
-                            .add(
-                                egui::TextEdit::singleline(&mut days_str)
-                                    .desired_width(48.0)
-                                    .align(egui::Align2::CENTER_TOP),
-                            )
-                            .labelled_by(field_label.id);
-                        if resp.changed() {
-                            if let Ok(v) = days_str.parse::<u32>() {
-                                if v > 0 {
-                                    self.cache_manager_days = v;
-                                }
-                            }
-                        }
-                        ui.label("日以上更新がないキャッシュを削除する");
-                    });
-                    ui.add_space(4.0);
-                    let old_btn = egui::Button::new(format!(
-                        "  {} 日以上古いキャッシュを削除  ",
-                        self.cache_manager_days
-                    ));
-                    if ui.add_enabled(!busy, old_btn).clicked() {
+                    if draw_old_cache_delete(ui, &mut self.cache_manager_days, busy) {
                         // Admission is invalidated in memory here; the maintenance
                         // worker drains and retires every catalog connection.
                         self.cache_maint_pending = Some(self.spawn_cache_maintenance(
@@ -241,6 +217,43 @@ fn draw_catalog_summary(ui: &mut egui::Ui, stats: Option<(usize, u64)>) {
     );
 }
 
+fn draw_old_cache_delete(ui: &mut egui::Ui, days: &mut u32, busy: bool) -> bool {
+    ui.horizontal(|ui| {
+        let mut days_str = days.to_string();
+        let field_label = ui.label("削除対象: 最終更新から");
+        let resp = ui
+            .add(
+                egui::TextEdit::singleline(&mut days_str)
+                    .desired_width(48.0)
+                    .align(egui::Align2::CENTER_TOP),
+            )
+            .labelled_by(field_label.id);
+        if resp.changed() {
+            if let Ok(v) = days_str.parse::<u32>() {
+                if v > 0 {
+                    *days = v;
+                }
+            }
+        }
+        ui.label("日以上経過したキャッシュ");
+    });
+    ui.add_space(4.0);
+    let clicked = ui
+        .add_enabled(
+            !busy,
+            egui::Button::new("  条件に一致するキャッシュを削除  "),
+        )
+        .clicked();
+    ui.label(
+        egui::RichText::new(
+            "ボタンを押したときだけ削除します。\n日数を過ぎても自動では削除しません。",
+        )
+        .small()
+        .weak(),
+    );
+    clicked
+}
+
 fn draw_folder_cache_delete(ui: &mut egui::Ui, has_folder: bool, busy: bool) -> bool {
     let clicked = ui
         .add_enabled(
@@ -262,6 +275,9 @@ fn draw_folder_cache_delete(ui: &mut egui::Ui, has_folder: bool, busy: bool) -> 
 pub fn draw_cache_manager_snapshot_fixture(ui: &mut egui::Ui) {
     ui.heading("サムネイルキャッシュ管理");
     draw_catalog_summary(ui, Some((42, 128 * 1024 * 1024)));
+    ui.separator();
+    let mut days = 90;
+    draw_old_cache_delete(ui, &mut days, false);
     ui.separator();
     ui.label("コレクションの一覧");
     draw_folder_cache_delete(ui, false, false);
