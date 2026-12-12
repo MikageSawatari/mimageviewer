@@ -173,5 +173,7 @@ fn ai_colorize_frozen_continuous_selects_new_skipped_material() {
 
 #[test]
 fn ai_colorize_frozen_continuous_selects_new_failed_material() {
-    assert_terminal_frozen_source(EntryAiColorize::Failed("terminal fixture".into()));
+    assert_terminal_frozen_source(
+        crate::final_composite::AiColorizeOutcome::Failed("terminal fixture".into()).into(),
+    );
 }

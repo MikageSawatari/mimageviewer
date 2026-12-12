@@ -361,7 +361,7 @@ mod tests {
                     kind: AiColorizeAvailabilityKind::NotInstalled,
                     revision: 0,
                 }),
-                EntryAiColorize::Failed("fixture".into()),
+                crate::final_composite::AiColorizeOutcome::Failed("fixture".into()).into(),
                 EntryAiColorize::NotApplicable,
             ] {
                 app.final_composite_cache.get_mut(&key).unwrap().ai_colorize = terminal;
@@ -420,7 +420,9 @@ mod tests {
         app.final_composite_cache
             .get_mut(&final_key)
             .unwrap()
-            .ai_colorize = EntryAiColorize::Failed("finished without color".into());
+            .ai_colorize =
+            crate::final_composite::AiColorizeOutcome::Failed("finished without color".into())
+                .into();
         assert!(app.depth_current_settled());
         assert_eq!(
             app.depth_page_progress(&ctx, 0, DepthPageRole::Current),
@@ -467,7 +469,8 @@ mod tests {
         assert!(!app.depth_comic_bake_pending(1));
         assert_eq!(next(&app, &ctx), Producing, "coloring still holds the page");
         app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
-            EntryAiColorize::Failed("finished without color".into());
+            crate::final_composite::AiColorizeOutcome::Failed("finished without color".into())
+                .into();
         assert!(app.depth_comic_bake_pending(1));
         app.adjustment_page_params.entry(1).or_default().brightness = 15.0;
         assert!(!app.depth_comic_bake_pending(1));

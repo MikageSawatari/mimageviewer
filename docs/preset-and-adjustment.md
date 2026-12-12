@@ -864,6 +864,14 @@ SanaInput を持たない final AI を AI 方式で再利用しないよう、fi
 Pending は ticket と色差合成前の base を持ち、仕上げは base から Creative LUT・post_filter まで作り直すので、
 edit / final AI cache の退去に依存しない。画素出力・注釈下地・3D 写真の入力は `complete && 着色が終端` を必要とする。
 
+着色失敗の通知済み状態は `EntryAiColorize::Failed { reason, notified }` の `Cell<bool>` が持つ。
+先読み中に失敗した項目や最初から Failed として採用した項目も、所有 context の表示単位に入ったときに一度通知する。
+通知前に現在の補正キー・カラー化有効・AI 方式・バイパスなしを照合し、遷移直後・final effect の採用後・表示時は同じ通知関数を通す。
+`poll_final_effects` もキャッシュへの採用後にこの関数を呼び、先読みとして起動したかどうかで通知を判定しない。
+既存のキャッシュ走査でも表示単位の未通知 Failed を観測し、連結読みの非アンカーや完成済み注釈の再利用で promote を通らないページを含める。処理開始・昇格の対象は変えない。
+通知済みの値は編集準備の snapshot 往復でも保持し、同じ項目の継続表示・再表示で重複させない。
+別 context のキャッシュ項目とは独立し、退去後に新しく作った項目は再通知してよい。サービスの失敗記録と再試行の条件は変更しない (§1.1057)。
+
 描画時 ([display-pipeline.md](display-pipeline.md) を参照) は:
 
 ```

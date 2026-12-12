@@ -263,7 +263,7 @@ fn ai_colorize_pending_completed_input_waits_only_for_annotations() {
     assert!(output.comic.is_none());
 
     app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
-        EntryAiColorize::Failed("finished without color".into());
+        crate::final_composite::AiColorizeOutcome::Failed("finished without color".into()).into();
     let input = app.prepared_edit_input(1).unwrap();
     assert!(input.comic.is_some());
     let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();

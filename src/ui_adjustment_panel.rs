@@ -10648,7 +10648,7 @@ mod ai_colorize_snapshot_tests {
                     );
                 });
             harness.run();
-            harness.get_by_label("AI 着色は高画質モードで動きます。保存済みの設定は保持します。");
+            harness.get_by_label("AI 着色は AI 機能が「高画質」のときに動きます。環境設定 → 全体設定 →「表示時の AI 処理」で切り替えられます。保存済みの設定は保持します。");
             harness.snapshot("ai_colorize_unavailable_dark");
         }
     }

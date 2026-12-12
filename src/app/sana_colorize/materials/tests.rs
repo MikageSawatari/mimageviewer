@@ -53,7 +53,7 @@ fn terminals() -> [EntryAiColorize; 4] {
             kind: AiColorizeAvailabilityKind::NotInstalled,
             revision: 0,
         }),
-        EntryAiColorize::Failed("fixture".into()),
+        AiColorizeOutcome::Failed("fixture".into()).into(),
         EntryAiColorize::NotApplicable,
     ]
 }

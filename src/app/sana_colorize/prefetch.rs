@@ -17,12 +17,7 @@ impl App {
     }
 
     fn ai_colorize_prefetch_page_state(&self, idx: usize) -> FsPrefetchPageState {
-        let params = self.effective_params(idx);
-        if self.post_filter_bypassed
-            || !params.colorize.is_enabled()
-            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
-            || self.fs_entry_is_animated(idx)
-        {
+        if !self.ai_colorize_applies_to_page(idx) {
             return FsPrefetchPageState::Ready;
         }
         let candidates = self.ai_colorize_entry_candidates(idx);
@@ -48,11 +43,7 @@ impl App {
         fs_idx: usize,
         plan: &AiPrefetchPlan,
     ) -> Option<FsPrefetchIndicator> {
-        let params = self.effective_params(fs_idx);
-        if self.post_filter_bypassed
-            || !params.colorize.is_enabled()
-            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
-            || self.fs_entry_is_animated(fs_idx)
+        if !self.ai_colorize_applies_to_page(fs_idx)
             || self.ai_colorize_availability().kind != AiColorizeAvailabilityKind::Ready
             || self.ai_colorize_prefetch_page_state(fs_idx) == FsPrefetchPageState::Active
         {
