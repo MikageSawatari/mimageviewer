@@ -32625,13 +32625,20 @@ impl App {
     }
 
     #[cfg(test)]
-    /// Pump the actual frame-tail arbiter without inventing another navigation input.
-    /// Shared settle loops call this once per iteration and include the pending owner
-    /// in their idle condition, just as they do for history/ZIP/sidecar preparation.
+    /// One input-free main frame's navigation checkpoints, in production order.
+    /// Shared settle loops must not poll only the tail: dedicated C5 belongs to
+    /// the pre-grid seam, including replies that arrived during the preceding paint.
+    pub(crate) fn poll_main_navigation_without_input_for_test(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        self.poll_main_viewport_close_return_before_grid(ctx, false);
+        self.post_render_main_navigation(ctx, update_phases::MainFrameNavigation::default());
+    }
+
     #[cfg(test)]
+    /// Narrow pump for callers waiting only on the direct directory owner.
     pub(crate) fn poll_direct_navigation_scan_for_test(&mut self, ctx: &egui::Context) {
         if self.direct_navigation_scan_pending() {
-            self.post_render_main_navigation(ctx, update_phases::MainFrameNavigation::default());
+            self.poll_main_navigation_without_input_for_test(ctx);
         }
     }
 
@@ -109202,6 +109209,13 @@ impl App {
             }
         }
         #[cfg(windows)]
+        if !embedded_fs_active_before_render && !embedded_fs_pending {
+            self.poll_main_viewport_close_return_before_grid(
+                ctx,
+                keyboard_nav.is_some() || gamepad_nav.is_some() || fullscreen_close_nav.is_some(),
+            );
+        }
+        #[cfg(windows)]
         let embedded_fs_active =
             embedded_fs_active_before_render || self.fullscreen_embedded_still_active();
         #[cfg(windows)]
@@ -109575,6 +109589,8 @@ impl App {
         let t_pre_grid = frame_t0.elapsed();
         self.sync_startup_present_watch(ctx, true);
         egui_wgpu::set_root_startup_frame_tag(ctx, true);
+        #[cfg(all(test, windows))]
+        egui037_connection_tests::observe_main_grid(self);
         let grid_nav = self.render_grid(ui);
         let t_grid = frame_t0.elapsed();
         mark_update_perf(&mut update_perf, UpdatePerfStage::Grid);

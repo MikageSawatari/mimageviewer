@@ -6572,7 +6572,7 @@ mod tests {
         let mut seeded = false;
         loop {
             app.settle_open_path_classification_for_test();
-            app.post_render_main_navigation(&ctx, Default::default());
+            app.poll_main_navigation_without_input_for_test(&ctx);
             seed_real_pdf_preflight_if_ready(app, pdf_pages, &mut seeded);
             app.poll_collection_ui(&ctx);
             seed_real_pdf_preflight_if_ready(app, pdf_pages, &mut seeded);

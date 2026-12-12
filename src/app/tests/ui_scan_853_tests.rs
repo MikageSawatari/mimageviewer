@@ -68,6 +68,253 @@ fn hold_scan_reply(
     (tx, result, token)
 }
 
+/// Use on a dedicated thread: egui's immediate viewport renderer is thread-local.
+/// This transports real child/ROOT UI passes without a native window or GPU device.
+fn close_grid_driver(app: &mut App, ctx: &egui::Context) -> eframe::HeadlessEpiIntegration {
+    app.initialized = true;
+    app.settings.update_check_enabled = false;
+    app.settings.minimize_to_tray_on_close = false;
+    app.indexer_init = IndexerInit::Unavailable;
+    app.settings.creative_luts.clear();
+    app.creative_lut_library = crate::creative_lut::CreativeLutLibrary::default();
+    app.native_video_in_window_active = false;
+    app.fs_prev_focused = true;
+    app.fs_viewport_shown = true;
+    app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+    app.settings.prefetch_back = 0;
+    app.settings.prefetch_forward = 0;
+    if let Some(idx) = app.fullscreen_idx {
+        super::super::source_texture_test_support::seed(app, ctx, idx);
+        app.record_page_dims_for_spread(idx, (400, 600));
+    }
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(ctx);
+    ctx.set_embed_viewports(false);
+    // A retry must not hide the first presentation pass with the stale list.
+    ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+    egui::Context::set_immediate_viewport_renderer(|ctx, mut child| {
+        crate::key_input::set_test_frame_for_viewport(child.ids.this, vec![]);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                viewport_id: child.ids.this,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 640.0),
+                )),
+                viewports: [
+                    (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                    (
+                        child.ids.this,
+                        egui::ViewportInfo {
+                            parent: Some(child.ids.parent),
+                            focused: Some(true),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+            |ui| (child.viewport_ui_cb)(ui),
+        );
+        output.drop_without_applying_deltas();
+    });
+    eframe::HeadlessEpiIntegration::new(ctx.clone())
+}
+
+fn close_grid_frame(
+    app: &mut App,
+    backend: &mut eframe::HeadlessEpiIntegration,
+    folder: &Path,
+    items: &[GridItem],
+    fullscreen_idx: Option<usize>,
+) -> egui::FullOutput {
+    let trace = super::super::egui037_connection_tests::MainGridTrace::start();
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(960.0, 640.0),
+        )),
+        ..Default::default()
+    };
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .focused = Some(false);
+    let output = backend.update(app, input);
+    let checkpoints = trace.take();
+    assert_eq!(
+        checkpoints.len(),
+        1,
+        "must observe the first real grid pass"
+    );
+    assert_eq!(checkpoints[0].current_folder.as_deref(), Some(folder));
+    assert_eq!(checkpoints[0].items.as_slice(), items);
+    assert_eq!(checkpoints[0].fullscreen_idx, fullscreen_idx);
+    output
+}
+
+#[test]
+fn section11052_dedicated_close_renders_parent_on_completion_frame() {
+    std::thread::spawn(|| {
+        let mut app = setup_app();
+        app.active_quick_folder_slot = None;
+        let parent = directory(&app, "close-grid-parent");
+        let book = parent.join("book.pdf");
+        std::fs::write(&book, b"%PDF-1.4\n").unwrap();
+        mount_pdf_reader(&mut app, &book);
+        let pages = app.items.clone();
+        issue_close(&mut app);
+        let (tx, result, _) = hold_scan_reply(&mut app);
+        let ctx = egui::Context::default();
+        let mut driver = close_grid_driver(&mut app, &ctx);
+        assert!(!app.fullscreen_embedded_still_active());
+        close_grid_frame(&mut app, &mut driver, &book, &pages, Some(0))
+            .drop_without_applying_deltas();
+        assert!(app.fs_close_return_navigation_wait_active());
+        tx.send(result).unwrap();
+        close_grid_frame(
+            &mut app,
+            &mut driver,
+            &parent,
+            &[GridItem::PdfFile(book.clone())],
+            None,
+        )
+        .drop_without_applying_deltas();
+        assert!(app.folder_pane_open_pending.is_none());
+        assert!(!app.fs_nav_is_locked());
+        assert_eq!(app.items[app.selected.unwrap()], GridItem::PdfFile(book));
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn section11052_late_reply_is_not_adopted_after_grid_paint() {
+    let mut app = setup_app();
+    app.active_quick_folder_slot = None;
+    let parent = directory(&app, "close-late-grid-parent");
+    let book = parent.join("book.pdf");
+    std::fs::write(&book, b"%PDF-1.4\n").unwrap();
+    mount_pdf_reader(&mut app, &book);
+    issue_close(&mut app);
+    let (tx, result, _) = hold_scan_reply(&mut app);
+    let ctx = egui::Context::default();
+    app.poll_main_viewport_close_return_before_grid(&ctx, false);
+    // Model completion during chrome/grid paint, after the pre-grid poll saw Empty.
+    tx.send(result).unwrap();
+    app.post_render_main_navigation(&ctx, Default::default());
+    assert_eq!(app.current_folder.as_ref(), Some(&book));
+    assert_eq!(app.fullscreen_idx, Some(0));
+    assert!(app.fs_close_return_navigation_wait_active());
+    app.poll_main_navigation_without_input_for_test(&ctx);
+    assert_eq!(app.current_folder.as_ref(), Some(&parent));
+    assert_eq!(app.fullscreen_idx, None);
+}
+
+#[test]
+fn section11052_navigation_after_adoption_uses_the_parent_list() {
+    let mut app = setup_app();
+    app.active_quick_folder_slot = None;
+    let parent = directory(&app, "close-next-input-parent");
+    let book = parent.join("book.pdf");
+    std::fs::write(&book, b"%PDF-1.4\n").unwrap();
+    let target = directory(&app, "close-next-input-target");
+    mount_pdf_reader(&mut app, &book);
+    issue_close(&mut app);
+    let (tx, result, _) = hold_scan_reply(&mut app);
+    tx.send(result).unwrap();
+    let ctx = egui::Context::default();
+    app.poll_main_viewport_close_return_before_grid(&ctx, false);
+    assert_eq!(app.current_folder.as_ref(), Some(&parent));
+    assert_eq!(app.fullscreen_idx, None);
+    let parent_location = app.folder_nav_current_entry().unwrap();
+    // A nonempty installed list still owns asynchronous resume-identity hydration,
+    // including in this NoSidecar fixture. Real chrome cannot emit address input
+    // while that modal gate is active; direct injection must be refused as well.
+    assert!(app.sidecar_restore_active());
+    assert!(app.main_chrome_pointer_blocked());
+    app.post_render_main_navigation(
+        &ctx,
+        update_phases::MainFrameNavigation {
+            address_nav: Some(crate::ui_main::AddressBarNav::AddressEnterPhysical(
+                target.clone(),
+            )),
+            ..Default::default()
+        },
+    );
+    assert!(!app.direct_navigation_scan_pending());
+    assert_eq!(app.current_folder.as_ref(), Some(&parent));
+    app.finish_page_identity_preparation_for_test();
+    assert!(!app.sidecar_restore_active());
+    assert!(!app.main_chrome_pointer_blocked());
+    app.post_render_main_navigation(
+        &ctx,
+        update_phases::MainFrameNavigation {
+            address_nav: Some(crate::ui_main::AddressBarNav::AddressEnterPhysical(
+                target.clone(),
+            )),
+            ..Default::default()
+        },
+    );
+    assert!(app.direct_navigation_scan_pending());
+    assert_eq!(app.folder_pane_open_pending.as_ref().unwrap().path, target);
+    app.finish_direct_navigation_scan_for_test();
+    assert_eq!(app.current_folder.as_ref(), Some(&target));
+    assert!(app.folder_nav_back_stack.contains(&parent_location));
+}
+
+#[test]
+fn section11052_pre_grid_input_cancels_c5_and_keeps_tail_priority() {
+    use crate::ui_main::AddressBarNav;
+    for source in [
+        "keyboard",
+        "keyboard-close",
+        "gamepad",
+        "fullscreen-close",
+        "ring",
+    ] {
+        let mut app = setup_app();
+        app.active_quick_folder_slot = None;
+        let parent = directory(&app, "close-input-parent");
+        let book = parent.join("book.pdf");
+        std::fs::write(&book, b"%PDF-1.4\n").unwrap();
+        mount_pdf_reader(&mut app, &book);
+        issue_close(&mut app);
+        let (tx, result, token) = hold_scan_reply(&mut app);
+        tx.send(result).unwrap();
+        let target = directory(&app, "close-input-winner");
+        let nav = AddressBarNav::Direct(target.clone(), StartupListIntent::ExplicitList);
+        let mut navigation = update_phases::MainFrameNavigation::default();
+        match source {
+            "keyboard" | "keyboard-close" => {
+                navigation.keyboard_nav = Some(nav);
+                navigation.keyboard_nav_from_fullscreen_close = source == "keyboard-close";
+            }
+            "gamepad" => navigation.gamepad_nav = Some(nav),
+            "fullscreen-close" => navigation.fullscreen_close_nav = Some(nav),
+            "ring" => app.mouse_ring_nav = Some(Box::new(nav)),
+            _ => unreachable!(),
+        }
+        let ctx = egui::Context::default();
+        app.poll_main_viewport_close_return_before_grid(
+            &ctx,
+            navigation.keyboard_nav.is_some()
+                || navigation.gamepad_nav.is_some()
+                || navigation.fullscreen_close_nav.is_some(),
+        );
+        assert!(token.load(Ordering::Relaxed), "{source}");
+        assert!(app.folder_pane_open_pending.is_none(), "{source}");
+        assert_eq!(app.current_folder.as_ref(), Some(&book));
+        assert_eq!(app.fullscreen_idx, Some(0));
+        app.post_render_main_navigation(&ctx, navigation);
+        app.finish_direct_navigation_scan_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&target), "{source}");
+        assert_eq!(app.fullscreen_idx, None);
+    }
+}
+
 #[test]
 fn section1853_parent_dialog_and_books_root_dispatch_scan_off_caller() {
     for entry in ["parent", "dialog", "books-root"] {
@@ -428,188 +675,225 @@ fn section1853_main_close_wait_does_not_block_projected_detached_context() {
 
 #[test]
 fn section1853_collection_descendant_close_keeps_physical_owner_through_parent_wait() {
-    use crate::app::top_level_grid_view::CollectionGridLoadState;
-    use crate::collection_store::{
-        CollectionRegistration, CollectionResolvedKind, CollectionStoreRuntime,
-    };
-    let mut app = setup_app();
-    app.active_quick_folder_slot = None;
-    let source = directory(&app, "collection-close-source");
-    let book = source.join("book.pdf");
-    std::fs::write(&book, b"%PDF-1.4\n").unwrap();
-    let runtime =
-        CollectionStoreRuntime::start_at(app.tmp.path().join("collection-close.db")).unwrap();
-    let client = runtime.client();
-    app.install_collection_runtime(runtime);
-    let ctx = egui::Context::default();
-    let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    // start_at only spawns the actor. Wait for its real Ready event through
-    // App's normal consumer before submitting fixture mutations; create itself
-    // rejects Starting, so its later reply timeout cannot wait for startup.
-    while !matches!(app.collection_store_client_for_read(), Ok(Some(_))) {
-        assert!(
-            std::time::Instant::now() < ready_deadline,
-            "collection fixture runtime did not become ready"
-        );
-        app.poll_collection_ui(&ctx);
-        std::thread::yield_now();
-    }
-    let created = client
-        .create_collection("Close return".into())
-        .unwrap()
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-    let collection = client
-        .add_batch(
-            created.collection_id(),
-            created.revision(),
-            vec![
-                CollectionRegistration::from_trusted_path(&source, CollectionResolvedKind::Folder)
-                    .unwrap(),
-            ],
-        )
-        .unwrap()
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap()
-        .unwrap()
-        .snapshot;
-    let id = collection.collection_id();
-    app.poll_collection_ui(&ctx);
-    app.open_collection_grid(id, None);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        app.poll_collection_ui(&ctx);
-        app.poll_collection_grid(&ctx);
-        app.poll_collection_history_transition(&ctx);
-        app.poll_sidecar_restore(&ctx);
-        if app
-            .top_level_grid_view
-            .collection_session()
-            .is_some_and(|session| {
-                matches!(
-                    session.load,
-                    CollectionGridLoadState::Ready(_) | CollectionGridLoadState::Empty(_)
-                ) && session.installed_items_generation == Some(app.items_generation)
-            })
-            && !app.sidecar_restore_active()
-        {
-            break;
+    std::thread::spawn(|| {
+        use crate::app::top_level_grid_view::CollectionGridLoadState;
+        use crate::collection_store::{
+            CollectionRegistration, CollectionResolvedKind, CollectionStoreRuntime,
+        };
+        let mut app = setup_app();
+        app.active_quick_folder_slot = None;
+        let source = directory(&app, "collection-close-source");
+        let book = source.join("book.pdf");
+        std::fs::write(&book, b"%PDF-1.4\n").unwrap();
+        let runtime =
+            CollectionStoreRuntime::start_at(app.tmp.path().join("collection-close.db")).unwrap();
+        let client = runtime.client();
+        app.install_collection_runtime(runtime);
+        let ctx = egui::Context::default();
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // start_at only spawns the actor. Wait for its real Ready event through
+        // App's normal consumer before submitting fixture mutations; create itself
+        // rejects Starting, so its later reply timeout cannot wait for startup.
+        while !matches!(app.collection_store_client_for_read(), Ok(Some(_))) {
+            assert!(
+                std::time::Instant::now() < ready_deadline,
+                "collection fixture runtime did not become ready"
+            );
+            app.poll_collection_ui(&ctx);
+            std::thread::yield_now();
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "collection root did not settle"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    let nav = app.grid_physical_navigation(0, source.clone(), false);
-    app.post_render_main_navigation(
-        &ctx,
-        update_phases::MainFrameNavigation {
-            grid_nav: Some(nav),
-            ..Default::default()
-        },
-    );
-    app.finish_direct_navigation_scan_for_test();
-    mount_pdf_reader(&mut app, &book);
-    let scans = folder_scan::caller_scan_count_for_test();
-    let _window = focus::surface_window(&app, &ctx);
-    let _foreground = crate::test_native_focus::scoped(focus::SURFACE, 0, true);
-    let surface = app.fullscreen_viewport_id();
-    assert!(
-        focus::frame(
-            &ctx,
-            egui::ViewportId::ROOT,
-            surface,
-            Some(egui::Key::Enter),
-            || {
-                focus::close_entry(&mut app, &ctx, "enter");
-                focus::dispatch_close(&mut app, &ctx);
-            }
-        )
-        .is_empty()
-    );
-    let FolderOpenScanPurpose::DirectNavigation(call) =
-        &app.folder_pane_open_pending.as_ref().unwrap().purpose
-    else {
-        panic!("collection physical close must use directory continuation");
-    };
-    assert!(matches!(
-        call.owner,
-        OpenRequestOwner::CollectionGridPhysical(_)
-    ));
-    assert_eq!(app.fullscreen_idx, Some(0));
-    let (tx, result, _) = hold_scan_reply(&mut app);
-    tx.send(result).unwrap();
-    assert_eq!(
-        focus::frame(&ctx, egui::ViewportId::ROOT, surface, None, || {
-            app.poll_main_embedded_required_fullscreen_folder_open(&ctx);
-        }),
-        [egui::ViewportId::ROOT]
-    );
-    assert_eq!(folder_scan::caller_scan_count_for_test(), scans);
-    assert_eq!(app.current_folder.as_ref(), Some(&source));
-    assert_eq!(app.fullscreen_idx, None);
-    assert!(matches!(&app.items[app.selected.unwrap()], GridItem::PdfFile(path) if path == &book));
-    assert_eq!(
-        app.top_level_grid_view
-            .collection_session()
+        let created = client
+            .create_collection("Close return".into())
             .unwrap()
-            .identity
-            .collection_id,
-        id
-    );
-    app.shutdown_collection_runtime_for_exit();
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let collection = client
+            .add_batch(
+                created.collection_id(),
+                created.revision(),
+                vec![
+                    CollectionRegistration::from_trusted_path(
+                        &source,
+                        CollectionResolvedKind::Folder,
+                    )
+                    .unwrap(),
+                ],
+            )
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+            .snapshot;
+        let id = collection.collection_id();
+        app.poll_collection_ui(&ctx);
+        app.open_collection_grid(id, None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            app.poll_collection_ui(&ctx);
+            app.poll_collection_grid(&ctx);
+            app.poll_collection_history_transition(&ctx);
+            app.poll_sidecar_restore(&ctx);
+            if app
+                .top_level_grid_view
+                .collection_session()
+                .is_some_and(|session| {
+                    matches!(
+                        session.load,
+                        CollectionGridLoadState::Ready(_) | CollectionGridLoadState::Empty(_)
+                    ) && session.installed_items_generation == Some(app.items_generation)
+                })
+                && !app.sidecar_restore_active()
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "collection root did not settle"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let nav = app.grid_physical_navigation(0, source.clone(), false);
+        app.post_render_main_navigation(
+            &ctx,
+            update_phases::MainFrameNavigation {
+                grid_nav: Some(nav),
+                ..Default::default()
+            },
+        );
+        app.finish_direct_navigation_scan_for_test();
+        mount_pdf_reader(&mut app, &book);
+        let scans = folder_scan::caller_scan_count_for_test();
+        let _window = focus::surface_window(&app, &ctx);
+        let _foreground = crate::test_native_focus::scoped(focus::SURFACE, 0, true);
+        let surface = app.fullscreen_viewport_id();
+        assert!(
+            focus::frame(
+                &ctx,
+                egui::ViewportId::ROOT,
+                surface,
+                Some(egui::Key::Enter),
+                || {
+                    focus::close_entry(&mut app, &ctx, "enter");
+                    focus::dispatch_close(&mut app, &ctx);
+                }
+            )
+            .is_empty()
+        );
+        let FolderOpenScanPurpose::DirectNavigation(call) =
+            &app.folder_pane_open_pending.as_ref().unwrap().purpose
+        else {
+            panic!("collection physical close must use directory continuation");
+        };
+        assert!(matches!(
+            call.owner,
+            OpenRequestOwner::CollectionGridPhysical(_)
+        ));
+        assert_eq!(app.fullscreen_idx, Some(0));
+        let (tx, result, _) = hold_scan_reply(&mut app);
+        let mut driver = close_grid_driver(&mut app, &ctx);
+        tx.send(result).unwrap();
+        let output = close_grid_frame(
+            &mut app,
+            &mut driver,
+            &source,
+            &[GridItem::PdfFile(book.clone())],
+            None,
+        );
+        assert_eq!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter(|command| matches!(command, egui::ViewportCommand::Focus))
+                .count(),
+            1,
+        );
+        output.drop_without_applying_deltas();
+        assert_eq!(folder_scan::caller_scan_count_for_test(), scans);
+        assert_eq!(app.current_folder.as_ref(), Some(&source));
+        assert_eq!(app.fullscreen_idx, None);
+        assert!(
+            matches!(&app.items[app.selected.unwrap()], GridItem::PdfFile(path) if path == &book)
+        );
+        assert_eq!(
+            app.top_level_grid_view
+                .collection_session()
+                .unwrap()
+                .identity
+                .collection_id,
+            id
+        );
+        app.shutdown_collection_runtime_for_exit();
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]
 fn section1853_completed_bookmark_reader_close_uses_ordinary_parent_wait() {
-    use crate::bookmark_browser::{
-        BookmarkOpenRequestId, PendingBookOpen, PendingBookOpenStage, PendingBookmarkOpen,
-    };
-    let mut app = setup_app();
-    let parent = directory(&app, "bookmark-close-parent");
-    let book = parent.join("book.pdf");
-    std::fs::write(&book, b"%PDF-1.4\n").unwrap();
-    mount_pdf_reader(&mut app, &book);
-    app.fullscreen_idx = None;
-    // A completed per-book bookmark opens an ordinary reader. A global bookmark
-    // grid's BookmarkViewState::Opening instead returns to the synthetic Bookmarks
-    // surface through its existing branch and is outside the C5 directory scan.
-    let now = std::time::Instant::now();
-    app.bookmark_open_pending = Some(Box::new(PendingBookmarkOpen::Book(PendingBookOpen {
-        request_id: BookmarkOpenRequestId(185_301),
-        bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(book.clone()).unwrap(),
-        bookmark: crate::book_bookmarks::BookBookmark {
-            id: 1,
-            container_key: crate::book_bookmarks::container_key(&book),
-            container_path: book.clone(),
-            container_kind: crate::book_bookmarks::BookContainerKind::Pdf,
-            page_identity: crate::book_bookmarks::PageIdentity::PdfPage(0),
-            page_index_hint: 0,
-            created_at_ms: 1,
-            title: None,
-        },
-        relative_page_provenance: None,
-        started_at: now,
-        stage: PendingBookOpenStage::AwaitingPage {
+    std::thread::spawn(|| {
+        use crate::bookmark_browser::{
+            BookmarkOpenRequestId, PendingBookOpen, PendingBookOpenStage, PendingBookmarkOpen,
+        };
+        let mut app = setup_app();
+        let parent = directory(&app, "bookmark-close-parent");
+        let book = parent.join("book.pdf");
+        std::fs::write(&book, b"%PDF-1.4\n").unwrap();
+        mount_pdf_reader(&mut app, &book);
+        app.fullscreen_idx = None;
+        // A completed per-book bookmark opens an ordinary reader. A global bookmark
+        // grid's BookmarkViewState::Opening instead returns to the synthetic Bookmarks
+        // surface through its existing branch and is outside the C5 directory scan.
+        let now = std::time::Instant::now();
+        app.bookmark_open_pending = Some(Box::new(PendingBookmarkOpen::Book(PendingBookOpen {
+            request_id: BookmarkOpenRequestId(185_301),
+            bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(book.clone()).unwrap(),
+            bookmark: crate::book_bookmarks::BookBookmark {
+                id: 1,
+                container_key: crate::book_bookmarks::container_key(&book),
+                container_path: book.clone(),
+                container_kind: crate::book_bookmarks::BookContainerKind::Pdf,
+                page_identity: crate::book_bookmarks::PageIdentity::PdfPage(0),
+                page_index_hint: 0,
+                created_at_ms: 1,
+                title: None,
+            },
+            relative_page_provenance: None,
             started_at: now,
-            entered_archive_prefix: false,
-        },
-    })));
-    app.poll_bookmark_book_open(&egui::Context::default());
-    assert!(app.bookmark_open_pending.is_none());
-    assert!(app.bookmark_view_state.is_none());
-    assert_eq!(app.fullscreen_idx, Some(0));
-    let scans = folder_scan::caller_scan_count_for_test();
-    issue_close(&mut app);
-    assert_eq!(app.fullscreen_idx, Some(0));
-    assert_eq!(app.current_folder.as_ref(), Some(&book));
-    app.finish_direct_navigation_scan_for_test();
-    assert_eq!(folder_scan::caller_scan_count_for_test(), scans);
-    assert_eq!(app.fullscreen_idx, None);
-    assert_eq!(app.current_folder.as_ref(), Some(&parent));
-    assert!(matches!(&app.items[app.selected.unwrap()], GridItem::PdfFile(path) if path == &book));
+            stage: PendingBookOpenStage::AwaitingPage {
+                started_at: now,
+                entered_archive_prefix: false,
+            },
+        })));
+        app.poll_bookmark_book_open(&egui::Context::default());
+        assert!(app.bookmark_open_pending.is_none());
+        assert!(app.bookmark_view_state.is_none());
+        assert_eq!(app.fullscreen_idx, Some(0));
+        let scans = folder_scan::caller_scan_count_for_test();
+        issue_close(&mut app);
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(app.current_folder.as_ref(), Some(&book));
+        let (tx, result, _) = hold_scan_reply(&mut app);
+        let ctx = egui::Context::default();
+        let mut driver = close_grid_driver(&mut app, &ctx);
+        tx.send(result).unwrap();
+        close_grid_frame(
+            &mut app,
+            &mut driver,
+            &parent,
+            &[GridItem::PdfFile(book.clone())],
+            None,
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(folder_scan::caller_scan_count_for_test(), scans);
+        assert_eq!(app.fullscreen_idx, None);
+        assert_eq!(app.current_folder.as_ref(), Some(&parent));
+        assert!(
+            matches!(&app.items[app.selected.unwrap()], GridItem::PdfFile(path) if path == &book)
+        );
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]
