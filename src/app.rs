@@ -67671,7 +67671,20 @@ impl App {
         // 静止画のみに着地する。後者は移動先フォルダに動画が先に並んでいても
         // detached still session を media session へ昇格させない。
         let include_video = self.fullscreen_folder_navigation_includes_video(resume_slideshow);
-        if position.is_last() && self.sidecar_restore_active() {
+        // A prepared Smart ZIP can already have page rows while hydration still
+        // owns the FIFO resume read. Keep Saved at that boundary too: capturing
+        // it now would freeze a stale DB value before the fence is adopted.
+        if (position.is_last()
+            || (position.resumes()
+                && matches!(
+                    &self.projection_recipe,
+                    book_materialization::ProjectionRecipe::Book(
+                        book_materialization::BookScope::Archive { .. }
+                            | book_materialization::BookScope::Document(_)
+                    )
+                )))
+            && self.sidecar_restore_active()
+        {
             let owner = self.projected_viewer_context_id();
             let generation = self.items_generation;
             if let Some(state) = self.sidecar_restore.as_mut()
