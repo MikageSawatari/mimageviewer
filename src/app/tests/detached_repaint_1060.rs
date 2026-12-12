@@ -264,3 +264,67 @@ fn parked_live_repaint_1060_mode_switch_updates_both_overlays_with_one_repaint()
     );
     assert_eq!(poll(app, &probe, &ctx), (vec![], 0));
 }
+
+#[test]
+fn parked_live_repaint_1060_recreated_presenter_restores_guides_before_first_tick() {
+    // Like native_cvd_initial_snapshot_and_placement_recreation_wiring_are_complete:
+    // real core construction requires HWNDs/GPU. Guard the production wiring without
+    // introducing a separate test-only restore path or changing the placement lifecycle.
+    let source = include_str!("../../video/mod.rs").replace("\r\n", "\n");
+    let run = source
+        .split_once("\nfn run_native_video_output(")
+        .expect("native output loop")
+        .1
+        .split_once("\nfn ")
+        .expect("end of native output loop")
+        .0
+        .split_whitespace()
+        .collect::<String>();
+    let recreated = run
+        .split_once("letprepare_result=(||->Result<_,String>{")
+        .expect("placement candidate preparation")
+        .1;
+    let first_tick = recreated
+        .find("new_presenter.tick_overlay_video_state(")
+        .expect("candidate's first overlay tick");
+
+    for (command, snapshot, setter) in [
+        (
+            "SetRingPickerOverlay",
+            "cur_ring_picker_overlay",
+            "set_overlay_ring_picker",
+        ),
+        (
+            "SetRingGuideOverlay",
+            "cur_ring_guide_overlay",
+            "set_overlay_ring_guide",
+        ),
+    ] {
+        let arm = format!("NativeVideoOutputCommand::{command}{{overlay}}=>{{");
+        let received = run
+            .split_once(arm.as_str())
+            .expect("guide command handler")
+            .1
+            .split_once('}')
+            .expect("end of guide command handler")
+            .0;
+        let saved = received
+            .find(format!("{snapshot}=overlay.clone();").as_str())
+            .expect("save the latest received Some or None for recreation");
+        let applied = received
+            .find(format!("presenter.{setter}(overlay);").as_str())
+            .expect("apply guide to current presenter");
+        assert!(
+            saved < applied,
+            "{command}: save before consuming the payload"
+        );
+
+        let restored = recreated
+            .find(format!("new_presenter.{setter}({snapshot}.clone());").as_str())
+            .expect("restore the received snapshot, including None, to the new presenter");
+        assert!(
+            restored < first_tick,
+            "{command}: restore before the first overlay tick"
+        );
+    }
+}

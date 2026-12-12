@@ -2728,7 +2728,7 @@ pub(crate) enum NativeUiCommandForTest {
 }
 
 #[cfg(all(windows, test))]
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum NativeRingOverlayCommandForTest {
     Picker(Option<native_presenter::NativeOverlayRingPicker>),
     Guide(Option<native_presenter::NativeOverlayRingGuide>),

@@ -1466,8 +1466,11 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ### 2026-12-12: ParkedLive の右ドラッグ案内を変更時だけ通知 (§1.1060)
 
-- 状態: **実装済み・統括のテストと独立レビュー待ち**。以下は実装担当の判断であり、独立レビューの合意を記録するものではない。
-  統括・独立レビュー担当は「症状パッチではなく、変わったときだけ通知する構造的修正」という主張への合意を確認する。
+- 状態: **実装済み・統括の再テストと独立再レビュー待ち**。
+  統括からの報告: r1 (`671db347c`) の独立レビュー (Sol xhigh) は「症状パッチではなく構造的修正である」に合意。
+  判定は REVISE。P1 はテスト用 enum の Clone 不足 1 件で、統括のテストでも E0599 が 2 件出た。
+  r2 では `NativeRingOverlayCommandForTest` に Clone を derive し、下記の再生成の接続検査を追加した。
+  r2 のコンパイル・テスト・独立再レビューは未実施。以下の設計判断と触れた範囲は r1 と同じ。
 - 観測の出どころ: 利用者の起動中の v6.0.0 を統括が読み取りだけで計測し、一時停止した別窓動画がある間も
   ROOT が約 130〜160 frame/s、原因が `request_native_video_hud_repaint` で継続していた (§1.1060)。
   実装担当はソースで poll → 案内 setter → 無条件の HUD 要求を確認した。修正後の実行時挙動は未確認。
@@ -1496,7 +1499,14 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   main の clear が parked を変えないこと、新 output への同じ案内の再配信、gesture→ring で両方を更新しても再描画は 1 回だけになることを検査する。
   `-E 'test(/parked_live_repaint_1060_/)'`。無条件の HUD 要求へ戻せばアイドル／同値 poll の ROOT・Render が増えて落ち、
   送信側の同値比較だけを外しても同値 poll の Picker / Guide command が増えて落ちる。
-  cargo (fmt を含む)・テスト・ビルド・製品 exe・git の変更操作は未実行。整形・自動検証・独立レビュー・実機確認は統括へ引き継ぐ。
+  実装担当は cargo (fmt を含む)・テスト・ビルド・製品 exe・git の変更操作を未実行。r2 の整形・自動検証・独立再レビュー・実機確認は統括へ引き継ぐ。
+- r2 の追加テスト: `parked_live_repaint_1060_recreated_presenter_restores_guides_before_first_tick`。
+  既存の CVD の再生成接続テストと同じ方式で `run_native_video_output` の本番コードだけを切り出し、
+  picker / guide の受信時に Some / None を保存してから現 presenter へ渡すこと、保存値を新 presenter の初回 overlay tick より前に復元することを検査する。
+  受信時の保存やどちらかの復元を削除・None 固定にした場合、または復元を tick 後へ移した場合に失敗する。
+  既存 4 件は player / output の交換と poll の検査で、同一 output 内の presenter 再生成自体は通していない。
+  今回追加したのもソース上の接続・順序の検査であり、HWND / GPU を伴う実際の再生成・描画の確認ではない。
+  実機確認は引き続き未実施。nextest filter は既存と同じ `-E 'test(/parked_live_repaint_1060_/)'`。
 
 同型経路の棚卸し (ソース確認のみ。行番号ではなく関数名を記録する):
 
