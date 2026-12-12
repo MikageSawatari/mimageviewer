@@ -309,7 +309,7 @@ impl App {
                 EntryAiColorize::Skipped(availability) => {
                     format!("unavailable: {:?}", availability.kind)
                 }
-                EntryAiColorize::Failed(reason) => format!("failed: {reason}"),
+                EntryAiColorize::Failed { reason, .. } => format!("failed: {reason}"),
             };
             page.push_image(
                 &format!("80_final_composite_{number:02}"),

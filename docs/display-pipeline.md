@@ -2223,7 +2223,7 @@ AI 待ちの `complete=false` final composite も表示専用の候補である�
 
 
 `FinalCompositeEntry.complete` は AI 着色以外の段がすべて済んだことを表す。`EntryAiColorize` が
-`NotApplicable / Pending { ticket, base, last_drawn, last_paint, … } / Applied(result) / Skipped(reason) / Failed(reason)` を別に持ち、
+`NotApplicable / Pending { ticket, base, last_drawn, last_paint, … } / Applied(result) / Skipped(reason) / Failed { reason, notified }` を別に持ち、
 白黒の Pending も `complete=true` になる。`colorize_display_requires_final_effect` の gate は方式によらず維持し、
 AI のページも色調補正・Creative LUT・post_filter を済ませた白黒の final-effect 出力までは raw / サムネイルへ落とさない。
 

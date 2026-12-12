@@ -114,7 +114,11 @@ pub(crate) enum EntryAiColorize {
         wait_reasons: Cell<FinishWaitReasons>,
     },
     Skipped(AiColorizeAvailability),
-    Failed(String),
+    Failed {
+        reason: String,
+        /// One notice per failure entry in its owning viewer cache.
+        notified: Cell<bool>,
+    },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -146,7 +150,10 @@ impl From<AiColorizeOutcome> for EntryAiColorize {
                 wait_reasons: Cell::default(),
             },
             AiColorizeOutcome::Skipped(reason) => Self::Skipped(reason),
-            AiColorizeOutcome::Failed(reason) => Self::Failed(reason),
+            AiColorizeOutcome::Failed(reason) => Self::Failed {
+                reason,
+                notified: Cell::new(false),
+            },
         }
     }
 }
@@ -159,6 +166,7 @@ pub(super) struct EntryAiColorizeSnapshot {
     last_paint: Option<AiColorizeLastPaint>,
     display_requested_at: Option<Instant>,
     wait_reasons: FinishWaitReasons,
+    failure_notified: bool,
 }
 
 impl Default for EntryAiColorizeSnapshot {
@@ -202,7 +210,7 @@ impl EntryAiColorize {
                 None,
                 FinishWaitReasons::default(),
             ),
-            Self::Failed(reason) => (
+            Self::Failed { reason, .. } => (
                 AiColorizeOutcome::Failed(reason.clone()),
                 None,
                 None,
@@ -233,6 +241,7 @@ impl EntryAiColorize {
             last_paint,
             display_requested_at,
             wait_reasons,
+            failure_notified: matches!(self, Self::Failed { notified, .. } if notified.get()),
         }
     }
 }
@@ -269,6 +278,8 @@ impl From<EntryAiColorizeSnapshot> for EntryAiColorize {
             last_paint.set(snapshot.last_paint);
             display_requested_at.set(snapshot.display_requested_at);
             wait_reasons.set(snapshot.wait_reasons);
+        } else if let Self::Failed { notified, .. } = &entry {
+            notified.set(snapshot.failure_notified);
         }
         entry
     }
@@ -639,7 +650,7 @@ impl App {
     }
 
     fn promote_ai_colorize_for_display_at(&mut self, key: FinalCompositeKey, now: Instant) {
-        self.notify_ai_colorize_display_skipped(key);
+        self.notify_ai_colorize_display_outcome(key);
         let Some(entry) = self.final_composite_cache.get(&key) else {
             return;
         };
@@ -819,43 +830,51 @@ impl App {
         }
     }
 
-    fn notify_ai_colorize_display_skipped(&mut self, key: FinalCompositeKey) {
-        if self.sana_colorize.notified_stopped || self.post_filter_bypassed {
-            return;
-        }
-        if self.fullscreen_idx.is_none() {
+    pub(super) fn notify_ai_colorize_display_outcome(&mut self, key: FinalCompositeKey) {
+        let idx = key.edit_key.idx;
+        if self.fullscreen_idx.is_none() || self.post_filter_bypassed {
             return;
         }
         let Some(entry) = self.final_composite_cache.get(&key) else {
             return;
         };
-        let EntryAiColorize::Skipped(availability) = &entry.ai_colorize else {
-            return;
-        };
-        let message = match &availability.kind {
-            AiColorizeAvailabilityKind::WorkerStopped => {
-                "AI 着色が停止しました。mIV を再起動すると再び使えます".to_owned()
+        // Ordinary Pending/Applied reuse must not do notification-only key checks.
+        let message = match &entry.ai_colorize {
+            EntryAiColorize::Failed { notified, .. } if !notified.get() => {
+                "AI 着色に失敗しました。このページは AI 着色なしで表示します".to_owned()
             }
-            AiColorizeAvailabilityKind::DirectMlUnavailable(reason) => {
-                format!("AI 着色を使えません: {reason}")
+            EntryAiColorize::Skipped(availability) if !self.sana_colorize.notified_stopped => {
+                match &availability.kind {
+                    AiColorizeAvailabilityKind::WorkerStopped => {
+                        "AI 着色が停止しました。mIV を再起動すると再び使えます".to_owned()
+                    }
+                    AiColorizeAvailabilityKind::DirectMlUnavailable(reason) => {
+                        format!("AI 着色を使えません: {reason}")
+                    }
+                    _ => return,
+                }
             }
             _ => return,
         };
-        let idx = key.edit_key.idx;
+        if !self.ai_colorize_applies_to_page(idx) {
+            return;
+        }
         let params = self.effective_params(idx);
-        if !params.colorize.is_enabled()
-            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
-            || key
-                != self.final_composite_key_for_pixels(
-                    self.current_edit_result_key(idx),
-                    entry.source_size,
-                    params,
-                )
+        if key
+            != self.final_composite_key_for_pixels(
+                self.current_edit_result_key(idx),
+                entry.source_size,
+                params,
+            )
             || !self.ai_colorize_display_unit_pages().contains(&idx)
         {
             return;
         }
-        self.sana_colorize.notified_stopped = true;
+        if let EntryAiColorize::Failed { notified, .. } = &entry.ai_colorize {
+            notified.set(true);
+        } else {
+            self.sana_colorize.notified_stopped = true;
+        }
         self.show_feedback_warning(message);
     }
 
@@ -1038,11 +1057,22 @@ impl App {
         for &idx in &display_pages {
             self.promote_ai_colorize_display_page(idx);
         }
+        let mut displayed_failures = Vec::new();
         let mut candidates: Vec<_> = self
             .final_composite_cache
             .iter()
             .filter_map(|(key, entry)| {
                 counts.entries += 1;
+                // Cached annotation/presentation paths may reuse final pixels
+                // without promotion. Observe all visible failures independently
+                // of the continuous anchor's producer/admission role.
+                if matches!(
+                    &entry.ai_colorize,
+                    EntryAiColorize::Failed { notified, .. } if !notified.get()
+                ) && metric_display_pages.contains(&key.edit_key.idx)
+                {
+                    displayed_failures.push(*key);
+                }
                 if !entry.complete {
                     return None;
                 }
@@ -1082,6 +1112,9 @@ impl App {
                 .then_some(*key)
             })
             .collect();
+        for key in displayed_failures {
+            self.notify_ai_colorize_display_outcome(key);
+        }
         candidates.sort_by_key(|key| {
             (
                 if display_pages.contains(&key.edit_key.idx) {
@@ -1115,12 +1148,8 @@ impl App {
                     self.final_composite_cache
                         .get_mut(&key)
                         .unwrap()
-                        .ai_colorize = EntryAiColorize::Failed(reason);
-                    if display {
-                        self.show_feedback_warning(
-                            "AI 着色に失敗しました。このページは AI 着色なしで表示します".into(),
-                        );
-                    }
+                        .ai_colorize = AiColorizeOutcome::Failed(reason).into();
+                    self.notify_ai_colorize_display_outcome(key);
                     continue;
                 }
                 TicketState::Ready(result) => result,

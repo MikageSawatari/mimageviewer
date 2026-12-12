@@ -161,6 +161,270 @@ fn ai_colorize_display_skipped_notifies_gpu_or_worker_stop_once() {
     }
 }
 
+fn failure_notification_count(app: &App) -> usize {
+    app.feedback_toasts_for_test
+        .iter()
+        .filter(|(text, kind)| {
+            text == "AI 着色に失敗しました。このページは AI 着色なしで表示します"
+                && *kind == crate::feedback::FeedbackKind::Warning
+        })
+        .count()
+}
+
+fn select_failure_test_page(app: &mut App, idx: usize) {
+    app.fullscreen_idx = Some(idx);
+    app.prepare_final_demand_topologies();
+}
+
+fn install_failure_test_pending(
+    app: &mut App,
+    ctx: &egui::Context,
+    idx: usize,
+    ticket: AiColorizeTicket,
+) -> FinalCompositeKey {
+    let params = app.effective_params(0).clone();
+    app.adjustment_page_params.insert(idx, params);
+    let (key, _, _) = install_pending_for_idx(app, ctx, idx, ticket, true, 120);
+    let texture = app.final_composite_cache[&key].texture.clone();
+    app.bind_display_texture_identity(&texture, app.item_id(idx));
+    key
+}
+
+#[test]
+fn ai_colorize_failure_prefetched_page_notifies_once_on_display_and_return() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    let key = install_failure_test_pending(&mut app, &ctx, 1, ticket.clone());
+    select_failure_test_page(&mut app, 0);
+    assert!(!app.ai_colorize_display_unit_pages().contains(&1));
+    app.feedback_toasts_for_test.clear();
+    ticket.complete_for_test(TicketState::Failed("prefetch failed".into()));
+    app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+    assert!(matches!(
+        app.final_composite_cache[&key].ai_colorize,
+        EntryAiColorize::Failed { .. }
+    ));
+    assert_eq!(failure_notification_count(&app), 0);
+
+    select_failure_test_page(&mut app, 1);
+    for _ in 0..3 {
+        app.reconcile_ai_colorize_finishes(&ctx, 1, None);
+    }
+    assert_eq!(failure_notification_count(&app), 1);
+    select_failure_test_page(&mut app, 0);
+    app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+    select_failure_test_page(&mut app, 1);
+    app.reconcile_ai_colorize_finishes(&ctx, 1, None);
+    assert_eq!(failure_notification_count(&app), 1);
+}
+
+#[test]
+fn ai_colorize_failure_displayed_pending_transition_notifies_once() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    let key = install_failure_test_pending(&mut app, &ctx, 0, ticket.clone());
+    select_failure_test_page(&mut app, 0);
+    app.feedback_toasts_for_test.clear();
+    app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+    assert_eq!(failure_notification_count(&app), 0);
+    ticket.complete_for_test(TicketState::Failed("display failed".into()));
+    app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+    assert_eq!(failure_notification_count(&app), 1);
+    for _ in 0..3 {
+        app.promote_ai_colorize_for_display(key);
+        app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+    }
+    assert_eq!(failure_notification_count(&app), 1);
+}
+
+#[test]
+fn ai_colorize_failure_final_effect_adoption_notifies_once_by_display_membership() {
+    for prefetched in [false, true] {
+        for displayed in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, _service, _) = fixture(&ctx, TicketState::Waiting);
+            app.spread_mode = crate::settings::SpreadMode::Single;
+            app.settings.page_turn_animation_enabled = false;
+            let current = if displayed { 0 } else { 1 };
+            select_failure_test_page(&mut app, current);
+            let key = crate::app::final_prepare_tests::queued_final(&mut app, 0);
+            receive_finish(&mut app, key);
+            let pending = app.final_effect_pending.get_mut(&key).unwrap();
+            pending.origin = if prefetched {
+                FinalEffectOrigin::LegacyPrefetch
+            } else {
+                FinalEffectOrigin::LegacyDisplay
+            };
+            let FinalEffectState::CpuReady(FinalEffectReady::Legacy(FinalCompositeResult::Ready {
+                ai_colorize,
+                ..
+            })) = &mut pending.state
+            else {
+                panic!("queued final result must be CPU-ready");
+            };
+            *ai_colorize = AiColorizeOutcome::Failed("final effect failed".into());
+            app.feedback_toasts_for_test.clear();
+
+            app.poll_final_effects(&ctx);
+            assert!(app.final_effect_pending.is_empty());
+            assert!(matches!(
+                app.final_composite_cache[&key].ai_colorize,
+                EntryAiColorize::Failed { .. }
+            ));
+            assert_eq!(failure_notification_count(&app), usize::from(displayed));
+            for _ in 0..3 {
+                app.promote_ai_colorize_for_display(key);
+                app.reconcile_ai_colorize_finishes(&ctx, current, None);
+                app.poll_final_effects(&ctx);
+            }
+            assert_eq!(failure_notification_count(&app), usize::from(displayed));
+            if !displayed {
+                select_failure_test_page(&mut app, 0);
+                app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+            }
+            assert_eq!(failure_notification_count(&app), 1);
+        }
+    }
+}
+
+#[test]
+fn ai_colorize_failure_initial_outcome_notifies_once_and_snapshot_preserves_notice() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    let key = install_failure_test_pending(&mut app, &ctx, 0, ticket);
+    select_failure_test_page(&mut app, 0);
+    // Immediate failed service results are adopted through this same conversion.
+    let failure = EntryAiColorize::from(AiColorizeOutcome::Failed("already failed".into()));
+    app.final_composite_cache.get_mut(&key).unwrap().ai_colorize = failure.snapshot().into();
+    app.feedback_toasts_for_test.clear();
+    app.sana_colorize.notified_stopped = true;
+    app.promote_ai_colorize_for_display(key);
+    assert_eq!(failure_notification_count(&app), 1);
+    let snapshot = app.final_composite_cache[&key].ai_colorize.snapshot();
+    app.final_composite_cache.get_mut(&key).unwrap().ai_colorize = snapshot.into();
+    for _ in 0..3 {
+        app.promote_ai_colorize_for_display(key);
+    }
+    assert_eq!(failure_notification_count(&app), 1);
+
+    // Eviction and reconstruction start a new cache entry's notice lifetime.
+    let mut recreated = app.final_composite_cache.remove(&key).unwrap();
+    recreated.ai_colorize = AiColorizeOutcome::Failed("new entry".into()).into();
+    app.final_composite_cache.insert(key, recreated);
+    app.promote_ai_colorize_for_display(key);
+    assert_eq!(failure_notification_count(&app), 2);
+}
+
+#[test]
+fn ai_colorize_failure_visible_continuous_nonanchor_notifies_once() {
+    for initially_failed in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+        app.reading_flow = crate::settings::ReadingFlow::Vertical;
+        let key = install_failure_test_pending(&mut app, &ctx, 1, ticket.clone());
+        select_failure_test_page(&mut app, 0);
+        app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+        assert!(app.ai_colorize_display_unit_pages().contains(&1));
+        app.feedback_toasts_for_test.clear();
+        if initially_failed {
+            app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+                AiColorizeOutcome::Failed("cached visible band failed".into()).into();
+        } else {
+            ticket.complete_for_test(TicketState::Failed("visible band failed".into()));
+        }
+        // No per-page promotion: cached annotation/presentation can bypass it.
+        app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+        assert_eq!(failure_notification_count(&app), 1);
+        for _ in 0..3 {
+            app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+        }
+        assert_eq!(failure_notification_count(&app), 1);
+    }
+}
+
+#[test]
+fn ai_colorize_failure_notification_requires_current_enabled_display_entry() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    let key = install_failure_test_pending(&mut app, &ctx, 0, ticket);
+    app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+        AiColorizeOutcome::Failed("display failed".into()).into();
+    app.feedback_toasts_for_test.clear();
+    app.fullscreen_idx = None;
+    app.promote_ai_colorize_for_display(key);
+    select_failure_test_page(&mut app, 1);
+    app.promote_ai_colorize_for_display(key);
+    select_failure_test_page(&mut app, 0);
+    app.post_filter_bypassed = true;
+    app.promote_ai_colorize_for_display(key);
+    app.post_filter_bypassed = false;
+    let params = app.effective_params(0).clone();
+    for (method, mode) in [
+        (ColorizeMethod::Lut, ColorizeMode::AllImages),
+        (ColorizeMethod::Ai, ColorizeMode::Disabled),
+    ] {
+        let mut changed = params.clone();
+        changed.colorize.method = method;
+        changed.colorize.mode = mode;
+        app.adjustment_page_params.insert(0, changed);
+        app.promote_ai_colorize_for_display(key);
+    }
+    let mut changed = params.clone();
+    changed.brightness = 25.0;
+    app.adjustment_page_params.insert(0, changed);
+    app.promote_ai_colorize_for_display(key);
+    assert_eq!(failure_notification_count(&app), 0);
+    app.adjustment_page_params.insert(0, params);
+    app.promote_ai_colorize_for_display(key);
+    assert_eq!(failure_notification_count(&app), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn ai_colorize_failure_notifications_are_owned_by_each_viewer_cache() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    let key = install_failure_test_pending(&mut app, &ctx, 0, ticket.clone());
+    app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+        AiColorizeOutcome::Failed("main failed".into()).into();
+    select_failure_test_page(&mut app, 0);
+    app.feedback_toasts_for_test.clear();
+    app.promote_ai_colorize_for_display(key);
+    assert_eq!(failure_notification_count(&app), 1);
+
+    let sibling = app.build_window_context_for_test(1057001, |owner| {
+        owner.items = vec![GridItem::Image("ai_colorize_failure_sibling.png".into())];
+        owner.fullscreen_idx = Some(0);
+        owner.spread_mode = crate::settings::SpreadMode::Single;
+        owner
+            .adjustment_page_params
+            .insert(0, owner.settings.global_preset.clone());
+    });
+    app.with_owner_viewer_context(sibling, |owner| {
+        let sibling_key = install_failure_test_pending(owner, &ctx, 0, ticket);
+        owner
+            .final_composite_cache
+            .get_mut(&sibling_key)
+            .unwrap()
+            .ai_colorize = AiColorizeOutcome::Failed("sibling failed".into()).into();
+        select_failure_test_page(owner, 0);
+        owner.feedback_toasts_for_test.clear();
+        for _ in 0..3 {
+            owner.promote_ai_colorize_for_display(sibling_key);
+        }
+        assert_eq!(failure_notification_count(owner), 1);
+    })
+    .unwrap();
+    app.feedback_toasts_for_test.clear();
+    app.promote_ai_colorize_for_display(key);
+    assert_eq!(failure_notification_count(&app), 0);
+}
+
 #[test]
 fn ai_colorize_waiting_scan_skips_heavy_checks_and_promotes_display_directly() {
     let ctx = egui::Context::default();
@@ -747,7 +1011,7 @@ fn ai_colorize_failed_ticket_is_terminal_without_gpu_registration() {
     }
     let entry = &app.final_composite_cache[&key];
     assert!(
-        matches!(&entry.ai_colorize, EntryAiColorize::Failed(reason) if reason == "inference failed")
+        matches!(&entry.ai_colorize, EntryAiColorize::Failed { reason, .. } if reason == "inference failed")
     );
     assert!(entry.complete);
     assert!(Arc::ptr_eq(&entry.pixels, &base));

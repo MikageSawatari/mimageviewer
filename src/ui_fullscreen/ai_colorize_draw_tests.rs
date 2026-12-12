@@ -103,7 +103,7 @@ fn ai_colorize_capture_and_current_depth_wait_for_terminal_display_pixels() {
         matches!(app.prepare_capture_pixel_job(&ctx, 0), Err(message) if message.contains("完了後に再実行"))
     );
     app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
-        EntryAiColorize::Failed("terminal fixture".into());
+        crate::final_composite::AiColorizeOutcome::Failed("terminal fixture".into()).into();
     let (_, depth) = app.resolve_fs_processed_payload_and_depth(&ctx, 0, false);
     assert!(matches!(
         depth,

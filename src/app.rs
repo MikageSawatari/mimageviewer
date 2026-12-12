@@ -98427,15 +98427,6 @@ impl App {
                     if pending.ai_colorize_finish.is_some() {
                         self.record_ai_colorize_finish_adopted(key);
                     }
-                    if matches!(
-                        &ai_colorize,
-                        crate::final_composite::AiColorizeOutcome::Failed(_)
-                    ) && !pending.origin.is_prefetch()
-                    {
-                        self.show_feedback_warning(
-                            "AI 着色に失敗しました。このページは AI 着色なしで表示します".into(),
-                        );
-                    }
                     let ai_colorize_fade = if matches!(
                         &ai_colorize,
                         crate::final_composite::AiColorizeOutcome::Applied(_)
@@ -98472,6 +98463,7 @@ impl App {
                             ai_applied: pending.ai_applied,
                         },
                     );
+                    self.notify_ai_colorize_display_outcome(key);
                     if pending.output_complete {
                         self.release_continuous_transition_for_final(key);
                     } else {

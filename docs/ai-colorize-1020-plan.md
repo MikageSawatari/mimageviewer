@@ -1410,3 +1410,18 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 - 述語テストと取得案内のモード別描画テストを追加。既存の `ai_colorize_prefetch_status_obeys_visibility_and_loading_text` は製品と同じ呼び出し条件を通し、着色のみでの準備中 → 推論中 → Applied、表示設定 OFF、従来の AI 行が増えないことを検査する。旧条件へ戻すと最初の着色先読み表示と Pending の表示に到達しない。完了時の選択不変テストもモード別トーストまで拡張する。
 - PNG 更新対象は `ai_colorize_unavailable_dark`、`ai_colorize_download_small_light`、`ai_colorize_preferences_dark`、`startup_first_setup_1093x614` と同 `_ui200`。初回設定の小画面・縮小後の回帰テストは既存を維持する。
 - cargo・製品 exe・git commit/branch 操作は指示に従い未実行。型・呼び出し元の静的照合、`git diff --check` と UI グリフ検査だけを実施。コンパイル・テスト・PNG 更新・実機確認は設計担当へ引き継ぐ。新たな回復機構は足さず、まれな失敗は既定の割り切りを維持する。
+
+## §1.1057 の失敗通知 (2026-12-12)
+
+通知だけを v6.1 の範囲とする。`EntryAiColorize::Failed` に項目所有の通知済み `Cell<bool>` を持たせ、
+`From<AiColorizeOutcome>` は未通知で作り、編集準備の snapshot 往復では通知済みを保持する。
+表示時の promote・Pending → Failed の遷移直後・`poll_final_effects` のキャッシュ採用後は `notify_ai_colorize_display_outcome` を共用し、
+現在の補正キー・適用対象・所有 context の `ai_colorize_display_unit_pages` を照合して一度通知する。
+先読み中の失敗と最初から Failed の項目も後の初回表示で通知し、連続表示・再表示では重複させない。
+通知の文言と既存の配送は維持する。detached の述語・viewport 経路と service の失敗記録は変更しない。
+失敗の記憶の消去と再試行は v6.2 の範囲であり、新しい回復機構は足さない。
+従来の `poll_final_effects` にも `!pending.origin.is_prefetch()` による直接通知があったため、設計担当の追加指示で撤去した。
+採用時の通知も表示単位と項目の状態だけで判定し、起動時の先読み／表示の区別には依存させない。
+連結読みの非アンカーが完成済み注釈等を再利用するときも、既存のキャッシュ走査で表示単位の未通知 Failed を観測する。producer の開始・昇格条件は変えない。
+先読み後の表示・表示中の遷移・final effect の採用時の表示内外と起動元の組合せ・初期 Failed と snapshot・表示条件・連結読みの非アンカー・context 独立性の
+headless 回帰を追加した。cargo・製品 exe・commit/branch 操作は未実行、コンパイルとテストは共有 runner へ引き継ぐ。
