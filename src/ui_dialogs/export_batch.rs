@@ -876,7 +876,11 @@ impl App {
                     .clone()
                     .filter(|p| p.is_dir())
                     .or_else(|| self.settings.export_last_directory.clone())
-                    .or_else(|| self.current_folder.clone())
+                    .or_else(|| {
+                        self.current_folder.as_deref().map(|location| {
+                            self.destination_directory_for_location(location, location)
+                        })
+                    })
                     .unwrap_or_default();
             }
         }

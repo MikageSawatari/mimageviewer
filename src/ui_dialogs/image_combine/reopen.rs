@@ -351,12 +351,7 @@ impl App {
                         prepared,
                     },
                 ));
-                DialogItem {
-                    id,
-                    name: source_name(&spec.source, false),
-                    spec,
-                    status: ItemStatus::Preparing,
-                }
+                DialogItem::new(self, id, spec)
             })
             .collect::<Vec<_>>();
         if !self.items.is_empty() {

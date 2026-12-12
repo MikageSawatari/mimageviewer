@@ -25948,6 +25948,26 @@ impl App {
         location_root_for_path(&self.effective_folder()?)
     }
 
+    /// Resolve a dialog's default directory without filesystem access. Only the
+    /// mounted conversion cache borrows the original archive's parent; other
+    /// locations retain the caller's released default (container or directory).
+    pub(crate) fn destination_directory_for_location(
+        &self,
+        location: &Path,
+        default_directory: &Path,
+    ) -> PathBuf {
+        if self
+            .current_folder
+            .as_deref()
+            .is_some_and(|current| crate::folder_tree::path_eq(current, location))
+            && let Some(original) = self.archive_source_override.as_deref()
+        {
+            original.parent().unwrap_or(Path::new("")).to_owned()
+        } else {
+            default_directory.to_owned()
+        }
+    }
+
     pub(crate) fn active_drive_current_dir(&self, letter: char) -> Option<PathBuf> {
         let key = drive_current_key_for_letter(letter)?;
         self.active_quick_folder_workspace()?

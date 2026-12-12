@@ -1442,6 +1442,65 @@ pub(super) fn admit_search_result_child(
     }
 }
 
+#[test]
+fn open_folder_initial_directory_1014_preserves_navigation_target_for_menu_and_key() {
+    let _input = crate::key_input::lock_test_input();
+    for menu in [true, false] {
+        for location in ["rar", "7z", "lzh", "Pictures", "book.zip", "book.pdf", ""] {
+            let mut app = setup_app_for_test();
+            match location {
+                "rar" | "7z" | "lzh" => {
+                    let original = app.tmp.path().join(format!("Library/book.{location}"));
+                    app.current_folder = Some(crate::archive_cache::cache_zip_path_for_data_dir(
+                        app.tmp.path(),
+                        &original,
+                    ));
+                    app.archive_source_override = Some(original);
+                }
+                "" => app.current_folder = None,
+                _ => app.current_folder = Some(app.tmp.path().join(location)),
+            }
+            let expected = app.current_folder.clone();
+            if menu {
+                assert!(click_menu(&mut app, MenuCommandId::FileOpenFolder).is_none());
+            } else {
+                app.keymap =
+                    crate::keymap::Keymap::from_ini_str("[Global]\nGlobalOpenFolder = F14\n");
+                let ctx = egui::Context::default();
+                crate::ime_focus::install_ime_input_policy(&ctx);
+                ctx.run_ui(
+                    egui::RawInput {
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::F14,
+                            physical_key: Some(egui::Key::F14),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        app.update_ime_state(ui.ctx());
+                        let _ = app.shortcuts_blocked_by_text_input(ui.ctx());
+                        app.input_main_grid_shortcuts(ui.ctx(), false);
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            assert!(app.open_folder_dialog.is_open(), "menu={menu}, {location}");
+            assert_eq!(
+                app.open_folder_input,
+                expected
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                "opening a navigation dialog must preserve its target: menu={menu}, {location}"
+            );
+            assert_eq!(app.current_folder, expected);
+        }
+    }
+}
+
 fn folder_dialog_case(kind: usize, menu: Option<MenuCommandId>) {
     let _input = crate::key_input::lock_test_input();
     let mut app = fixture(kind);
