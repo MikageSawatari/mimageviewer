@@ -594,6 +594,18 @@ OK ならダイアログ表示中に更新された再生位置と、確定・�
 live Settings から引き継ぎ、
 クリアして OK なら再生位置と選択の両方を消す。
 
+### 右ドラッグ・リング案内の変更通知 (§1.1060)
+
+picker / guide の送信済み値は context 所有の `NativeVideoOutput` が持つ。
+`set_native_ring_picker_overlay` / `set_native_ring_guide_overlay` は値が同じなら送信せず false、
+変更を送信したら true を返す。App はこの結果が true のときだけ HUD と ROOT の再描画を要求する。
+ParkedLive の毎 frame poll でも None→None・同じ Some は送らず、Some→None は必ず送って古い案内を消す。
+履歴は output とともに mount / park / take / attach を移動し、新 output は None から始まる。
+同じ output 内で presenter を再生成する placement 変更では、受信した案内の render-local snapshot を
+初回 overlay tick 前に戻す。source switch は同じ output の案内を保持する。
+presenter 側にも既存の同値比較があるが、これは描画矩形と dirty の管理であり、送信前の変更通知の代わりにはならない。
+実装・棚卸し・検証待ちは [detached 計画 §11](detached-rework-plan.md#11-リワーク外からの変更記録) を参照。
+
 ### HUD overlay HWND (v0.9.0+ 後期 — CP1-8 で導入)
 
 通常動画の上部バーは × の左に「…」(その他の機能) を置き、デインターレースの

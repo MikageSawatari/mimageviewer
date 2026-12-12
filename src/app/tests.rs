@@ -119450,3 +119450,7 @@ mod image_combine_equal_refresh;
 
 #[path = "tests/address_breadcrumb_tests.rs"]
 mod address_breadcrumb_tests;
+
+#[cfg(windows)]
+#[path = "tests/detached_repaint_1060.rs"]
+mod detached_repaint_1060;

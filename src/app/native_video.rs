@@ -15753,7 +15753,8 @@ impl App {
     }
 
     #[cfg(windows)]
-    /// リング HUD を **mount 中の context の**フルスクリーン動画へ渡し、届いた idx を返す。
+    /// リング HUD を **mount 中の context の**フルスクリーン動画へ渡す。
+    /// player に届いた idx と、output へ変更を送ったかを返す (同値でも到達は Some)。
     ///
     /// `fullscreen_idx` も `fs_cache` も context ごとなので、この setter は mount している
     /// 窓の player にしか届かない。届かなかったことを黙って捨てていたので、別の窓で終了処理を
@@ -15762,26 +15763,27 @@ impl App {
     pub(crate) fn set_native_video_ring_picker_overlay(
         &self,
         overlay: Option<crate::video::native_presenter::NativeOverlayRingPicker>,
-    ) -> Option<usize> {
+    ) -> Option<(usize, bool)> {
         let fs_idx = self.fullscreen_idx?;
         let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
             return None;
         };
-        player.set_native_ring_picker_overlay(overlay);
-        Some(fs_idx)
+        let changed = player.set_native_ring_picker_overlay(overlay);
+        Some((fs_idx, changed))
     }
 
     #[cfg(windows)]
     pub(crate) fn set_native_video_ring_guide_overlay(
         &self,
         overlay: Option<crate::video::native_presenter::NativeOverlayRingGuide>,
-    ) {
+    ) -> bool {
         let Some(fs_idx) = self.fullscreen_idx else {
-            return;
+            return false;
         };
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-            player.set_native_ring_guide_overlay(overlay);
+            return player.set_native_ring_guide_overlay(overlay);
         }
+        false
     }
 
     /// ←→ ホットキーの相対シーク。先頭 / 末尾に達してシークが発行されなかった

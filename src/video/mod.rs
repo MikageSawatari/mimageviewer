@@ -2728,7 +2728,34 @@ pub(crate) enum NativeUiCommandForTest {
 }
 
 #[cfg(all(windows, test))]
+#[derive(Debug, PartialEq)]
+pub(crate) enum NativeRingOverlayCommandForTest {
+    Picker(Option<native_presenter::NativeOverlayRingPicker>),
+    Guide(Option<native_presenter::NativeOverlayRingGuide>),
+    Render,
+}
+
+#[cfg(all(windows, test))]
 impl NativeUiProbeForTest {
+    pub(crate) fn drain_ring_overlay_commands(&self) -> Vec<NativeRingOverlayCommandForTest> {
+        self.command_rx
+            .drain()
+            .into_iter()
+            .filter_map(|command| match command {
+                NativeVideoOutputCommand::SetRingPickerOverlay { overlay } => {
+                    Some(NativeRingOverlayCommandForTest::Picker(overlay))
+                }
+                NativeVideoOutputCommand::SetRingGuideOverlay { overlay } => {
+                    Some(NativeRingOverlayCommandForTest::Guide(overlay))
+                }
+                NativeVideoOutputCommand::RequestOverlayRender => {
+                    Some(NativeRingOverlayCommandForTest::Render)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn drain_switch_sources(&self) -> Vec<NativeSwitchSourceSnapshotForTest> {
         self.command_rx
             .drain()
@@ -3446,6 +3473,10 @@ pub(crate) struct NativeVideoOutput {
     display_color_failure: Arc<Mutex<Option<String>>>,
     // 新しい output は未配信から始まるため、presenter 再生成後も同じ本文を再配信する。
     last_transcript_snapshot: Mutex<Option<crate::transcript_display::TranscriptSnapshot>>,
+    // Notification history belongs to the output, including take/attach and context swaps.
+    // New presenters start with no guides; placement recreation restores the render snapshots.
+    last_ring_picker_overlay: Mutex<Option<native_presenter::NativeOverlayRingPicker>>,
+    last_ring_guide_overlay: Mutex<Option<native_presenter::NativeOverlayRingGuide>>,
     visibility_gate: Arc<NativeVideoOutputVisibilityGate>,
     command_tx: NativeCommandSender,
     event_rx: std::sync::Mutex<NativeOutputEventReceiver>,
@@ -3552,6 +3583,8 @@ impl NativeVideoOutput {
             last_display_color_transform: Mutex::new(None),
             display_color_failure: Arc::new(Mutex::new(None)),
             last_transcript_snapshot: Mutex::new(None),
+            last_ring_picker_overlay: Mutex::new(None),
+            last_ring_guide_overlay: Mutex::new(None),
             visibility_gate,
             command_tx,
             event_rx: std::sync::Mutex::new(event_rx),
@@ -3733,6 +3766,8 @@ impl NativeVideoOutput {
             last_display_color_transform: Mutex::new(initial_display_color_transform),
             display_color_failure,
             last_transcript_snapshot: Mutex::new(None),
+            last_ring_picker_overlay: Mutex::new(None),
+            last_ring_guide_overlay: Mutex::new(None),
             visibility_gate,
             command_tx,
             event_rx: std::sync::Mutex::new(event_rx),
@@ -4125,16 +4160,46 @@ impl NativeVideoOutput {
             });
     }
 
-    fn set_ring_picker_overlay(&self, overlay: Option<native_presenter::NativeOverlayRingPicker>) {
-        let _ = self
+    fn set_ring_picker_overlay(
+        &self,
+        overlay: Option<native_presenter::NativeOverlayRingPicker>,
+    ) -> bool {
+        let mut previous = self.last_ring_picker_overlay.lock().unwrap();
+        if *previous == overlay {
+            return false;
+        }
+        if self
             .command_tx
-            .send(NativeVideoOutputCommand::SetRingPickerOverlay { overlay });
+            .send(NativeVideoOutputCommand::SetRingPickerOverlay {
+                overlay: overlay.clone(),
+            })
+            .is_err()
+        {
+            return false;
+        }
+        *previous = overlay;
+        true
     }
 
-    fn set_ring_guide_overlay(&self, overlay: Option<native_presenter::NativeOverlayRingGuide>) {
-        let _ = self
+    fn set_ring_guide_overlay(
+        &self,
+        overlay: Option<native_presenter::NativeOverlayRingGuide>,
+    ) -> bool {
+        let mut previous = self.last_ring_guide_overlay.lock().unwrap();
+        if *previous == overlay {
+            return false;
+        }
+        if self
             .command_tx
-            .send(NativeVideoOutputCommand::SetRingGuideOverlay { overlay });
+            .send(NativeVideoOutputCommand::SetRingGuideOverlay {
+                overlay: overlay.clone(),
+            })
+            .is_err()
+        {
+            return false;
+        }
+        *previous = overlay;
+        true
     }
 
     #[allow(dead_code)]
@@ -8184,6 +8249,8 @@ fn run_native_video_output(
     let mut cur_fallback_file_name = config.fallback_file_name.clone();
     let mut cur_video_grade = config.video_grade.clone();
     let mut cur_transcript_snapshot = crate::transcript_display::TranscriptSnapshot::default();
+    let mut cur_ring_picker_overlay = None;
+    let mut cur_ring_guide_overlay = None;
     let mut cur_panorama_pose: Option<(
         crate::panorama::PanoPose,
         crate::panorama::PanoUvTransform,
@@ -8906,9 +8973,11 @@ fn run_native_video_output(
                         presenter.show_overlay_toast(text, centered, kind, linger);
                     }
                     NativeVideoOutputCommand::SetRingPickerOverlay { overlay } => {
+                        cur_ring_picker_overlay = overlay.clone();
                         presenter.set_overlay_ring_picker(overlay);
                     }
                     NativeVideoOutputCommand::SetRingGuideOverlay { overlay } => {
+                        cur_ring_guide_overlay = overlay.clone();
                         presenter.set_overlay_ring_guide(overlay);
                     }
                     NativeVideoOutputCommand::SetNavigationPreview { preview } => {
@@ -9424,6 +9493,8 @@ fn run_native_video_output(
                             // 配置の判断・viewport 経路は変えず、同じsourceの表示データだけを復元する。
                             new_presenter
                                 .set_overlay_transcript_snapshot(cur_transcript_snapshot.clone());
+                            new_presenter.set_overlay_ring_picker(cur_ring_picker_overlay.clone());
+                            new_presenter.set_overlay_ring_guide(cur_ring_guide_overlay.clone());
                             new_presenter.set_panorama_pose(cur_panorama_pose, None)?;
                             new_presenter.set_video_zoom_state(cur_video_zoom_state)?;
                             new_presenter
@@ -14986,20 +15057,20 @@ impl VideoPlayer {
     pub fn set_native_ring_picker_overlay(
         &self,
         overlay: Option<native_presenter::NativeOverlayRingPicker>,
-    ) {
-        if let Some(output) = self.native_output.as_ref() {
-            output.set_ring_picker_overlay(overlay);
-        }
+    ) -> bool {
+        self.native_output
+            .as_ref()
+            .is_some_and(|output| output.set_ring_picker_overlay(overlay))
     }
 
     #[cfg(windows)]
     pub fn set_native_ring_guide_overlay(
         &self,
         overlay: Option<native_presenter::NativeOverlayRingGuide>,
-    ) {
-        if let Some(output) = self.native_output.as_ref() {
-            output.set_ring_guide_overlay(overlay);
-        }
+    ) -> bool {
+        self.native_output
+            .as_ref()
+            .is_some_and(|output| output.set_ring_guide_overlay(overlay))
     }
 
     #[cfg(windows)]
