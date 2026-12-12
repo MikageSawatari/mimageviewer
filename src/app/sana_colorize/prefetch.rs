@@ -16,9 +16,9 @@ impl App {
         }
     }
 
-    fn ai_colorize_prefetch_page_state(&self, idx: usize) -> FsPrefetchPageState {
+    fn ai_colorize_prefetch_page_state(&self, idx: usize) -> Option<FsPrefetchPageState> {
         if !self.ai_colorize_applies_to_page(idx) {
-            return FsPrefetchPageState::Ready;
+            return Some(FsPrefetchPageState::Ready);
         }
         let candidates = self.ai_colorize_entry_candidates(idx);
         let Some((_, entry)) = candidates
@@ -27,14 +27,16 @@ impl App {
             .find(|(_, entry)| entry.complete)
             .or_else(|| candidates.iter().flatten().next())
         else {
-            return FsPrefetchPageState::Missing;
+            return Some(FsPrefetchPageState::Missing);
         };
         match &entry.ai_colorize {
             EntryAiColorize::Applied(_) | EntryAiColorize::NotApplicable if entry.complete => {
-                FsPrefetchPageState::Ready
+                Some(FsPrefetchPageState::Ready)
             }
-            EntryAiColorize::Pending { .. } => FsPrefetchPageState::Active,
-            _ => FsPrefetchPageState::Missing,
+            EntryAiColorize::Pending { .. } => Some(FsPrefetchPageState::Active),
+            // Failures are terminal and do not represent outstanding prefetch work.
+            EntryAiColorize::Failed { .. } => None,
+            _ => Some(FsPrefetchPageState::Missing),
         }
     }
 
@@ -45,16 +47,17 @@ impl App {
     ) -> Option<FsPrefetchIndicator> {
         if !self.ai_colorize_applies_to_page(fs_idx)
             || self.ai_colorize_availability().kind != AiColorizeAvailabilityKind::Ready
-            || self.ai_colorize_prefetch_page_state(fs_idx) == FsPrefetchPageState::Active
+            || self.ai_colorize_prefetch_page_state(fs_idx) == Some(FsPrefetchPageState::Active)
         {
             return None;
         }
         build_fs_prefetch_indicator(
             plan.current_position,
             false,
-            plan.targets
-                .iter()
-                .map(|&(pos, idx)| (pos, self.ai_colorize_prefetch_page_state(idx))),
+            plan.targets.iter().filter_map(|&(pos, idx)| {
+                self.ai_colorize_prefetch_page_state(idx)
+                    .map(|state| (pos, state))
+            }),
         )
     }
 }
