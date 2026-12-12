@@ -40,6 +40,19 @@
 
 ## 1. 優先候補
 
+### 1.1061 性能ログ (perf_events.jsonl) が実行中に大きさの上限なく増え続ける。一定の大きさで世代を替え、3 世代 (最大約 3GB) だけ残す (v6.1 で対応) — 2026-12-12
+
+- 状態: **v6.1 で対応 (利用者の判断 2026-12-12「容量が一定以上になったらファイルをリネームして、例えば３世代だけ残す（MAX３GB）のような作りにできますか？」)**。
+- 観測 (統括、メイン PC の %APPDATA%\mimageviewer\logs の一覧、2026-12-12 14:45): `perf_events.jsonl` が 38,406,108,118 バイト (約 38GB)、`.1` 約 2.5GB、`.2` 約 2.8GB。12-11 18:32 起動の 1 回の実行で増えた分。§1.1060 の描き続け (毎秒 130〜160 フレーム、各フレームで複数の行) で増え方が速くなっていた。
+- コードの事実: `src/perf.rs` の `rotate_logs` は起動時 (`init()`) にだけ世代を替える (`MAX_GENERATIONS = 5`)。実行中の大きさの上限は無い。動作ログ (`src/logger.rs`) は `rotate_if_needed` で大きさの上限 (通常 16MB) を持つ。
+
+### 1.1060 F12 などで別ウィンドウに出した動画があると、メインの画面が毎フレーム描き直しを頼み続け、止まっていても GPU・CPU を使い続ける (v3.2.0 から、v6.1 で対応) — 2026-12-12
+
+- 状態: **v6.1 で対応 (利用者の判断 2026-12-12「動画の件はv6.1にいれたいです」)**。detached の領域なので、CLAUDE.md の凍結ルールに従い、ClaudeCode と Codex の双方のレビューで「症状パッチではなく構造的修正」と合意し、`docs/detached-rework-plan.md` に記録する。
+- 観測 (統括、利用者の起動中の v6.0.0 (PID 59336) を読み取りだけで計測、2026-12-12 14:4x): GPU の 3D エンジン約 33%、CPU 1 コアの約 90%。動画は一時停止 (ログの `pause park ... state=Paused`)。性能ログの `ui tail_repaint` の `prev_frame_causes` が毎回 `src\app\native_video.rs:17096` (`request_native_video_hud_repaint` の `ctx.request_repaint()`)、フレーム番号が 36 秒で 4,758 増加 (約 132 回/秒、起動から約 1,150 万フレーム)。native presenter の overlay (1770×1081、HUD 表示中) も描き直し続けていた。利用者の報告「GPUをずっと３０％くらいつかっているようです。動画の再生は一時停止していて、バックグラウンドでなにもしてなさそう」。
+- 原因 (コード、v6.0.0 = master と同じ): `App::poll_parked_live_detached_windows` (`src/app.rs` 72380 行付近) が毎フレーム、ParkedLive の別ウィンドウごとに `sync_parked_live_native_video_right_drag_overlays` (`src/app/gamepad_input.rs` 7443 行) を呼ぶ。この関数は右ドラッグの案内 (ring picker / ring guide) の値が変わったかに関係なく `request_native_video_hud_repaint` を呼び、`ctx.request_repaint()` と `player.request_native_overlay_render()` を毎回出す。次のフレームも同じことになり、描き続ける。c71d8c08a (2026-08-21、detached-rework R2) で入った。
+- 着手時: 案内の値が実際に変わったとき (または presenter に渡した値と違うとき) だけ描き直しを頼む。同じ形で毎フレームの poll から無条件に描き直しを頼む経路がほかにないか、`request_native_video_hud_repaint` の呼び出し元を列挙して確かめる。
+
 ### 1.1059 AI 着色の GPU メモリを減らす。専用メモリが少ない GPU に限り、省メモリの計算に切り替える (v6.2 で検討) — 2026-12-12
 
 - 状態: **未着手・調査項目 (v6.2)**。利用者の判断 (2026-12-12): 「時間が伸びるのは微妙ですが、VRAMが少ない環境に限り動作を切り替える形だとデメリットがなくて良いかもしれません」。§1.1058 (メモリ不足の通知) と対で扱う。
