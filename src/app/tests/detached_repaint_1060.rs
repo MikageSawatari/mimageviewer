@@ -6,8 +6,14 @@ use crate::video::native_presenter::{NativeOverlayRingGuide, NativeOverlayRingPi
 const WINDOW: u64 = 1060;
 
 fn install(app: &mut App, path: PathBuf) -> crate::video::NativeUiProbeForTest {
-    let idx = install_native_deadline_player(app, path, 10.0, 30.0, false);
+    let idx = install_native_deadline_player(app, path.clone(), 10.0, 30.0, false);
     app.fullscreen_idx = Some(idx);
+    // These fixtures have no saved markers. Preload that empty cache so the real poll
+    // does not start an unrelated marker-thumb reader (16ms pending / immediate adoption
+    // repaint). Keep the production poll and the player's paused timing unchanged.
+    let markers = app.build_fullscreen_video_marker_cache_light(idx, path);
+    assert!(markers.pin_pts.is_none() && markers.bookmarks.is_empty());
+    app.fullscreen_video_marker_cache = Some(markers);
     let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) else {
         unreachable!();
     };
@@ -28,6 +34,7 @@ fn install_parked(app: &mut App, path: PathBuf) -> crate::video::NativeUiProbeFo
 
 // The observer sees every request, even when egui coalesces backend callbacks. Count the
 // polling thread only: unrelated transcript-reader completions may wake ROOT asynchronously.
+// Delayed deadlines and other viewports are separate work, not the guide's immediate ROOT wake.
 fn poll(
     app: &mut App,
     probe: &crate::video::NativeUiProbeForTest,
@@ -43,10 +50,21 @@ fn poll(
     });
     app.poll_parked_live_detached_windows(ctx);
     let requests = requests.lock().unwrap();
-    assert!(requests.iter().all(|request| {
-        request.viewport_id == egui::ViewportId::ROOT && request.delay.is_zero()
-    }));
-    (probe.drain_ring_overlay_commands(), requests.len())
+    let immediate_root_requests = requests
+        .iter()
+        .filter(|request| request.viewport_id == egui::ViewportId::ROOT && request.delay.is_zero())
+        .count();
+    let commands = probe.drain_ring_overlay_commands();
+    let guide_render_requests = commands
+        .iter()
+        .filter(|command| matches!(command, Command::Render))
+        .count();
+    assert_eq!(
+        immediate_root_requests, guide_render_requests,
+        "ParkedLive guide must pair each Render with one immediate ROOT repaint; \
+         requests (viewport_id, delay included)={requests:#?}; guide_commands={commands:#?}"
+    );
+    (commands, immediate_root_requests)
 }
 
 fn show_guide(app: &mut App, mode: &RightDragMode) {
