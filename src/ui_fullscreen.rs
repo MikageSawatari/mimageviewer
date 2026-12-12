@@ -60982,10 +60982,12 @@ impl App {
             && self.mask_pages.contains(&idx)
     }
 
-    fn fs_ai_status_needed(&self, fs_idx: usize) -> bool {
+    fn fs_ai_status_needed(&self, display_pages: &[usize]) -> bool {
         self.ai_upscale_enabled
             || self.ai_denoise_model.is_some()
-            || self.ai_colorize_applies_to_page(fs_idx)
+            || display_pages
+                .iter()
+                .any(|&idx| self.ai_colorize_applies_to_page(idx))
     }
 
     /// Keep the production call-site admission shared with handler-level tests.
@@ -60995,8 +60997,12 @@ impl App {
         fs_idx: usize,
         display_stage: FsDisplayStage,
     ) {
-        if self.fs_ai_status_needed(fs_idx) {
-            self.draw_fs_ai_status(ui, fs_idx, display_stage);
+        let mut display_pages = self.ai_colorize_display_unit_pages();
+        if display_pages.is_empty() {
+            display_pages.push(fs_idx);
+        }
+        if self.fs_ai_status_needed(&display_pages) {
+            self.draw_fs_ai_status(ui, fs_idx, display_stage, &display_pages);
         }
     }
 
@@ -61006,6 +61012,7 @@ impl App {
         ui: &mut egui::Ui,
         fs_idx: usize,
         display_stage: FsDisplayStage,
+        display_pages: &[usize],
     ) {
         let dimension_ai_enabled = self.ai_upscale_enabled || self.ai_denoise_model.is_some();
         let has_ai_pending = !self.final_ai_pending.is_empty();
@@ -61054,8 +61061,10 @@ impl App {
                 has_prefetch_indicator: prefetch_indicator.is_some(),
             },
         );
-        let ai_colorize_pending =
-            display_stage == FsDisplayStage::Final && self.ai_colorize_display_pending(fs_idx);
+        let ai_colorize_pending = display_stage == FsDisplayStage::Final
+            && display_pages
+                .iter()
+                .any(|&idx| self.ai_colorize_display_pending(idx));
         let ai_colorize_indicator = ai_prefetch_plan
             .as_ref()
             .and_then(|plan| self.ai_colorize_prefetch_indicator(fs_idx, plan));
@@ -102081,14 +102090,162 @@ mod tests {
             params.colorize.mode = mode;
             app.adjustment_page_params.insert(0, params);
             app.post_filter_bypassed = bypassed;
-            assert_eq!(app.fs_ai_status_needed(0), expected);
+            assert_eq!(app.fs_ai_status_needed(&[0]), expected);
             app.ai_upscale_enabled = true;
-            assert!(app.fs_ai_status_needed(0));
+            assert!(app.fs_ai_status_needed(&[0]));
             app.ai_upscale_enabled = false;
             app.ai_denoise_model = Some(crate::ai::ModelKind::DenoiseRealplksr);
-            assert!(app.fs_ai_status_needed(0));
+            assert!(app.fs_ai_status_needed(&[0]));
             app.ai_denoise_model = None;
         }
+    }
+
+    #[test]
+    fn ai_colorize_status_draw_route_shows_pending_partner_with_anchor_disabled() {
+        for spread in [SpreadMode::Ltr, SpreadMode::Rtl] {
+            assert_ai_colorize_display_unit_status_for_test(spread, ReadingFlow::Paged, false);
+        }
+    }
+
+    #[test]
+    fn ai_colorize_status_draw_route_shows_pending_partner_after_anchor_applied() {
+        for spread in [SpreadMode::Ltr, SpreadMode::Rtl] {
+            assert_ai_colorize_display_unit_status_for_test(spread, ReadingFlow::Paged, true);
+        }
+    }
+
+    #[test]
+    fn ai_colorize_status_draw_route_shows_pending_continuous_nonanchor() {
+        assert_ai_colorize_display_unit_status_for_test(
+            SpreadMode::Single,
+            ReadingFlow::Vertical,
+            false,
+        );
+    }
+
+    fn assert_ai_colorize_display_unit_status_for_test(
+        spread: SpreadMode,
+        flow: ReadingFlow,
+        anchor_applied: bool,
+    ) {
+        use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
+        use crate::colorize::{ColorizeMethod, ColorizeMode};
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut app = crate::app::final_prepare::tests::app(&ctx);
+        app.ai_upscale_enabled = false;
+        app.ai_denoise_model = None;
+        app.spread_mode = spread;
+        app.reading_flow = flow;
+        app.fullscreen_idx = Some(0);
+        app.settings.page_turn_animation_enabled = false;
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.fullscreen_processing_status_visible = true;
+        app.settings.fullscreen_prefetch_status_visible = false;
+        app.adjustment_page_params.insert(0, Default::default());
+        let (service, ticket) = test_ticket_for_test(TicketState::Waiting);
+        app.install_ai_colorize_service_for_draw_test(service.clone());
+        for idx in 0..=1 {
+            if idx == 0 && !anchor_applied {
+                continue;
+            }
+            let mut params = crate::adjustment::AdjustParams::default();
+            params.colorize.method = ColorizeMethod::Ai;
+            params.colorize.mode = ColorizeMode::AllImages;
+            app.adjustment_page_params.insert(idx, params);
+            let pixels = Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::GRAY));
+            let texture = ctx.load_texture(
+                format!("ai_colorize_unit_status_{idx}"),
+                pixels.clone(),
+                egui::TextureOptions::LINEAR,
+            );
+            app.bind_display_texture_identity(&texture, app.item_id(idx));
+            let key = app.final_composite_key_for_pixels(
+                app.current_edit_result_key(idx),
+                pixels.size,
+                app.effective_params(idx),
+            );
+            let mut entry = crate::app::FinalCompositeEntry::raster(
+                None,
+                pixels.size,
+                pixels.clone(),
+                texture,
+                egui::TextureOptions::LINEAR,
+                true,
+            );
+            entry.ai_colorize = if idx == 0 {
+                crate::final_composite::AiColorizeOutcome::Applied(Arc::new(
+                    crate::ai::sana_colorize::AiColorizeResult {
+                        w: 1,
+                        h: 1,
+                        rgb: vec![100; 3],
+                    },
+                ))
+            } else {
+                crate::final_composite::AiColorizeOutcome::Pending {
+                    ticket: ticket.clone(),
+                    base: pixels,
+                }
+            }
+            .into();
+            app.final_composite_cache.insert(key, entry);
+        }
+        if flow.is_paged() {
+            let composition = app.spread_display_composition_for_anchor(0);
+            assert_eq!(composition.pages_in_reading_order().len(), 2);
+        } else {
+            // The continuous layout publishes this actual visible unit.
+            app.commit_ai_colorize_display_unit_for_pages(&[0, 1]);
+        }
+        assert_eq!(app.ai_colorize_display_unit_pages(), vec![0, 1]);
+        assert_eq!(app.ai_colorize_applies_to_page(0), anchor_applied);
+        assert!(!app.ai_colorize_display_pending(0));
+        assert!(app.ai_colorize_display_pending(1));
+        let paint = |app: &mut App| {
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
+                })
+                .drop_without_applying_deltas();
+            }
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
+            });
+            let mut lines = Vec::new();
+            for shape in &output.shapes {
+                ai_status_text_lines(&shape.shape, &mut lines);
+            }
+            output.drop_without_applying_deltas();
+            lines
+        };
+        for (loading, expected, absent) in [
+            (true, "AI 着色の準備中", "AI 着色中"),
+            (false, "AI 着色中", "AI 着色の準備中"),
+        ] {
+            service.set_loading_sessions_for_test(loading);
+            let lines = paint(&mut app);
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|text| text.as_str() == expected)
+                    .count(),
+                1,
+                "{lines:?}"
+            );
+            assert!(!lines.iter().any(|text| text == absent), "{lines:?}");
+            assert!(
+                !lines.iter().any(|text| text.starts_with("AI 処理")
+                    || text == "AI 先読み中"
+                    || text == "先読み AI"),
+                "{lines:?}"
+            );
+        }
+        app.settings.fullscreen_processing_status_visible = false;
+        assert!(
+            !paint(&mut app)
+                .iter()
+                .any(|text| text.starts_with("AI 着色"))
+        );
     }
 
     #[test]
@@ -102234,7 +102391,7 @@ mod tests {
         assert!(app.fs_erase_complete(0));
         for _ in 0..3 {
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final)
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0])
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -102281,7 +102438,7 @@ mod tests {
             app.settings.fullscreen_prefetch_status_visible = visible;
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 PREFETCH_UNIT_VISITS.set(0);
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final);
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
                 assert_eq!(
                     PREFETCH_UNIT_VISITS.get(),
                     if visible { one_plan_visits } else { 0 },
@@ -102393,12 +102550,12 @@ mod tests {
             // Let the anchored Area finish its initial sizing passes before reading paint.
             for _ in 0..3 {
                 ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final);
+                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final);
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -102536,12 +102693,12 @@ mod tests {
             app.settings.fullscreen_prefetch_status_visible = false;
             for _ in 0..3 {
                 ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final);
+                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final);
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {

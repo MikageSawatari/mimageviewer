@@ -975,7 +975,7 @@ impl App {
 
     /// Current display ownership, independent of which producer is polling.
     /// Only the mounted context's entries are observed or changed.
-    pub(super) fn ai_colorize_display_unit_pages(&self) -> Vec<usize> {
+    pub(crate) fn ai_colorize_display_unit_pages(&self) -> Vec<usize> {
         let Some(current) = self.fullscreen_idx else {
             return Vec::new();
         };

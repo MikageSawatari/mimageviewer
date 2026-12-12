@@ -1411,6 +1411,8 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 - PNG 更新対象は `ai_colorize_unavailable_dark`、`ai_colorize_download_small_light`、`ai_colorize_preferences_dark`、`startup_first_setup_1093x614` と同 `_ui200`。初回設定の小画面・縮小後の回帰テストは既存を維持する。
 - cargo・製品 exe・git commit/branch 操作は指示に従い未実行。型・呼び出し元の静的照合、`git diff --check` と UI グリフ検査だけを実施。コンパイル・テスト・PNG 更新・実機確認は設計担当へ引き継ぐ。新たな回復機構は足さず、まれな失敗は既定の割り切りを維持する。
 
+- 独立レビュー P2: 起点以外だけが Pending のときも待ち表示を出す。`draw_fs_ai_status_if_needed` が表示単位を描画ごとに 1 回だけ取得し (空なら起点だけ)、呼び出し述語と Pending 判定へ同じページ列を渡す。起点 OFF・相方 Pending、起点 Applied・相方 Pending、連結読みの非アンカー Pending の描画回帰を追加。見開きは左右両方向で検査する。先読み行と `dimension_ai_enabled` の条件、detached の述語・viewport 配送は変えない。コンパイル・テストは共有 runner 待ち。
+
 ## §1.1057 の失敗通知 (2026-12-12)
 
 通知だけを v6.1 の範囲とする。`EntryAiColorize::Failed` に項目所有の通知済み `Cell<bool>` を持たせ、
