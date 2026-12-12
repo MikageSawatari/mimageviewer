@@ -42,12 +42,12 @@
 
 ### 1.1062 複数ウィンドウの全画面で次の PDF へ移ると窓が閉じる (右開き指定に従う ON・本ごとの見開き設定なし) (v6.1 で対応予定) — 2026-12-12
 
-- 状態: **r2 テスト・文書追補済み、設計担当のビルド／テストと独立再レビュー待ち**。ブランチ `fix/detached-pdf-nav-close` (5ch >>119 の調査セッション)。r1 `e6e4d07b2` の commit / cargo fmt は利用者報告。受領した独立レビューは P1/P2 なし、構造的修正に AGREE、EPUB 説明の P3 で REVISE。r2 は製品動作の変更なし、cargo (fmt 含む)・確認ビルド・実機は未実施。git の書き込み・製品起動・vendor 変更なし。
-- 独立 detached の物理 DFS で、worker が metadata から肯定した File / Directory を landing に保持し、NativeZipPdf の読込にも種類の証明を渡す。同名ディレクトリと pre_scan の優先を維持し、方向取得が必要な PDF が不要な分類待ちへ入り全画面再開の意図を失う経路を修正。
+- 状態: **r3 EPUB を従来入口へ戻す修正済み、設計担当のビルド／テストと独立再レビュー待ち**。ブランチ `fix/detached-pdf-nav-close`。r1 `e6e4d07b2` / r2 `870bdb432` の commit / cargo fmt は利用者報告。受領した r1 の独立レビューは P1/P2 なし、構造的修正に AGREE、EPUB 説明の P3 で REVISE。r2 の関連 307 件は設計担当の共有 runner で 305 成功・EPUB 2 件失敗（PDF 3 件・Collection 4 件・source_kind / folder_tree 関連回帰は成功）。r3 は cargo (fmt 含む)・確認ビルド・実機未実施。git の書き込み・製品起動・vendor 変更なし。
+- 独立 detached の物理 DFS で、worker が metadata から肯定した File / Directory を landing に保持し、EPUB 以外の NativeZipPdf の読込にも種類の証明を渡す。同名ディレクトリと pre_scan の優先を維持し、方向取得が必要な PDF が不要な分類待ちへ入り全画面再開の意図を失う経路を修正。
 - main 所有 Collection の書庫移動も、採用後の sidecar が持つ CollectionNavigation の全画面再開を待機判定に含める。指摘はコード上で真。再開条件 (OuterFullscreen / Slideshow) を owner の共通述語に集約し、一覧継続は含めない。明示終了は既存の取消入口で再開意図を消費する。
-- r1 で headless の handler / 状態遷移テスト 9 件を追加 (PDF A→B→C、ホイール／Ctrl+↓、方向設定と保存状態、見開き維持、context 分離、Collection の main／F12／slideshow／true close、種類の証明と pre_scan 優先)。既存 2 件の fixture／assert も更新。テスト名・引継 filter・修正前の失敗点は [境界送り計画 §1.1062](boundary-advance-1023-plan.md#11062-pdf-の種類の証明と-collection-の-sidecar-待機2026-12-12)。r2 の追加 3 件は下記。
-- detached §11 に触れた範囲と構造的修正の理由を記録。ClaudeCode と Codex の合意は実装レビューで取る（上記 AGREE は受領済み、r2 再レビュー待ち）。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。
-- r2 訂正: File 証明付き EPUB は generic の種類分類を通らない。変換済みは列挙後、未変換は既存 EPUB 変換 owner に deferred fullscreen を渡し、変換後の再列挙で同じ窓・context の全画面へ戻る。Ask / Convert、方向追従 ON/OFF の継続をコードで確認した。Ignore は cache 有無によらず DFS 候補から除外。handler-level 3 件を追加し、確認 Enter、context / sibling 不変、keep-alive と lock 解放を検査する（未実行、実変換はテスト用 worker 返信を使用）。§1.1064 の Detached EPUB の成功時の全画面継続も今回の解消範囲へ移し、隠し画像だけのフォルダ・RAR fallback 等は §1.1064 に残す。このブランチに §1.1064〜§1.1067 の見出しは追加しない。
+- r1 で headless の handler / 状態遷移テスト 9 件を追加 (PDF A→B→C、ホイール／Ctrl+↓、方向設定と保存状態、見開き維持、context 分離、Collection の main／F12／slideshow／true close、種類の証明と pre_scan 優先)。既存 2 件の fixture／assert も更新。テスト名・引継 filter・修正前の失敗点は [境界送り計画 §1.1062](boundary-advance-1023-plan.md#11062-pdf-の種類の証明と-collection-の-sidecar-待機2026-12-12)。r2 の EPUB 成功回帰 2 件は r3 で削除。Ignore 回帰は維持し、従来の種類分類を通る回帰を 1 件追加。
+- detached §11 に触れた範囲と構造的修正の理由を記録。ClaudeCode と Codex の合意は実装レビューで取る（上記 AGREE は受領済み、r3 再レビュー待ち）。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。
+- r3: EPUB は範囲外として §1.1064 へ戻す。既存の拡張子 helper で EPUB を判定し、Detached では File 証明を渡さない従来の `load_folder_with_scan_owned_outcome` → 種類分類入口を維持する。PDF / ZIP 等と Collection の修正は維持。§1.1064 への引継ぎとして、r2 で File 証明を EPUB に渡した場合 cached でも全画面の待機が切れ、uncached は変換受付待ちで 30 秒タイムアウトした（設計担当の共有 runner、2 件失敗）ことを記録する。原因は追究せず、分類 owner に全画面の移動意図を持たせる設計を §1.1064 で行う。隠し画像だけのフォルダ・RAR fallback 等も同項の残件。このブランチに §1.1064〜§1.1067 の見出しは追加しない。
 
 ### 1.1061 性能ログ (perf_events.jsonl) が実行中に大きさの上限なく増え続ける。一定の大きさで世代を替え、3 世代 (最大約 3GB) だけ残す (v6.1 で対応) — 2026-12-12
 

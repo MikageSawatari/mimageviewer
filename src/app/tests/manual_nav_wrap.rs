@@ -7,14 +7,6 @@ impl App {
     /// Exercise the actual keep-alive child callback without creating an OS window.
     pub(crate) fn assert_navigation_hydration_viewport_for_test(&mut self, ctx: &egui::Context) {
         assert!(self.fs_nav_deferred_reopen_wait_active());
-        self.assert_navigation_wait_viewport_for_test(ctx);
-    }
-
-    fn assert_navigation_wait_viewport_for_test(&mut self, ctx: &egui::Context) {
-        assert!(
-            self.fs_nav_deferred_reopen_wait_active()
-                || self.active_detached_transition_outstanding()
-        );
         self.poll_fs_nav_lock(ctx);
         assert!(self.fs_nav_is_locked());
         assert!(self.fs_nav_holdover_for_draw().is_some());
@@ -1853,38 +1845,7 @@ mod rar_boundary_tests {
     #[derive(Clone, Copy)]
     enum Section1062Document {
         Pdf,
-        Epub {
-            cached: bool,
-            handling: crate::settings::EpubFileHandling,
-        },
-    }
-
-    fn section1062_epub_dialog_frame(app: &mut App, ctx: &egui::Context, enter: bool) {
-        ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(640.0, 480.0),
-                )),
-                events: if enter {
-                    vec![
-                        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-                        egui::Event::Key {
-                            key: egui::Key::Enter,
-                            physical_key: None,
-                            pressed: true,
-                            repeat: false,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ]
-                } else {
-                    Vec::new()
-                },
-                ..Default::default()
-            },
-            |ctx| app.show_epub_convert_dialog(ctx),
-        )
-        .drop_without_applying_deltas();
+        IgnoredEpub { cached: bool },
     }
 
     fn section1062_detached_document(
@@ -1895,53 +1856,31 @@ mod rar_boundary_tests {
         document: Section1062Document,
     ) {
         use crate::settings::EpubFileHandling;
-        use crate::ui_dialogs::epub_convert::{EpubConvertPhase, worker_test_support::Worker};
         let mut env = setup_app();
         let root = env.tmp.path().join("section1062-library");
         std::fs::create_dir(&root).unwrap();
-        let (epub, cached, handling) = match document {
+        let (ignored, cached, handling) = match document {
             Section1062Document::Pdf => (false, false, EpubFileHandling::Ask),
-            Section1062Document::Epub { cached, handling } => (true, cached, handling),
+            Section1062Document::IgnoredEpub { cached } => (true, cached, EpubFileHandling::Ignore),
         };
-        let ignored = epub && handling == EpubFileHandling::Ignore;
         let books = [
             "01-A.pdf",
-            if epub { "02-B.epub" } else { "02-B.pdf" },
-            if epub && !ignored {
-                "03-C.epub"
-            } else {
-                "03-C.pdf"
-            },
+            if ignored { "02-B.epub" } else { "02-B.pdf" },
+            "03-C.pdf",
         ]
         .map(|name| root.join(name));
-        let is_epub = |path: &Path| path.extension().is_some_and(|ext| ext == "epub");
         let pools = books.each_ref().map(|path| {
             std::fs::write(path, b"%PDF-1.4\n").unwrap();
-            let read_path = if is_epub(path) {
-                path.with_extension("generated.pdf")
-            } else {
-                path.clone()
-            };
-            crate::pdf_loader::TestPdfEnumeratePool::new(&read_path)
+            crate::pdf_loader::TestPdfEnumeratePool::new(path)
         });
-        // Isolate worker boundaries: no WebView2/PDFium child process or global
-        // startup cache gate. NotConverted models the absent generation until publish.
-        let workers: std::collections::HashMap<_, _> = books
-            .iter()
-            .filter(|path| is_epub(path))
-            .map(|path| (path.clone(), Worker::new(path)))
-            .collect();
-        let mut pins = Vec::new();
-        if cached {
-            for path in books.iter().filter(|path| is_epub(path)) {
-                pins.push(crate::pdf_loader::pin_epub_with_direction_for_test(
-                    path,
-                    10622,
-                    64,
-                    crate::pdf_loader::PdfReadingDirection::L2R,
-                ));
-            }
-        }
+        let _epub_pin = cached.then(|| {
+            crate::pdf_loader::pin_epub_with_direction_for_test(
+                &books[1],
+                10622,
+                64,
+                crate::pdf_loader::PdfReadingDirection::L2R,
+            )
+        });
         let app = &mut env.app;
         rar_boundary_configure_extended(app);
         app.settings.epub_file_handling = handling;
@@ -2073,12 +2012,6 @@ mod rar_boundary_tests {
                     rar_boundary_ready_unit(owner, &ctx, expected);
                     assert_eq!(owner.spread_mode, mode);
                 }
-                let missing = (is_epub(&books[next]) && !cached).then(|| {
-                    crate::pdf_loader::fail_epub_for_test(
-                        &books[next],
-                        crate::pdf_loader::PdfReadError::NotConverted,
-                    )
-                });
                 owner.boundary_advance_rar_input_for_test(&ctx, input);
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
                 let result = loop {
@@ -2112,61 +2045,6 @@ mod rar_boundary_tests {
                 );
                 assert!(owner.fullscreen_idx.is_none());
                 assert!(owner.fs_nav_after_pdf_enumerate.is_some());
-                if missing.is_some() {
-                    while owner.epub_convert.is_none() {
-                        assert!(
-                            std::time::Instant::now() < deadline,
-                            "EPUB conversion admission did not complete"
-                        );
-                        owner.poll_pdf_enumerate();
-                        std::thread::yield_now();
-                    }
-                    assert!(owner.pdf_enumerate_pending.is_none());
-                    assert!(owner.fs_nav_after_pdf_enumerate.is_none());
-                    assert!(
-                        owner.epub_convert.as_ref().unwrap().deferred_fullscreen.is_some()
-                    );
-                    assert!(
-                        owner.epub_conversion_owner_is_current(owner.epub_convert.as_ref().unwrap())
-                    );
-                    let worker = &workers[&books[next]];
-                    if handling == EpubFileHandling::Ask {
-                        assert!(matches!(
-                            owner.epub_convert.as_ref().unwrap().phase,
-                            EpubConvertPhase::Scanning
-                        ));
-                        worker.inspect();
-                        section1062_epub_dialog_frame(owner, &ctx, false);
-                        assert!(matches!(
-                            owner.epub_convert.as_ref().unwrap().phase,
-                            EpubConvertPhase::Confirm(_)
-                        ));
-                        owner.assert_navigation_wait_viewport_for_test(&ctx);
-                        section1062_epub_dialog_frame(owner, &ctx, true);
-                    }
-                    assert!(matches!(
-                        owner.epub_convert.as_ref().unwrap().phase,
-                        EpubConvertPhase::Converting(_)
-                    ));
-                    owner.assert_navigation_wait_viewport_for_test(&ctx);
-                    assert_eq!(Some(owner.projected_viewer_context_id()), context);
-                    assert_eq!(owner.detached_viewer_window_id(), Some(window_id));
-                    assert!(!owner.active_detached_window_is_closing());
-                    drop(missing);
-                    pins.push(crate::pdf_loader::pin_epub_with_direction_for_test(
-                        &books[next],
-                        10622,
-                        64,
-                        crate::pdf_loader::PdfReadingDirection::L2R,
-                    ));
-                    worker.publish();
-                    section1062_epub_dialog_frame(owner, &ctx, false);
-                    assert!(owner.epub_convert.is_none());
-                    assert!(
-                        owner.top_level_grid_view.open_path_classification().is_none()
-                    );
-                    assert!(owner.fs_nav_after_pdf_enumerate.is_some());
-                }
                 for _ in 0..2 {
                     owner.poll_pdf_enumerate();
                     owner.assert_navigation_hydration_viewport_for_test(&ctx);
@@ -2189,14 +2067,10 @@ mod rar_boundary_tests {
                 assert!(!owner.active_detached_window_is_closing());
                 assert_eq!(owner.spread_mode, mode);
                 rar_boundary_ready_unit(owner, &ctx, 0);
-                if let Some(worker) = workers.get(&books[next]) {
-                    worker.assert_idle();
-                }
                 assert!(!owner.fs_nav_is_locked());
                 previous = next;
             }
             if ignored {
-                workers[&books[1]].assert_idle();
                 assert!(owner.epub_convert.is_none());
             }
         })
@@ -2243,61 +2117,6 @@ mod rar_boundary_tests {
     }
 
     #[test]
-    fn boundary_advance_1023_section1062_detached_epub_cached_keeps_context_and_fullscreen() {
-        std::thread::spawn(|| {
-            for handling in [
-                crate::settings::EpubFileHandling::Ask,
-                crate::settings::EpubFileHandling::Convert,
-            ] {
-                for follow in [false, true] {
-                    for input in ["wheel", "ctrl-down"] {
-                        section1062_detached_document(
-                            input,
-                            follow,
-                            false,
-                            false,
-                            Section1062Document::Epub {
-                                cached: true,
-                                handling,
-                            },
-                        );
-                    }
-                }
-            }
-        })
-        .join()
-        .unwrap();
-    }
-
-    #[test]
-    fn boundary_advance_1023_section1062_detached_epub_uncached_converts_and_reopens_same_context()
-    {
-        std::thread::spawn(|| {
-            for handling in [
-                crate::settings::EpubFileHandling::Ask,
-                crate::settings::EpubFileHandling::Convert,
-            ] {
-                for follow in [false, true] {
-                    for input in ["wheel", "ctrl-down"] {
-                        section1062_detached_document(
-                            input,
-                            follow,
-                            false,
-                            false,
-                            Section1062Document::Epub {
-                                cached: false,
-                                handling,
-                            },
-                        );
-                    }
-                }
-            }
-        })
-        .join()
-        .unwrap();
-    }
-
-    #[test]
     fn boundary_advance_1023_section1062_detached_epub_ignore_skips_cached_and_uncached() {
         std::thread::spawn(|| {
             for cached in [false, true] {
@@ -2308,10 +2127,7 @@ mod rar_boundary_tests {
                             follow,
                             false,
                             false,
-                            Section1062Document::Epub {
-                                cached,
-                                handling: crate::settings::EpubFileHandling::Ignore,
-                            },
+                            Section1062Document::IgnoredEpub { cached },
                         );
                     }
                 }

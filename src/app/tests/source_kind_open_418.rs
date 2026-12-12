@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+fn section1062_detached_epub_landing_keeps_original_source_classification() {
+    for name in ["book.epub", "book.EPUB"] {
+        for handling in [
+            crate::settings::EpubFileHandling::Ask,
+            crate::settings::EpubFileHandling::Convert,
+        ] {
+            for follow in [false, true] {
+                let mut app = phase_c_support::setup_app();
+                app.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+                app.settings.epub_file_handling = handling;
+                app.settings.follow_document_reading_direction = follow;
+                let path = app.tmp.path().join(name);
+                std::fs::write(&path, b"source classification fixture").unwrap();
+                let landing = crate::folder_tree::resolve_folder_nav_landing(
+                    &path,
+                    crate::folder_tree::FolderTreeOptions::default(),
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    landing.source_kind,
+                    crate::folder_tree::FolderNavSourceKind::File
+                );
+                assert_eq!(
+                    app.load_folder_nav_target(
+                        FolderNavRoute::Detached(landing),
+                        None,
+                        StartupListIntent::PageContinuation,
+                    ),
+                    FolderOpenOutcome::Classifying
+                );
+                let candidate = app.top_level_grid_view.open_path_classification().unwrap();
+                assert_eq!(candidate.path.as_path(), path.as_path());
+                assert!(matches!(
+                    candidate.continuation.as_deref(),
+                    Some(ClassifiedOpenContinuation::DirectScan {
+                        source: ClassifiedScanSource::Physical { pre_scan: None, .. },
+                        owner: OpenRequestOwner::Navigation,
+                        ..
+                    })
+                ));
+                assert!(app.pdf_enumerate_pending.is_none());
+                assert!(app.epub_convert.is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn section1062_detached_landing_prescan_directory_overrides_older_file_proof() {
     let mut app = phase_c_support::setup_app();
     app.settings.auto_fullscreen_image_folders = false;

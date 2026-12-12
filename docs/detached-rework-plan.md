@@ -1480,18 +1480,22 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   一括 reset / silent fallback は追加していない。viewport 生成・配送・context mount / swap は変更なし。
   簡素化は新 pending / modal ではなく既存の typed owner の再利用で行い、状態の組合せを増やさない。
 - ClaudeCode と Codex の合意は実装レビューで取る。統括から受領した r1 (`e6e4d07b2`) の独立レビューは
-  構造的修正に AGREE、P1/P2 なし、EPUB の説明の P3 で REVISE。r2 の独立再レビューは未実施。
-  r1 の commit / cargo fmt は利用者報告。r2 の cargo (fmt 含む)・ビルド・テスト・実機は未実施。
-  設計担当が共有 runner で検証する。
+  構造的修正に AGREE、P1/P2 なし、EPUB の説明の P3 で REVISE。r3 の独立再レビューは未実施。
+  r1 / r2 (`870bdb432`) の commit / cargo fmt は利用者報告。r2 の関連 307 件は設計担当の共有 runner で
+  305 成功・EPUB 2 件失敗（PDF 3 件・Collection 4 件・source_kind / folder_tree 関連回帰は成功）。
+  r3 は cargo (fmt 含む)・ビルド・テスト・実機未実施。設計担当が共有 runner で検証する。
   回帰名と修正前の失敗点は [境界送り計画 §1.1062](boundary-advance-1023-plan.md#11062-pdf-の種類の証明と-collection-の-sidecar-待機2026-12-12)。
-- r2 訂正: File 証明付き EPUB は種類付き入口から直接列挙へ進み、generic の
-  `path_needs_open_classification` を通らない。変換済みは列挙後、未変換は NotConverted →
-  EPUB 変換 owner (`deferred_fullscreen`) → 再列挙の既存継続で同窓の全画面へ戻る。
-  Ask は Inspect / Confirm、Convert は確認省略、Ignore は変換済みを含め DFS 候補から除外する。
-  方向追従 ON/OFF は種類分類・継続 owner を変えない。成功時の Detached EPUB も今回の対応範囲とする。
-  §1.1064 のこの部分は解消対象、隠し画像だけのフォルダ・RAR fallback 等は同項に残す。
-  r2 は handler-level 回帰 3 件と cfg(test) の worker 返信 seam を追補し、製品経路は変更しない。
-  窓・context、main / sibling 不変、変換確認、最終 lock 解放を検査するが、実行結果・実変換・実機は未確認。
+- r3: EPUB は今回の範囲外で §1.1064 へ戻す。既存 `path_extension_lower` で EPUB を判定し、
+  Detached / Folder | NativeZipPdf から従来の `load_folder_with_scan_owned_outcome` へ渡す。
+  landing の File 証明は渡さず、generic の種類分類入口を保つ。PDF / ZIP 等の種類の証明と
+  Directory / pre_scan の優先、Collection の sidecar 待機判定は維持する。
+  分類 owner に全画面の移動意図を持たせる設計は §1.1064 で行い、r3 では原因を追究しない。
+- §1.1064 への引継ぎ: r2 で File 証明を EPUB に渡した場合、cached の回帰でも全画面の待機が切れ、
+  uncached は変換受付待ちで 30 秒タイムアウトした（設計担当の共有 runner、2 件失敗）。
+  r2 の「EPUB も解消」という説明を撤回する。隠し画像だけのフォルダ・RAR fallback 等も §1.1064 の残件。
+- 失敗した EPUB 成功回帰 2 件と未使用の cfg(test) 変換 worker 差し替えを削除。
+  Ignore の回帰を維持し、File 証明付き landing でも EPUB は従来の種類分類を通る回帰を追加する。
+  窓が閉じることを期待にはしない。r3 の新しい寿命状態や viewport 経路は追加していない。
 
 ### 2026-12-12: ParkedLive の右ドラッグ案内を変更時だけ通知 (§1.1060)
 

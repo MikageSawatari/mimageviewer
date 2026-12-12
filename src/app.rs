@@ -32993,6 +32993,16 @@ impl App {
                         return FolderOpenOutcome::Loaded;
                     }
                     FolderNavLandingKind::Folder | FolderNavLandingKind::NativeZipPdf => {
+                        // Keep EPUB on its original entry until §1.1064 gives the
+                        // classification owner a typed fullscreen navigation intent.
+                        if path_extension_lower(&landing.logical_source) == "epub" {
+                            return self.load_folder_with_scan_owned_outcome(
+                                landing.logical_source,
+                                pre_scan,
+                                OpenRequestOwner::Navigation,
+                                restore_intent.clone(),
+                            );
+                        }
                         let source_kind = if pre_scan.is_some() {
                             OpenPathKind::Directory
                         } else {
