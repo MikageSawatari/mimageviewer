@@ -3195,7 +3195,7 @@ panic.log／UI watchdogは直接writeを維持し、startupとRemoteの独立own
 
 - **CLI 引数**: `mimageviewer.exe --perf-log` を付けたときのみ ON
 - **無効時のコスト**: `perf::is_enabled()` の Atomic 1 回読みのみで `perf::event` は即 return
-- **出力先**: `%APPDATA%\mimageviewer\logs\perf_events.jsonl` (起動毎に truncate)
+- **出力先**: `%APPDATA%\mimageviewer\logs\perf_events.jsonl`。起動時と 1 GiB を超える行の書き込み前に、単一 writer が close して世代交代する。現在 + `.1` / `.2` の 3 世代、合計最大約 3 GiB。起動時に旧 `.3` / `.4` を削除。実行中の新世代は `perf/rotated` 行で始まり、通常イベント・slow_io・checkpoint を途中で切らない。soak の明示出力先は従来どおり世代交代しない。詳細は [writer 設計 §15](async-log-writer-plan.md#15-性能ログの容量上限と3世代保持-11061)。
 
 ### 7.2 `input_seq` の伝搬規約
 

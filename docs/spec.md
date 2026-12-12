@@ -3488,7 +3488,9 @@ AI 生成メタデータが含まれる場合、**Negative Prompt は検索対�
   4 MiB 超で `panic.log.bak` に 1 世代退避してから作り直す (`main.rs`
   `append_panic_log_entry`)。
 - **`perf_log_enabled`** (bool, デフォルト false): 性能ログ
-  (`perf_events.jsonl`、構造化イベントログ) を記録するかの設定。フレーム単位の
+  (`perf_events.jsonl`、構造化イベントログ) を記録するかの設定。通常の出力先は
+  1 ファイル 1 GiB を超える行の書き込み前に世代交代し、現在を含め 3 世代まで保持する。
+  起動時も同じ保持数とし、旧 `.3` / `.4` は削除する。フレーム単位の
   イベントを大量に吐くため常時 ON にはしない。起動時に 1 度だけ読まれ、ON なら
   `Settings::load()` 後に `perf::init_with_path` を呼んで有効化する
   (`perf::init` の START/FILE は `OnceLock` なので `--perf-log` 指定済みなら no-op)。

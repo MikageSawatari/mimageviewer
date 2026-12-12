@@ -325,29 +325,32 @@ fn rotated_log_path(path: &std::path::Path, generation: usize) -> PathBuf {
 }
 
 fn rotate_log_files(path: &std::path::Path, generations: usize) -> std::io::Result<()> {
+    rotate_generations(generations, |generation| {
+        if generation == 0 {
+            path.to_owned()
+        } else if generations == 1 {
+            path.with_extension("log.bak")
+        } else {
+            rotated_log_path(path, generation)
+        }
+    })
+}
+
+/// Shared retention operation; generation zero is the current file. The caller
+/// closes its writer first and supplies the sink's existing naming convention.
+pub(crate) fn rotate_generations(
+    generations: usize,
+    path_for: impl Fn(usize) -> PathBuf,
+) -> std::io::Result<()> {
     if generations == 0 {
         return Ok(());
     }
-    if generations == 1 {
-        let backup_path = path.with_extension("log.bak");
-        remove_old_generation(&backup_path)?;
-        if path.exists() {
-            std::fs::rename(path, backup_path)?;
-        }
-        return Ok(());
-    }
-
-    let oldest = rotated_log_path(path, generations);
-    remove_old_generation(&oldest)?;
-    for generation in (1..generations).rev() {
-        let from = rotated_log_path(path, generation);
-        let to = rotated_log_path(path, generation + 1);
+    remove_old_generation(&path_for(generations))?;
+    for generation in (0..generations).rev() {
+        let from = path_for(generation);
         if from.exists() {
-            std::fs::rename(from, to)?;
+            std::fs::rename(from, path_for(generation + 1))?;
         }
-    }
-    if path.exists() {
-        std::fs::rename(path, rotated_log_path(path, 1))?;
     }
     Ok(())
 }
