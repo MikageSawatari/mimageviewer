@@ -928,3 +928,150 @@ test(boundary_advance_1023_section1047_unsupported_scope_resume_)
 
 §1.1047 全体は `test(boundary_advance_1023_section1047_)`。
 今回の `cargo fmt --all -- --check` と `git diff --check` は成功。独立レビュー ACCEPT は未取得。
+
+## §1.1062 PDF の種類の証明と Collection の sidecar 待機（2026-12-12）
+
+状態: **r3 EPUB を従来入口へ戻す修正済み、設計担当の共有 runner 検証と独立再レビュー待ち**。
+r1 は `e6e4d07b2` として commit / cargo fmt 済み（設計担当）。独立レビューは P1/P2 なし、
+構造的修正に AGREE、EPUB 残件説明の P3 で REVISE（統括から受領）。r2 は `870bdb432` として
+commit / cargo fmt 済み（設計担当）。r2 の関連 307 件は設計担当の共有 runner で 305 成功・EPUB 2 件失敗。
+PDF 3 件・Collection 4 件・source_kind / folder_tree の関連回帰は成功。r3 の実行結果は未取得。
+ブランチ `fix/detached-pdf-nav-close`。今回 cargo は check / build / test / fmt を含め一切実行しない。
+製品起動・vendor 変更・commit / stash / reset / checkout も行わない。以下はコードの確認と
+実装担当が未実行の回帰テストの記録であり、修正後の実機結果ではない。
+
+### 件 1: 独立 detached の物理移動で PDF の全画面継続を失う
+
+- 経路: `spawn_folder_nav` → DFS worker の `resolve_folder_nav_landing` →
+  `FolderNavRoute::Detached` / `NativeZipPdf` → `load_folder_nav_target_with_search_origin`。
+  従来この枝は `load_folder_with_scan_owned_outcome` に種類を渡さなかった。
+  `follow_document_reading_direction = true` かつ本ごとの binding / direction の保存なしでは
+  placeholder 不可のため `prepare_pdf_open_source_kind(None)` が `UnclassifiedPdf` を返す。
+  `Classifying` を受けた Fullscreen 枝は再開を保持せず lock / holdover を解放する。
+  分類後に通常 PDF 列挙が完了しても全画面の要求がなく、`keep_alive_cleanup` が session を終える。
+- 修正: worker の既存 stat を肯定的な metadata 証明へ揃え、landing の
+  `FolderNavSourceKind::{Directory, File}` に保存する。`NativeZipPdf` の名前だけで File としない。
+  EPUB 以外の読込は FullFeature と同じ種類付き入口へ渡す。pre_scan / 採用済み Directory の優先は維持。
+  ファイルの存在・種類を証明できない場合は landing を発行しない。
+- 修正後も方向の取得自体は必要で、既存 PDF 列挙が受け持つ。分類待ちを保つ新状態は足さず、
+  不要な種類の再分類を除く。全画面は既存 `DeferredFsReopen` で同じ window / context に再開する。
+
+### 件 2: CollectionNavigation の sidecar 待ちが全画面判定から漏れる
+
+- **指摘はコード上で真**。`PreparedCollectionPhysicalNavigation::install` が旧全画面を閉じ、
+  `commit_physical_history_transition` の採用処理が owner を
+  `MainListAfterHydration::CollectionNavigation` として sidecar に渡す。
+  ZIP の first-display は `Zip` であり `ArchiveBook` ではない。従来の
+  `SidecarLoadContinuation::fullscreen_reopen_pending` は CollectionNavigation を数えなかった。
+- `finish` の再開対象は **OuterFullscreen / Slideshow** (outer の値によらない)。
+  PDF は既存の列挙後再開に任せる。OuterGrid / Manual / 各 EOF 継続は、この owner の finish では
+  全画面を再開しない。lock 所有の条件 (outer slideshow のみ) を再開条件として代用しない。
+- この再開条件を `PreparedCollectionPhysicalNavigation::reopens_fullscreen` に集約し、
+  finish / PDF defer / sidecar 待機が共用する。既存の context / source / generation / cancel の照合は維持。
+  true close は既存 `cancel_sidecar_restore_fullscreen_reopen` が同じ判定を用いて継続を消費する。
+
+簡素化: 新 modal / pending / detached bool / viewport 経路は追加せず、既存要求が持つ事実だけを渡す。
+PDF を分類後に全画面へ戻す新 owner を足すより、確定済みの種類を失わない方が小さく正しい。
+Collection も既存継続と完了条件を共用し、別の寿命状態を作らない。まれな失敗は既定の割り切り
+(ログ + 通知) で、新しい回復処理は追加しない。
+detached の触れた範囲と構造的修正の理由は `detached-rework-plan.md` §11 に記録。
+r3 (`f25d15365`) の独立再レビュー (Codex Sol xhigh) は ACCEPT、構造的修正に AGREE。設計担当 (ClaudeCode) も同意する。
+master `8d0af8a6a` 取り込み後、下の filter を含む関連 nextest 711 件が成功した (設計担当の共有 runner、--features test-script、2026-12-12)。
+
+### 回帰テストと引き継ぎ
+
+r1 追加 9 件 (全名、実装担当は未実行):
+
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1062_detached_pdf_direction_without_saved_state`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1062_detached_pdf_saved_or_direction_disabled`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1062_detached_pdf_spread_continues_across_books`
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_keeps_fullscreen_and_holdover`
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_keeps_linked_f12`
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_resumes_slideshow`
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_true_close_consumes_reopen`
+- `app::tests::source_kind_open_418::section1062_detached_landing_prescan_directory_overrides_older_file_proof`
+- `folder_tree::file_type_visibility_navigation_tests::section1062_native_landing_requires_positive_file_evidence`
+
+更新した既存テスト:
+
+- `app::tests::test_script_counts_detached_proven_folder_nav_start_once_through_completion`:
+  手組み landing に File の証明を明示 (既存期待は維持)。
+- `folder_tree::file_type_visibility_navigation_tests::visibility_landing_preserves_a_real_directory_with_archive_suffix`:
+  Directory 証明の assert を追加。
+
+PDF は §1.1041 の独立窓 fixture と `TestPdfEnumeratePool` を再利用する。先頭から実ホイールで
+1 ページずつ (見開きでは 1 表示単位ずつ) 末尾に達し、境界ホイールまたは Ctrl+↓ で B、さらに C へ進む。
+`rar_boundary_ready_unit` は表示済み通知と texture seed を共用し、見開きを単ページへ変更しない。
+各 PDF の列挙返信を保持した状態で、実 keep-alive の headless child callback が旧 texture を描き、
+hide せず lock / holdover を保ち、同一窓・context が生存することを検査する。
+完了後は先頭の PdfPage、mode、窓・context、main / sibling snapshot の不変を要求する。
+保存あり／follow=false も同じ着地。種類の proof は metadata で検証し、拡張子だけの不在パスを拒否する。
+古い File 観測の後で Directory の pre_scan が到着した場合も通常画像一覧になることを検査する。
+
+Collection は既存 `collection_archive(Confirm, false, false)` の実 actor / 変換 / preflight を流用し、
+採用までだけ進めて sidecar の返信配送を保留する。`FirstDisplayAction::Zip` と型付き Collection owner を要求し、
+全画面待機・lock・旧 texture の child 描画を検査する。同じ owner の action をテスト内だけ OuterGrid に
+置き換えた場合は待機しないことも検査し、サービス再開前に元に戻す。main / linked F12 / slideshow の完了再開と、
+true close 後は hydration が完了しても全画面を再開しないことを検査する。
+
+修正前に落ちる理由 (source inspection、mutation 実行は設計担当へ引継ぎ):
+
+- 件 1 の follow=true / 保存なしは、DFS 結果採用直後の「分類 owner なし」の assert が失敗する。
+  続く PDF 列挙 owner / DeferredFsReopen / lock の assert も成立しない。File 証明の受渡しだけを外せば
+  同じ経路に戻るため、fixture の終端だけが成功しても取りこぼさない。
+- 件 2 は Collection の採用直後に ZIP と CollectionNavigation を持つが、従来述語は false。
+  `assert_navigation_hydration_viewport_for_test` の最初の待機 assert が失敗する。
+  holdover の存在だけを期待するテストではなく、実 keep-alive による hide / session 終了も検査する。
+
+設計担当の nextest filter (今回追加分):
+
+```text
+test(section1062_)
+```
+
+既存の関連回帰を含める場合:
+
+```text
+test(boundary_advance_1023) | test(manual_nav_wrap) | test(section1046_) | test(section1062_) | test(source_kind_open_418) | test(navigation_fullscreen_hydration) | test(staged_fullscreen_hydration) | test(visibility_landing_preserves_a_real_directory_with_archive_suffix) | test(test_script_counts_detached_proven_folder_nav_start_once_through_completion)
+```
+
+コンパイル・テスト・確認ビルド・実機は実装担当では未確認。r3 の整形は未実施。公開の操作・設定・表示仕様は追加しておらず、
+マニュアルと CHANGELOG は変更しない。
+
+### r3: EPUB は従来入口へ戻し、§1.1064 に引き継ぐ
+
+r2 の「EPUB も全画面へ正しく戻る」というコード追跡の結論を撤回する。
+設計担当の共有 runner の結果は関連 307 件中 305 成功・2 失敗（r2 コード）。失敗は
+`boundary_advance_1023_section1062_detached_epub_cached_keeps_context_and_fullscreen` の
+keep-alive adapter 内 `fs_nav_deferred_reopen_wait_active()` が false、
+`boundary_advance_1023_section1062_detached_epub_uncached_converts_and_reopens_same_context` の
+`EPUB conversion admission did not complete`（30 秒）。Ignore の回帰は成功。
+
+**EPUB は今回の範囲外で §1.1064 へ戻す**。`load_folder_nav_target_with_search_origin` の
+Detached / Folder | NativeZipPdf は、既存の拡張子 helper `path_extension_lower` が epub を返す場合に
+r1 以前の `load_folder_with_scan_owned_outcome` を呼び、landing の File 証明を渡さない。
+従来の generic `path_needs_open_classification` を通す。EPUB 名の実ディレクトリと pre_scan も
+従来入口の Directory 優先を保つ。PDF / ZIP 等は r1 の種類付き入口のままで、Collection 修正も維持する。
+これは統括の公開前の方針による対象範囲の限定であり、EPUB の成功や窓の終了を新たな仕様として保証しない。
+
+§1.1064 への引継ぎ: **r2 で File 証明を EPUB に渡した場合、cached でも全画面の待機が切れ、uncached も変換受付待ちでタイムアウトした（設計担当の共有 runner、上記 2 件）ため、種類分類を飛ばすだけでは解消したと扱えない**。
+原因の追究は r3 では行わず、分類 owner に型付きの全画面移動意図を持たせる設計を §1.1064 で行う。
+隠し属性の画像だけのフォルダ・RAR fallback 等も同項の残件。このブランチに §1.1064〜§1.1067 の見出しは追加しない。
+
+r3 のテスト整理（すべて `app::tests` 配下、r3 は未実行）:
+
+- 削除: `manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1062_detached_epub_cached_keeps_context_and_fullscreen`
+- 削除: `manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1062_detached_epub_uncached_converts_and_reopens_same_context`
+- 維持: `manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1062_detached_epub_ignore_skips_cached_and_uncached`
+- 追加: `source_kind_open_418::section1062_detached_epub_landing_keeps_original_source_classification`
+
+追加回帰は実ファイルから File 証明付き landing を作り、Detached の handler へ渡しても
+`Classifying` / `DirectScan::Physical` の種類分類 owner が作られ、PDF 列挙・変換を開始しないことを要求する。
+小文字 / 大文字 EPUB、Ask / Convert、方向追従 ON/OFF を覆う。窓が閉じることは assert しない。
+Ignore は B.epub を飛ばして C.pdf へ着地するため従来入口への切替に影響されず、cached / uncached を維持する。
+実変換を行う回帰を削除したため、未使用になる `epub_convert::worker_test_support` とその dispatch、
+未変換の fixture / dialog adapter を削除。keep-alive adapter は r1 の厳密な待機 assert のまま。
+既存 PDF 3 件と Collection 4 件の期待は維持する。
+
+設計担当の nextest filter は既存の `test(section1062_)` で追加・維持分を含む。
+r3 は cargo (fmt 含む)・ビルド・テスト・実機未実施、git の書き込み・vendor 変更・exe 起動なし。

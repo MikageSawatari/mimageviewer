@@ -4296,6 +4296,7 @@ fn test_script_counts_detached_proven_folder_nav_start_once_through_completion()
             logical_source: source.clone(),
             backing_path: backing.clone(),
             kind,
+            source_kind: crate::folder_tree::FolderNavSourceKind::File,
         };
         let before = app.test_script_folder_load_requests;
         assert_eq!(

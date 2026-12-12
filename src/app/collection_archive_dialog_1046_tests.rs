@@ -142,6 +142,23 @@ enum CollectionArchiveExit1046 {
 }
 
 fn collection_archive(exit: CollectionArchiveExit1046, password_required: bool, native: bool) {
+    collection_archive_with_hydration(exit, password_required, native, None);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hydration1062 {
+    Main,
+    LinkedF12,
+    Slideshow,
+    TrueClose,
+}
+
+fn collection_archive_with_hydration(
+    exit: CollectionArchiveExit1046,
+    password_required: bool,
+    native: bool,
+    hydration: Option<Hydration1062>,
+) {
     let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
     let temp = tempfile::tempdir().unwrap();
     let first = temp.path().join(if native {
@@ -188,7 +205,7 @@ fn collection_archive(exit: CollectionArchiveExit1046, password_required: bool, 
     app.settings.detached_viewer_open_images_in_window = false;
     app.settings.auto_fullscreen_zip_pdf = false;
     app.settings.book_nav_resume = crate::settings::ResumeMode::FromStart;
-    app.settings.sidecar_backup_enabled = false;
+    app.settings.sidecar_backup_enabled = hydration.is_some();
     app.settings.tag_sidecar_backup_enabled = false;
     app.settings.page_turn_animation_enabled = false;
     app.settings
@@ -254,12 +271,29 @@ fn collection_archive(exit: CollectionArchiveExit1046, password_required: bool, 
     app.native_video_in_window_active = false;
     app.video_presentation_transition
         .reset_stable(ViewerPresentation::Fullscreen);
+    if hydration.is_some() {
+        crate::app::source_texture_test_support::seed(app, &ctx, index);
+        app.record_page_dims_for_spread(index, (900, 1300));
+        app.fs_viewport_shown = true;
+        app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+    }
+    if hydration == Some(Hydration1062::LinkedF12) {
+        app.settings.detached_viewer_enabled = true;
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.set_detached_window_binding_for_test(Some(10622));
+        app.begin_active_detached_session(10622, crate::app::DetachedSource::Image);
+        app.update_detached_window_runtime_flags(10622, true, "section1062_collection");
+        app.mark_active_detached_viewport_rendered(&ctx);
+    }
     let source = app.effective_folder();
     assert_eq!(
         app.native_video_fullscreen_active_for_main_backdrop(),
         native
     );
-    if matches!(exit, CollectionArchiveExit1046::SlideshowDialogCancel) {
+    if matches!(exit, CollectionArchiveExit1046::SlideshowDialogCancel)
+        || hydration == Some(Hydration1062::Slideshow)
+    {
         app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
         app.slideshow_playing = true;
         assert!(app.start_collection_slideshow_navigation(&ctx, index));
@@ -333,7 +367,7 @@ fn collection_archive(exit: CollectionArchiveExit1046, password_required: bool, 
         }
         assert_eq!(
             app.archive_convert_dialog_viewport(),
-            Some(if native {
+            Some(if native || hydration == Some(Hydration1062::LinkedF12) {
                 egui::ViewportId::ROOT
             } else {
                 app.fullscreen_viewport_id()
@@ -499,6 +533,65 @@ fn collection_archive(exit: CollectionArchiveExit1046, password_required: bool, 
             assert!(app.staged_archive_conversion_is_current(request_id));
         }
         app.confirm_archive_convert_for_test();
+        if let Some(hydration) = hydration {
+            // Progress only conversion and its physical adoption. Do not poll the
+            // newly installed sidecar owner, even if its worker already replied.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while app.effective_folder().as_ref() != Some(&second) {
+                assert!(
+                    Instant::now() < deadline,
+                    "Collection adoption did not complete"
+                );
+                app.service_archive_convert(&ctx);
+                app.poll_open_path_classification(&ctx);
+                app.poll_collection_history_transition(&ctx);
+                std::thread::yield_now();
+            }
+            assert!(app.sidecar_restore_active());
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.fs_nav_after_pdf_enumerate.is_none());
+            // The same typed owner is a grid continuation when its action is
+            // OuterGrid. Restore it before any completion/presentation service.
+            let action = app.with_sidecar_collection_owner_for_test(|owner| {
+                std::mem::replace(
+                    &mut owner.request.action,
+                    CollectionNavigationAction::OuterGrid {
+                        forward: true,
+                        queued_steps: 0,
+                    },
+                )
+            });
+            assert!(
+                !app.fs_nav_deferred_reopen_wait_active(),
+                "grid continuation is not a fullscreen wait"
+            );
+            app.with_sidecar_collection_owner_for_test(|owner| owner.request.action = action);
+            for _ in 0..2 {
+                app.assert_navigation_hydration_viewport_for_test(&ctx);
+                assert!(app.sidecar_restore_active());
+                if hydration == Hydration1062::LinkedF12 {
+                    assert_eq!(app.detached_viewer_window_id(), Some(10622));
+                    assert_eq!(app.active_detached_window_id(), Some(10622));
+                    assert!(!app.active_detached_window_is_closing());
+                }
+            }
+            if hydration == Hydration1062::TrueClose {
+                app.finish_fullscreen_navigation_for_true_close();
+                assert!(!app.fs_nav_deferred_reopen_wait_active());
+                assert!(app.sidecar_restore_active());
+                while app.sidecar_restore_active() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "closed viewer hydration did not complete"
+                    );
+                    tick(app, &ctx);
+                    std::thread::yield_now();
+                }
+                assert!(app.fullscreen_idx.is_none());
+                app.shutdown_collection_runtime_for_exit();
+                return;
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(30);
         while app.effective_folder().as_ref() != Some(&second) || app.fullscreen_idx != Some(0) {
             assert!(
@@ -517,9 +610,75 @@ fn collection_archive(exit: CollectionArchiveExit1046, password_required: bool, 
             matches!(&app.items[0], GridItem::ZipImage { entry_name, .. } if entry_name == expected_page)
         );
         assert!(app.archive_convert.is_none());
-        assert_eq!(app.viewer_presentation, ViewerPresentation::Fullscreen);
+        assert_eq!(
+            app.viewer_presentation,
+            if hydration == Some(Hydration1062::LinkedF12) {
+                ViewerPresentation::DetachedWindow
+            } else {
+                ViewerPresentation::Fullscreen
+            }
+        );
+        if hydration == Some(Hydration1062::Slideshow) {
+            assert!(app.slideshow_playing);
+        }
     }
     app.shutdown_collection_runtime_for_exit();
+}
+
+#[test]
+fn section1062_collection_archive_hydration_keeps_fullscreen_and_holdover() {
+    std::thread::spawn(|| {
+        collection_archive_with_hydration(
+            CollectionArchiveExit1046::Confirm,
+            false,
+            false,
+            Some(Hydration1062::Main),
+        )
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn section1062_collection_archive_hydration_keeps_linked_f12() {
+    std::thread::spawn(|| {
+        collection_archive_with_hydration(
+            CollectionArchiveExit1046::Confirm,
+            false,
+            false,
+            Some(Hydration1062::LinkedF12),
+        )
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn section1062_collection_archive_hydration_resumes_slideshow() {
+    std::thread::spawn(|| {
+        collection_archive_with_hydration(
+            CollectionArchiveExit1046::Confirm,
+            false,
+            false,
+            Some(Hydration1062::Slideshow),
+        )
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn section1062_collection_archive_hydration_true_close_consumes_reopen() {
+    std::thread::spawn(|| {
+        collection_archive_with_hydration(
+            CollectionArchiveExit1046::Confirm,
+            false,
+            false,
+            Some(Hydration1062::TrueClose),
+        )
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]

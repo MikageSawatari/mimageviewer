@@ -52,18 +52,29 @@
 ### 1.1067 コレクションの外側移動で次が PDF・EPUB のとき、待機中に前の画像が早く消えて空白になる (P3、v6.2 で検討) — 2026-12-12
 
 - 状態: **番号の確保のみ、未着手**。5ch >>119 の調査 (§1.1062 の同型経路の調べ、Codex xhigh と agy の突き合わせ) で見つかった。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。v6.1 では §1.1062 (PDF) とコレクションの書庫移動の待ちだけを直し、これは v6.2 で扱う (統括の範囲判断、2026-12-12)。
+- 原因 (コード(行番号は master ac338f208 時点。出どころは >>119 の調査で Codex xhigh と agy が読み取り専用でコードを読んだ結果と、設計担当によるコード確認。実行時の観測ではない)): コレクションの外側移動 (OuterFullscreen / Slideshow) で次が PDF・EPUB のとき、`common_outer` (`src/app/collection_navigation.rs` 4575) → 採用 (4181) → 全画面の再開の予約 (4218) の後、`deferred_pdf=true` のため 4848 / 4870 の `release_fs_nav_lock()` へ進む。予約は残るので窓は閉じず着地も失わないが、列挙・変換を待つ間に前の画像 (holdover) が消えて空白になる。型付きの経路の `PreparedCollectionPhysicalNavigation::finish` も同じ形 (§1.1062 で `reopens_fullscreen()` に整理した分岐の else 側)。待機中に後続の入力が割り込めるかは未確認。
+- 方針: 新しい状態を増やさず、PDF・EPUB の列挙・変換の完了 (表示) までロックと holdover を保つ。§1.1062 の待機判定と同じ契約で揃える。
 
 ### 1.1066 お気に入り検索 (Ctrl+S) の結果の間の移動で、採用の前に全画面を閉じるため、確認のキャンセルなどで元の本に戻れない (v6.2 で検討) — 2026-12-12
 
 - 状態: **番号の確保のみ、未着手**。5ch >>119 の調査 (§1.1062 の同型経路の調べ、Codex xhigh と agy の突き合わせ) で見つかった。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。v6.1 では §1.1062 (PDF) とコレクションの書庫移動の待ちだけを直し、これは v6.2 で扱う (統括の範囲判断、2026-12-12)。
+- 原因 (コード(行番号は master ac338f208 時点。出どころは >>119 の調査で Codex xhigh と agy が読み取り専用でコードを読んだ結果と、設計担当によるコード確認。実行時の観測ではない)): お気に入り検索の全画面で結果の端から次の結果へ移るとき、DFS が空の場合 (`src/app.rs` 68007〜68008) とサブツリーの外へ出る場合 (68513〜68514) に、物理移動の準備を始める前に `close_fullscreen_for_folder_nav_reopen()` と `favsearch.nav_stack.clear()` を行う。通常の `physical_staged` は採用の確定まで全画面を保つ。例: Ctrl+S の結果 A を読み、Ctrl+↓ で確認ありの書庫 B へ移って確認をキャンセルすると、元の全画面も検索の stack も戻らない。main の全画面では準備待ちの間に読書表示を失う。F12 は準備中は保たれる (70897〜70911) が、取消の後に閉じる。
+- 方針: close / clear を後ろへ移すだけでは成功時の stack が変わる。既存の兄弟移動の受け付け (`src/app.rs` 42449) と採用時の効果を揃え、両方の入口・途中のフレーム・取消・F12 を確かめる単位で直す。
 
 ### 1.1065 独立したコレクションの窓で、変換の確認が要る書庫 (RAR・7z・LZH) へ移ると要求が取り消され、移動のロックが残って以後動けなくなる (v6.2 で検討) — 2026-12-12
 
 - 状態: **番号の確保のみ、未着手**。5ch >>119 の調査 (§1.1062 の同型経路の調べ、Codex xhigh と agy の突き合わせ) で見つかった。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。v6.1 では §1.1062 (PDF) とコレクションの書庫移動の待ちだけを直し、これは v6.2 で扱う (統括の範囲判断、2026-12-12)。
+- 原因 (コード(行番号は master ac338f208 時点。出どころは >>119 の調査で Codex xhigh と agy が読み取り専用でコードを読んだ結果と、設計担当によるコード確認。実行時の観測ではない)): 独立した `CollectionRoot` の窓 (`src/app.rs` 73622) では、`enqueue_collection_navigation` が `navigation=None` (`src/app/collection_navigation.rs` 1734) のまま移動のロックを取り (1763)、§1.1046 の型付きの物理移動 (4424) を通らずに従来の書庫経路 (4475) へ入る。書庫の変換の状態は App 全体で 1 つで、次の ROOT フレームの `update_phases.rs` 2165 → `archive_convert.rs` 1020 が独立窓の要求を main の投影で検査し、`collection_grid.rs` 1795 → 814 の stamp 比較で古いと判定して取り消す (`archive_convert.rs` 1007)。その取消が呼ぶ `abort_smart_archive_open_for_owner` (943) はスマートフォルダ専用 (`src/app/smart_folder.rs` 8935〜8939) で、コレクションの終端にならない。確認ありの 7z・LZH は `attach_archive_convert_deferred_fullscreen_at` (`src/app/snapshot_ops.rs` 3025) が失敗して予約が無く、ロックが残る。RAR で予約がある場合も、ROOT 側の解放は独立窓のロックを外さない。
+- 範囲: 一つの窓では起きない。main 所有の経路は §1.1046 で `PreparedCollectionPhysicalNavigation` へ移り、取消後は `src/app.rs` 41226〜41234 → `fs_navigation_lock_owner` (1214) → `release_failed_physical_navigation_lock` (39953) で解放される。独立窓はこの所有者を通らない別の漏れで、§1.1046 が効いていないのではない。>>119 に当たるのは、報告者が複数ウィンドウでコレクションから読んでいた場合だけ。
+- 方針: 予約の失敗時に解放を足すだけでは、別の窓の要求を取り違える問題が残る。書庫の変換の要求をどの窓が所有するか (配送と取消の所有) を直す。detached 経路に触れるので detached-rework-plan.md §2 と §11 の手続きに従う。
 
 ### 1.1064 複数ウィンドウの移動で次の本が EPUB だと窓が閉じる (種類の確認の所有者に全画面を続ける意図を持たせる設計が要る。隠し属性の画像だけのフォルダ + RAR の代替経路も同じ型) (v6.2 で検討) — 2026-12-12
 
 - 状態: **番号の確保のみ、未着手**。5ch >>119 の調査 (§1.1062 の同型経路の調べ、Codex xhigh と agy の突き合わせ) で見つかった。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。v6.1 では §1.1062 (PDF) とコレクションの書庫移動の待ちだけを直し、これは v6.2 で扱う (統括の範囲判断、2026-12-12)。
+- 原因 (コード(行番号は master ac338f208 時点。出どころは >>119 の調査で Codex xhigh と agy が読み取り専用でコードを読んだ結果と、設計担当によるコード確認。実行時の観測ではない)): 独立 detached の物理移動 (境界送り・Ctrl+↑↓・前後のフォルダ・スライドショーの次フォルダ) で次が EPUB のとき、`FolderNavRoute::Detached` の読み込みが `path_needs_open_classification` (`src/app.rs` 31921、呼び出し 33951) で必ず種類の確認へ入り `FolderOpenOutcome::Classifying` を返す。`apply_folder_nav_result` の全画面系 (68399〜68434) は継続を持たせずに `release_fs_nav_lock` し、確認の完了 (32515) は全画面の意図なしの通常読み込みに戻るため、`keep_alive_cleanup` (`src/ui_fullscreen.rs` 29116) で窓が閉じる。`epub_file_handling` が Ignore 以外ならキャッシュ・右開き指定に関係なく起きる。
+- 同じ型: 隠し属性の画像だけがあるフォルダ + 見える RAR。停止先の資格判定 (`src/folder_tree.rs` 571〜593) は隠し属性を見ないが、実際の走査 (`src/folder_scan.rs` 1861) は隠しの画像を除くため、代替経路で RAR の種類の確認に入り、`attach_inner_book_reading_continuation` (`src/app.rs` 68586) の main 限定の条件で継続を付けられない。
+- §1.1062 からの引き継ぎ: §1.1062 r2 で EPUB にも DFS の File 証明を渡したところ、キャッシュありでも keep-alive 中に `fs_nav_deferred_reopen_wait_active()` が偽になり、キャッシュなしは変換の受け付けが 30 秒で終わらなかった (設計担当の共有 runner、テスト 2 件失敗)。File 証明を渡すだけでは直らない。
+- 方針: keep-alive の延命条件を足すのではなく、種類の確認の所有者 (`ClassifiedOpenContinuation`) に全画面の移動意図を型として持たせ、確認・変換確認・変換の完了まで引き継ぐ。detached 経路に触れるので detached-rework-plan.md §2 と §11 の手続きに従う。
 
 ### 1.1063 サムネイルキャッシュ管理の古いキャッシュ削除が、自動削除の設定に見えない文言にする — 5ch 新スレ >>118 (2026-12-12)
 
@@ -76,7 +87,12 @@
 
 ### 1.1062 複数ウィンドウの全画面で次の PDF へ移ると窓が閉じる (右開き指定に従う ON・本ごとの見開き設定なし) (v6.1 で対応予定) — 2026-12-12
 
-- 状態: **番号の確保のみ**。調査と修正はブランチ `fix/detached-pdf-nav-close` (5ch >>119 の調査セッション)。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。detached の経路に触れるため、構造的修正への双方の合意と `docs/detached-rework-plan.md` への記録が要る。
+- 状態: **ブランチ `fix/detached-pdf-nav-close` で完了、統括の master 取り込み待ち (v6.1)**。r3 `f25d15365` の独立再レビュー (Sol xhigh) ACCEPT、構造的修正の合意 AGREE (ClaudeCode も同意)。master `8d0af8a6a` 取り込み後 (`e62dfc49e`) の関連 nextest 711 件成功 (設計担当の共有 runner、--features test-script、2026-12-12 18:54)。lib 全件・確認ビルド・実機は未実施。経緯: r1 `e6e4d07b2` のレビューは P1/P2 なし・EPUB 説明の P3 で REVISE。r2 `870bdb432` で EPUB も含めたが共有 runner で EPUB の 2 件が失敗し、r3 で EPUB を従来入口へ戻した (統括の方針)。
+- 独立 detached の物理 DFS で、worker が metadata から肯定した File / Directory を landing に保持し、EPUB 以外の NativeZipPdf の読込にも種類の証明を渡す。同名ディレクトリと pre_scan の優先を維持し、方向取得が必要な PDF が不要な分類待ちへ入り全画面再開の意図を失う経路を修正。
+- main 所有 Collection の書庫移動も、採用後の sidecar が持つ CollectionNavigation の全画面再開を待機判定に含める。指摘はコード上で真。再開条件 (OuterFullscreen / Slideshow) を owner の共通述語に集約し、一覧継続は含めない。明示終了は既存の取消入口で再開意図を消費する。
+- r1 で headless の handler / 状態遷移テスト 9 件を追加 (PDF A→B→C、ホイール／Ctrl+↓、方向設定と保存状態、見開き維持、context 分離、Collection の main／F12／slideshow／true close、種類の証明と pre_scan 優先)。既存 2 件の fixture／assert も更新。テスト名・引継 filter・修正前の失敗点は [境界送り計画 §1.1062](boundary-advance-1023-plan.md#11062-pdf-の種類の証明と-collection-の-sidecar-待機2026-12-12)。r2 の EPUB 成功回帰 2 件は r3 で削除。Ignore 回帰は維持し、従来の種類分類を通る回帰を 1 件追加。
+- detached §11 に触れた範囲と構造的修正の理由を記録。ClaudeCode と Codex の合意は実装レビューで取る（上記 AGREE は受領済み、r3 再レビュー待ち）。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。
+- r3: EPUB は範囲外として §1.1064 へ戻す。既存の拡張子 helper で EPUB を判定し、Detached では File 証明を渡さない従来の `load_folder_with_scan_owned_outcome` → 種類分類入口を維持する。PDF / ZIP 等と Collection の修正は維持。§1.1064 への引継ぎとして、r2 で File 証明を EPUB に渡した場合 cached でも全画面の待機が切れ、uncached は変換受付待ちで 30 秒タイムアウトした（設計担当の共有 runner、2 件失敗）ことを記録する。原因は追究せず、分類 owner に全画面の移動意図を持たせる設計を §1.1064 で行う。隠し画像だけのフォルダ・RAR fallback 等も同項の残件。このブランチに §1.1064〜§1.1067 の見出しは追加しない。
 
 ### 1.1061 性能ログ (perf_events.jsonl) が実行中に大きさの上限なく増え続ける。一定の大きさで世代を替え、3 世代 (最大約 3GB) だけ残す (v6.1 で対応) — 2026-12-12
 

@@ -1464,6 +1464,38 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-12: §1.1062 PDF landing の種類の証明と Collection の sidecar 待機（実装・未検証）
+
+- 触れた範囲: `folder_tree::FolderNavLanding` / `resolve_folder_nav_landing` の File / Directory 証明、
+  `load_folder_nav_target_with_search_origin` の Detached / NativeZipPdf の種類付き読込、
+  `PreparedCollectionPhysicalNavigation` の再開条件と `SidecarLoadContinuation::fullscreen_reopen_pending`。
+- DFS worker の metadata が肯定した種類を landing に保持する。NativeZipPdf という経路名や拡張子から
+  File と推測しない。pre_scan / 採用済み Directory は引き続き File より優先する。PDF の方向取得は
+  既存の列挙 owner に任せ、不要な分類により全画面再開要求が途切れる所有境界を修正する。
+- Collection の採用 owner は OuterFullscreen / Slideshow のときだけ全画面を再開する。
+  この事実を owner の共通述語にまとめ、sidecar の待機／既存 true-close 取消と finish が共有する。
+  一覧向け OuterGrid 等は待機に含めない。context / source / generation / cancel の既存照合は維持。
+- 構造的修正と判断した理由: BA-7 に当たる detached 専用の状態や寿命フラグを足さず、既存要求が既に
+  持つ種類の証明と再開意図を producer から consumer へ渡している。guard / delay / retry / 追加 repaint /
+  一括 reset / silent fallback は追加していない。viewport 生成・配送・context mount / swap は変更なし。
+  簡素化は新 pending / modal ではなく既存の typed owner の再利用で行い、状態の組合せを増やさない。
+- 合意: r3 (`f25d15365`) の独立再レビュー (Codex Sol xhigh) は ACCEPT、「症状パッチではなく構造的修正である」に AGREE。
+  設計担当 (ClaudeCode) も同じ主張に同意する。経緯: r1 (`e6e4d07b2`) は構造的修正に AGREE、P1/P2 なし、EPUB の説明の P3 で REVISE。
+  r2 (`870bdb432`) の関連 307 件は設計担当の共有 runner で 305 成功・EPUB 2 件失敗。commit と cargo fmt は設計担当が行った。
+  master `8d0af8a6a` 取り込み後の関連 nextest 711 件成功 (設計担当の共有 runner、2026-12-12)。lib 全件・実機は未実施。
+  回帰名と修正前の失敗点は [境界送り計画 §1.1062](boundary-advance-1023-plan.md#11062-pdf-の種類の証明と-collection-の-sidecar-待機2026-12-12)。
+- r3: EPUB は今回の範囲外で §1.1064 へ戻す。既存 `path_extension_lower` で EPUB を判定し、
+  Detached / Folder | NativeZipPdf から従来の `load_folder_with_scan_owned_outcome` へ渡す。
+  landing の File 証明は渡さず、generic の種類分類入口を保つ。PDF / ZIP 等の種類の証明と
+  Directory / pre_scan の優先、Collection の sidecar 待機判定は維持する。
+  分類 owner に全画面の移動意図を持たせる設計は §1.1064 で行い、r3 では原因を追究しない。
+- §1.1064 への引継ぎ: r2 で File 証明を EPUB に渡した場合、cached の回帰でも全画面の待機が切れ、
+  uncached は変換受付待ちで 30 秒タイムアウトした（設計担当の共有 runner、2 件失敗）。
+  r2 の「EPUB も解消」という説明を撤回する。隠し画像だけのフォルダ・RAR fallback 等も §1.1064 の残件。
+- 失敗した EPUB 成功回帰 2 件と未使用の cfg(test) 変換 worker 差し替えを削除。
+  Ignore の回帰を維持し、File 証明付き landing でも EPUB は従来の種類分類を通る回帰を追加する。
+  窓が閉じることを期待にはしない。r3 の新しい寿命状態や viewport 経路は追加していない。
+
 ### 2026-12-12: ParkedLive の右ドラッグ案内を変更時だけ通知 (§1.1060)
 
 - 状態: **実装済み・統括の再テストと独立再レビュー待ち**。

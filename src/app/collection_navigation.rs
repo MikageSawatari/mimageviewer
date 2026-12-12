@@ -240,6 +240,14 @@ pub(in crate::app) struct PreparedCollectionPhysicalNavigation {
 }
 
 impl PreparedCollectionPhysicalNavigation {
+    pub(in crate::app) fn reopens_fullscreen(&self) -> bool {
+        matches!(
+            self.request.action,
+            CollectionNavigationAction::OuterFullscreen { .. }
+                | CollectionNavigationAction::Slideshow { .. }
+        )
+    }
+
     pub(in crate::app) fn owns_fs_navigation_lock(&self) -> bool {
         self.request.action.owns_fs_navigation_lock()
     }
@@ -344,12 +352,8 @@ impl PreparedCollectionPhysicalNavigation {
     }
 
     pub(in crate::app) fn finish(&self, app: &mut App, ctx: &egui::Context) {
-        match &self.request.action {
-            CollectionNavigationAction::OuterGrid { .. } => {}
-            CollectionNavigationAction::OuterFullscreen { .. }
-            | CollectionNavigationAction::Slideshow { .. }
-                if !self.deferred_pdf() =>
-            {
+        if self.reopens_fullscreen() {
+            if !self.deferred_pdf() {
                 let restore_video_tile = self.restore_video_tile;
                 // The native request's origin/action owns this viewer continuation, even
                 // when preparation crossed ordinary physical/conversion navigation owners.
@@ -360,10 +364,9 @@ impl PreparedCollectionPhysicalNavigation {
                     self.request.action.history_trigger(),
                     super::ViewerOpenAdoption::ContextContinuation,
                 );
+            } else {
+                app.release_fs_nav_lock();
             }
-            CollectionNavigationAction::OuterFullscreen { .. }
-            | CollectionNavigationAction::Slideshow { .. } => app.release_fs_nav_lock(),
-            _ => {}
         }
         if !self.deferred_pdf()
             && let Some(continuation) = self.continuation()
@@ -374,12 +377,7 @@ impl PreparedCollectionPhysicalNavigation {
     }
 
     fn deferred_pdf(&self) -> bool {
-        self.target.resolved_kind == CollectionResolvedKind::Pdf
-            && matches!(
-                self.request.action,
-                CollectionNavigationAction::OuterFullscreen { .. }
-                    | CollectionNavigationAction::Slideshow { .. }
-            )
+        self.target.resolved_kind == CollectionResolvedKind::Pdf && self.reopens_fullscreen()
     }
 
     fn resume_slideshow(&self) -> bool {
