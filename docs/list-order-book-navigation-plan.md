@@ -318,6 +318,24 @@ ZIP の列挙済み・hydration 未完了・fence 未採用の時点で、同じ
 実装済み・統括のテストと独立レビュー待ち。cargo の build / check / test / nextest は未実行 (fmt のみ)、
 製品起動・担当による commit も未実施。まれな失敗は既定の割り切りのまま。
 
+#### r3: 回帰テストの型と fence 有効期間の修正 (2026-12-12)
+
+統括の r2 commit `f74c3b90b` への独立再レビューは REVISE (P1・P2)。
+前回の製品側 P2 は解消と判定された。今回の指摘は両方とも真で、製品コードは変更しない。
+
+- P1: `BookResumeWriter::record` の第 3 引数は `Option<ReadingMeterValue>`
+  (`book_resume_db.rs:934`)。identity は `record_identity` の第 4 引数 (`:938`) へ渡す。
+  回帰テストの新位置の記録を `record_identity(&book, 2, None, identity)` に修正した。
+- P2: hydration は継続を実行した後、`sidecar_restore.rs:3381` で
+  `finish_fenced_book_resume()` を呼び、fence を Unprepared に戻す
+  (`spread_shift_owner.rs:126`)。完了後に Some(2) を期待したテストは有効期間外の検査だった。
+  完了前の fence 未採用・hydration の要求保持の検査は残し、完了後の fence 検査を削除した。
+  完了後は着地 2 と open が `[2]` の 1 回だけであることを確認する。
+
+変更したテストは `book_1053_smart_zip_saved_landing_waits_for_hydration_resume_fence`。
+filter は r2 と同じ。実装済み・統括のテストと独立レビュー待ち。
+cargo の build / check / test / nextest は未実行 (fmt のみ)、製品起動・担当による commit も未実施。
+
 ## 5. 状態遷移
 
 列を書き換えるのは §3.3 の取得だけで、出来事ごとの保持・破棄の分岐は無い。使えるかどうかは §3.4 が毎回決める。

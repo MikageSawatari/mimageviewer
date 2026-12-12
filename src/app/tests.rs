@@ -106188,9 +106188,10 @@ mod smart_folder_transition_tests {
                 zip_path: book.clone(),
                 entry_name: "003.png".into(),
             };
-            assert!(writer.record(
+            assert!(writer.record_identity(
                 &book,
                 2,
+                None,
                 crate::book_resume_db::PageIdentity::for_item(&item, None),
             ));
             assert!(writer.watermarks().completed_through < writer.watermarks().admitted);
@@ -106252,12 +106253,8 @@ mod smart_folder_transition_tests {
                 std::thread::yield_now();
             }
             assert_eq!(app.fullscreen_idx, Some(2), "stale={stale:?}");
-            assert_eq!(
-                app.fenced_book_resume_key(&key)
-                    .flatten()
-                    .map(|position| position.page),
-                Some(2)
-            );
+            // Hydration retires its fence before returning. Verify the consumed
+            // result through the landing and its single open, not an expired fence.
             let opened = app
                 .fullscreen_open_events_for_test
                 .iter()
