@@ -363,20 +363,25 @@ impl App {
             .is_some_and(|(_, entry)| matches!(entry.ai_colorize, EntryAiColorize::Pending { .. }))
     }
 
+    /// Shared applicability for paint/status observers; admission remains service-owned.
+    pub(crate) fn ai_colorize_applies_to_page(&self, idx: usize) -> bool {
+        let params = self.effective_params(idx);
+        !self.post_filter_bypassed
+            && params.colorize.is_enabled()
+            && params.colorize.method == crate::colorize::ColorizeMethod::Ai
+            && !self.fs_entry_is_animated(idx)
+    }
+
     /// The AI-colorize paint/status observers share promotion's bounded lookup.
     /// Validate against each entry's original input dimensions, not a thumbnail.
     pub(in crate::app) fn ai_colorize_entry_candidates(
         &self,
         idx: usize,
     ) -> [Option<(FinalCompositeKey, &FinalCompositeEntry)>; 2] {
-        let params = self.effective_params(idx);
-        if self.post_filter_bypassed
-            || !params.colorize.is_enabled()
-            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
-            || self.fs_entry_is_animated(idx)
-        {
+        if !self.ai_colorize_applies_to_page(idx) {
             return [None; 2];
         }
+        let params = self.effective_params(idx);
         let edit_key = self.current_edit_result_key(idx);
         let params_hash = self.final_composite_params_hash(params);
         let mut candidates = [None; 2];

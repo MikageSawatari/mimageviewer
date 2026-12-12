@@ -32240,9 +32240,7 @@ impl App {
                         }
 
                         // ── フルスクリーン左下ステータス表示 ──
-                        if self.ai_upscale_enabled || self.ai_denoise_model.is_some() {
-                            self.draw_fs_ai_status(ui, fs_idx, display_stage);
-                        }
+                        self.draw_fs_ai_status_if_needed(ui, fs_idx, display_stage);
 
                         self.draw_viewer_shared_overlays(ui, full_rect, ctx);
 
@@ -60984,6 +60982,24 @@ impl App {
             && self.mask_pages.contains(&idx)
     }
 
+    fn fs_ai_status_needed(&self, fs_idx: usize) -> bool {
+        self.ai_upscale_enabled
+            || self.ai_denoise_model.is_some()
+            || self.ai_colorize_applies_to_page(fs_idx)
+    }
+
+    /// Keep the production call-site admission shared with handler-level tests.
+    fn draw_fs_ai_status_if_needed(
+        &mut self,
+        ui: &mut egui::Ui,
+        fs_idx: usize,
+        display_stage: FsDisplayStage,
+    ) {
+        if self.fs_ai_status_needed(fs_idx) {
+            self.draw_fs_ai_status(ui, fs_idx, display_stage);
+        }
+    }
+
     /// フルスクリーン左下に AI 処理ステータスを表示する。
     fn draw_fs_ai_status(
         &mut self,
@@ -60991,6 +61007,7 @@ impl App {
         fs_idx: usize,
         display_stage: FsDisplayStage,
     ) {
+        let dimension_ai_enabled = self.ai_upscale_enabled || self.ai_denoise_model.is_some();
         let has_ai_pending = !self.final_ai_pending.is_empty();
         let displayed = self.displayed_final_ai_state(fs_idx, display_stage);
         self.notify_displayed_manga_note(ui.ctx(), fs_idx, displayed);
@@ -61024,14 +61041,15 @@ impl App {
             .flatten();
         let prefetch_indicator = ai_prefetch_plan
             .as_ref()
+            .filter(|_| dimension_ai_enabled)
             .and_then(|plan| self.final_ai_prefetch_indicator(fs_idx, plan));
         let content = fs_ai_status_content(
             self.settings.fullscreen_processing_status_visible,
             self.settings.fullscreen_prefetch_status_visible,
             FsAiStatusSignals {
-                is_upscaling,
-                is_prefetching_ai,
-                is_upscaled,
+                is_upscaling: dimension_ai_enabled && is_upscaling,
+                is_prefetching_ai: dimension_ai_enabled && is_prefetching_ai,
+                is_upscaled: dimension_ai_enabled && is_upscaled,
                 erase_complete: self.fs_erase_complete(fs_idx),
                 has_prefetch_indicator: prefetch_indicator.is_some(),
             },
@@ -102046,12 +102064,42 @@ mod tests {
     }
 
     #[test]
+    fn fs_ai_status_needed_includes_only_applicable_ai_colorize_without_dimension_ai() {
+        use crate::colorize::{ColorizeMethod, ColorizeMode};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::final_prepare::tests::app(&ctx);
+        app.ai_upscale_enabled = false;
+        app.ai_denoise_model = None;
+        for (method, mode, bypassed, expected) in [
+            (ColorizeMethod::Ai, ColorizeMode::AllImages, false, true),
+            (ColorizeMethod::Lut, ColorizeMode::AllImages, false, false),
+            (ColorizeMethod::Ai, ColorizeMode::Disabled, false, false),
+            (ColorizeMethod::Ai, ColorizeMode::AllImages, true, false),
+        ] {
+            let mut params = crate::adjustment::AdjustParams::default();
+            params.colorize.method = method;
+            params.colorize.mode = mode;
+            app.adjustment_page_params.insert(0, params);
+            app.post_filter_bypassed = bypassed;
+            assert_eq!(app.fs_ai_status_needed(0), expected);
+            app.ai_upscale_enabled = true;
+            assert!(app.fs_ai_status_needed(0));
+            app.ai_upscale_enabled = false;
+            app.ai_denoise_model = Some(crate::ai::ModelKind::DenoiseRealplksr);
+            assert!(app.fs_ai_status_needed(0));
+            app.ai_denoise_model = None;
+        }
+    }
+
+    #[test]
     fn ai_colorize_prefetch_status_obeys_visibility_and_loading_text() {
         use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
         use crate::colorize::{ColorizeMethod, ColorizeMode};
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
         let mut app = crate::app::final_prepare::tests::app(&ctx);
+        app.ai_upscale_enabled = false;
+        app.ai_denoise_model = None;
         app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
         let (service, ticket) = test_ticket_for_test(TicketState::Waiting);
         app.install_ai_colorize_service_for_draw_test(service.clone());
@@ -102069,12 +102117,12 @@ mod tests {
         let paint = |app: &mut App| {
             for _ in 0..3 {
                 ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final)
+                    app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final)
+                app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -102084,7 +102132,9 @@ mod tests {
             lines
         };
         app.settings.fullscreen_prefetch_status_visible = true;
-        assert!(paint(&mut app).iter().any(|text| text == "AI 着色"));
+        let lines = paint(&mut app);
+        assert!(lines.iter().any(|text| text == "AI 着色"));
+        assert!(!lines.iter().any(|text| text == "先読み AI"), "{lines:?}");
         app.settings.fullscreen_prefetch_status_visible = false;
         assert!(!paint(&mut app).iter().any(|text| text == "AI 着色"));
         app.settings.fullscreen_processing_status_visible = true;
@@ -102122,7 +102172,34 @@ mod tests {
             let lines = paint(&mut app);
             assert!(lines.iter().any(|text| text == expected), "{lines:?}");
             assert!(!lines.iter().any(|text| text == absent), "{lines:?}");
+            assert!(
+                !lines.iter().any(|text| text.starts_with("AI 処理")
+                    || text == "AI 先読み中"
+                    || text == "先読み AI"),
+                "colorize-only paint must not introduce dimension-AI rows: {lines:?}"
+            );
         }
+        app.settings.fullscreen_processing_status_visible = false;
+        assert!(
+            !paint(&mut app)
+                .iter()
+                .any(|text| text.starts_with("AI 着色"))
+        );
+        app.settings.fullscreen_processing_status_visible = true;
+        app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
+            crate::final_composite::AiColorizeOutcome::Applied(Arc::new(
+                crate::ai::sana_colorize::AiColorizeResult {
+                    w: 1,
+                    h: 1,
+                    rgb: vec![100; 3],
+                },
+            ))
+            .into();
+        assert!(
+            !paint(&mut app)
+                .iter()
+                .any(|text| text.starts_with("AI 着色"))
+        );
     }
 
     #[test]
@@ -102389,6 +102466,8 @@ mod tests {
             app.settings.global_preset = Default::default();
             app.settings.global_preset.manga_upscale = Some("all:2x".into());
             app.settings.global_preset.denoise_model = Some(denoise.as_str().into());
+            // Match the selected denoise stage at the production status call site.
+            app.ai_denoise_model = Some(denoise);
             app.settings.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(upscale_limit));
             app.settings.manga_upscale_size_limit = manga_limit;
             app.settings.ai_denoise_size_limit = Some(AiProcessSizeLimit::square(denoise_limit));

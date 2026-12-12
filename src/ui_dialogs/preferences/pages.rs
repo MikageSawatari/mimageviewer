@@ -317,10 +317,10 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         draw_ai_feature_modes(ui, &mut state.settings.ai_feature_mode);
         ui.label(
             egui::RichText::new(
-                "画像を見るときの自動アップスケール / ノイズ除去だけを切り替えます。\n\
+                "画像を見るときの自動アップスケール・ノイズ除去と、白黒漫画モデル・AI 着色に効きます。\n\
              表示が重い、オンボード GPU、低スペック環境では「なし」を推奨します。\n\
              軽量は高速汎用と漫画トーン保持モデルのみを使用し、ノイズ除去は実行しません。\n\
-             高画質では写真・イラスト・質感保持モデルとノイズ除去も選択できます。\n\
+             高画質では写真・イラスト・質感保持モデルとノイズ除去、白黒漫画モデルと AI 着色も使えます。\n\
              消しゴムや補正の被写体マスクなど編集ツールの AI、動画アップスケールは\n\
              この設定の影響を受けません。",
             )
@@ -8560,8 +8560,11 @@ pub(super) fn page_manga_addon(ui: &mut egui::Ui, state: &mut PreferencesState) 
 
 pub(super) fn page_sana_colorize_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "sana-colorize-addon/manage", |ui, state| {
-        let (download, remove, folder) =
-            super::super::sana_colorize_addon::draw_preferences(ui, &state.sana_colorize_view);
+        let (download, remove, folder) = super::super::sana_colorize_addon::draw_preferences(
+            ui,
+            &state.sana_colorize_view,
+            state.settings.ai_feature_mode,
+        );
         state.sana_colorize_download_requested |= download;
         state.sana_colorize_remove_requested |= remove;
         state.sana_colorize_folder_requested |= folder;

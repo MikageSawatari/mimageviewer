@@ -2,6 +2,7 @@
 use crate::addon::{AddonEvent, AddonKind, AddonOperation, InstallProgress};
 use crate::app::{App, ViewerContextId};
 use crate::sana_colorize_addon::InstallationState;
+use crate::settings::AiFeatureMode;
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -11,7 +12,31 @@ use std::sync::{
 };
 
 const COMPLETED: &str = "AI 着色モデルを追加しました。もう一度 AI 着色を選んでください。";
+const COMPLETED_MODE_RESTRICTED: &str = "AI 着色モデルを追加しました。AI 着色を使うには、環境設定 → 全体設定 →「表示時の AI 処理」を「高画質」にしてから選んでください。";
+const MODE_GUIDE: &str =
+    "AI 着色は AI 機能が「高画質」のときに動きます (環境設定 → 全体設定 →「表示時の AI 処理」)。";
 pub(crate) const DIALOG_TITLE: &str = "AI 着色モデル (Sana)";
+
+fn completed_message(mode: AiFeatureMode) -> &'static str {
+    if mode == AiFeatureMode::HighQuality {
+        COMPLETED
+    } else {
+        COMPLETED_MODE_RESTRICTED
+    }
+}
+
+fn draw_mode_guide(ui: &mut egui::Ui, mode: AiFeatureMode) {
+    ui.label(MODE_GUIDE);
+    if mode != AiFeatureMode::HighQuality {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!(
+                "いまは「{}」のため、追加しても AI 着色は動きません。",
+                mode.label()
+            ),
+        );
+    }
+}
 
 enum Phase {
     Checking,
@@ -287,7 +312,7 @@ impl App {
         match event {
             AddonEvent::Installed { .. } => {
                 self.sana_colorize_setup.phase(Phase::Done);
-                self.show_feedback_toast(COMPLETED.into());
+                self.show_feedback_toast(completed_message(self.settings.ai_feature_mode).into());
             }
             AddonEvent::Removed => {
                 self.sana_colorize_setup.close();
@@ -308,6 +333,7 @@ impl App {
             self.sana_colorize_addon.progress(),
             self.sana_colorize_addon.operation(),
             self.sana_colorize_addon.root(),
+            self.settings.ai_feature_mode,
         );
         match action {
             Action::Download => match self.sana_colorize_addon.start_install() {
@@ -349,6 +375,7 @@ fn draw_dialog(
     progress: &InstallProgress,
     operation: AddonOperation,
     root: &Path,
+    mode: AiFeatureMode,
 ) -> Action {
     let mut action = Action::None;
     let mut open = true;
@@ -370,6 +397,7 @@ fn draw_dialog(
                     Phase::Index { .. } => { ui.label("配布一覧を取得中..."); },
                     Phase::Confirm { bytes } => {
                         ui.label("漫画向けの AI 着色モデル Sana を追加します。");
+                        draw_mode_guide(ui, mode);
                         ui.label(format!("大きさ: {:.2} GB", *bytes as f64 / 1e9));
                         crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::SanaColorize);
                         draw_credits(ui);
@@ -381,7 +409,7 @@ fn draw_dialog(
                         ui.label("次回起動時に削除します。再起動するまでディスクの空きは戻りません。");
                     },
                     Phase::Running => super::model_addon::draw_download_status(ui, progress, operation),
-                    Phase::Done => { ui.label(COMPLETED); },
+                    Phase::Done => { ui.label(completed_message(mode)); },
                     Phase::Cancelled => super::model_addon::draw_download_cancelled(ui),
                     Phase::Error(error) => {
                         ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました。もう一度追加してください。");
@@ -417,13 +445,18 @@ fn draw_dialog(
     action
 }
 
-pub(super) fn draw_preferences(ui: &mut egui::Ui, view: &PreferencesView) -> (bool, bool, bool) {
+pub(super) fn draw_preferences(
+    ui: &mut egui::Ui,
+    view: &PreferencesView,
+    mode: AiFeatureMode,
+) -> (bool, bool, bool) {
     ui.scope(|ui| {
         let scroll = super::non_overlapping_dialog_scroll_style(ui.spacing().scroll);
         if scroll.floating {
             ui.set_max_width((ui.available_width() - scroll.floating_allocated_width).max(0.0));
         }
         ui.label(egui::RichText::new(DIALOG_TITLE).strong());
+        draw_mode_guide(ui, mode);
         ui.label(&view.status);
         if let Some(bytes) = view.size {
             ui.label(format!("モデルの大きさ: {:.2} GB", bytes as f64 / 1e9));
@@ -474,7 +507,67 @@ mod tests {
             &InstallProgress::Idle,
             AddonOperation::None,
             Path::new(FIXTURE_ROOT),
+            AiFeatureMode::Light,
         )
+    }
+
+    #[test]
+    fn ai_colorize_setup_guides_follow_mode_in_preferences_confirm_and_done() {
+        use egui_kittest::kittest::Queryable;
+
+        for &mode in AiFeatureMode::all() {
+            for page in ["preferences", "confirm", "done"] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 900.0))
+                    .build_ui(|ui| match page {
+                        "preferences" => {
+                            let _ = draw_preferences(ui, &PreferencesView::default(), mode);
+                        }
+                        _ => {
+                            let phase = if page == "confirm" {
+                                Phase::Confirm {
+                                    bytes: FIXTURE_BYTES,
+                                }
+                            } else {
+                                Phase::Done
+                            };
+                            let _ = draw_dialog(
+                                ui.ctx(),
+                                &phase,
+                                &InstallProgress::Idle,
+                                AddonOperation::None,
+                                Path::new(FIXTURE_ROOT),
+                                mode,
+                            );
+                        }
+                    });
+                harness.run();
+                if page == "done" {
+                    harness.get_by_label(if mode == AiFeatureMode::HighQuality {
+                        COMPLETED
+                    } else {
+                        COMPLETED_MODE_RESTRICTED
+                    });
+                } else {
+                    harness.get_by_label(MODE_GUIDE);
+                    for restricted in [AiFeatureMode::Disabled, AiFeatureMode::Light] {
+                        let warning = format!(
+                            "いまは「{}」のため、追加しても AI 着色は動きません。",
+                            restricted.label()
+                        );
+                        assert_eq!(
+                            harness.query_by_label(&warning).is_some(),
+                            mode == restricted
+                        );
+                    }
+                    if page == "confirm" {
+                        // Guidance alone must not remove the existing download action.
+                        harness.get_by_label("ダウンロード");
+                    }
+                }
+            }
+        }
     }
 
     fn assert_ai_colorize_button_paint_inside(
@@ -614,7 +707,10 @@ mod tests {
                 })
                 .with_size(egui::vec2(620.0, 360.0))
                 .build_ui(|ui| {
-                    assert_eq!(draw_preferences(ui, &view), (false, false, false));
+                    assert_eq!(
+                        draw_preferences(ui, &view, AiFeatureMode::Light),
+                        (false, false, false)
+                    );
                 });
             harness.run();
             harness.get_by_label(DIALOG_TITLE);
@@ -658,19 +754,30 @@ mod tests {
         app.settings.global_preset.colorize.ai_mix = 46;
         app.settings.global_preset.colorize.ai_tags.mood = 7;
         let before = app.settings.global_preset.clone();
-        app.sana_colorize_setup.dialog = Some(Dialog {
-            owner: None,
-            phase: Phase::Running,
-        });
-        app.sana_colorize_setup_event(AddonEvent::Installed {
-            model_id: crate::sana_colorize_addon::MODEL_ID.into(),
-        });
-        assert_eq!(app.settings.global_preset, before);
-        assert!(matches!(
-            app.sana_colorize_setup.dialog.as_ref().unwrap().phase,
-            Phase::Done
-        ));
-        assert!(!app.sana_colorize_setup.modal_open());
+        for &mode in AiFeatureMode::all() {
+            app.settings.ai_feature_mode = mode;
+            app.sana_colorize_setup.dialog = Some(Dialog {
+                owner: None,
+                phase: Phase::Running,
+            });
+            app.sana_colorize_setup_event(AddonEvent::Installed {
+                model_id: crate::sana_colorize_addon::MODEL_ID.into(),
+            });
+            assert_eq!(app.settings.global_preset, before);
+            assert!(matches!(
+                app.sana_colorize_setup.dialog.as_ref().unwrap().phase,
+                Phase::Done
+            ));
+            assert!(!app.sana_colorize_setup.modal_open());
+            assert_eq!(
+                app.feedback_toasts_for_test.last().unwrap().0,
+                if mode == AiFeatureMode::HighQuality {
+                    COMPLETED
+                } else {
+                    COMPLETED_MODE_RESTRICTED
+                }
+            );
+        }
     }
 
     #[test]

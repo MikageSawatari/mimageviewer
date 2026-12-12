@@ -133,7 +133,7 @@ pub(crate) fn draw_availability(ui: &mut egui::Ui, availability: &AiColorizeAvai
         }
         DirectMlUnavailable(reason) => format!("AI 着色で DirectML を利用できません: {reason}"),
         ModeRestricted => {
-            "AI 着色は高画質モードで動きます。保存済みの設定は保持します。".to_owned()
+            "AI 着色は AI 機能が「高画質」のときに動きます。環境設定 → 全体設定 →「表示時の AI 処理」で切り替えられます。保存済みの設定は保持します。".to_owned()
         }
         Suspended => "AI 着色は一時停止中です。保存済みの設定は保持します。".to_owned(),
         WorkerStopped => "AI 着色が停止しました。mIV を再起動すると再び使えます".to_owned(),

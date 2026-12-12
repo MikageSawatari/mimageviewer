@@ -1400,3 +1400,13 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 
 性能測定: ignored の `ai_colorize_stage_i_benchmark_stage_i_compose_4299x6071_against_old_reference` を release の lib test で明示実行する。
 4299×6071 の 2 値の base と決定的な 512×768 の AI fixture、mix=100%、Rayon の worker 数を出力し、慣らし後に旧 reference と新実装を交互に 6 回ずつ測る。今回の実測値は未取得。
+
+## §1.1055・§1.1056 (2026-12-12)
+
+- 利用者の「取得後も白黒」という報告の原因は未確定。コードで見つかった案内不足と、AI アップスケール・ノイズ除去を使わない場合に着色の状態描画へ到達しない呼び出し条件を修正する。
+- 全体設定・初回設定・高画質モードの説明に白黒漫画モデルと AI 着色を含める。補正パネル・モデル管理ページ・取得確認に「高画質」と切り替え先を案内し、高画質以外では警告色で現在のモードを示す。管理ページは環境設定の編集中の値、取得画面と完了トーストは現在の設定を読む。取得・選択・実行の条件と保存値は変えない。初回設定の説明の明示的な行数も変えない。
+- `ai_colorize_applies_to_page` に対象ページの判定をまとめ、既存の entry 照会・先読み表示も共有する。製品の描画呼び出しは `draw_fs_ai_status_if_needed` → `fs_ai_status_needed` を通し、着色だけでも到達させる。従来の AI 処理行と「先読み AI」はアップスケールまたはノイズ除去が有効な場合に限る。「処理状況を表示」「先読み状況を表示」の設定は維持する。
+- 状態枠の製品側の描画箇所は `render_fullscreen_viewport_with_outcome` の共通本文に 1 か所。専用全画面・メイン内表示・F12 別窓はこれを共有する。detached の述語・viewport 配送は変更しない。一覧にはこの状態枠がなく、Remote は AI 着色を実行しないため対象外。
+- 述語テストと取得案内のモード別描画テストを追加。既存の `ai_colorize_prefetch_status_obeys_visibility_and_loading_text` は製品と同じ呼び出し条件を通し、着色のみでの準備中 → 推論中 → Applied、表示設定 OFF、従来の AI 行が増えないことを検査する。旧条件へ戻すと最初の着色先読み表示と Pending の表示に到達しない。完了時の選択不変テストもモード別トーストまで拡張する。
+- PNG 更新対象は `ai_colorize_unavailable_dark`、`ai_colorize_download_small_light`、`ai_colorize_preferences_dark`、`startup_first_setup_1093x614` と同 `_ui200`。初回設定の小画面・縮小後の回帰テストは既存を維持する。
+- cargo・製品 exe・git commit/branch 操作は指示に従い未実行。型・呼び出し元の静的照合、`git diff --check` と UI グリフ検査だけを実施。コンパイル・テスト・PNG 更新・実機確認は設計担当へ引き継ぐ。新たな回復機構は足さず、まれな失敗は既定の割り切りを維持する。

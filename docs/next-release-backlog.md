@@ -48,9 +48,13 @@
 
 5ch >>111 の調査で見つけた。左下の AI 状態を描く `draw_fs_ai_status` は `self.ai_upscale_enabled || self.ai_denoise_model.is_some()` のときだけ呼ばれる (`src/ui_fullscreen.rs` 32243 行)。AI 着色の待ちの表示 (61039〜61051 行) もこの関数の中にあるので、補正の AI アップスケールが既定の「なし」だと、着色を待つ間は何も表示されず白黒だけが見える。マニュアル (adjustment.html の AI 着色の節) と設計書は表示すると書いている。サブ PC の v6.0.0 確認 (2026-12-10、build-dev faaad9a34、観測者はサブ PC 担当) の写真 `colorize-8-wait.png`・`colorize-8-wait-5s.png` (`C:\home\mimageviewer-subpc\v600\results-subpc\`) にも、依頼文で期待した「AI 着色の準備中」は写っていない。先読みの点の表示も同じ関数の中にある。
 
+2026-12-12: ブランチ fix/colorize-guide-1055-1056 で対応中
+
 ### 1.1055 AI 着色が AI 機能モード「高画質」でしか動かないことが、環境設定と取得の画面から分からない (v6.0.0 から、直す版は未定) — 2026-12-12
 
 5ch 新スレ >>111 (2026-12-12、RTX 4060 Ti、v6.0.0) の「ライブラリを DL しても白黒のまま」の調査で見つけた案内の不足。報告の原因がこれかは未確認 (報告者の AI 機能モードは分かっていない)。コードの事実: `derive_admission` (`src/app/sana_colorize.rs` 325 行付近) はモードが高画質以外なら `ModeRestricted` にし、モードの既定は軽量 (`src/settings.rs` 3693 行)。`ModeRestricted` は補正パネルで AI 着色の丸を押せなくし「AI 着色は高画質モードで動きます。…」と薄く出す (`src/ui_sana_colorize.rs` 135 行) だけで、どこで切り替えるかは書かず、フルスクリーンでは知らせない (`notify_ai_colorize_display_skipped`)。一方、環境設定「全体設定」と初回設定の AI 処理の説明は「画像を見るときの自動アップスケール / ノイズ除去だけを切り替えます」(`src/ui_dialogs/preferences/pages.rs` 320 行・`src/ui_dialogs/first_setup.rs`) で、AI 着色と白黒漫画モデルに触れない。環境設定「AI 着色モデル」のページと取得画面 (`src/ui_dialogs/sana_colorize_addon.rs`) も高画質が要ることを書かず、軽量のまま約 2.7 GB を取得できる。直し方の候補 (未決定): 説明文の訂正、パネルの注記に切り替える場所を添える、軽量での取得の前に知らせる。
+
+2026-12-12: ブランチ fix/colorize-guide-1055-1056 で対応中
 
 ### 1.1054 動画の「…」で左右反転を切り替えた約 1 秒後、映像が約 2 倍に拡大して写った (原因未調査、v6.2 以降) — 2026-12-12
 
