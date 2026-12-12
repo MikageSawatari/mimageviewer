@@ -1056,15 +1056,19 @@ fn shutdown_seals_new_registration_but_saves_already_registered_producer() {
     );
 }
 
-fn perf_rotation_worker(root: &Path) -> Worker {
-    let service = configured_with_perf_rotation(root, 32, 65536, true);
+fn perf_rotation_worker(root: &Path, rotate: bool) -> Worker {
+    let service = configured_with_perf_rotation(root, 32, 65536, rotate);
+    // Exercise the production sink open paths (including startup rotation),
+    // without Worker::open_completed's timing-dependent slow_io records. The
+    // fixture must start with just the session row even when opening is slow.
+    let normal = service.normal.get().unwrap();
+    let normal = crate::logger::LogFile::open(&normal.path, normal.truncate).unwrap();
+    let mut perf = PerfFile::open(service.perf.get().unwrap()).unwrap();
+    assert_eq!(perf.max_bytes, rotate.then_some(1024 * 1024 * 1024));
+    perf.max_bytes = rotate.then_some(1024);
     let mut worker = Worker::new(service);
-    worker.initialize();
-    let FileSink::Ready(perf) = &mut worker.perf else {
-        panic!("perf sink did not open");
-    };
-    assert_eq!(perf.max_bytes, Some(1024 * 1024 * 1024));
-    perf.max_bytes = Some(1024);
+    worker.normal = FileSink::Ready(normal);
+    worker.perf = FileSink::Ready(perf);
     worker
 }
 
@@ -1080,7 +1084,7 @@ fn perf_rotation_size_retains_three_complete_generations() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let path = root.join("perf_events.jsonl");
-    let mut worker = perf_rotation_worker(root);
+    let mut worker = perf_rotation_worker(root, true);
     let mut saved = None;
     for sequence in 0..4 {
         let FileSink::Ready(perf) = &worker.perf else {
@@ -1145,7 +1149,7 @@ fn perf_rotation_size_retains_three_complete_generations() {
 #[test]
 fn perf_rotation_formatted_diagnostics_are_complete_lines() {
     let directory = tempfile::tempdir().unwrap();
-    let mut worker = perf_rotation_worker(directory.path());
+    let mut worker = perf_rotation_worker(directory.path(), true);
     worker.raw(Sink::Perf, &perf_rotation_line(0));
     let FileSink::Ready(perf) = &mut worker.perf else {
         panic!("perf unavailable")
@@ -1177,7 +1181,7 @@ fn perf_rotation_formatted_diagnostics_are_complete_lines() {
 #[test]
 fn perf_rotation_exact_limit_keeps_the_line_in_current_file() {
     let directory = tempfile::tempdir().unwrap();
-    let mut worker = perf_rotation_worker(directory.path());
+    let mut worker = perf_rotation_worker(directory.path(), true);
     let line = perf_rotation_line(0);
     let FileSink::Ready(perf) = &mut worker.perf else {
         panic!("perf unavailable")
@@ -1219,7 +1223,7 @@ fn perf_rotation_startup_removes_legacy_generations() {
         std::fs::write(path, format!("{}\n", json!({"generation":generation}))).unwrap();
     }
     std::fs::write(root.join("keep.txt"), "unrelated").unwrap();
-    let _worker = perf_rotation_worker(root);
+    let _worker = perf_rotation_worker(root, true);
     assert_eq!(rows(&root.join("perf_events.jsonl"))[0]["kind"], "start");
     assert_eq!(rows(&root.join("perf_events.1.jsonl"))[0]["generation"], 0);
     assert_eq!(rows(&root.join("perf_events.2.jsonl"))[0]["generation"], 1);
@@ -1235,7 +1239,7 @@ fn perf_rotation_startup_removes_legacy_generations() {
 fn perf_rotation_failure_disables_only_perf_without_retry() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let mut worker = perf_rotation_worker(root);
+    let mut worker = perf_rotation_worker(root, true);
     worker.raw(Sink::Perf, &perf_rotation_line(0));
     // A directory in place of the oldest file makes the retention operation fail.
     std::fs::create_dir(root.join("perf_events.2.jsonl")).unwrap();
@@ -1261,9 +1265,7 @@ fn perf_rotation_failure_disables_only_perf_without_retry() {
 #[test]
 fn perf_rotation_override_preserves_single_file_policy() {
     let directory = tempfile::tempdir().unwrap();
-    let service = configured(directory.path(), 32, 65536);
-    let mut worker = Worker::new(service);
-    worker.initialize();
+    let mut worker = perf_rotation_worker(directory.path(), false);
     let FileSink::Ready(perf) = &mut worker.perf else {
         panic!("perf unavailable")
     };
@@ -1283,7 +1285,7 @@ fn perf_rotation_override_preserves_single_file_policy() {
 #[test]
 fn perf_rotation_checkpoint_uses_file_limit_without_counting_itself() {
     let directory = tempfile::tempdir().unwrap();
-    let mut worker = perf_rotation_worker(directory.path());
+    let mut worker = perf_rotation_worker(directory.path(), true);
     let FileSink::Ready(perf) = &mut worker.perf else {
         panic!("perf unavailable")
     };
