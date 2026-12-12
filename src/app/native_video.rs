@@ -20,6 +20,21 @@ pub(crate) enum NativeVideoToastDelivery {
 }
 
 #[cfg(windows)]
+fn native_video_toast_delivery_needs_log(
+    result: NativeVideoToastDelivery,
+    fullscreen_item_is_video: bool,
+) -> bool {
+    match result {
+        NativeVideoToastDelivery::Queued => false,
+        NativeVideoToastDelivery::NoFullscreenIndex => false,
+        NativeVideoToastDelivery::CacheNotVideo => fullscreen_item_is_video,
+        NativeVideoToastDelivery::NoNativeOutput => fullscreen_item_is_video,
+        NativeVideoToastDelivery::QueueFull => fullscreen_item_is_video,
+        NativeVideoToastDelivery::OutputClosed => fullscreen_item_is_video,
+    }
+}
+
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeVideoTargetAdmission {
     NewInput,
@@ -15724,7 +15739,11 @@ impl App {
                 _ => NativeVideoToastDelivery::CacheNotVideo,
             },
         };
-        if result != NativeVideoToastDelivery::Queued {
+        let fullscreen_item_is_video = self
+            .fullscreen_idx
+            .and_then(|idx| self.items.get(idx))
+            .is_some_and(|item| matches!(item, GridItem::Video(_)));
+        if native_video_toast_delivery_needs_log(result, fullscreen_item_is_video) {
             crate::logger::log(&format!(
                 "[native-toast] app_delivery={result:?} fullscreen_idx={:?}",
                 self.fullscreen_idx,

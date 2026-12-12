@@ -88,7 +88,7 @@ pub enum GridItem {
     /// 実パスを持たない仮想コンテナなので、ファイル整理 / D&D / チェック / レーティングの
     /// 対象外 (展開後のメンバーは実 `Image` なのでそちらで操作する。MVP は「丸ごと」非対応)。
     Stack {
-        /// グループ化キー (prefix)。スタックの identity + 表示名。
+        /// グループ化キー。サブ展開では親フォルダスコープを含む identity。
         key: String,
         /// 代表画像の実パス (= グループ sort 先頭)。サムネ要求はこの実ファイルを読む
         /// (専用 cache key は不要 — 通常の per-file サムネをそのまま再利用する)。
@@ -411,7 +411,9 @@ impl GridItem {
             GridItem::ZipDir { dir_prefix, .. } => Cow::Borrowed(zipdir_display_name(dir_prefix)),
             GridItem::PdfPage { page_num, .. } => Cow::Owned(format!("Page {}", page_num + 1)),
             GridItem::SearchContainer { path, .. } => path_display_name(path),
-            GridItem::Stack { key, .. } => Cow::Borrowed(key),
+            GridItem::Stack { key, .. } => {
+                Cow::Borrowed(crate::filename_stack::stack_display_name(key))
+            }
             GridItem::CollectionPlaceholder { path, .. } => path_display_name(path),
         }
     }
@@ -1222,6 +1224,31 @@ mod tests {
     fn image_name() {
         let item = GridItem::Image(PathBuf::from(r"D:\photos\sunset.jpg"));
         assert_eq!(item.name(), "sunset.jpg");
+    }
+
+    #[test]
+    fn stack_followup_1045_scoped_name_is_prefix_and_keeps_identity() {
+        let path = PathBuf::from(r"C:\root\a\p_1.jpg");
+        let key = crate::filename_stack::parent_scoped_key_for_path(&path, "p");
+        let item = GridItem::Stack {
+            key: key.clone(),
+            representative: path.clone(),
+            count: 2,
+        };
+        assert_eq!(item.name(), "p");
+        assert!(!item.name().chars().any(char::is_control));
+        assert!(matches!(&item, GridItem::Stack { key: actual, .. } if actual == &key));
+        assert_eq!(item.display_path(), path.display().to_string());
+    }
+
+    #[test]
+    fn stack_followup_1045_normal_stack_name_is_unchanged() {
+        let item = GridItem::Stack {
+            key: "p".into(),
+            representative: PathBuf::from(r"C:\root\p_1.jpg"),
+            count: 2,
+        };
+        assert_eq!(item.name(), "p");
     }
 
     #[test]

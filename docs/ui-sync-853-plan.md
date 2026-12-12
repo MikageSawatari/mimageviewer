@@ -1397,12 +1397,30 @@ r2 の 3 件のうち D5 の限定と設定変更の分割は解消と判定。�
    実装担当は native の対象を変える入口を列挙する。r7 (設計レビュー r6 P3): この共通受付は**新しい入力の受付**だけに置く。
    同じ helper は受付済みの非同期の結果や EOF の続き (`app.rs` 101922・102079) からも呼ばれるが、それらは受付済みの続きなので
    審査し直さない (受付の型で区別する)。待ちの無いときの Home/End・HUD の操作と、swap 中の後続入力の既存の保持は変えない。
-3. 完了の poll: 全画面のフレームは通常の navigation の末尾 (`post_render_main_navigation`) に届かない (embedded の
+3. 完了の poll: embedded / native の全画面フレームは通常の navigation の末尾 (`post_render_main_navigation`) に届かない (embedded の
    early-return 103809〜103870、native の背景 `update_phases.rs` 31〜46)。既存の `poll_main_embedded_required_fullscreen_folder_open`
    (`app.rs` 62636) が `RequiredFullscreenTarget` だけを回収している場所で、上の印の `DirectNavigation` も回収し、§6.3 の 3 の
-   採用 (modal・policy の照合 → 遅らせた同じ呼び出し) を行う。native の背景の経路にも同じ回収を置く。全画面では一覧の nav 源が
-   無く、全画面の移動の入力は 2 で止まっているので、同じフレームの裁定は通常の末尾と同じ規則で足りる (実装担当は、全画面の
-   フレームで同じ pending を奪い合う別の nav が無いことを確かめる)。
+   採用 (modal・policy の照合 → 遅らせた同じ呼び出し) を行う。native の背景の経路にも同じ回収を置く。
+   **§1.1052 (2026-12-12、実装済み。関連テスト・変異・独立レビュー済み、実機未確認)**: 専用 viewport の main 全画面では裏の ROOT がグリッドを描くため、C5 の採用を
+   `take_pending_return_to_parent_nav_with_focus` の合流直後・メニュー／ツールバー／`render_grid` の前へ移す。
+   `poll_main_viewport_close_return_before_grid` が `closes_main_fullscreen()` の要求だけを選び、既存の上記 poll →
+   `resolve_main_folder_open_ready` → `resume_direct_navigation_scan_with_focus` を使う。採用フレームは return せず親の一覧を描く。
+   末尾で採用すると前のページ一覧を描いたコマが残り、次フレームの全画面 hide がそのコマを露出させるためである。
+   描画中に完了した C5 も末尾では採用せず、次の描画前の合流点が回収する。新しい pending・表示待ち・repaint は追加しない。
+   embedded／native の回収位置と、`RequiredFullscreenTarget`／`SnapshotEntryOpen` の採用位置は変えない。
+   裁定の確認: 合流済みの keyboard (close 由来を含む)／gamepad／fullscreen-close／mouse ring の nav があれば、C5 を取り消して
+   既存の末尾の優先順位へ渡す。通常の一覧キーは viewer owner が止めるが、閉じる予約や全画面内の picker／ring は nav を返し得る。
+   `folder_nav` は true-close 受付と C5 の走査受付で退役し、待ちの移動は既存 lock が止める。drive jump の完了は viewer 生存中に退役し、
+   新規 drive 入力は viewer の close を先に行う。saved group の ready はこの走査 pending と共存できない。
+   通常は入力が全画面窓へ行くが、ROOT の chrome は全画面だけでは全面無効にならない。親の採用後にそのフレームの後段から来た
+   menu／toolbar／address／folder pane 等の nav は、採用済みの親からの次の操作として既存の末尾で処理する。ただし install 後の
+   identity 準備中は既存の sidecar restore owner が入力を止める (backup OFF でも同じ)。この間の chrome は nav を生成せず、
+   handler へ直接注入しても busy 拒否となる。準備が終わった通常一覧では address 移動が受理されることをテストする。
+   2 回目の close／Backspace の退役境界と focus guard の restore は従前どおり (4a・5・7、§6.19)。HWND は install 前に捕捉する。
+   回帰: `ui_scan_853_tests` の通常 PDF の `section11052_*` と、拡張した既存の単体 bookmark・
+   CollectionSource テストは、実 App/eframe 更新の最初の grid 呼出直前を読み取り専用で観測する
+   (専用子 viewport も headless で描く、GPU device なし)。待機フレームも観測し、描画中に届く完了・競合入力・採用後の nav は
+   合流点／末尾の handler テストで検査する。実行は設計担当へ引き継ぐ。
 4. 終端: r6 (設計レビュー r5 P2-2): install が呼ぶ content だけの close は `ViewerExited` を出さず、`FolderItems` の sequence は
    目的によらず「viewer が続く (閉じて開き直す)」と読まれる (`app.rs` 12693)。そのままだと、通常の終了で行う情報パネルの reset と
    viewport を作り直す方針が飛ばされる (85080・85195。固定した情報パネルが次の全画面へ持ち越される)。**採用が確定した境界
@@ -1444,6 +1462,68 @@ C5 の要求が、その effect で退役しない。(d5) 待ちの間の拡大�
 次の全画面へ持ち越されない (通常の close と同じ)。(e) 動画の全画面から戻る経路 (native の背景) の完了と、待ちの間の動画側の
 前後移動・Home/End・HUD の対象指定の止め (handler-level)。Ctrl+↑↓ の待ちの間の native Home/End も止まる。(f) detached を投影している間は main の待ちの影響を受けない。(g) 全画面の Ctrl+↑↓ の
 既存テストが変わらない。
+
+#### §1.1052 共有 runner 後のテスト修正と呼出監査 (2026-12-12)
+
+設計担当の報告: 前差分はコンパイル成功、nextest の
+`test(/section11052|section1853|close_return|close_focus|egui037|fullscreen_close/)` は 427 件中 424 成功・3 失敗。
+以下の修正後は実装担当で未実行 (cargo は fmt だけ許可されている)。製品の採用位置・入力 gate は変えていない。
+修正後 (00d9a6807) に設計担当が共有 runner で再実行: 関連 nextest 629 件すべて成功。合流点の呼び出しを外し末尾の除外を戻した変異 (修正前の順序) では、`render_grid` 直前の観測で新テスト 4 件 (通常 PDF・単体 bookmark・CollectionSource・描画中の完了) が落ちる。警告の検査は 72 件で基準どおり。独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別) は指摘なしで ACCEPT。lib 全件と実機確認は未実施。
+
+- Collection の `poll_real_history_load` は C5 の要求を残したまま末尾だけを回していた。入力なしの一フレームの順序を持つ
+  `poll_main_navigation_without_input_for_test` (描画前の合流点 → 末尾) を共通 pump とし、このループ、既存の
+  `poll_direct_navigation_scan_for_test`、direct scan の finish loop、C5 の Focus 再確認から使う。
+- **C の帰路分類を訂正**: Everything の通常 close は C5 の物理親へ戻らない。
+  `auto_open_for_current_container` は検索中に `everything_book_close_return_available` の結果だけを返す。
+  受理済み本と logical source が一致すれば `EverythingResults`、Folder 結果の内部の本など一致しなければページ一覧への close。
+  明示の物理親操作は `handle_grid_physical_parent_action` の別入口である。従って「Everything の物理子孫が C5 を通る」という
+  前回の表・説明は誤り。`current_folder` だけを PDF に替えた `section11052_everything_descendant_close_renders_physical_parent_before_grid`
+  を削除し、実 transport を通す既存の
+  `list_order_everything_book_close_returns_the_moved_row_but_nested_folder_book_stays_inside` に C5 不在と通常 close の検査を追加した。
+  明示物理親は既存 `section1672_everything_physical_parent_selects_original_source_and_exits_results` が扱う。
+- 採用後 address テストは identity 準備中に nav を直接注入していた。既存の `admit_visible_install_busy_state` が拒否するので
+  direct scan は始まらず、scan だけの finish helper でも進まない。準備中の gate／拒否と、準備完了後の受理・scan・履歴を分けて検査する。
+
+`src` 全体の `post_render_main_navigation(` を列挙した。以下は修正開始時の **34 ファイル・144 呼出**
+(関数定義を除く。製品の update 1 呼出、残りはテスト／cfg(test) helper)。入力候補の投入と完了待ちを区別し、
+無入力の末尾呼出を一律に前側採用へ置き換えて競合テストの裁定を変えることはしない。
+
+| src 内のファイル | 呼出数 | C5 完了待ちとの関係・対応 |
+| --- | ---: | --- |
+| app.rs | 3 | 製品 update は前側採用済み。direct 用 pump は共通 pump へ委譲。CurrentViewOrderRefresh 用は purpose 限定で C5 なし |
+| app/collection_grid.rs | 1 | `poll_real_history_load` が C5 を通る。共通 pump に変更 |
+| app/drive_jump.rs | 1 | drive 完了待ち。新規 drive 入力は先に viewer を close、C5 なし |
+| app/drive_jump_priority_tests.rs | 8 | 候補／競合の投入。viewer の close が先で、C5 の中立完了待ちではない |
+| app/drive_jump_tests.rs | 6 | drive／favorite の入替・待機。close-return を受付せず C5 なし |
+| app/favsearch_typing_frame_tests.rs | 1 | 検索欄のフレーム。reader close 受付なし |
+| app/folder_pane_reclick_stage2_tests.rs | 1 | pane 再クリックの競合候補。C5 受付なし |
+| app/folder_pane_refresh_tests.rs | 15 | tree/pane/label/refresh の入力・完了。C5 受付なし |
+| app/list_order_everything_tests.rs | 6 | 開く側の候補／待機。通常 close は Search owner またはページ一覧で C5 なし |
+| app/list_order_ratingnav649_tests.rs | 1 | Rating からの open 候補。C5 待機なし |
+| app/location_jump.rs | 15 | 明示 location/address/favorite と Back。C5 受付なし |
+| app/menubar_search_jump_tests.rs | 4 | menu の明示移動・待機。C5 受付なし |
+| app/native_backdrop_navigation_tests.rs | 1 | native の terminal close／navigation 完了。専用 still C5 なし |
+| app/search_nav_book_tests.rs | 1 | search からの明示候補。C5 待機なし |
+| app/search_nav_boundary_tests.rs | 1 | search の候補／取消境界。C5 待機なし |
+| app/search_nav_entry_inventory_tests.rs | 7 | 明示 search/pane/menu/drive 候補とその待機。C5 受付なし |
+| app/search_nav_pane_frame_tests.rs | 2 | search/pane の入力フレームと待機。reader close 受付なし |
+| app/smart_folder_close_focus_tests.rs | 2 | Smart の close 候補投入。完了は Smart／分類／sidecar の既存 owner で C5 なし |
+| app/startup_ops.rs | 1 | `section1285_complete_main_scan` は grid candidate の main join 完了。close-return 受付なし |
+| app/tests/address_breadcrumb_tests.rs | 1 | breadcrumb の投入。C5 待機なし |
+| app/tests/auto_aspect_first_decision.rs | 1 | favorite の投入。C5 待機なし |
+| app/tests/direct_navigation_worker_scan.rs | 24 | 共通 finish loop は C5 も通るため direct pump へ統一。他は通常 scan の候補／失敗／policy 採用検査 |
+| app/tests/everything_close_return.rs | 2 | Search の close 候補投入。結果構築は Search owner、C5 なし |
+| app/tests/fullscreen_close_focus_853.rs | 9 | C5 の採用後／二重 Focus 確認を共通 pump へ。他は受付・競合・取消後・分類後の検査で、末尾だけの C5 待機なし |
+| app/tests/history_parent_1473.rs | 1 | parent/history の候補投入。settle は既存 direct pump を使用 |
+| app/tests/manual_nav_wrap.rs | 1 | RAR の DFS 完了採用点。CloseReturn ではない |
+| app/tests/same_position_double_click.rs | 1 | double-click の open 候補。C5 受付なし |
+| app/tests/search_consistency_1032.rs | 3 | 検索確定期限／toolbar／Escape の検査。C5 受付なし |
+| app/tests/search_scan_853_tests.rs | 1 | Search back の失敗・取消。C5 なし |
+| app/tests/section1328_session.rs | 4 | 候補投入。close-return は ReadingHistory synthetic、settle も既存 direct pump を使用 |
+| app/tests/snapshot_entry_worker_913.rs | 3 | SnapshotEntryOpen purpose 限定。専用 viewport の開く側の採用位置を維持 |
+| app/tests/sort_hold_838.rs | 1 | pane scan 採用と sidecar gate の検査。C5 なし |
+| app/tests/ui_scan_853_tests.rs | 13 | late-reply の末尾不採用検査は維持し、次フレームを共通 pump へ。競合 nav は前側取消済み。その他は C5 待機なし。誤った Everything fixture は削除 |
+| app/tests.rs | 2 | search/pane の open 待ち、native ring の saved-group 候補。C5 なし |
 
 ### 6.13 設計レビュー r4 (同じ担当の継続、20ae1c90e、2026-11-26): REJECT
 

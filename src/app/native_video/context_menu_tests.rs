@@ -493,19 +493,55 @@ fn display_mirror_1039_native_hud_event_paused_dispatches_and_delivers_once() {
 }
 
 #[test]
+fn display_mirror_1039_native_toast_delivery_log_policy() {
+    use NativeVideoToastDelivery::*;
+
+    let cases = [
+        (Queued, [false, false]),
+        (NoFullscreenIndex, [false, false]),
+        (CacheNotVideo, [false, true]),
+        (NoNativeOutput, [false, true]),
+        (QueueFull, [false, true]),
+        (OutputClosed, [false, true]),
+    ];
+    for (result, expected) in cases {
+        for (fullscreen_item_is_video, needs_log) in [false, true].into_iter().zip(expected) {
+            assert_eq!(
+                native_video_toast_delivery_needs_log(result, fullscreen_item_is_video),
+                needs_log,
+                "{result:?}, fullscreen_item_is_video={fullscreen_item_is_video}",
+            );
+        }
+    }
+}
+
+#[test]
 fn display_mirror_1039_native_toast_transport_reports_delivery_without_egui_fallback() {
     let (mut app, _ctx, probe) = mirror_fixture(false);
+    assert_eq!(app.fullscreen_idx, Some(0));
+    assert!(matches!(app.items.first(), Some(GridItem::Video(_))));
     let resolved = crate::feedback::resolve_timing(
         app.settings.notification_duration,
         crate::feedback::FeedbackKind::Info,
         "transport fixture",
         crate::feedback::FeedbackTiming::Text,
     );
-    let publish = |app: &App| {
-        app.publish_native_video_overlay_toast("transport fixture".to_owned(), false, resolved)
+    let publish = |app: &App, needs_log: bool| {
+        let result =
+            app.publish_native_video_overlay_toast("transport fixture".to_owned(), false, resolved);
+        let fullscreen_item_is_video = app
+            .fullscreen_idx
+            .and_then(|idx| app.items.get(idx))
+            .is_some_and(|item| matches!(item, GridItem::Video(_)));
+        assert_eq!(
+            native_video_toast_delivery_needs_log(result, fullscreen_item_is_video),
+            needs_log,
+            "{result:?}",
+        );
+        result
     };
     assert!(app.fs_feedback_toast.is_none());
-    assert_eq!(publish(&app), NativeVideoToastDelivery::Queued);
+    assert_eq!(publish(&app, false), NativeVideoToastDelivery::Queued);
     assert_eq!(
         probe.drain_toasts(),
         vec![(
@@ -517,28 +553,34 @@ fn display_mirror_1039_native_toast_transport_reports_delivery_without_egui_fall
 
     // The disconnected fixture's lossless command queue has capacity 16.
     for _ in 0..16 {
-        assert_eq!(publish(&app), NativeVideoToastDelivery::Queued);
+        assert_eq!(publish(&app, false), NativeVideoToastDelivery::Queued);
     }
-    assert_eq!(publish(&app), NativeVideoToastDelivery::QueueFull);
+    assert_eq!(publish(&app, true), NativeVideoToastDelivery::QueueFull);
     assert_eq!(probe.drain_toasts().len(), 16);
     assert!(app.fs_feedback_toast.is_none());
 
     app.fullscreen_idx = None;
-    assert_eq!(publish(&app), NativeVideoToastDelivery::NoFullscreenIndex);
+    assert_eq!(
+        publish(&app, false),
+        NativeVideoToastDelivery::NoFullscreenIndex
+    );
     assert!(app.fs_feedback_toast.is_none());
     app.fullscreen_idx = Some(0);
     let entry = app.fs_cache.remove(&0).unwrap();
-    assert_eq!(publish(&app), NativeVideoToastDelivery::CacheNotVideo);
+    assert_eq!(publish(&app, true), NativeVideoToastDelivery::CacheNotVideo);
     assert!(app.fs_feedback_toast.is_none());
     app.fs_cache.insert(0, FsCacheEntry::Failed);
-    assert_eq!(publish(&app), NativeVideoToastDelivery::CacheNotVideo);
+    assert_eq!(publish(&app, true), NativeVideoToastDelivery::CacheNotVideo);
     assert!(app.fs_feedback_toast.is_none());
     app.fs_cache.insert(0, entry);
     let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) else {
         unreachable!();
     };
     let output = player.take_native_output().unwrap();
-    assert_eq!(publish(&app), NativeVideoToastDelivery::NoNativeOutput);
+    assert_eq!(
+        publish(&app, true),
+        NativeVideoToastDelivery::NoNativeOutput
+    );
     assert!(app.fs_feedback_toast.is_none());
     assert!(probe.drain_toasts().is_empty());
 
@@ -547,6 +589,6 @@ fn display_mirror_1039_native_toast_transport_reports_delivery_without_egui_fall
     };
     player.attach_native_output(output);
     drop(probe);
-    assert_eq!(publish(&app), NativeVideoToastDelivery::OutputClosed);
+    assert_eq!(publish(&app, true), NativeVideoToastDelivery::OutputClosed);
     assert!(app.fs_feedback_toast.is_none());
 }

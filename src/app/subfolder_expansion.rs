@@ -402,10 +402,14 @@ pub(crate) enum SubfolderExpansionEvent {
     Cancelled,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum SubfolderInstallPurpose {
     New,
     Return,
+    /// Only sort refreshes retain stack intent, with the lifetime of this adoption.
+    SortRefreshStack {
+        target: Option<crate::filename_stack_ui::StackSelectionTarget>,
+    },
 }
 
 pub(crate) struct SubfolderExpansionAdoption {
@@ -2258,7 +2262,12 @@ impl App {
         snapshot: SubfolderExpansionSnapshot,
         show_toast: bool,
     ) {
-        self.start_subfolder_expansion_prepare_with_metadata(snapshot, show_toast, None);
+        self.start_subfolder_expansion_prepare_with_metadata(
+            snapshot,
+            show_toast,
+            None,
+            SubfolderInstallPurpose::New,
+        );
     }
 
     fn start_subfolder_expansion_prepare_with_metadata(
@@ -2266,6 +2275,7 @@ impl App {
         snapshot: SubfolderExpansionSnapshot,
         show_toast: bool,
         reused_metadata: Option<ReusedSubfolderMetadata>,
+        purpose: SubfolderInstallPurpose,
     ) {
         let operation = if self.items_are_subfolder_expansion_view {
             MainHistoryOperation::SameLocation
@@ -2274,7 +2284,7 @@ impl App {
         };
         let navigation = self.capture_subfolder_expansion_adoption(
             operation,
-            SubfolderInstallPurpose::New,
+            purpose,
             self.subfolder_expansion_removed_paths.clone(),
             MainListSourceProof::Row,
             super::AutoAspectResetCause::Reload,
@@ -2399,11 +2409,74 @@ impl App {
     }
 
     pub(crate) fn reinstall_subfolder_expansion_snapshot(&mut self) -> bool {
+        self.reinstall_subfolder_expansion_snapshot_with_purpose(SubfolderInstallPurpose::New)
+    }
+
+    pub(crate) fn resort_subfolder_expansion_snapshot(&mut self) -> bool {
+        let purpose = if self.stack_mode_requested {
+            // Provisional rows have an automatic cursor of their own. Preserve the
+            // current request's target (including explicit Clear/None) across supersession.
+            let target = if let Some(target) = self.pending_subfolder_stack_selection_target() {
+                target
+            } else if let Some(SubfolderInstallPurpose::SortRefreshStack { target }) =
+                self.pending_subfolder_stack_sort_purpose()
+            {
+                target.clone()
+            } else {
+                self.current_selected_representative_path()
+                    .map(crate::filename_stack_ui::StackSelectionTarget::MemberPath)
+            };
+            SubfolderInstallPurpose::SortRefreshStack { target }
+        } else {
+            SubfolderInstallPurpose::New
+        };
+        self.reinstall_subfolder_expansion_snapshot_with_purpose(purpose)
+    }
+
+    pub(crate) fn subfolder_stack_sort_adoption_pending(&self) -> bool {
+        self.pending_subfolder_stack_sort_purpose().is_some()
+    }
+
+    fn pending_subfolder_stack_sort_purpose(&self) -> Option<&SubfolderInstallPurpose> {
+        // Keep the previous grouping attached to its unchanged source until the sort
+        // adopts or is cancelled. Publishing it now would invalidate the sort's Row
+        // proof; cancelling it now would lose the old grouping when the sort is cancelled.
+        [
+            self.subfolder_expansion_pending
+                .as_ref()
+                .and_then(|p| p.navigation.as_ref()),
+            self.subfolder_expansion_confirm_pending
+                .as_ref()
+                .and_then(|p| p.navigation.as_ref()),
+            self.subfolder_expansion_install_pending
+                .as_ref()
+                .and_then(|p| p.navigation.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|owned| {
+            matches!(
+                owned.purpose,
+                SubfolderInstallPurpose::SortRefreshStack { .. }
+            ) && self.main_list_navigation_is_current(&owned.navigation)
+        })
+        .map(|owned| &owned.purpose)
+    }
+
+    fn reinstall_subfolder_expansion_snapshot_with_purpose(
+        &mut self,
+        purpose: SubfolderInstallPurpose,
+    ) -> bool {
         let Some(snapshot) = self.subfolder_expansion_snapshot.as_deref().cloned() else {
             return false;
         };
         let reused_metadata = self.current_subfolder_metadata_for_resort();
-        self.start_subfolder_expansion_prepare_with_metadata(snapshot, false, reused_metadata);
+        self.start_subfolder_expansion_prepare_with_metadata(
+            snapshot,
+            false,
+            reused_metadata,
+            purpose,
+        );
         true
     }
 
@@ -2701,6 +2774,7 @@ impl App {
             }
         };
         if let Some(owned) = navigation {
+            let purpose = owned.purpose.clone();
             let destination = self.main_list_requested_destination(
                 &owned.navigation,
                 FolderNavHistoryTarget::Path(subfolder_expansion_synthetic_path()),
@@ -2711,21 +2785,28 @@ impl App {
                 return;
             };
             let boundary_plan = self.physical_main_list_boundary_plan(&token);
-            self.adopt_main_list_navigation(adoption, boundary_plan, |app, boundary| {
-                app.folder_nav_subfolder_restore = None;
-                app.subfolder_expansion_removed_paths = owned.removed_paths;
-                app.cancel_stack_script_pending();
-                app.stack_mode_requested = false;
-                app.stack_view = None;
-                app.stack_return_state = None;
-                app.stack_showing_flat = false;
-                app.install_prepared_subfolder_expansion_memory(
-                    prepared,
-                    ctx,
-                    token.with_install_boundary(boundary),
-                    owned.purpose,
-                )
-            });
+            let adopted =
+                self.adopt_main_list_navigation(adoption, boundary_plan, |app, boundary| {
+                    app.folder_nav_subfolder_restore = None;
+                    app.subfolder_expansion_removed_paths = owned.removed_paths;
+                    app.cancel_stack_script_pending();
+                    app.stack_mode_requested = false;
+                    app.stack_view = None;
+                    app.stack_return_state = None;
+                    app.stack_showing_flat = false;
+                    app.install_prepared_subfolder_expansion_memory(
+                        prepared,
+                        ctx,
+                        token.with_install_boundary(boundary),
+                        owned.purpose,
+                    )
+                });
+            if adopted && let SubfolderInstallPurpose::SortRefreshStack { target } = purpose {
+                self.start_subfolder_stack_grouping(
+                    target,
+                    crate::app::StartupListIntent::InternalInstall,
+                );
+            }
         } else {
             let hydration = self.install_prepared_subfolder_expansion_memory(
                 prepared,
@@ -3159,6 +3240,495 @@ fn remove_paths_from_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pending_stack_followup_fixture() -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("stack-followup-1045");
+        let mut entries = Vec::new();
+        // The default trailing-number rule needs two distinct keys in each parent.
+        // Keep the added singletons older than both members of their parent's stack.
+        for (relative, mtime) in [
+            ("B/a_1.png", 10),
+            ("B/a_2.png", 40),
+            ("B/c_1.png", 5),
+            ("A/z_1.png", 30),
+            ("A/z_2.png", 20),
+            ("A/y_1.png", 15),
+        ] {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            image::RgbaImage::new(1, 1).save(&path).unwrap();
+            entries.push(SubfolderExpansionEntry {
+                path,
+                kind: SubfolderExpansionEntryKind::Image,
+                mtime,
+                file_size: 1,
+            });
+        }
+        app.settings.sort_order = crate::settings::SortOrder::FileName;
+        app.settings.subfolder_expansion_order = crate::settings::SubfolderExpansionOrder::Flat;
+        app.settings.stack_script_enabled = false;
+        let snapshot = SubfolderExpansionSnapshot {
+            file_type_visibility: app.settings.file_type_visibility.clone(),
+            root: root.clone(),
+            roots: vec![root],
+            scan_filter: Default::default(),
+            entries: Arc::new(entries),
+            video_thumb_overrides: Default::default(),
+            diag: Default::default(),
+            stack_rating_source: Default::default(),
+            stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
+                crate::settings::SortOrder::FileName,
+            ),
+        };
+        app.start_subfolder_expansion_prepare(snapshot, false);
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_list_hydration_for_test(&mut app);
+        app.toggle_stack_mode();
+        assert!(app.stack_script_pending.is_some());
+        app
+    }
+
+    fn stack_followup_fixture() -> crate::app::AppTestEnvForTest {
+        let mut app = pending_stack_followup_fixture();
+        finish_followup_stack(&mut app);
+        let view = app.stack_view.as_ref().unwrap();
+        // Single-image groups remain in groups, but materialize as ordinary Image cells.
+        assert_eq!(view.groups.len(), 4);
+        assert_eq!(
+            view.groups.iter().filter(|group| group.is_stack()).count(),
+            2
+        );
+        assert_eq!(app.stack_active_rule.as_deref(), Some("末尾連番"));
+        assert_eq!(
+            app.items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["a", "c_1.png", "y_1.png", "z"]
+        );
+        app
+    }
+
+    fn finish_followup_stack(app: &mut App) {
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.stack_script_pending.is_some() || app.sidecar_restore_active() {
+            assert!(Instant::now() < deadline, "stack followup did not settle");
+            app.poll_sidecar_restore(&ctx);
+            if !app.sidecar_restore_active() {
+                app.poll_stack_script(&ctx);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(app.stack_mode_requested);
+        assert!(app.stack_view.is_some());
+    }
+
+    fn followup_flat_paths(app: &App) -> Vec<PathBuf> {
+        app.stack_view
+            .as_ref()
+            .unwrap()
+            .materialize_flat()
+            .0
+            .iter()
+            .map(|item| item.drag_source_path().unwrap().to_path_buf())
+            .collect()
+    }
+
+    fn take_followup_prepared(
+        app: &mut App,
+    ) -> (
+        PreparedSubfolderExpansion,
+        Option<SubfolderExpansionAdoption>,
+    ) {
+        let pending = app.subfolder_expansion_install_pending.take().unwrap();
+        loop {
+            match pending.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                SubfolderExpansionPrepareEvent::Progress(_) => {}
+                SubfolderExpansionPrepareEvent::Done(prepared) => {
+                    return (*prepared, pending.navigation);
+                }
+                _ => panic!("sort preparation did not complete"),
+            }
+        }
+    }
+
+    #[test]
+    fn stack_followup_1045_by_folder_sort_rebuilds_stack_and_selection() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = stack_followup_fixture();
+        let root = app.subfolder_expansion_root.clone().unwrap();
+        let selected_path = root.join("B/a_1.png");
+        let selected = app
+            .stack_view
+            .as_ref()
+            .unwrap()
+            .aggregated_index_for_member_path(&selected_path)
+            .unwrap();
+        app.move_grid_cursor(Some(selected), crate::app::GridCursorIntent::Automatic);
+        app.settings.subfolder_expansion_order =
+            crate::settings::SubfolderExpansionOrder::FolderGrouped;
+        app.apply_sort_change_reload();
+        app.finish_subfolder_expansion_prepare_for_test();
+        assert!(app.stack_mode_requested);
+        assert!(app.stack_view.is_none(), "old grouping must be retired");
+        finish_followup_stack(&mut app);
+        assert_eq!(
+            followup_flat_paths(&app),
+            [
+                root.join("A/y_1.png"),
+                root.join("A/z_1.png"),
+                root.join("A/z_2.png"),
+                root.join("B/a_1.png"),
+                root.join("B/a_2.png"),
+                root.join("B/c_1.png"),
+            ]
+        );
+        assert_eq!(
+            app.selected,
+            app.stack_view
+                .as_ref()
+                .unwrap()
+                .aggregated_index_for_member_path(&selected_path)
+        );
+        assert_eq!(app.selected, Some(2));
+    }
+
+    fn assert_repeated_sort_selection(
+        explicit: Option<crate::filename_stack_ui::StackSelectionTarget>,
+    ) {
+        use crate::filename_stack_ui::StackSelectionTarget;
+        let mut app = stack_followup_fixture();
+        let root = app.subfolder_expansion_root.clone().unwrap();
+        let original = root.join("B/a_1.png");
+        let selected = app
+            .stack_view
+            .as_ref()
+            .unwrap()
+            .aggregated_index_for_member_path(&original)
+            .unwrap();
+        app.move_grid_cursor(Some(selected), crate::app::GridCursorIntent::Automatic);
+        app.settings.subfolder_expansion_order =
+            crate::settings::SubfolderExpansionOrder::FolderGrouped;
+        app.apply_sort_change_reload();
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_list_hydration_for_test(&mut app);
+        assert!(app.stack_view.is_none());
+        assert!(app.stack_script_pending.is_some());
+        assert_eq!(
+            app.items[app.selected.unwrap()].drag_source_path(),
+            Some(root.join("A/y_1.png").as_path())
+        );
+        assert_eq!(
+            app.stack_selection_target,
+            Some(StackSelectionTarget::MemberPath(original.clone()))
+        );
+
+        let expected = match explicit {
+            Some(StackSelectionTarget::MemberPath(relative)) => {
+                let path = root.join(relative);
+                let index = app
+                    .items
+                    .iter()
+                    .position(|item| item.drag_source_path() == Some(path.as_path()))
+                    .unwrap();
+                app.move_grid_cursor(
+                    Some(index),
+                    crate::app::GridCursorIntent::Explicit(crate::app::GridCursorMove::Move),
+                );
+                Some(StackSelectionTarget::MemberPath(path))
+            }
+            Some(StackSelectionTarget::Clear) => {
+                app.move_grid_cursor(
+                    None,
+                    crate::app::GridCursorIntent::Explicit(crate::app::GridCursorMove::Move),
+                );
+                Some(StackSelectionTarget::Clear)
+            }
+            None => Some(StackSelectionTarget::MemberPath(original)),
+            Some(StackSelectionTarget::GroupKey(_)) => unreachable!(),
+        };
+        assert_eq!(app.stack_selection_target, expected);
+        // A second sort arrives before the first regrouping has published any rows.
+        app.settings.sort_order = crate::settings::SortOrder::DateDesc;
+        app.apply_sort_change_reload();
+        assert!(matches!(app.pending_subfolder_stack_sort_purpose(),
+            Some(SubfolderInstallPurpose::SortRefreshStack { target }) if target == &expected));
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_followup_stack(&mut app);
+        assert_eq!(
+            followup_flat_paths(&app),
+            [
+                root.join("A/z_1.png"),
+                root.join("A/z_2.png"),
+                root.join("A/y_1.png"),
+                root.join("B/a_2.png"),
+                root.join("B/a_1.png"),
+                root.join("B/c_1.png"),
+            ]
+        );
+        let selected = match expected.unwrap() {
+            StackSelectionTarget::MemberPath(path) => {
+                let index = app
+                    .stack_view
+                    .as_ref()
+                    .unwrap()
+                    .aggregated_index_for_member_path(&path);
+                // Folder/date order: A/z stack, A/y image, B/a stack, B/c image.
+                assert_eq!(
+                    index,
+                    Some(if path == root.join("B/a_1.png") { 2 } else { 0 })
+                );
+                index
+            }
+            StackSelectionTarget::Clear => None,
+            StackSelectionTarget::GroupKey(_) => unreachable!(),
+        };
+        assert_eq!(app.selected, selected);
+    }
+
+    #[test]
+    fn stack_followup_1045_repeated_sort_preserves_pending_selection() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        assert_repeated_sort_selection(None);
+    }
+
+    #[test]
+    fn stack_followup_1045_repeated_sort_uses_explicit_cursor() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        assert_repeated_sort_selection(Some(
+            crate::filename_stack_ui::StackSelectionTarget::MemberPath("A/z_2.png".into()),
+        ));
+    }
+
+    #[test]
+    fn stack_followup_1045_repeated_sort_preserves_explicit_clear() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        assert_repeated_sort_selection(Some(crate::filename_stack_ui::StackSelectionTarget::Clear));
+    }
+
+    #[test]
+    fn stack_followup_1045_repeated_sort_prepare_preserves_owned_target() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = stack_followup_fixture();
+        let root = app.subfolder_expansion_root.clone().unwrap();
+        let path = root.join("B/a_1.png");
+        let selected = app
+            .stack_view
+            .as_ref()
+            .unwrap()
+            .aggregated_index_for_member_path(&path)
+            .unwrap();
+        app.move_grid_cursor(Some(selected), crate::app::GridCursorIntent::Automatic);
+        app.settings.subfolder_expansion_order =
+            crate::settings::SubfolderExpansionOrder::FolderGrouped;
+        app.apply_sort_change_reload();
+        assert!(app.stack_script_pending.is_none());
+        // An automatic cursor update must not replace the owned request's target.
+        let other = app
+            .stack_view
+            .as_ref()
+            .unwrap()
+            .aggregated_index_for_member_path(&root.join("A/z_1.png"))
+            .unwrap();
+        app.move_grid_cursor(Some(other), crate::app::GridCursorIntent::Automatic);
+        app.settings.sort_order = crate::settings::SortOrder::DateDesc;
+        app.apply_sort_change_reload();
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_followup_stack(&mut app);
+        assert_eq!(
+            app.selected,
+            app.stack_view
+                .as_ref()
+                .unwrap()
+                .aggregated_index_for_member_path(&path)
+        );
+        assert_eq!(app.selected, Some(2));
+    }
+
+    #[test]
+    fn stack_followup_1045_date_sort_rebuilds_stack_from_new_listing() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = stack_followup_fixture();
+        let root = app.subfolder_expansion_root.clone().unwrap();
+        app.settings.sort_order = crate::settings::SortOrder::DateDesc;
+        app.apply_sort_change_reload();
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_followup_stack(&mut app);
+        assert_eq!(
+            followup_flat_paths(&app),
+            [
+                root.join("B/a_2.png"),
+                root.join("B/a_1.png"),
+                root.join("A/z_1.png"),
+                root.join("A/z_2.png"),
+                root.join("A/y_1.png"),
+                root.join("B/c_1.png"),
+            ]
+        );
+    }
+
+    #[test]
+    fn stack_followup_1045_off_replaces_pending_sort_without_restoring_stack() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = stack_followup_fixture();
+        app.settings.sort_order = crate::settings::SortOrder::DateDesc;
+        app.apply_sort_change_reload();
+        let old_cancel = Arc::clone(
+            &app.subfolder_expansion_install_pending
+                .as_ref()
+                .unwrap()
+                .cancel,
+        );
+        // The prepare modal disables public UI admission. Exercise the existing OFF
+        // transition directly to verify that a later OFF request owns the replacement.
+        app.toggle_subfolder_stack_mode();
+        assert!(old_cancel.load(Ordering::Relaxed));
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_list_hydration_for_test(&mut app);
+        assert!(!app.stack_mode_requested);
+        assert!(app.stack_view.is_none());
+        assert!(app.stack_script_pending.is_none());
+        assert_eq!(app.items.len(), 6);
+    }
+
+    #[test]
+    fn stack_followup_1045_off_toggle_and_sort_while_off_do_not_group() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = stack_followup_fixture();
+        app.toggle_stack_mode();
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_list_hydration_for_test(&mut app);
+        assert!(!app.stack_mode_requested);
+        assert!(app.stack_view.is_none());
+        assert_eq!(app.items.len(), 6);
+        app.settings.sort_order = crate::settings::SortOrder::DateDesc;
+        app.apply_sort_change_reload();
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_list_hydration_for_test(&mut app);
+        assert!(!app.stack_mode_requested);
+        assert!(app.stack_view.is_none());
+        assert!(app.stack_script_pending.is_none());
+        assert_eq!(app.items.len(), 6);
+    }
+
+    #[test]
+    fn stack_followup_1045_cancelled_sort_keeps_old_stack_and_drops_intent() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = stack_followup_fixture();
+        let old_view = Arc::clone(app.stack_view.as_ref().unwrap());
+        app.apply_sort_change_reload();
+        app.cancel_subfolder_expansion_pending();
+        assert!(Arc::ptr_eq(app.stack_view.as_ref().unwrap(), &old_view));
+        assert!(app.subfolder_expansion_install_pending.is_none());
+        // An ordinary reinstall must not inherit the cancelled sort's intent.
+        assert!(app.reinstall_subfolder_expansion_snapshot());
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_list_hydration_for_test(&mut app);
+        assert!(!app.stack_mode_requested);
+        assert!(app.stack_script_pending.is_none());
+        assert_eq!(app.items.len(), 6);
+    }
+
+    #[test]
+    fn stack_followup_1045_folder_navigation_rejects_held_sort_completion() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = stack_followup_fixture();
+        app.apply_sort_change_reload();
+        let (prepared, owner) = take_followup_prepared(&mut app);
+        assert!(owner.is_some());
+        let other = app.tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        app.load_folder_and_finish_for_test(other.clone());
+        finish_list_hydration_for_test(&mut app);
+        // Ordinary folder navigation keeps the user's stack toggle (released
+        // behavior). The held sort completion must leave the navigated
+        // folder's state exactly as navigation produced it.
+        let stack_requested_after_navigation = app.stack_mode_requested;
+        let stack_view_after_navigation = app.stack_view.clone();
+        let stack_pending_after_navigation = app.stack_script_pending.is_some();
+        let items_after_navigation = app.items.len();
+        app.install_prepared_subfolder_expansion_owned(prepared, None, owner);
+        assert_eq!(app.current_folder.as_deref(), Some(other.as_path()));
+        assert_eq!(app.stack_mode_requested, stack_requested_after_navigation);
+        match (&app.stack_view, &stack_view_after_navigation) {
+            (None, None) => {}
+            (Some(now), Some(before)) => assert!(Arc::ptr_eq(now, before)),
+            _ => panic!("held sort completion changed the navigated stack view"),
+        }
+        assert_eq!(
+            app.stack_script_pending.is_some(),
+            stack_pending_after_navigation
+        );
+        assert_eq!(app.items.len(), items_after_navigation);
+        assert!(app.subfolder_expansion_install_pending.is_none());
+    }
+
+    #[test]
+    fn stack_followup_1045_reprepare_retains_sort_stack_intent() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = stack_followup_fixture();
+        app.apply_sort_change_reload();
+        let (prepared, owner) = take_followup_prepared(&mut app);
+        app.page_edit_revision = app.page_edit_revision.wrapping_add(1);
+        app.install_prepared_subfolder_expansion_owned(prepared, None, owner);
+        assert!(app.subfolder_expansion_install_pending.is_some());
+        app.finish_subfolder_expansion_prepare_for_test();
+        finish_followup_stack(&mut app);
+        assert_eq!(app.stack_view.as_ref().unwrap().groups.len(), 4);
+        assert_eq!(app.items.len(), 4);
+    }
+
+    #[test]
+    fn stack_followup_1045_sort_owns_adoption_until_install_or_cancel() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let ctx = egui::Context::default();
+        for cancel_sort in [false, true] {
+            let mut app = pending_stack_followup_fixture();
+            let root = app.subfolder_expansion_root.clone().unwrap();
+            let sequence = app.stack_request_sequence;
+            app.settings.subfolder_expansion_order =
+                crate::settings::SubfolderExpansionOrder::FolderGrouped;
+            app.apply_sort_change_reload();
+            assert!(app.subfolder_stack_sort_adoption_pending());
+            // Stack polling precedes subfolder polling in the real update loop.
+            app.poll_stack_script(&ctx);
+            assert_eq!(app.stack_request_sequence, sequence);
+            assert!(app.stack_script_pending.is_some());
+            assert!(app.stack_view.is_none());
+            if cancel_sort {
+                app.cancel_subfolder_expansion_pending();
+            } else {
+                app.finish_subfolder_expansion_prepare_for_test();
+            }
+            assert!(!app.subfolder_stack_sort_adoption_pending());
+            finish_followup_stack(&mut app);
+            let expected = if cancel_sort {
+                [
+                    "B/a_1.png",
+                    "B/a_2.png",
+                    "B/c_1.png",
+                    "A/y_1.png",
+                    "A/z_1.png",
+                    "A/z_2.png",
+                ]
+            } else {
+                [
+                    "A/y_1.png",
+                    "A/z_1.png",
+                    "A/z_2.png",
+                    "B/a_1.png",
+                    "B/a_2.png",
+                    "B/c_1.png",
+                ]
+            };
+            assert_eq!(
+                followup_flat_paths(&app),
+                expected.map(|path| root.join(path))
+            );
+        }
+    }
 
     fn assert_subfolder_expansion_finishes_with_activity_gate(paused: bool) {
         let mut app = crate::app::setup_app_for_test();

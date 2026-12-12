@@ -2,6 +2,55 @@
 use super::*;
 use std::cell::RefCell;
 
+#[cfg(windows)]
+#[derive(Clone, Debug)]
+pub(in crate::app) struct MainGridCheckpoint {
+    pub(in crate::app) current_folder: Option<PathBuf>,
+    pub(in crate::app) items: Vec<GridItem>,
+    pub(in crate::app) fullscreen_idx: Option<usize>,
+}
+
+#[cfg(windows)]
+thread_local! {
+    static MAIN_GRID_CHECKPOINTS: RefCell<Option<Vec<MainGridCheckpoint>>> = const { RefCell::new(None) };
+}
+
+/// Opt-in, read-only observation immediately at the update driver's render_grid call.
+#[cfg(windows)]
+pub(super) fn observe_main_grid(app: &App) {
+    MAIN_GRID_CHECKPOINTS.with(|slot| {
+        if let Some(events) = slot.borrow_mut().as_mut() {
+            events.push(MainGridCheckpoint {
+                current_folder: app.current_folder.clone(),
+                items: app.items.clone(),
+                fullscreen_idx: app.fullscreen_idx,
+            });
+        }
+    });
+}
+
+#[cfg(windows)]
+pub(in crate::app) struct MainGridTrace;
+
+#[cfg(windows)]
+impl MainGridTrace {
+    pub(in crate::app) fn start() -> Self {
+        MAIN_GRID_CHECKPOINTS.with(|slot| assert!(slot.replace(Some(Vec::new())).is_none()));
+        Self
+    }
+
+    pub(in crate::app) fn take(&self) -> Vec<MainGridCheckpoint> {
+        MAIN_GRID_CHECKPOINTS.with(|slot| std::mem::take(slot.borrow_mut().as_mut().unwrap()))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for MainGridTrace {
+    fn drop(&mut self) {
+        MAIN_GRID_CHECKPOINTS.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Checkpoint {
     name: &'static str,
