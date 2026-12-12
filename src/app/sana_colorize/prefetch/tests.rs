@@ -108,18 +108,111 @@ fn ai_colorize_prefetch_projects_ready_active_missing_from_composite_window() {
     let key = install(&mut app, &ctx, 3, EntryAiColorize::NotApplicable, true);
     assert_eq!(
         app.ai_colorize_prefetch_page_state(3),
-        FsPrefetchPageState::Ready
+        Some(FsPrefetchPageState::Ready)
     );
     app.final_composite_cache.get_mut(&key).unwrap().complete = false;
     assert_eq!(
         app.ai_colorize_prefetch_page_state(3),
-        FsPrefetchPageState::Missing
+        Some(FsPrefetchPageState::Missing)
     );
     install(&mut app, &ctx, 3, pending(ticket), false);
     assert_eq!(
         app.ai_colorize_prefetch_page_state(3),
-        FsPrefetchPageState::Active
+        Some(FsPrefetchPageState::Active)
     );
+}
+
+#[test]
+fn ai_colorize_prefetch_excludes_failed_pages_from_dots_and_counts() {
+    for complete in [true, false] {
+        let ctx = egui::Context::default();
+        let (mut app, _service) = fixture(&ctx);
+        app.items.push(GridItem::Image("c:/page-turn/4.png".into()));
+        app.visible_indices.push(4);
+        app.items_generation += 1;
+        app.record_page_dims_for_spread(4, (80, 120));
+        let params = app.adjustment_page_params[&3].clone();
+        app.adjustment_page_params.insert(4, params);
+        app.settings.ai_upscale_prefetch_forward = 4;
+        let (_ticket_service, ticket) = test_ticket_for_test(TicketState::Waiting);
+        install(&mut app, &ctx, 1, applied(), true);
+        install(
+            &mut app,
+            &ctx,
+            2,
+            AiColorizeOutcome::Failed("inference failed".into()).into(),
+            complete,
+        );
+        install(&mut app, &ctx, 3, pending(ticket), true);
+        let projected = indicator(&mut app, 0).unwrap();
+        // Ahead stays in near-to-far order, with the failed position removed.
+        assert_eq!(
+            projected.ahead,
+            vec![
+                FsPrefetchPageState::Ready,
+                FsPrefetchPageState::Active,
+                FsPrefetchPageState::Missing
+            ]
+        );
+        assert!(projected.behind.is_empty());
+        assert_eq!(
+            (
+                projected.ready_count,
+                projected.active_count,
+                projected.missing_count
+            ),
+            (1, 1, 1)
+        );
+    }
+}
+
+#[test]
+fn ai_colorize_prefetch_hides_finished_or_failed_window_and_reappears_for_pending() {
+    for all_failed in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _service) = fixture(&ctx);
+        // A failed current page must neither hide the row nor enter its counts.
+        install(
+            &mut app,
+            &ctx,
+            0,
+            AiColorizeOutcome::Failed("current page failed".into()).into(),
+            true,
+        );
+        for idx in 1..4 {
+            let state = if all_failed || idx == 2 {
+                AiColorizeOutcome::Failed("inference failed".into()).into()
+            } else {
+                applied()
+            };
+            install(&mut app, &ctx, idx, state, true);
+        }
+        assert!(indicator(&mut app, 0).is_none());
+        let (_ticket_service, ticket) = test_ticket_for_test(TicketState::Waiting);
+        install(&mut app, &ctx, 2, pending(ticket), true);
+        let projected = indicator(&mut app, 0).unwrap();
+        assert_eq!(
+            projected.ahead,
+            if all_failed {
+                vec![FsPrefetchPageState::Active]
+            } else {
+                vec![
+                    FsPrefetchPageState::Ready,
+                    FsPrefetchPageState::Active,
+                    FsPrefetchPageState::Ready,
+                ]
+            }
+        );
+        assert!(projected.behind.is_empty());
+        assert_eq!(
+            (
+                projected.ready_count,
+                projected.active_count,
+                projected.missing_count
+            ),
+            (if all_failed { 0 } else { 2 }, 1, 0)
+        );
+    }
 }
 
 #[test]
@@ -169,7 +262,7 @@ fn ai_colorize_prefetch_rejects_stale_entries_and_unfinished_color() {
     let key = install(&mut app, &ctx, 1, applied(), false);
     assert_eq!(
         app.ai_colorize_prefetch_page_state(1),
-        FsPrefetchPageState::Missing
+        Some(FsPrefetchPageState::Missing)
     );
     app.final_composite_cache.get_mut(&key).unwrap().complete = true;
     app.adjustment_page_params
@@ -179,7 +272,7 @@ fn ai_colorize_prefetch_rejects_stale_entries_and_unfinished_color() {
         .ai_mix = 75;
     assert_eq!(
         app.ai_colorize_prefetch_page_state(1),
-        FsPrefetchPageState::Missing
+        Some(FsPrefetchPageState::Missing)
     );
     app.adjustment_page_params
         .get_mut(&1)
@@ -188,7 +281,7 @@ fn ai_colorize_prefetch_rejects_stale_entries_and_unfinished_color() {
         .method = ColorizeMethod::Lut;
     assert_eq!(
         app.ai_colorize_prefetch_page_state(1),
-        FsPrefetchPageState::Ready
+        Some(FsPrefetchPageState::Ready)
     );
     assert_eq!(app.ai_colorize_processing_label(), "AI 着色中");
 }
