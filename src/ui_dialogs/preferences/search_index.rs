@@ -2279,6 +2279,36 @@ mod tests {
         );
     }
 
+    fn assert_call_contains_argument(source: &str, function: &str, expected_argument: &str) {
+        let call_start = format!("{function}(");
+        let arguments = source
+            .split_once(call_start.as_str())
+            .unwrap_or_else(|| panic!("呼び出し `{call_start}` がソースにありません"))
+            .1;
+        let mut depth = 1;
+        for (index, character) in arguments.char_indices() {
+            match character {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let arguments: String = arguments[..index]
+                            .chars()
+                            .filter(|character| !character.is_whitespace())
+                            .collect();
+                        assert!(
+                            arguments.contains(expected_argument),
+                            "呼び出し `{call_start}` の引数に `{expected_argument}` がありません"
+                        );
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("呼び出し `{call_start}` に対応する閉じ括弧がありません");
+    }
+
     #[test]
     fn index_entries_are_unique_valid_and_placed_in_pages() {
         let mut anchors = HashSet::new();
@@ -2336,9 +2366,11 @@ mod tests {
                     ));
                     include_str!("../mangajanai_addon.rs")
                 } else if entry.anchor == "sana-colorize-addon/manage" {
-                    assert!(PAGES_SOURCE.contains(
-                        "super::super::sana_colorize_addon::draw_preferences(ui, &state.sana_colorize_view)"
-                    ));
+                    assert_call_contains_argument(
+                        PAGES_SOURCE,
+                        "super::super::sana_colorize_addon::draw_preferences",
+                        "&state.sana_colorize_view",
+                    );
                     include_str!("../sana_colorize_addon.rs")
                 } else if entry.anchor == "depth-addon/manage" {
                     assert!(PAGES_SOURCE.contains(
