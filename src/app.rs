@@ -32993,11 +32993,28 @@ impl App {
                         return FolderOpenOutcome::Loaded;
                     }
                     FolderNavLandingKind::Folder | FolderNavLandingKind::NativeZipPdf => {
-                        return self.load_folder_with_scan_owned_outcome(
+                        let source_kind = if pre_scan.is_some() {
+                            OpenPathKind::Directory
+                        } else {
+                            match landing.source_kind {
+                                crate::folder_tree::FolderNavSourceKind::Directory => {
+                                    OpenPathKind::Directory
+                                }
+                                crate::folder_tree::FolderNavSourceKind::File => OpenPathKind::File,
+                            }
+                        };
+                        let source_kind = self.prefer_scanned_directory_kind(
+                            &landing.logical_source,
+                            Some(source_kind),
+                        );
+                        return self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation(
                             landing.logical_source,
                             pre_scan,
                             OpenRequestOwner::Navigation,
+                            None,
+                            source_kind,
                             restore_intent.clone(),
+                            None,
                         );
                     }
                 }

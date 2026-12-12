@@ -1,5 +1,47 @@
 use super::*;
 
+#[test]
+fn section1062_detached_landing_prescan_directory_overrides_older_file_proof() {
+    let mut app = phase_c_support::setup_app();
+    app.settings.auto_fullscreen_image_folders = false;
+    app.settings.follow_document_reading_direction = true;
+    app.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+    let path = app.tmp.path().join("changed.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let landing = crate::folder_tree::resolve_folder_nav_landing(
+        &path,
+        crate::folder_tree::FolderTreeOptions::default(),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        landing.source_kind,
+        crate::folder_tree::FolderNavSourceKind::File
+    );
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let image = path.join("page.png");
+    image::RgbImage::new(8, 16).save(&image).unwrap();
+    let scan = crate::app::folder_scan::scan_directory(&path);
+    assert_eq!(
+        app.load_folder_nav_target(
+            FolderNavRoute::Detached(landing),
+            Some(scan),
+            StartupListIntent::ExplicitList,
+        ),
+        FolderOpenOutcome::Loaded
+    );
+    app.finish_physical_navigation_for_test();
+    assert!(app.top_level_grid_view.open_path_classification().is_none());
+    assert!(app.pdf_enumerate_pending.is_none());
+    assert_eq!(
+        app.current_physical_source_kind(),
+        PhysicalSourceKind::Directory
+    );
+    assert_eq!(app.items, [GridItem::Image(image)]);
+}
+
 // Enter and double-click use the real input handlers, then the same navigation
 // dispatcher as update. A discarded egui pass must release its texture deltas.
 pub(in crate::app) fn drive_grid_open_418(app: &mut App, enter: bool) {

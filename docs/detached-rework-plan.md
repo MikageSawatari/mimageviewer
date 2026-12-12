@@ -1464,6 +1464,27 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-12: §1.1062 PDF landing の種類の証明と Collection の sidecar 待機（実装・未検証）
+
+- 触れた範囲: `folder_tree::FolderNavLanding` / `resolve_folder_nav_landing` の File / Directory 証明、
+  `load_folder_nav_target_with_search_origin` の Detached / NativeZipPdf の種類付き読込、
+  `PreparedCollectionPhysicalNavigation` の再開条件と `SidecarLoadContinuation::fullscreen_reopen_pending`。
+- DFS worker の metadata が肯定した種類を landing に保持する。NativeZipPdf という経路名や拡張子から
+  File と推測しない。pre_scan / 採用済み Directory は引き続き File より優先する。PDF の方向取得は
+  既存の列挙 owner に任せ、不要な分類により全画面再開要求が途切れる所有境界を修正する。
+- Collection の採用 owner は OuterFullscreen / Slideshow のときだけ全画面を再開する。
+  この事実を owner の共通述語にまとめ、sidecar の待機／既存 true-close 取消と finish が共有する。
+  一覧向け OuterGrid 等は待機に含めない。context / source / generation / cancel の既存照合は維持。
+- 構造的修正と判断した理由: BA-7 に当たる detached 専用の状態や寿命フラグを足さず、既存要求が既に
+  持つ種類の証明と再開意図を producer から consumer へ渡している。guard / delay / retry / 追加 repaint /
+  一括 reset / silent fallback は追加していない。viewport 生成・配送・context mount / swap は変更なし。
+  簡素化は新 pending / modal ではなく既存の typed owner の再利用で行い、状態の組合せを増やさない。
+- **ClaudeCode と Codex の合意は実装レビューで取る**。独立レビュー結果・合意は未取得。
+  cargo (fmt 含む)・ビルド・テスト・実機は未実施。設計担当が共有 runner で検証する。
+  回帰名と修正前の失敗点は [境界送り計画 §1.1062](boundary-advance-1023-plan.md#11062-pdf-の種類の証明と-collection-の-sidecar-待機2026-12-12)。
+- 範囲外: 独立 detached 物理移動の EPUB は `path_needs_open_classification` により種類の証明があっても
+  分類する。分類 owner へ型付きの全画面移動意図を運ぶ別の変更単位とし、今回の PDF 修正では扱わない。
+
 ### 2026-12-12: ParkedLive の右ドラッグ案内を変更時だけ通知 (§1.1060)
 
 - 状態: **実装済み・統括の再テストと独立再レビュー待ち**。

@@ -360,6 +360,9 @@ impl SidecarLoadContinuation {
             Some(super::MainListAfterHydration::Dfs { continuation, .. }) => {
                 continuation.fullscreen
             }
+            Some(super::MainListAfterHydration::CollectionNavigation { owner, .. }) => {
+                owner.reopens_fullscreen()
+            }
             Some(
                 super::MainListAfterHydration::DirectMedia { .. }
                 | super::MainListAfterHydration::RequiredFullscreen { .. },
@@ -1406,6 +1409,28 @@ impl App {
             phase: Phase::Resuming,
         }));
         rx
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_sidecar_collection_owner_for_test<R>(
+        &mut self,
+        f: impl FnOnce(&mut super::collection_navigation::PreparedCollectionPhysicalNavigation) -> R,
+    ) -> R {
+        let ContinuationOwner::Live(continuation) =
+            &mut self.sidecar_restore.as_mut().unwrap().common.continuation
+        else {
+            panic!("live collection hydration required");
+        };
+        assert!(matches!(
+            continuation.first_display_action,
+            FirstDisplayAction::Zip { .. }
+        ));
+        let Some(super::MainListAfterHydration::CollectionNavigation { owner, .. }) =
+            &mut continuation.navigation_after_hydration
+        else {
+            panic!("collection navigation must own hydration");
+        };
+        f(owner)
     }
 
     #[cfg(test)]

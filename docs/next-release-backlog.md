@@ -42,7 +42,11 @@
 
 ### 1.1062 複数ウィンドウの全画面で次の PDF へ移ると窓が閉じる (右開き指定に従う ON・本ごとの見開き設定なし) (v6.1 で対応予定) — 2026-12-12
 
-- 状態: **番号の確保のみ**。調査と修正はブランチ `fix/detached-pdf-nav-close` (5ch >>119 の調査セッション)。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。detached の経路に触れるため、構造的修正への双方の合意と `docs/detached-rework-plan.md` への記録が要る。
+- 状態: **実装済み・設計担当のビルド／テストと独立レビュー待ち**。ブランチ `fix/detached-pdf-nav-close` (5ch >>119 の調査セッション)。cargo は fmt を含め一切未実行、確認バイナリ未生成・実機未確認。commit・製品起動・vendor 変更なし。
+- 独立 detached の物理 DFS で、worker が metadata から肯定した File / Directory を landing に保持し、NativeZipPdf の読込にも種類の証明を渡す。同名ディレクトリと pre_scan の優先を維持し、方向取得が必要な PDF が不要な分類待ちへ入り全画面再開の意図を失う経路を修正。
+- main 所有 Collection の書庫移動も、採用後の sidecar が持つ CollectionNavigation の全画面再開を待機判定に含める。指摘はコード上で真。再開条件 (OuterFullscreen / Slideshow) を owner の共通述語に集約し、一覧継続は含めない。明示終了は既存の取消入口で再開意図を消費する。
+- headless の handler / 状態遷移テスト 9 件を追加 (PDF A→B→C、ホイール／Ctrl+↓、方向設定と保存状態、見開き維持、context 分離、Collection の main／F12／slideshow／true close、種類の証明と pre_scan 優先)。既存 2 件の fixture／assert も更新。テスト名・引継 filter・修正前の失敗点は [境界送り計画 §1.1062](boundary-advance-1023-plan.md#11062-pdf-の種類の証明と-collection-の-sidecar-待機2026-12-12)。
+- detached §11 に触れた範囲と構造的修正の理由を記録。**ClaudeCode と Codex の合意は実装レビューで取る**。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。独立 detached の物理移動で EPUB の分類 owner が全画面継続を持たない件は範囲外 (型付きの移動意図を分類 owner に渡す別設計が必要)。
 
 ### 1.1061 性能ログ (perf_events.jsonl) が実行中に大きさの上限なく増え続ける。一定の大きさで世代を替え、3 世代 (最大約 3GB) だけ残す (v6.1 で対応) — 2026-12-12
 

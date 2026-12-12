@@ -2,6 +2,86 @@ use super::phase_c_support::setup_app;
 use super::*;
 use crate::ui_fullscreen::FsPageNav;
 
+#[cfg(windows)]
+impl App {
+    /// Exercise the actual keep-alive child callback without creating an OS window.
+    pub(crate) fn assert_navigation_hydration_viewport_for_test(&mut self, ctx: &egui::Context) {
+        assert!(self.fs_nav_deferred_reopen_wait_active());
+        self.poll_fs_nav_lock(ctx);
+        assert!(self.fs_nav_is_locked());
+        assert!(self.fs_nav_holdover_for_draw().is_some());
+        let old_texture = self
+            .fs_holdover_tex
+            .as_deref()
+            .unwrap()
+            .primary_texture_id();
+        ctx.set_embed_viewports(false);
+        let paints = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = paints.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            let mut output = crate::test_ui::headless_paint_output(
+                ctx.run_ui(
+                    egui::RawInput {
+                        viewport_id: viewport.ids.this,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(640.0, 480.0),
+                        )),
+                        viewports: [
+                            (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                            (
+                                viewport.ids.this,
+                                egui::ViewportInfo {
+                                    parent: Some(egui::ViewportId::ROOT),
+                                    ..Default::default()
+                                },
+                            ),
+                        ]
+                        .into_iter()
+                        .collect(),
+                        ..Default::default()
+                    },
+                    |ui| (viewport.viewport_ui_cb)(ui),
+                ),
+            );
+            let painted = ctx
+                .tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point)
+                .iter()
+                .any(|shape| {
+                    matches!(&shape.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == old_texture)
+                });
+            assert!(!output.viewport_output.values().any(|output| {
+                output
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, egui::ViewportCommand::Visible(false)))
+            }));
+            observed.borrow_mut().push((viewport.ids.this, painted));
+            output.drop_without_applying_deltas();
+        });
+        let viewport = self.fullscreen_viewport_id();
+        let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 480.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| self.keep_fullscreen_viewport_alive(ctx),
+        ));
+        assert!(self.fs_viewport_shown);
+        assert!(!output.viewport_output.values().any(|output| {
+            output
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Visible(false)))
+        }));
+        assert_eq!(*paints.borrow(), vec![(viewport, true)]);
+        output.drop_without_applying_deltas();
+    }
+}
+
 // RAR investigation: real archive enumeration/conversion and DFS workers, synthetic
 // egui input only. No native window, external compressor, or real profile is used.
 #[cfg(windows)]
@@ -1408,10 +1488,15 @@ mod rar_boundary_tests {
     }
 
     fn rar_boundary_ready_page(app: &mut App, ctx: &egui::Context, last: usize) {
-        assert_eq!(app.fullscreen_idx, Some(last));
         app.spread_mode = crate::settings::SpreadMode::Single;
         app.reading_flow = crate::settings::ReadingFlow::Paged;
         app.reading_direction = crate::settings::ReadingDirection::Ltr;
+        rar_boundary_ready_unit(app, ctx, last);
+    }
+
+    // Keep the book's viewing mode, including the pair on later books.
+    fn rar_boundary_ready_unit(app: &mut App, ctx: &egui::Context, last: usize) {
+        assert_eq!(app.fullscreen_idx, Some(last));
         for idx in 0..app.items.len() {
             app.cancel_fs_page_load(idx);
             crate::app::source_texture_test_support::seed(app, ctx, idx);
@@ -1426,7 +1511,11 @@ mod rar_boundary_tests {
                 app.fs_nav_holdover_for_draw().is_none(),
                 "the target page is ready to draw"
             );
-            app.observe_fs_navigation_pages_for_test(&[last]);
+            let mut pages = vec![last];
+            if app.spread_mode.is_spread() && last + 1 < app.items.len() {
+                pages.push(last + 1);
+            }
+            app.observe_fs_navigation_pages_for_test(&pages);
         }
         assert!(!app.fullscreen_context_navigation_in_progress());
     }
@@ -1747,6 +1836,242 @@ mod rar_boundary_tests {
     #[test]
     fn boundary_advance_1023_rar_detached_physical_to_direct() {
         rar_boundary_compare_detached(RarBoundaryWindow::Physical, RarBoundaryNextBook::Direct);
+    }
+
+    fn section1062_detached_pdf(input: &str, follow: bool, saved: bool, spread: bool) {
+        let mut env = setup_app();
+        let root = env.tmp.path().join("section1062-library");
+        std::fs::create_dir(&root).unwrap();
+        let books = ["01-A.pdf", "02-B.pdf", "03-C.pdf"].map(|name| root.join(name));
+        let pools = books.each_ref().map(|path| {
+            std::fs::write(path, b"%PDF-1.4\n").unwrap();
+            crate::pdf_loader::TestPdfEnumeratePool::new(path)
+        });
+        let app = &mut env.app;
+        rar_boundary_configure_extended(app);
+        app.settings.follow_document_reading_direction = follow;
+        let mode = if spread {
+            crate::settings::SpreadMode::Ltr
+        } else {
+            crate::settings::SpreadMode::Single
+        };
+        app.settings.default_spread_mode = mode;
+        app.settings.default_reading_direction = crate::settings::ReadingDirection::Ltr;
+        app.settings.default_reading_flow = crate::settings::ReadingFlow::Paged;
+        if saved {
+            for path in &books[1..] {
+                app.spread_db
+                    .as_mut()
+                    .unwrap()
+                    .set_mode_and_direction(
+                        path,
+                        None,
+                        mode,
+                        crate::settings::ReadingDirection::Ltr,
+                        (
+                            mode,
+                            crate::settings::ReadingFlow::Paged,
+                            crate::settings::ReadingDirection::Rtl,
+                        ),
+                    )
+                    .unwrap();
+                assert!(
+                    !app.spread_db
+                        .as_ref()
+                        .unwrap()
+                        .get_state_with_fallback(path, None)
+                        .needs_document_direction(true)
+                );
+            }
+        } else {
+            assert!(
+                app.spread_db
+                    .as_ref()
+                    .unwrap()
+                    .get_state_with_fallback(&books[1], None)
+                    .needs_document_direction(true)
+            );
+        }
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        assert_eq!(
+            app.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation(
+                books[0].clone(),
+                None,
+                OpenRequestOwner::Navigation,
+                None,
+                Some(OpenPathKind::File),
+                StartupListIntent::ExplicitList,
+                None,
+            ),
+            FolderOpenOutcome::Loaded
+        );
+        pools[0].take().complete(4);
+        let settle_pdf = |owner: &mut App| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while owner.pdf_enumerate_pending.is_some() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "PDF enumeration did not settle"
+                );
+                owner.poll_pdf_enumerate();
+                rar_boundary_tick(owner, &ctx);
+                std::thread::yield_now();
+            }
+            rar_boundary_settle(owner, &ctx);
+        };
+        settle_pdf(app);
+        app.open_fullscreen(0, HistoryTrigger::UserChosen);
+        rar_boundary_settle(app, &ctx);
+        rar_boundary_ready_unit(app, &ctx, 0);
+        assert_eq!(app.spread_mode, mode);
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.detached_viewer_independent_active = true;
+        app.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+        app.settings.detached_viewer_enabled = true;
+        app.settings.detached_viewer_open_images_in_window = true;
+        let window_id = 10620;
+        app.set_detached_window_binding_for_test(Some(window_id));
+        app.stash_mounted_as_active_for_test(window_id);
+        app.current_folder = Some(root.join("main"));
+        app.address = "main stays here".into();
+        app.items = vec![GridItem::Image(root.join("main/page.png"))];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.visible_indices = vec![0];
+        app.selected = Some(0);
+        app.fullscreen_idx = Some(0);
+        app.pending_folder_nav_steps = -2;
+        app.show_search_bar = true;
+        app.begin_active_detached_session(window_id, DetachedSource::Image);
+        app.update_detached_window_runtime_flags(window_id, false, "section1062_pdf");
+        let context = app.active_viewer_context_id();
+        let main_before = rar_boundary_context_snapshot(app);
+        let sibling = app.build_window_context_for_test(10621, |owner| {
+            owner.current_folder = Some(root.join("sibling"));
+            owner.address = "sibling stays here".into();
+            owner.items = vec![GridItem::Image(root.join("sibling/page.png"))];
+            owner.thumbnails = vec![ThumbnailState::Pending];
+            owner.visible_indices = vec![0];
+            owner.fullscreen_idx = Some(0);
+        });
+        let sibling_before = app
+            .with_viewer_context(sibling, |owner| rar_boundary_context_snapshot(owner))
+            .unwrap();
+        app.with_active_viewer_context(|owner| {
+            owner.fs_viewport_shown = true;
+            owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+            // This fixture starts with A already displayed, matching the RAR
+            // fixture's established host rather than an initial-open shell.
+            owner.mark_active_detached_viewport_rendered(&ctx);
+            assert_eq!(Some(owner.projected_viewer_context_id()), context);
+            for next in 1..books.len() {
+                // Reach the last unit through actual wheel input, never End/index assignment.
+                for expected in if spread { vec![2] } else { vec![1, 2, 3] } {
+                    owner.boundary_advance_rar_input_for_test(&ctx, "wheel");
+                    assert_eq!(owner.fullscreen_idx, Some(expected));
+                    assert_eq!(
+                        owner.effective_folder().as_ref(),
+                        Some(&books[next - 1])
+                    );
+                    rar_boundary_ready_unit(owner, &ctx, expected);
+                    assert_eq!(owner.spread_mode, mode);
+                }
+                owner.boundary_advance_rar_input_for_test(&ctx, input);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                let result = loop {
+                    if let Some(result) = owner.poll_folder_nav() {
+                        break result;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "PDF DFS did not complete"
+                    );
+                    std::thread::yield_now();
+                };
+                assert!(matches!(
+                    &result.target.as_ref().unwrap().route,
+                    FolderNavRoute::Detached(landing)
+                    if landing.source_kind == crate::folder_tree::FolderNavSourceKind::File
+                ));
+                owner.apply_folder_nav_result(&ctx, result);
+                // Before the fix follow=true/saved=false goes to Classifying here,
+                // loses its DeferredFsReopen and releases the navigation lock.
+                assert!(
+                    owner
+                        .top_level_grid_view
+                        .open_path_classification()
+                        .is_none()
+                );
+                assert_eq!(
+                    owner.pdf_enumerate_pending.as_deref().unwrap().0,
+                    books[next]
+                );
+                assert!(owner.fullscreen_idx.is_none());
+                assert!(owner.fs_nav_after_pdf_enumerate.is_some());
+                for _ in 0..2 {
+                    owner.poll_pdf_enumerate();
+                    owner.assert_navigation_hydration_viewport_for_test(&ctx);
+                    assert_eq!(Some(owner.projected_viewer_context_id()), context);
+                    assert_eq!(owner.detached_viewer_window_id(), Some(window_id));
+                    assert!(!owner.active_detached_window_is_closing());
+                }
+                pools[next].take().complete(4);
+                settle_pdf(owner);
+                assert_eq!(owner.fullscreen_idx, Some(0));
+                assert!(
+                    matches!(&owner.items[0], GridItem::PdfPage { pdf_path, page_num: 0, .. } if pdf_path == &books[next])
+                );
+                assert_eq!(
+                    owner.viewer_presentation,
+                    ViewerPresentation::DetachedWindow
+                );
+                assert_eq!(owner.detached_viewer_window_id(), Some(window_id));
+                assert_eq!(Some(owner.projected_viewer_context_id()), context);
+                assert!(!owner.active_detached_window_is_closing());
+                assert_eq!(owner.spread_mode, mode);
+                rar_boundary_ready_unit(owner, &ctx, 0);
+            }
+        })
+        .unwrap();
+        assert_eq!(app.active_viewer_context_id(), context);
+        assert_eq!(app.active_detached_window_id(), Some(window_id));
+        assert_eq!(rar_boundary_context_snapshot(app), main_before);
+        assert_eq!(
+            app.with_viewer_context(sibling, |owner| rar_boundary_context_snapshot(owner))
+                .unwrap(),
+            sibling_before
+        );
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1062_detached_pdf_direction_without_saved_state() {
+        std::thread::spawn(|| {
+            for input in ["wheel", "ctrl-down"] {
+                section1062_detached_pdf(input, true, false, false);
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1062_detached_pdf_saved_or_direction_disabled() {
+        std::thread::spawn(|| {
+            for (follow, saved) in [(true, true), (false, false)] {
+                for input in ["wheel", "ctrl-down"] {
+                    section1062_detached_pdf(input, follow, saved, false);
+                }
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1062_detached_pdf_spread_continues_across_books() {
+        std::thread::spawn(|| section1062_detached_pdf("wheel", true, false, true))
+            .join()
+            .unwrap();
     }
 
     #[test]

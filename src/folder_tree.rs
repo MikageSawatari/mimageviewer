@@ -233,6 +233,14 @@ pub struct FolderNavLanding {
     pub logical_source: PathBuf,
     pub backing_path: PathBuf,
     pub kind: FolderNavLandingKind,
+    /// Positive metadata evidence captured by the DFS worker, independently of extension.
+    pub source_kind: FolderNavSourceKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderNavSourceKind {
+    Directory,
+    File,
 }
 
 /// One DFS request owns its archive decisions. Enumeration, stop qualification,
@@ -293,7 +301,15 @@ pub fn resolve_folder_nav_landing(
     if cancelled(cancel) {
         return None;
     }
-    let (kind, backing_path) = if path.is_dir() {
+    let metadata = std::fs::metadata(path).ok()?;
+    let source_kind = if metadata.is_dir() {
+        FolderNavSourceKind::Directory
+    } else if metadata.is_file() {
+        FolderNavSourceKind::File
+    } else {
+        return None;
+    };
+    let (kind, backing_path) = if source_kind == FolderNavSourceKind::Directory {
         (FolderNavLandingKind::Folder, path.to_path_buf())
     } else if !opts.file_type_visibility.allows_physical_file(path) {
         return None;
@@ -338,6 +354,7 @@ pub fn resolve_folder_nav_landing(
                         logical_source: path.to_path_buf(),
                         backing_path: inspection.resolved_path,
                         kind: FolderNavLandingKind::DirectRar,
+                        source_kind,
                     });
                 }
             }
@@ -374,6 +391,7 @@ pub fn resolve_folder_nav_landing(
         logical_source: path.to_path_buf(),
         backing_path,
         kind,
+        source_kind,
     })
 }
 
@@ -3222,7 +3240,22 @@ mod file_type_visibility_navigation_tests {
             .insert("zip".into());
         let landing = resolve_folder_nav_landing(&directory, options, None, None).unwrap();
         assert_eq!(landing.kind, FolderNavLandingKind::Folder);
+        assert_eq!(landing.source_kind, FolderNavSourceKind::Directory);
         assert_eq!(landing.backing_path, directory);
+    }
+
+    #[test]
+    fn section1062_native_landing_requires_positive_file_evidence() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("book.pdf");
+        assert!(
+            resolve_folder_nav_landing(&path, FolderTreeOptions::default(), None, None).is_none()
+        );
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let landing =
+            resolve_folder_nav_landing(&path, FolderTreeOptions::default(), None, None).unwrap();
+        assert_eq!(landing.kind, FolderNavLandingKind::NativeZipPdf);
+        assert_eq!(landing.source_kind, FolderNavSourceKind::File);
     }
 
     #[test]
