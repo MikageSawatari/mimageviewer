@@ -28,6 +28,12 @@ use crate::settings::{ListingSortMetadata, SortOrder};
 /// 別フォルダ間で衝突しないようにする内部区切り。
 const PARENT_SCOPE_SEPARATOR: &str = "\u{1f}";
 
+/// Display only the grouping prefix; the parent scope remains part of the identity key.
+pub fn stack_display_name(key: &str) -> &str {
+    key.split_once(PARENT_SCOPE_SEPARATOR)
+        .map_or(key, |(_, prefix)| prefix)
+}
+
 /// グループ化対象の 1 メディア。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StackMember {

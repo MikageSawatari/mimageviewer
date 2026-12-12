@@ -30854,7 +30854,7 @@ impl App {
             return;
         }
         if self.items_are_subfolder_expansion_view {
-            if self.reinstall_subfolder_expansion_snapshot() {
+            if self.resort_subfolder_expansion_snapshot() {
                 return;
             }
             if let Some(root) = self.subfolder_expansion_root.clone() {

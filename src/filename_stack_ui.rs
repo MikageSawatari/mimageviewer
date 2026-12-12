@@ -782,7 +782,8 @@ impl crate::app::App {
     ) {
         if let InitialStackDeletionRestart::Subfolder(intent) = restart {
             self.start_subfolder_stack_grouping(
-                self.current_selected_representative_path(),
+                self.current_selected_representative_path()
+                    .map(StackSelectionTarget::MemberPath),
                 intent,
             );
         }
@@ -1254,7 +1255,7 @@ impl crate::app::App {
 
     /// Accept only a candidate prepared for the mounted bundle and its exact source order.
     pub(crate) fn poll_stack_script(&mut self, ctx: &egui::Context) {
-        if self.delete_pending.is_some() {
+        if self.delete_pending.is_some() || self.subfolder_stack_sort_adoption_pending() {
             return;
         }
         let Some(pending) = self.stack_script_pending.take() else {
@@ -2038,9 +2039,75 @@ impl crate::app::App {
         };
     }
 
+    /// Outer None means no current subfolder grouping owns a selection request.
+    /// Inner None is that request's deliberate lack of a selection hint.
+    pub(crate) fn pending_subfolder_stack_selection_target(
+        &self,
+    ) -> Option<Option<StackSelectionTarget>> {
+        if !self.items_are_subfolder_expansion_view
+            || !self.stack_mode_requested
+            || self.stack_showing_flat
+            || self.stack_view.is_some()
+        {
+            return None;
+        }
+        let (source, cancel, context, generation, count, sequence) =
+            match self.stack_script_pending.as_ref()? {
+                StackPreparePending::Extracting(p) => (
+                    &p.source,
+                    &p.cancel,
+                    p.context_id,
+                    p.items_generation,
+                    p.item_count,
+                    p.sequence,
+                ),
+                StackPreparePending::Grouping(p) => (
+                    p.source.as_ref(),
+                    &p.cancel,
+                    p.context_id,
+                    p.items_generation,
+                    p.item_count,
+                    p.sequence,
+                ),
+                StackPreparePending::Retry(p) => match &p.source {
+                    StackRetrySource::GroupFresh(source, ..)
+                    | StackRetrySource::GroupReady(source, ..) => (
+                        source.as_ref(),
+                        &p.cancel,
+                        p.context_id,
+                        p.items_generation,
+                        p.item_count,
+                        p.sequence,
+                    ),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+        let StackListingSource::Subfolder(entries, _) = &source.listing else {
+            return None;
+        };
+        if cancel.load(Ordering::Relaxed)
+            || context != self.virtual_list_context_id()
+            || generation != self.items_generation
+            || count != self.items.len()
+            || sequence != self.stack_request_sequence
+            || !self
+                .current_folder
+                .as_ref()
+                .is_some_and(|folder| crate::folder_tree::path_eq(folder, &source.folder))
+            || !self
+                .subfolder_expansion_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| Arc::ptr_eq(&snapshot.entries, entries))
+        {
+            return None;
+        }
+        Some(self.stack_selection_target.clone())
+    }
+
     /// 現在カーソル位置 (selected) のセルの代表画像/動画パス。スタックトグルで被写体を保つため。
     /// 通常セル (Image/Video) はそのパス、スタックセルは代表画像、コンテナは `None`。
-    fn current_selected_representative_path(&self) -> Option<std::path::PathBuf> {
+    pub(crate) fn current_selected_representative_path(&self) -> Option<std::path::PathBuf> {
         let idx = self.selected?;
         match self.items.get(idx)? {
             GridItem::Image(p) | GridItem::Video(p) => Some(p.clone()),
@@ -2120,7 +2187,7 @@ impl crate::app::App {
     ///
     /// ON: 現在のサブ展開一覧を親フォルダ単位で分類し、同じ合成ビューに集約セルを表示する。
     /// OFF: 保持済みスナップショットを再インストールして、サブ展開のフラット一覧へ戻す。
-    fn toggle_subfolder_stack_mode(&mut self) {
+    pub(crate) fn toggle_subfolder_stack_mode(&mut self) {
         let target = self.current_selected_representative_path();
         self.cancel_stack_script_pending();
         self.stack_active_rule = None;
@@ -2164,12 +2231,15 @@ impl crate::app::App {
             return;
         }
 
-        self.start_subfolder_stack_grouping(target, crate::app::StartupListIntent::InternalInstall);
+        self.start_subfolder_stack_grouping(
+            target.map(StackSelectionTarget::MemberPath),
+            crate::app::StartupListIntent::InternalInstall,
+        );
     }
 
-    fn start_subfolder_stack_grouping(
+    pub(crate) fn start_subfolder_stack_grouping(
         &mut self,
-        target: Option<PathBuf>,
+        target: Option<StackSelectionTarget>,
         intent: crate::app::StartupListIntent,
     ) {
         let Some(snapshot) = self.subfolder_expansion_snapshot.as_ref() else {
@@ -2180,7 +2250,7 @@ impl crate::app::App {
             snapshot.stack_rating_source.clone(),
         );
         self.stack_mode_requested = true;
-        self.stack_selection_target = target.map(StackSelectionTarget::MemberPath);
+        self.stack_selection_target = target;
         self.stack_showing_flat = false;
         self.stack_view = None;
         self.stack_return_state = None;
