@@ -15030,8 +15030,13 @@ impl VideoPlayer {
             },
             None => NativeOverlayToastDelivery::NoNativeOutput,
         };
-        if result != NativeOverlayToastDelivery::Queued {
-            crate::logger::log(&format!("[native-toast] transport={result:?}"));
+        // NoNativeOutput is normal for audio; publish_native_video_overlay_toast
+        // logs app_delivery=NoNativeOutput with context for video items.
+        match result {
+            NativeOverlayToastDelivery::QueueFull | NativeOverlayToastDelivery::OutputClosed => {
+                crate::logger::log(&format!("[native-toast] transport={result:?}"));
+            }
+            NativeOverlayToastDelivery::Queued | NativeOverlayToastDelivery::NoNativeOutput => {}
         }
         result
     }
