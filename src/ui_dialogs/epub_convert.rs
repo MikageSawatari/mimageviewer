@@ -86,6 +86,93 @@ impl EpubConvertState {
     }
 }
 
+/// Test-owned replies at the inspect/convert worker boundary. Production admission,
+/// dialog input, completion ownership and reopen all remain on their real paths.
+#[cfg(test)]
+pub(crate) mod worker_test_support {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Work {
+        Inspect,
+        Convert,
+    }
+
+    type Dispatch = (Work, mpsc::Sender<EpubConvertMsg>);
+    static WORKERS: OnceLock<Mutex<HashMap<PathBuf, mpsc::Sender<Dispatch>>>> = OnceLock::new();
+
+    pub(crate) struct Worker {
+        path: PathBuf,
+        rx: Receiver<Dispatch>,
+    }
+
+    impl Worker {
+        pub(crate) fn new(path: &Path) -> Self {
+            let (tx, rx) = mpsc::channel();
+            assert!(
+                WORKERS
+                    .get_or_init(Default::default)
+                    .lock()
+                    .unwrap()
+                    .insert(path.to_path_buf(), tx)
+                    .is_none()
+            );
+            Self {
+                path: path.to_path_buf(),
+                rx,
+            }
+        }
+
+        pub(crate) fn inspect(&self) {
+            let (work, tx) = self.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(work, Work::Inspect);
+            tx.send(EpubConvertMsg::InspectDone(Ok(EpubInspectSummary {
+                layout: "reflow".into(),
+                direction: "ltr".into(),
+                spine_count: 1,
+                sibling_pdf_exists: false,
+            })))
+            .unwrap();
+        }
+
+        pub(crate) fn publish(&self) {
+            let (work, tx) = self.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(work, Work::Convert);
+            tx.send(EpubConvertMsg::ConvertDone(Ok(PublishOutcome::Published)))
+                .unwrap();
+        }
+
+        pub(crate) fn assert_idle(&self) {
+            assert!(matches!(self.rx.try_recv(), Err(TryRecvError::Empty)));
+        }
+    }
+
+    impl Drop for Worker {
+        fn drop(&mut self) {
+            WORKERS.get().unwrap().lock().unwrap().remove(&self.path);
+        }
+    }
+
+    pub(super) fn dispatch(state: &mut EpubConvertState, work: Work) -> bool {
+        let worker = WORKERS
+            .get()
+            .and_then(|workers| workers.lock().unwrap().get(&state.src_path).cloned());
+        let Some(worker) = worker else {
+            return false;
+        };
+        let (tx, rx) = mpsc::channel();
+        state.rx = rx;
+        state.phase = match work {
+            Work::Inspect => EpubConvertPhase::Scanning,
+            Work::Convert => EpubConvertPhase::Converting(None),
+        };
+        worker.send((work, tx)).unwrap();
+        true
+    }
+}
+
 fn apply_epub_suppress_confirm_choice(
     settings: &mut crate::settings::Settings,
     suppress_next_time: bool,
@@ -264,6 +351,10 @@ fn save_pdf_button(ui: &mut egui::Ui, summary: &EpubInspectSummary) -> egui::Res
 }
 
 fn start_inspect(state: &mut EpubConvertState) -> Result<(), String> {
+    #[cfg(test)]
+    if worker_test_support::dispatch(state, worker_test_support::Work::Inspect) {
+        return Ok(());
+    }
     let (tx, rx) = mpsc::channel();
     let path = state.src_path.clone();
     let cancel = state.cancel.clone();
@@ -280,6 +371,10 @@ fn start_inspect(state: &mut EpubConvertState) -> Result<(), String> {
 }
 
 fn start_convert(state: &mut EpubConvertState) -> Result<(), String> {
+    #[cfg(test)]
+    if worker_test_support::dispatch(state, worker_test_support::Work::Convert) {
+        return Ok(());
+    }
     let (tx, rx) = mpsc::channel();
     let path = state.src_path.clone();
     let cancel = state.cancel.clone();

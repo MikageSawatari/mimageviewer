@@ -1479,11 +1479,19 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   持つ種類の証明と再開意図を producer から consumer へ渡している。guard / delay / retry / 追加 repaint /
   一括 reset / silent fallback は追加していない。viewport 生成・配送・context mount / swap は変更なし。
   簡素化は新 pending / modal ではなく既存の typed owner の再利用で行い、状態の組合せを増やさない。
-- **ClaudeCode と Codex の合意は実装レビューで取る**。独立レビュー結果・合意は未取得。
-  cargo (fmt 含む)・ビルド・テスト・実機は未実施。設計担当が共有 runner で検証する。
+- ClaudeCode と Codex の合意は実装レビューで取る。統括から受領した r1 (`e6e4d07b2`) の独立レビューは
+  構造的修正に AGREE、P1/P2 なし、EPUB の説明の P3 で REVISE。r2 の独立再レビューは未実施。
+  r1 の commit / cargo fmt は利用者報告。r2 の cargo (fmt 含む)・ビルド・テスト・実機は未実施。
+  設計担当が共有 runner で検証する。
   回帰名と修正前の失敗点は [境界送り計画 §1.1062](boundary-advance-1023-plan.md#11062-pdf-の種類の証明と-collection-の-sidecar-待機2026-12-12)。
-- 範囲外: 独立 detached 物理移動の EPUB は `path_needs_open_classification` により種類の証明があっても
-  分類する。分類 owner へ型付きの全画面移動意図を運ぶ別の変更単位とし、今回の PDF 修正では扱わない。
+- r2 訂正: File 証明付き EPUB は種類付き入口から直接列挙へ進み、generic の
+  `path_needs_open_classification` を通らない。変換済みは列挙後、未変換は NotConverted →
+  EPUB 変換 owner (`deferred_fullscreen`) → 再列挙の既存継続で同窓の全画面へ戻る。
+  Ask は Inspect / Confirm、Convert は確認省略、Ignore は変換済みを含め DFS 候補から除外する。
+  方向追従 ON/OFF は種類分類・継続 owner を変えない。成功時の Detached EPUB も今回の対応範囲とする。
+  §1.1064 のこの部分は解消対象、隠し画像だけのフォルダ・RAR fallback 等は同項に残す。
+  r2 は handler-level 回帰 3 件と cfg(test) の worker 返信 seam を追補し、製品経路は変更しない。
+  窓・context、main / sibling 不変、変換確認、最終 lock 解放を検査するが、実行結果・実変換・実機は未確認。
 
 ### 2026-12-12: ParkedLive の右ドラッグ案内を変更時だけ通知 (§1.1060)
 
