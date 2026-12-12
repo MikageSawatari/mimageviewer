@@ -179,7 +179,7 @@
 | [auto-conceal-detection-plan.md](auto-conceal-detection-plan.md) | §1.914 消しゴム・隠蔽加工・補正レイヤー共通のマスク自動検出。同梱 YuNet と BYO の Ultralytics detect / segment、App 共通の一覧 worker、要求の検出器情報の複製、図形と輪郭パッチ。段 2 の実装・未実施検証は §23、公開モデルの表とライセンス調査は §8・§17 |
 | [depth-parallax-plan.md](depth-parallax-plan.md) | **設計・実装前レビュー待ち** (ブランチ `depth-parallax`)。「3D 写真」モード: 表示中テクスチャから深度を推定し視差シェーダで描く、パネル・マウス追従・GIF / APNG / MP4 書き出し、モデルの追加ダウンロード |
 | [depth-parallax-research.md](depth-parallax-research.md) | 3D 写真の調査とスパイク結果。既存製品の手法、モデルのライセンス、描画方式、所要時間・VRAM・fp16 化の計測 |
-| [model-bundle-slim-1051-plan.md](model-bundle-slim-1051-plan.md) | **§1.1051 検討・設計 (2026-12-12)、実装は未着手 (v6.2 以降)**。高画質モードでだけ使うモデル 4 つ (x4plus・Anime 6B・NMKD-Siax・DeJPG) を同梱から外し、初回利用時に追加モデルとして取得する案。配布物ごとの減る量 (実測・計算)、高画質モードの 1 か所で未導入を扱う設計、既存の利用者の手元のモデルの取り込み、利用者の判断が要る点 |
+| [model-bundle-slim-1051-plan.md](model-bundle-slim-1051-plan.md) | **§1.1051 設計確定 (2026-12-12、利用者決定 Q1〜Q5)、実装は未着手 (v6.2 以降)**。高画質モードでだけ使うモデル 4 つ (x4plus・Anime 6B・NMKD-Siax・DeJPG) を同梱から外し、高画質を選んだときに追加モデルとして取得する。配布物ごとの減る量 (実測・計算)、高画質モードの 1 か所で未導入を扱う設計、前の版の手元のモデルをその場で使う設計、オフラインの PC へ追加取得のもの全部 (10 種) を移す手順 (§7.6) |
 | [mangajanai-925-plan.md](mangajanai-925-plan.md) | **§1.925 調査・設計 (2026-11-28、R5: 配布方式を利用者が決定)、実装は未着手**。漫画向け MangaJaNai (CC BY-NC 4.0、V1 の公開時は CC BY-NC-SA 4.0) を AI アップスケールに追加する。ほかの追加モデルと同じく mIV の GitHub Releases に無変更のファイルを置き、ライセンスは来歴を併記する。非営利条件・変更の表示の整理、Release の資産と公開作業、実ファイルで確かめる点、「倍率は手動・元の高さで自動」の選び方、DirectML だけの初版、未導入時・リモート・キー操作の扱い |
 | [panorama-360-view-plan.md](panorama-360-view-plan.md) | **コード実装済み・実素材／実機性能の手動確認は記録上未確認**。360° パノラマ表示、GPano crop、mipmap、settle refinement、fullscreen 合成の現行仕様と設計経緯 |
 | [fullscreen-side-panel-mode-plan.md](fullscreen-side-panel-mode-plan.md) | **実装済み・手動実機確認は記録上未確認**。静止画・動画・音楽で共通のサイドパネル表示モード仕様 |
