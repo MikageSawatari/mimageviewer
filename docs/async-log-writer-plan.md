@@ -125,7 +125,7 @@ open／write／rotation失敗はaffected sinkをそのprocess中Unavailableに�
 - per-thread writer、sinkごとの一般writer、無制限queue、優先度別queue、古い記録の退避、再試行／disk spool、panicから一般queueをdrainする案は不採用。通常／perfの片方が止まると両方の保存は遅れるが、producerが止まらず、重要診断は独立経路なので、一つのownerで足りる。ZIPは一つのworker要求、barrierは一件だけ。累計欠落のmetadataをそのまま使い、ZIPでは警告、性能gateでは判定不能とする。時期別のdrop履歴、欠落の埋め直し、export retry、画面を止めるモーダルを増やさない。
 - released-data: 通常／perfログはv4.4.0以前から存在する**リリース済み診断形式**。設定・タグ・collection等の利用者データではないが、解析toolの入力なので既存書式を維持する。DB schema／設定migration／既存データ削除は無い。
 - 通常prefix `[elapsed s][tID]`、perfのt／tid／cat／kind／key／seq／extras、session.startのpid／wall anchor、時刻基準、UTF-8、改行、pathを維持。writer受信時刻でstampしない。新kind／delivery schemaは追加だけ。`scripts/analyze_perf.py:62–80` のJSONL readerと、`scripts/check-idle-health.ps1:228–250/:299–319` のpath／session証明にfixtureで照合する。**書式が読めることと、測定が完全なことは別**。§3.6の共通validatorとCannotJudge契約も互換性gateに含め、旧fixtureの参考値を保ちつつ、完全性不明をPASSしない。
-- 通常は現行16MiB・1 rotated generation、debug retentionは256MiB・4 generation、起動時.prev保存（`src/logger.rs:13–22/:120–134`）を維持。perfはcurrent＋過去4世代、override pathはrotation無し（`src/perf.rs:42/:56–93`）を維持。新workerが既存ログ以外をretention対象にしない。panicは4MiB＋.bak、startup／Remoteの独立retentionも維持。
+- 通常は現行16MiB・1 rotated generation、debug retentionは256MiB・4 generation、起動時.prev保存（`src/logger.rs:13–22/:120–134`）を維持。perfは§1.1061でcurrent＋過去2世代・1ファイル1GiBに変更（§15）。override pathはrotation無しを維持。新workerが既存ログ以外をretention対象にしない。panicは4MiB＋.bak、startup／Remoteの独立retentionも維持。
 - 実装時のdoc co-update: `async-architecture.md` §worker一覧／§7、`ui-responsiveness.md` のログ診断境界、`idle-health-check.md` の完了証明と判定不能、manualの診断ZIPの保存中／証拠不完全での保存／失敗説明。既存ログの保存先と外部通信先は変えず、local logging-controlとZIP manifestについても製品ページ・privacyの説明を整合させる。ZIP進捗／重複禁止／警告付き保存／失敗UIのsnapshotを追加する。
 
 ## 7. 検証計画（実装時、実アプリ起動無し）
@@ -207,3 +207,32 @@ focusedで有効なred→greenの後、`cargo fmt`／`cargo fmt --check`、`carg
 - 回帰: 実writerをdequeue段階で止めてもproducerが戻りレコードが保存される、同時producer全件／各thread順序／stamp・tidの保持、8 threadから通常・perf計3,200件のburstが欠落ゼロ、旧cohort登録がcutoffを跨いでも保存・dropゼロ、新cohort保持中の旧barrier完了、timeout後の旧slot再利用禁止、close前登録の保存とclose後拒否。dequeue競合／cutoff競合の2件は旧コードで失敗する有効なREDを取得した。旧memory競合dropを期待する試験は、新しい不変条件を検査する試験へ置き換える。
 - 自動検証（2026-10-10）: dequeue／cutoff競合の有効なRED 2件からGREENへ。focused log_writer 31成功／1無視、diagnostics 27、logger 3成功／1無視、stall 10、panic／watchdog 1、全lib 11,450成功／55無視・exit 0。fmt／glyph／normal・portable check、Python 76件／PowerShell 20件も成功。追加test-fullの初回は既存 `ui_main::grid_reclick_open_tests::saved_group_modal_blocks_real_image_cell_loading_and_ready_until_exact_cancel` のready確認assertion（`src/ui_main.rs:27329`、100×10ms poll）1件でexit 101。当時のworker途中状態は出力されておらず、原因をtimeoutと断定しない。sourceを変更せず単独0.22秒で成功し、`RUST_TEST_THREADS=8`での再実行はworkspace・vendorを含めexit 0／PASS（全lib同件数、ui_snapshot 146成功）。初回の失敗記録を消さず、製品側の待ちやテストの判定条件は変えていない。AV再発なし。
 - dev build完了（2026-10-10）: `scripts/build-dev.ps1 -PreserveRuntime` exit 0、通常機能セットの `target/dev-runtime/mimageviewer-core.exe` を更新。製品起動・commitなし。実機再確認は同じ7-plugin構成で `--perf-log` 起動、1分ほど通常操作、診断ZIP保存と正常終了を行い、保存済みcheckpointの通常／perf累計欠落0とUI応答を確認する。
+
+## 15. 性能ログの容量上限と3世代保持 (§1.1061)
+
+2026-12-12、実装済み・統括のRustビルド／テスト・独立レビュー待ち。1回の実行で
+`perf_events.jsonl` が約38GBになった統括の観測に対し、起動時だけだった世代交代を実行中にも適用する。
+
+- 固定の上限は1ファイル1GiB。現在・`.1`・`.2`の3ファイルを保持する（合計最大約3GiB）。
+  起動時に旧版の`.3`・`.4`を削除する。既存の巨大な世代は切り詰めず、通常の世代交代で退去するため、移行直後は合計が上限を超え得る。
+- `PerfFile`がバッファ内の未flush分を含む現在のbyte数とsession累計byte数を別に所有する。
+  1行を足すと上限を超える場合、flush・close後にrename／最古削除し、新規ファイルの先頭へ
+  `cat=perf, kind=rotated`（t／tid／max_bytes）を1行記録してから元の行を書く。境界と同じ大きさなら切り替えない。
+  通常イベント・writer自己診断・`stall::drain`の整形行・完了checkpointを同じ経路へ通す。
+  `Write::write_fmt`はまず1行全体を構築するので、Displayの断片間で世代交代しない。
+  producerの1件上限1MiBは1GiBより小さい。checkpointは従来どおり累計byte数から除外し、ファイル容量には含める。
+- ファイル操作は既存の単一writer内だけで行う。producer・UIにはI/O・待機・新しいlockを追加しない。
+  modal化は閲覧を妨げるため採らず、既存の単一所有で書き込みと世代交代の交差をなくす。
+  世代削除・移動のアルゴリズムは`logger::rotate_generations`へ共通化し、動作ログの`.bak`／`.bakN`規則は維持する。
+- rename／作成／書き込み失敗は既存の`Worker::failed`へ渡し、対象sinkだけを停止、一度だけ失敗を公開する。
+  BufWriterのdropによる暗黙の再試行も避ける。retry・復旧状態・別workerは追加しない。
+- 明示出力先（soakの1動画1JSONL）は従来のrotation無しを維持する。診断ZIPは現在の固定prefixだけを収集し、過去世代は含めない。
+  取得済みのread handleはrename／最古削除後も読める既存の共有規則を使う。
+- 解析側は未知の`perf/rotated`行をそのまま読み、参考集計を続ける。世代途中のファイルには
+  `session/start`が無いため、完全性を要求するgateは既存どおりCannotJudgeにする。開始行を偽造して完全と扱わない。
+
+追加のRust回帰は`log_writer::tests::perf_rotation_`の7件。1KiBの上限で複数回の世代交代・
+3世代保持・完全なUTF-8 JSON行・先頭の切替行・累計byte数・取得済みsnapshotを確認し、
+整形診断・境界一致・起動時の旧世代削除・失敗後の非再試行・明示出力先・checkpointも覆う。
+Python解析回帰`python -B scripts/test_analyze_perf.py`は追加2件を含む120件成功。
+今回の実装担当はcargoを実行しない指示のため、Rustの実行結果と実機の確認は統括へ引き継ぐ。

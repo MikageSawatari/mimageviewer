@@ -596,17 +596,88 @@ impl<T> FileSink<T> {
 }
 struct PerfFile {
     path: PathBuf,
-    file: BufWriter<File>,
+    // Taken only while closing for rotation; failure disables this sink.
+    file: Option<BufWriter<File>>,
+    file_bytes: u64,
     written_bytes: u64,
+    // Explicit soak paths retain their existing single-file, no-rotation policy.
+    max_bytes: Option<u64>,
+    start: Instant,
+}
+impl PerfFile {
+    fn open(config: &PerfConfig) -> std::io::Result<Self> {
+        if let Some(parent) = config.path.parent() {
+            std::fs::create_dir_all(parent)?;
+            if config.rotate {
+                crate::perf::rotate_logs(parent)?;
+            }
+        }
+        let header = format!("{}\n", config.session);
+        let file = Self::create_buffer(&config.path, header.as_bytes())?;
+        Ok(Self {
+            path: config.path.clone(),
+            file: Some(file),
+            file_bytes: header.len() as u64,
+            written_bytes: header.len() as u64,
+            max_bytes: config.rotate.then_some(crate::perf::MAX_LOG_BYTES),
+            start: config.start,
+        })
+    }
+
+    fn create_buffer(path: &Path, header: &[u8]) -> std::io::Result<BufWriter<File>> {
+        let mut options = OpenOptions::new();
+        options.create(true).write(true).truncate(true);
+        crate::logger::allow_live_log_reading(&mut options);
+        initialize_perf_buffer(options.open(path)?, header)
+    }
+
+    fn rotate_if_needed(&mut self, incoming: usize) -> std::io::Result<()> {
+        let Some(max_bytes) = self.max_bytes else {
+            return Ok(());
+        };
+        if self.file_bytes.saturating_add(incoming as u64) <= max_bytes {
+            return Ok(());
+        }
+        if let Some(mut file) = self.file.take() {
+            let result = file.flush();
+            // Close before rename, and never let drop retry a failed flush.
+            let (file, _) = file.into_parts();
+            drop(file);
+            result?;
+        }
+        crate::perf::rotate_log_file(&self.path)?;
+        let t = self.start.elapsed().as_secs_f64();
+        let header = format!(
+            "{}\n",
+            json!({"t":(t*1000.0).round()/1000.0,"tid":crate::logger::current_thread_id_num().unwrap_or(0),"cat":"perf","kind":"rotated","max_bytes":max_bytes})
+        );
+        self.file = Some(Self::create_buffer(&self.path, header.as_bytes())?);
+        self.file_bytes = header.len() as u64;
+        self.written_bytes += header.len() as u64;
+        Ok(())
+    }
 }
 impl Write for PerfFile {
+    // All callers supply complete JSONL records. write_fmt below also assembles
+    // stall::drain's formatted records before testing the size boundary.
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let count = self.file.write(bytes)?;
-        self.written_bytes += count as u64;
-        Ok(count)
+        self.rotate_if_needed(bytes.len())?;
+        self.file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("perf log unavailable"))?
+            .write_all(bytes)?;
+        self.file_bytes += bytes.len() as u64;
+        self.written_bytes += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+    fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+        self.write_all(args.to_string().as_bytes())
     }
     fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
+        self.file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("perf log unavailable"))?
+            .flush()
     }
 }
 fn initialize_perf_buffer<W: Write>(sink: W, header: &[u8]) -> std::io::Result<BufWriter<W>> {
@@ -663,24 +734,7 @@ impl Worker {
             let started = Instant::now();
             #[cfg(test)]
             self.service.pause("open");
-            let result = (|| -> std::io::Result<PerfFile> {
-                if let Some(parent) = config.path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                    if config.rotate {
-                        crate::perf::rotate_logs(parent)?;
-                    }
-                }
-                let mut options = OpenOptions::new();
-                options.create(true).write(true).truncate(true);
-                crate::logger::allow_live_log_reading(&mut options);
-                let header = format!("{}\n", config.session);
-                let file = initialize_perf_buffer(options.open(&config.path)?, header.as_bytes())?;
-                Ok(PerfFile {
-                    path: config.path.clone(),
-                    file,
-                    written_bytes: header.len() as u64,
-                })
-            })();
+            let result = PerfFile::open(config);
             match result {
                 Ok(file) => self.perf = FileSink::Ready(file),
                 Err(error) => {
@@ -758,8 +812,10 @@ impl Worker {
                 if let FileSink::Ready(file) = std::mem::replace(&mut self.perf, FileSink::Failed) {
                     // BufWriter::drop would retry the failed write. Discard its
                     // unwritten buffer explicitly; this sink stays unavailable.
-                    let (file, _) = file.file.into_parts();
-                    drop(file);
+                    if let Some(buffer) = file.file {
+                        let (file, _) = buffer.into_parts();
+                        drop(file);
+                    }
                 }
             }
         }
@@ -976,7 +1032,14 @@ impl Worker {
         // The checkpoint is the final proof row. Do not recursively append the
         // act of saving this metadata after its own completion boundary.
         if let FileSink::Ready(file) = &mut self.perf {
-            if let Err(error) = writeln!(file.file, "{event}").and_then(|()| file.file.flush()) {
+            let line = format!("{event}\n");
+            let result = file.write_all(line.as_bytes()).and_then(|()| {
+                // Preserve the session counter contract: checkpoint rows are
+                // excluded, while their bytes still count towards file size.
+                file.written_bytes -= line.len() as u64;
+                file.flush()
+            });
+            if let Err(error) = result {
                 self.failed(Sink::Perf, error);
             }
             self.perf_dirty = false;

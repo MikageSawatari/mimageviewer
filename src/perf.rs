@@ -5,7 +5,7 @@
 //! 無効時は `is_enabled()` の Atomic 読みのみで即 return する。
 //!
 //! 出力先: `%APPDATA%\mimageviewer\logs\perf_events.jsonl`
-//! (起動毎に truncate)
+//! (起動時と 1 GiB を超える行の書き込み前に世代交代、現在を含め 3 世代)
 //!
 //! 行フォーマット:
 //! ```text
@@ -56,7 +56,9 @@ static START: OnceLock<Instant> = OnceLock::new();
 /// 直近何世代分の perf log を残すか。`perf_events.jsonl` (現在) +
 /// `perf_events.1.jsonl` 〜 `perf_events.{N-1}.jsonl` (過去) で N ファイル。
 /// 同じ動画症状を複数回試したいときに、毎回手動で退避する手間を省くため。
-const MAX_GENERATIONS: usize = 5;
+const MAX_GENERATIONS: usize = 3;
+const LEGACY_MAX_GENERATIONS: usize = 5;
+pub(crate) const MAX_LOG_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// 起動時に 1 回だけ呼ぶ。`enabled=false` なら何もしない。
 ///
@@ -157,28 +159,26 @@ pub(crate) fn process_start_unix_ms() -> Option<u64> {
     None
 }
 
-/// `perf_events.jsonl` をローテーションする。current → `.1` → `.2` → ... と
-/// 番号をずらし、最古 (= `MAX_GENERATIONS - 1` 番) は削除する。`init()` から
-/// truncate-create する直前に呼ぶ。失敗は静かに無視 (perf-log は debug 用途)。
+/// 起動時の世代交代。旧版の `.3` / `.4` も削除する。
+/// 失敗は writer の既存の書き込み失敗処理に渡す (再試行しない)。
 pub(crate) fn rotate_logs(log_dir: &std::path::Path) -> std::io::Result<()> {
-    let path_for = |n: usize| -> std::path::PathBuf {
-        if n == 0 {
-            log_dir.join("perf_events.jsonl")
-        } else {
-            log_dir.join(format!("perf_events.{n}.jsonl"))
-        }
-    };
-    // 最古を消し、上から順番に下にずらす。
-    let oldest = path_for(MAX_GENERATIONS - 1);
-    crate::logger::remove_old_generation(&oldest)?;
-    for n in (0..MAX_GENERATIONS - 1).rev() {
-        let from = path_for(n);
-        let to = path_for(n + 1);
-        if from.exists() {
-            std::fs::rename(&from, &to)?;
-        }
+    for generation in MAX_GENERATIONS..LEGACY_MAX_GENERATIONS {
+        crate::logger::remove_old_generation(
+            &log_dir.join(format!("perf_events.{generation}.jsonl")),
+        )?;
     }
-    Ok(())
+    rotate_log_file(&log_dir.join("perf_events.jsonl"))
+}
+
+/// 起動時と実行中で共通の保持規則。呼び出し側の単一 writer が close 済み。
+pub(crate) fn rotate_log_file(path: &std::path::Path) -> std::io::Result<()> {
+    crate::logger::rotate_generations(MAX_GENERATIONS - 1, |generation| {
+        if generation == 0 {
+            path.to_owned()
+        } else {
+            path.with_extension(format!("{generation}.jsonl"))
+        }
+    })
 }
 
 /// ホットパスで先頭に挟むチェック関数。

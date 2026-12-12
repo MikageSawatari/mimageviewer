@@ -2804,5 +2804,38 @@ class FolderOpenScanNavTests(unittest.TestCase):
         self.assertIn("590.0", output.getvalue())
 
 
+class PerfRotationTests(unittest.TestCase):
+    def test_rotation_marker_is_readable_by_existing_reports(self) -> None:
+        marker = {"t": 12.345, "tid": 5, "cat": "perf", "kind": "rotated",
+                  "max_bytes": 1024 ** 3}
+        with writable_test_directory() as directory:
+            path = directory / "perf_events.jsonl"
+            path.write_text(json.dumps(marker) + "\n", encoding="utf-8")
+            events = load_events(path)
+            self.assertEqual(events.evidence_errors, [])
+            self.assertEqual(events[0]["kind"], "rotated")
+            for command in ("summary", "latency", "thumbs", "hitches", "startup"):
+                with self.subTest(command=command):
+                    output = io.StringIO()
+                    with mock.patch.object(sys, "argv", ["analyze_perf.py", str(path), command]), contextlib.redirect_stdout(output):
+                        if command in ("hitches", "startup"):
+                            with self.assertRaises(SystemExit) as caught:
+                                main()
+                            self.assertEqual(caught.exception.code, 2)
+                            self.assertIn("CannotJudge", output.getvalue())
+                        else:
+                            main()
+                            if command == "summary":
+                                self.assertIn("rotated", output.getvalue())
+
+    def test_rotation_marker_does_not_replace_session_evidence(self) -> None:
+        events = delivery_events([frame(20.0, 1)], 30.0)
+        events[0] = {"t": 19.0, "cat": "perf", "kind": "rotated",
+                     "max_bytes": 1024 ** 3}
+        report = validate_delivery(events)
+        self.assertEqual(report["status"], "CannotJudge")
+        self.assertIn("Expected exactly one session", report["reasons"])
+
+
 if __name__ == "__main__":
     unittest.main()

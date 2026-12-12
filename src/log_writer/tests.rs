@@ -2,6 +2,15 @@ use super::*;
 use std::io::{BufRead, Cursor, Read};
 
 fn configured(root: &Path, records: usize, bytes: usize) -> Arc<Service> {
+    configured_with_perf_rotation(root, records, bytes, false)
+}
+
+fn configured_with_perf_rotation(
+    root: &Path,
+    records: usize,
+    bytes: usize,
+    rotate: bool,
+) -> Arc<Service> {
     let service = Service::new(records, bytes);
     service
         .normal
@@ -10,7 +19,7 @@ fn configured(root: &Path, records: usize, bytes: usize) -> Arc<Service> {
             truncate: true,
         })
         .ok();
-    service.perf.set(PerfConfig { path: root.join("perf_events.jsonl"), rotate: false, start: service.clock, session: json!({"t":0,"cat":"session","kind":"start","pid":std::process::id(),"session_id":service.session_id,"log_delivery_schema":1}) }).ok();
+    service.perf.set(PerfConfig { path: root.join("perf_events.jsonl"), rotate, start: service.clock, session: json!({"t":0,"cat":"session","kind":"start","pid":std::process::id(),"session_id":service.session_id,"log_delivery_schema":1}) }).ok();
     service
 }
 
@@ -437,7 +446,7 @@ fn perf_short_tail_is_buffered_until_periodic_worker_flush() {
     let FileSink::Ready(perf) = &worker.perf else {
         panic!("perf unavailable")
     };
-    assert!(!perf.file.buffer().is_empty());
+    assert!(!perf.file.as_ref().unwrap().buffer().is_empty());
     worker.last_flush = Instant::now().checked_sub(PERF_FLUSH).unwrap();
     let pause = test_support::pause_service(&service, "flush");
     let thread = std::thread::spawn(move || worker.run());
@@ -1044,5 +1053,280 @@ fn shutdown_seals_new_registration_but_saves_already_registered_producer() {
             .map(|d| d.count.load(Ordering::Acquire))
             .sum::<u64>(),
         0
+    );
+}
+
+fn perf_rotation_worker(root: &Path, rotate: bool) -> Worker {
+    let service = configured_with_perf_rotation(root, 32, 65536, rotate);
+    // Exercise the production sink open paths (including startup rotation),
+    // without Worker::open_completed's timing-dependent slow_io records. The
+    // fixture must start with just the session row even when opening is slow.
+    let normal = service.normal.get().unwrap();
+    let normal = crate::logger::LogFile::open(&normal.path, normal.truncate).unwrap();
+    let mut perf = PerfFile::open(service.perf.get().unwrap()).unwrap();
+    assert_eq!(perf.max_bytes, rotate.then_some(1024 * 1024 * 1024));
+    perf.max_bytes = rotate.then_some(1024);
+    let mut worker = Worker::new(service);
+    worker.normal = FileSink::Ready(normal);
+    worker.perf = FileSink::Ready(perf);
+    worker
+}
+
+fn perf_rotation_line(sequence: usize) -> String {
+    format!(
+        "{}\n",
+        json!({"cat":"test","kind":"row","seq":sequence,"payload":"あ".repeat(240)})
+    )
+}
+
+#[test]
+fn perf_rotation_size_retains_three_complete_generations() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join("perf_events.jsonl");
+    let mut worker = perf_rotation_worker(root, true);
+    let mut saved = None;
+    for sequence in 0..4 {
+        let FileSink::Ready(perf) = &worker.perf else {
+            panic!("perf unavailable")
+        };
+        let before = perf.written_bytes;
+        let line = perf_rotation_line(sequence);
+        worker.raw(Sink::Perf, &line);
+        let FileSink::Ready(perf) = &mut worker.perf else {
+            panic!("perf unavailable")
+        };
+        perf.flush().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let header_bytes = if sequence == 0 {
+            0
+        } else {
+            text.lines().next().unwrap().len() + 1
+        };
+        assert_eq!(
+            perf.written_bytes - before,
+            (header_bytes + line.len()) as u64
+        );
+        assert_eq!(perf.file_bytes, text.len() as u64);
+        assert!(perf.file_bytes <= 1024);
+        if sequence == 0 {
+            saved = Some(snapshot(&path).unwrap());
+        }
+        for generation in 0..=sequence.min(2) {
+            let generation_path = if generation == 0 {
+                path.clone()
+            } else {
+                root.join(format!("perf_events.{generation}.jsonl"))
+            };
+            let text = std::fs::read_to_string(&generation_path).unwrap();
+            assert!(text.ends_with('\n'), "incomplete JSONL tail");
+            assert!(text.len() <= 1024);
+            let events = rows(&generation_path); // Every complete line must parse.
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[1]["seq"], sequence - generation);
+            if sequence == generation {
+                assert_eq!(events[0]["cat"], "session");
+                assert_eq!(events[0]["kind"], "start");
+            } else {
+                assert_eq!(events[0]["cat"], "perf");
+                assert_eq!(events[0]["kind"], "rotated");
+                assert_eq!(events[0]["max_bytes"], 1024);
+            }
+        }
+        assert_eq!(root.join("perf_events.1.jsonl").exists(), sequence >= 1);
+        assert_eq!(root.join("perf_events.2.jsonl").exists(), sequence >= 2);
+        assert!(!root.join("perf_events.3.jsonl").exists());
+        assert!(!root.join("perf_events.4.jsonl").exists());
+    }
+    // The initial file has been removed as the oldest generation. A diagnostic
+    // ZIP's already-open prefix must still be readable without pausing rotation.
+    let saved = snapshot_text(saved.unwrap());
+    assert_eq!(saved.lines().count(), 2);
+    let last: Value = serde_json::from_str(saved.lines().last().unwrap()).unwrap();
+    assert_eq!(last["seq"], 0);
+}
+
+#[test]
+fn perf_rotation_formatted_diagnostics_are_complete_lines() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut worker = perf_rotation_worker(directory.path(), true);
+    worker.raw(Sink::Perf, &perf_rotation_line(0));
+    let FileSink::Ready(perf) = &mut worker.perf else {
+        panic!("perf unavailable")
+    };
+    let event = json!({"cat":"log","kind":"slow_io","payload":"x".repeat(700)});
+    // stall::drain uses this formatted Write entry, whose Display can write the
+    // JSON in many fragments. They must be sized and rotated as one record.
+    writeln!(perf, "{event}").unwrap();
+    perf.flush().unwrap();
+    let current = rows(&directory.path().join("perf_events.jsonl"));
+    assert_eq!(current.len(), 2);
+    assert_eq!(current[0]["kind"], "rotated");
+    assert_eq!(current[1], event);
+    let old = rows(&directory.path().join("perf_events.1.jsonl"));
+    assert_eq!(old.len(), 2);
+    assert_eq!(old[1]["seq"], 0);
+    assert!(
+        std::fs::read_to_string(directory.path().join("perf_events.jsonl"))
+            .unwrap()
+            .ends_with('\n')
+    );
+    assert!(
+        std::fs::read_to_string(directory.path().join("perf_events.1.jsonl"))
+            .unwrap()
+            .ends_with('\n')
+    );
+}
+
+#[test]
+fn perf_rotation_exact_limit_keeps_the_line_in_current_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut worker = perf_rotation_worker(directory.path(), true);
+    let line = perf_rotation_line(0);
+    let FileSink::Ready(perf) = &mut worker.perf else {
+        panic!("perf unavailable")
+    };
+    let limit = perf.file_bytes + line.len() as u64;
+    perf.max_bytes = Some(limit);
+    worker.raw(Sink::Perf, &line);
+    assert!(!directory.path().join("perf_events.1.jsonl").exists());
+    let FileSink::Ready(perf) = &worker.perf else {
+        panic!("perf unavailable")
+    };
+    assert_eq!(perf.file_bytes, limit);
+    worker.raw(Sink::Perf, "{\"cat\":\"test\",\"kind\":\"next\"}\n");
+    let FileSink::Ready(perf) = &mut worker.perf else {
+        panic!("perf unavailable")
+    };
+    perf.flush().unwrap();
+    assert!(perf.file_bytes <= limit);
+    assert_eq!(
+        rows(&directory.path().join("perf_events.jsonl"))[0]["kind"],
+        "rotated"
+    );
+    assert_eq!(
+        rows(&directory.path().join("perf_events.1.jsonl"))[1]["seq"],
+        0
+    );
+}
+
+#[test]
+fn perf_rotation_startup_removes_legacy_generations() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for generation in 0..5 {
+        let path = if generation == 0 {
+            root.join("perf_events.jsonl")
+        } else {
+            root.join(format!("perf_events.{generation}.jsonl"))
+        };
+        std::fs::write(path, format!("{}\n", json!({"generation":generation}))).unwrap();
+    }
+    std::fs::write(root.join("keep.txt"), "unrelated").unwrap();
+    let _worker = perf_rotation_worker(root, true);
+    assert_eq!(rows(&root.join("perf_events.jsonl"))[0]["kind"], "start");
+    assert_eq!(rows(&root.join("perf_events.1.jsonl"))[0]["generation"], 0);
+    assert_eq!(rows(&root.join("perf_events.2.jsonl"))[0]["generation"], 1);
+    assert!(!root.join("perf_events.3.jsonl").exists());
+    assert!(!root.join("perf_events.4.jsonl").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("keep.txt")).unwrap(),
+        "unrelated"
+    );
+}
+
+#[test]
+fn perf_rotation_failure_disables_only_perf_without_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut worker = perf_rotation_worker(root, true);
+    worker.raw(Sink::Perf, &perf_rotation_line(0));
+    // A directory in place of the oldest file makes the retention operation fail.
+    std::fs::create_dir(root.join("perf_events.2.jsonl")).unwrap();
+    worker.raw(Sink::Perf, &perf_rotation_line(1));
+    assert_eq!(worker.perf.status(), "failed");
+    assert!(worker.service.take_error().is_some());
+    std::fs::remove_dir(root.join("perf_events.2.jsonl")).unwrap();
+    worker.initialize();
+    worker.raw(Sink::Perf, &perf_rotation_line(2));
+    assert_eq!(worker.perf.status(), "failed");
+    assert!(worker.service.take_error().is_none());
+    assert!(!root.join("perf_events.1.jsonl").exists());
+    assert_eq!(rows(&root.join("perf_events.jsonl"))[1]["seq"], 0);
+    worker.raw(Sink::Normal, "normal sink continues\n");
+    worker.flush(false);
+    assert!(
+        std::fs::read_to_string(root.join("mimageviewer.log"))
+            .unwrap()
+            .contains("normal sink continues")
+    );
+}
+
+#[test]
+fn perf_rotation_override_preserves_single_file_policy() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut worker = perf_rotation_worker(directory.path(), false);
+    let FileSink::Ready(perf) = &mut worker.perf else {
+        panic!("perf unavailable")
+    };
+    assert_eq!(perf.max_bytes, None);
+    for sequence in 0..4 {
+        worker.raw(Sink::Perf, &perf_rotation_line(sequence));
+    }
+    let FileSink::Ready(perf) = &mut worker.perf else {
+        panic!("perf unavailable")
+    };
+    perf.flush().unwrap();
+    assert!(perf.file_bytes > 1024);
+    assert!(!directory.path().join("perf_events.1.jsonl").exists());
+    assert_eq!(rows(&directory.path().join("perf_events.jsonl")).len(), 5);
+}
+
+#[test]
+fn perf_rotation_checkpoint_uses_file_limit_without_counting_itself() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut worker = perf_rotation_worker(directory.path(), true);
+    let FileSink::Ready(perf) = &mut worker.perf else {
+        panic!("perf unavailable")
+    };
+    perf.max_bytes = Some(4096);
+    let filler = format!(
+        "{}\n",
+        json!({"cat":"test","kind":"filler","payload":"x".repeat(3500)})
+    );
+    worker.raw(Sink::Perf, &filler);
+    let FileSink::Ready(perf) = &worker.perf else {
+        panic!("perf unavailable")
+    };
+    let before = perf.written_bytes;
+    let (response, _) = mpsc::channel();
+    let delivered = worker
+        .deliver(&Control {
+            request_id: "rotate-checkpoint".into(),
+            purpose: "test".into(),
+            coverage_at: Instant::now(),
+            cutoff: 1,
+            deadline: Instant::now() + BARRIER_WAIT,
+            response,
+        })
+        .unwrap();
+    let current = snapshot_text(delivered.perf.unwrap());
+    let events = rows(&directory.path().join("perf_events.jsonl"));
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["kind"], "rotated");
+    assert_eq!(events[1]["kind"], "drain_checkpoint");
+    assert_eq!(events[1]["request_id"], "rotate-checkpoint");
+    assert_eq!(
+        rows(&directory.path().join("perf_events.1.jsonl"))[1]["kind"],
+        "filler"
+    );
+    let FileSink::Ready(perf) = &worker.perf else {
+        panic!("perf unavailable")
+    };
+    assert_eq!(perf.file_bytes, current.len() as u64);
+    assert!(perf.file_bytes <= 4096);
+    assert_eq!(
+        perf.written_bytes - before,
+        (current.lines().next().unwrap().len() + 1) as u64
     );
 }
