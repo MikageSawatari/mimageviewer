@@ -220,6 +220,73 @@ Tag では `tag_view.nav_stack.first()` (結果から開いた根の行) と `pa
 - 採用前の失敗 (worker の cancel・走査失敗) は既存の準備経路で止まる。採用後のまれな失敗は既存のログ + 通知で割り切り、
   専用の巻き戻しは作らない。
 
+### 4.4 移動時の位置復元の共通化 (§1.1053、2026-12-12)
+
+状態: **実装済み・統括のテストと独立レビュー待ち (agycmp/1053-b)**。
+cargo の build / check / test / nextest は担当への指示により未実行。fmt のみ実行し、製品起動・commit は行わない。
+
+不変条件は「同じ本・同じ `BookOpenPosition` なら、列挙済みか列挙待ちかで着地を変えない」。
+修正前は `reopen_fullscreen_after_folder_nav_load_for_mode` が列挙待ちの場合だけ要求を保持し、
+列挙済みでは `find_fullscreen_nav_target_filtered_at` の先頭候補をそのまま開いていた
+(`src/app.rs:67709`、修正前)。Saved の指定は到達していたが、保存位置の解決を通らなかった。
+
+修正後は候補探索で ZIP/PDF のページへ着いた場合も既存 `DeferredFsReopen` を作り、
+`open_deferred_fullscreen_after_enumerate` (`src/app.rs:46339`) へ渡す。
+この関数だけが保存位置の捕捉、構成の待ち、実際のページ選択、表示許可、履歴を伴う open を担う。
+保存位置は既存 `capture_deferred_book_resume` (`src/app.rs:69897`) をそのまま使う。
+hydration の FIFO fence の結果を優先する既存の読み出し手段を変更せず、新しい同期 I/O・worker・待機は足さない。
+
+入口の監査 (行番号は今回の実装時点。いずれも main の既存受付):
+
+| 入口 | 受付 / 再表示の箇所 | 読み込みとの関係・今回の対応 |
+| --- | --- | --- |
+| 通常の兄弟移動、Ctrl+PageUp/Down | `src/ui_fullscreen.rs:48806` → `src/app.rs:68431` | 列挙済みはその場、未列挙は後で。共通着地へ修正 |
+| Ctrl+↑↓ (物理 DFS、タグ結果では一覧順へ委譲) | `src/ui_fullscreen.rs:48614` → `src/app.rs:68431` | 同上。共通着地へ修正 |
+| FsListOrderPrev/Next (通常・Everything・タグ結果) | `src/ui_fullscreen.rs:48462` → `src/app.rs:68431` | 同上。共通着地へ修正 |
+| 画像の操作スクリプトの兄弟 / 一覧順 | `src/ui_fullscreen.rs:38407`、`:38413` → 上記受付 | 同じ位置付き要求。その場 / 後での両方を修正 |
+| ↓・ホイール・クリック等で本の末尾を越える | `src/ui_fullscreen.rs:48581` → Ctrl+↓ | 同じ経路を修正。先頭を越える逆送りは移動せず境界通知のまま |
+| お気に入り検索内・検索の前後 | `src/app.rs:68446`、`:68504` → `:67640` | その場 / staged 採用・hydration 後の再表示とも修正 |
+| Collection / Smart の本移動、スライドショーの外側移動 | `src/app/collection_navigation.rs:356`、`:4516`、`:4833`、`src/app.rs:68431` | その場の共通再表示を修正。列挙待ちの既存要求 (`collection_navigation.rs:338`、`:4681`、`:4816`) は維持 |
+| 書庫変換・確認後の再表示 | `src/app/snapshot_ops.rs:2985`、`:3010` → `src/app.rs:67640` | 位置を保持する既存要求から、その場 / 後での両方を修正 |
+| ZIP 内部の本 DFS | `src/app.rs:45306`、`:45352` | 既存の索引完了後の `CurrentArchiveBook` 要求が Saved を運ぶ。変更なし |
+| FsSiblingPrevLast / FsListOrderPrevLast | `src/ui_fullscreen.rs:38419`、`:38425` | その場 / 後でとも既存の Last 要求。優先順位は変更なし |
+
+優先順位は既存 resolver のまま: Required / Preferred の明示 target、Last の末尾、Saved の有効な保存ページ、
+最後に先頭の表示可能ページ。構成で隠れた保存ページの拒否通知と先頭、見開き・分割・表紙の規則も既存処理に任せる。
+章へ新しく降りた場合は `entering_archive_book()` により Last は維持し、First / Saved は First にする。
+scope 非対応の章 (`FirstPage`) でも、共通処理へ渡す前に同じ切り替えを行い、外側の保存位置を再解決しない (§1.1047)。
+内部 DFS 自体の内部本への resume と、一覧から明示的に開く `book_open_resume` は変更しない。
+通常の画像フォルダのその場での表示、detached 固有の受付・述語・複数ウィンドウの所有経路、永続形式は変更しない。
+
+簡素化として既存の要求と解決の時点を共用した。入口ごとの DB 読み出しは重複と取りこぼしを生み、
+いったん先頭を開いてから保存ページへ飛ぶ案は表示・履歴に仮の着地を作るため採らない。
+別の pending / bool / Option、復元 worker、専用モーダル化も不要なので追加しない。
+まれな失敗は割り切り (既存のログ + 通知)。回復経路や再試行を増やさない。
+
+追加したテスト (すべて未実行):
+
+- `book_1053_ready_and_pending_zip_pdf_share_first_saved_and_last_landing`: ZIP・cold/warm PDF × 列挙済み/待ちで Saved / First / 保存なし / Last 優先を比較。実 open と履歴が最終ページの 1 回だけであることも確認する。
+- `book_1053_ctrl_sibling_list_order_and_script_restore_saved_page`: 4 入口から実 worker・採用・hydration を経て保存ページへ着く。
+- `book_1053_boundary_wheel_restores_saved_rar_page`: §1.1023 の実 RAR fixture と headless の実ホイール入力で、末尾を越えた先の本の保存ページへ着く。
+- `book_1053_ready_saved_landing_respects_hidden_pages_and_spread`: 採用済み構成の PDF で保存 identity・非表示時の先頭・左右の見開きを検査する。
+
+修正前のコードの読みでは、1 本目の列挙済み Saved は期待 1 に対して 0、2 本目の各入口と 3 本目は期待 2 に対して 0、
+4 本目の非表示でない Saved は期待 2 に対して 0 となり落ちる。先頭指定・保存なし・末尾・非表示の例は維持を確かめる対照。
+修正前実行や変異試験の成功証拠ではない。統括 runner への nextest filter:
+
+```text
+test(/book_1053/)
+```
+
+既存の関連回帰を含める場合:
+
+```text
+test(/book_1053/) or test(/book_1040/) or test(/script_1040/) or test(/list_order_virtual/) or test(/boundary_advance_1023/) or test(/archive_inner_book_s2/)
+```
+
+マニュアル `settings.html#playback-resume` と `fullscreen.html` は移動時に続きからを選べる既存仕様を説明しており、
+今回の修正で偽になる説明はないため変更しない。§1.1047 item 3 の独立窓の巻飛ばしは今回も対象外。
+
 ## 5. 状態遷移
 
 列を書き換えるのは §3.3 の取得だけで、出来事ごとの保持・破棄の分岐は無い。使えるかどうかは §3.4 が毎回決める。
@@ -389,7 +456,8 @@ viewport から既存のナビゲーション dispatcher を通す。準備中�
 
 ### コードの前提と検証の限界
 
-- staged preflightで全ページを採用したZIP/PDFは、既存Fullscreenでも列挙pendingが残らず先頭へ再表示する。
+- 以下は 2026-10-26 の実装時の記録。位置復元の不整合は後続の §4.4 (§1.1053) で修正した。
+  staged preflightで全ページを採用したZIP/PDFは、当時の既存Fullscreenでも列挙pendingが残らず先頭へ再表示する。
   `book_nav_resume`を読むのは既存の列挙待ちDeferred経路。今回は両modeの同じ採用・再表示を共有し、
   既存Fullscreen自体の再開位置規則は変更しない。
 - Collection ownerは現行APIではCollection surfaceでのみ成立するため、Folder surfaceと同時の
