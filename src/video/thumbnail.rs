@@ -1023,6 +1023,48 @@ mod tests {
         };
         for path in paths {
             let name = path.file_name().unwrap().to_string_lossy().to_string();
+            // keyframe-only on a fresh Input (cold index), before anything else
+            // touches this file in this process.
+            {
+                let cancel = AtomicBool::new(false);
+                let requests = Mutex::new(ThumbnailRequestState::default());
+                let t0 = std::time::Instant::now();
+                let mut decoder = match SeekThumbnailDecoder::open(&path, hw) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("PROBE cold {name} hw={hw} open failed: {e}");
+                        continue;
+                    }
+                };
+                let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let duration = decoder.input.duration() as f64 / 1_000_000.0;
+                let mut ok_ms = Vec::new();
+                let mut fails = 0;
+                let mut first_ms = f64::NAN;
+                for (n, b) in order.iter().enumerate() {
+                    let target = (*b as f64 + 0.5) * duration / BUCKETS as f64;
+                    let req = ThumbnailRequest::new(target, target, target + 1.0).unwrap();
+                    let t = std::time::Instant::now();
+                    let out = decoder.decode_thumbnail(req, &requests, &cancel);
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if matches!(out, Ok(DecodeOutcome::Ready(_))) {
+                        if n == 0 {
+                            first_ms = ms;
+                        } else {
+                            ok_ms.push(ms);
+                        }
+                    } else {
+                        fails += 1;
+                    }
+                }
+                eprintln!(
+                    "PROBE cold-keyframe {name} hw={hw} open_ms={open_ms:.1} first_ms={first_ms:.1} rest_ok={} fail={fails} p50={:.1} p95={:.1} max={:.1}",
+                    ok_ms.len(),
+                    pct(&mut ok_ms.clone(), 0.5),
+                    pct(&mut ok_ms.clone(), 0.95),
+                    pct(&mut ok_ms, 1.0),
+                );
+            }
             // direct
             let cancel = AtomicBool::new(false);
             let requests = Mutex::new(ThumbnailRequestState::default());
