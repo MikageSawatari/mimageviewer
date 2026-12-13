@@ -9676,3 +9676,4 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
   「presentation から推測していた宛先を既存の要求所有と registry の正本から導く構造的修正であり、症状パッチではありません。」
   判定は REVISE (P2 1 件、detached とは別の点)。P2 は修正前・通常の移動と同じ既存の挙動のため v6.2 では変えない
   (`boundary-advance-1023-plan.md` §1.1066 r5)。再レビューの結果は受領後に追記する。
+- 再レビュー r2 (同じ会話) は ACCEPT。描画先の変更への AGREE を維持。設計担当 ClaudeCode も構造的修正であることに同意する。
