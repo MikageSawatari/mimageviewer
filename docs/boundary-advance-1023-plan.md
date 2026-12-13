@@ -1579,3 +1579,29 @@ test(boundary_advance_1023_section1066_favsearch_confirmation_success_) | test(b
 今回変更していない成功594件の結果は維持する。本番コード・vendor・共通 driver は変更しない。
 新しい guard・delay・retry・repaint・reset・寿命状態は足さない。cargo・製品起動・禁止 git 操作は未実施。
 r4 のコンパイル・テスト・実機は未確認。独立レビューは設計担当が別の会話で依頼するもので、今回は実施しない。
+
+#### r5: 独立レビュー r1 の受領と、準備中に全画面を閉じた場合の扱い (2026-12-13、設計担当)
+
+r4 の後、設計担当の共有 runner で関連 filter 596 件がすべて成功した。描画先の修正 (`update_phases.rs`) だけを
+修正前に戻すと §1.1066 の新テスト 9 件中 4 件が失敗した (同じ runner)。コミットは `e7a6e4f23`。
+
+独立レビュー r1 (GPT-6.1 Sol / xhigh、read-only、設計担当が別の会話で依頼) の判定は REVISE、指摘は P2 の 1 件。
+描画先の変更についてレビュー担当の言葉:「presentation から推測していた宛先を既存の要求所有と registry の正本から
+導く構造的修正であり、症状パッチではありません。」(AGREE)。
+
+P2: 結果 A の全画面で Ctrl+↓ により結果 B への移動を始め、分類・preflight の完了前に全画面を閉じても、
+B の採用後に全画面が開き直る (`finish_fullscreen_navigation_for_true_close` が準備中の要求の全画面の続きを消費しないため)。
+
+設計担当の判断: **v6.2 では変えない**。理由はコードの読み (実行時の観測ではない):
+- 修正前 (`b03e5e04c` の `src/app.rs` 68044・68550) は入力の時点で全画面を閉じ、`fullscreen: true` の続きを持つ
+  物理移動を始めていた。準備中は一覧が見え、B の採用後に全画面が開き直る。P2 の動きは修正前と同じで、今回の退行ではない。
+- お気に入り検索でない通常の全画面の Ctrl+↓ (`physical_staged`) も同じ挙動で、既存の挙動として
+  `star-lock-snapshot-design.md` §1.940 の記録 (「preflight の途中で Esc を押すと sequence は終わるが、物理遷移の続きは残り、
+  着地後に全画面が開き直る」) と既存テスト (`section1940_esc_during_*_keeps_existing_reopen` ほか) が固定している。
+- 実装担当の r5 案 (true close で準備中の要求を取り消す) は設計担当の共有 runner で上記の既存テスト 4 件
+  (`section1940_esc_during_ordinary_inner_book_preflight_keeps_existing_reopen`、
+  `section1940_esc_during_rar_cache_preflight_keeps_existing_reopen`、
+  `section1940_esc_during_snapshot_preflight_matches_existing_reopen`、
+  `section1940_zip_cbz_skip_classification_and_block_grid_enter_and_double_click`) を失敗させた。リリース済みの挙動を
+  変えるため、相談なしに入れない。差分は採用せず作業ツリーから外した。
+- 「準備中に閉じたら移動をやめる」に変えるかは、通常の移動も含めた挙動の変更として統括へ提起する (別項目の候補)。
