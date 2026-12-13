@@ -1313,3 +1313,269 @@ UI の非同期入口を避けて `subscribe_known_enumeration` を直接呼ん�
 広い filter は上の関連回帰式に含む。r2 の 1385 件の成功は設計担当の結果として再利用する。
 r3 の cargo・コンパイル・テスト・確認ビルド・独立レビュー・実機は未実施。
 設計担当の PathBuf 修正を保持し、禁止 git 操作・vendor 変更・製品 exe 起動は行わない。
+
+## §1.1066 お気に入り検索の結果間移動を採用まで保留（2026-12-13）
+
+状態: **ブランチ fix/book-nav-1064 で実装**。設計担当の共有 runner 検証・独立レビュー待ち。
+着手時の HEAD は `b03e5e04c`。以下はコード追跡と未実行の回帰テストの記録であり、実機観測や
+レビュー受領ではない。cargo（check / build / test / fmt を含む）・製品起動・commit / stash /
+reset / checkout・vendor 変更は未実行。変更した Rust ファイルだけは cargo を介さない rustfmt
+（`skip_children=true`）で整形し、同じ範囲の `rustfmt --check` と `git diff --check` は成功。
+`python scripts/check_ui_glyphs.py` も成功。コンパイル・テストの成功証拠ではない。
+
+### 経路・成功時の stack と修正
+
+- producer は `apply_folder_nav_result` の `Favsearch { fullscreen: true }` のうち、
+  `target=None` と `is_under(path, root)=false` の 2 か所。どちらも検索結果の隣の root を選び、
+  `start_favsearch_result_fullscreen_transition` へ渡す。累積 step を捨てる従来仕様は維持する。
+- 修正前の成功値は **`[B]`**。HEAD の両入口（`src/app.rs:68044` / `68550` 付近）は
+  close / clear 後に staged physical を開始する。`capture_main_list_navigation_read_only`
+  → `capture_search_navigation_admission` が active な検索を `Descend` として捕捉し、
+  `admit_physical_history_phase` が `request.favsearch_origin` に保持する。
+  `commit_physical_history_transition` の `commit_staged_search_navigation_effects` は
+  Descend では何も消さず B を一度 push する。同期 Favsearch 枝の手動 push は通らない。
+  変換後も同じ request を継承するため、フォルダ / ZIP / 確認あり RAR で clear → `[B]` となる。
+- 既存 `Sibling` は置換 `[B]` の後に通常 push する **`[B, B]`** なので流用しない。
+  `FavsearchNavAdmission::ResultSibling` を追加し、既存 `SearchNavigationAdmission` を
+  main navigation に明示して分類・preflight・変換へ運ぶ。採用時だけ clear → 通常 push する。
+  Back / Sibling の重複（§1.853 D2）とサブツリー内の同期フォルダ移動は変更しない。
+- 全画面 close は既存の physical 採用内 `continuation.fullscreen` に任せる。
+  準備中は `fullscreen_idx` / items / source texture / address / stack を変更しない。
+  確認・PDF パスワードの取消、preflight 失敗、別要求への置換は、採用効果を実行しない。
+- 準備開始が false のときは caller が `release_fs_nav_lock` する位置を維持した。
+  その時点では解放を引き受けた要求が存在しない。受理後は
+  `PhysicalHistoryTransition::fs_navigation_lock_owner` と
+  `release_failed_physical_navigation_lock` が source context / items generation を照合して解放する。
+  確認取消は archive owner の既存 Abort、PDF 取消は staged password owner、失敗は preflight の終端、
+  置換は `replace_history_navigation_transition` に収束する。新しい解放条件や寿命フラグは足さない。
+
+簡素化: rollback や元表示の再構築ではなく、既存の採用点に効果を統一した。
+既存の確認 modal と physical preparation owner を使うため、新 modal / pending / retry は不要。
+まれな失敗は従来のログ + 通知による終了に任せ、回復中の失敗処理は追加しない。
+
+### F12 と独立窓の境界（コード追跡）
+
+- main 連動 F12 は `ViewerNavigationScope::Main` / main context のまま、
+  `handle_fullscreen_ctrl_nav_context` の Favsearch 枝から上の両入口へ進む。
+  `main_folder_history_available()` が true なので同じ staged physical を受理する。
+  修正前の close は `close_fullscreen_for_folder_nav_reopen` が OS host を残しても
+  `close_fullscreen_content` で読書内容を捨てるため、取消後は表示要求が無くなる。
+- 独立した静止画窓は同 handler の `detached_physical_folder_nav_available()` が検索より先に
+  `FolderNavMode::Fullscreen` / `FolderNavRoute::Detached` の物理 DFS を選ぶ。
+  main の Favsearch 結果間移動は通らず、main の物理履歴も使用しない。既存の独立窓回帰を維持する。
+- linked F12 の取消 fixture は main と同じ source bundle の items / generation / selected /
+  fullscreen / address / stack を保持し、兄弟 context の snapshot 不変、同じ window id と生存、
+  取消後の追加フレーム、次の Ctrl+↑↓ の受理を要求する。独立した main bundle ではないため、
+  linked F12 と main に異なる検索状態があるという fixture は作らない。
+- detached 述語・viewport の生成/配送/寿命・mount/swap は変更しない。
+  §1.1064 / §1.1065 の分類・変換所有の構造変更は範囲外。OS 窓を実際に作る検証はしていない。
+
+### 回帰テストと設計担当への引き渡し
+
+初回追加の全名（`src/app/tests/manual_nav_wrap.rs`、Windows の headless lib テスト。
+設計担当から受領した初回結果と今回の未検証範囲は下の r2 を参照）:
+
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_folder_and_zip_preserve_source_until_adoption`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_confirmation_success_preserves_released_stack`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_confirmation_cancel_keeps_source_and_unlocks`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_f12_cancel_preserves_window_and_sibling`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_password_cancel_keeps_source_and_unlocks`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_preflight_failure_keeps_source_and_unlocks`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_superseded_preflight_cannot_clear_stack`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_refused_preparation_keeps_source_and_unlocks`
+
+両入口 × 前後方向で、フォルダ / ZIP の実 preflight を一時保留し、途中の 3 フレームで
+元の全画面・stack と既存 viewport への A の texture 描画を検査する。準備結果を配送して
+B の先頭再開と成功時の厳密な `[B]` を要求する。確認あり RAR は実変換と実 fullscreen callback
+の確定 / Esc 取消を使う。main / linked F12 の確認前・取消後の状態と兄弟窓不変を検査する。
+PDF パスワード・読み取り失敗は既存 preflight payload / controlled receiver を使う状態遷移テスト。
+別の物理要求への置換では旧 receiver の退役と元 stack の保持、新要求だけの push を検査する。
+開始拒否は DFS 完了と適用の間に既存 password modal を置き、受理されなかった要求の lock 解放を検査する。
+
+修正前で落ちる理由: 各 handler テストは apply 直後・次の poll 前に source と stack を比較する。
+元コードは両入口で同期 close / clear を実行するため、`fullscreen_idx=Some(A)` と元 stack の
+assert が失敗する。F12 でも host が残るだけで content は消える。Sibling の流用は成功時の
+`[B]` assert が `[B, B]` で失敗する。これはコード読みの根拠で、修正前 mutation の実行結果ではない。
+
+設計担当の nextest filter（今回追加 8 件）:
+
+```text
+test(boundary_advance_1023_section1066_)
+```
+
+既存の Ctrl+↑↓・D2 の重複仕様・検索 sibling の起動位置保持を含む関連 filter:
+
+```text
+test(boundary_advance_1023) | test(manual_nav_wrap) | test(section1046_) | test(favsearch) | test(section1853_favorite_) | test(section1335_favorite_reading_sibling_fallbacks_)
+```
+
+既存テストの期待値は変更していない。初回実装時はコンパイル・nextest・確認ビルド・独立レビュー・実機は未確認。
+新しい操作・設定・UI 文言・公開の制限は追加していないため、CHANGELOG と公開マニュアルは変更しない。
+
+### r2: headless driver の begin-pass 入力追跡の登録漏れ（2026-12-13）
+
+設計担当の共有 runner 結果を受領: cargo fmt 済み、関連 filter **521 件中 517 成功・4 失敗**。
+既存テストはすべて成功。新規の password_cancel / preflight_failure / superseded / refused の
+4 件も成功しており、この結果は維持する。残る4件は spawn 内の共通 panic
+`src/ui_fullscreen.rs:3718`（`fullscreen navigator input tracking must run at begin-pass`）で失敗した。
+以下の原因確認はコード読みで、今回の修正後の実行結果ではない。
+
+- 本番は `src/lib.rs` の起動処理で `install_fs_navigator_input_tracking` を登録する。
+  同 helper（`src/ui_fullscreen.rs:3943`）は `ctx.on_begin_pass` で
+  `FsNavigatorFrameInput::record_current_pass` を呼び、viewport ID / cumulative pass 番号ごとに
+  入力を記録する。`for_current_pass`（同3707行）はその組に一致する記録を必須とする。
+- `Section1046FullscreenDriver::new` は字体と immediate renderer だけを設定し、入力追跡を
+  登録していなかった。`frame` の ROOT `run_ui` と renderer の子 `run_ui` は pass を進めるが、
+  未登録の hook は動かない。通常キャンバスの入力処理（同43973行の `for_current_pass`）へ
+  進むと記録が無く panic する。ナビゲータを非表示にする設定でもこの入力処理は通る。
+  新規4件はいずれもこの driver を使い、準備中や取消後の A の通常表示まで描画する。
+  成功した新規4件は driver を使わないため、失敗の分布とも一致する。
+- 修正は **テスト用 driver の初期化だけ**。`src/app/tests/manual_nav_wrap_book.rs:52` の
+  既存 fixture と同じ `install_fs_navigator_input_tracking(ctx)` を、ROOT / 子 pass の開始前に呼ぶ。
+  以後は既存 `run_ui` の begin-pass が、各 pass の入力を本番と同じ hook で記録する。
+  空の記録を注入したり、consumer の直前に記録したり、必須の assert を緩めたりしない。
+  製品コード、期待値、描画・変換・取消・兄弟窓不変の検査は変更しない。
+
+修正対象の4件（上の全名と同じ `app::tests::manual_nav_wrap::rar_boundary_tests::` 配下）:
+
+- `boundary_advance_1023_section1066_favsearch_folder_and_zip_preserve_source_until_adoption`
+- `boundary_advance_1023_section1066_favsearch_confirmation_success_preserves_released_stack`
+- `boundary_advance_1023_section1066_favsearch_confirmation_cancel_keeps_source_and_unlocks`
+- `boundary_advance_1023_section1066_favsearch_f12_cancel_preserves_window_and_sibling`
+
+今回失敗した4件だけを選ぶ nextest filter:
+
+```text
+test(boundary_advance_1023_section1066_favsearch_folder_and_zip_) | test(boundary_advance_1023_section1066_favsearch_confirmation_) | test(boundary_advance_1023_section1066_favsearch_f12_cancel_)
+```
+
+同じ driver を使う既存5件も変更の影響範囲なので、下の filter で確認する。
+今回の helper 変更に関係しない成功結果を再取得するための 521 件全体の再実行は不要。
+
+```text
+test(boundary_advance_1023_section1046_dialog_phases_draw_only_in_fullscreen_callback) | test(boundary_advance_1023_section1046_confirm_converts_and_keeps_fullscreen) | test(boundary_advance_1023_section1046_cancel_keeps_book_and_allows_both_directions) | test(boundary_advance_1023_section1047_favsearch_confirm_converts_and_next_origin) | test(boundary_advance_1023_section1047_favsearch_cancel_keeps_source_and_unlocks)
+```
+
+今回も cargo・製品起動・禁止 git 操作・vendor 変更は未実施。修正後のコンパイル・テスト・
+確認ビルド・独立レビュー・実機は未確認。成功時 `[B]` の根拠と F12 の経路・範囲外は初回記録のまま。
+
+### r3: staged 書庫確認の描画先を要求の窓から導く（2026-12-13）
+
+設計担当の r2 共有 runner 結果を受領: **521 件中 519 成功・2 失敗**。
+失敗は `favsearch_confirmation_success_preserves_released_stack` の確認ボタン描画と、
+`favsearch_f12_cancel_preserves_window_and_sibling` のダイアログ本文描画。
+main の取消とフォルダ / ZIP の途中フレームは成功した。以下はコード追跡による原因と修正で、
+r3 の実行結果ではない。成功テストは main → linked F12 の順で回るため、この失敗報告だけから
+「main の全画面でも確認が見えない」とは扱わない。
+
+**結論: テストの回し方ではなく、linked F12 に実在する本番の描画先の問題。**
+
+- r2 の `src/app/update_phases.rs:2202` の `archive_convert_dialog_viewport` は、
+  main context でも `viewer_presentation == Fullscreen` の場合しか子 viewport を選ばず、
+  F12 の `DetachedWindow` では ROOT を返した。
+  `src/ui_fullscreen.rs:32533` の実 F12 callback は `show_archive_convert_dialog` を呼ぶが、
+  `src/ui_dialogs/archive_convert.rs:1486` がその描画先との不一致で拒否する。
+  ROOT 側にはダイアログを描けても、操作中の F12 の下に隠れる。
+- この描画先の欠落は通常の `physical_staged` の linked F12 でも同じ。
+  §1.1066 が新しく作った presentation 述語ではないが、元の本を全画面に保つ今回の経路で
+  見えている窓への確認配送を保証するには修正が必要だった。
+  main の通常全画面は従来の §1.1046 の配送が成立する。F12 をテスト対象から外さない。
+- `src/app.rs::staged_history_archive_conversion_owner` を追加し、
+  `ArchiveConvertCompletionPolicy::StagedHistory(request_id)` を、同じ ID の現在の
+  Physical / Collection 要求に解決して `navigation.source_context` を借用する。
+  stale の破棄もこの解決を共有し、従来の ID と source-current 判定はそのまま維持する。
+  描画するための mounted 照合は描画先側だけで行い、破棄条件へ加えない。
+- 描画先は解決した owner の公開済み registry window binding から導く。
+  F12 の窓がある場合はその安定した `detached_image_window_viewport_id` を使う。
+  owner 不在 / 古い staged 要求には描画先を返さず、別の context の ROOT に逃がさない。
+  native backdrop の None / 通常表示への移行、embedded の ROOT、main の通常全画面は維持する。
+  StagedHistory 以外の既存 completion policy の配送と §1.1064 / §1.1065 は変更しない。
+
+簡素化: 窓 ID や presentation を変換 state に複製せず、既存 request と registry の正本を読む。
+新状態・寿命フラグ・delay・repaint・retry・reset・回復処理は不要。
+構造的修正であることの合意は、設計担当が別の会話で依頼する独立レビュー (Sol / xhigh) で取る
+（r3 の時点では未実施）。
+detached の変更範囲は `detached-rework-plan.md` §11 に記録する。
+
+テスト:
+
+- `section1066_wait_confirm` は描画前に helper の宛先と表示中 viewer の ID の一致を要求し、
+  失敗時に main / F12 の presentation を報告する。成功・取消とも ROOT に確認ボタンを描かず、
+  子 callback に本文を描くことを検査する。確定クリック / Esc、A の texture と stack、
+  同じ窓、取消後フレームと lock 解放の既存の検査は保持する。
+- 取消 fixture の兄弟 context を mount したとき、同じ staged ダイアログの宛先が None になることを追加。
+  兄弟の snapshot 不変と元 owner への復帰を維持する。
+- 追加した全名:
+  `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_physical_staged_f12_confirmation_uses_request_window`。
+  Favsearch を使わず `FolderNavMode::Fullscreen` の実 `apply_folder_nav_result` から
+  通常 `physical_staged` へ入れ、同じ owner 解決による F12 内の確認・確定 / 取消、
+  先頭着地 / A の保持、同一 window ID を検査する。
+
+新規の通常 staged F12 と、今回影響した既存3件の nextest filter:
+
+```text
+test(boundary_advance_1023_section1066_physical_staged_) | test(boundary_advance_1023_section1066_favsearch_confirmation_) | test(boundary_advance_1023_section1066_favsearch_f12_cancel_)
+```
+
+staged owner の解決と §1.1046 の描画先を共有する関連回帰:
+
+```text
+test(section1046_) | test(boundary_advance_1023_section1047_favsearch_) | test(archive_convert) | test(staged_history) | test(staged_rating) | test(navigation_preflight_)
+```
+
+追加済み §1.1066 全体（初回8件 + r3追加1件）は `test(boundary_advance_1023_section1066_)`。
+r3 は cargo・コンパイル・テスト・確認ビルド・実機未実施。旧コードなら描画前の F12 宛先 assert が
+ROOT との不一致で落ちる。通常 staged F12 も同じ理由で落ちる（コード読み、mutation 未実行）。
+成功時 stack `[B]`、既存 Sibling の重複、物理移動の採用 / 取消 / lock の終端処理は変更しない。
+
+実装後の独立レビューは r3 の時点で未実施。
+
+### r4: 初回不可視のサイズ計測フレームで本文を要求していた回帰の訂正（2026-12-13）
+
+設計担当の共有 runner 結果を受領: **関連596件中594成功・2失敗**。
+失敗は `favsearch_confirmation_success_preserves_released_stack` と
+`physical_staged_f12_confirmation_uses_request_window` の子の確認本文 assert。
+描画前の宛先一致と ROOT の確認ボタン非描画は成功していた。以下はコード読みで確認した原因と
+テストだけの修正であり、r4 の実行結果ではない。r3 の本番の所有者由来の配送は維持する。
+
+**今回の原因は本番の描画欠落ではなく、r3 で追加した初回フレームのテスト期待の誤り。**
+
+- `Section1046FullscreenDriver::frame`（`manual_nav_wrap.rs:789` 付近）は
+  本番と同じ `render_fullscreen_viewport` → `render_fullscreen_viewport_with_outcome`
+  （`src/ui_fullscreen.rs:29658`）を呼ぶ。linked F12 が main に mounted の場合も本番の
+  `src/app.rs:109202` の同関数へ進む。AtRest の別 context を更新する場合も
+  `update_active_viewer_context` 内 `src/app.rs:75313` が同じ renderer を呼ぶ。
+  専用 viewport の実 callback は `src/ui_fullscreen.rs:32641` から共通 body を実行し、
+  同32533行の `show_archive_convert_dialog` へ進む。F12 専用の別 body を driver が迂回していたのではない。
+- 確認は `src/ui_dialogs/archive_convert.rs:1536` の `egui::Window`。
+  `vendor/egui/src/containers/area.rs:482` 付近は初回の Area state が無いと sizing pass とし、
+  同691行で不可視 UI を作る。`window.rs:717` 以降はタイトルと本文をその UI に描くため、
+  サイズ計測の初回には子の文字 shape が無い。`area.rs:750` は状態を保存して通常の次回描画を要求する。
+  これは native と headless に共通の既存 layout 手順であり、今回追加する待ちや再試行ではない。
+- 成功テストは `[false, true]` の linked_f12、内側は `[false, true]` の outside を回す。
+  最初の **linked_f12=false / outside=false の最初の frame** は新しい Context の初回の確認描画。
+  それまでの `rar_boundary_tick` は ROOT のみで、r3 の gate は子 viewport を選ぶため
+  確認 Window の Area を作っていない。したがって F12 の周回に達する前の main 周回でも
+  初回不可視に対する本文 assert で落ちる。通常 staged F12 の失敗も同じ初回計測である。
+- 2件とも、以前からある3回の `driver.frame` の各回へ本文 assert を置いた点だけを訂正した。
+  既存 `boundary_advance_1023_section1046_dialog_phases_draw_only_in_fullscreen_callback`
+  （`manual_nav_wrap.rs:899` 付近）と `driver.confirm` は、同じ3フレームの後で本文 / ボタンを検査する。
+  r4 も本文の期待はその同じ位置へ移し、フレーム数を増やさない。
+  各フレームでは宛先一致・dialog-visible・ROOT 非描画・A の texture 描画と source 不変を要求する。
+  最後の本文 assert に linked_f12 / outside または cancel を付け、次の失敗が周回を隠さないようにした。
+  実ボタン操作 / Esc、先頭着地、stack、窓 ID、取消後の解放の期待は変えない。
+
+変更したテストの全名（追加・改名なし）:
+
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_confirmation_success_preserves_released_stack`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_physical_staged_f12_confirmation_uses_request_window`
+
+設計担当が流す filter:
+
+```text
+test(boundary_advance_1023_section1066_favsearch_confirmation_success_) | test(boundary_advance_1023_section1066_physical_staged_)
+```
+
+今回変更していない成功594件の結果は維持する。本番コード・vendor・共通 driver は変更しない。
+新しい guard・delay・retry・repaint・reset・寿命状態は足さない。cargo・製品起動・禁止 git 操作は未実施。
+r4 のコンパイル・テスト・実機は未確認。独立レビューは設計担当が別の会話で依頼するもので、今回は実施しない。

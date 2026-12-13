@@ -9629,3 +9629,41 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
 - 今回は設計担当から「所有者と待機判定の契約を示して直す」との指示に基づく変更。
   設計担当の検収と独立レビューは未受領で、合意済み・ACCEPT とは記録しない。
   r2 のコンパイル・テスト・確認ビルド・実機は未実施。cargo、禁止された git 操作、製品 exe 起動は行わない。
+
+### 2026-12-13: §1.1066 r3 staged 書庫ダイアログの要求所有と描画先（実装・未検証）
+
+- 設計担当の r2 runner は521件中519成功、linked F12 の確認本文 / ボタンの回帰2件が失敗した。
+  `archive_convert_dialog_viewport` は main の Fullscreen だけを子へ配送し、main と連動した
+  DetachedWindow の確認を ROOT へ送っていた。実 F12 callback は描画を呼ぶが宛先不一致で拒否される。
+- 変更は `src/app.rs` の現在の staged archive owner 解決と
+  `src/app/update_phases.rs` の書庫ダイアログ描画先。既存 StagedHistory の ID から
+  現在の Physical / Collection 要求の source context を解決し、その owner の公開済み
+  registry window binding で F12 の安定 viewport ID を選ぶ。stale の破棄は同じ解決を共有し、
+  従来の source-current 条件は維持。mounted の条件は描画の権限だけに使い、破棄には加えない。
+- owner 不在の staged ダイアログは兄弟 ROOT へ配送しない。native backdrop の None / teardown、
+  embedded の ROOT、通常の main 全画面、StagedHistory 以外の completion policy は維持する。
+  変換 state に窓 ID を複製せず、pending / bool / Option の保存状態や寿命フラグは足さない。
+  viewport の生成・破棄・geometry・focus・mount/swap・寿命は変更しない。
+- BA-7 の所有の事実を表示側が presentation だけから再構成していた問題の構造的修正である。
+  構造的修正であることへの合意 (設計担当と独立レビュー Sol / xhigh) は、r3 の時点で未取得。
+- 通常 physical_staged の F12 回帰、Favsearch の両入口の確認・確定 / 取消、ROOT 非描画と
+  sibling の宛先不在を `manual_nav_wrap.rs` で検査する。正本と全名・filter は
+  `boundary-advance-1023-plan.md` §1.1066 r3。§1.1064 / §1.1065 の独立要求の所有は範囲外。
+  cargo・製品起動・禁止 git 操作・vendor 変更は未実施。修正後のコンパイル・テスト・実機は未確認。
+
+### 2026-12-13: §1.1066 r4 確認本文の初回サイズ計測とテストの観測点（テストのみ・未検証）
+
+- 設計担当の r3 runner は関連596件中594成功・確認本文2件失敗を報告。
+  driver の `render_fullscreen_viewport` は、本番の main 連動 F12 および active context の
+  通常更新が呼ぶのと同じ renderer。専用 viewport の共通 body から書庫ダイアログを描く経路を通る。
+  r3 の所有者由来の描画先と ROOT 排他は既に検査を通っていた。
+- 原因は初回の egui Window / Area の不可視サイズ計測に、r3 の新規 assert が本文を要求したこと。
+  成功テストは linked_f12=false / outside=false の最初の描画でその状態になる。
+  `manual_nav_wrap.rs` の2件だけを訂正し、既存 §1.1046 の実 callback 回帰と同じく
+  元からある3フレーム後に本文を検査する。フレーム数は増やさず、各フレームの宛先・dialog-visible・
+  ROOT 非描画・A の texture と source 不変も要求する。確認 / 取消後の期待と同一窓の検査は維持する。
+- 本番の owner 解決・描画先・callback、viewport の生成 / 破棄 / geometry / focus / 寿命、
+  mount/swap、共通 driver は変更しない。guard / delay / retry / repaint / reset は追加しない。
+  正本・変更したテスト全名・filter は `boundary-advance-1023-plan.md` §1.1066 r4。
+- 独立レビューは設計担当が別の会話で依頼する。今回は実施せず、その結果を受領済みとは記録しない。
+  cargo・製品起動・禁止 git 操作・vendor 変更は未実施。修正後のコンパイル・テスト・実機は未確認。

@@ -40159,6 +40159,7 @@ impl App {
             restore_intent,
             stage,
             search_origin,
+            self.capture_search_navigation_admission(),
         )
     }
 
@@ -40170,6 +40171,7 @@ impl App {
         restore_intent: StartupListIntent,
         stage: MainListRequestStage,
         search_origin: Option<crate::global_search_ui::SearchOpenOrigin>,
+        search_admission: SearchNavigationAdmission,
     ) -> bool {
         let path = crate::path_key::normalize_input_path(&path);
         let restore_intent = if matches!(intent, PhysicalHistoryIntent::RequiredFullscreen { .. })
@@ -40197,9 +40199,10 @@ impl App {
         };
         let proof = self.physical_navigation_source_proof(&intent);
         let cause = self.physical_request_auto_aspect_reset_cause(&intent, &path, &restore_intent);
-        let navigation = self
+        let mut navigation = self
             .capture_main_list_navigation(history, proof)
             .with_auto_aspect_reset_cause(cause);
+        navigation.set_search_admission(search_admission);
         if Self::path_needs_open_classification(&path) {
             return match self.start_open_path_classification_with_navigation(
                 path.clone(),
@@ -41481,17 +41484,29 @@ impl App {
         let Some(request_id) = request_id else {
             return false;
         };
-        let current = match self.top_level_grid_view.history_navigation_transition() {
-            Some(HistoryNavigationTransition::Physical(request)) => {
-                request.request_id == request_id && self.physical_history_source_is_current(request)
+        self.staged_history_archive_conversion_owner(request_id)
+            .is_none()
+            && self.cancel_archive_convert_for_navigation("staged_history_owner_stale")
+    }
+
+    /// Conversion liveness and dialog placement resolve the same accepted owner.
+    /// Mounting authorizes drawing separately; it is not a new retirement rule.
+    fn staged_history_archive_conversion_owner(&self, request_id: u64) -> Option<ViewerContextId> {
+        match self.top_level_grid_view.history_navigation_transition() {
+            Some(HistoryNavigationTransition::Physical(request))
+                if request.request_id == request_id
+                    && self.physical_history_source_is_current(request) =>
+            {
+                Some(request.source_context)
             }
-            Some(HistoryNavigationTransition::Collection(request)) => {
-                request.request_id == request_id
-                    && self.collection_history_source_is_current(request)
+            Some(HistoryNavigationTransition::Collection(request))
+                if request.request_id == request_id
+                    && self.collection_history_source_is_current(request) =>
+            {
+                Some(request.source_context)
             }
-            None => false,
-        };
-        !current && self.cancel_archive_convert_for_navigation("staged_history_owner_stale")
+            _ => None,
+        }
     }
 
     fn start_staged_archive_conversion(
@@ -42485,6 +42500,9 @@ impl App {
                 }
                 FavsearchNavAdmission::Sibling => {
                     self.favsearch.nav_stack = vec![path.to_path_buf()];
+                }
+                FavsearchNavAdmission::ResultSibling => {
+                    self.favsearch.nav_stack.clear();
                 }
             }
             self.favsearch.nav_stack.push(path.to_path_buf());
@@ -67902,6 +67920,46 @@ impl App {
         "done"
     }
 
+    /// Result-to-result fullscreen moves retain the source until physical adoption.
+    /// Unlike grid Sibling ([path, path]), the released success stack is [path].
+    fn start_favsearch_result_fullscreen_transition(
+        &mut self,
+        path: PathBuf,
+        history_trigger: HistoryTrigger,
+        restore_intent: StartupListIntent,
+    ) -> bool {
+        #[cfg(windows)]
+        let restore_video_tile = self.video_tile_mode_active;
+        #[cfg(not(windows))]
+        let restore_video_tile = false;
+        let mut search_admission = self.capture_search_navigation_admission();
+        search_admission.favsearch = Some(FavsearchNavAdmission::ResultSibling);
+        self.clear_pending_folder_nav_steps();
+        self.start_physical_history_transition_with_dfs_and_search_origin(
+            PhysicalHistoryIntent::Navigation {
+                replay: None,
+                auto_fullscreen: false,
+            },
+            path.clone(),
+            Some(PhysicalHistoryDfsContinuation {
+                target: None,
+                queued_steps: 0,
+                mode: FolderNavMode::Favsearch {
+                    root: path,
+                    fullscreen: true,
+                },
+                history_trigger,
+                restore_video_tile,
+                resume_slideshow: false,
+                fullscreen: true,
+            }),
+            restore_intent,
+            MainListRequestStage::Continuation,
+            self.capture_search_open_origin(),
+            search_admission,
+        )
+    }
+
     /// DFS 完了時の後処理。モードに応じて load_folder / open_fullscreen /
     /// favsearch の stack push や sibling fallback を使い分ける。
     fn apply_folder_nav_result(&mut self, ctx: &egui::Context, result: FolderNavResult) {
@@ -68035,36 +68093,11 @@ impl App {
                     // favsearch では DFS 尽きた場合は検索結果の前後アイテムへ
                     let delta: isize = if result.forward { 1 } else { -1 };
                     if fullscreen {
-                        #[cfg(windows)]
-                        let restore_video_tile = self.video_tile_mode_active;
-                        #[cfg(not(windows))]
-                        let restore_video_tile = false;
                         if let Some(next_path) = self.favsearch_sibling_path(delta) {
-                            self.clear_pending_folder_nav_steps();
-                            self.close_fullscreen_for_folder_nav_reopen();
-                            self.favsearch.nav_stack.clear();
-                            // One accepted reading request owns both physical position adoption
-                            // and reopening, for folders as well as asynchronously prepared books.
-                            if self.start_physical_history_transition_with_dfs_at_stage(
-                                PhysicalHistoryIntent::Navigation {
-                                    replay: None,
-                                    auto_fullscreen: false,
-                                },
-                                next_path.clone(),
-                                Some(PhysicalHistoryDfsContinuation {
-                                    target: None,
-                                    queued_steps: 0,
-                                    mode: FolderNavMode::Favsearch {
-                                        root: next_path,
-                                        fullscreen: true,
-                                    },
-                                    history_trigger,
-                                    restore_video_tile,
-                                    resume_slideshow: false,
-                                    fullscreen: true,
-                                }),
+                            if self.start_favsearch_result_fullscreen_transition(
+                                next_path,
+                                history_trigger,
                                 restore_intent.clone(),
-                                MainListRequestStage::Continuation,
                             ) {
                                 emit_end(apply_t0, apply_seq, apply_mode_tag, "history_preflight");
                                 return;
@@ -68319,6 +68352,7 @@ impl App {
                     restore_intent.clone(),
                     MainListRequestStage::Continuation,
                     search_origin,
+                    self.capture_search_navigation_admission(),
                 );
             if !staged {
                 self.clear_pending_folder_nav_steps();
@@ -68541,36 +68575,11 @@ impl App {
                     // サブツリー外へ出ようとしている → 検索結果の前後へ移動
                     continue_burst = false;
                     if fullscreen {
-                        #[cfg(windows)]
-                        let restore_video_tile = self.video_tile_mode_active;
-                        #[cfg(not(windows))]
-                        let restore_video_tile = false;
                         if let Some(next_path) = self.favsearch_sibling_path(delta) {
-                            self.clear_pending_folder_nav_steps();
-                            self.close_fullscreen_for_folder_nav_reopen();
-                            self.favsearch.nav_stack.clear();
-                            // One accepted reading request owns both physical position adoption
-                            // and reopening, for folders as well as asynchronously prepared books.
-                            if self.start_physical_history_transition_with_dfs_at_stage(
-                                PhysicalHistoryIntent::Navigation {
-                                    replay: None,
-                                    auto_fullscreen: false,
-                                },
-                                next_path.clone(),
-                                Some(PhysicalHistoryDfsContinuation {
-                                    target: None,
-                                    queued_steps: 0,
-                                    mode: FolderNavMode::Favsearch {
-                                        root: next_path,
-                                        fullscreen: true,
-                                    },
-                                    history_trigger,
-                                    restore_video_tile,
-                                    resume_slideshow: false,
-                                    fullscreen: true,
-                                }),
+                            if self.start_favsearch_result_fullscreen_transition(
+                                next_path,
+                                history_trigger,
                                 restore_intent.clone(),
-                                MainListRequestStage::Continuation,
                             ) {
                                 emit_end(apply_t0, apply_seq, apply_mode_tag, "history_preflight");
                                 return;
