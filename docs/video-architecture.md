@@ -2474,7 +2474,7 @@ DXGI local current の増加は 168 MiB にとどまった。容量 8 の試行�
 サブ PC 担当がサブ PC (RTX 4060 Ti、driver 32.0.16.1088) で同じ比較を流し、容量 8 では全 miss で
 PDH dedicated が約 2.4〜2.5 GB 増えて戻らず、容量 12 では miss が最初の 12 回だけになる同じ傾向を報告した。
 サブ PC2 担当もサブ PC2 (RTX 3080 Laptop、driver 32.0.15.7270) で同じ傾向を報告した (容量 8 で PDH +2,504 MiB)。
-3 つのドライバの系統で同じなので、driver の版に限った挙動ではない。
+3 つの driver の版で同じなので、今回の driver 更新で始まった挙動ではない。3 台とも NVIDIA なので、開き直した分が PDH から戻らないこと自体が driver・OS の数え方によるものかは切り分けていない。
 メイン PC の設計担当・サブ PC 担当・サブ PC2 担当は、全体の GPU Adapter Memory は増えなかったと報告している。
 
 製品の `SHARED_TEXTURE_CACHE_CAPACITY` は共有出力 pool の上限 `OUTPUT_RING_SIZE` (現在 16) から導出し、
@@ -2483,7 +2483,9 @@ pool 上限を下回らないことを const assert で検査する。容量よ�
 残りがすべて hit になることを、PDH に依存せず検査する。容量変更後に設計担当がメイン PC で流した診断では、
 旧容量 8 は全 miss で PDH +2,408 MiB、製品容量 16 は miss 12 回で +112 MiB だった。
 新 decoder の spawn → `SwitchSource` → render thread の clear の間に旧 cache が pool から退去した割り当てを
-保持すると、保持の上限は 4K BGRA 換算で最大 約 256 MiB/core 増える。この有限の増加を設計担当は許容している。
+保持すると、保持の上限は 4K BGRA 換算で最大 約 256 MiB/core 増える。タスクトレイへの格納時も同じで、
+`release_idle_pools` は pool の未使用 slot を退去するが、presenter の cache は消さないので、非表示・一時停止の間も
+最大 16 枚分 (旧容量より 8 枚多い) の参照が残る。これらの有限の増加を設計担当は許容している。
 `SwitchSource` の clear、pool の大きさ、中間 RT の作成方法は維持する。
 動画をまたいだ開き直しを減らすために cache を slot の寿命へ対応させる構造は、別件として残る。
 
