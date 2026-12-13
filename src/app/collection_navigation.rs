@@ -4575,49 +4575,32 @@ impl App {
                     super::MainListRequestStage::Continuation,
                     super::DirectoryScanRoute::MainWorker,
                 );
-            match action {
-                CollectionNavigationAction::OuterFullscreen {
-                    resume_slideshow, ..
-                } => match outcome {
+            match &action {
+                CollectionNavigationAction::OuterFullscreen { .. }
+                | CollectionNavigationAction::Slideshow { .. } => match outcome {
                     FolderOpenOutcome::Loaded => {
                         let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
                             ctx,
                             restore_video_tile,
-                            resume_slideshow,
+                            action.resume_slideshow(),
                             history_trigger,
                             super::ViewerOpenAdoption::ContextContinuation,
                         );
                     }
                     FolderOpenOutcome::Classifying | FolderOpenOutcome::ConversionDialogOpened => {
-                        let _ = self.attach_archive_convert_deferred_fullscreen(
+                        let attached = self.attach_archive_convert_deferred_fullscreen(
                             restore_video_tile,
-                            resume_slideshow,
+                            action.resume_slideshow(),
                             history_trigger,
                         );
+                        // Confirmation owns no deferred reopen. Use the same terminal
+                        // release as Ignored / Refused.
+                        if !attached {
+                            self.release_fs_nav_lock();
+                        }
                     }
                     FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_) => {
-                        self.release_fs_nav_lock()
-                    }
-                },
-                CollectionNavigationAction::Slideshow { .. } => match outcome {
-                    FolderOpenOutcome::Loaded => {
-                        let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
-                            ctx,
-                            restore_video_tile,
-                            true,
-                            history_trigger,
-                            super::ViewerOpenAdoption::ContextContinuation,
-                        );
-                    }
-                    FolderOpenOutcome::Classifying | FolderOpenOutcome::ConversionDialogOpened => {
-                        let _ = self.attach_archive_convert_deferred_fullscreen(
-                            restore_video_tile,
-                            true,
-                            history_trigger,
-                        );
-                    }
-                    FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_) => {
-                        self.release_fs_nav_lock()
+                        self.release_fs_nav_lock();
                     }
                 },
                 CollectionNavigationAction::OuterGrid { .. } => {}

@@ -253,7 +253,7 @@ struct LocalVerification {
 }
 
 fn read_record(root: &Path, local: &Path) -> Option<LocalVerification> {
-    let bytes = crate::addon::read_bounded_for_kind(KIND, &root.join(LOCAL_RECORD)).ok()?;
+    let bytes = crate::addon::read_bounded_for_kind(KIND, root, &root.join(LOCAL_RECORD)).ok()?;
     let record: LocalVerification = serde_json::from_slice(&bytes).ok()?;
     (record.expectations_id == LOCAL_EXPECTATIONS_ID
         && record.models_dir == local
@@ -327,7 +327,7 @@ fn prepare_startup_with_hash(
 }
 
 fn write_record(root: &Path, record: &LocalVerification) -> Result<(), String> {
-    crate::addon::reject_links_for_kind(KIND, &root.join(LOCAL_RECORD))?;
+    crate::addon::reject_links_for_kind(KIND, root, &root.join(LOCAL_RECORD))?;
     std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?;
     std::fs::write(root.join(LOCAL_RECORD), bytes).map_err(|error| error.to_string())

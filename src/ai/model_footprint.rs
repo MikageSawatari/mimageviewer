@@ -1,5 +1,6 @@
 //! Fixed, measured model estimates. Drawing never probes a GPU or runs inference.
 use super::ModelKind;
+use super::runtime::directml::AdapterDisplayState;
 use super::upscale_selection::MangaScale;
 use crate::settings::AiFeatureMode;
 use eframe::egui;
@@ -307,6 +308,27 @@ pub fn lookup_key(key: FootprintKey) -> ModelFootprint {
     table(key)
 }
 
+/// Display-only estimate; never probes the GPU or changes inference policy.
+pub fn ai_colorize_gpu_memory_note(state: &AdapterDisplayState) -> Option<String> {
+    let AdapterDisplayState::Ready(info) = state else {
+        return None;
+    };
+    // Sana's measured increase in this table (RTX 4090), plus 2 GB for display
+    // and other uses. Sub-PC2 (16 GB) recorded a colorize-only peak of 9,079 MiB.
+    // This estimate does not show a note for 12 GB-class GPUs.
+    let memory = lookup_key(FootprintKey::SanaColorize).gpu_memory_mib?;
+    let threshold_bytes = ((memory.max + 2048.0) * 1024.0 * 1024.0) as u64;
+    if info.dedicated_bytes == 0 || info.dedicated_bytes >= threshold_bytes {
+        return None;
+    }
+    // Keep the table's established MiB / 1024 = "GB" convention.
+    let dedicated_gb = info.dedicated_bytes as f64 / 1024.0_f64.powi(3);
+    let required_gb = (threshold_bytes as f64 / 1024.0_f64.powi(3)).round();
+    Some(format!(
+        "この GPU の専用メモリは {dedicated_gb:.1} GB で、AI 着色の目安（約 {required_gb:.0} GB）より少ないため、1 ページに時間がかかることがあります。"
+    ))
+}
+
 /// The grouping is separate from the values, so all consumers share one table.
 /// Manga's two scale entries use distinct 1600p ModelKind keys. These are
 /// representative estimates only, never a lookup alias for another resolution.
@@ -483,6 +505,84 @@ pub(crate) fn assert_test_table_rendered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn colorize_adapter(dedicated_bytes: u64) -> AdapterDisplayState {
+        use super::super::runtime::directml::{AdapterDisplay, AdapterKind};
+        AdapterDisplayState::Ready(AdapterDisplay {
+            name: "test GPU".into(),
+            device_id: 0,
+            dedicated_bytes,
+            shared_bytes: 0,
+            kind: AdapterKind::Discrete,
+        })
+    }
+
+    #[test]
+    fn ai_colorize_gpu_memory_note_formats_eight_gb_and_includes_all_adapter_kinds() {
+        use super::super::runtime::directml::AdapterKind;
+        let mut state = colorize_adapter(8192 * 1024 * 1024);
+        for kind in [
+            AdapterKind::Discrete,
+            AdapterKind::Integrated,
+            AdapterKind::Unknown,
+        ] {
+            let AdapterDisplayState::Ready(info) = &mut state else {
+                unreachable!();
+            };
+            info.kind = kind;
+            assert_eq!(
+                ai_colorize_gpu_memory_note(&state).as_deref(),
+                Some(
+                    "この GPU の専用メモリは 8.0 GB で、AI 着色の目安（約 10 GB）より少ないため、1 ページに時間がかかることがあります。"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn ai_colorize_gpu_memory_note_omits_unknown_zero_and_sufficient_memory() {
+        let memory = lookup_key(FootprintKey::SanaColorize)
+            .gpu_memory_mib
+            .unwrap();
+        let threshold = ((memory.max + 2048.0) * 1024.0 * 1024.0) as u64;
+        for state in [
+            AdapterDisplayState::Checking,
+            AdapterDisplayState::Unavailable,
+            colorize_adapter(0),
+            colorize_adapter(10240 * 1024 * 1024),
+            colorize_adapter(12288 * 1024 * 1024),
+            colorize_adapter(threshold),
+        ] {
+            assert_eq!(ai_colorize_gpu_memory_note(&state), None, "{state:?}");
+        }
+        assert!(ai_colorize_gpu_memory_note(&colorize_adapter(threshold - 1)).is_some());
+    }
+
+    #[test]
+    fn ai_colorize_gpu_memory_note_derives_threshold_from_sana_table() {
+        let replacement = ModelFootprint {
+            gpu_memory_mib: Some(EstimateRange::single(6.0 * 1024.0)),
+            ..lookup_key(FootprintKey::SanaColorize)
+        };
+        with_test_footprint(FootprintKey::SanaColorize, replacement, || {
+            let threshold = 8192 * 1024 * 1024;
+            assert_eq!(
+                ai_colorize_gpu_memory_note(&colorize_adapter(threshold)),
+                None
+            );
+            let note = ai_colorize_gpu_memory_note(&colorize_adapter(threshold - 1)).unwrap();
+            assert!(note.contains("目安（約 8 GB）"), "{note}");
+        });
+        let half_gb = ModelFootprint {
+            gpu_memory_mib: Some(EstimateRange::single(6.5 * 1024.0)),
+            ..replacement
+        };
+        with_test_footprint(FootprintKey::SanaColorize, half_gb, || {
+            let note = ai_colorize_gpu_memory_note(&colorize_adapter(8192 * 1024 * 1024)).unwrap();
+            assert!(note.contains("目安（約 9 GB）"), "{note}");
+        });
+        assert!(ai_colorize_gpu_memory_note(&colorize_adapter(8192 * 1024 * 1024)).is_some());
+    }
 
     #[test]
     fn sana_colorize_footprint_preserves_measured_conditions() {

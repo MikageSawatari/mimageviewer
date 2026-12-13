@@ -287,3 +287,55 @@ fn generic_owner_cannot_remove_or_replace_an_engine_pack() {
     assert!(matches!(startup(temp.path()), TrtEngineState::Usable(_)));
     assert!(!temp.path().join(REMOVE_PENDING).exists());
 }
+
+#[cfg(windows)]
+#[test]
+fn startup_parent_junction_allows_engine_checks_and_reserved_removal() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("keep"), b"keep").unwrap();
+    let link = temp.path().join("link");
+    let _junction = crate::addon::TestJunction::new(&link, &real);
+    let root = link.join("data/addons/mangajanai-trt");
+    assert_eq!(
+        startup(&root),
+        TrtEngineState::Unusable(TrtEngineUnavailable::Missing)
+    );
+    installed_fixture(&root);
+    assert!(matches!(startup(&root), TrtEngineState::Usable(_)));
+    reserve_removal(&root).unwrap();
+    assert_eq!(
+        startup(&root),
+        TrtEngineState::Unusable(TrtEngineUnavailable::Missing)
+    );
+    assert!(!root.join("packs").exists());
+    assert!(!root.join(REMOVE_PENDING).exists());
+    assert_eq!(fs::read(real.join("keep")).unwrap(), b"keep");
+}
+
+#[cfg(windows)]
+#[test]
+fn startup_marker_check_failure_is_corrupt_but_failed_confirmed_removal_stays_pending() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data/addons/mangajanai-trt");
+    installed_fixture(&root);
+    let outside = temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), b"keep").unwrap();
+    {
+        let _junction = crate::addon::TestJunction::new(&root.join(REMOVE_PENDING), &outside);
+        assert!(matches!(
+            startup(&root),
+            TrtEngineState::Unusable(TrtEngineUnavailable::Corrupt(_))
+        ));
+    }
+    reserve_removal(&root).unwrap();
+    let _junction = crate::addon::TestJunction::new(&root.join("downloads"), &outside);
+    assert_eq!(
+        startup(&root),
+        TrtEngineState::Unusable(TrtEngineUnavailable::RemovalPending)
+    );
+    assert!(root.join(REMOVE_PENDING).exists());
+    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
+}

@@ -120,7 +120,16 @@ pub(crate) fn draw_controls(
     draw_availability(ui, availability);
 }
 
+pub(crate) fn draw_gpu_memory_note(ui: &mut egui::Ui) {
+    if let Some(note) = crate::ai::model_footprint::ai_colorize_gpu_memory_note(
+        &crate::ai::runtime::directml::directml_adapter_display(),
+    ) {
+        ui.label(egui::RichText::new(note).weak());
+    }
+}
+
 pub(crate) fn draw_availability(ui: &mut egui::Ui, availability: &AiColorizeAvailability) {
+    draw_gpu_memory_note(ui);
     use AiColorizeAvailabilityKind::*;
     let note = match &availability.kind {
         Ready => return,
@@ -146,6 +155,58 @@ pub(crate) fn draw_availability(ui: &mut egui::Ui, availability: &AiColorizeAvai
 mod tests {
     use super::*;
     use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn ai_colorize_gpu_memory_note_follows_panel_availability_routes() {
+        use crate::ai::runtime::directml::{
+            AdapterDisplay, AdapterDisplayState, AdapterKind, with_test_adapter_display,
+        };
+        let adapter = AdapterDisplayState::Ready(AdapterDisplay {
+            name: "test GPU".into(),
+            device_id: 0,
+            dedicated_bytes: 8192 * 1024 * 1024,
+            shared_bytes: 0,
+            kind: AdapterKind::Discrete,
+        });
+        let note = "この GPU の専用メモリは 8.0 GB で、AI 着色の目安（約 10 GB）より少ないため、1 ページに時間がかかることがあります。";
+        with_test_adapter_display(adapter, || {
+            for method in [ColorizeMethod::Ai, ColorizeMethod::Lut] {
+                for kind in [
+                    AiColorizeAvailabilityKind::Ready,
+                    AiColorizeAvailabilityKind::ModeRestricted,
+                ] {
+                    let should_show = method == ColorizeMethod::Ai
+                        || matches!(kind, AiColorizeAvailabilityKind::ModeRestricted);
+                    let availability = AiColorizeAvailability { kind, revision: 1 };
+                    let mut params = ColorizeParams::default();
+                    params.method = method;
+                    let before = params.clone();
+                    let mut harness = crate::test_ui::builder()
+                        .with_context_setup(crate::ui_fonts::configure_fonts)
+                        .with_size(egui::vec2(600.0, 700.0))
+                        .build_ui(|ui| {
+                            let mut changed = false;
+                            let mut dragging = false;
+                            assert!(!draw_method(ui, &mut params, &availability, &mut changed));
+                            if params.method == ColorizeMethod::Ai {
+                                draw_controls(
+                                    ui,
+                                    &mut params,
+                                    &availability,
+                                    &mut changed,
+                                    &mut dragging,
+                                );
+                            }
+                            assert!(!changed);
+                            assert!(!dragging);
+                            assert_eq!(params, before);
+                        });
+                    harness.run();
+                    assert_eq!(harness.query_by_label(note).is_some(), should_show);
+                }
+            }
+        });
+    }
 
     #[test]
     fn ai_colorize_gpu_unavailable_disables_selection_and_preserves_values() {

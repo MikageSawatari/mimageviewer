@@ -1327,3 +1327,142 @@ fn startup_links_a_preexisting_parent_marker_before_consuming_both_packs() {
     assert!(!engine_root.join(REMOVE_PENDING).exists());
     assert_eq!(fs::read(sibling.join("kept")).unwrap(), b"sibling");
 }
+
+#[cfg(windows)]
+#[test]
+fn startup_parent_junction_preserves_states_and_links_only_confirmed_removal_to_trt() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("keep"), b"keep").unwrap();
+    let link = temp.path().join("link");
+    let _junction = crate::addon::TestJunction::new(&link, &real);
+    let root = link.join("data/addons/mangajanai");
+    let engine_root = link.join("data/addons/mangajanai-trt");
+    let cancel = AtomicBool::new(false);
+    let (state, event) = run_task(Task::Startup, &root, &cancel, &|_| {});
+    assert_eq!(state, InstallationState::Missing);
+    assert!(matches!(event, AddonEvent::StatusChanged));
+    installed_fixture(&root);
+    trt::tests::installed_fixture(&engine_root);
+    for removal in [false, true] {
+        if removal {
+            reserve_removal(&root).unwrap();
+        }
+        let ready = std::cell::RefCell::new(None);
+        let (_, engines, event) = run_owner_task(
+            Task::Startup,
+            &root,
+            &engine_root,
+            &cancel,
+            &|_| {},
+            &|state| *ready.borrow_mut() = Some(state),
+        );
+        assert!(matches!(
+            event,
+            MangaAddonEvent::Models(AddonEvent::StatusChanged)
+        ));
+        if removal {
+            assert_eq!(ready.into_inner().unwrap(), InstallationState::Missing);
+            assert_eq!(
+                engines.unwrap(),
+                TrtEngineState::Unusable(TrtEngineUnavailable::Missing)
+            );
+            assert!(!root.join("packs").exists());
+            assert!(!engine_root.join("packs").exists());
+            assert!(!root.join(REMOVE_PENDING).exists());
+            assert!(!engine_root.join(REMOVE_PENDING).exists());
+        } else {
+            assert!(matches!(
+                ready.into_inner().unwrap(),
+                InstallationState::Installed(_)
+            ));
+            assert!(matches!(engines.unwrap(), TrtEngineState::Usable(_)));
+        }
+    }
+    assert_eq!(fs::read(real.join("keep")).unwrap(), b"keep");
+}
+
+#[cfg(windows)]
+#[test]
+fn startup_marker_check_failure_is_missing_but_failed_confirmed_removal_stays_pending() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data/addons/mangajanai");
+    let engine_root = temp.path().join("data/addons/mangajanai-trt");
+    installed_fixture(&root);
+    trt::tests::installed_fixture(&engine_root);
+    let outside = temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), b"keep").unwrap();
+    let cancel = AtomicBool::new(false);
+    {
+        let _junction = crate::addon::TestJunction::new(&root.join(REMOVE_PENDING), &outside);
+        assert!(matches!(
+            startup(&root),
+            Err(crate::addon::StartupError::Check(_))
+        ));
+        let ready = std::cell::RefCell::new(None);
+        let (_, engines, event) = run_owner_task(
+            Task::Startup,
+            &root,
+            &engine_root,
+            &cancel,
+            &|_| {},
+            &|state| *ready.borrow_mut() = Some(state),
+        );
+        assert_eq!(ready.into_inner().unwrap(), InstallationState::Missing);
+        assert!(matches!(
+            event,
+            MangaAddonEvent::Models(AddonEvent::Error { .. })
+        ));
+        assert!(matches!(engines.unwrap(), TrtEngineState::Usable(_)));
+        assert!(!engine_root.join(REMOVE_PENDING).exists());
+        let (state, event) = run_task(Task::ReserveRemoval, &root, &cancel, &|_| {});
+        assert_eq!(state, InstallationState::RemovalPending);
+        assert!(matches!(event, AddonEvent::Error { .. }));
+    }
+    reserve_removal(&root).unwrap();
+    let _junction = crate::addon::TestJunction::new(&root.join("downloads"), &outside);
+    assert!(matches!(
+        startup(&root),
+        Err(crate::addon::StartupError::Removal(_))
+    ));
+    let (state, event) = run_task(Task::Startup, &root, &cancel, &|_| {});
+    assert_eq!(state, InstallationState::RemovalPending);
+    assert!(matches!(event, AddonEvent::Error { .. }));
+    assert!(root.join(REMOVE_PENDING).exists());
+    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
+}
+
+#[test]
+fn startup_disconnect_is_missing_and_reserve_removal_disconnect_stays_pending() {
+    for task in [Task::Startup, Task::ReserveRemoval, Task::EngineStartup] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut owner = test_owner(temp.path().to_owned());
+        let (tx, rx) = mpsc::sync_channel(8);
+        let (next, _requests) = mpsc::channel();
+        owner.worker = Worker::Running(Running {
+            task,
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            next,
+        });
+        drop(tx);
+        assert!(matches!(
+            owner.poll(),
+            Some(
+                MangaAddonEvent::Models(AddonEvent::Error { .. })
+                    | MangaAddonEvent::Engines(AddonEvent::Error { .. })
+            )
+        ));
+        if matches!(task, Task::ReserveRemoval) {
+            assert_eq!(owner.snapshot().state, InstallationState::RemovalPending);
+        } else if matches!(task, Task::Startup) {
+            assert_eq!(owner.snapshot().state, InstallationState::Missing);
+        }
+        assert!(matches!(
+            owner.engine_snapshot().state,
+            TrtEngineState::Unusable(TrtEngineUnavailable::Corrupt(_))
+        ));
+    }
+}

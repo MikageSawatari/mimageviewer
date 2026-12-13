@@ -364,17 +364,17 @@ fn scan_with_verification(
 
 fn marker(root: &Path) -> Result<PathBuf, String> {
     let path = root.join(REMOVE_PENDING);
-    crate::addon::reject_links_for_kind(AddonKind::MangaJaNai, &path)?;
+    crate::addon::reject_links_for_kind(AddonKind::MangaJaNai, root, &path)?;
     Ok(path)
 }
 
 /// GUI startup worker only. Consume removal first; otherwise check markers,
 /// index and file sizes without reading model contents.
-fn startup(root: &Path) -> Result<InstallationState, String> {
-    let pending = marker(root)?;
+fn startup(root: &Path) -> Result<InstallationState, crate::addon::StartupError> {
+    let pending = marker(root).map_err(crate::addon::StartupError::Check)?;
     if !pending
         .try_exists()
-        .map_err(|e| format!("Check MangaJaNai removal: {e}"))?
+        .map_err(|e| crate::addon::StartupError::Check(format!("Check MangaJaNai removal: {e}")))?
     {
         return Ok(scan_with_verification(
             root,
@@ -390,17 +390,18 @@ fn startup(root: &Path) -> Result<InstallationState, String> {
     // Keep the marker until all other files have been removed successfully.
     // A failed deletion stays reserved for the next startup; no recovery loop.
     for name in ["active.json", "active.json.tmp"] {
-        remove_file(&root.join(name))?;
+        remove_file(root, &root.join(name)).map_err(crate::addon::StartupError::Removal)?;
     }
     for name in ["packs", "downloads"] {
-        crate::addon::remove_tree(AddonKind::MangaJaNai, &root.join(name))?;
+        crate::addon::remove_tree(AddonKind::MangaJaNai, root, &root.join(name))
+            .map_err(crate::addon::StartupError::Removal)?;
     }
-    remove_file(&pending)?;
+    remove_file(root, &pending).map_err(crate::addon::StartupError::Removal)?;
     Ok(InstallationState::Missing)
 }
 
-fn remove_file(path: &Path) -> Result<(), String> {
-    crate::addon::reject_links_for_kind(AddonKind::MangaJaNai, path)?;
+fn remove_file(root: &Path, path: &Path) -> Result<(), String> {
+    crate::addon::reject_links_for_kind(AddonKind::MangaJaNai, root, path)?;
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -416,7 +417,7 @@ fn reserve_removal(root: &Path) -> Result<InstallationState, String> {
 }
 
 fn readd(root: &Path, cancel: &AtomicBool) -> Result<InstallationState, String> {
-    remove_file(&marker(root)?)?;
+    remove_file(root, &marker(root)?)?;
     scan(root, cancel)
 }
 
@@ -911,7 +912,7 @@ impl MangaJaNaiAddon {
                     let (models, engines) = if task.is_engine() {
                         (None, Some(engine_state))
                     } else {
-                        let state = if matches!(task, Task::Startup | Task::ReserveRemoval) {
+                        let state = if matches!(task, Task::ReserveRemoval) {
                             InstallationState::RemovalPending
                         } else {
                             InstallationState::Missing
@@ -1142,7 +1143,13 @@ fn run_task(
     progress: &dyn Fn(InstallProgress),
 ) -> (InstallationState, AddonEvent) {
     let result = match task {
-        Task::Startup => startup(root),
+        Task::Startup => match startup(root) {
+            Ok(state) => Ok(state),
+            Err(crate::addon::StartupError::Check(message)) => {
+                return (InstallationState::Missing, log_error(message));
+            }
+            Err(crate::addon::StartupError::Removal(message)) => Err(message),
+        },
         Task::Scan => scan(root, cancel),
         Task::ReserveRemoval => reserve_removal(root),
         Task::Readd => readd(root, cancel),

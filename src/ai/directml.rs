@@ -71,6 +71,17 @@ fn select_adapter(
 
 static SELECTED_ADAPTER: OnceLock<Result<SelectedAdapter, String>> = OnceLock::new();
 
+/// Worker-only lookup. Shares inference's selection, without changing display state.
+pub(crate) fn selected_adapter_for_pressure() -> Option<((u32, i32), u64)> {
+    let selected = cached_adapter(&SELECTED_ADAPTER, enumerate_and_select)
+        .as_ref()
+        .ok()?;
+    Some((
+        (selected.luid.low, selected.luid.high),
+        selected.dedicated_bytes,
+    ))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdapterKind {
     Discrete,
@@ -98,7 +109,34 @@ static ADAPTER_DISPLAY: DisplayProbe<AdapterDisplay> = DisplayProbe::new();
 
 /// Read-only: never enumerates, creates a device, initializes or waits.
 pub fn directml_adapter_display() -> AdapterDisplayState {
+    #[cfg(test)]
+    if let Some(state) = ADAPTER_DISPLAY_OVERRIDE.with(|slot| slot.borrow().clone()) {
+        return state;
+    }
     adapter_display_state(ADAPTER_DISPLAY.get())
+}
+
+#[cfg(test)]
+thread_local! {
+    static ADAPTER_DISPLAY_OVERRIDE: std::cell::RefCell<Option<AdapterDisplayState>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Scope-bound display fixture; never changes the process-wide probe or selection.
+#[cfg(test)]
+pub(crate) fn with_test_adapter_display<R>(
+    state: AdapterDisplayState,
+    draw: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<AdapterDisplayState>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ADAPTER_DISPLAY_OVERRIDE.with(|slot| {
+                slot.replace(self.0.take());
+            });
+        }
+    }
+    let _restore = Restore(ADAPTER_DISPLAY_OVERRIDE.with(|slot| slot.replace(Some(state))));
+    draw()
 }
 
 fn adapter_display_state(value: Option<&Result<AdapterDisplay, String>>) -> AdapterDisplayState {
@@ -679,6 +717,23 @@ fn create_without_cpu_fallback<B, S, E: std::fmt::Display>(
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn adapter_display_override_restores_after_nested_scope_and_panic() {
+        let before = directml_adapter_display();
+        with_test_adapter_display(AdapterDisplayState::Unavailable, || {
+            assert_eq!(directml_adapter_display(), AdapterDisplayState::Unavailable);
+            let result = std::panic::catch_unwind(|| {
+                with_test_adapter_display(AdapterDisplayState::Checking, || {
+                    assert_eq!(directml_adapter_display(), AdapterDisplayState::Checking);
+                    panic!("display fixture unwind");
+                });
+            });
+            assert!(result.is_err());
+            assert_eq!(directml_adapter_display(), AdapterDisplayState::Unavailable);
+        });
+        assert_eq!(directml_adapter_display(), before);
+    }
 
     #[test]
     fn sana_colorize_directml_only_retries_default_with_fresh_settings_and_never_tries_cpu() {

@@ -32613,6 +32613,8 @@ impl App {
             } => {
                 // A stale history head is intentionally discarded; lease refusal is reported
                 // by the classified transition before it returns false.
+                // The continuation has left candidate, so retain its lock ownership here.
+                let owns_fs_navigation_lock = dfs_continuation.is_some();
                 if !self.start_physical_history_transition_classified_with_search_origin(
                     intent,
                     path,
@@ -32627,6 +32629,9 @@ impl App {
                     MainListRequestStage::Continuation,
                     search_origin,
                 ) {
+                    if owns_fs_navigation_lock {
+                        self.finish_rejected_classified_folder_navigation();
+                    }
                     crate::logger::log("classified physical history: request not adopted");
                 }
             }
@@ -32691,9 +32696,13 @@ impl App {
         ) || matches!(candidate.continuation.as_deref(),
             Some(ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(request)) if request.opens_entry())
         {
-            self.clear_pending_folder_nav_steps();
-            self.release_fs_nav_lock();
+            self.finish_rejected_classified_folder_navigation();
         }
+    }
+
+    fn finish_rejected_classified_folder_navigation(&mut self) {
+        self.clear_pending_folder_nav_steps();
+        self.release_fs_nav_lock();
     }
 
     #[cfg(test)]
@@ -46268,7 +46277,7 @@ impl App {
             drop(previous_pdf_enumerate);
             self.address = pdf_path.to_string_lossy().into_owned();
             self.update_global_search_address();
-            self.finish_pdf_enumerate_success_with_cause(
+            let result = self.finish_pdf_enumerate_success_with_cause(
                 pdf_path,
                 password,
                 pages,
@@ -46278,7 +46287,10 @@ impl App {
             if !neighbor_pdf_paths.is_empty() {
                 self.spawn_neighbor_pdf_prefetch_tasks(neighbor_pdf_paths);
             }
-            return FolderOpenOutcome::Loaded;
+            return match result {
+                Ok(()) => FolderOpenOutcome::Loaded,
+                Err(reason) => FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason)),
+            };
         }
 
         // ── 非同期でページ列挙をリクエスト (検証 + cache 更新) ──
@@ -46911,7 +46923,7 @@ impl App {
         pages: crate::pdf_loader::PdfEnumerateResult,
 
         restore_intent: crate::app::StartupListIntent,
-    ) {
+    ) -> Result<(), OpenAdmissionRefusal> {
         let cause = restore_intent.auto_aspect_reset_cause();
         self.finish_pdf_enumerate_success_with_cause(
             pdf_path,
@@ -46919,7 +46931,7 @@ impl App {
             pages,
             restore_intent,
             cause,
-        );
+        )
     }
 
     fn finish_pdf_enumerate_success_with_cause(
@@ -46929,7 +46941,7 @@ impl App {
         pages: crate::pdf_loader::PdfEnumerateResult,
         restore_intent: StartupListIntent,
         cause: AutoAspectResetCause,
-    ) {
+    ) -> Result<(), OpenAdmissionRefusal> {
         self.finish_pdf_enumerate_success_inner(
             pdf_path,
             password,
@@ -46937,7 +46949,7 @@ impl App {
             restore_intent,
             false,
             cause,
-        );
+        )
     }
 
     fn finish_pdf_enumerate_success_inner(
@@ -46949,7 +46961,7 @@ impl App {
         restore_intent: crate::app::StartupListIntent,
         rows_already_installed: bool,
         auto_aspect_reset_cause: AutoAspectResetCause,
-    ) {
+    ) -> Result<(), OpenAdmissionRefusal> {
         let actual_count = pages.pages.len() as u32;
         crate::logger::log(format!("  pdf: {actual_count} pages"));
         self.pdf_current_password = password.clone();
@@ -47087,7 +47099,7 @@ impl App {
                 ),
                 Err(reason) => {
                     self.show_open_admission_refusal(reason);
-                    return;
+                    return Err(reason);
                 }
             };
             let hydration = self.install_loading_items_inner(
@@ -47146,6 +47158,7 @@ impl App {
             self.handle_deferred_fs_open_outcome(outcome);
         }
         self.finish_main_list_open(restore_intent);
+        Ok(())
     }
 
     fn resume_retained_pdf_source(&mut self, phase: PdfOpenPhase) {
@@ -47306,14 +47319,15 @@ impl App {
                     }
                 }
                 // The warm rows already consumed this request's Navigation reason.
-                PdfOpenPhase::CommittedVerification { .. } => self
-                    .finish_pdf_enumerate_success_with_cause(
+                PdfOpenPhase::CommittedVerification { .. } => {
+                    let _ = self.finish_pdf_enumerate_success_with_cause(
                         pdf_path,
                         password,
                         pages,
                         restore_intent.clone(),
                         AutoAspectResetCause::Reload,
-                    ),
+                    );
+                }
             },
             Err(e) => {
                 let failure = PdfOpenFailure::from(e.clone());
@@ -50008,7 +50022,7 @@ impl App {
                 self.finish_main_list_open(restore_intent.clone())
             }
             sidecar_restore::FirstDisplayAction::Pdf { pages, password } => {
-                self.finish_pdf_enumerate_success_inner(
+                let _ = self.finish_pdf_enumerate_success_inner(
                     source_path.clone(),
                     password,
                     pages,
@@ -101437,6 +101451,12 @@ impl App {
         );
     }
 
+    pub(crate) fn poll_gpu_pressure_notice(&mut self) {
+        if let Some(notice) = crate::ai::gpu_pressure::take_pressure_notice() {
+            self.show_feedback_warning(notice.to_owned());
+        }
+    }
+
     pub(crate) fn show_feedback_warning(&mut self, text: String) {
         self.publish_feedback_toast(
             text,
@@ -111054,6 +111074,8 @@ impl eframe::App for App {
             ctx.input(|input| input.viewport().minimized.unwrap_or(false)),
             crate::log_writer::take_error,
         );
+        crate::ai::gpu_pressure::install_repaint(ctx);
+        self.poll_gpu_pressure_notice();
         self.startup_window_geometry
             .begin_frame(ctx.cumulative_frame_nr());
         self.apply_deferred_initial_size(ctx, frame);

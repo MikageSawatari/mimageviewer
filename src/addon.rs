@@ -1067,9 +1067,51 @@ struct ActivePointer {
     model_id: String,
 }
 
-/// Reject reparse points in every existing component, including parent paths.
-pub(crate) fn reject_links_for_kind(kind: AddonKind, path: &Path) -> Result<(), String> {
-    reject_pack_links(kind, path).map_err(PackScanError::message)
+/// Test-owned junction: unlink only the junction before TempDir recurses.
+#[cfg(all(test, windows))]
+pub(crate) struct TestJunction(PathBuf);
+
+#[cfg(all(test, windows))]
+impl TestJunction {
+    pub(crate) fn new(link: &Path, destination: &Path) -> Self {
+        use std::os::windows::process::CommandExt;
+        // cmd.exe reads "/name" inside a path as a switch: pass backslashes only.
+        let native =
+            |path: &Path| PathBuf::from(path.as_os_str().to_string_lossy().replace('/', "\\"));
+        let output = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(native(link))
+            .arg(native(destination))
+            .creation_flags(0x08000000)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        Self(link.to_path_buf())
+    }
+}
+
+#[cfg(all(test, windows))]
+impl Drop for TestJunction {
+    fn drop(&mut self) {
+        fs::remove_dir(&self.0).expect("unlink test junction before recursive cleanup");
+    }
+}
+
+/// Startup may reserve deletion only after observing the removal marker.
+#[derive(Debug)]
+pub(crate) enum StartupError {
+    Check(String),
+    Removal(String),
+}
+
+/// Reject reparse points from the addon root down, including the root itself.
+/// Ancestors above that deletion boundary may be user-managed junctions.
+pub(crate) fn reject_links_for_kind(
+    kind: AddonKind,
+    root: &Path,
+    path: &Path,
+) -> Result<(), String> {
+    reject_pack_links(kind, root, path).map_err(PackScanError::message)
 }
 
 /// Startup must distinguish unreadable data from evidence of a missing/invalid pack.
@@ -1102,10 +1144,56 @@ impl From<String> for PackScanError {
     }
 }
 
-fn reject_pack_links(kind: AddonKind, path: &Path) -> Result<(), PackScanError> {
+fn reject_pack_links(kind: AddonKind, root: &Path, path: &Path) -> Result<(), PackScanError> {
     let label = kind.label();
-    for component in path.ancestors() {
-        match fs::symlink_metadata(component) {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| format!("{label} path is outside its addon root: {}", path.display()))?;
+    // Components normalizes away interior/trailing dots. Locate the boundary in
+    // the raw spelling too: dots above it belong to the caller's root, whereas
+    // root/./file and root/. must be rejected. Split only on ASCII separators so
+    // non-Unicode Windows names remain lossless.
+    let separator = |byte: &u8| std::path::is_separator(char::from(*byte));
+    let mut parts = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .split(separator)
+        .filter(|part| !part.is_empty())
+        .peekable();
+    for part in root
+        .as_os_str()
+        .as_encoded_bytes()
+        .split(separator)
+        .filter(|part| !part.is_empty())
+    {
+        if part == b"." {
+            if parts.peek() == Some(&part) {
+                parts.next();
+            }
+        } else {
+            while parts.peek() == Some(&b".".as_slice()) {
+                parts.next();
+            }
+            // strip_prefix already compared the platform path components.
+            if parts.next().is_none() {
+                return Err(format!("{label} path does not match its addon root").into());
+            }
+        }
+    }
+    if relative
+        .components()
+        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        || parts.any(|part| part == b".")
+    {
+        return Err(format!("{label} path has invalid components: {}", path.display()).into());
+    }
+    // Walk outward from the trusted boundary before inspecting any child.
+    let mut checked = root.to_path_buf();
+    for component in std::iter::once(root.to_path_buf()).chain(relative.components().map(|part| {
+        checked.push(part.as_os_str());
+        checked.clone()
+    })) {
+        match fs::symlink_metadata(&component) {
             Ok(metadata) => {
                 let mut link = metadata.file_type().is_symlink();
                 #[cfg(windows)]
@@ -1127,13 +1215,17 @@ fn reject_pack_links(kind: AddonKind, path: &Path) -> Result<(), PackScanError> 
     Ok(())
 }
 
-pub(crate) fn read_bounded_for_kind(kind: AddonKind, path: &Path) -> Result<Vec<u8>, String> {
-    read_pack_manifest(kind, path).map_err(PackScanError::message)
+pub(crate) fn read_bounded_for_kind(
+    kind: AddonKind,
+    root: &Path,
+    path: &Path,
+) -> Result<Vec<u8>, String> {
+    read_pack_manifest(kind, root, path).map_err(PackScanError::message)
 }
 
-fn read_pack_manifest(kind: AddonKind, path: &Path) -> Result<Vec<u8>, PackScanError> {
+fn read_pack_manifest(kind: AddonKind, root: &Path, path: &Path) -> Result<Vec<u8>, PackScanError> {
     let label = kind.label();
-    reject_pack_links(kind, path)?;
+    reject_pack_links(kind, root, path)?;
     let mut bytes = Vec::new();
     File::open(path)
         .map_err(|e| PackScanError::io(format!("Open {}", path.display()), e))?
@@ -1213,17 +1305,20 @@ pub(crate) fn scan_pack_for_startup(
     verification: PackVerification,
 ) -> Result<Option<(ModelIndex, PathBuf)>, PackScanError> {
     let label = kind.label();
-    reject_pack_links(kind, root)?;
+    reject_pack_links(kind, root, root)?;
+    // Downloads are part of the same owned tree even for a read-only scan.
+    reject_pack_links(kind, root, &root.join("downloads"))?;
     let pointer_path = root.join("active.json");
-    reject_pack_links(kind, &pointer_path)?;
+    reject_pack_links(kind, root, &pointer_path)?;
     if !pointer_path
         .try_exists()
         .map_err(|e| PackScanError::io(format!("Read active {label}"), e))?
     {
         return Ok(None);
     }
-    let pointer: ActivePointer = serde_json::from_slice(&read_pack_manifest(kind, &pointer_path)?)
-        .map_err(|e| format!("Invalid {label} active.json: {e}"))?;
+    let pointer: ActivePointer =
+        serde_json::from_slice(&read_pack_manifest(kind, root, &pointer_path)?)
+            .map_err(|e| format!("Invalid {label} active.json: {e}"))?;
     if pointer.schema != 1 {
         return Err(PackScanError::Invalid(format!(
             "Unsupported {label} active pointer"
@@ -1232,16 +1327,19 @@ pub(crate) fn scan_pack_for_startup(
     validate_name_for_kind(kind, &pointer.model_id)?;
     let pack = root.join("packs").join(&pointer.model_id);
     let sentinel = pack.join("INSTALL_OK");
-    reject_pack_links(kind, &sentinel)?;
+    reject_pack_links(kind, root, &sentinel)?;
     if !sentinel
         .try_exists()
         .map_err(|e| PackScanError::io(format!("Read {label} sentinel"), e))?
     {
         return Ok(None);
     }
-    let index: ModelIndex =
-        serde_json::from_slice(&read_pack_manifest(kind, &pack.join(kind.index_name()))?)
-            .map_err(|e| format!("Invalid installed {label} index: {e}"))?;
+    let index: ModelIndex = serde_json::from_slice(&read_pack_manifest(
+        kind,
+        root,
+        &pack.join(kind.index_name()),
+    )?)
+    .map_err(|e| format!("Invalid installed {label} index: {e}"))?;
     index.validate_for(kind)?;
     if index.model_id != pointer.model_id {
         return Err(PackScanError::Invalid(format!(
@@ -1250,7 +1348,7 @@ pub(crate) fn scan_pack_for_startup(
     }
     for file in &index.files {
         let path = pack.join(&file.name);
-        reject_pack_links(kind, &path)?;
+        reject_pack_links(kind, root, &path)?;
         let metadata = fs::metadata(&path)
             .map_err(|e| PackScanError::io(format!("{label} file missing"), e))?;
         if !metadata.is_file()
@@ -1268,9 +1366,9 @@ pub(crate) fn scan_pack_for_startup(
     Ok(Some((index, pack)))
 }
 
-pub(crate) fn remove_tree(kind: AddonKind, path: &Path) -> Result<(), String> {
+pub(crate) fn remove_tree(kind: AddonKind, root: &Path, path: &Path) -> Result<(), String> {
     let label = kind.label();
-    reject_links_for_kind(kind, path)?;
+    reject_links_for_kind(kind, root, path)?;
     if !path
         .try_exists()
         .map_err(|e| format!("Check {label} directory: {e}"))?
@@ -1282,13 +1380,13 @@ pub(crate) fn remove_tree(kind: AddonKind, path: &Path) -> Result<(), String> {
     for entry in fs::read_dir(path).map_err(|e| format!("Read {label} directory: {e}"))? {
         let entry = entry.map_err(|e| format!("Read {label} entry: {e}"))?;
         let path = entry.path();
-        reject_links_for_kind(kind, &path)?;
+        reject_links_for_kind(kind, root, &path)?;
         if entry
             .file_type()
             .map_err(|e| format!("Read {label} type: {e}"))?
             .is_dir()
         {
-            remove_tree(kind, &path)?;
+            remove_tree(kind, root, &path)?;
         } else {
             fs::remove_file(path).map_err(|e| format!("Remove {label} file: {e}"))?;
         }
@@ -1298,15 +1396,15 @@ pub(crate) fn remove_tree(kind: AddonKind, path: &Path) -> Result<(), String> {
 
 fn remove_for_kind(kind: AddonKind, root: &Path) -> Result<(), String> {
     let label = kind.label();
-    reject_links_for_kind(kind, root)?;
+    reject_links_for_kind(kind, root, root)?;
     let active = root.join("active.json");
-    reject_links_for_kind(kind, &active)?;
+    reject_links_for_kind(kind, root, &active)?;
     match fs::remove_file(active) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("Remove {label} pointer: {error}")),
     }
-    remove_tree(kind, root)
+    remove_tree(kind, root, root)
 }
 
 fn install_for_kind(
@@ -1330,19 +1428,19 @@ pub(crate) fn install_with_progress_for_kind(
 ) -> Result<String, String> {
     let label = kind.label();
     let (index, raw) = fetch_validated_index_for_kind(kind, base, cancel)?;
-    reject_links_for_kind(kind, root)?;
+    reject_links_for_kind(kind, root, root)?;
     let downloads = root.join("downloads").join(&index.model_id);
-    reject_links_for_kind(kind, &downloads)?;
+    reject_links_for_kind(kind, root, &downloads)?;
     fs::create_dir_all(&downloads).map_err(|e| format!("Create {label} downloads: {e}"))?;
     let staging = downloads.join("staging");
-    reject_links_for_kind(kind, &staging)?;
+    reject_links_for_kind(kind, root, &staging)?;
     fs::create_dir_all(&staging).map_err(|e| format!("Create {label} staging: {e}"))?;
     // Completed files remain useful when cancellation happens in a later file.
     // Keep only this validated index's outputs; never publish unrelated remnants.
     for entry in fs::read_dir(&staging).map_err(|e| format!("Read {label} staging: {e}"))? {
         let entry = entry.map_err(|e| format!("Read {label} staging entry: {e}"))?;
         let path = entry.path();
-        reject_links_for_kind(kind, &path)?;
+        reject_links_for_kind(kind, root, &path)?;
         if !index
             .files
             .iter()
@@ -1353,7 +1451,7 @@ pub(crate) fn install_with_progress_for_kind(
                 .map_err(|e| format!("Read {label} staging type: {e}"))?
                 .is_dir()
             {
-                remove_tree(kind, &path)?;
+                remove_tree(kind, root, &path)?;
             } else {
                 fs::remove_file(path)
                     .map_err(|e| format!("Remove {label} staging remnant: {e}"))?;
@@ -1371,7 +1469,7 @@ pub(crate) fn install_with_progress_for_kind(
     let mut done = 0;
     for file in &index.files {
         let staged_file = staging.join(&file.name);
-        reject_links_for_kind(kind, &staged_file)?;
+        reject_links_for_kind(kind, root, &staged_file)?;
         report_progress(InstallStage::Verifying, done);
         match fs::metadata(&staged_file) {
             Ok(metadata) if metadata.is_file() && metadata.len() == file.bytes => {
@@ -1388,7 +1486,7 @@ pub(crate) fn install_with_progress_for_kind(
                     };
                     for name in names {
                         let partial = downloads.join(format!("{name}.partial"));
-                        reject_links_for_kind(kind, &partial)?;
+                        reject_links_for_kind(kind, root, &partial)?;
                         match fs::remove_file(partial) {
                             Ok(()) => {}
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1424,6 +1522,7 @@ pub(crate) fn install_with_progress_for_kind(
             let mut current_done = 0;
             http::download_for_kind(
                 kind,
+                root,
                 &format!("{base}/{name}"),
                 &partial,
                 bytes,
@@ -1445,7 +1544,7 @@ pub(crate) fn install_with_progress_for_kind(
             sources.push(partial);
         }
         report_progress(InstallStage::Concatenating, done);
-        concatenate_for_kind(kind, &sources, &staged_file, file, cancel)?;
+        concatenate_for_kind(kind, root, &sources, &staged_file, file, cancel)?;
         // Verified source assets can be removed only after the whole file matches.
         for source in sources {
             fs::remove_file(source).map_err(|e| format!("Remove {label} part: {e}"))?;
@@ -1455,7 +1554,7 @@ pub(crate) fn install_with_progress_for_kind(
     fs::write(staging.join(kind.index_name()), &raw)
         .map_err(|e| format!("Save {label} index: {e}"))?;
     let packs = root.join("packs");
-    reject_links_for_kind(kind, &packs)?;
+    reject_links_for_kind(kind, root, &packs)?;
     fs::create_dir_all(&packs).map_err(|e| format!("Create {label} packs: {e}"))?;
     let destination = packs.join(&index.model_id);
     // A repair of this immutable model replaces only its own directory. No other
@@ -1463,7 +1562,7 @@ pub(crate) fn install_with_progress_for_kind(
     http::check_cancel_for_kind(kind, cancel)?;
     // Commit boundary: once replacing the destination starts, finish publishing
     // rather than allowing cancellation to leave the old pointer without a pack.
-    remove_tree(kind, &destination)?;
+    remove_tree(kind, root, &destination)?;
     report_progress(InstallStage::Installing, bytes_total);
     fs::rename(&staging, &destination).map_err(|e| format!("Publish {label} model: {e}"))?;
     fs::write(destination.join("INSTALL_OK"), b"1\n")
@@ -1474,8 +1573,8 @@ pub(crate) fn install_with_progress_for_kind(
     })
     .map_err(|e| format!("Encode {label} pointer: {e}"))?;
     let temporary = root.join("active.json.tmp");
-    reject_links_for_kind(kind, &temporary)?;
-    reject_links_for_kind(kind, &root.join("active.json"))?;
+    reject_links_for_kind(kind, root, &temporary)?;
+    reject_links_for_kind(kind, root, &root.join("active.json"))?;
     fs::write(&temporary, pointer).map_err(|e| format!("Write {label} pointer: {e}"))?;
     fs::rename(temporary, root.join("active.json"))
         .map_err(|e| format!("Publish {label} pointer: {e}"))?;
@@ -1497,19 +1596,20 @@ pub(crate) fn fetch_validated_index_for_kind(
 
 fn concatenate_for_kind(
     kind: AddonKind,
+    root: &Path,
     sources: &[PathBuf],
     output: &Path,
     file: &ModelFile,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let label = kind.label();
-    reject_links_for_kind(kind, output)?;
+    reject_links_for_kind(kind, root, output)?;
     let mut target = File::create(output).map_err(|e| format!("Create {label} model: {e}"))?;
     let mut hash = Sha256::new();
     let mut total = 0u64;
     let mut buffer = vec![0; 256 * 1024];
     for source in sources {
-        reject_links_for_kind(kind, source)?;
+        reject_links_for_kind(kind, root, source)?;
         let mut source = File::open(source).map_err(|e| format!("Open {label} part: {e}"))?;
         loop {
             http::check_cancel_for_kind(kind, cancel)?;
@@ -1552,7 +1652,14 @@ fn concatenate(
     file: &ModelFile,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    concatenate_for_kind(AddonKind::Vlm, sources, output, file, cancel)
+    concatenate_for_kind(
+        AddonKind::Vlm,
+        output.parent().unwrap(),
+        sources,
+        output,
+        file,
+        cancel,
+    )
 }
 
 #[cfg(test)]
@@ -1760,6 +1867,150 @@ mod tests {
         changed.files[0].parts[0].bytes = 6;
         changed.files[0].parts[0].name = "mmproj.gguf".into();
         assert!(changed.validate().is_err());
+    }
+
+    #[test]
+    fn link_checks_reject_paths_outside_root_and_non_normal_components() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("data/addons/vlm");
+        for path in [
+            temp.path().join("outside"),
+            root.join("../outside"),
+            root.join("packs/../../outside"),
+            root.join("packs/./file"),
+            root.join("."),
+        ] {
+            assert!(
+                reject_links_for_kind(AddonKind::Vlm, &root, &path).is_err(),
+                "{path:?}"
+            );
+        }
+        reject_links_for_kind(AddonKind::Vlm, &root, &root).unwrap();
+        reject_links_for_kind(AddonKind::Vlm, &root, &root.join("packs/model")).unwrap();
+        // Root spelling must not provide a dot allowance for descendants.
+        let dotted_root = temp.path().join("data/./addons/vlm");
+        reject_links_for_kind(AddonKind::Vlm, &dotted_root, &root.join("packs/model")).unwrap();
+        assert!(
+            reject_links_for_kind(AddonKind::Vlm, &dotted_root, &root.join("packs/./model"))
+                .is_err()
+        );
+        reject_links_for_kind(
+            AddonKind::Vlm,
+            &dotted_root,
+            &dotted_root.join("packs/model"),
+        )
+        .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn parent_junction_allows_scan_install_and_removal_without_touching_sentinels() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        let outside = temp.path().join("outside");
+        fs::create_dir(&real).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(real.join("keep"), b"real").unwrap();
+        fs::write(outside.join("keep"), b"outside").unwrap();
+        let link = temp.path().join("link");
+        let _junction = TestJunction::new(&link, &real);
+        let root = link.join("data/addons/vlm");
+        let index = write_pack(&root);
+        let cancel = AtomicBool::new(false);
+        for verification in [PackVerification::FileSizes, PackVerification::Sha256] {
+            assert!(
+                scan_pack(AddonKind::Vlm, &root, &cancel, verification)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert!(matches!(
+            scan_for_kind(AddonKind::Vlm, &root, &cancel),
+            AddonStatus::Valid { .. }
+        ));
+        remove_for_kind(AddonKind::Vlm, &root).unwrap();
+        assert!(!root.exists());
+        let (_, bodies) = fixture();
+        let mut responses = vec![ok(&serde_json::to_vec(&index).unwrap())];
+        responses.extend(bodies.iter().map(|body| ok(body)));
+        let (base, _, server) = server(responses);
+        install_with_progress_for_kind(AddonKind::Vlm, &root, &base, &cancel, &|_| {}).unwrap();
+        server.join().unwrap();
+        assert!(matches!(
+            scan_for_kind(AddonKind::Vlm, &root, &cancel),
+            AddonStatus::Valid { .. }
+        ));
+        assert!(real.join("data/addons/vlm/active.json").is_file());
+        remove_for_kind(AddonKind::Vlm, &root).unwrap();
+        assert!(!real.join("data/addons/vlm").exists());
+        assert_eq!(fs::read(real.join("keep")).unwrap(), b"real");
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"outside");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owned_junctions_reject_scan_removal_and_install_and_preserve_targets() {
+        for location in ["pack", "downloads", "root"] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("data/addons/vlm");
+            let outside = temp.path().join("outside");
+            let index = write_pack(&root);
+            let link = match location {
+                "pack" => root.join("packs").join(&index.model_id),
+                "downloads" => root.join("downloads"),
+                _ => root.clone(),
+            };
+            if link.exists() {
+                fs::rename(&link, &outside).unwrap();
+            } else {
+                fs::create_dir(&outside).unwrap();
+            }
+            fs::write(outside.join("keep"), b"outside").unwrap();
+            let _junction = TestJunction::new(&link, &outside);
+            let cancel = AtomicBool::new(false);
+            assert!(
+                scan_pack(AddonKind::Vlm, &root, &cancel, PackVerification::FileSizes).is_err(),
+                "{location}"
+            );
+            assert!(
+                scan_pack(AddonKind::Vlm, &root, &cancel, PackVerification::Sha256).is_err(),
+                "{location}"
+            );
+            assert!(matches!(
+                scan_for_kind(AddonKind::Vlm, &root, &cancel),
+                AddonStatus::Corrupt(_)
+            ));
+            // Pack replacement is checked at publication; download/root links
+            // fail immediately after fetching the index.
+            let mut responses = vec![ok(&serde_json::to_vec(&index).unwrap())];
+            if location == "pack" {
+                let (_, bodies) = fixture();
+                responses.extend(bodies.iter().map(|body| ok(body)));
+            }
+            let (base, _, server) = server(responses);
+            assert!(
+                install_with_progress_for_kind(AddonKind::Vlm, &root, &base, &cancel, &|_| {})
+                    .is_err(),
+                "{location}"
+            );
+            server.join().unwrap();
+            assert!(
+                remove_for_kind(AddonKind::Vlm, &root).is_err(),
+                "{location}"
+            );
+            assert_eq!(fs::read(outside.join("keep")).unwrap(), b"outside");
+            if location == "pack" {
+                assert_eq!(fs::read(outside.join("model.gguf")).unwrap(), b"abcdef");
+                assert!(outside.join(INDEX_NAME).is_file());
+                assert!(outside.join("INSTALL_OK").is_file());
+            } else if location == "root" {
+                assert!(outside.join("active.json").is_file());
+                let pack = outside.join("packs").join(&index.model_id);
+                assert_eq!(fs::read(pack.join("model.gguf")).unwrap(), b"abcdef");
+                assert!(pack.join(INDEX_NAME).is_file());
+                assert!(pack.join("INSTALL_OK").is_file());
+            }
+        }
     }
 
     #[test]

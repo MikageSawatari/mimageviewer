@@ -376,6 +376,54 @@ pub fn query_dxgi_video_memory_snapshot() -> Option<DxgiVideoMemorySnapshot> {
 }
 
 #[cfg(windows)]
+pub(crate) fn query_dxgi_video_memory_snapshot_for_luid(
+    luid: (u32, i32),
+) -> Option<DxgiVideoMemorySnapshot> {
+    use windows::Win32::Foundation::LUID;
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+        DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIFactory4,
+    };
+    #[cfg(test)]
+    crate::test_gpu_group::assert_gpu_test_group();
+    // Worker only; factory and adapter are released after each sample, also on error.
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory1().ok()?;
+        let adapter: IDXGIAdapter3 = factory
+            .EnumAdapterByLuid(LUID {
+                LowPart: luid.0,
+                HighPart: luid.1,
+            })
+            .ok()?;
+        let mut local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        let mut nonlocal = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        adapter
+            .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local)
+            .ok()?;
+        adapter
+            .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut nonlocal)
+            .ok()?;
+        Some(DxgiVideoMemorySnapshot {
+            local_budget_bytes: local.Budget,
+            local_current_usage_bytes: local.CurrentUsage,
+            local_available_for_reservation_bytes: local.AvailableForReservation,
+            local_current_reservation_bytes: local.CurrentReservation,
+            nonlocal_budget_bytes: nonlocal.Budget,
+            nonlocal_current_usage_bytes: nonlocal.CurrentUsage,
+            nonlocal_available_for_reservation_bytes: nonlocal.AvailableForReservation,
+            nonlocal_current_reservation_bytes: nonlocal.CurrentReservation,
+        })
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn query_dxgi_video_memory_snapshot_for_luid(
+    _luid: (u32, i32),
+) -> Option<DxgiVideoMemorySnapshot> {
+    None
+}
+
+#[cfg(windows)]
 pub fn query_current_process_gpu_process_memory_bytes() -> Option<GpuProcessMemorySnapshot> {
     let pid = std::process::id();
     let dedicated = query_gpu_process_memory_counter_bytes("Dedicated Usage", pid)?;

@@ -1549,6 +1549,8 @@ pub(crate) struct PreferencesState {
     // ── AI バックエンド ページ用のキャッシュ ────────────────────
     /// 表示取得の起動口。UI テストでは既定で何もせず、偽の起動器だけを注入する。
     pub gpu_display_starter: fn(&egui::Context),
+    /// AI 着色モデルのページ用。DirectML の選択 GPU の表示値だけを要求する (vendor / ASR の検出は起こさない)。
+    pub directml_display_starter: fn(&egui::Context),
     /// 表示 worker が得た従来の primary vendor 判定 (NVIDIA なら TRT を選べる)。
     pub gpu_vendor: Option<crate::gpu_info::GpuVendor>,
     /// TRT lifecycle owner が現在 `Attached` か (Phase 3、ホットリロード)。
@@ -1661,6 +1663,14 @@ fn start_ai_gpu_display(ctx: &egui::Context) {
     crate::ai::runtime::directml::request_adapter_display(ctx);
     crate::ai::backend_display::request(ctx);
 }
+
+#[cfg(not(test))]
+fn start_directml_display(ctx: &egui::Context) {
+    crate::ai::runtime::directml::request_adapter_display(ctx);
+}
+
+#[cfg(test)]
+fn start_directml_display(_ctx: &egui::Context) {}
 
 // Rendering preferences in a headless test must never enumerate native GPUs or
 // start the ASR inventory child. Probe tests exercise DisplayProbe with fakes.
@@ -2128,6 +2138,7 @@ impl PreferencesState {
             send_to_status: None,
             send_to_action_message: None,
             gpu_display_starter: start_ai_gpu_display,
+            directml_display_starter: start_directml_display,
             gpu_vendor: None,
             trt_worker_active: false,
             current_runtime_fallback_reason: None,

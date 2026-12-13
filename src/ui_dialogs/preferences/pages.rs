@@ -8631,6 +8631,7 @@ pub(super) fn page_manga_addon(ui: &mut egui::Ui, state: &mut PreferencesState) 
 }
 
 pub(super) fn page_sana_colorize_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    (state.directml_display_starter)(ui.ctx());
     anchored(ui, state, "sana-colorize-addon/manage", |ui, state| {
         let (download, remove, folder) = super::super::sana_colorize_addon::draw_preferences(
             ui,
@@ -13937,6 +13938,36 @@ mod ai_model_info_tests {
         harness.run();
         STARTS.with(|starts| starts.set(0));
         harness.state_mut().gpu_display_starter = fake_start;
+        harness.run_steps(2);
+        assert!(STARTS.with(|starts| starts.get()) > 0);
+    }
+
+    #[test]
+    fn sana_colorize_page_uses_injected_starter_and_defaults_to_no_probe_in_ui_tests() {
+        thread_local! {
+            static STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn fake_start(_ctx: &egui::Context) {
+            STARTS.with(|starts| starts.set(starts.get() + 1));
+        }
+        let state = PreferencesState::for_commit(
+            &Settings::default(),
+            #[cfg(windows)]
+            &[],
+        );
+        assert!(std::ptr::fn_addr_eq(
+            state.directml_display_starter,
+            super::super::start_directml_display as fn(&egui::Context)
+        ));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(900.0, 900.0))
+            .build_ui_state(|ui, state| page_sana_colorize_addon(ui, state), state);
+        // Open this page directly, without visiting the backend page or panel.
+        // The test default is a no-op and must not start native GPU queries.
+        harness.run();
+        STARTS.with(|starts| starts.set(0));
+        harness.state_mut().directml_display_starter = fake_start;
         harness.run_steps(2);
         assert!(STARTS.with(|starts| starts.get()) > 0);
     }
