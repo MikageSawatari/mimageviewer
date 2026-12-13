@@ -457,3 +457,14 @@ P1 なし。1 回目の指摘はすべて解消、または採らなかった理
 | --- | --- | --- |
 | P2: `pointer_button_targets()` はキャンセルされた離しも含む。行の `clicked()` はポインタ入力も含む | `ui_history_field.rs` の `clear_interaction_for` の注記と `vendor/egui/src/response.rs` の `clicked` / `clicked_with_keyboard_or_accessibility` を確認 | 所有の判定とクリック成立の判定を分け、キーボード・読み上げは `clicked_with_keyboard_or_accessibility()` で受ける (§6) |
 | P2: コンテナの `filter_changed` は種別・OR の変更で立ち、下書きの編集では立たない | `ui_main.rs` の favsearch バーの `filter_changed` と `response.changed() \|\| menu_changed` の分岐を確認 | 解除の接続先を `favsearch_input_edited` の分岐に訂正 (§3.6) |
+
+### 実装のレビュー 1 回目 (2026-12-13、GPT-6.1 Sol / xhigh、read-only、対象 `d206ddc27`)
+
+P1・P3 なし、P2 1 件。detached の接続 (`remove_recent_folder_entry` を既存の `main_folder_history_available()` へつなぐ) は
+**AGREE** (述語・viewport の経路を変えない、既存の所有境界への構造的な接続)。7 本の呼び出し式の値への読み替えと確定の抑止、
+離脱の保留の設定・解除、A/B の削除先と保存の順序、ログに中身を出さないこと、保存失敗の扱い、スナップショット・fixture・
+公開の説明は指摘なし。
+
+| 指摘 | 確認 | 対応 |
+| --- | --- | --- |
+| P2: 押下と境界をまたぐ移動が 1 つの pass に入り、離しが次の pass になると、× と行の結果が入れ替わる (× の左端 +1pt で押して 2pt 行側へ動かし、次の pass で離すと `Pick`。逆は `Delete`) | コードで確認、指摘どおり。pass 内では `pointer_button_targets()` が押下の位置で押下先を解決する (`vendor/egui/src/context.rs` の mIV の変更)。しかし次の pass へ持ち越す押下先は upstream の `potential_click_id` で、これは pass の**最後のポインタ位置**の `hits.click` から決まる (`vendor/egui/src/interaction.rs` の `PointerEvent::Pressed`)。原因は egui の押下先の持ち越しにあり、今の版の入力を消す × (`clear_interaction_for`) と egui のボタン一般にも同じ制限がある (本機能で生じたものではない) | 本ブランチでは直さない。正しい直し方は `vendor/egui` で `potential_click_id` を押下ごとの位置から決めることで、共有の土台 (vendor の egui) の変更になり、egui の更新 (§1.1071) とも重なる。部品だけで押下先を覚え直すのは、入力を消す × と規則が分かれる症状への対処になるので採らない。どちらに転んでも、消えるのは作り直せる履歴 1 件か、移動 1 回 (戻れる) だけ。統括へ報告し、項目にするかの判断を仰ぐ |
