@@ -5237,39 +5237,6 @@ enum BookAddMode {
     Fullscreen,
 }
 
-const FS_AI_MODEL_DIRECT_ACTIONS: &[(KeyAction, Option<&str>, &str)] = &[
-    (
-        KeyAction::FsAiModelAuto,
-        Some("auto"),
-        "自動 (画像タイプ判別)",
-    ),
-    (
-        KeyAction::FsAiModelRealEsrganX4Plus,
-        Some("realesrgan_x4plus"),
-        "写真・CG (ノイズ除去強)",
-    ),
-    (
-        KeyAction::FsAiModelRealEsrganAnime6B,
-        Some("realesrgan_anime6b"),
-        "イラスト・アニメ",
-    ),
-    (
-        KeyAction::FsAiModelRealCugan4x,
-        Some("realcugan_4x"),
-        "漫画 (トーン保持)",
-    ),
-    (
-        KeyAction::FsAiModelNmkdSiax4x,
-        Some("nmkd_siax_4x"),
-        "写真 (質感保持)",
-    ),
-    (
-        KeyAction::FsAiModelRealEsrGeneralV3,
-        Some("realesr_general_v3"),
-        "高速汎用",
-    ),
-];
-
 const FS_POST_FILTER_DIRECT_ACTIONS: &[(KeyAction, PostFilter)] = &[
     (KeyAction::FsPostFilterNearest, PostFilter::Nearest),
     (
@@ -35099,12 +35066,18 @@ impl App {
             .effective_denoise_request(params)
             .filter(|_| stages.is_none_or(|stages| stages.denoise));
         let upscale = match state {
-            crate::app::DisplayedFinalAiState::Applied { stages, .. } => {
-                stages.info.upscale_model.map(Some)
+            crate::app::DisplayedFinalAiState::Applied { stages, .. } => stages
+                .info
+                .upscale_model
+                .map(crate::ai::upscale_selection::UpscaleRequest::Model)
+                .unwrap_or(crate::ai::upscale_selection::UpscaleRequest::None),
+            _ if stages.is_none_or(|stages| stages.upscale) => {
+                crate::ai::final_pipeline::effective_base_upscale_request(
+                    self.settings.ai_feature_mode,
+                    params,
+                )
             }
-            _ => self
-                .effective_upscale_request(params)
-                .filter(|_| stages.is_none_or(|stages| stages.upscale)),
+            _ => crate::ai::upscale_selection::UpscaleRequest::None,
         };
         Some((self.ai_request_label(idx, denoise, upscale, false), state))
     }
@@ -40465,13 +40438,11 @@ impl App {
         // Shift/Alt を伴う入力まで吸収する。具体的な修飾子から先に consume する必要がある。
         let ai_direct_model = (!current_item_is_video && !fs_music_view_active)
             .then(|| {
-                FS_AI_MODEL_DIRECT_ACTIONS
-                    .iter()
-                    .find_map(|(action, key, label)| {
-                        self.keymap
-                            .consume_action(ctx, *action)
-                            .then_some((*key, *label))
-                    })
+                crate::ai::model_catalog::direct_actions().find_map(|(action, key, label)| {
+                    self.keymap
+                        .consume_action(ctx, action)
+                        .then_some((key, label))
+                })
             })
             .flatten();
         let key_u_alt = !current_item_is_video
@@ -60899,8 +60870,13 @@ impl App {
         self.ai_request_label(
             fs_idx,
             self.ai_denoise_model,
-            self.ai_upscale_enabled
-                .then_some(self.ai_upscale_model_override),
+            if self.ai_upscale_enabled {
+                self.ai_upscale_model_override
+                    .map(crate::ai::upscale_selection::UpscaleRequest::Model)
+                    .unwrap_or(crate::ai::upscale_selection::UpscaleRequest::Auto)
+            } else {
+                crate::ai::upscale_selection::UpscaleRequest::None
+            },
             show_auto_prefix,
         )
     }
@@ -60929,9 +60905,10 @@ impl App {
         }
         if stages.is_none_or(|stages| stages.upscale) {
             let mode = self.settings.ai_feature_mode;
-            let base_label =
-                crate::ai::final_pipeline::effective_base_upscale_request(mode, params)
-                    .map(|request| self.ai_request_label(idx, None, Some(request), true));
+            let request = crate::ai::final_pipeline::effective_base_upscale_request(mode, params);
+            let base_label = request
+                .is_requested()
+                .then(|| self.ai_request_label(idx, None, request, true));
             if let Some(label) = crate::ui_mangajanai::pending_upscale_label(
                 params.manga_overlay(),
                 mode,
@@ -60948,18 +60925,19 @@ impl App {
         &self,
         idx: usize,
         denoise: Option<crate::ai::ModelKind>,
-        upscale: Option<Option<crate::ai::ModelKind>>,
+        upscale: crate::ai::upscale_selection::UpscaleRequest,
         show_auto_prefix: bool,
     ) -> String {
         let mut labels = Vec::new();
         if let Some(kind) = denoise {
             labels.push(kind.display_label().to_string());
         }
-        if let Some(request) = upscale {
-            labels.push(match request {
-                Some(kind) => kind.display_label().to_string(),
-                None => self
-                    .ai_classify_cache
+        match upscale {
+            crate::ai::upscale_selection::UpscaleRequest::Model(kind) => {
+                labels.push(kind.display_label().to_string());
+            }
+            crate::ai::upscale_selection::UpscaleRequest::Auto => labels.push(
+                self.ai_classify_cache
                     .get(&idx)
                     .map(|category| {
                         if show_auto_prefix {
@@ -60969,7 +60947,9 @@ impl App {
                         }
                     })
                     .unwrap_or_else(|| "自動".to_string()),
-            });
+            ),
+            crate::ai::upscale_selection::UpscaleRequest::None
+            | crate::ai::upscale_selection::UpscaleRequest::Unknown(_) => {}
         }
         labels.join(" + ")
     }

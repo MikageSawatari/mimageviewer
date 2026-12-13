@@ -68,13 +68,16 @@ impl Target {
     }
     fn default_path(self) -> Option<PathBuf> {
         let filename = match self {
-            Self::Model(ModelKind::UpscaleRealEsrganX4Plus) => "realesrgan_x4plus.onnx",
-            Self::Model(ModelKind::UpscaleRealEsrganAnime6B) => "realesrgan_x4plus_anime_6b.onnx",
-            Self::Model(ModelKind::UpscaleRealEsrGeneralV3) => "realesr_general_x4v3.onnx",
-            Self::Model(ModelKind::UpscaleRealCugan4x) => "realcugan_4x_conservative.onnx",
-            Self::Model(ModelKind::UpscaleNmkdSiax4x) => "4x_NMKD-Siax_200k.onnx",
-            Self::Model(ModelKind::DenoiseRealplksr) => "dejpg_realplksr_otf.onnx",
             Self::Model(ModelKind::InpaintMiGan) => "migan.onnx",
+            Self::Model(kind) => {
+                let entry = mimageviewer::ai::model_catalog::builtin(kind)?;
+                let mimageviewer::ai::model_catalog::ModelLocation::Embedded(filename) =
+                    entry.location
+                else {
+                    return None;
+                };
+                filename
+            }
             _ => return None,
         };
         Some(
@@ -511,11 +514,15 @@ impl Input {
             }
             Target::Model(kind) => {
                 // Explicit local route: never ask the worker lifecycle to begin.
-                let prepared = upscale::PreparedModel::prepare_with(
+                let prepared = upscale::PreparedModel::prepare_with_backend(
                     kind,
                     path.to_path_buf(),
+                    runtime.active_backend().effective,
                     cancel,
-                    || Ok(upscale::PreparedModel::local(kind, path.to_path_buf()).route),
+                    || {
+                        upscale::PreparedModel::local(kind, path.to_path_buf())
+                            .map(|model| model.route)
+                    },
                     |path| runtime.acquire_model(kind, path).map(Some),
                 )
                 .map_err(|e| e.to_string())?;
@@ -859,6 +866,28 @@ fn reject_appdata_path(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn footprint_default_paths_preserve_released_filenames() {
+        use ModelKind::*;
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/models");
+        for (kind, filename) in [
+            (UpscaleRealEsrganX4Plus, "realesrgan_x4plus.onnx"),
+            (UpscaleRealEsrganAnime6B, "realesrgan_x4plus_anime_6b.onnx"),
+            (UpscaleRealEsrGeneralV3, "realesr_general_x4v3.onnx"),
+            (UpscaleRealCugan4x, "realcugan_4x_conservative.onnx"),
+            (UpscaleNmkdSiax4x, "4x_NMKD-Siax_200k.onnx"),
+            (DenoiseRealplksr, "dejpg_realplksr_otf.onnx"),
+            (InpaintMiGan, "migan.onnx"),
+        ] {
+            assert_eq!(
+                Target::Model(kind).default_path(),
+                Some(directory.join(filename))
+            );
+        }
+        assert_eq!(Target::Tagger.default_path(), None);
+        assert_eq!(Target::Model(SubjectMatte).default_path(), None);
+    }
+
     fn parse(raw: &[&str]) -> Result<Args, String> {
         Args::parse(raw.iter().map(|v| (*v).into()))
     }

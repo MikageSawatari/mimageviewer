@@ -11,6 +11,40 @@ use crate::settings::AiFeatureMode;
 #[cfg(test)]
 mod tests;
 
+/// Logical upscale request decoded from the unchanged saved model string.
+/// Unknown values stay in saved parameters, but do not request processing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UpscaleRequest {
+    #[default]
+    None,
+    Auto,
+    Model(ModelKind),
+    Unknown(String),
+}
+
+impl UpscaleRequest {
+    pub fn from_saved(value: Option<&str>) -> Self {
+        match value {
+            None => Self::None,
+            Some("auto") => Self::Auto,
+            Some(value) => ModelKind::from_str(value)
+                .map(Self::Model)
+                .unwrap_or_else(|| Self::Unknown(value.to_owned())),
+        }
+    }
+
+    pub fn is_requested(&self) -> bool {
+        matches!(self, Self::Auto | Self::Model(_))
+    }
+
+    pub fn model_kind(&self) -> Option<ModelKind> {
+        match self {
+            Self::Model(kind) => Some(*kind),
+            Self::None | Self::Auto | Self::Unknown(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MangaScope {
     Mono,
@@ -299,7 +333,7 @@ impl FinalAiSelection {
 pub(crate) fn upscale_candidate(mode: AiFeatureMode, params: &AdjustParams) -> bool {
     mode != AiFeatureMode::Disabled
         && (params.manga_overlay().is_some()
-            || super::final_pipeline::effective_base_upscale_request(mode, params).is_some())
+            || super::final_pipeline::effective_base_upscale_request(mode, params).is_requested())
 }
 
 pub(crate) fn resolve_upscale(
@@ -392,14 +426,15 @@ pub(crate) fn resolve_upscale(
         info.upscale_size_limited = true;
         return info;
     }
-    info.upscale_model = super::final_pipeline::effective_base_upscale_request(mode, params)
-        .and_then(|request| {
-            request.or_else(|| {
-                let category = category.unwrap_or_else(|| {
-                    super::classify::classify_heuristic(&crate::app::color_image_to_dynamic(image))
-                });
-                mode.auto_upscale_model(category)
-            })
-        });
+    info.upscale_model = match super::final_pipeline::effective_base_upscale_request(mode, params) {
+        UpscaleRequest::Model(kind) => Some(kind),
+        UpscaleRequest::Auto => {
+            let category = category.unwrap_or_else(|| {
+                super::classify::classify_heuristic(&crate::app::color_image_to_dynamic(image))
+            });
+            mode.auto_upscale_model(category)
+        }
+        UpscaleRequest::None | UpscaleRequest::Unknown(_) => None,
+    };
     info
 }

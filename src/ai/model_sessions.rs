@@ -27,29 +27,10 @@ impl SessionGroup {
 
 /// The sole group membership table, shared by main and TensorRT runtimes.
 pub(super) fn session_group(kind: ModelKind) -> Option<SessionGroup> {
-    use ModelKind::*;
-    match kind {
-        UpscaleRealEsrganX4Plus
-        | UpscaleRealEsrganAnime6B
-        | UpscaleRealEsrGeneralV3
-        | UpscaleRealCugan4x
-        | UpscaleNmkdSiax4x => Some(SessionGroup::Upscale),
-        UpscaleMangaJaNai2x1200p
-        | UpscaleMangaJaNai2x1300p
-        | UpscaleMangaJaNai2x1400p
-        | UpscaleMangaJaNai2x1500p
-        | UpscaleMangaJaNai2x1600p
-        | UpscaleMangaJaNai2x1920p
-        | UpscaleMangaJaNai2x2048p
-        | UpscaleMangaJaNai4x1200p
-        | UpscaleMangaJaNai4x1300p
-        | UpscaleMangaJaNai4x1400p
-        | UpscaleMangaJaNai4x1500p
-        | UpscaleMangaJaNai4x1600p
-        | UpscaleMangaJaNai4x1920p
-        | UpscaleMangaJaNai4x2048p => Some(SessionGroup::MangaJaNai),
-        DenoiseRealplksr | InpaintMiGan | SubjectMatte | DepthDa3MonoLarge => None,
+    if let Some(entry) = super::super::model_catalog::builtin(kind) {
+        return entry.upscale_session.then_some(SessionGroup::Upscale);
     }
+    kind.is_mangajanai().then_some(SessionGroup::MangaJaNai)
 }
 
 struct SessionUse {

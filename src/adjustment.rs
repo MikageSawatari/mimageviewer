@@ -817,12 +817,8 @@ impl AdjustParams {
         }
     }
 
-    pub fn upscale_model_kind(&self) -> Option<Option<crate::ai::ModelKind>> {
-        match self.upscale_model.as_deref() {
-            None => None,
-            Some("auto") => Some(None),
-            Some(s) => Some(Some(crate::ai::ModelKind::from_str(s)?)),
-        }
+    pub fn upscale_request(&self) -> crate::ai::upscale_selection::UpscaleRequest {
+        crate::ai::upscale_selection::UpscaleRequest::from_saved(self.upscale_model.as_deref())
     }
 
     pub fn denoise_model_kind(&self) -> Option<crate::ai::ModelKind> {

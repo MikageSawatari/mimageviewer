@@ -58,14 +58,24 @@ fn prepare(
     kind: ModelKind,
     path: PathBuf,
 ) -> PreparedModel {
-    PreparedModel::prepare_with(
-        kind,
-        path,
-        &AtomicBool::new(false),
-        || Ok(TrtInferenceRoute::direct_ml()),
-        |_| Ok(Some(acquire(runtime, environment, kind))),
+    fp32_fixture(
+        PreparedModel::prepare_with(
+            kind,
+            path,
+            &AtomicBool::new(false),
+            || Ok(TrtInferenceRoute::direct_ml()),
+            |_| Ok(Some(acquire(runtime, environment, kind))),
+        )
+        .unwrap(),
     )
-    .unwrap()
+}
+
+// The lease fixtures intentionally use synthetic fp32 graphs under MangaJaNai
+// IDs. Their tensor metadata is fixture-owned, independent of product payloads.
+fn fp32_fixture(mut model: PreparedModel) -> PreparedModel {
+    model.tensors.input_precision = ModelPrecision::Fp32;
+    model.tensors.output_precision = ModelPrecision::Fp32;
+    model
 }
 
 fn input() -> image::DynamicImage {
@@ -231,6 +241,7 @@ fn request_releases_lease_on_cancellation_tile_error_and_panic() {
     )
     .unwrap();
     // Real ORT inference succeeds, then product tile-shape validation fails.
+    let prepared = fp32_fixture(prepared);
     assert!(pipeline(&runtime, prepared, &Arc::new(AtomicBool::new(false)), None).is_err());
     assert_eq!(runtime.model_lease_count_for_test(bad_kind), 0);
 
@@ -293,6 +304,7 @@ fn failed_preparation_has_no_pin_and_two_prepared_requests_keep_two_pins() {
     )
     .unwrap();
     let y = acquire(&runtime, &environment, Y);
+    let second = fp32_fixture(second);
     let z = acquire(&runtime, &environment, Z);
     assert_eq!(runtime.model_lease_count_for_test(X), 2);
     drop(first);
@@ -412,6 +424,7 @@ fn alternating_color_and_mono_pipeline_requests_create_each_session_once() {
             },
         )
         .unwrap();
+        let prepared = fp32_fixture(prepared);
         pipeline(&runtime, prepared, &Arc::new(AtomicBool::new(false)), None).unwrap();
         assert_eq!(runtime.model_lease_count_for_test(kind), 0);
     }

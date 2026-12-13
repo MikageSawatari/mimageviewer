@@ -505,7 +505,7 @@ pub fn stage_requests_dimension_ai(
     feature_mode: crate::settings::AiFeatureMode,
 ) -> bool {
     stage.includes_ai()
-        && (crate::ai::final_pipeline::effective_upscale_request(feature_mode, params).is_some()
+        && (crate::ai::upscale_selection::upscale_candidate(feature_mode, params)
             || crate::ai::final_pipeline::effective_denoise_request(feature_mode, params).is_some())
 }
 

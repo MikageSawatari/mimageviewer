@@ -1,6 +1,6 @@
 # AI アップスケールのモデル登録と選択の設計 (§1.1073)
 
-- 状態: **設計 r1 (2026-12-13、設計担当 ClaudeCode Opus 5.5)。独立レビュー中**。実装は未着手。
+- 状態: **設計 (2026-12-13、設計担当 ClaudeCode Opus 5.5。レビュー記録は §14)**。段1は実装済み・コンパイルと自動テストは設計担当のrunnerで確認待ち。段2以降は未着手。
 - 範囲: 次の 3 つを、1 つの「モデルの登録・選択」の仕組みとして扱う。
   - (a) 利用者が持ち込む ONNX アップスケールモデル (登録・検査・選択・削除・対応外の案内)
   - (b) 条件 (元画像の幅・高さ・画素数・必要倍率・画像の種類など) やスクリプトでモデルを選ぶ仕組み
@@ -517,7 +517,11 @@ GPU メモリは PDH の「GPU Process Memory / Dedicated Usage」の標本の�
 ## 12. 実装前に確かめること (実装担当)
 
 - `ModelKind` に値を持つ枝を足す形と、別の型 (`UpscaleModelRef`) に分ける形のどちらが小さいか。`as_str()` / `display_label()` の呼び出し元 (`.as_str()` が約 110 か所、`display_label()` が約 120 か所。grep の数で、ModelKind 以外も含む) の形を見て決める。
+  - **段1の決定**: `ModelKind` は固定のまま、別の `UpscaleModelRef::{Builtin(ModelKind), User(UserModelId)}` を用意する。
+    `UserModelId` は16バイトのCopy値。既存の静的文字列APIとModelKindを含むキャッシュ鍵を維持し、持ち込みの名前は段3の写しから取得する。
 - 段 1 の登録表へ移す `match` の一覧 (§1.1・§1.11 に挙げたもの) に漏れが無いか。網羅の `match` はコンパイラが教えるので、網羅でない表引き (`upscale_models().contains` など) を重点的に探す。
+  - **段1の決定**: 登録表は通常の拡大5種とDeJPGの6行。白黒漫画14種は既存の `mangajanai_addon::MODELS` を正本に残す。
+    消しゴム・被写体マット・深度は拡大選択の対象外。置き場は型で表し、段1の行は既存の同梱だけを指す。
 - 書き出し・実体化・flipbook・Remote がすべて `select_final_ai_models` / `prepare_final_ai` を通ること (§1.10)。通らない経路があれば、枠の評価を同じ関数に入れて揃える。
 - PDF のページの正準の大きさ (§5.5) を、表示・先読み・一括書き出し・flipbook・Remote のそれぞれでどこから得るか。表示の再レンダの native 寸法 (`pdf_ai_rerender_inputs`) と Remote の `render_page_canonical_raster` の大きさが同じかを確かめ、違えば canonical raster を正とする。PDF 以外で、経路によって AI の入力の大きさが変わる場合 (書き出しの縮小デコードなど) が無いか。
 - ベクターの PDF のページの大きさ (ポイント) を、各経路で描画の前に得られるか (`PdfPageSizePoints` の取得元)。種類が未確定の間の待ちは、保持のメタデータを戻す今の経路 (`app.rs:88024`・`88696`) で、保持済みのページを描き直さずに解けるか。

@@ -58597,7 +58597,7 @@ mod pipeline_cache_refactor_tests {
         // デフォルト AdjustParams は upscale_model = None / denoise_model = None
         let params = app.effective_params(idx);
         assert!(
-            params.upscale_model_kind().is_none(),
+            params.upscale_request() == crate::ai::upscale_selection::UpscaleRequest::None,
             "fixture pre-condition: upscale model is None"
         );
         assert!(
@@ -58611,6 +58611,69 @@ mod pipeline_cache_refactor_tests {
             result.is_none(),
             "両モデル None なら final_ai_key も None (= AI 推論ジョブ不要)"
         );
+    }
+
+    #[test]
+    fn upscale_request_sync_preserves_overlay_only_and_blocked_model_state() {
+        use crate::ai::ModelKind;
+        use crate::settings::AiFeatureMode;
+        let mut app = setup_app();
+        let idx = push_image(&mut app, "C:/pics/request-sync.jpg");
+        for (saved, kind, light, high_quality) in [
+            (None, None, false, false),
+            (Some("auto"), None, true, true),
+            (Some("unknown"), None, false, false),
+            (Some("select:1"), None, false, false),
+            (
+                Some("realesr_general_v3"),
+                Some(ModelKind::UpscaleRealEsrGeneralV3),
+                true,
+                true,
+            ),
+            (
+                Some("realesrgan_anime6b"),
+                Some(ModelKind::UpscaleRealEsrganAnime6B),
+                false,
+                true,
+            ),
+        ] {
+            for mode in [
+                AiFeatureMode::Disabled,
+                AiFeatureMode::Light,
+                AiFeatureMode::HighQuality,
+            ] {
+                app.settings.ai_feature_mode = mode;
+                let base_requested = match mode {
+                    AiFeatureMode::Disabled => false,
+                    AiFeatureMode::Light => light,
+                    AiFeatureMode::HighQuality => high_quality,
+                };
+                for overlay in [None, Some("all:2x")] {
+                    app.adjustment_page_params.insert(
+                        idx,
+                        crate::adjustment::AdjustParams {
+                            upscale_model: saved.map(str::to_owned),
+                            manga_upscale: overlay.map(str::to_owned),
+                            ..Default::default()
+                        },
+                    );
+                    app.fs_transparent_bg_mode = 2;
+                    app.sync_upscale_from_preset(idx);
+                    let enabled =
+                        base_requested || (overlay.is_some() && mode != AiFeatureMode::Disabled);
+                    assert_eq!(
+                        app.ai_upscale_enabled, enabled,
+                        "{saved:?} {mode:?} {overlay:?}"
+                    );
+                    assert_eq!(
+                        app.ai_upscale_model_override,
+                        kind.filter(|_| base_requested)
+                    );
+                    assert_eq!(app.fs_transparent_bg_mode, if enabled { 0 } else { 2 });
+                    assert_eq!(app.effective_params(idx).upscale_model.as_deref(), saved);
+                }
+            }
+        }
     }
 
     /// P9-2b: AI モデル未設定で `is_idx_final_ai_done_or_skipped` が **true** を返す。

@@ -1,6 +1,6 @@
 # §1.1051 AI モデルの同梱を減らし、高画質モードのモデルを初回利用時に取得する — 検討・設計
 
-- 状態: **設計確定 (実装は未着手)**。対象は v6.2 以降 (v6.1 には入れない)。利用者の決定 Q1〜Q5 (2026-12-12、統括経由) は §9。
+- 状態: **設計確定・実装中 (ブランチ `feat/upscale-models-1073`)**。対象は v6.3 (予定) (v6.2 には入れない、2026-12-13 利用者決定)。利用者の決定 Q1〜Q5 (2026-12-12、統括経由) は §9。
 - 起点: [next-release-backlog.md §1.1051](next-release-backlog.md) (利用者の発案、2026-12-12)。
 - 正本の関連文書: 追加取得の共通の仕組みと先行例は [MangaJaNai 設計](mangajanai-925-plan.md) §3・§5.2・§5.6・§8、
   AI 機能モードは [preset-and-adjustment.md](preset-and-adjustment.md) §2、配布形態は [release-checklist.md](release-checklist.md) の Distribution。

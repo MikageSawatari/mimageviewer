@@ -18,6 +18,9 @@ pub enum AddonKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FootprintKey {
     Model(ModelKind),
+    /// User registrations have no reference measurement and expose no ID here.
+    #[allow(dead_code)] // §1.1073 stage 3: remove when registered models enter the UI.
+    UserUpscale,
     SanaColorize,
     Tagger,
     Vlm,
@@ -148,7 +151,6 @@ impl ModelFootprint {
     }
 }
 
-const IMAGE: &str = "1920×1080 の画像での目安です。初回の準備の時間は含みません。";
 const SQUARE: &str = "1024×1024 の画像での目安です。初回の準備の時間は含みません。";
 const MANGA: &str = "1200×1700 の漫画のページでの目安です。初回の準備の時間は含みません。";
 pub const ESTIMATE_NOTE: &str = "目安は GPU・設定・画像の大きさで変わります。";
@@ -193,14 +195,23 @@ fn table(key: FootprintKey) -> ModelFootprint {
         machine_label: "RTX 4060 Ti",
         ..measured(mib, PerInferenceMs(EstimateRange::single(ms)), conditions)
     };
+    if let FootprintKey::Model(kind) = key
+        && let Some(entry) = super::model_catalog::builtin(kind)
+    {
+        return image(
+            entry.memory_mib,
+            entry.processing_ms,
+            entry.footprint_conditions,
+        );
+    }
     match key {
         FootprintKey::Model(model) => match model {
-            UpscaleRealEsrganX4Plus => image(922.0, 6817.0, IMAGE),
-            UpscaleRealEsrganAnime6B => image(982.0, 3949.0, IMAGE),
-            UpscaleRealEsrGeneralV3 => image(353.0, 1053.0, IMAGE),
-            UpscaleRealCugan4x => image(588.0, 1406.0, IMAGE),
-            UpscaleNmkdSiax4x => image(1042.0, 11127.0, IMAGE),
-            DenoiseRealplksr => image(389.0, 6182.0, IMAGE),
+            UpscaleRealEsrganX4Plus
+            | UpscaleRealEsrganAnime6B
+            | UpscaleRealEsrGeneralV3
+            | UpscaleRealCugan4x
+            | UpscaleNmkdSiax4x
+            | DenoiseRealplksr => unreachable!("built-in catalog footprint"),
             UpscaleMangaJaNai2x1600p => image(1421.0, 1910.0, MANGA),
             UpscaleMangaJaNai4x1600p => image(1418.0, 7383.0, MANGA),
             InpaintMiGan => inference(
@@ -230,6 +241,15 @@ fn table(key: FootprintKey) -> ModelFootprint {
                 conditions: "この解像度のモデルは未計測です。1600p モデルの目安は倍率のツールチップで確認できます。",
                 ..image(0.0, 0.0, "")
             },
+        },
+        FootprintKey::UserUpscale => ModelFootprint {
+            gpu_memory_mib: None,
+            shared_memory_mib: None,
+            processing: None,
+            machine_label: "",
+            integrated: None,
+            memory_scope: MemoryScope::ModelIncrease,
+            conditions: "持ち込みの拡大モデルは未計測です。",
         },
         FootprintKey::Tagger => image(1162.0, 82.0, SQUARE),
         // Research ort-trial, RTX 4090, DirectML INT8, 512x736, 20 steps.

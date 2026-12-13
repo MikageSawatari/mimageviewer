@@ -1626,6 +1626,15 @@ MI-GAN / diffusion に渡す最終マスクと、オーバーレイ描画に使�
 
 ## 7. AI モジュールの構成
 
+§1.1073 段1: `ai::model_catalog` が通常の拡大5種とDeJPGの登録表を持ち、ID・表示名・倍率・精度・
+バックエンド別タイル・置き場・モード・常駐の組・TensorRT対象・メニュー順を共有する。
+白黒漫画14種の正本は `mangajanai_addon::MODELS` のまま。
+保存形式は `Option<String>` を維持し、`AdjustParams::upscale_request()` が
+`UpscaleRequest::{None, Auto, Model, Unknown}` に変換する。未知値は保存したまま要求なしとして扱う。
+`PreparedModel` は解決済みパス・倍率・タイル・入出力精度を値で保持し、推論はIDから引き直さない。
+タイル出力は両バックエンドで `[1, 3, T×s, T×s]`・精度・要素数を厳密に検査する。
+既存の保存文字列・モデル選択・キャッシュ鍵の入力は変えない。
+
 §1.969: `Settings.manga_upscale_size_limit` は直接の `AiProcessSizeLimit` で、欠落時は 4096 x 2048 未満。
 白黒漫画の実効上限は通常と白黒漫画の上限の長辺・短辺それぞれの最大値。
 画素なしの受付は重ね方・機能モード・導入 snapshot を共通の純関数へ渡し、高画質かつ導入済み／確認中なら実効上限を使う。
@@ -1668,6 +1677,7 @@ UIの変更・draggingは既存の保存/Undo経路に渡す。Remoteはpublic w
 | ファイル | 役割 |
 | --- | --- |
 | `runtime.rs` | ONNX Runtime (ort) + DirectML EP の初期化、セッションキャッシュ |
+| `model_catalog.rs` | 通常の拡大5種とDeJPGの固定の性質・置き場を一元化 |
 | `model_manager.rs` | exe 埋め込みモデルを `%APPDATA%/mimageviewer/models/` に展開 |
 | `upscale.rs` | タイル分割 + オーバーラップブレンド (2x/4x モデル) |
 | `denoise.rs` | 1x ノイズ除去 (タイル推論は upscale を流用) |

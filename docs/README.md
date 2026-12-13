@@ -296,7 +296,7 @@
 | [tensorrt-pack-distribution.md](tensorrt-pack-distribution.md) | TensorRT pack の作成・検証・配布 runbook |
 | [tensorrt-pack-release-notes.md](tensorrt-pack-release-notes.md) | TensorRT pack 配布時のリリース本文の正本 |
 | [ai-first-request-950-plan.md](ai-first-request-950-plan.md) | **§1.950 R4**。初回 TRT 待機・本体 DirectML の GPU 選択は実装済みで設計担当が関連 lib 362 件と実 GPU テストの成功を報告。ORT 警告のログと白黒漫画モデルの要求 lease・通常 2 個の LRU を追加実装、今回分のコンパイル・テスト・ログ量とメモリ実測は未実施。v5.10.1 用に v5.10.0 タグから分岐 |
-| [upscale-model-registry-plan.md](upscale-model-registry-plan.md) | **§1.1073 設計 (2026-12-13)、実装は未着手**。AI アップスケールのモデルの登録表 (同梱・取得・持ち込み)、条件・スクリプトで選ぶ「選択の型」の枠、持ち込み ONNX の対応条件と検査、キャッシュの鍵・Remote・MCP・TensorRT への波及、段階と規模 |
+| [upscale-model-registry-plan.md](upscale-model-registry-plan.md) | **§1.1073 設計 (2026-12-13)、段1実装・自動テスト確認待ち**。AI アップスケールのモデルの登録表 (同梱・取得・持ち込み)、条件・スクリプトで選ぶ「選択の型」の枠、持ち込み ONNX の対応条件と検査、キャッシュの鍵・Remote・MCP・TensorRT への波及、段階と規模 |
 | [upscale-speed-926-plan.md](upscale-speed-926-plan.md) | **§1.926 段 0 (縮小版) + 段 1 を実装。段 1 のビルド・テスト・計測は未確認**。AI アップスケールの時間の内訳、perf の区間と符号付き残差、request の raw buffer と blender、AI 用 CPU pool、CPU 完全一致テスト、同一機械での速度比較の条件。段 2〜4・作者への問い合わせは行わない |
 | [upscale-speed-926-bench.md](upscale-speed-926-bench.md) | §1.926 の隔離計測キット作成、サブ PC / サブ PC2 への受け渡し、使い捨て data dir による A/B/A/B、JSON・ログ・出力ハッシュの比較手順 |
 | [ffmpeg-lgpl-current-report.txt](ffmpeg-lgpl-current-report.txt) | 現在の同梱 FFmpeg DLL から抽出した版、ライセンス、configure flags、GPL 混入検査の監査記録。依存更新時に `collect-ffmpeg-lgpl-info.ps1` で再生成する |

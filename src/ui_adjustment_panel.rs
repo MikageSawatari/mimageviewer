@@ -10969,10 +10969,15 @@ fn draw_sliders(
     }
 
     if *settings_tab == crate::settings::AdjustmentSettingsTab::Ai {
-        let current_upscale_blocked = match params.upscale_model_kind() {
-            None => false,
-            Some(None) => ai_feature_mode == crate::settings::AiFeatureMode::Disabled,
-            Some(Some(kind)) => !ai_feature_mode.allows_upscale_model(kind),
+        let current_upscale_blocked = match params.upscale_request() {
+            crate::ai::upscale_selection::UpscaleRequest::None
+            | crate::ai::upscale_selection::UpscaleRequest::Unknown(_) => false,
+            crate::ai::upscale_selection::UpscaleRequest::Auto => {
+                ai_feature_mode == crate::settings::AiFeatureMode::Disabled
+            }
+            crate::ai::upscale_selection::UpscaleRequest::Model(kind) => {
+                !ai_feature_mode.allows_upscale_model(kind)
+            }
         };
         ui.add_enabled_ui(!read_only_params, |ui| {
             ui.label(

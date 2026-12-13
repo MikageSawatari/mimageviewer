@@ -3567,12 +3567,12 @@ impl crate::app::App {
             }),
             ai_model_catalog: remote_ai_model_catalog(ai_mode),
             post_filter: super::remote_post_filter_state(effective.post_filter),
-            effective_ai_enabled: crate::ai::final_pipeline::effective_upscale_request(
+            effective_ai_enabled: crate::ai::upscale_selection::upscale_candidate(
+                ai_mode, &effective,
+            ) || crate::ai::final_pipeline::effective_denoise_request(
                 ai_mode, &effective,
             )
-            .is_some()
-                || crate::ai::final_pipeline::effective_denoise_request(ai_mode, &effective)
-                    .is_some(),
+            .is_some(),
             read_only: RemoteAdjustmentReadOnlyState {
                 manga_overlay_label: effective.manga_overlay().map(|overlay| {
                     format!(

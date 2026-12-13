@@ -3,12 +3,13 @@
 //! 入力画像をオーバーラップ付きタイルに分割し、
 //! 各タイルを ONNX モデルでアップスケールして結合する。
 //! オーバーラップ領域は線形ブレンド（フェザリング）でタイル境界の継ぎ目を除去する。
-//! Fixed-model scale comes from the ModelKind table.
+//! Tensor properties are captured by PreparedModel before inference.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::model_catalog::ModelPrecision;
 use super::runtime::{AiRuntime, ModelLease};
 use super::{AiError, ModelKind};
 use crate::previous_run_diagnostics::checkpoint::{Dimensions, JobStage, JobUpdate};
@@ -19,8 +20,61 @@ pub struct PreparedModel {
     pub kind: ModelKind,
     pub path: PathBuf,
     pub route: super::trt_worker_lifecycle::TrtInferenceRoute,
+    pub tensors: TileTensorContract,
+    /// Filled by the user-model snapshot in the registration stage.
+    pub file_identity: Option<PreparedModelFileIdentity>,
     model_lease: Option<ModelLease>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreparedModelFileIdentity {
+    pub size: u64,
+    pub modified: std::time::SystemTime,
+}
+
+/// Request-owned tensor properties. Inference must not resolve these from an ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TileTensorContract {
+    pub scale: u32,
+    pub tile_size: u32,
+    pub input_precision: ModelPrecision,
+    pub output_precision: ModelPrecision,
+}
+
+impl TileTensorContract {
+    pub fn for_builtin(kind: ModelKind, backend: super::AiBackend) -> Result<Self, AiError> {
+        if let Some(model) = super::model_catalog::builtin(kind) {
+            return Ok(Self {
+                scale: model.scale,
+                tile_size: model.tile_size(backend),
+                input_precision: model.input_precision,
+                output_precision: model.output_precision,
+            });
+        }
+        // MangaJaNai retains its existing addon scale table and fp16 payloads.
+        if let Some(scale) = mangajanai_scale_factor(kind) {
+            return Ok(Self {
+                scale,
+                tile_size: model_tile_size(kind, backend),
+                input_precision: ModelPrecision::Fp16,
+                output_precision: ModelPrecision::Fp16,
+            });
+        }
+        Err(AiError::ImageProcessing(format!(
+            "Unsupported tiled pipeline model: {kind:?}"
+        )))
+    }
+}
+
+fn tensor_element_type(precision: ModelPrecision) -> ort::value::TensorElementType {
+    match precision {
+        ModelPrecision::Fp32 => ort::value::TensorElementType::Float32,
+        ModelPrecision::Fp16 => ort::value::TensorElementType::Float16,
+    }
+}
+
+mod tensor_contract;
+pub use tensor_contract::{TileOutputError, validate_tile_output};
 
 impl PreparedModel {
     pub fn prepare(
@@ -39,15 +93,18 @@ impl PreparedModel {
         source: Option<&super::trt_model_source::TrtModelSource>,
         cancel: &AtomicBool,
     ) -> Result<Self, AiError> {
-        Self::prepare_with(
+        Self::prepare_with_backend(
             kind,
             path,
+            runtime.active_backend().effective,
             cancel,
             || runtime.trt_route_or_begin(kind, source, cancel),
             |path| runtime.acquire_model(kind, path).map(Some),
         )
     }
 
+    /// Fixture seam with a DirectML default for a local route. Callers with a
+    /// runtime must use prepare_with_backend to preserve its effective backend.
     pub fn prepare_with(
         kind: ModelKind,
         path: PathBuf,
@@ -55,14 +112,32 @@ impl PreparedModel {
         route: impl FnOnce() -> Result<super::trt_worker_lifecycle::TrtInferenceRoute, AiError>,
         load: impl FnOnce(&Path) -> Result<Option<ModelLease>, AiError>,
     ) -> Result<Self, AiError> {
+        Self::prepare_with_backend(kind, path, super::AiBackend::DirectMl, cancel, route, load)
+    }
+
+    /// Capture tensor properties for an explicit local backend or worker route.
+    pub fn prepare_with_backend(
+        kind: ModelKind,
+        path: PathBuf,
+        local_backend: super::AiBackend,
+        cancel: &AtomicBool,
+        route: impl FnOnce() -> Result<super::trt_worker_lifecycle::TrtInferenceRoute, AiError>,
+        load: impl FnOnce(&Path) -> Result<Option<ModelLease>, AiError>,
+    ) -> Result<Self, AiError> {
         if cancel.load(Ordering::Acquire) {
             return Err(AiError::Cancelled);
         }
-        kind.pipeline_scale()?;
+        TileTensorContract::for_builtin(kind, local_backend)?;
         if !path.is_file() {
             return Err(AiError::ModelNotFound(kind));
         }
         let route = route()?;
+        let backend = if route.uses_worker() {
+            super::AiBackend::TensorRt
+        } else {
+            local_backend
+        };
+        let tensors = TileTensorContract::for_builtin(kind, backend)?;
         if cancel.load(Ordering::Acquire) {
             return Err(AiError::Cancelled);
         }
@@ -75,19 +150,23 @@ impl PreparedModel {
             kind,
             path,
             route,
+            tensors,
+            file_identity: None,
             model_lease,
         })
     }
 
     /// Explicit local route for CPU-only fixtures.
     /// Product grouped-model requests must use prepare and acquire_model.
-    pub fn local(kind: ModelKind, path: PathBuf) -> Self {
-        Self {
+    pub fn local(kind: ModelKind, path: PathBuf) -> Result<Self, AiError> {
+        Ok(Self {
             kind,
             path,
             route: super::trt_worker_lifecycle::TrtInferenceRoute::direct_ml(),
+            tensors: TileTensorContract::for_builtin(kind, super::AiBackend::Cpu)?,
+            file_identity: None,
             model_lease: None,
-        }
+        })
     }
 }
 
@@ -136,24 +215,6 @@ pub(crate) fn take_cpu_parallelization_warning() -> Option<&'static str> {
         .then_some(CPU_PARALLEL_WARNING_TEXT)
 }
 
-/// `model_tile_size` に渡すべきバックエンド種別を解決する。
-///
-/// Phase 3 アーキテクチャではメイン runtime は常に DirectML だが、TRT
-/// ワーカーへルーティングされるモデルでは TRT 用のモデル別 tile size を使うべき。
-/// `active_backend().effective` だけ見ると DirectML になってしまい、TRT 用
-/// engine cache が使えず再コンパイルが走るので、ここで dispatch を
-/// 反映する。
-fn effective_backend_for_route(
-    runtime: &AiRuntime,
-    route: &super::trt_worker_lifecycle::TrtInferenceRoute,
-) -> super::AiBackend {
-    if route.uses_worker() {
-        super::AiBackend::TensorRt
-    } else {
-        runtime.active_backend().effective
-    }
-}
-
 /// モデルごとの最適タイルサイズ (RTX 4090 で実測、`bench_ai --tile-size` 参照)。
 ///
 /// - 固定入力サイズのモデルはそのサイズでしか動かない (例: RealPLKSR 256)。
@@ -170,18 +231,17 @@ fn effective_backend_for_route(
 ///   最小なので、画像が大きくなっても 256 優位は維持される (4K/8K でも検証済み)。
 /// エンジン作成ツールもこの値を使い、実行時の入力形と一致させる。
 pub fn model_tile_size(kind: ModelKind, backend: super::AiBackend) -> u32 {
+    if let Some(model) = super::model_catalog::builtin(kind) {
+        return model.tile_size(backend);
+    }
     match mangajanai_scale_factor(kind) {
         Some(2) => return 512,
         Some(4) => return 256,
         _ => {}
     }
-    match (kind, backend) {
-        // RealPLKSR は 256x256 固定入力 (バックエンドに依らない)
-        (ModelKind::DenoiseRealplksr, _) => 256,
-        // 軽量モデル: 大タイルで GPU カーネル起動オーバーヘッドを削減
-        (ModelKind::UpscaleRealEsrGeneralV3, _) => 512,
+    match backend {
         // TensorRT は大タイルが効く (per-tile overhead 削減 + GPU 飽和)
-        (_, super::AiBackend::TensorRt) => 256,
+        super::AiBackend::TensorRt => 256,
         // DirectML / CPU は 192 (DirectML 256 はかえって遅い)
         _ => TILE_SIZE,
     }
@@ -248,6 +308,27 @@ pub fn tile_output_tensor(
             .map_err(|e| AiError::ort_status(&e, format!("extract: {e}")))?;
         Ok((shape.to_vec(), std::borrow::Cow::Borrowed(raw)))
     }
+}
+
+/// Check the model's original element type before fp16 conversion erases it.
+pub fn checked_tile_output_tensor(
+    value: &ort::value::DynValue,
+    contract: TileTensorContract,
+) -> Result<(Vec<i64>, std::borrow::Cow<'_, [f32]>), AiError> {
+    let element_type = match value.dtype() {
+        ort::value::ValueType::Tensor { ty, .. } => Some(*ty),
+        _ => None,
+    };
+    if element_type != Some(tensor_element_type(contract.output_precision)) {
+        return Err(AiError::InvalidTileOutput(TileOutputError::ElementType {
+            expected: contract.output_precision,
+            actual: element_type,
+        }));
+    }
+    let (dims, raw) = tile_output_tensor(value)?;
+    validate_tile_output(contract, &dims, element_type, raw.len())
+        .map_err(AiError::InvalidTileOutput)?;
+    Ok((dims, raw))
 }
 
 /// 1 タイル分のタイミング内訳（ベンチマーク用）。
@@ -571,7 +652,7 @@ fn upscale_with_timings_impl(
     )
 }
 
-// The seam includes model preparation, scale lookup and the complete tiled request;
+// The seam includes model preparation and the complete tiled request;
 // CPU tests can observe local loading without creating a GPU session.
 fn upscale_with_timings_using(
     runtime: &AiRuntime,
@@ -594,6 +675,8 @@ fn upscale_with_timings_using(
         path: model_path,
         route: mut inference_route,
         mut model_lease,
+        mut tensors,
+        file_identity: _,
     } = model;
     if super::runtime::model_requires_lease(model_kind)
         && !inference_route.uses_worker()
@@ -609,16 +692,18 @@ fn upscale_with_timings_using(
     } else {
         "dml"
     };
-    let effective_backend = effective_backend_for_route(runtime, &inference_route);
-    let t_detect = std::time::Instant::now();
-    let scale = model_kind.pipeline_scale()?;
+    let scale = tensors.scale;
     let scale_detect_hit = true;
-    let scale_detect_ms = t_detect.elapsed().as_secs_f64() * 1000.0;
+    let scale_detect_ms = 0.0;
     if !inference_route.uses_worker() && model_lease.is_none() {
         model_lease = load(model_kind, &model_path)?;
     }
-    let tile_size =
-        tile_size_override.unwrap_or_else(|| model_tile_size(model_kind, effective_backend));
+    // Benchmark/fixture override is still request-owned and shared by both
+    // inference routes. A fallback retains this exact tile geometry.
+    if let Some(tile_size) = tile_size_override {
+        tensors.tile_size = tile_size;
+    }
+    let tile_size = tensors.tile_size;
     let full_w = input.width().saturating_mul(scale).max(1);
     let full_h = input.height().saturating_mul(scale).max(1);
     let (out_w, out_h) = target_max_dim.map_or((full_w, full_h), |max_dim| {
@@ -650,6 +735,7 @@ fn upscale_with_timings_using(
                 &mut inference_route,
                 model_kind,
                 &model_path,
+                tensors,
                 tile_input,
                 crop_w,
                 crop_h,
@@ -1342,7 +1428,7 @@ type InferBreakdown = TileTiming;
 /// 出力 raw f32 (model 出力、値域 [0,1]) と shape から TileOutput を構築する。
 /// 戻り値は (TileOutput, post_copy_ms)。
 ///
-/// NCHW 形式の input で、ch < 3 のときは残り channel を 0 のままにする。
+/// NCHW の RGB 出力だけを変換する。不足チャンネルはエラーにする。
 ///
 /// `crop_w` / `crop_h` は出力テンソル (`raw`) を上から **crop_w × crop_h** に切り出す
 /// (= extract_tile が tile_size 固定で zero-pad した不要領域を捨てる)。
@@ -1350,19 +1436,35 @@ type InferBreakdown = TileTiming;
 /// `tile.w * scale` / `tile.h * scale` を渡す。
 fn validate_tile_output_shape(
     dims: &[i64],
+    element_count: usize,
     crop_w: usize,
     crop_h: usize,
 ) -> Result<(usize, usize, usize), AiError> {
-    let (out_ch, actual_out_h, actual_out_w) = if dims.len() >= 4 {
-        (dims[1] as usize, dims[2] as usize, dims[3] as usize)
-    } else {
-        return Err(AiError::Ort(format!("Unexpected output shape: {dims:?}")));
-    };
+    let (out_ch, actual_out_h, actual_out_w) =
+        if dims.len() == 4 && dims[0] == 1 && dims[1] == 3 && dims[2] > 0 && dims[3] > 0 {
+            (dims[1] as usize, dims[2] as usize, dims[3] as usize)
+        } else {
+            return Err(AiError::InvalidTileOutput(TileOutputError::Shape {
+                expected: [1, 3, crop_h as i64, crop_w as i64],
+                actual: dims.to_vec(),
+            }));
+        };
+    let expected = actual_out_h
+        .checked_mul(actual_out_w)
+        .and_then(|plane| plane.checked_mul(3))
+        .ok_or(AiError::InvalidTileOutput(TileOutputError::InvalidContract))?;
+    if element_count != expected {
+        return Err(AiError::InvalidTileOutput(TileOutputError::ElementCount {
+            expected,
+            actual: element_count,
+        }));
+    }
     if crop_w > actual_out_w || crop_h > actual_out_h {
-        return Err(AiError::Ort(format!(
-            "crop {}x{} larger than output {}x{}",
-            crop_w, crop_h, actual_out_w, actual_out_h
-        )));
+        return Err(AiError::InvalidTileOutput(TileOutputError::InvalidCrop {
+            width: crop_w,
+            height: crop_h,
+            output: dims.to_vec(),
+        }));
     }
     Ok((out_ch, actual_out_h, actual_out_w))
 }
@@ -1390,23 +1492,18 @@ fn build_tile_output_into(
     crop_h: usize,
     output: &mut TileOutput,
 ) -> Result<f64, AiError> {
-    let (out_ch, actual_out_h, actual_out_w) = validate_tile_output_shape(dims, crop_w, crop_h)?;
+    let (out_ch, actual_out_h, actual_out_w) =
+        validate_tile_output_shape(dims, raw.len(), crop_w, crop_h)?;
     let t_copy = std::time::Instant::now();
-    let ch = out_ch.min(3);
     let in_plane_size = actual_out_h * actual_out_w;
     let out_plane_size = crop_h * crop_w;
     output.data.resize(3 * out_plane_size, 0.0);
-    // Existing channels are overwritten below; missing channels must not retain
-    // a previous tile's values when this one has fewer than three channels.
-    if ch < 3 {
-        output.data[ch * out_plane_size..].fill(0.0);
-    }
-    for c in 0..ch {
+    for c in 0..out_ch {
         for y in 0..crop_h {
             for x in 0..crop_w {
                 let in_idx = c * in_plane_size + y * actual_out_w + x;
                 let out_idx = c * out_plane_size + y * crop_w + x;
-                let v = raw.get(in_idx).copied().unwrap_or(0.0);
+                let v = raw[in_idx];
                 output.data[out_idx] = (v * 255.0).clamp(0.0, 255.0);
             }
         }
@@ -1439,6 +1536,7 @@ fn run_tile_inference(
     route: &mut super::trt_worker_lifecycle::TrtInferenceRoute,
     model_kind: ModelKind,
     model_path: &Path,
+    tensors: TileTensorContract,
     input: ndarray::Array4<f32>,
     crop_w: usize,
     crop_h: usize,
@@ -1463,7 +1561,16 @@ fn run_tile_inference(
                 breakdown.route = "trt";
                 breakdown.tensor_build_ms = breakdown.worker_tensor_build_ms.unwrap_or(0.0);
                 breakdown.session_run_ms = breakdown.worker_session_run_ms.unwrap_or(0.0);
-                validate_tile_output_shape(&shape, crop_w, crop_h)?;
+                // The worker validates the original output precision before
+                // converting to the f32 wire representation. Check geometry
+                // and count against this request's captured contract too.
+                validate_tile_output(
+                    tensors,
+                    &shape,
+                    Some(tensor_element_type(tensors.output_precision)),
+                    raw.len(),
+                )
+                .map_err(AiError::InvalidTileOutput)?;
                 return Ok((
                     TileMessage::Raw {
                         data: raw,
@@ -1496,9 +1603,10 @@ fn run_tile_inference(
     }
     {
         // ローカル DirectML 経路 (既存)
-        runtime.with_typed_session(model_kind, |session, element_type| {
+        runtime.with_typed_session(model_kind, |session, _element_type| {
             let t0 = std::time::Instant::now();
-            let input_tensor = tile_input_tensor(input, element_type)?;
+            let input_tensor =
+                tile_input_tensor(input, Some(tensor_element_type(tensors.input_precision)))?;
             let tensor_build_ms = t0.elapsed().as_secs_f64() * 1000.0;
             observation.backend = Some(runtime.active_backend().effective.into());
             super::diagnostic_observation::publish(observation);
@@ -1509,7 +1617,7 @@ fn run_tile_inference(
             let session_run_ms = t_run.elapsed().as_secs_f64() * 1000.0;
 
             let t_extract = std::time::Instant::now();
-            let (dims, raw) = tile_output_tensor(&outputs[0])?;
+            let (dims, raw) = checked_tile_output_tensor(&outputs[0], tensors)?;
             let tensor_extract_ms = t_extract.elapsed().as_secs_f64() * 1000.0;
             let (output, post_copy_ms) = build_tile_output(&raw, &dims, crop_w, crop_h)?;
             Ok((
@@ -1578,6 +1686,21 @@ mod model_lease_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tile_conversion_rejects_missing_channels_and_short_data() {
+        use super::*;
+        assert!(matches!(
+            build_tile_output(&[0.5; 4], &[1, 1, 2, 2], 2, 2),
+            Err(AiError::InvalidTileOutput(TileOutputError::Shape { .. }))
+        ));
+        assert!(matches!(
+            build_tile_output(&[0.5; 11], &[1, 3, 2, 2], 2, 2),
+            Err(AiError::InvalidTileOutput(
+                TileOutputError::ElementCount { .. }
+            ))
+        ));
+    }
+
     #[test]
     fn mangajanai_948_scale_is_fixed_without_a_session_for_every_model() {
         for entry in crate::mangajanai_addon::MODELS {

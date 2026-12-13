@@ -37,6 +37,7 @@ pub enum DiagnosticModel {
     SubjectMatte,
     DepthDa3MonoLarge,
     SanaColorize,
+    UserUpscale,
     UpscaleMangaJaNai2x1200p,
     UpscaleMangaJaNai2x1300p,
     UpscaleMangaJaNai2x1400p,
@@ -79,6 +80,14 @@ impl From<crate::ai::ModelKind> for DiagnosticModel {
             ModelKind::UpscaleMangaJaNai4x1600p => Self::UpscaleMangaJaNai4x1600p,
             ModelKind::UpscaleMangaJaNai4x1920p => Self::UpscaleMangaJaNai4x1920p,
             ModelKind::UpscaleMangaJaNai4x2048p => Self::UpscaleMangaJaNai4x2048p,
+        }
+    }
+}
+impl From<crate::ai::model_catalog::UpscaleModelRef> for DiagnosticModel {
+    fn from(model: crate::ai::model_catalog::UpscaleModelRef) -> Self {
+        match model {
+            crate::ai::model_catalog::UpscaleModelRef::Builtin(kind) => kind.into(),
+            crate::ai::model_catalog::UpscaleModelRef::User(_) => Self::UserUpscale,
         }
     }
 }

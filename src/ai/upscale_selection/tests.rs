@@ -47,6 +47,213 @@ fn missing() -> Snapshot {
 }
 
 #[test]
+fn upscale_request_decodes_released_literal_strings_without_rewriting_saved_values() {
+    use ModelKind::*;
+    // Include legacy aliases and inference-only kinds: decoding has historically
+    // accepted them, while effective admission rejects non-menu models.
+    let models = [
+        ("realesrgan_x4plus", UpscaleRealEsrganX4Plus),
+        ("realesrgan_anime6b", UpscaleRealEsrganAnime6B),
+        ("realesr_general_v3", UpscaleRealEsrGeneralV3),
+        ("realcugan_4x", UpscaleRealCugan4x),
+        ("nmkd_siax_4x", UpscaleNmkdSiax4x),
+        ("denoise_realplksr", DenoiseRealplksr),
+        ("inpaint_migan", InpaintMiGan),
+        ("inpaint_lama", InpaintMiGan),
+        ("subject_matte", SubjectMatte),
+        ("subject_u2netp", SubjectMatte),
+        ("depth_da3_mono_large", DepthDa3MonoLarge),
+        ("mangajanai_2x_1200p", UpscaleMangaJaNai2x1200p),
+        ("mangajanai_2x_1300p", UpscaleMangaJaNai2x1300p),
+        ("mangajanai_2x_1400p", UpscaleMangaJaNai2x1400p),
+        ("mangajanai_2x_1500p", UpscaleMangaJaNai2x1500p),
+        ("mangajanai_2x_1600p", UpscaleMangaJaNai2x1600p),
+        ("mangajanai_2x_1920p", UpscaleMangaJaNai2x1920p),
+        ("mangajanai_2x_2048p", UpscaleMangaJaNai2x2048p),
+        ("mangajanai_4x_1200p", UpscaleMangaJaNai4x1200p),
+        ("mangajanai_4x_1300p", UpscaleMangaJaNai4x1300p),
+        ("mangajanai_4x_1400p", UpscaleMangaJaNai4x1400p),
+        ("mangajanai_4x_1500p", UpscaleMangaJaNai4x1500p),
+        ("mangajanai_4x_1600p", UpscaleMangaJaNai4x1600p),
+        ("mangajanai_4x_1920p", UpscaleMangaJaNai4x1920p),
+        ("mangajanai_4x_2048p", UpscaleMangaJaNai4x2048p),
+    ];
+    let mut cases = vec![
+        (None, UpscaleRequest::None),
+        (Some("auto"), UpscaleRequest::Auto),
+    ];
+    cases.extend(
+        models
+            .into_iter()
+            .map(|(saved, kind)| (Some(saved), UpscaleRequest::Model(kind))),
+    );
+    for saved in [
+        "",
+        "waifu2x_cunet",
+        "AUTO",
+        "none",
+        "select:1",
+        "user:future-model",
+        "user:00112233445566778899aabbccddeeff",
+        "unknown",
+    ] {
+        cases.push((Some(saved), UpscaleRequest::Unknown(saved.to_owned())));
+    }
+    for (saved, expected) in cases {
+        let params: AdjustParams =
+            serde_json::from_value(serde_json::json!({ "upscale_model": saved })).unwrap();
+        let before = serde_json::to_vec(params.output_cache_params().as_ref()).unwrap();
+        assert_eq!(params.upscale_request(), expected, "{saved:?}");
+        assert_eq!(params.upscale_model.as_deref(), saved);
+        assert_eq!(
+            serde_json::to_value(&params).unwrap()["upscale_model"],
+            serde_json::json!(saved)
+        );
+        assert_eq!(
+            serde_json::to_vec(params.output_cache_params().as_ref()).unwrap(),
+            before,
+            "request decoding must not normalize saved aliases or cache bytes"
+        );
+    }
+}
+
+#[test]
+fn upscale_request_admission_keeps_released_mode_overlay_and_size_key_semantics() {
+    use ModelKind::*;
+    let cases = [
+        (None, None, false, false),
+        (Some("auto"), None, true, true),
+        (
+            Some("realesrgan_x4plus"),
+            Some(UpscaleRealEsrganX4Plus),
+            false,
+            true,
+        ),
+        (
+            Some("realesrgan_anime6b"),
+            Some(UpscaleRealEsrganAnime6B),
+            false,
+            true,
+        ),
+        (
+            Some("realesr_general_v3"),
+            Some(UpscaleRealEsrGeneralV3),
+            true,
+            true,
+        ),
+        (Some("realcugan_4x"), Some(UpscaleRealCugan4x), true, true),
+        (Some("nmkd_siax_4x"), Some(UpscaleNmkdSiax4x), false, true),
+        (
+            Some("denoise_realplksr"),
+            Some(DenoiseRealplksr),
+            false,
+            false,
+        ),
+        (Some("inpaint_lama"), Some(InpaintMiGan), false, false),
+        (Some("subject_u2netp"), Some(SubjectMatte), false, false),
+        (
+            Some("mangajanai_2x_1200p"),
+            Some(UpscaleMangaJaNai2x1200p),
+            false,
+            false,
+        ),
+        (Some("waifu2x_cunet"), None, false, false),
+        (Some("select:1"), None, false, false),
+        (Some("user:future-model"), None, false, false),
+    ];
+    let normal = AiProcessSizeLimit::square(2048);
+    let manga = AiProcessSizeLimit::square(4096);
+    for (saved, kind, light, high_quality) in cases {
+        for mode in [
+            AiFeatureMode::Disabled,
+            AiFeatureMode::Light,
+            AiFeatureMode::HighQuality,
+        ] {
+            let base_requested = match mode {
+                AiFeatureMode::Disabled => false,
+                AiFeatureMode::Light => light,
+                AiFeatureMode::HighQuality => high_quality,
+            };
+            for overlay in [None, Some("all:2x"), Some("unknown")] {
+                let params = AdjustParams {
+                    upscale_model: saved.map(str::to_owned),
+                    manga_upscale: overlay.map(str::to_owned),
+                    ..Default::default()
+                };
+                let effective =
+                    crate::ai::final_pipeline::effective_base_upscale_request(mode, &params);
+                assert_eq!(
+                    effective.is_requested(),
+                    base_requested,
+                    "{saved:?} {mode:?}"
+                );
+                assert_eq!(effective.model_kind(), kind.filter(|_| base_requested));
+                let overlay_requested =
+                    overlay == Some("all:2x") && mode != AiFeatureMode::Disabled;
+                let candidate = base_requested || overlay_requested;
+                assert_eq!(upscale_candidate(mode, &params), candidate);
+                let limits = relevant_size_limits(
+                    mode,
+                    &params,
+                    normal,
+                    manga,
+                    normal,
+                    &Snapshot::installed_for_test(1),
+                );
+                assert_eq!(limits.upscale, candidate.then_some((2048, 2048)));
+                assert_eq!(
+                    limits.manga_upscale,
+                    (overlay_requested && mode == AiFeatureMode::HighQuality)
+                        .then_some((4096, 4096))
+                );
+                assert_eq!(limits.denoise, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn upscale_request_worker_resolution_preserves_auto_models_and_unknown_noops() {
+    use super::super::ImageCategory;
+    use ModelKind::*;
+    let image = egui::ColorImage::filled([4, 6], egui::Color32::GRAY);
+    for mode in [AiFeatureMode::Light, AiFeatureMode::HighQuality] {
+        for (category, high_quality_kind, light_kind) in [
+            (
+                ImageCategory::Illustration,
+                UpscaleRealEsrganAnime6B,
+                UpscaleRealEsrGeneralV3,
+            ),
+            (ImageCategory::Comic, UpscaleRealCugan4x, UpscaleRealCugan4x),
+            (
+                ImageCategory::ThreeD,
+                UpscaleRealEsrganX4Plus,
+                UpscaleRealEsrGeneralV3,
+            ),
+            (
+                ImageCategory::RealLife,
+                UpscaleRealEsrganX4Plus,
+                UpscaleRealEsrGeneralV3,
+            ),
+        ] {
+            for saved in [None, Some("auto"), Some("unknown"), Some("select:1")] {
+                let mut choice = selection(None, mode, missing());
+                choice.params.upscale_model = saved.map(str::to_owned);
+                let actual = resolve_upscale(&image, &choice, Some(category));
+                let expected = (saved == Some("auto")).then_some(if mode == AiFeatureMode::Light {
+                    light_kind
+                } else {
+                    high_quality_kind
+                });
+                assert_eq!(actual.upscale_model, expected);
+                assert_eq!(actual.upscale_size_limited, false);
+                assert_eq!(actual.manga_unavailable, None);
+            }
+        }
+    }
+}
+
+#[test]
 fn mangajanai_height_and_scale_boundaries_use_the_whole_input_canvas() {
     for (height, band, x2) in [
         (1, 0, false),

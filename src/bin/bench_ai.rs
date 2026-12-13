@@ -606,9 +606,10 @@ fn call_upscale(
     legacy_engine_dir: Option<&Path>,
 ) -> Result<(egui::ColorImage, UpscaleTimings), mimageviewer::ai::AiError> {
     let model = if let Some(engine_dir) = legacy_engine_dir {
-        upscale::PreparedModel::prepare_with(
+        upscale::PreparedModel::prepare_with_backend(
             model,
             model_path.to_path_buf(),
+            runtime.active_backend().effective,
             cancel,
             || runtime.trt_route_or_begin(model, source, cancel),
             |path| {

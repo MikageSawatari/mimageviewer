@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::upscale::PreparedModel;
-use super::upscale_selection::{AiResultInfo, FinalAiSelection};
+use super::upscale_selection::{AiResultInfo, FinalAiSelection, UpscaleRequest};
 use super::{ModelKind, model_manager::ModelManager, runtime::AiRuntime};
 
 pub(crate) trait FinalAiProgressSink {
@@ -76,7 +76,7 @@ pub(crate) fn final_ai_stages_in_range(
         info: AiResultInfo::default(),
         denoise: effective_denoise_request(mode, params).is_some()
             && crate::ai::upscale::should_process_rect(width, height, limits.denoise),
-        upscale: effective_upscale_request(mode, params).is_some()
+        upscale: super::upscale_selection::upscale_candidate(mode, params)
             && (crate::ai::upscale::should_process_rect(width, height, limits.upscale)
                 || super::upscale_selection::admit_overlay(params.manga_overlay(), mode, snapshot)
                     == super::upscale_selection::OverlayAdmission::Preparing),
@@ -86,27 +86,13 @@ pub(crate) fn final_ai_stages_in_range(
 pub(crate) fn effective_base_upscale_request(
     mode: crate::settings::AiFeatureMode,
     params: &crate::adjustment::AdjustParams,
-) -> Option<Option<ModelKind>> {
+) -> UpscaleRequest {
     if matches!(mode, crate::settings::AiFeatureMode::Disabled) {
-        return None;
+        return UpscaleRequest::None;
     }
-    let request = params.upscale_model_kind()?;
-    match request {
-        None => Some(None),
-        Some(kind) if mode.allows_upscale_model(kind) => Some(Some(kind)),
-        Some(_) => None,
-    }
-}
-
-/// Compatibility projection for candidate-only callers. Concrete resolution is worker-only.
-pub(crate) fn effective_upscale_request(
-    mode: crate::settings::AiFeatureMode,
-    params: &crate::adjustment::AdjustParams,
-) -> Option<Option<ModelKind>> {
-    if super::upscale_selection::upscale_candidate(mode, params) {
-        Some(effective_base_upscale_request(mode, params).flatten())
-    } else {
-        None
+    match params.upscale_request() {
+        UpscaleRequest::Model(kind) if !mode.allows_upscale_model(kind) => UpscaleRequest::None,
+        request => request,
     }
 }
 

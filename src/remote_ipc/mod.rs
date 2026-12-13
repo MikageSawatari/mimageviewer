@@ -823,14 +823,16 @@ pub(crate) fn apply_remote_adjustment_values(
     if let Some(ai) = values.ai.as_ref() {
         if let Some(key) = ai.upscale_model.as_deref()
             && key != "auto"
-            && !crate::ai::ModelKind::from_str(key)
-                .is_some_and(|model| crate::ai::ModelKind::upscale_models().contains(&model))
+            && !crate::ai::model_catalog::builtin_from_id(key).is_some_and(|entry| {
+                entry.purpose == crate::ai::model_catalog::ModelPurpose::Upscale
+            })
         {
             return Err("AI アップスケールの選択値が不正です");
         }
         if let Some(key) = ai.denoise_model.as_deref()
-            && !crate::ai::ModelKind::from_str(key)
-                .is_some_and(|model| crate::ai::ModelKind::denoise_models().contains(&model))
+            && !crate::ai::model_catalog::builtin_from_id(key).is_some_and(|entry| {
+                entry.purpose == crate::ai::model_catalog::ModelPurpose::Denoise
+            })
         {
             return Err("AI デノイズの選択値が不正です");
         }

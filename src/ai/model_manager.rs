@@ -23,6 +23,7 @@ enum EmbeddedAsset {
 }
 
 /// 埋め込みモデルの定義。
+#[derive(Clone, Copy)]
 struct EmbeddedModel {
     asset: EmbeddedAsset,
     filename: &'static str,
@@ -33,42 +34,6 @@ struct EmbeddedModel {
 
 /// exe に埋め込まれた全モデル。
 static EMBEDDED_MODELS: &[EmbeddedModel] = &[
-    EmbeddedModel {
-        asset: EmbeddedAsset::Model(ModelKind::UpscaleRealEsrganX4Plus),
-        filename: "realesrgan_x4plus.onnx",
-        #[cfg(not(feature = "portable"))]
-        bytes: include_bytes!("../../vendor/models/realesrgan_x4plus.onnx"),
-    },
-    EmbeddedModel {
-        asset: EmbeddedAsset::Model(ModelKind::UpscaleRealEsrganAnime6B),
-        filename: "realesrgan_x4plus_anime_6b.onnx",
-        #[cfg(not(feature = "portable"))]
-        bytes: include_bytes!("../../vendor/models/realesrgan_x4plus_anime_6b.onnx"),
-    },
-    EmbeddedModel {
-        asset: EmbeddedAsset::Model(ModelKind::UpscaleRealEsrGeneralV3),
-        filename: "realesr_general_x4v3.onnx",
-        #[cfg(not(feature = "portable"))]
-        bytes: include_bytes!("../../vendor/models/realesr_general_x4v3.onnx"),
-    },
-    EmbeddedModel {
-        asset: EmbeddedAsset::Model(ModelKind::UpscaleRealCugan4x),
-        filename: "realcugan_4x_conservative.onnx",
-        #[cfg(not(feature = "portable"))]
-        bytes: include_bytes!("../../vendor/models/realcugan_4x_conservative.onnx"),
-    },
-    EmbeddedModel {
-        asset: EmbeddedAsset::Model(ModelKind::UpscaleNmkdSiax4x),
-        filename: "4x_NMKD-Siax_200k.onnx",
-        #[cfg(not(feature = "portable"))]
-        bytes: include_bytes!("../../vendor/models/4x_NMKD-Siax_200k.onnx"),
-    },
-    EmbeddedModel {
-        asset: EmbeddedAsset::Model(ModelKind::DenoiseRealplksr),
-        filename: "dejpg_realplksr_otf.onnx",
-        #[cfg(not(feature = "portable"))]
-        bytes: include_bytes!("../../vendor/models/dejpg_realplksr_otf.onnx"),
-    },
     EmbeddedModel {
         asset: EmbeddedAsset::Model(ModelKind::InpaintMiGan),
         filename: "migan.onnx",
@@ -85,6 +50,23 @@ static EMBEDDED_MODELS: &[EmbeddedModel] = &[
     // 編集用追加パック (editing_addon) からダウンロードして供給する。
     // u2netp.onnx の埋め込みは v1.1.0 開発中に廃止 (spec §9: pack 導入時のみ有効化)。
 ];
+
+fn embedded_models() -> impl Iterator<Item = EmbeddedModel> {
+    super::model_catalog::BUILTIN_MODELS
+        .iter()
+        .filter_map(|entry| {
+            let super::model_catalog::ModelLocation::Embedded(filename) = entry.location else {
+                return None;
+            };
+            Some(EmbeddedModel {
+                asset: EmbeddedAsset::Model(entry.kind),
+                filename,
+                #[cfg(not(feature = "portable"))]
+                bytes: entry.embedded_bytes,
+            })
+        })
+        .chain(EMBEDDED_MODELS.iter().copied())
+}
 
 /// 展開済みモデルディレクトリのキャッシュ。
 static MODELS_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -112,7 +94,7 @@ pub fn ensure_models_extracted() {
             return;
         }
 
-        for model in EMBEDDED_MODELS {
+        for model in embedded_models() {
             let path = dir.join(model.filename);
             let model_span = extraction_span(miv_startup::Stage::AiModel).detail(&format!(
                 "model={} bytes={} path={}",
@@ -248,8 +230,7 @@ impl ModelManager {
     }
 
     fn asset_filename(asset: EmbeddedAsset) -> Option<&'static str> {
-        EMBEDDED_MODELS
-            .iter()
+        embedded_models()
             .find(|m| m.asset == asset)
             .map(|m| m.filename)
     }

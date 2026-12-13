@@ -1,0 +1,582 @@
+//! Fixed properties of the five ordinary upscalers and DeJPG.
+//! Distribution, feature eligibility, and session residency are independent properties.
+
+use super::{AiBackend, ImageCategory, ModelKind};
+use crate::keymap::KeyAction;
+use crate::settings::AiFeatureMode;
+
+/// Stable identity for a registered file. Registration and parsing arrive in stage 3.
+#[allow(dead_code)] // §1.1073 stage 3: remove when the registry creates user identities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UserModelId(pub [u8; 16]);
+
+/// Keeps built-in static labels and IDs separate from snapshot-owned user metadata.
+#[allow(dead_code)] // §1.1073 stage 3: remove when requests carry registered models.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UpscaleModelRef {
+    Builtin(ModelKind),
+    User(UserModelId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelPrecision {
+    Fp32,
+    Fp16,
+}
+
+/// Resolving a location is a worker operation, separate from model capabilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelLocation {
+    Embedded(&'static str),
+    #[allow(dead_code)] // §1.1073 stage 3 / §1.1051: remove with pack resolution.
+    HqPack(&'static str),
+    #[allow(dead_code)] // §1.1073 stage 3 / §1.1072: remove with extra models.
+    HqPackExtra(&'static str),
+    #[allow(dead_code)] // §1.1073 stage 3: remove with user registry resolution.
+    User(UserModelId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelPurpose {
+    Upscale,
+    Denoise,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BuiltinModelDescriptor {
+    pub kind: ModelKind,
+    pub purpose: ModelPurpose,
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Attribution already shown in the software information; no acquisition is implied.
+    pub source: &'static str,
+    pub license: &'static str,
+    pub scale: u32,
+    pub input_precision: ModelPrecision,
+    pub output_precision: ModelPrecision,
+    /// DirectML, TensorRT, CPU, in that order.
+    pub tiles: [u32; 3],
+    pub location: ModelLocation,
+    pub menu_order: Option<usize>,
+    pub allows_light: bool,
+    pub upscale_session: bool,
+    pub trt_worker: bool,
+    pub direct_action: Option<KeyAction>,
+    pub auto_light: &'static [ImageCategory],
+    pub auto_high_quality: &'static [ImageCategory],
+    pub memory_mib: f64,
+    pub processing_ms: f64,
+    pub footprint_conditions: &'static str,
+    #[cfg(not(feature = "portable"))]
+    pub embedded_bytes: &'static [u8],
+}
+
+impl BuiltinModelDescriptor {
+    pub fn tile_size(&self, backend: AiBackend) -> u32 {
+        self.tiles[match backend {
+            AiBackend::DirectMl => 0,
+            AiBackend::TensorRt => 1,
+            AiBackend::Cpu => 2,
+        }]
+    }
+
+    pub fn allows_upscale(&self, mode: AiFeatureMode) -> bool {
+        self.purpose == ModelPurpose::Upscale
+            && match mode {
+                AiFeatureMode::Disabled => false,
+                AiFeatureMode::Light => self.allows_light,
+                AiFeatureMode::HighQuality => true,
+            }
+    }
+}
+
+const IMAGE: &str = "1920×1080 の画像での目安です。初回の準備の時間は含みません。";
+
+// Extraction order is preserved; menu_order independently preserves the UI order.
+pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
+    BuiltinModelDescriptor {
+        kind: ModelKind::UpscaleRealEsrganX4Plus,
+        purpose: ModelPurpose::Upscale,
+        id: "realesrgan_x4plus",
+        label: "写真・CG (ノイズ除去強)",
+        source: "Xintao / Real-ESRGAN",
+        license: "BSD-3-Clause",
+        scale: 4,
+        input_precision: ModelPrecision::Fp32,
+        output_precision: ModelPrecision::Fp32,
+        tiles: [192, 256, 192],
+        location: ModelLocation::Embedded("realesrgan_x4plus.onnx"),
+        menu_order: Some(0),
+        allows_light: false,
+        upscale_session: true,
+        trt_worker: true,
+        direct_action: Some(KeyAction::FsAiModelRealEsrganX4Plus),
+        auto_light: &[],
+        auto_high_quality: &[ImageCategory::ThreeD, ImageCategory::RealLife],
+        memory_mib: 922.0,
+        processing_ms: 6817.0,
+        footprint_conditions: IMAGE,
+        #[cfg(not(feature = "portable"))]
+        embedded_bytes: include_bytes!("../../vendor/models/realesrgan_x4plus.onnx"),
+    },
+    BuiltinModelDescriptor {
+        kind: ModelKind::UpscaleRealEsrganAnime6B,
+        purpose: ModelPurpose::Upscale,
+        id: "realesrgan_anime6b",
+        label: "イラスト・アニメ",
+        source: "Xintao / Real-ESRGAN",
+        license: "BSD-3-Clause",
+        scale: 4,
+        input_precision: ModelPrecision::Fp32,
+        output_precision: ModelPrecision::Fp32,
+        tiles: [192, 256, 192],
+        location: ModelLocation::Embedded("realesrgan_x4plus_anime_6b.onnx"),
+        menu_order: Some(1),
+        allows_light: false,
+        upscale_session: true,
+        trt_worker: true,
+        direct_action: Some(KeyAction::FsAiModelRealEsrganAnime6B),
+        auto_light: &[],
+        auto_high_quality: &[ImageCategory::Illustration],
+        memory_mib: 982.0,
+        processing_ms: 3949.0,
+        footprint_conditions: IMAGE,
+        #[cfg(not(feature = "portable"))]
+        embedded_bytes: include_bytes!("../../vendor/models/realesrgan_x4plus_anime_6b.onnx"),
+    },
+    BuiltinModelDescriptor {
+        kind: ModelKind::UpscaleRealEsrGeneralV3,
+        purpose: ModelPurpose::Upscale,
+        id: "realesr_general_v3",
+        label: "高速汎用",
+        source: "Xintao / Real-ESRGAN",
+        license: "BSD-3-Clause",
+        scale: 4,
+        input_precision: ModelPrecision::Fp32,
+        output_precision: ModelPrecision::Fp32,
+        tiles: [512, 512, 512],
+        location: ModelLocation::Embedded("realesr_general_x4v3.onnx"),
+        menu_order: Some(4),
+        allows_light: true,
+        upscale_session: true,
+        trt_worker: false,
+        direct_action: Some(KeyAction::FsAiModelRealEsrGeneralV3),
+        auto_light: &[
+            ImageCategory::Illustration,
+            ImageCategory::ThreeD,
+            ImageCategory::RealLife,
+        ],
+        auto_high_quality: &[],
+        memory_mib: 353.0,
+        processing_ms: 1053.0,
+        footprint_conditions: IMAGE,
+        #[cfg(not(feature = "portable"))]
+        embedded_bytes: include_bytes!("../../vendor/models/realesr_general_x4v3.onnx"),
+    },
+    BuiltinModelDescriptor {
+        kind: ModelKind::UpscaleRealCugan4x,
+        purpose: ModelPurpose::Upscale,
+        id: "realcugan_4x",
+        label: "漫画 (トーン保持)",
+        source: "bilibili / Real-CUGAN",
+        license: "MIT",
+        scale: 4,
+        input_precision: ModelPrecision::Fp32,
+        output_precision: ModelPrecision::Fp32,
+        tiles: [192, 256, 192],
+        location: ModelLocation::Embedded("realcugan_4x_conservative.onnx"),
+        menu_order: Some(2),
+        allows_light: true,
+        upscale_session: true,
+        trt_worker: true,
+        direct_action: Some(KeyAction::FsAiModelRealCugan4x),
+        auto_light: &[ImageCategory::Comic],
+        auto_high_quality: &[ImageCategory::Comic],
+        memory_mib: 588.0,
+        processing_ms: 1406.0,
+        footprint_conditions: IMAGE,
+        #[cfg(not(feature = "portable"))]
+        embedded_bytes: include_bytes!("../../vendor/models/realcugan_4x_conservative.onnx"),
+    },
+    BuiltinModelDescriptor {
+        kind: ModelKind::UpscaleNmkdSiax4x,
+        purpose: ModelPurpose::Upscale,
+        id: "nmkd_siax_4x",
+        label: "写真 (質感保持)",
+        source: "Nmkd / 4x-NMKD-Siax-200k",
+        license: "WTFPL",
+        scale: 4,
+        input_precision: ModelPrecision::Fp32,
+        output_precision: ModelPrecision::Fp32,
+        tiles: [192, 256, 192],
+        location: ModelLocation::Embedded("4x_NMKD-Siax_200k.onnx"),
+        menu_order: Some(3),
+        allows_light: false,
+        upscale_session: true,
+        trt_worker: true,
+        direct_action: Some(KeyAction::FsAiModelNmkdSiax4x),
+        auto_light: &[],
+        auto_high_quality: &[],
+        memory_mib: 1042.0,
+        processing_ms: 11127.0,
+        footprint_conditions: IMAGE,
+        #[cfg(not(feature = "portable"))]
+        embedded_bytes: include_bytes!("../../vendor/models/4x_NMKD-Siax_200k.onnx"),
+    },
+    BuiltinModelDescriptor {
+        kind: ModelKind::DenoiseRealplksr,
+        purpose: ModelPurpose::Denoise,
+        id: "denoise_realplksr",
+        label: "JPEG ノイズ除去 (等倍)",
+        source: "Phhofm / 1xDeJPG_realplksr_otf",
+        license: "CC-BY-4.0",
+        scale: 1,
+        input_precision: ModelPrecision::Fp32,
+        output_precision: ModelPrecision::Fp32,
+        tiles: [256, 256, 256],
+        location: ModelLocation::Embedded("dejpg_realplksr_otf.onnx"),
+        menu_order: None,
+        allows_light: false,
+        upscale_session: false,
+        trt_worker: true,
+        direct_action: None,
+        auto_light: &[],
+        auto_high_quality: &[],
+        memory_mib: 389.0,
+        processing_ms: 6182.0,
+        footprint_conditions: IMAGE,
+        #[cfg(not(feature = "portable"))]
+        embedded_bytes: include_bytes!("../../vendor/models/dejpg_realplksr_otf.onnx"),
+    },
+];
+
+pub fn builtin(kind: ModelKind) -> Option<&'static BuiltinModelDescriptor> {
+    BUILTIN_MODELS.iter().find(|entry| entry.kind == kind)
+}
+
+pub fn builtin_from_id(id: &str) -> Option<&'static BuiltinModelDescriptor> {
+    BUILTIN_MODELS.iter().find(|entry| entry.id == id)
+}
+
+const fn ordinary_models() -> [ModelKind; 5] {
+    let mut result = [ModelKind::UpscaleRealEsrganX4Plus; 5];
+    let mut index = 0;
+    while index < BUILTIN_MODELS.len() {
+        if let Some(order) = BUILTIN_MODELS[index].menu_order {
+            result[order] = BUILTIN_MODELS[index].kind;
+        }
+        index += 1;
+    }
+    result
+}
+
+pub const UPSCALE_MODELS: [ModelKind; 5] = ordinary_models();
+
+const fn denoise_models() -> [ModelKind; 1] {
+    let mut result = [ModelKind::DenoiseRealplksr; 1];
+    let mut source = 0;
+    let mut target = 0;
+    while source < BUILTIN_MODELS.len() {
+        if matches!(BUILTIN_MODELS[source].purpose, ModelPurpose::Denoise) {
+            result[target] = BUILTIN_MODELS[source].kind;
+            target += 1;
+        }
+        source += 1;
+    }
+    result
+}
+
+pub const DENOISE_MODELS: [ModelKind; 1] = denoise_models();
+
+const fn worker_models() -> [ModelKind; 5] {
+    let mut result = [ModelKind::UpscaleRealEsrganX4Plus; 5];
+    let mut source = 0;
+    let mut target = 0;
+    while source < BUILTIN_MODELS.len() {
+        if BUILTIN_MODELS[source].trt_worker {
+            result[target] = BUILTIN_MODELS[source].kind;
+            target += 1;
+        }
+        source += 1;
+    }
+    result
+}
+
+pub const TRT_WORKER_MODELS: [ModelKind; 5] = worker_models();
+
+pub fn auto_model(mode: AiFeatureMode, category: ImageCategory) -> Option<ModelKind> {
+    BUILTIN_MODELS
+        .iter()
+        .find(|entry| match mode {
+            AiFeatureMode::Disabled => false,
+            AiFeatureMode::Light => entry.auto_light.contains(&category),
+            AiFeatureMode::HighQuality => entry.auto_high_quality.contains(&category),
+        })
+        .map(|entry| entry.kind)
+}
+
+/// Auto remains first, followed by the five released direct actions in menu order.
+pub fn direct_actions() -> impl Iterator<Item = (KeyAction, Option<&'static str>, &'static str)> {
+    std::iter::once((
+        KeyAction::FsAiModelAuto,
+        Some("auto"),
+        "自動 (画像タイプ判別)",
+    ))
+    .chain(UPSCALE_MODELS.iter().filter_map(|&kind| {
+        let entry = builtin(kind)?;
+        Some((entry.direct_action?, Some(entry.id), entry.label))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn released_catalog_properties_are_literal_regression_expectations() {
+        let expected = [
+            (
+                ModelKind::UpscaleRealEsrganX4Plus,
+                "realesrgan_x4plus",
+                "写真・CG (ノイズ除去強)",
+                "realesrgan_x4plus.onnx",
+                4,
+                [192, 256, 192],
+                Some(0),
+                false,
+                true,
+                true,
+                Some(KeyAction::FsAiModelRealEsrganX4Plus),
+                922.0,
+                6817.0,
+            ),
+            (
+                ModelKind::UpscaleRealEsrganAnime6B,
+                "realesrgan_anime6b",
+                "イラスト・アニメ",
+                "realesrgan_x4plus_anime_6b.onnx",
+                4,
+                [192, 256, 192],
+                Some(1),
+                false,
+                true,
+                true,
+                Some(KeyAction::FsAiModelRealEsrganAnime6B),
+                982.0,
+                3949.0,
+            ),
+            (
+                ModelKind::UpscaleRealEsrGeneralV3,
+                "realesr_general_v3",
+                "高速汎用",
+                "realesr_general_x4v3.onnx",
+                4,
+                [512, 512, 512],
+                Some(4),
+                true,
+                true,
+                false,
+                Some(KeyAction::FsAiModelRealEsrGeneralV3),
+                353.0,
+                1053.0,
+            ),
+            (
+                ModelKind::UpscaleRealCugan4x,
+                "realcugan_4x",
+                "漫画 (トーン保持)",
+                "realcugan_4x_conservative.onnx",
+                4,
+                [192, 256, 192],
+                Some(2),
+                true,
+                true,
+                true,
+                Some(KeyAction::FsAiModelRealCugan4x),
+                588.0,
+                1406.0,
+            ),
+            (
+                ModelKind::UpscaleNmkdSiax4x,
+                "nmkd_siax_4x",
+                "写真 (質感保持)",
+                "4x_NMKD-Siax_200k.onnx",
+                4,
+                [192, 256, 192],
+                Some(3),
+                false,
+                true,
+                true,
+                Some(KeyAction::FsAiModelNmkdSiax4x),
+                1042.0,
+                11127.0,
+            ),
+            (
+                ModelKind::DenoiseRealplksr,
+                "denoise_realplksr",
+                "JPEG ノイズ除去 (等倍)",
+                "dejpg_realplksr_otf.onnx",
+                1,
+                [256, 256, 256],
+                None,
+                false,
+                false,
+                true,
+                None,
+                389.0,
+                6182.0,
+            ),
+        ];
+        assert_eq!(BUILTIN_MODELS.len(), expected.len());
+        for (
+            kind,
+            id,
+            label,
+            filename,
+            scale,
+            tiles,
+            order,
+            light,
+            session,
+            trt,
+            action,
+            memory,
+            ms,
+        ) in expected
+        {
+            let entry = builtin(kind).unwrap();
+            assert_eq!(entry.id, id);
+            assert_eq!(entry.label, label);
+            assert_eq!(entry.location, ModelLocation::Embedded(filename));
+            assert_eq!(entry.scale, scale);
+            assert_eq!(entry.input_precision, ModelPrecision::Fp32);
+            assert_eq!(entry.output_precision, ModelPrecision::Fp32);
+            assert_eq!(entry.tiles, tiles);
+            for (backend, expected_tile) in
+                [AiBackend::DirectMl, AiBackend::TensorRt, AiBackend::Cpu]
+                    .into_iter()
+                    .zip(tiles)
+            {
+                assert_eq!(entry.tile_size(backend), expected_tile);
+                assert_eq!(
+                    super::super::upscale::model_tile_size(kind, backend),
+                    expected_tile
+                );
+            }
+            assert_eq!(entry.menu_order, order);
+            assert_eq!(
+                entry.purpose,
+                if order.is_some() {
+                    ModelPurpose::Upscale
+                } else {
+                    ModelPurpose::Denoise
+                }
+            );
+            assert_eq!(entry.allows_light, light);
+            assert_eq!(entry.upscale_session, session);
+            assert_eq!(super::super::runtime::model_requires_lease(kind), session);
+            assert_eq!(entry.trt_worker, trt);
+            assert_eq!(
+                super::super::trt_worker_lifecycle::model_uses_trt_worker(kind),
+                trt
+            );
+            assert_eq!(entry.direct_action, action);
+            assert_eq!((entry.memory_mib, entry.processing_ms), (memory, ms));
+            assert_eq!(kind.as_str(), id);
+            assert_eq!(kind.display_label(), label);
+            assert_eq!(ModelKind::from_str(id), Some(kind));
+            assert_eq!(kind.pipeline_scale().unwrap(), scale);
+            assert!(!entry.allows_upscale(AiFeatureMode::Disabled));
+            assert_eq!(entry.allows_upscale(AiFeatureMode::Light), light);
+            assert_eq!(
+                entry.allows_upscale(AiFeatureMode::HighQuality),
+                order.is_some()
+            );
+            assert!(!entry.source.is_empty());
+            assert!(!entry.license.is_empty());
+            let footprint = super::super::model_footprint::lookup(kind);
+            assert_eq!(footprint.gpu_memory_mib.unwrap().min, memory);
+            match footprint.processing.unwrap() {
+                super::super::model_footprint::ProcessingTime::PerImageMs(range) => {
+                    assert_eq!(range.min, ms)
+                }
+                other => panic!("unexpected processing estimate: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn released_menu_worker_and_direct_action_orders_are_preserved() {
+        use ModelKind::*;
+        assert_eq!(
+            UPSCALE_MODELS,
+            [
+                UpscaleRealEsrganX4Plus,
+                UpscaleRealEsrganAnime6B,
+                UpscaleRealCugan4x,
+                UpscaleNmkdSiax4x,
+                UpscaleRealEsrGeneralV3
+            ]
+        );
+        assert_eq!(DENOISE_MODELS, [DenoiseRealplksr]);
+        assert_eq!(ModelKind::denoise_models(), &[DenoiseRealplksr]);
+        assert_eq!(
+            TRT_WORKER_MODELS,
+            [
+                UpscaleRealEsrganX4Plus,
+                UpscaleRealEsrganAnime6B,
+                UpscaleRealCugan4x,
+                UpscaleNmkdSiax4x,
+                DenoiseRealplksr
+            ]
+        );
+        assert_eq!(
+            direct_actions()
+                .map(|(action, _, _)| action)
+                .collect::<Vec<_>>(),
+            vec![
+                KeyAction::FsAiModelAuto,
+                KeyAction::FsAiModelRealEsrganX4Plus,
+                KeyAction::FsAiModelRealEsrganAnime6B,
+                KeyAction::FsAiModelRealCugan4x,
+                KeyAction::FsAiModelNmkdSiax4x,
+                KeyAction::FsAiModelRealEsrGeneralV3
+            ]
+        );
+    }
+
+    #[test]
+    fn released_auto_mapping_in_each_mode_is_preserved() {
+        use ImageCategory::*;
+        use ModelKind::*;
+        for (category, light, high) in [
+            (
+                Illustration,
+                UpscaleRealEsrGeneralV3,
+                UpscaleRealEsrganAnime6B,
+            ),
+            (Comic, UpscaleRealCugan4x, UpscaleRealCugan4x),
+            (ThreeD, UpscaleRealEsrGeneralV3, UpscaleRealEsrganX4Plus),
+            (RealLife, UpscaleRealEsrGeneralV3, UpscaleRealEsrganX4Plus),
+        ] {
+            assert_eq!(auto_model(AiFeatureMode::Disabled, category), None);
+            assert_eq!(auto_model(AiFeatureMode::Light, category), Some(light));
+            assert_eq!(auto_model(AiFeatureMode::HighQuality, category), Some(high));
+            assert_eq!(category.preferred_upscale_model(), high);
+        }
+    }
+
+    #[test]
+    fn user_diagnostic_contains_no_identity_and_footprint_is_unmeasured() {
+        use crate::previous_run_diagnostics::checkpoint::DiagnosticModel;
+        let first = DiagnosticModel::from(UpscaleModelRef::User(UserModelId([1; 16])));
+        let second = DiagnosticModel::from(UpscaleModelRef::User(UserModelId([2; 16])));
+        assert_eq!(first, DiagnosticModel::UserUpscale);
+        assert_eq!(first, second);
+        assert_eq!(serde_json::to_string(&first).unwrap(), "\"UserUpscale\"");
+        let footprint = super::super::model_footprint::lookup_key(
+            super::super::model_footprint::FootprintKey::UserUpscale,
+        );
+        assert!(footprint.gpu_memory_mib.is_none());
+        assert!(footprint.processing.is_none());
+    }
+}

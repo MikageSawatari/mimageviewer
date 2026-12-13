@@ -123,12 +123,31 @@ fn synthetic_resize_cpu_tensor_processing() {
             .unwrap();
         assert!(!route.uses_worker());
         let mut buffers = TileBufferPool::Retired;
+        let mut padded_input = ndarray::Array4::zeros((1, 3, 3, 3));
+        for c in 0..3 {
+            for y in 0..2 {
+                for x in 0..3 {
+                    padded_input[[0, c, y, x]] = input[[0, c, y, x]];
+                }
+            }
+        }
+        let precision = if expected_type == TensorElementType::Float16 {
+            ModelPrecision::Fp16
+        } else {
+            ModelPrecision::Fp32
+        };
         let (message, _) = run_tile_inference(
             &runtime,
             &mut route,
             kind,
             Path::new("synthetic-fixture.onnx"),
-            input.clone(),
+            TileTensorContract {
+                scale,
+                tile_size: 3,
+                input_precision: precision,
+                output_precision: precision,
+            },
+            padded_input,
             3 * scale as usize,
             2 * scale as usize,
             &mut buffers,
@@ -282,7 +301,7 @@ fn trt_950_t51_lazily_loads_local_session_from_request_path() {
                 engine_dir: directory.path().join("engines"),
             }
         });
-        let prepared = PreparedModel::prepare_with_source(
+        let mut prepared = PreparedModel::prepare_with_source(
             &runtime,
             kind,
             path.clone(),
@@ -290,6 +309,10 @@ fn trt_950_t51_lazily_loads_local_session_from_request_path() {
             &cancel,
         )
         .unwrap();
+        // This route/lease fixture deliberately uses a synthetic fp32 graph
+        // under both IDs, independently of the product MangaJaNai fp16 payload.
+        prepared.tensors.input_precision = ModelPrecision::Fp32;
+        prepared.tensors.output_precision = ModelPrecision::Fp32;
         assert!(prepared.route.uses_worker());
         assert!(!runtime.is_loaded(kind));
         let loads = std::sync::atomic::AtomicUsize::new(0);

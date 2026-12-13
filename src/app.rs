@@ -88853,7 +88853,7 @@ impl App {
             return None;
         };
         let params = self.effective_params(idx);
-        let ai_needs_native = (self.effective_upscale_request(params).is_some()
+        let ai_needs_native = (self.upscale_candidate(params)
             && crate::ai::upscale::should_process_rect(w, h, self.settings.ai_upscale_limit()))
             || (self.effective_denoise_request(params).is_some()
                 && crate::ai::upscale::should_process_rect(w, h, self.settings.ai_denoise_limit()));
@@ -88939,7 +88939,7 @@ impl App {
             Some(crate::pdf_loader::PdfPageContentType::Raster { w, h }) => {
                 let native_long = w.max(h);
                 let params = self.effective_params(idx);
-                let ai_needs_native = (self.effective_upscale_request(params).is_some()
+                let ai_needs_native = (self.upscale_candidate(params)
                     && crate::ai::upscale::should_process_rect(
                         w,
                         h,
@@ -91517,7 +91517,7 @@ impl App {
         let params = self.effective_params(idx);
         let edit_key = self.current_edit_result_key(idx);
         let Some(key) = self.final_ai_key_for_pixels(edit_key, pixels.size, params) else {
-            return if self.effective_upscale_request(params).is_none()
+            return if !self.upscale_candidate(params)
                 && self.effective_denoise_request(params).is_none()
             {
                 FinalAiJobState::NotRequested
@@ -91553,9 +91553,7 @@ impl App {
         use FinalAiJobState as J;
         use NotAppliedReason as R;
         let params = self.effective_params(idx);
-        if self.effective_upscale_request(params).is_none()
-            && self.effective_denoise_request(params).is_none()
-        {
+        if !self.upscale_candidate(params) && self.effective_denoise_request(params).is_none() {
             return D::NotRequested;
         }
         match display_stage {
@@ -91856,7 +91854,7 @@ impl App {
                         continue;
                     }
                 }
-            } else if self.effective_upscale_request(&params).is_some()
+            } else if self.upscale_candidate(&params)
                 || self.effective_denoise_request(&params).is_some()
             {
                 // The AI producer must establish its input and result first.
@@ -92005,8 +92003,7 @@ impl App {
                 return;
             }
             let params = self.effective_params(idx).clone();
-            if self.effective_upscale_request(&params).is_none()
-                && self.effective_denoise_request(&params).is_none()
+            if !self.upscale_candidate(&params) && self.effective_denoise_request(&params).is_none()
             {
                 continue;
             }
@@ -97890,11 +97887,8 @@ impl App {
         stages
     }
 
-    pub(crate) fn effective_upscale_request(
-        &self,
-        params: &crate::adjustment::AdjustParams,
-    ) -> Option<Option<crate::ai::ModelKind>> {
-        crate::ai::final_pipeline::effective_upscale_request(self.settings.ai_feature_mode, params)
+    pub(crate) fn upscale_candidate(&self, params: &crate::adjustment::AdjustParams) -> bool {
+        crate::ai::upscale_selection::upscale_candidate(self.settings.ai_feature_mode, params)
     }
 
     pub(crate) fn effective_denoise_request(
@@ -100651,22 +100645,15 @@ impl App {
     pub(crate) fn sync_upscale_from_preset(&mut self, idx: usize) {
         // effective_params は self を不変借用するので、派生値だけコピーして解放してから代入する
         let params = self.effective_params(idx);
-        let upscale_kind = self.effective_upscale_request(params);
+        let upscale_enabled = self.upscale_candidate(params);
+        let upscale_kind = crate::ai::final_pipeline::effective_base_upscale_request(
+            self.settings.ai_feature_mode,
+            params,
+        )
+        .model_kind();
         let denoise_kind = self.effective_denoise_request(params);
-        match upscale_kind {
-            None => {
-                self.ai_upscale_enabled = false;
-                self.ai_upscale_model_override = None;
-            }
-            Some(None) => {
-                self.ai_upscale_enabled = true;
-                self.ai_upscale_model_override = None;
-            }
-            Some(Some(kind)) => {
-                self.ai_upscale_enabled = true;
-                self.ai_upscale_model_override = Some(kind);
-            }
-        }
+        self.ai_upscale_enabled = upscale_enabled;
+        self.ai_upscale_model_override = upscale_kind;
         self.ai_denoise_model = denoise_kind;
         // composite-first: アップスケール有効時は市松 bg を使えないので黒に丸める。
         // (デノイズのみの場合はアルファ保持パスを通るので市松 OK)
@@ -100699,7 +100686,7 @@ impl App {
 
     /// PDF ラスターページの (native_w, native_h, cur_w, cur_h, upscale_on, denoise_on) を
     /// 集める。`Raster` content_type かつ fs_cache に Static レンダがあるときだけ `Some`。
-    /// AI 有効判定は **`maybe_start_final_ai` と同じ `effective_upscale_request` /
+    /// AI 有効判定は **`maybe_start_final_ai` と同じ `upscale_candidate` /
     /// `effective_denoise_request` を当該ページの `effective_params(idx)` に適用**する
     /// (グローバル `ai_upscale_enabled` cache = fs_idx 用同期値ではなくページ個別設定。
     /// 見開き相方・連続表示・先読みの各ページが個別 AI 設定でも final AI ゲートと一致)。
@@ -100717,7 +100704,7 @@ impl App {
         };
         let (cur_w, cur_h) = (pixels.size[0] as u32, pixels.size[1] as u32);
         let params = self.effective_params(idx);
-        let upscale_on = self.effective_upscale_request(params).is_some();
+        let upscale_on = self.upscale_candidate(params);
         let denoise_on = self.effective_denoise_request(params).is_some();
         Some((*w, *h, cur_w, cur_h, upscale_on, denoise_on))
     }
@@ -104604,7 +104591,7 @@ impl App {
         // UI cache なので、見開き相方やページ個別設定には使わない。final AI と同じ
         // effective request を対象ページから解決する。
         let params = self.effective_params(fs_idx);
-        let upscale_on = self.effective_upscale_request(params).is_some();
+        let upscale_on = self.upscale_candidate(params);
         let denoise_on = self.effective_denoise_request(params).is_some();
         if !upscale_on && !denoise_on {
             return false;

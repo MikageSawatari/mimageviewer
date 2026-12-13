@@ -3722,15 +3722,7 @@ impl AiFeatureMode {
     }
 
     pub fn allows_upscale_model(self, kind: crate::ai::ModelKind) -> bool {
-        match self {
-            Self::Disabled => false,
-            Self::Light => matches!(
-                kind,
-                crate::ai::ModelKind::UpscaleRealEsrGeneralV3
-                    | crate::ai::ModelKind::UpscaleRealCugan4x
-            ),
-            Self::HighQuality => crate::ai::ModelKind::upscale_models().contains(&kind),
-        }
+        crate::ai::model_catalog::builtin(kind).is_some_and(|entry| entry.allows_upscale(self))
     }
 
     pub fn allows_denoise(self) -> bool {
@@ -3741,18 +3733,7 @@ impl AiFeatureMode {
         self,
         category: crate::ai::ImageCategory,
     ) -> Option<crate::ai::ModelKind> {
-        match self {
-            Self::Disabled => None,
-            Self::Light => match category {
-                crate::ai::ImageCategory::Comic => Some(crate::ai::ModelKind::UpscaleRealCugan4x),
-                crate::ai::ImageCategory::Illustration
-                | crate::ai::ImageCategory::ThreeD
-                | crate::ai::ImageCategory::RealLife => {
-                    Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3)
-                }
-            },
-            Self::HighQuality => Some(category.preferred_upscale_model()),
-        }
+        crate::ai::model_catalog::auto_model(self, category)
     }
 }
 

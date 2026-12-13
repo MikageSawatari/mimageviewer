@@ -1,5 +1,7 @@
 //! Manga overlay widgets. Only immutable, already-published values enter drawing.
-use crate::ai::upscale_selection::{AiResultInfo, MangaOverlay, MangaScale, MangaScope};
+use crate::ai::upscale_selection::{
+    AiResultInfo, MangaOverlay, MangaScale, MangaScope, UpscaleRequest,
+};
 use crate::settings::AiFeatureMode;
 use eframe::egui;
 
@@ -33,10 +35,10 @@ pub fn draw_base_models(
     mode: AiFeatureMode,
 ) -> bool {
     let mut changed = false;
-    let blocked = match params.upscale_model_kind() {
-        None => false,
-        Some(None) => mode == AiFeatureMode::Disabled,
-        Some(Some(kind)) => !mode.allows_upscale_model(kind),
+    let blocked = match params.upscale_request() {
+        UpscaleRequest::None | UpscaleRequest::Unknown(_) => false,
+        UpscaleRequest::Auto => mode == AiFeatureMode::Disabled,
+        UpscaleRequest::Model(kind) => !mode.allows_upscale_model(kind),
     };
     if blocked {
         ui.label(

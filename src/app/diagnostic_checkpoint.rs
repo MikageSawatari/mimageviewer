@@ -108,7 +108,7 @@ impl App {
                     self.effective_denoise_request(params),
                 );
                 if entry.is_none()
-                    && self.effective_upscale_request(params).is_some()
+                    && self.upscale_candidate(params)
                     && metadata.upscale_model.is_none()
                 {
                     metadata.upscale_model = Some(DiagnosticModel::Unknown);

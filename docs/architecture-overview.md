@@ -65,6 +65,9 @@ IPC は版 10 の追加欄で、版 9 の fixture を維持する。実装と未
 ## AI の要求経路 (§1.950、検証待ち)
 
 具体モデルごとの `PreparedModel` が解決済みパスと TRT / 本体の経路、本体の `ModelLease` を保持し、共通のタイル処理へ渡す。
+§1.1073 段1では `ai::model_catalog` に通常の拡大5種とDeJPGの性質を集約し、保存文字列を
+`UpscaleRequest::{None, Auto, Model, Unknown}` として解釈する。`PreparedModel` が倍率・タイル・
+入出力精度も値で保持し、推論中にIDから引き直さない。既存の選択・保存形式・キャッシュ鍵は維持する。
 初回の TRT 起動待ちと取り消しは既存 lifecycle owner が担い、UI は待たない。
 本体の DirectML は DXGI の性能優先候補をプロセスで一度選ぶ。
 白黒漫画モデルは要求の lease で保護し、同じセッション用ロック内の LRU で通常 2 個まで保持する。
@@ -997,6 +1000,7 @@ synthetic keyもlogical registration／key単位で終端権限を持ち、physi
 | --- | --- |
 | `adjustment.rs` | `AdjustParams` (輝度/コントラスト/γ/彩度/色温度…)、LUT 適用、オート補正 |
 | `ai/runtime.rs` | GUI process 全体で一つの `Arc<AiRuntimeInitOwner>` が DirectML runtime constructor を UI thread 外で一度だけ実行し、`Dormant / Initializing / Ready(Arc<AiRuntime>) / Failed(Arc<AiError>)` を所有する。App / Remote / materializer と各 AI worker はこの terminal snapshot または cancel-aware waiter だけを使う。spawn failure / panic も Failed を publish して全 waiter を起こし、process 内再試行や別 constructor を作らない。`ort` rc.12 は upstream `17ed727` の local backportで dynamic load 初期化失敗時の ORT API 再入を除去する |
+| `ai/model_catalog.rs` | 通常の拡大5種とDeJPGの固定登録表。ID・表示名・倍率・精度・タイル・置き場・モード・常駐の組・TensorRT・メニューの対応を共有し、白黒漫画は既存の追加モデル表を使う |
 | `ai/final_pipeline.rs` | fullscreen と remote AI が共有する effective upscale / denoise model 選択、native 寸法 size gate、model load、denoise → upscale 実行順の正本。任意の progress sink を受け、local は no-op、remote は model / tile phase を job progress へ投影する。model load failure 時の既存 fallback と cancel 境界を共有し、本体と remote の適用判定・出力順を分岐させない |
 | `final_composite.rs` | 静止画のページ個別 > 現在地標準 > global 解決、`FinalCompositePlan`、tone → smart sharpen → colorize → Creative LUT → post_filter の共有 CPU executor。AI 着色の NonBlocking / Blocking / Finish と結果の状態を扱う。元画像・編集結果の materialize、final AI、cache / worker / GPU upload は App / remote adapter 側に残す |
 | `ai/sana_colorize/` | 編集直後の SanaInput・内容アドレス・タグ・決定的な Sana v1 推論・色差合成。単一サービスが受付/revision・ticket・2 列の優先度キュー・5 グラフの DirectML セッション・メモリ/ディスク結果を所有する |

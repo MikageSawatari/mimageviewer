@@ -62,7 +62,7 @@ impl From<AiError> for FinalAiFailure {
     fn from(error: AiError) -> Self {
         let (kind, ort_code) = match &error {
             AiError::OrtStatus { code, .. } => (FailureKind::Inference, Some(*code)),
-            AiError::Ort(_) => (FailureKind::Inference, None),
+            AiError::Ort(_) | AiError::InvalidTileOutput(_) => (FailureKind::Inference, None),
             AiError::ModelNotFound(_) => (FailureKind::ModelLoad, None),
             AiError::ImageProcessing(_) => (FailureKind::ImageProcessing, None),
             AiError::Io(_) => (FailureKind::Io, None),
@@ -96,6 +96,23 @@ impl std::fmt::Display for FinalAiFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_tile_output_is_an_inference_failure_without_an_ort_code() {
+        let error = AiError::InvalidTileOutput(crate::ai::upscale::TileOutputError::ElementCount {
+            expected: 48,
+            actual: 16,
+        });
+        let detail = error.to_string();
+        let failure = FinalAiFailure::from(error);
+        assert_eq!(
+            failure.diagnostic(),
+            FailureDiagnostic {
+                kind: FailureKind::Inference,
+                ort_code: None,
+            }
+        );
+        assert_eq!(failure.to_string(), detail);
+    }
     #[test]
     fn ai_failure_diagnostic_classifies_types_without_parsing_raw_messages() {
         let raw = r"OOM C:\private\secret.zip file.png search=query driver DEVICE_REMOVED";
