@@ -61109,6 +61109,16 @@ impl App {
             ));
         }
 
+        if self.settings.fullscreen_processing_status_visible
+            && (ai_colorize_pending || content.lines.contains(&FsAiStatusLine::Processing))
+            && crate::ai::gpu_pressure::gpu_memory_pressured()
+        {
+            lines.push((
+                crate::ai::gpu_pressure::PRESSURE_LABEL.to_owned(),
+                ui.visuals().warn_fg_color,
+            ));
+        }
+
         if content.lines.contains(&FsAiStatusLine::EraseComplete) {
             lines.push((
                 "消去補完済み".to_string(),
@@ -102250,6 +102260,7 @@ mod tests {
 
     #[test]
     fn ai_colorize_prefetch_status_obeys_visibility_and_loading_text() {
+        use crate::ai::gpu_pressure::{PRESSURE_LABEL, with_test_pressure};
         use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
         use crate::colorize::{ColorizeMethod, ColorizeMode};
         let ctx = egui::Context::default();
@@ -102292,6 +102303,12 @@ mod tests {
         let lines = paint(&mut app);
         assert!(lines.iter().any(|text| text == "AI 着色"));
         assert!(!lines.iter().any(|text| text == "先読み AI"), "{lines:?}");
+        assert!(
+            !with_test_pressure(true, || paint(&mut app))
+                .iter()
+                .any(|text| text == PRESSURE_LABEL),
+            "prefetch alone must not show a pressure line"
+        );
         app.settings.fullscreen_prefetch_status_visible = false;
         assert!(!paint(&mut app).iter().any(|text| text == "AI 着色"));
         app.settings.fullscreen_processing_status_visible = true;
@@ -102326,9 +102343,23 @@ mod tests {
             (false, "AI 着色中", "AI 着色の準備中"),
         ] {
             service.set_loading_sessions_for_test(loading);
-            let lines = paint(&mut app);
+            let lines = with_test_pressure(false, || paint(&mut app));
             assert!(lines.iter().any(|text| text == expected), "{lines:?}");
             assert!(!lines.iter().any(|text| text == absent), "{lines:?}");
+            assert!(!lines.iter().any(|text| text == PRESSURE_LABEL));
+            let pressured_lines = with_test_pressure(true, || paint(&mut app));
+            assert_eq!(
+                pressured_lines
+                    .iter()
+                    .filter(|text| text.as_str() == PRESSURE_LABEL)
+                    .count(),
+                1
+            );
+            let ai_row = pressured_lines
+                .iter()
+                .position(|text| text == expected)
+                .unwrap();
+            assert_eq!(pressured_lines[ai_row + 1], PRESSURE_LABEL);
             assert!(
                 !lines.iter().any(|text| text.starts_with("AI 処理")
                     || text == "AI 先読み中"
@@ -102338,9 +102369,9 @@ mod tests {
         }
         app.settings.fullscreen_processing_status_visible = false;
         assert!(
-            !paint(&mut app)
+            !with_test_pressure(true, || paint(&mut app))
                 .iter()
-                .any(|text| text.starts_with("AI 着色"))
+                .any(|text| text.starts_with("AI 着色") || text == PRESSURE_LABEL)
         );
         app.settings.fullscreen_processing_status_visible = true;
         app.final_composite_cache.get_mut(&key).unwrap().ai_colorize =
@@ -102353,9 +102384,9 @@ mod tests {
             ))
             .into();
         assert!(
-            !paint(&mut app)
+            !with_test_pressure(true, || paint(&mut app))
                 .iter()
-                .any(|text| text.starts_with("AI 着色"))
+                .any(|text| text.starts_with("AI 着色") || text == PRESSURE_LABEL)
         );
     }
 
@@ -102712,6 +102743,32 @@ mod tests {
                 );
             }
             output.drop_without_applying_deltas();
+            for (visible, pressured) in [(true, true), (true, false), (false, true)] {
+                app.settings.fullscreen_processing_status_visible = visible;
+                let lines = crate::ai::gpu_pressure::with_test_pressure(pressured, || {
+                    for _ in 0..3 {
+                        ctx.run_ui(egui::RawInput::default(), |ui| {
+                            app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                        })
+                        .drop_without_applying_deltas();
+                    }
+                    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                    });
+                    let mut lines = Vec::new();
+                    for shape in &output.shapes {
+                        ai_status_text_lines(&shape.shape, &mut lines);
+                    }
+                    output.drop_without_applying_deltas();
+                    lines
+                });
+                assert_eq!(
+                    lines
+                        .iter()
+                        .any(|text| text == crate::ai::gpu_pressure::PRESSURE_LABEL),
+                    visible && pressured
+                );
+            }
         }
     }
 

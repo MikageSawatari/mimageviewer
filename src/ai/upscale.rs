@@ -1503,9 +1503,12 @@ fn run_tile_inference(
             observation.backend = Some(runtime.active_backend().effective.into());
             super::diagnostic_observation::publish(observation);
             let t_run = std::time::Instant::now();
-            let outputs = session
-                .run(ort::inputs![input_tensor])
-                .map_err(|e| AiError::ort_status(&e, format!("run ({model_kind:?}): {e}")))?;
+            let outputs = {
+                let _gpu_inference = (runtime.active_backend().effective != super::AiBackend::Cpu)
+                    .then(super::gpu_pressure::GpuInferenceGuard::new);
+                session.run(ort::inputs![input_tensor])
+            }
+            .map_err(|e| AiError::ort_status(&e, format!("run ({model_kind:?}): {e}")))?;
             let session_run_ms = t_run.elapsed().as_secs_f64() * 1000.0;
 
             let t_extract = std::time::Instant::now();

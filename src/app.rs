@@ -101333,6 +101333,12 @@ impl App {
         );
     }
 
+    pub(crate) fn poll_gpu_pressure_notice(&mut self) {
+        if let Some(notice) = crate::ai::gpu_pressure::take_pressure_notice() {
+            self.show_feedback_warning(notice.to_owned());
+        }
+    }
+
     pub(crate) fn show_feedback_warning(&mut self, text: String) {
         self.publish_feedback_toast(
             text,
@@ -110940,6 +110946,8 @@ impl eframe::App for App {
             ctx.input(|input| input.viewport().minimized.unwrap_or(false)),
             crate::log_writer::take_error,
         );
+        crate::ai::gpu_pressure::install_repaint(ctx);
+        self.poll_gpu_pressure_notice();
         self.startup_window_geometry
             .begin_frame(ctx.cumulative_frame_nr());
         self.apply_deferred_initial_size(ctx, frame);

@@ -23,6 +23,7 @@ pub(crate) mod diagnostic_observation;
 pub(crate) mod display_probe;
 pub(crate) mod failure;
 pub mod final_pipeline;
+pub(crate) mod gpu_pressure;
 #[cfg(windows)]
 pub(crate) mod image_job_input;
 pub(crate) mod job_item_timing;
