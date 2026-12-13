@@ -6,7 +6,9 @@
 //! 一括展開する。
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// フルスクリーン読み込みスレッドからUIスレッドへ送るメッセージ。
 ///
@@ -280,8 +282,80 @@ fn rgba_frame_to_color_image(buf: image::RgbaImage) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], buf.as_raw())
 }
 
+/// §1.1082 の計測用。デコードの区間の時間 (perf の `fs.decode_end` に出す)。
+#[derive(Debug, Default)]
+pub struct AnimationDecodeStats {
+    pub first_frame_at: Option<Instant>,
+    pub second_frame_at: Option<Instant>,
+    pub decode_iter: Duration,
+    pub convert: Duration,
+    pub source_dims: Option<[u32; 2]>,
+    pub frame_dims: Option<[usize; 2]>,
+}
+
+pub(crate) struct AnimationUploadStats {
+    pub clone: Duration,
+    pub load_texture: Duration,
+    pub frames: usize,
+    pub w: usize,
+    pub h: usize,
+    pub bytes: u64,
+}
+
+pub(crate) struct LoadedAnimationTextures {
+    pub textures: Vec<(egui::TextureHandle, f64)>,
+    pub frame_pixels: Vec<Arc<egui::ColorImage>>,
+    pub stats: AnimationUploadStats,
+}
+
+/// Register all frames with egui in the same order as the fullscreen upload path.
+pub(crate) fn load_animation_textures(
+    ctx: &egui::Context,
+    key: usize,
+    frames: Vec<(egui::ColorImage, f64)>,
+) -> LoadedAnimationTextures {
+    let [w, h] = frames.first().map(|(ci, _)| ci.size).unwrap_or([0, 0]);
+    let mut stats = AnimationUploadStats {
+        clone: Duration::ZERO,
+        load_texture: Duration::ZERO,
+        frames: frames.len(),
+        w,
+        h,
+        bytes: 0,
+    };
+    let mut frame_pixels = Vec::with_capacity(frames.len());
+    let textures = frames
+        .into_iter()
+        .enumerate()
+        .map(|(fi, (ci, delay))| {
+            stats.bytes += (ci.size[0] as u64) * (ci.size[1] as u64) * 4;
+            let pixels = Arc::new(ci);
+            let clone_t0 = Instant::now();
+            let upload = pixels.as_ref().clone();
+            stats.clone += clone_t0.elapsed();
+            let load_t0 = Instant::now();
+            let handle = ctx.load_texture(
+                format!("fs_{key}_f{fi}"),
+                upload,
+                egui::TextureOptions::LINEAR,
+            );
+            stats.load_texture += load_t0.elapsed();
+            frame_pixels.push(pixels);
+            (handle, delay)
+        })
+        .collect();
+    LoadedAnimationTextures {
+        textures,
+        frame_pixels,
+        stats,
+    }
+}
+
 pub(crate) enum AnimationDecodeResult {
-    Frames(Vec<(egui::ColorImage, f64)>),
+    Frames {
+        frames: Vec<(egui::ColorImage, f64)>,
+        stats: AnimationDecodeStats,
+    },
     NotAnimatedOrFailed,
     Cancelled,
 }
@@ -289,7 +363,7 @@ pub(crate) enum AnimationDecodeResult {
 impl AnimationDecodeResult {
     fn into_option(self) -> Option<Vec<(egui::ColorImage, f64)>> {
         match self {
-            Self::Frames(frames) => Some(frames),
+            Self::Frames { frames, .. } => Some(frames),
             Self::NotAnimatedOrFailed | Self::Cancelled => None,
         }
     }
@@ -356,7 +430,12 @@ where
     };
     let mut frames = Vec::new();
     let mut confirmation = Some(AnimationConfirmedCallback(on_animation_confirmed));
-    for frame in decoder.into_frames() {
+    let mut stats = AnimationDecodeStats::default();
+    let mut it = decoder.into_frames();
+    loop {
+        let decode_t0 = Instant::now();
+        let Some(frame) = it.next() else { break };
+        stats.decode_iter += decode_t0.elapsed();
         if animation_cancelled(cancel) {
             return AnimationDecodeResult::Cancelled;
         }
@@ -367,7 +446,22 @@ where
             return AnimationDecodeResult::Cancelled;
         }
         let delay = frame_delay_secs("GIF", frame.delay());
-        frames.push((rgba_frame_to_color_image(frame.into_buffer()), delay));
+        let buf = frame.into_buffer();
+        if frames.is_empty() {
+            stats.source_dims = Some([buf.width(), buf.height()]);
+        }
+        let convert_t0 = Instant::now();
+        let ci = rgba_frame_to_color_image(buf);
+        stats.convert += convert_t0.elapsed();
+        if frames.is_empty() {
+            stats.frame_dims = Some(ci.size);
+        }
+        frames.push((ci, delay));
+        match frames.len() {
+            1 => stats.first_frame_at = Some(Instant::now()),
+            2 => stats.second_frame_at = Some(Instant::now()),
+            _ => {}
+        }
         if frames.len() == 2 {
             confirmation.take().unwrap().notify();
         }
@@ -375,7 +469,7 @@ where
     if frames.len() <= 1 {
         return AnimationDecodeResult::NotAnimatedOrFailed;
     }
-    AnimationDecodeResult::Frames(frames)
+    AnimationDecodeResult::Frames { frames, stats }
 }
 
 /// APNG をデコードしてアニメーションフレーム列を返す。
@@ -430,7 +524,12 @@ where
         return AnimationDecodeResult::NotAnimatedOrFailed;
     };
     let mut frames = Vec::new();
-    for frame in decoder.into_frames() {
+    let mut stats = AnimationDecodeStats::default();
+    let mut it = decoder.into_frames();
+    loop {
+        let decode_t0 = Instant::now();
+        let Some(frame) = it.next() else { break };
+        stats.decode_iter += decode_t0.elapsed();
         if animation_cancelled(cancel) {
             return AnimationDecodeResult::Cancelled;
         }
@@ -441,12 +540,27 @@ where
             return AnimationDecodeResult::Cancelled;
         }
         let delay = frame_delay_secs("APNG", frame.delay());
-        frames.push((rgba_frame_to_color_image(frame.into_buffer()), delay));
+        let buf = frame.into_buffer();
+        if frames.is_empty() {
+            stats.source_dims = Some([buf.width(), buf.height()]);
+        }
+        let convert_t0 = Instant::now();
+        let ci = rgba_frame_to_color_image(buf);
+        stats.convert += convert_t0.elapsed();
+        if frames.is_empty() {
+            stats.frame_dims = Some(ci.size);
+        }
+        frames.push((ci, delay));
+        match frames.len() {
+            1 => stats.first_frame_at = Some(Instant::now()),
+            2 => stats.second_frame_at = Some(Instant::now()),
+            _ => {}
+        }
     }
     if frames.len() <= 1 {
         return AnimationDecodeResult::NotAnimatedOrFailed;
     }
-    AnimationDecodeResult::Frames(frames)
+    AnimationDecodeResult::Frames { frames, stats }
 }
 
 /// Animated WebP をデコードしてアニメーションフレーム列を返す。
@@ -506,7 +620,12 @@ where
         return AnimationDecodeResult::NotAnimatedOrFailed;
     }
     let mut frames = Vec::new();
-    for frame in decoder.into_frames() {
+    let mut stats = AnimationDecodeStats::default();
+    let mut it = decoder.into_frames();
+    loop {
+        let decode_t0 = Instant::now();
+        let Some(frame) = it.next() else { break };
+        stats.decode_iter += decode_t0.elapsed();
         if animation_cancelled(cancel) {
             return AnimationDecodeResult::Cancelled;
         }
@@ -517,12 +636,27 @@ where
             return AnimationDecodeResult::Cancelled;
         }
         let delay = frame_delay_secs("WebP", frame.delay());
-        frames.push((rgba_frame_to_color_image(frame.into_buffer()), delay));
+        let buf = frame.into_buffer();
+        if frames.is_empty() {
+            stats.source_dims = Some([buf.width(), buf.height()]);
+        }
+        let convert_t0 = Instant::now();
+        let ci = rgba_frame_to_color_image(buf);
+        stats.convert += convert_t0.elapsed();
+        if frames.is_empty() {
+            stats.frame_dims = Some(ci.size);
+        }
+        frames.push((ci, delay));
+        match frames.len() {
+            1 => stats.first_frame_at = Some(Instant::now()),
+            2 => stats.second_frame_at = Some(Instant::now()),
+            _ => {}
+        }
     }
     if frames.len() <= 1 {
         return AnimationDecodeResult::NotAnimatedOrFailed;
     }
-    AnimationDecodeResult::Frames(frames)
+    AnimationDecodeResult::Frames { frames, stats }
 }
 
 fn webp_animation_background_rgba<R>(reader: &mut R) -> Option<[u8; 4]>
@@ -570,6 +704,80 @@ where
 mod tests {
     use super::*;
     use std::path::Path;
+
+    fn assert_decode_stats(result: AnimationDecodeResult) {
+        let AnimationDecodeResult::Frames { frames, stats } = result else {
+            panic!("expected animated frames with stats");
+        };
+        assert!(frames.len() >= 2);
+        let first = stats.first_frame_at.expect("first frame timestamp");
+        let second = stats.second_frame_at.expect("second frame timestamp");
+        assert!(first <= second);
+        assert_eq!(stats.frame_dims, Some(frames[0].0.size));
+        assert!(stats.source_dims.is_some());
+    }
+
+    #[test]
+    fn animated_webp_decode_records_first_and_second_frame_stats() {
+        assert_decode_stats(decode_webp_frames_from_bytes_cancellable(
+            &animated_webp_fixture(),
+            None,
+            None,
+        ));
+    }
+
+    #[test]
+    fn animated_gif_decode_records_first_and_second_frame_stats() {
+        let path = Path::new("testimage/rotating_earth.gif");
+        if !path.exists() {
+            eprintln!("skipping: testimage/rotating_earth.gif not found");
+            return;
+        }
+        assert_decode_stats(decode_gif_frames_cancellable(path, None, None));
+    }
+
+    #[test]
+    fn load_animation_textures_preserves_names_order_delays_and_pixels() {
+        let ctx = egui::Context::default();
+        ctx.tex_manager().write().take_delta().clear();
+        let frames = vec![
+            (
+                egui::ColorImage::new([2, 1], vec![egui::Color32::RED, egui::Color32::GREEN]),
+                0.04,
+            ),
+            (
+                egui::ColorImage::new(
+                    [1, 2],
+                    vec![egui::Color32::BLUE, egui::Color32::TRANSPARENT],
+                ),
+                0.08,
+            ),
+        ];
+        let expected = frames.clone();
+        let loaded = load_animation_textures(&ctx, 42, frames);
+        assert_eq!(loaded.textures.len(), expected.len());
+        assert_eq!(loaded.frame_pixels.len(), expected.len());
+        assert_eq!(loaded.stats.frames, expected.len());
+        assert_eq!([loaded.stats.w, loaded.stats.h], expected[0].0.size);
+        assert_eq!(loaded.stats.bytes, 16);
+        let mut delta = ctx.tex_manager().write().take_delta();
+        assert_eq!(delta.set.len(), expected.len());
+        for (fi, ((texture, delay), (image, expected_delay))) in
+            loaded.textures.iter().zip(&expected).enumerate()
+        {
+            assert_eq!(texture.name(), format!("fs_42_f{fi}"));
+            assert_eq!(texture.size(), image.size);
+            assert_eq!(delay, expected_delay);
+            assert_eq!(loaded.frame_pixels[fi].as_ref(), image);
+            let changes = &delta.set[&texture.id()];
+            assert_eq!(changes.len(), 1);
+            let change = &changes[0];
+            assert_eq!(change.options, egui::TextureOptions::LINEAR);
+            let egui::ImageData::Color(upload) = &change.image;
+            assert_eq!(upload.as_ref(), image);
+        }
+        delta.clear();
+    }
 
     #[test]
     fn decode_gif_animated() {
@@ -833,3 +1041,7 @@ mod tests {
         assert!(decode_webp_frames_from_bytes(&webp).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "fs_animation/gpu_tests.rs"]
+mod gpu_tests;

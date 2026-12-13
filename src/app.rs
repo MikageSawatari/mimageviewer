@@ -88476,7 +88476,11 @@ impl App {
                 Ok(CanonicalImageDecode::RawPreview { .. }) => {
                     unreachable!("RAW uses its page owner")
                 }
-                Ok(CanonicalImageDecode::Animated { format, frames }) => {
+                Ok(CanonicalImageDecode::Animated {
+                    format,
+                    frames,
+                    stats,
+                }) => {
                     let elapsed = t.elapsed().as_secs_f64() * 1000.0;
                     crate::logger::log(format!(
                         "  fs load {}: {elapsed:.0}ms  idx={idx}  {name}  {} frames",
@@ -88488,7 +88492,39 @@ impl App {
                             ("ms", serde_json::Value::from(elapsed)),
                             ("format", serde_json::Value::from(format.perf_name())),
                             ("frames", serde_json::Value::from(frames.len())),
+                            (
+                                "decode_iter_ms",
+                                serde_json::Value::from(stats.decode_iter.as_secs_f64() * 1000.0),
+                            ),
+                            (
+                                "convert_ms",
+                                serde_json::Value::from(stats.convert.as_secs_f64() * 1000.0),
+                            ),
                         ];
+                        if let Some(at) = stats.first_frame_at {
+                            fields.push((
+                                "first_frame_ms",
+                                serde_json::Value::from(
+                                    at.duration_since(t).as_secs_f64() * 1000.0,
+                                ),
+                            ));
+                        }
+                        if let Some(at) = stats.second_frame_at {
+                            fields.push((
+                                "second_frame_ms",
+                                serde_json::Value::from(
+                                    at.duration_since(t).as_secs_f64() * 1000.0,
+                                ),
+                            ));
+                        }
+                        if let Some([w, h]) = stats.frame_dims {
+                            fields.push(("w", serde_json::Value::from(w)));
+                            fields.push(("h", serde_json::Value::from(h)));
+                        }
+                        if let Some([w, h]) = stats.source_dims {
+                            fields.push(("source_w", serde_json::Value::from(w)));
+                            fields.push(("source_h", serde_json::Value::from(h)));
+                        }
                         if format == CanonicalAnimatedFormat::WebP {
                             fields.push(("is_zip", serde_json::Value::from(zip_entry.is_some())));
                         }
@@ -106185,7 +106221,7 @@ impl App {
                 result,
                 load_seq,
                 purpose,
-                animation_expansion_started_at: _,
+                animation_expansion_started_at,
             } = upload;
             if !self.fs_cache.accepts_generation(key, items_generation) {
                 continue;
@@ -106348,21 +106384,58 @@ impl App {
                     if !frames.is_empty() {
                         self.speculative_gpu_frame.note_ordinary_upload();
                     }
-                    let mut frame_pixels = Vec::with_capacity(frames.len());
-                    let textures: Vec<(egui::TextureHandle, f64)> = frames
-                        .into_iter()
-                        .enumerate()
-                        .map(|(fi, (ci, delay))| {
-                            let pixels = std::sync::Arc::new(ci);
-                            let handle = ctx.load_texture(
-                                format!("fs_{key}_f{fi}"),
-                                pixels.as_ref().clone(),
-                                egui::TextureOptions::LINEAR,
-                            );
-                            frame_pixels.push(pixels);
-                            (handle, delay)
-                        })
-                        .collect();
+                    let crate::fs_animation::LoadedAnimationTextures {
+                        textures,
+                        frame_pixels,
+                        stats,
+                    } = crate::fs_animation::load_animation_textures(ctx, key, frames);
+                    let upload_ms =
+                        upload_t0.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
+                    mark_poll_prefetch_perf(
+                        &mut prefetch_perf,
+                        PollPrefetchPerfStage::UploadBacklog,
+                    );
+                    if let Some(upload_ms) = upload_ms {
+                        let mut fields = vec![
+                            ("idx", serde_json::Value::from(key)),
+                            ("upload_ms", serde_json::Value::from(upload_ms)),
+                            (
+                                "clone_ms",
+                                serde_json::Value::from(stats.clone.as_secs_f64() * 1000.0),
+                            ),
+                            (
+                                "load_texture_ms",
+                                serde_json::Value::from(stats.load_texture.as_secs_f64() * 1000.0),
+                            ),
+                            ("frames", serde_json::Value::from(stats.frames)),
+                            ("w", serde_json::Value::from(stats.w)),
+                            ("h", serde_json::Value::from(stats.h)),
+                            ("bytes", serde_json::Value::from(stats.bytes)),
+                            ("result_kind", serde_json::Value::from("animated")),
+                            (
+                                "promotion",
+                                serde_json::Value::from(
+                                    purpose.promotion_started_at_for(key).is_some(),
+                                ),
+                            ),
+                        ];
+                        if let Some(started_at) = animation_expansion_started_at {
+                            fields.push((
+                                "since_expansion_ms",
+                                serde_json::Value::from(
+                                    started_at.elapsed().as_secs_f64() * 1000.0,
+                                ),
+                            ));
+                        }
+                        // load_texture only registers with egui; egui-wgpu update_texture writes to the GPU in the next paint.
+                        crate::perf::event(
+                            "fs",
+                            "ready",
+                            perf_key_str.as_deref(),
+                            load_seq,
+                            &fields,
+                        );
+                    }
                     let now = ctx.input(|i| i.time);
                     let first_delay = textures.first().map(|(_, d)| *d).unwrap_or(0.1);
                     let playback = if self.remote_session_blocks_local_control()
