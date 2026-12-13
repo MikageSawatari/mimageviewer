@@ -501,6 +501,7 @@ pub enum AddonKind {
     MangaJaNaiTrt,
     SanaColorize,
     Tagger,
+    HqModels,
 }
 
 impl AddonKind {
@@ -513,6 +514,7 @@ impl AddonKind {
             Self::MangaJaNaiTrt => "MangaJaNai TensorRT",
             Self::SanaColorize => "Sana Colorize",
             Self::Tagger => "Tagger",
+            Self::HqModels => "HQ models",
         }
     }
     pub(crate) fn cancelled(self) -> &'static str {
@@ -524,6 +526,7 @@ impl AddonKind {
             Self::MangaJaNaiTrt => "MangaJaNai TensorRT installation cancelled",
             Self::SanaColorize => "Sana Colorize installation cancelled",
             Self::Tagger => "Tagger installation cancelled",
+            Self::HqModels => "HQ models installation cancelled",
         }
     }
     fn scan_thread_name(self) -> &'static str {
@@ -535,6 +538,7 @@ impl AddonKind {
             Self::MangaJaNaiTrt => "mangajanai-trt-scan",
             Self::SanaColorize => "sana-colorize-model-scan",
             Self::Tagger => "tagger-model-scan",
+            Self::HqModels => "hq-model-scan",
         }
     }
     fn install_thread_name(self) -> &'static str {
@@ -546,6 +550,7 @@ impl AddonKind {
             Self::MangaJaNaiTrt => "mangajanai-trt-install",
             Self::SanaColorize => "sana-colorize-model-install",
             Self::Tagger => "tagger-model-install",
+            Self::HqModels => "hq-model-install",
         }
     }
     fn remove_thread_name(self) -> &'static str {
@@ -557,6 +562,7 @@ impl AddonKind {
             Self::MangaJaNaiTrt => "mangajanai-trt-remove",
             Self::SanaColorize => "sana-colorize-model-remove",
             Self::Tagger => "tagger-model-remove",
+            Self::HqModels => "hq-model-remove",
         }
     }
     pub fn index_name(self) -> &'static str {
@@ -568,6 +574,7 @@ impl AddonKind {
             Self::MangaJaNaiTrt => "mangajanai-trt-index.json",
             Self::SanaColorize => "sana-colorize-model-index.json",
             Self::Tagger => "tagger-model-index.json",
+            Self::HqModels => "hq-model-index.json",
         }
     }
     pub fn default_base_url(self) -> &'static str {
@@ -591,6 +598,9 @@ impl AddonKind {
             Self::Tagger => {
                 "https://github.com/MikageSawatari/mimageviewer/releases/download/tagger-model-v1"
             }
+            Self::HqModels => {
+                "https://github.com/MikageSawatari/mimageviewer/releases/download/hq-model-v1"
+            }
         }
     }
     pub(crate) fn base_url(self) -> String {
@@ -602,6 +612,7 @@ impl AddonKind {
             Self::MangaJaNaiTrt => "MIV_MANGAJANAI_TRT_MODEL_BASE_URL",
             Self::SanaColorize => "MIV_SANA_COLORIZE_MODEL_BASE_URL",
             Self::Tagger => "MIV_TAGGER_MODEL_BASE_URL",
+            Self::HqModels => "MIV_HQ_MODEL_BASE_URL",
         };
         #[cfg(debug_assertions)]
         if let Ok(value) = std::env::var(variable) {
@@ -671,6 +682,7 @@ impl ModelIndex {
             AddonKind::MangaJaNaiTrt => crate::mangajanai_trt_addon::validate_index(self),
             AddonKind::SanaColorize => crate::sana_colorize_addon::validate_index(self),
             AddonKind::Tagger => crate::tagger_addon::validate_index(self),
+            AddonKind::HqModels => crate::hq_model_addon::validate_index(self),
         }
     }
 
@@ -1057,6 +1069,40 @@ struct ActivePointer {
 
 /// Reject reparse points in every existing component, including parent paths.
 pub(crate) fn reject_links_for_kind(kind: AddonKind, path: &Path) -> Result<(), String> {
+    reject_pack_links(kind, path).map_err(PackScanError::message)
+}
+
+/// Startup must distinguish unreadable data from evidence of a missing/invalid pack.
+#[derive(Debug)]
+pub(crate) enum PackScanError {
+    Invalid(String),
+    Unreadable(String),
+}
+
+impl PackScanError {
+    pub(crate) fn message(self) -> String {
+        match self {
+            Self::Invalid(message) | Self::Unreadable(message) => message,
+        }
+    }
+
+    fn io(context: String, error: std::io::Error) -> Self {
+        let message = format!("{context}: {error}");
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Self::Invalid(message)
+        } else {
+            Self::Unreadable(message)
+        }
+    }
+}
+
+impl From<String> for PackScanError {
+    fn from(message: String) -> Self {
+        Self::Invalid(message)
+    }
+}
+
+fn reject_pack_links(kind: AddonKind, path: &Path) -> Result<(), PackScanError> {
     let label = kind.label();
     for component in path.ancestors() {
         match fs::symlink_metadata(component) {
@@ -1068,30 +1114,36 @@ pub(crate) fn reject_links_for_kind(kind: AddonKind, path: &Path) -> Result<(), 
                     link |= metadata.file_attributes() & 0x400 != 0;
                 }
                 if link {
-                    return Err(format!(
+                    return Err(PackScanError::Invalid(format!(
                         "{label} path contains a reparse point: {}",
                         component.display()
-                    ));
+                    )));
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("Check {label} path: {error}")),
+            Err(error) => return Err(PackScanError::io(format!("Check {label} path"), error)),
         }
     }
     Ok(())
 }
 
-fn read_bounded_for_kind(kind: AddonKind, path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn read_bounded_for_kind(kind: AddonKind, path: &Path) -> Result<Vec<u8>, String> {
+    read_pack_manifest(kind, path).map_err(PackScanError::message)
+}
+
+fn read_pack_manifest(kind: AddonKind, path: &Path) -> Result<Vec<u8>, PackScanError> {
     let label = kind.label();
-    reject_links_for_kind(kind, path)?;
+    reject_pack_links(kind, path)?;
     let mut bytes = Vec::new();
     File::open(path)
-        .map_err(|e| format!("Open {}: {e}", path.display()))?
+        .map_err(|e| PackScanError::io(format!("Open {}", path.display()), e))?
         .take(256 * 1024 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("Read {label} manifest: {e}"))?;
+        .map_err(|e| PackScanError::io(format!("Read {label} manifest"), e))?;
     if bytes.len() > 256 * 1024 {
-        return Err(format!("{label} manifest is too large"));
+        return Err(PackScanError::Invalid(format!(
+            "{label} manifest is too large"
+        )));
     }
     Ok(bytes)
 }
@@ -1151,50 +1203,66 @@ pub(crate) fn scan_pack(
     cancel: &AtomicBool,
     verification: PackVerification,
 ) -> Result<Option<(ModelIndex, PathBuf)>, String> {
+    scan_pack_for_startup(kind, root, cancel, verification).map_err(PackScanError::message)
+}
+
+pub(crate) fn scan_pack_for_startup(
+    kind: AddonKind,
+    root: &Path,
+    cancel: &AtomicBool,
+    verification: PackVerification,
+) -> Result<Option<(ModelIndex, PathBuf)>, PackScanError> {
     let label = kind.label();
-    reject_links_for_kind(kind, root)?;
+    reject_pack_links(kind, root)?;
     let pointer_path = root.join("active.json");
-    reject_links_for_kind(kind, &pointer_path)?;
+    reject_pack_links(kind, &pointer_path)?;
     if !pointer_path
         .try_exists()
-        .map_err(|e| format!("Read active {label}: {e}"))?
+        .map_err(|e| PackScanError::io(format!("Read active {label}"), e))?
     {
         return Ok(None);
     }
-    let pointer: ActivePointer =
-        serde_json::from_slice(&read_bounded_for_kind(kind, &pointer_path)?)
-            .map_err(|e| format!("Invalid {label} active.json: {e}"))?;
+    let pointer: ActivePointer = serde_json::from_slice(&read_pack_manifest(kind, &pointer_path)?)
+        .map_err(|e| format!("Invalid {label} active.json: {e}"))?;
     if pointer.schema != 1 {
-        return Err(format!("Unsupported {label} active pointer"));
+        return Err(PackScanError::Invalid(format!(
+            "Unsupported {label} active pointer"
+        )));
     }
     validate_name_for_kind(kind, &pointer.model_id)?;
     let pack = root.join("packs").join(&pointer.model_id);
     let sentinel = pack.join("INSTALL_OK");
-    reject_links_for_kind(kind, &sentinel)?;
+    reject_pack_links(kind, &sentinel)?;
     if !sentinel
         .try_exists()
-        .map_err(|e| format!("Read {label} sentinel: {e}"))?
+        .map_err(|e| PackScanError::io(format!("Read {label} sentinel"), e))?
     {
         return Ok(None);
     }
     let index: ModelIndex =
-        serde_json::from_slice(&read_bounded_for_kind(kind, &pack.join(kind.index_name()))?)
+        serde_json::from_slice(&read_pack_manifest(kind, &pack.join(kind.index_name()))?)
             .map_err(|e| format!("Invalid installed {label} index: {e}"))?;
     index.validate_for(kind)?;
     if index.model_id != pointer.model_id {
-        return Err(format!("{label} model pointer mismatch"));
+        return Err(PackScanError::Invalid(format!(
+            "{label} model pointer mismatch"
+        )));
     }
     for file in &index.files {
         let path = pack.join(&file.name);
-        reject_links_for_kind(kind, &path)?;
-        let metadata = fs::metadata(&path).map_err(|e| format!("{label} file missing: {e}"))?;
+        reject_pack_links(kind, &path)?;
+        let metadata = fs::metadata(&path)
+            .map_err(|e| PackScanError::io(format!("{label} file missing"), e))?;
         if !metadata.is_file()
             || metadata.len() != file.bytes
             || (matches!(verification, PackVerification::Sha256)
                 && !http::sha256_file_for_kind(kind, &path, cancel)?
                     .eq_ignore_ascii_case(&file.sha256))
         {
-            return Err(format!("{label} file is corrupt: {}", file.name));
+            return Err(PackScanError::Invalid(format!(
+                "{label} file is corrupt: {}",
+                file.name
+            )));
         }
     }
     Ok(Some((index, pack)))

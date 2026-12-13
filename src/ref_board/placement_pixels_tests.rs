@@ -119,16 +119,9 @@ fn run_pixels_case(case: PixelsCase) {
     let mut app = crate::app::setup_app_for_test();
     let models = app.tmp.path().join("fake-models");
     std::fs::create_dir_all(&models).unwrap();
-    for filename in [
-        "realesrgan_x4plus_anime_6b.onnx",
-        "dejpg_realplksr_otf.onnx",
-    ] {
-        // The lifecycle fake never reads these files or starts an external worker.
-        std::fs::write(models.join(filename), b"fake worker model").unwrap();
-    }
     let pipeline = crate::ai::trt_worker_lifecycle::test_support::fake_pipeline();
     let infer_calls: Arc<AtomicUsize> = pipeline.infer_calls.clone();
-    app.ai_model_manager = Arc::new(crate::ai::model_manager::ModelManager::at_for_test(models));
+    app.ai_model_manager = Arc::new(crate::hq_model_addon::test_support::manager(models));
     app.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(Arc::new(
         crate::ai::runtime::AiRuntime::empty_with_lifecycle_for_test(pipeline.owner),
     ));

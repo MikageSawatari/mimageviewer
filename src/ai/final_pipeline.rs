@@ -536,13 +536,7 @@ mod manga_levels_tests {
             models: Arc::new(Snapshot::installed_at_for_test(3, directory.path())),
             engines: Arc::new(TrtEngineSnapshot::usable_for_test(4)),
         };
-        for filename in [
-            "realesrgan_x4plus_anime_6b.onnx",
-            "dejpg_realplksr_otf.onnx",
-        ] {
-            std::fs::write(directory.path().join(filename), b"fake worker model").unwrap();
-        }
-        let manager = ModelManager::at_for_test(directory.path().to_path_buf());
+        let manager = crate::hq_model_addon::test_support::manager(directory.path().to_path_buf());
         (directory, manager, admitted)
     }
 

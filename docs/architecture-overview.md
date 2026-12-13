@@ -64,6 +64,15 @@ IPC は版 10 の追加欄で、版 9 の fixture を維持する。実装と未
 
 ## AI の要求経路 (§1.950、検証待ち)
 
+§1.1051: `hq_model_addon` が高画質モデルの固定 hash 契約と組単位のパス解決を持つ。
+起動時はモデル展開直後・設定読込み前にメタデータ判定と必要な旧モデルの一度の hash を済ませる。
+起動判定は使える/欠落・不一致/検証未完了の3通り。設定読込み後・IPC 開始前に欠落・不一致だけ G3 を保存する。
+検証未完了は保存値を保持し、この起動の旧4本を利用不可とし、ログと1回の再検証案内に留める。`ui_dialogs/hq_model_addon` は結果と共通 `ModelAddon` worker の
+完了を受け取るだけ。App 共通 logic service が取得を poll し、UI は同期ファイル I/O を行わない。
+取得物の index 等の読み取り失敗も検証未完了。App が持つのは受付 bool (使える/検証未完了なら true) と通知だけで、検証未完了では各入口を受け付け取得へ誘導せず、モデルの解決は None とする。
+`ModelManager` は各 worker / CLI の要求時に再解決し、子の起動後に完了した取得も次の LoadModel で使う。
+独立した開発 CLI (bench/compare/TRT smoke) は明示 data_dir のときだけ開始時に1回旧モデルを検証できる。GUI の TRT 子は hash・記録作成をしない。
+
 §1.1073 段2では `ai::upscale_slots::UpscaleSelectionOwner` を App 共通に一つ置く。
 5枠のかんたん設定、登録表と利用可否を不変の Arc にまとめ、`SelectSlot` の受付・要求鍵・
 worker での評価が同じ写しを見る。PDF の選択寸法は描画解像度と分離して保持する。
@@ -1363,7 +1372,8 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `video_chapter_thumbs.db` | 埋め込みチャプターの jump panel 用 WebP キャッシュ。path + file size + mtime + chapter start をキーにし、動画更新後は古いサムネを参照しない | `video_chapter_thumbs.rs` |
 | `pdf_passwords` | PDF パスワード (DPAPI 暗号化) | `pdf_passwords.rs` |
 | `pdfium.dll` | 初回起動時に exe から展開 | `lib.rs` (`run`) |
-| `models/*.onnx` | 初回起動時に exe から展開 | `ai/model_manager.rs` |
+| `models/*.onnx` | 同梱の高速汎用・Real-CUGAN・MI-GAN・YuNet のみ初回に展開。旧高画質用 4 本は消さずその場で使用 | `ai/model_manager.rs` |
+| `addons/hq-models/` | 高画質の固定バイト列の組。取得した pack を優先し、旧モデルは `local-verified.json` の期待値ID・絶対パス・サイズ・更新時刻・結果で認定する | `hq_model_addon.rs` |
 | `mimageviewer.log` | **常時記録** (旧 `--log` ゲートは撤廃、`--log` 引数は no-op)。起動ごとに truncate し、前回分を `mimageviewer.log.prev` に退避。実行中は 16 MiB 超で `mimageviewer.log.bak` にローテーション。非blocking facade、単一writerが各batchを直ちにflush | `logger.rs` / `log_writer.rs` |
 | `logs/panic.log` | Rust panic フックが backtrace 付きで append。セッションを跨いで蓄積するため 4 MiB 超で `panic.log.bak` に 1 世代退避 | `lib.rs` (`append_panic_log_entry`) |
 | `logs/native-exception.log` | Windows native first-chance 例外。起動時のみ1 MiB超で `.bak` へ1世代退避、256行/sessionで停止。sink初期化・VEH登録失敗はlogger初期化後に通常ログ＋既存診断ログ失敗トースト。記録とWER dumpは保証しない | `native_exception_log.rs` |

@@ -830,6 +830,14 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+§1.1051 の HQ モデルの判定・旧原本の必要な hash は UI 前の起動段に置く。
+検証未完了は保存値を変えず、起動後1回の通知にする。独立した開発 CLI (bench/compare/TRT smoke) は明示 data_dir で開始時1回だけ同じ段を通す。
+以後のパス解決はモデルを読む worker / CLI だけがメタデータと小さい manifest を読む。
+App 共通の `HqSetup` は起動段で導いた受付 bool と共通 addon worker の完了を保持し、描画・モード受付はメモリ値だけを見る。検証未完了も受付可とし、モデル解決で既存の失敗に任せる。
+取得・照合・配置は既存 `ModelAddon` worker。UI でモデル I/O・hash・join をせず、長い取得も閲覧を止めない。
+モードの確定と保存は既存の初回設定・環境設定・Settings 保存経路を使い、取得完了だけでは mode を変更しない。
+未取得の test-script overlay は起動段で拒否する。実機の応答性・Rust 検証は設計担当待ち。
+
 AI 着色 (§1.1020) の UI は導入 snapshot・利用可否・ticket の非待機の `state()` を読み、設定値を捕捉するだけにする。
 モデルのファイル確認・取得・全 hash 検証・削除はアドオン worker、`cache/ai-colorize/` の読書き・可逆 WebP 変換・容量退去・全削除は
 worker の共通 I/O mutex の内側で行う。`lookup_disk` を UI から呼ばない。`SanaInput` の輝度抽出・レベル補正・縮小・hash は

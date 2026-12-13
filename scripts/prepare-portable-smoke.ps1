@@ -14,17 +14,25 @@
 #   .\scripts\prepare-portable-smoke.ps1 -TestScript
 #   .\scripts\prepare-portable-smoke.ps1 -DebugAssertions
 #   .\scripts\prepare-portable-smoke.ps1 -TestScript -DebugAssertions
+#   .\scripts\prepare-portable-smoke.ps1 -TestScript -WithHqModels
 
 [CmdletBinding()]
 param(
     [switch] $SkipBuild,
     [switch] $TestScript,
     [switch] $DebugAssertions,
-    [switch] $FromKit
+    [switch] $FromKit,
+    [switch] $WithHqModels,
+    [string] $HqModelsSource
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if ($WithHqModels) {
+    . (Join-Path $PSScriptRoot 'hq-model-test-assets.ps1')
+    if (-not $HqModelsSource) { $HqModelsSource = Join-Path $repoRoot 'vendor\models' }
+    Assert-HqTestModels $HqModelsSource
+}
 if ($FromKit -and $DebugAssertions) {
     throw '[portable-smoke] -FromKit cannot be combined with -DebugAssertions; kits contain release-check artifacts'
 }
@@ -201,6 +209,10 @@ try {
     }
     if ($DebugAssertions) { $markerValue += ';debug-assertions=true' }
     Set-Content -LiteralPath (Join-Path $dataDir '.disposable-smoke-data') -Value $markerValue -Encoding ASCII
+    if ($WithHqModels) {
+        Set-Content -LiteralPath (Join-Path $resolvedSandbox '.hq-test-model-root') -Value 'miv-hq-test-models-v1' -Encoding ASCII
+        Copy-HqTestModels -Source $HqModelsSource -Destination (Join-Path $resolvedSandbox 'models') -DisposableRoot $resolvedSandbox
+    }
 
     $exe = Join-Path $resolvedSandbox 'mimageviewer.exe'
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {

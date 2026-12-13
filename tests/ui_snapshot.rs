@@ -4106,6 +4106,40 @@ fn snapshot_with_theme_at_size(
     );
 }
 
+// One snapshot per test: kittest requires a single handled SnapshotResults per test.
+fn hq_model_snapshot(name: &str, theme: mimageviewer::os_theme::ResolvedTheme, done: bool) {
+    snapshot_with_theme_at_size(name, theme, egui::vec2(640.0, 480.0), None, |ui| {
+        mimageviewer::ui_dialogs::draw_hq_model_snapshot_fixture(ui.ctx(), done);
+    });
+}
+
+#[test]
+fn hq_model_download_light() {
+    hq_model_snapshot(
+        "hq_model_download_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        false,
+    );
+}
+
+#[test]
+fn hq_model_download_dark() {
+    hq_model_snapshot(
+        "hq_model_download_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        false,
+    );
+}
+
+#[test]
+fn hq_model_done_dark() {
+    hq_model_snapshot(
+        "hq_model_done_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        true,
+    );
+}
+
 #[test]
 fn details_icons_light() {
     snapshot_with_theme_at_size(

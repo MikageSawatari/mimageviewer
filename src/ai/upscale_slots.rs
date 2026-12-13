@@ -138,7 +138,10 @@ impl UnselectedReason {
 pub struct UpscaleSelectionSnapshot {
     pub revision: u64,
     pub slots: UpscaleSelectSlots,
-    /// Catalog and availability are captured together. Stage 2 has embedded entries only.
+    /// Catalog and availability are captured together. The legacy HQ four rely on
+    /// mode admission (HighQuality implies installed). Incomplete startup verification
+    /// preserves the saved mode; it and rare file loss use the existing load error path.
+    /// Future HqPackExtra/user entries need explicit availability, unlike these four.
     models: BTreeMap<String, (ModelKind, bool)>,
 }
 

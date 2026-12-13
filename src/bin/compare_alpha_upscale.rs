@@ -32,6 +32,7 @@ struct Args {
     src_dir: PathBuf,
     out_dir: PathBuf,
     model: ModelKind,
+    explicit_data_dir: bool,
 }
 
 fn parse_args() -> Args {
@@ -39,6 +40,7 @@ fn parse_args() -> Args {
     let mut src_dir = None;
     let mut out_dir = None;
     let mut model = DEFAULT_MODEL;
+    let mut explicit_data_dir = false;
     let mut i = 0;
     while i < raw.len() {
         match raw[i].as_str() {
@@ -49,6 +51,12 @@ fn parse_args() -> Args {
             "--model" => {
                 i += 1;
                 model = ModelKind::from_str(&raw[i]).expect("unknown model name");
+            }
+            "--data-dir" => {
+                explicit_data_dir = true;
+                // data_dir::init resolves the same argument before any model access.
+                i += 1;
+                assert!(raw.get(i).is_some(), "--data-dir requires a path");
             }
             other if !other.starts_with("--") && src_dir.is_none() => {
                 src_dir = Some(PathBuf::from(other));
@@ -61,11 +69,13 @@ fn parse_args() -> Args {
         src_dir: src_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_SRC)),
         out_dir: out_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_OUT)),
         model,
+        explicit_data_dir,
     }
 }
 
 fn main() {
     let args = parse_args();
+    mimageviewer::data_dir::init();
     std::fs::create_dir_all(&args.out_dir).expect("create out dir");
 
     println!("Source: {}", args.src_dir.display());
@@ -74,7 +84,16 @@ fn main() {
 
     model_manager::ensure_models_extracted();
     let mm = model_manager::ModelManager::new();
-    let model_path = mm.model_path(args.model).expect("model path not found");
+    if args.explicit_data_dir
+        && let Err(message) = mm.prepare_cli_models()
+    {
+        eprintln!("{message}");
+        std::process::exit(1);
+    }
+    let model_path = mm.require_model_path(args.model).unwrap_or_else(|message| {
+        eprintln!("{message}");
+        std::process::exit(1);
+    });
     let runtime = AiRuntime::new().expect("AiRuntime::new");
     args.model.pipeline_scale().expect("unsupported model");
 

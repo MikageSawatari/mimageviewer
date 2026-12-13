@@ -27,6 +27,7 @@ integration_modules!(
     fts_tantivy_compat,
     fts_tantivy_integrity,
     grid_sort_integration,
+    hq_model_cli,
     local_adjust_core_parity,
     mask_db_migration,
     search_metadata_e2e,

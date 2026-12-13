@@ -36,6 +36,8 @@ GPU アクセラレーションによるサムネイルグリッド表示を特�
   - スマートフォルダ（条件を保存して自動で集める）
   - 画像分析モード（カラーピッカー、ヒストグラム等）
   - AI アップスケール（Real-ESRGAN / Real-CUGAN / NMKD-Siax）
+    高速汎用と漫画用は内蔵。高画質の拡大・ノイズ除去モデルは初回に取得します。
+    手元に同じモデルがそろっている場合は取得せずに使えます。
   - AI JPEG ノイズ除去
   - AI 画像修復（消しゴムツール、MI-GAN）
   - 画像補正（明るさ / コントラスト / 色調、4 プリセット）
@@ -188,7 +190,9 @@ mImageViewer と関連するアプリを終了してから手動で削除でき�
 
   - settings.db      : アプリケーション設定（SQLite、10 世代の自動バックアップ付き）
   - cache\           : サムネイルキャッシュ（SQLite）
-  - models\          : AI 用 ONNX モデル（初回展開）
+  - models\          : 内蔵の AI モデル（初回展開）と、手元の高画質用モデル
+  - addons\hq-models\ : 追加取得した高画質用モデルとライセンス・説明
+    オフラインの PC へ移す手順: https://mikage.to/mimageviewer/manual/faq.html#offline-ai-models
   - logs\            : エラーログ
   - pdfium.dll       : PDF 表示用ライブラリ（初回展開）
   - mimageviewer-susie32.exe

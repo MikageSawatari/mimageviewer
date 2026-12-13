@@ -78,10 +78,10 @@ fn run_worker_with_args(args: Vec<String>) -> ! {
     // モデルパスの取得
     super::model_manager::ensure_models_extracted();
     let mm = super::model_manager::ModelManager::new();
-    let model_path = match mm.model_path(kind) {
-        Some(p) => p,
-        None => {
-            eprintln!("model file not found for {kind:?}");
+    let model_path = match mm.require_model_path(kind) {
+        Ok(p) => p,
+        Err(message) => {
+            eprintln!("{message}");
             crate::exit_startup(1);
         }
     };

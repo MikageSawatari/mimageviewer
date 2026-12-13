@@ -3709,6 +3709,9 @@ SourceURL と画像候補のある HTML を検出して小窓へ通知する。�
 ### Phase 2（AI 機能）🔧 進行中
 
 - [x] AI アップスケール（ONNX Runtime + DirectML、Real-ESRGAN / Real-CUGAN / NMKD-Siax）
+- §1.1051: 軽量の高速汎用・漫画用と消しゴム・顔検出は同梱。高画質専用 4 本は利用者が明示して追加取得する。
+  高画質の確定入口で導入を要求し、保存値が高画質でモデルが無い場合だけ起動時に軽量へ保存して 1 回通知する。
+  旧ファイルは検証してその場で使い、変更しない。取得完了で自動的にはモードを変更しない。
 - [x] **TensorRT バックエンド対応**（NVIDIA GPU 専用、設定で有効化、DirectML 比 1.4-3.4x 高速）
   - `ai/runtime.rs` で multi-EP 対応、`AiBackend::DirectMl` / `TensorRt` / `Cpu` を切り替え
   - **配布**: 事前ビルド済みエンジン + CUDA/cuDNN/TensorRT/OnnxRuntime GPU 版 DLL を

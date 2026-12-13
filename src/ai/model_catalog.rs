@@ -28,7 +28,6 @@ pub enum ModelPrecision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelLocation {
     Embedded(&'static str),
-    #[allow(dead_code)] // §1.1073 stage 3 / §1.1051: remove with pack resolution.
     HqPack(&'static str),
     #[allow(dead_code)] // §1.1073 stage 3 / §1.1072: remove with extra models.
     HqPackExtra(&'static str),
@@ -40,6 +39,13 @@ pub enum ModelLocation {
 pub enum ModelPurpose {
     Upscale,
     Denoise,
+}
+
+/// Identity of the exact distributed bytes; filenames belong to ModelLocation.
+#[derive(Clone, Copy, Debug)]
+pub struct DownloadIdentity {
+    pub bytes: u64,
+    pub sha256: &'static str,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +63,7 @@ pub struct BuiltinModelDescriptor {
     /// DirectML, TensorRT, CPU, in that order.
     pub tiles: [u32; 3],
     pub location: ModelLocation,
+    pub download: Option<DownloadIdentity>,
     pub menu_order: Option<usize>,
     pub allows_light: bool,
     pub upscale_session: bool,
@@ -105,7 +112,11 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         input_precision: ModelPrecision::Fp32,
         output_precision: ModelPrecision::Fp32,
         tiles: [192, 256, 192],
-        location: ModelLocation::Embedded("realesrgan_x4plus.onnx"),
+        location: ModelLocation::HqPack("realesrgan_x4plus.onnx"),
+        download: Some(DownloadIdentity {
+            bytes: 33_606_180,
+            sha256: "0a06c68f463a14bf5563b78d77d61ba4394024e148383c4308d6d3783eac2dc5",
+        }),
         menu_order: Some(0),
         allows_light: false,
         upscale_session: true,
@@ -117,7 +128,7 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         processing_ms: 6817.0,
         footprint_conditions: IMAGE,
         #[cfg(not(feature = "portable"))]
-        embedded_bytes: include_bytes!("../../vendor/models/realesrgan_x4plus.onnx"),
+        embedded_bytes: &[],
     },
     BuiltinModelDescriptor {
         kind: ModelKind::UpscaleRealEsrganAnime6B,
@@ -130,7 +141,11 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         input_precision: ModelPrecision::Fp32,
         output_precision: ModelPrecision::Fp32,
         tiles: [192, 256, 192],
-        location: ModelLocation::Embedded("realesrgan_x4plus_anime_6b.onnx"),
+        location: ModelLocation::HqPack("realesrgan_x4plus_anime_6b.onnx"),
+        download: Some(DownloadIdentity {
+            bytes: 17_939_969,
+            sha256: "407dcced349e1ca397b28b86d1c866344f4a5fa3b0ec15503500dae83233caf8",
+        }),
         menu_order: Some(1),
         allows_light: false,
         upscale_session: true,
@@ -142,7 +157,7 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         processing_ms: 3949.0,
         footprint_conditions: IMAGE,
         #[cfg(not(feature = "portable"))]
-        embedded_bytes: include_bytes!("../../vendor/models/realesrgan_x4plus_anime_6b.onnx"),
+        embedded_bytes: &[],
     },
     BuiltinModelDescriptor {
         kind: ModelKind::UpscaleRealEsrGeneralV3,
@@ -156,6 +171,7 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         output_precision: ModelPrecision::Fp32,
         tiles: [512, 512, 512],
         location: ModelLocation::Embedded("realesr_general_x4v3.onnx"),
+        download: None,
         menu_order: Some(4),
         allows_light: true,
         upscale_session: true,
@@ -185,6 +201,7 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         output_precision: ModelPrecision::Fp32,
         tiles: [192, 256, 192],
         location: ModelLocation::Embedded("realcugan_4x_conservative.onnx"),
+        download: None,
         menu_order: Some(2),
         allows_light: true,
         upscale_session: true,
@@ -209,7 +226,11 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         input_precision: ModelPrecision::Fp32,
         output_precision: ModelPrecision::Fp32,
         tiles: [192, 256, 192],
-        location: ModelLocation::Embedded("4x_NMKD-Siax_200k.onnx"),
+        location: ModelLocation::HqPack("4x_NMKD-Siax_200k.onnx"),
+        download: Some(DownloadIdentity {
+            bytes: 71_636_302,
+            sha256: "0e090d7dba554acc00b2c8fdf0524b9b8acd52de5daada4aba7f5c4ec50dcd78",
+        }),
         menu_order: Some(3),
         allows_light: false,
         upscale_session: true,
@@ -221,7 +242,7 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         processing_ms: 11127.0,
         footprint_conditions: IMAGE,
         #[cfg(not(feature = "portable"))]
-        embedded_bytes: include_bytes!("../../vendor/models/4x_NMKD-Siax_200k.onnx"),
+        embedded_bytes: &[],
     },
     BuiltinModelDescriptor {
         kind: ModelKind::DenoiseRealplksr,
@@ -234,7 +255,11 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         input_precision: ModelPrecision::Fp32,
         output_precision: ModelPrecision::Fp32,
         tiles: [256, 256, 256],
-        location: ModelLocation::Embedded("dejpg_realplksr_otf.onnx"),
+        location: ModelLocation::HqPack("dejpg_realplksr_otf.onnx"),
+        download: Some(DownloadIdentity {
+            bytes: 29_620_809,
+            sha256: "70832d4536202d7e83603debb7b3e47a798553f0b534e708a498a23939c905b2",
+        }),
         menu_order: None,
         allows_light: false,
         upscale_session: false,
@@ -246,7 +271,7 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         processing_ms: 6182.0,
         footprint_conditions: IMAGE,
         #[cfg(not(feature = "portable"))]
-        embedded_bytes: include_bytes!("../../vendor/models/dejpg_realplksr_otf.onnx"),
+        embedded_bytes: &[],
     },
 ];
 
@@ -446,7 +471,14 @@ mod tests {
             let entry = builtin(kind).unwrap();
             assert_eq!(entry.id, id);
             assert_eq!(entry.label, label);
-            assert_eq!(entry.location, ModelLocation::Embedded(filename));
+            assert_eq!(
+                entry.location,
+                if light {
+                    ModelLocation::Embedded(filename)
+                } else {
+                    ModelLocation::HqPack(filename)
+                }
+            );
             assert_eq!(entry.scale, scale);
             assert_eq!(entry.input_precision, ModelPrecision::Fp32);
             assert_eq!(entry.output_precision, ModelPrecision::Fp32);

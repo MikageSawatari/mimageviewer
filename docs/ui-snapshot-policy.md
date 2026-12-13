@@ -1,3 +1,10 @@
+§1.1051 は `ui_snapshot::hq_model_download_light` / `hq_model_download_dark` / `hq_model_done_dark` の
+3 テスト (各 1 枚。kittest は 1 テストに 1 つの SnapshotResults を求める) を追加する。
+製品と同じ renderer を使い、App・実ファイル・通信なしで確認/完了の画面を描く。
+初回設定の高画質の行に取得量が増えるため、既存 `startup_dialogs_small_viewport` 内の
+`startup_first_setup_1093x614` も更新した。2026-12-13 に設計担当が共有 runner で 4 枚を生成・目視し、
+更新指定なしの比較 (`ui_snapshot::(hq_model_|startup_dialogs_)` の 5 件) も成功した。
+
 §1.1048 は入力欄の × / ▼ に hover / 押下の背景を加え、▼ は履歴を開いている間も背景を保つ。
 `tests/ui_snapshot.rs` の `search_history_popup_light` / `search_history_popup_dark` の 2 枚が更新対象になる。
 ▼ はアドレスバーと同じ三角描画、× は文字の描画範囲を使って背景の中央に配置する。

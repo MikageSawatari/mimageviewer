@@ -23,6 +23,54 @@ fn fixture(ctx: &egui::Context) -> AppTestEnv {
     app
 }
 
+#[test]
+fn hq_agent_settings_rejects_whole_request_without_install_or_partial_commit() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.hq_setup.set_admitted_for_test(false);
+    let before = app.settings.preferences_snapshot();
+    let request =
+        changes(json!({"ai_feature_mode":"high_quality", "notification_duration": "long"}));
+    let error = app.agent_set_settings(&request, "test", &ctx).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains(crate::hq_model_addon::MODE_UNAVAILABLE),
+        "{error:?}"
+    );
+    assert_eq!(
+        serde_json::to_value(&before).unwrap(),
+        serde_json::to_value(app.settings.preferences_snapshot()).unwrap()
+    );
+    assert!(app.pref_state.is_none());
+}
+
+#[test]
+fn hq_incomplete_verification_admits_mcp_high_quality_and_unrelated_commits() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+    assert!(app.settings.save_checked());
+    let check = crate::hq_model_addon::StartupCheck::Incomplete("injected I/O failure".into());
+    app.install_hq_startup(check.allows_high_quality(), check.startup_notice(false));
+    let request = changes(json!({"notification_duration": "long"}));
+    app.agent_set_settings(&request, "test", &ctx).unwrap();
+    assert_eq!(
+        Settings::load().ai_feature_mode,
+        crate::settings::AiFeatureMode::HighQuality
+    );
+    // Incomplete admission also permits an explicit transition from light to high quality.
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::Light;
+    assert!(app.settings.save_checked());
+    let request =
+        changes(json!({"ai_feature_mode": "high_quality", "notification_duration": "short"}));
+    app.agent_set_settings(&request, "test", &ctx).unwrap();
+    assert_eq!(
+        Settings::load().ai_feature_mode,
+        crate::settings::AiFeatureMode::HighQuality
+    );
+}
+
 fn changes(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
 }

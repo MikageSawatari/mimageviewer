@@ -76,7 +76,7 @@ fn draw_ai_feature_modes(ui: &mut egui::Ui, selected: &mut AiFeatureMode) {
         let response = ui.radio_value(
             selected,
             mode,
-            format!("{} - {}", mode.label(), mode.description()),
+            crate::hq_model_addon::mode_choice_label(mode),
         );
         crate::ai::model_footprint::tooltip(
             response,
@@ -321,6 +321,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
              表示が重い、オンボード GPU、低スペック環境では「なし」を推奨します。\n\
              軽量は高速汎用と漫画トーン保持モデルのみを使用し、ノイズ除去は実行しません。\n\
              高画質では写真・イラスト・質感保持モデルとノイズ除去、白黒漫画モデルと AI 着色も使えます。\n\
+             追加モデルが無い場合は、確定後に取得の画面が開きます。\n\
              消しゴムや補正の被写体マスクなど編集ツールの AI、動画アップスケールは\n\
              この設定の影響を受けません。",
             )
@@ -14099,7 +14100,7 @@ mod ai_model_info_tests {
                             AiFeatureMode::Disabled,
                         );
                     harness.run();
-                    let label = format!("{} - {}", mode.label(), mode.description());
+                    let label = crate::hq_model_addon::mode_choice_label(mode);
                     harness.get_by_label(&label).hover();
                     harness.run();
                     let tooltip = mode_tooltip(mode);
@@ -14131,7 +14132,7 @@ mod ai_model_info_tests {
                     );
                 harness.run();
                 harness
-                    .get_by_label(&format!("{} - {}", mode.label(), mode.description()))
+                    .get_by_label(&crate::hq_model_addon::mode_choice_label(mode))
                     .hover();
                 harness.run();
                 let rect = harness.get_by_label(&mode_tooltip(mode)).rect();

@@ -3324,6 +3324,13 @@ impl App {
         self.admit_browser_integration_settings_change(ctx);
         name_colors::clear_hex_editor(ctx);
         if let Some(mut state) = self.pref_state.take() {
+            if crate::hq_model_addon::mode_requires_download(
+                state.settings.ai_feature_mode,
+                self.hq_setup.allows_high_quality(),
+            ) {
+                state.settings.ai_feature_mode = self.settings.ai_feature_mode;
+                self.request_hq_model_setup(ctx);
+            }
             let old_dup = (
                 self.settings.same_name_folder_book,
                 self.settings.skip_archive_if_zip_exists,
