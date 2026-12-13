@@ -738,14 +738,33 @@ impl Drop for ExternalSessionPreparePerf {
     }
 }
 
+/// The provider fact needed by the DXGI monitor, captured when this particular
+/// session is successfully created. Non-DML chains include CPU and TensorRT /
+/// CUDA (including their CPU fallback); this is not per-node placement data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionExecutionProviders {
+    DirectMl,
+    WithoutDirectMl,
+}
+
+impl SessionExecutionProviders {
+    pub(crate) fn from_registered_backend(backend: AiBackend) -> Self {
+        match backend {
+            AiBackend::DirectMl => Self::DirectMl,
+            AiBackend::Cpu | AiBackend::TensorRt => Self::WithoutDirectMl,
+        }
+    }
+}
+
 struct ModelSession {
     session: Session,
+    providers: SessionExecutionProviders,
     // Read once with session construction; never maintained in a separate cache.
     input_element_type: Option<ort::value::TensorElementType>,
 }
 
 impl ModelSession {
-    fn new(session: Session) -> Self {
+    fn new(session: Session, providers: SessionExecutionProviders) -> Self {
         let input_element_type = session
             .inputs()
             .first()
@@ -755,6 +774,7 @@ impl ModelSession {
             });
         Self {
             session,
+            providers,
             input_element_type,
         }
     }
@@ -925,7 +945,12 @@ impl AiRuntime {
         Self::require_shared_model(kind).expect("test fixtures must use the correct session owner");
         let mut sessions = self.sessions.lock().unwrap();
         sessions
-            .acquire_with(kind, || Ok::<_, AiError>(ModelSession::new(session)))
+            .acquire_with(kind, || {
+                Ok::<_, AiError>(ModelSession::new(
+                    session,
+                    SessionExecutionProviders::from_registered_backend(AiBackend::Cpu),
+                ))
+            })
             .unwrap();
         sessions.release(kind);
     }
@@ -1073,7 +1098,12 @@ impl AiRuntime {
             self.create_session_with_providers(model_path, |builder| {
                 self.register_tensorrt_eps_with_cache_dir(builder, kind, engine_dir)
             })
-            .map(ModelSession::new)
+            .map(|session| {
+                ModelSession::new(
+                    session,
+                    SessionExecutionProviders::from_registered_backend(AiBackend::TensorRt),
+                )
+            })
         })
     }
 
@@ -1160,7 +1190,16 @@ impl AiRuntime {
         kind: ModelKind,
         create: impl FnOnce() -> Result<Session, AiError>,
     ) -> Result<ModelLease, AiError> {
-        self.acquire_model_with(kind, || create().map(ModelSession::new))
+        // These isolated fixtures supply CPU EP sessions, independent of the
+        // runtime's default backend. Record the same per-session fact as loading.
+        self.acquire_model_with(kind, || {
+            create().map(|session| {
+                ModelSession::new(
+                    session,
+                    SessionExecutionProviders::from_registered_backend(AiBackend::Cpu),
+                )
+            })
+        })
     }
 
     #[cfg(test)]
@@ -1193,10 +1232,10 @@ impl AiRuntime {
             backend_label
         ));
 
-        let session = self.create_session(model_path, force_cpu, Some(kind))?;
+        let (session, providers) = self.create_session(model_path, force_cpu, Some(kind))?;
 
         crate::logger::log(format!("[AI] Model {:?} loaded successfully", kind));
-        Ok(ModelSession::new(session))
+        Ok(ModelSession::new(session, providers))
     }
 
     /// Share optimization, provider registration and loading with fixed models.
@@ -1206,7 +1245,7 @@ impl AiRuntime {
         model_path: &Path,
         force_cpu: bool,
         kind: Option<ModelKind>,
-    ) -> Result<Session, AiError> {
+    ) -> Result<(Session, SessionExecutionProviders), AiError> {
         let initialized = ensure_ort_initialized(self.backend.effective)?;
         let use_directml = !force_cpu
             && match self.backend.effective {
@@ -1220,6 +1259,12 @@ impl AiRuntime {
         self.create_session_with_providers(model_path, |builder| match kind {
             Some(kind) => self.register_tensorrt_eps(builder, kind),
             None => builder,
+        })
+        .map(|session| {
+            (
+                session,
+                SessionExecutionProviders::from_registered_backend(AiBackend::TensorRt),
+            )
         })
     }
 
@@ -1288,7 +1333,7 @@ impl AiRuntime {
                 model_path.display(),
                 backend
             ));
-            let session = self.create_session(&model_path, false, None)?;
+            let (session, _) = self.create_session(&model_path, false, None)?;
             prepare.cache = "loaded";
             Ok::<_, AiError>(session)
         })?;
@@ -1409,6 +1454,25 @@ impl AiRuntime {
     where
         F: FnOnce(&mut Session, Option<ort::value::TensorElementType>) -> Result<R, AiError>,
     {
+        self.with_typed_session_and_providers(kind, |session, element_type, _| {
+            f(session, element_type)
+        })
+    }
+
+    /// Read provider provenance together with its session under the same lock.
+    /// Never infer it from process-wide backend selection or LAST_ROUTE.
+    pub(crate) fn with_typed_session_and_providers<F, R>(
+        &self,
+        kind: ModelKind,
+        f: F,
+    ) -> Result<R, AiError>
+    where
+        F: FnOnce(
+            &mut Session,
+            Option<ort::value::TensorElementType>,
+            SessionExecutionProviders,
+        ) -> Result<R, AiError>,
+    {
         let wait = crate::perf::close_nav::Wait::new(
             crate::perf::close_nav::WaitSite::AiSessions,
             "with_session",
@@ -1418,7 +1482,11 @@ impl AiRuntime {
         let session = sessions
             .get_mut(&kind)
             .ok_or(AiError::ModelNotFound(kind))?;
-        f(&mut session.session, session.input_element_type)
+        f(
+            &mut session.session,
+            session.input_element_type,
+            session.providers,
+        )
     }
 
     /// 指定モデルのセッションをアンロードする。

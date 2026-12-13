@@ -142,6 +142,42 @@ fn prepared_request_is_pinned_before_inference_and_through_last_tile() {
 }
 
 #[test]
+fn cpu_session_does_not_start_gpu_pressure_monitor_with_directml_or_trt_runtime() {
+    if isolated("cpu_session_does_not_start_gpu_pressure_monitor_with_directml_or_trt_runtime") {
+        return;
+    }
+    let environment = environment();
+    for runtime in [
+        AiRuntime::empty_for_test(),
+        AiRuntime::attached_trt_for_test(),
+    ] {
+        assert_ne!(
+            runtime.active_backend().effective,
+            super::super::AiBackend::Cpu
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let prepared = prepare(&runtime, &environment, X, model_path(&directory));
+        runtime
+            .with_typed_session_and_providers(X, |_, _, providers| {
+                assert_eq!(
+                    providers,
+                    super::super::runtime::SessionExecutionProviders::WithoutDirectMl
+                );
+                Ok(())
+            })
+            .unwrap();
+        let (result, starts) = super::super::gpu_pressure::with_test_monitor(|| {
+            pipeline(&runtime, prepared, &Arc::new(AtomicBool::new(false)), None)
+        });
+        let (output, timings) = result.unwrap();
+        assert_eq!(output.image.size, [80, 74]);
+        assert!(!timings.tiles.is_empty());
+        assert_eq!(starts, 0, "actual CPU session must not query DXGI");
+        assert_eq!(runtime.model_lease_count_for_test(X), 0);
+    }
+}
+
+#[test]
 fn another_thread_can_evict_between_tiles_without_removing_request_model() {
     if isolated("another_thread_can_evict_between_tiles_without_removing_request_model") {
         return;

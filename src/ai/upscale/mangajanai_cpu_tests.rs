@@ -294,37 +294,45 @@ fn trt_950_t51_lazily_loads_local_session_from_request_path() {
         assert!(!runtime.is_loaded(kind));
         let loads = std::sync::atomic::AtomicUsize::new(0);
         fail.store(true, Ordering::Release);
-        let (output, timings) = upscale_with_timings_using(
-            &runtime,
-            prepared,
-            &image::DynamicImage::new_rgb8(9, 7),
-            &cancel,
-            Some(8),
-            None,
-            Some(&|completed, _| {
-                if completed > 0 {
-                    assert_eq!(runtime.model_lease_count_for_test(kind), 1);
-                }
-            }),
-            &|loaded_kind, loaded_path| {
-                assert_eq!(loaded_kind, kind);
-                assert_eq!(loaded_path, path.as_path());
-                assert_eq!(loads.fetch_add(1, Ordering::AcqRel), 0);
-                assert!(!runtime.is_loaded(kind));
-                let session = Session::builder(&environment)
-                    .unwrap()
-                    .with_execution_providers([ort::ep::CPU::default().build().error_on_failure()])
-                    .unwrap()
-                    .with_intra_threads(1)
-                    .unwrap()
-                    .commit_from_file(loaded_path)
-                    .unwrap();
-                runtime
-                    .acquire_model_with_for_test(kind, || Ok(session))
-                    .map(Some)
-            },
-        )
-        .unwrap();
+        let (result, monitor_starts) = super::super::gpu_pressure::with_test_monitor(|| {
+            upscale_with_timings_using(
+                &runtime,
+                prepared,
+                &image::DynamicImage::new_rgb8(9, 7),
+                &cancel,
+                Some(8),
+                None,
+                Some(&|completed, _| {
+                    if completed > 0 {
+                        assert_eq!(runtime.model_lease_count_for_test(kind), 1);
+                    }
+                }),
+                &|loaded_kind, loaded_path| {
+                    assert_eq!(loaded_kind, kind);
+                    assert_eq!(loaded_path, path.as_path());
+                    assert_eq!(loads.fetch_add(1, Ordering::AcqRel), 0);
+                    assert!(!runtime.is_loaded(kind));
+                    let session = Session::builder(&environment)
+                        .unwrap()
+                        .with_execution_providers([ort::ep::CPU::default()
+                            .build()
+                            .error_on_failure()])
+                        .unwrap()
+                        .with_intra_threads(1)
+                        .unwrap()
+                        .commit_from_file(loaded_path)
+                        .unwrap();
+                    runtime
+                        .acquire_model_with_for_test(kind, || Ok(session))
+                        .map(Some)
+                },
+            )
+        });
+        let (output, timings) = result.unwrap();
+        assert_eq!(
+            monitor_starts, 0,
+            "T51 CPU fallback must not start DXGI monitoring"
+        );
         assert_eq!(output.image.size, [36, 28]);
         assert_eq!(loads.load(Ordering::Acquire), 1);
         assert_eq!(infer_calls.load(Ordering::Acquire), 1);
