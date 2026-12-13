@@ -2443,4 +2443,5 @@ Timeout と余分な結果は理由付きでテストを失敗させる。sleep�
 
 独立レビュー: 未受領。実装担当はコンパイル・テスト・cargo fmt を実行していない（今回の指示による）。
 設計担当の共有 runner（`manual_nav_wrap::` を 32 並列、2026-12-14）: 修正後は計 152 回の反復で元の失敗 0 回、呼び出し 2 行を外すと 16 回中 2 回が元の失敗（`section1041b_direct_repaint_chain_without_input`）。修正後の 72 回中 4 回、章のある B の最後から C へのホイール移動の段で別の間欠の失敗（全画面が閉じ lock が外れ、実行中の要求も通知も無いまま止まる）が出た。この修正が待つのは A の worker だけで、その段の原因は調査中。
+独立レビュー（2026-12-14、`d45464f2e`、レビュー担当の会話 `01a26fd1-4de2-7a82-af19-dc87a2a4adbb`、Sol xhigh read-only）: **ACCEPT**（P1〜P3 なし）。既存アサートは維持、sleep・retry・失敗条件の緩和なし、sender の切断は repaint 要求の発行完了の証拠、結果の再投入で production の `poll_metadata_load` は不変、と判定。上の「独立レビュー: 未受領」はレビュー前の記録。
 確認対象の nextest filter: `test(section1041b_) | test(rar_preflight_repaint_)`。
