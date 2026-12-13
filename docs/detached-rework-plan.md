@@ -9800,3 +9800,18 @@ ROOT の `render_main_conversion_dialogs` と update の早期 return で確認�
 - 設計担当の追記: コミット `e68d55220`。共有 runner (`--features test-script`) で関連 628 件成功。F2 の attach=false の解放だけを戻すと `agy_f2_` 2 件が `!owner.fs_nav_is_locked()` で失敗。F1 は実装担当の記録どおり直接の回帰テストなし (独立レビュー担当も許容)。実機確認は未実施。
   合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode と独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、実装者とは別の会話 `01a26fd1-4de2-7a82-af19-dc87a2a4adbb`) の双方が合意した。r1 は製品コード ACCEPT・§1.1085 の文書の P3 で REVISE、`120257ce1` で訂正して r2 で ACCEPT、AGREE を維持。
   レビュー担当の言葉:「後継の解放 owner が存在しない拒否・予約不成立の地点を既存の終端へ接続しており、§11 の記録どおり寿命フラグや症状を隠す処理を追加していません。」
+
+- F4 追補（v6.2、今回の実装・独立レビュー未受領）: 同期の PDF 採用拒否を
+  `finish_pdf_enumerate_success_inner` / wrapper の `Result<(), OpenAdmissionRefusal>` で返し、
+  準備済みページの同期 caller が `Refused(Admission)` を返す。通知は inner 一回、隣接 PDF の先読みは従来どおり。
+  独立 CollectionRoot の従来 PdfPages 経路は既存 Loaded 条件から外れ、位置を確定せず、
+  ローカル deferred を捨て、`finish_collection_fullscreen_navigation` の既存 Finished 終端で
+  投影中の context の lock / holdover を解放する。成功時 Deferred と非同期側の終端は維持。
+  拒否という所有境界の事実を型で返す構造的修正で、採用の推測・guard・世代比較・新フラグは足さない。
+  ほかの製品 caller は prepared_pages=None 固定で新しい同期拒否へ到達せず、挙動は不変。
+  全画面の中身を閉じる既存の順序・viewport / mount / swap / 寿命の判定は変更しない。
+  通常 / outer slideshow の拒否・次 Ctrl 移動・main / 兄弟の不変を検査する `agy_f4_` 2件を追加。
+  全名・filter・呼び出し元の確認・修正前に落ちる理由は上記実装記録の F4 節を参照。
+  **双方の合意は実装レビューで取る (未受領)**。F1・F2 の上記合意はそのまま保持。
+  OuterGrid の拒否で、位置の確定先が B から A に変わる (v6.1 の食い違いの解消、統括判断)。追加テストは `agy_f4_` 3 件と None 経路 4 件。
+  設計担当の共有 runner で `test(agy_f) | test(section1067_)` 31 件成功、修正を外す mutation で F4 本体 2 件と OuterGrid 1 件が失敗 (2026-12-14)。実機確認は未実施。
