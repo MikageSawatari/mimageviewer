@@ -723,6 +723,7 @@ mod rar_boundary_tests {
 
     struct Section1046FullscreenDriver {
         viewport: egui::ViewportId,
+        dialog_viewport: egui::ViewportId,
         input: std::rc::Rc<std::cell::RefCell<Vec<egui::Event>>>,
         paints: std::rc::Rc<
             std::cell::RefCell<Vec<(egui::ViewportId, Vec<egui::epaint::ClippedShape>)>>,
@@ -731,17 +732,29 @@ mod rar_boundary_tests {
 
     impl Section1046FullscreenDriver {
         fn new(ctx: &egui::Context, viewport: egui::ViewportId) -> Self {
+            Self::new_with_dialog_viewport(ctx, viewport, viewport)
+        }
+
+        fn new_with_dialog_viewport(
+            ctx: &egui::Context,
+            viewport: egui::ViewportId,
+            dialog_viewport: egui::ViewportId,
+        ) -> Self {
+            // Match native startup and the manual_nav_wrap_book fixture: record
+            // input at begin-pass for both ROOT and every immediate child pass.
+            crate::ui_fullscreen::install_fs_navigator_input_tracking(ctx);
             crate::ui_fonts::configure_fonts(ctx);
             ctx.set_embed_viewports(false);
             let driver = Self {
                 viewport,
+                dialog_viewport,
                 input: Default::default(),
                 paints: Default::default(),
             };
             let input = driver.input.clone();
             let paints = driver.paints.clone();
-            // Execute the product's immediate callback with input addressed only
-            // to its actual child viewport. No OS window or desktop input is used.
+            // Execute the product's immediate callback. Linked F12 dialogs use
+            // the visible main window (ROOT); other fullscreen dialogs use the child.
             egui::Context::set_immediate_viewport_renderer(move |ctx, mut child| {
                 let mut output = crate::test_ui::headless_paint_output(
                     ctx.run_ui(
@@ -764,7 +777,7 @@ mod rar_boundary_tests {
                             ]
                             .into_iter()
                             .collect(),
-                            events: if child.ids.this == viewport {
+                            events: if child.ids.this == dialog_viewport {
                                 input.take()
                             } else {
                                 Vec::new()
@@ -785,8 +798,13 @@ mod rar_boundary_tests {
         fn frame(&self, app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> String {
             *self.input.borrow_mut() = events;
             self.paints.borrow_mut().clear();
-            let output = crate::test_ui::headless_paint_output(ctx.run_ui(
+            let mut output = crate::test_ui::headless_paint_output(ctx.run_ui(
                 egui::RawInput {
+                    events: if self.dialog_viewport == egui::ViewportId::ROOT {
+                        self.input.take()
+                    } else {
+                        Vec::new()
+                    },
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(1200.0, 800.0),
@@ -801,15 +819,26 @@ mod rar_boundary_tests {
                 },
             ));
             let root_text = section1046_shape_text(&output.shapes);
+            self.paints
+                .borrow_mut()
+                .push((egui::ViewportId::ROOT, std::mem::take(&mut output.shapes)));
             output.drop_without_applying_deltas();
             root_text
         }
 
         fn child_text(&self) -> String {
+            self.viewport_text(self.viewport)
+        }
+
+        fn dialog_text(&self) -> String {
+            self.viewport_text(self.dialog_viewport)
+        }
+
+        fn viewport_text(&self, viewport: egui::ViewportId) -> String {
             self.paints
                 .borrow()
                 .iter()
-                .filter(|(id, _)| *id == self.viewport)
+                .filter(|(id, _)| *id == viewport)
                 .map(|(_, shapes)| section1046_shape_text(shapes))
                 .collect()
         }
@@ -833,10 +862,10 @@ mod rar_boundary_tests {
                 .paints
                 .borrow()
                 .iter()
-                .filter(|(id, _)| *id == self.viewport)
+                .filter(|(id, _)| *id == self.dialog_viewport)
                 .flat_map(|(_, shapes)| shapes.iter())
                 .find_map(|shape| text_center(&shape.shape, "変換して開く"))
-                .expect("confirm button must be painted in the real fullscreen callback");
+                .expect("confirm button must be painted on the expected dialog surface");
             for pressed in [true, false] {
                 self.frame(
                     app,
@@ -857,7 +886,7 @@ mod rar_boundary_tests {
                     state.phase,
                     crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Converting { .. }
                 )),
-                "the child viewport's actual button must start conversion"
+                "the expected viewport's actual button must start conversion"
             );
         }
     }
@@ -1836,6 +1865,465 @@ mod rar_boundary_tests {
     #[test]
     fn boundary_advance_1023_rar_detached_physical_to_direct() {
         rar_boundary_compare_detached(RarBoundaryWindow::Physical, RarBoundaryNextBook::Direct);
+    }
+
+    mod epub_navigation_1064 {
+        use super::*;
+        use crate::ui_dialogs::epub_convert::{EpubConvertPhase, worker_test_support::Worker};
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Exit {
+            Land,
+            CancelConfirm,
+            CancelConverting,
+            CloseEnumerating,
+            CloseConverting,
+            CloseReenumerating,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Document {
+            Cached,
+            Ask,
+            Convert,
+        }
+
+        #[derive(Debug, PartialEq)]
+        struct Snapshot {
+            view: RarBoundaryContextSnapshot,
+            lock: Option<u64>,
+            enumerate_reopen: Option<DeferredFsReopen>,
+            conversion_reopen: Option<DeferredFsReopen>,
+            texture: Option<egui::TextureId>,
+        }
+
+        fn snapshot(app: &mut App) -> Snapshot {
+            Snapshot {
+                view: rar_boundary_context_snapshot(app),
+                lock: app.fs_nav_locked_gen,
+                enumerate_reopen: app.fs_nav_after_pdf_enumerate.clone(),
+                conversion_reopen: app.conversion_deferred_fullscreen_reopen().cloned(),
+                texture: app
+                    .fs_holdover_tex
+                    .as_deref()
+                    .map(|tex| tex.primary_texture_id()),
+            }
+        }
+
+        fn dialog(app: &mut App, ctx: &egui::Context, key: Option<egui::Key>) {
+            ctx.run_pass(
+                egui::RawInput {
+                    events: key.map_or_else(Vec::new, |key| {
+                        vec![
+                            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                            egui::Event::Key {
+                                key,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ]
+                    }),
+                    ..Default::default()
+                },
+                |ctx| app.show_epub_convert_dialog(ctx),
+            )
+            .drop_without_applying_deltas();
+        }
+
+        fn drain(app: &mut App, ctx: &egui::Context) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                app.poll_pdf_enumerate();
+                rar_boundary_tick(app, ctx);
+                if app.pdf_enumerate_pending.is_none()
+                    && !app.sidecar_restore_active()
+                    && !app.book_composition.is_pending()
+                    && !app.book_composition_permission.pending()
+                    && !app.fs_nav_deferred_reopen_wait_active()
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "EPUB landing did not settle"
+                );
+                std::thread::yield_now();
+            }
+        }
+
+        fn assert_wait(app: &mut App, ctx: &egui::Context, texture: egui::TextureId) {
+            assert!(app.top_level_grid_view.open_path_classification().is_none());
+            assert_eq!(
+                app.fs_holdover_tex.as_deref().unwrap().primary_texture_id(),
+                texture
+            );
+            app.assert_navigation_hydration_viewport_for_test(ctx);
+        }
+
+        fn assert_released(app: &App) {
+            assert!(!app.fs_nav_is_locked());
+            assert!(app.fs_holdover_tex.is_none());
+            assert!(app.fs_nav_after_pdf_enumerate.is_none());
+            assert!(app.conversion_deferred_fullscreen_reopen().is_none());
+            assert!(!app.fs_nav_deferred_reopen_wait_active());
+        }
+
+        fn cleanup_frame(app: &mut App, ctx: &egui::Context) {
+            ctx.run_pass(Default::default(), |ctx| {
+                app.keep_fullscreen_viewport_alive(ctx)
+            })
+            .drop_without_applying_deltas();
+            assert_released(app);
+        }
+
+        fn case(
+            input: &str,
+            document: Document,
+            follow: bool,
+            saved: bool,
+            spread: bool,
+            exit: Exit,
+        ) {
+            let cached = document == Document::Cached;
+            let mut env = setup_app();
+            let root = env.tmp.path().join("section1064-library");
+            std::fs::create_dir(&root).unwrap();
+            let first = root.join("01-A.pdf");
+            let second = root.join("02-B.epub");
+            std::fs::write(&first, b"%PDF-1.4\n").unwrap();
+            std::fs::write(&second, b"EPUB worker fixture").unwrap();
+            let first_pool = crate::pdf_loader::TestPdfEnumeratePool::new(&first);
+            let second_pool = crate::pdf_loader::TestPdfEnumeratePool::new(
+                &second.with_extension("generated.pdf"),
+            );
+            // Unlike the old r2 uncached fixture, the scoped read target exists
+            // BEFORE NotConverted is delivered. No startup gate or real profile.
+            let _pin = crate::pdf_loader::pin_epub_with_direction_for_test(
+                &second,
+                10640,
+                64,
+                crate::pdf_loader::PdfReadingDirection::R2L,
+            );
+            let worker = Worker::new(&second);
+            let app = &mut env.app;
+            rar_boundary_configure_extended(app);
+            app.settings.epub_file_handling = if document == Document::Convert {
+                crate::settings::EpubFileHandling::Convert
+            } else {
+                crate::settings::EpubFileHandling::Ask
+            };
+            app.settings.follow_document_reading_direction = follow;
+            app.settings.default_spread_mode = crate::settings::SpreadMode::Single;
+            app.settings.default_reading_direction = crate::settings::ReadingDirection::Ltr;
+            app.settings.default_reading_flow = crate::settings::ReadingFlow::Paged;
+            let target_mode = if spread {
+                crate::settings::SpreadMode::Ltr
+            } else {
+                crate::settings::SpreadMode::Single
+            };
+            if saved {
+                app.spread_db
+                    .as_mut()
+                    .unwrap()
+                    .set_mode_and_direction(
+                        &second,
+                        None,
+                        target_mode,
+                        crate::settings::ReadingDirection::Ltr,
+                        (
+                            crate::settings::SpreadMode::Single,
+                            crate::settings::ReadingFlow::Paged,
+                            crate::settings::ReadingDirection::Rtl,
+                        ),
+                    )
+                    .unwrap();
+            }
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            assert_eq!(
+                app.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation(
+                    first.clone(),
+                    None,
+                    OpenRequestOwner::Navigation,
+                    None,
+                    Some(OpenPathKind::File),
+                    StartupListIntent::ExplicitList,
+                    None,
+                ),
+                FolderOpenOutcome::Loaded
+            );
+            first_pool.take().complete(4);
+            drain(app, &ctx);
+            app.open_fullscreen(0, HistoryTrigger::UserChosen);
+            rar_boundary_settle(app, &ctx);
+            rar_boundary_ready_unit(app, &ctx, 0);
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
+            app.detached_viewer_independent_active = true;
+            app.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+            app.settings.detached_viewer_enabled = true;
+            app.settings.detached_viewer_open_images_in_window = true;
+            let window_id = 10640;
+            app.set_detached_window_binding_for_test(Some(window_id));
+            app.stash_mounted_as_active_for_test(window_id);
+            app.current_folder = Some(root.join("main"));
+            app.address = "main stays here".into();
+            app.items = vec![GridItem::Image(root.join("main/page.png"))];
+            app.thumbnails = vec![ThumbnailState::Pending];
+            app.visible_indices = vec![0];
+            app.selected = Some(0);
+            app.fullscreen_idx = Some(0);
+            app.begin_active_detached_session(window_id, DetachedSource::Image);
+            app.update_detached_window_runtime_flags(window_id, false, "section1064_epub");
+            let context = app.active_viewer_context_id().unwrap();
+            assert_ne!(context, app.viewer_context_main());
+            let binding = app.viewer_context_window_binding_probe(window_id);
+            assert_eq!(binding.map(|(id, _)| id), Some(context));
+            let reopen = DeferredFsReopen {
+                viewer_adoption: ViewerOpenAdoption::ContextContinuation,
+                history_trigger: HistoryTrigger::UserChosen,
+                resume_slideshow: false,
+                target: DeferredFsTarget::First(ArchiveBookEntry::Activation),
+                position: BookOpenPosition::First,
+                from_explicit_open: false,
+                preserve_after_password_prompt: false,
+            };
+            // Independent outstanding owners make accidental cross-context cleanup
+            // observable, even if items and selected indices happen to be identical.
+            app.fs_nav_after_pdf_enumerate = Some(reopen.clone());
+            app.fs_nav_locked_gen = Some(app.items_generation);
+            let main_before = snapshot(app);
+            let sibling = app.build_window_context_for_test(10641, |owner| {
+                owner.current_folder = Some(root.join("sibling"));
+                owner.address = "sibling stays here".into();
+                owner.items = vec![GridItem::Image(root.join("sibling/page.png"))];
+                owner.thumbnails = vec![ThumbnailState::Pending];
+                owner.visible_indices = vec![0];
+                owner.fullscreen_idx = Some(0);
+                owner.fs_nav_locked_gen = Some(owner.items_generation);
+                // Another EPUB modal would correctly block input in every window.
+                // Keep a nonmodal sibling enumeration reservation instead.
+                owner.fs_nav_after_pdf_enumerate = Some(reopen);
+            });
+            let sibling_binding = app.viewer_context_window_binding_probe(10641);
+            assert_eq!(sibling_binding.map(|(id, _)| id), Some(sibling));
+            let sibling_before = app.with_viewer_context(sibling, snapshot).unwrap();
+            app.with_viewer_context(context, |owner| {
+                owner.fs_viewport_shown = true;
+                owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+                owner.mark_active_detached_viewport_rendered(&ctx);
+                // Reach A's final display unit through the actual page handler.
+                for page in 1..4 {
+                    owner.boundary_advance_rar_input_for_test(&ctx, "wheel");
+                    assert_eq!(owner.effective_folder().as_ref(), Some(&first));
+                    rar_boundary_ready_unit(owner, &ctx, page);
+                }
+                owner.boundary_advance_rar_input_for_test(&ctx, input);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                let result = loop {
+                    if let Some(result) = owner.poll_folder_nav() { break result; }
+                    assert!(std::time::Instant::now() < deadline, "EPUB DFS did not complete");
+                    std::thread::yield_now();
+                };
+                assert!(matches!(&result.target.as_ref().unwrap().route,
+                    FolderNavRoute::Detached(landing)
+                    if landing.source_kind == crate::folder_tree::FolderNavSourceKind::File
+                        && landing.logical_source == second));
+                owner.apply_folder_nav_result(&ctx, result);
+                // Restoring r3's EPUB special case fails here, before any fake reply.
+                assert!(owner.top_level_grid_view.open_path_classification().is_none());
+                assert_eq!(owner.pdf_enumerate_pending.as_deref().unwrap().0, second);
+                let nav_reopen = owner.fs_nav_after_pdf_enumerate.clone().unwrap();
+                let texture = owner.fs_holdover_tex.as_deref().unwrap().primary_texture_id();
+                let job = second_pool.take();
+                for _ in 0..2 {
+                    owner.poll_pdf_enumerate();
+                    assert_wait(owner, &ctx, texture);
+                }
+                if exit == Exit::CloseEnumerating {
+                    owner.finish_fullscreen_navigation_for_true_close();
+                    assert_released(owner);
+                    job.complete(4); // Late reply after the receiver was retired.
+                    drain(owner, &ctx);
+                    assert!(owner.fullscreen_idx.is_none());
+                    cleanup_frame(owner, &ctx);
+                    return;
+                }
+                if !cached {
+                    job.fail(crate::pdf_loader::PdfReadError::NotConverted);
+                    while owner.epub_convert.is_none() {
+                        assert!(std::time::Instant::now() < deadline, "EPUB conversion admission did not complete");
+                        owner.poll_pdf_enumerate();
+                        std::thread::yield_now();
+                    }
+                    assert!(owner.pdf_enumerate_pending.is_none());
+                    assert!(owner.fs_nav_after_pdf_enumerate.is_none());
+                    assert_eq!(owner.epub_convert.as_ref().unwrap().deferred_fullscreen.as_ref(), Some(&nav_reopen));
+                    if document == Document::Ask {
+                        worker.inspect();
+                        dialog(owner, &ctx, None);
+                        assert!(matches!(owner.epub_convert.as_ref().unwrap().phase, EpubConvertPhase::Confirm(_)));
+                        assert_wait(owner, &ctx, texture);
+                        if exit == Exit::CancelConfirm {
+                            dialog(owner, &ctx, Some(egui::Key::Escape));
+                            assert!(owner.epub_convert.is_none());
+                            cleanup_frame(owner, &ctx);
+                            // Deliberately no assertion about closing/reopening the old book.
+                            return;
+                        }
+                        dialog(owner, &ctx, Some(egui::Key::Enter));
+                    }
+                    assert!(matches!(owner.epub_convert.as_ref().unwrap().phase, EpubConvertPhase::Converting(_)));
+                    let publish = worker.publication();
+                    assert_wait(owner, &ctx, texture);
+                    if exit == Exit::CancelConverting {
+                        dialog(owner, &ctx, Some(egui::Key::Escape));
+                        assert!(owner.epub_convert.is_none());
+                        publish(); // Cancellation rejects the old worker's late result.
+                        dialog(owner, &ctx, None);
+                        cleanup_frame(owner, &ctx);
+                        return;
+                    }
+                    if exit == Exit::CloseConverting {
+                        owner.finish_fullscreen_navigation_for_true_close();
+                        assert_released(owner);
+                    }
+                    publish();
+                    dialog(owner, &ctx, None);
+                    assert!(owner.epub_convert.is_none());
+                    assert!(owner.pdf_enumerate_pending.is_some());
+                    let job = second_pool.take();
+                    if exit == Exit::CloseConverting {
+                        assert_released(owner);
+                        job.complete(4);
+                        drain(owner, &ctx);
+                        assert!(owner.fullscreen_idx.is_none());
+                        cleanup_frame(owner, &ctx);
+                        return;
+                    }
+                    for _ in 0..2 {
+                        owner.poll_pdf_enumerate();
+                        assert_eq!(owner.fs_nav_after_pdf_enumerate.as_ref(), Some(&nav_reopen));
+                        assert_wait(owner, &ctx, texture);
+                    }
+                    if exit == Exit::CloseReenumerating {
+                        owner.finish_fullscreen_navigation_for_true_close();
+                        assert_released(owner);
+                        job.complete(4);
+                        drain(owner, &ctx);
+                        assert!(owner.fullscreen_idx.is_none());
+                        cleanup_frame(owner, &ctx);
+                        return;
+                    }
+                    job.complete(4);
+                } else {
+                    worker.assert_idle();
+                    job.complete(4);
+                }
+                drain(owner, &ctx);
+                assert_eq!(owner.fullscreen_idx, Some(0));
+                assert!(matches!(&owner.items[0], GridItem::PdfPage { pdf_path, page_num: 0, .. } if pdf_path == &second));
+                assert_eq!(owner.effective_folder().as_ref(), Some(&second));
+                assert_eq!(owner.viewer_presentation, ViewerPresentation::DetachedWindow);
+                assert_eq!(owner.detached_viewer_window_id(), Some(window_id));
+                assert_eq!(owner.projected_viewer_context_id(), context);
+                assert!(!owner.active_detached_window_is_closing());
+                assert_eq!(owner.spread_mode, target_mode);
+                assert_eq!(owner.reading_direction, if follow && !saved {
+                    crate::settings::ReadingDirection::Rtl
+                } else { crate::settings::ReadingDirection::Ltr });
+                rar_boundary_ready_unit(owner, &ctx, 0);
+                assert_released(owner);
+            }).unwrap();
+            assert_eq!(snapshot(app), main_before);
+            assert_eq!(
+                app.with_viewer_context(sibling, snapshot).unwrap(),
+                sibling_before
+            );
+            assert_eq!(
+                app.viewer_context_window_binding_probe(10641),
+                sibling_binding
+            );
+            if exit == Exit::Land {
+                assert_eq!(app.viewer_context_window_binding_probe(window_id), binding);
+            }
+        }
+
+        fn run(body: impl FnOnce() + Send + 'static) {
+            std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn(body)
+                .unwrap()
+                .join()
+                .unwrap();
+        }
+
+        #[test]
+        fn section1064_detached_epub_cached_lands_in_same_window() {
+            run(|| {
+                for input in ["wheel", "ctrl-down"] {
+                    case(input, Document::Cached, true, false, false, Exit::Land);
+                }
+            });
+        }
+
+        #[test]
+        fn section1064_detached_epub_ask_convert_lands_in_same_window() {
+            run(|| {
+                for input in ["wheel", "ctrl-down"] {
+                    for document in [Document::Ask, Document::Convert] {
+                        case(input, document, true, false, false, Exit::Land);
+                    }
+                }
+            });
+        }
+
+        #[test]
+        fn section1064_detached_epub_direction_and_saved_spread_survive_landing() {
+            run(|| {
+                for document in [Document::Cached, Document::Ask, Document::Convert] {
+                    for input in ["wheel", "ctrl-down"] {
+                        case(input, document, false, false, false, Exit::Land);
+                        case(input, document, true, true, true, Exit::Land);
+                    }
+                }
+            });
+        }
+
+        #[test]
+        fn section1064_detached_epub_cancel_releases_only_its_context() {
+            run(|| {
+                for input in ["wheel", "ctrl-down"] {
+                    for exit in [Exit::CancelConfirm, Exit::CancelConverting] {
+                        case(input, Document::Ask, true, false, false, exit);
+                    }
+                }
+            });
+        }
+
+        #[test]
+        fn section1064_detached_epub_true_close_rejects_late_completions() {
+            run(|| {
+                for input in ["wheel", "ctrl-down"] {
+                    case(
+                        input,
+                        Document::Cached,
+                        true,
+                        false,
+                        false,
+                        Exit::CloseEnumerating,
+                    );
+                    for exit in [
+                        Exit::CloseEnumerating,
+                        Exit::CloseConverting,
+                        Exit::CloseReenumerating,
+                    ] {
+                        case(input, Document::Ask, true, false, false, exit);
+                    }
+                }
+            });
+        }
     }
 
     fn section1062_detached_pdf(input: &str, follow: bool, saved: bool, spread: bool) {
@@ -2827,6 +3315,640 @@ mod rar_boundary_tests {
     #[test]
     fn boundary_advance_1023_rar_subfolders_only_zip_hidden_first_chapter_continues_book_dfs() {
         rar_boundary_hidden_first_chapter(RarBoundaryBranchBook::Zip);
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Section1066Book {
+        Folder,
+        Zip,
+        ConfirmRar,
+        Pdf,
+    }
+
+    fn section1066_fixture(
+        kind: Section1066Book,
+        linked_f12: bool,
+        forward: bool,
+    ) -> (crate::app::AppTestEnvForTest, egui::Context, PathBuf) {
+        let (mut env, ctx, [first, second, _]) =
+            section1041b_fixture(RarBoundaryBranchBook::Zip, false);
+        let next = match kind {
+            Section1066Book::Folder => {
+                let path = env.tmp.path().join("next-images");
+                std::fs::create_dir(&path).unwrap();
+                let bytes = crate::zip_loader::read_entry_bytes(&first, "A/p1.png").unwrap();
+                std::fs::write(path.join("next.png"), bytes).unwrap();
+                path
+            }
+            Section1066Book::Zip => {
+                let path = env.tmp.path().join("next.zip");
+                std::fs::copy(second, &path).unwrap();
+                path
+            }
+            Section1066Book::ConfirmRar => {
+                let path = env.tmp.path().join("next.rar");
+                std::fs::copy(rar_boundary_fixture("02-solid.rar"), &path).unwrap();
+                assert!(rar_boundary_cached(&env.app, &path).is_none());
+                path
+            }
+            Section1066Book::Pdf => {
+                let path = env.tmp.path().join("next.pdf");
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                path
+            }
+        };
+        section1041b_open(&mut env.app, &ctx, &first);
+        let root = section1047_enable_favsearch(&mut env.app, &first);
+        env.app.favsearch.results_paths = if forward {
+            vec![root, next.clone()]
+        } else {
+            vec![next.clone(), root]
+        };
+        env.app
+            .settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
+        if linked_f12 {
+            let app = &mut env.app;
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
+            app.settings.detached_viewer_enabled = true;
+            app.set_detached_window_binding_for_test(Some(10660));
+            app.begin_active_detached_session(10660, DetachedSource::Image);
+            app.update_detached_window_runtime_flags(10660, true, "section1066_fixture");
+            app.fs_viewport_shown = true;
+            app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+            assert!(!app.detached_physical_folder_nav_available());
+        }
+        assert!(env.app.main_folder_history_available());
+        (env, ctx, next)
+    }
+
+    fn section1066_dfs_result(
+        app: &mut App,
+        ctx: &egui::Context,
+        next: &Path,
+        outside_subtree: bool,
+        forward: bool,
+    ) -> FolderNavResult {
+        let index = app.fullscreen_idx.unwrap();
+        app.handle_fullscreen_ctrl_nav_context(ctx, index, forward, false);
+        let pending = app
+            .folder_nav_pending
+            .as_mut()
+            .expect("favorite DFS admitted");
+        assert!(matches!(
+            &pending.mode,
+            FolderNavMode::Favsearch {
+                fullscreen: true,
+                ..
+            }
+        ));
+        // Keep the real input / poll / apply path, but choose either DFS exit
+        // deterministically, independently of surrounding temporary directories.
+        pending.cancel.store(true, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        pending.rx = rx;
+        tx.send(FolderNavThreadResult {
+            target: outside_subtree.then(|| FolderNavTarget {
+                route: FolderNavRoute::FullFeature(next.to_path_buf()),
+                smart_kind: None,
+                scanned: FolderNavScanResult::NotNeeded,
+            }),
+            hit_image_folder: outside_subtree,
+        })
+        .unwrap();
+        app.poll_folder_nav().unwrap()
+    }
+
+    fn section1066_dispatch(
+        app: &mut App,
+        ctx: &egui::Context,
+        next: &Path,
+        outside_subtree: bool,
+        forward: bool,
+    ) {
+        let result = section1066_dfs_result(app, ctx, next, outside_subtree, forward);
+        app.apply_folder_nav_result(ctx, result);
+    }
+
+    fn section1066_hold_preflight(
+        app: &mut App,
+    ) -> (
+        collection_navigation::PhysicalHistoryPreflight,
+        mpsc::Sender<Result<collection_navigation::PhysicalHistoryPreflightPayload, String>>,
+    ) {
+        app.settle_open_path_classification_for_test();
+        let Some(HistoryNavigationTransition::Physical(request)) =
+            app.top_level_grid_view.history_navigation_transition_mut()
+        else {
+            panic!("result sibling owns its physical preparation");
+        };
+        assert_eq!(
+            request.favsearch_origin,
+            Some(FavsearchNavAdmission::ResultSibling)
+        );
+        assert_eq!(
+            request.navigation.search_admission().favsearch,
+            Some(FavsearchNavAdmission::ResultSibling)
+        );
+        let PhysicalHistoryPhase::Preflighting { preflight, .. } = &mut request.phase else {
+            panic!("preflight has not been polled");
+        };
+        let (controlled, reply) =
+            collection_navigation::PhysicalHistoryPreflight::controlled_for_test();
+        (std::mem::replace(preflight, controlled), reply)
+    }
+
+    fn section1066_complete_preflight(
+        mut preflight: collection_navigation::PhysicalHistoryPreflight,
+        reply: mpsc::Sender<Result<collection_navigation::PhysicalHistoryPreflightPayload, String>>,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            match preflight.poll() {
+                collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => {
+                    reply.send(Ok(payload)).unwrap();
+                    return;
+                }
+                collection_navigation::PhysicalHistoryPreflightPoll::Failed(message) => {
+                    panic!("result sibling preflight: {message}");
+                }
+                collection_navigation::PhysicalHistoryPreflightPoll::Pending => {}
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "result sibling preflight"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    fn section1066_assert_source(
+        app: &App,
+        source: &RarBoundaryContextSnapshot,
+        stack: &[PathBuf],
+    ) {
+        assert_eq!(&rar_boundary_context_snapshot(app), source);
+        assert_eq!(app.favsearch.nav_stack, stack);
+        assert!(app.fs_cache.contains_key(&source.fullscreen.unwrap()));
+    }
+
+    fn section1066_expected_dialog_viewport(app: &App) -> egui::ViewportId {
+        // Released section1062 policy: linked F12 leaves the main window visible,
+        // and that window draws conversion dialogs. Ordinary fullscreen uses its child.
+        assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
+        if app.viewer_presentation == ViewerPresentation::DetachedWindow {
+            egui::ViewportId::ROOT
+        } else {
+            app.fullscreen_viewport_id()
+        }
+    }
+
+    fn section1066_dialog_driver(app: &App, ctx: &egui::Context) -> Section1046FullscreenDriver {
+        Section1046FullscreenDriver::new_with_dialog_viewport(
+            ctx,
+            app.fullscreen_viewport_id(),
+            section1066_expected_dialog_viewport(app),
+        )
+    }
+
+    fn section1066_assert_dialog_surface(
+        app: &App,
+        driver: &Section1046FullscreenDriver,
+        root_text: &str,
+    ) {
+        assert_eq!(
+            app.archive_convert_dialog_viewport(),
+            Some(driver.dialog_viewport)
+        );
+        assert!(app.archive_convert_dialog_visible());
+        let other_text = if driver.dialog_viewport == egui::ViewportId::ROOT {
+            driver.child_text()
+        } else {
+            root_text.to_owned()
+        };
+        assert!(!other_text.contains("変換して開く"));
+        assert!(!other_text.contains("RAR を ZIP に変換"));
+    }
+
+    fn section1066_wait_confirm(app: &mut App, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !app.archive_convert.as_ref().is_some_and(|state| {
+            matches!(
+                state.phase,
+                crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Confirm { .. }
+            )
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "result sibling confirmation"
+            );
+            rar_boundary_tick(app, ctx);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            app.archive_convert_dialog_viewport(),
+            Some(section1066_expected_dialog_viewport(app)),
+            "confirmation must use the released main/fullscreen dialog surface: {:?}",
+            app.viewer_presentation
+        );
+    }
+
+    fn section1066_assert_texture_painted(
+        driver: &Section1046FullscreenDriver,
+        ctx: &egui::Context,
+        texture: egui::TextureId,
+    ) {
+        assert!(
+            driver.paints.borrow().iter().any(|(viewport, shapes)| {
+                *viewport == driver.viewport
+                    && ctx
+                        .tessellate(shapes.clone(), ctx.pixels_per_point())
+                        .iter()
+                        .any(|shape| {
+                            matches!(&shape.primitive,
+                        egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == texture)
+                        })
+            }),
+            "the preparation frame must paint A in its existing viewport"
+        );
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1066_favsearch_folder_and_zip_preserve_source_until_adoption() {
+        std::thread::spawn(|| {
+            for outside in [false, true] {
+                for forward in [false, true] {
+                    for kind in [Section1066Book::Folder, Section1066Book::Zip] {
+                        let (mut env, ctx, next) = section1066_fixture(kind, false, forward);
+                        let app = &mut env.app;
+                        let source = rar_boundary_context_snapshot(app);
+                        let stack = app.favsearch.nav_stack.clone();
+                        section1066_dispatch(app, &ctx, &next, outside, forward);
+                        // Before the fix, close_content + clear at either input
+                        // exit makes these assertions fail before any poll.
+                        section1066_assert_source(app, &source, &stack);
+                        let (preflight, reply) = section1066_hold_preflight(app);
+                        let texture = app.fs_holdover_tex.as_deref().unwrap().primary_texture_id();
+                        let driver =
+                            Section1046FullscreenDriver::new(&ctx, app.fullscreen_viewport_id());
+                        for _ in 0..3 {
+                            rar_boundary_tick(app, &ctx);
+                            driver.frame(app, &ctx, Vec::new());
+                            section1066_assert_source(app, &source, &stack);
+                            section1066_assert_texture_painted(&driver, &ctx, texture);
+                            assert!(app.fs_nav_is_locked());
+                        }
+                        section1066_complete_preflight(preflight, reply);
+                        rar_boundary_settle(app, &ctx);
+                        assert_eq!(app.effective_folder().as_ref(), Some(&next));
+                        assert_eq!(app.fullscreen_idx, Some(0));
+                        // Released clear -> Descend -> push, exactly once.
+                        assert_eq!(app.favsearch.nav_stack, [next]);
+                        rar_boundary_ready_page(app, &ctx, 0);
+                    }
+                }
+            }
+        })
+        .join()
+        .expect("result sibling adoption callbacks");
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1066_favsearch_confirmation_success_preserves_released_stack() {
+        std::thread::spawn(|| {
+            for linked_f12 in [false, true] {
+                for outside in [false, true] {
+                    let (mut env, ctx, next) =
+                        section1066_fixture(Section1066Book::ConfirmRar, linked_f12, true);
+                    let app = &mut env.app;
+                    let source = rar_boundary_context_snapshot(app);
+                    let stack = app.favsearch.nav_stack.clone();
+                    section1066_dispatch(app, &ctx, &next, outside, true);
+                    section1066_assert_source(app, &source, &stack);
+                    section1066_wait_confirm(app, &ctx);
+                    section1066_assert_source(app, &source, &stack);
+                    let texture = app.fs_holdover_tex.as_deref().unwrap().primary_texture_id();
+                    let driver = section1066_dialog_driver(app, &ctx);
+                    for _ in 0..3 {
+                        let root_text = driver.frame(app, &ctx, Vec::new());
+                        section1066_assert_dialog_surface(app, &driver, &root_text);
+                        section1066_assert_texture_painted(&driver, &ctx, texture);
+                        section1066_assert_source(app, &source, &stack);
+                    }
+                    // Window's first Area pass measures its size invisibly. As
+                    // in the section1046 dialog test, inspect text after these
+                    // same three layout frames, not inside the first one.
+                    assert!(
+                        driver.dialog_text().contains("RAR を ZIP に変換"),
+                        "linked_f12={linked_f12} outside={outside}: confirmation after layout"
+                    );
+                    driver.confirm(app, &ctx);
+                    rar_boundary_settle(app, &ctx);
+                    assert_eq!(app.effective_folder().as_ref(), Some(&next));
+                    assert_eq!(app.fullscreen_idx, Some(0));
+                    assert_eq!(rar_boundary_landing(app).displayed, "page01.png");
+                    assert_eq!(app.favsearch.nav_stack, [next]);
+                    if linked_f12 {
+                        assert_eq!(app.detached_viewer_window_id(), Some(10660));
+                        assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
+                    }
+                    rar_boundary_ready_page(app, &ctx, 0);
+                }
+            }
+        })
+        .join()
+        .expect("result sibling conversion callbacks");
+    }
+
+    fn section1066_cancel_confirmation(linked_f12: bool) {
+        for outside in [false, true] {
+            for forward in [false, true] {
+                let (mut env, ctx, next) =
+                    section1066_fixture(Section1066Book::ConfirmRar, linked_f12, forward);
+                let app = &mut env.app;
+                let source = rar_boundary_context_snapshot(app);
+                let stack = app.favsearch.nav_stack.clone();
+                let sibling = app.build_window_context_for_test(10661, |owner| {
+                    owner.current_folder = Some(PathBuf::from(r"C:\section1066-sibling"));
+                    owner.address = "sibling unchanged".into();
+                    owner.items = vec![GridItem::Image(PathBuf::from(
+                        r"C:\section1066-sibling\page.png",
+                    ))];
+                    owner.thumbnails = vec![ThumbnailState::Pending];
+                    owner.visible_indices = vec![0];
+                    owner.fullscreen_idx = Some(0);
+                });
+                let sibling_before = app
+                    .with_viewer_context(sibling, |owner| rar_boundary_context_snapshot(owner))
+                    .unwrap();
+                section1066_dispatch(app, &ctx, &next, outside, forward);
+                section1066_assert_source(app, &source, &stack);
+                section1066_wait_confirm(app, &ctx);
+                let texture = app.fs_holdover_tex.as_deref().unwrap().primary_texture_id();
+                let driver = section1066_dialog_driver(app, &ctx);
+                for _ in 0..3 {
+                    let root_text = driver.frame(app, &ctx, Vec::new());
+                    section1066_assert_dialog_surface(app, &driver, &root_text);
+                    section1066_assert_source(app, &source, &stack);
+                    section1066_assert_texture_painted(&driver, &ctx, texture);
+                }
+                assert!(driver.dialog_text().contains("RAR を ZIP に変換"));
+                assert!(driver.dialog_text().contains("変換して開く"));
+                driver.frame(
+                    app,
+                    &ctx,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                assert!(app.archive_convert.is_none());
+                rar_boundary_settle(app, &ctx);
+                section1066_assert_source(app, &source, &stack);
+                assert!(!app.fs_nav_is_locked());
+                assert!(!app.fullscreen_context_navigation_in_progress());
+                for _ in 0..2 {
+                    driver.frame(app, &ctx, Vec::new());
+                    section1066_assert_source(app, &source, &stack);
+                }
+                if linked_f12 {
+                    assert!(app.fs_viewport_shown);
+                    assert!(app.detached_active_window_alive_wanted());
+                    assert_eq!(app.detached_viewer_window_id(), Some(10660));
+                    assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
+                }
+                assert_eq!(
+                    app.with_viewer_context(sibling, |owner| {
+                        rar_boundary_context_snapshot(owner)
+                    })
+                    .unwrap(),
+                    sibling_before
+                );
+                // The same input is admitted again after cancellation.
+                app.handle_fullscreen_ctrl_nav_context(
+                    &ctx,
+                    source.fullscreen.unwrap(),
+                    forward,
+                    false,
+                );
+                assert!(matches!(
+                    &app.folder_nav_pending.as_ref().unwrap().mode,
+                    FolderNavMode::Favsearch {
+                        fullscreen: true,
+                        ..
+                    }
+                ));
+                app.cancel_pending_folder_nav();
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1066_favsearch_confirmation_cancel_keeps_source_and_unlocks() {
+        std::thread::spawn(|| section1066_cancel_confirmation(false))
+            .join()
+            .expect("main result sibling cancellation callbacks");
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1066_favsearch_f12_cancel_preserves_window_and_sibling() {
+        std::thread::spawn(|| section1066_cancel_confirmation(true))
+            .join()
+            .expect("F12 result sibling cancellation callbacks");
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1066_physical_staged_f12_confirmation_uses_root() {
+        std::thread::spawn(|| {
+            for cancel in [false, true] {
+                let (mut env, ctx, next) =
+                    section1066_fixture(Section1066Book::ConfirmRar, true, true);
+                let app = &mut env.app;
+                app.favsearch.active = false;
+                app.favsearch.nav_stack.clear();
+                let source = rar_boundary_context_snapshot(app);
+                app.begin_fs_folder_navigation_sequence(&ctx, source.fullscreen.unwrap());
+                // The same FullFeature archive path enters physical_staged for
+                // ordinary fullscreen DFS, independently of the search helper.
+                app.apply_folder_nav_result(
+                    &ctx,
+                    FolderNavResult {
+                        target: Some(FolderNavTarget {
+                            route: FolderNavRoute::FullFeature(next.clone()),
+                            smart_kind: None,
+                            scanned: FolderNavScanResult::NotNeeded,
+                        }),
+                        hit_image_folder: true,
+                        forward: true,
+                        mode: FolderNavMode::Fullscreen,
+                        queued_steps: 0,
+                    },
+                );
+                section1066_wait_confirm(app, &ctx);
+                let texture = app.fs_holdover_tex.as_deref().unwrap().primary_texture_id();
+                let driver = section1066_dialog_driver(app, &ctx);
+                for _ in 0..3 {
+                    let root_text = driver.frame(app, &ctx, Vec::new());
+                    section1066_assert_dialog_surface(app, &driver, &root_text);
+                    section1066_assert_texture_painted(&driver, &ctx, texture);
+                    section1066_assert_source(app, &source, &[]);
+                }
+                assert!(
+                    driver.dialog_text().contains("RAR を ZIP に変換"),
+                    "linked_f12=true cancel={cancel}: confirmation after layout"
+                );
+                assert!(driver.dialog_text().contains("変換して開く"));
+                if cancel {
+                    driver.frame(
+                        app,
+                        &ctx,
+                        vec![egui::Event::Key {
+                            key: egui::Key::Escape,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                    assert!(app.archive_convert.is_none());
+                    rar_boundary_settle(app, &ctx);
+                    section1066_assert_source(app, &source, &[]);
+                    assert!(!app.fullscreen_context_navigation_in_progress());
+                } else {
+                    driver.confirm(app, &ctx);
+                    rar_boundary_settle(app, &ctx);
+                    assert_eq!(app.effective_folder().as_ref(), Some(&next));
+                    assert_eq!(app.fullscreen_idx, Some(0));
+                    assert_eq!(rar_boundary_landing(app).displayed, "page01.png");
+                    assert!(app.favsearch.nav_stack.is_empty());
+                    rar_boundary_ready_page(app, &ctx, 0);
+                }
+                assert_eq!(app.detached_viewer_window_id(), Some(10660));
+                assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
+                assert!(app.detached_active_window_alive_wanted());
+            }
+        })
+        .join()
+        .expect("ordinary physical-staged F12 archive dialog callbacks");
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1066_favsearch_password_cancel_keeps_source_and_unlocks() {
+        for linked_f12 in [false, true] {
+            for outside in [false, true] {
+                let (mut env, ctx, next) =
+                    section1066_fixture(Section1066Book::Pdf, linked_f12, true);
+                let app = &mut env.app;
+                let source = rar_boundary_context_snapshot(app);
+                let stack = app.favsearch.nav_stack.clone();
+                section1066_dispatch(app, &ctx, &next, outside, true);
+                section1066_assert_source(app, &source, &stack);
+                let (_preflight, reply) = section1066_hold_preflight(app);
+                reply
+                    .send(Ok(
+                        collection_navigation::PhysicalHistoryPreflightPayload::PdfPasswordRequired,
+                    ))
+                    .unwrap();
+                app.poll_collection_history_transition(&ctx);
+                assert_eq!(app.pdf_password_dialog_path(), Some(next));
+                section1066_assert_source(app, &source, &stack);
+                assert!(app.cancel_pdf_password_dialog_request());
+                section1066_assert_source(app, &source, &stack);
+                assert!(!app.fs_nav_is_locked());
+                assert!(!app.fullscreen_context_navigation_in_progress());
+                assert!(
+                    app.top_level_grid_view
+                        .history_navigation_transition()
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1066_favsearch_preflight_failure_keeps_source_and_unlocks() {
+        for linked_f12 in [false, true] {
+            for outside in [false, true] {
+                let (mut env, ctx, next) =
+                    section1066_fixture(Section1066Book::Folder, linked_f12, true);
+                let app = &mut env.app;
+                let source = rar_boundary_context_snapshot(app);
+                let stack = app.favsearch.nav_stack.clone();
+                section1066_dispatch(app, &ctx, &next, outside, true);
+                section1066_assert_source(app, &source, &stack);
+                let (_preflight, reply) = section1066_hold_preflight(app);
+                reply.send(Err("section1066 read failure".into())).unwrap();
+                app.poll_collection_history_transition(&ctx);
+                section1066_assert_source(app, &source, &stack);
+                assert!(!app.fs_nav_is_locked());
+                assert!(!app.fullscreen_context_navigation_in_progress());
+                assert!(
+                    app.top_level_grid_view
+                        .history_navigation_transition()
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1066_favsearch_superseded_preflight_cannot_clear_stack() {
+        for outside in [false, true] {
+            let (mut env, ctx, next) = section1066_fixture(Section1066Book::Folder, false, true);
+            let replacement = env.tmp.path().join("replacement");
+            std::fs::create_dir(&replacement).unwrap();
+            let app = &mut env.app;
+            let source = rar_boundary_context_snapshot(app);
+            let stack = app.favsearch.nav_stack.clone();
+            section1066_dispatch(app, &ctx, &next, outside, true);
+            section1066_assert_source(app, &source, &stack);
+            let (_preflight, reply) = section1066_hold_preflight(app);
+            assert!(app.start_physical_history_transition_with_dfs(
+                PhysicalHistoryIntent::Navigation {
+                    replay: None,
+                    auto_fullscreen: false
+                },
+                replacement.clone(),
+                None,
+                StartupListIntent::ExplicitList
+            ));
+            app.settle_open_path_classification_for_test();
+            assert!(reply.send(Err("superseded result".into())).is_err());
+            section1066_assert_source(app, &source, &stack);
+            assert!(!app.fs_nav_is_locked());
+            rar_boundary_settle(app, &ctx);
+            assert_eq!(app.current_folder.as_ref(), Some(&replacement));
+            let mut expected = stack;
+            expected.push(replacement);
+            assert_eq!(app.favsearch.nav_stack, expected);
+        }
+    }
+
+    #[test]
+    fn boundary_advance_1023_section1066_favsearch_refused_preparation_keeps_source_and_unlocks() {
+        for outside in [false, true] {
+            let (mut env, ctx, next) = section1066_fixture(Section1066Book::Folder, false, true);
+            let app = &mut env.app;
+            let source = rar_boundary_context_snapshot(app);
+            let stack = app.favsearch.nav_stack.clone();
+            // A modal which arrived while DFS was running refuses preparation.
+            let result = section1066_dfs_result(app, &ctx, &next, outside, true);
+            app.pdf_password_request = Some(PdfPasswordRequest::try_legacy(next.clone()).unwrap());
+            app.apply_folder_nav_result(&ctx, result);
+            section1066_assert_source(app, &source, &stack);
+            assert!(!app.fs_nav_is_locked());
+            assert!(!app.fullscreen_context_navigation_in_progress());
+            assert!(
+                app.top_level_grid_view
+                    .history_navigation_transition()
+                    .is_none()
+            );
+            assert!(app.top_level_grid_view.open_path_classification().is_none());
+            app.pdf_password_request = None;
+        }
     }
 
     fn section1047_enable_favsearch(app: &mut App, first: &Path) -> PathBuf {

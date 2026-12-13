@@ -1464,6 +1464,35 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-13: §1.1064 A EPUB の DFS 種類証明を既存の列挙・変換 owner へ渡す（実装・未検証）
+
+- 触れた製品経路は `load_folder_nav_target_with_search_origin` の Detached /
+  Folder | NativeZipPdf だけ。§1.1062 r3 の EPUB 特例を外し、pre_scan / 採用済み Directory /
+  DFS の肯定的な `FolderNavSourceKind` を既存の優先順位で分類済み入口へ渡す。
+  main / 連動 F12 の physical-history、viewport / HWND / placement、Ask / Convert / Ignore は変更しない。
+- BA-7 に関連する構造的修正と判断する理由: 不要な再分類で全画面意図を失う入口を除き、
+  列挙予約 → `epub_convert.deferred_fullscreen` → 再列挙予約 → 表示完了という既存所有者の連鎖へ接続する。
+  新しい分類継続、App の bool / Option、時間窓、延命条件、追加 repaint、rollback は作らない。
+  既存の変換 modal を使い、複雑な interleaving の機構を増やさない。§2 の他の規則も維持する。
+- §1.1062 r3 の既存テストは暫定の EPUB 特例の途中経路（Classifying / 分類予約）を固定していた。
+  その先の閉窓は §1.1064 の不具合そのもので、守るべき出荷済み機能ではないと設計担当が判断した。
+  実装担当の停止報告の後、設計担当が期待値更新を許可し (統括が承認)、同じ入力の全組合せを残して改名・更新する。
+  Ask の確認・Convert・方向追従は既存 owner が保持する。Ignore・描画先・main / 連動 F12 の期待値は変更しない。
+- 非 main の独立物理 context で cached / Ask / Convert の最終着地、方向・保存済み見開き、
+  確認取消 / 変換取消、列挙 / 変換 / 再列挙中の true close と遅延完了を検査する回帰を追加。
+  main / sibling の予約・lock・items・generation・選択・全画面・binding の不変を要求する。
+  `epub_convert.rs` の worker 注入は path ごとの `cfg(test)` のみで、本番の変換処理は変えない。
+- 取消後の旧ページへの帰着、隠し画像だけ（+ RAR）の空の着地、B の分類継続は次の版。
+  取消後の閉窓をテストで固定しない。初期 pin なしの背景 admission・実 converter / PDFium・実機は未確認。
+  経路、テスト全名、filter、fixture と残件は `boundary-advance-1023-plan.md` §1.1064。
+- **構造的修正への双方の合意は実装レビューで取る。現時点で独立実装レビューの合意・成功結果は未受領**。
+  cargo（fmt 含む）・ビルド・テスト・製品起動・禁止 git 操作・vendor 変更は行わない。
+  変更した Rust ファイルだけを cargo を介さず整形し、静的確認を設計担当へ引き渡す。
+- 設計担当の追記: コミット `92f288826`。共有 runner (`--features test-script`) で関連 502 件成功。本番の変更だけを戻すと `section1064_` 7 件中 6 件が失敗。
+  合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode と独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、§1.1064 の設計レビューと同じ会話 `01a26e73-fed5-7f61-98f9-e1c68676869a`、実装者とは別) の双方が合意した。判定 ACCEPT (P1〜P3 なし)。
+  レビュー担当の言葉:「不要な再分類を除き、DFS の種類証明を既存の予約所有の連鎖へ渡す修正です。寿命フラグや延命条件を追加せず、§11 の記録とも一致しています。」
+  確認ダイアログの出る窓: レビュー担当の読み (コード) では、v6.1.0 でも分類・列挙・EPUB 変換の待ちの間は独立窓が保たれ、その callback が確認を描く構造で、対象の経路で確認が ROOT に出ていた根拠は無い。A は描画先を変えていない。設計担当の依頼書にあった「v6.1 では確認の前に窓が閉じ確認は出ない」という説明は誤りで、レビュー担当が訂正した。
+
 ### 2026-12-13: §1.1074 最近開いたフォルダの 1 件削除を既存の所有境界へ接続
 
 - 新しい `App::remove_recent_folder_entry` は、記録側の `remember_recent_folder` と同じ既存の
@@ -9619,3 +9648,129 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
 - これは症状guard/delay/retry/repaint/resetではなく、受理済み要求の位置と寿命を既存ownerで一致させる変更である。
   **設計担当と独立レビューの合意は実装レビューで取る。合意済みとは扱わない。**
 - 正本は `operation-script-plan.md` §22 (D10を含む)。cargo/ビルド/テスト/実機確認は実装担当から実行していない。
+
+### 2026-12-13: §1.1067 r2 変換再開予約の所有と待機照会の統一（実装・未検証）
+
+- 設計担当の共有 runner は関連 244 件中 241 成功・従来 EPUB の 3 件失敗を報告した。
+  実予約は `epub_convert.deferred_fullscreen` にある一方、nav / holdover の待機は書庫変換の
+  `archive_convert` だけを照会し、viewer 生存は EPUB を別途直接見るという契約不一致だった。
+- `src/app.rs` に両変換 owner の実予約を借用する `conversion_deferred_fullscreen_reopen` を置く。
+  EPUB は既存 `ViewerContextBundle` の mounted field、App-global な書庫変換は従来の context ID 照合で読む。
+  `src/ui_fullscreen.rs::fs_nav_deferred_reopen_wait_active` の変換照会をこの口へ置き換え、
+  `projected_viewer_session_open_for` の EPUB 専用項は削除する。同じ予約を viewer 生存と描画待機が共用する。
+- 予約の設定・列挙への移譲・取消・Error 画面終了・true close の消費者は変更しない。
+  新規 bool / Option の保存状態、時間窓、guard、delay、追加 repaint、reset、retry は足さない。
+  viewport の生成・退役・geometry、context の mount / swap / lifecycle は変更しない。
+  BA-7 の所有の事実を消費側が別々に再構成していた点を直す構造的修正と判断する（実装担当）。
+- 既存の失敗 assert を維持し、確認・Error・取消・列挙移譲の実予約と照会の一致を検査する。
+  追加 fixture は main の EPUB 予約が sibling の待機に漏れず、sibling close で消費されず、
+  main の true close で予約なしに戻ることを要求する。正本・テスト名・filter は
+  `boundary-advance-1023-plan.md` §1.1067 r2。
+- 今回は設計担当から「所有者と待機判定の契約を示して直す」との指示に基づく変更。
+  設計担当の検収と独立レビューは未受領で、合意済み・ACCEPT とは記録しない。
+  r2 のコンパイル・テスト・確認ビルド・実機は未実施。cargo、禁止された git 操作、製品 exe 起動は行わない。
+
+#### §1.1067 r4: Saved の fence と完全な hydration 継続（2026-12-13）
+
+- 受領した独立レビューは REVISE（P2 1 件、ロック終端に P1 なし、detached の構造的修正には合意）。
+  従来 PDF / cached EPUB が hydration の FIFO 読書位置 fence 採用前に Saved を Captured にする指摘は、
+  `collection_navigation.rs:4835` → `app.rs:46444` / `70002` のコード上で成立する。
+- 指定された §1.1053 の入口と `MainListAfterHydration::Dfs` を調査した。
+  Dfs の `target: Option<SnapshotTarget>` は、Collection の追加移動を持つ
+  `DeferredFsTarget::CollectionNavigation`（steps / fullscreen / resume_slideshow / native_toast）を保持できない。
+  Dfs の queued_steps は `chain_folder_nav_if_pending` → 物理 DFS 用であり、
+  `resume_collection_archive_navigation` → `AwaitingOuterContinuation` の代わりにはならない。
+- 最初は情報欠落時の停止指示に従って報告した。その後、設計担当が完全な DeferredFsReopen と ctx を運ぶ
+  variant 一つの追加を明示許可した。理由は、既存 hydration / first-display 所有者から index と resume fence の
+  採用後に実行し、Collection の追加継続を失わないため。独立再レビューの結果を受領したという意味ではない。
+- `MainListAfterHydration::DeferredReopen` を追加し、完了は既存 complete_deferred_book_composition_open を呼ぶだけ。
+  §1.1053 と Collection の従来 Loaded 経路は、Saved / Last・Book 投影・sidecar・target_matches の
+  同じ helper を使う。条件の二重化や別の pending、寿命 bool / Option、予約の二重所有は追加しない。
+  viewport の生成・geometry・context mount / swap / lifecycle は変更しない。
+- new variant は既存 sidecar の fullscreen 継続判定に含め、true close で同じ予約を消費する。
+  context の退役、index worker 失敗、別の generation の採用時は既存 Dfs / CollectionNavigation と同じ破棄・解放経路を通る。
+  lock / holdover の Deferred / Finished と既存の表示完了・ViewerExited の終端は維持する。
+- writer pause の独立 CollectionRoot PDF / cached EPUB、未採用 fence 中の main 不変、true close、
+  受理済み一覧の世代置換、追加入力の完全な Collection 継続、Err 時の要求返却の回帰を追加した（未実行）。
+  FromStart は維持。正本・テスト全名・filter は `boundary-advance-1023-plan.md` §1.1067 r4。
+  cargo（fmt 含む）・ビルド・テスト・製品起動・git の禁止操作は未実施。新たなレビュー結果・実行時の成功は未受領。
+- 設計担当の追記: コミット `c871f9d58`。共有 runner で関連 698 件中 697 成功 (失敗 1 件は §1.1066 の描画先の変更による別件)。
+  独立再レビュー r2 (r1 と同じ会話 `01a26e6e-3a87-7ed2-be56-d64e781add27`、Sol / xhigh、read-only) は ACCEPT (P1〜P3 なし)。
+  レビュー担当の言葉:「構造的修正への AGREE は維持します。既存 hydration 所有者への継続追加であり、寿命フラグや時間条件による症状パッチではありません。」
+  設計担当 ClaudeCode も同意する。
+
+### 2026-12-13: §1.1066 r3 staged 書庫ダイアログの要求所有と描画先（実装・未検証）
+
+**r6 訂正・取り下げ（2026-12-13）:** この変更は v6.1 の出荷挙動を変えていたため取り下げた。
+前提（ダイアログが描かれない）はテストの組み方からの誤認だった。連動 F12 でもメインの窓は見えており、
+ROOT の `render_main_conversion_dialogs` と update の早期 return で確認を描いていた。
+以下は当時の判断と実装の記録として残す。§1.1066 は r6 の後、detached の経路に触れない。
+
+- 設計担当の r2 runner は521件中519成功、linked F12 の確認本文 / ボタンの回帰2件が失敗した。
+  `archive_convert_dialog_viewport` は main の Fullscreen だけを子へ配送し、main と連動した
+  DetachedWindow の確認を ROOT へ送っていた。実 F12 callback は描画を呼ぶが宛先不一致で拒否される。
+- 変更は `src/app.rs` の現在の staged archive owner 解決と
+  `src/app/update_phases.rs` の書庫ダイアログ描画先。既存 StagedHistory の ID から
+  現在の Physical / Collection 要求の source context を解決し、その owner の公開済み
+  registry window binding で F12 の安定 viewport ID を選ぶ。stale の破棄は同じ解決を共有し、
+  従来の source-current 条件は維持。mounted の条件は描画の権限だけに使い、破棄には加えない。
+- owner 不在の staged ダイアログは兄弟 ROOT へ配送しない。native backdrop の None / teardown、
+  embedded の ROOT、通常の main 全画面、StagedHistory 以外の completion policy は維持する。
+  変換 state に窓 ID を複製せず、pending / bool / Option の保存状態や寿命フラグは足さない。
+  viewport の生成・破棄・geometry・focus・mount/swap・寿命は変更しない。
+- BA-7 の所有の事実を表示側が presentation だけから再構成していた問題の構造的修正である。
+  構造的修正であることへの合意 (設計担当と独立レビュー Sol / xhigh) は、r3 の時点で未取得。
+- 通常 physical_staged の F12 回帰、Favsearch の両入口の確認・確定 / 取消、ROOT 非描画と
+  sibling の宛先不在を `manual_nav_wrap.rs` で検査する。正本と全名・filter は
+  `boundary-advance-1023-plan.md` §1.1066 r3。§1.1064 / §1.1065 の独立要求の所有は範囲外。
+  cargo・製品起動・禁止 git 操作・vendor 変更は未実施。修正後のコンパイル・テスト・実機は未確認。
+
+### 2026-12-13: §1.1066 r4 確認本文の初回サイズ計測とテストの観測点（テストのみ・未検証）
+
+- 設計担当の r3 runner は関連596件中594成功・確認本文2件失敗を報告。
+  driver の `render_fullscreen_viewport` は、本番の main 連動 F12 および active context の
+  通常更新が呼ぶのと同じ renderer。専用 viewport の共通 body から書庫ダイアログを描く経路を通る。
+  r3 の所有者由来の描画先と ROOT 排他は既に検査を通っていた。
+- 原因は初回の egui Window / Area の不可視サイズ計測に、r3 の新規 assert が本文を要求したこと。
+  成功テストは linked_f12=false / outside=false の最初の描画でその状態になる。
+  `manual_nav_wrap.rs` の2件だけを訂正し、既存 §1.1046 の実 callback 回帰と同じく
+  元からある3フレーム後に本文を検査する。フレーム数は増やさず、各フレームの宛先・dialog-visible・
+  ROOT 非描画・A の texture と source 不変も要求する。確認 / 取消後の期待と同一窓の検査は維持する。
+- 本番の owner 解決・描画先・callback、viewport の生成 / 破棄 / geometry / focus / 寿命、
+  mount/swap、共通 driver は変更しない。guard / delay / retry / repaint / reset は追加しない。
+  正本・変更したテスト全名・filter は `boundary-advance-1023-plan.md` §1.1066 r4。
+- 独立レビューは設計担当が別の会話で依頼する。今回は実施せず、その結果を受領済みとは記録しない。
+  cargo・製品起動・禁止 git 操作・vendor 変更は未実施。修正後のコンパイル・テスト・実機は未確認。
+
+### 2026-12-13: §1.1066 独立レビュー r1 の合意 (設計担当の記録)
+
+**r6 の取り下げ注記（2026-12-13）:** 以下の合意は当時の記録として残す。
+対象の描画先の変更は v6.1 の出荷挙動を変えていたため r6 で取り下げた。
+前提（ダイアログが描かれない）は ROOT の描画を見落としたテストの組み方からの誤認だった。
+この合意と再レビュー r2 の ACCEPT は、r6 の修正へのレビュー結果ではない。
+
+- 対象 `e7a6e4f23` (§1.1066、描画先の変更を含む)。設計担当の共有 runner で関連 filter 596 件成功。
+- 合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode と独立レビュー (GPT-6.1 Sol / xhigh、read-only、
+  実装者とは別の会話 `01a26ed7-5f37-7003-a894-beac09cfbd55`) の双方が合意した。レビュー担当の言葉:
+  「presentation から推測していた宛先を既存の要求所有と registry の正本から導く構造的修正であり、症状パッチではありません。」
+  判定は REVISE (P2 1 件、detached とは別の点)。P2 は修正前・通常の移動と同じ既存の挙動のため v6.2 では変えない
+  (`boundary-advance-1023-plan.md` §1.1066 r5)。再レビューの結果は受領後に追記する。
+- 再レビュー r2 (同じ会話) は ACCEPT。描画先の変更への AGREE を維持。設計担当 ClaudeCode も構造的修正であることに同意する。
+
+### 2026-12-13: §1.1066 r6 描画先の変更を取り下げ、v6.1 の経路へ復帰（未検証）
+
+- 設計担当の runner で既存 `section1062_collection_archive_hydration_keeps_linked_f12` が失敗した。
+  同テストは連動 F12 の宛先を ROOT に固定し、ROOT フレームで `render_main_conversion_dialogs` を呼ぶ。
+  r3 が子 callback の宛先不一致を表示欠落と解釈したのは誤認だった。
+- `archive_convert_dialog_viewport` を `b03e5e04c` の形に戻した。連動 F12 は ROOT、
+  通常の全画面は fullscreen_viewport_id。`staged_history_archive_conversion_owner` も撤去し、
+  stale 破棄は同じ ID / source-current 判定を行う r3 前の match に戻した。
+- §1.1066 のテストは ROOT のメイン描画で本文・確認ボタンを検査し、同じ ROOT への実クリック / Esc で
+  確定・取消を通す。元の本・stack・子への texture 描画・同じ窓・兄弟不変の検査は維持する。
+  `uses_request_window` は `uses_root` に改名。詳細・全名・関連 filter は
+  `boundary-advance-1023-plan.md` §1.1066 r6。
+- §1.1066 は r6 の後、detached の経路に触れない。viewport の生成・破棄・入力処理・寿命や
+  registry / mount / swap の変更は追加しない。r5 の準備中 close の仕様判断も変えない。
+- 設計担当の追記: コミット `2935fb2a8`。共有 runner で関連 965 件成功。独立再レビュー r3 (会話 `01a26ed7-5f37-7003-a894-beac09cfbd55`、Sol / xhigh、read-only) は ACCEPT。
+  レビュー担当の言葉:「前回の AGREE は ROOT 側の描画を見落とした判断だったため、撤回します。」「前回 AGREE の対象だった描画先変更は残っていません。」
+  cargo・製品起動・禁止 git 操作は未実施。修正後のコンパイル・テスト・実機・独立レビューは未確認。

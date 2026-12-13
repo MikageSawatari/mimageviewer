@@ -96,6 +96,14 @@ enum CollectionNavigationAction {
 }
 
 impl CollectionNavigationAction {
+    fn reopens_fullscreen(&self) -> bool {
+        matches!(self, Self::OuterFullscreen { .. } | Self::Slideshow { .. })
+    }
+
+    fn defers_pdf_fullscreen(&self, kind: CollectionResolvedKind) -> bool {
+        kind == CollectionResolvedKind::Pdf && self.reopens_fullscreen()
+    }
+
     fn owns_fs_navigation_lock(&self) -> bool {
         matches!(
             self,
@@ -241,11 +249,7 @@ pub(in crate::app) struct PreparedCollectionPhysicalNavigation {
 
 impl PreparedCollectionPhysicalNavigation {
     pub(in crate::app) fn reopens_fullscreen(&self) -> bool {
-        matches!(
-            self.request.action,
-            CollectionNavigationAction::OuterFullscreen { .. }
-                | CollectionNavigationAction::Slideshow { .. }
-        )
+        self.request.action.reopens_fullscreen()
     }
 
     pub(in crate::app) fn owns_fs_navigation_lock(&self) -> bool {
@@ -333,41 +337,23 @@ impl PreparedCollectionPhysicalNavigation {
             },
             self.target.source_path.clone(),
         );
-        if self.deferred_pdf() {
-            app.fs_nav_after_pdf_enumerate = Some(super::DeferredFsReopen {
-                history_trigger: self.request.action.history_trigger(),
-                resume_slideshow: self.resume_slideshow(),
-                target: self
-                    .continuation()
-                    .map(super::DeferredFsTarget::CollectionNavigation)
-                    .unwrap_or(super::DeferredFsTarget::First(
-                        crate::app::ArchiveBookEntry::Activation,
-                    )),
-                position: (app.settings.book_nav_resume.resumes()).into(),
-                from_explicit_open: false,
-                viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
-                preserve_after_password_prompt: false,
-            });
+        if let Some(deferred) = app.collection_pdf_fullscreen_reopen(
+            &self.request.action,
+            self.target.resolved_kind,
+            self.continuation(),
+        ) {
+            app.fs_nav_after_pdf_enumerate = Some(deferred);
         }
     }
 
     pub(in crate::app) fn finish(&self, app: &mut App, ctx: &egui::Context) {
-        if self.reopens_fullscreen() {
-            if !self.deferred_pdf() {
-                let restore_video_tile = self.restore_video_tile;
-                // The native request's origin/action owns this viewer continuation, even
-                // when preparation crossed ordinary physical/conversion navigation owners.
-                let _ = app.reopen_fullscreen_after_folder_nav_load_with_adoption(
-                    ctx,
-                    restore_video_tile,
-                    self.resume_slideshow(),
-                    self.request.action.history_trigger(),
-                    super::ViewerOpenAdoption::ContextContinuation,
-                );
-            } else {
-                app.release_fs_nav_lock();
-            }
-        }
+        app.finish_collection_fullscreen_navigation(
+            ctx,
+            &self.request.action,
+            self.target.resolved_kind,
+            FolderOpenOutcome::Loaded,
+            self.restore_video_tile,
+        );
         if !self.deferred_pdf()
             && let Some(continuation) = self.continuation()
         {
@@ -377,7 +363,9 @@ impl PreparedCollectionPhysicalNavigation {
     }
 
     fn deferred_pdf(&self) -> bool {
-        self.target.resolved_kind == CollectionResolvedKind::Pdf && self.reopens_fullscreen()
+        self.request
+            .action
+            .defers_pdf_fullscreen(self.target.resolved_kind)
     }
 
     fn resume_slideshow(&self) -> bool {
@@ -1229,7 +1217,88 @@ fn preflight_candidates(
     result
 }
 
+/// A local handoff result, never an additional navigation lifetime state.
+enum CollectionFullscreenCompletion {
+    Reopened,
+    Deferred,
+    Finished,
+}
+
 impl App {
+    fn collection_pdf_fullscreen_reopen(
+        &self,
+        action: &CollectionNavigationAction,
+        kind: CollectionResolvedKind,
+        continuation: Option<super::CollectionArchiveNavigationContinuation>,
+    ) -> Option<super::DeferredFsReopen> {
+        action
+            .defers_pdf_fullscreen(kind)
+            .then(|| super::DeferredFsReopen {
+                history_trigger: action.history_trigger(),
+                resume_slideshow: action.resume_slideshow(),
+                target: continuation
+                    .map(super::DeferredFsTarget::CollectionNavigation)
+                    .unwrap_or(super::DeferredFsTarget::First(
+                        crate::app::ArchiveBookEntry::Activation,
+                    )),
+                position: (self.settings.book_nav_resume.resumes()).into(),
+                from_explicit_open: false,
+                viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
+                preserve_after_password_prompt: false,
+            })
+    }
+
+    fn finish_collection_fullscreen_navigation(
+        &mut self,
+        ctx: &egui::Context,
+        action: &CollectionNavigationAction,
+        kind: CollectionResolvedKind,
+        outcome: FolderOpenOutcome,
+        restore_video_tile: bool,
+    ) {
+        if !action.reopens_fullscreen() {
+            return;
+        }
+        let completion = match outcome {
+            // Loaded PDF paths handed their reopen to enumeration/first-display before
+            // reaching this tail. The owner may already have consumed it, so absence
+            // from the slot is not permission to release its display holdover.
+            FolderOpenOutcome::Loaded if action.defers_pdf_fullscreen(kind) => {
+                CollectionFullscreenCompletion::Deferred
+            }
+            FolderOpenOutcome::Loaded => {
+                let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
+                    ctx,
+                    restore_video_tile,
+                    action.resume_slideshow(),
+                    action.history_trigger(),
+                    super::ViewerOpenAdoption::ContextContinuation,
+                );
+                CollectionFullscreenCompletion::Reopened
+            }
+            FolderOpenOutcome::ConversionDialogOpened => {
+                let attached = if let Some(state) = self.epub_convert.as_ref() {
+                    state.deferred_fullscreen.is_some()
+                } else {
+                    self.attach_archive_convert_deferred_fullscreen(
+                        restore_video_tile,
+                        action.resume_slideshow(),
+                        action.history_trigger(),
+                    )
+                };
+                if attached {
+                    CollectionFullscreenCompletion::Deferred
+                } else {
+                    CollectionFullscreenCompletion::Finished
+                }
+            }
+            _ => CollectionFullscreenCompletion::Finished,
+        };
+        if matches!(completion, CollectionFullscreenCompletion::Finished) {
+            self.release_fs_nav_lock();
+        }
+    }
+
     pub(crate) fn start_collection_history_child_preflight(
         &self,
         target: &super::collection_grid::CollectionHistoryChildTarget,
@@ -4645,49 +4714,27 @@ impl App {
                 entry_id: ready.target.entry_id,
                 source_key: ready.target.source_key.clone(),
             };
+            let deferred_pdf = action.defers_pdf_fullscreen(ready.target.resolved_kind);
+            let deferred = self.collection_pdf_fullscreen_reopen(
+                &action,
+                ready.target.resolved_kind,
+                outer_continuation.map(|(steps, fullscreen, resume_slideshow, native_toast)| {
+                    super::CollectionArchiveNavigationContinuation {
+                        steps,
+                        fullscreen,
+                        resume_slideshow,
+                        native_toast,
+                    }
+                }),
+            );
             let outcome = if let Some(prepared_outer) = prepared_outer {
-                let deferred_pdf = ready.target.resolved_kind == CollectionResolvedKind::Pdf
-                    && matches!(
-                        action,
-                        CollectionNavigationAction::OuterFullscreen { .. }
-                            | CollectionNavigationAction::Slideshow { .. }
-                    );
-                let deferred = deferred_pdf.then(|| super::DeferredFsReopen {
-                    history_trigger,
-                    resume_slideshow: matches!(
-                        action,
-                        CollectionNavigationAction::Slideshow { .. }
-                            | CollectionNavigationAction::OuterFullscreen {
-                                resume_slideshow: true,
-                                ..
-                            }
-                    ),
-                    target: outer_continuation
-                        .map(|(steps, fullscreen, resume_slideshow, native_toast)| {
-                            super::DeferredFsTarget::CollectionNavigation(
-                                super::CollectionArchiveNavigationContinuation {
-                                    steps,
-                                    fullscreen,
-                                    resume_slideshow,
-                                    native_toast,
-                                },
-                            )
-                        })
-                        .unwrap_or(super::DeferredFsTarget::First(
-                            crate::app::ArchiveBookEntry::Activation,
-                        )),
-                    position: (self.settings.book_nav_resume.resumes()).into(),
-                    from_explicit_open: false,
-                    viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
-                    preserve_after_password_prompt: false,
-                });
                 self.install_collection_outer_physical_adoption(
                     &mut request,
                     Arc::clone(&prepared),
                     &ready.target,
                     prepared_outer,
                     restore_intent.clone(),
-                    deferred,
+                    deferred.clone(),
                 );
                 FolderOpenOutcome::Loaded
             } else {
@@ -4773,103 +4820,50 @@ impl App {
                 // The physical child, rather than its internally hydrated rows, owns adoption.
                 self.finish_main_list_open(restore_intent.clone());
             }
-            let deferred_pdf = ready.target.resolved_kind == CollectionResolvedKind::Pdf
-                && matches!(
-                    action,
-                    CollectionNavigationAction::OuterFullscreen { .. }
-                        | CollectionNavigationAction::Slideshow { .. }
-                );
             if !common_outer
-                && deferred_pdf
                 && matches!(
                     outcome,
                     FolderOpenOutcome::Loaded | FolderOpenOutcome::ConversionDialogOpened
                 )
+                && let Some(deferred) = deferred
             {
-                let resume_slideshow = matches!(
-                    action,
-                    CollectionNavigationAction::Slideshow { .. }
-                        | CollectionNavigationAction::OuterFullscreen {
-                            resume_slideshow: true,
-                            ..
+                match outcome {
+                    // Prepared pages finished enumeration synchronously. The Collection
+                    // location above must be committed before that owner's reopen runs;
+                    // putting a reservation in the slot now would leave no consumer.
+                    FolderOpenOutcome::Loaded => {
+                        let position = deferred.position.clone();
+                        match self.defer_book_landing_after_hydration(
+                            &position,
+                            super::MainListAfterHydration::DeferredReopen {
+                                deferred,
+                                ctx: ctx.clone(),
+                            },
+                        ) {
+                            Ok(()) => {}
+                            Err(super::MainListAfterHydration::DeferredReopen {
+                                deferred, ..
+                            }) => {
+                                self.complete_deferred_book_composition_open(deferred);
+                            }
+                            Err(_) => unreachable!("hydration returns the same unaccepted action"),
                         }
-                );
-                self.fs_nav_after_pdf_enumerate = Some(super::DeferredFsReopen {
-                    history_trigger,
-                    resume_slideshow,
-                    target: outer_continuation
-                        .map(|(steps, fullscreen, resume_slideshow, native_toast)| {
-                            super::DeferredFsTarget::CollectionNavigation(
-                                super::CollectionArchiveNavigationContinuation {
-                                    steps,
-                                    fullscreen,
-                                    resume_slideshow,
-                                    native_toast,
-                                },
-                            )
-                        })
-                        .unwrap_or(super::DeferredFsTarget::First(
-                            crate::app::ArchiveBookEntry::Activation,
-                        )),
-                    position: (self.settings.book_nav_resume.resumes()).into(),
-                    from_explicit_open: false,
-                    viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
-                    preserve_after_password_prompt: false,
-                });
-            }
-            if matches!(outcome, FolderOpenOutcome::ConversionDialogOpened)
-                && let Some(state) = self.epub_convert.as_mut()
-            {
-                state.deferred_fullscreen = self.fs_nav_after_pdf_enumerate.take();
-            }
-            match action {
-                CollectionNavigationAction::OuterGrid { .. } => {}
-                CollectionNavigationAction::OuterFullscreen {
-                    resume_slideshow, ..
-                } => {
-                    if matches!(outcome, FolderOpenOutcome::Loaded) && !deferred_pdf {
-                        let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
-                            ctx,
-                            restore_video_tile,
-                            resume_slideshow,
-                            history_trigger,
-                            super::ViewerOpenAdoption::ContextContinuation,
-                        );
-                    } else if matches!(outcome, FolderOpenOutcome::ConversionDialogOpened)
-                        && self.epub_convert.is_none()
-                    {
-                        let _ = self.attach_archive_convert_deferred_fullscreen(
-                            restore_video_tile,
-                            resume_slideshow,
-                            history_trigger,
-                        );
-                    } else {
-                        self.release_fs_nav_lock();
                     }
-                }
-                CollectionNavigationAction::Slideshow { .. } => {
-                    if matches!(outcome, FolderOpenOutcome::Loaded) && !deferred_pdf {
-                        let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
-                            ctx,
-                            restore_video_tile,
-                            true,
-                            history_trigger,
-                            super::ViewerOpenAdoption::ContextContinuation,
-                        );
-                    } else if matches!(outcome, FolderOpenOutcome::ConversionDialogOpened)
-                        && self.epub_convert.is_none()
-                    {
-                        let _ = self.attach_archive_convert_deferred_fullscreen(
-                            restore_video_tile,
-                            true,
-                            history_trigger,
-                        );
-                    } else {
-                        self.release_fs_nav_lock();
+                    FolderOpenOutcome::ConversionDialogOpened => {
+                        if let Some(state) = self.epub_convert.as_mut() {
+                            state.deferred_fullscreen = Some(deferred);
+                        }
                     }
+                    _ => unreachable!("only accepted PDF loads transfer a reopen"),
                 }
-                _ => {}
             }
+            self.finish_collection_fullscreen_navigation(
+                ctx,
+                &action,
+                ready.target.resolved_kind,
+                outcome,
+                restore_video_tile,
+            );
             if !deferred_pdf
                 && !matches!(
                     outcome,
@@ -5259,6 +5253,10 @@ mod depth_slideshow_tests;
 #[cfg(all(test, windows))]
 #[path = "collection_archive_dialog_1046_tests.rs"]
 mod archive_dialog_1046_tests;
+
+#[cfg(all(test, windows))]
+#[path = "collection_pdf_navigation_1067_tests.rs"]
+mod pdf_navigation_1067_tests;
 
 #[cfg(test)]
 mod tests {

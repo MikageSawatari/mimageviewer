@@ -3366,6 +3366,14 @@ poll、context退避／復帰、変換終端は同じBoxを移し、owner、moda
 取消・Dropの境界は変更しない。新しいpending stateや受付の排他は追加しない。
 Appサイズ上限と通常stackでのcapture回帰を維持し、poll／context移譲のallocation保持も検査する。
 
+### 変換再開予約の所有と照会（§1.1067 r2、2026-12-13）
+
+全画面再開を持つ変換は、EPUB の viewer-bundle 所有予約と書庫の context ID 付き予約を
+`App::conversion_deferred_fullscreen_reopen` から借用して照会する。
+nav / holdover の待機と viewer 生存はこの同じ所有の事実を使い、予約のコピーや寿命フラグを持たない。
+成功時だけ変換 owner が列挙 owner へ移譲し、取消・true close は元の予約を消費する。
+裸の変換画面の存在は全画面待機を意味しない。調査と未実行の回帰は `boundary-advance-1023-plan.md` §1.1067。
+
 
 ## 紙めくりD3-4(a)の配送観測（2026-10-18）
 
