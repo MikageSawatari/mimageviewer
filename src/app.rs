@@ -25811,13 +25811,7 @@ impl App {
     /// mounted/active stamp (`SharedStamp`, the established notice/terminal predicate) or
     /// only when the mounted context owns it (`MountedContext`, §1.476 tag-field edits).
     fn projected_viewer_session_open_for(&self, source_swap: SourceSwapOwnership) -> bool {
-        if self.fullscreen_idx.is_some()
-            || self.fs_nav_deferred_reopen_wait_active()
-            || self
-                .epub_convert
-                .as_ref()
-                .is_some_and(|state| state.deferred_fullscreen.is_some())
-        {
+        if self.fullscreen_idx.is_some() || self.fs_nav_deferred_reopen_wait_active() {
             return true;
         }
         #[cfg(windows)]
@@ -25848,11 +25842,27 @@ impl App {
         }
     }
 
-    pub(crate) fn archive_convert_deferred_fullscreen_active(&self) -> bool {
+    /// Borrow the conversion owner's actual reopen for the mounted viewer. EPUB state
+    /// moves with its ViewerContextBundle; the App-global archive dialog carries an
+    /// explicit context ID. Consumers must use this same ownership boundary, and must
+    /// not copy the request into the enumerate slot until conversion hands it off.
+    pub(crate) fn conversion_deferred_fullscreen_reopen(&self) -> Option<&DeferredFsReopen> {
+        self.epub_convert
+            .as_ref()
+            .and_then(|state| state.deferred_fullscreen.as_ref())
+            .or_else(|| self.archive_convert_deferred_fullscreen_reopen())
+    }
+
+    fn archive_convert_deferred_fullscreen_reopen(&self) -> Option<&DeferredFsReopen> {
         self.archive_convert
             .as_ref()
             .and_then(|state| state.deferred_fullscreen.as_ref())
-            .is_some_and(|deferred| deferred.owner_context == self.projected_viewer_context_id())
+            .filter(|deferred| deferred.owner_context == self.projected_viewer_context_id())
+            .map(|deferred| &deferred.reopen)
+    }
+
+    pub(crate) fn archive_convert_deferred_fullscreen_active(&self) -> bool {
+        self.archive_convert_deferred_fullscreen_reopen().is_some()
     }
 
     pub(crate) fn mouse_nav_migration_prompt_visible(&self) -> bool {

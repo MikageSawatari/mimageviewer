@@ -1,0 +1,820 @@
+//! Handler/adoption regressions. Only PDF and EPUB worker replies are controlled;
+//! Collection actor, preflight, adoption, hydration and navigation terminals are real.
+use super::tests::{prepare_snapshot, recv, start_ready_app};
+use super::*;
+use crate::app::{DetachedSource, ViewerNavigationScope, ViewerPresentation};
+use crate::grid_item::GridItem;
+use crate::ui_dialogs::epub_convert::{EpubConvertExit, EpubConvertPhase};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Common,
+    Legacy,
+    Typed,
+    CollectionRoot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Document {
+    Pdf,
+    CachedEpub,
+    ConvertEpub,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exit {
+    Open,
+    Cancel,
+    ConversionError,
+    EnumerateError,
+    TrueClose,
+}
+
+fn service_navigation(app: &mut App, ctx: &egui::Context) {
+    app.poll_collection_ui(ctx);
+    app.poll_collection_navigation(ctx);
+    app.poll_open_path_classification(ctx);
+    app.poll_collection_history_transition(ctx);
+}
+
+fn conversion_frame(app: &mut App, ctx: &egui::Context) {
+    ctx.run_pass(Default::default(), |ctx| app.show_epub_convert_dialog(ctx))
+        .drop_without_applying_deltas();
+}
+
+fn assert_wait(app: &mut App, ctx: &egui::Context, texture: egui::TextureId, stage: &str) {
+    assert!(
+        app.fs_nav_is_locked(),
+        "{stage}: navigation lock was released"
+    );
+    assert_eq!(
+        app.fs_holdover_tex.as_deref().unwrap().primary_texture_id(),
+        texture
+    );
+    assert!(
+        app.fs_nav_deferred_reopen_wait_active(),
+        "{stage}: reopen owner is missing"
+    );
+    app.poll_fs_nav_lock(ctx);
+    assert!(app.fs_nav_is_locked());
+    assert_eq!(
+        app.fs_holdover_tex.as_deref().unwrap().primary_texture_id(),
+        texture
+    );
+    // Exercise the actual child keep-alive callback whenever adoption closed the old page.
+    if app.fullscreen_idx.is_none() {
+        app.assert_navigation_hydration_viewport_for_test(ctx);
+    }
+}
+
+fn drive(
+    app: &mut App,
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    pool: &crate::pdf_loader::TestPdfEnumeratePool,
+    route: Route,
+    document: Document,
+    slideshow: bool,
+    exit: Exit,
+) {
+    let index = 0;
+    app.selected = Some(index);
+    app.fullscreen_idx = Some(index);
+    app.fs_viewport_shown = true;
+    app.fs_viewport_presentation = Some(app.viewer_presentation);
+    let texture = crate::app::source_texture_test_support::seed(app, ctx, index);
+    app.record_page_dims_for_spread(index, (400, 600));
+    if slideshow {
+        app.slideshow_playing = true;
+        app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
+        assert!(app.start_collection_slideshow_navigation(ctx, index));
+    } else {
+        assert!(app.start_collection_outer_fullscreen_navigation(ctx, index, true, false, false));
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // Preserve the real worker boundary so both native owners can be selected without
+    // duplicating the handler's commit logic. CollectionRoot naturally has no main owner.
+    let (mut request, watch, prepared, target_kind, cancel, receiver) = loop {
+        assert!(
+            Instant::now() < deadline,
+            "Collection preflight did not start"
+        );
+        let pending = app
+            .top_level_grid_view
+            .take_collection_navigation_pending()
+            .unwrap();
+        if let CollectionNavigationPending::Preflighting {
+            request,
+            watch,
+            prepared,
+            target_kind,
+            cancel,
+            receiver,
+        } = pending
+        {
+            break (request, watch, prepared, target_kind, cancel, receiver);
+        }
+        app.top_level_grid_view
+            .set_collection_navigation_pending(Some(pending));
+        service_navigation(app, ctx);
+        std::thread::yield_now();
+    };
+    if route == Route::Legacy {
+        assert!(request.navigation.take().is_some());
+    } else {
+        assert_eq!(request.navigation.is_some(), route != Route::CollectionRoot);
+    }
+    if document != Document::ConvertEpub {
+        // While the preflight enumerate reply is held, the source still owns display.
+        for _ in 0..2 {
+            assert!(app.fs_nav_is_locked());
+            assert_eq!(
+                app.fs_holdover_tex.as_deref().unwrap().primary_texture_id(),
+                texture
+            );
+            app.poll_fs_nav_lock(ctx);
+        }
+        pool.take().complete(3);
+    }
+    let ready = receiver
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(ready.target.source_path, path);
+    assert!(matches!(
+        (&ready.payload, document),
+        (
+            CollectionNavigationPreflightPayload::PdfPages(_),
+            Document::Pdf | Document::CachedEpub
+        ) | (
+            CollectionNavigationPreflightPayload::PdfOpenFailure(
+                crate::app::PdfOpenFailure::NotConverted
+            ),
+            Document::ConvertEpub
+        )
+    ));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender.send(Ok(Some(ready))).unwrap();
+    app.top_level_grid_view
+        .set_collection_navigation_pending(Some(CollectionNavigationPending::Preflighting {
+            request,
+            watch,
+            prepared,
+            target_kind,
+            cancel,
+            receiver,
+        }));
+    service_navigation(app, ctx);
+
+    let mut published_pin = None;
+    if document == Document::ConvertEpub {
+        while app.epub_convert.is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "EPUB confirmation owner did not arrive"
+            );
+            service_navigation(app, ctx);
+            std::thread::yield_now();
+        }
+        let inspect = app
+            .epub_convert
+            .as_mut()
+            .unwrap()
+            .fake_inspected_sender_for_test();
+        inspect();
+        conversion_frame(app, ctx);
+        assert!(matches!(
+            app.epub_convert.as_ref().unwrap().phase,
+            EpubConvertPhase::Confirm(_)
+        ));
+        assert_eq!(
+            app.top_level_grid_view
+                .history_navigation_transition()
+                .is_some(),
+            route == Route::Typed
+        );
+        if route == Route::Typed {
+            // Before adoption, the typed physical request owns the lock. Its PDF reopen
+            // is installed later; the direct route already owns deferred_fullscreen.
+            assert!(
+                app.epub_convert
+                    .as_ref()
+                    .unwrap()
+                    .deferred_fullscreen
+                    .is_none()
+            );
+            assert!(app.fs_nav_is_locked());
+        } else {
+            assert!(app.fs_nav_after_pdf_enumerate.is_none());
+            assert!(!app.archive_convert_deferred_fullscreen_active());
+            assert!(std::ptr::eq(
+                app.conversion_deferred_fullscreen_reopen().unwrap(),
+                app.epub_convert
+                    .as_ref()
+                    .unwrap()
+                    .deferred_fullscreen
+                    .as_ref()
+                    .unwrap(),
+            ));
+            assert!(app.projected_viewer_session_open());
+            assert!(
+                app.epub_convert
+                    .as_ref()
+                    .unwrap()
+                    .deferred_fullscreen
+                    .is_some()
+            );
+            for _ in 0..2 {
+                assert_wait(app, ctx, texture, "conversion_confirmation");
+            }
+        }
+        if matches!(exit, Exit::Cancel | Exit::ConversionError) {
+            if exit == Exit::ConversionError {
+                let send = app
+                    .epub_convert
+                    .as_mut()
+                    .unwrap()
+                    .fake_error_sender_for_test();
+                send();
+                conversion_frame(app, ctx);
+                assert!(matches!(
+                    app.epub_convert.as_ref().unwrap().phase,
+                    EpubConvertPhase::Error(_)
+                ));
+                // The error dialog remains modal until its ordinary close terminal.
+                assert!(app.fs_nav_is_locked());
+                if route != Route::Typed {
+                    assert_wait(app, ctx, texture, "conversion_error");
+                }
+            }
+            app.finish_epub_convert(EpubConvertExit::Abort);
+            assert!(app.conversion_deferred_fullscreen_reopen().is_none());
+            assert!(!app.fs_nav_is_locked());
+            assert!(app.fs_holdover_tex.is_none());
+            assert!(!app.fs_nav_deferred_reopen_wait_active());
+            assert!(!app.fs_navigation_sequence_blocks_new_target());
+            // No synthetic reset: a subsequent real handler must accept the next book.
+            app.fullscreen_idx = Some(0);
+            assert!(app.start_collection_outer_fullscreen_navigation(ctx, 0, true, false, false));
+            app.cancel_collection_navigation_intent();
+            return;
+        }
+        published_pin = Some(crate::pdf_loader::pin_epub_with_direction_for_test(
+            path,
+            1067,
+            64,
+            crate::pdf_loader::PdfReadingDirection::L2R,
+        ));
+        let send = app
+            .epub_convert
+            .as_mut()
+            .unwrap()
+            .fake_published_sender_for_test();
+        send();
+        conversion_frame(app, ctx);
+        assert!(app.epub_convert.is_none());
+        assert!(app.conversion_deferred_fullscreen_reopen().is_none());
+        if route != Route::Typed {
+            assert!(app.pdf_enumerate_pending.is_some());
+            assert!(app.fs_nav_after_pdf_enumerate.is_some());
+            assert!(
+                app.fs_nav_is_locked(),
+                "conversion completion must preserve the lock before polling enumeration"
+            );
+            for _ in 0..2 {
+                app.poll_pdf_enumerate();
+                assert!(
+                    app.pdf_enumerate_pending.is_some(),
+                    "the held PDF worker reply must remain pending after polling"
+                );
+                assert!(app.fs_nav_after_pdf_enumerate.is_some());
+                assert_wait(app, ctx, texture, "post_conversion_enumeration");
+            }
+        }
+        let job = pool.take();
+        match exit {
+            Exit::EnumerateError => job.fail(crate::pdf_loader::PdfReadError::Other(Arc::new(
+                std::io::Error::other("section1067 enumeration failure"),
+            ))),
+            _ => job.complete(3),
+        }
+        if exit == Exit::EnumerateError {
+            while app.pdf_enumerate_pending.is_some() {
+                assert!(Instant::now() < deadline);
+                app.poll_pdf_enumerate();
+                std::thread::yield_now();
+            }
+            assert!(!app.fs_nav_is_locked());
+            assert!(app.fs_holdover_tex.is_none());
+            assert!(!app.fs_nav_deferred_reopen_wait_active());
+            assert!(!app.fs_navigation_sequence_blocks_new_target());
+            // The failed book has no visible page; its Collection location still
+            // admits an ordinary next-book request from the grid.
+            assert!(app.start_collection_outer_grid_navigation(ctx, true));
+            app.cancel_collection_navigation_intent();
+            return;
+        }
+        // Typed preflight installs completed pages; direct completion adopts via enumerate.
+        while !app.sidecar_restore_active() {
+            assert!(
+                Instant::now() < deadline,
+                "converted PDF adoption did not arrive"
+            );
+            service_navigation(app, ctx);
+            app.poll_pdf_enumerate();
+            std::thread::yield_now();
+        }
+    }
+    assert!(app.sidecar_restore_active());
+    assert!(
+        app.fs_nav_is_locked(),
+        "adoption must not release the PDF owner's lock"
+    );
+    if app.fullscreen_idx.is_none() {
+        for _ in 0..2 {
+            assert_wait(app, ctx, texture, "adopted_hydration");
+        }
+    }
+    if exit == Exit::TrueClose {
+        app.close_fullscreen_to_completion(ctx).unwrap();
+        assert!(!app.fs_nav_is_locked());
+        assert!(app.fs_holdover_tex.is_none());
+        assert!(!app.fs_nav_deferred_reopen_wait_active());
+    }
+    while app.sidecar_restore_active() || (exit != Exit::TrueClose && app.fullscreen_idx.is_none())
+    {
+        assert!(Instant::now() < deadline, "PDF hydration did not complete");
+        app.poll_sidecar_restore(ctx);
+        app.poll_book_composition_service_for_test(ctx);
+        std::thread::yield_now();
+    }
+    if exit == Exit::TrueClose {
+        assert!(app.fullscreen_idx.is_none());
+        return;
+    }
+    assert_eq!(app.fullscreen_idx, Some(0));
+    assert!(
+        matches!(&app.items[0], GridItem::PdfPage { pdf_path, page_num: 0, .. } if pdf_path == path)
+    );
+    assert_eq!(app.slideshow_playing, slideshow);
+    // Typed finish runs after first-display consumes the slot. It must also preserve
+    // the old unit until the next PDF actually has a displayable rendition.
+    assert!(app.fs_nav_is_locked());
+    assert_eq!(
+        app.fs_holdover_tex.as_deref().unwrap().primary_texture_id(),
+        texture
+    );
+    app.cancel_fs_page_load(0);
+    crate::app::source_texture_test_support::seed(app, ctx, 0);
+    app.record_page_dims_for_spread(0, (400, 600));
+    app.poll_fs_nav_lock(ctx);
+    if app.fs_navigation_sequence_blocks_new_target() {
+        assert!(app.fs_nav_holdover_for_draw().is_none());
+        app.observe_fs_navigation_pages_for_test(&[0]);
+    }
+    assert!(!app.fs_nav_is_locked());
+    assert!(app.fs_holdover_tex.is_none());
+    assert!(!app.fs_nav_deferred_reopen_wait_active());
+    drop(published_pin);
+}
+
+fn case(route: Route, document: Document, slideshow: bool, exit: Exit) {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+            let temp = tempfile::tempdir().unwrap();
+            let first = temp.path().join("01-first.png");
+            image::RgbaImage::new(2, 3).save(&first).unwrap();
+            let second = temp.path().join(if document == Document::Pdf {
+                "02-book.pdf"
+            } else {
+                "02-book.epub"
+            });
+            std::fs::write(&second, b"%PDF-1.4\n").unwrap();
+            let third = temp.path().join("03-next");
+            std::fs::create_dir(&third).unwrap();
+            image::RgbaImage::new(2, 3)
+                .save(third.join("page.png"))
+                .unwrap();
+            let read_path = if document == Document::Pdf {
+                second.clone()
+            } else {
+                second.with_extension("generated.pdf")
+            };
+            let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&read_path);
+            let _pin = (document == Document::CachedEpub).then(|| {
+                crate::pdf_loader::pin_epub_with_direction_for_test(
+                    &second,
+                    10670,
+                    64,
+                    crate::pdf_loader::PdfReadingDirection::L2R,
+                )
+            });
+            let failure = (document == Document::ConvertEpub).then(|| {
+                crate::pdf_loader::fail_epub_once_for_test(
+                    &second,
+                    crate::pdf_loader::PdfReadError::NotConverted,
+                )
+            });
+            let (mut env, client) = start_ready_app(&temp.path().join("collection.db"));
+            let app = &mut env.app;
+            app.indexer_init.mark_unavailable_if_not_ready();
+            app.active_quick_folder_slot = None;
+            app.settings.detached_viewer_enabled = false;
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.settings.auto_fullscreen_zip_pdf = false;
+            app.settings.book_nav_resume = crate::settings::ResumeMode::FromStart;
+            app.settings.follow_document_reading_direction = true;
+            app.settings.sidecar_backup_enabled = true;
+            app.settings.tag_sidecar_backup_enabled = false;
+            app.settings.page_turn_animation_enabled = false;
+            app.settings.epub_file_handling = crate::settings::EpubFileHandling::Ask;
+            let created = recv(client.create_collection("section1067".into()).unwrap());
+            let added = recv(
+                client
+                    .add_batch(
+                        created.collection_id(),
+                        created.revision(),
+                        vec![
+                            crate::collection_store::CollectionRegistration::from_trusted_path(
+                                &first,
+                                CollectionResolvedKind::Image,
+                            )
+                            .unwrap(),
+                            crate::collection_store::CollectionRegistration::from_trusted_path(
+                                &second,
+                                CollectionResolvedKind::Pdf,
+                            )
+                            .unwrap(),
+                            crate::collection_store::CollectionRegistration::from_trusted_path(
+                                &third,
+                                CollectionResolvedKind::Folder,
+                            )
+                            .unwrap(),
+                        ],
+                    )
+                    .unwrap(),
+            );
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !app.collection_catalog_contains(added.snapshot.collection_id()) {
+                assert!(Instant::now() < deadline);
+                app.poll_collection_ui(&ctx);
+                std::thread::yield_now();
+            }
+            let prepared = prepare_snapshot(&added.snapshot);
+            let install = |owner: &mut App| {
+                owner.top_level_grid_view.begin(
+                    TopLevelGridSurface::Collection(CollectionGridIdentity {
+                        collection_id: prepared.collection_id,
+                    }),
+                    None,
+                );
+                owner.apply_collection_grid_prepared(Arc::clone(&prepared), None);
+                owner.finish_page_identity_preparation_for_test();
+                owner.viewer_presentation = ViewerPresentation::Fullscreen;
+            };
+            install(app);
+            let sibling = app.push_window_context_for_test(&ctx, 106701, |owner| {
+                owner.current_folder =
+                    Some(std::path::PathBuf::from("C:/fixture/section1067-sibling"));
+                owner.items = vec![GridItem::Image(std::path::PathBuf::from(
+                    "C:/fixture/sibling.png",
+                ))];
+                owner.selected = Some(0);
+                owner.fullscreen_idx = Some(0);
+                owner.fs_nav_locked_gen = Some(owner.items_generation);
+            });
+            let snapshot = |owner: &mut App| {
+                (
+                    owner.current_folder.clone(),
+                    owner.items.clone(),
+                    owner.items_generation,
+                    owner.selected,
+                    owner.fullscreen_idx,
+                    owner.fs_nav_locked_gen,
+                )
+            };
+            let before = app.with_viewer_context(sibling, snapshot).unwrap();
+            let binding = app.viewer_context_window_binding_probe(106701);
+            if route == Route::CollectionRoot {
+                app.settings.detached_viewer_enabled = true;
+                let main = snapshot(app);
+                let active = app.build_active_context_for_test(
+                    Some(106702),
+                    DetachedSource::Book,
+                    |owner| {
+                        install(owner);
+                        owner.navigation_scope = ViewerNavigationScope::CollectionRoot;
+                        owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+                        owner.detached_viewer_independent_active = true;
+                    },
+                );
+                app.with_viewer_context(active, |owner| {
+                    assert!(!owner.main_folder_history_available());
+                    drive(
+                        owner, &ctx, &second, &pool, route, document, slideshow, exit,
+                    );
+                    assert_eq!(owner.projected_viewer_context_id(), active);
+                    assert_eq!(owner.active_detached_window_id(), Some(106702));
+                    assert!(!owner.active_detached_window_is_closing());
+                })
+                .unwrap();
+                assert_eq!(snapshot(app), main);
+            } else {
+                drive(app, &ctx, &second, &pool, route, document, slideshow, exit);
+            }
+            assert_eq!(app.with_viewer_context(sibling, snapshot).unwrap(), before);
+            assert_eq!(app.viewer_context_window_binding_probe(106701), binding);
+            drop(failure);
+            app.shutdown_collection_runtime_for_exit();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn section1067_common_pdf_outer_fullscreen_keeps_holdover() {
+    case(Route::Common, Document::Pdf, false, Exit::Open);
+}
+
+#[test]
+fn section1067_common_pdf_slideshow_keeps_holdover() {
+    case(Route::Common, Document::Pdf, true, Exit::Open);
+}
+
+#[test]
+fn section1067_legacy_pdf_outer_fullscreen_keeps_holdover() {
+    case(Route::Legacy, Document::Pdf, false, Exit::Open);
+}
+
+#[test]
+fn section1067_legacy_pdf_slideshow_keeps_holdover() {
+    case(Route::Legacy, Document::Pdf, true, Exit::Open);
+}
+
+#[test]
+fn section1067_cached_epub_common_and_legacy_keep_holdover() {
+    for route in [Route::Common, Route::Legacy] {
+        for slideshow in [false, true] {
+            case(route, Document::CachedEpub, slideshow, Exit::Open);
+        }
+    }
+}
+
+#[test]
+fn section1067_typed_epub_outer_fullscreen_keeps_holdover_after_hydration() {
+    case(Route::Typed, Document::ConvertEpub, false, Exit::Open);
+}
+
+#[test]
+fn section1067_typed_epub_slideshow_keeps_holdover_after_hydration() {
+    case(Route::Typed, Document::ConvertEpub, true, Exit::Open);
+}
+
+#[test]
+fn section1067_legacy_epub_conversion_transfers_reopen_to_enumeration() {
+    for slideshow in [false, true] {
+        case(Route::Legacy, Document::ConvertEpub, slideshow, Exit::Open);
+    }
+}
+
+#[test]
+fn section1067_epub_cancel_and_error_close_release_lock() {
+    for route in [Route::Typed, Route::Legacy] {
+        for slideshow in [false, true] {
+            for exit in [Exit::Cancel, Exit::ConversionError] {
+                case(route, Document::ConvertEpub, slideshow, exit);
+            }
+        }
+    }
+}
+
+#[test]
+fn section1067_legacy_epub_enumerate_failure_releases_lock() {
+    for slideshow in [false, true] {
+        case(
+            Route::Legacy,
+            Document::ConvertEpub,
+            slideshow,
+            Exit::EnumerateError,
+        );
+    }
+}
+
+#[test]
+fn section1067_pdf_true_close_consumes_reopen() {
+    for route in [Route::Common, Route::Legacy] {
+        case(route, Document::Pdf, false, Exit::TrueClose);
+    }
+}
+
+#[test]
+fn section1067_collection_root_pdf_uses_legacy_owner_and_preserves_other_contexts() {
+    for slideshow in [false, true] {
+        case(Route::CollectionRoot, Document::Pdf, slideshow, Exit::Open);
+    }
+}
+
+#[test]
+fn section1067_pdf_reservation_password_prompt_and_cancel_release_lock() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+            let temp = tempfile::tempdir().unwrap();
+            let pdf = temp.path().join("password.pdf");
+            std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+            let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+            let (mut env, _) = start_ready_app(&temp.path().join("collection.db"));
+            let app = &mut env.app;
+            let ctx = egui::Context::default();
+            app.install_new_items(
+                vec![GridItem::Image(temp.path().join("old.png"))],
+                vec![None],
+            );
+            app.finish_page_identity_preparation_for_test();
+            app.rebuild_visible_indices();
+            app.fullscreen_idx = Some(0);
+            crate::app::source_texture_test_support::seed(app, &ctx, 0);
+            app.record_page_dims_for_spread(0, (400, 600));
+            app.begin_fs_folder_navigation_sequence(&ctx, 0);
+            app.close_fullscreen_for_folder_nav_reopen();
+            let action = CollectionNavigationAction::OuterFullscreen {
+                fs_idx: 0,
+                forward: true,
+                resume_slideshow: false,
+                native_toast: false,
+                queued_steps: 0,
+            };
+            assert!(matches!(
+                app.load_pdf_as_folder_owned_with_restore(
+                    pdf.clone(),
+                    crate::app::OpenRequestOwner::Navigation,
+                    crate::app::StartupListIntent::PageContinuation,
+                    None,
+                ),
+                FolderOpenOutcome::Loaded
+            ));
+            app.fs_nav_after_pdf_enumerate =
+                app.collection_pdf_fullscreen_reopen(&action, CollectionResolvedKind::Pdf, None);
+            app.finish_collection_fullscreen_navigation(
+                &ctx,
+                &action,
+                CollectionResolvedKind::Pdf,
+                FolderOpenOutcome::Loaded,
+                false,
+            );
+            assert!(app.fs_nav_is_locked());
+            assert!(app.fs_nav_deferred_reopen_wait_active());
+            pool.take()
+                .fail(crate::pdf_loader::PdfReadError::PasswordRequired);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while app.pdf_enumerate_pending.is_some() {
+                assert!(Instant::now() < deadline);
+                app.poll_pdf_enumerate();
+                std::thread::yield_now();
+            }
+            assert!(app.pdf_password_dialog_path().is_some());
+            assert!(!app.fs_nav_is_locked());
+            assert!(app.fs_holdover_tex.is_none());
+            assert!(!app.fs_nav_deferred_reopen_wait_active());
+            app.cancel_pdf_password_dialog_request();
+            assert!(app.pdf_password_dialog_path().is_none());
+            assert!(!app.fs_navigation_sequence_blocks_new_target());
+            app.shutdown_collection_runtime_for_exit();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn section1067_unaccepted_or_unattached_reopen_releases_lock() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let temp = tempfile::tempdir().unwrap();
+            let (mut env, _) = start_ready_app(&temp.path().join("collection.db"));
+            let app = &mut env.app;
+            let ctx = egui::Context::default();
+            app.install_new_items(
+                vec![GridItem::Image(temp.path().join("old.png"))],
+                vec![None],
+            );
+            app.finish_page_identity_preparation_for_test();
+            app.rebuild_visible_indices();
+            let action = CollectionNavigationAction::OuterFullscreen {
+                fs_idx: 0,
+                forward: true,
+                resume_slideshow: false,
+                native_toast: false,
+                queued_steps: 0,
+            };
+            for outcome in [
+                FolderOpenOutcome::Ignored,
+                FolderOpenOutcome::ConversionDialogOpened,
+            ] {
+                app.fullscreen_idx = Some(0);
+                crate::app::source_texture_test_support::seed(app, &ctx, 0);
+                app.capture_fs_nav_holdover(0);
+                assert!(app.fs_nav_is_locked());
+                app.finish_collection_fullscreen_navigation(
+                    &ctx,
+                    &action,
+                    CollectionResolvedKind::Pdf,
+                    outcome,
+                    false,
+                );
+                assert!(!app.fs_nav_is_locked());
+                assert!(app.fs_holdover_tex.is_none());
+            }
+            app.shutdown_collection_runtime_for_exit();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn section1067_epub_reopen_query_tracks_context_owner_and_true_close() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+            let temp = tempfile::tempdir().unwrap();
+            let epub = temp.path().join("owner.epub");
+            std::fs::write(&epub, b"EPUB owner identity only").unwrap();
+            let (mut env, _) = start_ready_app(&temp.path().join("collection.db"));
+            let app = &mut env.app;
+            let ctx = egui::Context::default();
+            let sibling = app.push_window_context_for_test(&ctx, 106703, |owner| {
+                owner.fullscreen_idx = None;
+                owner.fs_nav_locked_gen = Some(owner.items_generation);
+            });
+            let binding = app.viewer_context_window_binding_probe(106703);
+            app.fullscreen_idx = None;
+            app.epub_convert = Some(
+                crate::ui_dialogs::epub_convert::EpubConvertState::completed_for_test(
+                    epub,
+                    crate::app::OpenRequestOwner::Navigation,
+                    crate::epub_cache::PublishOutcome::Published,
+                    app.top_level_grid_view.generation(),
+                    app.smart_folder_transition_sequence,
+                    crate::app::StartupListIntent::PageContinuation,
+                ),
+            );
+            // A conversion dialog alone is not a viewer continuation.
+            assert!(app.conversion_deferred_fullscreen_reopen().is_none());
+            assert!(!app.fs_nav_deferred_reopen_wait_active());
+            assert!(!app.projected_viewer_session_open());
+            let action = CollectionNavigationAction::OuterFullscreen {
+                fs_idx: 0,
+                forward: true,
+                resume_slideshow: false,
+                native_toast: false,
+                queued_steps: 0,
+            };
+            let reopen = app
+                .collection_pdf_fullscreen_reopen(&action, CollectionResolvedKind::Pdf, None)
+                .unwrap();
+            app.epub_convert.as_mut().unwrap().deferred_fullscreen = Some(reopen);
+            app.fs_nav_locked_gen = Some(app.items_generation);
+            assert!(app.fs_nav_after_pdf_enumerate.is_none());
+            assert!(!app.archive_convert_deferred_fullscreen_active());
+            assert!(app.conversion_deferred_fullscreen_reopen().is_some());
+            assert!(app.fs_nav_deferred_reopen_wait_active());
+            assert!(app.projected_viewer_session_open());
+            // EPUB follows the mounted bundle. Main's reservation must not make
+            // a sibling wait, and a sibling's close must not consume main's request.
+            app.with_viewer_context(sibling, |owner| {
+                assert!(owner.epub_convert.is_none());
+                assert!(owner.conversion_deferred_fullscreen_reopen().is_none());
+                assert!(!owner.fs_nav_deferred_reopen_wait_active());
+                assert!(!owner.projected_viewer_session_open());
+                owner.finish_fullscreen_navigation_for_true_close();
+            })
+            .unwrap();
+            assert!(app.conversion_deferred_fullscreen_reopen().is_some());
+            assert!(app.fs_nav_deferred_reopen_wait_active());
+            assert!(app.fs_nav_is_locked());
+            assert_eq!(app.viewer_context_window_binding_probe(106703), binding);
+            app.finish_fullscreen_navigation_for_true_close();
+            // The dialog can remain open, but its consumed request is no longer
+            // reported by either reader. No second reservation was manufactured.
+            assert!(app.epub_convert.is_some());
+            assert!(app.conversion_deferred_fullscreen_reopen().is_none());
+            assert!(!app.fs_nav_deferred_reopen_wait_active());
+            assert!(!app.projected_viewer_session_open());
+            assert!(!app.fs_nav_is_locked());
+            app.finish_epub_convert(EpubConvertExit::Superseded);
+            app.shutdown_collection_runtime_for_exit();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

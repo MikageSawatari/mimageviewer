@@ -1074,4 +1074,242 @@ Ignore は B.epub を飛ばして C.pdf へ着地するため従来入口への�
 既存 PDF 3 件と Collection 4 件の期待は維持する。
 
 設計担当の nextest filter は既存の `test(section1062_)` で追加・維持分を含む。
+
 r3 は cargo (fmt 含む)・ビルド・テスト・実機未実施、git の書き込み・vendor 変更・exe 起動なし。
+
+## §1.1067 Collection 外側移動の PDF / EPUB 再開所有（2026-12-13）
+
+状態: **ブランチ fix/book-nav-1064 で実装、設計担当の共有 runner 検証・独立レビュー待ち**。
+以下はコード追跡と未実行の回帰テストの記録。cargo（check / build / test / fmt を含む）、
+製品 exe、commit / stash / reset / checkout は実行していない。変更した Rust ファイルだけは
+cargo を介さない rustfmt で整形した。ビルド・テスト・実機の成功やレビュー受領を表す記録ではない。
+
+### 経路と所有の修正
+
+- 対象は `CollectionNavigationAction::OuterFullscreen` / `Slideshow` から
+  `CollectionResolvedKind::Pdf`（EPUB を含む）を採用する経路。
+  `PreparedCollectionPhysicalNavigation::finish`、`common_outer` の準備済み物理採用、
+  main の history owner を持たない従来経路が、予約を置いた後にも lock / holdover を解放していた。
+- `CollectionNavigationAction::reopens_fullscreen` / `defers_pdf_fullscreen` と
+  `App::collection_pdf_fullscreen_reopen` に条件・予約の構築を集約した。
+  `finish_collection_fullscreen_navigation` はローカルな `CollectionFullscreenCompletion` で
+  Reopened / Deferred / Finished を区別する。解放は Finished の一か所だけ。
+  これはその呼出し内の結果であり、App / request / context に寿命の状態を追加しない。
+- `Loaded` の PDF は既存の列挙・first-display に再開を引き渡し済みなので、Collection の finish は解放しない。
+  予約が同じ採用処理の first-display で消費済みでも、slot が空という理由では解放しない。
+  `ConversionDialogOpened` は EPUB の `deferred_fullscreen` または既存の archive attach 成功が引き継ぎの証拠。
+  Ignored / Refused / 予約の取り付け失敗だけは Collection が解放する。
+- 追加のコード確認: 従来経路の `PdfPages` は `load_pdf_as_folder_prepared` 内で列挙成功の tail まで同期で終える。
+  呼出し後に `fs_nav_after_pdf_enumerate` を置くだけでは次の列挙 consumer がいない。
+  この経路は Collection の source-open を確定した後、準備済みの再開要求を既存
+  `complete_deferred_book_composition_open` → `open_deferred_fullscreen_after_enumerate` →
+  `handle_deferred_fs_open_outcome` へ直接渡す。未確定の Collection location で先に再開せず、
+  新しい bool / pending / completion worker や回復処理も作らない。
+- 独立 `CollectionRoot` は `main_folder_history_available` が false で `request.navigation` を持たず、
+  従来経路を通る。PDF とキャッシュ済み EPUB は同じ引き渡し契約になる。
+  回帰 fixture は実際の独立 context の PDF を対象とし、main と sibling の items / generation /
+  selected / fullscreen / lock、window binding の不変を確認する。
+
+簡素化: 既存の変換 modal と列挙・hydration owner をそのまま利用する。新 modal、取消待ち、
+rollback、retry、寿命フラグ、viewport 判定は不要。まれな I/O 失敗は既存の通知・終了に任せる。
+
+### 既存の終わりの経路のコード追跡（実行時の確認ではない）
+
+- 列挙成功: `src/app.rs:47103` の予約消費から `open_deferred_fullscreen_after_enumerate`
+  (`46396`) / `handle_deferred_fs_open_outcome` (`46705`) へ収束する。
+  Opened / WaitingComposition は表示 owner を保持し、表示素材が揃うと
+  `src/ui_fullscreen.rs:15775` の `poll_fs_nav_lock` が解放する。
+  NoPlayableItem は `finish_visible_container_fs_nav_failed` (`14821`) で終了する。
+- 列挙取消・切断・Interrupted・通常エラー: `src/app.rs:47145` 以降の `poll_pdf_enumerate` は
+  予約を破棄し、`finish_visible_container_fs_nav_failed` へ渡す（`47164`, `47184`, `47224`, `47382`）。
+  Collection だけを早期 return させる分岐はない。
+- PDF パスワード: `prepare_deferred_reopen_for_pdf_password_prompt` (`src/app.rs:47407`) は
+  `preserve_after_password_prompt=false` の Collection 予約を破棄して lock を解放する。
+  明示 open 用の保存契約を変更しない。取消は `finish_pdf_password_request_in_mounted_context`
+  (`47643`) へ収束し、型付きの未採用 preflight は既存 request owner が取消を受ける。
+- EPUB 変換成功: `src/ui_dialogs/epub_convert.rs::finish_epub_conversion_open` は Direct の
+  再列挙成功時に `deferred_fullscreen` を `fs_nav_after_pdf_enumerate` へ移し、再 open 不成立なら解放する。
+  StagedHistory は `src/app.rs:45544` の `complete_staged_history_epub_conversion` から
+  同じ型付き physical request の再 preflight / 採用へ進む。
+- EPUB の取消・置換・park: 同ファイル `finish_epub_convert` は Direct の予約を消費して解放する。
+  StagedHistory は `abort_staged_history_epub_conversion` (`src/app.rs:45507`) →
+  `release_failed_physical_navigation_lock` (`39990`) が context / generation / request を照合して解放する。
+  変換失敗は既存の Error modal に留まる間はその owner が保持し、画面を閉じると同じ Abort に入る。
+  失敗を受信した瞬間に modal を閉じたり新しい回復を足したりしない。
+- 別の移動への置換: `src/app/collection_navigation.rs::enqueue_collection_navigation` は
+  古い main / physical request を退役してから新しい lock を取得する。
+  `src/app.rs:39979` の `replace_history_navigation_transition` と `39990` は旧 owner だけを解放する。
+  採用後の列挙 owner は既存の `retire_superseded_required_fullscreen_async_request`
+  (`src/app/snapshot_ops.rs:2921`) で受信口・予約を退役する。継続する移動は次の表示 owner が holdover を所有する。
+- 全画面終了: `src/app/snapshot_ops.rs:2944` の `finish_fullscreen_navigation_for_true_close` が
+  sidecar / 列挙 / book / conversion の再開要求を退役し、ViewerExited で lock / holdover を解放する。
+  窓の終了も `src/app.rs:89779` の `close_fullscreen_to_completion` を経由する。
+  context の park / drop は `src/app/viewer_context_registry.rs:4210` の既存背景処理終了と
+  bundle-owned な `fs_nav_after_pdf_enumerate` / `fs_nav_locked_gen` / `fs_holdover_tex` の退役で、兄弟を消去しない。
+
+### 回帰テストと設計担当への引き渡し
+
+追加テスト全名（Windows の headless lib テスト。初回 runner の結果と今回差分の未検証範囲は下の r2 を参照）:
+
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_common_pdf_outer_fullscreen_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_common_pdf_slideshow_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_pdf_outer_fullscreen_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_pdf_slideshow_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_cached_epub_common_and_legacy_keep_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_typed_epub_outer_fullscreen_keeps_holdover_after_hydration`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_typed_epub_slideshow_keeps_holdover_after_hydration`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_epub_conversion_transfers_reopen_to_enumeration`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_epub_cancel_and_error_close_release_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_epub_enumerate_failure_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_pdf_true_close_consumes_reopen`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_pdf_uses_legacy_owner_and_preserves_other_contexts`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_pdf_reservation_password_prompt_and_cancel_release_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_unaccepted_or_unattached_reopen_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_epub_reopen_query_tracks_context_owner_and_true_close`
+- `pdf_loader::tests::section1067_async_epub_test_pin_preserves_generation_and_errors`
+
+PDF preflight の返信保留、採用直後、hydration 中の複数 frame、完了後で lock / holdover / 再開を確認する。
+keep-alive の既存 headless child callback も利用する。新しい画像を seed した後は、実表示の
+Ready → Presenting → observed-page の既存通知を進めて lock 解放を要求する。
+EPUB は実 Collection actor と実 preflight を通し、既存 `TestPdfEnumeratePool`、test pin、
+変換 worker の確認・公開・エラーの返信だけを制御する。確認画面の Cancel と Error 画面の終了を区別する。
+従来経路は native worker 境界で `request.navigation` だけを外して main 上でも通し、
+独立 CollectionRoot の fixture ではその分岐が自然に選ばれることも要求する。
+パスワードと予約取り付け失敗の二件は既存 consumer / 共通 finish の補助状態遷移テストであり、
+Collection 全入口の end-to-end 再現とは区別する。兄弟窓の snapshot は handler の fixture 各件で検査する。
+
+修正前に落ちる理由（コード読み、mutation 実行は設計担当へ引き渡す）:
+
+- Common / 従来 / cached EPUB は採用直後に従来の else の `release_fs_nav_lock` が走るため、
+  最初の `fs_nav_is_locked()` / 旧 texture の assert が失敗する。
+- 型付き EPUB は採用前の確認を通っても、first-display の後の `PreparedCollectionPhysicalNavigation::finish`
+  が解放するため、hydration 完了後・新 PDF の素材がまだない段階の lock / 旧 texture の assert が失敗する。
+- 従来 PdfPages の予約を呼出し後の slot へ戻すだけでは consumer がなく、完了再開の assert に到達しない。
+  回帰は待機だけでなく PDF の論理パス・先頭ページ・slideshow 再開・表示後の解放まで要求する。
+
+設計担当が流す nextest filter:
+
+```text
+test(section1067_)
+```
+
+関連回帰を含める場合:
+
+```text
+test(section1067_) | test(section1062_) | test(section1046_) | test(navigation_preflight_) | test(navigation_fullscreen_hydration) | test(staged_fullscreen_hydration) | test(source_kind_open_418) | test(archive_convert_deferred_fullscreen) | test(startup_notices) | test(folder_pane_reclick)
+```
+
+範囲外 / 未確認: §1.1065（独立 CollectionRoot の未変換 EPUB 確認の所有）、
+F12 / detached の viewport 判定や geometry、公開の操作・設定・UI 文言の追加、保存 DB の変更。
+実 converter / PDFium、保存済みの読書位置での実機着地、実 OS 窓の終了・置換はコード追跡までで、
+今回の r2 差分の fixture の実行結果はまだない。確認ビルドは cargo 禁止のため作成していない。
+CHANGELOG・公開マニュアルは変更しない。独立レビューは別の担当が行う。
+
+### r2: EPUB 変換予約の所有と照会の不一致（2026-12-13）
+
+設計担当の共有 runner の初回結果: `std::path::PathBuf` の欠落を設計担当が修正し、cargo fmt 後、
+関連 244 件中 241 成功・3 失敗。この PathBuf 修正は保持する。失敗は
+`section1067_legacy_epub_conversion_transfers_reopen_to_enumeration`、
+`section1067_legacy_epub_enumerate_failure_releases_lock`、
+`section1067_epub_cancel_and_error_close_release_lock`。いずれも `assert_wait` の
+`fs_nav_deferred_reopen_wait_active()` が false。型付き EPUB、common / legacy PDF、cached EPUB、
+CollectionRoot、password、true close、unaccepted は設計担当から成功を受領した。
+
+原因はテストの待機状態の捏造ではなく、本番の照会契約の欠落:
+
+1. 従来経路の `commit_collection_navigation` が、実際の Direct EPUB owner の
+   `epub_convert.deferred_fullscreen` に再開要求を渡す。fixture はその `Some` と lock / 旧 texture を
+   要求してから待機判定を呼ぶ。3 件は完了・失敗・取消へ分岐する前の、同じ確認画面の待機で落ちている。
+2. `fs_nav_deferred_reopen_wait_active` の変換項は `archive_convert_deferred_fullscreen_active` だけで、
+   App-global な書庫変換 owner の context 付き予約しか照会しない。EPUB は viewer bundle 所有で、
+   そこへ予約を置いても、この照会口から見えなかった。
+3. 一方 `projected_viewer_session_open_for` は EPUB の `deferred_fullscreen` を別途直接照会していた。
+   同じ受理済み再開要求に対して、viewer 生存は true、描画・nav の待機は false という不一致になっていた。
+
+修正は予約を消費・移譲する owner を変えず、共通の借用照会口
+`App::conversion_deferred_fullscreen_reopen() -> Option<&DeferredFsReopen>` にまとめる。
+EPUB は mounted bundle の実予約、書庫は従来どおり projected context が一致する実予約を返す。
+待機判定の既存の変換照会をこの口へ置き換え、viewer 生存側にあった EPUB 専用項は削除する。
+待機判定へ EPUB の OR 条件を追加せず、同じ所有者の事実に消費側を揃える。確認中・変換中・Error modal 中も
+予約が生きている限り同じ判定で、裸の変換画面だけでは全画面待機にしない。
+`archive_convert_deferred_fullscreen_active` は書庫専用の意味を保ち、書庫の context 照合を共用する。
+
+移譲・終端の再確認（コード追跡、r2 の runtime 結果ではない）:
+
+- 成功は `finish_epub_conversion_open` が変換予約を take し、Direct の再列挙受付後に既存
+  `fs_nav_after_pdf_enumerate` へ移す。共通照会は変換終了で false、列挙照会は true になる。
+- Abort / Superseded / Parked は `finish_epub_convert` が同じ予約を take して既存の lock 解放を行う。
+  Error は画面が生きている間その予約を保持し、閉じると Abort になる。
+- true close は `finish_fullscreen_navigation_for_true_close` → `retire_viewer_reopen_requests` →
+  `retire_fullscreen_reopen` で同じ予約を take する。変換画面が残っても全画面待機は終わる。
+- `epub_convert` は `ViewerContextBundle` の field / swap 対象で、照会は現在投影中の一つの owner だけを見る。
+  別 context の close はその context の予約だけを退役する。書庫の App-global owner は引き続き context ID で区別する。
+
+既存の失敗 3 件の待機 assert は緩めない。実予約と照会結果の参照同一性、確認 → Error → Abort、
+変換 → 列挙への引き渡しを追加検査する。追加の
+`section1067_epub_reopen_query_tracks_context_owner_and_true_close` は、予約なしの変換画面では false、
+予約ありでは viewer / 待機の双方 true、sibling 投影と sibling close では main の予約を消費しない、
+main の true close 後は変換画面が残っても双方 false を要求する。
+
+r2 修正前に落ちる理由: 既存 3 件は上記の共有 runner で観測済み。新規の owner テストも、
+EPUB 予約を置いた直後の待機 assert が従来コードでは false になる。
+テスト実行・コンパイル・検証ビルド・独立レビュー・実機は r2 では未実施。cargo / git の禁止操作は実行していない。
+新状態・寿命フラグ・guard・delay・repaint・reset・回復処理は追加していない。
+viewport / context lifecycle を変える設計は行わず、触れた述語の契約は `detached-rework-plan.md` §11 に記録する。
+
+### r3: 変換後の非同期列挙でテスト用 pin が起動 gate より後になっていた（2026-12-13）
+
+設計担当の r2 共有 runner は広い filter の 1387 件中 1385 成功・2 失敗。
+失敗は `section1067_legacy_epub_conversion_transfers_reopen_to_enumeration` と
+`section1067_legacy_epub_enumerate_failure_releases_lock` の `assert_wait` 最初の lock assert。
+r1 からの `section1067_epub_cancel_and_error_close_release_lock` と、拡大した既存回帰は成功を受領した。
+以下の原因特定はコード読みで、r3 の実行結果ではない。
+
+落ちる呼出しは確認画面の待機ではなく、`conversion_frame` による Published 処理の後、
+`poll_pdf_enumerate()` → `assert_wait(..., "post_conversion_enumeration")` の最初の組。
+確認・Error・Abort までの共通経路は成功した取消テストと同じで、その先は両失敗テストとも
+PDF worker の返信（成功 / 失敗）を配送する前に同じ非同期入口を通る。
+
+ロックを外す経路は次のとおり:
+
+1. `src/ui_dialogs/epub_convert.rs::finish_epub_conversion_open` は Direct の実予約を take し、
+   `load_pdf_as_folder_owned_with_restore` の Loaded と同一 path / owner の pending を確認した後、
+   `fs_nav_after_pdf_enumerate` へ移す。fixture は pending と予約の両方の存在を確認しているので、
+   同関数の「再 open 不成立なら release」には入らない。
+2. `src/pdf_loader.rs::read_target_without_io` の EPUB 分岐は、製品の起動 gate を見てから pinned target を探す。
+   lib fixture はプロセス共通の gate を初期化していないため、即座に `EpubUnavailable` となる。
+   `enumerate_pages_async_with_options_start` は `failed_enumerate_handle` を返す。
+   この handle も PDF loader が受け付けた pending として登録されるので、直後の pending / 予約 assert だけでは検出できない。
+3. 最初の `src/app.rs::poll_pdf_enumerate` が既に入っているエラーを受信し、
+   `route_pdf_open_failure` → `PdfOpenFailure::EpubUnavailable` → Handled へ進む。
+   Handled 枝が予約を消費し `finish_visible_container_fs_nav_failed` → `finish_fs_navigation_sequence` →
+   `release_fs_nav_lock` を呼ぶ。次の `assert_wait` 冒頭で false になる。
+   `poll_fs_nav_lock` の通常の表示完了条件による解放ではない。
+
+これは r2 の本番の予約照会修正とは別の、テスト用 resolver の不一致だった。
+背景 preflight の `resolve_read_target` は既に scoped な test pin を起動 gate より先に受け付ける。
+`navigation_preflight_preserves_epub_generation_and_typed_errors` も、従来は gate がないため
+UI の非同期入口を避けて `subscribe_known_enumeration` を直接呼んでいた。
+そのため cached EPUB / 型付き EPUB は準備済みページで成功し、非同期入口を通る従来 EPUB だけが失敗した。
+
+修正は `read_target_without_io` の **cfg(test) のみ**。既存 test pin がある場合、同じ
+`resolve_read_target` のテスト用解決へ渡す。注入した typed failure の優先順位も維持する。
+プロセス共通 gate をテストから設定・上書きせず、製品の gate / resolver / ロック / 所有者移譲 /
+通常の poll 終了条件には変更を加えない。ロック再取得・予約の複製・待機条件追加も行わない。
+
+テストの変更:
+
+- `assert_wait` の各呼出しに確認・Error・変換後列挙・採用後 hydration の段階名を付ける。
+  lock / holdover / 待機の assert は維持する。変換直後・最初の poll より前にも lock を要求し、
+  worker 返信保留中は poll 後にも同じ pending / 予約が残ることを要求する。
+- 新規 `pdf_loader::tests::section1067_async_epub_test_pin_preserves_generation_and_errors` は、
+  gate を初期化せずに public な非同期入口を通し、注入した NotConverted / EpubUnavailable と、
+  注入なしの実 fake-pool 返信によるページ数・EPUB generation・direction の伝搬を検査する。
+- 既存 `pdf_loader::tests::navigation_preflight_preserves_epub_generation_and_typed_errors` も
+  public な非同期入口へ変更し、背景 preflight と同じ生成物へ合流することを検査する。
+
+追加分の filter は引き続き `test(section1067_)`（app の 15 件 + pdf_loader の 1 件）。
+既存変更分は `test(navigation_preflight_preserves_epub_generation_and_typed_errors)`、
+広い filter は上の関連回帰式に含む。r2 の 1385 件の成功は設計担当の結果として再利用する。
+r3 の cargo・コンパイル・テスト・確認ビルド・独立レビュー・実機は未実施。
+設計担当の PathBuf 修正を保持し、禁止 git 操作・vendor 変更・製品 exe 起動は行わない。

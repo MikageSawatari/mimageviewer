@@ -974,6 +974,14 @@ fn remote_pdf_test_run<T>(
 /// Returns a target only when deciding it requires no filesystem or database I/O.
 /// The pinned-table lock covers only an in-memory lookup, never source or DB I/O.
 fn read_target_without_io(logical: &Path) -> Option<Result<ReadTarget, PdfReadError>> {
+    #[cfg(test)]
+    if pinned_epub_target(logical).is_some() {
+        // The same scoped pin already lets background preflight tests resolve a
+        // generation without the process startup gate. The UI async entrance must
+        // use that seam too, including resolve_read_target's typed test failures.
+        // Production still checks the startup gate before accepting an EPUB pin.
+        return Some(resolve_read_target(logical));
+    }
     match classify_read_path(logical) {
         ReadPathClass::Passthrough => Some(resolve_read_target(logical)),
         ReadPathClass::Epub => {
@@ -7997,17 +8005,14 @@ mod tests {
         });
         let job = pool.take();
         assert_eq!(job.priority(), JobPriority::Critical);
-        // The lib test has no process startup gate. Reuse its pinned worker target
-        // at the same shared admission boundary that the UI reaches after startup.
-        let sibling = subscribe_known_enumeration(
-            pdf_enumerate_coordinator(),
+        // Exercise the actual UI async entrance, with the same scoped test pin
+        // as the background preflight; do not bypass its source resolution.
+        let sibling = enumerate_pages_async_with_options(
             &source,
-            resolve_read_target(&source).unwrap(),
             None,
             EnumerateOptions {
                 want_direction: true,
             },
-            start_enumerate_worker,
         );
         job.complete(1);
         let result = worker.join().unwrap().unwrap();
@@ -8028,6 +8033,57 @@ mod tests {
                 .direction,
             result.direction
         );
+    }
+
+    #[test]
+    fn section1067_async_epub_test_pin_preserves_generation_and_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("async.epub");
+        let _pin = pin_epub_with_direction_for_test(&source, 10673, 123, PdfReadingDirection::R2L);
+        let read = resolve_read_target(&source).unwrap();
+        let pool = TestPdfEnumeratePool::new(read.read_path.as_path());
+        // Do not initialize or replace the process-global EPUB gate for a fixture.
+        // Like background resolution, the async seam must preserve injected errors
+        // even when a test generation is pinned.
+        for failure in [
+            PdfReadError::NotConverted,
+            PdfReadError::EpubUnavailable {
+                reason: Arc::from("section1067 injected unavailable"),
+            },
+        ] {
+            let _failure = fail_epub_for_test(&source, failure.clone());
+            let handle =
+                enumerate_pages_async_with_options(&source, None, EnumerateOptions::default());
+            let error = handle
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap_err();
+            assert!(matches!(
+                (&error, &failure),
+                (PdfReadError::NotConverted, PdfReadError::NotConverted)
+                    | (
+                        PdfReadError::EpubUnavailable { .. },
+                        PdfReadError::EpubUnavailable { .. }
+                    )
+            ));
+        }
+        let handle = enumerate_pages_async_with_options(&source, None, EnumerateOptions::default());
+        pool.take().complete(2);
+        let result = handle
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.pages.len(), 2);
+        assert_eq!(result.direction, Some(PdfReadingDirection::R2L));
+        assert!(matches!(
+            result.stamp,
+            Some(DocumentStamp::Generation {
+                id: 10673,
+                pdf_size: 123
+            })
+        ));
     }
 
     #[test]

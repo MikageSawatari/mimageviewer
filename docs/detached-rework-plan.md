@@ -9608,3 +9608,24 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
 - これは症状guard/delay/retry/repaint/resetではなく、受理済み要求の位置と寿命を既存ownerで一致させる変更である。
   **設計担当と独立レビューの合意は実装レビューで取る。合意済みとは扱わない。**
 - 正本は `operation-script-plan.md` §22 (D10を含む)。cargo/ビルド/テスト/実機確認は実装担当から実行していない。
+
+### 2026-12-13: §1.1067 r2 変換再開予約の所有と待機照会の統一（実装・未検証）
+
+- 設計担当の共有 runner は関連 244 件中 241 成功・従来 EPUB の 3 件失敗を報告した。
+  実予約は `epub_convert.deferred_fullscreen` にある一方、nav / holdover の待機は書庫変換の
+  `archive_convert` だけを照会し、viewer 生存は EPUB を別途直接見るという契約不一致だった。
+- `src/app.rs` に両変換 owner の実予約を借用する `conversion_deferred_fullscreen_reopen` を置く。
+  EPUB は既存 `ViewerContextBundle` の mounted field、App-global な書庫変換は従来の context ID 照合で読む。
+  `src/ui_fullscreen.rs::fs_nav_deferred_reopen_wait_active` の変換照会をこの口へ置き換え、
+  `projected_viewer_session_open_for` の EPUB 専用項は削除する。同じ予約を viewer 生存と描画待機が共用する。
+- 予約の設定・列挙への移譲・取消・Error 画面終了・true close の消費者は変更しない。
+  新規 bool / Option の保存状態、時間窓、guard、delay、追加 repaint、reset、retry は足さない。
+  viewport の生成・退役・geometry、context の mount / swap / lifecycle は変更しない。
+  BA-7 の所有の事実を消費側が別々に再構成していた点を直す構造的修正と判断する（実装担当）。
+- 既存の失敗 assert を維持し、確認・Error・取消・列挙移譲の実予約と照会の一致を検査する。
+  追加 fixture は main の EPUB 予約が sibling の待機に漏れず、sibling close で消費されず、
+  main の true close で予約なしに戻ることを要求する。正本・テスト名・filter は
+  `boundary-advance-1023-plan.md` §1.1067 r2。
+- 今回は設計担当から「所有者と待機判定の契約を示して直す」との指示に基づく変更。
+  設計担当の検収と独立レビューは未受領で、合意済み・ACCEPT とは記録しない。
+  r2 のコンパイル・テスト・確認ビルド・実機は未実施。cargo、禁止された git 操作、製品 exe 起動は行わない。

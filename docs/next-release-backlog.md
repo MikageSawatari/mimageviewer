@@ -151,9 +151,11 @@
 
 ### 1.1067 コレクションの外側移動で次が PDF・EPUB のとき、待機中に前の画像が早く消えて空白になる (P3、v6.2 で検討) — 2026-12-12
 
-- 状態: **番号の確保のみ、未着手**。5ch >>119 の調査 (§1.1062 の同型経路の調べ、Codex xhigh と agy の突き合わせ) で見つかった。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。v6.1 では §1.1062 (PDF) とコレクションの書庫移動の待ちだけを直し、これは v6.2 で扱う (統括の範囲判断、2026-12-12)。
+- 状態: **ブランチ fix/book-nav-1064 で実装** (2026-12-13)。全画面の再開済み・PDF/EPUB の既存所有者へ引き渡し済み・未受理の終了を共通 helper で判定し、引き渡し済みの lock / holdover をコレクション側で解放しない。従来の準備済み PDF は列挙が同期完了するので、採用確定後に既存の列挙後再開処理へ直接渡し、消費先のない予約を残さない。handler / 状態遷移の回帰テストを追加。r3 で関連 nextest 1493 件成功 (設計担当の共有 runner、2026-12-13)。修正前の `collection_navigation.rs` に戻すと `section1067_` 13 件中 12 件が失敗 (新 helper を直接呼ぶ 3 件は除外して実施)。独立レビュー・実機は未実施。詳細と共有 runner 用 filter は `boundary-advance-1023-plan.md` §1.1067。起票時は v6.2 対象として番号を確保した。
 - 原因 (コード(行番号は master ac338f208 時点。出どころは >>119 の調査で Codex xhigh と agy が読み取り専用でコードを読んだ結果と、設計担当によるコード確認。実行時の観測ではない)): コレクションの外側移動 (OuterFullscreen / Slideshow) で次が PDF・EPUB のとき、`common_outer` (`src/app/collection_navigation.rs` 4575) → 採用 (4181) → 全画面の再開の予約 (4218) の後、`deferred_pdf=true` のため 4848 / 4870 の `release_fs_nav_lock()` へ進む。予約は残るので窓は閉じず着地も失わないが、列挙・変換を待つ間に前の画像 (holdover) が消えて空白になる。型付きの経路の `PreparedCollectionPhysicalNavigation::finish` も同じ形 (§1.1062 で `reopens_fullscreen()` に整理した分岐の else 側)。待機中に後続の入力が割り込めるかは未確認。
 - 方針: 新しい状態を増やさず、PDF・EPUB の列挙・変換の完了 (表示) までロックと holdover を保つ。§1.1062 の待機判定と同じ契約で揃える。
+- r2 (2026-12-13): 設計担当の初回共有 runner は関連 244 件中 241 成功・従来 EPUB 3 件失敗。予約は `epub_convert.deferred_fullscreen` に存在するが、待機照会は書庫変換だけ、viewer 生存は EPUB を別途照会するという本番の契約不一致を確認した。両変換 owner の実予約を借用する共通照会へ揃え、viewer 側の EPUB 専用項を削除。既存 assert を維持し、context 分離と true close の回帰を追加。設計担当の PathBuf 修正を保持。r2 の cargo・コンパイル・テスト・実機・独立レビューは未実施。
+- r3 (2026-12-13): r2 の共有 runner は広い filter 1387 件中 1385 成功・変換後の従来 EPUB 2 件失敗（設計担当から受領）。テスト用 pin が背景 preflight では有効でも非同期入口では起動 gate に先に拒否され、最初の列挙 poll が EpubUnavailable の既存終了処理でロックを解放していた。cfg(test) の pin 解決を同じ resolver へ揃え、本番の gate・ロック・待機条件・移譲は変更しない。待機段階と返信保留中の pending を検査し、非同期入口の回帰を追加。r3 のコンパイル・テスト・確認ビルド・独立レビュー・実機は未確認。
 
 ### 1.1066 お気に入り検索 (Ctrl+S) の結果の間の移動で、採用の前に全画面を閉じるため、確認のキャンセルなどで元の本に戻れない (v6.2 で検討) — 2026-12-12
 
